@@ -71,7 +71,11 @@ ADR-101, SQL-реализация поверх `pipeline_specs`/`pipeline_versio
 Лёгкие выборки `@future-backend` (в т.ч. `listLight`/`loadLight` — метаданные
 сессий без истории, `ports/sessions.ts`), точечная запись сообщений `appendMessage`/`updateMessage`
 (одна строка `messages` в транзакции под per-session advisory-локом; `save` остаётся полной заменой
-истории для импорта/ветвления), координация на session-level
+истории для импорта/ветвления), **диффная запись истории в `mutateHistory`** (ADR-148): сопоставление
+по доменному `id`, `DELETE` только пропавших строк, сдвиг `seq` через временные отрицательные значения
+(`UNIQUE (session_id, seq)` не deferred), `UPDATE` только изменившихся полей (сравнение с канонизацией
+JSON — jsonb не хранит порядок ключей), `INSERT` новых; неизменённая история не даёт ни одной записи
+(гейт — `src/history-diff.integration.test.ts`, живой PG), координация на session-level
 advisory-локах (`PgMutex`/`PgLeader`, `StorageContext.locks`), обслуживание
 (`health`-probe, `schemaMigrations` (plan/apply), `purgeSchema` — `--purge-db`),
 перенос данных между backend'ами (`synth storage migrate`) и деградированный
