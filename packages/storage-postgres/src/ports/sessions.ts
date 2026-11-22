@@ -14,6 +14,13 @@
  *     перезаписи истории: append берёт `seq = MAX(seq)+1`, update целится по
  *     `seq` (fallback — `id`) и не меняет `id`/`seq`/`created_at`; обе операции
  *     обновляют `sessions.updated_at`;
+ *   - `mutateHistory` пишет историю **диффом** относительно снимка, прочитанного
+ *     в той же транзакции до мутатора (ADR-148 этап 1): изменившиеся строки —
+ *     `UPDATE` по `message_uid`, новые позиции — `INSERT`, пропавшие —
+ *     `DELETE`; неизменённые строки не пишутся вовсе. Сопоставление — по
+ *     доменному `id` (жадно, в порядке появления), поэтому вставка/удаление в
+ *     середине не «съедает» соседа, а `message_uid`/`created_at` неизменённых
+ *     записей сохраняются;
  *   - `seq` сообщений — **позиционный**: при записи драйвер нормализует его по
  *     порядку массива `1..n`. Это снимает legacy-коллизию `UNIQUE (session_id, seq)`
  *     (у старых сессий у всех сообщений `seq = 0`) и делает порядок однозначным;
@@ -449,6 +456,33 @@ async function insertRows(
   }
 }
 
+/**
+ * Канонический вид значения для сравнения строк: `jsonb` в PostgreSQL **не
+ * сохраняет порядок ключей** (объект читается с отсортированными ключами),
+ * поэтому сравнение через `JSON.stringify` давало бы ложные «изменения» у
+ * каждой записи с jsonb-полем (`parts`/`metadata`/`usage`…).
+ */
+function canonicalValue(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalValue).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const entries = Object.keys(record)
+      .filter((key) => record[key] !== undefined)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalValue(record[key])}`);
+    return `{${entries.join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+/** Равны ли значения колонки в снимке и в новой записи (jsonb — канонически). */
+function sameColumnValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (left === null || left === undefined || right === null || right === undefined) return false;
+  if (typeof left !== 'object' || typeof right !== 'object') return false;
+  return canonicalValue(left) === canonicalValue(right);
+}
+
 /** Полная замена child-строк сессии: `DELETE` + массовый `INSERT`. */
 async function replaceRows(
   tx: PostgresExecutor,
@@ -525,17 +559,22 @@ export class PostgresSessionRepository implements SessionRepository {
 
   /**
    * Запись полного документа сессии под уже взятым advisory-локом: upsert
-   * строки `sessions` + **полная замена** child-таблиц. Общий помощник `save`
-   * и `mutateHistory` (одна семантика, один код).
+   * строки `sessions` + запись child-таблиц. Общий помощник `save` (полная
+   * замена) и `mutateHistory` (дифф истории).
+   *
+   * `opts.baselineMessages` — снимок истории, прочитанный **в этой же
+   * транзакции до мутатора** (`mutateHistory`): с ним `messages` пишутся
+   * диффом (`_writeMessagesDiff`) — только изменившиеся строки, а не вся
+   * таблица (ADR-148 этап 1). Путь `save`
+   * (create/import/migrate/перенос backend'а) baseline не передаёт и остаётся
+   * полной заменой.
    */
-  private async _writeSession(tx: PostgresExecutor, session: Session): Promise<void> {
+  private async _writeSession(
+    tx: PostgresExecutor,
+    session: Session,
+    opts?: { baselineMessages?: MessageRow[] },
+  ): Promise<void> {
     const sessionRow = serializeSession(session);
-    // `seq` — позиция сообщения в массиве (`1..n`): снимает legacy-коллизию
-    // `UNIQUE (session_id, seq)` (у старых сессий `seq = 0` у всех) и делает
-    // порядок однозначным. Дубликаты `id` сообщений сохраняются (PK — суррогатный).
-    const messageRows = (session.messages ?? []).map((msg, index) =>
-      messageRow(msg, session.id, index + 1),
-    );
     const referenceRows = (session.references ?? []).map((ref, index) =>
       referenceRow(session.id, ref, index),
     );
@@ -544,10 +583,21 @@ export class PostgresSessionRepository implements SessionRepository {
 
     await upsertRows(tx, 'sessions', SESSION_FIELDS, [sessionRow], SESSION_JSON_FIELDS, ['id']);
 
-    // Сообщения — полная замена в той же транзакции: `DELETE` + массовый
-    // `INSERT`. Дубликаты `id` допустимы (суррогатный PK `message_uid`);
-    // уникальность `(session_id, seq)` выполняется по построению (позиция).
-    await replaceRows(tx, 'messages', MESSAGE_FIELDS, messageRows, MESSAGE_JSON_FIELDS, session.id);
+    if (opts?.baselineMessages) {
+      // Мутация истории: пишем диффом — неизменённые записи не трогаются вовсе.
+      await this._writeMessagesDiff(tx, session.id, opts.baselineMessages, session.messages ?? []);
+    } else {
+      // `seq` — позиция сообщения в массиве (`1..n`): снимает legacy-коллизию
+      // `UNIQUE (session_id, seq)` (у старых сессий `seq = 0` у всех) и делает
+      // порядок однозначным. Дубликаты `id` сообщений сохраняются (PK — суррогатный).
+      const messageRows = (session.messages ?? []).map((msg, index) =>
+        messageRow(msg, session.id, index + 1),
+      );
+      // Сообщения — полная замена в той же транзакции: `DELETE` + массовый
+      // `INSERT`. Дубликаты `id` допустимы (суррогатный PK `message_uid`);
+      // уникальность `(session_id, seq)` выполняется по построению (позиция).
+      await replaceRows(tx, 'messages', MESSAGE_FIELDS, messageRows, MESSAGE_JSON_FIELDS, session.id);
+    }
 
     // Ссылки — полная замена (паритет с файловой реализацией: `save`
     // перезаписывает `session.references` целиком); `id`/`ordinal` — свежие,
@@ -564,6 +614,120 @@ export class PostgresSessionRepository implements SessionRepository {
     await replaceRows(tx, 'checkpoints', CHECKPOINT_FIELDS, checkpointRows, CHECKPOINT_JSON_FIELDS, session.id);
 
     await replaceRows(tx, 'sticky_notes', NOTE_FIELDS, noteRows, NOTE_JSON_FIELDS, session.id);
+  }
+
+  /**
+   * Диффная запись истории (ADR-148 этап 1): в таблицу `messages` попадают
+   * только строки, которые действительно изменились.
+   *
+   * `baseline` — строки истории, прочитанные в этой же транзакции **до**
+   * мутатора (порядок — `seq, created_at, id`); `next` — история после
+   * мутатора с уже нормализованными `seq` (`1..n`, позиция) и выданными `ord`.
+   *
+   * Сопоставление — по доменному `id` (жадно, в порядке появления): так
+   * вставка/удаление в середине не «съедает» соседа, а неизменённые записи
+   * остаются со своим `message_uid`, `created_at` и `id`. Legacy-дубли `id`
+   * разводятся очередью (первая неиспользованная строка с тем же `id`), то
+   * есть дубликаты сохраняются, как и при полной замене.
+   *
+   * Порядок операций важен: сначала `DELETE` пропавших строк (освобождает
+   * позиции), затем увод `seq`-сдвигаемых строк в отрицательные значения
+   * (`UNIQUE (session_id, seq)` проверяется построчно — сдвиг одним `UPDATE`
+   * невозможен), затем точечные `UPDATE` по `message_uid` и `INSERT` новых
+   * позиций.
+   */
+  private async _writeMessagesDiff(
+    tx: PostgresExecutor,
+    sessionId: string,
+    baseline: MessageRow[],
+    next: Message[],
+  ): Promise<void> {
+    if (baseline.length === 0 && next.length === 0) return;
+
+    // Целевые строки: `seq` — позиция в массиве (`1..n`), как у полной записи.
+    const targets = next.map((message, index) => messageRow(message, sessionId, index + 1));
+
+    const byId = new Map<string, MessageRow[]>();
+    for (const row of baseline) {
+      const bucket = byId.get(row.id);
+      if (bucket) bucket.push(row);
+      else byId.set(row.id, [row]);
+    }
+
+    const matched = new Set<MessageRow>();
+    const updates: Array<{ row: MessageRow; index: number }> = [];
+    const inserts: number[] = [];
+
+    for (let index = 0; index < next.length; index++) {
+      const target = next[index]!;
+      const bucket = byId.get(target.id);
+      const row = bucket && bucket.length > 0 ? bucket.shift()! : undefined;
+      if (!row) {
+        inserts.push(index);
+        continue;
+      }
+      matched.add(row);
+      updates.push({ row, index });
+    }
+
+    const removed = baseline
+      .filter((row) => !matched.has(row))
+      .map((row) => row.message_uid ?? null)
+      .filter((uid): uid is string | number => uid !== null);
+
+    // 1. Пропавшие строки (укоротили/вырезали историю) — `DELETE` по PK.
+    if (removed.length > 0) {
+      await tx.query('DELETE FROM messages WHERE message_uid = ANY($1::bigint[])', [removed]);
+    }
+
+    // 2. Сдвигаемые позиции временно уводим в отрицательные `seq`: позиция
+    //    позиционна (`1..n`), а уникальность `(session_id, seq)` проверяется
+    //    построчно, поэтому сдвиг нельзя выполнить одним `UPDATE`.
+    const shifted = updates.filter(({ row, index }) => Number(row.seq) !== index + 1);
+    for (let offset = 0; offset < shifted.length; offset += INSERT_CHUNK_SIZE) {
+      const chunk = shifted.slice(offset, offset + INSERT_CHUNK_SIZE);
+      const valuesSql = chunk
+        .map((_item, rowIndex) => `($${rowIndex * 2 + 1}::bigint, $${rowIndex * 2 + 2}::integer)`)
+        .join(', ');
+      const params = chunk.flatMap(({ row, index }) => [row.message_uid ?? null, -(index + 1)]);
+      await tx.query(
+        `UPDATE messages AS m SET seq = v.seq FROM (VALUES ${valuesSql}) AS v(uid, seq) `
+          + 'WHERE m.message_uid = v.uid',
+        params,
+      );
+    }
+
+    // 3. Изменившиеся поля — точечный `UPDATE` по `message_uid`; неизменённые
+    //    строки не пишутся вовсе. Иммутабельные `id`/`created_at` сохраняются
+    //    от исходной строки; `seq` — позиционный, пишется вместе с диффом.
+    for (const { row, index } of updates) {
+      const target = targets[index]!;
+      // Снимок строки в той же сериализованной форме, что и целевая: сравнение
+      // не зависит от того, как домен разложил `content`/`parts` при чтении.
+      const current = messageRow(deserializeMessage(row), sessionId, Number(row.seq));
+      const changed = MESSAGE_FIELDS.filter(
+        (field) => field !== 'session_id' && !sameColumnValue(current[field], target[field]),
+      );
+      if (changed.length === 0) continue;
+
+      const params = rowValues(target, changed, MESSAGE_JSON_FIELDS);
+      const setSql = changed.map((field, paramIndex) => `${field} = $${paramIndex + 1}`).join(', ');
+      await tx.query(
+        `UPDATE messages SET ${setSql} WHERE message_uid = $${params.length + 1}`,
+        [...params, row.message_uid ?? null],
+      );
+    }
+
+    // 4. Новые позиции — `INSERT` с позиционным `seq` и выданным `ord`.
+    if (inserts.length > 0) {
+      await insertRows(
+        tx,
+        'messages',
+        MESSAGE_FIELDS,
+        inserts.map((index) => targets[index]!),
+        MESSAGE_JSON_FIELDS,
+      );
+    }
   }
 
   /**
@@ -716,7 +880,13 @@ export class PostgresSessionRepository implements SessionRepository {
   /**
    * Атомарная правка истории (порт `SessionRepository.mutateHistory`): свежий
    * полный документ читается **внутри транзакции** под advisory-локом, затем
-   * синхронный мутатор и полная замена child-наборов (как `save`).
+   * синхронный мутатор и запись child-наборов. История пишется **диффом**
+   * относительно прочитанного снимка (`_writeMessagesDiff`, ADR-148 этап 1):
+   * изменившиеся строки — `UPDATE` по `message_uid`, новые — `INSERT`,
+   * пропавшие — `DELETE`; неизменённые строки не пишутся вовсе (раньше путь
+   * удалял и вставлял заново всю историю — O(длины) на каждую правку).
+   * `session_references`/`checkpoints`/`sticky_notes` остаются полной заменой
+   * (они малы).
    *
    * `seq` нормализуется позиционно `1..n`; `ord` не перенумеровывается.
    * `expectMaxOrd` проверяется по свежему снимку; `shouldWrite === false` —
@@ -731,8 +901,9 @@ export class PostgresSessionRepository implements SessionRepository {
     return this._connection.withTransaction(async (tx) => {
       await this._lockSession(tx, sessionId);
 
-      const session = await this._loadSessionInTx(tx, sessionId);
-      if (!session) return { ok: false, reason: 'not_found' };
+      const loaded = await this._loadSessionInTx(tx, sessionId);
+      if (!loaded) return { ok: false, reason: 'not_found' };
+      const { session, messageRows: baselineMessages } = loaded;
       if (opts?.expectMaxOrd !== undefined && maxOrdOf(session.messages) > opts.expectMaxOrd) {
         return { ok: false, reason: 'stale' };
       }
@@ -748,7 +919,7 @@ export class PostgresSessionRepository implements SessionRepository {
       // `touchUpdatedAt:false` — служебная запись истории не «оживляет» сессию:
       // `updated_at` пишется как прочитан (паритет с file/memory).
       if (opts?.touchUpdatedAt !== false) session.updatedAt = nowISO();
-      await this._writeSession(tx, session);
+      await this._writeSession(tx, session, { baselineMessages });
       return { ok: true, value };
     });
   }
@@ -960,13 +1131,21 @@ export class PostgresSessionRepository implements SessionRepository {
   /**
    * Полный документ сессии внутри готовой транзакции (для `mutateHistory`).
    * Чтение — тем же кодом, что у `load`; лок уже держит вызывающий.
+   *
+   * Возвращает и **строки** `messages` снимка (`message_uid`/`seq`): они нужны
+   * диффной записи истории (`_writeMessagesDiff`, ADR-148 этап 1) — без них
+   * пришлось бы читать таблицу повторно.
    */
-  private async _loadSessionInTx(tx: PostgresExecutor, sessionId: string): Promise<Session | null> {
+  private async _loadSessionInTx(
+    tx: PostgresExecutor,
+    sessionId: string,
+  ): Promise<{ session: Session; messageRows: MessageRow[] } | null> {
     const rows = await tx.query<SessionRow>('SELECT * FROM sessions WHERE id = $1', [sessionId]);
     const row = rows[0];
     if (!row) return null;
     const children = await this._loadChildren([sessionId], tx, true);
-    return deserializeSession(row, children.get(sessionId) ?? emptySessionChildren());
+    const bucket = children.get(sessionId) ?? emptySessionChildren();
+    return { session: deserializeSession(row, bucket), messageRows: bucket.messages };
   }
 
   /**

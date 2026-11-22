@@ -1033,6 +1033,165 @@ export function describeSessionRepository(
       expect(loaded!.messages.map((m) => m.seq)).toEqual([1, 2, 3, 4]);
     });
 
+    it('ADR-148: мутация одной записи не переписывает остальные (id/seq/ord/createdAt/контент соседей те же)', async () => {
+      const { repo } = await make();
+      const created = '2024-03-03T00:00:00.000Z';
+      const messages = [0, 1, 2, 3, 4].map((index) => ({
+        ...makeMessage(`сообщение-${index}`),
+        id: `keep-${index}`,
+        seq: index + 1,
+        ord: index + 1,
+        // Одинаковое время создания: важно, чтобы соседи не «переезжали» и
+        // порядок оставался однозначным (ORDER BY seq).
+        createdAt: created,
+      }));
+      await repo.save(makeSession({ id: 'history-diff-one', messages }));
+
+      const before = await repo.load('history-diff-one');
+      await repo.mutateHistory('history-diff-one', (session) => {
+        const target = session.messages[2]!;
+        target.content = 'правка';
+        target.parts = [makeTextPart('правка')];
+      });
+      const after = await repo.load('history-diff-one');
+
+      // Изменилась ровно одна запись — и только её содержимое.
+      expect(after!.messages.map((m) => m.content)).toEqual([
+        'сообщение-0', 'сообщение-1', 'правка', 'сообщение-3', 'сообщение-4',
+      ]);
+      // Соседи — те же объекты: `id`/`seq`/`ord`/`createdAt`/`content` не менялись.
+      for (const index of [0, 1, 3, 4]) {
+        expect(after!.messages[index]).toMatchObject({
+          id: before!.messages[index]!.id,
+          seq: before!.messages[index]!.seq,
+          ord: before!.messages[index]!.ord,
+          createdAt: created,
+          content: before!.messages[index]!.content,
+        });
+      }
+      // Позиции всё ещё позиционны `1..n`, `ord` не перенумерован.
+      expect(after!.messages.map((m) => m.seq)).toEqual([1, 2, 3, 4, 5]);
+      expect(after!.messages.map((m) => m.ord)).toEqual([1, 2, 3, 4, 5]);
+    });
+
+    it('ADR-148: неизменённая история — те же записи (id/seq/ord/createdAt/контент)', async () => {
+      const { repo } = await make();
+      const created = '2024-04-04T00:00:00.000Z';
+      await repo.save(makeSession({
+        id: 'history-diff-noop',
+        messages: [0, 1, 2].map((index) => ({
+          ...makeMessage(`запись-${index}`),
+          id: `noop-${index}`,
+          seq: index + 1,
+          ord: index + 1,
+          createdAt: created,
+        })),
+      }));
+      const before = await repo.load('history-diff-noop');
+
+      // Мутатор не трогает историю (только метаданные сессии).
+      await repo.mutateHistory('history-diff-noop', (session) => {
+        session.title = 'переименована';
+      });
+
+      const after = await repo.load('history-diff-noop');
+      expect(after!.title).toBe('переименована');
+      // (В PostgreSQL — ноль записанных строк истории: отдельный тест драйвера.)
+      expect(after!.messages.map((m) => ({
+        id: m.id, seq: m.seq, ord: m.ord, createdAt: m.createdAt, content: m.content,
+      }))).toEqual(before!.messages.map((m) => ({
+        id: m.id, seq: m.seq, ord: m.ord, createdAt: m.createdAt, content: m.content,
+      })));
+    });
+
+    it('ADR-148: вставка в середину истории — позиции позиционные, ord не перенумеровывается', async () => {
+      const { repo } = await make();
+      await repo.save(makeSession({
+        id: 'history-diff-insert',
+        messages: [0, 1, 2].map((index) => ({
+          ...makeMessage(`запись-${index}`),
+          id: `insert-${index}`,
+          seq: index + 1,
+          ord: index + 1,
+        })),
+      }));
+
+      const added = { ...makeMessage('вставка'), id: 'insert-new', seq: 0 };
+      delete (added as { ord?: number }).ord;
+      await repo.mutateHistory('history-diff-insert', (session) => {
+        session.messages.splice(1, 0, added);
+      });
+
+      const loaded = await repo.load('history-diff-insert');
+      expect(loaded!.messages.map((m) => m.id)).toEqual([
+        'insert-0', 'insert-new', 'insert-1', 'insert-2',
+      ]);
+      expect(loaded!.messages.map((m) => m.seq)).toEqual([1, 2, 3, 4]);
+      // Ранее выданные `ord` не перенумерованы, вставка получила следующий.
+      expect(loaded!.messages.map((m) => m.ord)).toEqual([1, 4, 2, 3]);
+    });
+
+    it('ADR-148: удаление из середины и укорочение истории', async () => {
+      const { repo } = await make();
+      await repo.save(makeSession({
+        id: 'history-diff-cut',
+        messages: [0, 1, 2, 3].map((index) => ({
+          ...makeMessage(`запись-${index}`),
+          id: `cut-${index}`,
+          seq: index + 1,
+          ord: index + 1,
+        })),
+      }));
+
+      // Удаление из середины.
+      await repo.mutateHistory('history-diff-cut', (session) => {
+        session.messages.splice(1, 1);
+      });
+      let loaded = await repo.load('history-diff-cut');
+      expect(loaded!.messages.map((m) => m.id)).toEqual(['cut-0', 'cut-2', 'cut-3']);
+      expect(loaded!.messages.map((m) => m.seq)).toEqual([1, 2, 3]);
+      expect(loaded!.messages.map((m) => m.ord)).toEqual([1, 3, 4]);
+
+      // Укорочение истории (срез хвоста).
+      await repo.mutateHistory('history-diff-cut', (session) => {
+        session.messages = session.messages.slice(0, 1);
+      });
+      loaded = await repo.load('history-diff-cut');
+      expect(loaded!.messages.map((m) => m.id)).toEqual(['cut-0']);
+      expect(loaded!.messages[0]!.content).toBe('запись-0');
+
+      // Пустая история — тоже валидное состояние записи.
+      await repo.mutateHistory('history-diff-cut', (session) => {
+        session.messages = [];
+      });
+      loaded = await repo.load('history-diff-cut');
+      expect(loaded!.messages).toEqual([]);
+    });
+
+    it('ADR-148: legacy-дубли `id` сохраняются при правке одного из них', async () => {
+      const { repo } = await make();
+      await repo.save(makeSession({
+        id: 'history-diff-dups',
+        messages: [
+          { ...makeMessage('первый'), id: 'dup', seq: 1, ord: 1 },
+          { ...makeMessage('второй'), id: 'dup', seq: 2, ord: 2 },
+        ],
+      }));
+
+      await repo.mutateHistory('history-diff-dups', (session) => {
+        const target = session.messages[1]!;
+        target.content = 'второй обновлён';
+        target.parts = [makeTextPart('второй обновлён')];
+      });
+
+      const loaded = await repo.load('history-diff-dups');
+      // Оба дубликата на месте (правка не схлопнула записи по `id`).
+      expect(loaded!.messages).toHaveLength(2);
+      expect(loaded!.messages.map((m) => m.id)).toEqual(['dup', 'dup']);
+      expect(loaded!.messages.map((m) => m.content)).toEqual(['первый', 'второй обновлён']);
+      expect(loaded!.messages.map((m) => m.ord)).toEqual([1, 2]);
+    });
+
     it('mutateHistory ∥ appendMessage (20 итераций): append не теряются, seq 1..n, ord уникальны, пары tool целы', async () => {
       const { repo } = await make();
       const assistant = {
