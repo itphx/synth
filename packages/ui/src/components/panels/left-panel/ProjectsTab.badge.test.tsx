@@ -86,7 +86,7 @@ import { useChatStore } from '@/stores/chatStore'
 import { usePermissionStore } from '@/stores/permissionStore'
 import { useNotificationStore } from '@/stores/notificationStore'
 import { turnKey } from '@/lib/sessionBadgeState'
-import { lastEventAtBySession } from '@/stores/transportStore'
+import { lastEventAtBySession, lastTurnEventAtBySession } from '@/stores/transportStore'
 import { STALE_TURN_SILENCE_MS } from '@/hooks/useStaleTurnGuard'
 import { useProcessesStore } from '@/stores/processesStore'
 import { useTerminalsStore } from '@/stores/terminalsStore'
@@ -233,9 +233,11 @@ beforeEach(() => {
 
   useProjectsStore.setState({ projects: [], loading: false, error: null })
   useChatStore.setState({ turnBySession: {}, queueBySession: {} })
-  // Живость локального хода считается по последнему событию сессии — метка
-  // глобальная и живёт между тестами.
+  // Живость локального хода считается по последнему **событию хода** (метка
+  // любого события ход не оживляет) — обе метки глобальные и живут между
+  // тестами.
   lastEventAtBySession.clear()
+  lastTurnEventAtBySession.clear()
   usePermissionStore.setState({ requestsBySession: {} })
   // Метки «просмотрено» — локальные и живут дольше одного теста.
   useNotificationStore.setState({ sessionUnread: {}, ackedTurnBySession: {} })
@@ -604,6 +606,43 @@ describe('ProjectsTab — мигание только по живому подт
 
     const dot = statusDot(sessionNode(container, 's1'))
     expect(dot).not.toBeNull()
+    expect(dot!.classList.contains('animate-notification-blink')).toBe(true)
+  })
+
+  /**
+   * Регресс владельца (второй виток): после остановки хода точка мигала дальше
+   * потому, что фоновые события (`process.*`, `child.*`, `terminal.*`, `timer.*`,
+   * `fs.changed`) стирали тишину — она считалась от метки **любого** кадра канала.
+   *
+   * Теперь живость хода — только по событиям хода: фон идёт, а тишина хода растёт.
+   */
+  it('ход, «оживляемый» только фоновыми событиями: точка статичная, без мигания', async () => {
+    setSessions([session('s1', { activity: { type: 'busy', turnId: 't1' } })])
+    setTurn(STALE_TURN_SILENCE_MS + 60_000)
+    // Фоновый кадр только что (метка «любого события» свежая)…
+    lastEventAtBySession.set('s1', Date.now())
+    // …а последнее событие **хода** — давно (старше порога сторожа).
+    lastTurnEventAtBySession.set('s1', Date.now() - (STALE_TURN_SILENCE_MS + 60_000))
+    const container = await renderTree()
+
+    const dot = statusDot(sessionNode(container, 's1'))
+    expect(dot).not.toBeNull()
+    // Сервер говорит `busy` — точка информационная и статичная.
+    expect(dot!.classList.contains('bg-status-info')).toBe(true)
+    expect(dot!.classList.contains('animate-notification-blink')).toBe(false)
+  })
+
+  it('свежее событие хода: та же сессия снова `busy-live`', async () => {
+    setSessions([session('s1', { activity: { type: 'busy', turnId: 't1' } })])
+    setTurn(STALE_TURN_SILENCE_MS + 60_000)
+    lastEventAtBySession.set('s1', Date.now() - (STALE_TURN_SILENCE_MS + 60_000))
+    // Ход подал признак жизни только что (`part.delta`/`step.started`/…).
+    lastTurnEventAtBySession.set('s1', Date.now())
+    const container = await renderTree()
+
+    const dot = statusDot(sessionNode(container, 's1'))
+    expect(dot).not.toBeNull()
+    expect(dot!.classList.contains('bg-status-info')).toBe(true)
     expect(dot!.classList.contains('animate-notification-blink')).toBe(true)
   })
 })

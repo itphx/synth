@@ -1427,17 +1427,138 @@ const lastEventSeqBySession = new Map<string, number>()
 const INSTANCE_CHANNEL_ID = 'instance'
 
 /**
- * Метка **последнего живого события** по каналу сессии (`Date.now()`, мс).
+ * Метка **любого** события канала сессии (`Date.now()`, мс).
  *
- * Пишется в самом начале диспетчера — до любых ранних `return` (событий сессии
- * много: `turn.*`, `step.*`, `part.delta`, `tool_call.*`, `subagent.progress`,
- * `message.*`). По ней считается «тишина» хода: сколько времени сервер молчит
- * посреди локально идущего хода. Тишина > порога — ход **возможно** завис, и
- * рантайм-сторож (`hooks/useStaleTurnGuard`) сверяется с серверным `activity`.
+ * Пишется в самом начале диспетчера — до любых ранних `return`, поэтому её
+ * двигает **любой** кадр канала: и `part.delta` (событие хода), и
+ * `process.started`/`child.*`/`terminal.updated`/`timer.fired`/`fs.changed`
+ * (фоновая работа), и `session.*`/`plan.*`/`queue.*` (инстансные и проектные
+ * мутации).
+ *
+ * **Для суждения о живости хода метка НЕ годится** (и не должна использоваться):
+ * фоновые семейства идут и после остановки хода, их «свежесть» не означает, что
+ * ход жив. Из этой метки когда-то считалась «тишина» — итог: точка сессии в
+ * дереве мигала вечно, а сторож зависших ходов не срабатывал никогда (его
+ * предусловие «тишина > порога» не выполнялось). Живость хода — только по
+ * {@link lastTurnEventAtBySession} / {@link sessionSilenceMs}.
+ *
+ * Решений по **чужому** терминальному событию на ней больше **нет** (был
+ * `prevEventAt` в диспетчере): фоновая работа двигает её постоянно, поэтому
+ * «тишина» по ней почти нулевая и терминал потерянного хода считался бы
+ * «опоздавшим» — тот же класс бага, что у индикатора. Там теперь берётся метка
+ * хода (см. `prevTurnEventAt`).
+ *
+ * Остаётся как **диагностическая** метка (наблюдение за каналом, тесты) —
+ * пишется по-прежнему на каждом кадре.
+ */
+export const lastEventAtBySession = new Map<string, number>()
+
+/**
+ * Метка **последнего события хода** по каналу сессии (`Date.now()`, мс).
+ *
+ * В отличие от {@link lastEventAtBySession} двигается только событиями хода
+ * (см. {@link isTurnEvent}): семейства `turn.*`, `stream.*`/`stream_*`,
+ * `step.*`/`step_*`, `part.*`, `tool_call.*`/`tool_call_*`,
+ * `subagent.*`/`subagent_*` — либо любым событием, чей `turn_id`/`stream_id`
+ * совпал с активным ходом сессии.
+ *
+ * Фоновая и инстансная работа (`process.*`, `child.*`, `terminal.*`,
+ * `timer.*`, `alarm.*`, `fs.changed`, `session.*`, `project.*`, `plan.*`,
+ * `queue.*`, `permission.*`, `mcp.*`, `skills.*`, `models.*`, `pipeline.*`,
+ * `agents.*`) её **не** продлевает: прогон в фоне, терминал или таймер — это не
+ * «сервер ещё работает над ходом».
  *
  * Экспортируется для сторожа и тестов (сброс между кейсами).
  */
-export const lastEventAtBySession = new Map<string, number>()
+export const lastTurnEventAtBySession = new Map<string, number>()
+
+/**
+ * Семейства типов событий **хода** — то, что доказывает «сервер ещё работает
+ * над этим ходом».
+ *
+ * Подчёркивания в списке не случайны: часть событий приходит в старом формате
+ * (`stream_ended`, `stream_error`, `tool_call_started`, `subagent_progress`,
+ * `subagent_retry`) — в диспетчере они алиасы точек с точкой.
+ */
+const TURN_EVENT_PREFIXES = [
+  'turn.',
+  'stream.',
+  'stream_',
+  'step.',
+  'step_',
+  'part.',
+  'tool_call.',
+  'tool_call_',
+  'subagent.',
+  'subagent_',
+] as const
+
+/**
+ * Семейства событий, которые живость хода **не** продлевают (явный запрет).
+ *
+ * Проверяется **раньше** правил хода — намеренно: запрет должен оставаться в
+ * силе, даже если в payload такого события окажется идентичность хода
+ * (`session.updated` несёт `turnId`/`streamId` внутри `activity`, фоновые
+ * прогоны — свои id). `fs.changed` — отдельным точным сравнением (у него нет
+ * точки в имени).
+ */
+const NON_TURN_EVENT_PREFIXES = [
+  'process.',
+  'child.',
+  'terminal.',
+  'timer.',
+  'alarm.',
+  'session.',
+  'project.',
+  'plan.',
+  'queue.',
+  'permission.',
+  'mcp.',
+  'skills.',
+  'models.',
+  'pipeline.',
+  'agents.',
+] as const
+
+/**
+ * Событие **хода** ли (`ADR-118 §5`)? Только такие продлевают живость хода.
+ *
+ * Правила по порядку:
+ *
+ * 1. явный запрет — семейства фоновой работы и инстансных мутаций
+ *    ({@link NON_TURN_EVENT_PREFIXES}, `fs.changed`);
+ * 2. совпадение идентичности хода: `turn_id`/`turnId` или
+ *    `stream_id`/`streamId` в payload равен активному ходу сессии. Это правило
+ *    ловит адресные события, чей тип сам по себе ничего не говорит (например
+ *    `message.delivered` с `stream_id` текущего хода);
+ * 3. семейство типа — {@link TURN_EVENT_PREFIXES}.
+ *
+ * Правило 2 **не** применяется к запрещённым семействам: у `session.updated`
+ * снимок `activity` тоже несёт `turnId`/`streamId`, но это не событие хода.
+ *
+ * `message.*` правилом 3 не покрыт сознательно: реплика другого клиента — не
+ * доказательство того, что наш ход жив (её приносит обычная запись сообщения),
+ * поэтому живость она продлевает только по совпадению id хода (правило 2).
+ */
+function isTurnEvent(type: string, payload: Record<string, unknown>, sid: string): boolean {
+  for (const prefix of NON_TURN_EVENT_PREFIXES) {
+    if (type.startsWith(prefix)) return false
+  }
+  if (type === 'fs.changed') return false
+
+  const turn = useChatStore.getState().turnBySession[sid]
+  if (turn) {
+    const turnId = asNonEmptyString(payload.turn_id) || asNonEmptyString(payload.turnId)
+    if (turnId && turnId === turn.turnId) return true
+    const streamId = asNonEmptyString(payload.stream_id) || asNonEmptyString(payload.streamId)
+    if (streamId && turn.streamId && streamId === turn.streamId) return true
+  }
+
+  for (const prefix of TURN_EVENT_PREFIXES) {
+    if (type.startsWith(prefix)) return true
+  }
+  return false
+}
 
 /**
  * Порог «ход только что стартовал» (мс): в этом окне закрытие хода по
@@ -1462,15 +1583,27 @@ export const TURN_START_GRACE_MS = 5000
 export const TURN_FOREIGN_TERMINAL_SILENCE_MS = 5000
 
 /**
- * Тишина по сессии (мс): от последнего живого события, но не раньше старта
- * хода (метка события могла остаться от предыдущего хода).
+ * Тишина **хода** (мс): от последнего события хода, но не раньше старта хода
+ * (метка события могла остаться от предыдущего хода).
  *
- * `Number.POSITIVE_INFINITY` — ни события, ни метки старта нет: судить о
+ * Считается только по событиям хода ({@link lastTurnEventAtBySession}), а не по
+ * любому кадру канала. Раньше бралась метка любого события — и фоновые семейства
+ * (`process.*`, `child.*`, `terminal.*`, `timer.*`, `fs.changed`) стирали тишину
+ * самим фактом своей работы: точка сессии в дереве мигала вечно, а сторож
+ * зависших ходов (`hooks/useStaleTurnGuard`) не срабатывал, потому что его
+ * предусловие — «тишина больше порога» — не выполнялось никогда.
+ *
+ * `subagent.progress` приходит с `stream_id` **родителя** только при блокирующем
+ * сабагенте; после detach публикация становится no-op
+ * (`packages/core/src/engine/tools/task/detachable.ts`), поэтому фоновый прогон
+ * живость хода не продлевает — так и задумано.
+ *
+ * `Number.POSITIVE_INFINITY` — ни события хода, ни метки старта нет: судить о
  * живости нечем, ход считается давно молчащим (закрывать можно).
  */
 export function sessionSilenceMs(sid: string, now: number = Date.now()): number {
   const turn = useChatStore.getState().turnBySession[sid]
-  const since = Math.max(lastEventAtBySession.get(sid) ?? 0, turn?.startedAt ?? 0)
+  const since = Math.max(lastTurnEventAtBySession.get(sid) ?? 0, turn?.startedAt ?? 0)
   if (since <= 0) return Number.POSITIVE_INFINITY
   return Math.max(0, now - since)
 }
@@ -2040,12 +2173,29 @@ export function createDispatcher(): EventDispatcher {
       if (event.eventSeq > prev) lastEventSeqBySession.set(sid, event.eventSeq)
     }
 
-    // Метка живости сессии (ADR-118 §5): пишется на **каждом** событии сессии,
-    // тоже до ранних `return` — по ней сторож отличает идущий ход от зависшего.
-    // Предыдущее значение нужно решению по чужому терминалу: своё событие уже
-    // «освежило» бы тишину и любой чужой терминал выглядел бы опоздавшим.
-    const prevEventAt = sid ? lastEventAtBySession.get(sid) : undefined
+    // Метка **любого** события сессии (ADR-118 §5): пишется на каждом кадре,
+    // тоже до ранних `return`. Для суждения о живости хода она не годится (см.
+    // `lastEventAtBySession`), и решений по чужому терминалу на ней тоже нет:
+    // фоновые семейства (`process.*`, `terminal.*`, `timer.*`, `fs.changed`)
+    // двигают её постоянно, «тишина» по ней почти нулевая — терминал
+    // потерянного хода выглядел бы опоздавшим и ход не закрылся бы никогда.
     if (sid && sid !== INSTANCE_CHANNEL_ID) lastEventAtBySession.set(sid, Date.now())
+
+    // Предыдущее значение метки **хода** — снимаем строго **до** записи новой
+    // (ниже): чужой терминал (`stream.error`/`turn.finished` с чужим id) сам
+    // принадлежит семейству событий хода и тоже «освежает» метку, поэтому
+    // сравнивать пришлось бы событие с самим собой (тишина всегда 0).
+    const prevTurnEventAt = sid ? lastTurnEventAtBySession.get(sid) : undefined
+
+    // Метка живости **хода** (ADR-118 §5): источник «тишины» для сторожа, для
+    // мигания точки в дереве и для решения по чужому терминалу (см.
+    // `prevTurnEventAt`). Двигается только событиями хода — фоновая работа
+    // (`process.*`, `child.*`, `terminal.*`, `timer.*`, `fs.changed`) ход не
+    // оживляет, иначе индикатор мигал бы после остановки хода вечно, а
+    // потерянный собственный терминал маскировался бы фоновыми кадрами.
+    if (sid && sid !== INSTANCE_CHANNEL_ID && isTurnEvent(type, payload, sid)) {
+      lastTurnEventAtBySession.set(sid, Date.now())
+    }
 
     // ADR-101 §2.12.3: события прогона пайплайна (`pipeline.run.*`) публикуются
     // в **инстансный** канал шины — у них нет сессии (`sessionId` = 'instance'
@@ -2529,6 +2679,11 @@ export function createDispatcher(): EventDispatcher {
      * если терминал чужого потока пришёл, а свой ход молчит дольше
      * `TURN_FOREIGN_TERMINAL_SILENCE_MS`, собственный терминал потерян и сервер
      * ушёл вперёд — ход закрываем (с отладочной строкой в лог).
+     *
+     * Молчание считается по метке **событий хода** и её предыдущему значению
+     * (`prevTurnEventAt`): фоновая работа канал оживляет, ход — нет, иначе
+     * идущий в фоне прогон/терминал маскировал бы потерянный терминал (тот же
+     * класс бага, что у мигающего индикатора).
      */
     const closeTurnOnTerminal = (
       streamId: string | undefined,
@@ -2537,8 +2692,12 @@ export function createDispatcher(): EventDispatcher {
       const turn = useChatStore.getState().turnBySession[sid]
       if (!turn || turn.status !== 'streaming') return
       if (streamId && turn.streamId && turn.streamId !== streamId) {
-        // Своё событие уже обновило метку живости — судим по предыдущей.
-        const silence = Date.now() - Math.max(prevEventAt ?? 0, turn.startedAt ?? 0)
+        // Судим по **метке хода** и по её **предыдущему** значению: этот чужой
+        // терминал — сам событие семейства хода и уже «освежил» метку (с новой
+        // тишина была бы нулевой), а фоновая работа (`process.*`,
+        // `terminal.*`, `fs.changed`) метку хода не двигает и потерянный
+        // собственный терминал не маскирует.
+        const silence = Date.now() - Math.max(prevTurnEventAt ?? 0, turn.startedAt ?? 0)
         if (silence > TURN_FOREIGN_TERMINAL_SILENCE_MS) {
           closeHungTurn(sid, status, `терминал чужого потока ${streamId}`)
         } else {
@@ -2706,7 +2865,11 @@ export function createDispatcher(): EventDispatcher {
         // хода (догон), текущий не трогаем и пишем отладочную строку.
         const active = useChatStore.getState().turnBySession[sid]
         if (active && active.status === 'streaming' && active.turnId !== turnId) {
-          const silence = Date.now() - Math.max(prevEventAt ?? 0, active.startedAt ?? 0)
+          // Тишина — по метке **хода** и её **предыдущему** значению (чужой
+          // `turn.finished` — тоже событие хода и сам освежает метку; с новой
+          // тишина была бы нулевой). Фоновая работа метку хода не двигает —
+          // идущий в фоне прогон/терминал потерянный терминал не маскирует.
+          const silence = Date.now() - Math.max(prevTurnEventAt ?? 0, active.startedAt ?? 0)
           if (silence > TURN_FOREIGN_TERMINAL_SILENCE_MS) {
             closeHungTurn(sid, status, `turn.finished чужого хода ${turnId}`)
           } else {

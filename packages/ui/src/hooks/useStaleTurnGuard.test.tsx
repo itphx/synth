@@ -4,7 +4,8 @@
  * Индикатор «идёт работа» берётся из живого стора (`turnBySession.status`).
  * Если терминальное событие потерялось, а сервер уже закончил ход, сторож
  * сверяется с `GET /sessions/:id` (`activity.idle` + пустой `status.blocked`) и
- * закрывает ход; при недоступном сервере — по жёсткому таймауту тишины.
+ * закрывает ход; при недоступном сервере — по жёсткому таймауту тишины **хода**
+ * (события фоновой работы её не сбрасывают).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act } from 'react'
@@ -23,7 +24,7 @@ import {
   STALE_TURN_SILENCE_MS,
   STALE_TURN_TIMEOUT_MS,
 } from './useStaleTurnGuard'
-import { lastEventAtBySession } from '@/stores/transportStore'
+import { createDispatcher, lastEventAtBySession, lastTurnEventAtBySession } from '@/stores/transportStore'
 import { useChatStore } from '@/stores/chatStore'
 import { resetChatStore } from '@/stores/testUtils'
 
@@ -32,9 +33,11 @@ import { resetChatStore } from '@/stores/testUtils'
 const SESSION = 's1'
 const T0 = new Date('2026-11-20T10:00:00.000Z').getTime()
 
-/** Ход, которому `silenceMs` миллисекунд тишины (событий не было). */
+/** Ход, которому `silenceMs` миллисекунд тишины (событий **хода** не было). */
 function seedHungTurn(silenceMs: number): void {
-  lastEventAtBySession.set(SESSION, T0 - silenceMs)
+  // Тишину хода считает только метка событий хода (`lastTurnEventAtBySession`):
+  // события фоновой работы её не двигают (`transportStore.isTurnEvent`).
+  lastTurnEventAtBySession.set(SESSION, T0 - silenceMs)
   useChatStore.getState().startTurn(SESSION, { turnId: 't-1', status: 'streaming' })
   // `startTurn` ставит метку «сейчас» — сдвигаем её в прошлое: ход давно идёт.
   useChatStore.getState().patchTurn(SESSION, { startedAt: T0 - silenceMs })
@@ -50,6 +53,7 @@ beforeEach(() => {
   vi.setSystemTime(T0)
   resetChatStore()
   lastEventAtBySession.clear()
+  lastTurnEventAtBySession.clear()
   apiMocks.getSession.mockResolvedValue({ id: SESSION, activity: { type: 'idle' }, status: { blocked: null } })
 })
 
@@ -123,6 +127,61 @@ describe('runStaleTurnGuardTick', () => {
 
     expect(getSession).not.toHaveBeenCalled()
     expect(turn()?.status).toBe('completed')
+  })
+
+  /**
+   * Регресс владельца: фоновая работа идёт и после остановки хода, поэтому
+   * тишину хода она сбрасывать не должна — иначе сторож не сработает никогда.
+   */
+  it('только события фоновой работы при тишине хода → ход закрывается', async () => {
+    seedHungTurn(STALE_TURN_SILENCE_MS + 10_000)
+    // Фоновые кадры приходят только что: по старой семантике («тишина любого
+    // события») они бы «оживили» ход и тик промолчал бы.
+    lastEventAtBySession.set(SESSION, T0)
+    const getSession = vi.fn(async () => ({ activity: { type: 'idle' }, status: { blocked: null } }))
+
+    await runStaleTurnGuardTick({ getSession })
+
+    expect(getSession).toHaveBeenCalledWith(SESSION)
+    expect(turn()?.status).toBe('stopped')
+  })
+
+  it('свежие события хода тик не будят (тишины нет)', async () => {
+    seedHungTurn(STALE_TURN_SILENCE_MS - 1000)
+    // Свежее событие хода — тишина небольшая; метка любого события тоже свежая.
+    lastEventAtBySession.set(SESSION, T0)
+    const getSession = vi.fn()
+
+    await runStaleTurnGuardTick({ getSession })
+
+    expect(getSession).not.toHaveBeenCalled()
+    expect(turn()?.status).toBe('streaming')
+  })
+
+  /**
+   * Сквозной регресс (диспетчер → сторож): фоновая работа идёт прямо сейчас,
+   * ход молчит с момента старта — тик обязан спросить сервер и закрыть ход.
+   *
+   * До фикса кадр `process.started` стирал тишину (метка любого события), и
+   * сторож не срабатывал никогда.
+   */
+  it('фон идёт, ход молчит → сторож закрывает ход', async () => {
+    useChatStore.getState().startTurn(SESSION, { turnId: 't-1', status: 'streaming' })
+    useChatStore.getState().patchTurn(SESSION, { startedAt: T0 - (STALE_TURN_SILENCE_MS + 10_000) })
+    // Фоновый кадр — «сейчас» (так делал бы живой процесс в фоне).
+    createDispatcher()({
+      type: 'process.started',
+      session_id: SESSION,
+      data: { background_run_id: 'bgr_1', session_id: SESSION, command: 'npm run build' },
+    } as never)
+    expect(lastEventAtBySession.get(SESSION)).toBe(T0)
+    expect(lastTurnEventAtBySession.get(SESSION)).toBeUndefined()
+
+    const getSession = vi.fn(async () => ({ activity: { type: 'idle' }, status: { blocked: null } }))
+    await runStaleTurnGuardTick({ getSession })
+
+    expect(getSession).toHaveBeenCalledWith(SESSION)
+    expect(turn()?.status).toBe('stopped')
   })
 })
 

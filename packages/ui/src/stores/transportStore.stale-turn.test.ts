@@ -31,6 +31,7 @@ import {
   closeHungTurn,
   createDispatcher,
   lastEventAtBySession,
+  lastTurnEventAtBySession,
   sessionSilenceMs,
   TURN_START_GRACE_MS,
   TURN_FOREIGN_TERMINAL_SILENCE_MS,
@@ -74,6 +75,7 @@ beforeEach(() => {
   vi.setSystemTime(T0)
   resetChatStore()
   lastEventAtBySession.clear()
+  lastTurnEventAtBySession.clear()
   apiMocks.getSession.mockResolvedValue({ id: SESSION, messages: [], activity: { type: 'idle' } })
   apiMocks.getSessionMessages.mockResolvedValue({ session_id: SESSION, messages: [] })
   apiMocks.getStickyNotes.mockResolvedValue({ notes: [] })
@@ -217,14 +219,18 @@ describe('(г) ошибка после серии stream.retry', () => {
 })
 
 describe('учёт живости сессии (lastEventAtBySession)', () => {
-  it('любое событие сессии обновляет метку и сбрасывает тишину', () => {
+  it('событие хода обновляет обе метки и сбрасывает тишину', () => {
     startTurn()
     vi.setSystemTime(T0 + 60_000)
     dispatch(event('part.delta', {
       turnId: 't-1', messageId: 'a-1', partId: 'msg:text:0', field: 'text', delta: 'x',
     }))
 
+    // Метка «любого кадра» — для решения по чужому терминалу…
     expect(lastEventAtBySession.get(SESSION)).toBe(T0 + 60_000)
+    // …а тишину хода считает только метка событий хода (см. контракт
+    // в `transportStore.turn-liveness.test.ts`).
+    expect(lastTurnEventAtBySession.get(SESSION)).toBe(T0 + 60_000)
     expect(sessionSilenceMs(SESSION)).toBe(0)
   })
 

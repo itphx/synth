@@ -522,6 +522,17 @@ stateDiagram-v2
 восстановление хода и плашка у реплики; собственных предикатов в этих местах не заводить. Флаг
 поднимает и вызов инструмента (`tool_call.started`).
 
+**Живость хода считается только по событиям хода.** Событием хода считается тип из семейств
+`turn.*`, `stream.*`/`stream_*`, `step.*`/`step_*`, `part.*`, `tool_call.*`/`tool_call_*`,
+`subagent.*`/`subagent_*` — либо любое событие, чей `turn_id`/`stream_id` совпал с активным ходом
+сессии (`transportStore.isTurnEvent` → `lastTurnEventAtBySession`). События фоновой работы
+(`process.*`, `child.*`, `terminal.*`, `timer.*`, `alarm.*`, `fs.changed`) и инстансные/проектные
+события (`session.*`, `project.*`, `plan.*`, `queue.*`, `permission.*`, `mcp.*`, `skills.*`,
+`models.*`, `pipeline.*`, `agents.*`) живость хода **не** продлевают — иначе точка сессии в дереве
+мигала бы по фону и после остановки хода. Тишина хода больше **120 с** (`STALE_TURN_SILENCE_MS`)
+снимает мигание (`busy-live` → статичный `busy`) и включает сторож зависших ходов
+(`hooks/useStaleTurnGuard`: сверка с серверным `activity` → закрытие хода при `idle` без `blocked`).
+
 ### 6.3 Группировка, сегменты и части
 
 - Сообщения сортируются по **`ord`** (`sortMessagesByOrd`): у обоих есть `ord` — по нему, tie-break
@@ -677,6 +688,10 @@ assistant-сообщение хода**, `seedInFlightToolParts` сеет live-�
 8. **`discard: true` — сегмента нет.** `step.finished` с `discard` снимает живой сегмент шага
    вместе с его частями (`discardLiveMessage`, по образцу `message.deleted`): сообщения нет в
    истории, значит ни статус, ни `usage`, ни `mergeHistory` к нему не применяются.
+9. **Живость хода — только по событиям хода.** Индикатор `busy-live` (и сторож зависших ходов)
+   живёт на метке последнего события **хода** (`lastTurnEventAtBySession`), а не на метке любого
+   кадра канала: фоновая работа (`process.*`, `child.*`, `terminal.*`, `timer.*`, `fs.changed`) и
+   инстансные события тишину хода не сбрасывают (см. §6.2).
 
 ### 6.8 Потеря и восстановление связи
 

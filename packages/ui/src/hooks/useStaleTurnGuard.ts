@@ -13,9 +13,14 @@ import { closeHungTurn, sessionSilenceMs } from '@/stores/transportStore'
 export const STALE_TURN_GUARD_INTERVAL_MS = 30_000
 
 /**
- * Тишина (мс), после которой идём спрашивать сервер: события хода
+ * Тишина **хода** (мс), после которой идём спрашивать сервер: события хода
  * (`part.delta`, `tool_call.*`, `step.*`, `subagent.progress`, …) не приходят
  * дольше двух минут.
+ *
+ * Считается только по событиям хода (`sessionSilenceMs` →
+ * `lastTurnEventAtBySession`). События фоновой работы (`process.*`, `child.*`,
+ * `terminal.*`, `timer.*`, `fs.changed`) тишину **не** сбрасывают: иначе сторож
+ * не срабатывал бы никогда — фон идёт и после остановки хода.
  *
  * Порог сознательно выше любых штатных пауз: длинный инструмент или большой
  * шаг модели могут молчать десятки секунд, `stream.retry` — весь backoff.
@@ -54,7 +59,8 @@ export interface StaleTurnGuardDeps {
  * дереве сессий и строка активности в ленте моргают бесконечно.
  *
  * Здесь — независимая от событий проверка: для каждой сессии с локальным
- * `streaming`-ходом и **тишиной** больше {@link STALE_TURN_SILENCE_MS}:
+ * `streaming`-ходом и **тишиной хода** больше {@link STALE_TURN_SILENCE_MS}
+ * (события хода не приходят; события фоновой работы тишину не сбрасывают):
  *
  * 1. спрашиваем сервер (`GET /sessions/:id`) — `activity.type === 'idle'` и
  *    пустой `status.blocked` означают «хода нет»: закрываем ход;
@@ -85,7 +91,7 @@ export async function runStaleTurnGuardTick(deps: StaleTurnGuardDeps = {}): Prom
     } catch {
       failed = true
     }
-    // За время запроса могли прийти события (тик асинхронный) — пересчитываем.
+    // За время запроса могли прийти события хода (тик асинхронный) — пересчитываем.
     const silence = sessionSilenceMs(sid, now())
     if (idle) {
       closeHungTurn(sid, 'stopped', 'сторож: сервер сообщает activity=idle')
