@@ -293,7 +293,15 @@ function ChatMessageInner({
   // PROP-143: durable-запись о причине остановки хода приходит как role:'user'
   // с автором `System` и metadata.type === 'execution_stopped' — служебный
   // блок (как сообщение планировщика), а не реплика человека.
-  const isExecutionStopped = isUser && message.metadata?.type === 'execution_stopped'
+  //
+  // Фоллбек по телу конверта: запись без маркера в `metadata` (исторические
+  // записи, другой писатель, потерянный metadata при мерже) иначе рисовалась
+  // бы **обычной репликой пользователя** с машинным EN-текстом движка —
+  // ровно то, что видел владелец (`<execution_stopped reason="output_limit" …>`).
+  const stopEnvelope = isUser && typeof message.content === 'string'
+    && message.content.trimStart().startsWith('<execution_stopped')
+  const isExecutionStopped = isUser
+    && (message.metadata?.type === 'execution_stopped' || stopEnvelope)
   // Вид автоматизации: будильник (`alarm`) — своя иконка, таймер — часы.
   const isTimerAlarm = isTimerFired && message.metadata?.timer_kind === 'alarm'
   // ADR-104: инъекция во время активного хода (`metadata.steer`) — **без
@@ -783,7 +791,12 @@ function ChatMessageInner({
   // не рисуется (PROP-143); пустое значение не выводится.
   if (isExecutionStopped) {
     const stopMeta = message.metadata ?? undefined
-    const reason = typeof stopMeta?.reason === 'string' ? stopMeta.reason : ''
+    // Причина: из `metadata.reason`, иначе — из атрибута конверта (фоллбек
+    // для записей без маркера в metadata — иначе причина потерялась бы и блок
+    // деградировал в «внутренняя ошибка»).
+    const reason = typeof stopMeta?.reason === 'string'
+      ? stopMeta.reason
+      : (/reason="([^"]*)"/.exec(typeof message.content === 'string' ? message.content : '')?.[1] ?? '')
     const normalized = normalizeStopReason(reason)
     const stopInfo = stopReasonInfo(reason)
     const severity = stopInfo.severity

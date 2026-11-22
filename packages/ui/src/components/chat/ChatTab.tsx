@@ -243,7 +243,28 @@ export function ChatTab({ tab }: ChatTabProps) {
   const selectedIds = selectionState?.ids ?? EMPTY_SELECTED_IDS
 
   const [sessionOrigin, setSessionOrigin] = useState<string | null>(null)
-  const isSubagent = sessionOrigin === 'subagent'
+  /**
+   * Источник истины о происхождении — **стор сессий**, а не локальное
+   * состояние: список сессий уже несёт `session_origin`, он обновляется
+   * синхронно и не зависит от того, дошла ли до конца загрузка детали.
+   * Локальное состояние (`sessionOrigin`) остаётся фоллбеком для случая,
+   * когда сессии нет в списке (свежая/удалённая).
+   *
+   * Раньше значение жило только в `useState` и заполнялось **после** `await`
+   * загрузки детали: при переключении вкладок (или ошибке загрузки) в
+   * основной сессии мог остаться `'subagent'` от предыдущей дочерней —
+   * композер выглядел заблокированным до перезагрузки страницы.
+   */
+  const storeSessionOrigin = useSessionsStore(
+    (s) => s.sessions.find((sess) => sess.id === sessionId)?.session_origin ?? null,
+  )
+  // Приоритет — стор: если список знает сессию, его `session_origin`
+  // главнее. Локальное состояние — фоллбек для сессии вне списка
+  // (свежая/удалённая/ещё не загруженная). Логическое ИЛИ здесь неверно:
+  // залипшее `'subagent'` от предыдущей вкладки перебило бы верные данные.
+  const isSubagent = storeSessionOrigin
+    ? storeSessionOrigin === 'subagent'
+    : sessionOrigin === 'subagent'
   /** Сессии больше нет (удалена/архивирована) — ввод недоступен. */
   const [sessionUnavailable, setSessionUnavailable] = useState(false)
   /**
@@ -261,6 +282,16 @@ export function ChatTab({ tab }: ChatTabProps) {
 
   useEffect(() => {
     let cancelled = false
+    // Состояние принадлежит **сессии**, а не инстансу компонента:
+    // `CenterPanel` рендерит `<ChatTab>` без `key`, поэтому при переключении
+    // вкладок тот же инстанс получает новый `sessionId`, а `useState`
+    // сохраняется. Без сброса `sessionOrigin='subagent'` от предыдущей
+    // (дочерней) сессии оставался бы видимым в основной — композер выглядел
+    // бы заблокированным до перезагрузки страницы. Сброс — **до** `await`:
+    // снимок грузится асинхронно, и всё это время `isReadOnly` считался бы
+    // по чужой сессии.
+    setSessionOrigin(null)
+    setSessionUnavailable(false)
     const load = async () => {
       try {
         // Загружаем сообщения — нужно первым

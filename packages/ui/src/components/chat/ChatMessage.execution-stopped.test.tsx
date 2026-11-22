@@ -224,8 +224,32 @@ describe('PROP-143: сообщение execution_stopped', () => {
     expect(boxClass(container)).toContain('bg-status-warning/5')
   })
 
-  it('остановка пользователем: нейтральный блок «Прервано»', async () => {
+  /**
+   * Регресс: запись остановки без маркера в `metadata` (историческая запись,
+   * другой писатель, потеря metadata при мерже) распознаётся по телу конверта.
+   * Иначе она рисовалась бы **обычной репликой пользователя** с машинным
+   * EN-текстом движка — так владелец и увидел `output_limit`.
+   */
+  it('без metadata.type — всё равно служебный блок (фоллбек по конверту)', async () => {
     const container = await renderChat(
+      stopMessage({
+        content:
+          '<execution_stopped reason="output_limit" attempts="3">\n'
+          + 'Execution stopped: the response was still cut off\n'
+          + '</execution_stopped>',
+        author: 'System',
+        metadata: {},
+      }),
+    )
+
+    const text = container.textContent ?? ''
+    expect(text).toContain('Завершено с ограничением: лимит вывода')
+    // Тело конверта наружу не выводится (это машинный текст, не ответ).
+    expect(text).not.toContain('Execution stopped: the response was still cut off')
+    expect(boxClass(container)).toContain('bg-status-warning/5')
+  })
+
+  it('остановка пользователем: нейтральный блок «Прервано»', async () => {    const container = await renderChat(
       stopMessage({
         content:
           '<execution_stopped reason="stopped_by_user">\nrun stopped by the user\n</execution_stopped>',

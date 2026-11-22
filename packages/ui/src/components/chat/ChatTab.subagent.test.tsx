@@ -29,6 +29,7 @@ import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { ChatTab } from './ChatTab'
 import { useChatStore } from '@/stores/chatStore'
+import { useSessionsStore } from '@/stores/sessionsStore'
 import { resetChatStore } from '@/stores/testUtils'
 import { synthApi, type AgentInfo } from '@/lib/api/synthApi'
 import type { CenterTab } from '@/stores/useUIStore'
@@ -99,6 +100,9 @@ beforeAll(() => {
 beforeEach(() => {
   vi.clearAllMocks()
   resetChatStore()
+  // Стор сессий — источник истины о происхождении; чистим, чтобы состояние
+  // одного теста не влияло на следующий.
+  useSessionsStore.setState({ sessions: [] } as never)
   vi.mocked(synthApi.getSessionMessages).mockResolvedValue({ messages: [], session_id: SESSION } as never)
   vi.mocked(synthApi.getAgents).mockResolvedValue({ agents: [] as AgentInfo[], default_agent: 'assistant' })
   vi.mocked(synthApi.getSession).mockResolvedValue({
@@ -289,9 +293,105 @@ describe('ChatTab — вкладка дочерней сессии (PROP-142/143
     expect(synthApi.resumeSubagent).not.toHaveBeenCalled()
   })
 
+  /**
+   * Регресс: происхождение берётся из **стора сессий** (список уже несёт
+   * `session_origin`), а не только из локального состояния, заполняемого
+   * после `await` детали. Если деталь не загрузилась (сеть/5xx), в основной
+   * сессии не должно остаться чужое `'subagent'` — иначе композер пропадал
+   * бы до перезагрузки страницы.
+   */
+  it('после дочерней сессии ввод в основной не пропадает при сбое детали', async () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    roots.push({ root, container })
+
+    // 1. Открываем дочернюю сессию: локальное состояние становится 'subagent'.
+    await act(async () => {
+      root.render(<I18nProvider><ChatTab tab={TAB} /></I18nProvider>)
+    })
+    await flush()
+    expect(container.querySelector('textarea')).toBeNull()
+
+    // 2. Переключаемся на основную; деталь сессии падает (5xx), поэтому
+    //    локальное `sessionOrigin` обновиться не может. Стор знает, что
+    //    сессия обычная — ввод обязан вернуться.
+    const MAIN = 'main-2'
+    vi.mocked(synthApi.getSession).mockRejectedValue({ status: 500 } as never)
+    useSessionsStore.setState({
+      sessions: [{
+        id: MAIN,
+        name: 'Основная',
+        parent_id: null,
+        session_origin: 'user',
+        settings: {},
+        pending_messages: [],
+        sticky_notes: [],
+      } as never],
+    })
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <ChatTab tab={{ ...TAB, id: `chat-${MAIN}`, title: 'Основная', data: { sessionId: MAIN } }} />
+        </I18nProvider>,
+      )
+    })
+    await flush()
+
+    expect(container.querySelector('textarea')).not.toBeNull()
+    expect(container.querySelector('[data-testid="chat-readonly-zone"]')).toBeNull()
+  })
+
   it('без записи остановки плашки нет', async () => {
     const container = await mountSubagent()
 
     expect(resumeButton(container)).toBeUndefined()
+  })
+
+  /**
+   * Регресс: состояние происхождения принадлежит сессии, а не инстансу
+   * компонента. `CenterPanel` рендерит `<ChatTab>` с `key` по вкладке, но и
+   * без перемонтирования смена `sessionId` обязана сбрасывать прежний
+   * `sessionOrigin`: иначе после дочерней сессии композер оставался бы
+   * заблокированным в основной до перезагрузки страницы.
+   */
+  it('смена сессии на обычную возвращает композер (тот же инстанс)', async () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    roots.push({ root, container })
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <ChatTab tab={TAB} />
+        </I18nProvider>,
+      )
+    })
+    await flush()
+    // Дочерняя сессия — композера нет.
+    expect(container.querySelector('textarea')).toBeNull()
+
+    // Тот же инстанс получает вкладку **другой** (обычной) сессии.
+    const MAIN = 'main-1'
+    vi.mocked(synthApi.getSession).mockResolvedValue({
+      id: MAIN,
+      settings: {},
+      session_origin: 'user',
+      parent_id: null,
+      pending_messages: [],
+      sticky_notes: [],
+    } as never)
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <ChatTab tab={{ ...TAB, id: `chat-${MAIN}`, title: 'Основная', data: { sessionId: MAIN } }} />
+        </I18nProvider>,
+      )
+    })
+    await flush()
+
+    expect(container.querySelector('textarea')).not.toBeNull()
+    expect(container.textContent).not.toContain('Read-only — this is a subagent session')
   })
 })

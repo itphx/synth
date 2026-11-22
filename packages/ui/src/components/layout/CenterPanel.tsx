@@ -61,7 +61,12 @@ export function CenterPanel() {
 
     switch (activeTab.type) {
       case 'chat':
-        return <ChatTab tab={activeTab} />
+        // `key` — по вкладке: без него при переключении сессий тот же
+        // инстанс `ChatTab` сохранял бы `useState` предыдущей сессии
+        // (например `sessionOrigin='subagent'` → композер оставался бы
+        // заблокированным в основной сессии). Состояние вкладки — её
+        // собственное, а не общее для всех чатов.
+        return <ChatTab key={activeTab.id} tab={activeTab} />
       case 'file-viewer':
         return <FileViewerTab tab={activeTab} />
       case 'file-editor':
