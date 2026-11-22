@@ -4,7 +4,7 @@
 // Вынесено из `server/app.ts` (ADR-095, шаг 4a) — «вынос по швам», без изменения поведения.
 import { WebSocketServer, WebSocket } from 'ws';
 import type { Server } from 'node:http';
-import { MessageRole, generateStreamId, nowISO, makeTextPart, isSteerMode, DEFAULT_STEER_MODE, MAX_STEER_INJECTIONS_PER_TURN, STEERING_ERROR_CODES } from '@itphx/synth-shared';
+import { MessageRole, generateStreamId, nowISO, makeTextPart, isSteerMode, DEFAULT_STEER_MODE, MAX_STEER_INJECTIONS_PER_TURN, STEERING_ERROR_CODES, SUBAGENT_INPUT_BLOCKED_CODE, isSubagentChildSession } from '@itphx/synth-shared';
 import type { BusEvent, Message } from '@itphx/synth-shared';
 import type { AuthorityPrincipal } from '@itphx/synth-shared';
 import { enqueueUserMessage, enqueueSteerMessage } from '../../index.js';
@@ -381,19 +381,6 @@ export function attachEventWebSocket(deps: EventWebSocketDeps): WebSocketServer 
               // сообщения (иначе «queued» означало бы принятое, но отброшенное).
               const steerMode = mode !== 'queue';
 
-              if (!steerMode) {
-                ws.send(JSON.stringify({
-                  type: 'queued',
-                  session_id: sid,
-                  stream_id: streamId,
-                  mode,
-                  // ADR-104 (этап 3): единый контракт режима — клиенту всегда
-                  // видно, какой режим применён и применился ли он.
-                  mode_applied: true,
-                  timestamp: nowISO(),
-                }));
-              }
-
               (async () => {
                 // Гибрид: remote-сессия (`remote:<id>`) — промпт уходит на удалённый
                 // backend (raw Response, тело не читаем), события возвращаются через
@@ -408,6 +395,23 @@ export function attachEventWebSocket(deps: EventWebSocketDeps): WebSocketServer 
                       timestamp: nowISO(),
                     }));
                     return;
+                  }
+                  // Ack обычной отправки уходит сразу (как в локальной ветке):
+                  // тип удалённой сессии локальная сторона не знает — запрет
+                  // ввода в ребёнка решает **удалённый** backend (он же
+                  // отвечает 403 `SUBAGENT_INPUT_BLOCKED`, а этот код
+                  // проксируется клиенту как есть).
+                  if (!steerMode) {
+                    ws.send(JSON.stringify({
+                      type: 'queued',
+                      session_id: sid,
+                      stream_id: streamId,
+                      mode,
+                      // ADR-104 (этап 3): единый контракт режима — клиенту всегда
+                      // видно, какой режим применён и применился ли он.
+                      mode_applied: true,
+                      timestamp: nowISO(),
+                    }));
                   }
                   try {
                     // ADR-104 (этап 3): режим доезжает до удалённой стороны —
@@ -457,6 +461,39 @@ export function attachEventWebSocket(deps: EventWebSocketDeps): WebSocketServer 
                     timestamp: nowISO(),
                   }));
                   return;
+                }
+
+                // Решение владельца: пользовательский ввод в дочернюю сессию
+                // саб-агента запрещён (UI + ядро). WS-путь минует HTTP-роут
+                // промпта, поэтому проверка здесь — та же по типу сессии.
+                // Отказ — **до** построения сообщения и постановки в очередь.
+                if (isSubagentChildSession(session)) {
+                  ws.send(JSON.stringify({
+                    type: 'error',
+                    session_id: sid,
+                    data: {
+                      error: 'Ввод пользователя в дочернюю сессию саб-агента запрещён — указания передаёт родительский агент',
+                      code: SUBAGENT_INPUT_BLOCKED_CODE,
+                    },
+                    timestamp: nowISO(),
+                  }));
+                  return;
+                }
+
+                // Ack `queued` — **после** проверки типа сессии: иначе клиент
+                // получил бы «принято» и следом «ошибка» (сообщение при этом
+                // не принималось).
+                if (!steerMode) {
+                  ws.send(JSON.stringify({
+                    type: 'queued',
+                    session_id: sid,
+                    stream_id: streamId,
+                    mode,
+                    // ADR-104 (этап 3): единый контракт режима — клиенту всегда
+                    // видно, какой режим применён и применился ли он.
+                    mode_applied: true,
+                    timestamp: nowISO(),
+                  }));
                 }
 
                 const message: Message = {

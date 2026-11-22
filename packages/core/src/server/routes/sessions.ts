@@ -4,7 +4,7 @@ import type { createMiddleware } from 'hono/factory';
 import type { SessionManager, EventBus, QueueProcessorManager, ChatOrchestrator, ContextOptimizer, RequestSessionService } from '../../index.js';
 import type { CompressionMode } from '../../engine/context/optimizer.js';
 import type { SessionTree } from '../../sessions/manager.js';
-import { MessageRole, SESSION_MODES, generateStreamId, nowISO, sessionUpdateSchema, sessionMcpUpdateSchema, createResolveAuthorName, PROJECT_ICON_KEYS, PROJECT_COLOR_KEYS, isProjectIconKey, isProjectColorKey, isSteerMode, DEFAULT_STEER_MODE, MAX_STEER_INJECTIONS_PER_TURN, STEERING_ERROR_CODES } from '@itphx/synth-shared';
+import { MessageRole, SESSION_MODES, generateStreamId, nowISO, sessionUpdateSchema, sessionMcpUpdateSchema, createResolveAuthorName, PROJECT_ICON_KEYS, PROJECT_COLOR_KEYS, isProjectIconKey, isProjectColorKey, isSteerMode, DEFAULT_STEER_MODE, MAX_STEER_INJECTIONS_PER_TURN, STEERING_ERROR_CODES, SUBAGENT_INPUT_BLOCKED_CODE, isSubagentChildSession } from '@itphx/synth-shared';
 import type { Message, Session, QuestionStatus, SessionWorktree, AttachmentsConfig, StickyNotesLimits } from '@itphx/synth-shared';
 import type { ProfileStore } from '@itphx/synth-shared';
 import { enqueueUserMessage, enqueueSteerMessage, DEFAULT_AGENT_ID, SubagentResumeError, computeSessionStats } from '../../index.js';
@@ -42,7 +42,7 @@ import { MEMORY_NAMESPACE } from '../../engine/plugins/memory-namespace.js';
 import { abortSessionTurn } from '../../sessions/turn-abort.js';
 // ADR-041: строки движка — через ключи `shared/i18n` (не литералы).
 import { t as sm, i18n as i18nMeta } from '../../engine/system-messages.js';
-import { requeueMessages, publishQueueState, queueCounts } from '../../queue/processor.js';
+import { publishQueueState, queueCounts } from '../../queue/processor.js';
 // PROP-142 §3: бюджет автовосстановления прерванных ходов (сброс — ручной
 // повтор через `POST /:id/recovery/retry`).
 import { resetRecoveryState } from '../../sessions/recovery.js';
@@ -513,10 +513,10 @@ export interface SessionRouteMessages {
    */
   terminalContextWithInterrupt?: (c: Context) => string;
   /**
-   * PROP-142 §1: вложения в продолжении дочерней сессии саб-агента не
-   * поддержаны (400 `VALIDATION_ERROR`).
+   * Пользовательский ввод в дочернюю сессию саб-агента запрещён
+   * (403 `SUBAGENT_INPUT_BLOCKED`).
    */
-  attachmentsToSubagentChild?: (c: Context) => string;
+  subagentInputBlocked?: (c: Context) => string;
   /**
    * PROP-142 §3.7: ручной повтор восстановления, пока сессия занята
    * (409 `LOCKED`).
@@ -682,8 +682,8 @@ const DEFAULT_MESSAGES: SessionRouteMessages = {
   terminalContextInvalid: (_c: Context, reason: string) => reason,
   terminalContextWithInterrupt: () =>
     'Контекст терминала нельзя отправлять вместе с mode=interrupt',
-  attachmentsToSubagentChild: () =>
-    'Вложения в дочернюю сессию саб-агента не поддерживаются',
+  subagentInputBlocked: () =>
+    'Ввод пользователя в дочернюю сессию саб-агента запрещён — указания передаёт родительский агент',
   recoveryLocked: () => 'Сессия занята — повтор восстановления невозможен',
 };
 
@@ -3119,6 +3119,42 @@ export function createSessionRoutes(
 
   app.post('/:id/prompt', chainMiddleware([auth.requireAuth, scoped('sessions:prompt'), ...promptMiddleware]), async (c) => {
     const sessionId = c.req.param('id');
+    // Тело запроса читается **один раз** (поток запроса одноразовый) и
+    // используется и в проверке запрета, и в приёме сообщения.
+    const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+    const rawContent = typeof body.content === 'string' ? body.content.trim() : '';
+
+    // Решение владельца: пользовательский ввод в дочернюю сессию саб-агента
+    // **запрещён** (UI + ядро). Ребёнка ведёт цикл саб-агента; указания
+    // передаёт родительский агент (тул `task` с `delivery: steer|queue`).
+    //
+    // Проверка — **до** любой записи в историю/очередь: ни локальный путь, ни
+    // гибридный форвардинг не должны принимать ввод в ребёнка.
+    //
+    // Порядок: сначала валидация тела (`content` обязателен) — 400 на пустое
+    // тело, затем запрет по типу сессии — 403 на непустой ввод в ребёнка.
+    {
+      // Тип сессии — **локальной**: дочерняя сессия читается из стора.
+      //
+      // Удалённая (гибрид) сессия проверяется **на стороне backend'а** — там
+      // тот же запрет (`403 SUBAGENT_INPUT_BLOCKED`), а 4xx проксируется
+      // клиенту как есть (ниже). Дополнительный запрос `GET /sessions/:id` к
+      // удалённой стороне не нужен: он только добавил бы round-trip и сломал
+      // бы форвард при недоступном remote-клиенте.
+      const local = await sessionManager.getSession(sessionId);
+      if (local && isSubagentChildSession(local)) {
+        if (!rawContent) {
+          return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.contentRequired(c) } }, 400);
+        }
+        return c.json({
+          error: {
+            code: SUBAGENT_INPUT_BLOCKED_CODE,
+            message: messages.subagentInputBlocked?.(c)
+              ?? 'Ввод пользователя в дочернюю сессию саб-агента запрещён',
+          },
+        }, 403);
+      }
+    }
 
     // Гибрид: удалённая сессия исполняется backend. ADR-118 §3: проксируем
     // **только** подтверждение приёма (`202 {messageId, mode, position}`) —
@@ -3129,7 +3165,9 @@ export function createSessionRoutes(
       if (!remoteClient) {
         return c.json({ error: { code: 'REMOTE_UNAVAILABLE', message: 'Гибридный режим не настроен' } }, 502);
       }
-      const body = await c.req.json().catch(() => ({}));
+      // Тело запроса уже прочитано выше (поток запроса одноразовый) —
+      // повторное чтение вернуло бы пустой объект, и форвард ушёл бы без
+      // содержимого.
       // ADR-104 (этап 3): режим отправки доезжает до удалённой стороны (тело
       // пробрасывается как есть).
       const mode = isSteerMode(body.mode) ? body.mode : DEFAULT_STEER_MODE;
@@ -3172,9 +3210,6 @@ export function createSessionRoutes(
         throw err;
       }
     }
-
-    const body = await c.req.json().catch(() => ({}));
-    const rawContent = body.content?.trim();
 
     if (!rawContent) {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.contentRequired(c) } }, 400);
@@ -3496,14 +3531,7 @@ export function createSessionRoutes(
 
     // ADR-104: идёт ли сейчас ход сессии — от этого зависит способ доставки
     // контекста терминала (вмешательство в ход или обычная очередь).
-    //
-    // PROP-142 §1: у дочерней сессии саб-агента нет процессора очереди —
-    // активность прогона помечает `currentStream`. Без этого признака
-    // `steer`/`interrupt` не нашли бы идущий ход ребёнка и ушли бы в обычную
-    // очередь сессии («скрытая третья семантика»).
-    const isSubagentChild = !!session.parentId && session.sessionOrigin === 'subagent';
-    const sessionTurnActive = isTurnActive(session, queueManager)
-      || (isSubagentChild && !!session.currentStream);
+    const sessionTurnActive = isTurnActive(session, queueManager);
     const turnActive = !!content && mode !== 'queue' && sessionTurnActive;
 
     // ADR-111 §detach: пользователь вмешивается в **занятую** сессию — сначала
@@ -3583,9 +3611,9 @@ export function createSessionRoutes(
       pinned: false,
       hidden: false,
       author,
-      agentRole: body.agent || session.settings.agentRole,
-      provider: body.provider || session.settings.provider,
-      model: body.model || session.settings.model,
+      agentRole: (body.agent as string | undefined) || session.settings.agentRole,
+      provider: (body.provider as string | undefined) || session.settings.provider,
+      model: (body.model as string | undefined) || session.settings.model,
       metadata: {
         ...(body.metadata || {}),
         stream_id: streamId,
@@ -3627,9 +3655,9 @@ export function createSessionRoutes(
         hidden: false,
         author,
         ...(turnPrincipal ? { principal: turnPrincipal } : {}),
-        agentRole: body.agent || session.settings.agentRole,
-        provider: body.provider || session.settings.provider,
-        model: body.model || session.settings.model,
+        agentRole: (body.agent as string | undefined) || session.settings.agentRole,
+        provider: (body.provider as string | undefined) || session.settings.provider,
+        model: (body.model as string | undefined) || session.settings.model,
         // ADR-126 §2: упоминания пользователей (span'ы — в тексте хвоста).
         mentions: mentionSplit.mentions,
         metadata: {
@@ -3714,73 +3742,11 @@ export function createSessionRoutes(
       }, 202);
     }
 
-    // ─── PROP-142 §1: дочерняя сессия саб-агента — без «скрытой третьей
-    // семантики» (обычный процессор очереди сессии). Продолжение ведёт цикл
-    // саб-агента: свободный ребёнок — продолжение с текстом указаний
-    // (`startSubagentResume`), занятый — сообщение в его очередь
-    // (`pendingMessages`), которую разберёт цикл ребёнка.
-    if (content && isSubagentChild) {
-      // Вложения в продолжении ребёнка не поддержаны (ADR-115: медиа-части
-      // требуют контура очереди обычной сессии) — отказ до приёма.
-      if (attachmentPaths && attachmentPaths.length > 0) {
-        return c.json({
-          error: {
-            code: 'VALIDATION_ERROR',
-            message: messages.attachmentsToSubagentChild?.(c)
-              ?? 'Вложения в дочернюю сессию саб-агента не поддерживаются',
-          },
-        }, 400);
-      }
-      if (!sessionTurnActive) {
-        // Ребёнок свободен — продолжение с текстом: сообщение в его историю
-        // пишет сам resume-путь (`appendContinuationMessage`) — второй раз не
-        // добавляем.
-        try {
-          const started = await orchestrator.startSubagentResume(sessionId, { prompt: content });
-          // ADR-126 §2: user-directed хвост («@alice …») — в историю сразу
-          // (ход ребёнка его не ждёт).
-          await persistUserDirected();
-          return c.json({
-            status: 'resumed',
-            stream_id: started.stream_id,
-            child_session_id: started.child_session_id,
-          }, 202);
-        } catch (err) {
-          if (err instanceof SubagentResumeError) {
-            return c.json({ error: { code: err.code, message: err.message } }, err.httpStatus as 400 | 404 | 409);
-          }
-          return c.json({ error: { code: 'INTERNAL_ERROR', message: String(err) } }, 500);
-        }
-      }
-      if (mode === 'queue') {
-        // Ребёнок занят — сообщение ждёт в его очереди (`pendingMessages`).
-        // Автозапуска нет: цикл ребёнка разберёт очередь сам (PROP-142 §1).
-        const queued = await requeueMessages({
-          sessionManager,
-          eventBus,
-          sessionId,
-          messages: [await orchestrator.obfuscateUserMessageForHistory(sessionId, message)],
-        });
-        if (queued.dropped > 0) {
-          // Очередь ребёнка переполнена — сообщение не принято.
-          return c.json({
-            error: { code: 'QUEUE_FULL', message: messages.queueFull(c, 5) },
-          }, 429);
-        }
-        // Сообщение в очередь занятого ребёнка: прогоны НЕ переводим — оно
-        // просто ждёт, пока цикл ребёнка разберёт очередь (ADR-111 §detach:
-        // detach — только по вмешательству, `steer`/`interrupt`).
-        // ADR-126 §2: user-directed хвост — в историю сразу.
-        await persistUserDirected();
-        const fresh = await sessionManager.getSession(sessionId);
-        return c.json({
-          messageId: acceptedMessageId,
-          mode: 'queue',
-          position: fresh?.pendingMessages.length ?? 1,
-        }, 202);
-      }
-      // `steer`/`interrupt` при активном ходе — существующая ветка выше.
-    }
+    // Дочерняя сессия саб-агента сюда не доходит: пользовательский ввод в
+    // неё запрещён (403 `SUBAGENT_INPUT_BLOCKED` — проверка выше, до любой
+    // записи). Служебная доставка (тул `task` с `delivery: steer|queue`,
+    // `resume-subagent`, `recovery/retry`) идёт мимо этого роута — через
+    // `sessionManager` напрямую.
 
     if (content) {
       const result = await enqueueUserMessage(

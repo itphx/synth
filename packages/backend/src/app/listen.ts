@@ -18,7 +18,7 @@ import {
   parseSinceParam,
 } from '@itphx/synth-core';
 import type { EventBus, SessionManager, QueueProcessorManager, ChatOrchestrator, ProjectRepository, MetricsRegistry, ApprovalRegistry } from '@itphx/synth-core';
-import { nowISO, MessageRole, generateStreamId, isSteerMode, DEFAULT_STEER_MODE, MAX_STEER_INJECTIONS_PER_TURN, STEERING_ERROR_CODES } from '@itphx/synth-shared';
+import { nowISO, MessageRole, generateStreamId, isSteerMode, DEFAULT_STEER_MODE, MAX_STEER_INJECTIONS_PER_TURN, STEERING_ERROR_CODES, SUBAGENT_INPUT_BLOCKED_CODE, isSubagentChildSession } from '@itphx/synth-shared';
 import type { AuthorityPrincipal, BusEvent } from '@itphx/synth-shared';
 import type { AuthKit } from '../auth/middleware.js';
 import type { EventClient, EventHub } from '../events/hub.js';
@@ -285,6 +285,24 @@ export function createBackendListen(deps: BackendListenDeps) {
                       type: 'error',
                       session_id: sid,
                       data: { error: 'Session not found' },
+                      timestamp: nowISO(),
+                    }));
+                    return;
+                  }
+
+                  // Решение владельца: пользовательский ввод в дочернюю сессию
+                  // саб-агента запрещён (UI + ядро). Этот WS-путь минует HTTP-роут
+                  // промпта, поэтому проверка обязана быть и здесь — иначе
+                  // запрет обходится managed-транспортом.
+                  if (isSubagentChildSession(session)) {
+                    ws.send(JSON.stringify({
+                      type: 'error',
+                      session_id: sid,
+                      data: {
+                        // WS-кадр — без Hono-контекста: локаль по умолчанию.
+                        error: t('errors.chat.subagentInputBlocked'),
+                        code: SUBAGENT_INPUT_BLOCKED_CODE,
+                      },
                       timestamp: nowISO(),
                     }));
                     return;

@@ -247,14 +247,13 @@ export function ChatTab({ tab }: ChatTabProps) {
   /** Сессии больше нет (удалена/архивирована) — ввод недоступен. */
   const [sessionUnavailable, setSessionUnavailable] = useState(false)
   /**
-   * Read-only — сессия, в которой ввод невозможен: её больше нет
-   * (удалена/архивирована).
-   *
-   * Дочерняя сессия **интерактивна** (PROP-142 §2): сообщение уходит
-   * существующим путём `POST /sessions/:id/prompt`, а сервер сам решает
-   * steer/queue/resume. Поэтому `isSubagent` больше не означает read-only.
+   * Read-only — сессия, в которой ввод невозможен:
+   * - дочерняя сессия саб-агента (решение владельца): в неё пишет только
+   *   родительский агент (тул `task`, `delivery: steer|queue`), человек —
+   *   не пишет; ядро отвечает `403 SUBAGENT_INPUT_BLOCKED`;
+   * - сессии больше нет (удалена/архивирована).
    */
-  const isReadOnly = sessionUnavailable
+  const isReadOnly = isSubagent || sessionUnavailable
   const [inputExpanded, setInputExpanded] = useState(false)
 
   const agentsRef = useRef<AgentInfo[]>([])
@@ -936,15 +935,19 @@ export function ChatTab({ tab }: ChatTabProps) {
           )}
 
           {isReadOnly ? (
-            // Сессии больше нет (удалена/архивирована) — ввода нет. Плашка
-            // одна, но зазоры всё равно даёт контейнер ритма (сверху — `pt-2`,
-            // снизу — `mb-2` у самой плашки): собственных `mt-*`/`mb-*` у неё нет.
+            // Ввода нет: дочерняя сессия саб-агента (запрет ввода — UI + ядро)
+            // или сессии больше нет (удалена/архивирована). Плашка одна, текст
+            // — по причине; зазоры всё равно даёт контейнер ритма (сверху —
+            // `pt-2`, снизу — `mb-2` у самой плашки): собственных `mt-*`/`mb-*`
+            // у неё нет.
             <div
               data-testid="chat-readonly-zone"
               className="flex shrink-0 flex-col gap-2 pt-2"
             >
               <div className="mx-auto mb-2 w-4/5 rounded-xl border border-border/60 bg-surface-subtle px-4 py-3 text-center">
-                <p className="text-xs text-muted-foreground">{t('chat.input.readOnly')}</p>
+                <p className="text-xs text-muted-foreground">
+                  {t(isSubagent ? 'chat.input.readOnlySubagent' : 'chat.input.readOnly')}
+                </p>
               </div>
             </div>
           ) : (
@@ -954,8 +957,6 @@ export function ChatTab({ tab }: ChatTabProps) {
             // Вертикальный ритм задаёт контейнер композера (`gap-2` + `pt-2`),
             // у самих плашек своих `mt-*`/`mb-*` нет — поэтому интервал до
             // плашек из `chat-composer-zone` выше равен интервалу между ними.
-            // Дочерняя сессия (PROP-142 §2) — тот же композер: сообщение уходит
-            // `POST /sessions/:id/prompt`, сервер сам решает steer/queue/resume.
             <SessionComposer
               controller={composer}
               agents={agentsRef.current}

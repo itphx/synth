@@ -2049,6 +2049,8 @@ export const dict = {
   // Chat
   'chat.input.placeholder': 'Type a message... Use @ to mention an agent',
   'chat.input.readOnly': 'Session is unavailable — input is disabled',
+  // Child subagent session: user input is blocked (UI + core).
+  'chat.input.readOnlySubagent': 'Read-only — this is a subagent session',
   'chat.input.send': 'Send',
   'chat.input.createNote': 'Create note',
   'chat.input.createNoteLimit': 'Note limit reached ({maxCount})',

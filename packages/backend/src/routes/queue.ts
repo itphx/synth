@@ -46,6 +46,9 @@ export function createQueueRoutes(
         sessionNotFound: (c) => t('errors.notFound.session', undefined, c),
         messageNotFoundIndex: (c) => t('errors.notFound.messageIndex', undefined, c),
         forbidden: (c) => t('auth.forbidden', undefined, c),
+        // Пользовательский ввод в дочернюю сессию саб-агента запрещён
+        // (403 `SUBAGENT_INPUT_BLOCKED`).
+        subagentInputBlocked: (c) => t('errors.chat.subagentInputBlocked', undefined, c),
       },
       resolveUserId: async (c) => (await kit.getCurrentUser(c))?.id ?? '',
       canAccess: (session, c, userId) =>

@@ -199,6 +199,9 @@ const en: Dictionary = {
     'Steering limit reached (max {max} injected messages per turn)',
   // ADR-106 Ф3: подтверждение не принято (нет гранта / повторный ответ / чужой ход).
   'errors.chat.approvalDenied': 'Approval was not accepted: {reason}',
+  // Пользовательский ввод в дочернюю сессию саб-агента запрещён (UI + ядро).
+  'errors.chat.subagentInputBlocked':
+    'User input into a subagent child session is blocked — instructions are delivered by the parent agent',
   // Лимиты заметок сессии (`context.stickyNotes`).
   'errors.notFound.note': 'Note not found',
   'errors.validation.noteTooLong': 'Note text is too long (max {max} characters)',
@@ -407,6 +410,9 @@ const ru: Dictionary = {
     'Достигнут лимит вмешательств в ход (максимум {max} сообщений на ход)',
   // ADR-106 Ф3: подтверждение не принято (нет гранта / повторный ответ / чужой ход).
   'errors.chat.approvalDenied': 'Подтверждение не принято: {reason}',
+  // Пользовательский ввод в дочернюю сессию саб-агента запрещён (UI + ядро).
+  'errors.chat.subagentInputBlocked':
+    'Ввод пользователя в дочернюю сессию саб-агента запрещён — указания передаёт родительский агент',
   // Лимиты заметок сессии (`context.stickyNotes`).
   'errors.notFound.note': 'Заметка не найдена',
   'errors.validation.noteTooLong': 'Текст заметки слишком длинный (максимум {max} символов)',

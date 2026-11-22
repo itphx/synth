@@ -8,6 +8,30 @@ import type { EffortLevel } from './llm.js';
 // --- SessionOrigin ---
 export type SessionOrigin = 'user' | 'fork' | 'subagent';
 
+/**
+ * Машинный код отказа «пользовательский ввод в дочернюю сессию саб-агента
+ * запрещён» (решение владельца: UI + ядро).
+ *
+ * Дочерняя сессия — ребёнок агента: её ведёт цикл саб-агента, а человек в неё
+ * не пишет. Служебные пути (тул `task` с `delivery: steer|queue`,
+ * `POST /:id/resume-subagent`, `POST /:id/recovery/retry`) работают через
+ * `sessionManager` напрямую и запретом не затрагиваются.
+ */
+export const SUBAGENT_INPUT_BLOCKED_CODE = 'SUBAGENT_INPUT_BLOCKED' as const;
+
+/**
+ * Признак дочерней сессии саб-агента: ребёнок (`parentId`) с происхождением
+ * `'subagent'`. Единая проверка для всех точек ввода (HTTP-роут промпта,
+ * WS `send_message`, `POST /queue/:sessionId/steer`) — чтобы правило не
+ * разъезжалось между ними.
+ */
+export function isSubagentChildSession(
+  session: { parentId?: string | undefined; sessionOrigin?: SessionOrigin | undefined } | null | undefined,
+): boolean {
+  if (!session) return false;
+  return !!session.parentId && session.sessionOrigin === 'subagent';
+}
+
 // --- Session ---
 export interface SessionStatus {
   blocked?: string;

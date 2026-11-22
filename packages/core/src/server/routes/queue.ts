@@ -7,6 +7,8 @@ import {
   MessageRole,
   MAX_STEER_INJECTIONS_PER_TURN,
   STEERING_ERROR_CODES,
+  SUBAGENT_INPUT_BLOCKED_CODE,
+  isSubagentChildSession,
 } from '@itphx/synth-shared';
 import type { Message, QueueStatePayload, Session } from '@itphx/synth-shared';
 import { enqueueSteerMessage, publishQueueState, reorderPendingMessages } from '../../queue/processor.js';
@@ -41,6 +43,11 @@ export interface QueueRouteMessages {
   invalidReorderIds: (c: Context) => string;
   /** `POST /:sessionId/reorder` — очередь изменилась, клиент должен перечитать (409). */
   queueChanged: (c: Context) => string;
+  /**
+   * `POST /:sessionId/steer` — ввод в дочернюю сессию саб-агента запрещён
+   * (403 `SUBAGENT_INPUT_BLOCKED`).
+   */
+  subagentInputBlocked: (c: Context) => string;
 }
 
 export interface QueueRoutesOptions {
@@ -105,6 +112,8 @@ const DEFAULT_MESSAGES: QueueRouteMessages = {
     'Поле ids должно быть массивом уникальных непустых идентификаторов сообщений',
   queueChanged: () =>
     'Очередь изменилась — перечитайте её состояние и повторите перестановку',
+  subagentInputBlocked: () =>
+    'Ввод пользователя в дочернюю сессию саб-агента запрещён — указания передаёт родительский агент',
 };
 
 /** Преобразовать RemoteError в HTTP-ответ API v2; не-RemoteError → undefined (пробросить дальше). */
@@ -428,6 +437,18 @@ export function createQueueRoutes(
     const session = await sessionManager.getSession(sessionId);
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
+    }
+    // Решение владельца: пользовательский ввод в дочернюю сессию саб-агента
+    // **запрещён** (UI + ядро). Вклинивание сообщения из очереди — такой же
+    // пользовательский ввод, поэтому дочерняя сессия отказывает. Проверка —
+    // **до** снятия сообщения из очереди и постановки в очередь инъекций.
+    if (isSubagentChildSession(session)) {
+      return c.json({
+        error: {
+          code: SUBAGENT_INPUT_BLOCKED_CODE,
+          message: messages.subagentInputBlocked(c),
+        },
+      }, 403);
     }
     const message = targetId !== undefined
       ? session.pendingMessages.find((m) => m.id === targetId)

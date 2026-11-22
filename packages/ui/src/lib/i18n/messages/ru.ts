@@ -2029,6 +2029,8 @@ export const dict = {
   // Chat
   'chat.input.placeholder': 'Введите сообщение... Используйте @ для обращения к агенту',
   'chat.input.readOnly': 'Сессия недоступна — ввод отключён',
+  // Дочерняя сессия саб-агента: ввод пользователя запрещён (UI + ядро).
+  'chat.input.readOnlySubagent': 'Только чтение — это сессия сабагента',
   'chat.input.send': 'Отправить',
   'chat.input.createNote': 'Создать заметку',
   'chat.input.createNoteLimit': 'Достигнут лимит заметок ({maxCount})',

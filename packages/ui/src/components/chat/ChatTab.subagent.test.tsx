@@ -1,10 +1,18 @@
 /**
  * ChatTab: вкладка дочерней сессии (саб-агента).
  *
- * PROP-142 §2: дочерняя сессия **интерактивна** — композер доступен, сообщение
- * уходит существующим путём `POST /sessions/:id/prompt` (сервер сам решает
- * steer/queue/resume). Заглушка «только чтение» остаётся только для сессии,
- * которой больше нет (удалена/архивирована).
+ * Решение владельца: **пользовательский ввод в дочернюю сессию запрещён**
+ * (UI + ядро). В дочернюю сессию пишет только родительский агент (тул `task`,
+ * `delivery: steer|queue`); человек в неё не пишет, ядро отвечает
+ * `403 SUBAGENT_INPUT_BLOCKED`.
+ *
+ * Поэтому в дочерней сессии:
+ *  - композера нет — вместо него плашка «Только чтение — это сессия сабагента»;
+ *  - действия ленты (переключить/закрепить/удалить/повторить) скрыты.
+ *
+ * Служебные пути при этом **работают**: плашка «Продолжить»
+ * (`SubagentResumeBar`) у сбоя прогона зовёт `resumeSubagent` — служебный
+ * путь восстановления, его запрет ввода не ломает.
  *
  * PROP-143: durable-запись остановки (`metadata.type='execution_stopped'`) —
  * причина показа плашки «Продолжить»: кнопка есть только у сбоев прогона
@@ -131,6 +139,23 @@ function stopRecord(reason: string) {
   }
 }
 
+/**
+ * Обычное сообщение ленты (реплика родителя/агента) — на нём видны действия
+ * (`MessageActions`), которые в дочерней сессии должны быть скрыты.
+ */
+function userMessage(id = 'msg-user', content = 'сделай вот это') {
+  return {
+    index: 1,
+    id,
+    role: 'user',
+    content,
+    author: 'Agent',
+    metadata: {},
+    disabled: false,
+    pinned: false,
+  }
+}
+
 /** Вкладка дочерней сессии; при `reason` — с записью остановки в истории. */
 async function mountSubagent(reason?: string): Promise<HTMLElement> {
   const container = document.createElement('div')
@@ -162,12 +187,80 @@ function resumeButton(container: HTMLElement): HTMLButtonElement | undefined {
   )
 }
 
+/** Заголовки кнопок действий ленты (`MessageActions`). */
+function actionTitles(container: HTMLElement): string[] {
+  return Array.from(container.querySelectorAll('.message-actions button')).map(
+    (b) => b.getAttribute('title') || '',
+  )
+}
+
 describe('ChatTab — вкладка дочерней сессии (PROP-142/143)', () => {
-  it('композер доступен: поле ввода есть, заглушки «read-only» нет', async () => {
+  it('дочерняя сессия: композера нет, заглушка «только чтение» на месте', async () => {
+    const container = await mountSubagent()
+
+    // Поля ввода нет — ввод пользователя в ребёнка запрещён.
+    expect(container.querySelector('textarea')).toBeNull()
+    // Плашка read-only с текстом про сабагента (не про недоступную сессию).
+    expect(container.textContent).toContain('Read-only — this is a subagent session')
+    expect(container.textContent).not.toContain('Session is unavailable')
+    expect(container.querySelector('[data-testid="chat-readonly-zone"]')).not.toBeNull()
+  })
+
+  it('обычная сессия: композер на месте (регресс)', async () => {
+    vi.mocked(synthApi.getSession).mockResolvedValue({
+      id: SESSION,
+      settings: {},
+      session_origin: 'user',
+      parent_id: null,
+      pending_messages: [],
+      sticky_notes: [],
+    } as never)
+
     const container = await mountSubagent()
 
     expect(container.querySelector('textarea')).not.toBeNull()
-    expect(container.textContent).not.toContain('Session is unavailable')
+    expect(container.textContent).not.toContain('Read-only — this is a subagent session')
+  })
+
+  it('дочерняя сессия: действия ленты скрыты (toggle/pin/delete/retry нет)', async () => {
+    const container = await mountSubagent()
+    act(() => {
+      useChatStore.getState().setMessages(SESSION, [userMessage()] as never)
+    })
+    await flush(2)
+
+    const titles = actionTitles(container)
+    // Копирование и форк остаются (они не меняют состояние сессии).
+    expect(titles).toContain(enDict['chat.actions.copyHint'])
+    expect(titles).toContain(enDict['chat.actions.fork'])
+    // Изменяющие действия скрыты.
+    expect(titles).not.toContain(enDict['chat.actions.toggleOff'])
+    expect(titles).not.toContain(enDict['chat.actions.pin'])
+    expect(titles).not.toContain(enDict['chat.actions.delete'])
+    expect(titles).not.toContain(enDict['chat.actions.retry'])
+  })
+
+  it('обычная сессия: действия ленты на месте (регресс)', async () => {
+    vi.mocked(synthApi.getSession).mockResolvedValue({
+      id: SESSION,
+      settings: {},
+      session_origin: 'user',
+      parent_id: null,
+      pending_messages: [],
+      sticky_notes: [],
+    } as never)
+
+    const container = await mountSubagent()
+    act(() => {
+      useChatStore.getState().setMessages(SESSION, [userMessage()] as never)
+    })
+    await flush(2)
+
+    const titles = actionTitles(container)
+    expect(titles).toContain(enDict['chat.actions.toggleOff'])
+    expect(titles).toContain(enDict['chat.actions.pin'])
+    expect(titles).toContain(enDict['chat.actions.delete'])
+    expect(titles).toContain(enDict['chat.actions.retry'])
   })
 
   it('execution_stopped (provider_error) → плашка «Продолжить», клик зовёт resumeSubagent', async () => {

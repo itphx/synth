@@ -402,6 +402,26 @@
   принятого сообщения (клиентский `messageId` либо выданный сервером), он же уходит в
   `message.accepted`/`message.delivered`. В гибриде проксируется **только** `202`; ответ старой
   версии сервера → мягкая деградация `202 {messageId, mode:'queue', position:null}`.
+- **Ввод в дочернюю сессию саб-агента запрещён (PROP-142 §1, решение владельца).**
+  Дочерняя сессия (`parentId` + `sessionOrigin: 'subagent'`) — ребёнок агента: её ведёт цикл
+  саб-агента, а человек в неё не пишет. `POST /api/v2/sessions/:id/prompt` → **403
+  `SUBAGENT_INPUT_BLOCKED`** (`SUBAGENT_INPUT_BLOCKED_CODE` в `@itphx/synth-shared`); любой
+  `mode` (`queue`/`steer`/`interrupt`) — тот же отказ. Порядок проверок: пустой `content` →
+  `400 VALIDATION_ERROR` (валидация тела — раньше запрета по типу сессии), непустой → 403;
+  отказ срабатывает **до** любой записи (ни история, ни `pendingMessages`, ни `steerInbox`
+  ребёнка не меняются) и **до** гибридного форвардинга — запрет решает локальная сторона.
+  Тот же запрет — в WS-кадре `send_message` (`server/app/ws-events.ts`: кадр `error` с кодом,
+  проверка **до** ack'а `queued` и постановки в очередь; managed-backend дублирует проверку в
+  `backend/src/app/listen.ts`) и в `POST /api/v2/queue/:sessionId/steer`
+  (`server/routes/queue.ts`: 403 до снятия сообщения из очереди). Единый предикат —
+  `isSubagentChildSession` (`@itphx/synth-shared`), чтобы правило не разъезжалось между
+  точками ввода. **Разрешённое:** доставка указаний **родительским агентом** (тул `task`,
+  `delivery: steer|queue` — идёт мимо HTTP-роута, через `sessionManager` напрямую) и
+  служебные пути восстановления — `POST /:id/resume-subagent` и `POST /:id/recovery/retry`
+  (202, как прежде), авто-восстановление после рестарта (`startSubagentResume`) и дренаж
+  очереди ребёнка в `engine/tools/task/run-cycle.ts`. Тексты ошибок — через
+  `SessionRouteMessages.subagentInputBlocked`/`QueueRouteMessages.subagentInputBlocked`
+  (managed — `errors.chat.subagentInputBlocked`, ru/en).
 - **Контекст терминала в промпте (ADR-132).** Необязательное поле `context` тела
   `POST /api/v2/sessions/:id/prompt` — блок вывода терминала, который клиент шлёт
   **вместе с вопросом**: контекст — служебное user-сообщение (`engine/terminal/context-message.ts`),

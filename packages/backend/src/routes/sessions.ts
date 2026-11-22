@@ -935,6 +935,9 @@ export function createSessionRoutes(
         noteNotFound: (c) => t('errors.notFound.note', undefined, c),
         noteLimitReached: (c, max) => t('errors.conflict.noteLimitReached', { max }, c),
         noteTooLong: (c, max) => t('errors.validation.noteTooLong', { max }, c),
+        // Пользовательский ввод в дочернюю сессию саб-агента запрещён
+        // (403 `SUBAGENT_INPUT_BLOCKED`).
+        subagentInputBlocked: (c) => t('errors.chat.subagentInputBlocked', undefined, c),
       },
     },
   ));

@@ -243,7 +243,7 @@ reload/restart клиент видит «повтор», а не пустоту.
 
 | Компонент | Файл | Роль в цикле |
 |---|---|---|
-| HTTP ingress | `packages/core/src/server/routes/sessions.ts` | `POST /:id/prompt` → `202 {messageId, mode, position}`; `GET /:id/messages`; `GET /:id/messages/:messageId`; `POST /:id/abort` |
+| HTTP ingress | `packages/core/src/server/routes/sessions.ts` | `POST /:id/prompt` → `202 {messageId, mode, position}` (для **дочерней** сессии — `403 SUBAGENT_INPUT_BLOCKED`: ввод от человека запрещён); `GET /:id/messages`; `GET /:id/messages/:messageId`; `POST /:id/abort` |
 | Очередь | `packages/core/src/server/routes/queue.ts` | `clear`/`return`/`reorder`/`steer`/`resume`/`retry-now`/`cancel-retry` |
 | Процессор очереди | `packages/core/src/queue/processor.ts` | `enqueueUserMessage`, `enqueueSteerMessage`, `reorderPendingMessages`, `requeueMessages`, `publishQueueState`, ретраи/backoff, «Стоп» |
 | Оркестратор | `packages/core/src/engine/orchestrator.ts` | `turnId`, цикл шагов, `StreamMessageDraft`, `step.started/finished`, `step.tools.*`, `tool_call.*`, накопление `turnUsage` |
@@ -731,8 +731,11 @@ assistant-сообщение хода**, `seedInFlightToolParts` сеет live-�
 > `part.updated` с `toolCallPart`, результаты — с сообщением шага). `tool_call.started`/`tool_call.result`
 > идут в **оба** канала: в родительский — с `parent_call_id` (парт `task`), в канал ребёнка — без него
 > (обычная карточка вкладки саб-агента); `subagent.progress`/`subagent.retry` — в канал **родителя**.
-> Ввод ребёнку (`POST /sessions/<child>/prompt`) материализуется его `message.delivered`, лимит
-> инъекций — его `steer.dropped`.
+> Ввод ребёнку **от родительского агента** (тул `task`, `delivery: steer|queue` — мимо HTTP-роута)
+> материализуется его `message.delivered`, лимит инъекций — его `steer.dropped`. Ввод **от человека**
+> в дочернюю сессию запрещён: `POST /sessions/<child>/prompt` → `403 SUBAGENT_INPUT_BLOCKED` (до
+> любой записи), WS-кадр `send_message` → кадр `error` с тем же кодом, `POST /queue/<child>/steer` →
+> тот же 403.
 
 Удалённые без dual-emit (ядро их **не** публикует): `stream.chunk`, `stream.usage`, `stream.done`,
 `stream.interrupted`, `message.injected`, `message.queued`. UI принимает кадры старого протокола как
@@ -1019,9 +1022,15 @@ sequenceDiagram
    `currentStream` ребёнка переписывается на него, в канал родителя уходит `process.detached` (не
    `process.started`); живой ход ребёнка продолжается как обычно, «Стоп» родителя его больше не
    трогает. Таймаут, вывод и контракт detach — [ADR-145](./arch_decisions/adr-145-background-timeout-output-detach.md).
-4. `isReadOnly`: сессия `session_origin: 'subagent'` в UI — только чтение (`isReadOnly = isSubagent`):
-   действия с сообщениями, панель очереди, полосы подтверждений/вопросов и композер скрыты, внизу —
-   `SubagentResumeBar` («Продолжить» после ошибки/отмены).
+4. `isReadOnly`: сессия `session_origin: 'subagent'` в UI — только чтение (`isReadOnly = isSubagent ||
+   sessionUnavailable`): действия с сообщениями (переключить/закрепить/удалить/повторить), панель
+   очереди, полосы подтверждений/вопросов и композер скрыты, внизу — `SubagentResumeBar`
+   («Продолжить» после ошибки/отмены). Запрет **продублирован в ядре**: пользовательский ввод в
+   дочернюю сессию отклоняется с `403 SUBAGENT_INPUT_BLOCKED` (`POST /sessions/:id/prompt` — любой
+   `mode`, WS-кадр `send_message`, `POST /queue/:sessionId/steer`) — до любой записи (история,
+   `pendingMessages`, `steerInbox` ребёнка не меняются). Указания в ребёнка доставляет
+   **родительский агент** (тул `task`, `delivery: steer|queue`) — этот путь мимо HTTP-роута; отказ
+   по типу сессии в гибриде срабатывает **до** форвардинга на удалённый backend.
 5. `subagent.progress` (дельты, троттлинг ~300 мс, лимит `SUBAGENT_PROGRESS_MAX_CHARS`) идёт
    **родителю** — в парт `task` по `parent_call_id`; в канал ребёнка он не дублируется.
 6. **Снимок живого шага ребёнка.** `run-cycle` пишет `current_stream.live` и для дочерней

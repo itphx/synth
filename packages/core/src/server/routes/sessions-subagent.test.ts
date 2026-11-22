@@ -1,14 +1,20 @@
 /**
- * PROP-142 §1/§3: HTTP-контур дочерней сессии саб-агента.
+ * Пользовательский ввод в дочернюю сессию саб-агента **запрещён** (UI + ядро).
  *
- * 1. `POST /api/v2/sessions/:id/prompt` для **дочерней** сессии — явная
- *    семантика вместо «скрытой третьей» (обычный процессор очереди сессии):
- *    свободный ребёнок — продолжение с текстом указаний (`startSubagentResume`),
- *    занятый — сообщение в очередь ребёнка (`pendingMessages`, без автозапуска),
- *    `steer`/`interrupt` при активном ходе — прежняя ветка вмешательства.
- * 2. `POST /api/v2/sessions/:id/recovery/retry` — ручной повтор восстановления:
+ * Решение владельца: в дочернюю сессию пишет только родительский агент (тул
+ * `task`, `delivery: steer|queue`); человек в неё не пишет. Ядро отвечает
+ * `403 SUBAGENT_INPUT_BLOCKED` — до любой записи в историю/очередь.
+ *
+ * 1. `POST /api/v2/sessions/:id/prompt` для **дочерней** сессии → 403
+ *    `SUBAGENT_INPUT_BLOCKED` (любой `mode`: `queue`/`steer`/`interrupt`);
+ *    ни история, ни `pendingMessages`, ни `steerInbox` ребёнка не меняются.
+ * 2. Служебные пути (`POST /:id/resume-subagent`, `POST /:id/recovery/retry`)
+ *    для дочерней сессии **по-прежнему работают** (202) — восстановление после
+ *    рестарта/ошибки не должно сломаться запретом.
+ * 3. `POST /api/v2/sessions/:id/recovery/retry` — ручной повтор восстановления:
  *    дочерняя сессия — resume-путём саб-агента, основная — продолжение
  *    in-flight хода или очереди; «восстанавливать нечего» → 200.
+ * 4. Не-дочерняя сессия — поведение прежнее (обычная очередь, 202).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Hono } from 'hono';
@@ -20,7 +26,13 @@ import { createSessionRoutes } from './sessions.js';
 import { SessionManager, EventBus, FileStore } from '../../index.js';
 import type { QueueProcessorManager, ChatOrchestrator } from '../../index.js';
 import type { AuthKit } from '../../auth/local.js';
-import { MessageRole, generateId, makeTextPart, nowISO } from '@itphx/synth-shared';
+import {
+  MessageRole,
+  generateId,
+  makeTextPart,
+  nowISO,
+  SUBAGENT_INPUT_BLOCKED_CODE,
+} from '@itphx/synth-shared';
 import type { Message } from '@itphx/synth-shared';
 
 function createMockAuth(): AuthKit {
@@ -53,7 +65,7 @@ function createMockOrchestrator() {
     obfuscateUserMessageForHistory: vi.fn(async (_sid: string, message: Message) => message),
     getPromptInfo: vi.fn().mockResolvedValue({}),
     getModelPricing: vi.fn().mockReturnValue(null),
-    // PROP-142 §1/§3: продолжение дочерней сессии.
+    // PROP-142 §1/§3: продолжение дочерней сессии (служебный путь).
     startSubagentResume: vi.fn().mockResolvedValue({
       status: 'started',
       child_session_id: 'child-1',
@@ -115,7 +127,7 @@ async function markChildBusy(sessionManager: SessionManager, childId: string): P
   });
 }
 
-describe('POST /api/v2/sessions/:id/prompt — дочерняя сессия саб-агента (PROP-142 §1)', () => {
+describe('POST /api/v2/sessions/:id/prompt — ввод в дочернюю сессию запрещён', () => {
   let tmpDir: string;
 
   beforeEach(async () => {
@@ -126,74 +138,83 @@ describe('POST /api/v2/sessions/:id/prompt — дочерняя сессия с�
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  it('занятый ребёнок + mode=queue → сообщение в его очередь, процессор НЕ поднимается', async () => {
+  it('дочерняя сессия → 403 SUBAGENT_INPUT_BLOCKED, состояние ребёнка не изменилось', async () => {
     const { app, sessionManager, queueManager, orchestrator } = createTestApp(tmpDir);
     const { child } = await createChild(sessionManager);
-    await markChildBusy(sessionManager, child);
 
     const res = await app.request(`/api/v2/sessions/${child}/prompt`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ content: 'доделай и покажи результат' }),
     });
-    expect(res.status).toBe(202);
-    const body = (await res.json()) as AcceptedBody;
-    expect(body.mode).toBe('queue');
-    expect(body.messageId).toBeTruthy();
-    expect(body.position).toBe(1);
 
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as ErrorBody;
+    expect(body.error.code).toBe(SUBAGENT_INPUT_BLOCKED_CODE);
+    expect(body.error.message).toBeTruthy();
+
+    // Ни история, ни очередь, ни очередь инъекций ребёнка не тронуты.
     const fresh = (await sessionManager.getSession(child))!;
-    expect(fresh.pendingMessages).toHaveLength(1);
-    expect(fresh.pendingMessages[0]!.content).toBe('доделай и покажи результат');
-    // Никакой «скрытой третьей семантики»: процессор очереди сессии не создаётся.
+    expect(fresh.messages).toHaveLength(0);
+    expect(fresh.pendingMessages).toHaveLength(0);
+    expect(fresh.steerInbox ?? []).toHaveLength(0);
+    // Процессор очереди не поднимается, resume-путь не вызывается.
     expect(queueManager.createProcessor).not.toHaveBeenCalled();
     expect(orchestrator.startSubagentResume).not.toHaveBeenCalled();
   });
 
-  it('свободный ребёнок + текст → продолжение циклом саб-агента (startSubagentResume)', async () => {
-    const { app, sessionManager, queueManager, orchestrator } = createTestApp(tmpDir);
-    const { child } = await createChild(sessionManager);
-
-    const res = await app.request(`/api/v2/sessions/${child}/prompt`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: 'теперь сделай вот это' }),
-    });
-    expect(res.status).toBe(202);
-    const body = (await res.json()) as { status: string; stream_id: string; child_session_id: string };
-    expect(body.status).toBe('resumed');
-    expect(body.stream_id).toBe('stream-1');
-    expect(body.child_session_id).toBe('child-1');
-
-    // Продолжение запущено с текстом указаний.
-    expect(orchestrator.startSubagentResume).toHaveBeenCalledWith(child, { prompt: 'теперь сделай вот это' });
-    // Процессор очереди обычной сессии не поднимается.
-    expect(queueManager.createProcessor).not.toHaveBeenCalled();
-    const fresh = (await sessionManager.getSession(child))!;
-    expect(fresh.pendingMessages).toHaveLength(0);
-  });
-
-  it('занятый ребёнок + mode=steer → прежняя ветка вмешательства (steerInbox)', async () => {
-    const { app, sessionManager, queueManager, orchestrator } = createTestApp(tmpDir);
+  it('занятый ребёнок — тот же отказ (отказ до проверки активного хода)', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir);
     const { child } = await createChild(sessionManager);
     await markChildBusy(sessionManager, child);
 
     const res = await app.request(`/api/v2/sessions/${child}/prompt`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: 'подправь курс', mode: 'steer' }),
+      body: JSON.stringify({ content: 'подправь курс' }),
     });
-    expect(res.status).toBe(202);
-    const body = (await res.json()) as AcceptedBody;
-    expect(body.mode).toBe('steer');
-    expect(body.position).toBeNull();
+
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as ErrorBody).error.code).toBe(SUBAGENT_INPUT_BLOCKED_CODE);
 
     const fresh = (await sessionManager.getSession(child))!;
-    expect(fresh.steerInbox).toHaveLength(1);
-    expect(fresh.steerInbox![0]!.content).toBe('подправь курс');
+    expect(fresh.messages).toHaveLength(0);
     expect(fresh.pendingMessages).toHaveLength(0);
-    expect(queueManager.createProcessor).not.toHaveBeenCalled();
-    expect(orchestrator.startSubagentResume).not.toHaveBeenCalled();
+    expect(fresh.steerInbox ?? []).toHaveLength(0);
+  });
+
+  it.each(['queue', 'steer', 'interrupt'])(
+    'mode=%s → тот же 403 (все режимы — пользовательский ввод)',
+    async (mode) => {
+      const { app, sessionManager } = createTestApp(tmpDir);
+      const { child } = await createChild(sessionManager);
+
+      const res = await app.request(`/api/v2/sessions/${child}/prompt`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: 'указание', mode }),
+      });
+
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as ErrorBody).error.code).toBe(SUBAGENT_INPUT_BLOCKED_CODE);
+      const fresh = (await sessionManager.getSession(child))!;
+      expect(fresh.pendingMessages).toHaveLength(0);
+      expect(fresh.steerInbox ?? []).toHaveLength(0);
+    },
+  );
+
+  it('пустое тело у дочерней сессии → 400 VALIDATION_ERROR (валидация запроса — до запрета)', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir);
+    const { child } = await createChild(sessionManager);
+
+    const res = await app.request(`/api/v2/sessions/${child}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as ErrorBody).error.code).toBe('VALIDATION_ERROR');
   });
 
   it('не-дочерняя сессия — поведение не изменилось (обычная очередь)', async () => {
@@ -214,6 +235,63 @@ describe('POST /api/v2/sessions/:id/prompt — дочерняя сессия с�
   });
 });
 
+describe('Служебные пути дочерней сессии — запрет ввода их не ломает', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-session-subagent-service-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('POST /:id/resume-subagent → 202 (восстановление после рестарта/ошибки)', async () => {
+    const { app, sessionManager, queueManager, orchestrator } = createTestApp(tmpDir);
+    const { child } = await createChild(sessionManager);
+
+    const res = await app.request(`/api/v2/sessions/${child}/resume-subagent`, { method: 'POST' });
+
+    expect(res.status).toBe(202);
+    const body = (await res.json()) as { status: string; child_session_id: string; stream_id: string };
+    expect(body.status).toBe('started');
+    expect(body.child_session_id).toBe('child-1');
+    expect(orchestrator.startSubagentResume).toHaveBeenCalledTimes(1);
+    expect(queueManager.createProcessor).not.toHaveBeenCalled();
+  });
+
+  it('POST /:id/resume-subagent с указаниями → 202 (тело уходит в resume-путь)', async () => {
+    const { app, sessionManager, orchestrator } = createTestApp(tmpDir);
+    const { child } = await createChild(sessionManager);
+
+    const res = await app.request(`/api/v2/sessions/${child}/resume-subagent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'теперь сделай вот это' }),
+    });
+
+    expect(res.status).toBe(202);
+    expect(orchestrator.startSubagentResume).toHaveBeenCalledTimes(1);
+    const call = orchestrator.startSubagentResume.mock.calls[0]!;
+    expect(call[0]).toBe(child);
+    expect((call[1] as { prompt?: string }).prompt).toBe('теперь сделай вот это');
+  });
+
+  it('POST /:id/recovery/retry → 202 (resume-путём саб-агента)', async () => {
+    const { app, sessionManager, queueManager, orchestrator } = createTestApp(tmpDir);
+    const { child } = await createChild(sessionManager);
+
+    const res = await app.request(`/api/v2/sessions/${child}/recovery/retry`, { method: 'POST' });
+
+    expect(res.status).toBe(202);
+    const body = (await res.json()) as { status: string; child_session_id: string; stream_id: string };
+    expect(body.status).toBe('started');
+    expect(body.stream_id).toBe('stream-1');
+    expect(orchestrator.startSubagentResume).toHaveBeenCalledWith(child);
+    expect(queueManager.createProcessor).not.toHaveBeenCalled();
+  });
+});
+
 describe('POST /api/v2/sessions/:id/recovery/retry (PROP-142 §3.7)', () => {
   let tmpDir: string;
 
@@ -223,19 +301,6 @@ describe('POST /api/v2/sessions/:id/recovery/retry (PROP-142 §3.7)', () => {
 
   afterEach(async () => {
     await rm(tmpDir, { recursive: true, force: true });
-  });
-
-  it('дочерняя сессия → resume-путём саб-агента (202 started)', async () => {
-    const { app, sessionManager, queueManager, orchestrator } = createTestApp(tmpDir);
-    const { child } = await createChild(sessionManager);
-
-    const res = await app.request(`/api/v2/sessions/${child}/recovery/retry`, { method: 'POST' });
-    expect(res.status).toBe(202);
-    const body = (await res.json()) as { status: string; child_session_id: string; stream_id: string };
-    expect(body.status).toBe('started');
-    expect(body.stream_id).toBe('stream-1');
-    expect(orchestrator.startSubagentResume).toHaveBeenCalledWith(child);
-    expect(queueManager.createProcessor).not.toHaveBeenCalled();
   });
 
   it('основная сессия с незавершённым in-flight ходом → 202 resumed (resumeMessage)', async () => {

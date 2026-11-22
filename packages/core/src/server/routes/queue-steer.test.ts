@@ -28,6 +28,7 @@ import {
   MessageRole,
   nowISO,
   STEERING_ERROR_CODES,
+  SUBAGENT_INPUT_BLOCKED_CODE,
 } from '@itphx/synth-shared';
 import type { Message, Session, BusEvent } from '@itphx/synth-shared';
 
@@ -477,5 +478,41 @@ describe('POST /api/v2/queue/:sessionId/steer', () => {
     // Приёма не было — ни подтверждения, ни снимка в ленте.
     expect(events.some((e) => e.type === 'message.accepted')).toBe(false);
     expect(events.some((e) => e.type === 'message.enqueued')).toBe(false);
+  });
+
+  // Решение владельца: пользовательский ввод в дочернюю сессию саб-агента
+  // запрещён (UI + ядро). Вклинивание из очереди — такой же пользовательский
+  // ввод, поэтому дочерняя сессия отказывает, а очередь/история не тронуты.
+  it('403 SUBAGENT_INPUT_BLOCKED — дочерняя сессия саб-агента; очередь и история не тронуты', async () => {
+    const parent = await sessionManager.createSession({ title: 'P', userId: 'local' });
+    const child = await sessionManager.createSession({
+      title: 'Child',
+      parentId: parent.id,
+      sessionOrigin: 'subagent',
+      userId: 'local',
+    });
+    // Сообщение в очереди ребёнка + его user-копия в истории.
+    const message = makeUserMessage('указание ребёнку');
+    await sessionManager.addPendingMessage(child.id, message);
+    await sessionManager.addMessage(child.id, { ...message, seq: 0 });
+    const streamId = message.metadata!.stream_id as string;
+
+    const res = await app.request(`/api/v2/queue/${child.id}/steer`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ index: 0 }),
+    });
+
+    expect(res.status).toBe(403);
+    expect((await res.json() as { error: { code: string } }).error.code)
+      .toBe(SUBAGENT_INPUT_BLOCKED_CODE);
+
+    // Ни снятия из очереди, ни постановки в очередь инъекций, ни правки истории.
+    const session = (await sessionManager.getSession(child.id))!;
+    expect(session.pendingMessages.map((m) => m.id)).toEqual([message.id]);
+    expect(session.steerInbox ?? []).toHaveLength(0);
+    expect(session.messages.some(
+      (m) => m.role === MessageRole.USER && m.metadata?.stream_id === streamId,
+    )).toBe(true);
   });
 });
