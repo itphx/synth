@@ -339,7 +339,9 @@ export class StreamMessageDraft {
       status: patch.status ?? 'completed',
     });
     try {
-      const saved = await this._sessionManager.appendMessage(this._sessionId, message);
+      // Сессия могла исчезнуть (гонка с удалением) — для черновика это не ошибка:
+      // `appendMessage` на менеджере бросает, здесь нужен мягкий `null`.
+      const saved = await this._sessionManager.appendMessage(this._sessionId, message).catch(() => null);
       if (!saved) {
         this._warnOnce('StreamMessageDraft: сессия не найдена, сообщение не сохранено');
         return null;
@@ -367,7 +369,8 @@ export class StreamMessageDraft {
       status: 'streaming',
     });
     try {
-      const saved = await this._sessionManager.appendMessage(this._sessionId, message);
+      // Сессия могла исчезнуть (гонка с удалением) — частичный стрим не пишем.
+      const saved = await this._sessionManager.appendMessage(this._sessionId, message).catch(() => null);
       if (!saved) {
         this._warnOnce('StreamMessageDraft: сессия не найдена, частичный стрим не сохранён');
         return;

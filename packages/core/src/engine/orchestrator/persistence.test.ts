@@ -541,13 +541,15 @@ describe('saveAssistantMessage / persistToolChain', () => {
 
   it('summaryOf/qa_pass/qa_reason/provided role сохраняются в сообщении (контракт модуля)', async () => {
     const session = await newSession();
-    // Перехватываем ровно то сообщение, которое модуль передаёт в addMessage:
+    // Перехватываем ровно то сообщение, которое модуль передаёт в appendMessage:
     // контракт модуля проверяем независимо от сериализации хранилища.
     let captured: Message | undefined;
     const intercepting = {
-      addMessage: async (sessionId: string, message: Message) => {
+      // ADR-148 (этап 1): точка записи assistant-сообщения — точечная дозапись
+      // (`appendMessage` возвращает сохранённое сообщение, а не сессию).
+      appendMessage: async (sessionId: string, message: Message) => {
         captured = message;
-        return sessionManager.addMessage(sessionId, message);
+        return sessionManager.appendMessage(sessionId, message);
       },
       withLock: <T>(sessionId: string, fn: (s: never) => Promise<T>) => sessionManager.withLock(sessionId, fn as never),
       saveSession: (s: never) => sessionManager.saveSession(s as never),

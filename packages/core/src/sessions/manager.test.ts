@@ -511,9 +511,12 @@ describe('SessionManager', () => {
     expect(after.messages[1]!.metadata).toEqual({ changed: true });
   });
 
-  it('appendMessage/updateMessage несуществующей сессии/сообщения → null', async () => {
+  it('appendMessage несуществующей сессии → исключение (паритет с addMessage)', async () => {
     const session = await manager.createSession({});
-    expect(await manager.appendMessage('missing-session', makeMsg('orphan'))).toBeNull();
+    // ADR-148 (этап 1): «сессии нет» — ошибка, а не тихий no-op: раньше
+    // на этих путях вызывался `addMessage`, который бросал.
+    await expect(manager.appendMessage('missing-session', makeMsg('orphan')))
+      .rejects.toThrow('Session missing-session not found');
     expect(await manager.updateMessage('missing-session', makeMsg('orphan'))).toBeNull();
     expect(await manager.updateMessage(session.id, { ...makeMsg('ghost'), seq: 42 })).toBeNull();
   });

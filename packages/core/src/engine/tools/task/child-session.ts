@@ -96,14 +96,44 @@ export async function publishMessageAdded(
   });
   if (childSession) {
     // Сводка, а не документ: потребителю события нужен только id ребёнка
-    // (`extractChildSessionId` — авто-подписка хаба на канал дочерней сессии),
-    // а `childSession` здесь — сессия **с историей** (`addMessage` вернул её),
-    // то есть на каждое сообщение саб-агента в шину уезжала вся история.
-    // Историю везут `message.added`/`child.message.added` (ADR-118).
+    // (`extractChildSessionId` — авто-подписка хаба на канал дочерней сессии).
+    // Историю везут `message.added`/`child.message.added` (ADR-118), поэтому
+    // сюда идёт сводка (`SUMMARY_SERIALIZE_OPTS`), а в ADR-148 — и метаданные
+    // без истории (`getSessionMeta`: child-таблицы не читаются).
     eventBus.publish(parentSessionId, 'child.session.updated', {
       session: serializeSession(childSession, SUMMARY_SERIALIZE_OPTS),
     });
   }
+}
+
+/**
+ * ADR-148 (этап 1): дозапись сообщения **дочерней** сессии с публикацией своих
+ * событий — единая точка для цикла саб-агента и resume-путей.
+ *
+ * Зачем отдельный шов: раньше каждый вызов `addMessage` возвращал полную сессию
+ * и она же уезжала в `child.session.updated`. Теперь историю не читаем вовсе:
+ * сообщение с выданными портом `seq`/`ord` возвращает `appendMessage`, а
+ * сводку для события — `getSessionMeta` (`loadLight`, без child-таблиц).
+ * Позиция записи — `seq - 1`: `seq` позиционный (`1..n`, поэтому индекс
+ * 0-based = `seq - 1`).
+ */
+export async function appendChildMessage(
+  sessionManager: SessionManager,
+  eventBus: EventBus | undefined,
+  parentSessionId: string,
+  childSessionId: string,
+  msg: Message,
+): Promise<{ message: Message; index: number }> {
+  const saved = await sessionManager.appendMessage(childSessionId, msg);
+  const index = Math.max(0, saved.seq - 1);
+  if (eventBus) {
+    // Сессии нет между записью и чтением сводки (гонка с удалением) — событие
+    // без `session` уйдёт всё равно: `message.added`/`child.message.added`
+    // самодостаточны.
+    const meta = await sessionManager.getSessionMeta(childSessionId);
+    await publishMessageAdded(eventBus, parentSessionId, childSessionId, saved, index, meta ?? undefined);
+  }
+  return { message: saved, index };
 }
 
 export interface ChildSessionLifecycleOptions {
@@ -132,8 +162,7 @@ export interface ChildSessionLifecycle {
    */
   finalize(status?: TurnStatus): Promise<void>;
   /** Добавить сообщение в дочернюю сессию + опубликовать события. */
-  addMessage(msg: Message): Promise<void>;
-  /** Session-счётчики usage дочерней сессии — ровно один раз на прогон. */
+  addMessage(msg: Message): Promise<void>;  /** Session-счётчики usage дочерней сессии — ровно один раз на прогон. */
   commitUsage(): Promise<void>;
   /** Metadata финального assistant-сообщения (status/cost_usd/cost_breakdown). */
   buildAssistantMetadata(
@@ -219,11 +248,15 @@ export function createChildSessionLifecycle(opts: ChildSessionLifecycleOptions):
   const addMessage = async (msg: Message): Promise<void> => {
     if (!childSessionId || !extra.sessionManager) return;
     try {
-      const updated = await extra.sessionManager.addMessage(childSessionId, msg);
-      if (updated && extra.eventBus) {
-        const idx = updated.messages.length - 1;
-        await publishMessageAdded(extra.eventBus, parentSessionId, childSessionId, updated.messages[idx]!, idx, updated);
-      }
+      // ADR-148 (этап 1): история ребёнка не читается — сводка события берётся
+      // метаданными (`appendChildMessage` → `appendMessage` + `getSessionMeta`).
+      await appendChildMessage(
+        extra.sessionManager,
+        extra.eventBus,
+        parentSessionId,
+        childSessionId,
+        msg,
+      );
     } catch {
       // не фатально
     }

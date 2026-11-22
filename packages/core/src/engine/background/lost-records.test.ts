@@ -200,14 +200,15 @@ describe('appendLostRunRecords (PROP-143)', () => {
     const inner = sessionManager;
     let failed = false;
     // Мок: первая запись падает на дозаписи в историю.
+    // ADR-148 (этап 1): запись причины — точечная (`appendMessage`).
     const failing = {
       getSession: (id: string) => inner.getSession(id),
-      addMessage: (id: string, message: Message) => {
+      appendMessage: (id: string, message: Message) => {
         if (!failed) {
           failed = true;
           throw new Error('store unavailable');
         }
-        return inner.addMessage(id, message);
+        return inner.appendMessage(id, message);
       },
     } as unknown as SessionManager;
 
@@ -233,7 +234,7 @@ describe('appendLostRunRecords (PROP-143)', () => {
       getSession: async () => {
         throw new Error('store unavailable');
       },
-      addMessage: async () => {
+      appendMessage: async () => {
         throw new Error('store unavailable');
       },
     } as unknown as SessionManager;

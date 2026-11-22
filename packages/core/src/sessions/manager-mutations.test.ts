@@ -406,3 +406,65 @@ describe('SessionManager — точечные мутации (этап 2a)', () 
     expect((await manager.getSession(session.id))!.updatedAt).toBe(FROZEN);
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────
+// ADR-148 (этап 1): семантика отсутствия сессии и лёгкое чтение метаданных.
+// ─────────────────────────────────────────────────────────────────────
+
+describe('SessionManager — семантика appendMessage и getSessionMeta (ADR-148)', () => {
+  let manager: SessionManager;
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-append-'));
+    manager = new SessionManager(new FileStore({ dataDir: tmpDir }), { instanceId: 'me' });
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('appendMessage отсутствующей сессии бросает (паритет с addMessage)', async () => {
+    // Прежняя семантика путей записи: потеря сессии посреди хода — ошибка, а не
+    // тихий no-op. Порт отдаёт `null`, менеджер превращает его в исключение.
+    await expect(manager.appendMessage('нет-такой', makeMsg(MessageRole.USER, 'x')))
+      .rejects.toThrow('Session нет-такой not found');
+    await expect(manager.addMessage('нет-такой', makeMsg(MessageRole.USER, 'y')))
+      .rejects.toThrow('Session нет-такой not found');
+  });
+
+  it('appendMessage возвращает сохранённое сообщение с выданными seq/ord', async () => {
+    const session = await manager.createSession({ title: 'seq' });
+    const first = await manager.appendMessage(session.id, makeMsg(MessageRole.USER, 'раз'));
+    const second = await manager.appendMessage(session.id, makeMsg(MessageRole.ASSISTANT, 'два'));
+
+    // `seq` позиционный `1..n`, `ord` монотонный — оба выдаёт порт, поэтому
+    // индекс записи (0-based) вычисляется как `seq - 1` без чтения истории.
+    expect(first.seq).toBe(1);
+    expect(second.seq).toBe(2);
+    expect(second.ord).toBeGreaterThan(first.ord!);
+  });
+
+  it('getSessionMeta: метаданные без истории и без очереди; отсутствующая → null', async () => {
+    const session = await manager.createSession({ title: 'мета' });
+    await manager.appendMessage(session.id, makeMsg(MessageRole.USER, 'в историю'));
+    await manager.addPendingMessage(session.id, makeMsg(MessageRole.USER, 'в очередь'));
+
+    const meta = await manager.getSessionMeta(session.id);
+    expect(meta).not.toBeNull();
+    expect(meta!.title).toBe('мета');
+    expect(meta!.messages).toEqual([]);
+    expect(meta!.checkpoints).toEqual([]);
+    expect(meta!.references).toEqual([]);
+    // Контракт порта `loadLight`: очередь тоже не читается — поэтому payload
+    // `session.updated` (там `pending_messages`/`pending_count`) на этом методе
+    // строить нельзя, такие пути продолжают читать полную сессию.
+    expect(meta!.pendingMessages).toEqual([]);
+    // Полное чтение очередь видит — разница именно в проекции, не в данных.
+    const full = (await manager.getSession(session.id))!;
+    expect(full.messages).toHaveLength(1);
+    expect(full.pendingMessages).toHaveLength(1);
+
+    expect(await manager.getSessionMeta('нет-такой')).toBeNull();
+  });
+});

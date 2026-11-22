@@ -500,7 +500,8 @@ export async function runProcessSetup(
   });
   if (stateSync.changed) {
     for (const stateMsg of stateSync.added) {
-      await deps.sessionManager.addMessage(session.id, stateMsg);
+      // ADR-148 (этап 1): точечная дозапись — история целиком не читается.
+      await deps.sessionManager.appendMessage(session.id, stateMsg);
     }
     // Локальная сессия должна увидеть новые state-сообщения при сборке
     // messagesForLlm в этом же ходе.

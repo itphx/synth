@@ -275,7 +275,9 @@ export async function persistToolChain(
       },
       ...(iterReasoning ? { reasoning: iterReasoning } : {}),
     };
-    await sessionManager.addMessage(sessionId, assistantMsg);
+    // ADR-148 (этап 1): точечная дозапись — возвращённая сессия здесь не нужна,
+    // читать всю историю после записи незачем.
+    await sessionManager.appendMessage(sessionId, assistantMsg);
 
     for (const tc of allToolCalls.filter((t) => t.iteration === iteration)) {
       const toolContent = String((tc.result as { content?: string } | undefined)?.content ?? '');
@@ -307,7 +309,7 @@ export async function persistToolChain(
           args: tc.args,
         },
       };
-      await sessionManager.addMessage(sessionId, toolMsg);
+      await sessionManager.appendMessage(sessionId, toolMsg);
     }
   }
 }
@@ -659,7 +661,7 @@ export async function saveAssistantMessage(
   const msg: Message = {
     id: messageId,
     role,
-    seq: existing?.seq ?? 0, // filled by addMessage (или уже назначен черновиком)
+    seq: existing?.seq ?? 0, // назначает порт при дозаписи (или уже назначен черновиком)
     origin: 'local',
     // ADR-115 (outbound): текст + reasoning-блоки (со своими подписями
     // Anthropic) + медиа-части ответа (`send_attachment`).
@@ -714,15 +716,17 @@ export async function saveAssistantMessage(
       // Черновик не найден (удалён/перезаписана история) — безопасный fallback.
       msg.id = generateId();
       msg.seq = 0;
-      const added = await sessionManager.addMessage(sessionId, msg);
-      messageIndex = added ? added.messages.length - 1 : -1;
+      // ADR-148 (этап 1): точечная дозапись без чтения всей истории —
+      // позиция записи = выданный портом `seq` (он позиционный, `1..n`).
+      const added = await sessionManager.appendMessage(sessionId, msg);
+      messageIndex = added.seq - 1;
     } else {
       const current = await loadSession();
       messageIndex = current ? current.messages.findIndex((m) => m.id === msg.id) : -1;
     }
   } else {
-    const added = await sessionManager.addMessage(sessionId, msg);
-    messageIndex = added ? added.messages.length - 1 : -1;
+    const added = await sessionManager.appendMessage(sessionId, msg);
+    messageIndex = added.seq - 1;
   }
 
   /**

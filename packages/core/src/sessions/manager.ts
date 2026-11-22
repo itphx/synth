@@ -866,12 +866,21 @@ export class SessionManager {
   }
 
   /**
-   * Добавить сообщение в историю.
+   * Добавить сообщение в историю и вернуть **сессию с историей**.
    *
    * Запись — точечная (`SessionRepository.appendMessage`): `id`/`seq`/`origin`/
    * `ord` назначает порт (`ord` — монотонный счётчик сессии, ADR-118 §2).
    * Полный снимок истории не перезаписывается — параллельные дозаписи не
    * теряются.
+   *
+   * ADR-148 (этап 1): сам персист точечный, но **чтение после записи — полная
+   * сессия** (`store.load`), поэтому метод дорог линейно по длине истории.
+   * Оставлять его допустимо только там, где вызывающему действительно нужен
+   * объект сессии целиком или её **очередь**: payload `session.updated`
+   * (`serializeSession` кладёт `pending_messages`/`pending_count`), индекс
+   * записи из длины истории. Новым путям записи нужен {@link appendMessage}
+   * (возвращает сохранённое сообщение с выданными `seq`/`ord`), а метаданным
+   * без истории — {@link getSessionMeta}.
    */
   async addMessage(sessionId: string, message: Message): Promise<Session | null> {
     if (!message.id) message.id = generateId();
@@ -900,11 +909,19 @@ export class SessionManager {
    * ADR-118: `ord` (монотонный счётчик сессии) тоже выдаёт порт — в момент
    * материализации записи в историю; ранее выданные значения не
    * перенумеровываются.
+   *
+   * Семантика отсутствия сессии — как у {@link addMessage}: **ошибка**, а не
+   * тихий no-op (порт отдаёт `null`, здесь он превращается в исключение).
+   * Исторически на этих путях (`persistence`, `stop-record`, `pipelines/exits`)
+   * вызывался `addMessage`, и потеря сессии посреди хода не должна
+   * маскироваться под успешную запись. Путям, для которых исчезновение сессии
+   * — ожидаемое состояние (черновик стрима, доставка из очереди), нужен
+   * явный `catch` (см. вызовы), а не изменение этого контракта.
    */
-  async appendMessage(sessionId: string, message: Message): Promise<Message | null> {
+  async appendMessage(sessionId: string, message: Message): Promise<Message> {
     sanitizeMessageNullBytes(message);
     const saved = await this.store.appendMessage(sessionId, message);
-    if (!saved) return null;
+    if (!saved) throw new Error(`Session ${sessionId} not found`);
 
     // Черновик частичного стрима (`metadata.streaming`) — промежуточный:
     // активность запишет финальный `updateMessage(..., { recordActivity: true })`
@@ -918,6 +935,28 @@ export class SessionManager {
       void this._recordAppendActivity(sessionId, measure);
     }
     return saved;
+  }
+
+  /**
+   * Метаданные сессии **без истории** (порт `SessionRepository.loadLight`):
+   * `messages`/`checkpoints`/`references`/`stickyNotes` пусты, child-таблицы
+   * не читаются.
+   *
+   * ADR-148 (этап 1): замена `getSession` там, где объект сессии нужен только
+   * ради сводки события (`child.session.updated` → `serializeSession` с
+   * `SUMMARY_SERIALIZE_OPTS`): история по проводу не едет, читать её незачем.
+   *
+   * Очередь (`pendingMessages`/`steerInbox`) порт `loadLight` **не отдаёт**
+   * (контракт порта: очередь нужна только recovery/автозапуску через
+   * `listLight`). Поэтому для payload `session.updated` этот метод не годится —
+   * `pending_messages`/`pending_count` уехали бы нулями и затеряли бейдж
+   * очереди в UI; такие пути продолжают читать полную сессию
+   * ({@link addMessage}).
+   *
+   * Сессии нет — `null` (чтение, а не запись: исключения нет).
+   */
+  async getSessionMeta(sessionId: string): Promise<Session | null> {
+    return this.store.loadLight(sessionId);
   }
 
   /**

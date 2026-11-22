@@ -4205,13 +4205,11 @@ export class ChatOrchestrator {
       // `seq` (он позиционный, `1..n`); полная история для этого не читается.
       const saved = await this._sessionManager.appendMessage(session.id, message);
       session.messages.push(message);
-      if (saved) {
-        const idx = Math.max(0, saved.seq - 1);
-        this._eventBus.publish(session.id, 'message.added', {
-          message: serializeMessage(saved, idx),
-          index: idx,
-        });
-      }
+      const idx = Math.max(0, saved.seq - 1);
+      this._eventBus.publish(session.id, 'message.added', {
+        message: serializeMessage(saved, idx),
+        index: idx,
+      });
     } catch {
       // служебное сообщение не должно ломать ход
     }
@@ -9776,7 +9774,9 @@ export class ChatOrchestrator {
       llmMessages: currentMessages,
       toLlmMessages: (message) => sessionMessagesToLlmFn([message], agentRole, author),
       persist: async (message) => {
-        const stored = await this._sessionManager.appendMessage(session.id, message);
+        const stored = await this._sessionManager
+          .appendMessage(session.id, message)
+          .catch(() => null);
         // ADR-118 §2: `ord` — монотонный порядок записи в истории.
         deliveredOrd = stored?.ord ?? message.ord;
         // Позиция сообщения в истории (0-based) — как в `GET /:id/messages`,
@@ -9816,30 +9816,34 @@ export class ChatOrchestrator {
     toolCallId: string,
     toolResult: { content: string; isError?: boolean; metadata?: Record<string, unknown> },
   ): Promise<boolean> {
-    const saved = await this._sessionManager.appendMessage(sessionId, {
-      id: generateId(),
-      role: MessageRole.TOOL,
-      seq: 0,
-      origin: 'local',
-      parts: [makeTextPart(toolResult.content)],
-      content: toolResult.content,
-      toolCallId,
-      createdAt: nowISO(),
-      disabled: false,
-      pinned: false,
-      hidden: false,
-      model,
-      provider: providerName,
-      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-      agentRole,
-      metadata: {
-        ...(toolResult.metadata ?? {}),
-        stream_id: streamId,
-        tool_chain: true,
-        tool_name: toolName,
-        args: toolArgs,
-      },
-    });
+    // Сессия могла исчезнуть (гонка с удалением): для tool-результата это
+    // диагностика, а не падение шага — мягкий `null` (`appendMessage` бросает).
+    const saved = await this._sessionManager
+      .appendMessage(sessionId, {
+        id: generateId(),
+        role: MessageRole.TOOL,
+        seq: 0,
+        origin: 'local',
+        parts: [makeTextPart(toolResult.content)],
+        content: toolResult.content,
+        toolCallId,
+        createdAt: nowISO(),
+        disabled: false,
+        pinned: false,
+        hidden: false,
+        model,
+        provider: providerName,
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        agentRole,
+        metadata: {
+          ...(toolResult.metadata ?? {}),
+          stream_id: streamId,
+          tool_chain: true,
+          tool_name: toolName,
+          args: toolArgs,
+        },
+      })
+      .catch(() => null);
     if (!saved) {
       // Диагностика: цепочка tool-пар могла остаться разорванной — следующий
       // ход вылечит её `recoverStreamingMessages`, но факт нужно видеть в логе.

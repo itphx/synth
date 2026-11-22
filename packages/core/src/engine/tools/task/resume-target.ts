@@ -72,8 +72,9 @@ export async function loadResumeChild(
 /**
  * Добавить synthetic user-маркер продолжения в историю дочерней сессии.
  *
- * Маркер восстанавливает контекст для LLM (ADR-089 B2). Возвращает обновлённую
- * сессию (с маркером) — её история идёт в LLM.
+ * Маркер восстанавливает контекст для LLM (ADR-089 B2). Возвращает сессию с
+ * маркером в истории (`child` — входная сессия, история из неё не перечитывается,
+ * ADR-148: дозапись + локальная композиция).
  */
 export async function appendResumeMarker(
   sessionManager: SessionManager,
@@ -100,12 +101,16 @@ export async function appendResumeMarker(
       i18n: i18nMeta('task.resume_marker'),
     },
   };
-  const updated = await sessionManager.addMessage(child.id, markerMsg);
-  if (updated && eventBus) {
-    const idx = updated.messages.length - 1;
-    await publishMessageAdded(eventBus, parentSessionId, child.id, updated.messages[idx]!, idx, updated);
+  const saved = await sessionManager.appendMessage(child.id, markerMsg);
+  if (eventBus) {
+    const meta = await sessionManager.getSessionMeta(child.id);
+    await publishMessageAdded(
+      eventBus, parentSessionId, child.id, saved, Math.max(0, saved.seq - 1), meta ?? undefined,
+    );
   }
-  return updated ?? child;
+  // Сессия с маркером в истории: `child` уже прочитана вызывающим (её история
+  // уходит в LLM), поэтому полное перечитывание `getSession` здесь не нужно.
+  return { ...child, messages: [...child.messages, saved] };
 }
 
 /**
@@ -142,12 +147,14 @@ export async function appendContinuationMessage(
       stream_id: streamId,
     },
   };
-  const updated = await sessionManager.addMessage(child.id, continuationMsg);
-  if (updated && eventBus) {
-    const idx = updated.messages.length - 1;
-    await publishMessageAdded(eventBus, parentSessionId, child.id, updated.messages[idx]!, idx, updated);
+  const saved = await sessionManager.appendMessage(child.id, continuationMsg);
+  if (eventBus) {
+    const meta = await sessionManager.getSessionMeta(child.id);
+    await publishMessageAdded(
+      eventBus, parentSessionId, child.id, saved, Math.max(0, saved.seq - 1), meta ?? undefined,
+    );
   }
-  return updated ?? child;
+  return { ...child, messages: [...child.messages, saved] };
 }
 
 /**

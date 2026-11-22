@@ -57,9 +57,11 @@ function sessionManagerMock() {
         return session;
       },
       getSession: async () => session,
-      addMessage: async (sessionId: string, message: Message) => {
+      // ADR-148 (этап 1): выход пишет результат точечной дозаписью
+      // (`appendMessage`) и получает сохранённое сообщение, а не сессию.
+      appendMessage: async (sessionId: string, message: Message) => {
         messages.push({ sessionId, message });
-        return session;
+        return message;
       },
     },
   };

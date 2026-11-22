@@ -78,6 +78,21 @@ function makeSessionManager(session: Session) {
       manager.session.messages.push(msg);
       return manager.session;
     }),
+    // ADR-148 (этап 1): путь записи сообщения ребёнка — точечная дозапись
+    // (`appendMessage` возвращает сохранённое сообщение) + метаданные без истории.
+    appendMessage: vi.fn(async (_id: string, msg: Message) => {
+      const stored = { ...msg, seq: manager.session.messages.length + 1 };
+      manager.session.messages.push(stored);
+      return stored;
+    }),
+    getSessionMeta: vi.fn(async () => ({
+      ...manager.session,
+      messages: [],
+      pendingMessages: [],
+      checkpoints: [],
+      references: [],
+      stickyNotes: [],
+    })),
     mutateMeta: vi.fn(async (
       _id: string,
       mutator: (meta: SessionMeta) => unknown,

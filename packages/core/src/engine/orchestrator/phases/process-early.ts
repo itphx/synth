@@ -315,7 +315,9 @@ export async function runProcessEarly(
         };
       }
 
-      await deps.sessionManager.addMessage(session.id, assistantMsg);
+      // ADR-148 (этап 1): дозапись без чтения всей истории — возвращённая
+      // сессия здесь не нужна.
+      await deps.sessionManager.appendMessage(session.id, assistantMsg);
 
       // ADR-102: сообщение микро-ответа — запись usage (`messages=1`), а
       // отклонённые/UNSURE вызовы каскада — aux (`requests=1`, без `messages`).

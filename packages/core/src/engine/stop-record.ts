@@ -76,9 +76,11 @@ export async function hasStopRecord(
  * слияние доп. метаданных (`opts.metadata`) → `dedupe_key` → обфускация тела →
  * точечная дозапись в историю → публикация `message.added`.
  *
- * Возвращает `appended: false`, если запись с тем же ключом уже есть (или
- * сессия недоступна для записи) — повторный терминальный статус того же хода
- * второй записи не добавляет.
+ * Возвращает `appended: false`, если запись с тем же ключом уже есть —
+ * повторный терминальный статус того же хода второй записи не добавляет.
+ * Сессии нет — исключение (`appendMessage`, паритет с прежним `addMessage`):
+ * все вызывающие оборачивают запись в `try`, фиксация причины остановки —
+ * best-effort и ход не ломает.
  */
 export async function appendStopRecord(
   opts: AppendStopRecordOptions,
@@ -110,13 +112,11 @@ export async function appendStopRecord(
     };
   }
 
-  const updated = await sessionManager.addMessage(sessionId, message);
-  if (!updated) return { appended: false };
-
-  // Позиция записи — по id (порт назначает `seq`/`ord` при дозаписи).
-  const found = updated.messages.findIndex((m) => m.id === message.id);
-  const index = found >= 0 ? found : updated.messages.length - 1;
-  const persisted = updated.messages[index] ?? message;
+  // ADR-148 (этап 1): точечная дозапись — полная история для позиции записи не
+  // нужна: порт возвращает сохранённое сообщение с выданными `seq`/`ord`
+  // (`seq` позиционный, `1..n`), поэтому индекс — `seq - 1`.
+  const persisted = await sessionManager.appendMessage(sessionId, message);
+  const index = Math.max(0, persisted.seq - 1);
 
   if (eventBus) {
     eventBus.publish(sessionId, 'message.added', {

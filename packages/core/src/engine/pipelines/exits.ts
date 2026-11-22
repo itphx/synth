@@ -73,8 +73,12 @@ export interface PipelineExitSessionManagerLike {
   }): Promise<Session>;
   /** Чтение сессии. */
   getSession(sessionId: string): Promise<Session | null>;
-  /** Добавление сообщения в историю сессии. */
-  addMessage(sessionId: string, message: Message): Promise<Session | null>;
+  /**
+   * Добавление сообщения в историю сессии (точечная дозапись, ADR-148).
+   * Возвращает сохранённое сообщение (с выданными `seq`/`ord`); сессии нет —
+   * исключение (контракт `SessionManager.appendMessage`).
+   */
+  appendMessage(sessionId: string, message: Message): Promise<Message>;
 }
 
 /** Минимальный контракт шины для выхода `session` (публикация `session.created`). */
@@ -225,7 +229,8 @@ async function handleSessionExit(
   }
 
   const message = buildResultMessage(ctx);
-  await manager.addMessage(sessionId, message);
+  // ADR-148 (этап 1): точечная дозапись — история сессии не читается.
+  await manager.appendMessage(sessionId, message);
   logger.info(LOG_GROUP, `прогон ${ctx.runId}: результат передан в сессию «${sessionId}»`);
 }
 

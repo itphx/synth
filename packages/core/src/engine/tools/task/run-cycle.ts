@@ -33,7 +33,7 @@ import { estimatePromptChars, estimateTokens } from '../../context/token-ratio.j
 import { buildMaxStepsPrompt, maxStepsAssistantMessage } from '../../llm/max-steps.js';
 import { t as sm, i18n as i18nMeta } from '../../system-messages.js';
 import { debug, info, warning } from '../../../logger.js';
-import { createChildSessionLifecycle, publishMessageAdded } from './child-session.js';
+import { appendChildMessage, createChildSessionLifecycle } from './child-session.js';
 import { resumeInitialMessages } from './resume-target.js';
 import {
   publishPartDelta,
@@ -820,22 +820,14 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         llmMessages: messages,
         toLlmMessages: (message) => [messageToLLMMessage(message)],
         persist: async (message) => {
-          // `seq` назначается по месту (`addMessage`): ввод мог быть поставлен
+          // `seq` назначается по месту (`appendMessage`): ввод мог быть поставлен
           // в очередь инъекций раньше, и его `seq` (снимок на момент постановки)
-          // к этому моменту уже устарел.
-          const updated = await sessionManager.addMessage(childSessionId, { ...message, seq: 0 });
-          if (!updated) return { index: 0 };
-          const index = updated.messages.length - 1;
-          const persisted = updated.messages[index]!;
+          // к этому моменту уже устарел. ADR-148: история ребёнка не читается —
+          // позиция записи и сводка события берутся из дозаписи/метаданных.
+          const { message: persisted, index } = await appendChildMessage(
+            sessionManager, extra.eventBus, parentSessionId, childSessionId, { ...message, seq: 0 },
+          );
           lastPersisted = persisted;
-          // Сообщение дочерней сессии — как любое другое сообщение ребёнка:
-          // `message.added` в канал ребёнка (+ `child.message.added` в канал
-          // родителя) через общий хелпер.
-          if (extra.eventBus) {
-            await publishMessageAdded(
-              extra.eventBus, parentSessionId, childSessionId, persisted, index, updated,
-            );
-          }
           return { index };
         },
         // ADR-118 §4: прежний `message.injected` удалён без dual-emit —
@@ -1210,11 +1202,11 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             ...extraMeta,
           }, usage),
         };
-        const updated = await extra.sessionManager.addMessage(childSessionId, assistantMsg);
-        if (updated && extra.eventBus) {
-          const idx = updated.messages.length - 1;
-          await publishMessageAdded(extra.eventBus, parentSessionId, childSessionId, updated.messages[idx]!, idx, updated);
-        }
+        // ADR-148 (этап 1): история ребёнка не читается — дозапись возвращает
+        // сообщение с выданными `seq`/`ord`, сводка события — из метаданных.
+        await appendChildMessage(
+          extra.sessionManager, extra.eventBus, parentSessionId, childSessionId, assistantMsg,
+        );
       } catch {
         // не фатально
       }
@@ -2522,11 +2514,10 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
                 : {}),
             },
           };
-          const updated = await extra.sessionManager.addMessage(childSessionId, assistantMsg);
-          if (updated && extra.eventBus) {
-            const idx = updated.messages.length - 1;
-            await publishMessageAdded(extra.eventBus, parentSessionId, childSessionId, updated.messages[idx]!, idx, updated);
-          }
+          // ADR-148 (этап 1): дозапись шага без чтения истории ребёнка.
+          await appendChildMessage(
+            extra.sessionManager, extra.eventBus, parentSessionId, childSessionId, assistantMsg,
+          );
         } catch {
           // не фатально
         }
@@ -2624,11 +2615,10 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
               args,
             },
           };
-          const updated = await extra.sessionManager.addMessage(childSessionId, toolResultMsg);
-          if (updated && extra.eventBus) {
-            const idx = updated.messages.length - 1;
-            await publishMessageAdded(extra.eventBus, parentSessionId, childSessionId, updated.messages[idx]!, idx, updated);
-          }
+          // ADR-148 (этап 1): tool-результат шага ребёнка — точечно, без чтения истории.
+          await appendChildMessage(
+            extra.sessionManager, extra.eventBus, parentSessionId, childSessionId, toolResultMsg,
+          );
         } catch {
           // не фатально
         }

@@ -557,7 +557,11 @@ export class QueueProcessor {
 
         // Материализация в историю — точечная дозапись (`ord` выдаёт порт).
         if (!isSystemMessage && !alreadyInHistory) {
-          const delivered = await this.sessionManager.appendMessage(this.sessionId, message);
+          // Сессия могла исчезнуть между снимком и записью: доставлять некуда,
+          // поэтому здесь мягкий `null` (`appendMessage` на менеджере бросает).
+          const delivered = await this.sessionManager
+            .appendMessage(this.sessionId, message)
+            .catch(() => null);
           if (!delivered) break;
           // `ord` — монотонный счётчик сессии: отдаём его дальше по циклу.
           if (!Number.isFinite(message.ord)) message.ord = delivered.ord;

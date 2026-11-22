@@ -358,7 +358,9 @@ async function _runSingleChat(options: SingleChatOptions, storage: StorageContex
   // Первое сообщение — точечная дозапись в историю (`appendMessage`): снимок
   // сессии не перезаписывается. `ord`/`seq` выдаёт порт — забираем в локальный
   // объект, чтобы оркестратор видел те же значения, что в хранилище.
-  const stored = await sessionManager.appendMessage(session.id, message);
+  // Сессия только что создана этим же кодом: её исчезновение — гонка с
+  // удалением, для CLI-чата это не ошибка (`appendMessage` на менеджере бросает).
+  const stored = await sessionManager.appendMessage(session.id, message).catch(() => null);
   if (stored) {
     message.seq = stored.seq;
     if (stored.ord !== undefined) message.ord = stored.ord;

@@ -16,7 +16,7 @@ import { t as sm, i18n as i18nMeta } from '../../system-messages.js';
 import { argErrorResult } from '../arg-error.js';
 import { isProfileAllowed } from '../../../execution/profile-binding.js';
 import { BackgroundLimitExceededError } from '../../background/types.js';
-import { publishMessageAdded, resolveSessionDepth } from './child-session.js';
+import { appendChildMessage, resolveSessionDepth } from './child-session.js';
 import { prepareChildSession, type PreparedChildSession } from './fork.js';
 import { ensureTodoStateMessage } from './child-todo-state.js';
 import { toTodoItem } from '../todo.js';
@@ -472,14 +472,13 @@ export const taskTool: ToolDefinition = {
           agentRole: extra.callerAgentRole,
           author: extra.callerAgentRole,
         };
-        const updated = await extra.sessionManager.addMessage(childSessionId, userMsg);
-        if (updated) {
-          childMessages = updated.messages;
-          if (extra.eventBus) {
-            const idx = updated.messages.length - 1;
-            await publishMessageAdded(extra.eventBus, extra.sessionId!, childSessionId, updated.messages[idx]!, idx, updated);
-          }
-        }
+        // ADR-148 (этап 1): дозапись без чтения истории ребёнка. Событие
+        // `child.session.updated` собирается из метаданных (`appendChildMessage`);
+        // прежний возврат полной сессии (`childMessages = updated.messages`)
+        // дальше по коду уже не использовался.
+        await appendChildMessage(
+          extra.sessionManager, extra.eventBus, extra.sessionId!, childSessionId, userMsg,
+        );
       } catch {
         // не фатально
       }
