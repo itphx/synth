@@ -300,7 +300,14 @@ export function createSessionRoutes(
 
   const sessionAccessGuard = createSessionAccessGuard({
     param: 'id',
-    resolveSession: (id) => sessionManager.getSession(id),
+    // ADR-148 (этап 2): загрузчик сессии — **метаданные без истории**
+    // (`getSessionMeta`). Правила доступа читают только атрибуты записи сессии
+    // (`ownerId`/`userId`/`projectId`), поэтому результат проверки не меняется, а
+    // стоимость перестаёт зависеть от длины истории: раньше guard читал весь
+    // документ на КАЖДЫЙ `:id`-запрос backend'а (история нужна обработчику, но
+    // не проверке доступа). Паритет с core-фабрикой (`server/routes/sessions.ts`,
+    // тот же `getSessionMeta`).
+    resolveSession: (id) => sessionManager.getSessionMeta(id),
     resolveUserId: async (c) => (await kit.getCurrentUser(c))?.id ?? '',
     isAllowed: async (session, c, userId, access) => {
       // Мок-AuthKit в тестах может не иметь isAdmin/hasRole — защищаем typeof.
@@ -334,6 +341,11 @@ export function createSessionRoutes(
    */
   const sessionExportGuard = createSessionExportGuard({
     param: 'id',
+    // Здесь — намеренно `getSession`: решение guard'а кладёт в контекст **сам
+    // объект сессии**, а обработчик `GET /:id/export` отдаёт его как payload
+    // переноса (история, todos, заметки, чекпоинты, карта обфускации).
+    // Метаданных (`getSessionMeta`) для экспорта не хватает — ADR-148 этап 2
+    // это место не покрывает.
     resolveSession: (id) => sessionManager.getSession(id),
     resolveUserId: async (c) => (await kit.getCurrentUser(c))?.id ?? '',
     isAdmin: (c) =>
@@ -359,8 +371,13 @@ export function createSessionRoutes(
 
   // GET /api/v2/sessions/:id/mcp — эффективный MCP-скоуп (ADR-071 §2.4).
   // Показывает все серверы, включая отключённые (reason). RBAC: владелец сессии/ADMIN.
+  //
+  // ADR-148 (этап 2): чтение — метаданными. Обработчику нужны только
+  // `id`/`ownerId`/`userId` и `settings` (`mcpServers`/`mcpDisabledServers`/
+  // `mcpDefaultOn`) + `projectId` (проектный скоуп в `resolveMcpServers`);
+  // история сообщений здесь не используется вовсе.
   app.get('/:id/mcp', kit.requireAuth, async (c) => {
-    const session = await sessionManager.getSession(c.req.param('id'));
+    const session = await sessionManager.getSessionMeta(c.req.param('id'));
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: t('errors.notFound.session', undefined, c) } }, 404);
     }
