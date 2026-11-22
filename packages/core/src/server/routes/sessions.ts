@@ -8,7 +8,12 @@ import { MessageRole, SESSION_MODES, generateStreamId, nowISO, sessionUpdateSche
 import type { Message, Session, QuestionStatus, SessionWorktree, AttachmentsConfig, StickyNotesLimits } from '@itphx/synth-shared';
 import type { ProfileStore } from '@itphx/synth-shared';
 import { enqueueUserMessage, enqueueSteerMessage, DEFAULT_AGENT_ID, SubagentResumeError, computeSessionStats } from '../../index.js';
-import { serializeSession, serializeMessage, redactSessionSecretValues } from '../serialize.js';
+import {
+  serializeSession,
+  serializeMessage,
+  redactSessionSecretValues,
+  SUMMARY_SERIALIZE_OPTS,
+} from '../serialize.js';
 import type { SerializeSessionOptions } from '../serialize.js';
 // Общие помощники постраничной выдачи (`limit`/`offset`/`next_offset`) — один
 // контракт на все списки с пагинацией (сессии, проекты, пайплайны).
@@ -1063,7 +1068,9 @@ export async function dropTerminalContextFromHistory(
   if (!removed) return;
   eventBus.publish(sessionId, 'message.deleted', { message_id: contextMessage.id });
   const fresh = await sessionManager.getSession(sessionId).catch(() => null);
-  if (fresh) eventBus.publish(sessionId, 'session.updated', serializeSession(fresh));
+  if (fresh) {
+    eventBus.publish(sessionId, 'session.updated', serializeSession(fresh, SUMMARY_SERIALIZE_OPTS));
+  }
 }
 
 /**
@@ -1568,12 +1575,10 @@ export function createSessionRoutes(
    */
   const LIST_SERIALIZE_OPTS = { includeMessages: false, includePromptStates: false } as const;
 
-  /**
-   * Точечный ответ сессии (`GET /:id`, PATCH, create, clear, fork): та же
-   * сводка, что и в списке, но без `prompt_states` — история в DTO не нужна
-   * (её отдаёт `GET /:id/messages`).
-   */
-  const SUMMARY_SERIALIZE_OPTS = { includeMessages: false } as const;
+  // Точечный ответ сессии (`GET /:id`, PATCH, create, clear, fork) и публикации
+  // `session.updated` — сводка без истории (`SUMMARY_SERIALIZE_OPTS` из
+  // `server/serialize.ts`): историю отдаёт `GET /:id/messages`, а событие с
+  // полным документом сериализовало бы всю ленту на каждый точечный флаг.
 
   /**
    * Локальная фильтрация списка по project_id. remote-ref (`remote:<uuid>`)
@@ -2338,7 +2343,11 @@ export function createSessionRoutes(
     if (!titleRegeneration && publishRenamed && prevTitle !== undefined && prevTitle !== body.title) {
       eventBus.publish(updatedSession.id, 'session.renamed', { session_id: updatedSession.id, title: body.title, prev_title: prevTitle });
     }
-    eventBus.publish(resultSession.id, 'session.updated', serializeSession(resultSession, { agentRegistry }));
+    eventBus.publish(
+      resultSession.id,
+      'session.updated',
+      serializeSession(resultSession, { agentRegistry, ...SUMMARY_SERIALIZE_OPTS }),
+    );
     if (projectChanged) {
       eventBus.publish(updatedSession.id, 'session.moved', {
         session_id: updatedSession.id,
@@ -3583,7 +3592,7 @@ export function createSessionRoutes(
           message: serializeMessage(updated.messages[contextIndex]!, contextIndex),
           index: contextIndex,
         });
-        eventBus.publish(sessionId, 'session.updated', serializeSession(updated));
+        eventBus.publish(sessionId, 'session.updated', serializeSession(updated, SUMMARY_SERIALIZE_OPTS));
       }
     }
 
@@ -3962,8 +3971,20 @@ export function createSessionRoutes(
     );
   });
 
+  // POST /api/v2/sessions/:id/abort — «Стоп».
+  //
+  // Перф длинных сессий: ответ уходит **сразу** после «начала» остановки
+  // (`202 {status:'aborting'}`) — флаг отмены, отмена стрима и `requestStop`
+  // дешёвые, а «после»-фаза (снятие флага/`queueStopped`, возврат steer-инъекций
+  // в очередь) — записи в документ сессии, на истории в тысячи сообщений это
+  // секунды. Побочные записи доезжают событиями (`stream.cancelled`,
+  // `queue.stalled`/`queue.state`/`steer.dropped`, следующий `session.updated`).
+  // `?wait=1` — прежнее поведение: дождаться всего и вернуть итог
+  // (`200 {status:'aborted', …}`); им пользуются те, кому нужен полный результат.
   app.post('/:id/abort', auth.requireAuth, async (c) => {
     const id = c.req.param('id');
+    // `?wait=1` — дождаться «после»-фазы (прежний контракт ответа).
+    const wait = c.req.query('wait') === '1';
     if (hasRemoteGetter && isRemoteRef(id)) {
       const remoteClient = resolveClient();
       if (!remoteClient) {
@@ -3971,7 +3992,10 @@ export function createSessionRoutes(
       }
       try {
         const result = await remoteClient.abortSession(toLocalId(id));
-        return c.json(result);
+        // Удалённая сторона отвечает тем же контрактом: новое ядро —
+        // `{status:'aborting'}` (ответ до «после»-фазы), старое — `{status:'aborted'}`.
+        const aborting = (result as { status?: unknown } | null)?.status === 'aborting';
+        return c.json(result, aborting ? 202 : 200);
       } catch (err) {
         const mapped = mapRemoteError(c, err);
         if (mapped) return mapped;
@@ -3986,16 +4010,29 @@ export function createSessionRoutes(
     // инъекций) — единая реализация `sessions/turn-abort.ts`: тот же путь
     // использует инстансный тул `synth_session_stop` (ADR-092), чтобы правила
     // не разошлись между HTTP и чатом.
-    await abortSessionTurn({
+    const result = await abortSessionTurn({
       sessionManager,
       orchestrator,
       queueManager,
       eventBus: deps.eventBus,
-    }, id, session);
+    }, id, session, wait ? undefined : {
+      // «После»-фаза — вне ответа и вне запроса: `setTimeout(…, 0)` гарантирует,
+      // что ответ уже сформирован и отдан, а сбой записи (уже перехваченный
+      // внутри) не может превратиться в 500.
+      defer: (run) => { setTimeout(() => { void run(); }, 0); },
+    });
 
     // ADR-102: мера `activity.aborts` — на осях `user`/`project` сессии.
     void analytics?.recordActivity('aborts', sessionAxes(session));
-    return c.json({ status: 'aborted' });
+
+    if (!wait) return c.json({ status: 'aborting' }, 202);
+    return c.json({
+      status: 'aborted',
+      was_running: result?.wasRunning ?? false,
+      processor_stopped: result?.processorStopped ?? false,
+      queue_stopped: result?.queueStopped ?? false,
+      pending: result?.pending ?? 0,
+    });
   });
 
   // POST /api/v2/sessions/:id/permissions/:approvalId — ответ на запрос

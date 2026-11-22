@@ -362,9 +362,17 @@ describe('META-правки сессии — mutateMeta (свидетель в �
     await world.sessionManager.addPendingMessage(session.id, makeMessage('в очереди'));
     await stamp(world, session.id);
 
-    const res = await world.app.request(`/api/v2/sessions/${session.id}/abort`, { method: 'POST' });
+    // `?wait=1` — ждём «после»-фазу (`status.queueStopped`/`updatedAt` читаются
+    // сразу после ответа); без него роут отвечает `202 {status:'aborting'}`.
+    const res = await world.app.request(`/api/v2/sessions/${session.id}/abort?wait=1`, { method: 'POST' });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ status: 'aborted' });
+    // Контракт `?wait=1`: `status` + итог остановки (аддитивные поля).
+    expect(await res.json()).toMatchObject({
+      status: 'aborted',
+      processor_stopped: false,
+      queue_stopped: true,
+      pending: 1,
+    });
 
     const stored = await world.sessionManager.getSession(session.id);
     // Процессора нет (`requestStop` → false) — флаг снят, «Стоп» отмечен.

@@ -24,7 +24,8 @@ import { WorktreeService } from '../../engine/worktree/service.js';
 import { MemoryWorktreeRepository } from '../../storage/memory/worktrees.js';
 import type { AuthKit } from '../../auth/local.js';
 import { MessageRole, generateId, makeTextPart, nowISO, ProjectRole } from '@itphx/synth-shared';
-import type { ProfileStore, Project, Session, BackgroundRunRecord, SessionStats } from '@itphx/synth-shared';
+import type { Message, ProfileStore, Project, Session, BackgroundRunRecord, SessionStats } from '@itphx/synth-shared';
+import type { MutateMetaOptions, SessionMeta } from '../../storage/ports/session-repository.js';
 import type { PromptDiagnostics } from '../../engine/orchestrator.js';
 import { recordLastTurn } from '../../engine/orchestrator/last-turn.js';
 
@@ -1389,7 +1390,18 @@ describe('POST /api/v2/sessions/:id/abort — персистентный фла�
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  function makeApp(backgroundService?: BackgroundRunService) {
+  /**
+   * Приложение с «Стопом».
+   *
+   * `wrapManager` — обёртка менеджера сессий (без создания второго стора):
+   * перф-тесты дают порт, который «висит» в «после»-фазе
+   * (`mutateMeta`/`addPendingMessage`), и проверяют, что ответ уходит, не
+   * дожидаясь его.
+   */
+  function makeApp(
+    backgroundService?: BackgroundRunService,
+    wrapManager?: (base: SessionManager) => SessionManager,
+  ) {
     const app = new Hono();
     const fileStore = new FileStore({ dataDir: tmpDir });
     const sessionManager = new SessionManager(fileStore);
@@ -1398,7 +1410,7 @@ describe('POST /api/v2/sessions/:id/abort — персистентный фла�
     const routes = createSessionRoutes(
       createMockAuth(),
       {
-        sessionManager,
+        sessionManager: wrapManager ? wrapManager(sessionManager) : sessionManager,
         eventBus: new EventBus(),
         // Фейк: у мока реализованы лишь методы, которые дёргают роуты.
         queueManager: queueManager as unknown as SessionRoutesDeps['queueManager'],
@@ -1432,9 +1444,14 @@ describe('POST /api/v2/sessions/:id/abort — персистентный фла�
     session.status.blockedAt = nowISO();
     await sessionManager.updateSession(session);
 
-    const res = await app.request(`/api/v2/sessions/${session.id}/abort`, { method: 'POST' });
+    // `?wait=1` — прежний контракт: дождаться «после»-фазы и вернуть итог.
+    const res = await app.request(`/api/v2/sessions/${session.id}/abort?wait=1`, { method: 'POST' });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ status: 'aborted' });
+    expect(await res.json()).toMatchObject({
+      status: 'aborted',
+      was_running: true,
+      processor_stopped: true,
+    });
 
     const s = await sessionManager.getSession(session.id);
     expect(s!.status.cancelRequested).toBe(true);
@@ -1448,9 +1465,9 @@ describe('POST /api/v2/sessions/:id/abort — персистентный фла�
     queueManager.requestStop.mockReturnValue(false);
     const session = await sessionManager.createSession({ title: 'S', userId: 'local' });
 
-    const res = await app.request(`/api/v2/sessions/${session.id}/abort`, { method: 'POST' });
+    const res = await app.request(`/api/v2/sessions/${session.id}/abort?wait=1`, { method: 'POST' });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ status: 'aborted' });
+    expect(await res.json()).toMatchObject({ status: 'aborted', processor_stopped: false, pending: 0 });
 
     const s = await sessionManager.getSession(session.id);
     expect(s!.status.cancelRequested).toBeUndefined();
@@ -1479,9 +1496,9 @@ describe('POST /api/v2/sessions/:id/abort — персистентный фла�
     background.registerAbort(finished.id, abortFinished);
     background.registerAbort(process.id, abortProcess);
 
-    const res = await app.request(`/api/v2/sessions/${session.id}/abort`, { method: 'POST' });
+    const res = await app.request(`/api/v2/sessions/${session.id}/abort?wait=1`, { method: 'POST' });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ status: 'aborted' });
+    expect(await res.json()).toMatchObject({ status: 'aborted' });
 
     // Решение 2026-10-31 (модель opencode): «Стоп» = прерывание активного хода.
     // Фоновые прогоны (детached-саб-агенты и процессы) не гасятся — их
@@ -1509,12 +1526,215 @@ describe('POST /api/v2/sessions/:id/abort — персистентный фла�
     const { app, sessionManager } = makeApp(background);
     const session = await sessionManager.createSession({ title: 'S', userId: 'local' });
 
-    const res = await app.request(`/api/v2/sessions/${session.id}/abort`, { method: 'POST' });
+    const res = await app.request(`/api/v2/sessions/${session.id}/abort?wait=1`, { method: 'POST' });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ status: 'aborted' });
+    expect(await res.json()).toMatchObject({ status: 'aborted' });
     expect(stopBySession).not.toHaveBeenCalled();
 
     stopBySession.mockRestore();
+  });
+
+  /**
+   * Перф длинных сессий: «Стоп» отвечает `202 {status:'aborting'}` сразу после
+   * «начала» (флаг отмены + отмена стрима + `requestStop`), а «после»-фаза
+   * (снятие флага/`queueStopped`, возврат steer-инъекций в очередь) — записи в
+   * документ сессии — уезжает за ответ. Проверяется «висящим» портом.
+   */
+  describe('202 сразу: «после»-фаза не держит ответ', () => {
+    /** «Висящий» менеджер: n-й вызов метода ждёт `release` (эмуляция медленной записи). */
+    class HangingManager {
+      calls = 0;
+      constructor(
+        private readonly base: SessionManager,
+        private readonly method: 'mutateMeta' | 'addPendingMessage',
+        private readonly hangFrom: number,
+        private readonly gate: Promise<void>,
+        private readonly onHang: () => void,
+      ) {}
+
+      getSession = (id: string) => this.base.getSession(id);
+
+      clearSteerInbox = (id: string) => this.base.clearSteerInbox(id);
+
+      mutateMeta = async <T>(
+        id: string,
+        mutator: (meta: SessionMeta) => T,
+        opts?: MutateMetaOptions<T>,
+      ) => {
+        if (this.method === 'mutateMeta') await this.maybeHang();
+        return this.base.mutateMeta(id, mutator, opts);
+      };
+
+      addPendingMessage = async (
+        id: string,
+        message: Message,
+        maxPending?: number,
+        opts?: { clearQueueStopped?: boolean },
+      ) => {
+        if (this.method === 'addPendingMessage') await this.maybeHang();
+        // `undefined` не пробрасываем: у параметра есть дефолт в менеджере.
+        return maxPending === undefined
+          ? this.base.addPendingMessage(id, message)
+          : this.base.addPendingMessage(id, message, maxPending, opts);
+      };
+
+      private async maybeHang(): Promise<void> {
+        this.calls += 1;
+        if (this.calls < this.hangFrom) return;
+        this.onHang();
+        await this.gate;
+      }
+    }
+
+    /** Шлюз: `release()` открывает «висящую» запись; `started` — она уже началась. */
+    function gate() {
+      let release!: () => void;
+      const opened = new Promise<void>((resolve) => { release = resolve; });
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => { markStarted = resolve; });
+      return { opened, started, release, markStarted };
+    }
+
+    it('медленный mutateMeta («после»-фаза) не задерживает ответ; cancel/requestStop — до него', async () => {
+      const g = gate();
+      let manager!: HangingManager;
+      const { app, sessionManager, orchestrator, queueManager } = makeApp(
+        undefined,
+        (base) => {
+          manager = new HangingManager(base, 'mutateMeta', 2, g.opened, g.markStarted);
+          return manager as unknown as SessionManager;
+        },
+      );
+      queueManager.requestStop.mockReturnValue(false);
+      const session = await sessionManager.createSession({ title: 'S', userId: 'local' });
+      session.currentStream = {
+        streamId: 'st1',
+        message: '',
+        startedAt: nowISO(),
+        cancelled: false,
+      };
+      await sessionManager.updateSession(session);
+
+      const startedAt = Date.now();
+      const res = await app.request(`/api/v2/sessions/${session.id}/abort`, { method: 'POST' });
+      const elapsed = Date.now() - startedAt;
+
+      // Ответ — сразу, «после»-фаза (2-й `mutateMeta`) ещё висит.
+      expect(res.status).toBe(202);
+      expect(await res.json()).toEqual({ status: 'aborting' });
+      expect(elapsed).toBeLessThan(2000);
+      // «Начало» выполнено до ответа: стрим отменён, процессору сказано стоп.
+      expect(orchestrator.cancel).toHaveBeenCalledWith('st1');
+      expect(queueManager.requestStop).toHaveBeenCalledWith(session.id);
+      // Флаг отмены записан (первый `mutateMeta` — до ответа).
+      expect((await sessionManager.getSession(session.id))!.status.cancelRequested).toBe(true);
+
+      // Отпускаем «после»-фазу: второй `mutateMeta` дошёл до реального порта.
+      await g.started;
+      g.release();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(manager.calls).toBe(2);
+      expect((await sessionManager.getSession(session.id))!.status.cancelRequested).toBeUndefined();
+    });
+
+    it('медленный возврат steer-инъекций (requeue) не задерживает ответ', async () => {
+      const g = gate();
+      const { app, sessionManager } = makeApp(undefined, (base) => new HangingManager(
+        base, 'addPendingMessage', 1, g.opened, g.markStarted,
+      ) as unknown as SessionManager);
+      const session = await sessionManager.createSession({ title: 'S', userId: 'local' });
+      const steer: Message = {
+        id: generateId(),
+        role: MessageRole.USER,
+        seq: 0,
+        origin: 'local',
+        parts: [makeTextPart('правка на ходу')],
+        content: 'правка на ходу',
+        createdAt: nowISO(),
+        disabled: false,
+        pinned: false,
+        hidden: false,
+        metadata: { steer: true },
+      };
+      expect((await sessionManager.enqueueSteerMessage(session.id, steer)).accepted).toBe(true);
+
+      const startedAt = Date.now();
+      const res = await app.request(`/api/v2/sessions/${session.id}/abort`, { method: 'POST' });
+      expect(res.status).toBe(202);
+      expect(await res.json()).toEqual({ status: 'aborting' });
+      expect(Date.now() - startedAt).toBeLessThan(2000);
+      // «После»-фаза ещё висит: инъекция пока в `steerInbox`, очередь не тронута.
+      expect((await sessionManager.getSession(session.id))!.steerInbox).toHaveLength(1);
+
+      await g.started;
+      g.release();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      // Отпустили — инъекция вернулась в обычную очередь, а не потерялась.
+      const settled = await sessionManager.getSession(session.id);
+      expect(settled!.steerInbox ?? []).toHaveLength(0);
+      expect(settled!.pendingMessages.map((m) => m.id)).toContain(steer.id);
+    });
+
+    it('сбой «после»-фазы не влияет на ответ: 202 + warning в лог', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { app, sessionManager } = makeApp(undefined, (base) => {
+        const broken = {
+          getSession: (id: string) => base.getSession(id),
+          // Первый вызов (флаг отмены) — настоящий, второй («после»-фаза) — сбой.
+          mutateMeta: (() => {
+            let calls = 0;
+            return async <T>(id: string, mutator: (meta: SessionMeta) => T, opts?: MutateMetaOptions<T>) => {
+              calls += 1;
+              if (calls >= 2) throw new Error('порт недоступен');
+              return base.mutateMeta(id, mutator, opts);
+            };
+          })(),
+          clearSteerInbox: (id: string) => base.clearSteerInbox(id),
+          addPendingMessage: (id: string, message: Message) => base.addPendingMessage(id, message),
+        };
+        return broken as unknown as SessionManager;
+      });
+      const session = await sessionManager.createSession({ title: 'S', userId: 'local' });
+
+      const res = await app.request(`/api/v2/sessions/${session.id}/abort`, { method: 'POST' });
+      expect(res.status).toBe(202);
+      expect(await res.json()).toEqual({ status: 'aborting' });
+
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const messages = warn.mock.calls.map((call) => String(call[0]));
+      expect(messages.some((line) => line.includes('«после»-фаза остановки сессии'))).toBe(true);
+      warn.mockRestore();
+    });
+
+    it('?wait=1 — прежний контракт: 200 и полный результат «Стопа»', async () => {
+      const { app, sessionManager, queueManager } = makeApp();
+      queueManager.requestStop.mockReturnValue(false);
+      const session = await sessionManager.createSession({ title: 'S', userId: 'local' });
+      const queued: Message = {
+        id: generateId(),
+        role: MessageRole.USER,
+        seq: 0,
+        origin: 'local',
+        parts: [makeTextPart('очередь')],
+        content: 'очередь',
+        createdAt: nowISO(),
+        disabled: false,
+        pinned: false,
+        hidden: false,
+      };
+      await sessionManager.addPendingMessage(session.id, queued);
+
+      const res = await app.request(`/api/v2/sessions/${session.id}/abort?wait=1`, { method: 'POST' });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        status: 'aborted',
+        was_running: false,
+        processor_stopped: false,
+        // Очередь непустая и осознанно остановлена — итог «после»-фазы виден сразу.
+        queue_stopped: true,
+        pending: 1,
+      });
+    });
   });
 });
 

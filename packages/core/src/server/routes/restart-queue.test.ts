@@ -116,7 +116,9 @@ describe('queueStopped: Stop без процессора и resume', () => {
     const events: BusEvent[] = [];
     eventBus.subscribe(session.id, (event) => events.push(event));
 
-    const res = await sessionApp.request(`/api/v2/sessions/${session.id}/abort`, { method: 'POST' });
+    // `?wait=1` — ждём «после»-фазу: `queueStopped` и `queue.stalled`
+    // появляются уже после ответа (`202 aborting` без него).
+    const res = await sessionApp.request(`/api/v2/sessions/${session.id}/abort?wait=1`, { method: 'POST' });
 
     expect(res.status).toBe(200);
     const stored = (await sessionManager.getSession(session.id))!;

@@ -204,6 +204,12 @@ describe('createBackgroundParentNotifier — один путь (очередь)'
     const types = events.map((e) => e.type);
     expect(types).toContain('message.added');
     expect(types).toContain('session.updated');
+    // `session.updated` — сводка: история в payload не выкладывается
+    // (`SUMMARY_SERIALIZE_OPTS`), иначе fallback-уведомление выкладывало бы в
+    // канал всю историю родителя.
+    const updated = events.find((e) => e.type === 'session.updated')!;
+    expect(updated.data.messages).toBeUndefined();
+    expect(updated.data.id).toBe(baseSession.id);
     // Fallback-путь не ставит сообщение в очередь повторно.
     expect(types).not.toContain('message.accepted');
   });

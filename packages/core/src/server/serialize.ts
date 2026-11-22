@@ -73,6 +73,29 @@ export interface SerializeSessionOptions {
 }
 
 /**
+ * Опции DTO сессии для **событий шины** (`session.updated`) и точечных
+ * ответов: история сообщений не сериализуется.
+ *
+ * ## Зачем общая константа
+ *
+ * `session.updated` публикуется в канал сессии из десятка мест (роуты,
+ * оркестратор, перенос сессии, уведомление родителя, resume саб-агента).
+ * Полный документ в событии означал бы, что **каждая** такая публикация
+ * сериализует всю историю: на сессии в 3829 сообщений это секунды работы в
+ * обработчике (роут `PATCH /sessions/:id` отвечал 14 с) и гигабайты трафика в
+ * WS/SSE-канал при каждом точечном флаге. Клиенту в событии нужна **сводка**:
+ * статус, очередь (`pending_messages`/`pending_count`), `activity`,
+ * `current_stream`, настройки, счётчики. Историю клиент читает своим запросом
+ * (`GET /sessions/:id/messages`, постранично) и наращивает её событиями
+ * `message.added`/`message.updated`/`message.deleted`.
+ *
+ * Правило проверяется статически: перепись `session-updated-census.test.ts`
+ * (`packages/core/src/events/`) — новая публикация `session.updated` с
+ * `serializeSession(...)` без этих опций роняет тест.
+ */
+export const SUMMARY_SERIALIZE_OPTS = { includeMessages: false } as const;
+
+/**
  * ADR-036: копия `metadata` сообщения БЕЗ реальных значений секретов.
  *
  * Убираются только значения (`{ '⟦SYNTH_SECRET_1⟧': 'sk-…' }` →

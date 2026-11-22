@@ -160,7 +160,10 @@ const MATRIX: Row[] = [
   // неизвестный id → 404 (объект не раскрывается).
   row('sessions', 'GET', '/:id/messages/:messageId', { status: 404 }),
   row('sessions', 'POST', '/:id/clear'),
-  row('sessions', 'POST', '/:id/abort'),
+  // Перф длинных сессий (ADR-148, этап 0): «Стоп» отвечает сразу — `202`
+  // `{status:'aborting'}`; тяжёлая «после»-фаза уезжает за ответ и доезжает
+  // событиями. Прежний `200 {status:'aborted'}` — только `?wait=1`.
+  row('sessions', 'POST', '/:id/abort', { status: 202 }),
   // ADR-111 §detach: перевод идущих блокирующих прогонов в фон — мутация
   // сессии (право изменения содержимого проекта, VIEWER → 403).
   row('sessions', 'POST', '/:id/background'),

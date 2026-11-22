@@ -24,6 +24,20 @@
  *    больше не будет, а пользовательский ввод и уведомления фоновых прогонов
  *    **возвращаются в очередь** (`requeueMessages`), а не теряются.
  *
+ * ## Две фазы: «начало» и «после» (перф длинных сессий)
+ *
+ * Пункты 1–3 (флаг, отмена стрима, `requestStop`) — дешёвые и решают задачу
+ * «ход остановлен»: вызывающий может ответить клиенту сразу после них. Пункты
+ * 3 (снятие флага/`queueStopped`/`queue.stalled`) и 4 (`clearSteerInbox` +
+ * возврат инъекций в очередь) — **записи в документ сессии**, и на длинной
+ * истории (тысячи сообщений, монолитный документ) они стоят секунды. Поэтому
+ * «после»-фаза вынесена в отдельную функцию, а `options.defer` позволяет
+ * выполнить её **после** ответа (HTTP `202 {status:'aborting'}`).
+ *
+ * По умолчанию режим прежний — «после»-фаза дожидается и её итог попадает в
+ * результат: инстансный тул `synth_session_stop` и `POST /:id/abort?wait=1`
+ * должны знать, снята ли очередь и остались ли в ней сообщения.
+ *
  * Фоновые прогоны (detached-саб-агенты, фоновые процессы) «Стоп» **не**
  * останавливает (решение 2026-10-31, модель opencode): их гасят явно
  * (`POST /processes/:id/stop`, «Стоп» их собственной сессии).
@@ -72,6 +86,32 @@ export interface AbortSessionTurnResult {
   queueStopped: boolean;
   /** Сколько сообщений осталось в очереди сессии. */
   pending: number;
+  /**
+   * «После»-фаза не дождалась, а отложена (`options.defer`): `queueStopped` и
+   * `pending` — значения **до** неё (очередь ещё не пересчитана, флаг отмены
+   * ещё не снят). Итог виден клиенту событиями `queue.state`/`queue.stalled`
+   * и следующим `session.updated`.
+   */
+  deferred?: boolean;
+}
+
+/** Как выполнять остановку хода. */
+export interface AbortSessionTurnOptions {
+  /**
+   * Выполнить «после»-фазу **после** ответа вызывающего.
+   *
+   * Получает **безопасную** функцию: ошибки «после»-фазы уже перехвачены
+   * (`onAfterError`/лог) и наружу не выходят — отказ записи не должен менять
+   * ответ, который клиент уже получил. Ошибка при самом планировании (реализация
+   * `defer`) — забота вызывающего; роут планирует через `setTimeout(..., 0)`.
+   */
+  defer?: (run: () => Promise<void>) => void;
+  /**
+   * Обработчик сбоя «после»-фазы (best-effort). Не задан — `console.warn`.
+   * `onSteerDropError` остаётся отдельным: это сбой снятия инъекций, а сюда
+   * попадает и сбой правки `status` (снятие флага/`queueStopped`).
+   */
+  onAfterError?: (error: unknown) => void;
 }
 
 /**
@@ -80,14 +120,20 @@ export interface AbortSessionTurnResult {
  *
  * @param session уже прочитанная сессия (роут читает её до проверки доступа) —
  *                чтобы не делать второй `getSession`; не задана — читаем сами.
+ * @param options `defer` — выполнить «после»-фазу после ответа вызывающего
+ *                (HTTP `202`, перф длинных сессий); не задан — прежнее
+ *                поведение (ждём всё, итог полный).
  */
 export async function abortSessionTurn(
   deps: AbortSessionTurnDeps,
   sessionId: string,
   session?: Session | null,
+  options?: AbortSessionTurnOptions,
 ): Promise<AbortSessionTurnResult | null> {
   const current = session ?? (await deps.sessionManager.getSession(sessionId));
   if (!current) return null;
+
+  // ── Фаза «начало»: вызывающий может отвечать клиенту сразу после неё ──────
 
   // 1. Персистентный флаг отмены: точечная правка под локом порта, `updatedAt`
   //    не двигаем — паритет с прежним `saveSession`.
@@ -103,11 +149,26 @@ export async function abortSessionTurn(
 
   // 3. Живой процессор останавливаем; очередь при этом сохраняется целиком.
   const processorStopped = deps.queueManager.requestStop(sessionId);
-  let queueStopped = false;
-  let pending = current.pendingMessages?.length ?? 0;
-  if (!processorStopped) {
+
+  const result: AbortSessionTurnResult = {
+    sessionId,
+    wasRunning: Boolean(current.currentStream)
+      || Boolean(current.status?.blocked)
+      || processorStopped,
+    processorStopped,
+    // Итог «после»-фазы заполняется ниже: при `defer` он ещё неизвестен.
+    queueStopped: false,
+    pending: current.pendingMessages?.length ?? 0,
+  };
+
+  // ── Фаза «после»: тяжёлые записи документа сессии ─────────────────────────
+
+  /** Снятие флага/`queueStopped`/`queue.stalled` — только если процессора нет. */
+  const settleQueue = async (): Promise<void> => {
+    if (processorStopped) return;
     // Снятие флага/остановка — метаданные: та же точечная правка под локом
     // порта (`updatedAt` не двигаем — паритет с прежним `saveSession`).
+    let stopped = false;
     const reset = await deps.sessionManager.mutateMeta(sessionId, (meta) => {
       meta.status.cancelRequested = undefined;
       meta.status.cancelRequestedAt = undefined;
@@ -116,55 +177,75 @@ export async function abortSessionTurn(
       if (meta.pendingMessages.length > 0) {
         meta.status.queueStopped = true;
         meta.status.queueStoppedAt = nowISO();
-        queueStopped = true;
+        stopped = true;
       }
       return meta.pendingMessages.length;
     }, { touchUpdatedAt: false });
-    pending = reset.found ? reset.value : 0;
-    if (pending > 0 && queueStopped) {
-      deps.eventBus.publish(sessionId, 'queue.stalled', { pending_count: pending });
+    result.pending = reset.found ? reset.value : 0;
+    result.queueStopped = stopped;
+    if (result.pending > 0 && stopped) {
+      deps.eventBus.publish(sessionId, 'queue.stalled', { pending_count: result.pending });
     }
-  }
-
-  // 4. Снятие неприменённых инъекций: best-effort — сбой хранилища/шины не
-  //    должен превращать «сессия уже отменена» в ошибку ответа.
-  try {
-    await dropSteerInjections({
-      sessionManager: deps.sessionManager,
-      sessionId,
-      reason: 'aborted',
-      streamId: current.currentStream?.streamId,
-      publishDropped: (event) => deps.eventBus.publish(sessionId, 'steer.dropped', event),
-      // ADR-104 × ADR-111/ADR-113: ни ввод пользователя, ни уведомления
-      // фоновых прогонов не теряем — весь остаток возвращается в очередь.
-      // Автостарта нет: ход остановил пользователь, сообщение ждёт его решения
-      // (видно в панели очереди).
-      requeue: async (messages) => {
-        return requeueMessages({
-          sessionManager: deps.sessionManager,
-          eventBus: deps.eventBus,
-          sessionId,
-          messages,
-        });
-      },
-    });
-  } catch (err) {
-    if (deps.onSteerDropError) {
-      deps.onSteerDropError(err);
-    } else {
-      console.warn(
-        `[sessions] снятие очереди инъекций сессии ${sessionId} не удалось: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
-
-  return {
-    sessionId,
-    wasRunning: Boolean(current.currentStream)
-      || Boolean(current.status?.blocked)
-      || processorStopped,
-    processorStopped,
-    queueStopped,
-    pending,
   };
+
+  /** Снятие неприменённых инъекций (return в очередь) — best-effort. */
+  const dropSteer = async (): Promise<void> => {
+    try {
+      await dropSteerInjections({
+        sessionManager: deps.sessionManager,
+        sessionId,
+        reason: 'aborted',
+        streamId: current.currentStream?.streamId,
+        publishDropped: (event) => deps.eventBus.publish(sessionId, 'steer.dropped', event),
+        // ADR-104 × ADR-111/ADR-113: ни ввод пользователя, ни уведомления
+        // фоновых прогонов не теряем — весь остаток возвращается в очередь.
+        // Автостарта нет: ход остановил пользователь, сообщение ждёт его решения
+        // (видно в панели очереди).
+        requeue: async (messages) => {
+          return requeueMessages({
+            sessionManager: deps.sessionManager,
+            eventBus: deps.eventBus,
+            sessionId,
+            messages,
+          });
+        },
+      });
+    } catch (err) {
+      if (deps.onSteerDropError) {
+        deps.onSteerDropError(err);
+      } else {
+        console.warn(
+          `[sessions] снятие очереди инъекций сессии ${sessionId} не удалось: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  };
+
+  const after = async (): Promise<void> => {
+    await settleQueue();
+    await dropSteer();
+  };
+
+  if (options?.defer) {
+    // «После» уезжает за ответ (HTTP `202`): ошибка записи не должна менять
+    // уже отправленный ответ — гасим её здесь и отдаём в лог/`onAfterError`.
+    options.defer(async () => {
+      try {
+        await after();
+      } catch (err) {
+        if (options.onAfterError) {
+          options.onAfterError(err);
+        } else {
+          console.warn(
+            `[sessions] «после»-фаза остановки сессии ${sessionId} не удалась: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    });
+    result.deferred = true;
+    return result;
+  }
+
+  await after();
+  return result;
 }

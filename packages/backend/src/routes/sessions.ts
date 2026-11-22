@@ -22,6 +22,7 @@ import { scopeGuard, serviceProjectProjection } from '../auth/service-scope.js';
 import {
   enqueueUserMessage,
   serializeSession,
+  SUMMARY_SERIALIZE_OPTS,
   createSessionAccessGuard,
   createSessionAccessPredicate,
   createSessionExportGuard,
@@ -429,7 +430,14 @@ export function createSessionRoutes(
     }
     // Свежий снимок — для события и ответа.
     const updatedSession = (await sessionManager.getSession(session.id)) ?? session;
-    eventBus.publish(updatedSession.id, 'session.updated', serializeSession(updatedSession, { agentRegistry }));
+    // Событие — сводка: история сообщений в шину не выкладывается (её везут
+    // `message.added`/`GET /:id/messages`), иначе каждая смена MCP-скоупа
+    // сериализовала бы всю историю и уезжала в канал гигабайтами.
+    eventBus.publish(
+      updatedSession.id,
+      'session.updated',
+      serializeSession(updatedSession, { agentRegistry, ...SUMMARY_SERIALIZE_OPTS }),
+    );
     return c.json(await buildSessionMcpPayload(updatedSession));
   });
 
@@ -657,11 +665,13 @@ export function createSessionRoutes(
         if (existingSession && (existingSession.ownerId ?? existingSession.userId) === userId) {
           applyImportBody(existingSession, body, sourceSessionId, true);
           await sessionManager.saveSession(existingSession);
-          // Инвариант 27: обновление видно другим клиентам.
+          // Инвариант 27: обновление видно другим клиентам. Сводка, не документ:
+          // при импорте история может быть в тысячи сообщений (импорт как раз её
+          // и переносит), а событию нужен только статус/счётчики сессии.
           eventBus.publish(
             existingSession.id,
             'session.updated',
-            serializeSession(existingSession, { agentRegistry }),
+            serializeSession(existingSession, { agentRegistry, ...SUMMARY_SERIALIZE_OPTS }),
           );
           return { ok: true, session: existingSession, updated: true };
         }
@@ -685,7 +695,14 @@ export function createSessionRoutes(
     eventHub.subscribeToSession(userId, session.id).catch((e: unknown) =>
       console.warn('subscribeToSession failed:', e),
     );
-    eventBus.publish(session.id, 'session.created', serializeSession(session, { agentRegistry }));
+    // `session.created` — тоже сводка: история импортированной сессии доезжает
+    // `message.added`/`GET /:id/messages`, а не документом в шине. Хаб читает из
+    // payload только `id`/владельца (`extractCreatedSession`).
+    eventBus.publish(
+      session.id,
+      'session.created',
+      serializeSession(session, { agentRegistry, ...SUMMARY_SERIALIZE_OPTS }),
+    );
 
     return { ok: true, session, updated: false };
   };

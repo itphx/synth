@@ -33,7 +33,7 @@ import type { ContextOptimizer } from '../context/optimizer.js';
 import type { ShellPolicy } from '../security/shell-guard.js';
 import type { ProtectedPathsPolicy } from '../security/protected-paths.js';
 import type { UsagePricing } from '../../providers/usage.js';
-import { serializeMessage, serializeSession } from '../../server/serialize.js';
+import { serializeMessage, serializeSession, SUMMARY_SERIALIZE_OPTS } from '../../server/serialize.js';
 import { formatSkillsCatalogBlock } from '../skills/catalog.js';
 import type { RuntimeDeps } from './runtime-deps.js';
 import type { ProjectStoreLike } from '../../storage/project-store.js';
@@ -499,7 +499,7 @@ export async function runSubagentResume(
         message: serializeMessage(updatedParent.messages[idx]!, idx),
         index: idx,
       });
-      deps.eventBus.publish(parent.id, 'session.updated', serializeSession(updatedParent));
+      deps.eventBus.publish(parent.id, 'session.updated', serializeSession(updatedParent, SUMMARY_SERIALIZE_OPTS));
     }
 
     resumeEvent('subagent.resume.finished', {
@@ -542,11 +542,13 @@ export async function runSubagentResume(
           i18n: i18nMeta('task.resume_failed', { type: 'resume', error: err.message }),
         },
       };
-      const updatedParent = await deps.sessionManager.addMessage(parent.id, parentMsg).catch(() => null);
-      if (updatedParent) {
-        const idx = updatedParent.messages.length - 1;
+      // ADR-148 (этап 1): точечная дозапись — позиция записи = выданный портом
+      // `seq`; читать всю историю родителя для `message.added` не нужно.
+      const appended = await deps.sessionManager.appendMessage(parent.id, parentMsg).catch(() => null);
+      if (appended) {
+        const idx = Math.max(0, appended.seq - 1);
         deps.eventBus.publish(parent.id, 'message.added', {
-          message: serializeMessage(updatedParent.messages[idx]!, idx),
+          message: serializeMessage(appended, idx),
           index: idx,
         });
       }

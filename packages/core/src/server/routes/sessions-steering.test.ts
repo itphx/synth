@@ -331,7 +331,9 @@ describe('POST /api/v2/sessions/:id/abort — снятие очереди инъ
       events.push({ type: event.type, data: event.data as Record<string, unknown> });
     });
 
-    const res = await app.request(`/api/v2/sessions/${session.id}/abort`, { method: 'POST' });
+    // `?wait=1` — синхронный контракт: «после»-фаза (снятие инъекций, возврат
+    // их в очередь) дожидается ответа; без него она уезжает за `202 aborting`.
+    const res = await app.request(`/api/v2/sessions/${session.id}/abort?wait=1`, { method: 'POST' });
     expect(res.status).toBe(200);
     expect(((await res.json()) as { status: string }).status).toBe('aborted');
 
@@ -356,7 +358,7 @@ describe('POST /api/v2/sessions/:id/abort — снятие очереди инъ
       events.push(event.type);
     });
 
-    const res = await app.request(`/api/v2/sessions/${session.id}/abort`, { method: 'POST' });
+    const res = await app.request(`/api/v2/sessions/${session.id}/abort?wait=1`, { method: 'POST' });
     expect(res.status).toBe(200);
     expect(events).not.toContain('steer.dropped');
   });

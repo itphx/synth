@@ -29,7 +29,7 @@ import {
   type ProcessMessageFn,
   type QueueProcessorManager,
 } from '../../queue/processor.js';
-import { serializeMessage, serializeSession } from '../../server/serialize.js';
+import { serializeMessage, serializeSession, SUMMARY_SERIALIZE_OPTS } from '../../server/serialize.js';
 
 /** Зависимости нотификатора уведомления родителя. */
 export interface BackgroundParentNotifierDeps {
@@ -116,6 +116,6 @@ export function createBackgroundParentNotifier(
       message: serializeMessage(updated.messages[idx]!, idx),
       index: idx,
     });
-    deps.eventBus.publish(sessionId, 'session.updated', serializeSession(updated));
+    deps.eventBus.publish(sessionId, 'session.updated', serializeSession(updated, SUMMARY_SERIALIZE_OPTS));
   };
 }

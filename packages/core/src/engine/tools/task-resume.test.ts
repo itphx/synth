@@ -453,6 +453,11 @@ describe('resume дочерней сессии саб-агента (B2)', () => 
     expect(newEvents.some((e) => e.sessionId === child && e.type === 'subagent.resume.started')).toBe(true);
     expect(newEvents.some((e) => e.sessionId === parent && e.type === 'message.added')).toBe(true);
     expect(newEvents.some((e) => e.sessionId === parent && e.type === 'session.updated')).toBe(true);
+    // `session.updated` родителя — сводка: история в payload не выкладывается
+    // (её везут `message.added`), сессия родителя может быть очень длинной.
+    const parentUpdated = newEvents.find((e) => e.sessionId === parent && e.type === 'session.updated')!;
+    expect((parentUpdated.data as Record<string, unknown>).messages).toBeUndefined();
+    expect((parentUpdated.data as Record<string, unknown>).id).toBe(parent);
     expect(newEvents.some((e) => e.sessionId === child && e.type === 'subagent.resume.finished')).toBe(true);
 
     // fs.changed у родителя: resume-саб-агент мог писать файлы/git/shell —

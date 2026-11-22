@@ -13,7 +13,7 @@ import type {
   TurnStatus,
 } from '@itphx/synth-shared';
 import type { EventBus } from '../../../events/bus.js';
-import { serializeMessage, serializeSession } from '../../../server/serialize.js';
+import { serializeMessage, serializeSession, SUMMARY_SERIALIZE_OPTS } from '../../../server/serialize.js';
 import { computeCacheHitRate, computeUsageCost } from '../../../providers/usage.js';
 import type { SessionManager } from '../../../sessions/manager.js';
 import type { AssistantMessageStatus } from '../../orchestrator.js';
@@ -95,8 +95,13 @@ export async function publishMessageAdded(
     child_session_id: childSessionId,
   });
   if (childSession) {
+    // Сводка, а не документ: потребителю события нужен только id ребёнка
+    // (`extractChildSessionId` — авто-подписка хаба на канал дочерней сессии),
+    // а `childSession` здесь — сессия **с историей** (`addMessage` вернул её),
+    // то есть на каждое сообщение саб-агента в шину уезжала вся история.
+    // Историю везут `message.added`/`child.message.added` (ADR-118).
     eventBus.publish(parentSessionId, 'child.session.updated', {
-      session: serializeSession(childSession),
+      session: serializeSession(childSession, SUMMARY_SERIALIZE_OPTS),
     });
   }
 }

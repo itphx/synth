@@ -14,7 +14,7 @@ import type { SessionManager } from '../sessions/manager.js';
 import type { RemoteBackendClient } from './client.js';
 import { RemoteError } from './types.js';
 import type { EventBus } from '../events/bus.js';
-import { serializeSession, deserializeLogEntry } from '../server/serialize.js';
+import { serializeSession, deserializeLogEntry, SUMMARY_SERIALIZE_OPTS } from '../server/serialize.js';
 import { computeTransferPercent, emptyTransferProgress } from './transfer-progress.js';
 import type { TransferProgress } from './transfer-progress.js';
 
@@ -897,8 +897,14 @@ export async function forkProjectToLocal(opts: ForkProjectToLocalOptions): Promi
       // ADR-089: уведомить WS-хаб о новой сессии (авто-подписка по событию) —
       // клиент, подключённый до переноса, получит импортированные сессии и их
       // события без переподключения. Публикация в собственный канал сессии; хаб
-      // ловит `session.created` глобальным слушателем.
-      eventBus?.publish(session.id, 'session.created', serializeSession(session));
+      // ловит `session.created` глобальным слушателем и читает из payload только
+      // id/владельца (`extractCreatedSession`).
+      //
+      // Сводка, не документ: при переносе проекта приезжает **вся** история
+      // каждой сессии, и событие с ней заливало бы канал мегабайтами на сессию
+      // (тот же дефект, что у `session.updated`). Историю клиент добирает
+      // `GET /sessions/:id/messages`.
+      eventBus?.publish(session.id, 'session.created', serializeSession(session, SUMMARY_SERIALIZE_OPTS));
       logger(`  сессия: ${session.title || session.id}`);
     }
   }

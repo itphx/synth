@@ -3292,6 +3292,8 @@ export { buildStandaloneOptions } from './server/app/standalone-options.js';
 export type { StandaloneOptionsInput } from './server/app/standalone-options.js';
 export {
   serializeSession,
+  // Сводка без истории — для событий `session.updated` (см. `serialize.ts`).
+  SUMMARY_SERIALIZE_OPTS,
   serializeMessage,
   serializeProject,
   serializeProjectArchive,

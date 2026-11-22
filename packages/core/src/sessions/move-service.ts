@@ -29,7 +29,7 @@ import type { Message, Schedule, Session, Timer } from '@itphx/synth-shared';
 import { generateId, makeTextPart, MessageRole, nowISO } from '@itphx/synth-shared';
 import type { SessionManager } from './manager.js';
 import type { EventBus } from '../events/bus.js';
-import { serializeMessage, serializeSession } from '../server/serialize.js';
+import { serializeMessage, serializeSession, SUMMARY_SERIALIZE_OPTS } from '../server/serialize.js';
 import type { BackgroundRunRepository } from '../storage/ports/background-run-repository.js';
 import type { TimerRepository } from '../storage/ports/timer-repository.js';
 import type { SecurityAuditRepository } from '../storage/ports/security-audit-repository.js';
@@ -772,7 +772,7 @@ export class SessionMoveService {
         message: serializeMessage(updated.messages[index]!, index),
         index,
       });
-      this._deps.eventBus?.publish(rootSessionId, 'session.updated', serializeSession(updated));
+      this._deps.eventBus?.publish(rootSessionId, 'session.updated', serializeSession(updated, SUMMARY_SERIALIZE_OPTS));
     } catch (err) {
       // Перенос уже выполнен — сбой записи уведомления его не отменяет.
       console.warn(`[session-move] уведомление о переносе не записано: ${errorMessage(err)}`);

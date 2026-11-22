@@ -552,5 +552,11 @@ describe('SessionMoveService (PROP-141, Часть D)', () => {
     const added = publish.mock.calls.filter((call) => call[1] === 'message.added');
     expect(added).toHaveLength(1);
     expect(added[0]![0]).toBe(rootId);
+    // `session.updated` — сводка без истории: у перенесённой сессии история
+    // может быть в тысячи сообщений, а событие уходит всем клиентам сессии.
+    const updated = publish.mock.calls.filter((call) => call[1] === 'session.updated');
+    expect(updated).toHaveLength(1);
+    expect((updated[0]![2] as Record<string, unknown>).messages).toBeUndefined();
+    expect((updated[0]![2] as Record<string, unknown>).id).toBe(rootId);
   });
 });

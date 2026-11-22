@@ -191,7 +191,12 @@ describe('POST /api/v2/sessions/:id/prompt — контекст терминал
     expect(contextAddedIndex).toBeGreaterThanOrEqual(0);
     expect(questionEnqueuedIndex).toBeGreaterThan(contextAddedIndex);
     // `session.updated` — тоже (fallback как у уведомления фонового прогона).
-    expect(events.some((e) => e.type === 'session.updated')).toBe(true);
+    // И он — **сводка**: истории в payload нет (её везут `message.added`), иначе
+    // материализация контекста выкладывала бы в канал всю историю сессии.
+    const updated = events.find((e) => e.type === 'session.updated');
+    expect(updated).toBeDefined();
+    expect((updated!.data as Record<string, unknown>).messages).toBeUndefined();
+    expect((updated!.data as Record<string, unknown>).id).toBe(session.id);
   });
 
   it('queue при активном ходе: контекст в истории, вопрос в очереди', async () => {

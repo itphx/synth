@@ -108,7 +108,7 @@ import { AttachmentCompressor, resolveCompressTarget, type AttachmentCompressTar
 import { createMediaRunner } from './media/runner.js';
 import { materializeAttachment } from './attachments/materialize.js';
 import { AttachmentService, isAttachmentPath } from './attachments/service.js';
-import { serializeMessage, serializeSession } from '../server/serialize.js';
+import { serializeMessage, serializeSession, SUMMARY_SERIALIZE_OPTS } from '../server/serialize.js';
 import { stripMetadata } from './attachments/strip-metadata.js';
 import { runSubagentResume, validateSubagentResume, SubagentResumeError, type SubagentResumeDeps } from './tools/task-resume.js';
 import { buildDenyResult, executeToolDef } from './tools/tool-execution.js';
@@ -4085,7 +4085,7 @@ export class ChatOrchestrator {
             message: serializeMessage(updated.messages[index]!, index),
             index,
           });
-          args.publishChunk('session.updated', serializeSession(updated));
+          args.publishChunk('session.updated', serializeSession(updated, SUMMARY_SERIALIZE_OPTS));
         }
         // Учёт ссылки: без него GC удалил бы объект по TTL, хотя сообщение на
         // него ссылается. Best-effort — вложение уже в истории.
@@ -4201,12 +4201,14 @@ export class ChatOrchestrator {
       },
     };
     try {
-      const updated = await this._sessionManager.addMessage(session.id, message);
+      // ADR-148 (этап 1): точечная дозапись — позиция записи = выданный портом
+      // `seq` (он позиционный, `1..n`); полная история для этого не читается.
+      const saved = await this._sessionManager.appendMessage(session.id, message);
       session.messages.push(message);
-      if (updated) {
-        const idx = updated.messages.length - 1;
+      if (saved) {
+        const idx = Math.max(0, saved.seq - 1);
         this._eventBus.publish(session.id, 'message.added', {
-          message: serializeMessage(updated.messages[idx]!, idx),
+          message: serializeMessage(saved, idx),
           index: idx,
         });
       }
@@ -5598,7 +5600,8 @@ export class ChatOrchestrator {
     const last = findLastStateMessage(session.messages, 'mode_change');
     if (last && last.content === content) return;
     const stateMsg = createStateMessage('mode_change', content);
-    await this._sessionManager.addMessage(session.id, stateMsg);
+    // ADR-148 (этап 1): дозапись без чтения всей истории (она здесь не нужна).
+    await this._sessionManager.appendMessage(session.id, stateMsg);
     session.messages.push(stateMsg);
     currentMessages.push({
       id: '',
