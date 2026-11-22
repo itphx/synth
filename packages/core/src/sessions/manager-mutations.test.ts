@@ -445,7 +445,7 @@ describe('SessionManager — семантика appendMessage и getSessionMeta 
     expect(second.ord).toBeGreaterThan(first.ord!);
   });
 
-  it('getSessionMeta: метаданные без истории и без очереди; отсутствующая → null', async () => {
+  it('getSessionMeta: метаданные без истории, но с очередью; отсутствующая → null', async () => {
     const session = await manager.createSession({ title: 'мета' });
     await manager.appendMessage(session.id, makeMsg(MessageRole.USER, 'в историю'));
     await manager.addPendingMessage(session.id, makeMsg(MessageRole.USER, 'в очередь'));
@@ -456,11 +456,12 @@ describe('SessionManager — семантика appendMessage и getSessionMeta 
     expect(meta!.messages).toEqual([]);
     expect(meta!.checkpoints).toEqual([]);
     expect(meta!.references).toEqual([]);
-    // Контракт порта `loadLight`: очередь тоже не читается — поэтому payload
-    // `session.updated` (там `pending_messages`/`pending_count`) на этом методе
-    // строить нельзя, такие пути продолжают читать полную сессию.
-    expect(meta!.pendingMessages).toEqual([]);
-    // Полное чтение очередь видит — разница именно в проекции, не в данных.
+    // ADR-148 этап 2: порт `loadMeta` (замена `loadLight`) очередь **отдаёт**
+    // (это колонки самой записи сессии) — иначе сводка `session.updated`
+    // (`pending_messages`/`pending_count`) и `/status` теряли бы очередь, а
+    // история по проводу по-прежнему не едет.
+    expect(meta!.pendingMessages.map((m) => m.content)).toEqual(['в очередь']);
+    // Полное чтение — те же данные плюс история (разница только в проекции).
     const full = (await manager.getSession(session.id))!;
     expect(full.messages).toHaveLength(1);
     expect(full.pendingMessages).toHaveLength(1);

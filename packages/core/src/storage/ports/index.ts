@@ -34,6 +34,8 @@ export type {
   MutateHistoryResult,
   MutateMessageOptions,
   MutateMessageResult,
+  MessagesPage,
+  MessagesPageOptions,
 } from './session-repository.js';
 export type { ProjectRepository, CreateProjectData } from './project-repository.js';
 export type { ProfileRepository } from './profile-repository.js';

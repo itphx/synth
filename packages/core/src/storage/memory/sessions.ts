@@ -28,6 +28,8 @@ import {
 } from '@itphx/synth-shared';
 import type {
   CreateProjectData,
+  MessagesPage,
+  MessagesPageOptions,
   MutateHistoryOptions,
   MutateHistoryResult,
   MutateMessageOptions,
@@ -42,6 +44,7 @@ import type {
 } from '../ports/index.js';
 import { findMessageIndex, isStaleDraftWrite, prepareMessageForAppend, prepareMessageForUpdate } from '../message-write.js';
 import { assignMissingOrd, maxOrdOf, mergeSessionMeta, normalizeMessageSeq, toSessionMeta } from '../session-meta.js';
+import { selectMessagePage } from '../../sessions/message-page.js';
 
 /**
  * Порт хранилища сессий поверх `Map` (семантика `FileStore`).
@@ -212,6 +215,34 @@ export class MemorySessionRepository implements SessionRepository {
     clone.steerInbox = [];
     clone.checkpoints = [];
     return clone;
+  }
+
+  /**
+   * Метаданные **с очередью** и без истории (порт `SessionRepository.loadMeta`,
+   * ADR-148 этап 2): история и child-наборы вырезаны, очередь сохранена.
+   */
+  async loadMeta(sessionId: string): Promise<Session | null> {
+    const session = this._sessions.get(sessionId);
+    if (!session) return null;
+    const clone = this._normalize(session);
+    clone.messages = [];
+    clone.checkpoints = [];
+    clone.references = [];
+    clone.stickyNotes = [];
+    return clone;
+  }
+
+  /**
+   * Страница истории (порт `SessionRepository.getMessagesPage`, ADR-148 этап 2):
+   * в памяти — та же нарезка, что у HTTP-роута (`selectMessagePage`).
+   */
+  async getMessagesPage(
+    sessionId: string,
+    opts: MessagesPageOptions,
+  ): Promise<MessagesPage | null> {
+    const session = this._sessions.get(sessionId);
+    if (!session) return null;
+    return selectMessagePage(this._normalize(session).messages, opts.limit, opts.before);
   }
 
   async delete(sessionId: string): Promise<void> {

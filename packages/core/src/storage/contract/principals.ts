@@ -8,6 +8,8 @@ import type {
 } from '../ports/index.js';
 import { MessageRole, ProjectRole, makeTextPart, nowISO } from '@itphx/synth-shared';
 import { makeProfile, makeProject, makeSession, makeMessage } from './helpers.js';
+// ADR-148 этап 2: паритет страницы порта с доменной нарезкой истории.
+import { selectMessagePage } from '../../sessions/message-page.js';
 
 /** Паспорт порта `SessionRepository`: round-trip, список, видимость, поиск, сортировка. */
 export function describeSessionRepository(
@@ -1425,6 +1427,145 @@ export function describeSessionRepository(
 
       const scoped = await repo.listForUserScope('u1', ['p1']);
       expect(scoped.map((s) => s.id).sort()).toEqual(['mine', 'proj']);
+    });
+
+    it('ADR-148 этап 2: loadMeta — метаданные и очередь без истории; отсутствующая → null', async () => {
+      const { repo } = await make();
+      // Метод опциональный в порте, но все in-tree backend'ы его реализуют.
+      expect(typeof repo.loadMeta).toBe('function');
+      if (!repo.loadMeta) throw new Error('loadMeta не реализован');
+
+      await repo.save(makeSession({
+        id: 'meta-queue',
+        title: 'метаданные',
+        projectId: 'proj-meta',
+        messages: [
+          { ...makeMessage('history-1'), seq: 1, ord: 1 },
+          { ...makeMessage('history-2'), seq: 2, ord: 2 },
+        ],
+        pendingMessages: [
+          { ...makeMessage('pending-1'), id: 'pending-1', seq: 0 },
+          { ...makeMessage('pending-2'), id: 'pending-2', seq: 0 },
+        ],
+        steerInbox: [{ ...makeMessage('steer-1'), id: 'steer-1', seq: 0 }],
+        checkpoints: [{
+          id: 'cp-meta',
+          sessionId: 'meta-queue',
+          messages: [makeMessage('cp-msg')],
+          createdAt: '2024-01-01T00:00:00.000Z',
+        }],
+        stickyNotes: [{
+          id: 'note-meta',
+          content: 'заметка',
+          createdAt: '2024-01-01T00:00:00.000Z',
+          updatedAt: '2024-01-01T00:00:00.000Z',
+          disabled: false,
+        }],
+      }));
+
+      const meta = await repo.loadMeta('meta-queue');
+      expect(meta).not.toBeNull();
+      // Атрибуты записи сессии — как у `load`.
+      expect(meta!.id).toBe('meta-queue');
+      expect(meta!.title).toBe('метаданные');
+      expect(meta!.projectId).toBe('proj-meta');
+      // История и child-наборы вырезаны.
+      expect(meta!.messages).toEqual([]);
+      expect(meta!.checkpoints).toEqual([]);
+      expect(meta!.references).toEqual([]);
+      expect(meta!.stickyNotes).toEqual([]);
+      // Очередь — часть метаданных: `pending_messages`/`pending_count` в DTO
+      // и бейдж «Обработка остановлена».
+      expect(meta!.pendingMessages.map((m) => m.id)).toEqual(['pending-1', 'pending-2']);
+      expect(meta!.steerInbox?.map((m) => m.id)).toEqual(['steer-1']);
+
+      // Возврат не алиасится с хранилищем.
+      meta!.pendingMessages.pop();
+      expect((await repo.load('meta-queue'))!.pendingMessages).toHaveLength(2);
+
+      expect(await repo.loadMeta('missing')).toBeNull();
+    });
+
+    it('ADR-148 этап 2: getMessagesPage — страница совпадает с нарезкой selectMessagePage (limit/before/hasMore/nextBefore/startIndex)', async () => {
+      const { repo } = await make();
+      expect(typeof repo.getMessagesPage).toBe('function');
+      if (!repo.getMessagesPage) throw new Error('getMessagesPage не реализован');
+
+      await repo.save(makeSession({
+        id: 'page-target',
+        messages: Array.from({ length: 5 }, (_, index) => ({
+          ...makeMessage(`m${index + 1}`),
+          id: `page-${index + 1}`,
+          seq: index + 1,
+          ord: index + 1,
+        })),
+      }));
+      const history = (await repo.load('page-target'))!.messages;
+      expect(history.map((m) => m.content)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5']);
+
+      // Без курсора — последняя страница (самые новые), порядок истории внутри.
+      const last = await repo.getMessagesPage('page-target', { limit: 2 });
+      expect(last).not.toBeNull();
+      expect(last!.messages.map((m) => m.content)).toEqual(['m4', 'm5']);
+      expect(last!.hasMore).toBe(true);
+      expect(last!.startIndex).toBe(3);
+      expect(last!.nextBefore).not.toBeNull();
+      // Паритет с доменной нарезкой: DTO не зависит от backend'а.
+      expect(last).toEqual(selectMessagePage(history, 2));
+
+      // `before` — исключающий курсор: страница строго старше.
+      const older = await repo.getMessagesPage('page-target', { limit: 2, before: last!.nextBefore! });
+      expect(older!.messages.map((m) => m.content)).toEqual(['m2', 'm3']);
+      expect(older!.hasMore).toBe(true);
+      expect(older!.startIndex).toBe(1);
+      expect(older).toEqual(selectMessagePage(history, 2, last!.nextBefore!));
+
+      // Хвост истории: более старых нет.
+      const tail = await repo.getMessagesPage('page-target', { limit: 2, before: older!.nextBefore! });
+      expect(tail!.messages.map((m) => m.content)).toEqual(['m1']);
+      expect(tail!.hasMore).toBe(false);
+      expect(tail!.nextBefore).toBeNull();
+      expect(tail!.startIndex).toBe(0);
+      expect(tail).toEqual(selectMessagePage(history, 2, older!.nextBefore!));
+
+      // limit больше истории — вся история одной страницей.
+      const whole = await repo.getMessagesPage('page-target', { limit: 500 });
+      expect(whole!.messages.map((m) => m.content)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5']);
+      expect(whole!.hasMore).toBe(false);
+      expect(whole!.nextBefore).toBeNull();
+      expect(whole!.startIndex).toBe(0);
+    });
+
+    it('ADR-148 этап 2: getMessagesPage — limit=0 не падает (записи не отдаются), пустая история и отсутствующая сессия', async () => {
+      const { repo } = await make();
+      expect(typeof repo.getMessagesPage).toBe('function');
+      if (!repo.getMessagesPage) throw new Error('getMessagesPage не реализован');
+
+      await repo.save(makeSession({
+        id: 'page-zero',
+        messages: Array.from({ length: 3 }, (_, index) => ({
+          ...makeMessage(`z${index + 1}`),
+          id: `zero-${index + 1}`,
+          seq: index + 1,
+          ord: index + 1,
+        })),
+      }));
+      const history = (await repo.load('page-zero'))!.messages;
+
+      // `limit=0` — вырожденная страница: записей нет, но позиция/`has_more`
+      // считаются по числу подходящих записей (как в `selectMessagePage`).
+      const zero = await repo.getMessagesPage('page-zero', { limit: 0 });
+      expect(zero).toEqual(selectMessagePage(history, 0));
+      expect(zero!.messages).toEqual([]);
+
+      // Пустая история — валидная страница, а не `null`.
+      await repo.save(makeSession({ id: 'page-empty' }));
+      const empty = await repo.getMessagesPage('page-empty', { limit: 10 });
+      expect(empty).toEqual({ messages: [], hasMore: false, nextBefore: null, startIndex: 0 });
+
+      // Сессии нет — `null` (роут отвечает 404), и с `limit=0` тоже.
+      expect(await repo.getMessagesPage('page-missing', { limit: 10 })).toBeNull();
+      expect(await repo.getMessagesPage('page-missing', { limit: 0 })).toBeNull();
     });
   });
 }

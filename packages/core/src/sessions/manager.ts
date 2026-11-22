@@ -5,6 +5,8 @@ import { nowISO, generateId, makeTextPart, makePart, stripNullBytes, stripNullBy
 import { MESSAGE_REPAIRED_METADATA_KEY, ORPHAN_TOOL_CALLS_REPAIRED } from '@itphx/synth-shared';
 import { t as sm, i18n as i18nMeta } from '../engine/system-messages.js';
 import type {
+  MessagesPage,
+  MessagesPageOptions,
   MutateHistoryOptions,
   MutateHistoryResult,
   MutateMessageOptions,
@@ -16,6 +18,7 @@ import type {
 } from '../storage/ports/session-repository.js';
 import type { ProjectRepository } from '../storage/ports/project-repository.js';
 import { isTerminalMessageStatus, nextOrd } from '../storage/message-write.js';
+import { selectMessagePage } from './message-page.js';
 import type { HookBus } from '../engine/hooks/hook-bus.js';
 import { mergeMcpToolSettings } from '../engine/mcp/settings.js';
 import type { ActivityMeasure, AnalyticsRecorder } from '../analytics/recorder.js';
@@ -938,25 +941,55 @@ export class SessionManager {
   }
 
   /**
-   * Метаданные сессии **без истории** (порт `SessionRepository.loadLight`):
-   * `messages`/`checkpoints`/`references`/`stickyNotes` пусты, child-таблицы
-   * не читаются.
+   * Метаданные сессии **без истории** (порт `SessionRepository.loadMeta`):
+   * `messages`/`checkpoints`/`references`/`stickyNotes` пусты, child-таблицы не
+   * читаются, **очередь сохраняется** (`pendingMessages`/`steerInbox` — колонки
+   * самой записи сессии).
    *
-   * ADR-148 (этап 1): замена `getSession` там, где объект сессии нужен только
-   * ради сводки события (`child.session.updated` → `serializeSession` с
-   * `SUMMARY_SERIALIZE_OPTS`): история по проводу не едет, читать её незачем.
+   * ADR-148 (этапы 1–2): замена `getSession` там, где объект сессии нужен ради
+   * сводки (payload `session.updated` → `serializeSession` с
+   * `SUMMARY_SERIALIZE_OPTS`), очереди (`pending_messages`/`pending_count` в
+   * DTO, `/status`) или атрибутов доступа (guard/`projectId`): история по
+   * проводу не едет, читать её незачем. Стоимость — одна выборка записи
+   * сессии, а не O(длины истории).
    *
-   * Очередь (`pendingMessages`/`steerInbox`) порт `loadLight` **не отдаёт**
-   * (контракт порта: очередь нужна только recovery/автозапуску через
-   * `listLight`). Поэтому для payload `session.updated` этот метод не годится —
-   * `pending_messages`/`pending_count` уехали бы нулями и затеряли бейдж
-   * очереди в UI; такие пути продолжают читать полную сессию
-   * ({@link addMessage}).
+   * Фоллбек для backend'ов без `loadMeta` (внешние/remote реализации порта):
+   * полная загрузка документа с вырезанной историей — поведение то же, цена
+   * прежняя (движок миграции реализаций — отдельная задача ADR-148 этап 4).
    *
    * Сессии нет — `null` (чтение, а не запись: исключения нет).
    */
   async getSessionMeta(sessionId: string): Promise<Session | null> {
-    return this.store.loadLight(sessionId);
+    if (this.store.loadMeta) return this.store.loadMeta(sessionId);
+    const session = await this.store.load(sessionId);
+    return session
+      ? { ...session, messages: [], checkpoints: [], references: [], stickyNotes: [] }
+      : null;
+  }
+
+  /**
+   * Страница истории сообщений **без загрузки всего документа** (ADR-148
+   * этап 2): порт `SessionRepository.getMessagesPage` (в PostgreSQL — `SELECT …
+   * WHERE session_id ORDER BY seq DESC LIMIT n`), иначе — фоллбек на полную
+   * загрузку и нарезку в памяти (`selectMessagePage`, файловая/in-memory
+   * реализации и remote без страничного метода).
+   *
+   * Семантика страницы (`messages`/`hasMore`/`nextBefore`/`startIndex`) в обоих
+   * путях одна — это контракт DTO `GET /sessions/:id/messages` (ADR-118 §4),
+   * поэтому клиент не различает backend'ы.
+   *
+   * Сессии нет — `null` (роут отвечает 404).
+   */
+  async getMessagesPage(
+    sessionId: string,
+    opts: MessagesPageOptions,
+  ): Promise<MessagesPage | null> {
+    if (this.store.getMessagesPage) {
+      return this.store.getMessagesPage(sessionId, opts);
+    }
+    const session = await this.store.load(sessionId);
+    if (!session) return null;
+    return selectMessagePage(session.messages, opts.limit, opts.before);
   }
 
   /**

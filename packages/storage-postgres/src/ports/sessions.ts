@@ -50,6 +50,12 @@
  *     одному id (одна выборка по PK), но **без очереди** (`pendingMessages`/
  *     `steerInbox` пусты) — контракт порта: очередь нужна только recovery/
  *     автозапуску через `listLight`;
+ *   - `loadMeta` — то же, что `loadLight`, но **с очередью** (`deserializeSessionLight`,
+ *     ADR-148 этап 2): метаданные для сводки/«Стопа» без чтения истории;
+ *   - `getMessagesPage` — страница истории **прямо из таблицы `messages`**
+ *     (`WHERE session_id = $1 [AND seq < $before] ORDER BY seq DESC LIMIT n`,
+ *     `COUNT(*) OVER ()` — для `start_index`/`has_more`), без загрузки документа
+ *     (ADR-148 этап 2);
  *   - `list`/`listForUser*` сортируют `updated_at DESC`; архивированные сессии
  *     **не** отфильтровываются — это ответственность менеджера
  *     (`SessionManager.listSessions`, как и у файловой/memory реализаций);
@@ -68,6 +74,8 @@ import { jsonbParam } from '../json-param.js';
 import type { Message, Session, SessionMeta, SessionReference } from '@itphx/synth-shared';
 import { generateId, makeTextPart, nowISO, stripNullBytesDeep } from '@itphx/synth-shared';
 import type {
+  MessagesPage,
+  MessagesPageOptions,
   MutateHistoryOptions,
   MutateHistoryResult,
   MutateMessageOptions,
@@ -1007,6 +1015,93 @@ export class PostgresSessionRepository implements SessionRepository {
     );
     const row = rows[0];
     return row ? deserializeSessionMeta(row) : null;
+  }
+
+  /**
+   * Метаданные **с очередью** и без истории (`SessionRepository.loadMeta`,
+   * ADR-148 этап 2): одна выборка строки `sessions` по PK, история
+   * (`messages`/`checkpoints`) и child-таблицы не читаются вовсе.
+   *
+   * В отличие от `loadLight` очередь (`pending_messages`/`steer_inbox` —
+   * jsonb-колонки самой записи) **сохраняется**: она нужна сводке сессии
+   * (`pending_messages`/`pending_count` в DTO) и «Стопу». Отсюда `deserializeSessionLight`
+   * (та же проекция, что у `listLight`), а не `deserializeSessionMeta`.
+   */
+  async loadMeta(sessionId: string): Promise<Session | null> {
+    const rows = await this._connection.query<SessionRow>(
+      'SELECT * FROM sessions WHERE id = $1',
+      [sessionId],
+    );
+    const row = rows[0];
+    return row ? deserializeSessionLight(row) : null;
+  }
+
+  /**
+   * Страница истории прямо из таблицы `messages` (`SessionRepository.getMessagesPage`,
+   * ADR-148 этап 2): весь документ сессии не читается.
+   *
+   * SQL: `WHERE session_id = $1 [AND seq < $before]` + `ORDER BY seq DESC
+   * LIMIT $limit` (самые новые) — окно переворачивается в порядок истории.
+   * `COUNT(*) OVER ()` даёт число записей **выборки** (окно считается до
+   * `LIMIT`), из него — `start_index` (позиция первой записи страницы в полной
+   * истории) и `has_more`.
+   *
+   * Ключ порядка — `seq`: в этом драйвере он **позиционный** (`1..n` по порядку
+   * массива истории, `UNIQUE (session_id, seq)`), поэтому всегда монотонен и
+   * совпадает с ключом, который выбирает `resolveMessagePageKey` для полной
+   * истории; `before` — то же непрозрачное значение `next_before`. Тайбрейкеры
+   * `created_at, id` — как у чтения (`load`): порядок детерминирован.
+   *
+   * Сессии нет — `null` (отдельный `EXISTS`, чтобы не спутать с пустой
+   * историей).
+   */
+  async getMessagesPage(
+    sessionId: string,
+    opts: MessagesPageOptions,
+  ): Promise<MessagesPage | null> {
+    const limit = Number.isFinite(opts.limit) ? Math.max(0, Math.floor(opts.limit)) : 0;
+    const before = typeof opts.before === 'number' && Number.isFinite(opts.before)
+      ? Math.floor(opts.before)
+      : null;
+
+    // Пустая страница (`limit = 0`): строки не нужны, но `start_index`/`has_more`
+    // считаются по числу записей выборки — как в `selectMessagePage`.
+    if (limit === 0) {
+      const counted = await this._connection.query<{ eligible: number; present: boolean }>(
+        `SELECT (SELECT COUNT(*)::int FROM messages
+                  WHERE session_id = $1 AND ($2::int IS NULL OR seq < $2)) AS eligible,
+                EXISTS (SELECT 1 FROM sessions WHERE id = $1) AS present`,
+        [sessionId, before],
+      );
+      const row = counted[0];
+      if (!row?.present) return null;
+      const eligible = Number(row.eligible ?? 0);
+      return { messages: [], hasMore: eligible > 0, nextBefore: null, startIndex: eligible };
+    }
+
+    const rows = await this._connection.query<MessageRow & { eligible_count: number }>(
+      'SELECT m.*, (COUNT(*) OVER ())::int AS eligible_count FROM messages m '
+        + 'WHERE m.session_id = $1 AND ($2::int IS NULL OR m.seq < $2) '
+        + 'ORDER BY m.seq DESC, m.created_at DESC, m.id DESC LIMIT $3',
+      [sessionId, before, limit],
+    );
+    if (rows.length === 0) {
+      const present = await this.exists(sessionId);
+      if (!present) return null;
+      return { messages: [], hasMore: false, nextBefore: null, startIndex: 0 };
+    }
+
+    const eligible = Number(rows[0]!.eligible_count ?? rows.length);
+    // Окно пришло «новые → старые»; страница DTO — в порядке истории.
+    const page = rows.slice().reverse();
+    const hasMore = eligible > page.length;
+    const nextBefore = hasMore ? Number(page[0]!.seq) : null;
+    return {
+      messages: page.map(deserializeMessage),
+      hasMore,
+      nextBefore,
+      startIndex: Math.max(0, eligible - page.length),
+    };
   }
 
   async delete(sessionId: string): Promise<void> {

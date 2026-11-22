@@ -2,6 +2,37 @@ import type { Message, Session, SessionMeta, SessionReference } from '@itphx/syn
 
 export type { SessionMeta };
 
+/**
+ * Опции постраничного чтения истории (`SessionRepository.getMessagesPage`).
+ *
+ * Семантика — как у HTTP-контракта `GET /sessions/:id/messages` (ADR-118 §4):
+ * без `before` отдаётся **последняя** страница (самые новые записи), с `before`
+ * — записи строго старше курсора. `before` — **непрозрачное** для клиента
+ * значение ключа порядка (то, что пришло в `nextBefore`), а не обязательно `seq`.
+ */
+export interface MessagesPageOptions {
+  /** Размер страницы (последние `limit` записей выборки). */
+  limit: number;
+  /** Курсор: отдать записи строго старше этого значения ключа. */
+  before?: number;
+}
+
+/**
+ * Страница истории (`SessionRepository.getMessagesPage`) — форма совпадает с
+ * `selectMessagePage` (нарезка полной истории в памяти), чтобы DTO не менялся
+ * в зависимости от backend'а.
+ */
+export interface MessagesPage {
+  /** Записи страницы в порядке истории (старые → новые). */
+  messages: Message[];
+  /** Есть ещё более старые записи за пределами страницы. */
+  hasMore: boolean;
+  /** Курсор следующей (более старой) страницы; `null` — старее нет. */
+  nextBefore: number | null;
+  /** Позиция первой записи страницы в **полной** истории (для `index` в DTO). */
+  startIndex: number;
+}
+
 /** Опции `SessionRepository.mutateMeta`. */
 export interface MutateMetaOptions<T = unknown> {
   /**
@@ -235,6 +266,42 @@ export interface SessionRepository {
    * реализация всё равно разбирает JSON, но не десериализует сообщения).
    */
   loadLight(sessionId: string): Promise<Session | null>;
+  /**
+   * Метаданные сессии **с очередью** и без истории (`ADR-148` этап 2):
+   * `messages`/`checkpoints`/`references`/`stickyNotes` пусты, а
+   * `pendingMessages`/`steerInbox` — как в хранилище.
+   *
+   * Зачем отдельно от {@link loadLight}: `loadLight` очередь **не** отдаёт
+   * (её контракт — атрибуты сессии), а сводка сессии (`GET /sessions/:id`) и
+   * «Стоп» (`POST /sessions/:id/abort`) живут очередью: `pending_messages`
+   * едет в DTO, `pending_count` — в `/status`, `status.queueStopped` — в
+   * бейдж «Обработка остановлена». Читать из-за этого всю историю — O(длины
+   * истории) на каждый чих (замеры: `abort` 10–19 с на 3829 сообщениях).
+   *
+   * Отличие от `loadLight` — только в очереди: обе операции читают **строку
+   * сессии**, а не историю. В PostgreSQL очередь — jsonb-колонки самой
+   * `sessions`, поэтому это одна выборка по PK; child-наборы
+   * (`references`/`stickyNotes`) не читаются сознательно: их нет в горячих
+   * путях, которым нужны метаданные (расширять — отдельным решением).
+   *
+   * Метод **опциональный** (`?`): у внешних/remote-реализаций его может не
+   * быть — вызывающий (`SessionManager.getSessionMeta`) тогда падает на
+   * {@link load}. @future-backend — та же выборка по PK, что у `loadLight`,
+   * плюс очередь.
+   */
+  loadMeta?(sessionId: string): Promise<Session | null>;
+  /**
+   * Страница истории **без загрузки всего документа** (ADR-148 этап 2).
+   *
+   * @future-backend — `WHERE session_id = $1 [AND ключ < $before]
+   * ORDER BY ключ DESC LIMIT n` + число записей выборки (для `startIndex`).
+   * Файловая и in-memory реализации отдают страницу из загруженного документа
+   * (нарезка `selectMessagePage`) — поведение и DTO те же, выигрыша нет.
+   *
+   * Возвращает `null`, если сессии нет. Метод **опциональный**: нет его —
+   * вызывающий сам грузит историю и режет её в памяти.
+   */
+  getMessagesPage?(sessionId: string, opts: MessagesPageOptions): Promise<MessagesPage | null>;
   delete(sessionId: string): Promise<void>;
   /**
    * Список сессий с фильтром; сортировка по `updatedAt` desc.

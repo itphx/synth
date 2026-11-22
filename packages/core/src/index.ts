@@ -1320,6 +1320,9 @@ export type {
   MutateHistoryResult,
   MutateMessageOptions,
   MutateMessageResult,
+  // ADR-148 этап 2: страничное чтение истории без загрузки документа.
+  MessagesPage,
+  MessagesPageOptions,
   ProjectRepository,
   CreateProjectData,
   ProfileRepository,

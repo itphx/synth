@@ -1554,6 +1554,10 @@ describe('POST /api/v2/sessions/:id/abort — персистентный фла�
 
       getSession = (id: string) => this.base.getSession(id);
 
+      // ADR-148 этап 2: `/abort` читает сессию через метаданные (`getSessionMeta`),
+      // заглушка проксирует тот же метод базового менеджера.
+      getSessionMeta = (id: string) => this.base.getSessionMeta(id);
+
       clearSteerInbox = (id: string) => this.base.clearSteerInbox(id);
 
       mutateMeta = async <T>(
@@ -1680,6 +1684,8 @@ describe('POST /api/v2/sessions/:id/abort — персистентный фла�
       const { app, sessionManager } = makeApp(undefined, (base) => {
         const broken = {
           getSession: (id: string) => base.getSession(id),
+          // ADR-148 этап 2: `/abort` резолвит сессию через метаданные.
+          getSessionMeta: (id: string) => base.getSessionMeta(id),
           // Первый вызов (флаг отмены) — настоящий, второй («после»-фаза) — сбой.
           mutateMeta: (() => {
             let calls = 0;

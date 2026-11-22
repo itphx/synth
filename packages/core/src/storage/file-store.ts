@@ -3,6 +3,8 @@ import { join, dirname } from 'node:path';
 import type { Session, SessionMeta, Message, MessageStatus, SessionStatus, SessionSettings, SessionMode, Part, SessionOrigin, SessionReference, SessionWorktree, PromptState, PromptMeta, AuthorityPrincipal, InputMention } from '@itphx/synth-shared';
 import { atomicWrite, safeJsonParse, AsyncLock, generateId, makeTextPart, buildContentFromParts, normalizeIconKey, normalizeColorKey, normalizeSessionParticipantRole, nowISO, stripNullBytesDeep } from '@itphx/synth-shared';
 import type {
+  MessagesPage,
+  MessagesPageOptions,
   MutateHistoryOptions,
   MutateHistoryResult,
   MutateMessageOptions,
@@ -14,6 +16,7 @@ import type {
 } from './ports/session-repository.js';
 import { findMessageIndex, isStaleDraftWrite, prepareMessageForAppend, prepareMessageForUpdate } from './message-write.js';
 import { assignMissingOrd, maxOrdOf, mergeSessionMeta, normalizeMessageSeq, toSessionMeta } from './session-meta.js';
+import { selectMessagePage } from '../sessions/message-page.js';
 
 export interface StorageConfig {
   dataDir: string;
@@ -868,6 +871,38 @@ export class FileStore implements SessionRepository {
     return session
       ? { ...session, messages: [], pendingMessages: [], steerInbox: [], checkpoints: [] }
       : null;
+  }
+
+  /**
+   * Метаданные **с очередью** и без истории (порт `SessionRepository.loadMeta`,
+   * ADR-148 этап 2): `messages`/`checkpoints`/`references`/`stickyNotes` пусты,
+   * очередь (`pendingMessages`/`steerInbox`) — как в хранилище.
+   *
+   * Отличие от `loadLight` — только очередь: она нужна сводке сессии и «Стопу»
+   * (`pending_messages`/`pending_count` в DTO). Файловый backend остаётся
+   * документным (ADR-148 «Границы»): файл читается целиком, экономии нет —
+   * метод существует ради единого контракта порта.
+   */
+  async loadMeta(sessionId: string): Promise<Session | null> {
+    const session = await this.load(sessionId);
+    return session
+      ? { ...session, messages: [], checkpoints: [], references: [], stickyNotes: [] }
+      : null;
+  }
+
+  /**
+   * Страница истории (порт `SessionRepository.getMessagesPage`, ADR-148 этап 2).
+   * Файловая реализация читает документ целиком и режет историю в памяти
+   * (`selectMessagePage`): поведение и DTO те же, что у SQL-страницы, но
+   * стоимость — O(длины истории) (принятая деградация локального режима).
+   */
+  async getMessagesPage(
+    sessionId: string,
+    opts: MessagesPageOptions,
+  ): Promise<MessagesPage | null> {
+    const session = await this.load(sessionId);
+    if (!session) return null;
+    return selectMessagePage(session.messages, opts.limit, opts.before);
   }
 
   async delete(sessionId: string): Promise<void> {

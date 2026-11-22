@@ -159,9 +159,11 @@ export function createQueueRoutes(
 
   // Авторизация очереди — инвариант на префиксе `/:sessionId`: guard до маршрутов
   // + `requireAuth` в цепочке. Remote-ref пропускается (ADR-042).
+  // ADR-148 этап 2: guard'у нужны только `ownerId`/`userId`/`projectId` — метаданные
+  // без истории (на длинной сессии полный документ стоил десятки мс на каждый запрос).
   const sessionAccessGuard = createSessionAccessGuard({
     param: 'sessionId',
-    resolveSession: (id) => sessionManager.getSession(id),
+    resolveSession: (id) => sessionManager.getSessionMeta(id),
     resolveUserId,
     isAllowed: async (session, c, userId, access) => {
       if ((await opts?.resolveElevated?.(c)) ?? false) return true;

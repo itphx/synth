@@ -45,6 +45,9 @@ import { MEMORY_NAMESPACE } from '../../engine/plugins/memory-namespace.js';
 // Семантика «Стоп» (`POST /:id/abort`) — единая реализация: тот же путь
 // использует инстансный тул `synth_session_stop` (ADR-092).
 import { abortSessionTurn } from '../../sessions/turn-abort.js';
+// ADR-118 §4 / ADR-148 этап 2: нарезка страницы истории — доменный помощник
+// (`sessions/message-page.ts`), общий с фоллбеком `SessionManager.getMessagesPage`.
+import { selectMessagePage } from '../../sessions/message-page.js';
 // ADR-041: строки движка — через ключи `shared/i18n` (не литералы).
 import { t as sm, i18n as i18nMeta } from '../../engine/system-messages.js';
 import { publishQueueState, queueCounts } from '../../queue/processor.js';
@@ -141,84 +144,6 @@ export const MAX_SESSIONS_LIMIT = 500;
 export const DEFAULT_MESSAGES_LIMIT = 200;
 export const MAX_MESSAGES_LIMIT = 500;
 
-/**
- * Ключ порядка истории для пагинации: значение, по которому сравниваются
- * «старше/новее» сообщения.
- */
-type MessagePageKey = (message: Message, index: number) => number;
-
-/**
- * Выбирает пригодный ключ порядка истории.
- *
- * Штатно это `seq` (позиционный номер, строго возрастает по массиву истории).
- * В legacy-сессиях (до миграции ADR-118) `seq` не уникален и не монотонен:
- * часть сообщений имеет `seq = 0`/`NaN` вперемешку с нормальными номерами.
- * Курсор по такому `seq` «залипал» на `next_before = 0`, следующий запрос
- * `before=0` отдавал пустую страницу, и кнопка «Загрузить старые» исчезала.
- * Поэтому ключ выбирается по фактическим данным: `seq` → `ord` (монотонный
- * счётчик записи, ADR-118) → позиция в массиве (`0..n-1`).
- */
-function resolveMessagePageKey(messages: Message[]): MessagePageKey {
-  const numeric = (value: number | undefined): value is number =>
-    typeof value === 'number' && Number.isFinite(value);
-  /** Ключ пригоден, только если он есть у всех и строго возрастает по истории. */
-  const monotonic = (pick: (message: Message) => number | undefined): boolean => {
-    for (let i = 0; i < messages.length; i += 1) {
-      const value = pick(messages[i]!);
-      if (!numeric(value)) return false;
-      if (i > 0) {
-        const previous = pick(messages[i - 1]!);
-        if (!numeric(previous) || value <= previous) return false;
-      }
-    }
-    return true;
-  };
-  if (messages.length > 0) {
-    if (monotonic((message) => message.seq)) {
-      return (message) => message.seq!;
-    }
-    if (monotonic((message) => message.ord)) {
-      return (message) => message.ord!;
-    }
-  }
-  // Позиция в массиве уникальна и возрастает всегда.
-  return (_message, index) => index;
-}
-
-/**
- * Страница истории сообщений (`GET /api/v2/sessions/:id/messages`).
- *
- * Без `before` отдаётся **последняя** страница (самые новые), с `before` —
- * страница строго старше курсора.
- *
- * `before`/`next_before` — **непрозрачный** для клиента курсор: это значение
- * выбранного ключа (`seq`/`ord`/позиция), а не обязательно `seq`. Клиент
- * обязан возвращать ровно то, что получил в `next_before`.
- *
- * - `has_more` — есть ещё более старые сообщения за пределами страницы;
- * - `next_before` — курсор следующей (более старой) страницы: ключ первой
- *   записи текущей страницы; `null`, если более старых сообщений нет.
- * - `startIndex` — позиция первой записи страницы в **полной** истории
- *   (нужно для `index` в DTO — клиент склеивает страницы). Страница — префикс
- *   истории, поэтому позиционная формула сохраняется.
- */
-function selectMessagePage(
-  messages: Message[],
-  limit: number,
-  before: number | undefined,
-): { page: Message[]; hasMore: boolean; nextBefore: number | null; startIndex: number } {
-  const keyOf = resolveMessagePageKey(messages);
-  // Без курсора — вся история; с курсором — только строго более старые.
-  const eligible = messages
-    .map((message, index) => ({ message, key: keyOf(message, index) }))
-    .filter((entry) => before === undefined || entry.key < before);
-  const startIndex = Math.max(0, eligible.length - limit);
-  const page = eligible.slice(startIndex);
-  const hasMore = page.length < eligible.length;
-  const nextBefore = hasMore && page.length > 0 ? page[0]!.key : null;
-  return { page: page.map((entry) => entry.message), hasMore, nextBefore, startIndex };
-}
-
 /** Дефолтные лимиты заметок сессии (совпадают со схемой `stickyNotesLimitsSchema`). */
 const DEFAULT_STICKY_NOTE_LIMITS: StickyNotesLimits = { maxCount: 50, maxChars: 2000 };
 
@@ -265,6 +190,22 @@ function toPendingPermissionDto(pending: PendingApproval): Record<string, unknow
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
 type Middleware = ReturnType<typeof createMiddleware>;
+
+/**
+ * Незафинализированный черновик шага в истории (ADR-118 §5): assistant-сообщение
+ * осталось в статусе `streaming` (или с `metadata.streaming`), хотя активного
+ * стрима нет. UI принимает такое сообщение за живой ход — индикатор «идёт»,
+ * «Стоп», запись «прилипает» к концу ленты.
+ *
+ * Используется **узким** путём ремонта в `GET /:id/messages` (ADR-148 этап 2):
+ * ремонт правит историю и требует полного документа, поэтому выполняется только
+ * когда черновик реально попал в отдаваемую страницу — нет черновика, нет и
+ * полной загрузки.
+ */
+function isStaleStreamingDraft(m: Message): boolean {
+  return m.role === MessageRole.ASSISTANT
+    && (m.status === 'streaming' || m.metadata?.streaming === true);
+}
 
 /** Минимальный auth-контракт фабрики: в core и backend общий (структурно, как в providers.ts). */
 export interface SessionRoutesAuth {
@@ -1364,10 +1305,18 @@ export function createSessionRoutes(
    * идёт в той же цепочке ДО guard'а — иначе `resolveUserId` не имел бы
    * пользователя. Remote-ref (`remote:<uuid>`) пропускается: проверка — на
    * удалённой стороне (ADR-042).
+   *
+   * ADR-148 (этап 2): загрузчик сессии — **метаданные без истории**
+   * (`getSessionMeta`). Правила доступа читают только атрибуты записи сессии
+   * (`ownerId`/`userId`/`projectId`), поэтому результат проверки не меняется, а
+   * стоимость перестаёт зависеть от длины истории: сегодня `getSession` здесь
+   * читал весь документ на КАЖДЫЙ `:id`-запрос (замеры: `/questions` и
+   * `/permissions` 16 с на сессии из 3829 сообщений — сам обработчик историю не
+   * читает вовсе, платил только guard).
    */
   const sessionAccessGuard = createSessionAccessGuard({
     param: 'id',
-    resolveSession: (id) => sessionManager.getSession(id),
+    resolveSession: (id) => sessionManager.getSessionMeta(id),
     resolveUserId,
     isAllowed: async (session, c, userId, access) => {
       if ((await opts.resolveElevated?.(c)) ?? false) return true;
@@ -2434,7 +2383,9 @@ export function createSessionRoutes(
     // Гибрид: состояние удалённой сессии (очередь/ход) знает только её backend.
     const forwarded = await forwardRemoteSession(c, id, (client, localId) => client.getSessionStatus(localId));
     if (forwarded) return forwarded;
-    const session = await sessionManager.getSession(id);
+    // ADR-148 этап 2: состояние хода/очереди — атрибуты записи сессии:
+    // метаданные с очередью вместо полного документа (история не нужна).
+    const session = await sessionManager.getSessionMeta(id);
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
@@ -2845,7 +2796,9 @@ export function createSessionRoutes(
         throw err;
       }
     }
-    const session = await sessionManager.getSession(id);
+    // ADR-148 этап 2: MCP-скоуп считается по настройкам/проекту сессии — истории
+    // не требует (метаданные с очередью вместо полного документа).
+    const session = await sessionManager.getSessionMeta(id);
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
@@ -3865,35 +3818,49 @@ export function createSessionRoutes(
         throw err;
       }
     }
-    let session = await sessionManager.getSession(id);
-    if (!session) {
+    // ADR-148 этап 2: страница истории — операция порта (`getMessagesPage`), а не
+    // нарезка полного документа: метаданные + страница прямо из таблицы
+    // (PostgreSQL) либо фоллбек на прежний путь (file/memory/remote).
+    const meta = await sessionManager.getSessionMeta(id);
+    if (!meta) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
-    const messagesDenied = serviceProjectProjection(c, session.projectId);
+    const messagesDenied = serviceProjectProjection(c, meta.projectId);
     if (messagesDenied) return messagesDenied;
+    const pageResult = await sessionManager.getMessagesPage(id, { limit, ...(before !== undefined ? { before } : {}) });
+    if (!pageResult) {
+      // Сессию удалили между чтениями — тот же ответ, что и выше.
+      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
+    }
+    let page = pageResult;
     // История могла остаться с незафинализированным шагом (`status: 'streaming'`):
     // UI принимает такое сообщение за живой ход (индикатор «идёт», «Стоп»,
     // запись «прилипает» к концу ленты). Ремонт — только при отсутствии активного
     // стрима, идемпотентно; сбой не должен ломать чтение.
-    if (!session.currentStream && session.messages.some(
-      (m) => m.role === MessageRole.ASSISTANT && (m.status === 'streaming' || m.metadata?.streaming === true),
-    )) {
+    //
+    // Это **узкий** путь: ремонт правит историю и требует полного документа,
+    // поэтому выполняется лишь когда черновик реально попал в отдаваемую
+    // страницу (незавершённый шаг — последнее/почти последнее сообщение
+    // истории, т.е. он в хвосте первой страницы). Нет черновика в странице —
+    // полной загрузки не происходит вовсе.
+    if (!meta.currentStream && page.messages.some(isStaleStreamingDraft)) {
       try {
-        const repaired = await sessionManager.repairStaleStreamingMessages(session.id);
-        if (repaired.session) session = repaired.session;
+        const repaired = await sessionManager.repairStaleStreamingMessages(id);
+        // Ремонт вернул свежий документ — страницу берём уже из него.
+        if (repaired.session) page = selectMessagePage(repaired.session.messages, limit, before);
       } catch { /* best-effort */ }
     }
     // ADR-036: тот же носитель секретов, что и в `GET /:id` — право раскрытия
-    // то же (решается в одной точке — `resolveCanRevealSecrets`).
-    const canReveal = await resolveCanRevealSecrets(c, session);
-    const { page, hasMore, nextBefore, startIndex } = selectMessagePage(session.messages, limit, before);
+    // то же (решается в одной точке — `resolveCanRevealSecrets`); метаданных
+    // сессии для решения достаточно (`ownerId`/`userId`).
+    const canReveal = await resolveCanRevealSecrets(c, meta);
     return c.json({
       // `index` — позиция в **полной** истории (не в странице): клиент
       // склеивает страницы по нему.
-      messages: page.map((m, i) => serializeMessage(m, startIndex + i, { redactSecrets: !canReveal })),
-      session_id: session.id,
-      has_more: hasMore,
-      next_before: nextBefore,
+      messages: page.messages.map((m, i) => serializeMessage(m, page.startIndex + i, { redactSecrets: !canReveal })),
+      session_id: meta.id,
+      has_more: page.hasMore,
+      next_before: page.nextBefore,
     });
   });
 
@@ -4002,7 +3969,7 @@ export function createSessionRoutes(
         throw err;
       }
     }
-    const session = await sessionManager.getSession(id);
+    const session = await sessionManager.getSessionMeta(id);
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
