@@ -20,6 +20,38 @@ describe('classifyLlmError — единая таксономия типов', ()
     expect(classifyLlmError('503 Service Unavailable')).toBe('server_error');
   });
 
+  it('504 — серверный сбой шлюза/CDN, а не таймаут нашего ожидания', () => {
+    // Реальный ответ MiniMax через CDN Akamai: HTTP 504 и HTML-страница в теле.
+    // До фикса таксономии этот текст давал `unknown`, а `HTTP 504 Gateway
+    // Timeout` — `timeout` (подстрока `timeout`). Оба — `server_error`:
+    // апстрим (модель) не ответил вовремя, повтор осмыслен.
+    const akamai = 'Anthropic API error 504: <HTML><HEAD><TITLE>Error</TITLE></HEAD><BODY>An error '
+      + 'occurred while processing your request.<p> Reference #&#32;&#35;98&#46;45911102</BODY></HTML>';
+    expect(classifyLlmError(akamai)).toBe('server_error');
+    expect(classifyLlmError('HTTP 504 Gateway Timeout')).toBe('server_error');
+    expect(classifyLlmError('504 Gateway Time-out')).toBe('server_error');
+    expect(classifyLlmError('upstream: gateway timeout')).toBe('server_error');
+
+    // Политика ретраев не поменялась: 504 восстановим (как и раньше — через
+    // `unknown`, теперь — осмысленно).
+    expect(isLlmErrorRecoverable(new Error(akamai), akamai, 'server_error')).toBe(true);
+    expect(isLlmErrorRecoverable(new Error('HTTP 504 Gateway Timeout'), 'HTTP 504 Gateway Timeout')).toBe(true);
+  });
+
+  it('регресс: 502/503/429/network остаются прежними типами', () => {
+    expect(classifyLlmError('502 Bad Gateway')).toBe('server_error');
+    expect(classifyLlmError('503 Service Unavailable')).toBe('server_error');
+    expect(classifyLlmError('429 Too Many Requests')).toBe('rate_limit');
+    expect(classifyLlmError('fetch failed: ECONNREFUSED')).toBe('network_error');
+    // Настоящий таймаут ожидания не стал `server_error`.
+    expect(classifyLlmError('request timed out')).toBe('timeout');
+  });
+
+  it('504 распознаётся по границе слова, а не подстрокой в числе', () => {
+    // Число с цифрами `504` внутри — не серверный сбой шлюза.
+    expect(classifyLlmError('used 1504321 tokens')).toBe('unknown');
+  });
+
   it('классифицирует unrecoverable-ошибки', () => {
     expect(classifyLlmError('401 Unauthorized')).toBe('auth_error');
     expect(classifyLlmError('model not found')).toBe('model_not_found');

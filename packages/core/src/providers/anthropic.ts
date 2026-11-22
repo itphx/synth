@@ -20,6 +20,7 @@ import {
 import { info, warning } from '../logger.js';
 import type { DebugCollector } from '../debug.js';
 import { ProviderError, ContextLengthExceededError, RateLimitError } from './exceptions.js';
+import { sanitizeProviderErrorBody } from './error-body.js';
 // ADR-099: запросы провайдера — через единый транспорт доверия TLS/CA.
 import { egressFetch } from '../security/tls.js';
 
@@ -350,7 +351,12 @@ export class AnthropicProvider extends BaseProvider {
       if (!resp.ok) {
         const errorText = await resp.text();
         this._handleErrors(resp.status, errorText);
-        throw new Error(`Anthropic API error ${resp.status}: ${errorText}`);
+        // Тело ошибки — наружу только очищенным: шлюзы отвечают HTML-страницей,
+        // и она попадала бы как есть в историю, `last_error` и плашку UI.
+        const detail = sanitizeProviderErrorBody(errorText);
+        throw new Error(
+          detail ? `Anthropic API error ${resp.status}: ${detail}` : `Anthropic API error ${resp.status}`,
+        );
       }
 
       const data = await resp.json() as Record<string, unknown>;
@@ -468,7 +474,12 @@ export class AnthropicProvider extends BaseProvider {
       if (!resp.ok) {
         const errorText = await resp.text();
         this._handleErrors(resp.status, errorText);
-        throw new Error(`Anthropic API error ${resp.status}: ${errorText}`);
+        // Тело ошибки — наружу только очищенным: шлюзы отвечают HTML-страницей,
+        // и она попадала бы как есть в историю, `last_error` и плашку UI.
+        const detail = sanitizeProviderErrorBody(errorText);
+        throw new Error(
+          detail ? `Anthropic API error ${resp.status}: ${detail}` : `Anthropic API error ${resp.status}`,
+        );
       }
 
       if (!resp.body) throw new Error('Нет тела ответа');
@@ -1196,9 +1207,14 @@ export class AnthropicProvider extends BaseProvider {
   }
 
   private _handleErrors(statusCode: number, errorText: string): void {
+    // Наружу (в историю/UI/конверт остановки) тело уходит только очищенным:
+    // разметка HTML-страницы шлюза в контексте модели бесполезна, а `<` из неё
+    // мог разорвать XML-конверт `execution_stopped`. Разбор статусов ниже
+    // работает по СЫРОМУ тексту — логика не меняется.
+    const detail = sanitizeProviderErrorBody(errorText);
     if (statusCode === 400) {
       if (errorText.toLowerCase().includes('authentication')) {
-        throw new Error(`Anthropic auth error: ${errorText}`);
+        throw new Error(`Anthropic auth error: ${detail}`);
       }
       if (
         errorText.toLowerCase().includes('context') ||
@@ -1207,11 +1223,11 @@ export class AnthropicProvider extends BaseProvider {
       ) {
         throw new ContextLengthExceededError();
       }
-      throw new Error(`Bad request: ${errorText}`);
+      throw new Error(`Bad request: ${detail}`);
     }
     if (statusCode === 429) {
       throw new RateLimitError();
     }
-    warning('ANTHROPIC', `HTTP ${statusCode}: ${errorText}`);
+    warning('ANTHROPIC', `HTTP ${statusCode}: ${detail}`);
   }
 }

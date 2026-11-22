@@ -1466,3 +1466,70 @@ describe('AnthropicProvider — reasoningLevel none × requireReasoning', () => 
     expect(readBody(fetchMock).thinking).toEqual({ type: 'disabled' });
   });
 });
+
+/**
+ * Тело ошибки провайдера (HTTP 5xx) — наружу только очищенным.
+ *
+ * Реальный инцидент: `minimax` (type `anthropic`, baseUrl
+ * `https://api.minimax.io/anthropic`) ответил `504` от CDN Akamai с
+ * HTML-страницей в теле. Разметка уходила как есть в историю, `last_error`,
+ * durable-запись `execution_stopped` (XML-конверт модели) и плашку UI.
+ */
+describe('AnthropicProvider — санитайз тела ошибки 5xx (HTML от CDN)', () => {
+  const akamaiBody = '<HTML><HEAD><TITLE>Error</TITLE></HEAD><BODY>An error occurred while '
+    + 'processing your request.<p> Reference #&#32;&#35;98&#46;45911102&#46;1795375072&#46;10e65a86'
+    + '</BODY></HTML>';
+
+  function errorResponse(status: number, body: string): Response {
+    return new Response(body, { status, headers: { 'Content-Type': 'text/html' } });
+  }
+
+  it('non-stream: сообщение не содержит разметки, но сохраняет статус и Reference', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(errorResponse(504, akamaiBody)));
+
+    const provider = new AnthropicProvider(baseParams);
+    const error = await provider.chat([makeMessage()]).then(
+      () => null,
+      (err: unknown) => err as Error,
+    );
+
+    expect(error).toBeInstanceOf(Error);
+    const message = error!.message;
+    expect(message).not.toContain('<HTML');
+    expect(message).not.toContain('</');
+    expect(message).not.toContain('>');
+    expect(message).not.toContain('&#');
+    expect(message).toContain('504');
+    expect(message).toContain('Reference');
+    expect(message).toContain('98.45911102');
+  });
+
+  it('stream (chatAsync): та же очистка тела ошибки', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(errorResponse(504, akamaiBody)));
+
+    const provider = new AnthropicProvider(baseParams);
+    const error = await drainThinking(provider.chatAsync([makeMessage()])).then(
+      () => null,
+      (err: unknown) => err as Error,
+    );
+
+    expect(error).toBeInstanceOf(Error);
+    const message = error!.message;
+    expect(message).not.toContain('<HTML');
+    expect(message).not.toContain('</');
+    expect(message).toContain('504');
+    expect(message).toContain('Reference');
+  });
+
+  it('400 с HTML-телом: «Bad request: …» тоже очищен', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(errorResponse(400, '<HTML><BODY>invalid tool schema</BODY></HTML>')));
+
+    const provider = new AnthropicProvider(baseParams);
+    const error = await provider.chat([makeMessage()]).then(
+      () => null,
+      (err: unknown) => err as Error,
+    );
+
+    expect(error!.message).toBe('Bad request: invalid tool schema');
+  });
+});

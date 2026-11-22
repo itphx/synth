@@ -14,16 +14,24 @@
  * </execution_stopped>
  * ```
  *
- * Тело: сырой текст провайдера (если он есть) иначе локализованный текст
- * по причине (`shared/i18n`, ADR-041). UI локализует подпись **по `reason`**,
+ * Тело: текст провайдера (если он есть), **очищенный** от разметки
+ * (`sanitizeProviderErrorBody`), иначе локализованный текст по причине
+ * (`shared/i18n`, ADR-041). UI локализует подпись **по `reason`**,
  * поэтому i18n-метаданные в записи не нужны.
  */
 import { MessageRole, generateId, makeTextPart, nowISO } from '@itphx/synth-shared';
 import type { Message } from '@itphx/synth-shared';
 import { t as sm } from './system-messages.js';
+import { sanitizeProviderErrorBody } from '../providers/error-body.js';
 
 /** Маркер служебного сообщения остановки (`metadata.type`). */
 export const STOP_MESSAGE_TYPE = 'execution_stopped';
+
+/**
+ * Предел тела конверта, наследуемого из текста провайдера. Больше, чем у
+ * плашки UI (500): модель видит диагностику целиком, но не мегабайт HTML.
+ */
+const MAX_BODY_LENGTH = 2000;
 
 /**
  * Нормализованная причина остановки хода.
@@ -145,8 +153,14 @@ function localizedBody(input: StopRecordInput): string {
  * Конверт причины остановки — текст, который видит модель.
  *
  * Атрибут, у которого нет значения, опускается (нет «пустых» `error_type=""`).
- * Тело: сырой текст провайдера (`input.error`), иначе локализованный текст
- * по причине.
+ * Тело: **очищенный** текст провайдера (`input.error`), иначе локализованный
+ * текст по причине.
+ *
+ * Почему тело чистится: `input.error` — тело ответа провайдера, а шлюзы и CDN
+ * отвечают на 5xx HTML-страницей (реальный случай: 504 от Akamai с `<HTML>…`).
+ * Внутри этого конверта `<` был бы не безобидным мусором, а поломкой разметки:
+ * `</execution_stopped>` из тела закрыл бы конверт досрочно и модель увидела
+ * бы обрезанный/подделанный сигнал остановки.
  */
 export function renderStopEnvelope(input: StopRecordInput): string {
   const attrs: string[] = [`reason="${escapeXmlAttr(input.reason)}"`];
@@ -162,12 +176,15 @@ export function renderStopEnvelope(input: StopRecordInput): string {
   if (input.finishReason !== undefined) {
     attrs.push(`finish_reason="${escapeXmlAttr(input.finishReason)}"`);
   }
-  // Тело: сырой текст провайдера (`input.error`), иначе локализованный текст
-  // по причине. Пустая строка — не «задан»: тело оставляем непустым.
-  const body =
-    input.error !== undefined && input.error !== ''
-      ? input.error
-      : localizedBody(input);
+  // Тело: текст провайдера (`input.error`) — **очищенный** (без разметки и с
+  // раскрытыми entity: см. `sanitizeProviderErrorBody`), иначе локализованный
+  // текст по причине. Пустая строка — не «задан»: тело оставляем непустым.
+  // Тело, состоящее только из разметки (HTML-страница шлюза), после очистки
+  // пусто — тогда тоже падаем в локализованный текст, а не в пустую строку.
+  const providerBody = input.error !== undefined && input.error !== ''
+    ? sanitizeProviderErrorBody(input.error, MAX_BODY_LENGTH)
+    : '';
+  const body = providerBody !== '' ? providerBody : localizedBody(input);
   return `<execution_stopped ${attrs.join(' ')}>\n${body}\n</execution_stopped>`;
 }
 

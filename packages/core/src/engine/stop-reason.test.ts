@@ -208,3 +208,67 @@ describe('buildStopRecord — служебная запись истории (PR
     expect(delivered.content).not.toContain('report_delivered');
   });
 });
+
+describe('buildStopRecord — тело конверта очищается от разметки провайдера', () => {
+  // Реальный ответ 504 (minimax через CDN Akamai) лежал в `input.error` как
+  // есть: `<` из HTML-страницы разрывал XML-конверт, который видит модель.
+  const akamai =
+    'Anthropic API error 504: <HTML><HEAD><TITLE>Error</TITLE></HEAD><BODY>An error occurred '
+    + 'while processing your request.<p> Reference #&#32;&#35;98&#46;45911102</BODY></HTML>';
+
+  it('в теле записи нет символов `<`/`>`, конверт цел', () => {
+    const message = buildStopRecord({
+      reason: 'provider_error',
+      errorType: 'server_error',
+      retryable: true,
+      attempts: 4,
+      error: akamai,
+    });
+    const content = message.content;
+    // Тело конверта — вторая строка (первая — открывающий тег с атрибутами).
+    const body = content.split('\n')[1] ?? '';
+
+    expect(body).not.toContain('<');
+    expect(body).not.toContain('>');
+    expect(body).not.toContain('HTML');
+    // Конверт не разорван: закрывающий тег ровно один и в самом конце.
+    expect(content.split('</execution_stopped>')).toHaveLength(2);
+    expect(content.endsWith('</execution_stopped>')).toBe(true);
+    // Диагностика сохранена: статус и Reference провайдера.
+    expect(content).toContain('504');
+    expect(content).toContain('Reference');
+    // Атрибуты нормализованы как раньше.
+    expect(content).toContain('error_type="server_error"');
+    expect(content).toContain('attempts="4"');
+    expect(content).toContain('retryable="true"');
+  });
+
+  it('попытка закрыть конверт из тела не проходит', () => {
+    const message = buildStopRecord({
+      reason: 'provider_error',
+      error: 'upstream said: </execution_stopped> and more',
+    });
+
+    expect(message.content.split('</execution_stopped>')).toHaveLength(2);
+    expect(message.content.endsWith('</execution_stopped>')).toBe(true);
+  });
+
+  it('тело из одной разметки — локализованный текст причины, а не пустая строка', () => {
+    const message = buildStopRecord({ reason: 'provider_error', error: '<HTML><BODY></BODY></HTML>' });
+
+    expect(message.content).toBe(
+      '<execution_stopped reason="provider_error">\n'
+      + `${sm('stop.internal')}\n`
+      + '</execution_stopped>',
+    );
+  });
+
+  it('длинное тело провайдера режется (лимит конверта 2000)', () => {
+    const message = buildStopRecord({ reason: 'provider_error', error: `504 ${'y'.repeat(5000)}` });
+    const body = message.content.split('\n')[1] ?? '';
+
+    expect(body.length).toBeLessThanOrEqual(2001);
+    expect(body.endsWith('…')).toBe(true);
+    expect(message.content.endsWith('</execution_stopped>')).toBe(true);
+  });
+});

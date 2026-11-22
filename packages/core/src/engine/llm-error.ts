@@ -9,6 +9,10 @@
  *   unrecoverable — auth_error, remote_auth_expired, model_not_found,
  *                   context_length, provider_not_found, no_user_query,
  *                   quota_exceeded, output_limit
+ *
+ * Серверные сбои шлюза/CDN (`502`, `503`, `504`, `bad gateway`,
+ * `gateway timeout`) — все `server_error`: отказ на стороне апстрима, повтор
+ * осмыслен (см. `classifyLlmError`).
  */
 import { ContextLengthExceededError, RemoteAuthExpiredError } from '../providers/exceptions.js';
 import { RemoteError } from '../remote/types.js';
@@ -42,9 +46,23 @@ export function classifyLlmError(errMsg: string): string {
     return 'quota_exceeded';
   }
   if (lower.includes('rate') || lower.includes('limit') || lower.includes('429')) return 'rate_limit';
+  // 504/Gateway Timeout — серверный сбой шлюза или CDN: запрос дошёл, но
+  // апстрим (сама модель) не ответил вовремя. Это не наш таймаут ожидания и не
+  // ошибка клиента — повтор осмыслен, как у 502/503.
+  //
+  // Проверка стоит ДО `abort`/`timeout`: текст `HTTP 504 Gateway Timeout`
+  // содержит `timeout` и иначе уходил бы в `timeout`, а реальный ответ
+  // MiniMax через Akamai (`Anthropic API error 504: <HTML>…`) вообще давал
+  // `unknown` — терялась диагностика серверного сбоя у обеих сторон.
+  //
+  // `504` — по границе слова, а не подстрокой: иначе любое число с цифрами
+  // `504` внутри (`1504321` токенов, request-id) превращало бы диагностику в
+  // серверный сбой.
+  if (/\b504\b/.test(lower) || lower.includes('gateway timeout')) return 'server_error';
   if (lower.includes('abort') || lower.includes('operation was aborted')) return 'timeout';
   if (lower.includes('timeout') || lower.includes('timed out')) return 'timeout';
   if (lower.includes('fetch failed') || lower.includes('network') || lower.includes('econnrefused') || lower.includes('enotfound') || lower.includes('eai_again')) return 'network_error';
+  // 502/503 — апстрим недоступен/перегружен: тот же серверный сбой шлюза.
   if (lower.includes('502') || lower.includes('503') || lower.includes('bad gateway')) return 'server_error';
   if (lower.includes('context length') || lower.includes('too long')) return 'context_length';
   if (lower.includes('401') || lower.includes('403') || lower.includes('auth')) return 'auth_error';

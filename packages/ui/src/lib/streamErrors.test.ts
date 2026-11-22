@@ -12,12 +12,16 @@ describe('isRecoverableErrorType (B6 resolve-логика: какие ошибк
     }
   })
 
-  it('network/network_error/timeout/rate_limit/server_error → true', () => {
+  it('network/network_error/timeout/rate_limit/server_error/unknown → true', () => {
     expect(isRecoverableErrorType('network')).toBe(true)
     expect(isRecoverableErrorType('network_error')).toBe(true)
     expect(isRecoverableErrorType('timeout')).toBe(true)
     expect(isRecoverableErrorType('rate_limit')).toBe(true)
     expect(isRecoverableErrorType('server_error')).toBe(true)
+    // `unknown` восстановим по политике ядра (`isLlmErrorRecoverable`): ядро
+    // ретраит неклассифицированную ошибку, и UI должен давать ту же возможность
+    // (раньше для реального 504 с HTML-телом кнопки «Повторить» не было).
+    expect(isRecoverableErrorType('unknown')).toBe(true)
   })
 
   it('context_length/auth/auth_error/remote_auth_expired → false (повтор бессмысленен)', () => {
@@ -31,8 +35,7 @@ describe('isRecoverableErrorType (B6 resolve-логика: какие ошибк
     expect(isRecoverableErrorType('retry_cancelled')).toBe(false)
   })
 
-  it('неизвестные/пустые типы → false', () => {
-    expect(isRecoverableErrorType('unknown')).toBe(false)
+  it('internal/resume_failed/пустые типы → false', () => {
     expect(isRecoverableErrorType('internal')).toBe(false)
     expect(isRecoverableErrorType('resume_failed')).toBe(false)
     expect(isRecoverableErrorType('')).toBe(false)
@@ -48,6 +51,12 @@ describe('resolveStreamErrorAction (B6: действие по финальной
     expect(resolveStreamErrorAction('timeout')).toBe('retry')
     expect(resolveStreamErrorAction('rate_limit')).toBe('retry')
     expect(resolveStreamErrorAction('server_error')).toBe('retry')
+  })
+
+  it("unknown → retry: неклассифицированный сбой провайдера тоже повторяем", () => {
+    // Согласовано с ядром: `isLlmErrorRecoverable('unknown') === true`
+    // (`packages/core/src/engine/llm-error.ts`).
+    expect(resolveStreamErrorAction('unknown')).toBe('retry')
   })
 
   it('context_length/auth/auth_error/remote_auth_expired → info (только текст)', () => {

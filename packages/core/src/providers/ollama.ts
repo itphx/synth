@@ -13,6 +13,7 @@ import {
 import { info, warning } from '../logger.js';
 import type { DebugCollector } from '../debug.js';
 import { ContextLengthExceededError, RateLimitError } from './exceptions.js';
+import { sanitizeProviderErrorBody } from './error-body.js';
 // ADR-099: запросы к Ollama — через единый транспорт доверия TLS/CA.
 import { egressFetch } from '../security/tls.js';
 
@@ -120,7 +121,12 @@ export class OllamaProvider extends BaseProvider {
       if (!resp.ok) {
         const errorText = await resp.text();
         this._handleErrors(resp.status, errorText);
-        throw new Error(`Ollama API error ${resp.status}: ${errorText}`);
+        // Тело ошибки — наружу только очищенным: шлюзы отвечают HTML-страницей,
+        // и она попадала бы как есть в историю, `last_error` и плашку UI.
+        const detail = sanitizeProviderErrorBody(errorText);
+        throw new Error(
+          detail ? `Ollama API error ${resp.status}: ${detail}` : `Ollama API error ${resp.status}`,
+        );
       }
 
       const data = await resp.json() as Record<string, unknown>;
@@ -229,7 +235,12 @@ export class OllamaProvider extends BaseProvider {
       if (!resp.ok) {
         const errorText = await resp.text();
         this._handleErrors(resp.status, errorText);
-        throw new Error(`Ollama API error ${resp.status}: ${errorText}`);
+        // Тело ошибки — наружу только очищенным: шлюзы отвечают HTML-страницей,
+        // и она попадала бы как есть в историю, `last_error` и плашку UI.
+        const detail = sanitizeProviderErrorBody(errorText);
+        throw new Error(
+          detail ? `Ollama API error ${resp.status}: ${detail}` : `Ollama API error ${resp.status}`,
+        );
       }
 
       if (!resp.body) throw new Error('Нет тела ответа');
@@ -714,16 +725,21 @@ export class OllamaProvider extends BaseProvider {
   }
 
   private _handleErrors(statusCode: number, errorText: string): void {
+    // Наружу тело уходит только очищенным (паритет с anthropic/openai):
+    // разметка HTML-страницы шлюза в контексте модели бесполезна, а `<` из неё
+    // мог разорвать XML-конверт `execution_stopped`. Разбор статусов — по
+    // СЫРОМУ тексту, логика не меняется.
+    const detail = sanitizeProviderErrorBody(errorText);
     if (statusCode === 400) {
       const lower = errorText.toLowerCase();
       if (lower.includes('context') || lower.includes('length') || lower.includes('token')) {
         throw new ContextLengthExceededError();
       }
-      throw new Error(`Ollama bad request: ${errorText}`);
+      throw new Error(`Ollama bad request: ${detail}`);
     }
     if (statusCode === 429) {
       throw new RateLimitError();
     }
-    warning('OLLAMA', `HTTP ${statusCode}: ${errorText}`);
+    warning('OLLAMA', `HTTP ${statusCode}: ${detail}`);
   }
 }
