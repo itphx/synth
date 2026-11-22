@@ -354,6 +354,9 @@ export const ENGINE_MESSAGE_KEYS = [
   'router.quota_exceeded',
   'router.no_user_query',
   'router.remote_auth_expired',
+  // Ответ остался обрезанным лимитом вывода (`max_tokens` исчерпан): повтор
+  // того же запроса бессмыслен — нужен бо́льший лимит/меньший объём.
+  'router.output_limit',
   // --- Остановка хода: durable-запись причины (PROP-143) ---
   'stop.steps_limit',
   'stop.context_budget',
@@ -1103,6 +1106,7 @@ export const ENGINE_MESSAGE_PARAMS: Record<EngineMessageKey, readonly string[]> 
   'router.quota_exceeded': [],
   'router.no_user_query': [],
   'router.remote_auth_expired': [],
+  'router.output_limit': [],
   'stop.steps_limit': ["limit"],
   'stop.context_budget': ["tokens","steps"],
   'stop.stopped_by_user': [],

@@ -503,6 +503,11 @@ export const SYSTEM_MESSAGES = {
   // текстовых путей (`classifyLlmError` = `auth_error`).
   'router.remote_auth_expired':
     'The server session has expired — sign in to hybrid mode again (authentication required)',
+  // Ответ остался обрезанным лимитом вывода (`max_tokens` исчерпан) даже после
+  // shorten-повтора: повтор того же запроса не поможет — нужен бо́льший лимит
+  // вывода или меньший объём контекста.
+  'router.output_limit':
+    'The response was cut off by the output token limit (max_tokens exhausted) — repeating the same request will not help',
 
   // --- Остановка хода: тело durable-записи причины (PROP-143 §1) ---
   // Локализованный текст используется, когда у провайдера нет своего текста

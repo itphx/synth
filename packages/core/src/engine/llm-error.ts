@@ -8,7 +8,7 @@
  *                   empty_completion, unknown
  *   unrecoverable — auth_error, remote_auth_expired, model_not_found,
  *                   context_length, provider_not_found, no_user_query,
- *                   quota_exceeded
+ *                   quota_exceeded, output_limit
  */
 import { ContextLengthExceededError, RemoteAuthExpiredError } from '../providers/exceptions.js';
 import { RemoteError } from '../remote/types.js';
@@ -93,6 +93,10 @@ const UNRECOVERABLE_TYPES = [
   // (PROP-143 §5). Тип невосстановим **по списку типов**, а не по
   // подстрочной проверке — текст ошибки у разных провайдеров разный.
   'quota_exceeded',
+  // Ответ сжатия остался обрезанным лимитом вывода даже после shorten-повтора:
+  // повтор того же запроса бессмыслен — он уже был сделан с изменённой
+  // подсказкой (ADR-119), а бюджет `max_tokens` от повтора не вырастет.
+  'output_limit',
 ];
 
 /**

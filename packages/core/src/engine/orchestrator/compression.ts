@@ -12,7 +12,7 @@ import type { CancellationToken } from '../../providers/base.js';
 import type { SessionManager } from '../../sessions/manager.js';
 import type { EventBus } from '../../events/bus.js';
 import type { CompressionPlan, ContextOptimizer } from '../context/optimizer.js';
-import { CompressionValidationError } from '../context/optimizer.js';
+import { CompressionOutputLimitError, CompressionValidationError } from '../context/optimizer.js';
 import type { SaveAssistantMessageFn } from './persistence.js';
 import { DebugCollector } from '../../debug.js';
 import { info, warning } from '../../logger.js';
@@ -28,11 +28,13 @@ export type CompressionReason = 'overflow' | 'auto' | 'manual';
  * Причина провала сжатия — payload события `context.summarization_failed`.
  *
  * - `validation` — модель ответила, но ответ не прошёл проверку формата;
+ * - `output_limit` — ответ остался обрезанным лимитом вывода даже после
+ *   shorten-повтора (бюджет `max_tokens` исчерпан);
  * - `no_coverage` — сжимать было нечего (пустое покрытие);
  * - `overflow` — сжатие не смогло снять переполнение окна;
  * - `error` — прочие ошибки (сеть, провайдер, сессия).
  */
-export type CompressionFailureReason = 'validation' | 'error' | 'no_coverage' | 'overflow';
+export type CompressionFailureReason = 'validation' | 'output_limit' | 'error' | 'no_coverage' | 'overflow';
 
 /** Payload события `context.summarization_failed`. */
 export interface CompressionFailurePayload {
@@ -49,11 +51,13 @@ export interface CompressionFailurePayload {
  * Причина провала по исключению сжатия.
  *
  * `validation` — `CompressionValidationError` (ответ модели не по шаблону);
+ * `output_limit` — `CompressionOutputLimitError` (ответ обрезан лимитом вывода);
  * `no_coverage` — сжимать было нечего (тот же i18n-ключ, что бросает
  * `prepareCompression`); прочее — `error`.
  */
 export function compressionFailureReason(error: unknown): CompressionFailureReason {
   if (error instanceof CompressionValidationError) return 'validation';
+  if (error instanceof CompressionOutputLimitError) return 'output_limit';
   const message = error instanceof Error ? error.message : String(error);
   if (message === sm('context.compression_empty')) return 'no_coverage';
   return 'error';

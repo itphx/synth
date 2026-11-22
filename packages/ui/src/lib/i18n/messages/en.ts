@@ -2202,6 +2202,10 @@ export const dict = {
   // ADR-128: провал сжатия контекста виден пользователю (событие
   // `context.summarization_failed`).
   'notify.compactionFailed': 'Context compaction failed',
+  // Ответ сжатия обрезан лимитом вывода (`reason: 'output_limit'`) — причина
+  // преодолимая, поэтому подсказка с действием вместо технического текста.
+  'notify.compactionFailed.outputLimit':
+    'Context compaction hit the output limit — try again or shorten the context tail',
   'chat.notice.copy': 'Copy',
 
   'chat.message.copied': 'Copied',

@@ -18,13 +18,22 @@ import {
 } from '@itphx/synth-shared';
 import type { ContextFileRepository } from '../../storage/ports/context-file-repository.js';
 import type { CancellationToken, LLMMessage } from '../../providers/base.js';
-import { BaseProvider, ProviderFactory } from '../../providers/index.js';
+import { BaseProvider, ProviderFactory, resolveProviderCompatibility } from '../../providers/index.js';
 import { info, warning } from '../../logger.js';
 import { GatewayProvider, ObfuscationMapStore } from '../gateway/index.js';
 import type { AuditLogger, LlmFilterRegistry, RateLimiter } from '../gateway/index.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
 import { toCoreProviderConfig } from '../router/utils.js';
 import { resolveMaxOutputTokens } from '../orchestrator/max-output.js';
+// Расход всех вызовов попытки сжатия суммируется (ответ повтора не затирает
+// расход первого вызова).
+import { addTokenUsage } from '../orchestrator/usage.js';
+// Лимит вывода сжатия считается по **фактической** оценке собранного промпта
+// (та же оценка, что у оркестратора: символы → токены).
+import {
+  estimatePromptChars as estimatePromptCharsShared,
+  estimateTokens as estimateCharsTokens,
+} from './token-ratio.js';
 import { t as sm } from '../system-messages.js';
 
 /**
@@ -197,6 +206,26 @@ const COMPRESSION_FORMAT_NUDGE: Record<CompressionMode, string> = {
     + '## Next Move, ## Relevant Files, ## Important Context.',
 };
 
+/**
+ * Напоминание модели при обрезке ответа лимитом вывода (один shorten-повтор).
+ *
+ * «Обрезан» ≠ «не по формату»: модель начала отвечать правильно, но не успела
+ * закончить в бюджете `max_tokens`. Повторять тот же запрос бессмысленно —
+ * нужен более короткий ответ, поэтому просим сократить резюме, сохранив
+ * обязательные заголовки и только существенное.
+ */
+const COMPRESSION_SHORTEN_NUDGE: Record<CompressionMode, string> = {
+  summarization:
+    'Предыдущий ответ был обрезан лимитом вывода. Сократи резюме: только '
+    + 'существенное, без пересказа хода беседы, но сохрани обязательные разделы '
+    + '(## О чём говорили / ## К чему пришли / ## Открытые вопросы / ## Следующие шаги).',
+  compaction:
+    'Предыдущий ответ был обрезан лимитом вывода. Сократи ответ: только '
+    + 'существенное, но сохрани обязательные заголовки: ## Objective, '
+    + '## Requirements, ## Decisions, ## Work State, ## Next Move, '
+    + '## Relevant Files, ## Important Context.',
+};
+
 /** Капы рендера транскрипта (M8): аргументы/результаты инструментов. */
 interface TranscriptCaps {
   argCap: number;
@@ -301,6 +330,21 @@ export class CompressionValidationError extends Error {
 }
 
 /**
+ * Ответ сжатия обрезан лимитом вывода **даже после** shorten-повтора.
+ *
+ * Отдельный класс, не наследник `CompressionValidationError`: причина не в
+ * формате ответа (модель отвечала по шаблону и была сокращена), а в исчерпанном
+ * бюджете вывода. Повтор того же запроса бессмысленен — вызывающему нужна
+ * честная причина `output_limit`, а не `validation`.
+ */
+export class CompressionOutputLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CompressionOutputLimitError';
+  }
+}
+
+/**
  * Сжатие контекста отменено пользователем («Стоп»).
  *
  * Отмена ломает итерацию сжатия: ответ модели неполный, валидировать его
@@ -316,6 +360,16 @@ export class CompressionCancelledError extends Error {
 }
 
 /**
+ * Ответ сжатия обрезан лимитом вывода (`finish_reason` length/max_tokens).
+ *
+ * Отличается от прочих недопустимых finish-reason тем, что лечится **более
+ * коротким** ответом: модель успела начать, но не уложилась в `max_tokens`.
+ */
+export function isCompressionOutputLimit(reason: LlmFinishReason | undefined): boolean {
+  return reason === 'max_tokens' || reason === 'length';
+}
+
+/**
  * Понятная ошибка для причин завершения, несовместимых с ответом сжатия.
  * `null` — причина допустима.
  */
@@ -323,13 +377,40 @@ export function compressionFinishReasonError(
   mode: CompressionMode,
   reason: LlmFinishReason | undefined,
 ): string | null {
-  if (reason === 'max_tokens' || reason === 'length') {
+  if (isCompressionOutputLimit(reason)) {
     return sm('context.compression_output_limit');
   }
   if (reason === 'content_filter') {
     return sm('context.compression_failed', { mode, reason: 'content_filter' });
   }
   return null;
+}
+
+/**
+ * Ошибка по недопустимому finish-reason ответа сжатия (`null` — причина
+ * допустима). Обрезка лимитом вывода — `CompressionOutputLimitError`, прочее —
+ * `CompressionValidationError`: вызывающие различают эти причины (честный
+ * `output_limit` вместо `validation`).
+ */
+function compressionFinishReasonFailure(
+  mode: CompressionMode,
+  reason: LlmFinishReason | undefined,
+): Error | null {
+  const text = compressionFinishReasonError(mode, reason);
+  if (!text) return null;
+  return isCompressionOutputLimit(reason)
+    ? new CompressionOutputLimitError(text)
+    : new CompressionValidationError(text);
+}
+
+/**
+ * Подсказка shorten-повтора: исходный промпт сжатия + требование сократить
+ * резюме (обрезка лимитом вывода). Единая точка — ею пользуются оба пути
+ * вызова сжатия (`completeCompression` и потоковый в `handleSummarization`),
+ * иначе подсказки разъедутся.
+ */
+export function compressionShortenPrompt(systemPrompt: string, mode: CompressionMode): string {
+  return `${systemPrompt}\n\n${COMPRESSION_SHORTEN_NUDGE[mode]}`;
 }
 
 /**
@@ -355,6 +436,25 @@ export interface ContextOptimizerGatewayHooks {
   filters?: LlmFilterRegistry;
 }
 
+/**
+ * Аддитивные опции `ContextOptimizer` (5-й аргумент конструктора).
+ *
+ * Зачем: вызов сжатия — такой же LLM-вызов, как шаг агента, но создаётся
+ * мимо `getProvider` (`routing.ts`), поэтому лимит вывода (`max_tokens`) в него
+ * надо провести отдельно — иначе запрос уходит с дефолтом API провайдера, и
+ * длинное резюме обрезается (`Compression response was cut off by the output
+ * limit`).
+ */
+export interface ContextOptimizerOptions {
+  /**
+   * Лимит вывода модели из каталога (`ModelConfig.maxOutputTokens`).
+   * `undefined`/`0` — неизвестен: резолв идёт по конфигу/дефолту ядра.
+   */
+  resolveModelMaxOutputTokens?: (providerName: string, modelId: string) => number | undefined;
+  /** `llm.maxTokens` — лимит вывода по умолчанию (`0`/`undefined` — дефолт ядра). */
+  defaultMaxOutputTokens?: number;
+}
+
 export class ContextOptimizer {
   private readonly _contextConfig: ContextFileRepository;
   private readonly _providerLoader: (name: string) => SharedProviderConfig | null;
@@ -364,6 +464,13 @@ export class ContextOptimizer {
    * Если неизвестно (0/undefined) — ContextOptimizer использует справочник.
    */
   private readonly _modelWindowLoader: ((modelId: string) => number) | null;
+  /**
+   * Лимит вывода модели из каталога (`ModelConfig.maxOutputTokens`) — кап для
+   * `max_tokens` вызова сжатия (та же политика, что у шага агента).
+   */
+  private readonly _resolveModelMaxOutputTokens: ((providerName: string, modelId: string) => number | undefined) | null;
+  /** `llm.maxTokens` — лимит вывода по умолчанию для вызова сжатия. */
+  private readonly _defaultMaxOutputTokens: number | undefined;
 
   private _summaryCache = new Map<string, { result: Message; hash: string; at: number }>();
   private _gatewayHooks: ContextOptimizerGatewayHooks | null = null;
@@ -382,11 +489,14 @@ export class ContextOptimizer {
     providerLoader: (name: string) => SharedProviderConfig | null,
     summarizationConfig: SummarizationConfig,
     modelWindowLoader?: (modelId: string) => number,
+    options: ContextOptimizerOptions = {},
   ) {
     this._contextConfig = contextConfig;
     this._providerLoader = providerLoader;
     this._summarizationConfig = summarizationConfig;
     this._modelWindowLoader = modelWindowLoader ?? null;
+    this._resolveModelMaxOutputTokens = options.resolveModelMaxOutputTokens ?? null;
+    this._defaultMaxOutputTokens = options.defaultMaxOutputTokens;
   }
 
   /**
@@ -720,8 +830,10 @@ export class ContextOptimizer {
       throw new Error(sm('context.compression_empty'));
     }
 
-    const provider = this._createSummarizationProvider(session);
-    if (!provider) {
+    // Модель/провайдер сжатия известны **до** создания провайдера: окно модели
+    // нужно и транскрипт-бюджету (M8), и лимиту вывода (ниже).
+    const target = this._summarizationTarget(session);
+    if (!target) {
       throw new Error(sm('context.compression_failed', { mode, reason: 'provider_unavailable' }));
     }
 
@@ -758,7 +870,7 @@ export class ContextOptimizer {
 
     // M8: бюджет запроса сжатия. Окно — модель компрессора; резерв max(4000,
     // 20% окна) на ответ и промпт. Без известного окна бюджет не применяем.
-    const compressionModel = provider.model || session.settings.model || '';
+    const compressionModel = target.modelName || session.settings.model || '';
     const window = this.getContextWindow(compressionModel);
     let maxTranscriptChars = Number.POSITIVE_INFINITY;
     if (window > 0) {
@@ -793,6 +905,26 @@ export class ContextOptimizer {
       pinned: false,
       branchId: '',
     }];
+
+    // Лимит вывода вызова сжатия (`max_tokens`) — по **свободному месту окна** с
+    // учётом фактической оценки собранного промпта, `headroom: 0` (служебный
+    // вызов, ему нужен весь остаток окна). Без ужатия по окну сумма
+    // «транскрипт-бюджет (M8) + max_tokens» на узком окне превышала окно, и
+    // провайдер отвечал `context_length` вместо резюме. Неизвестное окно/оценка —
+    // прежнее поведение (каталог модели / `llm.maxTokens` / дефолт ядра).
+    const maxOutputTokens = resolveMaxOutputTokens({
+      modelMax: this._resolveModelMaxOutputTokens?.(target.providerName, target.modelName),
+      configMax: this._defaultMaxOutputTokens,
+      requireReasoning: target.requireReasoning,
+      contextWindow: window,
+      inputEstimatedTokens: estimateCharsTokens(estimatePromptCharsShared(llmMessages, systemPrompt)),
+      headroom: 0,
+    });
+
+    const provider = this._createSummarizationProvider(session, maxOutputTokens);
+    if (!provider) {
+      throw new Error(sm('context.compression_failed', { mode, reason: 'provider_unavailable' }));
+    }
 
     info(
       'CONTEXT',
@@ -832,26 +964,56 @@ export class ContextOptimizer {
    * формате, ≥`MIN_DEGRADED_COMPACTION_LENGTH` символов) — он принимается с
    * предупреждением в лог (без содержимого). `CompressionValidationError`
    * бросается только если и degraded-режим не прошёл.
+   *
+   * **Обрезка лимитом вывода.** Ответ с `finish_reason` length/max_tokens не
+   * повторяется тем же запросом: отсюда один **shorten-повтор** (подсказка
+   * с требованием сократить резюме — `COMPRESSION_SHORTEN_NUDGE`). Если и он
+   * обрезан (или повторы запрещены) — `CompressionOutputLimitError`. Бюджет
+   * попытки — **не больше одного** дополнительного вызова: shorten-повтор и
+   * nudge по формату взаимоисключающие (иначе каскад из трёх вызовов).
+   *
+   * **Расход попытки.** `response.usage` итогового ответа — сумма по всем
+   * вызовам попытки (shorten/nudge-повтор не выбрасывает расход первого
+   * вызова из счётчиков/аналитики).
    */
   async completeCompression(
     plan: CompressionPlan,
     opts: { nudge?: boolean; cancelToken?: CancellationToken } = {},
   ): Promise<{ content: string; response: LLMResponse }> {
-    const nudgeAllowed = opts.nudge !== false;
     const cancelToken = opts.cancelToken;
-    const call = (systemPrompt: string): Promise<LLMResponse> => (cancelToken
-      ? this._completeCompressionCancellable(plan, cancelToken, systemPrompt)
-      : plan.provider.chat(plan.llmMessages, systemPrompt));
+    // Суммарный расход попытки: без накопления ответ повтора затирал бы расход
+    // первого (обрезанного/невалидного) вызова.
+    let usage: TokenUsage | undefined;
+    const call = async (systemPrompt: string): Promise<LLMResponse> => {
+      const response = cancelToken
+        ? await this._completeCompressionCancellable(plan, cancelToken, systemPrompt)
+        : await plan.provider.chat(plan.llmMessages, systemPrompt);
+      if (response.usage) usage = usage ? addTokenUsage(usage, response.usage) : response.usage;
+      return response;
+    };
+    /** Ответ с суммарным расходом попытки (остальные поля — от последнего вызова). */
+    const withTotalUsage = (response: LLMResponse): LLMResponse => (usage
+      ? { ...response, usage }
+      : response);
+    // Бюджет дополнительного LLM-вызова попытки: или shorten после обрезки,
+    // или nudge по формату — оба сразу дали бы три вызова на попытку.
+    let retryAllowed = opts.nudge !== false;
+
     let response = await call(plan.systemPrompt);
-    const finishError = compressionFinishReasonError(plan.mode, response.finishReason);
-    if (finishError) throw new CompressionValidationError(finishError);
+    if (retryAllowed && isCompressionOutputLimit(response.finishReason)) {
+      retryAllowed = false;
+      response = await call(compressionShortenPrompt(plan.systemPrompt, plan.mode));
+    }
+    const finishFailure = compressionFinishReasonFailure(plan.mode, response.finishReason);
+    if (finishFailure) throw finishFailure;
 
     let validation = validateCompressionContent(plan.mode, response.content);
-    if (!validation.ok && nudgeAllowed) {
+    if (!validation.ok && retryAllowed) {
+      retryAllowed = false;
       const nudgePrompt = `${plan.systemPrompt}\n\n${COMPRESSION_FORMAT_NUDGE[plan.mode]}`;
       response = await call(nudgePrompt);
-      const secondFinishError = compressionFinishReasonError(plan.mode, response.finishReason);
-      if (secondFinishError) throw new CompressionValidationError(secondFinishError);
+      const secondFinishFailure = compressionFinishReasonFailure(plan.mode, response.finishReason);
+      if (secondFinishFailure) throw secondFinishFailure;
       validation = validateCompressionContent(plan.mode, response.content);
     }
     if (!validation.ok) {
@@ -866,7 +1028,7 @@ export class ContextOptimizer {
           `Compression (${plan.mode}): ответ без шаблона, но содержательный `
             + `(${response.content.trim().length} симв.) — резюме принято в свободном формате`,
         );
-        return { content: response.content, response };
+        return { content: response.content, response: withTotalUsage(response) };
       }
       throw new CompressionValidationError(
         plan.mode === 'compaction'
@@ -874,7 +1036,7 @@ export class ContextOptimizer {
           : sm('context.compression_failed', { mode: plan.mode, reason: validation.reason }),
       );
     }
-    return { content: response.content, response };
+    return { content: response.content, response: withTotalUsage(response) };
   }
 
   /**
@@ -1598,7 +1760,44 @@ export class ContextOptimizer {
     return [...result, ...summaryActive];
   }
 
-  private _createSummarizationProvider(session: Session): BaseProvider | null {
+  /**
+   * Провайдер/модель сжатия и признак обязательного reasoning.
+   *
+   * Вынесено из `_createSummarizationProvider`: окно модели и лимит вывода
+   * считаются в `prepareCompression` **до** создания провайдера (по окну
+   * собираются транскрипт-бюджет M8 и `max_tokens`).
+   *
+   * `null` — провайдер/модель не заданы (сжимать нечем). Неизвестный конфиг
+   * провайдера здесь не ошибка: загрузчик спросят ещё раз при создании,
+   * а `requireReasoning` без конфига — `false`.
+   */
+  private _summarizationTarget(
+    session: Session,
+  ): { providerName: string; modelName: string; requireReasoning: boolean } | null {
+    const providerName = this._summarizationConfig.provider || session.settings.provider || '';
+    const modelName = this._summarizationConfig.model || session.settings.model || '';
+    if (!providerName || !modelName) return null;
+    const sharedConfig = this._providerLoader(providerName);
+    const requireReasoning = sharedConfig
+      ? resolveProviderCompatibility({
+        type: sharedConfig.type,
+        name: providerName,
+        url: sharedConfig.baseUrl,
+        model: modelName,
+      }).requireReasoning
+      : false;
+    return { providerName, modelName, requireReasoning };
+  }
+
+  /**
+   * Создать провайдера сжатия.
+   *
+   * `maxOutputTokens` — уже посчитанный лимит вывода (`prepareCompression`
+   * считает его по окну и фактической оценке промпта). Без аргумента — прежняя
+   * политика резолва (каталог модели / `llm.maxTokens` / дефолт ядра, без
+   * ужатия по окну — для прямых вызовов).
+   */
+  private _createSummarizationProvider(session: Session, maxOutputTokens?: number): BaseProvider | null {
     const providerName = this._summarizationConfig.provider || session.settings.provider || '';
     const modelName = this._summarizationConfig.model || session.settings.model || '';
 
@@ -1614,9 +1813,26 @@ export class ContextOptimizer {
     }
 
     try {
+      const coreConfig = toCoreProviderConfig(sharedConfig, modelName);
+      // Лимит вывода — та же политика, что у шага агента (`routing.ts`):
+      // каталог модели (он же кап) → `llm.maxTokens` → дефолт ядра, плюс пол
+      // для моделей с обязательным reasoning. Без него запрос ушёл бы без
+      // `max_tokens` и провайдер обрезал бы длинное резюме своим дефолтом.
+      // Ужатие по окну делает вызывающий (`prepareCompression`); здесь —
+      // резолв без окна (прямой вызов без готового лимита).
+      coreConfig.maxTokens = maxOutputTokens ?? resolveMaxOutputTokens({
+        modelMax: this._resolveModelMaxOutputTokens?.(providerName, modelName),
+        configMax: this._defaultMaxOutputTokens,
+        requireReasoning: resolveProviderCompatibility({
+          type: sharedConfig.type,
+          name: providerName,
+          url: sharedConfig.baseUrl,
+          model: modelName,
+        }).requireReasoning,
+      });
       const provider = ProviderFactory.create(
         providerName,
-        toCoreProviderConfig(sharedConfig, modelName),
+        coreConfig,
         this._summarizationConfig.temperature,
       );
       return this._wrapWithGateway(provider, session);

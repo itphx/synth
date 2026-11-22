@@ -9,8 +9,9 @@ import { MessageRole, generateId } from '@itphx/synth-shared';
 import type { CancellationToken, LLMMessage, SystemPromptPayload } from '../../providers/base.js';
 import type { ContextOptimizer } from '../context/optimizer.js';
 import type { CompressionMode, CompressionPlan } from '../context/optimizer.js';
-import { compressionFinishReasonError, CompressionValidationError, validateCompressionContent } from '../context/optimizer.js';
-import { disableCompressedMessages, publishCompressionFailure } from './compression.js';
+import { compressionFinishReasonError, compressionShortenPrompt, CompressionOutputLimitError, CompressionValidationError, isCompressionOutputLimit, validateCompressionContent } from '../context/optimizer.js';
+import { compressionFailureReason, disableCompressedMessages, publishCompressionFailure } from './compression.js';
+import type { CompressionFailureReason } from './compression.js';
 import type { DebugCollector } from '../../debug.js';
 import type { SessionManager } from '../../sessions/manager.js';
 import type { EventBus } from '../../events/bus.js';
@@ -18,6 +19,8 @@ import type { UsageCost } from '../../providers/usage.js';
 import { warning } from '../../logger.js';
 import type { SaveAssistantMessageFn } from './persistence.js';
 import type { LlmFailureContext } from './errors.js';
+// Расход попыток сжатия суммируется (ответ повтора не затирает расход первого).
+import { addTokenUsage } from './usage.js';
 import { StreamTiming } from './stream-stats.js';
 // ADR-119: занятость контекста «прямо сейчас» — тот же счётчик и то же окно,
 // что у триггера сжатия и у индикатора в UI.
@@ -146,39 +149,99 @@ export async function handleSummarization(
 
   signal.addEventListener('abort', () => cancelToken.cancel(), { once: true });
 
-  try {
-    for await (const chunk of provider.chatAsync(plan.llmMessages, plan.systemPrompt, undefined, debugCollector, cancelToken)) {
-      if (cancelToken.cancelled) break;
-      if (chunk.isFinal) accumulatedContent = chunk.content;
-      else accumulatedContent += chunk.content;
-      if (chunk.usage) finalUsage = chunk.usage;
-      if (chunk.model) finalModel = chunk.model;
-      if (chunk.reasoning) accumulatedReasoning = chunk.reasoning;
-      if (chunk.finishReason) finalFinishReason = chunk.finishReason;
+  /**
+   * Бюджет повторов попытки сжатия: не больше **одного** дополнительного
+   * LLM-вызова (либо shorten-повтор после обрезки, либо повтор невалидного
+   * ответа) — иначе одна попытка = три вызова, как в `completeCompression`.
+   */
+  let retryUsed = false;
 
-      // ADR-118 §4: текст шага — дельтами (`part.delta`), рассуждения — частью
-      // (`part.updated`).
-      streamTiming.next();
-      if (!chunk.isFinal && chunk.content) {
-        publishPartDelta(publishChunk, {
-          messageId: stepMessageId,
-          partId: textPartId(0),
-          field: 'text',
-          delta: chunk.content,
-        });
+  /**
+   * Один потоковый вызов сжатия: накопление ответа и публикация частей шага
+   * (ADR-118 §4). Вынесено, чтобы shorten-повтор после обрезки шёл тем же
+   * путём (накопление + дельты + рассуждения), без копии цикла.
+   */
+  const streamCompression = async (systemPrompt: string): Promise<void> => {
+    // Повтор начинает ответ заново: накопленное прошлого ответа не смешиваем,
+    // а причина завершения не должна «залипнуть» от предыдущей попытки.
+    accumulatedContent = '';
+    accumulatedReasoning = '';
+    publishedReasoning = undefined;
+    finalFinishReason = undefined;
+    // Расход этого вызова: провайдер отдаёт usage снапшотом (в финальном
+    // чанке), поэтому внутри попытки — присваивание, в общий счёт — добавление.
+    let attemptUsage: TokenUsage | undefined;
+    try {
+      for await (const chunk of provider.chatAsync(plan.llmMessages, systemPrompt, undefined, debugCollector, cancelToken)) {
+        if (cancelToken.cancelled) break;
+        if (chunk.isFinal) accumulatedContent = chunk.content;
+        else accumulatedContent += chunk.content;
+        if (chunk.usage) attemptUsage = chunk.usage;
+        if (chunk.model) finalModel = chunk.model;
+        if (chunk.reasoning) accumulatedReasoning = chunk.reasoning;
+        if (chunk.finishReason) finalFinishReason = chunk.finishReason;
+
+        // ADR-118 §4: текст шага — дельтами (`part.delta`), рассуждения — частью
+        // (`part.updated`).
+        streamTiming.next();
+        if (!chunk.isFinal && chunk.content) {
+          publishPartDelta(publishChunk, {
+            messageId: stepMessageId,
+            partId: textPartId(0),
+            field: 'text',
+            delta: chunk.content,
+          });
+        }
+        if (chunk.reasoning && chunk.reasoning !== publishedReasoning) {
+          publishedReasoning = chunk.reasoning;
+          publishPartUpdated(publishChunk, {
+            messageId: stepMessageId,
+            partId: reasoningPartId(0),
+            part: { id: reasoningPartId(0), type: 'reasoning', data: chunk.reasoning },
+          });
+        }
       }
-      if (chunk.reasoning && chunk.reasoning !== publishedReasoning) {
-        publishedReasoning = chunk.reasoning;
-        publishPartUpdated(publishChunk, {
-          messageId: stepMessageId,
-          partId: reasoningPartId(0),
-          part: { id: reasoningPartId(0), type: 'reasoning', data: chunk.reasoning },
-        });
-      }
+    } finally {
+      // Расход короткого обрезанного вызова (и его shorten-повтора) не теряется:
+      // иначе в счётчиках/аналитике остался бы только последний вызов.
+      if (attemptUsage) finalUsage = addTokenUsage(finalUsage, attemptUsage);
+    }
+  };
+
+  try {
+    await streamCompression(plan.systemPrompt);
+    // Обрезка лимитом вывода: **один** shorten-повтор с требованием сократить
+    // резюме (бюджет — не больше одного дополнительного LLM-вызова на попытку).
+    // Обрезанный ответ в историю не попадает, поэтому при повторе текст шага
+    // публикуется целиком (m7: дельты обрезанного ответа клиент уже получил).
+    if (!cancelToken.cancelled && isCompressionOutputLimit(finalFinishReason)) {
+      warning(
+        'ORCHESTRATOR',
+        `Compression (${mode}): ответ обрезан лимитом вывода — повтор с сокращением резюме`,
+      );
+      retryUsed = true;
+      await streamCompression(compressionShortenPrompt(plan.systemPrompt, mode));
+      publishPartUpdated(publishChunk, {
+        messageId: stepMessageId,
+        partId: textPartId(0),
+        part: { id: textPartId(0), type: 'text', data: accumulatedContent },
+      });
     }
   } catch (e) {
     warning('ORCHESTRATOR', `Summarization stream error: ${e}`);
     deps.cancellationTokens.delete(streamId);
+    // Шага в истории нет — закрываем его с `discard` (клиент удаляет живой
+    // сегмент), иначе он остаётся «живым» в ленте.
+    publishStepFinished(publishChunk, {
+      turnId,
+      stepIndex: 0,
+      messageId: stepMessageId,
+      status: 'error',
+      kind: 'compression',
+      provider: providerName,
+      agentRole: 'summary',
+      discard: true,
+    });
     const failure = await deps.handleLlmFailure(session.id, streamId, e, attempt, {
       durationMs: Date.now() - startedAt,
       usage: finalUsage,
@@ -200,7 +263,8 @@ export async function handleSummarization(
 
   if (cancelToken.cancelled) {
     publishChunk('stream.cancelled', { stream_id: streamId, content: accumulatedContent, status: 'cancelled' });
-    // ADR-118 §4: ход закрыт отменой.
+    // ADR-118 §4: ход закрыт отменой. Резюме не сохранено — шаг в историю не
+    // попал, поэтому `discard` (клиент снимает живой сегмент).
     publishStepFinished(publishChunk, {
       turnId,
       stepIndex: 0,
@@ -209,15 +273,65 @@ export async function handleSummarization(
       kind: 'compression',
       provider: providerName,
       agentRole: 'summary',
+      discard: true,
     });
     publishTurnFinished(publishChunk, { turnId, status: 'cancelled' });
     deps.cancellationTokens.delete(streamId);
     return {};
   }
 
+  // Обрезка лимитом вывода, оставшаяся и после shorten-повтора — терминально.
+  // Причина — не формат ответа, а исчерпанный бюджет вывода: повтор того же
+  // запроса бессмысленен (подсказку уже сокращали), поэтому `output_limit`,
+  // а не `validation`.
+  if (isCompressionOutputLimit(finalFinishReason)) {
+    warning('ORCHESTRATOR', `Compression (${mode}): ответ остался обрезанным лимитом вывода`);
+    const outputLimitText = compressionFinishReasonError(mode, finalFinishReason) ?? '';
+    publishStepFinished(publishChunk, {
+      turnId,
+      stepIndex: 0,
+      messageId: stepMessageId,
+      status: 'error',
+      kind: 'compression',
+      provider: providerName,
+      agentRole: 'summary',
+      discard: true,
+    });
+    publishTurnFinished(publishChunk, { turnId, status: 'error' });
+    deps.cancellationTokens.delete(streamId);
+    // Cooldown и на этой причине: сжатие не состоялось (бюджет вывода исчерпан)
+    // — без него авто-триггер снова зовёт LLM и снова упирается в лимит.
+    if (typeof deps.optimizer.noteCompressionFailure === 'function') {
+      deps.optimizer.noteCompressionFailure(session.id);
+    }
+    const failure = await deps.handleLlmFailure(
+      session.id,
+      streamId,
+      new CompressionOutputLimitError(outputLimitText),
+      attempt,
+      {
+        durationMs: Date.now() - startedAt,
+        usage: finalUsage,
+        model: finalModel ?? provider.model ?? session.settings.model,
+        providerName,
+        agentRole: 'summary',
+        content: accumulatedContent,
+        promptChars: deps.estimatePromptChars(plan.llmMessages, plan.systemPrompt),
+        errorType: 'output_limit',
+      },
+    );
+    publishCompressionFailure(deps.eventBus, session.id, {
+      reason: 'output_limit',
+      message: failure.error ?? outputLimitText,
+      mode,
+    });
+    return failure;
+  }
+
   // Валидация ответа сжатия: непустое резюме (≥20 символов) / обязательный
   // шаблон компактизации. При провале — один непотоковый повтор **без**
-  // внутреннего nudge (иначе одна попытка = три LLM-вызова).
+  // внутреннего nudge (иначе одна попытка = три LLM-вызова). Если бюджет
+  // повторов уже израсходован shorten-повтором (обрезка), третьего вызова нет.
   const finishError = compressionFinishReasonError(mode, finalFinishReason);
   let validationError = finishError;
   // Объект ошибки повторного вызова: нужен, чтобы отличить провал валидации
@@ -236,26 +350,38 @@ export async function handleSummarization(
           + `(${accumulatedContent.trim().length} симв.) — резюме принято в свободном формате`,
       );
     } else if (!validation.ok) {
-      try {
-        const retry = await deps.optimizer.completeCompression(plan, { nudge: false });
-        accumulatedContent = retry.content;
-        if (retry.response.usage) finalUsage = retry.response.usage;
-        if (retry.response.model) finalModel = retry.response.model;
-        // m7: клиент уже получил дельты первого (невалидного) ответа —
-        // публикуем полную текстовую часть, чтобы лента совпала с историей.
-        publishPartUpdated(publishChunk, {
-          messageId: stepMessageId,
-          partId: textPartId(0),
-          part: { id: textPartId(0), type: 'text', data: retry.content },
-        });
-      } catch (e) {
-        validationError = String(e);
-        retryError = e;
+      if (retryUsed) {
+        // Бюджет повторов попытки уже израсходован shorten-повтором: третьего
+        // вызова не делаем — ответ невалиден и после сокращения.
+        validationError = validation.reason;
+        retryError = new CompressionValidationError(validation.reason);
+      } else {
+        try {
+          const retry = await deps.optimizer.completeCompression(plan, { nudge: false });
+          accumulatedContent = retry.content;
+          // Расход повтора **добавляем** к расходу первого вызова: повтор идёт
+          // после невалидного ответа, и его usage не должен вытеснить первый из
+          // счётчиков сессии/аналитики.
+          if (retry.response.usage) finalUsage = addTokenUsage(finalUsage, retry.response.usage);
+          if (retry.response.model) finalModel = retry.response.model;
+          // m7: клиент уже получил дельты первого (невалидного) ответа —
+          // публикуем полную текстовую часть, чтобы лента совпала с историей.
+          publishPartUpdated(publishChunk, {
+            messageId: stepMessageId,
+            partId: textPartId(0),
+            part: { id: textPartId(0), type: 'text', data: retry.content },
+          });
+        } catch (e) {
+          validationError = String(e);
+          retryError = e;
+        }
       }
     }
   }
   if (validationError) {
     warning('ORCHESTRATOR', `Compression validation failed (${mode}): ${validationError}`);
+    // Резюме не сохранено — шаг в историю не попал: `discard` снимает живой
+    // сегмент в ленте.
     publishStepFinished(publishChunk, {
       turnId,
       stepIndex: 0,
@@ -264,33 +390,50 @@ export async function handleSummarization(
       kind: 'compression',
       provider: providerName,
       agentRole: 'summary',
+      discard: true,
     });
     publishTurnFinished(publishChunk, { turnId, status: 'error' });
     deps.cancellationTokens.delete(streamId);
-    // Провал **валидации** (шаблон/длина/finish-reason) — модель ответила не
-    // тем: повтор того же ответа не поможет. Cooldown + `errorType:
-    // 'validation'` (в UNRECOVERABLE_TYPES → очередь не ретраит служебное
-    // сообщение суммаризации).
-    const isValidationFailure = finishError !== null
-      || retryError instanceof CompressionValidationError;
-    if (isValidationFailure) {
+    // Причина провала: провал **валидации** (шаблон/длина/finish-reason) или
+    // обрезка лимитом вывода — терминальны: повтор того же запроса не поможет
+    // (подсказку уже сокращали). Для них — cooldown + `errorType` из
+    // UNRECOVERABLE_TYPES (очередь не ретраит служебное сообщение сжатия).
+    // Прочее (сеть/провайдер) — обычная классификация `canRetry`, без cooldown.
+    //
+    // Провал повтора классифицируется по **объекту** ошибки
+    // (`compressionFailureReason`), а не только по тексту: `classifyLlmError`
+    // видит в «…cut off by the output limit» подстроку `limit` и уводит причину
+    // в `rate_limit` (восстановимо) — очередь ретраила бы служебное сообщение
+    // сжатия по кругу, а история получала бы `provider_error` вместо `limit`.
+    const failureReason: CompressionFailureReason | null = finishError !== null
+      ? 'validation'
+      : retryError !== null
+        ? compressionFailureReason(retryError)
+        : null;
+    if (failureReason === 'validation' || failureReason === 'output_limit') {
       if (typeof deps.optimizer.noteCompressionFailure === 'function') {
         deps.optimizer.noteCompressionFailure(session.id);
       }
-      const failure = await deps.handleLlmFailure(session.id, streamId, new Error(validationError), attempt, {
-        durationMs: Date.now() - startedAt,
-        usage: finalUsage,
-        model: finalModel ?? provider.model ?? session.settings.model,
-        providerName,
-        agentRole: 'summary',
-        content: accumulatedContent,
-        promptChars: deps.estimatePromptChars(plan.llmMessages, plan.systemPrompt),
-        errorType: 'validation',
-      });
+      const failure = await deps.handleLlmFailure(
+        session.id,
+        streamId,
+        retryError instanceof Error ? retryError : new Error(validationError),
+        attempt,
+        {
+          durationMs: Date.now() - startedAt,
+          usage: finalUsage,
+          model: finalModel ?? provider.model ?? session.settings.model,
+          providerName,
+          agentRole: 'summary',
+          content: accumulatedContent,
+          promptChars: deps.estimatePromptChars(plan.llmMessages, plan.systemPrompt),
+          errorType: failureReason,
+        },
+      );
       // Провал сжатия виден пользователю (событие + текст той же ошибки,
       // что ушёл в `handleLlmFailure`).
       publishCompressionFailure(deps.eventBus, session.id, {
-        reason: 'validation',
+        reason: failureReason,
         message: failure.error ?? validationError,
         mode,
       });

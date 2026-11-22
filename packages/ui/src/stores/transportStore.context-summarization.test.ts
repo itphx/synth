@@ -18,6 +18,7 @@ vi.mock('@/hooks/useNotification', () => ({ notifyMessage: vi.fn() }))
 import { synthApi } from '@/lib/api/synthApi'
 import type { WSEvent } from '@/lib/api/transport'
 import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
+import { i18nText } from '@/lib/i18n/text'
 import { notifyMessage } from '@/hooks/useNotification'
 import { createDispatcher } from './transportStore'
 import { useChatStore, type MessageData } from './chatStore'
@@ -205,6 +206,99 @@ describe('context.summarization_applied', () => {
 })
 
 /**
+ * ADR-119: шаг сжатия в историю ничего не пишет — историей для него служит
+ * сама применённая запись резюме. Если содержимое шага в историю **не** попало
+ * (провал или обрезка ответа лимитом вывода), живой сегмент в ленте — мусор: он
+ * выглядит как ответ агента (начало сжатого резюме), а снимком его не убрать —
+ * у сообщения нет `ord`, и `mergeServerMessages` его сохраняет. Ядро помечает
+ * такой финал `discard: true`.
+ */
+describe('step.finished шага сжатия с discard', () => {
+  /** Шаг сжатия с уже пришедшим текстом (`step.started` + `part.delta`). */
+  function startCompressionStep(messageId = 'sum-1'): void {
+    dispatch(stepEvent('step.started', {
+      turnId: 't-sum',
+      stepIndex: 0,
+      messageId,
+      kind: 'compression',
+    }))
+    dispatch(stepEvent('part.delta', {
+      messageId,
+      partId: 'text:0',
+      field: 'text',
+      delta: 'Сжатое резюме: пользователь просил починить баг…',
+    }))
+  }
+
+  it('discard: true убирает сообщение шага вместе с live-частями', async () => {
+    startCompressionStep()
+    expect(useChatStore.getState().messagesBySession[SID]?.map((m) => m.id)).toContain('sum-1')
+    expect(useChatStore.getState().partsBySession[SID]?.['sum-1']?.['text:0']).toBeDefined()
+
+    dispatch(stepEvent('step.finished', {
+      turnId: 't-sum',
+      stepIndex: 0,
+      messageId: 'sum-1',
+      status: 'error',
+      kind: 'compression',
+      discard: true,
+    }))
+
+    expect(useChatStore.getState().messagesBySession[SID]?.map((m) => m.id) ?? []).not.toContain('sum-1')
+    expect(useChatStore.getState().partsBySession[SID]?.['sum-1']).toBeUndefined()
+    // Истории у шага нет — сверка с историей (`mergeHistory`) для него лишняя.
+    await flush()
+    expect(getSessionMessages).not.toHaveBeenCalled()
+  })
+
+  it('без discard прежнее поведение: сообщение остаётся и получает статус шага', async () => {
+    startCompressionStep()
+
+    dispatch(stepEvent('step.finished', {
+      turnId: 't-sum',
+      stepIndex: 0,
+      messageId: 'sum-1',
+      status: 'completed',
+      kind: 'compression',
+    }))
+
+    const msg = useChatStore.getState().messagesBySession[SID]?.find((m) => m.id === 'sum-1')
+    expect(msg).toBeDefined()
+    expect(msg?.status).toBe('completed')
+    // Части остаются: карточки/текст шага живут до прихода истории.
+    expect(useChatStore.getState().partsBySession[SID]?.['sum-1']?.['text:0']).toBeDefined()
+    await flush()
+    expect(getSessionMessages).toHaveBeenCalled()
+  })
+
+  it('после discard индикатор хода не залипает: ход закрывается по turn.finished', async () => {
+    startCompressionStep()
+
+    dispatch(stepEvent('step.finished', {
+      turnId: 't-sum',
+      stepIndex: 0,
+      messageId: 'sum-1',
+      status: 'error',
+      kind: 'compression',
+      discard: true,
+    }))
+
+    // Живого сегмента, который держал бы точки «идёт», в ленте нет.
+    const live = (useChatStore.getState().messagesBySession[SID] ?? [])
+      .filter((m) => m.status === 'streaming')
+    expect(live).toHaveLength(0)
+    // Границы хода не тронуты — терминал закрывает ход как обычно.
+    expect(useChatStore.getState().turnBySession[SID]?.status).toBe('streaming')
+
+    dispatch(stepEvent('turn.finished', { turnId: 't-sum', status: 'error' }))
+    await flush()
+
+    expect(useChatStore.getState().turnBySession[SID]?.status).not.toBe('streaming')
+    expect(useChatStore.getState().messagesBySession[SID] ?? []).toHaveLength(0)
+  })
+})
+
+/**
  * ADR-128: провал сжатия контекста виден пользователю — плашка ожидания
  * снимается, показывается предупреждение с текстом ошибки ядра.
  */
@@ -246,5 +340,28 @@ describe('context.summarization_failed', () => {
     expect(notify.type).toBe('warning')
     expect(notify.text.length).toBeGreaterThan(0)
     expect(notify.text).not.toBe('undefined')
+  })
+
+  /**
+   * `reason: 'output_limit'` — ответ сжатия обрезан лимитом вывода. Причина
+   * преодолимая, поэтому пользователь видит подсказку с действием, а не
+   * технический текст ядра («ответ обрезан лимитом»).
+   */
+  it('reason: output_limit — отдельный понятный текст вместо технического', () => {
+    dispatch(failedEvent({
+      reason: 'output_limit',
+      message: 'Compression response was cut off by the output limit',
+      mode: 'compaction',
+      phase: 'mid_turn',
+    }))
+
+    expect(useChatStore.getState().summarizationPendingBySession[SID]).toBe(false)
+    expect(notifyMessage).toHaveBeenCalledTimes(1)
+    const notify = lastNotify()
+    expect(notify.type).toBe('warning')
+    expect(notify.category).toBe('error')
+    expect(notify.sessionId).toBe(SID)
+    expect(notify.text).toBe(i18nText('notify.compactionFailed.outputLimit'))
+    expect(notify.text).not.toBe('Compression response was cut off by the output limit')
   })
 })

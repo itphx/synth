@@ -2491,6 +2491,31 @@ export function createDispatcher(): EventDispatcher {
     }
 
     /**
+     * ADR-119: снять живой сегмент шага, содержимое которого в историю **не**
+     * попало (`step.finished` с `discard: true` — провал/обрезка шага сжатия).
+     *
+     * Такой шаг ничего не пишет в историю, поэтому ни снимок `GET /messages`,
+     * ни `mergeHistory` его не уберут: у сообщения нет `ord`, а
+     * `mergeServerMessages` сообщения без `ord` сохраняет (гонка «снимок старше
+     * записи»). Без этого пузырь с частью сжатого резюме висел в ленте как
+     * ответ агента до перезагрузки страницы. Снимаем его вместе с live-частями —
+     * по образцу `message.deleted`.
+     */
+    const discardLiveMessage = (messageId: string): void => {
+      const chat = useChatStore.getState()
+      const known = chat.messagesBySession[sid]?.some((m) => m.id === messageId) ?? false
+      if (known) chat.removeMessageById(sid, messageId)
+      if (!chat.partsBySession[sid]?.[messageId]) return
+      useChatStore.setState((s) => {
+        const sessionParts = s.partsBySession[sid]
+        if (!sessionParts?.[messageId]) return s
+        const nextSession = { ...sessionParts }
+        delete nextSession[messageId]
+        return { partsBySession: { ...s.partsBySession, [sid]: nextSession } }
+      })
+    }
+
+    /**
      * Терминальное событие хода (`stream.error`/`stream.cancelled`) закрывает
      * ход.
      *
@@ -2804,6 +2829,20 @@ export function createDispatcher(): EventDispatcher {
       case 'step.finished': {
         const messageId = (payload.messageId as string) || ''
         if (!messageId) break
+        /**
+         * ADR-119: `discard: true` — содержимое шага в историю **не** попало
+         * (провал или обрезка лимитом вывода служебного шага сжатия). Живой
+         * сегмент удаляем: истории у него нет и не будет, а пузырь с обрывком
+         * резюме выглядел в ленте как ответ агента. Ни статус, ни `usage`, ни
+         * `mergeHistory` для него не применяем — шага в истории нет.
+         *
+         * Ход при этом закрывается как обычно (`turn.finished`/`stream.error`
+         * → `finishTurn`/`closeTurnOnTerminal`), просто без пузыря шага.
+         */
+        if (payload.discard === true) {
+          discardLiveMessage(messageId)
+          break
+        }
         const turnId = (payload.turnId as string) || ''
         const status = (payload.status as 'completed' | 'cancelled' | 'error') || 'completed'
         // Опоздавшее событие прошлого хода: сообщения нет и активного хода нет —
@@ -4025,8 +4064,17 @@ export function createDispatcher(): EventDispatcher {
       // в логе ядра, а контекст продолжает расти.
       case 'context.summarization_failed': {
         setSummarizationPending(sid, false)
+        /**
+         * `reason: 'output_limit'` — ответ сжатия обрезан лимитом вывода.
+         * Технический текст ядра («ответ обрезан») пользователю ничего не
+         * объясняет: это частая и **преодолимая** причина, поэтому даём
+         * отдельную подсказку с действием.
+         */
+        const text = payload.reason === 'output_limit'
+          ? i18nText('notify.compactionFailed.outputLimit')
+          : String(payload.message || i18nText('notify.compactionFailed'))
         notifyMessage({
-          text: String(payload.message || i18nText('notify.compactionFailed')),
+          text,
           type: 'warning',
           category: 'error',
           sessionId: sid,

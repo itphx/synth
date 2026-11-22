@@ -32,7 +32,7 @@ import { DebugCollector } from '../../debug.js';
 import { BaseProvider } from '../../providers/base.js';
 import type { CancellationToken, LLMMessage, SystemPromptInput } from '../../providers/base.js';
 import type { ContextOptimizer } from '../context/optimizer.js';
-import { CompressionValidationError } from '../context/optimizer.js';
+import { CompressionOutputLimitError, CompressionValidationError } from '../context/optimizer.js';
 import { saveAssistantMessage, type SaveAssistantMessageFn } from './persistence.js';
 import { handleSummarization, type SummarizationDeps } from './summarization.js';
 import { handleLlmFailure as handleLlmFailureReal } from './errors.js';
@@ -41,11 +41,15 @@ const USAGE: TokenUsage = { inputTokens: 20, outputTokens: 8, totalTokens: 28 };
 
 class SummaryProvider extends BaseProvider {
   static chunks: LLMChunk[] = [];
+  /** Очередь последовательностей чанков: каждый вызов берёт следующую (повторы). */
+  static sequences: LLMChunk[][] | null = null;
   static error: Error | null = null;
   /** Хук после каждого отданного чанка (например, отмена стрима на середине). */
   static onChunk: (() => void) | null = null;
   /** Последний полученный промпт суммаризатора (без spyOn генератора). */
   static lastPrompt: SystemPromptInput | undefined = undefined;
+  /** Все промпты и число вызовов стрима (проверка бюджета повторов). */
+  static prompts: SystemPromptInput[] = [];
 
   async chat(): Promise<never> {
     throw new Error('chat не используется суммаризацией');
@@ -56,7 +60,9 @@ class SummaryProvider extends BaseProvider {
     systemPrompt?: SystemPromptInput,
   ): AsyncGenerator<LLMChunk> {
     SummaryProvider.lastPrompt = systemPrompt;
-    for (const chunk of SummaryProvider.chunks) {
+    SummaryProvider.prompts.push(systemPrompt as SystemPromptInput);
+    const chunks = SummaryProvider.sequences?.shift() ?? SummaryProvider.chunks;
+    for (const chunk of chunks) {
       yield chunk;
       SummaryProvider.onChunk?.();
     }
@@ -88,9 +94,11 @@ describe('handleSummarization', () => {
     debugCollector = new DebugCollector(false);
     cancellationTokens = new Map();
     SummaryProvider.chunks = [];
+    SummaryProvider.sequences = null;
     SummaryProvider.error = null;
     SummaryProvider.onChunk = null;
     SummaryProvider.lastPrompt = undefined;
+    SummaryProvider.prompts = [];
   });
 
   afterEach(async () => {
@@ -122,8 +130,12 @@ describe('handleSummarization', () => {
   function makeOptimizer(overrides: {
     prep?: () => unknown;
     canSummarize?: boolean;
+    noteCompressionFailure?: ReturnType<typeof vi.fn>;
   } = {}): ContextOptimizer {
     return {
+      // Cooldown сжатия: на терминальном `output_limit` выставляется, на сетевой
+      // ошибке стрима — нет (проверяется в тестах обрезки/ошибки стрима).
+      noteCompressionFailure: overrides.noteCompressionFailure ?? vi.fn(),
       prepareSummarizationForOrchestrator: vi.fn(overrides.prep ?? (() => ({
         provider: new SummaryProvider({ url: '', apiKey: '', model: 'summary-model', type: 'summary-provider' }),
         llmMessages: [{ id: '', role: 'user', content: 'история', usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 }, disabled: false, pinned: false, branchId: '' }] as LLMMessage[],
@@ -718,6 +730,29 @@ describe('handleSummarization', () => {
     expect(noteCompressionFailure).not.toHaveBeenCalled();
   });
 
+  function compactionOptimizer(overrides: {
+    completeCompression?: ReturnType<typeof vi.fn>;
+    noteCompressionFailure?: ReturnType<typeof vi.fn>;
+  } = {}) {
+    return {
+      prepareCompression: () => ({
+        mode: 'compaction',
+        provider: new SummaryProvider({ url: '', apiKey: '', model: 'm', type: 'summary-provider' }),
+        llmMessages: [] as LLMMessage[],
+        systemPrompt: 'COMPACTOR',
+        messagesToCompress: [],
+        coveredIndices: [0],
+        keepFromIndex: -1,
+        keepMessages: [],
+      }),
+      ...(overrides.completeCompression ? { completeCompression: overrides.completeCompression } : {}),
+      canSummarize: () => true,
+      shouldCompress: () => ({ triggered: false, reason: 'none', mode: 'compaction' }),
+      noteCompressionFailure: overrides.noteCompressionFailure ?? vi.fn(),
+      clearCompressionFailure: vi.fn(),
+    } as unknown as ContextOptimizer;
+  }
+
   it('прогресс-гард игнорирует активный cooldown (shouldCompress с ignoreCooldown)', async () => {
     SummaryProvider.chunks = [{ content: '## Objective\nчего добиваемся\n\n## Work State\n- готово', isFinal: true, usage: USAGE }];
     const sessionId = await makeSession([userMessage('a'), userMessage('b')]);
@@ -905,10 +940,12 @@ describe('handleSummarization', () => {
     const sessionId = await makeSession([userMessage('a')]);
     const session = (await sessionManager.getSession(sessionId))!;
 
+    const noteCompressionFailure = vi.fn();
     const deps = makeDeps({
       handleLlmFailure: ((
         sid: string, streamId: string, error: unknown, attempt: number | undefined, ctx: never,
       ) => handleLlmFailureReal(sid, streamId, error, attempt, ctx, { sessionManager })) as never,
+      optimizer: makeOptimizer({ noteCompressionFailure }),
     });
 
     const result = await handleSummarization(
@@ -922,6 +959,253 @@ describe('handleSummarization', () => {
       session_id: sessionId,
       reason: 'error',
       mode: 'summarization',
+    });
+    // Сетевая ошибка — не «сжатие не состоялось»: cooldown не ставится (повтор
+    // разрешён обычной классификацией), в отличие от `output_limit`.
+    expect(noteCompressionFailure).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Обрезка ответа сжатия лимитом вывода (`finish_reason: length`/`max_tokens`).
+   *
+   * Ручной `/compact` падал так: запрос уходил без `max_tokens`, провайдер
+   * обрезал длинное резюме, и сжатие сразу объявлялось провалом валидации
+   * (`error_type=validation`, `attempts=1`). Контракт: **один** shorten-повтор
+   * с требованием сократить резюме; повторная обрезка — терминальный
+   * `output_limit` (повтор того же запроса бессмысленен).
+   */
+  it('обрезка → один shorten-повтор → успешное сжатие (2 вызова)', async () => {
+    SummaryProvider.sequences = [
+      [{ content: 'обрывок резюме', isFinal: true, usage: USAGE, model: 'summary-model', finishReason: 'length' }],
+      [{ content: 'итог всей истории диалога', isFinal: true, usage: USAGE, model: 'summary-model' }],
+    ];
+    const sessionId = await makeSession([userMessage('a')]);
+    const session = (await sessionManager.getSession(sessionId))!;
+
+    const result = await handleSummarization(
+      session, makeMessage(), new AbortController().signal, publish(), debugCollector, 'stream1', undefined, makeDeps(),
+    );
+
+    expect(result).toEqual({});
+    // Бюджет: исходный вызов + ровно один shorten-повтор.
+    expect(SummaryProvider.prompts).toHaveLength(2);
+    expect(String(SummaryProvider.prompts[0])).not.toContain('обрезан лимитом вывода');
+    expect(String(SummaryProvider.prompts[1])).toContain('обрезан лимитом вывода');
+
+    // Текст шага заменён целиком: клиент уже видел дельты обрезанного ответа.
+    const lastTextPart = published
+      .filter((p) => p.event === 'part.updated' && p.data.partId === 'msg:text:0')
+      .at(-1)!;
+    expect((lastTextPart.data.part as { data?: string }).data).toBe('итог всей истории диалога');
+
+    const summary = (await sessionManager.getSession(sessionId))!.messages
+      .find((m) => m.role === MessageRole.SUMMARY)!;
+    expect(summary.content).toBe('итог всей истории диалога');
+    // Расход **обоих** вызовов суммируется (обрезанный первый не теряется):
+    // USAGE (20/8/28) × 2.
+    const expectedUsage = { inputTokens: 40, outputTokens: 16, totalTokens: 56 };
+    expect(published.filter((p) => p.event === 'step.finished').at(-1)!.data).toMatchObject({
+      status: 'completed',
+      kind: 'compression',
+      usage: expectedUsage,
+    });
+    expect(summary.usage).toMatchObject(expectedUsage);
+  });
+
+  it('обрезка ×2 → output_limit: stop-record, lastTurn outcome limit, discard шага', async () => {
+    SummaryProvider.chunks = [
+      { content: 'обрывок резюме', isFinal: true, usage: USAGE, model: 'summary-model', finishReason: 'length' },
+    ];
+    const sessionId = await makeSession([userMessage('a')]);
+    const session = (await sessionManager.getSession(sessionId))!;
+
+    const noteCompressionFailure = vi.fn();
+    const deps = makeDeps({
+      // Настоящий `handleLlmFailure` — проверяем и классификацию, и записи хода.
+      handleLlmFailure: ((
+        sid: string, streamId: string, error: unknown, attempt: number | undefined, ctx: never,
+      ) => handleLlmFailureReal(sid, streamId, error, attempt, ctx, { sessionManager })) as never,
+      optimizer: makeOptimizer({ noteCompressionFailure }),
+    });
+
+    const result = await handleSummarization(
+      session, makeMessage(), new AbortController().signal, publish(), debugCollector, 'stream1', undefined, deps,
+    );
+
+    // `output_limit` невосстановим: повтор уже сделан с изменённой подсказкой.
+    expect(result).toMatchObject({ errorType: 'output_limit', canRetry: false });
+    expect(result.errorType).not.toBe('validation');
+    // Два вызова: исходный и shorten-повтор (третьего нет).
+    expect(SummaryProvider.prompts).toHaveLength(2);
+    // Cooldown: бюджет вывода исчерпан — авто-триггер не зовёт LLM по кругу.
+    expect(noteCompressionFailure).toHaveBeenCalledTimes(1);
+    expect(noteCompressionFailure).toHaveBeenCalledWith(sessionId);
+
+    // Шаг закрыт с `discard`: содержимое в историю не попало — UI снимает сегмент.
+    const finished = published.filter((p) => p.event === 'step.finished');
+    expect(finished).toHaveLength(1);
+    expect(finished[0]!.data).toMatchObject({
+      status: 'error',
+      kind: 'compression',
+      agentRole: 'summary',
+      discard: true,
+    });
+    expect(published.filter((p) => p.event === 'turn.finished').at(-1)!.data).toMatchObject({ status: 'error' });
+
+    // Событие провала сжатия — честная причина.
+    const failed = events.filter((e) => e.type === 'context.summarization_failed');
+    expect(failed).toHaveLength(1);
+    expect(failed[0]!.data).toMatchObject({ session_id: sessionId, reason: 'output_limit' });
+
+    // Summary не сохранён.
+    const stored = (await sessionManager.getSession(sessionId))!;
+    expect(stored.messages.some((m) => m.role === MessageRole.SUMMARY)).toBe(false);
+
+    // PROP-143: durable-причина остановки — `output_limit`, не `provider_error`.
+    const stop = stored.messages.find((m) => m.metadata?.type === 'execution_stopped');
+    expect(stop).toBeDefined();
+    expect(stop!.metadata).toMatchObject({
+      reason: 'output_limit',
+      error_type: 'output_limit',
+      retryable: false,
+    });
+    // Исход хода: `limit`, а не `error`.
+    expect(stored.status?.lastTurn).toMatchObject({ outcome: 'limit', reason: 'output_limit' });
+  });
+
+  /**
+   * Провал **повтора** после невалидного ответа: первый ответ закончился
+   * нормально, но контент невалиден → повтор (без
+   * nudge) → повтор обрезан лимитом вывода. Причина обязана быть `output_limit`:
+   * `classifyLlmError` видит в «cut off by the output limit» подстроку `limit`,
+   * уводит тип в `rate_limit` (восстановимо) — очередь ретраила бы служебное
+   * сообщение по кругу, а история получила бы `provider_error`.
+   */
+  it('невалидный ответ + повтор, обрезанный лимитом → output_limit (не rate_limit)', async () => {
+    SummaryProvider.chunks = [{ content: 'совсем не шаблон', isFinal: true, usage: USAGE }];
+    const sessionId = await makeSession([userMessage('a')]);
+    const session = (await sessionManager.getSession(sessionId))!;
+
+    const completeCompression = vi.fn(async () => {
+      throw new CompressionOutputLimitError('Compression response was cut off by the output limit');
+    });
+    const noteCompressionFailure = vi.fn();
+    const deps = makeDeps({
+      // Настоящий `handleLlmFailure` — проверяется решение о ретрае, а не мок.
+      handleLlmFailure: ((
+        sid: string, streamId: string, error: unknown, attempt: number | undefined, ctx: never,
+      ) => handleLlmFailureReal(sid, streamId, error, attempt, ctx, { sessionManager })) as never,
+      optimizer: compactionOptimizer({ completeCompression, noteCompressionFailure }),
+    });
+
+    const result = await handleSummarization(
+      session, makeMessage(), new AbortController().signal, publish(), debugCollector, 'stream1', undefined, deps,
+    );
+
+    expect(result).toMatchObject({ errorType: 'output_limit', canRetry: false });
+    expect(result.errorType).not.toBe('rate_limit');
+    // Повтор уже был (сокращённая подсказка) — третьего вызова нет.
+    expect(completeCompression).toHaveBeenCalledTimes(1);
+    expect(completeCompression).toHaveBeenCalledWith(expect.anything(), { nudge: false });
+    // Cooldown: сжатие не состоялось — авто-триггер не зовёт LLM по кругу.
+    expect(noteCompressionFailure).toHaveBeenCalledWith(sessionId);
+    const failed = events.filter((e) => e.type === 'context.summarization_failed');
+    expect(failed).toHaveLength(1);
+    expect(failed[0]!.data).toMatchObject({ session_id: sessionId, reason: 'output_limit', mode: 'compaction' });
+    // Summary не сохранён, шаг снят из ленты.
+    expect((await sessionManager.getSession(sessionId))!.messages.some((m) => m.role === MessageRole.SUMMARY)).toBe(false);
+    expect(published.filter((p) => p.event === 'step.finished').at(-1)!.data).toMatchObject({
+      status: 'error',
+      discard: true,
+    });
+  });
+
+  /**
+   * Расход повтора добавляется к расходу первого (невалидного) вызова —
+   * иначе в счётчиках/аналитике оставался бы только повтор.
+   */
+  it('расход стрима и повтора суммируется в usage шага', async () => {
+    const retryUsage: TokenUsage = { inputTokens: 100, outputTokens: 40, totalTokens: 140 };
+    SummaryProvider.chunks = [{ content: 'совсем не шаблон', isFinal: true, usage: USAGE, model: 'summary-model' }];
+    const sessionId = await makeSession([userMessage('a')]);
+    const session = (await sessionManager.getSession(sessionId))!;
+
+    const content = '## Objective\nцель\n\n## Work State\n- готово';
+    const completeCompression = vi.fn(async () => ({
+      content,
+      response: { content, model: 'summary-model', usage: retryUsage },
+    }));
+    const deps = makeDeps({
+      optimizer: compactionOptimizer({ completeCompression }),
+    });
+
+    const result = await handleSummarization(
+      session, makeMessage(), new AbortController().signal, publish(), debugCollector, 'stream1', undefined, deps,
+    );
+
+    expect(result).toEqual({});
+    // USAGE (20/8/28) + повтор (100/40/140).
+    const expected = { inputTokens: 120, outputTokens: 48, totalTokens: 168 };
+    expect(published.filter((p) => p.event === 'step.finished').at(-1)!.data).toMatchObject({
+      status: 'completed',
+      usage: expected,
+    });
+    const summary = (await sessionManager.getSession(sessionId))!.messages
+      .find((m) => m.role === MessageRole.SUMMARY)!;
+    expect(summary.usage).toMatchObject(expected);
+  });
+
+  /**
+   * Отмена шага сжатия («Стоп» на середине стрима) закрывает шаг
+   * `status: 'cancelled'` **с** `discard: true` — иначе живой сегмент шага
+   * остаётся в ленте до перезагрузки (в историю он не попадает).
+   */
+  it('отмена шага сжатия: step.finished cancelled + discard', async () => {
+    const sessionId = await makeSession([userMessage('a')]);
+    const session = (await sessionManager.getSession(sessionId))!;
+    const controller = new AbortController();
+    SummaryProvider.chunks = [
+      { content: 'часть ', isFinal: false, model: 'summary-model' },
+      { content: 'хвост', isFinal: false, model: 'summary-model' },
+    ];
+    SummaryProvider.onChunk = () => controller.abort();
+
+    const result = await handleSummarization(
+      session, makeMessage(), controller.signal, publish(), debugCollector, 'stream1', undefined, makeDeps(),
+    );
+
+    expect(result).toEqual({});
+    const finished = published.filter((p) => p.event === 'step.finished');
+    expect(finished).toHaveLength(1);
+    expect(finished[0]!.data).toMatchObject({
+      turnId: 'turn_stream1',
+      stepIndex: 0,
+      status: 'cancelled',
+      kind: 'compression',
+      agentRole: 'summary',
+      discard: true,
+    });
+    expect(published.filter((p) => p.event === 'turn.finished').at(-1)!.data).toMatchObject({ status: 'cancelled' });
+    // В историю ничего не попало — именно поэтому сегмент снимается.
+    expect((await sessionManager.getSession(sessionId))!.messages.some((m) => m.role === MessageRole.SUMMARY)).toBe(false);
+  });
+
+  it('ошибка стрима закрывает шаг с discard (сегмент не остаётся живым)', async () => {
+    SummaryProvider.chunks = [{ content: 'частично', isFinal: false }];
+    SummaryProvider.error = new Error('fetch failed');
+    const sessionId = await makeSession([userMessage('a')]);
+    const session = (await sessionManager.getSession(sessionId))!;
+
+    await handleSummarization(
+      session, makeMessage(), new AbortController().signal, publish(), debugCollector, 'stream1', 2, makeDeps(),
+    );
+
+    const finished = published.filter((p) => p.event === 'step.finished');
+    expect(finished).toHaveLength(1);
+    expect(finished[0]!.data).toMatchObject({
+      status: 'error',
+      kind: 'compression',
+      discard: true,
     });
   });
 });

@@ -2,7 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { MessageRole } from '@itphx/synth-shared';
 import type { LLMResponse, Message, Session } from '@itphx/synth-shared';
 import type { CompressionPlan } from '../context/optimizer.js';
-import { createCompressionSummarySaver, disableCompressedMessages, forceCompression } from './compression.js';
+import { compressionFailureReason, createCompressionSummarySaver, disableCompressedMessages, forceCompression } from './compression.js';
+import { CompressionOutputLimitError, CompressionValidationError } from '../context/optimizer.js';
 import type { SaveAssistantMessageFn } from './persistence.js';
 import { SessionManager } from '../../sessions/manager.js';
 import { MemorySessionRepository } from '../../storage/memory/sessions.js';
@@ -253,5 +254,24 @@ describe('createCompressionSummarySaver', () => {
       keepFrom: 'u2',
       reason: 'overflow',
     });
+  });
+});
+
+/**
+ * Причина провала сжатия по исключению: обрезка лимитом вывода (`output_limit`)
+ * отличается от провала формата (`validation`) — UI показывает разную подсказку,
+ * а `CompressionOutputLimitError` не наследник `CompressionValidationError`.
+ */
+describe('compressionFailureReason', () => {
+  it('обрезка лимитом вывода → output_limit', () => {
+    expect(compressionFailureReason(new CompressionOutputLimitError('cut off'))).toBe('output_limit');
+  });
+
+  it('провал формата → validation (прежнее поведение)', () => {
+    expect(compressionFailureReason(new CompressionValidationError('template'))).toBe('validation');
+  });
+
+  it('прочее → error', () => {
+    expect(compressionFailureReason(new Error('fetch failed'))).toBe('error');
   });
 });

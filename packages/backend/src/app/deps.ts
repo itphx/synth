@@ -1207,7 +1207,13 @@ export async function createBackendDeps(
 
   // ContextOptimizer
   const summarizationConfig: SummarizationConfig = config.synth.summarization;
-  const contextOptimizer = new ContextOptimizer(contextConfig, providerLoader, summarizationConfig, modelWindowLoader);
+  const contextOptimizer = new ContextOptimizer(contextConfig, providerLoader, summarizationConfig, modelWindowLoader, {
+    // Вызов сжатия создаётся мимо `getProvider` — лимит вывода проводим сюда
+    // же (та же политика, что у шага агента): каталог модели → `llm.maxTokens`.
+    // Резолвер определён ниже; вызов ленивый (на момент сжатия он готов).
+    resolveModelMaxOutputTokens: (providerName, modelId) => resolveModelMaxOutputTokens(providerName, modelId),
+    defaultMaxOutputTokens: config.synth.llm.maxTokens,
+  });
 
   // Set ContextOptimizer on QueueProcessorManager
   queueManager.setContextOptimizer(contextOptimizer);

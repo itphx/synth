@@ -114,6 +114,9 @@ export function errorTypeI18n(
     // PROP-143 §5: квота/биллинг провайдера — повтор не помогает.
     case 'quota_exceeded': return i18nMeta('router.quota_exceeded');
     case 'context_length': return i18nMeta('router.context_length_exceeded');
+    // Ответ остался обрезанным лимитом вывода (`max_tokens` исчерпан) — повтор
+    // того же запроса бессмыслен (сжатие: shorten-повтор уже был).
+    case 'output_limit': return i18nMeta('router.output_limit');
     case 'no_user_query': return i18nMeta('router.no_user_query');
     case 'remote_auth_expired': return i18nMeta('router.remote_auth_expired');
     case 'provider_not_found': return ctx?.providerName
@@ -262,6 +265,11 @@ export async function handleLlmFailure(
   // же хода второй записи не добавляет. Ошибка записи не ломает обработку
   // ошибки (остановка уже состоялась — фиксация best-effort).
   if (isTerminal) {
+    // Причина остановки: ответ, остававшийся обрезанным лимитом вывода (после
+    // shorten-повтора сжатия), — это `output_limit`, а не сбой провайдера: ход
+    // остановлен бюджетом вывода, и UI локализует подпись по `reason`. Прочие
+    // причины — прежнее поведение (`provider_error`).
+    const outputLimit = errorType === 'output_limit';
     try {
       const turnId = freshSession?.currentStream?.turnId;
       await appendStopRecord({
@@ -269,7 +277,7 @@ export async function handleLlmFailure(
         ...(deps.eventBus ? { eventBus: deps.eventBus } : {}),
         sessionId,
         input: {
-          reason: 'provider_error',
+          reason: outputLimit ? 'output_limit' : 'provider_error',
           errorType,
           retryable: canRetry,
           attempts: attempt,
@@ -295,13 +303,14 @@ export async function handleLlmFailure(
     }
 
     // Durable-исход хода для списков (`status.lastTurn`): ход оборван ошибкой
-    // провайдера — левое дерево UI красит сессию как критическую. Тоже только
-    // при терминальном исходе (на recoverable-попытке ход ещё идёт) и той же
-    // точечной мутацией метаданных; ошибка записи не ломает обработку ошибки.
-    await recordLastTurn(deps.sessionManager, sessionId, {
-      outcome: 'error',
-      reason: 'provider_error',
-    });
+    // провайдера — левое дерево UI красит сессию как критическую. Обрезанный
+    // лимитом вывода ответ — исход `limit` с причиной `output_limit` (ход
+    // остановлен бюджетом вывода, а не сбоем). Тоже только при терминальном
+    // исходе (на recoverable-попытке ход ещё идёт) и той же точечной мутацией
+    // метаданных; ошибка записи не ломает обработку ошибки.
+    await recordLastTurn(deps.sessionManager, sessionId, outputLimit
+      ? { outcome: 'limit', reason: 'output_limit' }
+      : { outcome: 'error', reason: 'provider_error' });
   }
 
   return { error: humanError, errorType, canRetry };

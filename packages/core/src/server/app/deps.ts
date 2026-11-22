@@ -1342,7 +1342,13 @@ export async function createStandaloneDeps(
     temperature: 0.3,
     promptFile: 'SUMMARIZER',
   };
-  const contextOptimizer = new ContextOptimizer(contextConfig, providerLoader, summarizationConfig, modelWindowLoader);
+  const contextOptimizer = new ContextOptimizer(contextConfig, providerLoader, summarizationConfig, modelWindowLoader, {
+    // Вызов сжатия создаётся мимо `getProvider` — лимит вывода проводим сюда
+    // же (та же политика, что у шага агента): каталог модели → `llm.maxTokens`.
+    // Резолвер определён ниже; вызов ленивый (на момент сжатия он готов).
+    resolveModelMaxOutputTokens: (providerName, modelId) => resolveModelMaxOutputTokens(providerName, modelId),
+    ...(config.llmMaxTokens !== undefined ? { defaultMaxOutputTokens: config.llmMaxTokens } : {}),
+  });
   queueManager.setContextOptimizer(contextOptimizer);
 
   const modelPriceLoader = (modelName: string) => {

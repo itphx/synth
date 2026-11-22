@@ -10,6 +10,7 @@ import type { ContextOptimizer } from './context/optimizer.js';
 import type { BaseProvider, LLMMessage } from '../providers/base.js';
 import type { LLMChunk, Message, LLMResponse, TokenUsage } from '@itphx/synth-shared';
 import { ChatOrchestrator } from './orchestrator.js';
+import { CompressionOutputLimitError } from './context/optimizer.js';
 import { SessionManager } from '../sessions/manager.js';
 import { FileStore } from '../storage/file-store.js';
 import { EventBus } from '../events/bus.js';
@@ -73,6 +74,8 @@ function makeStubOptimizer(opts: {
   windowTokens: number;
   coveredIndices: number[];
   failPrepare?: boolean;
+  /** Ошибка вызова сжатия (проверка честной причины провала). */
+  failComplete?: Error;
   mode?: 'summarization' | 'compaction' | null;
 }): ContextOptimizer & { prepareCalls: number; completeCalls: number } {
   const stub = {
@@ -100,6 +103,7 @@ function makeStubOptimizer(opts: {
     },
     completeCompression: async () => {
       stub.completeCalls += 1;
+      if (opts.failComplete) throw opts.failComplete;
       return {
         content: 's',
         response: { content: 's', model: 'm', usage: USAGE },
@@ -236,6 +240,10 @@ describe('ChatOrchestrator — overflow → сжатие → повтор', () =
   });
 
   it('нечего сжимать → поведение прежнее (ошибка context_length)', async () => {
+    const failed: Array<Record<string, unknown>> = [];
+    const unsubscribe = eventBus.subscribeAll((e) => {
+      if (e.type === 'context.summarization_failed') failed.push(e.data as Record<string, unknown>);
+    });
     const optimizer = makeStubOptimizer({
       windowTokens: 100,
       coveredIndices: [],
@@ -245,10 +253,41 @@ describe('ChatOrchestrator — overflow → сжатие → повтор', () =
       optimizer,
       seed: [longMessage(MessageRole.USER, 'U'.repeat(2000))],
     });
+    unsubscribe();
 
     expect(result.errorType).toBe('context_length');
     expect(optimizer.prepareCalls).toBe(1);
     expect(OverflowProvider.calls).toBe(0);
+    // Прочие причины не переименовываются: провал ради сжатия — `overflow`.
+    expect(failed).toHaveLength(1);
+    expect(failed[0]).toMatchObject({ reason: 'overflow', phase: 'overflow' });
+  });
+
+  /**
+   * Честная причина провала на overflow-пути: обрезка лимитом вывода (даже
+   * после shorten-повтора) — `output_limit`, а не общий `overflow` — иначе UI
+   * не может отличить «нужен бо́льший лимит вывода» от «сжатие не помогло».
+   */
+  it('провал из-за обрезки лимитом вывода → reason: output_limit', async () => {
+    const failed: Array<Record<string, unknown>> = [];
+    const unsubscribe = eventBus.subscribeAll((e) => {
+      if (e.type === 'context.summarization_failed') failed.push(e.data as Record<string, unknown>);
+    });
+    const optimizer = makeStubOptimizer({
+      windowTokens: 300,
+      coveredIndices: [0, 1],
+      failComplete: new CompressionOutputLimitError('Compression response was cut off by the output limit'),
+    });
+    const { result } = await run({
+      optimizer,
+      seed: [longMessage(MessageRole.USER, 'U'.repeat(2000)), longMessage(MessageRole.ASSISTANT, 'A'.repeat(2000))],
+    });
+    unsubscribe();
+
+    // Ход не пострадал: сжатие не состоялось — штатная ошибка переполнения.
+    expect(result.errorType).toBe('context_length');
+    expect(failed).toHaveLength(1);
+    expect(failed[0]).toMatchObject({ reason: 'output_limit', phase: 'overflow', mode: 'summarization' });
   });
 
   it('M4: сжатие выключено (none) → история не мутируется, SUMMARY нет', async () => {

@@ -292,6 +292,22 @@ describe('isLlmErrorRecoverable — ошибка шаблона сжатия', (
   });
 });
 
+describe('isLlmErrorRecoverable — обрезка ответа сжатия (output_limit)', () => {
+  // Ответ остался обрезанным лимитом вывода даже после shorten-повтора: повтор
+  // того же запроса бессмыслен (он уже был сделан с изменённой подсказкой), а
+  // бюджет `max_tokens` от повтора не вырастет — тип терминальный.
+  const msg = sm('context.compression_output_limit');
+
+  it('errorType=output_limit → невосстановимый (canRetry=false)', () => {
+    expect(isLlmErrorRecoverable(new Error(msg), msg, 'output_limit')).toBe(false);
+  });
+
+  it('отличается от validation: причина — бюджет вывода, а не формат', () => {
+    expect(isLlmErrorRecoverable(new Error(msg), msg, 'output_limit')).toBe(false);
+    expect(isLlmErrorRecoverable(new Error(msg), msg, 'validation')).toBe(false);
+  });
+});
+
 describe('Политика ретрая — единые константы', () => {
   it('LLM_MAX_ATTEMPTS = 3', () => {
     expect(LLM_MAX_ATTEMPTS).toBe(3);

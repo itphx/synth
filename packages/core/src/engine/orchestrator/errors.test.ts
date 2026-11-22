@@ -75,6 +75,9 @@ describe('formatLlmError / errorTypeI18n (ADR-041)', () => {
     expect(errorTypeI18n('timeout')).toEqual({ key: 'router.timeout' });
     expect(errorTypeI18n('network_error')).toEqual({ key: 'router.network_error' });
     expect(errorTypeI18n('rate_limit')).toEqual({ key: 'router.rate_limit_exceeded' });
+    // R10: обрезка лимитом вывода (в т.ч. ответа сжатия) — своя i18n-мета,
+    // а не общий текст провайдера.
+    expect(errorTypeI18n('output_limit')).toEqual({ key: 'router.output_limit' });
     expect(errorTypeI18n('context_length')).toEqual({ key: 'router.context_length_exceeded' });
     expect(errorTypeI18n('no_user_query')).toEqual({ key: 'router.no_user_query' });
     expect(errorTypeI18n('provider_not_found')).toEqual({ key: 'router.provider_not_found' });

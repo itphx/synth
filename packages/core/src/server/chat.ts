@@ -174,13 +174,34 @@ async function _runSingleChat(options: SingleChatOptions, storage: StorageContex
     return 0;
   };
 
+  // Загрузчик сохранённого лимита вывода модели (ModelConfig.maxOutputTokens)
+  const modelMaxOutputTokensLoader = (providerName: string, modelId: string): number | undefined => {
+    for (const m of modelCache.values()) {
+      if (m.provider !== providerName) continue;
+      if (m.name === modelId || m.id === modelId
+        || m.id === `${providerName}/${modelId}`) {
+        return typeof m.maxOutputTokens === 'number' && m.maxOutputTokens > 0
+          ? m.maxOutputTokens
+          : undefined;
+      }
+    }
+    return undefined;
+  };
+
   const summarizationConfig: SummarizationConfig = {
     provider: providerName,
     model: modelName,
     temperature: 0.3,
     promptFile: 'SUMMARIZER',
   };
-  const contextOptimizer = new ContextOptimizer(contextConfig, providerLoader, summarizationConfig, modelWindowLoader);
+  const contextOptimizer = new ContextOptimizer(contextConfig, providerLoader, summarizationConfig, modelWindowLoader, {
+    // Вызов сжатия создаётся мимо `getProvider` — лимит вывода проводим сюда
+    // же (та же политика, что у шага агента): каталог модели → `llm.maxTokens`.
+    resolveModelMaxOutputTokens: modelMaxOutputTokensLoader,
+    ...(options.config.llm.maxTokens !== undefined
+      ? { defaultMaxOutputTokens: options.config.llm.maxTokens }
+      : {}),
+  });
 
   const modelPriceLoader = (mn: string) => {
     for (const m of modelCache.values()) {

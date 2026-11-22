@@ -3,11 +3,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MessageRole, makeTextPart, nowISO } from '@itphx/synth-shared';
-import type { LLMResponse, Message, Session, TokenUsage } from '@itphx/synth-shared';
-import { ContextOptimizer, CompressionCancelledError, validateCompressionContent } from './optimizer.js';
+import type { LLMChunk, LLMResponse, Message, Session, TokenUsage } from '@itphx/synth-shared';
+import { ContextOptimizer, CompressionCancelledError, CompressionOutputLimitError, CompressionValidationError, validateCompressionContent } from './optimizer.js';
+import type { CompressionPlan } from './optimizer.js';
 import { ContextConfig } from './config.js';
-import { BaseProvider } from '../../providers/base.js';
-import type { CancellationToken } from '../../providers/base.js';
+import { BaseProvider, ProviderFactory } from '../../providers/base.js';
+import type { CancellationToken, LLMMessage, SystemPromptInput } from '../../providers/base.js';
+import { DEFAULT_MAX_OUTPUT_TOKENS, INPUT_ESTIMATE_MARGIN, OUTPUT_TOKEN_MIN } from '../orchestrator/max-output.js';
+import { estimatePromptChars, estimateTokens } from './token-ratio.js';
 import { hasValidToolPairs } from '../orchestrator/overflow.js';
 import { sessionMessagesToLlm } from '../orchestrator/prompt-info.js';
 
@@ -1312,5 +1315,264 @@ describe('ContextOptimizer — явный профиль сжатия (ADR-119, 
     const s = session([msg('u1', MessageRole.USER, 'u1', { usage: tok(100) })]);
     expect(optimizer.canCompact(s)).toBe(false);
     expect(optimizer.canCompress(s, 'compaction')).toBe(false);
+  });
+});
+
+/**
+ * Лимит вывода вызова сжатия (`max_tokens`).
+ *
+ * Причина: `_createSummarizationProvider` создаёт провайдера **мимо**
+ * `getProvider` (`engine/orchestrator/routing.ts`), поэтому лимит вывода туда не
+ * попадал вовсе: запрос уходил без `max_tokens`, действовал дефолт API
+ * провайдера, и длинное резюме обрезалось («Compression response was cut off by
+ * the output limit»). Здесь — проводка той же политики (`resolveMaxOutputTokens`).
+ */
+describe('ContextOptimizer — max_tokens вызова сжатия', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-opt-maxtokens-'));
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function optimizerWith(
+    options: { resolveModelMaxOutputTokens?: (p: string, m: string) => number | undefined; defaultMaxOutputTokens?: number },
+    window = 200_000,
+  ): ContextOptimizer {
+    return new ContextOptimizer(
+      new ContextConfig({ userDataDir: tmpDir }),
+      () => ({
+        name: 'mock',
+        type: 'openai',
+        baseUrl: 'http://mock',
+        apiKey: 'k',
+      }) as never,
+      { provider: 'mock', model: 'mock-compressor', temperature: 0.1, promptFile: 'COMPACTOR' },
+      () => window,
+      options,
+    );
+  }
+
+  /** Сессия, где покрывать есть что: хвост не защищён (`compactionKeepTokens: 0`). */
+  function compressionSession(): Session {
+    return session([
+      msg('u1', MessageRole.USER, 'история'),
+      msg('a1', MessageRole.ASSISTANT, 'ответ'),
+    ], { compactionKeepTokens: 0 });
+  }
+
+  function captureProviderConfig(): { maxTokens?: number } {
+    const create = vi.spyOn(ProviderFactory, 'create').mockReturnValue(
+      new MockCompressionProvider({ url: 'http://mock', apiKey: 'k', model: 'mock-compressor' }),
+    );
+    const target = optimizerWith({
+      resolveModelMaxOutputTokens: () => 12_000,
+      defaultMaxOutputTokens: 40_000,
+    });
+    target.prepareCompression(compressionSession(), 'ru');
+    expect(create).toHaveBeenCalledTimes(1);
+    return create.mock.calls[0]![1] as { maxTokens?: number };
+  }
+
+  it('каталог модели задаёт max_tokens (он же кап над llm.maxTokens)', () => {
+    expect(captureProviderConfig().maxTokens).toBe(12_000);
+  });
+
+  it('каталог неизвестен — действует llm.maxTokens', () => {
+    const create = vi.spyOn(ProviderFactory, 'create').mockReturnValue(
+      new MockCompressionProvider({ url: 'http://mock', apiKey: 'k', model: 'mock-compressor' }),
+    );
+    const target = optimizerWith({ defaultMaxOutputTokens: 40_000 });
+    target.prepareCompression(compressionSession(), 'ru');
+    expect((create.mock.calls[0]![1] as { maxTokens?: number }).maxTokens).toBe(40_000);
+  });
+
+  it('без опций — дефолт ядра (запрос не уходит без max_tokens)', () => {
+    const create = vi.spyOn(ProviderFactory, 'create').mockReturnValue(
+      new MockCompressionProvider({ url: 'http://mock', apiKey: 'k', model: 'mock-compressor' }),
+    );
+    const target = optimizerWith({});
+    target.prepareCompression(compressionSession(), 'ru');
+    expect((create.mock.calls[0]![1] as { maxTokens?: number }).maxTokens).toBe(DEFAULT_MAX_OUTPUT_TOKENS);
+  });
+
+  it('неизвестное окно (0) — прежняя политика: лимит не ужимается', () => {
+    const create = vi.spyOn(ProviderFactory, 'create').mockReturnValue(
+      new MockCompressionProvider({ url: 'http://mock', apiKey: 'k', model: 'mock-compressor' }),
+    );
+    const target = optimizerWith({ resolveModelMaxOutputTokens: () => 12_000 }, 0);
+    target.prepareCompression(compressionSession(), 'ru');
+    expect((create.mock.calls[0]![1] as { maxTokens?: number }).maxTokens).toBe(12_000);
+  });
+
+  /**
+   * Узкое окно: без ужатия `max_tokens` сумма «транскрипт-бюджет (M8) +
+   * max_tokens» превышала окно, и провайдер отвечал `context_length` вместо
+   * резюме. Лимит обязан считаться по **фактической** оценке собранного промпта
+   * с `headroom: 0` (служебному вызову нужен весь остаток окна).
+   */
+  it('узкое окно — лимит вывода ужат до свободного места окна', () => {
+    const create = vi.spyOn(ProviderFactory, 'create').mockReturnValue(
+      new MockCompressionProvider({ url: 'http://mock', apiKey: 'k', model: 'mock-compressor' }),
+    );
+    const target = optimizerWith(
+      { resolveModelMaxOutputTokens: () => 12_000, defaultMaxOutputTokens: 40_000 },
+      8_000,
+    );
+    const plan = target.prepareCompression(compressionSession(), 'ru');
+    const maxTokens = (create.mock.calls[0]![1] as { maxTokens?: number }).maxTokens!;
+
+    // Оценка входа — та же, что у оркестратора (символы → токены).
+    const inputTokens = estimateTokens(estimatePromptChars(plan.llmMessages, plan.systemPrompt));
+    expect(inputTokens).toBeGreaterThan(0);
+    // Каталог модели (12k) на таком окне не помещается — лимит ужат.
+    expect(maxTokens).toBeLessThan(12_000);
+    // Вход (с запасом на ошибку оценки) + лимит вывода укладываются в окно.
+    expect(inputTokens + Math.ceil(inputTokens * (INPUT_ESTIMATE_MARGIN - 1)) + maxTokens)
+      .toBeLessThanOrEqual(8_000);
+    // Ниже пола не опускаемся — иначе ответ всегда был бы обрезанным.
+    expect(maxTokens).toBeGreaterThanOrEqual(OUTPUT_TOKEN_MIN);
+  });
+});
+
+/**
+ * Обрезка ответа сжатия (`finish_reason` length/max_tokens).
+ *
+ * Контракт: один shorten-повтор (подсказка с требованием сократить резюме) и
+ * честная причина `output_limit`, если обрезка повторилась. Бюджет попытки —
+ * не больше одного дополнительного вызова: shorten и nudge по формату
+ * взаимоисключающие.
+ */
+describe('ContextOptimizer — shorten-повтор при обрезке ответа', () => {
+  let tmpDir: string;
+  let optimizer: ContextOptimizer;
+
+  class SequencedProvider extends BaseProvider {
+    static responses: LLMResponse[] = [];
+    static prompts: string[] = [];
+
+    async chat(
+      _messages: LLMMessage[],
+      systemPrompt?: SystemPromptInput,
+    ): Promise<LLMResponse> {
+      SequencedProvider.prompts.push(typeof systemPrompt === 'string' ? systemPrompt : '');
+      const next = SequencedProvider.responses.shift();
+      if (!next) throw new Error('нет заготовленного ответа');
+      return next;
+    }
+
+    async *chatAsync(): AsyncGenerator<LLMChunk> {
+      yield* [];
+    }
+
+    getProviderName(): string {
+      return 'sequenced-compressor';
+    }
+  }
+
+  const VALID = '## Objective\nцель\n\n## Work State\n- готово';
+  const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-opt-shorten-'));
+    optimizer = new ContextOptimizer(
+      new ContextConfig({ userDataDir: tmpDir }),
+      () => null,
+      { provider: 'mock', model: 'mock-compressor', temperature: 0.1, promptFile: 'COMPACTOR' },
+      () => 200_000,
+    );
+    vi.spyOn(
+      ContextOptimizer.prototype as unknown as { _createSummarizationProvider: () => BaseProvider },
+      '_createSummarizationProvider',
+    ).mockReturnValue(
+      new SequencedProvider({ url: 'http://mock', apiKey: 'k', model: 'mock-compressor' }),
+    );
+    SequencedProvider.responses = [];
+    SequencedProvider.prompts = [];
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function plan(): CompressionPlan {
+    return optimizer.prepareCompression(
+      session([msg('u1', MessageRole.USER, 'история'), msg('a1', MessageRole.ASSISTANT, 'ответ')], {
+        compactionKeepTokens: 0,
+      }),
+      'ru',
+    );
+  }
+
+  it('обрезка → один shorten-повтор → успешное сжатие (2 вызова)', async () => {
+    SequencedProvider.responses = [
+      { content: '## Objective\nцель', model: 'm', usage, finishReason: 'length' },
+      { content: VALID, model: 'm', usage },
+    ];
+
+    const result = await optimizer.completeCompression(plan());
+
+    expect(result.content).toBe(VALID);
+    expect(SequencedProvider.prompts).toHaveLength(2);
+    // Первый вызов — исходная подсказка, второй — с требованием сократить.
+    expect(SequencedProvider.prompts[0]).not.toContain('обрезан лимитом вывода');
+    expect(SequencedProvider.prompts[1]).toContain('обрезан лимитом вывода');
+  });
+
+  it('обрезка ×2 → CompressionOutputLimitError (третьего вызова нет)', async () => {
+    SequencedProvider.responses = [
+      { content: '## Objective\nцель', model: 'm', usage, finishReason: 'length' },
+      { content: '## Objective\nцель', model: 'm', usage, finishReason: 'max_tokens' },
+    ];
+
+    await expect(optimizer.completeCompression(plan())).rejects.toBeInstanceOf(CompressionOutputLimitError);
+    expect(SequencedProvider.prompts).toHaveLength(2);
+  });
+
+  it('nudge:false — обрезка терминальна сразу (потоковый путь сам делает повтор)', async () => {
+    SequencedProvider.responses = [
+      { content: '## Objective\nцель', model: 'm', usage, finishReason: 'length' },
+    ];
+
+    await expect(optimizer.completeCompression(plan(), { nudge: false }))
+      .rejects.toBeInstanceOf(CompressionOutputLimitError);
+    expect(SequencedProvider.prompts).toHaveLength(1);
+  });
+
+  it('провал формата после shorten-повтора — validation, без третьего вызова', async () => {
+    SequencedProvider.responses = [
+      { content: '## Objective\nцель', model: 'm', usage, finishReason: 'length' },
+      { content: 'совсем не шаблон компактизации', model: 'm', usage },
+    ];
+
+    await expect(optimizer.completeCompression(plan())).rejects.toBeInstanceOf(CompressionValidationError);
+    expect(SequencedProvider.prompts).toHaveLength(2);
+  });
+
+  /**
+   * Расход попытки — сумма вызовов: ответ повтора не должен вытеснять расход
+   * первого (обрезанного) вызова из счётчиков сессии/аналитики.
+   */
+  it('расход shorten-повтора суммируется с первым вызовом', async () => {
+    const first = { inputTokens: 10, outputTokens: 4, totalTokens: 14 };
+    const second = { inputTokens: 20, outputTokens: 6, totalTokens: 26 };
+    SequencedProvider.responses = [
+      { content: '## Objective\nцель', model: 'm', usage: first, finishReason: 'length' },
+      { content: VALID, model: 'm', usage: second },
+    ];
+
+    const result = await optimizer.completeCompression(plan());
+
+    expect(result.content).toBe(VALID);
+    expect(result.response.usage).toMatchObject({
+      inputTokens: 30,
+      outputTokens: 10,
+      totalTokens: 40,
+    });
   });
 });

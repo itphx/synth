@@ -4583,7 +4583,11 @@ export class ChatOrchestrator {
           ? (this._optimizer.effectiveMode(session) ?? 'compaction')
           : 'compaction';
         publishCompressionFailure(this._eventBus, session.id, {
-          reason: reason === 'error' ? 'error' : 'overflow',
+          // Причина не теряется: обрезка лимитом вывода (даже после
+          // shorten-повтора) — честный `output_limit`, а не общий `overflow`.
+          // Прочие причины — прежнее поведение (`overflow`, кроме собственно
+          // `error`).
+          reason: reason === 'error' || reason === 'output_limit' ? reason : 'overflow',
           message: e instanceof Error ? e.message : String(e),
           mode,
           phase: 'overflow',
