@@ -347,6 +347,32 @@ stateDiagram-v2
   **Mid-turn сжатие идёт без отдельного хода**: оно пересобирает контекст текущего запроса
   (`[CONTEXT CHECKPOINT]` + живой хвост) вместо отдельного служебного хода очереди, а событие
   `context.summarization_applied` несёт аддитивное `phase: 'mid_turn'`.
+- **Бюджет вывода вызова сжатия — та же политика, что у шага агента.** Вызов сжатия создаётся
+  мимо роутера, поэтому `max_tokens` проводится в него явно (`resolveMaxOutputTokens`):
+  каталог модели (`ModelConfig.maxOutputTokens`, он же кап) → `llm.maxTokens` → дефолт ядра
+  (32768), пол 8192 у моделей с обязательным reasoning; `SessionSettings.maxTokens` не
+  применяется — вызов служебный. Как и на шаге агента, лимит **дополнительно ужимается до
+  свободного места в окне** модели: `prepareCompression` передаёт в резолв окно и фактическую
+  оценку входа собранного промпта сжатия (`inputEstimatedTokens`), `headroom: 0` (служебному
+  вызову нужен весь остаток окна), нижняя граница ужатия — `OUTPUT_TOKEN_MIN` (1024).
+  Неизвестное окно модели — ужатия нет (fail-open, остаётся лимит по каталогу/конфигу). Резерв
+  под резюме при подготовке плана (`prepareCompression`: `max(4000, 20 % окна)` в бюджете
+  транскрипта и `_tailFits`) — отдельный механизм: он ограничивает **вход**, а `max_tokens` —
+  выход. Без явного `max_tokens` запрос уходил с дефолтом API провайдера, и длинное резюме
+  обрезалось («Compression response was cut off by the output limit»); без ужатия по окну
+  связка «бюджет транскрипта + `max_tokens`» на узком окне превышала окно, и провайдер отвечал
+  `context_length`.
+- **Обрезка ответа сжатия — один shorten-повтор.** `finish_reason` `length`/`max_tokens` не
+  повторяется тем же запросом: ядро делает **один** повтор с требованием сократить резюме (тот же
+  системный промпт + подсказка «сократи, сохрани обязательные разделы»). Бюджет попытки — не
+  больше **одного** дополнительного LLM-вызова: shorten-повтор и nudge по формату
+  взаимоисключающие (иначе три вызова на попытку). Правило держат оба пути — потоковый
+  (`handleSummarization`) и непотоковый (`completeCompression`). Если обрезка осталась и после
+  повтора — причина терминальная: `output_limit` (§8.36).
+- **Провал шага сжатия — `discard` вместо пузыря.** Резюме не сохранено — шаг в историю не попал,
+  поэтому `step.finished` уходит с аддитивным `discard: true` (обрезка лимитом, невалидный ответ,
+  ошибка стрима, отмена), а UI удаляет живой сегмент шага вместе с его частями; симметрия с
+  историей: записи нет — показывать нечего (§8.36).
 - **«Стоп»** (`POST /:id/abort`): пишется персистентный `status.cancelRequested` под локом →
   `orchestrator.cancel(streamId)` (graceful: `stream.cancelled` + частичный ответ) →
   `queueManager.requestStop(id)` (будит backoff, абортит LLM-вызов). Очистку
@@ -391,7 +417,9 @@ stateDiagram-v2
 4. **`step.finished` ≠ «шаг целиком завершён»**: это «вызов LLM завершён». Исполнение инструментов
    отмечают `step.tools.started`/`step.tools.finished` — ровно по одному разу на шаг с вызовами, на
    всех терминальных путях (обычное завершение, отмена, `deny`-цикл, шаг-лимит); `turn.finished` —
-   после `step.tools.finished`.
+   после `step.tools.finished`. Аддитивное `discard: true` в `step.finished` — «содержимого шага в
+   истории нет»: так закрывается служебный шаг сжатия при провале, клиент снимает живой сегмент
+   (§5.3, §8.36).
 5. **`eventSeq` глобальный** в пределах инстанса (сквозной по сессиям); инстансный канал
    (`pipeline.run.*`) номера не получает и в журнал сессий не попадает.
 6. **Мутации сообщений — только по `id`** (`PATCH/DELETE /messages/:sessionId/:messageId`, `batch {
@@ -646,6 +674,9 @@ assistant-сообщение хода**, `seedInFlightToolParts` сеет live-�
 6. **Опоздавшее событие старого хода не гасит текущий**: закрытие сегментов идёт с `onlyTurnId`.
 7. **Терминальное событие закрывает ход**, даже если `turn.finished` потерян (`closeTurnOnTerminal`),
    иначе композер навсегда остаётся в режиме «в очередь + Стоп».
+8. **`discard: true` — сегмента нет.** `step.finished` с `discard` снимает живой сегмент шага
+   вместе с его частями (`discardLiveMessage`, по образцу `message.deleted`): сообщения нет в
+   истории, значит ни статус, ни `usage`, ни `mergeHistory` к нему не применяются.
 
 ### 6.8 Потеря и восстановление связи
 
@@ -704,7 +735,7 @@ assistant-сообщение хода**, `seedInFlightToolParts` сеет live-�
 | `turn.started` | канал сессии | `turnId`, `messageId` (реплика) | Начало хода | Границы хода, сброс `stream.retry`/финальной ошибки |
 | `turn.finished` | канал сессии | `turnId`, `status` (`completed`/`cancelled`/`error`/`stopped`) | Терминальный статус хода | Закрывает ход и оставшиеся `streaming`-сегменты **этого** хода, снимает полосу подтверждений |
 | `step.started` | канал сессии | `turnId`, `stepIndex`, `messageId` | Перед вызовом LLM (сообщение шага уже создано) | Создаёт/адресует assistant-сообщение шага, закрывает предыдущие сегменты хода |
-| `step.finished` | канал сессии | `turnId`, `stepIndex`, `messageId`, `status` (`streaming`/`completed`/`cancelled`/`error`), `usage?`, `provider?`, `model?`, `costUsd?`, `costCurrency?`, `agentRole?`, `attachments?`, `debugInfo?`, `timings?` | Ответ LLM получен, сообщение шага закрыто | Терминальный статус сразу + статистика шага; затем `mergeHistory` |
+| `step.finished` | канал сессии | `turnId`, `stepIndex`, `messageId`, `status` (`streaming`/`completed`/`cancelled`/`error`), `usage?`, `provider?`, `model?`, `costUsd?`, `costCurrency?`, `agentRole?`, `attachments?`, `debugInfo?`, `timings?`, `discard?` (`true` — содержимое шага в историю **не** попало, ADR-119) | Ответ LLM получен, сообщение шага закрыто | Терминальный статус сразу + статистика шага; затем `mergeHistory`. `discard: true` — сегмент шага и его live-части удаляются (шага в истории нет) |
 | `step.tools.started` | канал сессии | `turnId`, `stepIndex`, `messageId`, `callIds` | Перед исполнением вызовов шага (ровно один раз) | `toolsRunning` → строка «Выполняется инструмент…» |
 | `step.tools.finished` | канал сессии | те же поля | После записи `metadata.tool_results` (в т. ч. отмена/deny/шаг-лимит) | `toolsRunning: false` |
 | `part.delta` | канал сессии | `messageId`, `partId`, `field` (`text`/`raw`), `delta` | Поток текста от провайдера | Upsert части, первый контент поднимает `contentStarted` |
@@ -721,6 +752,8 @@ assistant-сообщение хода**, `seedInFlightToolParts` сеет live-�
 | `user_question.asked` / `answered` / `cancelled` | канал сессии | `question_id`, `questions[]`, `created_at`, `expires_at?`, `turn_id?`, `tool_call_id?`, `agent_role?` | Агент задал вопрос (ADR-112) | Док вопроса, тост, непрочитанное |
 | `question.asked` | канал сессии | `message`, `agent_role`, `pending_count` | Очередь «зависла» после хода (legacy-смысл, не ADR-112) | Панель ожидания |
 | `message.added` | канал сессии | `id`, `message_index`, `role`, усечённый `content` (до 500 символов), `model`, `provider`, `agent_role`, `reasoning`, `tool_calls`, `metadata` | Пока публикуется (остаток ADR-118, совместимость) | Совместимость; новая реализация опирается на `message.delivered` + `part.*` |
+| `context.summarization_applied` | канал сессии | `reason` (`auto`/`manual`/`overflow`), `mode` (`summarization`/`compaction`), `covered_indices`, `keep_from`, `usage?` (расход вызова сжатия), `context_tokens?`, `context_limit?`, `insufficient?`, `phase?` (`mid_turn`) | Сжатие применилось (ADR-119/ADR-128) | Снять плашку ожидания и перечитать историю последней страницей |
+| `context.summarization_failed` | канал сессии | `reason` (`validation`/`output_limit`/`no_coverage`/`overflow`/`error`), `message`, `mode`, `phase?` | Сжатие провалилось (служебный шаг закрывается `discard`, §8.36) | Снять плашку ожидания и показать предупреждение с текстом `message`; для `reason: 'output_limit'` — отдельная подсказка с действием (§8.36) |
 | `child.*` / `process.*` | канал сессии-владельца | `child_session_id`, `process_id`, `state`, `background_run_id`, `description`… | Фоновые прогоны (ADR-111/ADR-113) | Вкладка «Процессы», тосты, системный блок результата |
 
 > **Дочерняя сессия (саб-агент).** `turn.started`, `turn.finished`, `step.started`, `step.finished`,
@@ -1159,7 +1192,8 @@ sequenceDiagram
 2. `reason` — нормализованный код (`engine/stop-reason.ts`): `provider_error | steps_limit |
    context_budget | stopped_by_user | denied | empty | output_limit | internal | restart | orphaned`.
    `empty` — модель завершила ход без содержимого (пустой финал саб-агента, §8.15 п. 6);
-   `output_limit` — серия обрезанных ответов исчерпала продолжения (§8.35),
+   `output_limit` — серия обрезанных ответов исчерпала продолжения (§8.35) **или** ответ сжатия
+   остался обрезанным лимитом вывода даже после shorten-повтора (§8.36),
    `finish_reason` в метаданных отличает «модель промолчала» от среза лимитом вывода.
 3. `content` — **конверт** (единственное, что видит модель):
 
@@ -1187,10 +1221,11 @@ sequenceDiagram
    `billing`) — **unrecoverable** (раньше попадал в `unknown` и ретраился впустую);
    `retryable` = `isLlmErrorRecoverable(...)`, `attempts`/`max_retries` — как у саб-агента.
 8. **Точки записи:** `handleLlmFailure`/финализация хода (основная сессия — `provider_error`,
-   `stopped_by_user`, `denied`), `task/run-cycle.ts` (дочерняя — замена `role:'error'`,
-   `steps_limit`, `context_budget`, `empty`), `engine/background/service.ts` + `lost-records.ts`
-   (`restart`/`orphaned` — в историю сессии-владельца). Публикуется обычный `message.added`
-   (инвариант 27), новых каналов и событий нет.
+   `output_limit` — срез лимитом вывода, §8.36, `stopped_by_user`, `denied`), `task/run-cycle.ts`
+   (дочерняя — замена `role:'error'`, `steps_limit`, `context_budget`, `empty`),
+   `engine/background/service.ts` + `lost-records.ts` (`restart`/`orphaned` — в историю
+   сессии-владельца). Публикуется обычный `message.added` (инвариант 27), новых каналов и
+   событий нет.
 
 Код: `packages/core/src/engine/stop-reason.ts`, `engine/stop-record.ts`,
 `engine/background/lost-records.ts`, `sessions/user-messages.ts`,
@@ -1552,6 +1587,50 @@ sequenceDiagram
 
 Код: `engine/output-limit-notice.ts`, `engine/orchestrator.ts`, `engine/tools/task/run-cycle.ts`,
 `engine/tools/incomplete-call.ts`, `prompts/system/OUTPUT_LIMIT.{ru,en}.md`.
+
+### 8.36 Провал сжатия контекста и `output_limit`
+
+Сжатие — служебный вызов (ADR-119): отдельным ходом очереди (ручной `/compact`, авто в конце хода,
+overflow) или mid-turn на границе шага (§5.3, ADR-128). Его провал **не** должен оставлять в ленте
+пузырь с обрывком резюме и **не** должен выглядеть как сбой провайдера.
+
+1. **Бюджет вывода и один shorten-повтор.** Вызов сжатия получает `max_tokens` по общей политике
+   шага агента (каталог модели → `llm.maxTokens` → дефолт ядра, пол для reasoning-моделей, ужатие
+   до свободного места в окне по фактической оценке входа; §5.3).
+   Обрезанный ответ (`finish_reason` `length`/`max_tokens`) повторяется **один раз** с требованием
+   сократить резюме — бюджет попытки не больше одного дополнительного LLM-вызова. Правило общее
+   для потокового (`handleSummarization`) и непотокового (`completeCompression`) путей; в
+   потоковом повтор публикует текст шага целиком (дельты обрезанного ответа клиент уже получил).
+2. **Терминальная причина `output_limit`.** Обрезка, оставшаяся и после shorten-повтора, —
+   это исчерпанный бюджет вывода, а не дефект формата: причина `output_limit`, а не `validation`.
+   В истории она фиксируется durable-записью остановки (§8.16) — `reason: 'output_limit'`,
+   `error_type: 'output_limit'` (раньше `provider_error`), — а `status.last_turn` получает
+   `outcome: 'limit'`: в списках сессия красится нейтрально, не как критическая ошибка.
+   `output_limit` входит в невосстановимые типы (`engine/llm-error.ts`): повтор того же запроса
+   бессмыслен — подсказку уже сокращали, а бюджет от повтора не вырастет.
+3. **Подача пользователю.** Событие `context.summarization_failed` с `reason: 'output_limit'`
+   UI показывает **отдельной** подсказкой с действием («упёрлось в лимит вывода — попробуйте ещё
+   раз или уменьшите хвост контекста», ключ `notify.compactionFailed.outputLimit`): причина
+   преодолимая, технический текст ядра пользователю ничего не объясняет. Прочие причины
+   (`validation`/`no_coverage`/`overflow`/`error`) — прежний общий текст провала.
+4. **`discard: true` — шага в истории нет.** Резюме не сохранено, значит служебный шаг сжатия
+   закрывается `step.finished` с аддитивным `discard: true` на всех путях провала: обрезка
+   лимитом, невалидный ответ, ошибка стрима, отмена. UI удаляет живой сегмент шага вместе с его
+   частями — симметрия с историей: записи нет, показывать нечего. Без этого пузырь с частью
+   резюме висел бы в ленте как ответ агента до перезагрузки: у сообщения нет `ord`, и ни снимок
+   `GET /messages`, ни `mergeHistory` его не убирают. Ход закрывается обычным путём
+   (`turn.finished`/`stream.error`), просто без сегмента шага.
+5. **Mid-turn провал — fail-open.** Сжатие на границе шага не публикует `step.*` (§5.3): провал
+   ловится вызывающим, ставится cooldown (10 минут, чтобы авто-триггер не звал LLM по кругу), ход
+   продолжается на несжатом контексте, а `context.summarization_failed` уходит с `phase:
+   'mid_turn'`. Отмена хода провалом сжатия не считается (cooldown не ставится).
+
+Код: `engine/context/optimizer.ts` (`completeCompression`, `compressionShortenPrompt`,
+`CompressionOutputLimitError`, `isCompressionOutputLimit`), `engine/orchestrator/summarization.ts`
+(`handleSummarization`), `engine/orchestrator/compression.ts` (`compressionFailureReason`),
+`engine/orchestrator/errors.ts` (durable-запись остановки и `lastTurn`),
+`engine/orchestrator/max-output.ts` (`resolveMaxOutputTokens`),
+`packages/ui/src/stores/transportStore.ts` (`discardLiveMessage`, тост по `reason`).
 
 ## 9. Расширение и изменение
 

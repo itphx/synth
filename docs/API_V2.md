@@ -448,7 +448,7 @@ SSE `GET /api/v2/events` требует query-параметр **`messageModel=2
 | `turn.started` | канал сессии | `turnId`, `messageId` (реплика, начавшая ход) |
 | `turn.finished` | канал сессии | `turnId`, `status` (`completed`\|`cancelled`\|`error`\|`stopped`) |
 | `step.started` | канал сессии | `turnId`, `stepIndex` (0-based), `messageId` — assistant-сообщение шага создаётся здесь |
-| `step.finished` | канал сессии | `turnId`, `stepIndex`, `messageId`, `status` (`streaming`\|`completed`\|`cancelled`\|`error`), `usage?`, `provider?`, `model?`, `costUsd?`/`costCurrency?`, `agentRole?`, `attachments?` (`{sha256, mime, size, name?}[]`, ADR-115), `debugInfo?` (ADR-070), `timings?` |
+| `step.finished` | канал сессии | `turnId`, `stepIndex`, `messageId`, `status` (`streaming`\|`completed`\|`cancelled`\|`error`), `usage?`, `provider?`, `model?`, `costUsd?`/`costCurrency?`, `agentRole?`, `attachments?` (`{sha256, mime, size, name?}[]`, ADR-115), `debugInfo?` (ADR-070), `timings?`, `discard?` (`true` — содержимое шага в историю **не** попало: служебный шаг сжатия провалился/отменён и записи у него нет; аддитивно, ADR-119) |
 | `step.tools.started` | канал сессии | `turnId`, `stepIndex`, `messageId`, `callIds` (`string[]` — `callId` исполняемых вызовов, порядок — как у модели) — **аддитивно**: шаг `step.finished`, но идут инструменты |
 | `step.tools.finished` | канал сессии | `turnId`, `stepIndex`, `messageId`, `callIds` — исполнение инструментов шага завершено, результаты записаны в `metadata.tool_results` сообщения шага |
 | `part.delta` | канал сессии | `messageId`, `partId`, `field` (`text`\|`raw`), `delta` — **upsert** по `{messageId, partId}` |
@@ -461,7 +461,7 @@ SSE `GET /api/v2/events` требует query-параметр **`messageModel=2
 |---|---|
 | `context.summarization_pending` | `reason` (`messages`\|`tokens`), `mode` (`summarization`\|`compaction`), `current_tokens?`, `threshold?`, `user_count?` — триггер сработал, сжатие ждёт следующего хода |
 | `context.summarization_applied` | `reason` (`auto`\|`manual`\|`overflow`), `mode` (`summarization`\|`compaction`), `covered_indices` (`number[]` — покрытые позиции), `keep_from` (`id` первого живого сообщения \| `null`), `usage?` (расход вызова сжатия), `context_tokens?` (оценка занятости контекста **после** сжатия — тот же счётчик, что триггер авто-сжатия), `context_limit?` (окно модели), `insufficient?` (`true` — сжатие применилось, но порог триггера **не снят**: контекст по-прежнему переполнен; сжатие сессии уходит в cooldown на 10 минут), `phase?` (`'mid_turn'` — сжатие на границе шага, внутри хода (ADR-128); поле отсутствует — сжатие в конце хода / по overflow / вручную). Публикуется и в обычном пути, и при overflow; клиент снимает ожидание и перечитывает историю (последней страницей). ⚠️ `usage` — **расход вызова сжатия** (весь транскрипт на входе), а не занятость окна: за занятость отвечает `context_tokens` |
-| `context.summarization_failed` | `reason` (`validation` — ответ модели не прошёл шаблон; `no_coverage` — сжимать было нечего; `overflow` — сжатие не сняло переполнение окна; `error` — прочая ошибка), `message` (локализованный текст ошибки), `mode` (`summarization`\|`compaction`), `phase?` (`'mid_turn'` — сжатие на границе шага; `'overflow'` — при переполнении окна; поле отсутствует — сжатие в конце хода / по запросу). Провал сжатия **виден пользователю**: клиент снимает плашку ожидания и показывает предупреждение с текстом `message` (ADR-128) |
+| `context.summarization_failed` | `reason` (`validation` — ответ модели не прошёл шаблон; `output_limit` — ответ остался обрезанным лимитом вывода (`finish_reason` `length`/`max_tokens`) **даже после** shorten-повтора, то есть бюджет `max_tokens` вызова сжатия исчерпан; `no_coverage` — сжимать было нечего; `overflow` — сжатие не сняло переполнение окна; `error` — прочая ошибка), `message` (локализованный текст ошибки), `mode` (`summarization`\|`compaction`), `phase?` (`'mid_turn'` — сжатие на границе шага; `'overflow'` — при переполнении окна; поле отсутствует — сжатие в конце хода / по запросу). Провал сжатия **виден пользователю**: клиент снимает плашку ожидания и показывает предупреждение с текстом `message` (ADR-128); для `reason: 'output_limit'` — отдельная подсказка с действием («упёрлось в лимит вывода — попробуйте ещё раз или уменьшите хвост контекста»), а не общий текст провала (причина преодолимая, технический текст ядра пользователю ничего не объясняет) |
 | `context.sliding_window_applied` | `reason`/`trigger_type`, `disabled_indices` (`number[]`) — режим `sliding_window` отключил старые сообщения (без резюме) |
 
 Правила:
@@ -474,6 +474,16 @@ SSE `GET /api/v2/events` требует query-параметр **`messageModel=2
   этих событий не даёт. Клиенты, не понимающие `step.tools.*`, ничего не теряют: это
   уточняющая пара к `step.finished`, а не замена. `turn.finished` приходит после
   `step.tools.finished`.
+- **`step.finished` с `discard: true` — шага в истории нет.** Аддитивное поле означает «содержимое
+  шага в историю **не** попало»: так закрывается служебный шаг сжатия (ADR-119) на провале —
+  обрезка ответа лимитом вывода, невалидное резюме, ошибка стрима, отмена. Записи сообщения у
+  такого шага нет и не будет, ни снимок истории, ни `mergeHistory` его не уберут, поэтому
+  `discard` — единственный признак для клиента: UI удаляет живой сегмент шага вместе с его
+  частями и **не** применяет к нему ни статус, ни `usage`, ни `mergeHistory`. Ход закрывается
+  обычным путём (`turn.finished`/`stream.error`). У шага агента поле отсутствует; не знающий
+  поля клиент просто оставляет сегмент как прежде — аддитивность
+  ([ADR-128](./arch_decisions/adr-128-step-boundary-compaction.md), детали цикла —
+  [MESSAGE_FLOW.md](./MESSAGE_FLOW.md) §8.36).
 - **Один объект сообщения.** `step.started` создаёт assistant-сообщение шага; текст идёт
   `part.delta`, «финал» — смена `status` на `step.finished`, а не замена объекта.
   Черновик персистится инкрементально со статусом `streaming` — перезагрузка страницы
