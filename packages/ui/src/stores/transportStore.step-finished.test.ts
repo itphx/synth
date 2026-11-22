@@ -10,6 +10,11 @@
  * результат приходит позже через `tool_call.result`). Текст/reasoning в
  * финальном сообщении берутся только из dto-частей (`resolveLiveParts`),
  * поэтому «застрявший» текст прошлого шага в блок хода не попадает.
+ *
+ * Историю `step.finished` **не** перечитывает (ADR-118 §4, политика
+ * перечитывания): шагов в tool-loop до десяти, а `GET /sessions/:id/messages`
+ * читает весь документ сессии. Сверка с историей — один раз за ход, на
+ * `turn.finished` (см. `transportStore.history-refresh.test.ts`).
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
@@ -25,7 +30,7 @@ vi.mock('@/hooks/useNotification', () => ({
 }))
 
 import { synthApi } from '@/lib/api/synthApi'
-import { createDispatcher } from './transportStore'
+import { __resetHistoryMergeForTests, createDispatcher } from './transportStore'
 import { useChatStore, type MessageData } from './chatStore'
 import { resetChatStore } from './testUtils'
 import { buildPartsView, normalizeLiveToolPart, resolveLiveParts } from '@/lib/messageParts'
@@ -64,35 +69,59 @@ function livePartsOf(messageId: string) {
   return map ? Object.values(map).map(normalizeLiveToolPart) : []
 }
 
+/** Начать шаг и накопить его живой текст. */
+function startStepWithText(messageId = 'm1', text = 'Запускаю команду.'): void {
+  dispatch(makeEvent('step.started', 's1', { turnId: 't1', stepIndex: 0, messageId }))
+  dispatch(makeEvent('part.delta', 's1', {
+    messageId,
+    partId: 'msg:text:0',
+    field: 'text',
+    delta: text,
+  }))
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   getSessionMessages.mockResolvedValue({ session_id: 's1', messages: [] })
   resetChatStore()
+  // Окно коалесинга истории — модульное состояние: между тестами сбрасываем.
+  __resetHistoryMergeForTests()
 })
 
 describe('transportStore dispatcher: финализация шага (ADR-118 §5)', () => {
-  it('step.finished подтягивает историю — части шага берутся из истории', async () => {
-    getSessionMessages.mockResolvedValue({ session_id: 's1', messages: [serverMessage()] })
+  it('step.finished ставит статус сразу и не перечитывает историю', async () => {
+    startStepWithText()
 
-    // Шаг начался: сообщение создано, live-части накапливаются.
-    dispatch(makeEvent('step.started', 's1', { turnId: 't1', stepIndex: 0, messageId: 'm1' }))
-    dispatch(makeEvent('part.delta', 's1', {
-      messageId: 'm1',
-      partId: 'msg:text:0',
-      field: 'text',
-      delta: 'Запускаю команду.',
-    }))
-
-    expect(useChatStore.getState().partsBySession['s1']?.['m1']).toBeDefined()
-
-    // Шаг финализирован.
     dispatch(makeEvent('step.finished', 's1', { turnId: 't1', stepIndex: 0, messageId: 'm1', status: 'completed' }))
+
+    // Статус — синхронно: индикатор «идёт» гаснет в момент финала шага.
+    const message = useChatStore.getState().messagesBySession['s1']!.find((m) => m.id === 'm1')!
+    expect(message.status).toBe('completed')
+    // Живые части на месте — из них сейчас берётся текст шага.
+    const view = buildPartsView(undefined, resolveLiveParts(livePartsOf('m1'), {
+      isLive: false,
+      dtoParts: message.parts,
+    }), { content: message.content })
+    expect(view.text).toBe('Запускаю команду.')
+
+    // Историю шаг не тянет: `GET /messages` читает весь документ сессии, а
+    // шагов в tool-loop до десяти (один запрос — на терминал хода).
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(getSessionMessages).not.toHaveBeenCalled()
+  })
+
+  it('turn.finished перечитывает историю за ход — части шага приходят из неё', async () => {
+    getSessionMessages.mockResolvedValue({ session_id: 's1', messages: [serverMessage()] })
+    startStepWithText()
+
+    dispatch(makeEvent('step.finished', 's1', { turnId: 't1', stepIndex: 0, messageId: 'm1', status: 'completed' }))
+    dispatch(makeEvent('turn.finished', 's1', { turnId: 't1', status: 'completed' }))
 
     await vi.waitFor(() => {
       expect(getSessionMessages).toHaveBeenCalledWith('s1', { limit: 200 })
     })
 
-    // Сообщение в стере — по серверу: части/контент из истории.
+    // Сообщение в сторе — по серверу: части/контент из истории.
     const messages = useChatStore.getState().messagesBySession['s1'] ?? []
     expect(messages).toHaveLength(1)
     expect(messages[0]!.status).toBe('completed')
@@ -103,20 +132,18 @@ describe('transportStore dispatcher: финализация шага (ADR-118 §
   it('при сетевой ошибке истории live-части сохраняются — текст шага не теряется', async () => {
     getSessionMessages.mockRejectedValue(new Error('network down'))
 
-    dispatch(makeEvent('step.started', 's1', { turnId: 't1', stepIndex: 0, messageId: 'm1' }))
-    dispatch(makeEvent('part.delta', 's1', {
-      messageId: 'm1',
-      partId: 'msg:text:0',
-      field: 'text',
-      delta: 'Запускаю команду.',
-    }))
+    startStepWithText()
     dispatch(makeEvent('step.finished', 's1', { turnId: 't1', stepIndex: 0, messageId: 'm1', status: 'completed' }))
+    dispatch(makeEvent('turn.finished', 's1', { turnId: 't1', status: 'completed' }))
 
     await vi.waitFor(() => {
       expect(getSessionMessages).toHaveBeenCalled()
     })
     // Живые части на месте — текст шага остался виден.
     expect(useChatStore.getState().partsBySession['s1']?.['m1']).toBeDefined()
+    const message = useChatStore.getState().messagesBySession['s1']!.find((m) => m.id === 'm1')!
+    expect(message.status).toBe('completed')
+    expect(message.content).toBe('')
   })
 
   it('статус шага выставляется сразу — не дожидаясь ответа getSessionMessages', async () => {
@@ -125,21 +152,14 @@ describe('transportStore dispatcher: финализация шага (ADR-118 §
       () => new Promise((resolve) => { resolveFetch = resolve }) as never,
     )
 
-    dispatch(makeEvent('step.started', 's1', { turnId: 't1', stepIndex: 0, messageId: 'm1' }))
-    dispatch(makeEvent('part.delta', 's1', {
-      messageId: 'm1',
-      partId: 'msg:text:0',
-      field: 'text',
-      delta: 'Запускаю команду.',
-    }))
+    startStepWithText()
     dispatch(makeEvent('step.finished', 's1', { turnId: 't1', stepIndex: 0, messageId: 'm1', status: 'completed' }))
+    dispatch(makeEvent('turn.finished', 's1', { turnId: 't1', status: 'completed' }))
 
-    // Запрос истории ещё в полёте — статус уже финальный: индикатор «идёт»
-    // гаснет в момент финала шага, а не после ответа `GET /messages`.
+    // Запрос истории ещё в полёте — статус уже финальный.
     const pending = useChatStore.getState().messagesBySession['s1']!.find((m) => m.id === 'm1')!
     expect(pending.status).toBe('completed')
     // Текст шага при этом виден: live-части на месте и служат фоллбеком.
-    expect(useChatStore.getState().partsBySession['s1']?.['m1']).toBeDefined()
     const view = buildPartsView(pending.parts, resolveLiveParts(livePartsOf('m1'), {
       isLive: false,
       dtoParts: pending.parts,
@@ -158,14 +178,9 @@ describe('transportStore dispatcher: финализация шага (ADR-118 §
     // Сервер сохраняет шаг асинхронно: запрос истории успешен, но записи ещё нет.
     getSessionMessages.mockResolvedValue({ session_id: 's1', messages: [] })
 
-    dispatch(makeEvent('step.started', 's1', { turnId: 't1', stepIndex: 0, messageId: 'm1' }))
-    dispatch(makeEvent('part.delta', 's1', {
-      messageId: 'm1',
-      partId: 'msg:text:0',
-      field: 'text',
-      delta: 'Запускаю команду.',
-    }))
+    startStepWithText()
     dispatch(makeEvent('step.finished', 's1', { turnId: 't1', stepIndex: 0, messageId: 'm1', status: 'completed' }))
+    dispatch(makeEvent('turn.finished', 's1', { turnId: 't1', status: 'completed' }))
 
     await vi.waitFor(() => {
       expect(getSessionMessages).toHaveBeenCalled()
@@ -180,13 +195,7 @@ describe('transportStore dispatcher: финализация шага (ADR-118 §
     // Ядро сохранило шаг (текст в dto) — tool-части в dto ещё нет.
     getSessionMessages.mockResolvedValue({ session_id: 's1', messages: [serverMessage()] })
 
-    dispatch(makeEvent('step.started', 's1', { turnId: 't1', stepIndex: 0, messageId: 'm1' }))
-    dispatch(makeEvent('part.delta', 's1', {
-      messageId: 'm1',
-      partId: 'msg:text:0',
-      field: 'text',
-      delta: 'Запускаю команду.',
-    }))
+    startStepWithText()
     // Вызов инструмента приходит в шаге (`part.updated`, id = callId).
     dispatch(makeEvent('part.updated', 's1', {
       messageId: 'm1',
@@ -208,6 +217,8 @@ describe('transportStore dispatcher: финализация шага (ADR-118 §
       call_id: 'call-1',
       result: { content: 'file.txt' },
     }))
+    // Терминал хода — здесь история и перечитывается.
+    dispatch(makeEvent('turn.finished', 's1', { turnId: 't1', status: 'completed' }))
 
     await vi.waitFor(() => {
       expect(getSessionMessages).toHaveBeenCalledWith('s1', { limit: 200 })
@@ -231,35 +242,18 @@ describe('transportStore dispatcher: финализация шага (ADR-118 §
     expect(view.toolCalls[0]!.result?.content).toBe('file.txt')
   })
 
-  it('пачка step.finished схлопывается в ≤ 2 загрузки истории, данные применяются', async () => {
-    let calls = 0
-    const resolvers: Array<(value: unknown) => void> = []
-    getSessionMessages.mockImplementation(() => {
-      calls += 1
-      return new Promise((resolve) => { resolvers.push(resolve) }) as never
-    })
-
-    dispatch(makeEvent('step.started', 's1', { turnId: 't1', stepIndex: 0, messageId: 'm1' }))
+  it('пачка step.finished не даёт перечитываний — одно на терминал хода', async () => {
+    startStepWithText('m1')
     // Tool-loop: каждый шаг хода — своё сообщение и свой финал.
     for (let i = 0; i < 5; i += 1) {
       dispatch(makeEvent('step.started', 's1', { turnId: 't1', stepIndex: i, messageId: `m${i + 1}` }))
       dispatch(makeEvent('step.finished', 's1', { turnId: 't1', stepIndex: i, messageId: `m${i + 1}`, status: 'completed' }))
     }
 
-    // Запрос уже идёт — второй не запускается (single-flight).
-    expect(calls).toBe(1)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(getSessionMessages).not.toHaveBeenCalled()
 
-    // Завершение текущего прогона запускает ровно один trailing-прогон.
-    await vi.waitFor(() => expect(resolvers.length).toBe(1))
-    resolvers[0]!({ session_id: 's1', messages: [] })
-    await vi.waitFor(() => expect(calls).toBe(2))
-    resolvers[1]!({ session_id: 's1', messages: [serverMessage()] })
-
-    await vi.waitFor(() => {
-      const message = useChatStore.getState().messagesBySession['s1']!.find((m) => m.id === 'm1')!
-      expect(message.status).toBe('completed')
-      expect(message.parts).toEqual([{ id: 'msg:text:0', type: 'text', data: 'Запускаю команду.' }])
-    })
-    expect(calls).toBeLessThanOrEqual(2)
+    dispatch(makeEvent('turn.finished', 's1', { turnId: 't1', status: 'completed' }))
+    await vi.waitFor(() => expect(getSessionMessages).toHaveBeenCalledTimes(1))
   })
 })

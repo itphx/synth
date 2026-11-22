@@ -139,14 +139,57 @@ export function resetEventSeqTracking(): void {
 }
 
 /**
- * ADR-118 §4/§5: подтянуть историю сессии и **свести** её с живым состоянием.
+ * Политика перечитывания истории сессии (ADR-118 §4).
  *
- * Загрузка истории — **single-flight** на сессию: `step.finished` приходит на
- * каждый шаг хода, а полная загрузка — тяжёлый запрос (в tool-loop из 10
- * шагов получалось 10 загрузок). Пока идёт одна, следующие запросы не
- * запускаются — вместо них помечается «нужен ещё один после завершения»
- * (trailing run). Данные применяются полностью: обещание вызывающего
- * резолвится после последнего прогона.
+ * `GET /sessions/:id/messages` на сервере читает **весь** документ сессии
+ * (замер: 14 с на истории 3829 сообщений), поэтому перечитывание — не
+ * бесплатная операция и не может быть реакцией на каждое событие хода.
+ * Правила:
+ *
+ * - **терминальные события хода** (`turn.finished`, терминальный
+ *   `stream.error` с `can_retry: false`, `streamended`/`stream_ended`) —
+ *   перечитывание нужно, но **коалесцируется** окном: см.
+ *   {@link requestHistoryRefresh} и {@link HISTORY_REFRESH_MIN_INTERVAL_MS};
+ * - **явный запрос** человека/кода (инициализация вкладки чата, кнопки,
+ *   повтор после ошибки, сжатие контекста) — {@link mergeHistory} сразу, без
+ *   окна: вызывающий ждёт результат;
+ * - **промежуточные события** хода (`step.finished`, `tool_call.*`,
+ *   `subagent.*`, `part.*`) перечитывание **не** запрашивают: контент шага
+ *   приходит догоном событий (`part.delta`/`part.updated`) и живёт в
+ *   live-частях, а сверка с историей делается один раз за ход;
+ * - точечные пути (`message.deleted`, `message.updated`) работают по `id` и
+ *   перечитывания не требуют; `session.messages.cleared` — авторитетный
+ *   снимок (`setMessages`), а не мерж (`mergeHistory`).
+ */
+
+/**
+ * Окно коалесинга перечитываний истории одной сессии, мс.
+ *
+ * Терминальные события хода приходят **пачкой**: `turn.finished` + следом
+ * `streamended`, при ошибке — `stream.error` + `turn.finished`. Без окна
+ * каждое из них запускало свой `GET /sessions/:id/messages` (на живой сессии —
+ * 113 запросов за 30 минут, а сервер на каждый такой запрос читает весь
+ * документ сессии). Окно склеивает пачку в **один** запрос.
+ *
+ * Свежесть ленты от этого не страдает: терминальные события несут всё нужное
+ * для видимого состояния (статусы/части живут в сторе), а историю перечитает
+ * следующий терминал, явный запрос (кнопка, инициализация вкладки, сжатие
+ * контекста) или реконнект. Значение — компромисс: пачка терминалов одного
+ * хода (~1 с) схлопывается, а соседние ходы (шаг tool-loop идёт секунды) друг
+ * друга не глушат.
+ */
+export const HISTORY_REFRESH_MIN_INTERVAL_MS = 1500
+
+/**
+ * ADR-118 §4/§5: **явно** подтянуть историю сессии и свести её с живым
+ * состоянием (кнопка, инициализация вкладки, повтор после ошибки, сжатие
+ * контекста). Окно коалесинга здесь не применяется — вызывающий ждёт
+ * результат.
+ *
+ * Загрузка истории — **single-flight** на сессию: пока идёт одна, следующие
+ * запросы не запускаются — вместо них помечается «нужен ещё один после
+ * завершения» (trailing run). Данные применяются полностью: обещание
+ * вызывающего резолвится после последнего прогона.
  *
  * Ключ сведения — `id` сообщения:
  * - сообщения в сторе нет — берём запись сервера как есть;
@@ -191,6 +234,12 @@ interface HistoryMergeState {
   pending: boolean
   /** Ожидающие промисы вызывающих. */
   waiters: Array<(ok: boolean) => void>
+  /**
+   * Когда последний раз **запускался** запрос истории (`Date.now()`, мс);
+   * `0` — ещё не запускался. Нужен окну коалесинга
+   * ({@link HISTORY_REFRESH_MIN_INTERVAL_MS}).
+   */
+  lastAttemptAt: number
 }
 
 const historyMergeStates = new Map<string, HistoryMergeState>()
@@ -198,14 +247,17 @@ const historyMergeStates = new Map<string, HistoryMergeState>()
 function historyMergeState(sid: string): HistoryMergeState {
   let state = historyMergeStates.get(sid)
   if (!state) {
-    state = { running: false, pending: false, waiters: [] }
+    state = { running: false, pending: false, waiters: [], lastAttemptAt: 0 }
     historyMergeStates.set(sid, state)
   }
   return state
 }
 
 /** Один прогон: загрузка истории + сведение её с живым состоянием. */
-async function fetchHistory(sid: string): Promise<boolean> {
+async function fetchHistory(sid: string, state: HistoryMergeState): Promise<boolean> {
+  // Время **попытки**, а не успеха: неудачный запрос тоже открывает окно —
+  // иначе недоступный сервер превращал бы перечитывание в цикл повторов.
+  state.lastAttemptAt = Date.now()
   try {
     const r = await synthApi.getSessionMessages(sid, { limit: MESSAGES_PAGE_LIMIT })
     applyHistoryPage(sid, r)
@@ -222,7 +274,7 @@ async function fetchHistory(sid: string): Promise<boolean> {
 async function runHistoryMergeLoop(sid: string, state: HistoryMergeState): Promise<void> {
   let ok = false
   for (;;) {
-    ok = await fetchHistory(sid)
+    ok = await fetchHistory(sid, state)
     if (!state.pending) break
     state.pending = false
   }
@@ -231,13 +283,41 @@ async function runHistoryMergeLoop(sid: string, state: HistoryMergeState): Promi
   for (const resolve of waiters) resolve(ok)
 }
 
+/**
+ * Запросить перечитывание истории по **терминальному событию хода**
+ * (`turn.finished`, терминальный `stream.error`, `streamended`).
+ *
+ * В отличие от {@link mergeHistory} (явный путь) запрос коалесцируется окном
+ * {@link HISTORY_REFRESH_MIN_INTERVAL_MS}: пачка терминальных событий одного
+ * хода даёт **один** `GET /sessions/:id/messages`. Запрос, попавший в окно,
+ * не ставится в очередь и не теряется для ленты: терминальные события уже
+ * применили статусы/части, а историю перечитает следующий терминал или явный
+ * путь.
+ */
+function requestHistoryRefresh(sid: string): void {
+  const state = historyMergeState(sid)
+  // Окно: запрос истории уже запускался меньше `HISTORY_REFRESH_MIN_INTERVAL_MS`
+  // назад — пачка терминальных событий хода даёт один запрос. Сюда же попадает
+  // и случай «загрузка ещё идёт»: её `lastAttemptAt` тоже внутри окна.
+  if (Date.now() - state.lastAttemptAt < HISTORY_REFRESH_MIN_INTERVAL_MS) return
+  void mergeHistory(sid)
+}
+
+/**
+ * Сброс состояния загрузки/коалесинга истории (тесты; между наборами оно
+ * держится модулем).
+ */
+export function __resetHistoryMergeForTests(): void {
+  historyMergeStates.clear()
+}
+
 /** Свести загруженную историю с живым состоянием стора. */
 /**
  * Применить снимок страницы истории: свести его с живым состоянием сессии и
  * обновить курсор «Загрузить старые».
  *
  * Курсор — **единая точка** обновления: сюда приходят первичная загрузка
- * сессии, `mergeHistory` (финал шага/ошибка хода/сжатие контекста) и
+ * сессии, `mergeHistory` (финал хода/ошибка хода/сжатие контекста) и
  * переподключение. Снимок последней страницы не знает про старые страницы,
  * догруженные пользователем, поэтому после первой догрузки (`expanded: true`)
  * курсор не трогается. Пока флаг не поднят, снимок — источник истины и по
@@ -257,8 +337,9 @@ export function applyHistoryPage(sid: string, response: MessageListResponse): vo
     nextBefore: typeof response.next_before === 'number' ? response.next_before : null,
     expanded: false as const,
   }
-  // No-op guard: снимок приходит на каждый `step.finished`/`mergeHistory` —
-  // не создаём новый объект (и не дёргаем перерендер ленты), если курсор тот же.
+  // No-op guard: снимок приходит на каждый `mergeHistory` (терминал хода,
+  // явный запрос) — не создаём новый объект (и не дёргаем перерендер ленты),
+  // если курсор тот же.
   if (page && page.hasMore === next.hasMore && page.nextBefore === next.nextBefore) return
   chat.setHistoryPage(sid, next)
 }
@@ -1378,7 +1459,9 @@ function queueCountsChanged(sid: string, pendingCount: number, steerCount: numbe
  * (`GET /sessions/:id/messages/:messageId`), а не всю историю: `message.delivered`
  * приходит на каждое материализованное сообщение, и полный `GET /messages` на
  * каждое событие — лишний трафик. Ошибка/404 → прежний фоллбек на полную
- * историю (`mergeHistory`; дедуп по `id`/`ord` там же).
+ * историю (`mergeHistory`; дедуп по `id`/`ord` там же). Окно коалесинга здесь
+ * **не** применяется: для старого ядра это единственный способ получить
+ * содержание сообщения — пропущенный запрос оставил бы пустой пузырь.
  */
 async function loadDeliveredMessage(
   sid: string,
@@ -2901,6 +2984,12 @@ export function createDispatcher(): EventDispatcher {
           const projectId = useSessionsStore.getState().sessions.find((s) => s.id === sid)?.project_id
           if (projectId) void useGitStore.getState().loadStatus(projectId, { force: true })
         }
+        // Сверка с историей за **ход**, а не за шаг (ADR-118 §4): терминал —
+        // единственная точка, где нужна серверная запись целиком (части и
+        // контент последних шагов, `last_error` упавшей реплики). Раньше это
+        // делал каждый `step.finished` — до 10 загрузок истории на tool-loop;
+        // окно коалесинга склеивает пачку терминалов в один запрос.
+        requestHistoryRefresh(sid)
         break
       }
 
@@ -3050,10 +3139,11 @@ export function createDispatcher(): EventDispatcher {
         // рассуждения берутся только из dto-частей (`resolveLiveParts`).
         if (!live) break
         setMessageStatus(sid, messageId, status)
-        // Сверка с историей — источник истины по **содержимению** шага (части/
-        // контент). Ошибка сети молча игнорируется: live-части остаются
-        // единственным источником текста шага.
-        void mergeHistory(sid)
+        // Перечитывания истории здесь **не** делаем: `step.finished` приходит
+        // на каждый шаг tool-loop, а `GET /messages` на сервере читает весь
+        // документ сессии (на живой сессии — 113 запросов за 30 минут).
+        // Содержимое шага живёт в live-частях (они не снимаются), а историю
+        // сверяем один раз за ход — на `turn.finished` (`requestHistoryRefresh`).
         break
       }
 
@@ -3396,6 +3486,9 @@ export function createDispatcher(): EventDispatcher {
       // (task.ts). Сообщение ребёнка сохраняется отдельно.
       case 'stream_ended':
       case 'stream.ended': {
+        // Терминал хода в канале сессии: сверяем историю (окно коалесинга не
+        // даёт пачке терминальных событий превратиться в несколько запросов).
+        requestHistoryRefresh(sid)
         break
       }
 
@@ -3484,9 +3577,11 @@ export function createDispatcher(): EventDispatcher {
         })
         // `last_error` упавшей реплики ядро пишет в историю уже после события —
         // без перечитывания стора «Повторить» не находит текущую реплику и
-        // целится в более старую с устаревшим `last_error`. Один раз на
-        // терминальную ошибку: `mergeHistory` — single-flight (не спамит).
-        void mergeHistory(sid)
+        // целится в более старую с устаревшим `last_error`. Терминальная
+        // ошибка — событие хода: перечитывание коалесцируется окном
+        // (`requestHistoryRefresh`), пачка «ошибка + `turn.finished`» даёт
+        // один запрос истории.
+        requestHistoryRefresh(sid)
         break
       }
 
@@ -4216,7 +4311,9 @@ export function createDispatcher(): EventDispatcher {
         }
         // Перечитывание истории не глотаем молча: `mergeHistory` —
         // single-flight с trailing-прогоном; при неудаче — один повтор.
-        // Значение из события остаётся фолбэком для индикатора.
+        // Значение из события остаётся фолбэком для индикатора. Это **явный**
+        // путь (ждём результат и повторяем при неудаче), поэтому окно
+        // коалесинга терминальных событий к нему не применяется.
         void mergeHistory(sid).then((ok) => (ok ? undefined : mergeHistory(sid)))
         refreshSessionFromApi(sid)
         break

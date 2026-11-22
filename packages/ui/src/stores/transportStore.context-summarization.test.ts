@@ -20,7 +20,7 @@ import type { WSEvent } from '@/lib/api/transport'
 import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
 import { i18nText } from '@/lib/i18n/text'
 import { notifyMessage } from '@/hooks/useNotification'
-import { createDispatcher } from './transportStore'
+import { __resetHistoryMergeForTests, createDispatcher } from './transportStore'
 import { useChatStore, type MessageData } from './chatStore'
 import { resetChatStore } from './testUtils'
 
@@ -64,6 +64,8 @@ async function flush(rounds = 4): Promise<void> {
 beforeEach(() => {
   vi.clearAllMocks()
   resetChatStore()
+  // Окно коалесинга истории — модульное состояние: между тестами сбрасываем.
+  __resetHistoryMergeForTests()
   getSession.mockResolvedValue({ id: SID } as never)
   getSessionMessages.mockResolvedValue({ messages: [], session_id: SID })
   useChatStore.getState().setSummarizationPending(SID, true)
@@ -267,6 +269,12 @@ describe('step.finished шага сжатия с discard', () => {
     expect(msg?.status).toBe('completed')
     // Части остаются: карточки/текст шага живут до прихода истории.
     expect(useChatStore.getState().partsBySession[SID]?.['sum-1']?.['text:0']).toBeDefined()
+    // `step.finished` историю не перечитывает (политика ADR-118 §4): запрос —
+    // на терминал хода, а не на каждый шаг tool-loop.
+    await flush()
+    expect(getSessionMessages).not.toHaveBeenCalled()
+
+    dispatch(stepEvent('turn.finished', { turnId: 't-sum', status: 'completed' }))
     await flush()
     expect(getSessionMessages).toHaveBeenCalled()
   })
