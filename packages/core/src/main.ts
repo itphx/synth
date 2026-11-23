@@ -335,6 +335,9 @@ program
       // PROP-141 (Часть B): остановить движок таймеров/будильников.
       await appHandle.stopTimerService?.();
 
+      // ADR-051 (дополнение): остановить цикл выбора лидера и отпустить лок.
+      await appHandle.stopLeader?.();
+
       // ADR-077 (шаг B2): остановить источник MCP-серверов исполнителя.
       appHandle.stopExecutorMcpSource?.();
 

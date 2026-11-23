@@ -183,7 +183,7 @@ export class PgLeader implements SchedulerLeader {
   }
 
   /** Держим ли лидерство прямо сейчас (с учётом детекта разрыва соединения). */
-  get isLeader(): boolean {
+  isLeader(): boolean {
     return this._isLeader;
   }
 

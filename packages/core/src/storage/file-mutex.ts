@@ -52,12 +52,22 @@ export class FileMutex implements Mutex {
   private _timeoutMs: number;
   /** Уникальный id этого инстанса-владельца (пишется в `owner`). */
   private _ownerId = randomUUID();
+  /**
+   * Держим ли лок по состоянию **этого** экземпляра (`tryAcquire` успелся, а
+   * `release`/`touch` ещё не увидели потерю). Источник для `FileLeader.isLeader`.
+   */
+  private _held = false;
 
   constructor(options: FileMutexOptions) {
     this._path = options.path;
     this._staleMs = options.staleMs ?? DEFAULT_STALE_MS;
     this._retryMs = options.retryMs ?? DEFAULT_RETRY_MS;
     this._timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  }
+
+  /** Держим ли лок сейчас (для лидер-выбора: перехват чужим владельцем снимает флаг). */
+  get isHeld(): boolean {
+    return this._held;
   }
 
   /** Проверка лока: статистика, `'gone'` — лок исчез, `'error'` — сбой (fail-open). */
@@ -126,6 +136,7 @@ export class FileMutex implements Mutex {
       } catch (err) {
         if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') {
           console.warn(`[FileMutex] не удалось создать лок ${this._path} (fail-open): ${String(err)}`);
+          this._held = true; // fail-open: работаем как владелец
           return true;
         }
       }
@@ -133,13 +144,17 @@ export class FileMutex implements Mutex {
       if (created) {
         // Сразу фиксируем владение: `release`/`touch` сверяют этот токен.
         await this._writeOwner();
+        this._held = true;
         return true;
       }
 
       // Лок существует — проверяем устаревание.
       const info = await this._statLock();
       if (info === 'gone') continue; // лок освобождён владельцем — повторяем захват
-      if (info === 'error') return true; // fail-open
+      if (info === 'error') {
+        this._held = true; // fail-open: работаем как владелец
+        return true;
+      }
 
       if (this._staleMs > 0 && Date.now() - info.mtimeMs > this._staleMs) {
         console.warn(`[FileMutex] лок ${this._path} устарел — перехватываем`);
@@ -149,6 +164,7 @@ export class FileMutex implements Mutex {
           console.warn(
             `[FileMutex] не удалось удалить устаревший лок ${this._path} (fail-open): ${String(err)}`,
           );
+          this._held = true;
           return true;
         }
         continue; // повторяем захват, не присваивая лок без `mkdir`
@@ -171,8 +187,12 @@ export class FileMutex implements Mutex {
   async touch(): Promise<void> {
     const owner = await this._readOwner();
     if (owner === 'error') return; // warn уже отдан в `_readOwner`
-    if (owner === 'gone') return; // лок освобождён/исчез — продлевать нечего
+    if (owner === 'gone') {
+      this._held = false; // лок освобождён/исчез — мы больше не владелец
+      return;
+    }
     if (owner.trim() !== this._ownerId) {
+      this._held = false; // лок перехвачен другим владельцем
       console.warn(`[FileMutex] лок ${this._path} принадлежит другому владельцу — heartbeat пропущен`);
       return;
     }
@@ -205,6 +225,7 @@ export class FileMutex implements Mutex {
    */
   async release(): Promise<void> {
     const owner = await this._readOwner();
+    this._held = false; // после release этот экземпляр лок не держит
     if (owner === 'error') return; // warn уже отдан в `_readOwner`
     if (owner === 'gone') return; // лок уже освобождён/перехвачен
     if (owner.trim() !== this._ownerId) {

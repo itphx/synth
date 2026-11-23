@@ -140,9 +140,9 @@ describePg('PostgreSQL advisory-локи (ADR-097)', () => {
     const b = new PgLeader({ connection: conn, name });
     try {
       expect(await a.acquire()).toBe(true);
-      expect(a.isLeader).toBe(true);
+      expect(a.isLeader()).toBe(true);
       expect(await b.acquire()).toBe(false);
-      expect(b.isLeader).toBe(false);
+      expect(b.isLeader()).toBe(false);
     } finally {
       await a.release();
       await b.release();
@@ -154,7 +154,7 @@ describePg('PostgreSQL advisory-локи (ADR-097)', () => {
     const a = new PgLeader({ connection: conn, name });
     expect(await a.acquire()).toBe(true);
     await a.release();
-    expect(a.isLeader).toBe(false);
+    expect(a.isLeader()).toBe(false);
 
     const b = new PgLeader({ connection: conn, name });
     try {

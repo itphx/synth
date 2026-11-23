@@ -2143,12 +2143,15 @@ export {
   AlwaysLeader,
   FileLeader,
   SharedLeader,
+  LeaderCoordinator,
+  DEFAULT_LEADER_RETRY_MS,
 } from './engine/scheduler/index.js';
 export type {
   ScheduleTrigger,
   SchedulerServiceDeps,
   SchedulerLeader,
   FileLeaderOptions,
+  LeaderCoordinatorOptions,
 } from './engine/scheduler/index.js';
 // PROP-141 (Часть B): движок таймеров и будильников (доставка — этап 4).
 export {

@@ -24,7 +24,8 @@ export interface SchedulerServiceDeps {
   jobRetentionDays?: number;
   /**
    * ADR-051/ADR-089: лидер-владелец тикера. По умолчанию `AlwaysLeader`
-   * (single-process). `FileLeader` — тикер стартует только у лидера.
+   * (single-process). Иначе — `LeaderCoordinator` (ретрай + heartbeat): тикер
+   * стартует всегда, но работу выполняет только текущий лидер.
    */
   leader?: SchedulerLeader;
   /** Источник времени (для тестов). */
@@ -84,6 +85,8 @@ export class SchedulerService {
   private _jobRetentionDays: number;
   private _leader: SchedulerLeader;
   private _isLeader = false;
+  /** Разовая инициализация лидера (prune + catch-up) уже выполнена. */
+  private _initDone = false;
   private _now: () => Date;
   private _onJob?: SchedulerJobMetrics;
   private _hooks?: HookBus;
@@ -109,51 +112,47 @@ export class SchedulerService {
   }
 
   /**
-   * Планирует `nextRunAt` для включённых расписаний, обрабатывает catch-up,
-   * чистит Job-историю и запускает тикер (`unref`). Повторный вызов идемпотентен.
-   * Тикер стартует только у лидера (ADR-051/ADR-089, `scheduler.leaderElection`).
+   * Запустить тикер (`unref`). Тикер создаётся **всегда**, независимо от
+   * мгновенного результата выбора лидера (ADR-051, дополнение): в multi-replica
+   * процесс может проиграть гонку за лок на старте (rolling update) и стать
+   * лидером позже — ретрай и heartbeat ведёт `LeaderCoordinator`.
+   *
+   * Работу выполняет только тот, у кого лидерство есть (`tick`); тяжёлые шаги
+   * (retention Job-истории, catch-up расписаний) — один раз при получении
+   * лидерства (`_initDone`). Повторный вызов идемпотентен.
    */
   async start(): Promise<void> {
     if (this._timer) return;
-    if (!(await this._leader.acquire())) {
-      console.warn('[scheduler] не удалось стать лидером — тикер не запущен');
-      return;
-    }
-    this._isLeader = true;
-    const now = this._now();
-
-    // Retention Job-истории — best-effort, не роняет старт сервиса.
-    if (this._jobStore) {
-      try {
-        await this._jobStore.prune(this._jobRetentionDays);
-      } catch (err) {
-        console.warn(`[scheduler] prune Job-истории не удался: ${errorMessage(err)}`);
-      }
-    }
-
-    const schedules = await this._store.list();
-    for (const schedule of schedules) {
-      if (!schedule.enabled) continue;
-      await this._catchUpOnStart(schedule, now);
+    this._initDone = false;
+    // Попытка стать лидером сразу — best-effort: у координатора это опрос (его
+    // неудача не приговор), у «голого» лока — реальный захват.
+    try {
+      this._isLeader = await this._leader.acquire();
+    } catch (err) {
+      console.warn(`[scheduler] первая попытка стать лидером не удалась: ${errorMessage(err)}`);
     }
 
     this._timer = setInterval(() => {
       void this.tick();
     }, this._tickMs);
     this._timer.unref?.();
+
+    // Немедленный тик: на single-process/file-локе лидерство уже есть, и первый
+    // проход планирует расписания сразу (без ожидания периода тика).
+    await this.tick();
   }
 
+  /**
+   * Остановить тикер. Лок лидерства **не** освобождается: его владелец —
+   * `LeaderCoordinator` (он же отпускает его в своём `stop()`); `release()`
+   * координатора для сервисов — no-op.
+   */
   stop(): void {
     if (this._timer) {
       clearInterval(this._timer);
       this._timer = undefined;
     }
-    if (this._isLeader) {
-      this._isLeader = false;
-      void this._leader.release().catch((err) => {
-        console.warn(`[scheduler] не удалось освободить лидерство: ${errorMessage(err)}`);
-      });
-    }
+    this._isLeader = false;
   }
 
   /** Список расписаний (проксирует store; `nextRunAt` актуален). */
@@ -167,10 +166,18 @@ export class SchedulerService {
    */
   async tick(at?: Date): Promise<void> {
     if (this._busy) return;
+    if (!this._refreshLeadership()) return;
     this._busy = true;
     try {
       // Heartbeat лидерства (best-effort): лок не должен протухнуть между тиками.
+      // В multi-replica основной heartbeat ведёт `LeaderCoordinator`.
       await this._leader.touch();
+      // Первый тик после получения лидерства — разовая инициализация: retention
+      // Job-истории и catch-up расписаний (ровно один раз на период лидерства).
+      if (!this._initDone) {
+        this._initDone = true;
+        await this._initOnce();
+      }
       const now = at ?? this._now();
       const schedules = await this._store.list();
       for (const schedule of schedules) {
@@ -214,6 +221,39 @@ export class SchedulerService {
     if (!schedule.enabled) return this._store.setNextRun(id, undefined);
     await this._ensureNextRun(schedule, this._now());
     return this._store.get(id);
+  }
+
+  /**
+   * Синхронизирует локальный признак лидерства с источником истины
+   * (`SchedulerLeader.isLeader`, если реализация его отдаёт — PG-лок, файловый
+   * лок, координатор). Потеря лидерства снимает `_initDone`: после возврата
+   * лидерства catch-up выполнится снова.
+   */
+  private _refreshLeadership(): boolean {
+    if (this._leader.isLeader) this._isLeader = this._leader.isLeader();
+    if (!this._isLeader && this._initDone) this._initDone = false;
+    return this._isLeader;
+  }
+
+  /**
+   * Разовая инициализация на период лидерства: retention Job-истории (best-effort)
+   * и catch-up расписаний. Ошибка prune не роняет сервис.
+   */
+  private async _initOnce(): Promise<void> {
+    const now = this._now();
+    if (this._jobStore) {
+      try {
+        await this._jobStore.prune(this._jobRetentionDays);
+      } catch (err) {
+        console.warn(`[scheduler] prune Job-истории не удался: ${errorMessage(err)}`);
+      }
+    }
+
+    const schedules = await this._store.list();
+    for (const schedule of schedules) {
+      if (!schedule.enabled) continue;
+      await this._catchUpOnStart(schedule, now);
+    }
   }
 
   /**

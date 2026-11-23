@@ -114,6 +114,12 @@ export interface BackendAppHandle {
    * shutdown — рядом с `stopScheduler`).
    */
   stopTimerService: () => void;
+  /**
+   * ADR-051 (дополнение): остановка цикла выбора лидера (на graceful shutdown —
+   * после сервисов). Координатор — единственный владелец лока, поэтому
+   * освобождение лидерства происходит здесь.
+   */
+  stopLeader: () => Promise<void> | void;
   /** ADR-089: остановка sweeper'а авто-архивации ephemeral-сессий. */
   stopEphemeralSweeper: () => void;
   /** ADR-089: остановка периодической retention-очистки журнала событий. */
@@ -494,6 +500,8 @@ export async function createBackendApp(opts: CreateBackendAppOptions = {}): Prom
       stopScheduler: () => deps.schedulerService.stop(),
       // PROP-141 (Часть B): остановка движка таймеров/будильников.
       stopTimerService: () => deps.stopTimerService(),
+      // ADR-051 (дополнение): остановка цикла выбора лидера (освобождает лок).
+      stopLeader: () => deps.stopLeader(),
       stopEphemeralSweeper: deps.stopEphemeralSweeper,
       stopEventJournalPruner: deps.stopEventJournalPruner,
       stopAnalyticsRollupPruner: deps.stopAnalyticsRollupPruner,

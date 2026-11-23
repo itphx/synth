@@ -31,6 +31,21 @@ const NOT_LEADER: SchedulerLeader = {
   release: async () => {},
 };
 
+/**
+ * Управляемый лидер: лидерство выдаётся/снимается извне (`granted`), потеря
+ * видна через `isLeader()` — как у `PgLeader`/`FileLeader`/`LeaderCoordinator`.
+ */
+function toggleLeader(granted: boolean) {
+  const state = { granted };
+  const leader: SchedulerLeader = {
+    acquire: async () => state.granted,
+    touch: async () => {},
+    release: async () => {},
+    isLeader: () => state.granted,
+  };
+  return { leader, state };
+}
+
 /** Собрать сервис поверх in-memory портов. */
 function makeService(
   opts: {
@@ -447,6 +462,78 @@ describe('TimerService: лидерство (PROP-141)', () => {
     await vi.advanceTimersByTimeAsync(10_000);
 
     expect(delivered).toHaveLength(1);
+    await service.stop();
+  });
+
+  it('лидер появился позже: просроченный таймер срабатывает ровно один раз', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-17T10:00:00.000Z'));
+
+    const { leader, state } = toggleLeader(false);
+    const { service, timers, firings, delivered } = makeService({ leader });
+    const created = await timers.create({
+      kind: 'timer',
+      comment: 'просроченный к моменту лидерства',
+      projectId: 'prj_1',
+      sessionId: 'ses_1',
+      ownerId: 'user_1',
+      repeat: { mode: 'once' },
+      firesAt: '2026-11-17T09:55:00.000Z',
+    });
+
+    // Старт не-лидером: тикер жив, но срабатываний нет.
+    await service.start();
+    expect(delivered).toHaveLength(0);
+
+    // Лок освободился — следующий тик становится лидером и выполняет догон.
+    state.granted = true;
+    await service.tick();
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]!.catchup).toBe(true);
+
+    // Повторные тики не дают второго срабатывания.
+    await service.tick();
+    await service.tick();
+    expect(delivered).toHaveLength(1);
+    expect(await firings.list(created.id, 20)).toHaveLength(1);
+    expect((await timers.get(created.id))?.status).toBe('fired');
+
+    await service.stop();
+  });
+
+  it('потеря лидерства останавливает срабатывания, возврат — возобновляет (с догоном)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-17T10:00:00.000Z'));
+
+    const { leader, state } = toggleLeader(true);
+    const { service, timers, delivered } = makeService({ leader });
+    const created = await timers.create({
+      kind: 'timer',
+      comment: 'теряем и возвращаем лидерство',
+      projectId: 'prj_1',
+      sessionId: 'ses_1',
+      ownerId: 'user_1',
+      repeat: { mode: 'once' },
+      firesAt: '2026-11-17T10:05:00.000Z',
+    });
+    await service.start();
+    expect(delivered).toHaveLength(0);
+
+    // Лидерство потеряно (разрыв соединения под advisory-локом): тик молчит.
+    state.granted = false;
+    await service.tick(new Date('2026-11-17T10:06:00.000Z'));
+    expect(delivered).toHaveLength(0);
+    expect((await timers.get(created.id))?.status).toBe('active');
+
+    // Лидерство вернулось — догон выполняет следующий тик (ровно один раз).
+    state.granted = true;
+    await service.tick(new Date('2026-11-17T10:07:00.000Z'));
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]!.catchup).toBe(true);
+
+    await service.tick(new Date('2026-11-17T10:07:30.000Z'));
+    expect(delivered).toHaveLength(1);
+
     await service.stop();
   });
 });

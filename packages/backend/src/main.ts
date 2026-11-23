@@ -26,7 +26,7 @@ try {
   console.error(err instanceof Error ? err.message : String(err));
   process.exit(1);
 }
-const { app, dataDir, port, config, auth, eventHub, queueManager, sessionManager, stopEphemeralSweeper, stopEventJournalPruner, stopAnalyticsRollupPruner, stopScheduler, stopTimerService, stopWebhookService, stopWebhookDeliveryPruner, stopMetrics, stopQuestionPruner, stopBackgroundRunPruner, stopProcessLogPruner, stopAttachmentPruner, stopMediaTempPruner, stopTerminalService } = handle;
+const { app, dataDir, port, config, auth, eventHub, queueManager, sessionManager, stopEphemeralSweeper, stopEventJournalPruner, stopAnalyticsRollupPruner, stopScheduler, stopTimerService, stopLeader, stopWebhookService, stopWebhookDeliveryPruner, stopMetrics, stopQuestionPruner, stopBackgroundRunPruner, stopProcessLogPruner, stopAttachmentPruner, stopMediaTempPruner, stopTerminalService } = handle;
 
 // ADR-090 (Ф5б-1): старт-активация установленных плагинов.
 // `plugins.lock.json` — источник истины; `plugins.executionEnabled=false`
@@ -125,6 +125,10 @@ async function gracefulShutdown(signal: string, exitCode = 0): Promise<void> {
 
   // PROP-141 (Часть B): остановить движок таймеров/будильников.
   stopTimerService();
+
+  // ADR-051 (дополнение): остановить цикл выбора лидера и отпустить лок
+  // (координатор — единственный владелец лок-а).
+  await stopLeader();
 
   // ADR-052 (этап II): остановить движок исходящих webhooks и retention-очистку.
   stopWebhookService();

@@ -112,7 +112,8 @@ export interface TimerServiceDeps {
   deliver: TimerDeliver;
   /**
    * Лидер-выбор (переиспользуется шедулер, ADR-051/ADR-089). По умолчанию
-   * `AlwaysLeader` (single-process).
+   * `AlwaysLeader` (single-process). В multi-replica — общий
+   * `LeaderCoordinator`: тикер стартует всегда, срабатывает только лидер.
    */
   leader?: SchedulerLeader;
   /** Источник времени (для тестов). */
@@ -166,6 +167,8 @@ export class TimerService {
   private _isLeader = false;
   private _started = false;
   private _busy = false;
+  /** Разовая инициализация лидера (catch-up + расписание) уже выполнена. */
+  private _initDone = false;
   private _nextTimer?: ReturnType<typeof setTimeout>;
   private _safetyTimer?: ReturnType<typeof setInterval>;
   /** Ключи срабатываний в полёте (`timerId|scheduledFor`). */
@@ -185,31 +188,40 @@ export class TimerService {
   }
 
   /**
-   * Запустить движок: стать лидером, догнать просроченное, включить таймер
-   * ближайшего срабатывания и страховочный тик. Повторный вызов идемпотентен.
+   * Запустить движок: страховочный тик ставится **всегда** (ADR-051, дополнение),
+   * независимо от мгновенного результата выбора лидера: в multi-replica процесс
+   * может проиграть гонку за лок на старте (rolling update) и стать лидером
+   * позже — ретрай и heartbeat ведёт `LeaderCoordinator`.
    *
-   * Не-лидер тик не запускает (срабатывает только владелец лок-а).
+   * Первый тик — сразу: если лидерство уже есть, он же выполняет догон
+   * просроченного и вооружает `setTimeout` на ближайшее срабатывание. Повторный
+   * вызов идемпотентен.
    */
   async start(): Promise<void> {
     if (this._started) return;
-    if (!(await this._leader.acquire())) {
-      console.warn('[timers] не удалось стать лидером — тикер не запущен');
-      return;
+    this._started = true;
+    this._initDone = false;
+    // Попытка стать лидером сразу — best-effort: у координатора это опрос (его
+    // неудача не приговор), у «голого» лока — реальный захват.
+    try {
+      this._isLeader = await this._leader.acquire();
+    } catch (err) {
+      console.warn(`[timers] первая попытка стать лидером не удалась: ${errorMessage(err)}`);
     }
-    this._isLeader = true;
-
-    await this._catchUpOnStart();
 
     this._safetyTimer = setInterval(() => {
       void this._tickInternal();
     }, TIMER_SAFETY_TICK_MS);
     this._safetyTimer.unref?.();
 
-    await this._refreshSchedule();
-    this._started = true;
+    await this._tickInternal();
   }
 
-  /** Остановить движок: снять таймеры, дождаться доставки в полёте, отпустить лидерство. */
+  /**
+   * Остановить движок: снять таймеры и дождаться доставки в полёте. Лок
+   * лидерства **не** освобождается — его владелец `LeaderCoordinator` (он же
+   * отпускает его в своём `stop()`).
+   */
   async stop(): Promise<void> {
     if (this._nextTimer) {
       clearTimeout(this._nextTimer);
@@ -220,15 +232,7 @@ export class TimerService {
       this._safetyTimer = undefined;
     }
     this._started = false;
-
-    if (this._isLeader) {
-      this._isLeader = false;
-      try {
-        await this._leader.release();
-      } catch (err) {
-        console.warn(`[timers] не удалось освободить лидерство: ${errorMessage(err)}`);
-      }
-    }
+    this._isLeader = false;
 
     const pending = this._pending;
     if (pending) {
@@ -242,11 +246,11 @@ export class TimerService {
    * Один проход по просроченным таймерам: срабатывание → доставка → запись в
    * историю → пересчёт следующего срабатывания.
    *
-   * Публичный — для тестов и для ручного прогона. Не-лидер не тикает.
+   * Публичный — для тестов и для ручного прогона. Работает только у лидера.
    */
   async tick(at?: Date): Promise<void> {
-    if (!this._isLeader) return;
     if (this._busy) return;
+    if (!this._refreshLeadership()) return;
     this._busy = true;
     const run = this._runTick(at).finally(() => {
       this._busy = false;
@@ -464,6 +468,13 @@ export class TimerService {
 
   /** Тело тика: выборка просроченных → срабатывания → пересчёт расписания. */
   private async _runTick(at?: Date): Promise<void> {
+    // Первый тик после получения лидерства: догон пропущенного, пока не были
+    // лидером (рестарт, выигранная гонка за лок позже). Ровно один раз на
+    // период лидерства — флаг снимается при потере (`_refreshLeadership`).
+    if (!this._initDone) {
+      this._initDone = true;
+      await this._catchUpOnStart();
+    }
     const now = at ?? this._clock();
     let due: Timer[];
     try {
@@ -484,6 +495,24 @@ export class TimerService {
   private async _onTimeout(): Promise<void> {
     this._nextTimer = undefined;
     await this._tickInternal();
+  }
+
+  /**
+   * Синхронизирует локальный признак лидерства с источником истины
+   * (`SchedulerLeader.isLeader`, если реализация его отдаёт). При потере
+   * лидерства снимается разовая инициализация и погашается запланированный
+   * `setTimeout` — после возврата лидерства догон выполнится снова.
+   */
+  private _refreshLeadership(): boolean {
+    if (this._leader.isLeader) this._isLeader = this._leader.isLeader();
+    if (!this._isLeader) {
+      this._initDone = false;
+      if (this._nextTimer) {
+        clearTimeout(this._nextTimer);
+        this._nextTimer = undefined;
+      }
+    }
+    return this._isLeader;
   }
 
   /** Тик со страховкой: ошибка тика не должна ронять движок. */
@@ -667,7 +696,8 @@ export class TimerService {
       this._nextTimer = undefined;
     }
 
-    // Тик живёт только у лидера — не-лидер не вооружает таймер.
+    // Тик живёт только у лидера — не-лидер не вооружает таймер (после
+    // получения лидерства расписание пересчитывается в тике).
     if (!this._isLeader) return;
 
     const nearest = active[0];

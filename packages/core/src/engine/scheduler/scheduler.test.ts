@@ -526,44 +526,77 @@ describe('SchedulerService (ADR-051 / ADR-089)', () => {
     expect(await jobStore.list()).toEqual([]);
   });
 
-  it('leader: не лидер — тикер не стартует, nextRunAt не планируется', async () => {
+  it('leader: не лидер на старте — тикер жив, catch-up выполняется при получении лидерства', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let current = new Date('2026-01-01T00:00:00Z');
     const schedule = await store.create({
-      name: 'e',
+      name: 'late',
       enabled: true,
       projectId: 'proj-1',
       every: '1h',
       target: { mode: 'bound', sessionId: 's1' },
     });
+    // Просроченное расписание (как после простоя/раскатки).
+    await store.setNextRun(schedule.id, '2026-01-01T01:00:00.000Z');
+
+    const jobStore = new JobStore({ dataDir: tmpDir });
     const { ingress, ingest } = makeIngress();
-    const leader = { acquire: vi.fn(async () => false), touch: vi.fn(async () => {}), release: vi.fn(async () => {}) };
-    const svc = new SchedulerService({ scheduleStore: store, ingress, leader });
+    // Лидерство управляемо: сначала «гонка за лок проиграна», потом лок наш.
+    let leaderNow = false;
+    const leader = {
+      acquire: vi.fn(async () => leaderNow),
+      touch: vi.fn(async () => {}),
+      release: vi.fn(async () => {}),
+      isLeader: () => leaderNow,
+    };
+    const svc = new SchedulerService({
+      scheduleStore: store,
+      ingress,
+      jobStore,
+      leader,
+      now: () => current,
+    });
 
     await svc.start();
-    expect(leader.acquire).toHaveBeenCalledOnce();
-    // Не лидер: catch-up/планирование не выполнялись.
-    expect((await store.get(schedule.id))?.nextRunAt).toBeUndefined();
-
+    // Не лидер: catch-up/планирование не выполнялись, тикер при этом жив (start вернулся).
     await svc.tick();
     expect(ingest).not.toHaveBeenCalled();
-    // touch всё равно вызывается на тике (best-effort heartbeat).
-    expect(leader.touch).toHaveBeenCalled();
+    expect(await jobStore.list({ scheduleId: schedule.id })).toEqual([]);
+    expect((await store.get(schedule.id))?.nextRunAt).toBe('2026-01-01T01:00:00.000Z');
+    // Heartbeat — забота координатора; тик не-лидера ничего не продлевает.
+    expect(leader.touch).not.toHaveBeenCalled();
+
+    // Лок освободился (старый под умер) — следующий тик становится лидером.
+    leaderNow = true;
+    current = new Date('2026-01-01T03:00:00Z');
+    await svc.tick();
+
+    const jobs = await jobStore.list({ scheduleId: schedule.id });
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({ trigger: 'catchup', status: 'skipped', reason: 'missed' });
+    expect((await store.get(schedule.id))?.nextRunAt).toBe('2026-01-01T04:00:00.000Z');
+
+    // Catch-up ровно один раз: следующий тик его не повторяет.
+    await svc.tick();
+    expect(await jobStore.list({ scheduleId: schedule.id })).toHaveLength(1);
+
+    // Штатное срабатывание по расписанию работает как раньше.
+    current = new Date('2026-01-01T04:00:00Z');
+    await svc.tick();
+    expect(ingest).toHaveBeenCalledTimes(1);
+    expect((await store.get(schedule.id))?.nextRunAt).toBe('2026-01-01T05:00:00.000Z');
 
     svc.stop();
-    // release не вызывается: лидером не были.
-    expect(leader.release).not.toHaveBeenCalled();
   });
 
-  it('leader: лидер — start/tick вызывают touch, stop — release', async () => {
-    const schedule = await store.create({
-      name: 'e',
-      enabled: true,
-      projectId: 'proj-1',
-      every: '1h',
-      target: { mode: 'bound', sessionId: 's1' },
-    });
+  it('leader: stop не освобождает лок (владелец — координатор)', async () => {
     const { ingress } = makeIngress();
-    const leader = { acquire: vi.fn(async () => true), touch: vi.fn(async () => {}), release: vi.fn(async () => {}) };
+    const leader = {
+      acquire: vi.fn(async () => true),
+      touch: vi.fn(async () => {}),
+      release: vi.fn(async () => {}),
+      isLeader: () => true,
+    };
     const svc = new SchedulerService({
       scheduleStore: store,
       ingress,
@@ -572,13 +605,12 @@ describe('SchedulerService (ADR-051 / ADR-089)', () => {
     });
 
     await svc.start();
-    expect((await store.get(schedule.id))?.nextRunAt).toBe('2026-01-01T01:00:00.000Z');
-
-    await svc.tick(new Date('2026-01-01T01:00:00Z'));
+    await svc.tick(new Date('2026-01-01T00:00:00Z'));
     expect(leader.touch).toHaveBeenCalled();
 
     svc.stop();
-    expect(leader.release).toHaveBeenCalledOnce();
+    // Лок отпускает `LeaderCoordinator` в своём `stop()`; сервис его не снимает.
+    expect(leader.release).not.toHaveBeenCalled();
   });
 });
 

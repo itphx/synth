@@ -81,6 +81,7 @@ import {
   ProjectRuleProvider, DecisionRuleProvider,
   PipelineTracker,
   SchedulerRuleProvider, SchedulerService, AlwaysLeader, FileLeader, SharedLeader,
+  LeaderCoordinator,
   // PROP-141 (Часть B): движок таймеров/будильников + правило маршрутизации.
   TimerService, TimerRuleProvider, TIMER_EVENT_SOURCE, TIMER_EVENT_TYPE,
   // PROP-141 (Часть D): сервис переноса сессии между проектами.
@@ -2633,13 +2634,35 @@ export async function createBackendDeps(
   // таймеров. Второй лок означал бы двух владельцев (тик расписаний в одной
   // реплике, таймеров — в другой), а `FileMutex` повторно не захватывается тем
   // же экземпляром. `SharedLeader` — один лок на оба тикера.
-  const sharedLeader = new SharedLeader(
-    config.synth.scheduler.leaderElection === 'file'
-      ? new FileLeader({ dataDir, tickMs: schedulerTickMs })
-      : config.synth.scheduler.leaderElection === 'postgres' && storageContext.locks
-        ? storageContext.locks.createLeader({ name: 'scheduler/leader', tickMs: schedulerTickMs })
-        : new AlwaysLeader(),
-  );
+  //
+  // ADR-051 (дополнение): выбор лидера — **периодический** процесс с ретраем и
+  // heartbeat (`LeaderCoordinator`), а не однократный `acquire()` на старте.
+  // Иначе под, проигравший гонку за advisory-лок при rolling update, оставался
+  // не-лидером навсегда: тикеров нет, ретрая нет — хотя лок уже свободен.
+  const leaderElection = config.synth.scheduler.leaderElection;
+  const leaderName =
+    leaderElection === 'postgres' && storageContext.locks
+      ? 'postgres'
+      : leaderElection === 'file'
+        ? 'file'
+        : 'always';
+  const leader = new LeaderCoordinator({
+    inner: new SharedLeader(
+      leaderElection === 'file'
+        ? new FileLeader({ dataDir, tickMs: schedulerTickMs })
+        : leaderElection === 'postgres' && storageContext.locks
+          ? storageContext.locks.createLeader({ name: 'scheduler/leader', tickMs: schedulerTickMs })
+          : new AlwaysLeader(),
+    ),
+    tickMs: schedulerTickMs,
+    name: leaderName,
+  });
+  // Старт цикла не роняет процесс: ошибка попытки — warn, дальше цикл ретраит.
+  void leader.start().catch((err) => {
+    console.warn(
+      `[leader] не удалось запустить выбор лидера: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  });
   const schedulerService = new SchedulerService({
     scheduleStore,
     ingress: eventIngress,
@@ -2670,11 +2693,11 @@ export async function createBackendDeps(
       const run = await started;
       return { runId: run.id };
     },
-    // ADR-051/ADR-089/ADR-096: тикер стартует только у лидера (default —
-    // AlwaysLeader). `file` — файловый лок на общем dataDir, `postgres` —
+    // ADR-051/ADR-089/ADR-096: лидер-выбор — `LeaderCoordinator` (ретрай +
+    // heartbeat). `file` — файловый лок на общем dataDir, `postgres` —
     // session-level advisory-lock драйвера (доступен только при PG-backend).
     // PROP-141: тот же лидер-выбор — и у шедулера, и у таймеров.
-    leader: sharedLeader,
+    leader,
   });
   // PROP-141: бэкфилл `projectId` у легаси-расписаний (идемпотентно).
   //
@@ -2739,7 +2762,7 @@ export async function createBackendDeps(
           if (result.error) throw new Error(result.error);
         },
         // PROP-141: лидер тот же, что у шедулера (второго тикера нет).
-        leader: sharedLeader,
+        leader,
         // ADR-094: метрики `synth_timer_*`.
         metrics: timerMetrics,
         // Аудит `scope:'timer'` (создание/правка/срабатывание/отмена).
@@ -2989,6 +3012,10 @@ export async function createBackendDeps(
     // (graceful shutdown — рядом с `stopScheduler`).
     timerService,
     stopTimerService: () => timerService?.stop(),
+    // ADR-051 (дополнение): остановка цикла выбора лидера — он единственный
+    // владелец лока, поэтому освобождение лок-а только здесь (graceful
+    // shutdown: после сервисов, до закрытия хранилища).
+    stopLeader: () => leader.stop(),
     /**
      * Живые (мутируемые) эффективные настройки — аксессоры, а не значения:
      * обновляются админкой в рантайме (`mountBackendRoutes`), читаются
