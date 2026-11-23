@@ -13,6 +13,7 @@
  */
 import type { Session } from '@itphx/synth-shared';
 import { DEFAULT_CONTEXT_WINDOW } from '@itphx/synth-shared';
+import { suppressDisabledTurns } from './disabled-turns.js';
 
 /**
  * ADR-119: занятость контекстного окна сессии «прямо сейчас».
@@ -46,11 +47,33 @@ export interface ContextUsageSource {
 }
 
 /**
+ * ADR-039/ADR-070: сессия с историей, из которой выключенные ходы вырезаны.
+ *
+ * `estimatePromptTokens` сам отбрасывает сообщения с флагом `disabled`, но не
+ * знает про **хвост выключенной реплики** (assistant/tool без своего флага).
+ * Именно поэтому сборка промпта (`phases/process-setup.ts`: `suppressDisabledTurns`
+ * перед `getMessagesForLlm`) видит меньше, чем оценка. Чтобы «занятость
+ * контекста» совпадала с тем, что реально уйдёт модели (и чтобы это значение
+ * можно было кэшировать в записи сессии — ADR-148 этап 5), применяем ту же
+ * функцию здесь.
+ *
+ * Нет выключенных сообщений — возвращается исходный объект (без копирования).
+ */
+function effectiveSession(session: Session): Session {
+  return session.messages.some((message) => message.disabled === true)
+    ? { ...session, messages: suppressDisabledTurns(session.messages) }
+    : session;
+}
+
+/**
  * ADR-119: посчитать занятость контекста по оптимизатору.
  *
  * Окно неизвестно (`0` или источник его не знает) → фолбэк-оценка
  * `DEFAULT_CONTEXT_WINDOW` — тот же порог, что используют триггеры сжатия
  * (значение — из shared, правило — одно на ядро и UI).
+ *
+ * Выключенные реплики (вместе с хвостом их хода) и сообщения, покрытые
+ * резюме, в оценку не входят — как и в реальный промпт (`getMessagesForLlm`).
  */
 export function computeContextUsage(
   source: ContextUsageSource,
@@ -61,7 +84,7 @@ export function computeContextUsage(
     : 0;
   const limit = window > 0 ? window : DEFAULT_CONTEXT_WINDOW;
   const rawTokens = typeof source.estimatePromptTokens === 'function'
-    ? source.estimatePromptTokens(session)
+    ? source.estimatePromptTokens(effectiveSession(session))
     : 0;
   const tokens = Number.isFinite(rawTokens) && rawTokens > 0 ? Math.round(rawTokens) : 0;
   return {
