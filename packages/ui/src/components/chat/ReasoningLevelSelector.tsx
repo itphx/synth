@@ -6,6 +6,7 @@ import { useSessionsStore } from '@/stores/sessionsStore'
 import { useI18n } from '@/lib/i18n'
 import { useDevice } from '@/hooks/useDevice'
 import { useUIStore } from '@/stores/useUIStore'
+import { useComposerSelection } from '@/lib/composerSelection'
 import { synthApi } from '@/lib/api/synthApi'
 import { Icon } from '../icon/Icon'
 import {
@@ -54,7 +55,8 @@ export function ReasoningLevelSelector({ sessionId }: { sessionId: string }) {
 
   const currentProvider = providers.find((p) => p.name === selectedProviderName)
   const availableLevels = REASONING_LEVELS_BY_PROVIDER_TYPE[currentProvider?.type ?? ''] ?? ['default', 'none']
-  const currentLevel: ReasoningLevel = (session?.settings?.reasoningLevel as ReasoningLevel | undefined) ?? 'default'
+  // Уровень — по единому правилу композера (`lib/composerSelection`).
+  const currentLevel = useComposerSelection(sessionId).reasoningLevel as ReasoningLevel
 
   /**
    * Открытие/закрытие — стабильные колбэки, как у модели и агента: одна и та же

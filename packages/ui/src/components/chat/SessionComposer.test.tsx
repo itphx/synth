@@ -227,8 +227,39 @@ describe('SessionComposer — композер сессии', () => {
     expect(vi.mocked(synthApi.enqueueMessage).mock.calls[0][1]).toBe('привет')
   })
 
-  it('«Вклинить» в очереди уходит в разрыв хода', async () => {
+  /**
+   * Регресс: агент — свойство **сессии**, а не глобальный выбор клиента.
+   * Глобальный `activeAgentId` переключается при открытии любой вкладки,
+   * поэтому сообщение, отправленное сразу после смены сессии, уходило агенту
+   * предыдущей (ответ подписан «Фиксер», части — «[лидер]»).
+   */
+  it('отправка идёт агенту сессии, а не глобально выбранному', async () => {
+    const { useAgentsStore } = await import('@/stores/agentsStore')
+    const { useSessionsStore } = await import('@/stores/sessionsStore')
+    // Глобально выбран «fixer» (как после просмотра дочерней сессии).
     act(() => {
+      useAgentsStore.getState().setActiveAgentId('fixer')
+      useSessionsStore.setState({
+        sessions: [{
+          id: SESSION,
+          name: 'Лидер',
+          parent_id: null,
+          session_origin: 'user',
+          settings: { agentRole: 'leader' },
+          pending_messages: [],
+          sticky_notes: [],
+        } as never],
+      })
+    })
+
+    const container = await mount()
+    await send(container, 'привет')
+
+    const options = vi.mocked(synthApi.enqueueMessage).mock.calls[0]?.[2] as { agentRole?: string }
+    expect(options?.agentRole).toBe('leader')
+  })
+
+  it('«Вклинить» в очереди уходит в разрыв хода', async () => {    act(() => {
       useChatStore.getState().setPendingMessages(SESSION, [{ id: 'msg-1', content: 'в очереди' }])
       useChatStore.getState().updateQueueCount(SESSION, 1)
     })

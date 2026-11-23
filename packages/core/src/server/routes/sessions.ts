@@ -4485,7 +4485,8 @@ export function createSessionRoutes(
       // фактическому состоянию (ошибка не должна ронять ручной повтор).
     }
     // Дочерняя сессия саб-агента — продолжение ведёт цикл саб-агента.
-    if (session.parentId && session.sessionOrigin === 'subagent') {
+    // Тот же предикат, что у запрета ввода (одно правило на все точки).
+    if (isSubagentChildSession(session)) {
       try {
         const started = await orchestrator.startSubagentResume(id);
         return c.json({

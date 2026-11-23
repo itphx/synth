@@ -298,8 +298,12 @@ function ChatMessageInner({
   // записи, другой писатель, потерянный metadata при мерже) иначе рисовалась
   // бы **обычной репликой пользователя** с машинным EN-текстом движка —
   // ровно то, что видел владелец (`<execution_stopped reason="output_limit" …>`).
+  // Фоллбек — по **целому** конверту (открывающий и закрывающий маркер):
+  // обычная реплика, цитирующая одну строку `<execution_stopped …>`, не должна
+  // превращаться в служебный блок.
   const stopEnvelope = isUser && typeof message.content === 'string'
     && message.content.trimStart().startsWith('<execution_stopped')
+    && message.content.includes('</execution_stopped>')
   const isExecutionStopped = isUser
     && (message.metadata?.type === 'execution_stopped' || stopEnvelope)
   // Вид автоматизации: будильник (`alarm`) — своя иконка, таймер — часы.

@@ -13,8 +13,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { SteerMode } from '@itphx/synth-shared/types'
 import { useI18n } from '@/lib/i18n'
 import { useNotification } from '@/hooks/useNotification'
-import { useAgentsStore } from '@/stores/agentsStore'
-import { useProvidersStore } from '@/stores/providersStore'
+import { composerGlobalDefaults, composerSessionSettings, resolveComposerSelection, useComposerSelection } from '@/lib/composerSelection'
 import { useChatStore, type MessageData, type QueuedMessage, type QueueState } from '@/stores/chatStore'
 import { useTransportStore } from '@/stores/transportStore'
 import { synthApi } from '@/lib/api/synthApi'
@@ -111,26 +110,33 @@ export function useSessionComposer(sessionId: string): SessionComposerController
   // Отправка заблокирована отключённым провайдером/моделью: понятная плашка
   // над композером (вместо общего тоста). Снимается при успешной отправке,
   // смене модели/провайдера и переключении сессии.
-  const selectedProviderName = useProvidersStore((s) => s.selectedProviderName)
-  const selectedModelName = useProvidersStore((s) => s.selectedModelName)
+  // Пара, показанная в композере, — по тому же правилу, что показ и отправка
+  // (`lib/composerSelection`): плашка «отправка заблокирована» должна сниматься
+  // при смене **эффективной** пары, а не глобального выбора.
+  const { provider: effectiveProvider, model: effectiveModel } = useComposerSelection(sessionId)
   const [sendBlocked, setSendBlocked] = useState<SendBlockedState | null>(null)
   useEffect(() => {
     setSendBlocked(null)
-  }, [sessionId, selectedProviderName, selectedModelName])
+  }, [sessionId, effectiveProvider, effectiveModel])
 
   // Лимиты заметок нужны для понятного текста отказа (409/400) вместо общего.
   const stickyNotesLimits = useStickyNotesLimits()
 
   const handleSend = useCallback<SessionComposerSend>(
     async (text, agentRole, mode, attachmentIds, options) => {
-      const { activeAgentId, defaultAgentId } = useAgentsStore.getState()
-      const effectiveAgentRole = agentRole || activeAgentId || defaultAgentId || undefined
+      // Показ и отправка — ОДНО правило (`lib/composerSelection`): настройки
+      // сессии → глобальный выбор. Раньше каждое из значений бралось по-своему,
+      // из-за чего отправка в окне переключения сессии уходила агенту/модели
+      // предыдущей сессии.
+      const selection = resolveComposerSelection(
+        composerSessionSettings(sessionId),
+        composerGlobalDefaults(),
+      )
 
       // Сообщение пользователя появляется в чате только когда сервер
       // начинает его обработку (event message.added из QueueProcessor)
 
       try {
-        const { selectedModelName, selectedProviderName } = useProvidersStore.getState()
         useChatStore.getState().setStreamRetry(sessionId, null)
         // ADR-115: id загруженных вложений уходят в тело запроса промпта.
         // ADR-118 §3: ответ — `202 {messageId, mode, position}`; реплика уже
@@ -141,9 +147,9 @@ export function useSessionComposer(sessionId: string): SessionComposerController
         await useTransportStore.getState().sendMessage(
           sessionId,
           text,
-          effectiveAgentRole,
-          selectedProviderName || undefined,
-          selectedModelName || undefined,
+          selection.agentRole,
+          selection.provider,
+          selection.model,
           mode,
           attachmentIds,
           options?.context,

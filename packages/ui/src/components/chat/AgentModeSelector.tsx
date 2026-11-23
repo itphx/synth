@@ -4,6 +4,7 @@ import { useAgentsStore } from '@/stores/agentsStore'
 import { useI18n } from '@/lib/i18n'
 import { useDevice } from '@/hooks/useDevice'
 import { useUIStore } from '@/stores/useUIStore'
+import { useComposerSelection } from '@/lib/composerSelection'
 import { synthApi } from '@/lib/api/synthApi'
 import { resolveColor } from '@/lib/utils'
 import { Icon } from '../icon/Icon'
@@ -24,7 +25,6 @@ interface AgentModeSelectorProps {
 
 export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
   const agents = useAgentsStore(s => s.agents)
-  const activeAgentId = useAgentsStore(s => s.activeAgentId)
   const defaultAgentId = useAgentsStore(s => s.defaultAgentId)
   const setActiveAgentId = useAgentsStore(s => s.setActiveAgentId)
   const loadAgents = useAgentsStore(s => s.loadAgents)
@@ -47,7 +47,13 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
     loadAgents(sessionId)
   }, [sessionId])
 
-  const activeAgent = agents.find((a) => a.id === activeAgentId)
+  // Показ — по единому правилу (`lib/composerSelection`): настройки сессии →
+  // глобальный выбор. Глобальный `activeAgentId` один на клиент и
+  // переключается при открытии любой вкладки, поэтому раньше после смены
+  // сессии в поле ввода показывался агент предыдущей.
+  // Фоллбек на глобальный выбор уже внутри правила — здесь только результат.
+  const shownAgentId = useComposerSelection(sessionId).agentRole
+  const activeAgent = agents.find((a) => a.id === shownAgentId)
   const defaultAgent = agents.find((a) => a.id === defaultAgentId)
 
   const sortedAgents = useMemo(() => {
@@ -87,7 +93,10 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
     closeMenu()
   }
 
-  const showResetToDefault = !searchQuery.trim() && defaultAgent && activeAgentId !== defaultAgent.id
+  // Сравниваем с **эффективным** агентом (как показывает кнопка), а не с
+  // глобальным выбором: иначе «сбросить к умолчанию» пропадала/появлялась
+  // ложно после смены вкладки.
+  const showResetToDefault = !searchQuery.trim() && defaultAgent && shownAgentId !== defaultAgent.id
 
   /**
    * Шапка с поиском — общая для дропдауна и мобильной панели.
@@ -166,7 +175,7 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
             />
           )}
           <span className="font-medium truncate">{agent.display_name}</span>
-          {activeAgentId === agent.id && (
+          {shownAgentId === agent.id && (
             <Icon name="check" className="h-3.5 w-3.5 text-primary shrink-0" />
           )}
         </div>
@@ -224,7 +233,7 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
           className={`font-medium text-xs whitespace-nowrap max-w-[12.5rem] truncate ${activeAgent?.color ? '' : 'text-foreground'}`}
           style={activeAgent?.color ? { color: resolveColor(activeAgent.color) } : undefined}
         >
-          {activeAgent?.display_name || activeAgentId || 'Agent'}
+          {activeAgent?.display_name || shownAgentId || 'Agent'}
         </span>
       )}
     </>
@@ -237,14 +246,14 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
   const tooltipText = agentTooltipText({
     displayName: activeAgent?.display_name,
     description: activeAgent?.description,
-    fallbackName: activeAgentId,
+    fallbackName: shownAgentId,
   })
   /** Строки для общего тултипа: имя — обычное, описание — приглушённое. */
   const tooltipLines = JSON.stringify(
     agentTooltipLines({
       displayName: activeAgent?.display_name,
       description: activeAgent?.description,
-      fallbackName: activeAgentId,
+      fallbackName: shownAgentId,
     }),
   )
 
@@ -257,7 +266,7 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
       <button
         ref={triggerRef}
         className="model-selector-trigger flex shrink-0 items-center gap-1.5 cursor-pointer hover:opacity-70 min-w-0"
-        aria-label={activeAgent?.display_name || activeAgentId || t('chat.modelControls.searchAgents')}
+        aria-label={activeAgent?.display_name || shownAgentId || t('chat.modelControls.searchAgents')}
         title={tooltipText || undefined}
         data-title-tip-lines={tooltipLines}
       >
@@ -298,7 +307,7 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
           ref={triggerRef}
           type="button"
           className={`model-selector-trigger flex shrink-0 items-center gap-1.5 cursor-pointer hover:opacity-70 min-w-0${triggerOpen.className ? ` ${triggerOpen.className}` : ''}`}
-          aria-label={activeAgent?.display_name || activeAgentId || t('chat.modelControls.searchAgents')}
+          aria-label={activeAgent?.display_name || shownAgentId || t('chat.modelControls.searchAgents')}
           aria-haspopup="menu"
           aria-expanded={open}
           title={tooltipText || undefined}

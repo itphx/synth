@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { SessionMode } from '@itphx/synth-shared'
+import { useComposerSelection } from '@/lib/composerSelection'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useI18n } from '@/lib/i18n'
 import { useDevice } from '@/hooks/useDevice'
@@ -43,8 +44,8 @@ export function PlanActModeToggle({ sessionId }: { sessionId: string }) {
   const centralNarrow = useUIStore((s) => s.centralNarrow)
   const isMobile = deviceType !== 'desktop' || centralNarrow
   const { notify } = useNotification()
-  const sessionMode = useSessionsStore((s) => s.sessions.find((ses) => ses.id === sessionId)?.mode)
-  const modeApplicable = useSessionsStore((s) => s.sessions.find((ses) => ses.id === sessionId)?.mode_applicable ?? true)
+  // Режим — из единого правила композера (`lib/composerSelection`).
+  const { mode: sessionMode, modeApplicable } = useComposerSelection(sessionId)
   const [mode, setMode] = useState<SessionMode>('act')
   const [busy, setBusy] = useState(false)
 

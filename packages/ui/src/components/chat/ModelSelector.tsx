@@ -5,6 +5,7 @@ import { useProvidersStore } from '@/stores/providersStore'
 import { useI18n } from '@/lib/i18n'
 import { useDevice } from '@/hooks/useDevice'
 import { useUIStore } from '@/stores/useUIStore'
+import { useComposerSelection } from '@/lib/composerSelection'
 import { synthApi } from '@/lib/api/synthApi'
 import { ProviderIcon } from '@/components/admin/ProviderIcon'
 import { Icon } from '../icon/Icon'
@@ -50,8 +51,11 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
    */
   const revision = useProvidersStore(s => s.revision)
   const modelsError = useProvidersStore(s => s.modelsError)
-  const selectedProviderName = useProvidersStore(s => s.selectedProviderName)
-  const selectedModelName = useProvidersStore(s => s.selectedModelName)
+  // Пара — по единому правилу (`lib/composerSelection`): настройки сессии →
+  // глобальный выбор (фоллбек для новой/незагруженной сессии).
+  const composerSelection = useComposerSelection(sessionId)
+  const selectedProviderName = composerSelection.provider ?? ''
+  const selectedModelName = composerSelection.model ?? ''
   const setSelectedProvider = useProvidersStore(s => s.setSelectedProvider)
   const setSelectedModel = useProvidersStore(s => s.setSelectedModel)
   const favorites = useProvidersStore(s => s.favorites)

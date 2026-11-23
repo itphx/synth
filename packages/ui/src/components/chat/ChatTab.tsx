@@ -258,6 +258,7 @@ export function ChatTab({ tab }: ChatTabProps) {
   const storeSessionOrigin = useSessionsStore(
     (s) => s.sessions.find((sess) => sess.id === sessionId)?.session_origin ?? null,
   )
+
   // Приоритет — стор: если список знает сессию, его `session_origin`
   // главнее. Локальное состояние — фоллбек для сессии вне списка
   // (свежая/удалённая/ещё не загруженная). Логическое ИЛИ здесь неверно:
@@ -336,6 +337,13 @@ export function ChatTab({ tab }: ChatTabProps) {
           // в истории нет, и без этого ход не восстановить (нет индикатора,
           // «Стоп» и `ctrl+b`).
           restoreLiveTurnFromSession(sessionId, session)
+          // Глобальный выбор пары/агента — **память «последнего
+          // использованного»**, а не источник истины для этой вкладки: показ и
+          // отправка берут значения из настроек сессии через
+          // `lib/composerSelection`. Запись нужна только чтобы новая сессия
+          // (без своих настроек) стартовала с осмысленной парой. Не переносить
+          // сюда логику выбора — иначе снова получим протекание между
+          // вкладками.
           const s = session?.settings as Record<string, unknown> | undefined
           if (s) {
             const { setSelectedProvider, setSelectedModel } = useProvidersStore.getState()
