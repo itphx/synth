@@ -83,6 +83,22 @@ advisory-локах (`PgMutex`/`PgLeader`, `StorageContext.locks`), обслуж
 манифесте расширений (ADR-097) и установка сторонних драйверов-хранилищ
 (сейчас in-tree-драйвер из коробки).
 
+**Точечные факты истории без загрузки документа (ADR-148 этап 4).** Кроме `loadMeta`/`getMessagesPage`
+порт сессий отдаёт `getMessageById` (`WHERE session_id=$1 AND id=$2 ORDER BY seq LIMIT 1`),
+`countMessages` (`COUNT(*)` + `EXISTS` одним запросом), `sumMediaBytes` (агрегат по
+`jsonb_array_elements(parts)`: `type IN ('image','audio','video','file')` и `data->'blobPath'` —
+строка; `size` не число → 0) и `getMessagesTail(n)` (`ORDER BY seq DESC LIMIT n` + разворот, потолок
+`MESSAGES_TAIL_MAX=1000`). Все — **чтения**: без `withTransaction`/`_lockSession` (advisory-лок нужен
+только записи).
+
+**`loadExtras` (ADR-148 этап 5)** — child-наборы сессии (`session_references ORDER BY ordinal`,
+`sticky_notes ORDER BY created_at, id`) для сводки `GET /:id` и `/notes`: `loadMeta` их **не** отдаёт
+(«расширять — отдельным решением»), а сводка без них меняет DTO.
+
+**Кэш занятости контекста** — колонки `sessions.context_tokens`/`context_window` (миграция
+`039_session_context_usage`, nullable: `NULL` = кэша нет, значение считается по истории). Пишут только
+финализация хода и успешная компактизация (`mutateMeta`); читает сериализатор сводки.
+
 **Порт инвентаря worktree'ов** (`WorktreeRepository`, ADR-114) — **реализован**:
 `ports/worktrees.ts`, generic-таблица `documents` (`kind='worktree'`, ключ — `id`
 записи, значение — запись целиком); **новая миграция не нужна** (`kind` — свободный
