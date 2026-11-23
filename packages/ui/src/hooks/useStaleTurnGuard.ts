@@ -1,6 +1,8 @@
 import { useEffect } from 'react'
 import { synthApi } from '@/lib/api/synthApi'
+import type { SessionData } from '@/lib/api/synthApi'
 import { useChatStore } from '@/stores/chatStore'
+import { useSessionsStore } from '@/stores/sessionsStore'
 import { closeHungTurn, sessionSilenceMs } from '@/stores/transportStore'
 
 /**
@@ -39,6 +41,8 @@ export const STALE_TURN_TIMEOUT_MS = 180_000
 
 /** Минимальный снимок DTO сессии, нужный сторожу (подмножество `SessionData`). */
 interface SessionActivitySnapshot {
+  /** Идентификатор сессии — по нему снимок ложится в `sessionsStore`. */
+  id?: string
   activity?: { type?: string } | null
   status?: { blocked?: string | null } | null
 }
@@ -48,6 +52,32 @@ export interface StaleTurnGuardDeps {
   getSession?: (sessionId: string) => Promise<SessionActivitySnapshot>
   /** Часы (тесты подменяют fake timers через `vi.setSystemTime`). */
   now?: () => number
+}
+
+/**
+ * Записать серверный снимок «хода нет» в `sessionsStore`.
+ *
+ * Зачем: точка статуса и цвет названия в левом дереве считаются из **DTO
+ * сессии** (`activity`, `status.last_turn`) плюс живых счётчиков. Сторож уже
+ * знает, что сервер закончил ход, но без записи снимка в стор `activity: busy`
+ * и старый `last_turn` живут до следующего перечитывания списка — точка
+ * «висит», жёлтый/зелёный не появляется (репорт владельца).
+ *
+ * Пишем только **существующую** запись (её строка и рисуется в дереве):
+ * частичный снимок из чужого/отфильтрованного списка не должен добавлять в
+ * стор новую сессию. Без `id` (минимальный снимок в тестах и у старых
+ * бэкендов) писать нечего. Ошибка записи глушится: закрытие хода важнее.
+ */
+function applyIdleSnapshot(sessionId: string, snapshot: SessionActivitySnapshot): void {
+  try {
+    const { id } = snapshot
+    if (!id) return
+    const known = useSessionsStore.getState().sessions.some((s) => s.id === sessionId)
+    if (!known) return
+    useSessionsStore.getState().upsertSession(snapshot as unknown as SessionData)
+  } catch {
+    /* стор — уточнение: ход уже закрыт, падать из-за него не нужно */
+  }
 }
 
 /**
@@ -63,7 +93,8 @@ export interface StaleTurnGuardDeps {
  * (события хода не приходят; события фоновой работы тишину не сбрасывают):
  *
  * 1. спрашиваем сервер (`GET /sessions/:id`) — `activity.type === 'idle'` и
- *    пустой `status.blocked` означают «хода нет»: закрываем ход;
+ *    пустой `status.blocked` означают «хода нет»: закрываем ход **и** кладём
+ *    серверный снимок в `sessionsStore` (см. {@link applyIdleSnapshot});
  * 2. если запрос не удался, а тишина больше {@link STALE_TURN_TIMEOUT_MS} —
  *    закрываем ход по таймауту, без сети.
  *
@@ -82,8 +113,11 @@ export async function runStaleTurnGuardTick(deps: StaleTurnGuardDeps = {}): Prom
     if (sessionSilenceMs(sid, now()) <= STALE_TURN_SILENCE_MS) continue
     let idle = false
     let failed = false
+    // Серверный снимок нужен и для решения, и для записи в стор (см. ниже).
+    let snapshot: SessionActivitySnapshot | null = null
     try {
       const session = await getSession(sid)
+      snapshot = session ?? null
       const activityType = session?.activity?.type
       const blocked = session?.status?.blocked
       // `idle` без ожидания подтверждения — сервер считает ход законченным.
@@ -94,6 +128,9 @@ export async function runStaleTurnGuardTick(deps: StaleTurnGuardDeps = {}): Prom
     // За время запроса могли прийти события хода (тик асинхронный) — пересчитываем.
     const silence = sessionSilenceMs(sid, now())
     if (idle) {
+      // Ход закрыт — и сразу пишем серверный снимок: иначе точка статуса и цвет
+      // названия в дереве живут по старым данным до перечитывания списка.
+      if (snapshot) applyIdleSnapshot(sid, snapshot)
       closeHungTurn(sid, 'stopped', 'сторож: сервер сообщает activity=idle')
       continue
     }

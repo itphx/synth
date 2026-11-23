@@ -177,16 +177,17 @@ describe('sessionBadgeState: ошибка последнего хода', () => 
     })
   })
 
-  it('ошибка при activity=busy — тоже не красный; точка статичная (busy)', () => {
-    // Сервер сообщает о работе, но живого подтверждения нет: точка `busy` без
-    // мигания — мигание по залипшему серверному `activity` не имеет конца.
+  it('ошибка при activity=busy — тоже не красный, но и точки нет', () => {
+    // Сервер сообщает о работе, но живого подтверждения нет: статичной точки
+    // «busy» больше нет вовсе — именно она висела после окончания работы
+    // (репорт владельца). Точка мигает только по живому стриму хода.
     const session = makeSession({
       status: { blocked: null, last_turn: { outcome: 'error', at: TURN_AT } },
       activity: { type: 'busy', turnId: 'turn-1', streamId: 'stream-1' },
     })
     expect(state(session)).toEqual({
       labelTone: 'neutral',
-      dot: 'busy',
+      dot: null,
       ariaKey: 'leftPanel.streaming',
     })
   })
@@ -204,16 +205,7 @@ describe('sessionBadgeState: ошибка последнего хода', () => 
   })
 })
 
-describe('sessionBadgeState: штатные исходы не красятся', () => {
-  for (const outcome of ['limit', 'stopped', 'cancelled'] as const) {
-    it(`${outcome} — нейтраль без точки и без подписи`, () => {
-      const session = makeSession({
-        status: { blocked: null, last_turn: { outcome, reason: 'steps_limit', at: TURN_AT } },
-      })
-      expect(state(session)).toEqual({ labelTone: 'neutral', dot: null, ariaKey: '' })
-    })
-  }
-
+describe('sessionBadgeState: нейтральные состояния', () => {
   it('пустая сессия (нет last_turn) — нейтраль', () => {
     expect(state(makeSession())).toEqual({ labelTone: 'neutral', dot: null, ariaKey: '' })
   })
@@ -233,6 +225,104 @@ describe('sessionBadgeState: штатные исходы не красятся',
       labelTone: 'neutral',
       dot: null,
       ariaKey: '',
+    })
+  })
+})
+
+describe('sessionBadgeState: активность прекратилась, исход не просмотрен (жёлтый)', () => {
+  // Смысл жёлтого: «ход закончился, а ты его итог ещё не видел». Снимается
+  // меткой `ackedTurnKey` (её ставит открытие чата сессии) или новым ходом.
+  for (const outcome of ['limit', 'stopped', 'cancelled'] as const) {
+    it(`${outcome} без отметки — warning без точки`, () => {
+      const session = makeSession({
+        status: { blocked: null, last_turn: { outcome, reason: 'steps_limit', at: TURN_AT } },
+      })
+      expect(state(session)).toEqual({
+        labelTone: 'warning',
+        dot: null,
+        ariaKey: 'leftPanel.activityStopped',
+      })
+    })
+  }
+
+  it('completed с открытым todo — warning (работа не закрыта)', () => {
+    const session = makeSession({
+      status: { blocked: null, last_turn: { outcome: 'completed', at: TURN_AT } },
+      todos: [{ id: 't1', content: 'доделать', status: 'in_progress', priority: 'medium' }],
+    })
+    expect(state(session)).toEqual({
+      labelTone: 'warning',
+      dot: null,
+      ariaKey: 'leftPanel.activityStopped',
+    })
+  })
+
+  it('completed с закрытыми todo — зелёный, а не жёлтый (приоритет зелёного)', () => {
+    const session = makeSession({
+      status: { blocked: null, last_turn: { outcome: 'completed', at: TURN_AT } },
+      todos: [{ id: 't1', content: 'сделано', status: 'completed', priority: 'high' }],
+    })
+    expect(state(session)).toEqual({
+      labelTone: 'success',
+      dot: null,
+      ariaKey: 'leftPanel.workCompleted',
+    })
+  })
+
+  it('error остаётся красным (красный выше жёлтого)', () => {
+    const session = makeSession({
+      status: { blocked: null, last_turn: { outcome: 'error', at: TURN_AT } },
+    })
+    expect(state(session).labelTone).toBe('error')
+  })
+
+  it('отметка «просмотрено» снимает жёлтый', () => {
+    const session = makeSession({
+      status: { blocked: null, last_turn: { outcome: 'stopped', at: TURN_AT } },
+    })
+    expect(state(session, makeLive(), turnKey({ outcome: 'stopped', at: TURN_AT }))).toEqual({
+      labelTone: 'neutral',
+      dot: null,
+      ariaKey: '',
+    })
+  })
+
+  it('отметка от другого хода жёлтый не снимает', () => {
+    const session = makeSession({
+      status: { blocked: null, last_turn: { outcome: 'stopped', at: TURN_AT } },
+    })
+    expect(state(session, makeLive(), turnKey({ outcome: 'stopped', at: '2025-12-31T23:59:00.000Z' }))
+      .labelTone).toBe('warning')
+  })
+
+  it('дочерняя сессия не желтеет (как и не зеленеет)', () => {
+    const session = makeSession({
+      parent_id: 'parent-1',
+      status: { blocked: null, last_turn: { outcome: 'limit', at: TURN_AT } },
+    })
+    expect(state(session)).toEqual({ labelTone: 'neutral', dot: null, ariaKey: '' })
+  })
+
+  it('идёт работа — жёлтого нет (точка/tone про процесс)', () => {
+    const session = makeSession({
+      status: { blocked: null, last_turn: { outcome: 'limit', at: TURN_AT } },
+      activity: { type: 'busy', turnId: 'turn-1' },
+    })
+    expect(state(session)).toEqual({
+      labelTone: 'neutral',
+      dot: null,
+      ariaKey: 'leftPanel.streaming',
+    })
+  })
+
+  it('остановка очереди важнее жёлтого (нужен человек)', () => {
+    const session = makeSession({
+      status: { blocked: null, queue_stopped: true, last_turn: { outcome: 'stopped', at: TURN_AT } },
+    })
+    expect(state(session)).toEqual({
+      labelTone: 'caution',
+      dot: 'attention',
+      ariaKey: 'leftPanel.attentionNeeded',
     })
   })
 })
@@ -266,15 +356,15 @@ describe('sessionBadgeState: завершённая работа', () => {
     expect(state(session).labelTone).toBe('success')
   })
 
-  it('открытый todo (pending/in_progress) — нейтраль, не зелёный', () => {
+  it('открытый todo (pending/in_progress) — жёлтый, не зелёный', () => {
     for (const status of ['pending', 'in_progress'] as const) {
       const session = completed({
         todos: [{ id: 't1', content: 'работа', status, priority: 'medium' }],
       })
       expect(state(session), `status=${status}`).toEqual({
-        labelTone: 'neutral',
+        labelTone: 'warning',
         dot: null,
-        ariaKey: '',
+        ariaKey: 'leftPanel.activityStopped',
       })
     }
   })
@@ -417,22 +507,32 @@ describe('sessionBadgeState: очередь и текущая работа', () 
     })
   })
 
-  it('activity=busy без локального хода — статичная точка busy (не мигает)', () => {
+  it('activity=busy без локального хода — точки нет (статичная точка отменена)', () => {
     // Ключевой сценарий бага: сервер отдаёт `busy` (мёртвый/зависший ход), а
-    // живого подтверждения нет (`live.streaming === false`).
+    // живого подтверждения нет (`live.streaming === false`). Раньше здесь была
+    // статичная точка `busy` — она и «висела» после окончания работы.
     const session = makeSession({ activity: { type: 'busy', turnId: 'turn-1' } })
     expect(state(session)).toEqual({
       labelTone: 'neutral',
-      dot: 'busy',
+      dot: null,
       ariaKey: 'leftPanel.streaming',
     })
   })
 
-  it('activity=retry (backoff после сбоя) — работа идёт, но без живого подтверждения — busy', () => {
+  it('activity=retry (backoff после сбоя) — работа идёт, но без живого подтверждения — без точки', () => {
     const session = makeSession({ activity: { type: 'retry', streamId: 'stream-1' } })
     expect(state(session)).toEqual({
       labelTone: 'neutral',
-      dot: 'busy',
+      dot: null,
+      ariaKey: 'leftPanel.streaming',
+    })
+  })
+
+  it('activity=busy + живой стрим — busy-live (мигает)', () => {
+    const session = makeSession({ activity: { type: 'busy', turnId: 'turn-1' } })
+    expect(state(session, makeLive({ streaming: true }))).toEqual({
+      labelTone: 'neutral',
+      dot: 'busy-live',
       ariaKey: 'leftPanel.streaming',
     })
   })

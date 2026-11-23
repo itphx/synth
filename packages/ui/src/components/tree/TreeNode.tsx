@@ -19,10 +19,13 @@ const iconSizeMap = { sm: 'h-3.5 w-3.5', md: 'h-4 w-4' } as const
  * иную семантику — «очередь зависла», и в ряде тем он не оранжевый).
  *
  * Анимация (`animate-notification-blink`) — только у *живых* состояний:
- * `busy-live` (ход реально идёт) и `approval` (нужен человек). `busy` —
- * «сервер говорит busy, но живого подтверждения нет» — статичная: мигание по
- * залипшему серверному `activity` не имеет конца (репорт владельца).
- * `attention` («работа стоит, нужен „Продолжить“») — тоже статичная.
+ * `busy-live` (ход реально идёт) и `approval` (нужен человек). Легаси `busy`
+ * («сервер говорит busy, но живого подтверждения нет») — статичная: мигание по
+ * залипшему серверному `activity` не имеет конца (репорт владельца). Модель
+ * бейджа (`sessionBadgeState`) это значение больше **не отдаёт** — у состояния
+ * без живого подтверждения точки нет вовсе; легаси оставлено для внешних
+ * вызовов дерева. `attention` («работа стоит, нужен „Продолжить“») — тоже
+ * статичная.
  */
 const statusClassName: Record<TreeStatus, string> = {
   'busy-live': 'bg-status-info animate-notification-blink',
@@ -44,8 +47,9 @@ const statusClassName: Record<TreeStatus, string> = {
  */
 const statusLabelKey: Record<TreeStatus, string> = {
   'busy-live': 'leftPanel.streaming',
-  // «Сервер сообщает о работе» — тот же смысл для скринридера («идёт генерация»),
-  // но точка статичная: подпись врёт меньше, чем вечное мигание.
+  // «Сервер сообщает о работе» — легаси-значение: модель бейджа его больше не
+  // отдаёт (точки без живого подтверждения нет), но внешние вызовы дерева
+  // могли передавать прежнее имя — подпись и поведение не ломаем.
   busy: 'leftPanel.streaming',
   attention: 'leftPanel.attentionNeeded',
   streaming: 'leftPanel.streaming',
@@ -63,10 +67,17 @@ const statusLabelKey: Record<TreeStatus, string> = {
  * Только токены темы: палитра Tailwind (`orange-400` и пр.) в статусах дерева
  * не используется. `neutral` — пустая строка: тон не перебивает VCS-цвет,
  * мутность и обычный текст.
+ *
+ * `warning` — «активность прекратилась, исход не просмотрен»: токен
+ * `--status-attention` — жёлтый **текстовый** токен (4,6:1 на песочной панели
+ * светлой темы и 11:1 в тёмной). `--status-notice` для текста не годится:
+ * на панели светлой темы контраст 2,2:1. Не путать с `caution` — тот оранжевый
+ * (`--status-caution`) и значит «требуется действие человека».
  */
 const labelToneClassName: Record<SessionLabelTone, string> = {
   neutral: '',
   caution: 'text-status-caution',
+  warning: 'text-status-attention',
   error: 'text-status-error',
   success: 'text-status-success',
 }
@@ -255,6 +266,16 @@ export function TreeNode({
   const hasHoverActions = actionButtons.length > 0 || hasContextMenu
   const hasSubtitle = !!subtitle
   const [menuOpen, setMenuOpen] = useState(false)
+  // Правая группа строки: действия, триггер «⋮» и статусная точка. Раньше точка
+  // жила отдельным элементом на уровне строки (`ml-auto`), а при наличии
+  // подписи (второй строки) строка рендерится с `items-start` — точка уезжала
+  // к верху и не совпадала по вертикали с кнопками (репорт владельца).
+  // Один кластер с `items-center` выравнивает их по центру относительно друг
+  // друга, а строка по-прежнему остаётся `items-start` при наличии подписи.
+  const showActionCluster = !selectionMode && !isRenaming && hasHoverActions
+  const showContextMenu = !selectionMode && !isRenaming && hasContextMenu
+  const showStatusDot = !!status && !isRenaming
+  const showRightCluster = showActionCluster || showContextMenu || showStatusDot
 
   return (
     <div
@@ -385,43 +406,55 @@ export function TreeNode({
         <span className="text-xs text-muted-foreground shrink-0 group-hover:hidden">{count}</span>
       )}
 
-      {!selectionMode && !isRenaming && hasHoverActions && (
-        <div className="shrink-0 flex items-center gap-1">
-          {alwaysVisibleButtons.map((action) => (
-            <ActionButton key={action.id} action={action} alwaysVisible />
-          ))}
-          {actionButtons.map((action) => (
-            <ActionButton key={action.id} action={action} alwaysVisible={false} />
-          ))}
-        </div>
-      )}
+      {/*
+        Правая полоса: действия, триггер «⋮» и статусная точка. `min-h-4` —
+        фиксированная высота полосы (16px, как у кнопки «⋮»). Без неё скрытые
+        до наведения кнопки (`hidden group-hover:*`) выпадают из потока, кластер
+        сжимается до высоты точки (8px), и точка «прыгает» вверх на 4px при
+        появлении кнопки: без наведения она выше, с наведением — на месте.
+        С `min-h-4` центр точки всегда один и тот же.
+      */}
+      {showRightCluster && (
+        <div className="ml-auto flex min-h-4 shrink-0 items-center gap-1">
+          {showActionCluster && (
+            <>
+              {alwaysVisibleButtons.map((action) => (
+                <ActionButton key={action.id} action={action} alwaysVisible />
+              ))}
+              {actionButtons.map((action) => (
+                <ActionButton key={action.id} action={action} alwaysVisible={false} />
+              ))}
+            </>
+          )}
 
-      {!selectionMode && !isRenaming && hasContextMenu && (
-        <div className={cn('shrink-0', menuOpen ? 'block' : 'hidden group-hover:block')}>
-          <ContextMenu
-            open={menuOpen}
-            onOpenChange={setMenuOpen}
-            trigger={
-              <button
-                onClick={(e) => e.stopPropagation()}
-                className="flex h-4 w-4 items-center justify-center rounded text-muted-foreground hover:text-foreground"
-              >
-                <Icon name="more-2" className="h-3.5 w-3.5" />
-              </button>
-            }
-            items={contextItems}
-            align="end"
-          />
-        </div>
-      )}
+          {showContextMenu && (
+            <div className={cn('shrink-0', menuOpen ? 'block' : 'hidden group-hover:block')}>
+              <ContextMenu
+                open={menuOpen}
+                onOpenChange={setMenuOpen}
+                trigger={
+                  <button
+                    onClick={(e) => e.stopPropagation()}
+                    className="flex h-4 w-4 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+                  >
+                    <Icon name="more-2" className="h-3.5 w-3.5" />
+                  </button>
+                }
+                items={contextItems}
+                align="end"
+              />
+            </div>
+          )}
 
-      {status && !isRenaming && (
-        <span
-          className={cn('ml-auto h-2 w-2 shrink-0 rounded-full', statusClassName[status])}
-          role="img"
-          aria-label={statusLabel}
-          title={statusLabel}
-        />
+          {status && !isRenaming && (
+            <span
+              className={cn('h-2 w-2 shrink-0 rounded-full', statusClassName[status])}
+              role="img"
+              aria-label={statusLabel}
+              title={statusLabel}
+            />
+          )}
+        </div>
       )}
     </div>
   )

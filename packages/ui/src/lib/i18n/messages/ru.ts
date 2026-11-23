@@ -1117,6 +1117,7 @@ export const dict = {
   'leftPanel.answerReady': 'Ответ готов',
   'leftPanel.executionFailed': 'ошибка выполнения',
   'leftPanel.workCompleted': 'работы завершены',
+  'leftPanel.activityStopped': 'работа остановилась',
   'leftPanel.blocked': 'Заблокировано',
   'leftPanel.notifications': '{count} уведом.',
   'leftPanel.showMore': 'Показать ещё {count}',

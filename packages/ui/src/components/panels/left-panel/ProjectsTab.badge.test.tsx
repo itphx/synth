@@ -433,20 +433,35 @@ describe('ProjectsTab — просмотрено и новый ход', () => {
   })
 })
 
-describe('ProjectsTab — штатные исходы нейтральны', () => {
+describe('ProjectsTab — активность прекратилась, исход не просмотрен (жёлтый)', () => {
   for (const outcome of ['limit', 'stopped', 'cancelled'] as const) {
-    it(`${outcome}: без цвета и без точки`, async () => {
+    it(`${outcome}: жёлтое название, точки нет`, async () => {
       setSessions([sessionWithTurn('s1', outcome)])
       const container = await renderTree()
 
       const node = sessionNode(container, 's1')
       const label = labelSpan(node, 's1')!
-      expect(label.classList.contains('text-foreground')).toBe(true)
-      expect(label.classList.contains('text-status-error')).toBe(false)
-      expect(label.classList.contains('text-status-success')).toBe(false)
+      // Токен темы `--status-attention` (жёлтый текст) — только он, не `caution`/оранжевый.
+      expect(label.classList.contains('text-status-attention')).toBe(true)
+      expect(label.classList.contains('text-status-caution')).toBe(false)
+      expect(label.classList.contains('text-foreground')).toBe(false)
+      // Смысл не только в цвете: подпись на самом названии.
+      expect(label.getAttribute('title')).toBe('s1 — activity stopped')
       expect(statusDot(node)).toBeNull()
     })
   }
+
+  it('просмотрено → жёлтого нет', async () => {
+    setSessions([sessionWithTurn('s1', 'stopped')])
+    useNotificationStore.setState({
+      ackedTurnBySession: { s1: turnKey({ outcome: 'stopped', at: TURN_AT })! },
+    })
+    const container = await renderTree()
+
+    const label = labelSpan(sessionNode(container, 's1'), 's1')!
+    expect(label.classList.contains('text-status-attention')).toBe(false)
+    expect(label.classList.contains('text-foreground')).toBe(true)
+  })
 
   it('сессия без last_turn (legacy) — нейтраль', async () => {
     setSessions([session('s1')])
@@ -542,12 +557,13 @@ describe('ProjectsTab — «требуется действие» остаётс
 })
 
 /**
- * Регресс владельца: индикатор «идёт работа» мигал, хотя активности не было.
+ * Регресс владельца: индикатор «идёт работа» мигал, хотя активности не было, а
+ * после окончания работы статичная точка «busy» продолжала висеть в дереве.
  *
- * Мигание — только по **живому** подтверждению (`live.streaming` И тишина не
- * больше `STALE_TURN_SILENCE_MS`). Серверный `activity: busy` при мёртвом ходе
- * даёт статичную точку: события хода не приходят, а снимок DTO не меняется —
- * мигание по нему не имеет конца.
+ * Точка рисуется **только** по живому подтверждению (`live.streaming` И тишина не
+ * больше `STALE_TURN_SILENCE_MS`). Серверный `activity: busy`/`retry` без живого
+ * хода точки не даёт вовсе: события хода не приходят, снимок DTO не меняется —
+ * такой индикатор не имеет конца (репорт владельца).
  */
 describe('ProjectsTab — мигание только по живому подтверждению', () => {
   /** Ход в сторе с заданным возрастом старта (и без событий вообще). */
@@ -559,25 +575,20 @@ describe('ProjectsTab — мигание только по живому подт
     })
   }
 
-  it('activity.busy + молчащий ход: точка статичная, без анимации', async () => {
+  it('activity.busy + молчащий ход: точки нет вовсе (статичная busy отменена)', async () => {
     setSessions([session('s1', { activity: { type: 'busy', turnId: 't1' } })])
     setTurn(STALE_TURN_SILENCE_MS + 60_000)
     const container = await renderTree()
 
-    const dot = statusDot(sessionNode(container, 's1'))
-    expect(dot).not.toBeNull()
-    expect(dot!.classList.contains('bg-status-info')).toBe(true)
-    // Главное утверждение бага: мигания нет.
-    expect(dot!.classList.contains('animate-notification-blink')).toBe(false)
+    // Главное утверждение бага: точка не остаётся висеть после окончания работы.
+    expect(statusDot(sessionNode(container, 's1'))).toBeNull()
   })
 
-  it('activity.busy без записи хода в сторе: тоже статичная точка', async () => {
+  it('activity.busy без записи хода в сторе: точки тоже нет', async () => {
     setSessions([session('s1', { activity: { type: 'busy', turnId: 't1' } })])
     const container = await renderTree()
 
-    const dot = statusDot(sessionNode(container, 's1'))
-    expect(dot).not.toBeNull()
-    expect(dot!.classList.contains('animate-notification-blink')).toBe(false)
+    expect(statusDot(sessionNode(container, 's1'))).toBeNull()
   })
 
   it('молчащий ход без серверного busy: точки нет вовсе', async () => {
@@ -616,7 +627,7 @@ describe('ProjectsTab — мигание только по живому подт
    *
    * Теперь живость хода — только по событиям хода: фон идёт, а тишина хода растёт.
    */
-  it('ход, «оживляемый» только фоновыми событиями: точка статичная, без мигания', async () => {
+  it('ход, «оживляемый» только фоновыми событиями: точки нет (нет живого хода)', async () => {
     setSessions([session('s1', { activity: { type: 'busy', turnId: 't1' } })])
     setTurn(STALE_TURN_SILENCE_MS + 60_000)
     // Фоновый кадр только что (метка «любого события» свежая)…
@@ -625,11 +636,7 @@ describe('ProjectsTab — мигание только по живому подт
     lastTurnEventAtBySession.set('s1', Date.now() - (STALE_TURN_SILENCE_MS + 60_000))
     const container = await renderTree()
 
-    const dot = statusDot(sessionNode(container, 's1'))
-    expect(dot).not.toBeNull()
-    // Сервер говорит `busy` — точка информационная и статичная.
-    expect(dot!.classList.contains('bg-status-info')).toBe(true)
-    expect(dot!.classList.contains('animate-notification-blink')).toBe(false)
+    expect(statusDot(sessionNode(container, 's1'))).toBeNull()
   })
 
   it('свежее событие хода: та же сессия снова `busy-live`', async () => {

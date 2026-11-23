@@ -7,6 +7,7 @@ import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { TreeNode } from './TreeNode'
 import type { TreeAction, TreeStatus } from './types'
+import type { ContextMenuEntry } from './types'
 import type { SessionLabelTone } from '@/lib/sessionBadgeState'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -37,6 +38,8 @@ async function renderStatusNode(props: {
   labelAriaKey?: string
   labelMuted?: boolean
   title?: string
+  subtitle?: string
+  contextItems?: ContextMenuEntry[]
 }): Promise<HTMLElement> {
   useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
   const container = document.createElement('div')
@@ -232,6 +235,50 @@ describe('TreeNode — индикатор статуса', () => {
     expect(dot.getAttribute('aria-label')).toBe('Attention needed')
   })
 
+  /**
+   * Регресс владельца: при наличии подписи (второй строки) строка рендерится с
+   * `items-start`, и точка, живущая отдельным элементом с `ml-auto`, уезжала к
+   * верху — по вертикали не совпадала с кнопкой «⋮».
+   */
+  it('точка статуса в одном правом кластере с триггером «⋮» (общий items-center)', async () => {
+    const container = await renderStatusNode({
+      status: 'busy-live',
+      subtitle: '12 мин',
+      contextItems: [{ label: 'Переименовать', onClick: () => {} }],
+    })
+
+    const dot = statusDot(container)!
+    const cluster = dot.parentElement!
+    // Кластер центрирует содержимое по вертикали — точка и кнопки на одной линии.
+    expect(cluster.className).toContain('items-center')
+    expect(cluster.className).toContain('ml-auto')
+    // Высота полосы фиксированная (16px, как у кнопки «⋮») — иначе без наведения
+    // скрытые кнопки выпадают из потока, кластер сжимается до 8px и точка
+    // «прыгает» вверх (регресс: выравнивание только под курсором).
+    expect(cluster.className).toContain('min-h-4')
+
+    // В том же кластере — триггер контекстного меню (кнопка с иконкой more-2).
+    const menuTrigger = cluster.querySelector('button')
+    expect(menuTrigger).not.toBeNull()
+    expect(menuTrigger!.querySelector('svg')).not.toBeNull()
+    // Точка — правый крайний элемент кластера (порядок сохранён).
+    expect(cluster.lastElementChild).toBe(dot)
+  })
+
+  it('без hover-кнопок кластер сохраняет ту же высоту полосы (точка не смещается)', async () => {
+    // Действий и меню нет — в кластере только точка. Высота всё равно 16px,
+    // потому что её задаёт кластер, а не содержимое.
+    const withoutActions = await renderStatusNode({ status: 'busy-live', subtitle: '12 мин' })
+    const dot = statusDot(withoutActions)!
+    expect(dot.parentElement!.className).toContain('min-h-4')
+    expect(dot.parentElement!.className).toContain('items-center')
+  })
+
+  it('кластера нет, если нет ни точки, ни действий, ни меню', async () => {
+    const container = await renderStatusNode({ subtitle: '12 мин' })
+    expect(container.querySelector('.ml-auto')).toBeNull()
+  })
+
   it('approval — единственная мигающая точка «требуется действие»', async () => {
     const container = await renderStatusNode({ status: 'approval' })
     const dot = statusDot(container)!
@@ -294,6 +341,22 @@ describe('TreeNode — тон названия из sessionBadgeState', () => {
     const dot = statusDot(container)!
     expect(dot.classList.contains('bg-status-warning')).toBe(true)
     expect(dot.getAttribute('aria-label')).toBe('Attention needed')
+  })
+
+  it('warning: жёлтое название без точки (активность прекратилась)', async () => {
+    const container = await renderStatusNode({
+      labelTone: 'warning',
+      labelAriaKey: 'leftPanel.activityStopped',
+    })
+
+    const label = labelSpan(container)!
+    // Токен `--status-attention` (жёлтый текст), не `--status-caution` (оранжевый).
+    expect(label.classList.contains('text-status-attention')).toBe(true)
+    expect(label.classList.contains('text-status-caution')).toBe(false)
+    expect(label.getAttribute('title')).toBe('Session — activity stopped')
+    expect(statusDot(container)).toBeNull()
+    // Палитра Tailwind в статусах не используется.
+    expect(container.innerHTML).not.toContain('yellow-')
   })
 
   it('neutral не перебивает VCS-цвет и мутность (прежнее поведение)', async () => {

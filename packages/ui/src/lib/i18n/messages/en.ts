@@ -1146,6 +1146,7 @@ export const dict = {
   'leftPanel.answerReady': 'Answer ready',
   'leftPanel.executionFailed': 'execution failed',
   'leftPanel.workCompleted': 'work completed',
+  'leftPanel.activityStopped': 'activity stopped',
   'leftPanel.blocked': 'Blocked',
   'leftPanel.notifications': '{count} notif.',
   'leftPanel.showMore': 'Show {count} more',

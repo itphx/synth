@@ -26,6 +26,8 @@ import {
 } from './useStaleTurnGuard'
 import { createDispatcher, lastEventAtBySession, lastTurnEventAtBySession } from '@/stores/transportStore'
 import { useChatStore } from '@/stores/chatStore'
+import { useSessionsStore } from '@/stores/sessionsStore'
+import type { SessionData } from '@/lib/api/synthApi'
 import { resetChatStore } from '@/stores/testUtils'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -54,6 +56,7 @@ beforeEach(() => {
   resetChatStore()
   lastEventAtBySession.clear()
   lastTurnEventAtBySession.clear()
+  useSessionsStore.setState({ sessions: [], total: 0, nextOffset: null })
   apiMocks.getSession.mockResolvedValue({ id: SESSION, activity: { type: 'idle' }, status: { blocked: null } })
 })
 
@@ -156,6 +159,72 @@ describe('runStaleTurnGuardTick', () => {
 
     expect(getSession).not.toHaveBeenCalled()
     expect(turn()?.status).toBe('streaming')
+  })
+
+  /**
+   * Сторож не только закрывает ход, но и обновляет **DTO в сторе**.
+   *
+   * Регресс владельца: точка статуса и цвет названия в дереве живут по
+   * `activity`/`status.last_turn` из стора — без записи снимка они оставались
+   * старыми (точка висела) до следующего перечитывания списка.
+   */
+  it('сервер подтвердил idle → снимок записан в sessionsStore', async () => {
+    seedHungTurn(STALE_TURN_SILENCE_MS + 10_000)
+    useSessionsStore.setState({
+      sessions: [
+        {
+          id: SESSION,
+          name: 'S',
+          activity: { type: 'busy', turnId: 't-1' },
+          status: { blocked: null },
+        } as unknown as SessionData,
+      ],
+    })
+    const getSession = vi.fn(async () => ({
+      id: SESSION,
+      activity: { type: 'idle' },
+      status: { blocked: null },
+    }))
+
+    await runStaleTurnGuardTick({ getSession })
+
+    const stored = useSessionsStore.getState().sessions.find((s) => s.id === SESSION)!
+    expect(stored.activity?.type).toBe('idle')
+    expect(turn()?.status).toBe('stopped')
+  })
+
+  it('сервер говорит busy → стор не перезаписывается', async () => {
+    seedHungTurn(STALE_TURN_SILENCE_MS + 10_000)
+    useSessionsStore.setState({
+      sessions: [
+        { id: SESSION, name: 'S', activity: { type: 'idle' }, status: { blocked: null } } as unknown as SessionData,
+      ],
+    })
+    const getSession = vi.fn(async () => ({
+      id: SESSION,
+      activity: { type: 'busy' },
+      status: { blocked: null },
+    }))
+
+    await runStaleTurnGuardTick({ getSession })
+
+    const stored = useSessionsStore.getState().sessions.find((s) => s.id === SESSION)!
+    expect(stored.activity?.type).toBe('idle')
+    expect(turn()?.status).toBe('streaming')
+  })
+
+  it('сессии нет в списке — стор не пополняется частичным снимком', async () => {
+    seedHungTurn(STALE_TURN_SILENCE_MS + 10_000)
+    const getSession = vi.fn(async () => ({
+      id: SESSION,
+      activity: { type: 'idle' },
+      status: { blocked: null },
+    }))
+
+    await runStaleTurnGuardTick({ getSession })
+
+    expect(useSessionsStore.getState().sessions).toHaveLength(0)
+    expect(turn()?.status).toBe('stopped')
   })
 
   /**
