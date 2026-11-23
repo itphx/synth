@@ -86,6 +86,43 @@ quantity, неизвестный оператор toleration → provisioner н�
   `maxLifetimeMs`, между `drain` и `release` — `drainGraceMs`; сверх
   `maxPools` — `429`.
 
+### Инвариант: выданный url указывает на живой ресурс
+
+`POST /v1/pools` (ensure) отдаёт адрес **только** живого пула — это главное
+правило жизненного цикла (`pool-service.ts`):
+
+- **`draining` не «возрождается».** `drain` у провайдера уже удалил (или
+  удаляет) под, поэтому `ensure` по такой записи **не** возвращает прежний url:
+  снятие доводится (`release`, исход — по причине снятия) и ресурс создаётся
+  заново (`_provisionNew`). Раньше запись переводилась обратно в `ready` с тем
+  же мёртвым адресом — клиент получал «исполнитель не ответил за 27 с» навсегда
+  (retry'и обновляли `lastUsedAt`, и пул никогда не проиделивался).
+- **Живость `ready`-пула проверяется с TTL.** Необязательный метод провайдера
+  `check(key)` (`provider.ts`) отвечает, существует ли ресурс и готов ли он:
+  `kubernetes` ищет под по label `synth.io/pool-hash` и требует
+  `deletionTimestamp` не заданным + Ready (`isPodReady`); `static` метод не
+  реализует (проверка пропускается). `PoolServiceOptions.verifyTtlMs` (дефолт
+  **15 000** мс) — как часто проверять; отметка — `PoolRecord.lastVerifiedAt`
+  (аддитивное поле, в `PoolInfo` не отдаётся). `check → false` — пул снимается
+  (best-effort) и создаётся заново; **исключение `check` не считается мёртвым
+  пулом** (fail-open: сбой API не должен пересоздавать тёплые пулы).
+- Удаление уже удалённого пода — no-op: `KubernetesPoolProvisioner.release`
+  терпит `404` (клиент Kubernetes отвечает `null`/no-op на `404`).
+
+### Наблюдаемость
+
+Логи жизненного цикла — stdout, единый префикс `[provisioner]` (создание пула:
+ключ/профиль/url/мс; `drain` с причиной `idle|lifetime|manual`; удаление с
+исходом; обнаружение мёртвого пула `stale`; принудительное пересоздание с
+причиной `drain|stale`). Токенов и их частей в логах нет (инвариант 13).
+
+Метрики (`metrics.ts`, свой реестр, exposition 0.0.4):
+
+| Метрика | Лейблы | Смысл |
+|---|---|---|
+| `synth_provisioner_pool_stale_total` | — | обнаружен мёртвый пул (ресурса нет, запись считалась `ready`) |
+| `synth_provisioner_pool_recreated_total` | `reason` (`drain`/`stale`) | принудительные пересоздания пула |
+
 ## Развёртывание
 
 Helm-шаблоны — `charts/synth/templates/provisioner-*.yaml` и values

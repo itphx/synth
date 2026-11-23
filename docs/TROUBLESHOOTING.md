@@ -265,6 +265,96 @@ select locktype, objid, pid, mode from pg_locks where locktype = 'advisory';  --
 раньше его продлевал только шедулер, а движок таймеров — нет; теперь heartbeat ведёт
 координатор лидерства — общий для шедулера и таймеров.
 
+## 11. Исполнитель недоступен: пул числится `ready`, пода нет
+
+**Симптом.** Команды агента и чтение файлов падают с ошибкой вида:
+
+```text
+исполнитель профиля «default» не ответил за 27 с (пул project:<id>:exec:default):
+исполнители не ответили на /capabilities. Пул мог не успеть запуститься —
+повторите запрос через несколько секунд; если повторяется — проверьте provisioner и образ профиля.
+```
+
+Повтор не помогает, ошибка возвращается после паузы ~27 с (это окно прогрева
+ленивого порта — сумма задержек `WARMUP_DELAYS_MS`), иногда «вспышками» по
+нескольку сессий сразу.
+
+**Причина (до фикса).** Запись пула в реестре provision'ера оставалась `ready`, а
+пода уже не было:
+
+1. reaper снял пул по `idleTimeoutMs` → `draining` → провайдер удалил под (grace
+   30 с), запись живёт ещё `drainGraceMs`;
+2. `ensure` в это окно возвращал **тот же** url и переводил запись обратно в
+   `ready` — под не пересоздавался и release уже не происходил;
+3. внешняя потеря пода (eviction, `kubectl delete pod`, node drain) вообще не
+   проверялась: `ensure` не спрашивал провайдера, жив ли ресурс, а ретраи
+   обновляли `lastUsedAt` — запись не проиделивалась никогда.
+
+**Диагностика.**
+
+1. Что думает provisioner о пуле:
+
+   ```bash
+   curl -sS -H "Authorization: Bearer $PROVISIONER_TOKEN" \
+     http://<provisioner>:5200/v1/pools | jq '.pools[] | select(.key=="project:<id>:exec:default")'
+   ```
+
+   `state: "ready"` + `lastUsedAt` свежий ⇒ реестр уверен, что пул жив.
+
+2. Есть ли под на самом деле:
+
+   ```bash
+   kubectl -n <ns> get pods -l synth.io/pool-hash=$(printf '%s' \
+     'project:<id>:exec:default' | sha256sum | cut -c1-16) -o wide
+   kubectl -n <ns> get pods | grep synth-pool     # то же без селектора
+   ```
+
+   Пусто (или под `Terminating`) при `state: "ready"` — это и есть «мёртвый» пул.
+
+3. Метрики provisioner'а (`GET /metrics`, нужен bearer):
+
+   - `synth_provisioner_pool_stale_total` — сколько раз обнаружен мёртвый пул и
+     пересоздан (после фикса; до фикса счётчика нет);
+   - `synth_provisioner_pool_recreated_total{reason="drain"|"stale"}` — по каким
+     причинам пул пересоздавался;
+   - `synth_provisioner_release_total{outcome=…}` — удаления (в т.ч. уборщиком);
+     рост `outcome="error"` означает, что провайдер не смог удалить ресурс (права
+     RBAC/недоступность API).
+
+4. Логи provisioner'а: строки `[provisioner] создан пул …`, `… снятие пула …
+   причина idle`, `… мёртвый пул … (stale)`, `… пересоздание пула …: причина
+   drain|stale`. Токенов в них нет.
+
+**Лечение (версия без фикса).** Заставить provisioner пересоздать ресурс:
+
+```bash
+curl -sS -X DELETE -H "Authorization: Bearer $PROVISIONER_TOKEN" \
+  "http://<provisioner>:5200/v1/pools/$(python3 -c 'import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=""))' 'project:<id>:exec:default')"
+```
+
+Следующий вызов пула (любая команда агента) получит новый адрес и создастся под.
+Если `DELETE` отвечает `404`/`500` — перезапустить provisioner
+(`kubectl -n <ns> rollout restart deploy/<release>-provisioner`): запись реестра
+живёт в памяти процесса, после рестарта `ensure` усыновит под по label либо
+создаст новый.
+
+**Что изменилось после фикса** (`packages/provisioner/src/pool-service.ts`,
+`packages/core/src/execution/pooled-port.ts`):
+
+- `ensure` не возвращает `draining`-запись: снятие доводится, ресурс создаётся
+  заново;
+- живость `ready`-пула подтверждается провайдером не чаще `verifyTtlMs`
+  (дефолт 15 с): ресурса нет → пул пересоздаётся сам (метрика
+  `pool_stale_total`), ошибка API мёртвым пулом не считается;
+- клиент после ~27 с прогрева делает одну попытку лечения (`release` у
+  provisioner'а + свежий адрес); вторая неудача в тексте ошибки помечена
+  «Пул пересоздан принудительно» — значит provisioner выдал адрес, но
+  исполнитель так и не ответил: смотреть образ профиля, `startTimeoutMs` и
+  ресурсы пода.
+
+Ручной `DELETE /v1/pools/<key>` остаётся рабочим и после фикса (ручное снятие
+пула), но уже не требуется для восстановления.
+
 ## Где смотреть логи
 
 | Сервис | Лог |

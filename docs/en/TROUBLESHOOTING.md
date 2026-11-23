@@ -2,6 +2,12 @@
 
 > 🌐 **English** · [Russian](../TROUBLESHOOTING.md)
 
+> ⚠️ RU-версия обновлена 2026-11-27; **перевод отстаёт** — в EN-файле нет §10
+> «Расписания и таймеры молчат после раскатки (K3s/multi-replica)» и §11
+> «Исполнитель недоступен: пул числится `ready`, пода нет» (жизненный цикл пулов
+> provisioner'а: `draining`-запись не «возрождается», проверка живости с TTL,
+> метрики `synth_provisioner_pool_stale_total`/`pool_recreated_total`).
+
 > [!NOTE]
 > User-facing troubleshooting lives in the documentation portal:
 > https://docs.synth.itphx.ru/help/troubleshooting/. What remains here are

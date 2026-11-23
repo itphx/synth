@@ -701,6 +701,40 @@ Authorization: Bearer <токен provisioner'а>
   находит под по label `synth.io/pool-hash` и **усыновляет** его (adopt), секрет
   с токеном переиспользуется; под без секрета или с чужим профилем снимается.
 
+**Инвариант: выданный url указывает на живой ресурс.** Клиент получает адрес
+**только** существующего исполнителя, поэтому:
+
+1. **`draining`-пул не «возрождается».** `drain` у провайдера уже удалил (или
+   удаляет) под → `ensure` по такой записи не возвращает прежний url: снятие
+   доводится (`release`), ресурс создаётся заново. Регресс, который это
+   закрывает: `ensure` переводил запись обратно в `ready` с тем же мёртвым
+   адресом, а ретраи control plane обновляли `lastUsedAt` — пул не проиделивался
+   никогда, и клиент стабильно получал «исполнитель профиля «…» не ответил за
+   27 с (…): исполнители не ответили на /capabilities».
+2. **Живость `ready`-пула проверяется с TTL.** Необязательный метод провайдера
+   `PoolProvisioner.check(key)` отвечает, существует ли ресурс и готов ли он
+   (`kubernetes`: под по label `synth.io/pool-hash`, не terminating и Ready;
+   `static` метод не реализует). Проверка идёт не чаще `verifyTtlMs`
+   (`PoolServiceOptions`, дефолт **15 000** мс), отметка — `PoolRecord.lastVerifiedAt`
+   (в `PoolInfo` не отдаётся). `false` → пул снимается (best-effort) и создаётся
+   заново; **исключение `check` — не признак мёртвого пула** (fail-open: сбой
+   Kubernetes API не должен пересоздавать тёплые пулы).
+3. **Клиент тоже лечится.** Ленивый порт control plane
+   (`packages/core/src/execution/pooled-port.ts`) после исчерпания прогрева
+   (~27 с) по connect-классу ошибок (нет ответа на `/capabilities`,
+   `ECONNREFUSED`, `fetch failed`) делает **одну** попытку лечения:
+   `provider.release(key)` (снять ресурс у provisioner'а), сброс кэша адреса и
+   повтор всего цикла прогрева. Вторая неудача отдаёт прежнюю понятную ошибку с
+   пометкой «Пул пересоздан принудительно». Лечение включается только для
+   connect-класса — операция гарантированно не выполнилась, поэтому команда не
+   выполняется дважды; поведение `allowNetwork`-веток для изменяющих операций не
+   меняется.
+4. **Наблюдаемость.** Метрики `synth_provisioner_pool_stale_total` и
+   `synth_provisioner_pool_recreated_total{reason="drain"|"stale"}`, логи
+   жизненного цикла с префиксом `[provisioner]` — [OBSERVABILITY.md](./OBSERVABILITY.md)
+   §«Provisioner пулов»; диагностика «пул числится ready, пода нет» —
+   [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) §11.
+
 **Провайдеры** (`packages/provisioner/src/provider.ts`,
 `kubernetes-provider.ts`):
 

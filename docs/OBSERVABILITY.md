@@ -402,6 +402,16 @@ bearer-токен provisioner'а** (как и `/v1/*`; публичен толь
 | `synth_provisioner_errors_total` | counter | `reason` (`invalid_request`/`unauthorized`/`pool_not_found`/`capacity`/`internal_error`/`not_found`) | Ошибки HTTP-слоя |
 | `synth_provisioner_ensure_seconds` | histogram | `provider` (`static`/`kubernetes`) | Время обеспечения пула у провайдера (корзины 0.05…120 с) |
 | `synth_provisioner_provider_errors_total` | counter | `reason` (`create`/`lookup`/`wait`/`delete`) | Ошибки провайдера ресурсов (Kubernetes) |
+| `synth_provisioner_pool_stale_total` | counter | — | Обнаружен **мёртвый** пул: ресурса нет, а запись в реестре считалась `ready` (под вытеснен, нода выведена, под удалён вручную) |
+| `synth_provisioner_pool_recreated_total` | counter | `reason` (`drain`/`stale`) | Принудительные пересоздания пула: `drain` — `ensure` пришёл по снимавшейся записи, `stale` — проверка живости не нашла ресурс |
+
+Живость `ready`-пула проверяется с TTL (дефолт **15 000** мс,
+`PoolServiceOptions.verifyTtlMs`): проверка — запрос к Kubernetes API, а
+control plane обращается к пулу на каждом ходе. Отсутствие роста
+`pool_stale_total` при жалобах на «исполнитель не ответил» означает, что пул
+числился живым (проверка проходила) либо provisioner старой версии — тогда
+диагностика через `GET /v1/pools` и `kubectl get pods`
+([TROUBLESHOOTING.md](./TROUBLESHOOTING.md) §11).
 
 Кардинальность ограничена: ключей пулов, адресов и id проектов в лейблах
 **нет** (только имя профиля из конфигурации и закрытые наборы значений).
@@ -411,6 +421,12 @@ ADR-094 для серий отдельного процесса (как `action`
 executor: это третий процесс со своими счётчиками. Токен — из того же Secret,
 что и у control plane (`provisioner.token.existingSecret`, ключ
 `provisioner.token.secretKey`).
+
+Логи жизненного цикла пулов (stdout процесса, единый префикс `[provisioner]`):
+создание пула (ключ, профиль, url, мс), `drain` с причиной (`idle`/`lifetime`/
+`manual`), удаление с исходом, обнаружение мёртвого пула (`stale`) и
+принудительное пересоздание (причина `drain`/`stale`). Токенов в логах нет
+(инвариант 13), поэтому логи можно отдавать в общий сбор без фильтрации.
 
 ```yaml
 # prometheus.yml (фрагмент)
