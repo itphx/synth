@@ -1,5 +1,5 @@
 import { Icon } from '../icon/Icon'
-import { memo } from 'react'
+import { memo, type ReactNode } from 'react'
 import type { MessageData } from '@/stores/chatStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useAgentsStore } from '@/stores/agentsStore'
@@ -17,6 +17,21 @@ interface MessageHeaderProps {
   onOriginClick?: () => void
   /** true — вместо времени показать индикатор обработки (три прыгающие точки) */
   processing?: boolean
+  /**
+   * Компактные маркеры **самого сообщения** — «Шаг не отправлен модели»
+   * (починка разорванной цепочки инструментов) и «Прервано».
+   *
+   * Живут в шапке, а не отдельной строкой над пузырём (решение владельца):
+   * порядок в шапке — `автор/агент → модель → маркеры → качество → (правое)
+   * время`, то есть маркеры стоят сразу после бейджа модели и до времени.
+   * Собирает их `ChatMessage` — здесь только место вставки; условия
+   * (`isRepaired`/`isInterrupted`) остаются там же, где считались.
+   *
+   * В `metaOnly`-шапке (`Notice`: сводка/отладка/служебные блоки) маркеры **не**
+   * рендерятся: это мета-строка служебного блока, а маркеры относятся к
+   * конкретному сообщению, а не к его мете.
+   */
+  badges?: ReactNode
   /**
    * ADR-126 §14: рендерить только мета-часть (модель/качество/время) — для
    * шапки `Notice` (сводка/отладка), без бейджей автора/агента/Summary.
@@ -64,7 +79,7 @@ function resolveAuthor(message: MessageData, externalFallback: string): string {
   return author
 }
 
-function MessageHeaderInner({ message, isSubagent, onOriginClick, processing, metaOnly, expanded, onToggleExpand }: MessageHeaderProps) {
+function MessageHeaderInner({ message, isSubagent, onOriginClick, processing, badges, metaOnly, expanded, onToggleExpand }: MessageHeaderProps) {
   const { t } = useI18n()
   const time = message.timestamp || message.created_at
   const formatted = time
@@ -152,7 +167,10 @@ function MessageHeaderInner({ message, isSubagent, onOriginClick, processing, me
   }
 
   return (
-    <div className="flex items-center gap-1.5 text-[0.6875rem] text-muted-foreground/70 -mt-1 mb-2">
+    <div
+      data-testid="message-header"
+      className="flex items-center gap-1.5 text-[0.6875rem] text-muted-foreground/70 -mt-1 mb-2"
+    >
       {userBadge}
       {agentBadge}
 
@@ -164,6 +182,9 @@ function MessageHeaderInner({ message, isSubagent, onOriginClick, processing, me
       )}
 
       {modelBadge}
+
+      {/* Маркеры сообщения — сразу после модели, до качества и времени. */}
+      {badges}
 
       {qaBadge}
 

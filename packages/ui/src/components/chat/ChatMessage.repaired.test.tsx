@@ -9,6 +9,12 @@
  *
  * Проверяем:
  *   • `repaired` + `disabled` → подпись есть, «Прервано» — нет;
+ *   • подпись стоит **в шапке** ответа (решение владельца: справа от агента и
+ *     модели, а не отдельной строкой над пузырём), текст и `title` — прежние;
+ *   • у `disabled`-шага шапка вынесена над пузырём (`opacity-50 line-through`
+ *     не гасит подпись, которая объясняет именно этот шаг);
+ *   • шапки нет (`showHeader === false`, второй+ сегмент блока хода) → подпись
+ *     остаётся над пузырём (фоллбек без потери информации);
  *   • реальное прерывание (`interrupted`) → «Прервано» остаётся, подписи нет;
  *   • оба маркера → приоритет у реального прерывания («Прервано»);
  *   • `disabled` без маркеров → подписи нет (и текста «Шаг не отправлен модели»).
@@ -42,11 +48,16 @@ function makeMessage(partial: Partial<MessageData>): MessageData {
   }
 }
 
-function ChatMessageEl(message: MessageData): React.ReactElement {
+function ChatMessageEl(
+  message: MessageData,
+  opts?: { showHeader?: boolean },
+): React.ReactElement {
   return (
     <I18nProvider>
       <ChatMessage
         message={message}
+        // Фоллбек-ветка: шапки нет (как у второго+ сегмента блока хода).
+        showHeader={opts?.showHeader ?? true}
         onCopy={() => {}}
         onToggle={() => {}}
         onPin={() => {}}
@@ -61,13 +72,16 @@ function ChatMessageEl(message: MessageData): React.ReactElement {
 
 const roots: Array<{ root: Root; container: HTMLElement }> = []
 
-async function renderChat(message: MessageData): Promise<HTMLElement> {
+async function renderChat(
+  message: MessageData,
+  opts?: { showHeader?: boolean },
+): Promise<HTMLElement> {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
   roots.push({ root, container })
   await act(async () => {
-    root.render(ChatMessageEl(message))
+    root.render(ChatMessageEl(message, opts))
   })
   return container
 }
@@ -87,11 +101,12 @@ describe('ChatMessage: шаг, исключённый починкой цепо�
     useI18nStore.setState({ locale: 'ru', dictionary: ruDict, loadingLocale: null })
   })
 
-  it('repaired + disabled → нейтральная подпись, «Прервано» нет', async () => {
+  it('repaired + disabled → подпись в шапке, «Прервано» нет', async () => {
     const container = await renderChat(
       makeMessage({
         content: 'шаг с вызовами инструментов',
         disabled: true,
+        model: 'model-x',
         metadata: { status: 'completed', repaired: 'orphan_tool_calls' },
       }),
     )
@@ -103,9 +118,16 @@ describe('ChatMessage: шаг, исключённый починкой цепо�
     const badge = container.querySelector('[data-testid="message-repaired-badge"]')
     expect(badge).not.toBeNull()
     expect(badge?.getAttribute('title')).toContain('остались без результатов')
+    // Подпись живёт в шапке ответа, а не отдельной строкой над пузырём.
+    const header = container.querySelector('[data-testid="message-header"]')
+    expect(header).not.toBeNull()
+    expect(badge?.closest('[data-testid="message-header"]')).toBe(header)
+    expect(badge?.parentElement).toBe(header)
+    // Ровно один экземпляр: второй копии над пузырём нет.
+    expect(container.querySelectorAll('[data-testid="message-repaired-badge"]')).toHaveLength(1)
   })
 
-  it('подпись не попадает под disabled-стилизацию пузыря (не зачёркнута/не приглушена)', async () => {
+  it('disabled-шаг: шапка вынесена над пузырём — подпись не гасится opacity/line-through', async () => {
     const container = await renderChat(
       makeMessage({
         content: 'шаг с вызовами инструментов',
@@ -116,10 +138,35 @@ describe('ChatMessage: шаг, исключённый починкой цепо�
 
     const badge = container.querySelector('[data-testid="message-repaired-badge"]')
     expect(badge).not.toBeNull()
-    // `opacity-50 line-through` у пузыря погасили бы контраст подписи ниже нормы.
+    // У `disabled`-пузыря — `opacity-50 line-through`; в такой пузырь подпись
+    // ставить нельзя (она объясняет именно этот шаг и должна читаться). Поэтому
+    // шапка вынесена над пузырём и в пузырь не попадает — ни по `opacity`, ни
+    // по зачёркиванию.
     expect(badge?.closest('[data-bubble]')).toBeNull()
+    expect(container.querySelector('[data-testid="message-header"]')?.closest('[data-bubble]'))
+      .toBeNull()
     // Сам текст шага при этом остаётся «выключенным» (исключён из контекста).
     expect(container.querySelector('[data-bubble]')?.className).toContain('line-through')
+    expect(container.querySelector('[data-bubble]')?.className).toContain('opacity-50')
+  })
+
+  it('шапки нет (showHeader === false) → подпись остаётся над пузырём', async () => {
+    const container = await renderChat(
+      makeMessage({
+        content: 'шаг с вызовами инструментов',
+        disabled: true,
+        metadata: { repaired: 'orphan_tool_calls' },
+      }),
+      { showHeader: false },
+    )
+
+    const badge = container.querySelector('[data-testid="message-repaired-badge"]')
+    expect(badge).not.toBeNull()
+    // Шапки нет — маркер не потерян: он над пузырём и вне его (не зачёркнут).
+    expect(container.querySelector('[data-testid="message-header"]')).toBeNull()
+    expect(badge?.closest('[data-bubble]')).toBeNull()
+    expect(container.textContent).toContain(REPAIRED)
+    expect(badge?.getAttribute('title')).toContain('остались без результатов')
   })
 
   it('реальное прерывание → «Прервано» остаётся, подписи о починке нет', async () => {

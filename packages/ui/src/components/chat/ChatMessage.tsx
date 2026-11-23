@@ -123,6 +123,14 @@ const STOP_NOTICE_VARIANT: Record<StopSeverity, NoticeVariant> = {
   neutral: 'info',
 }
 
+/**
+ * Общий размер компактных маркеров сообщения («Шаг не отправлен модели»,
+ * «Прервано»): один вид у всех — бейджи в шапке или строкой над пузырём
+ * (фоллбек). Цвета различаются только токенами темы.
+ */
+const MESSAGE_BADGE_CLASS =
+  'inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] leading-4'
+
 interface ChatMessageProps {
   message: MessageData
   /**
@@ -413,6 +421,55 @@ function ChatMessageInner({
     !message.hidden &&
     message.metadata?.tool_chain !== true &&
     hasMessageStats(message)
+
+  /**
+   * Компактные маркеры сообщения: «Шаг не отправлен модели» (`isRepaired`) и
+   * «Прервано» (`isInterrupted`).
+   *
+   * Решение владельца: они живут **в шапке ответа** — справа от имени агента и
+   * модели (`MessageHeader.badges`), а не отдельной строкой над пузырём. Один
+   * размер у всех маркеров: `inline-flex items-center gap-1 rounded-sm px-1.5
+   * py-0.5 text-[11px] leading-4`; цвета и иконки — прежние.
+   *
+   * Собираются **один раз**: те же элементы уходят либо в шапку, либо (фоллбек)
+   * в общую строку над пузырём — если шапки нет. Условия (`isRepaired`,
+   * `isInterrupted`), их приоритет и тексты не менялись — поменялось только
+   * место.
+   */
+  const repairedBadge = isRepaired ? (
+    <span
+      data-testid="message-repaired-badge"
+      className={cn(MESSAGE_BADGE_CLASS, 'bg-muted text-muted-foreground')}
+      title={t('chat.messageRepairedHint')}
+    >
+      <Icon name="information" className="size-3" />
+      {t('chat.messageRepaired')}
+    </span>
+  ) : null
+  const interruptedBadge = isInterrupted ? (
+    <span
+      data-testid="message-interrupted-badge"
+      className={cn(MESSAGE_BADGE_CLASS, 'bg-status-warning/15 text-status-warning')}
+      title={t('chat.steer.interruptMarker')}
+    >
+      <Icon name="stop" className="size-3" />
+      {t('chat.messageStats.interrupted')}
+    </span>
+  ) : null
+  const messageBadges = repairedBadge || interruptedBadge
+    ? (
+        <>
+          {repairedBadge}
+          {interruptedBadge}
+        </>
+      )
+    : undefined
+  /**
+   * Шапка «своих» бейджей есть только у assistant-сегмента с `showHeader`:
+   * в блоке хода шапку рисует первый сегмент. Везде остальное — фоллбек
+   * строкой над пузырём: информация не теряется.
+   */
+  const showBadgesInHeader = isAssistant && showHeader
 
   // Локальные стабильные обработчики: зависят только от ссылки на колбэк и
   // самого сообщения, поэтому пропсы дочерних компонентов не «дрожат» зря.
@@ -942,6 +999,7 @@ function ChatMessageInner({
             isSubagent={isSubagent}
             onOriginClick={handleOriginClick}
             processing={headerProcessing}
+            badges={messageBadges}
           />
         </div>
       </div>
@@ -1517,6 +1575,36 @@ function ChatMessageInner({
     )
   }
 
+  /**
+   * Шапка ответа агента — собирается один раз: место зависит от `disabled`.
+   *
+   * У выключенного шага пузырь рисуется с `opacity-50 line-through` — маркер
+   * «Шаг не отправлен модели» в такой шапке был бы полупрозрачным и нечитаемым,
+   * хотя он именно этот шаг и объясняет. Поэтому у `disabled`-сообщения шапка
+   * (вместе с маркерами) выносится **над** пузырём; у обычного — остаётся
+   * внутри, где всегда и была.
+   */
+  const assistantHeaderEl = isAssistant && showHeader ? (
+    <MessageHeader
+      message={message}
+      isSubagent={isSubagent}
+      onOriginClick={handleOriginClick}
+      processing={headerProcessing}
+      // Маркеры сообщения («Шаг не отправлен модели» / «Прервано») —
+      // в шапке, сразу после бейджа модели.
+      badges={messageBadges}
+      expanded={expanded}
+      // Кнопка «Развернуть» — только у ответа агента; в user-шапку,
+      // metaOnly-шапки (Notice/фон/планировщик) и пустой live-сегмент
+      // пропс не передаётся.
+      onToggleExpand={onToggleExpand ? handleToggleExpand : undefined}
+    />
+  ) : null
+  // Шапка вне пузыря — только у выключенного шага (чтобы не попасть под
+  // `opacity-50 line-through`). Обёртка даёт тот же горизонтальный отступ, что
+  // у пузыря, и не даёт шапке прилипнуть к левому краю ленты.
+  const headerAboveBubble = !!assistantHeaderEl && message.disabled === true
+
   return (
     <div className={containerClass} data-message-id={message.id} data-role={message.role}>
       {selectionMode && (
@@ -1541,28 +1629,21 @@ function ChatMessageInner({
       */}
       <div className={selectionMode ? 'flex min-w-0 flex-1 flex-col items-start' : 'contents'}>
         {/*
-          Починка разорванной цепочки вызовов инструментов
-          (`metadata.repaired === 'orphan_tool_calls'`): шаг исключён из
-          контекста, но **не прерывался** — нейтральное пояснение, а не
-          «Прервано»/ошибка. Иконка `information` (ⓘ) — «пояснение»; `tools` на
-          12px читается как «✕» (отменено/ошибка), `stop`/`alert` тем более
-          передают неверный смысл. Цвет — `muted` (контраст 5.5:1 в обеих темах).
-
-          Подпись стоит **вне** пузыря осознанно: у `disabled` пузыря
-          `opacity-50 line-through` — зачёркнутая и полупрозрачная подпись
-          нечитаема (контраст падал бы ниже 4.5:1). Сам текст шага остаётся
-          выключенным и зачёркнутым: «исключено из контекста» показывает именно
-          он, а подпись объясняет причину.
+          Фоллбек маркеров: шапки нет (сегмент без `showHeader` — шапку рисует
+          первый сегмент блока хода) — маркеры остаются строкой над пузырём,
+          как было. Строка — **вне** пузыря осознанно: у `disabled` пузыря
+          `opacity-50 line-through`, а здесь лежит маркер починки шага — тот
+          самый, что показывается как раз у выключенного шага.
         */}
-        {isRepaired && (
-          <span
-            data-testid="message-repaired-badge"
-            className="mb-1 inline-flex items-center gap-1 self-start rounded-sm bg-muted px-1.5 py-0.5 text-[11px] leading-4 text-muted-foreground"
-            title={t('chat.messageRepairedHint')}
-          >
-            <Icon name="information" className="size-3" />
-            {t('chat.messageRepaired')}
-          </span>
+        {!showBadgesInHeader && messageBadges && (
+          <div className="mb-1 flex flex-wrap items-center gap-1 self-start">
+            {repairedBadge}
+            {interruptedBadge}
+          </div>
+        )}
+
+        {headerAboveBubble && (
+          <div className="w-full min-w-0 px-1">{assistantHeaderEl}</div>
         )}
 
         <div className={bubbleClass} data-bubble="">
@@ -1570,9 +1651,11 @@ function ChatMessageInner({
             ADR-104: маркер **прерывания** хода (`metadata.interrupt`) — оставлен.
             Маркера «вмешательство в ход» (`metadata.steer`) больше нет: реплика,
             вклинившаяся в ход, рисуется обычным пузырём ( ADR-118 §4).
+            Это маркер **user**-реплики — шапки у неё нет, место не менялось.
           */}
           {isInterruptSteer && (
             <span
+              data-testid="message-interrupt-marker"
               className="mb-1 inline-flex items-center gap-1 self-end rounded-sm bg-primary/10 px-1.5 py-0.5 text-[11px] leading-4 text-primary"
               title={t('chat.steer.interruptMarker')}
             >
@@ -1581,29 +1664,7 @@ function ChatMessageInner({
             </span>
           )}
 
-          {isInterrupted && (
-            <span
-              className="mb-1 inline-flex items-center gap-1 self-start rounded-sm bg-status-warning/15 px-1.5 py-0.5 text-[11px] leading-4 text-status-warning"
-              title={t('chat.steer.interruptMarker')}
-            >
-              <Icon name="stop" className="size-3" />
-              {t('chat.messageStats.interrupted')}
-            </span>
-          )}
-
-          {isAssistant && showHeader && (
-            <MessageHeader
-              message={message}
-              isSubagent={isSubagent}
-              onOriginClick={handleOriginClick}
-              processing={headerProcessing}
-              expanded={expanded}
-              // Кнопка «Развернуть» — только у ответа агента; в user-шапку,
-              // metaOnly-шапки (Notice/фон/планировщик) и пустой live-сегмент
-              // пропс не передаётся.
-              onToggleExpand={onToggleExpand ? handleToggleExpand : undefined}
-            />
-          )}
+          {!headerAboveBubble && assistantHeaderEl}
 
           {partsContentEl}
 
