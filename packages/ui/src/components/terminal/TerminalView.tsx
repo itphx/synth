@@ -927,11 +927,20 @@ export function TerminalView({ tab, onTerminalMissing }: TerminalViewProps) {
       </div>
 
       <div className="relative min-h-0 flex-1">
-        <div
-          ref={containerRef}
-          data-testid="terminal-container"
-          className="h-full w-full min-w-0 overflow-hidden p-2"
-        />
+        {/* Зазор терминала — на **обёртке**, а не на измеряемом контейнере.
+            `FitAddon` считает строки как `floor(getComputedStyle(parent).height
+            / cellHeight)`, а при `box-sizing: border-box` это значение
+            **включает padding родителя**. Padding на самом контейнере давал
+            лишнюю строку, и последняя строка обрезалась краем
+            (`overflow-hidden`). Поэтому padding снаружи: fit видит ровно ту
+            площадь, в которую рисует. */}
+        <div className="h-full w-full p-2">
+          <div
+            ref={containerRef}
+            data-testid="terminal-container"
+            className="h-full w-full min-w-0 overflow-hidden"
+          />
+        </div>
         {/* Затенение как в чате: край гаснет только когда за ним есть контент.
             Высота — как в чате (`--scroll-shadow-size: 3rem`). */}
         {shadow.hasTop && (
