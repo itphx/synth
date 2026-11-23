@@ -35,6 +35,29 @@ import { BASE_URL, fetchJSON } from './base'
 export type { BackgroundRunKind, BackgroundRunRecord, BackgroundRunStatus }
 
 /**
+ * Дедлайн чтения реестра прогонов, мс.
+ *
+ * `GET /processes` — **тяжёлое** чтение, а не точечный GET: сервер
+ * перечисляет сессии-кандидаты и проверяет правило доступа по каждой, а
+ * `include=blocking` добавляет к этому снимок блокирующих прогонов. На сессии
+ * с длинной историей (и в гибриде, где сессий много) ответ регулярно выходит
+ * за общий дедлайн `fetchJSON` (15 с, `DEFAULT_REQUEST_TIMEOUT_MS`), и панель
+ * «Процессы» получала обрыв запроса при живых данных. Поэтому у чтений
+ * реестра свой, длинный дедлайн — как у `doctor`/`status` обслуживания
+ * (`lib/api/maintenance.ts`, `LONG_READ_TIMEOUT_MS`).
+ */
+const PROCESSES_READ_TIMEOUT_MS = 60_000
+
+/**
+ * Дедлайн чтения лога прогона, мс.
+ *
+ * Сервер отдаёт лог **отрезками** (до 256 КиБ за запрос), но на медленном
+ * канале или большом отрезке чтение не укладывается в общие 15 с — 30 с
+ * дают запас, не превращая обрыв в красную плашку вкладки вывода.
+ */
+const PROCESS_LOG_TIMEOUT_MS = 30_000
+
+/**
  * Поток вывода фонового процесса.
  *
  * `combined` (по умолчанию) — общий лог прогона (stdout и stderr в порядке
@@ -160,6 +183,7 @@ export const processesApi = {
   async list(options?: ProcessesListOptions): Promise<BackgroundRunRecord[]> {
     const response = await fetchJSON<ProcessesListResponse>(
       `${BASE_URL}/processes${buildListQuery(options)}`,
+      { timeoutMs: PROCESSES_READ_TIMEOUT_MS },
     )
     return response.runs ?? []
   },
@@ -175,6 +199,7 @@ export const processesApi = {
   ): Promise<ProcessesWithBlockingResponse> {
     const response = await fetchJSON<ProcessesListResponse>(
       `${BASE_URL}/processes${buildListQuery({ ...options, include: 'blocking' })}`,
+      { timeoutMs: PROCESSES_READ_TIMEOUT_MS },
     )
     return { runs: response.runs ?? [], blocking: response.blocking ?? [] }
   },
@@ -196,6 +221,7 @@ export const processesApi = {
     const query = params.toString()
     return fetchJSON<ProcessLogsResponse>(
       `${BASE_URL}/processes/${encodeURIComponent(id)}/logs${query ? `?${query}` : ''}`,
+      { timeoutMs: PROCESS_LOG_TIMEOUT_MS },
     )
   },
 
@@ -249,6 +275,7 @@ export const processesApi = {
     const query = params.toString()
     return fetchJSON<ProcessLogsResponse>(
       `${BASE_URL}/processes/blocking/${encodeURIComponent(id)}/logs${query ? `?${query}` : ''}`,
+      { timeoutMs: PROCESS_LOG_TIMEOUT_MS },
     )
   },
 }

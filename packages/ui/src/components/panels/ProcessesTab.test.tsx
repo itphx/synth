@@ -542,6 +542,22 @@ describe('ProcessesTab — реестр фоновой работы (PROP-096/09
 
     const error = container.querySelector('[data-testid="processes-error"]')
     expect(error?.textContent).toContain('доступ запрещён')
+    expect(error?.getAttribute('role')).toBe('alert')
+  })
+
+  it('«нет ответа» на первой загрузке — нейтральная плашка без технического текста', async () => {
+    // Так браузер отклоняет fetch при дедлайне `fetchJSON` (AbortController
+    // без reason): сообщение в UI попадать не должно.
+    mocks.listProcesses.mockRejectedValue(
+      Object.assign(new Error('signal is aborted without reason'), { name: 'AbortError' }),
+    )
+
+    const container = await renderProcesses()
+
+    const banner = container.querySelector('[data-testid="processes-error"]')
+    expect(banner?.textContent).toBe(enDict['processes.loadTimeout'])
+    expect(banner?.getAttribute('role')).toBe('status')
+    expect(container.textContent).not.toContain('aborted')
   })
 
   it('компактные кнопки: фильтры и действия строк без min-h-10/min-w-10 (десктоп)', async () => {

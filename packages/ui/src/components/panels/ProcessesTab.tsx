@@ -42,6 +42,16 @@ import { BlockingRunCard } from './BlockingRunCard'
 
 /** Период перечитывания списка прогонов, мс (вкладка активна). */
 const LIST_REFRESH_MS = 5000
+/**
+ * Потолок интервала перечитывания при повторяющихся «нет ответа», мс.
+ *
+ * `GET /processes` — тяжёлое чтение, и на длинной сессии ответ бывает медленнее
+ * периода опроса. Тогда запросы наслаивались бы (каждые 5 с новый), панель
+ * сама себя заваливала бы и множила обрывы. При «нет ответа» интервал растёт
+ * 5 → 10 → 20 → 30 с и сбрасывается первым же успешным ответом; штатный
+ * быстрый ответ по-прежнему опрашивается раз в 5 с.
+ */
+const LIST_REFRESH_MAX_MS = 30000
 /** Тикер «время работы» — раз в секунду. */
 const ELAPSED_TICK_MS = 1000
 
@@ -151,6 +161,8 @@ export const ProcessesTab: React.FC = () => {
   const order = useProcessesStore((s) => s.order)
   const blocking = useProcessesStore((s) => s.blocking)
   const loadError = useProcessesStore((s) => s.error)
+  /** Сервер не ответил (дедлайн/обрыв) — данные на экране, плашку не рисуем. */
+  const stalled = useProcessesStore((s) => s.stalledAt !== null)
   const load = useProcessesStore((s) => s.load)
   const removeRun = useProcessesStore((s) => s.remove)
 
@@ -189,20 +201,33 @@ export const ProcessesTab: React.FC = () => {
     return load()
   }, [load, projectId, scope, sessionId])
 
-  // Список: первичная загрузка + перечитывание раз в 5 с, пока вкладка активна.
+  // Список: первичная загрузка + перечитывание, пока вкладка активна.
+  // Тики не накладываются друг на друга (следующий ставится после завершения
+  // предыдущего — плюс single-flight в сторе), а при повторяющихся «нет
+  // ответа» интервал растёт до потолка и сбрасывается успехом.
   useEffect(() => {
     let disposed = false
-    const refresh = async () => {
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let delay = LIST_REFRESH_MS
+
+    const tick = async () => {
+      const stalledBefore = useProcessesStore.getState().stalledAt
       await loadScope()
-      if (!disposed) setLoading(false)
+      if (disposed) return
+      setLoading(false)
+      // Новая метка «нет ответа» = этот тик ответа не получил.
+      const stalledAfter = useProcessesStore.getState().stalledAt
+      const missed = typeof stalledAfter === 'number' && stalledAfter !== stalledBefore
+      delay = missed ? Math.min(delay * 2, LIST_REFRESH_MAX_MS) : LIST_REFRESH_MS
+      timer = setTimeout(() => {
+        void tick()
+      }, delay)
     }
-    void refresh()
-    const timer = setInterval(() => {
-      void loadScope()
-    }, LIST_REFRESH_MS)
+
+    void tick()
     return () => {
       disposed = true
-      clearInterval(timer)
+      if (timer) clearTimeout(timer)
     }
   }, [loadScope])
 
@@ -511,11 +536,18 @@ export const ProcessesTab: React.FC = () => {
 
       {loadError && (
         <div
-          role="alert"
-          className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive break-words"
+          role={stalled ? 'status' : 'alert'}
+          className={cn(
+            'rounded-lg p-3 text-sm break-words',
+            // «Нет ответа» — не авария реестра: нейтральная плашка с текстом
+            // «список обновится автоматически» вместо красной ошибки.
+            stalled
+              ? 'bg-muted text-muted-foreground'
+              : 'bg-destructive/10 text-destructive',
+          )}
           data-testid="processes-error"
         >
-          {t('processes.loadError', { error: loadError })}
+          {stalled ? loadError : t('processes.loadError', { error: loadError })}
         </div>
       )}
 

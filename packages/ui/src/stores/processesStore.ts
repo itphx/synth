@@ -17,6 +17,8 @@
 import { create } from 'zustand'
 
 import { synthApi } from '@/lib/api/synthApi'
+import { isNetworkError } from '@/lib/api/errors'
+import { i18nText } from '@/lib/i18n'
 import type {
   BackgroundRunKind,
   BackgroundRunRecord,
@@ -49,6 +51,22 @@ export interface ProcessesLoadOptions extends ProcessesListOptions {
  * в дереве не «мигали» на больших инстансах.
  */
 const ACTIVE_LIST_LIMIT = 200
+
+/**
+ * Запросы реестра в полёте — основа single-flight (`load`), ключ — скоуп.
+ *
+ * Панель «Процессы» опрашивает список каждые 5 с, а `GET /processes` —
+ * тяжёлое чтение: медленный ответ живёт до собственного дедлайна (60 с).
+ * Без склейки запросы наслаивались бы (каждые 5 с новый), панель сама себя
+ * заваливала бы и множила обрывы. Второй вызов **того же скоупа** получает
+ * промис текущего запроса; другой скоуп (переключатель «Весь проект», смена
+ * сессии) своего запроса не ждёт — его ответ фильтруется по своему скоупу
+ * при слиянии.
+ */
+const loadInFlight = new Map<string, Promise<void>>()
+
+/** То же для выборки активных прогонов (`loadActive` — дерево/активность). */
+let loadActiveInFlight: Promise<void> | null = null
 
 /**
  * Ключ накопленного лога: прогон + поток вывода.
@@ -123,6 +141,16 @@ interface ProcessesState {
   listLoaded: boolean
   /** Ошибка загрузки списка (текст). */
   error: string | null
+  /**
+   * Момент последнего «нет ответа» сервера, мс (аддитивное поле).
+   *
+   * `null` — последняя загрузка ответила или отказала содержательно. Не `null`
+   * — сервер не ответил (дедлайн/обрыв/сеть): данные реестра при этом
+   * сохраняются как есть. Панель по этому полю растягивает интервал опроса
+   * (backoff), а не показывает красную плашку — новых «аварийных» состояний
+   * поле не создаёт.
+   */
+  stalledAt: number | null
 
   /**
    * Загрузить реестр и слить его с текущим состоянием.
@@ -357,6 +385,40 @@ function num(payload: Record<string, unknown>, key: string): number | undefined 
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
+/** Есть ли уже загруженные данные реестра (признак мягкой деградации). */
+function hasLoadedRuns(state: { listLoaded: boolean; order: string[] }): boolean {
+  return state.listLoaded || state.order.length > 0
+}
+
+/**
+ * Патч состояния по ошибке загрузки реестра.
+ *
+ * «Нет ответа» (`isNetworkError`: дедлайн `fetchJSON`, обрыв, сеть) — это не
+ * ошибка реестра, а признак недоступного/медленного сервера: технический
+ * текст браузера (`signal is aborted without reason`) в UI не попадает
+ * никогда. Данные уже есть — молчим и только помечаем `stalledAt` (панель
+ * растягивает интервал опроса); данных нет — показываем понятное сообщение
+ * из словаря (`processes.loadTimeout`).
+ *
+ * Прочие ошибки (HTTP-статус, `FORBIDDEN`, валидация) — как раньше, текстом
+ * сервера: это содержательный отказ, его надо видеть (`processes.loadError`).
+ */
+function loadFailurePatch(
+  state: { listLoaded: boolean; order: string[] },
+  error: unknown,
+): Pick<ProcessesState, 'error' | 'stalledAt'> {
+  if (!isNetworkError(error)) {
+    return {
+      error: error instanceof Error ? error.message : String(error),
+      stalledAt: null,
+    }
+  }
+  return {
+    error: hasLoadedRuns(state) ? null : i18nText('processes.loadTimeout'),
+    stalledAt: Date.now(),
+  }
+}
+
 export const useProcessesStore = create<ProcessesState>()((set) => ({
   byId: {},
   order: [],
@@ -370,45 +432,59 @@ export const useProcessesStore = create<ProcessesState>()((set) => ({
   listScope: null,
   listLoaded: false,
   error: null,
+  stalledAt: null,
 
-  load: async (options) => {
-    try {
-      const response = await synthApi.listProcessesWithBlocking(listRequestOptions(options))
-      const runs = response.runs
-      set((s) => {
-        const byId: Record<string, BackgroundRunRecord> = { ...s.byId }
-        const fetched = new Set(runs.map((run) => run.id))
-        for (const run of runs) {
-          byId[run.id] = { ...byId[run.id], ...run }
-        }
-        // Записи, которых больше нет в ответе сервера, убираем — но только
-        // **в том скоупе, который запросили**: ответ отфильтрован сервером,
-        // и записи других сессий/проектов в нём не приходят вовсе. Иначе
-        // открытая панель «Процессы» вычищала бы из общего реестра чужие
-        // записи (от них зависят значки активности в дереве сессий).
-        // Кроме тех, что пришли из live-событий и ещё не видны в списке
-        // (событие могло прийти раньше ответа сервера).
-        for (const [id, run] of Object.entries(byId)) {
-          if (fetched.has(id)) continue
-          if (s.pendingIds.includes(id)) continue
-          if (!inRequestedScope(run, options)) continue
-          delete byId[id]
-        }
-        return {
-          byId,
-          order: sortOrder(byId),
-          ...mergeBlocking(s, options, response.blocking),
-          blockingLoaded: true,
-          blockingScope: options ?? null,
-          listScope: options ?? null,
-          listLoaded: true,
-          pendingIds: s.pendingIds.filter((id) => !fetched.has(id)),
-          error: null,
-        }
-      })
-    } catch (err) {
-      set({ error: err instanceof Error ? err.message : String(err) })
-    }
+  load: (options) => {
+    // Single-flight по скоупу: пока запрос этого скоупа в полёте, второй не
+    // стартует — вызывающий получает тот же промис.
+    const requestOptions = listRequestOptions(options)
+    const key = requestOptions ? JSON.stringify(requestOptions) : 'all'
+    const inFlight = loadInFlight.get(key)
+    if (inFlight) return inFlight
+    const request = (async () => {
+      try {
+        const response = await synthApi.listProcessesWithBlocking(requestOptions)
+        const runs = response.runs
+        set((s) => {
+          const byId: Record<string, BackgroundRunRecord> = { ...s.byId }
+          const fetched = new Set(runs.map((run) => run.id))
+          for (const run of runs) {
+            byId[run.id] = { ...byId[run.id], ...run }
+          }
+          // Записи, которых больше нет в ответе сервера, убираем — но только
+          // **в том скоупе, который запросили**: ответ отфильтрован сервером,
+          // и записи других сессий/проектов в нём не приходят вовсе. Иначе
+          // открытая панель «Процессы» вычищала бы из общего реестра чужие
+          // записи (от них зависят значки активности в дереве сессий).
+          // Кроме тех, что пришли из live-событий и ещё не видны в списке
+          // (событие могло прийти раньше ответа сервера).
+          for (const [id, run] of Object.entries(byId)) {
+            if (fetched.has(id)) continue
+            if (s.pendingIds.includes(id)) continue
+            if (!inRequestedScope(run, options)) continue
+            delete byId[id]
+          }
+          return {
+            byId,
+            order: sortOrder(byId),
+            ...mergeBlocking(s, options, response.blocking),
+            blockingLoaded: true,
+            blockingScope: options ?? null,
+            listScope: options ?? null,
+            listLoaded: true,
+            pendingIds: s.pendingIds.filter((id) => !fetched.has(id)),
+            error: null,
+            stalledAt: null,
+          }
+        })
+      } catch (err) {
+        set((s) => loadFailurePatch(s, err))
+      } finally {
+        loadInFlight.delete(key)
+      }
+    })()
+    loadInFlight.set(key, request)
+    return request
   },
 
   refreshList: async () => {
@@ -433,33 +509,43 @@ export const useProcessesStore = create<ProcessesState>()((set) => ({
     }
   },
 
-  loadActive: async () => {
-    try {
-      const runs = await synthApi.listProcesses({ status: 'running', limit: ACTIVE_LIST_LIMIT })
-      set((s) => {
-        const byId: Record<string, BackgroundRunRecord> = { ...s.byId }
-        const fetched = new Set(runs.map((run) => run.id))
-        for (const run of runs) {
-          byId[run.id] = { ...byId[run.id], ...run }
-        }
-        // Ответ — выборка `running`, поэтому терминальные записи в нём
-        // отсутствуют и остаются в реестре как есть. Убираем только
-        // `running`-записи, которых сервер больше не отдаёт.
-        for (const [id, run] of Object.entries(byId)) {
-          if (run.status !== 'running') continue
-          if (fetched.has(id)) continue
-          if (s.pendingIds.includes(id)) continue
-          delete byId[id]
-        }
-        return {
-          byId,
-          order: sortOrder(byId),
-          error: null,
-        }
-      })
-    } catch (err) {
-      set({ error: err instanceof Error ? err.message : String(err) })
-    }
+  loadActive: () => {
+    // Single-flight: выборку активных просят и дерево, и панель — второй
+    // запрос не стартует, пока жив первый.
+    if (loadActiveInFlight) return loadActiveInFlight
+    const request = (async () => {
+      try {
+        const runs = await synthApi.listProcesses({ status: 'running', limit: ACTIVE_LIST_LIMIT })
+        set((s) => {
+          const byId: Record<string, BackgroundRunRecord> = { ...s.byId }
+          const fetched = new Set(runs.map((run) => run.id))
+          for (const run of runs) {
+            byId[run.id] = { ...byId[run.id], ...run }
+          }
+          // Ответ — выборка `running`, поэтому терминальные записи в нём
+          // отсутствуют и остаются в реестре как есть. Убираем только
+          // `running`-записи, которых сервер больше не отдаёт.
+          for (const [id, run] of Object.entries(byId)) {
+            if (run.status !== 'running') continue
+            if (fetched.has(id)) continue
+            if (s.pendingIds.includes(id)) continue
+            delete byId[id]
+          }
+          return {
+            byId,
+            order: sortOrder(byId),
+            error: null,
+            stalledAt: null,
+          }
+        })
+      } catch (err) {
+        set((s) => loadFailurePatch(s, err))
+      } finally {
+        loadActiveInFlight = null
+      }
+    })()
+    loadActiveInFlight = request
+    return request
   },
 
   applyEvent: (type, payload) => {
@@ -572,6 +658,7 @@ export const useProcessesStore = create<ProcessesState>()((set) => ({
       listScope: null,
       listLoaded: false,
       error: null,
+      stalledAt: null,
     })
   },
 

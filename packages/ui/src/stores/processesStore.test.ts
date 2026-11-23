@@ -14,6 +14,21 @@ vi.mock('@/lib/api/synthApi', () => ({
 
 import { useProcessesStore, runningCount, bySession, processLogKey } from './processesStore'
 import type { BackgroundRunRecord } from '@/lib/api/synthApi'
+import { dict as enDict } from '@/lib/i18n/messages/en'
+
+/**
+ * Ошибка «нет ответа» в том виде, в каком её отдаёт браузер при дедлайне
+ * `fetchJSON` (Chromium): `AbortError` без reason → «signal is aborted without
+ * reason». Технический текст в UI попадать не должен.
+ */
+function abortError(): Error {
+  return Object.assign(new Error('signal is aborted without reason'), { name: 'AbortError' })
+}
+
+/** HTTP-ошибка `fetchJSON` (содержательный отказ сервера). */
+function httpError(status: number, message: string): Error {
+  return Object.assign(new Error(message), { status })
+}
 
 function makeRun(id: string, overrides: Partial<BackgroundRunRecord> = {}): BackgroundRunRecord {
   return {
@@ -50,6 +65,7 @@ describe('processesStore', () => {
       listScope: null,
       listLoaded: false,
       error: null,
+      stalledAt: null,
     })
   })
 
@@ -193,6 +209,74 @@ describe('processesStore', () => {
     expect(useProcessesStore.getState().error).toBe('boom')
   })
 
+  // «Нет ответа» (дедлайн/обрыв) — не ошибка реестра: технический текст
+  // браузера (`signal is aborted without reason`) в UI не попадает.
+  it('load: «нет ответа» при уже загруженных данных не затирает реестр и не ставит error', async () => {
+    mocks.listProcesses.mockResolvedValue([makeRun('keep')])
+    await useProcessesStore.getState().load()
+    expect(useProcessesStore.getState().byId['keep']).toBeDefined()
+
+    mocks.listProcesses.mockRejectedValue(abortError())
+    await useProcessesStore.getState().load()
+
+    const state = useProcessesStore.getState()
+    expect(state.error).toBeNull()
+    // Реестр сохраняется целиком — мягкая деградация, а не очистка.
+    expect(state.byId['keep']).toBeDefined()
+    expect(state.order).toEqual(['keep'])
+    expect(state.listLoaded).toBe(true)
+    // Помечен обрыв: панель по нему растягивает интервал опроса.
+    expect(state.stalledAt).not.toBeNull()
+  })
+
+  it('load: «нет ответа» на первой загрузке даёт понятный текст вместо err.message', async () => {
+    mocks.listProcesses.mockRejectedValue(abortError())
+
+    await useProcessesStore.getState().load()
+
+    const error = useProcessesStore.getState().error
+    expect(error).toBe(enDict['processes.loadTimeout'])
+    expect(error).not.toMatch(/abort/i)
+    expect(error).not.toContain('signal is aborted')
+  })
+
+  it('load: содержательная HTTP-ошибка (403) по-прежнему даёт err.message', async () => {
+    mocks.listProcesses.mockRejectedValue(httpError(403, 'доступ запрещён'))
+
+    await useProcessesStore.getState().load()
+
+    const state = useProcessesStore.getState()
+    expect(state.error).toBe('доступ запрещён')
+    // Это не «нет ответа» — backoff не включается.
+    expect(state.stalledAt).toBeNull()
+  })
+
+  it('load: два одновременных вызова — один сетевой запрос (single-flight)', async () => {
+    let resolveList: ((runs: BackgroundRunRecord[]) => void) | null = null
+    mocks.listProcesses.mockImplementation(
+      () =>
+        new Promise<BackgroundRunRecord[]>((resolve) => {
+          resolveList = resolve
+        }),
+    )
+
+    const first = useProcessesStore.getState().load()
+    const second = useProcessesStore.getState().load()
+
+    expect(mocks.listProcessesWithBlocking).toHaveBeenCalledTimes(1)
+    expect(first).toBe(second)
+
+    resolveList!([makeRun('run')])
+    await Promise.all([first, second])
+
+    expect(mocks.listProcessesWithBlocking).toHaveBeenCalledTimes(1)
+    expect(useProcessesStore.getState().byId['run']).toBeDefined()
+    // Следующий вызов после завершения — уже новый запрос.
+    mocks.listProcesses.mockResolvedValue([])
+    await useProcessesStore.getState().load()
+    expect(mocks.listProcessesWithBlocking).toHaveBeenCalledTimes(2)
+  })
+
   it('loadActive просит только активные прогоны и наполняет реестр', async () => {
     mocks.listProcesses.mockResolvedValue([makeRun('active')])
 
@@ -242,6 +326,39 @@ describe('processesStore', () => {
     await useProcessesStore.getState().loadActive()
 
     expect(useProcessesStore.getState().error).toBe('boom')
+  })
+
+  it('loadActive: два одновременных вызова — один сетевой запрос (single-flight)', async () => {
+    let resolveList: ((runs: BackgroundRunRecord[]) => void) | null = null
+    mocks.listProcesses.mockImplementation(
+      () =>
+        new Promise<BackgroundRunRecord[]>((resolve) => {
+          resolveList = resolve
+        }),
+    )
+
+    const first = useProcessesStore.getState().loadActive()
+    const second = useProcessesStore.getState().loadActive()
+
+    expect(mocks.listProcesses).toHaveBeenCalledTimes(1)
+    expect(first).toBe(second)
+
+    resolveList!([makeRun('active')])
+    await Promise.all([first, second])
+
+    expect(useProcessesStore.getState().byId['active']).toBeDefined()
+  })
+
+  it('loadActive: «нет ответа» при загруженном реестре не ставит error', async () => {
+    useProcessesStore.getState().upsert(makeRun('keep'))
+    mocks.listProcesses.mockRejectedValue(abortError())
+
+    await useProcessesStore.getState().loadActive()
+
+    const state = useProcessesStore.getState()
+    expect(state.error).toBeNull()
+    expect(state.byId['keep']).toBeDefined()
+    expect(state.stalledAt).not.toBeNull()
   })
 
   it('applyEvent process.started создаёт запись процесса', () => {

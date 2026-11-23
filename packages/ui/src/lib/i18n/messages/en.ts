@@ -1867,6 +1867,9 @@ export const dict = {
     'A command running inside the turn appears here — you can stop it or move it to the background.',
   'processes.empty.noContext': 'Select a session or a project',
   'processes.loadError': 'Failed to load background runs: {error}',
+  // The server did not respond (deadline/drop): not a registry error — the data
+  // stays on screen and the list is re-read on the next polling tick.
+  'processes.loadTimeout': 'The server did not respond in time — the list will refresh automatically',
   'processes.filter.title': 'Filter by kind',
   'processes.filter.all': 'All',
   'processes.filter.process': 'Processes',
