@@ -142,6 +142,7 @@ export type { PoolProvisioner } from './provider.js';
 export {
   PoolService,
   PoolCapacityError,
+  DEFAULT_VERIFY_TTL_MS,
 } from './pool-service.js';
 export type { PoolRecord, PoolServiceOptions, ProvisionerTimer } from './pool-service.js';
 
@@ -164,6 +165,7 @@ export type {
   MetricType,
   PoolMetricRecord,
   PoolMetricSource,
+  PoolRecreateReason,
   ProviderErrorMetricReason,
   ProvisionOutcome,
   ProvisionerErrorMetricReason,

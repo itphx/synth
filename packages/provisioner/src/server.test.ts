@@ -68,6 +68,8 @@ function makeHarness(opts: { maxPools?: number } = {}): Harness {
     maxLifetimeMs: 43_200_000,
     drainGraceMs: 30_000,
     maxPools,
+    // Логи жизненного цикла в тестах не нужны (проверяются отдельно).
+    log: () => {},
   });
   metrics.setPoolSource(() => service.list());
   const app = createProvisionerApp({
@@ -246,6 +248,7 @@ function makeKubernetesHarness(): { app: Hono; client: FakeKubernetesClient } {
     maxLifetimeMs: 43_200_000,
     drainGraceMs: 30_000,
     maxPools: 50,
+    log: () => {},
   });
   metrics.setPoolSource(() => service.list());
   const app = createProvisionerApp({

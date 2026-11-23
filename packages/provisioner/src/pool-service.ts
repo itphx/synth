@@ -18,6 +18,20 @@
  * ходе). Параллельные `ensure` одного ключа схлопываются: второй ждёт первый,
  * а не создаёт второй ресурс.
  *
+ * ## Инвариант: выданный url указывает на живой ресурс
+ *
+ * `ensure` возвращает адрес **только** живого пула, поэтому запись в
+ * состоянии `draining` не «возрождается»: снятие доводится до конца
+ * (`release`), а ресурс создаётся заново. Раньше `ensure` переводил такую
+ * запись обратно в `ready` и отдавал тот же url — но под к этому моменту уже
+ * удалялся `drain`'ом, и клиент получал мёртвый адрес навсегда (по idle пул
+ * больше не снимался, потому что каждый вызов обновлял `lastUsedAt`).
+ *
+ * Живость `ready`-записи подтверждается проверкой провайдера (`check`), но не
+ * на каждый `ensure`, а по TTL (`verifyTtlMs`): ресурс мог исчезнуть мимо
+ * provisioner'а (eviction, node drain, ручное удаление). Сбой проверки (ошибка
+ * API) — не признак мёртвого пула: пул переиспользуется (fail-open).
+ *
  * ## Уборка
  *
  * Reaper (`sweep`) снимает пул, если:
@@ -30,6 +44,13 @@
  * (удаление ресурса). Явный `drain` из control plane попадает в ту же
  * последовательность: `202`, затем удаление по grace. В 4b-2a `release`
  * удаляет сразу (реальный ресурс появляется у Kubernetes-провайдера, 4b-2b).
+ *
+ * ## Логи
+ *
+ * Жизненный цикл пишется в stdout с единым префиксом `[provisioner]`: создание
+ * пула, снятие (drain с причиной), удаление (исход), обнаружение мёртвого пула
+ * и принудительное пересоздание. Ни токенов, ни их частей в логах нет
+ * (инвариант 13) — только ключ пула, профиль, адрес и причины.
  *
  * `now()` и таймер инъектируются — тесты не зависят от реальных часов.
  */
@@ -71,6 +92,13 @@ export interface PoolRecord {
   drainingAt?: number;
   /** Причина снятия (для исхода метрики release). */
   drainReason?: 'manual' | 'idle' | 'lifetime';
+  /**
+   * Когда живость пула последний раз подтверждалась провайдером (`check`), мс.
+   *
+   * Поле аддитивное и наружу не отдаётся (`toPoolInfo` его не проецирует):
+   * это внутренний TTL проверки, а не свойство пула для клиента.
+   */
+  lastVerifiedAt?: number;
 }
 
 /** Пул не выдан: превышен лимит живых пулов (`429`). */
@@ -80,6 +108,9 @@ export class PoolCapacityError extends Error {
     this.name = 'PoolCapacityError';
   }
 }
+
+/** TTL проверки живости `ready`-пула по умолчанию (мс). */
+export const DEFAULT_VERIFY_TTL_MS = 15_000;
 
 /** Инъектируемый таймер (тесты подменяют `setInterval`). */
 export interface ProvisionerTimer {
@@ -108,12 +139,22 @@ export interface PoolServiceOptions {
   maxPools: number;
   /** Период reaper'а, мс (по умолчанию 30 000). */
   reaperIntervalMs?: number;
+  /**
+   * TTL проверки живости `ready`-пула, мс (по умолчанию 15 000).
+   *
+   * `provider.check` вызывается не чаще этого интервала: проверка — это запрос
+   * к Kubernetes API на каждом `ensure`, а control plane обращается к пулу на
+   * каждом ходе. `0` — проверять каждый `ensure`.
+   */
+  verifyTtlMs?: number;
   /** Метрики (необязательны: сервис работает и без них). */
   metrics?: ProvisionerMetrics;
   /** Инъектируемые часы (тесты). */
   now?: () => number;
   /** Инъектируемый таймер (тесты). */
   timer?: ProvisionerTimer;
+  /** Приёмник логов жизненного цикла (по умолчанию `console.log`). */
+  log?: (message: string) => void;
 }
 
 /** Реестр пулов и их жизненный цикл. */
@@ -125,9 +166,11 @@ export class PoolService {
   private readonly _drainGraceMs: number;
   private readonly _maxPools: number;
   private readonly _reaperIntervalMs: number;
+  private readonly _verifyTtlMs: number;
   private readonly _metrics: ProvisionerMetrics | undefined;
   private readonly _now: () => number;
   private readonly _timer: ProvisionerTimer;
+  private readonly _log: (message: string) => void;
 
   private readonly _pools = new Map<string, PoolRecord>();
   private readonly _inflight = new Map<string, Promise<PoolRecord>>();
@@ -142,9 +185,11 @@ export class PoolService {
     this._drainGraceMs = opts.drainGraceMs;
     this._maxPools = opts.maxPools;
     this._reaperIntervalMs = opts.reaperIntervalMs ?? 30_000;
+    this._verifyTtlMs = opts.verifyTtlMs ?? DEFAULT_VERIFY_TTL_MS;
     this._metrics = opts.metrics;
     this._now = opts.now ?? Date.now;
     this._timer = opts.timer ?? defaultTimer;
+    this._log = opts.log ?? ((message): void => console.log(message));
   }
 
   /**
@@ -154,18 +199,21 @@ export class PoolService {
    * передаётся провайдеру без изменений: какой профиль применить — решение
    * провайдера (для `kubernetes` — спецификация важнее каталога).
    *
+   * Существующая запись отдаётся только если её ресурс жив (`_takeExisting`):
+   * `draining`-пул снимается и создаётся заново, мёртвый `ready` — тоже.
+   *
    * @throws PoolCapacityError при превышении лимита (`429`)
    * @throws PoolProvisionerError если провайдер не смог выдать пул
    */
   async ensure(req: EnsurePoolRequest): Promise<EnsurePoolResponse> {
     const existing = this._pools.get(req.key);
-    if (existing) return this._reuse(existing);
+    if (existing) return this._takeExisting(existing, req);
 
     // Параллельный запрос того же ключа ждёт первый, а не создаёт второй ресурс.
     const pending = this._inflight.get(req.key);
     if (pending) {
       const record = await pending;
-      if (this._pools.get(req.key) === record) return this._reuse(record);
+      if (this._pools.get(req.key) === record) return this._takeExisting(record, req);
       // Пул успели удалить, пока запрос ждал: обеспечиваем заново отдельным
       // путём (без рекурсии — иначе зациклились бы на этом же `pending`).
     }
@@ -342,6 +390,7 @@ export class PoolService {
 
   /** Создать ресурс у провайдера и зарегистрировать пул. */
   private async _create(req: EnsurePoolRequest): Promise<PoolRecord> {
+    const startedAt = this._now();
     const pool = await this._provider.ensure(req);
     const url = pool.url.trim();
     if (url === '') {
@@ -359,19 +408,96 @@ export class PoolService {
       createdAt: now,
       lastUsedAt: now,
       state: 'ready',
+      lastVerifiedAt: now,
     };
     this._pools.set(req.key, record);
+    this._log(
+      `[provisioner] создан пул ${record.key}: профиль ${record.profile}, url ${record.url}, ` +
+        `${Math.max(0, now - startedAt)} мс`,
+    );
     return record;
   }
 
-  /** Переиспользовать запись: продлить `lastUsedAt`, вернуть из `draining`. */
+  /**
+   * Отдать существующую запись: живую — переиспользовать, мёртвую — пересоздать.
+   *
+   * Инвариант: **выданный клиенту url указывает на живой ресурс**.
+   *
+   * - запись в `draining` не «возрождается»: `drain` у провайдера уже удалил
+   *   (или удаляет) ресурс, поэтому снятие доводится до конца (`release`) и
+   *   ресурс создаётся заново;
+   * - у `ready`-записи живость подтверждается `provider.check` — но не чаще
+   *   `verifyTtlMs` (ресурс мог исчезнуть мимо provisioner'а).
+   */
+  private async _takeExisting(
+    record: PoolRecord,
+    req: EnsurePoolRequest,
+  ): Promise<EnsurePoolResponse> {
+    if (record.state === 'draining') {
+      // Пул уже снимается: его url мёртв. Снятие доводим (ошибка провайдера
+      // при удалении уже удалённого пода — no-op: 404 терпится клиентом K8s),
+      // и выдаём свежий ресурс.
+      await this._releaseRecord(record, releaseOutcome(record));
+      this._metrics?.poolRecreated('drain');
+      this._log(`[provisioner] пересоздание пула ${record.key}: причина drain`);
+      return this._provisionNew(req);
+    }
+
+    if (!(await this._verifyAlive(record))) {
+      // Ресурса нет (eviction, node drain, ручное удаление) — запись «ready»
+      // врала бы клиенту: снимаем её и создаём пул заново.
+      this._metrics?.poolStale();
+      this._log(`[provisioner] мёртвый пул ${record.key}: ресурс отсутствует (stale)`);
+      await this._releaseStale(record);
+      this._metrics?.poolRecreated('stale');
+      this._log(`[provisioner] пересоздание пула ${record.key}: причина stale`);
+      return this._provisionNew(req);
+    }
+
+    return this._reuse(record);
+  }
+
+  /**
+   * Подтвердить живость пула (`provider.check`) с TTL.
+   *
+   * @returns `false` — ресурса нет; `true` — жив либо проверка не положена/
+   *   не удалась (сбой API — не признак мёртвого пула, fail-open)
+   */
+  private async _verifyAlive(record: PoolRecord): Promise<boolean> {
+    const check = this._provider.check;
+    if (typeof check !== 'function') return true;
+    const now = this._now();
+    const verifiedAt = record.lastVerifiedAt ?? record.createdAt;
+    if (now - verifiedAt < this._verifyTtlMs) return true;
+    // TTL считается от попытки проверки: сбой API не должен превращаться в
+    // запрос к кластеру на каждый `ensure`.
+    record.lastVerifiedAt = now;
+    try {
+      return await check.call(this._provider, record.key);
+    } catch {
+      // Fail-open: недоступность API не означает, что под исчез. Иначе любой
+      // сбой кластера пересоздавал бы все пулы (и терял бы тёплые поды).
+      return true;
+    }
+  }
+
+  /**
+   * Снять мёртвую запись: ресурса уже нет, поэтому ошибка провайдера не должна
+   * мешать выдать новый пул (иначе `ensure` залипал бы на мёртвом url).
+   */
+  private async _releaseStale(record: PoolRecord): Promise<void> {
+    try {
+      await this._releaseRecord(record, releaseOutcome(record));
+    } catch {
+      // Запись убираем в любом случае: ресурс признан мёртвым, а держать его в
+      // реестре — значит продолжать выдавать клиенту нерабочий адрес.
+      if (this._pools.get(record.key) === record) this._pools.delete(record.key);
+    }
+  }
+
+  /** Переиспользовать живую запись: продлить `lastUsedAt` и вернуть адрес. */
   private _reuse(record: PoolRecord): EnsurePoolResponse {
     record.lastUsedAt = this._now();
-    if (record.state === 'draining') {
-      record.state = 'ready';
-      record.drainingAt = undefined;
-      record.drainReason = undefined;
-    }
     this._metrics?.provisioned('ok');
     return { url: record.url, token: record.token };
   }
@@ -382,6 +508,7 @@ export class PoolService {
     record.drainingAt = this._now();
     record.drainReason = reason;
     if (reason === 'idle') this._metrics?.idleTerminated();
+    this._log(`[provisioner] снятие пула ${record.key}: причина ${reason}`);
     try {
       await this._provider.drain(record.key);
     } catch {
@@ -401,10 +528,16 @@ export class PoolService {
       // Запись оставляем: ресурс ещё жив, повторная попытка — в следующем
       // проходе уборщика или по явному DELETE.
       this._metrics?.released('error');
+      this._log(
+        `[provisioner] удаление пула ${record.key} не удалось: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
       throw err;
     }
     this._pools.delete(record.key);
     this._metrics?.released(outcome);
+    this._log(`[provisioner] удалён пул ${record.key}: исход ${outcome}`);
   }
 }
 

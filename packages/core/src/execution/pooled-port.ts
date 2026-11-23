@@ -34,6 +34,21 @@
  * - `touch` — **явный** heartbeat: владелец долгоживущего ресурса (терминал)
  *   сообщает об активности сам, когда команд в пуле нет (иначе пул сняли бы
  *   по idle вместе с PTY).
+ *
+ * ## Самолечение мёртвого пула
+ *
+ * Если прогрев исчерпал все попытки по **connect-классу** ошибок
+ * (`isWarmupRetryable`: нет ответа на `/capabilities`, `ECONNREFUSED`,
+ * `fetch failed`), пул признаётся мёртвым: ресурс мог исчезнуть на стороне
+ * provisioner'а (под вытеснен, нода выведена, адрес устарел). Делается **одна**
+ * попытка лечения — `provider.release(key)` (если провайдер это умеет),
+ * сброс кэшей (`resetPool`) и повтор всего цикла прогрева с новым адресом;
+ * вторая неудача отдаётся прежней понятной ошибкой с пометкой о пересоздании.
+ *
+ * Лечение включается **только** для connect-класса: это ровно те ошибки, при
+ * которых операция гарантированно не выполнилась, — поэтому команда/мутация не
+ * выполняется дважды (тот же набор ошибок уже повторяется в `withWarmup`).
+ * Поведение `allowNetwork`-веток для изменяющих операций не меняется.
  */
 
 import { ExecutionError, ExecutionFsUnavailableError, EXECUTION_BACKGROUND_UNSUPPORTED_CODE, EXECUTION_PTY_UNSUPPORTED_CODE, isExecutionFsUnavailableError } from './ports/index.js';
@@ -66,6 +81,12 @@ export interface PooledExecutionPortOptions {
      * Best-effort, fire-and-forget — не задан, активность не сообщается.
      */
     touch?(key: ExecutionPoolKey): Promise<void>;
+    /**
+     * Снять ресурс пула (самолечение мёртвого пула): вызывается, когда прогрев
+     * исчерпан connect-ошибками. Best-effort — не задан, лечение не делается
+     * (поведение прежнее: понятная ошибка после цикла прогрева).
+     */
+    release?(key: ExecutionPoolKey): Promise<void>;
   };
   /** Приёмник метрик исполнения (ADR-094) — достаётся до клиента порта. */
   metricsSink?: ExecutionMetricsSink;
@@ -105,28 +126,46 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
  * слушает). Повторяются только connect-ошибки — ошибки самой операции
  * возвращаются как есть (иначе можно выполнить команду дважды).
  *
- * После исчерпания попыток — понятная ошибка с профилем и ключом пула.
+ * После исчерпания попыток делается **одна** попытка лечения пула (`heal`:
+ * снять ресурс у провайдера и получить свежий адрес), после чего весь цикл
+ * прогрева повторяется один раз. Лечение включается только для connect-класса
+ * ошибок — операция гарантированно не выполнилась, — поэтому повтор не
+ * выполняет команду дважды; без `heal` поведение прежнее.
+ *
+ * Затем — понятная ошибка с профилем и ключом пула.
  */
 async function withWarmup<T>(
   key: ExecutionPoolKey,
   operation: () => Promise<T>,
   allowNetwork = false,
   refresh?: () => void,
+  heal?: () => Promise<void>,
 ): Promise<T> {
   let attempt = 0;
   let elapsed = 0;
+  let healed = false;
   for (;;) {
     try {
       return await operation();
     } catch (err) {
       if (!isWarmupRetryable(err, allowNetwork)) throw err;
       if (attempt >= WARMUP_DELAYS_MS.length) {
+        if (!healed && heal !== undefined) {
+          // Пул мёртв (connect-класс: операция не выполнена) — снимаем ресурс и
+          // повторяем весь цикл прогрева с новым адресом.
+          healed = true;
+          attempt = 0;
+          await heal();
+          continue;
+        }
         const detail = err instanceof Error ? err.message : String(err);
+        // Пометка о пересоздании — только если лечение действительно было.
+        const recreated = healed ? ' Пул пересоздан принудительно.' : '';
         if (isExecutionFsUnavailableError(err)) {
           throw new ExecutionFsUnavailableError(
             `исполнитель профиля «${key.profile}» не отдал FS за ${Math.round(elapsed / 100) / 10} с ` +
             `(пул ${poolKeyString(key)}): ${detail}. Повторите запрос; если повторяется — ` +
-            'проверьте provisioner, образ и features.fs исполнителя.',
+            `проверьте provisioner, образ и features.fs исполнителя.${recreated}`,
           );
         }
         throw new ExecutionError({
@@ -134,7 +173,7 @@ async function withWarmup<T>(
             `исполнитель профиля «${key.profile}» не ответил за ${Math.round(elapsed / 100) / 10} с ` +
             `(пул ${poolKeyString(key)}): ${detail}. ` +
             'Пул мог не успеть запуститься — повторите запрос через несколько секунд; ' +
-            'если повторяется — проверьте provisioner и образ профиля.',
+            `если повторяется — проверьте provisioner и образ профиля.${recreated}`,
           code: 'EUNREACHABLE',
           reason: 'spawn_failed',
           durationMs: elapsed,
@@ -189,6 +228,27 @@ export function createPooledExecutionPort(opts: PooledExecutionPortOptions): Exe
     }
     return pending;
   };
+
+  /**
+   * Вылечить мёртвый пул: снять ресурс у провайдера и сбросить кэш адреса.
+   *
+   * Вызывается только после исчерпания прогрева по connect-ошибкам (операция
+   * гарантированно не выполнилась). `release` — best-effort: сбой подчистки не
+   * мешает повтору, `ensure` всё равно запросит адрес заново (пул мог быть
+   * снят уборщиком). Провайдер без `release` лечения не делает — `undefined`
+   * (поведение прежнее: одна серия попыток и понятная ошибка).
+   */
+  const healPool: (() => Promise<void>) | undefined =
+    provider.release === undefined
+      ? undefined
+      : async () => {
+          try {
+            await provider.release?.(key);
+          } catch {
+            // best-effort: подчистка не должна ломать повтор
+          }
+          resetPool();
+        };
 
   /**
    * Дождаться готовности исполнителя после выдачи пула.
@@ -252,7 +312,7 @@ export function createPooledExecutionPort(opts: PooledExecutionPortOptions): Exe
     return readyPromise;
   };
 
-  const fs = createPooledFs(resolve, key, resetPool);
+  const fs = createPooledFs(resolve, key, resetPool, healPool);
 
   /**
    * Сообщить провайдеру об активности пула (PROP-135).
@@ -284,7 +344,13 @@ export function createPooledExecutionPort(opts: PooledExecutionPortOptions): Exe
       await resolve();
       await waitReady();
       try {
-        return await withWarmup(key, async () => (await resolve()).execute(req), false, resetPool);
+        return await withWarmup(
+          key,
+          async () => (await resolve()).execute(req),
+          false,
+          resetPool,
+          healPool,
+        );
       } finally {
         // Активность была в любом исходе: успех и ошибка команды одинаково
         // означают, что пул использовался.
@@ -314,6 +380,7 @@ export function createPooledExecutionPort(opts: PooledExecutionPortOptions): Exe
         },
         false,
         resetPool,
+        healPool,
       );
       // Долгий фоновый процесс — тоже активность пула (пул живёт, пока
       // процесс работает).
@@ -352,6 +419,7 @@ export function createPooledExecutionPort(opts: PooledExecutionPortOptions): Exe
           },
           readOnly,
           resetPool,
+          healPool,
         );
       } finally {
         // Обращение к пулу — активность (как у execute): provisioner не должен
@@ -371,6 +439,7 @@ export function createPooledExecutionPort(opts: PooledExecutionPortOptions): Exe
         },
         true,
         resetPool,
+        healPool,
       );
     },
 
@@ -406,6 +475,7 @@ export function createPooledExecutionPort(opts: PooledExecutionPortOptions): Exe
         },
         false,
         resetPool,
+        healPool,
       );
       markActive();
       return handle;
@@ -424,6 +494,7 @@ export function createPooledExecutionPort(opts: PooledExecutionPortOptions): Exe
         },
         true,
         resetPool,
+        healPool,
       );
     },
 
@@ -457,6 +528,7 @@ function createPooledFs(
   resolve: () => Promise<ExecutionPort>,
   key: ExecutionPoolKey,
   resetPool: () => void,
+  heal?: () => Promise<void>,
 ): ExecutionFs {
   const fsOf = async (): Promise<ExecutionFs> => {
     const port = await resolve();
@@ -474,7 +546,7 @@ function createPooledFs(
   /** Вызов FS-операции с прогревом пула (connect-ошибки повторяются). */
   const call = async <T>(fn: (fs: ExecutionFs) => Promise<T>, allowNetwork = false): Promise<T> => {
     try {
-      return await withWarmup(key, async () => fn(await fsOf()), allowNetwork, resetPool);
+      return await withWarmup(key, async () => fn(await fsOf()), allowNetwork, resetPool, heal);
     } catch (err) {
       if (isExecutionFsUnavailableError(err)) {
         const port = await resolve().catch(() => null);

@@ -719,6 +719,29 @@ export class KubernetesPoolProvisioner implements PoolProvisioner {
     await this._call('delete', () => this._client.deleteSecret(name));
   }
 
+  /**
+   * Жив ли ресурс пула: под существует, не удаляется и он Ready.
+   *
+   * Источник истины — те же labels, что у `ensure` (`synth.io/pool-hash`):
+   * под ищется по хешу ключа, поэтому проверка не зависит от того, что
+   * помнит о пуле реестр сервиса. `false` — пода нет или он «на выход»
+   * (terminating): адрес пула в реестре мёртв.
+   *
+   * Сбой Kubernetes API — **не** `false`, а исключение: недоступность API не
+   * означает, что под исчез (fail-open на стороне `PoolService` — пул
+   * переиспользуется, иначе каждый сбой кластера пересоздавал бы все пулы).
+   */
+  async check(key: string): Promise<boolean> {
+    const hash = poolHash(key);
+    const podName = poolObjectName(hash);
+    const pods = await this._call('lookup', () =>
+      this._client.listPods(`${POOL_HASH_LABEL}=${hash}`),
+    );
+    const pod = pods.find((item) => item.metadata?.name === podName) ?? pods[0];
+    if (pod === undefined || pod.metadata?.name === undefined) return false;
+    return isPodReady(pod);
+  }
+
   /** Диагностика: провайдер и профили. */
   async capabilities(): Promise<{ provider: string; profiles: string[] }> {
     return { provider: KUBERNETES_PROVIDER_NAME, profiles: Object.keys(this._profiles) };

@@ -69,6 +69,8 @@ function makeService(opts: Partial<PoolServiceOptions> = {}): Harness {
     drainGraceMs: 30_000,
     maxPools: 50,
     now: () => clock,
+    // Логи жизненного цикла в тестах не нужны (проверяются отдельно).
+    log: () => {},
     ...opts,
   });
   metrics.setPoolSource(() => service.list());
@@ -225,13 +227,19 @@ describe('provisioner: явные drain/release', () => {
     expect(await service.release(key)).toBe(false);
   });
 
-  it('ensure возвращает пул из draining в ready (повторное использование)', async () => {
-    const { service } = makeService();
+  it('ensure по draining-записи не возвращает старый url: пул создаётся заново', async () => {
+    const { service, provider } = makeService();
     const key = 'project:p1:exec:default';
     const first = await service.ensure(poolRequest());
     await service.drain(key);
+
+    // Инвариант: выданный url = живой ресурс. Под уже удаляется drain'ом,
+    // поэтому старый адрес не «возрождается»: снятие доводится, пул создаётся
+    // заново (регресс: клиент получал мёртвый url навсегда).
     const second = await service.ensure(poolRequest());
-    expect(second).toEqual(first);
+    expect(second).not.toEqual(first);
+    expect(second.url).toBe('http://exec-2:5100');
+    expect(provider.releases).toEqual([key]);
     expect(service.get(key)?.state).toBe('ready');
   });
 
@@ -292,6 +300,7 @@ describe('provisioner: лимиты и параллельность', () => {
       maxPools: 1,
       metrics,
       now: () => 0,
+      log: () => {},
     });
     await expect(failing.ensure(poolRequest())).rejects.toThrow('boom');
     expect(metrics.render().text).toContain('synth_provisioner_provision_total{outcome="error"} 1');

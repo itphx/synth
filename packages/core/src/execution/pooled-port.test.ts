@@ -418,6 +418,186 @@ describe('PROP-135: прогрев пула (connect-ошибки повторя
   });
 });
 
+/* ---------------------------------------------------------------------------
+ * Самолечение мёртвого пула: после исчерпания прогрева по connect-ошибкам порт
+ * снимает ресурс у провайдера (`release`), сбрасывает кэш адреса и повторяет
+ * весь цикл прогрева один раз. Без `release` — прежнее поведение.
+ * ------------------------------------------------------------------------ */
+describe('PROP-135: самолечение мёртвого пула (release + новый адрес)', () => {
+  const connectError = (): Error =>
+    Object.assign(new Error('исполнители не ответили на /capabilities'), {
+      code: 'EUNREACHABLE',
+    });
+  const okResult = { stdout: 'ok', stderr: '', exitCode: 0, truncated: false, durationMs: 1 };
+
+  it('connect-ошибка на всех попытках → release, новый адрес и успешная операция', async () => {
+    vi.useFakeTimers();
+    try {
+      // Пока пул не снят, provisioner отдаёт **тот же** (мёртвый) адрес: так
+      // ведёт себя реестр, в котором запись осталась `ready`. Только после
+      // `release` выдается новый адрес.
+      let released = false;
+      const ensure = vi.fn(async (_key: ExecutionPoolKey): Promise<ExecutionPoolRef> => ({
+        url: released ? 'http://alive:5100' : 'http://dead:5100',
+      }));
+      const release = vi.fn(async (_key: ExecutionPoolKey): Promise<void> => {
+        released = true;
+      });
+      const created: string[] = [];
+      const createPort = vi.fn(async (ref: ExecutionPoolRef): Promise<ExecutionPort> => {
+        created.push(ref.url);
+        if (ref.url === 'http://dead:5100') {
+          // Мёртвый адрес: под вытеснен, исполнитель не отвечает.
+          return fakePort({
+            execute: async () => {
+              throw connectError();
+            },
+          });
+        }
+        return fakePort();
+      });
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure, release },
+        createPort,
+      });
+
+      const call = port.execute({ command: { kind: 'shell', command: 'echo hi' } });
+      // Первый цикл прогрева — 27 с, затем лечение и повторный (успешный) цикл.
+      await vi.advanceTimersByTimeAsync(30000);
+      await expect(call).resolves.toMatchObject({ stdout: okResult.stdout });
+
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledWith(KEY);
+      // После лечения адрес запрошен заново: порт собран для **нового** пула
+      // (до лечения каждая попытка прогрева пере-резолвила тот же мёртвый адрес).
+      expect(created.filter((url) => url === 'http://dead:5100').length).toBeGreaterThan(1);
+      expect(created.at(-1)).toBe('http://alive:5100');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('после лечения пул снова мёртв — понятная ошибка с пометкой о пересоздании', async () => {
+    vi.useFakeTimers();
+    try {
+      const inner = fakePort({
+        execute: async () => {
+          throw connectError();
+        },
+      });
+      const release = vi.fn(async (_key: ExecutionPoolKey): Promise<void> => {});
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure: async () => ({ url: 'http://pool:8080' }), release },
+        createPort: async () => inner,
+      });
+
+      const promise = port.execute({ command: { kind: 'shell', command: 'echo hi' } });
+      // Два цикла прогрева: 27 с + 27 с.
+      const assertion = expect(promise).rejects.toThrow(
+        /не ответил за 54 с \(пул project:prj_1:exec:default\)[\s\S]*Пул пересоздан принудительно\./,
+      );
+      await vi.advanceTimersByTimeAsync(60000);
+      await assertion;
+      await expect(promise).rejects.toMatchObject({ durationMs: 54000 });
+      expect(release).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('мутирующая операция с не-connect ошибкой не повторяется и пул не снимается', async () => {
+    const executed: string[] = [];
+    const release = vi.fn(async (_key: ExecutionPoolKey): Promise<void> => {});
+    const inner = fakePort({
+      execute: async () => {
+        executed.push('execute');
+        // Ошибка самой операции (команда выполнена/упала) — не connect-класс.
+        throw new Error('command failed');
+      },
+    });
+    const port = createPooledExecutionPort({
+      key: KEY,
+      provider: { ensure: async () => ({ url: 'http://pool:8080' }), release },
+      createPort: async () => inner,
+    });
+
+    await expect(port.execute({ command: { kind: 'shell', command: 'echo hi' } })).rejects.toThrow(
+      /command failed/,
+    );
+    expect(executed).toEqual(['execute']);
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it('сетевая ошибка изменяющей FS-операции не лечится (allowNetwork-ветка не меняется)', async () => {
+    const writes: string[] = [];
+    const release = vi.fn(async (_key: ExecutionPoolKey): Promise<void> => {});
+    const inner = fakePort({
+      fs: {
+        realpath: async (path: string) => path,
+        stat: async () => ({ kind: 'file' as const, size: 0, mtimeMs: 0 }),
+        readdir: async () => [],
+        readText: async () => ({ lines: [], totalLines: 0, truncated: false, bytes: 0 }),
+        sniff: async () => ({ binary: false }),
+        readBytes: async () => ({ dataBase64: '', size: 0 }),
+        writeFile: async (path: string) => {
+          writes.push(path);
+          throw new Error('fetch failed');
+        },
+        mkdir: async () => {},
+        remove: async () => {},
+        readRawText: async () => ({ text: '', size: 0 }),
+        rename: async () => {},
+        download: async () => Buffer.from(''),
+        upload: async () => {},
+        hash: async () => 'a'.repeat(64),
+      },
+    });
+    const port = createPooledExecutionPort({
+      key: KEY,
+      provider: { ensure: async () => ({ url: 'http://pool:8080' }), release },
+      createPort: async () => inner,
+    });
+
+    await expect(port.fs?.writeFile('/a', 'x')).rejects.toThrow(/fetch failed/);
+    expect(writes).toEqual(['/a']);
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it('провайдер без release — прежнее поведение и внятная ошибка', async () => {
+    vi.useFakeTimers();
+    try {
+      const inner = fakePort({
+        execute: async () => {
+          throw connectError();
+        },
+      });
+      const ensure = vi.fn(async (_key: ExecutionPoolKey): Promise<ExecutionPoolRef> => ({
+        url: 'http://pool:8080',
+      }));
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure },
+        createPort: async () => inner,
+      });
+
+      const promise = port.execute({ command: { kind: 'shell', command: 'echo hi' } });
+      const assertion = expect(promise).rejects.toThrow(
+        /не ответил за 27 с \(пул project:prj_1:exec:default\)/,
+      );
+      await vi.advanceTimersByTimeAsync(30000);
+      await assertion;
+      const err = (await promise.catch((e: unknown) => e)) as Error & { durationMs?: number };
+      // Лечения не было — пометки о пересоздании нет, окно прогрева прежнее (27 с).
+      expect(err.message).not.toContain('пересоздан');
+      expect(err.durationMs).toBe(27000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('PROP-135: пере-резолв пула на каждой попытке (холодный пул)', () => {
   const okResult = { stdout: 'ok', stderr: '', exitCode: 0, truncated: false, durationMs: 1 };
   const unreachable = (): Error =>

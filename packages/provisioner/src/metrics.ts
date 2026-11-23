@@ -24,6 +24,8 @@
  * | `synth_provisioner_errors_total` | counter | `reason` | ошибки HTTP-слоя |
  * | `synth_provisioner_ensure_seconds` | histogram | `provider` | время обеспечения пула у провайдера |
  * | `synth_provisioner_provider_errors_total` | counter | `reason` | ошибки провайдера ресурсов (Kubernetes) |
+ * | `synth_provisioner_pool_stale_total` | counter | — | обнаружения мёртвого пула (ресурса нет, а запись `ready`) |
+ * | `synth_provisioner_pool_recreated_total` | counter | `reason` | принудительные пересоздания (`drain`/`stale`) |
  */
 
 import type { PoolState } from './protocol.js';
@@ -343,6 +345,16 @@ export type ProvisionOutcome = 'ok' | 'error' | 'capacity';
 /** Исход удаления пула (лейбл `outcome`). */
 export type ReleaseOutcome = 'ok' | 'idle' | 'lifetime' | 'error';
 
+/**
+ * Причина принудительного пересоздания пула (лейбл `reason`).
+ *
+ * - `drain` — `ensure` пришёл по записи, которую уже снимал `drain`/уборщик:
+ *   ресурс удалён (или удаляется), пул создан заново;
+ * - `stale` — проверка живости (`PoolProvisioner.check`) не нашла ресурс
+ *   (eviction, node drain, ручное удаление): запись `ready` была мёртвой.
+ */
+export type PoolRecreateReason = 'drain' | 'stale';
+
 /** Причина ошибки HTTP-слоя (лейбл `reason`) — закрытый набор. */
 export type ProvisionerErrorMetricReason =
   | 'invalid_request'
@@ -373,6 +385,7 @@ export type PoolMetricSource = () => ReadonlyArray<PoolMetricRecord>;
 const STATES: readonly PoolState[] = ['ready', 'draining'];
 const PROVISION_OUTCOMES: readonly ProvisionOutcome[] = ['ok', 'error', 'capacity'];
 const RELEASE_OUTCOMES: readonly ReleaseOutcome[] = ['ok', 'idle', 'lifetime', 'error'];
+const RECREATE_REASONS: readonly PoolRecreateReason[] = ['drain', 'stale'];
 const ERROR_REASONS: readonly ProvisionerErrorMetricReason[] = [
   'invalid_request',
   'unauthorized',
@@ -401,6 +414,8 @@ export class ProvisionerMetrics {
   private readonly _errors: MiniMetric;
   private readonly _ensureSeconds: MiniMetric;
   private readonly _providerErrors: MiniMetric;
+  private readonly _poolStale: MiniMetric;
+  private readonly _poolRecreated: MiniMetric;
   private readonly _profiles: readonly string[];
   /** Профили, для которых серии gauge уже заводились (нули после исчезновения). */
   private readonly _seenProfiles: Set<string>;
@@ -446,9 +461,20 @@ export class ProvisionerMetrics {
       'Total number of pool provider errors, by reason.',
       ['reason'],
     );
+    this._poolStale = this.registry.counter(
+      'synth_provisioner_pool_stale_total',
+      'Total number of detected stale (dead) pools: the resource is gone while the registry considered it ready.',
+    );
+    this._poolRecreated = this.registry.counter(
+      'synth_provisioner_pool_recreated_total',
+      'Total number of forced pool recreations, by reason.',
+      ['reason'],
+    );
 
     // Нули на старте: «нет данных» и «ноль» должны различаться.
     this._idle.set({}, 0);
+    this._poolStale.inc({}, 0);
+    for (const reason of RECREATE_REASONS) this._poolRecreated.inc({ reason }, 0);
     for (const outcome of PROVISION_OUTCOMES) this._provision.inc({ outcome }, 0);
     for (const outcome of RELEASE_OUTCOMES) this._release.inc({ outcome }, 0);
     for (const reason of ERROR_REASONS) this._errors.inc({ reason }, 0);
@@ -514,6 +540,24 @@ export class ProvisionerMetrics {
   providerError(reason: ProviderErrorMetricReason): void {
     try {
       this._providerErrors.inc({ reason });
+    } catch {
+      // ignore
+    }
+  }
+
+  /** Обнаружен мёртвый пул: ресурса нет, а запись в реестре была `ready`. */
+  poolStale(): void {
+    try {
+      this._poolStale.inc({});
+    } catch {
+      // ignore
+    }
+  }
+
+  /** Пул пересоздан принудительно (`drain` — снимался, `stale` — мёртв). */
+  poolRecreated(reason: PoolRecreateReason): void {
+    try {
+      this._poolRecreated.inc({ reason });
     } catch {
       // ignore
     }

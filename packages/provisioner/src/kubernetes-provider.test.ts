@@ -731,6 +731,49 @@ describe('provisioner: kubernetes-провайдер', () => {
     expect(client.deletedSecrets.filter((name) => name === poolObjectName(hash))).toHaveLength(2);
   });
 
+  it('check: готовый под → true', async () => {
+    const client = new FakeKubernetesClient();
+    const { provider } = makeProvider(client);
+    await provider.ensure(request());
+
+    await expect(provider.check('project:p1:exec:default')).resolves.toBe(true);
+    expect(client.selectors.at(-1)).toBe(`${POOL_HASH_LABEL}=${poolHash('project:p1:exec:default')}`);
+  });
+
+  it('check: под удаляется (deletionTimestamp) → false', async () => {
+    const client = new FakeKubernetesClient();
+    const { provider } = makeProvider(client);
+    await provider.ensure(request());
+    const name = poolObjectName(poolHash('project:p1:exec:default'));
+    const pod = client.pods.get(name);
+    expect(pod).toBeDefined();
+    pod!.metadata = { ...pod!.metadata, deletionTimestamp: '2026-11-12T00:00:00Z' };
+
+    await expect(provider.check('project:p1:exec:default')).resolves.toBe(false);
+  });
+
+  it('check: пода нет → false', async () => {
+    const client = new FakeKubernetesClient();
+    const { provider } = makeProvider(client);
+
+    await expect(provider.check('project:p1:exec:default')).resolves.toBe(false);
+  });
+
+  it('check: ошибка API пробрасывается (не «пул мёртв»)', async () => {
+    const client = new FakeKubernetesClient();
+    const { provider } = makeProvider(client);
+    client.listPods = async (): Promise<KubernetesPod[]> => {
+      throw new PoolProvisionerError(
+        'provider_error',
+        'Kubernetes API GET /api/v1/namespaces/synth/pods: 403 Forbidden',
+      );
+    };
+
+    await expect(provider.check('project:p1:exec:default')).rejects.toBeInstanceOf(
+      PoolProvisionerError,
+    );
+  });
+
   it('403 от API — provider_error без токена в тексте', async () => {
     const client = new FakeKubernetesClient();
     const { provider } = makeProvider(client);
