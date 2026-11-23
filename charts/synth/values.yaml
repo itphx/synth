@@ -806,6 +806,22 @@ provisioner:
     existingSecret: ""
     secretKey: SYNTH_PROVISIONER_TOKEN
 
+  # Прогрев образов профилей при деплое (Helm hook `post-install,post-upgrade`).
+  #   enabled     — рендерить hook-Job (по умолчанию да, при `provisioner.enabled`);
+  #   extraImages — дополнительные образы к прогреву сверх профилей и образа
+  #                 статического пула;
+  #   waitSeconds — сколько ждать готовности provisioner'а после апгрейда;
+  #   timeoutSeconds — предел жизни Job'а (образы греются последовательно,
+  #                 до 300 с на образ).
+  # Зачем: первый пул платит за скачивание образа (на test 28–280 с для образов
+  # 489–655 МБ) и первые вызовы исполнителя падают с EUNREACHABLE. Job
+  # best-effort: ошибки логирует, но завершается успешно — деплой не блокирует.
+  warmImages:
+    enabled: true
+    extraImages: []
+    waitSeconds: 600
+    timeoutSeconds: 1800
+
   # static | kubernetes (неизвестное значение → ошибка рендера, fail-closed).
   # ⚠️ static без `profiles`/`staticPools` и kubernetes без `profiles` — процесс
   # не стартует (fail-closed): чарт дефолтных профилей не подставляет.

@@ -1,0 +1,164 @@
+{{- /* Прогрев образов профилей на нодах кластера после установки/обновления
+       (PROP-135: `POST /v1/images/warm`).
+
+       Зачем: первый пул каждого профиля платит за скачивание образа на ноду —
+       на test это 28–280 с для образов 489–655 МБ. Пока образ не в кэше,
+       холодный под не успевает ответить на `/capabilities` за клиентское окно
+       прогрева, и первые вызовы исполнителя падают с EUNREACHABLE. Прогрев
+       переносит эту стоимость в момент деплоя: provisioner создаёт DaemonSet
+       (`synth.io/component=image-warmer`), дожидается готовности на всех нодах
+       и удаляет его — образ остаётся в кэше ноды.
+
+       Как хук это делает: Helm `post-install,post-upgrade`-Job, который
+       стучится в provisioner ровно тем же API (значит используется его RBAC и
+       логика прогрева, дублирования нет). Job терпим: ждёт готовности
+       provisioner'а (тот мог ещё не подняться), ошибки прогрева логирует и
+       завершается с кодом 0 — деплой из-за прогрева не падает. */ -}}
+{{- $warm := .Values.provisioner.warmImages | default dict }}
+{{- if and .Values.provisioner.enabled (default true $warm.enabled) }}
+{{- $name := printf "%s-warm-images" (include "synth.provisioner.fullname" .) }}
+{{- $port := .Values.provisioner.service.port | int }}
+{{- $target := .Values.provisioner.service.targetPort | int }}
+{{- /* Образы: профили каталога + образ статического пула + явные extraImages;
+       дубликаты схлопываются (один и тот же образ у профилей — норма). */ -}}
+{{- $images := list }}
+{{- range $key, $profile := .Values.provisioner.profiles }}
+{{- if $profile.image }}
+{{- $images = append $images $profile.image }}
+{{- end }}
+{{- end }}
+{{- if .Values.executor.enabled }}
+{{- $images = append $images (printf "%s:%s" .Values.executor.image.repository (.Values.executor.image.tag | default .Chart.AppVersion)) }}
+{{- end }}
+{{- range $warm.extraImages }}
+{{- $images = append $images . }}
+{{- end }}
+{{- $images = $images | uniq }}
+{{- if $images }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "synth.labels" . | nindent 4 }}
+    app.kubernetes.io/component: provisioner-warmer
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    # После публикации бандла: сначала сами Deployment'ы, затем прогрев.
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ default 1800 $warm.timeoutSeconds | int }}
+  # Успешный Job удаляется политикой; для неуспешного оставляем короткий след
+  # для разбора (`kubectl describe job`), затем kubelet уберёт его сам.
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        {{- include "synth.labels" . | nindent 8 }}
+        app.kubernetes.io/component: provisioner-warmer
+    spec:
+      restartPolicy: Never
+      {{- with .Values.provisioner.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: warm
+          image: "{{ .Values.provisioner.image.repository }}:{{ .Values.provisioner.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.provisioner.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          env:
+            {{- /* Тот же токен, что у provisioner'а: значение из Secret
+                   (инвариант 13 — в values и шаблонах значения нет). */}}
+            - name: SYNTH_PROVISIONER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "synth.provisioner.tokenSecretName" . }}
+                  key: {{ include "synth.provisioner.tokenKey" . }}
+                  optional: false
+            - name: WARM_URL
+              value: "http://{{ include "synth.provisioner.fullname" . }}:{{ $port }}/v1/images/warm"
+            - name: WARM_HEALTH_URL
+              value: "http://{{ include "synth.provisioner.fullname" . }}:{{ $port }}/health"
+            - name: WARM_WAIT_SECONDS
+              value: {{ default 600 $warm.waitSeconds | int | quote }}
+            - name: WARM_IMAGES
+              value: {{ $images | toJson | quote }}
+          command:
+            - node
+            - -e
+            - |
+              // Прогрев образов: ждём готовности provisioner'а и просим
+              // скачать образы профилей на ноды. Ошибки логируются, но Job
+              // завершается успешно — прогрев это оптимизация, а не гейт деплоя.
+              const url = process.env.WARM_URL;
+              const health = process.env.WARM_HEALTH_URL;
+              const token = process.env.SYNTH_PROVISIONER_TOKEN;
+              const waitSec = Number(process.env.WARM_WAIT_SECONDS || 600);
+              const images = JSON.parse(process.env.WARM_IMAGES || '[]');
+              const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+              const deadline = Date.now() + waitSec * 1000;
+              const log = (...a) => console.log('[warm-images]', ...a);
+              (async () => {
+                if (!images.length) { log('список образов пуст — пропускаю'); return; }
+                log('образов к прогреву:', images.length);
+                for (;;) {
+                  try {
+                    const r = await fetch(health, { signal: AbortSignal.timeout(5000) });
+                    if (r.ok) break;
+                    log('provisioner ещё не готов:', r.status);
+                  } catch (e) {
+                    log('provisioner недоступен:', e.message);
+                  }
+                  if (Date.now() >= deadline) {
+                    log('provisioner не поднялся за', waitSec, 'с — прогрев пропущен');
+                    return;
+                  }
+                  await sleep(3000);
+                }
+                try {
+                  const res = await fetch(url, {
+                    method: 'POST',
+                    headers: {
+                      'content-type': 'application/json',
+                      authorization: `Bearer ${token}`,
+                    },
+                    body: JSON.stringify({ images }),
+                    // Прогрев последовательный: до 300 с на образ — ждём с запасом.
+                    signal: AbortSignal.timeout(images.length * 320000 + 60000),
+                  });
+                  const body = await res.json().catch(() => null);
+                  if (!res.ok) {
+                    log('прогрев не удался:', res.status, JSON.stringify(body));
+                    return;
+                  }
+                  for (const item of body?.results ?? []) {
+                    log(item.ok ? 'ok' : 'ошибка', item.image, item.ok ? `нод: ${item.nodes}` : (item.error ?? ''));
+                  }
+                } catch (e) {
+                  log('прогрев не удался:', e.message);
+                }
+              })().catch((e) => log('непредвиденная ошибка:', e.message));
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+{{- end }}
+{{- end }}

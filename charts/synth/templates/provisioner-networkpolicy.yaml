@@ -38,6 +38,13 @@ spec:
         - podSelector:
             matchLabels:
               {{- include "synth.backend.selectorLabels" . | nindent 14 }}
+        {{- /* Прогрев образов после деплоя — отдельный hook-Job
+               (`provisioner-warm-images-job.yaml`): ему тоже нужен доступ к
+               API provisioner'а, иначе прогрев молча не выполнится. */}}
+        - podSelector:
+            matchLabels:
+              {{- include "synth.labels" . | nindent 14 }}
+              app.kubernetes.io/component: provisioner-warmer
       ports:
         - protocol: TCP
           port: {{ .Values.provisioner.service.targetPort }}
