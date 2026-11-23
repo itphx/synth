@@ -64,6 +64,7 @@ const KNOWN_PUBLISHERS: readonly string[] = [
   'packages/core/src/engine/background/notify-parent.ts',
   'packages/core/src/engine/orchestrator.ts',
   'packages/core/src/engine/tools/task-resume.ts',
+  'packages/core/src/queue/processor.ts',
   'packages/core/src/server/routes/sessions.ts',
   'packages/core/src/sessions/move-service.ts',
 ];

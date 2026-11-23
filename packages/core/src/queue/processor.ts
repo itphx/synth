@@ -10,7 +10,7 @@ import { sessionAxes } from '../analytics/recorder.js';
 // ADR-118 §4: снимок сообщения для события `message.enqueued` — та же
 // сериализация, что у списка сообщений, но без `ord` (записи в истории ещё
 // нет) и без реальных значений секретов (ADR-036).
-import { serializeEnqueuedMessage } from '../server/serialize.js';
+import { serializeEnqueuedMessage, serializeSession, SUMMARY_SERIALIZE_OPTS } from '../server/serialize.js';
 
 const MAX_PENDING = 5;
 
@@ -274,6 +274,37 @@ export class QueueProcessor {
   }
 
   /**
+   * Сводка сессии в канал после снятия хода (`currentStream` очищен).
+   *
+   * Зачем: `activity` и `status.last_turn` клиент узнаёт только из списка
+   * сессий (`GET /sessions`) и точечных перечитываний. Пока после снятия
+   * `currentStream` ни одного `session.updated` не публиковалось, в клиенте
+   * оставался `activity: busy` — точка «идёт работа» в левом дереве висела до
+   * следующего перечитывания списка (репорт владельца), а свежий
+   * `status.last_turn` (по нему красится имя сессии) приходил с задержкой.
+   *
+   * Публикуется **сводка** (`SUMMARY_SERIALIZE_OPTS` = `includeMessages: false`,
+   * инвариант 27/ADR-148): история в событие не едет. `getSessionMeta` отдаёт
+   * сессию с пустой историей — опции обязательны.
+   *
+   * Best-effort: сбой чтения/публикации не должен ломать завершение хода —
+   * сводка лишь уточняет состояние, которое уже записано в сессии.
+   */
+  private async _publishSessionSummary(): Promise<void> {
+    try {
+      const meta = await this.sessionManager.getSessionMeta(this.sessionId);
+      if (!meta) return;
+      this.eventBus.publish(
+        this.sessionId,
+        'session.updated',
+        serializeSession(meta, SUMMARY_SERIALIZE_OPTS),
+      );
+    } catch {
+      /* сводка — уточнение, ход уже завершён */
+    }
+  }
+
+  /**
    * Обработка остановки: под локом снимаем `blocked`/`cancelRequested` и
    * `currentStream` — а **очередь сохраняется целиком** («Стоп» останавливает
    * только активный ход; решение владельца 2026-11-01). Ни обычные сообщения,
@@ -341,6 +372,10 @@ export class QueueProcessor {
       });
     }
 
+    // Ход снят — сообщаем клиенту сводку: иначе `activity: busy` липнет (точка
+    // в дереве не гаснет), а имя сессии не перекрашивается по `last_turn`.
+    await this._publishSessionSummary();
+
     this.wakeBackoff();
   }
 
@@ -374,6 +409,8 @@ export class QueueProcessor {
     if (cancelled.found) {
       // ADR-118 §4: очередь изменилась (отмена ретрая) — состояние очереди.
       publishQueueState(this.eventBus, this.sessionId, cancelled.value.counts);
+      // `currentStream` снят: без сводки клиент остался бы с `activity: busy`.
+      await this._publishSessionSummary();
     }
 
     this._resumeMessage = undefined;
@@ -717,6 +754,12 @@ export class QueueProcessor {
               ...(failedTurnId ? { turn_id: failedTurnId } : {}),
             });
 
+            // Сводка — **после** терминального события: `activity: idle` закрывает
+            // локальный ход (`closeTurnIfServerIdle`), и обработчик `stream.error`
+            // уже должен был получить свой кадр — иначе ошибка провайдера
+            // отрисовалась бы как «остановлено».
+            if (failed.found) await this._publishSessionSummary();
+
             this._resumeMessage = undefined;
             delete this._retryDelays[streamId];
             continue;
@@ -763,6 +806,9 @@ export class QueueProcessor {
         if (completed.found) {
           // ADR-118 §4: сообщение извлечено из очереди — состояние очереди.
           publishQueueState(this.eventBus, this.sessionId, completed.value);
+          // Ход закончился: сводка сообщает клиенту `activity: idle` и свежий
+          // `status.last_turn` (точка гаснет, имя красится зелёным/жёлтым).
+          await this._publishSessionSummary();
         }
         const staleErrorMessageId = session.messages.find(
           (m) => m.metadata?.stream_id === streamId
@@ -783,6 +829,9 @@ export class QueueProcessor {
         // снимаем blocked, чистим currentStream, удаляем сообщение из очереди
         // и фиксируем ошибку в last_error.
         let failedTurnId: string | undefined;
+        // Мутация прочистила сессию — после терминального `stream.error`
+        // публикуем сводку (порядок важен, см. ветку терминальной ошибки).
+        let sessionCleared = false;
         try {
           const failed = await this.sessionManager.mutateMeta(this.sessionId, (s) => {
             const turnId = s.currentStream?.turnId;
@@ -800,6 +849,7 @@ export class QueueProcessor {
             // ADR-118 §4: сообщение извлечено из очереди — состояние очереди.
             publishQueueState(this.eventBus, this.sessionId, failed.value.counts);
           }
+          sessionCleared = failed.found;
           // `last_error` — точечно (косметика: нет сообщения — пропускаем).
           const errorMessageId = session.messages.find(
             (m) => m.metadata?.stream_id === streamId && m.role === MessageRole.USER,
@@ -820,6 +870,10 @@ export class QueueProcessor {
           message_id: message.id,
           ...(failedTurnId ? { turn_id: failedTurnId } : {}),
         });
+        // Непредвиденное исключение тоже снимает ход — сводка после события:
+        // без неё `activity` остался бы `busy`, и точка висела бы до
+        // перечитывания списка.
+        if (sessionCleared) await this._publishSessionSummary();
         this._resumeMessage = undefined;
         delete this._retryDelays[streamId];
         break;

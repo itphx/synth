@@ -1706,3 +1706,115 @@ describe('QueueProcessor — точечная персистентность (э
     expect(events.some((e) => e.type === 'queue.state')).toBe(false);
   });
 });
+
+/**
+ * Сводка сессии после снятия хода (`session.updated` из процессора).
+ *
+ * Регресс владельца: точка «идёт работа» в левом дереве не гасла после
+ * завершения работы. Клиент узнаёт `activity` и `status.last_turn` только из
+ * списка сессий, а процессор, сняв `currentStream`, не публиковал ничего —
+ * в сторе оставался `activity: busy`, и точка висела до перечитывания списка.
+ * Плюс свежий `status.last_turn` нужен, чтобы имя сессии красилось без задержки
+ * (зелёный/жёлтый/красный в дереве).
+ *
+ * Событие обязано быть **сводкой**: истории в нём нет (инвариант 27/ADR-148).
+ */
+describe('QueueProcessor — сводка сессии после снятия хода', () => {
+  let sessionManager: SessionManager;
+  let eventBus: EventBus;
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-qsummary-'));
+    sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+    eventBus = new EventBus();
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  /** Последняя сводка сессии в канале (payload `session.updated`). */
+  function lastSummary(events: BusEvent[]): Record<string, unknown> {
+    const summary = events.filter((e) => e.type === 'session.updated').at(-1);
+    expect(summary, 'сводка `session.updated` не опубликована').toBeDefined();
+    return summary!.data as Record<string, unknown>;
+  }
+
+  it('успех: activity=idle, свежий last_turn, истории в событии нет', async () => {
+    const session = await sessionManager.createSession({ title: 'summary-ok' });
+    await sessionManager.addPendingMessage(session.id, makeMessage());
+    const events = collectEvents(eventBus, session.id);
+
+    const processor = new QueueProcessor(session.id, sessionManager, eventBus, async () => {
+      // Движок пишет durable-исход хода по ходу обработки (в тесте — сразу).
+      await sessionManager.mutateMeta(session.id, (meta) => {
+        meta.status.lastTurn = { outcome: 'completed', at: nowISO() };
+      });
+      return {};
+    });
+    await processor.start();
+
+    const payload = lastSummary(events);
+    expect(payload.activity).toMatchObject({ type: 'idle' });
+    expect(payload.status).toMatchObject({ last_turn: { outcome: 'completed' } });
+    // Инвариант 27/ADR-148: `session.updated` — сводка, история в шину не едет.
+    expect(payload).not.toHaveProperty('messages');
+  });
+
+  it('терминальная ошибка: activity=idle и last_turn с исходом error', async () => {
+    const session = await sessionManager.createSession({ title: 'summary-err' });
+    await sessionManager.addPendingMessage(session.id, makeMessage());
+    const events = collectEvents(eventBus, session.id);
+
+    const processor = new QueueProcessor(session.id, sessionManager, eventBus, async () => {
+      await sessionManager.mutateMeta(session.id, (meta) => {
+        meta.status.lastTurn = { outcome: 'error', reason: 'empty', at: nowISO() };
+      });
+      return { error: 'invalid model', errorType: 'model_not_found', canRetry: false };
+    });
+    await processor.start();
+
+    const payload = lastSummary(events);
+    expect(payload.activity).toMatchObject({ type: 'idle' });
+    expect(payload.status).toMatchObject({ last_turn: { outcome: 'error' } });
+    expect(payload).not.toHaveProperty('messages');
+  });
+
+  it('«Стоп»: после снятия хода тоже публикуется сводка', async () => {
+    const session = await sessionManager.createSession({ title: 'summary-stop' });
+    await sessionManager.addPendingMessage(session.id, makeMessage());
+    const events = collectEvents(eventBus, session.id);
+
+    let resolveStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+
+    const processor = new QueueProcessor(
+      session.id,
+      sessionManager,
+      eventBus,
+      async (_s, _m, signal) => {
+        resolveStarted();
+        return new Promise((resolve) => {
+          const done = () => resolve({});
+          if (signal.aborted) {
+            done();
+            return;
+          }
+          signal.addEventListener('abort', done, { once: true });
+        });
+      },
+    );
+
+    const running = processor.start();
+    await started;
+    processor.requestStop();
+    await running;
+
+    const payload = lastSummary(events);
+    expect(payload.activity).toMatchObject({ type: 'idle' });
+    expect(payload).not.toHaveProperty('messages');
+  });
+});
