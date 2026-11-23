@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach, beforeEach, vi, type MockInstance } fr
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import React from 'react'
+import { SYNTH_VERSION } from '@itphx/synth-shared/version'
 
 const mocks = vi.hoisted(() => ({
   notify: vi.fn(),
@@ -308,8 +309,13 @@ describe('UpdatesCard (ADR-133)', () => {
   })
 
   it('не показывает «Обновить», если установлена последняя версия', async () => {
+    // Кэш сервера говорит об обновлении, но явная проверка авторитетнее него.
+    getSettings.mockResolvedValue({ ...SETTINGS, check: true, lastCheck: LAST_CHECK })
     handleCheckUpdates.mockResolvedValue(CHECK_CURRENT)
     const container = await renderCard()
+
+    // До ручной проверки кнопку даёт кэш сервера.
+    expect(byTestId(container, 'updates-apply')).not.toBeNull()
 
     await click(container, 'updates-check')
 
@@ -426,6 +432,48 @@ describe('UpdatesCard (ADR-133)', () => {
     expect(byTestId(container, 'updates-last-check-stale')?.textContent).toBe(
       'Data is stale — interval 6 h',
     )
+  })
+
+  it('кэш сервера (lastCheck) включает «Обновить» без ручной проверки', async () => {
+    getSettings.mockResolvedValue({ ...SETTINGS, check: true, lastCheck: LAST_CHECK })
+    const container = await renderCard()
+
+    expect(handleCheckUpdates).not.toHaveBeenCalled()
+    // Данные автопроверки — уже достаточное основание для установки.
+    expect(byTestId(container, 'updates-apply')).not.toBeNull()
+    expect(byTestId(container, 'updates-restart-option')).not.toBeNull()
+
+    await click(container, 'updates-apply')
+    expect(applyUpdates).toHaveBeenCalledTimes(1)
+    const [input] = applyUpdates.mock.calls[0]!
+    expect(input).toEqual({ version: '0.20.0', channel: 'stable', restart: true })
+  })
+
+  it('кэш сервера без обновления — кнопки нет', async () => {
+    getSettings.mockResolvedValue({
+      ...SETTINGS,
+      check: true,
+      lastCheck: { ...LAST_CHECK, latestVersion: SYNTH_VERSION, hasUpdate: false },
+    })
+    const container = await renderCard()
+
+    expect(byTestId(container, 'updates-last-check-status')?.textContent).toBe(
+      'The latest version is installed',
+    )
+    expect(byTestId(container, 'updates-apply')).toBeNull()
+    expect(byTestId(container, 'updates-restart-option')).toBeNull()
+  })
+
+  it('кэш сервера с ошибкой проверки — кнопки нет', async () => {
+    getSettings.mockResolvedValue({
+      ...SETTINGS,
+      check: true,
+      lastCheck: { ...LAST_CHECK, error: 'ECONNREFUSED' },
+    })
+    const container = await renderCard()
+
+    expect(byTestId(container, 'updates-last-check-status')?.textContent).toContain('ECONNREFUSED')
+    expect(byTestId(container, 'updates-apply')).toBeNull()
   })
 
   it('пустое поле lastCheck от старого сервера не ломает карточку', async () => {

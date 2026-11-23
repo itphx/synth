@@ -37,6 +37,12 @@ export const UPDATE_PROGRESS_VISIBLE_LINES = 12
 
 const CHANNELS: readonly UpdateChannel[] = ['auto', 'stable', 'beta']
 
+/** Обновление, которое можно установить: явная проверка или кэш сервера. */
+interface PendingUpdate {
+  version: string
+  channel: ResolvedUpdateChannel
+}
+
 /** Канал установленной версии — выводится из `SYNTH_VERSION` (ADR-133 §1). */
 export function installedChannel(version: string): ResolvedUpdateChannel {
   return version.includes('-beta.') ? 'beta' : 'stable'
@@ -106,6 +112,21 @@ export function UpdatesCard({
   const restartPollRef = useRef<{ cancelled: boolean } | null>(null)
   /** Таймеры фонового перечитывания карточки после включения автопроверки. */
   const refreshTimersRef = useRef<number[]>([])
+
+  /**
+   * Что можно установить. Явная проверка авторитетнее кэша: если она была, кэш
+   * не учитывается. Без явной проверки берём данные автопроверки (`lastCheck`) —
+   * раньше кнопка «Обновить» зависела только от `checkResult`, поэтому при
+   * найденном автопроверкой обновлении её не было.
+   */
+  const lastCheck = settings?.lastCheck ?? null
+  const pendingUpdate: PendingUpdate | null = checkResult
+    ? checkResult.hasUpdate && checkResult.latestVersion !== ''
+      ? { version: checkResult.latestVersion, channel: checkResult.channel }
+      : null
+    : lastCheck && lastCheck.hasUpdate && !lastCheck.error && lastCheck.latestVersion !== ''
+      ? { version: lastCheck.latestVersion, channel: lastCheck.channel }
+      : null
 
   const loadSettings = useCallback(async () => {
     setSettingsLoading(true)
@@ -301,9 +322,9 @@ export function UpdatesCard({
 
   /** «Обновить»: подтверждение → SSE-поток установки → (опц.) рестарт. */
   const handleApply = useCallback(async () => {
-    if (!checkResult?.hasUpdate || updating) return
-    const version = checkResult.latestVersion
-    const targetChannel = checkResult.channel
+    if (!pendingUpdate || updating) return
+    const version = pendingUpdate.version
+    const targetChannel = pendingUpdate.channel
     const ok = await confirm({
       title: t('admin.updates.confirmTitle'),
       message: t('admin.updates.confirmMessage', {
@@ -405,9 +426,9 @@ export function UpdatesCard({
       notify({ text: t('admin.updates.doneNeedRestart'), type: 'success', category: 'system' })
     }
   }, [
-    checkResult,
     notify,
     notifyError,
+    pendingUpdate,
     pushProgress,
     restartAfter,
     restartStatus,
@@ -423,11 +444,10 @@ export function UpdatesCard({
   const installed = installedChannel(SYNTH_VERSION)
   const autoCheck = settings?.check === true
   const envLocked = settings?.envLocked === true
-  const lastCheck = settings?.lastCheck ?? null
   const checkIntervalHours = settings?.intervalHours ?? 24
   const restartSupported = restartStatus?.supported === true
   const canCheck = !checking
-  const showUpdate = checkResult?.hasUpdate === true
+  const showUpdate = pendingUpdate !== null
   const restartHint = restartSupported
     ? t('admin.updates.restartAfterHint')
     : restartStatus?.reason
