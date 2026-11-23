@@ -9,7 +9,7 @@
 import { MessageRole } from '@itphx/synth-shared';
 import type { Message, Session, SessionSettings } from '@itphx/synth-shared';
 import type { SessionManager } from '../../../sessions/manager.js';
-import { serializeSession } from '../../../server/serialize.js';
+import { serializeSession, SUMMARY_SERIALIZE_OPTS } from '../../../server/serialize.js';
 import { deriveSubagentPermission } from '../../permission/derive.js';
 import { t as sm } from '../../system-messages.js';
 import { recordAuxUsage } from '../../usage-accounting.js';
@@ -312,9 +312,16 @@ export async function prepareChildSession(
         }
 
         if (extra.eventBus && state.childSessionId) {
-          const child = await extra.sessionManager.getSession(state.childSessionId);
+          // ADR-148/инвариант 27: событие несёт только сводку — история ребёнка
+          // в кадр не едет (форк копирует историю родителя, иначе десятки МБ).
+          // Клиент получает историю отдельно (`GET /sessions/:id/messages`).
+          const child = await extra.sessionManager.getSessionMeta(state.childSessionId);
           if (child) {
-            extra.eventBus.publish(extra.sessionId, 'session.created', serializeSession(child));
+            extra.eventBus.publish(
+              extra.sessionId,
+              'session.created',
+              serializeSession(child, SUMMARY_SERIALIZE_OPTS),
+            );
           }
         }
 

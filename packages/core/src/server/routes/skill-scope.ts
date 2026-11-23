@@ -227,7 +227,9 @@ export function createSessionSkillScopeRoutes(
   /** Загружает сессию и проверяет доступ; `null` — ответ уже сформирован. */
   const loadAccessibleSession = async (c: Context): Promise<Session | Response> => {
     const id = c.req.param('id') ?? '';
-    const session = await deps.sessionManager.getSession(id);
+    // ADR-148: доступ решают `ownerId`/`userId`/`projectId`, эндпоинтам нужны
+    // `settings` сессии — история не читается.
+    const session = await deps.sessionManager.getSessionMeta(id);
     if (!session) return c.json({ error: { code: 'NOT_FOUND', message: 'Сессия не найдена' } }, 404);
     const userId = await resolveUserId(c);
     if (!(await canAccess(session, c, userId))) return forbidden(c);

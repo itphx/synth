@@ -541,6 +541,9 @@ describe('createMcpRegistryRoutes: session-owner guard (legacy /session/:id)', (
     });
     const sessionManager = {
       getSession: async (id: string) => (sessions.get(id) ?? null),
+      // ADR-148: legacy-роуты `/mcp/session/:id` читают метаданные (guard +
+      // `settings`) — в фейке это та же запись (истории в ней нет).
+      getSessionMeta: async (id: string) => (sessions.get(id) ?? null),
       saveSession: async (session: { id: string; ownerId: string; settings: Record<string, unknown> }) => {
         sessions.set(session.id, session as never);
       },

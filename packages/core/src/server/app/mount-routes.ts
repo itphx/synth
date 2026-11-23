@@ -703,8 +703,9 @@ export function mountStandaloneRoutes(
     gatewayAudit: {
       auditLogPath: deps.gatewayAuditLogPath,
       logger: deps.gatewayAuditLogger,
+      // ADR-148: проверка существования — только метаданные (история не нужна).
       sessionExists: async (sessionId: string) =>
-        (await sessionManager.getSession(sessionId)) !== null,
+        (await sessionManager.getSessionMeta(sessionId)) !== null,
     },
   }));
 
@@ -1214,7 +1215,8 @@ export function mountStandaloneRoutes(
     },
     {
       resolveAgentTemplate,
-      sessionExists: async (id) => (await sessionManager.getSession(id)) !== null,
+      // ADR-148: существование сессии — метаданные.
+      sessionExists: async (id) => (await sessionManager.getSessionMeta(id)) !== null,
       // ADR-089/ADR-052: per-key rate limit и мастер-выключатель приёма (live).
       getKeyRateLimitPerMinute: () => getEventsSettings().keyRateLimitPerMinute,
       isEnabled: () => getEventsSettings().enabled,
@@ -1240,7 +1242,9 @@ export function mountStandaloneRoutes(
     auth,
     { scheduleStore, scheduler: schedulerService, jobStore },
     {
-      resolveSessionProject: async (id) => (await sessionManager.getSession(id))?.projectId,
+      // ADR-148: проектная проекция — только `projectId`.
+      resolveSessionProject: async (id) =>
+        (await sessionManager.getSessionMeta(id))?.projectId,
     },
   ));
 
@@ -1259,7 +1263,9 @@ export function mountStandaloneRoutes(
       },
       {
         // Проект таймера выводится из сессии (инстансных автоматизаций нет).
-        resolveSessionProject: async (id) => (await sessionManager.getSession(id))?.projectId,
+        // ADR-148: только `projectId` — метаданные.
+        resolveSessionProject: async (id) =>
+          (await sessionManager.getSessionMeta(id))?.projectId,
       },
     ));
   }
@@ -1365,7 +1371,8 @@ export function mountStandaloneRoutes(
     {
       terminal: deps.terminalService,
       projects: projectStore,
-      sessions: { getSession: (id: string) => sessionManager.getSession(id) },
+      // ADR-148: роуты терминалов читают только `worktree`/`projectId`/`id`.
+      sessions: { getSession: (id: string) => sessionManager.getSessionMeta(id) },
     },
     {
       getCurrentUserId: () => LOCAL_USER_ID,

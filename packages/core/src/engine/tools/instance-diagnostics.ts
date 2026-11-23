@@ -256,12 +256,14 @@ async function effectivePermissionSnapshot(
   manager: SessionManager,
   base: PermissionConfig | undefined,
 ): Promise<EffectivePermissionSnapshot> {
+  // ADR-148: цепочке нужны только `settings.permission`/`parentId` — метаданные
+  // без истории (полный документ каждого предка был бы O(истории) на чтение).
   const effective = await resolveEffectivePermission({
     session,
-    getSession: (id) => manager.getSession(id),
+    getSession: (id) => manager.getSessionMeta(id),
     ...(base ? { fallback: base } : {}),
   });
-  const chain = await permissionChain(session, (id) => manager.getSession(id));
+  const chain = await permissionChain(session, (id) => manager.getSessionMeta(id));
 
   const entries: RuleEntry[] = [];
   for (const [key, rule] of Object.entries(effective.rules)) {
@@ -430,7 +432,8 @@ async function ownerOfSession(
   sessionId: string,
 ): Promise<string | undefined> {
   try {
-    const session = await manager.getSession(sessionId);
+    // ADR-148: нужен только владелец — метаданные без истории.
+    const session = await manager.getSessionMeta(sessionId);
     return session ? sessionOwnerId(session) : undefined;
   } catch {
     return undefined;
@@ -615,7 +618,8 @@ export const synthPermissionJournalTool: ToolDefinition = {
 
     // Явный фильтр по сессии: сначала доступ к ней (как у остальных тулов).
     if (sessionId) {
-      const session = await manager.getSession(sessionId);
+      // ADR-148: доступ решает владелец — метаданные без истории.
+      const session = await manager.getSessionMeta(sessionId);
       if (!session) return fail('session.not_found', { id: sessionId });
       if (!canReadSession(ctx, session, viewer)) return fail('session.forbidden', { id: sessionId });
     }
@@ -706,7 +710,8 @@ export const synthSessionPendingTool: ToolDefinition = {
     const projectFilter = params.project_id?.trim();
 
     if (sessionId) {
-      const session = await manager.getSession(sessionId);
+      // ADR-148: доступ решает владелец — метаданные без истории.
+      const session = await manager.getSessionMeta(sessionId);
       if (!session) return fail('session.not_found', { id: sessionId });
       if (!canReadSession(ctx, session, viewer)) return fail('session.forbidden', { id: sessionId });
     }
@@ -729,7 +734,8 @@ export const synthSessionPendingTool: ToolDefinition = {
       const projectSessions = new Set<string>();
       for (const recordSessionId of new Set(visible.map((record) => record.sessionId))) {
         try {
-          const session = await manager.getSession(recordSessionId);
+          // ADR-148: нужен только `projectId` — метаданные без истории.
+          const session = await manager.getSessionMeta(recordSessionId);
           if (session?.projectId === projectFilter) projectSessions.add(recordSessionId);
         } catch {
           // Сессию не прочитали — считаем «не из этого проекта» (fail-closed).

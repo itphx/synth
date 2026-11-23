@@ -222,7 +222,9 @@ export async function loadSessionProject(
   const sessionId = parentSessionIdOf(ctx);
   if (!sessionId) return { session: null, project: null };
   try {
-    const session = await extra.sessionManager.getSession(sessionId);
+    // ADR-148: потребителям нужны только `projectId`/`settings`/`ownerId` —
+    // метаданные без истории (ADR-148, этап 2).
+    const session = await extra.sessionManager.getSessionMeta(sessionId);
     if (!session) return { session: null, project: null };
     if (!session.projectId) return { session, project: null };
     const project = await extra.projectStore.load(session.projectId);
@@ -281,7 +283,8 @@ export const projectCreateTool: ToolDefinition = {
 
     let session;
     try {
-      session = await extra.sessionManager.getSession(extra.sessionId);
+      // ADR-148: нужны только `ownerId`/`userId`/`settings` — метаданные без истории.
+      session = await extra.sessionManager.getSessionMeta(extra.sessionId);
     } catch {
       return {
         content: sm('project.session_read_error'),
@@ -569,7 +572,9 @@ export const projectAttachTool: ToolDefinition = {
     // глобальные роли LEAD/ADMIN в core недоступны — известное ограничение core).
     let session: Session | null = null;
     try {
-      session = await extra.sessionManager.getSession(extra.sessionId);
+      // ADR-148: нужны только права (`ownerId`/`userId`) и `projectId` —
+      // метаданные без истории.
+      session = await extra.sessionManager.getSessionMeta(extra.sessionId);
     } catch {
       return {
         content: sm('project.session_read_error'),

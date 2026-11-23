@@ -277,19 +277,34 @@ describe('ADR-148 этап 2: роуты на метаданных и стран
       expect((await sessionManager.getSession(sessionId))!.title).toBe('Новое имя');
     });
 
-    it('GET /:id отдаёт сводку (без истории) и читает сессию', async () => {
+    it('GET /:id отдаёт сводку без чтения истории (метаданные + child-наборы)', async () => {
       const sessionId = await seed(3);
       const getSessionSpy = vi.spyOn(sessionManager, 'getSession');
+      const metaSpy = vi.spyOn(sessionManager, 'getSessionMeta');
+      const extrasSpy = vi.spyOn(sessionManager, 'getSessionExtras');
 
       const res = await app.request(`/api/v2/sessions/${sessionId}`);
 
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { id: string; name?: string; messages?: unknown };
+      const body = (await res.json()) as {
+        id: string;
+        name?: string;
+        messages?: unknown;
+        sticky_notes?: unknown[];
+        references?: unknown[];
+        context_usage?: unknown;
+      };
       expect(body.id).toBe(sessionId);
       expect(body.name).toBe('S');
       // Сводка: история живёт в `GET /:id/messages`.
       expect(body.messages).toBeUndefined();
-      expect(getSessionSpy).toHaveBeenCalled();
+      // DTO не меняется: child-наборы по-прежнему в ответе.
+      expect(Array.isArray(body.sticky_notes)).toBe(true);
+      expect(Array.isArray(body.references)).toBe(true);
+      // ADR-148 этап 4/5: сводка НЕ читает документ — метаданные + extras.
+      expect(getSessionSpy).not.toHaveBeenCalled();
+      expect(metaSpy).toHaveBeenCalled();
+      expect(extrasSpy).toHaveBeenCalledWith(sessionId);
     });
   });
 });

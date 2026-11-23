@@ -92,6 +92,8 @@ describe('createBackgroundParentNotifier — один путь (очередь)'
       enqueueSteerMessage,
       // ADR-118 §4: `enqueueSteerMessage` публикует `queue.state` по снимку сессии.
       getSession: vi.fn(async () => opts?.pendingResult === null ? null : baseSession),
+      // ADR-148: очередь читается из метаданных (без истории).
+      getSessionMeta: vi.fn(async () => opts?.pendingResult === null ? null : baseSession),
     };
     return { manager, addPendingMessage, addMessage, enqueueSteerMessage };
   }

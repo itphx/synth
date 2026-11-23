@@ -321,7 +321,15 @@ function makeCtx(opts: CtxOptions = {}): FakeCtx {
     return sessions.filter((session) => (session.ownerId || session.userId) === filter.userId);
   });
   const getSession = vi.fn(async (id: string) => sessions.find((session) => session.id === id) ?? null);
-  const sessionManager = { listSessions, getSession } as unknown as SessionManager;
+  // ADR-148: метаданные без истории (для фейков без истории — тот же объект,
+  // иначе ломаются утверждения на идентичность сессии).
+  const getSessionMeta = vi.fn(async (id: string) => {
+    const found = sessions.find((session) => session.id === id);
+    if (!found) return null;
+    if (!found.messages?.length) return found;
+    return { ...found, messages: [], checkpoints: [], references: [], stickyNotes: [] };
+  });
+  const sessionManager = { listSessions, getSession, getSessionMeta } as unknown as SessionManager;
 
   const diagnostics = opts.withDeps === false
     ? undefined

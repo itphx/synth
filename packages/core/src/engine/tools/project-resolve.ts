@@ -87,9 +87,10 @@ export async function resolveViewer(
   if (extra?.principal?.userId) return base;
   try {
     // Владелец для фоллбека — сессия разговора (у саб-агента родительская).
+    // ADR-148: нужны только `ownerId`/`userId` — метаданные без истории.
     const sessionId = parentSessionIdOf(ctx);
     const session = sessionId && extra?.sessionManager
-      ? await extra.sessionManager.getSession(sessionId)
+      ? await extra.sessionManager.getSessionMeta(sessionId)
       : null;
     const userId = session?.ownerId || session?.userId || base.userId;
     return { ...base, userId };

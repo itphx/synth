@@ -191,12 +191,20 @@ function makeCtx(opts: CtxOptions = {}): FakeCtx {
     return sessions.filter((session) => (session.ownerId ?? session.userId) === filter.userId);
   });
   const getSession = vi.fn(async (id: string) => sessions.find((session) => session.id === id) ?? null);
+  // ADR-148: метаданные без истории (фейки истории не несут — объект тот же).
+  const getSessionMeta = vi.fn(async (id: string) => {
+    const found = sessions.find((session) => session.id === id);
+    if (!found) return null;
+    if (!found.messages?.length) return found;
+    return { ...found, messages: [], checkpoints: [], references: [], stickyNotes: [] };
+  });
   const createSession = vi.fn(async () => makeSession({ id: 'created' }));
   const addSession = vi.fn(async () => makeSession({ id: 'created' }));
 
   const sessionManager = {
     listSessions,
     getSession,
+    getSessionMeta,
     createSession,
     addSession,
   } as unknown as SessionManager;

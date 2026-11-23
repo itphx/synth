@@ -1156,18 +1156,23 @@ describe('runProcessFinalize', () => {
       expect(assistants[0]!.id).toBe('msg-step-0');
       expect(stepFinished().data.messageId).toBe(assistants[0]!.id);
 
-      // (б) Чтение сессии в `saveAssistantMessage` падает → id шага НЕ
-      // переиспользуется (дубликат id опаснее расхождения с событиями шага),
-      // но `step.finished` адресует фактически сохранённое сообщение, и
+      // (б) Чтение истории при проверке id в `saveAssistantMessage` падает → id
+      // шага НЕ переиспользуется (дубликат id опаснее расхождения с событиями
+      // шага), но `step.finished` адресует фактически сохранённое сообщение, и
       // второго сообщения в истории не появляется.
+      //
+      // ADR-148 этап 4: проверка id точечная (`getMessageById`), а не через
+      // полную сессию (`getSession`) — отказ вбрасывается в новый шов.
       const sessionId2 = await makeSession();
-      const originalGetSession = sessionManager.getSession.bind(sessionManager);
-      let getSessionCalls = 0;
-      const spy = vi.spyOn(sessionManager, 'getSession').mockImplementation(async (id: string) => {
-        getSessionCalls += 1;
-        if (getSessionCalls === 1) throw new Error('сессия недоступна');
-        return originalGetSession(id);
-      });
+      const originalGetMessageById = sessionManager.getMessageById.bind(sessionManager);
+      let messageReads = 0;
+      const spy = vi.spyOn(sessionManager, 'getMessageById').mockImplementation(
+        async (sessionIdArg: string, messageIdArg: string) => {
+          messageReads += 1;
+          if (messageReads === 1) throw new Error('сессия недоступна');
+          return originalGetMessageById(sessionIdArg, messageIdArg);
+        },
+      );
       try {
         await runProcessFinalize(
           makeArgs(sessionId2),

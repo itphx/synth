@@ -85,8 +85,19 @@ describe('HTTP: chunked-загрузка вложений (B2a)', () => {
 
   function sessionApp(service: AttachmentService, session: Session | null): Hono {
     const app = new Hono();
+    // ADR-148: guard/проверка существования ходят в метаданные (без истории).
     const sessionManager = {
       getSession: async (id: string) => (session && id === session.id ? session : null),
+      getSessionMeta: async (id: string) => {
+        if (!session || id !== session.id) return null;
+        return {
+          ...session,
+          messages: [],
+          checkpoints: [],
+          references: [],
+          stickyNotes: [],
+        };
+      },
     } as unknown as SessionManager;
     app.route('/', createAttachmentRoutes({ sessionManager, service, config: service.config }));
     return app;
@@ -308,6 +319,16 @@ describe('HTTP: chunked-загрузка вложений (B2a)', () => {
         createAttachmentRoutes({
           sessionManager: {
             getSession: async (id: string) => (id === session.id ? session : null),
+            getSessionMeta: async (id: string) =>
+              id === session.id
+                ? {
+                    ...session,
+                    messages: [],
+                    checkpoints: [],
+                    references: [],
+                    stickyNotes: [],
+                  }
+                : null,
           } as unknown as SessionManager,
           service,
           config: service.config,

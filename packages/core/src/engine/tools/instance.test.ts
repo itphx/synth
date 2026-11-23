@@ -220,6 +220,8 @@ describe('synth_mcp_list (Workstream A1)', () => {
 
     const sessionManager = {
       getSession: vi.fn().mockResolvedValue(session),
+      // ADR-148: метаданные без истории (фейк — тот же объект сессии).
+      getSessionMeta: vi.fn().mockResolvedValue(session),
     } as unknown as SessionManager;
     const projectStore = {
       load: vi.fn().mockResolvedValue(project),

@@ -122,6 +122,8 @@ function makeRegistry(entries: McpRegistryEntry[] = []): McpRegistryRepository {
 function makeSessionManager(meta: SessionMeta & { messages?: unknown[] }) {
   return {
     getSession: async () => meta as unknown as Session,
+    // ADR-148: роуты `/mcp/session/:id` читают метаданные — в фейке та же запись.
+    getSessionMeta: async () => meta as unknown as Session,
     mutateMeta: async (
       _id: string,
       mutator: (m: SessionMeta) => unknown,

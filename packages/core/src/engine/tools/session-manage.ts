@@ -648,7 +648,9 @@ export const getSessionInfoTool: ToolDefinition = {
     // внутренней дочерней сессии.
     const sessionId = parentSessionIdOf(ctx);
     if (!sessionId) return missingDepsError(this.name);
-    const session = await extra.sessionManager.getSession(sessionId);
+    // ADR-148: сводка складывается из полей записи сессии (заголовок, режим,
+    // настройки, статус, стрим, todo, worktree) — историю не читаем.
+    const session = await extra.sessionManager.getSessionMeta(sessionId);
     if (!session) {
       return {
         content: sm('session.not_found', { id: sessionId }),
@@ -748,7 +750,8 @@ export const sessionRenameTool: ToolDefinition = {
       }
       updatedAt = renamed.session.updatedAt;
     } catch (err) {
-      const existing = await extra.sessionManager.getSession(sessionId).catch(() => null);
+      // ADR-148: проверка существования — только метаданные, без истории.
+      const existing = await extra.sessionManager.getSessionMeta(sessionId).catch(() => null);
       if (!existing) {
         return {
           content: sm('session.not_found', { id: sessionId }),

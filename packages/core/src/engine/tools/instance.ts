@@ -390,7 +390,9 @@ export const synthMcpListTool: ToolDefinition = {
     let session: Session | null = null;
     if (sessionId && extra.sessionManager) {
       try {
-        session = await extra.sessionManager.getSession(sessionId);
+        // ADR-148: нужны только `id`/`projectId`/`mcpServers`/`settings` —
+        // метаданные без истории.
+        session = await extra.sessionManager.getSessionMeta(sessionId);
       } catch {
         session = null;
       }

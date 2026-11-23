@@ -26,6 +26,7 @@ import { MIGRATION_035_PROJECT_ACCESS } from './035-project-access.js';
 import { MIGRATION_036_MESSAGE_MENTIONS } from './036-message-mentions.js';
 import { MIGRATION_037_TIMERS } from './037-timers.js';
 import { MIGRATION_038_SCHEDULE_PROJECT_ID } from './038-schedule-project-id.js';
+import { MIGRATION_039_SESSION_CONTEXT_USAGE } from './039-session-context-usage.js';
 import { MIGRATIONS, latestSchemaVersion } from './index.js';
 
 describe('миграция 023_session_worktree (ADR-114)', () => {
@@ -316,7 +317,7 @@ describe('миграция 035_project_access (список доступа к п
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('035_project_access');
     expect(migration!.sql).toBe(MIGRATION_035_PROJECT_ACCESS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(38);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(39);
   });
 
   it('добавляет колонки group_members и everyone_role идемпотентно', () => {
@@ -350,7 +351,7 @@ describe('миграция 036_message_mentions (@-упоминания, ADR-126
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('036_message_mentions');
     expect(migration!.sql).toBe(MIGRATION_036_MESSAGE_MENTIONS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(38);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(39);
   });
 
   it('добавляет messages.mentions jsonb идемпотентно', () => {
@@ -367,7 +368,7 @@ describe('миграция 037_timers (таймеры и будильники, P
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('037_timers');
     expect(migration!.sql).toBe(MIGRATION_037_TIMERS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(38);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(39);
   });
 
   it('заводит таблицу timers: проект и сессия обязательны, повтор — jsonb', () => {
@@ -392,12 +393,12 @@ describe('миграция 037_timers (таймеры и будильники, P
 });
 
 describe('миграция 038_schedule_project_id (проект расписания, PROP-141)', () => {
-  it('зарегистрирована под версией 38 и последняя', () => {
+  it('зарегистрирована под версией 38', () => {
     const migration = MIGRATIONS.find((m) => m.version === 38);
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('038_schedule_project_id');
     expect(migration!.sql).toBe(MIGRATION_038_SCHEDULE_PROJECT_ID);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(38);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(39);
   });
 
   it('добавляет колонку project_id идемпотентно + индекс по ней', () => {
@@ -431,5 +432,35 @@ describe('миграция 038_schedule_project_id (проект расписа�
     );
     expect(MIGRATION_038_SCHEDULE_PROJECT_ID).toContain('WHERE project_id IS NULL;');
     expect(MIGRATION_038_SCHEDULE_PROJECT_ID).not.toMatch(/DROP\s+(COLUMN|TABLE)/i);
+  });
+});
+
+describe('миграция 039_session_context_usage (кэш занятости контекста, ADR-148 этап 5)', () => {
+  it('зарегистрирована под версией 39 и последняя', () => {
+    const migration = MIGRATIONS.find((m) => m.version === 39);
+    expect(migration).toBeDefined();
+    expect(migration!.id).toBe('039_session_context_usage');
+    expect(migration!.sql).toBe(MIGRATION_039_SESSION_CONTEXT_USAGE);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(39);
+  });
+
+  it('добавляет колонки кэша идемпотентно и только аддитивно', () => {
+    expect(MIGRATION_039_SESSION_CONTEXT_USAGE).toContain(
+      'ALTER TABLE sessions ADD COLUMN IF NOT EXISTS context_tokens integer',
+    );
+    expect(MIGRATION_039_SESSION_CONTEXT_USAGE).toContain(
+      'ALTER TABLE sessions ADD COLUMN IF NOT EXISTS context_window integer',
+    );
+    expect(MIGRATION_039_SESSION_CONTEXT_USAGE).not.toMatch(/DROP\s+(COLUMN|TABLE)/i);
+    expect(MIGRATION_039_SESSION_CONTEXT_USAGE).not.toMatch(
+      /ALTER TABLE(?! sessions ADD COLUMN IF NOT EXISTS)/,
+    );
+  });
+
+  it('legacy-записи остаются валидными: колонки nullable, без backfill', () => {
+    // NULL = «кэша нет» → контекст считается прежним путём (по истории).
+    expect(MIGRATION_039_SESSION_CONTEXT_USAGE).not.toMatch(/SET NOT NULL/i);
+    expect(MIGRATION_039_SESSION_CONTEXT_USAGE).not.toMatch(/UPDATE sessions/i);
+    expect(MIGRATION_039_SESSION_CONTEXT_USAGE).not.toMatch(/DEFAULT/i);
   });
 });

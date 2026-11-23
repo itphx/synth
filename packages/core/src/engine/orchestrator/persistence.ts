@@ -11,7 +11,7 @@
  * `engine/orchestrator/stream-persistence.ts`); этот модуль пишет финальное
  * сообщение хода (и сообщения отмены).
  */
-import type { Message, MessageStatus, Part, PromptMeta, Session, TokenUsage } from '@itphx/synth-shared';
+import type { Message, MessageStatus, Part, PromptMeta, TokenUsage } from '@itphx/synth-shared';
 import { MessageRole, generateId, makeTextPart, nowISO } from '@itphx/synth-shared';
 import type { BlobRefRepository } from '../../storage/ports/blob-ref-repository.js';
 import type { SessionManager } from '../../sessions/manager.js';
@@ -509,22 +509,36 @@ export async function saveAssistantMessage(
   const sessionManager = deps.sessionManager;
 
   /**
-   * Сессия читается **один раз** и по ней решается, свободен ли id сообщения
-   * шага: если запись с таким id уже есть в истории (шаг закрыт tool-chain
-   * сообщением), финальное сообщение получает **свой** id — иначе в истории
-   * были бы две записи с одинаковым id. Сессию не прочитать — id не
-   * переиспользуем (дубликат id опаснее расхождения с событиями шага).
+   * Занят ли id сообщения шага: если запись с таким id уже есть в истории (шаг
+   * закрыт tool-chain сообщением), финальное сообщение получает **свой** id —
+   * иначе в истории были бы две записи с одинаковым id.
+   *
+   * ADR-148 этап 4: проверка **точечная** (`getMessageById`) — документ сессии
+   * больше не читается целиком на каждый шаг только ради этого решения.
+   * Сессию не прочитать — id **не** переиспользуем (дубликат id опаснее
+   * расхождения с событиями шага): ошибка чтения трактуется как «занят».
    */
-  let sessionSnapshot: Session | null | undefined;
-  const loadSession = async (): Promise<Session | null> => {
-    if (sessionSnapshot === undefined) {
-      try {
-        sessionSnapshot = await sessionManager.getSession(sessionId);
-      } catch {
-        sessionSnapshot = null;
-      }
+  const isMessageIdTaken = async (messageId: string): Promise<boolean> => {
+    try {
+      return (await sessionManager.getMessageById(sessionId, messageId)) !== null;
+    } catch {
+      return true;
     }
-    return sessionSnapshot;
+  };
+
+  /**
+   * Запись шага по id для режима «дополнить существующее сообщение» (ADR-148
+   * этап 4: точечно, без документа сессии).
+   *
+   * Ошибка чтения трактуется как «записи нет» — прежнее поведение снимка:
+   * режим не включается, сообщение создаётся заново.
+   */
+  const loadMessageForMerge = async (messageId: string): Promise<Message | undefined> => {
+    try {
+      return (await sessionManager.getMessageById(sessionId, messageId)) ?? undefined;
+    } catch {
+      return undefined;
+    }
   };
 
   /**
@@ -537,9 +551,7 @@ export async function saveAssistantMessage(
    * Запись не найдена — режим не включаем (обычное поведение: сообщение
    * создаётся заново).
    */
-  const existingMessage = existing
-    ? (await loadSession())?.messages.find((m) => m.id === existing.id)
-    : undefined;
+  const existingMessage = existing ? await loadMessageForMerge(existing.id) : undefined;
   const keepContent = Boolean(existing?.keepContent && existingMessage);
   /** Текст записи сохраняется; пустой — заполняется финальным (фоллбек). */
   const keepText = keepContent && Boolean(existingMessage!.content);
@@ -555,11 +567,7 @@ export async function saveAssistantMessage(
 
   let messageId = existing?.id;
   if (!messageId && step?.messageId) {
-    const current = await loadSession();
-    const taken = current
-      ? current.messages.some((m) => m.id === step.messageId)
-      : true;
-    if (!taken) messageId = step.messageId;
+    if (!(await isMessageIdTaken(step.messageId))) messageId = step.messageId;
   }
   if (!messageId) messageId = generateId();
 
@@ -721,8 +729,13 @@ export async function saveAssistantMessage(
       const added = await sessionManager.appendMessage(sessionId, msg);
       messageIndex = added.seq - 1;
     } else {
-      const current = await loadSession();
-      messageIndex = current ? current.messages.findIndex((m) => m.id === msg.id) : -1;
+      // ADR-148 этап 4: позиция — выданный портом `seq` (он позиционный, `1..n`)
+      // в момент дозаписи черновика, как и в ветках выше/ниже; полная загрузка
+      // истории ради `findIndex` на каждом финале хода не нужна. `seq` не
+      // пригоден (legacy-запись без номера) — индекс неизвестен (`-1`), событие
+      // не публикуется (прежний контракт `messageIndex >= 0`).
+      const seq = updated.seq;
+      messageIndex = Number.isFinite(seq) && seq > 0 ? seq - 1 : -1;
     }
   } else {
     const added = await sessionManager.appendMessage(sessionId, msg);
@@ -747,8 +760,10 @@ export async function saveAssistantMessage(
     && (metadata.status === 'completed' || metadata.status === 'limit')
   ) {
     try {
-      const snapshot = await loadSession();
-      if (snapshot?.status.recovery) {
+      // ADR-148 этап 4: нужен только атрибут `status.recovery` — метаданные без
+      // истории (`getSessionMeta`), а не документ сессии.
+      const meta = await sessionManager.getSessionMeta(sessionId);
+      if (meta?.status.recovery) {
         await resetRecoveryState(sessionManager, sessionId);
       }
     } catch (err) {
@@ -785,7 +800,9 @@ export async function saveAssistantMessage(
   // этой точки, поэтому двойного счёта нет).
   if (deps.analytics?.enabled) {
     try {
-      const analyticsSession = await sessionManager.getSession(sessionId);
+      // ADR-148: оси роллапа — только `userId`/`projectId` (`sessionAxes`),
+      // история для записи `usage` не нужна.
+      const analyticsSession = await sessionManager.getSessionMeta(sessionId);
       const axes = sessionAxes(analyticsSession);
       const durationMs =
         typeof metadataExtra?.duration_ms === 'number' && Number.isFinite(metadataExtra.duration_ms)

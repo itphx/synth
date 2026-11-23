@@ -52,10 +52,18 @@
  *     автозапуску через `listLight`;
  *   - `loadMeta` — то же, что `loadLight`, но **с очередью** (`deserializeSessionLight`,
  *     ADR-148 этап 2): метаданные для сводки/«Стопа» без чтения истории;
+ *   - `loadExtras` — child-наборы `references`/`stickyNotes` без истории
+ *     (ADR-148 этап 5): две малые выборки по child-таблицам + `EXISTS` по
+ *     сессии; нужны сводке сессии и заметкам, где история не нужна;
  *   - `getMessagesPage` — страница истории **прямо из таблицы `messages`**
  *     (`WHERE session_id = $1 [AND seq < $before] ORDER BY seq DESC LIMIT n`,
  *     `COUNT(*) OVER ()` — для `start_index`/`has_more`), без загрузки документа
  *     (ADR-148 этап 2);
+ *   - точечные факты истории — тоже без документа (ADR-148 этап 4):
+ *     `getMessageById` (одна строка по `id`), `countMessages` (`COUNT(*)` +
+ *     `EXISTS`), `sumMediaBytes` (агрегат по jsonb `parts`),
+ *     `getMessagesTail` (`ORDER BY seq DESC LIMIT n` с разворотом окна);
+ *     все четыре — **чтения** без advisory-лока;
  *   - `list`/`listForUser*` сортируют `updated_at DESC`; архивированные сессии
  *     **не** отфильтровываются — это ответственность менеджера
  *     (`SessionManager.listSessions`, как и у файловой/memory реализаций);
@@ -82,6 +90,7 @@ import type {
   MutateMessageResult,
   MutateMetaOptions,
   MutateMetaResult,
+  SessionExtras,
   SessionFilter,
   SessionRepository,
   StorageContext,
@@ -95,6 +104,7 @@ import {
   deserializeSessionLight,
   deserializeSessionMeta,
   deserializeSessionMetaDocument,
+  deserializeStickyNote,
   emptySessionChildren,
   messageRow,
   referenceRow,
@@ -165,6 +175,9 @@ export const SESSION_FIELDS = [
   'cache_read_cost',
   'cache_write_cost',
   'cache_hit_rate',
+  // ADR-148 (этап 5): кэш занятости контекста (миграция 039).
+  'context_tokens',
+  'context_window',
 ] as const;
 
 /** jsonb-колонки `sessions` (экспортируется для unit-тестов сериализации). */
@@ -254,6 +267,17 @@ export const MESSAGE_MUTABLE_FIELDS = MESSAGE_FIELDS.filter(
   (field) => field !== 'id' && field !== 'session_id' && field !== 'seq'
     && field !== 'created_at' && field !== 'ord',
 );
+
+/**
+ * Потолок хвоста истории (`getMessagesTail`, ADR-148 этап 4).
+ *
+ * Паритет с контрактом порта: источник истины — `MESSAGES_TAIL_MAX` и
+ * `resolveMessagesTailLimit` в `packages/core/src/storage/ports/session-repository.ts`
+ * (file/memory/менеджер используют его напрямую). Драйвер не тянет core
+ * рантаймом (только `import type`, ADR-097), поэтому потолок и нормализация `n`
+ * продублированы здесь — при правке синхронизируйте оба места.
+ */
+const MESSAGES_TAIL_LIMIT = 1000;
 
 /** Обязательные поля сообщения: безопасные дефолты (паритет с file/memory). */
 function prepareMessage(message: Message): Message {
@@ -1037,6 +1061,37 @@ export class PostgresSessionRepository implements SessionRepository {
   }
 
   /**
+   * Child-наборы без истории (`SessionRepository.loadExtras`, ADR-148 этап 5):
+   * ссылки и заметки сессии двумя малыми выборками по `session_id`
+   * (индексы child-таблиц) + проверка существования сессии.
+   *
+   * История (`messages`) не читается вовсе — именно поэтому метод живёт
+   * отдельно от `load`: сводке сессии (`GET /sessions/:id`) и списку заметок
+   * нужны `references`/`stickyNotes`, а не тысячи сообщений.
+   *
+   * `null` — сессии нет; пустые наборы — валидный ответ (сессия есть).
+   * Порядок — как у `getReferences`/`load` (`references`: `ordinal`, заметки:
+   * `created_at, id`) — DTO не меняется.
+   */
+  async loadExtras(sessionId: string): Promise<SessionExtras | null> {
+    if (!(await this.exists(sessionId))) return null;
+    const [referenceRows, noteRows] = await Promise.all([
+      this._connection.query<SessionReferenceRow>(
+        'SELECT * FROM session_references WHERE session_id = $1 ORDER BY ordinal',
+        [sessionId],
+      ),
+      this._connection.query<StickyNoteRow>(
+        'SELECT * FROM sticky_notes WHERE session_id = $1 ORDER BY created_at, id',
+        [sessionId],
+      ),
+    ]);
+    return {
+      references: referenceRows.map(deserializeReference),
+      stickyNotes: noteRows.map(deserializeStickyNote),
+    };
+  }
+
+  /**
    * Страница истории прямо из таблицы `messages` (`SessionRepository.getMessagesPage`,
    * ADR-148 этап 2): весь документ сессии не читается.
    *
@@ -1102,6 +1157,121 @@ export class PostgresSessionRepository implements SessionRepository {
       nextBefore,
       startIndex: Math.max(0, eligible - page.length),
     };
+  }
+
+  /**
+   * Сообщение по доменному `id` (`SessionRepository.getMessageById`, ADR-148
+   * этап 4): одна выборка из `messages`, история сессии не читается.
+   *
+   * `id` **не уникален** в пределах сессии (legacy-дубликаты; PK — суррогатный
+   * `message_uid`), поэтому `ORDER BY seq … LIMIT 1` — то же правило, что у
+   * `find` по массиву истории. Тайбрейкеры (`created_at`, `id`) — как у чтения.
+   *
+   * Отсутствие **сессии** отдельным `EXISTS` не проверяется: результат тот же
+   * (`null`), а вызывающему различие не нужно — контракт порта описан именно так
+   * (совпадает с фоллбеком менеджера на `find` по истории).
+   */
+  async getMessageById(sessionId: string, messageId: string): Promise<Message | null> {
+    const rows = await this._connection.query<MessageRow>(
+      'SELECT * FROM messages WHERE session_id = $1 AND id = $2 '
+        + 'ORDER BY seq, created_at, id LIMIT 1',
+      [sessionId, messageId],
+    );
+    const row = rows[0];
+    return row ? deserializeMessage(row) : null;
+  }
+
+  /**
+   * Число сообщений истории (`SessionRepository.countMessages`, ADR-148 этап 4):
+   * `COUNT(*)` по `messages` + `EXISTS` по сессии **одним запросом** — пустая
+   * история (`0`) и отсутствующая сессия (`null`) различаются.
+   *
+   * Счётчик в метаданных сознательно не вводится: он дрейфует при диффной
+   * записи истории (ADR-148 этап 1) и требует миграции на каждом пути записи.
+   */
+  async countMessages(sessionId: string): Promise<number | null> {
+    const rows = await this._connection.query<{ total: number; present: boolean }>(
+      `SELECT (SELECT COUNT(*)::int FROM messages WHERE session_id = $1) AS total,
+        EXISTS (SELECT 1 FROM sessions WHERE id = $1) AS present`,
+      [sessionId],
+    );
+    const row = rows[0];
+    if (!row?.present) return null;
+    return Number(row.total ?? 0);
+  }
+
+  /**
+   * Суммарный размер медиа-вложений (`SessionRepository.sumMediaBytes`, ADR-148
+   * этап 4, ADR-115): агрегат по jsonb `messages.parts`, без десериализации
+   * документов.
+   *
+   * Правила учёта — паритет с `mediaPartsOf` (`core/src/server/routes/sessions.ts`)
+   * и `message-facts.ts`: части `image`/`audio`/`video`/`file` с `blobPath`
+   * (строкой), `size` число → размер, иначе `0`. Части без `blobPath`,
+   * текст/`reasoning`/`tool_*` не учитываются.
+   *
+   * `jsonb_array_elements` с защитой от не-массива/`NULL`: у legacy-строк `parts`
+   * может быть `[]` или `NULL` (история собрана из `content`/`reasoning`).
+   * Сессии нет — `null` (тот же запрос даёт `presence`).
+   */
+  async sumMediaBytes(sessionId: string): Promise<number | null> {
+    const rows = await this._connection.query<{ bytes: string | number; present: boolean }>(
+      `SELECT COALESCE(SUM(
+          CASE WHEN p ? 'data' AND jsonb_typeof(p->'data') = 'object'
+                    AND jsonb_typeof(p->'data'->'blobPath') = 'string'
+               THEN COALESCE(
+                 CASE WHEN jsonb_typeof(p->'data'->'size') = 'number'
+                      THEN FLOOR((p->'data'->'size')::numeric)::bigint
+                      ELSE 0 END, 0)
+               ELSE 0 END), 0)::bigint AS bytes,
+        EXISTS (SELECT 1 FROM sessions WHERE id = $1) AS present
+        FROM messages m
+        CROSS JOIN LATERAL jsonb_array_elements(
+          CASE WHEN jsonb_typeof(m.parts) = 'array' THEN m.parts ELSE '[]'::jsonb END
+        ) AS p
+        WHERE m.session_id = $1 AND p->>'type' IN ('image', 'audio', 'video', 'file')`,
+      [sessionId],
+    );
+    const row = rows[0];
+    if (!row?.present) return null;
+    // `bigint` приходит строкой (`pg`): приводим к числу явно.
+    return Number(row.bytes ?? 0);
+  }
+
+  /**
+   * Хвост истории (`SessionRepository.getMessagesTail`, ADR-148 этап 4):
+   * `ORDER BY seq DESC LIMIT n` — окно переворачивается в порядок истории
+   * (возрастание `seq`, как `session.messages`). Тайбрейкеры — как у чтения.
+   *
+   * `n` нормализуется тем же правилом, что у прочих backend'ов
+   * (`resolveMessagesTailLimit` в core): `NaN`/`<= 0` → пустой хвост, выше
+   * потолка (`Infinity` тоже) — потолок. Две строки логики продублированы:
+   * драйвер не тянет core рантаймом (ADR-097).
+   *
+   * Сессии нет — `null` (`EXISTS` только когда строк не нашлось или `n = 0`).
+   */
+  async getMessagesTail(sessionId: string, n: number): Promise<Message[] | null> {
+    const raw = Number.isNaN(n) ? 0 : Math.floor(n);
+    const limit = raw <= 0 ? 0 : Math.min(raw, MESSAGES_TAIL_LIMIT);
+
+    if (limit === 0) {
+      const rows = await this._connection.query<{ present: boolean }>(
+        'SELECT EXISTS (SELECT 1 FROM sessions WHERE id = $1) AS present',
+        [sessionId],
+      );
+      return rows[0]?.present === true ? [] : null;
+    }
+
+    const rows = await this._connection.query<MessageRow>(
+      'SELECT * FROM messages WHERE session_id = $1 '
+        + 'ORDER BY seq DESC, created_at DESC, id DESC LIMIT $2',
+      [sessionId, limit],
+    );
+    if (rows.length === 0) {
+      const present = await this.exists(sessionId);
+      return present ? [] : null;
+    }
+    return rows.reverse().map(deserializeMessage);
   }
 
   async delete(sessionId: string): Promise<void> {

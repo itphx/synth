@@ -506,7 +506,8 @@ export async function createStandaloneDeps(
   // Актор записи — владелец сессии (в standalone — локальный пользователь).
   const permissionAuditSink = createPermissionAuditSink({
     ...(storageDegraded ? {} : { repository: securityAudit }),
-    actorOf: async (sessionId) => (await sessionManager.getSession(sessionId))?.ownerId ?? 'local',
+    // ADR-148: актор записи — только `ownerId`, история не нужна.
+    actorOf: async (sessionId) => (await sessionManager.getSessionMeta(sessionId))?.ownerId ?? 'local',
     mode: () => auditSettings.getMode(),
   });
 
@@ -657,8 +658,9 @@ export async function createStandaloneDeps(
   const detachAnalyticsHooks = analytics
     ? attachAnalyticsActivityHooks(hooks, {
         recorder: analytics,
+        // ADR-148: оси роллапов — только `userId`/`projectId` (`sessionAxes`).
         resolveSessionAxes: async (sessionId) =>
-          sessionAxes(await sessionManager.getSession(sessionId)),
+          sessionAxes(await sessionManager.getSessionMeta(sessionId)),
       })
     : () => {};
   // ADR-102 §8: retention суточных роллапов (сразу + каждые 6 ч, `unref`).
@@ -783,7 +785,8 @@ export async function createStandaloneDeps(
    */
   const isBackgroundTurnActive = async (sid: string): Promise<boolean> => {
     if (queueManager.isRunning(sid)) return true;
-    const current = await sessionManager.getSession(sid);
+    // ADR-148: нужны только `currentStream`/`status` — метаданные.
+    const current = await sessionManager.getSessionMeta(sid);
     const stream = current?.currentStream;
     if (!stream || stream.cancelled) return false;
     return current?.status?.cancelRequested !== true;
@@ -798,12 +801,14 @@ export async function createStandaloneDeps(
   const resolveRootSession = async (
     sessionId: string,
   ): Promise<{ id: string; title?: string } | null> => {
-    let current = await sessionManager.getSession(sessionId);
+    // ADR-148: обход дерева читает только `id`/`parentId`/`title` — до 5 полных
+    // чтений документа здесь были чистой платой за историю.
+    let current = await sessionManager.getSessionMeta(sessionId);
     if (!current) return null;
     const seen = new Set<string>([current.id]);
     for (let depth = 0; depth < 5 && current.parentId; depth += 1) {
       if (seen.has(current.parentId)) break;
-      const parent = await sessionManager.getSession(current.parentId);
+      const parent = await sessionManager.getSessionMeta(current.parentId);
       if (!parent) break;
       seen.add(parent.id);
       current = parent;
@@ -1532,7 +1537,8 @@ export async function createStandaloneDeps(
   // на той же точке исполнения, что и ход сессии.
   const terminalPortResolver = createTerminalPortResolver({
     router: executionRouter,
-    sessions: { getSession: (id: string) => sessionManager.getSession(id) },
+    // ADR-148: резолвер профиля читает только `settings` сессии.
+    sessions: { getSession: (id: string) => sessionManager.getSessionMeta(id) },
     projects: { load: (id: string) => projectStore.load(id) },
     agents: { get: (role: string) => agentRegistry.get(role) },
     workspacesRoot: config.workspacesRoot ?? join(dataDir, 'workspaces'),
@@ -1555,7 +1561,8 @@ export async function createStandaloneDeps(
     eventBus,
     commandAuditLog,
     ...(metrics ? { metrics } : {}),
-    sessions: { getSession: (id: string) => sessionManager.getSession(id) },
+    // ADR-148: правило idle терминала смотрит только `currentStream`.
+    sessions: { getSession: (id: string) => sessionManager.getSessionMeta(id) },
     limits: {
       idleMs: terminalSettings.idleMinutes * 60_000,
       maxPerProject: terminalSettings.maxPerProject,
@@ -2191,8 +2198,9 @@ export async function createStandaloneDeps(
     getAutomationRuntime: () => automationRuntime,
     // «Стоп»: персистентный флаг отмены сессии — прерывает длинный
     // многоитерационный Tool Use на границе итерации (backoff/гонка).
+    // ADR-148: граница итерации Tool Use — только флаг `status.cancelRequested`.
     isCancelRequested: async (sid) =>
-      (await sessionManager.getSession(sid))?.status.cancelRequested === true,
+      (await sessionManager.getSessionMeta(sid))?.status.cancelRequested === true,
   });
 
   // ADR-029: восстановление ожиданий подтверждения после рестарта инстанса.

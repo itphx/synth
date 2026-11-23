@@ -1323,6 +1323,8 @@ export type {
   // ADR-148 этап 2: страничное чтение истории без загрузки документа.
   MessagesPage,
   MessagesPageOptions,
+  // ADR-148 этап 5: child-наборы сессии без загрузки истории (сводка `GET /:id`).
+  SessionExtras,
   ProjectRepository,
   CreateProjectData,
   ProfileRepository,

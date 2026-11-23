@@ -193,7 +193,9 @@ export function createSessionScriptRoutes(
   const resolveSessionContext = async (
     sessionId: string,
   ): Promise<{ session: Session | null; workingDir?: string }> => {
-    const session = await deps.sessionManager.getSession(sessionId);
+    // ADR-148: нужны только `settings.permission` (правило `deny`),
+    // worktree/projectId (рабочий каталог) и владелец — история не нужна.
+    const session = await deps.sessionManager.getSessionMeta(sessionId);
     if (!session) return { session: null };
     const workingDir = deps.resolveWorkingDir
       ? await deps.resolveWorkingDir(session).catch(() => undefined)

@@ -34,6 +34,8 @@ const session = {
 
 const sessionManager = {
   getSession: async (id: string) => (id === SESSION_ID ? session : null),
+  // ADR-148: метаданные без истории (фейк истории не несёт — объект тот же).
+  getSessionMeta: async (id: string) => (id === SESSION_ID ? session : null),
 } as unknown as SessionManager;
 
 /** Заглушка `requireAuth` (доступ в проде решает prefix-guard сессий). */

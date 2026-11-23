@@ -563,8 +563,17 @@ export async function handleSummarization(
   if (updatedSession) {
     const snapshot = await deps.sessionManager.getSession(session.id);
     const canSummarize = deps.optimizer!.canSummarize(snapshot ?? session);
+    // ADR-148 (этап 5): кэш занятости контекста обновляется здесь же —
+    // после успешной компактизации `context_usage` в DTO (`GET /sessions/:id`)
+    // должен отражать **после-сжатое** состояние (`contextUsage` выше), а не
+    // считаться заново по истории на каждом чтении. Значения — те же, что у
+    // `computeContextUsage` (ADR-119): `estimatePromptTokens`/`getContextWindow`.
     await deps.sessionManager.mutateMeta(session.id, (s) => {
       s.canSummarize = canSummarize;
+      s.contextTokens = contextUsage.tokens;
+      // `estimated` — окно модели неизвестно: в кэш пишем `0` (= неизвестно),
+      // DTO снова отдаст фолбэк-оценку и `estimated: true`.
+      s.contextWindow = contextUsage.estimated ? 0 : contextUsage.limit;
     }, { touchUpdatedAt: false });
 
     const freshSession = await deps.sessionManager.getSession(session.id);

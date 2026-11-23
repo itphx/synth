@@ -5,7 +5,7 @@ import type { SessionManager, EventBus, QueueProcessorManager, ChatOrchestrator,
 import type { CompressionMode } from '../../engine/context/optimizer.js';
 import type { SessionTree } from '../../sessions/manager.js';
 import { MessageRole, SESSION_MODES, generateStreamId, nowISO, sessionUpdateSchema, sessionMcpUpdateSchema, createResolveAuthorName, PROJECT_ICON_KEYS, PROJECT_COLOR_KEYS, isProjectIconKey, isProjectColorKey, isSteerMode, DEFAULT_STEER_MODE, MAX_STEER_INJECTIONS_PER_TURN, STEERING_ERROR_CODES, SUBAGENT_INPUT_BLOCKED_CODE, isSubagentChildSession } from '@itphx/synth-shared';
-import type { Message, Session, QuestionStatus, SessionWorktree, AttachmentsConfig, StickyNotesLimits } from '@itphx/synth-shared';
+import type { Message, Session, SessionMeta, QuestionStatus, SessionWorktree, AttachmentsConfig, StickyNotesLimits } from '@itphx/synth-shared';
 import type { ProfileStore } from '@itphx/synth-shared';
 import { enqueueUserMessage, enqueueSteerMessage, DEFAULT_AGENT_ID, SubagentResumeError, computeSessionStats } from '../../index.js';
 import {
@@ -76,8 +76,9 @@ import {
   type UserMentionSplit,
 } from '../../engine/input-surface/user-mentions.js';
 import { resolveFileMentions } from '../../engine/input-surface/file-mentions.js';
-// ADR-118 §2: монотонный `ord` — счётчик порядка записи в историю.
-import { nextOrd } from '../../storage/message-write.js';
+// ADR-118 §2: монотонный `ord` — счётчик порядка записи в историю; максимум по
+// выданным значениям (без загрузки истории целиком) — общий помощник порта.
+import { maxOrdOf } from '../../storage/session-meta.js';
 // PROP-132: контекст терминала, приходящий с клиента вместе с вопросом
 // (`POST /:id/prompt`, поле `context`) — служебное сообщение с выводом
 // терминала, которое доставляется **перед** вопросом.
@@ -710,13 +711,40 @@ function mediaPartsOf(parts: Part[]): Array<{ blobPath: string; size: number }> 
   return result;
 }
 
-/** ADR-115: суммарный объём вложений в истории сессии (квота `maxBytesPerSession`). */
-function sessionAttachmentBytes(session: Session): number {
-  let total = 0;
-  for (const message of session.messages) {
-    for (const media of mediaPartsOf(message.parts)) total += media.size;
-  }
-  return total;
+/**
+ * Сколько последних сообщений истории читать при резерве `ord` (ADR-148
+ * этап 4). `ord` растёт по порядку записи, поэтому максимум выданного счётчика
+ * лежит в хвосте истории; окно ограничено, чтобы не читать историю целиком.
+ */
+const ORD_TAIL_PROBE = 20;
+
+/**
+ * ADR-118 §2 / ADR-148 (этап 4): следующий `ord` для принимаемого сообщения —
+ * **без загрузки истории целиком**.
+ *
+ * `ord` — монотонный счётчик сессии, и он **резервируется** в момент приёма:
+ * сообщение уходит в очередь (`pendingMessages`/`steerInbox`) ещё до
+ * материализации в историю, но `ord` уже держит. Поэтому максимум считается по
+ * трём источникам сразу:
+ *   1. хвост истории (`getMessagesTail`, `ORD_TAIL_PROBE` записей);
+ *   2. `pendingMessages` — очередь, ждущая хода;
+ *   3. `steerInbox` — инъекции в текущий ход.
+ *
+ * Без (2)/(3) новое сообщение получило бы уже занятый `ord` и оказалось бы
+ * «старше» ждущего в очереди. База — `1` (пустая история и пустая очередь:
+ * `maxOrdOf` на пустом списке даёт 0).
+ */
+async function reserveNextOrd(
+  sessionManager: SessionManager,
+  sessionId: string,
+  session: Pick<Session, 'pendingMessages' | 'steerInbox'>,
+): Promise<number> {
+  const tail = await sessionManager.getMessagesTail(sessionId, ORD_TAIL_PROBE);
+  return maxOrdOf([
+    ...(tail ?? []),
+    ...(session.pendingMessages ?? []),
+    ...(session.steerInbox ?? []),
+  ]) + 1;
 }
 
 /**
@@ -811,18 +839,28 @@ function normalizeClientMessageId(value: unknown): string {
 
 /**
  * ADR-118 §3: сообщение с таким id **уже принято** этой сессией — оно в
- * истории, в очереди (`pendingMessages`) или в очереди инъекций (`steerInbox`).
+ * истории или в очередях (`pendingMessages`/`steerInbox`).
  *
  * Так `POST /:id/prompt` становится идемпотентным по клиентскому `messageId`:
  * повтор запроса (двойной клик, повтор после сетевой ошибки) не создаёт вторую
- * копию сообщения. Снимок сессии — три места сразу, потому что материализация
- * переносит сообщение из очереди в историю, а вмешательство в ход — в
- * `steerInbox`.
+ * копию сообщения.
+ *
+ * ADR-148 (этап 4): история проверяется точечно (`getMessageById` — одна строка в
+ * PostgreSQL), а не полной загрузкой документа. Очереди остаются в проверке:
+ * материализация переносит сообщение из очереди в историю, а вмешательство в ход —
+ * в `steerInbox`, то есть при повторе сообщение может лежать в любом из трёх мест.
+ * Очередь читается из метаданных (`getSessionMeta`), которые роут и так получил.
  */
-function hasMessageWithId(session: Session, messageId: string): boolean {
+async function isMessageAccepted(
+  sessionManager: SessionManager,
+  sessionId: string,
+  session: Pick<Session, 'pendingMessages' | 'steerInbox'>,
+  messageId: string,
+): Promise<boolean> {
+  const inHistory = await sessionManager.getMessageById(sessionId, messageId);
+  if (inHistory) return true;
   const match = (message: { id?: string }): boolean => message.id === messageId;
-  return session.messages.some(match)
-    || (session.pendingMessages ?? []).some(match)
+  return (session.pendingMessages ?? []).some(match)
     || (session.steerInbox ?? []).some(match);
 }
 
@@ -838,7 +876,7 @@ function invalidMetaMessage(label: 'icon' | 'color', value: unknown, allowed: re
  * живой процессор сессии. Оба признака нужны: между фазами процессора флаг
  * `blocked` может быть ещё не выставлен.
  */
-function isTurnActive(session: Session, queueManager: QueueProcessorManager): boolean {
+function isTurnActive(session: Pick<Session, 'id' | 'status'>, queueManager: QueueProcessorManager): boolean {
   return !!session.status?.blocked || queueManager.isRunning(session.id);
 }
 
@@ -1067,7 +1105,7 @@ function mapRemoteError(c: Context, err: unknown): Response | undefined {
  * добавляет username/displayName; общий список пользователей не раскрывается.
  */
 async function resolveSessionUserMentions(
-  session: Session,
+  session: Pick<Session, 'projectId' | 'ownerId' | 'userId' | 'participants'>,
   text: string,
   body: unknown,
   deps: SessionRoutesDeps,
@@ -1260,7 +1298,9 @@ export function createSessionRoutes(
    * (`resolveProjectWorkspace` из сборки), иначе относительный workspace
    * смотрелся бы относительно cwd процесса.
    */
-  const resolveSessionWorkspace = async (session: Session): Promise<string | undefined> => {
+  const resolveSessionWorkspace = async (
+    session: Pick<Session, 'projectId' | 'worktree'>,
+  ): Promise<string | undefined> => {
     const worktreeDir = session.worktree?.directory?.trim();
     if (worktreeDir) return worktreeDir;
     const projectWorkspace = await resolveProjectWorkspaceOnly(session);
@@ -1274,7 +1314,9 @@ export function createSessionRoutes(
    * worktree сессии (решение владельца 2026-11-14). Сниппет — уровень проекта,
    * а не ветки; trust и редактор в панели «Проект» смотрят на тот же каталог.
    */
-  const resolveProjectWorkspaceOnly = async (session: Session): Promise<string | undefined> => {
+  const resolveProjectWorkspaceOnly = async (
+    session: Pick<Session, 'projectId'>,
+  ): Promise<string | undefined> => {
     const projectId = session.projectId;
     if (!projectId) return undefined;
     if (deps.resolveProjectWorkspace) {
@@ -1425,7 +1467,9 @@ export function createSessionRoutes(
    */
   const sessionModeGuard = createSessionModeGuard({
     param: 'id',
-    resolveSession: (id) => sessionManager.getSession(id),
+    // ADR-148: guard'у нужны только атрибуты доступа (`ownerId`/`userId`/
+    // `participants`/`projectId`) — метаданные без истории.
+    resolveSession: (id) => sessionManager.getSessionMeta(id),
     resolveUserId,
     resolveParticipants: async (session) => {
       if (!session.projectId || !deps.projectStore) {
@@ -1789,10 +1833,26 @@ export function createSessionRoutes(
         throw err;
       }
     }
-    const session = await sessionManager.getSession(id);
-    if (!session) {
+    // ADR-148 (этап 5): сводка сессии читается **без истории** — метаданные
+    // (`getSessionMeta`: атрибуты/очередь) плюс child-наборы (`getSessionExtras`:
+    // `references`/`stickyNotes`) отдельным дешёвым чтением. DTO не меняется:
+    // `messages` в сводку не входят (`SUMMARY_SERIALIZE_OPTS`), а занятость
+    // контекста (`context_usage`) берётся из кэша записи сессии.
+    const meta = await sessionManager.getSessionMeta(id);
+    if (!meta) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
+    const extras = await sessionManager.getSessionExtras(id);
+    if (!extras) {
+      // Сессию удалили между двумя чтениями (TOCTOU): для клиента это тот же
+      // 404, что и по метаданным.
+      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
+    }
+    const session: Session = {
+      ...meta,
+      references: extras.references,
+      stickyNotes: extras.stickyNotes,
+    };
     const readonlyDenied = serviceProjectProjection(c, session.projectId);
     if (readonlyDenied) return readonlyDenied;
     // ADR-036: реальные значения секретов — только читателю с правом раскрытия.
@@ -2641,7 +2701,9 @@ export function createSessionRoutes(
         throw err;
       }
     }
-    const existing = await sessionManager.getSession(id);
+    // ADR-148: PATCH правит только `settings` (правка — `mutateMeta`), поэтому
+    // для проверки существования достаточно метаданных.
+    const existing = await sessionManager.getSessionMeta(id);
     if (!existing) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
@@ -2927,11 +2989,14 @@ export function createSessionRoutes(
     // Гибрид: заметки живут в сессии своего мира.
     const forwarded = await forwardRemoteSession(c, id, (client, localId) => client.getSessionNotes(localId));
     if (forwarded) return forwarded;
-    const session = await sessionManager.getSession(id);
-    if (!session) {
+    // ADR-148: заметки — child-набор, история для них не нужна: метаданные
+    // (существование сессии + 404) плюс `loadExtras` (сам набор).
+    const meta = await sessionManager.getSessionMeta(id);
+    if (!meta) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
-    return c.json({ notes: session.stickyNotes });
+    const extras = await sessionManager.getSessionExtras(id);
+    return c.json({ notes: extras?.stickyNotes ?? [] });
   });
 
   // POST /api/v2/sessions/:id/notes — создать заметку
@@ -2982,9 +3047,9 @@ export function createSessionRoutes(
       return c.json({ error: { code: 'LIMIT_EXCEEDED', message: messages.noteLimitReached(c, limits.maxCount) } }, 409);
     }
 
-    const updated = await sessionManager.getSession(id);
+    const updated = await sessionManager.getSessionExtras(id);
     eventBus.publish(id, 'context.sticky_note_added', { note_id: note.id });
-    return c.json({ note, notes: updated!.stickyNotes }, 201);
+    return c.json({ note, notes: updated?.stickyNotes ?? [] }, 201);
   });
 
   // PATCH /api/v2/sessions/:id/notes/:noteId — обновить заметку
@@ -3023,9 +3088,9 @@ export function createSessionRoutes(
       return c.json({ error: { code: 'NOT_FOUND', message: messages.noteNotFound(c) } }, 404);
     }
 
-    const updated = await sessionManager.getSession(id);
+    const updated = await sessionManager.getSessionExtras(id);
     eventBus.publish(id, 'context.sticky_note_updated', { note_id: noteId });
-    return c.json({ notes: updated!.stickyNotes });
+    return c.json({ notes: updated?.stickyNotes ?? [] });
   });
 
   // DELETE /api/v2/sessions/:id/notes/:noteId — удалить заметку
@@ -3052,9 +3117,9 @@ export function createSessionRoutes(
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
 
-    const updated = await sessionManager.getSession(id);
+    const updated = await sessionManager.getSessionExtras(id);
     eventBus.publish(id, 'context.sticky_note_deleted', { note_id: noteId });
-    return c.json({ notes: updated!.stickyNotes });
+    return c.json({ notes: updated?.stickyNotes ?? [] });
   });
 
   // GET /api/v2/sessions/:id/stats — статистика по агентам/пользователям
@@ -3097,13 +3162,14 @@ export function createSessionRoutes(
     // тело, затем запрет по типу сессии — 403 на непустой ввод в ребёнка.
     {
       // Тип сессии — **локальной**: дочерняя сессия читается из стора.
+      // ADR-148: проверке нужны только `parentId`/`sessionOrigin` — метаданные.
       //
       // Удалённая (гибрид) сессия проверяется **на стороне backend'а** — там
       // тот же запрет (`403 SUBAGENT_INPUT_BLOCKED`), а 4xx проксируется
       // клиенту как есть (ниже). Дополнительный запрос `GET /sessions/:id` к
       // удалённой стороне не нужен: он только добавил бы round-trip и сломал
       // бы форвард при недоступном remote-клиенте.
-      const local = await sessionManager.getSession(sessionId);
+      const local = await sessionManager.getSessionMeta(sessionId);
       if (local && isSubagentChildSession(local)) {
         if (!rawContent) {
           return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.contentRequired(c) } }, 400);
@@ -3181,7 +3247,12 @@ export function createSessionRoutes(
     // совместимость: поле необязательное).
     const mode = isSteerMode(body.mode) ? body.mode : DEFAULT_STEER_MODE;
 
-    let session = await sessionManager.getSession(sessionId);
+    // ADR-148 (этап 4): приёму нужны только метаданные (настройки, `projectId`,
+    // очередь, `status`, `currentStream`, `worktree`) — история в этом пути
+    // больше не используется: она проверяется точечно (`getMessageById`),
+    // суммируется портом (`sumMediaBytes`), а её длина/порядок —
+    // `countMessages`/`getMessagesTail`.
+    const session: SessionMeta | null = await sessionManager.getSessionMeta(sessionId);
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
@@ -3198,7 +3269,7 @@ export function createSessionRoutes(
     // повтор стоил одного чтения тела и снимка сессии. Дедупа по содержимому
     // нет: **разные** id с одинаковым текстом по-прежнему дают два сообщения.
     const requestedMessageId = normalizeClientMessageId(body.messageId);
-    if (requestedMessageId && hasMessageWithId(session, requestedMessageId)) {
+    if (requestedMessageId && await isMessageAccepted(sessionManager, sessionId, session, requestedMessageId)) {
       return c.json({ messageId: requestedMessageId, mode, position: null }, 202);
     }
 
@@ -3456,7 +3527,10 @@ export function createSessionRoutes(
       // объём, который реально уйдёт провайдеру из этой сессии.
       const sessionLimit = attachmentConfig?.maxBytesPerSession;
       if (sessionLimit && addedBytes > 0) {
-        const used = sessionAttachmentBytes(session);
+        // ADR-148 (этап 4): объём уже приложенного к сессии — агрегат порта
+        // (в PostgreSQL — по JSONB-частям), а не обход истории в памяти.
+        // `null` — сессии нет; роут её уже проверил выше, поэтому `null` — 0.
+        const used = (await sessionManager.sumMediaBytes(sessionId)) ?? 0;
         if (used + addedBytes > sessionLimit) {
           return c.json({ error: { code: 'PAYLOAD_TOO_LARGE', message: messages.tooLarge(c) } }, 413);
         }
@@ -3478,7 +3552,7 @@ export function createSessionRoutes(
     // ADR-118 §3: клиентский id нормализован выше (`normalizeClientMessageId`):
     // не строка, пустая строка или одни пробелы → серверный id (иначе сообщение
     // сохранилось бы с id `'   '` и разошлось с историей/событиями). Здесь id
-    // уже проверен на повтор (`hasMessageWithId`) — он новый.
+    // уже проверен на повтор (`isMessageAccepted`) — он новый.
     const streamId = requestedMessageId || generateStreamId();
     const author = await resolveAuthor(c);
     // ADR-118 §4: отправитель (`userId` запроса) — адресат адресного события
@@ -3532,20 +3606,29 @@ export function createSessionRoutes(
         }
         contextInSteer = true;
       } else {
-        const updated = await sessionManager.addMessage(sessionId, contextMessage);
-        if (!updated) {
+        // ADR-148 (этап 4): запись — точечная (`appendMessage`), а не
+        // `addMessage` с полной перезагрузкой документа. Для событий хватает
+        // записанного сообщения и сводки: `message.added` несёт одно сообщение
+        // (`index` — позиция в истории = число записей до вставки: контекст
+        // всегда идёт в конец), `session.updated` — сводка (без истории).
+        const contextIndex = (await sessionManager.countMessages(sessionId)) ?? 0;
+        const savedContext = await sessionManager
+          .appendMessage(sessionId, contextMessage)
+          .catch(() => null);
+        if (!savedContext) {
           return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
         }
-        session = updated;
         // UI должен увидеть контекст сразу (инвариант 27): `message.added` +
         // `session.updated` — тот же путь, что у fallback-уведомления фонового
         // прогона (`engine/background/notify-parent.ts`).
-        const contextIndex = updated.messages.length - 1;
         eventBus.publish(sessionId, 'message.added', {
-          message: serializeMessage(updated.messages[contextIndex]!, contextIndex),
+          message: serializeMessage(savedContext, contextIndex),
           index: contextIndex,
         });
-        eventBus.publish(sessionId, 'session.updated', serializeSession(updated, SUMMARY_SERIALIZE_OPTS));
+        const metaAfterContext = await sessionManager.getSessionMeta(sessionId);
+        if (metaAfterContext) {
+          eventBus.publish(sessionId, 'session.updated', serializeSession(metaAfterContext, SUMMARY_SERIALIZE_OPTS));
+        }
       }
     }
 
@@ -3554,7 +3637,17 @@ export function createSessionRoutes(
     // записывается в историю сразу и должен быть **новее** триггера — тогда он
     // исключается из LLM-контекста текущего хода и попадает в следующий
     // (ADR-126 §2 п. 6).
-    const baseOrd = nextOrd(session.messages);
+    //
+    // ADR-148 (этап 4): история целиком для этого не нужна — максимум берётся по
+    // её хвосту и по очередям (см. `reserveNextOrd`).
+    const baseOrd = await reserveNextOrd(sessionManager, sessionId, session);
+
+    // `seq` — позиционный номер записи. Фактическое значение выдаёт **порт** в
+    // момент материализации (`storage/message-write.ts`,
+    // `prepareMessageForAppend`: `seq = max+1`), здесь число нужно только чтобы
+    // объект `Message` был валиден (ADR-148 этап 4: вместо длины истории —
+    // счётчик порта; `null` — сессии нет, а роут её уже проверил → 0).
+    const messageCount = (await sessionManager.countMessages(sessionId)) ?? 0;
 
     const message: Message = {
       // ADR-118 §3: id сохранённого сообщения = id принятого (`streamId`:
@@ -3562,7 +3655,7 @@ export function createSessionRoutes(
       // и история разошлись бы, и клиент нарисовал бы вторую реплику.
       id: streamId,
       role: MessageRole.USER,
-      seq: session.messages.length + 1,
+      seq: messageCount + 1,
       // ADR-118 §2: монотонный порядок записи (резервируется заранее — см. выше).
       ord: baseOrd,
       origin: 'local',
@@ -3604,8 +3697,9 @@ export function createSessionRoutes(
         id: userMessageId,
         role: MessageRole.USER,
         // Порядковый номер — следующий за агентской частью (в истории сообщение
-        // одно на запрос; seq у agent-части уже занят).
-        seq: session.messages.length + 2,
+        // одно на запрос; seq у agent-части уже занят). Фактический `seq` выдаёт
+        // порт при записи (`prepareMessageForAppend`).
+        seq: messageCount + 2,
         // ADR-126 §2 п. 6: хвост **новее** триггера (агентской части).
         ord: baseOrd + 1,
         origin: 'local',
@@ -4245,7 +4339,9 @@ export function createSessionRoutes(
         },
       }, 400);
     }
-    const session = await sessionManager.getSession(id);
+    // ADR-148: detach работает с реестром живых прогонов — нужен только факт
+    // существования сессии (метаданные).
+    const session = await sessionManager.getSessionMeta(id);
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
@@ -4365,7 +4461,9 @@ export function createSessionRoutes(
       c, id, (client, localId) => client.retrySessionRecovery(localId), undefined, 202,
     );
     if (forwarded) return forwarded;
-    const session = await sessionManager.getSession(id);
+    // ADR-148: решению о повторе нужны `currentStream`/`status`/`parentId`/
+    // `sessionOrigin`/`pendingMessages` — метаданные без истории.
+    const session = await sessionManager.getSessionMeta(id);
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
@@ -4624,7 +4722,9 @@ export function createSessionRoutes(
       },
     );
     if (forwarded) return forwarded;
-    const session = await sessionManager.getSession(id);
+    // ADR-148: существование сессии — метаданные; список ссылок берётся
+    // отдельным чтением (`getReferences`).
+    const session = await sessionManager.getSessionMeta(id);
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }

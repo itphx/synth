@@ -73,7 +73,13 @@ async function setup(withThumb: boolean, runner: MediaRunnerLike = noopRunner): 
 
 function sessionApp(service: AttachmentService, session: Session): Hono {
   const app = new Hono();
-  const sessionManager = { getSession: async () => session } as unknown as SessionManager;
+  // ADR-148 этап 4: раздача спрашивает существование сессии (метаданные без
+  // истории) и ищет часть в хвосте истории — фейк отдаёт сессию и её историю.
+  const sessionManager = {
+    getSession: async () => session,
+    getSessionMeta: async () => session,
+    getMessagesTail: async () => session.messages,
+  } as unknown as SessionManager;
   app.route('/', createAttachmentRoutes({ sessionManager, service, config }));
   return app;
 }

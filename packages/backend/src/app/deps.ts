@@ -448,7 +448,9 @@ export async function createBackendDeps(
   // его менеджер ожиданий (`onDecision`).
   const permissionAuditSink = createPermissionAuditSink({
     ...(storageDegraded ? {} : { repository: securityAudit }),
-    actorOf: async (sessionId) => (await sessionManager.getSession(sessionId))?.ownerId ?? 'local',
+    // ADR-148: аудиту решения нужен только владелец сессии — метаданные.
+    actorOf: async (sessionId) =>
+      (await sessionManager.getSessionMeta(sessionId))?.ownerId ?? 'local',
     mode: () => auditSettings.getMode(),
   });
   // ADR-102: сборщик роллапов аналитики (write-path) — только через порт слоя
@@ -489,8 +491,9 @@ export async function createBackendDeps(
   const detachAnalyticsHooks = analytics
     ? attachAnalyticsActivityHooks(hooks, {
         recorder: analytics,
+        // ADR-148: оси аналитики — только `userId`/`projectId` из метаданных.
         resolveSessionAxes: async (sessionId) =>
-          sessionAxes(await sessionManager.getSession(sessionId)),
+          sessionAxes(await sessionManager.getSessionMeta(sessionId)),
       })
     : () => {};
   const stopAnalyticsRollupPruner =
@@ -663,7 +666,8 @@ export async function createBackendDeps(
    */
   const isBackgroundTurnActive = async (sid: string): Promise<boolean> => {
     if (queueManager.isRunning(sid)) return true;
-    const current = await sessionManager.getSession(sid);
+    // ADR-148: признак хода — `currentStream`/`status` из метаданных.
+    const current = await sessionManager.getSessionMeta(sid);
     const stream = current?.currentStream;
     if (!stream || stream.cancelled) return false;
     return current?.status?.cancelRequested !== true;
@@ -676,12 +680,13 @@ export async function createBackendDeps(
   const resolveRootSession = async (
     sessionId: string,
   ): Promise<{ id: string; title?: string } | null> => {
-    let current = await sessionManager.getSession(sessionId);
+    // ADR-148: обход дерева — `id`/`title`/`parentId` из метаданных.
+    let current = await sessionManager.getSessionMeta(sessionId);
     if (!current) return null;
     const seen = new Set<string>([current.id]);
     for (let depth = 0; depth < 5 && current.parentId; depth += 1) {
       if (seen.has(current.parentId)) break;
-      const parent = await sessionManager.getSession(current.parentId);
+      const parent = await sessionManager.getSessionMeta(current.parentId);
       if (!parent) break;
       seen.add(parent.id);
       current = parent;
@@ -882,8 +887,10 @@ export async function createBackendDeps(
             eventBus.publish(r.sessionId, 'session.updated', { session_id: r.sessionId });
             // PROP-142 §3: план восстановления — вид сессии (основная/дочерняя)
             // и бюджет попыток/crash-loop. Одна сессия не должна ломать boot.
+            // ADR-148: плану нужны только `parentId`/`sessionOrigin`/
+            // `status.recovery` — метаданные без истории.
             try {
-              const session = await sessionManager.getSession(r.sessionId);
+              const session = await sessionManager.getSessionMeta(r.sessionId);
               const plan = planBootRecovery({
                 sessions: [
                   {
@@ -1449,7 +1456,7 @@ export async function createBackendDeps(
   // на той же точке исполнения, что и ход сессии.
   const terminalPortResolver = createTerminalPortResolver({
     router: executionRouter,
-    sessions: { getSession: (id: string) => sessionManager.getSession(id) },
+    sessions: { getSession: (id: string) => sessionManager.getSessionMeta(id) },
     projects: { load: (id: string) => projectStore.load(id) },
     agents: { get: (role: string) => agentRegistry.get(role) },
     workspacesRoot: config.workspacesRoot ?? join(dataDir, 'workspaces'),
@@ -1471,7 +1478,8 @@ export async function createBackendDeps(
     eventBus,
     commandAuditLog,
     ...(metrics ? { metrics } : {}),
-    sessions: { getSession: (id: string) => sessionManager.getSession(id) },
+    // ADR-148: правило idle терминала смотрит только `currentStream`.
+    sessions: { getSession: (id: string) => sessionManager.getSessionMeta(id) },
     limits: {
       idleMs: terminalSettings.idleMinutes * 60_000,
       maxPerProject: terminalSettings.maxPerProject,
@@ -1626,7 +1634,9 @@ export async function createBackendDeps(
         coverage: createApprovalCoverageResolver({
           policy: authorityPolicy,
           profile: async (sessionId, principal) => {
-            const session = await sessionManager.getSession(sessionId);
+            // ADR-148: профилю отвечающего нужны только атрибуты доступа сессии
+            // (`ownerId`/`userId`) — метаданные без истории.
+            const session = await sessionManager.getSessionMeta(sessionId);
             const project = session?.projectId
               ? await projectStore.load(session.projectId)
               : null;
@@ -2026,8 +2036,9 @@ export async function createBackendDeps(
     getAutomationRuntime: () => automationRuntime,
     // «Стоп»: персистентный флаг отмены сессии — прерывает длинный
     // многоитерационный Tool Use на границе итерации (backoff/гонка).
+    // ADR-148: флаг — в метаданных (`status`), история не читается.
     isCancelRequested: async (sid) =>
-      (await sessionManager.getSession(sid))?.status.cancelRequested === true,
+      (await sessionManager.getSessionMeta(sid))?.status.cancelRequested === true,
     // Этап 1 roadmap 0.13 (блок 3): сервис «вопрос пользователю» — тул
     // `question` задаёт вопрос и ждёт ответа пользователя.
     ...(questionService ? { questionService } : {}),

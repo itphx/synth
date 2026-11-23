@@ -708,7 +708,9 @@ export class RequestSessionService {
     context?: EventDeliveryContext,
   ): Promise<Session | null> {
     if (decision.kind === 'bound') {
-      const session = await this._sessionManager.getSession(decision.sessionId);
+      // ADR-148: материализация `bound` работает с `id`/`ownerId`/`userId` и
+      // возвращает сессию наружу (потребители берут `session.id`) — история не нужна.
+      const session = await this._sessionManager.getSessionMeta(decision.sessionId);
       if (!session) return null;
       // ADR-089 (claim-flow): сессия живёт в привязке со своим владельцем; после
       // линковки идентичности отправителя владельца переустанавливаем (машинный
@@ -753,7 +755,7 @@ export class RequestSessionService {
         threadKey: event.identity?.threadKey,
       });
       if (existing?.sessionId) {
-        const existingSession = await this._sessionManager.getSession(existing.sessionId);
+        const existingSession = await this._sessionManager.getSessionMeta(existing.sessionId);
         if (existingSession) {
           // ADR-089 (claim-flow): привязка уже создана предыдущим событием —
           // владельца переустанавливаем так же, как в `bound` (до доставки).
@@ -790,7 +792,7 @@ export class RequestSessionService {
     }
 
     if (decision.kind === 'queue') {
-      const session = await this._sessionManager.getSession(decision.owner);
+      const session = await this._sessionManager.getSessionMeta(decision.owner);
       if (!session) return null;
       await this._trackPipeline(decision, event, session.id);
       await this._deliver(session.id, event, 'defer', context);

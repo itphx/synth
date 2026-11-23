@@ -11,12 +11,18 @@ import type {
   MutateMessageResult,
   MutateMetaOptions,
   MutateMetaResult,
+  SessionExtras,
   SessionFilter,
   SessionRepository,
 } from './ports/session-repository.js';
 import { findMessageIndex, isStaleDraftWrite, prepareMessageForAppend, prepareMessageForUpdate } from './message-write.js';
 import { assignMissingOrd, maxOrdOf, mergeSessionMeta, normalizeMessageSeq, toSessionMeta } from './session-meta.js';
 import { selectMessagePage } from '../sessions/message-page.js';
+import {
+  findMessageById,
+  selectMessagesTail,
+  sumMediaBytesOfMessages,
+} from '../sessions/message-facts.js';
 
 export interface StorageConfig {
   dataDir: string;
@@ -198,6 +204,10 @@ interface SerializedSession {
   cache_read_tokens: number;
   cache_write_tokens: number;
   reasoning_tokens: number;
+  /** ADR-148 (этап 5): кэш занятости контекста; нет поля — кэша нет. */
+  context_tokens?: number;
+  /** ADR-148 (этап 5): окно модели для кэша; `0`/нет поля — неизвестно. */
+  context_window?: number;
 }
 
 interface StickyNoteData {
@@ -519,6 +529,10 @@ function serializeSession(session: Session): SerializedSession {
     cache_read_tokens: session.cacheReadTokens,
     cache_write_tokens: session.cacheWriteTokens,
     reasoning_tokens: session.reasoningTokens,
+    // ADR-148 (этап 5): кэш занятости контекста — аддитивно (нет значения —
+    // ключа нет, чтение даёт `undefined` = кэша нет).
+    ...(session.contextTokens !== undefined ? { context_tokens: session.contextTokens } : {}),
+    ...(session.contextWindow !== undefined ? { context_window: session.contextWindow } : {}),
   };
 }
 
@@ -626,6 +640,10 @@ function deserializeSession(data: SerializedSession): Session {
     cacheReadTokens: data.cache_read_tokens ?? 0,
     cacheWriteTokens: data.cache_write_tokens ?? 0,
     reasoningTokens: data.reasoning_tokens ?? 0,
+    // ADR-148 (этап 5): кэш занятости контекста; legacy-записи без полей —
+    // `undefined` (= кэша нет, `context_usage` считается по истории).
+    ...(typeof data.context_tokens === 'number' ? { contextTokens: data.context_tokens } : {}),
+    ...(typeof data.context_window === 'number' ? { contextWindow: data.context_window } : {}),
   };
 }
 
@@ -891,6 +909,21 @@ export class FileStore implements SessionRepository {
   }
 
   /**
+   * Child-наборы без истории (порт `SessionRepository.loadExtras`, ADR-148 этап 5):
+   * `references`/`stickyNotes` — только они и нужны вызывающему.
+   *
+   * Файловая реализация остаётся документной (ADR-148 «Границы»): запись
+   * читается целиком, выигрыша нет — метод существует ради единого контракта
+   * порта. `null` — сессии нет (пустые наборы — валидный ответ).
+   */
+  async loadExtras(sessionId: string): Promise<SessionExtras | null> {
+    const session = await this.load(sessionId);
+    return session
+      ? { references: session.references ?? [], stickyNotes: session.stickyNotes ?? [] }
+      : null;
+  }
+
+  /**
    * Страница истории (порт `SessionRepository.getMessagesPage`, ADR-148 этап 2).
    * Файловая реализация читает документ целиком и режет историю в памяти
    * (`selectMessagePage`): поведение и DTO те же, что у SQL-страницы, но
@@ -903,6 +936,50 @@ export class FileStore implements SessionRepository {
     const session = await this.load(sessionId);
     if (!session) return null;
     return selectMessagePage(session.messages, opts.limit, opts.before);
+  }
+
+  /**
+   * Сообщение по `id` (порт `SessionRepository.getMessageById`, ADR-148 этап 4).
+   *
+   * Файловая реализация документная (ADR-148 «Границы»): история уже прочитана
+   * ради `load`, выигрыша нет — метод существует ради единого контракта порта
+   * (`selectMessagePage` устроен так же).
+   */
+  async getMessageById(sessionId: string, messageId: string): Promise<Message | null> {
+    const session = await this.load(sessionId);
+    if (!session) return null;
+    return findMessageById(session.messages, messageId);
+  }
+
+  /**
+   * Число сообщений истории (порт `SessionRepository.countMessages`, ADR-148
+   * этап 4): `null` — сессии нет, пустая история — `0`
+   * Считается по загруженной истории: файловый backend не умеет агрегат без
+   * документа.
+   */
+  async countMessages(sessionId: string): Promise<number | null> {
+    const session = await this.load(sessionId);
+    return session ? session.messages.length : null;
+  }
+
+  /**
+   * Суммарный размер медиа-вложений (порт `SessionRepository.sumMediaBytes`,
+   * ADR-148 этап 4). Файловая реализация документная — выигрыша нет, метод
+   * ради контракта порта (правила учёта — `message-facts.ts`).
+   */
+  async sumMediaBytes(sessionId: string): Promise<number | null> {
+    const session = await this.load(sessionId);
+    return session ? sumMediaBytesOfMessages(session.messages) : null;
+  }
+
+  /**
+   * Хвост истории (порт `SessionRepository.getMessagesTail`, ADR-148 этап 4):
+   * последние `n` сообщений в порядке возрастания `seq`. Поведение при `n` вне
+   * диапазона — общий контракт порта (`resolveMessagesTailLimit`).
+   */
+  async getMessagesTail(sessionId: string, n: number): Promise<Message[] | null> {
+    const session = await this.load(sessionId);
+    return session ? selectMessagesTail(session.messages, n) : null;
   }
 
   async delete(sessionId: string): Promise<void> {

@@ -134,6 +134,8 @@ function makeCtx(opts: {
   const session = opts.session;
   const sessionManager = {
     getSession: vi.fn(async () => session ?? null),
+    // ADR-148: метаданные без истории (фейк — тот же объект сессии).
+    getSessionMeta: vi.fn(async () => session ?? null),
     // Порт `mutateMeta`: тесты живут на одном in-memory объекте сессии, поэтому
     // мутатор применяется к нему напрямую (семантика `touchUpdatedAt`/`shouldWrite`
     // соблюдается — паритет с файловой реализацией).

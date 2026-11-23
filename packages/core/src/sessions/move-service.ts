@@ -271,7 +271,9 @@ export class SessionMoveService {
    * пустым снимком.
    */
   async preview(sessionId: string): Promise<AttachedState> {
-    const session = await this._deps.sessionManager.getSession(sessionId);
+    // ADR-148: снимок собирается из полей записи (status/worktree/projectId) —
+    // история не нужна.
+    const session = await this._deps.sessionManager.getSessionMeta(sessionId);
     if (!session) {
       throw new SessionMoveError('SESSION_NOT_FOUND', 'Сессия не найдена', 404);
     }
@@ -294,7 +296,9 @@ export class SessionMoveService {
       );
     }
 
-    const session = await this._deps.sessionManager.getSession(sessionId);
+    // ADR-148: перенос работает метаданными (`projectId`/`status`/`worktree`) —
+    // историю сессии и её детей читать незачем.
+    const session = await this._deps.sessionManager.getSessionMeta(sessionId);
     if (!session) {
       throw new SessionMoveError('SESSION_NOT_FOUND', 'Сессия не найдена', 404);
     }

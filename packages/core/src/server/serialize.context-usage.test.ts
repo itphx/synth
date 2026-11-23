@@ -1,162 +1,103 @@
-/**
- * ADR-119: `context_usage` в DTO детали сессии — **серверная** оценка занятости
- * контекстного окна.
- *
- * Источник истины — тот же счётчик, что триггерит авто-сжатие
- * (`ContextOptimizer.estimatePromptTokens`), и то же окно модели
- * (`getContextWindow`): после компактизации значение отражает «прямо сейчас»,
- * а не до-сжатый usage последнего assistant-сообщения.
- *
- * Поле аддитивное: без оптимизатора (списочные сводки) ключа в DTO нет.
- */
-import { describe, it, expect } from 'vitest';
-import {
-  DEFAULT_CONTEXT_WINDOW,
-  MessageRole,
-  generateId,
-  makeTextPart,
-  nowISO,
-  type Message,
-  type Session,
-  type SummarizationConfig,
-} from '@itphx/synth-shared';
+// ADR-148 (этап 5): кэш занятости контекста в DTO `context_usage`.
+//
+// Смысл проверок: сводка сессии (`GET /sessions/:id`) отдаёт **тот же** DTO, что
+// и прежде, но берёт `tokens`/`limit`/`estimated` из записи сессии
+// (`contextTokens`/`contextWindow`), которую пишут финализация хода и
+// компактизация. Кэша нет — прежний расчёт оптимизатором (по истории).
+import { describe, expect, it, vi } from 'vitest';
+import { DEFAULT_CONTEXT_WINDOW } from '@itphx/synth-shared';
 import { serializeSession } from './serialize.js';
-import { ContextOptimizer } from '../engine/context/optimizer.js';
-import type { ContextFileRepository } from '../storage/ports/context-file-repository.js';
+import type { Session } from '@itphx/synth-shared';
 
-function message(over: Partial<Message> = {}): Message {
+function makeSession(overrides: Partial<Session> = {}): Session {
   return {
-    id: generateId(),
-    role: MessageRole.ASSISTANT,
-    seq: 0,
-    origin: 'local',
-    parts: [makeTextPart('x')],
-    content: 'x',
-    createdAt: nowISO(),
-    disabled: false,
-    pinned: false,
-    hidden: false,
-    ...over,
-  };
-}
-
-function session(overrides: Partial<Session> = {}): Session {
-  return {
-    id: 'sess-1',
-    sessionOrigin: 'user',
+    id: 's1',
+    title: 'Сессия',
+    projectId: 'p1',
+    ownerId: 'u1',
+    userId: 'u1',
+    mode: 'act',
+    planApproved: false,
+    agentRole: 'leader',
+    settings: { provider: 'p', model: 'm' },
+    status: {},
     messages: [],
     pendingMessages: [],
-    status: {},
-    settings: {} as Session['settings'],
     checkpoints: [],
     stickyNotes: [],
     references: [],
-    summarizationPending: false,
-    canSummarize: false,
-    inputCost: 0,
-    outputCost: 0,
-    cacheReadCost: 0,
-    cacheWriteCost: 0,
-    createdAt: nowISO(),
-    updatedAt: nowISO(),
-    inputTokens: 0,
-    outputTokens: 0,
-    totalTokens: 0,
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-    reasoningTokens: 0,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
     ...overrides,
-  } as Session;
+  } as unknown as Session;
 }
 
-/** Оптимизатор с заданным окном модели (окно 0 — «неизвестно»). */
-function makeOptimizer(windowTokens: number): ContextOptimizer {
-  return new ContextOptimizer(
-    {} as unknown as ContextFileRepository,
-    () => null,
-    {} as SummarizationConfig,
-    () => windowTokens,
-  );
+/** Оптимизатор-заглушка: считает, что в контексте 999 токенов, окно 1000. */
+function makeOptimizer() {
+  return {
+    estimatePromptTokens: vi.fn(() => 999),
+    getContextWindow: vi.fn(() => 1000),
+  };
 }
 
-/**
- * Компактизованная сессия: покрытые сообщения отключены, есть SUMMARY,
- * в хвосте — свежий ответ агента.
- *
- * Значение `estimatePromptTokens` здесь НЕ равно сумме usage всех сообщений:
- * замеры до резюме неактуальны (core, M2).
- */
-function compactedSession(): Session {
-  const covered1 = message({
-    id: 'a1',
-    disabled: true,
-    usage: { inputTokens: 90_000, outputTokens: 1_000, totalTokens: 91_000 },
-  });
-  const covered2 = message({
-    id: 'a2',
-    disabled: true,
-    usage: { inputTokens: 95_000, outputTokens: 1_000, totalTokens: 96_000 },
-  });
-  const summary = message({
-    id: 'sum',
-    role: MessageRole.SUMMARY,
-    content: 'итог беседы',
-    usage: { inputTokens: 186_000, outputTokens: 500, totalTokens: 186_500 },
-  });
-  const tail = message({
-    id: 'a3',
-    usage: { inputTokens: 20_000, outputTokens: 500, totalTokens: 20_500 },
-  });
-  return session({
-    messages: [covered1, covered2, summary, tail],
-    settings: {
-      contextOptimization: 'summarization',
-      model: 'mm',
-    } as Session['settings'],
-  });
-}
+describe('serializeSession: context_usage из кэша записи сессии (ADR-148 этап 5)', () => {
+  it('кэш есть → значение берётся из записи, оптимизатор не вызывается', () => {
+    const optimizer = makeOptimizer();
+    const session = makeSession({ contextTokens: 1234, contextWindow: 8000 });
 
-describe('serializeSession — context_usage (ADR-119)', () => {
-  it('без оптимизатора ключа context_usage в DTO нет (списочные сводки)', () => {
-    const out = serializeSession(compactedSession()) as Record<string, unknown>;
-    expect('context_usage' in out).toBe(false);
+    const dto = serializeSession(session, { contextOptimizer: optimizer });
+
+    expect(dto.context_usage).toEqual({ tokens: 1234, limit: 8000, estimated: false });
+    expect(optimizer.estimatePromptTokens).not.toHaveBeenCalled();
+    expect(optimizer.getContextWindow).not.toHaveBeenCalled();
   });
 
-  it('с оптимизатором отдаёт {tokens, limit, estimated}', () => {
-    const optimizer = makeOptimizer(100_000);
-    const out = serializeSession(compactedSession(), {
-      contextOptimizer: optimizer,
-    }) as Record<string, unknown>;
-    expect(out.context_usage).toMatchObject({ limit: 100_000, estimated: false });
-    expect(typeof (out.context_usage as { tokens: number }).tokens).toBe('number');
-  });
+  it('кэш есть, окно неизвестно (0) → фоллбэк-окно и estimated: true', () => {
+    const session = makeSession({ contextTokens: 500, contextWindow: 0 });
 
-  it('окно модели неизвестно (0) → фолбэк DEFAULT_CONTEXT_WINDOW и estimated: true', () => {
-    const optimizer = makeOptimizer(0);
-    const withoutModel = session({
-      messages: [message({ id: 'a1', usage: { inputTokens: 10, outputTokens: 1, totalTokens: 11 } })],
-      settings: {} as Session['settings'],
-    });
-    const out = serializeSession(withoutModel, {
-      contextOptimizer: optimizer,
-    }) as Record<string, unknown>;
-    expect(out.context_usage).toMatchObject({
+    const dto = serializeSession(session, { contextOptimizer: makeOptimizer() });
+
+    expect(dto.context_usage).toEqual({
+      tokens: 500,
       limit: DEFAULT_CONTEXT_WINDOW,
       estimated: true,
     });
   });
 
-  it('на компактизованной сессии значение = estimatePromptTokens (паритет с триггером)', () => {
-    const optimizer = makeOptimizer(200_000);
-    const sess = compactedSession();
-    const out = serializeSession(sess, { contextOptimizer: optimizer }) as Record<string, unknown>;
+  it('кэш есть без окна → прежнее поведение: окно считается оптимизатором', () => {
+    const optimizer = makeOptimizer();
+    const session = makeSession({ contextTokens: 700 });
 
-    const expected = optimizer.estimatePromptTokens(sess);
-    expect((out.context_usage as { tokens: number }).tokens).toBe(expected);
-    expect(expected).toBeGreaterThan(0);
+    const dto = serializeSession(session, { contextOptimizer: optimizer });
 
-    // Не сумма usage всех сообщений: замеры до резюме неактуальны.
-    const sumOfUsage = sess.messages.reduce((sum, m) => sum + (m.usage?.totalTokens ?? 0), 0);
-    expect(sumOfUsage).toBeGreaterThan(expected);
+    // Окно неизвестно из кэша — берём фоллбэк, а не окно модели: кэш хранит
+    // и окно (пара), иначе сводка разошлась бы с сохранённым значением.
+    expect(dto.context_usage).toEqual({
+      tokens: 700,
+      limit: DEFAULT_CONTEXT_WINDOW,
+      estimated: true,
+    });
+    expect(optimizer.estimatePromptTokens).not.toHaveBeenCalled();
+  });
+
+  it('кэша нет → прежний расчёт по истории (оптимизатор вызывается)', () => {
+    const optimizer = makeOptimizer();
+    const dto = serializeSession(makeSession(), { contextOptimizer: optimizer });
+
+    expect(dto.context_usage).toEqual({ tokens: 999, limit: 1000, estimated: false });
+    expect(optimizer.estimatePromptTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('мусор в кэше (отрицательное/NaN) → трактуется как 0, а не как «кэша нет»', () => {
+    const session = makeSession({ contextTokens: -5, contextWindow: 4000 });
+
+    const dto = serializeSession(session, { contextOptimizer: makeOptimizer() });
+
+    expect(dto.context_usage).toEqual({ tokens: 0, limit: 4000, estimated: false });
+  });
+
+  it('без оптимизатора поля context_usage в DTO нет (как прежде)', () => {
+    const dto = serializeSession(makeSession({ contextTokens: 10, contextWindow: 100 }));
+    expect(dto.context_usage).toBeUndefined();
   });
 });

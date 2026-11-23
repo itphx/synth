@@ -63,7 +63,8 @@ export async function resolveSessionDepth(
     visited.add(currentId);
     let parentId: string | undefined;
     try {
-      parentId = (await sessionManager.getSession(currentId))?.parentId;
+      // ADR-148: для глубины нужен только `parentId` — метаданные.
+      parentId = (await sessionManager.getSessionMeta(currentId))?.parentId;
     } catch {
       // Сессия недоступна — глубина неизвестна (считаем корневой).
       break;

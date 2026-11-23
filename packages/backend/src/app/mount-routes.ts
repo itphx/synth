@@ -590,7 +590,7 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       getKeyRateLimitPerMinute: () => live.getEvents().keyRateLimitPerMinute,
       isEnabled: () => live.getEvents().enabled,
       resolveAgentTemplate,
-      sessionExists: async (id) => (await sessionManager.getSession(id)) !== null,
+      sessionExists: async (id) => (await sessionManager.getSessionMeta(id)) !== null,
       resolveApiKeySecret: async (raw) => {
         const resolved = await eventApiKeyStore.resolveBySecret(raw);
         if (!resolved) return null;
@@ -641,7 +641,7 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       // projectId `bound`/`queue`-целей расписания.
       scopeGuard,
       serviceProjectProjection,
-      resolveSessionProject: async (id) => (await sessionManager.getSession(id))?.projectId,
+      resolveSessionProject: async (id) => (await sessionManager.getSessionMeta(id))?.projectId,
       // PROP-141 (этап 5): права — по проекту расписания; список ограничен
       // видимыми проектами и собственными расписаниями.
       authorizeProject: scheduleAccess.authorizeProject,
@@ -673,7 +673,7 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
         scopeGuard,
         serviceProjectProjection,
         // Проект таймера выводится из сессии (инстансных автоматизаций нет).
-        resolveSessionProject: async (id) => (await sessionManager.getSession(id))?.projectId,
+        resolveSessionProject: async (id) => (await sessionManager.getSessionMeta(id))?.projectId,
         authorizeProject: timerAccess.authorizeProject,
         listVisibleProjectIds: timerAccess.listVisibleProjectIds,
       },
@@ -826,7 +826,7 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     {
       terminal: deps.terminalService,
       projects: { load: (id: string) => projectStore.load(id) },
-      sessions: { getSession: (id: string) => sessionManager.getSession(id) },
+      sessions: { getSession: (id: string) => sessionManager.getSessionMeta(id) },
     },
     {
       getCurrentUserId: async (c) => (await auth.getCurrentUser(c))?.id ?? '',
@@ -1625,10 +1625,8 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     commandAudit: commandAuditLog,
     gatewayAudit: {
       auditLogPath: gatewayAuditLogger.logPath,
-      sessionExists: async (sessionId: string) => {
-        const session = await sessionManager.getSession(sessionId);
-        return session !== null;
-      },
+      sessionExists: async (sessionId: string) =>
+        (await sessionManager.getSessionMeta(sessionId)) !== null,
       logger: gatewayAuditLogger,
     },
   }, {

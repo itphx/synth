@@ -181,17 +181,24 @@ export function createMessageRoutes(
       );
     }
 
-    const session = await sessionManager.getSession(sessionId);
-    if (!session) return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
+    // ADR-148 этап 4: существование сессии — метаданные без истории
+    // (`getSessionMeta`), а «какие из id реально есть» — точечно по id
+    // (`getMessageById`), а не по полной истории.
+    if (!(await sessionManager.getSessionMeta(sessionId))) {
+      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
+    }
 
     // ADR-115: id сообщений, которые будут удалены — зафиксировать ДО операции
     // (проверяем существование до splice). Ссылки на объекты вложений снимаются
     // по id: иначе объект вложений никогда не станет сиротой и не уйдёт в GC.
     // ADR-118 §4/§7: по тем же id публикуется `message.deleted` — только реально
     // удалённые сообщения (несуществующий id в batch — не ошибка и события нет).
-    const deletedMessageIds = action === 'delete'
-      ? messageIds.filter((id) => session.messages.some((m) => m.id === id))
-      : [];
+    const deletedMessageIds: string[] = [];
+    if (action === 'delete') {
+      for (const id of messageIds) {
+        if ((await sessionManager.getMessageById(sessionId, id)) !== null) deletedMessageIds.push(id);
+      }
+    }
 
     const result = await sessionManager.batchMessageOperation(
       sessionId,
@@ -212,12 +219,13 @@ export function createMessageRoutes(
 
     // ADR-118 §4: pin/toggle меняют состояние сообщений — событие в канал
     // сессии на каждый существующий id (несуществующий id в batch — не ошибка
-    // и события не даёт). Состояние берём из перечитанной сессии: `state`
+    // и события не даёт). Состояние берём из перечитанного сообщения: `state`
     // в запросе необязателен, а `toggle` инвертирует текущее значение.
     if (action === 'pin' || action === 'toggle') {
-      const updated = await sessionManager.getSession(sessionId);
       for (const messageId of messageIds) {
-        const msg = updated?.messages.find((m) => m.id === messageId);
+        // ADR-148 этап 4: состояние перечитывается точечно по id
+        // (`getMessageById`) — полная история для этого не нужна.
+        const msg = await sessionManager.getMessageById(sessionId, messageId);
         if (!msg) continue;
         eventBus?.publish(
           sessionId,
@@ -432,12 +440,14 @@ export function createMessageRoutes(
       }
     }
 
-    const session = await sessionManager.getSession(sessionId);
-    if (!session) {
+    // ADR-148 этап 4: «сессии нет» и «сообщения нет» — разные 404, поэтому
+    // сначала существование сессии (метаданные без истории), затем сообщение
+    // точечно по id (`getMessageById`).
+    if (!(await sessionManager.getSessionMeta(sessionId))) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
 
-    const msg = session.messages.find((m) => m.id === messageId);
+    const msg = await sessionManager.getMessageById(sessionId, messageId);
     if (!msg) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.messageNotFound(c) } }, 404);
     }

@@ -312,6 +312,120 @@ describe('saveAssistantMessage / persistToolChain', () => {
     expect(messages[0]!.parts.map((p) => p.id)).toEqual(['msg:text:0']);
   });
 
+  describe('ADR-148 этап 4: решение «свой id или id шага» — точечное, без документа сессии', () => {
+    /** Вызов с `step` (длинная позиционная сигнатура — «дыры» заполняются). */
+    async function saveWithStep(
+      manager: SaveAssistantMessageDeps,
+      sessionId: string,
+      stepMessageId: string,
+    ): Promise<string> {
+      return saveAssistantMessage(
+        manager, sessionId, 'финал', 'stream1', undefined, USAGE, 'm', undefined,
+        debugCollector, false, 'prov', MessageRole.ASSISTANT, undefined, false,
+        undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+        undefined, undefined, undefined, undefined,
+        { turnId: 'turn-1', stepIndex: 0, status: 'completed', messageId: stepMessageId },
+      );
+    }
+
+    /** Сообщение истории с заданным id (без записи через оркестратор). */
+    async function seedMessage(sessionId: string, id: string, content: string): Promise<void> {
+      await sessionManager.addMessage(sessionId, {
+        id,
+        role: MessageRole.ASSISTANT,
+        seq: 0,
+        origin: 'local',
+        parts: [makeTextPart(content)],
+        content,
+        createdAt: new Date().toISOString(),
+        disabled: false,
+        pinned: false,
+        hidden: false,
+      } as Message);
+    }
+
+    it('id шага занят записью истории → финальное сообщение получает свой id', async () => {
+      const session = await newSession();
+      await seedMessage(session.id, 'step-msg', 'шаг');
+
+      const savedId = await saveWithStep(deps(), session.id, 'step-msg');
+
+      expect(savedId).not.toBe('step-msg');
+      const messages = (await sessionManager.getSession(session.id))!.messages;
+      // Двух записей с одинаковым id нет: id шага остался у записи шага.
+      expect(messages.filter((m) => m.id === 'step-msg')).toHaveLength(1);
+      expect(messages).toHaveLength(2);
+    });
+
+    it('id шага свободен → переиспользуется', async () => {
+      const session = await newSession();
+
+      const savedId = await saveWithStep(deps(), session.id, 'step-msg');
+
+      expect(savedId).toBe('step-msg');
+      expect((await sessionManager.getSession(session.id))!.messages.map((m) => m.id)).toEqual([
+        'step-msg',
+      ]);
+    });
+
+    it('историю не прочитать (ошибка чтения) → id шага не переиспользуется', async () => {
+      const session = await newSession();
+      // Обрыв чтения при проверке id: «не прочитать» = «занят» (дубликат id
+      // опаснее расхождения с событиями шага). Сохранение при этом не падает.
+      const unreadable = new Proxy(sessionManager, {
+        get(target, prop) {
+          if (prop === 'getMessageById') {
+            return async () => {
+              throw new Error('storage unavailable');
+            };
+          }
+          const value = Reflect.get(target, prop);
+          return typeof value === 'function'
+            ? (value as (...args: unknown[]) => unknown).bind(target)
+            : value;
+        },
+      }) as SessionManager;
+
+      const savedId = await saveWithStep(deps({ sessionManager: unreadable }), session.id, 'step-msg');
+
+      expect(savedId).not.toBe('step-msg');
+      expect((await sessionManager.getSession(session.id))!.messages).toHaveLength(1);
+    });
+
+    it('финализация черновика: `message.added.message_index` — позиция по выданному `seq`', async () => {
+      const session = await newSession();
+      await seedMessage(session.id, 'user-1', 'вопрос');
+
+      const draft = new StreamMessageDraft({
+        sessionManager,
+        sessionId: session.id,
+        id: 'msg-draft-1',
+        base: {
+          role: MessageRole.ASSISTANT,
+          origin: 'local',
+          disabled: false,
+          pinned: false,
+          hidden: false,
+          metadata: { stream_id: 'stream1' },
+        },
+      });
+      draft.push('черновик', '');
+      await draft.flush();
+
+      await saveAssistantMessage(
+        deps(), session.id, 'финальный ответ', 'stream1', undefined, USAGE, 'm', undefined,
+        debugCollector, false, 'prov', MessageRole.ASSISTANT, undefined, false,
+        undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+        draft.ref() ?? undefined,
+      );
+
+      // Черновик второй в истории → индекс 1 (позиция = `seq - 1`).
+      const added = events.filter((e) => e.type === 'message.added');
+      expect(added).toHaveLength(1);
+      expect(added[0]!.data).toMatchObject({ id: 'msg-draft-1', message_index: 1 });
+    });
+  });
+
   it('ADR-115 (outbound): медиа-части (`extraParts`) — в `parts` после текста + ссылки blob', async () => {
     const session = await newSession();
     const blobPath = 'attachments/ab/deadbeef';

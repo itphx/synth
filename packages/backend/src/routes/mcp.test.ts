@@ -146,6 +146,22 @@ function createMockSessionManager() {
     getSession: async (id: string) => {
       return sessions.get(id) ?? null;
     },
+    /**
+     * Порт `loadMeta` через `SessionManager.getSessionMeta` (ADR-148): метаданные
+     * без истории — `messages`/`checkpoints`/`references`/`stickyNotes` пусты,
+     * очередь и прочие поля сохранены. Хранимую сессию не мутирует.
+     */
+    getSessionMeta: async (id: string) => {
+      const found = sessions.get(id);
+      if (!found) return null;
+      return {
+        ...found,
+        messages: [],
+        checkpoints: [],
+        references: [],
+        stickyNotes: [],
+      };
+    },
     saveSession: async (session: FakeSession) => {
       sessions.set(session.id, session);
     },

@@ -480,8 +480,9 @@ export const getProjectTool: ToolDefinition = {
 
     const project = resolved.project;
     // Права `can_edit` — сессии разговора (у саб-агента родительской).
+    // ADR-148: нужны только `ownerId`/`userId` — метаданные без истории.
     const sessionId = parentSessionIdOf(ctx);
-    const session = sessionId ? await extra.sessionManager.getSession(sessionId) : null;
+    const session = sessionId ? await extra.sessionManager.getSessionMeta(sessionId) : null;
 
     let sessionsCount = 0;
     try {

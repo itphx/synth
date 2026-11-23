@@ -391,7 +391,9 @@ export function createSessionRoutes(
   // PUT /api/v2/sessions/:id/mcp — переключение MCP пользователем (ADR-071 §2.4),
   // включая opt-out системных серверов. RBAC: владелец сессии/ADMIN.
   app.put('/:id/mcp', kit.requireAuth, async (c) => {
-    const session = await sessionManager.getSession(c.req.param('id'));
+    // ADR-148 (этап 2): паритет с `GET /:id/mcp` выше — переключение скоупа
+    // читает только атрибуты доступа и `settings`, история не нужна.
+    const session = await sessionManager.getSessionMeta(c.req.param('id'));
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: t('errors.notFound.session', undefined, c) } }, 404);
     }
@@ -445,8 +447,9 @@ export function createSessionRoutes(
     if (!scoped.found) {
       return c.json({ error: { code: 'NOT_FOUND', message: t('errors.notFound.session', undefined, c) } }, 404);
     }
-    // Свежий снимок — для события и ответа.
-    const updatedSession = (await sessionManager.getSession(session.id)) ?? session;
+    // Свежий снимок — для события и ответа (метаданные: `serializeSession` ниже
+    // собирает сводку без истории — `SUMMARY_SERIALIZE_OPTS`).
+    const updatedSession = (await sessionManager.getSessionMeta(session.id)) ?? session;
     // Событие — сводка: история сообщений в шину не выкладывается (её везут
     // `message.added`/`GET /:id/messages`), иначе каждая смена MCP-скоупа
     // сериализовала бы всю историю и уезжала в канал гигабайтами.
@@ -837,7 +840,8 @@ export function createSessionRoutes(
   // POST /api/v2/sessions/:id/debug-system-message — отправить отладочное системное сообщение
   // RBAC: владелец сессии / elevated (ADMIN/LEAD) / участник проекта (ADR-089).
   app.post('/:id/debug-system-message', kit.requireAuth, async (c) => {
-    const session = await sessionManager.getSession(c.req.param('id'));
+    // ADR-148: отладке нужно только существование сессии и её `id` — метаданные.
+    const session = await sessionManager.getSessionMeta(c.req.param('id'));
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: t('errors.notFound.session', undefined, c) } }, 404);
     }

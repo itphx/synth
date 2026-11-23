@@ -452,7 +452,10 @@ export function attachEventWebSocket(deps: EventWebSocketDeps): WebSocketServer 
                   return;
                 }
 
-                const session = await sessionManager.getSession(sid);
+                // ADR-148 (этап 4): приёму нужны только метаданные (тип сессии,
+                // настройки, `status`, `currentStream`, очередь) — история в этом
+                // обработчике не используется (длина — `countMessages`).
+                const session = await sessionManager.getSessionMeta(sid);
                 if (!session) {
                   ws.send(JSON.stringify({
                     type: 'error',
@@ -496,10 +499,14 @@ export function attachEventWebSocket(deps: EventWebSocketDeps): WebSocketServer 
                   }));
                 }
 
+                // `seq` — позиционный номер; фактическое значение выдаёт порт при
+                // материализации записи (`storage/message-write.ts`,
+                // `prepareMessageForAppend`), здесь достаточно счётчика истории.
+                const messageCount = (await sessionManager.countMessages(sid)) ?? 0;
                 const message: Message = {
                   id: streamId,
                   role: MessageRole.USER,
-                  seq: session.messages.length + 1,
+                  seq: messageCount + 1,
                   origin: 'local',
                   parts: [makeTextPart(msg.content.trim())],
                   content: msg.content.trim(),
@@ -587,7 +594,8 @@ export function attachEventWebSocket(deps: EventWebSocketDeps): WebSocketServer 
               if (!sid) return;
 
               (async () => {
-                const session = await sessionManager.getSession(sid);
+                // ADR-148: нужен только `currentStream.streamId` — метаданные.
+                const session = await sessionManager.getSessionMeta(sid);
                 if (session?.currentStream) {
                   const streamId = session.currentStream.streamId;
                   // Правка — точечная, под локом порта (`mutateMeta`): полный

@@ -574,7 +574,8 @@ export const synthMcpEnableTool: ToolDefinition = {
 
       let session: Session | null;
       try {
-        session = await sessionManager.getSession(sessionId);
+        // ADR-148: нужны только `projectId`/`id`/`ownerId` — метаданные без истории.
+        session = await sessionManager.getSessionMeta(sessionId);
       } catch {
         session = null;
       }

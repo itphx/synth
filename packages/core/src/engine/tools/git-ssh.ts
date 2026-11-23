@@ -226,7 +226,8 @@ export async function resolveProjectRepoEntry(ctx: ToolContext, cwd: string): Pr
 
   let project: Project | null = null;
   try {
-    const session = await extra.sessionManager.getSession(sessionId);
+    // ADR-148: нужен только `projectId` — метаданные без истории.
+    const session = await extra.sessionManager.getSessionMeta(sessionId);
     if (!session?.projectId) return { kind: 'no_project' };
     project = await extra.projectStore.load(session.projectId);
   } catch {
@@ -248,7 +249,8 @@ export async function resolveRepoGitEnv(ctx: ToolContext, cwd: string): Promise<
 
   let project: Project | null = null;
   try {
-    const session = await extra.sessionManager.getSession(sessionId);
+    // ADR-148: нужен только `projectId` — метаданные без истории.
+    const session = await extra.sessionManager.getSessionMeta(sessionId);
     if (!session?.projectId) return { cleanup: noopCleanup };
     project = await extra.projectStore.load(session.projectId);
   } catch {

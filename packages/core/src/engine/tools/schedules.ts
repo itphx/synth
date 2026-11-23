@@ -174,8 +174,9 @@ async function validateTarget(
   if (target.mode === 'bound' || target.mode === 'queue') {
     if (target.sessionId === scope.session.id) return null;
     const sessionManager = getSessionExtra(ctx).sessionManager;
+    // ADR-148: нужны только `projectId`/`ownerId`/`userId` цели — метаданные без истории.
     const targetSession = sessionManager
-      ? await sessionManager.getSession(target.sessionId)
+      ? await sessionManager.getSessionMeta(target.sessionId)
       : null;
     if (!targetSession) return targetForbidden('the target session does not exist');
     if (!project) return targetForbidden('the session has no project');

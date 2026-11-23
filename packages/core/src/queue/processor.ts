@@ -833,7 +833,9 @@ export class QueueProcessor {
 
     // Проверка: остались ли pending сообщения
     try {
-      const session = await this.sessionManager.getSession(this.sessionId);
+      // ADR-148: здесь нужны только `status.cancelRequested` и `pendingMessages`
+      // (очередь — часть метаданных), история не читается.
+      const session = await this.sessionManager.getSessionMeta(this.sessionId);
       // Финальная проверка останова: запрос «Стоп» мог прийти на последней
       // итерации перед выходом из цикла — не оставляем персистентный флаг.
       if (this._shouldStop(session)) {
@@ -1136,7 +1138,8 @@ export async function enqueueSteerMessage(
     ...(options?.recipient ? { recipient: options.recipient } : {}),
   });
   // ADR-118 §4: состояние очереди — только счётчики (без текста и автора).
-  const session = await sessionManager.getSession(sessionId);
+  // ADR-148: `steerInbox`/`pendingMessages`/`currentStream`/`ownerId` — метаданные.
+  const session = await sessionManager.getSessionMeta(sessionId);
   // Сообщение принято в очередь вмешательств и ждёт применения на границе
   // шага — адресное событие `message.enqueued` со снимком (лента показывает
   // реплику сразу). Адресат — отправитель, иначе владелец сессии; владельца

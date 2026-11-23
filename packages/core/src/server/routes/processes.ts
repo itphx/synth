@@ -102,7 +102,7 @@ export interface ProcessRoutesDeps {
    * перечисляются, а не берутся из списка записей.
    */
   sessionManager: Pick<SessionManager, 'getSession'> &
-    Partial<Pick<SessionManager, 'listSessions'>>;
+    Partial<Pick<SessionManager, 'getSessionMeta' | 'listSessions'>>;
   /**
    * Снимок **блокирующих** прогонов (ADR-111 §detach) по переданным сессиям.
    *
@@ -276,6 +276,17 @@ export function createProcessRoutes(
     });
   const resolveUserId = opts.resolveUserId ?? (() => LOCAL_USER_ID);
 
+  /**
+   * Сессия-владелец для правила доступа — **метаданные без истории**
+   * (ADR-148): правилу нужны только атрибуты записи (`ownerId`/`userId`/
+   * `projectId`). Реализация без `getSessionMeta` — фоллбек на полную загрузку
+   * (поведение то же, цена прежняя: такая реализация истории не экономит).
+   */
+  const loadSessionForAccess = async (id: string): Promise<Session | null> =>
+    deps.sessionManager.getSessionMeta
+      ? deps.sessionManager.getSessionMeta(id)
+      : deps.sessionManager.getSession(id);
+
   /** Единый ответ об отказе в доступе (fail-closed). */
   const forbidden = (c: Context) =>
     c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
@@ -314,7 +325,7 @@ export function createProcessRoutes(
       const record = id ? await deps.backgroundRuns.get(id) : null;
       if (!record) return notFoundRun(c);
       // Сессия-владелец — источник права на прогон. Её нет — прогон не виден.
-      const session = await deps.sessionManager.getSession(record.sessionId);
+      const session = await loadSessionForAccess(record.sessionId);
       if (!session) return notFoundSession(c);
       const userId = await resolveUserId(c);
       if (!(await isAllowed(session, c, userId, kind))) return forbidden(c);
@@ -342,7 +353,8 @@ export function createProcessRoutes(
   const loadSessions = async (c: Context): Promise<Session[]> => {
     const sessionId = c.req.query('sessionId')?.trim() || undefined;
     if (sessionId) {
-      const session = await deps.sessionManager.getSession(sessionId);
+      // ADR-148: список — только идентификаторы видимых сессий, история не нужна.
+      const session = await loadSessionForAccess(sessionId);
       return session ? [session] : [];
     }
     const list = deps.sessionManager.listSessions;
@@ -450,7 +462,8 @@ export function createProcessRoutes(
     for (const record of records) {
       let session = sessions.get(record.sessionId);
       if (session === undefined) {
-        session = await deps.sessionManager.getSession(record.sessionId);
+        // ADR-148: фильтрация по доступу — только атрибуты сессии-владельца.
+        session = await loadSessionForAccess(record.sessionId);
         sessions.set(record.sessionId, session);
       }
       if (!session) continue;

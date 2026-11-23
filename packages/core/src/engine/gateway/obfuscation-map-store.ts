@@ -11,7 +11,10 @@ export class ObfuscationMapStore {
   constructor(private _sessionManager: SessionManager) {}
 
   async get(sessionId: string): Promise<Record<string, string>> {
-    const session = await this._sessionManager.getSession(sessionId);
+    // ADR-148: нужна только карта (top-level `obfuscationMap`), история — нет.
+    // `get` вызывается на каждый tool-result с обфускацией, поэтому полный
+    // документ здесь — лишние O(длины истории).
+    const session = await this._sessionManager.getSessionMeta(sessionId);
     return session?.obfuscationMap ?? {};
   }
 

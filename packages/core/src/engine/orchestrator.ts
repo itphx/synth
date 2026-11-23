@@ -5270,7 +5270,8 @@ export class ChatOrchestrator {
     const parentId = session.parentId;
     if (!parentId) return undefined;
     try {
-      const parent = await this._sessionManager.getSession(parentId);
+      // ADR-148: нужна только `worktree` родителя — метаданные.
+      const parent = await this._sessionManager.getSessionMeta(parentId);
       return parent?.worktree;
     } catch {
       // Родитель не прочитан — привязки нет (обычный путь резолва).
@@ -8587,7 +8588,9 @@ export class ChatOrchestrator {
             // planApproved) в свежей копии — локальный `session` остаётся старым.
             // Синхронизируем только поля, которые меняют эти тулы, не трогая
             // локальные накопления (messages и т.п.).
-            const refreshed = await this._sessionManager.getSession(session.id);
+            // ADR-148: синхронизируются только `projectId`/`planApproved`/`worktree`
+            // — метаданные; история локальной сессии не затрагивается.
+            const refreshed = await this._sessionManager.getSessionMeta(session.id);
             if (refreshed) {
               session.projectId = refreshed.projectId;
               session.planApproved = refreshed.planApproved;

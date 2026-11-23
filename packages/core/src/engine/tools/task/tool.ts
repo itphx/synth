@@ -576,7 +576,8 @@ async function validateChildExecutorProfile(
   let projectAllowed: readonly string[] | undefined;
   if (extra.projectStore && extra.sessionManager && extra.sessionId) {
     try {
-      const parent = await extra.sessionManager.getSession(extra.sessionId);
+      // ADR-148: нужен только `projectId` родителя — метаданные без истории.
+      const parent = await extra.sessionManager.getSessionMeta(extra.sessionId);
       if (parent?.projectId) {
         const project = await extra.projectStore.load(parent.projectId);
         projectAllowed = project?.executor?.allowedProfiles;
@@ -995,8 +996,11 @@ async function continueChildSession(opts: {
         }
         return changed;
       }, { touchUpdatedAt: false, shouldWrite: (changed) => changed });
-      const refreshed = await sessionManager.getSession(child.id);
-      if (refreshed) currentChild = refreshed;
+      const refreshed = await sessionManager.getSessionMeta(child.id);
+      // ADR-148: из перечитывания берём **только настройки** (историю ребёнка
+      // ниже нужна целиком для `resumeInitialMessages` — она уже в `child`;
+      // `mutateMeta` историю не трогает, поэтому снимок равнозначен).
+      if (refreshed) currentChild = { ...child, settings: refreshed.settings };
     } catch {
       // Правка настроек не удалась — продолжаем с прежней парой (резолвер
       // провайдера ниже возьмёт фактическую).
@@ -1277,7 +1281,8 @@ async function deliverToBusyChild(opts: {
         },
       };
     }
-    const fresh = await sessionManager.getSession(child.id);
+    // ADR-148: нужна только длина очереди ребёнка — метаданные без истории.
+    const fresh = await sessionManager.getSessionMeta(child.id);
     const pendingCount = fresh?.pendingMessages.length ?? queued.requeued;
     return {
       content: JSON.stringify({

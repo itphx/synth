@@ -6,6 +6,7 @@ import type {
   SessionRepository,
   SettingsRepository,
 } from '../ports/index.js';
+import type { Part } from '@itphx/synth-shared';
 import { MessageRole, ProjectRole, makeTextPart, nowISO } from '@itphx/synth-shared';
 import { makeProfile, makeProject, makeSession, makeMessage } from './helpers.js';
 // ADR-148 этап 2: паритет страницы порта с доменной нарезкой истории.
@@ -1486,6 +1487,85 @@ export function describeSessionRepository(
       expect(await repo.loadMeta('missing')).toBeNull();
     });
 
+    it('ADR-148 этап 5: loadExtras — ссылки и заметки без истории; пустые наборы; отсутствующая → null', async () => {
+      const { repo } = await make();
+      // Метод опциональный в порте, но все in-tree backend'ы его реализуют.
+      expect(typeof repo.loadExtras).toBe('function');
+      if (!repo.loadExtras) throw new Error('loadExtras не реализован');
+
+      await repo.save(makeSession({
+        id: 'extras-filled',
+        messages: [
+          { ...makeMessage('history-1'), seq: 1, ord: 1 },
+          { ...makeMessage('history-2'), seq: 2, ord: 2 },
+        ],
+        references: [
+          {
+            type: 'session_reference',
+            sessionId: 'ref-src-1',
+            label: 'первая',
+            messageRange: [1, 2],
+            autoSummary: 'кратко',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+          {
+            type: 'session_reference',
+            sessionId: 'ref-src-2',
+            label: 'вторая',
+            messageRange: [1, 5],
+            createdAt: '2024-01-01T00:00:01.000Z',
+          },
+        ],
+        stickyNotes: [
+          {
+            id: 'note-1',
+            content: 'первая заметка',
+            createdAt: '2024-01-01T00:00:00.000Z',
+            updatedAt: '2024-01-01T00:00:00.000Z',
+            disabled: false,
+          },
+          {
+            id: 'note-2',
+            content: 'выключенная',
+            createdAt: '2024-01-01T00:00:01.000Z',
+            updatedAt: '2024-01-01T00:00:02.000Z',
+            disabled: true,
+          },
+        ],
+      }));
+
+      const extras = await repo.loadExtras('extras-filled');
+      expect(extras).not.toBeNull();
+      // Порядок ссылок — порядок добавления (`ordinal`, как у `getReferences`).
+      expect(extras!.references.map((ref) => ref.sessionId)).toEqual(['ref-src-1', 'ref-src-2']);
+      expect(extras!.references[0]).toMatchObject({
+        label: 'первая',
+        messageRange: [1, 2],
+        autoSummary: 'кратко',
+      });
+      // `label`/`createdAt`/`disabled` заметки — как у `load`.
+      const loaded = (await repo.load('extras-filled'))!;
+      expect(extras!.stickyNotes).toEqual(loaded.stickyNotes);
+      expect(extras!.stickyNotes.map((note) => note.id)).toEqual(['note-1', 'note-2']);
+      expect(extras!.stickyNotes[1]!.disabled).toBe(true);
+      // Паритет с `getReferences` (порт читает тот же набор).
+      expect(extras!.references).toEqual(await repo.getReferences('extras-filled'));
+
+      // Возврат не алиасится с хранилищем.
+      extras!.references.pop();
+      extras!.stickyNotes.pop();
+      const again = await repo.loadExtras('extras-filled');
+      expect(again!.references).toHaveLength(2);
+      expect(again!.stickyNotes).toHaveLength(2);
+
+      // Сессия без ссылок/заметок — пустые наборы, а не `null`.
+      await repo.save(makeSession({ id: 'extras-empty' }));
+      expect(await repo.loadExtras('extras-empty')).toEqual({ references: [], stickyNotes: [] });
+
+      // Сессии нет — `null` (роут отвечает 404).
+      expect(await repo.loadExtras('extras-missing')).toBeNull();
+    });
+
     it('ADR-148 этап 2: getMessagesPage — страница совпадает с нарезкой selectMessagePage (limit/before/hasMore/nextBefore/startIndex)', async () => {
       const { repo } = await make();
       expect(typeof repo.getMessagesPage).toBe('function');
@@ -1566,6 +1646,214 @@ export function describeSessionRepository(
       // Сессии нет — `null` (роут отвечает 404), и с `limit=0` тоже.
       expect(await repo.getMessagesPage('page-missing', { limit: 10 })).toBeNull();
       expect(await repo.getMessagesPage('page-missing', { limit: 0 })).toBeNull();
+    });
+
+    it('ADR-148 этап 4: getMessageById — сообщение по id; чужой/отсутствующий id и чужая сессия → null', async () => {
+      const { repo } = await make();
+      // Метод опциональный в порте, но все in-tree backend'ы его реализуют.
+      expect(typeof repo.getMessageById).toBe('function');
+      if (!repo.getMessageById) throw new Error('getMessageById не реализован');
+
+      await repo.save(makeSession({
+        id: 'by-id-a',
+        messages: [
+          { ...makeMessage('a1'), id: 'a-1', seq: 1, ord: 1 },
+          { ...makeMessage('a2'), id: 'a-2', seq: 2, ord: 2 },
+        ],
+      }));
+      await repo.save(makeSession({
+        id: 'by-id-b',
+        messages: [{ ...makeMessage('b1'), id: 'b-1', seq: 1, ord: 1 }],
+      }));
+
+      const found = await repo.getMessageById('by-id-a', 'a-2');
+      expect(found).not.toBeNull();
+      expect(found!.id).toBe('a-2');
+      expect(found!.content).toBe('a2');
+
+      // Одинаковый id в двух сессиях — возвращается сообщение **своей** сессии.
+      await repo.save(makeSession({
+        id: 'by-id-shared-a',
+        messages: [{ ...makeMessage('shared-a'), id: 'shared', seq: 1, ord: 1 }],
+      }));
+      await repo.save(makeSession({
+        id: 'by-id-shared-b',
+        messages: [{ ...makeMessage('shared-b'), id: 'shared', seq: 1, ord: 1 }],
+      }));
+      expect((await repo.getMessageById('by-id-shared-a', 'shared'))!.content).toBe('shared-a');
+      expect((await repo.getMessageById('by-id-shared-b', 'shared'))!.content).toBe('shared-b');
+
+      // Отсутствующий id и отсутствующая сессия — `null`, не исключение.
+      expect(await repo.getMessageById('by-id-a', 'no-such-id')).toBeNull();
+      expect(await repo.getMessageById('by-id-missing', 'a-1')).toBeNull();
+    });
+
+    it('ADR-148 этап 4: countMessages — 0/N/уменьшение после mutateHistory; отсутствующая → null', async () => {
+      const { repo } = await make();
+      expect(typeof repo.countMessages).toBe('function');
+      if (!repo.countMessages) throw new Error('countMessages не реализован');
+
+      // Пустая история — `0`, а не `null` (сессия есть).
+      await repo.save(makeSession({ id: 'count-empty' }));
+      expect(await repo.countMessages('count-empty')).toBe(0);
+
+      await repo.save(makeSession({
+        id: 'count-target',
+        messages: [{ ...makeMessage('c1'), seq: 1, ord: 1 }],
+      }));
+      expect(await repo.countMessages('count-target')).toBe(1);
+
+      await repo.appendMessage('count-target', makeMessage('c2'));
+      await repo.appendMessage('count-target', makeMessage('c3'));
+      expect(await repo.countMessages('count-target')).toBe(3);
+
+      // Удаление из истории (mutateHistory) уменьшает число — счётчика в
+      // метаданных нет, значение всегда считается по фактической истории.
+      const removed = await repo.mutateHistory('count-target', (session) => {
+        session.messages = [session.messages[0]!];
+        return session.messages.length;
+      });
+      expect(removed).toEqual({ ok: true, value: 1 });
+      expect(await repo.countMessages('count-target')).toBe(1);
+
+      expect(await repo.countMessages('count-missing')).toBeNull();
+    });
+
+    it('ADR-148 этап 4: sumMediaBytes — только медиа с blobPath; без size → 0; суммируется; отсутствующая → null', async () => {
+      const { repo } = await make();
+      expect(typeof repo.sumMediaBytes).toBe('function');
+      if (!repo.sumMediaBytes) throw new Error('sumMediaBytes не реализован');
+
+      /** ADR-115: медиа-часть; `size` не передан — поля нет (legacy/битая часть). */
+      const mediaPart = (type: 'image' | 'audio' | 'video' | 'file', blobPath: string, size?: number): Part => ({
+        id: `part-${blobPath}`,
+        type,
+        data: size === undefined ? { blobPath } : { blobPath, size },
+      });
+
+      await repo.save(makeSession({
+        id: 'media-sum',
+        messages: [
+          // Текст и reasoning не считаются вовсе.
+          {
+            ...makeMessage('text-and-reasoning'),
+            id: 'm-text',
+            seq: 1,
+            ord: 1,
+            parts: [
+              makeTextPart('просто текст'),
+              { id: 'p-reasoning', type: 'reasoning', data: 'размышления' },
+            ],
+          },
+          // `image` с `blobPath` и `size` — считается.
+          {
+            ...makeMessage('image'),
+            id: 'm-image',
+            seq: 2,
+            ord: 2,
+            parts: [mediaPart('image', 'attachments/aa/one', 100)],
+          },
+          // `file` с `blobPath`, но без `size` — часть есть, вклад `0`.
+          {
+            ...makeMessage('file'),
+            id: 'm-file',
+            seq: 3,
+            ord: 3,
+            parts: [mediaPart('file', 'attachments/bb/two')],
+          },
+          // Медиа другого типа во втором сообщении — суммируется.
+          {
+            ...makeMessage('audio'),
+            id: 'm-audio',
+            seq: 4,
+            ord: 4,
+            parts: [mediaPart('audio', 'attachments/cc/three', 250)],
+          },
+        ],
+      }));
+      expect(await repo.sumMediaBytes('media-sum')).toBe(350);
+
+      // Медиа-часть без `blobPath` — не вложение (не учитывается).
+      await repo.save(makeSession({
+        id: 'media-no-blobpath',
+        messages: [{
+          ...makeMessage('no-blobpath'),
+          id: 'm-no-blobpath',
+          seq: 1,
+          ord: 1,
+          parts: [{ id: 'p-no-blobpath', type: 'image', data: { size: 500 } }],
+        }],
+      }));
+      expect(await repo.sumMediaBytes('media-no-blobpath')).toBe(0);
+
+      // Пустая история — `0` (сессия есть); отсутствующая — `null`.
+      await repo.save(makeSession({ id: 'media-empty' }));
+      expect(await repo.sumMediaBytes('media-empty')).toBe(0);
+      expect(await repo.sumMediaBytes('media-missing')).toBeNull();
+    });
+
+    it('ADR-148 этап 4: getMessagesTail — порядок возрастающий; n больше длины — вся история; n меньше — последние; отсутствующая → null', async () => {
+      const { repo } = await make();
+      expect(typeof repo.getMessagesTail).toBe('function');
+      if (!repo.getMessagesTail) throw new Error('getMessagesTail не реализован');
+
+      await repo.save(makeSession({
+        id: 'tail-target',
+        messages: Array.from({ length: 5 }, (_, index) => ({
+          ...makeMessage(`t${index + 1}`),
+          id: `tail-${index + 1}`,
+          seq: index + 1,
+          ord: index + 1,
+        })),
+      }));
+
+      // `n` меньше длины — последние `n`, но в **порядке истории** (возрастание `seq`).
+      const lastTwo = await repo.getMessagesTail('tail-target', 2);
+      expect(lastTwo!.map((m) => m.id)).toEqual(['tail-4', 'tail-5']);
+      expect(lastTwo!.map((m) => m.seq)).toEqual([4, 5]);
+
+      // `n` равно длине и `n` больше длины — вся история.
+      expect((await repo.getMessagesTail('tail-target', 5))!.map((m) => m.id)).toEqual([
+        'tail-1', 'tail-2', 'tail-3', 'tail-4', 'tail-5',
+      ]);
+      expect((await repo.getMessagesTail('tail-target', 500))!.map((m) => m.id)).toEqual([
+        'tail-1', 'tail-2', 'tail-3', 'tail-4', 'tail-5',
+      ]);
+
+      // Пустая история — валидный пустой хвост (сессия есть); отсутствующая — `null`.
+      await repo.save(makeSession({ id: 'tail-empty' }));
+      expect(await repo.getMessagesTail('tail-empty', 10)).toEqual([]);
+      expect(await repo.getMessagesTail('tail-missing', 10)).toBeNull();
+    });
+
+    it('ADR-148 этап 4: getMessagesTail — n вне диапазона (0/отрицательное/огромное) не бросает', async () => {
+      const { repo } = await make();
+      expect(typeof repo.getMessagesTail).toBe('function');
+      if (!repo.getMessagesTail) throw new Error('getMessagesTail не реализован');
+
+      await repo.save(makeSession({
+        id: 'tail-range',
+        messages: Array.from({ length: 3 }, (_, index) => ({
+          ...makeMessage(`r${index + 1}`),
+          id: `range-${index + 1}`,
+          seq: index + 1,
+          ord: index + 1,
+        })),
+      }));
+
+      // Контракт: `n <= 0`/нечисловое → пустой хвост `[]` (не исключение,
+      // не вся история), выше потолка (`MESSAGES_TAIL_MAX` = 1000) — потолок.
+      expect(await repo.getMessagesTail('tail-range', 0)).toEqual([]);
+      expect(await repo.getMessagesTail('tail-range', -1)).toEqual([]);
+      expect(await repo.getMessagesTail('tail-range', Number.NaN)).toEqual([]);
+
+      // Огромное `n` обрезается по потолку — вся короткая история целиком.
+      const huge = await repo.getMessagesTail('tail-range', Number.MAX_SAFE_INTEGER);
+      expect(huge!.map((m) => m.id)).toEqual(['range-1', 'range-2', 'range-3']);
+
+      // Отсутствующая сессия остаётся `null` при любом `n`.
+      expect(await repo.getMessagesTail('tail-missing', 0)).toBeNull();
+      expect(await repo.getMessagesTail('tail-missing', Number.MAX_SAFE_INTEGER)).toBeNull();
     });
   });
 }

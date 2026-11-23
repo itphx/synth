@@ -13,7 +13,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { Readable } from 'node:stream';
-import type { AttachmentsConfig, Message, Part, Session } from '@itphx/synth-shared';
+import type { AttachmentsConfig, Message, Part } from '@itphx/synth-shared';
 import type { SessionManager } from '../../index.js';
 import { getAttachmentMetricsHook } from '../../metrics/collectors/attachments.js';
 import { AttachmentError, partTypeOf } from '../../engine/attachments/service.js';
@@ -29,6 +29,14 @@ import type {
 
 /** Доступные виды медиа-частей (последняя часть пути раздачи). */
 const MEDIA_PART_TYPES = new Set(['image', 'audio', 'video', 'file']);
+
+/**
+ * Размер окна поиска части при раздаче (ADR-148 этап 4): сколько последних
+ * сообщений просматривается без полного чтения документа сессии. Значение ниже
+ * потолка `getMessagesTail` (`MESSAGES_TAIL_MAX = 1000`), иначе хвост
+ * обрезался бы и признак «история кончилась» перестал бы работать.
+ */
+const MEDIA_PART_TAIL = 200;
 
 /** Локализуемые сообщения (backend передаёт `t()`, core — русские литералы). */
 export interface AttachmentRouteMessages {
@@ -100,7 +108,9 @@ export function createAttachmentRoutes(
     typeof deps.config === 'function' ? deps.config() : deps.config;
   // POST /:id/attachments — загрузка одного файла (multipart, поле `file`).
   app.post('/:id/attachments', async (c) => {
-    const session = await sessionManager.getSession(c.req.param('id'));
+    // ADR-148: загрузке нужен только id сессии (существование) — метаданные
+    // без истории (`getSessionMeta`).
+    const session = await sessionManager.getSessionMeta(c.req.param('id'));
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
@@ -148,8 +158,10 @@ export function createAttachmentRoutes(
 
   // GET /:id/attachments/:partId — байты вложения (потоком, с Range/ETag).
   app.get('/:id/attachments/:partId', async (c) => {
-    const session = await sessionManager.getSession(c.req.param('id'));
-    if (!session) {
+    // ADR-148 этап 4: для «сессии нет» достаточно метаданных без истории
+    // (`getSessionMeta`), а часть ищется в **хвосте** истории (`findMediaPart`).
+    const sessionId = c.req.param('id');
+    if (!(await sessionManager.getSessionMeta(sessionId))) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
     const partId = c.req.param('partId');
@@ -160,7 +172,7 @@ export function createAttachmentRoutes(
       metrics?.onDownload({ outcome: 'not_found' });
       return c.json({ error: { code: 'NOT_FOUND', message: messages.attachmentNotFound(c) } }, 404);
     };
-    const media = findMediaPart(session, partId);
+    const media = await findMediaPart(sessionManager, sessionId, partId);
     if (!media) return notFound();
 
     const blobPath = (media.data as { blobPath?: unknown }).blobPath;
@@ -255,7 +267,8 @@ export function createAttachmentRoutes(
     uploads,
     resolveConfig,
     messages,
-    sessionExists: async (c) => Boolean(await sessionManager.getSession(c.req.param('id') ?? '')),
+    sessionExists: async (c) =>
+      Boolean(await sessionManager.getSessionMeta(c.req.param('id') ?? '')),
   });
 
   return app;
@@ -810,9 +823,35 @@ export function uploadSessionErrorResponse(
   throw err;
 }
 
-/** Медиа-часть сообщения по её id (только сообщения этой сессии). */
-function findMediaPart(session: Session, partId: string): Part | undefined {
-  for (const message of session.messages as Message[]) {
+/**
+ * Медиа-часть сообщения по её id (ADR-148 этап 4).
+ *
+ * `partId` — id **части**, а не сообщения, поэтому адресно её не прочитать
+ * (`getMessageById` не применим). История просматривается с конца: раздача
+ * вложения почти всегда идёт по свежему сообщению, а хвост берётся без
+ * документа сессии (`getMessagesTail`: в PostgreSQL — `ORDER BY seq DESC LIMIT
+ * n`). Часть, которая старше хвоста (пользователь прокрутил ленту в глубь),
+ * ищется прежним полным чтением — но только если хвост **заполнен целиком**
+ * (значит, в истории есть записи старше него).
+ */
+async function findMediaPart(
+  sessionManager: SessionManager,
+  sessionId: string,
+  partId: string,
+): Promise<Part | undefined> {
+  const tail = await sessionManager.getMessagesTail(sessionId, MEDIA_PART_TAIL);
+  if (!tail) return undefined;
+  const fromTail = pickMediaPart(tail, partId);
+  if (fromTail) return fromTail;
+  // Хвост короче запрошенного — история кончилась, части в ней нет.
+  if (tail.length < MEDIA_PART_TAIL) return undefined;
+  const session = await sessionManager.getSession(sessionId);
+  return session ? pickMediaPart(session.messages, partId) : undefined;
+}
+
+/** Медиа-часть с данным id в наборе сообщений (порядок — как в истории). */
+function pickMediaPart(messages: Message[], partId: string): Part | undefined {
+  for (const message of messages) {
     const part = message.parts.find((p: Part) => p.id === partId && MEDIA_PART_TYPES.has(p.type));
     if (part) return part;
   }

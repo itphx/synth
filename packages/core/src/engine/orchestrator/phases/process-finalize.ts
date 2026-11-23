@@ -30,6 +30,8 @@ import type { BaseProvider, LLMMessage, SystemPromptPayload } from '../../../pro
 import type { UsageCost, UsageCostBreakdown } from '../../../providers/usage.js';
 import type { AgentRegistry } from '../../agents/registry.js';
 import type { ContextOptimizer } from '../../context/optimizer.js';
+// ADR-119/ADR-148: занятость контекста — единый расчёт (он же пишется в кэш записи сессии).
+import { computeContextUsage } from '../../context/context-usage.js';
 import type { ModelRouter, RoutingDecision } from '../../router/router.js';
 import type { SaveAssistantMessageFn, AssistantMessageStatus, ExistingMessageRef } from '../persistence.js';
 import { addTokenUsage } from '../usage.js';
@@ -1025,12 +1027,25 @@ export async function runProcessFinalize(
     // граница покрытия `disabled`-сообщений), запись флага — точечная мутация
     // метаданных. Паритет: `updatedAt` не менялся → `touchUpdatedAt:false`.
     const canSummarizeSnapshot = await deps.sessionManager.getSession(optSession.id);
+    const usageSnapshot = canSummarizeSnapshot ?? optSession;
+    // ADR-148 (этап 5): кэш занятости контекста — те же счётчики, что у
+    // `context_usage` в DTO (ADR-119: `estimatePromptTokens` + `getContextWindow`,
+    // здесь — через общий `computeContextUsage`), считаются **в этой точке**,
+    // где снимок уже прочитан ради `canSummarize`. Дальше сводка
+    // `GET /sessions/:id` берёт значение из записи сессии и по истории не ходит.
+    const contextUsage = computeContextUsage(deps.optimizer!, usageSnapshot);
     await deps.sessionManager.mutateMeta(optSession.id, (s) => {
-      s.canSummarize = deps.optimizer!.canSummarize(canSummarizeSnapshot ?? optSession);
+      s.canSummarize = deps.optimizer!.canSummarize(usageSnapshot);
+      s.contextTokens = contextUsage.tokens;
+      // `estimated` — окно модели неизвестно (фолбэк-оценка): в кэш пишем `0`,
+      // и DTO снова отдаст фолбэк-оценку и `estimated: true`.
+      s.contextWindow = contextUsage.estimated ? 0 : contextUsage.limit;
     }, { touchUpdatedAt: false });
 
     // Уведомить UI об изменении сессии
-    const updatedSession2 = await deps.sessionManager.getSession(optSession.id);
+    // ADR-148: payload `session.updated` — счётчики/стоимость/`canSummarize`
+    // (метаданные), история в нём не едет (инвариант 27).
+    const updatedSession2 = await deps.sessionManager.getSessionMeta(optSession.id);
     if (updatedSession2) {
       deps.eventBus.publish(optSession.id, 'session.updated', {
         session_id: optSession.id,

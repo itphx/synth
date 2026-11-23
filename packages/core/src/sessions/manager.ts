@@ -13,12 +13,18 @@ import type {
   MutateMessageResult,
   MutateMetaOptions,
   MutateMetaResult,
+  SessionExtras,
   SessionMeta,
   SessionRepository,
 } from '../storage/ports/session-repository.js';
 import type { ProjectRepository } from '../storage/ports/project-repository.js';
 import { isTerminalMessageStatus, nextOrd } from '../storage/message-write.js';
 import { selectMessagePage } from './message-page.js';
+import {
+  findMessageById,
+  selectMessagesTail,
+  sumMediaBytesOfMessages,
+} from './message-facts.js';
 import type { HookBus } from '../engine/hooks/hook-bus.js';
 import { mergeMcpToolSettings } from '../engine/mcp/settings.js';
 import type { ActivityMeasure, AnalyticsRecorder } from '../analytics/recorder.js';
@@ -968,6 +974,25 @@ export class SessionManager {
   }
 
   /**
+   * Child-наборы сессии — `references`/`stickyNotes` — без истории (ADR-148
+   * этап 5): порт `SessionRepository.loadExtras` (в PostgreSQL — две малые
+   * выборки по child-таблицам), иначе — фоллбек на полную загрузку документа и
+   * вырезание этих наборов.
+   *
+   * Нужно путям, у которых в DTO есть ссылки или заметки, а история — нет:
+   * сводка сессии (`GET /sessions/:id`), список заметок и ответы их мутаций.
+   * `references`/`stickyNotes` в `loadMeta` не входят (в SQL это child-таблицы).
+   *
+   * `null` — сессии нет (роут отвечает 404).
+   */
+  async getSessionExtras(sessionId: string): Promise<SessionExtras | null> {
+    if (this.store.loadExtras) return this.store.loadExtras(sessionId);
+    const session = await this.store.load(sessionId);
+    if (!session) return null;
+    return { references: session.references ?? [], stickyNotes: session.stickyNotes ?? [] };
+  }
+
+  /**
    * Страница истории сообщений **без загрузки всего документа** (ADR-148
    * этап 2): порт `SessionRepository.getMessagesPage` (в PostgreSQL — `SELECT …
    * WHERE session_id ORDER BY seq DESC LIMIT n`), иначе — фоллбек на полную
@@ -990,6 +1015,66 @@ export class SessionManager {
     const session = await this.store.load(sessionId);
     if (!session) return null;
     return selectMessagePage(session.messages, opts.limit, opts.before);
+  }
+
+  /**
+   * Сообщение по доменному `id` **без загрузки документа** (ADR-148 этап 4):
+   * порт `SessionRepository.getMessageById` (в PostgreSQL — одна строка
+   * `messages`), иначе — фоллбек на полную загрузку и поиск в памяти.
+   *
+   * `null` — сообщения (или сессии) нет; `id` не уникален в пределах сессии
+   * (legacy-дубликаты) — возвращается первое вхождение в порядке истории, как в
+   * обоих путях.
+   */
+  async getMessageById(sessionId: string, messageId: string): Promise<Message | null> {
+    if (this.store.getMessageById) return this.store.getMessageById(sessionId, messageId);
+    const session = await this.store.load(sessionId);
+    if (!session) return null;
+    return findMessageById(session.messages, messageId);
+  }
+
+  /**
+   * Число сообщений истории **без загрузки документа** (ADR-148 этап 4): порт
+   * `SessionRepository.countMessages` (`COUNT(*)`), иначе — фоллбек на полную
+   * загрузку и `messages.length`.
+   *
+   * Счётчика в метаданных нет сознательно: он дрейфует при диффной записи
+   * истории (ADR-148 этап 1) и требует миграции на каждом пути записи.
+   * `null` — сессии нет (пустая история — `0`).
+   */
+  async countMessages(sessionId: string): Promise<number | null> {
+    if (this.store.countMessages) return this.store.countMessages(sessionId);
+    const session = await this.store.load(sessionId);
+    return session ? session.messages.length : null;
+  }
+
+  /**
+   * Суммарный размер медиа-вложений истории (ADR-115: квота
+   * `maxBytesPerSession`) **без загрузки документа** (ADR-148 этап 4): порт
+   * `SessionRepository.sumMediaBytes` (агрегат по jsonb), иначе — фоллбек на
+   * полную загрузку и суммирование в памяти (`message-facts.ts`).
+   *
+   * `null` — сессии нет.
+   */
+  async sumMediaBytes(sessionId: string): Promise<number | null> {
+    if (this.store.sumMediaBytes) return this.store.sumMediaBytes(sessionId);
+    const session = await this.store.load(sessionId);
+    return session ? sumMediaBytesOfMessages(session.messages) : null;
+  }
+
+  /**
+   * Хвост истории — последние `n` сообщений в порядке истории (ADR-148 этап 4):
+   * порт `SessionRepository.getMessagesTail` (`ORDER BY seq DESC LIMIT n`),
+   * иначе — фоллбек на полную загрузку и срез в памяти (`selectMessagesTail`).
+   *
+   * `n` нормализуется общим правилом порта (`resolveMessagesTailLimit`):
+   * `<= 0`/нечисловое — пустой хвост, выше потолка — потолок. `null` — сессии
+   * нет.
+   */
+  async getMessagesTail(sessionId: string, n: number): Promise<Message[] | null> {
+    if (this.store.getMessagesTail) return this.store.getMessagesTail(sessionId, n);
+    const session = await this.store.load(sessionId);
+    return session ? selectMessagesTail(session.messages, n) : null;
   }
 
   /**

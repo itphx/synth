@@ -150,7 +150,8 @@ export const planExitTool: ToolDefinition = {
 
     let projectId = '';
     try {
-      const session = await extra.sessionManager.getSession(extra.sessionId);
+      // ADR-148: нужен только `projectId` — метаданные без истории.
+      const session = await extra.sessionManager.getSessionMeta(extra.sessionId);
       projectId = session?.projectId ?? '';
     } catch {
       // проект не определить — событие публикуем с пустым project_id

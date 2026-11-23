@@ -130,7 +130,9 @@ export async function abortSessionTurn(
   session?: Session | null,
   options?: AbortSessionTurnOptions,
 ): Promise<AbortSessionTurnResult | null> {
-  const current = session ?? (await deps.sessionManager.getSession(sessionId));
+  // ADR-148: «Стоп» живёт полями записи сессии (`currentStream`/`status`/
+  // `pendingMessages`) — история не нужна (был O(длины истории) на каждый Стоп).
+  const current = session ?? (await deps.sessionManager.getSessionMeta(sessionId));
   if (!current) return null;
 
   // ── Фаза «начало»: вызывающий может отвечать клиенту сразу после неё ──────

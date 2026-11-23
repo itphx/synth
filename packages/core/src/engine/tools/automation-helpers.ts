@@ -237,7 +237,8 @@ export async function loadScheduleScope(
   const sessionId = parentSessionIdOf(ctx);
   if (!sessionId) return { ok: false, result: scheduleDepsUnavailable(toolName) };
 
-  const session = await sessionManager.getSession(sessionId);
+  // ADR-148: нужны только `projectId`/`ownerId`/`userId` — метаданные без истории.
+  const session = await sessionManager.getSessionMeta(sessionId);
   if (!session) return { ok: false, result: scheduleDepsUnavailable(toolName) };
 
   // Проект может отсутствовать (сессия без проекта — ADR-040).
@@ -279,7 +280,8 @@ export async function isScheduleInScope(
   // `bound`/`queue` — сессия-цель должна лежать в том же проекте.
   const sessionManager = getSessionExtra(ctx).sessionManager;
   if (!sessionManager) return false;
-  const targetSession = await sessionManager.getSession(target.sessionId);
+  // ADR-148: нужен только `projectId` цели — метаданные без истории.
+  const targetSession = await sessionManager.getSessionMeta(target.sessionId);
   return targetSession?.projectId === project.id;
 }
 

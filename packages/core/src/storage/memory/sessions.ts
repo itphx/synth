@@ -38,6 +38,7 @@ import type {
   MutateMetaResult,
   ProfileRepository,
   ProjectRepository,
+  SessionExtras,
   SessionFilter,
   SessionMeta,
   SessionRepository,
@@ -45,6 +46,7 @@ import type {
 import { findMessageIndex, isStaleDraftWrite, prepareMessageForAppend, prepareMessageForUpdate } from '../message-write.js';
 import { assignMissingOrd, maxOrdOf, mergeSessionMeta, normalizeMessageSeq, toSessionMeta } from '../session-meta.js';
 import { selectMessagePage } from '../../sessions/message-page.js';
+import { findMessageById, selectMessagesTail, sumMediaBytesOfMessages } from '../../sessions/message-facts.js';
 
 /**
  * Порт хранилища сессий поверх `Map` (семантика `FileStore`).
@@ -233,6 +235,22 @@ export class MemorySessionRepository implements SessionRepository {
   }
 
   /**
+   * Child-наборы без истории (порт `SessionRepository.loadExtras`, ADR-148 этап 5):
+   * `references`/`stickyNotes` из документа сессии.
+   *
+   * В памяти документ и так уже в `Map` — выигрыша нет, метод ради контракта
+   * порта (`null` — сессии нет; пустые наборы — валидный ответ).
+   */
+  async loadExtras(sessionId: string): Promise<SessionExtras | null> {
+    const session = this._sessions.get(sessionId);
+    if (!session) return null;
+    return {
+      references: structuredClone(session.references ?? []),
+      stickyNotes: structuredClone(session.stickyNotes ?? []),
+    };
+  }
+
+  /**
    * Страница истории (порт `SessionRepository.getMessagesPage`, ADR-148 этап 2):
    * в памяти — та же нарезка, что у HTTP-роута (`selectMessagePage`).
    */
@@ -243,6 +261,48 @@ export class MemorySessionRepository implements SessionRepository {
     const session = this._sessions.get(sessionId);
     if (!session) return null;
     return selectMessagePage(this._normalize(session).messages, opts.limit, opts.before);
+  }
+
+  /**
+   * Сообщение по `id` (порт `SessionRepository.getMessageById`, ADR-148 этап 4):
+   * в памяти — поиск в уже загруженной истории (выигрыша нет, метод ради
+   * контракта порта).
+   */
+  async getMessageById(sessionId: string, messageId: string): Promise<Message | null> {
+    const session = this._sessions.get(sessionId);
+    if (!session) return null;
+    // Клон на выходе — как у `load`/`getMessagesPage`: вызывающий не может
+    // мутировать хранилище по ссылке.
+    return findMessageById(this._normalize(session).messages, messageId);
+  }
+
+  /**
+   * Число сообщений истории (порт `SessionRepository.countMessages`, ADR-148
+   * этап 4): `null` — сессии нет, пустая история — `0`.
+   */
+  async countMessages(sessionId: string): Promise<number | null> {
+    const session = this._sessions.get(sessionId);
+    return session ? session.messages.length : null;
+  }
+
+  /**
+   * Суммарный размер медиа-вложений (порт `SessionRepository.sumMediaBytes`,
+   * ADR-148 этап 4): в памяти — по загруженной истории (правила учёта —
+   * `message-facts.ts`).
+   */
+  async sumMediaBytes(sessionId: string): Promise<number | null> {
+    const session = this._sessions.get(sessionId);
+    return session ? sumMediaBytesOfMessages(session.messages) : null;
+  }
+
+  /**
+   * Хвост истории (порт `SessionRepository.getMessagesTail`, ADR-148 этап 4):
+   * последние `n` сообщений в порядке возрастания `seq`.
+   */
+  async getMessagesTail(sessionId: string, n: number): Promise<Message[] | null> {
+    const session = this._sessions.get(sessionId);
+    if (!session) return null;
+    return selectMessagesTail(this._normalize(session).messages, n);
   }
 
   async delete(sessionId: string): Promise<void> {

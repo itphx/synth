@@ -168,7 +168,9 @@ export async function validateSubagentResume(
   childSessionId: string,
 ): Promise<ValidatedResume> {
   const child = await loadResumeChild(deps.sessionManager, childSessionId);
-  const parent = await deps.sessionManager.getSession(child.parentId!);
+  // ADR-148: от родителя нужны только `id`/`projectId`/`settings` — метаданные
+  // без истории (историю читает только ребёнок — она уходит в LLM).
+  const parent = await deps.sessionManager.getSessionMeta(child.parentId!);
   if (!parent) {
     throw new SubagentResumeError('PARENT_NOT_FOUND', sm('task.resume_parent_not_found', { id: child.parentId! }));
   }

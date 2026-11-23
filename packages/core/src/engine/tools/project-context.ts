@@ -140,22 +140,27 @@ async function findReposInDir(
   return repos;
 }
 
-async function loadProject(ctx: ToolContext): Promise<Project | undefined> {
+async function loadProject(
+  ctx: ToolContext,
+): Promise<{ project?: Project; sessionProjectId?: string }> {
   const extra = ctx.extra as ProjectContextExtra | undefined;
-  if (!extra?.projectStore) return undefined;
+  if (!extra?.projectStore) return {};
 
   // Проект — проект сессии разговора (у саб-агента родительской): дочерняя
   // сессия наследует тот же `projectId`, но «своя» для человека — родительская.
   const sessionId = parentSessionIdOf(ctx);
-  if (!sessionId || !extra.sessionManager) return undefined;
+  if (!sessionId || !extra.sessionManager) return {};
 
   try {
-    const session = await extra.sessionManager.getSession(sessionId);
-    if (!session?.projectId) return undefined;
-    const project = await extra.projectStore.load(session.projectId);
-    return project ?? undefined;
+    // ADR-148: нужен только `projectId` — метаданные без истории. `sessionProjectId`
+    // возвращается вызывающему, чтобы `get_project_info` не читал сессию второй раз.
+    const session = await extra.sessionManager.getSessionMeta(sessionId);
+    const sessionProjectId = session?.projectId ?? undefined;
+    if (!sessionProjectId) return { sessionProjectId };
+    const project = await extra.projectStore.load(sessionProjectId);
+    return { ...(project ? { project } : {}), sessionProjectId };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
@@ -206,24 +211,13 @@ export const getProjectInfoTool: ToolDefinition = {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parts: string[] = [];
 
-    const project = await loadProject(ctx);
+    const { project, sessionProjectId } = await loadProject(ctx);
     // Каталог жёстко определён проектом (project.workspace); произвольный
     // ввод пути от агента инструмент не принимает (z.object({})).
     const extra = ctx.extra as ProjectContextExtra | undefined;
     const projectDir = resolveWorkspaceDir(project, extra?.workspacesRoot, ctx.workingDir);
 
     // ADR-040: различаем «проекта нет» и «проект указан, но не найден».
-    const sessionId = parentSessionIdOf(ctx);
-    let sessionProjectId: string | undefined;
-    if (sessionId && extra?.sessionManager) {
-      try {
-        const session = await extra.sessionManager.getSession(sessionId);
-        sessionProjectId = session?.projectId ?? undefined;
-      } catch {
-        // сессию не определить — пропускаем
-      }
-    }
-
     if (project) {
       parts.push(sm('projectctx.info_title', { name: project.name }));
       parts.push(sm('projectctx.info_id', { id: project.id }));
@@ -267,7 +261,7 @@ export const listReposTool: ToolDefinition = {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parts: string[] = [];
 
-    const project = await loadProject(ctx);
+    const { project } = await loadProject(ctx);
     // Каталог жёстко определён проектом (project.workspace); произвольный
     // ввод пути от агента инструмент не принимает (z.object({})).
     const extra = ctx.extra as ProjectContextExtra | undefined;

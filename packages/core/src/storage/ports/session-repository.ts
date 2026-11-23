@@ -1,4 +1,4 @@
-import type { Message, Session, SessionMeta, SessionReference } from '@itphx/synth-shared';
+import type { Message, Session, SessionMeta, SessionReference, StickyNote } from '@itphx/synth-shared';
 
 export type { SessionMeta };
 
@@ -18,6 +18,22 @@ export interface MessagesPageOptions {
 }
 
 /**
+ * Child-наборы сессии, которых **нет** в метаданных
+ * (`SessionRepository.loadExtras`, ADR-148 этап 5).
+ *
+ * `references`/`stickyNotes` — отдельные child-таблицы PostgreSQL
+ * (`session_references`/`sticky_notes`), поэтому `loadMeta`/`loadLight` их
+ * вырезают: сводке сессии они нужны (`references`/`sticky_notes` в DTO), но
+ * читать из-за них всю историю (`load`) — O(длины истории).
+ */
+export interface SessionExtras {
+  /** Ссылки на другие сессии (порядок добавления — как у `getReferences`). */
+  references: SessionReference[];
+  /** Заметки сессии (`stickyNotes`). */
+  stickyNotes: StickyNote[];
+}
+
+/**
  * Страница истории (`SessionRepository.getMessagesPage`) — форма совпадает с
  * `selectMessagePage` (нарезка полной истории в памяти), чтобы DTO не менялся
  * в зависимости от backend'а.
@@ -31,6 +47,31 @@ export interface MessagesPage {
   nextBefore: number | null;
   /** Позиция первой записи страницы в **полной** истории (для `index` в DTO). */
   startIndex: number;
+}
+
+/**
+ * Потолок хвоста истории (`SessionRepository.getMessagesTail`): больше записей
+ * за один запрос не отдаётся — `n` выше **обрезается** по потолку, а не
+ * отбрасывается (правило то же, что у `COLLECTION_LIMIT_MAX`).
+ */
+export const MESSAGES_TAIL_MAX = 1000;
+
+/**
+ * Привести `n` хвоста истории (`getMessagesTail`) к допустимому виду.
+ *
+ * Общее правило контракта для всех backend'ов: `NaN`/неположительное `n` → `0`
+ * (пустой хвост, не исключение), `n` выше {@link MESSAGES_TAIL_MAX} (и
+ * `Infinity`) — потолок.
+ *
+ * Потребители (`SessionManager.getMessagesTail`, файловая и in-memory
+ * реализации) используют этот же помощник; PostgreSQL дублирует две строки
+ * нормализации (`LIMIT`), потому что драйвер не тянет core рантаймом (ADR-097).
+ */
+export function resolveMessagesTailLimit(n: number): number {
+  if (Number.isNaN(n)) return 0;
+  const limit = Math.floor(n);
+  if (limit <= 0) return 0;
+  return Math.min(limit, MESSAGES_TAIL_MAX);
 }
 
 /** Опции `SessionRepository.mutateMeta`. */
@@ -291,6 +332,31 @@ export interface SessionRepository {
    */
   loadMeta?(sessionId: string): Promise<Session | null>;
   /**
+   * Child-наборы сессии — `references`/`stickyNotes` — **без загрузки истории**
+   * (ADR-148 этап 5).
+   *
+   * Зачем отдельно от {@link loadMeta}: эти наборы в PostgreSQL — child-таблицы
+   * (`session_references`/`sticky_notes`), и `loadMeta` их сознательно не
+   * читает. В сводке сессии (`GET /sessions/:id`), в списке заметок
+   * (`GET /sessions/:id/notes`) и в ответах их мутаций они есть в DTO — без
+   * отдельного метода пришлось бы грузить документ целиком (история →
+   * O(длины истории)) ради двух маленьких наборов.
+   *
+   * Семантика:
+   * - **пустые наборы** — валидный ответ (сессия есть, ссылок/заметок нет);
+   * - `null` — **сессии нет** (роут отвечает 404, как и по метаданным);
+   * - порядок ссылок — порядок добавления (`ordinal`, как у `getReferences`).
+   *
+   * @future-backend — две малые выборки по индексу `session_id` плюс проверка
+   * существования сессии (в драйвере это дешевле любого `load`).
+   * Файловая и in-memory реализации документные: читают запись целиком, потому
+   * что иначе не умеют (выигрыша нет, метод ради контракта порта).
+   *
+   * Метод **опциональный**: нет его — вызывающий (`SessionManager.getSessionExtras`)
+   * грузит документ сам.
+   */
+  loadExtras?(sessionId: string): Promise<SessionExtras | null>;
+  /**
    * Страница истории **без загрузки всего документа** (ADR-148 этап 2).
    *
    * @future-backend — `WHERE session_id = $1 [AND ключ < $before]
@@ -302,6 +368,72 @@ export interface SessionRepository {
    * вызывающий сам грузит историю и режет её в памяти.
    */
   getMessagesPage?(sessionId: string, opts: MessagesPageOptions): Promise<MessagesPage | null>;
+  /**
+   * Сообщение по доменному `id` **без загрузки истории** (ADR-148 этап 4).
+   *
+   * `null` — сообщения нет. Отсутствие **сессии** отдельным `EXISTS` не
+   * проверяется: результат тот же (`find` по истории несуществующей сессии
+   * тоже даёт `null`), а лишний запрос нужен только для различия, которого
+   * вызывающим не требуется (фоллбек в менеджере ведёт себя так же).
+   *
+   * `id` **не уникален** в пределах сессии (legacy-дубликаты): возвращается
+   * первое вхождение в порядке истории (`seq`), как `find` по массиву
+   * `session.messages`.
+   *
+   * @future-backend — `WHERE session_id = $1 AND id = $2 ORDER BY seq LIMIT 1`.
+   * Файловая и in-memory реализации документные: читают историю целиком и ищут
+   * в памяти (выигрыша нет, метод ради контракта порта).
+   *
+   * Метод **опциональный**: нет его — вызывающий грузит документ
+   * (`SessionManager.getMessageById` — фоллбек на `load`).
+   */
+  getMessageById?(sessionId: string, messageId: string): Promise<Message | null>;
+  /**
+   * Число сообщений истории сессии без её загрузки; `null` — **сессии нет**
+   * (пустая история — это `0`, а не `null`).
+   *
+   * Считается на месте (`COUNT(*)`), а **не** хранится счётчиком в метаданных:
+   * счётчик дрейфует при диффной записи истории (ADR-148 этап 1) и требует
+   * миграции на каждом пути записи — цена ошибки выше стоимости агрегата.
+   *
+   * @future-backend — `COUNT(*) FROM messages WHERE session_id = $1` вместе с
+   * `EXISTS` по сессии (различить пустую историю и отсутствующую сессию).
+   * Файловая и in-memory реализации считают по загруженной истории.
+   *
+   * Метод **опциональный**: нет его — вызывающий грузит документ.
+   */
+  countMessages?(sessionId: string): Promise<number | null>;
+  /**
+   * Суммарный размер медиа-вложений истории сессии (ADR-115: квота
+   * `maxBytesPerSession`), байты; `null` — **сессии нет**.
+   *
+   * Учитываются части `image`/`audio`/`video`/`file` с `blobPath`; отсутствующий
+   * `size` считается как `0` (паритет с разбором медиа-частей в
+   * `server/routes/sessions.ts`). Текст, `reasoning` и `tool_*` не учитываются.
+   *
+   * @future-backend — агрегат по jsonb `messages.parts` без десериализации
+   * документов: сумма `(p->'data'->>'size')::bigint` по элементам нужных типов.
+   * Файловая и in-memory реализации суммируют по загруженной истории.
+   *
+   * Метод **опциональный**: нет его — вызывающий грузит документ.
+   */
+  sumMediaBytes?(sessionId: string): Promise<number | null>;
+  /**
+   * Хвост истории: последние `n` сообщений в порядке **возрастания** `seq`
+   * (тот же порядок, что `session.messages`); `null` — **сессии нет**.
+   *
+   * `n` — целое: `NaN`/`<= 0` → пустой хвост `[]` (не исключение),
+   * выше {@link MESSAGES_TAIL_MAX} (и `Infinity`) — обрезается по потолку
+   * (нормализация — `resolveMessagesTailLimit`, одинаковая у всех backend'ов).
+   * `n` больше длины истории — вся история.
+   *
+   * @future-backend — `ORDER BY seq DESC LIMIT n` с разворотом окна в порядок
+   * истории. Файловая и in-memory реализации режут загруженную историю
+   * (`selectMessagesTail`).
+   *
+   * Метод **опциональный**: нет его — вызывающий грузит документ.
+   */
+  getMessagesTail?(sessionId: string, n: number): Promise<Message[] | null>;
   delete(sessionId: string): Promise<void>;
   /**
    * Список сессий с фильтром; сортировка по `updatedAt` desc.

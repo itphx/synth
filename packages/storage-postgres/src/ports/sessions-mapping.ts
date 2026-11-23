@@ -97,6 +97,13 @@ export interface SessionRow {
   cache_read_cost: number | string;
   cache_write_cost: number | string;
   cache_hit_rate: number | string | null;
+  /**
+   * ADR-148 (этап 5): кэш оценки занятости контекста (миграция `039`).
+   * В записях, созданных до миграции (или без хода), — `NULL` = кэша нет.
+   */
+  context_tokens?: string | number | null;
+  /** ADR-148 (этап 5): окно модели для кэша; `NULL`/`0` — неизвестно. */
+  context_window?: string | number | null;
 }
 
 /** Строка `messages` (или элемент jsonb-массива `pending_messages`/`checkpoints.messages`). */
@@ -609,6 +616,10 @@ export function serializeSession(session: SessionMeta): Record<string, unknown> 
     cache_read_cost: session.cacheReadCost ?? 0,
     cache_write_cost: session.cacheWriteCost ?? 0,
     cache_hit_rate: session.cacheHitRate ?? null,
+    // ADR-148 (этап 5): кэш занятости контекста — аддитивно (нет значения →
+    // `NULL`, чтение даёт `undefined` = кэша нет).
+    context_tokens: session.contextTokens ?? null,
+    context_window: session.contextWindow ?? null,
   };
 }
 
@@ -823,6 +834,13 @@ export function deserializeSession(
     cacheReadCost: toNumber(row.cache_read_cost),
     cacheWriteCost: toNumber(row.cache_write_cost),
     cacheHitRate: toNumberOrUndefined(row.cache_hit_rate),
+    // ADR-148 (этап 5): кэш занятости контекста (legacy-записи/`NULL` → `undefined`).
+    ...(toNumberOrUndefined(row.context_tokens) !== undefined
+      ? { contextTokens: toNumberOrUndefined(row.context_tokens) }
+      : {}),
+    ...(toNumberOrUndefined(row.context_window) !== undefined
+      ? { contextWindow: toNumberOrUndefined(row.context_window) }
+      : {}),
   };
 }
 

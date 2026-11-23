@@ -36,7 +36,10 @@ export type {
   MutateMessageResult,
   MessagesPage,
   MessagesPageOptions,
+  SessionExtras,
 } from './session-repository.js';
+// ADR-148 этап 4: потолок и нормализация хвоста истории — часть контракта порта.
+export { MESSAGES_TAIL_MAX, resolveMessagesTailLimit } from './session-repository.js';
 export type { ProjectRepository, CreateProjectData } from './project-repository.js';
 export type { ProfileRepository } from './profile-repository.js';
 export type { SettingsRepository } from './settings-repository.js';

@@ -250,7 +250,9 @@ export function createBackendListen(deps: BackendListenDeps) {
            * Недоступная чужая сессия неотличима от несуществующей.
            */
           const loadVisibleSession = async (sid: string) => {
-            const session = await sessionManager.getSession(sid);
+            // ADR-148: видимости и проверкам ниже нужны только атрибуты записи
+            // (`ownerId`/`userId`/`projectId`) и тип сессии — метаданные без истории.
+            const session = await sessionManager.getSessionMeta(sid);
             if (!session) return null;
             const visible = await isSessionVisible(session, projectStore, {
               userId: user.id,

@@ -293,6 +293,8 @@ describe('McpManager', () => {
       const tool = registry.get('test-server_tool1')!;
       const sessionManager = {
         getSession: async () => ({ obfuscationMap: {} }),
+        // ADR-148: карта обфускации читается из метаданных (без истории).
+        getSessionMeta: async () => ({ obfuscationMap: {} }),
       } as unknown as SessionManager;
 
       await tool.execute({ arg: 'value' }, makeCtx('sess-2', { sessionManager }));

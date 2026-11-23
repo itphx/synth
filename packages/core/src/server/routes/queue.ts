@@ -238,7 +238,10 @@ export function createQueueRoutes(
       }
     }
 
-    const session = await sessionManager.getSession(sessionId);
+    // ADR-148: возврату в поле нужны очередь и активный стрим — это метаданные
+    // (`getSessionMeta`); сама правка истории идёт `mutateHistory` (свежий
+    // документ под локом порта), поэтому история здесь не читается.
+    const session = await sessionManager.getSessionMeta(sessionId);
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
@@ -436,7 +439,9 @@ export function createQueueRoutes(
       }
     }
 
-    const session = await sessionManager.getSession(sessionId);
+    // ADR-148: вклиниванию нужны очередь, тип сессии и активный стрим —
+    // метаданные (`getSessionMeta`), история не читается.
+    const session = await sessionManager.getSessionMeta(sessionId);
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
@@ -540,7 +545,7 @@ export function createQueueRoutes(
 
     // `pending_count` в семействе queue-роутов — длина `pendingMessages`
     // (как у `/clear`/`/resume`), а не размер steer-очереди.
-    const updated = await sessionManager.getSession(sessionId);
+    const updated = await sessionManager.getSessionMeta(sessionId);
     // ADR-118 §4: состояние очереди (счётчики, без текста и автора) уже
     // опубликовано `enqueueSteerMessage` — после атомарного переноса.
     return c.json({ steered: true, pending_count: updated?.pendingMessages.length ?? 0 }, 202);
@@ -560,7 +565,9 @@ export function createQueueRoutes(
         throw err;
       }
     }
-    const session = await sessionManager.getSession(sessionId);
+    // ADR-148: продолжению нужны только очередь и статус останова — метаданные
+    // (`getSessionMeta`), история не читается.
+    const session = await sessionManager.getSessionMeta(sessionId);
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }

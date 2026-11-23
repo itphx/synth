@@ -545,7 +545,9 @@ export function createMcpRegistryRoutes(
      * (обнаружено переписью маршрутов `route-access-census.test.ts`).
      */
     const sessionOwnerGuard = async (c: Context, next: Next): Promise<Response | void> => {
-      const session = await sessionManager.getSession(c.req.param('sessionId') ?? '');
+      // ADR-148: guard'у нужны только атрибуты доступа (`ownerId`/`userId`) —
+      // метаданные без истории (`getSessionMeta`).
+      const session = await sessionManager.getSessionMeta(c.req.param('sessionId') ?? '');
       if (!session) {
         return c.json(
           { error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } },
@@ -566,7 +568,8 @@ export function createMcpRegistryRoutes(
 
     app.get('/session/:sessionId', auth.requireAuth, sessionOwnerGuard, async (c) => {
       const sessionId = c.req.param('sessionId');
-      const session = await sessionManager.getSession(sessionId);
+      // ADR-148: выдаче нужен только MCP-скоуп из `settings` — метаданные.
+      const session = await sessionManager.getSessionMeta(sessionId);
       if (!session) {
         return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
       }
@@ -586,7 +589,9 @@ export function createMcpRegistryRoutes(
 
     app.put('/session/:sessionId', auth.requireAuth, sessionOwnerGuard, async (c) => {
       const sessionId = c.req.param('sessionId');
-      const session = await sessionManager.getSession(sessionId);
+      // ADR-148: смене скоупа нужны только `settings` (правка — `mutateMeta`) —
+      // метаданные без истории.
+      const session = await sessionManager.getSessionMeta(sessionId);
       if (!session) {
         return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
       }

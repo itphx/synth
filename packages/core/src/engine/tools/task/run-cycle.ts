@@ -222,7 +222,8 @@ async function readChildTodos(
 ): Promise<TodoItem[]> {
   if (!sessionManager || !childSessionId) return [];
   try {
-    const child = await sessionManager.getSession(childSessionId);
+    // ADR-148: нужен только список задач — метаданные без истории.
+    const child = await sessionManager.getSessionMeta(childSessionId);
     return child?.todos ?? [];
   } catch {
     return [];
@@ -408,8 +409,10 @@ async function resolveChildEffectivePermission(
 ): Promise<PermissionConfig> {
   const manager = extra.sessionManager;
   const startId = childSessionId ?? extra.sessionId;
+  // ADR-148: цепочке нужны только `settings.permission`/`parentId` — метаданные
+  // без истории.
   const getSession = (id: string): Promise<PermissionChainSession | null> => (
-    manager ? manager.getSession(id) : Promise.resolve(null)
+    manager ? manager.getSessionMeta(id) : Promise.resolve(null)
   );
   let session: PermissionChainSession | null = null;
   if (startId) {
@@ -1090,7 +1093,8 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
     const collectUnfinishedTasks = async (): Promise<string> => {
       if (childSessionId && extra.sessionManager) {
         try {
-          const child = await extra.sessionManager.getSession(childSessionId);
+          // ADR-148: нужен только список задач — метаданные без истории.
+          const child = await extra.sessionManager.getSessionMeta(childSessionId);
           const pending = (child?.todos ?? [])
             .filter((t) => t.status !== 'completed' && t.status !== 'cancelled')
             .map((t) => t.content.trim())

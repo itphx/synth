@@ -404,7 +404,9 @@ export const synthSessionStopTool: ToolDefinition = {
       return fail('session.tool.deps_unavailable', { tool: this.name });
     }
 
-    const session = await extra.sessionManager.getSession(sessionId);
+    // ADR-148: нужны только `ownerId`/`userId`/`parentId`/`status` — метаданные
+    // без истории (`stop` работает очередью и текущим стримом).
+    const session = await extra.sessionManager.getSessionMeta(sessionId);
     if (!session) return fail('session.not_found', { id: sessionId });
 
     const viewer = await resolveViewer(ctx, extra);
@@ -485,7 +487,9 @@ export const synthSessionResumeTool: ToolDefinition = {
       return fail('session.tool.deps_unavailable', { tool: this.name });
     }
 
-    const session = await extra.sessionManager.getSession(sessionId);
+    // ADR-148: нужны только `ownerId`/`userId`/`parentId`/`status` — метаданные
+    // без истории (`resume` идёт через `parentId` и права, не по тексту ленты).
+    const session = await extra.sessionManager.getSessionMeta(sessionId);
     if (!session) return fail('session.not_found', { id: sessionId });
 
     const viewer = await resolveViewer(ctx, extra);

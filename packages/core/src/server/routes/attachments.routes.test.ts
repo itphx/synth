@@ -687,6 +687,55 @@ describe('HTTP: вложения сообщений (ADR-115)', () => {
       expect(missingSession.status).toBe(404);
     });
 
+    it('ADR-148 этап 4: часть старше окна хвоста — находится полным чтением', async () => {
+      const { app, sessionManager } = createHarness();
+      const bytes = pngBytes(4);
+      const session = await sessionManager.createSession({ title: 'S', userId: 'local' });
+      const uploaded = (await (await upload(app, session.id, bytes)).json()) as {
+        blobPath: string; sha256: string; mime: string; size: number;
+      };
+
+      // Медиа-часть — в самом старом сообщении, а история длиннее окна поиска
+      // (`MEDIA_PART_TAIL = 200`): хвост её не содержит, работает прежнее
+      // полное чтение документа.
+      const many: Message[] = [];
+      for (let i = 0; i < 205; i += 1) {
+        many.push({
+          id: `msg-${i}`,
+          role: 'user',
+          seq: i + 1,
+          origin: 'local',
+          parts: i === 0
+            ? [{
+                id: 'part-old',
+                type: 'image',
+                data: {
+                  blobPath: uploaded.blobPath,
+                  sha256: uploaded.sha256,
+                  mime: uploaded.mime,
+                  size: uploaded.size,
+                  name: 'old.png',
+                },
+              }]
+            : [{ id: `text-${i}`, type: 'text', data: `сообщение ${i}` }],
+          content: `сообщение ${i}`,
+          createdAt: new Date().toISOString(),
+          disabled: false,
+          pinned: false,
+          hidden: false,
+        } as Message);
+      }
+      await sessionManager.withLock(session.id, async (locked) => {
+        locked.messages.push(...many);
+        await sessionManager.updateSession(locked);
+      });
+
+      const res = await app.request(`/api/v2/sessions/${session.id}/attachments/part-old`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toBe('image/png');
+      expect(Buffer.from(await res.arrayBuffer()).equals(bytes)).toBe(true);
+    });
+
     it('403: чужая сессия', async () => {
       const { app, sessionManager } = createHarness({ canAccess: () => false });
       const session = await sessionManager.createSession({ title: 'S', userId: 'local' });

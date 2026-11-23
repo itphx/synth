@@ -1,6 +1,6 @@
 import type { Session, Message, Project, StatusMessage } from '@itphx/synth-shared';
 import type { EnqueuedMessageSnapshot } from '@itphx/synth-shared/types';
-import { deriveProjectVisibility } from '@itphx/synth-shared';
+import { DEFAULT_CONTEXT_WINDOW, deriveProjectVisibility } from '@itphx/synth-shared';
 import { isModeApplicable } from '../engine/agents/mode.js';
 import { getLiveStreamSnapshot } from '../engine/live-stream-snapshot.js';
 import {
@@ -16,6 +16,42 @@ import {
  */
 export { computeContextUsage };
 export type { ContextUsage, ContextUsageSource };
+
+/**
+ * ADR-148 (этап 5) + ADR-119: занятость контекста из **кэша** записи сессии.
+ *
+ * Кэш (`session.contextTokens`/`session.contextWindow`) пишется в двух точках
+ * хода — финализация хода и успешная компактизация — ровно тем же счётчиком
+ * (`estimatePromptTokens` + `getContextWindow`), поэтому DTO не меняется:
+ * те же `tokens`/`limit`/`estimated`, то же округление, тот же фолбэк окна.
+ *
+ * Зачем: `computeContextUsage` проходит по всей истории (O(длины истории) CPU)
+ * на каждом чтении сводки сессии; с кэшем `GET /sessions/:id` историю не читает
+ * и не считает.
+ *
+ * @returns `null` — кэша нет (legacy-сессия/до первого хода): вызывающий
+ * считает прежним путём.
+ */
+function cachedContextUsage(session: Session): ContextUsage | null {
+  const cachedTokens = session.contextTokens;
+  if (typeof cachedTokens !== 'number' || !Number.isFinite(cachedTokens)) return null;
+  const window = session.contextWindow;
+  const knownWindow = typeof window === 'number' && Number.isFinite(window) && window > 0;
+  return {
+    // Нормализация — как у `computeContextUsage`: мусор/отрицательное → `0`.
+    tokens: cachedTokens > 0 ? Math.round(cachedTokens) : 0,
+    limit: knownWindow ? window : DEFAULT_CONTEXT_WINDOW,
+    estimated: !knownWindow,
+  };
+}
+
+/**
+ * ADR-119/ADR-148: занятость контекста для DTO — кэш записи сессии, иначе
+ * расчёт оптимизатором (прежнее поведение).
+ */
+function resolveContextUsage(source: ContextUsageSource, session: Session): ContextUsage {
+  return cachedContextUsage(session) ?? computeContextUsage(source, session);
+}
 
 /** Минимальный тип реестра агентов для вычисления modeApplicable. */
 export interface SerializeAgentRegistry {
@@ -311,7 +347,7 @@ export function serializeSession(session: Session, opts?: SerializeSessionOption
      * (`opts.contextOptimizer`) — в списочных сводках сессий его нет.
      */
     ...(opts?.contextOptimizer
-      ? { context_usage: computeContextUsage(opts.contextOptimizer, session) }
+      ? { context_usage: resolveContextUsage(opts.contextOptimizer, session) }
       : {}),
     /**
      * ADR-029: число неотвеченных запросов подтверждения прав сессии.

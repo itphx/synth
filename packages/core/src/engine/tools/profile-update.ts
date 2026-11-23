@@ -85,7 +85,8 @@ export const profileUpdateTool: ToolDefinition = {
 
     let session;
     try {
-      session = await extra.sessionManager.getSession(sessionId);
+      // ADR-148: нужен только `userId` — метаданные без истории.
+      session = await extra.sessionManager.getSessionMeta(sessionId);
     } catch {
       return {
         content: sm('profile.session_read_error'),
