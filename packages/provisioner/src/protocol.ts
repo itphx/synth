@@ -94,6 +94,17 @@ export const IMAGE_REF_MAX_LENGTH = 512;
 export const WARM_IMAGE_TIMEOUT_MS = 300_000;
 
 /**
+ * Окно согласования статуса DaemonSet'а прогрева, мс.
+ *
+ * Сразу после создания DaemonSet контроллер ещё не выставил
+ * `desiredNumberScheduled`/`observedGeneration`: `desired === 0` в этот момент
+ * значит «ещё не посчитали», а не «нет нод». Без окна проверка падала за
+ * десятки миллисекунд и прогрев не работал никогда (наблюдалось на test:
+ * `POST /v1/images/warm` → 60 мс, «на кластере нет нод»).
+ */
+export const WARM_IMAGE_RECONCILE_GRACE_MS = 20_000;
+
+/**
  * Проверка ссылки на образ (docker-ref).
  *
  * Fail-closed: пустая строка, пробелы и недопустимые символы — отказ.

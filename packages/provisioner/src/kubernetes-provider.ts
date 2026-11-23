@@ -48,6 +48,7 @@ import type { KubernetesClient, KubernetesManifest, KubernetesPod, KubernetesSec
 import type { ProviderErrorMetricReason, ProvisionerMetrics } from './metrics.js';
 import {
   isValidWorkspaceSubPath,
+  WARM_IMAGE_RECONCILE_GRACE_MS,
   WARM_IMAGE_TIMEOUT_MS,
   type EnsurePoolRequest,
   type EnsurePoolResponse,
@@ -821,6 +822,7 @@ export class KubernetesPoolProvisioner implements PoolProvisioner {
     error?: string;
   }> {
     const deadline = this._now() + WARM_IMAGE_TIMEOUT_MS;
+    const startedAt = this._now();
     for (;;) {
       const daemonSet = await this._call('lookup', () => this._client.getDaemonSet(name));
       if (daemonSet === null) {
@@ -830,6 +832,16 @@ export class KubernetesPoolProvisioner implements PoolProvisioner {
       const desired = status?.desiredNumberScheduled ?? 0;
       const ready = status?.numberReady ?? 0;
       if (desired === 0) {
+        // Сразу после создания контроллер DaemonSet ещё не согласовал статус:
+        // `observedGeneration` пуст/0, `desiredNumberScheduled` = 0. Это не
+        // «нет подходящих нод», а «ещё не посчитали» — на test проверка без
+        // этого окна падала через 60 мс и прогрев не работал никогда.
+        const reconciled = (status?.observedGeneration ?? 0) > 0;
+        const graceLeft = WARM_IMAGE_RECONCILE_GRACE_MS - (this._now() - startedAt);
+        if (!reconciled && graceLeft > 0) {
+          await this._sleep(Math.min(this._config.pollIntervalMs, graceLeft));
+          continue;
+        }
         return {
           ok: false,
           nodes: 0,

@@ -94,6 +94,12 @@ export interface KubernetesDaemonSet {
     numberReady?: number;
     desiredNumberScheduled?: number;
     numberUnavailable?: number;
+    /**
+     * Поколение, которое контроллер уже согласовал. `0`/отсутствует сразу
+     * после создания — статус ещё не посчитан (не путать с «нет подходящих
+     * нод»: там `desiredNumberScheduled === 0` при согласованном поколении).
+     */
+    observedGeneration?: number;
   };
 }
 

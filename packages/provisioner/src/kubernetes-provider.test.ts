@@ -128,12 +128,19 @@ class FakeKubernetesClient implements KubernetesClient {
   /** Имена DaemonSet'ов, создание которых падает (ошибка API). */
   failDaemonSetNames = new Set<string>();
   /** Готовность DaemonSet'а (по умолчанию — сразу готова). */
-  daemonSetStatus: { numberReady: number; desiredNumberScheduled: number } = {
+  daemonSetStatus: { numberReady: number; desiredNumberScheduled: number; observedGeneration?: number } = {
     numberReady: 2,
     desiredNumberScheduled: 2,
   };
   /** Сколько раз `getDaemonSet` вернёт «ещё не готов». */
   pendingDaemonSetGets = 0;
+  /**
+   * Сколько раз `getDaemonSet` вернёт **пустой** статус (контроллер ещё не
+   * согласовал DaemonSet — ровно то, что видно сразу после создания).
+   */
+  pendingDaemonSetUnreconciled = 0;
+  /** Всегда отдавать пустой статус (контроллер так и не согласовал). */
+  daemonSetNeverReconciled = false;
 
   async listPods(labelSelector: string): Promise<KubernetesPod[]> {
     this.selectors.push(labelSelector);
@@ -213,6 +220,12 @@ class FakeKubernetesClient implements KubernetesClient {
   async getDaemonSet(name: string): Promise<KubernetesDaemonSet | null> {
     const daemonSet = this.daemonSets.get(name);
     if (daemonSet === undefined) return null;
+    if (this.daemonSetNeverReconciled) return { ...daemonSet, status: {} };
+    if (this.pendingDaemonSetUnreconciled > 0) {
+      this.pendingDaemonSetUnreconciled -= 1;
+      // Пустой статус: `desiredNumberScheduled`/`observedGeneration` ещё нет.
+      return { ...daemonSet, status: {} };
+    }
     if (this.pendingDaemonSetGets > 0) {
       this.pendingDaemonSetGets -= 1;
       return { ...daemonSet, status: { numberReady: 0, desiredNumberScheduled: 2 } };
@@ -1289,9 +1302,37 @@ describe('provisioner: прогрев образов', () => {
     expect(results[1]).toEqual({ image: good, ok: true, nodes: 2 });
   });
 
-  it('нет нод под DaemonSet — отказ без ожидания таймаута', async () => {
+  it('нет нод под DaemonSet (статус согласован, desired=0) — отказ без ожидания таймаута', async () => {
     const client = new FakeKubernetesClient();
-    client.daemonSetStatus = { numberReady: 0, desiredNumberScheduled: 0 };
+    client.daemonSetStatus = { numberReady: 0, desiredNumberScheduled: 0, observedGeneration: 1 };
+    const { provider, clock } = makeProvider(client);
+    const image = 'registry.example/synth-executor:0.13.8';
+
+    const results = await provider.warmImages([image]);
+
+    expect(results[0]?.ok).toBe(false);
+    expect(results[0]?.error).toContain('нет нод');
+    // Согласованный статус — сразу отказ, окно согласования не тратится.
+    expect(clock.value).toBe(1_000);
+  });
+
+  it('статус DaemonSet ещё не согласован (пустой) — ждёт окно и греет', async () => {
+    const client = new FakeKubernetesClient();
+    // На test сразу после создания статус пуст: раньше это давало ложное
+    // «нет нод» через 60 мс и прогрев не работал никогда.
+    client.pendingDaemonSetUnreconciled = 3;
+    const { provider } = makeProvider(client);
+    const image = 'registry.example/synth-executor:0.13.8';
+
+    const results = await provider.warmImages([image]);
+
+    expect(results).toEqual([{ image, ok: true, nodes: 2 }]);
+    expect(client.deletedDaemonSets).toHaveLength(1);
+  });
+
+  it('статус так и не согласовался — отказ с понятной причиной', async () => {
+    const client = new FakeKubernetesClient();
+    client.daemonSetNeverReconciled = true;
     const { provider } = makeProvider(client);
     const image = 'registry.example/synth-executor:0.13.8';
 
@@ -1299,5 +1340,6 @@ describe('provisioner: прогрев образов', () => {
 
     expect(results[0]?.ok).toBe(false);
     expect(results[0]?.error).toContain('нет нод');
+    expect(client.deletedDaemonSets).toHaveLength(1);
   });
 });
