@@ -2867,11 +2867,20 @@
   `SchedulerRuleProvider` (cron-событие → `bound`/`queue`/`ephemeral`/`drop`),
   `cron.ts` (5 полей UTC), `duration.ts` (`30s|15m|1h|24h`), `schedule-time.ts`,
   `leader.ts` (`SchedulerLeader`: `AlwaysLeader` default / `FileLeader` — file-лок
-  `{dataDir}/scheduler/leader.lock`); публикует `{source:'cron', type:'schedule_fired'}`
+  `{dataDir}/scheduler/leader.lock` / `LeaderCoordinator` — ретрай + heartbeat + детект потери); публикует `{source:'cron', type:'schedule_fired'}`
   через `EventIngress`, а перед публикацией (при наличии подписчиков) эмитит хук
   `schedule_fired` (async, метаданные расписания — `scheduleId`/`name`/`target`/`cron`/`trigger`,
   без текста задания; шина — `SchedulerServiceDeps.hooks`, ADR-030/Ф0 ADR-090).
-  Тикер стартует только у лидера (`scheduler.leaderElection`).
+  **Выбор лидера — периодический процесс, а не однократный `acquire()`** (`scheduler.leaderElection`).
+  Единственный потребитель внутреннего лидера и единственный владелец лока — `LeaderCoordinator`
+  (`start()`/`stop()` в deps, `stopLeader` на shutdown); он ретраит захват каждые `retryMs` (5 с,
+  не чаще `tickMs`), продлевает лок и снимает лидерство, если `isLeader?.()` стал `false` (разрыв
+  PG-соединения, перехват файлового лока), логируя переходы один раз (`[leader] стал лидером`).
+  Поэтому в multi-replica **тикеры обязаны стартовать всегда** (тикер шедулера и страховочный тик
+  таймеров ставятся независимо от мгновенного результата `acquire()`), а работу выполняет только
+  текущий лидер (`isLeader()` в тике); «тяжёлые» шаги (prune Job-истории, catch-up, догон таймеров)
+  — один раз на период лидерства (`_initDone`). Сервисы лок **не** отпускают (`release()` — no-op).
+  Диагностика молчащих расписаний после раскатки — [docs/TROUBLESHOOTING.md](../../docs/TROUBLESHOOTING.md) §10.
   **Цель `pipeline` (ADR-101)** — исключение из маршрутизации: `ScheduleTarget =
   {mode:'pipeline', projectId, pipelineId, version?, payload?}` → прогон запускает **раннер прогонов**
   напрямую, событие в `EventIngress`/Router **не публикуется**, `payload` статический, пайплайн

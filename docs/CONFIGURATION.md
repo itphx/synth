@@ -2174,7 +2174,7 @@ Cron/interval-планировщик публикует события `source: 
 | `scheduler.tickSec` | Период тика, секунды (1..3600) | `60` |
 | `scheduler.catchUp` | Поведение при пропущенном на старте срабатывании: `skip` — Job `skipped` с пересчётом `nextRunAt`, `once` — одно догоняющее (`trigger:'catchup'`); расписание может переопределить полем `catchUp` | `skip` |
 | `scheduler.jobRetentionDays` | Срок хранения Job-истории (`{dataDir}/scheduler/jobs.jsonl`), дни; `prune` на старте сервиса | `30` |
-| `scheduler.leaderElection` | Выбор лидера-владельца тикера: `none` — каждый процесс считает себя лидером (single-process), `file` — file-лок `{dataDir}/scheduler/leader.lock` (stale `3×tick`), `postgres` — session-level advisory-lock БД (требует `storage.backend=postgres`; иначе — предупреждение и `AlwaysLeader`), тикер стартует только у лидера | `none` |
+| `scheduler.leaderElection` | Выбор лидера-владельца тикера: `none` — каждый процесс считает себя лидером (single-process), `file` — file-лок `{dataDir}/scheduler/leader.lock` (stale `3×tick`), `postgres` — session-level advisory-lock БД (требует `storage.backend=postgres`; иначе — предупреждение и `AlwaysLeader`). Выбор лидера — периодический процесс (`LeaderCoordinator`: ретрай + heartbeat + детект потери), тикеры стартуют всегда, срабатывает только текущий лидер | `none` |
 | `scheduler.crossProcessLocks` | Межпроцессная сериализация мутаций `ScheduleStore` (file-мьютекс `{dataDir}/scheduler/schedules.lock` поверх in-process `AsyncLock`); защита от потери `nextRunAt` при нескольких репликах. Под `storage.backend=postgres` неактуален: записи `schedules` — атомарные SQL-мутации, файловый лок не создаётся | `false` |
 
 File-based флаги (`events.dedupStore: file`, `scheduler.leaderElection: file`,
