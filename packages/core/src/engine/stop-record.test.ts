@@ -1,5 +1,5 @@
 /**
- * PROP-143: общий писатель durable-записи причины остановки
+ * ADR-150: общий писатель durable-записи причины остановки
  * (`engine/stop-record.ts`).
  *
  * Контракты:
@@ -23,7 +23,7 @@ import { EventBus } from '../events/bus.js';
 import { STOP_MESSAGE_TYPE } from './stop-reason.js';
 import { appendStopRecord, hasStopRecord } from './stop-record.js';
 
-describe('appendStopRecord (PROP-143)', () => {
+describe('appendStopRecord (ADR-150)', () => {
   let tmpDir: string;
   let sessionManager: SessionManager;
   let eventBus: EventBus;

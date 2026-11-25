@@ -10,7 +10,7 @@
  *    LLM-вызовом без нового пользовательского ввода;
  *  - третий обрезанный ответ подряд — исход `output_limit`: финальный текст
  *    `session.output_limit_exhausted`, статус сообщения `limit`,
- *    durable-запись причины остановки (PROP-143);
+ *    durable-запись причины остановки (ADR-150);
  *  - обычный ответ (`end_turn`) не затронут;
  *  - обрезанный ответ **с** вызовами инструментов продолжением не считается
  *    (серия не растёт) — обрезанный tool-call отдельная задача;
@@ -282,7 +282,7 @@ describe('ChatOrchestrator — продолжение после лимита в
     expect(final?.metadata?.status).toBe('limit');
     expect(final?.metadata?.i18n).toMatchObject({ key: 'session.output_limit_exhausted' });
 
-    // PROP-143: durable-причина остановки — `output_limit`.
+    // ADR-150: durable-причина остановки — `output_limit`.
     const records = stopRecords(all);
     expect(records).toHaveLength(1);
     expect(records[0]!.metadata).toMatchObject({ reason: 'output_limit' });

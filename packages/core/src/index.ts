@@ -30,7 +30,7 @@ export type {
 export { parseTtl, startEphemeralSweeper, DEFAULT_EPHEMERAL_SWEEP_INTERVAL_MS } from './sessions/ephemeral.js';
 export { computeSessionStats, MAX_SUBAGENT_DEPTH } from './sessions/stats.js';
 export type { SessionStatsDeps } from './sessions/stats.js';
-// PROP-142 §3: бюджет автовосстановления прерванных ходов (попытки + crash-loop).
+// ADR-149: бюджет автовосстановления прерванных ходов (попытки + crash-loop).
 export {
   evaluateRecovery,
   recordRecoveryAttempt,
@@ -42,7 +42,7 @@ export type {
   RecoveryDecision,
   RecoveryDenyReason,
 } from './sessions/recovery.js';
-// PROP-142 §3: планировщик автовосстановления при старте инстанса (boot) —
+// ADR-149: планировщик автовосстановления при старте инстанса (boot) —
 // чистый модуль: решение по списку сессий и бюджету, без доступа к хранилищу.
 export {
   planBootRecovery,
@@ -368,12 +368,12 @@ export type { ExecutionEnvironmentKind } from './engine/context/index.js';
 
 export { ChatOrchestrator } from './engine/orchestrator.js';
 export type { OrchestratorOptions, ProcessMessageResult, ModelPricing, PermissionGrantTrigger } from './engine/orchestrator.js';
-// PROP-143: причина остановки хода — нормализованный код, конверт и
+// ADR-150: причина остановки хода — нормализованный код, конверт и
 // durable-запись служебного сообщения в истории (точки записи подключают
 // модуль позже).
 export { STOP_MESSAGE_TYPE, renderStopEnvelope, buildStopRecord } from './engine/stop-reason.js';
 export type { StopReason, StopRecordInput } from './engine/stop-reason.js';
-// PROP-143: общий писатель durable-записи причины остановки (идемпотентно,
+// ADR-150: общий писатель durable-записи причины остановки (идемпотентно,
 // с обфускацией тела и публикацией `message.added`).
 export { appendStopRecord, hasStopRecord } from './engine/stop-record.js';
 export type { AppendStopRecordOptions } from './engine/stop-record.js';
@@ -422,7 +422,7 @@ export {
   buildSubagentNotification,
   buildProcessNotification,
   createBackgroundParentNotifier,
-  // PROP-143: durable-запись о прогоне, потерянном при рестарте (сессия-владелец).
+  // ADR-150: durable-запись о прогоне, потерянном при рестарте (сессия-владелец).
   appendLostRunRecords,
   processLogPath,
   PROCESS_LOG_DIR,

@@ -9,7 +9,7 @@
 > [PROP-068](./prop-068-skills-agents-registry.md),
 > [ADR-069](./adr-069-project-instructions-agents-md.md),
 > [ADR-023](./adr-023-configuration.md), [ADR-029](./adr-029-granular-permissions.md),
-> [PROP-065](./prop-065-ui-docs-plan-todo.md), [PROP-067](./prop-067-org-guidelines-defaults.md).
+> [PROP-067](./prop-067-org-guidelines-defaults.md).
 
 **Решение:** дать Synth **продуктовый механизм стандарта документации**: набор скиллов, шаблонов и
 линтеров, задающих структуру и стиль документов (`README`, `docs/`, ADR, `CHANGELOG`, комментарии),
@@ -115,8 +115,8 @@
   уровень правил.
 - [ADR-023](./adr-023-configuration.md) «Конфигурация» — где включается стандарт/линтер.
 - [ADR-029](./adr-029-granular-permissions.md) «Гранулярные permissions» — гейтинг doc-скиллов.
-- [PROP-065](./prop-065-ui-docs-plan-todo.md) «Просмотр документации… в UI» — viewer как потребитель
-  отрендеренной документации.
+- [ADR-130](./adr-130-plan-journal-work-panel.md) «Рабочая панель плана, ToDo, журнала» — Markdown-viewer
+  как потребитель отрендеренной документации.
 - [PROP-067](./prop-067-org-guidelines-defaults.md) «Орг-гайдлайны → дефолты инстанса» — источник
   организационных стандартов.
 - [ADR-030](./adr-030-hooks-agent-events.md) «Hooks» — возможная точка авто-проверки.

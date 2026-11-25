@@ -172,7 +172,7 @@ describe('handleLlmFailure', () => {
     // best-effort оценка usage: promptChars/4 и content.length/4
     expect(input.usage).toMatchObject({ inputTokens: 10, outputTokens: 2, totalTokens: 12 });
     // Assistant-сообщения об ошибке нет — только user-реплика и служебная
-    // запись причины остановки (PROP-143: причина стала durable).
+    // запись причины остановки (ADR-150: причина стала durable).
     const messages = (await sessionManager.getSession(sessionId))!.messages;
     expect(messages.filter((m) => m.role === MessageRole.ASSISTANT)).toHaveLength(0);
     expect(messages).toHaveLength(2);
@@ -330,7 +330,7 @@ describe('handleLlmFailure', () => {
 
     expect(result).toMatchObject({ errorType: 'auth_error', canRetry: false });
     // Assistant-сообщения нет; служебная запись причины остановки — есть
-    // (PROP-143) и не зависит от необязательных deps.
+    // (ADR-150) и не зависит от необязательных deps.
     const messages = (await sessionManager.getSession(sessionId))!.messages;
     expect(messages.filter((m) => m.role === MessageRole.ASSISTANT)).toHaveLength(0);
     expect(messages.find((m) => m.metadata?.type === STOP_MESSAGE_TYPE)?.metadata?.reason)

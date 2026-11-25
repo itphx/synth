@@ -735,7 +735,7 @@ describe('BackgroundRunService — восстановление при стар�
     await service.finish(done.id, { status: 'completed', summary: 'ok' });
 
     const recovered = await service.recoverOnStart();
-    // Контракт — массив переведённых записей (PROP-143 §4 п.3).
+    // Контракт — массив переведённых записей (ADR-150 п.3).
     expect(recovered).toHaveLength(1);
     expect(recovered[0]!.id).toBe(running.id);
     expect(recovered[0]!.status).toBe('orphaned');

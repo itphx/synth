@@ -33,7 +33,7 @@ export function classifyLlmError(errMsg: string): string {
   // openai: `Bad request: {"detail":"no user query found in messages"}`,
   // ollama: `Ollama bad request: ...`). Это тупик tool-цепочки, не ретраится.
   if (lower.includes('no user query found in messages')) return 'no_user_query';
-  // Квота/биллинг провайдера (PROP-143 §5): исчерпан лимит тарифа — повтор
+  // Квота/биллинг провайдера (ADR-150): исчерпан лимит тарифа — повтор
   // не помогает, нужен другой план/ключ. Проверка ДО `rate_limit`: тексты
   // вида «billing limit reached» иначе ушли бы в rate_limit, а
   // «insufficient_quota» — в unknown (recoverable) с бесполезными ретраями.
@@ -108,7 +108,7 @@ const UNRECOVERABLE_TYPES = [
   'auth_error', 'remote_auth_expired', 'model_not_found', 'context_length',
   'provider_not_found', 'validation', 'no_user_query',
   // Квота провайдера: лимит тарифа исчерпан, повтор всё равно откажет
-  // (PROP-143 §5). Тип невосстановим **по списку типов**, а не по
+  // (ADR-150). Тип невосстановим **по списку типов**, а не по
   // подстрочной проверке — текст ошибки у разных провайдеров разный.
   'quota_exceeded',
   // Ответ сжатия остался обрезанным лимитом вывода даже после shorten-повтора:

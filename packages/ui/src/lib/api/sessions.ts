@@ -282,7 +282,7 @@ export interface BackgroundSessionResponse {
 }
 
 /**
- * PROP-142 §2: тело `POST /sessions/:id/resume-subagent` — необязательные
+ * ADR-149: тело `POST /sessions/:id/resume-subagent` — необязательные
  * указания продолжения дочерней сессии.
  *
  * Пустое тело — «никаких указаний» (прежнее поведение). Поля приходят
@@ -298,7 +298,7 @@ export interface SubagentResumeBody {
 }
 
 /**
- * Статус ручного повтора восстановления (PROP-142 §3.7,
+ * Статус ручного повтора восстановления (ADR-149,
  * `POST /sessions/:id/recovery/retry`).
  *
  * - `started` — восстановление запущено (дочерняя сессия саб-агента);
@@ -308,7 +308,7 @@ export interface SubagentResumeBody {
  */
 export type RecoveryRetryStatus = 'started' | 'resumed' | 'queued' | 'nothing_to_resume'
 
-/** Ответ `POST /sessions/:id/recovery/retry` (PROP-142 §3.7). */
+/** Ответ `POST /sessions/:id/recovery/retry` (ADR-149). */
 export interface RecoveryRetryResponse {
   status: RecoveryRetryStatus
   /** Id потока продолженного хода (для `resumed`). */
@@ -772,7 +772,7 @@ export const sessionsApi = {
 
   // API v2: возобновить прерванную/ошибочную дочернюю сессию саб-агента (202, выполнение фоновое)
   //
-  // PROP-142 §2: тело необязательно — `{prompt?, model?, provider?}` (указания
+  // ADR-149: тело необязательно — `{prompt?, model?, provider?}` (указания
   // продолжения: текст реплики ребёнку и новая пара прогона). Без тела запрос
   // уходит как раньше — «никаких указаний» (старый сервер тело не понимает,
   // поэтому пустое тело не шлём — совместимость).
@@ -791,7 +791,7 @@ export const sessionsApi = {
     })
   },
 
-  // PROP-142 §3.7: ручной повтор восстановления после терминализации хода
+  // ADR-149: ручной повтор восстановления после терминализации хода
   // (`POST /sessions/:id/recovery/retry`).
   //
   // Ответ: 202 `{status:'started'|'resumed'|'queued'}` — восстановление

@@ -131,7 +131,7 @@ describe('SubagentResumeBar (B8: плашка в дочерней сессии �
     expect(synthApi.stopGeneration).not.toHaveBeenCalled()
   })
 
-  // PROP-143: durable-запись остановки (`metadata.type='execution_stopped'`).
+  // ADR-150: durable-запись остановки (`metadata.type='execution_stopped'`).
   // Плашка — только действие: причину уже показывает служебный блок в ленте,
   // поэтому её текст здесь не дублируется.
   it('execution_stopped (provider_error) → «Продолжить», тон сбоя, без текста причины', async () => {

@@ -76,7 +76,7 @@ export const ENGINE_MESSAGE_KEYS = [
   'task.background_disabled',
   'task.resume_foreign_child',
   'task.resume_child_busy',
-  // PROP-142 §1–§2: доставка сообщения идущему сабагенту и продолжение с
+  // ADR-149–§2: доставка сообщения идущему сабагенту и продолжение с
   // новыми указаниями.
   'task.agent_switch_unsupported',
   'task.continuation_prompt_required',
@@ -357,7 +357,7 @@ export const ENGINE_MESSAGE_KEYS = [
   // Ответ остался обрезанным лимитом вывода (`max_tokens` исчерпан): повтор
   // того же запроса бессмыслен — нужен бо́льший лимит/меньший объём.
   'router.output_limit',
-  // --- Остановка хода: durable-запись причины (PROP-143) ---
+  // --- Остановка хода: durable-запись причины (ADR-150) ---
   'stop.steps_limit',
   'stop.context_budget',
   'stop.stopped_by_user',

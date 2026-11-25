@@ -214,7 +214,7 @@ function makeConfig(over: Partial<SubagentRunConfig> & { extra: TaskExtra }): Su
 }
 
 /**
- * Durable-записи причины остановки (PROP-143) в истории сессии:
+ * Durable-записи причины остановки (ADR-150) в истории сессии:
  * служебные `user`-сообщения с маркером `metadata.type='execution_stopped'`.
  */
 function stopRecords(messages: Message[]): Message[] {
@@ -223,7 +223,7 @@ function stopRecords(messages: Message[]): Message[] {
 
 /**
  * Служебные сообщения повтора пустого ответа в истории ребёнка
- * (`metadata.type='empty_response_notice'`, ADR-041 × PROP-143).
+ * (`metadata.type='empty_response_notice'`, ADR-041 × ADR-150).
  */
 function emptyNotices(messages: Message[]): Message[] {
   return messages.filter((m) => m.metadata?.type === 'empty_response_notice');
@@ -268,7 +268,7 @@ describe('run-cycle — успешное завершение без дочер�
   });
 
   it('пустой финальный ответ → провал прогона с диагностикой task.empty_response', async () => {
-    // ADR-041 × PROP-143: пустой финал больше **не** успех. Раньше здесь
+    // ADR-041 × ADR-150: пустой финал больше **не** успех. Раньше здесь
     // проверялось `isError === false` — пустой ответ молча превращался в
     // плейсхолдер со статусом `completed`, и сбой модели (или исчерпанный
     // бюджет вывода) диагностировался как нормальное завершение. Новый
@@ -344,7 +344,7 @@ describe('run-cycle — успешное завершение без дочер�
   });
 });
 
-describe('run-cycle — пустой финальный ответ модели (ADR-041 × PROP-143)', () => {
+describe('run-cycle — пустой финальный ответ модели (ADR-041 × ADR-150)', () => {
   it('нет текста и нет tool-call\'ов → task.empty_response + empty_response в metadata + stop-record empty', async () => {
     const parent = await sessionManager.createSession({ title: 'P' });
     const child = await sessionManager.createSession({ title: 'C', parentId: parent.id, sessionOrigin: 'subagent' });
@@ -376,7 +376,7 @@ describe('run-cycle — пустой финальный ответ модели 
     expect(final.metadata!.status).toBe('error');
     expect((final.metadata!.i18n as { key?: string }).key).toBe('task.empty_response');
 
-    // PROP-143: durable-причина остановки — `empty`.
+    // ADR-150: durable-причина остановки — `empty`.
     const stops = stopRecords(saved.messages);
     expect(stops).toHaveLength(1);
     expect(stops[0]!.metadata!.reason).toBe('empty');
@@ -2106,7 +2106,7 @@ describe('run-cycle — hooks (ADR-030)', () => {
     expect(result.content).toContain('<status>error</status>');
 
     const saved = (await sessionManager.getSession(child.id))!;
-    // PROP-143: вместо сообщения `role: 'error'` — durable-запись причины
+    // ADR-150: вместо сообщения `role: 'error'` — durable-запись причины
     // остановки (`provider_error`) в истории ребёнка.
     const stops = stopRecords(saved.messages);
     expect(stops).toHaveLength(1);
@@ -2464,7 +2464,7 @@ describe('run-cycle — отмена', () => {
     expect(result.metadata!.stopped_by).toBe('user');
     expect(result.metadata!.interrupted).toBe(true);
 
-    // В истории ребёнка — durable-запись причины остановки (PROP-143).
+    // В истории ребёнка — durable-запись причины остановки (ADR-150).
     const saved = (await sessionManager.getSession(child.id))!;
     const stops = stopRecords(saved.messages);
     expect(stops).toHaveLength(1);
@@ -3889,14 +3889,14 @@ describe('run-cycle — маркер currentStream без сдвига updatedAt
 });
 
 /**
- * PROP-143: durable-запись причины остановки прогона саб-агента.
+ * ADR-150: durable-запись причины остановки прогона саб-агента.
  *
  * Запись живёт в истории **дочерней** сессии: служебное `user`-сообщение с
  * маркером `metadata.type='execution_stopped'`, машиночитаемым `reason` и
  * конвертом `<execution_stopped …>`. Записи заменяют прежние маркеры
  * (`role: 'error'`, INFO «Task stopped by the user»).
  */
-describe('run-cycle — durable-запись причины остановки (PROP-143)', () => {
+describe('run-cycle — durable-запись причины остановки (ADR-150)', () => {
   it('ошибка провайдера: ровно одна запись provider_error (error_type/attempts/retryable + текст ошибки)', async () => {
     const parent = await sessionManager.createSession({ title: 'P' });
     const child = await sessionManager.createSession({ title: 'C', parentId: parent.id, sessionOrigin: 'subagent' });
@@ -4146,7 +4146,7 @@ describe('run-cycle — durable-запись причины остановки (
 });
 
 /**
- * PROP-142 §3: сброс бюджета автовосстановления дочерней сессии.
+ * ADR-149: сброс бюджета автовосстановления дочерней сессии.
  *
  * Durable-счётчик `status.recovery` живёт в метаданных сессии. Успешный
  * финал прогона ребёнка закрывает ход — «попытки на ход» не должны копиться
@@ -4154,7 +4154,7 @@ describe('run-cycle — durable-запись причины остановки (
  * ребёнка упёрлось бы в бюджет). Провал/отмена хода не закрывают — счётчик
  * остаётся.
  */
-describe('run-cycle — сброс бюджета автовосстановления ребёнка (PROP-142 §3)', () => {
+describe('run-cycle — сброс бюджета автовосстановления ребёнка (ADR-149)', () => {
   /** Отметка о попытке автовосстановления в метаданных ребёнка. */
   async function markRecoveryAttempt(sessionId: string, attempts = 2): Promise<void> {
     await sessionManager.mutateMeta(sessionId, (meta) => {

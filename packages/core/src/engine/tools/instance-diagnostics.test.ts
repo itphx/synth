@@ -573,7 +573,7 @@ describe('synth_session_inspect: снимок сессии', () => {
     expect(snapshotOf(result).approvals).toBeNull();
   });
 
-  it('stop_reason — последняя durable-запись execution_stopped (PROP-143)', async () => {
+  it('stop_reason — последняя durable-запись execution_stopped (ADR-150)', async () => {
     // Нижняя запись (реальный производитель `buildStopRecord`) перекрыта верхней:
     // снимок отдаёт **последнюю** причину остановки.
     const real = buildStopRecord({ reason: 'steps_limit', turnId: 'turn-1' });

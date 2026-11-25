@@ -60,13 +60,13 @@ import {
   BackgroundRunService,
   startBackgroundRunPruner,
   createBackgroundParentNotifier,
-  // PROP-143: durable-запись о прогоне, потерянном при рестарте.
+  // ADR-150: durable-запись о прогоне, потерянном при рестарте.
   appendLostRunRecords,
-  // PROP-142 §3: бюджет автовосстановления + планировщик boot-восстановления.
+  // ADR-149: бюджет автовосстановления + планировщик boot-восстановления.
   recordRecoveryAttempt,
   planBootRecovery,
   resolveRecoveryBudget,
-  // PROP-143: durable-запись причины остановки хода (след отказа по бюджету).
+  // ADR-150: durable-запись причины остановки хода (след отказа по бюджету).
   appendStopRecord,
   // PROP-097 (блок 5b): сервис фоновых шелл-процессов + retention логов.
   ProcessService,
@@ -946,7 +946,7 @@ export async function createStandaloneDeps(
         `[background] восстановление фоновых прогонов не удалось: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    // PROP-143 §4 п.3: факт прерывания возвращается в историю сессии-владельца
+    // ADR-150 п.3: факт прерывания возвращается в историю сессии-владельца
     // (durable-запись `execution_stopped`) — иначе о потере прогона знает только
     // реестр, а не человек/родитель. Ход не запускается — только дозапись.
     if (recovered.length) {
@@ -1018,11 +1018,11 @@ export async function createStandaloneDeps(
   // успел умереть, а живые маркеры работающего процесса не были сняты.
   // В деградации хранилище read-only — ничего не пишем и не запускаем.
   //
-  // PROP-142 §3: автовосстановление — **под бюджетом** (попытки на ход +
+  // ADR-149: автовосстановление — **под бюджетом** (попытки на ход +
   // детект crash-loop). Секция `recovery` конфига (`shared/config/types.ts`).
   const recoveryBudget = resolveRecoveryBudget(config);
   /**
-   * Отказ по бюджету автовосстановления: след в истории (PROP-143) —
+   * Отказ по бюджету автовосстановления: след в истории (ADR-150) —
    * durable-запись `execution_stopped` с причиной `orphaned`. Запись
    * идемпотентна по `dedupeKey` (ход/сессия), ошибка записи не ломает boot.
    */
@@ -1058,7 +1058,7 @@ export async function createStandaloneDeps(
               status: 'stopped',
             });
             eventBus.publish(r.sessionId, 'session.updated', { session_id: r.sessionId });
-            // PROP-142 §3: план восстановления — вид сессии (основная/дочерняя)
+            // ADR-149: план восстановления — вид сессии (основная/дочерняя)
             // и бюджет попыток/crash-loop. Одна сессия не должна ломать boot.
             try {
               const session = await sessionManager.getSession(r.sessionId);
@@ -1086,7 +1086,7 @@ export async function createStandaloneDeps(
               if (plan.action === 'resume-child') {
                 // Дочерняя сессия (саб-агент): её цикл ведёт родитель — процессор
                 // очереди не создаём (у ребёнка нет своей очереди), возобновляем
-                // через цикл саб-агента (PROP-142 §3).
+                // через цикл саб-агента (ADR-149).
                 await recordRecoveryAttempt(sessionManager, r.sessionId);
                 try {
                   await orchestrator.startSubagentResume(r.sessionId);
@@ -1136,7 +1136,7 @@ export async function createStandaloneDeps(
               if (s.pendingMessages.length === 0) continue;
               queueCandidates += 1;
               try {
-                // PROP-142 §3: бюджет автовосстановления — до любых действий
+                // ADR-149: бюджет автовосстановления — до любых действий
                 // (в т.ч. `queue.stalled`): при отказе очередь не трогаем, след
                 // в истории оставляем.
                 const plan = planBootRecovery({

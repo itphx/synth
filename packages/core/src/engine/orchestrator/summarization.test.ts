@@ -1061,7 +1061,7 @@ describe('handleSummarization', () => {
     const stored = (await sessionManager.getSession(sessionId))!;
     expect(stored.messages.some((m) => m.role === MessageRole.SUMMARY)).toBe(false);
 
-    // PROP-143: durable-причина остановки — `output_limit`, не `provider_error`.
+    // ADR-150: durable-причина остановки — `output_limit`, не `provider_error`.
     const stop = stored.messages.find((m) => m.metadata?.type === 'execution_stopped');
     expect(stop).toBeDefined();
     expect(stop!.metadata).toMatchObject({

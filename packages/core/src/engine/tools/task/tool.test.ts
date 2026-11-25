@@ -70,7 +70,7 @@ function makeProvider(content = 'mock response') {
 /**
  * Провайдер с пошаговым сценарием: `contents[i]` — ответ i-го вызова (последний
  * повторяется). Нужен, чтобы отличить первый проход прогона от прохода
- * дренажа очереди (PROP-142 §1).
+ * дренажа очереди (ADR-149).
  */
 function makeScriptedProvider(contents: string[]) {
   let calls = 0;
@@ -921,7 +921,7 @@ describe('task/tool.ts — продолжение ребёнка через task
     expect(result.content).toContain('resumed answer');
     expect(chatAsync).toHaveBeenCalledTimes(1);
 
-    // В историю ребёнка добавлено продолжение с текстом (PROP-142 §2) и ответ
+    // В историю ребёнка добавлено продолжение с текстом (ADR-149) и ответ
     // саб-агента.
     const saved = (await sessionManager.getSession(child.id))!;
     const continuation = saved.messages.find((m) => m.metadata?.continuation === true);
@@ -1164,11 +1164,11 @@ describe('task/tool.ts — продолжение ребёнка через task
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// PROP-142 §1–§2: доставка сообщения **занятому** ребёнку (`delivery`) и
+// ADR-149–§2: доставка сообщения **занятому** ребёнку (`delivery`) и
 // продолжение с новыми указаниями (`prompt`, `model`/`provider`).
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('task/tool.ts — PROP-142: доставка занятому ребёнку и продолжение с указаниями', () => {
+describe('task/tool.ts — ADR-149: доставка занятому ребёнку и продолжение с указаниями', () => {
   let dir: string;
   let sessionManager: SessionManager;
   let parent: Session;
@@ -1452,7 +1452,7 @@ describe('task/tool.ts — PROP-142: доставка занятому ребё�
     expect(saved.pendingMessages ?? []).toHaveLength(0);
   });
 
-  it('свободный ребёнок + prompt: сообщение из очереди уходит в историю, ребёнок делает второй проход (PROP-142 §1)', async () => {
+  it('свободный ребёнок + prompt: сообщение из очереди уходит в историю, ребёнок делает второй проход (ADR-149)', async () => {
     const child = await sessionManager.createSession({
       title: 'C',
       parentId: parent.id,
@@ -1506,12 +1506,12 @@ describe('task/tool.ts — PROP-142: доставка занятому ребё�
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// PROP-142 §1: `background: true` вместе с `task_id` — «продолжить, но не
+// ADR-149: `background: true` вместе с `task_id` — «продолжить, но не
 // ждать». Свободный ребёнок уходит в фоновый прогон: запись в реестре,
 // `{status:'running'}`, родительский ход не блокируется, итог — уведомлением.
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('task/tool.ts — PROP-142: продолжение ребёнка в фоне (background + task_id)', () => {
+describe('task/tool.ts — ADR-149: продолжение ребёнка в фоне (background + task_id)', () => {
   let dir: string;
   let sessionManager: SessionManager;
   let parent: Session;

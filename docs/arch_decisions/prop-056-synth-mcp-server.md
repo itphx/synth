@@ -7,7 +7,7 @@
 > `~/dev/aic/t11` (`synth-mcp-tools`, `synth-mcp-git`) — только чтение.
 > **Связано:** [ADR-017](./adr-017-api-v2-hono.md), [ADR-024](./adr-024-eventhub-transport.md),
 > [ADR-029](./adr-029-granular-permissions.md), [ADR-036](./adr-036-llm-gateway.md),
-> [ADR-126](./adr-126-input-surface-commands-mentions-snippets.md), [PROP-048](./prop-048-self-help-skills-admin-mcp.md),
+> [ADR-126](./adr-126-input-surface-commands-mentions-snippets.md), [ADR-131](./adr-131-self-management-tools.md),
 > [ADR-052](./adr-052-public-api-platform.md), [ADR-089](./adr-089-external-events-automation.md).
 
 **Решение:** отдать возможности Synth **внешним агентам** (opencode, hermes, Claude Code и др.) через
@@ -73,7 +73,7 @@ hermes и т.п.) — с подключением stdio/HTTP и передаче
 
 ### 6. Связь с self-help / admin-MCP
 
-[PROP-048](./prop-048-self-help-skills-admin-mcp.md) описывает read-only status-MCP и deploy-тулы для
+Остаток [ADR-131](./adr-131-self-management-tools.md) — read-only status-MCP и deploy-тулы для
 администрирования Synth. PROP-056 — общий контракт MCP-сервера; admin-MCP — его гейтинговый частный
 случай (ADMIN).
 
@@ -108,7 +108,7 @@ hermes и т.п.) — с подключением stdio/HTTP и передаче
 - [ADR-036](./adr-036-llm-gateway.md) «LLM Gateway» — безопасность LLM-вызовов через MCP.
 - [ADR-126](./adr-126-input-surface-commands-mentions-snippets.md) «Скиллы и slash-команды» — формат скиллов для
   внешних агентов.
-- [PROP-048](./prop-048-self-help-skills-admin-mcp.md) «Self-help скиллы и admin-MCP» — admin-частный
+- [ADR-131](./adr-131-self-management-tools.md) «Self-management инструменты инстанса и MCP» — admin-частный
   случай MCP-сервера.
 - [ADR-052](./adr-052-public-api-platform.md) «Публичная API-платформа» — токены/скоупы внешних
   потребителей.

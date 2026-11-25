@@ -1,5 +1,5 @@
 /**
- * Тесты дренажа очереди дочерней сессии (PROP-142 §3):
+ * Тесты дренажа очереди дочерней сессии (ADR-149):
  * `runSubagentWithQueueDrain` — прогон саб-агента + **ровно один** проход
  * продолжения, если в очереди ребёнка (`pendingMessages`) лежит доставленное
  * сообщение.
@@ -195,7 +195,7 @@ async function makeParentAndChild(): Promise<{ parentId: string; childId: string
   return { parentId: parent.id, childId: child.id };
 }
 
-describe('run-cycle — дренаж очереди дочерней сессии (PROP-142 §3)', () => {
+describe('run-cycle — дренаж очереди дочерней сессии (ADR-149)', () => {
   it('успешный прогон + сообщение в очереди: ровно один проход продолжения', async () => {
     const { parentId, childId } = await makeParentAndChild();
     await sessionManager.addPendingMessage(childId, pendingUserMessage('уточнение'));

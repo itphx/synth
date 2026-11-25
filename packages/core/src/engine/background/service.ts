@@ -412,7 +412,7 @@ export class BackgroundRunService {
    * @returns записи **после** перевода (`status: 'orphaned'`, summary
    *          `interrupted by restart`) — их переведено в этом вызове. Нужны
    *          вызывающему для лога и durable-записи в историю сессии-владельца
-   *          (PROP-143 §4 п.3): родитель/человек должен видеть, что
+   *          (ADR-150 п.3): родитель/человек должен видеть, что
    *          исполнение прервано рестартом, а не только запись в реестре.
    */
   async recoverOnStart(): Promise<BackgroundRunRecord[]> {

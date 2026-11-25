@@ -206,7 +206,7 @@ describe('buildStandaloneOptions', () => {
     expect(options.backgroundConfig).toMatchObject({ enabled: false, maxRunsPerSession: 3 });
     expect(options.agentsConfig?.subagentMaxInputTokens).toBe(12_000);
     expect(options.limitsConfig?.sessionOpsPerMinute).toBe(5);
-    // PROP-142 §3: бюджет автовосстановления доезжает до standalone-опций.
+    // ADR-149: бюджет автовосстановления доезжает до standalone-опций.
     expect(options.recoveryConfig).toMatchObject({
       autoResume: false,
       maxAttempts: 5,

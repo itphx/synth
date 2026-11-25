@@ -304,7 +304,7 @@ function askTimeoutSource(
   return 'default';
 }
 
-/** Последняя durable-запись причины остановки хода (PROP-143) — метаданные. */
+/** Последняя durable-запись причины остановки хода (ADR-150) — метаданные. */
 function stopReasonOf(session: Session): Record<string, unknown> | null {
   for (let index = session.messages.length - 1; index >= 0; index -= 1) {
     const message = session.messages[index]!;

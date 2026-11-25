@@ -1034,11 +1034,11 @@ export const backgroundConfigSchema = z.object({
   retentionDays: z.number().int().default(7),
 });
 
-// --- Автовосстановление прерванных ходов (PROP-142 §3) ---
+// --- Автовосстановление прерванных ходов (ADR-149) ---
 
 /**
  * Секция `recovery` — бюджет автовосстановления прерванных ходов после
- * рестарта инстанса (PROP-142 §3).
+ * рестарта инстанса (ADR-149).
  *
  * - `autoResume` — мастер-выключатель автовосстановления: при `false` инстанс
  *   не возобновляет прерванные ходы сам (деградация к «терминализировать»);
@@ -2198,7 +2198,7 @@ export type SshConfig = z.infer<typeof sshConfigSchema>;
 export type QuestionsConfig = z.infer<typeof questionsConfigSchema>;
 /** Этап 1 roadmap 0.13 (блок 4): секция `background` (реестр фоновых прогонов). */
 export type BackgroundConfig = z.infer<typeof backgroundConfigSchema>;
-/** PROP-142 §3: секция `recovery` (бюджет автовосстановления прерванных ходов). */
+/** ADR-149: секция `recovery` (бюджет автовосстановления прерванных ходов). */
 export type RecoveryConfig = z.infer<typeof recoveryConfigSchema>;
 /** Секция `agents` — предохранители прогонов агентов. */
 export type AgentsConfig = z.infer<typeof agentsConfigSchema>;

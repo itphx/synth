@@ -1,5 +1,5 @@
 /**
- * PROP-143: durable-запись о фоновом прогоне, потерянном при рестарте
+ * ADR-150: durable-запись о фоновом прогоне, потерянном при рестарте
  * (`engine/background/lost-records.ts`).
  *
  * Проверяется:
@@ -35,7 +35,7 @@ function makeRecord(overrides: Partial<BackgroundRunRecord> & { id: string; sess
   };
 }
 
-describe('appendLostRunRecords (PROP-143)', () => {
+describe('appendLostRunRecords (ADR-150)', () => {
   let tmpDir: string;
   let sessionManager: SessionManager;
   let eventBus: EventBus;

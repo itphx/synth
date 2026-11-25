@@ -207,12 +207,12 @@ export function ChatTab({ tab }: ChatTabProps) {
     : null
 
   /**
-   * B8 + PROP-143: причина остановки дочерней сессии → плашка «Продолжить».
+   * B8 + ADR-150: причина остановки дочерней сессии → плашка «Продолжить».
    *
    * Два источника:
    *  1. Последнее сообщение — ошибка (`role='error'` / `metadata.error`) —
    *     прежний контракт (ядро писало ошибку сообщением).
-   *  2. Последнее сообщение — durable-запись остановки (PROP-143,
+   *  2. Последнее сообщение — durable-запись остановки (ADR-150,
    *     `metadata.type='execution_stopped'`): причина — в `metadata.reason`,
    *     тип ошибки провайдера — в `metadata.error_type`.
    */
@@ -325,7 +325,7 @@ export function ChatTab({ tab }: ChatTabProps) {
         if (agentsResp) agentsRef.current = agentsResp.agents
 
         if (session) {
-          // Сессия на месте — ввод доступен (даже для дочерней: PROP-142).
+          // Сессия на месте — ввод доступен (даже для дочерней: ADR-149).
           setSessionUnavailable(false)
           // Кладём актуальные данные сессии (включая mode) в стор —
           // иначе PlanActModeToggle не увидит mode и покажет дефолт 'act'.

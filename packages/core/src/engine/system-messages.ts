@@ -146,7 +146,7 @@ export const SYSTEM_MESSAGES = {
     'Session {id} is not a subagent session of the current session — it cannot be continued from here',
   'task.resume_child_busy':
     'Session {id} is busy or already running — it cannot be continued right now',
-  // PROP-142 §1–§2: доставка сообщения идущему сабагенту и продолжение с
+  // ADR-149–§2: доставка сообщения идущему сабагенту и продолжение с
   // новыми указаниями.
   'task.agent_switch_unsupported':
     'Cannot switch the subagent type of an existing child session ({current} → {requested}); start a new task instead',
@@ -490,7 +490,7 @@ export const SYSTEM_MESSAGES = {
   'router.escalation': 'Escalated to {provider}/{model}: {reason}',
   'router.context_length_exceeded': 'Context window exceeded',
   'router.rate_limit_exceeded': 'Request rate limit exceeded',
-  // Квота/биллинг провайдера (PROP-143 §5): повтор не помогает — лимит
+  // Квота/биллинг провайдера (ADR-150): повтор не помогает — лимит
   // тарифа исчерпан, нужен другой план/ключ.
   'router.quota_exceeded': 'Provider quota exceeded (billing/plan limit)',
   'router.no_user_query':
@@ -509,7 +509,7 @@ export const SYSTEM_MESSAGES = {
   'router.output_limit':
     'The response was cut off by the output token limit (max_tokens exhausted) — repeating the same request will not help',
 
-  // --- Остановка хода: тело durable-записи причины (PROP-143 §1) ---
+  // --- Остановка хода: тело durable-записи причины (ADR-150) ---
   // Локализованный текст используется, когда у провайдера нет своего текста
   // ошибки (лимит шага, бюджет контекста, рестарт, потеря прогона).
   // Формулировки **нейтральны к типу сессии**: запись причины остановки

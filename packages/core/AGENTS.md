@@ -414,7 +414,7 @@
   принятого сообщения (клиентский `messageId` либо выданный сервером), он же уходит в
   `message.accepted`/`message.delivered`. В гибриде проксируется **только** `202`; ответ старой
   версии сервера → мягкая деградация `202 {messageId, mode:'queue', position:null}`.
-- **Ввод в дочернюю сессию саб-агента запрещён (PROP-142 §1, решение владельца).**
+- **Ввод в дочернюю сессию саб-агента запрещён (ADR-149, решение владельца).**
   Дочерняя сессия (`parentId` + `sessionOrigin: 'subagent'`) — ребёнок агента: её ведёт цикл
   саб-агента, а человек в неё не пишет. `POST /api/v2/sessions/:id/prompt` → **403
   `SUBAGENT_INPUT_BLOCKED`** (`SUBAGENT_INPUT_BLOCKED_CODE` в `@itphx/synth-shared`); любой
@@ -481,7 +481,7 @@
   плашка `stream.error`/`StreamErrorPanel`. Фиксируются `metadata.last_error` на user-реплике,
   расход неудавшегося вызова как aux-вызов `source: 'llm-error'` (`engine/usage-accounting.ts`:
   счётчики сессии + роллап `usage` без `messages`) — один раз, когда повтора уже не будет, и
-  **durable-запись причины остановки** (PROP-143, модули `engine/stop-reason.ts`/`stop-record.ts`). Частичный ответ до
+  **durable-запись причины остановки** (ADR-150, модули `engine/stop-reason.ts`/`stop-record.ts`). Частичный ответ до
   сбоя остаётся обычным ответом (draft `abort`, `metadata.interrupted`, бейдж «Прервано»).
   **Дочерние сессии пишут ту же durable-запись** (`run-cycle.ts`), а не сообщение `role: 'error'`:
   роль `error` больше не создаётся (legacy-записи рендерятся по-старому).
@@ -779,7 +779,7 @@
   window 60 c, ключ — `keyId`) — после `requireAuth`, до роутов; `rateLimitPerMinute`
   ключа, 0/не задан — без лимита, превышение → 429 `RATE_LIMITED` (паритет с backend).
   При старте — `applyBootstrapServiceKeys` (ADR-052/O1: installer-ключи из `security.bootstrapServiceKeys`).
-  **Boot-восстановление (PROP-142):** `deps.ts` применяет план `planBootRecovery` — основные сессии
+  **Boot-восстановление (ADR-149):** `deps.ts` применяет план `planBootRecovery` — основные сессии
   возобновляются процессором очереди, **дочерние — resume-путём саб-агента**
   (`orchestrator.startSubagentResume`, итог родителю), отказ бюджета — терминализация + запись
   причины остановки; `backgroundService.recoverOnStart()` даёт записи `orphaned`, по которым пишутся
@@ -1223,7 +1223,7 @@
   считает цикл**: до `LLM_MAX_ATTEMPTS` (3), перед повтором в историю пишется сервисное сообщение
   `empty_response_notice` (`role: 'user'`, `author: 'System'`, `metadata.type`) с причиной и
   расходом; исчерпание — `status: 'error'`, `<task_result><status>error</status>`, durable stop-reason
-  `empty` (PROP-143). Двойного ретрая нет: провайдерный счётчик для этого класса не расходуется.
+  `empty` (ADR-150). Двойного ретрая нет: провайдерный счётчик для этого класса не расходуется.
   **Обрезанный ответ — продолжение (`output_limit`).** `finish_reason: 'length'` не финализирует
   ход/прогон: срезанный фрагмент сохраняется (в сабагенте — как assistant-префикс, иначе модель
   пишет заново и снова упирается), в историю и в следующий вызов кладётся сервисное сообщение
@@ -1970,7 +1970,7 @@
   `engine/tools/task/*`: `tool.ts` (`taskTool`), `fork.ts` (fork/контекст-режимы ADR-026 +
   permissions), `child-session.ts` (создание/сообщения/события), `run-cycle.ts` (общий
   tool-loop `runSubagent`, используемый и `task-resume.ts`), `prompt.ts`, `args.ts`, `types.ts`;
-  `task.ts` — фасад-реэкспорт. **Управление сабагентом на ходу (PROP-142).** `args.ts` —
+  `task.ts` — фасад-реэкспорт. **Управление сабагентом на ходу (ADR-149).** `args.ts` —
   `prompt`/`subagent_type` обязательны **только без `task_id`**; `delivery: 'steer'|'queue'`
   (default `steer`) применим к занятому ребёнку; `background` работает и с `task_id`. Фоновая ветка
   создаёт запись реестра с `projectId` сессии-владельца (`ctx.projectId` → `startSubagent`): без него
@@ -2369,7 +2369,7 @@
   **цикл саб-агента**, а не провайдерный retry-путь (`SUBAGENT_EMPTY_RESPONSE_MAX_ATTEMPTS`,
   служебное сообщение `empty_response_notice` перед повтором, шаг агента не расходуется);
   пустой финал — не успех: ребёнку статус `error`, родителю `<status>error</status>` + `isError`.
-- `engine/stop-reason.ts`, `engine/stop-record.ts` — PROP-143: **durable причина остановки хода**.
+- `engine/stop-reason.ts`, `engine/stop-record.ts` — ADR-150: **durable причина остановки хода**.
   `stop-reason.ts` — нормализатор (`StopReason = provider_error|steps_limit|context_budget|
   stopped_by_user|denied|empty|internal|restart|orphaned`; `empty` — пустой финал), `buildStopRecord` — служебное `user`-сообщение
   (`author:'System'`, `metadata.type='execution_stopped'`, `reason`/`error_type`/`retryable`/
@@ -2384,7 +2384,7 @@
   `engine/background/lost-records.ts` (`writeLostRunRecords`) — запись `restart`/`orphaned` в историю
   сессии-владельца по результату `recoverOnStart` (дедуп по `background:<run_id>`; потери прогона
   видит и модель, и UI, а не только реестр).
-- `sessions/recovery.ts`, `sessions/recovery-boot.ts` — PROP-142 §3: **бюджет автовосстановления**
+- `sessions/recovery.ts`, `sessions/recovery-boot.ts` — ADR-149: **бюджет автовосстановления**
   прерванных ходов. `recovery.ts` — `evaluateRecovery` (порядок: `autoResume=false` → `disabled`,
   `attempts >= maxAttempts` → `attempts`, метки в окне ≥ `maxRestarts` → `crash_loop`),
   durable-состояние — `session.status.recovery` (попытки помечаются/сбрасываются точечной мутацией
@@ -2935,8 +2935,8 @@
   `storage/contract/background-run-repository.contract.ts`).
   `recoverOnStart()` **возвращает** переведённые записи (`status:'orphaned'`, summary
   `interrupted by restart`) — по ним boot-контур пишет durable-записи `restart` в историю
-  сессий-владельцев (`engine/background/lost-records.ts`, PROP-143) и обновляет реестр; сами
-  прогоны не перезапускаются (LLM-циклы — отдельным путём, PROP-142).
+  сессий-владельцев (`engine/background/lost-records.ts`, ADR-150) и обновляет реестр; сами
+  прогоны не перезапускаются (LLM-циклы — отдельным путём, ADR-149).
   Мастер-выключатель `background.enabled` гейтит **оба** вида фоновой работы:
   `task` (`task.background_disabled`) и `execute_shell` (`process.background_disabled`).
 - `engine/processes/*` — ADR-113 (ADR-111): фоновые шелл-процессы. `service.ts`

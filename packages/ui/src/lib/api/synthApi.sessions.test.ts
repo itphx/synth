@@ -293,7 +293,7 @@ describe('sessionsApi — очередь промпта (прямой fetch)', (
     expect(init.body).toBeUndefined()
   })
 
-  it('resumeSubagent с указаниями: тело — JSON (PROP-142 §2)', async () => {
+  it('resumeSubagent с указаниями: тело — JSON (ADR-149)', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ status: 'running' }))
 
     await synthApi.resumeSubagent('child-1', { prompt: 'продолжай', model: 'gpt-x', provider: 'openai' })

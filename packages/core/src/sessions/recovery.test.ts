@@ -27,7 +27,7 @@ function minutesAgo(minutes: number): string {
   return new Date(NOW.getTime() - minutes * 60_000).toISOString();
 }
 
-describe('evaluateRecovery (PROP-142 §3)', () => {
+describe('evaluateRecovery (ADR-149)', () => {
   it('пустое состояние — автовосстановление разрешено', () => {
     expect(evaluateRecovery(undefined, BASE_CFG, NOW)).toEqual({ allowed: true });
     expect(evaluateRecovery({ attempts: 0, attemptsAt: [] }, BASE_CFG, NOW)).toEqual({
@@ -97,7 +97,7 @@ describe('evaluateRecovery (PROP-142 §3)', () => {
   });
 });
 
-describe('recordRecoveryAttempt / resetRecoveryState (PROP-142 §3)', () => {
+describe('recordRecoveryAttempt / resetRecoveryState (ADR-149)', () => {
   let manager: SessionManager;
   let tmpDir: string;
 

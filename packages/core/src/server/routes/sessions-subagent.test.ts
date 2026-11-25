@@ -65,7 +65,7 @@ function createMockOrchestrator() {
     obfuscateUserMessageForHistory: vi.fn(async (_sid: string, message: Message) => message),
     getPromptInfo: vi.fn().mockResolvedValue({}),
     getModelPricing: vi.fn().mockReturnValue(null),
-    // PROP-142 §1/§3: продолжение дочерней сессии (служебный путь).
+    // ADR-149/§3: продолжение дочерней сессии (служебный путь).
     startSubagentResume: vi.fn().mockResolvedValue({
       status: 'started',
       child_session_id: 'child-1',
@@ -292,7 +292,7 @@ describe('Служебные пути дочерней сессии — запр
   });
 });
 
-describe('POST /api/v2/sessions/:id/recovery/retry (PROP-142 §3.7)', () => {
+describe('POST /api/v2/sessions/:id/recovery/retry (ADR-149)', () => {
   let tmpDir: string;
 
   beforeEach(async () => {

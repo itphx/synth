@@ -1167,7 +1167,7 @@ sequenceDiagram
    историю ребёнка (мусорных сообщений нет).
 2. Терминально после retry: в историю ребёнка — durable-запись `execution_stopped`
    (`role:'user'`, `author:'System'`, `metadata.type='execution_stopped'`), `turn.finished error`,
-   `currentStream` снимается, хук `agent_failed`; отдельной роли `error` больше нет (PROP-143).
+   `currentStream` снимается, хук `agent_failed`; отдельной роли `error` больше нет (ADR-150).
    В открытой дочерней сессии причина видна этим сообщением — для пользователя это центрированный
    **красный** системный блок (`Notice` variant `error`, «Остановлено: <причина> · <модель>») —
    и полосой `SubagentResumeBar` («Продолжить»), а не основной плашкой `StreamErrorPanel`.
@@ -1197,7 +1197,7 @@ sequenceDiagram
 
 Код: `engine/tools/task/run-cycle.ts`, `task/child-session.ts`.
 
-### 8.16 Терминальная причина остановки — durable-запись `execution_stopped` (PROP-143)
+### 8.16 Терминальная причина остановки — durable-запись `execution_stopped` (ADR-150)
 
 1. Запись пишется в историю **той сессии, где произошла остановка** (основной или дочерней),
    один раз за терминальный переход: `role: 'user'`, `author: 'System'` (как `Timer`/`Process`),
@@ -1587,7 +1587,7 @@ sequenceDiagram
    ответ заново и упирается в тот же лимит.
 3. **Предел.** `MAX_OUTPUT_LIMIT_CONTINUATIONS = 2` (серия `MAX_OUTPUT_LIMIT_STREAK = 3` подряд
    обрезанных ответов). На третьем — исход `output_limit`: `session.output_limit_exhausted`,
-   статус сообщения `limit`, durable-запись `reason: 'output_limit'` (PROP-143); в сабагенте —
+   статус сообщения `limit`, durable-запись `reason: 'output_limit'` (ADR-150); в сабагенте —
    `isError: true`, `<task_result><status>error</status><attempts>3</attempts><partial_output>…`
    (собранный текст не теряется).
 4. **Стоимость шага.** Ни продолжение, ни ретрай пустого ответа **не расходуют** шаг агента

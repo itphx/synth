@@ -13,7 +13,7 @@ export interface SubagentSessionError {
   errorType?: string
   error?: string
   /**
-   * PROP-143: причина остановки хода — durable-запись `execution_stopped`
+   * ADR-150: причина остановки хода — durable-запись `execution_stopped`
    * (`metadata.type='execution_stopped'`, причина в `metadata.reason`).
    *
    * Заполняется, когда последнее сообщение дочерней сессии — служебная
@@ -67,7 +67,7 @@ const TONES: Record<StopSeverity, { box: string; text: string; icon: IconName; b
  * Приоритеты отображения:
  *  1. Возобновление идёт (`subagent.resume.started`) → «Возобновление…» + «Стоп».
  *  2. Активный retry внутри resume (`subagent.retry`) → «Повторная попытка N/M через Xс».
- *  3. Последнее сообщение — durable-запись остановки (PROP-143,
+ *  3. Последнее сообщение — durable-запись остановки (ADR-150,
  *     `metadata.type='execution_stopped'`) → плашка **только с действием**:
  *     причина уже показана служебным блоком в ленте, дублировать её текст
  *     здесь не нужно. Кнопка «Продолжить» — по `resumable` таблицы причин

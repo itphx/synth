@@ -515,7 +515,7 @@ describe('saveAssistantMessage / persistToolChain', () => {
     expect(updated.messages[1]!.metadata!.status).toBe('stopped');
   });
 
-  it('PROP-142 §3: успешный финал хода сбрасывает счётчик автовосстановления', async () => {
+  it('ADR-149: успешный финал хода сбрасывает счётчик автовосстановления', async () => {
     const session = await newSession();
     await recordRecoveryAttempt(sessionManager, session.id);
     expect((await sessionManager.getSession(session.id))!.status.recovery).toBeDefined();
@@ -530,7 +530,7 @@ describe('saveAssistantMessage / persistToolChain', () => {
     expect(updated.status.recovery).toBeUndefined();
   });
 
-  it('PROP-142 §3: неуспешный финал (отмена) счётчик восстановления сохраняет', async () => {
+  it('ADR-149: неуспешный финал (отмена) счётчик восстановления сохраняет', async () => {
     const session = await newSession();
     await recordRecoveryAttempt(sessionManager, session.id);
 

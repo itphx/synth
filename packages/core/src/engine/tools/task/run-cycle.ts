@@ -81,7 +81,7 @@ export const SUBAGENT_MAX_ATTEMPTS = LLM_MAX_ATTEMPTS;
 /** Backoff между попытками (единая политика — LLM_RETRY_DELAYS_MS). */
 export const SUBAGENT_RETRY_DELAYS_MS = LLM_RETRY_DELAYS_MS;
 /**
- * Максимум попыток на **пустой финальный ответ** модели (ADR-041 × PROP-143).
+ * Максимум попыток на **пустой финальный ответ** модели (ADR-041 × ADR-150).
  *
  * Отдельный счётчик (не `LLM_MAX_ATTEMPTS` провайдерного пути): пустой ответ —
  * не ошибка транспорта, а результат, который надо диагностировать и попросить
@@ -285,7 +285,7 @@ function todoMetadata(todos: TodoItem[]): Record<string, unknown> {
 }
 
 /**
- * Сброс бюджета автовосстановления дочерней сессии (PROP-142 §3): успешный
+ * Сброс бюджета автовосстановления дочерней сессии (ADR-149): успешный
  * финал прогона закрывает ход ребёнка — «попытки на ход» не должны копиться
  * между прогонами (иначе после нескольких нормальных прогонов автовосстановление
  * ребёнка упёрлось бы в бюджет).
@@ -482,7 +482,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
   const subagentStartedAt = Date.now();
 
   /**
-   * PROP-143: ключ идемпотентности durable-записи причины остановки.
+   * ADR-150: ключ идемпотентности durable-записи причины остановки.
    *
    * Обычно — `streamId` прогона (`extra.streamId`): повторный терминальный
    * статус того же прогона второй записи не добавляет. `streamId` не задан
@@ -492,7 +492,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
   const stopDedupeKey = extra.streamId ?? `subagent-run:${generateId()}`;
 
   /**
-   * PROP-143: durable-запись причины остановки прогона саб-агента.
+   * ADR-150: durable-запись причины остановки прогона саб-агента.
    *
    * Запись живёт в истории **дочерней** сессии — там, где остановка и
    * случилась: без неё факт остановки виден только в tool_result родителя и
@@ -988,7 +988,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
     let reportMissing = false;
     /**
      * Сколько раз за прогон модель вернула **пустой финальный ответ** (нет ни
-     * текста, ни вызовов инструментов) — ADR-041 × PROP-143.
+     * текста, ни вызовов инструментов) — ADR-041 × ADR-150.
      *
      * Счётчик свой (не провайдерный `LLM_MAX_ATTEMPTS`): пустой ответ — не
      * ошибка транспорта, его лечит повтор с диагностикой в диалоге ребёнка.
@@ -1266,7 +1266,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
     };
 
     /**
-     * Служебное сообщение повтора пустого ответа (ADR-041 × PROP-143).
+     * Служебное сообщение повтора пустого ответа (ADR-041 × ADR-150).
      *
      * Молчаливый повтор того же запроса бесполезен: модель повторит и тот же
      * результат. Поэтому перед повтором в диалог ребёнка кладётся
@@ -1277,7 +1277,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
      *
      * Сообщение — служебное (`role: 'user'`, `author: 'System'`,
      * `metadata.type: 'empty_response_notice'`), как запись причины остановки
-     * (PROP-143): оно видно модели и в ленте ребёнка, но не считается репликой
+     * (ADR-150): оно видно модели и в ленте ребёнка, но не считается репликой
      * человека (`sessions/user-messages.ts`). В текст результата для родителя
      * оно **не** попадает — там только причина/диагностика в метаданных.
      *
@@ -1475,11 +1475,11 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         });
       }
 
-      // 2. PROP-143: durable-запись причины остановки (`stopped_by_user`) —
+      // 2. ADR-150: durable-запись причины остановки (`stopped_by_user`) —
       // вместо прежнего INFO-сообщения «Task stopped by the user»: причина
       // остаётся в истории ребёнка после reload и доходит до модели в виде
       // машиночитаемого конверта. Запись идёт **после** частичного ответа
-      // (PROP-143 §«Остаточные технические вопросы»): лента и контекст
+      // (ADR-150 §«Остаточные технические вопросы»): лента и контекст
       // читаются сверху вниз — сначала «что успело», потом «почему оборвалось».
       // Ключ дедупликации — прогон: повторный вызов `finishAborted` второй
       // записи не добавляет.
@@ -1639,7 +1639,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             context_budget_tokens: estimatedTokens,
             steps: iteration,
           }, stepMessageId);
-          // PROP-143: durable-запись причины остановки (`context_budget`) —
+          // ADR-150: durable-запись причины остановки (`context_budget`) —
           // предохранитель сработал, прогон завершён без LLM. Запись идёт
           // после отчёта: лента читается сверху вниз.
           await writeStopRecord({
@@ -2008,7 +2008,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         const errText = attempts > 1
           ? sm(errKey, { ...errParams, attempts: String(attempts) })
           : sm(errKey, errParams);
-        // PROP-143: durable-запись причины остановки (`provider_error`) —
+        // ADR-150: durable-запись причины остановки (`provider_error`) —
         // вместо прежнего сообщения `role: 'error'`: причина остановки после
         // reload остаётся в истории ребёнка и доходит до модели в виде
         // машиночитаемого конверта (`engine/stop-reason.ts`). Запись идёт
@@ -2154,7 +2154,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             // оставлял дочернюю сессию без финального ответа вовсе.
             await persistChildAssistantMessage(finalContent, { ...stepLimitMeta(), ...stepDurationMeta() }, stepMessageId, 'limit', stepUsage, iteration, reasoning);
           }
-          // PROP-143: durable-запись причины остановки (`steps_limit`) —
+          // ADR-150: durable-запись причины остановки (`steps_limit`) —
           // прогон остановлен по лимиту шагов. Запись идёт после отчёта:
           // лента читается сверху вниз (сначала отчёт, потом причина).
           // `reportDelivered` — был ли содержательный отчёт (UI отличает
@@ -2253,7 +2253,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           iteration,
           partialSaved ? undefined : reasoning);
 
-          // PROP-143: durable-запись причины остановки (`output_limit`) — серия
+          // ADR-150: durable-запись причины остановки (`output_limit`) — серия
           // обрезанных ответов не должна выглядеть успехом после reload.
           await writeStopRecord({
             reason: 'output_limit',
@@ -2321,7 +2321,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         }
 
         // Финальный ответ без вызовов инструментов. Пустой (пробельный) ответ —
-        // **не** успех (ADR-041 × PROP-143): раньше он молча превращался в
+        // **не** успех (ADR-041 × ADR-150): раньше он молча превращался в
         // плейсхолдер `task.empty_response` со статусом `completed`, и сбой
         // модели/исчерпанный бюджет вывода диагностировался как нормальное
         // завершение. Теперь в историю ребёнка пишется ответ со статусом
@@ -2385,7 +2385,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             i18n: i18nMeta(emptyI18nKey, truncated ? limitParams : {}),
           }, stepMessageId, 'error', stepUsage, iteration, reasoning);
 
-          // PROP-143: durable-запись причины остановки (`empty`) — пустой финал
+          // ADR-150: durable-запись причины остановки (`empty`) — пустой финал
           // не должен выглядеть успехом после reload. Запись идёт после
           // ответа: лента читается сверху вниз.
           await writeStopRecord({
@@ -3366,7 +3366,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           finalContent = sm('task.steps_limit_empty', { limit: stepLimitValue });
           await persistChildAssistantMessage(finalContent, { ...stepLimitMeta(), ...stepDurationMeta() }, undefined, 'limit', undefined, Math.max(0, iteration - 1), reasoning);
         }
-        // PROP-143: durable-запись причины остановки (`steps_limit`) —
+        // ADR-150: durable-запись причины остановки (`steps_limit`) —
         // прогон остановлен по лимиту шагов (шаг-отчёт получен, вызовы
         // инструментов не исполнялись). Запись идёт после отчёта;
         // `reportDelivered` — был ли содержательный отчёт.
@@ -3391,7 +3391,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
 
     if (subagentDenied && !finalContent) {
       finalContent = sm('task.stopped_by_deny');
-      // PROP-143: durable-запись причины остановки (`denied`) — отказ прав
+      // ADR-150: durable-запись причины остановки (`denied`) — отказ прав
       // остановил прогон (содержательного ответа модели нет). Запись идёт
       // после фоллбек-текста: лента читается сверху вниз.
       await writeStopRecord({ reason: 'denied' });
@@ -3512,7 +3512,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
     await commitChildUsage();
     await finalizeChildSession('completed');
 
-    // PROP-142 §3: успешный финал закрывает ход ребёнка — бюджет
+    // ADR-149: успешный финал закрывает ход ребёнка — бюджет
     // автовосстановления («попытки на ход») сбрасывается. Для провала/отмены
     // счётчик остаётся: ход не завершён, автовосстановление ещё имеет смысл.
     await resetChildRecoveryBudget(extra.sessionManager, childSessionId);
@@ -3561,7 +3561,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         // Отчёт по лимиту шагов не получен (пустой/пробельный ответ) — прогон
         // успешен, но текстового отчёта нет: для диагностики и родительской модели.
         ...(reportMissing ? { report_missing: true } : {}),
-        // Пустой финальный ответ модели (ADR-041 × PROP-143). Если повтор
+        // Пустой финальный ответ модели (ADR-041 × ADR-150). Если повтор
         // помог — прогон успешен, но диагностика остаётся в метаданных:
         // `empty_retries` и причина последней пустой попытки. Служебные
         // сообщения повтора в результат родителя не входят (они — история ребёнка).
@@ -3648,17 +3648,17 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
 }
 
 /**
- * Потолок дренажа очереди ребёнка за один проход (PROP-142 §3): «один проход
+ * Потолок дренажа очереди ребёнка за один проход (ADR-149): «один проход
  * на пачку, без накопления» — забираем не больше этого числа сообщений,
  * остаток ждёт следующей доставки.
  */
 export const MAX_CHILD_QUEUE_DRAIN = 5;
 
 /**
- * Прогон саб-агента **с дренажем очереди** дочерней сессии (PROP-142 §3).
+ * Прогон саб-агента **с дренажем очереди** дочерней сессии (ADR-149).
  *
  * У дочерней сессии нет `QueueProcessor`: сообщение, доставленное занятому
- * ребёнку с `delivery: 'queue'` (PROP-142 §1), лежит в `pendingMessages` и
+ * ребёнку с `delivery: 'queue'` (ADR-149), лежит в `pendingMessages` и
  * ждёт. После текущего прогона ребёнок сам делает **ровно один** проход
  * продолжения: сообщения переносятся в историю, история уходит в LLM — и цикл
  * идёт снова. Больше одного прохода не делаем (остаток очереди ждёт следующей

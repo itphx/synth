@@ -91,7 +91,7 @@ describe('classifyLlmError — единая таксономия типов', ()
   });
 });
 
-describe('classifyLlmError — квота провайдера (PROP-143 §5)', () => {
+describe('classifyLlmError — квота провайдера (ADR-150)', () => {
   it('признаки квоты/биллинга → quota_exceeded', () => {
     expect(classifyLlmError('insufficient_quota')).toBe('quota_exceeded');
     expect(classifyLlmError('You exceeded your current quota')).toBe('quota_exceeded');

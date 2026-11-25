@@ -1,5 +1,5 @@
 /**
- * PROP-143: перепись причин остановки хода — UI ↔ ядро.
+ * ADR-150: перепись причин остановки хода — UI ↔ ядро.
  *
  * ## Зачем
  *
@@ -43,7 +43,7 @@ function coreStopReasons(): string[] {
   return [...body.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]!).sort()
 }
 
-describe('PROP-143: таблица причин остановки — перепись с ядром', () => {
+describe('ADR-150: таблица причин остановки — перепись с ядром', () => {
   it('ключи таблицы совпадают с union StopReason ядра', () => {
     const ui = Object.keys(STOP_REASON_TABLE).sort()
     const core = coreStopReasons()
@@ -90,7 +90,7 @@ describe('PROP-143: таблица причин остановки — пере�
   })
 })
 
-describe('PROP-143: нормализация причины', () => {
+describe('ADR-150: нормализация причины', () => {
   it('известная причина возвращается как есть', () => {
     for (const reason of Object.keys(STOP_REASON_TABLE) as StopReason[]) {
       expect(normalizeStopReason(reason)).toBe(reason)

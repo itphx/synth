@@ -1450,7 +1450,7 @@ describe('taskTool × отмена и ошибки (abort / provider error)', ()
       (m) => !m.content.startsWith('You are a subagent spawned by another session.'),
     )).toBe(true);
     expect(child.messages.some((m) => m.role === MessageRole.TOOL)).toBe(true);
-    // PROP-143: маркер прерывания — durable-запись причины остановки.
+    // ADR-150: маркер прерывания — durable-запись причины остановки.
     const stopMarker = child.messages.find((m) => m.metadata?.type === 'execution_stopped');
     expect(stopMarker).toBeDefined();
     expect(stopMarker!.metadata!.reason).toBe('stopped_by_user');
@@ -1540,7 +1540,7 @@ describe('taskTool × отмена и ошибки (abort / provider error)', ()
     expect(child.messages.some(
       (m) => m.role === MessageRole.USER && m.content === 'hello',
     )).toBe(true);
-    // PROP-143: причина остановки — durable-запись (`provider_error`) вместо
+    // ADR-150: причина остановки — durable-запись (`provider_error`) вместо
     // прежнего сообщения `role: 'error'`.
     const errMsg = child.messages.find((m) => m.metadata?.type === 'execution_stopped');
     expect(errMsg).toBeDefined();

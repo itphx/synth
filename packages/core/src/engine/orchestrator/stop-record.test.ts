@@ -1,5 +1,5 @@
 /**
- * PROP-143: durable-запись причины остановки в **основной** сессии.
+ * ADR-150: durable-запись причины остановки в **основной** сессии.
  *
  * Контракты:
  *  - невосстановимая ошибка провайдера → ровно одна запись
@@ -55,7 +55,7 @@ class FakeProvider extends BaseProvider {
 
 const USAGE: TokenUsage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
 
-describe('PROP-143: durable-запись причины остановки (основная сессия)', () => {
+describe('ADR-150: durable-запись причины остановки (основная сессия)', () => {
   let tmpDir: string;
   let sessionManager: SessionManager;
   let eventBus: EventBus;

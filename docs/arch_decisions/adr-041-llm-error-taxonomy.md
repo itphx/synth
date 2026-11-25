@@ -61,7 +61,7 @@ ru-переводы — в ui, механизма пакетов локалей 
 4. **Исчерпание попыток — провал, а не успех.** Финальное
    assistant-сообщение ребёнка получает статус `error`, в историю пишется
    durable-причина остановки `empty`
-   ([PROP-143](./prop-143-stop-reason-history.md)), родителю уходит `<status>error</status>` + `isError: true`.
+   ([ADR-150](./adr-150-stop-reason-history.md)), родителю уходит `<status>error</status>` + `isError: true`.
    `max_tokens`/`length` различаются текстом: `task.output_limit` (лимит вывода,
    `limit`/`reasoning`) против `task.empty_response`.
 5. **Повтор не расходует шаг агента.** `iteration` не растёт (`stepIndex` — тот
@@ -90,7 +90,7 @@ ru-переводы — в ui, механизма пакетов локалей 
 3. **Предел продолжений.** `MAX_OUTPUT_LIMIT_CONTINUATIONS = 2` (`MAX_OUTPUT_LIMIT_STREAK = 3`
    подряд обрезанных ответов) — паритет с opencode, где три подряд `finish: length` дают
    `StepFailedError`. Дальше — исход `output_limit`: `session.output_limit_exhausted`, статус
-   сообщения `limit`, durable-запись `reason: 'output_limit'` (PROP-143); в сабагенте —
+   сообщения `limit`, durable-запись `reason: 'output_limit'` (ADR-150); в сабагенте —
    `isError: true` и `<partial_output>` (собранный текст не теряется).
 4. **Лимит вывода — политика, а не константа.** Дефолт `llm.maxTokens` поднят до 32768
    (паритет с opencode `OUTPUT_TOKEN_FALLBACK`), плюс адаптивное ужатие под остаток окна

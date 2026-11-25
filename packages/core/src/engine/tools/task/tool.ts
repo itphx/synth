@@ -62,7 +62,7 @@ export const taskTool: ToolDefinition = {
 
     // ─── Агент нового ребёнка ─────────────────────────────────────
     // Резолв агента относится только к **новой** задаче: при `task_id`
-    // `subagent_type` необязателен (PROP-142 §2), а агента ребёнка проверяет
+    // `subagent_type` необязателен (ADR-149), а агента ребёнка проверяет
     // `continueChildSession` — по `child.settings.agentRole`.
     let agentDef: AgentDefinition | undefined;
     if (!params.task_id) {
@@ -525,7 +525,7 @@ export const taskTool: ToolDefinition = {
     // ожидание вернёт модели «переведено в фон». Без реестра/сервиса фоновых
     // прогонов — прежний блокирующий путь без изменений.
     //
-    // PROP-142 §1: цикл — с дренажем очереди ребёнка (`delivery: 'queue'`):
+    // ADR-149: цикл — с дренажем очереди ребёнка (`delivery: 'queue'`):
     // после успешного прогона доставленное сообщение уходит в историю и
     // ребёнок делает ровно один проход продолжения.
     return runDetachableSubagent({ params, runConfig, extra, ctx, run: runSubagentWithQueueDrain });
@@ -890,7 +890,7 @@ async function resolveSubagentProvider(opts: {
  * Проверки: сессия существует, она — ребёнок **текущей** сессии, агент ребёнка
  * в реестре и в режиме `subagent`.
  *
- * Дальше — два пути (PROP-142 §1–§2):
+ * Дальше — два пути (ADR-149–§2):
  *  - ребёнок **занят** (идёт ход или фоновый прогон) — сообщение доставляется
  *    в него (`delivery: steer|queue`), тул возвращает `{status}` сразу;
  *  - ребёнок **свободен** — синхронное продолжение в текущем ходе родителя
@@ -935,7 +935,7 @@ async function continueChildSession(opts: {
     };
   }
 
-  // PROP-142 §2: агента ребёнка **не переключаем** (история, системный промпт
+  // ADR-149: агента ребёнка **не переключаем** (история, системный промпт
   // и права принадлежат одному агенту). `subagent_type` при `task_id`
   // необязателен; задан и не совпадает — отказ с объяснением (тихое
   // игнорирование недопустимо). Сравнение — с учётом алиасов прежних ролей.
@@ -958,7 +958,7 @@ async function continueChildSession(opts: {
   }
 
   // ─── Свободный ребёнок: пара прогона и новое указание ─────────────
-  // PROP-142 §2: `model`/`provider` при `task_id` переключают пару ребёнка
+  // ADR-149: `model`/`provider` при `task_id` переключают пару ребёнка
   // (точечная правка `settings`); агента — нет.
   let explicitProvider = params.provider?.trim() ?? '';
   let explicitModelRaw = params.model?.trim() ?? '';
@@ -1149,7 +1149,7 @@ async function continueChildSession(opts: {
     retry: extra.retry,
   };
 
-  // PROP-142 §1: `background: true` при `task_id` — «продолжить, но не ждать».
+  // ADR-149: `background: true` при `task_id` — «продолжить, но не ждать».
   // Свободный ребёнок уходит в фоновый прогон: запись в реестре, родительский
   // ход не блокируется, итог приходит уведомлением. Настройки ребёнка
   // (`permissionConfig`/`parentSessionSettings`) уже в `runConfig.extra`.
@@ -1168,7 +1168,7 @@ async function continueChildSession(opts: {
     });
   }
 
-  // PROP-142 §1: продолжение свободного ребёнка — с дренажем его очереди
+  // ADR-149: продолжение свободного ребёнка — с дренажем его очереди
   // (сообщение, доставленное занятому ребёнку с `delivery: 'queue'`, лежит в
   // `pendingMessages`; после прогона ребёнок делает ровно один проход).
   return runSubagentWithQueueDrain(runConfig);
@@ -1211,7 +1211,7 @@ async function isChildBusyInBackground(
 }
 
 /**
- * Доставка сообщения **занятому** ребёнку (PROP-142 §1).
+ * Доставка сообщения **занятому** ребёнку (ADR-149).
  *
  * `delivery: 'steer'` (по умолчанию) — инъекция в идущий ход ребёнка
  * (`steerInbox`, применяется на границе шага; ADR-104). `delivery: 'queue'` —
@@ -1336,7 +1336,7 @@ async function deliverToBusyChild(opts: {
 }
 
 /**
- * Проверка запрошенной пары `provider/model` при продолжении (PROP-142 §2).
+ * Проверка запрошенной пары `provider/model` при продолжении (ADR-149).
  *
  * Порядок: каталог моделей инстанса (тот же загрузчик, что у нового прогона)
  * → пул провайдеров роутера. Каталога и роутера нет — проверку пропускаем
@@ -1535,7 +1535,7 @@ async function startBackgroundSubagent(opts: {
     abortSignal: backgroundAbort.signal,
   };
 
-  // PROP-142 §1: detached-прогон — тоже с дренажем очереди ребёнка: после
+  // ADR-149: detached-прогон — тоже с дренажем очереди ребёнка: после
   // успешного фонового прогона доставленное сообщение уходит в историю и
   // ребёнок делает ровно один проход продолжения.
   void runSubagentWithQueueDrain({ ...runConfig, extra: detachedExtra, ctx: detachedCtx })

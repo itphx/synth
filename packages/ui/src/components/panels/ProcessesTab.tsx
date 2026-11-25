@@ -415,7 +415,7 @@ export const ProcessesTab: React.FC = () => {
   )
 
   /**
-   * PROP-142 §2: продолжить потерянный прогон саб-агента (`status='orphaned'`).
+   * ADR-149: продолжить потерянный прогон саб-агента (`status='orphaned'`).
    *
    * Адресуется **дочерняя сессия** (`child_session_id`): сервер возобновляет
    * её (`POST /sessions/:id/resume-subagent`). У обычного шелл-процесса

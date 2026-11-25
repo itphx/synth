@@ -79,6 +79,7 @@
 | ADR-145 | Фоновая работа — таймаут, вывод и контракт detach | ✅ Реализовано | [adr-145-background-timeout-output-detach.md](./adr-145-background-timeout-output-detach.md) |
 | ADR-146 | Фильтрация контента инструментов — единый слой, правила в промпте и advisory-скан MCP | ✅ Реализовано | [adr-146-tool-content-filtering.md](./adr-146-tool-content-filtering.md) |
 | ADR-147 | LLM-шлюз включён по умолчанию во всех профилях | ✅ Реализовано | [adr-147-llm-gateway-default-on.md](./adr-147-llm-gateway-default-on.md) |
+| ADR-150 | Причина остановки хода — durable запись `execution_stopped` в истории | ✅ Реализовано | [adr-150-stop-reason-history.md](./adr-150-stop-reason-history.md) |
 
 ## Частично
 
@@ -112,18 +113,17 @@
 | ADR-137 | Изоляция исполнителя — non-root, сеть и файловая система | ⚠️ Частично | [adr-137-executor-isolation.md](./adr-137-executor-isolation.md) |
 | ADR-138 | Контур исполнения плагинных инструментов — capability → пул, `ctx.runtime` | ⚠️ Частично | [adr-138-plugin-execution-contour.md](./adr-138-plugin-execution-contour.md) |
 | ADR-148 | Хранение истории сессии — постранично вместо единого документа | ⚠️ Частично | [adr-148-history-storage-page.md](./adr-148-history-storage-page.md) |
+| ADR-149 | Управление сабагентом на ходу и автовосстановление прерванных прогонов | ⚠️ Частично | [adr-149-subagent-control-auto-recovery.md](./adr-149-subagent-control-auto-recovery.md) |
 
 ## Предложения
 
 | ID | Тема | Статус | Файл |
 |----|------|--------|------|
 | PROP-037 | Security step перед коммитом | 🧩 Предложение | [prop-037-commit-security-step.md](./prop-037-commit-security-step.md) |
-| PROP-048 | Self-help скиллы и admin-MCP: dogfooding, runbook-скиллы, read-only status-MCP, deploy-тулы, гейтинг ADMIN | 🧩 Предложение | [prop-048-self-help-skills-admin-mcp.md](./prop-048-self-help-skills-admin-mcp.md) |
 | PROP-053 | CLI и TUI: паритет публикуемого и dev-CLI, CLI как клиент API v2, TUI | 🧩 Предложение | [prop-053-cli-tui.md](./prop-053-cli-tui.md) |
 | PROP-056 | MCP-сервер Synth и скиллы для внешних агентов: MCP над API v2, auth, права, форматы конфигов клиентов | 🧩 Предложение | [prop-056-synth-mcp-server.md](./prop-056-synth-mcp-server.md) |
 | PROP-062 | Умная оптимизация контекста: `archive_context`, авто-суммаризация, приоритизация, стратегии | 🧩 Предложение | [prop-062-context-optimization.md](./prop-062-context-optimization.md) |
 | PROP-064 | Браузер под управлением агента — серверный headless и пользовательский headed | 🧩 Предложение | [prop-064-agent-browser.md](./prop-064-agent-browser.md) |
-| PROP-065 | Просмотр документации, планов и ToDo в UI: docs-браузер, редактор плана/todo, связи, внешний vault | 🧩 Предложение | [prop-065-ui-docs-plan-todo.md](./prop-065-ui-docs-plan-todo.md) |
 | PROP-066 | Скиллы и гайдлайны оформления документации: doc-стандарты, шаблоны, авто-проверка (docs-lint) | 🧩 Предложение | [prop-066-doc-style-skills.md](./prop-066-doc-style-skills.md) |
 | PROP-068 | Реестр и каталог скиллов и агентов: свой репозиторий, индекс, trust/guard, install-policy, agent-packs | 🧩 Предложение | [prop-068-skills-agents-registry.md](./prop-068-skills-agents-registry.md) |
 | PROP-073 | Целостность клиента в гибриде: клиент недоверенный, enforcement на сервере; сигналы (подписи, DPoP/mTLS) опционально | 🧩 Предложение | [prop-073-client-integrity-hybrid.md](./prop-073-client-integrity-hybrid.md) |
@@ -139,8 +139,6 @@
 | PROP-110 | Портал-платформа — общий UI-kit, единый вход и шаблон специализированного портала | 🧩 Предложение | [prop-110-portal-platform.md](./prop-110-portal-platform.md) |
 | PROP-131 | Зеркала внешних зависимостей сборки | 🧩 Предложение | [prop-131-external-dependency-mirrors.md](./prop-131-external-dependency-mirrors.md) |
 | PROP-140 | Класс исполнителей MCP — пулы, хостящие MCP-серверы | 🧩 Предложение | [prop-140-mcp-executor-class.md](./prop-140-mcp-executor-class.md) |
-| PROP-142 | Управление сабагентом на ходу и автовосстановление прерванных прогонов | 🧩 Предложение | [prop-142-subagent-control-and-auto-recovery.md](./prop-142-subagent-control-and-auto-recovery.md) |
-| PROP-143 | Причина остановки хода — durable служебное сообщение в истории | 🧩 Предложение | [prop-143-stop-reason-history.md](./prop-143-stop-reason-history.md) |
 | PROP-144 | MCP Events (SEP-3415) — события апстрима как источник автоматизаций; курс на protocol 2026-07-28 и SDK v2 | 🧩 Предложение | [prop-144-mcp-events-extension.md](./prop-144-mcp-events-extension.md) |
 | PROP-145 | Vault — секреты инстанса и проекта вместо «OAuth-хранилища»; OAuth — частный случай | 🧩 Предложение | [prop-145-vault-secrets-layer.md](./prop-145-vault-secrets-layer.md) |
 | PROP-146 | MCP-серверы — проектный скоуп и изоляция записей реестра | 🧩 Предложение | [prop-146-mcp-project-scope-isolation.md](./prop-146-mcp-project-scope-isolation.md) |
@@ -164,6 +162,7 @@
 |----|------|------------|
 | PROP-031 | [PROP-058](./prop-058-service-agents-council.md) | дубль; поглощён |
 | PROP-047 | [ADR-122](./adr-122-memory-product.md) | реализованное ядро; vision — docs/MEMORY.md |
+| PROP-048 | [ADR-131](./adr-131-self-management-tools.md) | срез 2026-11-10; остаток — deploy-тулы и read-only status-MCP |
 | PROP-049 | [ADR-114](./adr-114-git-worktrees.md) | принято |
 | PROP-054 | [ADR-130](./adr-130-plan-journal-work-panel.md) | принят 2026-11-08 |
 | PROP-082 | [ADR-077](./legacy/adr-077-runtime-toolchain.md) | принято |
@@ -192,6 +191,8 @@
 | PROP-138 | [ADR-138](./adr-138-plugin-execution-contour.md) | принято |
 | PROP-139 | [ADR-139](./legacy/adr-139-llm-gateway-hybrid.md) | принято |
 | PROP-141 | [ADR-143](./adr-143-tool-timeouts.md) | принято |
+| PROP-142 | [ADR-149](./adr-149-subagent-control-auto-recovery.md) | управление сабагентом на ходу и автовосстановление прерванных прогонов |
+| PROP-143 | [ADR-150](./adr-150-stop-reason-history.md) | причина остановки хода в истории |
 
 ## Legacy
 
@@ -204,5 +205,5 @@
 
 ---
 
-Всего документов: 134 (Решения: 67, Частично: 28, Предложения: 27, Vision: 7, Icebox: 1, Legacy: 4).
-Удалено: 30 (принятые и поглощённые предложения; связь — в таблице «Принятые и поглощённые (файлы удалены)»).
+Всего документов: 132 (Решения: 68, Частично: 29, Предложения: 23, Vision: 7, Icebox: 1, Legacy: 4).
+Удалено: 33 (принятые и поглощённые предложения; связь — в таблице «Принятые и поглощённые (файлы удалены)»).

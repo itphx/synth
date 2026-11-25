@@ -161,7 +161,7 @@ describe('taskTool retry — recoverable/unrecoverable/abort (B1)', () => {
 
     const childId = result.metadata!.child_session_id as string;
     const child = (await sessionManager.getSession(childId))!;
-    // PROP-143: причина остановки — durable-запись (`provider_error`),
+    // ADR-150: причина остановки — durable-запись (`provider_error`),
     // а не сообщение `role: 'error'`.
     const stops = child.messages.filter((m) => m.metadata?.type === 'execution_stopped');
     expect(stops).toHaveLength(1);
@@ -528,7 +528,7 @@ describe('resume дочерней сессии саб-агента (B2)', () => 
     expect(resumeResultMsg.metadata!.resume_status).toBe('failed');
   });
 
-  // ADR-041 × PROP-143: пустой финал саб-агента — не успех (раньше он молча
+  // ADR-041 × ADR-150: пустой финал саб-агента — не успех (раньше он молча
   // становился плейсхолдером со статусом `completed`). Поэтому resume такого
   // ребёнка обязан дать `failed` с причиной, а не «completed с плейсхолдером».
   it('resume после пустого финала: resume_status failed (не completed с плейсхолдером), durable stop-record empty', async () => {
@@ -565,7 +565,7 @@ describe('resume дочерней сессии саб-агента (B2)', () => 
     expect(first.content).toContain('<status>error</status>');
     const childId = first.metadata!.child_session_id as string;
     const childAfterRun = (await sessionManager.getSession(childId))!;
-    // Причина остановки — durable-запись (PROP-143), а не сообщение `role: error`.
+    // Причина остановки — durable-запись (ADR-150), а не сообщение `role: error`.
     const stopsAfterRun = childAfterRun.messages.filter((m) => m.metadata?.type === 'execution_stopped');
     expect(stopsAfterRun).toHaveLength(1);
     expect(stopsAfterRun[0]!.metadata!.reason).toBe('empty');
@@ -1124,8 +1124,8 @@ describe('resume дочерней сессии саб-агента (B2)', () => 
     expect((seen.getWorkspaceOutsideRootPolicy as () => string)()).toBe('deny');
   });
 
-  // ─── PROP-142 §2: продолжение с новыми указаниями и сменой пары ───
-  it('PROP-142 §2: указания (prompt) → user-сообщение с metadata.continuation, маркера resume нет', async () => {
+  // ─── ADR-149: продолжение с новыми указаниями и сменой пары ───
+  it('ADR-149: указания (prompt) → user-сообщение с metadata.continuation, маркера resume нет', async () => {
     const { child } = await createInterruptedChild();
 
     const started = await orchestrator.startSubagentResume(child, { prompt: 'теперь проверь тесты' });
@@ -1147,7 +1147,7 @@ describe('resume дочерней сессии саб-агента (B2)', () => 
     expect(c.messages.some((m) => m.metadata?.resume === true)).toBe(false);
   });
 
-  it('PROP-142 §2: без указаний — прежний служебный маркер resume', async () => {
+  it('ADR-149: без указаний — прежний служебный маркер resume', async () => {
     const { child } = await createInterruptedChild();
     await orchestrator.startSubagentResume(child);
     await vi.waitFor(async () => {
@@ -1160,7 +1160,7 @@ describe('resume дочерней сессии саб-агента (B2)', () => 
     expect(c.messages.some((m) => m.metadata?.continuation === true)).toBe(false);
   });
 
-  it('PROP-142 §2: model/provider обновляют настройки ребёнка', async () => {
+  it('ADR-149: model/provider обновляют настройки ребёнка', async () => {
     const { child } = await createInterruptedChild();
     await orchestrator.startSubagentResume(child, { model: 'm2', provider: 'mockres' });
     await vi.waitFor(async () => {
@@ -1173,7 +1173,7 @@ describe('resume дочерней сессии саб-агента (B2)', () => 
     expect(c.settings.provider).toBe('mockres');
   });
 
-  it('PROP-142 §2: пара без провайдера не блокирует запуск (валидация пары не дублируется)', async () => {
+  it('ADR-149: пара без провайдера не блокирует запуск (валидация пары не дублируется)', async () => {
     const { parent, child } = await createInterruptedChild();
     await orchestrator.startSubagentResume(child, { provider: 'no-such-provider' });
     await vi.waitFor(async () => {
@@ -1189,8 +1189,8 @@ describe('resume дочерней сессии саб-агента (B2)', () => 
     expect(result.metadata!.resume_status).toBe('failed');
   });
 
-  // ─── PROP-142 §1: resume дренирует очередь ребёнка ───
-  it('PROP-142 §1: resume дренирует очередь ребёнка — сообщение уходит в историю, второй вызов LLM', async () => {
+  // ─── ADR-149: resume дренирует очередь ребёнка ───
+  it('ADR-149: resume дренирует очередь ребёнка — сообщение уходит в историю, второй вызов LLM', async () => {
     const { parent, child } = await createInterruptedChild();
     // Сообщение, доставленное занятому ребёнку (`delivery: 'queue'`), лежит в
     // его обычной очереди: после resume ребёнок обязан подхватить его сам.
@@ -1251,12 +1251,12 @@ describe('resume дочерней сессии саб-агента (B2)', () => 
 });
 
 // ─────────────────────────────────────────────────────────────────────
-// PROP-142 §2: продолжение с текстом — обычное user-сообщение
+// ADR-149: продолжение с текстом — обычное user-сообщение
 // (`metadata.continuation`), а не служебный маркер. Маркер остаётся
 // для путей без текста (HTTP-resume, автовосстановление).
 // ─────────────────────────────────────────────────────────────────────
 
-describe('appendContinuationMessage (PROP-142 §2)', () => {
+describe('appendContinuationMessage (ADR-149)', () => {
   let tmpDir: string;
   let sessionManager: SessionManager;
   let eventBus: EventBus;

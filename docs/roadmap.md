@@ -36,8 +36,7 @@
 [ADR-145](./arch_decisions/adr-145-background-timeout-output-detach.md) — таймаут, вывод и detach
 фоновой работы; [ADR-146](./arch_decisions/adr-146-tool-content-filtering.md) — фильтрация контента
 инструментов (prompt injection); [ADR-147](./arch_decisions/adr-147-llm-gateway-default-on.md) —
-LLM-шлюз включён по умолчанию во всех профилях; PROP-142 (управление сабагентом и
-автовосстановление прерванных прогонов) и PROP-143 (причина остановки хода в истории).
+LLM-шлюз включён по умолчанию во всех профилях; [ADR-149](./arch_decisions/adr-149-subagent-control-auto-recovery.md) — управление сабагентом и автовосстановление прерванных прогонов; [ADR-150](./arch_decisions/adr-150-stop-reason-history.md) — причина остановки хода в истории.
 Остатки и границы — в самих ADR.
 
 ## HA — оценка (2026-11-04)
@@ -114,12 +113,10 @@ LLM-шлюз включён по умолчанию во всех профиля
 |---|---|---|---|
 | [ADR-097](./arch_decisions/adr-097-storage-provider-class.md) | Хранилище: остаток класса расширения | 2026-11-14 | принят; остаток — авто-возврат к БД без рестарта, документы |
 | [PROP-037](./arch_decisions/prop-037-commit-security-step.md) | Security step перед коммитом | 2026-11-14 | hook и маркер-хеш, опирается на ADR-029/ADR-036 |
-| [PROP-048](./arch_decisions/prop-048-self-help-skills-admin-mcp.md) | Self-help скиллы и admin-MCP | 2026-11-14 | срез self-help реализован ([ADR-131](./arch_decisions/adr-131-self-management-tools.md)); read-only hybrid discovery реализован; cross-world move/remote MCP — не критично; остаток — deploy-тулы/status-MCP |
 | [PROP-053](./arch_decisions/prop-053-cli-tui.md) | CLI и TUI | 2026-11-14 | паритет CLI; кандидат в icebox |
 | [PROP-056](./arch_decisions/prop-056-synth-mcp-server.md) | MCP-сервер Synth для агентов | 2026-11-14 | MCP над API v2, auth, права |
 | [PROP-062](./arch_decisions/prop-062-context-optimization.md) | Оптимизация контекста | 2026-11-14 | `archive_context`, авто-суммаризация; пересекается с ADR-119 |
 | [PROP-064](./arch_decisions/prop-064-agent-browser.md) | Браузер под управлением агента | 2026-11-14 | серверный headless уже есть; пользовательский headed — только local/hybrid |
-| [PROP-065](./arch_decisions/prop-065-ui-docs-plan-todo.md) | Docs/план/ToDo в UI | 2026-11-14 | docs-браузер, Obsidian Bridge |
 | [PROP-066](./arch_decisions/prop-066-doc-style-skills.md) | Doc-стандарты и docs-lint | 2026-11-14 | дёшево, ничего не блокирует |
 | [PROP-068](./arch_decisions/prop-068-skills-agents-registry.md) | Реестр и каталог расширений | 2026-11-14 | остаток ADR-126; каталог-MVP — в 0.14 |
 | [PROP-073](./arch_decisions/prop-073-client-integrity-hybrid.md) | Целостность клиента в гибриде | 2026-11-14 | enforcement на сервере, сигналы опционально |
@@ -135,11 +132,9 @@ LLM-шлюз включён по умолчанию во всех профиля
 | [PROP-110](./arch_decisions/prop-110-portal-platform.md) | Портал-платформа | 2026-12-31 | UI-kit и оболочка; первый потребитель — `synth-media` |
 | [PROP-131](./arch_decisions/prop-131-external-dependency-mirrors.md) | Зеркала внешних зависимостей сборки | 2026-12-08 | инцидент GitHub 2026-11-08; Gitea Generic + манифест + sha256; базовые образы и npm — отдельными решениями |
 | [PROP-140](./arch_decisions/prop-140-mcp-executor-class.md) | Класс исполнителей MCP | 2026-12-15 | пул-хост MCP-серверов, сторонние образы (GitHub MCP), discovery через probe-под; исследование транспорта/изоляции |
-| [PROP-142](./arch_decisions/prop-142-subagent-control-and-auto-recovery.md) | Управление сабагентом на ходу и автовосстановление прогонов | 2026-12-15 | `task` доставляет сообщение идущему ребёнку (`steer`/`queue` = авто-продолжение), продолжение несёт текст и меняет только модель/провайдер; после рестарта возобновляются дочерние сессии и фоновые прогоны (бюджет + crash-loop, ручной `recovery/retry`); вложенность и `question` от сабагента — по-прежнему нет |
 | [PROP-146](./arch_decisions/prop-146-mcp-project-scope-isolation.md) | MCP-серверы: проектный скоуп и изоляция записей реестра | 2026-12-20 | `user`-скоуп не изолирует (чужой сервер включается в сессии, `config.env` виден всем) → `origin: instance\|project`, `stdio` только instance/ADMIN, имя уникально глобально (вместо `(project_id, name)`), миграция `user` → `instance`; фазы 0–2, 4, 5 закрыты, остаток — `canUseSecret` при connect (за PROP-145 фаза 2) |
 | [PROP-144](./arch_decisions/prop-144-mcp-events-extension.md) | MCP Events (SEP-3415) — события апстрима как источник автоматизаций | 2026-12-31 | расширение `io.modelcontextprotocol/events` (Final, Beta); требует protocol 2026-07-28 → миграция на SDK v2 и своя клиентская реализация (в SDK событий нет); poll-first через автоматизации ADR-141; GitVerse MCP события не отдаёт |
 | [PROP-145](./arch_decisions/prop-145-vault-secrets-layer.md) | Vault — секреты инстанса и проекта вместо «OAuth-хранилища» | 2027-01-15 | OAuth как `kind:'oauth2'`; единый материал `enc:v1:`, шардинг по скоупу (instance/project), ссылки из потребителей, шов `canUseSecret`, обфускация в скоупе сессии, Authority — сужающим слоем; пользовательский скоуп не вводится |
-| [PROP-143](./arch_decisions/prop-143-stop-reason-history.md) | Причина остановки хода в истории | 2026-12-15 | durable `execution_stopped` (user-роль, конверт, `author: System`) для основной и дочерней сессий: ошибка провайдера, лимит шага, бюджет, «Стоп», отказ, рестарт; UI — существующий `Notice variant="error"`; `quota_exceeded` в таксономии |
 
 **Триаж до 2026-11-14:** принять / icebox / отклонить / перенести (перенос — новой датой, а не молчанием).
 Принятое становится ADR, файл PROP удаляется; поглощённое — удаляется с записью «Поглощено»; снятое — в icebox/отклонено.

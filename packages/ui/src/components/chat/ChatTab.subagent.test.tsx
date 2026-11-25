@@ -14,7 +14,7 @@
  * (`SubagentResumeBar`) у сбоя прогона зовёт `resumeSubagent` — служебный
  * путь восстановления, его запрет ввода не ломает.
  *
- * PROP-143: durable-запись остановки (`metadata.type='execution_stopped'`) —
+ * ADR-150: durable-запись остановки (`metadata.type='execution_stopped'`) —
  * причина показа плашки «Продолжить»: кнопка есть только у сбоев прогона
  * (`provider_error`/`internal`/`empty`); у причин-ограничителей
  * (`steps_limit`/`context_budget`/`output_limit`) и у `stopped_by_user` её нет —
@@ -127,7 +127,7 @@ afterEach(async () => {
 })
 
 /**
- * Durable-запись остановки хода (PROP-143): служебное user-сообщение с
+ * Durable-запись остановки хода (ADR-150): служебное user-сообщение с
  * `metadata.type='execution_stopped'` и причиной в `metadata.reason`.
  */
 function stopRecord(reason: string) {
@@ -198,7 +198,7 @@ function actionTitles(container: HTMLElement): string[] {
   )
 }
 
-describe('ChatTab — вкладка дочерней сессии (PROP-142/143)', () => {
+describe('ChatTab — вкладка дочерней сессии (ADR-149/143)', () => {
   it('дочерняя сессия: композера нет, заглушка «только чтение» на месте', async () => {
     const container = await mountSubagent()
 

@@ -92,7 +92,7 @@ function getIntermediateTextBlocks(message: MessageData): IntermediateTextBlockD
 }
 
 /**
- * PROP-143: тело конверта остановки — сырой текст провайдера.
+ * ADR-150: тело конверта остановки — сырой текст провайдера.
  *
  * Конверт, который видит модель:
  * `<execution_stopped reason="…" error_type="…" …>\n<текст>\n</execution_stopped>`.
@@ -113,7 +113,7 @@ function extractExecutionStoppedBody(content: string): string | null {
 }
 
 /**
- * PROP-143: вариант `Notice` по тону причины остановки (`lib/stopReason.ts`).
+ * ADR-150: вариант `Notice` по тону причины остановки (`lib/stopReason.ts`).
  * Штатное завершение ограничителем — не ошибка (янтарный блок), остановка
  * человеком — нейтральный системный блок.
  */
@@ -298,7 +298,7 @@ function ChatMessageInner({
   // `Session` — системный блок (как сообщение планировщика), а не реплика
   // человека.
   const isSessionMoved = isUser && message.metadata?.type === 'session_moved'
-  // PROP-143: durable-запись о причине остановки хода приходит как role:'user'
+  // ADR-150: durable-запись о причине остановки хода приходит как role:'user'
   // с автором `System` и metadata.type === 'execution_stopped' — служебный
   // блок (как сообщение планировщика), а не реплика человека.
   //
@@ -838,7 +838,7 @@ function ChatMessageInner({
     </button>
   ) : null
 
-  // PROP-143: durable-запись о причине остановки хода — центрированный
+  // ADR-150: durable-запись о причине остановки хода — центрированный
   // служебный блок (как сообщение планировщика и завершение фонового прогона):
   // автор остановки — система (`System`), а не текущий пользователь.
   // Подпись и тон берутся из единой таблицы причин (`lib/stopReason.ts`):
@@ -849,7 +849,7 @@ function ChatMessageInner({
   // Модель хода в подписи не дублируется — она идёт в правую часть блока
   // (`Notice` → `meta`) рядом с временем. Взять её из `MessageHeader` нельзя:
   // у служебной записи `role: 'user'`, а бейдж модели там для user-сообщений
-  // не рисуется (PROP-143); пустое значение не выводится.
+  // не рисуется (ADR-150); пустое значение не выводится.
   if (isExecutionStopped) {
     const stopMeta = message.metadata ?? undefined
     // Причина: из `metadata.reason`, иначе — из атрибута конверта (фоллбек

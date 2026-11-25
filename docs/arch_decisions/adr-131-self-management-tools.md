@@ -2,7 +2,7 @@
 
 > **Статус:** ⚠️ Частично
 > **Дата:** 2026-11-10
-> **Источник:** PROP-048 (срез 2026-11-10)
+> **Источник:** PROP-048 (срез 2026-11-10; остаток — deploy-тулы и read-only status-MCP)
 > **Связано:** [ADR-126](./adr-126-input-surface-commands-mentions-snippets.md), [ADR-071](./adr-071-mcp-servers-prompt.md),
 > [ADR-105](./adr-105-external-credentials.md), [ADR-106](./adr-106-authority-layer.md),
 > [ADR-092](./adr-092-instance-lifecycle-maintenance.md), [PROP-056](./prop-056-synth-mcp-server.md).
@@ -95,7 +95,7 @@ PROP-056 (MCP-сервер Synth наружу) — отдельное напра
 
 - Credential-auth (`auth.kind:'credential'`) в инструментах **запрещён** — привязка доступа через UI/API.
 - Read-only hybrid discovery проектов/сессий реализован; остаются **cross-world move** и
-  **remote MCP merge/management** — не критичны, tracked in PROP-048.
+  **remote MCP merge/management** — не критичны, остаются в «Остатке» (deploy-тулы и status-MCP).
 - Protected-path ложные срабатывания на неразвёрнутых `$VAR`/`${VAR}` не исправлены.
 - K8s/Helm deploy-тулы и read-only status-MCP (deploy/status) — вне среза.
 
@@ -105,3 +105,5 @@ PROP-056 (MCP-сервер Synth наружу) — отдельное напра
   auto-reconnect, CLI `synth mcp`, redaction `config show`.
 - 2026-11-10 — добавлен read-only hybrid awareness проектов/сессий (merge, `remote:` id,
   cross-instance attach guard).
+- 2026-11-26 — PROP-048 удалён (срез поглощён); ops-часть «эксплуатация через локальный Synth»
+  закрыта тулами maintenance/agents/sessions/diagnostics, остаток — deploy-тулы и status-MCP.

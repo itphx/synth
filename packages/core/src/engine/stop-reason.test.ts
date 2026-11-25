@@ -1,5 +1,5 @@
 /**
- * PROP-143: конверт причины остановки хода и durable-запись в истории
+ * ADR-150: конверт причины остановки хода и durable-запись в истории
  * (`engine/stop-reason.ts`).
  *
  * Конверт — единственное, что видит модель; запись — служебное user-сообщение
@@ -14,7 +14,7 @@ import {
 } from './stop-reason.js';
 import { t as sm } from './system-messages.js';
 
-describe('renderStopEnvelope — конверт причины остановки (PROP-143)', () => {
+describe('renderStopEnvelope — конверт причины остановки (ADR-150)', () => {
   it('полный набор атрибутов', () => {
     const envelope = renderStopEnvelope({
       reason: 'provider_error',
@@ -120,7 +120,7 @@ describe('renderStopEnvelope — конверт причины остановк�
   });
 });
 
-describe('buildStopRecord — служебная запись истории (PROP-143)', () => {
+describe('buildStopRecord — служебная запись истории (ADR-150)', () => {
   it('роль user, автор System, маркер и причины в metadata', () => {
     const message = buildStopRecord({
       reason: 'provider_error',

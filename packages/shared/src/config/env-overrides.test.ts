@@ -232,7 +232,7 @@ describe('applyEnvOverrides (ADR-023)', () => {
     expect(cfg.tools).toEqual({ outputMaxLines: 500, outputMaxBytes: 4096 });
   });
 
-  it('PROP-142 §3: SYNTH_RECOVERY_* применяются к секции recovery', () => {
+  it('ADR-149: SYNTH_RECOVERY_* применяются к секции recovery', () => {
     const cfg = applyEnvOverrides(makeConfig(), {
       SYNTH_RECOVERY_AUTO_RESUME: 'false',
       SYNTH_RECOVERY_MAX_ATTEMPTS: '5',
@@ -247,7 +247,7 @@ describe('applyEnvOverrides (ADR-023)', () => {
     });
   });
 
-  it('PROP-142 §3: невалидное значение SYNTH_RECOVERY_MAX_ATTEMPTS → warn + игнор', () => {
+  it('ADR-149: невалидное значение SYNTH_RECOVERY_MAX_ATTEMPTS → warn + игнор', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const cfg = applyEnvOverrides(makeConfig(), { SYNTH_RECOVERY_MAX_ATTEMPTS: 'много' });
 

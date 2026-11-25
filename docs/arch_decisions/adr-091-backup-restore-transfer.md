@@ -3,7 +3,7 @@
 > **Статус:** ⚠️ Частично — MVP реализован (`synth backup`/`restore`/`doctor`); admin-API/UI добавлены (`/api/v2/maintenance`, раздел «Обслуживание»); шифрование архива (`--encrypt`) реализовано; портативный экспорт/импорт проекта (`synth project export|import`) реализован (ядро + CLI); остаток — онлайн-консистентность/PITR.
 > **Дата:** 2026-10-16
 > **Источник:** PROP-091 (файл удалён после принятия).
-> **Связано:** [ADR-005](./adr-005-json-storage.md), [ADR-097](./adr-097-storage-provider-class.md), [ADR-036](./adr-036-llm-gateway.md), [ADR-076](./adr-076-git-repo-registry-ssh.md), [ADR-079](./adr-079-local-home-independent-instances.md), [PROP-055](./prop-055-instance-exchange.md), [PROP-048](./prop-048-self-help-skills-admin-mcp.md), [ADR-092](./adr-092-instance-lifecycle-maintenance.md); процедуры — [docs/MAINTENANCE.md](../MAINTENANCE.md).
+> **Связано:** [ADR-005](./adr-005-json-storage.md), [ADR-097](./adr-097-storage-provider-class.md), [ADR-036](./adr-036-llm-gateway.md), [ADR-076](./adr-076-git-repo-registry-ssh.md), [ADR-079](./adr-079-local-home-independent-instances.md), [PROP-055](./prop-055-instance-exchange.md), [ADR-131](./adr-131-self-management-tools.md), [ADR-092](./adr-092-instance-lifecycle-maintenance.md); процедуры — [docs/MAINTENANCE.md](../MAINTENANCE.md).
 
 ## Контекст
 
@@ -42,7 +42,7 @@
 - `workspaces/` по умолчанию не входит в бэкап (исключение по объёму): при восстановлении он **сохраняется**, поэтому полный откат рабочих файлов проектов даёт только архив с `--with-workspace`; вкладывать рабочие каталоги автоматически — не решено;
 - онлайн-консистентный/инкрементальный бэкап и PITR — после [ADR-097](./adr-097-storage-provider-class.md);
 - UI-кнопки портативного экспорта/импорта проекта в разделе проекта (HTTP-роуты `/api/v2/projects/:id/export|import` готовы);
-- руководства портала `docs.synth.itphx.ru`; автоматизация ops-скиллами ([PROP-048](./prop-048-self-help-skills-admin-mcp.md)).
+- руководства портала `docs.synth.itphx.ru`; автоматизация ops-скиллами ([ADR-131](./adr-131-self-management-tools.md)).
 
 ## История
 

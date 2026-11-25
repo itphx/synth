@@ -128,7 +128,7 @@ describe('defaultConfig', () => {
     expect(defaultConfig.agents).toEqual({ subagentMaxInputTokens: 0, subagentDepth: 1 });
   });
 
-  it('recovery по умолчанию: автовосстановление включено, 3 попытки на ход, crash-loop 3/10 мин (PROP-142 §3)', () => {
+  it('recovery по умолчанию: автовосстановление включено, 3 попытки на ход, crash-loop 3/10 мин (ADR-149)', () => {
     expect(defaultConfig.recovery).toEqual({
       autoResume: true,
       maxAttempts: 3,

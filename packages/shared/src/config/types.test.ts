@@ -447,9 +447,9 @@ describe('backgroundConfigSchema (PROP-096/PROP-097)', () => {
 });
 
 /**
- * PROP-142 §3: секция `recovery` — бюджет автовосстановления прерванных ходов.
+ * ADR-149: секция `recovery` — бюджет автовосстановления прерванных ходов.
  */
-describe('recoveryConfigSchema (PROP-142 §3)', () => {
+describe('recoveryConfigSchema (ADR-149)', () => {
   it('дефолт: автовосстановление включено, 3 попытки на ход, crash-loop 3/10 мин', () => {
     expect(recoveryConfigSchema.parse({})).toEqual({
       autoResume: true,

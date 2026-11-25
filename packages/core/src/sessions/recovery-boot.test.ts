@@ -1,5 +1,5 @@
 /**
- * PROP-142 §3: планировщик автовосстановления при старте инстанса.
+ * ADR-149: планировщик автовосстановления при старте инстанса.
  *
  * Контракты:
  *  - основная сессия → `resume-main`, дочерняя (`parentId`/`subagent`) →
@@ -34,7 +34,7 @@ function minutesAgo(minutes: number): string {
   return new Date(NOW.getTime() - minutes * 60_000).toISOString();
 }
 
-describe('planBootRecovery: вид возобновления (PROP-142 §3)', () => {
+describe('planBootRecovery: вид возобновления (ADR-149)', () => {
   it('основная сессия → resume-main', () => {
     const plans = planBootRecovery({
       sessions: [{ id: 's1' }],
@@ -83,7 +83,7 @@ describe('planBootRecovery: вид возобновления (PROP-142 §3)', (
   });
 });
 
-describe('planBootRecovery: отказ по бюджету (PROP-142 §3)', () => {
+describe('planBootRecovery: отказ по бюджету (ADR-149)', () => {
   it('autoResume=false → deny(disabled)', () => {
     const plans = planBootRecovery({
       sessions: [{ id: 's1' }, { id: 'c1', parentId: 's1' }],

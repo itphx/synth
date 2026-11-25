@@ -9,7 +9,7 @@
  *     (task.resume_marker через SystemMessages + metadata.resume) — он
  *     восстанавливает контекст для LLM.
  *  3. Запускается общий tool-loop саб-агента (runSubagentWithQueueDrain из
- *     task.ts — прогон + дренаж очереди ребёнка, PROP-142 §1) — без дублирования
+ *     task.ts — прогон + дренаж очереди ребёнка, ADR-149) — без дублирования
  *     цикла.
  *  4. По завершении итог записывается в РОДИТЕЛЬСКУЮ сессию как INFO-сообщение
  *     с metadata.type='subagent_resumed_result' + события в EventBus
@@ -187,7 +187,7 @@ export interface SubagentResumeOptions {
   abortSignal: AbortSignal;
   retry?: SubagentRetryConfig;
   /**
-   * PROP-142 §2: новые указания для ребёнка (текст). Заданы — в историю
+   * ADR-149: новые указания для ребёнка (текст). Заданы — в историю
    * пишется обычное user-сообщение (`metadata.continuation`); не заданы —
    * служебный маркер resume (`task.resume_marker`, прежнее поведение).
    */
@@ -253,7 +253,7 @@ export async function runSubagentResume(
     const workspaceReady = deps.getWorkspaceReady ? await deps.getWorkspaceReady(child) : undefined;
 
     // ─── 2. Продолжение в историю дочерней сессии ──────────────────
-    // Текст новых указаний (PROP-142 §2) — обычное user-сообщение
+    // Текст новых указаний (ADR-149) — обычное user-сообщение
     // (`metadata.continuation`); без текста — служебный маркер resume
     // (HTTP-resume без указаний, автовосстановление после рестарта).
     const continuationText = typeof options.prompt === 'string' && options.prompt.trim() !== ''
@@ -409,7 +409,7 @@ export async function runSubagentResume(
       retry,
     };
 
-    // PROP-142 §1: resume — с дренажем очереди ребёнка: сообщение,
+    // ADR-149: resume — с дренажем очереди ребёнка: сообщение,
     // доставленное занятому ребёнку (`delivery: 'queue'`), после успешного
     // прогона уходит в историю, и ребёнок делает ровно один проход.
     const result = await runSubagentWithQueueDrain({

@@ -317,7 +317,7 @@ describe('SessionManager', () => {
     expect(loaded!.status.queueStoppedAt).toBeUndefined();
   });
 
-  describe('takePendingMessages — дренаж очереди в историю (PROP-142 §3)', () => {
+  describe('takePendingMessages — дренаж очереди в историю (ADR-149)', () => {
     it('два pending → оба в истории, очередь пуста, seq/ord назначены', async () => {
       const session = await manager.createSession({});
       await manager.addPendingMessage(session.id, makeMsg('первое'));

@@ -111,7 +111,7 @@ export function errorTypeI18n(
     case 'timeout': return i18nMeta('router.timeout');
     case 'network_error': return i18nMeta('router.network_error');
     case 'rate_limit': return i18nMeta('router.rate_limit_exceeded');
-    // PROP-143 §5: квота/биллинг провайдера — повтор не помогает.
+    // ADR-150: квота/биллинг провайдера — повтор не помогает.
     case 'quota_exceeded': return i18nMeta('router.quota_exceeded');
     case 'context_length': return i18nMeta('router.context_length_exceeded');
     // Ответ остался обрезанным лимитом вывода (`max_tokens` исчерпан) — повтор
@@ -133,7 +133,7 @@ export function errorTypeI18n(
  * сообщением не становится, но её расход попадает в счётчики/аналитику с
  * `source: 'llm-error'` (`engine/usage-accounting.ts`, best-effort).
  *
- * `eventBus`/`obfuscate` — PROP-143: durable-запись причины остановки
+ * `eventBus`/`obfuscate` — ADR-150: durable-запись причины остановки
  * (`engine/stop-record.ts`). Заданы только там, где ошибка **останавливает
  * ход пользователя**: вспомогательные LLM-вызовы (сжатие контекста, debug-эхо)
  * ход не останавливают, и запись для них была бы ложной.
@@ -158,7 +158,7 @@ export interface HandleLlmFailureDeps {
  *    + роллап `usage`, без `messages`) — только когда повтор невозможен/исчерпан
  *    (`attempt`); на recoverable-ретраях ничего не пишется, иначе расход
  *    считался бы многократно;
- *  - PROP-143: durable-запись причины остановки (`engine/stop-record.ts`) —
+ *  - ADR-150: durable-запись причины остановки (`engine/stop-record.ts`) —
  *    служебное сообщение `execution_stopped` в истории; тоже **только** при
  *    терминальном исходе и **только** если заданы `deps.eventBus`/`deps.obfuscate`
  *    (вспомогательные LLM-вызовы — сжатие контекста, debug-эхо — ход
@@ -238,7 +238,7 @@ export async function handleLlmFailure(
 
   // Свежий снимок сессии — берётся один раз: по нему и пишется `last_error`,
   // и из него берётся id хода (`currentStream.turnId`) для записи причины
-  // остановки (PROP-143).
+  // остановки (ADR-150).
   let freshSession: Awaited<ReturnType<SessionManager['getSession']>> = null;
   try {
     // `last_error` — служебная пометка реплики хода: пишем точечно (по `id`
@@ -257,7 +257,7 @@ export async function handleLlmFailure(
     warning('ORCHESTRATOR', `Не удалось записать last_error: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  // PROP-143: durable-запись причины остановки — **только** при терминальном
+  // ADR-150: durable-запись причины остановки — **только** при терминальном
   // исходе: на recoverable-попытке повтор ещё будет, запись появилась бы
   // раньше времени (и съела бы ключ дедупликации хода).
   //

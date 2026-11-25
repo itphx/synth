@@ -54,7 +54,7 @@ import { selectMessagePage } from '../../sessions/message-page.js';
 // ADR-041: строки движка — через ключи `shared/i18n` (не литералы).
 import { t as sm, i18n as i18nMeta } from '../../engine/system-messages.js';
 import { publishQueueState, queueCounts } from '../../queue/processor.js';
-// PROP-142 §3: бюджет автовосстановления прерванных ходов (сброс — ручной
+// ADR-149: бюджет автовосстановления прерванных ходов (сброс — ручной
 // повтор через `POST /:id/recovery/retry`).
 import { resetRecoveryState } from '../../sessions/recovery.js';
 import type { MemoryFactRepository } from '../../storage/ports/memory-fact-repository.js';
@@ -469,7 +469,7 @@ export interface SessionRouteMessages {
    */
   subagentInputBlocked?: (c: Context) => string;
   /**
-   * PROP-142 §3.7: ручной повтор восстановления, пока сессия занята
+   * ADR-149: ручной повтор восстановления, пока сессия занята
    * (409 `LOCKED`).
    */
   recoveryLocked?: (c: Context) => string;
@@ -673,7 +673,7 @@ function normalizeAttachmentPaths(value: unknown): string[] | null | undefined {
 }
 
 /**
- * PROP-142 §2: тело `POST /:id/resume-subagent` — необязательные указания
+ * ADR-149: тело `POST /:id/resume-subagent` — необязательные указания
  * продолжения: `{prompt?, model?, provider?}`.
  *
  * Пустое тело — «никаких указаний» (прежнее поведение: только маркер resume).
@@ -4659,7 +4659,7 @@ export function createSessionRoutes(
   // дочернюю сессию саб-агента (B2). Валидация + блокировка синхронно, прогон —
   // в фоне; итог resume пишется в родительскую сессию.
   //
-  // PROP-142 §2: тело необязательное — `{prompt?, model?, provider?}`: новые
+  // ADR-149: тело необязательное — `{prompt?, model?, provider?}`: новые
   // указания (текст) и (необязательно) новая пара прогона ребёнка.
   app.post('/:id/resume-subagent', auth.requireAuth, async (c) => {
     const id = c.req.param('id');
@@ -4711,7 +4711,7 @@ export function createSessionRoutes(
   });
 
   // POST /api/v2/sessions/:id/recovery/retry — ручной повтор восстановления
-  // после терминализации (PROP-142 §3.7): сбрасывает бюджет попыток и
+  // после терминализации (ADR-149): сбрасывает бюджет попыток и
   // запускает восстановление заново.
   //
   // Идемпотентность: сессия занята (идёт ход) → 409 `LOCKED`; восстанавливать
@@ -4743,7 +4743,7 @@ export function createSessionRoutes(
         },
       }, 409);
     }
-    // Сброс бюджета автовосстановления (PROP-142 §3): состояние «попыток не
+    // Сброс бюджета автовосстановления (ADR-149): состояние «попыток не
     // было» снова достижимо.
     try {
       await resetRecoveryState(sessionManager, id);

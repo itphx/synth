@@ -9,7 +9,7 @@
 > runtime > `config.yaml` `permission.rules` > пустая карта, runtime заменяет карту целиком,
 > `DELETE` сбрасывает к базе, `{}` — валидное «правил нет», `askTimeoutMs` отдельно).
 
-> ⚠️ RU-версия обновлена 2026-11-18 (PROP-142/143) — **переведено**: секция «Restart recovery
+> ⚠️ RU-версия обновлена 2026-11-18 (ADR-149/143) — **переведено**: секция «Restart recovery
 > (`recovery.*`)»; остаётся непереведённой секция `analytics.*` (см. ниже).
 
 > ⚠️ RU-версия обновлена 2026-11-18 (**ADR-146**, `security.promptInjection`) — **переведено**:
@@ -2459,7 +2459,7 @@ agents:
 
 ### Restart recovery (`recovery.*`)
 
-The auto-recovery budget for interrupted turns (PROP-142 §3). After startup the instance resumes
+The auto-recovery budget for interrupted turns (ADR-149). After startup the instance resumes
 turns that carry a durable marker (`currentStream.owner`): **main** sessions — the previous path
 (queue processor + resume message), **child** sessions (subagents) — the subagent resume path (the
 result goes to the parent). The budget is counted **per turn** (a durable counter in
@@ -2475,7 +2475,7 @@ result goes to the parent). The budget is counted **per turn** (a durable counte
 - **Priority** — env `SYNTH_RECOVERY_*` > `config.yaml` > default (ADR-023); the section applies in
   **standalone and managed** (in managed — through the instance config/UI).
 - **On refusal** (disabled / budget exhausted / crash loop) the turn is not resumed: it is
-  terminalized, a durable `execution_stopped` record (`reason='orphaned'`, PROP-143) is written to
+  terminalized, a durable `execution_stopped` record (`reason='orphaned'`, ADR-150) is written to
   the owner session history, and the background-run registry entry is updated; manual retry —
   `POST /api/v2/sessions/:id/recovery/retry` (resets the counter).
 - **Single replica.** Auto-recovery is designed for one data-owner instance (standalone and a single

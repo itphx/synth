@@ -1,5 +1,5 @@
 /**
- * PROP-143: durable-запись причины остановки хода (`execution_stopped`).
+ * ADR-150: durable-запись причины остановки хода (`execution_stopped`).
  *
  * Контракт ядра: `role:'user'`, `author:'System'`,
  * `metadata.type='execution_stopped'`, `metadata.reason` + `error_type` /
@@ -97,7 +97,7 @@ afterEach(() => {
   }
 })
 
-describe('PROP-143: сообщение execution_stopped', () => {
+describe('ADR-150: сообщение execution_stopped', () => {
   it('ошибка провайдера: красный тон, тело провайдера показано, тултип с попытками', async () => {
     const container = await renderChat(
       stopMessage({

@@ -4227,7 +4227,7 @@ export class ChatOrchestrator {
 
   /**
    * ADR-041 × continuation: исход `output_limit` — серия обрезанных ответов
-   * исчерпала продолжения. Пишет durable-запись причины остановки (PROP-143)
+   * исчерпала продолжения. Пишет durable-запись причины остановки (ADR-150)
    * с ключом дедупликации хода; ошибка записи ход не ломает.
    */
   private async _appendOutputLimitStopRecord(
@@ -4948,7 +4948,7 @@ export class ChatOrchestrator {
         this._cancellationTokens.delete(streamId);
       },
       recordAuxUsage: (input) => this._recordAuxUsage(input),
-      // PROP-143: обфускация тела durable-записи причины остановки (ADR-036).
+      // ADR-150: обфускация тела durable-записи причины остановки (ADR-036).
       obfuscate: (sessionId, message) => this.obfuscateUserMessageForHistory(sessionId, message),
       ...(this._requeueSteerMessages
         ? { requeueSteerMessages: this._requeueSteerMessages }
@@ -6084,7 +6084,7 @@ export class ChatOrchestrator {
        * завершились лимитом вывода (`finish: 'length'`/`max_tokens`) без
        * вызовов инструментов. Серия ограничена `MAX_OUTPUT_LIMIT_STREAK`:
        * до предела — продолжение (`output_limit_notice`), на пределе — исход
-       * `output_limit` (durable-запись причины, PROP-143).
+       * `output_limit` (durable-запись причины, ADR-150).
        */
       let outputLimitStreak = 0;
       /**
@@ -6909,7 +6909,7 @@ export class ChatOrchestrator {
            *
            * Серия ограничена `MAX_OUTPUT_LIMIT_STREAK` (3 обрезанных ответа
            * подряд): до предела — продолжение, на пределе — исход
-           * `output_limit` (durable-запись причины, PROP-143) с объяснением,
+           * `output_limit` (durable-запись причины, ADR-150) с объяснением,
            * что делать.
            *
            * Шаг-лимит (`toolChoice: 'none'`) не продолжаем: его отчёт
@@ -9199,7 +9199,7 @@ export class ChatOrchestrator {
    * своего QueueProcessor). Защита от двойного resume — acquireLock +
    * currentStream (последний также делает сессию abort-совместимой).
    *
-   * PROP-142 §2: `opts.prompt` — новые указания (в историю ребёнка пишется
+   * ADR-149: `opts.prompt` — новые указания (в историю ребёнка пишется
    * обычное user-сообщение вместо служебного маркера), `opts.model`/
    * `opts.provider` — смена пары прогона ребёнка (настройки сессии).
    */
@@ -9227,7 +9227,7 @@ export class ChatOrchestrator {
       throw new SubagentResumeError('LOCKED', sm('task.resume_locked', { id: childSessionId }));
     }
 
-    // PROP-142 §2: смена пары прогона ребёнка — точечная правка настроек
+    // ADR-149: смена пары прогона ребёнка — точечная правка настроек
     // (`mutateMeta`, ADR-144; `touchUpdatedAt:false` — служебная смена, время
     // сессии не двигается). Запись — только при реальном изменении.
     // Валидацию пары здесь не дублируем: резолвер провайдера в
@@ -9290,7 +9290,7 @@ export class ChatOrchestrator {
       parent,
       streamId,
       abortSignal: resumeAbort.signal,
-      // PROP-142 §2: указания для ребёнка (текст) — обычное user-сообщение
+      // ADR-149: указания для ребёнка (текст) — обычное user-сообщение
       // в его истории; без текста — служебный маркер resume.
       ...(opts?.prompt !== undefined ? { prompt: opts.prompt } : {}),
     })
@@ -9432,7 +9432,7 @@ export class ChatOrchestrator {
       getProvider: (providerName, session, reasoningLevel) =>
         this._getProvider(providerName, session, reasoningLevel),
       cancellationTokens: this._cancellationTokens,
-      // PROP-143: debug-эхо — вспомогательный LLM-вызов: ход пользователя он
+      // ADR-150: debug-эхо — вспомогательный LLM-вызов: ход пользователя он
       // не останавливает, поэтому durable-запись причины остановки не пишется.
       handleLlmFailure: (sessionId, streamId, error, attempt, ctx) =>
         this._handleLlmFailure(sessionId, streamId, error, attempt, ctx, { stopRecord: false }),
@@ -9464,7 +9464,7 @@ export class ChatOrchestrator {
     return {
       optimizer: this._optimizer,
       cancellationTokens: this._cancellationTokens,
-      // PROP-143: сжатие контекста — вспомогательный LLM-вызов: провал сжатия
+      // ADR-150: сжатие контекста — вспомогательный LLM-вызов: провал сжатия
       // не останавливает ход пользователя, поэтому durable-запись причины
       // остановки не пишется (иначе она съела бы ключ дедупликации хода).
       handleLlmFailure: (sessionId, streamId, error, attempt, ctx) =>
@@ -10059,7 +10059,7 @@ export class ChatOrchestrator {
    * разблокируется на уровне QueueProcessor после исчерпания попыток; сессия
    * не остаётся заблокированной навсегда.
    *
-   * PROP-143: при терминальном исходе пишется durable-запись причины
+   * ADR-150: при терминальном исходе пишется durable-запись причины
    * остановки (`engine/stop-record.ts`) — служебное сообщение
    * `execution_stopped` в истории. `opts.stopRecord === false` отключает её
    * для вспомогательных LLM-вызовов (сжатие контекста, debug-эхо): они ход

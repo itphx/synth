@@ -587,7 +587,7 @@ describe('ProcessesTab — реестр фоновой работы (PROP-096/09
   })
 })
 
-describe('ProcessesTab — продолжение потерянного прогона саб-агента (PROP-142 §2)', () => {
+describe('ProcessesTab — продолжение потерянного прогона саб-агента (ADR-149)', () => {
   it('у потерянного саб-агента есть «Продолжить»: клик возобновляет дочернюю сессию', async () => {
     mocks.listProcesses.mockResolvedValue([
       makeRun('bgr_1', { kind: 'subagent', status: 'orphaned', childSessionId: 'child-1' }),

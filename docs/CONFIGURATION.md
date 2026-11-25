@@ -221,7 +221,7 @@ SNAKE_CASE: `autoBind` → `SYNTH_EVENTS_AUTO_BIND`, `ephemeralTtl` →
 | `SYNTH_BACKGROUND_RETENTION_DAYS` | number | `background.retentionDays` (этап 1 roadmap 0.12.4 — блок 4) |
 | `SYNTH_AGENTS_SUBAGENT_MAX_INPUT_TOKENS` | number | `agents.subagentMaxInputTokens` (предохранитель по объёму промпта саб-агента; `0` — без ограничения) |
 | `SYNTH_AGENTS_SUBAGENT_DEPTH` | number | `agents.subagentDepth` (резерв: вложенность отключена правилом `task: deny`) |
-| `SYNTH_RECOVERY_AUTO_RESUME` | boolean | `recovery.autoResume` (мастер-выключатель автовосстановления после рестарта; PROP-142) |
+| `SYNTH_RECOVERY_AUTO_RESUME` | boolean | `recovery.autoResume` (мастер-выключатель автовосстановления после рестарта; ADR-149) |
 | `SYNTH_RECOVERY_MAX_ATTEMPTS` | number | `recovery.maxAttempts` (максимум автовосстановлений одного хода) |
 | `SYNTH_RECOVERY_CRASH_LOOP_WINDOW_MINUTES` | number | `recovery.crashLoop.windowMinutes` (окно детекта crash-loop) |
 | `SYNTH_RECOVERY_CRASH_LOOP_MAX_RESTARTS` | number | `recovery.crashLoop.maxRestarts` (порог crash-loop в окне) |
@@ -2521,7 +2521,7 @@ agents:
 
 ### Восстановление после рестарта (`recovery.*`)
 
-Бюджет автовосстановления прерванных ходов (PROP-142 §3). После старта инстанс возобновляет
+Бюджет автовосстановления прерванных ходов (ADR-149). После старта инстанс возобновляет
 ходы с durable-маркером (`currentStream.owner`): **основные** сессии — прежним путём (процессор
 очереди + resume-сообщение), **дочерние** (саб-агенты) — resume-путём саб-агента (итог уходит
 родителю). Бюджет считается **на ход** (durable счётчик в `session.status.recovery`) плюс
@@ -2538,7 +2538,7 @@ agents:
   **standalone и managed** (managed — через конфиг/UI инстанса).
 - **При отказе** (выключено / исчерпан бюджет / crash-loop) ход не возобновляется: он
   терминализируется, в историю сессии-владельца пишется durable-запись
-  `execution_stopped` (`reason='orphaned'`, PROP-143), запись реестра фонового прогона
+  `execution_stopped` (`reason='orphaned'`, ADR-150), запись реестра фонового прогона
   обновляется; ручной повтор — `POST /api/v2/sessions/:id/recovery/retry` (сбрасывает счётчик).
 - **Одиночная реплика.** Автовосстановление рассчитано на один инстанс-владелец данных (standalone и
   одна реплика managed). При нескольких репликах нужен claim/lease (PROP-105); до его появления

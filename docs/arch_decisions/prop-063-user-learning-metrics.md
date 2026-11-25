@@ -111,8 +111,7 @@ rework rate, automation coverage, context freshness, guardrail hit rate. Явн�
 - [PROP-057](./prop-057-loop-engine.md) «Loop Engine» / [ADR-101](./adr-101-pipeline-engine.md)
   «Pipeline Automation» — источники `loop success rate`, `rework rate`, `automation coverage`.
 - [ADR-122](./adr-122-memory-product.md) «Память Synth» — анализ сессий и долгосрочный контекст.
-- [ADR-130](./adr-130-plan-journal-work-panel.md) «Kanban/backlog» — привязка метрик к задачам; просмотр из UI
-  ([PROP-065](./prop-065-ui-docs-plan-todo.md)).
+- [ADR-130](./adr-130-plan-journal-work-panel.md) «Kanban/backlog» — привязка метрик к задачам; просмотр из UI — там же.
 - [ADR-036](./adr-036-llm-gateway.md) «LLM Gateway» — аудит как источник данных (с учётом приватности).
 - [PROP-083](./prop-083-instance-customization-branding.md) «Кастомизация/онбординг» — приветственное окно,
   онбординг-тур.
