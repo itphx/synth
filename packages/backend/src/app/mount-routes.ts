@@ -128,6 +128,8 @@ import { createProviderRoutes } from '../routes/providers.js';
 import { createModelRoutes } from '../routes/models.js';
 import { createAgentRoutes } from '../routes/agents.js';
 import { createMcpRoutes } from '../routes/mcp.js';
+// PROP-145 (шаг 2b): HTTP-контур единого слоя секретов («Секреты»).
+import { createSecretsRoutes } from '../routes/secrets.js';
 import { createUserRoutes } from '../routes/users.js';
 import { usersChangedPublisher } from '../events/users-events.js';
 import { createLlmRoutes } from '../routes/llm.js';
@@ -1407,6 +1409,29 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       if (!user?.id) return false;
       const project = await projectStore.load(projectId);
       return project ? projectAccess.canReadProject(c as never, project, user.id) : false;
+    },
+  }));
+
+  // PROP-145 (шаг 2b): HTTP-контур единого слоя секретов («Секреты»).
+  // Managed RBAC: instance-скоуп — ADMIN (чтение ещё LEAD/AUDITOR), проектный —
+  // право чтения/редактирования проекта (`VIEWER` читает, но не мутирует).
+  // Значение не отдаётся ни одним ответом: наружу идёт `VaultSecretMeta` с
+  // необратимой маской; журнал мутаций — `scope:'vault'` без значений.
+  app.route('/api/v2/secrets', createSecretsRoutes(auth, {
+    secrets: deps.storageContext.secrets,
+    projectStore,
+    options: {
+      // Ссылки из потребителей на шаге 2b — только реестр MCP.
+      mcpRegistry: mcpRegistryStore,
+      securityAudit,
+      // Каталог данных и эффективный ключ — ротация мастер-ключа и `status`.
+      dataDir,
+      secretKey: resolveSecretKey(config.synth),
+      env: process.env,
+      // PROP-145: ротация через API — только файловый контур. В postgres-режиме
+      // `rotateSecretsMasterKey` перезаписал бы `master.key`, оставив записи в БД
+      // под старым ключом (тихая потеря данных) — роут отвечает 409.
+      rotateMasterKeyEnabled: resolveStorageBackend(config.synth, process.env) !== 'postgres',
     },
   }));
 

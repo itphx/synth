@@ -892,6 +892,14 @@
     `DELETE` — сброс к встроенным). Зависимость — порт `SecretPatternRepository`
     (`deps.gatewayPatternStore`). Guard — `adminGuard` (managed — `requireAdmin`,
     core — `requireAuth`), `messages`.
+  - `server/routes/secrets.ts` — `createSecretsRoutes(auth, secrets, opts)`: `/api/v2/secrets*`
+    (PROP-145, шаг 2b; одна фабрика на core и managed). **Write-only**: значение идёт только на
+    входе (`POST /secrets`, `POST /secrets/:id/rotate`), наружу — `VaultSecretMeta` с необратимой
+    маской. Права — опциями: `canReadProject`/`canEditProject` для project-скоупа (`VIEWER`
+    читает, но не мутирует), instance-скоуп — сквозные `ADMIN`/`LEAD`/`AUDITOR` на чтение и только
+    `ADMIN` на запись; `POST /secrets/rotate-master-key` — только `ADMIN`. Зависимости:
+    `mcpRegistry` (ссылки потребителей → `SECRET_IN_USE`), `securityAudit` (`scope:'vault'`),
+    `dataDir`/`secretKey`/`env` (ротация и `status`).
   - `server/routes/context-files.ts` — `createContextFileRoutes(auth, repo, opts)`:
     `GET/POST/DELETE /api/v2/context/files*`, `GET/POST /api/v2/context/enabled` — файлы
     контекста/промптов инстанца (ADR-069/ADR-070). Зависимость — порт
@@ -3203,7 +3211,10 @@
   (`storage/vault-secret-store.ts`, общие хелперы валидации/скоупа/ротации экспортируются оттуда же),
   в-памяти — `storage/memory/vault-secrets.ts`, PG — таблица `vault_secrets` (миграция 041,
   `packages/storage-postgres/src/ports/vault-secrets.ts`); контракт —
-  `storage/contract/vault-secret-repository.contract.ts`);
+  `storage/contract/vault-secret-repository.contract.ts`; ротация мастер-ключа
+  (`POST /secrets/rotate-master-key`, только `ADMIN`) сбрасывает процесс-глобальный кэш ключа, и все
+  порты шифрования сверяют его поколение (`masterKeyCacheGenerationValue()` в `security/crypto.ts`) —
+  иначе записи после ротации шифровались бы старым ключом);
   `CredentialAuditRepository` — append-only журнал операций со слоем доступов (ADR-105 Ф4;
   **отдельный** порт, `SECURITY_AUDIT_SCOPES` в `shared` не расширяется; файловое —
   `storage/file-credential-audit-store.ts` (`{dataDir}/audit/credentials.jsonl`), в-памяти —

@@ -1660,6 +1660,9 @@ export {
   encryptSecret,
   decryptSecret,
   resolveMasterKey,
+  // PROP-145: поколение кэша мастер-ключа — порты шифрования (файловые и PG)
+  // сверяют его, чтобы после ротации в том же процессе перечитать ключ.
+  masterKeyCacheGenerationValue,
 } from './security/crypto.js';
 export type {
   CryptoErrorCode,
@@ -2448,13 +2451,14 @@ export type {
 export { runUninstallCommand, collectUninstallSummary } from './maintenance/uninstall.js';
 export type { UninstallCommandOptions, UninstallSummary } from './maintenance/uninstall.js';
 // ADR-091: `synth doctor` — health инстанса, целостность данных, ключи/мастер, провайдеры, dataDir, миграции.
-export { runDoctor, renderDoctorResult, runDoctorCommand } from './maintenance/doctor.js';
+export { runDoctor, renderDoctorResult, runDoctorCommand, inspectVaultSecrets } from './maintenance/doctor.js';
 export type {
   DoctorStatus,
   DoctorCheck,
   DoctorResult,
   DoctorOptions,
   DoctorCommandOptions,
+  VaultSecretsInspection,
 } from './maintenance/doctor.js';
 // ADR-091: `synth backup`/`restore` — архив каталога данных с манифестом,
 // контрольными суммами, опциональными секретами и страховочной копией.
@@ -2704,6 +2708,16 @@ export type {
   OAuthRoutesOptions,
   OAuthRouteMessages,
 } from './server/routes/oauth.js';
+// PROP-145 (шаг 2b): HTTP-контур единого слоя секретов (vault) — раздел API
+// «Секреты». Значение не отдаётся ни одним ответом (`VaultSecretMeta` + маска).
+export { createSecretsRoutes } from './server/routes/secrets.js';
+export type {
+  SecretsRoutesAuth,
+  SecretsRoutesOptions,
+  SecretsRouteMessages,
+  VaultSecretRefInfo,
+  VaultSecretsStatus,
+} from './server/routes/secrets.js';
 export { createEventRoutes } from './server/routes/events.js';
 export type {
   EventRoutesAuth,

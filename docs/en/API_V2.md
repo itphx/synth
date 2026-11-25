@@ -3510,6 +3510,82 @@ is not written to the execution journal (the
 
 **Error codes.** `400 VALIDATION_ERROR` — an empty body, an unknown key, a wrong
 type, a number out of bounds, a shell with spaces/arguments.
+
+### 5.46 Secrets — `/api/v2/secrets` (both, PROP-145 phase 2b)
+
+The HTTP contour of the unified secrets layer (the vault; a single core factory
+`createSecretsRoutes` for core and backend). The port is
+`VaultSecretRepository` (ADR-096): the file implementation is sharded per scope
+(`{dataDir}/vault/instance.json` + `{dataDir}/vault/project/<id>.json`,
+`0700`/`0600`); in PostgreSQL it is the `vault_secrets` table.
+
+**A secret value is never returned** (PROP-145 “metadata out — never the
+value”): the response carries `VaultSecretMeta` — an irreversible `mask`, the
+`revealable`/`hasRefresh` flags, the kind, the expiry, `rotatedAt`/`lastUsedAt`.
+The value comes only on input — `POST /secrets` and `POST /secrets/:id/rotate` —
+and lives inside the storage layer; the security journal (`scope:'vault'`)
+records only the name/kind/scope/expiry and the rotation counters. Records with
+`kind:'hash'` (service keys, event binding keys) are irreversible: they cannot
+be revealed and a master-key rotation **skips** them (`skipped`).
+
+**The scope is part of the address.** `GET /secrets*` is addressed with the
+query `?scope=instance|project&project_id=<id>` (default — `instance`),
+mutations carry the same `project_id` in the body. A mismatch is `400`:
+`project` without `project_id` → `PROJECT_REQUIRED`, `instance` with
+`project_id` → `SCOPE_MISMATCH`. A project secret is not visible in the
+instance scope (404 — scopes are never mixed).
+
+**RBAC.** Access is checked **at the boundary** (invariant 16, ADR-105): before
+reading/writing the storage layer and before any response with data.
+
+- instance scope: read — the cross-cutting roles `ADMIN`/`LEAD`/`AUDITOR`;
+  mutations — **`ADMIN` only**;
+- project scope: read — the project read right (`VIEWER`/`EDITOR`/`OWNER`,
+  `LEAD`/`ADMIN`); mutations — the right to **change project content**
+  (`EDITOR`/`OWNER`, `LEAD`/`ADMIN`); `VIEWER` reads but does not mutate
+  (invariant 21) — the same resolver as the project resources (`PROP-133`);
+- core (standalone) — a single `requireAuth`: the instance user is the only one
+  (ADR-079, invariant 19), project rights are not narrowed; the instance scope
+  stays with `ADMIN` (the local key issues exactly that role).
+
+| Method | Path | RBAC (managed) | Purpose / req-resp |
+|---|---|---|---|
+| GET | `/api/v2/secrets` | instance: `ADMIN`/`LEAD`/`AUDITOR`; project: project read | Metadata list — a **summary page** `{secrets,total,offset,limit,next_offset}` (ADR-118 §4); filters `scope`/`project_id`, `kind` (`token`/`basic`/`oauth2`/`hash`/…), `name` (exact); invalid `kind`/`limit`/`offset` → 400 `VALIDATION_ERROR`; no values in the output |
+| GET | `/api/v2/secrets/status` | `ADMIN`/`LEAD`/`AUDITOR` | Summary for the “Management” tab: `{counts:{instance,projects}, masterKeySource, doctor:{status,detail}, plaintextFindings[]}`; the `vault-secrets` check is **the same** as in `synth doctor` (`maintenance/doctor.ts`); the key source is `env`/`config`/`file`/`none` (no value) |
+| GET | `/api/v2/secrets/:id` | as the list | Metadata of one record (no value); no record in this scope → 404 `NOT_FOUND` |
+| GET | `/api/v2/secrets/:id/refs` | as the list | Who references it: `{refs:[{kind:'mcp',name,scopeId,origin}]}` — the MCP registry with `config.auth.kind:'secret'` (matching id **and** scope) |
+| POST | `/api/v2/secrets` | instance: `ADMIN`; project: edit right | Create `{name, scope, project_id?, kind, value, kind_spec?, expires_at?}` → 201 `VaultSecretMeta`; duplicate name in the scope → 409 `CONFLICT` |
+| PATCH | `/api/v2/secrets/:id` | as create | Metadata only `{name?, kind_spec?, expires_at?}` (the value is changed by `rotate` only; changing `kind`/scope is forbidden) → 200 `VaultSecretMeta` |
+| POST | `/api/v2/secrets/:id/rotate` | as create | Replace the value `{value}` (re-encryption) → 200 `VaultSecretMeta` + `rotatedAt`; an empty value → 400 |
+| DELETE | `/api/v2/secrets/:id` | as create | Delete → 204; with consumer references → 409 `SECRET_IN_USE` + `details.refs[]` |
+| POST | `/api/v2/secrets/rotate-master-key` | **`ADMIN` only** | Master-key rotation (SSH keys, external credentials, webhooks, the vault) — the same code as `synth secrets rotate`; without `{confirm:true}` → 400 `VALIDATION_ERROR`; → 200 `{rotated, skipped}` (no values in the response) |
+
+**Error codes.** `400 PROJECT_REQUIRED` — a project secret without
+`project_id`; `400 SCOPE_MISMATCH` — an instance secret with `project_id` (the
+scope is never “collapsed” silently); `409 SECRET_IN_USE` — the secret is used
+by a consumer (an MCP connector references it; deleting it would leave the
+connector without material); `409 CONFLICT` — the name is taken in the scope;
+`404 NOT_FOUND` — no record in this scope; `403 FORBIDDEN` — no rights to the
+scope/project; `500` with a machine code
+`encryption_unavailable`/`decrypt_failed` — the material is not readable with
+the instance key (the treatment is a master-key rotation),
+`master_key_missing`/`invalid_key` — rotation without a source key or with an
+invalid one. References from the MCP registry are expressed only as
+`auth: {kind:'secret', secretId, scope, projectId?}` — plaintext headers are
+forbidden on the registry side (§5.16, `MCP_SECRET_HEADER_FORBIDDEN`).
+
+**Security journal (`scope:'vault'`).** Every mutation (`create`/`update`/
+`rotate`/`remove`) and a master-key rotation (`action:'rotate'`) is a record with
+the requesting actor, before/after snapshots **without the value and without the
+material**, and without `enc:v1:` strings (invariant 34 — a mutation of the
+security configuration is paired with a journal record).
+
+**Master-key cache and rotation inside a running process.** A rotation rewrites
+`{dataDir}/secrets/master.key` and clears the process-wide key cache; every
+encryption port (the vault, SSH keys, external credentials, webhooks — file and
+PostgreSQL) compares the cache generation and re-reads the key, otherwise the
+records created after the rotation would be encrypted with the old key
+(PROP-145).
 `409 ENV_LOCKED` — `{error:{code:"ENV_LOCKED", message, fields:[<fields>]}}`:
 all env-fixed fields of the **request** are listed, no change is applied.
 
@@ -3552,6 +3628,7 @@ execution point is unavailable, the directory is gone), the terminal stays
 | External credentials (ADR-105) | `packages/core/src/server/routes/oauth.ts`, `packages/core/src/engine/oauth/*` (client, service, registry, audit), `packages/core/src/storage/external-credential-store.ts`, `packages/core/src/storage/ports/{external-credential-repository,credential-audit-repository}.ts`, `packages/shared/src/types/external-credentials.ts` |
 | Background runs: the registry, the services, the HTTP contour (ADR-111, PROP-096/097) | `packages/core/src/server/routes/processes.ts`, `packages/core/src/engine/background/*`, `packages/core/src/engine/processes/*`, `packages/core/src/storage/ports/background-run-repository.ts`, `packages/backend/src/routes/processes.ts`, `packages/shared/src/types/background.ts` |
 | Terminals: the service, the ring buffer, the audit, the metrics, the HTTP contour (ADR-132) | `packages/core/src/engine/terminal/*`, `packages/core/src/server/routes/terminals.ts`, `packages/core/src/server/app/terminal-service.ts`, `packages/shared/src/types/bus-events.ts` |
+| Vault secrets: the port, the implementation, the HTTP contour, the key rotation (PROP-145) | `packages/core/src/server/routes/secrets.ts`, `packages/core/src/storage/vault-secret-store.ts`, `packages/core/src/storage/ports/vault-secret-repository.ts`, `packages/core/src/security/{crypto,rotate}.ts`, `packages/core/src/maintenance/doctor.ts`, `packages/backend/src/routes/secrets.ts`, `packages/shared/src/types/vault-secrets.ts` |
 | EventHub | `packages/backend/src/events/hub.ts` |
 | Rate limiter | `packages/backend/src/middleware/rate-limiter.ts` |
 | Core standalone app + SSE/WS | `packages/core/src/server/app.ts` |

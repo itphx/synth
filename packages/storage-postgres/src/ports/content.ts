@@ -696,6 +696,8 @@ function mapCryptoError(err: unknown, core: CoreModule): SSHKeyStoreError {
 /** Порт хранилища SSH-ключей поверх `ssh_keys`/`ssh_key_agents` (секреты AES-256-GCM). */
 class PostgresSSHKeyRepository implements SSHKeyRepository {
   private _masterKeyPromise?: Promise<Buffer>;
+  /** Поколение кэша мастер-ключа, при котором получен промис (PROP-145). */
+  private _masterKeyGeneration = -1;
 
   constructor(private readonly _deps: PortDeps) {}
 
@@ -705,7 +707,12 @@ class PostgresSSHKeyRepository implements SSHKeyRepository {
 
   private async _masterKey(): Promise<{ core: CoreModule; key: Buffer }> {
     const core = await loadCore();
-    if (!this._masterKeyPromise) {
+    // PROP-145: ротация мастер-ключа в этом же процессе сбрасывает
+    // процесс-глобальный кэш — локальный кэш порта тогда устарел (иначе новые
+    // записи шифровались бы старым ключом и не читались бы вовсе).
+    const generation = core.masterKeyCacheGenerationValue();
+    if (!this._masterKeyPromise || this._masterKeyGeneration !== generation) {
+      this._masterKeyGeneration = generation;
       this._masterKeyPromise = core
         .resolveMasterKey({ dataDir: this._deps.dataDir, secretKey: this._deps.secretKey, env: this._deps.env })
         .then((result) => result.key)

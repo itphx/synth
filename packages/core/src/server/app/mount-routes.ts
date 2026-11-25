@@ -24,6 +24,8 @@ import {
   // PROP-141 (этап 5, B-2): HTTP-контур таймеров и будильников.
   createTimerRoutes,
   createOAuthRoutes, bindCredentialToConnector,
+  // PROP-145 (шаг 2b): HTTP-контур единого слоя секретов («Секреты»).
+  createSecretsRoutes,
   createAuditRoutes,
   createServiceKeyRoutes, createWebhookRoutes, createSkillRoutes, createCommandRoutes,
   createSnippetRoutes,
@@ -1230,6 +1232,30 @@ export function mountStandaloneRoutes(
         // старым конфигом (без `auth: { kind: 'credential' }`).
         await syncMcpManagerFromRegistry(mcpManager, deps.mcpRegistryStore);
       },
+    },
+  ));
+
+  // PROP-145 (шаг 2b): HTTP-контур единого слоя секретов («Секреты»).
+  // Standalone — единственный пользователь инстанса владеет всеми сущностями
+  // (ADR-079, инвариант 19), поэтому право на проект не сужается; instance-скоуп
+  // остаётся за `ADMIN` (локальный ключ выдаёт именно её). Значение не отдаётся
+  // ни одним ответом: наружу идёт `VaultSecretMeta` с необратимой маской.
+  app.route('/api/v2/secrets', createSecretsRoutes(
+    { requireAuth: auth.requireAuth },
+    deps.storageContext.secrets,
+    {
+      // Ссылки из потребителей — реестр MCP (`config.auth.kind: 'secret'`).
+      mcpRegistry: deps.mcpRegistryStore,
+      // Журнал безопасности `scope:'vault'` (значений секретов в записях нет).
+      securityAudit,
+      // Каталог данных и эффективный ключ — ротация мастер-ключа (`synth secrets
+      // rotate` тем же кодом) и источник ключа в `GET /secrets/status`.
+      dataDir,
+      ...(config.secretKey !== undefined ? { secretKey: config.secretKey } : {}),
+      env: process.env,
+      // Право участника проекта в standalone не сужается (пользователь один).
+      canReadProject: async () => true,
+      canEditProject: async () => true,
     },
   ));
 

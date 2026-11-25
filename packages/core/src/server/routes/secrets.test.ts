@@ -1,0 +1,685 @@
+/**
+ * PROP-145 (шаг 2b): HTTP-контур единого слоя секретов — core-фабрика.
+ *
+ * Проверяется главное свойство слоя: **значение секрета не появляется ни в
+ * одном ответе** (только `mask`/`hasRefresh`/`revealable`), плюс правила скоупа
+ * (`instance` ⇔ без `project_id`), доступ по скоупу, ссылки потребителей
+ * (`SECRET_IN_USE`), статус (`doctor` переиспользован) и ротация значений/
+ * мастер-ключа.
+ *
+ * RBAC здесь — тем, что передаёт фабрике `canReadProject`/`canEditProject`
+ * (managed-матрица целиком — `packages/backend/src/routes/secrets.test.ts`).
+ */
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { Hono } from 'hono';
+import type { Context, Next } from 'hono';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  McpRegistryStore,
+  MemorySecurityAuditRepository,
+  MemoryVaultSecretRepository,
+  VaultSecretStore,
+} from '../../index.js';
+import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
+import { createSecretsRoutes } from './secrets.js';
+
+interface MockUser {
+  id: string;
+  roles: string[];
+}
+
+/** Пользователи запроса: роли — как у backend debug-контура. */
+const USERS: Record<string, MockUser> = {
+  'admin-key': { id: 'admin', roles: ['ADMIN'] },
+  'user-key': { id: 'developer', roles: ['USER'] },
+  'lead-key': { id: 'lead', roles: ['LEAD'] },
+  'auditor-key': { id: 'auditor', roles: ['AUDITOR'] },
+};
+
+/** Проекты теста: права — как у backend (PROP-133). */
+const PROJECT_ROLES: Record<string, Record<string, 'owner' | 'editor' | 'viewer'>> = {
+  p_own: { developer: 'owner' },
+  p_edit: { developer: 'editor' },
+  p_view: { developer: 'viewer' },
+  p_foreign: { stranger: 'owner' },
+};
+
+function createMockAuth() {
+  return {
+    requireAuth: async (c: Context, next: Next) => {
+      const token = (c.req.header('Authorization') ?? '').replace(/^Bearer\s+/i, '').trim();
+      const user = USERS[token];
+      if (!user) return c.json({ error: { code: 'UNAUTHORIZED', message: 'no' } }, 401);
+      c.set('user' as never, user as never);
+      await next();
+    },
+  };
+}
+
+/** Роль пользователя в проекте (для `canReadProject`/`canEditProject`). */
+function projectRoleOf(c: Context, projectId: string): 'owner' | 'editor' | 'viewer' | null {
+  const user = c.get('user' as never) as MockUser | undefined;
+  if (!user) return null;
+  return PROJECT_ROLES[projectId]?.[user.id] ?? null;
+}
+
+const SECRET_VALUE = 'ghp_ui-test-секрет-значение-do-not-leak';
+const ROTATED_VALUE = 'ghp_ui-test-новое-значение-after-rotate';
+
+describe('Secrets API (PROP-145 шаг 2b)', () => {
+  let dataDir: string;
+  let secrets: MemoryVaultSecretRepository;
+  let registry: McpRegistryStore;
+  let audit: MemorySecurityAuditRepository;
+
+  const makeApp = (repo: VaultSecretRepository = secrets, options: Record<string, unknown> = {}) => {
+    const app = new Hono();
+    app.route('/api/v2/secrets', createSecretsRoutes(
+      createMockAuth(),
+      repo,
+      {
+        mcpRegistry: registry,
+        securityAudit: audit,
+        // `dataDir` обязателен для ротации мастер-ключа (`POST /secrets/rotate-master-key`)
+        // и источника ключа в `status`: без него фабрика отказывает
+        // `encryption_unavailable` (fail-closed, а не «угадывание» каталога).
+        dataDir,
+        // Пустое env: тест не должен зависеть от `SYNTH_SECRET_KEY` машины.
+        env: {},
+        canReadProject: async (c, projectId) => projectRoleOf(c, projectId) !== null,
+        canEditProject: async (c, projectId) => {
+          const role = projectRoleOf(c, projectId);
+          return role === 'owner' || role === 'editor';
+        },
+        ...options,
+      },
+    ));
+    return app;
+  };
+
+  const req = (
+    app: Hono,
+    path: string,
+    init: RequestInit & { token?: string } = {},
+  ): Promise<Response> => {
+    const { token = 'admin-key', ...rest } = init;
+    return Promise.resolve(app.request(path, {
+      ...rest,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(rest.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(rest.headers ?? {}),
+      },
+    }));
+  };
+
+  const postJson = (app: Hono, path: string, body: unknown, token = 'admin-key') =>
+    req(app, path, { method: 'POST', body: JSON.stringify(body), token });
+  const patchJson = (app: Hono, path: string, body: unknown, token = 'admin-key') =>
+    req(app, path, { method: 'PATCH', body: JSON.stringify(body), token });
+
+  beforeEach(async () => {
+    dataDir = await mkdtemp(join(tmpdir(), 'synth-secrets-routes-'));
+    secrets = new MemoryVaultSecretRepository();
+    registry = new McpRegistryStore({ dataDir });
+    audit = new MemorySecurityAuditRepository();
+  });
+
+  afterEach(async () => {
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  // -------------------------------------------------------------------------
+  // CRUD instance-скоупа + отсутствие значения в ответах
+  // -------------------------------------------------------------------------
+
+  it('instance-скоуп: CRUD под ADMIN, значение не попадает в ответы', async () => {
+    const app = makeApp();
+
+    const created = await postJson(app, '/api/v2/secrets', {
+      name: 'gitverse-pat',
+      scope: 'instance',
+      kind: 'token',
+      value: SECRET_VALUE,
+      kind_spec: { header: 'Authorization', prefix: 'Bearer ' },
+    });
+    expect(created.status).toBe(201);
+    const createdText = await created.text();
+    expect(createdText).not.toContain(SECRET_VALUE);
+    const meta = JSON.parse(createdText) as {
+      id: string; name: string; scope: string; kind: string; mask: string;
+      revealable: boolean; hasRefresh: boolean; projectId: string | null;
+    };
+    expect(meta.id).toMatch(/^sec_/);
+    expect(meta.name).toBe('gitverse-pat');
+    expect(meta.scope).toBe('instance');
+    expect(meta.kind).toBe('token');
+    expect(meta.projectId).toBeNull();
+    expect(meta.revealable).toBe(true);
+    expect(meta.hasRefresh).toBe(false);
+    // Маска — необратимая сводка, не значение.
+    expect(meta.mask).not.toContain(SECRET_VALUE);
+    expect(meta.mask.length).toBeGreaterThan(0);
+
+    // Список: значение не встречается, пагинация присутствует.
+    const list = await req(app, '/api/v2/secrets?scope=instance');
+    expect(list.status).toBe(200);
+    const listText = await list.text();
+    expect(listText).not.toContain(SECRET_VALUE);
+    const listBody = JSON.parse(listText) as {
+      secrets: Array<{ id: string }>; total: number; offset: number; limit: number; next_offset: number | null;
+    };
+    expect(listBody.secrets.map((s) => s.id)).toContain(meta.id);
+    expect(listBody.total).toBe(1);
+    expect(listBody.offset).toBe(0);
+    expect(listBody.next_offset).toBeNull();
+
+    // Фильтры: по имени и виду.
+    const byName = await req(app, '/api/v2/secrets?scope=instance&name=gitverse-pat');
+    expect((await byName.json() as { total: number }).total).toBe(1);
+    const byKind = await req(app, '/api/v2/secrets?scope=instance&kind=basic');
+    expect((await byKind.json() as { total: number }).total).toBe(0);
+    expect((await req(app, '/api/v2/secrets?scope=instance&kind=nope')).status).toBe(400);
+
+    // Одиночное чтение.
+    const one = await req(app, `/api/v2/secrets/${meta.id}?scope=instance`);
+    expect(one.status).toBe(200);
+    expect(await one.text()).not.toContain(SECRET_VALUE);
+
+    // PATCH — только метаданные (значение не меняется).
+    const patched = await patchJson(app, `/api/v2/secrets/${meta.id}?scope=instance`, {
+      name: 'gitverse-pat-2',
+      expires_at: '2026-12-31T00:00:00.000Z',
+    });
+    expect(patched.status).toBe(200);
+    const patchedText = await patched.text();
+    expect(patchedText).not.toContain(SECRET_VALUE);
+    const patchedMeta = JSON.parse(patchedText) as { name: string; expiresAt?: string };
+    expect(patchedMeta.name).toBe('gitverse-pat-2');
+    expect(patchedMeta.expiresAt).toBe('2026-12-31T00:00:00.000Z');
+    // Значение не изменилось PATCH'ем.
+    expect(await secrets.reveal({ scope: 'instance', projectId: null }, meta.id)).toBe(SECRET_VALUE);
+
+    // DELETE → 204, запись исчезла.
+    const removed = await req(app, `/api/v2/secrets/${meta.id}?scope=instance`, {
+      method: 'DELETE',
+    });
+    expect(removed.status).toBe(204);
+    expect((await req(app, `/api/v2/secrets/${meta.id}?scope=instance`)).status).toBe(404);
+  });
+
+  it('дубль имени в скоупе → 409 CONFLICT; пустое тело → 400', async () => {
+    const app = makeApp();
+    const body = { name: 'dup', scope: 'instance', kind: 'token', value: SECRET_VALUE };
+    expect((await postJson(app, '/api/v2/secrets', body)).status).toBe(201);
+    const second = await postJson(app, '/api/v2/secrets', body);
+    expect(second.status).toBe(409);
+    expect((await second.json() as { error: { code: string } }).error.code).toBe('CONFLICT');
+
+    expect((await postJson(app, '/api/v2/secrets', {})).status).toBe(400);
+    // `value` обязателен (иначе нечего хранить).
+    expect((await postJson(app, '/api/v2/secrets', {
+      name: 'x', scope: 'instance', kind: 'token',
+    })).status).toBe(400);
+  });
+
+  it('аноним → 401 на всех маршрутах секретов', async () => {
+    const app = makeApp();
+    for (const [method, path] of [
+      ['GET', '/api/v2/secrets'],
+      ['GET', '/api/v2/secrets/status'],
+      ['GET', '/api/v2/secrets/sec_x'],
+      ['GET', '/api/v2/secrets/sec_x/refs'],
+      ['POST', '/api/v2/secrets'],
+      ['POST', '/api/v2/secrets/rotate-master-key'],
+      ['PATCH', '/api/v2/secrets/sec_x'],
+      ['POST', '/api/v2/secrets/sec_x/rotate'],
+      ['DELETE', '/api/v2/secrets/sec_x'],
+    ] as const) {
+      const res = await app.request(path, {
+        method,
+        ...(method === 'GET' ? {} : { body: '{}', headers: { 'Content-Type': 'application/json' } }),
+      });
+      expect(res.status, `${method} ${path}`).toBe(401);
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Скоупы: валидация адреса
+  // -------------------------------------------------------------------------
+
+  it('адрес скоупа: project без project_id → 400 PROJECT_REQUIRED, instance с project_id → 400', async () => {
+    const app = makeApp();
+
+    const missing = await postJson(app, '/api/v2/secrets', {
+      name: 'p1', scope: 'project', kind: 'token', value: SECRET_VALUE,
+    });
+    expect(missing.status).toBe(400);
+    expect((await missing.json() as { error: { code: string } }).error.code).toBe('PROJECT_REQUIRED');
+
+    const mismatch = await postJson(app, '/api/v2/secrets', {
+      name: 'p2', scope: 'instance', project_id: 'p_own', kind: 'token', value: SECRET_VALUE,
+    });
+    expect(mismatch.status).toBe(400);
+    expect((await mismatch.json() as { error: { code: string } }).error.code).toBe('SCOPE_MISMATCH');
+
+    // Тот же разбор в query списка.
+    const listMissing = await req(app, '/api/v2/secrets?scope=project');
+    expect(listMissing.status).toBe(400);
+    expect((await listMissing.json() as { error: { code: string } }).error.code)
+      .toBe('PROJECT_REQUIRED');
+    const listMismatch = await req(app, '/api/v2/secrets?scope=instance&project_id=p_own');
+    expect(listMismatch.status).toBe(400);
+  });
+
+  // -------------------------------------------------------------------------
+  // Доступ по скоупу
+  // -------------------------------------------------------------------------
+
+  it('instance-скоуп: ADMIN rw, LEAD/AUDITOR ro, USER 403', async () => {
+    const app = makeApp();
+    expect((await postJson(app, '/api/v2/secrets', {
+      name: 'led', scope: 'instance', kind: 'token', value: SECRET_VALUE,
+    })).status).toBe(201);
+
+    // Чтение: LEAD и AUDITOR видят, но не создают.
+    for (const token of ['lead-key', 'auditor-key']) {
+      expect((await req(app, '/api/v2/secrets?scope=instance', { token })).status, token).toBe(200);
+      expect((await req(app, '/api/v2/secrets/status', { token })).status, token).toBe(200);
+      const denied = await postJson(app, '/api/v2/secrets', {
+        name: `by-${token}`, scope: 'instance', kind: 'token', value: SECRET_VALUE,
+      }, token);
+      expect(denied.status, token).toBe(403);
+    }
+
+    // USER: ни чтения, ни статуса, ни мутаций.
+    for (const [method, path, body] of [
+      ['GET', '/api/v2/secrets?scope=instance', undefined],
+      ['GET', '/api/v2/secrets/status', undefined],
+      ['GET', '/api/v2/secrets/sec_unknown?scope=instance', undefined],
+      ['POST', '/api/v2/secrets/rotate-master-key', { confirm: true }],
+    ] as const) {
+      const res = await req(app, path, {
+        method,
+        token: 'user-key',
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      expect(res.status, `${method} ${path}`).toBe(403);
+      expect((await res.json() as { error: { code: string } }).error.code).toBe('FORBIDDEN');
+    }
+  });
+
+  it('project-скоуп: VIEWER читает, EDITOR/OWNER правят, чужой проект 403', async () => {
+    const app = makeApp();
+
+    // Секрет в проекте `p_view` заводит ADMIN (сквозное право): у `developer`
+    // там роль `viewer` — читает, но не мутирует (инвариант 21).
+    const created = await postJson(app, '/api/v2/secrets', {
+      name: 'proj-pat',
+      scope: 'project',
+      project_id: 'p_view',
+      kind: 'token',
+      value: SECRET_VALUE,
+    });
+    expect(created.status).toBe(201);
+    const meta = await created.json() as { id: string; projectId: string; scope: string };
+    expect(meta.scope).toBe('project');
+    expect(meta.projectId).toBe('p_view');
+    const viewPath = `/api/v2/secrets?scope=project&project_id=p_view`;
+    const viewOne = `/api/v2/secrets/${meta.id}?scope=project&project_id=p_view`;
+
+    // VIEWER `p_view`: чтение — 200, любая мутация — 403 (граница, не обработчик).
+    expect((await req(app, viewPath, { token: 'user-key' })).status).toBe(200);
+    expect((await req(app, viewOne, { token: 'user-key' })).status).toBe(200);
+    const viewerCreate = await postJson(app, '/api/v2/secrets', {
+      name: 'viewer-attempt',
+      scope: 'project',
+      project_id: 'p_view',
+      kind: 'token',
+      value: SECRET_VALUE,
+    }, 'user-key');
+    expect(viewerCreate.status).toBe(403);
+    const viewerPatch = await patchJson(app, viewOne, { name: 'viewer-rename' }, 'user-key');
+    expect(viewerPatch.status).toBe(403);
+    const viewerRotate = await postJson(
+      app,
+      `/api/v2/secrets/${meta.id}/rotate?scope=project&project_id=p_view`,
+      { value: ROTATED_VALUE },
+      'user-key',
+    );
+    expect(viewerRotate.status).toBe(403);
+    const viewerDelete = await req(app, viewOne, { method: 'DELETE', token: 'user-key' });
+    expect(viewerDelete.status).toBe(403);
+    // Запись VIEWER'а не тронута: значение осталось исходным.
+    expect(await secrets.reveal({ scope: 'project', projectId: 'p_view' }, meta.id))
+      .toBe(SECRET_VALUE);
+
+    // EDITOR и OWNER правят **только свои** проекты (`developer` — editor в
+    // `p_edit` и owner в `p_own`): создание и ротация своих записей — 200/201.
+    for (const projectId of ['p_edit', 'p_own'] as const) {
+      const own = await postJson(app, '/api/v2/secrets', {
+        name: `own-${projectId}`,
+        scope: 'project',
+        project_id: projectId,
+        kind: 'token',
+        value: SECRET_VALUE,
+      }, 'user-key');
+      expect(own.status, projectId).toBe(201);
+      const ownMeta = await own.json() as { id: string };
+      const rotated = await postJson(
+        app,
+        `/api/v2/secrets/${ownMeta.id}/rotate?scope=project&project_id=${projectId}`,
+        { value: ROTATED_VALUE },
+        'user-key',
+      );
+      expect(rotated.status, projectId).toBe(200);
+      // Чужой проектный секрет (в `p_view` роль `viewer`) по праву своего
+      // проекта не правится — скоуп адресуется явно.
+      const foreignRotate = await postJson(
+        app,
+        `/api/v2/secrets/${meta.id}/rotate?scope=project&project_id=p_view`,
+        { value: ROTATED_VALUE },
+        'user-key',
+      );
+      expect(foreignRotate.status, projectId).toBe(403);
+    }
+
+    // Чужой проект (`p_foreign` — владелец `stranger`) — ни чтения, ни записи.
+    const foreignList = await req(app, '/api/v2/secrets?scope=project&project_id=p_foreign', {
+      token: 'user-key',
+    });
+    expect(foreignList.status).toBe(403);
+    const foreignCreate = await postJson(app, '/api/v2/secrets', {
+      name: 'foreign', scope: 'project', project_id: 'p_foreign', kind: 'token', value: SECRET_VALUE,
+    }, 'user-key');
+    expect(foreignCreate.status).toBe(403);
+
+    // ADMIN — сквозной доступ (чтение чужого проекта).
+    expect((await req(app, '/api/v2/secrets?scope=project&project_id=p_foreign')).status).toBe(200);
+
+    // Проектный секрет не виден в instance-скоупе (скоуп — часть адреса).
+    const asInstance = await req(app, `/api/v2/secrets/${meta.id}?scope=instance`);
+    expect(asInstance.status).toBe(404);
+  });
+
+  // -------------------------------------------------------------------------
+  // Ротация значения
+  // -------------------------------------------------------------------------
+
+  it('rotate: значение меняется (проверено портом), метаданные несут rotated_at', async () => {
+    const app = makeApp();
+    const meta = await (await postJson(app, '/api/v2/secrets', {
+      name: 'rot', scope: 'instance', kind: 'token', value: SECRET_VALUE,
+    })).json() as { id: string; rotatedAt?: string };
+    expect(meta.rotatedAt).toBeUndefined();
+
+    const rotated = await postJson(app, `/api/v2/secrets/${meta.id}/rotate?scope=instance`, {
+      value: ROTATED_VALUE,
+    });
+    expect(rotated.status).toBe(200);
+    const rotatedText = await rotated.text();
+    expect(rotatedText).not.toContain(ROTATED_VALUE);
+    expect(rotatedText).not.toContain(SECRET_VALUE);
+    const rotatedMeta = JSON.parse(rotatedText) as { rotatedAt?: string; mask: string };
+    expect(rotatedMeta.rotatedAt).toBeTruthy();
+
+    // Новое значение читается портом, старое — нет.
+    expect(await secrets.reveal({ scope: 'instance', projectId: null }, meta.id)).toBe(ROTATED_VALUE);
+
+    // Пустое новое значение → 400 (материал не может стать пустым).
+    expect((await postJson(app, `/api/v2/secrets/${meta.id}/rotate?scope=instance`, {
+      value: '',
+    })).status).toBe(400);
+    // Неизвестная запись → 404.
+    expect((await postJson(app, '/api/v2/secrets/sec_missing/rotate?scope=instance', {
+      value: ROTATED_VALUE,
+    })).status).toBe(404);
+  });
+
+  // -------------------------------------------------------------------------
+  // kind: 'hash'
+  // -------------------------------------------------------------------------
+
+  it("kind:'hash': значение хешируется, reveal недоступен, verify работает", async () => {
+    const app = makeApp();
+    const created = await postJson(app, '/api/v2/secrets', {
+      name: 'svc-key', scope: 'instance', kind: 'hash', value: 'synth_svc_test-secret',
+    });
+    expect(created.status).toBe(201);
+    const createdText = await created.text();
+    expect(createdText).not.toContain('synth_svc_test-secret');
+    const meta = JSON.parse(createdText) as { id: string; revealable: boolean; mask: string };
+    // Необратимый материал: раскрытия нет по конструкции.
+    expect(meta.revealable).toBe(false);
+    expect(meta.mask).not.toContain('synth_svc_test-secret');
+
+    const raw = await secrets.listRawAll();
+    expect(raw[0]?.material.startsWith('hash:sha256:')).toBe(true);
+    await expect(secrets.reveal({ scope: 'instance', projectId: null }, meta.id))
+      .rejects.toMatchObject({ code: 'hash_not_revealable' });
+    expect(await secrets.verify({ scope: 'instance', projectId: null }, meta.id, 'synth_svc_test-secret'))
+      .toBe(true);
+    expect(await secrets.verify({ scope: 'instance', projectId: null }, meta.id, 'other')).toBe(false);
+  });
+
+  // -------------------------------------------------------------------------
+  // Ссылки потребителей и запрет удаления используемого секрета
+  // -------------------------------------------------------------------------
+
+  it('refs находит MCP-запись; удаление используемого секрета → 409 SECRET_IN_USE', async () => {
+    const app = makeApp();
+    const meta = await (await postJson(app, '/api/v2/secrets', {
+      name: 'mcp-pat', scope: 'instance', kind: 'token', value: SECRET_VALUE,
+    })).json() as { id: string };
+
+    // Коннектор ссылается на секрет (реестр MCP — источник ссылок шага 2b).
+    const entry = await registry.add({
+      name: 'gitverse',
+      config: {
+        type: 'sse',
+        url: 'https://example.com/mcp',
+        auth: { kind: 'secret', secretId: meta.id, scope: 'instance' },
+      },
+      origin: 'instance',
+    });
+
+    const refs = await req(app, `/api/v2/secrets/${meta.id}/refs?scope=instance`);
+    expect(refs.status).toBe(200);
+    const refsBody = await refs.json() as {
+      refs: Array<{ kind: string; name: string; scopeId: string | null; origin: string }>;
+    };
+    expect(refsBody.refs).toEqual([
+      { kind: 'mcp', name: 'gitverse', scopeId: null, origin: 'instance' },
+    ]);
+
+    const blocked = await req(app, `/api/v2/secrets/${meta.id}?scope=instance`, { method: 'DELETE' });
+    expect(blocked.status).toBe(409);
+    const blockedBody = await blocked.json() as {
+      error: { code: string; details: { refs: Array<{ name: string }> } };
+    };
+    expect(blockedBody.error.code).toBe('SECRET_IN_USE');
+    expect(blockedBody.error.details.refs.map((r) => r.name)).toEqual(['gitverse']);
+    // Запись не удалена.
+    expect((await req(app, `/api/v2/secrets/${meta.id}?scope=instance`)).status).toBe(200);
+
+    // Ссылку убрали — секрет удаляется.
+    await registry.remove(entry.id);
+    expect((await req(app, `/api/v2/secrets/${meta.id}?scope=instance`, { method: 'DELETE' })).status)
+      .toBe(204);
+  });
+
+  it('refs не считает ссылкой секрет другого скоупа', async () => {
+    const app = makeApp();
+    const meta = await (await postJson(app, '/api/v2/secrets', {
+      name: 'proj-secret', scope: 'project', project_id: 'p_own', kind: 'token', value: SECRET_VALUE,
+    }, 'user-key')).json() as { id: string };
+
+    // instance-запись ссылается на id проектного секрета — скоуп не совпал.
+    await registry.add({
+      name: 'mismatched',
+      config: {
+        type: 'sse',
+        url: 'https://example.com/mcp',
+        auth: { kind: 'secret', secretId: meta.id, scope: 'instance' },
+      },
+      origin: 'instance',
+    });
+
+    const refs = await req(app, `/api/v2/secrets/${meta.id}/refs?scope=project&project_id=p_own`, {
+      token: 'user-key',
+    });
+    expect((await refs.json() as { refs: unknown[] }).refs).toEqual([]);
+  });
+
+  // -------------------------------------------------------------------------
+  // status
+  // -------------------------------------------------------------------------
+
+  it('status: счётчики по скоупам, doctor из maintenance, источник ключа', async () => {
+    const app = makeApp();
+    await postJson(app, '/api/v2/secrets', {
+      name: 'inst', scope: 'instance', kind: 'token', value: SECRET_VALUE,
+    });
+    await postJson(app, '/api/v2/secrets', {
+      name: 'proj', scope: 'project', project_id: 'p_own', kind: 'token', value: SECRET_VALUE,
+    }, 'user-key');
+
+    const res = await req(app, '/api/v2/secrets/status');
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).not.toContain(SECRET_VALUE);
+    const body = JSON.parse(text) as {
+      counts: { instance: number; projects: number };
+      masterKeySource: string;
+      doctor: { status: string; detail: string | null };
+      plaintextFindings: string[];
+    };
+    expect(body.counts).toEqual({ instance: 1, projects: 1 });
+    // Порт без файлового ключа: источник — ни env, ни config, ни файл.
+    expect(['none', 'file', 'env', 'config']).toContain(body.masterKeySource);
+    // Проверка та же, что у `synth doctor` (in-memory материал зашифрован).
+    expect(body.doctor.status).toBe('ok');
+    expect(body.doctor.detail).toBeTruthy();
+    expect(body.plaintextFindings).toEqual([]);
+  });
+
+  // -------------------------------------------------------------------------
+  // Ротация мастер-ключа
+  // -------------------------------------------------------------------------
+
+  it('rotate-master-key: без confirm → 400, под ADMIN → значения читаются новым ключом', async () => {
+    // Файловый порт: ротация идёт тем же кодом, что CLI (`rotateSecretsMasterKey`).
+    // `dataDir` фабрике передаёт `makeApp` — без него ротация отказывает
+    // `encryption_unavailable` (каталог данных обязателен).
+    const fileSecrets = new VaultSecretStore({ dataDir });
+    const app = makeApp(fileSecrets);
+
+    const meta = await (await postJson(app, '/api/v2/secrets', {
+      name: 'master-rot', scope: 'instance', kind: 'token', value: SECRET_VALUE,
+    })).json() as { id: string };
+
+    const noConfirm = await postJson(app, '/api/v2/secrets/rotate-master-key', {});
+    expect(noConfirm.status).toBe(400);
+    expect((await noConfirm.json() as { error: { code: string } }).error.code).toBe('VALIDATION_ERROR');
+
+    const res = await postJson(app, '/api/v2/secrets/rotate-master-key', { confirm: true });
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).not.toContain(SECRET_VALUE);
+    const body = JSON.parse(text) as { rotated: number; skipped: number };
+    expect(body.rotated).toBe(1);
+    expect(body.skipped).toBe(0);
+
+    // Новый экземпляр порта читает значение ключом из перезаписанного `master.key`.
+    const reopened = new VaultSecretStore({ dataDir });
+    expect(await reopened.reveal({ scope: 'instance', projectId: null }, meta.id)).toBe(SECRET_VALUE);
+  });
+
+  it('rotate-master-key: в БД-контуре ротация через API отказывает 409 (данные не теряются)', async () => {
+    // PROP-145: `rotateSecretsMasterKey` перешифровывает только файловые стора
+    // и перезаписывает `master.key`. При `storage.backend=postgres` записи
+    // остались бы под старым ключом — фабрика обязана отказать, а не сделать
+    // вид, что ротация прошла.
+    const app = makeApp(secrets, { rotateMasterKeyEnabled: false });
+    const res = await postJson(app, '/api/v2/secrets/rotate-master-key', { confirm: true });
+    expect(res.status).toBe(409);
+    const body = await res.json() as { error: { code: string; message: string } };
+    expect(body.error.code).toBe('ROTATION_UNSUPPORTED');
+    expect(body.error.message).toContain('synth secrets rotate');
+  });
+
+  it('регрессия: после ротации долговечный порт видит новый ключ (vault + mcpRegistry на одном dataDir)', async () => {    // PROP-145: ротация перезаписывает `master.key` и сбрасывает процесс-глобальный
+    // кэш ключа. Стор, живущий в том же процессе (он же обслуживает
+    // `mcpRegistry` на том же `dataDir`), обязан перечитать ключ — иначе он
+    // продолжал бы шифровать старым и записанное после ротации не читалось бы
+    // ни им, ни новым процессом.
+    const fileSecrets = new VaultSecretStore({ dataDir });
+    const app = makeApp(fileSecrets);
+
+    const meta = await (await postJson(app, '/api/v2/secrets', {
+      name: 'before-rotate', scope: 'instance', kind: 'token', value: SECRET_VALUE,
+    })).json() as { id: string };
+    // Прогрев локального кэша ключа стора (создание выше его уже прогрело).
+    expect(await fileSecrets.reveal({ scope: 'instance', projectId: null }, meta.id))
+      .toBe(SECRET_VALUE);
+
+    expect((await postJson(app, '/api/v2/secrets/rotate-master-key', { confirm: true })).status)
+      .toBe(200);
+
+    // 1. Тот же экземпляр порта читает перешифрованное значение.
+    expect(await fileSecrets.reveal({ scope: 'instance', projectId: null }, meta.id))
+      .toBe(SECRET_VALUE);
+
+    // 2. Значение, созданное тем же экземпляром **после** ротации, читается
+    // новым процессом: пишется оно уже новым ключом.
+    const after = await (await postJson(app, '/api/v2/secrets', {
+      name: 'after-rotate', scope: 'instance', kind: 'token', value: ROTATED_VALUE,
+    })).json() as { id: string };
+    const reopened = new VaultSecretStore({ dataDir });
+    expect(await reopened.reveal({ scope: 'instance', projectId: null }, after.id))
+      .toBe(ROTATED_VALUE);
+  });
+
+  it('rotate-master-key: ошибка ротации → 500 с машинным кодом и без значений', async () => {
+    const app = makeApp(secrets, {
+      rotateMasterKey: async () => {
+        throw new Error('нет доступа к ключу');
+      },
+    });
+    const res = await postJson(app, '/api/v2/secrets/rotate-master-key', { confirm: true });
+    expect(res.status).toBe(500);
+    const body = await res.json() as { error: { code: string; message: string } };
+    expect(body.error.code).toBe('rotation_failed');
+    expect(body.error.message).not.toContain(SECRET_VALUE);
+  });
+
+  // -------------------------------------------------------------------------
+  // Аудит
+  // -------------------------------------------------------------------------
+
+  it('журнал безопасности: scope vault, записи без значений', async () => {
+    const app = makeApp();
+    const meta = await (await postJson(app, '/api/v2/secrets', {
+      name: 'audited', scope: 'instance', kind: 'token', value: SECRET_VALUE,
+    })).json() as { id: string };
+    await patchJson(app, `/api/v2/secrets/${meta.id}?scope=instance`, { name: 'audited-2' });
+    await postJson(app, `/api/v2/secrets/${meta.id}/rotate?scope=instance`, { value: ROTATED_VALUE });
+    await req(app, `/api/v2/secrets/${meta.id}?scope=instance`, { method: 'DELETE' });
+
+    const entries = await audit.list();
+    expect(entries.map((entry) => entry.action).sort()).toEqual(
+      ['create', 'remove', 'rotate', 'update'].sort(),
+    );
+    for (const entry of entries) {
+      expect(entry.scope).toBe('vault');
+      expect(entry.actor).toBe('admin');
+      const serialized = JSON.stringify(entry);
+      expect(serialized).not.toContain(SECRET_VALUE);
+      expect(serialized).not.toContain(ROTATED_VALUE);
+      // В снимках — только адрес записи, без материала/маски.
+      expect(serialized).not.toContain('enc:v1:');
+    }
+  });
+});

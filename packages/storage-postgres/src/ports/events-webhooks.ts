@@ -82,6 +82,8 @@ function toPublicWebhook(row: WebhookRow): WebhookSubscription {
  */
 export class PgWebhookRepository {
   private _masterKeyPromise?: Promise<Buffer>;
+  /** Поколение кэша мастер-ключа, при котором получен промис (PROP-145). */
+  private _masterKeyGeneration = -1;
 
   constructor(private readonly _deps: PortDeps) {}
 
@@ -255,20 +257,25 @@ export class PgWebhookRepository {
   }
 
   /** Мастер-ключ секретов at-rest (env > `secretKey` > файл `{dataDir}/secrets`). */
-  private _masterKey(): Promise<Buffer> {
-    if (!this._masterKeyPromise) {
-      this._masterKeyPromise = (async () => {
-        const { resolveMasterKey } = await loadCore();
-        const result = await resolveMasterKey({
+  private async _masterKey(): Promise<Buffer> {
+    const core = await loadCore();
+    // PROP-145: ротация мастер-ключа в этом же процессе сбрасывает
+    // процесс-глобальный кэш — локальный кэш порта тогда устарел (иначе новые
+    // signing-секреты шифровались бы старым ключом).
+    const generation = core.masterKeyCacheGenerationValue();
+    if (!this._masterKeyPromise || this._masterKeyGeneration !== generation) {
+      this._masterKeyGeneration = generation;
+      this._masterKeyPromise = core
+        .resolveMasterKey({
           dataDir: this._deps.dataDir,
           secretKey: this._deps.secretKey,
           env: this._deps.env,
+        })
+        .then((result) => result.key)
+        .catch((err: unknown) => {
+          this._masterKeyPromise = undefined;
+          throw err;
         });
-        return result.key;
-      })().catch((err: unknown) => {
-        this._masterKeyPromise = undefined;
-        throw err;
-      });
     }
     return this._masterKeyPromise;
   }

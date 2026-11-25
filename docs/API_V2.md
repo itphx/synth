@@ -4153,6 +4153,78 @@ core и backend). Таймер — **персистентная** автомат
 **Деградированный режим хранилища (ADR-098).** Движок таймеров не создаётся —
 контур `/api/v2/timers*` **не монтируется** (404), как у фоновых прогонов.
 
+### 5.46 Секреты — `/api/v2/secrets` (оба, PROP-145 шаг 2b)
+
+HTTP-контур единого слоя секретов (vault; единая core-фабрика
+`createSecretsRoutes` для core и backend). Порт — `VaultSecretRepository`
+(ADR-096): файловая реализация шардирована по скоупу
+(`{dataDir}/vault/instance.json` + `{dataDir}/vault/project/<id>.json`,
+`0700`/`0600`), в PostgreSQL — таблица `vault_secrets`.
+
+**Значение секрета никогда не возвращается** (PROP-145 «Метаданные наружу —
+никогда значение»): наружу идёт `VaultSecretMeta` — необратимая маска `mask`,
+признаки `revealable`/`hasRefresh`, вид, срок, `rotatedAt`/`lastUsedAt`.
+Значение приходит только на входе — `POST /secrets` и `POST /secrets/:id/rotate` —
+и живёт внутри слоя хранения; в журнал безопасности (`scope:'vault'`) пишутся
+только имя/вид/скоуп/срок и счётчики ротации. Записи `kind:'hash'`
+(service-keys, ключи биндингов событий) необратимы: у них нет раскрытия,
+ротация мастер-ключа их **пропускает** (`skipped`).
+
+**Скоуп — часть адреса.** `GET /secrets*` адресуется query
+`?scope=instance|project&project_id=<id>` (дефолт — `instance`), мутации — тот же
+`project_id` в теле. Расхождение — `400`: `project` без `project_id` →
+`PROJECT_REQUIRED`, `instance` с `project_id` → `SCOPE_MISMATCH`. Проектный
+секрет в instance-скоупе не виден (404 — скоупы не смешиваются).
+
+**RBAC.** Доступ проверяется **на границе** (инвариант 16, ADR-105): до
+чтения/записи слоя хранения и до любого ответа с данными.
+
+- instance-скоуп: чтение — сквозные роли `ADMIN`/`LEAD`/`AUDITOR`; мутации —
+  **только `ADMIN`**;
+- project-скоуп: чтение — право чтения проекта (`VIEWER`/`EDITOR`/`OWNER`,
+  `LEAD`/`ADMIN`); мутации — право **изменения содержимого** проекта
+  (`EDITOR`/`OWNER`, `LEAD`/`ADMIN`); `VIEWER` читает, но не мутирует
+  (инвариант 21) — тот же резолвер, что у проектных ресурсов (`PROP-133`);
+- core (standalone) — единый `requireAuth`: пользователь инстанса один
+  (ADR-079, инвариант 19), права на проект не сужаются; instance-скоуп остаётся
+  за `ADMIN` (локальный ключ выдаёт именно её).
+
+| Метод | Путь | RBAC (managed) | Назначение / req-resp |
+|---|---|---|---|
+| GET | `/api/v2/secrets` | instance: `ADMIN`/`LEAD`/`AUDITOR`; project: чтение проекта | Список метаданных — **страница-сводка** `{secrets,total,offset,limit,next_offset}` (ADR-118 §4); фильтры `scope`/`project_id`, `kind` (`token`/`basic`/`oauth2`/`hash`/…), `name` (точное); невалидные `kind`/`limit`/`offset` → 400 `VALIDATION_ERROR`; значений в выдаче нет |
+| GET | `/api/v2/secrets/status` | `ADMIN`/`LEAD`/`AUDITOR` | Сводка для вкладки «Управление»: `{counts:{instance,projects}, masterKeySource, doctor:{status,detail}, plaintextFindings[]}`; проверка `vault-secrets` — **та же**, что у `synth doctor` (`maintenance/doctor.ts`); источник ключа — `env`/`config`/`file`/`none` (значения нет) |
+| GET | `/api/v2/secrets/:id` | как у списка | Метаданные одной записи (значения нет); нет записи в этом скоупе → 404 `NOT_FOUND` |
+| GET | `/api/v2/secrets/:id/refs` | как у списка | Кто ссылается: `{refs:[{kind:'mcp',name,scopeId,origin}]}` — реестр MCP с `config.auth.kind:'secret'` (совпадение id **и** скоупа) |
+| POST | `/api/v2/secrets` | instance: `ADMIN`; project: право редактирования | Создание `{name, scope, project_id?, kind, value, kind_spec?, expires_at?}` → 201 `VaultSecretMeta`; дубль имени в скоупе → 409 `CONFLICT` |
+| PATCH | `/api/v2/secrets/:id` | как у создания | Только метаданные `{name?, kind_spec?, expires_at?}` (значение меняет лишь `rotate`; смена `kind`/скоупа запрещена) → 200 `VaultSecretMeta` |
+| POST | `/api/v2/secrets/:id/rotate` | как у создания | Замена значения `{value}` (перешифровка) → 200 `VaultSecretMeta` + `rotatedAt`; пустое значение → 400 |
+| DELETE | `/api/v2/secrets/:id` | как у создания | Удаление → 204; со ссылками потребителей → 409 `SECRET_IN_USE` + `details.refs[]` |
+| POST | `/api/v2/secrets/rotate-master-key` | **только `ADMIN`** | Ротация мастер-ключа (SSH-ключи, внешние доступы, вебхуки, vault) — тот же код, что `synth secrets rotate`; без `{confirm:true}` → 400 `VALIDATION_ERROR`; → 200 `{rotated, skipped}` (значений в ответе нет) |
+
+**Коды ошибок.** `400 PROJECT_REQUIRED` — проектный секрет без `project_id`;
+`400 SCOPE_MISMATCH` — instance-секрет с `project_id` (скоуп не «схлопывается»
+молча); `409 SECRET_IN_USE` — секрет используется потребителем (MCP-коннектор
+ссылается на него; удаление оставило бы коннектор без материала);
+`409 CONFLICT` — имя занято в скоупе; `404 NOT_FOUND` — записи нет в этом
+скоупе; `403 FORBIDDEN` — нет прав на скоуп/проект; `500` с машинным кодом
+`encryption_unavailable`/`decrypt_failed` — материал не читается ключом
+инстанса (лечение — ротация мастер-ключа), `master_key_missing`/`invalid_key` —
+ротация без исходного/с валидным ключом. Ссылки из реестра MCP задаются только
+как `auth: {kind:'secret', secretId, scope, projectId?}` — plaintext-заголовки в
+нём запрещены на стороне реестра (§5.16, `MCP_SECRET_HEADER_FORBIDDEN`).
+
+**Журнал безопасности (`scope:'vault'`).** Каждая мутация (`create`/`update`/
+`rotate`/`remove`) и ротация мастер-ключа (`action:'rotate'`) — запись с актором
+запроса, снимками «до/после» **без значения и без материала**, и без
+`enc:v1:`-строк (инвариант 34 — парная запись обязательна для мутации
+security-конфигурации).
+
+**Кэш мастер-ключа и ротация в работающем процессе.** Ротация перезаписывает
+`{dataDir}/secrets/master.key` и сбрасывает процесс-глобальный кэш ключа; все
+порты шифрования (vault, SSH-ключи, внешние доступы, вебхуки — файловые и
+PostgreSQL) сверяют поколение кэша и перечитывают ключ, иначе записи,
+созданные после ротации, шифровались бы старым ключом (PROP-145).
+
 ## 6. Источники
 
 | Компонент | Файл |
@@ -4175,6 +4247,7 @@ core и backend). Таймер — **персистентная** автомат
 | Фоновые прогоны: реестр, сервисы, HTTP-контур (ADR-111, PROP-096/097) | `packages/core/src/server/routes/processes.ts`, `packages/core/src/engine/background/*`, `packages/core/src/engine/processes/*`, `packages/core/src/storage/ports/background-run-repository.ts`, `packages/backend/src/routes/processes.ts`, `packages/shared/src/types/background.ts` |
 | Worktrees: сервис, порт инвентаря, HTTP-контур, событие (ADR-114) | `packages/core/src/engine/worktree/*`, `packages/core/src/storage/ports/worktree-repository.ts`, `packages/core/src/storage/file-worktree-store.ts`, `packages/core/src/server/routes/projects.ts`, `packages/core/src/server/routes/sessions.ts`, `packages/core/src/engine/tools/worktree.ts`, `packages/shared/src/types/worktree.ts` |
 | Терминалы: сервис, кольцевой буфер, аудит, метрики, снимки, HTTP-контур (ADR-132) | `packages/core/src/engine/terminal/*`, `packages/core/src/server/routes/terminals.ts`, `packages/core/src/server/app/terminal-service.ts`, `packages/core/src/server/app/terminal-port.ts`, `packages/shared/src/types/bus-events.ts` |
+| Секреты vault: порт, реализация, HTTP-контур, ротация ключа (PROP-145) | `packages/core/src/server/routes/secrets.ts`, `packages/core/src/storage/vault-secret-store.ts`, `packages/core/src/storage/ports/vault-secret-repository.ts`, `packages/core/src/security/{crypto,rotate}.ts`, `packages/core/src/maintenance/doctor.ts`, `packages/backend/src/routes/secrets.ts`, `packages/shared/src/types/vault-secrets.ts` |
 | Таймеры и будильники: движок, порты, HTTP-контур (PROP-141, этап 5 B-2) | `packages/core/src/engine/timers/*`, `packages/core/src/storage/ports/timer-repository.ts`, `packages/core/src/storage/file-timer-store.ts`, `packages/core/src/storage/file-timer-firing-store.ts`, `packages/core/src/server/routes/timers.ts`, `packages/backend/src/routes/project-access.ts`, `packages/shared/src/types/timers.ts` |
 | EventHub | `packages/backend/src/events/hub.ts` |
 | Rate limiter | `packages/backend/src/middleware/rate-limiter.ts` |

@@ -105,9 +105,28 @@ export interface MasterKeyResult {
  */
 const masterKeyCache = new Map<string, Promise<MasterKeyResult>>();
 
-/** Сброс кэша мастер-ключа (тесты/переинициализация). */
+/**
+ * Поколение кэша: увеличивается при каждом сбросе (`clearMasterKeyCache`).
+ *
+ * PROP-145: сторы держат собственный кэш промиса ключа (`_masterKeyPromise`),
+ * чтобы не резолвить ключ на каждый вызов. После ротации мастер-ключа **в том
+ * же процессе** (`POST /api/v2/secrets/rotate-master-key`, `synth secrets
+ * rotate` рядом с живым инстансом) файл `master.key` уже содержит новый ключ, а
+ * локальный кэш стора — старый: стор продолжал бы шифровать старым ключом, и
+ * записанное после ротации не читалось бы ни им, ни новым процессом. Поэтому
+ * стор сверяет поколение со значением, при котором получил свой промис.
+ */
+let masterKeyCacheGeneration = 0;
+
+/** Текущее поколение кэша мастер-ключа (см. `clearMasterKeyCache`). */
+export function masterKeyCacheGenerationValue(): number {
+  return masterKeyCacheGeneration;
+}
+
+/** Сброс кэша мастер-ключа (ротация ключа, тесты, переинициализация). */
 export function clearMasterKeyCache(): void {
   masterKeyCache.clear();
+  masterKeyCacheGeneration += 1;
 }
 
 /** Путь к файлу мастер-ключа для `dataDir` (`{dataDir}/secrets/master.key`). */

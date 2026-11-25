@@ -58,6 +58,7 @@ import {
   decryptSecret,
   encryptSecret,
   isEncrypted,
+  masterKeyCacheGenerationValue,
   resolveMasterKey,
 } from '../security/crypto.js';
 import {
@@ -99,6 +100,8 @@ interface VaultSecretsFile {
 export class VaultSecretStore implements VaultSecretRepository {
   private readonly _lock = new AsyncLock();
   private _masterKeyPromise?: Promise<Buffer>;
+  /** Поколение кэша мастер-ключа, при котором получен `_masterKeyPromise` (PROP-145). */
+  private _masterKeyGeneration = -1;
 
   constructor(private readonly _config: VaultSecretStoreConfig) {}
 
@@ -193,7 +196,12 @@ export class VaultSecretStore implements VaultSecretRepository {
   // --- мастер-ключ ---
 
   private _masterKey(): Promise<Buffer> {
-    if (!this._masterKeyPromise) {
+    // PROP-145: ротация мастер-ключа в этом же процессе (HTTP-роут/CLI рядом с
+    // инстансом) сбрасывает процесс-глобальный кэш — локальный кэш стора тогда
+    // устарел, иначе записи после ротации шифровались бы старым ключом.
+    const generation = masterKeyCacheGenerationValue();
+    if (!this._masterKeyPromise || this._masterKeyGeneration !== generation) {
+      this._masterKeyGeneration = generation;
       this._masterKeyPromise = resolveMasterKey({
         dataDir: this._config.dataDir,
         secretKey: this._config.secretKey,
@@ -532,7 +540,10 @@ export class VaultSecretStore implements VaultSecretRepository {
         if (plan.changed) await this._save(plan.path, plan.file);
       }
       // Эффективный ключ экземпляра — новый (rotate CLI перезапишет master.key,
-      // здесь же приводим к тому же состоянию кэш процесса).
+      // здесь же приводим к тому же состоянию кэш процесса). Поколение кэша
+      // обновляем вместе с промисом: иначе следующее обращение отбросило бы
+      // «пришпиленный» ключ в пользу прежнего значения глобального кэша.
+      this._masterKeyGeneration = masterKeyCacheGenerationValue();
       this._masterKeyPromise = Promise.resolve(newK);
 
       return { rotated, skipped };

@@ -299,6 +299,22 @@ function _vaultAddress(secret: VaultSecret): string {
 }
 
 /**
+ * Итог проверки vault (PROP-145): сама проверка doctor + структурированные
+ * факты, которые нужны вкладке «Секреты» (`GET /api/v2/secrets/status`).
+ *
+ * Один источник истины: и `synth doctor`, и HTTP-статус получают один и тот же
+ * результат одной функции — второй копии правила «какой материал дефектный» нет.
+ */
+export interface VaultSecretsInspection {
+  /** Проверка для отчёта `synth doctor` (`id: 'vault-secrets'`). */
+  check: DoctorCheck;
+  /** Адреса записей с незашифрованным материалом (`instance/<имя>`, `project/<id>/<имя>`). */
+  plaintextFindings: string[];
+  /** Число записей по скоупам (PROP-145: шарды `instance` и `project`). */
+  counts: { instance: number; projects: number };
+}
+
+/**
  * PROP-145 (шаг 1c-1): целостность единого слоя секретов (vault) — материал
  * каждой записи зашифрован (`enc:v1:`) либо необратим (`hash:sha256:`), и каждая
  * запись расшифровывается текущим мастер-ключом (ADR-091 — проверка секретов).
@@ -307,13 +323,21 @@ function _vaultAddress(secret: VaultSecret): string {
  * лечение несовпадения ключа — `synth secrets rotate`. Нет порта (нет
  * `StorageContext.secrets`) — `skipped`, а не `fail`: проверка неприменима, а не
  * «секреты битые».
+ *
+ * Экспортируется: HTTP-статус вкладки «Секреты» (PROP-145 шаг 2b) переиспользует
+ * эту же проверку вместо своей копии логики.
  */
-async function _checkVaultSecrets(
+export async function inspectVaultSecrets(
   secrets: VaultSecretRepository | undefined,
-): Promise<DoctorCheck> {
+): Promise<VaultSecretsInspection> {
   const base: Pick<DoctorCheck, 'id' | 'title'> = { id: 'vault-secrets', title: 'Секреты (vault)' };
+  const emptyCounts = { instance: 0, projects: 0 };
   if (!secrets) {
-    return { ...base, status: 'skipped', detail: 'порт секретов недоступен в этом режиме' };
+    return {
+      check: { ...base, status: 'skipped', detail: 'порт секретов недоступен в этом режиме' },
+      plaintextFindings: [],
+      counts: emptyCounts,
+    };
   }
 
   let records: VaultSecret[];
@@ -323,12 +347,27 @@ async function _checkVaultSecrets(
     // Данные не читаются (нет соединения с БД, повреждён каталог) — это не
     // «битые секреты», а неприменимость проверки (целостность смотрит data-integrity/db-*).
     return {
-      ...base,
-      status: 'skipped',
-      detail: `не удалось прочитать: ${err instanceof Error ? err.message : String(err)}`,
+      check: {
+        ...base,
+        status: 'skipped',
+        detail: `не удалось прочитать: ${err instanceof Error ? err.message : String(err)}`,
+      },
+      plaintextFindings: [],
+      counts: emptyCounts,
     };
   }
-  if (records.length === 0) return { ...base, status: 'ok', detail: 'записей нет' };
+
+  const counts = {
+    instance: records.filter((secret) => secret.scope === 'instance').length,
+    projects: records.filter((secret) => secret.scope === 'project').length,
+  };
+  if (records.length === 0) {
+    return {
+      check: { ...base, status: 'ok', detail: 'записей нет' },
+      plaintextFindings: [],
+      counts,
+    };
+  }
 
   const plaintext: string[] = [];
   const unreadable: string[] = [];
@@ -360,25 +399,44 @@ async function _checkVaultSecrets(
 
   if (plaintext.length > 0) {
     return {
-      ...base,
-      status: 'fail',
-      detail: `материал не зашифрован (ожидается enc:v1: либо hash:sha256:), записей ${plaintext.length}: ${_limitList(plaintext)}`,
-      hint: 'synth secrets rotate',
+      check: {
+        ...base,
+        status: 'fail',
+        detail: `материал не зашифрован (ожидается enc:v1: либо hash:sha256:), записей ${plaintext.length}: ${_limitList(plaintext)}`,
+        hint: 'synth secrets rotate',
+      },
+      plaintextFindings: plaintext,
+      counts,
     };
   }
   if (unreadable.length > 0) {
     return {
-      ...base,
-      status: 'fail',
-      detail: `не расшифровывается текущим мастер-ключом, записей ${unreadable.length}: ${_limitList(unreadable)}`,
-      hint: 'synth secrets rotate',
+      check: {
+        ...base,
+        status: 'fail',
+        detail: `не расшифровывается текущим мастер-ключом, записей ${unreadable.length}: ${_limitList(unreadable)}`,
+        hint: 'synth secrets rotate',
+      },
+      plaintextFindings: plaintext,
+      counts,
     };
   }
   return {
-    ...base,
-    status: 'ok',
-    detail: `записей: ${records.length}, материал зашифрован, расшифровка ключом инстанса`,
+    check: {
+      ...base,
+      status: 'ok',
+      detail: `записей: ${records.length}, материал зашифрован, расшифровка ключом инстанса`,
+    },
+    plaintextFindings: plaintext,
+    counts,
   };
+}
+
+/** Проверка doctor «Секреты (vault)» — тонкая обёртка над `inspectVaultSecrets`. */
+async function _checkVaultSecrets(
+  secrets: VaultSecretRepository | undefined,
+): Promise<DoctorCheck> {
+  return (await inspectVaultSecrets(secrets)).check;
 }
 
 /** Проверка 5: целостность JSON-записей и сводка по каталогам данных. */

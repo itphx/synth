@@ -22,7 +22,7 @@ import type {
   UpdateExternalCredentialTokensInput,
 } from '@itphx/synth-shared';
 import { AsyncLock, atomicWrite, generateId, nowISO, safeJsonParse, toExternalCredentialMeta } from '@itphx/synth-shared';
-import { CryptoError, decryptSecret, encryptSecret, isEncrypted, MASTER_KEY_LENGTH, resolveMasterKey } from '../security/crypto.js';
+import { CryptoError, decryptSecret, encryptSecret, isEncrypted, MASTER_KEY_LENGTH, masterKeyCacheGenerationValue, resolveMasterKey } from '../security/crypto.js';
 import {
   ExternalCredentialStoreError,
   type ExternalCredentialRepository,
@@ -63,6 +63,8 @@ interface ExternalCredentialsFile {
 export class ExternalCredentialStore implements ExternalCredentialRepository {
   private readonly _lock = new AsyncLock();
   private _masterKeyPromise?: Promise<Buffer>;
+  /** Поколение кэша мастер-ключа, при котором получен `_masterKeyPromise` (PROP-145). */
+  private _masterKeyGeneration = -1;
 
   constructor(private readonly _config: ExternalCredentialStoreConfig) {}
 
@@ -108,7 +110,11 @@ export class ExternalCredentialStore implements ExternalCredentialRepository {
   }
 
   private _masterKey(): Promise<Buffer> {
-    if (!this._masterKeyPromise) {
+    // PROP-145: ротация ключа в этом же процессе сбрасывает процесс-глобальный
+    // кэш — локальный кэш стора тогда устарел (иначе шифровали бы старым).
+    const generation = masterKeyCacheGenerationValue();
+    if (!this._masterKeyPromise || this._masterKeyGeneration !== generation) {
+      this._masterKeyGeneration = generation;
       this._masterKeyPromise = resolveMasterKey({
         dataDir: this._config.dataDir,
         secretKey: this._config.secretKey,

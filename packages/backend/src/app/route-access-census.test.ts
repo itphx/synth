@@ -65,6 +65,17 @@ const G_MCP_SESSION =
 const G_MCP_REGISTRY_ENTRY =
   'admin-or-installer | project-edit (instance — только ADMIN/installer, проектная — право редактирования проекта; авторство прав не даёт): core src/server/routes/mcp-registry.ts (canManageEntry)';
 const G_OWNER = 'owner-only (только свои записи): core src/server/routes/{identities,oauth}.ts';
+/**
+ * PROP-145 (шаг 2b): секреты vault. Чтение — сквозное `ADMIN`/`LEAD`/`AUDITOR`
+ * (обзор того, что эти роли и так видят) **либо** право чтения проекта для
+ * проектного скоупа; мутации instance-скоупа — только `ADMIN`, проектного —
+ * право редактирования проекта (`VIEWER` читает, но не мутирует — инвариант 21).
+ * Значение секрета не возвращается ни одним ответом.
+ */
+const G_SECRETS_READ =
+  'admin-or-lead-auditor | project-read (instance — сквозное чтение ADMIN/LEAD/AUDITOR, проектный — право чтения проекта): core src/server/routes/secrets.ts (canRead)';
+const G_SECRETS_WRITE =
+  'admin | project-edit (instance — только ADMIN, проектный — право редактирования проекта): core src/server/routes/secrets.ts (canWrite)';
 const G_AUTH = 'auth: requireAuth (ресурс инстанса — владельца у записи нет)';
 const G_ADMIN = 'admin: requirePermission("ADMIN")';
 const G_ADMIN_LEAD = 'admin-or-lead: requirePermission("ADMIN","LEAD")';
@@ -407,6 +418,17 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   r('DELETE', '/api/v2/mcp/relay/:name', G_AUTH, [405]),
   r('POST', '/api/v2/mcp/relay/:name', G_AUTH, [404], { body: {} }),
 
+  // --- Секреты vault (PROP-145 шаг 2b) ---
+  // Скоуп — часть адреса (`?scope=instance|project&project_id=…`), поэтому
+  // чужой USER без query попадает в instance-скоуп и получает 403 (чтение
+  // instance-скоупа — только сквозные роли, запись — только ADMIN).
+  // Значение секрета не отдаётся ни одним ответом (наружу — `VaultSecretMeta`).
+  r('GET', '/api/v2/secrets/:id', G_SECRETS_READ, [403]),
+  r('GET', '/api/v2/secrets/:id/refs', G_SECRETS_READ, [403]),
+  r('PATCH', '/api/v2/secrets/:id', G_SECRETS_WRITE, [403], { body: {} }),
+  r('POST', '/api/v2/secrets/:id/rotate', G_SECRETS_WRITE, [403], { body: { value: 'x' } }),
+  r('DELETE', '/api/v2/secrets/:id', G_SECRETS_WRITE, [403]),
+
   // --- Внешние доступы (ADR-105 Ф4): только свои (владелец|ADMIN/LEAD) ---
   r('GET', '/api/v2/oauth/credentials/:id', G_OWNER, [404]),
   r('DELETE', '/api/v2/oauth/credentials/:id', G_OWNER, [404]),
@@ -523,6 +545,34 @@ function concretePath(path: string): string {
 }
 
 const BODY_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+/**
+ * PROP-145 (шаг 2b): **статические** маршруты секретов (без `:param`).
+ *
+ * В реестр динамических маршрутов они не попадают, а правила у них непустые:
+ * чтение instance-скоупа — сквозные роли (`ADMIN`/`LEAD`/`AUDITOR`), мутации —
+ * только `ADMIN` (проектные — через `?scope=project&project_id=…`, там решает
+ * право проекта). Чужой USER без query попадает в instance-скоуп → 403.
+ */
+const SECRETS_STATIC_ROUTES: ReadonlyArray<{
+  method: string;
+  path: string;
+  guard: string;
+  /** Допустимые коды для USER (не сквозная роль vault). */
+  allow: readonly number[];
+  body?: unknown;
+}> = [
+  { method: 'GET', path: '/api/v2/secrets', guard: G_SECRETS_READ, allow: [403] },
+  {
+    method: 'POST',
+    path: '/api/v2/secrets',
+    guard: G_SECRETS_WRITE,
+    allow: [403],
+    body: { name: 'census-secret', scope: 'instance', kind: 'token', value: 'census-value' },
+  },
+  { method: 'GET', path: '/api/v2/secrets/status', guard: G_SECRETS_READ, allow: [403] },
+  { method: 'POST', path: '/api/v2/secrets/rotate-master-key', guard: G_ADMIN, allow: [403], body: { confirm: true } },
+];
 
 // ---------------------------------------------------------------------------
 // Прогон
@@ -715,7 +765,29 @@ describe('API v2: перепись доступа (route access census)', () => 
   });
 
   // -------------------------------------------------------------------------
-  // 6. Закрытая дыра: legacy MCP-скоуп сессии (`/mcp/session/:sessionId`)
+  // 7. Секреты vault (PROP-145 шаг 2b): статические маршруты
+  // -------------------------------------------------------------------------
+
+  it('PROP-145: чужой USER на статических маршрутах секретов не получает 2xx', async () => {
+    for (const route of SECRETS_STATIC_ROUTES) {
+      const res = await req(route.path, {
+        method: route.method,
+        headers: { 'Content-Type': 'application/json' },
+        ...(BODY_METHODS.has(route.method) ? { body: JSON.stringify(route.body ?? {}) } : {}),
+      }, USER);
+      expect(res.status, `чужой USER ${route.method} ${route.path} (${route.guard})`)
+        .not.toBe(500);
+      expect(
+        route.allow,
+        `чужой USER ${route.method} ${route.path} → ${res.status}`,
+      ).toContain(res.status);
+      // Значение секрета не попадает в ответ даже при отказе.
+      expect(await res.clone().text()).not.toContain('census-value');
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 8. Закрытая дыра: legacy MCP-скоуп сессии (`/mcp/session/:sessionId`)
   //    Перепись выше видит только «несуществующую» сессию (404), поэтому
   //    владение проверяется отдельно на реальной чужой сессии.
   // -------------------------------------------------------------------------

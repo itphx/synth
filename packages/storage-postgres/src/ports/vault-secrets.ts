@@ -204,6 +204,8 @@ function insertPlaceholder(column: (typeof INSERT_COLUMNS)[number], index: numbe
 /** Реализация порта `VaultSecretRepository` поверх таблицы `vault_secrets`. */
 export class PostgresVaultSecretRepository implements VaultSecretRepository {
   private _masterKeyPromise?: Promise<{ core: CoreModule; key: Buffer }>;
+  /** Поколение кэша мастер-ключа, при котором получен промис (PROP-145). */
+  private _masterKeyGeneration = -1;
 
   constructor(private readonly _deps: PortDeps) {}
 
@@ -218,7 +220,12 @@ export class PostgresVaultSecretRepository implements VaultSecretRepository {
   /** Мастер-ключ core (ленивый импорт — криптография в драйвере не дублируется). */
   private async _masterKey(): Promise<{ core: CoreModule; key: Buffer }> {
     const core = await loadCore();
-    if (!this._masterKeyPromise) {
+    // PROP-145: ротация мастер-ключа в этом же процессе сбрасывает
+    // процесс-глобальный кэш — локальный кэш порта тогда устарел (иначе записи
+    // после ротации шифровались бы старым ключом).
+    const generation = core.masterKeyCacheGenerationValue();
+    if (!this._masterKeyPromise || this._masterKeyGeneration !== generation) {
+      this._masterKeyGeneration = generation;
       this._masterKeyPromise = core
         .resolveMasterKey({
           dataDir: this._deps.dataDir,
@@ -635,7 +642,10 @@ export class PostgresVaultSecretRepository implements VaultSecretRepository {
     }
 
     // Эффективный ключ экземпляра — новый (rotate CLI перезапишет `master.key`,
-    // здесь приводим к тому же состоянию кэш процесса).
+    // здесь приводим к тому же состоянию кэш процесса). Поколение обновляем
+    // вместе с промисом: иначе следующее обращение отбросило бы пришпиленный
+    // ключ в пользу глобального кэша (PROP-145).
+    this._masterKeyGeneration = core.masterKeyCacheGenerationValue();
     this._masterKeyPromise = Promise.resolve({ core, key: newK });
     return { rotated, skipped };
   }

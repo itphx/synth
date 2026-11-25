@@ -131,6 +131,8 @@ function rowToCredential(row: ExternalCredentialRow): ExternalCredential {
 /** Реализация порта `ExternalCredentialRepository` поверх SQL. */
 class PostgresExternalCredentialRepository implements ExternalCredentialRepository {
   private _masterKeyPromise?: Promise<{ core: CoreModule; key: Buffer }>;
+  /** Поколение кэша мастер-ключа, при котором получен промис (PROP-145). */
+  private _masterKeyGeneration = -1;
 
   constructor(private readonly _deps: PortDeps) {}
 
@@ -141,7 +143,11 @@ class PostgresExternalCredentialRepository implements ExternalCredentialReposito
   /** Мастер-ключ core (ленивый импорт — криптография в драйвере не дублируется). */
   private async _masterKey(): Promise<{ core: CoreModule; key: Buffer }> {
     const core = await loadCore();
-    if (!this._masterKeyPromise) {
+    // PROP-145: ротация мастер-ключа в этом же процессе сбрасывает
+    // процесс-глобальный кэш — локальный кэш порта тогда устарел.
+    const generation = core.masterKeyCacheGenerationValue();
+    if (!this._masterKeyPromise || this._masterKeyGeneration !== generation) {
+      this._masterKeyGeneration = generation;
       this._masterKeyPromise = core
         .resolveMasterKey({
           dataDir: this._deps.dataDir,

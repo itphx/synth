@@ -138,8 +138,11 @@ export interface EgressRequestLogEntry {
  * «дома» сессии с последствиями для её ресурсов).
  * `background` — runtime-настройки секции `background` (реестр фоновых
  * прогонов: мастер-выключатель, лимиты, предел лога, retention).
+ * `vault` (PROP-145, шаг 2b) — HTTP-контур единого слоя секретов: создание,
+ * правка метаданных, замена значения (ротация), удаление записи и ротация
+ * мастер-ключа. Значений секретов в записях нет (только имя/вид/скоуп/срок).
  */
-export const SECURITY_AUDIT_SCOPES = ['tools', 'webhooks', 'mcp', 'proxy', 'tls', 'attachments', 'context-window', 'context-defaults', 'sticky-notes', 'agents', 'projects', 'limits', 'permission', 'ssh', 'timer', 'session', 'background'] as const;
+export const SECURITY_AUDIT_SCOPES = ['tools', 'webhooks', 'mcp', 'proxy', 'tls', 'attachments', 'context-window', 'context-defaults', 'sticky-notes', 'agents', 'projects', 'limits', 'permission', 'ssh', 'timer', 'session', 'background', 'vault'] as const;
 export type SecurityAuditScope = (typeof SECURITY_AUDIT_SCOPES)[number];
 
 /**
@@ -157,9 +160,13 @@ export type SecurityAuditScope = (typeof SECURITY_AUDIT_SCOPES)[number];
  * - `update`/`reset` — правка/сброс правил инстанса;
  * - `use` — **использование** секрета потребителем (`scope:'mcp'`, PROP-145):
  *   подстановка значения vault в рантайм-транспорт коннектора. В записи —
- *   только id секрета, имя коннектора и исход; значения секрета нет.
+ *   только id секрета, имя коннектора и исход; значения секрета нет;
+ * - `rotate` — **замена материала** секрета (`scope:'vault'`, PROP-145 шаг 2b):
+ *   новое значение (`POST /secrets/:id/rotate`) либо перешифровка всех записей
+ *   новым мастер-ключом (`POST /secrets/rotate-master-key`). В записи — только
+ *   имя/вид/скоуп (для мастер-ключа — счётчики `rotated`/`skipped`).
  */
-export const SECURITY_AUDIT_ACTIONS = ['update', 'reset', 'grant', 'revoke', 'create', 'remove', 'fire', 'move', 'allow', 'deny', 'use'] as const;
+export const SECURITY_AUDIT_ACTIONS = ['update', 'reset', 'grant', 'revoke', 'create', 'remove', 'fire', 'move', 'allow', 'deny', 'use', 'rotate'] as const;
 export type SecurityAuditAction = (typeof SECURITY_AUDIT_ACTIONS)[number];
 
 /**

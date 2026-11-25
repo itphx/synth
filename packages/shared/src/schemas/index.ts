@@ -22,6 +22,8 @@ import {
   MARKDOWN_LIMITS,
   TODO_STATUSES,
   TODO_PRIORITIES,
+  VAULT_SECRET_KINDS,
+  VAULT_SECRET_SCOPES,
 } from '../types/index.js';
 import type { GitRepoConfig, ProjectIconKey, ProjectColorKey, SessionParticipantRole } from '../types/index.js';
 import { normalizeProjectAccessRole } from '../types/project-access.js';
@@ -1711,3 +1713,70 @@ export const projectInvariantsUpdateSchema = z
 export type ProjectLogCreateRequest = z.infer<typeof projectLogCreateSchema>;
 export type ProjectLogUpdateRequest = z.infer<typeof projectLogUpdateSchema>;
 export type ProjectInvariantsUpdateRequest = z.infer<typeof projectInvariantsUpdateSchema>;
+
+// --- Единый слой секретов (PROP-145 шаг 2b): тела HTTP-контура «Секреты» ---
+//
+// Значение секрета приходит по HTTP **только** в `create`/`rotate`: оно не
+// возвращается ни одним ответом (наружу отдаётся `VaultSecretMeta` с
+// необратимой маской, PROP-145 «Метаданные наружу — никогда значение»).
+
+/**
+ * Параметры использования секрета (**без значения**): `token` — `header`/`prefix`,
+ * `oauth2` — `provider`/`scopes`, `basic` — `username`.
+ *
+ * Набор полей повторяет модель `VaultSecretKindSpec`; значение секрета сюда
+ * попасть не может по конструкции — для него нет поля.
+ */
+export const vaultSecretKindSpecSchema = z
+  .object({
+    header: z.string().max(200).optional(),
+    prefix: z.string().max(200).optional(),
+    provider: z.string().max(200).optional(),
+    scopes: z.array(z.string().max(200)).max(50).optional(),
+    username: z.string().max(200).optional(),
+  })
+  .strict();
+
+/**
+ * Тело `POST /api/v2/secrets` (PROP-145): имя, скоуп, вид и **значение**.
+ *
+ * `project_id` обязателен для `scope: 'project'` и запрещён для `instance`;
+ * семантику кодов (`PROJECT_REQUIRED`/`SCOPE_MISMATCH`) даёт роут — схема
+ * проверяет только форму. Для `kind: 'hash'` в `value` — исходное значение:
+ * слой хранения хеширует его (`hash:sha256:…`), раскрытию оно не подлежит.
+ */
+export const vaultSecretCreateSchema = z
+  .object({
+    name: z.string().min(1).max(200),
+    scope: z.enum(VAULT_SECRET_SCOPES),
+    project_id: z.string().min(1).optional(),
+    kind: z.enum(VAULT_SECRET_KINDS),
+    value: z.string().min(1),
+    kind_spec: vaultSecretKindSpecSchema.optional(),
+    expires_at: z.string().min(1).max(100).optional(),
+  })
+  .strict();
+
+/**
+ * Тело `PATCH /api/v2/secrets/:id`: только метаданные (имя, параметры
+ * использования, срок). Значение меняется отдельным маршрутом `rotate`.
+ */
+export const vaultSecretUpdateSchema = z
+  .object({
+    name: z.string().min(1).max(200).optional(),
+    kind_spec: vaultSecretKindSpecSchema.optional(),
+    expires_at: z.string().min(1).max(100).optional(),
+  })
+  .strict();
+
+/** Тело `POST /api/v2/secrets/:id/rotate`: новое **значение** (материал заменяется). */
+export const vaultSecretRotateSchema = z
+  .object({
+    value: z.string().min(1),
+  })
+  .strict();
+
+export type VaultSecretKindSpecInput = z.infer<typeof vaultSecretKindSpecSchema>;
+export type VaultSecretCreateRequest = z.infer<typeof vaultSecretCreateSchema>;
+export type VaultSecretUpdateRequest = z.infer<typeof vaultSecretUpdateSchema>;
+export type VaultSecretRotateRequest = z.infer<typeof vaultSecretRotateSchema>;
