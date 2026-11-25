@@ -12,7 +12,9 @@
  * - видимость/права — как у read-тулов: author user-записи или elevated
  *   (ADMIN/LEAD); `origin:'instance'`/`stdio` и instance master flag — только ADMIN;
  * - секреты не возвращаются: URL в ошибках редактируется (`redactUrl`),
- *   `headers`/`env` не попадают в ответ;
+ *   `headers`/`env` не попадают в ответ; маска `env` в `synth_mcp_update` —
+ *   «оставить как было» (`resolveMcpServerConfigEnvMasks`), в `synth_mcp_add` —
+ *   ошибка (за маской нет значения);
  * - мутация реестра видна другим клиентам без перезагрузки страницы: после
  *   успешной записи тул публикует `mcp.updated` в инстансный канал шины
  *   (`events/mcp-events.ts`, ADR-118) — тот же шов, что у HTTP-роутов;
@@ -20,7 +22,12 @@
  * - `auth.kind:'credential'` пока запрещён (нужна проводка слоя доступов).
  */
 import { z } from 'zod';
-import { nowISO, ToolCapability } from '@itphx/synth-shared';
+import {
+  nowISO,
+  ToolCapability,
+  findRedactedMcpEnvKeys,
+  resolveMcpServerConfigEnvMasks,
+} from '@itphx/synth-shared';
 import type {
   McpServerConfig,
   McpServerEffective,
@@ -278,6 +285,15 @@ export const synthMcpAddTool: ToolDefinition = {
     const invalid = validateConfig(params.config) ?? await validateNetwork(extra, params.config, origin);
     if (invalid) return invalid;
 
+    // Маска в `config.env` — не секрет (значение вернулось из выдачи API):
+    // создать сервер с маской нельзя — реального значения за ней нет.
+    const maskedEnvKeys = findRedactedMcpEnvKeys(params.config);
+    if (maskedEnvKeys.length > 0) {
+      return fail('instance.mcp.invalid_config', {
+        error: `env: маска выдачи для ключей ${maskedEnvKeys.join(', ')} — укажите реальное значение`,
+      });
+    }
+
     const existing = await loadEntry(deps.registry, params.name);
     if (existing) return fail('instance.mcp.exists', { name: params.name });
 
@@ -367,16 +383,29 @@ export const synthMcpUpdateTool: ToolDefinition = {
       return fail('instance.mcp.instance_forbidden');
     }
 
-    if (params.config) {
-      const invalid = validateConfig(params.config)
-        ?? await validateNetwork(extra, params.config, entry.origin);
+    // Маска в `config.env` = «оставить как было» (значения из выдачи API):
+    // ключ, которого нет в записи, — ошибка (реального значения нет).
+    let nextConfig = params.config;
+    if (nextConfig) {
+      const masked = resolveMcpServerConfigEnvMasks(nextConfig, entry.config);
+      if (masked.unknownKeys.length > 0) {
+        return fail('instance.mcp.invalid_config', {
+          error: `env: маска выдачи для отсутствующих ключей ${masked.unknownKeys.join(', ')}`,
+        });
+      }
+      nextConfig = masked.config;
+    }
+
+    if (nextConfig) {
+      const invalid = validateConfig(nextConfig)
+        ?? await validateNetwork(extra, nextConfig, entry.origin);
       if (invalid) return invalid;
     }
 
     let updated: McpRegistryEntry | null;
     try {
       updated = await deps.registry.update(entry.id, {
-        ...(params.config ? { config: params.config } : {}),
+        ...(nextConfig ? { config: nextConfig } : {}),
         ...(params.enabled !== undefined ? { enabled: params.enabled } : {}),
         ...(params.enabledByDefault !== undefined ? { enabledByDefault: params.enabledByDefault } : {}),
       });

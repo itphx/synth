@@ -8,6 +8,9 @@ import {
   hasServiceScope,
   findForbiddenMcpSecretHeaders,
   mcpSecretHeaderErrorMessage,
+  findRedactedMcpEnvKeys,
+  redactMcpServerConfigSecrets,
+  resolveMcpServerConfigEnvMasks,
   MCP_REMOTE_MODES,
   MCP_SECRET_HEADER_ERROR_CODE,
 } from '@itphx/synth-shared';
@@ -67,6 +70,10 @@ export interface McpRegistryRouteMessages {
   deleteForbidden: (c: Context) => string;
   networkPolicyViolation: (c: Context, reason?: string) => string;
   managerNotConfigured: (c: Context) => string;
+  /** Секрет `config.env` в выдаче — маска; создать запись с маской нельзя. */
+  maskedEnvOnCreate: (c: Context, keys: string[]) => string;
+  /** Маска в `config.env` для ключа, которого нет в сохранённом конфиге. */
+  maskedEnvUnknownKey: (c: Context, keys: string[]) => string;
 }
 
 const DEFAULT_MESSAGES: McpRegistryRouteMessages = {
@@ -84,6 +91,10 @@ const DEFAULT_MESSAGES: McpRegistryRouteMessages = {
   deleteForbidden: () => 'Удалять запись может автор или ADMIN',
   networkPolicyViolation: (_c, reason) => reason ?? 'Адрес запрещён сетевой политикой',
   managerNotConfigured: () => 'McpManager не настроен',
+  maskedEnvOnCreate: (_c, keys) =>
+    `Значения env (${keys.join(', ')}) — маска выдачи, а не секрет: при создании записи укажите реальное значение`,
+  maskedEnvUnknownKey: (_c, keys) =>
+    `Значения env (${keys.join(', ')}) — маска выдачи: в сохранённом конфиге таких ключей нет, укажите реальное значение`,
 };
 
 export interface McpRegistryRoutesOptions {
@@ -229,6 +240,16 @@ function secretHeaderStoreError(err: unknown): { code: string; message: string }
   return null;
 }
 
+/**
+ * ADR-105: конфиг MCP для выдачи наружу — значения `config.env` заменены маской.
+ *
+ * Хранилище и менеджер MCP внутри процесса держат **реальные** значения
+ * (подключение, сид из config); маска ставится только на границе API.
+ */
+function redactConfig(config: McpServerConfig): McpServerConfig {
+  return redactMcpServerConfigSecrets(config);
+}
+
 export function createMcpRegistryRoutes(
   auth: McpRegistryRoutesAuth,
   mcpManager: McpManager | null,
@@ -316,7 +337,11 @@ export function createMcpRegistryRoutes(
     const entries = await registry.list();
     const result: Record<string, { name: string; config: McpServerConfig; connected: boolean }> = {};
     for (const entry of entries) {
-      result[entry.name] = { name: entry.name, config: entry.config, connected: isConnected(entry.name) };
+      result[entry.name] = {
+        name: entry.name,
+        config: redactConfig(entry.config),
+        connected: isConnected(entry.name),
+      };
     }
     return c.json(result);
   });
@@ -332,6 +357,14 @@ export function createMcpRegistryRoutes(
     const { name, config } = parsed.data;
     if (await registry.getByName(name)) {
       return c.json({ error: { code: 'CONFLICT', message: messages.serverExists(c, name) } }, 409);
+    }
+
+    // ADR-105: маска в `env` — не секрет; создать запись с ней нельзя.
+    const maskedEnvKeys = findRedactedMcpEnvKeys(config);
+    if (maskedEnvKeys.length > 0) {
+      return c.json({
+        error: { code: 'VALIDATION_ERROR', message: messages.maskedEnvOnCreate(c, maskedEnvKeys) },
+      }, 400);
     }
 
     // ADR-105 (Ф3): plaintext-секрет в заголовках → 400 (не 500).
@@ -359,7 +392,7 @@ export function createMcpRegistryRoutes(
     // Конфиг в событие не идёт — в нём бывают секреты (инвариант 13).
     options.onMcpChanged?.({ name, action: 'add' });
 
-    return c.json({ name, config, connected: isConnected(name) }, 201);
+    return c.json({ name, config: redactConfig(config), connected: isConnected(name) }, 201);
   });
 
   // --- Получить сервер ---
@@ -369,7 +402,11 @@ export function createMcpRegistryRoutes(
     if (!entry) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.serverNotFound(c, name) } }, 404);
     }
-    return c.json({ name: entry.name, config: entry.config, connected: isConnected(entry.name) });
+    return c.json({
+      name: entry.name,
+      config: redactConfig(entry.config),
+      connected: isConnected(entry.name),
+    });
   });
 
   // --- Обновить сервер (ADMIN или scope `addons:install`) ---
@@ -386,8 +423,22 @@ export function createMcpRegistryRoutes(
       return c.json({ error: { code: 'VALIDATION_ERROR', message: parsed.error.message } }, 400);
     }
 
+    // ADR-105: маска в `config.env` = «оставить как было» (round-trip из UI: форма
+    // шлёт конфиг, прочитанный из API, с маской вместо токена). Ключ с маской,
+    // которого нет в сохранённом конфиге, — 400 (реального значения нет).
+    const resolved = resolveMcpServerConfigEnvMasks(parsed.data, entry.config);
+    if (resolved.unknownKeys.length > 0) {
+      return c.json({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: messages.maskedEnvUnknownKey(c, resolved.unknownKeys),
+        },
+      }, 400);
+    }
+    const nextConfig = resolved.config;
+
     // ADR-105 (Ф3): plaintext-секрет в заголовках → 400 (не 500).
-    const secretError = secretHeaderError(parsed.data);
+    const secretError = secretHeaderError(nextConfig);
     if (secretError) {
       return c.json({ error: secretError }, 400);
     }
@@ -395,23 +446,23 @@ export function createMcpRegistryRoutes(
     // ADR-105 (Ф3): право привязать внешний доступ к коннектору (граница).
     const bindError = await checkCredentialBinding(
       c,
-      parsed.data,
+      nextConfig,
       entry.config.auth?.kind === 'credential' ? entry.config.auth.credentialId : undefined,
     );
     if (bindError) {
       return c.json({ error: bindError }, bindError.code === 'NOT_FOUND' ? 404 : 403);
     }
 
-    const networkError = await checkNetwork(c, parsed.data, entry.origin);
+    const networkError = await checkNetwork(c, nextConfig, entry.origin);
     if (networkError) {
       return c.json({ error: networkError }, 400);
     }
 
-    await registry.update(entry.id, { config: parsed.data });
+    await registry.update(entry.id, { config: nextConfig });
     await syncManagerConfig();
     options.onMcpChanged?.({ name: entry.name, action: 'update' });
 
-    return c.json({ name, config: parsed.data, connected: isConnected(name) });
+    return c.json({ name, config: redactConfig(nextConfig), connected: isConnected(name) });
   });
 
   // --- Удалить сервер (ADMIN или scope `addons:install`) ---
@@ -656,7 +707,11 @@ export function createMcpRegistryRoutes(
   // Список записей реестра (auth).
   app.get('/registry', auth.requireAuth, async (c) => {
     const entries = await registry.list();
-    return c.json({ entries });
+    // ADR-105: значения `config.env` наружу не отдаются — в stdio-серверах там
+    // лежат токены.
+    return c.json({
+      entries: entries.map((entry) => ({ ...entry, config: redactConfig(entry.config) })),
+    });
   });
 
   // Добавить запись (auth): HTTP — любой пользователь, stdio — только ADMIN.
@@ -672,6 +727,14 @@ export function createMcpRegistryRoutes(
 
     const { name, config, enabled, enabledByDefault, origin, remoteMode } = parsed.data;
     const admin = isAdmin(c);
+
+    // ADR-105: маска в `env` — не секрет; создать запись с ней нельзя.
+    const maskedEnvKeys = findRedactedMcpEnvKeys(config);
+    if (maskedEnvKeys.length > 0) {
+      return c.json({
+        error: { code: 'VALIDATION_ERROR', message: messages.maskedEnvOnCreate(c, maskedEnvKeys) },
+      }, 400);
+    }
 
     // ADR-105 (Ф3): plaintext-секрет в заголовках → 400 (не 500).
     const secretError = secretHeaderError(config);
@@ -738,7 +801,7 @@ export function createMcpRegistryRoutes(
     }
     await syncManagerConfig();
     options.onMcpChanged?.({ name: entry.name, action: 'add' });
-    return c.json(entry, 201);
+    return c.json({ ...entry, config: redactConfig(entry.config) }, 201);
   });
 
   // Обновить запись (автор, ADMIN или installer-ключ со scope `addons:install`).
@@ -766,7 +829,23 @@ export function createMcpRegistryRoutes(
       return c.json({ error: { code: 'VALIDATION_ERROR', message: parsed.error.message } }, 400);
     }
 
-    const nextConfig = parsed.data.config ?? existing.config;
+    // ADR-105: маска в `config.env` = «оставить как было» (round-trip из UI).
+    // Ключ с маской, которого нет в сохранённом конфиге, — 400.
+    let patch: z.infer<typeof registryUpdateSchema> = parsed.data;
+    if (parsed.data.config) {
+      const masked = resolveMcpServerConfigEnvMasks(parsed.data.config, existing.config);
+      if (masked.unknownKeys.length > 0) {
+        return c.json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: messages.maskedEnvUnknownKey(c, masked.unknownKeys),
+          },
+        }, 400);
+      }
+      patch = { ...parsed.data, config: masked.config };
+    }
+
+    const nextConfig = patch.config ?? existing.config;
     if (nextConfig.type === 'stdio' && !admin) {
       return c.json({ error: { code: 'FORBIDDEN', message: messages.stdioAdminOnlyUpdate(c) } }, 403);
     }
@@ -804,7 +883,7 @@ export function createMcpRegistryRoutes(
 
     let updated: McpRegistryEntry | null;
     try {
-      updated = await registry.update(id, parsed.data);
+      updated = await registry.update(id, patch);
     } catch (err) {
       // ADR-105 (Ф3): запрет plaintext-секрета → 400, а не 500.
       const storeError = secretHeaderStoreError(err);
@@ -814,7 +893,7 @@ export function createMcpRegistryRoutes(
     await syncManagerConfig();
     // `update` мог не найти запись (null) — тогда записи не было, события тоже.
     if (updated) options.onMcpChanged?.({ name: updated.name, action: 'update' });
-    return c.json(updated);
+    return c.json(updated ? { ...updated, config: redactConfig(updated.config) } : updated);
   });
 
   // Удалить запись (автор или ADMIN).

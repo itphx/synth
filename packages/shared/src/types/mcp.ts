@@ -371,3 +371,109 @@ export function findForbiddenMcpSecretHeaders(
 export function mcpSecretHeaderErrorMessage(forbidden: string[]): string {
   return `Заголовки с секретами (${forbidden.join(', ')}) в MCP-коннекторе запрещены — используйте auth.kind='credential' (доступ к внешнему сервису)`;
 }
+
+// --- ADR-105: маскирование секретов `config.env` в выдаче API ---
+
+/**
+ * Маска значения секрета в выдаче MCP-конфига (`config.env`).
+ *
+ * Через API значения `env` не отдаются никогда: в stdio-серверах там лежат
+ * токены (`GITEA_TOKEN=…` и т.п.). Секрет реально нужен только транспорту
+ * внутри процесса (`McpRegistryStore`/`McpManager`), наружу уходит маска.
+ *
+ * Round-trip из UI сохраняется: значение, равное маске, при записи означает
+ * «оставить как было» (`resolveMcpServerConfigEnvMasks`).
+ */
+export const MCP_REDACTED_VALUE = '••••••';
+
+/** Значение `env` — маска (`MCP_REDACTED_VALUE`), а не реальный секрет. */
+export function isRedactedMcpValue(value: string): boolean {
+  return value.trim() === MCP_REDACTED_VALUE;
+}
+
+/** `config.env` без привязки к конкретному типу конфига — утилиты маски generic. */
+function envOf(config: unknown): Record<string, string> | undefined {
+  if (!config || typeof config !== 'object') return undefined;
+  const env = (config as { env?: unknown }).env;
+  if (!env || typeof env !== 'object') return undefined;
+  return env as Record<string, string>;
+}
+
+/**
+ * Конфиг MCP для выдачи наружу: значения `config.env` заменены маской.
+ *
+ * Неглубокая копия: ключи `env` и их порядок сохраняются, прочие поля — как
+ * есть. `env` отсутствует или пуст — возвращается тот же объект (лишних копий
+ * не делаем: подавляющее большинство конфигов секретов не содержит).
+ *
+ * Тип конфига — дженерик без структурного ограничения: утилита применима и к
+ * `McpServerConfig` с его расширениями (`McpRegistryEntry` и т.п.), и к
+ * производным DTO без поля `env` — форма возврата сохраняется.
+ */
+export function redactMcpServerConfigSecrets<C extends object>(config: C): C {
+  const env = envOf(config);
+  if (!env) return config;
+  const keys = Object.keys(env);
+  if (keys.length === 0) return config;
+  const redacted: Record<string, string> = {};
+  for (const key of keys) redacted[key] = MCP_REDACTED_VALUE;
+  return { ...config, env: redacted };
+}
+
+/**
+ * Ключи `config.env`, значение которых — маска (конфиг пришёл из выдачи API).
+ *
+ * Нужно на записи: создать запись с маской нельзя — реального значения за ней
+ * нет.
+ */
+export function findRedactedMcpEnvKeys(
+  config: { env?: Record<string, string> } | undefined | null,
+): string[] {
+  const env = config?.env;
+  if (!env) return [];
+  return Object.keys(env).filter((key) => {
+    const value = env[key];
+    return typeof value === 'string' && isRedactedMcpValue(value);
+  });
+}
+
+/**
+ * Разрешить маски `env` при **обновлении** конфига: маска = «оставить как было».
+ *
+ * Значение маски заменяется сохранённым значением по тому же ключу — иначе
+ * round-trip из UI (форма шлёт конфиг, прочитанный из API, с маской вместо
+ * токена) затирал бы реальный секрет. Ключ с маской, которого нет в сохранённом
+ * конфиге, — `unknownKeys` (значения неизвестны, писать маску нельзя → 400).
+ *
+ * Мутаций нет: нет масок — возвращается тот же объект.
+ */
+export function resolveMcpServerConfigEnvMasks<C extends object>(
+  incoming: C,
+  previous: { env?: Record<string, string> } | undefined | null,
+): { config: C; unknownKeys: string[] } {
+  const env = envOf(incoming);
+  if (!env) return { config: incoming, unknownKeys: [] };
+
+  const previousEnv = previous?.env;
+  const unknownKeys: string[] = [];
+  const next: Record<string, string> = {};
+  let resolved = false;
+
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value !== 'string' || !isRedactedMcpValue(value)) {
+      next[key] = value as string;
+      continue;
+    }
+    const preserved = previousEnv?.[key];
+    if (preserved === undefined) {
+      unknownKeys.push(key);
+      continue;
+    }
+    next[key] = preserved;
+    resolved = true;
+  }
+
+  if (unknownKeys.length > 0) return { config: incoming, unknownKeys };
+  if (!resolved) return { config: incoming, unknownKeys: [] };
+  return { config: { ...incoming, env: next }, unknownKeys: [] };
+}

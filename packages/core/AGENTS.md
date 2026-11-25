@@ -3969,6 +3969,12 @@ blob-порты и `blob_refs` — ADR-116.
   → **400** `MCP_SECRET_HEADER_FORBIDDEN` (`MCP_SECRET_HEADER_ERROR_CODE` в `shared`); существующие
   записи реестра мигрируются в ссылку на доступ. `client_secret` OAuth-провайдера — только env
   `SYNTH_OAUTH_<PROVIDER>_CLIENT_SECRET` или файл `{dataDir}/secrets/oauth/<provider>.client_secret`.
+- **Секреты `env` не возвращаются API (ADR-105)** — значения `config.env` в ответах
+  `/registry*`, `/servers*` заменены маской `MCP_REDACTED_VALUE` (`••••••`;
+  `redactMcpServerConfigSecrets` в `shared`); запись: маска = «сохранить прежнее значение»
+  (`resolveMcpServerConfigEnvMasks`), создать запись с маской нельзя, неизвестный ключ → 400.
+  Маскирует только граница API/тулов: `McpRegistryStore`/`McpManager` держат реальные значения
+  (сид из конфига, подключение).
 - **Каталог OAuth-провайдеров** — `oauth.providers` в конфиге (env-оверрайд
   `SYNTH_OAUTH_PROVIDERS`) → описания в `OAuthProviderRegistry` (`engine/oauth/registry.ts`);
   описания — **данные**, из них `OAuthCredentialService` строит клиент для refresh.

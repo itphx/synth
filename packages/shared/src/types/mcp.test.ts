@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import { DEFAULT_MCP_NETWORK_POLICY, DEFAULT_MCP_PRIVATE_CIDRS } from './mcp.js';
+import {
+  DEFAULT_MCP_NETWORK_POLICY,
+  DEFAULT_MCP_PRIVATE_CIDRS,
+  MCP_REDACTED_VALUE,
+  findRedactedMcpEnvKeys,
+  isRedactedMcpValue,
+  redactMcpServerConfigSecrets,
+  resolveMcpServerConfigEnvMasks,
+} from './mcp.js';
 
 /**
  * Канонический список заблокированных диапазонов (ADR-099, аудит egress):
@@ -80,5 +88,73 @@ describe('DEFAULT_MCP_PRIVATE_CIDRS — канонический список с
     expect(DEFAULT_MCP_NETWORK_POLICY.mode).toBe('deny');
     expect(DEFAULT_MCP_NETWORK_POLICY.list).toEqual([...DEFAULT_MCP_PRIVATE_CIDRS]);
     expect(DEFAULT_MCP_NETWORK_POLICY.exceptions).toEqual([]);
+  });
+});
+
+/**
+ * ADR-105: маскирование секретов `config.env` в выдаче API и разрешение масок
+ * на записи (round-trip из UI не должен затирать реальный токен).
+ */
+describe('маскирование секретов config.env', () => {
+  const secret = { GITEA_TOKEN: 'ghp_x', GITEA_URL: 'https://gitea.example' };
+
+  it('маска — единая константа, распознаётся как значение с пробелами по краям', () => {
+    expect(MCP_REDACTED_VALUE).toBe('••••••');
+    expect(isRedactedMcpValue(MCP_REDACTED_VALUE)).toBe(true);
+    expect(isRedactedMcpValue(`  ${MCP_REDACTED_VALUE} `)).toBe(true);
+    expect(isRedactedMcpValue('ghp_x')).toBe(false);
+    expect(isRedactedMcpValue('')).toBe(false);
+  });
+
+  it('redact: ключи и порядок сохранены, значения — маска, прочие поля не тронуты', () => {
+    const config = { type: 'stdio' as const, command: 'node', env: secret };
+    expect(redactMcpServerConfigSecrets(config)).toEqual({
+      type: 'stdio',
+      command: 'node',
+      env: { GITEA_TOKEN: MCP_REDACTED_VALUE, GITEA_URL: MCP_REDACTED_VALUE },
+    });
+    expect(Object.keys(redactMcpServerConfigSecrets(config).env ?? {})).toEqual([
+      'GITEA_TOKEN',
+      'GITEA_URL',
+    ]);
+    // Исходный конфиг не мутирован.
+    expect(config.env).toEqual(secret);
+  });
+
+  it('redact: без env (и с пустым env) — тот же объект, без лишних копий', () => {
+    const noEnv = { type: 'http' as const, url: 'https://x/mcp' };
+    expect(redactMcpServerConfigSecrets(noEnv)).toBe(noEnv);
+    const emptyEnv = { type: 'stdio' as const, env: {} };
+    expect(redactMcpServerConfigSecrets(emptyEnv)).toBe(emptyEnv);
+  });
+
+  it('findRedactedMcpEnvKeys: только замаскированные ключи', () => {
+    expect(findRedactedMcpEnvKeys({ env: { A: MCP_REDACTED_VALUE, B: 'real' } })).toEqual(['A']);
+    expect(findRedactedMcpEnvKeys({ env: { A: 'real' } })).toEqual([]);
+    expect(findRedactedMcpEnvKeys({})).toEqual([]);
+    expect(findRedactedMcpEnvKeys(undefined)).toEqual([]);
+  });
+
+  it('resolve: маска заменяется сохранённым значением, остальное как есть', () => {
+    const incoming = { type: 'stdio' as const, env: { GITEA_TOKEN: MCP_REDACTED_VALUE, NEW: 'n' } };
+    const resolved = resolveMcpServerConfigEnvMasks(incoming, { env: secret });
+    expect(resolved.unknownKeys).toEqual([]);
+    expect(resolved.config.env).toEqual({ GITEA_TOKEN: 'ghp_x', NEW: 'n' });
+    // Исходный объект не мутирован.
+    expect(incoming.env).toEqual({ GITEA_TOKEN: MCP_REDACTED_VALUE, NEW: 'n' });
+  });
+
+  it('resolve: маска для отсутствующего ключа — unknownKeys, конфиг не меняется', () => {
+    const incoming = { type: 'stdio' as const, env: { OTHER: MCP_REDACTED_VALUE } };
+    const resolved = resolveMcpServerConfigEnvMasks(incoming, { env: secret });
+    expect(resolved.unknownKeys).toEqual(['OTHER']);
+    expect(resolved.config).toBe(incoming);
+  });
+
+  it('resolve: без масок и без env — тот же объект', () => {
+    const plain = { type: 'stdio' as const, env: { A: 'real' } };
+    expect(resolveMcpServerConfigEnvMasks(plain, { env: secret }).config).toBe(plain);
+    const noEnv = { type: 'stdio' as const };
+    expect(resolveMcpServerConfigEnvMasks(noEnv, { env: secret }).config).toBe(noEnv);
   });
 });
