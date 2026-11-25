@@ -37,5 +37,5 @@
   "allowedProfiles": ["devops", "default"],
   "agentMode": ["primary", "subagent"],
   "temperature": 0.1,
-  "maxSteps": 100
+  "maxSteps": 150
 }

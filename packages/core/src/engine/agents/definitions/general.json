@@ -12,5 +12,5 @@
   "executorProfile": "default",
   "allowedProfiles": ["default", "light"],
   "agentMode": ["subagent"],
-  "maxSteps": 15
+  "maxSteps": 50
 }

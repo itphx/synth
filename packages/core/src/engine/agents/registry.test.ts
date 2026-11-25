@@ -155,11 +155,11 @@ describe('AgentRegistry — набор ролей (leader/fixer/tester/researche
 
   it.each([
     ['leader', ['primary'], 200],
-    ['fixer', ['primary', 'subagent'], 100],
+    ['fixer', ['primary', 'subagent'], 150],
     ['tester', ['primary', 'subagent'], 100],
-    ['researcher', ['primary', 'subagent'], 50],
+    ['researcher', ['primary', 'subagent'], 100],
     ['security-auditor', ['primary', 'subagent'], 60],
-    ['devops', ['primary', 'subagent'], 100],
+    ['devops', ['primary', 'subagent'], 150],
     ['admin', ['primary', 'subagent'], 100],
     // `keeper` — хранитель инстанса: обслуживает сам Synth (реестры, настройки,
     // бэкапы, диагностика), поэтому и primary, и сабагент, с тем же лимитом шагов,
@@ -197,11 +197,14 @@ describe('AgentRegistry — набор ролей (leader/fixer/tester/researche
     },
   );
 
-  it('admin/devops: primary+subagent и maxSteps 100 (делегирование инфраструктуры)', () => {
-    for (const id of ['admin', 'devops']) {
+  it('admin/devops: primary+subagent и maxSteps 100/150 (делегирование инфраструктуры)', () => {
+    for (const [id, maxSteps] of [
+      ['admin', 100],
+      ['devops', 150],
+    ] as const) {
       const agent = registry.get(id)!;
       expect(agent.agentMode).toEqual(['primary', 'subagent']);
-      expect(agent.maxSteps).toBe(100);
+      expect(agent.maxSteps).toBe(maxSteps);
       expect(registry.list({ mode: 'primary' }).map((a) => a.id)).toContain(id);
       expect(registry.getSubagents().map((a) => a.id)).toContain(id);
     }
