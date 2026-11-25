@@ -1,0 +1,95 @@
+{
+  "schema": "synth.security.audit/v1",
+  "version": "0.13.11",
+  "commit": "ec0d1c3e05b2c37fc9b50d54fcb834730ee7a236",
+  "date": "2026-11-25",
+  "auditor": {
+    "name": "внутренний аудит (роль AUDITOR, read-only) на дереве с незакоммиченными security-фиксами + проверка внешнего отчёта REPORT.md",
+    "role": "AUDITOR",
+    "mode": "read-only"
+  },
+  "status": "approved_with_exceptions",
+  "summary": "Предрелизный аудит 0.13.11 (диапазон v0.13.10..master = 74 коммита, 625 файлов) выполнен на коммите ec0d1c3e (база 7d76489d + security-фиксы; они в коммите ec0d1c3e, запись — следующим), закрывающими внешний отчёт REPORT.md. Подтверждены и исправлены все пять находок отчёта: (F-P1) parentId в POST /sessions — существование и доступ на запись проверяются до создания (нет — 400 VALIDATION_ERROR, нет доступа — 403 FORBIDDEN); (F-P2) settings.permission/mcpToolSettings/executorProfile/browserProfile меняет только владелец сессии или ADMIN/LEAD (guard session-security-fields-guard.ts, блокируется фактическое изменение значения — «эхо» снимка проходит); (F-P3) журнал решений пишет выдачу allow (after.via:'api') и снятие revoke с актором-запросившим; (F-P4) при удалении сессии её эффективные правила материализуются в живых детей (sessions/parent-policy.ts, хук onSessionDeleting, событие session.updated + аудит update/parent_deleted) — fail-open резолва больше не ослабляет политику; (F-P5) команда execute_shell в журнале маскируется (engine/permission/audit-redact.ts). При самостоятельной проверке класса 1 найдены и закрыты ещё три случая: (F-P1b) projectId в теле POST /sessions и переноса PATCH /sessions/:id требует права редактирования проекта (VIEWER → 403: ходы сессии пишут в project.workspace); (F-P1c) source_session_id в messages/merge и references требует доступа на чтение к источнику; (F-P6) parent_id в теле POST /sessions/import и /import-batch — тот же шов, что у создания, но только для локально существующего родителя (импорт из другого мира оставляет висячий parentId — наследовать нечего); проба до фикса давала 201 с чужим родителем и наследованием его правил. Машинные проверки: secret-scan worktree+commits+blobs — 0 находок (подавлено 142; фикстуры в дереве собираются в рантайме, история покрыта узкими блоками 9.1/9.2 «путь + точное значение» с самобезопасными маркерами); негативная матрица и перепись — 3 файла / 141 тест passed (session-idor-matrix 97, включая секции «идентификатор в теле»: parentId, projectId, security-поля PATCH, source_session_id, parent_id импорта); dependencies — critical 0 / high 0 (--prod 0/0/0/0; baseline {0,1} выше факта → предупреждение «ратчет ослаблен»). Прогоны: core — 767 файлов (764 passed, 3 skipped), 13599 тестов (13275 passed, 324 skipped — PG-контракт/executor-e2e/proxy-optin); backend — 81 файл, 1063 теста passed; tsc --noEmit и eslint --max-warnings 0 в core и backend — без ошибок; корневые pnpm typecheck и pnpm lint — зелёные. Остаточные риски — exceptions[]: обход «owner-only» политики через одобрение с once:false (ADR-106 разрешает участнику проекта подтверждать мутации, а решение «Разрешить в сессии» пишет allow-правило в сессию владельца), baseline ратчета, dev-only адвайзори, TOCTOU git-операций, отсутствие фактического CI-прогона в среде аудита (artifacts.ci_run заполняет релиз-менеджер перед тегом).",
+  "checks": {
+    "secret-scan": {
+      "status": "pass",
+      "command": "node scripts/secret-scan.mjs --mode worktree,commits,blobs --report tmp/security/secret-scan-final2.json && node scripts/secret-scan.mjs --mode worktree && node scripts/secret-scan.mjs --list-allowlists",
+      "result": "ЧИСТО — находок нет: worktree=3822, commits=1349532, blobs=25380, правил 15, allowlist-блоков 20, подавлено 142. Новые блоки: 9.1 — dummy-креды в URL и литерал маски в тестах audit-redact (6 подавлений: user:pass@, user:p%40ss@, root:pw@, redis://:pw@, guest:rabbitpw@, user:pa55@, AUDIT_REDACTED}@, <redacted>@); 9.2 — исторические dummy-секреты в тестах шинных событий (8 подавлений по четырём путям; маркеры самобезопасные: super-secret-api-key, super-secret-token, should[-]never[-]leak, super-secret-signing-key, synth_svc_deadbe[e]f — не ловят сами себя и не подавляют произвольные значения). В рабочем дереве фикстуры больше не литералы: собираются в рантайме (['synth','svc','deadbeef'].join('_')), поэтому новое попадание того же класса сканер поймает.",
+      "date": "2026-11-25"
+    },
+    "auth-matrix": {
+      "status": "pass",
+      "command": "pnpm --filter @itphx/synth-core build && pnpm --filter @itphx/synth-backend exec vitest run src/routes/session-idor-matrix.test.ts src/routes/sessions-access.test.ts src/app/route-access-census.test.ts && (cd packages/core && npx vitest run src/server/routes/sessions-parent-access.test.ts src/server/routes/sessions-project-access.test.ts src/server/routes/sessions-source-access.test.ts src/server/routes/sessions-security-fields.test.ts src/server/routes/sessions-permission-audit.test.ts src/sessions/parent-policy.test.ts src/engine/permission/)",
+      "result": "Файлы матрицы policy.authMatrix.files на месте (маркер IDOR в обоих). Backend: 3 файла, 141 тест passed, 0 падений (session-idor-matrix 97 — секции «идентификатор в теле»: POST /sessions {parentId} (чужой 403, свой 201, ADMIN/LEAD 201, несуществующий 400), POST /sessions {projectId} (403 участникам без права редактирования, 201 editor/projectOwner/admin/lead, 400 PROJECT_NOT_FOUND), PATCH /:id {settings.permission|executorProfile} (только владелец/ADMIN/LEAD), регресс «эхо» снимка settings, source_session_id в merge/references, parent_id в /import и /import-batch). Core точечно: 22 файла, 453 теста passed. Поведенческие тесты: чужой parentId не даёт наследования (сессия не создана), EDITOR не меняет значение security-поля, сессия не появилась в чужом проекте, чужой источник не копируется через merge, импорт с чужим parent_id → 403 и сессия не создана.",
+      "date": "2026-11-25"
+    },
+    "ci-baseline": {
+      "status": "pass_with_exceptions",
+      "command": "node scripts/security-gate.mjs --version 0.13.11 --skip-tests; pnpm typecheck; pnpm lint; pnpm --filter @itphx/synth-core exec vitest run; pnpm --filter @itphx/synth-backend exec vitest run",
+      "result": "Локальный эквивалент гейта на дереве аудита: policy OK, secret-scan ЧИСТО (0 находок), auth-matrix — файлы на месте, dependencies — critical 0 / high 0; единственный fail — отсутствие docs/security/releases/0.13.11.json (запись готовится этим файлом). Прогоны: core — 767 файлов (764 passed, 3 skipped), 13599 тестов (13275 passed, 324 skipped); backend — 81 файл, 1063 теста passed; tsc --noEmit и eslint src/ --max-warnings 0 в core и backend — без вывода ошибок; корневые pnpm typecheck и pnpm lint — без вывода ошибок. Фактический прогон CI GitVerse в среде аудита недоступен (нет доступа к CI/MCP GitVerse) — artifacts.ci_run заполняет релиз-менеджер.",
+      "date": "2026-11-25"
+    },
+    "dependencies": {
+      "status": "pass_with_exceptions",
+      "counts": {
+        "critical": 0,
+        "high": 0
+      },
+      "command": "pnpm audit --json && pnpm audit --prod --json && node scripts/security-gate.mjs --only dependencies --skip-tests",
+      "result": "Профиль ратчета post-upgrade. pnpm audit --json: critical 0, high 0, moderate 1, low 1, info 0 — GHSA-g7r4-m6w7-qqqr (esbuild, low, dev: tsup/vite/vitest/tsx) и GHSA-g3hv-75wg-m249 (minimatch, moderate, dev: eslint/typescript-eslint). pnpm audit --prod --json: 0/0/0/0. Гейт --only dependencies: critical 0/0, high 0/1, moderate 1, low 1, прямых уязвимых модулей 0. Baseline профиля {critical 0, high 1} выше факта (адвайзори picomatch в текущей базе npm не репортится) — гейт печатает предупреждение «ратчет ослаблен»; counts записи {0,0} порог не превышают.",
+      "date": "2026-11-25"
+    },
+    "security-review": {
+      "status": "pass_with_exceptions",
+      "command": "docs/security/AUDIT-CHECKLIST.md §3: git log --oneline v0.13.10..HEAD; git diff --stat/--name-only v0.13.10..HEAD; git status --short (незакоммиченные фиксы); точечные пробы маршрутов на подконтрольном инстансе",
+      "result": "(1) Новые внешние входы: 74 коммита не добавляют приёмников вне существующих (events/webhooks/MCP/gateway/oauth); добавлены инстансные события реестров и WS-подписки без новых прав. (2) Авторизация/IDOR: подтверждены и закрыты семь точек класса «идентификатор из запроса без проверки доступа» — F-P1 (parentId создания), F-P1b (projectId создания и переноса), F-P1c (source_session_id merge/references), F-P6 (parent_id импорта), а также F-P2 (security-поля сессии), F-P3 (атрибуция журнала), F-P4 (fail-open при удалении родителя), F-P5 (секреты в журнале). Проверены и признаны закрытыми другие поверхности тела: terminals session_id (сессия обязана принадлежать проекту + право записи), schedules target.sessionId (проект выводится из цели и сверяется), fork (только :id и message_id), queue (только :sessionId в пути), projects/import (mergeInto проверяется canEdit). (3) Containment путей: правки периметра в дельте нет; изменение fs-write.ts — замена через функцию-заместитель (шаблоны $ в edit_file), containment не затронут. (4) SSRF/egress: webhooks.ts — только публикация события, проверка адреса остаётся evaluateWebhookTarget (network.ts); новых агентов/диспетчеров нет. (5) Секреты и ключи: secret-scan чист (см. checks.secret-scan, включая историю); маскирование команды execute_shell в журнале решений закрывает поверхность «секрет в аргументах»; фикстуры в дереве собираются в рантайме. (6) Supply-chain: новых зависимостей в дельте нет, артефакты/образы не менялись. (7) Доки vs факт: AGENTS.md (инварианты 32–35), packages/core/AGENTS.md, docs/API_V2.md (POST /sessions, PATCH /:id, merge, references, import), docs/CONFIGURATION.md, ADR-029 (addendum 2026-11-25) приведены в соответствие с кодом; adr:check — 0 ошибок, docs-link-check — 0 ошибок. Остаточный риск — обход «owner-only» через одобрение once:false (ADR-106), см. exceptions[].",
+      "date": "2026-11-25"
+    }
+  },
+  "exceptions": [
+    {
+      "id": "approval-grant-bypasses-owner-only-policy",
+      "scope": "F-P2 закрывает правку security-полей сессии через PATCH /sessions/:id, но путь подтверждения (WS permission_reply / POST /:id/permissions/:approvalId) остаётся: ADR-106 разрешает участнику проекта (OWNER/EDITOR) подтверждать мутации в проекте, а решение «Разрешить в сессии» (once:false) записывает allow-правило в settings.permission сессии владельца (orchestrator._grantSessionToolAllow). Нужны активный ход и висящий ask у владельца — не тихая правка конфигурации, но эффект тот же (ослабление политики исполнения чужой сессии).",
+      "justification": "Смена правила затрагивает семантику ADR-106 (кто вправе подтверждать мутации проекта) и требует решения владельца; в объёме релиза — фиксация и отдельная задача.",
+      "followUp": "Решить: для once:false (запись правила в сессию) требовать владельца сессии/ADMIN, оставив участникам проекта только once-подтверждения; тест-матрица «EDITOR подтверждает once → 200, once:false → 403».",
+      "owner": "владелец подсистемы permissions (core)",
+      "dueRelease": "0.13.12"
+    },
+    {
+      "id": "deps-baseline-drift-high",
+      "scope": "Baseline профиля post-upgrade = {critical 0, high 1} (picomatch GHSA-fc5q-39xc-vjpf), факт 0.13.11: pnpm audit --json → critical 0, high 0, moderate 1, low 1. Гейт печатает «ратчет ослаблен — синхронизируйте baseline с фактом».",
+      "justification": "baseline = факт последнего аудита, а не запас; адвайзори picomatch в текущей базе не репортится, поэтому порог выше факта. Ослабление ратчета не допущено (counts записи ниже baseline).",
+      "followUp": "Синхронизировать baseline с фактом отдельным изменением policy.json (через profileSwitch, с owner/why).",
+      "owner": "владелец задачи апгрейда зависимостей",
+      "dueRelease": "0.13.11"
+    },
+    {
+      "id": "dev-only-advisories",
+      "scope": "Остаток pnpm audit: esbuild >=0.27.3 <0.28.1 (low; tsup/vite/vitest/tsx) и minimatch >=7 <11.0.1 (moderate; eslint/typescript-eslint). В поставляемые артефакты не входят; --prod = 0/0/0/0.",
+      "justification": "devDependencies инструментария сборки; semver-safe патча нет (minimatch — только мажор 11), мажорный апгрейд eslint-цепочки — отдельная волна.",
+      "followUp": "Плановая волна апгрейдов dev-инструментария (minimatch 11 / esbuild 0.28), пересчёт baseline.",
+      "owner": "владелец задачи апгрейда зависимостей",
+      "dueRelease": "0.13.12"
+    },
+    {
+      "id": "git-containment-toctou",
+      "scope": "packages/core/src/git/git-service.ts — окно TOCTOU между проверкой пути и деструктивной операцией (rm/rename/mkdir) сужено повторной проверкой, но не закрыто (нет openat/O_NOFOLLOW-семантики).",
+      "justification": "Статический класс закрыт (симлинк до вызова → PATH_TRAVERSAL); окно требует прав редактирования проекта и активной подмены одновременно; релиз этот код не меняет.",
+      "followUp": "Перевести деструктивные операции на openat/O_NOFOLLOW через порт исполнения; детерминированный тест на подмену (инъекция fs).",
+      "owner": "владелец подсистемы git/workspace (core)",
+      "dueRelease": "0.13.12"
+    },
+    {
+      "id": "ci-run-pending",
+      "scope": "Фактический прогон CI GitVerse на коммите записи в среде аудита недоступен (нет доступа к CI/MCP GitVerse); artifacts.ci_run не заполнен фактом.",
+      "justification": "Проверки, которые по смыслу заменяют CI-прогон (сборка, typecheck, линт, полные сьюты core и backend), выполнены локально на том же дереве и дали зелёный результат; запись готовится заранее, чтобы не блокировать релизную ветку.",
+      "followUp": "Заполнить artifacts.ci_run номером прогона ci.yaml и sha коммита записи (гейт требует совпадения с record.commit), переименовать 0.13.11.json.example → 01311.json, прогнать node scripts/security-gate.mjs --version 0.13.11 до «0 fail».",
+      "owner": "релиз-менеджер",
+      "dueRelease": "0.13.11"
+    }
+  ],
+  "artifacts": {
+    "evidence": "tmp/security/secret-scan-final2.json; tmp/security/secret-scan-worktree2.json",
+    "ci_run": "ТРЕБУЕТСЯ фактический прогон ci.yaml на коммите записи (GitVerse CI в среде аудита недоступен) — заполнить перед тегом"
+  }
+}
