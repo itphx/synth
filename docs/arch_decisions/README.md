@@ -141,6 +141,9 @@
 | PROP-140 | Класс исполнителей MCP — пулы, хостящие MCP-серверы | 🧩 Предложение | [prop-140-mcp-executor-class.md](./prop-140-mcp-executor-class.md) |
 | PROP-142 | Управление сабагентом на ходу и автовосстановление прерванных прогонов | 🧩 Предложение | [prop-142-subagent-control-and-auto-recovery.md](./prop-142-subagent-control-and-auto-recovery.md) |
 | PROP-143 | Причина остановки хода — durable служебное сообщение в истории | 🧩 Предложение | [prop-143-stop-reason-history.md](./prop-143-stop-reason-history.md) |
+| PROP-144 | MCP Events (SEP-3415) — события апстрима как источник автоматизаций; курс на protocol 2026-07-28 и SDK v2 | 🧩 Предложение | [prop-144-mcp-events-extension.md](./prop-144-mcp-events-extension.md) |
+| PROP-145 | Vault — секреты инстанса и проекта вместо «OAuth-хранилища»; OAuth — частный случай | 🧩 Предложение | [prop-145-vault-secrets-layer.md](./prop-145-vault-secrets-layer.md) |
+| PROP-146 | MCP-серверы — проектный скоуп и изоляция записей реестра | 🧩 Предложение | [prop-146-mcp-project-scope-isolation.md](./prop-146-mcp-project-scope-isolation.md) |
 | PROP-050 | Внешние движки (opencode/cline) — Runner: EngineManager, адаптеры, WS-канал backend↔runner, LLM Proxy :9090 | 🧊 Icebox | [prop-050-external-engines-runner.md](./prop-050-external-engines-runner.md) |
 
 ## Vision
@@ -201,5 +204,5 @@
 
 ---
 
-Всего документов: 131 (Решения: 67, Частично: 28, Предложения: 24, Vision: 7, Icebox: 1, Legacy: 4).
+Всего документов: 134 (Решения: 67, Частично: 28, Предложения: 27, Vision: 7, Icebox: 1, Legacy: 4).
 Удалено: 30 (принятые и поглощённые предложения; связь — в таблице «Принятые и поглощённые (файлы удалены)»).
