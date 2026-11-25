@@ -140,6 +140,10 @@ function makeMockMcpManager(): McpManager {
     getServerOrigin() {
       return 'instance';
     },
+    // PROP-146: скоуп записи реестра (`null` — instance-запись).
+    getServerScopeId() {
+      return null;
+    },
     getServerTrust() {
       return 'builtin';
     },

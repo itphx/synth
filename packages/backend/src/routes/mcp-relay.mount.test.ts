@@ -136,6 +136,8 @@ function createMockRegistry(entries: MockRegistryEntry[]): McpRegistryRepository
     toManagerMaps: async () => ({
       servers: {},
       origins: {},
+      // PROP-146: карта скоупов записей реестра.
+      scopes: {},
       trusts: {},
       authors: {},
       systemEnabled: {},

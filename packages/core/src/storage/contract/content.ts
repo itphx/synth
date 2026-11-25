@@ -8,14 +8,25 @@ import type {
   SecretPatternRepository,
   SkillBundleRepository,
 } from '../ports/index.js';
-import type { McpServerConfig, SkillBundle } from '@itphx/synth-shared';
+import {
+  MCP_INSTANCE_SCOPE_FORBIDDEN,
+  MCP_PROJECT_SCOPE_REQUIRED,
+  MCP_PROJECT_STDIO_FORBIDDEN,
+  MCP_SCOPE_IMMUTABLE,
+  type McpServerConfig,
+  type SkillBundle,
+} from '@itphx/synth-shared';
 
 const mcpConfig = { command: 'echo' } as unknown as McpServerConfig;
+
+/** PROP-146: конфиги валидируемых транспортов (проектный скоуп запрещает stdio). */
+const mcpHttpConfig: McpServerConfig = { type: 'http', url: 'https://mcp.example.com/mcp' };
+const mcpStdioConfig: McpServerConfig = { type: 'stdio', command: 'node', args: ['server.js'] };
 
 const bundle = (name: string): SkillBundle =>
   ({ name, description: `bundle ${name}`, skills: ['a'] }) as unknown as SkillBundle;
 
-/** Паспорт порта `McpRegistryRepository`: уникальность имени, CRUD. */
+/** Паспорт порта `McpRegistryRepository`: уникальность имени, CRUD, скоуп (PROP-146). */
 export function describeMcpRegistryRepository(
   name: string,
   make: () => Promise<{ repo: McpRegistryRepository; dispose?: () => Promise<void> }>,
@@ -59,6 +70,74 @@ export function describeMcpRegistryRepository(
       expect(updated?.remoteMode).toBe('tools');
       expect((await repo.get(entry.id))?.remoteMode).toBe('tools');
       expect((await repo.getByName('mode'))?.remoteMode).toBe('tools');
+    });
+
+    // PROP-146: проектный скоуп записи (`scopeId` — видимость, имя уникально глобально).
+    it('scopeId: instance — null, project — projectId; trust по умолчанию', async () => {
+      const { repo } = await make();
+      const instance = await repo.add({ name: 'inst-srv', config: mcpHttpConfig, origin: 'instance' });
+      expect(instance.scopeId).toBeNull();
+      expect(instance.trust).toBe('builtin');
+
+      const project = await repo.add({
+        name: 'proj-srv',
+        config: mcpHttpConfig,
+        origin: 'project',
+        scopeId: 'p1',
+      });
+      expect(project.origin).toBe('project');
+      expect(project.scopeId).toBe('p1');
+      expect(project.trust).toBe('community');
+      expect((await repo.getByName('proj-srv'))?.scopeId).toBe('p1');
+
+      // Имя уникально глобально (осознанное отклонение от `(scopeId, name)`).
+      await expect(
+        repo.add({ name: 'proj-srv', config: mcpHttpConfig, origin: 'project', scopeId: 'p2' }),
+      ).rejects.toThrow();
+    });
+
+    it('toScopeMap/toManagerMaps.scopes: карта скоупов по имени', async () => {
+      const { repo } = await make();
+      await repo.add({ name: 'a', config: mcpHttpConfig, origin: 'instance' });
+      await repo.add({ name: 'b', config: mcpHttpConfig, origin: 'project', scopeId: 'p9' });
+
+      expect(await repo.toScopeMap()).toEqual({ a: null, b: 'p9' });
+      const maps = await repo.toManagerMaps();
+      expect(maps.scopes).toEqual({ a: null, b: 'p9' });
+      expect(maps.origins).toEqual({ a: 'instance', b: 'project' });
+      // Сид новых проектов — только instance-записи.
+      expect(maps.defaults).toEqual([]);
+    });
+
+    it('правила скоупа: stdio в проекте, project без scopeId, instance со scopeId', async () => {
+      const { repo } = await make();
+
+      await expect(
+        repo.add({ name: 'bad-stdio', config: mcpStdioConfig, origin: 'project', scopeId: 'p1' }),
+      ).rejects.toMatchObject({ code: MCP_PROJECT_STDIO_FORBIDDEN });
+
+      await expect(
+        repo.add({ name: 'no-scope', config: mcpHttpConfig, origin: 'project' }),
+      ).rejects.toMatchObject({ code: MCP_PROJECT_SCOPE_REQUIRED });
+
+      await expect(
+        repo.add({ name: 'inst-scope', config: mcpHttpConfig, origin: 'instance', scopeId: 'p1' }),
+      ).rejects.toMatchObject({ code: MCP_INSTANCE_SCOPE_FORBIDDEN });
+
+      // Отклонённые записи не появились в реестре.
+      expect(await repo.list()).toEqual([]);
+    });
+
+    it('скоуп неизменяем: update не переводит запись между instance и project', async () => {
+      const { repo } = await make();
+      const instance = await repo.add({ name: 'fixed', config: mcpHttpConfig, origin: 'instance' });
+
+      await expect(repo.update(instance.id, { origin: 'project', scopeId: 'p1' })).rejects.toMatchObject({
+        code: MCP_SCOPE_IMMUTABLE,
+      });
+      // «Эхо» неизменённого скоупа не ошибка (round-trip из UI/старых клиентов).
+      expect((await repo.update(instance.id, { origin: 'instance', scopeId: null }))?.scopeId).toBeNull();
+      expect((await repo.getByName('fixed'))?.origin).toBe('instance');
     });
   });
 }

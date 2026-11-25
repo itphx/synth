@@ -14,9 +14,9 @@
  *   `scope: 'session'`;
  * - `PUT /projects/:id/mcp` публикует `project.updated` (канал каждой сессии
  *   проекта) плюс `mcp.updated` со `scope: 'project'`;
- * - payload — только имя/вид мутации/область: конфиг сервера (а с ним `env`,
- *   `headers`, `auth`) в событие не попадает ни при каких условиях — в нём
- *   бывают секреты (инвариант 13 `AGENTS.md`).
+ * - payload — только имя/вид мутации/область и (PROP-146) `scopeId` записи:
+ *   конфиг сервера (а с ним `env`, `headers`, `auth`) в событие не попадает ни
+ *   при каких условиях — в нём бывают секреты (инвариант 13 `AGENTS.md`).
  *
  * Шина подменена фейком (`onMcpChanged` — тот же хук, что у
  * `mcpChangedPublisher`): тест про контракт фабрики, а не про EventBus.
@@ -80,6 +80,8 @@ function makeEntry(partial: Partial<McpRegistryEntry> & Pick<McpRegistryEntry, '
       headers: { 'x-trace': '1' },
     },
     origin: 'instance',
+    // PROP-146: instance-запись без проектного скоупа.
+    scopeId: null,
     author: { userId: 'u1', username: 'u1' },
     trust: 'builtin',
     enabled: true,
@@ -97,8 +99,19 @@ function makeRegistry(entries: McpRegistryEntry[] = []): McpRegistryRepository {
     list: async () => [...state.entries],
     get: async (id: string) => state.entries.find((entry) => entry.id === id) ?? null,
     getByName: async (name: string) => state.entries.find((entry) => entry.name === name) ?? null,
-    add: async (input: { name: string; config: McpRegistryEntry['config'] }) => {
-      const entry = makeEntry({ name: input.name, config: input.config });
+    add: async (input: {
+      name: string;
+      config: McpRegistryEntry['config'];
+      origin?: McpRegistryEntry['origin'];
+      scopeId?: string | null;
+    }) => {
+      // PROP-146: фейк сохраняет скоуп так же, как реальный порт (instance → null).
+      const entry = makeEntry({
+        name: input.name,
+        config: input.config,
+        ...(input.origin ? { origin: input.origin } : {}),
+        ...(input.scopeId !== undefined ? { scopeId: input.scopeId } : {}),
+      });
       state.entries.push(entry);
       return entry;
     },
@@ -185,7 +198,7 @@ describe('POST/PUT/DELETE /mcp — событие mcp.updated', () => {
 
   // --- legacy `/servers*` -------------------------------------------------
 
-  it('POST /servers публикует { name, action: add } в инстансный канал', async () => {
+  it('POST /servers публикует { name, action: add, scopeId: null } в инстансный канал', async () => {
     const app = createTestApp();
     const res = await app.request('/api/v2/mcp/servers', {
       method: 'POST',
@@ -194,7 +207,7 @@ describe('POST/PUT/DELETE /mcp — событие mcp.updated', () => {
     });
     expect(res.status).toBe(201);
     expect(published).toEqual([
-      { channel: 'instance', type: 'mcp.updated', data: { action: 'add', name: 'srv2' } },
+      { channel: 'instance', type: 'mcp.updated', data: { action: 'add', name: 'srv2', scopeId: null } },
     ]);
   });
 
@@ -229,7 +242,7 @@ describe('POST/PUT/DELETE /mcp — событие mcp.updated', () => {
     });
     expect(res.status).toBe(200);
     expect(published).toEqual([
-      { channel: 'instance', type: 'mcp.updated', data: { action: 'update', name: 'srv' } },
+      { channel: 'instance', type: 'mcp.updated', data: { action: 'update', name: 'srv', scopeId: null } },
     ]);
   });
 
@@ -249,7 +262,7 @@ describe('POST/PUT/DELETE /mcp — событие mcp.updated', () => {
     const res = await app.request('/api/v2/mcp/servers/srv', { method: 'DELETE' });
     expect(res.status).toBe(200);
     expect(published).toEqual([
-      { channel: 'instance', type: 'mcp.updated', data: { action: 'remove', name: 'srv' } },
+      { channel: 'instance', type: 'mcp.updated', data: { action: 'remove', name: 'srv', scopeId: null } },
     ]);
   });
 
@@ -262,7 +275,7 @@ describe('POST/PUT/DELETE /mcp — событие mcp.updated', () => {
 
   // --- единый реестр `/registry*` -----------------------------------------
 
-  it('POST /registry публикует action: add', async () => {
+  it('POST /registry публикует action: add со scopeId: null (instance)', async () => {
     const app = createTestApp();
     const res = await app.request('/api/v2/mcp/registry', {
       method: 'POST',
@@ -271,7 +284,38 @@ describe('POST/PUT/DELETE /mcp — событие mcp.updated', () => {
     });
     expect(res.status).toBe(201);
     expect(published).toEqual([
-      { channel: 'instance', type: 'mcp.updated', data: { action: 'add', name: 'srv3' } },
+      { channel: 'instance', type: 'mcp.updated', data: { action: 'add', name: 'srv3', scopeId: null } },
+    ]);
+  });
+
+  it('POST /registry с origin: project → в событии scopeId = проект (PROP-146)', async () => {
+    const app = createTestApp();
+    const res = await app.request('/api/v2/mcp/registry', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'team',
+        config: { type: 'http', url: 'https://93.184.216.34/mcp' },
+        origin: 'project',
+        projectId: 'p1',
+      }),
+    });
+    expect(res.status).toBe(201);
+    expect(published).toEqual([
+      { channel: 'instance', type: 'mcp.updated', data: { action: 'add', name: 'team', scopeId: 'p1' } },
+    ]);
+
+    // Дальнейшие мутации проектной записи несут тот же `scopeId`.
+    published.length = 0;
+    await app.request('/api/v2/mcp/registry/mcp_team', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: false }),
+    });
+    await app.request('/api/v2/mcp/registry/mcp_team', { method: 'DELETE' });
+    expect(published).toEqual([
+      { channel: 'instance', type: 'mcp.updated', data: { action: 'update', name: 'team', scopeId: 'p1' } },
+      { channel: 'instance', type: 'mcp.updated', data: { action: 'remove', name: 'team', scopeId: 'p1' } },
     ]);
   });
 
@@ -295,7 +339,7 @@ describe('POST/PUT/DELETE /mcp — событие mcp.updated', () => {
     });
     expect(res.status).toBe(200);
     expect(published).toEqual([
-      { channel: 'instance', type: 'mcp.updated', data: { action: 'update', name: 'srv' } },
+      { channel: 'instance', type: 'mcp.updated', data: { action: 'update', name: 'srv', scopeId: null } },
     ]);
   });
 
@@ -315,7 +359,7 @@ describe('POST/PUT/DELETE /mcp — событие mcp.updated', () => {
     const res = await app.request('/api/v2/mcp/registry/mcp_srv', { method: 'DELETE' });
     expect(res.status).toBe(200);
     expect(published).toEqual([
-      { channel: 'instance', type: 'mcp.updated', data: { action: 'remove', name: 'srv' } },
+      { channel: 'instance', type: 'mcp.updated', data: { action: 'remove', name: 'srv', scopeId: null } },
     ]);
   });
 
@@ -389,8 +433,8 @@ describe('POST/PUT/DELETE /mcp — событие mcp.updated', () => {
 
     expect(published).toHaveLength(3);
     for (const event of published) {
-      // Разрешённые ключи payload — только метаданные мутации.
-      expect(Object.keys(event.data).sort()).toEqual(['action', 'name']);
+      // Разрешённые ключи payload — только метаданные мутации (+ `scopeId` записи, PROP-146).
+      expect(Object.keys(event.data).sort()).toEqual(['action', 'name', 'scopeId']);
       const serialized = JSON.stringify(event);
       expect(serialized).not.toContain('x-trace');
       expect(serialized).not.toContain('секретный сервер');
@@ -461,7 +505,7 @@ describe('PUT /projects/:id/mcp — project.updated и mcp.updated', () => {
       {
         channel: 'instance',
         type: 'mcp.updated',
-        data: { action: 'update', scope: 'project', projectId: 'p1' },
+        data: { action: 'update', scope: 'project', projectId: 'p1', scopeId: 'p1' },
       },
     ]);
     // Состояние проекта действительно записано (мутация была).

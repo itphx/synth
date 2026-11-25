@@ -1,16 +1,24 @@
 /**
- * ADR-071 §2.4/§2.5: разрешение эффективного набора MCP-серверов сессии.
+ * ADR-071 §2.4/§2.5 + PROP-146: разрешение эффективного набора MCP-серверов сессии.
  *
- * Модель per-item: системный мастер (`systemEnabled`) → проектный hard-gate
- * (`project.enabled`) → сессионный opt-out (`session.disabled`) → сид
- * (`session.defaultOn`, снапшот) или явное включение (`session.enabled`).
+ * Модель per-item для **instance-записей** реестра (`scopeId === null`):
+ * системный мастер (`systemEnabled`) → проектный hard-gate (`project.enabled`) →
+ * сессионный opt-out (`session.disabled`) → сид (`session.defaultOn`, снапшот)
+ * или явное включение (`session.enabled`).
+ *
+ * PROP-146: **проектные записи** реестра (`origin:'project'`, `scopeId` = id
+ * проекта) — отдельная ветка. Они принадлежат проекту и видны только сессиям
+ * (шагам) **этого** проекта: проектный allow-list к ним не применяется (они и
+ * есть проектный уровень), сессионного сида не требуется (доступны по
+ * умолчанию), а уважается только сессионный opt-out. Записи **чужого** проекта
+ * в набор не попадают вообще — их нет в результате ни с уровнем, ни с причиной.
  *
  * Системный мастер — только реестровое `McpRegistryEntry.enabled`; `config.enabled`
  * в резолвинге не участвует (лишь сид записи реестра при первичном создании).
  *
- * Уровень сервера: `instance`-origin → `system`; иначе если разрешён проектом →
- * `project`; иначе `session`. Отключённые серверы не исчезают: возвращается
- * решение с причиной (ADR-071 §2.2).
+ * Уровень сервера: instance-запись (и сервер исполнителя) → `system`; проектная
+ * запись своего проекта → `project`. Отключённые серверы не исчезают:
+ * возвращается решение с причиной (ADR-071 §2.2).
  *
  * Функция чистая (без I/O и McpManager) — её используют и оркестратор, и API.
  */
@@ -27,6 +35,13 @@ export interface McpScopeServer {
   name: string;
   origin: McpRegistryOrigin;
   /**
+   * PROP-146: скоуп записи реестра — `null` у instance-записи, `projectId` у
+   * проектной. Управляет **видимостью**: проектная запись видна только в
+   * рамках своего проекта. У серверов исполнителя/гибрида (runtime-записи, не
+   * реестр) поля нет — они system-level.
+   */
+  scopeId?: string | null;
+  /**
    * Системный мастер-флаг (hard-gate): `false` — недоступен нигде. Источник —
    * только реестровое `McpRegistryEntry.enabled` (`config.enabled` — сид, не гейт).
    */
@@ -40,6 +55,21 @@ export interface McpScopeServer {
    * режимы/политики MCP-инструментов (`mcp.policy`, `mcp.tools`).
    */
   executor?: boolean;
+}
+
+/**
+ * Вход: проект, в рамках которого считается скоуп (PROP-146).
+ *
+ * Полный `Project` подходит структурно: `id` отбирает проектные записи реестра
+ * (`scopeId === id`), `mcp` — проектный allow-list/сид. `null`/`undefined` —
+ * сессия без проекта или шаг без проектного контекста: видны только
+ * instance-записи (ADR-040).
+ */
+export interface McpScopeProject {
+  /** id проекта — им отбираются проектные записи реестра (PROP-146). */
+  id: string;
+  /** Настройки проектного MCP-скоупа (`Project.mcp`): allow-list и сид. */
+  mcp?: ProjectMcpSettings;
 }
 
 /** Вход: сессионные overrides/снапшот. */
@@ -62,7 +92,7 @@ export interface McpScopeDecision {
 
 export function resolveMcpScope(
   servers: McpScopeServer[],
-  project: ProjectMcpSettings | null | undefined,
+  project: McpScopeProject | null | undefined,
   session: McpScopeSession,
 ): McpScopeDecision[] {
   const sessionEnabled = new Set(session.enabled ?? []);
@@ -70,24 +100,55 @@ export function resolveMcpScope(
   const sessionDefaultOn = new Set(session.defaultOn ?? []);
   // Проект без настроек (`project.mcp` отсутствует) — гейт не задан (legacy,
   // доступно всё). Явные настройки (даже `enabled: []`) — allow-list.
-  const projectGate = project ? new Set(project.enabled ?? []) : null;
+  const projectGate = project?.mcp ? new Set(project.mcp.enabled ?? []) : null;
+  const projectId = project?.id ?? null;
+  const decisions: McpScopeDecision[] = [];
 
-  return servers.map((server) => {
+  for (const server of servers) {
     const { name } = server;
-    const isSystem = server.origin === 'instance' || server.executor === true;
-    // ADR-077 (шаг B2): серверы исполнителя — system-level инфраструктура, а не
-    // curated-запись проекта; проектный allow-list их не отсекает (см. тип).
-    const projectOn = server.executor === true
+    // ADR-077 (шаг B2): сервер исполнителя — system-level инфраструктура, а не
+    // curated-запись проекта (см. тип `McpScopeServer.executor`).
+    const isExecutor = server.executor === true;
+    // PROP-146: запись реестра, принадлежащая проекту (`origin:'project'`).
+    const isProjectEntry = !isExecutor && server.origin !== 'instance';
+
+    if (isProjectEntry) {
+      // Видна только сессии/шагу **своего** проекта. Запись чужого проекта не
+      // попадает в набор вообще (fail-closed), запись без `scopeId` — битые
+      // данные и тоже не видна: «повышать» её до instance молча нельзя.
+      if (!projectId || !server.scopeId || server.scopeId !== projectId) continue;
+    }
+
+    const systemOn = server.systemEnabled;
+    const sessionOff = sessionDisabled.has(name);
+
+    if (isProjectEntry) {
+      // PROP-146: проектная запись своего проекта. Проектный allow-list не
+      // применяется (запись и есть проектный уровень); сессиям проекта она
+      // доступна по умолчанию — явное `session.enabled` не требуется, а
+      // сессионный opt-out уважается.
+      const enabled = systemOn && !sessionOff;
+      const reason: McpDisabledReason | undefined = !systemOn
+        ? 'system_disabled'
+        : sessionOff
+          ? 'session_optout'
+          : undefined;
+      decisions.push({
+        name,
+        level: 'project',
+        enabled,
+        ...(reason ? { reason } : {}),
+        origin: server.origin,
+      });
+      continue;
+    }
+
+    // instance-запись и сервер исполнителя — прежняя модель гейтов.
+    const projectOn = isExecutor
       ? true
       : projectGate === null
         ? true
         : projectGate.has(name);
-    const inProject = server.executor === true || (projectGate !== null && projectGate.has(name));
-    // Уровень: system > project > session.
-    const level: McpServerLevel = isSystem ? 'system' : inProject ? 'project' : 'session';
-
-    const systemOn = server.systemEnabled;
-    const sessionOff = sessionDisabled.has(name);
     const seedOn = sessionDefaultOn.has(name);
     const sessionOn = sessionEnabled.has(name);
     const enabled = systemOn && projectOn && !sessionOff && (seedOn || sessionOn);
@@ -100,14 +161,16 @@ export function resolveMcpScope(
       else reason = 'not_default';
     }
 
-    return {
+    decisions.push({
       name,
-      level,
+      level: 'system',
       enabled,
       ...(reason ? { reason } : {}),
       origin: server.origin,
-    };
-  });
+    });
+  }
+
+  return decisions;
 }
 
 /**
@@ -119,6 +182,11 @@ export function resolveMcpScope(
  * `enabled`/`disabled`/`defaultOn` **не участвуют**: проектного скоупа шага
  * достаточно, чтобы решить, какие серверы проекту доступны.
  *
+ * PROP-146: проектные записи **этого** проекта доступны без записи в
+ * `project.enabled` — они и есть проектный уровень (allow-list остаётся гейтом
+ * для instance-записей); записи чужого проекта в набор не попадают. Без
+ * проекта видны только instance-записи.
+ *
  * Логика не дублируется — считается тем же `resolveMcpScope`:
  * - проектный скоуп задан → сессионным «включением» считается проектный
  *   allow-list (`project.enabled`), сида/`opt-out` сессии нет;
@@ -127,15 +195,16 @@ export function resolveMcpScope(
  */
 export function resolveMcpProjectScope(
   servers: McpScopeServer[],
-  project: ProjectMcpSettings | null | undefined,
+  project: McpScopeProject | null | undefined,
 ): McpScopeDecision[] {
   // ADR-077 (шаг B2): серверы исполнителя доступны и без записи в проектном
   // allow-list (они не редактируются пользователем, см. `McpScopeServer.executor`).
   const executorNames = servers.filter((server) => server.executor === true).map((server) => server.name);
-  if (!project) {
-    // Проектного скоупа нет (legacy) — гейт не задан: доступны все
-    // системно-включённые серверы (сессионного слоя у шага нет).
-    return resolveMcpScope(servers, null, { enabled: servers.map((server) => server.name) });
-  }
-  return resolveMcpScope(servers, project, { enabled: [...(project.enabled ?? []), ...executorNames] });
+  // Проектного MCP-скоупа нет (нет проекта или `project.mcp` не задан) — гейт не
+  // задан: доступны все системно-включённые серверы (сессионного слоя у шага нет).
+  // Отбор проектных записей по `scopeId` при этом действует и здесь.
+  const enabled = project?.mcp
+    ? [...(project.mcp.enabled ?? []), ...executorNames]
+    : servers.map((server) => server.name);
+  return resolveMcpScope(servers, project, { enabled });
 }

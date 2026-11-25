@@ -83,8 +83,12 @@ class ToolCaptureProvider extends BaseProvider {
 
 /** Мок McpManager: лениво регистрирует MCP-тулы активных серверов. */
 function makeMockMcpManager(opts: { defaultOn?: string[] } = {}): McpManager {
-  const tools: Record<string, string[]> = { srvA: ['search'], srvB: ['fetch'] };
-  const descriptions: Record<string, string> = { srvA: 'Сервер A', srvB: 'Сервер B' };
+  const tools: Record<string, string[]> = { srvA: ['search'], srvB: ['fetch'], projSrv: ['deploy'] };
+  const descriptions: Record<string, string> = {
+    srvA: 'Сервер A',
+    srvB: 'Сервер B',
+    projSrv: 'Проектный сервер',
+  };
   const connected = new Set<string>();
   const manager = {
     getConfig() {
@@ -116,8 +120,13 @@ function makeMockMcpManager(opts: { defaultOn?: string[] } = {}): McpManager {
       return connected.has(name) ? 'connected' : 'disconnected';
     },
     getServerOrigin(name: string) {
-      // srvB — пользовательский (community), srvA — instance.
-      return name === 'srvB' ? 'user' : 'instance';
+      // PROP-125: srvB — серверный MCP-сервер гибрида (instance-level);
+      // PROP-146: projSrv — проектная запись реестра.
+      return name === 'projSrv' ? 'project' : 'instance';
+    },
+    getServerScopeId(name: string) {
+      // PROP-146: проектная запись принадлежит проекту `proj-1`.
+      return name === 'projSrv' ? 'proj-1' : null;
     },
     isRemoteServer(name: string) {
       // PROP-125: srvB — серверный MCP-сервер гибрида, srvA — локальный.
@@ -171,7 +180,10 @@ describe('ChatOrchestrator — per-session MCP scope (ADR-071 §2.1)', () => {
     orchestrator = makeOrchestrator(makeMockMcpManager());
   });
 
-  function makeOrchestrator(mcpManager: McpManager): ChatOrchestrator {
+  function makeOrchestrator(
+    mcpManager: McpManager,
+    opts: { projectStore?: { load(id: string): Promise<import('@itphx/synth-shared').Project | null> } } = {},
+  ): ChatOrchestrator {
     const toolRegistry = createToolRegistry();
     return new ChatOrchestrator({
       sessionManager,
@@ -189,6 +201,7 @@ describe('ChatOrchestrator — per-session MCP scope (ADR-071 §2.1)', () => {
       toolRegistry,
       agentRegistry: createAgentRegistry(toolRegistry),
       mcpManager,
+      ...(opts.projectStore ? { projectStore: opts.projectStore } : {}),
     });
   }
 
@@ -197,9 +210,14 @@ describe('ChatOrchestrator — per-session MCP scope (ADR-071 §2.1)', () => {
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  async function createSession(mcpServers: string[], mcpDefaultOn: string[] = []): Promise<Session> {
+  async function createSession(
+    mcpServers: string[],
+    mcpDefaultOn: string[] = [],
+    extra: { projectId?: string; title?: string } = {},
+  ): Promise<Session> {
     return sessionManager.createSession({
-      title: 'MCP scope',
+      title: extra.title ?? 'MCP scope',
+      ...(extra.projectId ? { projectId: extra.projectId } : {}),
       settings: {
         provider: 'toolcapture',
         model: 'm',
@@ -345,7 +363,7 @@ describe('ChatOrchestrator — per-session MCP scope (ADR-071 §2.1)', () => {
     const srvB = servers.find((s) => s.name === 'srvB')!;
 
     expect(srvA).toMatchObject({ level: 'system', enabled: false, reason: 'session_optout', status: 'disabled' });
-    expect(srvB).toMatchObject({ level: 'session', enabled: true, status: 'error' });
+    expect(srvB).toMatchObject({ level: 'system', enabled: true, status: 'error' });
     // ADR-071 §2.6: поля для таблицы «MCP» в статистике (автор/тулы).
     expect(srvA.author).toBeNull();
     expect(srvA.tools).toEqual([]);
@@ -419,5 +437,49 @@ describe('ChatOrchestrator — per-session MCP scope (ADR-071 §2.1)', () => {
     // Причина есть только у серверного сервера (PROP-125), у локального — нет.
     expect(servers.find((s) => s.name === 'srvB')!.error).toBe('relay недоступен: 502');
     expect(servers.find((s) => s.name === 'srvA')!.error).toBeUndefined();
+  });
+
+  /** PROP-146: проектная запись реестра видна только сессии своего проекта. */
+  it('PROP-146: проектная запись видна только в сессии своего проекта', async () => {
+    const projectStore = {
+      load: async (id: string) =>
+        ({
+          id,
+          name: `Проект ${id}`,
+          ownerId: 'u1',
+          members: {},
+          description: '',
+          currentTask: '',
+          invariants: '',
+          statusMessages: [],
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        }) as import('@itphx/synth-shared').Project,
+    };
+    orchestrator = makeOrchestrator(makeMockMcpManager(), { projectStore });
+
+    const own = await createSession([], [], { projectId: 'proj-1', title: 'own' });
+    const foreign = await createSession([], [], { projectId: 'proj-2', title: 'foreign' });
+    const withoutProject = await createSession([], [], { title: 'no-project' });
+
+    const ownServers = await orchestrator.resolveMcpServers(own);
+    const projSrv = ownServers.find((s) => s.name === 'projSrv');
+    // Свой проект: уровень `project`, включён без сессионного сида и явного включения.
+    expect(projSrv).toMatchObject({ level: 'project', enabled: true, origin: 'project', status: 'error' });
+    expect(projSrv!.reason).toBeUndefined();
+    // В промпт/API сервер идёт коротким именем (оно же — ключ менеджера соединений).
+    expect(projSrv!.name).toBe('projSrv');
+    expect(projSrv!.trust).toBe('builtin');
+    expect(projSrv!.author).toBeNull();
+    // instance-записи в той же сессии остаются system-level.
+    expect(ownServers.find((s) => s.name === 'srvA')!.level).toBe('system');
+
+    // Чужой проект и сессия без проекта проектной записи не видят вовсе.
+    const foreignServers = await orchestrator.resolveMcpServers(foreign);
+    expect(foreignServers.find((s) => s.name === 'projSrv')).toBeUndefined();
+    const withoutProjectServers = await orchestrator.resolveMcpServers(withoutProject);
+    expect(withoutProjectServers.find((s) => s.name === 'projSrv')).toBeUndefined();
+    // instance-записи при этом видны как обычно.
+    expect(withoutProjectServers.map((s) => s.name)).toContain('srvA');
   });
 });

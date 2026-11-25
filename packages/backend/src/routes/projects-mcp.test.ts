@@ -60,9 +60,25 @@ function createMockMcpManager() {
   };
 }
 
+/**
+ * PROP-146: менеджер с картой скоупов — проектные записи реестра не должны
+ * всплывать в `knownServers` чужого проекта.
+ */
+function createScopedMockMcpManager(scopeIds: Record<string, string | null>) {
+  return {
+    getConfig: () => ({
+      shared: { type: 'sse', url: 'http://shared/mcp' },
+      ownProject: { type: 'sse', url: 'http://own/mcp' },
+      foreignProject: { type: 'sse', url: 'http://foreign/mcp' },
+    }),
+    getServerScopeId: (name: string): string | null => scopeIds[name] ?? null,
+    isRemoteServer: () => false,
+  };
+}
+
 let tmpDir: string;
 
-async function makeApp() {
+async function makeApp(mcpManager: unknown = createMockMcpManager()) {
   const app = new Hono();
   const kit = createMockKit();
   const store = new ProjectStore({ dataDir: tmpDir });
@@ -71,7 +87,7 @@ async function makeApp() {
     store,
     { listSessions: vi.fn().mockResolvedValue([]) } as never,
     tmpDir,
-    createMockMcpManager() as never,
+    mcpManager as never,
   );
   app.route('/api/v2/projects', routes);
   return { app, store };
@@ -189,5 +205,66 @@ describe('Project MCP scope API (ADR-071 §2.4)', () => {
     const { app } = await makeApp();
     const res = await app.request('/api/v2/projects/nope/mcp', { headers: auth('owner') });
     expect(res.status).toBe(404);
+  });
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // PROP-146: проектный MCP-скоуп — не «все серверы менеджера», а видимая
+  // проекция: instance-записи (`scopeId: null`) + проектные записи **этого**
+  // проекта. Запись чужого проекта не должна ни попадать в `knownServers`, ни
+  // приниматься в `PUT` (иначе владелец включил бы чужой сервер).
+  // ══════════════════════════════════════════════════════════════════════════
+  describe('PROP-146: knownServers = instance + проектные записи этого проекта', () => {
+    async function seedWithScopes(): Promise<string> {
+      const { store } = await makeApp();
+      const project = store.create('P', 'owner');
+      project.members = { owner: ProjectRole.OWNER };
+      await store.save(project);
+      return project.id;
+    }
+
+    it('GET /:id/mcp: свои и instance-записи видны, чужая — нет', async () => {
+      const id = await seedWithScopes();
+      const { app } = await makeApp(createScopedMockMcpManager({
+        shared: null,
+        ownProject: id,
+        foreignProject: 'other-project',
+      }));
+      const res = await app.request(`/api/v2/projects/${id}/mcp`, { headers: auth('owner') });
+      expect(res.status).toBe(200);
+      const body = await res.json() as {
+        knownServers: string[];
+        sources: Record<string, 'local' | 'server'>;
+      };
+      expect(body.knownServers.sort()).toEqual(['ownProject', 'shared']);
+      // PROP-125: источники — та же проекция видимости.
+      expect(Object.keys(body.sources).sort()).toEqual(['ownProject', 'shared']);
+    });
+
+    it('PUT /:id/mcp: сервер чужого проекта → 400 (неизвестен этому проекту)', async () => {
+      const id = await seedWithScopes();
+      const { app } = await makeApp(createScopedMockMcpManager({
+        shared: null,
+        ownProject: id,
+        foreignProject: 'other-project',
+      }));
+      const foreign = await app.request(`/api/v2/projects/${id}/mcp`, {
+        method: 'PUT',
+        headers: auth('owner'),
+        body: JSON.stringify({ enabled: ['foreignProject'] }),
+      });
+      expect(foreign.status).toBe(400);
+      const body = await foreign.json() as { error: { code: string } };
+      expect(body.error.code).toBe('VALIDATION_ERROR');
+
+      const own = await app.request(`/api/v2/projects/${id}/mcp`, {
+        method: 'PUT',
+        headers: auth('owner'),
+        body: JSON.stringify({ enabled: ['ownProject', 'shared'] }),
+      });
+      expect(own.status).toBe(200);
+      const saved = await own.json() as { enabled: string[]; knownServers: string[] };
+      expect(saved.enabled).toEqual(['ownProject', 'shared']);
+      expect(saved.knownServers.sort()).toEqual(['ownProject', 'shared']);
+    });
   });
 });

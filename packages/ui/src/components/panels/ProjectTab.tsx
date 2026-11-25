@@ -43,7 +43,9 @@ import { PlanSummary } from './work/PlanSummary'
 import { WorkModal, type WorkTab } from './work/WorkModal'
 import { PanelTab } from './PanelTab'
 import { useWorktreesStore } from '@/stores/worktreesStore'
-import { mcpRevisionForProject, useMcpStore } from '@/stores/mcpStore'
+import { mcpRegistryErrorMessage, mcpRevisionForProject, useMcpStore } from '@/stores/mcpStore'
+import { McpRegistryForm } from '@/components/settings/McpRegistryForm'
+import { useMcpRegistryEditor } from '@/components/settings/useMcpRegistryEditor'
 import { skillsRevisionForProject, useSkillsStore } from '@/stores/skillsStore'
 import { useExecutionProfilesStore } from '@/stores/executionProfilesStore'
 import { confirm } from '@/lib/confirm'
@@ -90,6 +92,14 @@ export function ProjectTab() {
   const [mcpRegistry, setMcpRegistry] = useState<McpRegistryEntry[]>([])
   // Отказ загрузки скоупа — честное пустое состояние вместо вечного «Загрузка…».
   const [mcpFailed, setMcpFailed] = useState(false)
+  /**
+   * PROP-146: сигнал локального перечитывания MCP-скоупа и реестра.
+   *
+   * Создание/правка/удаление **проектной** записи меняет и состав
+   * `knownServers`, и реестр; ждать события шины не нужно — панель перечитывает
+   * оба ответа сама (событие потом придёт и просто обновит тот же снимок).
+   */
+  const [mcpRefreshToken, setMcpRefreshToken] = useState(0)
 
   // ADR-126 §11: проектный скоуп скиллов (owner/lead/admin)
   const [projectSkills, setProjectSkills] = useState<ProjectSkillsResponse | null>(null)
@@ -174,7 +184,7 @@ export function ProjectTab() {
         setMcpRegistry(registryResult.status === 'fulfilled' ? registryResult.value.entries : [])
       })
     return () => { cancelled = true }
-  }, [projectId, canManageMcp, projectUpdatedAt, projectMcpRevision])
+  }, [projectId, canManageMcp, projectUpdatedAt, projectMcpRevision, mcpRefreshToken])
 
   useEffect(() => {
     if (!projectId || !canManageMcp) {
@@ -686,6 +696,7 @@ export function ProjectTab() {
       {canManageMcp && (
         <Section title={t('projectTab.mcp.title')}>
           <ProjectMcpBlock
+            projectId={projectId}
             mcp={projectMcp}
             registry={mcpRegistry}
             sources={projectMcp?.sources ?? {}}
@@ -693,6 +704,7 @@ export function ProjectTab() {
             failed={mcpFailed}
             onToggle={handleToggleProjectMcp}
             isPending={(name) => isPending(`mcp:${name}`)}
+            onRegistryChanged={() => setMcpRefreshToken((n) => n + 1)}
           />
         </Section>
       )}
@@ -1452,8 +1464,20 @@ function ProjectExecutorBlock({
   )
 }
 
-/** ADR-071 §2.4: проектный скоуп MCP — доступность и default-on (owner/lead/admin). */
+/**
+ * ADR-071 §2.4 / PROP-146: проектный скоуп MCP.
+ *
+ * Список — `knownServers` проекта: instance-записи (`scopeId: null`) плюс
+ * **проектные** записи этого проекта. Разделение прав следует модели PROP-146:
+ *
+ * - instance-запись — проект управляет только тумблерами «Доступен»/
+ *   «По умолчанию» (сам сервер принадлежит инстансу);
+ * - проектная запись (`origin: 'project'`) — принадлежит проекту: здесь её
+ *   создают, правят и удаляют. `stdio` в проекте запрещён (запуск процесса —
+ *   произвольный код на инстансе), поэтому форма предлагает только http/sse.
+ */
 function ProjectMcpBlock({
+  projectId,
   mcp,
   registry,
   sources,
@@ -1461,7 +1485,10 @@ function ProjectMcpBlock({
   failed,
   onToggle,
   isPending,
+  onRegistryChanged,
 }: {
+  /** Проект скоупа — им же помечается создаваемая проектная запись (PROP-146). */
+  projectId: string
   mcp: ProjectMcpResponse | null
   registry: McpRegistryEntry[]
   /**
@@ -1474,8 +1501,100 @@ function ProjectMcpBlock({
   failed?: boolean
   onToggle: (name: string, kind: 'enabled' | 'defaultOn') => void
   isPending: (name: string) => boolean
+  /** PROP-146: перечитать скоуп и реестр после правки проектных записей. */
+  onRegistryChanged: () => void
 }) {
   const { t } = useI18n()
+  const { notify } = useNotification()
+  const addRegistryEntry = useMcpStore((s) => s.addRegistryEntry)
+  const updateRegistryEntry = useMcpStore((s) => s.updateRegistryEntry)
+  const deleteRegistryEntry = useMcpStore((s) => s.deleteRegistryEntry)
+
+  /**
+   * Редактор **проектной** записи реестра (PROP-146).
+   *
+   * - скоуп (`origin: 'project'` + `projectId`) задаётся только при создании:
+   *   для сервера он неизменяем (`MCP_SCOPE_IMMUTABLE`);
+   * - флаг `enabledByDefault` («включён по умолчанию для новых проектов») —
+   *   свойство instance-записи, проектной он не отправляется.
+   */
+  const editor = useMcpRegistryEditor({
+    addEntry: async (input) => {
+      await addRegistryEntry({
+        name: input.name,
+        config: input.config,
+        origin: 'project',
+        projectId,
+        remoteMode: input.remoteMode,
+      })
+      onRegistryChanged()
+    },
+    updateEntry: async (id, input) => {
+      await updateRegistryEntry(id, {
+        name: input.name,
+        config: input.config,
+        remoteMode: input.remoteMode,
+      })
+      onRegistryChanged()
+    },
+    deleteEntry: async (id) => {
+      await deleteRegistryEntry(id)
+      onRegistryChanged()
+    },
+    // Ошибка сервера — как есть; исключение — запрет stdio в проекте
+    // (`MCP_PROJECT_STDIO_FORBIDDEN`, PROP-146): он приходит машинным кодом и
+    // переводится тем же правилом, что и в сторе (`mcpRegistryErrorMessage`),
+    // иначе пользователю ушла бы серверная строка.
+    onError: (message, error) => {
+      notify({
+        text: t('projectTab.mcp.saveError', { error: mcpRegistryErrorMessage(error, message) }),
+        type: 'error',
+        category: 'error',
+      })
+    },
+  })
+
+  const form = editor.editing ? (
+    <McpRegistryForm
+      title={editor.editing === '__new__' ? t('projectTab.mcp.newServer') : t('projectTab.mcp.editServer')}
+      editing={editor.editing !== '__new__'}
+      name={editor.formName}
+      onNameChange={editor.setFormName}
+      config={editor.formConfig}
+      onConfigChange={editor.updateConfig}
+      allowStdio={false}
+      typeDescription={t('projectTab.mcp.httpOnly')}
+      saving={editor.savingForm}
+      onSave={editor.handleSave}
+      onCancel={editor.closeForm}
+    />
+  ) : null
+
+  const addButton = !editor.editing ? (
+    <Button
+      variant="outline"
+      size="sm"
+      className="shrink-0"
+      onClick={editor.openAdd}
+      data-testid="project-mcp-add"
+    >
+      <Icon name="add" className="size-3.5" />
+      {t('projectTab.mcp.addServer')}
+    </Button>
+  ) : null
+
+  const deleteDialog = (
+    <ConfirmDialog
+      open={editor.deleteTarget !== null}
+      onOpenChange={() => editor.setDeleteTarget(null)}
+      title={t('mcp.deleteConfirm')}
+      message={editor.deleteTarget ? t('mcp.deleteConfirmMessage', { name: editor.deleteTarget.name }) : ''}
+      confirmLabel={t('common.delete')}
+      variant="danger"
+      icon="delete-bin"
+      onConfirm={editor.handleDeleteConfirm}
+    />
+  )
 
   if (!mcp) {
     // Отказ загрузки — пустое состояние с причиной (иначе блок висел бы
@@ -1493,62 +1612,102 @@ function ProjectMcpBlock({
     return <div className="text-xs text-muted-foreground">{t('common.loading')}</div>
   }
 
-  if (mcp.knownServers.length === 0) {
-    return (
-      <div className="rounded-lg border border-border bg-surface-inset px-3 py-2">
-        <div className="text-xs text-muted-foreground">{t('projectTab.mcp.empty')}</div>
-      </div>
-    )
-  }
-
-  const originByName = new Map(registry.map((e) => [e.name, e.origin]))
+  const entryByName = new Map(registry.map((entry) => [entry.name, entry]))
 
   return (
-    <div className="flex flex-col gap-1.5" data-testid="project-mcp-list">
-      {mcp.knownServers.map((name) => {
-        const isSystem = originByName.get(name) === 'instance'
-        // PROP-125: серверный источник — по карте источников или по удалённому проекту.
-        const isServerSource = sources[name] === 'server' || remote === true
-        const enabled = mcp.enabled.includes(name) || mcp.defaultOn.includes(name)
-        const defaultOn = mcp.defaultOn.includes(name)
-        return (
-          <ExpandableListRow
-            key={name}
-            testId={`project-mcp-${name}`}
-            name={name}
-            badges={
-              <>
-                {isSystem ? <RowBadge tone="primary">{t('rightPanel.stats.mcpLevel.system')}</RowBadge> : undefined}
-                {isServerSource ? <RowBadge tone="primary">{t('projectTab.mcp.source.server')}</RowBadge> : undefined}
-              </>
-            }
-            aside={
-              <>
-                <label className="flex items-center gap-1">
-                  <span className="text-[0.625rem] text-muted-foreground">{t('projectTab.mcp.available')}</span>
-                  <Toggle
-                    enabled={enabled}
-                    onToggle={() => onToggle(name, 'enabled')}
-                    pending={isPending(name)}
-                    ariaLabel={`${name}: ${t('projectTab.mcp.available')}`}
-                  />
-                </label>
-                <label className="flex items-center gap-1">
-                  <span className="text-[0.625rem] text-muted-foreground">{t('projectTab.mcp.defaultOn')}</span>
-                  <Toggle
-                    enabled={defaultOn}
-                    onToggle={() => onToggle(name, 'defaultOn')}
-                    pending={isPending(name)}
-                    ariaLabel={`${name}: ${t('projectTab.mcp.defaultOn')}`}
-                  />
-                </label>
-              </>
-            }
-            details={isSystem ? t('projectTab.mcp.systemHint') : undefined}
-          />
-        )
-      })}
-      <p className="text-[0.625rem] text-muted-foreground/60">{t('projectTab.mcp.hint')}</p>
+    <div className="flex flex-col gap-1.5" data-testid="project-mcp-block">
+      {form}
+
+      {addButton && <div className="flex items-center gap-2">{addButton}</div>}
+
+      {mcp.knownServers.length === 0 ? (
+        <div className="rounded-lg border border-border bg-surface-inset px-3 py-2">
+          <div className="text-xs text-muted-foreground">{t('projectTab.mcp.empty')}</div>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-1.5" data-testid="project-mcp-list">
+          {mcp.knownServers.map((name) => {
+            const entry = entryByName.get(name)
+            // PROP-146: проектная запись проекта — своя у проекта, поэтому его
+            // имя/подключение правятся здесь, а не в админской панели.
+            const isProjectEntry = entry?.origin === 'project'
+            // PROP-125: серверный источник — по карте источников или по удалённому проекту.
+            const isServerSource = sources[name] === 'server' || remote === true
+            const enabled = mcp.enabled.includes(name) || mcp.defaultOn.includes(name)
+            const defaultOn = mcp.defaultOn.includes(name)
+            return (
+              <ExpandableListRow
+                key={name}
+                testId={`project-mcp-${name}`}
+                name={name}
+                badges={
+                  <>
+                    {entry ? (
+                      <RowBadge tone={isProjectEntry ? 'neutral' : 'primary'}>
+                        {isProjectEntry
+                          ? t('projectTab.mcp.originProject')
+                          : t('projectTab.mcp.originInstance')}
+                      </RowBadge>
+                    ) : undefined}
+                    {isServerSource ? <RowBadge tone="primary">{t('projectTab.mcp.source.server')}</RowBadge> : undefined}
+                  </>
+                }
+                aside={
+                  isProjectEntry ? (
+                    <>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="shrink-0"
+                        onClick={() => entry && editor.openEdit(entry)}
+                        aria-label={t('mcp.edit')}
+                        data-testid={`project-mcp-${name}-edit`}
+                      >
+                        <Icon name="edit-2" className="size-4" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="shrink-0 hover:text-destructive"
+                        onClick={() => entry && editor.setDeleteTarget(entry)}
+                        aria-label={t('mcp.delete')}
+                        data-testid={`project-mcp-${name}-delete`}
+                      >
+                        <Icon name="delete-bin" className="size-4" />
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <label className="flex items-center gap-1">
+                        <span className="text-[0.625rem] text-muted-foreground">{t('projectTab.mcp.available')}</span>
+                        <Toggle
+                          enabled={enabled}
+                          onToggle={() => onToggle(name, 'enabled')}
+                          pending={isPending(name)}
+                          ariaLabel={`${name}: ${t('projectTab.mcp.available')}`}
+                        />
+                      </label>
+                      <label className="flex items-center gap-1">
+                        <span className="text-[0.625rem] text-muted-foreground">{t('projectTab.mcp.defaultOn')}</span>
+                        <Toggle
+                          enabled={defaultOn}
+                          onToggle={() => onToggle(name, 'defaultOn')}
+                          pending={isPending(name)}
+                          ariaLabel={`${name}: ${t('projectTab.mcp.defaultOn')}`}
+                        />
+                      </label>
+                    </>
+                  )
+                }
+                details={isProjectEntry ? t('projectTab.mcp.projectHint') : entry ? t('projectTab.mcp.systemHint') : undefined}
+              />
+            )
+          })}
+          <p className="text-[0.625rem] text-muted-foreground/60">{t('projectTab.mcp.hint')}</p>
+        </div>
+      )}
+
+      {deleteDialog}
     </div>
   )
 }

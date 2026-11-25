@@ -5419,11 +5419,13 @@ export class ChatOrchestrator {
   }
 
   /**
-   * ADR-071 §2.4: решения по эффективному набору MCP. Модель per-item:
+   * ADR-071 §2.4 + PROP-146: решения по эффективному набору MCP. Модель per-item:
    * системный мастер (`systemEnabled`) → проектный hard-gate (`project.enabled`)
-   * → сессионный opt-out → снапшот/явное включение. Системный мастер — только
-   * реестровое `enabled` (`config.enabled` — сид, не гейт). Уровень по приоритету
-   * `system > project > session`. Чистый резолвинг — I/O только загрузка проекта
+   * → сессионный opt-out → снапшот/явное включение. Проектные записи реестра
+   * (`scopeId` = id проекта сессии) видны только в своём проекте и не проходят
+   * проектный allow-list. Системный мастер — только реестровое `enabled`
+   * (`config.enabled` — сид, не гейт). Уровень по приоритету
+   * `system > project`. Чистый резолвинг — I/O только загрузка проекта
    * (передаётся снаружи, чтобы не читать дважды).
    */
   private _resolveMcpDecisions(session: Session, project: Project | null): McpScopeDecision[] {
@@ -5433,6 +5435,9 @@ export class ChatOrchestrator {
     const servers = Object.keys(config).map((name) => ({
       name,
       origin: manager.getServerOrigin(name),
+      // PROP-146: скоуп записи реестра — им резолв отсекает проектные записи
+      // чужих проектов (у runtime-серверов исполнителя/гибрида его нет).
+      scopeId: manager.getServerScopeId(name),
       systemEnabled: manager.isServerSystemEnabled(name),
       // ADR-077 (шаг B2): серверы пула исполнителей — system-level runtime-записи.
       ...(manager.isExecutorServer?.(name) === true ? { executor: true } : {}),
@@ -5441,7 +5446,7 @@ export class ChatOrchestrator {
     // задаёт оператор топологии в конфигурации исполнителя); сессионный
     // opt-out (`mcpDisabledServers`) по-прежнему работает.
     const executorNames = manager.getExecutorServerNames?.() ?? [];
-    return resolveMcpScope(servers, project?.mcp, {
+    return resolveMcpScope(servers, project, {
       enabled: [...(session.settings.mcpServers ?? []), ...executorNames],
       disabled: session.settings.mcpDisabledServers,
       defaultOn: session.settings.mcpDefaultOn,

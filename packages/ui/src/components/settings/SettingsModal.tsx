@@ -23,7 +23,6 @@ import { RoutingSettings } from "./RoutingSettings"
 import { SecuritySettings } from "./SecuritySettings"
 import { NetworkSettings } from "./NetworkSettings"
 import { ExecutionSettings } from "./ExecutionSettings"
-import { McpUserSettings } from "./McpUserSettings"
 import { McpAdminSettings } from "./McpAdminSettings"
 import { ToolsDisabledSettings } from "./ToolsDisabledSettings"
 import { SkillsUserSettings } from "./SkillsUserSettings"
@@ -342,7 +341,6 @@ export const SettingsModal = () => {
             {activePage === "notifications" && <NotificationSettings />}
             {activePage === "chat" && <ChatSettings />}
             {activePage === "routing" && <RoutingSettings />}
-            {activePage === "mcp" && <McpUserSettings />}
             {activePage === "mcpAdmin" && <McpAdminSettings />}
             {activePage === "builtinTools" && <ToolsDisabledSettings />}
             {activePage === "skills" && <SkillsUserSettings />}

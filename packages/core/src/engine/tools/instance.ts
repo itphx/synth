@@ -111,20 +111,78 @@ export function redactUrl(raw: string): string {
 }
 
 /**
- * Видимость записи MCP-реестра для пользователя (паритет с UI
- * `McpSettings.tsx`): elevated видит всё; instance-записи — общие; чужая
- * user-запись видна, только если реально включена в эффективном наборе
- * сессии/проекта (иначе агент USER узнавал бы о чужих серверах).
+ * Видимость записи MCP-реестра для вызывающего (PROP-146).
+ *
+ * - `instance`-запись — видна всем (общая запись инстанса);
+ * - проектная (`origin:'project'`) — только если её `scopeId` входит в
+ *   множество доступных вызывающему проектов либо сервер реально включён в
+ *   эффективный набор этой сессии (тогда он и так доступен).
+ *
+ * Автор записи права видимости больше не даёт: проектная запись чужого
+ * проекта не должна всплывать в `synth_mcp_list`/`synth_mcp_test` (раньше фильтр
+ * был по `author.userId` и записи «свои/чужие» не изолировал).
+ *
+ * `accessibleProjectIds` не передан — считаем, что проектов нет (fail-closed):
+ * остаётся только ветка эффективного набора.
  */
 export function isMcpEntryVisible(
   entry: McpRegistryEntry,
   viewer: { userId: string; elevated: boolean },
   effectiveNames: ReadonlySet<string>,
+  accessibleProjectIds?: ReadonlySet<string>,
 ): boolean {
   if (viewer.elevated) return true;
-  if (entry.origin === 'instance') return true;
-  if (entry.author?.userId === viewer.userId) return true;
+  if (entry.origin !== 'project') return true;
+  const scopeId = entry.scopeId ?? null;
+  if (scopeId && accessibleProjectIds?.has(scopeId)) return true;
+  // Сервер включён в этой сессии (эффективный набор уже отфильтрован по проекту
+  // сессии в `engine/mcp/scope.ts`) — значит он доступен вызывающему.
   return effectiveNames.has(entry.name);
+}
+
+/**
+ * Проекты, доступные вызывающему (PROP-146) — для видимости проектных записей
+ * реестра MCP.
+ *
+ * Два источника:
+ * - **проект сессии разговора** — его серверы ход всё равно видит и может
+ *   вызвать (`engine/mcp/scope.ts` отдаёт проектные записи своего проекта без
+ *   проектного allow-list), поэтому скрывать их в `synth_mcp_list` нельзя:
+ *   список разошёлся бы с реально доступными тулами;
+ * - остальные — по резолверу доступа того же вида, что у `synth_info`
+ *   (`listVisibleProjects`: владелец/участник/грант/«всем пользователям»).
+ *
+ * Elevated (ADMIN/LEAD) видит всё — ранний выход в `isMcpEntryVisible`.
+ * Проектный источник упал/не подключён — остаётся только проект сессии
+ * (fail-closed по остальным).
+ */
+export async function accessibleProjectIds(
+  ctx: ToolContext,
+  extra: { projectStore?: ProjectStoreContract; sessionManager?: SessionManager },
+  viewer: { userId: string; elevated: boolean; groups?: readonly string[] },
+): Promise<ReadonlySet<string>> {
+  const ids = new Set<string>();
+  const sessionId = parentSessionIdOf(ctx);
+  if (sessionId && extra.sessionManager) {
+    try {
+      // ADR-148: нужен только `projectId` — метаданные без истории.
+      const session = await extra.sessionManager.getSessionMeta(sessionId);
+      const projectId = session?.projectId;
+      if (projectId) ids.add(projectId);
+    } catch {
+      // Сессия недоступна — проектного контекста нет.
+    }
+  }
+  if (extra.projectStore) {
+    try {
+      for (const project of await listVisibleProjects(extra.projectStore, viewer)) {
+        ids.add(project.id);
+      }
+    } catch {
+      // Проектный источник недоступен — остаёмся на проекте сессии.
+    }
+  }
+  return ids;
 }
 
 /** Имена видимых серверов (для текста «не настроен/не найден»). */
@@ -132,9 +190,10 @@ export function visibleServerNames(
   entries: McpRegistryEntry[],
   viewer: { userId: string; elevated: boolean },
   effectiveNames: ReadonlySet<string>,
+  accessible: ReadonlySet<string> = new Set<string>(),
 ): string {
   return entries
-    .filter((entry) => isMcpEntryVisible(entry, viewer, effectiveNames))
+    .filter((entry) => isMcpEntryVisible(entry, viewer, effectiveNames, accessible))
     .slice(0, MAX_SERVER_NAMES)
     .map((entry) => entry.name)
     .join(', ');
@@ -315,6 +374,8 @@ export const synthMcpListTool: ToolDefinition = {
 
     const viewer = await resolveViewer(ctx, extra);
     const { names: effectiveNames, list: effective } = await effectiveServerNames(extra);
+    // PROP-146: проектные записи видны только в проектах, доступных вызывающему.
+    const accessible = await accessibleProjectIds(ctx, extra, viewer);
 
     let networkPolicy: McpNetworkPolicy | undefined;
     if (extra.getMcpNetworkPolicy) {
@@ -327,9 +388,9 @@ export const synthMcpListTool: ToolDefinition = {
 
     const servers: McpServerListEntry[] = [];
     for (const entry of entries) {
-      // Видимость — как в UI (`McpSettings.tsx`): чужая user-запись не
-      // раскрывается, кроме случая, когда она реально включена в сессии/проекте.
-      if (!isMcpEntryVisible(entry, viewer, effectiveNames)) continue;
+      // Видимость (PROP-146): instance — всем; проектная — участникам проекта
+      // либо если сервер реально включён в этой сессии.
+      if (!isMcpEntryVisible(entry, viewer, effectiveNames, accessible)) continue;
       const config = entry.config;
       const decision = effective.find((item) => item.name === entry.name) ?? null;
       const status = decision && !decision.enabled
@@ -339,8 +400,10 @@ export const synthMcpListTool: ToolDefinition = {
       const toolNames = (rawTools ?? []).slice(0, MAX_TOOL_NAMES).map((tool) => tool.name);
 
       let policy: McpServerListEntry['policy'] = null;
+      // PROP-146: сетевую политику проверяем для записей, заведённых пользователем
+      // (legacy `user` → instance при чтении, дальше — проектные записи).
       if (
-        entry.origin === 'user'
+        entry.origin !== 'instance'
         && (config.type === 'http' || config.type === 'sse')
         && config.url
       ) {
@@ -465,18 +528,20 @@ export const synthMcpTestTool: ToolDefinition = {
 
     const viewer = await resolveViewer(ctx, extra);
     const { names: effectiveNames } = await effectiveServerNames(extra);
+    // PROP-146: та же проекция видимости, что в `synth_mcp_list`.
+    const accessible = await accessibleProjectIds(ctx, extra, viewer);
 
     // При наличии реестра видимость проверяется по тому же правилу, что в
-    // `synth_mcp_list`: невидимая/чужая user-запись выглядит как отсутствующая
-    // (не раскрываем существование и не пробуем её подключить).
+    // `synth_mcp_list`: невидимая (чужая проектная) запись выглядит как
+    // отсутствующая (не раскрываем существование и не пробуем её подключить).
     if (extra.mcpRegistry) {
       try {
         const entries = await extra.mcpRegistry.list();
         const entry = entries.find((item) => item.name === params.name);
         // Запись есть, но невидима — выглядит как отсутствующая. Записи нет в
         // реестре (executor/серверный runtime-сервер) — прежний путь менеджера.
-        if (entry && !isMcpEntryVisible(entry, viewer, effectiveNames)) {
-          const available = visibleServerNames(entries, viewer, effectiveNames);
+        if (entry && !isMcpEntryVisible(entry, viewer, effectiveNames, accessible)) {
+          const available = visibleServerNames(entries, viewer, effectiveNames, accessible);
           return {
             content: sm('instance.mcp_not_found', {
               name: params.name,
@@ -500,7 +565,7 @@ export const synthMcpTestTool: ToolDefinition = {
       if (extra.mcpRegistry) {
         try {
           const entries = await extra.mcpRegistry.list();
-          available = visibleServerNames(entries, viewer, effectiveNames);
+          available = visibleServerNames(entries, viewer, effectiveNames, accessible);
         } catch {
           available = '';
         }

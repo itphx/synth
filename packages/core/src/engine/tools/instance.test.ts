@@ -25,7 +25,8 @@ function registryEntry(partial: Partial<McpRegistryEntry> & Pick<McpRegistryEntr
     schemaVersion: 1,
     id: `mcp_${name}`,
     config: { type: 'http', url: 'http://127.0.0.1:3000/mcp' },
-    origin: 'user',
+    origin: 'project',
+    scopeId: 'p1',
     author: null,
     trust: 'community',
     enabled: true,
@@ -185,7 +186,8 @@ describe('synth_mcp_list (Workstream A1)', () => {
       list: vi.fn().mockResolvedValue(opts?.entries ?? [
         registryEntry({
           name: 'user-http',
-          origin: 'user',
+          origin: 'project',
+          scopeId: 'p1',
           config: {
             type: 'http',
             url: 'http://127.0.0.1:3000/mcp',
@@ -233,7 +235,7 @@ describe('synth_mcp_list (Workstream A1)', () => {
       sessionManager,
       projectStore,
       resolveMcpServers: async () => opts?.effective ?? [
-        { name: 'user-http', level: 'session', enabled: true, origin: 'user', trust: 'community', status: 'connected' },
+        { name: 'user-http', level: 'session', enabled: true, origin: 'project', trust: 'community', status: 'connected' },
         { name: 'inst-stdio', level: 'system', enabled: false, reason: 'system_disabled', origin: 'instance', trust: 'builtin' },
       ],
       getMcpNetworkPolicy: async () => policy,
@@ -258,7 +260,7 @@ describe('synth_mcp_list (Workstream A1)', () => {
     const http = servers.find((server) => server.name === 'user-http')!;
     expect(http.status).toBe('connected');
     expect(http.connected).toBe(true);
-    expect(http.origin).toBe('user');
+    expect(http.origin).toBe('project');
     expect(http.enabled_by_default).toBe(true);
     expect(http.url).toBe('http://127.0.0.1:3000/mcp');
     expect(http.effective).toMatchObject({ enabled: true, level: 'session' });
@@ -299,10 +301,11 @@ describe('synth_mcp_list (Workstream A1)', () => {
     expect(http.policy).toMatchObject({ allowed: true });
   });
 
-  it('чужая user-запись, не включённая в сессию, не видна', async () => {
+  it('проектная запись чужого проекта, не включённая в сессию, не видна', async () => {
     const other = registryEntry({
       name: 'other-user',
-      origin: 'user',
+      origin: 'project',
+      scopeId: 'p2',
       author: { userId: 'u2', username: 'bob' },
     });
     const result = await synthMcpListTool.execute({}, deps(
@@ -313,14 +316,15 @@ describe('synth_mcp_list (Workstream A1)', () => {
     expect(servers).toHaveLength(0);
   });
 
-  it('чужая user-запись видна, если включена в эффективный набор', async () => {
+  it('чужая проектная запись видна, если включена в эффективный набор', async () => {
     const other = registryEntry({
       name: 'other-user',
-      origin: 'user',
+      origin: 'project',
+      scopeId: 'p1',
       author: { userId: 'u2', username: 'bob' },
     });
     const effective: McpServerEffective[] = [
-      { name: 'other-user', level: 'session', enabled: true, origin: 'user', trust: 'community' },
+      { name: 'other-user', level: 'session', enabled: true, origin: 'project', trust: 'community' },
     ];
     const result = await synthMcpListTool.execute({}, deps(
       { mode: 'deny', list: [], exceptions: [] },
@@ -330,14 +334,15 @@ describe('synth_mcp_list (Workstream A1)', () => {
     expect(servers.map((server) => server.name)).toEqual(['other-user']);
   });
 
-  it('disabled чужая user-запись в effective не делает её видимой', async () => {
+  it('disabled чужая проектная запись в effective не делает её видимой', async () => {
     const other = registryEntry({
       name: 'disabled-other',
-      origin: 'user',
+      origin: 'project',
+      scopeId: 'p2',
       author: { userId: 'u2', username: 'bob' },
     });
     const effective: McpServerEffective[] = [
-      { name: 'disabled-other', level: 'session', enabled: false, reason: 'not_default', origin: 'user', trust: 'community' },
+      { name: 'disabled-other', level: 'session', enabled: false, reason: 'not_default', origin: 'project', trust: 'community' },
     ];
     const result = await synthMcpListTool.execute({}, deps(
       { mode: 'deny', list: [], exceptions: [] },
@@ -349,14 +354,15 @@ describe('synth_mcp_list (Workstream A1)', () => {
   it('URL редактируется: нет user:pass и значений секретных query-параметров', async () => {
     const entry = registryEntry({
       name: 'user-http',
-      origin: 'user',
+      origin: 'project',
+      scopeId: 'p1',
       config: {
         type: 'http',
         url: 'http://user:pass@127.0.0.1:3000/mcp?token=SECRET&mode=1&api_key=ALSO-SECRET',
       },
     });
     const effective: McpServerEffective[] = [
-      { name: 'user-http', level: 'session', enabled: true, origin: 'user', trust: 'community' },
+      { name: 'user-http', level: 'session', enabled: true, origin: 'project', trust: 'community' },
     ];
     const result = await synthMcpListTool.execute({}, deps(
       { mode: 'allow', list: ['127.0.0.0/8'], exceptions: [] },
@@ -419,7 +425,8 @@ describe('synth_mcp_test (Workstream A1)', () => {
       list: vi.fn().mockResolvedValue([
         registryEntry({
           name: 'secret-server',
-          origin: 'user',
+          origin: 'project',
+          scopeId: 'p1',
           author: { userId: 'u2', username: 'bob' },
         }),
       ]),
@@ -431,7 +438,7 @@ describe('synth_mcp_test (Workstream A1)', () => {
       principal: { userId: 'u1', roles: ['USER'] },
       isElevatedPrincipal: false,
       resolveMcpServers: async () => [
-        { name: 'secret-server', level: 'session', enabled: false, reason: 'not_default', origin: 'user', trust: 'community' },
+        { name: 'secret-server', level: 'session', enabled: false, reason: 'not_default', origin: 'project', trust: 'community' },
       ],
     }));
     expect(result.isError).toBe(true);

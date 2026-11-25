@@ -27,6 +27,7 @@ import { MIGRATION_036_MESSAGE_MENTIONS } from './036-message-mentions.js';
 import { MIGRATION_037_TIMERS } from './037-timers.js';
 import { MIGRATION_038_SCHEDULE_PROJECT_ID } from './038-schedule-project-id.js';
 import { MIGRATION_039_SESSION_CONTEXT_USAGE } from './039-session-context-usage.js';
+import { MIGRATION_040_MCP_REGISTRY_SCOPE } from './040-mcp-registry-scope.js';
 import { MIGRATIONS, latestSchemaVersion } from './index.js';
 
 describe('миграция 023_session_worktree (ADR-114)', () => {
@@ -317,7 +318,7 @@ describe('миграция 035_project_access (список доступа к п
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('035_project_access');
     expect(migration!.sql).toBe(MIGRATION_035_PROJECT_ACCESS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(39);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(40);
   });
 
   it('добавляет колонки group_members и everyone_role идемпотентно', () => {
@@ -351,7 +352,7 @@ describe('миграция 036_message_mentions (@-упоминания, ADR-126
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('036_message_mentions');
     expect(migration!.sql).toBe(MIGRATION_036_MESSAGE_MENTIONS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(39);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(40);
   });
 
   it('добавляет messages.mentions jsonb идемпотентно', () => {
@@ -368,7 +369,7 @@ describe('миграция 037_timers (таймеры и будильники, P
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('037_timers');
     expect(migration!.sql).toBe(MIGRATION_037_TIMERS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(39);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(40);
   });
 
   it('заводит таблицу timers: проект и сессия обязательны, повтор — jsonb', () => {
@@ -398,7 +399,7 @@ describe('миграция 038_schedule_project_id (проект расписа�
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('038_schedule_project_id');
     expect(migration!.sql).toBe(MIGRATION_038_SCHEDULE_PROJECT_ID);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(39);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(40);
   });
 
   it('добавляет колонку project_id идемпотентно + индекс по ней', () => {
@@ -441,7 +442,7 @@ describe('миграция 039_session_context_usage (кэш занятости 
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('039_session_context_usage');
     expect(migration!.sql).toBe(MIGRATION_039_SESSION_CONTEXT_USAGE);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(39);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(40);
   });
 
   it('добавляет колонки кэша идемпотентно и только аддитивно', () => {
@@ -462,5 +463,42 @@ describe('миграция 039_session_context_usage (кэш занятости 
     expect(MIGRATION_039_SESSION_CONTEXT_USAGE).not.toMatch(/SET NOT NULL/i);
     expect(MIGRATION_039_SESSION_CONTEXT_USAGE).not.toMatch(/UPDATE sessions/i);
     expect(MIGRATION_039_SESSION_CONTEXT_USAGE).not.toMatch(/DEFAULT/i);
+  });
+});
+
+describe('миграция 040_mcp_registry_scope (проектный скоуп записи реестра MCP, PROP-146)', () => {
+  it('зарегистрирована в реестре под версией 40 и последняя', () => {
+    const migration = MIGRATIONS.find((m) => m.version === 40);
+    expect(migration).toBeDefined();
+    expect(migration!.id).toBe('040_mcp_registry_scope');
+    expect(migration!.sql).toBe(MIGRATION_040_MCP_REGISTRY_SCOPE);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(40);
+  });
+
+  it('добавляет nullable-колонку scope_id идемпотентно', () => {
+    expect(MIGRATION_040_MCP_REGISTRY_SCOPE).toContain(
+      'ALTER TABLE mcp_registry ADD COLUMN IF NOT EXISTS scope_id text;',
+    );
+    expect(MIGRATION_040_MCP_REGISTRY_SCOPE).toContain('COMMENT ON COLUMN mcp_registry.scope_id');
+    expect(MIGRATION_040_MCP_REGISTRY_SCOPE).not.toMatch(
+      /ALTER TABLE(?! mcp_registry ADD COLUMN IF NOT EXISTS)/,
+    );
+    // NULL = instance-запись: NOT NULL/DEFAULT сломали бы чтение legacy-строк.
+    expect(MIGRATION_040_MCP_REGISTRY_SCOPE).not.toMatch(/SET NOT NULL/i);
+    expect(MIGRATION_040_MCP_REGISTRY_SCOPE).not.toMatch(/DEFAULT/i);
+  });
+
+  it('мигрирует legacy origin=user в instance', () => {
+    expect(MIGRATION_040_MCP_REGISTRY_SCOPE).toContain(
+      "UPDATE mcp_registry SET origin = 'instance' WHERE origin = 'user';",
+    );
+  });
+
+  it('не трогает глобальную уникальность имени и ничего не удаляет', () => {
+    // Уникальность имени — осознанное отклонение от `(project_id, name)` PROP-146.
+    expect(MIGRATION_040_MCP_REGISTRY_SCOPE).not.toMatch(/DROP\s+CONSTRAINT/i);
+    expect(MIGRATION_040_MCP_REGISTRY_SCOPE).not.toMatch(/ADD CONSTRAINT/i);
+    expect(MIGRATION_040_MCP_REGISTRY_SCOPE).not.toMatch(/DROP\s+(COLUMN|TABLE)/i);
+    expect(MIGRATION_040_MCP_REGISTRY_SCOPE).not.toMatch(/DELETE\s+FROM/i);
   });
 });

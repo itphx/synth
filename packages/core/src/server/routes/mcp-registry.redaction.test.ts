@@ -62,6 +62,8 @@ function createMockMcpManager() {
   return {
     setConfig: vi.fn(),
     setServerOrigins: vi.fn(),
+    // PROP-146: карта скоупов записей реестра (синхронизация менеджера).
+    setServerScopeIds: vi.fn(),
     setServerTrusts: vi.fn(),
     setServerAuthors: vi.fn(),
     setDefaultServers: vi.fn(),
@@ -183,10 +185,11 @@ describe('createMcpRegistryRoutes: маскирование секретов env
     });
   });
 
-  it('POST /registry (USER, sse): 201, ответ с маской', async () => {
+  it('POST /registry (USER, проектная запись): 201, ответ с маской', async () => {
     const res = await request('dev', '/api/v2/mcp/registry', {
       method: 'POST',
-      body: { name: 'user-sse', config: httpWithSecret() },
+      // PROP-146: обычный пользователь заводит запись в проекте (нужен projectId).
+      body: { name: 'user-sse', config: httpWithSecret(), origin: 'project', projectId: 'p1' },
     });
     expect(res.status).toBe(201);
     const raw = await res.text();
@@ -229,13 +232,16 @@ describe('createMcpRegistryRoutes: маскирование секретов env
   // ── Обновление: ответ с маской, маска = «оставить как было» ───────────────
 
   it.each([
-    { token: 'admin', config: stdioWithSecret, origin: 'instance' as const, args: ['s.js', '--verbose'] },
-    { token: 'dev', config: httpWithSecret, origin: 'user' as const, args: undefined },
+    { token: 'admin', config: stdioWithSecret, origin: 'instance' as const, scopeId: null, args: ['s.js', '--verbose'] },
+    // PROP-146: пользовательская запись — проектная (своё право редактирования
+    // проекта проверяется на границе; здесь важен round-trip маски).
+    { token: 'dev', config: httpWithSecret, origin: 'project' as const, scopeId: 'p1', args: undefined },
   ])('PUT /registry/:id: ответ с маской, прежнее значение сохранено (роль $token)', async (variant) => {
     const created = await registry.add({
       name: 'gitea',
       config: variant.config(),
       origin: variant.origin,
+      scopeId: variant.scopeId,
       trust: variant.origin === 'instance' ? 'builtin' : 'community',
       author: { userId: 'developer', username: 'developer' },
     });
@@ -309,7 +315,8 @@ describe('createMcpRegistryRoutes: маскирование секретов env
       author: { userId: 'developer', username: 'developer' },
     });
 
-    const res = await request('dev', `/api/v2/mcp/registry/${created.id}`, {
+    // PROP-146: instance-запись меняет только ADMIN — берём ADMIN-токен.
+    const res = await request('admin', `/api/v2/mcp/registry/${created.id}`, {
       method: 'PUT',
       body: {
         config: {

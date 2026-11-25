@@ -2,11 +2,23 @@ import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_MCP_NETWORK_POLICY,
   DEFAULT_MCP_PRIVATE_CIDRS,
+  MCP_INSTANCE_SCOPE_FORBIDDEN,
+  MCP_LEGACY_USER_ORIGIN,
+  MCP_PROJECT_SCOPE_REQUIRED,
+  MCP_PROJECT_STDIO_FORBIDDEN,
   MCP_REDACTED_VALUE,
+  MCP_REGISTRY_ORIGINS,
+  MCP_REGISTRY_SCHEMA_VERSION,
+  MCP_SCOPE_IMMUTABLE,
+  findMcpScopeViolation,
   findRedactedMcpEnvKeys,
+  isMcpProjectEntry,
   isRedactedMcpValue,
+  mcpScopeImmutableMessage,
+  normalizeMcpRegistryEntry,
   redactMcpServerConfigSecrets,
   resolveMcpServerConfigEnvMasks,
+  type McpRegistryEntryLike,
 } from './mcp.js';
 
 /**
@@ -88,6 +100,122 @@ describe('DEFAULT_MCP_PRIVATE_CIDRS — канонический список с
     expect(DEFAULT_MCP_NETWORK_POLICY.mode).toBe('deny');
     expect(DEFAULT_MCP_NETWORK_POLICY.list).toEqual([...DEFAULT_MCP_PRIVATE_CIDRS]);
     expect(DEFAULT_MCP_NETWORK_POLICY.exceptions).toEqual([]);
+  });
+});
+
+/**
+ * PROP-146: проектный скоуп записи реестра MCP — модель (`origin`/`scopeId`),
+ * нормализация legacy `user`, правила скоупа.
+ */
+describe('PROP-146: скоуп записи реестра MCP', () => {
+  const entry = (overrides: Partial<McpRegistryEntryLike>): McpRegistryEntryLike => ({
+    schemaVersion: MCP_REGISTRY_SCHEMA_VERSION,
+    id: 'e1',
+    name: 'srv',
+    config: { type: 'http', url: 'https://mcp.example.com/mcp' },
+    origin: 'instance',
+    scopeId: null,
+    author: null,
+    trust: 'builtin',
+    enabled: true,
+    enabledByDefault: false,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  });
+
+  it('скоупы — только instance/project; схема записи версии 2', () => {
+    expect([...MCP_REGISTRY_ORIGINS]).toEqual(['instance', 'project']);
+    expect(MCP_REGISTRY_SCHEMA_VERSION).toBe(2);
+    // `user`-скоуп выведен из обращения, но legacy-значение распознаётся.
+    expect(MCP_REGISTRY_ORIGINS).not.toContain(MCP_LEGACY_USER_ORIGIN);
+    expect(MCP_LEGACY_USER_ORIGIN).toBe('user');
+  });
+
+  it('нормализация legacy `user` → `instance` со scopeId=null', () => {
+    const normalized = normalizeMcpRegistryEntry(entry({ origin: 'user', scopeId: null }));
+    expect(normalized.origin).toBe('instance');
+    expect(normalized.scopeId).toBeNull();
+    expect(normalized.name).toBe('srv');
+  });
+
+  it('нормализация не мутирует исходную запись и снимает scopeId у instance', () => {
+    const legacy = entry({ origin: 'user', scopeId: 'p1' });
+    const normalized = normalizeMcpRegistryEntry(legacy);
+    expect(legacy.origin).toBe('user');
+    expect(legacy.scopeId).toBe('p1');
+    expect(normalized.scopeId).toBeNull();
+  });
+
+  it('нормализация сохраняет проектный скоуп (и не «повышает» битую запись)', () => {
+    expect(normalizeMcpRegistryEntry(entry({ origin: 'project', scopeId: 'p1' }))).toMatchObject({
+      origin: 'project',
+      scopeId: 'p1',
+    });
+    // Проектная запись без scopeId остаётся проектной: молчаливое превращение
+    // в instance расширило бы видимость.
+    expect(normalizeMcpRegistryEntry(entry({ origin: 'project' }))).toMatchObject({
+      origin: 'project',
+      scopeId: null,
+    });
+  });
+
+  it('isMcpProjectEntry: нужен origin=project и непустой scopeId', () => {
+    expect(isMcpProjectEntry({ origin: 'project', scopeId: 'p1' })).toBe(true);
+    expect(isMcpProjectEntry({ origin: 'instance', scopeId: null })).toBe(false);
+    expect(isMcpProjectEntry({ origin: 'project', scopeId: null })).toBe(false);
+    expect(isMcpProjectEntry({ origin: 'project' })).toBe(false);
+    expect(isMcpProjectEntry({ origin: 'user', scopeId: 'p1' })).toBe(false);
+  });
+
+  it('instance-запись с scopeId — MCP_INSTANCE_SCOPE_FORBIDDEN', () => {
+    expect(findMcpScopeViolation({ origin: 'instance' })).toBeNull();
+    expect(
+      findMcpScopeViolation({ origin: 'instance', scopeId: 'p1' })?.code,
+    ).toBe(MCP_INSTANCE_SCOPE_FORBIDDEN);
+  });
+
+  it('проектная запись без scopeId — MCP_PROJECT_SCOPE_REQUIRED', () => {
+    expect(
+      findMcpScopeViolation({
+        origin: 'project',
+        config: { type: 'http', url: 'https://mcp.example.com/mcp' },
+      })?.code,
+    ).toBe(MCP_PROJECT_SCOPE_REQUIRED);
+  });
+
+  it('проектная запись со stdio запрещена — MCP_PROJECT_STDIO_FORBIDDEN', () => {
+    expect(
+      findMcpScopeViolation({
+        origin: 'project',
+        scopeId: 'p1',
+        config: { type: 'stdio', command: 'node' },
+      })?.code,
+    ).toBe(MCP_PROJECT_STDIO_FORBIDDEN);
+    // http/sse в проекте разрешены.
+    expect(
+      findMcpScopeViolation({
+        origin: 'project',
+        scopeId: 'p1',
+        config: { type: 'sse', url: 'https://mcp.example.com/sse' },
+      }),
+    ).toBeNull();
+  });
+
+  it('legacy `user` при проверке скоупа трактуется как instance', () => {
+    expect(findMcpScopeViolation({ origin: 'user' })).toBeNull();
+    expect(findMcpScopeViolation({ origin: 'user', scopeId: 'p1' })?.code).toBe(
+      MCP_INSTANCE_SCOPE_FORBIDDEN,
+    );
+    // stdio в legacy-записи не запрещён: она станет instance-записью.
+    expect(
+      findMcpScopeViolation({ origin: 'user', config: { type: 'stdio', command: 'node' } }),
+    ).toBeNull();
+  });
+
+  it('код и текст «скоуп неизменяем» — общие для backend\'ов хранения', () => {
+    expect(MCP_SCOPE_IMMUTABLE).toBe('MCP_SCOPE_IMMUTABLE');
+    expect(mcpScopeImmutableMessage()).toContain('неизменяем');
   });
 });
 

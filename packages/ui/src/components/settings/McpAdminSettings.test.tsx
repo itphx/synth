@@ -59,15 +59,32 @@ import { useAuthStore } from '@/stores/authStore'
 const roots: Array<{ root: Root; container: HTMLElement }> = []
 
 const ENTRY_SYS = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   id: 'e-sys',
   name: 'sys',
   config: { type: 'http', url: 'http://sys/mcp' },
   origin: 'instance',
+  scopeId: null,
   author: null,
   trust: 'builtin',
   enabled: true,
   enabledByDefault: true,
+  createdAt: '',
+  updatedAt: '',
+}
+
+/** PROP-146: проектная запись — админ видит её, но правит в панели проекта. */
+const ENTRY_PRJ = {
+  schemaVersion: 2,
+  id: 'e-prj',
+  name: 'prj',
+  config: { type: 'http', url: 'http://prj/mcp' },
+  origin: 'project',
+  scopeId: 'p1',
+  author: { userId: 'u1', username: 'alice' },
+  trust: 'community',
+  enabled: true,
+  enabledByDefault: false,
   createdAt: '',
   updatedAt: '',
 }
@@ -93,7 +110,7 @@ async function renderSettings(): Promise<HTMLElement> {
 }
 
 beforeEach(() => {
-  mocks.getMcpRegistry.mockResolvedValue({ entries: [ENTRY_SYS] })
+  mocks.getMcpRegistry.mockResolvedValue({ entries: [ENTRY_SYS, ENTRY_PRJ] })
   mocks.getMcpToolSettings.mockResolvedValue({ servers: {} })
   mocks.getMcpNetworkPolicyInfo.mockResolvedValue({
     policy: { mode: 'deny', list: [] },
@@ -196,5 +213,17 @@ describe('McpAdminSettings — только MCP (ADR-071 §2.5/§2.6)', () => {
     })
     await act(async () => {})
     expect(mocks.updateMcpRegistryEntry).toHaveBeenCalledWith('e-sys', { enabledByDefault: false })
+  })
+
+  // PROP-146: правка/удаление проектной записи живёт в панели проекта (там
+  // известно право редактирования проекта); в админской панели остаётся только
+  // системный мастер-флаг.
+  it('проектная запись: правка/удаление скрыты, `enabledByDefault` не предлагается', async () => {
+    const container = await renderSettings()
+    const row = container.querySelector('[data-testid="mcp-registry-prj"]')!
+    expect(row.querySelector('button[aria-label="Edit"]')).toBeNull()
+    expect(row.querySelector('button[aria-label="Delete"]')).toBeNull()
+    expect(row.querySelectorAll('button[role="switch"]')).toHaveLength(1)
+    expect(row.textContent).toContain(enDict['mcp.origin.project'])
   })
 })

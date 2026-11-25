@@ -49,7 +49,7 @@ describe('McpRegistryStore — запрет plaintext-секретов в заг
         store.add({
           name: `srv-${header}`,
           config: configWith({ [header]: SECRET }),
-          origin: 'user',
+          origin: 'instance',
         }),
       ).rejects.toBeInstanceOf(McpRegistryValidationError);
     }
@@ -58,7 +58,7 @@ describe('McpRegistryStore — запрет plaintext-секретов в заг
 
   it('код ошибки машинно-читаемый, значение секрета в тексте ошибки нет', async () => {
     const error = await store
-      .add({ name: 'srv', config: configWith({ authorization: `Bearer ${SECRET}` }), origin: 'user' })
+      .add({ name: 'srv', config: configWith({ authorization: `Bearer ${SECRET}` }), origin: 'instance' })
       .then(() => null)
       .catch((e: unknown) => e);
 
@@ -69,7 +69,7 @@ describe('McpRegistryStore — запрет plaintext-секретов в заг
   });
 
   it('обновление записи с секретным заголовком отклоняется', async () => {
-    const entry = await store.add({ name: 'srv', config: configWith({ 'x-tenant': 'acme' }), origin: 'user' });
+    const entry = await store.add({ name: 'srv', config: configWith({ 'x-tenant': 'acme' }), origin: 'instance' });
 
     await expect(
       store.update(entry.id, { config: configWith({ 'x-tenant': 'acme', 'x-api-key': SECRET }) }),
@@ -83,7 +83,7 @@ describe('McpRegistryStore — запрет plaintext-секретов в заг
     const entry = await store.add({
       name: 'srv',
       config: configWith({ 'x-tenant': 'acme', accept: 'application/json' }),
-      origin: 'user',
+      origin: 'instance',
     });
     expect(entry.config.headers).toEqual({ 'x-tenant': 'acme', accept: 'application/json' });
   });

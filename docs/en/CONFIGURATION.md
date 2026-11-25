@@ -1350,7 +1350,7 @@ A configurable "where may we go" policy for outbound requests. It is part of the
 |---|---|---|---|
 | Tools | `egress.tools` | `web_fetch`/`web_search`, internal `net/fetch` consumers (URL skills, URL instruction sources), provider icons | `deny`/`allow` |
 | Webhooks | `egress.webhooks` | outgoing webhooks (event delivery) | `deny`/`allow`/`off` |
-| MCP | `mcp.networkPolicy` | user HTTP/SSE MCP servers (`origin:'user'`) | `deny`/`allow` |
+| MCP | `mcp.networkPolicy` | project (`origin:'project'`) HTTP/SSE MCP servers | `deny`/`allow` |
 
 All three share one format: `{mode, list: string[], exceptions: string[]}`.
 
@@ -1401,7 +1401,7 @@ ADMIN, core — `requireAuth`); changes are written to the audit `{dataDir}/audi
 (`GET /api/v2/audit/egress`; no bodies/headers, `url` without query/userinfo).
 
 **MCP separately.** `mcp.networkPolicy` remains a **separate key** (not `egress.mcp`) but uses the same
-format and validator; only user HTTP/SSE servers (`origin:'user'`) are checked — when writing to the
+format and validator; only project (`origin:'project'`) HTTP/SSE servers are checked — when writing to the
 registry and when connecting; `origin:'instance'` and `stdio` servers are not checked, and there is no
 per-project policy. The resolved address is not pinned (TOCTOU/DNS-rebinding —
 [PROP-100](../arch_decisions/prop-100-ssrf-dns-rebinding.md)).

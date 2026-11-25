@@ -3,7 +3,7 @@
  *
  * Реестр — **источник истины** для конфигурации серверов в обоих режимах
  * (standalone и managed): менеджер получает из него карты
- * (`servers`/`origins`/`trusts`/`authors`/`defaults`/`systemEnabled`). После
+ * (`servers`/`origins`/`scopes`/`trusts`/`authors`/`defaults`/`systemEnabled`). После
  * любой правки записи реестра (в т.ч. привязки внешнего доступа к
  * коннектору — ADR-105 §5) менеджер должен получить свежий конфиг, иначе
  * клиент остался бы со старым (без `auth: { kind: 'credential' }`).
@@ -31,6 +31,9 @@ export async function syncMcpManagerFromRegistry(
   const maps = await registry.toManagerMaps();
   manager.setConfig(maps.servers);
   manager.setServerOrigins(maps.origins);
+  // PROP-146: скоупы записей — резолв скоупа сессии отсекает проектные записи
+  // чужих проектов (видимость по `scopeId`, ключ — по-прежнему имя).
+  manager.setServerScopeIds(maps.scopes);
   manager.setServerTrusts(maps.trusts);
   manager.setServerAuthors(maps.authors);
   manager.setDefaultServers(maps.defaults);

@@ -79,6 +79,8 @@ function createMockMcpManager() {
   return {
     setConfig: vi.fn(),
     setServerOrigins: vi.fn(),
+    // PROP-146: карта скоупов записей реестра (синхронизация менеджера).
+    setServerScopeIds: vi.fn(),
     setServerTrusts: vi.fn(),
     setServerAuthors: vi.fn(),
     setDefaultServers: vi.fn(),
@@ -105,11 +107,24 @@ describe('createMcpRegistryRoutes (core)', () => {
   let mcpManager: ReturnType<typeof createMockMcpManager>;
   let policy: McpNetworkPolicy;
 
+  /** Тестовый проект: проектные записи реестра (PROP-146). */
+  const PROJECT_ID = 'p1';
+
   /**
    * `policyOverride` — политика сети для теста; `undefined` — дефолт (deny),
    * `null` — политики нет (проверка сети не применяется).
+   *
+   * `access` — RBAC проектных записей (PROP-146): без него фабрика работает в
+   * standalone-режиме (право не сужается), с ним — модель матрицы доступа.
    */
-  function makeApp(policyOverride?: McpNetworkPolicy | null, withCredentials = true) {
+  function makeApp(
+    policyOverride?: McpNetworkPolicy | null,
+    withCredentials = true,
+    access?: {
+      canEditProject?: (c: Context, projectId: string) => boolean;
+      canReadProject?: (c: Context, projectId: string) => boolean;
+    },
+  ) {
     const app = new Hono();
     // В standalone контекст ставит `requireAuth`; в тест-харнесе (роуты
     // монтируются напрямую) воспроизводим его для guard'ов, читающих
@@ -137,6 +152,8 @@ describe('createMcpRegistryRoutes (core)', () => {
         registry,
         networkPolicy: policyOverride === undefined ? policy : (policyOverride ?? undefined),
         ...(withCredentials ? { credentials } : {}),
+        ...(access?.canEditProject ? { canEditProject: async (c: Context, id: string) => access.canEditProject!(c, id) } : {}),
+        ...(access?.canReadProject ? { canReadProject: async (c: Context, id: string) => access.canReadProject!(c, id) } : {}),
       },
     );
     app.route('/api/v2/mcp', routes);
@@ -170,8 +187,8 @@ describe('createMcpRegistryRoutes (core)', () => {
     expect(res.status).toBe(401);
   });
 
-  it('GET /registry возвращает список записей', async () => {
-    await registry.add({ name: 'srv', config: httpConfig(), origin: 'user' });
+  it('GET /registry возвращает список записей (instance виден всем)', async () => {
+    await registry.add({ name: 'srv', config: httpConfig(), origin: 'instance', trust: 'builtin' });
     const res = await makeApp().request('/api/v2/mcp/registry', {
       headers: { Authorization: 'Bearer dev' },
     });
@@ -179,15 +196,26 @@ describe('createMcpRegistryRoutes (core)', () => {
     const body = await res.json() as { entries: Array<{ name: string; origin: string; trust: string }> };
     expect(body.entries).toHaveLength(1);
     expect(body.entries[0]!.name).toBe('srv');
-    expect(body.entries[0]!.origin).toBe('user');
-    expect(body.entries[0]!.trust).toBe('community');
+    expect(body.entries[0]!.origin).toBe('instance');
+    expect(body.entries[0]!.trust).toBe('builtin');
   });
 
-  it('POST /registry: HTTP-сервер добавляет пользователя, автор фиксируется', async () => {
-    const res = await postRegistry('dev', { name: 'user-http', config: httpConfig() });
+  it('POST /registry: проектный HTTP-сервер создаёт участник проекта, автор фиксируется', async () => {
+    const res = await postRegistry('dev', {
+      name: 'project-http',
+      config: httpConfig(),
+      origin: 'project',
+      projectId: PROJECT_ID,
+    });
     expect(res.status).toBe(201);
-    const entry = await res.json() as { origin: string; trust: string; author: { userId: string } };
-    expect(entry.origin).toBe('user');
+    const entry = await res.json() as {
+      origin: string;
+      scopeId: string | null;
+      trust: string;
+      author: { userId: string };
+    };
+    expect(entry.origin).toBe('project');
+    expect(entry.scopeId).toBe(PROJECT_ID);
     expect(entry.trust).toBe('community');
     expect(entry.author.userId).toBe('developer');
     // Менеджер перечитал карты реестра (источник истины).
@@ -202,24 +230,36 @@ describe('createMcpRegistryRoutes (core)', () => {
   });
 
   it('POST /registry: дубликат имени → 409', async () => {
-    await registry.add({ name: 'dup', config: httpConfig(), origin: 'user' });
-    const res = await postRegistry('dev', { name: 'dup', config: httpConfig() });
+    await registry.add({ name: 'dup', config: httpConfig(), origin: 'instance' });
+    const res = await postRegistry('dev', {
+      name: 'dup',
+      config: httpConfig(),
+      origin: 'project',
+      projectId: PROJECT_ID,
+    });
     expect(res.status).toBe(409);
   });
 
   it('POST /registry: remoteMode=tools → 201 и сохраняется в записи', async () => {
-    const res = await postRegistry('dev', { name: 'srv-tools', config: httpConfig(), remoteMode: 'tools' });
+    const res = await postRegistry('dev', {
+      name: 'srv-tools',
+      config: httpConfig(),
+      origin: 'project',
+      projectId: PROJECT_ID,
+      remoteMode: 'tools',
+    });
     expect(res.status).toBe(201);
     const entry = await res.json() as { id: string; remoteMode: string };
     expect(entry.remoteMode).toBe('tools');
     expect((await registry.get(entry.id))?.remoteMode).toBe('tools');
   });
 
-  it('PUT /registry/:id: автор обновляет запись', async () => {
+  it('PUT /registry/:id: участник проекта обновляет проектную запись', async () => {
     const entry = await registry.add({
       name: 'mine',
       config: httpConfig(),
-      origin: 'user',
+      origin: 'project',
+      scopeId: PROJECT_ID,
       author: { userId: 'developer', username: 'developer' },
       trust: 'community',
     });
@@ -233,20 +273,29 @@ describe('createMcpRegistryRoutes (core)', () => {
     expect(updated.enabledByDefault).toBe(true);
   });
 
-  it('PUT /registry/:id: чужой пользователь → 403, ADMIN → 200', async () => {
+  it('PUT /registry/:id: instance-запись — только ADMIN (авторство прав не даёт)', async () => {
     const entry = await registry.add({
-      name: 'mine',
+      name: 'shared',
       config: httpConfig(),
-      origin: 'user',
+      origin: 'instance',
+      trust: 'builtin',
       author: { userId: 'developer', username: 'developer' },
-      trust: 'community',
     });
-    const forbidden = await makeApp().request(`/api/v2/mcp/registry/${entry.id}`, {
+    // PROP-146: автор instance-записи без ADMIN → 403 (изменение поведения:
+    // после миграции `user` → `instance` авторство больше не даёт управления).
+    const author = await makeApp().request(`/api/v2/mcp/registry/${entry.id}`, {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabledByDefault: true }),
+    });
+    expect(author.status).toBe(403);
+
+    const foreign = await makeApp().request(`/api/v2/mcp/registry/${entry.id}`, {
       method: 'PUT',
       headers: { Authorization: 'Bearer other', 'Content-Type': 'application/json' },
       body: JSON.stringify({ enabledByDefault: true }),
     });
-    expect(forbidden.status).toBe(403);
+    expect(foreign.status).toBe(403);
 
     const allowed = await makeApp().request(`/api/v2/mcp/registry/${entry.id}`, {
       method: 'PUT',
@@ -265,21 +314,29 @@ describe('createMcpRegistryRoutes (core)', () => {
     expect(res.status).toBe(404);
   });
 
-  it('DELETE /registry/:id: автор удаляет, чужой → 403', async () => {
+  it('DELETE /registry/:id: участник проекта удаляет проектную запись, чужой → 403', async () => {
     const entry = await registry.add({
       name: 'mine',
       config: httpConfig(),
-      origin: 'user',
+      origin: 'project',
+      scopeId: PROJECT_ID,
       author: { userId: 'developer', username: 'developer' },
       trust: 'community',
     });
-    const forbidden = await makeApp().request(`/api/v2/mcp/registry/${entry.id}`, {
+    // RBAC проекта: право редактирования есть только у `developer` на `p1`.
+    const app = makeApp(undefined, true, {
+      canEditProject: (c, projectId) => {
+        const user = c.get('user') as { id?: string } | undefined;
+        return projectId === PROJECT_ID && user?.id === 'developer';
+      },
+    });
+    const forbidden = await app.request(`/api/v2/mcp/registry/${entry.id}`, {
       method: 'DELETE',
       headers: { Authorization: 'Bearer other' },
     });
     expect(forbidden.status).toBe(403);
 
-    const ok = await makeApp().request(`/api/v2/mcp/registry/${entry.id}`, {
+    const ok = await app.request(`/api/v2/mcp/registry/${entry.id}`, {
       method: 'DELETE',
       headers: { Authorization: 'Bearer dev' },
     });
@@ -314,12 +371,142 @@ describe('createMcpRegistryRoutes (core)', () => {
     expect(entry.enabledByDefault).toBe(true);
   });
 
-  it('POST /registry: не-админ с origin:"instance" → остаётся user', async () => {
-    const res = await postRegistry('dev', { name: 'dev-wants-instance', config: httpConfig(), origin: 'instance' });
-    expect(res.status).toBe(201);
-    const entry = await res.json() as { origin: string; trust: string };
-    expect(entry.origin).toBe('user');
-    expect(entry.trust).toBe('community');
+  it('POST /registry: не-админ с origin:"instance" → 403 (общую запись заводит ADMIN)', async () => {
+    const res = await postRegistry('dev', {
+      name: 'dev-wants-instance',
+      config: httpConfig(),
+      origin: 'instance',
+    });
+    expect(res.status).toBe(403);
+    const body = await res.json() as { error: { code: string } };
+    expect(body.error.code).toBe('FORBIDDEN');
+    expect(await registry.getByName('dev-wants-instance')).toBeNull();
+  });
+
+  it('POST /registry: не-админ без projectId → 400 (проектного контекста нет)', async () => {
+    const res = await postRegistry('dev', { name: 'no-project', config: httpConfig() });
+    expect(res.status).toBe(400);
+    const body = await res.json() as { error: { code: string } };
+    expect(body.error.code).toBe('VALIDATION_ERROR');
+    expect(await registry.getByName('no-project')).toBeNull();
+  });
+
+  it('POST /registry: origin:"project" без projectId → 400', async () => {
+    const res = await postRegistry('dev', {
+      name: 'no-project-id',
+      config: httpConfig(),
+      origin: 'project',
+    });
+    expect(res.status).toBe(400);
+    const body = await res.json() as { error: { code: string } };
+    expect(body.error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('POST /registry: stdio в проекте → 403 MCP_PROJECT_STDIO_FORBIDDEN', async () => {
+    const res = await postRegistry('admin', {
+      name: 'project-stdio',
+      config: stdioConfig(),
+      origin: 'project',
+      projectId: PROJECT_ID,
+    });
+    expect(res.status).toBe(403);
+    const body = await res.json() as { error: { code: string } };
+    expect(body.error.code).toBe('MCP_PROJECT_STDIO_FORBIDDEN');
+    expect(await registry.getByName('project-stdio')).toBeNull();
+  });
+
+  it('POST /registry: проектная запись без права на проект → 403', async () => {
+    const res = await makeApp(undefined, true, {
+      canEditProject: (_c, projectId) => projectId === PROJECT_ID,
+    }).request('/api/v2/mcp/registry', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'foreign-project', config: httpConfig(), origin: 'project', projectId: 'p2' }),
+    });
+    expect(res.status).toBe(403);
+    expect(await registry.getByName('foreign-project')).toBeNull();
+  });
+
+  it('GET /registry: проектная запись чужого проекта не видна', async () => {
+    await registry.add({
+      name: 'own-project',
+      config: httpConfig(),
+      origin: 'project',
+      scopeId: PROJECT_ID,
+    });
+    await registry.add({
+      name: 'foreign-project',
+      config: httpConfig(),
+      origin: 'project',
+      scopeId: 'p2',
+    });
+    await registry.add({ name: 'shared', config: httpConfig(), origin: 'instance' });
+
+    const res = await makeApp(undefined, true, {
+      canReadProject: (_c, projectId) => projectId === PROJECT_ID,
+    }).request('/api/v2/mcp/registry', { headers: { Authorization: 'Bearer dev' } });
+    expect(res.status).toBe(200);
+    const body = await res.json() as { entries: Array<{ name: string }> };
+    expect(body.entries.map((e) => e.name).sort()).toEqual(['own-project', 'shared']);
+  });
+
+  it('GET /servers/:name: проектная запись чужого проекта → 404 (не 403)', async () => {
+    await registry.add({
+      name: 'foreign-project',
+      config: httpConfig(),
+      origin: 'project',
+      scopeId: 'p2',
+    });
+    const app = makeApp(undefined, true, { canReadProject: (_c, projectId) => projectId === PROJECT_ID });
+    const get = await app.request('/api/v2/mcp/servers/foreign-project', {
+      headers: { Authorization: 'Bearer dev' },
+    });
+    expect(get.status).toBe(404);
+    const tools = await app.request('/api/v2/mcp/servers/foreign-project/tools', {
+      headers: { Authorization: 'Bearer dev' },
+    });
+    expect(tools.status).toBe(404);
+  });
+
+  it('PUT/DELETE проектной записи без права на проект → 403', async () => {
+    const entry = await registry.add({
+      name: 'foreign-project',
+      config: httpConfig(),
+      origin: 'project',
+      scopeId: 'p2',
+      author: { userId: 'developer', username: 'developer' },
+    });
+    const app = makeApp(undefined, true, { canEditProject: (_c, projectId) => projectId === PROJECT_ID });
+    const put = await app.request(`/api/v2/mcp/registry/${entry.id}`, {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabledByDefault: true }),
+    });
+    expect(put.status).toBe(403);
+    const del = await app.request(`/api/v2/mcp/registry/${entry.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer dev' },
+    });
+    expect(del.status).toBe(403);
+    expect(await registry.get(entry.id)).not.toBeNull();
+  });
+
+  it('PUT /registry/:id: stdio у проектной записи → 403 MCP_PROJECT_STDIO_FORBIDDEN', async () => {
+    const entry = await registry.add({
+      name: 'project-http',
+      config: httpConfig(),
+      origin: 'project',
+      scopeId: PROJECT_ID,
+      author: { userId: 'developer', username: 'developer' },
+    });
+    const res = await makeApp().request(`/api/v2/mcp/registry/${entry.id}`, {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer admin', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config: stdioConfig() }),
+    });
+    expect(res.status).toBe(403);
+    const body = await res.json() as { error: { code: string } };
+    expect(body.error.code).toBe('MCP_PROJECT_STDIO_FORBIDDEN');
   });
 
   it('POST /registry: installer-ключ (scope addons:install) создаёт instance-запись', async () => {
@@ -380,7 +567,14 @@ describe('createMcpRegistryRoutes (core)', () => {
   // ── ADR-071 §2.3.1: сетевая политика ──────────────────────────────────────
 
   it('POST /registry: приватный HTTP при deny → 400 NETWORK_POLICY_VIOLATION', async () => {
-    const res = await postRegistry('dev', { name: 'private', config: httpConfig('http://10.0.0.5/mcp') });
+    // PROP-146: пользовательская запись — проектная; политика сети к ней
+    // применяется (`checkNetwork` проектные записи не пропускает).
+    const res = await postRegistry('dev', {
+      name: 'private',
+      config: httpConfig('http://10.0.0.5/mcp'),
+      origin: 'project',
+      projectId: PROJECT_ID,
+    });
     expect(res.status).toBe(400);
     const body = await res.json() as { error: { code: string; message: string } };
     expect(body.error.code).toBe('NETWORK_POLICY_VIOLATION');
@@ -392,7 +586,12 @@ describe('createMcpRegistryRoutes (core)', () => {
     const res = await app.request('/api/v2/mcp/registry', {
       method: 'POST',
       headers: { Authorization: 'Bearer dev', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'private-ok', config: httpConfig('http://10.0.0.5/mcp') }),
+      body: JSON.stringify({
+        name: 'private-ok',
+        config: httpConfig('http://10.0.0.5/mcp'),
+        origin: 'project',
+        projectId: PROJECT_ID,
+      }),
     });
     expect(res.status).toBe(201);
   });
@@ -451,6 +650,8 @@ describe('createMcpRegistryRoutes (core)', () => {
       body: JSON.stringify({
         name: 'cred-self',
         config: { type: 'http', url: 'https://api.example.com/mcp', auth: { kind: 'credential', credentialId: 'cred-self' } },
+        origin: 'project',
+        projectId: PROJECT_ID,
       }),
     });
     expect(res.status).toBe(201);
@@ -530,7 +731,14 @@ describe('createMcpRegistryRoutes: session-owner guard (legacy /session/:id)', (
   let registry: McpRegistryStore;
   let tmpDir: string;
   let mcpManager: ReturnType<typeof createMockMcpManager>;
-  let sessions: Map<string, { id: string; ownerId: string; settings: Record<string, unknown>; updatedAt: string }>;
+  let sessions: Map<string, {
+    id: string;
+    ownerId: string;
+    /** PROP-146: проект сессии — по нему отбираются проектные записи реестра. */
+    projectId?: string;
+    settings: Record<string, unknown>;
+    updatedAt: string;
+  }>;
 
   function makeApp() {
     const app = new Hono();
@@ -632,7 +840,7 @@ describe('createMcpRegistryRoutes: session-owner guard (legacy /session/:id)', (
   });
 
   it('PUT /session/:id: известный сервер сохраняется в скоуп сессии', async () => {
-    await registry.add({ name: 'known', config: httpConfig(), origin: 'user' });
+    await registry.add({ name: 'known', config: httpConfig(), origin: 'instance' });
     const res = await makeApp().request('/api/v2/mcp/session/own', {
       method: 'PUT',
       headers: { Authorization: 'Bearer dev', 'Content-Type': 'application/json' },
@@ -642,6 +850,35 @@ describe('createMcpRegistryRoutes: session-owner guard (legacy /session/:id)', (
     expect(sessions.get('own')?.settings.mcpServers).toEqual(['known']);
     // Паритет `updatedAt`: прежний `saveSession` (legacy-роут) его не двигал.
     expect(sessions.get('own')?.updatedAt).toBe('2026-01-01T00:00:00.000Z');
+  });
+
+  it('GET /session/:id: чужие проектные записи не видны, свои и instance — видны', async () => {
+    // PROP-146: набор сессии = instance-записи + проектные записи проекта сессии.
+    sessions.set('own', { ...sessions.get('own')!, projectId: 'p1' });
+    await registry.add({ name: 'shared', config: httpConfig(), origin: 'instance' });
+    await registry.add({ name: 'own-project', config: httpConfig(), origin: 'project', scopeId: 'p1' });
+    await registry.add({ name: 'foreign-project', config: httpConfig(), origin: 'project', scopeId: 'p2' });
+
+    const res = await makeApp().request('/api/v2/mcp/session/own', {
+      headers: { Authorization: 'Bearer dev' },
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json() as { allServers: Array<{ name: string }> };
+    expect(body.allServers.map((s) => s.name).sort()).toEqual(['own-project', 'shared']);
+  });
+
+  it('PUT /session/:id: проектная запись чужого проекта → 400 (не известна сессии)', async () => {
+    sessions.set('own', { ...sessions.get('own')!, projectId: 'p1' });
+    await registry.add({ name: 'foreign-project', config: httpConfig(), origin: 'project', scopeId: 'p2' });
+
+    const res = await makeApp().request('/api/v2/mcp/session/own', {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mcpServers: ['foreign-project'] }),
+    });
+    expect(res.status).toBe(400);
+    const body = await res.json() as { error: { code: string } };
+    expect(body.error.code).toBe('VALIDATION_ERROR');
   });
 });
 

@@ -58,9 +58,10 @@ const availabilityEquals = (
   return normalize(a) === normalize(b)
 }
 
+/** PROP-146: скоупов записи два — `instance` и `project` (`user` выведен). */
 const ORIGIN_BADGE: Record<string, string> = {
   instance: 'bg-primary/15 text-primary',
-  user: 'bg-status-warning/15 text-status-warning',
+  project: 'bg-status-warning/15 text-status-warning',
 }
 
 const TRUST_BADGE: Record<string, string> = {
@@ -90,7 +91,6 @@ export const McpSettings = () => {
   const networkPolicyError = useMcpStore(s => s.networkPolicyError)
   const fetchNetworkPolicy = useMcpStore(s => s.fetchNetworkPolicy)
   const saveNetworkPolicy = useMcpStore(s => s.saveNetworkPolicy)
-  const userId = useAuthStore((s) => s.user?.id)
   const roles = useAuthStore((s) => s.user?.roles ?? [])
   const isAdmin = roles.includes('ADMIN')
 
@@ -232,8 +232,22 @@ export const McpSettings = () => {
           entry: availabilityDraft.draft?.[entry.name] ?? { default: { ...DEFAULT_AVAILABILITY }, tools: {} },
         }))
 
-  const canManageEntry = (entry: McpRegistryEntry): boolean =>
-    isAdmin || (!!entry.author?.userId && entry.author.userId === userId)
+  /**
+   * PROP-146: права на запись в админской панели.
+   *
+   * - **instance**-запись — только ADMIN (как и на сервере: авторство прав не
+   *   даёт, иначе после миграции `user` → `instance` автор legacy-записи
+   *   управлял бы общей записью инстанса);
+   * - **проектная** запись — правится там, где известно право редактирования
+   *   проекта, то есть в панели «Проект»: здесь действия скрыты, остаётся
+   *   только системный мастер-флаг (hard-gate доступен ADMIN).
+   */
+  // Права не зависят от самой записи (мастер-флаг — ADMIN для любого скоупа),
+  // но параметр остаётся: предикат вызывается по записи, как и `canEditEntry`
+  // рядом, — берём `_`-префикс, иначе линт видит неиспользуемый аргумент.
+  const canManageEntry = (_entry: McpRegistryEntry): boolean => isAdmin
+  const isProjectEntry = (entry: McpRegistryEntry): boolean => entry.origin === 'project'
+  const canEditEntry = (entry: McpRegistryEntry): boolean => isAdmin && !isProjectEntry(entry)
 
   const handleMcpPolicySave = async () => {
     setMcpPolicySaving(true)
@@ -287,7 +301,8 @@ export const McpSettings = () => {
   }
 
   const handleToggleDefault = async (entry: McpRegistryEntry) => {
-    if (!canManageEntry(entry)) return
+    // PROP-146: у проектной записи флага `enabledByDefault` нет.
+    if (!canEditEntry(entry)) return
     try {
       await updateRegistryEntry(entry.id, { enabledByDefault: !entry.enabledByDefault })
     } catch {
@@ -521,6 +536,10 @@ export const McpSettings = () => {
           <div className="space-y-2 min-w-0" data-testid="mcp-registry-list">
             {registry.map((entry) => {
               const manageable = canManageEntry(entry)
+              const editable = canEditEntry(entry)
+              // PROP-146: `enabledByDefault` — свойство только instance-записей
+              // (сид новых проектов); у проектной записи флага нет.
+              const hasDefaultFlag = !isProjectEntry(entry)
               const masterEnabled = entry.enabled !== false
               return (
                 <div
@@ -563,8 +582,14 @@ export const McpSettings = () => {
                         ? `stdio: ${entry.config.command || '?'}`
                         : `${entry.config.type}: ${entry.config.url || '?'}`}
                       {entry.author?.username && ` · ${t('mcp.registry.author', { name: entry.author.username })}`}
-                      {entry.enabledByDefault && ` · ${t('mcp.autoEnabled')}`}
+                      {hasDefaultFlag && entry.enabledByDefault && ` · ${t('mcp.autoEnabled')}`}
                     </div>
+                    {/* PROP-146: проектные записи живут в скоупе проекта и правятся в его панели. */}
+                    {isProjectEntry(entry) && (
+                      <div className="text-xs text-muted-foreground/70 break-words">
+                        {t('mcp.registry.projectManagedInProject')}
+                      </div>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <label className="flex items-center gap-1" title={t('mcp.masterEnabledTitle')}>
@@ -576,35 +601,39 @@ export const McpSettings = () => {
                         ariaLabel={masterEnabled ? t('mcp.masterDisable') : t('mcp.masterEnable')}
                       />
                     </label>
-                    <label className="flex items-center gap-1" title={t('mcp.enabledByDefaultTitle')}>
-                      <span className="text-[0.625rem] text-muted-foreground">{t('mcp.defaultOnShort')}</span>
-                      <Toggle
-                        enabled={entry.enabledByDefault}
-                        disabled={!manageable}
-                        onToggle={() => handleToggleDefault(entry)}
-                        ariaLabel={entry.enabledByDefault ? t('mcp.disable') : t('mcp.enable')}
-                      />
-                    </label>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="shrink-0"
-                      onClick={() => editor.openEdit(entry)}
-                      disabled={!manageable}
-                      aria-label={t('mcp.edit')}
-                    >
-                      <Icon name="edit-2" className="size-4" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="shrink-0 hover:text-destructive"
-                      onClick={() => editor.setDeleteTarget(entry)}
-                      disabled={!manageable}
-                      aria-label={t('mcp.delete')}
-                    >
-                      <Icon name="delete-bin" className="size-4" />
-                    </Button>
+                    {hasDefaultFlag && (
+                      <label className="flex items-center gap-1" title={t('mcp.enabledByDefaultTitle')}>
+                        <span className="text-[0.625rem] text-muted-foreground">{t('mcp.defaultOnShort')}</span>
+                        <Toggle
+                          enabled={entry.enabledByDefault}
+                          disabled={!editable}
+                          onToggle={() => handleToggleDefault(entry)}
+                          ariaLabel={entry.enabledByDefault ? t('mcp.disable') : t('mcp.enable')}
+                        />
+                      </label>
+                    )}
+                    {editable && (
+                      <>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="shrink-0"
+                          onClick={() => editor.openEdit(entry)}
+                          aria-label={t('mcp.edit')}
+                        >
+                          <Icon name="edit-2" className="size-4" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="shrink-0 hover:text-destructive"
+                          onClick={() => editor.setDeleteTarget(entry)}
+                          aria-label={t('mcp.delete')}
+                        >
+                          <Icon name="delete-bin" className="size-4" />
+                        </Button>
+                      </>
+                    )}
                   </div>
                 </div>
               )

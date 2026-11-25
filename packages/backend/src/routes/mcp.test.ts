@@ -119,6 +119,8 @@ function createMockMcpManager(connected: boolean = false) {
     refreshServer: vi.fn(),
     setConfig: vi.fn(),
     setServerOrigins: vi.fn(),
+    // PROP-146: карта скоупов записей реестра (синхронизация менеджера).
+    setServerScopeIds: vi.fn(),
     setServerTrusts: vi.fn(),
     setServerAuthors: vi.fn(),
     setDefaultServers: vi.fn(),

@@ -1,4 +1,7 @@
 import { create } from 'zustand'
+// Подпуть `types`, а не корневой баррель: корень реэкспортирует `schemas`
+// (zod), и один value-импорт из него затягивал схемы в чанк сторов (+55 kB).
+import { MCP_PROJECT_STDIO_FORBIDDEN } from '@itphx/synth-shared/types'
 import type {
   McpNetworkPolicy,
   McpRegistryEntry,
@@ -14,7 +17,12 @@ import {
 import { i18nText } from '@/lib/i18n/text'
 
 interface McpStore {
-  /** ADR-071 §2.5: единый реестр MCP-серверов (instance + пользовательские). */
+  /**
+   * ADR-071 §2.5 / PROP-146: единый реестр MCP-серверов — instance-записи
+   * (`scopeId: null`) и записи проектов (`scopeId` = `projectId`). Сервер уже
+   * отфильтровал записи по видимости: клиентских фильтров по автору/скоупу нет
+   * (иначе правила разъезжались бы).
+   */
   registry: McpRegistryEntry[] | null
   loading: boolean
   error: string | null
@@ -87,6 +95,33 @@ interface McpStore {
 const DEFAULT_AVAILABILITY = { plan: false, act: true }
 
 /**
+ * Текст ошибки операции с реестром MCP.
+ *
+ * PROP-146: запрет `stdio` в проекте приходит машинным кодом
+ * (`MCP_PROJECT_STDIO_FORBIDDEN`) — показываем его понятным текстом, а не
+ * серверной строкой (она же уходит в журнал). Прочие ошибки — как есть
+ * (`base.fetchJSON` кладёт в `message` серверный текст, он уже локализован).
+ *
+ * Экспортируется для панелей, которые получают ошибку не из стора, а из
+ * редактора (`useMcpRegistryEditor.onError`): правило одно на всех.
+ */
+export function mcpRegistryErrorMessage(err: unknown, fallback: string): string {
+  if (
+    err !== null
+    && typeof err === 'object'
+    && (err as { code?: string }).code === MCP_PROJECT_STDIO_FORBIDDEN
+  ) {
+    return i18nText('mcp.error.projectStdioForbidden')
+  }
+  return err instanceof Error ? err.message : fallback
+}
+
+/** Текст ошибки по ключу словаря (для вызовов без исходной ошибки). */
+function mcpErrorText(err: unknown, fallbackKey: string): string {
+  return mcpRegistryErrorMessage(err, i18nText(fallbackKey))
+}
+
+/**
  * Область события шины `mcp.updated` — то, что нужно стору, чтобы разложить
  * изменение по адресатам: имя сервера и вид мутации стору не нужны (событие —
  * сигнал «перечитай»; конфиг сервера в payload не кладётся — там секреты).
@@ -157,6 +192,10 @@ export const useMcpStore = create<McpStore>((set, get) => ({
     void get().fetchRegistry()
   },
 
+  /**
+   * Создать запись реестра (PROP-146: `origin`/`projectId` — в самом payload).
+   * Instance-запись админ создаёт без `projectId`, проектная — с `projectId`.
+   */
   addRegistryEntry: async (input) => {
     set({ loading: true, error: null })
     try {
@@ -165,7 +204,7 @@ export const useMcpStore = create<McpStore>((set, get) => ({
       set({ registry: [...current, entry].sort((a, b) => a.name.localeCompare(b.name)), loading: false })
       return entry
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : i18nText('mcp.error.addServer'), loading: false })
+      set({ error: mcpErrorText(err, 'mcp.error.addServer'), loading: false })
       throw err
     }
   },
@@ -183,7 +222,7 @@ export const useMcpStore = create<McpStore>((set, get) => ({
       })
       return entry
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : i18nText('mcp.error.updateServer'), loading: false })
+      set({ error: mcpErrorText(err, 'mcp.error.updateServer'), loading: false })
       throw err
     }
   },

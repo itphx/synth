@@ -108,13 +108,6 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
     keywords: ['chat', 'messages', 'чат', 'сообщения'],
   },
   {
-    id: 'mcp',
-    group: 'personal',
-    labelKey: 'settings.category.mcp',
-    icon: 'tools',
-    keywords: ['mcp', 'servers', 'mcp-серверы'],
-  },
-  {
     id: 'skills',
     group: 'personal',
     labelKey: 'settings.category.skills',
@@ -817,13 +810,6 @@ export const SETTINGS_CATALOG: SettingsCatalogEntry[] = [
     sectionId: 'chat-scale',
     labelKey: 'chatSettings.chatScale.label',
     keywords: ['чат', 'масштаб чата', 'chat scale', 'zoom'],
-  },
-  {
-    id: 'mcp.user',
-    categoryId: 'mcp',
-    sectionId: 'mcp-user-main',
-    labelKey: 'mcp.user.title',
-    keywords: ['mcp', 'servers', 'http', 'mcp-серверы', 'серверы'],
   },
   {
     id: 'skills.user',

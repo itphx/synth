@@ -1,8 +1,8 @@
 import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
-import type { McpServerConfig, McpRegistryEntry, McpRegistryAuthor, McpRegistryOrigin, McpRegistryTrust, McpRemoteMode } from '@itphx/synth-shared';
-import { MCP_REGISTRY_SCHEMA_VERSION, generateId, nowISO, AsyncLock, atomicWrite, safeJsonParse, findForbiddenMcpSecretHeaders, mcpSecretHeaderErrorMessage, MCP_SECRET_HEADER_ERROR_CODE } from '@itphx/synth-shared';
-import type { McpRegistryRepository } from './ports/mcp-registry-repository.js';
+import type { McpServerConfig, McpRegistryEntry, McpRegistryEntryLike, McpRegistryAuthor, McpRegistryOrigin, McpRegistryTrust, McpRemoteMode } from '@itphx/synth-shared';
+import { MCP_REGISTRY_SCHEMA_VERSION, MCP_LEGACY_USER_ORIGIN, generateId, nowISO, AsyncLock, atomicWrite, safeJsonParse, findForbiddenMcpSecretHeaders, mcpSecretHeaderErrorMessage, MCP_SECRET_HEADER_ERROR_CODE, findMcpScopeViolation, mcpScopeImmutableMessage, MCP_SCOPE_IMMUTABLE, normalizeMcpRegistryEntry } from '@itphx/synth-shared';
+import type { McpRegistryManagerMaps, McpRegistryRepository } from './ports/mcp-registry-repository.js';
 import { warning } from '../logger.js';
 
 /**
@@ -62,6 +62,30 @@ export function stripMcpSecretHeaders(config: McpServerConfig, serverName: strin
   return { ...config, headers };
 }
 
+/**
+ * PROP-146: проверка правил скоупа записи при создании.
+ *
+ * `origin:'user'` (legacy, личные серверы) на записи нормализуется в `instance`:
+ * `user`-скоуп выведен из обращения (данные на диске/в БД читаются как instance).
+ *
+ * Бросает `McpRegistryValidationError` с машинным кодом:
+ * `MCP_PROJECT_STDIO_FORBIDDEN` / `MCP_PROJECT_SCOPE_REQUIRED` /
+ * `MCP_INSTANCE_SCOPE_FORBIDDEN`.
+ *
+ * Возвращает **нормализованную** пару `origin`/`scopeId`, которую пишут все
+ * backend'ы хранения (паритет файлового, memory и PG).
+ */
+export function assertMcpEntryScope(input: {
+  origin: McpRegistryOrigin | 'user';
+  scopeId?: string | null;
+  config?: McpServerConfig | null;
+}): { origin: McpRegistryOrigin; scopeId: string | null } {
+  const violation = findMcpScopeViolation(input);
+  if (violation) throw new McpRegistryValidationError(violation.code, violation.message);
+  const origin: McpRegistryOrigin = input.origin === 'project' ? 'project' : 'instance';
+  return { origin, scopeId: origin === 'project' ? (input.scopeId ?? null) : null };
+}
+
 export interface McpRegistryStoreConfig {
   dataDir: string;
 }
@@ -69,7 +93,14 @@ export interface McpRegistryStoreConfig {
 export interface AddMcpRegistryEntryInput {
   name: string;
   config: McpServerConfig;
-  origin: McpRegistryOrigin;
+  /**
+   * Скоуп записи (PROP-146). Legacy `'user'` допускается во входе (HTTP-слой и
+   * UI переводятся на `scopeId` отдельной задачей) и на записи нормализуется в
+   * `'instance'`.
+   */
+  origin: McpRegistryOrigin | 'user';
+  /** `projectId` для проектной записи; `null`/отсутствие — instance-запись. */
+  scopeId?: string | null;
   author?: McpRegistryAuthor | null;
   trust?: McpRegistryTrust;
   /** Системный мастер-флаг (дефолт `true`). */
@@ -91,7 +122,13 @@ export interface UpdateMcpRegistryEntryInput {
   /** PROP-125: режим доставки сервера в локальные сессии гибрида. */
   remoteMode?: McpRemoteMode;
   trust?: McpRegistryTrust;
-  origin?: McpRegistryOrigin;
+  /**
+   * PROP-146: скоуп записи неизменяем — правка `origin`/`scopeId` на другое
+   * значение отвергается (`MCP_SCOPE_IMMUTABLE`), иначе запись «переезжала» бы
+   * между скоупами в обход прав на создание.
+   */
+  origin?: McpRegistryOrigin | 'user';
+  scopeId?: string | null;
 }
 
 interface RegistryFile {
@@ -113,6 +150,9 @@ interface RegistryFile {
 export class McpRegistryStore implements McpRegistryRepository {
   private _lock = new AsyncLock();
 
+  /** PROP-146: отчёт о миграции `origin:'user'` → `instance` пишется один раз. */
+  private _legacyUserReported = false;
+
   constructor(private _config: McpRegistryStoreConfig) {}
 
   private _filePath(): string {
@@ -126,15 +166,31 @@ export class McpRegistryStore implements McpRegistryRepository {
       if (!parsed || !Array.isArray(parsed.entries)) {
         return { schemaVersion: MCP_REGISTRY_SCHEMA_VERSION, entries: [] };
       }
-      return {
+      const rawEntries = parsed.entries as McpRegistryEntryLike[];
+      const file: RegistryFile = {
         schemaVersion: parsed.schemaVersion ?? MCP_REGISTRY_SCHEMA_VERSION,
-        // ADR-071 §2.4: нормализация legacy-записей (без `enabled` — мастер включён).
-        entries: parsed.entries.map((e) => ({
-          ...e,
+        // ADR-071 §2.4 + PROP-146: нормализация legacy-записей (`enabled` нет —
+        // мастер включён; `origin:'user'` → `'instance'`, `scopeId` → `null`).
+        entries: rawEntries.map((e) => ({
+          ...normalizeMcpRegistryEntry(e),
           enabled: e.enabled !== false,
           enabledByDefault: e.enabledByDefault === true,
         })),
       };
+      // PROP-146: однократный отчёт ADMIN о миграции личных записей в instance.
+      // Файл перезаписывается сразу, поэтому записей `origin:'user'` в хранилище
+      // больше не остаётся и отчёт не повторяется. Значения секретов в лог не
+      // попадают — только имена серверов.
+      const legacy = rawEntries.filter((e) => e.origin === MCP_LEGACY_USER_ORIGIN);
+      if (legacy.length > 0 && !this._legacyUserReported) {
+        this._legacyUserReported = true;
+        warning(
+          'MCP',
+          `PROP-146: ${legacy.length} записей личного скоупа перенесены в instance (${legacy.map((e) => e.name).join(', ')})`,
+        );
+        await this._save(file);
+      }
+      return file;
     } catch {
       return { schemaVersion: MCP_REGISTRY_SCHEMA_VERSION, entries: [] };
     }
@@ -172,6 +228,8 @@ export class McpRegistryStore implements McpRegistryRepository {
     try {
       // ADR-105 (Ф3): plaintext-секрет в заголовках не принимается.
       assertNoMcpSecretHeaders(input.config);
+      // PROP-146: правила скоупа (instance ⇔ `scopeId: null`); legacy `user` → instance.
+      const scope = assertMcpEntryScope(input);
       const file = await this._load();
       if (file.entries.some((e) => e.name === input.name)) {
         throw new Error(`MCP-сервер "${input.name}" уже существует в реестре`);
@@ -182,9 +240,10 @@ export class McpRegistryStore implements McpRegistryRepository {
         id: input.id ?? generateId(),
         name: input.name,
         config: input.config,
-        origin: input.origin,
+        origin: scope.origin,
+        scopeId: scope.scopeId,
         author: input.author ?? null,
-        trust: input.trust ?? (input.origin === 'instance' ? 'builtin' : 'community'),
+        trust: input.trust ?? (scope.origin === 'instance' ? 'builtin' : 'community'),
         enabled: input.enabled ?? true,
         enabledByDefault: input.enabledByDefault ?? input.config.enabledByDefault ?? false,
         // PROP-125: режим доставки в локальные сессии гибрида (дефолт `auto`).
@@ -214,11 +273,21 @@ export class McpRegistryStore implements McpRegistryRepository {
         throw new Error(`MCP-сервер "${patch.name}" уже существует в реестре`);
       }
 
+      // PROP-146: скоуп записи неизменяем — никаких «переездов» instance ↔ project.
+      if (patch.origin !== undefined || patch.scopeId !== undefined) {
+        const nextOrigin: McpRegistryOrigin = (patch.origin ?? current.origin) === 'project' ? 'project' : 'instance';
+        const nextScopeId = nextOrigin === 'project' ? (patch.scopeId ?? current.scopeId) : null;
+        if (nextOrigin !== current.origin || nextScopeId !== current.scopeId) {
+          throw new McpRegistryValidationError(MCP_SCOPE_IMMUTABLE, mcpScopeImmutableMessage());
+        }
+      }
+
       const updated: McpRegistryEntry = {
         ...current,
         name: patch.name ?? current.name,
         config: patch.config ?? current.config,
-        origin: patch.origin ?? current.origin,
+        origin: current.origin,
+        scopeId: current.scopeId,
         trust: patch.trust ?? current.trust,
         enabled: patch.enabled ?? current.enabled,
         enabledByDefault: patch.enabledByDefault ?? current.enabledByDefault,
@@ -274,6 +343,8 @@ export class McpRegistryStore implements McpRegistryRepository {
           name,
           config,
           origin: 'instance',
+          // PROP-146: сид из `config.yaml` — записи инстанса.
+          scopeId: null,
           author: null,
           trust: 'builtin',
           enabled: config.enabled !== false,
@@ -300,12 +371,22 @@ export class McpRegistryStore implements McpRegistryRepository {
     return map;
   }
 
-  /** Карта origin для `McpManager.setServerOrigins` (имя → instance|user). */
+  /** Карта origin для `McpManager.setServerOrigins` (имя → instance|project). */
   async toOriginMap(): Promise<Record<string, McpRegistryOrigin>> {
     const entries = await this.list();
     const map: Record<string, McpRegistryOrigin> = {};
     for (const entry of entries) {
       map[entry.name] = entry.origin;
+    }
+    return map;
+  }
+
+  /** PROP-146: карта скоупов (имя → `projectId` | `null`) — видимость записи. */
+  async toScopeMap(): Promise<Record<string, string | null>> {
+    const entries = await this.list();
+    const map: Record<string, string | null> = {};
+    for (const entry of entries) {
+      map[entry.name] = entry.scopeId;
     }
     return map;
   }
@@ -332,7 +413,8 @@ export class McpRegistryStore implements McpRegistryRepository {
 
   /**
    * ADR-071 §2.4: instance-серверы, включённые по умолчанию (`enabledByDefault`)
-   * для `McpManager.setDefaultServers`. Пользовательские записи не входят.
+   * для `McpManager.setDefaultServers`. Проектные записи не входят: они уже
+   * принадлежат проекту (PROP-146).
    */
   async toDefaultServers(): Promise<string[]> {
     const entries = await this.list();
@@ -345,17 +427,11 @@ export class McpRegistryStore implements McpRegistryRepository {
    * ADR-071 §2.5: все карты для `McpManager` за одно чтение реестра (вместо
    * пяти независимых `list()` — readFile+parse+sort на каждую мутацию).
    */
-  async toManagerMaps(): Promise<{
-    servers: Record<string, McpServerConfig>;
-    origins: Record<string, McpRegistryOrigin>;
-    trusts: Record<string, McpRegistryTrust>;
-    authors: Record<string, McpRegistryAuthor>;
-    systemEnabled: Record<string, boolean>;
-    defaults: string[];
-  }> {
+  async toManagerMaps(): Promise<McpRegistryManagerMaps> {
     const entries = await this.list();
     const servers: Record<string, McpServerConfig> = {};
     const origins: Record<string, McpRegistryOrigin> = {};
+    const scopes: Record<string, string | null> = {};
     const trusts: Record<string, McpRegistryTrust> = {};
     const authors: Record<string, McpRegistryAuthor> = {};
     const systemEnabled: Record<string, boolean> = {};
@@ -363,11 +439,12 @@ export class McpRegistryStore implements McpRegistryRepository {
     for (const entry of entries) {
       servers[entry.name] = entry.config;
       origins[entry.name] = entry.origin;
+      scopes[entry.name] = entry.scopeId;
       trusts[entry.name] = entry.trust;
       systemEnabled[entry.name] = entry.enabled !== false;
       if (entry.author) authors[entry.name] = entry.author;
       if (entry.origin === 'instance' && entry.enabledByDefault) defaults.push(entry.name);
     }
-    return { servers, origins, trusts, authors, systemEnabled, defaults };
+    return { servers, origins, scopes, trusts, authors, systemEnabled, defaults };
   }
 }

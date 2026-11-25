@@ -33,7 +33,9 @@ function makeEntry(
     id: `mcp_${name}`,
     name,
     config: { type: 'http', url: 'https://93.184.216.34/mcp' },
-    origin: 'user',
+    // PROP-146: сервер, заведённый пользователем, — проектная запись.
+    origin: 'project',
+    scopeId: 'p1',
     author: { userId: 'u1', username: 'u1' },
     trust: 'community',
     enabled: true,
@@ -53,7 +55,8 @@ function makeRegistry(entries: McpRegistryEntry[] = []): FakeRegistry {
     add: vi.fn(async (input: {
       name: string;
       config: McpServerConfig;
-      origin: 'instance' | 'user';
+      origin: 'instance' | 'project';
+      scopeId?: string | null;
       author?: { userId: string; username: string } | null;
       trust?: 'builtin' | 'community';
       enabled?: boolean;
@@ -64,6 +67,7 @@ function makeRegistry(entries: McpRegistryEntry[] = []): FakeRegistry {
         name: input.name,
         config: input.config,
         origin: input.origin,
+        scopeId: input.scopeId ?? null,
         author: input.author ?? null,
         trust: input.trust ?? 'community',
         enabled: input.enabled ?? true,
@@ -94,6 +98,8 @@ function makeRegistry(entries: McpRegistryEntry[] = []): FakeRegistry {
     toManagerMaps: vi.fn(async () => ({
       servers: Object.fromEntries(reg.entries.map((entry) => [entry.name, entry.config])),
       origins: {},
+      // PROP-146: карта скоупов записей (null — instance-запись).
+      scopes: {},
       trusts: {},
       authors: {},
       systemEnabled: {},
@@ -114,6 +120,9 @@ function makeManager(status: 'connected' | 'error' | 'circuit-open' | 'disconnec
     getServerError: vi.fn(() => undefined),
     setConfig: vi.fn(),
     setServerOrigins: vi.fn(),
+    // PROP-146: менеджер получает карту скоупов записей реестра.
+    setServerScopeIds: vi.fn(),
+    getServerScopeId: vi.fn(() => null),
     setServerTrusts: vi.fn(),
     setServerAuthors: vi.fn(),
     setDefaultServers: vi.fn(),
@@ -159,11 +168,22 @@ function makeCtx(opts: {
     }),
     saveSession: vi.fn(async () => {}),
   } as unknown as SessionManager;
+  const defaultProject = project();
+  /**
+   * Проектный источник в фейке знает только `p1` (PROP-146): `load('p2')` — null,
+   * иначе проверка права редактирования проекта всегда бы проходила.
+   */
+  const projectById = (id: string): Project | null => {
+    const target = opts.project ?? defaultProject;
+    if (target.id === id) return target;
+    return id === 'p1' ? defaultProject : null;
+  };
   const projectStore = {
-    load: vi.fn(async () => opts.project ?? null),
-    mutate: vi.fn(async (_id: string, fn: (p: Project) => void) => {
-      if (opts.project) fn(opts.project);
-      return opts.project ?? null;
+    load: vi.fn(async (id: string) => projectById(id)),
+    mutate: vi.fn(async (id: string, fn: (p: Project) => void) => {
+      const target = projectById(id) ?? defaultProject;
+      fn(target);
+      return target;
     }),
   } as unknown as ProjectStoreContract;
   const principal = opts.principal ?? { userId: 'u1', roles: ['USER'] };
@@ -244,7 +264,7 @@ describe('synth_mcp_add (Workstream A2)', () => {
   it('user HTTP + policy deny → ошибка сети', async () => {
     const result = await synthMcpAddTool.execute(
       { name: 'srv', config: { type: 'http', url: 'http://127.0.0.1:3000/mcp' } },
-      makeCtx({ registry: makeRegistry(), manager: makeManager() }),
+      makeCtx({ registry: makeRegistry(), manager: makeManager(), session: session() }),
     );
     expect(result.isError).toBe(true);
     expect(result.metadata?.i18n).toMatchObject({ key: 'instance.mcp.network_denied' });
@@ -254,31 +274,33 @@ describe('synth_mcp_add (Workstream A2)', () => {
     const registry = makeRegistry();
     const header = await synthMcpAddTool.execute(
       { name: 'srv', config: { type: 'http', url: 'https://93.184.216.34/mcp', headers: { authorization: 'Bearer SECRET' } } },
-      makeCtx({ registry, manager: makeManager() }),
+      makeCtx({ registry, manager: makeManager(), session: session() }),
     );
     expect(header.isError).toBe(true);
     expect(header.metadata?.i18n).toMatchObject({ key: 'instance.mcp.secret_header' });
 
     const credential = await synthMcpAddTool.execute(
       { name: 'srv', config: { type: 'http', url: 'https://93.184.216.34/mcp', auth: { kind: 'credential', credentialId: 'c1' } } },
-      makeCtx({ registry, manager: makeManager() }),
+      makeCtx({ registry, manager: makeManager(), session: session() }),
     );
     expect(credential.isError).toBe(true);
     expect(credential.metadata?.i18n).toMatchObject({ key: 'instance.mcp.credential_unsupported' });
     expect(registry.add).not.toHaveBeenCalled();
   });
 
-  it('успех: registry.add + sync, сервер не включён в сессию', async () => {
+  it('успех: registry.add + sync, проектная запись проекта сессии', async () => {
     const registry = makeRegistry();
     const manager = makeManager();
     const result = await synthMcpAddTool.execute(
       { name: 'srv', config: httpConfig },
-      makeCtx({ registry, manager }),
+      makeCtx({ registry, manager, session: session() }),
     );
     expect(result.isError).toBeUndefined();
     expect(registry.add).toHaveBeenCalledWith(expect.objectContaining({
       name: 'srv',
-      origin: 'user',
+      // PROP-146: пользовательская запись — проектная (проект сессии разговора).
+      origin: 'project',
+      scopeId: 'p1',
       trust: 'community',
       author: { userId: 'u1', username: 'u1' },
       enabled: true,
@@ -287,11 +309,35 @@ describe('synth_mcp_add (Workstream A2)', () => {
     expect((manager as unknown as { setConfig: ReturnType<typeof vi.fn> }).setConfig).toHaveBeenCalled();
     expect(result.metadata).toMatchObject({
       name: 'srv',
-      origin: 'user',
+      origin: 'project',
       enabled: true,
       enabled_by_default: false,
       enabled_for_session: false,
     });
+  });
+
+  it('без проектного контекста не-админ создать не может (PROP-146)', async () => {
+    const registry = makeRegistry();
+    const ctx = makeCtx({ registry, manager: makeManager() });
+    // Сессии нет — projectId неоткуда взять.
+    (ctx.extra as { sessionManager?: unknown }).sessionManager = {
+      getSession: vi.fn(async () => null),
+      getSessionMeta: vi.fn(async () => null),
+    };
+    const result = await synthMcpAddTool.execute({ name: 'srv', config: httpConfig }, ctx);
+    expect(result.isError).toBe(true);
+    expect(registry.add).not.toHaveBeenCalled();
+  });
+
+  it('projectId чужого проекта → отказ (нет права редактирования)', async () => {
+    const registry = makeRegistry();
+    const result = await synthMcpAddTool.execute(
+      { name: 'srv', config: httpConfig, projectId: 'p2' },
+      makeCtx({ registry, manager: makeManager(), session: session() }),
+    );
+    expect(result.isError).toBe(true);
+    expect(result.metadata?.i18n).toMatchObject({ key: 'instance.mcp.project_forbidden' });
+    expect(registry.add).not.toHaveBeenCalled();
   });
 });
 
@@ -502,8 +548,8 @@ describe('synth_mcp_reconnect (Workstream A2)', () => {
     });
   });
 
-  it('невидимая чужая запись → not found, refreshServer не вызывается', async () => {
-    const entry = makeEntry({ name: 'srv', author: { userId: 'u2', username: 'bob' } });
+  it('невидимая запись чужого проекта → not found, refreshServer не вызывается', async () => {
+    const entry = makeEntry({ name: 'srv', scopeId: 'p2', author: { userId: 'u2', username: 'bob' } });
     const registry = makeRegistry([entry]);
     const manager = makeManager('connected');
     const result = await synthMcpReconnectTool.execute(
@@ -535,7 +581,7 @@ describe('write-тулы MCP не возвращают секреты', () => {
         name: 'srv',
         config: { type: 'http', url: 'https://93.184.216.34/mcp', env: { SECRET_ENV: 'SECRET-VALUE' } },
       },
-      makeCtx({ registry, manager: makeManager() }),
+      makeCtx({ registry, manager: makeManager(), session: session() }),
     );
     expect(result.isError).toBeUndefined();
     const serialized = JSON.stringify(result);
@@ -665,7 +711,8 @@ describe('instance/stdio MCP — ADMIN, не LEAD', () => {
  *
  * Проверяется: событие публикуется **после** успешной мутации (add/update/
  * remove/enable уровня инстанса), без шины в `extra` тулы работают как раньше,
- * а в payload нет конфига сервера — `env`/`headers`/`auth` содержат секреты
+ * в payload есть `scopeId` записи (PROP-146: `null` — instance, `projectId` —
+ * проектная), а конфига сервера нет — `env`/`headers`/`auth` содержат секреты
  * (инвариант 13 `AGENTS.md`).
  */
 describe('событие `mcp.updated` (write-тулы MCP)', () => {
@@ -684,18 +731,34 @@ describe('событие `mcp.updated` (write-тулы MCP)', () => {
 
   const ADMIN = { userId: 'admin', roles: ['ADMIN'] };
 
-  it('add публикует { name, action: add } в инстансный канал', async () => {
+  it('add публикует { name, action: add, scopeId } в инстансный канал', async () => {
     const registry = makeRegistry();
     const bus = makeBus();
     const result = await synthMcpAddTool.execute(
       { name: 'srv', config: httpConfig },
-      makeCtx({ registry, manager: makeManager(), eventBus: bus as unknown as EventBus }),
+      makeCtx({ registry, manager: makeManager(), session: session(), eventBus: bus as unknown as EventBus }),
     );
     expect(result.isError).toBeUndefined();
-    expect(bus.instanceEvents).toEqual([{ type: 'mcp.updated', data: { action: 'add', name: 'srv' } }]);
+    // PROP-146: запись ушла в проект сессии разговора — в событии его id.
+    expect(bus.instanceEvents).toEqual([
+      { type: 'mcp.updated', data: { action: 'add', name: 'srv', scopeId: 'p1' } },
+    ]);
   });
 
-  it('update публикует action: update', async () => {
+  it('instance-запись (ADMIN) → в событии scopeId: null (PROP-146)', async () => {
+    const registry = makeRegistry();
+    const bus = makeBus();
+    const result = await synthMcpAddTool.execute(
+      { name: 'srv', config: httpConfig, origin: 'instance' },
+      makeCtx({ registry, manager: makeManager(), principal: ADMIN, eventBus: bus as unknown as EventBus }),
+    );
+    expect(result.isError).toBeUndefined();
+    expect(bus.instanceEvents).toEqual([
+      { type: 'mcp.updated', data: { action: 'add', name: 'srv', scopeId: null } },
+    ]);
+  });
+
+  it('update публикует action: update со scopeId записи', async () => {
     const entry = makeEntry({ name: 'srv', author: { userId: 'u1', username: 'u1' } });
     const registry = makeRegistry([entry]);
     const bus = makeBus();
@@ -704,10 +767,12 @@ describe('событие `mcp.updated` (write-тулы MCP)', () => {
       makeCtx({ registry, manager: makeManager(), eventBus: bus as unknown as EventBus }),
     );
     expect(result.isError).toBeUndefined();
-    expect(bus.instanceEvents).toEqual([{ type: 'mcp.updated', data: { action: 'update', name: 'srv' } }]);
+    expect(bus.instanceEvents).toEqual([
+      { type: 'mcp.updated', data: { action: 'update', name: 'srv', scopeId: 'p1' } },
+    ]);
   });
 
-  it('remove публикует action: remove', async () => {
+  it('remove публикует action: remove со scopeId записи', async () => {
     const entry = makeEntry({ name: 'srv', author: { userId: 'u1', username: 'u1' } });
     const registry = makeRegistry([entry]);
     const bus = makeBus();
@@ -716,7 +781,9 @@ describe('событие `mcp.updated` (write-тулы MCP)', () => {
       makeCtx({ registry, manager: makeManager(), eventBus: bus as unknown as EventBus }),
     );
     expect(result.isError).toBeUndefined();
-    expect(bus.instanceEvents).toEqual([{ type: 'mcp.updated', data: { action: 'remove', name: 'srv' } }]);
+    expect(bus.instanceEvents).toEqual([
+      { type: 'mcp.updated', data: { action: 'remove', name: 'srv', scopeId: 'p1' } },
+    ]);
   });
 
   it('enable уровня инстанса публикует action: enable со scope: instance', async () => {
@@ -754,7 +821,7 @@ describe('событие `mcp.updated` (write-тулы MCP)', () => {
     const registry = makeRegistry();
     const added = await synthMcpAddTool.execute(
       { name: 'srv', config: httpConfig },
-      makeCtx({ registry, manager: makeManager() }),
+      makeCtx({ registry, manager: makeManager(), session: session() }),
     );
     expect(added.isError).toBeUndefined();
 
@@ -774,7 +841,7 @@ describe('событие `mcp.updated` (write-тулы MCP)', () => {
         name: 'srv',
         config: { type: 'http', url: 'https://93.184.216.34/mcp', env: { SECRET_ENV: 'SECRET-VALUE' } },
       },
-      makeCtx({ registry, manager: makeManager(), eventBus: bus as unknown as EventBus }),
+      makeCtx({ registry, manager: makeManager(), session: session(), eventBus: bus as unknown as EventBus }),
     );
     expect(result.isError).toBeUndefined();
     const serialized = JSON.stringify(bus.instanceEvents);
@@ -784,6 +851,6 @@ describe('событие `mcp.updated` (write-тулы MCP)', () => {
     expect(serialized).not.toContain('"headers"');
     expect(serialized).not.toContain('"env"');
     const [event] = bus.instanceEvents;
-    expect(Object.keys(event!.data).sort()).toEqual(['action', 'name']);
+    expect(Object.keys(event!.data).sort()).toEqual(['action', 'name', 'scopeId']);
   });
 });

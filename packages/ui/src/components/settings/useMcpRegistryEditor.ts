@@ -23,8 +23,12 @@ export interface UseMcpRegistryEditorOptions {
   addEntry: (input: McpRegistryEditorInput) => Promise<unknown>
   updateEntry: (id: string, input: McpRegistryEditorInput) => Promise<unknown>
   deleteEntry: (id: string) => Promise<unknown>
-  /** Ошибка сохранения/удаления; уже локализованный текст. */
-  onError?: (message: string) => void
+  /**
+   * Ошибка сохранения/удаления; текст уже локализован. Второй аргумент —
+   * исходная ошибка: вызывающему бывает нужен её машинный код (PROP-146:
+   * `MCP_PROJECT_STDIO_FORBIDDEN` показывается понятным текстом).
+   */
+  onError?: (message: string, error?: unknown) => void
   /** Вызывается при открытии формы (сброс внешнего состояния, напр. результата теста). */
   onOpen?: () => void
   /** Вызывается при закрытии формы. */
@@ -34,8 +38,8 @@ export interface UseMcpRegistryEditorOptions {
 /**
  * Общая логика редактирования реестра MCP (ADR-071): состояние формы
  * (`__new__`/id), add/edit/save/delete и цель подтверждения удаления.
- * Используется админской (`McpSettings`) и пользовательской (`McpUserSettings`)
- * панелями, чтобы не дублировать каркас.
+ * Используется панелями реестра (PROP-146: instance-записи — `McpSettings`,
+ * проектные — `ProjectMcpBlock`), чтобы не дублировать каркас.
  */
 export function useMcpRegistryEditor({
   addEntry,
@@ -103,7 +107,7 @@ export function useMcpRegistryEditor({
       }
       closeForm()
     } catch (err) {
-      onError?.(err instanceof Error ? err.message : 'unknown')
+      onError?.(err instanceof Error ? err.message : 'unknown', err)
     } finally {
       setSavingForm(false)
     }
@@ -114,7 +118,7 @@ export function useMcpRegistryEditor({
     try {
       await deleteEntry(deleteTarget.id)
     } catch (err) {
-      onError?.(err instanceof Error ? err.message : 'unknown')
+      onError?.(err instanceof Error ? err.message : 'unknown', err)
     }
     setDeleteTarget(null)
   }

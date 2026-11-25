@@ -120,8 +120,15 @@ export class McpManager {
   private _networkPolicy: McpNetworkPolicy | undefined;
   /** Живой резолвер политики (читается при подключении/probe; live без рестарта). */
   private _networkPolicyResolver: (() => Promise<McpNetworkPolicy>) | undefined;
-  /** ADR-071 §2.5: origin серверов; сетевая политика применяется только к `user`. */
+  /** ADR-071 §2.5: origin серверов (сетевая политика применяется не к `instance`). */
   private _serverOrigins = new Map<string, McpRegistryOrigin>();
+  /**
+   * PROP-146: скоуп записей реестра (`null` — instance-запись, `projectId` —
+   * проектная). Управляет **видимостью** записи в резолве скоупа
+   * (`engine/mcp/scope.ts`): проектный сервер попадает только в сессии своего
+   * проекта. Ключом соединений остаётся имя (оно глобально уникально).
+   */
+  private _serverScopeIds = new Map<string, string | null>();
   /** ADR-071 §2.5: trust записей реестра (builtin|community) для отображения. */
   private _serverTrusts = new Map<string, McpRegistryTrust>();
   /** ADR-071 §2.5: авторы записей реестра (имя → автор) для отображения. */
@@ -628,6 +635,30 @@ export class McpManager {
     return this._serverOrigins.get(name) ?? 'instance';
   }
 
+  /**
+   * PROP-146: скоупы записей реестра (имя → `projectId` | `null`).
+   *
+   * Карта нужна резолву скоупа сессии: проектная запись видна только в рамках
+   * своего проекта. Серверы исполнителя/гибрида (runtime-записи) в карте
+   * отсутствуют — они system-level.
+   */
+  setServerScopeIds(scopes: Record<string, string | null>): void {
+    this._serverScopeIds = new Map(Object.entries(scopes));
+  }
+
+  /**
+   * PROP-146: скоуп записи реестра (`null` — instance-запись или runtime-сервер,
+   * `projectId` — проектная запись).
+   */
+  getServerScopeId(name: string): string | null {
+    return this._serverScopeIds.get(name) ?? null;
+  }
+
+  /** PROP-146: проектная ли запись реестра (принадлежит проекту, не инстансу). */
+  isServerProjectScoped(name: string): boolean {
+    return this.getServerScopeId(name) !== null;
+  }
+
   /** ADR-071 §2.5: trust записей реестра (по умолчанию `builtin`). */
   setServerTrusts(trusts: Record<string, McpRegistryTrust>): void {
     this._serverTrusts = new Map(Object.entries(trusts));
@@ -682,14 +713,17 @@ export class McpManager {
   }
 
   /**
-   * ADR-071 §2.3.1: проверка пользовательского (`origin: 'user'`) HTTP-сервера по
-   * сетевой политике перед подключением. `stdio` и instance-серверы не
-   * проверяются (RCE-риск и приватные сети инстанса регулируются иначе).
+   * ADR-071 §2.3.1: проверка HTTP-сервера, заведённого пользователем (legacy
+   * `origin:'user'`, с PROP-146 — проектная запись), по сетевой политике перед
+   * подключением. `stdio` и instance-серверы не проверяются (RCE-риск и
+   * приватные сети инстанса регулируются иначе).
    */
   private async _assertNetworkAllowed(name: string, config: McpServerConfig): Promise<void> {
     if (!isHttpMcpConfig(config)) return;
-    // instance/stdio — доверенные (RCE/приватные сети инстанса регулируются иначе).
-    if (this._serverOrigins.get(name) !== 'user') return;
+    // instance/stdio — доверенные (RCE/приватные сети инстанса регулируются иначе);
+    // сервер без записи в карте origin (серверы исполнителя/гибрида) не проверяется.
+    const origin = this._serverOrigins.get(name);
+    if (origin === undefined || origin === 'instance') return;
     if (!config.url) {
       throw new Error(`MCP-сервер "${name}" (${config.type}) не содержит url`);
     }
@@ -743,11 +777,27 @@ export class McpManager {
     }
   }
 
-  getConfiguredServers(): Array<{ name: string; config: McpServerConfig; connected: boolean }> {
+  /**
+   * Настроенные серверы со статусом подключения.
+   *
+   * PROP-146: в описании записи отдаются `origin` и `scopeId` — по ним API/UI
+   * отличают проектную запись реестра от instance-записи (и знают, чей это
+   * проект). Сам снимок остаётся сводным: конфиг сервера не маскируется здесь,
+   * это делает роут выдачи (ADR-071 §2.5, PROP-146 фаза 0).
+   */
+  getConfiguredServers(): Array<{
+    name: string;
+    config: McpServerConfig;
+    connected: boolean;
+    origin: McpRegistryOrigin;
+    scopeId: string | null;
+  }> {
     return Object.entries(this._config).map(([name, config]) => ({
       name,
       config,
       connected: this._servers.has(name) && this._servers.get(name)!.client.isConnected,
+      origin: this.getServerOrigin(name),
+      scopeId: this.getServerScopeId(name),
     }));
   }
 

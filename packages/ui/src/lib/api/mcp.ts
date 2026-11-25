@@ -3,6 +3,7 @@
 import type {
   McpNetworkPolicy,
   McpRegistryEntry,
+  McpRegistryOrigin,
   McpRemoteMode,
   McpServerConfig,
   McpServerEffective,
@@ -38,19 +39,36 @@ export interface McpSettingsPayload {
   servers: Record<string, McpServerToolsSettings>
 }
 
-/** ADR-071 §2.5: тело добавления записи реестра MCP. */
+/** ADR-071 §2.5 / PROP-146: тело добавления записи реестра MCP. */
 export interface McpRegistryAddInput {
   name: string
   config: McpServerConfig
   /** Системный мастер-флаг (hard-gate): `false` — сервер недоступен нигде. */
   enabled?: boolean
   enabledByDefault?: boolean
-  origin?: 'instance' | 'user'
+  /**
+   * PROP-146: скоуп записи. Личного `user`-скоупа больше нет:
+   * - `instance` — общая запись инстанса, создаёт только ADMIN (без `projectId`);
+   * - `project` — запись проекта: нужен `projectId` и право редактирования
+   *   проекта; `stdio` в проекте запрещён (`MCP_PROJECT_STDIO_FORBIDDEN`).
+   *
+   * Не указан — сервер решает по правам (ADMIN получает instance-запись,
+   * остальным нужен явный проектный контекст).
+   */
+  origin?: McpRegistryOrigin
+  /** PROP-146: проект проектной записи (обязателен при `origin: 'project'`). */
+  projectId?: string
   /** PROP-125: режим доставки сервера в локальные сессии гибрида. */
   remoteMode?: McpRemoteMode
 }
 
-/** ADR-071 §2.5: тело обновления записи реестра MCP. */
+/**
+ * ADR-071 §2.5 / PROP-146: тело обновления записи реестра MCP.
+ *
+ * Скоупа (`origin`/`scopeId`) здесь нет осознанно: он задаётся при создании и
+ * неизменяем — иначе правка тихо меняла бы видимость записи (сервер отвечает
+ * `MCP_SCOPE_IMMUTABLE`).
+ */
 export interface McpRegistryUpdateInput {
   name?: string
   config?: McpServerConfig

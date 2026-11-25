@@ -480,10 +480,45 @@ describe('McpManager', () => {
     expect(servers[0]!.name).toBe('new-srv');
   });
 
+  describe('PROP-146: скоупы записей реестра', () => {
+    it('setServerScopeIds/getServerScopeId: null — instance, id — проектная запись', () => {
+      manager.setServerScopeIds({ 'instance-srv': null, 'team-srv': 'proj-1' });
+
+      expect(manager.getServerScopeId('instance-srv')).toBeNull();
+      expect(manager.getServerScopeId('team-srv')).toBe('proj-1');
+      // Неизвестный сервер — не проектная запись (fail-safe: instance-уровень).
+      expect(manager.getServerScopeId('unknown')).toBeNull();
+    });
+
+    it('isServerProjectScoped различает проектную и instance-запись', () => {
+      manager.setServerScopeIds({ 'instance-srv': null, 'team-srv': 'proj-1' });
+
+      expect(manager.isServerProjectScoped('team-srv')).toBe(true);
+      expect(manager.isServerProjectScoped('instance-srv')).toBe(false);
+      expect(manager.isServerProjectScoped('unknown')).toBe(false);
+    });
+
+    it('getConfiguredServers отдаёт origin и scopeId записи', () => {
+      manager.setConfig({ 'instance-srv': makeStdioConfig(), 'team-srv': makeStdioConfig() });
+      manager.setServerOrigins({ 'instance-srv': 'instance', 'team-srv': 'project' });
+      manager.setServerScopeIds({ 'instance-srv': null, 'team-srv': 'proj-1' });
+
+      const servers = new Map(manager.getConfiguredServers().map((s) => [s.name, s]));
+      expect(servers.get('instance-srv')).toMatchObject({ origin: 'instance', scopeId: null });
+      expect(servers.get('team-srv')).toMatchObject({ origin: 'project', scopeId: 'proj-1' });
+    });
+
+    it('без карты скоупов (реестр не подключён) все серверы — instance', () => {
+      expect(manager.getServerScopeId('test-server')).toBeNull();
+      expect(manager.isServerProjectScoped('test-server')).toBe(false);
+      expect(manager.getConfiguredServers()[0]).toMatchObject({ origin: 'instance', scopeId: null });
+    });
+  });
+
   describe('сетевая политика (ADR-071 §2.3.1)', () => {
     it('connectServer блокирует пользовательский приватный HTTP при deny', async () => {
       manager.setConfig({ 'http-srv': { type: 'sse', url: 'http://10.0.0.5/mcp' } });
-      manager.setServerOrigins({ 'http-srv': 'user' });
+      manager.setServerOrigins({ 'http-srv': 'project' });
       manager.setNetworkPolicy({ mode: 'deny', list: ['10.0.0.0/8'] });
       await expect(manager.connectServer('http-srv')).rejects.toThrow('сетевой политикой');
       expect(mockClientConnect).not.toHaveBeenCalled();
@@ -492,7 +527,7 @@ describe('McpManager', () => {
     it('connectServer подключает пользовательский HTTP при allow-политике', async () => {
       mockClientConnected = true;
       manager.setConfig({ 'http-srv': { type: 'sse', url: 'http://10.0.0.5/mcp' } });
-      manager.setServerOrigins({ 'http-srv': 'user' });
+      manager.setServerOrigins({ 'http-srv': 'project' });
       manager.setNetworkPolicy({ mode: 'allow', list: ['10.0.0.0/8'] });
       await manager.connectServer('http-srv');
       expect(mockClientConnect).toHaveBeenCalled();
@@ -509,7 +544,7 @@ describe('McpManager', () => {
 
     it('stdio не проверяется сетевой политикой', async () => {
       mockClientConnected = true;
-      manager.setServerOrigins({ 'test-server': 'user' });
+      manager.setServerOrigins({ 'test-server': 'project' });
       manager.setNetworkPolicy({ mode: 'deny', list: ['10.0.0.0/8'] });
       await manager.connectServer('test-server');
       expect(mockClientConnect).toHaveBeenCalled();
@@ -517,7 +552,7 @@ describe('McpManager', () => {
 
     it('fail-closed: пользовательский HTTP без доступной политики не подключается', async () => {
       manager.setConfig({ 'http-srv': { type: 'sse', url: 'http://10.0.0.5/mcp' } });
-      manager.setServerOrigins({ 'http-srv': 'user' });
+      manager.setServerOrigins({ 'http-srv': 'project' });
       // Ни статической политики, ни резолвера — проверять нечем.
       await expect(manager.connectServer('http-srv')).rejects.toThrow(/egress-политика недоступна/);
       expect(mockClientConnect).not.toHaveBeenCalled();
@@ -525,7 +560,7 @@ describe('McpManager', () => {
 
     it('probeServer блокирует пользовательский приватный HTTP при deny', async () => {
       manager.setConfig({ 'http-srv': { type: 'sse', url: 'http://10.0.0.5/mcp' } });
-      manager.setServerOrigins({ 'http-srv': 'user' });
+      manager.setServerOrigins({ 'http-srv': 'project' });
       manager.setNetworkPolicy({ mode: 'deny', list: ['10.0.0.0/8'] });
       await expect(manager.probeServer('http-srv')).rejects.toThrow('сетевой политикой');
     });

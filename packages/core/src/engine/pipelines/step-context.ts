@@ -73,6 +73,12 @@ export interface PipelineMcpManagerLike {
   getConfig(): Record<string, unknown>;
   /** Происхождение записи реестра (`instance` — системный уровень). */
   getServerOrigin(name: string): McpRegistryOrigin;
+  /**
+   * PROP-146: скоуп записи реестра (`null` — instance-запись, `projectId` —
+   * проектная). Не задан — шаг считает все записи instance-уровня
+   * (совместимость с моками).
+   */
+  getServerScopeId?(name: string): string | null;
   /** Системный мастер-флаг записи реестра (`McpRegistryEntry.enabled`). */
   isServerSystemEnabled(name: string): boolean;
   /** ADR-077 (шаг B2): сервер поднят пулом исполнителей (system-level runtime). */
@@ -272,6 +278,10 @@ function resolveAgent(
 /**
  * MCP-скоуп шага (ADR-071): система + проект, без сессионного снапшота.
  * Менеджер MCP не задан — MCP-тулов у шага нет (пустой скоуп).
+ *
+ * PROP-146: проектные записи реестра (`scopeId` = id проекта шага) доступны без
+ * записи в `project.mcp.enabled`, записи чужих проектов в набор не попадают;
+ * шаг без проекта видит только instance-записи.
  */
 function resolveMcpDecisions(
   manager: PipelineMcpManagerLike | null | undefined,
@@ -282,10 +292,11 @@ function resolveMcpDecisions(
   const servers = Object.keys(config).map((name) => ({
     name,
     origin: manager.getServerOrigin(name),
+    scopeId: manager.getServerScopeId?.(name) ?? null,
     systemEnabled: manager.isServerSystemEnabled(name),
     ...(manager.isExecutorServer?.(name) === true ? { executor: true } : {}),
   }));
-  return resolveMcpProjectScope(servers, project?.mcp);
+  return resolveMcpProjectScope(servers, project);
 }
 
 /**

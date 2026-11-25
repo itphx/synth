@@ -1379,6 +1379,14 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       const project = await projectStore.load(projectId);
       return project ? projectAccess.canEditProjectContent(c as never, project, user.id) : false;
     },
+    // PROP-146: видимость проектных записей реестра — по праву чтения проекта
+    // (владелец/участник/грант/LEAD/ADMIN; VIEWER читает, но не правит).
+    canReadProject: async (c, projectId) => {
+      const user = c.get('user') as { id?: string } | undefined;
+      if (!user?.id) return false;
+      const project = await projectStore.load(projectId);
+      return project ? projectAccess.canReadProject(c as never, project, user.id) : false;
+    },
   }));
 
   // ADR-105 (Ф4): HTTP-контур слоя внешних доступов. Managed RBAC:

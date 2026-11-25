@@ -57,6 +57,13 @@ const G_TERMINAL =
   'terminal-project-role (read=canReadProject, write=canEditProjectContent): core src/server/routes/terminals.ts (terminalGuard)';
 const G_MCP_SESSION =
   'session-owner|ADMIN: core src/server/routes/mcp-registry.ts (sessionOwnerGuard)';
+/**
+ * PROP-146: запись реестра — instance (только ADMIN/installer-ключ) или
+ * проектная (право редактирования проекта). Авторство записи прав больше **не**
+ * даёт — правило живёт в core-фабрике (`canManageEntry`).
+ */
+const G_MCP_REGISTRY_ENTRY =
+  'admin-or-installer | project-edit (instance — только ADMIN/installer, проектная — право редактирования проекта; авторство прав не даёт): core src/server/routes/mcp-registry.ts (canManageEntry)';
 const G_OWNER = 'owner-only (только свои записи): core src/server/routes/{identities,oauth}.ts';
 const G_AUTH = 'auth: requireAuth (ресурс инстанса — владельца у записи нет)';
 const G_ADMIN = 'admin: requirePermission("ADMIN")';
@@ -84,6 +91,7 @@ const OWNERSHIP_GUARDS = new Set<string>([
   G_TIMER_PROJECT,
   G_TERMINAL,
   G_MCP_SESSION,
+  G_MCP_REGISTRY_ENTRY,
   G_OWNER,
 ]);
 
@@ -371,7 +379,10 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   r('GET', '/api/v2/maintenance/backups/:name/download', G_ADMIN, [403]),
   r('DELETE', '/api/v2/maintenance/backups/:name', G_ADMIN, [403]),
 
-  // --- MCP (ADR-071/ADR-125) ---
+  // --- MCP (ADR-071/ADR-125, PROP-146) ---
+  // Чтение сервера/его инструментов — auth + видимость записи: проектная
+  // запись чужого проекта отдаётся как 404 (существование не раскрываем),
+  // поэтому у чужого USER допустим только 404.
   r('GET', '/api/v2/mcp/servers/:name', G_AUTH, [404]),
   r('GET', '/api/v2/mcp/servers/:name/tools', G_AUTH, [404]),
   r('PUT', '/api/v2/mcp/servers/:name', G_ADMIN_OR_SCOPE, [403], { body: {} }),
@@ -385,9 +396,11 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   // `core src/server/routes/mcp-registry.ts` по результатам этой переписи.
   r('GET', '/api/v2/mcp/session/:sessionId', G_MCP_SESSION, [404]),
   r('PUT', '/api/v2/mcp/session/:sessionId', G_MCP_SESSION, [404], { body: {} }),
-  // Реестр: мутации — автор записи или ADMIN (неизвестный id → 404 до роли).
-  r('PUT', '/api/v2/mcp/registry/:id', 'admin-or-author: core src/server/routes/mcp-registry.ts', [404], { body: {} }),
-  r('DELETE', '/api/v2/mcp/registry/:id', 'admin-or-author: core src/server/routes/mcp-registry.ts', [404]),
+  // Реестр: мутации — instance — ADMIN/installer-ключ, проектная — право
+  // редактирования проекта (PROP-146; «автор записи» права не даёт).
+  // Неизвестный id → 404 до проверки права.
+  r('PUT', '/api/v2/mcp/registry/:id', G_MCP_REGISTRY_ENTRY, [404], { body: {} }),
+  r('DELETE', '/api/v2/mcp/registry/:id', G_MCP_REGISTRY_ENTRY, [404]),
   // Relay (ADR-125): stateless JSON-режим — GET/DELETE не поддерживаются (405);
   // POST требует auth (+ scope `mcp:invoke` для service-key).
   r('GET', '/api/v2/mcp/relay/:name', G_AUTH, [405]),
@@ -753,5 +766,75 @@ describe('API v2: перепись доступа (route access census)', () => 
       body: JSON.stringify({ mcpServers: [] }),
     }, strangerKey);
     expect(deniedWrite.status).toBe(403);
+  });
+
+  // -------------------------------------------------------------------------
+  // 7. PROP-146: проектная запись реестра MCP (новое правило видимости/мутации)
+  //    Перепись выше видит только «несуществующую» запись (404), поэтому
+  //    правило проекта проверяется на реальной записи: видимость — право
+  //    чтения проекта, мутация — право редактирования; авторство прав не даёт.
+  // -------------------------------------------------------------------------
+
+  it('MCP-реестр: проектная запись — только своему проекту (чтение/мутация/удаление)', async () => {
+    // Владелец проекта — `developer` (USER).
+    const projectRes = await req('/api/v2/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'census-mcp-registry' }),
+    }, USER);
+    expect(projectRes.status).toBe(201);
+    const projectId = ((await projectRes.json()) as { id: string }).id;
+
+    // Проектная запись: обычный пользователь заводит её только в своём проекте.
+    const created = await req('/api/v2/mcp/registry', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'census-project-mcp',
+        config: { type: 'sse', url: 'https://93.184.216.34/mcp' },
+        origin: 'project',
+        projectId,
+      }),
+    }, USER);
+    expect(created.status).toBe(201);
+    const entry = await created.json() as { id: string; origin: string; scopeId: string | null };
+    expect(entry.origin).toBe('project');
+    expect(entry.scopeId).toBe(projectId);
+
+    // Владелец видит и читает запись.
+    const ownList = await (await req('/api/v2/mcp/registry', {}, USER)).json() as {
+      entries: Array<{ name: string }>;
+    };
+    expect(ownList.entries.map((e) => e.name)).toContain('census-project-mcp');
+    expect((await req('/api/v2/mcp/servers/census-project-mcp', {}, USER)).status).toBe(200);
+
+    // Посторонний principal (`service-key` с ролью USER) — чужой проект.
+    const keyRes = await req('/api/v2/service-keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: 'census-mcp-stranger', roles: ['USER'], scopes: ['sessions:read'] }),
+    }, ADMIN);
+    expect(keyRes.status).toBe(201);
+    const strangerKey = ((await keyRes.json()) as { key: string }).key;
+
+    // Чтение чужой проектной записи — 404 (существование не раскрываем).
+    expect((await req('/api/v2/mcp/servers/census-project-mcp', {}, strangerKey)).status).toBe(404);
+    // Мутация и удаление — 403 (право редактирования проекта).
+    expect((await req(`/api/v2/mcp/registry/${entry.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabledByDefault: true }),
+    }, strangerKey)).status).toBe(403);
+    expect((await req(`/api/v2/mcp/registry/${entry.id}`, { method: 'DELETE' }, strangerKey)).status)
+      .toBe(403);
+    // В списке реестра чужой записи нет.
+    const strangerList = await (await req('/api/v2/mcp/registry', {}, strangerKey)).json() as {
+      entries: Array<{ name: string }>;
+    };
+    expect(strangerList.entries.map((e) => e.name)).not.toContain('census-project-mcp');
+
+    // Владелец удаляет свою запись.
+    expect((await req(`/api/v2/mcp/registry/${entry.id}`, { method: 'DELETE' }, USER)).status)
+      .toBe(200);
   });
 });

@@ -113,7 +113,6 @@ export const dict = {
   'settings.category.providers': 'Провайдеры',
   'settings.category.models': 'Модели',
   'settings.category.agents': 'Агенты',
-  'settings.category.mcp': 'MCP-серверы',
   'settings.category.mcpAdmin': 'MCP-серверы',
   'settings.category.builtinTools': 'Встроенные инструменты',
   'settings.category.skills': 'Скиллы',
@@ -1426,6 +1425,15 @@ export const dict = {
   'projectTab.mcp.available': 'Доступен',
   'projectTab.mcp.defaultOn': 'По умолчанию',
   'projectTab.mcp.systemHint': 'Системный сервер: администратор управляет им глобально, но проект тоже может выключить доступ у себя.',
+  // PROP-146: проектная запись реестра — принадлежит проекту.
+  'projectTab.mcp.projectHint': 'Сервер проекта: принадлежит проекту, доступен его сессиям и правится здесь. stdio в проекте запрещён.',
+  'projectTab.mcp.originInstance': 'сервер инстанса',
+  'projectTab.mcp.originProject': 'сервер проекта',
+  'projectTab.mcp.addServer': 'Добавить сервер проекта',
+  'projectTab.mcp.newServer': 'Новый сервер проекта',
+  'projectTab.mcp.editServer': 'Редактирование сервера проекта',
+  'projectTab.mcp.httpOnly': 'В проекте доступны только HTTP/SSE-серверы: stdio запускает процесс на инстансе и для проектов запрещён (PROP-146).',
+  'projectTab.mcp.saveError': 'Не удалось сохранить MCP-сервер проекта: {error}',
   // PROP-125: сервер живёт на сервере гибрида, а не в локальном инстансе.
   'projectTab.mcp.source.server': 'серверный',
   'projectTab.mcp.hint': '«Доступен» — сервер разрешён проекту (иначе недоступен и в уже созданных сессиях). «По умолчанию» — включён в новых сессиях.',
@@ -3510,8 +3518,11 @@ export const dict = {
   'mcp.registry.author': 'автор: {name}',
   'mcp.registry.stdioAdminOnly': 'stdio-серверы может добавлять только администратор',
   'mcp.registry.testAfterSave': 'Сначала сохраните сервер, затем проверьте подключение.',
-  'mcp.origin.instance': 'системный',
-  'mcp.origin.user': 'пользовательский',
+  // PROP-146: проектная запись реестра правится в панели проекта.
+  'mcp.registry.projectManagedInProject': 'Сервер проекта: имя и подключение меняются в панели «Проект».',
+  // PROP-146: скоуп записи. Личного `user`-скоупа больше нет.
+  'mcp.origin.instance': 'инстанс',
+  'mcp.origin.project': 'проект',
   'mcp.trust.builtin': 'доверенный',
   'mcp.trust.community': 'community',
 
@@ -3897,17 +3908,13 @@ export const dict = {
   'mcp.permissions.perTool': 'Инструменты сервера',
   'mcp.permissions.toolDefaultHint': 'Без отдельной настройки — как «Все инструменты»',
 
-  // MCP: пользовательские настройки (ADR-071 §2.5)
-  'mcp.user.title': 'MCP-серверы',
-  'mcp.user.description': 'Добавляйте свои HTTP MCP-серверы. Они становятся доступны сессиям согласно политике администратора.',
-  'mcp.user.empty': 'У вас пока нет серверов. Добавьте HTTP-сервер, чтобы расширить возможности моделей.',
-  'mcp.user.httpOnly': 'Здесь можно добавлять только HTTP/SSE-серверы; stdio-серверы настраивает администратор.',
-  'mcp.user.saveError': 'Не удалось сохранить MCP-сервер: {error}',
-  // Ошибки стора MCP (вне React)
+  // MCP: ошибки стора (вне React). Личный `user`-скоуп выведен (PROP-146),
+  // поэтому его ключей в словаре больше нет.
   'mcp.error.loadRegistry': 'Ошибка загрузки реестра MCP',
   'mcp.error.addServer': 'Ошибка добавления сервера',
   'mcp.error.updateServer': 'Ошибка обновления сервера',
   'mcp.error.deleteServer': 'Ошибка удаления сервера',
+  'mcp.error.projectStdioForbidden': 'stdio-сервер в проекте запрещён: запуск процесса — это произвольный код на инстансе.',
   'mcp.error.loadToolSettings': 'Ошибка загрузки настроек MCP',
   'mcp.error.saveToolSettings': 'Ошибка сохранения настроек MCP',
   'mcp.error.probe': 'Ошибка проверки подключения',
@@ -6098,7 +6105,6 @@ export const dict = {
   'settings.help.notifications.system': 'Показывать информационные сообщения о состоянии системы; по умолчанию включено.',
   'settings.help.chat.section.intermediate-text': 'Где показывать промежуточные ответы: между блоками (inline) или внизу чата (bottom); по умолчанию между блоками.',
   'settings.help.chat.section.chat-scale': 'Масштаб области чата: влияет только на текст ответов, блоки кода и отступы в ленте сообщений; панели, дерево, настройки и композер не меняются. Итоговый размер = общий масштаб × масштаб чата.',
-  'settings.help.mcp.section.main': 'Ваши HTTP/SSE MCP-серверы; доступны только вам и подключаются к сессиям по политике администратора.',
   'settings.help.skills.section.list': 'Все доступные скиллы с уровнем, scope и признаками доверия; нажмите, чтобы открыть детали.',
   'settings.help.skills.section.detail': 'Тело SKILL.md и supporting-файлы выбранного скилла; недоверенные скиллы показывают предупреждение.',
 

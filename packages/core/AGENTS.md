@@ -2628,7 +2628,10 @@
 - `cli/mcp-commands.ts` — **CLI `synth mcp`** (ADR-071/ADR-131): тонкий клиент реестра MCP
   локального инстанса (`list`/`add`/`test`/`remove`/`reconnect`), без дублирования логики
   HTTP-контура; ключ читается внутри процесса (env/config/`{dataDir}/secrets/api-key`) и
-  **не печатается**. Подключён в `main.ts` и `packages/synth/src/cli.ts`.
+  **не печатается**. Скоуп записи — как в модели PROP-146: `--origin instance|project`
+  (дефолт `instance`), проектная запись — `--project <projectId>` (`origin:'project'`
+  включён самим флагом; `--origin project` без проекта — `VALIDATION_ERROR` без запроса);
+  личного `user`-скоупа нет. Подключён в `main.ts` и `packages/synth/src/cli.ts`.
 - `cli/service-commands.ts` — **CLI `synth service`** (ADR-134): userspace-сервис
   `systemd --user` (`install|status|start|stop|restart|enable|disable|logs|uninstall`,
   `--print-unit`/`--dry-run`/`--json`). Unit — единый шаблон (`renderServiceUnit`:
@@ -3929,6 +3932,14 @@ blob-порты и `blob_refs` — ADR-116.
   `server/app/deps.ts` (рядом с созданием `McpManager`), монтирование роутов —
   `server/app/mount-routes.ts` (`/api/v2/mcp`), дефолты новых проектов/сессий —
   `mcpRegistryStore.toDefaultServers()`.
+- **Скоуп записи реестра (PROP-146)** — `origin: 'instance' | 'project'` + `scopeId` (`null` у instance,
+  `projectId` у проектной; legacy `user` нормализуется в `instance`); имя **глобально уникально** (ключ
+  менеджера, префикс `<server>_<tool>`, цель Authority `mcp:<server>/<tool>`). Проектная запись — только
+  `http`/`sse` (`stdio` → 403 `MCP_PROJECT_STDIO_FORBIDDEN`), создаёт/правит участник с правом
+  редактирования проекта; instance-запись — только `ADMIN`/installer-ключ `addons:install`, **авторство
+  прав не даёт**; `origin`/`scopeId` неизменяемы (`MCP_SCOPE_IMMUTABLE`). Видимость — **на сервере**
+  (`canSeeEntry`/`canManageEntry` в `server/routes/mcp-registry.ts`: instance — всем, проектные — по
+  `canReadProject`, чужая → 404), набор сессии/проекта = instance + проектные своего проекта.
 - Единый реестр серверов — `McpRegistryStore` (ADR-071): уровни system/project/session,
   per-item резолвинг эффективного набора — `engine/mcp/scope.ts`
   (`enabled = systemOn && projectOn && !sessionOff && (snapshotOn || sessionOn)`,

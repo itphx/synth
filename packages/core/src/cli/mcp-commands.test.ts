@@ -106,7 +106,7 @@ async function runMcp(args: string[], opts: RunOptions = {}): Promise<RunResult>
 }
 
 describe('buildMcpAddPayload', () => {
-  it('http: url + description, origin user по умолчанию', () => {
+  it('http: url + description, origin instance по умолчанию (PROP-146)', () => {
     expect(
       buildMcpAddPayload({
         name: 'search',
@@ -117,7 +117,7 @@ describe('buildMcpAddPayload', () => {
     ).toEqual({
       name: 'search',
       config: { type: 'http', url: 'https://mcp.example/mcp', description: 'Поиск' },
-      origin: 'user',
+      origin: 'instance',
       enabled: true,
       enabledByDefault: false,
     });
@@ -134,7 +134,70 @@ describe('buildMcpAddPayload', () => {
     ).toMatchObject({ origin: 'instance' });
   });
 
-  it('stdio: command/args/env, origin user, enabledByDefault', () => {
+  it('PROP-146: --origin project + --project → origin/projectId в payload', () => {
+    expect(
+      buildMcpAddPayload({
+        name: 'team',
+        type: 'http',
+        url: 'https://mcp.example/mcp',
+        origin: 'project',
+        projectId: 'p1',
+      }),
+    ).toEqual({
+      name: 'team',
+      config: { type: 'http', url: 'https://mcp.example/mcp' },
+      origin: 'project',
+      projectId: 'p1',
+      enabled: true,
+      enabledByDefault: false,
+    });
+  });
+
+  it('PROP-146: --project без --origin включает проектный скоуп', () => {
+    expect(
+      buildMcpAddPayload({
+        name: 'team',
+        type: 'http',
+        url: 'https://mcp.example/mcp',
+        projectId: 'p1',
+      }),
+    ).toMatchObject({ origin: 'project', projectId: 'p1' });
+  });
+
+  it('PROP-146: --origin project без проекта — ошибка', () => {
+    expect(() =>
+      buildMcpAddPayload({
+        name: 'team',
+        type: 'http',
+        url: 'https://mcp.example/mcp',
+        origin: 'project',
+      }),
+    ).toThrow(/--project/);
+    // Пустой `--project ""` — тот же случай: за ним нет проекта.
+    expect(() =>
+      buildMcpAddPayload({
+        name: 'team',
+        type: 'http',
+        url: 'https://mcp.example/mcp',
+        origin: 'project',
+        projectId: '  ',
+      }),
+    ).toThrow(/--project/);
+  });
+
+  it('PROP-146: --project вместе с --origin instance — конфликт флагов', () => {
+    expect(() =>
+      buildMcpAddPayload({
+        name: 'team',
+        type: 'http',
+        url: 'https://mcp.example/mcp',
+        origin: 'instance',
+        projectId: 'p1',
+      }),
+    ).toThrow(/--project/);
+  });
+
+  it('stdio: command/args/env, origin instance, enabledByDefault', () => {
     expect(
       buildMcpAddPayload({
         name: 'files',
@@ -142,7 +205,7 @@ describe('buildMcpAddPayload', () => {
         command: 'npx',
         arg: ['-y', '@modelcontextprotocol/server-filesystem', '/workspace'],
         env: ['TOKEN=abc', 'EMPTY='],
-        origin: 'user',
+        origin: 'instance',
         enabledByDefault: true,
       }),
     ).toEqual({
@@ -153,7 +216,7 @@ describe('buildMcpAddPayload', () => {
         args: ['-y', '@modelcontextprotocol/server-filesystem', '/workspace'],
         env: { TOKEN: 'abc', EMPTY: '' },
       },
-      origin: 'user',
+      origin: 'instance',
       enabled: true,
       enabledByDefault: true,
     });
@@ -171,6 +234,10 @@ describe('buildMcpAddPayload', () => {
     ).toThrow(/--env/);
     expect(() =>
       buildMcpAddPayload({ name: 'x', type: 'http', url: 'u', origin: 'other' }),
+    ).toThrow(/--origin/);
+    // PROP-146: личного `user`-скоупа больше нет.
+    expect(() =>
+      buildMcpAddPayload({ name: 'x', type: 'http', url: 'u', origin: 'user' }),
     ).toThrow(/--origin/);
   });
 });
@@ -237,7 +304,7 @@ describe('synth mcp list', () => {
           json(200, {
             entries: [
               { name: 'fs', origin: 'instance', trust: 'builtin', enabled: true, config: { type: 'stdio' } },
-              { name: 'web', origin: 'user', trust: 'community', enabled: false, config: { type: 'http' } },
+              { name: 'web', origin: 'project', trust: 'community', enabled: false, config: { type: 'http' } },
             ],
           }),
       ],
@@ -264,7 +331,7 @@ describe('synth mcp list', () => {
 });
 
 describe('synth mcp add', () => {
-  it('отправляет payload в POST /registry', async () => {
+  it('без --origin уходит instance-запись (PROP-146)', async () => {
     const result = await runMcp(
       [
         'add',
@@ -283,12 +350,55 @@ describe('synth mcp add', () => {
       body: {
         name: 'search',
         config: { type: 'http', url: 'https://mcp.example/mcp', description: 'Поиск' },
-        origin: 'user',
+        origin: 'instance',
         enabled: true,
         enabledByDefault: false,
       },
     });
     expect(result.out).toContain('Сервер "search" добавлен');
+  });
+
+  it('--origin project + --project → origin/projectId в теле', async () => {
+    const result = await runMcp(
+      [
+        'add',
+        '--name', 'team',
+        '--type', 'http',
+        '--url', 'https://mcp.example/mcp',
+        '--origin', 'project',
+        '--project', 'p1',
+      ],
+      { responders: [() => json(201, { name: 'team' })] },
+    );
+
+    expect(result.code).toBe(0);
+    expect(result.calls[0]?.body).toEqual({
+      name: 'team',
+      config: { type: 'http', url: 'https://mcp.example/mcp' },
+      origin: 'project',
+      projectId: 'p1',
+      enabled: true,
+      enabledByDefault: false,
+    });
+    expect(result.out).toContain('origin project/p1');
+  });
+
+  it('--origin project без --project → ошибка без запроса', async () => {
+    const result = await runMcp(
+      [
+        'add',
+        '--name', 'team',
+        '--type', 'http',
+        '--url', 'https://mcp.example/mcp',
+        '--origin', 'project',
+      ],
+      { responders: [() => json(201, { name: 'team' })] },
+    );
+
+    expect(result.code).toBe(1);
+    expect(result.err).toContain('VALIDATION_ERROR');
+    expect(result.err).toContain('--project');
+    expect(result.calls).toHaveLength(0);
   });
 
   it('stdio с повторяющимися --arg/--env', async () => {

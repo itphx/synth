@@ -26,9 +26,11 @@ import { resolve } from 'node:path';
 import { Command } from 'commander';
 import {
   loadConfig,
+  MCP_REGISTRY_ORIGINS,
   resolveDataDir,
   resolveHome,
   resolvePort,
+  type McpRegistryOrigin,
   type McpServerConfig,
   type SynthConfig,
 } from '@itphx/synth-shared';
@@ -92,6 +94,8 @@ export interface McpAddInput {
   env?: string[];
   description?: string;
   origin?: string;
+  /** PROP-146: проект проектной записи (`--project <projectId>`). */
+  projectId?: string;
   enabledByDefault?: boolean;
 }
 
@@ -99,7 +103,10 @@ export interface McpAddInput {
 export interface McpAddPayload {
   name: string;
   config: McpServerConfig;
-  origin: 'instance' | 'user';
+  /** PROP-146: скоуп записи — `instance` (общая) или `project` (проект). */
+  origin: McpRegistryOrigin;
+  /** PROP-146: проект проектной записи (у instance-записи поля нет). */
+  projectId?: string;
   enabled: true;
   enabledByDefault: boolean;
 }
@@ -134,6 +141,11 @@ function parseEnvPairs(pairs: unknown): Record<string, string> | undefined {
  * Тип определяет обязательные поля: `stdio` — `--command` (+`--arg`/`--env`),
  * `http`/`sse` — `--url`. Заголовки не поддерживаются (секреты — только через
  * UI/слой внешних доступов).
+ *
+ * PROP-146: скоуп записи — `instance` (по умолчанию: CLI ходит ключом
+ * инстанса, в standalone это ADMIN — паритет с HTTP-дефолтом роута реестра)
+ * либо `project` (нужен `--project <projectId>`; его наличие само включает
+ * проектный скоуп). Личного `user`-скоупа в модели больше нет.
  */
 export function buildMcpAddPayload(input: McpAddInput): McpAddPayload {
   const name = str(input.name);
@@ -151,11 +163,33 @@ export function buildMcpAddPayload(input: McpAddInput): McpAddPayload {
   const type = typeRaw as McpType;
   const description = str(input.description) || undefined;
 
-  const origin = str(input.origin) || 'user';
-  if (origin !== 'instance' && origin !== 'user') {
+  // PROP-146: `instance` | `project`; личного `user`-скоупа больше нет.
+  const originRaw = str(input.origin);
+  if (originRaw && !MCP_REGISTRY_ORIGINS.includes(originRaw as McpRegistryOrigin)) {
     throw new McpCliError(
       'VALIDATION_ERROR',
-      `--origin: ожидается instance | user, получено «${origin}»`,
+      `--origin: ожидается ${MCP_REGISTRY_ORIGINS.join(' | ')}, получено «${originRaw}»`,
+    );
+  }
+  const projectId = str(input.projectId);
+  // Без флагов — instance (дефолт CLI: локальный ключ инстанса, в standalone это
+  // ADMIN — паритет с HTTP-роутом реестра); явный `--project` включает проектный
+  // скоуп, чтобы не требовать двух флагов на одну запись.
+  const origin: McpRegistryOrigin = originRaw
+    ? (originRaw as McpRegistryOrigin)
+    : projectId
+      ? 'project'
+      : 'instance';
+  if (origin === 'project' && !projectId) {
+    throw new McpCliError(
+      'VALIDATION_ERROR',
+      '--origin project: требуется --project <projectId> — проектная запись без проекта невозможна (PROP-146)',
+    );
+  }
+  if (origin === 'instance' && projectId) {
+    throw new McpCliError(
+      'VALIDATION_ERROR',
+      '--project не применим к instance-записи: укажите --origin project (PROP-146)',
     );
   }
 
@@ -197,6 +231,7 @@ export function buildMcpAddPayload(input: McpAddInput): McpAddPayload {
     name,
     config,
     origin,
+    ...(projectId ? { projectId } : {}),
     enabled: true,
     enabledByDefault: input.enabledByDefault === true,
   };
@@ -481,7 +516,8 @@ function createAddCommand(deps: McpCliDeps): Command {
       .option('--arg <arg...>', 'аргумент команды (stdio; можно повторять)')
       .option('--env <pair...>', 'переменная окружения KEY=VALUE (stdio; можно повторять)')
       .option('--description <text>', 'описание сервера')
-      .option('--origin <origin>', 'origin записи: instance | user (по умолчанию user; instance — только для доверенных/локальных сервисов, ADMIN)')
+      .option('--origin <origin>', 'скоуп записи: instance | project (по умолчанию instance; instance — общая запись инстанса, только ADMIN)')
+      .option('--project <projectId>', 'проект проектной записи (включает origin project; без него — instance)')
       .option('--enabled-by-default', 'включать сервер в новых проектах по умолчанию')
       .option('--json', 'машиночитаемый вывод (JSON)'),
   );
@@ -497,6 +533,7 @@ function createAddCommand(deps: McpCliDeps): Command {
         ...(Array.isArray(options.env) ? { env: options.env as string[] } : {}),
         ...(typeof options.description === 'string' ? { description: options.description } : {}),
         ...(typeof options.origin === 'string' ? { origin: options.origin } : {}),
+        ...(typeof options.project === 'string' ? { projectId: options.project } : {}),
         enabledByDefault: options.enabledByDefault === true,
       });
       const body = await client.post('/mcp/registry', payload);
@@ -507,6 +544,7 @@ function createAddCommand(deps: McpCliDeps): Command {
       out(
         `Сервер "${payload.name}" добавлен ` +
           `(тип ${payload.config.type}, origin ${payload.origin}` +
+          `${payload.projectId ? `/${payload.projectId}` : ''}` +
           `${payload.enabledByDefault ? ', включён по умолчанию' : ''})`,
       );
       return 0;

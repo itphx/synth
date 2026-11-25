@@ -51,10 +51,14 @@ import {
   type UpdateServiceApiKeyPatch,
   GlobalRole,
   MCP_REGISTRY_SCHEMA_VERSION,
+  MCP_SCOPE_IMMUTABLE,
   SKILL_NAME_MAX,
   SKILL_NAME_REGEX,
   SSH_KEY_USAGES,
+  findMcpScopeViolation,
   generateId,
+  mcpScopeImmutableMessage,
+  normalizeMcpRegistryEntry,
   normalizeSshKeyAllowHosts,
   normalizeSshKeyAllowPorts,
   normalizeSshKeyUsages,
@@ -62,11 +66,13 @@ import {
   validateSshKeyPolicy,
 } from '@itphx/synth-shared';
 import type {
+  AddMcpRegistryEntryInput,
   CreatePluginServiceKeyInput,
   DictionaryRepository,
   EnsureServiceKeyInput,
   MaintenanceAuditListOptions,
   MaintenanceAuditRepository,
+  McpRegistryManagerMaps,
   McpRegistryRepository,
   ProtectedPathsOverride,
   ProtectedPathsPolicy,
@@ -86,6 +92,7 @@ import type {
   SSHKeyStoreError,
   StorageContext,
   StoredDictionary,
+  UpdateMcpRegistryEntryInput,
 } from '@itphx/synth-core';
 import type { PostgresExecutor } from '../pool.js';
 import { jsonbParam } from '../json-param.js';
@@ -1079,6 +1086,8 @@ interface McpRegistryRow extends Row {
   name: string;
   config: unknown;
   origin: string;
+  /** PROP-146: `projectId` у проектной записи, `NULL` — instance-запись. */
+  scope_id: string | null;
   author: unknown;
   trust: unknown;
   enabled: boolean;
@@ -1090,12 +1099,15 @@ interface McpRegistryRow extends Row {
 }
 
 function mcpRowToEntry(row: McpRegistryRow): McpRegistryEntry {
-  return {
+  // PROP-146: нормализация legacy-строк (`origin:'user'` → `instance`,
+  // instance без `scope_id`) — та же функция, что у файлового/memory backend'ов.
+  return normalizeMcpRegistryEntry({
     schemaVersion: row.schema_version ?? MCP_REGISTRY_SCHEMA_VERSION,
     id: row.id,
     name: row.name,
     config: row.config as McpServerConfig,
-    origin: row.origin as McpRegistryOrigin,
+    origin: (row.origin ?? 'instance') as McpRegistryOrigin | 'user',
+    scopeId: row.scope_id ?? null,
     author: (row.author as McpRegistryAuthor | null) ?? null,
     trust: (row.trust as McpRegistryTrust) ?? 'community',
     enabled: row.enabled !== false,
@@ -1104,7 +1116,7 @@ function mcpRowToEntry(row: McpRegistryRow): McpRegistryEntry {
     remoteMode: (row.remote_mode as McpRemoteMode | undefined) ?? 'auto',
     createdAt: toISO(row.created_at),
     updatedAt: toISO(row.updated_at),
-  };
+  });
 }
 
 /** Порт реестра MCP-серверов поверх таблицы `mcp_registry`. */
@@ -1132,18 +1144,37 @@ class PostgresMcpRegistryRepository implements McpRegistryRepository {
     return row ? mcpRowToEntry(row) : null;
   }
 
-  async add(input: {
-    name: string;
-    config: McpServerConfig;
-    origin: McpRegistryOrigin;
-    author?: McpRegistryAuthor | null;
-    trust?: McpRegistryTrust;
-    enabled?: boolean;
-    enabledByDefault?: boolean;
-    /** PROP-125: режим доставки сервера в локальные сессии гибрида. */
-    remoteMode?: McpRemoteMode;
-    id?: string;
-  }): Promise<McpRegistryEntry> {
+  private async _assertScope(input: {
+    origin: McpRegistryOrigin | 'user';
+    scopeId?: string | null;
+    config?: McpServerConfig | null;
+  }): Promise<{ origin: McpRegistryOrigin; scopeId: string | null }> {
+    const violation = findMcpScopeViolation(input);
+    if (violation) {
+      // Паритет с файловым/memory backend'ами: тот же класс ошибки и машинный код.
+      const core = await loadCore();
+      throw new core.McpRegistryValidationError(violation.code, violation.message);
+    }
+    const origin: McpRegistryOrigin = input.origin === 'project' ? 'project' : 'instance';
+    return { origin, scopeId: origin === 'project' ? (input.scopeId ?? null) : null };
+  }
+
+  /** PROP-146: скоуп записи неизменяем (`origin`/`scopeId` — только при создании). */
+  private async _assertScopeUnchanged(
+    current: McpRegistryEntry,
+    patch: { origin?: McpRegistryOrigin | 'user'; scopeId?: string | null },
+  ): Promise<void> {
+    if (patch.origin === undefined && patch.scopeId === undefined) return;
+    const nextOrigin: McpRegistryOrigin =
+      (patch.origin ?? current.origin) === 'project' ? 'project' : 'instance';
+    const nextScopeId = nextOrigin === 'project' ? (patch.scopeId ?? current.scopeId) : null;
+    if (nextOrigin === current.origin && nextScopeId === current.scopeId) return;
+    const core = await loadCore();
+    throw new core.McpRegistryValidationError(MCP_SCOPE_IMMUTABLE, mcpScopeImmutableMessage());
+  }
+
+  async add(input: AddMcpRegistryEntryInput): Promise<McpRegistryEntry> {
+    const scope = await this._assertScope(input);
     const duplicate = await this._db().query<Row>(
       'SELECT id FROM mcp_registry WHERE name = $1 LIMIT 1',
       [input.name],
@@ -1157,9 +1188,10 @@ class PostgresMcpRegistryRepository implements McpRegistryRepository {
       id: input.id ?? generateId(),
       name: input.name,
       config: input.config,
-      origin: input.origin,
+      origin: scope.origin,
+      scopeId: scope.scopeId,
       author: input.author ?? null,
-      trust: input.trust ?? (input.origin === 'instance' ? 'builtin' : 'community'),
+      trust: input.trust ?? (scope.origin === 'instance' ? 'builtin' : 'community'),
       enabled: input.enabled ?? true,
       enabledByDefault: input.enabledByDefault ?? input.config.enabledByDefault ?? false,
       // PROP-125: режим доставки в локальные сессии гибрида (дефолт `auto`).
@@ -1181,14 +1213,15 @@ class PostgresMcpRegistryRepository implements McpRegistryRepository {
   private async _insert(entry: McpRegistryEntry): Promise<void> {
     await this._db().query(
       `INSERT INTO mcp_registry
-         (id, schema_version, name, config, origin, author, trust, enabled, enabled_by_default, remote_mode, created_at, updated_at)
-       VALUES ($1,$2,$3,$4::jsonb,$5,$6::jsonb,$7::jsonb,$8,$9,$10,$11,$12)`,
+         (id, schema_version, name, config, origin, scope_id, author, trust, enabled, enabled_by_default, remote_mode, created_at, updated_at)
+       VALUES ($1,$2,$3,$4::jsonb,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$11,$12,$13)`,
       [
         entry.id,
         entry.schemaVersion,
         entry.name,
         jsonParam(entry.config),
         entry.origin,
+        entry.scopeId,
         entry.author === null ? null : jsonParam(entry.author),
         jsonParam(entry.trust),
         entry.enabled,
@@ -1200,16 +1233,7 @@ class PostgresMcpRegistryRepository implements McpRegistryRepository {
     );
   }
 
-  async update(id: string, patch: {
-    name?: string;
-    config?: McpServerConfig;
-    enabled?: boolean;
-    enabledByDefault?: boolean;
-    /** PROP-125: режим доставки сервера в локальные сессии гибрида. */
-    remoteMode?: McpRemoteMode;
-    trust?: McpRegistryTrust;
-    origin?: McpRegistryOrigin;
-  }): Promise<McpRegistryEntry | null> {
+  async update(id: string, patch: UpdateMcpRegistryEntryInput): Promise<McpRegistryEntry | null> {
     const rows = await this._db().query<McpRegistryRow>('SELECT * FROM mcp_registry WHERE id = $1', [id]);
     const current = rows[0];
     if (!current) return null;
@@ -1223,11 +1247,15 @@ class PostgresMcpRegistryRepository implements McpRegistryRepository {
       if (dup.length > 0) throw new Error(`MCP-сервер "${patch.name}" уже существует в реестре`);
     }
 
+    // PROP-146: скоуп неизменяем — никаких «переездов» instance ↔ project.
+    await this._assertScopeUnchanged(entry, patch);
+
     const updated: McpRegistryEntry = {
       ...entry,
       name: patch.name ?? entry.name,
       config: patch.config ?? entry.config,
-      origin: patch.origin ?? entry.origin,
+      origin: entry.origin,
+      scopeId: entry.scopeId,
       trust: patch.trust ?? entry.trust,
       enabled: patch.enabled ?? entry.enabled,
       enabledByDefault: patch.enabledByDefault ?? entry.enabledByDefault,
@@ -1238,14 +1266,15 @@ class PostgresMcpRegistryRepository implements McpRegistryRepository {
     try {
       await this._db().query(
         `UPDATE mcp_registry
-            SET name = $2, config = $3::jsonb, origin = $4, trust = $5::jsonb,
-                enabled = $6, enabled_by_default = $7, remote_mode = $8, schema_version = $9, updated_at = $10
+            SET name = $2, config = $3::jsonb, origin = $4, scope_id = $5, trust = $6::jsonb,
+                enabled = $7, enabled_by_default = $8, remote_mode = $9, schema_version = $10, updated_at = $11
           WHERE id = $1`,
         [
           id,
           updated.name,
           jsonParam(updated.config),
           updated.origin,
+          updated.scopeId,
           jsonParam(updated.trust),
           updated.enabled,
           updated.enabledByDefault,
@@ -1281,6 +1310,8 @@ class PostgresMcpRegistryRepository implements McpRegistryRepository {
         name,
         config,
         origin: 'instance',
+        // PROP-146: сид из `config.mcp.servers` — записи инстанса.
+        scopeId: null,
         author: null,
         trust: 'builtin',
         enabled: config.enabled !== false,
@@ -1305,6 +1336,13 @@ class PostgresMcpRegistryRepository implements McpRegistryRepository {
     return map;
   }
 
+  /** PROP-146: карта скоупов (имя → `projectId` | `null`) — видимость записи. */
+  async toScopeMap(): Promise<Record<string, string | null>> {
+    const map: Record<string, string | null> = {};
+    for (const entry of await this.list()) map[entry.name] = entry.scopeId;
+    return map;
+  }
+
   async toTrustMap(): Promise<Record<string, McpRegistryTrust>> {
     const map: Record<string, McpRegistryTrust> = {};
     for (const entry of await this.list()) map[entry.name] = entry.trust;
@@ -1323,16 +1361,10 @@ class PostgresMcpRegistryRepository implements McpRegistryRepository {
       .map((entry) => entry.name);
   }
 
-  async toManagerMaps(): Promise<{
-    servers: Record<string, McpServerConfig>;
-    origins: Record<string, McpRegistryOrigin>;
-    trusts: Record<string, McpRegistryTrust>;
-    authors: Record<string, McpRegistryAuthor>;
-    systemEnabled: Record<string, boolean>;
-    defaults: string[];
-  }> {
+  async toManagerMaps(): Promise<McpRegistryManagerMaps> {
     const servers: Record<string, McpServerConfig> = {};
     const origins: Record<string, McpRegistryOrigin> = {};
+    const scopes: Record<string, string | null> = {};
     const trusts: Record<string, McpRegistryTrust> = {};
     const authors: Record<string, McpRegistryAuthor> = {};
     const systemEnabled: Record<string, boolean> = {};
@@ -1340,12 +1372,13 @@ class PostgresMcpRegistryRepository implements McpRegistryRepository {
     for (const entry of await this.list()) {
       servers[entry.name] = entry.config;
       origins[entry.name] = entry.origin;
+      scopes[entry.name] = entry.scopeId;
       trusts[entry.name] = entry.trust;
       systemEnabled[entry.name] = entry.enabled !== false;
       if (entry.author) authors[entry.name] = entry.author;
       if (entry.origin === 'instance' && entry.enabledByDefault) defaults.push(entry.name);
     }
-    return { servers, origins, trusts, authors, systemEnabled, defaults };
+    return { servers, origins, scopes, trusts, authors, systemEnabled, defaults };
   }
 }
 

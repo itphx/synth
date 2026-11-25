@@ -1332,7 +1332,7 @@ Bootstrap-файл — исключение из правила «всё чер�
 |---|---|---|---|
 | Инструменты | `egress.tools` | `web_fetch`/`web_search`, внутренние потребители `net/fetch` (URL-скиллы, URL-источники инструкций), иконки провайдеров | `deny`/`allow` |
 | Вебхуки | `egress.webhooks` | исходящие webhooks (доставка событий) | `deny`/`allow`/`off` |
-| MCP | `mcp.networkPolicy` | пользовательские HTTP/SSE MCP-серверы (`origin:'user'`) | `deny`/`allow` |
+| MCP | `mcp.networkPolicy` | проектные (`origin:'project'`) HTTP/SSE MCP-серверы | `deny`/`allow` |
 
 Формат у всех трёх общий: `{mode, list: string[], exceptions: string[]}`.
 
@@ -1386,7 +1386,7 @@ core — `requireAuth`); изменения пишутся в аудит `{dataD
 (`GET /api/v2/audit/egress`; без тел/заголовков, `url` — без query/userinfo).
 
 **MCP отдельно.** `mcp.networkPolicy` остаётся **отдельным ключом** (не `egress.mcp`), но использует тот же
-формат и валидатор; проверяются только пользовательские HTTP/SSE-серверы (`origin:'user'`) — при записи в
+формат и валидатор; проверяются только проектные (`origin:'project'`) HTTP/SSE-серверы — при записи в
 реестр и при подключении; `origin:'instance'` и `stdio`-серверы не проверяются, per-project политики нет.
 Пиннинга проверенного адреса нет (TOCTOU/DNS-rebinding — [PROP-100](./arch_decisions/prop-100-ssrf-dns-rebinding.md)).
 Пример: HTTP-MCP-аддон в K3s (`synth-gateway-telegram.synth.svc.cluster.local`) — имя оканчивается на

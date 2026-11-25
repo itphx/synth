@@ -43,6 +43,8 @@ function makeEntry(overrides: Partial<McpRegistryEntry> = {}): McpRegistryEntry 
     name: 'srv',
     config: { type: 'http', url: 'https://mcp.example.com/mcp' },
     origin: 'instance',
+    // PROP-146: instance-запись без проектного скоупа.
+    scopeId: null,
     author: null,
     trust: 'builtin',
     enabled: true,

@@ -33,7 +33,7 @@ import type {
   ServiceApiKeyCreated,
   UpdateServiceApiKeyPatch,
 } from '@itphx/synth-shared';
-import { GlobalRole, MCP_REGISTRY_SCHEMA_VERSION, generateId, nowISO } from '@itphx/synth-shared';
+import { GlobalRole, MCP_REGISTRY_SCHEMA_VERSION, MCP_SCOPE_IMMUTABLE, generateId, mcpScopeImmutableMessage, nowISO } from '@itphx/synth-shared';
 import type { EventKeyCredential } from '../../engine/events/credential.js';
 import type {
   DedupRepository,
@@ -43,6 +43,7 @@ import type {
   EventJournalRepository,
   EventRouteRepository,
   IdentityClaimRepository,
+  McpRegistryManagerMaps,
   McpRegistryRepository,
   ServiceKeyRepository,
   ServiceKeyResolution,
@@ -58,7 +59,7 @@ import type {
 import { EVENT_API_KEY_SECRET_PREFIX, EventApiKeyConflictError } from '../event-api-key-store.js';
 import type { IdentityClaimRecord } from '../identity-claim-store.js';
 import type { AddMcpRegistryEntryInput, UpdateMcpRegistryEntryInput } from '../mcp-registry-store.js';
-import { assertNoMcpSecretHeaders, stripMcpSecretHeaders } from '../mcp-registry-store.js';
+import { assertMcpEntryScope, assertNoMcpSecretHeaders, McpRegistryValidationError, stripMcpSecretHeaders } from '../mcp-registry-store.js';
 import type {
   CreatePluginServiceKeyInput,
   EnsureServiceKeyInput,
@@ -500,6 +501,8 @@ export class MemoryMcpRegistryRepository implements McpRegistryRepository {
   async add(input: AddMcpRegistryEntryInput): Promise<McpRegistryEntry> {
     // ADR-105 (Ф3): plaintext-секрет в заголовках не принимается (паритет с файловым стором).
     assertNoMcpSecretHeaders(input.config);
+    // PROP-146: правила скоупа (legacy `user` нормализуется в instance).
+    const scope = assertMcpEntryScope(input);
     for (const entry of this._entries.values()) {
       if (entry.name === input.name) throw new Error(`MCP-сервер "${input.name}" уже существует в реестре`);
     }
@@ -509,9 +512,10 @@ export class MemoryMcpRegistryRepository implements McpRegistryRepository {
       id: input.id ?? generateId(),
       name: input.name,
       config: input.config,
-      origin: input.origin,
+      origin: scope.origin,
+      scopeId: scope.scopeId,
       author: input.author ?? null,
-      trust: input.trust ?? (input.origin === 'instance' ? 'builtin' : 'community'),
+      trust: input.trust ?? (scope.origin === 'instance' ? 'builtin' : 'community'),
       enabled: input.enabled ?? true,
       enabledByDefault: input.enabledByDefault ?? input.config.enabledByDefault ?? false,
       // PROP-125: режим доставки в локальные сессии гибрида (дефолт `auto`).
@@ -535,11 +539,20 @@ export class MemoryMcpRegistryRepository implements McpRegistryRepository {
         }
       }
     }
+    // PROP-146: скоуп записи неизменяем — никаких «переездов» instance ↔ project.
+    if (patch.origin !== undefined || patch.scopeId !== undefined) {
+      const nextOrigin: McpRegistryOrigin = (patch.origin ?? current.origin) === 'project' ? 'project' : 'instance';
+      const nextScopeId = nextOrigin === 'project' ? (patch.scopeId ?? current.scopeId) : null;
+      if (nextOrigin !== current.origin || nextScopeId !== current.scopeId) {
+        throw new McpRegistryValidationError(MCP_SCOPE_IMMUTABLE, mcpScopeImmutableMessage());
+      }
+    }
     const updated: McpRegistryEntry = {
       ...current,
       name: patch.name ?? current.name,
       config: patch.config ?? current.config,
-      origin: patch.origin ?? current.origin,
+      origin: current.origin,
+      scopeId: current.scopeId,
       trust: patch.trust ?? current.trust,
       enabled: patch.enabled ?? current.enabled,
       enabledByDefault: patch.enabledByDefault ?? current.enabledByDefault,
@@ -569,6 +582,8 @@ export class MemoryMcpRegistryRepository implements McpRegistryRepository {
         name,
         config,
         origin: 'instance',
+        // PROP-146: сид из `config.yaml` — записи инстанса.
+        scopeId: null,
         author: null,
         trust: 'builtin',
         enabled: config.enabled !== false,
@@ -593,6 +608,13 @@ export class MemoryMcpRegistryRepository implements McpRegistryRepository {
     return map;
   }
 
+  /** PROP-146: карта скоупов (имя → `projectId` | `null`) — видимость записи. */
+  async toScopeMap(): Promise<Record<string, string | null>> {
+    const map: Record<string, string | null> = {};
+    for (const entry of await this.list()) map[entry.name] = entry.scopeId;
+    return map;
+  }
+
   async toTrustMap(): Promise<Record<string, McpRegistryTrust>> {
     const map: Record<string, McpRegistryTrust> = {};
     for (const entry of await this.list()) map[entry.name] = entry.trust;
@@ -613,16 +635,10 @@ export class MemoryMcpRegistryRepository implements McpRegistryRepository {
       .map((e) => e.name);
   }
 
-  async toManagerMaps(): Promise<{
-    servers: Record<string, McpServerConfig>;
-    origins: Record<string, McpRegistryOrigin>;
-    trusts: Record<string, McpRegistryTrust>;
-    authors: Record<string, McpRegistryAuthor>;
-    systemEnabled: Record<string, boolean>;
-    defaults: string[];
-  }> {
+  async toManagerMaps(): Promise<McpRegistryManagerMaps> {
     const servers: Record<string, McpServerConfig> = {};
     const origins: Record<string, McpRegistryOrigin> = {};
+    const scopes: Record<string, string | null> = {};
     const trusts: Record<string, McpRegistryTrust> = {};
     const authors: Record<string, McpRegistryAuthor> = {};
     const systemEnabled: Record<string, boolean> = {};
@@ -630,12 +646,13 @@ export class MemoryMcpRegistryRepository implements McpRegistryRepository {
     for (const entry of await this.list()) {
       servers[entry.name] = entry.config;
       origins[entry.name] = entry.origin;
+      scopes[entry.name] = entry.scopeId;
       trusts[entry.name] = entry.trust;
       systemEnabled[entry.name] = entry.enabled !== false;
       if (entry.author) authors[entry.name] = entry.author;
       if (entry.origin === 'instance' && entry.enabledByDefault) defaults.push(entry.name);
     }
-    return { servers, origins, trusts, authors, systemEnabled, defaults };
+    return { servers, origins, scopes, trusts, authors, systemEnabled, defaults };
   }
 }
 

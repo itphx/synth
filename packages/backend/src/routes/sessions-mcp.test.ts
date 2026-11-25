@@ -53,8 +53,8 @@ function createMockKit() {
 
 const ALL_SERVERS = [
   { name: 'sys', origin: 'instance' as const, trust: 'builtin' as const, enabledByDefault: true },
-  { name: 'proj', origin: 'user' as const, trust: 'community' as const, enabledByDefault: false },
-  { name: 'sess', origin: 'user' as const, trust: 'community' as const, enabledByDefault: false },
+  { name: 'proj', origin: 'project' as const, trust: 'community' as const, enabledByDefault: false },
+  { name: 'sess', origin: 'project' as const, trust: 'community' as const, enabledByDefault: false },
 ];
 
 /** Мок-резолвер: instance defaultOn ∪ session.enabled − session.disabled. */

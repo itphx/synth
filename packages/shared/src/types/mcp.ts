@@ -5,11 +5,64 @@ import type { McpToolDetail } from './prompt.js';
 
 // --- MCP: реестр серверов и сетевой доступ (ADR-071 §2.3.1/§2.5) ---
 
-/** Версия схемы записи реестра MCP — для будущей миграции (ADR-096). */
-export const MCP_REGISTRY_SCHEMA_VERSION = 1;
+/**
+ * Версия схемы записи реестра MCP — для будущей миграции (ADR-096).
+ *
+ * 2 (PROP-146): схема записи изменилась — `origin` стал
+ * `'instance' | 'project'` (личный `user`-скоуп выведен из обращения), в записи
+ * появился `scopeId`.
+ */
+export const MCP_REGISTRY_SCHEMA_VERSION = 2;
 
-export const MCP_REGISTRY_ORIGINS = ['instance', 'user'] as const;
+/**
+ * PROP-146: скоупы записи реестра MCP.
+ *
+ * - `instance` — запись инстанса (`scopeId: null`), видна всем аутентифицированным;
+ * - `project` — запись проекта (`scopeId` = `projectId`), видна участникам проекта.
+ *
+ * Личный `user`-скоуп выведен из обращения решением владельца: legacy-записи с
+ * `origin:'user'` нормализуются при чтении в `instance`
+ * (`normalizeMcpRegistryEntry`), общий тип записи `'user'` не допускает.
+ */
+export const MCP_REGISTRY_ORIGINS = ['instance', 'project'] as const;
 export type McpRegistryOrigin = (typeof MCP_REGISTRY_ORIGINS)[number];
+
+/**
+ * PROP-146: legacy-значение `origin` — личные записи (до миграции в `instance`).
+ *
+ * Живёт только в данных на диске/в БД (и во входных DTO, которые ещё не
+ * переведены на `scopeId`). Тип `string` осознанно: значения `'user'` в
+ * `McpRegistryOrigin` больше нет, а сравнение с ним должно оставаться
+ * синтаксически валидным (иначе TS-сравнение непересекающихся литералов).
+ */
+export const MCP_LEGACY_USER_ORIGIN: string = 'user';
+
+// --- PROP-146: коды ошибок правил проектного скоупа ---
+
+/**
+ * Проектная запись с транспортом `stdio` запрещена: запуск процесса — это
+ * произвольный код на инстансе, проектной роли такого права не даётся.
+ */
+export const MCP_PROJECT_STDIO_FORBIDDEN = 'MCP_PROJECT_STDIO_FORBIDDEN';
+
+/** Проектная запись без `scopeId`: непонятно, какому проекту она принадлежит. */
+export const MCP_PROJECT_SCOPE_REQUIRED = 'MCP_PROJECT_SCOPE_REQUIRED';
+
+/** Instance-запись со `scopeId`: у записи инстанса скоупа проекта быть не может. */
+export const MCP_INSTANCE_SCOPE_FORBIDDEN = 'MCP_INSTANCE_SCOPE_FORBIDDEN';
+
+/**
+ * Скоуп записи неизменяем: `origin` и `scopeId` задаются при создании.
+ *
+ * Запрет «переездов» записи между скоупами — иначе правка записи тихо меняла бы
+ * её видимость (instance ↔ project) и обходила бы права на создание.
+ */
+export const MCP_SCOPE_IMMUTABLE = 'MCP_SCOPE_IMMUTABLE';
+
+/** Текст ошибки «скоуп записи неизменяем» — единый для всех backend'ов хранения. */
+export function mcpScopeImmutableMessage(): string {
+  return 'Скоуп записи MCP-реестра неизменяем: origin и scopeId задаются при создании (PROP-146)';
+}
 
 export const MCP_REGISTRY_TRUST_LEVELS = ['builtin', 'community'] as const;
 export type McpRegistryTrust = (typeof MCP_REGISTRY_TRUST_LEVELS)[number];
@@ -47,6 +100,17 @@ export interface McpRegistryEntry {
   name: string;
   config: McpServerConfig;
   origin: McpRegistryOrigin;
+  /**
+   * PROP-146: скоуп записи — `null` у instance-записи, `projectId` у проектной.
+   *
+   * **Уникальность имени — глобальная** (`name UNIQUE` в PostgreSQL, проверка по
+   * имени в файловом сторе), а не `(scopeId, name)`, как в PROP-146. Это
+   * осознанное отклонение: `name` — ключ менеджера соединений, префикс имён
+   * инструментов `<server>_<tool>`, ключ `mcpToolSettings` и цель Authority
+   * (`mcp:<server>/<tool>`); ключ по паре `(scopeId, name)` развёл бы все эти
+   * потребители. `scopeId` управляет **видимостью**, а не уникальностью.
+   */
+  scopeId: string | null;
   author: McpRegistryAuthor | null;
   trust: McpRegistryTrust;
   /**
@@ -67,6 +131,105 @@ export interface McpRegistryEntry {
   remoteMode?: McpRemoteMode;
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * PROP-146: запись реестра «как она лежит в хранилище».
+ *
+ * Отличие от `McpRegistryEntry` — только `origin`: в данных на диске/в БД
+ * остались legacy-записи `'user'` (личные серверы), и читатель обязан их
+ * нормализовать (`normalizeMcpRegistryEntry`), а не падать.
+ */
+export type McpRegistryEntryLike = Omit<McpRegistryEntry, 'origin' | 'scopeId'> & {
+  /** Legacy `'user'` допустим на чтении. */
+  origin: McpRegistryOrigin | 'user';
+  /** Отсутствует у записей, созданных до PROP-146. */
+  scopeId?: string | null;
+};
+
+/**
+ * PROP-146: нормализация записи реестра при чтении (файл, memory, PostgreSQL).
+ *
+ * - `origin:'user'` (личные серверы) → `origin:'instance'`, `scopeId: null`:
+ *   `user`-скоуп выведен из обращения, ADMIN решает, что включать;
+ * - instance-запись всегда без `scopeId`;
+ * - проектная запись сохраняет `scopeId` (в т.ч. `null` у битых данных —
+ *   «повышать» такую запись до instance молча нельзя: это расширило бы видимость).
+ *
+ * Побочных эффектов нет: исходный объект не мутируется.
+ */
+export function normalizeMcpRegistryEntry(entry: McpRegistryEntryLike): McpRegistryEntry {
+  const origin: McpRegistryOrigin = entry.origin === 'project' ? 'project' : 'instance';
+  const scopeId = origin === 'project' ? (entry.scopeId ?? null) : null;
+  const normalized: McpRegistryEntry = { ...entry, origin, scopeId };
+  return normalized;
+}
+
+/**
+ * PROP-146: запись принадлежит проекту (видимость — участникам проекта).
+ *
+ * Требуется **и** `origin:'project'`, **и** непустой `scopeId`: запись без
+ * проекта отфильтровать не по чему, поэтому такие данные проектом не считаются.
+ */
+export function isMcpProjectEntry(
+  entry: Pick<McpRegistryEntryLike, 'origin' | 'scopeId'>,
+): boolean {
+  return (
+    entry.origin === 'project'
+    && typeof entry.scopeId === 'string'
+    && entry.scopeId.length > 0
+  );
+}
+
+/** Нарушение правил скоупа записи (PROP-146): машинный код + текст для оператора. */
+export interface McpScopeViolation {
+  code: string;
+  message: string;
+}
+
+/**
+ * PROP-146: проверка правил скоупа при создании записи.
+ *
+ * - проектная запись требует `scopeId` (`MCP_PROJECT_SCOPE_REQUIRED`);
+ * - проектная запись не может быть `stdio` (`MCP_PROJECT_STDIO_FORBIDDEN`):
+ *   запуск процесса = произвольный код на инстансе;
+ * - instance-запись не может иметь `scopeId` (`MCP_INSTANCE_SCOPE_FORBIDDEN`).
+ *
+ * Legacy `origin:'user'` нормализуется к `instance` (см. `McpRegistryEntryLike`).
+ * Побочных эффектов нет — возвращает описание нарушения либо `null`.
+ */
+export function findMcpScopeViolation(input: {
+  origin: McpRegistryOrigin | 'user';
+  scopeId?: string | null;
+  config?: McpServerConfig | null;
+}): McpScopeViolation | null {
+  const origin: McpRegistryOrigin = input.origin === 'project' ? 'project' : 'instance';
+  const scopeId = input.scopeId ?? null;
+
+  if (origin === 'project') {
+    if (!scopeId) {
+      return {
+        code: MCP_PROJECT_SCOPE_REQUIRED,
+        message: 'Проектная запись MCP-реестра требует scopeId (projectId) — PROP-146',
+      };
+    }
+    if (input.config?.type === 'stdio') {
+      return {
+        code: MCP_PROJECT_STDIO_FORBIDDEN,
+        message:
+          'Проектная запись MCP-реестра не может быть stdio: запуск процесса — произвольный код на инстансе (PROP-146)',
+      };
+    }
+    return null;
+  }
+
+  if (scopeId) {
+    return {
+      code: MCP_INSTANCE_SCOPE_FORBIDDEN,
+      message: 'Instance-запись MCP-реестра не может иметь scopeId — PROP-146',
+    };
+  }
+  return null;
 }
 
 export const MCP_NETWORK_POLICY_MODES = ['allow', 'deny'] as const;
@@ -222,7 +385,7 @@ export interface McpServerEffective {
   trust: McpRegistryTrust;
   /**
    * PROP-125: источник для UI — локальный инстанс или сервер гибрида.
-   * Не путать с `origin` (про реестр записи: instance/user).
+   * Не путать с `origin` (про реестр записи: instance/project, PROP-146).
    */
   source?: 'local' | 'server';
   /**
@@ -274,7 +437,11 @@ export interface McpRemoteAttachment {
 export interface RemoteMcpServerInfo {
   name: string;
   type: 'stdio' | 'sse' | 'http';
-  origin: 'instance' | 'user';
+  /**
+   * Скоуп записи реестра сервера (PROP-146): `instance` — общий сервер
+   * инстанса, `project` — запись проекта.
+   */
+  origin: McpRegistryOrigin;
   trust: McpRegistryTrust;
   /** Системный мастер-флаг (hard-gate): `false` — сервер недоступен нигде. */
   enabled: boolean;

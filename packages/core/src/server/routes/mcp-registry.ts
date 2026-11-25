@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
-import type { McpServerConfig, McpNetworkPolicy, McpRegistryEntry, User } from '@itphx/synth-shared';
+import type { McpServerConfig, McpNetworkPolicy, McpRegistryEntry, McpRegistryOrigin, User } from '@itphx/synth-shared';
 import {
   sessionMcpScopeSchema,
   hasServiceScope,
@@ -12,6 +12,8 @@ import {
   redactMcpServerConfigSecrets,
   resolveMcpServerConfigEnvMasks,
   MCP_REMOTE_MODES,
+  MCP_REGISTRY_ORIGINS,
+  MCP_PROJECT_STDIO_FORBIDDEN,
   MCP_SECRET_HEADER_ERROR_CODE,
 } from '@itphx/synth-shared';
 import { mcpServerConfigSchema } from '@itphx/synth-shared/config';
@@ -68,6 +70,12 @@ export interface McpRegistryRouteMessages {
   stdioAdminOnlyUpdate: (c: Context) => string;
   updateForbidden: (c: Context) => string;
   deleteForbidden: (c: Context) => string;
+  /** PROP-146: не-админу нужен проектный контекст (`projectId`). */
+  projectScopeRequired: (c: Context) => string;
+  /** PROP-146: `stdio`-сервер в проекте запрещён (запуск процесса). */
+  projectStdioForbidden: (c: Context) => string;
+  /** PROP-146: instance-запись создаёт только ADMIN (или installer-ключ). */
+  instanceAdminOnly: (c: Context) => string;
   networkPolicyViolation: (c: Context, reason?: string) => string;
   managerNotConfigured: (c: Context) => string;
   /** Секрет `config.env` в выдаче — маска; создать запись с маской нельзя. */
@@ -87,8 +95,15 @@ const DEFAULT_MESSAGES: McpRegistryRouteMessages = {
   credentialNotFound: () => 'Внешний доступ не найден',
   stdioAdminOnlyAdd: () => 'stdio-серверы может добавлять только ADMIN',
   stdioAdminOnlyUpdate: () => 'stdio-серверы может изменять только ADMIN',
-  updateForbidden: () => 'Обновлять запись может автор или ADMIN',
-  deleteForbidden: () => 'Удалять запись может автор или ADMIN',
+  updateForbidden: () =>
+    'Обновлять instance-запись может только ADMIN, проектную — участник с правом редактирования проекта (PROP-146)',
+  deleteForbidden: () =>
+    'Удалять instance-запись может только ADMIN, проектную — участник с правом редактирования проекта (PROP-146)',
+  projectScopeRequired: () =>
+    'Для MCP-сервера в проекте нужен projectId (PROP-146): укажите проект или обратитесь к ADMIN',
+  projectStdioForbidden: () =>
+    'stdio-сервер в проекте запрещён: запуск процесса — произвольный код на инстансе (PROP-146)',
+  instanceAdminOnly: () => 'Общую (instance) запись реестра MCP создаёт только ADMIN (PROP-146)',
   networkPolicyViolation: (_c, reason) => reason ?? 'Адрес запрещён сетевой политикой',
   managerNotConfigured: () => 'McpManager не настроен',
   maskedEnvOnCreate: (_c, keys) =>
@@ -115,9 +130,23 @@ export interface McpRegistryRoutesOptions {
   credentials?: ExternalCredentialRepository;
   /**
    * ADR-105 (Ф3): право участника проекта **изменять содержимое** проекта
-   * (`OWNER`/`EDITOR`, а также `LEAD`/`ADMIN`) — для доступа уровня проекта.
+   * (`OWNER`/`EDITOR`, а также `LEAD`/`ADMIN`) — для доступа уровня проекта
+   * и для **проектных записей реестра** (PROP-146).
+   *
+   * Не задан — право не сужается (standalone: единственный пользователь
+   * инстанса, ADR-079); managed всегда передаёт RBAC-проверку. Для слоя
+   * привязки внешних доступов (ADR-105) fail-closed сохраняется отдельно —
+   * там опция передаётся явно.
    */
   canEditProject?: (c: Context, projectId: string) => boolean | Promise<boolean>;
+  /**
+   * PROP-146: право **чтения** проекта — видимость проектных записей реестра
+   * (`GET /registry`, `/servers*`). Не задан — не сужается (standalone, как у
+   * `canEditProject`); managed передаёт проверку из `createProjectAccess`.
+   *
+   * Право чтения **не** даёт права менять запись (инвариант 21).
+   */
+  canReadProject?: (c: Context, projectId: string) => boolean | Promise<boolean>;
   /** Guard «только ADMIN» (`POST /servers`). Core-дефолт — проверка роли. */
   requireAdmin?: Middleware;
   /**
@@ -178,8 +207,15 @@ const registryAddSchema = z.object({
   enabledByDefault: z.boolean().optional(),
   /** PROP-125: режим доставки сервера в локальные сессии гибрида (дефолт `auto`). */
   remoteMode: z.enum(MCP_REMOTE_MODES).optional(),
-  /** Только admin может явно запросить instance-запись; иначе — user/community. */
-  origin: z.enum(['instance', 'user']).optional(),
+  /**
+   * PROP-146: скоуп записи. Личного `user`-скоупа больше нет: `instance` — общая
+   * запись инстанса (только ADMIN/installer), `project` — запись проекта
+   * (нужен `projectId` и право редактирования проекта). Не указан —
+   * ADMIN/installer получают instance-запись, остальные обязаны передать проект.
+   */
+  origin: z.enum(MCP_REGISTRY_ORIGINS).optional(),
+  /** PROP-146: проект проектной записи (для `origin:'project'` обязателен). */
+  projectId: z.string().min(1).optional(),
 });
 
 const registryUpdateSchema = z.object({
@@ -309,14 +345,69 @@ export function createMcpRegistryRoutes(
     return !!cred && hasServiceScope(cred.scopes, 'addons:install');
   };
 
+  /**
+   * PROP-146: право **редактирования проекта** для проектных записей реестра.
+   *
+   * Не задано — не сужается (standalone: единственный пользователь инстанса,
+   * ADR-079); managed передаёт `canEditProjectContent` (OWNER/EDITOR/LEAD/ADMIN).
+   */
+  const projectEditAllowed = async (c: Context, projectId: string): Promise<boolean> =>
+    options.canEditProject ? !!(await options.canEditProject(c, projectId)) : true;
+
+  /** PROP-146: право чтения проекта (видимость проектных записей реестра). */
+  const projectReadAllowed = async (c: Context, projectId: string): Promise<boolean> =>
+    options.canReadProject ? !!(await options.canReadProject(c, projectId)) : true;
+
+  /**
+   * PROP-146: видна ли запись пользователю запроса.
+   *
+   * `instance` — всем аутентифицированным (значения `config.env` маскируются);
+   * проектная — только тем, у кого есть право чтения её проекта. Битая
+   * проектная запись без `scopeId` не принадлежит ни одному проекту — её
+   * видит только административный сквозной доступ.
+   */
+  const canSeeEntry = async (c: Context, entry: McpRegistryEntry): Promise<boolean> => {
+    if (entry.origin !== 'project') return true;
+    if (!entry.scopeId) return isAdmin(c);
+    return projectReadAllowed(c, entry.scopeId);
+  };
+
+  /** Записи реестра, видимые пользователю запроса (PROP-146). */
+  const visibleEntries = async (c: Context): Promise<McpRegistryEntry[]> => {
+    const visible: McpRegistryEntry[] = [];
+    for (const entry of await registry.list()) {
+      if (await canSeeEntry(c, entry)) visible.push(entry);
+    }
+    return visible;
+  };
+
+  /**
+   * PROP-146: право менять/удалять запись реестра.
+   *
+   * - **instance**-запись — только `ADMIN` (или installer-ключ со scope
+   *   `addons:install`). Автор записи права больше **не** даёт: после миграции
+   *   `user` → `instance` (PROP-146) авторство legacy-записи не должно
+   *   превращаться в управление общей записью инстанса — это изменение
+   *   поведения относительно прежнего «автор или ADMIN»;
+   * - **проектная** запись — право редактирования проекта (+ ADMIN/installer).
+   */
+  const canManageEntry = async (c: Context, entry: McpRegistryEntry): Promise<boolean> => {
+    if (isAdmin(c) || isInstallerKey(c)) return true;
+    if (entry.origin !== 'project') return false;
+    if (!entry.scopeId) return false;
+    return projectEditAllowed(c, entry.scopeId);
+  };
+
   const checkNetwork = async (
     c: Context,
     config: McpServerConfig,
-    origin: 'instance' | 'user',
+    origin: McpRegistryOrigin,
   ): Promise<{ code: string; message: string } | null> => {
-    // ADR-071 §2.3.1: политика — для пользовательских HTTP-серверов; instance
-    // (в т.ч. приватные сети инстанса) доверенные.
-    if (origin !== 'user' || config.type === 'stdio' || !config.url) return null;
+    // ADR-071 §2.3.1: политика — для HTTP(S)/SSE-серверов, заведённых
+    // пользователем (с PROP-146 — проектные записи; `checkNetwork` проектные
+    // записи **не** пропускает); instance (в т.ч. приватные сети инстанса)
+    // доверенные.
+    if (origin === 'instance' || config.type === 'stdio' || !config.url) return null;
     const policy = await resolveNetworkPolicy();
     if (!policy) return null;
     const result = await evaluateMcpNetworkAccess(config.url, policy);
@@ -334,7 +425,8 @@ export function createMcpRegistryRoutes(
 
   // --- Список настроенных серверов ---
   app.get('/servers', auth.requireAuth, async (c) => {
-    const entries = await registry.list();
+    // PROP-146: проектные записи — только тем, у кого есть право чтения проекта.
+    const entries = await visibleEntries(c);
     const result: Record<string, { name: string; config: McpServerConfig; connected: boolean }> = {};
     for (const entry of entries) {
       result[entry.name] = {
@@ -390,7 +482,8 @@ export function createMcpRegistryRoutes(
     // Реестр изменился → инстансное событие `mcp.updated` (панели MCP и
     // селекторы серверов перечитывают состав без перезагрузки страницы).
     // Конфиг в событие не идёт — в нём бывают секреты (инвариант 13).
-    options.onMcpChanged?.({ name, action: 'add' });
+    // PROP-146: legacy-контур создаёт instance-запись — `scopeId:null`.
+    options.onMcpChanged?.({ name, action: 'add', scopeId: null });
 
     return c.json({ name, config: redactConfig(config), connected: isConnected(name) }, 201);
   });
@@ -399,7 +492,9 @@ export function createMcpRegistryRoutes(
   app.get('/servers/:name', auth.requireAuth, async (c) => {
     const name = c.req.param('name');
     const entry = await registry.getByName(name);
-    if (!entry) {
+    // PROP-146: невидимая проектная запись чужого проекта — 404, а не 403:
+    // существование чужого ресурса не раскрываем.
+    if (!entry || !(await canSeeEntry(c, entry))) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.serverNotFound(c, name) } }, 404);
     }
     return c.json({
@@ -460,7 +555,9 @@ export function createMcpRegistryRoutes(
 
     await registry.update(entry.id, { config: nextConfig });
     await syncManagerConfig();
-    options.onMcpChanged?.({ name: entry.name, action: 'update' });
+    // PROP-146: `scopeId` записи — клиент отличает проектную запись от
+    // instance-записи того же имени (у instance-записи — `null`).
+    options.onMcpChanged?.({ name: entry.name, action: 'update', scopeId: entry.scopeId });
 
     return c.json({ name, config: redactConfig(nextConfig), connected: isConnected(name) });
   });
@@ -478,7 +575,8 @@ export function createMcpRegistryRoutes(
     }
     await registry.remove(entry.id);
     await syncManagerConfig();
-    options.onMcpChanged?.({ name: entry.name, action: 'remove' });
+    // PROP-146: `scopeId` удалённой записи — `null` у instance, проект у проектной.
+    options.onMcpChanged?.({ name: entry.name, action: 'remove', scopeId: entry.scopeId });
 
     return c.json({ success: true });
   });
@@ -556,7 +654,8 @@ export function createMcpRegistryRoutes(
   app.get('/servers/:name/tools', auth.requireAuth, async (c) => {
     const name = c.req.param('name');
     const entry = await registry.getByName(name);
-    if (!entry) {
+    // PROP-146: невидимая проектная запись чужого проекта → 404.
+    if (!entry || !(await canSeeEntry(c, entry))) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.serverNotFound(c, name) } }, 404);
     }
 
@@ -613,9 +712,25 @@ export function createMcpRegistryRoutes(
       await next();
     };
 
-    /** Известные серверы — единый реестр. */
-    const knownServerNames = async (): Promise<Set<string>> =>
-      new Set((await registry.list()).map((e) => e.name));
+    /**
+     * PROP-146: серверы, доступные сессии — instance-записи плюс проектные записи
+     * **проекта сессии**. Записи чужого проекта не видны и не включаются
+     * (раньше проверялось по всему реестру — сессия могла включить чужой сервер).
+     * Сессия без проекта — только instance-записи (ADR-040).
+     */
+    const sessionServers = async (
+      session: { projectId?: string },
+    ): Promise<McpRegistryEntry[]> => {
+      const projectId = session.projectId ?? null;
+      return (await registry.list()).filter(
+        (entry) => entry.origin !== 'project' || (projectId !== null && entry.scopeId === projectId),
+      );
+    };
+
+    /** Известные серверы сессии — имена для валидации `PUT /session/:sessionId`. */
+    const knownServerNames = async (
+      session: { projectId?: string },
+    ): Promise<Set<string>> => new Set((await sessionServers(session)).map((e) => e.name));
 
     app.get('/session/:sessionId', auth.requireAuth, sessionOwnerGuard, async (c) => {
       const sessionId = c.req.param('sessionId');
@@ -625,7 +740,7 @@ export function createMcpRegistryRoutes(
         return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
       }
 
-      const entries = await registry.list();
+      const entries = await sessionServers(session);
       const allServers = entries.map((entry) => ({
         name: entry.name,
         active: (session.settings.mcpServers || []).includes(entry.name),
@@ -654,7 +769,7 @@ export function createMcpRegistryRoutes(
       }
 
       const { mcpServers, mcpDisabledServers } = parsed.data;
-      const known = await knownServerNames();
+      const known = await knownServerNames(session);
 
       for (const name of [...(mcpServers ?? []), ...(mcpDisabledServers ?? [])]) {
         if (!known.has(name)) {
@@ -691,7 +806,7 @@ export function createMcpRegistryRoutes(
         options.onMcpChanged?.({ action: 'update', scope: 'session', sessionId });
       }
 
-      const entries = await registry.list();
+      const entries = await sessionServers(session);
       return c.json({
         mcpServers: settings.mcpServers || [],
         mcpDisabledServers: settings.mcpDisabledServers || [],
@@ -706,7 +821,8 @@ export function createMcpRegistryRoutes(
 
   // Список записей реестра (auth).
   app.get('/registry', auth.requireAuth, async (c) => {
-    const entries = await registry.list();
+    // PROP-146: проектные записи — только участникам проекта (чтение).
+    const entries = await visibleEntries(c);
     // ADR-105: значения `config.env` наружу не отдаются — в stdio-серверах там
     // лежат токены.
     return c.json({
@@ -714,10 +830,10 @@ export function createMcpRegistryRoutes(
     });
   });
 
-  // Добавить запись (auth): HTTP — любой пользователь, stdio — только ADMIN.
-  // ADR-052/O1: service-key должен нести scope `addons:install` (интерактив без
-  // изменений — HTTP добавляет любой, stdio-проверка ниже). Installer-ключ со
-  // scope создаёт instance-записи (общие для инстанса) без роли ADMIN.
+  // Добавить запись (auth). PROP-146: скоуп записи — либо `project` (право
+  // редактирования проекта, нужен `projectId`), либо `instance` (только ADMIN или
+  // installer-ключ со scope `addons:install`, ADR-052/O1). Обычный пользователь
+  // больше **не** заводит общую запись инстанса — это и был дефект доступа.
   app.post('/registry', auth.requireAuth, scopeForServiceKeyGuard, async (c) => {
     const body = await c.req.json().catch(() => null);
     const parsed = registryAddSchema.safeParse(body);
@@ -725,7 +841,7 @@ export function createMcpRegistryRoutes(
       return c.json({ error: { code: 'VALIDATION_ERROR', message: parsed.error.message } }, 400);
     }
 
-    const { name, config, enabled, enabledByDefault, origin, remoteMode } = parsed.data;
+    const { name, config, enabled, enabledByDefault, origin, projectId, remoteMode } = parsed.data;
     const admin = isAdmin(c);
 
     // ADR-105: маска в `env` — не секрет; создать запись с ней нельзя.
@@ -751,24 +867,56 @@ export function createMcpRegistryRoutes(
     // ADR-052/O1: installer-ключ (scope `addons:install`) создаёт instance-записи
     // даже без роли ADMIN — это общие записи инстанса (а не персональные).
     const isInstaller = isInstallerKey(c);
+    const canCreateInstance = admin || isInstaller;
 
-    let entryOrigin: 'instance' | 'user';
-    let trust: 'builtin' | 'community';
-    if (config.type === 'stdio') {
-      // stdio — только ADMIN (scope НЕ ослабляет проверку).
-      if (!admin) {
+    // PROP-146: `stdio` — запуск процесса (произвольный код на инстансе), поэтому
+    // stdio живёт только в instance-скоупе и только у ADMIN (installer-ключ его не
+    // добавляет: доверие пакету не равно доверию команде).
+    if (config.type === 'stdio' && !admin) {
+      if (origin === 'project') {
         return c.json({
-          error: { code: 'FORBIDDEN', message: messages.stdioAdminOnlyAdd(c) },
+          error: { code: MCP_PROJECT_STDIO_FORBIDDEN, message: messages.projectStdioForbidden(c) },
         }, 403);
       }
-      entryOrigin = 'instance';
-      trust = 'builtin';
-    } else {
-      const wantsInstance = origin === 'instance' || isInstaller;
-      entryOrigin = (admin || isInstaller) && wantsInstance ? 'instance' : 'user';
-      trust = entryOrigin === 'instance' ? 'builtin' : 'community';
+      return c.json({
+        error: { code: 'FORBIDDEN', message: messages.stdioAdminOnlyAdd(c) },
+      }, 403);
     }
 
+    // PROP-146: скоуп записи. Проектный путь — явный `origin:'project'` либо
+    // отсутствие instance-прав (у реестра нет проектного контекста: угадывать
+    // проект нельзя, поэтому без `projectId` — 400).
+    const projectRequested = origin === 'project'
+      || (origin === undefined && config.type !== 'stdio' && !canCreateInstance);
+    if (projectRequested) {
+      if (!projectId) {
+        return c.json({
+          error: { code: 'VALIDATION_ERROR', message: messages.projectScopeRequired(c) },
+        }, 400);
+      }
+      // PROP-146: `stdio` в проекте запрещён и ADMIN'у — запись принадлежит
+      // проекту, а не инстансу.
+      if (config.type === 'stdio') {
+        return c.json({
+          error: { code: MCP_PROJECT_STDIO_FORBIDDEN, message: messages.projectStdioForbidden(c) },
+        }, 403);
+      }
+      // Инвариант 16: право на проект проверяется на границе записи.
+      if (!(await projectEditAllowed(c, projectId))) {
+        return c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
+      }
+    } else if (!canCreateInstance) {
+      // `origin:'instance'` без прав: обычный пользователь не заводит общую запись.
+      return c.json({
+        error: { code: 'FORBIDDEN', message: messages.instanceAdminOnly(c) },
+      }, 403);
+    }
+    const entryOrigin: McpRegistryOrigin = projectRequested ? 'project' : 'instance';
+    const entryScopeId = projectRequested ? projectId! : null;
+    const trust: 'builtin' | 'community' = entryOrigin === 'instance' ? 'builtin' : 'community';
+
+    // ADR-071 §2.3.1: сетевая политика применяется к проектным (пользовательским)
+    // HTTP/SSE-записям — `checkNetwork` их не пропускает.
     const networkError = await checkNetwork(c, config, entryOrigin);
     if (networkError) {
       return c.json({ error: networkError }, 400);
@@ -787,6 +935,8 @@ export function createMcpRegistryRoutes(
         name,
         config,
         origin: entryOrigin,
+        // PROP-146: `scopeId` — проект проектной записи (`null` у instance).
+        scopeId: entryScopeId,
         trust,
         author,
         enabled,
@@ -800,11 +950,14 @@ export function createMcpRegistryRoutes(
       throw err;
     }
     await syncManagerConfig();
-    options.onMcpChanged?.({ name: entry.name, action: 'add' });
+    // PROP-146: в payload — скоуп созданной записи (`null` — instance,
+    // `projectId` — проектная), конфига там нет (секреты, инвариант 13).
+    options.onMcpChanged?.({ name: entry.name, action: 'add', scopeId: entry.scopeId });
     return c.json({ ...entry, config: redactConfig(entry.config) }, 201);
   });
 
-  // Обновить запись (автор, ADMIN или installer-ключ со scope `addons:install`).
+  // Обновить запись (PROP-146: instance — ADMIN/installer, проектная — право
+  // редактирования проекта).
   app.put('/registry/:id', auth.requireAuth, async (c) => {
     const id = c.req.param('id');
     const existing = await registry.get(id);
@@ -813,13 +966,11 @@ export function createMcpRegistryRoutes(
     }
 
     const admin = isAdmin(c);
-    const user = currentUser(c);
-    // Автор записи (для service-key автор — `service:<keyId>`), ADMIN **или**
-    // installer-ключ со scope `addons:install`: аддон может обновлять созданные
-    // им instance-записи; scope-ветка переживает ротацию/пересоздание ключа
-    // (id меняется, author-check бы не сработал).
-    const isAuthor = existing.author?.userId === user?.id;
-    if (!admin && !isAuthor && !isInstallerKey(c)) {
+    // PROP-146: автор записи права больше **не** даёт — instance-запись меняет
+    // только ADMIN/installer-ключ, проектную — участник с правом редактирования
+    // проекта (см. `canManageEntry`). Иначе после миграции `user` → `instance`
+    // автор legacy-записи управлял бы общей записью инстанса.
+    if (!(await canManageEntry(c, existing))) {
       return c.json({ error: { code: 'FORBIDDEN', message: messages.updateForbidden(c) } }, 403);
     }
 
@@ -846,6 +997,13 @@ export function createMcpRegistryRoutes(
     }
 
     const nextConfig = patch.config ?? existing.config;
+    // PROP-146: смена транспорта на `stdio` — запуск процесса. Проектной записи
+    // это запрещено всегда (машинный код), instance-записи — только ADMIN.
+    if (nextConfig.type === 'stdio' && existing.origin === 'project') {
+      return c.json({
+        error: { code: MCP_PROJECT_STDIO_FORBIDDEN, message: messages.projectStdioForbidden(c) },
+      }, 403);
+    }
     if (nextConfig.type === 'stdio' && !admin) {
       return c.json({ error: { code: 'FORBIDDEN', message: messages.stdioAdminOnlyUpdate(c) } }, 403);
     }
@@ -892,11 +1050,14 @@ export function createMcpRegistryRoutes(
     }
     await syncManagerConfig();
     // `update` мог не найти запись (null) — тогда записи не было, события тоже.
-    if (updated) options.onMcpChanged?.({ name: updated.name, action: 'update' });
+    if (updated) {
+      options.onMcpChanged?.({ name: updated.name, action: 'update', scopeId: updated.scopeId });
+    }
     return c.json(updated ? { ...updated, config: redactConfig(updated.config) } : updated);
   });
 
-  // Удалить запись (автор или ADMIN).
+  // Удалить запись (PROP-146: instance — ADMIN/installer, проектная — право
+  // редактирования проекта; авторство прав не даёт).
   app.delete('/registry/:id', auth.requireAuth, async (c) => {
     const id = c.req.param('id');
     const existing = await registry.get(id);
@@ -904,16 +1065,15 @@ export function createMcpRegistryRoutes(
       return c.json({ error: { code: 'NOT_FOUND', message: messages.entryNotFound(c, id) } }, 404);
     }
 
-    const admin = isAdmin(c);
-    const user = currentUser(c);
-    if (!admin && existing.author?.userId !== user?.id) {
+    if (!(await canManageEntry(c, existing))) {
       return c.json({ error: { code: 'FORBIDDEN', message: messages.deleteForbidden(c) } }, 403);
     }
 
     if (mcpManager) await mcpManager.disconnectServer(existing.name);
     await registry.remove(id);
     await syncManagerConfig();
-    options.onMcpChanged?.({ name: existing.name, action: 'remove' });
+    // PROP-146: `scopeId` удалённой записи (её уже нет в реестре — берём из снимка).
+    options.onMcpChanged?.({ name: existing.name, action: 'remove', scopeId: existing.scopeId });
     return c.json({ success: true });
   });
 

@@ -118,7 +118,6 @@ export const dict = {
   'settings.category.providers': 'Providers',
   'settings.category.models': 'Models',
   'settings.category.agents': 'Agents',
-  'settings.category.mcp': 'MCP Servers',
   'settings.category.mcpAdmin': 'MCP Servers',
   'settings.category.builtinTools': 'Built-in tools',
   'settings.category.skills': 'Skills',
@@ -1448,6 +1447,15 @@ export const dict = {
   'projectTab.mcp.available': 'Available',
   'projectTab.mcp.defaultOn': 'Default on',
   'projectTab.mcp.systemHint': 'System server: managed globally by the administrator, but the project can also disable access for itself.',
+  // PROP-146: a project registry entry belongs to the project.
+  'projectTab.mcp.projectHint': 'Project server: belongs to the project, is available to its sessions and is edited here. stdio is not allowed in a project.',
+  'projectTab.mcp.originInstance': 'instance server',
+  'projectTab.mcp.originProject': 'project server',
+  'projectTab.mcp.addServer': 'Add project server',
+  'projectTab.mcp.newServer': 'New project server',
+  'projectTab.mcp.editServer': 'Edit project server',
+  'projectTab.mcp.httpOnly': 'Only HTTP/SSE servers are available in a project: stdio starts a process on the instance and is forbidden for projects (PROP-146).',
+  'projectTab.mcp.saveError': 'Failed to save the project MCP server: {error}',
   // PROP-125: сервер живёт на сервере гибрида, а не в локальном инстансе.
   'projectTab.mcp.source.server': 'server',
   'projectTab.mcp.hint': '"Available" — the server is allowed for the project (otherwise it is unavailable even in existing sessions). "Default on" — enabled in new sessions.',
@@ -3491,8 +3499,11 @@ export const dict = {
   'mcp.registry.author': 'author: {name}',
   'mcp.registry.stdioAdminOnly': 'stdio servers can only be added by an administrator',
   'mcp.registry.testAfterSave': 'Save the server first, then test the connection.',
-  'mcp.origin.instance': 'system',
-  'mcp.origin.user': 'user',
+  // PROP-146: a project registry entry is edited in the project panel.
+  'mcp.registry.projectManagedInProject': 'Project server: name and connection are edited in the Project panel.',
+  // PROP-146: registry entry scope. The personal `user` scope is gone.
+  'mcp.origin.instance': 'instance',
+  'mcp.origin.project': 'project',
   'mcp.trust.builtin': 'trusted',
   'mcp.trust.community': 'community',
 
@@ -3878,17 +3889,13 @@ export const dict = {
   'mcp.permissions.perTool': 'Server tools',
   'mcp.permissions.toolDefaultHint': 'No custom setting — uses "All tools"',
 
-  // MCP: user settings (ADR-071 §2.5)
-  'mcp.user.title': 'MCP Servers',
-  'mcp.user.description': 'Add your own HTTP MCP servers. They become available to sessions according to the administrator policy.',
-  'mcp.user.empty': 'You have no servers yet. Add an HTTP server to extend model capabilities.',
-  'mcp.user.httpOnly': 'Only HTTP/SSE servers can be added here; stdio servers are configured by an administrator.',
-  'mcp.user.saveError': 'Failed to save MCP server: {error}',
-  // Store-level MCP errors (вне React)
+  // Store-level MCP errors (outside React). The personal `user` scope is gone
+  // (PROP-146), so its keys were removed from the dictionary.
   'mcp.error.loadRegistry': 'Failed to load MCP registry',
   'mcp.error.addServer': 'Failed to add MCP server',
   'mcp.error.updateServer': 'Failed to update MCP server',
   'mcp.error.deleteServer': 'Failed to delete MCP server',
+  'mcp.error.projectStdioForbidden': 'A stdio server is not allowed in a project: starting a process runs arbitrary code on the instance.',
   'mcp.error.loadToolSettings': 'Failed to load MCP tool settings',
   'mcp.error.saveToolSettings': 'Failed to save MCP tool settings',
   'mcp.error.probe': 'Failed to test the connection',
@@ -5270,7 +5277,6 @@ export const dict = {
   'settings.help.notifications.system': 'Show informational system status messages; on by default.',
   'settings.help.chat.section.intermediate-text': 'Where to show intermediate responses: between blocks (inline) or at the bottom of the chat (bottom); inline by default.',
   'settings.help.chat.section.chat-scale': 'Chat area scale: affects only answer text, code blocks and spacing in the message feed; panels, the tree, settings and the composer are unchanged. Final size = global scale × chat scale.',
-  'settings.help.mcp.section.main': 'Your HTTP/SSE MCP servers; visible only to you and attached to sessions per administrator policy.',
   'settings.help.skills.section.list': 'All available skills with level, scope, and trust badges; click one to open details.',
   'settings.help.skills.section.detail': 'The SKILL.md body and supporting files of the selected skill; untrusted skills show a warning.',
 

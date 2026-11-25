@@ -103,6 +103,8 @@ function createMockMcpManager() {
   return {
     setConfig: vi.fn(),
     setServerOrigins: vi.fn(),
+    // PROP-146: карта скоупов записей реестра (синхронизация менеджера).
+    setServerScopeIds: vi.fn(),
     setServerTrusts: vi.fn(),
     setServerAuthors: vi.fn(),
     setDefaultServers: vi.fn(),
@@ -159,14 +161,17 @@ describe('MCP: право привязки внешнего доступа (ADR-
       {
         registry,
         credentials,
-        // Участники проекта `p1`: `owner`/`editor` — право изменения содержимого,
-        // `viewer` — только чтение; `ADMIN`/`LEAD` — сквозное право.
+        // PROP-146: проектные записи реестра и проектные доступы требуют права
+        // редактирования проекта — без него проверить привязку нечем
+        // (fail-closed). Участники `p1`: `owner`/`editor`/`developer` — право
+        // изменения содержимого, `viewer` — только чтение; `ADMIN`/`LEAD` —
+        // сквозное право.
         canEditProject: (c, projectId) => {
           const user = c.get('user') as MockUser | undefined;
           if (!user) return false;
           if (user.roles.includes('ADMIN') || user.roles.includes('LEAD')) return true;
           if (projectId !== 'p1') return false;
-          return user.id === 'owner' || user.id === 'editor';
+          return user.id === 'owner' || user.id === 'editor' || user.id === 'developer';
         },
       },
     );
@@ -225,9 +230,19 @@ describe('MCP: право привязки внешнего доступа (ADR-
   });
 
   // --- Матрица права (POST /registry — точка записи `auth`) ------------------
+  //
+  // PROP-146: коннектор обычного пользователя — **проектная** запись, поэтому
+  // запрос несёт `origin:'project'` + `projectId` (без него — 400, а не проверка
+  // привязки). Смысл проверок — право привязки внешнего доступа; скоуп записи —
+  // лишь условие, при котором запрос доходит до этой проверки.
 
   it('владелец своего доступа привязывает его — 201', async () => {
-    const res = await postRegistry('dev', { name: 'own', config: credConfig('cred-self') });
+    const res = await postRegistry('dev', {
+      name: 'own',
+      config: credConfig('cred-self'),
+      origin: 'project',
+      projectId: 'p1',
+    });
     expect(res.status).toBe(201);
     const entry = await res.json() as { config: { auth?: { kind: string; credentialId: string } } };
     expect(entry.config.auth).toEqual({ kind: 'credential', credentialId: 'cred-self' });
@@ -238,9 +253,25 @@ describe('MCP: право привязки внешнего доступа (ADR-
     expect(res.status).toBe(201);
   });
 
-  it('LEAD привязывает инстансный доступ — 201', async () => {
-    const res = await postRegistry('lead', { name: 'inst-lead', config: credConfig('cred-instance') });
-    expect(res.status).toBe(201);
+  it('LEAD привязывает инстансный доступ к проектной записи — 200', async () => {
+    // PROP-146: общую (instance) запись реестра заводит только ADMIN, поэтому
+    // право LEAD на привязку инстансного доступа проверяется на проектной
+    // записи (LEAD — сквозное право редактирования проекта).
+    const entry = await registry.add({
+      name: 'inst-lead',
+      config: plainConfig(),
+      origin: 'project',
+      scopeId: 'p1',
+      author: { userId: 'owner', username: 'owner' },
+    });
+    const res = await makeApp().request(`/api/v2/mcp/registry/${entry.id}`, {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer lead', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config: credConfig('cred-instance') }),
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json() as { config: { auth?: { credentialId: string } } };
+    expect(body.config.auth?.credentialId).toBe('cred-instance');
   });
 
   it('обычный пользователь не привязывает инстансный доступ — 403', async () => {
@@ -251,31 +282,56 @@ describe('MCP: право привязки внешнего доступа (ADR-
   });
 
   it('участник проекта с правом изменения привязывает проектный доступ — 201', async () => {
-    const res = await postRegistry('editor', { name: 'proj-editor', config: credConfig('cred-project') });
+    const res = await postRegistry('editor', {
+      name: 'proj-editor',
+      config: credConfig('cred-project'),
+      origin: 'project',
+      projectId: 'p1',
+    });
     expect(res.status).toBe(201);
   });
 
   it('владелец проекта привязывает проектный доступ — 201', async () => {
-    const res = await postRegistry('owner', { name: 'proj-owner', config: credConfig('cred-project') });
+    const res = await postRegistry('owner', {
+      name: 'proj-owner',
+      config: credConfig('cred-project'),
+      origin: 'project',
+      projectId: 'p1',
+    });
     expect(res.status).toBe(201);
   });
 
   it('VIEWER (только чтение) не привязывает проектный доступ — 403', async () => {
-    const res = await postRegistry('viewer', { name: 'proj-viewer', config: credConfig('cred-project') });
+    const res = await postRegistry('viewer', {
+      name: 'proj-viewer',
+      config: credConfig('cred-project'),
+      origin: 'project',
+      projectId: 'p1',
+    });
     expect(res.status).toBe(403);
     const body = await res.json() as { error: { code: string } };
     expect(body.error.code).toBe('FORBIDDEN');
   });
 
   it('чужой личный доступ — 403', async () => {
-    const res = await postRegistry('other', { name: 'foreign', config: credConfig('cred-foreign') });
+    const res = await postRegistry('other', {
+      name: 'foreign',
+      config: credConfig('cred-foreign'),
+      origin: 'project',
+      projectId: 'p1',
+    });
     expect(res.status).toBe(403);
     const body = await res.json() as { error: { code: string } };
     expect(body.error.code).toBe('FORBIDDEN');
   });
 
   it('несуществующий доступ — 404', async () => {
-    const res = await postRegistry('dev', { name: 'missing', config: credConfig('cred-missing') });
+    const res = await postRegistry('dev', {
+      name: 'missing',
+      config: credConfig('cred-missing'),
+      origin: 'project',
+      projectId: 'p1',
+    });
     expect(res.status).toBe(404);
     const body = await res.json() as { error: { code: string } };
     expect(body.error.code).toBe('NOT_FOUND');
@@ -299,7 +355,12 @@ describe('MCP: право привязки внешнего доступа (ADR-
   });
 
   it('привязка несуществующего credentialId не создаёт запись в реестре', async () => {
-    const res = await postRegistry('dev', { name: 'ghost', config: credConfig('cred-missing') });
+    const res = await postRegistry('dev', {
+      name: 'ghost',
+      config: credConfig('cred-missing'),
+      origin: 'project',
+      projectId: 'p1',
+    });
     expect(res.status).toBe(404);
     const list = await makeApp().request('/api/v2/mcp/registry', {
       headers: { Authorization: 'Bearer dev' },
@@ -310,7 +371,12 @@ describe('MCP: право привязки внешнего доступа (ADR-
   });
 
   it('коннектор без привязки доступа создаётся как раньше — 201', async () => {
-    const res = await postRegistry('dev', { name: 'plain', config: plainConfig() });
+    const res = await postRegistry('dev', {
+      name: 'plain',
+      config: plainConfig(),
+      origin: 'project',
+      projectId: 'p1',
+    });
     expect(res.status).toBe(201);
   });
 
@@ -377,12 +443,15 @@ describe('MCP: право привязки внешнего доступа (ADR-
   });
 
   // --- Реестр: обновление записи (`PUT /registry/:id`) -----------------------
+  // PROP-146: запись — проектная (`p1`), `dev` — участник с правом изменения:
+  // до проверки привязки запрос доходит только при праве на проект.
 
   it('PUT /registry/:id: автор привязывает свой доступ — 200', async () => {
     const entry = await registry.add({
       name: 'reg',
       config: plainConfig(),
-      origin: 'user',
+      origin: 'project',
+      scopeId: 'p1',
       trust: 'community',
       author: { userId: 'developer', username: 'developer' },
     });
@@ -400,7 +469,8 @@ describe('MCP: право привязки внешнего доступа (ADR-
     const entry = await registry.add({
       name: 'reg',
       config: plainConfig(),
-      origin: 'user',
+      origin: 'project',
+      scopeId: 'p1',
       trust: 'community',
       author: { userId: 'developer', username: 'developer' },
     });
@@ -418,7 +488,8 @@ describe('MCP: право привязки внешнего доступа (ADR-
     const entry = await registry.add({
       name: 'reg',
       config: plainConfig(),
-      origin: 'user',
+      origin: 'project',
+      scopeId: 'p1',
       trust: 'community',
       author: { userId: 'developer', username: 'developer' },
     });
@@ -426,6 +497,25 @@ describe('MCP: право привязки внешнего доступа (ADR-
       method: 'PUT',
       headers: { Authorization: 'Bearer dev', 'Content-Type': 'application/json' },
       body: JSON.stringify({ config: credConfig('cred-foreign') }),
+    });
+    expect(res.status).toBe(403);
+  });
+
+  it('PUT /registry/:id: проектная запись без права на проект — 403 до проверки привязки', async () => {
+    // PROP-146: участник чужого проекта не доходит до проверки доступа — отказ
+    // даёт граница записи (право редактирования проекта).
+    const entry = await registry.add({
+      name: 'reg',
+      config: plainConfig(),
+      origin: 'project',
+      scopeId: 'p1',
+      trust: 'community',
+      author: { userId: 'developer', username: 'developer' },
+    });
+    const res = await makeApp().request(`/api/v2/mcp/registry/${entry.id}`, {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer other', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config: credConfig('cred-self') }),
     });
     expect(res.status).toBe(403);
   });

@@ -2031,8 +2031,11 @@ synth memory list --scope instance
 # 1. Реестр (таблица: имя/тип/origin/trust/enabled); --json — сырой ответ
 synth mcp list
 
-# 2. HTTP/SSE-сервер (origin user по умолчанию — проверяется сетевая политика)
+# 2. HTTP/SSE-сервер (по умолчанию — instance-запись: общая, политикой не проверяется)
 synth mcp add --name search --type http --url https://mcp.example/mcp --description "Поиск"
+
+# 2а. Проектная запись (PROP-146) — нужен проект; сервер проходит проверку сетевой политики MCP
+synth mcp add --name search --type http --url https://mcp.example/mcp --origin project --project <projectId>
 
 # 3. stdio-сервер: команда, аргументы и переменные окружения (флаги можно повторять)
 synth mcp add --name fs --type stdio --command npx \
@@ -2049,11 +2052,21 @@ synth mcp reconnect search
 synth mcp remove search
 ```
 
-`--origin instance|user` (по умолчанию `user` — сервер проходит проверку сетевой политики MCP,
-loopback/private/SSRF-диапазоны по умолчанию запрещены). `--origin instance` — **только** для
-локальных/доверенных сервисов (ADMIN): instance-записи политикой не проверяются, поэтому
-пометить удалённый HTTP/SSE-сервер как `instance` — значит обойти `mcpNetworkPolicy` и получить
-SSRF-риск. `add` не включает сервер в сессии/проекты — это делает инструмент `synth_mcp_enable`
+**Скоуп записи (PROP-146).** `--origin instance|project`; без флага — `instance` (CLI ходит
+ключом инстанса, а в standalone это ADMIN — паритет с HTTP-роутом реестра). `--origin project`
+или просто `--project <projectId>` (флаг сам включает проектный скоуп) создаёт запись проекта:
+её видят участники этого проекта, а меняет — участник с правом редактирования. Проектная запись
+проходит проверку сетевой политики MCP (loopback/private/SSRF-диапазоны по умолчанию запрещены),
+поэтому удалённый HTTP/SSE-сервер — только проектная запись. `--origin instance` — **только** для
+локальных/доверенных сервисов (ADMIN, или installer-ключ со scope `addons:install`): instance-записи
+политикой не проверяются, поэтому пометить удалённый HTTP/SSE-сервер как `instance` — значит обойти
+`mcpNetworkPolicy` и получить SSRF-риск. Ошибки скоупа отдаются локально, не запросом:
+`--origin project` без `--project` и `--project` вместе с `--origin instance` — `VALIDATION_ERROR`
+(код выхода 1). `stdio` в проектной записи сервер запрещает (`MCP_PROJECT_STDIO_FORBIDDEN`):
+запуск процесса — произвольный код на инстансе. Личного `user`-скоупа в модели больше нет (legacy
+`origin:'user'` читается как `instance` — см. PROP-146).
+
+`add` не включает сервер в сессии/проекты — это делает инструмент `synth_mcp_enable`
 (у CLI нет контекста сессии). **Секреты:** заголовки (`headers`) CLI не поддерживает — токены
 коннекторов заводите через UI и слой внешних доступов (ADR-105), а не plaintext-заголовком.
 Ошибки API печатаются как `<КОД>: <текст>` с кодом выхода 1; недоступный инстанс — «сервер не

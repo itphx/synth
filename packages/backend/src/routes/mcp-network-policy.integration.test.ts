@@ -14,6 +14,8 @@ import type { BackendAppHandle } from '../app.js';
 describe('runtime MCP network policy применяется на старте (ADR-071 §2.3.1)', () => {
   let tmpDir: string;
   let backend: BackendAppHandle;
+  /** PROP-146: пользовательская запись реестра — проектная, нужен проект. */
+  let projectId: string;
 
   const runtimePolicy = { mode: 'allow' as const, list: ['10.0.0.0/8'] };
 
@@ -26,6 +28,15 @@ describe('runtime MCP network policy применяется на старте (A
       'utf-8',
     );
     backend = await createBackendApp({ dataDir: tmpDir, authDebug: true });
+    // PROP-146: `origin:'project'` требует проекта, где у пользователя есть
+    // право редактирования содержимого (владелец созданного проекта).
+    const created = await backend.app.request('/api/v2/projects', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer user-key-456', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'MCP network policy' }),
+    });
+    expect(created.status).toBe(201);
+    projectId = ((await created.json()) as { id: string }).id;
   });
 
   afterAll(async () => {
@@ -48,6 +59,8 @@ describe('runtime MCP network policy применяется на старте (A
       body: JSON.stringify({
         name: 'private-runtime-ok',
         config: { type: 'sse', url: 'http://10.0.0.5/mcp' },
+        origin: 'project',
+        projectId,
       }),
     });
     expect(res.status).toBe(201);

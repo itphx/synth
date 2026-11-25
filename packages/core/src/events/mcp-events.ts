@@ -16,9 +16,11 @@
  * - канал — **инстансный** (`EventBus.publishInstance`, `INSTANCE_EVENT_CHANNEL`,
  *   ADR-118): реестр MCP — ресурс инстанса, а не сессии; новых транспортных
  *   каналов не заводим (инвариант 6 `AGENTS.md`);
- * - payload минимальный — `{ name, action, scope?, sessionId?, projectId? }`
+ * - payload минимальный — `{ name, action, scope?, sessionId?, projectId?, scopeId? }`
  *   (`McpUpdatedEventData`): клиент перечитывает реестр своим обычным запросом
- *   (`GET /mcp/registry`);
+ *   (`GET /mcp/registry`). `scopeId` (PROP-146) — скоуп самой записи: `null` —
+ *   instance, `projectId` — проектная (клиент отличает проектную запись от
+ *   instance-записи того же имени);
  * - **секреты в событие не попадают никогда**: конфиг сервера (`config`, `env`,
  *   `headers`, `auth`) в payload не кладётся — в нём бывают токены (инвариант 13
  *   `AGENTS.md`). Это свойство типа payload'а, а не соглашение вызывающих;
@@ -60,6 +62,12 @@ export interface McpChangedInfo {
   sessionId?: string;
   /** Проект, чей MCP-скоуп изменён (`scope: 'project'`). */
   projectId?: string;
+  /**
+   * PROP-146: скоуп самой **записи** реестра (`null` — instance, `projectId` —
+   * проектная). Клиент и подписчики отличают проектную запись от instance;
+   * `undefined` — скоуп в событие не передан (изменение целиком/`policy`).
+   */
+  scopeId?: string | null;
 }
 
 /**
@@ -86,6 +94,9 @@ export function publishMcpUpdated(
   if (info.scope) data.scope = info.scope;
   if (info.sessionId) data.sessionId = info.sessionId;
   if (info.projectId) data.projectId = info.projectId;
+  // PROP-146: скоуп записи — `null` (instance) тоже значимо, поэтому проверяем
+  // именно `undefined`.
+  if (info.scopeId !== undefined) data.scopeId = info.scopeId;
   bus.publishInstance('mcp.updated', data);
 }
 

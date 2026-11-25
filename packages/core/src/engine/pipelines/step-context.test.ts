@@ -112,14 +112,20 @@ function makeToolRegistry(
   };
 }
 
-/** Менеджер MCP: состав серверов, происхождение и системный мастер-флаг. */
+/** Менеджер MCP: состав серверов, происхождение, скоуп записи и мастер-флаг. */
 function makeMcpManager(
   servers: string[],
-  opts: { origin?: 'instance' | 'user'; systemEnabled?: Record<string, boolean> } = {},
+  opts: {
+    origin?: 'instance' | 'project';
+    systemEnabled?: Record<string, boolean>;
+    /** PROP-146: скоупы записей реестра (имя → `projectId`); нет — instance. */
+    scopeId?: Record<string, string>;
+  } = {},
 ) {
   return {
     getConfig: () => Object.fromEntries(servers.map((name) => [name, {}])),
     getServerOrigin: () => opts.origin ?? 'instance',
+    getServerScopeId: (name: string) => opts.scopeId?.[name] ?? null,
     isServerSystemEnabled: (name: string) => opts.systemEnabled?.[name] ?? true,
   };
 }
@@ -374,6 +380,51 @@ describe('buildPipelineStepContext (ADR-101 §10)', () => {
 
     expect(result.mcpServers).toEqual(['github']);
     expect(result.mcpDecisions[0]?.enabled).toBe(true);
+  });
+
+  /**
+   * PROP-146: проектная запись реестра доступна шагу своего проекта без записи в
+   * `project.mcp.enabled`, а шагу чужого проекта (и шагу без проекта) — нет.
+   */
+  it('PROP-146: проектная запись видна только шагу своего проекта', async () => {
+    const crossProjectManager = () => ({
+      getConfig: () => ({ shared: {}, 'team-srv': {} }),
+      getServerOrigin: (name: string) => (name === 'team-srv' ? 'project' : 'instance'),
+      getServerScopeId: (name: string) => (name === 'team-srv' ? 'proj-1' : null),
+      isServerSystemEnabled: () => true,
+    });
+
+    // Свой проект: проектная запись есть, instance-запись остаётся по allow-list.
+    const own = await buildPipelineStepContext(makeCtx({ projectId: 'proj-1' }), {
+      projectStore: {
+        load: async () => makeProject({ id: 'proj-1', workspace: '/ws', mcp: { enabled: ['shared'], defaultOn: [] } }),
+      },
+      toolRegistry: makeToolRegistry(),
+      mcpManager: crossProjectManager(),
+    });
+    const ownByName = new Map(own.mcpDecisions.map((d) => [d.name, d]));
+    expect(ownByName.get('team-srv')).toMatchObject({ level: 'project', enabled: true, origin: 'project' });
+    expect(ownByName.get('shared')).toMatchObject({ level: 'system', enabled: true });
+
+    // Чужой проект: проектной записи в наборе шага нет вовсе.
+    const foreign = await buildPipelineStepContext(makeCtx({ projectId: 'proj-2' }), {
+      projectStore: {
+        load: async () => makeProject({ id: 'proj-2', workspace: '/ws', mcp: { enabled: ['shared'], defaultOn: [] } }),
+      },
+      toolRegistry: makeToolRegistry(),
+      mcpManager: crossProjectManager(),
+    });
+    expect(foreign.mcpDecisions.find((d) => d.name === 'team-srv')).toBeUndefined();
+    expect(foreign.mcpServers).not.toContain('team-srv');
+
+    // Шаг без проекта: только instance-записи.
+    const noProject = await buildPipelineStepContext(makeCtx(), {
+      projectStore: { load: async () => null },
+      toolRegistry: makeToolRegistry(),
+      mcpManager: crossProjectManager(),
+    });
+    expect(noProject.mcpDecisions.find((d) => d.name === 'team-srv')).toBeUndefined();
+    expect(noProject.mcpServers).toEqual(['shared']);
   });
 
   it('без зависимостей контекст пустой, но не падает', async () => {

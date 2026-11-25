@@ -29,6 +29,9 @@ const mocks = vi.hoisted(() => ({
   getProjectMcp: vi.fn(),
   updateProjectMcp: vi.fn(),
   getMcpRegistry: vi.fn(),
+  addMcpRegistryEntry: vi.fn(),
+  updateMcpRegistryEntry: vi.fn(),
+  deleteMcpRegistryEntry: vi.fn(),
   getProjectSkills: vi.fn(),
   updateProjectSkills: vi.fn(),
   updateProject: vi.fn(),
@@ -52,10 +55,12 @@ vi.mock('@/components/ui/popover', async () => {
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { ProjectTab } from './ProjectTab'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useProjectsStore } from '@/stores/projectsStore'
 import { useAuthStore } from '@/stores/authStore'
+import { useMcpStore } from '@/stores/mcpStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { useEntityEditStore } from '@/stores/entityEditStore'
 
@@ -82,9 +87,11 @@ const PROJECT = {
   updated_at: '',
 }
 
+// PROP-146: `sys` и `srvB` — instance-записи, `prj` — проектная запись этого проекта.
 const REGISTRY = [
-  { name: 'sys', origin: 'instance', trust: 'builtin', config: { type: 'http', url: 'http://x' } },
-  { name: 'srvB', origin: 'user', trust: 'community', config: { type: 'http', url: 'http://y' } },
+  { id: 'e-sys', name: 'sys', origin: 'instance', scopeId: null, trust: 'builtin', config: { type: 'http', url: 'http://x' } },
+  { id: 'e-srvB', name: 'srvB', origin: 'instance', scopeId: null, trust: 'community', config: { type: 'http', url: 'http://y' } },
+  { id: 'e-prj', name: 'prj', origin: 'project', scopeId: 'p1', trust: 'community', config: { type: 'http', url: 'http://z' } },
 ]
 
 async function renderTab(): Promise<HTMLElement> {
@@ -96,7 +103,10 @@ async function renderTab(): Promise<HTMLElement> {
   await act(async () => {
     root.render(
       <I18nProvider>
-        <ProjectTab />
+        {/* PROP-146: форма сервера проекта использует SettingsSection с подсказками (Radix Tooltip). */}
+        <TooltipProvider>
+          <ProjectTab />
+        </TooltipProvider>
       </I18nProvider>,
     )
   })
@@ -107,9 +117,27 @@ async function renderTab(): Promise<HTMLElement> {
 
 beforeEach(() => {
   mocks.getProject.mockResolvedValue(PROJECT)
-  mocks.getProjectMcp.mockResolvedValue({ enabled: ['srvB'], defaultOn: [], knownServers: ['sys', 'srvB'] })
-  mocks.updateProjectMcp.mockResolvedValue({ enabled: ['srvB'], defaultOn: ['srvB'], knownServers: ['sys', 'srvB'] })
+  mocks.getProjectMcp.mockResolvedValue({
+    enabled: ['srvB'],
+    defaultOn: [],
+    knownServers: ['sys', 'srvB', 'prj'],
+  })
+  mocks.updateProjectMcp.mockResolvedValue({
+    enabled: ['srvB'],
+    defaultOn: ['srvB'],
+    knownServers: ['sys', 'srvB', 'prj'],
+  })
   mocks.getMcpRegistry.mockResolvedValue({ entries: REGISTRY })
+  mocks.addMcpRegistryEntry.mockImplementation(async (input: { name: string }) => ({
+    ...REGISTRY[2],
+    id: 'e-new',
+    name: input.name,
+  }))
+  mocks.updateMcpRegistryEntry.mockImplementation(async (_id: string, patch: object) => ({
+    ...REGISTRY[2],
+    ...patch,
+  }))
+  mocks.deleteMcpRegistryEntry.mockResolvedValue({ success: true })
   mocks.getProjectSkills.mockResolvedValue({ project_id: 'p1', skills: [], enabled: [], defaultOn: [] })
   mocks.updateProjectSkills.mockResolvedValue({ project_id: 'p1', skills: [], enabled: [], defaultOn: [] })
   mocks.updateProject.mockResolvedValue(PROJECT)
@@ -134,6 +162,9 @@ beforeEach(() => {
   useProjectsStore.setState({ projects: [PROJECT] as never })
   useAuthStore.setState({ user: { id: 'u1', username: 'owner', roles: [] }, deployment: null } as never)
   useEntityEditStore.setState({ target: null })
+  // PROP-146: проектные записи правятся через стор реестра — состояние сбрасывается,
+  // иначе снимок предыдущего теста перетекал бы в следующий.
+  useMcpStore.setState({ registry: null, loading: false, error: null })
 })
 
 afterEach(async () => {
@@ -147,13 +178,13 @@ afterEach(async () => {
   vi.clearAllMocks()
 })
 
-describe('ProjectTab — проектный MCP-скоуп (ADR-071 §2.4)', () => {
+describe('ProjectTab — проектный MCP-скоуп (ADR-071 §2.4, PROP-146)', () => {
   it('owner видит управление; системный сервер тоже управляется проектом', async () => {
     const container = await renderTab()
     expect(container.querySelector('[data-testid="project-mcp-list"]')).not.toBeNull()
 
     const sysRow = container.querySelector('[data-testid="project-mcp-sys"]')!
-    expect(sysRow.textContent).toContain('system')
+    expect(sysRow.textContent).toContain(enDict['projectTab.mcp.originInstance'])
     expect(sysRow.textContent).not.toContain('the project can also disable access')
     // Системный сервер теперь тоже можно гасить на уровне проекта: два тумблера.
     expect(sysRow.querySelectorAll('button[role="switch"]')).toHaveLength(2)
@@ -169,9 +200,18 @@ describe('ProjectTab — проектный MCP-скоуп (ADR-071 §2.4)', () 
     expect(container.querySelector('[data-testid="project-mcp-sys-details-content"]')!.textContent).toContain('the project can also disable access')
 
     const srvRow = container.querySelector('[data-testid="project-mcp-srvB"]')!
+    expect(srvRow.textContent).toContain(enDict['projectTab.mcp.originInstance'])
     expect(srvRow.querySelectorAll('button[role="switch"]')).toHaveLength(2)
-    // У обычного сервера ката нет.
-    expect(srvRow.querySelector('[data-testid="project-mcp-srvB-details-toggle"]')).toBeNull()
+    // У instance-сервера есть подсказка под катом (как у любого сервера инстанса).
+    expect(srvRow.querySelector('[data-testid="project-mcp-srvB-details-toggle"]')).not.toBeNull()
+
+    // PROP-146: проектная запись помечена как сервер проекта и правится здесь.
+    const prjRow = container.querySelector('[data-testid="project-mcp-prj"]')!
+    expect(prjRow.textContent).toContain(enDict['projectTab.mcp.originProject'])
+    expect(prjRow.querySelector('[data-testid="project-mcp-prj-edit"]')).not.toBeNull()
+    expect(prjRow.querySelector('[data-testid="project-mcp-prj-delete"]')).not.toBeNull()
+    // Проектная запись доступна сессиям проекта по умолчанию — тумблеров нет.
+    expect(prjRow.querySelectorAll('button[role="switch"]')).toHaveLength(0)
   })
 
   it('owner задаёт defaultOn → PUT /projects/:id/mcp', async () => {
@@ -224,6 +264,119 @@ describe('ProjectTab — проектный MCP-скоуп (ADR-071 §2.4)', () 
   })
 })
 
+// PROP-146: проектные MCP-серверы создаются и правятся здесь, в панели проекта.
+describe('ProjectTab — проектные MCP-серверы (PROP-146)', () => {
+  /** Открыть форму добавления сервера проекта. */
+  const openAddForm = async (container: HTMLElement): Promise<HTMLElement> => {
+    await clickEl(container.querySelector('[data-testid="project-mcp-add"]'))
+    await act(async () => {})
+    const nameInput = container.querySelector('input[placeholder="my-server"]') as HTMLInputElement
+    expect(nameInput, 'форма сервера проекта').toBeTruthy()
+    return nameInput.closest('section')!
+  }
+
+  it('создание уходит POST с origin=project и projectId', async () => {
+    const container = await renderTab()
+    const form = await openAddForm(container)
+
+    // stdio в проекте запрещён — форма предлагает только http/sse и объясняет запрет.
+    expect(form.textContent).toContain(enDict['projectTab.mcp.httpOnly'])
+    expect(form.textContent).not.toContain(enDict['mcp.type.stdio'])
+
+    const nameInput = form.querySelector('input[placeholder="my-server"]') as HTMLInputElement
+    await setInputValue(nameInput, 'mine')
+    const saveButton = [...form.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Save',
+    )
+    await clickEl(saveButton)
+    await act(async () => {})
+
+    expect(mocks.addMcpRegistryEntry).toHaveBeenCalledWith({
+      name: 'mine',
+      config: { type: 'http' },
+      origin: 'project',
+      projectId: 'p1',
+      remoteMode: 'auto',
+    })
+    // После создания панель перечитывает скоуп и реестр (без ожидания события).
+    expect(mocks.getProjectMcp.mock.calls.length).toBeGreaterThan(1)
+  })
+
+  it('правка проектной записи уходит PUT без смены скоупа', async () => {
+    const container = await renderTab()
+    await clickEl(container.querySelector('[data-testid="project-mcp-prj-edit"]'))
+    await act(async () => {})
+
+    const nameInput = container.querySelector('input[placeholder="my-server"]') as HTMLInputElement
+    const form = nameInput.closest('section')!
+    const urlInput = form.querySelector('input[placeholder="http://localhost:8765/mcp"]') as HTMLInputElement
+    await setInputValue(urlInput, 'http://z2/mcp')
+    const saveButton = [...form.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Save',
+    )
+    await clickEl(saveButton)
+    await act(async () => {})
+
+    expect(mocks.updateMcpRegistryEntry).toHaveBeenCalledWith('e-prj', {
+      name: 'prj',
+      config: { type: 'http', url: 'http://z2/mcp' },
+      remoteMode: 'auto',
+    })
+  })
+
+  it('удаление проектной записи идёт через подтверждение', async () => {
+    const container = await renderTab()
+    await clickEl(container.querySelector('[data-testid="project-mcp-prj-delete"]'))
+    await act(async () => {})
+
+    const dialog = [...document.body.querySelectorAll('[data-slot="dialog-content"]')].find(
+      (d) => d.textContent?.includes(enDict['mcp.deleteConfirm']),
+    )
+    expect(dialog, 'нет ConfirmDialog удаления').toBeTruthy()
+    const confirmButton = [...dialog!.querySelectorAll('button')].find(
+      (b) => b.textContent === enDict['common.delete'],
+    )
+    await clickEl(confirmButton)
+    await act(async () => {})
+
+    expect(mocks.deleteMcpRegistryEntry).toHaveBeenCalledWith('e-prj')
+  })
+
+  it('скрытие stdio: MCP_PROJECT_STDIO_FORBIDDEN показывается понятным текстом', async () => {
+    // Такой ответ возможен только при обходе формы (запрос мимо UI): код сервера
+    // не должен доходить до пользователя машиночитаемой строкой.
+    mocks.addMcpRegistryEntry.mockRejectedValueOnce(
+      apiError(403, 'MCP_PROJECT_STDIO_FORBIDDEN', 'stdio in project forbidden'),
+    )
+    const container = await renderTab()
+    const form = await openAddForm(container)
+    const nameInput = form.querySelector('input[placeholder="my-server"]') as HTMLInputElement
+    await setInputValue(nameInput, 'bad')
+    const saveButton = [...form.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Save',
+    )
+    await clickEl(saveButton)
+    await act(async () => {})
+
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: enDict['projectTab.mcp.saveError'].replace(
+          '{error}',
+          enDict['mcp.error.projectStdioForbidden'],
+        ),
+        type: 'error',
+      }),
+    )
+  })
+
+  it('без права управления секции и формы нет', async () => {
+    useAuthStore.setState({ user: { id: 'u2', username: 'viewer', roles: [] } as never })
+    mocks.getProject.mockResolvedValue({ ...PROJECT, members: { u1: 'owner', u2: 'viewer' } })
+    const container = await renderTab()
+    expect(container.querySelector('[data-testid="project-mcp-add"]')).toBeNull()
+  })
+})
+
 // PROP-125: серверные MCP-серверы помечаются бейджем «серверный».
 describe('ProjectTab — источник MCP-сервера (PROP-125)', () => {
   it('серверный источник из карты sources рисует бейдж, локальный — нет', async () => {
@@ -237,12 +390,12 @@ describe('ProjectTab — источник MCP-сервера (PROP-125)', () => 
     const container = await renderTab()
 
     const srvRow = container.querySelector('[data-testid="project-mcp-srvB"]')!
-    expect(srvRow.textContent).toContain(enDict['projectTab.mcp.source.server'])
+    expect(badgeTexts(srvRow)).toContain(enDict['projectTab.mcp.source.server'])
 
     const sysRow = container.querySelector('[data-testid="project-mcp-sys"]')!
-    expect(sysRow.textContent).not.toContain(enDict['projectTab.mcp.source.server'])
-    // Бейдж «системный» на месте — источник не сломал существующую метку.
-    expect(sysRow.textContent).toContain('system')
+    expect(badgeTexts(sysRow)).not.toContain(enDict['projectTab.mcp.source.server'])
+    // Бейдж скоупа на месте — источник не сломал существующую метку.
+    expect(sysRow.textContent).toContain(enDict['projectTab.mcp.originInstance'])
   })
 
   it('у проекта удалённого мира все серверы серверные', async () => {
@@ -274,7 +427,7 @@ describe('ProjectTab — источник MCP-сервера (PROP-125)', () => 
 
     const container = await renderTab()
 
-    expect(container.querySelector('[data-testid="project-mcp-srvB"]')!.textContent)
+    expect(badgeTexts(container.querySelector('[data-testid="project-mcp-srvB"]')!))
       .not.toContain(enDict['projectTab.mcp.source.server'])
   })
 })
@@ -297,6 +450,15 @@ const clickEl = async (el: Element | null | undefined) => {
 
 const apiError = (status: number, code: string, message = 'error'): Error =>
   Object.assign(new Error(message), { status, code })
+
+/**
+ * Тексты бейджей строки — точное сравнение, а не подстрока.
+ *
+ * Нужно из-за бейджа скоупа (PROP-146): «instance server» содержит подстроку
+ * «server», поэтому проверка вхождения в `textContent` ложно-положительна.
+ */
+const badgeTexts = (row: Element): string[] =>
+  [...row.querySelectorAll('span')].map((span) => span.textContent?.trim() ?? '')
 
 describe('ProjectTab — рабочий каталог (ADR-075)', () => {
   it('сохраняет введённый путь через PUT /projects/:id', async () => {
@@ -508,10 +670,10 @@ describe('ProjectTab — гибрид и отказы загрузки (MCP)', (
     expect(container.querySelector('[data-testid="project-mcp-list"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="project-mcp-srvB"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="project-mcp-error"]')).toBeNull()
-    // Бейдж «системный» без записи реестра не рисуется (строка есть, метки нет).
+    // Бейдж скоупа без записи реестра не рисуется (строка есть, метки нет).
     const sysRow = container.querySelector('[data-testid="project-mcp-sys"]')
     expect(sysRow).not.toBeNull()
-    expect(sysRow!.textContent).not.toContain('system')
+    expect(sysRow!.textContent).not.toContain(enDict['projectTab.mcp.originInstance'])
   })
 
   it('скоуп MCP недоступен → честное пустое состояние, не «loading»', async () => {

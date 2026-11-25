@@ -32,6 +32,8 @@ function legacyEntry(overrides: Partial<McpRegistryEntry> = {}): McpRegistryEntr
       headers: { authorization: `Bearer ${TOKEN}`, 'x-tenant': 'acme' },
     },
     origin: 'instance',
+    // PROP-146: instance-запись без проектного скоупа.
+    scopeId: null,
     author: null,
     trust: 'builtin',
     enabled: true,

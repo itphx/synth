@@ -195,17 +195,33 @@ export function createProjectRoutes(
         forbidden: (c) => t('auth.forbidden', undefined, c),
       },
       autoProvisionWorkspace: true,
-      getMcpServers: () => Object.keys(mcpManager?.getConfig() ?? {}),
+      // PROP-146: проектный MCP-скоуп — набор зависит от проекта: instance-записи
+      // (`scopeId: null`) плюс проектные записи **этого** проекта; записи чужого
+      // проекта в `knownServers` не попадают (иначе владелец проекта включил бы чужой сервер).
+      getMcpServers: (mcpProjectId: string) => Object.keys(mcpManager?.getConfig() ?? {})
+        .filter((name) => {
+          const manager = mcpManager;
+          if (!manager || typeof manager.getServerScopeId !== 'function') return true;
+          const scopeId = manager.getServerScopeId(name);
+          return scopeId === null || scopeId === mcpProjectId;
+        }),
       // PROP-125: источник сервера (`local`/`server`) — бейдж «серверный» в UI.
       // У backend удалённых записей нет (сервер отдаёт состав сам) → `local`,
-      // но контракт ответа единый с core.
-      getMcpServerSources: () => Object.fromEntries(
-        Object.keys(mcpManager?.getConfig() ?? {}).map((name): [string, 'local' | 'server'] => [
-          name,
-          (typeof mcpManager?.isRemoteServer === 'function' && mcpManager.isRemoteServer(name))
-            ? 'server'
-            : 'local',
-        ]),
+      // но контракт ответа единый с core. PROP-146: та же проекция видимости.
+      getMcpServerSources: (mcpProjectId: string) => Object.fromEntries(
+        Object.keys(mcpManager?.getConfig() ?? {})
+          .filter((name) => {
+            const manager = mcpManager;
+            if (!manager || typeof manager.getServerScopeId !== 'function') return true;
+            const scopeId = manager.getServerScopeId(name);
+            return scopeId === null || scopeId === mcpProjectId;
+          })
+          .map((name): [string, 'local' | 'server'] => [
+            name,
+            (typeof mcpManager?.isRemoteServer === 'function' && mcpManager.isRemoteServer(name))
+              ? 'server'
+              : 'local',
+          ]),
       ),
       getProjectSeeds: async () => {
         const defaultMcpServers = mcpRegistryStore

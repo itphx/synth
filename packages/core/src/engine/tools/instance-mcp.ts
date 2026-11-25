@@ -27,11 +27,14 @@ import {
   ToolCapability,
   findRedactedMcpEnvKeys,
   resolveMcpServerConfigEnvMasks,
+  canWriteWithProjectRole,
+  resolveProjectAccess,
 } from '@itphx/synth-shared';
 import type {
   McpServerConfig,
   McpServerEffective,
   McpRegistryEntry,
+  McpRegistryOrigin,
   Project,
   Session,
   SessionMeta,
@@ -56,6 +59,7 @@ import { parentSessionIdOf } from './session-scope.js';
 import { resolveViewer } from './project-resolve.js';
 import {
   type InstanceToolsExtra,
+  accessibleProjectIds,
   effectiveServerNames,
   isMcpEntryVisible,
   redactUrl,
@@ -126,9 +130,11 @@ function validateConfig(config: McpServerConfig): ReturnType<typeof fail> | null
 async function validateNetwork(
   extra: InstanceMcpExtra,
   config: McpServerConfig,
-  origin: 'instance' | 'user',
+  origin: McpRegistryOrigin | 'user',
 ): Promise<ReturnType<typeof fail> | null> {
-  if (origin !== 'user') return null;
+  // PROP-146: проверяются записи, заведённые пользователем (legacy `user`,
+  // дальше — проектные); instance-записи доверенные.
+  if (origin === 'instance') return null;
   if (config.type !== 'http' && config.type !== 'sse') return null;
   if (!config.url) return fail('instance.mcp.invalid_config', { error: 'url is required for http/sse' });
   const rawUrl = config.url;
@@ -165,6 +171,7 @@ async function loadEntry(
 }
 
 async function notFound(
+  ctx: ToolContext,
   extra: InstanceMcpExtra,
   name: string,
   viewer?: { userId: string; elevated: boolean },
@@ -174,10 +181,12 @@ async function notFound(
     try {
       const entries = await extra.mcpRegistry.list();
       const { names } = await effectiveServerNames(extra);
+      const principle = viewer ?? { userId: 'local', elevated: false };
       available = visibleServerNames(
         entries,
-        viewer ?? { userId: 'local', elevated: false },
+        principle,
         names,
+        await accessibleProjectIds(ctx, extra, principle),
       );
     } catch {
       available = '';
@@ -186,8 +195,74 @@ async function notFound(
   return fail('instance.mcp_not_found', { name, available: available || '—' });
 }
 
-function canManage(entry: McpRegistryEntry, viewer: { userId: string; elevated: boolean }): boolean {
-  return viewer.elevated || entry.author?.userId === viewer.userId;
+/**
+ * Проект сессии разговора (у саб-агента — родительской) или `null`.
+ *
+ * PROP-146: проектного контекста у реестра нет, но у хода он есть — это
+ * дефолт для `synth_mcp_add` (без `projectId` запись уходит в проект сессии).
+ */
+async function sessionProjectId(ctx: ToolContext, extra: InstanceMcpExtra): Promise<string | null> {
+  const sessionId = parentSessionIdOf(ctx);
+  const sessionManager = extra.sessionManager;
+  if (!sessionId || !sessionManager) return null;
+  try {
+    // ADR-148: нужны только `projectId` — метаданные без истории.
+    const session = await sessionManager.getSessionMeta(sessionId);
+    return session?.projectId ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Право вызывающего менять проект (PROP-146): прямой резолвер доступа —
+ * владелец/участник с ролью `owner`/`editor`, грант по группе, «всем
+ * пользователям» с `editor`.
+ */
+async function canEditEntryProject(
+  extra: InstanceMcpExtra,
+  viewer: { userId: string; groups?: readonly string[] },
+  projectId: string,
+): Promise<boolean> {
+  if (!extra.projectStore) return false;
+  let project: Project | null = null;
+  try {
+    project = await extra.projectStore.load(projectId);
+  } catch {
+    project = null;
+  }
+  if (!project) return false;
+  const role = resolveProjectAccess(project, {
+    userId: viewer.userId,
+    ...(viewer.groups && viewer.groups.length > 0 ? { groups: viewer.groups } : {}),
+  }).role;
+  return canWriteWithProjectRole(role);
+}
+
+/**
+ * Причина отказа в праве менять/удалять запись (PROP-146) либо `null`.
+ *
+ * - `instance_forbidden` — instance-запись без ADMIN (включая installer-ключ — он
+ *   проходит по scope и сюда не попадает); авторство прав **не** даёт;
+ * - `forbidden` — проектная запись без права редактирования проекта.
+ */
+async function manageDenial(
+  ctx: ToolContext,
+  extra: InstanceMcpExtra,
+  entry: McpRegistryEntry,
+  viewer: { userId: string; elevated: boolean; groups?: readonly string[] },
+): Promise<'instance_forbidden' | 'forbidden' | null> {
+  if (entry.origin !== 'project') return canManageMcpAsAdmin(ctx) ? null : 'instance_forbidden';
+  if (viewer.elevated) return null;
+  if (!entry.scopeId) return 'forbidden';
+  return (await canEditEntryProject(extra, viewer, entry.scopeId)) ? null : 'forbidden';
+}
+
+/** Ответ тула на запрет прав (ключи i18n сохраняют прежние коды). */
+function denied(denial: 'instance_forbidden' | 'forbidden') {
+  return denial === 'instance_forbidden'
+    ? fail('instance.mcp.instance_forbidden')
+    : fail('instance.mcp.forbidden');
 }
 
 /**
@@ -245,7 +320,15 @@ function effectivePayload(effective: McpServerEffective | undefined) {
 const addSchema = z.object({
   name: z.string().min(1).describe('Unique MCP server name'),
   config: mcpConfigSchema.describe('MCP server config (stdio/http/sse; no plaintext secret headers)'),
-  origin: z.enum(['instance', 'user']).optional().describe('Registry origin (default user)'),
+  origin: z
+    .enum(['instance', 'project'])
+    .optional()
+    .describe('Registry scope (default: project of the current session; instance requires ADMIN)'),
+  projectId: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('Project of a project-scoped server (default: project of the current session)'),
   enabled: z.boolean().optional().describe('Instance master flag (default true)'),
   enabledByDefault: z.boolean().optional().describe('Enable by default for new projects'),
 });
@@ -253,8 +336,10 @@ const addSchema = z.object({
 export const synthMcpAddTool: ToolDefinition = {
   name: 'synth_mcp_add',
   description:
-    'Add an MCP server to the instance registry (write). `origin: "instance"` and stdio servers '
-    + 'require ADMIN (LEAD is not enough). User HTTP/SSE servers are checked against the MCP network policy; '
+    'Add an MCP server to the registry (write). A server created by a user belongs to a project '
+    + '(project edit rights required; pass projectId or rely on the project of the current session): '
+    + 'stdio is always forbidden in a project. Instance records and stdio servers require ADMIN '
+    + '(LEAD is not enough). Project HTTP/SSE servers are checked against the MCP network policy; '
     + 'plaintext secret headers and credential-backed auth are rejected. The server is added '
     + 'disabled for the session — call synth_mcp_enable (level session/project/instance) to use it. '
     + 'Secrets in config (env/headers) are never returned.',
@@ -267,7 +352,8 @@ export const synthMcpAddTool: ToolDefinition = {
     const params = parsed.data as {
       name: string;
       config: McpServerConfig;
-      origin?: 'instance' | 'user';
+      origin?: 'instance' | 'project';
+      projectId?: string;
       enabled?: boolean;
       enabledByDefault?: boolean;
     };
@@ -277,12 +363,35 @@ export const synthMcpAddTool: ToolDefinition = {
     if (isDepsError(deps)) return deps;
 
     const viewer = await resolveViewer(ctx, extra);
-    const origin = params.origin ?? 'user';
-    if (!canManageMcpAsAdmin(ctx) && (origin === 'instance' || params.config.type === 'stdio')) {
-      return fail('instance.mcp.instance_forbidden');
+    const admin = canManageMcpAsAdmin(ctx);
+
+    // PROP-146: `stdio` — запуск процесса (произвольный код на инстансе):
+    // только instance-запись и только ADMIN.
+    if (params.config.type === 'stdio' && !admin) return fail('instance.mcp.instance_forbidden');
+    if (params.origin === 'instance' && !admin) return fail('instance.mcp.instance_forbidden');
+
+    // PROP-146: проектный контекст — явный `projectId` или проект сессии разговора.
+    const requestedProjectId = params.projectId ?? (await sessionProjectId(ctx, extra));
+    let entryOrigin: McpRegistryOrigin;
+    let scopeId: string | null = null;
+    if (params.origin === 'instance' || params.config.type === 'stdio') {
+      entryOrigin = 'instance';
+    } else if (requestedProjectId) {
+      scopeId = requestedProjectId;
+      if (!(await canEditEntryProject(extra, viewer, scopeId))) {
+        return fail('instance.mcp.project_forbidden');
+      }
+      entryOrigin = 'project';
+    } else if (admin) {
+      // Проектного контекста нет — ADMIN получает instance-запись (угадывать
+      // проект нельзя, паритет с HTTP-роутом реестра).
+      entryOrigin = 'instance';
+    } else {
+      // Не-админу без проектного контекста создавать нечего (PROP-146).
+      return fail('instance.mcp_enable.no_project');
     }
 
-    const invalid = validateConfig(params.config) ?? await validateNetwork(extra, params.config, origin);
+    const invalid = validateConfig(params.config) ?? await validateNetwork(extra, params.config, entryOrigin);
     if (invalid) return invalid;
 
     // Маска в `config.env` — не секрет (значение вернулось из выдачи API):
@@ -302,9 +411,11 @@ export const synthMcpAddTool: ToolDefinition = {
       entry = await deps.registry.add({
         name: params.name,
         config: params.config,
-        origin,
+        origin: entryOrigin,
+        // PROP-146: скоуп записи — проект проектной записи, `null` у instance.
+        scopeId,
         author: { userId: viewer.userId, username: viewer.userId },
-        trust: origin === 'instance' ? 'builtin' : 'community',
+        trust: entryOrigin === 'instance' ? 'builtin' : 'community',
         enabled: params.enabled ?? true,
         enabledByDefault: params.enabledByDefault ?? false,
       });
@@ -318,7 +429,8 @@ export const synthMcpAddTool: ToolDefinition = {
     await syncMcpManagerFromRegistry(deps.manager, deps.registry);
     // Реестр изменился — событие для UI (`mcp.updated`, инстансный канал).
     // Конфиг в payload не идёт: в `env`/`headers` бывают секреты.
-    publishMcpUpdated(extra.eventBus, { name: entry.name, action: 'add' });
+    // PROP-146: `scopeId` — скоуп созданной записи (`null` — instance, проект — проектная).
+    publishMcpUpdated(extra.eventBus, { name: entry.name, action: 'add', scopeId: entry.scopeId });
 
     const payload = {
       name: entry.name,
@@ -369,17 +481,15 @@ export const synthMcpUpdateTool: ToolDefinition = {
 
     const viewer = await resolveViewer(ctx, extra);
     const entry = await loadEntry(deps.registry, params.name);
-    if (!entry) return notFound(extra, params.name, viewer);
-    if (!canManage(entry, viewer)) return fail('instance.mcp.forbidden');
-    // Instance-запись меняет только ADMIN (LEAD elevated, но не ADMIN).
-    if (entry.origin === 'instance' && !canManageMcpAsAdmin(ctx)) {
-      return fail('instance.mcp.instance_forbidden');
-    }
+    if (!entry) return notFound(ctx, extra, params.name, viewer);
+    const denial = await manageDenial(ctx, extra, entry, viewer);
+    if (denial) return denied(denial);
 
     // Non-elevated не может создать/обновить stdio-конфиг (RCE): смена
-    // `config.type` на stdio у своей user-записи — тот же риск, что и add.
-    // stdio/instance — только ADMIN (ADR-071), LEAD недостаточно.
-    if (params.config?.type === 'stdio' && !canManageMcpAsAdmin(ctx)) {
+    // `config.type` на stdio — тот же риск, что и add. stdio/instance — только ADMIN
+    // (ADR-071), LEAD недостаточно; PROP-146: у проектной записи stdio запрещён
+    // всегда — машинный код `MCP_PROJECT_STDIO_FORBIDDEN`.
+    if (params.config?.type === 'stdio' && (entry.origin === 'project' || !canManageMcpAsAdmin(ctx))) {
       return fail('instance.mcp.instance_forbidden');
     }
 
@@ -415,10 +525,11 @@ export const synthMcpUpdateTool: ToolDefinition = {
       }
       return fail('instance.mcp.invalid_config', { error: errorText(err) });
     }
-    if (!updated) return notFound(extra, params.name);
+    if (!updated) return notFound(ctx, extra, params.name);
 
     await syncMcpManagerFromRegistry(deps.manager, deps.registry);
-    publishMcpUpdated(extra.eventBus, { name: updated.name, action: 'update' });
+    // PROP-146: `scopeId` записи — клиент отличает проектную от instance.
+    publishMcpUpdated(extra.eventBus, { name: updated.name, action: 'update', scopeId: updated.scopeId });
 
     return {
       content: sm('instance.mcp_update.updated', { name: updated.name }),
@@ -456,12 +567,9 @@ export const synthMcpRemoveTool: ToolDefinition = {
 
     const viewer = await resolveViewer(ctx, extra);
     const entry = await loadEntry(deps.registry, params.name);
-    if (!entry) return notFound(extra, params.name, viewer);
-    if (!canManage(entry, viewer)) return fail('instance.mcp.forbidden');
-    // Instance-запись удаляет только ADMIN (ADR-071).
-    if (entry.origin === 'instance' && !canManageMcpAsAdmin(ctx)) {
-      return fail('instance.mcp.instance_forbidden');
-    }
+    if (!entry) return notFound(ctx, extra, params.name, viewer);
+    const denial = await manageDenial(ctx, extra, entry, viewer);
+    if (denial) return denied(denial);
 
     try {
       await deps.manager.disconnectServer(entry.name);
@@ -469,9 +577,10 @@ export const synthMcpRemoveTool: ToolDefinition = {
       // Отключение — best-effort: запись всё равно должна быть удалена.
     }
     const removed = await deps.registry.remove(entry.id);
-    if (!removed) return notFound(extra, params.name);
+    if (!removed) return notFound(ctx, extra, params.name);
     await syncMcpManagerFromRegistry(deps.manager, deps.registry);
-    publishMcpUpdated(extra.eventBus, { name: entry.name, action: 'remove' });
+    // PROP-146: `scopeId` удалённой записи (снимок до удаления).
+    publishMcpUpdated(extra.eventBus, { name: entry.name, action: 'remove', scopeId: entry.scopeId });
 
     return {
       content: sm('instance.mcp_remove.removed', { name: entry.name }),
@@ -512,8 +621,11 @@ export const synthMcpEnableTool: ToolDefinition = {
     const viewer = await resolveViewer(ctx, extra);
     const entry = await extra.mcpRegistry.getByName(params.name);
     const { names: effectiveNames } = await effectiveServerNames(extra);
-    if (!entry || !isMcpEntryVisible(entry, viewer, effectiveNames)) {
-      return notFound(extra, params.name, viewer);
+    // PROP-146: видимость проектных записей — по доступным проектам (чужой
+    // проектный сервер не раскрывается и не включается).
+    const accessible = await accessibleProjectIds(ctx, extra, viewer);
+    if (!entry || !isMcpEntryVisible(entry, viewer, effectiveNames, accessible)) {
+      return notFound(ctx, extra, params.name, viewer);
     }
 
     if (params.level === 'session') {
@@ -708,17 +820,18 @@ export const synthMcpReconnectTool: ToolDefinition = {
 
     const viewer = await resolveViewer(ctx, extra);
     const { names: effectiveNames } = await effectiveServerNames(extra);
+    const accessible = await accessibleProjectIds(ctx, extra, viewer);
 
     // Если запись есть в реестре, она должна быть видима; невидимая чужая
-    // user-запись выглядит как отсутствующая (не подключаем и не раскрываем).
+    // проектная запись выглядит как отсутствующая (не подключаем и не раскрываем).
     let registryAvailable = '';
     if (extra.mcpRegistry) {
       try {
         const entries = await extra.mcpRegistry.list();
         const entry = entries.find((item) => item.name === params.name);
-        registryAvailable = visibleServerNames(entries, viewer, effectiveNames);
-        if (entry && !isMcpEntryVisible(entry, viewer, effectiveNames)) {
-          return notFound(extra, params.name, viewer);
+        registryAvailable = visibleServerNames(entries, viewer, effectiveNames, accessible);
+        if (entry && !isMcpEntryVisible(entry, viewer, effectiveNames, accessible)) {
+          return notFound(ctx, extra, params.name, viewer);
         }
       } catch {
         // Реестр недоступен — прежний путь менеджера.

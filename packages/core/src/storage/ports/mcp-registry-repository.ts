@@ -14,6 +14,8 @@ import type {
 export interface McpRegistryManagerMaps {
   servers: Record<string, McpServerConfig>;
   origins: Record<string, McpRegistryOrigin>;
+  /** PROP-146: скоуп записи (`null` — instance, `projectId` — проектная). */
+  scopes: Record<string, string | null>;
   trusts: Record<string, McpRegistryTrust>;
   authors: Record<string, McpRegistryAuthor>;
   systemEnabled: Record<string, boolean>;
@@ -22,11 +24,19 @@ export interface McpRegistryManagerMaps {
 
 /**
  * Порт единого реестра MCP-серверов (ADR-071 §2.5, реализация — `McpRegistryStore`).
+ *
+ * PROP-146: запись несёт `origin: 'instance' | 'project'` и `scopeId`
+ * (`null` у instance-записи, `projectId` у проектной). `scopeId` управляет
+ * **видимостью** записи; уникальность имени остаётся **глобальной** — `name`
+ * служит ключом менеджера соединений, префиксом имён инструментов
+ * (`<server>_<tool>`), ключом `mcpToolSettings` и целью Authority
+ * (`mcp:<server>/<tool>`), поэтому пара `(scopeId, name)` ключом не является
+ * (осознанное отклонение от PROP-146, подробности — `McpRegistryEntry`).
  */
 export interface McpRegistryRepository {
   list(): Promise<McpRegistryEntry[]>;
   get(id: string): Promise<McpRegistryEntry | null>;
-  /** Поиск записи по имени. @future-backend — уникальный индекс по name. */
+  /** Поиск записи по имени (имя уникально глобально). */
   getByName(name: string): Promise<McpRegistryEntry | null>;
   add(input: AddMcpRegistryEntryInput): Promise<McpRegistryEntry>;
   update(id: string, patch: UpdateMcpRegistryEntryInput): Promise<McpRegistryEntry | null>;
@@ -35,6 +45,8 @@ export interface McpRegistryRepository {
   seedFromConfig(servers: Record<string, McpServerConfig>): Promise<number>;
   toServerConfigMap(): Promise<Record<string, McpServerConfig>>;
   toOriginMap(): Promise<Record<string, McpRegistryOrigin>>;
+  /** PROP-146: карта скоупов (имя → `projectId` | `null`) для `McpManager`. */
+  toScopeMap(): Promise<Record<string, string | null>>;
   toTrustMap(): Promise<Record<string, McpRegistryTrust>>;
   toAuthorMap(): Promise<Record<string, McpRegistryAuthor>>;
   toDefaultServers(): Promise<string[]>;

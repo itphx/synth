@@ -63,11 +63,12 @@ import { useAuthStore } from '@/stores/authStore'
 const roots: Array<{ root: Root; container: HTMLElement }> = []
 
 const ENTRY_SYS = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   id: 'e-sys',
   name: 'sys',
   config: { type: 'http', url: 'http://sys/mcp', description: 'System server' },
   origin: 'instance',
+  scopeId: null,
   author: null,
   trust: 'builtin',
   enabled: true,
@@ -77,11 +78,28 @@ const ENTRY_SYS = {
 }
 
 const ENTRY_COMMUNITY = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   id: 'e-com',
   name: 'community',
   config: { type: 'http', url: 'http://c/mcp', description: 'Community server' },
-  origin: 'user',
+  origin: 'instance',
+  scopeId: null,
+  author: { userId: 'u1', username: 'alice' },
+  trust: 'community',
+  enabled: true,
+  enabledByDefault: false,
+  createdAt: '',
+  updatedAt: '',
+}
+
+/** PROP-146: проектная запись — видна админу, но правится в панели проекта. */
+const ENTRY_PROJECT = {
+  schemaVersion: 2,
+  id: 'e-prj',
+  name: 'prj',
+  config: { type: 'http', url: 'http://prj/mcp', description: 'Project server' },
+  origin: 'project',
+  scopeId: 'p1',
   author: { userId: 'u1', username: 'alice' },
   trust: 'community',
   enabled: true,
@@ -126,7 +144,7 @@ async function selectOption(trigger: HTMLElement, label: string): Promise<void> 
 }
 
 beforeEach(() => {
-  mocks.getMcpRegistry.mockResolvedValue({ entries: [ENTRY_SYS, ENTRY_COMMUNITY] })
+  mocks.getMcpRegistry.mockResolvedValue({ entries: [ENTRY_SYS, ENTRY_COMMUNITY, ENTRY_PROJECT] })
   mocks.getMcpToolSettings.mockResolvedValue({ servers: {} })
   mocks.getMcpNetworkPolicyInfo.mockResolvedValue({
     policy: { mode: 'deny', list: ['10.0.0.0/8'] },
@@ -176,17 +194,37 @@ afterEach(async () => {
   vi.clearAllMocks()
 })
 
-describe('McpSettings — реестр MCP (ADR-071 §2.5)', () => {
-  it('показывает origin, trust и автора', async () => {
+describe('McpSettings — реестр MCP (ADR-071 §2.5, PROP-146)', () => {
+  it('показывает скоуп записи, trust и автора', async () => {
     const container = await renderSettings()
     const sysRow = container.querySelector('[data-testid="mcp-registry-sys"]')!
-    expect(sysRow.textContent).toContain('system')
+    expect(sysRow.textContent).toContain(enDict['mcp.origin.instance'])
     expect(sysRow.textContent).toContain('trusted')
 
     const comRow = container.querySelector('[data-testid="mcp-registry-community"]')!
-    expect(comRow.textContent).toContain('user')
+    expect(comRow.textContent).toContain(enDict['mcp.origin.instance'])
     expect(comRow.textContent).toContain('community')
     expect(comRow.textContent).toContain('author: alice')
+
+    // PROP-146: бейдж проектной записи и подсказка, где она правится.
+    const prjRow = container.querySelector('[data-testid="mcp-registry-prj"]')!
+    expect(prjRow.textContent).toContain(enDict['mcp.origin.project'])
+    expect(prjRow.textContent).toContain(enDict['mcp.registry.projectManagedInProject'])
+  })
+
+  it('проектная запись: правка/удаление скрыты, тумблера «по умолчанию» нет', async () => {
+    const container = await renderSettings()
+    const prjRow = container.querySelector('[data-testid="mcp-registry-prj"]')!
+    // Действия живут в панели проекта — там известно право редактирования проекта.
+    expect(prjRow.querySelector('button[aria-label="Edit"]')).toBeNull()
+    expect(prjRow.querySelector('button[aria-label="Delete"]')).toBeNull()
+    // `enabledByDefault` — свойство instance-записи: у проектной его нет.
+    expect(prjRow.querySelectorAll('button[role="switch"]')).toHaveLength(1)
+
+    // У instance-записи оба тумблера и действия на месте.
+    const sysRow = container.querySelector('[data-testid="mcp-registry-sys"]')!
+    expect(sysRow.querySelectorAll('button[role="switch"]')).toHaveLength(2)
+    expect(sysRow.querySelector('button[aria-label="Edit"]')).not.toBeNull()
   })
 
   it('ADMIN видит опцию stdio и не видит ограничение', async () => {
@@ -205,22 +243,23 @@ describe('McpSettings — реестр MCP (ADR-071 §2.5)', () => {
     expect(container.textContent).toContain('stdio servers can only be added by an administrator')
   })
 
-  it('права: не-автор без ADMIN не может редактировать чужую запись', async () => {
-    useAuthStore.setState({ user: { id: 'u2', username: 'bob', roles: ['USER'] } as never })
-    const container = await renderSettings()
-    const comRow = container.querySelector('[data-testid="mcp-registry-community"]')!
-    const edit = comRow.querySelector('button[aria-label="Edit"]') as HTMLButtonElement
-    const del = comRow.querySelector('button[aria-label="Delete"]') as HTMLButtonElement
-    expect(edit.disabled).toBe(true)
-    expect(del.disabled).toBe(true)
-  })
-
-  it('права: автор может редактировать свою запись', async () => {
+  it('права: не-ADMIN не управляет instance-записями (авторство прав не даёт)', async () => {
+    // PROP-146: после миграции `user` → `instance` автор legacy-записи не должен
+    // управлять общей записью инстанса.
     useAuthStore.setState({ user: { id: 'u1', username: 'alice', roles: ['USER'] } as never })
     const container = await renderSettings()
     const comRow = container.querySelector('[data-testid="mcp-registry-community"]')!
-    const edit = comRow.querySelector('button[aria-label="Edit"]') as HTMLButtonElement
-    expect(edit.disabled).toBe(false)
+    expect(comRow.querySelector('button[aria-label="Edit"]')).toBeNull()
+    expect(comRow.querySelector('button[aria-label="Delete"]')).toBeNull()
+    // Мастер-флаг тоже недоступен: правку делает ADMIN.
+    expect((comRow.querySelector('button[role="switch"]') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('права: ADMIN управляет instance-записью', async () => {
+    const container = await renderSettings()
+    const comRow = container.querySelector('[data-testid="mcp-registry-community"]')!
+    expect(comRow.querySelector('button[aria-label="Edit"]')).not.toBeNull()
+    expect(comRow.querySelector('button[aria-label="Delete"]')).not.toBeNull()
   })
 
   it('мастер-тумблер enabled: выключение шлёт enabled: false', async () => {
@@ -691,11 +730,11 @@ describe('McpSettings — каркас SettingsPanel (ADR-072)', () => {
 
     const meta = container.querySelector('[data-testid="settings-header-meta"]')
     expect(meta).not.toBeNull()
-    // Мок-реестр: sys + community → 2 сервера.
-    expect(meta!.textContent).toContain('2 servers')
+    // Мок-реестр: sys + community + prj → 3 записи.
+    expect(meta!.textContent).toContain('3 servers')
 
     // Счётчик встречается ровно один раз — только в meta панели, а не в шапке секции.
-    const matches = container.textContent?.match(/2 servers/g) ?? []
+    const matches = container.textContent?.match(/3 servers/g) ?? []
     expect(matches).toHaveLength(1)
   })
 })

@@ -6,16 +6,20 @@ import type { McpRegistryEntry } from '@itphx/synth-shared'
 vi.mock('@/lib/api/synthApi', () => ({
   synthApi: {
     getMcpRegistry: vi.fn(),
+    addMcpRegistryEntry: vi.fn(),
+    updateMcpRegistryEntry: vi.fn(),
+    deleteMcpRegistryEntry: vi.fn(),
   },
 }))
 
 function makeEntry(name: string): McpRegistryEntry {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     id: `mcp_${name}`,
     name,
     config: { type: 'http', url: 'https://93.184.216.34/mcp' },
     origin: 'instance',
+    scopeId: null,
     author: null,
     trust: 'builtin',
     enabled: true,
@@ -99,5 +103,59 @@ describe('mcpStore.applyEvent (событие шины `mcp.updated`)', () => {
     })
     expect(useMcpStore.getState().revision).toBe(1)
     expect(useMcpStore.getState().error).toBe('network')
+  })
+})
+
+/**
+ * PROP-146: скоуп записи реестра.
+ *
+ * Стор больше не фильтрует записи по автору (видимость считает сервер), а
+ * `origin`/`projectId` — часть payload создания: instance-запись админ создаёт
+ * без `projectId`, проектная — с `projectId`.
+ */
+describe('mcpStore — скоуп записи реестра (PROP-146)', () => {
+  it('addRegistryEntry пробрасывает origin и projectId как есть', async () => {
+    const created = makeEntry('mine')
+    vi.mocked(synthApi.addMcpRegistryEntry).mockResolvedValue(created)
+
+    await useMcpStore.getState().addRegistryEntry({
+      name: 'mine',
+      config: { type: 'http', url: 'https://93.184.216.34/mcp' },
+      origin: 'project',
+      projectId: 'p1',
+    })
+
+    expect(synthApi.addMcpRegistryEntry).toHaveBeenCalledWith({
+      name: 'mine',
+      config: { type: 'http', url: 'https://93.184.216.34/mcp' },
+      origin: 'project',
+      projectId: 'p1',
+    })
+    expect(useMcpStore.getState().registry?.map((entry) => entry.name)).toEqual(['mine'])
+  })
+
+  it('MCP_PROJECT_STDIO_FORBIDDEN показывается понятным текстом, а не машинным кодом', async () => {
+    // Такой ответ возможен только при обходе формы: в проектной панели stdio не
+    // предлагается, а сервер отвечает кодом (PROP-146).
+    vi.mocked(synthApi.addMcpRegistryEntry).mockRejectedValue(
+      Object.assign(new Error('stdio in project forbidden'), {
+        status: 403,
+        code: 'MCP_PROJECT_STDIO_FORBIDDEN',
+      }),
+    )
+
+    await expect(
+      useMcpStore.getState().addRegistryEntry({
+        name: 'bad',
+        config: { type: 'http', url: 'https://93.184.216.34/mcp' },
+        origin: 'project',
+        projectId: 'p1',
+      }),
+    ).rejects.toThrow()
+
+    const error = useMcpStore.getState().error
+    expect(error).toBeTruthy()
+    expect(error).not.toContain('MCP_PROJECT_STDIO_FORBIDDEN')
+    expect(error).toContain('stdio')
   })
 })

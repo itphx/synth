@@ -48,6 +48,7 @@ import { MIGRATION_036_MESSAGE_MENTIONS } from './036-message-mentions.js';
 import { MIGRATION_037_TIMERS } from './037-timers.js';
 import { MIGRATION_038_SCHEDULE_PROJECT_ID } from './038-schedule-project-id.js';
 import { MIGRATION_039_SESSION_CONTEXT_USAGE } from './039-session-context-usage.js';
+import { MIGRATION_040_MCP_REGISTRY_SCOPE } from './040-mcp-registry-scope.js';
 
 /** Одна версионированная SQL-миграция. */
 export interface PostgresMigration {
@@ -100,6 +101,7 @@ export const MIGRATIONS: readonly PostgresMigration[] = [
   { version: 37, id: '037_timers', sql: MIGRATION_037_TIMERS },
   { version: 38, id: '038_schedule_project_id', sql: MIGRATION_038_SCHEDULE_PROJECT_ID },
   { version: 39, id: '039_session_context_usage', sql: MIGRATION_039_SESSION_CONTEXT_USAGE },
+  { version: 40, id: '040_mcp_registry_scope', sql: MIGRATION_040_MCP_REGISTRY_SCOPE },
 ];
 
 /** Последняя (ожидаемая) версия схемы. */

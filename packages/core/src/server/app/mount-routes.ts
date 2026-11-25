@@ -375,15 +375,27 @@ export function mountStandaloneRoutes(
     // ADR-071 §2.4: проектный MCP-скоуп (`GET/PUT /:id/mcp`) — паритет с
     // managed backend: без источника серверов маршрут не регистрируется, и
     // панель «Проект» → «MCP-серверы» получала 404 (в т.ч. для `remote:`).
-    getMcpServers: () => Object.keys(mcpManager.getConfig() ?? {}),
+    // PROP-146: в набор входят instance-записи (`scopeId: null`) и проектные
+    // записи **только этого** проекта; записи чужого проекта не показываем.
+    getMcpServers: (mcpProjectId: string) => Object.keys(mcpManager.getConfig() ?? {})
+      .filter((name) => {
+        const scopeId = mcpManager.getServerScopeId(name);
+        return scopeId === null || scopeId === mcpProjectId;
+      }),
     // PROP-125: источник сервера (`local`/`server`) — бейдж «серверный» в UI
     // панели «Проект» → «MCP-серверы». Локальный core знает и локальные, и
     // серверные (гибрид) серверы — состав приходит из менеджера.
-    getMcpServerSources: () => Object.fromEntries(
-      Object.keys(mcpManager.getConfig() ?? {}).map((name): [string, 'local' | 'server'] => [
-        name,
-        mcpManager.isRemoteServer(name) ? 'server' : 'local',
-      ]),
+    // PROP-146: та же проекция видимости по `scopeId`.
+    getMcpServerSources: (mcpProjectId: string) => Object.fromEntries(
+      Object.keys(mcpManager.getConfig() ?? {})
+        .filter((name) => {
+          const scopeId = mcpManager.getServerScopeId(name);
+          return scopeId === null || scopeId === mcpProjectId;
+        })
+        .map((name): [string, 'local' | 'server'] => [
+          name,
+          mcpManager.isRemoteServer(name) ? 'server' : 'local',
+        ]),
     ),
     // ADR-075: автосоздание/нормализация workspace локальных проектов.
     getWorkspacesRoot: () => config.workspacesRoot ?? join(dataDir, 'workspaces'),
@@ -1155,6 +1167,9 @@ export function mountStandaloneRoutes(
       // Standalone — single-user инстанс (ADR-079): право участника проекта
       // не сужается (единственный владелец — локальный пользователь).
       canEditProject: async () => true,
+      // PROP-146: видимость проектных записей реестра — тот же standalone-дефолт
+      // (пользователь один, его проекты ему доступны).
+      canReadProject: async () => true,
       // Переподключение сервера (`POST /servers/:name/reconnect`) — снять и
       // заново зарегистрировать MCP-инструменты в общем реестре.
       toolRegistry,

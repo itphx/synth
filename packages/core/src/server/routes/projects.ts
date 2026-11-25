@@ -141,17 +141,23 @@ export interface ProjectRoutesOptions {
   /**
    * Источник известных MCP-серверов (ADR-071 §2.4). Задан — регистрируются
    * `GET/PUT /:id/mcp` (RBAC — через `canManage`). Не задан — роутов нет.
+   *
+   * PROP-146: параметр `projectId` — набор = instance-записи + проектные записи
+   * **этого** проекта (записи чужого проекта в `knownServers` не попадают).
    */
-  getMcpServers?: () => string[];
+  getMcpServers?: (projectId: string) => string[];
   /**
    * PROP-125: источник каждого известного MCP-сервера (`local`/`server`) — для
    * бейджа «серверный» в UI (панель «Проект» → «MCP-серверы»).
+   *
+   * PROP-146: параметр `projectId` — та же проекция видимости, что у
+   * `getMcpServers` (чужой проектный сервер не должен всплывать даже именем).
    *
    * Не задан — `sources` пустой (поле в ответе остаётся, UI бейдж не рисует).
    * Remote-ветка (`remote:`-проект) этот источник **не** использует: сервер
    * отдаёт состав и источники своих серверов сам.
    */
-  getMcpServerSources?: () => Record<string, 'local' | 'server'>;
+  getMcpServerSources?: (projectId: string) => Record<string, 'local' | 'server'>;
   /**
    * ADR-071 §2.4 / ADR-126 §11: сид скоупа нового проекта (снимок системных
    * дефолтов). Не задан — проект создаётся без `mcp`/`skills` (legacy-гейт открыт).
@@ -691,10 +697,12 @@ export function createProjectRoutes(
 
   // ADR-071 §2.4: проектный MCP-скоуп (только при заданном источнике серверов).
   if (opts.getMcpServers) {
-    const knownMcpServers = (): string[] => opts.getMcpServers?.() ?? [];
+    // PROP-146: набор серверов зависит от проекта (instance + проектные записи
+    // именно этого проекта) — поэтому оба источника параметризованы `projectId`.
+    const knownMcpServers = (projectId: string): string[] => opts.getMcpServers?.(projectId) ?? [];
     // PROP-125: источник сервера (`local`/`server`) — бейдж «серверный» в UI.
     // Без опции — пустая карта (контракт ответа единый).
-    const sources: () => Record<string, 'local' | 'server'> =
+    const sources: (projectId: string) => Record<string, 'local' | 'server'> =
       opts.getMcpServerSources ?? (() => ({}));
 
     app.get('/:id/mcp', auth.requireAuth, async (c) => {
@@ -722,9 +730,9 @@ export function createProjectRoutes(
       return c.json({
         enabled: project.mcp?.enabled ?? [],
         defaultOn: project.mcp?.defaultOn ?? [],
-        knownServers: knownMcpServers(),
+        knownServers: knownMcpServers(project.id),
         // PROP-125: источник каждого сервера (`local`/`server`).
-        sources: sources(),
+        sources: sources(project.id),
       });
     });
 
@@ -755,7 +763,7 @@ export function createProjectRoutes(
       const userId = await currentUserId(c);
       if (!canManage(c, project, userId)) return jsonForbidden(c);
 
-      const known = new Set(knownMcpServers());
+      const known = new Set(knownMcpServers(project.id));
       for (const name of [...(parsed.data.enabled ?? []), ...(parsed.data.defaultOn ?? [])]) {
         if (!known.has(name)) {
           return c.json({
@@ -781,14 +789,21 @@ export function createProjectRoutes(
       // инстансное `mcp.updated` со `scope: 'project'` для панелей MCP.
       // Имя сервера не передаём: роут меняет набор целиком.
       await opts.onProjectChanged?.(project.id, 'updated');
-      opts.onMcpChanged?.({ action: 'update', scope: 'project', projectId: project.id });
+      // PROP-146: `scopeId` — проектный контекст записи (клиент панели MCP
+      // отличает проектную запись от instance-записи того же имени).
+      opts.onMcpChanged?.({
+        action: 'update',
+        scope: 'project',
+        projectId: project.id,
+        scopeId: project.id,
+      });
 
       return c.json({
         enabled: project.mcp.enabled,
         defaultOn: project.mcp.defaultOn,
-        knownServers: knownMcpServers(),
+        knownServers: knownMcpServers(project.id),
         // PROP-125: источник каждого сервера (`local`/`server`).
-        sources: sources(),
+        sources: sources(project.id),
       });
     });
   }
