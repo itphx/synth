@@ -177,7 +177,11 @@ const MATRIX: Row[] = [
   row('sessions', 'GET', '/:id/tree'),
   row('sessions', 'POST', '/:id/fork', { status: 201 }),
   row('sessions', 'GET', '/:id/references'),
-  row('sessions', 'POST', '/:id/references', { status: 201 }),
+  // F-P1c: `source_session_id` в теле — источник должен быть доступен на чтение,
+  // поэтому участники проекта (viewer/editor/projectOwner) получают 403: их
+  // доступ — по проекту, а источник в фикстуре без проекта (личная сессия
+  // `owner`). Владелец/ADMIN/LEAD — 201.
+  row('sessions', 'POST', '/:id/references', { status: 201, viewer: 403, editor: 403, projectOwner: 403 }),
   row('sessions', 'DELETE', '/:id/references/:refSid', { status: 204 }),
   row('sessions', 'POST', '/:id/messages/merge', { status: 400 }), // пустое тело → VALIDATION_ERROR
   // HTTP-ответ на подтверждение (SSE/не-WS): мутация сессии (право изменения
@@ -1046,5 +1050,511 @@ describe('IDOR: shared-проект (`everyone_role=viewer`) — чтение п
     expect(patch.status).toBe(200);
     const session = await sharedWorld.sessionManager.getSession(sharedWorld.sharedSessionId);
     expect(session?.title).toBe('переименовано владельцем');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6. F-P1/F-P1b/F-P2 (security-аудит): идентификатор в ТЕЛЕ (`parentId`,
+//    `projectId`) и security-поля `PATCH /:id` — матрица «кто что может»
+// ---------------------------------------------------------------------------
+//
+// Prefix-guard (`:id`) видит только идентификаторы в ПУТИ. Случаи, где
+// объект адресуется иначе, вынесены в отдельные таблицы ТОГО ЖЕ файла — это
+// часть матрицы IDOR (инвариант 17), а не «отдельные проверки в обработчике»:
+//
+// 1) `POST /sessions { parentId }` — идентификатор чужой сессии в теле запроса.
+//    Ребёнок наследует её правила (ADR-029) и пишет в неё гранты, поэтому
+//    родитель обязан быть **доступен на запись** (владелец/участник с правом
+//    изменения/ADMIN/LEAD); несуществующий id → 400 (существование чужой
+//    сессии отдельным кодом не подтверждается).
+//
+// 1b) `POST /sessions { projectId }` и `PATCH /sessions/:id { projectId }`
+//    (F-P1b) — проект из тела: сессия получает рабочую директорию проекта
+//    (`project.workspace`), поэтому нужен уровень **редактирования** проекта
+//    (owner/EDITOR; ADMIN/LEAD — сквозной доступ). Участник VIEWER → 403
+//    (инвариант 21: read не расширяет права на изменение); несуществующий
+//    проект → 400 `PROJECT_NOT_FOUND`. "Эхо" ТЕКУЩЕГО `projectId` при PATCH
+//    проверку не запускает — переноса нет.
+//
+// 2) `PATCH /sessions/:id { settings.permission | mcpToolSettings |
+//    executorProfile | browserProfile }` — security-поля меняют политику
+//    исполнения, поэтому их правит только владелец сессии (либо сессия без
+//    владельца) и сквозной доступ ADMIN/LEAD. Право редактирования проекта
+//    (EDITOR) их **не** даёт.
+//
+// Ключевая особенность строк «эхо снимка»: UI присылает `settings` целиком
+// (`{ ...session.settings, permission: nextPermission }`), поэтому неизменённое
+// security-поле в теле не должно давать 403 — блокируется фактическое изменение.
+
+/** Тело запроса по актору: строки таблиц ниже строятся функциями. */
+type BodyOf = (world: World, sessionId: string) => Promise<Record<string, unknown>>;
+
+interface BodyRow {
+  method: 'POST' | 'PATCH';
+  /** Путь без префикса: `''` — коллекция (`POST /sessions`), `/:id` — сессия. */
+  path: '' | '/:id';
+  body: BodyOf;
+  expected: Record<Actor, number>;
+}
+
+/**
+ * Родительская сессия для строк `parentId`: свежая сессия `owner` в общем
+ * проекте (участники: `viewer` VIEWER, `editor` EDITOR; владелец проекта
+ * `projectOwner`). Доступ на запись: owner/editor/projectOwner/ADMIN/LEAD.
+ */
+async function seedParentSession(world: World): Promise<string> {
+  const parent = await world.sessionManager.createSession({
+    title: 'Parent',
+    userId: 'owner',
+    ownerId: 'owner',
+    projectId: world.projectId,
+  });
+  return parent.id;
+}
+
+const PARENT_MATRIX: BodyRow[] = [
+  {
+    // F-P1: доступный родитель → ребёнок создаётся у всех, кто вправе писать
+    // в проект; VIEWER/посторонний/AUDITOR — 403.
+    method: 'POST',
+    path: '',
+    body: async (world) => ({ title: 'child', parentId: await seedParentSession(world) }),
+    expected: {
+      owner: 201,
+      viewer: 403,
+      editor: 201,
+      projectOwner: 201,
+      admin: 201,
+      lead: 201,
+      auditor: 403,
+      stranger: 403,
+    },
+  },
+  {
+    // F-P1: несуществующий родитель — 400 независимо от роли (id не подтверждён).
+    method: 'POST',
+    path: '',
+    body: async () => ({ title: 'child', parentId: 'no-such-session' }),
+    expected: {
+      owner: 400,
+      viewer: 400,
+      editor: 400,
+      projectOwner: 400,
+      admin: 400,
+      lead: 400,
+      auditor: 400,
+      stranger: 400,
+    },
+  },
+  {
+    // Контроль: создание без `parentId` не затронуто (проверки нет).
+    method: 'POST',
+    path: '',
+    body: async () => ({ title: 'plain' }),
+    expected: {
+      owner: 201,
+      viewer: 201,
+      editor: 201,
+      projectOwner: 201,
+      admin: 201,
+      lead: 201,
+      auditor: 201,
+      stranger: 201,
+    },
+  },
+];
+
+const SECURITY_FIELD_MATRIX: BodyRow[] = [  {
+    // F-P2: правка `settings.permission` — только владелец/ADMIN/LEAD.
+    method: 'PATCH',
+    path: '/:id',
+    body: async () => ({ settings: { permission: { rules: { execute_shell: 'allow' } } } }),
+    expected: {
+      owner: 200,
+      viewer: 403,
+      editor: 403,
+      projectOwner: 403,
+      admin: 200,
+      lead: 200,
+      auditor: 403,
+      stranger: 403,
+    },
+  },
+  {
+    // F-P2: профиль исполнения — security-поле (контур исполнения кода).
+    method: 'PATCH',
+    path: '/:id',
+    body: async () => ({ settings: { executorProfile: 'devops' } }),
+    expected: {
+      owner: 200,
+      viewer: 403,
+      editor: 403,
+      projectOwner: 403,
+      admin: 200,
+      lead: 200,
+      auditor: 403,
+      stranger: 403,
+    },
+  },
+  {
+    // F-P2: обычное поле настроек — прежнее правило мутации (EDITOR проекта ок).
+    method: 'PATCH',
+    path: '/:id',
+    body: async () => ({ settings: { temperature: 0.3 } }),
+    expected: {
+      owner: 200,
+      viewer: 403,
+      editor: 200,
+      projectOwner: 200,
+      admin: 200,
+      lead: 200,
+      auditor: 403,
+      stranger: 403,
+    },
+  },
+  {
+    // F-P2, регресс на UI-эхо: полный снимок `settings` с НЕИЗМЕНЁННЫМ
+    // `permission` + изменённое обычное поле → 200 для EDITOR.
+    method: 'PATCH',
+    path: '/:id',
+    body: async (world, sessionId) => {
+      const session = await world.sessionManager.getSessionMeta(sessionId);
+      return {
+        settings: { ...(session?.settings as unknown as Record<string, unknown>), temperature: 0.6 },
+      };
+    },
+    expected: {
+      owner: 200,
+      viewer: 403,
+      editor: 200,
+      projectOwner: 200,
+      admin: 200,
+      lead: 200,
+      auditor: 403,
+      stranger: 403,
+    },
+  },
+];
+
+/**
+ * F-P1b: целевой (второй) проект для строк переноса — «чужой» для большинства
+ * акторов. Владелец — не актор матрицы (`targetOwner`), участники: `viewer`
+ * (VIEWER), `editor` и `projectOwner` (EDITOR). Один проект на песочницу.
+ */
+const TARGET_PROJECTS = new WeakMap<World, Promise<string>>();
+
+function seedTargetProject(world: World): Promise<string> {
+  let pending = TARGET_PROJECTS.get(world);
+  if (!pending) {
+    pending = (async () => {
+      const project = world.projectStore.create('Target', 'targetOwner');
+      project.members['viewer'] = ProjectRole.VIEWER;
+      project.members['editor'] = ProjectRole.EDITOR;
+      project.members['projectOwner'] = ProjectRole.EDITOR;
+      await world.projectStore.save(project);
+      return project.id;
+    })();
+    TARGET_PROJECTS.set(world, pending);
+  }
+  return pending;
+}
+
+/**
+ * F-P1b (security-аудит, HIGH): `projectId` — идентификатор чужого ресурса в
+ * ТЕЛЕ запроса.
+ *
+ * `POST /` с чужим `projectId` создаёт сессию в чужом проекте, а рабочая
+ * директория сессии — `project.workspace` (file/shell/git-тулы работают в
+ * чужом дереве); `PATCH /:id { projectId }` переносит сессию в проект без
+ * прав. Поэтому оба пути требуют **редактирования** целевого проекта
+ * (owner/EDITOR) либо сквозного доступа ADMIN/LEAD; VIEWER → 403 (инвариант
+ * 21). Несуществующий проект → 400 `PROJECT_NOT_FOUND` — независимо от роли.
+ */
+const PROJECT_BODY_MATRIX: BodyRow[] = [
+  {
+    // F-P1b: создание сессии в проекте песочницы (участники: viewer VIEWER,
+    // editor EDITOR, владелец projectOwner; `owner` — НЕ участник).
+    method: 'POST',
+    path: '',
+    body: async (world) => ({ title: 'in-project', projectId: world.projectId }),
+    expected: {
+      owner: 403,
+      viewer: 403,
+      editor: 201,
+      projectOwner: 201,
+      admin: 201,
+      lead: 201,
+      auditor: 403,
+      stranger: 403,
+    },
+  },
+  {
+    // F-P1b: несуществующий проект — 400 независимо от роли (id не подтверждён).
+    method: 'POST',
+    path: '',
+    body: async () => ({ title: 'ghost', projectId: 'no-such-project' }),
+    expected: {
+      owner: 400,
+      viewer: 400,
+      editor: 400,
+      projectOwner: 400,
+      admin: 400,
+      lead: 400,
+      auditor: 400,
+      stranger: 400,
+    },
+  },
+  {
+    // F-P1b: перенос в чужой проект — только редактирование целевого
+    // (editor/projectOwner — EDITOR цели; ADMIN/LEAD — сквозной доступ).
+    method: 'PATCH',
+    path: '/:id',
+    body: async (world) => ({ projectId: await seedTargetProject(world) }),
+    expected: {
+      owner: 403,
+      viewer: 403,
+      editor: 200,
+      projectOwner: 200,
+      admin: 200,
+      lead: 200,
+      auditor: 403,
+      stranger: 403,
+    },
+  },
+  {
+    // F-P1b, регресс «эхо»: `projectId` ТЕКУЩЕГО проекта сессии — переноса нет,
+    // проверка права на проект не запускается (участник VIEWER по-прежнему 403
+    // по write-доступу к сессии, EDITOR — 200).
+    method: 'PATCH',
+    path: '/:id',
+    body: async (world) => ({ projectId: world.projectId }),
+    expected: {
+      owner: 200,
+      viewer: 403,
+      editor: 200,
+      projectOwner: 200,
+      admin: 200,
+      lead: 200,
+      auditor: 403,
+      stranger: 403,
+    },
+  },
+];
+
+describe('IDOR: идентификатор в теле (`parentId`/`projectId`) и security-поля `PATCH /:id` (F-P1/F-P1b/F-P2)', () => {
+  const tables: Array<{ title: string; rows: BodyRow[] }> = [
+    { title: 'POST /sessions { parentId } (F-P1)', rows: PARENT_MATRIX },
+    { title: 'POST /sessions { projectId } / PATCH /sessions/:id { projectId } (F-P1b)', rows: PROJECT_BODY_MATRIX },
+    { title: 'PATCH /sessions/:id { settings.<security> } (F-P2)', rows: SECURITY_FIELD_MATRIX },
+  ];
+
+  for (const table of tables) {
+    it(`${table.title}: ожидаемый код по каждому актору`, async () => {
+      for (const [index, row] of table.rows.entries()) {
+        for (const actor of ALL_ACTORS) {
+          // Своя сессия на каждую клетку: строки не влияют друг на друга.
+          const sessionId = await seedSession(world, null);
+          const body = await row.body(world, sessionId);
+          // Путь строится через общий `urlFor`: `:id` в `row.path` — шаблон,
+          // его нужно подставить (иначе запрос уходит на литеральный `:id` и
+          // PATCH-строки получают 404 по несуществующей сессии).
+          const res = await world.app.request(urlFor('sessions', row.path, sessionId), {
+            method: row.method,
+            headers: {
+              Authorization: `Bearer ${actor}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(body),
+          });
+          expect(
+            res.status,
+            `${table.title} строка ${index + 1}: ${actor} → ${row.method} ${row.path}`,
+          ).toBe(row.expected[actor]);
+        }
+      }
+    });
+  }
+
+  it('F-P1: чужой parentId не даёт наследования — сессия не создаётся и политика не читается', async () => {
+    const parent = await world.sessionManager.createSession({
+      title: 'Секреты родителя',
+      userId: 'owner',
+      ownerId: 'owner',
+      settings: { permission: { rules: { execute_shell: { 'rm -rf *': 'allow' } }, askTimeoutMs: 30_000 } },
+    });
+
+    const res = await world.app.request(`${PREFIX.sessions}`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer stranger', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'child', parentId: parent.id }),
+    });
+    expect(res.status).toBe(403);
+    expect(await res.text()).not.toContain('rm -rf');
+
+    // Своей сессии с чужим родителем у постороннего не появилось.
+    const mine = await world.sessionManager.listSessions({ userId: 'stranger' });
+    expect(mine).toHaveLength(0);
+  });
+
+  it('F-P1b: POST с чужим projectId — сессии в чужом проекте нет (403 и записи нет)', async () => {
+    const res = await world.app.request(`${PREFIX.sessions}`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer stranger', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'leak', projectId: world.projectId }),
+    });
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('FORBIDDEN');
+
+    // Сессии в чужом проекте не появилось (workspace проекта не выдан).
+    const inProject = await world.sessionManager.listSessions({ projectId: world.projectId });
+    expect(inProject.filter((s) => s.title === 'leak')).toHaveLength(0);
+  });
+
+  it('F-P1b: перенос в чужой проект отклонён — projectId сессии прежний', async () => {
+    const sessionId = await seedSession(world, null);
+    const targetProjectId = await seedTargetProject(world);
+
+    const res = await world.app.request(`${PREFIX.sessions}/${sessionId}`, {
+      method: 'PATCH',
+      headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId: targetProjectId }),
+    });
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('FORBIDDEN');
+
+    const after = (await world.sessionManager.getSessionMeta(sessionId))!;
+    expect(after.projectId).toBe(world.projectId);
+  });
+
+  it('F-P2: EDITOR не меняет security-поле — значение в сессии прежнее', async () => {
+    const sessionId = await seedSession(world, null);
+    const before = (await world.sessionManager.getSessionMeta(sessionId))!;
+
+    const res = await world.app.request(`${PREFIX.sessions}/${sessionId}`, {
+      method: 'PATCH',
+      headers: { Authorization: 'Bearer editor', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings: { permission: { rules: { execute_shell: 'allow' } } } }),
+    });
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('FORBIDDEN');
+
+    const after = (await world.sessionManager.getSessionMeta(sessionId))!;
+    expect(after.settings.permission).toEqual(before.settings.permission);
+    expect(after.updatedAt).toBe(before.updatedAt);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 7. F-P1c (security-аудит): `source_session_id` в ТЕЛЕ (`POST /:id/messages/merge`,
+//    `POST /:id/references`) — источник читается только тем, кому он доступен
+//    на **чтение**; иначе можно было скопировать сообщения любой сессии в свою.
+// ---------------------------------------------------------------------------
+describe('IDOR: source_session_id в теле (F-P1c)', () => {
+  it('чужой источник: merge → 403 постороннему/аудитору, копии нет', async () => {
+    // Источник — сессия `owner` в общем проекте (участники проекта читают её,
+    // поэтому проверяем именно тех, у кого нет ни владения, ни участия).
+    const source = await world.sessionManager.createSession({
+      title: 'Чужая сессия',
+      userId: 'owner',
+      ownerId: 'owner',
+      projectId: world.projectId,
+    });
+    await world.sessionManager.addMessage(source.id, makeMessage());
+
+    for (const actor of ['stranger', 'auditor'] as const) {
+      const targetId = await seedSession(world, null);
+      const res = await world.app.request(`${PREFIX.sessions}/${targetId}/messages/merge`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${actor}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source_session_id: source.id, source_range: [1, 1] }),
+      });
+      expect(res.status, `${actor} → merge`).toBe(403);
+
+      const target = await world.sessionManager.getSession(targetId);
+      expect(target?.messages).toHaveLength(0);
+    }
+  });
+
+  it('свой источник merge → 201; ссылка на чужую сессию → 403', async () => {
+    const source = await world.sessionManager.createSession({
+      title: 'Свой источник',
+      userId: 'owner',
+      ownerId: 'owner',
+      projectId: world.projectId,
+    });
+    await world.sessionManager.addMessage(source.id, makeMessage());
+    const targetId = await seedSession(world, null);
+
+    const ok = await world.app.request(`${PREFIX.sessions}/${targetId}/messages/merge`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source_session_id: source.id, source_range: [1, 1] }),
+    });
+    expect(ok.status).toBe(201);
+
+    const refTarget = await seedSession(world, null);
+    const denied = await world.app.request(`${PREFIX.sessions}/${refTarget}/references`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer stranger', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source_session_id: source.id }),
+    });
+    expect(denied.status).toBe(403);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 8. F-P6 (security-аудит): `parent_id` в теле ИМПОРТА (`POST /sessions/import`,
+//    `/import-batch`) — тот же идентификатор чужого ресурса, что F-P1 проверяет
+//    на создании. Импорт его раньше не проверял: созданная сессия наследовала
+//    правила чужой сессии и писала ей гранты.
+// ---------------------------------------------------------------------------
+describe('IDOR: parent_id в теле импорта (F-P6)', () => {
+  async function importWith(
+    actor: Actor,
+    parentId: string,
+    path = '/import',
+  ): Promise<Response> {
+    return world.app.request(`${PREFIX.sessions}${path}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${actor}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'imported', parent_id: parentId }),
+    });
+  }
+
+  it('чужой parent_id в импорте → 403 (сессия не создана)', async () => {
+    const parent = await world.sessionManager.createSession({
+      title: 'Родитель',
+      userId: 'owner',
+      ownerId: 'owner',
+    });
+
+    const before = (await world.sessionManager.listSessions({ userId: 'stranger' })).length;
+    const res = await importWith('stranger', parent.id);
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('FORBIDDEN');
+    const after = (await world.sessionManager.listSessions({ userId: 'stranger' })).length;
+    expect(after).toBe(before);
+
+    // Пакетный импорт идёт тем же швом — тоже 403.
+    const batch = await world.app.request(`${PREFIX.sessions}/import-batch`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer stranger', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessions: [{ title: 'b', parent_id: parent.id }] }),
+    });
+    expect(batch.status === 403 || batch.status === 207).toBe(true);
+  });
+
+  it('свой parent_id и отсутствующий родитель — импорт разрешён', async () => {
+    const parent = await world.sessionManager.createSession({
+      title: 'Мой родитель',
+      userId: 'owner',
+      ownerId: 'owner',
+    });
+    const own = await importWith('owner', parent.id);
+    expect(own.status).toBe(201);
+
+    // Импорт из другого мира: родителя локально нет — наследовать нечего.
+    const foreign = await importWith('owner', 'remote:00000000-0000-4000-8000-000000000000');
+    expect(foreign.status).toBe(201);
   });
 });

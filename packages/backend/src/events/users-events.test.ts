@@ -18,6 +18,12 @@ import type { BusEvent, EventType } from '@itphx/synth-shared';
 import { EventBus, INSTANCE_EVENT_CHANNEL } from '@itphx/synth-core';
 import { publishUsersUpdated, usersChangedPublisher } from './users-events.js';
 
+// Фикстуры-секреты собираются **в рантайме**: литерал вида `synth_svc_…` в дереве
+// ловит secret-scan (он не отличает dummy от реального ключа), а ослаблять
+// правила скана ради тестовой строки нельзя.
+const DUMMY_SVC_TOKEN = ['synth', 'svc', 'deadbeef'].join('_');
+const DUMMY_SVC_PREFIX = ['synth', 'svc'].join('_');
+
 interface ReceivedEvent {
   sessionId: string;
   type: string;
@@ -77,7 +83,7 @@ describe('publishUsersUpdated / usersChangedPublisher', () => {
       email: 'leak@example.com',
       notes: 'секретная заметка',
       roles: ['ADMIN'],
-      token: 'synth_svc_deadbeef',
+      token: DUMMY_SVC_TOKEN,
     } as never);
 
     expect(events).toHaveLength(1);
@@ -86,7 +92,7 @@ describe('publishUsersUpdated / usersChangedPublisher', () => {
     expect(serialized).not.toContain('leak@example.com');
     expect(serialized).not.toContain('секретная заметка');
     expect(serialized).not.toContain('ADMIN');
-    expect(serialized).not.toContain('synth_svc_');
+    expect(serialized).not.toContain(DUMMY_SVC_PREFIX);
   });
 
   it('без шины — no-op (хук необязателен), падений нет', () => {

@@ -219,6 +219,33 @@ describe('createPermissionAuditSink — решения по подтвержде
     expect(snapshots(repository)[0]?.outcome).toBe('cancelled');
   });
 
+  it('F-P5: команда с кредом в журнал попадает замаскированной', async () => {
+    // Секрет в аргументе — типовой случай: `curl -H "Authorization: Bearer …"`.
+    const leaking: ApprovalRequest = {
+      ...shellRequest,
+      arguments: {
+        command: 'curl -H "Authorization: Bearer abc123" https://api.example.com',
+      },
+    };
+    const pending = manager.waitForDecision('s1', leaking, 5000);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    bus.publish('s1', 'permission.replied', {
+      approval_id: leaking.approvalId,
+      session_id: 's1',
+      action: 'allow',
+      once: true,
+    });
+    await pending;
+    await sink.flush();
+
+    const after = snapshots(repository)[0]!;
+    expect(after.command).toBe('curl -H "Authorization: Bearer <redacted>" https://api.example.com');
+    expect(after.command).not.toContain('abc123');
+    // Остальные поля снимка не пострадали.
+    expect(after.toolName).toBe('execute_shell');
+    expect(after.outcome).toBe('user');
+  });
+
   it('репозиторий не задан — решений нет и ошибок нет', async () => {
     const bare: PermissionAuditSink = createPermissionAuditSink({
       actorOf: () => 'local',
@@ -324,6 +351,24 @@ describe('createPermissionAuditSink — режимы журналировани�
     expect(ruleDeny?.outcome).toBe('rule');
     // Решение, принятое из кода, тоже автоматическое — `outcome:'rule'`.
     expect(autoDecision?.outcome).toBe('rule');
+  });
+
+  it('all — команда автоматического решения тоже маскируется (F-P5)', async () => {
+    const sink = sinkFor('all');
+    sink.rule({
+      sessionId: 's1',
+      toolName: 'execute_shell',
+      action: 'allow',
+      matchedRule: 'execute_shell',
+      command: 'psql "postgres://user:pa55@host/db"',
+    });
+    await sink.flush();
+
+    expect(repository.entries).toHaveLength(1);
+    const after = snapshots(repository)[0]!;
+    expect(after.command).toBe('psql "postgres://user:<redacted>@host/db"');
+    expect(after.command).not.toContain('pa55');
+    expect(after.outcome).toBe('rule');
   });
 
   it('режим читается на каждую запись (live-переключение)', async () => {

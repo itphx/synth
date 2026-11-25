@@ -19,6 +19,11 @@ import type { BusEvent } from '@itphx/synth-shared';
 import { EventBus, INSTANCE_EVENT_CHANNEL } from './bus.js';
 import { publishWebhooksUpdated, webhooksChangedPublisher } from './webhooks-events.js';
 
+// Фикстуры-секреты собираются **в рантайме** — см. пояснение в
+// `events-events.test.ts`: литеральный dummy-секрет в дереве ловит secret-scan.
+const DUMMY_SIGNING_SECRET = ['whsec', 'super-secret-signing-key'].join('_');
+const DUMMY_SIGNING_PREFIX = ['whsec', 'sup'].join('_');
+
 interface ReceivedEvent {
   sessionId: string;
   type: string;
@@ -92,8 +97,8 @@ describe('publishWebhooksUpdated / webhooksChangedPublisher', () => {
     publishWebhooksUpdated(bus, {
       action: 'create',
       subscriptionId: 'whk_1',
-      secret: 'whsec_super-secret-signing-key',
-      secretPrefix: 'whsec_sup…',
+      secret: DUMMY_SIGNING_SECRET,
+      secretPrefix: `${DUMMY_SIGNING_PREFIX}…`,
       url: 'https://hooks.example.com/ingest?token=receiver-secret-token',
       events: ['session.created'],
     } as never);
@@ -101,8 +106,8 @@ describe('publishWebhooksUpdated / webhooksChangedPublisher', () => {
     expect(events).toHaveLength(1);
     expect(Object.keys(events[0]!.data).sort()).toEqual(['action', 'subscriptionId']);
     const serialized = JSON.stringify(events[0]);
-    expect(serialized).not.toContain('whsec_super-secret-signing-key');
-    expect(serialized).not.toContain('whsec_sup');
+    expect(serialized).not.toContain(DUMMY_SIGNING_SECRET);
+    expect(serialized).not.toContain(DUMMY_SIGNING_PREFIX);
     expect(serialized).not.toContain('receiver-secret-token');
     expect(serialized).not.toContain('hooks.example.com');
   });

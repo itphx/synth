@@ -5,7 +5,7 @@ import type { SessionManager, EventBus, QueueProcessorManager, ChatOrchestrator,
 import type { CompressionMode } from '../../engine/context/optimizer.js';
 import type { SessionTree } from '../../sessions/manager.js';
 import { MessageRole, SESSION_MODES, generateStreamId, nowISO, sessionUpdateSchema, sessionMcpUpdateSchema, createResolveAuthorName, PROJECT_ICON_KEYS, PROJECT_COLOR_KEYS, isProjectIconKey, isProjectColorKey, isSteerMode, DEFAULT_STEER_MODE, MAX_STEER_INJECTIONS_PER_TURN, STEERING_ERROR_CODES, SUBAGENT_INPUT_BLOCKED_CODE, isSubagentChildSession } from '@itphx/synth-shared';
-import type { Message, Session, SessionMeta, QuestionStatus, SessionWorktree, AttachmentsConfig, StickyNotesLimits } from '@itphx/synth-shared';
+import type { Message, Project, Session, SessionMeta, QuestionStatus, SessionWorktree, AttachmentsConfig, StickyNotesLimits } from '@itphx/synth-shared';
 import type { ProfileStore } from '@itphx/synth-shared';
 import { enqueueUserMessage, enqueueSteerMessage, DEFAULT_AGENT_ID, SubagentResumeError, computeSessionStats } from '../../index.js';
 import {
@@ -36,6 +36,9 @@ import type { ScopeGuardFactory, ServiceProjectProjectionGuard } from '../servic
 import { createSessionAccessGuard, createSessionAccessPredicate } from '../session-access-guard.js';
 import type { SessionAccessKind } from '../session-access-guard.js';
 import { createSessionModeGuard, getSessionModeDecision } from '../session-mode-guard.js';
+// F-P2 (security-аудит): security-поля сессии — вторая привилегия, отдельная от
+// доступа к ресурсу (правило — на границе, инвариант 16).
+import { createSessionSecurityFieldsGuard } from '../session-security-fields-guard.js';
 import { deriveSessionParticipants } from '../../engine/authority/participants.js';
 import { applySessionMode } from '../../engine/authority/mode.js';
 import type { LocalOwnerResolver } from '../local-owner.js';
@@ -389,9 +392,10 @@ export interface SessionRoutesDeps {
    */
   commandAudit?: CommandAuditLog;
   /**
-   * Журнал security-аудита (`scope:'permission'`): снятие сессионного
-   * allow-правила через `PATCH /:id { settings.permission }` пишет `revoke`
-   * (снятые правила — в `before`, `after: null`).
+   * Журнал security-аудита (`scope:'permission'`): правка сессионных
+   * allow-правил через `PATCH /:id { settings.permission }` пишет `revoke`
+   * (снятые правила — в `before`, `after: null`) и `allow` (выданные — в
+   * `after` с `via:'api'`, `before: null`). Актор — запросивший пользователь.
    *
    * Не задан (деградированный инстанс/тесты) — записи нет.
    */
@@ -469,6 +473,11 @@ export interface SessionRouteMessages {
    * (409 `LOCKED`).
    */
   recoveryLocked?: (c: Context) => string;
+  /**
+   * F-P1 (security-аудит): `parentId` в `POST /` ссылается на чужой ресурс —
+   * родительская сессия не найдена (400 `VALIDATION_ERROR`).
+   */
+  parentNotFound: (c: Context) => string;
 }
 
 export interface SessionRoutesOptions {
@@ -590,6 +599,18 @@ export interface SessionRoutesOptions {
    * пользователя, core — локального пользователя с ролью `ADMIN`.
    */
   resolvePermissionResponder?: (c: Context) => AuthorityPrincipal | Promise<AuthorityPrincipal>;
+  /**
+   * F-P1b (security-аудит): право пользователя на **проект** из тела запроса
+   * (`POST /` — создание сессии в проекте, `PATCH /:id` — перенос, ADR-142).
+   *
+   * Уровень доступа — «редактирование контента проекта» (владелец проекта /
+   * участник `EDITOR`): сессия получает рабочую директорию проекта
+   * (`project.workspace`), то есть её file/shell/git-тулы пишут в дерево
+   * проекта — чтения недостаточно (инвариант 21). Backend передаёт
+   * `canEditProjectContent`, core (standalone) опцию не задаёт — проверки прав
+   * нет, поведение прежнее (один локальный пользователь).
+   */
+  canEditProject?: (c: Context, project: Project, userId: string) => boolean | Promise<boolean>;
 }
 
 const DEFAULT_MESSAGES: SessionRouteMessages = {
@@ -632,6 +653,7 @@ const DEFAULT_MESSAGES: SessionRouteMessages = {
   subagentInputBlocked: () =>
     'Ввод пользователя в дочернюю сессию саб-агента запрещён — указания передаёт родительский агент',
   recoveryLocked: () => 'Сессия занята — повтор восстановления невозможен',
+  parentNotFound: () => 'Родительская сессия не найдена',
 };
 
 /**
@@ -904,25 +926,23 @@ function parseMoveConsent(raw: unknown): SessionMoveConsent | 'invalid' | undefi
 }
 
 /**
- * Снятая allow-запись правил (для аудита `action:'revoke'`).
+ * Изменение allow-записи правил (для журнала решений `scope:'permission'`).
  *
  * `pattern` не задан — правило тула целиком (`execute_shell: 'allow'`); задан —
  * паттерн объектного правила (`read_file: { '/x/a.txt': 'allow' }`).
  */
-export interface RevokedAllowRule {
+export interface AllowRuleDelta {
   tool: string;
   pattern?: string;
   action: 'allow';
 }
 
-/**
- * Какие **allow**-правила исчезли при замене секции `permission` в `PATCH /:id`.
- *
- * Сравнение по канонической форме: строковое `'allow'` — правило тула целиком,
- * объект — паттерны. Паттерн считается живым, если после правки allow-ит либо
- * он сам, либо правило тула целиком (последнее шире). `ask`/`deny` в before не
- * интересуют: `revoke` пишется только для выданных разрешений.
- */
+/** Снятая allow-запись правил (для аудита `action:'revoke'`). */
+export type RevokedAllowRule = AllowRuleDelta;
+
+/** Добавленная allow-запись правил (для аудита `action:'allow'`, F-P3). */
+export type AddedAllowRule = AllowRuleDelta;
+
 /**
  * Карта правил из значения `permission` неизвестной формы.
  *
@@ -937,6 +957,14 @@ function rulesOfPermission(value: unknown): Record<string, PermissionRule> {
   return rules as Record<string, PermissionRule>;
 }
 
+/**
+ * Какие **allow**-правила исчезли при замене секции `permission` в `PATCH /:id`.
+ *
+ * Сравнение по канонической форме: строковое `'allow'` — правило тула целиком,
+ * объект — паттерны. Паттерн считается живым, если после правки allow-ит либо
+ * он сам, либо правило тула целиком (последнее шире). `ask`/`deny` в before не
+ * интересуют: `revoke` пишется только для выданных разрешений.
+ */
 export function revokedAllowRules(before: unknown, after: unknown): RevokedAllowRule[] {
   const beforeRules = rulesOfPermission(before);
   const afterRules = rulesOfPermission(after);
@@ -959,6 +987,42 @@ export function revokedAllowRules(before: unknown, after: unknown): RevokedAllow
     }
   }
   return revoked;
+}
+
+/**
+ * Какие **allow**-правила появились при замене секции `permission` в `PATCH /:id`
+ * (F-P3: журнал решений должен фиксировать и выдачу разрешения).
+ *
+ * Симметрично {@link revokedAllowRules}: пара `tool`/`pattern`, у которой в
+ * `after` стоит `allow`, а в `before` её не было. Правило тула целиком
+ * (`execute_shell: 'allow'`) считается добавленным, только если раньше allow не
+ * было ни целиком, ни для паттернов — иначе это расширение существующего
+ * гранта и оно тоже попадает в журнал (паттерны нового правила перечисляются
+ * отдельными записями). `ask`/`deny` в `after` не интересуют: выдачей считается
+ * только разрешение.
+ */
+export function addedAllowRules(before: unknown, after: unknown): AddedAllowRule[] {
+  const beforeRules = rulesOfPermission(before);
+  const afterRules = rulesOfPermission(after);
+  const added: AddedAllowRule[] = [];
+  for (const [tool, rule] of Object.entries(afterRules)) {
+    const prev = beforeRules[tool];
+    if (typeof rule === 'string') {
+      if (rule !== 'allow') continue;
+      // Тул целиком уже был разрешён — новых прав не выдано.
+      if (prev === 'allow') continue;
+      added.push({ tool, action: 'allow' });
+      continue;
+    }
+    for (const [pattern, action] of Object.entries(rule)) {
+      if (action !== 'allow') continue;
+      // Тул целиком уже был `allow` — паттерн уже был разрешён (шире).
+      if (prev === 'allow') continue;
+      if (typeof prev === 'object' && prev !== null && prev[pattern] === 'allow') continue;
+      added.push({ tool, pattern, action: 'allow' });
+    }
+  }
+  return added;
 }
 
 /**
@@ -1484,6 +1548,139 @@ export function createSessionRoutes(
   });
 
   /**
+   * F-P2 (security-аудит, HIGH): security-поля сессии — **вторая** привилегия,
+   * отдельная от доступа к сессии. Prefix-guard пропускает `PATCH /:id` по
+   * write-доступу (участник проекта OWNER/EDITOR), но `settings.permission`,
+   * `settings.mcpToolSettings`, `settings.executorProfile` и
+   * `settings.browserProfile` меняют политику **исполнения**: их правка чужим
+   * участником снимает подтверждения и периметр у ходов владельца (и, через
+   * живое наследование ADR-029, у потомков сессии).
+   *
+   * Правило: владелец сессии, сессия без владельца либо сквозной доступ
+   * (ADMIN/LEAD). Блокируется только **фактическое изменение** значения — UI
+   * присылает `settings` снимком, и «эхо» неизменённого `permission` не должно
+   * давать 403 (см. `session-security-fields-guard.ts`).
+   */
+  const sessionSecurityFieldsGuard = createSessionSecurityFieldsGuard({
+    param: 'id',
+    // ADR-148: правилу нужны атрибуты записи (`ownerId`/`userId`/`settings`) —
+    // метаданные без истории.
+    resolveSession: (id) => sessionManager.getSessionMeta(id),
+    resolveUserId,
+    resolveElevated: async (c) => (await opts.resolveElevated?.(c)) ?? false,
+    messages: { forbidden: messages.forbidden },
+    skipForId: (id) => hasRemoteGetter && isRemoteRef(id),
+  });
+
+  /**
+   * F-P1 (security-аудит, HIGH): `parentId` — идентификатор **чужого ресурса**,
+   * приходящий в ТЕЛЕ запроса, поэтому prefix-guard (`/:id`) его не видит.
+   *
+   * Последствия отсутствия проверки: (1) создав сессию с `parentId` любой чужой
+   * сессии, автор получает её `settings.permission` в свои эффективные правила
+   * (живое наследование ADR-029); (2) одобрение инструмента «Разрешить в
+   * сессии» в такой сессии дописывает правило **в чужую** родительскую сессию
+   * (оркестратор). Поэтому проверка — здесь, на границе: id из запроса
+   * проверяется ДО использования (инвариант 16).
+   *
+   * Правило доступа к родителю — то же, что у `:id`-маршрутов (единый
+   * `canAccessSession`), вид доступа — **`write`**: ребёнок пишет гранты в
+   * родителя. Сквозной доступ (ADMIN/LEAD) — как и везде. Remote-ref
+   * (`remote:<uuid>`) пропускается: доступ проверит удалённая сторона.
+   *
+   * `null` — доступ есть, `Response` — отказ (400 «родителя нет», 403 «нет
+   * доступа»).
+   */
+  const ensureParentAccess = async (
+    c: Context,
+    parentId: string,
+    owner: string,
+  ): Promise<Response | null> => {
+    if (hasRemoteGetter && isRemoteRef(parentId)) return null;
+    // Метаданные без истории (ADR-148): проверке нужны только атрибуты записи.
+    const parent = await sessionManager.getSessionMeta(parentId);
+    if (!parent) {
+      // Чужой/несуществующий id неразличимы — 400 «родительская сессия не
+      // найдена» (существование чужой сессии не подтверждаем отдельным кодом).
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.parentNotFound(c) } }, 400);
+    }
+    if ((await opts.resolveElevated?.(c)) ?? false) return null;
+    if (await canAccessSession(parent, c, owner, 'write')) return null;
+    return c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
+  };
+
+  /**
+   * F-P1b (security-аудит, HIGH): `projectId` — идентификатор **чужого ресурса**,
+   * приходящий в ТЕЛЕ запроса, поэтому prefix-guard (`/:id`) его не видит.
+   *
+   * Последствия отсутствия проверки: (1) `POST /` с чужим `projectId` создаёт
+   * сессию в чужом проекте, а её рабочая директория — `project.workspace`
+   * (`orchestrator._resolveProjectWorkspace`), то есть file/shell/git-тулы
+   * сессии начинают работать в чужом дереве; (2) `PATCH /:id { projectId }`
+   * (перенос между проектами, ADR-142) отправлял сессию в проект, на который у
+   * пользователя нет прав. Поэтому проверка — здесь, на границе, ДО
+   * использования id (инвариант 16).
+   *
+   * Правило доступа — **редактирование контента проекта** (владелец проекта /
+   * участник `EDITOR`), плюс сквозной доступ ADMIN/LEAD (`opts.resolveElevated`).
+   * Участник `VIEWER` получает 403 — осознанное следствие инварианта 21 «read не
+   * расширяет права на изменение»: ходы сессии пишут в workspace проекта.
+   *
+   * Remote-ref (`remote:<uuid>`) пропускается: доступ проверит удалённая сторона.
+   * `opts.canEditProject` не задан (standalone, один локальный пользователь) —
+   * проверки прав нет, поведение прежнее.
+   *
+   * `null` — доступ есть; `Response` — отказ (400 «проекта нет», 403 «нет доступа»).
+   */
+  const ensureProjectEditAccess = async (
+    c: Context,
+    projectId: string | undefined,
+    userId: string,
+  ): Promise<Response | null> => {
+    if (!projectId) return null;
+    if (hasRemoteGetter && isRemoteRef(projectId)) return null;
+    // Хранилища проектов нет (сборка без проектов) — проверять нечего.
+    if (!deps.projectStore) return null;
+    const project = await deps.projectStore.load(projectId);
+    if (!project) {
+      // Чужой/несуществующий проект неразличимы — 400 «проект не найден» (тот
+      // же код, что у переноса сессии): существование чужого проекта отдельным
+      // кодом не подтверждаем.
+      return c.json({ error: { code: 'PROJECT_NOT_FOUND', message: 'Проект не найден' } }, 400);
+    }
+    if ((await opts.resolveElevated?.(c)) ?? false) return null;
+    if (!opts.canEditProject) return null;
+    if ((await opts.canEditProject(c, project, userId)) === true) return null;
+    return c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
+  };
+
+  /**
+   * F-P1c (security-аудит): `source_session_id` — тоже идентификатор чужого
+   * ресурса в **теле** запроса (`POST /:id/messages/merge`,
+   * `POST /:id/references`). Prefix-guard проверяет только целевую сессию из
+   * пути, а источник читается без проверки — так можно было скопировать
+   * сообщения любой сессии в свою (и получить ссылку на чужие сообщения).
+   *
+   * Правило доступа к источнику — **чтение** (владелец, участник проекта с
+   * правом чтения, `ADMIN`/`LEAD`): содержимое источника только читается.
+   * `remote:` — проверяет удалённая сторона; несуществующий источник — `404`.
+   */
+  const ensureSourceSessionAccess = async (
+    c: Context,
+    sourceSessionId: string,
+    userId: string,
+  ): Promise<Response | null> => {
+    if (hasRemoteGetter && isRemoteRef(sourceSessionId)) return null;
+    const source = await sessionManager.getSessionMeta(sourceSessionId);
+    if (!source) {
+      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
+    }
+    if ((await opts.resolveElevated?.(c)) ?? false) return null;
+    if (await canAccessSession(source, c, userId, 'read')) return null;
+    return c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
+  };
+
+  /**
    * ADR-036: право раскрыть реальные значения секретов читателю сессии.
    *
    * Политика задаётся backend'ом (`opts.canRevealSecrets`); дефолт — только
@@ -1752,10 +1949,34 @@ export function createSessionRoutes(
 
     const owner = await resolveOwner(c);
 
+    // F-P1 (security-аудит, HIGH): `parentId` — ссылка на ресурс, приходящая в
+    // ТЕЛЕ запроса; проверка доступа к родителю — ДО создания сессии (инвариант
+    // 16). Иначе автор наследует правила чужой сессии (ADR-029) и получает
+    // запись грантов в неё. Нестроковое/пустое значение — «родителя нет»
+    // (ссылка на ресурс — строковый id; такая форма вне контракта).
+    const parentIdRaw = body.parent_id || body.parentId;
+    const parentId = typeof parentIdRaw === 'string' && parentIdRaw !== '' ? parentIdRaw : undefined;
+    if (parentId) {
+      const parentDenied = await ensureParentAccess(c, parentId, owner);
+      if (parentDenied) return parentDenied;
+    }
+
     // ADR-052 (этап I): проектная проекция — сессия адресует проект
     // (`project_id`/`projectId`); при заданном `allowedProjects` чужой проект → 403.
     const createDenied = serviceProjectProjection(c, body.project_id || body.projectId || undefined);
     if (createDenied) return createDenied;
+
+    // F-P1b (security-аудит): `projectId` — идентификатор чужого ресурса в теле
+    // запроса; право на проект проверяем ДО создания сессии (инвариант 16):
+    // сессия получает рабочую директорию проекта, то есть её file/shell/git-тулы
+    // работают в дереве проекта.
+    const createProjectIdRaw = body.project_id || body.projectId;
+    const createProjectDenied = await ensureProjectEditAccess(
+      c,
+      typeof createProjectIdRaw === 'string' && createProjectIdRaw !== '' ? createProjectIdRaw : undefined,
+      await resolveUserId(c),
+    );
+    if (createProjectDenied) return createProjectDenied;
 
     // Метаданные (icon/color): только канонические ключи; null/undefined — сброс.
     if (body.icon !== undefined && body.icon !== null && !isProjectIconKey(body.icon)) {
@@ -1777,7 +1998,7 @@ export function createSessionRoutes(
       icon: body.icon ?? undefined,
       color: body.color ?? undefined,
       projectId: body.project_id || body.projectId || undefined,
-      parentId: body.parent_id || body.parentId || undefined,
+      parentId,
       sessionOrigin: body.session_origin || body.sessionOrigin || undefined,
       settings: { ...body.settings, agentRole: body.settings?.agentRole ?? await resolveDefaultAgent() },
     };
@@ -1870,7 +2091,16 @@ export function createSessionRoutes(
     );
   });
 
-  app.patch('/:id', auth.requireAuth, scoped('sessions:prompt'), sessionModeGuard, async (c) => {
+  app.patch(
+    '/:id',
+    auth.requireAuth,
+    scoped('sessions:prompt'),
+    // F-P2 (security-аудит, HIGH): security-поля (`permission`/`mcpToolSettings`/
+    // `executorProfile`/`browserProfile`) — привилегия владельца/ADMIN/LEAD, а не
+    // общего write-доступа к сессии (правило — на границе, инвариант 16).
+    sessionSecurityFieldsGuard,
+    sessionModeGuard,
+    async (c) => {
     const id = c.req.param('id');
     if (hasRemoteGetter && isRemoteRef(id)) {
       const remoteClient = resolveClient();
@@ -2019,6 +2249,18 @@ export function createSessionRoutes(
             error: { code: 'PROJECT_NOT_FOUND', message: 'Проект не найден' },
           }, 400);
         }
+        // F-P1b (security-аудит): `projectId` — идентификатор чужого ресурса в
+        // теле запроса; проверка нужна только при **фактической смене** проекта
+        // ("эхо" текущего `projectId` в теле не должно давать 403 и лишних
+        // чтений). Уровень — редактирование целевого проекта (инвариант 21).
+        if (projectParam !== session.projectId) {
+          const targetProjectDenied = await ensureProjectEditAccess(
+            c,
+            typeof projectParam === 'string' ? projectParam : undefined,
+            await resolveUserId(c),
+          );
+          if (targetProjectDenied) return targetProjectDenied;
+        }
       }
       // ADR-052 (этап I): проектная проекция — и старая, и новая цель сессии.
       const moveDenied = serviceProjectProjection(c, projectParam || undefined);
@@ -2162,12 +2404,16 @@ export function createSessionRoutes(
     // других запросов (lost update). `updatedAt` двигается — паритет с прежним
     // `updateSession`.
     //
-    // Журнал решений (`scope:'permission'`): снятые allow-правила считаются
-    // **до** мутации (источник «до» — предварительное чтение) и пишутся
-    // `action:'revoke'` после успешной записи — отказ по `worktreeError` = правки
-    // правил нет, записи нет.
+    // Журнал решений (`scope:'permission'`): снятые и выданные allow-правила
+    // считаются **до** мутации (источник «до» — предварительное чтение) и
+    // пишутся после успешной записи — отказ по `worktreeError` = правки правил
+    // нет, записи нет. F-P3: выдача `allow` (эскалация) журналируется так же,
+    // как её снятие — иначе самое опасное действие не попадает в журнал вообще.
     const revokedRules = parsed.data.settings?.permission !== undefined
       ? revokedAllowRules(session.settings.permission, parsed.data.settings.permission)
+      : [];
+    const addedRules = parsed.data.settings?.permission !== undefined
+      ? addedAllowRules(session.settings.permission, parsed.data.settings.permission)
       : [];
     const outcome = await sessionManager.mutateMeta<{
       prevProjectId?: string;
@@ -2301,11 +2547,13 @@ export function createSessionRoutes(
       );
     }
     const { prevProjectId, prevTitle, projectChanged, worktreeDetached, worktreeEvents } = outcome.value;
-    // Журнал решений: снятые allow-правила сессии — по одной записи `revoke` на
-    // правило (best-effort: ошибка порта не ломает PATCH). Актор — владелец
-    // сессии (в standalone — локальный пользователь).
-    if (revokedRules.length > 0 && deps.securityAudit) {
-      const actor = session.ownerId ?? session.userId ?? LOCAL_USER_ID;
+    // Журнал решений: по одной записи на каждое изменение allow-правила
+    // (`revoke` — снятие, `allow` — выдача). Best-effort: ошибка порта не ломает
+    // PATCH. F-P3: актор — **запросивший** (`resolveUserId`), а не владелец
+    // сессии: иначе действие ADMIN'а/участника проекта приписывалось бы
+    // владельцу и расследование по журналу было бы бесполезным.
+    if ((revokedRules.length > 0 || addedRules.length > 0) && deps.securityAudit) {
+      const actor = (await resolveUserId(c)) || LOCAL_USER_ID;
       for (const rule of revokedRules) {
         await recordPermissionAudit(
           { repository: deps.securityAudit },
@@ -2314,6 +2562,25 @@ export function createSessionRoutes(
             actor,
             before: { sessionId: id, tool: rule.tool, ...(rule.pattern !== undefined ? { pattern: rule.pattern } : {}), action: rule.action },
             after: null,
+          },
+        );
+      }
+      for (const rule of addedRules) {
+        await recordPermissionAudit(
+          { repository: deps.securityAudit },
+          {
+            action: 'allow',
+            actor,
+            before: null,
+            // `via:'api'` — выдача пришла правкой настроек сессии через API
+            // (в отличие от ответа «Разрешить в сессии» в ходе).
+            after: {
+              sessionId: id,
+              tool: rule.tool,
+              ...(rule.pattern !== undefined ? { pattern: rule.pattern } : {}),
+              action: rule.action,
+              via: 'api',
+            },
           },
         );
       }
@@ -4756,6 +5023,14 @@ export function createSessionRoutes(
     if (!sourceSessionId) {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: 'source_session_id is required' } }, 400);
     }
+    // F-P1c: источник — чужой ресурс из ТЕЛА: доступ на чтение проверяется до
+    // копирования (иначе merge читал бы любую сессию по id).
+    const sourceDenied = await ensureSourceSessionAccess(
+      c,
+      sourceSessionId,
+      (await resolveUserId(c)) || LOCAL_USER_ID,
+    );
+    if (sourceDenied) return sourceDenied;
     const ref = await sessionManager.addReference(id, sourceSessionId, {
       label: body.label,
       messageRange: body.message_range || body.messageRange,
@@ -4808,6 +5083,15 @@ export function createSessionRoutes(
     if (!sourceSessionId || !sourceRange || !Array.isArray(sourceRange) || sourceRange.length !== 2) {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: 'source_session_id and source_range are required' } }, 400);
     }
+
+    // F-P1c: копирование идёт из чужой сессии по id из ТЕЛА — доступ на чтение
+    // источника проверяется до копирования.
+    const sourceDenied = await ensureSourceSessionAccess(
+      c,
+      sourceSessionId as string,
+      (await resolveUserId(c)) || LOCAL_USER_ID,
+    );
+    if (sourceDenied) return sourceDenied;
 
     const merged = await sessionManager.mergeMessages(id, sourceSessionId, {
       sourceRange: sourceRange as [number, number],

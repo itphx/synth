@@ -79,6 +79,20 @@ export interface SessionManagerOptions {
    * ошибка логируется.
    */
   onSessionDeleted?: (sessionId: string) => void | Promise<void>;
+  /**
+   * F-P4 (REPORT.md): шов «сессия **сейчас** будет удалена».
+   *
+   * Наследование прав по `parentId` — живое (ADR-029), поэтому удаление
+   * родителя молча снимало бы унаследованную политику с живых детей: резолвер
+   * на висячем `parentId` делает `break` (fail-open ради самой проверки) и
+   * ребёнок остаётся с базой инстанса. Хук вызывается **до** удаления записи:
+   * обработчик материализует предковые правила в детей снимком на момент
+   * удаления (`sessions/parent-policy.ts`).
+   *
+   * Best-effort, как `onSessionDeleted`: сбой хука не отменяет удаление
+   * (ошибка логируется).
+   */
+  onSessionDeleting?: (sessionId: string) => void | Promise<void>;
 }
 
 export interface SessionTree {
@@ -403,6 +417,19 @@ export class SessionManager {
   }
 
   async deleteSession(sessionId: string): Promise<void> {
+    // F-P4: пока сессия ещё в хранилище — материализуем унаследованные ею
+    // правила в детей (`onSessionDeleting`). После удаления цепочка `parentId`
+    // уже не резолвится, и дети остались бы с ослабленной политикой (ADR-029:
+    // fail-open на висячем родителе). Best-effort: сбой не отменяет удаление.
+    try {
+      await this._options.onSessionDeleting?.(sessionId);
+    } catch (err) {
+      console.warn(
+        `[sessions] подготовка к удалению сессии "${sessionId}" не удалась: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
     await this.store.delete(sessionId);
     this._locks.delete(sessionId);
     // PROP-141: каскад удаления сессии — снятие её таймеров/будильников.

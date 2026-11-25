@@ -3425,8 +3425,12 @@ SYNTH_AUTHORITY_ENABLED=true SYNTH_AUTHORITY_SHADOW=true
 Журнал **решений** (не изменений политик) — записи `scope:'permission'` в
 security-аудите `{dataDir}/audit/security.jsonl`: одно разрешённое ожидание
 подтверждения = одна запись `action:'allow'|'deny'` с исходом
-(`after.outcome`: `user`/`timeout`/`cascade`/`cancelled`). Секрет в запись не
-попадает (только метаданные решения и, для `execute_shell`, сама команда).
+(`after.outcome`: `user`/`timeout`/`cascade`/`cancelled`). Кроме решений в журнал пишутся мутации
+правил: выдача/снятие сессионного `allow` через `PATCH /sessions/:id` (`action:'allow'` с
+`after.via:'api'` / `action:'revoke'`, актор — запросивший) и материализация унаследованных правил
+при удалении сессии-родителя (`action:'update'`, `after.reason:'parent_deleted'`). Значений, похожих
+на креды, в записи нет: команда `execute_shell` маскируется (`engine/permission/audit-redact.ts` —
+`Bearer`/`Basic`, `KEY=…` по секретному имени, `--token`/`--password`, DSN с паролем, `-u user:pass`).
 Устройство шва — [AUTHORITY.md](./AUTHORITY.md), записи журнала — [docs/API_V2.md](./API_V2.md) §5.18.
 
 Секции в `config.yaml` **нет** (решение владельца): параметры живут только в

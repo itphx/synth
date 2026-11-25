@@ -1092,21 +1092,29 @@ describe('POST /api/v2/sessions — ADR-089 funnel', () => {
   });
 
   it('при заданном funnel вызывает request с ожидаемым SessionRequest', async () => {
-    const created = await new SessionManager(new FileStore({ dataDir: tmpDir }))
-      .createSession({ title: 'Funnel session', userId: 'local' });
-    const request = vi.fn().mockResolvedValue(created);
-    const { app } = createTestApp(tmpDir, undefined, undefined, { request });
+    // F-P1 (security-аудит): `parentId` — ссылка на ресурс, поэтому создание
+    // ребёнка с несуществующим id теперь отклоняется (400). Родитель — реальная
+    // сессия того же владельца: проверяется именно проводка funnel, а не доступ.
+    // F-P1b (security-аудит): то же для `projectId` — несуществующий проект
+    // отклоняется (400 PROJECT_NOT_FOUND), поэтому проект тоже реальный.
+    const request = vi.fn();
+    const { app, sessionManager, projectStore } = createTestApp(tmpDir, undefined, undefined, { request });
+    const parent = await sessionManager.createSession({ title: 'Родитель', userId: 'local' });
+    const project = projectStore.create('Funnel project', 'local');
+    await projectStore.save(project);
+    const created = await sessionManager.createSession({ title: 'Funnel session', userId: 'local' });
+    request.mockResolvedValue(created);
 
     const res = await app.request('/api/v2/sessions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         title: 'Funnel session',
-        project_id: 'proj-x',
+        project_id: project.id,
         icon: 'rocket',
         color: 'a1',
         session_origin: 'subagent',
-        parent_id: 'parent-1',
+        parent_id: parent.id,
       }),
     });
 
@@ -1119,11 +1127,11 @@ describe('POST /api/v2/sessions — ADR-089 funnel', () => {
       initiator: 'user',
       intent: 'explicit',
       title: 'Funnel session',
-      projectId: 'proj-x',
+      projectId: project.id,
       icon: 'rocket',
       color: 'a1',
       sessionOrigin: 'subagent',
-      parentId: 'parent-1',
+      parentId: parent.id,
     });
     expect(optsArg).toEqual({ userId: 'local' });
   });

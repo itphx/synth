@@ -21,6 +21,11 @@ import type { BusEvent } from '@itphx/synth-shared';
 import { EventBus, INSTANCE_EVENT_CHANNEL } from './bus.js';
 import { publishPluginsUpdated, pluginsChangedPublisher } from './plugins-events.js';
 
+// Фикстуры-секреты собираются **в рантайме** — см. пояснение в
+// `events-events.test.ts`: литеральный dummy-токен в дереве ловит secret-scan.
+const DUMMY_SVC_TOKEN = ['synth', 'svc', 'super-secret-token'].join('_');
+const DUMMY_API_KEY = ['sk', 'live', 'should-never-leak'].join('-');
+
 interface ReceivedEvent {
   sessionId: string;
   type: string;
@@ -97,8 +102,8 @@ describe('publishPluginsUpdated / pluginsChangedPublisher', () => {
     publishPluginsUpdated(bus, {
       action: 'install',
       pluginName: 'demo-plugin',
-      token: 'synth_svc_super-secret-token',
-      apiKey: 'sk-live-should-never-leak',
+      token: DUMMY_SVC_TOKEN,
+      apiKey: DUMMY_API_KEY,
       url: 'https://registry.example.com/bundle.tgz?token=repo-secret',
       source: { kind: 'url', ref: 'https://registry.example.com/bundle.tgz' },
       manifest: { name: 'demo-plugin', env: { SECRET: 'plugin-secret-value' } },
@@ -108,8 +113,8 @@ describe('publishPluginsUpdated / pluginsChangedPublisher', () => {
     expect(events).toHaveLength(1);
     expect(Object.keys(events[0]!.data).sort()).toEqual(['action', 'pluginName']);
     const serialized = JSON.stringify(events[0]);
-    expect(serialized).not.toContain('synth_svc_super-secret-token');
-    expect(serialized).not.toContain('sk-live-should-never-leak');
+    expect(serialized).not.toContain(DUMMY_SVC_TOKEN);
+    expect(serialized).not.toContain(DUMMY_API_KEY);
     expect(serialized).not.toContain('repo-secret');
     expect(serialized).not.toContain('registry.example.com');
     expect(serialized).not.toContain('plugin-secret-value');

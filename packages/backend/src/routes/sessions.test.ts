@@ -242,15 +242,20 @@ describe('Session API Routes', () => {
     });
 
     it('создаёт сессию с project_id', async () => {
-      const { app } = createTestApp(tmpDir);
+      const { app, projectStore } = createTestApp(tmpDir);
+      // F-P1b (security-аудит): проект в теле проверяется на существование и
+      // право редактирования — несуществующий даёт 400 PROJECT_NOT_FOUND,
+      // поэтому фикстура — реальный проект (проверка стоит на границе).
+      const project = projectStore.create('P', 'test-user');
+      await projectStore.save(project);
       const res = await app.request('/api/v2/sessions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: 'P', project_id: 'proj-1' }),
+        body: JSON.stringify({ name: 'P', project_id: project.id }),
       });
       expect(res.status).toBe(201);
       const body = (await res.json()) as SessionDto;
-      expect(body.project_id).toBe('proj-1');
+      expect(body.project_id).toBe(project.id);
     });
   });
 

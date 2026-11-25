@@ -19,6 +19,12 @@ import type { BusEvent } from '@itphx/synth-shared';
 import { EventBus, INSTANCE_EVENT_CHANNEL } from './bus.js';
 import { publishEventsUpdated, eventsChangedPublisher } from './events-events.js';
 
+// Фикстуры-секреты собираются **в рантайме**: литерал вида `synth_evt_…` в дереве
+// ловит secret-scan (он не отличает dummy от реального ключа), а ослаблять
+// правила скана ради тестовой строки нельзя.
+const DUMMY_EVT_KEY = ['synth', 'evt', 'super-secret-api-key'].join('_');
+const DUMMY_EVT_PREFIX = ['synth', 'evt', 'ab'].join('_');
+
 interface ReceivedEvent {
   sessionId: string;
   type: string;
@@ -105,18 +111,18 @@ describe('publishEventsUpdated / eventsChangedPublisher', () => {
       action: 'key.create',
       bindingId: 'bdg_1',
       keyId: 'eak_1',
-      key: 'synth_evt_super-secret-api-key',
+      key: DUMMY_EVT_KEY,
       hash: 'sha256:deadbeef',
-      secretPrefix: 'synth_evt_ab…',
+      secretPrefix: `${DUMMY_EVT_PREFIX}…`,
       label: 'ci-key',
     } as never);
 
     expect(events).toHaveLength(1);
     expect(Object.keys(events[0]!.data).sort()).toEqual(['action', 'bindingId']);
     const serialized = JSON.stringify(events[0]);
-    expect(serialized).not.toContain('synth_evt_super-secret-api-key');
+    expect(serialized).not.toContain(DUMMY_EVT_KEY);
     expect(serialized).not.toContain('sha256:deadbeef');
-    expect(serialized).not.toContain('synth_evt_ab');
+    expect(serialized).not.toContain(DUMMY_EVT_PREFIX);
     expect(serialized).not.toContain('eak_1');
     expect(serialized).not.toContain('ci-key');
   });

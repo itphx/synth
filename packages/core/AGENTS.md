@@ -4082,3 +4082,36 @@ tool-сообщения идут в порядке вызовов модели �
 - **Перепись мест публикации `permission.replied`** — `packages/backend/src/app/approval-ws.test.ts`:
   ответы пользователя (обязаны проходить через `ApprovalRegistry.claim`) и серверные публикации
   (каскад/авто-одобрение — перечислены отдельно) учтены раздельно; новый путь публикации роняет тест.
+
+## Границы прав сессии: id в теле, security-поля, наследование (инварианты 32–35)
+
+Правила появились после security-аудита дельты `v0.13.10..master` (F-P1…F-P5); подробно — ADR-029
+(раздел «Обновлено 2026-11-25»).
+
+- **`parentId` — проверка на границе (`ensureParentAccess` в `server/routes/sessions.ts`).**
+  `POST /sessions` с `parentId`: родитель существует (`400 VALIDATION_ERROR`) и доступен **на запись**
+  (`403 FORBIDDEN`), потому что ребёнок наследует его правила (живое наследование) и **пишет в него**
+  гранты (`orchestrator`). Вид доступа — `write`, не `read`. `remote:` — проверяет удалённая сторона.
+  Матрица — `packages/backend/src/routes/session-idor-matrix.test.ts` (секция «идентификатор в теле»).
+- **`projectId` — проверка права редактирования (тот же шов).** `POST /sessions {projectId}` и перенос
+  `PATCH /sessions/:id {projectId}` требуют `canEditProjectContent` (OWNER/EDITOR проекта) или
+  сквозного доступа: ходы сессии пишут в `project.workspace`, а не только читают его. `VIEWER`
+  получает `403`; несуществующий проект — `400 PROJECT_NOT_FOUND`; «эхо» текущего `projectId`
+  в теле переносом не считается.
+- **`source_session_id` — доступ на чтение (`ensureSourceSessionAccess`).**
+  `POST /:id/messages/merge` и `POST /:id/references` читают источник по id из тела: без проверки
+  любой знающий id копировал бы чужие сообщения в свою сессию. Нет источника — `404`, нет доступа —
+  `403`; `remote:` — проверяет удалённая сторона.
+- **Security-поля — отдельная привилегия (`server/session-security-fields-guard.ts`).**
+  `settings.permission`/`mcpToolSettings`/`executorProfile`/`browserProfile` меняет только владелец
+  сессии (или сессия без владельца) и `ADMIN`/`LEAD`; проектное редактирование их не даёт. Блокируется
+  **фактическое изменение** значения (UI присылает `settings` снимком — «эхо» не 403). Список —
+  `SESSION_SECURITY_SETTINGS_FIELDS` в одном месте.
+- **Журнал решений полон и атрибутирован (`engine/permission/permission-audit.ts`).** Выдача и снятие
+  сессионного `allow` через `PATCH` — записи `allow`/`revoke` с актором-**запросившим**; значение
+  `command` маскируется (`engine/permission/audit-redact.ts`).
+- **Удаление родителя не ослабляет политику (`sessions/parent-policy.ts`).** Перед удалением
+  эффективные правила сессии (без `fallback` инстанса) материализуются в детей (приоритет — у
+  собственных правил ребёнка), каждому изменённому ребёнку — `session.updated` и журнал `update`
+  (`after.reason:'parent_deleted'`). Вход — хук `SessionManager` `onSessionDeleting` (сам менеджер
+  модуль не импортирует — цикл импортов исключён, связка в `server/app/deps.ts`).

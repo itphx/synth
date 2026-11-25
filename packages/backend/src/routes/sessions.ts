@@ -6,6 +6,7 @@ import type { QueueProcessorManager } from '@itphx/synth-core';
 import type { ChatOrchestrator } from '@itphx/synth-core';
 import type { ContextOptimizer } from '@itphx/synth-core';
 import type { RequestSessionService } from '@itphx/synth-core';
+import { isRemoteRef } from '@itphx/synth-core';
 import type { AnalyticsRecorder } from '@itphx/synth-core';
 import {
   MessageRole,
@@ -622,6 +623,37 @@ export function createSessionRoutes(
     | { ok: false; status: 400 | 403 | 500; code: string; message: string };
 
   /**
+   * F-P6 (security-аудит, HIGH): `parent_id` из тела **импорта** — идентификатор
+   * чужого ресурса. `POST /sessions` его уже проверяет (`ensureParentAccess` в
+   * core-фабрике), а путь импорта — нет: `applyImportBody` присваивал
+   * `session.parentId` без проверки, и созданная сессия наследовала правила
+   * чужой сессии (ADR-029), а одобрение в ней дописывало грант в чужую.
+   *
+   * Правило — то же, что у создания: родитель, **существующий локально**, должен
+   * быть доступен на **запись** (ребёнок пишет в него гранты), иначе `403`;
+   * `ADMIN`/`LEAD` — сквозной доступ. **Отсутствующий** родитель разрешён
+   * осознанно: импорт переносит сессию между мирами, и `parent_id` может
+   * ссылаться на сессию другого инстанса (наследовать нечего — резолв на висячем
+   * `parentId` fail-open и политику не расширяет).
+   */
+  const ensureImportParentAccess = async (
+    ctx: Parameters<typeof kit.isAdmin>[0],
+    parentId: string,
+    userId: string,
+    forbiddenMessage: string,
+  ): Promise<ImportOutcome | null> => {
+    if (isRemoteRef(parentId)) return null;
+    const parent = await sessionManager.getSessionMeta(parentId);
+    if (!parent) return null;
+    const elevated =
+      (typeof kit.isAdmin === 'function' && kit.isAdmin(ctx))
+      || (typeof kit.hasRole === 'function' && kit.hasRole(ctx, 'LEAD'));
+    if (elevated) return null;
+    if (await sessionAccessPredicate(parent, ctx as never, userId, 'write')) return null;
+    return { ok: false, status: 403, code: 'FORBIDDEN', message: forbiddenMessage };
+  };
+
+  /**
    * Импорт одной сессии: проверка проекта (право записи), дедуп по маркеру
    * источника, создание либо обновление. Общий код одиночного и пакетного
    * маршрутов — дефолты/дедуп не разъезжаются.
@@ -663,6 +695,19 @@ export function createSessionRoutes(
     }
 
     const sourceSessionId = readImportSourceId(body);
+
+    // F-P6: `parent_id` из тела — чужой ресурс; проверка ДО создания/обновления
+    // (иначе наследование правил чужой сессии и запись грантов в неё).
+    const importParentIdRaw = body.parent_id ?? body.parentId;
+    if (typeof importParentIdRaw === 'string' && importParentIdRaw.trim() !== '') {
+      const parentDenied = await ensureImportParentAccess(
+        ctx,
+        importParentIdRaw,
+        userId,
+        forbiddenMessage,
+      );
+      if (parentDenied) return parentDenied;
+    }
 
     // Дедуп: та же исходная сессия уже перенесена — обновляем её, а не создаём
     // дубль. Область поиска: целевой проект; без проекта — только **свои**
@@ -905,6 +950,23 @@ export function createSessionRoutes(
       // `registerAccessGuard: false` отключает собственный guard core-фабрики,
       // чтобы не появился второй источник правил.
       registerAccessGuard: false,
+      // F-P1 (security-аудит): проверка `parentId` в `POST /sessions` идёт ДО
+      // создания сессии (инвариант 16 — доступ к id из запроса проверяется на
+      // границе). Правило — то же, что у prefix-guard (предикат
+      // `sessionAccessPredicate` выше в файле); базовая проверка в опции ядра
+      // трёхаргументная (без вида доступа), а родителю нужен вид **write**:
+      // ребёнок пишет в него гранты, поэтому `access` фиксируем здесь.
+      // Guard backend'а остаётся единственным для `:id`.
+      canAccess: (session, c, userId) => sessionAccessPredicate(session, c, userId, 'write'),
+      resolveCanAccessExtra: (session, c, userId, access) =>
+        sessionAccessPredicate(session, c, userId, access),
+      // F-P1b (security-аудит): `projectId` из ТЕЛА запроса (`POST /` —
+      // создание в проекте, `PATCH /:id` — перенос, ADR-142) — идентификатор
+      // чужого ресурса, prefix-guard его не видит. Уровень — редактирование
+      // контента проекта (`canEditProjectContent`: owner/EDITOR; инвариант 21),
+      // сквозной доступ ADMIN/LEAD даёт `resolveElevated` в core-фабрике.
+      canEditProject: (c, project, userId) =>
+        canEditProjectContent(c as Parameters<typeof kit.isAdmin>[0], project, userId),
       // ADR-089: сквозной обзор сессий для ADMIN/LEAD (`GET /` — список всех).
       // Вызовы `kit.isAdmin`/`hasRole` защищены `typeof` — у мок-AuthKit в тестах
       // они могут отсутствовать.
@@ -976,6 +1038,9 @@ export function createSessionRoutes(
         // Пользовательский ввод в дочернюю сессию саб-агента запрещён
         // (403 `SUBAGENT_INPUT_BLOCKED`).
         subagentInputBlocked: (c) => t('errors.chat.subagentInputBlocked', undefined, c),
+        // F-P1 (security-аудит): `parentId` в `POST /sessions` ссылается на
+        // несуществующую/недоступную сессию (400 `VALIDATION_ERROR`).
+        parentNotFound: (c) => t('errors.validation.parentSessionNotFound', undefined, c),
       },
     },
   ));

@@ -16,13 +16,15 @@
  *   `PermissionApprovalManager` (при каждом разрешении ожидания) и циклы, где
  *   решение вычисляется по правилам (оркестратор, цикл саб-агента, пайплайн);
  * - `recordPermissionAudit(...)` — общий хелпер прямой записи для мутаций
- *   правил (`revoke` сессионного allow-правила, в следующем срезе — `update`
- *   правил инстанса).
+ *   правил (`revoke` снятого и `allow` выданного сессионного allow-правила
+ *   через `PATCH /sessions/:id`, в следующем срезе — `update` правил инстанса).
  *
  * Инварианты:
- * - запись **не содержит секретов**: только метаданные решения (тул, правило,
- *   вид ask'а, каталоги/паттерны гранта; для `execute_shell` — сама команда,
- *   как и в прежней записи `grant`);
+ * - запись **не содержит значений, похожих на креды**: только метаданные
+ *   решения (тул, правило, вид ask'а, каталоги/паттерны гранта; для
+ *   `execute_shell` — команда, но с маскированием: `curl -H "Authorization:
+ *   Bearer …"`, `TOKEN=…`, `--password=…`, DSN с паролем и `-u user:pass`
+ *   превращаются в `<redacted>` — см. `audit-redact.ts`, F-P5);
  * - запись **best-effort**: ошибка порта не ломает ход (только warn), как у
  *   прежнего `onPermissionGrant`;
  * - `action:'grant'` новыми записями **не пишется** (осталось в enum для
@@ -31,6 +33,7 @@
 import { generateId, nowISO } from '@itphx/synth-shared';
 
 import { warning } from '../../logger.js';
+import { redactAuditCommand } from './audit-redact.js';
 import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
 import type { AuditPermissionMode } from '../../storage/runtime-settings.js';
 import type { ApprovalDecision, ApprovalRequest } from './approval.js';
@@ -69,7 +72,10 @@ export interface PermissionDecisionAuditSnapshot {
   askKind?: NonNullable<NonNullable<ApprovalRequest['trigger']>['askKind']>;
   /** Внешние пути проверки (shell-guard, `askPaths`). */
   askPaths?: string[];
-  /** Команда `execute_shell` (как в прежней записи `grant`). */
+  /**
+   * Команда `execute_shell` **с маскированием кредов** (`audit-redact.ts`,
+   * F-P5): структура команды сохраняется, значения секретов — нет.
+   */
   command?: string;
   /** true — разрешено «только один раз» (правило в сессию не писалось). */
   once?: boolean;
@@ -214,11 +220,17 @@ function grantedOf(
   return { patterns: [...patterns], directories: [...directories] };
 }
 
-/** `true`, если у запроса есть команда `execute_shell` (для снимка решения). */
+/**
+ * Команда `execute_shell` для снимка решения — **с маскированием кредов**.
+ *
+ * F-P5: в журнал не должно попадать значение, похожее на кред
+ * (`Authorization: Bearer …`, `TOKEN=…`, `--password=…`, DSN с паролем,
+ * `-u user:pass`). Решение по команде уже принято — маскируется только запись.
+ */
 function commandOf(request: ApprovalRequest): string | undefined {
   if (request.toolName !== 'execute_shell') return undefined;
   const command = request.arguments?.command;
-  return typeof command === 'string' ? command : undefined;
+  return typeof command === 'string' ? redactAuditCommand(command) : undefined;
 }
 
 /** Снимок `after` решения по подтверждению (плоский, без секретов). */
@@ -310,7 +322,8 @@ export function createPermissionAuditSink(deps: PermissionAuditDeps): Permission
         ...(event.turnId ? { turnId: event.turnId } : {}),
         toolName: event.toolName,
         ...(event.matchedRule ? { matchedRule: event.matchedRule } : {}),
-        ...(event.command !== undefined ? { command: event.command } : {}),
+        // F-P5: команда автоматического решения по правилу — тоже без кредов.
+        ...(event.command !== undefined ? { command: redactAuditCommand(event.command) } : {}),
         outcome: 'rule',
       };
       // Автоматическое решение принимает не человек — актор тот же, что у

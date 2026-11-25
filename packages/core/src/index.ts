@@ -55,6 +55,13 @@ export type { BootRecoveryPlan, BootRecoverySession } from './sessions/recovery-
 // `synth_session_stop`): HTTP-роут и точка сборки backend'а используют один шов.
 export { abortSessionTurn } from './sessions/turn-abort.js';
 export type { AbortSessionTurnDeps, AbortSessionTurnResult } from './sessions/turn-abort.js';
+// F-P4 (REPORT.md): материализация унаследованных правил в детей при удалении
+// сессии-родителя (ADR-029: живое наследование по `parentId`, fail-open резолва).
+export { materializeInheritedPolicyForChildren } from './sessions/parent-policy.js';
+export type {
+  MaterializeInheritedPolicyParams,
+  SessionManagerLike as ParentPolicySessionManagerLike,
+} from './sessions/parent-policy.js';
 export {
   EventBus, INSTANCE_EVENT_CHANNEL,
   // ADR-118: адресная доставка (`recipient`), нумерация событий (`eventSeq`),
@@ -1911,6 +1918,19 @@ export type {
   SessionModeDecision,
   SessionModeMessages,
 } from './server/session-mode-guard.js';
+// F-P2 (security-аудит): security-поля сессии (`permission`/`mcpToolSettings`/
+// `executorProfile`/`browserProfile`) — привилегия на границе (guard).
+export {
+  createSessionSecurityFieldsGuard,
+  changedSecurityFields,
+  canonicalSettingsValue,
+  SESSION_SECURITY_SETTINGS_FIELDS,
+} from './server/session-security-fields-guard.js';
+export type {
+  SessionSecurityFieldsGuardOptions,
+  SessionSecurityFieldsMessages,
+  SessionSecuritySettingsField,
+} from './server/session-security-fields-guard.js';
 export { createServiceKeyRoutes } from './server/routes/service-keys.js';
 export type {
   ServiceKeyRoutesAuth,
@@ -2497,6 +2517,8 @@ export {
   permissionDecisionSnapshot,
   createPermissionAuditSink,
 } from './engine/permission/permission-audit.js';
+// F-P5 (REPORT.md): маскирование кредов в команде перед записью в журнал.
+export { redactAuditCommand, AUDIT_REDACTED } from './engine/permission/audit-redact.js';
 export type {
   PermissionAuditOutcome,
   PermissionAuditGrant,
@@ -3369,6 +3391,9 @@ export {
   RemoteSession,
   RemoteError,
   RemoteEventBridge,
+  // F-P6 (security-аудит): проверка remote-ref нужна backend-импорту сессии
+  // (`parent_id` из тела): для удалённой ссылки доступ проверяет своя сторона.
+  isRemoteRef,
 } from './remote/index.js';
 export type {
   Origin,

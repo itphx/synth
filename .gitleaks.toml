@@ -338,6 +338,51 @@ paths = [
 regexes = [
   '''test-metrics-token''',
 ]
+
+# 9.1. Фикстуры журнала решений (F-P5, security-аудит): правила маскирования проверяются на
+#     строках `scheme://логин:секрет@хост`, где пароль — заведомо мёртвая фикстура
+#     (`pass`, `p%40ss`, `secretpw`, `rabbitpw`, `pa55`, `pw`), а ожидаемый результат —
+#     литерал маски `<redacted>`/`AUDIT_REDACTED`. Маркер — конкретное тело мёртвых кредов
+#     вместе с `@`, поэтому настоящий пароль в userinfo того же файла остаётся находкой.
+[[allowlists]]
+description = "dummy-креды в URL и маска в тестах audit-redact (F-P5, TEST ONLY)"
+paths = [
+  '''packages/core/src/engine/permission/audit-redact\.test\.ts$''',
+  '''packages/core/src/engine/permission/permission-audit\.test\.ts$''',
+]
+regexes = [
+  '''user:pass@''',
+  '''user:p%40ss@''',
+  '''user:secretpw@''',
+  '''root:pw@''',
+  '''redis://:pw@''',
+  '''guest:rabbitpw@''',
+  '''user:pa55@''',
+  '''AUDIT_REDACTED\}@''',
+  '''<redacted>@''',
+]
+regexTarget = "line"
+
+# 9.2. Те же dummy-фикстуры в ИСТОРИИ (коммиты до 2026-11-25): литералы `synth_evt_…`,
+#     `synth_svc_…`, `sk-live-…`, `whsec_…` лежали в тестах шинных событий и остались
+#     в добавленных строках истории. История неизменяема и публична (зеркало GitHub),
+#     а в рабочем дереве фикстуры уже собираются в рантайме (см. комментарии в тестах).
+#     Маркер — точное значение + путь: реальный ключ в том же файле остаётся находкой.
+[[allowlists]]
+description = "исторические dummy-секреты в тестах шинных событий (TEST ONLY)"
+paths = [
+  '''packages/core/src/events/events-events\.test\.ts$''',
+  '''packages/core/src/events/plugins-events\.test\.ts$''',
+  '''packages/core/src/events/webhooks-events\.test\.ts$''',
+  '''packages/backend/src/events/users-events\.test\.ts$''',
+]
+regexes = [
+  '''super-secret-api-key''',
+  '''super-secret-token''',
+  '''should[-]never[-]leak''',
+  '''super-secret-signing-key''',
+  '''synth_svc_deadbe[e]f''',
+]
 regexTarget = "line"
 
 # 10. Ложные срабатывания `generic-credential-literal` в фикстурах внешних доступов

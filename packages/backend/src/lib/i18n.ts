@@ -34,6 +34,8 @@ const en: Dictionary = {
   'errors.validation.groupsRequired': 'groups is required',
   'errors.validation.expectedFilesArray': 'expected { files: string[] }',
   'errors.validation.claimCodeRequired': 'Confirmation code is required',
+  // F-P1 (security-аудит): `parentId` в теле `POST /sessions` — нет такой сессии.
+  'errors.validation.parentSessionNotFound': 'Parent session not found',
   'errors.validation.invalidUsername': 'Invalid username',
 
   // PROP-133: каталог пользователей (`GET /api/v2/users/directory`)
@@ -242,6 +244,8 @@ const ru: Dictionary = {
   'errors.validation.groupsRequired': 'groups обязательны',
   'errors.validation.expectedFilesArray': 'expected { files: string[] }',
   'errors.validation.claimCodeRequired': 'Укажите код подтверждения',
+  // F-P1 (security-аудит): `parentId` в теле `POST /sessions` — нет такой сессии.
+  'errors.validation.parentSessionNotFound': 'Родительская сессия не найдена',
   'errors.validation.invalidUsername': 'Некорректное имя пользователя',
 
   // PROP-133: каталог пользователей (`GET /api/v2/users/directory`)

@@ -21,6 +21,9 @@ import { SessionMoveService } from '../../sessions/move-service.js';
 // ADR-092: «Стоп» сессии — единая семантика (`POST /:id/abort` и инстансный тул
 // `synth_session_stop`), поэтому прокладка тулов собирается здесь же.
 import { abortSessionTurn } from '../../sessions/turn-abort.js';
+// F-P4 (REPORT.md): удаление сессии материализует её унаследованные правила
+// в живых детей (иначе fail-open резолвера молча ослаблял бы их политику).
+import { materializeInheritedPolicyForChildren } from '../../sessions/parent-policy.js';
 import type { InstanceRuntimeMeta } from '../../engine/instance/meta.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
 
@@ -212,7 +215,7 @@ import {
   createApprovalCoverageResolver,
 } from '../../engine/authority/approval.js';
 import { ApprovalRegistry } from '../../engine/permission/approval.js';
-import { createPermissionAuditSink } from '../../engine/permission/permission-audit.js';
+import { createPermissionAuditSink, recordPermissionAudit } from '../../engine/permission/permission-audit.js';
 import { applyStartupMigrations, applyPendingRestore } from '../../maintenance/startup.js';
 import { SkillService } from '../../engine/skills/service.js';
 import { SnippetService } from '../../engine/snippets/service.js';
@@ -626,6 +629,10 @@ export async function createStandaloneDeps(
   // PROP-141 (Часть D): сервис переноса сессии — тоже late-bound (собирается
   // после движка таймеров, а оркестратор/extra тулов читают его на лету).
   const moveServiceRef: { service?: SessionMoveService } = {};
+  // F-P4 (REPORT.md): шина событий собирается ниже (после менеджера сессий), а
+  // хук удаления обязан опубликовать `session.updated` изменённым детям —
+  // ссылка late-bound (инвариант 27: мутация видна другим клиентам).
+  const sessionDeleteEventBusRef: { bus?: EventBus } = {};
   const sessionManager = new SessionManager(fileStore, {
     mcpSettingsProvider: () => settingsStore.getMcpSettings(),
     projectStore,
@@ -633,6 +640,39 @@ export async function createStandaloneDeps(
     // PROP-141: удаление сессии снимает её автоматизации (таймеры/будильники).
     onSessionDeleted: async (sessionId: string) => {
       await timerServiceRef.service?.onSessionDeleted(sessionId);
+    },
+    // F-P4 (REPORT.md): удаление сессии не должно молча снимать унаследованную
+    // политику с живых детей (ADR-029: живое наследование по `parentId`, на
+    // висячем родителе резолв fail-open). Материализуем правила предков в детей
+    // снимком на момент удаления; каждому изменённому ребёнку — событие
+    // (`session.updated`) и запись в журнал решений (`scope:'permission'`).
+    // Актор — `local`: действие системное, не пользовательское (конвенция
+    // проекта для не-пользовательских действий, см. `permission-audit.ts`).
+    onSessionDeleting: async (sessionId: string) => {
+      await materializeInheritedPolicyForChildren({
+        sessionManager,
+        parentId: sessionId,
+        onApplied: async (childId, settings) => {
+          sessionDeleteEventBusRef.bus?.publish(childId, 'session.updated', {
+            session_id: childId,
+            settings,
+          });
+          await recordPermissionAudit(
+            { repository: storageDegraded ? undefined : securityAudit },
+            {
+              action: 'update',
+              actor: 'local',
+              before: null,
+              after: {
+                reason: 'parent_deleted',
+                parentId: sessionId,
+                sessionId: childId,
+                rules: settings.permission?.rules ?? {},
+              },
+            },
+          );
+        },
+      });
     },
     // Дефолты оптимизации контекста новых сессий (`context.defaults` + runtime).
     contextDefaults: () => contextDefaultsSettings.getDefaults(),
@@ -729,6 +769,9 @@ export async function createStandaloneDeps(
   if (!storageDegraded) await syncProvidersFromEnv(providerStore, modelStore);
 
   const eventBus = new EventBus();
+  // F-P4: хук удаления сессии опубликует `session.updated` детям (ссылка
+  // late-bound — шина создаётся после менеджера сессий).
+  sessionDeleteEventBusRef.bus = eventBus;
   const queueManager = new QueueProcessorManager();
   // ADR-102: процессор очереди персистит пользовательские сообщения — его
   // точка записи инкрементирует `activity.messages_user`.
