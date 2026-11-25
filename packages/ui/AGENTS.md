@@ -55,7 +55,7 @@
 2. иконка в `TAB_ICONS` (`components/layout/CenterTabs.tsx:25`);
 3. `case` в `renderTabContent` (`components/layout/CenterPanel.tsx:35`).
 
-**Новая вкладка панели**: `RIGHT_TABS` (`components/panels/RightPanel.tsx:14`) / `LEFT_TABS` (`components/panels/LeftPanel.tsx`). Role-gating — по образцу `secrets` (`RightPanel.tsx:31-34`): вкладка добавляется условно + эффект-нормализация, если активной стала недоступная. Схлопывание подписей в иконки при переполнении даёт `useAdaptiveIcons` (`hooks/useAdaptiveIcons.ts`, используется в `LeftPanel.tsx`/`RightPanel.tsx`) — он измеряет `span[data-tab-label]`, поэтому подпись вкладки оборачивать в этот маркер.
+**Новая вкладка панели**: `RIGHT_TABS` (`components/panels/RightPanel.tsx:14`) / `LEFT_TABS` (`components/panels/LeftPanel.tsx`). Role-gating — по образцу `obfuscation` (`RightPanel.tsx:31-34`): вкладка добавляется условно + эффект-нормализация, если активной стала недоступная. Схлопывание подписей в иконки при переполнении даёт `useAdaptiveIcons` (`hooks/useAdaptiveIcons.ts`, используется в `LeftPanel.tsx`/`RightPanel.tsx`) — он измеряет `span[data-tab-label]`, поэтому подпись вкладки оборачивать в этот маркер.
 
 **Новая левая вкладка с тулбаром**: toolbar выбирается по `leftPanelTab` в `App.tsx:243-245` (`ProjectsTabToolbar`/`FilesTabToolbar`/`GitTabToolbar`) — добавить свой `case`, иначе шапка панели останется пустой.
 
@@ -518,7 +518,8 @@
 - Тесты связи (ADR-123): `components/layout/ConnectionStatus.test.tsx` (порог баннера, probe сессии, отсутствие тостов о связи), `components/auth/AuthGate.test.tsx` (`unreachable` вместо формы входа), `stores/authStore.test.ts`, `components/auth/LoginForm.test.tsx`, `stores/transportStore.connect.test.ts` (фазы/`restart`), `lib/api/transport.test.ts` (watchdog/backoff/причины обрыва), `lib/api/base.test.ts` (дедлайны и внешний `signal`), `components/layout/PwaUpdatePrompt.test.tsx` (обновление не в разрыв).
 
 ### Роли и доступ
-- Роль — из `useAuthStore(s => s.user)?.roles`; UI лишь прячет недоступное, защита — на сервере. Примеры: `secrets` (ADMIN/AUDITOR, `RightPanel.tsx:31`), админ-разделы настроек (`roles[]`, `SettingsModal.tsx:32`).
+- Роль — из `useAuthStore(s => s.user)?.roles`; UI лишь прячет недоступное, защита — на сервере. Примеры: `obfuscation` (ADMIN/AUDITOR, `RightPanel.tsx:31`), админ-разделы настроек (`roles[]`, `SettingsModal.tsx:32`).
+- **PROP-145: две разные вкладки, не путать.** `secrets` — «Секреты» (vault: проектные секреты, доступна всем ролям, мутации — по праву редактирования проекта) и `obfuscation` — «Словарь обфускации» (ADR-036, ADMIN/AUDITOR). Модального окна секретов нет: проектные — панель, инстансные + «Управление» — раздел настроек без вкладок (`SecretsSettings`).
 - PROP-133: **доступ к проекту** — зеркало серверного резолвера в `lib/projectAccess.ts` (`resolveProjectRole`/`canReadProject`/`canManageProject`/`canEditProjectContent`, проекции `author`/`selected`/`all`, сборка тела `buildProjectAccessBody`); блок «Доступ» в панели проекта и при создании (`ProjectAccessProjectionField`, `ProjectAccessBadge`), каталог — `useUsersDirectory` (`GET /api/v2/users/directory`, только при `features.users`). Ключи i18n — `project.access.*` (RU/EN).
 - ADR-140 Ф2: **группы** — каталог `useGroupsCatalog` / `getGroupsDirectory` (`GET /api/v2/users/groups`, только при `features.users`); блок групп в `ProjectTab` и `CreateProjectPopover`, `group_members` уходит в тело; грант группе **вне каталога** не теряется (мерж при сохранении — снять такой грант можно явно); бейдж режима — **по составу** (только группы / группы и пользователи / пользователи, `project.access.badge.*`); зеркало `resolveProjectRole` учитывает `User.groups` (`groups: user.groups ?? []`).
 
