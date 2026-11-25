@@ -7,9 +7,11 @@
 // файл `{dataDir}/.doctor-probe` (создать → удалить) для проверки доступа.
 import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { SYNTH_VERSION } from '@itphx/synth-shared';
+import { SYNTH_VERSION, isVaultHashMaterial } from '@itphx/synth-shared';
+import type { VaultSecret } from '@itphx/synth-shared';
 import { checkInstanceCompatibility, readInstanceMeta } from '../storage/instance-meta.js';
-import { masterKeyFilePath, readMasterKeyFile } from '../security/crypto.js';
+import { isEncrypted, masterKeyFilePath, readMasterKeyFile } from '../security/crypto.js';
+import type { VaultSecretRepository } from '../storage/ports/vault-secret-repository.js';
 import type { StorageBackendKind, StorageHealth } from '../storage/storage-context.js';
 
 /**
@@ -63,6 +65,13 @@ export interface DoctorOptions {
    * backend=`postgres` — проверка `db-connection` падает с понятной причиной.
    */
   dbHealth?: () => Promise<StorageHealth>;
+  /**
+   * PROP-145 (шаг 1c-1): порт секретов (vault) — чтобы проверить материал
+   * записей (формат и расшифровку текущим мастер-ключом). Не задан (нет
+   * `StorageContext.secrets` — напр. вызов без слоя хранения) — проверка
+   * `vault-secrets` показывается как `skipped`, а не как `fail`.
+   */
+  secrets?: VaultSecretRepository;
 }
 
 /** Опции CLI-команды `synth doctor` (ADR-091). */
@@ -277,6 +286,101 @@ async function _checkSecretsPermissions(dataDir: string): Promise<DoctorCheck> {
   return { ...base, status: 'ok', detail: 'каталог 0700, файлы 0600' };
 }
 
+/** Короткий список для `detail`: первые `max` значений + «и ещё N». */
+function _limitList(values: string[], max = 10): string {
+  if (values.length <= max) return values.join(', ');
+  return `${values.slice(0, max).join(', ')}, и ещё ${values.length - max}`;
+}
+
+/** Адрес записи vault для отчёта (`instance/<имя>` / `project/<id>/<имя>`) — без значения. */
+function _vaultAddress(secret: VaultSecret): string {
+  const scope = secret.scope === 'instance' ? 'instance' : `project/${secret.projectId ?? ''}`;
+  return `${scope}/${secret.name}`;
+}
+
+/**
+ * PROP-145 (шаг 1c-1): целостность единого слоя секретов (vault) — материал
+ * каждой записи зашифрован (`enc:v1:`) либо необратим (`hash:sha256:`), и каждая
+ * запись расшифровывается текущим мастер-ключом (ADR-091 — проверка секретов).
+ *
+ * Значения секретов в отчёт не попадают (только адрес записи и код причины),
+ * лечение несовпадения ключа — `synth secrets rotate`. Нет порта (нет
+ * `StorageContext.secrets`) — `skipped`, а не `fail`: проверка неприменима, а не
+ * «секреты битые».
+ */
+async function _checkVaultSecrets(
+  secrets: VaultSecretRepository | undefined,
+): Promise<DoctorCheck> {
+  const base: Pick<DoctorCheck, 'id' | 'title'> = { id: 'vault-secrets', title: 'Секреты (vault)' };
+  if (!secrets) {
+    return { ...base, status: 'skipped', detail: 'порт секретов недоступен в этом режиме' };
+  }
+
+  let records: VaultSecret[];
+  try {
+    records = await secrets.listRawAll();
+  } catch (err) {
+    // Данные не читаются (нет соединения с БД, повреждён каталог) — это не
+    // «битые секреты», а неприменимость проверки (целостность смотрит data-integrity/db-*).
+    return {
+      ...base,
+      status: 'skipped',
+      detail: `не удалось прочитать: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (records.length === 0) return { ...base, status: 'ok', detail: 'записей нет' };
+
+  const plaintext: string[] = [];
+  const unreadable: string[] = [];
+  for (const secret of records) {
+    const address = _vaultAddress(secret);
+    // `hash` необратим: расшифровки нет — проверяется только формат материала.
+    if (secret.kind === 'hash') {
+      if (!isVaultHashMaterial(secret.material)) plaintext.push(address);
+      continue;
+    }
+    if (!isEncrypted(secret.material)) {
+      plaintext.push(address);
+      continue;
+    }
+    const ref = { scope: secret.scope, projectId: secret.projectId };
+    try {
+      // Значение наружу не печатается — важен только факт успешной расшифровки.
+      await secrets.reveal(ref, secret.id);
+      if (secret.refreshEnc !== undefined && secret.refreshEnc !== '') {
+        await secrets.revealRefresh(ref, secret.id);
+      }
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      // Запись удалили между чтением и расшифровкой — не дефект секретов.
+      if (code === 'not_found') continue;
+      unreadable.push(`${address}: ${code ?? 'decrypt_failed'}`);
+    }
+  }
+
+  if (plaintext.length > 0) {
+    return {
+      ...base,
+      status: 'fail',
+      detail: `материал не зашифрован (ожидается enc:v1: либо hash:sha256:), записей ${plaintext.length}: ${_limitList(plaintext)}`,
+      hint: 'synth secrets rotate',
+    };
+  }
+  if (unreadable.length > 0) {
+    return {
+      ...base,
+      status: 'fail',
+      detail: `не расшифровывается текущим мастер-ключом, записей ${unreadable.length}: ${_limitList(unreadable)}`,
+      hint: 'synth secrets rotate',
+    };
+  }
+  return {
+    ...base,
+    status: 'ok',
+    detail: `записей: ${records.length}, материал зашифрован, расшифровка ключом инстанса`,
+  };
+}
+
 /** Проверка 5: целостность JSON-записей и сводка по каталогам данных. */
 async function _checkDataIntegrity(dataDir: string): Promise<DoctorCheck> {
   const base: Pick<DoctorCheck, 'id' | 'title'> = {
@@ -478,6 +582,11 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
         title: 'Права на секреты',
         run: () => _checkSecretsPermissions(opts.dataDir),
       },
+      {
+        id: 'vault-secrets',
+        title: 'Секреты (vault)',
+        run: () => _checkVaultSecrets(opts.secrets),
+      },
       { id: 'schema', title: 'Схема данных', run: async () => _skippedCheck('schema', 'Схема данных') },
       {
         id: 'data-integrity',
@@ -500,6 +609,11 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
         id: 'secrets-permissions',
         title: 'Права на секреты',
         run: () => _checkSecretsPermissions(opts.dataDir),
+      },
+      {
+        id: 'vault-secrets',
+        title: 'Секреты (vault)',
+        run: () => _checkVaultSecrets(opts.secrets),
       },
       {
         id: 'data-integrity',

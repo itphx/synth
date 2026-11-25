@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +7,8 @@ import { SSHKeyStore, SSHKeyStoreError } from '../storage/ssh-key-store.js';
 import { ExternalCredentialStore } from '../storage/external-credential-store.js';
 import { ExternalCredentialStoreError } from '../storage/ports/external-credential-repository.js';
 import { WebhookStore, WebhookStoreError } from '../storage/webhook-store.js';
+import { VaultSecretStore } from '../storage/vault-secret-store.js';
+import { VaultSecretStoreError } from '../storage/ports/vault-secret-repository.js';
 import { clearMasterKeyCache, decryptSecret, masterKeyFilePath } from './crypto.js';
 import { rotateSecretsMasterKey } from './rotate.js';
 
@@ -482,5 +484,226 @@ describe('rotateSecretsMasterKey — signing-секреты вебхуков (AD
     expect((err as WebhookStoreError).message).toContain(id);
     expect(await readFile(subscriptionsPath(), 'utf-8')).toBe(before);
     expect(await readFile(masterKeyFilePath(tmpDir), 'utf-8')).toBe(beforeMaster);
+  });
+});
+
+// PROP-145 (шаг 1c-1): vault — четвёртая точка ротации. Записи шардированы по
+// скоупу (`vault/instance.json`, `vault/project/<id>.json`), поэтому preflight
+// обязан перебрать **все** шарды, а `kind: 'hash'` — не ротируется.
+describe('rotateSecretsMasterKey — единый слой секретов vault (PROP-145)', () => {
+  const TOKEN = 'ghp_vault-rotate-token-do-not-leak';
+  const PROJECT_TOKEN = 'project-vault-token-do-not-leak';
+  const HASH_PLAINTEXT = 'synth_svc_vault-rotate-secret-do-not-leak';
+
+  const INSTANCE = { scope: 'instance', projectId: null } as const;
+  const PROJECT = { scope: 'project', projectId: 'prj_1' } as const;
+
+  let tmpDir: string;
+  let oldKey: Buffer;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-rotate-vault-'));
+    oldKey = randomBytes(32);
+    await mkdir(join(tmpDir, 'secrets'), { recursive: true });
+    await writeFile(masterKeyFilePath(tmpDir), oldKey.toString('base64'), { mode: 0o600 });
+    clearMasterKeyCache();
+  });
+
+  afterEach(async () => {
+    clearMasterKeyCache();
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  /** Store поверх файла master.key (env пуст, secretKey не задан). */
+  function vaultStore(): VaultSecretStore {
+    return new VaultSecretStore({ dataDir: tmpDir, env: {} });
+  }
+
+  /** Путь к шарду проектного скоупа (единственный в тестах). */
+  async function projectShardPath(): Promise<string> {
+    const shards = await readdir(join(tmpDir, 'vault', 'project'));
+    return join(tmpDir, 'vault', 'project', shards[0]!);
+  }
+
+  it('перешифровывает instance и проектные записи, hash — skipped, значения читаются новым ключом', async () => {
+    const store = vaultStore();
+    const token = await store.create({
+      name: 'gitverse-pat',
+      scope: 'instance',
+      kind: 'token',
+      value: TOKEN,
+      createdBy: 'local',
+    });
+    const hash = await store.create({
+      name: 'svc-key',
+      scope: 'instance',
+      kind: 'hash',
+      value: HASH_PLAINTEXT,
+      createdBy: null,
+    });
+    const projectToken = await store.create({
+      name: 'project-token',
+      scope: 'project',
+      projectId: 'prj_1',
+      kind: 'token',
+      value: PROJECT_TOKEN,
+      createdBy: 'local',
+    });
+    const hashBefore = (await store.listRaw(INSTANCE)).find((s) => s.id === hash.id)!.material;
+
+    const newKey = randomBytes(32);
+    const result = await rotateSecretsMasterKey({
+      dataDir: tmpDir,
+      newKey: newKey.toString('base64'),
+      env: {},
+    });
+
+    // Счётчики vault в результате ротации: две записи перешифрованы, hash — skipped.
+    expect(result.vault.rotated).toBe(2);
+    expect(result.vault.skipped).toBe(1);
+    // План — адреса записей без значений (порядок внутри скоупа — по createdAt/id).
+    expect(result.vault.plan).toHaveLength(3);
+    expect(result.vault.plan).toEqual(
+      expect.arrayContaining([
+        { scope: 'instance', projectId: null, name: 'gitverse-pat', kind: 'token', action: 'rotate' },
+        { scope: 'instance', projectId: null, name: 'svc-key', kind: 'hash', action: 'skip' },
+        {
+          scope: 'project',
+          projectId: 'prj_1',
+          name: 'project-token',
+          kind: 'token',
+          action: 'rotate',
+        },
+      ]),
+    );
+    // instance-скоуп идёт раньше проектного (детерминированный порядок плана).
+    expect(result.vault.plan.findIndex((entry) => entry.scope === 'project')).toBe(2);
+    const planJson = JSON.stringify(result.vault.plan);
+    expect(planJson).not.toContain(TOKEN);
+    expect(planJson).not.toContain(PROJECT_TOKEN);
+
+    // Новый мастер-ключ: значения те же, на диске только шифр.
+    clearMasterKeyCache();
+    const reopened = vaultStore();
+    expect(await reopened.reveal(INSTANCE, token.id)).toBe(TOKEN);
+    expect(await reopened.reveal(PROJECT, projectToken.id)).toBe(PROJECT_TOKEN);
+    const instanceRaw = await readFile(join(tmpDir, 'vault', 'instance.json'), 'utf-8');
+    expect(instanceRaw).toContain('enc:v1:');
+    expect(instanceRaw).not.toContain(TOKEN);
+    expect(await readFile(await projectShardPath(), 'utf-8')).not.toContain(PROJECT_TOKEN);
+
+    // hash не ротируется (нужен перевыпуск) и продолжает проверяться.
+    expect((await reopened.listRaw(INSTANCE)).find((s) => s.id === hash.id)!.material).toBe(
+      hashBefore,
+    );
+    expect(await reopened.verify(INSTANCE, hash.id, HASH_PLAINTEXT)).toBe(true);
+
+    // Старым ключом — уже не читается.
+    clearMasterKeyCache();
+    const stale = new VaultSecretStore({
+      dataDir: tmpDir,
+      secretKey: oldKey.toString('base64'),
+      env: {},
+    });
+    await expect(stale.reveal(INSTANCE, token.id)).rejects.toMatchObject({ code: 'decrypt_failed' });
+  });
+
+  it('dryRun: план и счётчики без записи (шарды и master.key не меняются)', async () => {
+    const store = vaultStore();
+    const token = await store.create({
+      name: 'instance-token',
+      scope: 'instance',
+      kind: 'token',
+      value: TOKEN,
+      createdBy: null,
+    });
+    await store.create({
+      name: 'project-token',
+      scope: 'project',
+      projectId: 'prj_1',
+      kind: 'token',
+      value: PROJECT_TOKEN,
+      createdBy: null,
+    });
+    const instanceBefore = await readFile(join(tmpDir, 'vault', 'instance.json'), 'utf-8');
+    const projectBefore = await readFile(await projectShardPath(), 'utf-8');
+    const masterBefore = await readFile(masterKeyFilePath(tmpDir), 'utf-8');
+
+    const result = await rotateSecretsMasterKey({
+      dataDir: tmpDir,
+      newKey: randomBytes(32).toString('base64'),
+      dryRun: true,
+      env: {},
+    });
+
+    expect(result.dryRun).toBe(true);
+    expect(result.vault.rotated).toBe(2);
+    expect(result.vault.skipped).toBe(0);
+    expect(result.vault.plan.map((entry) => entry.name)).toEqual([
+      'instance-token',
+      'project-token',
+    ]);
+
+    expect(await readFile(join(tmpDir, 'vault', 'instance.json'), 'utf-8')).toBe(instanceBefore);
+    expect(await readFile(await projectShardPath(), 'utf-8')).toBe(projectBefore);
+    expect(await readFile(masterKeyFilePath(tmpDir), 'utf-8')).toBe(masterBefore);
+    // Старый ключ всё ещё работает.
+    expect(await vaultStore().reveal(INSTANCE, token.id)).toBe(TOKEN);
+  });
+
+  it('нерасшифровываемый материал — preflight-отказ decrypt_failed, ни один файл не изменён', async () => {
+    // Запись, зашифрованная «третьим» ключом: ни старый (master.key), ни новый её не читают.
+    const foreignKey = randomBytes(32).toString('base64');
+    const foreign = new VaultSecretStore({ dataDir: tmpDir, secretKey: foreignKey, env: {} });
+    await foreign.create({
+      name: 'broken',
+      scope: 'instance',
+      kind: 'token',
+      value: 'broken-value-do-not-leak',
+      createdBy: null,
+    });
+    // Здоровая запись в другом шарде — её файл тоже не должен измениться.
+    await vaultStore().create({
+      name: 'healthy',
+      scope: 'project',
+      projectId: 'prj_1',
+      kind: 'token',
+      value: PROJECT_TOKEN,
+      createdBy: null,
+    });
+
+    const instancePath = join(tmpDir, 'vault', 'instance.json');
+    const projectPath = await projectShardPath();
+    const instanceBefore = await readFile(instancePath, 'utf-8');
+    const projectBefore = await readFile(projectPath, 'utf-8');
+    const masterBefore = await readFile(masterKeyFilePath(tmpDir), 'utf-8');
+
+    const err = await rotateSecretsMasterKey({
+      dataDir: tmpDir,
+      newKey: randomBytes(32).toString('base64'),
+      env: {},
+    }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(VaultSecretStoreError);
+    expect((err as VaultSecretStoreError).code).toBe('decrypt_failed');
+    // В тексте — адрес записи, а не значение.
+    expect((err as VaultSecretStoreError).message).toContain('instance/broken');
+    expect((err as VaultSecretStoreError).message).not.toContain('broken-value-do-not-leak');
+
+    expect(await readFile(instancePath, 'utf-8')).toBe(instanceBefore);
+    expect(await readFile(projectPath, 'utf-8')).toBe(projectBefore);
+    expect(await readFile(masterKeyFilePath(tmpDir), 'utf-8')).toBe(masterBefore);
+  });
+
+  it('пустой vault — нулевые счётчики и пустой план', async () => {
+    const result = await rotateSecretsMasterKey({
+      dataDir: tmpDir,
+      newKey: randomBytes(32).toString('base64'),
+      env: {},
+    });
+
+    expect(result.vault).toEqual({ rotated: 0, skipped: 0, plan: [] });
+    // Каталог vault не создаётся ротацией (читать было нечего).
+    await expect(stat(join(tmpDir, 'vault'))).rejects.toThrow();
   });
 });

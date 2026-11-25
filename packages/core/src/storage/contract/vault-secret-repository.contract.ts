@@ -54,7 +54,10 @@ async function expectCode(promise: Promise<unknown>, code: string): Promise<void
  *   меняется (после `update` `reveal` отдаёт новое);
  * - **`touch`** отмечает `lastUsedAt` и не падает на неизвестном id;
  * - **ротация** перешифровывает материал (`rotated`), `hash` — `skipped`;
- *   значение после ротации по-прежнему раскрывается.
+ *   значение после ротации по-прежнему раскрывается;
+ * - **`listRawAll`** (междоменная операция хранилища — preflight ротации и
+ *   `synth doctor`, PROP-145 шаг 1c-1) видит записи **всех** скоупов: реализация
+ *   сама знает свои шарды; значения секрета при этом всё равно не выдаются.
  *
  * Кейсы с `instanceFilePath`/`vaultDir` — файл-специфичные (шардинг по
  * каталогам, права `0600`/`0700`, только `enc:v1:` на диске); для in-memory и
@@ -297,6 +300,44 @@ export function describeVaultSecretRepository(
       // Наружу не отдаём ссылки на внутреннее состояние.
       raw[0]!.name = 'mutated';
       expect((await repo.list(INSTANCE))[0]!.name).toBe('gitverse-pat');
+    });
+
+    it('listRawAll отдаёт записи всех скоупов (preflight ротации и doctor)', async () => {
+      const { repo } = await make();
+      const instance = await repo.create(input({ name: 'instance-token' }));
+      const hash = await repo.create(
+        input({ name: 'svc-key', kind: 'hash', value: HASH_PLAINTEXT }),
+      );
+      const project = await repo.create(
+        input({ name: 'project-token', scope: 'project', projectId: 'prj_1' }),
+      );
+      // Второй проектный шард: список скоупов реализации не знает, но обход
+      // всех шардов его видит — именно это нужно ротации и `synth doctor`.
+      const other = await repo.create(
+        input({ name: 'other-project-token', scope: 'project', projectId: 'prj_2' }),
+      );
+
+      const all = await repo.listRawAll();
+      expect(new Set(all.map((secret) => secret.id))).toEqual(
+        new Set([instance.id, hash.id, project.id, other.id]),
+      );
+      // Порядок детерминированный: instance-скоуп раньше проектных.
+      expect(all.findIndex((secret) => secret.scope === 'project')).toBeGreaterThan(
+        all.findIndex((secret) => secret.scope === 'instance'),
+      );
+      // Материал есть (это операция хранилища), значения секрета — нет.
+      expect(all.find((secret) => secret.id === instance.id)!.material.startsWith('enc:v1:')).toBe(
+        true,
+      );
+      expect(all.find((secret) => secret.id === hash.id)!.material.startsWith('hash:sha256:')).toBe(
+        true,
+      );
+      expect(JSON.stringify(all)).not.toContain(TOKEN);
+      expect(JSON.stringify(all)).not.toContain(HASH_PLAINTEXT);
+      // Копии: правка выдачи не меняет хранилище.
+      all[0]!.name = 'mutated';
+      expect(await repo.findByName(INSTANCE, 'mutated')).toBeNull();
+      expect(await repo.findByName(INSTANCE, 'instance-token')).not.toBeNull();
     });
 
     it('project-скоуп без projectId — project_required', async () => {

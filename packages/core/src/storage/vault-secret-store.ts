@@ -175,7 +175,7 @@ export class VaultSecretStore implements VaultSecretRepository {
     await chmod(path, 0o600).catch(() => {});
   }
 
-  /** Пути всех существующих шардов (для `rotateMasterKey`). */
+  /** Пути всех существующих шардов (для `rotateMasterKey`/`listRawAll`). */
   private async _allShardPaths(): Promise<string[]> {
     const paths = [this.instanceFilePath()];
     const projectDir = join(this.vaultDir(), VAULT_PROJECT_SUBDIR);
@@ -447,6 +447,19 @@ export class VaultSecretStore implements VaultSecretRepository {
   }
 
   /**
+   * Сырые записи **всех** шардов (PROP-145 шаг 1c-1): preflight ротации
+   * мастер-ключа и проверка `synth doctor` (ADR-091). Значения не покидают слой
+   * хранения/обслуживания: наружу — только `VaultSecretMeta`.
+   */
+  async listRawAll(): Promise<VaultSecret[]> {
+    const secrets: VaultSecret[] = [];
+    for (const path of await this._allShardPaths()) {
+      secrets.push(...(await this._load(path)).secrets);
+    }
+    return sortSecretsAcrossScopes(secrets).map((secret) => cloneSecret(secret));
+  }
+
+  /**
    * Ротация мастер-ключа (one-shot): preflight по **всем** шардам, затем
    * перешифровка `material`/`refreshEnc` старым ключом на новый.
    *
@@ -673,6 +686,23 @@ function isValidVaultSecret(value: unknown): value is VaultSecret {
 /** Детерминированный порядок — по времени создания, тай-брейк по id. */
 export function sortSecrets(secrets: VaultSecret[]): VaultSecret[] {
   return [...secrets].sort((a, b) => {
+    if (a.createdAt === b.createdAt) return a.id.localeCompare(b.id);
+    return a.createdAt.localeCompare(b.createdAt);
+  });
+}
+
+/**
+ * Детерминированный порядок записей из **разных** скоупов (PROP-145 шаг 1c-1,
+ * `listRawAll` всех реализаций порта): `scope` (instance первым) → `projectId` →
+ * `createdAt` → `id`. Нужен, чтобы план ротации и отчёт doctor не зависели от
+ * порядка обхода шардов/строк БД.
+ */
+export function sortSecretsAcrossScopes(secrets: VaultSecret[]): VaultSecret[] {
+  return [...secrets].sort((a, b) => {
+    if (a.scope !== b.scope) return a.scope === 'instance' ? -1 : 1;
+    const left = a.projectId ?? '';
+    const right = b.projectId ?? '';
+    if (left !== right) return left.localeCompare(right);
     if (a.createdAt === b.createdAt) return a.id.localeCompare(b.id);
     return a.createdAt.localeCompare(b.createdAt);
   });

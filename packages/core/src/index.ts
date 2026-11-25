@@ -1665,6 +1665,7 @@ export {
   resolveVaultScopeRef,
   resolveVaultScopeId,
   sortSecrets,
+  sortSecretsAcrossScopes,
   matchesVaultFilter,
   cloneSecret,
   planFieldRotation,

@@ -22,6 +22,7 @@ import { describe, expect, it } from 'vitest';
 import type { VaultSecret } from '@itphx/synth-shared';
 import {
   rowToVaultSecret,
+  rowsToVaultSecrets,
   vaultScopeColumns,
   vaultSecretToRow,
   type VaultSecretRow,
@@ -195,6 +196,38 @@ describe('vaultSecretToRow (запись → строка)', () => {
       created_at: '2026-11-25T09:00:00.000Z',
       updated_at: '2026-11-25T09:00:00.000Z',
     });
+  });
+});
+
+describe('rowsToVaultSecrets (все скоупы — listRawAll, PROP-145 шаг 1c-1)', () => {
+  it('маппит строки разных скоупов: instance без projectId, project — со scope_id', () => {
+    const instance = fullSecret({ id: 'sec_i', name: 'gitverse-pat' });
+    const project = fullSecret({
+      id: 'sec_p',
+      name: 'proxy-corp',
+      scope: 'project',
+      projectId: 'prj_1',
+    });
+    const hash = minimalSecret({ id: 'sec_h' });
+
+    const secrets = rowsToVaultSecrets([instance, project, hash].map(vaultSecretToRow));
+
+    // Порядок строк сохраняется — сортировкой занимается `listRawAll` (общий
+    // хелпер core), маппинг не переставляет записи.
+    expect(secrets.map((secret) => secret.id)).toEqual(['sec_i', 'sec_p', 'sec_h']);
+    expect(secrets[0]).toMatchObject({ scope: 'instance', projectId: null });
+    expect(secrets[1]).toMatchObject({ scope: 'project', projectId: 'prj_1' });
+    // Материал сохраняется: это операция хранилища (ротация/doctor), не публичная выдача.
+    expect(secrets.map((secret) => secret.material)).toEqual([
+      'enc:v1:AAAA',
+      'enc:v1:AAAA',
+      'hash:sha256:abc',
+    ]);
+    expect(secrets[1]!.refreshEnc).toBe('enc:v1:BBBB');
+  });
+
+  it('пустой набор строк — пустой список (vault без записей)', () => {
+    expect(rowsToVaultSecrets([])).toEqual([]);
   });
 });
 

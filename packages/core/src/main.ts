@@ -1346,6 +1346,18 @@ program
           console.log(`  внешние доступы: всего ${creds.total}, перешифровано ${creds.rotated}, апгрейд ${creds.upgraded}, пропущено ${creds.skipped}`);
           const hooks = result.webhooks;
           console.log(`  вебхуки: всего ${hooks.total}, перешифровано ${hooks.rotated}, апгрейд ${hooks.upgraded}, пропущено ${hooks.skipped}`);
+          // PROP-145 (шаг 1c-1): единый слой секретов (vault). План — адреса
+          // записей без значений; `hash` не ротируется (нужен перевыпуск).
+          const vault = result.vault;
+          console.log(`  vault: ${vault.rotated} записей, ${vault.skipped} пропущено (hash)`);
+          if (dryRun && vault.plan.length > 0) {
+            const list = vault.plan
+              .map((entry) =>
+                `${entry.scope === 'instance' ? 'instance' : `project/${entry.projectId}`}/${entry.name} (${entry.kind}) — ${entry.action === 'rotate' ? 'перешифровать' : 'пропустить'}`,
+              )
+              .join(', ');
+            console.log(`  vault (план): ${list}`);
+          }
           for (const warning of result.warnings) console.warn(`  Предупреждение: ${warning}`);
           if (dryRun) console.log('  (dry-run: изменения не записаны)');
         } catch (err) {
@@ -1492,15 +1504,44 @@ program
         }
       };
     }
-    const code = await runDoctorCommand({
-      dataDir,
-      secretKey: resolveSecretKey(synth, process.env),
-      configSecretKey: synth.security.secretKey,
-      env: process.env,
-      json: !!options.json,
-      storageBackend: backend,
-      ...(dbHealth ? { dbHealth } : {}),
-    });
+
+    // PROP-145 (шаг 1c-1): проверка `vault-secrets` идёт через порт секретов
+    // (`StorageContext.secrets`). `file` — стор создаётся напрямую (конструктор
+    // не делает ввода-вывода — doctor остаётся read-only, ADR-091); `postgres` —
+    // контекст драйвера на время прогона; недоступен — проверка `skipped`.
+    let secrets: import('./storage/ports/vault-secret-repository.js').VaultSecretRepository | undefined;
+    let storage: import('./storage/storage-context.js').StorageContext | undefined;
+    if (backend === 'postgres') {
+      try {
+        storage = await buildCliStorage(synth, dataDir, home, { postgresSchemaMode: 'skip' });
+        secrets = storage.secrets;
+      } catch {
+        storage = undefined;
+      }
+    } else if (backend === 'file') {
+      const { VaultSecretStore } = await import('./storage/vault-secret-store.js');
+      secrets = new VaultSecretStore({
+        dataDir,
+        secretKey: resolveSecretKey(synth, process.env),
+        env: process.env,
+      });
+    }
+
+    let code = 1;
+    try {
+      code = await runDoctorCommand({
+        dataDir,
+        secretKey: resolveSecretKey(synth, process.env),
+        configSecretKey: synth.security.secretKey,
+        env: process.env,
+        json: !!options.json,
+        storageBackend: backend,
+        ...(dbHealth ? { dbHealth } : {}),
+        ...(secrets ? { secrets } : {}),
+      });
+    } finally {
+      await storage?.close?.().catch(() => {});
+    }
     if (code !== 0) process.exit(code);
   });
 

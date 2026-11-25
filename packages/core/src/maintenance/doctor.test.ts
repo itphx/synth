@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SCHEMA_VERSION } from '../storage/instance-meta.js';
+import type { VaultSecretRepository } from '../storage/ports/vault-secret-repository.js';
 import type { StorageHealth } from '../storage/storage-context.js';
+import { VaultSecretStore } from '../storage/vault-secret-store.js';
 import { renderDoctorResult, runDoctor, type DoctorCheck } from './doctor.js';
 
 /** Валидный материал мастер-ключа (32 байта base64). */
@@ -283,6 +285,159 @@ describe('runDoctor — backend=postgres (ADR-097)', () => {
     const text = renderDoctorResult(result);
     expect(text).toContain('− Схема данных');
     expect(text).toContain('неприменимо (backend=postgres)');
-    expect(text).toContain('skipped: 5');
+    // 5 файловых проверок + `vault-secrets` (нет порта секретов — PROP-145 шаг 1c-1).
+    expect(text).toContain('skipped: 6');
+  });
+});
+
+// PROP-145 (шаг 1c-1): проверка `vault-secrets` — формат материала
+// (`enc:v1:`/`hash:sha256:`) и расшифровка текущим мастер-ключом. Порт секретов
+// не задан (нет `StorageContext.secrets`) → `skipped`, а не `fail`.
+describe('runDoctor — секреты vault (PROP-145)', () => {
+  const TOKEN = 'ghp_doctor-vault-token-do-not-leak';
+  const HASH_PLAINTEXT = 'synth_svc_doctor-vault-secret-do-not-leak';
+
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-doctor-vault-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function byId(checks: DoctorCheck[], id: string): DoctorCheck | undefined {
+    return checks.find((c) => c.id === id);
+  }
+
+  /** Порт секретов поверх файлового шардинга с явным мастер-ключом. */
+  function secretsPort(): VaultSecretStore {
+    return new VaultSecretStore({ dataDir: tmpDir, secretKey: VALID_KEY, env: {} });
+  }
+
+  it('шифротекст и hash — ok, значения в отчёт не попадают', async () => {
+    const secrets = secretsPort();
+    await secrets.create({
+      name: 'gitverse-pat',
+      scope: 'instance',
+      kind: 'token',
+      value: TOKEN,
+      createdBy: 'local',
+    });
+    await secrets.create({
+      name: 'svc-key',
+      scope: 'instance',
+      kind: 'hash',
+      value: HASH_PLAINTEXT,
+      createdBy: null,
+    });
+
+    const result = await runDoctor({ dataDir: tmpDir, secretKey: VALID_KEY, secrets });
+
+    const check = byId(result.checks, 'vault-secrets');
+    expect(check?.status).toBe('ok');
+    expect(check?.detail).toContain('записей: 2');
+    expect(JSON.stringify(result)).not.toContain(TOKEN);
+    expect(JSON.stringify(result)).not.toContain(HASH_PLAINTEXT);
+    expect(result.ok).toBe(true);
+  });
+
+  it('пустой vault — ok «записей нет»', async () => {
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      secretKey: VALID_KEY,
+      secrets: secretsPort(),
+    });
+
+    const check = byId(result.checks, 'vault-secrets');
+    expect(check?.status).toBe('ok');
+    expect(check?.detail).toBe('записей нет');
+  });
+
+  it('plaintext-материал → fail с именем и скоупом, hint — synth secrets rotate', async () => {
+    const secrets = secretsPort();
+    // Back-compat ADR-076: готовый незашифрованный материал порт принять может
+    // (перенос данных), но doctor такой vault считает дефектным.
+    await secrets.create({
+      name: 'legacy-token',
+      scope: 'instance',
+      kind: 'token',
+      material: 'plain-token-value-do-not-leak',
+      createdBy: null,
+    });
+
+    const result = await runDoctor({ dataDir: tmpDir, secretKey: VALID_KEY, secrets });
+
+    const check = byId(result.checks, 'vault-secrets');
+    expect(check?.status).toBe('fail');
+    expect(check?.detail).toContain('материал не зашифрован');
+    expect(check?.detail).toContain('instance/legacy-token');
+    expect(check?.detail).not.toContain('plain-token-value-do-not-leak');
+    expect(check?.hint).toBe('synth secrets rotate');
+    expect(result.ok).toBe(false);
+  });
+
+  it('материал не расшифровывается текущим ключом → fail с кодом причины', async () => {
+    // Запись зашифрована «чужим» ключом (например, master.key подменили).
+    const foreignKey = Buffer.alloc(32, 9).toString('base64');
+    const foreign = new VaultSecretStore({ dataDir: tmpDir, secretKey: foreignKey, env: {} });
+    await foreign.create({
+      name: 'other-key',
+      scope: 'project',
+      projectId: 'prj_1',
+      kind: 'token',
+      value: TOKEN,
+      createdBy: null,
+    });
+
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      secretKey: VALID_KEY,
+      secrets: secretsPort(),
+    });
+
+    const check = byId(result.checks, 'vault-secrets');
+    expect(check?.status).toBe('fail');
+    expect(check?.detail).toContain('не расшифровывается текущим мастер-ключом');
+    expect(check?.detail).toContain('project/prj_1/other-key');
+    expect(check?.detail).toContain('decrypt_failed');
+    expect(check?.hint).toBe('synth secrets rotate');
+    expect(result.ok).toBe(false);
+    // Нечитаемая запись не должна ломать остальные проверки.
+    expect(byId(result.checks, 'data-dir')?.status).toBe('ok');
+  });
+
+  it('без порта секретов → skipped (не fail)', async () => {
+    const result = await runDoctor({ dataDir: tmpDir });
+
+    const check = byId(result.checks, 'vault-secrets');
+    expect(check?.status).toBe('skipped');
+    expect(check?.detail).toContain('порт секретов недоступен');
+    expect(result.ok).toBe(true);
+  });
+
+  it('порт есть, но данные не читаются → skipped (неприменимо, а не «секреты битые»)', async () => {
+    const broken: VaultSecretRepository = {
+      listRawAll: async () => {
+        throw new Error('нет соединения с БД');
+      },
+    } as unknown as VaultSecretRepository;
+
+    const result = await runDoctor({ dataDir: tmpDir, secretKey: VALID_KEY, secrets: broken });
+
+    const check = byId(result.checks, 'vault-secrets');
+    expect(check?.status).toBe('skipped');
+    expect(check?.detail).toContain('нет соединения с БД');
+  });
+
+  it('в режиме backend=postgres проверка тоже присутствует (без порта — skipped)', async () => {
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      storageBackend: 'postgres',
+      dbHealth: async () => ({ ok: true, schemaVersion: 5, expectedSchemaVersion: 5 }),
+    });
+
+    expect(byId(result.checks, 'vault-secrets')?.status).toBe('skipped');
   });
 });

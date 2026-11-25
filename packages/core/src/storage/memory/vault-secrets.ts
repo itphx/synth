@@ -54,6 +54,7 @@ import {
   resolveVaultScopeId,
   resolveVaultScopeRef,
   sortSecrets,
+  sortSecretsAcrossScopes,
   validateVaultMaterial,
 } from '../vault-secret-store.js';
 
@@ -255,6 +256,17 @@ export class MemoryVaultSecretRepository implements VaultSecretRepository {
 
   async listRaw(ref: VaultSecretScopeRef): Promise<VaultSecret[]> {
     return sortSecrets(this._scopeRecords(ref)).map((secret) => cloneSecret(secret));
+  }
+
+  /**
+   * Сырые записи **всех** скоупов (PROP-145 шаг 1c-1): карта уже держит все
+   * записи, скоуп — часть ключа. Зеркалит файловую реализацию (`listRawAll`):
+   * тот же порядок (`sortSecretsAcrossScopes`) и такие же копии записей.
+   */
+  async listRawAll(): Promise<VaultSecret[]> {
+    return sortSecretsAcrossScopes([...this._secrets.values()]).map((secret) =>
+      cloneSecret(secret),
+    );
   }
 
   /**

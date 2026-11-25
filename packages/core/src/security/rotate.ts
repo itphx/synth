@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { atomicWrite } from '@itphx/synth-shared';
+import { atomicWrite, isVaultHashMaterial } from '@itphx/synth-shared';
+import type { VaultSecretKind, VaultSecretScope } from '@itphx/synth-shared';
 import {
   MASTER_KEY_LENGTH,
   clearMasterKeyCache,
@@ -13,18 +14,26 @@ import { SSHKeyStore, type RotateMasterKeyResult } from '../storage/ssh-key-stor
 import { ExternalCredentialStore } from '../storage/external-credential-store.js';
 import type { RotateExternalCredentialKeyResult } from '../storage/ports/external-credential-repository.js';
 import { WebhookStore, type RotateWebhookKeyResult } from '../storage/webhook-store.js';
+import { VaultSecretStore, planFieldRotation } from '../storage/vault-secret-store.js';
+import {
+  VaultSecretStoreError,
+  type RotateVaultSecretsKeyResult,
+} from '../storage/ports/vault-secret-repository.js';
 
 /**
- * ADR-076/ADR-105/ADR-052: one-shot ротация мастер-ключа шифрования секретов.
+ * ADR-076/ADR-105/ADR-052/PROP-145: one-shot ротация мастер-ключа шифрования секретов.
  *
  * Хелпер не читает `$SYNTH_DATA_DIR` в обход стора: перешифровка идёт
  * через `store.rotateMasterKey` (атомарные записи), а файл
  * `{dataDir}/secrets/master.key` перезаписывается тем же форматом, что и
  * `resolveMasterKey` (0600, каталог 0700, tmp→rename).
  *
- * Перешифровываются **три** точки: SSH-ключи агентов (ADR-076), внешние
- * доступы к коннекторам (ADR-105 Ф4: `secretEnc`/`refreshEnc`) и
- * signing-секреты подписок исходящих webhooks (ADR-052 этап II: `secret`).
+ * Перешифровываются **четыре** точки: SSH-ключи агентов (ADR-076), внешние
+ * доступы к коннекторам (ADR-105 Ф4: `secretEnc`/`refreshEnc`), signing-секреты
+ * подписок исходящих webhooks (ADR-052 этап II: `secret`) и единый слой секретов —
+ * vault (PROP-145 шаг 1c-1, шардинг `vault/instance.json` +
+ * `vault/project/<id>.json`). Записи `kind: 'hash'` vault не ротируются: у них
+ * нет шифротекста (нужен перевыпуск значения).
  */
 
 export type MasterKeyRotationErrorCode =
@@ -63,6 +72,27 @@ export interface RotateSecretsMasterKeyOptions {
 
 export type MasterKeySource = 'explicit' | 'env' | 'config' | 'file';
 
+/**
+ * Элемент плана ротации vault (PROP-145 шаг 1c-1): адрес записи **без значения** —
+ * ровно то, что можно показать пользователю в предпросмотре.
+ */
+export interface VaultRotationPlanEntry {
+  scope: VaultSecretScope;
+  projectId: string | null;
+  name: string;
+  kind: VaultSecretKind;
+  /**
+   * `rotate` — материал будет перешифрован; `skip` — менять нечего (`kind: 'hash'`
+   * необратим — нужен перевыпуск — или запись уже под новым ключом).
+   */
+  action: 'rotate' | 'skip';
+}
+
+/** Сводка по vault: счётчики (как у остальных точек) + план без значений. */
+export interface RotateVaultSecretsSummary extends RotateVaultSecretsKeyResult {
+  plan: VaultRotationPlanEntry[];
+}
+
 export interface RotateSecretsMasterKeyResult extends RotateMasterKeyResult {
   dryRun: boolean;
   oldKeySource: MasterKeySource;
@@ -73,21 +103,23 @@ export interface RotateSecretsMasterKeyResult extends RotateMasterKeyResult {
   credentials: RotateExternalCredentialKeyResult;
   /** Сводка по signing-секретам webhooks (ADR-052 этап II): те же счётчики. */
   webhooks: RotateWebhookKeyResult;
+  /** Сводка по единому слою секретов (PROP-145 шаг 1c-1): счётчики и план. */
+  vault: RotateVaultSecretsSummary;
 }
 
 /**
- * Ротация мастер-ключа секретов (SSH-ключи + внешние доступы + вебхуки).
+ * Ротация мастер-ключа секретов (SSH-ключи + внешние доступы + вебхуки + vault).
  *
  * Старый ключ: явный материал (`oldKey`/`oldKeyFile`) → env `SYNTH_SECRET_KEY`/
  * `secretKey` (env/config) → файл `{dataDir}/secrets/master.key`. Отсутствие
  * файла — явная ошибка (`master_key_missing`), НЕ генерация нового ключа.
  * Новый ключ: явный материал либо `randomBytes(32)`.
  *
- * Порядок: сначала **preflight всех трёх точек** (сухой прогон — план без
+ * Порядок: сначала **preflight всех четырёх точек** (сухой прогон — план без
  * записи): запись, которая не расшифровывается ни старым, ни новым ключом,
  * прерывает операцию ДО первой записи. Затем перешифровка SSH-ключей, внешних
- * доступов и signing-секретов webhooks, и только потом — перезапись файла
- * `master.key` (0600) и сброс кэша мастер-ключа. Если эффективный ключ задан
+ * доступов, signing-секретов webhooks и секретов vault, и только потом — перезапись
+ * файла `master.key` (0600) и сброс кэша мастер-ключа. Если эффективный ключ задан
  * через env/config, файл всё равно пишется, но добавляется предупреждение: при
  * старте он будет проигнорирован — ключ нужно обновить в env/config.
  */
@@ -121,20 +153,32 @@ export async function rotateSecretsMasterKey(
   const sshStore = new SSHKeyStore({ dataDir: opts.dataDir });
   const credentialStore = new ExternalCredentialStore({ dataDir: opts.dataDir });
   const webhookStore = new WebhookStore({ dataDir: opts.dataDir });
+  // PROP-145 (шаг 1c-1): единый слой секретов — та же one-shot сборка по явному
+  // `--data-dir` (шардинг `vault/instance.json` + `vault/project/<id>.json`).
+  const vaultStore = new VaultSecretStore({
+    dataDir: opts.dataDir,
+    ...(opts.secretKey !== undefined ? { secretKey: opts.secretKey } : {}),
+    env,
+  });
 
-  // Preflight всех трёх точек ДО первой записи: сухой прогон считает план и
+  // Preflight всех четырёх точек ДО первой записи: сухой прогон считает план и
   // проверяет, что каждая запись расшифровывается новым либо старым ключом.
   // Иначе частичная ротация оставила бы данные нечитаемыми (в `master.key`
   // ещё старый ключ).
   const sshPlan = await sshStore.rotateMasterKey(oldKey, newKey, { dryRun: true });
   const credentialPlan = await credentialStore.rotateMasterKey(oldKey, newKey, { dryRun: true });
   const webhookPlan = await webhookStore.rotateMasterKey(oldKey, newKey, { dryRun: true });
+  // vault идёт по всем шардам (instance + все существующие проектные) — без
+  // отдельного `dryRun` в порте: план строится из сырых записей и никаких
+  // записей не делает.
+  const vaultPlan = await planVaultRotation(vaultStore, oldKey, newKey);
 
   if (dryRun) {
     return {
       ...sshPlan,
       credentials: credentialPlan,
       webhooks: webhookPlan,
+      vault: vaultPlan,
       dryRun: true,
       oldKeySource,
       newKeySource,
@@ -145,6 +189,8 @@ export async function rotateSecretsMasterKey(
   const summary = await sshStore.rotateMasterKey(oldKey, newKey);
   const credentialSummary = await credentialStore.rotateMasterKey(oldKey, newKey);
   const webhookSummary = await webhookStore.rotateMasterKey(oldKey, newKey);
+  // Материалы ключей — в той же форме, что пришли (порт валидирует их сам).
+  const vaultSummary = await vaultStore.rotateMasterKey(oldMaterial, newKey.toString('base64'));
 
   await writeMasterKeyFile(opts.dataDir, newKey);
   clearMasterKeyCache();
@@ -153,11 +199,86 @@ export async function rotateSecretsMasterKey(
     ...summary,
     credentials: credentialSummary,
     webhooks: webhookSummary,
+    vault: { ...vaultSummary, plan: vaultPlan.plan },
     dryRun,
     oldKeySource,
     newKeySource,
     warnings,
   };
+}
+
+/**
+ * Preflight vault (PROP-145 шаг 1c-1): перебирает **все** шарды (instance и все
+ * существующие проектные) и проверяет, что каждый материал расшифровывается новым
+ * либо старым ключом. Ничего не пишет: отказ (`decrypt_failed`) не оставляет
+ * частичной ротации (файлы/строки не перезаписываются, `master.key` ещё старый).
+ *
+ * В план попадают только адреса записей (`scope`/`projectId`/`name`/`kind`) —
+ * значения секретов не покидают слой хранения (PROP-145).
+ */
+async function planVaultRotation(
+  store: VaultSecretStore,
+  oldKey: Buffer,
+  newKey: Buffer,
+): Promise<RotateVaultSecretsSummary> {
+  const records = await store.listRawAll();
+  const plan: VaultRotationPlanEntry[] = [];
+  const failures: string[] = [];
+  let rotated = 0;
+  let skipped = 0;
+
+  for (const secret of records) {
+    const entry = {
+      scope: secret.scope,
+      projectId: secret.projectId,
+      name: secret.name,
+      kind: secret.kind,
+    } satisfies Omit<VaultRotationPlanEntry, 'action'>;
+    if (secret.kind === 'hash' || isVaultHashMaterial(secret.material)) {
+      // PROP-145: `hash` необратим — ротация ключа его не касается (нужен
+      // перевыпуск значения), поэтому в плане он `skip`, а не ошибка.
+      skipped += 1;
+      plan.push({ ...entry, action: 'skip' });
+      continue;
+    }
+
+    // `planFieldRotation` — тот же хелпер, которым считает сама ротация
+    // (`FieldRotation`): plaintext → шифр новым (`upgraded`), старый шифр →
+    // перешифровка (`rotated`), уже новый → `unchanged`, иначе `null` (=отказ).
+    const material = planFieldRotation(secret.material, oldKey, newKey);
+    let failed = material === null;
+    let changed = material !== null && material.kind !== 'unchanged';
+    if (!failed && secret.refreshEnc !== undefined && secret.refreshEnc !== '') {
+      const refresh = planFieldRotation(secret.refreshEnc, oldKey, newKey);
+      if (refresh === null) failed = true;
+      else if (refresh.kind !== 'unchanged') changed = true;
+    }
+    if (failed) {
+      // В списке — адрес записи (скоуп/имя), значения секрета не печатаем.
+      failures.push(vaultSecretAddress(secret));
+      continue;
+    }
+
+    if (changed) rotated += 1;
+    else skipped += 1;
+    plan.push({ ...entry, action: changed ? 'rotate' : 'skip' });
+  }
+
+  if (failures.length > 0) {
+    throw new VaultSecretStoreError(
+      'decrypt_failed',
+      `Не удалось расшифровать секреты vault (ни старым, ни новым ключом): ${[...failures].sort().join(', ')}`,
+    );
+  }
+
+  return { rotated, skipped, plan };
+}
+
+/** Адрес записи для отчёта (`instance/<имя>` либо `project/<id>/<имя>`) — без значения. */
+function vaultSecretAddress(secret: { scope: VaultSecretScope; projectId: string | null; name: string }): string {
+  return secret.scope === 'instance'
+    ? `instance/${secret.name}`
+    : `project/${secret.projectId ?? ''}/${secret.name}`;
 }
 
 async function resolveOldKeyMaterial(

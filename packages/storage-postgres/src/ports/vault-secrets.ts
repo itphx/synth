@@ -20,8 +20,9 @@
  * `validateVaultMaterial` (согласованность `kind` и материала),
  * `assertVaultPatchMutable` (`kind`/скоуп неизменяемы), `resolveVaultScopeRef`
  * (instance ⇒ без проекта, project ⇒ проект обязателен), `sortSecrets`/
- * `matchesVaultFilter` (порядок и фильтр выборки), `cloneSecret` (копия записи
- * наружу), `planFieldRotation`/`constantTimeStringEqual`/`mapCryptoError`
+ * `sortSecretsAcrossScopes`/`matchesVaultFilter` (порядок в скоупе и между
+ * скоупами — `listRawAll` для ротации/doctor — и фильтр выборки), `cloneSecret`
+ * (копия записи наружу), `planFieldRotation`/`constantTimeStringEqual`/`mapCryptoError`
  * (ротация мастер-ключа и `verify` без раскрытия значения).
  *
  * Семантика повторяет файловую реализацию: наружу — только `VaultSecretMeta`
@@ -164,6 +165,15 @@ export function vaultSecretToRow(secret: VaultSecret): VaultSecretRow {
   };
 }
 
+/**
+ * Строки **всех** скоупов → доменные записи (PROP-145 шаг 1c-1). Выделено в
+ * чистую функцию, чтобы маппинг междоменной выдачи был покрыт без живой БД
+ * (`vault-secrets.test.ts`); сортировка — общий хелпер core в `listRawAll`.
+ */
+export function rowsToVaultSecrets(rows: VaultSecretRow[]): VaultSecret[] {
+  return rows.map((row) => rowToVaultSecret(row));
+}
+
 /** Колонки записи в порядке `INSERT` (единый список для всех запросов записи). */
 const INSERT_COLUMNS = [
   'scope_kind',
@@ -280,6 +290,20 @@ export class PostgresVaultSecretRepository implements VaultSecretRepository {
       [scopeKind, scopeId],
     );
     return core.sortSecrets(rows.map(rowToVaultSecret)).map((secret) => core.cloneSecret(secret));
+  }
+
+  /**
+   * Сырые записи **всех** скоупов (PROP-145 шаг 1c-1): preflight ротации ключа
+   * и `synth doctor` (ADR-091). Один запрос без `WHERE` — разделение по скоупам
+   * идёт в памяти (`sortSecretsAcrossScopes` — тот же порядок, что у файловой и
+   * in-memory реализаций).
+   */
+  async listRawAll(): Promise<VaultSecret[]> {
+    const core = await loadCore();
+    const rows = await this._allRows();
+    return core
+      .sortSecretsAcrossScopes(rowsToVaultSecrets(rows))
+      .map((secret) => core.cloneSecret(secret));
   }
 
   // --- порт: запись ---
@@ -536,9 +560,7 @@ export class PostgresVaultSecretRepository implements VaultSecretRepository {
     const oldK = this._decodeKey(core, oldKey);
     const newK = this._decodeKey(core, newKey);
 
-    const rows = await this._db().query<VaultSecretRow>(
-      'SELECT * FROM vault_secrets ORDER BY scope_kind ASC, scope_id ASC, created_at ASC, id ASC',
-    );
+    const rows = await this._allRows();
     const plans: Array<{
       scopeKind: string;
       scopeId: string;
@@ -619,6 +641,13 @@ export class PostgresVaultSecretRepository implements VaultSecretRepository {
   }
 
   // --- внутреннее ---
+
+  /** Все строки таблицы (`listRawAll`/ротация): единый запрос и порядок. */
+  private async _allRows(): Promise<VaultSecretRow[]> {
+    return this._db().query<VaultSecretRow>(
+      'SELECT * FROM vault_secrets ORDER BY scope_kind ASC, scope_id ASC, created_at ASC, id ASC',
+    );
+  }
 
   /** Сырая запись скоупа либо `null` (чужой скоуп не виден — fail-closed). */
   private async _findRaw(ref: VaultSecretScopeRef, id: string): Promise<VaultSecret | null> {

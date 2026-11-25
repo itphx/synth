@@ -102,6 +102,7 @@ export {
   buildVaultSecretPorts,
   PostgresVaultSecretRepository,
   rowToVaultSecret,
+  rowsToVaultSecrets,
   vaultScopeColumns,
   vaultSecretToRow,
 } from './ports/vault-secrets.js';
