@@ -26,6 +26,9 @@ import {
   nowISO,
   ToolCapability,
   findRedactedMcpEnvKeys,
+  mcpSecretForbiddenMessage,
+  mcpSecretNotFoundMessage,
+  resolveMcpSecretAuthRef,
   resolveMcpServerConfigEnvMasks,
   canWriteWithProjectRole,
   resolveProjectAccess,
@@ -46,6 +49,8 @@ import type { McpRegistryRepository } from '../../storage/ports/mcp-registry-rep
 import type { McpManager } from '../mcp/manager.js';
 import { syncMcpManagerFromRegistry } from '../mcp/manager-sync.js';
 import { McpRegistryValidationError, assertNoMcpSecretHeaders } from '../../storage/mcp-registry-store.js';
+import { canUseSecret } from '../../security/can-use-secret.js';
+import type { SecretConsumer } from '../../security/can-use-secret.js';
 import { evaluateMcpNetworkAccess } from '../mcp/network-policy.js';
 import { canEditProject } from './project-access.js';
 import { publishMcpUpdated } from '../../events/mcp-events.js';
@@ -121,6 +126,53 @@ function validateConfig(config: McpServerConfig): ReturnType<typeof fail> | null
     return fail('instance.mcp.invalid_config', { error: errorText(err) });
   }
   return null;
+}
+
+/**
+ * PROP-145 (шаг 2a): право вызывающего использовать секрет vault, на который
+ * ссылается конфиг записи. Правило — тот же шов `canUseSecret`, что у
+ * HTTP-границы (`server/mcp-secret-guard.ts`): своя копия правила здесь
+ * разошлась бы с роутом. Возвращает текст причины отказа либо `null`.
+ *
+ * Секрет проверяется по метаданным — значение не читается (в тексте только
+ * id записи и причина).
+ */
+async function checkSecretAccess(
+  ctx: ToolContext,
+  extra: InstanceMcpExtra,
+  viewer: { userId: string; groups?: readonly string[] },
+  config: McpServerConfig,
+  consumer: SecretConsumer,
+): Promise<string | null> {
+  if (config.auth?.kind !== 'secret') return null;
+  const ref = resolveMcpSecretAuthRef(config.auth);
+  if (!ref) return null;
+  const secrets = extra.vaultSecrets;
+  // Порт не подключён — право проверить нечем (fail-closed).
+  if (!secrets) return mcpSecretForbiddenMessage('no_grant');
+  const meta = await secrets.get({ scope: ref.scope, projectId: ref.projectId ?? '' }, ref.secretId);
+  if (!meta) return mcpSecretNotFoundMessage(ref.secretId);
+
+  // Роли принципала; в standalone владелец инстанса — ADMIN (инвариант 19,
+  // паритет с `isInstanceAdmin`).
+  const principalRoles = [...(extra.principal?.roles ?? [])];
+  if (canManageMcpAsAdmin(ctx) && !principalRoles.some((r) => r.toUpperCase() === 'ADMIN')) {
+    principalRoles.push('ADMIN');
+  }
+  const decision = await canUseSecret(
+    {
+      principal: { userId: viewer.userId, roles: principalRoles },
+      consumer,
+      secret: meta,
+      purpose: 'mcp',
+    },
+    {
+      canEditProject: async (projectId: string) =>
+        canEditEntryProject(extra, viewer, projectId),
+    },
+  );
+  if (decision.allowed) return null;
+  return mcpSecretForbiddenMessage(decision.code ?? 'no_grant');
 }
 
 /**
@@ -394,6 +446,14 @@ export const synthMcpAddTool: ToolDefinition = {
     const invalid = validateConfig(params.config) ?? await validateNetwork(extra, params.config, entryOrigin);
     if (invalid) return invalid;
 
+    // PROP-145: право использовать секрет vault, на который ссылается запись
+    // (потребитель — её скоуп: instance-запись проектный секрет не получает).
+    const secretDenial = await checkSecretAccess(ctx, extra, viewer, params.config, {
+      scope: entryOrigin,
+      projectId: scopeId,
+    });
+    if (secretDenial) return fail('instance.mcp.secret_denied', { reason: secretDenial });
+
     // Маска в `config.env` — не секрет (значение вернулось из выдачи API):
     // создать сервер с маской нельзя — реального значения за ней нет.
     const maskedEnvKeys = findRedactedMcpEnvKeys(params.config);
@@ -510,6 +570,14 @@ export const synthMcpUpdateTool: ToolDefinition = {
       const invalid = validateConfig(nextConfig)
         ?? await validateNetwork(extra, nextConfig, entry.origin);
       if (invalid) return invalid;
+
+      // PROP-145: право использовать секрет vault — потребитель — скоуп самой
+      // записи (instance-запись не может сослаться на проектный секрет).
+      const secretDenial = await checkSecretAccess(ctx, extra, viewer, nextConfig, {
+        scope: entry.origin === 'project' ? 'project' : 'instance',
+        projectId: entry.origin === 'project' ? entry.scopeId : null,
+      });
+      if (secretDenial) return fail('instance.mcp.secret_denied', { reason: secretDenial });
     }
 
     let updated: McpRegistryEntry | null;

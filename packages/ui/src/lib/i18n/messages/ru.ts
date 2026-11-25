@@ -4866,6 +4866,8 @@ export const dict = {
   'instance.mcp.project_forbidden': 'Ошибка: нет прав на изменение проекта (нужна роль владельца или редактора)',
   'instance.mcp.credential_unsupported': 'Ошибка: MCP-авторизация через credential этим инструментом не поддерживается — привяжите доступ через UI/API',
   'instance.mcp.secret_header': 'Ошибка: в конфиге MCP есть plaintext-секреты в заголовках: {error}',
+  // PROP-145: ссылка `auth.kind:'secret'` на секрет vault.
+  'instance.mcp.secret_denied': 'Ошибка: нет права использовать секрет коннектора ({reason})',
   'instance.mcp.network_denied': 'Ошибка: сетевая политика MCP запретила {url}: {reason}. Локальный сервис можно добавить как origin «instance» (ADMIN) или добавить исключение в настройках.',
   'instance.mcp.invalid_config': 'Ошибка: невалидный конфиг MCP: {error}',
   'instance.mcp.exists': 'Ошибка: MCP-сервер «{name}» уже существует',

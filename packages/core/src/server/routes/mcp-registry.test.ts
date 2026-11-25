@@ -13,7 +13,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { McpServerConfig, McpNetworkPolicy } from '@itphx/synth-shared';
-import { McpRegistryStore, MemoryExternalCredentialRepository } from '../../index.js';
+import { McpRegistryStore, MemoryExternalCredentialRepository, MemoryVaultSecretRepository } from '../../index.js';
 import type { McpManager } from '../../engine/mcp/index.js';
 import type { ToolRegistry } from '../../engine/tools/index.js';
 import type { SessionManager } from '../../sessions/manager.js';
@@ -124,6 +124,7 @@ describe('createMcpRegistryRoutes (core)', () => {
       canEditProject?: (c: Context, projectId: string) => boolean;
       canReadProject?: (c: Context, projectId: string) => boolean;
     },
+    secrets?: MemoryVaultSecretRepository,
   ) {
     const app = new Hono();
     // В standalone контекст ставит `requireAuth`; в тест-харнесе (роуты
@@ -152,6 +153,8 @@ describe('createMcpRegistryRoutes (core)', () => {
         registry,
         networkPolicy: policyOverride === undefined ? policy : (policyOverride ?? undefined),
         ...(withCredentials ? { credentials } : {}),
+        // PROP-145: порт секретов — право использовать секрет vault на границе.
+        ...(secrets ? { secrets } : {}),
         ...(access?.canEditProject ? { canEditProject: async (c: Context, id: string) => access.canEditProject!(c, id) } : {}),
         ...(access?.canReadProject ? { canReadProject: async (c: Context, id: string) => access.canReadProject!(c, id) } : {}),
       },
@@ -561,6 +564,354 @@ describe('createMcpRegistryRoutes (core)', () => {
       const body = await res.json() as { error: { code: string } };
       expect(body.error.code).toBe('MCP_SECRET_HEADER_FORBIDDEN');
       expect((await registry.get(entry.id))?.config.headers).toBeUndefined();
+    });
+  });
+
+  // ── PROP-145: секрет vault в коннекторе ──────────────────────────────────
+
+  describe('PROP-145: секрет vault в коннекторе', () => {
+    /** Фиктивное значение: проверяем, что оно не попадает в ответы. */
+    const SECRET_VALUE = 'test-token-123';
+
+    let vault: MemoryVaultSecretRepository;
+
+    beforeEach(() => {
+      vault = new MemoryVaultSecretRepository();
+    });
+
+    /** Ссылка на instance-секрет в конфиге коннектора. */
+    const instanceSecretAuth = (secretId: string) => ({ kind: 'secret' as const, secretId });
+
+    /** Ссылка на проектный секрет проекта `PROJECT_ID`. */
+    const projectSecretAuth = (secretId: string) => ({
+      kind: 'secret' as const,
+      secretId,
+      scope: 'project' as const,
+      projectId: PROJECT_ID,
+    });
+
+    /** Instance-секрет в vault. */
+    async function createInstanceSecret(
+      kind: 'token' | 'hash' | 'oauth2' = 'token',
+    ): Promise<string> {
+      const created = await vault.create({
+        name: `instance-${kind}`,
+        scope: 'instance',
+        kind,
+        value: SECRET_VALUE,
+        createdBy: null,
+      });
+      return created.id;
+    }
+
+    /** Проектный секрет проекта `PROJECT_ID`. */
+    async function createProjectSecret(): Promise<string> {
+      const created = await vault.create({
+        name: 'project-token',
+        scope: 'project',
+        projectId: PROJECT_ID,
+        kind: 'token',
+        value: SECRET_VALUE,
+        createdBy: 'admin',
+      });
+      return created.id;
+    }
+
+    /** POST /registry с телом и токеном пользователя (порт секретов — `vault`). */
+    function postRegistryAs(token: string, body: unknown) {
+      return makeApp(null, true, undefined, vault).request('/api/v2/mcp/registry', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    }
+
+    it('секрета нет → 404 MCP_SECRET_NOT_FOUND, запись не создана', async () => {
+      const res = await postRegistryAs('admin', {
+        name: 'srv-missing-secret',
+        config: { ...httpConfig(), auth: instanceSecretAuth('sec_missing') },
+      });
+
+      expect(res.status).toBe(404);
+      const body = await res.json() as { error: { code: string; message: string } };
+      expect(body.error.code).toBe('MCP_SECRET_NOT_FOUND');
+      expect(body.error.message).toContain('sec_missing');
+      expect(JSON.stringify(body)).not.toContain(SECRET_VALUE);
+      expect(await registry.getByName('srv-missing-secret')).toBeNull();
+    });
+
+    it('instance-запись + проектный секрет → 403 MCP_SECRET_SCOPE_MISMATCH', async () => {
+      const secretId = await createProjectSecret();
+      const res = await postRegistryAs('admin', {
+        name: 'srv-scope',
+        origin: 'instance',
+        config: { ...httpConfig(), auth: projectSecretAuth(secretId) },
+      });
+
+      expect(res.status).toBe(403);
+      const body = await res.json() as { error: { code: string; message: string; reason?: string } };
+      expect(body.error.code).toBe('MCP_SECRET_SCOPE_MISMATCH');
+      expect(body.error.reason).toBe('scope_mismatch');
+      expect(JSON.stringify(body)).not.toContain(SECRET_VALUE);
+      expect(await registry.getByName('srv-scope')).toBeNull();
+    });
+
+    it('проектная запись + instance-секрет без ADMIN → 403 MCP_SECRET_FORBIDDEN (no_grant)', async () => {
+      const secretId = await createInstanceSecret();
+      const res = await postRegistryAs('dev', {
+        name: 'srv-instance-secret',
+        origin: 'project',
+        projectId: PROJECT_ID,
+        config: { ...httpConfig(), auth: instanceSecretAuth(secretId) },
+      });
+
+      expect(res.status).toBe(403);
+      const body = await res.json() as { error: { code: string; reason?: string } };
+      expect(body.error.code).toBe('MCP_SECRET_FORBIDDEN');
+      expect(body.error.reason).toBe('no_grant');
+      expect(await registry.getByName('srv-instance-secret')).toBeNull();
+    });
+
+    it('право на проект есть, а резолвер секрета ответил false → 403 MCP_SECRET_FORBIDDEN', async () => {
+      const secretId = await createProjectSecret();
+      // Эмулируем разные ответы: граница записи проект пропускает (1-й вызов),
+      // а решение о секрете получает false (2-й вызов) — так проверяется именно
+      // маппинг отказа шва, а не отказ проектного guard'а.
+      let calls = 0;
+      const app = makeApp(null, true, {
+        canEditProject: () => {
+          calls += 1;
+          return calls === 1;
+        },
+      }, vault);
+
+      const res = await app.request('/api/v2/mcp/registry', {
+        method: 'POST',
+        // Не-ADMIN: сквозной доступ роли не срабатывает, решение принимает
+        // резолвер права проекта (в отличие от ADMIN-случая, где шов даёт allow).
+        headers: { Authorization: 'Bearer dev', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'srv-project-secret-denied',
+          origin: 'project',
+          projectId: PROJECT_ID,
+          config: { ...httpConfig(), auth: projectSecretAuth(secretId) },
+        }),
+      });
+
+      expect(res.status).toBe(403);
+      const body = await res.json() as { error: { code: string; reason?: string } };
+      expect(body.error.code).toBe('MCP_SECRET_FORBIDDEN');
+      expect(body.error.reason).toBe('no_grant');
+      expect(await registry.getByName('srv-project-secret-denied')).toBeNull();
+    });
+
+    it('проектная запись + проектный секрет своего проекта → 201 (ссылка, без значения)', async () => {
+      const secretId = await createProjectSecret();
+      const app = makeApp(null, true, { canEditProject: () => true }, vault);
+      const res = await app.request('/api/v2/mcp/registry', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer dev', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'srv-project-secret',
+          origin: 'project',
+          projectId: PROJECT_ID,
+          config: { ...httpConfig(), auth: projectSecretAuth(secretId) },
+        }),
+      });
+
+      expect(res.status).toBe(201);
+      const body = await res.json() as { config: { auth?: { kind: string; secretId: string } } };
+      // В записи остаётся ссылка: значения секрета в ответе и в реестре нет.
+      expect(body.config.auth).toEqual(projectSecretAuth(secretId));
+      expect(JSON.stringify(body)).not.toContain(SECRET_VALUE);
+      const stored = await registry.getByName('srv-project-secret');
+      expect(stored?.config.auth).toEqual(projectSecretAuth(secretId));
+      expect(JSON.stringify(stored)).not.toContain(SECRET_VALUE);
+    });
+
+    it('instance-запись + instance-секрет (ADMIN) → 201', async () => {
+      const secretId = await createInstanceSecret();
+      const res = await postRegistryAs('admin', {
+        name: 'srv-instance-secret-ok',
+        origin: 'instance',
+        config: { ...httpConfig(), auth: instanceSecretAuth(secretId) },
+      });
+      expect(res.status).toBe(201);
+      const body = await res.json() as { config: { auth?: { kind: string; secretId: string } } };
+      expect(body.config.auth).toEqual(instanceSecretAuth(secretId));
+      expect(JSON.stringify(body)).not.toContain(SECRET_VALUE);
+    });
+
+    it('без порта секретов ссылка на секрет запрещена (fail-closed) → 403', async () => {
+      // `secrets` не передан: проверить право нечем — запись не создаётся.
+      const noPort = await makeApp(null, true).request('/api/v2/mcp/registry', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer admin', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'srv-no-vault',
+          config: { ...httpConfig(), auth: instanceSecretAuth('sec_1') },
+        }),
+      });
+
+      expect(noPort.status).toBe(403);
+      const body = await noPort.json() as { error: { code: string; reason?: string } };
+      expect(body.error.code).toBe('MCP_SECRET_FORBIDDEN');
+      expect(body.error.reason).toBe('no_grant');
+      expect(await registry.getByName('srv-no-vault')).toBeNull();
+    });
+
+    it('вид hash не подставляется → 403 MCP_SECRET_KIND_UNSUPPORTED', async () => {
+      const secretId = await createInstanceSecret('hash');
+      const res = await postRegistryAs('admin', {
+        name: 'srv-hash',
+        origin: 'instance',
+        config: { ...httpConfig(), auth: instanceSecretAuth(secretId) },
+      });
+
+      expect(res.status).toBe(403);
+      const body = await res.json() as { error: { code: string; message: string; reason?: string } };
+      expect(body.error.code).toBe('MCP_SECRET_KIND_UNSUPPORTED');
+      expect(body.error.reason).toBe('hash_not_usable');
+      expect(JSON.stringify(body)).not.toContain(SECRET_VALUE);
+    });
+
+    it('истёкший секрет → 403 MCP_SECRET_FORBIDDEN с reason=expired', async () => {
+      const created = await vault.create({
+        name: 'expired-token',
+        scope: 'instance',
+        kind: 'token',
+        value: SECRET_VALUE,
+        createdBy: null,
+        expiresAt: '2020-01-01T00:00:00.000Z',
+      });
+      const res = await postRegistryAs('admin', {
+        name: 'srv-expired',
+        origin: 'instance',
+        config: { ...httpConfig(), auth: instanceSecretAuth(created.id) },
+      });
+
+      expect(res.status).toBe(403);
+      const body = await res.json() as { error: { code: string; reason?: string } };
+      expect(body.error.code).toBe('MCP_SECRET_FORBIDDEN');
+      expect(body.error.reason).toBe('expired');
+    });
+
+    it("scope:'project' без projectId → 400 MCP_SECRET_SCOPE_REQUIRED", async () => {
+      const res = await postRegistryAs('dev', {
+        name: 'srv-scope-required',
+        origin: 'project',
+        projectId: PROJECT_ID,
+        config: {
+          ...httpConfig(),
+          auth: { kind: 'secret', secretId: 'sec_1', scope: 'project' },
+        },
+      });
+
+      expect(res.status).toBe(400);
+      const body = await res.json() as { error: { code: string; message: string } };
+      expect(body.error.code).toBe('MCP_SECRET_SCOPE_REQUIRED');
+      expect(body.error.message).toContain('projectId');
+      expect(await registry.getByName('srv-scope-required')).toBeNull();
+    });
+
+    it('регрессия: plaintext Authorization в headers по-прежнему 400 MCP_SECRET_HEADER_FORBIDDEN', async () => {
+      const secretId = await createInstanceSecret();
+      const res = await postRegistryAs('admin', {
+        name: 'srv-plain-and-secret',
+        origin: 'instance',
+        config: {
+          ...httpConfig(),
+          headers: { Authorization: `Bearer ${SECRET_VALUE}` },
+          auth: instanceSecretAuth(secretId),
+        },
+      });
+
+      expect(res.status).toBe(400);
+      const body = await res.json() as { error: { code: string; message: string } };
+      expect(body.error.code).toBe('MCP_SECRET_HEADER_FORBIDDEN');
+      // В тексте ошибки — только имя заголовка, значений нет.
+      expect(body.error.message).toContain('Authorization');
+      expect(JSON.stringify(body)).not.toContain(SECRET_VALUE);
+    });
+
+    it('PUT /registry/:id со ссылкой на чужой секрет → 403, конфиг не изменён', async () => {
+      const entry = await registry.add({
+        name: 'srv-update-secret',
+        config: httpConfig(),
+        origin: 'instance',
+        trust: 'builtin',
+      });
+
+      const res = await makeApp(null, true, undefined, vault).request(
+        `/api/v2/mcp/registry/${entry.id}`,
+        {
+          method: 'PUT',
+          headers: { Authorization: 'Bearer admin', 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            config: { ...httpConfig(), auth: instanceSecretAuth('sec_missing') },
+          }),
+        },
+      );
+
+      expect(res.status).toBe(404);
+      const body = await res.json() as { error: { code: string } };
+      expect(body.error.code).toBe('MCP_SECRET_NOT_FOUND');
+      expect((await registry.get(entry.id))?.config.auth).toBeUndefined();
+    });
+
+    it('PUT /registry/:id: повторная правка той же ссылки не требует секрета (право проверено при записи)', async () => {
+      const secretId = await createInstanceSecret();
+      const app = makeApp(null, true, undefined, vault);
+      const created = await app.request('/api/v2/mcp/registry', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer admin', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'srv-same-secret',
+          origin: 'instance',
+          config: { ...httpConfig(), auth: instanceSecretAuth(secretId) },
+        }),
+      });
+      expect(created.status).toBe(201);
+      const entry = await created.json() as { id: string };
+
+      // Секрет удалён из vault, но запись правит **тот же** `secretId`:
+      // проверка права не повторяется (иначе UI не смог бы переименовать сервер).
+      await vault.remove({ scope: 'instance', projectId: null }, secretId);
+      const updated = await app.request(`/api/v2/mcp/registry/${entry.id}`, {
+        method: 'PUT',
+        headers: { Authorization: 'Bearer admin', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          config: { ...httpConfig(), auth: instanceSecretAuth(secretId) },
+        }),
+      });
+      expect(updated.status).toBe(200);
+
+      // Смена ссылки на другой (несуществующий) секрет — проверяется заново.
+      const replaced = await app.request(`/api/v2/mcp/registry/${entry.id}`, {
+        method: 'PUT',
+        headers: { Authorization: 'Bearer admin', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          config: { ...httpConfig(), auth: instanceSecretAuth('sec_other') },
+        }),
+      });
+      expect(replaced.status).toBe(404);
+    });
+
+    it('GET /registry отдаёт ссылку на секрет, но не значение', async () => {
+      const secretId = await createInstanceSecret();
+      await postRegistryAs('admin', {
+        name: 'srv-list',
+        origin: 'instance',
+        config: { ...httpConfig(), auth: instanceSecretAuth(secretId) },
+      });
+
+      const res = await makeApp(null, true, undefined, vault).request('/api/v2/mcp/registry', {
+        headers: { Authorization: 'Bearer admin' },
+      });
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      expect(text).toContain(secretId);
+      expect(text).not.toContain(SECRET_VALUE);
     });
   });
 

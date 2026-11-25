@@ -960,6 +960,7 @@ export const SYSTEM_MESSAGES = {
   'instance.mcp.project_forbidden': 'Error: you do not have permission to change this project (owner or editor role required)',
   'instance.mcp.credential_unsupported': 'Error: credential-backed MCP auth is not supported by this tool — bind the credential via the UI/API',
   'instance.mcp.secret_header': 'Error: MCP config contains plaintext secret headers: {error}',
+  'instance.mcp.secret_denied': 'Error: the vault secret of this connector cannot be used: {reason}',
   'instance.mcp.network_denied': 'Error: MCP network policy denied {url}: {reason}. Add a local service as origin "instance" (ADMIN) or add an exception in settings.',
   'instance.mcp.invalid_config': 'Error: invalid MCP config: {error}',
   'instance.mcp.exists': 'Error: MCP server "{name}" already exists',

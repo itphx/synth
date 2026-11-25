@@ -671,6 +671,8 @@ export const ENGINE_MESSAGE_KEYS = [
   'instance.mcp.project_forbidden',
   'instance.mcp.credential_unsupported',
   'instance.mcp.secret_header',
+  // PROP-145: секрет vault не доступен вызывающему (нет гранта/истёк/вид).
+  'instance.mcp.secret_denied',
   'instance.mcp.network_denied',
   'instance.mcp.invalid_config',
   'instance.mcp.exists',
@@ -1407,6 +1409,7 @@ export const ENGINE_MESSAGE_PARAMS: Record<EngineMessageKey, readonly string[]> 
   'instance.mcp.project_forbidden': [],
   'instance.mcp.credential_unsupported': [],
   'instance.mcp.secret_header': ["error"],
+  'instance.mcp.secret_denied': ["reason"],
   'instance.mcp.network_denied': ["url","reason"],
   'instance.mcp.invalid_config': ["error"],
   'instance.mcp.exists': ["name"],

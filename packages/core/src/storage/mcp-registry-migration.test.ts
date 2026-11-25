@@ -96,7 +96,9 @@ describe('migrateMcpRegistrySecrets (ADR-105 Ф3)', () => {
     expect(await credentials.list()).toHaveLength(1);
 
     const entry = await store.get('srv-1');
-    expect(entry?.config.auth?.credentialId).toBe(first.credentialIds[0]);
+    const auth = entry?.config.auth;
+    expect(auth?.kind).toBe('credential');
+    expect(auth && 'credentialId' in auth ? auth.credentialId : undefined).toBe(first.credentialIds[0]);
   });
 
   it('в отчёте о миграции нет секретов', async () => {

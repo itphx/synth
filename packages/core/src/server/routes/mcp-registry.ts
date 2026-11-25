@@ -8,6 +8,11 @@ import {
   hasServiceScope,
   findForbiddenMcpSecretHeaders,
   mcpSecretHeaderErrorMessage,
+  mcpSecretKindUnsupportedMessage,
+  mcpSecretNotFoundMessage,
+  mcpSecretForbiddenMessage,
+  mcpSecretScopeMismatchMessage,
+  mcpSecretScopeRequiredMessage,
   findRedactedMcpEnvKeys,
   redactMcpServerConfigSecrets,
   resolveMcpServerConfigEnvMasks,
@@ -15,6 +20,8 @@ import {
   MCP_REGISTRY_ORIGINS,
   MCP_PROJECT_STDIO_FORBIDDEN,
   MCP_SECRET_HEADER_ERROR_CODE,
+  MCP_SECRET_NOT_FOUND,
+  MCP_SECRET_SCOPE_REQUIRED,
 } from '@itphx/synth-shared';
 import { mcpServerConfigSchema } from '@itphx/synth-shared/config';
 import type { McpManager } from '../../engine/mcp/index.js';
@@ -24,8 +31,10 @@ import { syncMcpManagerFromRegistry } from '../../engine/mcp/manager-sync.js';
 import type { SessionManager } from '../../sessions/manager.js';
 import type { McpRegistryRepository } from '../../storage/ports/mcp-registry-repository.js';
 import type { ExternalCredentialRepository } from '../../storage/ports/external-credential-repository.js';
+import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 import { McpRegistryValidationError } from '../../storage/mcp-registry-store.js';
 import { createCredentialBindGuard } from '../credential-bind-guard.js';
+import { createMcpSecretGuard, type McpSecretViolation } from '../mcp-secret-guard.js';
 import { getServiceCredential, requireScope, requireScopeOrAdminRole } from '../service-scope.js';
 import type { McpChangedHook, SessionEventPublisherLike } from '../../events/mcp-events.js';
 
@@ -82,6 +91,14 @@ export interface McpRegistryRouteMessages {
   maskedEnvOnCreate: (c: Context, keys: string[]) => string;
   /** Маска в `config.env` для ключа, которого нет в сохранённом конфиге. */
   maskedEnvUnknownKey: (c: Context, keys: string[]) => string;
+  /** PROP-145: секрет vault, на который ссылается запись, не найден. */
+  secretNotFound: (c: Context, secretId: string) => string;
+  /** PROP-145: права использовать секрет нет (нет гранта, истёк, отозван). */
+  secretForbidden: (c: Context, reason: string) => string;
+  /** PROP-145: скоуп секрета не совпадает со скоупом записи. */
+  secretScopeMismatch: (c: Context) => string;
+  /** PROP-145: вид секрета не подставляется в транспорт (`hash`/`oauth2`/`dsn`). */
+  secretKindUnsupported: (c: Context, kind: string) => string;
 }
 
 const DEFAULT_MESSAGES: McpRegistryRouteMessages = {
@@ -110,6 +127,10 @@ const DEFAULT_MESSAGES: McpRegistryRouteMessages = {
     `Значения env (${keys.join(', ')}) — маска выдачи, а не секрет: при создании записи укажите реальное значение`,
   maskedEnvUnknownKey: (_c, keys) =>
     `Значения env (${keys.join(', ')}) — маска выдачи: в сохранённом конфиге таких ключей нет, укажите реальное значение`,
+  secretNotFound: (_c, secretId) => mcpSecretNotFoundMessage(secretId),
+  secretForbidden: (_c, reason) => mcpSecretForbiddenMessage(reason),
+  secretScopeMismatch: () => mcpSecretScopeMismatchMessage(),
+  secretKindUnsupported: (_c, kind) => mcpSecretKindUnsupportedMessage(kind),
 };
 
 export interface McpRegistryRoutesOptions {
@@ -128,6 +149,13 @@ export interface McpRegistryRoutesOptions {
    * запрещена (fail-closed).
    */
   credentials?: ExternalCredentialRepository;
+  /**
+   * PROP-145 (шаг 2a): порт секретов (vault) — право использовать секрет, на
+   * который ссылается запись (`auth.kind: 'secret'`), проверяется на границе
+   * швом `canUseSecret`. Не задан — запись со ссылкой на секрет не создаётся
+   * (fail-closed).
+   */
+  secrets?: VaultSecretRepository;
   /**
    * ADR-105 (Ф3): право участника проекта **изменять содержимое** проекта
    * (`OWNER`/`EDITOR`, а также `LEAD`/`ADMIN`) — для доступа уровня проекта
@@ -286,6 +314,38 @@ function redactConfig(config: McpServerConfig): McpServerConfig {
   return redactMcpServerConfigSecrets(config);
 }
 
+/**
+ * PROP-145: ссылка на секрет со `scope:'project'` без `projectId` — ошибка схемы
+ * (`MCP_SECRET_SCOPE_REQUIRED`). Схема несёт код в тексте issue, роут достаёт его
+ * и отдаёт машинный `error.code` (а не общий `VALIDATION_ERROR`).
+ */
+function secretScopeValidationError(issues: readonly { message: string }[]):
+  { code: string; message: string } | null {
+  const issue = issues.find((item) => item.message.includes(MCP_SECRET_SCOPE_REQUIRED));
+  if (!issue) return null;
+  return { code: MCP_SECRET_SCOPE_REQUIRED, message: mcpSecretScopeRequiredMessage() };
+}
+
+/**
+ * PROP-145: код ответа на нарушение права использования секрета.
+ *
+ * Не найден — 404 (существование чужого секрета не раскрываем); остальные
+ * отказы — 403 с машинным кодом `MCP_SECRET_*` и причиной в `reason`.
+ */
+function secretViolationResponse(violation: McpSecretViolation): { status: 404 | 403; body: unknown } {
+  const status: 404 | 403 = violation.code === MCP_SECRET_NOT_FOUND ? 404 : 403;
+  return {
+    status,
+    body: {
+      error: {
+        code: violation.code,
+        message: violation.message,
+        ...(violation.reason ? { reason: violation.reason } : {}),
+      },
+    },
+  };
+}
+
 export function createMcpRegistryRoutes(
   auth: McpRegistryRoutesAuth,
   mcpManager: McpManager | null,
@@ -332,6 +392,27 @@ export function createMcpRegistryRoutes(
     messages: {
       notFound: (c) => messages.credentialNotFound(c),
       forbidden: (c) => messages.forbidden(c),
+    },
+  });
+
+  /**
+   * PROP-145: граница проверки права использовать секрет vault, на который
+   * ссылается запись (`auth.kind: 'secret'`). Правило решения — шов
+   * `canUseSecret`, RBAC-резолвер проекта — тот же, что у проектных записей.
+   */
+  const checkSecretAccess = createMcpSecretGuard({
+    ...(options.secrets ? { secrets: options.secrets } : {}),
+    registry,
+    resolvePrincipal: (c) => {
+      const user = currentUser(c);
+      return { userId: user?.id ?? '', roles: user?.roles ?? [] };
+    },
+    ...(options.canEditProject ? { canEditProject: options.canEditProject } : {}),
+    messages: {
+      forbidden: (c, reason) => messages.secretForbidden(c, reason),
+      notFound: (c, secretId) => messages.secretNotFound(c, secretId),
+      scopeMismatch: (c) => messages.secretScopeMismatch(c),
+      unsupported: (c, kind) => messages.secretKindUnsupported(c, kind),
     },
   });
 
@@ -443,6 +524,9 @@ export function createMcpRegistryRoutes(
     const body = await c.req.json();
     const parsed = addServerSchema.safeParse(body);
     if (!parsed.success) {
+      // PROP-145: проектная ссылка на секрет без `projectId` — свой машинный код.
+      const scopeError = secretScopeValidationError(parsed.error.issues);
+      if (scopeError) return c.json({ error: scopeError }, 400);
       return c.json({ error: { code: 'VALIDATION_ERROR', message: parsed.error.message } }, 400);
     }
 
@@ -469,6 +553,14 @@ export function createMcpRegistryRoutes(
     const bindError = await checkCredentialBinding(c, config);
     if (bindError) {
       return c.json({ error: bindError }, bindError.code === 'NOT_FOUND' ? 404 : 403);
+    }
+
+    // PROP-145: право использовать секрет vault, на который ссылается коннектор
+    // (потребитель — instance-запись: она проектный секрет не получает).
+    const secretAccessError = await checkSecretAccess.checkConfig(c, config, { scope: 'instance', projectId: null });
+    if (secretAccessError) {
+      const response = secretViolationResponse(secretAccessError);
+      return c.json(response.body as Record<string, unknown>, response.status);
     }
 
     const networkError = await checkNetwork(c, config, 'instance');
@@ -515,6 +607,8 @@ export function createMcpRegistryRoutes(
     const body = await c.req.json();
     const parsed = updateServerSchema.safeParse(body);
     if (!parsed.success) {
+      const scopeError = secretScopeValidationError(parsed.error.issues);
+      if (scopeError) return c.json({ error: scopeError }, 400);
       return c.json({ error: { code: 'VALIDATION_ERROR', message: parsed.error.message } }, 400);
     }
 
@@ -546,6 +640,21 @@ export function createMcpRegistryRoutes(
     );
     if (bindError) {
       return c.json({ error: bindError }, bindError.code === 'NOT_FOUND' ? 404 : 403);
+    }
+
+    // PROP-145: право использовать секрет vault — потребитель — скоуп самой
+    // записи (instance-запись не может сослаться на проектный секрет).
+    const secretAccessError = await checkSecretAccess.checkConfig(
+      c,
+      nextConfig,
+      entry.origin === 'project' && entry.scopeId
+        ? { scope: 'project', projectId: entry.scopeId }
+        : { scope: 'instance', projectId: null },
+      entry.config.auth?.kind === 'secret' ? entry.config.auth.secretId : undefined,
+    );
+    if (secretAccessError) {
+      const response = secretViolationResponse(secretAccessError);
+      return c.json(response.body as Record<string, unknown>, response.status);
     }
 
     const networkError = await checkNetwork(c, nextConfig, entry.origin);
@@ -838,6 +947,9 @@ export function createMcpRegistryRoutes(
     const body = await c.req.json().catch(() => null);
     const parsed = registryAddSchema.safeParse(body);
     if (!parsed.success) {
+      // PROP-145: проектная ссылка на секрет без `projectId` — свой машинный код.
+      const scopeError = secretScopeValidationError(parsed.error.issues);
+      if (scopeError) return c.json({ error: scopeError }, 400);
       return c.json({ error: { code: 'VALIDATION_ERROR', message: parsed.error.message } }, 400);
     }
 
@@ -915,6 +1027,21 @@ export function createMcpRegistryRoutes(
     const entryScopeId = projectRequested ? projectId! : null;
     const trust: 'builtin' | 'community' = entryOrigin === 'instance' ? 'builtin' : 'community';
 
+    // PROP-145: право использовать секрет vault, на который ссылается запись.
+    // Потребитель — её скоуп: instance-запись проектный секрет не получает,
+    // проектная — секрет своего проекта либо instance-секрет.
+    const secretUseError = await checkSecretAccess.checkConfig(
+      c,
+      config,
+      entryOrigin === 'project'
+        ? { scope: 'project', projectId: entryScopeId }
+        : { scope: 'instance', projectId: null },
+    );
+    if (secretUseError) {
+      const response = secretViolationResponse(secretUseError);
+      return c.json(response.body as Record<string, unknown>, response.status);
+    }
+
     // ADR-071 §2.3.1: сетевая политика применяется к проектным (пользовательским)
     // HTTP/SSE-записям — `checkNetwork` их не пропускает.
     const networkError = await checkNetwork(c, config, entryOrigin);
@@ -977,6 +1104,9 @@ export function createMcpRegistryRoutes(
     const body = await c.req.json().catch(() => null);
     const parsed = registryUpdateSchema.safeParse(body);
     if (!parsed.success) {
+      // PROP-145: проектная ссылка на секрет без `projectId` — свой машинный код.
+      const scopeError = secretScopeValidationError(parsed.error.issues);
+      if (scopeError) return c.json({ error: scopeError }, 400);
       return c.json({ error: { code: 'VALIDATION_ERROR', message: parsed.error.message } }, 400);
     }
 
@@ -1022,6 +1152,21 @@ export function createMcpRegistryRoutes(
     );
     if (bindError) {
       return c.json({ error: bindError }, bindError.code === 'NOT_FOUND' ? 404 : 403);
+    }
+
+    // PROP-145: право использовать секрет vault, на который ссылается запись
+    // (потребитель — её скоуп; правка ссылки на другой секрет проверяется заново).
+    const secretUseError = await checkSecretAccess.checkConfig(
+      c,
+      nextConfig,
+      existing.origin === 'project' && existing.scopeId
+        ? { scope: 'project', projectId: existing.scopeId }
+        : { scope: 'instance', projectId: null },
+      existing.config.auth?.kind === 'secret' ? existing.config.auth.secretId : undefined,
+    );
+    if (secretUseError) {
+      const response = secretViolationResponse(secretUseError);
+      return c.json(response.body as Record<string, unknown>, response.status);
     }
 
     const networkError = await checkNetwork(c, nextConfig, existing.origin);

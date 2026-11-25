@@ -3,11 +3,13 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { McpServerConfig } from '@itphx/synth-shared';
-import { SYNTH_VERSION } from '@itphx/synth-shared';
+import { SYNTH_VERSION, resolveMcpSecretAuthRef } from '@itphx/synth-shared';
 import { info, warning, error } from '../../logger.js';
 import { egressFetch, getTlsCaPath } from '../../security/tls.js';
 import { mcpProxyEnv } from '../../security/proxy-state.js';
 import { createCredentialFetch, type McpCredentialSource } from './credential-auth.js';
+import type { McpSecretSource } from './secret-auth.js';
+import type { SecretConsumer } from '../../security/can-use-secret.js';
 
 export interface McpToolDef {
   name: string;
@@ -76,6 +78,18 @@ export interface McpClientOptions {
    * (явная ошибка, а не молчаливая работа без авторизации).
    */
   credentialSource?: McpCredentialSource | undefined;
+  /**
+   * PROP-145 (шаг 2a): источник секрета vault для коннектора с
+   * `auth: { kind: 'secret', secretId }`. Без него такой коннектор не
+   * подключится (явная ошибка, а не молчаливая работа без авторизации).
+   */
+  secretSource?: McpSecretSource | undefined;
+  /**
+   * PROP-145: скоуп **записи реестра**, которая подключается (`instance` либо
+   * проект). Нужен проверке «instance-запись не использует проектный секрет»:
+   * клиент не знает реестра, поэтому скоуп приходит из `McpManager`.
+   */
+  recordScope?: SecretConsumer | undefined;
   /**
    * ADR-115: пределы вложений MCP-результата. Не заданы — константы
    * `MCP_ATTACHMENT_MAX_BYTES_PER_FILE`/`MCP_ATTACHMENT_MAX_TOTAL_BYTES`.
@@ -304,6 +318,10 @@ export class McpClient {
   private _instructions: string | undefined;
   /** ADR-105 (Ф3): источник токена доступа (для `auth.kind='credential'`). */
   private readonly _credentialSource: McpCredentialSource | undefined;
+  /** PROP-145: источник секрета vault (для `auth.kind='secret'`). */
+  private readonly _secretSource: McpSecretSource | undefined;
+  /** PROP-145: скоуп записи реестра — для проверки совместимости со скоупом секрета. */
+  private readonly _recordScope: SecretConsumer;
   /** ADR-115: пределы вложений MCP-результата (транспортные, не конфиг вложений). */
   private readonly _attachmentLimits: McpAttachmentLimits;
   /** PROP-125: транспорт HTTP-запросов (релей гибрида); по умолчанию — `egressFetch`. */
@@ -319,6 +337,10 @@ export class McpClient {
     this._config = config;
     this._toolTimeout = (config.timeout || 120) * 1000;
     this._credentialSource = opts.credentialSource;
+    this._secretSource = opts.secretSource;
+    // Скоуп записи по умолчанию — инстансный: коннектор вне реестра
+    // (`config.mcp.servers`) и есть общий сервер инстанса.
+    this._recordScope = opts.recordScope ?? { scope: 'instance', projectId: null };
     this._attachmentLimits = opts.attachmentLimits ?? {};
     this._fetch = opts.fetch;
   }
@@ -541,7 +563,6 @@ export class McpClient {
     // к MCP-серверу не применялась бы. PROP-125: для релея гибрида транспорт
     // задаётся явно (динамический Bearer) — иначе он тоже идёт через egress.
     const headers = this._config.headers;
-    const hasHeaders = !!headers && Object.keys(headers).length > 0;
     const auth = this._config.auth;
     const baseFetch: typeof fetch = this._fetch ?? egressFetch;
 
@@ -566,9 +587,38 @@ export class McpClient {
       });
     }
 
+    // PROP-145 (шаг 2a): коннектор с `auth.kind='secret'` авторизуется секретом
+    // vault. Заголовок собирается здесь, в рантайм-конфиге транспорта, и **не
+    // попадает** в реестр (`mcp/registry.json`): в записи остаётся только ссылка
+    // `{ secretId, scope, projectId }`. Значение не логируется и не попадает в
+    // тексты ошибок (в ошибке — только id секрета и причина).
+    let authHeaders: Record<string, string> | undefined;
+    if (auth?.kind === 'secret') {
+      const ref = resolveMcpSecretAuthRef(auth);
+      if (!ref) {
+        throw new Error(`MCP-сервер "${this._name}": в auth.secret не указан secretId`);
+      }
+      if (!this._secretSource) {
+        throw new Error(
+          `MCP-сервер "${this._name}": секрет "${ref.secretId}" задан, но источник секретов недоступен (PROP-145)`,
+        );
+      }
+      authHeaders = await this._secretSource.resolveHeaders({
+        secretId: ref.secretId,
+        ref: { scope: ref.scope, projectId: ref.projectId },
+        consumer: this._recordScope,
+        serverName: this._name,
+      });
+    }
+
+    // Заголовок секрета дополняет статические `headers` конфига (одноимённый
+    // ключ перекрывается: значение из vault приоритетнее конфигурации).
+    const transportHeaders: Record<string, string> = { ...(headers ?? {}), ...(authHeaders ?? {}) };
+    const hasHeaders = Object.keys(transportHeaders).length > 0;
+
     const transport = new StreamableHTTPClientTransport(new URL(url), {
       fetch: fetchImpl,
-      ...(hasHeaders ? { requestInit: { headers: { ...headers } } } : {}),
+      ...(hasHeaders ? { requestInit: { headers: transportHeaders } } : {}),
     });
 
     const client = new Client(

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { generateId, nowISO, MessageRole, ProjectRole, type McpRegistryEntry, type McpServerConfig, type Message, type Project, type Session, type SessionMeta, type ToolContext } from '@itphx/synth-shared';
 import {
   synthMcpAddTool,
@@ -8,6 +8,8 @@ import {
   synthMcpReconnectTool,
 } from './instance-mcp.js';
 import type { ProjectStoreContract } from '../../storage/project-store.js';
+import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
+import { MemoryVaultSecretRepository } from '../../storage/memory/vault-secrets.js';
 import type { SessionManager } from '../../sessions/manager.js';
 import type { McpManager } from '../mcp/manager.js';
 import type { EventBus } from '../../events/bus.js';
@@ -138,6 +140,8 @@ function makeCtx(opts: {
   principal?: { userId: string; roles: string[] };
   eventBus?: EventBus;
   toolRegistry?: ToolRegistry;
+  // PROP-145: порт секретов — право использовать секрет vault (`auth.kind:'secret'`).
+  vaultSecrets?: VaultSecretRepository;
   resolveMcpServersFor?: (session: Session) => Promise<Array<Record<string, unknown>>>;
 }) {
   const session = opts.session;
@@ -203,6 +207,7 @@ function makeCtx(opts: {
       isElevatedPrincipal: principal.roles.some((role) => role === 'ADMIN' || role === 'LEAD'),
       eventBus: opts.eventBus,
       toolRegistry: opts.toolRegistry,
+      vaultSecrets: opts.vaultSecrets,
       getMcpNetworkPolicy: async () => ({
         mode: 'deny' as const,
         list: ['127.0.0.0/8', '10.0.0.0/8'],
@@ -852,5 +857,235 @@ describe('событие `mcp.updated` (write-тулы MCP)', () => {
     expect(serialized).not.toContain('"env"');
     const [event] = bus.instanceEvents;
     expect(Object.keys(event!.data).sort()).toEqual(['action', 'name', 'scopeId']);
+  });
+});
+
+/**
+ * PROP-145 (шаг 2a): `synth_mcp_add`/`synth_mcp_update` и ссылка на секрет vault.
+ *
+ * Инварианты:
+ * - право использовать секрет проверяет **тот же шов** `canUseSecret`, что у
+ *   HTTP-границы (своя копия правила разошлась бы с роутом);
+ * - отказано — тул отдаёт ключ `instance.mcp.secret_denied` с причиной;
+ * - порт секретов не подключён — отказ (fail-closed), мутации нет;
+ * - значение секрета не попадает ни в контент ответа, ни в событие шины.
+ */
+describe('PROP-145: секрет vault в synth_mcp_add/synth_mcp_update', () => {
+  /** Фиктивное значение: проверяем, что оно не утекает в ответы. */
+  const SECRET_VALUE = 'test-token-123';
+
+  const secretConfig = (auth: McpServerConfig['auth']): McpServerConfig => ({
+    type: 'http',
+    url: 'https://93.184.216.34/mcp',
+    ...(auth ? { auth } : {}),
+  });
+
+  /** Vault-заглушка с instance- и project-секретом проекта `p1`. */
+  async function makeVault(options: { withProjectSecret?: boolean; kind?: 'token' | 'hash' } = {}) {
+    const instanceSecret = await vault.create({
+      name: `instance-${options.kind ?? 'token'}`,
+      scope: 'instance',
+      kind: options.kind ?? 'token',
+      value: SECRET_VALUE,
+      createdBy: null,
+    });
+    const projectSecret = options.withProjectSecret
+      ? await vault.create({
+          name: 'project-token',
+          scope: 'project',
+          projectId: 'p1',
+          kind: 'token',
+          value: SECRET_VALUE,
+          createdBy: 'u1',
+        })
+      : null;
+    return { instanceId: instanceSecret.id, projectId: projectSecret?.id ?? null };
+  }
+
+  let vault: MemoryVaultSecretRepository;
+
+  beforeEach(() => {
+    vault = new MemoryVaultSecretRepository();
+  });
+
+  it('нет права на секрет → отказ instance.mcp.secret_denied, запись не создана', async () => {
+    const registry = makeRegistry();
+    const { instanceId } = await makeVault();
+    // USER-владелец проекта p1 ссылается на **instance**-секрет: сквозного
+    // доступа роли нет, поэтому отказ `no_grant`.
+    const result = await synthMcpAddTool.execute(
+      { name: 'srv', config: secretConfig({ kind: 'secret', secretId: instanceId }) },
+      makeCtx({ registry, manager: makeManager(), session: session(), vaultSecrets: vault }),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata?.i18n).toMatchObject({ key: 'instance.mcp.secret_denied' });
+    expect(result.content).toContain('no_grant');
+    expect(result.content).not.toContain(SECRET_VALUE);
+    expect(JSON.stringify(result)).not.toContain(SECRET_VALUE);
+    expect(registry.add).not.toHaveBeenCalled();
+  });
+
+  it('ADMIN-контекст: instance-секрет подставляется → запись создана', async () => {
+    const registry = makeRegistry();
+    const { instanceId } = await makeVault();
+    const result = await synthMcpAddTool.execute(
+      { name: 'srv', config: secretConfig({ kind: 'secret', secretId: instanceId }), projectId: 'p1' },
+      makeCtx({
+        registry,
+        manager: makeManager(),
+        session: session(),
+        vaultSecrets: vault,
+        principal: { userId: 'u1', roles: ['ADMIN'] },
+      }),
+    );
+
+    expect(result.isError).toBeUndefined();
+    expect(registry.add).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'srv',
+        origin: 'project',
+        config: expect.objectContaining({ auth: { kind: 'secret', secretId: instanceId } }),
+      }),
+    );
+    expect(JSON.stringify(result)).not.toContain(SECRET_VALUE);
+  });
+
+  it('проектный секрет своего проекта + право редактирования → успех', async () => {
+    const registry = makeRegistry();
+    const { projectId } = await makeVault({ withProjectSecret: true });
+    const result = await synthMcpAddTool.execute(
+      {
+        name: 'srv',
+        config: secretConfig({
+          kind: 'secret',
+          secretId: projectId!,
+          scope: 'project',
+          projectId: 'p1',
+        }),
+      },
+      makeCtx({ registry, manager: makeManager(), session: session(), vaultSecrets: vault }),
+    );
+
+    expect(result.isError).toBeUndefined();
+    expect(registry.add).toHaveBeenCalledWith(
+      expect.objectContaining({ origin: 'project', scopeId: 'p1' }),
+    );
+    expect(JSON.stringify(result)).not.toContain(SECRET_VALUE);
+  });
+
+  it('несуществующий секрет → отказ с текстом «не найден»', async () => {
+    const registry = makeRegistry();
+    const result = await synthMcpAddTool.execute(
+      { name: 'srv', config: secretConfig({ kind: 'secret', secretId: 'sec_missing' }) },
+      makeCtx({ registry, manager: makeManager(), session: session(), vaultSecrets: vault }),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata?.i18n).toMatchObject({ key: 'instance.mcp.secret_denied' });
+    expect(result.content).toContain('sec_missing');
+    expect(result.content).toContain('не найден');
+    expect(registry.add).not.toHaveBeenCalled();
+  });
+
+  it('порт секретов не подключён → отказ (fail-closed)', async () => {
+    const registry = makeRegistry();
+    const result = await synthMcpAddTool.execute(
+      { name: 'srv', config: secretConfig({ kind: 'secret', secretId: 'sec_1' }) },
+      makeCtx({ registry, manager: makeManager(), session: session() }),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata?.i18n).toMatchObject({ key: 'instance.mcp.secret_denied' });
+    expect(registry.add).not.toHaveBeenCalled();
+  });
+
+  it('необратимый hash → отказ (hash_not_usable)', async () => {
+    const registry = makeRegistry();
+    const { instanceId } = await makeVault({ kind: 'hash' });
+    const result = await synthMcpAddTool.execute(
+      { name: 'srv', config: secretConfig({ kind: 'secret', secretId: instanceId }), projectId: 'p1' },
+      makeCtx({
+        registry,
+        manager: makeManager(),
+        session: session(),
+        vaultSecrets: vault,
+        principal: { userId: 'u1', roles: ['ADMIN'] },
+      }),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata?.i18n).toMatchObject({ key: 'instance.mcp.secret_denied' });
+    expect(result.content).toContain('hash_not_usable');
+    expect(registry.add).not.toHaveBeenCalled();
+  });
+
+  it('synth_mcp_update: instance-запись + проектный секрет → отказ (scope_mismatch)', async () => {
+    const registry = makeRegistry([
+      makeEntry({ name: 'srv', origin: 'instance', scopeId: null }),
+    ]);
+    const { projectId } = await makeVault({ withProjectSecret: true });
+    const result = await synthMcpUpdateTool.execute(
+      {
+        name: 'srv',
+        config: secretConfig({
+          kind: 'secret',
+          secretId: projectId!,
+          scope: 'project',
+          projectId: 'p1',
+        }),
+      },
+      makeCtx({
+        registry,
+        manager: makeManager(),
+        session: session(),
+        vaultSecrets: vault,
+        principal: { userId: 'u1', roles: ['ADMIN'] },
+      }),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata?.i18n).toMatchObject({ key: 'instance.mcp.secret_denied' });
+    expect(result.content).toContain('scope_mismatch');
+    expect(registry.update).not.toHaveBeenCalled();
+  });
+
+  it('synth_mcp_update: instance-запись + instance-секрет (ADMIN) → успех', async () => {
+    const registry = makeRegistry([
+      makeEntry({ name: 'srv', origin: 'instance', scopeId: null }),
+    ]);
+    const { instanceId } = await makeVault();
+    const result = await synthMcpUpdateTool.execute(
+      { name: 'srv', config: secretConfig({ kind: 'secret', secretId: instanceId }) },
+      makeCtx({
+        registry,
+        manager: makeManager(),
+        session: session(),
+        vaultSecrets: vault,
+        principal: { userId: 'u1', roles: ['ADMIN'] },
+      }),
+    );
+
+    expect(result.isError).toBeUndefined();
+    expect(registry.update).toHaveBeenCalledWith(
+      'mcp_srv',
+      expect.objectContaining({
+        config: expect.objectContaining({ auth: { kind: 'secret', secretId: instanceId } }),
+      }),
+    );
+    expect(JSON.stringify(result)).not.toContain(SECRET_VALUE);
+  });
+
+  it('synth_mcp_update: проектная запись + instance-секрет без ADMIN → отказ', async () => {
+    const registry = makeRegistry([makeEntry({ name: 'srv' })]);
+    const { instanceId } = await makeVault();
+    const result = await synthMcpUpdateTool.execute(
+      { name: 'srv', config: secretConfig({ kind: 'secret', secretId: instanceId }) },
+      makeCtx({ registry, manager: makeManager(), session: session(), vaultSecrets: vault }),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata?.i18n).toMatchObject({ key: 'instance.mcp.secret_denied' });
+    expect(registry.update).not.toHaveBeenCalled();
   });
 });

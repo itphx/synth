@@ -27,6 +27,7 @@ import type {
 import type { SessionManager } from '../../sessions/manager.js';
 import type { ProjectStoreContract } from '../../storage/project-store.js';
 import type { McpRegistryRepository } from '../../storage/ports/mcp-registry-repository.js';
+import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 import type { McpManager } from '../mcp/manager.js';
 import type { AgentRegistry } from '../agents/registry.js';
 import type { InstanceRuntimeMeta } from '../instance/meta.js';
@@ -55,6 +56,13 @@ export interface InstanceToolsExtra extends PrincipalExtra {
   agentRegistry?: AgentRegistry;
   mcpRegistry?: McpRegistryRepository;
   mcpManager?: McpManager;
+  /**
+   * PROP-145 (шаг 2a): порт секретов (vault) — `synth_mcp_add`/`synth_mcp_update`
+   * проверяют право использовать секрет, на который ссылается запись
+   * (`auth.kind: 'secret'`), тем же швом `canUseSecret`, что и HTTP-граница.
+   * Не задан — ссылка на секрет из тулов не создаётся (fail-closed).
+   */
+  vaultSecrets?: VaultSecretRepository;
   resolveMcpServers?: () => Promise<McpServerEffective[]>;
   /** Резолв эффективного MCP-скоупа для **произвольной** сессии (write-тулы). */
   resolveMcpServersFor?: (session: Session) => Promise<McpServerEffective[]>;

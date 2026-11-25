@@ -113,6 +113,8 @@ import {
   packsChangedPublisher,
   pluginsChangedPublisher,
   snippetsChangedPublisher,
+  // PROP-145 (шаг 2a): граница «секрет vault для MCP-записи».
+  createMcpSecretGuard,
 } from '@itphx/synth-core';
 import type { AuthKit as CoreAuthKit, MetricsReadiness, MetricsRegistry, StorageContext, ExecutionProfileCatalog } from '@itphx/synth-core';
 import { createProjectRoutes, createProjectAccess } from '../routes/projects.js';
@@ -226,7 +228,23 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
   // Projects routes
   // ADR-140 Ф2: хаб подписок — при смене состояния доступа к проекту
   // пересчитываются подписки уже подключённых клиентов (WS/SSE).
-  app.route('/api/v2/projects', createProjectRoutes(auth, projectStore, sessionManager, config.workspacesRoot, mcpManager, skillService, settingsStore, mcpRegistryStore, deps.worktreeService, eventBus, executionProfiles, browserProfiles, securityAudit, eventHub, profilesStore, mcpChangedPublisher(eventBus)));
+  app.route('/api/v2/projects', createProjectRoutes(auth, projectStore, sessionManager, config.workspacesRoot, mcpManager, skillService, settingsStore, mcpRegistryStore, deps.worktreeService, eventBus, executionProfiles, browserProfiles, securityAudit, eventHub, profilesStore, mcpChangedPublisher(eventBus),
+    // PROP-145 (шаг 2a): включение MCP-записи в проект делает проект
+    // потребителем её секрета — проверка швом `canUseSecret` (правило — в core).
+    createMcpSecretGuard({
+      secrets: deps.storageContext.secrets,
+      registry: mcpRegistryStore,
+      resolvePrincipal: (c) => {
+        const user = c.get('user') as { id?: string; roles?: string[] } | undefined;
+        return { userId: user?.id ?? '', roles: user?.roles ?? [] };
+      },
+      canEditProject: async (c, projectId) => {
+        const user = c.get('user') as { id?: string } | undefined;
+        if (!user?.id) return false;
+        const project = await projectStore.load(projectId);
+        return project ? projectAccess.canEditProjectContent(c as never, project, user.id) : false;
+      },
+    })));
 
   // PROP-054: точечные операции плана проекта (`/projects/:id/plan*`) —
   // core-фабрика, RBAC — те же правила проекта (чтение — право чтения,
@@ -1371,6 +1389,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     // ADR-105 (Ф3): порт слоя внешних доступов — право привязать доступ
     // к коннектору проверяется на границе (инвариант 16).
     credentials: deps.storageContext.externalCredentials,
+    // PROP-145 (шаг 2a): порт секретов — право использовать секрет vault,
+    // на который ссылается запись (`auth.kind: 'secret'`), проверяется на границе.
+    secrets: deps.storageContext.secrets,
     // ADR-105 (Ф3): проектный доступ привязывает участник проекта с правом
     // изменения содержимого (OWNER/EDITOR + LEAD/ADMIN; VIEWER — нет).
     canEditProject: async (c, projectId) => {

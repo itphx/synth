@@ -57,6 +57,7 @@ import { DEFAULT_AGENT_ID, resolveAgentRoleAlias } from './agents/index.js';
 import type { McpManager } from './mcp/manager.js';
 import type { RemoteBackendClient } from '../remote/client.js';
 import type { McpRegistryRepository } from '../storage/ports/mcp-registry-repository.js';
+import type { VaultSecretRepository } from '../storage/ports/vault-secret-repository.js';
 import type { DocumentRepository } from '../storage/ports/document-repository.js';
 import type { InstanceRuntimeMeta } from './instance/meta.js';
 import { attachExecutorMcpFromDescriptor } from './mcp/executor-mcp-source.js';
@@ -800,6 +801,12 @@ export interface OrchestratorOptions {
    */
   mcpRegistry?: McpRegistryRepository;
   /**
+   * PROP-145 (шаг 2a): порт секретов vault — write-тулы `synth_mcp_add`/
+   * `synth_mcp_update` проверяют право использовать секрет (`auth.kind:'secret'`).
+   * Не задан — тулы вернут понятную ошибку зависимостей.
+   */
+  vaultSecrets?: VaultSecretRepository;
+  /**
    * Workstream A1: эффективная сетевая политика MCP (ADR-071 §2.3.1) — читается
    * на каждый вызов (runtime-настройка), без копирования в снимок.
    */
@@ -1462,6 +1469,8 @@ export class ChatOrchestrator {
   private readonly _getRemoteClient: (() => RemoteBackendClient | null) | null;
   /** Workstream A1: реестр MCP и снимок инстанса для read-only тулов. */
   private readonly _mcpRegistry: McpRegistryRepository | null;
+  /** PROP-145: порт секретов vault для write-тулов реестра MCP. */
+  private readonly _vaultSecrets: VaultSecretRepository | null;
   private readonly _getMcpNetworkPolicy: (() => Promise<McpNetworkPolicy | undefined>) | null;
   private readonly _instanceMeta: InstanceRuntimeMeta | null;
   private readonly _cancellationTokens = new Map<string, CancellationToken>();
@@ -2132,6 +2141,7 @@ export class ChatOrchestrator {
     this._mcpManager = options.mcpManager ?? null;
     this._getRemoteClient = options.getRemoteClient ?? null;
     this._mcpRegistry = options.mcpRegistry ?? null;
+    this._vaultSecrets = options.vaultSecrets ?? null;
     this._getMcpNetworkPolicy = options.getMcpNetworkPolicy ?? null;
     this._instanceMeta = options.instanceMeta ?? null;
     this._routerConfig = options.routerConfig ?? null;
@@ -8053,6 +8063,7 @@ export class ChatOrchestrator {
                   mcpManager: this._mcpManager ?? undefined,
                   getRemoteClient: this._getRemoteClient ?? undefined,
                   mcpRegistry: this._mcpRegistry ?? undefined,
+                  vaultSecrets: this._vaultSecrets ?? undefined,
                   getMcpNetworkPolicy: this._getMcpNetworkPolicy ?? undefined,
                   instanceMeta: this._instanceMeta ?? undefined,
                   resolveMcpServers: () => this.resolveMcpServers(session),

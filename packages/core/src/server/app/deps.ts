@@ -137,6 +137,8 @@ import {
   OAuthProviderRegistry,
   registerOAuthProvidersFromConfig,
   createRepositoryCredentialSource,
+  // PROP-145 (шаг 2a): подстановка секрета vault в MCP-транспорт.
+  createVaultMcpSecretSource,
   // ADR-101 (Э5): движок пайплайнов, исполнители шагов, обработчики выходов.
   PipelineEngine,
   // ADR-101: реестр активных прогонов (soft-lock + отмена) — общий экземпляр
@@ -762,6 +764,17 @@ export async function createStandaloneDeps(
       },
       // ADR-105 (Ф4): подстановка токена в транспорт журналируется (`use`).
       audit: storageContext.credentialAudit,
+    }),
+  );
+
+  // PROP-145 (шаг 2a): коннекторы с `auth.kind='secret'` авторизуются секретом
+  // vault — значение подставляется в рантайм-транспорт (в реестре остаётся
+  // ссылка), подстановка журналируется в security-аудит (`scope:'mcp'`,
+  // `action:'use'`) без значения.
+  mcpManager.setSecretSource(
+    createVaultMcpSecretSource({
+      secrets: storageContext.secrets,
+      audit: storageContext.securityAudit,
     }),
   );
 
@@ -2154,6 +2167,9 @@ export async function createStandaloneDeps(
     // Workstream A1: реестр MCP и снимок инстанса — read-only тулы
     // `synth_info`/`synth_mcp_list`/`synth_mcp_test`. Политика читается live.
     mcpRegistry: mcpRegistryStore,
+    // PROP-145 (шаг 2a): порт секретов — `synth_mcp_add`/`synth_mcp_update`
+    // проверяют право использовать секрет vault (`auth.kind: 'secret'`).
+    vaultSecrets: storageContext.secrets,
     getMcpNetworkPolicy: () => egressResolver.resolveMcp(),
     instanceMeta,
     // Workstream A1: гибрид — read-only merge проектов/сессий в тулах.

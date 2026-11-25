@@ -36,6 +36,9 @@ import { RemoteError } from '../../remote/types.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
 import type { WorktreeService, WorktreeUpdateDetail } from '../../engine/worktree/service.js';
 import type { McpChangedHook } from '../../events/mcp-events.js';
+// PROP-145: граница «секрет vault для MCP-записи» — тип guard'а без привязки
+// фабрики проектов к портам секретов/реестра (тип-онли импорт).
+import type { McpSecretGuard as McpSecretGuardLike } from '../mcp-secret-guard.js';
 import { isWorktreeError, worktreeErrorHttpStatus } from '../../engine/worktree/errors.js';
 import { worktreeCreateSchema, worktreePruneSchema } from '@itphx/synth-shared';
 
@@ -227,6 +230,19 @@ export interface ProjectRoutesOptions {
    * projectId }`. Не задан — поведение прежнее (тесты, сторонние потребители).
    */
   onMcpChanged?: McpChangedHook;
+  /**
+   * PROP-145 (шаг 2a): граница «секрет vault, на который ссылается
+   * включаемая MCP-запись, доступен запросившему».
+   *
+   * `GET/PUT /:id/mcp` включает серверы в проект: если запись ссылается на
+   * секрет (`auth.kind: 'secret'`), проект становится его потребителем —
+   * правило проверяется тем же швом `canUseSecret`, что при создании записи
+   * (`server/mcp-secret-guard.ts`), а не отдельной копией правила.
+   *
+   * Не задан — проверка не выполняется (тесты, встраивание без слоя секретов).
+   * Точка сборки передаёт guard всегда, когда подключён порт секретов.
+   */
+  mcpSecretGuard?: McpSecretGuardLike;
   /**
    * PROP-133 §3.1: аудит изменения состояния доступа (`members`/
    * `group_members`/`everyone_role`) — запись «кто, что, было/стало».
@@ -769,6 +785,28 @@ export function createProjectRoutes(
           return c.json({
             error: { code: 'VALIDATION_ERROR', message: `MCP-сервер "${name}" не найден` },
           }, 400);
+        }
+      }
+
+      // PROP-145: включение записи в проект делает проект потребителем её
+      // секрета — право проверяется тем же швом, что при создании записи
+      // (instance-секрет без ADMIN/LEAD, чужой проектный секрет, `hash` →
+      // отказ). Проверка до записи: частичных включений не бывает.
+      if (opts.mcpSecretGuard) {
+        const secretViolation = await opts.mcpSecretGuard.checkServers(
+          c,
+          project.id,
+          [...(parsed.data.enabled ?? []), ...(parsed.data.defaultOn ?? [])],
+        );
+        if (secretViolation) {
+          const status = secretViolation.code === 'MCP_SECRET_NOT_FOUND' ? 404 : 403;
+          return c.json({
+            error: {
+              code: secretViolation.code,
+              message: secretViolation.message,
+              ...(secretViolation.reason ? { reason: secretViolation.reason } : {}),
+            },
+          }, status);
         }
       }
 

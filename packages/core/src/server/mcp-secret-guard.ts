@@ -1,0 +1,236 @@
+/**
+ * PROP-145 (шаг 2a): граница «секрет vault, на который ссылается MCP-запись,
+ * доступен запросившему».
+ *
+ * Проверка живёт **на границе** (инвариант 16), а не в обработчиках: правило
+ * решения — шов `canUseSecret` (`security/can-use-secret.ts`), здесь — только
+ * чтение метаданных секрета из порта, вызов шва и маппинг решения в машинный код
+ * ответа. Тот же модуль использует проектный роут (`PUT /projects/:id/mcp`),
+ * чтобы правило включения записи в проект не расходилось с правилом её создания.
+ *
+ * Коды ответа (PROP-145):
+ * - `MCP_SECRET_NOT_FOUND` — ссылка ведёт в несуществующую запись (404);
+ * - `MCP_SECRET_FORBIDDEN` — отказ `canUseSecret` (`no_grant`/`revoked`/`expired`),
+ *   точная причина — в `error.reason`;
+ * - `MCP_SECRET_SCOPE_MISMATCH` — скоуп секрета не совпадает со скоупом записи
+ *   (instance-запись ↔ проектный секрет, проектная ↔ чужой проект);
+ * - `MCP_SECRET_KIND_UNSUPPORTED` — материал необратим/непригоден
+ *   (`hash_not_usable`): подставить его в транспорт нельзя.
+ *
+ * Значения секрета нигде не читаются: решение принимается по метаданным
+ * (`VaultSecretMeta`), поэтому guard не может утечь значением.
+ */
+import type { Context } from 'hono';
+import type { McpServerConfig } from '@itphx/synth-shared';
+import {
+  MCP_SECRET_FORBIDDEN,
+  MCP_SECRET_KIND_UNSUPPORTED,
+  MCP_SECRET_NOT_FOUND,
+  MCP_SECRET_SCOPE_MISMATCH,
+  mcpSecretForbiddenMessage,
+  mcpSecretKindUnsupportedMessage,
+  mcpSecretNotFoundMessage,
+  mcpSecretScopeMismatchMessage,
+  resolveMcpSecretAuthRef,
+} from '@itphx/synth-shared';
+import {
+  canUseSecret,
+  type SecretAccessDeps,
+  type SecretConsumer,
+  type SecretPrincipal,
+  type SecretUseDenyCode,
+} from '../security/can-use-secret.js';
+import type { VaultSecretRepository } from '../storage/ports/vault-secret-repository.js';
+import type { McpRegistryRepository } from '../storage/ports/mcp-registry-repository.js';
+
+/** Нарушение права использования секрета: машинный код + текст для оператора. */
+export interface McpSecretViolation {
+  /** Машинный код (`MCP_SECRET_*`). */
+  code: string;
+  /** Пояснение без значения секрета. */
+  message: string;
+  /** Код решения `canUseSecret` — уточняет причину отказа. */
+  reason?: string;
+}
+
+/** Сообщения (core — литералы, backend может передать i18n). */
+export interface McpSecretGuardMessages {
+  forbidden: (c: Context, reason: string) => string;
+  notFound: (c: Context, secretId: string) => string;
+  unsupported: (c: Context, kind: string) => string;
+  scopeMismatch: (c: Context) => string;
+}
+
+export interface McpSecretGuardOptions {
+  /**
+   * Порт секретов (ADR-096). Не задан — проверить право нечем → отказ
+   * (fail-closed): запись со ссылкой на секрет не создаётся.
+   */
+  secrets?: VaultSecretRepository;
+  /** Реестр MCP: нужен проверке «какие секреты используют включаемые записи». */
+  registry?: McpRegistryRepository;
+  /** Принципал запроса (для service-key — синтетический `service:<keyId>`). */
+  resolvePrincipal: (c: Context) => SecretPrincipal;
+  /**
+   * Право **изменять содержимое** проекта (`OWNER`/`EDITOR`, а также
+   * `LEAD`/`ADMIN`) — тот же резолвер, что у проектных записей реестра.
+   * Не задан — проектный секрет использовать нельзя (fail-closed).
+   */
+  canEditProject?: (c: Context, projectId: string) => boolean | Promise<boolean>;
+  /** Сообщения об отказе. */
+  messages?: Partial<McpSecretGuardMessages>;
+}
+
+/** Публичная поверхность guard'а: конфиг записи + включение записей в проект. */
+export interface McpSecretGuard {
+  /**
+   * Ссылка `auth.kind='secret'` в конфиге записи: право использовать секрет у
+   * запросившего. `previousSecretId` — ссылка, уже сохранённая в записи
+   * (право проверено при первой записи; повторная правка того же секрета
+   * проверку не требует).
+   */
+  checkConfig(
+    c: Context,
+    config: McpServerConfig | null | undefined,
+    consumer: SecretConsumer,
+    previousSecretId?: string,
+  ): Promise<McpSecretViolation | null>;
+  /**
+   * Включение MCP-записей в проект (`PUT /projects/:id/mcp`): у каждой
+   * включаемой записи со ссылкой на секрет право проверяется тем же швом,
+   * потребитель — проект.
+   */
+  checkServers(
+    c: Context,
+    projectId: string,
+    names: readonly string[],
+  ): Promise<McpSecretViolation | null>;
+}
+
+const DEFAULT_MESSAGES: McpSecretGuardMessages = {
+  forbidden: (_c, reason) => mcpSecretForbiddenMessage(reason),
+  notFound: (_c, secretId) => mcpSecretNotFoundMessage(secretId),
+  unsupported: (_c, kind) => mcpSecretKindUnsupportedMessage(kind),
+  scopeMismatch: () => mcpSecretScopeMismatchMessage(),
+};
+
+/**
+ * Маппинг решения шва в машинный код ответа (PROP-145).
+ *
+ * `scope_mismatch`/`hash_not_usable` несут собственные коды: для оператора это
+ * разные починки (перепривязать ссылку ↔ выбрать другой вид секрета).
+ */
+function violationCode(reason: SecretUseDenyCode | undefined): string {
+  if (reason === 'scope_mismatch') return MCP_SECRET_SCOPE_MISMATCH;
+  if (reason === 'hash_not_usable') return MCP_SECRET_KIND_UNSUPPORTED;
+  return MCP_SECRET_FORBIDDEN;
+}
+
+/** Сообщение по коду решения (текст без значения секрета). */
+function violationMessage(
+  c: Context,
+  messages: McpSecretGuardMessages,
+  reason: SecretUseDenyCode,
+  kind: string,
+): string {
+  if (reason === 'scope_mismatch') return messages.scopeMismatch(c);
+  if (reason === 'hash_not_usable') return messages.unsupported(c, kind);
+  return messages.forbidden(c, reason);
+}
+
+/**
+ * Создать границу «секрет vault для MCP-записи».
+ *
+ * Побочных эффектов нет: только чтение метаданных секрета через порт.
+ */
+export function createMcpSecretGuard(opts: McpSecretGuardOptions): McpSecretGuard {
+  const messages: McpSecretGuardMessages = { ...DEFAULT_MESSAGES, ...opts.messages };
+
+  /**
+   * Резолвер права под конкретный запрос: `canUseSecret` знает только
+   * `(projectId, userId)`, а RBAC-backend проверяет право по `Context`
+   * (роли/скоупы запроса). Не задан — проектный секрет использовать нельзя
+   * (fail-closed).
+   */
+  const accessDeps = (c: Context): SecretAccessDeps => ({
+    canEditProject: async (projectId: string): Promise<boolean> => {
+      if (!opts.canEditProject) return false;
+      return !!(await opts.canEditProject(c, projectId));
+    },
+  });
+
+  const checkConfig = async (
+    c: Context,
+    config: McpServerConfig | null | undefined,
+    consumer: SecretConsumer,
+    previousSecretId?: string,
+  ): Promise<McpSecretViolation | null> => {
+    if (config?.auth?.kind !== 'secret') return null;
+    const ref = resolveMcpSecretAuthRef(config.auth);
+    // Схема конфигуратора не пропускает пустой `secretId`; для прочих
+    // потребителей — «ссылки нет, проверять нечего».
+    if (!ref) return null;
+    if (previousSecretId !== undefined && previousSecretId === ref.secretId) return null;
+    if (!opts.secrets) {
+      return {
+        code: MCP_SECRET_FORBIDDEN,
+        message: messages.forbidden(c, 'no_grant'),
+        reason: 'no_grant',
+      };
+    }
+
+    const meta = await opts.secrets.get(
+      { scope: ref.scope, projectId: ref.projectId ?? '' },
+      ref.secretId,
+    );
+    if (!meta) {
+      return { code: MCP_SECRET_NOT_FOUND, message: messages.notFound(c, ref.secretId) };
+    }
+
+    let decision;
+    try {
+      decision = await canUseSecret(
+        {
+          principal: opts.resolvePrincipal(c),
+          consumer,
+          secret: meta,
+          purpose: 'mcp',
+        },
+        accessDeps(c),
+      );
+    } catch {
+      // Резолвер права упал (RBAC недоступен) — отказ, а не «повезло».
+      return {
+        code: MCP_SECRET_FORBIDDEN,
+        message: messages.forbidden(c, 'no_grant'),
+        reason: 'no_grant',
+      };
+    }
+
+    if (decision.allowed) return null;
+    const reason = decision.code ?? 'no_grant';
+    return {
+      code: violationCode(reason),
+      message: violationMessage(c, messages, reason, meta.kind),
+      reason,
+    };
+  };
+
+  return {
+    checkConfig,
+    async checkServers(c, projectId, names) {
+      if (!opts.registry || !opts.secrets || names.length === 0) return null;
+      const entries = await opts.registry.list();
+      const consumer: SecretConsumer = { scope: 'project', projectId };
+      for (const name of names) {
+        const entry = entries.find((candidate) => candidate.name === name);
+        // Неизвестные/невидимые имена валидируются выше по роуту — здесь только
+        // записи, реально включаемые в проект.
+        if (!entry) continue;
+        const violation = await checkConfig(c, entry.config, consumer);
+        if (violation) return violation;
+      }
+      return null;
+    },
+  };
+}

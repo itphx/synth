@@ -62,6 +62,8 @@ import {
   // ADR-105 (Ф3): источник access-токена для MCP-коннекторов + OAuth-сервис.
   OAuthCredentialService, OAuthProviderRegistry, registerOAuthProvidersFromConfig,
   createRepositoryCredentialSource,
+  // PROP-145 (шаг 2a): подстановка секрета vault в MCP-транспорт.
+  createVaultMcpSecretSource,
   SkillService, resolveProjectSkillSeed,
   CommandService,
   SnippetService,
@@ -645,6 +647,16 @@ export async function createBackendDeps(
       },
       // ADR-105 (Ф4): подстановка токена в транспорт журналируется (`use`).
       audit: storageContext.credentialAudit,
+    }),
+  );
+
+  // PROP-145 (шаг 2a): коннекторы с `auth.kind='secret'` авторизуются секретом
+  // vault — значение подставляется в рантайм-транспорт (в реестре — ссылка),
+  // подстановка журналируется в security-аудит (`scope:'mcp'`, `action:'use'`).
+  mcpManager.setSecretSource(
+    createVaultMcpSecretSource({
+      secrets: storageContext.secrets,
+      audit: storageContext.securityAudit,
     }),
   );
 
@@ -1957,6 +1969,9 @@ export async function createBackendDeps(
     // Workstream A1: реестр MCP и снимок инстанса — read-only тулы
     // `synth_info`/`synth_mcp_list`/`synth_mcp_test`. Политика читается live.
     mcpRegistry: mcpRegistryStore,
+    // PROP-145 (шаг 2a): порт секретов — `synth_mcp_add`/`synth_mcp_update`
+    // проверяют право использовать секрет vault (`auth.kind: 'secret'`).
+    vaultSecrets: storageContext.secrets,
     getMcpNetworkPolicy: () => egressResolver.resolveMcp(),
     instanceMeta,
     projectStore,

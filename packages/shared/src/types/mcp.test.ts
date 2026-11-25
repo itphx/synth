@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_MCP_NETWORK_POLICY,
   DEFAULT_MCP_PRIVATE_CIDRS,
+  FORBIDDEN_MCP_SECRET_HEADERS,
   MCP_INSTANCE_SCOPE_FORBIDDEN,
   MCP_LEGACY_USER_ORIGIN,
   MCP_PROJECT_SCOPE_REQUIRED,
@@ -10,16 +11,33 @@ import {
   MCP_REGISTRY_ORIGINS,
   MCP_REGISTRY_SCHEMA_VERSION,
   MCP_SCOPE_IMMUTABLE,
+  MCP_SECRET_FORBIDDEN,
+  MCP_SECRET_HEADER_ERROR_CODE,
+  MCP_SECRET_KIND_UNSUPPORTED,
+  MCP_SECRET_NOT_FOUND,
+  MCP_SECRET_SCOPE_MISMATCH,
+  MCP_SECRET_SCOPE_REQUIRED,
+  MCP_SECRET_SUPPORTED_KINDS,
+  findForbiddenMcpSecretHeaders,
   findMcpScopeViolation,
   findRedactedMcpEnvKeys,
   isMcpProjectEntry,
+  isMcpSecretSupportedKind,
   isRedactedMcpValue,
   mcpScopeImmutableMessage,
+  mcpSecretForbiddenMessage,
+  mcpSecretHeaderErrorMessage,
+  mcpSecretKindUnsupportedMessage,
+  mcpSecretNotFoundMessage,
+  mcpSecretScopeMismatchMessage,
+  mcpSecretScopeRequiredMessage,
   normalizeMcpRegistryEntry,
   redactMcpServerConfigSecrets,
+  resolveMcpSecretAuthRef,
   resolveMcpServerConfigEnvMasks,
   type McpRegistryEntryLike,
 } from './mcp.js';
+import { mcpServerConfigSchema } from '../config/types.js';
 
 /**
  * Канонический список заблокированных диапазонов (ADR-099, аудит egress):
@@ -284,5 +302,168 @@ describe('маскирование секретов config.env', () => {
     expect(resolveMcpServerConfigEnvMasks(plain, { env: secret }).config).toBe(plain);
     const noEnv = { type: 'stdio' as const };
     expect(resolveMcpServerConfigEnvMasks(noEnv, { env: secret }).config).toBe(noEnv);
+  });
+});
+
+/**
+ * PROP-145 (шаг 2a): ссылка MCP-коннектора на секрет vault.
+ *
+ * Коннектор не хранит значение: в реестре только ссылка
+ * `{ kind: 'secret', secretId, scope?, projectId? }`. Разбор ссылки и набор
+ * поддерживаемых видов — общий контракт (shared), поэтому проверяются здесь, а
+ * не в каждом потребителе (core/backend/UI).
+ */
+describe('PROP-145: ссылка на секрет vault', () => {
+  describe('resolveMcpSecretAuthRef', () => {
+    it('scope по умолчанию — instance, projectId отсутствует', () => {
+      expect(resolveMcpSecretAuthRef({ secretId: 'sec_1' })).toEqual({
+        secretId: 'sec_1',
+        scope: 'instance',
+        projectId: null,
+      });
+    });
+
+    it('явный scope instance + projectId → projectId отбрасывается (скоуп не проектный)', () => {
+      expect(resolveMcpSecretAuthRef({ secretId: 'sec_1', scope: 'instance', projectId: 'p1' })).toEqual({
+        secretId: 'sec_1',
+        scope: 'instance',
+        projectId: null,
+      });
+    });
+
+    it('scope project с projectId → проектная ссылка', () => {
+      expect(
+        resolveMcpSecretAuthRef({ secretId: 'sec_1', scope: 'project', projectId: 'p1' }),
+      ).toEqual({ secretId: 'sec_1', scope: 'project', projectId: 'p1' });
+    });
+
+    it('scope project без projectId → projectId: null (роут отдаёт MCP_SECRET_SCOPE_REQUIRED)', () => {
+      expect(resolveMcpSecretAuthRef({ secretId: 'sec_1', scope: 'project' })).toEqual({
+        secretId: 'sec_1',
+        scope: 'project',
+        projectId: null,
+      });
+      expect(
+        resolveMcpSecretAuthRef({ secretId: 'sec_1', scope: 'project', projectId: '  ' }),
+      ).toEqual({ secretId: 'sec_1', scope: 'project', projectId: null });
+    });
+
+    it('неизвестный scope трактуется как instance (fail-closed к общему скоупу)', () => {
+      expect(resolveMcpSecretAuthRef({ secretId: 'sec_1', scope: 'user' })).toEqual({
+        secretId: 'sec_1',
+        scope: 'instance',
+        projectId: null,
+      });
+    });
+
+    it('secretId обрезается по краям', () => {
+      expect(resolveMcpSecretAuthRef({ secretId: '  sec_1  ' })?.secretId).toBe('sec_1');
+    });
+
+    it('ссылки нет → null (пустой secretId, отсутствие полей, null/undefined)', () => {
+      expect(resolveMcpSecretAuthRef({ secretId: '' })).toBeNull();
+      expect(resolveMcpSecretAuthRef({ secretId: '   ' })).toBeNull();
+      expect(resolveMcpSecretAuthRef({})).toBeNull();
+      expect(resolveMcpSecretAuthRef({ secretId: 42 })).toBeNull();
+      expect(resolveMcpSecretAuthRef(null)).toBeNull();
+      expect(resolveMcpSecretAuthRef(undefined)).toBeNull();
+    });
+  });
+
+  describe('isMcpSecretSupportedKind', () => {
+    it('шаг 2a подставляет token и basic', () => {
+      expect(MCP_SECRET_SUPPORTED_KINDS).toEqual(['token', 'basic']);
+      expect(isMcpSecretSupportedKind('token')).toBe(true);
+      expect(isMcpSecretSupportedKind('basic')).toBe(true);
+    });
+
+    it('остальные виды — отдельные шаги PROP-145 (не поддержаны)', () => {
+      for (const kind of ['oauth2', 'dsn', 'pem', 'keypair', 'hash', '', 'TOKEN', 'unknown']) {
+        expect(isMcpSecretSupportedKind(kind), kind).toBe(false);
+      }
+    });
+  });
+
+  describe('машинные коды и тексты ошибок', () => {
+    it('коды MCP_SECRET_* различимы и не пустые', () => {
+      const codes = [
+        MCP_SECRET_NOT_FOUND,
+        MCP_SECRET_FORBIDDEN,
+        MCP_SECRET_KIND_UNSUPPORTED,
+        MCP_SECRET_SCOPE_REQUIRED,
+        MCP_SECRET_SCOPE_MISMATCH,
+      ];
+      expect(new Set(codes).size).toBe(codes.length);
+      for (const code of codes) expect(code).toMatch(/^MCP_SECRET_[A-Z_]+$/);
+      // Регрессия ADR-105: код «plaintext-заголовок» не переиспользован.
+      expect(codes).not.toContain(MCP_SECRET_HEADER_ERROR_CODE);
+    });
+
+    it('тексты ошибок не несут значения секрета и называют причину', () => {
+      expect(mcpSecretNotFoundMessage('sec_1')).toContain('sec_1');
+      expect(mcpSecretForbiddenMessage('expired')).toContain('expired');
+      expect(mcpSecretKindUnsupportedMessage('dsn')).toContain('dsn');
+      expect(mcpSecretKindUnsupportedMessage('dsn')).toContain('token и basic');
+      expect(mcpSecretScopeMismatchMessage()).toContain('instance-запись');
+      expect(mcpSecretScopeRequiredMessage()).toContain(MCP_SECRET_SCOPE_REQUIRED);
+      expect(mcpSecretScopeRequiredMessage()).toContain('projectId');
+    });
+
+    it('схема конфига: project-ссылка без projectId отвергается кодом MCP_SECRET_SCOPE_REQUIRED', () => {
+      const parsed = mcpServerConfigSchema.safeParse({
+        type: 'http',
+        url: 'http://93.184.216.34/mcp',
+        auth: { kind: 'secret', secretId: 'sec_1', scope: 'project' },
+      });
+      expect(parsed.success).toBe(false);
+      const messages = (parsed.error?.issues ?? []).map((issue) => issue.message).join('\n');
+      expect(messages).toContain(MCP_SECRET_SCOPE_REQUIRED);
+
+      // Корректная проектная ссылка проходит.
+      expect(
+        mcpServerConfigSchema.safeParse({
+          type: 'http',
+          url: 'http://93.184.216.34/mcp',
+          auth: { kind: 'secret', secretId: 'sec_1', scope: 'project', projectId: 'p1' },
+        }).success,
+      ).toBe(true);
+      // instance-ссылка с projectId — ошибка конфигурации (скоуп не проектный).
+      expect(
+        mcpServerConfigSchema.safeParse({
+          type: 'http',
+          url: 'http://93.184.216.34/mcp',
+          auth: { kind: 'secret', secretId: 'sec_1', projectId: 'p1' },
+        }).success,
+      ).toBe(false);
+    });
+  });
+
+  describe('запрет plaintext-секретных заголовков не ослаблен (ADR-105)', () => {
+    it('список запрещённых заголовков не сузился', () => {
+      expect([...FORBIDDEN_MCP_SECRET_HEADERS].sort()).toEqual([
+        'authorization',
+        'cookie',
+        'proxy-authorization',
+        'x-api-key',
+      ]);
+    });
+
+    it('поиск регистронезависим, возвращает исходные имена и не трогает прочие', () => {
+      expect(findForbiddenMcpSecretHeaders({ Authorization: 'Bearer x' })).toEqual(['Authorization']);
+      expect(findForbiddenMcpSecretHeaders({ 'X-Api-Key': 'k' })).toEqual(['X-Api-Key']);
+      expect(findForbiddenMcpSecretHeaders({ ' authorizATION ': 'x' })).toEqual([' authorizATION ']);
+      expect(findForbiddenMcpSecretHeaders({ 'X-Tenant': 't', Cookie: 'c' })).toEqual(['Cookie']);
+      expect(findForbiddenMcpSecretHeaders({ 'X-Tenant': 't' })).toEqual([]);
+      expect(findForbiddenMcpSecretHeaders(null)).toEqual([]);
+      expect(findForbiddenMcpSecretHeaders(undefined)).toEqual([]);
+      expect(findForbiddenMcpSecretHeaders({})).toEqual([]);
+    });
+
+    it('текст ошибки несёт только имена заголовков', () => {
+      const message = mcpSecretHeaderErrorMessage(['Authorization', 'X-Api-Key']);
+      expect(message).toContain('Authorization');
+      expect(message).toContain('X-Api-Key');
+      expect(message).toContain("auth.kind='credential'");
+    });
   });
 });

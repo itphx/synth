@@ -154,9 +154,12 @@ export type SecurityAuditScope = (typeof SECURITY_AUDIT_SCOPES)[number];
  *   подтверждения = одна запись `allow`/`deny` с `after.granted`;
  * - `revoke` — снятие сессионного allow-правила (кнопка «Удалить» в
  *   «Сессионных одобрениях»);
- * - `update`/`reset` — правка/сброс правил инстанса.
+ * - `update`/`reset` — правка/сброс правил инстанса;
+ * - `use` — **использование** секрета потребителем (`scope:'mcp'`, PROP-145):
+ *   подстановка значения vault в рантайм-транспорт коннектора. В записи —
+ *   только id секрета, имя коннектора и исход; значения секрета нет.
  */
-export const SECURITY_AUDIT_ACTIONS = ['update', 'reset', 'grant', 'revoke', 'create', 'remove', 'fire', 'move', 'allow', 'deny'] as const;
+export const SECURITY_AUDIT_ACTIONS = ['update', 'reset', 'grant', 'revoke', 'create', 'remove', 'fire', 'move', 'allow', 'deny', 'use'] as const;
 export type SecurityAuditAction = (typeof SECURITY_AUDIT_ACTIONS)[number];
 
 /**

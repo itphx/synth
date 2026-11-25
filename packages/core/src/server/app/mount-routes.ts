@@ -123,6 +123,7 @@ import { MemoryProviderUnavailableError } from '../routes/memory.js';
 import { resolvePluginServerPolicy } from '../../engine/plugins/hybrid-policy.js';
 import { resolveProjectSkillSeed } from '../../engine/skills/seed.js';
 import { syncMcpManagerFromRegistry } from '../../engine/mcp/manager-sync.js';
+import { createMcpSecretGuard } from '../mcp-secret-guard.js';
 import { mergeMcpSeedDefaults } from './remote-mcp-seed.js';
 import { mergeLlmGatewayConfig, mergeSecurityConfig, mergePluginsConfig } from '../../storage/runtime-settings.js';
 import type { DefaultModelPair } from '../../storage/runtime-settings.js';
@@ -412,6 +413,18 @@ export function mountStandaloneRoutes(
     // ADR-071 §2.4: MCP-скоуп проекта изменился (`PUT /:id/mcp`) — инстансное
     // `mcp.updated` со `scope: 'project'` (панели MCP перечитывают состав).
     onMcpChanged: mcpChangedPublisher(eventBus),
+    // PROP-145 (шаг 2a): включение MCP-записи в проект делает проект
+    // потребителем её секрета — проверка тем же швом `canUseSecret`, что у
+    // реестра (standalone: единственный пользователь — ADMIN, инвариант 19).
+    mcpSecretGuard: createMcpSecretGuard({
+      secrets: deps.storageContext.secrets,
+      registry: deps.mcpRegistryStore,
+      resolvePrincipal: (c) => {
+        const user = c.get('user') as { id?: string; roles?: string[] } | undefined;
+        return { userId: user?.id ?? LOCAL_USER_ID, roles: user?.roles ?? ['ADMIN'] };
+      },
+      canEditProject: async () => true,
+    }),
     onProjectChanged: publishProjectChange,
     // ADR-071 §2.4 / ADR-126 §11: сид скоупа нового проекта (снимок дефолтов).
     // PROP-125 §2: к локальным дефолтам добавляются серверные (гибрид) —
@@ -1164,6 +1177,9 @@ export function mountStandaloneRoutes(
       // ADR-105 (Ф3): порт слоя внешних доступов — право привязать доступ к
       // коннектору проверяется на границе (инвариант 16).
       credentials: deps.storageContext.externalCredentials,
+      // PROP-145 (шаг 2a): порт секретов — право использовать секрет vault,
+      // на который ссылается запись (`auth.kind: 'secret'`), проверяется на границе.
+      secrets: deps.storageContext.secrets,
       // Standalone — single-user инстанс (ADR-079): право участника проекта
       // не сужается (единственный владелец — локальный пользователь).
       canEditProject: async () => true,

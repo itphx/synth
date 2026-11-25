@@ -9,6 +9,8 @@ import { createProjectRoutes as createCoreProjectRoutes, resolveProjectSkillSeed
 import type { ExecutionProfileCatalog } from '@itphx/synth-core';
 // ADR-071 §2.4: хук «MCP-скоуп проекта изменился» — тот же шов, что у роутов реестра.
 import type { McpChangedHook } from '@itphx/synth-core';
+// PROP-145 (шаг 2a): граница «секрет vault включаемой MCP-записи».
+import type { McpSecretGuard } from '@itphx/synth-core';
 // ADR-114: сервис worktree — контур `/projects/:id/worktrees*`.
 import type { WorktreeService } from '@itphx/synth-core';
 import type { EventHub } from '../events/hub.js';
@@ -152,6 +154,12 @@ export function createProjectRoutes(
    * Не задан — поведение прежнее.
    */
   onMcpChanged?: McpChangedHook,
+  /**
+   * PROP-145 (шаг 2a): граница «секрет vault включаемой MCP-записи доступен
+   * запросившему» — тот же guard, что у реестра MCP (`createMcpSecretGuard`).
+   * Не задан — проверки нет (встраивание без слоя секретов).
+   */
+  mcpSecretGuard?: McpSecretGuard,
 ): Hono {
   const { canManageProject, canEditProjectContent, canReadProject } = createProjectAccess(kit);
 
@@ -279,6 +287,9 @@ export function createProjectRoutes(
       ...(securityAudit ? { securityAudit } : {}),
       // ADR-071 §2.4: MCP-скоуп проекта изменился — `mcp.updated` (инстансный канал).
       ...(onMcpChanged ? { onMcpChanged } : {}),
+      // PROP-145 (шаг 2a): включение MCP-записи в проект проверяет право на её
+      // секрет — та же граница, что у реестра MCP.
+      ...(mcpSecretGuard ? { mcpSecretGuard } : {}),
     },
   );
 }

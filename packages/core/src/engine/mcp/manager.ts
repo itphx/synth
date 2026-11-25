@@ -6,6 +6,8 @@ import type { ToolContext, ToolResult, ToolAttachmentRef } from '@itphx/synth-sh
 import { McpClient, type McpClientLike, type McpToolResult } from './client.js';
 import type { AttachmentService } from '../attachments/service.js';
 import type { McpCredentialSource } from './credential-auth.js';
+import type { McpSecretSource } from './secret-auth.js';
+import type { SecretConsumer } from '../../security/can-use-secret.js';
 import type { ExecutorMcpSource } from './executor-mcp-source.js';
 import type { RemoteMcpSource } from './remote-mcp-source.js';
 import { evaluateMcpNetworkAccess, hostFromUrl, isHttpMcpConfig } from './network-policy.js';
@@ -178,6 +180,12 @@ export class McpManager {
    * с `auth: { kind: 'credential' }` (подстановка в транспорт).
    */
   private _credentialSource: McpCredentialSource | undefined;
+  /**
+   * PROP-145 (шаг 2a): источник секрета vault — для коннекторов с
+   * `auth: { kind: 'secret' }` (значение подставляется в транспорт, в реестре
+   * остаётся ссылка).
+   */
+  private _secretSource: McpSecretSource | undefined;
   /** Порт словарей для advisory-детекции MCP-контента (инъекция из сборки). */
   private readonly _dictionaryStore: DictionaryRepository | undefined;
   /** Счётчик `synth_content_filter_hits_total` (создаётся только при включённых метриках). */
@@ -588,7 +596,32 @@ export class McpManager {
       return this._executorSource.createClient(name);
     }
     if (this._createClientFactory) return this._createClientFactory(name, config);
-    return new McpClient(name, config, { credentialSource: this._credentialSource });
+    return new McpClient(name, config, {
+      credentialSource: this._credentialSource,
+      // PROP-145: секрет vault + скоуп записи реестра (проверка «instance-запись
+      // не использует проектный секрет» — правило в `secret-auth.ts`).
+      secretSource: this._secretSource,
+      recordScope: this._recordScopeOf(name),
+    });
+  }
+
+  /**
+   * PROP-145: скоуп записи реестра для коннектора (потребитель секрета).
+   *
+   * `null`/отсутствие в карте — instance-запись (в т.ч. сервер из
+   * `config.mcp.servers`: у него нет проектного скоупа — PROP-146).
+   */
+  private _recordScopeOf(name: string): SecretConsumer {
+    const scopeId = this._serverScopeIds.get(name) ?? null;
+    return scopeId ? { scope: 'project', projectId: scopeId } : { scope: 'instance', projectId: null };
+  }
+
+  /**
+   * PROP-145 (шаг 2a): источник секрета vault для коннекторов с
+   * `auth: { kind: 'secret' }`. Без него такой коннектор не подключится.
+   */
+  setSecretSource(source: McpSecretSource | null): void {
+    this._secretSource = source ?? undefined;
   }
 
   /**

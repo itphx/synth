@@ -20,6 +20,17 @@ export type {
   CredentialFetchOptions,
 } from './credential-auth.js';
 export { McpManager, hiddenMcpServersForExecution } from './manager.js';
+export {
+  McpSecretError,
+  buildSecretHeaders,
+  createVaultMcpSecretSource,
+} from './secret-auth.js';
+export type {
+  McpSecretErrorCode,
+  McpSecretSource,
+  McpSecretHeadersRequest,
+  VaultMcpSecretSourceDeps,
+} from './secret-auth.js';
 export type { McpManagerOptions } from './manager.js';
 export { syncMcpManagerFromRegistry } from './manager-sync.js';
 export {

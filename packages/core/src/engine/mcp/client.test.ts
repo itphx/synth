@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { McpClient } from './client.js';
+import { McpSecretError } from './secret-auth.js';
 import { egressFetch } from '../../security/tls.js';
 import { resetEgressProxyState, setEgressProxyConfig } from '../../security/proxy-state.js';
 import { resolveProxyConfig, type McpServerConfig } from '@itphx/synth-shared';
@@ -618,5 +619,177 @@ describe('McpClient: вложения MCP-результата (ADR-115)', () =>
     const result = await client.callTool('read_resource', {});
 
     expect(result.content).toBe('первая\nвторая');
+  });
+});
+
+/**
+ * PROP-145 (шаг 2a): коннектор с `auth.kind='secret'` авторизуется секретом
+ * vault.
+ *
+ * Инварианты:
+ * - значение секрета подставляется в **рантайм**-конфиг транспорта
+ *   (`requestInit.headers`), а не в запись реестра/конфиг клиента;
+ * - конфиг клиента не мутируется и значения не содержит;
+ * - источник секрета получает ссылку, скоуп записи и имя сервера;
+ * - ветка `auth.kind='credential'` (ADR-105) не сломана.
+ */
+describe('McpClient: PROP-145 секрет vault в транспорте', () => {
+  const SECRET_VALUE = 'test-token-123';
+
+  /** Источник секрета-заглушка: отдаёт готовый заголовок. */
+  function makeSource(headers: Record<string, string> = { Authorization: `Bearer ${SECRET_VALUE}` }) {
+    return { resolveHeaders: vi.fn(async () => headers) };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockConnect.mockResolvedValue(undefined);
+    mockListTools.mockResolvedValue({ tools: [] });
+    mockClose.mockResolvedValue(undefined);
+  });
+
+  /** Параметры транспорта, переданные SDK. */
+  function transportOptions(): { fetch?: unknown; requestInit?: { headers?: Record<string, string> } } {
+    return mockStreamableCtor.mock.calls[0]![1] as {
+      fetch?: unknown;
+      requestInit?: { headers?: Record<string, string> };
+    };
+  }
+
+  it('заголовок секрета попадает в транспорт, значения нет в конфиге клиента', async () => {
+    const config = makeSseConfig({ auth: { kind: 'secret', secretId: 'sec_1' } });
+    const snapshot = structuredClone(config);
+    const source = makeSource();
+    const client = new McpClient('secret-srv', config, { secretSource: source });
+
+    await client.connect();
+    await client.disconnect();
+
+    expect(transportOptions().requestInit).toEqual({
+      headers: { Authorization: `Bearer ${SECRET_VALUE}` },
+    });
+    // Конфиг (то, что лежит в реестре) не изменился: там только ссылка.
+    expect(config).toEqual(snapshot);
+    expect(config.auth).toEqual({ kind: 'secret', secretId: 'sec_1' });
+    expect(JSON.stringify(config)).not.toContain(SECRET_VALUE);
+  });
+
+  it('источник получает ссылку, скоуп записи и имя сервера', async () => {
+    const source = makeSource();
+    const client = new McpClient(
+      'secret-srv',
+      makeSseConfig({ auth: { kind: 'secret', secretId: ' sec_1 ', scope: 'project', projectId: 'p1' } }),
+      { secretSource: source, recordScope: { scope: 'project', projectId: 'p1' } },
+    );
+
+    await client.connect();
+    await client.disconnect();
+
+    expect(source.resolveHeaders).toHaveBeenCalledWith({
+      secretId: 'sec_1',
+      ref: { scope: 'project', projectId: 'p1' },
+      consumer: { scope: 'project', projectId: 'p1' },
+      serverName: 'secret-srv',
+    });
+  });
+
+  it('скоуп записи по умолчанию — instance (коннектор вне реестра)', async () => {
+    const source = makeSource();
+    const client = new McpClient('secret-srv', makeSseConfig({ auth: { kind: 'secret', secretId: 'sec_1' } }), {
+      secretSource: source,
+    });
+
+    await client.connect();
+    await client.disconnect();
+
+    expect(source.resolveHeaders).toHaveBeenCalledWith(
+      expect.objectContaining({ consumer: { scope: 'instance', projectId: null } }),
+    );
+  });
+
+  it('заголовок секрета дополняет статические headers и перекрывает одноимённый', async () => {
+    const config = makeSseConfig({
+      headers: { 'X-Tenant': 'tg-dev', Authorization: 'Bearer stale' },
+      auth: { kind: 'secret', secretId: 'sec_1' },
+    });
+    const source = makeSource();
+    const client = new McpClient('secret-srv', config, { secretSource: source });
+
+    await client.connect();
+    await client.disconnect();
+
+    expect(transportOptions().requestInit?.headers).toEqual({
+      'X-Tenant': 'tg-dev',
+      Authorization: `Bearer ${SECRET_VALUE}`,
+    });
+  });
+
+  it('без источника секретов коннектор не подключается (явная ошибка, без значения)', async () => {
+    const client = new McpClient('secret-srv', makeSseConfig({ auth: { kind: 'secret', secretId: 'sec_1' } }));
+
+    await expect(client.connect()).rejects.toThrow(/секрет "sec_1" задан, но источник секретов недоступен/);
+    expect(client.isConnected).toBe(false);
+    // Транспорт даже не создавался: подключение не начиналось без авторизации.
+    expect(mockStreamableCtor).not.toHaveBeenCalled();
+  });
+
+  it('пустой secretId → ошибка конфигурации', async () => {
+    const client = new McpClient(
+      'secret-srv',
+      makeSseConfig({ auth: { kind: 'secret', secretId: '   ' } }),
+      { secretSource: makeSource() },
+    );
+
+    await expect(client.connect()).rejects.toThrow('не указан secretId');
+    expect(mockStreamableCtor).not.toHaveBeenCalled();
+  });
+
+  it('отказ источника (скоуп/вид) прокидывается как ошибка подключения', async () => {
+    const source = {
+      resolveHeaders: vi.fn(async () => {
+        throw new McpSecretError(
+          'scope_mismatch',
+          'Секрет «sec_1» принадлежит проекту, а запись реестра MCP — инстансная',
+        );
+      }),
+    };
+    const client = new McpClient('secret-srv', makeSseConfig({ auth: { kind: 'secret', secretId: 'sec_1' } }), {
+      secretSource: source,
+    });
+
+    await expect(client.connect()).rejects.toThrow(/принадлежит проекту/);
+    expect(client.isConnected).toBe(false);
+    expect(mockStreamableCtor).not.toHaveBeenCalled();
+  });
+
+  it('ADR-105: ветка credential не сломана — без источника токена явная ошибка', async () => {
+    const client = new McpClient(
+      'cred-srv',
+      makeSseConfig({ auth: { kind: 'credential', credentialId: 'extc_1' } }),
+    );
+
+    await expect(client.connect()).rejects.toThrow(/доступ "extc_1" задан, но источник токена недоступен/);
+  });
+
+  it('ADR-105: ветка credential по-прежнему подставляет токен через fetch, а не заголовком', async () => {
+    const credentialSource = {
+      getAccessToken: async () => 'cred-token-abc',
+      refreshAccessToken: async () => 'cred-token-def',
+    };
+    const client = new McpClient(
+      'cred-srv',
+      makeSseConfig({ auth: { kind: 'credential', credentialId: 'extc_1' } }),
+      { credentialSource },
+    );
+
+    await client.connect();
+    await client.disconnect();
+
+    const options = transportOptions();
+    // Токен доступа идёт через обёрнутый `fetch` (обновление при 401), а не
+    // статическим заголовком — и уж точно не заголовком секрета vault.
+    expect(options.fetch).not.toBe(egressFetch);
+    expect(options.requestInit).toBeUndefined();
+    expect(JSON.stringify(options)).not.toContain('cred-token-abc');
   });
 });

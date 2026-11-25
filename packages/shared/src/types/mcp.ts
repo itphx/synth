@@ -539,6 +539,116 @@ export function mcpSecretHeaderErrorMessage(forbidden: string[]): string {
   return `Заголовки с секретами (${forbidden.join(', ')}) в MCP-коннекторе запрещены — используйте auth.kind='credential' (доступ к внешнему сервису)`;
 }
 
+// --- PROP-145: ссылка MCP-коннектора на секрет vault ---
+//
+// Коннектор не хранит значение: в реестре (`mcp/registry.json`) лежит только
+// ссылка `auth: { kind: 'secret', secretId, scope?, projectId? }`, значение
+// читается из единого слоя секретов в момент подключения и подставляется в
+// **рантайм-конфиг транспорта** (`engine/mcp/client.ts`). Правило — PROP-145
+// «Ссылки из потребителей»; прежняя форма `auth.kind='credential'` (ADR-105)
+// сохраняется до миграции OAuth в vault.
+
+/** Секрет не найден в указанном скоупе (id неизвестен). */
+export const MCP_SECRET_NOT_FOUND = 'MCP_SECRET_NOT_FOUND';
+
+/**
+ * Секрет есть, но использовать его нельзя: нет права (`no_grant`), материал
+ * отозван (`revoked`) либо истёк (`expired`). Точная причина — в
+ * `error.reason` (код решения `canUseSecret`).
+ */
+export const MCP_SECRET_FORBIDDEN = 'MCP_SECRET_FORBIDDEN';
+
+/**
+ * Вид секрета не поддерживается коннектором: в шаге 2a PROP-145 подставляются
+ * только `token` и `basic`; `oauth2` (перенос OAuth в vault), `dsn`, `pem`,
+ * `keypair` и необратимый `hash` — отдельные шаги.
+ */
+export const MCP_SECRET_KIND_UNSUPPORTED = 'MCP_SECRET_KIND_UNSUPPORTED';
+
+/** Ссылка со `scope: 'project'` без `projectId`: непонятно, где искать секрет. */
+export const MCP_SECRET_SCOPE_REQUIRED = 'MCP_SECRET_SCOPE_REQUIRED';
+
+/**
+ * Скоуп секрета не совпадает со скоупом записи реестра: instance-запись не
+ * может использовать проектный секрет (fail-closed, PROP-145 решение 3), а
+ * проектная — секрет **чужого** проекта.
+ */
+export const MCP_SECRET_SCOPE_MISMATCH = 'MCP_SECRET_SCOPE_MISMATCH';
+
+/**
+ * Виды секретов, которые коннектор умеет подставить в транспорт на шаге 2a
+ * PROP-145: `token` (заголовок из `kindSpec`) и `basic`
+ * (`Authorization: Basic base64(login:password)` из материала).
+ */
+export const MCP_SECRET_SUPPORTED_KINDS = ['token', 'basic'] as const;
+export type McpSecretSupportedKind = (typeof MCP_SECRET_SUPPORTED_KINDS)[number];
+
+/** Вид секрета поддержан коннектором (шаг 2a PROP-145). */
+export function isMcpSecretSupportedKind(kind: string): kind is McpSecretSupportedKind {
+  return (MCP_SECRET_SUPPORTED_KINDS as readonly string[]).includes(kind);
+}
+
+/**
+ * Нормализованная ссылка на секрет из `auth` коннектора: `scope` по умолчанию
+ * `instance`, `projectId` есть только у проектной ссылки.
+ */
+export interface McpSecretAuthRef {
+  secretId: string;
+  scope: 'instance' | 'project';
+  projectId: string | null;
+}
+
+/**
+ * Разбор ссылки `auth.kind='secret'` (PROP-145). `null` — ссылки нет либо
+ * `secretId` пуст (схема такое не пропустит, но потребители должны быть
+ * fail-closed и без неё).
+ */
+export function resolveMcpSecretAuthRef(
+  auth: { secretId?: unknown; scope?: unknown; projectId?: unknown } | null | undefined,
+): McpSecretAuthRef | null {
+  if (!auth || typeof auth.secretId !== 'string') return null;
+  const secretId = auth.secretId.trim();
+  if (secretId === '') return null;
+  const scope: 'instance' | 'project' = auth.scope === 'project' ? 'project' : 'instance';
+  const rawProjectId = typeof auth.projectId === 'string' ? auth.projectId.trim() : '';
+  return {
+    secretId,
+    scope,
+    projectId: scope === 'project' && rawProjectId !== '' ? rawProjectId : null,
+  };
+}
+
+/** Текст ошибки «вид секрета не поддержан» (значения секрета в тексте нет). */
+export function mcpSecretKindUnsupportedMessage(kind: string): string {
+  return `Вид секрета «${kind}» не поддерживается MCP-коннектором: поддерживаются token и basic `
+    + '(oauth2, dsn, pem, keypair и hash — отдельные шаги PROP-145)';
+}
+
+/** Текст ошибки «проектная ссылка без проекта» (несёт машинный код). */
+export function mcpSecretScopeRequiredMessage(): string {
+  return `${MCP_SECRET_SCOPE_REQUIRED}: секрет со скоупом «project» требует projectId (PROP-145)`;
+}
+
+/** Текст ошибки «скоуп секрета не совпадает со скоупом записи» (без секретов). */
+export function mcpSecretScopeMismatchMessage(): string {
+  return 'Скоуп секрета не совпадает со скоупом записи реестра MCP: instance-запись не использует '
+    + 'проектный секрет, проектная — секрет чужого проекта (PROP-145)';
+}
+
+/** Текст ошибки «секрет не найден» — только id записи, значения нет. */
+export function mcpSecretNotFoundMessage(secretId: string): string {
+  return `Секрет «${secretId}» не найден в указанном скоупе (PROP-145)`;
+}
+
+/**
+ * Текст отказа «использовать секрет нельзя»: причина — машинный код решения
+ * `canUseSecret` (`no_grant`/`revoked`/`expired`/`hash_not_usable`/
+ * `scope_mismatch`). Значения секрета в тексте нет.
+ */
+export function mcpSecretForbiddenMessage(reason: string): string {
+  return `Использовать секрет нельзя (${reason}): нет права, срок истёк либо вид не подходит (PROP-145)`;
+}
+
 // --- ADR-105: маскирование секретов `config.env` в выдаче API ---
 
 /**

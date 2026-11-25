@@ -988,6 +988,38 @@ export type { McpNetworkCheckResult, HostResolver } from './engine/mcp/index.js'
 export { createExecutorMcpPoolResolver } from './engine/mcp/index.js';
 export type { ExecutorMcpPoolResolver } from './engine/mcp/index.js';
 
+// PROP-145 (шаг 2a): шов «можно ли использовать секрет» и подстановка секрета
+// vault в MCP-транспорт (значение остаётся в слое секретов).
+export { canUseSecret } from './security/can-use-secret.js';
+export type {
+  SecretPrincipal,
+  SecretAccessDeps,
+  SecretConsumer,
+  SecretPurpose,
+  SecretUseDenyCode,
+  SecretUseDecision,
+  CanUseSecretInput,
+} from './security/can-use-secret.js';
+export {
+  McpSecretError,
+  buildSecretHeaders,
+  createVaultMcpSecretSource,
+} from './engine/mcp/index.js';
+export type {
+  McpSecretErrorCode,
+  McpSecretSource,
+  McpSecretHeadersRequest,
+  VaultMcpSecretSourceDeps,
+} from './engine/mcp/index.js';
+// PROP-145: граница «секрет vault для MCP-записи» (реестр MCP + проектный скоуп).
+export { createMcpSecretGuard } from './server/mcp-secret-guard.js';
+export type {
+  McpSecretGuard,
+  McpSecretGuardMessages,
+  McpSecretGuardOptions,
+  McpSecretViolation,
+} from './server/mcp-secret-guard.js';
+
 // ADR-105 (Ф2/Ф3): OAuth-клиент, сервис слоя доступов, реестр провайдеров.
 export {
   OAuthError,

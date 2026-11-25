@@ -23,6 +23,10 @@ import {
   ToolCapability,
 } from '../types/index.js';
 import { catalogTrustLevelSchema } from '../types/trust.js';
+// PROP-145: ссылка коннектора на секрет vault — скоупы и тексты ошибок берутся
+// из модели секретов (единый источник, а не дубли в схеме конфигурации).
+import { mcpSecretScopeMismatchMessage, mcpSecretScopeRequiredMessage } from '../types/mcp.js';
+import { VAULT_SECRET_SCOPES } from '../types/vault-secrets.js';
 import { PLUGIN_HYBRID_MODES } from '../types/plugin-hybrid.js';
 import { GlobalRole } from '../types/user.js';
 // ADR-135: канонические перечисления секции `execution` — browser-safe
@@ -537,10 +541,48 @@ export const summarizationConfigSchema = z.object({
  * (ADR-105 §5). Поле аддитивно: записи без `auth` (все существующие) остаются
  * валидными.
  */
-export const mcpServerAuthSchema = z.object({
+export const mcpCredentialAuthSchema = z.object({
   kind: z.literal('credential'),
   credentialId: z.string().min(1),
 });
+
+/**
+ * PROP-145: привязка коннектора к **секрету vault** (единый слой секретов).
+ *
+ * `scope` не задан — `instance` (общий секрет инстанса). Для `scope: 'project'`
+ * `projectId` **обязателен** (машинный код `MCP_SECRET_SCOPE_REQUIRED`):
+ * без него непонятно, в каком шарде искать запись. Значение секрета в конфиг
+ * не попадает никогда — только ссылка.
+ */
+export const mcpSecretAuthSchema = z.object({
+  kind: z.literal('secret'),
+  secretId: z.string().min(1),
+  scope: z.enum(VAULT_SECRET_SCOPES).optional(),
+  projectId: z.string().min(1).optional(),
+});
+
+/**
+ * Привязка MCP-коннектора к секрету: `credential` (ADR-105, до миграции OAuth в
+ * vault) либо `secret` (PROP-145).
+ *
+ * Обе формы взаимоисключающие; старая форма сохранена (обратная совместимость
+ * существующих записей реестра).
+ */
+export const mcpServerAuthSchema = z
+  .union([mcpCredentialAuthSchema, mcpSecretAuthSchema])
+  .superRefine((value, ctx) => {
+    if (value.kind !== 'secret') return;
+    const scope = value.scope ?? 'instance';
+    if (scope === 'project' && !value.projectId) {
+      ctx.addIssue({ code: 'custom', message: mcpSecretScopeRequiredMessage() });
+      return;
+    }
+    // instance-секрет не может быть привязан к проекту (PROP-145): иначе ссылка
+    // адресовала бы запись в чужом шарде — это ошибка конфигурации, а не выбор.
+    if (scope === 'instance' && value.projectId) {
+      ctx.addIssue({ code: 'custom', message: mcpSecretScopeMismatchMessage() });
+    }
+  });
 
 export const mcpServerConfigSchema = z.object({
   type: z.enum(['stdio', 'sse', 'http']),
