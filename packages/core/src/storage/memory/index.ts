@@ -32,6 +32,8 @@ export { MemoryWebhookRepository, MemoryWebhookDeliveryRepository } from './webh
 export { MemoryExternalCredentialRepository } from './external-credentials.js';
 // ADR-105 (Ф4): журнал операций со слоем доступов (append-only).
 export { MemoryCredentialAuditRepository } from './credential-audit.js';
+// PROP-145 (шаг 1a): единый слой секретов (vault) — in-memory реализация.
+export { MemoryVaultSecretRepository } from './vault-secrets.js';
 
 export { MemoryScheduleRepository, MemoryJobRepository } from './scheduler.js';
 

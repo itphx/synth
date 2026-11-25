@@ -70,6 +70,8 @@ import type {
   SSHKeyRepository,
   TimerFiringRepository,
   TimerRepository,
+  // PROP-145 (шаг 1a): единый слой секретов (vault).
+  VaultSecretRepository,
   WebhookDeliveryRepository,
   WebhookRepository,
   WorktreeRepository,
@@ -108,6 +110,9 @@ import { SecurityAuditStore } from './security-audit-store.js';
 // `{dataDir}/secrets/oauth/credentials.json` (в `secrets/` — чтобы обычный
 // бэкап без `--with-secrets` их не захватывал, ADR-105 §10).
 import { ExternalCredentialStore } from './external-credential-store.js';
+// PROP-145 (шаг 1a): единый слой секретов (vault) — шардинг по скоупу
+// (`{dataDir}/vault/instance.json`, `{dataDir}/vault/project/<id>.json`).
+import { VaultSecretStore } from './vault-secret-store.js';
 // ADR-105 (Ф4): журнал операций со слоем доступов — `{dataDir}/audit/credentials.jsonl`.
 import { FileCredentialAuditStore } from './file-credential-audit-store.js';
 import { FileAuthorityPolicyStore } from './file-authority-policy-store.js';
@@ -196,6 +201,8 @@ import {
   MemoryWebhookDeliveryRepository,
   MemoryWebhookRepository,
   MemoryDedupRepository,
+  // PROP-145 (шаг 1a): единый слой секретов (vault) — in-memory реализация.
+  MemoryVaultSecretRepository,
   MemoryWorktreeRepository,
   MemoryPendingApprovalRepository,
   MemoryTimerRepository,
@@ -388,6 +395,15 @@ export interface StorageContext {
    * метаданные и зашифрованные токены; plaintext наружу не отдаётся.
    */
   externalCredentials: ExternalCredentialRepository;
+  /**
+   * PROP-145 (шаг 1a): **единый слой секретов** (vault) — запись с материалом
+   * (`enc:v1:…`/`hash:sha256:…`), видом (`kind`) и скоупом `instance | project`.
+   * Порт отдаёт наружу только метаданные с маской; значение — только
+   * `reveal()` для потребителя. Реализовано файловым шардингом по скоупу
+   * (`{dataDir}/vault/{instance.json,project/<id>.json}`) и in-memory; PG-порт —
+   * шаг 1b.
+   */
+  secrets: VaultSecretRepository;
   /**
    * ADR-105 (Ф4): append-only журнал операций со слоем доступов
    * (`issue`/`refresh`/`revoke`/`bind`/`use`). Секретов и id сессий/
@@ -738,6 +754,13 @@ export function createFileStorage(config: StorageContextConfig): StorageContext 
     }),
     // ADR-105 (Ф4): журнал операций со слоем доступов (`audit/credentials.jsonl`).
     credentialAudit: new FileCredentialAuditStore({ dataDir }),
+    // PROP-145 (шаг 1a): единый слой секретов (vault) — шардинг по скоупу
+    // (`vault/instance.json`, `vault/project/<projectId>.json`, 0600/0700).
+    secrets: new VaultSecretStore({
+      dataDir,
+      secretKey: config.secretKey,
+      env: config.env,
+    }),
     // ADR-115/ADR-116: байты на томе — собственный корень `{dataDir}/blobs`;
     // все пути порта относительные (`attachments/…`, `processes/…`, `skills/…`).
     // `prepareBlobRoot` идемпотентно создаёт каталог и переносит логи фоновых
@@ -823,6 +846,8 @@ export function createMemoryStorage(config: Partial<StorageContextConfig> = {}):
     sshKeys: new MemorySSHKeyRepository(),
     externalCredentials: new MemoryExternalCredentialRepository(),
     credentialAudit: new MemoryCredentialAuditRepository(),
+    // PROP-145 (шаг 1a): единый слой секретов (vault) — эфемерный ключ.
+    secrets: new MemoryVaultSecretRepository(),
     blobs: new MemoryBlobStore(),
     // ADR-115/ADR-116: ссылки на объекты blob-хранилища.
     blobRefs: new MemoryBlobRefRepository(),

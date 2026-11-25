@@ -62,7 +62,17 @@
 import { join } from 'node:path';
 // ADR-116: точечный рантайм-импорт core — blob-порт (файловый по конструкции) и
 // `ContextConfig` как источник каталога системных промптов образа.
-import { blobRootPath, ContextConfig, FileBlobStore, prepareBlobRoot } from '@itphx/synth-core';
+// PROP-145 (шаг 1a): `VaultSecretStore` — порт секретов (vault). PG-реализация
+// порта — шаг 1b (`vault_secrets`), поэтому пока берётся файловая (шардинг по
+// скоупу), та же, что у файлового backend'а, с тем же `dataDir`/`secretKey`
+// (оба поля есть в `BuildPostgresContextOptions`).
+import {
+  blobRootPath,
+  ContextConfig,
+  FileBlobStore,
+  prepareBlobRoot,
+  VaultSecretStore,
+} from '@itphx/synth-core';
 import type {
   StorageContext,
   StorageHealth,
@@ -279,5 +289,15 @@ export function buildPostgresStorageContext(opts: BuildPostgresContextOptions): 
     // они были переходно файловыми; контрактный suite проверяет SQL.
     ...buildPackPorts(deps),
     ...buildLegacyPipelinePorts(deps),
+    // PROP-145 (шаг 1a): единый слой секретов (vault). Сейчас — **временная**
+    // файловая реализация (шардинг по скоупу в `{dataDir}/vault`, ADR-005):
+    // PROP-145 шаг 1b заменит на PG-порт (`vault_secrets`, `(scope_kind,
+    // scope_id, id)` в ключе). `dataDir`/`secretKey` приходят из
+    // `BuildPostgresContextOptions` — тот же материальный корень, что у blob'ов.
+    secrets: new VaultSecretStore({
+      dataDir: opts.dataDir,
+      secretKey: opts.secretKey,
+      env: opts.env,
+    }),
   };
 }

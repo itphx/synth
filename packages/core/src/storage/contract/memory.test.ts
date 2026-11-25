@@ -18,6 +18,7 @@ import {
   describeEventJournalRepository,
   describeEventRouteRepository,
   describeExternalCredentialRepository,
+  describeVaultSecretRepository,
   describeIdentityClaimRepository,
   describeJobRepository,
   describeMaintenanceAuditRepository,
@@ -69,6 +70,7 @@ import {
   MemoryEventJournalRepository,
   MemoryEventRouteRepository,
   MemoryExternalCredentialRepository,
+  MemoryVaultSecretRepository,
   MemoryIdentityClaimRepository,
   MemoryJobRepository,
   MemoryMaintenanceAuditRepository,
@@ -219,6 +221,19 @@ describe('контрактные тесты in-memory реализаций по�
   describeExternalCredentialRepository(
     'MemoryExternalCredentialRepository → ExternalCredentialRepository',
     async () => ({ repo: new MemoryExternalCredentialRepository() }),
+  );
+
+  // PROP-145 (шаг 1a): единый слой секретов (vault) — карта `(scope, scopeId, id)`;
+  // ключ шифрования эфемерный, поэтому материалы для ротации — любые валидные.
+  describeVaultSecretRepository(
+    'MemoryVaultSecretRepository → VaultSecretRepository',
+    async () => ({
+      repo: new MemoryVaultSecretRepository(),
+      rotateKeys: {
+        oldKey: Buffer.alloc(32, 3).toString('base64'),
+        newKey: Buffer.alloc(32, 5).toString('base64'),
+      },
+    }),
   );
 
   // ADR-105 (Ф4): журнал операций со слоем доступов.

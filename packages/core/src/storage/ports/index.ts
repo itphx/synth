@@ -106,6 +106,16 @@ export type {
   CredentialAuditRepository,
   CredentialAuditListOptions,
 } from './credential-audit-repository.js';
+// PROP-145 (шаг 1a): единый слой секретов (vault) — порт со скоупом в ключе
+// (ADR-096). Значение доступно только `reveal()`; `hash` — только `verify()`.
+export {
+  VaultSecretStoreError,
+  type VaultSecretRepository,
+  type VaultSecretFilter,
+  type CreateVaultSecretInput,
+  type UpdateVaultSecretInput,
+  type RotateVaultSecretsKeyResult,
+} from './vault-secret-repository.js';
 export type {
   BlobStat,
   BlobReadRange,

@@ -34,6 +34,7 @@ import {
   describeSecurityAuditRepository,
   describeEgressRequestLogRepository,
   describeExternalCredentialRepository,
+  describeVaultSecretRepository,
   describeCredentialAuditRepository,
   describeMcpRegistryRepository,
   describePackRepository,
@@ -293,6 +294,12 @@ describePg('контрактные тесты PostgreSQL-драйвера (ун�
   // миграция 035) — отдельный стор, не документ сессии.
   describePendingApprovalRepository('PG → PendingApprovalRepository', () =>
     makePort('pendingApprovals'));
+
+  // PROP-145 (шаг 1a): единый слой секретов (vault). PG-порт — шаг 1b
+  // (`vault_secrets`); сейчас драйвер отдаёт файловую реализацию (шардинг по
+  // скоупу в `{dataDir}/vault`), поэтому кейс ротации пропускается (материал
+  // ключа задаёт `master.key` тестового каталога, снаружи он неизвестен).
+  describeVaultSecretRepository('PG → VaultSecretRepository', () => makePort('secrets'));
 
   // PROP-141 (Часть B): реестр таймеров/будильников (таблица `timers`) и
   // append-only история их срабатываний (`timer_firings`) — миграция 037.

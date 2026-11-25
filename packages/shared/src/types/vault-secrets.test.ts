@@ -1,0 +1,199 @@
+/**
+ * PROP-145 (шаг 1a): тесты модели vault — маппер «запись → метаданные»,
+ * необратимость hash-материала и правила ссылки на скоуп.
+ */
+import { describe, expect, it } from 'vitest';
+
+import {
+  buildVaultHashMaterial,
+  isVaultHashMaterial,
+  assertVaultScopeRef,
+  resolveTokenHeader,
+  toVaultSecretMeta,
+  vaultScopeId,
+  verifyVaultHashMaterial,
+  VAULT_HASH_PREFIX,
+  VAULT_SECRET_ID_PREFIX,
+  VaultSecretScopeError,
+  type VaultSecret,
+} from './vault-secrets.js';
+
+/** Тестовое значение секрета: не должно появляться ни в одной форме метаданных. */
+const PLAINTEXT = 'ghp_super-secret-token-do-not-leak';
+
+/** Полная запись для маппера (материал — «шифротекст» как в сторе). */
+function secret(over: Partial<VaultSecret> = {}): VaultSecret {
+  return {
+    id: `${VAULT_SECRET_ID_PREFIX}abc`,
+    name: 'gitverse-pat',
+    scope: 'project',
+    projectId: 'prj_1',
+    kind: 'token',
+    material: `enc:v1:${'IV'.repeat(6)}:${'TAG'.repeat(6)}:${'CT'.repeat(6)}`,
+    kindSpec: { header: 'Authorization', prefix: 'Bearer ' },
+    createdBy: 'user-1',
+    createdAt: '2026-11-25T10:00:00.000Z',
+    updatedAt: '2026-11-25T10:00:00.000Z',
+    ...over,
+  };
+}
+
+describe('toVaultSecretMeta (PROP-145)', () => {
+  it('не отдаёт материал, добавляет маску и признаки', () => {
+    const meta = toVaultSecretMeta(secret({ refreshEnc: 'enc:v1:refresh' }));
+
+    expect(meta.id).toBe(`${VAULT_SECRET_ID_PREFIX}abc`);
+    expect(meta.name).toBe('gitverse-pat');
+    expect(meta.scope).toBe('project');
+    expect(meta.projectId).toBe('prj_1');
+    expect(meta.kind).toBe('token');
+    expect(meta.hasRefresh).toBe(true);
+    expect(meta.revealable).toBe(true);
+
+    // Полей с материалом в метаданных нет вовсе.
+    expect(Object.keys(meta)).not.toContain('material');
+    expect(Object.keys(meta)).not.toContain('refreshEnc');
+    // Сериализация метаданных — без значения и без шифротекста.
+    const serialized = JSON.stringify(meta);
+    expect(serialized).not.toContain(PLAINTEXT);
+    expect(serialized).not.toContain('enc:v1:');
+    // Маска — необратимая сводка (`mask:…`), а не само значение.
+    expect(meta.mask.startsWith('mask:')).toBe(true);
+    expect(meta.mask).not.toContain(PLAINTEXT);
+  });
+
+  it('маска стабильна: одинаковый материал → одинаковая маска, разный → разная', () => {
+    const material = secret().material;
+    expect(toVaultSecretMeta(secret()).mask).toBe(toVaultSecretMeta(secret()).mask);
+    expect(toVaultSecretMeta(secret({ material: `${material}x` })).mask).not.toBe(
+      toVaultSecretMeta(secret()).mask,
+    );
+  });
+
+  it('hash не revealable и не раскрывает материал через hasRefresh', () => {
+    const meta = toVaultSecretMeta(
+      secret({ kind: 'hash', material: buildVaultHashMaterial(PLAINTEXT) }),
+    );
+    expect(meta.revealable).toBe(false);
+    expect(meta.hasRefresh).toBe(false);
+    expect(JSON.stringify(meta)).not.toContain(PLAINTEXT);
+  });
+
+  it('kindSpec копируется (мутация метаданных не меняет запись)', () => {
+    const source = secret();
+    const meta = toVaultSecretMeta(source);
+    meta.kindSpec!.scopes = ['x'];
+    meta.kindSpec!.header = 'X-Api-Key';
+    expect(source.kindSpec?.header).toBe('Authorization');
+    expect(source.kindSpec?.scopes).toBeUndefined();
+  });
+
+  it('instance-скоуп: projectId остаётся null', () => {
+    const meta = toVaultSecretMeta(secret({ scope: 'instance', projectId: null }));
+    expect(meta.scope).toBe('instance');
+    expect(meta.projectId).toBeNull();
+  });
+});
+
+describe('hash-материал (PROP-145)', () => {
+  it('строится как hash:sha256:<64 hex> и детерминирован', () => {
+    const material = buildVaultHashMaterial(PLAINTEXT);
+    expect(material.startsWith(VAULT_HASH_PREFIX)).toBe(true);
+    expect(material.slice(VAULT_HASH_PREFIX.length)).toMatch(/^[0-9a-f]{64}$/);
+    expect(buildVaultHashMaterial(PLAINTEXT)).toBe(material);
+    expect(material).not.toContain(PLAINTEXT);
+  });
+
+  it('sha256 соответствует тест-векторам FIPS 180-4', () => {
+    // Стандартные векторы: "" и "abc" — проверяют и паддинг, и раунды.
+    expect(buildVaultHashMaterial('')).toBe(
+      `${VAULT_HASH_PREFIX}e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`,
+    );
+    expect(buildVaultHashMaterial('abc')).toBe(
+      `${VAULT_HASH_PREFIX}ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad`,
+    );
+    // Многоблочный вход (≥ 56 байт — граница паддинга).
+    expect(buildVaultHashMaterial('a'.repeat(64))).toBe(
+      `${VAULT_HASH_PREFIX}ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb`,
+    );
+    // UTF-8: многобайтные символы хешируются как байты.
+    expect(buildVaultHashMaterial('привет')).toBe(
+      `${VAULT_HASH_PREFIX}e58f1e8c55fa105bdd3f40e5037eb0b039b5998d52c05e6cd98878dd2da5cab2`,
+    );
+  });
+
+  it('verify: положительный и отрицательный результат, не-hash материал → false', () => {
+    const material = buildVaultHashMaterial(PLAINTEXT);
+    expect(verifyVaultHashMaterial(material, PLAINTEXT)).toBe(true);
+    expect(verifyVaultHashMaterial(material, 'wrong')).toBe(false);
+    expect(verifyVaultHashMaterial(material, `${PLAINTEXT} `)).toBe(false);
+    expect(verifyVaultHashMaterial('enc:v1:aaa:bbb:ccc', PLAINTEXT)).toBe(false);
+    expect(verifyVaultHashMaterial(VAULT_HASH_PREFIX, '')).toBe(false);
+  });
+
+  it('isVaultHashMaterial распознаёт только hash-материал', () => {
+    expect(isVaultHashMaterial(buildVaultHashMaterial(PLAINTEXT))).toBe(true);
+    expect(isVaultHashMaterial('enc:v1:a:b:c')).toBe(false);
+    expect(isVaultHashMaterial('plain-token')).toBe(false);
+  });
+});
+
+describe('assertVaultScopeRef / vaultScopeId (PROP-145)', () => {
+  it('instance без projectId — валидно', () => {
+    expect(() => assertVaultScopeRef({ scope: 'instance', projectId: null })).not.toThrow();
+    expect(() => assertVaultScopeRef({ scope: 'instance', projectId: '' })).not.toThrow();
+    expect(vaultScopeId({ scope: 'instance', projectId: null })).toBe('instance');
+  });
+
+  it('instance с projectId — scope_mismatch', () => {
+    try {
+      assertVaultScopeRef({ scope: 'instance', projectId: 'prj_1' });
+      throw new Error('ожидалась ошибка scope_mismatch');
+    } catch (err) {
+      expect(err).toBeInstanceOf(VaultSecretScopeError);
+      expect((err as VaultSecretScopeError).code).toBe('scope_mismatch');
+    }
+  });
+
+  it('project без projectId — project_required', () => {
+    for (const projectId of [null, '', '   ']) {
+      try {
+        assertVaultScopeRef({ scope: 'project', projectId });
+        throw new Error('ожидалась ошибка project_required');
+      } catch (err) {
+        expect(err).toBeInstanceOf(VaultSecretScopeError);
+        expect((err as VaultSecretScopeError).code).toBe('project_required');
+      }
+    }
+  });
+
+  it('project с projectId — валидно, id скоупа = projectId', () => {
+    expect(() => assertVaultScopeRef({ scope: 'project', projectId: 'prj_1' })).not.toThrow();
+    expect(vaultScopeId({ scope: 'project', projectId: 'prj_1' })).toBe('prj_1');
+  });
+
+  it('неизвестный скоуп — invalid', () => {
+    expect(() =>
+      assertVaultScopeRef({ scope: 'user' as unknown as 'instance', projectId: null }),
+    ).toThrow(/Неизвестный скоуп/);
+  });
+});
+
+describe('resolveTokenHeader (PROP-145)', () => {
+  it('дефолты для token — Authorization / Bearer', () => {
+    expect(resolveTokenHeader()).toEqual({ header: 'Authorization', prefix: 'Bearer ' });
+    expect(resolveTokenHeader({})).toEqual({ header: 'Authorization', prefix: 'Bearer ' });
+  });
+
+  it('явные значения из kindSpec переопределяют дефолты', () => {
+    expect(resolveTokenHeader({ header: 'X-Api-Key', prefix: '' })).toEqual({
+      header: 'X-Api-Key',
+      prefix: '',
+    });
+  });
+
+  it('пустой header откатывается к дефолту, пустой prefix — значимое значение', () => {
+    expect(resolveTokenHeader({ header: '   ' }).header).toBe('Authorization');
+    expect(resolveTokenHeader({ prefix: '' }).prefix).toBe('');
+  });
+});

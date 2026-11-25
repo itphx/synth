@@ -20,6 +20,7 @@ import {
   describeEventJournalRepository,
   describeEventRouteRepository,
   describeExternalCredentialRepository,
+  describeVaultSecretRepository,
   describeIdentityClaimRepository,
   describeJobRepository,
   describeMaintenanceAuditRepository,
@@ -77,6 +78,7 @@ import { SSHKeyStore } from '../ssh-key-store.js';
 import { WebhookStore } from '../webhook-store.js';
 import { WebhookDeliveryStore } from '../webhook-delivery-store.js';
 import { ExternalCredentialStore } from '../external-credential-store.js';
+import { VaultSecretStore } from '../vault-secret-store.js';
 import { FileCredentialAuditStore } from '../file-credential-audit-store.js';
 import { McpRegistryStore } from '../mcp-registry-store.js';
 import { SkillStore } from '../skill-store.js';
@@ -262,6 +264,22 @@ describe('контрактные тесты файловых реализаци�
       };
     },
   );
+
+  // PROP-145 (шаг 1a): единый слой секретов (vault) — шардинг по скоупу
+  // (`vault/instance.json`, `vault/project/<id>.json`; 0600/0700).
+  describeVaultSecretRepository('VaultSecretStore → VaultSecretRepository', async () => {
+    const dir = await tmp();
+    return {
+      repo: new VaultSecretStore({ dataDir: dir, secretKey: MASTER_KEY }),
+      rotateKeys: {
+        oldKey: MASTER_KEY,
+        // Второй ключ — тот же формат (base64 32 байта), но другое значение.
+        newKey: Buffer.alloc(32, 9).toString('base64'),
+      },
+      instanceFilePath: join(dir, 'vault', 'instance.json'),
+      vaultDir: join(dir, 'vault'),
+    };
+  });
 
   // ADR-105 (Ф4): журнал операций со слоем доступов — `audit/credentials.jsonl`.
   describeCredentialAuditRepository(

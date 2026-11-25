@@ -1379,6 +1379,12 @@ export type {
   // ADR-105 (Ф4): журнал операций со слоем доступов (append-only).
   CredentialAuditRepository,
   CredentialAuditListOptions,
+  // PROP-145 (шаг 1a): единый слой секретов (vault) — порт и входы.
+  VaultSecretRepository,
+  VaultSecretFilter,
+  CreateVaultSecretInput,
+  UpdateVaultSecretInput,
+  RotateVaultSecretsKeyResult,
   BlobStore,
   DefaultsRepository,
   AppearanceDefaults,
@@ -1446,6 +1452,9 @@ export type {
 // (не только тип): её бросают реализации порта, в т.ч. PostgreSQL-драйвер
 // (`@itphx/synth-storage-postgres`) через ленивый `import()` core.
 export { ExternalCredentialStoreError } from './storage/ports/external-credential-repository.js';
+// PROP-145 (шаг 1a): доменная ошибка слоя секретов — значение (её бросают
+// реализации порта, в т.ч. PG-драйвер через ленивый `import()` core).
+export { VaultSecretStoreError } from './storage/ports/vault-secret-repository.js';
 // ADR-096 (W2.2): in-memory реализации портов хранения (второй backend за единым слоем).
 export {
   MemorySessionRepository,
@@ -1488,6 +1497,8 @@ export {
   // ADR-105 (Ф1): внешние доступы (OAuth-креды к коннекторам).
   MemoryExternalCredentialRepository,
   MemoryCredentialAuditRepository,
+  // PROP-145 (шаг 1a): единый слой секретов (vault).
+  MemoryVaultSecretRepository,
   // Этап 1 roadmap 0.13: вопросы пользователю и реестр фоновых прогонов.
   MemoryQuestionRepository,
   MemoryBackgroundRunRepository,
@@ -1639,6 +1650,15 @@ export {
   EXTERNAL_CREDENTIAL_ID_PREFIX,
 } from './storage/external-credential-store.js';
 export type { ExternalCredentialStoreConfig } from './storage/external-credential-store.js';
+// PROP-145 (шаг 1a): хранилище секретов (vault) — файловый шардинг по скоупу
+// (`vault/instance.json`, `vault/project/<projectId>.json`).
+export {
+  VaultSecretStore,
+  VAULT_DIRNAME,
+  VAULT_INSTANCE_FILENAME,
+  VAULT_PROJECT_SUBDIR,
+} from './storage/vault-secret-store.js';
+export type { VaultSecretStoreConfig } from './storage/vault-secret-store.js';
 // ADR-076: one-shot ротация мастер-ключа секретов (SSH-ключи).
 export { rotateSecretsMasterKey, MasterKeyRotationError } from './security/rotate.js';
 export type {

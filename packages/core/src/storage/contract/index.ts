@@ -48,6 +48,8 @@ export { describeWebhookDeliveryRepository } from './secrets.js';
 export { describeExternalCredentialRepository } from './external-credential-repository.contract.js';
 // ADR-105 (Ф4): журнал операций со слоем доступов (append-only).
 export { describeCredentialAuditRepository } from './credential-audit-repository.contract.js';
+// PROP-145 (шаг 1a): единый слой секретов (vault) — скоуп в ключе.
+export { describeVaultSecretRepository } from './vault-secret-repository.contract.js';
 
 export { describeMcpRegistryRepository } from './content.js';
 // ADR-116: порт скиллов больше не отдаёт файловых путей (listFiles вместо root).
