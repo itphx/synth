@@ -10,6 +10,7 @@ import {
   type LLMGatewayConfig,
   type LLMChunk,
   type LLMResponse,
+  type ObfuscationSecretRef,
   type TokenUsage,
   type DecisionQuestion,
   type DecisionResponse,
@@ -60,8 +61,26 @@ export const DISABLED_GATEWAY_CONFIG: LLMGatewayConfig = {
 export interface GatewayProviderOptions {
   /** Загрузка карты обфускации сессии. */
   getMap: () => Promise<Record<string, string>>;
-  /** Сохранение карты обфускации сессии. */
-  saveMap: (map: Record<string, string>) => Promise<void>;
+  /**
+   * Сохранение карты обфускации сессии (второй аргумент — ссылки на записи
+   * vault, PROP-145 шаг 4a; не заданы — пишется только legacy-карта).
+   */
+  saveMap: (map: Record<string, string>, refs?: Record<string, ObfuscationSecretRef>) => Promise<void>;
+  /**
+   * PROP-145 шаг 4a: загрузка ссылок обфускации сессии
+   * (плейсхолдер → запись vault). Не задана — работают только legacy-значения.
+   */
+  getRefs?: () => Promise<Record<string, ObfuscationSecretRef>>;
+  /**
+   * PROP-145 шаг 4a: значения секретов vault, доступных сессии (кэш значений).
+   * Они маскируются **в любом случае** (даже без совпадения паттерна), а в
+   * историю пишется ссылка, не значение. Не задан — прежнее поведение
+   * (только паттерн-детект).
+   */
+  getKnownSecrets?: () => Promise<{
+    values: string[];
+    refsByValue: Map<string, ObfuscationSecretRef>;
+  } | null>;
   getAudit: () => AuditLogger;
   getRateLimiter: () => RateLimiter;
   /** Актуальный список паттернов детекции (override ?? дефолт). Если не задан — дефолт детектора. */
@@ -514,6 +533,7 @@ export class GatewayProvider extends BaseProvider {
     tools: Record<string, unknown>[] | undefined,
   ): Promise<PreparedCall> {
     const originalMap = await this._opts.getMap();
+    const originalRefs = (await this._opts.getRefs?.()) ?? {};
     const rateLimiter = this._opts.getRateLimiter();
     const patterns = this._opts.getPatterns?.();
 
@@ -524,6 +544,18 @@ export class GatewayProvider extends BaseProvider {
     if (!rateLimiter.checkProvider(this.getProviderName())) {
       await this._auditRateLimited();
       return { messages, systemPrompt, tools, secretsFound: [], placeholders: [], rateLimited: true };
+    }
+
+    // PROP-145 шаг 4a: значения доступных сессии секретов vault — маскируются
+    // даже без совпадения паттерна; ссылка пишется в `obfuscationRefs`.
+    // Сбой получения значений не блокирует вызов: guard продолжит с
+    // паттерн-детектом (fail-open только здесь — сама маскировка значений
+    // остаётся обязательной для валидных секретов).
+    let knownSecrets: { values: string[]; refsByValue: Map<string, ObfuscationSecretRef> } | null = null;
+    try {
+      knownSecrets = (await this._opts.getKnownSecrets?.()) ?? null;
+    } catch (e) {
+      warning('GATEWAY', `Не удалось получить значения секретов vault: ${this._errorMessage(e)}`);
     }
 
     const guard = await runInputGuard(
@@ -540,11 +572,18 @@ export class GatewayProvider extends BaseProvider {
         model: this.model,
       },
       patterns,
+      {
+        refs: originalRefs,
+        ...(knownSecrets ? { knownSecrets: knownSecrets.values, refsByValue: knownSecrets.refsByValue } : {}),
+      },
     );
 
-    await this._opts.saveMap(guard.map);
+    await this._opts.saveMap(guard.map, guard.refs);
 
-    const placeholders = Object.keys(guard.map).filter((key) => !(key in originalMap));
+    const placeholders = [
+      ...Object.keys(guard.map).filter((key) => !(key in originalMap)),
+      ...Object.keys(guard.refs).filter((key) => !(key in originalRefs)),
+    ];
 
     if (!guard.ok && guard.blocked) {
       return {

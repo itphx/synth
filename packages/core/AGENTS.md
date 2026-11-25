@@ -1473,6 +1473,16 @@
   живут только там, в журнал плагинов уходят лишь канонические `denied`/`deny_downgraded`/`unavailable`.
   `filters` прокидывается из оркестратора (`Options.llmFilters`/`llmFilterTimeoutMs`, шов
   `getLlmFilters()`) в пул, decision- и optimizer-gateway; пустой реестр — поведение прежнее.
+- **Обфускация «плейсхолдер → secretRef» (PROP-145 шаг 4a):** у сессии два носителя — legacy
+  `Session.obfuscationMap` (плейсхолдер → значение: только паттерн-детекты, которых нет в vault) и
+  `Session.obfuscationRefs` (плейсхолдер → `{scope, projectId, secretId}`, значения нет; файл —
+  `obfuscation_refs`, PostgreSQL — миграция `043_session_obfuscation_refs`). Значения доступных сессии
+  секретов маскируются guard'ом **даже без паттерна** (`knownSecrets`/`refsByValue`), деобфускация
+  ссылок идёт через резолвер в `ObfuscationMapStore` (`getRefs`/`setWithRefs`, одна мутация метаданных
+  на карту+ссылки); кэш значений — `engine/gateway/secret-values-cache.ts` (`SecretValuesCache`: TTL 60 с,
+  отбор по `canUseSecret`, ключ `(scope, projectId)`+принципал, `invalidate`/`invalidateAll`, fail-closed;
+  значения не логируются — только id записи). Хелпер `obfuscationStoreFor(ctx)` (`engine/tools/obfuscation.ts`)
+  — единственная точка сборки store для тулов и MCP-менеджера.
 - `engine/router/*` — routing моделей и micro-model слой (ADR-034/035); decision-слой — `DecisionContentClassifier` (`decision-content-classifier.ts`, ADR-084), `DecisionModel` в `micro/models/` (`kind='decision'`, per-session `decisionFirst`), единый каскад `decision-cascade.ts` (`decideChoiceCascade`: `primary → escalation` по необязательной паре `escalationProvider`/`escalationModel`, fail-safe) и агрегатные метрики `decision-metrics.ts` (синглтон `decisionMetrics`: `calls`/`handled`/`fallback`/`escalated`/`attempts`/`rejected`/`by_model`). Мультимодальный контракт (задел PROP-085): `MicroInput.images`/`videos`, `ClassifyRequest.images`/`videos`, `DecisionProvider.decide(opts.images/videos)` — добавляются в тело запроса только если непусты.
 - `engine/permission/*` — permissions (`PERMISSION_GROUPS`; группа `plugin` — ADR-090 Ф3в: матчится
   **по источнику** `ToolSource` (`getToolGroups(toolName, capabilities, source?)`,

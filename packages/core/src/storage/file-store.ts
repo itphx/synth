@@ -1,6 +1,6 @@
 import { readFile, writeFile, rename, mkdir, unlink, access, readdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
-import type { Session, SessionMeta, Message, MessageStatus, SessionStatus, SessionSettings, SessionMode, Part, SessionOrigin, SessionReference, SessionWorktree, PromptState, PromptMeta, AuthorityPrincipal, InputMention } from '@itphx/synth-shared';
+import type { Session, SessionMeta, Message, MessageStatus, SessionStatus, SessionSettings, SessionMode, Part, SessionOrigin, SessionReference, SessionWorktree, PromptState, PromptMeta, AuthorityPrincipal, InputMention, ObfuscationSecretRef } from '@itphx/synth-shared';
 import { atomicWrite, safeJsonParse, AsyncLock, generateId, makeTextPart, buildContentFromParts, normalizeIconKey, normalizeColorKey, normalizeSessionParticipantRole, nowISO, stripNullBytesDeep } from '@itphx/synth-shared';
 import type {
   MessagesPage,
@@ -152,6 +152,12 @@ interface SerializedSession {
   prompt_states?: Record<string, PromptState>;
   /** Карта обфускации LLM Gateway (ADR-036). */
   obfuscation_map?: Record<string, string>;
+  /**
+   * PROP-145 (шаг 4a): ссылки обфускации (плейсхолдер → запись vault).
+   * Значения секретов здесь нет — только адрес записи; без поля (legacy)
+   * работает прежняя карта `obfuscation_map`.
+   */
+  obfuscation_refs?: Record<string, ObfuscationSecretRef>;
   session_origin?: string;
   user_id?: string;
   owner_id?: string;
@@ -443,6 +449,9 @@ function serializeSession(session: Session): SerializedSession {
     todos: session.todos,
     prompt_states: session.promptStates,
     obfuscation_map: session.obfuscationMap,
+    // PROP-145 (шаг 4a): ссылки на записи vault — не теряются при reload
+    // (в документе только адрес, значение живёт в vault).
+    ...(session.obfuscationRefs ? { obfuscation_refs: session.obfuscationRefs } : {}),
     session_origin: session.sessionOrigin,
     user_id: session.userId,
     owner_id: session.ownerId,
@@ -555,6 +564,8 @@ function deserializeSession(data: SerializedSession): Session {
     todos: data.todos as Session['todos'],
     promptStates: data.prompt_states,
     obfuscationMap: data.obfuscation_map,
+    // PROP-145 (шаг 4a): ссылки на записи vault (legacy-записи без поля → undefined).
+    ...(data.obfuscation_refs ? { obfuscationRefs: data.obfuscation_refs } : {}),
     sessionOrigin: (data.session_origin as SessionOrigin) || 'user',
     userId: data.user_id,
     ownerId: data.owner_id,

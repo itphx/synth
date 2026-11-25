@@ -85,6 +85,7 @@ function makeRow(overrides: Partial<SessionRow> = {}): SessionRow {
     todos: null,
     prompt_states: null,
     obfuscation_map: null,
+    obfuscation_refs: null,
     status: {},
     settings: {},
     mcp_servers: null,
@@ -322,6 +323,74 @@ describe('PG-маппинг сессии: привязка к worktree (ADR-114)
       directory: '/d',
       branch: '',
     });
+  });
+});
+
+describe('PG-маппинг сессии: ссылки обфускации (PROP-145 шаг 4a)', () => {
+  /** Ссылки «плейсхолдер → запись vault»: значений в них нет по построению. */
+  const REFS = {
+    '⟦SYNTH_SECRET_1⟧': { scope: 'instance' as const, projectId: null, secretId: 'sec_inst_1' },
+    '⟦SYNTH_SECRET_2⟧': { scope: 'project' as const, projectId: 'proj-1', secretId: 'sec_proj_1' },
+  };
+
+  it('serializeSession кладёт ссылки в колонку obfuscation_refs', () => {
+    const row = serializeSession(makeSession({ obfuscationRefs: REFS }));
+
+    expect(row.obfuscation_refs).toEqual(REFS);
+    // Карта обфускации — отдельный носитель (legacy), не смешивается.
+    expect(row.obfuscation_map).toBeNull();
+  });
+
+  it('round-trip: ссылки переживают запись/чтение (mutateMeta → load)', () => {
+    const row = serializeSession(makeSession({ obfuscationRefs: REFS }));
+    const loaded = deserializeSession(
+      makeRow({ obfuscation_refs: row.obfuscation_refs }),
+      emptySessionChildren(),
+    );
+
+    expect(loaded.obfuscationRefs).toEqual(REFS);
+    expect(loaded.obfuscationMap).toBeUndefined();
+  });
+
+  it('ссылки и legacy-карта живут вместе и не перетирают друг друга', () => {
+    const map = { '⟦SYNTH_SECRET_3⟧': 'sk-legacy-value' };
+    const row = serializeSession(makeSession({ obfuscationMap: map, obfuscationRefs: REFS }));
+    const loaded = deserializeSession(
+      makeRow({ obfuscation_map: row.obfuscation_map, obfuscation_refs: row.obfuscation_refs }),
+      emptySessionChildren(),
+    );
+
+    expect(loaded.obfuscationMap).toEqual(map);
+    expect(loaded.obfuscationRefs).toEqual(REFS);
+  });
+
+  it('колонка `obfuscation_refs` есть в списке колонок и она jsonb (миграция 043)', () => {
+    expect(SESSION_FIELDS).toContain('obfuscation_refs');
+    expect(SESSION_JSON_FIELDS.has('obfuscation_refs')).toBe(true);
+
+    // Значение уходит в БД jsonb-строкой, а не «undefined» (иначе молча NULL).
+    const row = serializeSession(makeSession({ obfuscationRefs: REFS }));
+    const [value] = rowValues(row, ['obfuscation_refs'], SESSION_JSON_FIELDS);
+    expect(typeof value).toBe('string');
+    expect(JSON.parse(value as string)).toEqual(REFS);
+  });
+
+  it('сессия без ссылок → NULL, чтение → undefined (legacy-записи и новые без секретов)', () => {
+    const row = serializeSession(makeSession());
+    expect(row.obfuscation_refs).toBeNull();
+
+    const [value] = rowValues(row, ['obfuscation_refs'], SESSION_JSON_FIELDS);
+    expect(value).toBeNull();
+
+    const loaded = deserializeSession(makeRow({ obfuscation_refs: null }), emptySessionChildren());
+    expect(loaded.obfuscationRefs).toBeUndefined();
+  });
+
+  it('строка без колонки (до миграции 043) читается как undefined', () => {
+    const row = makeRow();
+    delete (row as { obfuscation_refs?: unknown }).obfuscation_refs;
+
+    expect(deserializeSession(row, emptySessionChildren()).obfuscationRefs).toBeUndefined();
   });
 });
 

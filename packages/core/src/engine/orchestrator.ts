@@ -166,7 +166,7 @@ import type {
   CommandPolicyProvider,
   CommandPolicyVerdict,
 } from './security/command-policy.js';
-import { GatewayProvider, AuditLogger, RateLimiter, ObfuscationMapStore, obfuscateSecrets, maskSecret, DISABLED_GATEWAY_CONFIG, LlmFilterRegistry } from './gateway/index.js';
+import { GatewayProvider, AuditLogger, RateLimiter, ObfuscationMapStore, SecretValuesCache, obfuscateSecrets, maskSecret, DISABLED_GATEWAY_CONFIG, LlmFilterRegistry } from './gateway/index.js';
 import type { SecretPatternRepository } from '../storage/ports/secret-pattern-repository.js';
 import type { MetricsRegistry } from '../metrics/registry.js';
 import type { AuthorityGateHook, AuthorityShadowHook } from './authority/hook.js';
@@ -1531,6 +1531,16 @@ export class ChatOrchestrator {
   private readonly _dictionaryStore: DictionaryRepository;
   private _gatewayConfig: LLMGatewayConfig | null;
   private _obfMapStore: ObfuscationMapStore | null;
+  /**
+   * PROP-145 (шаг 4a): кэш значений доступных сессии секретов vault.
+   *
+   * Живёт независимо от тумблера gateway (это свойство vault, а не обфускации):
+   * по нему guard маскирует значения из vault и пишет **ссылку** вместо
+   * значения, а деобфускация (`ObfuscationMapStore`) по ссылке получает
+   * значение обратно. `null` — порт секретов не подключён: работает только
+   * паттерн-детект (прежнее поведение).
+   */
+  private readonly _secretValues: SecretValuesCache | null;
   private _gatewayAudit: AuditLogger | null;
   private _gatewayRateLimiter: RateLimiter | null;
   private readonly _gatewayPatternStore: SecretPatternRepository | null;
@@ -2025,7 +2035,7 @@ export class ChatOrchestrator {
   /** Карта обфускации сессии (ADR-036): плейсхолдер → реальное значение. */
   private async _getObfuscationMap(sessionId: string): Promise<Record<string, string>> {
     try {
-      const store = this._obfMapStore ?? new ObfuscationMapStore(this._sessionManager);
+      const store = this._obfMapStore ?? new ObfuscationMapStore(this._sessionManager, this._secretValues);
       return await store.get(sessionId);
     } catch {
       return {};
@@ -2148,6 +2158,19 @@ export class ChatOrchestrator {
     this._decisionConfig = options.decisionConfig ?? null;
     this._contextConfig = options.contextConfig ?? null;
     this._projectStore = options.projectStore ?? null;
+    // PROP-145 (шаг 4a): кэш значений секретов vault, доступных сессии.
+    // Отбор — шов `canUseSecret` (то же правило, что у HTTP-границы и
+    // MCP-тулов): проектные — право изменения проекта, instance — сквозной
+    // доступ, в standalone владелец инстанса — ADMIN (инвариант 19).
+    // Без порта секретов кэша нет: остаётся паттерн-детект (прежнее поведение).
+    this._secretValues = options.vaultSecrets
+      ? new SecretValuesCache({
+          secrets: options.vaultSecrets,
+          instanceMode: options.instanceMeta?.mode,
+          loadProject: (projectId: string) =>
+            this._projectStore ? this._projectStore.load(projectId) : Promise.resolve(null),
+        })
+      : null;
     this._profilesStore = options.profilesStore ?? null;
     // ADR-076 §T6: хранилище SSH-ключей для git-тулов. Явный порт (продакшн)
     // приоритетнее; иначе — из файлового контекста хранения по `dataDir`
@@ -2326,7 +2349,9 @@ export class ChatOrchestrator {
     const gatewayConfig = options.gatewayConfig?.enabled ? options.gatewayConfig : null;
     this._gatewayConfig = gatewayConfig;
     if (gatewayConfig) {
-      this._obfMapStore = new ObfuscationMapStore(this._sessionManager);
+      // PROP-145 (шаг 4a): резолвер значений по ссылкам — деобфускация
+      // подставляет значение vault в точке потребления (тулы/shell/MCP).
+      this._obfMapStore = new ObfuscationMapStore(this._sessionManager, this._secretValues);
       this._gatewayAudit = options.gatewayAuditLogger ?? new AuditLogger(
         gatewayConfig.audit.logPath || join(options.dataDir || '/var/synth/data', 'audit', 'llm-gateway.jsonl'),
       );
@@ -2463,12 +2488,16 @@ export class ChatOrchestrator {
       ?? new AuditLogger(join(this._dataDir, 'audit', 'llm-gateway.jsonl'));
     const rateLimiter = this._gatewayRateLimiter
       ?? new RateLimiter(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
-    const obfMapStore = this._obfMapStore ?? new ObfuscationMapStore(this._sessionManager);
+    const obfMapStore = this._obfMapStore
+      ?? new ObfuscationMapStore(this._sessionManager, this._secretValues);
     return {
       config,
       audit,
       rateLimiter,
       obfMapStore,
+      // PROP-145 (шаг 4a): значения доступных сессии секретов vault —
+      // маскировка значений и ссылка вместо значения (суммаризация).
+      secretValues: this._secretValues,
       // ADR-090: суммаризация — тоже LLM-вызов, фильтры
       // фазы `pre_request` видят и её (порядок — тот же gateway-контур).
       filters: this._llmFilters,
@@ -2538,7 +2567,8 @@ export class ChatOrchestrator {
     if (gatewayConfig) {
       // Карта обфускации живёт в сессиях (Session.obfuscationMap) — не теряется,
       // поэтому store не пересоздаём, если он уже есть.
-      this._obfMapStore = this._obfMapStore ?? new ObfuscationMapStore(this._sessionManager);
+      this._obfMapStore = this._obfMapStore
+        ?? new ObfuscationMapStore(this._sessionManager, this._secretValues);
       // Внешний audit-logger (backend/runner) переиспользуем; иначе создаём по пути runtime-конфига.
       this._gatewayAudit = this._gatewayAuditExternal
         ?? new AuditLogger(gatewayConfig.audit.logPath || join(this._dataDir, 'audit', 'llm-gateway.jsonl'));
@@ -8064,6 +8094,10 @@ export class ChatOrchestrator {
                   getRemoteClient: this._getRemoteClient ?? undefined,
                   mcpRegistry: this._mcpRegistry ?? undefined,
                   vaultSecrets: this._vaultSecrets ?? undefined,
+                  // PROP-145 (шаг 4a): кэш значений vault — тулы восстанавливают
+                  // плейсхолдеры-ссылки в точках потребления; без кэша — только
+                  // прямое чтение порта (адаптер-резолвер в `tools/obfuscation`).
+                  secretValues: this._secretValues ?? undefined,
                   getMcpNetworkPolicy: this._getMcpNetworkPolicy ?? undefined,
                   instanceMeta: this._instanceMeta ?? undefined,
                   resolveMcpServers: () => this.resolveMcpServers(session),
@@ -9511,6 +9545,8 @@ export class ChatOrchestrator {
         gatewayConfig: this._gatewayConfig,
         gatewayPatternStore: this._gatewayPatternStore,
         obfMapStore: this._obfMapStore,
+        // PROP-145 (шаг 4a): значения vault в guard + ссылки вместо значений.
+        secretValues: this._secretValues,
         gatewayAudit: this._gatewayAudit,
         gatewayRateLimiter: this._gatewayRateLimiter,
         gatewayPayloadLogPath: this._gatewayPayloadLogPath,

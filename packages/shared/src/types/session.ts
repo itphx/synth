@@ -4,6 +4,18 @@ import type { PromptState } from './prompt.js';
 import type { SessionWorktree } from './worktree.js';
 // ADR-117: тир усилия (effort) — значение, общее для агента и сессии.
 import type { EffortLevel } from './llm.js';
+// PROP-145 (шаг 4a): ссылка на запись vault вместо реального значения.
+import type { VaultSecretScopeRef } from './vault-secrets.js';
+
+/**
+ * PROP-145 (шаг 4a): ссылка из карты обфускации на запись vault.
+ *
+ * Скоуп + id записи — то, чем потребитель адресует секрет в порту
+ * `VaultSecretRepository` (`{ scope, projectId }`, `secretId`). Значения здесь
+ * нет и быть не может: оно живёт только в vault и раскрывается на границе
+ * (деобфускация в точке потребления) через `reveal()`.
+ */
+export type ObfuscationSecretRef = VaultSecretScopeRef & { secretId: string };
 
 // --- SessionOrigin ---
 export type SessionOrigin = 'user' | 'fork' | 'subagent';
@@ -551,8 +563,27 @@ export interface Session {
    * `__default__`). Пишется только при смене generation.
    */
   promptStates?: Record<string, PromptState>;
-  /** Карта обфускации LLM Gateway (ADR-036). Живёт всю сессию независимо от глобального тумблера. */
+  /**
+   * Карта обфускации LLM Gateway (ADR-036). Живёт всю сессию независимо от
+   * глобального тумблера.
+   *
+   * **Legacy-носитель значений.** Здесь лежат только значения, задетектированные
+   * паттернами (`secret-detector`) и не найденные в vault: другой записи для них
+   * нет, и без значения плейсхолдер не восстановить. Значения, пришедшие из
+   * vault (PROP-145 шаг 4a), пишутся **ссылками** в `obfuscationRefs` — новое
+   * поведение только туда, `obfuscationMap` не пополняется.
+   */
   obfuscationMap?: Record<string, string>;
+  /**
+   * PROP-145 (шаг 4a): «плейсхолдер → ссылка на запись vault».
+   *
+   * Значение плейсхолдера берётся из vault в момент деобфускации (кэш значений —
+   * `engine/gateway/secret-values-cache.ts`), поэтому документ сессии секретов не
+   * содержит: удаление секрета в vault делает плейсхолдер нерасшифровываемым
+   * (он остаётся как есть, без падения). Поле аддитивное: у сессий, созданных до
+   * шага 4a, его нет — работает legacy-карта.
+   */
+  obfuscationRefs?: Record<string, ObfuscationSecretRef>;
   userId?: string;
   ownerId?: string;
   projectId?: string;

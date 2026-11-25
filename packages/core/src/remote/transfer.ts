@@ -865,6 +865,9 @@ export async function forkProjectToLocal(opts: ForkProjectToLocalOptions): Promi
       session.planApproved = (exportData.plan_approved ?? exportData.planApproved ?? false) as boolean | undefined;
       session.branchPoint = (exportData.branch_point ?? exportData.branchPoint) as string | undefined;
       session.obfuscationMap = (exportData.obfuscation_map ?? exportData.obfuscationMap) as Session['obfuscationMap'];
+      // PROP-145 (шаг 4a): ссылки обфускации (значений нет — только адрес
+      // записи vault); в экспорте без секретов их нет (`stripSessionSecrets`).
+      session.obfuscationRefs = (exportData.obfuscation_refs ?? exportData.obfuscationRefs) as Session['obfuscationRefs'];
       const createdAt = exportData.created_at ?? exportData.createdAt;
       session.createdAt = typeof createdAt === 'string' ? createdAt : session.createdAt;
       session.status = {};

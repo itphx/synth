@@ -634,6 +634,17 @@ llmGateway:
 > env > `config.yaml` > дефолт. Явное отключение работает как раньше. При выключенном
 > шлюзе `/health` и `/ready` аддитивно отдают `llmGateway: "disabled"` и
 > `warnings: ["llm-gateway-disabled"]` — это предупреждение, HTTP-код readiness не меняется.
+>
+> **Где живут замаскированные значения (PROP-145 шаг 4a).** Значения секретов живут
+> **только в vault** (`{dataDir}/vault/*`, PostgreSQL — `vault_secrets`), а документ сессии
+> хранит ссылки: `Session.obfuscationRefs` — `плейсхолдер → {scope, projectId, secretId}`
+> (файл — `obfuscation_refs`, PostgreSQL — колонка `obfuscation_refs`, миграция `043`).
+> Legacy-карта `Session.obfuscationMap` (`плейсхолдер → значение`) остаётся только для
+> значений, задетектированных паттернами и отсутствующих в vault: другой записи для них нет.
+> Подстановка значения — в точке потребления (инструменты, shell, MCP) через резолвер vault;
+> кэш значений держится 60 с и инвалидируется событиями `mcp.updated`/`credentials.updated`.
+> Секреты в конфигурации не настраиваются: записи создаются через UI/`/api/v2/secrets`,
+> значения не возвращаются ни одним ответом.
 
 decision:                         # ADR-084: decision-модели (System One: Clef/Jev/…)
   enabled: false                  # мастер-выключатель decision-слоя

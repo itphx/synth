@@ -51,6 +51,7 @@ import { MIGRATION_039_SESSION_CONTEXT_USAGE } from './039-session-context-usage
 import { MIGRATION_040_MCP_REGISTRY_SCOPE } from './040-mcp-registry-scope.js';
 import { MIGRATION_041_VAULT_SECRETS } from './041-vault-secrets.js';
 import { MIGRATION_042_VAULT_SECRET_DESCRIPTION } from './042-vault-secret-description.js';
+import { MIGRATION_043_SESSION_OBFUSCATION_REFS } from './043-session-obfuscation-refs.js';
 
 /** Одна версионированная SQL-миграция. */
 export interface PostgresMigration {
@@ -109,6 +110,8 @@ export const MIGRATIONS: readonly PostgresMigration[] = [
   { version: 41, id: '041_vault_secrets', sql: MIGRATION_041_VAULT_SECRETS },
   // PROP-145 (шаг 2c): описание записи секрета — необязательные метаданные.
   { version: 42, id: '042_vault_secret_description', sql: MIGRATION_042_VAULT_SECRET_DESCRIPTION },
+  // PROP-145 (шаг 4a): ссылки обфускации сессии (плейсхолдер → запись vault).
+  { version: 43, id: '043_session_obfuscation_refs', sql: MIGRATION_043_SESSION_OBFUSCATION_REFS },
 ];
 
 /** Последняя (ожидаемая) версия схемы. */

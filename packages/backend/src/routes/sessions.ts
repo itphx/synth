@@ -586,6 +586,9 @@ export function createSessionRoutes(
     session.icon = normalizeIconKey(body.icon);
     session.color = normalizeColorKey(body.color);
     session.obfuscationMap = (body.obfuscation_map ?? body.obfuscationMap) as Session['obfuscationMap'];
+    // PROP-145 (шаг 4a): ссылки обфускации — вместе с картой (значений в них
+    // нет: только `scope`/`projectId`/`secretId` записи vault).
+    session.obfuscationRefs = (body.obfuscation_refs ?? body.obfuscationRefs) as Session['obfuscationRefs'];
     // `createdAt` — идентичность записи: при обновлении сохраняем исходное
     // серверное значение; при создании — как раньше, из тела экспорта.
     if (!isUpdate) {

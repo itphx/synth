@@ -150,6 +150,8 @@ export const SESSION_FIELDS = [
   'todos',
   'prompt_states',
   'obfuscation_map',
+  // PROP-145 (шаг 4a): ссылки обфускации сессии (jsonb, миграция 043).
+  'obfuscation_refs',
   'status',
   'settings',
   'mcp_servers',
@@ -188,6 +190,8 @@ export const SESSION_JSON_FIELDS: ReadonlySet<string> = new Set([
   'todos',
   'prompt_states',
   'obfuscation_map',
+  // PROP-145 (шаг 4a): ссылки обфускации сессии (jsonb, миграция 043).
+  'obfuscation_refs',
   'status',
   'settings',
   'mcp_servers',

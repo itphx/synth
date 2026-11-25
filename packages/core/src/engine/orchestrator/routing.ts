@@ -10,7 +10,13 @@ import { lookupContextWindow, mergeModelCompatibility } from '@itphx/synth-share
 import { ProviderFactory, resolveProviderCompatibility } from '../../providers/base.js';
 import type { ProviderConfig as CoreProviderConfig, BaseProvider } from '../../providers/base.js';
 import { GatewayProvider, DISABLED_GATEWAY_CONFIG } from '../gateway/index.js';
-import type { ObfuscationMapStore, AuditLogger, RateLimiter, LlmFilterRegistry } from '../gateway/index.js';
+import type {
+  ObfuscationMapStore,
+  AuditLogger,
+  RateLimiter,
+  LlmFilterRegistry,
+  SecretValuesCache,
+} from '../gateway/index.js';
 import type { SecretPatternRepository } from '../../storage/ports/secret-pattern-repository.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
 import type { ContextOptimizer } from '../context/optimizer.js';
@@ -69,6 +75,12 @@ export interface GatewayWrapDeps {
   gatewayConfig: LLMGatewayConfig | null;
   gatewayPatternStore: SecretPatternRepository | null;
   obfMapStore: ObfuscationMapStore | null;
+  /**
+   * PROP-145 шаг 4a: кэш значений vault — маскировка значений доступных сессии
+   * секретов и запись ссылок вместо значений. Не задан — только паттерн-детект
+   * (прежнее поведение).
+   */
+  secretValues?: SecretValuesCache | null;
   gatewayAudit: AuditLogger | null;
   gatewayRateLimiter: RateLimiter | null;
   gatewayPayloadLogPath: string | undefined;
@@ -89,9 +101,17 @@ export interface GatewayWrapDeps {
 export function wrapWithGateway(provider: BaseProvider, session: Session, deps: GatewayWrapDeps): BaseProvider {
   if (!deps.gatewayConfig && !deps.metrics) return provider;
   const patternStore = deps.gatewayPatternStore;
+  const secretValues = deps.secretValues ?? null;
   return new GatewayProvider(provider, deps.gatewayConfig ?? DISABLED_GATEWAY_CONFIG, {
     getMap: () => deps.obfMapStore!.get(session.id),
-    saveMap: (map) => deps.obfMapStore!.set(session.id, map),
+    // PROP-145 шаг 4a: карта и ссылки пишутся **одной** мутацией метаданных.
+    saveMap: (map, refs) => (refs
+      ? deps.obfMapStore!.setWithRefs(session.id, map, refs)
+      : deps.obfMapStore!.set(session.id, map)),
+    getRefs: () => deps.obfMapStore!.getRefs(session.id),
+    ...(secretValues
+      ? { getKnownSecrets: () => secretValues.resolveForSession(session) }
+      : {}),
     getAudit: () => deps.gatewayAudit!,
     getRateLimiter: () => deps.gatewayRateLimiter!,
     getPatterns: patternStore ? () => patternStore.getPatterns() : undefined,

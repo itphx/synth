@@ -141,6 +141,48 @@ export function describeSessionRepository(
       expect(without!.sourceSessionId).toBeUndefined();
     });
 
+    /**
+     * PROP-145 (шаг 4a): ссылки обфускации — метаданные сессии, поэтому
+     * обязаны переживать `mutateMeta` (единственный путь записи метаданных,
+     * ADR-144) на обоих backend'ах одинаково и не смешиваться с legacy-картой.
+     */
+    it('PROP-145: obfuscationRefs переживают mutateMeta round-trip, значения в ссылках нет', async () => {
+      const { repo } = await make();
+      const refs = {
+        '⟦SYNTH_SECRET_1⟧': { scope: 'instance' as const, projectId: null, secretId: 'sec_inst_1' },
+        '⟦SYNTH_SECRET_2⟧': {
+          scope: 'project' as const,
+          projectId: 'proj-contract',
+          secretId: 'sec_proj_1',
+        },
+      };
+
+      await repo.save(makeSession({ id: 'obf-refs' }));
+      const result = await repo.mutateMeta('obf-refs', (meta) => {
+        meta.obfuscationRefs = refs;
+      });
+      expect(result.found).toBe(true);
+      if (!result.found) throw new Error('ожидали found:true');
+      expect(result.session.obfuscationRefs).toEqual(refs);
+
+      const loaded = await repo.load('obf-refs');
+      expect(loaded?.obfuscationRefs).toEqual(refs);
+      // Legacy-карта — отдельный носитель: ссылки её не создают.
+      expect(loaded?.obfuscationMap).toBeUndefined();
+      // В ссылках только адрес записи — значений там нет по построению.
+      expect(JSON.stringify(loaded?.obfuscationRefs)).toBe(JSON.stringify(refs));
+    });
+
+    it('PROP-145: сессия без ссылок читается как undefined (legacy-документ с картой)', async () => {
+      const { repo } = await make();
+      const map = { '⟦SYNTH_SECRET_1⟧': 'sk-legacy-value' };
+      await repo.save(makeSession({ id: 'obf-refs-absent', obfuscationMap: map }));
+
+      const loaded = await repo.load('obf-refs-absent');
+      expect(loaded?.obfuscationMap).toEqual(map);
+      expect(loaded?.obfuscationRefs).toBeUndefined();
+    });
+
     it('Anthropic: подпись thinking и opaque `redacted_thinking` переживают round-trip (save/append/update)', async () => {
       const { repo } = await make();
       const signed = {

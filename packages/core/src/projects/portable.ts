@@ -917,6 +917,12 @@ async function _importProject(opts: ImportProjectOptions): Promise<ImportProject
     session.obfuscationMap = data.obfuscationMap && typeof data.obfuscationMap === 'object'
       ? (data.obfuscationMap as Session['obfuscationMap'])
       : undefined;
+    // PROP-145 (шаг 4a): ссылки обфускации переносятся вместе с картой (значений
+    // в них нет — только адрес записи vault); при экспорте без `--with-secrets`
+    // их вырезает `stripSessionSecrets`, и здесь поля просто не будет.
+    session.obfuscationRefs = data.obfuscationRefs && typeof data.obfuscationRefs === 'object'
+      ? (data.obfuscationRefs as Session['obfuscationRefs'])
+      : undefined;
 
     // Безопасное состояние: не переносим блокировки/активный стрим/отмену/архив.
     session.status = {};

@@ -68,6 +68,12 @@ export interface SessionRow {
   todos: unknown;
   prompt_states: unknown;
   obfuscation_map: unknown;
+  /**
+   * PROP-145 (шаг 4a): ссылки обфускации сессии — «плейсхолдер → запись vault»
+   * (jsonb, миграция `043`). В записях, созданных до миграции, `NULL` → поля нет
+   * (работает legacy-карта `obfuscation_map`).
+   */
+  obfuscation_refs?: unknown;
   status: unknown;
   settings: unknown;
   mcp_servers: unknown;
@@ -568,6 +574,9 @@ export function serializeSession(session: SessionMeta): Record<string, unknown> 
     todos: session.todos ?? null,
     prompt_states: session.promptStates ?? null,
     obfuscation_map: session.obfuscationMap ?? null,
+    // PROP-145 (шаг 4a): ссылки на записи vault (значений в них нет — только
+    // скоуп/id записи); `NULL` — ссылок нет, работает legacy-карта.
+    obfuscation_refs: session.obfuscationRefs ?? null,
     status: session.status ?? {},
     settings: session.settings ?? {},
     mcp_servers: session.mcpServers ?? null,
@@ -786,6 +795,8 @@ export function deserializeSession(
     todos: (row.todos ?? undefined) as Session['todos'],
     promptStates: (row.prompt_states ?? undefined) as Session['promptStates'],
     obfuscationMap: (row.obfuscation_map ?? undefined) as Session['obfuscationMap'],
+    // PROP-145 (шаг 4a): ссылки обфускации (legacy-записи без колонки → undefined).
+    obfuscationRefs: (row.obfuscation_refs ?? undefined) as Session['obfuscationRefs'],
     sessionOrigin: (row.session_origin as Session['sessionOrigin']) || 'user',
     userId: row.user_id ?? undefined,
     ownerId: row.owner_id ?? undefined,

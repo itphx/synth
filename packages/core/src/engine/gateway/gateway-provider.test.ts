@@ -9,11 +9,13 @@ import { mkdtemp, rm, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { LLMGatewayConfig, LLMChunk, LLMResponse } from '@itphx/synth-shared';
+import type { LLMGatewayConfig, LLMChunk, LLMResponse, ObfuscationSecretRef } from '@itphx/synth-shared';
 
 import { BaseProvider, resolveSystemPromptText, type ChatOptions, type LLMMessage, type CancellationToken } from '../../providers/base.js';
 import { ProviderError, RateLimitError } from '../../providers/exceptions.js';
 import { AuditLogger, GatewayProvider, RateLimiter } from './index.js';
+import { deobfuscateSecrets } from './obfuscator.js';
+import type { SessionSecretValues } from './secret-values-cache.js';
 import type { LlmCallInfo } from '../../metrics/collectors/llm.js';
 
 const SK_KEY = 'sk-abcdefghijklmnopqrst';
@@ -160,6 +162,10 @@ describe('GatewayProvider (ADR-036)', () => {
     config?: Partial<LLMGatewayConfig>;
     rateLimiter?: RateLimiter;
     initialMap?: Record<string, string>;
+    /** PROP-145 шаг 4a: уже известные ссылки обфускации сессии. */
+    initialRefs?: Record<string, ObfuscationSecretRef>;
+    /** PROP-145 шаг 4a: значения доступных сессии секретов vault. */
+    getKnownSecrets?: () => Promise<SessionSecretValues>;
     payloadLogPath?: string;
     onCall?: (info: LlmCallInfo) => void;
   } = {}) {
@@ -167,12 +173,16 @@ describe('GatewayProvider (ADR-036)', () => {
     const audit = new AuditLogger(join(tmpDir, 'audit.jsonl'));
     const auditSpy = vi.spyOn(audit, 'append');
     let map = opts.initialMap ?? {};
+    let refs = opts.initialRefs ?? {};
     const rateLimiter = opts.rateLimiter ?? new RateLimiter(100, 100);
     const gw = new GatewayProvider(inner, makeConfig(opts.config), {
       getMap: async () => ({ ...map }),
-      saveMap: async (m) => {
+      saveMap: async (m, r) => {
         map = { ...m };
+        if (r) refs = { ...r };
       },
+      getRefs: async () => ({ ...refs }),
+      ...(opts.getKnownSecrets ? { getKnownSecrets: opts.getKnownSecrets } : {}),
       getAudit: () => audit,
       getRateLimiter: () => rateLimiter,
       payloadLogPath: opts.payloadLogPath,
@@ -180,7 +190,7 @@ describe('GatewayProvider (ADR-036)', () => {
       sessionId: 's1',
       userId: 'u1',
     });
-    return { gw, inner, auditSpy, getMap: () => ({ ...map }) };
+    return { gw, inner, auditSpy, getMap: () => ({ ...map }), getRefs: () => ({ ...refs }) };
   }
 
   it('enabled + секрет: inner получает обфусцированные сообщения, в ответе плейсхолдер', async () => {
@@ -591,5 +601,113 @@ describe('GatewayProvider (ADR-036)', () => {
     await drain(plain.chatAsync([makeMessage('hi')]));
     expect(MockCaptureProvider.capturedTopP).toBeUndefined();
     expect(MockCaptureProvider.capturedTopK).toBeUndefined();
+  });
+
+  /**
+   * PROP-145 (шаг 4a): значения доступных сессии секретов vault маскируются
+   * **до** отправки (даже без совпадения паттерна), а в документ сессии пишется
+   * ссылка на запись vault, не значение. Проверяется весь исходящий payload —
+   * сообщения, systemPrompt и tools, — а не только текст сообщения.
+   */
+  describe('PROP-145 шаг 4a: значения vault не уходят провайдеру', () => {
+    /** Значение без узнаваемого префикса: паттерн-детект его не находит. */
+    const VAULT_VALUE = 'CorrectHorseBatteryStaple';
+    const REF: ObfuscationSecretRef = { scope: 'instance', projectId: null, secretId: 'sec_inst_1' };
+
+    it('payload без значений, плейсхолдеры на месте, восстановление после ответа работает', async () => {
+      const { gw, getMap, getRefs, auditSpy } = makeGateway({
+        getKnownSecrets: async () => ({
+          values: [VAULT_VALUE],
+          refsByValue: new Map<string, ObfuscationSecretRef>([[VAULT_VALUE, REF]]),
+        }),
+      });
+      const tools = [
+        {
+          type: 'function',
+          function: { name: 'run', parameters: { token: { type: 'string', default: VAULT_VALUE } } },
+        },
+      ];
+      MockCaptureProvider.responseContent = 'готово: ⟦SYNTH_SECRET_1⟧';
+
+      const res = await gw.chat(
+        [makeMessage(`пароль ${VAULT_VALUE} и ключ ${SK_KEY}`)],
+        `системный блок с ${VAULT_VALUE}`,
+        tools,
+      );
+
+      // Ни в одном из трёх носителей запроса нет ни vault-значения, ни legacy-ключа.
+      const payload = JSON.stringify({
+        messages: MockCaptureProvider.capturedMessages,
+        systemPrompt: MockCaptureProvider.capturedSystemPrompt,
+        tools: MockCaptureProvider.capturedTools,
+      });
+      expect(payload).not.toContain(VAULT_VALUE);
+      expect(payload).not.toContain(SK_KEY);
+
+      // Плейсхолдеры на месте во всех носителях (tools остаются валидным JSON).
+      expect(MockCaptureProvider.capturedMessages?.[0]?.content).toBe(
+        'пароль ⟦SYNTH_SECRET_1⟧ и ключ ⟦SYNTH_SECRET_2⟧',
+      );
+      expect(MockCaptureProvider.capturedSystemPrompt).toBe('системный блок с ⟦SYNTH_SECRET_1⟧');
+      expect(MockCaptureProvider.capturedTools).toEqual([
+        {
+          type: 'function',
+          function: { name: 'run', parameters: { token: { type: 'string', default: '⟦SYNTH_SECRET_1⟧' } } },
+        },
+      ]);
+
+      // Носители разделены: vault-значение → ссылка, паттерн-детект → legacy-карта.
+      expect(getRefs()).toEqual({ '⟦SYNTH_SECRET_1⟧': REF });
+      expect(getMap()).toEqual({ '⟦SYNTH_SECRET_2⟧': SK_KEY });
+
+      // Аудит фиксирует оба плейсхолдера (порядок не гарантирован: карта и
+      // ссылки — разные носители), но не значения.
+      const obfuscated = auditSpy.mock.calls
+        .map((call) => call[0] as { type?: string; placeholders?: string[] })
+        .find((event) => event.type === 'obfuscated');
+      expect(obfuscated).toBeDefined();
+      expect([...(obfuscated?.placeholders ?? [])].sort()).toEqual([
+        '⟦SYNTH_SECRET_1⟧',
+        '⟦SYNTH_SECRET_2⟧',
+      ]);
+      expect(JSON.stringify(auditSpy.mock.calls)).not.toContain(VAULT_VALUE);
+
+      // Ответ модели приходит с плейсхолдером; в точке потребления он
+      // восстанавливается по ссылке (значение берётся из vault).
+      expect(res.content).toBe('готово: ⟦SYNTH_SECRET_1⟧');
+      expect(
+        deobfuscateSecrets(res.content, getMap(), new Map([['⟦SYNTH_SECRET_1⟧', VAULT_VALUE]])),
+      ).toBe(`готово: ${VAULT_VALUE}`);
+    });
+
+    it('повторный вызов переиспользует плейсхолдер: ссылка не дублируется', async () => {
+      const { gw, getRefs } = makeGateway({
+        getKnownSecrets: async () => ({
+          values: [VAULT_VALUE],
+          refsByValue: new Map<string, ObfuscationSecretRef>([[VAULT_VALUE, REF]]),
+        }),
+      });
+
+      await gw.chat([makeMessage(`первый ход ${VAULT_VALUE}`)]);
+      await gw.chat([makeMessage(`второй ход ${VAULT_VALUE}`)]);
+
+      expect(MockCaptureProvider.capturedMessages?.[0]?.content).toBe('второй ход ⟦SYNTH_SECRET_1⟧');
+      expect(getRefs()).toEqual({ '⟦SYNTH_SECRET_1⟧': REF });
+    });
+
+    it('сбой получения значений vault не блокирует вызов: работает паттерн-детект', async () => {
+      const { gw, getMap } = makeGateway({
+        getKnownSecrets: async () => {
+          throw new Error('vault недоступен');
+        },
+      });
+
+      const res = await gw.chat([makeMessage(`ключ ${SK_KEY}`)]);
+
+      expect(res.content).toBe('ok');
+      expect(MockCaptureProvider.calls).toBe(1);
+      expect(MockCaptureProvider.capturedMessages?.[0]?.content).toContain('⟦SYNTH_SECRET_1⟧');
+      expect(getMap()).toEqual({ '⟦SYNTH_SECRET_1⟧': SK_KEY });
+    });
   });
 });

@@ -14,8 +14,7 @@ import { evaluateMcpNetworkAccess, hostFromUrl, isHttpMcpConfig } from './networ
 import { currentEgressLog } from '../net/egress-runtime.js';
 import { sanitizeEgressTarget } from '../net/egress-guard.js';
 import { debug, info, warning } from '../../logger.js';
-import type { SessionManager } from '../../sessions/manager.js';
-import { ObfuscationMapStore } from '../gateway/obfuscation-map-store.js';
+import { obfuscationStoreFor } from '../tools/obfuscation.js';
 import { obfuscationSessionId, parentSessionIdOf } from '../tools/session-scope.js';
 import type { DictionaryRepository } from '../../storage/ports/dictionary-repository.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
@@ -1024,9 +1023,8 @@ export class McpManager {
           const target = ctx.projectId ? { projectId: ctx.projectId } : undefined;
           // ADR-036: деобфускация в точке потребления — аргументы могут содержать ⟦SYNTH_SECRET_N⟧.
           // Карта обфускации — у сессии хода (`extra.sessionId`), не у ребёнка.
-          const sessionManager = ctx.extra?.sessionManager as SessionManager | undefined;
-          if (sessionManager) {
-            const store = new ObfuscationMapStore(sessionManager);
+          const store = obfuscationStoreFor(ctx);
+          if (store) {
             const restored = await store.restoreForArgs(obfuscationSessionId(ctx), args);
             const result = await client.callTool(tool.name, restored as Record<string, unknown>, meta, target);
             return this._withAttachments(result, ctx, fullName);

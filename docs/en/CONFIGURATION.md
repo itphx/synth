@@ -635,6 +635,17 @@ llmGateway:
 > follows ADR-023: env > `config.yaml` > default. An explicit opt-out works as before. When the
 > gateway is off, `/health` and `/ready` add `llmGateway: "disabled"` and
 > `warnings: ["llm-gateway-disabled"]` — a warning; the readiness HTTP code does not change.
+>
+> **Where masked values live (PROP-145 step 4a).** Secret values live **only in the vault**
+> (`{dataDir}/vault/*`, PostgreSQL — `vault_secrets`), while the session document stores
+> references: `Session.obfuscationRefs` — `placeholder → {scope, projectId, secretId}`
+> (file — `obfuscation_refs`, PostgreSQL — the `obfuscation_refs` column, migration `043`).
+> The legacy `Session.obfuscationMap` (`placeholder → value`) remains only for values detected
+> by patterns and absent from the vault: there is no other record for them. The value is
+> substituted at the point of consumption (tools, shell, MCP) through the vault resolver; the
+> value cache lives 60 s and is invalidated by the `mcp.updated`/`credentials.updated` events.
+> Secrets are not configured in the config file: records are created via the UI/`/api/v2/secrets`,
+> and no response ever returns a value.
 
 decision:                         # ADR-084: decision models (System One: Clef/Jev/…)
   enabled: false                  # master switch of the decision layer

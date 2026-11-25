@@ -8,9 +8,19 @@ export type { SecretDetectorPattern } from './secret-detector.js';
 export { SecretPatternStore } from './secret-pattern-store.js';
 export type { SecretPattern, SecretPatternStoreOptions, SecretPatternsRaw } from './secret-pattern-store.js';
 export { obfuscateSecrets, deobfuscateSecrets, restoreSecrets, PLACEHOLDER_PATTERN, PLACEHOLDER_REGEX } from './obfuscator.js';
-export type { ObfuscateResult } from './obfuscator.js';
+export type { ObfuscateOptions, ObfuscateResult } from './obfuscator.js';
 export { runInputGuard } from './input-guard.js';
-export type { InputGuardResult, InputGuardMeta } from './input-guard.js';
+export type { InputGuardResult, InputGuardMeta, InputGuardSecrets } from './input-guard.js';
+export {
+  SecretValuesCache,
+  createVaultSecretValueResolver,
+  SECRET_VALUES_CACHE_TTL_MS,
+} from './secret-values-cache.js';
+export type {
+  SecretValueResolver,
+  SecretValuesCacheOptions,
+  SessionSecretValues,
+} from './secret-values-cache.js';
 export { runOutputGuard } from './output-guard.js';
 export type { OutputGuardResult } from './output-guard.js';
 export { RateLimiter } from './rate-limiter.js';

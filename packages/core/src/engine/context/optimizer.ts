@@ -21,7 +21,7 @@ import type { CancellationToken, LLMMessage } from '../../providers/base.js';
 import { BaseProvider, ProviderFactory, resolveProviderCompatibility } from '../../providers/index.js';
 import { info, warning } from '../../logger.js';
 import { GatewayProvider, ObfuscationMapStore } from '../gateway/index.js';
-import type { AuditLogger, LlmFilterRegistry, RateLimiter } from '../gateway/index.js';
+import type { AuditLogger, LlmFilterRegistry, RateLimiter, SecretValuesCache } from '../gateway/index.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
 import { toCoreProviderConfig } from '../router/utils.js';
 import { resolveMaxOutputTokens } from '../orchestrator/max-output.js';
@@ -427,6 +427,11 @@ export interface ContextOptimizerGatewayHooks {
   audit: AuditLogger;
   rateLimiter: RateLimiter;
   obfMapStore: ObfuscationMapStore;
+  /**
+   * PROP-145 шаг 4a: кэш значений vault (маскировка значений доступных сессии
+   * секретов и ссылки вместо значений). Не задан — только паттерн-детект.
+   */
+  secretValues?: SecretValuesCache | null;
   /** ADR-094: реестр метрик (учёт вызовов суммаризации). */
   metrics?: MetricsRegistry;
   /**
@@ -1850,9 +1855,15 @@ export class ContextOptimizer {
   private _wrapWithGateway(provider: BaseProvider, session: Session): BaseProvider {
     const hooks = this._gatewayHooks;
     if (!hooks) return provider;
+    const secretValues = hooks.secretValues ?? null;
     return new GatewayProvider(provider, hooks.config, {
       getMap: () => hooks.obfMapStore.get(session.id),
-      saveMap: (map) => hooks.obfMapStore.set(session.id, map),
+      // PROP-145 шаг 4a: карта и ссылки — одной мутацией метаданных.
+      saveMap: (map, refs) => (refs
+        ? hooks.obfMapStore.setWithRefs(session.id, map, refs)
+        : hooks.obfMapStore.set(session.id, map)),
+      getRefs: () => hooks.obfMapStore.getRefs(session.id),
+      ...(secretValues ? { getKnownSecrets: () => secretValues.resolveForSession(session) } : {}),
       getAudit: () => hooks.audit,
       getRateLimiter: () => hooks.rateLimiter,
       sessionId: session.id,
