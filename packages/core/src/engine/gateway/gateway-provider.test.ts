@@ -166,6 +166,10 @@ describe('GatewayProvider (ADR-036)', () => {
     initialRefs?: Record<string, ObfuscationSecretRef>;
     /** PROP-145 шаг 4a: значения доступных сессии секретов vault. */
     getKnownSecrets?: () => Promise<SessionSecretValues>;
+    /** PROP-145 фаза 4b: авто-захват задетектированных значений в vault. */
+    captureDetectedSecrets?: (
+      values: readonly string[],
+    ) => Promise<ReadonlyMap<string, ObfuscationSecretRef> | null>;
     payloadLogPath?: string;
     onCall?: (info: LlmCallInfo) => void;
   } = {}) {
@@ -174,15 +178,21 @@ describe('GatewayProvider (ADR-036)', () => {
     const auditSpy = vi.spyOn(audit, 'append');
     let map = opts.initialMap ?? {};
     let refs = opts.initialRefs ?? {};
+    /** Снимки `saveMap`: сколько раз писали и что именно (значения там быть не должно). */
+    const saves: Array<{ map: Record<string, string>; refs?: Record<string, ObfuscationSecretRef> }> = [];
     const rateLimiter = opts.rateLimiter ?? new RateLimiter(100, 100);
     const gw = new GatewayProvider(inner, makeConfig(opts.config), {
       getMap: async () => ({ ...map }),
       saveMap: async (m, r) => {
+        saves.push({ map: { ...m }, ...(r ? { refs: { ...r } } : {}) });
         map = { ...m };
         if (r) refs = { ...r };
       },
       getRefs: async () => ({ ...refs }),
       ...(opts.getKnownSecrets ? { getKnownSecrets: opts.getKnownSecrets } : {}),
+      ...(opts.captureDetectedSecrets
+        ? { captureDetectedSecrets: opts.captureDetectedSecrets }
+        : {}),
       getAudit: () => audit,
       getRateLimiter: () => rateLimiter,
       payloadLogPath: opts.payloadLogPath,
@@ -190,7 +200,14 @@ describe('GatewayProvider (ADR-036)', () => {
       sessionId: 's1',
       userId: 'u1',
     });
-    return { gw, inner, auditSpy, getMap: () => ({ ...map }), getRefs: () => ({ ...refs }) };
+    return {
+      gw,
+      inner,
+      auditSpy,
+      saves,
+      getMap: () => ({ ...map }),
+      getRefs: () => ({ ...refs }),
+    };
   }
 
   it('enabled + секрет: inner получает обфусцированные сообщения, в ответе плейсхолдер', async () => {
@@ -708,6 +725,153 @@ describe('GatewayProvider (ADR-036)', () => {
       expect(MockCaptureProvider.calls).toBe(1);
       expect(MockCaptureProvider.capturedMessages?.[0]?.content).toContain('⟦SYNTH_SECRET_1⟧');
       expect(getMap()).toEqual({ '⟦SYNTH_SECRET_1⟧': SK_KEY });
+    });
+  });
+
+  /**
+   * PROP-145 (фаза 4b): авто-захват задетектированных значений в vault.
+   *
+   * Guard отдаёт колбэку значения, найденные паттерном и отсутствующие в vault
+   * (`knownSecrets`). Успешный захват переносит носитель: плейсхолдер получает
+   * ссылку в `obfuscationRefs`, а значение из legacy-карты **удаляется** — в
+   * документе сессии его больше нет. Сбой/отказ слоя оставляет значение в карте
+   * (секрет всё равно замаскирован), ход не ломается.
+   */
+  describe('PROP-145 фаза 4b: авто-захват значений в vault', () => {
+    const AUTO_REF: ObfuscationSecretRef = {
+      scope: 'project',
+      projectId: 'prj_1',
+      secretId: 'sec_auto_1',
+    };
+
+    it('захваченное значение уходит в refs, а не в map (одна мутация метаданных)', async () => {
+      const asked: string[] = [];
+      const { gw, saves, getMap, getRefs } = makeGateway({
+        captureDetectedSecrets: async (values) => {
+          asked.push(...values);
+          return new Map(values.map((value) => [value, AUTO_REF]));
+        },
+      });
+
+      const res = await gw.chat([makeMessage(`ключ ${SK_KEY}`)]);
+
+      expect(res.content).toBe('ok');
+      expect(asked).toEqual([SK_KEY]);
+      // Провайдер получил плейсхолдер, а не значение.
+      expect(MockCaptureProvider.capturedMessages?.[0]?.content).toBe('ключ ⟦SYNTH_SECRET_1⟧');
+      // Носитель — ссылка: в legacy-карте значения нет.
+      expect(getMap()).toEqual({});
+      expect(getRefs()).toEqual({ '⟦SYNTH_SECRET_1⟧': AUTO_REF });
+      // Карта и ссылки записаны одной мутацией (`saveMap` — один раз).
+      expect(saves).toHaveLength(1);
+      expect(saves[0]?.refs?.['⟦SYNTH_SECRET_1⟧']).toEqual(AUTO_REF);
+      expect(JSON.stringify(saves)).not.toContain(SK_KEY);
+    });
+
+    it('сбой захвата не ломает ход: значение остаётся в legacy-карте и пишется warn', async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { gw, getMap, getRefs } = makeGateway({
+        captureDetectedSecrets: async () => {
+          throw new Error('порт vault недоступен');
+        },
+      });
+
+      const res = await gw.chat([makeMessage(`ключ ${SK_KEY}`)]);
+
+      expect(res.content).toBe('ok');
+      expect(MockCaptureProvider.calls).toBe(1);
+      expect(getMap()).toEqual({ '⟦SYNTH_SECRET_1⟧': SK_KEY });
+      expect(getRefs()).toEqual({});
+      // Предупреждение без значения секрета.
+      const warned = warnSpy.mock.calls.map((call) => call.join(' ')).join('\n');
+      expect(warned).toContain('Авто-захват');
+      expect(warned).not.toContain(SK_KEY);
+    });
+
+    it('отказ слоя (пустая карта) — значение остаётся в legacy-карте', async () => {
+      const { gw, getMap, getRefs } = makeGateway({
+        captureDetectedSecrets: async () => new Map(),
+      });
+
+      await gw.chat([makeMessage(`ключ ${SK_KEY}`)]);
+
+      expect(getMap()).toEqual({ '⟦SYNTH_SECRET_1⟧': SK_KEY });
+      expect(getRefs()).toEqual({});
+    });
+
+    it('колбэк не задан (или autoCapture=off) — прежнее поведение: значение в карте', async () => {
+      const { gw, getMap, getRefs } = makeGateway();
+
+      await gw.chat([makeMessage(`ключ ${SK_KEY}`)]);
+
+      expect(getMap()).toEqual({ '⟦SYNTH_SECRET_1⟧': SK_KEY });
+      expect(getRefs()).toEqual({});
+    });
+
+    it('значение, уже известное как секрет vault (knownSecrets), в захват не уходит', async () => {
+      const VAULT_VALUE = 'CorrectHorseBatteryStaple';
+      const KNOWN_REF: ObfuscationSecretRef = {
+        scope: 'instance',
+        projectId: null,
+        secretId: 'sec_known',
+      };
+      const asked: string[] = [];
+      const { gw, getRefs } = makeGateway({
+        getKnownSecrets: async () => ({
+          values: [VAULT_VALUE],
+          refsByValue: new Map<string, ObfuscationSecretRef>([[VAULT_VALUE, KNOWN_REF]]),
+        }),
+        captureDetectedSecrets: async (values) => {
+          asked.push(...values);
+          return new Map();
+        },
+      });
+
+      await gw.chat([makeMessage(`пароль ${VAULT_VALUE} и ключ ${SK_KEY}`)]);
+
+      // Паттерн-детект ушёл в захват, vault-значение — нет (у него уже есть ссылка).
+      expect(asked).toEqual([SK_KEY]);
+      expect(getRefs()).toEqual({ '⟦SYNTH_SECRET_1⟧': KNOWN_REF });
+    });
+
+    it('частичный захват: одно значение в refs, другое остаётся в карте', async () => {
+      const SECOND_VALUE = 'sk-zyxwvutsrqponmlkjihg';
+      const { gw, getMap, getRefs } = makeGateway({
+        captureDetectedSecrets: async (values) =>
+          new Map(values.filter((value) => value === SK_KEY).map((value) => [value, AUTO_REF])),
+      });
+
+      await gw.chat([makeMessage(`первый ${SK_KEY} второй ${SECOND_VALUE}`)]);
+
+      // Порядок нумерации плейсхолдеров не фиксируем — проверяем носители.
+      expect(Object.values(getRefs())).toEqual([AUTO_REF]);
+      expect(Object.values(getMap())).toEqual([SECOND_VALUE]);
+    });
+
+    it('после захвата значение приходит из vault: следующий ход берёт готовую ссылку', async () => {
+      const asked: string[][] = [];
+      let captured = false;
+      const { gw, getRefs } = makeGateway({
+        // Как в проде: `knownSecrets` читается из vault, а захваченная запись
+        // сразу становится доступным сессии секретом.
+        getKnownSecrets: async () =>
+          captured
+            ? { values: [SK_KEY], refsByValue: new Map<string, ObfuscationSecretRef>([[SK_KEY, AUTO_REF]]) }
+            : { values: [], refsByValue: new Map<string, ObfuscationSecretRef>() },
+        captureDetectedSecrets: async (values) => {
+          asked.push([...values]);
+          captured = true;
+          return new Map(values.map((value) => [value, AUTO_REF]));
+        },
+      });
+
+      await gw.chat([makeMessage(`первый ход ${SK_KEY}`)]);
+      await gw.chat([makeMessage(`второй ход ${SK_KEY}`)]);
+
+      // Второй ход: значение уже секрет vault — захват не вызывается.
+      expect(asked).toEqual([[SK_KEY]]);
+      // Ссылка одна и та же: плейсхолдер не дублируется.
+      expect(getRefs()).toEqual({ '⟦SYNTH_SECRET_1⟧': AUTO_REF });
     });
   });
 });

@@ -2,9 +2,9 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { RuntimeSettingsStore, mergeMcpNetworkPolicy, mergeEventsConfig, mergeDecisionConfig, mergePluginsConfig, resolveAttachmentsSettings, createLiveAttachmentsSettings, mergeModalityModels, resolveContextWindowPolicy, createLiveContextWindowPolicy, resolveContextDefaults, createLiveContextDefaults, DEFAULT_CONTEXT_DEFAULTS, resolveStickyNotesLimits, createLiveStickyNotesLimits, DEFAULT_STICKY_NOTES_LIMITS, resolveSshMode, createLiveSshMode, SSH_MODE_ENV, resolveSessionOpsPerMinute, createLiveSessionOpsPerMinute, SESSION_OPS_PER_MINUTE_ENV, resolveBackgroundConfig, createLiveBackgroundSettings, DEFAULT_BACKGROUND_CONFIG, readExecutionRuntimeSettings } from './runtime-settings.js';
+import { RuntimeSettingsStore, mergeMcpNetworkPolicy, mergeEventsConfig, mergeDecisionConfig, mergePluginsConfig, mergeSecurityConfig, resolveAttachmentsSettings, createLiveAttachmentsSettings, mergeModalityModels, resolveContextWindowPolicy, createLiveContextWindowPolicy, resolveContextDefaults, createLiveContextDefaults, DEFAULT_CONTEXT_DEFAULTS, resolveStickyNotesLimits, createLiveStickyNotesLimits, DEFAULT_STICKY_NOTES_LIMITS, resolveSshMode, createLiveSshMode, SSH_MODE_ENV, resolveSessionOpsPerMinute, createLiveSessionOpsPerMinute, SESSION_OPS_PER_MINUTE_ENV, resolveBackgroundConfig, createLiveBackgroundSettings, DEFAULT_BACKGROUND_CONFIG, readExecutionRuntimeSettings } from './runtime-settings.js';
 import { resolveExecutionMode, DEFAULT_SESSION_OPS_PER_MINUTE } from '@itphx/synth-shared/config';
-import type { SynthConfig } from '@itphx/synth-shared/config';
+import type { SecurityConfig, SynthConfig } from '@itphx/synth-shared/config';
 
 describe('RuntimeSettingsStore.clear* (ADR-072 Ф2)', () => {
   let tmpDir: string;
@@ -1521,5 +1521,45 @@ describe('resolveBackgroundConfig / createLiveBackgroundSettings (background)', 
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+/**
+ * PROP-145 (фаза 4b): секция `security.obfuscation` — стартовая настройка
+ * (не runtime), поэтому `mergeSecurityConfig` обязан переносить её из `config`.
+ *
+ * Дефект, который закрывает тест: без явного поля секция исчезала бы, как только
+ * в `settings.json` появляются runtime-настройки безопасности (`protectedPaths`
+ * и т.п.), — авто-захват молча выключился бы (его дефолт `off`).
+ */
+describe('mergeSecurityConfig: секция obfuscation не теряется (PROP-145 фаза 4b)', () => {
+  const base: SecurityConfig = {
+    obfuscation: { autoCapture: 'project', autoCaptureTtlDays: 7, autoCaptureLimitPerScope: 3 },
+  } as SecurityConfig;
+
+  it('runtime-настройки есть — obfuscation переносится из config как есть', () => {
+    const merged = mergeSecurityConfig(base, { protectedPaths: { enabled: false }, askTimeoutMs: 5_000 });
+
+    expect(merged?.obfuscation).toEqual({
+      autoCapture: 'project',
+      autoCaptureTtlDays: 7,
+      autoCaptureLimitPerScope: 3,
+    });
+    expect(merged?.protectedPaths?.enabled).toBe(false);
+    expect(merged?.askTimeoutMs).toBe(5_000);
+  });
+
+  it('runtime-настроек нет — секция тоже сохраняется', () => {
+    expect(mergeSecurityConfig(base, {})?.obfuscation).toEqual(base.obfuscation);
+  });
+
+  it('config без секции (старый файл) — поле остаётся пустым, дефолты даёт резолвер', () => {
+    const merged = mergeSecurityConfig({} as SecurityConfig, { protectedPaths: { enabled: true } });
+
+    expect(merged?.obfuscation).toBeUndefined();
+  });
+
+  it('ни config, ни runtime — результата нет (поведение не меняется)', () => {
+    expect(mergeSecurityConfig(undefined, {})).toBeUndefined();
   });
 });

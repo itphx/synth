@@ -15,7 +15,8 @@
  * `envLockedFields` (фиксация проверяется **по полю**, как у `resolveSshMode`).
  * Невалидное env-значение — warn + игнор (fail-soft).
  */
-import type { PromptInjectionConfig } from './types.js';
+import type { ObfuscationConfig, PromptInjectionConfig } from './types.js';
+import { DEFAULT_OBFUSCATION_CONFIG, OBFUSCATION_AUTO_CAPTURE_MODES } from './types.js';
 
 /** Режим детекции подозрительных паттернов (канон схемы). */
 export type PromptInjectionMode = PromptInjectionConfig['mode'];
@@ -183,5 +184,37 @@ export function resolvePromptInjection(
       wrapContent: config?.wrapContent ?? DEFAULT_PROMPT_INJECTION_CONFIG.wrapContent,
       mode: configMode ?? DEFAULT_PROMPT_INJECTION_CONFIG.mode,
     },
+  };
+}
+
+/**
+ * PROP-145 (фаза 4b): эффективная секция `security.obfuscation` (авто-захват
+ * задетектированных значений в vault).
+ *
+ * Runtime-настройки у секции нет (это security-конфиг, применяется при старте),
+ * поэтому резолвер простой: **значения `config.yaml`/env (env уже применён
+ * `loadConfig` через `applyObjectEnvOverrides`) поверх дефолтов схемы**. Нужен,
+ * чтобы вызывающий код (слой обфускации, doctor) не собирал дефолты у себя —
+ * иначе два места разошлись бы: одно создавало бы авто-секреты, другое считало
+ * TTL по другому сроку.
+ */
+export function resolveObfuscationConfig(
+  config?: Partial<ObfuscationConfig> | null,
+): ObfuscationConfig {
+  const autoCapture = config?.autoCapture;
+  const ttlDays = config?.autoCaptureTtlDays;
+  const limit = config?.autoCaptureLimitPerScope;
+  return {
+    autoCapture: (OBFUSCATION_AUTO_CAPTURE_MODES as readonly string[]).includes(autoCapture ?? '')
+      ? (autoCapture as ObfuscationConfig['autoCapture'])
+      : DEFAULT_OBFUSCATION_CONFIG.autoCapture,
+    autoCaptureTtlDays:
+      typeof ttlDays === 'number' && Number.isInteger(ttlDays) && ttlDays >= 0
+        ? ttlDays
+        : DEFAULT_OBFUSCATION_CONFIG.autoCaptureTtlDays,
+    autoCaptureLimitPerScope:
+      typeof limit === 'number' && Number.isInteger(limit) && limit >= 0
+        ? limit
+        : DEFAULT_OBFUSCATION_CONFIG.autoCaptureLimitPerScope,
   };
 }

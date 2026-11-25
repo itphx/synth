@@ -2487,6 +2487,17 @@ export type {
   DoctorCommandOptions,
   VaultSecretsInspection,
 } from './maintenance/doctor.js';
+// PROP-145 (фаза 4b): обслуживание авто-секретов обфускации — TTL-чистка
+// (`synth doctor`, `vault-auto-capture`). Значения не читаются и не возвращаются.
+export {
+  pruneAutoCapturedSecrets,
+  DEFAULT_VAULT_AUTO_CAPTURE_TTL_DAYS,
+  VAULT_GC_ACTOR,
+} from './security/vault-gc.js';
+export type {
+  PruneAutoCapturedSecretsOptions,
+  PruneAutoCapturedSecretsResult,
+} from './security/vault-gc.js';
 // ADR-091: `synth backup`/`restore` — архив каталога данных с манифестом,
 // контрольными суммами, опциональными секретами и страховочной копией.
 export {
@@ -3469,6 +3480,13 @@ export {
   canVetoLlmFilter,
   defaultLlmFilterFailMode,
   LLM_FILTER_VETO_TRUST_LEVEL,
+  // PROP-145 (фаза 4b): авто-захват задетектированных значений в vault.
+  SecretAutoCapture,
+  autoCaptureScopeLabel,
+  autoSecretName,
+  isAutoCapturedSecret,
+  resolveAutoCaptureScopeRef,
+  secretFingerprint,
 } from './engine/gateway/index.js';
 export type {
   GatewayProviderOptions,
@@ -3487,6 +3505,7 @@ export type {
   LlmFilterRegistrationOptions,
   LlmFilterRegistryOptions,
   RegisteredLlmFilter,
+  SecretAutoCaptureOptions,
 } from './engine/gateway/index.js';
 
 export {

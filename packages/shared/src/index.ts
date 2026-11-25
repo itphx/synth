@@ -299,6 +299,14 @@ export {
   COMMAND_POLICY_FAIL_MODES,
   type PromptInjectionConfig,
   type ProtectedPathsConfig,
+  // PROP-145 (фаза 4b): авто-захват задетектированных значений в vault.
+  type ObfuscationConfig,
+  type ObfuscationAutoCaptureMode,
+  OBFUSCATION_AUTO_CAPTURE_MODES,
+  obfuscationConfigSchema,
+  DEFAULT_OBFUSCATION_CONFIG,
+  DEFAULT_OBFUSCATION_AUTO_CAPTURE_TTL_DAYS,
+  DEFAULT_OBFUSCATION_AUTO_CAPTURE_LIMIT_PER_SCOPE,
   type LLMGatewayConfig,
   type LLMGatewayRateLimitConfig,
   type LLMGatewayAuditConfig,
@@ -307,6 +315,8 @@ export { defaultConfig, loadConfig, redactConfigSecrets } from './config/index.j
 export { resolveDataDir, resolvePort, resolveWorkspacesRoot, resolveDefaultWorkspace, resolveWorkspaceOutsideRootPolicy, resolveSecretKey, resolveStorageBackend, resolvePostgresConfig, resolvePostgresPassword, resolveDegradedMode, resolveStorageFallbackDir, resolveIgnoreRules, resolveHome, resolveProfilesPath, resolveCredentialsPath, ensureDataDir, createDefaultConfig, resolveDeployMode, findConfigPath, defaultConfigPath, ensureConfigFile, ensureFirstRun, resolveDecisionProvider, resolveDecisionModel, resolveMaxUploadBytes, resolveMaxReadBytes, resolveMaxPreviewBytes } from './config/index.js';
 export type { StorageBackend, ResolvedPostgresConfig } from './config/index.js';
 export { applyEnvOverrides, envOverrideName, toSnakeCase, parseEnvValue, ENV_OVERRIDES } from './config/index.js';
+// PROP-145 (фаза 4b): эффективная секция `security.obfuscation` (авто-захват в vault).
+export { resolveObfuscationConfig } from './config/index.js';
 // ADR-077: секция `execution` — топология исполнения (переключатель запуска).
 export {
   resolveExecutionConfig,

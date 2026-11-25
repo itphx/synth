@@ -52,3 +52,12 @@ export type {
   RegisteredLlmFilter,
 } from './llm-filter-registry.js';
 export { ObfuscationMapStore, stripSessionSecrets } from './obfuscation-map-store.js';
+export {
+  SecretAutoCapture,
+  autoCaptureScopeLabel,
+  autoSecretName,
+  isAutoCapturedSecret,
+  resolveAutoCaptureScopeRef,
+  secretFingerprint,
+} from './secret-auto-capture.js';
+export type { SecretAutoCaptureOptions } from './secret-auto-capture.js';

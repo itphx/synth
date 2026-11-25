@@ -59,6 +59,27 @@ export const VAULT_SECRET_SCHEMA_VERSION = 1;
 export const VAULT_HASH_PREFIX = 'hash:sha256:';
 
 /**
+ * PROP-145 (фаза 4b): автор **авто-секретов** обфускации.
+ *
+ * Записи с таким `createdBy` создаёт не человек, а слой обфускации LLM Gateway
+ * (значение задетектировано паттерном и отсутствовало в vault). Из этого
+ * признака растут три правила:
+ * - TTL-чистка удаляет **только** их (`security.obfuscation.autoCaptureTtlDays`);
+ * - лимит `autoCaptureLimitPerScope` считается только по ним;
+ * - UI помечает их бейджем «авто» (можно удалить/закрепить вручную).
+ *
+ * Идентификатор намеренно в форме `system:<подсистема>`: это не пользователь
+ * инстанса, а служебный автор (в журнале `scope:'vault'` он же — `actor`).
+ */
+export const VAULT_AUTO_CAPTURE_CREATED_BY = 'system:obfuscation';
+
+/** Описание авто-секрета (PROP-145 фаза 4b) — подсказка человеку в UI. */
+export const VAULT_AUTO_CAPTURE_DESCRIPTION = 'Авто-захват обфускации (PROP-145)';
+
+/** Имя авто-секрета: `auto-<8 hex от sha256(значение)>` (PROP-145 фаза 4b). */
+export const VAULT_AUTO_CAPTURE_NAME_PREFIX = 'auto-';
+
+/**
  * Максимальная длина описания записи (PROP-145, шаг 2c): описание
  * человекочитаемое, наружу отдаётся вместе с метаданными и участвует в поиске
  * по списку. Ограничение одно на все слои (shared/HTTP/хранилища/UI).
@@ -103,6 +124,18 @@ export interface VaultSecretKindSpec {
    * использования, а не в материале; приватный — в `material`.
    */
   publicKey?: string;
+  /**
+   * PROP-145 (фаза 4b): sha256 значения **авто-секрета** (`createdBy:
+   * 'system:obfuscation'`) — ключ дедупликации авто-захвата.
+   *
+   * Зачем: одно и то же задетектированное значение встречается в разных ходах и
+   * сессиях; сравнение по хешу находит уже созданную запись в скоупе и
+   * переиспользует её ссылку вместо создания дубля. Хеш — **не** значение и не
+   * `mask`: восстановить материал по нему нельзя, а префикса исходной строки он
+   * не несёт (в отличие от `mask`). Ставится только слоем обфускации; у
+   * человеческих записей поля нет.
+   */
+  fingerprint?: string;
 }
 
 /**
@@ -286,6 +319,9 @@ export function cloneVaultKindSpec(spec?: VaultSecretKindSpec): VaultSecretKindS
   if (spec.scopes !== undefined) copy.scopes = [...spec.scopes];
   if (spec.username !== undefined) copy.username = spec.username;
   if (spec.publicKey !== undefined) copy.publicKey = spec.publicKey;
+  // PROP-145 (фаза 4b): ключ дедупликации авто-секретов переживает копирование
+  // (иначе файловая/in-memory/SQL реализации теряли бы его на записи).
+  if (spec.fingerprint !== undefined) copy.fingerprint = spec.fingerprint;
   return copy;
 }
 

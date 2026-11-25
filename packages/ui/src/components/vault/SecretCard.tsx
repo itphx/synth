@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { VaultSecretMeta } from '@itphx/synth-shared'
+import { VAULT_AUTO_CAPTURE_CREATED_BY, type VaultSecretMeta } from '@itphx/synth-shared'
 import type { SecretPatchInput, VaultSecretRef } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
 import { formatDateTime } from '@/lib/formatDate'
@@ -70,6 +70,12 @@ export function SecretCard({
   const [revealGeneration, setRevealGeneration] = useState(0)
 
   const inUse = refs.length > 0
+  /**
+   * PROP-145 (фаза 4b): запись создана **авто-захватом** обфускации, а не
+   * человеком. Помечаем бейджем и подсказкой: такую запись можно спокойно
+   * удалить или закрепить (TTL-чистка) — она не результат ручного ввода.
+   */
+  const isAuto = secret.createdBy === VAULT_AUTO_CAPTURE_CREATED_BY
 
   const run = async (action: () => Promise<void> | void) => {
     setBusy(true)
@@ -143,6 +149,16 @@ export function SecretCard({
           {secret.hasRefresh && (
             <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[0.625rem] font-medium text-muted-foreground">
               refresh
+            </span>
+          )}
+          {/* PROP-145 (фаза 4b): авто-захват — значение нашла обфускация. */}
+          {isAuto && (
+            <span
+              className="shrink-0 rounded bg-status-warning/15 px-1.5 py-0.5 text-[0.625rem] font-medium text-status-warning"
+              title={t('secrets.autoHint')}
+              data-testid={`${testIdPrefix}-${secret.name}-auto`}
+            >
+              {t('secrets.autoBadge')}
             </span>
           )}
         </div>
@@ -232,6 +248,16 @@ export function SecretCard({
       {!secret.revealable && (
         <p className="text-[0.6875rem] text-muted-foreground/80 min-w-0 break-words">
           {t('secrets.form.hashHint')}
+        </p>
+      )}
+
+      {/* Подсказка авто-секрета (PROP-145, фаза 4b): откуда запись и её судьба. */}
+      {isAuto && (
+        <p
+          className="text-[0.6875rem] text-muted-foreground/80 min-w-0 break-words"
+          data-testid={`${testIdPrefix}-${secret.name}-auto-hint`}
+        >
+          {t('secrets.autoHint')}
         </p>
       )}
 

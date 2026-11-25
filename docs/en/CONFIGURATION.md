@@ -2,6 +2,12 @@
 
 > 🌐 **English** · [Russian](../CONFIGURATION.md)
 
+> ⚠️ RU-версия обновлена 2026-11-25 (**PROP-145 фаза 4b**, `security.obfuscation`) — **переведено**:
+> новая секция «Auto-capture of obfuscation secrets (`security.obfuscation`, PROP-145 phase 4b)» —
+> `autoCapture` (`off`/`project`/`instance`), `autoCaptureTtlDays`, `autoCaptureLimitPerScope`,
+> env-имена и алиасы, дедуп по `fingerprint`, пометка `createdBy:'system:obfuscation'`, TTL-чистка в
+> `synth doctor` (+`--dry-run`) и ограничение (ссылки сессий не учитываются).
+
 > ⚠️ RU-версия обновлена 2026-11-20; **перевод отстаёт** — в EN-файле нет секции
 > «Журнал решений по подтверждениям прав (`audit.permission`, runtime)»
 > (`mode`/`retentionDays`, приоритет env > runtime > default, env-lock по полю) и секции
@@ -677,6 +683,10 @@ security:
   protectedPaths:
     enabled: true                 # one protected-paths layer for file tools AND execute_shell
                                   # (definitions/protected-paths.json; there is no separate shell-policy.json)
+  obfuscation:                    # PROP-145 (phase 4b): auto-capture of detected values into the vault
+    autoCapture: "off"            # off | project | instance (default off — nothing is written to the vault)
+    autoCaptureTtlDays: 30        # auto-secret TTL, days (0 — never prune)
+    autoCaptureLimitPerScope: 20  # how many auto-secrets one scope may hold
   tls:                            # ADR-099: TLS/CA trust for outbound connections (env SYNTH_TLS_*)
     caFile: ""                    # path to a PEM file with the trusted CA (corporate CA); mutually exclusive with caPem
     # caPem: ""                   # PEM of the trusted CA (e.g. from a Secret); mutually exclusive with caFile
@@ -739,6 +749,64 @@ returns to `config.yaml`.
 How the protection is built (one layer for all Tool Use cycles, trust matrix, escaping, advisory scan
 of MCP descriptions) — [ADR-146](../arch_decisions/adr-146-tool-content-filtering.md); endpoint
 contract — [docs/API_V2.md](./API_V2.md) §5.
+
+### Auto-capture of obfuscation secrets (`security.obfuscation`, PROP-145 phase 4b)
+
+The LLM Gateway obfuscation layer detects secrets with patterns (`detectSecrets`) on every call.
+When a value is not among the secrets available to the session, it is masked with the legacy
+`obfuscationMap` — the value lives in the session document. The `security.obfuscation` section
+allows creating a **vault record** instead: afterwards the value is masked with a reference
+(`obfuscationRefs`) and is absent from the session document
+([PROP-145](../arch_decisions/prop-145-vault-secrets-layer.md)).
+
+- `autoCapture` (`off` | `project` | `instance`, default **`off`**) — where auto-creation is allowed:
+  - `off` — create nothing (the behaviour before phase 4b: the value stays in the legacy map);
+  - `project` — only in the project scope of the session (`vault/project/<projectId>.json`); a session
+    **without** a project creates nothing
+    ([ADR-040](../arch_decisions/adr-040-sessions-without-project.md));
+  - `instance` — the instance scope; in managed mode this is a privileged scope (`canUseSecret` gives it
+    only to `ADMIN`/`LEAD`).
+- `autoCaptureTtlDays` (default `30`) — lifetime of **auto** records, days; the age is counted from
+  `lastUsedAt ?? createdAt`. `0` — **never prune** (pin the records forever). Human secrets are never
+  affected by the TTL.
+- `autoCaptureLimitPerScope` (default `20`) — how many auto records one scope (`instance` or a specific
+  project) may hold. When the limit is reached the record is not created and a `warn` **without the
+  value** is logged (the value stays in the legacy map, the secret is still masked). Only records with
+  `createdBy: 'system:obfuscation'` are counted.
+
+Environment names (priority [ADR-023](../arch_decisions/adr-023-configuration.md): env > `config.yaml` >
+default; the section has no runtime settings — it is applied at startup):
+
+| Field | Env (canonical) | Alias |
+|---|---|---|
+| `autoCapture` | `SYNTH_SECURITY_OBFUSCATION_AUTOCAPTURE` | `SYNTH_SECURITY_OBFUSCATION_AUTO_CAPTURE` |
+| `autoCaptureTtlDays` | `SYNTH_SECURITY_OBFUSCATION_AUTOCAPTURE_TTL_DAYS` | `SYNTH_SECURITY_OBFUSCATION_AUTO_CAPTURE_TTL_DAYS` |
+| `autoCaptureLimitPerScope` | `SYNTH_SECURITY_OBFUSCATION_AUTOCAPTURE_LIMIT` | `SYNTH_SECURITY_OBFUSCATION_AUTO_CAPTURE_LIMIT` |
+
+An invalid env value — warn + ignore (fail-soft, the safe default is kept). Effective values are
+produced by `resolveObfuscationConfig`.
+
+**What a record looks like.** Name `auto-<8 hex sha256(value)>`, kind `token`, a description marker,
+`createdBy: 'system:obfuscation'` (in the UI — an “auto” badge and a hint), deduplication key
+`kindSpec.fingerprint = sha256(value)`. The value never appears in the name, the journal or warnings.
+The same value appearing again in the same scope does not create a second record — the reference of the
+found one is reused (dedup by `fingerprint`). Creation is journaled in the security-policy journal
+(`scope: 'vault'`, `action: 'create'`, `actor: 'system:obfuscation'`); removal — `action: 'remove'`,
+`actor: 'system:gc'`.
+
+**TTL pruning.** Expired auto-secrets without references are removed by the `vault-auto-capture` check
+of `synth doctor` (without `--dry-run` — for real, with `--dry-run` — a report only: “will be removed: N”).
+The only references taken into account are MCP registry consumers (`auth.kind: 'secret'`,
+`config.envSecrets`).
+
+> **Limitation.** References from session `obfuscationRefs` are **not** counted (there is no
+> “secretId → sessions” reverse index yet). Practical effect: an expired auto-secret referenced by an old
+> session is removed, and that session's placeholder stops resolving — the value is not substituted
+> (there is no leak, the degradation is visible). Remedy: `autoCaptureTtlDays: 0` (never prune) or
+> deleting the old sessions that are no longer needed.
+
+Vault secrets (values) — [PROP-145](../arch_decisions/prop-145-vault-secrets-layer.md); port and API —
+[docs/API_V2.md](./API_V2.md) §5.46.
 
 ### Storage and working directory (`storage.*`, ADR-075)
 

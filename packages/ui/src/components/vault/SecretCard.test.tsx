@@ -179,3 +179,46 @@ describe('SecretCard — описание и ссылки (PROP-145, шаг 2c)'
     expect(query('secret-gitverse-delete-blocked')).toBeNull()
   })
 })
+
+/**
+ * PROP-145 (фаза 4b): авто-секрет обфускации помечается бейджем «авто» и
+ * подсказкой. Признак — `createdBy: 'system:obfuscation'`: запись создал не
+ * человек, а слой обфускации при детекте значения в запросе к модели. Такие
+ * записи чистятся по TTL, поэтому человек должен видеть их происхождение.
+ */
+describe('SecretCard — бейдж авто-секрета (PROP-145 фаза 4b)', () => {
+  it('createdBy = system:obfuscation — бейдж и подсказка есть', async () => {
+    await renderCard({ secret: meta({ createdBy: 'system:obfuscation' }) })
+
+    const badge = query('secret-gitverse-auto')
+    expect(badge).toBeTruthy()
+    expect(badge!.textContent).toBe(enDict['secrets.autoBadge'])
+    // Подсказка видима и объясняет происхождение записи.
+    const hint = query('secret-gitverse-auto-hint')
+    expect(hint).toBeTruthy()
+    expect(hint!.textContent).toBe(enDict['secrets.autoHint'])
+    // Бейдж стоит рядом с именем — в шапке карточки, а не в блоке ссылок.
+    expect(query('secret-gitverse-refs')!.contains(badge!)).toBe(false)
+  })
+
+  it('обычный секрет человека — бейджа и подсказки нет', async () => {
+    await renderCard({ secret: meta({ createdBy: 'u1' }) })
+
+    expect(query('secret-gitverse-auto')).toBeNull()
+    expect(query('secret-gitverse-auto-hint')).toBeNull()
+  })
+
+  it('секрет без автора (createdBy=null) — тоже без бейджа', async () => {
+    await renderCard({ secret: meta({ createdBy: null }) })
+
+    expect(query('secret-gitverse-auto')).toBeNull()
+  })
+
+  it('у авто-секрета действия доступны: удаление не блокируется признаком авто', async () => {
+    await renderCard({ secret: meta({ createdBy: 'system:obfuscation' }), refs: [] })
+
+    const remove = query('secret-gitverse-delete') as HTMLButtonElement
+    expect(remove).toBeTruthy()
+    expect(remove.disabled).toBe(false)
+  })
+})

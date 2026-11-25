@@ -21,7 +21,7 @@ import type { CancellationToken, LLMMessage } from '../../providers/base.js';
 import { BaseProvider, ProviderFactory, resolveProviderCompatibility } from '../../providers/index.js';
 import { info, warning } from '../../logger.js';
 import { GatewayProvider, ObfuscationMapStore } from '../gateway/index.js';
-import type { AuditLogger, LlmFilterRegistry, RateLimiter, SecretValuesCache } from '../gateway/index.js';
+import type { AuditLogger, LlmFilterRegistry, RateLimiter, SecretAutoCapture, SecretValuesCache } from '../gateway/index.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
 import { toCoreProviderConfig } from '../router/utils.js';
 import { resolveMaxOutputTokens } from '../orchestrator/max-output.js';
@@ -432,6 +432,13 @@ export interface ContextOptimizerGatewayHooks {
    * секретов и ссылки вместо значений). Не задан — только паттерн-детект.
    */
   secretValues?: SecretValuesCache | null;
+  /**
+   * PROP-145 (фаза 4b): авто-захват задетектированных значений в vault —
+   * суммаризация идёт тем же gateway-контуром, поэтому её запрос тоже может
+   * обогатить vault (и избавиться от значения в legacy-карте).
+   * Не задан — значение остаётся в карте (прежнее поведение).
+   */
+  secretAutoCapture?: SecretAutoCapture | null;
   /** ADR-094: реестр метрик (учёт вызовов суммаризации). */
   metrics?: MetricsRegistry;
   /**
@@ -1856,6 +1863,7 @@ export class ContextOptimizer {
     const hooks = this._gatewayHooks;
     if (!hooks) return provider;
     const secretValues = hooks.secretValues ?? null;
+    const autoCapture = hooks.secretAutoCapture ?? null;
     return new GatewayProvider(provider, hooks.config, {
       getMap: () => hooks.obfMapStore.get(session.id),
       // PROP-145 шаг 4a: карта и ссылки — одной мутацией метаданных.
@@ -1864,6 +1872,9 @@ export class ContextOptimizer {
         : hooks.obfMapStore.set(session.id, map)),
       getRefs: () => hooks.obfMapStore.getRefs(session.id),
       ...(secretValues ? { getKnownSecrets: () => secretValues.resolveForSession(session) } : {}),
+      ...(autoCapture
+        ? { captureDetectedSecrets: (values: readonly string[]) => autoCapture.captureForSession(session, values) }
+        : {}),
       getAudit: () => hooks.audit,
       getRateLimiter: () => hooks.rateLimiter,
       sessionId: session.id,

@@ -1777,6 +1777,11 @@ export function mergeSecurityConfig(
       timeoutMs: 2_000,
       opaPath: '/v1/data/synth/exec/decision',
     },
+    // PROP-145 (фаза 4b): авто-захват в vault — не runtime-настройка
+    // (security-конфиг, применяется при старте). Переносим из config как есть:
+    // без этого секция терялась бы, как только появились runtime-настройки
+    // безопасности, и авто-захват молча выключался бы (дефолт `off`).
+    obfuscation: base?.obfuscation,
     // ADR-076: мастер-ключ не относится к runtime-настройкам UI — переносим из config.
     secretKey: base?.secretKey ?? '',
     askTimeoutMs: runtime.askTimeoutMs

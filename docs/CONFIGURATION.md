@@ -679,6 +679,10 @@ security:
   protectedPaths:
     enabled: true                 # единый слой protected-paths для файловых тулов И execute_shell
                                   # (definitions/protected-paths.json; отдельного shell-policy.json нет)
+  obfuscation:                    # PROP-145 (фаза 4b): авто-захват задетектированных значений в vault
+    autoCapture: "off"            # off | project | instance (дефолт off — значения в vault не пишутся)
+    autoCaptureTtlDays: 30        # TTL авто-секрета, суток (0 — не чистить)
+    autoCaptureLimitPerScope: 20  # сколько авто-секретов допустимо в одном скоупе
   tls:                            # ADR-099: доверие TLS/CA исходящих соединений (env SYNTH_TLS_*)
     caFile: ""                    # путь к PEM-файлу доверенного CA (корпоративный CA); взаимоисключающ с caPem
     # caPem: ""                   # PEM доверенного CA (например из Secret); взаимоисключающ с caFile
@@ -741,6 +745,61 @@ remote:                           # гибридный режим: локаль�
 Устройство защиты (единый слой на все циклы Tool Use, матрица доверия, экранирование, advisory-скан
 описаний MCP) — [ADR-146](./arch_decisions/adr-146-tool-content-filtering.md); контракт эндпоинта —
 [docs/API_V2.md](./API_V2.md) §5.
+
+### Авто-захват секретов обфускации (`security.obfuscation`, PROP-145 фаза 4b)
+
+Слой обфускации LLM Gateway на каждом вызове ищет секреты паттернами
+(`detectSecrets`). Если значения нет среди секретов, доступных сессии, оно
+маскируется legacy-картой `obfuscationMap` — значение лежит в документе сессии.
+Секция `security.obfuscation` разрешает вместо этого **создать запись vault**:
+дальше значение маскируется ссылкой (`obfuscationRefs`), и в документе сессии
+его нет ([PROP-145](./arch_decisions/prop-145-vault-secrets-layer.md)).
+
+- `autoCapture` (`off` | `project` | `instance`, по умолчанию **`off`**) — где разрешено авто-создавать записи:
+  - `off` — не создавать ничего (поведение до фазы 4b: значение остаётся в legacy-карте);
+  - `project` — только в проектный скоуп сессии (`vault/project/<projectId>.json`); сессия **без** проекта
+    не создаёт ничего ([ADR-040](./arch_decisions/adr-040-sessions-without-project.md));
+  - `instance` — в instance-скоуп; в managed это привилегированный скоуп (`canUseSecret` отдаёт его только
+    `ADMIN`/`LEAD`).
+- `autoCaptureTtlDays` (по умолчанию `30`) — срок жизни **авто**-записей, суток; возраст считается от
+  `lastUsedAt ?? createdAt`. `0` — **не чистить** (закрепить записи навсегда). Человеческих секретов TTL
+  не касается никогда.
+- `autoCaptureLimitPerScope` (по умолчанию `20`) — сколько авто-записей допустимо в одном скоупе
+  (`instance` либо конкретный проект). Лимит исчерпан — запись не создаётся, в лог идёт `warn`
+  **без значения** (значение остаётся в legacy-карте, секрет всё равно замаскирован). Считаются
+  только записи с `createdBy: 'system:obfuscation'`.
+
+Env-имена (приоритет [ADR-023](./arch_decisions/adr-023-configuration.md): env > `config.yaml` > дефолт;
+runtime-настройки у секции нет — применяется при старте):
+
+| Поле | Env (канон) | Алиас |
+|---|---|---|
+| `autoCapture` | `SYNTH_SECURITY_OBFUSCATION_AUTOCAPTURE` | `SYNTH_SECURITY_OBFUSCATION_AUTO_CAPTURE` |
+| `autoCaptureTtlDays` | `SYNTH_SECURITY_OBFUSCATION_AUTOCAPTURE_TTL_DAYS` | `SYNTH_SECURITY_OBFUSCATION_AUTO_CAPTURE_TTL_DAYS` |
+| `autoCaptureLimitPerScope` | `SYNTH_SECURITY_OBFUSCATION_AUTOCAPTURE_LIMIT` | `SYNTH_SECURITY_OBFUSCATION_AUTO_CAPTURE_LIMIT` |
+
+Невалидное env-значение — warn + игнор (fail-soft, безопасный дефолт сохраняется). Эффективные значения
+даёт `resolveObfuscationConfig`.
+
+**Как выглядит запись.** Имя `auto-<8 hex sha256(значения)>`, вид `token`,
+описание-пометка, `createdBy: 'system:obfuscation'` (в UI — бейдж «авто» и подсказка), ключ дедупликации
+`kindSpec.fingerprint = sha256(значение)`. Значение в имя, журнал и предупреждения **не попадает**.
+Повторное появление того же значения в том же скоупе новую запись не создаёт — переиспользуется ссылка
+найденной (дедуп по `fingerprint`). Создание пишется в журнал security-политик (`scope: 'vault'`,
+`action: 'create'`, `actor: 'system:obfuscation'`), удаление — `action: 'remove'`, `actor: 'system:gc'`.
+
+**TTL-чистка.** Просроченные авто-секреты без ссылок удаляются проверкой `vault-auto-capture` команды
+`synth doctor` (без `--dry-run` — фактически, с `--dry-run` — только отчёт «будет удалено: N»).
+Ссылками считаются только потребители реестра MCP (`auth.kind: 'secret'`, `config.envSecrets`).
+
+> **Ограничение.** Ссылки из `obfuscationRefs` сессий при подсчёте **не учитываются** (обратного
+> индекса «secretId → сессии» ещё нет). Практический эффект: просроченный авто-секрет, на который
+> ссылается старая сессия, будет удалён, и её плейсхолдер перестанет разворачиваться — значение не
+> подставится (утечки нет, деградация видима). Лечение: `autoCaptureTtlDays: 0` (не чистить) либо
+> удаление ставших ненужными старых сессий.
+
+Секреты (значения) в vault — [PROP-145](./arch_decisions/prop-145-vault-secrets-layer.md); порт и API —
+[docs/API_V2.md](./API_V2.md) §5.46.
 
 ### Хранилище и рабочий каталог (`storage.*`, ADR-075)
 

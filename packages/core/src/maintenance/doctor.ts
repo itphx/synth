@@ -8,11 +8,19 @@
 import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { SYNTH_VERSION, isVaultHashMaterial } from '@itphx/synth-shared';
-import type { VaultSecret } from '@itphx/synth-shared';
+import type { ObfuscationConfig, VaultSecret } from '@itphx/synth-shared';
+import { resolveObfuscationConfig } from '@itphx/synth-shared';
 import { checkInstanceCompatibility, readInstanceMeta } from '../storage/instance-meta.js';
 import { isEncrypted, masterKeyFilePath, readMasterKeyFile } from '../security/crypto.js';
 import type { VaultSecretRepository } from '../storage/ports/vault-secret-repository.js';
+import type { SecurityAuditRepository } from '../storage/ports/security-audit-repository.js';
 import type { StorageBackendKind, StorageHealth } from '../storage/storage-context.js';
+// PROP-145 (фаза 4b): TTL-чистка авто-секретов обфускации — проверка
+// `vault-auto-capture` (та же функция, что у обслуживания: второй копии правила нет).
+import {
+  pruneAutoCapturedSecrets,
+} from '../security/vault-gc.js';
+import type { McpRegistryRepository } from '../storage/ports/mcp-registry-repository.js';
 // PROP-145 (шаг 3a): единый эвристический шов «в `config.env` лежит секрет» —
 // тот же, что у миграции `POST /api/v2/mcp/registry/migrate-env`.
 import { findPlaintextMcpEnvKeys } from './mcp-plaintext-env.js';
@@ -75,6 +83,29 @@ export interface DoctorOptions {
    * `vault-secrets` показывается как `skipped`, а не как `fail`.
    */
   secrets?: VaultSecretRepository;
+  /**
+   * PROP-145 (фаза 4b): порт реестра MCP — источник ссылок на секреты
+   * (`auth.kind: 'secret'`, `config.envSecrets`). Нужен проверке
+   * `vault-auto-capture`: запись, на которую ссылается коннектор, не удаляется.
+   * Не задан — проверка `skipped` (доказать отсутствие ссылок нечем).
+   */
+  mcpRegistry?: McpRegistryRepository;
+  /**
+   * PROP-145 (фаза 4b): журнал security-политик — запись `scope:'vault'`,
+   * `action:'remove'` об удалённых авто-секретах. Не задан — удаление без записи.
+   */
+  securityAudit?: SecurityAuditRepository;
+  /**
+   * PROP-145 (фаза 4b): эффективная секция `security.obfuscation` — TTL
+   * авто-секретов. Не задана — дефолт схемы (30 суток).
+   */
+  obfuscationConfig?: Partial<ObfuscationConfig>;
+  /**
+   * Только отчёт: ничего не менять (`synth doctor --dry-run`, ADR-091 — doctor
+   * преимущественно read-only). Относится к проверке `vault-auto-capture`:
+   * без флага проведённая чистка и есть обслуживание, о котором doctor отчитывается.
+   */
+  dryRun?: boolean;
 }
 
 /** Опции CLI-команды `synth doctor` (ADR-091). */
@@ -456,6 +487,77 @@ async function _checkVaultSecrets(
   return (await inspectVaultSecrets(secrets)).check;
 }
 
+/**
+ * PROP-145 (фаза 4b): проверка `vault-auto-capture` — авто-секреты обфускации
+ * и их TTL-чистка.
+ *
+ * Авто-захват создаёт записи vault без действия человека, поэтому у них есть
+ * срок жизни: просроченные (`lastUsedAt ?? createdAt` старше TTL) и никому не
+ * нужные (нет ссылок из реестра MCP) удаляются. Без `dryRun` проверка **сама
+ * выполняет** чистку и отчитывается счётчиком `removed`; с `dryRun` (`synth
+ * doctor --dry-run`) — только «будет удалено» (`warn`, чтобы отличать от
+ * выполненной чистки).
+ *
+ * Наружу уходят только счётчики (`total`/`expired`/`removed`) — значений и имён
+ * нет. Нет порта секретов или реестра MCP — `skipped`: доказать, что запись не
+ * используется, нечем, а «удалить на всякий случай» нельзя (doctor не ломает
+ * данные из-за отсутствующего порта).
+ */
+async function _checkVaultAutoCapture(opts: DoctorOptions): Promise<DoctorCheck> {
+  const base: Pick<DoctorCheck, 'id' | 'title'> = {
+    id: 'vault-auto-capture',
+    title: 'Авто-секреты обфускации',
+  };
+  if (!opts.secrets || !opts.mcpRegistry) {
+    return {
+      ...base,
+      status: 'skipped',
+      detail: 'порты vault/реестра MCP недоступны в этом режиме',
+    };
+  }
+
+  const ttlDays = resolveObfuscationConfig(opts.obfuscationConfig).autoCaptureTtlDays;
+  const dryRun = opts.dryRun === true;
+  const result = await pruneAutoCapturedSecrets({
+    secrets: opts.secrets,
+    mcpRegistry: opts.mcpRegistry,
+    audit: opts.securityAudit ?? null,
+    ttlDays,
+    dryRun,
+  });
+
+  if (result.total === 0) {
+    return { ...base, status: 'ok', detail: 'авто-записей нет' };
+  }
+  if (ttlDays === 0) {
+    return {
+      ...base,
+      status: 'ok',
+      detail: `авто-записей: ${result.total}, TTL отключён (autoCaptureTtlDays=0)`,
+    };
+  }
+  if (result.expired === 0) {
+    return {
+      ...base,
+      status: 'ok',
+      detail: `авто-записей: ${result.total}, просроченных нет (TTL ${ttlDays} сут.)`,
+    };
+  }
+  if (dryRun) {
+    return {
+      ...base,
+      status: 'warn',
+      detail: `авто-записей: ${result.total}, будет удалено: ${result.expired} (TTL ${ttlDays} сут.)`,
+      hint: 'удаление выполняет synth doctor без --dry-run',
+    };
+  }
+  return {
+    ...base,
+    status: 'ok',
+    detail: `авто-записей: ${result.total}, удалено просроченных: ${result.removed} (TTL ${ttlDays} сут.)`,
+  };
+}
+
 /** Запись файлового реестра MCP в том виде, в каком её надо проверить. */
 interface McpRegistryEnvProbe {
   name: string;
@@ -806,6 +908,12 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
         title: 'Секреты (vault)',
         run: () => _checkVaultSecrets(opts.secrets),
       },
+      // PROP-145 (фаза 4b): авто-секреты обфускации — TTL-чистка (`--dry-run` — только отчёт).
+      {
+        id: 'vault-auto-capture',
+        title: 'Авто-секреты обфускации',
+        run: () => _checkVaultAutoCapture(opts),
+      },
       // PROP-145 (шаг 3a): plaintext-секреты в `config.env` файлового реестра MCP.
       {
         id: 'mcp-plaintext-env',
@@ -845,6 +953,12 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
         id: 'vault-secrets',
         title: 'Секреты (vault)',
         run: () => _checkVaultSecrets(opts.secrets),
+      },
+      // PROP-145 (фаза 4b): авто-секреты обфускации — TTL-чистка (`--dry-run` — только отчёт).
+      {
+        id: 'vault-auto-capture',
+        title: 'Авто-секреты обфускации',
+        run: () => _checkVaultAutoCapture(opts),
       },
       // PROP-145 (шаг 3a): plaintext-секреты в `config.env` файлового реестра MCP.
       {

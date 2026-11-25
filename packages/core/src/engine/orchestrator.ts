@@ -58,6 +58,7 @@ import type { McpManager } from './mcp/manager.js';
 import type { RemoteBackendClient } from '../remote/client.js';
 import type { McpRegistryRepository } from '../storage/ports/mcp-registry-repository.js';
 import type { VaultSecretRepository } from '../storage/ports/vault-secret-repository.js';
+import type { SecurityAuditRepository } from '../storage/ports/security-audit-repository.js';
 import type { DocumentRepository } from '../storage/ports/document-repository.js';
 import type { InstanceRuntimeMeta } from './instance/meta.js';
 import { attachExecutorMcpFromDescriptor } from './mcp/executor-mcp-source.js';
@@ -166,7 +167,7 @@ import type {
   CommandPolicyProvider,
   CommandPolicyVerdict,
 } from './security/command-policy.js';
-import { GatewayProvider, AuditLogger, RateLimiter, ObfuscationMapStore, SecretValuesCache, obfuscateSecrets, maskSecret, DISABLED_GATEWAY_CONFIG, LlmFilterRegistry } from './gateway/index.js';
+import { GatewayProvider, AuditLogger, RateLimiter, ObfuscationMapStore, SecretAutoCapture, SecretValuesCache, obfuscateSecrets, maskSecret, DISABLED_GATEWAY_CONFIG, LlmFilterRegistry } from './gateway/index.js';
 import type { SecretPatternRepository } from '../storage/ports/secret-pattern-repository.js';
 import type { MetricsRegistry } from '../metrics/registry.js';
 import type { AuthorityGateHook, AuthorityShadowHook } from './authority/hook.js';
@@ -806,6 +807,15 @@ export interface OrchestratorOptions {
    * Не задан — тулы вернут понятную ошибку зависимостей.
    */
   vaultSecrets?: VaultSecretRepository;
+  /**
+   * PROP-145 (фаза 4b): порт журнала security-политик — авто-захват пишет в него
+   * создание авто-секрета (`scope:'vault'`, `action:'create'`, `actor:'system:obfuscation'`).
+   *
+   * Не задан (или деградированный режим хранения) — авто-секреты создаются без
+   * записи в журнал (поведение слоя обфускации не меняется, но атрибуция
+   * теряется — в проде точка сборки передаёт порт).
+   */
+  securityAudit?: SecurityAuditRepository;
   /**
    * Workstream A1: эффективная сетевая политика MCP (ADR-071 §2.3.1) — читается
    * на каждый вызов (runtime-настройка), без копирования в снимок.
@@ -1541,6 +1551,14 @@ export class ChatOrchestrator {
    * паттерн-детект (прежнее поведение).
    */
   private readonly _secretValues: SecretValuesCache | null;
+  /**
+   * PROP-145 (фаза 4b): авто-захват задетектированных значений в vault.
+   *
+   * Настройка — секция `security.obfuscation` (стартовая, инвариант 24):
+   * применяется при сборке оркестратора, runtime-тумблера нет. `null` — порт
+   * секретов не подключён: значение остаётся в legacy-карте (прежнее поведение).
+   */
+  private readonly _secretAutoCapture: SecretAutoCapture | null;
   private _gatewayAudit: AuditLogger | null;
   private _gatewayRateLimiter: RateLimiter | null;
   private readonly _gatewayPatternStore: SecretPatternRepository | null;
@@ -2171,6 +2189,17 @@ export class ChatOrchestrator {
             this._projectStore ? this._projectStore.load(projectId) : Promise.resolve(null),
         })
       : null;
+    // PROP-145 (фаза 4b): авто-захват задетектированных значений в vault —
+    // рядом с кэшем значений. Скоуп — из эффективной секции
+    // `security.obfuscation` (env-оверрайды уже применены `loadConfig`),
+    // стартовая настройка: runtime-тумблера нет (инвариант 24).
+    this._secretAutoCapture = options.vaultSecrets
+      ? new SecretAutoCapture({
+          secrets: options.vaultSecrets,
+          config: options.securityConfig?.obfuscation,
+          audit: options.securityAudit ?? null,
+        })
+      : null;
     this._profilesStore = options.profilesStore ?? null;
     // ADR-076 §T6: хранилище SSH-ключей для git-тулов. Явный порт (продакшн)
     // приоритетнее; иначе — из файлового контекста хранения по `dataDir`
@@ -2498,6 +2527,9 @@ export class ChatOrchestrator {
       // PROP-145 (шаг 4a): значения доступных сессии секретов vault —
       // маскировка значений и ссылка вместо значения (суммаризация).
       secretValues: this._secretValues,
+      // PROP-145 (фаза 4b): авто-захват задетектированных значений в vault —
+      // суммаризация идёт тем же gateway-контуром.
+      secretAutoCapture: this._secretAutoCapture,
       // ADR-090: суммаризация — тоже LLM-вызов, фильтры
       // фазы `pre_request` видят и её (порядок — тот же gateway-контур).
       filters: this._llmFilters,
@@ -9547,6 +9579,8 @@ export class ChatOrchestrator {
         obfMapStore: this._obfMapStore,
         // PROP-145 (шаг 4a): значения vault в guard + ссылки вместо значений.
         secretValues: this._secretValues,
+        // PROP-145 (фаза 4b): авто-захват задетектированных значений в vault.
+        secretAutoCapture: this._secretAutoCapture,
         gatewayAudit: this._gatewayAudit,
         gatewayRateLimiter: this._gatewayRateLimiter,
         gatewayPayloadLogPath: this._gatewayPayloadLogPath,

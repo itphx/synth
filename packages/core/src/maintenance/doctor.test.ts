@@ -2,8 +2,12 @@
 import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { VAULT_AUTO_CAPTURE_CREATED_BY } from '@itphx/synth-shared';
 import { SCHEMA_VERSION } from '../storage/instance-meta.js';
+import { MemorySecurityAuditRepository } from '../storage/memory/security-audit.js';
+import { MemoryVaultSecretRepository } from '../storage/memory/vault-secrets.js';
+import type { McpRegistryRepository } from '../storage/ports/mcp-registry-repository.js';
 import type { VaultSecretRepository } from '../storage/ports/vault-secret-repository.js';
 import type { StorageHealth } from '../storage/storage-context.js';
 import { VaultSecretStore } from '../storage/vault-secret-store.js';
@@ -347,9 +351,10 @@ describe('runDoctor — backend=postgres (ADR-097)', () => {
     expect(text).toContain('− Схема данных');
     expect(text).toContain('неприменимо (backend=postgres)');
     // 5 файловых проверок + `vault-secrets` (нет порта секретов — PROP-145 шаг 1c-1)
+    // + `vault-auto-capture` (нет портов vault/реестра MCP — PROP-145 фаза 4b)
     // + `mcp-plaintext-env` (реестр в БД — PROP-145 шаг 3a)
     // + `provider-plaintext-key` (документы в БД — PROP-145 шаг 3b).
-    expect(text).toContain('skipped: 8');
+    expect(text).toContain('skipped: 9');
   });
 });
 
@@ -700,5 +705,214 @@ describe('runDoctor — provider-plaintext-key (PROP-145 шаг 3b)', () => {
     expect(check?.status).toBe('skipped');
     expect(check?.detail).toContain('postgres');
     expect(JSON.stringify(result)).not.toContain(PLAINTEXT_KEY);
+  });
+});
+
+/**
+ * PROP-145 (фаза 4b): проверка `vault-auto-capture` — авто-секреты обфускации и
+ * их TTL-чистка.
+ *
+ * Без `dryRun` проверка **сама выполняет** чистку (это обслуживание, `synth
+ * doctor` — его штатная точка входа) и отчитывается счётчиком `removed`; с
+ * `dryRun` — только «будет удалено» (`warn`, чтобы отличать от выполненной
+ * чистки). Наружу уходят только счётчики: имён записей и значений в отчёте нет.
+ * Нет порта секретов или реестра MCP — `skipped`: доказать, что запись не
+ * используется, нечем.
+ */
+describe('runDoctor — vault-auto-capture (PROP-145 фаза 4b)', () => {
+  let tmpDir: string;
+
+  /** Значение авто-секрета: не должно попадать ни в отчёт, ни в журнал. */
+  const AUTO_VALUE = 'ghp_autocapture-do-not-leak-0123456789';
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-doctor-auto-capture-'));
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function byId(checks: DoctorCheck[], id: string): DoctorCheck | undefined {
+    return checks.find((c) => c.id === id);
+  }
+
+  /** Стаб реестра MCP: проверке нужен только `list()` (ссылки — в `config`). */
+  function registry(entries: readonly unknown[] = []): McpRegistryRepository {
+    return { list: async () => entries } as unknown as McpRegistryRepository;
+  }
+
+  /**
+   * Порт секретов с просроченной (`old`) и свежей (`fresh`) авто-записями.
+   * Возраст задаётся поддельными таймерами при создании, «сейчас» фиксируется
+   * там же: TTL-чистка считает возраст от `lastUsedAt ?? createdAt`, поэтому
+   * тест не зависит от даты прогона.
+   */
+  async function seedAutoSecrets(): Promise<{
+    secrets: MemoryVaultSecretRepository;
+    oldId: string;
+    freshId: string;
+  }> {
+    const secrets = new MemoryVaultSecretRepository();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    const old = await secrets.create({
+      name: 'auto-old',
+      scope: 'instance',
+      kind: 'token',
+      value: AUTO_VALUE,
+      createdBy: VAULT_AUTO_CAPTURE_CREATED_BY,
+    });
+    vi.setSystemTime(new Date('2026-03-01T00:00:00.000Z'));
+    const fresh = await secrets.create({
+      name: 'auto-fresh',
+      scope: 'instance',
+      kind: 'token',
+      value: AUTO_VALUE,
+      createdBy: VAULT_AUTO_CAPTURE_CREATED_BY,
+    });
+    // «Сейчас» — 2026-03-05: старая запись старше 30 суток, свежая — нет.
+    vi.setSystemTime(new Date('2026-03-05T00:00:00.000Z'));
+    return { secrets, oldId: old.id, freshId: fresh.id };
+  }
+
+  it('без портов vault/реестра MCP → skipped (не fail)', async () => {
+    const result = await runDoctor({ dataDir: tmpDir });
+
+    const check = byId(result.checks, 'vault-auto-capture');
+    expect(check?.status).toBe('skipped');
+    expect(check?.detail).toContain('порты vault/реестра MCP недоступны');
+    expect(result.ok).toBe(true);
+  });
+
+  it('порт секретов есть, реестра MCP нет → skipped (ссылки доказать нечем)', async () => {
+    const { secrets } = await seedAutoSecrets();
+
+    const check = byId((await runDoctor({ dataDir: tmpDir, secrets })).checks, 'vault-auto-capture');
+    expect(check?.status).toBe('skipped');
+  });
+
+  it('авто-записей нет → ok', async () => {
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      secrets: new MemoryVaultSecretRepository(),
+      mcpRegistry: registry(),
+    });
+
+    const check = byId(result.checks, 'vault-auto-capture');
+    expect(check?.status).toBe('ok');
+    expect(check?.detail).toBe('авто-записей нет');
+  });
+
+  it('TTL 0 (чистка выключена) → ok, записи остаются', async () => {
+    const { secrets, oldId } = await seedAutoSecrets();
+
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      secrets,
+      mcpRegistry: registry(),
+      obfuscationConfig: { autoCaptureTtlDays: 0 },
+    });
+
+    const check = byId(result.checks, 'vault-auto-capture');
+    expect(check?.status).toBe('ok');
+    expect(check?.detail).toContain('TTL отключён');
+    expect((await secrets.listRawAll()).map((secret) => secret.id)).toContain(oldId);
+  });
+
+  it('dryRun + просроченные → warn «будет удалено», записи остаются', async () => {
+    const { secrets, oldId } = await seedAutoSecrets();
+
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      secrets,
+      mcpRegistry: registry(),
+      obfuscationConfig: { autoCaptureTtlDays: 30 },
+      dryRun: true,
+    });
+
+    const check = byId(result.checks, 'vault-auto-capture');
+    expect(check?.status).toBe('warn');
+    expect(check?.detail).toContain('авто-записей: 2');
+    expect(check?.detail).toContain('будет удалено: 1');
+    expect(check?.hint).toContain('--dry-run');
+    expect((await secrets.listRawAll()).map((secret) => secret.id)).toContain(oldId);
+    // warn не делает ok=false и не раскрывает ни имён, ни значений.
+    expect(result.ok).toBe(true);
+    expect(JSON.stringify(result)).not.toContain(AUTO_VALUE);
+    expect(JSON.stringify(result)).not.toContain('auto-old');
+  });
+
+  it('без dryRun → ok «удалено просроченных: 1», запись удалена и журнал записан', async () => {
+    const { secrets, oldId, freshId } = await seedAutoSecrets();
+    const audit = new MemorySecurityAuditRepository();
+
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      secrets,
+      mcpRegistry: registry(),
+      securityAudit: audit,
+      obfuscationConfig: { autoCaptureTtlDays: 30 },
+    });
+
+    const check = byId(result.checks, 'vault-auto-capture');
+    expect(check?.status).toBe('ok');
+    expect(check?.detail).toContain('удалено просроченных: 1');
+    const left = (await secrets.listRawAll()).map((secret) => secret.id);
+    expect(left).not.toContain(oldId);
+    expect(left).toContain(freshId);
+
+    const journal = await audit.list({ scope: 'vault' });
+    expect(journal.some((entry) => entry.action === 'remove' && entry.actor === 'system:gc')).toBe(true);
+    expect(JSON.stringify(result)).not.toContain(AUTO_VALUE);
+    expect(JSON.stringify(journal)).not.toContain(AUTO_VALUE);
+  });
+
+  it('запись под ссылкой реестра MCP не удаляется → ok «просроченных нет»', async () => {
+    const { secrets, oldId } = await seedAutoSecrets();
+
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      secrets,
+      mcpRegistry: registry([
+        { name: 'gitea', config: { type: 'stdio', envSecrets: { TOKEN: { secretId: oldId } } } },
+      ]),
+      obfuscationConfig: { autoCaptureTtlDays: 30 },
+    });
+
+    const check = byId(result.checks, 'vault-auto-capture');
+    expect(check?.status).toBe('ok');
+    expect(check?.detail).toContain('просроченных нет');
+    expect((await secrets.listRawAll()).map((secret) => secret.id)).toContain(oldId);
+  });
+
+  it('нечитаемое хранилище → fail (не ложный ok), текст без значений', async () => {
+    const broken: VaultSecretRepository = {
+      listRawAll: async () => {
+        throw new Error('нет соединения с БД');
+      },
+    } as unknown as VaultSecretRepository;
+
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      secrets: broken,
+      mcpRegistry: registry(),
+      obfuscationConfig: { autoCaptureTtlDays: 30 },
+    });
+
+    expect(byId(result.checks, 'vault-auto-capture')?.status).toBe('fail');
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).not.toContain(AUTO_VALUE);
+  });
+
+  it('backend=postgres без портов → skipped (проверка присутствует)', async () => {
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      storageBackend: 'postgres',
+      dbHealth: async () => ({ ok: true, schemaVersion: 5, expectedSchemaVersion: 5 }),
+    });
+
+    expect(byId(result.checks, 'vault-auto-capture')?.status).toBe('skipped');
   });
 });

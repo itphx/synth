@@ -1883,9 +1883,73 @@ export const commandPolicyConfigSchema = z
 
 export type CommandPolicyConfig = z.infer<typeof commandPolicyConfigSchema>;
 
+/**
+ * PROP-145 (фаза 4b): где разрешено **авто-создавать** секреты vault из
+ * значений, задетектированных обфускацией LLM Gateway:
+ * - `off` (дефолт, решение владельца) — не создавать: значение остаётся в
+ *   legacy-карте `obfuscationMap` сессии, как до фазы 4b;
+ * - `project` — только в проектный скоуп сессии (сессия без проекта не
+ *   создаёт ничего, ADR-040);
+ * - `instance` — в instance-скоуп (общий для инстанса; в managed это
+ *   привилегированный скоуп, `canUseSecret` отдаёт его только `ADMIN`/`LEAD`).
+ */
+export const OBFUSCATION_AUTO_CAPTURE_MODES = ['off', 'project', 'instance'] as const;
+export type ObfuscationAutoCaptureMode = (typeof OBFUSCATION_AUTO_CAPTURE_MODES)[number];
+
+/** TTL авто-секрета по умолчанию, дней (PROP-145 фаза 4b; `0` — не чистить). */
+export const DEFAULT_OBFUSCATION_AUTO_CAPTURE_TTL_DAYS = 30;
+
+/** Лимит авто-секретов на скоуп по умолчанию (PROP-145 фаза 4b). */
+export const DEFAULT_OBFUSCATION_AUTO_CAPTURE_LIMIT_PER_SCOPE = 20;
+
+/**
+ * PROP-145 (фаза 4b): авто-захват задетектированных значений в vault
+ * (`security.obfuscation`).
+ *
+ * Почему отдельная секция, а не runtime-настройка: это **security**-конфиг
+ * (куда и сколько значений инстанс пишет сам, без действия человека), поэтому
+ * он живёт в `config.yaml`/env и применяется при старте — как `security.tls`
+ * или `security.commandAudit`. Приоритет — общий (ADR-023): env > config.yaml >
+ * дефолт (`resolveObfuscationConfig`).
+ *
+ * `autoCaptureTtlDays` — срок жизни **авто**-записей (у человеческих секретов
+ * TTL нет); `autoCaptureLimitPerScope` — сколько авто-записей допустимо в одном
+ * скоупе (`instance` либо конкретный проект), чтобы обфускация не превратила
+ * vault в свалку. Оба лимита считаются **только** по записям
+ * `createdBy === 'system:obfuscation'`.
+ */
+export const obfuscationConfigSchema = z.object({
+  autoCapture: z.enum(OBFUSCATION_AUTO_CAPTURE_MODES).default('off'),
+  autoCaptureTtlDays: z
+    .number()
+    .int()
+    .min(0)
+    .default(DEFAULT_OBFUSCATION_AUTO_CAPTURE_TTL_DAYS),
+  autoCaptureLimitPerScope: z
+    .number()
+    .int()
+    .min(0)
+    .default(DEFAULT_OBFUSCATION_AUTO_CAPTURE_LIMIT_PER_SCOPE),
+});
+
+export type ObfuscationConfig = z.infer<typeof obfuscationConfigSchema>;
+
+/** Дефолты секции `security.obfuscation` (совпадают со схемой и `defaultConfig`). */
+export const DEFAULT_OBFUSCATION_CONFIG: ObfuscationConfig = {
+  autoCapture: 'off',
+  autoCaptureTtlDays: DEFAULT_OBFUSCATION_AUTO_CAPTURE_TTL_DAYS,
+  autoCaptureLimitPerScope: DEFAULT_OBFUSCATION_AUTO_CAPTURE_LIMIT_PER_SCOPE,
+};
+
 export const securityConfigSchema = z.object({
   promptInjection: promptInjectionConfigSchema.prefault({}),
   protectedPaths: protectedPathsConfigSchema.prefault({}),
+  /**
+   * PROP-145 (фаза 4b): авто-захват задетектированных значений в vault.
+   * Опционально (как `tls`): литеральные `SecurityConfig` без поля валидны,
+   * эффективные значения даёт `resolveObfuscationConfig`.
+   */
+  obfuscation: obfuscationConfigSchema.optional(),
   /** PROP-136: журнал исполнений shell/песочных команд. */
   commandAudit: commandAuditConfigSchema.prefault({}),
   /** PROP-136b: зеркальный внешний чекер команд (опционален; выключен — прежнее поведение). */

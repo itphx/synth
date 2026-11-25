@@ -26,7 +26,7 @@ import { ProviderError, RateLimitError } from '../../providers/exceptions.js';
 import type { DebugCollector } from '../../debug.js';
 import { warning } from '../../logger.js';
 import { t as sm } from '../system-messages.js';
-import { runInputGuard } from './input-guard.js';
+import { runInputGuard, type InputGuardResult } from './input-guard.js';
 import { runOutputGuard } from './output-guard.js';
 import { maskSecret } from './secret-detector.js';
 import { writePayloadLog } from './payload-logger.js';
@@ -81,6 +81,21 @@ export interface GatewayProviderOptions {
     values: string[];
     refsByValue: Map<string, ObfuscationSecretRef>;
   } | null>;
+  /**
+   * PROP-145 (фаза 4b): авто-захват задетектированных значений в vault.
+   *
+   * Вызывается после обфускации с значениями, которые задетектированы
+   * паттерном и **не** совпали с доступным секретом vault; возвращает
+   * «значение → ссылка» для записей, которые удалось создать/переиспользовать.
+   * По ним guard'ом заменяется носитель: плейсхолдер получает ссылку в `refs`,
+   * а значение из legacy-карты убирается (в документе сессии значения нет).
+   *
+   * Не задан (или `autoCapture: 'off'`) — прежнее поведение: значение остаётся
+   * в `obfuscationMap`. Сбой колбэка ход не ломает.
+   */
+  captureDetectedSecrets?: (
+    values: readonly string[],
+  ) => Promise<ReadonlyMap<string, ObfuscationSecretRef> | null>;
   getAudit: () => AuditLogger;
   getRateLimiter: () => RateLimiter;
   /** Актуальный список паттернов детекции (override ?? дефолт). Если не задан — дефолт детектора. */
@@ -578,8 +593,12 @@ export class GatewayProvider extends BaseProvider {
       },
     );
 
-    await this._opts.saveMap(guard.map, guard.refs);
+    // PROP-145 (фаза 4b): авто-захват задетектированных значений в vault —
+    // **до** `saveMap`, чтобы ссылка и удаление значения из legacy-карты ушли
+    // одной мутацией метаданных сессии (второй записи нет).
+    await this._captureDetectedSecrets(guard, knownSecrets);
 
+    await this._opts.saveMap(guard.map, guard.refs);
     const placeholders = [
       ...Object.keys(guard.map).filter((key) => !(key in originalMap)),
       ...Object.keys(guard.refs).filter((key) => !(key in originalRefs)),
@@ -620,6 +639,55 @@ export class GatewayProvider extends BaseProvider {
       placeholders,
       patterns,
     };
+  }
+
+  /**
+   * PROP-145 (фаза 4b): перенос задетектированных значений из legacy-карты в
+   * vault (`obfuscationRefs`) — вызывается **после** guard'а и **до** `saveMap`.
+   *
+   * Кандидаты — значения `guard.map`, для которых у сессии ещё **нет** ссылки
+   * (`knownSecrets.refsByValue`): они найдены паттерном и живут в карте
+   * реальным значением. Колбэк `captureDetectedSecrets` (слой
+   * `SecretAutoCapture`) создаёт/переиспользует записи в разрешённом скоупе и
+   * возвращает «значение → ссылка»; по ним плейсхолдер получает ссылку, а
+   * значение из карты **удаляется** — в документе сессии его больше нет.
+   *
+   * Fail-safe: сбой колбэка (или отказ слоя) оставляет значения в карте —
+   * секрет всё равно замаскирован, ход не ломается. Значения не логируются.
+   */
+  private async _captureDetectedSecrets(
+    guard: InputGuardResult,
+    knownSecrets: { values: string[]; refsByValue: Map<string, ObfuscationSecretRef> } | null,
+  ): Promise<void> {
+    const capture = this._opts.captureDetectedSecrets;
+    if (!capture) return;
+
+    const refsByValue = knownSecrets?.refsByValue;
+    const candidates: string[] = [];
+    for (const value of Object.values(guard.map)) {
+      if (typeof value !== 'string' || value.trim() === '') continue;
+      if (refsByValue?.has(value)) continue;
+      if (!candidates.includes(value)) candidates.push(value);
+    }
+    if (candidates.length === 0) return;
+
+    let captured: ReadonlyMap<string, ObfuscationSecretRef> | null;
+    try {
+      captured = await capture(candidates);
+    } catch (e) {
+      // Значение остаётся в legacy-карте — секрет всё равно замаскирован.
+      warning('GATEWAY', `Авто-захват секретов не удался, значения остаются в карте: ${this._errorMessage(e)}`);
+      return;
+    }
+    if (!captured || captured.size === 0) return;
+
+    for (const [placeholder, value] of Object.entries(guard.map)) {
+      const ref = captured.get(value);
+      if (!ref) continue;
+      // Носитель меняется: ссылка вместо значения (PROP-145 шаг 4a).
+      guard.refs[placeholder] = { ...ref };
+      delete guard.map[placeholder];
+    }
   }
 
   /**

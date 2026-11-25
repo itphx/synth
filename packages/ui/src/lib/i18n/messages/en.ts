@@ -6220,6 +6220,10 @@ export const dict = {
   'secrets.meta.createdBy': 'Created by',
   'secrets.meta.never': 'no expiry',
   'secrets.meta.neverUsed': 'never used',
+  // PROP-145 (phase 4b): auto-secret captured by obfuscation (no human action).
+  'secrets.autoBadge': 'auto',
+  'secrets.autoHint':
+    'Created automatically: obfuscation detected the value in a model request. Expired auto-secrets without references are removed by maintenance (synth doctor).',
   'secrets.form.createTitle': 'New secret',
   'secrets.form.editTitle': 'Secret metadata',
   'secrets.form.name': 'Name',

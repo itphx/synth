@@ -7000,6 +7000,10 @@ export const dict = {
   'secrets.meta.createdBy': 'Создал',
   'secrets.meta.never': 'бессрочно',
   'secrets.meta.neverUsed': 'не использовался',
+  // PROP-145 (фаза 4b): авто-секрет обфускации (создан без действия человека).
+  'secrets.autoBadge': 'авто',
+  'secrets.autoHint':
+    'Запись создана автоматически: обфускация нашла значение в запросе к модели. Просроченные авто-секреты без ссылок удаляются при обслуживании (synth doctor).',
   'secrets.form.createTitle': 'Новый секрет',
   'secrets.form.editTitle': 'Метаданные секрета',
   'secrets.form.name': 'Имя',

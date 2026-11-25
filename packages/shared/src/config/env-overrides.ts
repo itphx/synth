@@ -10,7 +10,7 @@
  *
  * Приоритет (ADR-023): CLI-флаги (`overrides`) > env (`SYNTH_*`) > config.yaml > defaults.
  */
-import { bootstrapServiceKeysSchema, oauthProvidersSchema } from './types.js';
+import { bootstrapServiceKeysSchema, oauthProvidersSchema, OBFUSCATION_AUTO_CAPTURE_MODES } from './types.js';
 import { GlobalRole } from '../types/user.js';
 
 export type EnvOverrideType = 'boolean' | 'number' | 'string';
@@ -577,6 +577,104 @@ function applyCommandPolicyEnvOverrides<T extends Record<string, unknown>>(
 export const BOOTSTRAP_SERVICE_KEYS_ENV = 'SYNTH_BOOTSTRAP_SERVICE_KEYS';
 
 /**
+ * PROP-145 (фаза 4b): env-имена авто-захвата обфускации (`security.obfuscation`).
+ *
+ * Имена фиксированы буквально (`…_AUTOCAPTURE`, без `_AUTO_CAPTURE`) — так их
+ * задаёт владелец решения и так они описаны в `docs/CONFIGURATION.md`;
+ * механические варианты (`…_AUTO_CAPTURE*`) принимаются как алиасы, чтобы
+ * выведенное по общему правилу ADR-023 имя тоже работало.
+ *
+ * Парсинг — **fail-soft** (warn + игнор): невалидное значение оставляет
+ * безопасный дефолт (`autoCapture: 'off'`/лимиты по умолчанию) и не роняет
+ * старт инстанса. Секретов эти переменные не несут (только режим и числа).
+ */
+export const OBFUSCATION_AUTO_CAPTURE_ENV = {
+  autoCapture: 'SYNTH_SECURITY_OBFUSCATION_AUTOCAPTURE',
+  autoCaptureTtlDays: 'SYNTH_SECURITY_OBFUSCATION_AUTOCAPTURE_TTL_DAYS',
+  autoCaptureLimitPerScope: 'SYNTH_SECURITY_OBFUSCATION_AUTOCAPTURE_LIMIT',
+} as const;
+
+/** Алиасы (механическая форма имён по правилу `SYNTH_<SECTION>_<KEY>`). */
+const OBFUSCATION_AUTO_CAPTURE_ENV_ALIASES: Record<
+  keyof typeof OBFUSCATION_AUTO_CAPTURE_ENV,
+  string
+> = {
+  autoCapture: 'SYNTH_SECURITY_OBFUSCATION_AUTO_CAPTURE',
+  autoCaptureTtlDays: 'SYNTH_SECURITY_OBFUSCATION_AUTO_CAPTURE_TTL_DAYS',
+  autoCaptureLimitPerScope: 'SYNTH_SECURITY_OBFUSCATION_AUTO_CAPTURE_LIMIT',
+};
+
+/** Первое заданное (непустое) значение среди основного имени и алиаса. */
+function _rawObfuscationEnv(
+  env: NodeJS.ProcessEnv,
+  key: keyof typeof OBFUSCATION_AUTO_CAPTURE_ENV,
+): { name: string; raw: string } | null {
+  for (const name of [OBFUSCATION_AUTO_CAPTURE_ENV[key], OBFUSCATION_AUTO_CAPTURE_ENV_ALIASES[key]]) {
+    const raw = env[name];
+    if (raw !== undefined && raw.trim() !== '') return { name, raw: raw.trim() };
+  }
+  return null;
+}
+
+/**
+ * Применить env-оверрайды авто-захвата обфускации к секции
+ * `security.obfuscation` (PROP-145 фаза 4b).
+ *
+ * Приоритет — общий (ADR-023): env > config.yaml > дефолт схемы; runtime и CLI
+ * здесь не участвуют (секция security-конфига, применяется при старте).
+ */
+function applyObfuscationEnvOverrides<T extends Record<string, unknown>>(
+  config: T,
+  env: NodeJS.ProcessEnv,
+): void {
+  const patch: Record<string, unknown> = {};
+
+  const mode = _rawObfuscationEnv(env, 'autoCapture');
+  if (mode) {
+    const value = mode.raw.toLowerCase();
+    if ((OBFUSCATION_AUTO_CAPTURE_MODES as readonly string[]).includes(value)) {
+      patch.autoCapture = value;
+    } else {
+      console.warn(
+        `[config] невалидное значение ${mode.name}="${mode.raw}" ` +
+          `(ожидается ${OBFUSCATION_AUTO_CAPTURE_MODES.join('|')}) — игнорируется`,
+      );
+    }
+  }
+
+  for (const key of ['autoCaptureTtlDays', 'autoCaptureLimitPerScope'] as const) {
+    const entry = _rawObfuscationEnv(env, key);
+    if (!entry) continue;
+    const parsed = parseEnvValue(entry.raw, 'number');
+    // `0` допустим осознанно: TTL `0` — «не чистить», лимит `0` — «не создавать».
+    if (!parsed.ok || typeof parsed.value !== 'number' || !Number.isInteger(parsed.value) || parsed.value < 0) {
+      console.warn(
+        `[config] невалидное значение ${entry.name}="${entry.raw}" (ожидается целое ≥ 0) — игнорируется`,
+      );
+      continue;
+    }
+    patch[key] = parsed.value;
+  }
+
+  if (Object.keys(patch).length === 0) return;
+
+  const current = config.security;
+  const security =
+    current !== null && typeof current === 'object' && !Array.isArray(current)
+      ? { ...(current as Record<string, unknown>) }
+      : {};
+  const currentObfuscation = security.obfuscation;
+  const obfuscation =
+    currentObfuscation !== null &&
+    typeof currentObfuscation === 'object' &&
+    !Array.isArray(currentObfuscation)
+      ? { ...(currentObfuscation as Record<string, unknown>) }
+      : {};
+  security.obfuscation = { ...obfuscation, ...patch };
+  (config as Record<string, unknown>).security = security;
+}
+
+/**
  * ADR-105 (Ф3): env-имя JSON-каталога OAuth-провайдеров (`oauth.providers`).
  *
  * Значение — JSON-объект «имя провайдера → описание»
@@ -611,6 +709,8 @@ export function applyObjectEnvOverrides<T extends Record<string, unknown>>(
   applyAttachmentsModalitiesEnvOverride(config, env);
   applyOAuthProvidersEnvOverride(config, env);
   applyCommandPolicyEnvOverrides(config, env);
+  // PROP-145 (фаза 4b): авто-захват задетектированных значений в vault.
+  applyObfuscationEnvOverrides(config, env);
 
   const raw = env[BOOTSTRAP_SERVICE_KEYS_ENV];
   if (raw === undefined || raw === '') return config;

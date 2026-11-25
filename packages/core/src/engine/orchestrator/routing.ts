@@ -15,6 +15,7 @@ import type {
   AuditLogger,
   RateLimiter,
   LlmFilterRegistry,
+  SecretAutoCapture,
   SecretValuesCache,
 } from '../gateway/index.js';
 import type { SecretPatternRepository } from '../../storage/ports/secret-pattern-repository.js';
@@ -81,6 +82,12 @@ export interface GatewayWrapDeps {
    * (прежнее поведение).
    */
   secretValues?: SecretValuesCache | null;
+  /**
+   * PROP-145 (фаза 4b): авто-захват задетектированных значений в vault.
+   * Не задан (или `autoCapture: 'off'`) — значение остаётся в legacy-карте
+   * (прежнее поведение).
+   */
+  secretAutoCapture?: SecretAutoCapture | null;
   gatewayAudit: AuditLogger | null;
   gatewayRateLimiter: RateLimiter | null;
   gatewayPayloadLogPath: string | undefined;
@@ -102,6 +109,7 @@ export function wrapWithGateway(provider: BaseProvider, session: Session, deps: 
   if (!deps.gatewayConfig && !deps.metrics) return provider;
   const patternStore = deps.gatewayPatternStore;
   const secretValues = deps.secretValues ?? null;
+  const autoCapture = deps.secretAutoCapture ?? null;
   return new GatewayProvider(provider, deps.gatewayConfig ?? DISABLED_GATEWAY_CONFIG, {
     getMap: () => deps.obfMapStore!.get(session.id),
     // PROP-145 шаг 4a: карта и ссылки пишутся **одной** мутацией метаданных.
@@ -111,6 +119,11 @@ export function wrapWithGateway(provider: BaseProvider, session: Session, deps: 
     getRefs: () => deps.obfMapStore!.getRefs(session.id),
     ...(secretValues
       ? { getKnownSecrets: () => secretValues.resolveForSession(session) }
+      : {}),
+    // PROP-145 (фаза 4b): задетектированные значения, которых нет в vault, —
+    // в авто-секреты скоупа (по настройке `security.obfuscation.autoCapture`).
+    ...(autoCapture
+      ? { captureDetectedSecrets: (values: readonly string[]) => autoCapture.captureForSession(session, values) }
       : {}),
     getAudit: () => deps.gatewayAudit!,
     getRateLimiter: () => deps.gatewayRateLimiter!,

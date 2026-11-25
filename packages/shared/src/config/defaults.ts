@@ -14,6 +14,8 @@ import {
   DEFAULT_EXECUTION_BROWSER_TIMEOUT_MS,
   DEFAULT_EXECUTION_PROVISIONER_TIMEOUT_MS,
   DEFAULT_EXECUTION_TIMEOUT_MS,
+  DEFAULT_OBFUSCATION_AUTO_CAPTURE_LIMIT_PER_SCOPE,
+  DEFAULT_OBFUSCATION_AUTO_CAPTURE_TTL_DAYS,
 } from './types.js';
 import { defaultExecutionConcurrency } from './execution.js';
 
@@ -630,6 +632,15 @@ export const defaultConfig: SynthConfig = {
       failMode: 'open',
       timeoutMs: 2_000,
       opaPath: '/v1/data/synth/exec/decision',
+    },
+    // PROP-145 (фаза 4b): авто-захват задетектированных значений в vault.
+    // Дефолт `autoCapture: 'off'` — решение владельца: значения, найденные
+    // паттерном, в хранилище без явного разрешения не попадают (остаются в
+    // legacy-карте обфускации сессии, как до фазы 4b).
+    obfuscation: {
+      autoCapture: 'off',
+      autoCaptureTtlDays: DEFAULT_OBFUSCATION_AUTO_CAPTURE_TTL_DAYS,
+      autoCaptureLimitPerScope: DEFAULT_OBFUSCATION_AUTO_CAPTURE_LIMIT_PER_SCOPE,
     },
     // ADR-099: доверие TLS/CA исходящих соединений. Пусто — системное доверие
     // (поведение не меняется); caFile — корпоративный CA, cert/key — mTLS.

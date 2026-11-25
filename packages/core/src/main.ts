@@ -1478,6 +1478,7 @@ program
   .option('--config <path>', 'путь к config.yaml')
   .option('--home <path>', 'локальный home-каталог (config/data/profiles/credentials)')
   .option('--json', 'вывод в JSON')
+  .option('--dry-run', 'только отчёт: не удалять просроченные авто-секреты обфускации (PROP-145)')
   .action(async (options) => {
     const home = resolveHome(options.home);
     const synth = await loadConfig({ configPath: options.config, home: home ?? undefined });
@@ -1527,6 +1528,21 @@ program
       });
     }
 
+    // PROP-145 (фаза 4b): проверке `vault-auto-capture` нужны реестр MCP
+    // (источник ссылок на секреты) и журнал security-политик (запись об удалении).
+    // Нет реестра — проверка честно `skipped`: доказать, что запись не используется, нечем.
+    let mcpRegistry: import('./storage/ports/mcp-registry-repository.js').McpRegistryRepository | undefined;
+    let securityAudit: import('./storage/ports/security-audit-repository.js').SecurityAuditRepository | undefined;
+    if (storage) {
+      mcpRegistry = storage.mcpRegistry;
+      securityAudit = storage.securityAudit;
+    } else if (backend === 'file') {
+      const { McpRegistryStore } = await import('./storage/mcp-registry-store.js');
+      const { SecurityAuditStore } = await import('./storage/security-audit-store.js');
+      mcpRegistry = new McpRegistryStore({ dataDir });
+      securityAudit = new SecurityAuditStore({ dataDir });
+    }
+
     let code = 1;
     try {
       code = await runDoctorCommand({
@@ -1535,9 +1551,13 @@ program
         configSecretKey: synth.security.secretKey,
         env: process.env,
         json: !!options.json,
+        dryRun: !!options.dryRun,
         storageBackend: backend,
         ...(dbHealth ? { dbHealth } : {}),
         ...(secrets ? { secrets } : {}),
+        ...(mcpRegistry ? { mcpRegistry } : {}),
+        ...(securityAudit ? { securityAudit } : {}),
+        ...(synth.security.obfuscation ? { obfuscationConfig: synth.security.obfuscation } : {}),
       });
     } finally {
       await storage?.close?.().catch(() => {});
