@@ -1,0 +1,220 @@
+/**
+ * Юнит-тесты схемы-маппинга `vault_secrets` (PROP-145 шаг 1b) **без живой БД**.
+ *
+ * Что проверяется статически:
+ * - `rowToVaultSecret` не теряет поля и разворачивает `null` в `undefined` для
+ *   опциональных полей (паритет с файловой реализацией: наружу идёт
+ *   `VaultSecretMeta`, у которого нет ни `null`-хвостов, ни материала);
+ * - `vaultSecretToRow` кладёт скоуп в ключ так же, как порт его читает:
+ *   `instance` → пустой `scope_id`, `project` → `projectId`;
+ * - round-trip `запись → строка → запись` не теряет ни одно поле — это гейт
+ *   против «добавили колонку в миграцию и забыли маппер»;
+ * - `expires_at` — строка: date-only форма (`2027-01-01`) не нормализуется
+ *   (для `timestamptz` она превратилась бы в `2027-01-01T00:00:00.000Z`).
+ *
+ * Сам SQL-слой (создание таблицы, `UNIQUE`, `CHECK`, версия реестра) проверяет
+ * `src/migrations/migrations.test.ts`; поведение порта против живой БД —
+ * контрактный suite core (`storage/contract/vault-secret-repository.contract.ts`,
+ * гейт `SYNTH_TEST_POSTGRES_DSN`).
+ */
+
+import { describe, expect, it } from 'vitest';
+import type { VaultSecret } from '@itphx/synth-shared';
+import {
+  rowToVaultSecret,
+  vaultScopeColumns,
+  vaultSecretToRow,
+  type VaultSecretRow,
+} from './vault-secrets.js';
+
+/** Полная запись секрета (все опциональные поля заданы). */
+function fullSecret(over: Partial<VaultSecret> = {}): VaultSecret {
+  return {
+    id: 'sec_1',
+    name: 'gitverse-pat',
+    scope: 'instance',
+    projectId: null,
+    kind: 'oauth2',
+    material: 'enc:v1:AAAA',
+    refreshEnc: 'enc:v1:BBBB',
+    kindSpec: { provider: 'gitverse', scopes: ['repo', 'user'] },
+    expiresAt: '2027-01-01',
+    rotatedAt: '2026-11-25T10:00:00.000Z',
+    lastUsedAt: '2026-11-25T11:00:00.000Z',
+    createdBy: 'user-1',
+    createdAt: '2026-11-25T09:00:00.000Z',
+    updatedAt: '2026-11-25T10:00:00.000Z',
+    ...over,
+  };
+}
+
+/** Минимальная запись (опциональных полей нет). */
+function minimalSecret(over: Partial<VaultSecret> = {}): VaultSecret {
+  return {
+    id: 'sec_2',
+    name: 'svc-key',
+    scope: 'instance',
+    projectId: null,
+    kind: 'hash',
+    material: 'hash:sha256:abc',
+    createdBy: null,
+    createdAt: '2026-11-25T09:00:00.000Z',
+    updatedAt: '2026-11-25T09:00:00.000Z',
+    ...over,
+  };
+}
+
+describe('vaultScopeColumns (PROP-145: скоуп входит в ключ)', () => {
+  it('instance → пустой scope_id, project → projectId', () => {
+    expect(vaultScopeColumns({ scope: 'instance', projectId: null })).toEqual({
+      scopeKind: 'instance',
+      scopeId: '',
+    });
+    expect(vaultScopeColumns({ scope: 'project', projectId: 'prj_1' })).toEqual({
+      scopeKind: 'project',
+      scopeId: 'prj_1',
+    });
+  });
+
+  it('projectId нормализуется по краям (ключ не зависит от пробелов)', () => {
+    expect(vaultScopeColumns({ scope: 'project', projectId: ' prj_1 ' }).scopeId).toBe('prj_1');
+  });
+});
+
+describe('rowToVaultSecret (строка → запись)', () => {
+  it('разворачивает все колонки, включая jsonb-спеку и даты', () => {
+    const row: VaultSecretRow = {
+      scope_kind: 'project',
+      scope_id: 'prj_1',
+      id: 'sec_1',
+      name: 'gitverse-pat',
+      kind: 'token',
+      material: 'enc:v1:AAAA',
+      refresh_enc: 'enc:v1:BBBB',
+      kind_spec: { header: 'X-Api-Key', prefix: '' },
+      expires_at: '2027-01-01',
+      rotated_at: new Date('2026-11-25T10:00:00.000Z'),
+      last_used_at: new Date('2026-11-25T11:00:00.000Z'),
+      created_by: 'user-1',
+      created_at: new Date('2026-11-25T09:00:00.000Z'),
+      updated_at: new Date('2026-11-25T10:00:00.000Z'),
+    };
+
+    expect(rowToVaultSecret(row)).toEqual({
+      id: 'sec_1',
+      name: 'gitverse-pat',
+      scope: 'project',
+      projectId: 'prj_1',
+      kind: 'token',
+      material: 'enc:v1:AAAA',
+      refreshEnc: 'enc:v1:BBBB',
+      kindSpec: { header: 'X-Api-Key', prefix: '' },
+      expiresAt: '2027-01-01',
+      rotatedAt: '2026-11-25T10:00:00.000Z',
+      lastUsedAt: '2026-11-25T11:00:00.000Z',
+      createdBy: 'user-1',
+      createdAt: '2026-11-25T09:00:00.000Z',
+      updatedAt: '2026-11-25T10:00:00.000Z',
+    });
+  });
+
+  it('null-колонки становятся отсутствующими полями, а не null', () => {
+    const record = rowToVaultSecret({
+      scope_kind: 'instance',
+      scope_id: '',
+      id: 'sec_2',
+      name: 'svc-key',
+      kind: 'hash',
+      material: 'hash:sha256:abc',
+      refresh_enc: null,
+      kind_spec: null,
+      expires_at: null,
+      rotated_at: null,
+      last_used_at: null,
+      created_by: null,
+      created_at: '2026-11-25T09:00:00.000Z',
+      updated_at: '2026-11-25T09:00:00.000Z',
+    });
+
+    expect(record.projectId).toBeNull();
+    expect(record.createdBy).toBeNull();
+    expect('refreshEnc' in record).toBe(false);
+    expect('kindSpec' in record).toBe(false);
+    expect('expiresAt' in record).toBe(false);
+    expect('rotatedAt' in record).toBe(false);
+    expect('lastUsedAt' in record).toBe(false);
+  });
+
+  it('instance-скоуп не подхватывает scope_id как projectId', () => {
+    // Даже если в колонке оказалось значение, instance-запись проекта не имеет.
+    const record = rowToVaultSecret({
+      ...vaultSecretToRow(minimalSecret()),
+      scope_id: 'мусор',
+    });
+    expect(record.scope).toBe('instance');
+    expect(record.projectId).toBeNull();
+  });
+
+  it('в kindSpec попадают только известные поля (значение секрета в спеке не живёт)', () => {
+    const record = rowToVaultSecret({
+      ...vaultSecretToRow(minimalSecret()),
+      kind_spec: { username: 'bot', value: 'утечка', header: 'Authorization' },
+    });
+    expect(record.kindSpec).toEqual({ username: 'bot', header: 'Authorization' });
+  });
+
+  it('kindSpec не делит ссылки с источником', () => {
+    const spec = { scopes: ['repo'] };
+    const record = rowToVaultSecret({ ...vaultSecretToRow(minimalSecret()), kind_spec: spec });
+    record.kindSpec!.scopes!.push('admin');
+    expect(spec.scopes).toEqual(['repo']);
+  });
+
+  it('срок действия — строка: date-only форма не нормализуется', () => {
+    const record = rowToVaultSecret({ ...vaultSecretToRow(minimalSecret()), expires_at: '2027-01-01' });
+    expect(record.expiresAt).toBe('2027-01-01');
+  });
+});
+
+describe('vaultSecretToRow (запись → строка)', () => {
+  it('кладёт скоуп в ключ и выравнивает отсутствующие поля в null', () => {
+    const row = vaultSecretToRow(minimalSecret({ scope: 'project', projectId: 'prj_9' }));
+    expect(row).toEqual({
+      scope_kind: 'project',
+      scope_id: 'prj_9',
+      id: 'sec_2',
+      name: 'svc-key',
+      kind: 'hash',
+      material: 'hash:sha256:abc',
+      refresh_enc: null,
+      kind_spec: null,
+      expires_at: null,
+      rotated_at: null,
+      last_used_at: null,
+      created_by: null,
+      created_at: '2026-11-25T09:00:00.000Z',
+      updated_at: '2026-11-25T09:00:00.000Z',
+    });
+  });
+});
+
+describe('round-trip row ⇄ запись не теряет поля', () => {
+  it('полная запись (все опциональные поля) — без потерь', () => {
+    for (const secret of [
+      fullSecret(),
+      fullSecret({ scope: 'project', projectId: 'prj_1' }),
+      fullSecret({ kind: 'hash', material: 'hash:sha256:abc', refreshEnc: undefined }),
+    ]) {
+      expect(rowToVaultSecret(vaultSecretToRow(secret))).toEqual(secret);
+    }
+  });
+
+  it('минимальная запись — без появления лишних полей', () => {
+    expect(rowToVaultSecret(vaultSecretToRow(minimalSecret()))).toEqual(minimalSecret());
+  });
+
+  it('пустая kindSpec и пустой expiresAt переживают round-trip как есть', () => {
+    const secret = minimalSecret({ kindSpec: {}, expiresAt: '' });
+    expect(rowToVaultSecret(vaultSecretToRow(secret))).toEqual(secret);
+  });
+});

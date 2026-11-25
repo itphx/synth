@@ -41,6 +41,9 @@
  *     промпты образа остаются ФС).
  *   - `buildTimerPorts(deps)` → `timers`/`timerFirings` (PROP-141, Часть B —
  *     таймеры и будильники; таблицы `timers`/`timer_firings`).
+ *   - `buildVaultSecretPorts(deps)` → `secrets` (PROP-145 шаг 1b — единый слой
+ *     секретов (vault); таблица `vault_secrets`, скоуп в ключе
+ *     `(scope_kind, scope_id, id)`, шифрование — core-хелперами).
  *
  * Все доменные порты реализованы поверх SQL; **`blobs`** остаётся файловым по
  * конструкции (байты вложений/логов/содержимого скиллов — на томе, в БД только
@@ -62,17 +65,7 @@
 import { join } from 'node:path';
 // ADR-116: точечный рантайм-импорт core — blob-порт (файловый по конструкции) и
 // `ContextConfig` как источник каталога системных промптов образа.
-// PROP-145 (шаг 1a): `VaultSecretStore` — порт секретов (vault). PG-реализация
-// порта — шаг 1b (`vault_secrets`), поэтому пока берётся файловая (шардинг по
-// скоупу), та же, что у файлового backend'а, с тем же `dataDir`/`secretKey`
-// (оба поля есть в `BuildPostgresContextOptions`).
-import {
-  blobRootPath,
-  ContextConfig,
-  FileBlobStore,
-  prepareBlobRoot,
-  VaultSecretStore,
-} from '@itphx/synth-core';
+import { blobRootPath, ContextConfig, FileBlobStore, prepareBlobRoot } from '@itphx/synth-core';
 import type {
   StorageContext,
   StorageHealth,
@@ -112,6 +105,9 @@ import { buildPendingApprovalPorts } from './ports/pending-approvals.js';
 import { buildTimerPorts } from './ports/timers.js';
 // ADR-115/ADR-116: учёт ссылок на объекты blob-хранилища (таблица `blob_refs`).
 import { buildBlobRefPorts } from './ports/blob-refs.js';
+// PROP-145 (шаг 1b): единый слой секретов (vault) — SQL-порт поверх таблицы
+// `vault_secrets` (миграция 041), шифрование — core-хелперами (ленивый `import()`).
+import { buildVaultSecretPorts } from './ports/vault-secrets.js';
 import { buildPluginLockPorts } from './ports/plugin-lock.js';
 import { buildPrincipalPorts } from './ports/principals.js';
 import { buildSessionPorts } from './ports/sessions.js';
@@ -289,15 +285,12 @@ export function buildPostgresStorageContext(opts: BuildPostgresContextOptions): 
     // они были переходно файловыми; контрактный suite проверяет SQL.
     ...buildPackPorts(deps),
     ...buildLegacyPipelinePorts(deps),
-    // PROP-145 (шаг 1a): единый слой секретов (vault). Сейчас — **временная**
-    // файловая реализация (шардинг по скоупу в `{dataDir}/vault`, ADR-005):
-    // PROP-145 шаг 1b заменит на PG-порт (`vault_secrets`, `(scope_kind,
-    // scope_id, id)` в ключе). `dataDir`/`secretKey` приходят из
-    // `BuildPostgresContextOptions` — тот же материальный корень, что у blob'ов.
-    secrets: new VaultSecretStore({
-      dataDir: opts.dataDir,
-      secretKey: opts.secretKey,
-      env: opts.env,
-    }),
+    // PROP-145 (шаг 1b): единый слой секретов (vault) — SQL-порт поверх таблицы
+    // `vault_secrets` (миграция 041): скоуп `instance|project` входит в ключ
+    // `(scope_kind, scope_id, id)`, материал шифруется мастер-ключом
+    // (`enc:v1:…`), `kind:'hash'` хранится необратимым sha256. Значение наружу
+    // не отдаётся — только метаданные с маской; `reveal` — единственный путь
+    // получить plaintext (подстановка в транспорт).
+    ...buildVaultSecretPorts(deps),
   };
 }

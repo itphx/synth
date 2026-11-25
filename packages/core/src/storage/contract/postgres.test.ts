@@ -122,10 +122,24 @@ function uniqueSchema(): string {
   return `synth_test_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
 }
 
+/**
+ * Мастер-ключ порта секретов в этом прогоне (base64 32 байта, PROP-145):
+ * фиксирован, чтобы контракт мог проверить ротацию (старый → новый ключ).
+ */
+const VAULT_SECRET_KEY = Buffer.alloc(32, 5).toString('base64');
+
 // Контрактный suite не вызывает `dispose` — освобождаем ресурсы в `afterEach`.
 let activeDisposers: Array<() => Promise<void>> = [];
 
-async function makeContext(): Promise<{ ctx: StorageContext; dispose: () => Promise<void> }> {
+/** Опции контекста: известный мастер-ключ нужен портам, где контракт проверяет ротацию. */
+interface MakeContextOptions {
+  /** ADR-076: мастер-ключ секретов at-rest (иначе генерируется в `{dataDir}`). */
+  secretKey?: string;
+}
+
+async function makeContext(
+  opts: MakeContextOptions = {},
+): Promise<{ ctx: StorageContext; dispose: () => Promise<void> }> {
   const driver = await loadDriver();
   const schema = uniqueSchema();
   const { dir, dispose: disposeDir } = await createTmpDir('synth-pg-contract-');
@@ -136,6 +150,7 @@ async function makeContext(): Promise<{ ctx: StorageContext; dispose: () => Prom
       dataDir: dir,
       connectionString: DSN,
       schema,
+      ...(opts.secretKey !== undefined ? { secretKey: opts.secretKey } : {}),
     });
   } catch (err) {
     await disposeDir().catch(() => undefined);
@@ -159,8 +174,9 @@ async function makeContext(): Promise<{ ctx: StorageContext; dispose: () => Prom
 /** `make()` контракта: уникальный контекст драйвера + один из его портов. */
 async function makePort<K extends keyof StorageContext>(
   port: K,
+  opts: MakeContextOptions = {},
 ): Promise<{ repo: StorageContext[K]; dispose: () => Promise<void> }> {
-  const { ctx, dispose } = await makeContext();
+  const { ctx, dispose } = await makeContext(opts);
   return { repo: ctx[port], dispose };
 }
 
@@ -295,11 +311,22 @@ describePg('контрактные тесты PostgreSQL-драйвера (ун�
   describePendingApprovalRepository('PG → PendingApprovalRepository', () =>
     makePort('pendingApprovals'));
 
-  // PROP-145 (шаг 1a): единый слой секретов (vault). PG-порт — шаг 1b
-  // (`vault_secrets`); сейчас драйвер отдаёт файловую реализацию (шардинг по
-  // скоупу в `{dataDir}/vault`), поэтому кейс ротации пропускается (материал
-  // ключа задаёт `master.key` тестового каталога, снаружи он неизвестен).
-  describeVaultSecretRepository('PG → VaultSecretRepository', () => makePort('secrets'));
+  // PROP-145 (шаг 1b): единый слой секретов (vault) — SQL-порт поверх таблицы
+  // `vault_secrets` (миграция 041). Мастер-ключ задаётся явно: контракт
+  // проверяет ротацию, а ключ, сгенерированный в `{dataDir}/secrets/master.key`,
+  // снаружи неизвестен.
+  describeVaultSecretRepository('PG → VaultSecretRepository', async () => {
+    const { ctx, dispose } = await makeContext({ secretKey: VAULT_SECRET_KEY });
+    return {
+      repo: ctx.secrets,
+      dispose,
+      rotateKeys: {
+        oldKey: VAULT_SECRET_KEY,
+        // Второй ключ — тот же формат (base64 32 байта), но другое значение.
+        newKey: Buffer.alloc(32, 7).toString('base64'),
+      },
+    };
+  });
 
   // PROP-141 (Часть B): реестр таймеров/будильников (таблица `timers`) и
   // append-only история их срабатываний (`timer_firings`) — миграция 037.

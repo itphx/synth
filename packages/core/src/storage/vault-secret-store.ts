@@ -692,8 +692,11 @@ export function cloneSecret(secret: VaultSecret): VaultSecret {
   return { ...secret, ...(kindSpec !== undefined ? { kindSpec } : {}) };
 }
 
-/** Ошибка криптослоя/скоупа → типизированная ошибка слоя секретов. */
-function mapCryptoError(err: unknown): VaultSecretStoreError {
+/**
+ * Ошибка криптослоя → типизированная ошибка слоя секретов (общий хелпер
+ * реализаций порта: файловой, в-памяти и PostgreSQL — PROP-145 шаг 1b).
+ */
+export function mapCryptoError(err: unknown): VaultSecretStoreError {
   if (err instanceof VaultSecretStoreError) return err;
   if (err instanceof CryptoError) {
     return new VaultSecretStoreError(
@@ -713,22 +716,34 @@ function mapScopeError(err: unknown): VaultSecretStoreError {
   return new VaultSecretStoreError('invalid', 'Некорректный скоуп секрета');
 }
 
-/** Сравнение строк постоянного времени (значение секрета не утекает по времени). */
-function constantTimeStringEqual(a: string, b: string): boolean {
+/**
+ * Сравнение строк постоянного времени (значение секрета не утекает по времени).
+ * Общий хелпер реализаций порта (`verify` не-hash секрета) — PROP-145 шаг 1b.
+ */
+export function constantTimeStringEqual(a: string, b: string): boolean {
   const left = Buffer.from(a, 'utf-8');
   const right = Buffer.from(b, 'utf-8');
   if (left.length !== right.length) return false;
   return timingSafeEqual(left, right);
 }
 
-type FieldRotation = { value: string; kind: 'rotated' | 'upgraded' | 'unchanged' };
+/**
+ * Тип результата перешифровки поля (`planFieldRotation`): значение + чем
+ * закончилась попытка — перешифровано (`rotated`), было plaintext и зашифровано
+ * (`upgraded`) либо менять нечего (`unchanged`).
+ */
+export type FieldRotation = { value: string; kind: 'rotated' | 'upgraded' | 'unchanged' };
 
 /**
  * Планирует перешифровку одного поля: plaintext → шифр новым ключом
  * (`upgraded`); уже новый шифр → без изменений; старый шифр → расшифровать
  * старым и зашить новым (`rotated`); иначе `null` (preflight-отказ).
+ *
+ * Общий хелпер реализаций порта: по его результату считаются
+ * `rotated`/`skipped` при ротации мастер-ключа (файловая, в-памяти,
+ * PostgreSQL — PROP-145 шаг 1b).
  */
-function planFieldRotation(value: string, oldKey: Buffer, newKey: Buffer): FieldRotation | null {
+export function planFieldRotation(value: string, oldKey: Buffer, newKey: Buffer): FieldRotation | null {
   if (!isEncrypted(value)) {
     return { value: encryptSecret(value, newKey), kind: 'upgraded' };
   }

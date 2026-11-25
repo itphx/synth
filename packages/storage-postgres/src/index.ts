@@ -95,3 +95,14 @@ export type { ContextFilePorts, ContextFilePortOptions, ContextOverrideSourceLik
 // история их срабатываний (`timer_firings`) — миграция 037.
 export { buildTimerPorts, PgTimerRepository, PgTimerFiringRepository } from './ports/timers.js';
 export type { TimerPorts } from './ports/timers.js';
+// PROP-145 (шаг 1b): единый слой секретов (vault) — таблица `vault_secrets`
+// (миграция 041), скоуп в ключе `(scope_kind, scope_id, id)`. Мапперы строки в
+// запись и обратно экспонируются для юнит-теста схемы без БД.
+export {
+  buildVaultSecretPorts,
+  PostgresVaultSecretRepository,
+  rowToVaultSecret,
+  vaultScopeColumns,
+  vaultSecretToRow,
+} from './ports/vault-secrets.js';
+export type { VaultSecretPorts, VaultSecretRow } from './ports/vault-secrets.js';

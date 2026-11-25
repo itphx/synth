@@ -1657,8 +1657,21 @@ export {
   VAULT_DIRNAME,
   VAULT_INSTANCE_FILENAME,
   VAULT_PROJECT_SUBDIR,
+  // PROP-145 (шаг 1b): общие хелперы реализаций порта секретов — их
+  // переиспользует PG-драйвер (`packages/storage-postgres/src/ports/vault-secrets.ts`),
+  // чтобы правила валидации/скоупа/ротации не дублировались в двух местах.
+  validateVaultMaterial,
+  assertVaultPatchMutable,
+  resolveVaultScopeRef,
+  resolveVaultScopeId,
+  sortSecrets,
+  matchesVaultFilter,
+  cloneSecret,
+  planFieldRotation,
+  constantTimeStringEqual,
+  mapCryptoError,
 } from './storage/vault-secret-store.js';
-export type { VaultSecretStoreConfig } from './storage/vault-secret-store.js';
+export type { FieldRotation, VaultSecretStoreConfig } from './storage/vault-secret-store.js';
 // ADR-076: one-shot ротация мастер-ключа секретов (SSH-ключи).
 export { rotateSecretsMasterKey, MasterKeyRotationError } from './security/rotate.js';
 export type {

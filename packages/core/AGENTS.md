@@ -3197,6 +3197,13 @@
 - `storage/` — **слой хранения (ADR-096):** доменные порты `storage/ports/*` (48 файлов-описаний, `DocumentRepository<T>` даёт три поля; `AnalyticsRollupRepository` — суточные роллапы аналитики, ADR-102;
   `ExternalCredentialRepository` — внешние доступы к коннекторам (ADR-105 Ф1; файловое/в-памяти
   хранилища — `ExternalCredentialStore`, контракт — `storage/contract/external-credential-repository.contract.ts`);
+  `VaultSecretRepository` — единый слой секретов (vault; PROP-145: `StorageContext.secrets`, скоуп
+  `instance|project` — **в ключе** `(scope, scopeId, id)`, наружу только `VaultSecretMeta` с маской,
+  `hash`-материал необратим; файловый шардинг по скоупу — `{dataDir}/vault/{instance.json,project/<id>.json}`
+  (`storage/vault-secret-store.ts`, общие хелперы валидации/скоупа/ротации экспортируются оттуда же),
+  в-памяти — `storage/memory/vault-secrets.ts`, PG — таблица `vault_secrets` (миграция 041,
+  `packages/storage-postgres/src/ports/vault-secrets.ts`); контракт —
+  `storage/contract/vault-secret-repository.contract.ts`);
   `CredentialAuditRepository` — append-only журнал операций со слоем доступов (ADR-105 Ф4;
   **отдельный** порт, `SECURITY_AUDIT_SCOPES` в `shared` не расширяется; файловое —
   `storage/file-credential-audit-store.ts` (`{dataDir}/audit/credentials.jsonl`), в-памяти —
