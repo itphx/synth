@@ -237,7 +237,7 @@ describe('rotateSecretsMasterKey (ADR-076)', () => {
     const raw = await store.listRaw();
     expect(raw).toHaveLength(1);
     expect(raw[0]?.id).toBe(a.id);
-    expect(raw[0]?.privateKey.startsWith('enc:v1:')).toBe(true);
+    expect(raw[0]?.privateKey?.startsWith('enc:v1:')).toBe(true);
 
     const metas = await store.list();
     expect(metas).toHaveLength(1);

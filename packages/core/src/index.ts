@@ -1427,6 +1427,10 @@ export type {
   DictionaryRepository,
   ContextFileRepository,
   SSHKeyRepository,
+  // PROP-145 (фаза 5a): внутренняя операция хранилища SSH-ключей — ссылка
+  // записи на vault-секрет с материалом (её ставит миграция и реализации при
+  // смене материала; доменный порт `SSHKeyRepository` не расширяется).
+  SshKeySecretRefWriter,
   // ADR-105 (Ф0/Ф1): внешние доступы (OAuth-креды к коннекторам).
   ExternalCredentialRepository,
   ExternalCredentialErrorCode,
@@ -1701,6 +1705,43 @@ export type {
   RotateMasterKeyOptions,
   RotateMasterKeyResult,
 } from './storage/ssh-key-store.js';
+// PROP-145 (фаза 5a): фасад vault для SSH-ключей — правила раскладки записи
+// секрета с материалом ключа (`ssh-<id>`, `kind: 'keypair'`, passphrase — второй
+// секрет). Экспортируется, потому что ими пользуется и PG-драйвер (через ленивый
+// `loadCore()`): иначе правила разъехались бы по backend'ам, а миграция создавала
+// бы записи, которые читает не каждый.
+export {
+  createSshKeyVaultSecret,
+  readSshKeyVaultMaterial,
+  updateSshKeyVaultMaterial,
+  removeSshKeyVaultSecret,
+  hasLegacySshKeyMaterial,
+  isSshKeySecretRef,
+  warnLegacySshKey,
+  sshKeySecretName,
+  sshKeySecretDescription,
+} from './security/ssh-key-vault.js';
+export type {
+  SshKeyMaterial,
+  SshKeyMaterialTarget,
+  CreateSshKeyVaultSecretOptions,
+  UpdateSshKeyVaultMaterialOptions,
+} from './security/ssh-key-vault.js';
+// PROP-145 (фаза 5a): идемпотентная миграция материала SSH-ключей в vault
+// (записи без `secretRef` читаются прежним путём — перенос поведение не меняет).
+export {
+  migrateSshKeysToVault,
+  applyStartupSshKeysMigration,
+  countLegacySshKeys,
+  isSshKeySecretRefWriter,
+} from './security/ssh-keys-migrate.js';
+export type {
+  SshKeysMigrationReport,
+  SshKeysMigrationError,
+  MigrateSshKeysToVaultOptions,
+  StartupSshKeysMigrationOptions,
+  SSHKeyRepositoryWithSecretRef,
+} from './security/ssh-keys-migrate.js';
 // ADR-105 (Ф1): хранилище внешних доступов (OAuth-креды к коннекторам).
 export {
   ExternalCredentialStore,

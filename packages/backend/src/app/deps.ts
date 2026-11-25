@@ -80,6 +80,10 @@ import {
   assertDataDirWritable,
   applyStartupMigrations,
   applyPendingRestore,
+  // PROP-145 (фаза 5a): идемпотентный перенос материала SSH-ключей в vault
+  // (best-effort при старте: поведение ключей не меняется) + лог-хелпер.
+  applyStartupSshKeysMigration,
+  warning,
   EventRouter, RequestSessionService, EventIngress, eventToMessage,
   addEventAttachmentRefs, AttachmentService,
   ProjectRuleProvider, DecisionRuleProvider,
@@ -2909,6 +2913,20 @@ export async function createBackendDeps(
           await settingsStore.getSkillsDisabledForNewProjects(),
         )).enabled,
       }),
+    });
+  }
+
+  // PROP-145 (фаза 5a): материал SSH-ключей переезжает в единый слой секретов
+  // (в записи ключа остаётся ссылка `secretRef`). Идёт ПОСЛЕ миграций схемы и
+  // best-effort: legacy-материал читается прежним путём (с предупреждением), поэтому
+  // сбой шага не должен останавливать старт (состояние покажет `synth doctor`).
+  // ADR-098: в деградации не пишем в фоллбек-каталог.
+  if (!storageDegraded) {
+    await applyStartupSshKeysMigration({
+      sshKeys: storageContext.sshKeys,
+      secrets: storageContext.secrets,
+      // Лог без значений: только счётчики и имена/id ключей — отчёт фасада.
+      log: (message) => warning('SSH', message),
     });
   }
 

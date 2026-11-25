@@ -66,8 +66,23 @@ export interface SSHKey {
   name: string;
   /** Метка типа ключа, дефолт `'user'`. */
   type?: string;
-  privateKey: string;
+  /**
+   * Материал ключа в **legacy-месте** (зашифрован at-rest в файле/БД записи).
+   *
+   * PROP-145 (фаза 5a): материал переезжает в vault (`secretRef`), после переноса
+   * поля нет. Отсутствие `privateKey` **при наличии** `secretRef` — норма;
+   * отсутствие обоих — повреждённая запись (материала нет нигде).
+   */
+  privateKey?: string;
   passphrase?: string;
+  /**
+   * PROP-145 (фаза 5a): ссылка на vault-секрет с материалом ключа
+   * (`kind: 'keypair'`, приватный ключ — значение, passphrase — второй секрет).
+   *
+   * Поле **внутреннее**: публичный DTO (`SSHKeyMeta`) его не содержит — наружу
+   * отдаются только метаданные, материал — исключительно через `reveal()`.
+   */
+  secretRef?: SshKeySecretRef;
   /** Привязка к агентам: один ключ может обслуживать несколько агентов. */
   agentIds: string[];
   /**
@@ -88,8 +103,22 @@ export interface SSHKey {
   updatedAt?: string;
 }
 
-/** Публичное представление ключа (без `privateKey`/`passphrase`). */
-export type SSHKeyMeta = Omit<SSHKey, 'privateKey' | 'passphrase'>;
+/** Публичное представление ключа (без `privateKey`/`passphrase`/`secretRef`). */
+export type SSHKeyMeta = Omit<SSHKey, 'privateKey' | 'passphrase' | 'secretRef'>;
+
+/**
+ * PROP-145 (фаза 5a): ссылка записи SSH-ключа на vault-секрет с материалом.
+ *
+ * Скоуп — всегда `instance` (решение владельца: SSH-ключи инстансные, ADR-076;
+ * проектного скоупа у них нет — ключ выдаётся тулам и git-операциям сессий
+ * любого проекта). Имя записи в vault — `ssh-<id ключа>` (стабильно: переименование
+ * ключа не создаёт вторую запись), описание — `SSH-ключ <имя>`.
+ */
+export interface SshKeySecretRef {
+  scope: 'instance';
+  /** `sec_…` — id записи vault. */
+  secretId: string;
+}
 
 /**
  * PROP-124: нормализация типов использования ключа.

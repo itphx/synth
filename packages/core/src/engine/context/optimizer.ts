@@ -1867,10 +1867,13 @@ export class ContextOptimizer {
     return new GatewayProvider(provider, hooks.config, {
       getMap: () => hooks.obfMapStore.get(session.id),
       // PROP-145 шаг 4a: карта и ссылки — одной мутацией метаданных.
-      saveMap: (map, refs) => (refs
+      saveMap: (map, refs) => (refs && Object.keys(refs).length > 0
+        && typeof hooks.obfMapStore.setWithRefs === 'function'
         ? hooks.obfMapStore.setWithRefs(session.id, map, refs)
         : hooks.obfMapStore.set(session.id, map)),
-      getRefs: () => hooks.obfMapStore.getRefs(session.id),
+      ...(typeof hooks.obfMapStore.getRefs === 'function'
+        ? { getRefs: () => hooks.obfMapStore.getRefs(session.id) }
+        : {}),
       ...(secretValues ? { getKnownSecrets: () => secretValues.resolveForSession(session) } : {}),
       ...(autoCapture
         ? { captureDetectedSecrets: (values: readonly string[]) => autoCapture.captureForSession(session, values) }

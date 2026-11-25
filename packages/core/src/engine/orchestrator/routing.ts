@@ -113,10 +113,14 @@ export function wrapWithGateway(provider: BaseProvider, session: Session, deps: 
   return new GatewayProvider(provider, deps.gatewayConfig ?? DISABLED_GATEWAY_CONFIG, {
     getMap: () => deps.obfMapStore!.get(session.id),
     // PROP-145 шаг 4a: карта и ссылки пишутся **одной** мутацией метаданных.
-    saveMap: (map, refs) => (refs
-      ? deps.obfMapStore!.setWithRefs(session.id, map, refs)
+    saveMap: (map, refs) => (refs && Object.keys(refs).length > 0
+      && typeof deps.obfMapStore?.setWithRefs === 'function'
+      ? deps.obfMapStore.setWithRefs(session.id, map, refs)
       : deps.obfMapStore!.set(session.id, map)),
-    getRefs: () => deps.obfMapStore!.getRefs(session.id),
+    // Стор может быть legacy-моком/реализацией без ссылок — тогда не задаём.
+    ...(typeof deps.obfMapStore?.getRefs === 'function'
+      ? { getRefs: () => deps.obfMapStore!.getRefs(session.id) }
+      : {}),
     ...(secretValues
       ? { getKnownSecrets: () => secretValues.resolveForSession(session) }
       : {}),

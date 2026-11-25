@@ -682,6 +682,14 @@ export function createFileStorage(config: StorageContextConfig): StorageContext 
   const dataDir = config.dataDir;
   const contextUserDataDir = config.contextUserDataDir ?? join(dataDir, 'context');
   const sessions = new FileStore({ dataDir });
+  // PROP-145 (шаг 1a/фаза 5a): единый слой секретов (vault) — один экземпляр на
+  // контекст: его получает и порт `secrets`, и хранилище SSH-ключей (материал
+  // ключа живёт в vault, в записи — `secretRef`).
+  const secretsStore = new VaultSecretStore({
+    dataDir,
+    secretKey: config.secretKey,
+    env: config.env,
+  });
   return {
     kind: 'file',
     sessions,
@@ -744,6 +752,8 @@ export function createFileStorage(config: StorageContextConfig): StorageContext 
       dataDir,
       secretKey: config.secretKey,
       env: config.env,
+      // PROP-145 (фаза 5a): материал SSH-ключа живёт в vault, в записи — secretRef.
+      secrets: secretsStore,
     }),
     // ADR-105 (Ф1): доступы к внешним сервисам — `secrets/oauth/credentials.json`
     // (шифрование мастер-ключом, 0600).
@@ -756,11 +766,7 @@ export function createFileStorage(config: StorageContextConfig): StorageContext 
     credentialAudit: new FileCredentialAuditStore({ dataDir }),
     // PROP-145 (шаг 1a): единый слой секретов (vault) — шардинг по скоупу
     // (`vault/instance.json`, `vault/project/<projectId>.json`, 0600/0700).
-    secrets: new VaultSecretStore({
-      dataDir,
-      secretKey: config.secretKey,
-      env: config.env,
-    }),
+    secrets: secretsStore,
     // ADR-115/ADR-116: байты на томе — собственный корень `{dataDir}/blobs`;
     // все пути порта относительные (`attachments/…`, `processes/…`, `skills/…`).
     // `prepareBlobRoot` идемпотентно создаёт каталог и переносит логи фоновых
@@ -809,6 +815,9 @@ export function createFileStorage(config: StorageContextConfig): StorageContext 
  */
 export function createMemoryStorage(config: Partial<StorageContextConfig> = {}): StorageContext {
   void config;
+  // PROP-145 (фаза 5a): хранилище SSH-ключей получает тот же in-memory порт
+  // секретов, что и `secrets` — паритет с файловым и SQL-бэкендами.
+  const secretsStore = new MemoryVaultSecretRepository();
   return {
     kind: 'memory',
     sessions: new MemorySessionRepository(),
@@ -843,11 +852,11 @@ export function createMemoryStorage(config: Partial<StorageContextConfig> = {}):
     skills: new MemorySkillRepository(),
     skillBundles: new MemorySkillBundleRepository(),
     contextFiles: new MemoryContextFileRepository(),
-    sshKeys: new MemorySSHKeyRepository(),
+    sshKeys: new MemorySSHKeyRepository(secretsStore),
     externalCredentials: new MemoryExternalCredentialRepository(),
     credentialAudit: new MemoryCredentialAuditRepository(),
     // PROP-145 (шаг 1a): единый слой секретов (vault) — эфемерный ключ.
-    secrets: new MemoryVaultSecretRepository(),
+    secrets: secretsStore,
     blobs: new MemoryBlobStore(),
     // ADR-115/ADR-116: ссылки на объекты blob-хранилища.
     blobRefs: new MemoryBlobRefRepository(),

@@ -31,6 +31,7 @@ import { MIGRATION_040_MCP_REGISTRY_SCOPE } from './040-mcp-registry-scope.js';
 import { MIGRATION_041_VAULT_SECRETS } from './041-vault-secrets.js';
 import { MIGRATION_042_VAULT_SECRET_DESCRIPTION } from './042-vault-secret-description.js';
 import { MIGRATION_043_SESSION_OBFUSCATION_REFS } from './043-session-obfuscation-refs.js';
+import { MIGRATION_044_SSH_KEY_SECRET_REF } from './044-ssh-key-secret-ref.js';
 import { MIGRATIONS, latestSchemaVersion } from './index.js';
 
 describe('миграция 023_session_worktree (ADR-114)', () => {
@@ -321,7 +322,7 @@ describe('миграция 035_project_access (список доступа к п
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('035_project_access');
     expect(migration!.sql).toBe(MIGRATION_035_PROJECT_ACCESS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(43);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(44);
   });
 
   it('добавляет колонки group_members и everyone_role идемпотентно', () => {
@@ -355,7 +356,7 @@ describe('миграция 036_message_mentions (@-упоминания, ADR-126
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('036_message_mentions');
     expect(migration!.sql).toBe(MIGRATION_036_MESSAGE_MENTIONS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(43);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(44);
   });
 
   it('добавляет messages.mentions jsonb идемпотентно', () => {
@@ -372,7 +373,7 @@ describe('миграция 037_timers (таймеры и будильники, P
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('037_timers');
     expect(migration!.sql).toBe(MIGRATION_037_TIMERS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(43);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(44);
   });
 
   it('заводит таблицу timers: проект и сессия обязательны, повтор — jsonb', () => {
@@ -402,7 +403,7 @@ describe('миграция 038_schedule_project_id (проект расписа�
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('038_schedule_project_id');
     expect(migration!.sql).toBe(MIGRATION_038_SCHEDULE_PROJECT_ID);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(43);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(44);
   });
 
   it('добавляет колонку project_id идемпотентно + индекс по ней', () => {
@@ -445,7 +446,7 @@ describe('миграция 039_session_context_usage (кэш занятости 
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('039_session_context_usage');
     expect(migration!.sql).toBe(MIGRATION_039_SESSION_CONTEXT_USAGE);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(43);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(44);
   });
 
   it('добавляет колонки кэша идемпотентно и только аддитивно', () => {
@@ -475,7 +476,7 @@ describe('миграция 040_mcp_registry_scope (проектный скоуп
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('040_mcp_registry_scope');
     expect(migration!.sql).toBe(MIGRATION_040_MCP_REGISTRY_SCOPE);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(43);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(44);
   });
 
   it('добавляет nullable-колонку scope_id идемпотентно', () => {
@@ -512,7 +513,7 @@ describe('миграция 041_vault_secrets (единый слой секрет
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('041_vault_secrets');
     expect(migration!.sql).toBe(MIGRATION_041_VAULT_SECRETS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(43);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(44);
   });
 
   it('заводит таблицу vault_secrets со скоупом в ключе', () => {
@@ -567,7 +568,7 @@ describe('миграция 042_vault_secret_description (описание сек
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('042_vault_secret_description');
     expect(migration!.sql).toBe(MIGRATION_042_VAULT_SECRET_DESCRIPTION);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(43);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(44);
   });
 
   it('добавляет nullable-колонку description идемпотентно', () => {
@@ -607,7 +608,7 @@ describe('миграция 043_session_obfuscation_refs (ссылки обфус
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('043_session_obfuscation_refs');
     expect(migration!.sql).toBe(MIGRATION_043_SESSION_OBFUSCATION_REFS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(43);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(44);
   });
 
   it('добавляет колонку obfuscation_refs jsonb идемпотентно', () => {
@@ -634,5 +635,47 @@ describe('миграция 043_session_obfuscation_refs (ссылки обфус
     );
     expect(MIGRATION_043_SESSION_OBFUSCATION_REFS).not.toMatch(/DELETE\s+FROM/i);
     expect(MIGRATION_043_SESSION_OBFUSCATION_REFS).not.toMatch(/UPDATE\s+/i);
+  });
+});
+
+describe('миграция 044_ssh_key_secret_ref (материал SSH-ключа в vault, PROP-145 фаза 5a)', () => {
+  it('зарегистрирована в реестре под версией 44 и последняя', () => {
+    const migration = MIGRATIONS.find((m) => m.version === 44);
+    expect(migration).toBeDefined();
+    expect(migration!.id).toBe('044_ssh_key_secret_ref');
+    expect(migration!.sql).toBe(MIGRATION_044_SSH_KEY_SECRET_REF);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(44);
+  });
+
+  it('добавляет колонку secret_ref jsonb идемпотентно', () => {
+    expect(MIGRATION_044_SSH_KEY_SECRET_REF).toContain(
+      'ALTER TABLE ssh_keys ADD COLUMN IF NOT EXISTS secret_ref jsonb;',
+    );
+    expect(MIGRATION_044_SSH_KEY_SECRET_REF).toContain('COMMENT ON COLUMN ssh_keys.secret_ref');
+    // Допустимы только `ADD COLUMN IF NOT EXISTS` и `ALTER COLUMN … DROP NOT NULL`:
+    // любая другая правка схемы ssh_keys — уже не аддитивная миграция.
+    expect(MIGRATION_044_SSH_KEY_SECRET_REF).not.toMatch(
+      /ALTER TABLE(?! ssh_keys (ADD COLUMN IF NOT EXISTS|ALTER COLUMN \w+ DROP NOT NULL))/,
+    );
+  });
+
+  it('снимает NOT NULL с legacy-колонок материала (переехавшие ключи без шифротекста)', () => {
+    expect(MIGRATION_044_SSH_KEY_SECRET_REF).toContain(
+      'ALTER TABLE ssh_keys ALTER COLUMN private_enc DROP NOT NULL;',
+    );
+    expect(MIGRATION_044_SSH_KEY_SECRET_REF).toContain(
+      'ALTER TABLE ssh_keys ALTER COLUMN passphrase_enc DROP NOT NULL;',
+    );
+    // Обратного (`SET NOT NULL`) быть не должно: ключи в vault живут без шифротекста в строке.
+    expect(MIGRATION_044_SSH_KEY_SECRET_REF).not.toMatch(/SET NOT NULL/i);
+  });
+
+  it('не теряет данные legacy-ключей: без DROP/DELETE/UPDATE и без DEFAULT', () => {
+    // Материал старых ключей остаётся резервом до сверки человеком (перенос значений —
+    // `migrateSshKeysToVault`, а не DDL-миграция).
+    expect(MIGRATION_044_SSH_KEY_SECRET_REF).not.toMatch(/DROP\s+(COLUMN|TABLE|CONSTRAINT|INDEX)/i);
+    expect(MIGRATION_044_SSH_KEY_SECRET_REF).not.toMatch(/DELETE\s+FROM/i);
+    expect(MIGRATION_044_SSH_KEY_SECRET_REF).not.toMatch(/UPDATE\s+/i);
+    expect(MIGRATION_044_SSH_KEY_SECRET_REF).not.toMatch(/\bDEFAULT\b/i);
   });
 });

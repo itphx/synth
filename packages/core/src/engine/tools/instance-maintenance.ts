@@ -50,6 +50,8 @@ import type {
   ToolResult,
 } from '@itphx/synth-shared';
 import type { MaintenanceAuditRepository } from '../../storage/ports/maintenance-audit-repository.js';
+import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
+import type { SSHKeyRepository } from '../../storage/ports/ssh-key-repository.js';
 import type {
   StorageBackendKind,
   StorageHealth,
@@ -104,6 +106,16 @@ export interface MaintenanceToolsDeps {
    * статусом: файловое представление схемы на `postgres` вводило бы в заблуждение.
    */
   schemaMigrations?: (opts?: { dryRun?: boolean }) => Promise<StorageSchemaMigrationResult>;
+  /**
+   * PROP-145 (фаза 5a): порт секретов (vault) — проверки `vault-secrets` и
+   * `ssh-keys-vault` в `synth_maintenance_doctor`. Не задан — `skipped`.
+   */
+  secrets?: VaultSecretRepository;
+  /**
+   * PROP-145 (фаза 5a): порт SSH-ключей — источник факта «материал ключа ещё в
+   * записи». Не задан (в т.ч. в деградации) — проверка `ssh-keys-vault` `skipped`.
+   */
+  sshKeys?: SSHKeyRepository;
 }
 
 /** Поля `extra`, которые читают тулы обслуживания. */
@@ -314,6 +326,9 @@ export const synthMaintenanceDoctorTool: ToolDefinition = {
         ...(deps.env !== undefined ? { env: deps.env } : {}),
         ...(deps.storageBackend !== undefined ? { storageBackend: deps.storageBackend } : {}),
         ...(deps.dbHealth !== undefined ? { dbHealth: deps.dbHealth } : {}),
+        // PROP-145 (фаза 5a): проверки vault/SSH-ключей — через порты хранилища.
+        ...(deps.secrets !== undefined ? { secrets: deps.secrets } : {}),
+        ...(deps.sshKeys !== undefined ? { sshKeys: deps.sshKeys } : {}),
       });
     } catch (err) {
       return fail('maintenance.read_failed', { op: this.name, error: errorText(err) });

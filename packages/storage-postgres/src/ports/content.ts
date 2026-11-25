@@ -3,10 +3,19 @@
  * (ADR-097, волна 3b).
  *
  * Владелец файла — один агент волны реализации; правит только `content.ts`.
- * Файл экспортирует единственную фабрику `buildContentPorts(deps)`, возвращающую
- * свою часть `StorageContext`: `serviceKeys`, `sshKeys`, `mcpRegistry`,
+ * Файл экспортирует единственную фабрику `buildContentPorts(deps, opts?)`,
+ * возвращающую свою часть `StorageContext`: `serviceKeys`, `sshKeys`, `mcpRegistry`,
  * `skillBundles`, `dictionaries`, `secretPatterns`, `protectedPaths`,
  * `maintenanceAudit`.
+ *
+ * ── SSH-ключи и vault (PROP-145, фаза 5a) ──────────────────────────────────
+ * Материал ключа (`privateKey` + опциональная `passphrase`) живёт в едином слое
+ * секретов: в `ssh_keys` остаётся ссылка `secret_ref = {scope:'instance',
+ * secretId}` (миграция `044`), а `private_enc`/`passphrase_enc` — **legacy**
+ * (nullable, читаются прежним путём с предупреждением «перенесите»). Правила
+ * раскладки записи vault — общие с файловым/memory backend'ами хелперы core
+ * (`security/ssh-key-vault.ts`, ленивый `loadCore()`), а порт секретов приходит
+ * в фабрику из `storage-context.ts` (vault-порты собираются раньше `content`).
  *
  * ── Синхронные геттеры (кэш-фасад) ────────────────────────────────────────
  * `secretPatterns`/`protectedPaths`/`dictionaries` требуют **синхронных** вызовов
@@ -47,6 +56,7 @@ import {
   type SSHKey,
   type SSHKeyMeta,
   type SSHKeyUsage,
+  type SshKeySecretRef,
   type SkillBundle,
   type UpdateServiceApiKeyPatch,
   GlobalRole,
@@ -88,11 +98,14 @@ import type {
   ServiceKeyResolution,
   ServiceApiKeyRecord,
   SkillBundleRepository,
+  SshKeyMaterial,
+  SshKeySecretRefWriter,
   SSHKeyRepository,
   SSHKeyStoreError,
   StorageContext,
   StoredDictionary,
   UpdateMcpRegistryEntryInput,
+  VaultSecretRepository,
 } from '@itphx/synth-core';
 import type { PostgresExecutor } from '../pool.js';
 import { jsonbParam } from '../json-param.js';
@@ -630,7 +643,8 @@ interface SSHKeyRow extends Row {
   id: string;
   name: string;
   type: string | null;
-  private_enc: Buffer | string;
+  /** PROP-145 (фаза 5a): NULL у ключей, материал которых переехал в vault. */
+  private_enc: Buffer | string | null;
   passphrase_enc: Buffer | string | null;
   created_at: Date | string;
   updated_at: Date | string | null;
@@ -641,10 +655,48 @@ interface SSHKeyRow extends Row {
   allow_hosts?: unknown;
   /** PROP-124: порты (режим `tools`). */
   allow_ports?: unknown;
+  /** PROP-145 (фаза 5a): ссылка на запись vault с материалом (`jsonb`). */
+  secret_ref?: unknown;
 }
 
-function bufferToToken(value: Buffer | string): string {
+/**
+ * Ссылка записи SSH-ключа на vault-секрет из строки БД (PROP-145, фаза 5a).
+ *
+ * Экспортируется для юнит-теста маппинга **без живой БД**: форма ссылки —
+ * контракт между драйвером и core-хелперами vault (`ssh-key-vault.ts`).
+ * Испорченное значение → `undefined` (как его трактует хелпер `isSshKeySecretRef`
+ * — «ссылки нет», а не «читаем что попало»).
+ */
+export function asSshKeySecretRef(value: unknown): SshKeySecretRef | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const raw = value as { scope?: unknown; secretId?: unknown };
+  if (raw.scope !== 'instance') return undefined;
+  if (typeof raw.secretId !== 'string' || raw.secretId.trim() === '') return undefined;
+  return { scope: 'instance', secretId: raw.secretId };
+}
+
+/** Параметр `jsonb` для `secret_ref` (нет ссылки — `NULL`, а не `'null'::jsonb`). */
+export function sshKeySecretRefParam(ref: SshKeySecretRef | undefined): string | null {
+  return ref === undefined ? null : jsonParam({ scope: ref.scope, secretId: ref.secretId });
+}
+
+function bufferToToken(value: Buffer | string | null): string | null {
+  if (value === null) return null;
   return Buffer.isBuffer(value) ? value.toString('utf-8') : value;
+}
+
+/**
+ * Материал ключа в канонической форме PROP-145: пустая passphrase — «её нет»
+ * (в vault это отсутствие второго секрета — `refreshValue: ''`).
+ *
+ * Локальная копия хелпера файлового/memory хранилищ (`ssh-key-vault.ts` его не
+ * экспортирует): форма нужна только внутри реализаций и стоит две строки —
+ * выносить её в core-фасад ради этого не стоит.
+ */
+function sshKeyMaterialOf(privateKey: string, passphrase: string | undefined): SshKeyMaterial {
+  return passphrase === undefined || passphrase === ''
+    ? { privateKey }
+    : { privateKey, passphrase };
 }
 
 /** Массив целых из `int[]`/jsonb (невалидные элементы отбрасываются). */
@@ -694,12 +746,20 @@ function mapCryptoError(err: unknown, core: CoreModule): SSHKeyStoreError {
 }
 
 /** Порт хранилища SSH-ключей поверх `ssh_keys`/`ssh_key_agents` (секреты AES-256-GCM). */
-class PostgresSSHKeyRepository implements SSHKeyRepository {
+class PostgresSSHKeyRepository implements SSHKeyRepository, SshKeySecretRefWriter {
   private _masterKeyPromise?: Promise<Buffer>;
   /** Поколение кэша мастер-ключа, при котором получен промис (PROP-145). */
   private _masterKeyGeneration = -1;
 
-  constructor(private readonly _deps: PortDeps) {}
+  /**
+   * @param _secrets PROP-145 (фаза 5a): порт секретов — материал ключа живёт в
+   * vault, в строке остаётся `secret_ref`. Не задан — legacy-раскладка
+   * (`private_enc`/`passphrase_enc` в строке).
+   */
+  constructor(
+    private readonly _deps: PortDeps,
+    private readonly _secrets?: VaultSecretRepository,
+  ) {}
 
   private _db(): PostgresExecutor {
     return this._deps.connection;
@@ -763,7 +823,6 @@ class PostgresSSHKeyRepository implements SSHKeyRepository {
         id: row.id,
         name: row.name,
         type: row.type ?? 'user',
-        privateKey: bufferToToken(row.private_enc),
         agentIds: asStringArray(row.agent_ids),
         // PROP-124: политика ключа (нормализация — как в файловом сторе).
         usages: normalizeSshKeyUsages(asSshUsages(row.usages)),
@@ -773,7 +832,14 @@ class PostgresSSHKeyRepository implements SSHKeyRepository {
       };
       const updatedAt = toISOOrUndefined(row.updated_at);
       if (updatedAt !== undefined) record.updatedAt = updatedAt;
-      if (row.passphrase_enc !== null) record.passphrase = bufferToToken(row.passphrase_enc);
+      // PROP-145 (фаза 5a): ссылка на vault-секрет с материалом (если есть).
+      const secretRef = asSshKeySecretRef(row.secret_ref);
+      if (secretRef !== undefined) record.secretRef = secretRef;
+      // Материал в строке есть только у legacy-ключей (`NULL` у переехавших).
+      const privateEnc = bufferToToken(row.private_enc);
+      if (privateEnc !== null) record.privateKey = privateEnc;
+      const passphraseEnc = bufferToToken(row.passphrase_enc);
+      if (passphraseEnc !== null) record.passphrase = passphraseEnc;
       return record;
     });
   }
@@ -821,17 +887,66 @@ class PostgresSSHKeyRepository implements SSHKeyRepository {
       throw new SSHKeyStoreError('invalid', policy.message);
     }
     await this._assertNameUnique(input.name);
-    const { core, key } = await this._masterKey();
     const now = nowISO();
     const id = generateId();
     const agentIds = input.agentIds ? [...input.agentIds] : [];
-    const privateEnc = core.encryptSecret(input.privateKey, key);
-    const passphraseEnc =
-      input.passphrase === undefined ? null : core.encryptSecret(input.passphrase, key);
     // PROP-124: политика ключа (`usages` без значения → `['git']`).
     const usages = normalizeSshKeyUsages(input.usages);
     const allowHosts = normalizeSshKeyAllowHosts(input.allowHosts);
     const allowPorts = normalizeSshKeyAllowPorts(input.allowPorts);
+    const material = sshKeyMaterialOf(input.privateKey, input.passphrase);
+
+    if (this._secrets) {
+      // PROP-145 (фаза 5a): материал — в vault, в строке — только `secret_ref`.
+      // Секрет создаётся первым; если вставка не удалась — удаляем его.
+      const core = await loadCore();
+      const ref = await core.createSshKeyVaultSecret({
+        secrets: this._secrets,
+        id,
+        name: input.name,
+        material,
+      });
+      try {
+        await this._deps.connection.withTransaction(async (tx) => {
+          await tx.query(
+            `INSERT INTO ssh_keys (id, name, type, private_enc, passphrase_enc, usages, allow_hosts, allow_ports, created_at, updated_at, secret_ref)
+             VALUES ($1,$2,$3,NULL,NULL,$4::text[],$5::text[],$6::integer[],$7,$8,$9::jsonb)`,
+            [id, input.name, input.type ?? 'user', usages, allowHosts, allowPorts, now, now, sshKeySecretRefParam(ref)],
+          );
+          for (const agentId of agentIds) {
+            await tx.query(
+              'INSERT INTO ssh_key_agents (key_id, agent_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+              [id, agentId],
+            );
+          }
+        });
+      } catch (err) {
+        await core.removeSshKeyVaultSecret(this._secrets, ref);
+        throw err;
+      }
+
+      return sshKeyToMeta(
+        {
+          id,
+          name: input.name,
+          type: input.type ?? 'user',
+          private_enc: null,
+          passphrase_enc: null,
+          usages,
+          allow_hosts: allowHosts,
+          allow_ports: allowPorts,
+          secret_ref: ref,
+          created_at: now,
+          updated_at: now,
+        },
+        agentIds,
+      );
+    }
+
+    const { core, key } = await this._masterKey();
+    const privateEnc = core.encryptSecret(material.privateKey, key);
+    const passphraseEnc =
+      material.passphrase === undefined ? null : core.encryptSecret(material.passphrase, key);
 
     await this._deps.connection.withTransaction(async (tx) => {
       await tx.query(
@@ -867,29 +982,23 @@ class PostgresSSHKeyRepository implements SSHKeyRepository {
   async update(id: string, patch: SSHKeyUpdateRequest): Promise<SSHKeyMeta | null> {
     const existing = await this._getRow(id);
     if (!existing) return null;
-    const { core, key } = await this._masterKey();
 
     // PROP-124: проверка политики до изменения записи.
     const policy = validateSshKeyPolicy(patch);
     if (!policy.ok) {
-      throw new core.SSHKeyStoreError('invalid', policy.message);
+      const { SSHKeyStoreError } = await loadCore();
+      throw new SSHKeyStoreError('invalid', policy.message);
     }
     if (patch.name !== undefined && patch.name.toLowerCase() !== existing.name.toLowerCase()) {
       await this._assertNameUnique(patch.name, id);
     }
     if (patch.privateKey !== undefined && (!patch.privateKey || patch.privateKey.trim() === '')) {
-      throw new core.SSHKeyStoreError('invalid', 'Приватный ключ не может быть пустым');
+      const { SSHKeyStoreError } = await loadCore();
+      throw new SSHKeyStoreError('invalid', 'Приватный ключ не может быть пустым');
     }
 
     const nextName = patch.name ?? existing.name;
     const nextType = patch.type ?? existing.type ?? 'user';
-    const nextPrivate = patch.privateKey !== undefined ? core.encryptSecret(patch.privateKey, key) : bufferToToken(existing.private_enc);
-    const nextPassphrase =
-      patch.passphrase !== undefined
-        ? core.encryptSecret(patch.passphrase, key)
-        : existing.passphrase_enc === null
-          ? null
-          : bufferToToken(existing.passphrase_enc);
     const updatedAt = nowISO();
 
     // PROP-124: политика ключа (пустое поле в patch = «не менять»).
@@ -908,6 +1017,81 @@ class PostgresSSHKeyRepository implements SSHKeyRepository {
 
     const agentIds =
       patch.agentIds !== undefined ? [...patch.agentIds] : await this._agentIds(id);
+
+    const materialChanged = patch.privateKey !== undefined || patch.passphrase !== undefined;
+    const existingRef = asSshKeySecretRef(existing.secret_ref);
+
+    if (materialChanged && this._secrets) {
+      // PROP-145 (фаза 5a): новый материал — в vault (ссылка не меняется либо
+      // создаётся для legacy-ключа); в строке legacy-колонки обнуляются.
+      const core = await loadCore();
+      const current = await this._readCurrentMaterial(existing, nextName, core);
+      const material = sshKeyMaterialOf(
+        patch.privateKey ?? current.privateKey,
+        patch.passphrase !== undefined ? patch.passphrase : current.passphrase,
+      );
+      let ref = existingRef;
+      if (ref) {
+        await core.updateSshKeyVaultMaterial(this._secrets, ref, {
+          keyName: nextName,
+          material,
+        });
+      } else {
+        ref = await core.createSshKeyVaultSecret({
+          secrets: this._secrets,
+          id,
+          name: nextName,
+          material,
+        });
+      }
+
+      await this._deps.connection.withTransaction(async (tx) => {
+        await tx.query(
+          `UPDATE ssh_keys
+              SET name = $2, type = $3, private_enc = NULL, passphrase_enc = NULL, secret_ref = $4::jsonb,
+                  usages = $5::text[], allow_hosts = $6::text[], allow_ports = $7::integer[], updated_at = $8
+            WHERE id = $1`,
+          [id, nextName, nextType, sshKeySecretRefParam(ref), nextUsages, nextAllowHosts, nextAllowPorts, updatedAt],
+        );
+        if (patch.agentIds !== undefined) {
+          await tx.query('DELETE FROM ssh_key_agents WHERE key_id = $1', [id]);
+          for (const agentId of agentIds) {
+            await tx.query(
+              'INSERT INTO ssh_key_agents (key_id, agent_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+              [id, agentId],
+            );
+          }
+        }
+      });
+
+      return sshKeyToMeta(
+        {
+          id,
+          name: nextName,
+          type: nextType,
+          private_enc: null,
+          passphrase_enc: null,
+          secret_ref: ref,
+          usages: nextUsages,
+          allow_hosts: nextAllowHosts,
+          allow_ports: nextAllowPorts,
+          created_at: existing.created_at,
+          updated_at: updatedAt,
+        },
+        agentIds,
+      );
+    }
+
+    // Legacy-раскладка: материал перешифровывается в строке (как до фазы 5a).
+    const { core, key } = await this._masterKey();
+    const existingPrivate = bufferToToken(existing.private_enc);
+    const existingPassphrase = bufferToToken(existing.passphrase_enc);
+    const nextPrivate =
+      patch.privateKey !== undefined ? core.encryptSecret(patch.privateKey, key) : existingPrivate;
+    const nextPassphrase =
+      patch.passphrase !== undefined
+        ? core.encryptSecret(patch.passphrase, key)
+        : existingPassphrase;
 
     await this._deps.connection.withTransaction(async (tx) => {
       await tx.query(
@@ -935,6 +1119,7 @@ class PostgresSSHKeyRepository implements SSHKeyRepository {
         type: nextType,
         private_enc: nextPrivate,
         passphrase_enc: nextPassphrase,
+        secret_ref: existingRef,
         usages: nextUsages,
         allow_hosts: nextAllowHosts,
         allow_ports: nextAllowPorts,
@@ -945,9 +1130,26 @@ class PostgresSSHKeyRepository implements SSHKeyRepository {
     );
   }
 
+  /** Удаляет ключ и (если на секрет никто не ссылается) запись vault. */
   async delete(id: string): Promise<boolean> {
+    const existing = await this._getRow(id);
+    if (!existing) return false;
     const rows = await this._db().query<Row>('DELETE FROM ssh_keys WHERE id = $1 RETURNING id', [id]);
-    return rows.length > 0;
+    if (rows.length === 0) return false;
+    // PROP-145 (фаза 5a): секрет удаляется после строки и только если на него не
+    // ссылается другой ключ (проверяем фактически — ссылок может быть больше одной).
+    const ref = asSshKeySecretRef(existing.secret_ref);
+    if (ref && this._secrets) {
+      const shared = await this._db().query<Row>(
+        `SELECT id FROM ssh_keys WHERE secret_ref->>'secretId' = $1 LIMIT 1`,
+        [ref.secretId],
+      );
+      if (shared.length === 0) {
+        const core = await loadCore();
+        await core.removeSshKeyVaultSecret(this._secrets, ref);
+      }
+    }
+    return true;
   }
 
   async linkAgent(id: string, agentId: string): Promise<SSHKeyMeta | null> {
@@ -967,14 +1169,96 @@ class PostgresSSHKeyRepository implements SSHKeyRepository {
     return this.get(id);
   }
 
+  /**
+   * PROP-145 (фаза 5a): внутренняя операция хранилища — поставить ссылку на
+   * vault-секрет (миграция) и, по флагу, удалить legacy-материал после сверки.
+   */
+  async assignSecretRef(
+    id: string,
+    ref: SshKeySecretRef,
+    opts: { purgeMaterial?: boolean } = {},
+  ): Promise<boolean> {
+    const rows = await this._db().query<Row>(
+      opts.purgeMaterial === true
+        ? `UPDATE ssh_keys
+              SET secret_ref = $2::jsonb, private_enc = NULL, passphrase_enc = NULL, updated_at = $3
+            WHERE id = $1 RETURNING id`
+        : `UPDATE ssh_keys SET secret_ref = $2::jsonb, updated_at = $3 WHERE id = $1 RETURNING id`,
+      [id, sshKeySecretRefParam(ref), nowISO()],
+    );
+    return rows.length > 0;
+  }
+
+  /**
+   * Текущий материал ключа (vault → legacy) — для частичного обновления секретов.
+   * Legacy-путь тот же, что у `reveal` (расшифровка `private_enc`).
+   */
+  private async _readCurrentMaterial(
+    row: SSHKeyRow,
+    keyName: string,
+    core: CoreModule,
+  ): Promise<SshKeyMaterial> {
+    const ref = asSshKeySecretRef(row.secret_ref);
+    if (ref) {
+      if (!this._secrets) {
+        throw new core.SSHKeyStoreError(
+          'decrypt_failed',
+          `Материал SSH-ключа «${keyName}» лежит в vault, но порт секретов не подключён`,
+        );
+      }
+      return core.readSshKeyVaultMaterial(this._secrets, ref, keyName);
+    }
+    const legacy = bufferToToken(row.private_enc);
+    if (legacy === null || legacy.trim() === '') {
+      throw new core.SSHKeyStoreError(
+        'decrypt_failed',
+        `У SSH-ключа «${keyName}» нет материала (ни vault, ни legacy)`,
+      );
+    }
+    core.warnLegacySshKey({ id: String(row.id), name: keyName });
+    const { key } = await this._masterKey();
+    try {
+      const privateKey = core.decryptSecret(legacy, key);
+      const passphraseEnc = bufferToToken(row.passphrase_enc);
+      const passphrase =
+        passphraseEnc === null ? undefined : core.decryptSecret(passphraseEnc, key);
+      return sshKeyMaterialOf(privateKey, passphrase);
+    } catch (err) {
+      throw mapCryptoError(err, core);
+    }
+  }
+
   async reveal(id: string): Promise<{ privateKey: string; passphrase?: string } | null> {
     const row = await this._getRow(id);
     if (!row) return null;
-    const { core, key } = await this._masterKey();
+    const core = await loadCore();
+
+    // PROP-145 (фаза 5a): переехавший ключ читается из vault.
+    const ref = asSshKeySecretRef(row.secret_ref);
+    if (ref) {
+      if (!this._secrets) {
+        throw new core.SSHKeyStoreError(
+          'decrypt_failed',
+          `Материал SSH-ключа «${String(row.name)}» лежит в vault, но порт секретов не подключён`,
+        );
+      }
+      return core.readSshKeyVaultMaterial(this._secrets, ref, String(row.name));
+    }
+
+    core.warnLegacySshKey({ id: String(row.id), name: String(row.name) });
+    const legacy = bufferToToken(row.private_enc);
+    if (legacy === null || legacy.trim() === '') {
+      throw new core.SSHKeyStoreError(
+        'decrypt_failed',
+        `У SSH-ключа «${String(row.name)}» нет материала (ни vault, ни legacy)`,
+      );
+    }
+    const { key } = await this._masterKey();
     try {
-      const privateKey = core.decryptSecret(bufferToToken(row.private_enc), key);
-      if (row.passphrase_enc === null) return { privateKey };
-      return { privateKey, passphrase: core.decryptSecret(bufferToToken(row.passphrase_enc), key) };
+      const privateKey = core.decryptSecret(legacy, key);
+      const passphraseEnc = bufferToToken(row.passphrase_enc);
+      if (passphraseEnc === null) return { privateKey };
+      return { privateKey, passphrase: core.decryptSecret(passphraseEnc, key) };
     } catch (err) {
       throw mapCryptoError(err, core);
     }
@@ -993,9 +1277,18 @@ class PostgresSSHKeyRepository implements SSHKeyRepository {
     const rows = await this._db().query<SSHKeyRow>('SELECT * FROM ssh_keys ORDER BY name ASC');
     const failures = new Set<string>();
     const planned: Array<{ row: SSHKeyRow; privateKey: string; passphrase: string | null; kind: 'rotated' | 'upgraded' | 'skipped' }> = [];
+    // PROP-145 (фаза 5a): ключи, материал которых уже в vault, в legacy-плане не
+    // участвуют — шифротекста в строке нет. Они считаются `skipped` (как в
+    // файловом сторе: у записи без `privateKey` менять нечего), а их материал
+    // перешифровывает порт секретов ниже.
+    let vaultBacked = 0;
 
     for (const row of rows) {
       const privateKey = bufferToToken(row.private_enc);
+      if (privateKey === null || privateKey.trim() === '') {
+        vaultBacked += 1;
+        continue;
+      }
       const passphrase = row.passphrase_enc === null ? null : bufferToToken(row.passphrase_enc);
       const plan = planRotation(core, privateKey, passphrase, oldKey, newKey);
       if (!plan) {
@@ -1014,7 +1307,7 @@ class PostgresSSHKeyRepository implements SSHKeyRepository {
 
     let rotated = 0;
     let upgraded = 0;
-    let skipped = 0;
+    let skipped = vaultBacked;
     const ids: string[] = [];
     for (const item of planned) {
       if (item.kind === 'rotated') {
@@ -1033,6 +1326,20 @@ class PostgresSSHKeyRepository implements SSHKeyRepository {
         );
       }
     }
+
+    // PROP-145 (фаза 5a): материал переехавших ключей лежит в vault — ротация
+    // делегируется порту секретов (он перешифровывает материал **всех** шардов:
+    // это операция инстанса, а не одной записи). Счётчики vault в отчёт этого
+    // порта **не** входят: там свои единицы (записи секретов, в т.ч. проектные),
+    // их сводка — `vault` у `synth secrets rotate`. Без порта (`_secrets` не задан)
+    // ротация vault — забота вызывающего (он собирает порт сам).
+    if (!opts.dryRun && this._secrets) {
+      await this._secrets.rotateMasterKey(
+        oldKey.toString('base64'),
+        newKey.toString('base64'),
+      );
+    }
+
     return { total: rows.length, rotated, upgraded, skipped, ids };
   }
 }
@@ -2023,8 +2330,27 @@ class PostgresDictionaryRepository implements DictionaryRepository {
 // Сборка группы портов
 // ────────────────────────────────────────────────────────────────────────────
 
+/**
+ * Опции сборки группы `content`.
+ *
+ * PROP-145 (фаза 5a): порт **секретов** (vault) передаётся сюда, а не создаётся
+ * внутри: материал SSH-ключей живёт в vault, а сборка контекста тянет
+ * vault-порты раньше `content` (один экземпляр порта на контекст — паритет с
+ * файловым и memory-бэкендами, где `secrets` и `sshKeys` смотрят в один стор).
+ */
+export interface BuildContentPortsOptions {
+  /**
+   * Порт секретов (vault). Не задан — legacy-раскладка материала SSH-ключей
+   * (`ssh_keys.private_enc`/`passphrase_enc`), как до фазы 5a.
+   */
+  secrets?: VaultSecretRepository;
+}
+
 /** Собрать порты группы `content`. */
-export function buildContentPorts(deps: PortDeps): ContentPorts {
+export function buildContentPorts(
+  deps: PortDeps,
+  opts: BuildContentPortsOptions = {},
+): ContentPorts {
   const secretPatterns = new PostgresSecretPatternRepository(deps);
   const protectedPaths = new PostgresProtectedPathsRepository(deps);
   const dictionaries = new PostgresDictionaryRepository(deps);
@@ -2045,7 +2371,9 @@ export function buildContentPorts(deps: PortDeps): ContentPorts {
 
   return {
     serviceKeys: new PostgresServiceKeyRepository(deps),
-    sshKeys: new PostgresSSHKeyRepository(deps),
+    // PROP-145 (фаза 5a): материал ключа — в vault (`secret_ref` в строке);
+    // без порта секретов — прежняя раскладка в `private_enc`.
+    sshKeys: new PostgresSSHKeyRepository(deps, opts.secrets),
     mcpRegistry: new PostgresMcpRegistryRepository(deps),
     skillBundles: new PostgresSkillBundleRepository(deps),
     dictionaries,

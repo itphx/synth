@@ -1479,6 +1479,11 @@ program
   .option('--home <path>', 'локальный home-каталог (config/data/profiles/credentials)')
   .option('--json', 'вывод в JSON')
   .option('--dry-run', 'только отчёт: не удалять просроченные авто-секреты обфускации (PROP-145)')
+  .option(
+    '--fix',
+    'выполнить перенос материала SSH-ключей в vault (PROP-145; идемпотентно, значения не печатаются)',
+  )
+  .option('--purge-legacy', 'с --fix: удалить legacy-материал ключей после сверки с vault')
   .action(async (options) => {
     const home = resolveHome(options.home);
     const synth = await loadConfig({ configPath: options.config, home: home ?? undefined });
@@ -1528,6 +1533,22 @@ program
       });
     }
 
+    // PROP-145 (фаза 5a): проверка `ssh-keys-vault` и `--fix` идут через порт
+    // SSH-ключей; `file` — стор создаётся напрямую (конструктор без ввода-вывода),
+    // `postgres` — порт контекста драйвера; нет — проверка `skipped`.
+    let sshKeys: import('./storage/ports/ssh-key-repository.js').SSHKeyRepository | undefined;
+    if (storage) {
+      sshKeys = storage.sshKeys;
+    } else if (backend === 'file' && secrets) {
+      const { SSHKeyStore } = await import('./storage/ssh-key-store.js');
+      sshKeys = new SSHKeyStore({
+        dataDir,
+        secretKey: resolveSecretKey(synth, process.env),
+        env: process.env,
+        secrets,
+      });
+    }
+
     // PROP-145 (фаза 4b): проверке `vault-auto-capture` нужны реестр MCP
     // (источник ссылок на секреты) и журнал security-политик (запись об удалении).
     // Нет реестра — проверка честно `skipped`: доказать, что запись не используется, нечем.
@@ -1552,9 +1573,13 @@ program
         env: process.env,
         json: !!options.json,
         dryRun: !!options.dryRun,
+        // PROP-145 (фаза 5a): `--fix` — явное лечение (перенос материала SSH-ключей).
+        fix: !!options.fix,
+        purgeLegacy: !!options.purgeLegacy,
         storageBackend: backend,
         ...(dbHealth ? { dbHealth } : {}),
         ...(secrets ? { secrets } : {}),
+        ...(sshKeys ? { sshKeys } : {}),
         ...(mcpRegistry ? { mcpRegistry } : {}),
         ...(securityAudit ? { securityAudit } : {}),
         ...(synth.security.obfuscation ? { obfuscationConfig: synth.security.obfuscation } : {}),

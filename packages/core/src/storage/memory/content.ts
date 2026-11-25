@@ -23,6 +23,7 @@ import type {
   SSHKeyCreateRequest,
   SSHKeyMeta,
   SSHKeyUpdateRequest,
+  SshKeySecretRef,
   SkillBundle,
 } from '@itphx/synth-shared';
 import { SKILL_NAME_MAX, SKILL_NAME_REGEX, nowISO, parseFrontmatter, stringifyFrontmatter } from '@itphx/synth-shared';
@@ -47,9 +48,22 @@ import type {
   PipelineInstanceRecord,
   PipelineRepository,
   SSHKeyRepository,
+  SshKeySecretRefWriter,
   SkillBundleRepository,
   SkillRepository,
 } from '../ports/index.js';
+import type { VaultSecretRepository } from '../ports/vault-secret-repository.js';
+// PROP-145 (фаза 5a): материал ключа — в vault (те же хелперы, что у файлового
+// и SQL-хранилищ: правила раскладки записи секрета не дублируются).
+import {
+  createSshKeyVaultSecret,
+  hasLegacySshKeyMaterial,
+  readSshKeyVaultMaterial,
+  removeSshKeyVaultSecret,
+  updateSshKeyVaultMaterial,
+  warnLegacySshKey,
+  type SshKeyMaterial,
+} from '../../security/ssh-key-vault.js';
 import { resolvePipelineInstanceLimit } from '../ports/pipeline-repository.js';
 import { resolveCreatedAt, resolveUpdatedAt } from '../record-timestamps.js';
 
@@ -521,15 +535,19 @@ function toMeta(record: SSHKey): SSHKeyMeta {
 /**
  * Порт хранилища SSH-ключей поверх `Map`.
  *
- * В памяти секреты не шифруются at-rest (шифровать нечего — состояние в
- * процессе): храним ключи как есть. Публичные методы секретов не отдают;
- * `reveal` возвращает приватный ключ/passphrase. `listRaw` секреты **не** отдаёт
- * (в файловой реализации там cifrtext для ротации; здесь шифрования нет, поэтому
- * «сырой» доступ без секретов). `rotateMasterKey` — валидная no-op-обёртка
+ * PROP-145 (фаза 5a): если передан порт секретов (vault), материал ключа живёт там,
+ * а в записи остаётся только `secretRef` — паритет с файловой и SQL-реализациями.
+ * Без порта — прежнее поведение: материал в записи (в памяти не шифруется:
+ * шифровать нечего — состояние живёт только в процессе). Публичные методы секретов
+ * не отдают; `reveal` возвращает приватный ключ/passphrase. `listRaw` секреты не
+ * отдаёт (в файловой реализации там ciphertext для ротации; здесь шифрования нет,
+ * поэтому «сырой» доступ без секретов). `rotateMasterKey` — валидная no-op-обёртка
  * (`total`/`skipped` = число записей, остальное 0) без обращения к ФС.
  */
-export class MemorySSHKeyRepository implements SSHKeyRepository {
+export class MemorySSHKeyRepository implements SSHKeyRepository, SshKeySecretRefWriter {
   private readonly _keys = new Map<string, SSHKey>();
+
+  constructor(private readonly _secrets?: VaultSecretRepository) {}
 
   async list(): Promise<SSHKeyMeta[]> {
     return [...this._keys.values()].map(toMeta).sort((a, b) => a.name.localeCompare(b.name));
@@ -582,8 +600,6 @@ export class MemorySSHKeyRepository implements SSHKeyRepository {
       id: randomUUID(),
       name: input.name,
       type: input.type ?? 'user',
-      privateKey: input.privateKey,
-      passphrase: input.passphrase,
       agentIds: input.agentIds ? [...input.agentIds] : [],
       // PROP-124: политика ключа (`usages` без значения → `['git']`).
       usages: normalizeSshKeyUsages(input.usages),
@@ -592,6 +608,19 @@ export class MemorySSHKeyRepository implements SSHKeyRepository {
       createdAt: now,
       updatedAt: now,
     };
+    const material = sshKeyMaterialOf(input.privateKey, input.passphrase);
+    if (this._secrets) {
+      // PROP-145 (фаза 5a): материал — в vault, в записи — только ссылка.
+      record.secretRef = await createSshKeyVaultSecret({
+        secrets: this._secrets,
+        id: record.id,
+        name: record.name,
+        material,
+      });
+    } else {
+      record.privateKey = material.privateKey;
+      if (material.passphrase !== undefined) record.passphrase = material.passphrase;
+    }
     this._keys.set(record.id, record);
     return toMeta(record);
   }
@@ -612,13 +641,38 @@ export class MemorySSHKeyRepository implements SSHKeyRepository {
         }
       }
     }
-    if (patch.privateKey !== undefined) {
-      if (!patch.privateKey || patch.privateKey.trim() === '') {
-        throw new SSHKeyStoreError('invalid', 'Приватный ключ не может быть пустым');
+
+    const materialChanged = patch.privateKey !== undefined || patch.passphrase !== undefined;
+    if (materialChanged && this._secrets) {
+      const current = await this._readCurrentMaterial(record);
+      const material = sshKeyMaterialOf(
+        patch.privateKey ?? current.privateKey,
+        patch.passphrase !== undefined ? patch.passphrase : current.passphrase,
+      );
+      if (record.secretRef) {
+        await updateSshKeyVaultMaterial(this._secrets, record.secretRef, {
+          keyName: record.name,
+          material,
+        });
+      } else {
+        record.secretRef = await createSshKeyVaultSecret({
+          secrets: this._secrets,
+          id: record.id,
+          name: record.name,
+          material,
+        });
       }
-      record.privateKey = patch.privateKey;
+      delete record.privateKey;
+      delete record.passphrase;
+    } else if (materialChanged) {
+      if (patch.privateKey !== undefined) {
+        if (!patch.privateKey || patch.privateKey.trim() === '') {
+          throw new SSHKeyStoreError('invalid', 'Приватный ключ не может быть пустым');
+        }
+        record.privateKey = patch.privateKey;
+      }
+      if (patch.passphrase !== undefined) record.passphrase = patch.passphrase;
     }
-    if (patch.passphrase !== undefined) record.passphrase = patch.passphrase;
     if (nextName !== undefined) record.name = nextName;
     if (patch.type !== undefined) record.type = patch.type;
     if (patch.agentIds !== undefined) record.agentIds = [...patch.agentIds];
@@ -635,7 +689,34 @@ export class MemorySSHKeyRepository implements SSHKeyRepository {
   }
 
   async delete(id: string): Promise<boolean> {
-    return this._keys.delete(id);
+    const record = this._keys.get(id);
+    if (!record) return false;
+    this._keys.delete(id);
+    const ref = record.secretRef;
+    if (ref && this._secrets) {
+      const referenced = [...this._keys.values()].some(
+        (item) => item.secretRef?.secretId === ref.secretId,
+      );
+      if (!referenced) await removeSshKeyVaultSecret(this._secrets, ref);
+    }
+    return true;
+  }
+
+  /** PROP-145 (фаза 5a): внутренняя операция хранилища — ссылка на vault-секрет. */
+  async assignSecretRef(
+    id: string,
+    ref: SshKeySecretRef,
+    opts: { purgeMaterial?: boolean } = {},
+  ): Promise<boolean> {
+    const record = this._keys.get(id);
+    if (!record) return false;
+    record.secretRef = ref;
+    if (opts.purgeMaterial === true) {
+      delete record.privateKey;
+      delete record.passphrase;
+    }
+    record.updatedAt = nowISO();
+    return true;
   }
 
   async linkAgent(id: string, agentId: string): Promise<SSHKeyMeta | null> {
@@ -657,10 +738,54 @@ export class MemorySSHKeyRepository implements SSHKeyRepository {
   async reveal(id: string): Promise<{ privateKey: string; passphrase?: string } | null> {
     const record = this._keys.get(id);
     if (!record) return null;
+    if (record.secretRef) {
+      if (!this._secrets) {
+        throw new SSHKeyStoreError(
+          'decrypt_failed',
+          `Материал SSH-ключа «${record.name}» лежит в vault, но порт секретов не подключён`,
+        );
+      }
+      return readSshKeyVaultMaterial(this._secrets, record.secretRef, record.name);
+    }
+    warnLegacySshKey(record);
+    if (!hasLegacySshKeyMaterial(record)) {
+      throw new SSHKeyStoreError(
+        'decrypt_failed',
+        `У SSH-ключа «${record.name}» нет материала (ни vault, ни legacy)`,
+      );
+    }
     return record.passphrase === undefined
-      ? { privateKey: record.privateKey }
-      : { privateKey: record.privateKey, passphrase: record.passphrase };
+      ? { privateKey: record.privateKey as string }
+      : { privateKey: record.privateKey as string, passphrase: record.passphrase };
   }
+
+  /** Текущий материал записи (vault → legacy) для частичного обновления секретов. */
+  private async _readCurrentMaterial(record: SSHKey): Promise<SshKeyMaterial> {
+    if (record.secretRef) {
+      if (!this._secrets) {
+        throw new SSHKeyStoreError(
+          'decrypt_failed',
+          `Материал SSH-ключа «${record.name}» лежит в vault, но порт секретов не подключён`,
+        );
+      }
+      return readSshKeyVaultMaterial(this._secrets, record.secretRef, record.name);
+    }
+    warnLegacySshKey(record);
+    if (!hasLegacySshKeyMaterial(record)) {
+      throw new SSHKeyStoreError(
+        'decrypt_failed',
+        `У SSH-ключа «${record.name}» нет материала (ни vault, ни legacy)`,
+      );
+    }
+    return sshKeyMaterialOf(record.privateKey as string, record.passphrase);
+  }
+}
+
+/** Материал ключа в канонической форме (пустая passphrase — «её нет»). */
+function sshKeyMaterialOf(privateKey: string, passphrase: string | undefined): SshKeyMaterial {
+  return passphrase === undefined || passphrase === ''
+    ? { privateKey }
+    : { privateKey, passphrase };
 }
 
 /**

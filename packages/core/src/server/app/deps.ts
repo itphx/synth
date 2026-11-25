@@ -221,6 +221,10 @@ import {
 import { ApprovalRegistry } from '../../engine/permission/approval.js';
 import { createPermissionAuditSink, recordPermissionAudit } from '../../engine/permission/permission-audit.js';
 import { applyStartupMigrations, applyPendingRestore } from '../../maintenance/startup.js';
+// PROP-145 (фаза 5a): идемпотентный перенос материала SSH-ключей в vault
+// (best-effort при старте: поведение ключей не меняется).
+import { applyStartupSshKeysMigration } from '../../security/ssh-keys-migrate.js';
+import { warning } from '../../logger.js';
 import { SkillService } from '../../engine/skills/service.js';
 import { SnippetService } from '../../engine/snippets/service.js';
 import { resolveProjectSkillSeed } from '../../engine/skills/seed.js';
@@ -1544,6 +1548,21 @@ export async function createStandaloneDeps(
     });
   }
 
+  // PROP-145 (фаза 5a): материал SSH-ключей переезжает в единый слой секретов
+  // (в записи ключа остаётся ссылка `secretRef`). Идёт ПОСЛЕ миграций схемы и
+  // best-effort: перенос не меняет поведение ключей — legacy-материал читается
+  // прежним путём (с предупреждением), поэтому сбой шага не должен останавливать
+  // старт (он попадает в лог одной строкой, фактическое состояние — `synth doctor`).
+  // ADR-098: в деградации не пишем в фоллбек-каталог.
+  if (!storageDegraded) {
+    await applyStartupSshKeysMigration({
+      sshKeys: storageContext.sshKeys,
+      secrets: storageContext.secrets,
+      // Лог без значений: только счётчики и имена/id ключей — отчёт фасада.
+      log: (message) => warning('SSH', message),
+    });
+  }
+
   // ADR-126 §1: slash-команды и bundles — единый резолвинг в core (UI/CLI/гибрид).
   const commandService = new CommandService({
     config: {
@@ -2017,6 +2036,10 @@ export async function createStandaloneDeps(
       env: process.env,
       audit: storageContext.maintenanceAudit,
       storageBackend: config.storageBackend ?? 'file',
+      // PROP-145 (фаза 5a): проверки `vault-secrets`/`ssh-keys-vault` в doctor идут
+      // через порты хранилища (в деградации не передаются — проверки честно `skipped`,
+      // писать в фоллбек-каталог нельзя, ADR-098).
+      ...(storageDegraded ? {} : { secrets: storageContext.secrets, sshKeys: storageContext.sshKeys }),
       ...(storageContext.health
         ? { dbHealth: () => storageContext.health!() }
         : {}),

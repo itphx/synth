@@ -8,13 +8,21 @@
 import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { SYNTH_VERSION, isVaultHashMaterial } from '@itphx/synth-shared';
-import type { ObfuscationConfig, VaultSecret } from '@itphx/synth-shared';
+import type { ObfuscationConfig, SSHKey, VaultSecret } from '@itphx/synth-shared';
 import { resolveObfuscationConfig } from '@itphx/synth-shared';
 import { checkInstanceCompatibility, readInstanceMeta } from '../storage/instance-meta.js';
 import { isEncrypted, masterKeyFilePath, readMasterKeyFile } from '../security/crypto.js';
 import type { VaultSecretRepository } from '../storage/ports/vault-secret-repository.js';
+import type { SSHKeyRepository } from '../storage/ports/ssh-key-repository.js';
 import type { SecurityAuditRepository } from '../storage/ports/security-audit-repository.js';
 import type { StorageBackendKind, StorageHealth } from '../storage/storage-context.js';
+// PROP-145 (фаза 5a): проверка/лечение `ssh-keys-vault` — тот же шов, что у
+// `synth doctor --fix` и стартовой миграции (второй копии правил переноса нет).
+import {
+  countLegacySshKeys,
+  isSshKeySecretRefWriter,
+  migrateSshKeysToVault,
+} from '../security/ssh-keys-migrate.js';
 // PROP-145 (фаза 4b): TTL-чистка авто-секретов обфускации — проверка
 // `vault-auto-capture` (та же функция, что у обслуживания: второй копии правила нет).
 import {
@@ -106,6 +114,13 @@ export interface DoctorOptions {
    * без флага проведённая чистка и есть обслуживание, о котором doctor отчитывается.
    */
   dryRun?: boolean;
+  /**
+   * PROP-145 (фаза 5a): порт SSH-ключей (`StorageContext.sshKeys`) — источник
+   * факта «материал ключа ещё в записи, а не в vault». Не задан (нет слоя
+   * хранения в этом режиме либо хранилище деградировано) — проверка
+   * `ssh-keys-vault` показывается как `skipped`, а не как `fail`.
+   */
+  sshKeys?: SSHKeyRepository;
 }
 
 /** Опции CLI-команды `synth doctor` (ADR-091). */
@@ -114,6 +129,17 @@ export interface DoctorCommandOptions extends DoctorOptions {
   json?: boolean;
   /** Канал вывода (по умолчанию `console.log`). */
   log?: (msg: string) => void;
+  /**
+   * PROP-145 (фаза 5a): `--fix` — выполнить перенос материала SSH-ключей в vault
+   * **до** прогона проверок (лечение проверки `ssh-keys-vault`). Без флага
+   * doctor остаётся диагностикой и только предупреждает.
+   */
+  fix?: boolean;
+  /**
+   * PROP-145 (фаза 5a): `--fix --purge-legacy` — после сверки удалить legacy-материал
+   * из записей ключей (по умолчанию остаётся резервом до проверки человеком).
+   */
+  purgeLegacy?: boolean;
 }
 
 /** Имя пробного файла проверки доступа на запись. */
@@ -485,6 +511,122 @@ async function _checkVaultSecrets(
   secrets: VaultSecretRepository | undefined,
 ): Promise<DoctorCheck> {
   return (await inspectVaultSecrets(secrets)).check;
+}
+
+/**
+ * PROP-145 (фаза 5a): проверка `ssh-keys-vault` — материал SSH-ключей в едином
+ * слое секретов, а не в самом записи ключа.
+ *
+ * Что считается состоянием:
+ * - `ok` — ключей нет либо у всех есть `secretRef` (материал в vault);
+ * - `warn` — есть legacy-записи (`privateKey` зашифрован в самой записи). Ключи
+ *   работают (чтение прежним путём), но материал лежит в документе ключа и в его
+ *   бэкапе; лечение — `synth doctor --fix` (`migrateSshKeysToVault`, идемпотентно);
+ * - `skipped` — нет портов (нет слоя хранения в этом режиме) либо записи не читаются
+ *   (деградированное хранилище/нет соединения): доказать состояние нечем, а
+ *   выдавать «битые ключи» без данных — вводить в заблуждение.
+ *
+ * В отчёт идут только счётчики: имён и значений ключей нет (ADR-091: doctor не
+ * раскрывает секреты даже в диагностике).
+ */
+async function _checkSshKeysVault(opts: DoctorOptions): Promise<DoctorCheck> {
+  const base: Pick<DoctorCheck, 'id' | 'title'> = {
+    id: 'ssh-keys-vault',
+    title: 'SSH-ключи (vault)',
+  };
+  if (!opts.sshKeys || !opts.secrets) {
+    return {
+      ...base,
+      status: 'skipped',
+      detail: 'порты SSH-ключей/секретов недоступны в этом режиме',
+    };
+  }
+
+  let records: SSHKey[];
+  try {
+    records = await opts.sshKeys.listRaw();
+  } catch (err) {
+    // Нет соединения с БД/повреждён каталог — это не «битые ключи», а
+    // неприменимость проверки (целостность смотрит data-integrity/db-*).
+    return {
+      ...base,
+      status: 'skipped',
+      detail: `не удалось прочитать: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  if (records.length === 0) {
+    return { ...base, status: 'ok', detail: 'ключей нет' };
+  }
+  const legacy = countLegacySshKeys(records);
+  if (legacy === 0) {
+    return { ...base, status: 'ok', detail: `ключей: ${records.length}, все с secretRef` };
+  }
+
+  // Считаем только признак ссылки: наличие legacy-материала в записи — деталь
+  // раскладки backend'а (in-memory `listRaw` материал не отдаёт вовсе), а для
+  // оператора важно одно — ключи ещё не в vault. Нерабочие записи (ни ссылки, ни
+  // материала) перечислит сам перенос в `errors` с машинным кодом причины.
+  return {
+    ...base,
+    status: 'warn',
+    detail: `ключей: ${records.length}, материал не в vault: ${legacy}`,
+    hint: 'synth doctor --fix (идемпотентно переносит материал в vault)',
+  };
+}
+
+/**
+ * PROP-145 (фаза 5a): лечение проверки `ssh-keys-vault` (`synth doctor --fix`).
+ *
+ * Идёт **до** прогона проверок, чтобы отчёт показывал фактическое состояние
+ * (после успешного переноса проверка `ok`). Перенос идемпотентен, значения в лог
+ * не попадают: печатаются счётчики, а по ошибкам — имя ключа и машинный код
+ * причины (`no_material`/`decrypt_failed`/…). Сбой шага не роняет doctor: он
+ * попадает одной строкой в лог (диагностика ниже покажет состояние).
+ */
+async function _fixSshKeysVault(
+  opts: DoctorOptions & { purgeLegacy?: boolean | undefined },
+  log: (msg: string) => void,
+): Promise<void> {
+  const sshKeys = opts.sshKeys;
+  const secrets = opts.secrets;
+  if (!sshKeys || !secrets) return;
+  if (!isSshKeySecretRefWriter(sshKeys)) {
+    log('SSH-ключи: порт хранилища не умеет записывать ссылку на vault — перенос пропущен');
+    return;
+  }
+
+  const dryRun = opts.dryRun === true;
+  try {
+    const report = await migrateSshKeysToVault({
+      sshKeys,
+      secrets,
+      dryRun,
+      purgeLegacy: opts.purgeLegacy === true,
+    });
+    const head = dryRun ? 'dry-run: будет перенесено' : 'перенесено';
+    const errors = report.errors.length > 0
+      ? `, ошибок ${report.errors.length}: ${report.errors
+        .map((error) => `${error.keyName} (${error.code})`)
+        .join(', ')}`
+      : '';
+    const purged = report.purged > 0 ? `, удалён legacy-материал: ${report.purged}` : '';
+    log(
+      `SSH-ключи: ${head} ${report.migrated} из ${report.legacy} legacy`
+        + ` (всего ${report.total}, уже в vault: ${report.skipped}${purged}${errors})`,
+    );
+    if (dryRun && report.migrated > 0) {
+      log('SSH-ключи: запись не выполнялась (--dry-run)');
+    }
+  } catch (err) {
+    // Best-effort: значения в текст ошибки не попадают (порт их и не содержит),
+    // но даже имя класса ошибки достаточно для диагноза.
+    log(
+      `SSH-ключи: перенос не выполнен (${
+        err instanceof Error ? err.message : String(err)
+      }) — synth doctor покажет состояние`,
+    );
+  }
 }
 
 /**
@@ -908,6 +1050,12 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
         title: 'Секреты (vault)',
         run: () => _checkVaultSecrets(opts.secrets),
       },
+      // PROP-145 (фаза 5a): материал SSH-ключей — в vault (`secretRef`), не в записи.
+      {
+        id: 'ssh-keys-vault',
+        title: 'SSH-ключи (vault)',
+        run: () => _checkSshKeysVault(opts),
+      },
       // PROP-145 (фаза 4b): авто-секреты обфускации — TTL-чистка (`--dry-run` — только отчёт).
       {
         id: 'vault-auto-capture',
@@ -953,6 +1101,12 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
         id: 'vault-secrets',
         title: 'Секреты (vault)',
         run: () => _checkVaultSecrets(opts.secrets),
+      },
+      // PROP-145 (фаза 5a): материал SSH-ключей — в vault (`secretRef`), не в записи.
+      {
+        id: 'ssh-keys-vault',
+        title: 'SSH-ключи (vault)',
+        run: () => _checkSshKeysVault(opts),
       },
       // PROP-145 (фаза 4b): авто-секреты обфускации — TTL-чистка (`--dry-run` — только отчёт).
       {
@@ -1032,10 +1186,17 @@ export function renderDoctorResult(result: DoctorResult, opts?: { json?: boolean
 /**
  * Тело CLI-команды `synth doctor` (ADR-091): прогон проверок и вывод.
  *
+ * С `--fix` (PROP-145, фаза 5a) **до** прогона выполняется перенос материала
+ * SSH-ключей в vault: doctor остаётся диагностикой, а лечение — явный флаг, и
+ * отчёт после него показывает фактическое состояние (`ssh-keys-vault` → `ok`).
+ *
  * @returns код выхода процесса (1 — есть `fail`, иначе 0).
  */
 export async function runDoctorCommand(opts: DoctorCommandOptions): Promise<number> {
   const log = opts.log ?? ((msg: string) => console.log(msg));
+  if (opts.fix === true) {
+    await _fixSshKeysVault({ ...opts, purgeLegacy: opts.purgeLegacy === true }, log);
+  }
   const result = await runDoctor(opts);
   log(renderDoctorResult(result, { json: opts.json }));
   return result.ok ? 0 : 1;

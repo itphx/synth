@@ -48,6 +48,7 @@ import {
   describeSkillBundleRepository,
   describeSkillRepository,
   describeSSHKeyRepository,
+  describeSshKeyVaultRepository,
   describeTimerFiringRepository,
   describeTimerRepository,
   describeWebhookDeliveryRepository,
@@ -244,6 +245,20 @@ describe('контрактные тесты файловых реализаци�
   describeSSHKeyRepository('SSHKeyStore → SSHKeyRepository', async () => ({
     repo: new SSHKeyStore({ dataDir: await tmp(), secretKey: MASTER_KEY }),
   }));
+
+  // PROP-145 (фаза 5a): SSH-ключи с портом секретов — материал живёт в vault
+  // (`vault/instance.json`), в записи ключа остаётся только `secretRef`.
+  describeSshKeyVaultRepository(
+    'SSHKeyStore + VaultSecretStore → материал ключа в vault',
+    async () => {
+      const dir = await tmp();
+      const secrets = new VaultSecretStore({ dataDir: dir, secretKey: MASTER_KEY });
+      return {
+        repo: new SSHKeyStore({ dataDir: dir, secretKey: MASTER_KEY, secrets }),
+        secrets,
+      };
+    },
+  );
 
   describeWebhookRepository('WebhookStore → WebhookRepository', async () => ({
     repo: new WebhookStore({ dataDir: await tmp(), secretKey: MASTER_KEY }),

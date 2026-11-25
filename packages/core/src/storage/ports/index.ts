@@ -92,7 +92,9 @@ export type { SkillBundleRepository } from './skill-bundle-repository.js';
 export type { DictionaryRepository } from './dictionary-repository.js';
 export type { DocumentRepository } from './document-repository.js';
 export type { ContextFileRepository } from './context-file-repository.js';
-export type { SSHKeyRepository } from './ssh-key-repository.js';
+// PROP-145 (фаза 5a): `SshKeySecretRefWriter` — внутренняя операция хранилища
+// (ссылка ключа на vault-секрет с материалом), не часть доменного порта.
+export type { SSHKeyRepository, SshKeySecretRefWriter } from './ssh-key-repository.js';
 // ADR-105 (Ф0/Ф1): внешние доступы (OAuth-креды к коннекторам).
 export {
   ExternalCredentialStoreError,

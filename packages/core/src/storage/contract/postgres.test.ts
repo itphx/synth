@@ -53,6 +53,8 @@ import {
   describeSkillBundleRepository,
   describeSkillRepository,
   describeSSHKeyRepository,
+  describeSshKeyVaultRepository,
+  type SshKeyVaultRepository,
   describeTimerFiringRepository,
   describeTimerRepository,
   describeWebhookDeliveryRepository,
@@ -218,6 +220,17 @@ describePg('контрактные тесты PostgreSQL-драйвера (ун�
 
   describeServiceKeyRepository('PG → ServiceKeyRepository', () => makePort('serviceKeys'));
   describeSSHKeyRepository('PG → SSHKeyRepository', () => makePort('sshKeys'));
+  // PROP-145 (фаза 5a): материал ключа — в `vault_secrets` (миграция 041), в строке
+  // `ssh_keys` остаётся `secret_ref` (миграция 044). Мастер-ключ фиксирован: он же
+  // шифрует и vault, и legacy-колонки.
+  describeSshKeyVaultRepository('PG → SSH-ключи с портом секретов (vault)', async () => {
+    const { ctx, dispose } = await makeContext({ secretKey: VAULT_SECRET_KEY });
+    return {
+      repo: ctx.sshKeys as unknown as SshKeyVaultRepository,
+      secrets: ctx.secrets,
+      dispose,
+    };
+  });
   describeWebhookRepository('PG → WebhookRepository', () => makePort('webhooks'));
   describeWebhookDeliveryRepository('PG → WebhookDeliveryRepository', () => makePort('webhookDeliveries'));
 

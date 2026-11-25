@@ -52,6 +52,7 @@ import { MIGRATION_040_MCP_REGISTRY_SCOPE } from './040-mcp-registry-scope.js';
 import { MIGRATION_041_VAULT_SECRETS } from './041-vault-secrets.js';
 import { MIGRATION_042_VAULT_SECRET_DESCRIPTION } from './042-vault-secret-description.js';
 import { MIGRATION_043_SESSION_OBFUSCATION_REFS } from './043-session-obfuscation-refs.js';
+import { MIGRATION_044_SSH_KEY_SECRET_REF } from './044-ssh-key-secret-ref.js';
 
 /** Одна версионированная SQL-миграция. */
 export interface PostgresMigration {
@@ -112,6 +113,9 @@ export const MIGRATIONS: readonly PostgresMigration[] = [
   { version: 42, id: '042_vault_secret_description', sql: MIGRATION_042_VAULT_SECRET_DESCRIPTION },
   // PROP-145 (шаг 4a): ссылки обфускации сессии (плейсхолдер → запись vault).
   { version: 43, id: '043_session_obfuscation_refs', sql: MIGRATION_043_SESSION_OBFUSCATION_REFS },
+  // PROP-145 (фаза 5a): материал SSH-ключа — в vault (ссылка `secret_ref`,
+  // legacy-колонки `private_enc`/`passphrase_enc` становятся nullable).
+  { version: 44, id: '044_ssh_key_secret_ref', sql: MIGRATION_044_SSH_KEY_SECRET_REF },
 ];
 
 /** Последняя (ожидаемая) версия схемы. */

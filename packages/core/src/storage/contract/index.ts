@@ -42,6 +42,10 @@ export { describeAnalyticsRollupRepository } from './analytics.js';
 
 export { describeServiceKeyRepository } from './secrets.js';
 export { describeSSHKeyRepository } from './secrets.js';
+// PROP-145 (фаза 5a): SSH-ключи с портом секретов — материал в vault, в записи
+// `secretRef` (паспорт связки «порт ключей + порт секретов»).
+export { describeSshKeyVaultRepository } from './ssh-key-vault.contract.js';
+export type { SshKeyVaultRepository } from './ssh-key-vault.contract.js';
 export { describeWebhookRepository } from './secrets.js';
 export { describeWebhookDeliveryRepository } from './secrets.js';
 // ADR-105 (Ф1): внешние доступы (OAuth-креды к коннекторам).

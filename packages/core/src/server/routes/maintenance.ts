@@ -25,6 +25,8 @@ import type { createMiddleware } from 'hono/factory';
 import { DEFAULT_MAX_UPLOAD_BYTES } from '@itphx/synth-shared';
 import type { MaintenanceAuditEntry, MaintenanceAuditOp } from '@itphx/synth-shared';
 import type { MaintenanceAuditRepository } from '../../storage/ports/index.js';
+import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
+import type { SSHKeyRepository } from '../../storage/ports/ssh-key-repository.js';
 import type {
   StorageBackendKind,
   StorageHealth,
@@ -96,6 +98,16 @@ export interface MaintenanceRoutesDeps {
    * используется файловый контур `meta.json` (ADR-092).
    */
   schemaMigrations?: (opts?: { dryRun?: boolean }) => Promise<StorageSchemaMigrationResult>;
+  /**
+   * PROP-145 (фаза 5a): порт секретов (vault) — проверки `vault-secrets` и
+   * `ssh-keys-vault` в `doctor`. Не задан — эти проверки `skipped` (не `fail`).
+   */
+  secrets?: VaultSecretRepository;
+  /**
+   * PROP-145 (фаза 5a): порт SSH-ключей — источник факта «материал ключа ещё в
+   * записи». Не задан (в т.ч. на деградированном хранилище) — проверка `skipped`.
+   */
+  sshKeys?: SSHKeyRepository;
 }
 
 /** Локализуемые сообщения: backend передаёт t(), core — русские литералы. */
@@ -309,6 +321,9 @@ export function createMaintenanceRoutes(
       env: deps.env,
       storageBackend: deps.storageBackend,
       dbHealth: deps.dbHealth,
+      // PROP-145 (фаза 5a): проверки vault/SSH-ключей — через порты хранилища.
+      secrets: deps.secrets,
+      sshKeys: deps.sshKeys,
     });
     return c.json(result);
   });

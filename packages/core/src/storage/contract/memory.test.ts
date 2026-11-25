@@ -46,6 +46,7 @@ import {
   describeSkillBundleRepository,
   describeSkillRepository,
   describeSSHKeyRepository,
+  describeSshKeyVaultRepository,
   describeTimerFiringRepository,
   describeTimerRepository,
   describeWebhookDeliveryRepository,
@@ -208,6 +209,16 @@ describe('контрактные тесты in-memory реализаций по�
   describeSSHKeyRepository('MemorySSHKeyRepository → SSHKeyRepository', async () => ({
     repo: new MemorySSHKeyRepository(),
   }));
+
+  // PROP-145 (фаза 5a): тот же порт ключей, но с портом секретов — материал
+  // живёт в vault, в записи остаётся ссылка `secretRef`.
+  describeSshKeyVaultRepository(
+    'MemorySSHKeyRepository + MemoryVaultSecretRepository → материал в vault',
+    async () => {
+      const secrets = new MemoryVaultSecretRepository();
+      return { repo: new MemorySSHKeyRepository(secrets), secrets };
+    },
+  );
 
   describeWebhookRepository('MemoryWebhookRepository → WebhookRepository', async () => ({
     repo: new MemoryWebhookRepository(),

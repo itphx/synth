@@ -11,7 +11,7 @@
  *   - `buildEventPorts(deps)`     → `eventBindings`/`eventRoutes`/`eventApiKeys`/
  *     `eventJournal`/`identityClaims`/`dedup`/`schedules`/`jobs`/`webhooks`/
  *     `webhookDeliveries`;
- *   - `buildContentPorts(deps)`   → `serviceKeys`/`sshKeys`/`mcpRegistry`/
+ *   - `buildContentPorts(deps, opts)` → `serviceKeys`/`sshKeys`/`mcpRegistry`/
  *     `skillBundles`/`dictionaries`/`secretPatterns`/`protectedPaths`/
  *     `maintenanceAudit`;
  *   - `buildAuditPorts(deps)`     → `securityAudit`/`egressRequests`;
@@ -141,6 +141,10 @@ export function buildPostgresStorageContext(opts: BuildPostgresContextOptions): 
   const blobs = new FileBlobStore({ root: blobRootPath(opts.dataDir) });
 
   const background: Promise<unknown>[] = [];
+  // PROP-145 (фаза 5a): vault-порты собираются **до** `content` — порт секретов
+  // нужен хранилищу SSH-ключей (материал ключа в vault, в строке — ссылка
+  // `secret_ref`), и это должен быть тот же экземпляр, что у `secrets`
+  // (паритет с файловым/memory backend'ами).
 
   // ADR-116: пользовательская часть файлов контекста — SQL, системные промпты —
   // ФС. Каталог пользовательских файлов тот же, что у файловой реализации
@@ -164,6 +168,10 @@ export function buildPostgresStorageContext(opts: BuildPostgresContextOptions): 
     // их в `close()` до закрытия пула, иначе warm-запросы падают с «пул недоступен».
     trackBackground: (task) => background.push(task),
   };
+
+  // PROP-145 (фаза 5a): единый слой секретов (vault) — собирается первым: его
+  // порт получают и `secrets`, и хранилище SSH-ключей (материал — в vault).
+  const vaultPorts = buildVaultSecretPorts(deps);
 
   return {
     kind: 'postgres',
@@ -220,7 +228,9 @@ export function buildPostgresStorageContext(opts: BuildPostgresContextOptions): 
     ...buildSessionPorts(deps),
     ...buildPrincipalPorts(deps),
     ...buildEventPorts(deps),
-    ...buildContentPorts(deps),
+    // PROP-145 (фаза 5a): `content` получает порт секретов — материал SSH-ключей
+    // живёт в vault, в строке ключа остаётся `secret_ref`.
+    ...buildContentPorts(deps, { secrets: vaultPorts.secrets }),
     ...buildAuditPorts(deps),
     // ADR-106 (Ф0/Ф1): порты Authority-слоя — политика полномочий инстанса
     // (`authority_policy`, миграция 014) и append-only журнал решений
@@ -290,7 +300,8 @@ export function buildPostgresStorageContext(opts: BuildPostgresContextOptions): 
     // `(scope_kind, scope_id, id)`, материал шифруется мастер-ключом
     // (`enc:v1:…`), `kind:'hash'` хранится необратимым sha256. Значение наружу
     // не отдаётся — только метаданные с маской; `reveal` — единственный путь
-    // получить plaintext (подстановка в транспорт).
-    ...buildVaultSecretPorts(deps),
+    // получить plaintext (подстановка в транспорт). Тот же экземпляр получил
+    // `sshKeys` (PROP-145, фаза 5a) — см. `vaultPorts` выше.
+    ...vaultPorts,
   };
 }

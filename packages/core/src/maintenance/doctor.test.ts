@@ -1,20 +1,27 @@
 // ADR-091, раздел «Проверка»: тесты `synth doctor` на временных каталогах.
-import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VAULT_AUTO_CAPTURE_CREATED_BY } from '@itphx/synth-shared';
 import { SCHEMA_VERSION } from '../storage/instance-meta.js';
 import { MemorySecurityAuditRepository } from '../storage/memory/security-audit.js';
+import { MemorySSHKeyRepository } from '../storage/memory/content.js';
+import { SSHKeyStore } from '../storage/ssh-key-store.js';
+import { clearMasterKeyCache } from '../security/crypto.js';
 import { MemoryVaultSecretRepository } from '../storage/memory/vault-secrets.js';
 import type { McpRegistryRepository } from '../storage/ports/mcp-registry-repository.js';
 import type { VaultSecretRepository } from '../storage/ports/vault-secret-repository.js';
 import type { StorageHealth } from '../storage/storage-context.js';
 import { VaultSecretStore } from '../storage/vault-secret-store.js';
-import { renderDoctorResult, runDoctor, type DoctorCheck } from './doctor.js';
+import { renderDoctorResult, runDoctor, runDoctorCommand, type DoctorCheck } from './doctor.js';
 
 /** Валидный материал мастер-ключа (32 байта base64). */
 const VALID_KEY = Buffer.alloc(32, 7).toString('base64');
+/** Маркер материала ключа: он не должен появляться в отчётах doctor. */
+const SECRET_MARKER = 'SSH-KEY-MATERIAL-DO-NOT-LEAK';
+/** Материал SSH-ключа для проверки `ssh-keys-vault` (значение — не для отчёта). */
+const PRIVATE_KEY = `-----BEGIN OPENSSH PRIVATE KEY-----\n${SECRET_MARKER}\n-----END OPENSSH PRIVATE KEY-----`;
 
 describe('runDoctor', () => {
   let tmpDir: string;
@@ -351,10 +358,11 @@ describe('runDoctor — backend=postgres (ADR-097)', () => {
     expect(text).toContain('− Схема данных');
     expect(text).toContain('неприменимо (backend=postgres)');
     // 5 файловых проверок + `vault-secrets` (нет порта секретов — PROP-145 шаг 1c-1)
+    // + `ssh-keys-vault` (нет портов SSH-ключей/секретов — PROP-145 фаза 5a)
     // + `vault-auto-capture` (нет портов vault/реестра MCP — PROP-145 фаза 4b)
     // + `mcp-plaintext-env` (реестр в БД — PROP-145 шаг 3a)
     // + `provider-plaintext-key` (документы в БД — PROP-145 шаг 3b).
-    expect(text).toContain('skipped: 9');
+    expect(text).toContain('skipped: 10');
   });
 });
 
@@ -914,5 +922,158 @@ describe('runDoctor — vault-auto-capture (PROP-145 фаза 4b)', () => {
     });
 
     expect(byId(result.checks, 'vault-auto-capture')?.status).toBe('skipped');
+  });
+});
+
+/**
+ * PROP-145 (фаза 5a): проверка `ssh-keys-vault` — материал SSH-ключей в едином
+ * слое секретов. `warn` — есть legacy-записи (материал в самом документе ключа),
+ * `ok` — все с `secretRef`, `skipped` — портов нет (нет слоя хранения/деградация).
+ */
+describe('runDoctor — ssh-keys-vault (PROP-145 фаза 5a)', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-doctor-ssh-'));
+  });
+
+  afterEach(async () => {
+    clearMasterKeyCache();
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function byId(checks: DoctorCheck[], id: string): DoctorCheck | undefined {
+    return checks.find((c) => c.id === id);
+  }
+
+  it('нет портов (слой хранения недоступен) → skipped, а не fail', async () => {
+    const result = await runDoctor({ dataDir: tmpDir });
+
+    const check = byId(result.checks, 'ssh-keys-vault');
+    expect(check?.status).toBe('skipped');
+    expect(check?.detail).toContain('недоступны');
+    expect(result.ok).toBe(true);
+  });
+
+  it('только порт ключей без порта секретов → skipped (проверять нечем)', async () => {
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      sshKeys: new MemorySSHKeyRepository(),
+    });
+
+    expect(byId(result.checks, 'ssh-keys-vault')?.status).toBe('skipped');
+  });
+
+  it('все ключи с secretRef → ok, в detail только счётчики', async () => {
+    const secrets = new MemoryVaultSecretRepository();
+    const sshKeys = new MemorySSHKeyRepository(secrets);
+    await sshKeys.create({ name: 'deploy-key', privateKey: 'PRIVATE-MATERIAL' });
+
+    const result = await runDoctor({ dataDir: tmpDir, secrets, sshKeys });
+
+    const check = byId(result.checks, 'ssh-keys-vault');
+    expect(check?.status).toBe('ok');
+    expect(check?.detail).toContain('ключей: 1');
+    expect(check?.detail).toContain('все с secretRef');
+    expect(check?.detail).not.toContain('deploy-key');
+  });
+
+  it('legacy-ключ (материал не в vault) → warn с hint --fix, без имён и значений', async () => {
+    const sshKeys = new MemorySSHKeyRepository();
+    await sshKeys.create({ name: 'legacy-key', privateKey: 'PRIVATE-MATERIAL' });
+
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      secrets: new MemoryVaultSecretRepository(),
+      sshKeys,
+    });
+
+    const check = byId(result.checks, 'ssh-keys-vault');
+    expect(check?.status).toBe('warn');
+    expect(check?.detail).toContain('материал не в vault: 1');
+    expect(check?.hint).toContain('--fix');
+    // Наружу — только счётчики: ни имени ключа, ни материала.
+    expect(JSON.stringify(check)).not.toContain('legacy-key');
+    expect(JSON.stringify(check)).not.toContain('PRIVATE-MATERIAL');
+    // warn не делает ok=false.
+    expect(result.ok).toBe(true);
+  });
+
+  it('пустой список ключей → ok «ключей нет»', async () => {
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      secrets: new MemoryVaultSecretRepository(),
+      sshKeys: new MemorySSHKeyRepository(),
+    });
+
+    const check = byId(result.checks, 'ssh-keys-vault');
+    expect(check?.status).toBe('ok');
+    expect(check?.detail).toContain('ключей нет');
+  });
+
+  it('порт ключей не читается (деградированное хранилище) → skipped', async () => {
+    const broken = {
+      listRaw: async () => {
+        throw new Error('нет соединения с БД');
+      },
+    } as unknown as import('../storage/ports/ssh-key-repository.js').SSHKeyRepository;
+
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      secrets: new MemoryVaultSecretRepository(),
+      sshKeys: broken,
+    });
+
+    const check = byId(result.checks, 'ssh-keys-vault');
+    expect(check?.status).toBe('skipped');
+    expect(check?.detail).toContain('не удалось прочитать');
+  });
+
+  it('synth doctor --fix: переносит материал и делает проверку ok; --dry-run — ничего не пишет', async () => {
+    const legacy = new SSHKeyStore({ dataDir: tmpDir, secretKey: VALID_KEY });
+    const created = await legacy.create({ name: 'deploy-key', privateKey: PRIVATE_KEY });
+    const secrets = new VaultSecretStore({ dataDir: tmpDir, secretKey: VALID_KEY });
+
+    // Без флага — только предупреждение.
+    const before = await runDoctor({ dataDir: tmpDir, secretKey: VALID_KEY, secrets, sshKeys: legacy });
+    expect(byId(before.checks, 'ssh-keys-vault')?.status).toBe('warn');
+
+    // --dry-run --fix: отчёт «будет перенесено», записи нет.
+    const dryLines: string[] = [];
+    await runDoctorCommand({
+      dataDir: tmpDir,
+      secretKey: VALID_KEY,
+      secrets,
+      sshKeys: legacy,
+      fix: true,
+      dryRun: true,
+      log: (line) => dryLines.push(line),
+    });
+    expect(dryLines.join('\n')).toContain('будет перенесено 1');
+    expect(dryLines.join('\n')).not.toContain('PRIVATE KEY');
+    const stillLegacy = await runDoctor({ dataDir: tmpDir, secretKey: VALID_KEY, secrets, sshKeys: legacy });
+    expect(byId(stillLegacy.checks, 'ssh-keys-vault')?.status).toBe('warn');
+
+    // --fix: перенос выполняется, проверка становится ok.
+    const lines: string[] = [];
+    const code = await runDoctorCommand({
+      dataDir: tmpDir,
+      secretKey: VALID_KEY,
+      secrets,
+      sshKeys: legacy,
+      fix: true,
+      log: (line) => lines.push(line),
+    });
+    expect(code).toBe(0);
+    const log = lines.join('\n');
+    expect(log).toContain('SSH-ключи: перенесено 1 из 1 legacy');
+    expect(log).not.toContain(SECRET_MARKER);
+
+    const after = await runDoctor({ dataDir: tmpDir, secretKey: VALID_KEY, secrets, sshKeys: legacy });
+    expect(byId(after.checks, 'ssh-keys-vault')?.status).toBe('ok');
+    // Ссылка на vault появилась; legacy-материал остался резервом (без --purge-legacy).
+    const raw = await readFile(join(tmpDir, 'secrets', 'ssh-keys', `${created.id}.json`), 'utf-8');
+    expect(JSON.parse(raw)).toMatchObject({ secretRef: { scope: 'instance' } });
+    expect(raw).toContain('enc:v1:');
   });
 });

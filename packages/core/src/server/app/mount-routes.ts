@@ -718,6 +718,11 @@ export function mountStandaloneRoutes(
       env: process.env,
       audit: maintenanceAudit,
       storageBackend,
+      // PROP-145 (фаза 5a): проверки vault/SSH-ключей в doctor — через порты
+      // хранилища (на деградированном — не передаются: проверки `skipped`).
+      ...(deps.storageContext.degraded !== undefined
+        ? {}
+        : { secrets: deps.storageContext.secrets, sshKeys: deps.storageContext.sshKeys }),
       ...(withPostgresContext
         ? {
             dbHealth: () =>
