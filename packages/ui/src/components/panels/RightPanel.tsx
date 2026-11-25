@@ -6,14 +6,14 @@ import { Icon } from '@/components/icon/Icon'
 import { useAdaptiveIcons } from '@/hooks/useAdaptiveIcons'
 import { ContextTab } from './ContextTab'
 import { ReferencesTab } from './ReferencesTab'
-import { SecretsTab } from './SecretsTab'
+import { ObfuscationTab } from './ObfuscationTab'
 import { PanelTab } from './PanelTab'
 
 /**
  * Тяжёлые вкладки правой панели грузятся лениво (`import()`): их код не входит
  * в entry-чанк и подтягивается при первом открытии вкладки (кэш отдаёт чанк
  * мгновенно при повторных переключениях). Лёгкие вкладки (контекст по умолчанию,
- * ссылки, секреты) остаются синхронными.
+ * ссылки, словарь обфускации) остаются синхронными.
  */
 const StatsTab = lazy(() => import('./StatsTab').then((m) => ({ default: m.StatsTab })))
 const MemoryTab = lazy(() => import('./MemoryTab').then((m) => ({ default: m.MemoryTab })))
@@ -25,6 +25,9 @@ const AutomationTab = lazy(
   () => import('./automation/AutomationTab').then((m) => ({ default: m.AutomationTab })),
 )
 const ProcessesTab = lazy(() => import('./ProcessesTab').then((m) => ({ default: m.ProcessesTab })))
+// PROP-145: секреты проекта (vault) — отдельный ленивый чанк: код vault
+// (`components/vault/*`, валидация значения) не входит в entry правой панели.
+const SecretsTab = lazy(() => import('./SecretsTab').then((m) => ({ default: m.SecretsTab })))
 
 /** Заглушка на время загрузки ленивой вкладки — спиннер в сетке панели. */
 function TabLoadingFallback() {
@@ -49,6 +52,8 @@ export const RIGHT_TABS = [
   { id: 'automation', icon: 'calendar-schedule' as const, labelKey: 'rightPanel.tab.automation' },
   // PROP-096/097: единый реестр фоновых процессов и фоновых саб-агентов.
   { id: 'processes', icon: 'terminal-box' as const, labelKey: 'rightPanel.tab.processes' },
+  // PROP-145: секреты проекта текущего контекста (vault, write-only значения).
+  { id: 'secrets', icon: 'shield-keyhole' as const, labelKey: 'rightPanel.tab.secrets' },
 ] as const
 
 /**
@@ -64,7 +69,7 @@ const SESSION_SCOPED_TABS = new Set<string>([
   'stats',
   'memory',
   'references',
-  'secrets',
+  'obfuscation',
 ])
 
 export const RightPanel: React.FC = () => {
@@ -78,21 +83,28 @@ export const RightPanel: React.FC = () => {
   const activeTab = centerTabs.find((t) => t.id === activeCenterTabId)
   const sessionId = activeTab?.data?.sessionId
 
-  // Вкладка «Безопасность» (ADR-036) — только для ADMIN/AUDITOR
-  const canViewSecrets = !!user?.roles?.some((r) => r === 'ADMIN' || r === 'AUDITOR')
-  const tabs = canViewSecrets
-    ? [...RIGHT_TABS, { id: 'secrets', icon: 'shield-keyhole' as const, labelKey: 'rightPanel.tab.secrets' }]
+  // Вкладка «Словарь обфускации» (ADR-036) — только для ADMIN/AUDITOR.
+  const canViewObfuscation = !!user?.roles?.some((r) => r === 'ADMIN' || r === 'AUDITOR')
+  const tabs = canViewObfuscation
+    ? [
+        ...RIGHT_TABS,
+        {
+          id: 'obfuscation',
+          icon: 'shield-keyhole' as const,
+          labelKey: 'rightPanel.tabobfuscation',
+        },
+      ]
     : RIGHT_TABS
 
   // Режим выделенного проекта: сессии нет — сессионные вкладки недоступны.
   const projectScope = !!selectedProjectId
 
-  // Нормализация: если вкладка secrets недоступна (роль без прав) — сбрасываем на дефолтную
+  // Нормализация: если вкладка обфускации недоступна (роль без прав) — сбрасываем на дефолтную
   useEffect(() => {
-    if (rightPanelTab === 'secrets' && !canViewSecrets) {
+    if (rightPanelTab === 'obfuscation' && !canViewObfuscation) {
       setRightPanelTab('context')
     }
-  }, [rightPanelTab, canViewSecrets, setRightPanelTab])
+  }, [rightPanelTab, canViewObfuscation, setRightPanelTab])
 
   // Нормализация: активная сессионная вкладка в режиме выделенного проекта
   // недоступна — переключаем на проектную.
@@ -160,14 +172,17 @@ export const RightPanel: React.FC = () => {
               </div>
             </PanelTab>
           )}
-          {rightPanelTab === 'secrets' && canViewSecrets && sessionId && <SecretsTab sessionId={sessionId} />}
-          {rightPanelTab === 'secrets' && canViewSecrets && !sessionId && (
+          {rightPanelTab === 'obfuscation' && canViewObfuscation && sessionId && (
+            <ObfuscationTab sessionId={sessionId} />
+          )}
+          {rightPanelTab === 'obfuscation' && canViewObfuscation && !sessionId && (
             <PanelTab>
               <div className="flex items-center justify-center h-full text-muted-foreground text-sm">
                 {t('reference.empty')}
               </div>
             </PanelTab>
           )}
+          {rightPanelTab === 'secrets' && <SecretsTab />}
           {rightPanelTab === 'automation' && <AutomationTab />}
           {rightPanelTab === 'processes' && <ProcessesTab />}
         </Suspense>

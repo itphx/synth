@@ -3521,7 +3521,9 @@ The HTTP contour of the unified secrets layer (the vault; a single core factory
 
 **A secret value is never returned** (PROP-145 “metadata out — never the
 value”): the response carries `VaultSecretMeta` — an irreversible `mask`, the
-`revealable`/`hasRefresh` flags, the kind, the expiry, `rotatedAt`/`lastUsedAt`.
+`revealable`/`hasRefresh` flags, the kind, the expiry, `rotatedAt`/`lastUsedAt`,
+the name and an optional `description?` (the record description; when there is
+none, the field is absent from the response).
 The value comes only on input — `POST /secrets` and `POST /secrets/:id/rotate` —
 and lives inside the storage layer; the security journal (`scope:'vault'`)
 records only the name/kind/scope/expiry and the rotation counters. Records with
@@ -3554,11 +3556,21 @@ reading/writing the storage layer and before any response with data.
 | GET | `/api/v2/secrets/status` | `ADMIN`/`LEAD`/`AUDITOR` | Summary for the “Management” tab: `{counts:{instance,projects}, masterKeySource, doctor:{status,detail}, plaintextFindings[]}`; the `vault-secrets` check is **the same** as in `synth doctor` (`maintenance/doctor.ts`); the key source is `env`/`config`/`file`/`none` (no value) |
 | GET | `/api/v2/secrets/:id` | as the list | Metadata of one record (no value); no record in this scope → 404 `NOT_FOUND` |
 | GET | `/api/v2/secrets/:id/refs` | as the list | Who references it: `{refs:[{kind:'mcp',name,scopeId,origin}]}` — the MCP registry with `config.auth.kind:'secret'` (matching id **and** scope) |
-| POST | `/api/v2/secrets` | instance: `ADMIN`; project: edit right | Create `{name, scope, project_id?, kind, value, kind_spec?, expires_at?}` → 201 `VaultSecretMeta`; duplicate name in the scope → 409 `CONFLICT` |
-| PATCH | `/api/v2/secrets/:id` | as create | Metadata only `{name?, kind_spec?, expires_at?}` (the value is changed by `rotate` only; changing `kind`/scope is forbidden) → 200 `VaultSecretMeta` |
+| POST | `/api/v2/secrets` | instance: `ADMIN`; project: edit right | Create `{name, description?, scope, project_id?, kind, value, kind_spec?, expires_at?}` → 201 `VaultSecretMeta`; `description` is a string of up to **500** characters (`VAULT_SECRET_DESCRIPTION_MAX`), an empty one means “no description”; duplicate name in the scope → 409 `CONFLICT` |
+| PATCH | `/api/v2/secrets/:id` | as create | Metadata only `{name?, description?, kind_spec?, expires_at?}` (the value is changed by `rotate` only; changing `kind`/scope is forbidden) → 200 `VaultSecretMeta`; `description` is up to **500** characters, `''` **removes** the description (like `expires_at` for the expiry) |
 | POST | `/api/v2/secrets/:id/rotate` | as create | Replace the value `{value}` (re-encryption) → 200 `VaultSecretMeta` + `rotatedAt`; an empty value → 400 |
 | DELETE | `/api/v2/secrets/:id` | as create | Delete → 204; with consumer references → 409 `SECRET_IN_USE` + `details.refs[]` |
 | POST | `/api/v2/secrets/rotate-master-key` | **`ADMIN` only** | Master-key rotation (SSH keys, external credentials, webhooks, the vault) — the same code as `synth secrets rotate`; without `{confirm:true}` → 400 `VALIDATION_ERROR`; → 200 `{rotated, skipped}` (no values in the response) |
+
+**`description` is metadata, not material** (PROP-145, phase 2c). Free text
+“what the secret is for”: it sits next to the name/expiry (not in the material
+and not in `kind_spec`), it takes no part in encryption, and the security
+journal (`scope:'vault'`) records it as an ordinary metadata field in the
+before/after snapshots. The limit is **500** characters
+(`VAULT_SECRET_DESCRIPTION_MAX` in `shared`); exceeding it → 400
+`VALIDATION_ERROR`. The field is **optional**: not given on create — there is no
+description; `''` in `PATCH` — removes the description. In responses
+(`VaultSecretMeta`) the field is present only when the description is non-empty.
 
 **Error codes.** `400 PROJECT_REQUIRED` — a project secret without
 `project_id`; `400 SCOPE_MISMATCH` — an instance secret with `project_id` (the

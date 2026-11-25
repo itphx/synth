@@ -1,5 +1,6 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '@/lib/i18n'
+import { useUIStore } from '@/stores/useUIStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useProjectsStore } from '@/stores/projectsStore'
 import { useAuthStore } from '@/stores/authStore'
@@ -45,11 +46,7 @@ import { PanelTab } from './PanelTab'
 import { useWorktreesStore } from '@/stores/worktreesStore'
 import { mcpRegistryErrorMessage, mcpRevisionForProject, useMcpStore } from '@/stores/mcpStore'
 import { McpRegistryForm } from '@/components/settings/McpRegistryForm'
-// PROP-145: модалка секретов грузится лениво — код vault не должен утяжелять
-// чанк панели проекта (бюджет сборки `scripts/bundle-budget.json`).
-const SecretsModal = lazy(() =>
-  import('@/components/vault/SecretsModal').then((m) => ({ default: m.SecretsModal })),
-)
+import { useMcpSecretLabels } from '@/components/settings/useMcpSecretLabels'
 import { useMcpRegistryEditor } from '@/components/settings/useMcpRegistryEditor'
 import { skillsRevisionForProject, useSkillsStore } from '@/stores/skillsStore'
 import { useExecutionProfilesStore } from '@/stores/executionProfilesStore'
@@ -75,6 +72,9 @@ export function ProjectTab() {
   // активной сессии/вкладки. Сессия **опциональна**: в режиме выделенного
   // проекта её нет, поэтому сессионные блоки (ToDo, worktree) скрываются.
   const { projectId, sessionId } = useActiveProject()
+  // PROP-145: секреты проекта живут в отдельной вкладке правой панели — блок
+  // секретов в панели проекта лишь переключает её.
+  const setRightPanelTab = useUIStore((s) => s.setRightPanelTab)
   const session = useSessionsStore((s) =>
     sessionId ? s.sessions.find((ses) => ses.id === sessionId) : undefined,
   )
@@ -88,8 +88,6 @@ export function ProjectTab() {
   const [pendingWorkspace, setPendingWorkspace] = useState<string | null>(null)
   // PROP-054: открытая вкладка модального рабочего окна (null — окно закрыто).
   const [workTab, setWorkTab] = useState<WorkTab | null>(null)
-  // PROP-145: модалка «Секреты» (открывается на вкладке «Проекты» этого проекта).
-  const [secretsOpen, setSecretsOpen] = useState(false)
 
   // ADR-071 §2.4: проектный MCP-скоуп (owner/lead/admin)
   const user = useAuthStore((s) => s.user)
@@ -716,8 +714,9 @@ export function ProjectTab() {
         </Section>
       )}
 
-      {/* PROP-145: секреты проекта — модалка на вкладке «Проекты» с выбранным проектом.
-          Чтение — участник проекта, мутации — право редактирования (инвариант 21). */}
+      {/* PROP-145: секреты проекта живут в правой панели — вкладка «Секреты».
+          Здесь осталась только ссылка-переключатель: своей модалки у секретов
+          больше нет (решение владельца по дизайну UI). */}
       {project && (
         <Section title={t('projectTab.secrets.title')}>
           <div className="flex flex-col gap-1.5 min-w-0" data-testid="project-secrets-block">
@@ -727,7 +726,7 @@ export function ProjectTab() {
             <div>
               <Button
                 variant="outline"
-                onClick={() => setSecretsOpen(true)}
+                onClick={() => setRightPanelTab('secrets')}
                 data-testid="project-secrets-open"
               >
                 <Icon name="shield-keyhole" className="size-3.5" />
@@ -782,19 +781,6 @@ export function ProjectTab() {
         canEditTodos={canEditTodos}
         testId="project-work-modal"
       />
-
-      {/* PROP-145: единый раздел секретов; из панели проекта — сразу его проект. */}
-      {secretsOpen && (
-        <Suspense fallback={null}>
-          <SecretsModal
-            open={secretsOpen}
-            onOpenChange={setSecretsOpen}
-            initialTab="projects"
-            initialProjectId={projectId}
-            testId="project-secrets-modal"
-          />
-        </Suspense>
-      )}
     </PanelTab>
   )
 }
@@ -1584,9 +1570,10 @@ function ProjectMcpBlock({
       onRegistryChanged()
     },
     // Ошибка сервера — как есть; исключение — запрет stdio в проекте
-    // (`MCP_PROJECT_STDIO_FORBIDDEN`, PROP-146): он приходит машинным кодом и
-    // переводится тем же правилом, что и в сторе (`mcpRegistryErrorMessage`),
-    // иначе пользователю ушла бы серверная строка.
+    // (`MCP_PROJECT_STDIO_FORBIDDEN`, PROP-146) и отказы секретов vault
+    // (`MCP_SECRET_*`, PROP-145): оба приходят машинными кодами и переводятся
+    // тем же правилом, что и в сторе (`mcpRegistryErrorMessage`), иначе
+    // пользователю ушла бы серверная строка.
     onError: (message, error) => {
       notify({
         text: t('projectTab.mcp.saveError', { error: mcpRegistryErrorMessage(error, message) }),
@@ -1595,6 +1582,9 @@ function ProjectMcpBlock({
       })
     },
   })
+
+  // PROP-145: подписи ссылок на секреты vault в списке серверов проекта.
+  const secretLabel = useMcpSecretLabels(registry.map((entry) => entry.config.auth))
 
   const form = editor.editing ? (
     <McpRegistryForm
@@ -1606,6 +1596,9 @@ function ProjectMcpBlock({
       onConfigChange={editor.updateConfig}
       allowStdio={false}
       typeDescription={t('projectTab.mcp.httpOnly')}
+      // PROP-145: проектная запись может ссылаться на секреты своего проекта
+      // (и на instance-секреты) — скоуп передаётся форме, чтобы он знал список.
+      projectId={projectId}
       saving={editor.savingForm}
       onSave={editor.handleSave}
       onCancel={editor.closeForm}
@@ -1692,6 +1685,16 @@ function ProjectMcpBlock({
                       </RowBadge>
                     ) : undefined}
                     {isServerSource ? <RowBadge tone="primary">{t('projectTab.mcp.source.server')}</RowBadge> : undefined}
+                    {/* PROP-145: запись со ссылкой на секрет vault — имя секрета
+                        (значения секрета в UI нет). */}
+                    {entry?.config.auth?.kind === 'secret' && (
+                      <span
+                        className="text-[0.625rem] text-muted-foreground"
+                        data-testid={`project-mcp-${name}-secret`}
+                      >
+                        {secretLabel(entry.config.auth)}
+                      </span>
+                    )}
                   </>
                 }
                 aside={

@@ -23,7 +23,7 @@
  * | GET    | `/:id`                  | метаданные одной записи                   | как у списка             |
  * | GET    | `/:id/refs`             | кто ссылается (MCP-реестр)                | как у списка             |
  * | POST   | `/`                     | создание (значение на входе) → 201        | instance: ADMIN; project: право редактирования |
- * | PATCH  | `/:id`                  | метаданные (значение — только `rotate`)   | как у создания           |
+ * | PATCH  | `/:id`                  | метаданные (имя/описание/срок; значение — только `rotate`) | как у создания |
  * | POST   | `/:id/rotate`           | замена значения → метаданные + `rotatedAt` | как у создания           |
  * | DELETE | `/:id`                  | удаление (204); со ссылками → 409         | как у создания           |
  * | POST   | `/rotate-master-key`    | ротация мастер-ключа (`{confirm:true}`)   | только ADMIN             |
@@ -221,6 +221,7 @@ function auditSnapshot(meta: VaultSecretMeta | null | undefined): unknown {
     scope: meta.scope,
     projectId: meta.projectId,
     kind: meta.kind,
+    ...(meta.description !== undefined ? { description: meta.description } : {}),
     ...(meta.expiresAt !== undefined ? { expiresAt: meta.expiresAt } : {}),
   };
 }
@@ -572,10 +573,14 @@ export function createSecretsRoutes(
     try {
       meta = await secrets.create({
         name: input.name,
+        // PROP-145 (шаг 2c): описание — необязательные метаданные записи.
+        ...(input.description !== undefined ? { description: input.description } : {}),
         scope: ref.scope,
         projectId: ref.projectId,
         kind: input.kind,
         value: input.value,
+        // PROP-145: refresh-токен OAuth — отдельное поле тела (не склейка в `value`).
+        ...(input.refresh_value !== undefined ? { refreshValue: input.refresh_value } : {}),
         ...(input.kind_spec !== undefined ? { kindSpec: input.kind_spec } : {}),
         ...(input.expires_at !== undefined ? { expiresAt: input.expires_at } : {}),
         createdBy: resolveActor(c),
@@ -637,6 +642,8 @@ export function createSecretsRoutes(
     try {
       meta = await secrets.update(parsed.ref, id, {
         ...(patch.name !== undefined ? { name: patch.name } : {}),
+        // `''` — удалить описание (как `expires_at` для срока).
+        ...(patch.description !== undefined ? { description: patch.description } : {}),
         ...(patch.kind_spec !== undefined ? { kindSpec: patch.kind_spec } : {}),
         ...(patch.expires_at !== undefined ? { expiresAt: patch.expires_at } : {}),
       });
@@ -667,7 +674,13 @@ export function createSecretsRoutes(
 
     let meta: VaultSecretMeta | null;
     try {
-      meta = await secrets.update(parsed.ref, id, { value: parsedBody.data.value });
+      meta = await secrets.update(parsed.ref, id, {
+        value: parsedBody.data.value,
+        // PROP-145: refresh-токен меняется тем же вызовом (не задан — не трогаем).
+        ...(parsedBody.data.refresh_value !== undefined
+          ? { refreshValue: parsedBody.data.refresh_value }
+          : {}),
+      });
     } catch (err) {
       return storeError(c, err, { id });
     }

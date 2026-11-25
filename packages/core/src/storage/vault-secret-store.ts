@@ -40,10 +40,12 @@ import {
   cloneVaultKindSpec,
   generateId,
   isVaultHashMaterial,
+  normalizeVaultDescription,
   nowISO,
   safeJsonParse,
   toVaultSecretMeta,
   VAULT_HASH_PREFIX,
+  VAULT_SECRET_DESCRIPTION_MAX,
   VAULT_SECRET_ID_PREFIX,
   VAULT_SECRET_KINDS,
   VAULT_SECRET_SCHEMA_VERSION,
@@ -272,9 +274,13 @@ export class VaultSecretStore implements VaultSecretRepository {
       }
       const now = nowISO();
       const kindSpec = cloneVaultKindSpec(input.kindSpec);
+      // PROP-145 (шаг 2c): описание — необязательные метаданные; длина проверяется
+      // общим хелпером (тот же в файловой, in-memory и SQL-реализациях).
+      const description = validateVaultDescription(input.description);
       const secret: VaultSecret = {
         id,
         name,
+        ...(description !== undefined ? { description } : {}),
         scope: scopeRef.scope,
         projectId: scopeRef.projectId,
         kind: input.kind,
@@ -353,6 +359,13 @@ export class VaultSecretStore implements VaultSecretRepository {
 
       if (patch.kindSpec !== undefined) {
         secret.kindSpec = cloneVaultKindSpec(patch.kindSpec);
+        changed = true;
+      }
+      if (patch.description !== undefined) {
+        // Пустая строка — удалить описание (как `expiresAt` для срока).
+        const description = validateVaultDescription(patch.description);
+        if (description === undefined) delete secret.description;
+        else secret.description = description;
         changed = true;
       }
       if (patch.expiresAt !== undefined) {
@@ -594,6 +607,26 @@ export class VaultSecretStore implements VaultSecretRepository {
       throw mapCryptoError(err);
     }
   }
+}
+
+/**
+ * Согласованность описания записи и лимита длины (PROP-145, шаг 2c):
+ * нормализуется (обрезка краёв, пустое → `undefined`) и проверяется по
+ * `VAULT_SECRET_DESCRIPTION_MAX`. Общая проверка **всех** реализаций порта
+ * (файловой, в-памяти, PostgreSQL) — правило не расходится между backend'ами.
+ *
+ * В тексте ошибки — только лимит (ни описания, ни значения в ней нет).
+ */
+export function validateVaultDescription(description?: string | null): string | undefined {
+  const text = normalizeVaultDescription(description);
+  if (text === undefined) return undefined;
+  if (text.length > VAULT_SECRET_DESCRIPTION_MAX) {
+    throw new VaultSecretStoreError(
+      'invalid',
+      `Описание секрета длиннее ${VAULT_SECRET_DESCRIPTION_MAX} символов`,
+    );
+  }
+  return text;
 }
 
 /**

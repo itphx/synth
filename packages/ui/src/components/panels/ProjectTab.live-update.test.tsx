@@ -124,7 +124,20 @@ beforeEach(() => {
   mocks.getProject.mockResolvedValue(project())
   mocks.getProjectMcp.mockResolvedValue({ enabled: ['srvB'], defaultOn: [], knownServers: ['srvB'] })
   mocks.updateProjectMcp.mockResolvedValue({ enabled: ['srvB'], defaultOn: [], knownServers: ['srvB'] })
-  mocks.getMcpRegistry.mockResolvedValue({ entries: [{ name: 'srvB' }] })
+  // PROP-145/146: запись реестра обязана нести `config` (`McpRegistryEntry`):
+  // панель строит по нему подписи ссылок на секреты (`useMcpSecretLabels`).
+  mocks.getMcpRegistry.mockResolvedValue({
+    entries: [
+      {
+        id: 'e-srvB',
+        name: 'srvB',
+        origin: 'instance',
+        scopeId: null,
+        trust: 'community',
+        config: { type: 'http', url: 'http://y' },
+      },
+    ],
+  })
   mocks.getProjectSkills.mockResolvedValue(projectSkills())
   mocks.updateProjectSkills.mockResolvedValue(projectSkills())
   mocks.updateProject.mockResolvedValue(project())

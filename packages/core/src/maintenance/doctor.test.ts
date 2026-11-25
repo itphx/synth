@@ -223,6 +223,67 @@ describe('runDoctor — backend=postgres (ADR-097)', () => {
     expect(connection?.detail).toContain('не сконфигурирована');
   });
 
+  // PROP-145 (шаг 2c): файловый `master.key` рядом с сетевым хранилищем —
+  // предупреждение, а не «в порядке»: в контейнере каталог данных эфемерен и
+  // после рестарта pod создаст новый ключ (данные станут нерасшифровываемыми).
+  it('мастер-ключ из файла + backend=postgres → master-key warn с подсказкой про env', async () => {
+    await mkdir(join(tmpDir, 'secrets'), { recursive: true, mode: 0o700 });
+    await writeFile(join(tmpDir, 'secrets', 'master.key'), VALID_KEY, {
+      encoding: 'utf-8',
+      mode: 0o600,
+    });
+
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      storageBackend: 'postgres',
+      dbHealth: health(),
+      // Пустое окружение/конфиг: источник ключа — именно файл.
+      env: {},
+    });
+
+    const check = byId(result.checks, 'master-key');
+    expect(check?.status).toBe('warn');
+    expect(check?.detail).toContain('master.key');
+    expect(check?.hint).toContain('SYNTH_SECRET_KEY');
+    expect(check?.hint).toContain('эфемерен');
+    // warn не делает прогон «проваленным».
+    expect(result.ok).toBe(true);
+  });
+
+  it('тот же файловый ключ при файловом backend → master-key ok (поведение не меняется)', async () => {
+    await mkdir(join(tmpDir, 'secrets'), { recursive: true, mode: 0o700 });
+    await writeFile(join(tmpDir, 'secrets', 'master.key'), VALID_KEY, {
+      encoding: 'utf-8',
+      mode: 0o600,
+    });
+
+    const result = await runDoctor({ dataDir: tmpDir, env: {} });
+
+    const check = byId(result.checks, 'master-key');
+    expect(check?.status).toBe('ok');
+    expect(check?.detail).toContain('файл');
+    expect(check?.hint).toBeUndefined();
+  });
+
+  it('ключ из env при backend=postgres → master-key ok (не файл)', async () => {
+    await mkdir(join(tmpDir, 'secrets'), { recursive: true, mode: 0o700 });
+    await writeFile(join(tmpDir, 'secrets', 'master.key'), VALID_KEY, {
+      encoding: 'utf-8',
+      mode: 0o600,
+    });
+
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      storageBackend: 'postgres',
+      dbHealth: health(),
+      env: { SYNTH_SECRET_KEY: VALID_KEY },
+    });
+
+    const check = byId(result.checks, 'master-key');
+    expect(check?.status).toBe('ok');
+    expect(check?.detail).toContain('env SYNTH_SECRET_KEY');
+  });
+
   it('схема БД новее драйвера → db-schema fail, ok=false', async () => {
     const result = await runDoctor({
       dataDir: tmpDir,

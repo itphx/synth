@@ -105,6 +105,8 @@ interface SecretsStore {
     ref: VaultSecretScopeRef,
     id: string,
     value: string,
+    /** Новый refresh-токен OAuth (PROP-145) — отдельным полем тела. */
+    refreshValue?: string,
   ) => Promise<VaultSecretMeta>
   deleteSecret: (ref: VaultSecretScopeRef, id: string) => Promise<void>
   rotateMasterKey: () => Promise<RotateMasterKeyResult>
@@ -197,8 +199,15 @@ export const useSecretsStore = create<SecretsStore>((set, get) => ({
     return meta
   },
 
-  rotateSecret: async (ref, id, value) => {
-    const meta = await synthApi.rotateSecret(ref, id, value)
+  rotateSecret: async (ref, id, value, refreshValue) => {
+    // Лишний `undefined` в вызове API не передаём: тело без `refresh_value`
+    // означает «токен не трогать» (PROP-145).
+    const meta = await synthApi.rotateSecret(
+      ref,
+      id,
+      value,
+      ...(refreshValue !== undefined ? [refreshValue] : []),
+    )
     const key = secretsScopeKey(ref)
     set((s) => ({
       items: {

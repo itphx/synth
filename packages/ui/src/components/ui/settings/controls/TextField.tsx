@@ -13,6 +13,12 @@ export interface TextFieldProps extends React.InputHTMLAttributes<HTMLInputEleme
   tooltip?: string
   /** Дополнительные классы контейнера `SettingsField`. */
   containerClassName?: string
+  /**
+   * PROP-145: элемент **внутри** поля справа (кнопка «показать/скрыть»
+   * у секретных полей). Позиционируется абсолютно по центру высоты самого
+   * `input` — кнопка не «висит» под полем, когда то пустое или с ошибкой.
+   */
+  rightSlot?: React.ReactNode
 }
 
 /** ADR-072: управляемое текстовое поле в стиле панели настроек. */
@@ -24,8 +30,24 @@ export function TextField({
   tooltip,
   containerClassName,
   className,
+  rightSlot,
   ...props
 }: TextFieldProps) {
+  const input = (
+    <input
+      {...props}
+      className={cn(
+        'w-full min-w-0 rounded-lg border border-border bg-background px-3 py-1 text-sm text-foreground',
+        'placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        'disabled:cursor-not-allowed disabled:opacity-50',
+        mono && 'font-mono',
+        error && 'border-destructive',
+        rightSlot && 'pr-9',
+        className,
+      )}
+    />
+  )
+
   return (
     <SettingsField
       label={label}
@@ -35,17 +57,14 @@ export function TextField({
       tooltip={tooltip}
       className={containerClassName}
     >
-      <input
-        {...props}
-        className={cn(
-          'w-full min-w-0 rounded-lg border border-border bg-background px-3 py-1 text-sm text-foreground',
-          'placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-          'disabled:cursor-not-allowed disabled:opacity-50',
-          mono && 'font-mono',
-          error && 'border-destructive',
-          className,
-        )}
-      />
+      {rightSlot ? (
+        <div className="relative min-w-0">
+          {input}
+          <div className="absolute inset-y-0 right-1 flex items-center">{rightSlot}</div>
+        </div>
+      ) : (
+        input
+      )}
     </SettingsField>
   )
 }

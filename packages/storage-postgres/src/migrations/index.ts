@@ -50,6 +50,7 @@ import { MIGRATION_038_SCHEDULE_PROJECT_ID } from './038-schedule-project-id.js'
 import { MIGRATION_039_SESSION_CONTEXT_USAGE } from './039-session-context-usage.js';
 import { MIGRATION_040_MCP_REGISTRY_SCOPE } from './040-mcp-registry-scope.js';
 import { MIGRATION_041_VAULT_SECRETS } from './041-vault-secrets.js';
+import { MIGRATION_042_VAULT_SECRET_DESCRIPTION } from './042-vault-secret-description.js';
 
 /** Одна версионированная SQL-миграция. */
 export interface PostgresMigration {
@@ -106,6 +107,8 @@ export const MIGRATIONS: readonly PostgresMigration[] = [
   // PROP-145 (шаг 1b): единый слой секретов (vault) — таблица `vault_secrets`
   // со скоупом в ключе `(scope_kind, scope_id, id)`.
   { version: 41, id: '041_vault_secrets', sql: MIGRATION_041_VAULT_SECRETS },
+  // PROP-145 (шаг 2c): описание записи секрета — необязательные метаданные.
+  { version: 42, id: '042_vault_secret_description', sql: MIGRATION_042_VAULT_SECRET_DESCRIPTION },
 ];
 
 /** Последняя (ожидаемая) версия схемы. */

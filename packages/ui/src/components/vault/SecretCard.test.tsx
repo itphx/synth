@@ -1,0 +1,181 @@
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import React from 'react'
+
+// persist (zustand в дочерних сторах) пишет в localStorage — в Node/vitest его нет.
+vi.hoisted(() => {
+  const data = new Map<string, string>()
+  const ls = {
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => void data.set(k, v),
+    removeItem: (k: string) => void data.delete(k),
+    clear: () => void data.clear(),
+  }
+  Object.defineProperty(globalThis, 'localStorage', { value: ls, configurable: true })
+  if (typeof window !== 'undefined') {
+    Object.defineProperty(window, 'localStorage', { value: ls, configurable: true })
+  }
+})
+
+import type { VaultSecretMeta } from '@itphx/synth-shared'
+import type { VaultSecretRef } from '@/lib/api/synthApi'
+import { I18nProvider, useI18nStore } from '@/lib/i18n'
+import { dict as enDict } from '@/lib/i18n/messages/en'
+import { SecretCard } from './SecretCard'
+
+;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const roots: Array<{ root: Root; container: HTMLElement }> = []
+
+const DESCRIPTION = 'Токен публикаций в Gitea'
+
+function meta(overrides: Partial<VaultSecretMeta> = {}): VaultSecretMeta {
+  return {
+    id: 'sec_1',
+    name: 'gitverse',
+    description: DESCRIPTION,
+    scope: 'instance',
+    projectId: null,
+    kind: 'token',
+    kindSpec: { header: 'Authorization', prefix: 'Bearer ' },
+    createdBy: 'u1',
+    createdAt: '2026-11-25T10:00:00.000Z',
+    updatedAt: '2026-11-25T10:00:00.000Z',
+    mask: 'mask:0123456789abcdef',
+    hasRefresh: false,
+    revealable: true,
+    ...overrides,
+  }
+}
+
+const REFS: VaultSecretRef[] = [
+  { kind: 'mcp', name: 'registry-main', scopeId: null, origin: 'local' },
+]
+
+const query = (testId: string): HTMLElement | null =>
+  document.body.querySelector(`[data-testid="${testId}"]`)
+
+async function renderCard(props: {
+  secret?: VaultSecretMeta
+  refs?: VaultSecretRef[]
+  canWrite?: boolean
+}): Promise<HTMLElement> {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  roots.push({ root, container })
+  await act(async () => {
+    root.render(
+      <I18nProvider>
+        <SecretCard
+          secret={props.secret ?? meta()}
+          refs={props.refs ?? []}
+          canWrite={props.canWrite ?? true}
+          onPatch={vi.fn()}
+          onRotate={vi.fn()}
+          onDelete={vi.fn()}
+          testIdPrefix="secret"
+        />
+      </I18nProvider>,
+    )
+  })
+  await act(async () => {})
+  return container
+}
+
+beforeEach(() => {
+  useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
+})
+
+afterEach(async () => {
+  while (roots.length > 0) {
+    const { root, container } = roots.pop()!
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+  document.body.innerHTML = ''
+})
+
+/**
+ * PROP-145 (шаг 2c): карточка секрета — метаданные и ссылки потребителей.
+ *
+ * Описание показывается под именем (для чего запись), а «Используется в»
+ * живёт **внутри карточки**: ссылки относятся к конкретной записи, поэтому
+ * отдельный блок с выбором секрета их только отрывал от неё. Наличие ссылок
+ * блокирует удаление — сервер ответил бы `409 SECRET_IN_USE`.
+ */
+describe('SecretCard — описание и ссылки (PROP-145, шаг 2c)', () => {
+  it('описание показывается под именем', async () => {
+    const container = await renderCard({})
+
+    const description = query('secret-gitverse-description')
+    expect(description).toBeTruthy()
+    expect(description!.textContent).toBe(DESCRIPTION)
+
+    // Описание идёт **после** имени (под ним), а не вместо него.
+    const name = [...container.querySelectorAll('span')].find(
+      (el) => el.textContent?.trim() === 'gitverse',
+    )
+    expect(name, 'имя в карточке').toBeTruthy()
+    expect(
+      name!.compareDocumentPosition(description!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(container.textContent).toContain('gitverse')
+  })
+
+  it('без описания блок описания не рендерится', async () => {
+    await renderCard({ secret: meta({ description: undefined }) })
+
+    expect(query('secret-gitverse-description')).toBeNull()
+    expect(document.body.textContent).not.toContain(DESCRIPTION)
+  })
+
+  it('«Используется в» — внутри карточки, с именами потребителей', async () => {
+    const container = await renderCard({ refs: REFS })
+
+    const refs = query('secret-gitverse-refs')
+    expect(refs).toBeTruthy()
+    expect(refs!.textContent).toContain(enDict['secrets.refs.title'])
+    // Потребитель назван: вид ссылки + имя (+ скоуп, если он есть).
+    expect(refs!.textContent).toContain(enDict['secrets.refs.kind.mcp'])
+    expect(refs!.textContent).toContain('registry-main')
+    // Блок ссылок принадлежит именно этой карточке.
+    expect(container.contains(refs!)).toBe(true)
+  })
+
+  it('нет ссылок — «использований нет», удаление доступно', async () => {
+    await renderCard({ refs: [] })
+
+    const refs = query('secret-gitverse-refs')
+    expect(refs!.textContent).toContain(enDict['secrets.refs.title'])
+    expect(refs!.textContent).toContain(enDict['secrets.refs.empty'])
+
+    const remove = query('secret-gitverse-delete') as HTMLButtonElement
+    expect(remove.disabled).toBe(false)
+    expect(remove.getAttribute('title')).toBe(enDict['secrets.action.delete'])
+    expect(query('secret-gitverse-delete-blocked')).toBeNull()
+  })
+
+  it('ссылки блокируют удаление и объясняют причину', async () => {
+    await renderCard({ refs: REFS })
+
+    const remove = query('secret-gitverse-delete') as HTMLButtonElement
+    expect(remove.disabled).toBe(true)
+    expect(remove.getAttribute('title')).toBe(enDict['secrets.refs.deleteBlocked'])
+    expect(remove.getAttribute('aria-label')).toBe(enDict['secrets.refs.deleteBlocked'])
+    expect(query('secret-gitverse-delete-blocked')!.textContent).toBe(
+      enDict['secrets.refs.deleteBlocked'],
+    )
+  })
+
+  it('без права записи ссылки видны, но действий и подсказки об удалении нет', async () => {
+    await renderCard({ refs: REFS, canWrite: false })
+
+    expect(query('secret-gitverse-refs')!.textContent).toContain('registry-main')
+    expect(query('secret-gitverse-delete')).toBeNull()
+    expect(query('secret-gitverse-delete-blocked')).toBeNull()
+  })
+})

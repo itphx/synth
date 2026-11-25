@@ -134,6 +134,8 @@ describe('RightPanel — порядок вкладок (ADR-071)', () => {
       'references',
       'automation',
       'processes',
+      // PROP-145: секреты проекта — всегда доступная вкладка.
+      'secrets',
     ])
     expect(ids.indexOf('params')).toBe(0)
     expect(ids.indexOf('project')).toBe(1)
@@ -152,9 +154,23 @@ describe('RightPanel — порядок вкладок (ADR-071)', () => {
   })
 
   it('сетка вкладок: 4 в первом ряду, остальные — во втором', () => {
-    // 8 вкладок без «Безопасности» (она только для ADMIN/AUDITOR).
+    // 9 вкладок без «Обфускации» (она только для ADMIN/AUDITOR).
     expect(RIGHT_TABS.slice(0, 4).length).toBe(4)
-    expect(RIGHT_TABS.slice(4).length).toBe(4)
+    expect(RIGHT_TABS.slice(4).length).toBe(5)
+  })
+
+  it('вкладка «Секреты» видна всем ролям (PROP-145), обфускация — только ADMIN/AUDITOR', async () => {
+    // Обычный пользователь: «Секреты» есть, «Обфускации» нет.
+    useAuthStore.setState({ user: { id: 'u1', username: 'user', roles: ['USER'] } as never })
+    let container = await renderRightPanel()
+    expect(container.querySelector('[data-tab-id="secrets"]')).not.toBeNull()
+    expect(container.querySelector('[data-tab-id="obfuscation"]')).toBeNull()
+
+    // ADMIN видит обе — разные задачи: vault-записи и карта обфускации (ADR-036).
+    useAuthStore.setState({ user: { id: 'u1', username: 'admin', roles: ['ADMIN'] } as never })
+    container = await renderRightPanel()
+    expect(container.querySelector('[data-tab-id="secrets"]')).not.toBeNull()
+    expect(container.querySelector('[data-tab-id="obfuscation"]')).not.toBeNull()
   })
 
   it('дефолтная вкладка правой панели — «Контекст»', () => {
@@ -205,7 +221,7 @@ describe('RightPanel — выделенный проект (сессии нет)
     useUIStore.setState({ selectedProjectId: 'p1' })
     const container = await renderRightPanel()
 
-    for (const id of ['params', 'context', 'stats', 'memory', 'references', 'secrets']) {
+    for (const id of ['params', 'context', 'stats', 'memory', 'references', 'obfuscation']) {
       const button = tabButton(container, id)
       expect(button, `вкладка ${id}`).toBeTruthy()
       expect(button.disabled, `вкладка ${id} должна быть недоступна`).toBe(true)
@@ -213,7 +229,8 @@ describe('RightPanel — выделенный проект (сессии нет)
       expect(button.getAttribute('title')).toBe(enDict['rightPanel.tab.requiresSession'])
     }
 
-    for (const id of ['project', 'automation', 'processes']) {
+    // «Секреты» — про проект контекста (выделенный проект тоже подходит).
+    for (const id of ['project', 'automation', 'processes', 'secrets']) {
       const button = tabButton(container, id)
       expect(button, `вкладка ${id}`).toBeTruthy()
       expect(button.disabled, `вкладка ${id} должна быть доступна`).toBe(false)

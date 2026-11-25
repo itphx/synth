@@ -1,7 +1,14 @@
 import { create } from 'zustand'
 // Подпуть `types`, а не корневой баррель: корень реэкспортирует `schemas`
 // (zod), и один value-импорт из него затягивал схемы в чанк сторов (+55 kB).
-import { MCP_PROJECT_STDIO_FORBIDDEN } from '@itphx/synth-shared/types'
+import {
+  MCP_PROJECT_STDIO_FORBIDDEN,
+  MCP_SECRET_FORBIDDEN,
+  MCP_SECRET_KIND_UNSUPPORTED,
+  MCP_SECRET_NOT_FOUND,
+  MCP_SECRET_SCOPE_MISMATCH,
+  MCP_SECRET_SCOPE_REQUIRED,
+} from '@itphx/synth-shared/types'
 import type {
   McpNetworkPolicy,
   McpRegistryEntry,
@@ -95,6 +102,21 @@ interface McpStore {
 const DEFAULT_AVAILABILITY = { plan: false, act: true }
 
 /**
+ * PROP-145: машинный код отказа контура секретов → i18n-ключ понятного текста.
+ *
+ * Таблица одна на всех потребителей (стор и `useMcpRegistryEditor.onError`)
+ * и нарочно отдельная от секции `secrets.error.*`: там речь о самом секрете,
+ * а здесь — о его привязке к коннектору.
+ */
+const MCP_SECRET_ERROR_KEYS: Record<string, string> = {
+  [MCP_SECRET_NOT_FOUND]: 'mcp.auth.error.notFound',
+  [MCP_SECRET_FORBIDDEN]: 'mcp.auth.error.forbidden',
+  [MCP_SECRET_SCOPE_MISMATCH]: 'mcp.auth.error.scopeMismatch',
+  [MCP_SECRET_KIND_UNSUPPORTED]: 'mcp.auth.error.kindUnsupported',
+  [MCP_SECRET_SCOPE_REQUIRED]: 'mcp.auth.error.scopeRequired',
+}
+
+/**
  * Текст ошибки операции с реестром MCP.
  *
  * PROP-146: запрет `stdio` в проекте приходит машинным кодом
@@ -102,16 +124,19 @@ const DEFAULT_AVAILABILITY = { plan: false, act: true }
  * серверной строкой (она же уходит в журнал). Прочие ошибки — как есть
  * (`base.fetchJSON` кладёт в `message` серверный текст, он уже локализован).
  *
+ * PROP-145: отказы контура секретов (`MCP_SECRET_*`) — тоже по коду: у каждого
+ * свой починочный смысл (секрет удалён / нет права / чужой скоуп / вид не
+ * поддержан / нет проекта), а серверный текст адресован оператору.
+ *
  * Экспортируется для панелей, которые получают ошибку не из стора, а из
  * редактора (`useMcpRegistryEditor.onError`): правило одно на всех.
  */
 export function mcpRegistryErrorMessage(err: unknown, fallback: string): string {
-  if (
-    err !== null
-    && typeof err === 'object'
-    && (err as { code?: string }).code === MCP_PROJECT_STDIO_FORBIDDEN
-  ) {
-    return i18nText('mcp.error.projectStdioForbidden')
+  const code = (err as { code?: unknown } | null | undefined)?.code
+  if (typeof code === 'string') {
+    if (code === MCP_PROJECT_STDIO_FORBIDDEN) return i18nText('mcp.error.projectStdioForbidden')
+    const secretKey = MCP_SECRET_ERROR_KEYS[code]
+    if (secretKey) return i18nText(secretKey)
   }
   return err instanceof Error ? err.message : fallback
 }

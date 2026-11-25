@@ -4163,7 +4163,8 @@ HTTP-контур единого слоя секретов (vault; единая 
 
 **Значение секрета никогда не возвращается** (PROP-145 «Метаданные наружу —
 никогда значение»): наружу идёт `VaultSecretMeta` — необратимая маска `mask`,
-признаки `revealable`/`hasRefresh`, вид, срок, `rotatedAt`/`lastUsedAt`.
+признаки `revealable`/`hasRefresh`, вид, срок, `rotatedAt`/`lastUsedAt`, имя и
+необязательное `description?` (описание записи; его нет — поля нет в ответе).
 Значение приходит только на входе — `POST /secrets` и `POST /secrets/:id/rotate` —
 и живёт внутри слоя хранения; в журнал безопасности (`scope:'vault'`) пишутся
 только имя/вид/скоуп/срок и счётчики ротации. Записи `kind:'hash'`
@@ -4195,11 +4196,38 @@ HTTP-контур единого слоя секретов (vault; единая 
 | GET | `/api/v2/secrets/status` | `ADMIN`/`LEAD`/`AUDITOR` | Сводка для вкладки «Управление»: `{counts:{instance,projects}, masterKeySource, doctor:{status,detail}, plaintextFindings[]}`; проверка `vault-secrets` — **та же**, что у `synth doctor` (`maintenance/doctor.ts`); источник ключа — `env`/`config`/`file`/`none` (значения нет) |
 | GET | `/api/v2/secrets/:id` | как у списка | Метаданные одной записи (значения нет); нет записи в этом скоупе → 404 `NOT_FOUND` |
 | GET | `/api/v2/secrets/:id/refs` | как у списка | Кто ссылается: `{refs:[{kind:'mcp',name,scopeId,origin}]}` — реестр MCP с `config.auth.kind:'secret'` (совпадение id **и** скоупа) |
-| POST | `/api/v2/secrets` | instance: `ADMIN`; project: право редактирования | Создание `{name, scope, project_id?, kind, value, kind_spec?, expires_at?}` → 201 `VaultSecretMeta`; дубль имени в скоупе → 409 `CONFLICT` |
-| PATCH | `/api/v2/secrets/:id` | как у создания | Только метаданные `{name?, kind_spec?, expires_at?}` (значение меняет лишь `rotate`; смена `kind`/скоупа запрещена) → 200 `VaultSecretMeta` |
-| POST | `/api/v2/secrets/:id/rotate` | как у создания | Замена значения `{value}` (перешифровка) → 200 `VaultSecretMeta` + `rotatedAt`; пустое значение → 400 |
+| POST | `/api/v2/secrets` | instance: `ADMIN`; project: право редактирования | Создание `{name, description?, scope, project_id?, kind, value, refresh_value?, kind_spec?, expires_at?}` → 201 `VaultSecretMeta`; `description` — строка до **500** символов (`VAULT_SECRET_DESCRIPTION_MAX`), пустая — «описания нет»; дубль имени в скоупе → 409 `CONFLICT` |
+| PATCH | `/api/v2/secrets/:id` | как у создания | Только метаданные `{name?, description?, kind_spec?, expires_at?}` (значение меняет лишь `rotate`; смена `kind`/скоупа запрещена) → 200 `VaultSecretMeta`; `description` — до **500** символов, `''` — **удалить** описание (как `expires_at` для срока) |
+| POST | `/api/v2/secrets/:id/rotate` | как у создания | Замена значения `{value, refresh_value?}` (перешифровка) → 200 `VaultSecretMeta` + `rotatedAt`; пустое значение → 400 |
 | DELETE | `/api/v2/secrets/:id` | как у создания | Удаление → 204; со ссылками потребителей → 409 `SECRET_IN_USE` + `details.refs[]` |
 | POST | `/api/v2/secrets/rotate-master-key` | **только `ADMIN`** | Ротация мастер-ключа (SSH-ключи, внешние доступы, вебхуки, vault) — тот же код, что `synth secrets rotate`; без `{confirm:true}` → 400 `VALIDATION_ERROR`; → 200 `{rotated, skipped}` (значений в ответе нет) |
+
+**Поля значения по видам (PROP-145, UI «Секреты»).** Набор полей формы зависит
+от `kind`, а в тело запроса попадает:
+
+| `kind` | `value` | `kind_spec` |
+|---|---|---|
+| `token` | значение токена | `{header, prefix}` (по умолчанию `Authorization` / `Bearer `) |
+| `basic` | `login:password` | `{username}` |
+| `pem` | PEM-материал как есть | — |
+| `keypair` | приватный ключ | `{publicKey?}` (публичный ключ — не секрет) |
+| `dsn` | строка подключения | — |
+| `oauth2` | access token | `{provider, scopes}` + отдельное поле `refresh_value` |
+| `hash` | хешируемое значение | — |
+
+`refresh_value` — refresh-токен OAuth **отдельным полем** тела (не склейка в
+`value`): хранится в том же материале (`refreshEnc`), наружу отдаётся только
+признак `hasRefresh`. `kind_spec` сохраняется как получен (включая
+`publicKey`); значения секрета в нём нет по конструкции.
+
+**`description` — метаданные, не материал** (PROP-145, шаг 2c). Свободный текст
+«для чего секрет»: живёт рядом с именем/сроком (не в материале и не в
+`kind_spec`), в шифровании не участвует, в журнал `scope:'vault'` попадает
+снимком «до/после» как обычное поле метаданных. Лимит — **500** символов
+(`VAULT_SECRET_DESCRIPTION_MAX` в `shared`), превышение → 400
+`VALIDATION_ERROR`. Поле **опционально**: не задано при создании — описания нет;
+`''` в `PATCH` — удалить описание. В ответах (`VaultSecretMeta`) поле
+присутствует, только когда описание непустое.
 
 **Коды ошибок.** `400 PROJECT_REQUIRED` — проектный секрет без `project_id`;
 `400 SCOPE_MISMATCH` — instance-секрет с `project_id` (скоуп не «схлопывается»

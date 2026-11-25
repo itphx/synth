@@ -3,12 +3,21 @@ import type { VaultSecretMeta } from '@itphx/synth-shared'
 import type { SecretPatchInput, VaultSecretRef } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
 import { formatDateTime } from '@/lib/formatDate'
-import { cn } from '@/lib/utils'
+import {
+  buildKindSpec,
+  buildSecretValue,
+  hasSecretErrors,
+  secretFormValues,
+  validateSecretValue,
+  type SecretFormValues,
+  type SecretValuePayload,
+} from '@/lib/vault/secretValidation'
 import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { secretsErrorMessage } from '@/stores/secretsStore'
-import { SecretForm, type SecretFormValues } from './SecretForm'
+import { SecretForm } from './SecretForm'
+import { SecretValueFields } from './SecretValueFields'
 
 export interface SecretCardProps {
   /** Метаданные записи — значения в них нет (только `mask`, PROP-145). */
@@ -18,7 +27,8 @@ export interface SecretCardProps {
   /** Право мутаций скоупа (instance — ADMIN; project — право редактирования). */
   canWrite: boolean
   onPatch: (patch: SecretPatchInput) => Promise<void> | void
-  onRotate: (value: string) => Promise<void> | void
+  /** Замена значения (`value` + отдельный refresh-токен OAuth). */
+  onRotate: (payload: SecretValuePayload) => Promise<void> | void
   onDelete: () => Promise<void> | void
   /** Префикс `data-testid` (разные скоупы на одном экране). */
   testIdPrefix?: string
@@ -47,10 +57,17 @@ export function SecretCard({
   const { t, locale } = useI18n()
   const [editing, setEditing] = useState(false)
   const [rotating, setRotating] = useState(false)
-  const [rotateValue, setRotateValue] = useState('')
+  const [rotateValues, setRotateValues] = useState<SecretFormValues>(() => secretFormValues(secret))
+  /** Пользователь уже правил поле ротации — можно показывать ошибки. */
+  const [rotateDirty, setRotateDirty] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /**
+   * Счётчик успешных замен значения (PROP-145, шаг 2c): сбрасывает «показать
+   * значение» у полей ротации — раскрытое значение не остаётся после сохранения.
+   */
+  const [revealGeneration, setRevealGeneration] = useState(0)
 
   const inUse = refs.length > 0
 
@@ -68,11 +85,12 @@ export function SecretCard({
 
   const handleEdit = (values: SecretFormValues) => {
     // Значение в PATCH не уходит: его меняет только `rotate` (PROP-145).
+    const kindSpec = buildKindSpec(values)
     const patch: SecretPatchInput = {
       name: values.name,
-      ...(values.kind === 'token'
-        ? { kind_spec: { header: values.header, prefix: values.prefix } }
-        : {}),
+      // Описание — метаданные (PROP-145, шаг 2c): пустая строка удаляет описание.
+      description: values.description.trim(),
+      ...(kindSpec !== undefined ? { kind_spec: kindSpec } : {}),
       ...(values.expiresAt.trim() ? { expires_at: values.expiresAt.trim() } : {}),
     }
     void run(async () => {
@@ -81,13 +99,24 @@ export function SecretCard({
     })
   }
 
+  /** Ошибки полей значения ротации — та же валидация, что при создании. */
+  const rotateErrors = validateSecretValue(rotateValues)
+  const rotateInvalid = hasSecretErrors(rotateErrors)
+
   const handleRotate = () => {
-    if (!rotateValue) return
+    if (rotateInvalid) return
+    const payload = buildSecretValue(rotateValues)
     void run(async () => {
-      await onRotate(rotateValue)
+      await onRotate({
+        value: payload.value,
+        ...(payload.refreshValue !== undefined ? { refreshValue: payload.refreshValue } : {}),
+      })
       // Значение держим в состоянии формы, а не в DOM после успеха: сбрасываем.
-      setRotateValue('')
+      setRotateValues(secretFormValues(secret))
+      setRotateDirty(false)
       setRotating(false)
+      // Поля снова под маской (PROP-145, шаг 2c).
+      setRevealGeneration((value) => value + 1)
     })
   }
 
@@ -164,6 +193,16 @@ export function SecretCard({
           </div>
         )}
       </div>
+
+      {/* Описание записи (PROP-145, шаг 2c) — под именем, если оно задано. */}
+      {secret.description && (
+        <p
+          className="min-w-0 break-words text-[0.6875rem] text-muted-foreground"
+          data-testid={`${testIdPrefix}-${secret.name}-description`}
+        >
+          {secret.description}
+        </p>
+      )}
 
       {/* Маска — единственная форма «значения» в UI (PROP-145). */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[0.6875rem] text-muted-foreground min-w-0">
@@ -246,25 +285,27 @@ export function SecretCard({
         >
           <p className="text-xs font-medium text-foreground">{t('secrets.form.rotateTitle')}</p>
           <p className="text-[0.6875rem] text-muted-foreground">{t('secrets.form.rotateHint')}</p>
-          <input
-            type="password"
-            autoComplete="new-password"
-            value={rotateValue}
-            onChange={(e) => setRotateValue(e.target.value)}
-            aria-label={t('secrets.form.value')}
-            placeholder={t('secrets.form.value')}
-            data-testid={`${testIdPrefix}-${secret.name}-rotate-value`}
-            className={cn(
-              'w-full min-w-0 rounded-lg border border-border bg-input px-3 py-1 font-mono text-sm text-foreground',
-              'placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-            )}
+          {/* Та же типовая форма значения, что при создании (PROP-145). */}
+          <SecretValueFields
+            kind={secret.kind}
+            values={rotateValues}
+            errors={rotateDirty ? rotateErrors : undefined}
+            disabled={busy}
+            withHints={false}
+            revealResetKey={String(revealGeneration)}
+            onChange={(patch) => {
+              setRotateValues((prev) => ({ ...prev, ...patch }))
+              setRotateDirty(true)
+            }}
+            testIdPrefix={`${testIdPrefix}-${secret.name}-rotate`}
           />
           <div className="flex justify-end gap-2">
             <Button
               variant="outline-muted"
               onClick={() => {
                 setRotating(false)
-                setRotateValue('')
+                setRotateValues(secretFormValues(secret))
+                setRotateDirty(false)
               }}
               disabled={busy}
               data-testid={`${testIdPrefix}-${secret.name}-rotate-cancel`}
@@ -274,7 +315,7 @@ export function SecretCard({
             <Button
               variant="primary"
               onClick={handleRotate}
-              disabled={busy || !rotateValue}
+              disabled={busy || rotateInvalid}
               data-testid={`${testIdPrefix}-${secret.name}-rotate-submit`}
             >
               {t('secrets.form.rotateSubmit')}

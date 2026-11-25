@@ -1,59 +1,72 @@
-import { Suspense, lazy, useState } from 'react'
+import { useEffect } from 'react'
 import { useI18n } from '@/lib/i18n'
 import { useAuthStore } from '@/stores/authStore'
-import { Icon } from '@/components/icon/Icon'
-import { Button } from '@/components/ui/button'
+import { SECRETS_INSTANCE_KEY, useSecretsStore } from '@/stores/secretsStore'
+import { SecretsList } from '@/components/vault/SecretsList'
+import { SecretsManagement } from '@/components/vault/SecretsManagement'
 import { SettingsPanel, SettingsSection } from '@/components/ui/settings'
-// PROP-145: модалка грузится лениво — код vault не попадает в чанк настроек.
-const SecretsModal = lazy(() =>
-  import('@/components/vault/SecretsModal').then((m) => ({ default: m.SecretsModal })),
-)
+
+/** Instance-скоуп: список, ссылки и сводка относятся к записям уровня инстанса. */
+const INSTANCE_SCOPE = { scope: 'instance', projectId: null } as const
 
 /**
- * PROP-145: раздел настроек «Секреты» — вход в модальное окно `SecretsModal`.
+ * PROP-145: раздел настроек «Секреты» — **одна страница, без вкладок и без
+ * модального окна** (решение владельца по дизайну UI).
  *
- * Раздел видят сквозные роли vault: `ADMIN`, `LEAD`, `AUDITOR` (гейт роли —
- * каталог настроек, `lib/settings-catalog.ts`). Права внутри окна разные:
- * instance-мутации — только `ADMIN`, вкладка «Управление» — `ADMIN`/`AUDITOR`,
- * проектные мутации — право редактирования проекта (инвариант 21).
+ * Сверху блок «Секреты инстанса» (список + инлайн-форма создания), под ним
+ * блок «Управление» (`SecretsManagement`: счётчики vault, источник мастер-ключа,
+ * проверка doctor, plaintext-находки, ротация мастер-ключа с подтверждением).
+ *
+ * Гейт роли — каталог настроек (`lib/settings-catalog.ts`): раздел видят
+ * сквозные роли vault `ADMIN`, `LEAD`, `AUDITOR`. Права внутри разные:
+ * instance-мутации и ротация мастер-ключа — только `ADMIN` (инвариант 21
+ * к проектным секретам не относится: они живут в панели «Секреты» проекта).
+ * Проектные секреты здесь не показываются — их место в правой панели сессии.
  */
 export function SecretsSettings() {
   const { t } = useI18n()
   const roles = useAuthStore((s) => s.user?.roles ?? [])
   const isAdmin = roles.includes('ADMIN')
-  const [open, setOpen] = useState(false)
+
+  const items = useSecretsStore((s) => s.items[SECRETS_INSTANCE_KEY] ?? null)
+  const loading = useSecretsStore((s) => s.loading[SECRETS_INSTANCE_KEY] ?? false)
+  const error = useSecretsStore((s) => s.error[SECRETS_INSTANCE_KEY] ?? null)
+  const fetchSecrets = useSecretsStore((s) => s.fetchSecrets)
+  // `revision` — инвалидация после мутаций: список и сводка перечитываются.
+  const revision = useSecretsStore((s) => s.revision)
+
+  useEffect(() => {
+    void fetchSecrets(INSTANCE_SCOPE)
+  }, [revision, fetchSecrets])
 
   return (
     <SettingsPanel
       title={t('secrets.title')}
       description={t('secrets.settings.description')}
-      actions={
-        <Button onClick={() => setOpen(true)} data-testid="secrets-settings-open">
-          <Icon name="shield-keyhole" className="size-3.5" />
-          {t('secrets.open')}
-        </Button>
-      }
     >
       <SettingsSection
-        id="secrets-settings"
-        title={t('secrets.settings.sectionTitle')}
-        description={t('secrets.settings.sectionDescription')}
+        id="secrets-instance"
+        title={t('secrets.settings.instanceTitle')}
+        description={t('secrets.settings.instanceDescription')}
       >
-        <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground min-w-0">
-          <li className="break-words">{t('secrets.settings.writeOnly')}</li>
-          <li className="break-words">
-            {isAdmin ? t('secrets.settings.adminScope') : t('secrets.settings.readScope')}
-          </li>
-          <li className="break-words">{t('secrets.settings.projectScope')}</li>
-          <li className="break-words">{t('secrets.settings.rotate')}</li>
-        </ul>
+        <SecretsList
+          scope={INSTANCE_SCOPE}
+          items={items}
+          loading={loading}
+          error={error}
+          canWrite={isAdmin}
+          emptyText={t('secrets.settings.instanceEmpty')}
+          testIdPrefix="secrets-settings-instance"
+        />
       </SettingsSection>
 
-      {open && (
-        <Suspense fallback={null}>
-          <SecretsModal open={open} onOpenChange={setOpen} />
-        </Suspense>
-      )}
+      <SettingsSection
+        id="secrets-manage"
+        title={t('secrets.settings.manageTitle')}
+        description={t('secrets.settings.manageDescription')}
+      >
+        <SecretsManagement canRotateMasterKey={isAdmin} testIdPrefix="secrets-settings-manage" />
+      </SettingsSection>
     </SettingsPanel>
   )
 }

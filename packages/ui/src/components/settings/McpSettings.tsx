@@ -24,6 +24,7 @@ import {
 import { PolicySettingsCard } from './PolicySettingsCard'
 import { McpRegistryForm } from './McpRegistryForm'
 import { useMcpRegistryEditor } from './useMcpRegistryEditor'
+import { useMcpSecretLabels } from './useMcpSecretLabels'
 import { useNotification } from '@/hooks/useNotification'
 import { synthApi } from '../../lib/api/synthApi'
 import type {
@@ -222,6 +223,12 @@ export const McpSettings = () => {
   }, [isAdmin, fetchNetworkPolicy])
 
   const dirty = availabilityDraft.dirty
+
+  /**
+   * PROP-145: подписи ссылок на секреты vault в списке реестра.
+   * Метаданные читаются лениво — только для скоупов видимых ссылок.
+   */
+  const secretLabel = useMcpSecretLabels((registry ?? []).map((entry) => entry.config.auth))
 
   // Секция «Доступность инструментов» строится от имён реестра.
   const availabilityServers =
@@ -584,6 +591,16 @@ export const McpSettings = () => {
                       {entry.author?.username && ` · ${t('mcp.registry.author', { name: entry.author.username })}`}
                       {hasDefaultFlag && entry.enabledByDefault && ` · ${t('mcp.autoEnabled')}`}
                     </div>
+                    {/* PROP-145: у записи со ссылкой на секрет vault — имя секрета
+                        (значения в списке нет и быть не может). */}
+                    {entry.config.auth?.kind === 'secret' && (
+                      <div
+                        className="text-xs text-muted-foreground break-words"
+                        data-testid={`mcp-registry-${entry.name}-secret`}
+                      >
+                        {secretLabel(entry.config.auth)}
+                      </div>
+                    )}
                     {/* PROP-146: проектные записи живут в скоупе проекта и правятся в его панели. */}
                     {isProjectEntry(entry) && (
                       <div className="text-xs text-muted-foreground/70 break-words">

@@ -1,14 +1,10 @@
 import { useEffect, useState } from 'react'
-import type { VaultSecretMeta, VaultSecretScopeRef } from '@itphx/synth-shared'
 import { useI18n } from '@/lib/i18n'
 import { useNotification } from '@/hooks/useNotification'
 import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { secretsErrorMessage, useSecretsStore } from '@/stores/secretsStore'
-
-/** Скоуп вкладки «Управление»: сводка и ссылки относятся к instance-записям. */
-const INSTANCE_SCOPE: VaultSecretScopeRef = { scope: 'instance', projectId: null }
 
 /** Статусы doctor, для которых есть подпись (неизвестный — показывается как есть). */
 const DOCTOR_STATUS_KEYS = new Set(['ok', 'warn', 'fail', 'skipped'])
@@ -22,8 +18,6 @@ export interface SecretsManagementProps {
    * но не кнопку. Право всё равно проверяет сервер.
    */
   canRotateMasterKey: boolean
-  /** Instance-секреты — источник выбора «используется в». */
-  items: VaultSecretMeta[] | null
   testIdPrefix: string
 }
 
@@ -35,15 +29,15 @@ export interface SecretsManagementProps {
  * `vault-secrets` из `synth doctor` и адреса записей с незашифрованным
  * материалом.
  *
+ * Ссылки потребителей («Используется в») живут **в карточке своего секрета**
+ * (`SecretCard`, PROP-145 шаг 2c): выбор секрета в этом блоке дублировал бы
+ * список и отрывал ссылки от записи, к которой они относятся.
+ *
  * Ротация — необратимая операция: подтверждение диалогом, запрос
  * `{confirm: true}`. В БД-контуре сервер отвечает `409 ROTATION_UNSUPPORTED` —
  * это сообщение показывается как есть (лечение — CLI `synth secrets rotate`).
  */
-export function SecretsManagement({
-  canRotateMasterKey,
-  items,
-  testIdPrefix,
-}: SecretsManagementProps) {
+export function SecretsManagement({ canRotateMasterKey, testIdPrefix }: SecretsManagementProps) {
   const { t } = useI18n()
   const { notify } = useNotification()
 
@@ -54,24 +48,14 @@ export function SecretsManagement({
   const rotateMasterKey = useSecretsStore((s) => s.rotateMasterKey)
   const revision = useSecretsStore((s) => s.revision)
 
-  const refs = useSecretsStore((s) => s.refs)
-  const fetchRefs = useSecretsStore((s) => s.fetchRefs)
-
   const [confirmRotate, setConfirmRotate] = useState(false)
   const [rotating, setRotating] = useState(false)
   const [rotateError, setRotateError] = useState<string | null>(null)
   const [rotateResult, setRotateResult] = useState<string | null>(null)
-  const [selectedId, setSelectedId] = useState('')
 
   useEffect(() => {
     void fetchStatus()
   }, [revision, fetchStatus])
-
-  const selected = (items ?? []).find((item) => item.id === selectedId) ?? null
-  useEffect(() => {
-    if (!selectedId) return
-    void fetchRefs(INSTANCE_SCOPE, selectedId)
-  }, [selectedId, revision, fetchRefs])
 
   const handleRotate = async () => {
     setRotating(true)
@@ -191,57 +175,6 @@ export function SecretsManagement({
           >
             {rotateResult}
           </div>
-        )}
-      </div>
-
-      {/* «Используется в» по выбранному instance-секрету (PROP-145 «Ссылки»). */}
-      <div className="space-y-2 rounded-lg border border-border/60 bg-surface-inset p-3 min-w-0">
-        <p className="text-sm font-medium text-foreground">{t('secrets.manage.usedIn')}</p>
-        {items && items.length > 0 ? (
-          <>
-            <label className="block space-y-1 min-w-0">
-              <span className="block text-xs font-medium text-foreground">
-                {t('secrets.manage.usedInSelect')}
-              </span>
-              <select
-                value={selectedId}
-                onChange={(e) => setSelectedId(e.target.value)}
-                aria-label={t('secrets.manage.usedInSelect')}
-                data-testid={`${testIdPrefix}-used-in-select`}
-                className="w-full min-w-0 rounded-lg border border-border bg-background px-3 py-1 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-              >
-                <option value="">{t('secrets.manage.usedInNone')}</option>
-                {items.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {selected && (
-              <div className="min-w-0" data-testid={`${testIdPrefix}-used-in-refs`}>
-                {(refs[selected.id] ?? []).length === 0 ? (
-                  <span className="text-[0.6875rem] text-muted-foreground">
-                    {t('secrets.refs.empty')}
-                  </span>
-                ) : (
-                  <ul className="flex min-w-0 flex-col gap-0.5">
-                    {(refs[selected.id] ?? []).map((ref) => (
-                      <li
-                        key={`${ref.kind}:${ref.name}:${ref.scopeId ?? ''}`}
-                        className="min-w-0 break-words text-[0.6875rem] text-foreground"
-                      >
-                        {t(`secrets.refs.kind.${ref.kind}`)}: {ref.name}
-                        {ref.scopeId ? ` · ${ref.scopeId}` : ''}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
-          </>
-        ) : (
-          <span className="text-[0.6875rem] text-muted-foreground">{t('secrets.empty')}</span>
         )}
       </div>
 

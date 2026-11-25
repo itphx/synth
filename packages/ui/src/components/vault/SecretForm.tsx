@@ -1,29 +1,38 @@
-import { useEffect, useState } from 'react'
-import { DEFAULT_TOKEN_HEADER, DEFAULT_TOKEN_PREFIX, VAULT_SECRET_KINDS } from '@itphx/synth-shared/types'
+import { useEffect, useMemo, useState } from 'react'
+import { VAULT_SECRET_DESCRIPTION_MAX, VAULT_SECRET_KINDS } from '@itphx/synth-shared/types'
 import type { VaultSecretKind, VaultSecretMeta } from '@itphx/synth-shared'
 import { useI18n } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
+import {
+  SECRET_VALIDATION_MESSAGE_KEYS,
+  fromDateTimeLocalValue,
+  hasSecretErrors,
+  secretFormValues,
+  toDateTimeLocalValue,
+  validateSecretForm,
+  type SecretFieldKey,
+  type SecretFormValues,
+} from '@/lib/vault/secretValidation'
 import { Button } from '@/components/ui/button'
-import { TextField } from '@/components/ui/settings'
+import { TextArea, TextField } from '@/components/ui/settings'
+import { SecretValueFields } from './SecretValueFields'
 
-/** Значения формы секрета (в API уходят после нормализации в вызывающем коде). */
-export interface SecretFormValues {
-  name: string
-  kind: VaultSecretKind
-  /** Значение секрета — **только** при создании (write-only, PROP-145). */
-  value: string
-  /** Заголовок передачи токена (`kind: 'token'`). */
-  header: string
-  /** Префикс значения заголовка (`kind: 'token'`). */
-  prefix: string
-  /** Срок действия (ISO-8601; пусто — бессрочно). */
-  expiresAt: string
-}
+export type { SecretFormValues }
+export { secretFormValues }
+
+/**
+ * Класс сетки парных полей метаданных (PROP-145, шаг 2c): одна сетка и
+ * выравнивание по нижней границе, как у пар в `SecretValueFields`.
+ */
+const PAIR_GRID_CLASS = 'grid grid-cols-1 items-end gap-2 sm:grid-cols-2 min-w-0'
+
+/** Класс ячейки пары: одинаковая высота строки подписи (одна строка лейбла). */
+const PAIR_FIELD_CLASS = 'min-w-0 [&>label]:min-h-5'
 
 export interface SecretFormProps {
   /**
-   * `create` — новая запись (значение вводится), `edit` — только метаданные:
-   * значение меняется отдельной операцией «Ротировать значение» (PROP-145).
+   * `create` — новая запись (поля значения по виду, PROP-145), `edit` — только
+   * метаданные: значение меняется отдельной операцией «Ротировать значение».
    */
   mode: 'create' | 'edit'
   /** Исходная запись для `edit` (значения в ней нет — только маска). */
@@ -35,24 +44,22 @@ export interface SecretFormProps {
   testIdPrefix?: string
 }
 
-/** Значения формы из записи: `kindSpec` даёт заголовок/префикс токена. */
-export function secretFormValues(secret?: VaultSecretMeta | null): SecretFormValues {
-  return {
-    name: secret?.name ?? '',
-    kind: secret?.kind ?? 'token',
-    value: '',
-    header: secret?.kindSpec?.header ?? DEFAULT_TOKEN_HEADER,
-    prefix: secret?.kindSpec?.prefix ?? DEFAULT_TOKEN_PREFIX,
-    expiresAt: secret?.expiresAt ?? '',
-  }
-}
-
 /**
- * PROP-145: форма секрета (создание и метаданные).
+ * PROP-145: форма секрета — создание (поля **по видам**) и метаданные.
  *
- * Значение — `type="password"` без автозаполнения и без подсказок браузера:
- * поле write-only, после сохранения показывается только маска. Для
- * `kind: 'hash'` подпись честно сообщает, что значение необратимо.
+ * Вид определяет набор полей значения (`SecretValueFields`): токен — значение +
+ * заголовок/префикс; `basic` — логин и пароль; `pem`/`keypair` — многострочные
+ * PEM; `dsn` — строка подключения; `oauth2` — провайдер, scopes, access/refresh
+ * токены; `hash` — значение с честной подписью о необратимости.
+ *
+ * Описание (PROP-145, шаг 2c) — необязательные метаданные: `textarea` в две
+ * строки со счётчиком до `VAULT_SECRET_DESCRIPTION_MAX`; по нему (вместе с
+ * именем) работает поиск в списке.
+ *
+ * Валидация — `lib/vault/secretValidation` (та же, что у формы ротации):
+ * ошибка показывается под полем после первого изменения поля, кнопка создания
+ * блокируется, пока форма невалидна. Значение секрета write-only: в подписях,
+ * тостах и логах его нет — только машинные коды и i18n-тексты.
  */
 export function SecretForm({
   mode,
@@ -65,39 +72,51 @@ export function SecretForm({
 }: SecretFormProps) {
   const { t } = useI18n()
   const [values, setValues] = useState<SecretFormValues>(() => secretFormValues(secret))
-  const [nameError, setNameError] = useState<string | null>(null)
-  const [valueError, setValueError] = useState<string | null>(null)
+  const [touched, setTouched] = useState<Set<SecretFieldKey>>(() => new Set())
+  /**
+   * Счётчик отправок: сбрасывает «показать значение» у полей под маской
+   * (PROP-145, шаг 2c) — после отправки формы значение снова скрыто.
+   */
+  const [revealGeneration, setRevealGeneration] = useState(0)
 
   // Форма переиспользуется между записями (правка другой карточки) — черновик
   // обязан следовать за исходной записью, иначе поля показывали бы прошлый секрет.
   useEffect(() => {
     setValues(secretFormValues(secret))
-    setNameError(null)
-    setValueError(null)
+    setTouched(new Set())
   }, [secret])
 
-  const update = <K extends keyof SecretFormValues>(key: K, value: SecretFormValues[K]) => {
-    setValues((prev) => ({ ...prev, [key]: value }))
+  const errors = useMemo(() => validateSecretForm(values, mode), [values, mode])
+  const invalid = hasSecretErrors(errors)
+
+  const change = (patch: Partial<SecretFormValues>) => {
+    setValues((prev) => ({ ...prev, ...patch }))
+    setTouched((prev) => {
+      const next = new Set(prev)
+      for (const key of Object.keys(patch)) next.add(key as SecretFieldKey)
+      return next
+    })
   }
 
-  const isToken = values.kind === 'token'
-  const isHash = values.kind === 'hash'
+  /** Подпись ошибки под полем: только для «тронутого» поля, без значения. */
+  const errorText = (key: SecretFieldKey): string | undefined => {
+    const code = errors[key]
+    if (!code || !touched.has(key)) return undefined
+    return t(SECRET_VALIDATION_MESSAGE_KEYS[code])
+  }
+
+  // Подсказка на заблокированной кнопке: почему создать нельзя.
+  const firstError = Object.values(errors).find((code) => code !== undefined)
 
   const handleSubmit = () => {
-    const name = values.name.trim()
-    const value = values.value
-    if (!name) {
-      setNameError(t('secrets.form.nameRequired'))
-      return
-    }
-    if (mode === 'create' && !value) {
-      setValueError(t('secrets.form.valueRequired'))
-      return
-    }
-    setNameError(null)
-    setValueError(null)
-    onSubmit({ ...values, name })
+    if (invalid) return
+    // Раскрытые значения не остаются на экране после отправки (PROP-145).
+    setRevealGeneration((value) => value + 1)
+    onSubmit({ ...values, name: values.name.trim() })
   }
+
+  const isOauth = values.kind === 'oauth2'
+  const descriptionLength = values.description.trim().length
 
   return (
     <div
@@ -121,15 +140,40 @@ export function SecretForm({
       <TextField
         label={t('secrets.form.name')}
         value={values.name}
-        onChange={(e) => {
-          update('name', e.target.value)
-          if (nameError) setNameError(null)
-        }}
-        error={nameError ?? undefined}
+        onChange={(e) => change({ name: e.target.value })}
+        error={errorText('name')}
         placeholder={t('secrets.form.namePlaceholder')}
         required
         data-testid={`${testIdPrefix}-name`}
       />
+
+      {/* Описание (PROP-145, шаг 2c): необязательные метаданные, до 500 символов. */}
+      <div className="space-y-1 min-w-0">
+        <TextArea
+          label={t('secrets.form.description')}
+          rows={2}
+          value={values.description}
+          onChange={(e) => change({ description: e.target.value })}
+          error={errorText('description')}
+          placeholder={t('secrets.form.descriptionPlaceholder')}
+          description={t('secrets.form.descriptionHint')}
+          data-testid={`${testIdPrefix}-description`}
+        />
+        <p
+          className={cn(
+            'text-right text-[0.625rem]',
+            descriptionLength > VAULT_SECRET_DESCRIPTION_MAX
+              ? 'text-destructive'
+              : 'text-muted-foreground',
+          )}
+          data-testid={`${testIdPrefix}-description-counter`}
+        >
+          {t('secrets.form.descriptionCounter', {
+            count: descriptionLength,
+            max: VAULT_SECRET_DESCRIPTION_MAX,
+          })}
+        </p>
+      </div>
 
       {mode === 'create' && (
         <>
@@ -137,7 +181,7 @@ export function SecretForm({
             <span className="block text-xs font-medium text-foreground">{t('secrets.form.kind')}</span>
             <select
               value={values.kind}
-              onChange={(e) => update('kind', e.target.value as VaultSecretKind)}
+              onChange={(e) => change({ kind: e.target.value as VaultSecretKind })}
               aria-label={t('secrets.form.kind')}
               data-testid={`${testIdPrefix}-kind`}
               className="w-full min-w-0 rounded-lg border border-border bg-background px-3 py-1 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
@@ -150,53 +194,99 @@ export function SecretForm({
             </select>
           </label>
 
-          <TextField
-            label={t('secrets.form.value')}
-            type="password"
-            autoComplete="new-password"
-            value={values.value}
-            onChange={(e) => {
-              update('value', e.target.value)
-              if (valueError) setValueError(null)
-            }}
-            error={valueError ?? undefined}
-            description={isHash ? t('secrets.form.hashHint') : t('secrets.form.valueHint')}
-            required
-            mono
-            data-testid={`${testIdPrefix}-value`}
+          {/* Поля значения — по виду записи (PROP-145). */}
+          <SecretValueFields
+            kind={values.kind}
+            values={values}
+            errors={errors}
+            disabled={saving}
+            revealResetKey={String(revealGeneration)}
+            onChange={change}
+            testIdPrefix={testIdPrefix}
           />
         </>
       )}
 
-      {isToken && (
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 min-w-0">
+      {/* Правка: только метаданные — значение меняется ротацией. */}
+      {mode === 'edit' && values.kind === 'token' && (
+        <div className={PAIR_GRID_CLASS} data-testid={`${testIdPrefix}-pair-token`}>
           <TextField
             label={t('secrets.form.header')}
+            // Дефолт — подсказкой в поле, а не «(по умолчанию …)» в подписи.
+            placeholder="Authorization"
             value={values.header}
-            onChange={(e) => update('header', e.target.value)}
-            placeholder={DEFAULT_TOKEN_HEADER}
+            onChange={(e) => change({ header: e.target.value })}
+            error={errorText('header')}
             description={t('secrets.form.headerHint')}
             mono
+            containerClassName={PAIR_FIELD_CLASS}
             data-testid={`${testIdPrefix}-header`}
           />
           <TextField
             label={t('secrets.form.prefix')}
+            placeholder="Bearer "
             value={values.prefix}
-            onChange={(e) => update('prefix', e.target.value)}
-            placeholder={DEFAULT_TOKEN_PREFIX}
+            onChange={(e) => change({ prefix: e.target.value })}
             description={t('secrets.form.prefixHint')}
             mono
+            containerClassName={PAIR_FIELD_CLASS}
             data-testid={`${testIdPrefix}-prefix`}
           />
         </div>
       )}
 
+      {mode === 'edit' && values.kind === 'oauth2' && (
+        <div className={PAIR_GRID_CLASS} data-testid={`${testIdPrefix}-pair-oauth2-meta`}>
+          <TextField
+            label={t('secrets.form.provider')}
+            value={values.provider}
+            onChange={(e) => change({ provider: e.target.value })}
+            error={errorText('provider')}
+            description={t('secrets.form.providerHint')}
+            mono
+            containerClassName={PAIR_FIELD_CLASS}
+            data-testid={`${testIdPrefix}-provider`}
+          />
+          <TextField
+            label={t('secrets.form.scopes')}
+            value={values.scopes}
+            onChange={(e) => change({ scopes: e.target.value })}
+            error={errorText('scopes')}
+            description={t('secrets.form.scopesHint')}
+            mono
+            containerClassName={PAIR_FIELD_CLASS}
+            data-testid={`${testIdPrefix}-scopes`}
+          />
+        </div>
+      )}
+
+      {mode === 'edit' && values.kind === 'keypair' && (
+        <TextArea
+          label={t('secrets.form.publicKey')}
+          rows={6}
+          autoComplete="off"
+          spellCheck={false}
+          data-1p-ignore
+          value={values.publicKey}
+          onChange={(e) => change({ publicKey: e.target.value })}
+          error={errorText('publicKey')}
+          description={t('secrets.form.publicKeyHint')}
+          mono
+          data-testid={`${testIdPrefix}-public-key`}
+        />
+      )}
+
       <TextField
-        label={t('secrets.form.expiresAt')}
-        value={values.expiresAt}
-        onChange={(e) => update('expiresAt', e.target.value)}
-        placeholder="2027-01-01"
-        description={t('secrets.form.expiresAtHint')}
+        label={isOauth ? t('secrets.form.oauthExpiresAt') : t('secrets.form.expiresAt')}
+        type={isOauth ? 'datetime-local' : 'text'}
+        value={isOauth ? toDateTimeLocalValue(values.expiresAt) : values.expiresAt}
+        onChange={(e) =>
+          change({
+            expiresAt: isOauth ? fromDateTimeLocalValue(e.target.value) : e.target.value,
+          })
+        }
+        placeholder={isOauth ? undefined : '2027-01-01'}
+        description={isOauth ? t('secrets.form.oauthExpiresAtHint') : t('secrets.form.expiresAtHint')}
         mono
         data-testid={`${testIdPrefix}-expires`}
       />
@@ -213,7 +303,9 @@ export function SecretForm({
         <Button
           variant="primary"
           onClick={handleSubmit}
-          disabled={saving}
+          // Невалидная форма не отправляется: кнопка блокируется (PROP-145).
+          disabled={saving || invalid}
+          title={invalid && firstError ? t(SECRET_VALIDATION_MESSAGE_KEYS[firstError]) : undefined}
           className={cn(saving && 'cursor-progress')}
           data-testid={`${testIdPrefix}-submit`}
         >

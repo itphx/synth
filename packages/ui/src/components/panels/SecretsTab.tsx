@@ -1,62 +1,64 @@
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
+import { useI18n } from '@/lib/i18n'
+import { useActiveProject } from '@/hooks/useActiveProject'
+import { canEditProjectContent } from '@/lib/projectAccess'
+import { useAuthStore } from '@/stores/authStore'
+import { useProjectsStore } from '@/stores/projectsStore'
+import { useSecretsStore } from '@/stores/secretsStore'
 import { Icon } from '@/components/icon/Icon'
-import { synthApi } from '@/lib/api/synthApi'
+import { SecretsList } from '@/components/vault/SecretsList'
 import { PanelTab } from './PanelTab'
 
-interface SecretsTabProps {
-  sessionId: string
-}
-
-function maskValue(value: string): string {
-  if (value.length <= 4) return '*'.repeat(value.length)
-  return `${value.slice(0, 4)}***`
-}
-
 /**
- * Вкладка «Словарь обфускации» (ADR-036): карта плейсхолдеров ⟦SYNTH_SECRET_N⟧ → реальное значение.
- * Доступна только ADMIN/AUDITOR (права проверяются в RightPanel). Значения маскируются,
- * пока пользователь не нажмёт «Показать значения».
+ * PROP-145: вкладка «Секреты» правой панели — секреты **проекта текущего
+ * контекста** (сессия → её проект, выделенный проект).
+ *
+ * Скоуп один и задан контекстом: выбор проекта здесь не нужен (панель всегда
+ * про активный проект). Instance-секреты живут в Настройках → «Секреты».
+ *
+ * Права: чтение — участник проекта (fail-closed: нет проекта в сторе — только
+ * чтение), мутации — право редактирования содержимого проекта (инвариант 21),
+ * поэтому у `VIEWER` и `AUDITOR` кнопок нет. Значение секрета не появляется и
+ * здесь: в списке только маска (`SecretsList`, write-only PROP-145).
  */
-export function SecretsTab({ sessionId }: SecretsTabProps) {
-  const [secrets, setSecrets] = useState<Record<string, string>>({})
-  const [loading, setLoading] = useState(true)
-  const [revealed, setRevealed] = useState(false)
+export function SecretsTab() {
+  const { t } = useI18n()
+  const { projectId } = useActiveProject()
+
+  const user = useAuthStore((s) => s.user)
+  const deployment = useAuthStore((s) => s.deployment)
+  const project = useProjectsStore((s) =>
+    projectId ? (s.projects.find((p) => p.id === projectId) ?? null) : null,
+  )
+
+  const items = useSecretsStore((s) => (projectId ? (s.items[projectId] ?? null) : null))
+  const loading = useSecretsStore((s) => (projectId ? (s.loading[projectId] ?? false) : false))
+  const error = useSecretsStore((s) => (projectId ? (s.error[projectId] ?? null) : null))
+  const fetchSecrets = useSecretsStore((s) => s.fetchSecrets)
+  // `revision` — инвалидация после мутаций: список перечитывается, а не «залипает».
+  const revision = useSecretsStore((s) => s.revision)
 
   useEffect(() => {
-    let cancelled = false
-    setLoading(true)
-    synthApi
-      .getSessionSecrets(sessionId)
-      .then((res) => {
-        if (cancelled) setSecrets(res.secrets || {})
-      })
-      .catch(() => {
-        // Эндпоинт может быть не готов — показываем пустое состояние
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [sessionId])
+    if (!projectId) return
+    void fetchSecrets({ scope: 'project', projectId })
+  }, [projectId, revision, fetchSecrets])
 
-  if (loading) {
+  // Право записи — то же, что у сервера: owner/EDITOR/LEAD/ADMIN (инвариант 21).
+  const canWrite = canEditProjectContent(project, user, {
+    standalone: deployment === 'standalone',
+  })
+
+  // Сессия без проекта: проектного скоупа нет — подсказываем, где instance-записи.
+  if (!projectId) {
     return (
       <PanelTab>
-        <div className="flex items-center justify-center h-full text-xs text-muted-foreground">...</div>
-      </PanelTab>
-    )
-  }
-
-  const entries = Object.entries(secrets)
-
-  if (entries.length === 0) {
-    return (
-      <PanelTab>
-        <div className="flex flex-col items-center justify-center h-full gap-2 text-center">
-          <Icon name="shield-keyhole" className="h-6 w-6 text-muted-foreground" />
-          <p className="text-xs text-muted-foreground">Секретов в этой сессии нет</p>
+        <div
+          className="flex flex-col items-center gap-2 py-6 text-center text-muted-foreground"
+          data-testid="secrets-panel-no-project"
+        >
+          <Icon name="shield-keyhole" className="size-6 opacity-40" />
+          <p className="text-xs min-w-0 break-words">{t('secrets.panel.noProject')}</p>
+          <p className="text-[0.6875rem] min-w-0 break-words">{t('secrets.panel.instanceHint')}</p>
         </div>
       </PanelTab>
     )
@@ -64,36 +66,43 @@ export function SecretsTab({ sessionId }: SecretsTabProps) {
 
   return (
     <PanelTab>
-      <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-[0.625rem] text-muted-foreground/60 uppercase tracking-wide">
-            Карта обфускации
-          </span>
-          <button
-            onClick={() => setRevealed(!revealed)}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[0.6875rem] text-muted-foreground hover:text-foreground hover:bg-interactive-hover transition-colors"
+      <div className="space-y-2 min-w-0" data-testid="secrets-panel">
+        <div className="space-y-0.5 min-w-0">
+          <h3
+            className="min-w-0 break-words text-xs font-medium text-foreground"
+            data-testid="secrets-panel-title"
           >
-            <Icon name={revealed ? 'eye-off' : 'eye'} className="size-3" />
-            {revealed ? 'Скрыть значения' : 'Показать значения'}
-          </button>
+            {project
+              ? t('secrets.panel.projectTitle', { name: project.name })
+              : t('secrets.panel.title')}
+          </h3>
+          <p className="text-[0.6875rem] text-muted-foreground min-w-0 break-words">
+            {t('secrets.writeOnly')}
+          </p>
         </div>
-        <div className="flex flex-col gap-1.5">
-          {entries.map(([placeholder, value]) => (
-            <div
-              key={placeholder}
-              className="flex items-start justify-between gap-2 rounded-lg border border-border/50 bg-card px-2 py-1.5 text-xs"
-            >
-              <span className="font-mono text-[0.6875rem] text-foreground shrink-0">{placeholder}</span>
-              <span
-                className={`font-mono text-[0.6875rem] break-all text-right ${
-                  revealed ? 'text-foreground' : 'text-muted-foreground'
-                }`}
-              >
-                {revealed ? value : maskValue(value)}
-              </span>
-            </div>
-          ))}
-        </div>
+
+        <SecretsList
+          scope={{ scope: 'project', projectId }}
+          items={items}
+          loading={loading}
+          error={error}
+          canWrite={canWrite}
+          emptyText={t('secrets.panel.projectEmpty')}
+          testIdPrefix="secrets-panel"
+        />
+
+        {!canWrite && (
+          <p
+            className="text-[0.6875rem] text-muted-foreground min-w-0 break-words"
+            data-testid="secrets-panel-readonly"
+          >
+            {t('secrets.readonlyNotice')}
+          </p>
+        )}
+
+        <p className="text-[0.6875rem] text-muted-foreground/80 min-w-0 break-words">
+          {t('secrets.panel.instanceHint')}
+        </p>
       </div>
     </PanelTab>
   )

@@ -55,6 +55,12 @@ export interface VaultSecretFilter {
 export interface CreateVaultSecretInput {
   /** Имя, уникальное в скоупе (`gitverse-pat`, `proxy-corp`). */
   name: string;
+  /**
+   * Необязательное описание записи (PROP-145, до
+   * `VAULT_SECRET_DESCRIPTION_MAX` символов): для чего секрет; пустое — без
+   * описания, длиннее лимита — `invalid`.
+   */
+  description?: string;
   scope: VaultSecretScope;
   /** Обязателен для `scope: 'project'`; для `instance` — не задаётся. */
   projectId?: string | null;
@@ -80,6 +86,8 @@ export interface CreateVaultSecretInput {
  */
 export interface UpdateVaultSecretInput {
   name?: string;
+  /** Описание записи (PROP-145); `''` — удалить описание. */
+  description?: string;
   kindSpec?: VaultSecretKindSpec;
   expiresAt?: string;
   /** Новое plaintext-значение: шифруется (для `hash` — пересчитывается хеш). */

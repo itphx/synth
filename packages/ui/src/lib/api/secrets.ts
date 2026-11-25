@@ -76,12 +76,20 @@ export interface SecretsListParams {
 /** Тело создания (`POST /secrets`): значение на входе, наружу — метаданные. */
 export interface SecretCreateInput {
   name: string
+  /** Необязательное описание записи (PROP-145, шаг 2c, до 500 символов). */
+  description?: string
   scope: VaultSecretScope
   /** Обязателен для `scope: 'project'` (иначе 400 `PROJECT_REQUIRED`). */
   project_id?: string
   kind: VaultSecretKind
   /** Значение секрета — write-only, в ответ не попадает. */
   value: string
+  /**
+   * Refresh-токен OAuth (`kind: 'oauth2'`) — **отдельное** поле тела
+   * (PROP-145): сервер шифрует его в том же материале (`refreshEnc`), наружу
+   * приходит только признак `hasRefresh`.
+   */
+  refresh_value?: string
   /** Параметры использования (для `token` — `header`/`prefix`); значения нет. */
   kind_spec?: VaultSecretKindSpec
   expires_at?: string
@@ -95,6 +103,8 @@ export interface SecretCreateInput {
  */
 export interface SecretPatchInput {
   name?: string
+  /** Описание записи; `''` — удалить описание (PROP-145, шаг 2c). */
+  description?: string
   kind_spec?: VaultSecretKindSpec
   expires_at?: string
 }
@@ -125,7 +135,7 @@ export const secretsApi = {
     })
   },
 
-  /** `PATCH /secrets/:id` — имя, параметры использования и срок (без значения). */
+  /** `PATCH /secrets/:id` — имя, описание, параметры использования и срок (без значения). */
   async patchSecret(
     ref: VaultSecretScopeRef,
     id: string,
@@ -137,15 +147,29 @@ export const secretsApi = {
     )
   },
 
-  /** `POST /secrets/:id/rotate` — замена значения (материал перешифрован). */
+  /**
+   * `POST /secrets/:id/rotate` — замена значения (материал перешифрован).
+   *
+   * `refreshValue` — новый refresh-токен OAuth (PROP-145): уходит отдельным
+   * полем `refresh_value`, не задан — refresh-токен записи не меняется.
+   */
   async rotateSecret(
     ref: VaultSecretScopeRef,
     id: string,
     value: string,
+    refreshValue?: string,
   ): Promise<VaultSecretMeta> {
     return fetchJSON<VaultSecretMeta>(
       `${BASE_URL}/secrets/${encodeURIComponent(id)}/rotate?${secretsScopeQuery(ref)}`,
-      { method: 'POST', body: JSON.stringify({ value }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          value,
+          ...(refreshValue !== undefined && refreshValue !== ''
+            ? { refresh_value: refreshValue }
+            : {}),
+        }),
+      },
     )
   },
 

@@ -58,6 +58,13 @@ export const VAULT_SECRET_SCHEMA_VERSION = 1;
 /** Префикс необратимого материала `kind: 'hash'` (`hash:sha256:<hex>`). */
 export const VAULT_HASH_PREFIX = 'hash:sha256:';
 
+/**
+ * Максимальная длина описания записи (PROP-145, шаг 2c): описание
+ * человекочитаемое, наружу отдаётся вместе с метаданными и участвует в поиске
+ * по списку. Ограничение одно на все слои (shared/HTTP/хранилища/UI).
+ */
+export const VAULT_SECRET_DESCRIPTION_MAX = 500;
+
 /** Заголовок по умолчанию для `kind: 'token'` (PROP-145, GitVerse достаточно). */
 export const DEFAULT_TOKEN_HEADER = 'Authorization';
 
@@ -90,6 +97,12 @@ export interface VaultSecretKindSpec {
   scopes?: string[];
   /** Имя пользователя (`basic`); пароль — в материале. */
   username?: string;
+  /**
+   * Публичный ключ пары (`keypair`, PROP-145) — PEM-материал **без приватной
+   * части**. Публичный ключ секретом не является, поэтому живёт в параметрах
+   * использования, а не в материале; приватный — в `material`.
+   */
+  publicKey?: string;
 }
 
 /**
@@ -102,6 +115,12 @@ export interface VaultSecret {
   id: string;
   /** Человекочитаемое имя, уникальное **в скоупе**. */
   name: string;
+  /**
+   * Необязательное описание записи (PROP-145, до
+   * `VAULT_SECRET_DESCRIPTION_MAX` символов) — подсказка человеку, для чего
+   * секрет; в поиске по списку участвует наравне с именем.
+   */
+  description?: string;
   scope: VaultSecretScope;
   /** Для `scope: 'project'` — обязателен; для `instance` — всегда `null`. */
   projectId: string | null;
@@ -130,6 +149,8 @@ export interface VaultSecret {
 export interface VaultSecretMeta {
   id: string;
   name: string;
+  /** Описание записи (PROP-145); не задано — описания нет. */
+  description?: string;
   scope: VaultSecretScope;
   projectId: string | null;
   kind: VaultSecretKind;
@@ -241,6 +262,20 @@ export function resolveTokenHeader(spec?: VaultSecretKindSpec): {
   };
 }
 
+/**
+ * Нормализация описания записи (PROP-145): по краям обрезается, пустая строка —
+ * «описания нет» (`undefined`, а не `''`). Длину проверяет слой хранения
+ * (`validateVaultDescription` в core) — здесь только форма значения, чтобы
+ * файловая, in-memory и SQL-реализации отдавали одно и то же.
+ */
+export function normalizeVaultDescription(value?: string | null): string | undefined {
+  // Не-строка (испорченный/чужой persisted-файл) — «описания нет»: чтение не
+  // должно падать из-за метаданных, а запись секрета не теряется.
+  if (typeof value !== 'string') return undefined;
+  const text = value.trim();
+  return text === '' ? undefined : text;
+}
+
 /** Копия `kindSpec` (запись не должна делиться ссылками с вызывающим кодом). */
 export function cloneVaultKindSpec(spec?: VaultSecretKindSpec): VaultSecretKindSpec | undefined {
   if (!spec) return undefined;
@@ -250,6 +285,7 @@ export function cloneVaultKindSpec(spec?: VaultSecretKindSpec): VaultSecretKindS
   if (spec.provider !== undefined) copy.provider = spec.provider;
   if (spec.scopes !== undefined) copy.scopes = [...spec.scopes];
   if (spec.username !== undefined) copy.username = spec.username;
+  if (spec.publicKey !== undefined) copy.publicKey = spec.publicKey;
   return copy;
 }
 
@@ -285,9 +321,11 @@ export function verifyVaultHashMaterial(material: string, plaintext: string): bo
  */
 export function toVaultSecretMeta(secret: VaultSecret): VaultSecretMeta {
   const kindSpec = cloneVaultKindSpec(secret.kindSpec);
+  const description = normalizeVaultDescription(secret.description);
   return {
     id: secret.id,
     name: secret.name,
+    ...(description !== undefined ? { description } : {}),
     scope: secret.scope,
     projectId: secret.projectId,
     kind: secret.kind,

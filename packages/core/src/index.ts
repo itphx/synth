@@ -1696,6 +1696,8 @@ export {
   // переиспользует PG-драйвер (`packages/storage-postgres/src/ports/vault-secrets.ts`),
   // чтобы правила валидации/скоупа/ротации не дублировались в двух местах.
   validateVaultMaterial,
+  // PROP-145 (шаг 2c): нормализация и лимит описания записи (500 символов).
+  validateVaultDescription,
   assertVaultPatchMutable,
   resolveVaultScopeRef,
   resolveVaultScopeId,

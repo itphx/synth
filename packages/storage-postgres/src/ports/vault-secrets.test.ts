@@ -33,6 +33,7 @@ function fullSecret(over: Partial<VaultSecret> = {}): VaultSecret {
   return {
     id: 'sec_1',
     name: 'gitverse-pat',
+    description: 'PAT для GitVerse: чтение репозиториев',
     scope: 'instance',
     projectId: null,
     kind: 'oauth2',
@@ -89,6 +90,7 @@ describe('rowToVaultSecret (строка → запись)', () => {
       scope_id: 'prj_1',
       id: 'sec_1',
       name: 'gitverse-pat',
+      description: 'PAT для GitVerse: чтение репозиториев',
       kind: 'token',
       material: 'enc:v1:AAAA',
       refresh_enc: 'enc:v1:BBBB',
@@ -104,6 +106,7 @@ describe('rowToVaultSecret (строка → запись)', () => {
     expect(rowToVaultSecret(row)).toEqual({
       id: 'sec_1',
       name: 'gitverse-pat',
+      description: 'PAT для GitVerse: чтение репозиториев',
       scope: 'project',
       projectId: 'prj_1',
       kind: 'token',
@@ -125,6 +128,7 @@ describe('rowToVaultSecret (строка → запись)', () => {
       scope_id: '',
       id: 'sec_2',
       name: 'svc-key',
+      description: null,
       kind: 'hash',
       material: 'hash:sha256:abc',
       refresh_enc: null,
@@ -139,6 +143,7 @@ describe('rowToVaultSecret (строка → запись)', () => {
 
     expect(record.projectId).toBeNull();
     expect(record.createdBy).toBeNull();
+    expect('description' in record).toBe(false);
     expect('refreshEnc' in record).toBe(false);
     expect('kindSpec' in record).toBe(false);
     expect('expiresAt' in record).toBe(false);
@@ -175,6 +180,16 @@ describe('rowToVaultSecret (строка → запись)', () => {
     const record = rowToVaultSecret({ ...vaultSecretToRow(minimalSecret()), expires_at: '2027-01-01' });
     expect(record.expiresAt).toBe('2027-01-01');
   });
+
+  it('описание нормализуется: края обрезаются, пустая строка — поля нет', () => {
+    const base = vaultSecretToRow(minimalSecret());
+    expect(
+      rowToVaultSecret({ ...base, description: '  для вебхука  ' }).description,
+    ).toBe('для вебхука');
+    // Пустое/пробельное описание — «описания нет» (паритет с файловой и memory).
+    expect('description' in rowToVaultSecret({ ...base, description: '' })).toBe(false);
+    expect('description' in rowToVaultSecret({ ...base, description: '   ' })).toBe(false);
+  });
 });
 
 describe('vaultSecretToRow (запись → строка)', () => {
@@ -185,6 +200,7 @@ describe('vaultSecretToRow (запись → строка)', () => {
       scope_id: 'prj_9',
       id: 'sec_2',
       name: 'svc-key',
+      description: null,
       kind: 'hash',
       material: 'hash:sha256:abc',
       refresh_enc: null,
@@ -248,6 +264,12 @@ describe('round-trip row ⇄ запись не теряет поля', () => {
 
   it('пустая kindSpec и пустой expiresAt переживают round-trip как есть', () => {
     const secret = minimalSecret({ kindSpec: {}, expiresAt: '' });
+    expect(rowToVaultSecret(vaultSecretToRow(secret))).toEqual(secret);
+  });
+
+  it('описание (PROP-145 шаг 2c) переживает round-trip', () => {
+    const secret = minimalSecret({ description: 'service-key для CI' });
+    expect(vaultSecretToRow(secret).description).toBe('service-key для CI');
     expect(rowToVaultSecret(vaultSecretToRow(secret))).toEqual(secret);
   });
 });

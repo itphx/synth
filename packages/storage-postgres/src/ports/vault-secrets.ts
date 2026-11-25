@@ -18,6 +18,7 @@
  * **Правила модели — из общих хелперов core** (`storage/vault-secret-store.ts`),
  * чтобы файловая, in-memory и SQL-реализации не расходились:
  * `validateVaultMaterial` (согласованность `kind` и материала),
+ * `validateVaultDescription` (нормализация и лимит описания — PROP-145 шаг 2c),
  * `assertVaultPatchMutable` (`kind`/скоуп неизменяемы), `resolveVaultScopeRef`
  * (instance ⇒ без проекта, project ⇒ проект обязателен), `sortSecrets`/
  * `sortSecretsAcrossScopes`/`matchesVaultFilter` (порядок в скоупе и между
@@ -52,6 +53,7 @@ import {
   cloneVaultKindSpec,
   generateId,
   isVaultHashMaterial,
+  normalizeVaultDescription,
   nowISO,
   toVaultSecretMeta,
   VAULT_SECRET_ID_PREFIX,
@@ -75,6 +77,8 @@ export interface VaultSecretRow {
   scope_id: string;
   id: string;
   name: string;
+  /** PROP-145 (шаг 2c): необязательное описание (миграция 042). */
+  description: string | null;
   kind: string;
   material: string;
   refresh_enc: string | null;
@@ -131,6 +135,10 @@ export function rowToVaultSecret(row: VaultSecretRow): VaultSecret {
   if (row.refresh_enc !== null && row.refresh_enc !== undefined) {
     secret.refreshEnc = row.refresh_enc;
   }
+  // `NULL` → поля нет (паритет с файловой и in-memory реализациями, где
+  // описание просто отсутствует; пустое описание не хранится — нормализация).
+  const description = normalizeVaultDescription(row.description);
+  if (description !== undefined) secret.description = description;
   if (kindSpec !== undefined) secret.kindSpec = kindSpec;
   const expiresAt = toIso(row.expires_at);
   if (expiresAt !== undefined) secret.expiresAt = expiresAt;
@@ -152,6 +160,7 @@ export function vaultSecretToRow(secret: VaultSecret): VaultSecretRow {
     scope_id: scopeId,
     id: secret.id,
     name: secret.name,
+    description: secret.description ?? null,
     kind: secret.kind,
     material: secret.material,
     refresh_enc: secret.refreshEnc ?? null,
@@ -180,6 +189,7 @@ const INSERT_COLUMNS = [
   'scope_id',
   'id',
   'name',
+  'description',
   'kind',
   'material',
   'refresh_enc',
@@ -341,9 +351,12 @@ export class PostgresVaultSecretRepository implements VaultSecretRepository {
         : null;
     const kindSpec = cloneVaultKindSpec(input.kindSpec);
     const now = nowISO();
+    // PROP-145 (шаг 2c): описание — необязательные метаданные записи.
+    const description = core.validateVaultDescription(input.description);
     const secret: VaultSecret = {
       id,
       name,
+      ...(description !== undefined ? { description } : {}),
       scope: scopeKind,
       projectId: scopeKind === 'instance' ? null : scopeId,
       kind: input.kind,
@@ -446,6 +459,11 @@ export class PostgresVaultSecretRepository implements VaultSecretRepository {
     }
     if (patch.kindSpec !== undefined) {
       set('kind_spec', jsonbParam(cloneVaultKindSpec(patch.kindSpec)), '::jsonb');
+    }
+    if (patch.description !== undefined) {
+      // Пустая строка — удалить описание (PROP-145, шаг 2c); длина — общим
+      // хелпером core (то же сообщение/код, что у файловой и in-memory).
+      set('description', core.validateVaultDescription(patch.description) ?? null);
     }
     if (patch.expiresAt !== undefined) {
       set('expires_at', patch.expiresAt === '' ? null : patch.expiresAt);

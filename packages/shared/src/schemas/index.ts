@@ -22,6 +22,7 @@ import {
   MARKDOWN_LIMITS,
   TODO_STATUSES,
   TODO_PRIORITIES,
+  VAULT_SECRET_DESCRIPTION_MAX,
   VAULT_SECRET_KINDS,
   VAULT_SECRET_SCOPES,
 } from '../types/index.js';
@@ -1722,10 +1723,12 @@ export type ProjectInvariantsUpdateRequest = z.infer<typeof projectInvariantsUpd
 
 /**
  * Параметры использования секрета (**без значения**): `token` — `header`/`prefix`,
- * `oauth2` — `provider`/`scopes`, `basic` — `username`.
+ * `oauth2` — `provider`/`scopes`, `basic` — `username`, `keypair` — `publicKey`
+ * (PROP-145).
  *
  * Набор полей повторяет модель `VaultSecretKindSpec`; значение секрета сюда
- * попасть не может по конструкции — для него нет поля.
+ * попасть не может по конструкции — для него нет поля. Публичный ключ пары
+ * (`publicKey`) — не секрет, поэтому живёт здесь; приватный — в материале.
  */
 export const vaultSecretKindSpecSchema = z
   .object({
@@ -1734,6 +1737,8 @@ export const vaultSecretKindSpecSchema = z
     provider: z.string().max(200).optional(),
     scopes: z.array(z.string().max(200)).max(50).optional(),
     username: z.string().max(200).optional(),
+    // PEM публичного ключа: RSA-4096 — это единицы килобайт, потолок с запасом.
+    publicKey: z.string().max(16_384).optional(),
   })
   .strict();
 
@@ -1744,35 +1749,49 @@ export const vaultSecretKindSpecSchema = z
  * семантику кодов (`PROJECT_REQUIRED`/`SCOPE_MISMATCH`) даёт роут — схема
  * проверяет только форму. Для `kind: 'hash'` в `value` — исходное значение:
  * слой хранения хеширует его (`hash:sha256:…`), раскрытию оно не подлежит.
+ *
+ * `refresh_value` — refresh-токен OAuth (`kind: 'oauth2'`), PROP-145: он
+ * приходит **отдельным полем** (а не склейкой в `value`), хранится в том же
+ * материале (`refreshEnc`) и наружу не отдаётся.
  */
 export const vaultSecretCreateSchema = z
   .object({
     name: z.string().min(1).max(200),
+    // PROP-145 (шаг 2c): необязательное описание; пустая строка — «описания нет».
+    description: z.string().max(VAULT_SECRET_DESCRIPTION_MAX).optional(),
     scope: z.enum(VAULT_SECRET_SCOPES),
     project_id: z.string().min(1).optional(),
     kind: z.enum(VAULT_SECRET_KINDS),
     value: z.string().min(1),
+    refresh_value: z.string().min(1).optional(),
     kind_spec: vaultSecretKindSpecSchema.optional(),
     expires_at: z.string().min(1).max(100).optional(),
   })
   .strict();
 
 /**
- * Тело `PATCH /api/v2/secrets/:id`: только метаданные (имя, параметры
+ * Тело `PATCH /api/v2/secrets/:id`: только метаданные (имя, описание, параметры
  * использования, срок). Значение меняется отдельным маршрутом `rotate`.
  */
 export const vaultSecretUpdateSchema = z
   .object({
     name: z.string().min(1).max(200).optional(),
+    // PROP-145 (шаг 2c): `''` — удалить описание (как `expires_at` для срока).
+    description: z.string().max(VAULT_SECRET_DESCRIPTION_MAX).optional(),
     kind_spec: vaultSecretKindSpecSchema.optional(),
     expires_at: z.string().min(1).max(100).optional(),
   })
   .strict();
 
-/** Тело `POST /api/v2/secrets/:id/rotate`: новое **значение** (материал заменяется). */
+/**
+ * Тело `POST /api/v2/secrets/:id/rotate`: новое **значение** (материал
+ * заменяется). `refresh_value` — тот же отдельный refresh-токен OAuth, что и
+ * при создании (PROP-145); не задан — refresh-токен записи не меняется.
+ */
 export const vaultSecretRotateSchema = z
   .object({
     value: z.string().min(1),
+    refresh_value: z.string().min(1).optional(),
   })
   .strict();
 

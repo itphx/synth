@@ -1,13 +1,30 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { VaultSecretMeta, VaultSecretScopeRef } from '@itphx/synth-shared'
-import type { SecretCreateInput } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
+import {
+  buildSecretCreateInput,
+  type SecretFormValues,
+  type SecretValuePayload,
+} from '@/lib/vault/secretValidation'
 import { useNotification } from '@/hooks/useNotification'
 import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
+import { TextField } from '@/components/ui/settings'
 import { secretsErrorMessage, secretsScopeKey, useSecretsStore } from '@/stores/secretsStore'
 import { SecretCard } from './SecretCard'
-import { SecretForm, type SecretFormValues } from './SecretForm'
+import { SecretForm } from './SecretForm'
+
+/**
+ * Клиентский фильтр списка (PROP-145, шаг 2c): поиск идёт по **имени и
+ * описанию** — так секрет находится по смыслу («для чего он»), а не только по
+ * точному имени. Регистр и края не важны; пустой запрос ничего не отсеивает.
+ */
+export function matchesSecretQuery(secret: VaultSecretMeta, query: string): boolean {
+  const needle = query.trim().toLowerCase()
+  if (needle === '') return true
+  if (secret.name.toLowerCase().includes(needle)) return true
+  return (secret.description ?? '').toLowerCase().includes(needle)
+}
 
 export interface SecretsListProps {
   /** Адрес скоупа: `instance` либо проект (мутации адресуются им же). */
@@ -54,6 +71,8 @@ export function SecretsList({
   const [creating, setCreating] = useState(false)
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
+  /** Поиск по имени и описанию (клиентский: список уже прочитан целиком). */
+  const [query, setQuery] = useState('')
 
   // Ссылки потребителей: нужны и для показа, и для блокировки удаления.
   // Перечитываются при смене состава списка и после мутаций (`revision`).
@@ -65,18 +84,10 @@ export function SecretsList({
   }, [ids, scopeKey, revision, fetchRefs])
 
   const handleCreate = (values: SecretFormValues) => {
-    const input: SecretCreateInput = {
-      name: values.name,
-      scope: scope.scope,
-      // `instance` с `project_id` сервер отвергает (`SCOPE_MISMATCH`) — не шлём.
-      ...(scope.scope === 'project' ? { project_id: scope.projectId ?? '' } : {}),
-      kind: values.kind,
-      value: values.value,
-      ...(values.kind === 'token'
-        ? { kind_spec: { header: values.header, prefix: values.prefix } }
-        : {}),
-      ...(values.expiresAt.trim() ? { expires_at: values.expiresAt.trim() } : {}),
-    }
+    // Значение собирается по виду записи (PROP-145): `basic` — `login:password`,
+    // `oauth2` — access token + отдельное поле `refresh_value`. Сборка тела одна
+    // на все точки создания (`buildSecretCreateInput`).
+    const input = buildSecretCreateInput(scope.scope, scope.projectId ?? null, values)
     setSaving(true)
     setFormError(null)
     void createSecret(input)
@@ -94,8 +105,8 @@ export function SecretsList({
     notify({ text: t('secrets.patched'), type: 'success', category: 'system' })
   }
 
-  const handleRotate = async (item: VaultSecretMeta, value: string) => {
-    await rotateSecret(scope, item.id, value)
+  const handleRotate = async (item: VaultSecretMeta, payload: SecretValuePayload) => {
+    await rotateSecret(scope, item.id, payload.value, payload.refreshValue)
     notify({ text: t('secrets.rotated'), type: 'success', category: 'system' })
   }
 
@@ -103,6 +114,12 @@ export function SecretsList({
     await deleteSecret(scope, item.id)
     notify({ text: t('secrets.deleted'), type: 'success', category: 'system' })
   }
+
+  const allItems = useMemo(() => items ?? [], [items])
+  const visibleItems = useMemo(
+    () => allItems.filter((item) => matchesSecretQuery(item, query)),
+    [allItems, query],
+  )
 
   return (
     <div className="space-y-2 min-w-0" data-testid={testIdPrefix}>
@@ -120,6 +137,18 @@ export function SecretsList({
             {creating ? t('common.cancel') : t('secrets.create')}
           </Button>
         </div>
+      )}
+
+      {/* Поиск — по имени и описанию (PROP-145, шаг 2с): поле есть всегда,
+          когда есть что искать (иначе оно только загромождает пустой блок). */}
+      {(allItems.length > 0 || query !== '') && (
+        <TextField
+          aria-label={t('secrets.search')}
+          placeholder={t('secrets.searchPlaceholder')}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          data-testid="secrets-search"
+        />
       )}
 
       {creating && canWrite && (
@@ -150,7 +179,7 @@ export function SecretsList({
         <div className="py-3 text-center text-xs text-muted-foreground">{t('common.loading')}</div>
       )}
 
-      {items !== null && items.length === 0 && !creating && (
+      {items !== null && allItems.length === 0 && !creating && (
         <div
           className="flex flex-col items-center gap-1 py-4 text-center text-muted-foreground"
           data-testid={`${testIdPrefix}-empty`}
@@ -160,16 +189,26 @@ export function SecretsList({
         </div>
       )}
 
-      {items !== null && items.length > 0 && (
+      {/* Ничего не нашлось по запросу — это не «секретов нет». */}
+      {items !== null && allItems.length > 0 && visibleItems.length === 0 && (
+        <div
+          className="py-3 text-center text-xs text-muted-foreground"
+          data-testid={`${testIdPrefix}-no-matches`}
+        >
+          {t('secrets.searchEmpty')}
+        </div>
+      )}
+
+      {items !== null && visibleItems.length > 0 && (
         <div className="space-y-2 min-w-0" data-testid={`${testIdPrefix}-items`}>
-          {items.map((item) => (
+          {visibleItems.map((item) => (
             <SecretCard
               key={item.id}
               secret={item}
               refs={refs[item.id] ?? []}
               canWrite={canWrite}
               onPatch={(patch) => handlePatch(item, patch)}
-              onRotate={(value) => handleRotate(item, value)}
+              onRotate={(payload) => handleRotate(item, payload)}
               onDelete={() => handleDelete(item)}
               testIdPrefix={testIdPrefix}
             />

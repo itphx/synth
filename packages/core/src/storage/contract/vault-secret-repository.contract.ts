@@ -222,6 +222,42 @@ export function describeVaultSecretRepository(
       expect(await repo.verify(INSTANCE, created.id, `${TOKEN}x`)).toBe(false);
     });
 
+    it('описание: создаётся и нормализуется; правится; пустая строка — удаляет; лимит 500', async () => {
+      const { repo } = await make();
+
+      // Края обрезаются: описание — человекочитаемый текст, а не «значимые» пробелы.
+      const created = await repo.create(input({ description: '  PAT для GitVerse  ' }));
+      expect(created.description).toBe('PAT для GitVerse');
+      expect((await repo.get(INSTANCE, created.id))?.description).toBe('PAT для GitVerse');
+      expect((await repo.list(INSTANCE))[0]!.description).toBe('PAT для GitVerse');
+
+      // Правка метаданных (значение при этом не меняется).
+      const updated = await repo.update(INSTANCE, created.id, { description: 'для CI' });
+      expect(updated?.description).toBe('для CI');
+      expect(await repo.reveal(INSTANCE, created.id)).toBe(TOKEN);
+
+      // Пустая строка — «описания нет»: поля не остаётся вовсе.
+      const cleared = await repo.update(INSTANCE, created.id, { description: '' });
+      expect('description' in (cleared ?? {})).toBe(false);
+
+      // Не задано при создании — поля нет (паритет всех реализаций).
+      const plain = await repo.create(input({ name: 'no-description' }));
+      expect('description' in plain).toBe(false);
+
+      // Лимит длины — 500 символов включительно (PROP-145).
+      const edge = await repo.create(input({ name: 'edge', description: 'x'.repeat(500) }));
+      expect(edge.description).toHaveLength(500);
+      await expectCode(
+        repo.create(input({ name: 'too-long', description: 'x'.repeat(501) })),
+        'invalid',
+      );
+      await expectCode(repo.update(INSTANCE, plain.id, { description: 'x'.repeat(501) }), 'invalid');
+      // Текст ошибки не содержит значения секрета.
+      await expect(
+        repo.update(INSTANCE, plain.id, { description: 'x'.repeat(501) }),
+      ).rejects.not.toThrow(TOKEN);
+    });
+
     it('update меняет значение и имя; смена kind запрещена', async () => {
       const { repo } = await make();
       const created = await repo.create(input());

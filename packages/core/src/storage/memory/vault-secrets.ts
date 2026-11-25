@@ -55,6 +55,7 @@ import {
   resolveVaultScopeRef,
   sortSecrets,
   sortSecretsAcrossScopes,
+  validateVaultDescription,
   validateVaultMaterial,
 } from '../vault-secret-store.js';
 
@@ -110,9 +111,13 @@ export class MemoryVaultSecretRepository implements VaultSecretRepository {
 
     const now = nowISO();
     const kindSpec = cloneVaultKindSpec(input.kindSpec);
+    // PROP-145 (шаг 2c): описание — необязательные метаданные (та же проверка
+    // длины, что у файловой и SQL-реализаций).
+    const description = validateVaultDescription(input.description);
     const secret: VaultSecret = {
       id,
       name,
+      ...(description !== undefined ? { description } : {}),
       scope: scope.scope,
       projectId: scope.projectId,
       kind: input.kind,
@@ -181,6 +186,13 @@ export class MemoryVaultSecretRepository implements VaultSecretRepository {
     }
     if (patch.kindSpec !== undefined) {
       secret.kindSpec = cloneVaultKindSpec(patch.kindSpec);
+      changed = true;
+    }
+    if (patch.description !== undefined) {
+      // Пустая строка — удалить описание (PROP-145, шаг 2c).
+      const description = validateVaultDescription(patch.description);
+      if (description === undefined) delete secret.description;
+      else secret.description = description;
       changed = true;
     }
     if (patch.expiresAt !== undefined) {

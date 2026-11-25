@@ -292,7 +292,10 @@
   внешние доступы (`ExternalCredentialStore.rotateMasterKey`) и signing-секреты подписок
   исходящих webhooks (`WebhookStore.rotateMasterKey`) — общий preflight всех трёх ДО
   первой записи, затем запись и перезапись `master.key`; ключи с passphrase — через
-  askpass (`git/ssh-env.ts`), наружу — `sshkey.env_failed`.
+  askpass (`git/ssh-env.ts`), наружу — `sshkey.env_failed`. При `storage.backend=postgres`
+  `synth doctor` отдаёт `warn` про **файловый** источник ключа: в контейнере файл
+  эфемерен (рестарт пода создаст новый `master.key` и старые записи не прочтутся) —
+  переживает рестарт только `SYNTH_SECRET_KEY`/`security.secretKey`.
 - План — в `project.plan`, todo — в `session.todos`; состояние менять только
   тулами `plan_*`/`todo_*`, не JSON-блоком в ответе модели (ADR-039).
 - Ошибки LLM — через `classifyLlmError`/`isLlmErrorRecoverable`
@@ -3207,9 +3210,10 @@
   хранилища — `ExternalCredentialStore`, контракт — `storage/contract/external-credential-repository.contract.ts`);
   `VaultSecretRepository` — единый слой секретов (vault; PROP-145: `StorageContext.secrets`, скоуп
   `instance|project` — **в ключе** `(scope, scopeId, id)`, наружу только `VaultSecretMeta` с маской,
+  необязательное `description` (до 500 — `VAULT_SECRET_DESCRIPTION_MAX`, `''` в PATCH — удалить; метаданные, не материал),
   `hash`-материал необратим; файловый шардинг по скоупу — `{dataDir}/vault/{instance.json,project/<id>.json}`
   (`storage/vault-secret-store.ts`, общие хелперы валидации/скоупа/ротации экспортируются оттуда же),
-  в-памяти — `storage/memory/vault-secrets.ts`, PG — таблица `vault_secrets` (миграция 041,
+  в-памяти — `storage/memory/vault-secrets.ts`, PG — таблица `vault_secrets` (миграции 041, `042-vault-secret-description`,
   `packages/storage-postgres/src/ports/vault-secrets.ts`); контракт —
   `storage/contract/vault-secret-repository.contract.ts`; ротация мастер-ключа
   (`POST /secrets/rotate-master-key`, только `ADMIN`) сбрасывает процесс-глобальный кэш ключа, и все

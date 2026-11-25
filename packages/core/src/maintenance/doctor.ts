@@ -239,6 +239,20 @@ async function _checkMasterKey(opts: DoctorOptions): Promise<DoctorCheck> {
         hint: 'восстановите secrets/master.key или задайте SYNTH_SECRET_KEY',
       };
     }
+    // PROP-145 (шаг 2c): при сетевом хранилище (`storage.backend=postgres`)
+    // файл ключа лежит в каталоге данных, который в контейнере обычно эфемерен:
+    // после рестарта pod создаст новый `master.key`, и все записи (vault,
+    // SSH-ключи, внешние доступы, вебхуки, БД) станут нерасшифровываемыми.
+    // Для файлового backend тот же файл — штатный источник: поведение не
+    // меняется (`ok`).
+    if (opts.storageBackend === 'postgres') {
+      return {
+        ...base,
+        status: 'warn',
+        detail: `источник: ${source}`,
+        hint: 'задайте SYNTH_SECRET_KEY/security.secretKey: файл в контейнере эфемерен, при рестарте под создаст новый ключ',
+      };
+    }
   }
 
   return { ...base, status: 'ok', detail: `источник: ${source}` };

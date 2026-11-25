@@ -37,6 +37,8 @@ const mocks = vi.hoisted(() => ({
   updateProject: vi.fn(),
   getExecutionProfiles: vi.fn(),
   getWorkspaceRoot: vi.fn(),
+  // PROP-145: подписи ссылок на секреты читаются стором из `GET /secrets`.
+  listSecrets: vi.fn(),
   notify: vi.fn(),
 }))
 
@@ -53,6 +55,7 @@ vi.mock('@/components/ui/popover', async () => {
   return { Popover: Passthrough, PopoverTrigger: Passthrough, PopoverContent: Passthrough }
 })
 
+import type { VaultSecretMeta } from '@itphx/synth-shared'
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -61,6 +64,7 @@ import { useSessionsStore } from '@/stores/sessionsStore'
 import { useProjectsStore } from '@/stores/projectsStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useMcpStore } from '@/stores/mcpStore'
+import { useSecretsStore } from '@/stores/secretsStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { useEntityEditStore } from '@/stores/entityEditStore'
 
@@ -93,6 +97,24 @@ const REGISTRY = [
   { id: 'e-srvB', name: 'srvB', origin: 'instance', scopeId: null, trust: 'community', config: { type: 'http', url: 'http://y' } },
   { id: 'e-prj', name: 'prj', origin: 'project', scopeId: 'p1', trust: 'community', config: { type: 'http', url: 'http://z' } },
 ]
+
+/**
+ * PROP-145: метаданные секрета vault — то, на что ссылается запись реестра.
+ * Значения секрета в метаданных нет и быть не может — только имя и вид.
+ */
+const SECRET_PROJECT: VaultSecretMeta = {
+  id: 'sec_prj',
+  name: 'project-token',
+  scope: 'project',
+  projectId: 'p1',
+  kind: 'basic',
+  mask: 'mask:bbbbbbbbbbbb',
+  hasRefresh: false,
+  revealable: true,
+  createdBy: 'u1',
+  createdAt: '',
+  updatedAt: '',
+}
 
 async function renderTab(): Promise<HTMLElement> {
   useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
@@ -151,6 +173,16 @@ beforeEach(() => {
     browserDefaultProfile: 'browser',
   })
   mocks.getWorkspaceRoot.mockResolvedValue({ root: '/ws', entries: [] })
+  // PROP-145: метаданные секретов проекта (значений тут нет по определению).
+  mocks.listSecrets.mockImplementation(
+    async (ref: { scope: string; projectId: string | null }) => ({
+      secrets: ref.scope === 'project' ? [SECRET_PROJECT] : [],
+      total: ref.scope === 'project' ? 1 : 0,
+      offset: 0,
+      limit: 50,
+      next_offset: null,
+    }),
+  )
 
   useUIStore.setState({
     activeCenterTabId: 'tab-1',
@@ -165,6 +197,9 @@ beforeEach(() => {
   // PROP-146: проектные записи правятся через стор реестра — состояние сбрасывается,
   // иначе снимок предыдущего теста перетекал бы в следующий.
   useMcpStore.setState({ registry: null, loading: false, error: null })
+  // PROP-145: подписи секретов читаются из общего стора — снимок сбрасывается,
+  // иначе запроса к `listSecrets` в следующем тесте не было бы.
+  useSecretsStore.setState({ items: {}, refs: {}, loading: {}, error: {}, revision: 0 })
 })
 
 afterEach(async () => {
@@ -432,6 +467,130 @@ describe('ProjectTab — источник MCP-сервера (PROP-125)', () => 
   })
 })
 
+// PROP-145: проектная запись реестра может ссылаться на секрет vault — в списке
+// видно только имя секрета (значения в UI нет), а форма отправляет ссылку
+// вместе со скоупом проекта.
+describe('ProjectTab — ссылки на секрет vault (PROP-145)', () => {
+  /** Реестр, где у проектной записи `prj` есть ссылка на секрет проекта. */
+  const registryWithSecret = () =>
+    REGISTRY.map((entry) =>
+      entry.name === 'prj'
+        ? {
+            ...entry,
+            config: {
+              ...entry.config,
+              auth: { kind: 'secret', secretId: SECRET_PROJECT.id, scope: 'project', projectId: 'p1' },
+            },
+          }
+        : entry,
+    )
+
+  /** Открыть форму правки проектной записи и вернуть её секцию. */
+  const openEditForm = async (container: HTMLElement): Promise<HTMLElement> => {
+    await clickEl(container.querySelector('[data-testid="project-mcp-prj-edit"]'))
+    await act(async () => {})
+    const nameInput = container.querySelector('input[placeholder="my-server"]') as HTMLInputElement
+    expect(nameInput, 'форма проектного сервера').toBeTruthy()
+    return nameInput.closest('section')!
+  }
+
+  const saveButton = (form: HTMLElement): HTMLButtonElement =>
+    [...form.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Save') as HTMLButtonElement
+
+  it('подпись «секрет: <имя>» в строке проектного сервера', async () => {
+    mocks.getMcpRegistry.mockResolvedValue({ entries: registryWithSecret() })
+    const container = await renderTab()
+    await act(async () => {})
+
+    // Метаданные читаются для скоупа самой ссылки — проекта.
+    expect(mocks.listSecrets).toHaveBeenCalledWith({ scope: 'project', projectId: 'p1' })
+    const label = container.querySelector('[data-testid="project-mcp-prj-secret"]')
+    expect(label, 'подпись секрета в строке сервера').not.toBeNull()
+    expect(label!.textContent).toBe(
+      enDict['mcp.auth.secretLabel'].replace('{name}', SECRET_PROJECT.name),
+    )
+    // Значение секрета в подписи появиться не может — только имя.
+    expect(container.innerHTML).not.toContain(SECRET_PROJECT.mask)
+    // У записи без ссылки подписи нет.
+    expect(container.querySelector('[data-testid="project-mcp-sys-secret"]')).toBeNull()
+  })
+
+  it('сохранение проектной формы уходит с проектной ссылкой на секрет', async () => {
+    const container = await renderTab()
+    const form = await openEditForm(container)
+
+    await selectOption(
+      form.querySelector('[data-testid="mcp-auth-kind"]') as HTMLElement,
+      enDict['mcp.auth.secret'],
+    )
+    // Список секретов проекта читается уже после выбора вида авторизации.
+    await act(async () => {})
+    const secretSelect = form.querySelector('[data-testid="mcp-auth-secret-select"]') as HTMLElement
+    expect(secretSelect, 'селектор секретов проекта').not.toBeNull()
+    await selectOption(secretSelect, SECRET_PROJECT.name)
+
+    await clickEl(saveButton(form))
+    await act(async () => {})
+
+    expect(mocks.updateMcpRegistryEntry).toHaveBeenCalledTimes(1)
+    const [id, patch] = mocks.updateMcpRegistryEntry.mock.calls[0]
+    expect(id).toBe('e-prj')
+    // Проектная запись: ссылка со скоупом проекта — без него сервер отклонил бы
+    // её как чужой скоуп (`MCP_SECRET_SCOPE_MISMATCH`).
+    expect(patch.config.auth).toEqual({
+      kind: 'secret',
+      secretId: SECRET_PROJECT.id,
+      scope: 'project',
+      projectId: 'p1',
+    })
+  })
+
+  it('MCP_SECRET_SCOPE_MISMATCH показывается понятным текстом', async () => {
+    // Ответ возможен при обходе формы (запрос мимо UI): машинный код переводится
+    // правилом стора, серверная строка до пользователя не доходит.
+    mocks.updateMcpRegistryEntry.mockRejectedValueOnce(
+      apiError(403, 'MCP_SECRET_SCOPE_MISMATCH', 'secret scope mismatch'),
+    )
+    const container = await renderTab()
+    const form = await openEditForm(container)
+    await clickEl(saveButton(form))
+    await act(async () => {})
+
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: enDict['projectTab.mcp.saveError'].replace(
+          '{error}',
+          enDict['mcp.auth.error.scopeMismatch'],
+        ),
+        type: 'error',
+      }),
+    )
+  })
+})
+
+// PROP-145: собственной модалки у секретов больше нет — блок панели проекта лишь
+// переключает правую панель на вкладку «Секреты» (там живёт список проекта).
+describe('ProjectTab — секреты проекта в правой панели (PROP-145)', () => {
+  it('кнопка блока секретов открывает вкладку «Секреты» и не создаёт модалку', async () => {
+    useUIStore.setState({ rightPanelTab: 'project' })
+    const container = await renderTab()
+
+    const block = container.querySelector('[data-testid="project-secrets-block"]')
+    expect(block, 'блок секретов в панели проекта').toBeTruthy()
+    expect(block!.textContent).toContain(enDict['projectTab.secrets.open'])
+    // Список секретов в панели проекта не рендерится — он в своей вкладке.
+    expect(container.querySelector('[data-testid="secrets-panel"]')).toBeNull()
+
+    await clickEl(container.querySelector('[data-testid="project-secrets-open"]'))
+
+    expect(useUIStore.getState().rightPanelTab).toBe('secrets')
+    // Модального окна секретов нет (ни в DOM, ни в портале).
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(document.querySelector('[data-testid="project-secrets-modal"]')).toBeNull()
+    expect(document.querySelector('[data-testid="secrets-modal"]')).toBeNull()
+  })
+})
+
 /** Установить значение в React-инпут (native setter + input event). */
 const setInputValue = async (el: HTMLInputElement, value: string) => {
   const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!
@@ -445,6 +604,22 @@ const clickEl = async (el: Element | null | undefined) => {
   expect(el, 'элемент для клика не найден').toBeTruthy()
   await act(async () => {
     ;(el as HTMLElement).click()
+  })
+}
+
+/** Открыть Base UI select и кликнуть опцию по подписи (опции рендерятся в portal). */
+const selectOption = async (trigger: HTMLElement, label: string): Promise<void> => {
+  expect(trigger, `триггер селекта для «${label}»`).toBeTruthy()
+  await act(async () => {
+    trigger.click()
+  })
+  const allOptions = [...document.body.querySelectorAll('[role="option"]')]
+  const option = allOptions.find((o) => o.textContent?.trim().startsWith(label)) as
+    | HTMLElement
+    | undefined
+  expect(option, `опция «${label}»`).toBeTruthy()
+  await act(async () => {
+    option!.click()
   })
 }
 

@@ -41,6 +41,8 @@ const mocks = vi.hoisted(() => ({
   resetMcpPolicy: vi.fn(),
   probeMcpServer: vi.fn(),
   checkEgress: vi.fn(),
+  // PROP-145: подписи ссылок на секреты читаются стором из `GET /secrets`.
+  listSecrets: vi.fn(),
   notify: vi.fn(),
 }))
 
@@ -50,6 +52,7 @@ vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
 }))
 
+import type { VaultSecretMeta } from '@itphx/synth-shared'
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { useUIStore } from '@/stores/useUIStore'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -57,6 +60,7 @@ import { dict as enDict } from '@/lib/i18n/messages/en'
 import { McpSettings } from './McpSettings'
 import { useMcpStore } from '@/stores/mcpStore'
 import { useAuthStore } from '@/stores/authStore'
+import { useSecretsStore } from '@/stores/secretsStore'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -106,6 +110,50 @@ const ENTRY_PROJECT = {
   enabledByDefault: false,
   createdAt: '',
   updatedAt: '',
+}
+
+/**
+ * PROP-145: метаданные секрета vault, на которые ссылается запись реестра.
+ * Значения секрета в метаданных нет и быть не может — только имя и вид.
+ */
+const SECRET_INSTANCE: VaultSecretMeta = {
+  id: 'sec_inst',
+  name: 'gitverse-token',
+  scope: 'instance',
+  projectId: null,
+  kind: 'token',
+  mask: 'mask:aaaaaaaaaaaa',
+  hasRefresh: false,
+  revealable: true,
+  createdBy: 'u1',
+  createdAt: '',
+  updatedAt: '',
+}
+
+/** PROP-145: instance-запись реестра со ссылкой на секрет vault. */
+const ENTRY_SECRET = {
+  ...ENTRY_COMMUNITY,
+  id: 'e-sec',
+  name: 'vaulted',
+  config: {
+    type: 'http',
+    url: 'http://v/mcp',
+    description: 'Vault-backed server',
+    auth: { kind: 'secret', secretId: 'sec_inst', scope: 'instance' },
+  },
+}
+
+/** Ответ сервера с машинным кодом отказа (`base.fetchJSON` кладёт код в `code`). */
+const apiError = (status: number, code: string, message = 'error'): Error =>
+  Object.assign(new Error(message), { status, code })
+
+/** Установить значение в React-инпут (native setter + input event). */
+async function setInputValue(el: HTMLInputElement, value: string): Promise<void> {
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!
+  await act(async () => {
+    setter.call(el, value)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
 }
 
 async function renderSettings(): Promise<HTMLElement> {
@@ -167,6 +215,13 @@ beforeEach(() => {
     addresses: ['93.184.216.34'],
     policy: { mode: 'deny', list: ['10.0.0.0/8'], exceptions: [] },
   })
+  // PROP-145: метаданные секретов скоупа (значений тут нет по определению).
+  mocks.listSecrets.mockImplementation(
+    async (ref: { scope: string; projectId: string | null }) => {
+      const secrets = ref.scope === 'project' ? [] : [SECRET_INSTANCE]
+      return { secrets, total: secrets.length, offset: 0, limit: 50, next_offset: null }
+    },
+  )
 
   useMcpStore.setState({
     registry: null,
@@ -181,6 +236,9 @@ beforeEach(() => {
     networkPolicyError: null,
   })
   useAuthStore.setState({ user: { id: 'u1', username: 'alice', roles: ['ADMIN'] } as never })
+  // PROP-145: подписи секретов читаются из общего стора — снимок предыдущего
+  // теста не должен перетекать в следующий (иначе запроса к `listSecrets` нет).
+  useSecretsStore.setState({ items: {}, refs: {}, loading: {}, error: {}, revision: 0 })
 })
 
 afterEach(async () => {
@@ -736,5 +794,136 @@ describe('McpSettings — каркас SettingsPanel (ADR-072)', () => {
     // Счётчик встречается ровно один раз — только в meta панели, а не в шапке секции.
     const matches = container.textContent?.match(/3 servers/g) ?? []
     expect(matches).toHaveLength(1)
+  })
+})
+
+// PROP-145: запись реестра может ссылаться на секрет vault — в списке видно
+// только имя секрета (значения в UI нет и быть не может), а форма отправляет
+// ссылку вместе со скоупом.
+describe('McpSettings — ссылка на секрет vault (PROP-145)', () => {
+  /** Открыть форму добавления записи реестра и вернуть её секцию. */
+  async function openAddForm(container: HTMLElement): Promise<HTMLElement> {
+    const add = container.querySelector('[data-testid="mcp-admin-add"]') as HTMLButtonElement
+    expect(add, 'кнопка добавления сервера').not.toBeNull()
+    await act(async () => {
+      add.click()
+    })
+    await act(async () => {})
+    const nameInput = container.querySelector('input[placeholder="my-server"]') as HTMLInputElement
+    expect(nameInput, 'форма записи реестра').toBeTruthy()
+    return nameInput.closest('section')!
+  }
+
+  const saveButton = (form: HTMLElement): HTMLButtonElement =>
+    [...form.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Save') as HTMLButtonElement
+
+  /** Выбрать вид авторизации «секрет vault» и сам секрет из прочитанного списка. */
+  async function pickSecret(form: HTMLElement, secretName: string): Promise<void> {
+    await selectOption(
+      form.querySelector('[data-testid="mcp-auth-kind"]') as HTMLElement,
+      enDict['mcp.auth.secret'],
+    )
+    // Список секретов читается лениво — уже после выбора вида авторизации.
+    await act(async () => {})
+    const select = form.querySelector('[data-testid="mcp-auth-secret-select"]') as HTMLElement
+    expect(select, 'селектор секретов').not.toBeNull()
+    await selectOption(select, secretName)
+  }
+
+  it('подпись «секрет: <имя>» — имя из метаданных listSecrets', async () => {
+    mocks.getMcpRegistry.mockResolvedValue({ entries: [ENTRY_SECRET] })
+    const container = await renderSettings()
+    await act(async () => {})
+
+    // Метаданные читаются лениво — только для скоупа видимой ссылки.
+    expect(mocks.listSecrets).toHaveBeenCalledWith({ scope: 'instance', projectId: null })
+    const label = container.querySelector('[data-testid="mcp-registry-vaulted-secret"]')
+    expect(label, 'подпись секрета в строке записи').not.toBeNull()
+    expect(label!.textContent).toBe(
+      enDict['mcp.auth.secretLabel'].replace('{name}', SECRET_INSTANCE.name),
+    )
+    // Значение секрета в подписи появиться не может — только имя.
+    expect(container.innerHTML).not.toContain(SECRET_INSTANCE.mask)
+  })
+
+  it('секрет недоступен в списке скоупа — подпись «секрет vault»', async () => {
+    // Секрет удалён (или нет прав на скоуп): имя неизвестно, но место подписи
+    // не должно оставаться пустым — нейтральный текст вместо имени.
+    mocks.getMcpRegistry.mockResolvedValue({ entries: [ENTRY_SECRET] })
+    mocks.listSecrets.mockResolvedValue({
+      secrets: [],
+      total: 0,
+      offset: 0,
+      limit: 50,
+      next_offset: null,
+    })
+    const container = await renderSettings()
+    await act(async () => {})
+
+    const label = container.querySelector('[data-testid="mcp-registry-vaulted-secret"]')!
+    expect(label.textContent).toBe(enDict['mcp.auth.secretUnknown'])
+  })
+
+  it('сохранение формы со ссылкой на секрет: scope instance, без projectId', async () => {
+    // Свежая запись в ответе: иначе стор добавил бы дубликат уже показанной.
+    mocks.addMcpRegistryEntry.mockResolvedValue({
+      ...ENTRY_SECRET,
+      trust: 'community',
+      origin: 'instance',
+      scopeId: null,
+      enabled: true,
+      enabledByDefault: false,
+      createdAt: '',
+      updatedAt: '',
+    })
+    const container = await renderSettings()
+    const form = await openAddForm(container)
+
+    await setInputValue(
+      form.querySelector('input[placeholder="my-server"]') as HTMLInputElement,
+      'vaulted',
+    )
+    await pickSecret(form, SECRET_INSTANCE.name)
+
+    await act(async () => {
+      saveButton(form).click()
+    })
+    await act(async () => {})
+
+    expect(mocks.addMcpRegistryEntry).toHaveBeenCalledTimes(1)
+    const input = mocks.addMcpRegistryEntry.mock.calls[0][0]
+    expect(input.name).toBe('vaulted')
+    // Запись инстанса: ссылка без проекта — `projectId` не уходит вовсе.
+    expect(input.config.auth).toEqual({
+      kind: 'secret',
+      secretId: SECRET_INSTANCE.id,
+      scope: 'instance',
+    })
+    expect(input).not.toHaveProperty('projectId')
+    expect(input.config).not.toHaveProperty('projectId')
+  })
+
+  it('MCP_SECRET_KIND_UNSUPPORTED показывается понятным текстом', async () => {
+    // Такой ответ возможен при обходе формы (секрет другого вида): машинный код
+    // переводится правилом стора, серверная строка до пользователя не доходит.
+    mocks.addMcpRegistryEntry.mockRejectedValueOnce(
+      apiError(422, 'MCP_SECRET_KIND_UNSUPPORTED', 'secret kind is not supported by connector'),
+    )
+    const container = await renderSettings()
+    const form = await openAddForm(container)
+
+    await setInputValue(
+      form.querySelector('input[placeholder="my-server"]') as HTMLInputElement,
+      'vaulted',
+    )
+    await pickSecret(form, SECRET_INSTANCE.name)
+
+    await act(async () => {
+      saveButton(form).click()
+    })
+    await act(async () => {})
+
+    expect(container.textContent).toContain(enDict['mcp.auth.error.kindUnsupported'])
+    expect(container.textContent).not.toContain('secret kind is not supported by connector')
   })
 })

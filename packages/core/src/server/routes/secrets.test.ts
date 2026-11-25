@@ -67,6 +67,8 @@ function projectRoleOf(c: Context, projectId: string): 'owner' | 'editor' | 'vie
 
 const SECRET_VALUE = 'ghp_ui-test-секрет-значение-do-not-leak';
 const ROTATED_VALUE = 'ghp_ui-test-новое-значение-after-rotate';
+const REFRESH_VALUE = 'refresh-ui-test-do-not-leak';
+const ROTATED_REFRESH_VALUE = 'refresh-ui-test-rotated-do-not-leak';
 
 describe('Secrets API (PROP-145 шаг 2b)', () => {
   let dataDir: string;
@@ -208,6 +210,79 @@ describe('Secrets API (PROP-145 шаг 2b)', () => {
     });
     expect(removed.status).toBe(204);
     expect((await req(app, `/api/v2/secrets/${meta.id}?scope=instance`)).status).toBe(404);
+  });
+
+  it('description: создаётся, отдаётся в meta, правится и удаляется пустой строкой', async () => {
+    const app = makeApp();
+
+    const created = await postJson(app, '/api/v2/secrets', {
+      name: 'with-description',
+      description: '  PAT для GitVerse: чтение репозиториев  ',
+      scope: 'instance',
+      kind: 'token',
+      value: SECRET_VALUE,
+    });
+    expect(created.status).toBe(201);
+    const createdText = await created.text();
+    // Значение в ответ не попадает, описание — попадает (это метаданные).
+    expect(createdText).not.toContain(SECRET_VALUE);
+    const meta = JSON.parse(createdText) as { id: string; description?: string };
+    expect(meta.description).toBe('PAT для GitVerse: чтение репозиториев');
+
+    // Список и одиночное чтение отдают то же описание.
+    const list = (await (await req(app, '/api/v2/secrets?scope=instance')).json()) as {
+      secrets: Array<{ id: string; description?: string }>;
+    };
+    expect(list.secrets.find((item) => item.id === meta.id)?.description).toBe(
+      'PAT для GitVerse: чтение репозиториев',
+    );
+    expect(
+      ((await (await req(app, `/api/v2/secrets/${meta.id}?scope=instance`)).json()) as {
+        description?: string;
+      }).description,
+    ).toBe('PAT для GitVerse: чтение репозиториев');
+
+    // PATCH меняет описание, значение не трогает.
+    const patched = await patchJson(app, `/api/v2/secrets/${meta.id}?scope=instance`, {
+      description: 'для CI',
+    });
+    expect(patched.status).toBe(200);
+    expect((await patched.json() as { description?: string }).description).toBe('для CI');
+    expect(await secrets.reveal({ scope: 'instance', projectId: null }, meta.id)).toBe(SECRET_VALUE);
+
+    // Пустая строка — удаление описания (как `expires_at` для срока).
+    const cleared = await patchJson(app, `/api/v2/secrets/${meta.id}?scope=instance`, {
+      description: '',
+    });
+    expect(cleared.status).toBe(200);
+    expect('description' in (await cleared.json() as Record<string, unknown>)).toBe(false);
+
+    // Без описания в теле — поля в ответе нет.
+    const plain = await postJson(app, '/api/v2/secrets', {
+      name: 'no-description', scope: 'instance', kind: 'token', value: SECRET_VALUE,
+    });
+    expect('description' in (await plain.json() as Record<string, unknown>)).toBe(false);
+
+    // Лимит 500 символов проверяется схемой → 400 VALIDATION_ERROR (не 500).
+    const tooLong = await postJson(app, '/api/v2/secrets', {
+      name: 'too-long',
+      description: 'x'.repeat(501),
+      scope: 'instance',
+      kind: 'token',
+      value: SECRET_VALUE,
+    });
+    expect(tooLong.status).toBe(400);
+    expect((await tooLong.json() as { error: { code: string } }).error.code)
+      .toBe('VALIDATION_ERROR');
+    // На границе (500) — создаётся.
+    const edge = await postJson(app, '/api/v2/secrets', {
+      name: 'edge',
+      description: 'y'.repeat(500),
+      scope: 'instance',
+      kind: 'token',
+      value: SECRET_VALUE,
+    });
+    expect(edge.status).toBe(201);
   });
 
   it('дубль имени в скоупе → 409 CONFLICT; пустое тело → 400', async () => {
@@ -402,6 +477,64 @@ describe('Secrets API (PROP-145 шаг 2b)', () => {
     // Проектный секрет не виден в instance-скоупе (скоуп — часть адреса).
     const asInstance = await req(app, `/api/v2/secrets/${meta.id}?scope=instance`);
     expect(asInstance.status).toBe(404);
+  });
+
+  // -------------------------------------------------------------------------
+  // Параметры использования по видам (PROP-145: UI «Секреты»)
+  // -------------------------------------------------------------------------
+
+  it('refresh_value: refresh-токен OAuth приходит отдельным полем (create/rotate)', async () => {
+    const app = makeApp();
+    const created = await (await postJson(app, '/api/v2/secrets', {
+      name: 'oauth-kc',
+      scope: 'instance',
+      kind: 'oauth2',
+      value: SECRET_VALUE,
+      refresh_value: REFRESH_VALUE,
+      kind_spec: { provider: 'keycloak', scopes: ['openid', 'email'] },
+    })).json() as { id: string; hasRefresh: boolean; kindSpec?: { provider?: string } };
+    expect(created.hasRefresh).toBe(true);
+    expect(created.kindSpec?.provider).toBe('keycloak');
+    expect(await secrets.revealRefresh({ scope: 'instance', projectId: null }, created.id)).toBe(
+      REFRESH_VALUE,
+    );
+
+    const rotated = await postJson(app, `/api/v2/secrets/${created.id}/rotate?scope=instance`, {
+      value: ROTATED_VALUE,
+      refresh_value: ROTATED_REFRESH_VALUE,
+    });
+    expect(rotated.status).toBe(200);
+    const rotatedText = await rotated.text();
+    expect(rotatedText).not.toContain(ROTATED_REFRESH_VALUE);
+    expect((JSON.parse(rotatedText) as { hasRefresh: boolean }).hasRefresh).toBe(true);
+    expect(await secrets.revealRefresh({ scope: 'instance', projectId: null }, created.id)).toBe(
+      ROTATED_REFRESH_VALUE,
+    );
+    // Без `refresh_value` refresh-токен не трогается (ротация одного значения).
+    expect((await postJson(app, `/api/v2/secrets/${created.id}/rotate?scope=instance`, {
+      value: ROTATED_VALUE,
+    })).status).toBe(200);
+    expect(await secrets.revealRefresh({ scope: 'instance', projectId: null }, created.id)).toBe(
+      ROTATED_REFRESH_VALUE,
+    );
+  });
+
+  it('kind_spec: публичный ключ пары сохраняется как получен (publicKey)', async () => {
+    const app = makeApp();
+    const publicKey = '-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----';
+    const created = await (await postJson(app, '/api/v2/secrets', {
+      name: 'deploy-key',
+      scope: 'instance',
+      kind: 'keypair',
+      value: SECRET_VALUE,
+      kind_spec: { publicKey },
+    })).json() as { id: string; kindSpec?: { publicKey?: string } };
+    expect(created.kindSpec?.publicKey).toBe(publicKey);
+
+    const read = await (await req(app, `/api/v2/secrets/${created.id}?scope=instance`)).json() as {
+      kindSpec?: { publicKey?: string };
+    };
+    expect(read.kindSpec?.publicKey).toBe(publicKey);
   });
 
   // -------------------------------------------------------------------------
