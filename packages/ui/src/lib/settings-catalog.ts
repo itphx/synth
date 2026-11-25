@@ -447,6 +447,27 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
     keywords: ['metrics', 'prometheus', 'метрики'],
   },
   {
+    // PROP-145: единый слой секретов (vault) — инстанс и проекты. Раздел видят
+    // сквозные роли vault (`ADMIN`/`LEAD`/`AUDITOR`); права на мутации внутри
+    // окна разные: instance-записи меняет только `ADMIN`, проектные — право
+    // редактирования проекта (инвариант 21).
+    id: 'secrets',
+    group: 'adminOps',
+    labelKey: 'settings.category.secrets',
+    icon: 'key',
+    roles: ['ADMIN', 'LEAD', 'AUDITOR'],
+    keywords: [
+      'secrets',
+      'vault',
+      'token',
+      'rotate',
+      'секреты',
+      'хранилище секретов',
+      'токены',
+      'ротация',
+    ],
+  },
+  {
     // ADR-107 / PROP-047: портал памяти — read-only просмотр фактов и индексов.
     // Память — AI-подсистема (эмбеддинги/recall), не эксплуатация.
     id: 'memory',

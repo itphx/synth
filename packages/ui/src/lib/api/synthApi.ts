@@ -66,6 +66,7 @@ import { executionApi } from './execution'
 import { terminalsApi } from './terminals'
 import { terminalSettingsApi } from './terminalSettings'
 import { timersApi } from './timers'
+import { secretsApi } from './secrets'
 
 export type { EntityOrigin } from './common'
 export type {
@@ -605,6 +606,19 @@ export type {
   TimerCreateInput,
   TimerPatchInput,
 } from './timers'
+// PROP-145: единый слой секретов (vault) — метаданные наружу, значение write-only.
+export type {
+  SecretsPage,
+  SecretsListParams,
+  SecretCreateInput,
+  SecretPatchInput,
+  SecretErrorCode,
+  VaultSecretRef,
+  VaultSecretsStatus,
+  RotateMasterKeyResult,
+} from './secrets'
+// PROP-145: метаданные записи секрета — общая модель shared (значения нет).
+export type { VaultSecretMeta, VaultSecretKind, VaultSecretScopeRef } from '@itphx/synth-shared'
 
 export const synthApi = {
   fetchJSON,
@@ -730,4 +744,7 @@ export const synthApi = {
     removeTimer: timersApi.remove,
     getTimerFirings: timersApi.firings,
   },
+  // PROP-145: секреты vault — имена с префиксом домена (`list`/`get`/`create`
+  // в barrel заняты соседними доменами).
+  ...secretsApi,
 }

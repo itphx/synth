@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '@/lib/i18n'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useProjectsStore } from '@/stores/projectsStore'
@@ -45,6 +45,11 @@ import { PanelTab } from './PanelTab'
 import { useWorktreesStore } from '@/stores/worktreesStore'
 import { mcpRegistryErrorMessage, mcpRevisionForProject, useMcpStore } from '@/stores/mcpStore'
 import { McpRegistryForm } from '@/components/settings/McpRegistryForm'
+// PROP-145: модалка секретов грузится лениво — код vault не должен утяжелять
+// чанк панели проекта (бюджет сборки `scripts/bundle-budget.json`).
+const SecretsModal = lazy(() =>
+  import('@/components/vault/SecretsModal').then((m) => ({ default: m.SecretsModal })),
+)
 import { useMcpRegistryEditor } from '@/components/settings/useMcpRegistryEditor'
 import { skillsRevisionForProject, useSkillsStore } from '@/stores/skillsStore'
 import { useExecutionProfilesStore } from '@/stores/executionProfilesStore'
@@ -83,6 +88,8 @@ export function ProjectTab() {
   const [pendingWorkspace, setPendingWorkspace] = useState<string | null>(null)
   // PROP-054: открытая вкладка модального рабочего окна (null — окно закрыто).
   const [workTab, setWorkTab] = useState<WorkTab | null>(null)
+  // PROP-145: модалка «Секреты» (открывается на вкладке «Проекты» этого проекта).
+  const [secretsOpen, setSecretsOpen] = useState(false)
 
   // ADR-071 §2.4: проектный MCP-скоуп (owner/lead/admin)
   const user = useAuthStore((s) => s.user)
@@ -709,6 +716,28 @@ export function ProjectTab() {
         </Section>
       )}
 
+      {/* PROP-145: секреты проекта — модалка на вкладке «Проекты» с выбранным проектом.
+          Чтение — участник проекта, мутации — право редактирования (инвариант 21). */}
+      {project && (
+        <Section title={t('projectTab.secrets.title')}>
+          <div className="flex flex-col gap-1.5 min-w-0" data-testid="project-secrets-block">
+            <div className="text-[0.625rem] text-muted-foreground/70 break-words">
+              {t('projectTab.secrets.description')}
+            </div>
+            <div>
+              <Button
+                variant="outline"
+                onClick={() => setSecretsOpen(true)}
+                data-testid="project-secrets-open"
+              >
+                <Icon name="shield-keyhole" className="size-3.5" />
+                {t('projectTab.secrets.open')}
+              </Button>
+            </div>
+          </div>
+        </Section>
+      )}
+
       {canManageMcp && (
         <Section title={t('projectTab.skills.title')}>
           <ProjectSkillsBlock
@@ -753,6 +782,19 @@ export function ProjectTab() {
         canEditTodos={canEditTodos}
         testId="project-work-modal"
       />
+
+      {/* PROP-145: единый раздел секретов; из панели проекта — сразу его проект. */}
+      {secretsOpen && (
+        <Suspense fallback={null}>
+          <SecretsModal
+            open={secretsOpen}
+            onOpenChange={setSecretsOpen}
+            initialTab="projects"
+            initialProjectId={projectId}
+            testId="project-secrets-modal"
+          />
+        </Suspense>
+      )}
     </PanelTab>
   )
 }

@@ -21,6 +21,8 @@ import { NotificationSettings } from "./NotificationSettings"
 import { ChatSettings } from "./ChatSettings"
 import { RoutingSettings } from "./RoutingSettings"
 import { SecuritySettings } from "./SecuritySettings"
+// PROP-145: раздел «Секреты» — вход в модалку vault (инстанс и проекты).
+import { SecretsSettings } from "./SecretsSettings"
 import { NetworkSettings } from "./NetworkSettings"
 import { ExecutionSettings } from "./ExecutionSettings"
 import { McpAdminSettings } from "./McpAdminSettings"
@@ -366,6 +368,7 @@ export const SettingsModal = () => {
             {activePage === "attachments" && <MultimodalSettings />}
             {activePage === "memory" && <MemorySettings />}
             {activePage === "security" && <SecuritySettings />}
+            {activePage === "secrets" && <SecretsSettings />}
             {activePage === "network" && <NetworkSettings />}
             {activePage === "execution" && <ExecutionSettings />}
             {activePage === "dashboard" && <DashboardPanel />}

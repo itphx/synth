@@ -17,13 +17,13 @@ const EXPECTED_API_METHODS = [
   'clearWorkspacePolicy', 'cloneGitRepo', 'closeTerminal', 'consolidateMemory', 'createAgentSshKey', 'createBackup',
   'createDirectory', 'createEventBindingKey', 'createEventRoute', 'createMemoryIndex', 'createOAuthCredential',
   'createProject', 'createProjectLogEntry', 'createProjectPipeline', 'createProjectPlanColumn',
-  'createProjectPlanItem', 'createProvider', 'createSchedule', 'createServiceKey', 'createSession',
+  'createProjectPlanItem', 'createProvider', 'createSchedule', 'createSecret', 'createServiceKey', 'createSession',
   'createSessionTodo', 'createSkill', 'createSkillBundle', 'createSnippet', 'createSshKey', 'createTerminal', 'createTimer', 'createTlsMapping', 'createUser',
   'createWebhookSubscription', 'createWorktree', 'deleteAgent', 'deleteBackup', 'deleteContextFile',
   'deleteEntry', 'deleteEventBinding', 'deleteEventBindingKey', 'deleteEventRoute', 'deleteMcpRegistryEntry',
   'deleteMemoryIndex', 'deleteMessage', 'deleteModel', 'deleteMyIdentity', 'deleteOAuthCredential',
   'deleteProject', 'deleteProjectLogEntry', 'deleteProjectPipeline', 'deleteProjectPlanColumn',
-  'deleteProjectPlanItem', 'deleteProvider', 'deleteSchedule', 'deleteServiceKey', 'deleteSession',
+  'deleteProjectPlanItem', 'deleteProvider', 'deleteSchedule', 'deleteSecret', 'deleteServiceKey', 'deleteSession',
   'deleteSessionTodo', 'deleteSkill', 'deleteSkillBundle', 'deleteSkillFile', 'deleteSnippet', 'deleteSshKey', 'deleteStickyNote',
   'deleteTlsMapping', 'deleteToken', 'deleteUser', 'deleteWebhookSubscription', 'disablePlugin', 'downloadFile',
   'drainExecutionPool', 'enablePlugin', 'enqueueMessage', 'expandSnippets', 'fetchGitRepo', 'fetchJSON', 'fetchModels', 'fetchProviderIcon',
@@ -41,7 +41,7 @@ const EXPECTED_API_METHODS = [
   'getProcessLogs', 'getProject', 'getProjectInvariants', 'getProjectLogPage', 'getProjectMcp',
   'getProjectPipeline', 'getProjectPipelines', 'getProjectPipelinesPage', 'getProjectPlan', 'getProjectSkills',
   'getProjectStats', 'getProjects', 'getProjectsPage', 'getProtectedPaths', 'getProviders', 'getProxy',
-  'getPublishProgress', 'getRequestLimits', 'getRestartStatus', 'getScheduleJobs', 'getSchedules', 'getSecurityAudit', 'getSecurityAuditSettings', 'getSecuritySettings', 'getSecuritySettingsInfo',
+  'getPublishProgress', 'getRequestLimits', 'getRestartStatus', 'getScheduleJobs', 'getSchedules', 'getSecret', 'getSecretRefs', 'getSecretsStatus', 'getSecurityAudit', 'getSecurityAuditSettings', 'getSecuritySettings', 'getSecuritySettingsInfo',
   'getServiceKey', 'getServiceKeyScopes', 'getServiceKeys', 'getSession', 'getSessionInstructions',
   'getSessionMcpEffective', 'getSessionMemory', 'getSessionMessage', 'getSessionMessages', 'getSessionPrompt',
   'getSessionReferences', 'getSessionSecrets', 'getSessionSkills', 'getSessionSkillsEffective', 'getSessionStats',
@@ -52,8 +52,8 @@ const EXPECTED_API_METHODS = [
   'getWorkspaceRoot', 'getWorkspaceSetting', 'initGitRepo', 'installPlugin', 'instantiatePipelineTemplate',
   'list', 'listAgentSshKeys', 'listAudit', 'listBackups', 'listDirectory', 'listEventBindings', 'listMemoryFacts',
   'listMemoryIndexes', 'listPendingPermissions', 'listPipelineRuns', 'listPipelineRunsPage', 'listPluginAudit', 'listPlugins',
-  'listProcesses', 'listProcessesWithBlocking', 'listSessionScripts', 'listSnippets', 'listSshKeys', 'listTerminals', 'listTimers', 'listWorktrees', 'mergeMessages', 'mkdirWorkspaceRoot', 'moveEntry',
-  'moveProjectPlanItem', 'patchSessionMode', 'patchTimer', 'pauseTimer', 'permissionReply', 'pinMessage', 'probeMcpServer', 'probeRawFile',
+  'listProcesses', 'listProcessesWithBlocking', 'listSecrets', 'listSessionScripts', 'listSnippets', 'listSshKeys', 'listTerminals', 'listTimers', 'listWorktrees', 'mergeMessages', 'mkdirWorkspaceRoot', 'moveEntry',
+  'moveProjectPlanItem', 'patchSecret', 'patchSessionMode', 'patchTimer', 'pauseTimer', 'permissionReply', 'pinMessage', 'probeMcpServer', 'probeRawFile',
   'pruneCommandAudit', 'pruneWorktrees', 'publishProject', 'publishProjectPipeline', 'putProjectInvariants', 'putSkillFile', 'putUpdatesSettings',
   'rawFileUrl', 'readFile', 'rebuildMemoryIndex', 'recoveryRetry', 'refreshOAuthCredential', 'regenerateWebhookSecret',
   'registerGitRepo', 'releaseExecutionPool', 'reloadSkills', 'removeCa', 'removeDefaultClient', 'removeGitRepo', 'removePlugin',
@@ -65,7 +65,7 @@ const EXPECTED_API_METHODS = [
   'resetMcpSettings', 'resetPermissionSettings', 'resetPluginsSettings', 'resetProtectedPaths', 'resetProxy', 'resetRequestLimits', 'resetSecurityAuditSettings', 'resetSecuritySettings', 'resetSkillsSettings',
   'resetSshMode', 'resetTerminalSettings', 'resetToolsDisabled', 'resetToolsPolicy', 'resetUpdatesSettings', 'resizeTerminal', 'restartInstance', 'restartTerminal', 'resumePipelineRun', 'resumeQueue',
   'resumeSubagent', 'resumeTimer', 'retryMessage', 'retryQueueNow', 'returnQueue', 'revokeEventBindingKey', 'revokeServiceKey',
-  'rollbackPlugin', 'runSchedule', 'runSessionScript', 'saveAgent', 'saveContextFile', 'saveDebugConfig', 'saveDictionary',
+  'rollbackPlugin', 'rotateMasterKey', 'rotateSecret', 'runSchedule', 'runSessionScript', 'saveAgent', 'saveContextFile', 'saveDebugConfig', 'saveDictionary',
   'saveEgressPolicy', 'saveExecutionSettings', 'saveGatewayPatterns', 'saveLlmGatewaySettings', 'saveMcpNetworkPolicy', 'saveMcpPolicy',
   'saveMcpToolSettings', 'saveModel', 'savePermissionSettings', 'saveProtectedPaths', 'saveProxy', 'saveSecurityAuditSettings', 'saveSecuritySettings',
   'saveToolsDisabled', 'saveToolsPolicy', 'scanGitRepos', 'scheduleRestore', 'sendTerminalInput', 'setAgentsLimits', 'setDefaultAgent',
@@ -86,7 +86,7 @@ const EXPECTED_API_METHODS = [
 ] as const
 
 describe('synthApi contract (ADR-095)', () => {
-  it('набор методов совпадает с зафиксированным (460)', () => {
+  it('набор методов совпадает с зафиксированным (469)', () => {
     expect(Object.keys(synthApi).sort()).toEqual([...EXPECTED_API_METHODS])
   })
 

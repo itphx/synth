@@ -1,0 +1,237 @@
+import { create } from 'zustand'
+// Подпуть `types`, а не корневой баррель: корень реэкспортирует `schemas`
+// (zod), и value-импорт из него тянул бы схемы в чанк сторов.
+import type { VaultSecretMeta, VaultSecretScopeRef } from '@itphx/synth-shared'
+import {
+  synthApi,
+  type RotateMasterKeyResult,
+  type SecretCreateInput,
+  type SecretPatchInput,
+  type VaultSecretRef,
+  type VaultSecretsStatus,
+} from '@/lib/api/synthApi'
+import { secretErrorCode } from '@/lib/api/secrets'
+import { i18nText } from '@/lib/i18n/text'
+
+/**
+ * PROP-145: состояние раздела «Секреты» (вкладки модалки).
+ *
+ * Секреты адресуются **скоупом** (инстанс либо проект) — ключ списка и есть
+ * ключ скоупа (`instance` / `projectId`). Значения секретов в сторе нет и быть
+ * не может: наружу приходят только метаданные (`mask`, вид, срок) — «значение
+ * вводится только при создании и при ротации» (write-only, PROP-145).
+ */
+
+/** Ключ скоупа инстанса в `items`/`loading`/`error`. */
+export const SECRETS_INSTANCE_KEY = 'instance'
+
+/** Ключ скоупа для карт стора: `instance` либо `projectId`. */
+export function secretsScopeKey(ref: VaultSecretScopeRef): string {
+  return ref.scope === 'instance' ? SECRETS_INSTANCE_KEY : (ref.projectId ?? '')
+}
+
+/**
+ * Код отказа контура секретов → i18n-ключ понятного текста.
+ *
+ * Тексты сервера локализованы, но нестабильны; UI показывает свою формулировку
+ * по **машинному** коду (docs/API_V2.md §5.46): `PROJECT_REQUIRED`,
+ * `SCOPE_MISMATCH`, `SECRET_IN_USE`, `ROTATION_UNSUPPORTED`, `CONFLICT`
+ * (занятое имя), а также коды порта (`encryption_unavailable`,
+ * `decrypt_failed`, `hash_not_revealable`).
+ */
+const SECRET_ERROR_KEYS: Record<string, string> = {
+  PROJECT_REQUIRED: 'secrets.error.projectRequired',
+  SCOPE_MISMATCH: 'secrets.error.scopeMismatch',
+  SECRET_IN_USE: 'secrets.error.inUse',
+  ROTATION_UNSUPPORTED: 'secrets.error.rotationUnsupported',
+  CONFLICT: 'secrets.error.conflict',
+  FORBIDDEN: 'secrets.error.forbidden',
+  NOT_FOUND: 'secrets.error.notFound',
+  VALIDATION_ERROR: 'secrets.error.validation',
+  encryption_unavailable: 'secrets.error.encryptionUnavailable',
+  decrypt_failed: 'secrets.error.decryptFailed',
+  hash_not_revealable: 'secrets.error.hashNotRevealable',
+}
+
+/**
+ * Текст ошибки операции с секретом.
+ *
+ * Экспортируется для компонентов, которые получают ошибку не из стора, а из
+ * своей формы: правило «код → понятный текст» одно на всех.
+ */
+export function secretsErrorMessage(err: unknown, fallbackKey = 'secrets.error.generic'): string {
+  const code = secretErrorCode(err)
+  const key = code ? SECRET_ERROR_KEYS[code] : undefined
+  if (key) return i18nText(key)
+  const message = err instanceof Error ? err.message : ''
+  return message || i18nText(fallbackKey)
+}
+
+/** Список метаданных секретов скоупа — по ключу скоупа. */
+type SecretsByScope = Record<string, VaultSecretMeta[]>
+
+interface SecretsStore {
+  /** Списки по скоупам: `instance` либо `projectId` (значений в них нет). */
+  items: SecretsByScope
+  /** Ссылки потребителей по id секрета (`GET /secrets/:id/refs`). */
+  refs: Record<string, VaultSecretRef[]>
+  /** Идёт ли чтение списка скоупа. */
+  loading: Record<string, boolean>
+  /** Ошибка чтения списка скоупа (мутации показывают ошибку сами). */
+  error: Record<string, string | null>
+
+  /** Сводка вкладки «Управление» (`GET /secrets/status`). */
+  status: VaultSecretsStatus | null
+  statusLoading: boolean
+  statusError: string | null
+
+  /**
+   * Счётчик успешных мутаций (инвалидация): по нему перечитывают свои данные
+   * потребители секретов (вкладка «Управление», карточки со ссылками).
+   */
+  revision: number
+
+  fetchSecrets: (ref: VaultSecretScopeRef) => Promise<void>
+  fetchStatus: () => Promise<void>
+  /** Ссылки секрета; результат кладётся в `refs[id]` и возвращается. */
+  fetchRefs: (ref: VaultSecretScopeRef, id: string) => Promise<VaultSecretRef[]>
+  createSecret: (input: SecretCreateInput) => Promise<VaultSecretMeta>
+  patchSecret: (
+    ref: VaultSecretScopeRef,
+    id: string,
+    patch: SecretPatchInput,
+  ) => Promise<VaultSecretMeta>
+  rotateSecret: (
+    ref: VaultSecretScopeRef,
+    id: string,
+    value: string,
+  ) => Promise<VaultSecretMeta>
+  deleteSecret: (ref: VaultSecretScopeRef, id: string) => Promise<void>
+  rotateMasterKey: () => Promise<RotateMasterKeyResult>
+  /** Сброс состояния (модалка закрыта — следующий вход читает данные заново). */
+  reset: () => void
+}
+
+/** Порядок в списке: по имени (сервер тоже отдаёт по имени). */
+function sortByName(items: VaultSecretMeta[]): VaultSecretMeta[] {
+  return [...items].sort((a, b) => a.name.localeCompare(b.name))
+}
+
+export const useSecretsStore = create<SecretsStore>((set, get) => ({
+  items: {},
+  refs: {},
+  loading: {},
+  error: {},
+
+  status: null,
+  statusLoading: false,
+  statusError: null,
+
+  revision: 0,
+
+  fetchSecrets: async (ref) => {
+    const key = secretsScopeKey(ref)
+    set((s) => ({ loading: { ...s.loading, [key]: true }, error: { ...s.error, [key]: null } }))
+    try {
+      const page = await synthApi.listSecrets(ref)
+      set((s) => ({
+        items: { ...s.items, [key]: sortByName(page.secrets) },
+        loading: { ...s.loading, [key]: false },
+      }))
+    } catch (err) {
+      set((s) => ({
+        // Список не затирается: ошибка перечитывания не должна «обнулять» уже
+        // показанные метаданные (у значений тут ничего не теряется).
+        error: { ...s.error, [key]: secretsErrorMessage(err, 'secrets.error.load') },
+        loading: { ...s.loading, [key]: false },
+      }))
+    }
+  },
+
+  fetchStatus: async () => {
+    set({ statusLoading: true, statusError: null })
+    try {
+      const status = await synthApi.getSecretsStatus()
+      set({ status, statusLoading: false })
+    } catch (err) {
+      set({
+        statusError: secretsErrorMessage(err, 'secrets.error.loadStatus'),
+        statusLoading: false,
+      })
+    }
+  },
+
+  fetchRefs: async (ref, id) => {
+    try {
+      const refs = await synthApi.getSecretRefs(ref, id)
+      set((s) => ({ refs: { ...s.refs, [id]: refs } }))
+      return refs
+    } catch {
+      // Ссылки — вспомогательные данные: отказ чтения не блокирует карточку
+      // (удаление всё равно проверит сервер и ответит `SECRET_IN_USE`).
+      set((s) => ({ refs: { ...s.refs, [id]: [] } }))
+      return []
+    }
+  },
+
+  createSecret: async (input) => {
+    const meta = await synthApi.createSecret(input)
+    const key = input.scope === 'instance' ? SECRETS_INSTANCE_KEY : (input.project_id ?? '')
+    set((s) => ({
+      items: { ...s.items, [key]: sortByName([...(s.items[key] ?? []), meta]) },
+      revision: s.revision + 1,
+    }))
+    return meta
+  },
+
+  patchSecret: async (ref, id, patch) => {
+    const meta = await synthApi.patchSecret(ref, id, patch)
+    const key = secretsScopeKey(ref)
+    set((s) => ({
+      items: {
+        ...s.items,
+        [key]: sortByName((s.items[key] ?? []).map((item) => (item.id === id ? meta : item))),
+      },
+      revision: s.revision + 1,
+    }))
+    return meta
+  },
+
+  rotateSecret: async (ref, id, value) => {
+    const meta = await synthApi.rotateSecret(ref, id, value)
+    const key = secretsScopeKey(ref)
+    set((s) => ({
+      items: {
+        ...s.items,
+        [key]: (s.items[key] ?? []).map((item) => (item.id === id ? meta : item)),
+      },
+      revision: s.revision + 1,
+    }))
+    return meta
+  },
+
+  deleteSecret: async (ref, id) => {
+    await synthApi.deleteSecret(ref, id)
+    const key = secretsScopeKey(ref)
+    set((s) => {
+      const { [id]: _removedRefs, ...restRefs } = s.refs
+      void _removedRefs
+      return {
+        items: { ...s.items, [key]: (s.items[key] ?? []).filter((item) => item.id !== id) },
+        refs: restRefs,
+        revision: s.revision + 1,
+      }
+    })
+  },
+
+  rotateMasterKey: async () => {
+    const result = await synthApi.rotateMasterKey()
+    set((s) => ({ revision: s.revision + 1 }))
+    // После ротации меняется и сводка (источник/состояние ключа) — перечитываем.
+    void get().fetchStatus()
+    return result
+  },
+
+  reset: () =>
+    set({ items: {}, refs: {}, loading: {}, error: {}, status: null, statusError: null }),
+}))
