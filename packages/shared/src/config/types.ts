@@ -25,7 +25,12 @@ import {
 import { catalogTrustLevelSchema } from '../types/trust.js';
 // PROP-145: ссылка коннектора на секрет vault — скоупы и тексты ошибок берутся
 // из модели секретов (единый источник, а не дубли в схеме конфигурации).
-import { mcpSecretScopeMismatchMessage, mcpSecretScopeRequiredMessage } from '../types/mcp.js';
+import {
+  findMcpEnvSecretViolations,
+  mcpSecretIdRequiredMessage,
+  mcpSecretScopeMismatchMessage,
+  mcpSecretScopeRequiredMessage,
+} from '../types/mcp.js';
 import { VAULT_SECRET_SCOPES } from '../types/vault-secrets.js';
 import { PLUGIN_HYBRID_MODES } from '../types/plugin-hybrid.js';
 import { GlobalRole } from '../types/user.js';
@@ -547,18 +552,31 @@ export const mcpCredentialAuthSchema = z.object({
 });
 
 /**
+ * PROP-145 (шаг 3a): **общая** ссылка на секрет vault — одна форма на
+ * `auth.kind='secret'` (шаг 2a) и элемент `config.envSecrets` (значение
+ * переменной окружения stdio-сервера берётся из vault).
+ *
+ * `secretId` без `.min(1)` осознанно: пустой id отсекается `superRefine`
+ * соответствующим кодом (`MCP_ENV_SECRET_EMPTY` для `envSecrets`, текст
+ * «secretId обязателен» для `auth`), иначе наружу уходил бы общий
+ * `VALIDATION_ERROR` без машинного кода.
+ */
+export const mcpVaultSecretRefSchema = z.object({
+  secretId: z.string(),
+  scope: z.enum(VAULT_SECRET_SCOPES).optional(),
+  projectId: z.string().min(1).optional(),
+});
+
+/**
  * PROP-145: привязка коннектора к **секрету vault** (единый слой секретов).
  *
  * `scope` не задан — `instance` (общий секрет инстанса). Для `scope: 'project'`
  * `projectId` **обязателен** (машинный код `MCP_SECRET_SCOPE_REQUIRED`):
  * без него непонятно, в каком шарде искать запись. Значение секрета в конфиг
- * не попадает никогда — только ссылка.
+ * не попадает никогда — только ссылка (`mcpVaultSecretRefSchema`).
  */
-export const mcpSecretAuthSchema = z.object({
+export const mcpSecretAuthSchema = mcpVaultSecretRefSchema.extend({
   kind: z.literal('secret'),
-  secretId: z.string().min(1),
-  scope: z.enum(VAULT_SECRET_SCOPES).optional(),
-  projectId: z.string().min(1).optional(),
 });
 
 /**
@@ -572,6 +590,12 @@ export const mcpServerAuthSchema = z
   .union([mcpCredentialAuthSchema, mcpSecretAuthSchema])
   .superRefine((value, ctx) => {
     if (value.kind !== 'secret') return;
+    // Пустой `secretId` — ссылка никуда не ведёт (раньше отсекался `.min(1)`;
+    // схема ссылки общая с `envSecrets`, поэтому проверка здесь).
+    if (value.secretId.trim() === '') {
+      ctx.addIssue({ code: 'custom', message: mcpSecretIdRequiredMessage() });
+      return;
+    }
     const scope = value.scope ?? 'instance';
     if (scope === 'project' && !value.projectId) {
       ctx.addIssue({ code: 'custom', message: mcpSecretScopeRequiredMessage() });
@@ -584,35 +608,58 @@ export const mcpServerAuthSchema = z
     }
   });
 
-export const mcpServerConfigSchema = z.object({
-  type: z.enum(['stdio', 'sse', 'http']),
-  /** ADR-071 §2.2: человекочитаемое описание сервера (попадает в блок `mcp.servers`). */
-  description: z.string().optional(),
-  command: z.string().optional(),
-  args: z.array(z.string()).optional(),
-  env: z.record(z.string(), z.string()).optional(),
-  url: z.string().optional(),
-  headers: z.record(z.string(), z.string()).optional(),
-  /**
-   * ADR-105 §5: ссылка на внешний доступ (коннектор авторизуется токеном из
-   * слоя доступов, а не plaintext-заголовком). Аддитивно: старые записи без
-   * поля валидны.
-   */
-  auth: mcpServerAuthSchema.optional(),
-  /**
-   * Сид системного мастер-флага записи реестра при первичном создании из config
-   * (`seedFromConfig`); в резолвинге/подключении не участвует — после создания
-   * мастер-флаг живёт только в `McpRegistryEntry.enabled`.
-   */
-  enabled: z.boolean().optional(),
-  /**
-   * Сид «включён по умолчанию для НОВЫХ ПРОЕКТОВ» (`project.enabled`/
-   * `project.defaultOn`), снимок на момент создания проекта.
-   */
-  enabledByDefault: z.boolean().optional(),
-  timeout: z.number().int().min(1).optional(),
-  connectTimeout: z.number().int().min(1).optional(),
-});
+export const mcpServerConfigSchema = z
+  .object({
+    type: z.enum(['stdio', 'sse', 'http']),
+    /** ADR-071 §2.2: человекочитаемое описание сервера (попадает в блок `mcp.servers`). */
+    description: z.string().optional(),
+    command: z.string().optional(),
+    args: z.array(z.string()).optional(),
+    /**
+     * Не-секретные переменные окружения stdio-сервера (`NODE_ENV`, `GITEA_URL`).
+     * Секреты — только в `envSecrets` (PROP-145 шаг 3a): в реестре и в выдаче API
+     * значения `env` маскируются, но лежат там plaintext.
+     */
+    env: z.record(z.string(), z.string()).optional(),
+    /**
+     * PROP-145 (шаг 3a): переменные окружения stdio-сервера, значение которых
+     * лежит в vault (`{ KEY: { secretId, scope?, projectId? } }`).
+     *
+     * В реестре — только ссылки; значение читается в момент подключения. У
+     * `http`/`sse` поля быть не может (`MCP_ENV_SECRET_NOT_ALLOWED`), ключ не
+     * может повторяться в `env` (`MCP_ENV_SECRET_DUPLICATE`).
+     */
+    envSecrets: z.record(z.string(), mcpVaultSecretRefSchema).optional(),
+    url: z.string().optional(),
+    headers: z.record(z.string(), z.string()).optional(),
+    /**
+     * ADR-105 §5: ссылка на внешний доступ (коннектор авторизуется токеном из
+     * слоя доступов, а не plaintext-заголовком). Аддитивно: старые записи без
+     * поля валидны.
+     */
+    auth: mcpServerAuthSchema.optional(),
+    /**
+     * Сид системного мастер-флага записи реестра при первичном создании из config
+     * (`seedFromConfig`); в резолвинге/подключении не участвует — после создания
+     * мастер-флаг живёт только в `McpRegistryEntry.enabled`.
+     */
+    enabled: z.boolean().optional(),
+    /**
+     * Сид «включён по умолчанию для НОВЫХ ПРОЕКТОВ» (`project.enabled`/
+     * `project.defaultOn`), снимок на момент создания проекта.
+     */
+    enabledByDefault: z.boolean().optional(),
+    timeout: z.number().int().min(1).optional(),
+    connectTimeout: z.number().int().min(1).optional(),
+  })
+  // PROP-145 (шаг 3a): правила `envSecrets` (только stdio, без дубликатов
+  // ключей `env`, без пустых ссылок) — одним швом `findMcpEnvSecretViolations`,
+  // чтобы роут, тул и потребители не расходились в правилах.
+  .superRefine((value, ctx) => {
+    for (const violation of findMcpEnvSecretViolations(value)) {
+      ctx.addIssue({ code: 'custom', message: violation.message });
+    }
+  });
 
 /**
  * ADR-071 §2.3.1: политика сетевого доступа пользовательских HTTP MCP-серверов.

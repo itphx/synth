@@ -19,6 +19,10 @@
  *
  * Значения секрета нигде не читаются: решение принимается по метаданным
  * (`VaultSecretMeta`), поэтому guard не может утечь значением.
+ *
+ * PROP-145 (шаг 3a): той же проверкой закрыты ссылки `config.envSecrets`
+ * (переменные окружения stdio-сервера из vault): для каждой ссылки — тот же шов
+ * `canUseSecret` с потребителем-скоупом записи и тот же маппинг кодов.
  */
 import type { Context } from 'hono';
 import type { McpServerConfig } from '@itphx/synth-shared';
@@ -31,6 +35,7 @@ import {
   mcpSecretKindUnsupportedMessage,
   mcpSecretNotFoundMessage,
   mcpSecretScopeMismatchMessage,
+  resolveMcpEnvSecretRefs,
   resolveMcpSecretAuthRef,
 } from '@itphx/synth-shared';
 import {
@@ -51,6 +56,20 @@ export interface McpSecretViolation {
   message: string;
   /** Код решения `canUseSecret` — уточняет причину отказа. */
   reason?: string;
+}
+
+/**
+ * Ссылки, **уже сохранённые** в записи реестра (PROP-145).
+ *
+ * Право проверено при первой записи: повторная правка того же секрета (UI
+ * присылает конфиг снимком) проверку не требует — иначе участник с меньшими
+ * правами не мог бы сохранить конфиг, который не меняет ссылку.
+ */
+export interface McpSecretPreviousRefs {
+  /** `auth.secretId` сохранённого конфига. */
+  authSecretId?: string;
+  /** `secretId` ссылок `envSecrets` сохранённого конфига (PROP-145 шаг 3a). */
+  envSecretIds?: readonly string[];
 }
 
 /** Сообщения (core — литералы, backend может передать i18n). */
@@ -84,16 +103,16 @@ export interface McpSecretGuardOptions {
 /** Публичная поверхность guard'а: конфиг записи + включение записей в проект. */
 export interface McpSecretGuard {
   /**
-   * Ссылка `auth.kind='secret'` в конфиге записи: право использовать секрет у
-   * запросившего. `previousSecretId` — ссылка, уже сохранённая в записи
-   * (право проверено при первой записи; повторная правка того же секрета
-   * проверку не требует).
+   * Ссылки на секреты в конфиге записи: `auth.kind='secret'` и (PROP-145 шаг 3a)
+   * `envSecrets` — право использовать секрет у запросившего. `previous` — ссылки,
+   * уже сохранённые в записи (право проверено при первой записи; повторная
+   * правка того же секрета проверку не требует).
    */
   checkConfig(
     c: Context,
     config: McpServerConfig | null | undefined,
     consumer: SecretConsumer,
-    previousSecretId?: string,
+    previous?: McpSecretPreviousRefs,
   ): Promise<McpSecretViolation | null>;
   /**
    * Включение MCP-записей в проект (`PUT /projects/:id/mcp`): у каждой
@@ -159,18 +178,17 @@ export function createMcpSecretGuard(opts: McpSecretGuardOptions): McpSecretGuar
     },
   });
 
-  const checkConfig = async (
+  /**
+   * Проверка права на **одну** ссылку (общая для `auth` и `envSecrets`).
+   *
+   * Своя копия правила на каждую форму ссылки разошлась бы с другой — правила
+   * скоупа и маппинг кодов живут здесь ровно в одном месте.
+   */
+  const checkRef = async (
     c: Context,
-    config: McpServerConfig | null | undefined,
+    ref: { secretId: string; scope: 'instance' | 'project'; projectId: string | null },
     consumer: SecretConsumer,
-    previousSecretId?: string,
   ): Promise<McpSecretViolation | null> => {
-    if (config?.auth?.kind !== 'secret') return null;
-    const ref = resolveMcpSecretAuthRef(config.auth);
-    // Схема конфигуратора не пропускает пустой `secretId`; для прочих
-    // потребителей — «ссылки нет, проверять нечего».
-    if (!ref) return null;
-    if (previousSecretId !== undefined && previousSecretId === ref.secretId) return null;
     if (!opts.secrets) {
       return {
         code: MCP_SECRET_FORBIDDEN,
@@ -214,6 +232,37 @@ export function createMcpSecretGuard(opts: McpSecretGuardOptions): McpSecretGuar
       message: violationMessage(c, messages, reason, meta.kind),
       reason,
     };
+  };
+
+  const checkConfig = async (
+    c: Context,
+    config: McpServerConfig | null | undefined,
+    consumer: SecretConsumer,
+    previous?: McpSecretPreviousRefs,
+  ): Promise<McpSecretViolation | null> => {
+    if (!config) return null;
+
+    // 1. `auth.kind='secret'` — коннектор авторизуется секретом (шаг 2a).
+    if (config.auth?.kind === 'secret') {
+      const ref = resolveMcpSecretAuthRef(config.auth);
+      // Схема конфигуратора не пропускает пустой `secretId`; для прочих
+      // потребителей — «ссылки нет, проверять нечего».
+      if (ref && ref.secretId !== previous?.authSecretId) {
+        const violation = await checkRef(c, ref, consumer);
+        if (violation) return violation;
+      }
+    }
+
+    // 2. `config.envSecrets` — переменные окружения stdio-сервера из vault
+    // (шаг 3a): у каждой ссылки то же право, потребитель — скоуп записи.
+    const previousEnv = new Set(previous?.envSecretIds ?? []);
+    for (const { ref } of resolveMcpEnvSecretRefs(config.envSecrets)) {
+      if (previousEnv.has(ref.secretId)) continue;
+      const violation = await checkRef(c, ref, consumer);
+      if (violation) return violation;
+    }
+
+    return null;
   };
 
   return {

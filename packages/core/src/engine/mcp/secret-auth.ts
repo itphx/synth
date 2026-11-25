@@ -21,9 +21,16 @@
  * Скоуп: instance-запись реестра не может использовать проектный секрет
  * (fail-closed, PROP-145 решение 3), проектная — может взять `project`-секрет
  * своего проекта и `instance`-секрет.
+ *
+ * PROP-145 (шаг 3a): тот же источник отдаёт **значение** для `config.envSecrets`
+ * (`resolveValue`) — переменные окружения stdio-сервера берут значение из vault,
+ * а в реестре `envSecrets` лежит только ссылка. Правила скоупа/вида/аудита одни
+ * для заголовков и для env: `token` — материал как есть, `basic` —
+ * `login:password`, остальные виды — `kind_unsupported`.
  */
 import { generateId, nowISO, resolveTokenHeader } from '@itphx/synth-shared';
-import type { VaultSecretKind, VaultSecretMeta } from '@itphx/synth-shared';
+import type { VaultSecretKind, VaultSecretMeta, McpVaultSecretRef } from '@itphx/synth-shared';
+import { resolveMcpEnvSecretRefs, resolveMcpSecretAuthRef } from '@itphx/synth-shared';
 import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
 import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 import type { SecretConsumer } from '../../security/can-use-secret.js';
@@ -57,9 +64,39 @@ export class McpSecretError extends Error {
   }
 }
 
-/** Запрос заголовков: где искать секрет и чей это потребитель. */
-export interface McpSecretHeadersRequest {
-  /** `auth.secretId` — ссылка из записи реестра. */
+/** Ссылки на секреты, **уже сохранённые** в конфиге записи (PROP-145). */
+export interface McpStoredSecretRefs {
+  /** `auth.secretId` конфига. */
+  authSecretId?: string;
+  /** `secretId` ссылок `envSecrets` конфига (шаг 3a). */
+  envSecretIds: string[];
+}
+
+/**
+ * Собрать ссылки, уже лежащие в конфиге (`auth` + `envSecrets`).
+ *
+ * Нужно границе права (`server/mcp-secret-guard.ts`) и тулам: повторная правка
+ * того же секрета не требует повторной проверки — право проверено при первой
+ * записи, а UI присылает конфиг снимком (изменение ссылки — проверяется заново).
+ */
+export function collectStoredSecretRefs(
+  config: {
+    auth?: { kind?: string; secretId?: unknown } | undefined;
+    envSecrets?: Record<string, McpVaultSecretRef> | undefined;
+  } | null | undefined,
+): McpStoredSecretRefs {
+  const refs: McpStoredSecretRefs = { envSecretIds: [] };
+  if (config?.auth?.kind === 'secret') {
+    const auth = resolveMcpSecretAuthRef(config.auth);
+    if (auth) refs.authSecretId = auth.secretId;
+  }
+  refs.envSecretIds = resolveMcpEnvSecretRefs(config?.envSecrets).map((item) => item.ref.secretId);
+  return refs;
+}
+
+/** Общие поля запроса значения секрета (PROP-145). */
+export interface McpSecretBaseRequest {
+  /** `auth.secretId`/`envSecrets[KEY].secretId` — ссылка из записи реестра. */
   secretId: string;
   /** Скоуп **ссылки** (где искать запись): `instance` либо проект ссылки. */
   ref: { scope: 'instance' | 'project'; projectId: string | null };
@@ -69,16 +106,38 @@ export interface McpSecretHeadersRequest {
   serverName: string;
 }
 
+/** Запрос заголовков: где искать секрет и чей это потребитель. */
+export type McpSecretHeadersRequest = McpSecretBaseRequest;
+
 /**
- * Источник заголовков авторизации для коннектора.
+ * Запрос значения для `env` stdio-транспорта (PROP-145 шаг 3a).
  *
- * Абстракция узкая: транспорт знает только «дай заголовки» — порт секретов,
- * аудит и разбор видов в него не заглядывают (тесты подставляют мок-источник,
- * хранилище не нужно).
+ * `envKey` — **имя** переменной окружения (`GITEA_TOKEN`): попадает только в
+ * журнал (поле `env`), значение — никогда (PROP-145: журнал знает, что секрет
+ * использован, но не что в нём).
+ */
+export interface McpSecretValueRequest extends McpSecretBaseRequest {
+  envKey: string;
+}
+
+/**
+ * Источник секретов для коннектора.
+ *
+ * Абстракция узкая: транспорт знает только «дай заголовки»/«дай значение» —
+ * порт секретов, аудит и разбор видов в него не заглядывают (тесты
+ * подставляют мок-источник, хранилище не нужно).
  */
 export interface McpSecretSource {
   /** Заголовки транспорта для ссылки на секрет (значение не кэшируется). */
   resolveHeaders(request: McpSecretHeadersRequest): Promise<Record<string, string>>;
+  /**
+   * Значение для `env`-переменной stdio-сервера (PROP-145 шаг 3a).
+   *
+   * Поддержаны те же виды, что у заголовков: `token` — материал как есть,
+   * `basic` — `login:password` (материал целиком). Остальные виды —
+   * `kind_unsupported`.
+   */
+  resolveValue(request: McpSecretValueRequest): Promise<string>;
 }
 
 /** Зависимости источника: порт секретов и (опционально) журнал security-аудита. */
@@ -167,9 +226,10 @@ export function createVaultMcpSecretSource(
   deps: VaultMcpSecretSourceDeps,
 ): McpSecretSource {
   const auditUse = async (
-    request: McpSecretHeadersRequest,
+    request: McpSecretBaseRequest,
     outcome: 'ok' | 'error',
     errorCode?: string,
+    envKey?: string,
   ): Promise<void> => {
     if (!deps.audit) return;
     try {
@@ -188,6 +248,9 @@ export function createVaultMcpSecretSource(
           secretId: request.secretId,
           serverName: request.serverName,
           purpose: 'mcp',
+          // PROP-145 шаг 3a: для `envSecrets` в журнале — **имя** переменной
+          // (значения в записи нет и быть не может).
+          ...(envKey ? { env: envKey } : {}),
           ...(outcome === 'error' ? { outcome, errorCode: errorCode ?? 'error' } : { outcome }),
         },
         version: 1,
@@ -197,59 +260,77 @@ export function createVaultMcpSecretSource(
     }
   };
 
+  /**
+   * Общий путь чтения: метаданные → скоуп → вид → значение → `touch` → аудит.
+   *
+   * Один проход на заголовки (`auth.kind='secret'`) и на `envSecrets` (шаг 3a):
+   * правила скоупа/вида не могут разойтись между двумя формами ссылки.
+   */
+  const revealSecret = async (
+    request: McpSecretBaseRequest,
+    envKey?: string,
+  ): Promise<{ meta: VaultSecretMeta; material: string }> => {
+    const ref = { scope: request.ref.scope, projectId: request.ref.projectId ?? '' };
+    let meta: VaultSecretMeta | null;
+    try {
+      meta = await deps.secrets.get(ref, request.secretId);
+    } catch (err) {
+      await auditUse(request, 'error', 'unavailable', envKey);
+      throw new McpSecretError(
+        'unavailable',
+        `Слой секретов недоступен при чтении «${request.secretId}»: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    if (!meta) {
+      await auditUse(request, 'error', 'not_found', envKey);
+      throw new McpSecretError(
+        'not_found',
+        `Секрет «${request.secretId}» не найден (${request.ref.scope})`,
+      );
+    }
+
+    try {
+      // Скоуп — до чтения значения: чужой секрет не должен даже расшифровываться.
+      assertScopeMatches(meta, request.consumer, request.secretId);
+      // Вид — тоже до расшифровки: `hash` необратим, `oauth2`/`dsn` не поддержаны.
+      if (meta.kind !== 'token' && meta.kind !== 'basic') {
+        throw new McpSecretError(
+          'kind_unsupported',
+          `Секрет «${request.secretId}» вида ${meta.kind} нельзя подставить в MCP-коннектор: `
+            + 'поддерживаются token и basic (oauth2, dsn, pem, keypair и hash — отдельные шаги PROP-145)',
+        );
+      }
+      const material = await deps.secrets.reveal(ref, request.secretId);
+      // `lastUsedAt` — best-effort: не влияет на подключение.
+      try {
+        await deps.secrets.touch(ref, request.secretId);
+      } catch {
+        // отметка использования не критична
+      }
+      await auditUse(request, 'ok', undefined, envKey);
+      return { meta, material };
+    } catch (err) {
+      if (err instanceof McpSecretError) {
+        await auditUse(request, 'error', err.code, envKey);
+        throw err;
+      }
+      await auditUse(request, 'error', 'unavailable', envKey);
+      throw new McpSecretError(
+        'unavailable',
+        `Не удалось получить значение секрета «${request.secretId}»: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
   return {
     async resolveHeaders(request: McpSecretHeadersRequest): Promise<Record<string, string>> {
-      const ref = { scope: request.ref.scope, projectId: request.ref.projectId ?? '' };
-      let meta: VaultSecretMeta | null;
-      try {
-        meta = await deps.secrets.get(ref, request.secretId);
-      } catch (err) {
-        await auditUse(request, 'error', 'unavailable');
-        throw new McpSecretError(
-          'unavailable',
-          `Слой секретов недоступен при чтении «${request.secretId}»: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-      if (!meta) {
-        await auditUse(request, 'error', 'not_found');
-        throw new McpSecretError(
-          'not_found',
-          `Секрет «${request.secretId}» не найден (${request.ref.scope})`,
-        );
-      }
+      const { meta, material } = await revealSecret(request);
+      return buildSecretHeaders(meta, material);
+    },
 
-      try {
-        // Скоуп — до чтения значения: чужой секрет не должен даже расшифровываться.
-        assertScopeMatches(meta, request.consumer, request.secretId);
-        // Вид — тоже до расшифровки: `hash` необратим, `oauth2`/`dsn` не поддержаны.
-        if (meta.kind !== 'token' && meta.kind !== 'basic') {
-          throw new McpSecretError(
-            'kind_unsupported',
-            `Секрет «${request.secretId}» вида ${meta.kind} нельзя подставить в MCP-коннектор: `
-              + 'поддерживаются token и basic (oauth2, dsn, pem, keypair и hash — отдельные шаги PROP-145)',
-          );
-        }
-        const revealed = await deps.secrets.reveal(ref, request.secretId);
-        const headers = buildSecretHeaders(meta, revealed);
-        // `lastUsedAt` — best-effort: не влияет на подключение.
-        try {
-          await deps.secrets.touch(ref, request.secretId);
-        } catch {
-          // отметка использования не критична
-        }
-        await auditUse(request, 'ok');
-        return headers;
-      } catch (err) {
-        if (err instanceof McpSecretError) {
-          await auditUse(request, 'error', err.code);
-          throw err;
-        }
-        await auditUse(request, 'error', 'unavailable');
-        throw new McpSecretError(
-          'unavailable',
-          `Не удалось получить значение секрета «${request.secretId}»: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
+    async resolveValue(request: McpSecretValueRequest): Promise<string> {
+      const { material } = await revealSecret(request, request.envKey);
+      return material;
     },
   };
 }

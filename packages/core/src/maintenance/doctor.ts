@@ -13,6 +13,9 @@ import { checkInstanceCompatibility, readInstanceMeta } from '../storage/instanc
 import { isEncrypted, masterKeyFilePath, readMasterKeyFile } from '../security/crypto.js';
 import type { VaultSecretRepository } from '../storage/ports/vault-secret-repository.js';
 import type { StorageBackendKind, StorageHealth } from '../storage/storage-context.js';
+// PROP-145 (шаг 3a): единый эвристический шов «в `config.env` лежит секрет» —
+// тот же, что у миграции `POST /api/v2/mcp/registry/migrate-env`.
+import { findPlaintextMcpEnvKeys } from './mcp-plaintext-env.js';
 
 /**
  * Статус отдельной проверки (ADR-091). `skipped` — проверка неприменима к
@@ -453,6 +456,79 @@ async function _checkVaultSecrets(
   return (await inspectVaultSecrets(secrets)).check;
 }
 
+/** Запись файлового реестра MCP в том виде, в каком её надо проверить. */
+interface McpRegistryEnvProbe {
+  name: string;
+  config?: { env?: Record<string, unknown> };
+}
+
+/**
+ * PROP-145 (шаг 3a): проверка `mcp-plaintext-env` — в файловом реестре MCP
+ * (`{dataDir}/mcp/registry.json`) остались **plaintext-секреты** в `config.env`.
+ *
+ * Это `warn`, а не `fail`: секреты работают, но лежат открытым текстом в
+ * документе реестра (и в бэкапе). Лечение — перенос в vault: ссылки
+ * `config.envSecrets` (`POST /api/v2/secrets` + `POST /api/v2/mcp/registry/migrate-env`).
+ *
+ * Наружу уходят только `server/KEY` (без значений). При `storage.backend=postgres`
+ * реестр живёт в БД — проверка `skipped`: значений через порт doctor не читает.
+ */
+async function _checkMcpPlaintextEnv(
+  dataDir: string,
+  storageBackend: StorageBackendKind | undefined,
+): Promise<DoctorCheck> {
+  const base: Pick<DoctorCheck, 'id' | 'title'> = {
+    id: 'mcp-plaintext-env',
+    title: 'MCP: секреты в env',
+  };
+  if (storageBackend === 'postgres') {
+    return {
+      ...base,
+      status: 'skipped',
+      detail: 'реестр в БД: проверка значений через порт не делается — backend=postgres',
+    };
+  }
+
+  let raw: string;
+  try {
+    raw = await readFile(join(dataDir, 'mcp', 'registry.json'), 'utf-8');
+  } catch {
+    // Нет файла — реестр ещё не создавался (или пуст): проверять нечего.
+    return { ...base, status: 'ok', detail: 'файлового реестра нет' };
+  }
+
+  let entries: McpRegistryEnvProbe[] = [];
+  try {
+    const parsed = JSON.parse(raw) as { entries?: unknown };
+    if (Array.isArray(parsed.entries)) entries = parsed.entries as McpRegistryEnvProbe[];
+  } catch (err) {
+    // Битый JSON — дефект целостности (проверка `data-integrity`), а не секретов.
+    return {
+      ...base,
+      status: 'skipped',
+      detail: `реестр не разобран: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  const findings: string[] = [];
+  for (const entry of entries) {
+    for (const key of findPlaintextMcpEnvKeys(entry?.config)) {
+      findings.push(`${entry.name}/${key}`);
+    }
+  }
+
+  if (findings.length === 0) {
+    return { ...base, status: 'ok', detail: 'plaintext-секретов в env нет' };
+  }
+  return {
+    ...base,
+    status: 'warn',
+    detail: `секреты в env без vault (${findings.length}): ${_limitList(findings)}`,
+    hint: 'перенесите в vault: POST /api/v2/secrets + envSecrets '
+      + '(или POST /api/v2/mcp/registry/migrate-env)',
+  };
+}
+
 /** Проверка 5: целостность JSON-записей и сводка по каталогам данных. */
 async function _checkDataIntegrity(dataDir: string): Promise<DoctorCheck> {
   const base: Pick<DoctorCheck, 'id' | 'title'> = {
@@ -659,6 +735,12 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
         title: 'Секреты (vault)',
         run: () => _checkVaultSecrets(opts.secrets),
       },
+      // PROP-145 (шаг 3a): plaintext-секреты в `config.env` файлового реестра MCP.
+      {
+        id: 'mcp-plaintext-env',
+        title: 'MCP: секреты в env',
+        run: () => _checkMcpPlaintextEnv(opts.dataDir, opts.storageBackend),
+      },
       { id: 'schema', title: 'Схема данных', run: async () => _skippedCheck('schema', 'Схема данных') },
       {
         id: 'data-integrity',
@@ -686,6 +768,12 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
         id: 'vault-secrets',
         title: 'Секреты (vault)',
         run: () => _checkVaultSecrets(opts.secrets),
+      },
+      // PROP-145 (шаг 3a): plaintext-секреты в `config.env` файлового реестра MCP.
+      {
+        id: 'mcp-plaintext-env',
+        title: 'MCP: секреты в env',
+        run: () => _checkMcpPlaintextEnv(opts.dataDir, opts.storageBackend),
       },
       {
         id: 'data-integrity',

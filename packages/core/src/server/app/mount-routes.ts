@@ -1182,6 +1182,9 @@ export function mountStandaloneRoutes(
       // PROP-145 (шаг 2a): порт секретов — право использовать секрет vault,
       // на который ссылается запись (`auth.kind: 'secret'`), проверяется на границе.
       secrets: deps.storageContext.secrets,
+      // PROP-145 (шаг 3a): журнал `scope:'vault'`/`scope:'mcp'` — перенос
+      // plaintext `config.env` в vault (`POST /registry/migrate-env`).
+      ...(securityAudit ? { securityAudit } : {}),
       // Standalone — single-user инстанс (ADR-079): право участника проекта
       // не сужается (единственный владелец — локальный пользователь).
       canEditProject: async () => true,

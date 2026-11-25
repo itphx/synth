@@ -12,8 +12,13 @@ import type { Context, Next } from 'hono';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { McpServerConfig, McpNetworkPolicy } from '@itphx/synth-shared';
-import { McpRegistryStore, MemoryExternalCredentialRepository, MemoryVaultSecretRepository } from '../../index.js';
+import { MCP_REDACTED_VALUE, type McpServerConfig, type McpNetworkPolicy } from '@itphx/synth-shared';
+import {
+  McpRegistryStore,
+  MemoryExternalCredentialRepository,
+  MemorySecurityAuditRepository,
+  MemoryVaultSecretRepository,
+} from '../../index.js';
 import type { McpManager } from '../../engine/mcp/index.js';
 import type { ToolRegistry } from '../../engine/tools/index.js';
 import type { SessionManager } from '../../sessions/manager.js';
@@ -1362,5 +1367,405 @@ describe('createMcpRegistryRoutes: POST /servers/:name/reconnect', () => {
     expect(noScope.status).toBe(403);
     const body = await noScope.json() as { error: { code: string } };
     expect(body.error.code).toBe('SCOPE_REQUIRED');
+  });
+});
+
+/**
+ * PROP-145 (шаг 3a): `config.envSecrets` в HTTP-контуре реестра MCP.
+ *
+ * Проверяется:
+ * - машинные коды схемы (`MCP_ENV_SECRET_DUPLICATE`/`MCP_ENV_SECRET_NOT_ALLOWED`);
+ * - право использовать секрет для каждой ссылки `envSecrets` (тот же шов
+ *   `canUseSecret`, что у `auth.kind='secret'`) — 403 при отказе;
+ * - выдача: `envSecrets` отдаётся как ссылка, значения нет никогда;
+ * - идемпотентная миграция `POST /registry/migrate-env`: plaintext `env` →
+ *   секрет в vault + `envSecrets`, значение из реестра исчезает, повторный
+ *   вызов ничего не делает, аудит записан.
+ */
+describe('createMcpRegistryRoutes: PROP-145 шаг 3a (envSecrets)', () => {
+  let registry: McpRegistryStore;
+  let tmpDir: string;
+  let mcpManager: ReturnType<typeof createMockMcpManager>;
+  let vault: MemoryVaultSecretRepository;
+  let audit: MemorySecurityAuditRepository;
+
+  /** Фиктивное значение секрета: в ответах/реестре его быть не должно. */
+  const SECRET_VALUE = 'vault-env-value-4711';
+
+  /** Значение plaintext-«секрета» в `env` до миграции (длинное и «плотное»). */
+  const PLAINTEXT_VALUE = 'ghp_0123456789abcdefghijABCDEFGHIJ';
+
+  const stdioEnvConfig = (env: Record<string, string> = { NODE_ENV: 'production' }): McpServerConfig => ({
+    type: 'stdio',
+    command: 'node',
+    args: ['s.js'],
+    env,
+  });
+
+  function makeApp(opts: { secrets?: boolean } = {}) {
+    const app = new Hono();
+    app.use('*', async (c: Context, next: Next) => {
+      const auth = resolveAuth(c.req.header('Authorization'));
+      if (auth) {
+        c.set('user', auth.user);
+        if (auth.scopes) {
+          c.set('serviceKey', {
+            keyId: auth.user.id,
+            label: auth.user.username,
+            roles: auth.user.roles,
+            scopes: auth.scopes,
+          });
+        }
+      }
+      await next();
+    });
+    const routes = createMcpRegistryRoutes(
+      createMockAuth(),
+      mcpManager as unknown as McpManager,
+      null,
+      {
+        registry,
+        ...(opts.secrets === false ? {} : { secrets: vault, securityAudit: audit }),
+        onMcpChanged: vi.fn(),
+      },
+    );
+    app.route('/api/v2/mcp', routes);
+    return app;
+  }
+
+  function postRegistry(token: string, body: unknown) {
+    return makeApp().request('/api/v2/mcp/registry', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  }
+
+  function migrateEnv(token: string) {
+    return makeApp().request('/api/v2/mcp/registry/migrate-env', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  }
+
+  /** Instance-секрет вида `token` в vault. */
+  async function createInstanceSecret(): Promise<string> {
+    const created = await vault.create({
+      name: 'instance-env-token',
+      scope: 'instance',
+      kind: 'token',
+      value: SECRET_VALUE,
+      createdBy: null,
+    });
+    return created.id;
+  }
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-core-mcp-envsecrets-'));
+    registry = new McpRegistryStore({ dataDir: tmpDir });
+    mcpManager = createMockMcpManager();
+    vault = new MemoryVaultSecretRepository();
+    audit = new MemorySecurityAuditRepository();
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('stdio + envSecrets (ADMIN, секрет есть) → 201, в ответе ссылка без значения', async () => {
+    const secretId = await createInstanceSecret();
+    const res = await postRegistry('admin', {
+      name: 'env-srv',
+      origin: 'instance',
+      config: { ...stdioEnvConfig(), envSecrets: { GITEA_TOKEN: { secretId } } },
+    });
+
+    expect(res.status).toBe(201);
+    const body = await res.json() as {
+      config: { env?: Record<string, string>; envSecrets?: Record<string, { secretId: string }> };
+    };
+    expect(body.config.envSecrets).toEqual({ GITEA_TOKEN: { secretId } });
+    // `env` в выдаче маскируется (ADR-105), `envSecrets` — ссылка и отдаётся как есть.
+    expect(body.config.env).toEqual({ NODE_ENV: MCP_REDACTED_VALUE });
+    expect(JSON.stringify(body)).not.toContain(SECRET_VALUE);
+
+    const stored = await registry.getByName('env-srv');
+    expect(stored?.config.envSecrets).toEqual({ GITEA_TOKEN: { secretId } });
+    expect(JSON.stringify(stored)).not.toContain(SECRET_VALUE);
+  });
+
+  it('ключ и в env, и в envSecrets → 400 MCP_ENV_SECRET_DUPLICATE', async () => {
+    const secretId = await createInstanceSecret();
+    const res = await postRegistry('admin', {
+      name: 'env-dup',
+      origin: 'instance',
+      config: {
+        ...stdioEnvConfig({ GITEA_TOKEN: 'plain-in-env' }),
+        envSecrets: { GITEA_TOKEN: { secretId } },
+      },
+    });
+
+    expect(res.status).toBe(400);
+    const body = await res.json() as { error: { code: string; message: string } };
+    expect(body.error.code).toBe('MCP_ENV_SECRET_DUPLICATE');
+    expect(body.error.message).toContain('GITEA_TOKEN');
+    expect(JSON.stringify(body)).not.toContain(SECRET_VALUE);
+    expect(await registry.getByName('env-dup')).toBeNull();
+  });
+
+  it('envSecrets у http-сервера → 400 MCP_ENV_SECRET_NOT_ALLOWED', async () => {
+    const secretId = await createInstanceSecret();
+    const res = await postRegistry('admin', {
+      name: 'env-http',
+      origin: 'instance',
+      config: { ...httpConfig(), envSecrets: { GITEA_TOKEN: { secretId } } },
+    });
+
+    expect(res.status).toBe(400);
+    const body = await res.json() as { error: { code: string } };
+    expect(body.error.code).toBe('MCP_ENV_SECRET_NOT_ALLOWED');
+    expect(await registry.getByName('env-http')).toBeNull();
+  });
+
+  it('непригодный секрет в envSecrets → 403 MCP_SECRET_FORBIDDEN с причиной (canUseSecret)', async () => {
+    // Отказ шва `canUseSecret` на ссылке `envSecrets`: материал истёк.
+    const created = await vault.create({
+      name: 'expired-env-token',
+      scope: 'instance',
+      kind: 'token',
+      value: SECRET_VALUE,
+      createdBy: null,
+      expiresAt: '2020-01-01T00:00:00.000Z',
+    });
+    const res = await postRegistry('admin', {
+      name: 'env-expired',
+      origin: 'instance',
+      config: { ...stdioEnvConfig(), envSecrets: { GITEA_TOKEN: { secretId: created.id } } },
+    });
+
+    expect(res.status).toBe(403);
+    const body = await res.json() as { error: { code: string; reason?: string } };
+    expect(body.error.code).toBe('MCP_SECRET_FORBIDDEN');
+    expect(body.error.reason).toBe('expired');
+    expect(JSON.stringify(body)).not.toContain(SECRET_VALUE);
+    expect(await registry.getByName('env-expired')).toBeNull();
+  });
+
+  it('вид hash в envSecrets → 403 MCP_SECRET_KIND_UNSUPPORTED', async () => {
+    const created = await vault.create({
+      name: 'hash-env-secret',
+      scope: 'instance',
+      kind: 'hash',
+      value: SECRET_VALUE,
+      createdBy: null,
+    });
+    const res = await postRegistry('admin', {
+      name: 'env-hash',
+      origin: 'instance',
+      config: { ...stdioEnvConfig(), envSecrets: { TOKEN_HASH: { secretId: created.id } } },
+    });
+
+    expect(res.status).toBe(403);
+    const body = await res.json() as { error: { code: string; reason?: string } };
+    expect(body.error.code).toBe('MCP_SECRET_KIND_UNSUPPORTED');
+    expect(body.error.reason).toBe('hash_not_usable');
+    expect(await registry.getByName('env-hash')).toBeNull();
+  });
+
+  it('проектная stdio-запись с envSecrets → 403 MCP_PROJECT_STDIO_FORBIDDEN (stdio проекту запрещён)', async () => {
+    // envSecrets есть только у stdio, а проектные stdio-записи запрещены —
+    // поэтому проектные `envSecrets` недостижимы в принципе (не «забыты»).
+    const secretId = await createInstanceSecret();
+    const res = await postRegistry('dev', {
+      name: 'env-project-stdio',
+      origin: 'project',
+      projectId: 'p1',
+      config: { ...stdioEnvConfig(), envSecrets: { GITEA_TOKEN: { secretId } } },
+    });
+
+    expect(res.status).toBe(403);
+    const body = await res.json() as { error: { code: string } };
+    expect(body.error.code).toBe('MCP_PROJECT_STDIO_FORBIDDEN');
+    expect(await registry.getByName('env-project-stdio')).toBeNull();
+  });
+
+  it('несуществующий секрет в envSecrets → 404 MCP_SECRET_NOT_FOUND', async () => {
+    const res = await postRegistry('admin', {
+      name: 'env-missing',
+      origin: 'instance',
+      config: { ...stdioEnvConfig(), envSecrets: { GITEA_TOKEN: { secretId: 'sec_missing' } } },
+    });
+
+    expect(res.status).toBe(404);
+    const body = await res.json() as { error: { code: string; message: string } };
+    expect(body.error.code).toBe('MCP_SECRET_NOT_FOUND');
+    expect(body.error.message).toContain('sec_missing');
+    expect(await registry.getByName('env-missing')).toBeNull();
+  });
+
+  it('без порта секретов ссылка в envSecrets запрещена (fail-closed) → 403', async () => {
+    const res = await makeApp({ secrets: false }).request('/api/v2/mcp/registry', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer admin', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'env-no-port',
+        origin: 'instance',
+        config: { ...stdioEnvConfig(), envSecrets: { GITEA_TOKEN: { secretId: 'sec_1' } } },
+      }),
+    });
+
+    expect(res.status).toBe(403);
+    expect(await registry.getByName('env-no-port')).toBeNull();
+  });
+
+  it('PUT /registry/:id: повторная правка той же ссылки envSecrets не требует секрета', async () => {
+    const secretId = await createInstanceSecret();
+    const app = makeApp();
+    const created = await app.request('/api/v2/mcp/registry', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer admin', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'env-same',
+        origin: 'instance',
+        config: { ...stdioEnvConfig(), envSecrets: { GITEA_TOKEN: { secretId } } },
+      }),
+    });
+    expect(created.status).toBe(201);
+    const entry = await created.json() as { id: string };
+
+    // Секрет удалён из vault: правка той же ссылки проходит (право проверено
+    // при первой записи), смена ссылки — уже нет.
+    await vault.remove({ scope: 'instance', projectId: null }, secretId);
+    const renamed = await app.request(`/api/v2/mcp/registry/${entry.id}`, {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer admin', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        config: { ...stdioEnvConfig(), envSecrets: { GITEA_TOKEN: { secretId } } },
+      }),
+    });
+    expect(renamed.status).toBe(200);
+
+    const replaced = await app.request(`/api/v2/mcp/registry/${entry.id}`, {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer admin', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        config: { ...stdioEnvConfig(), envSecrets: { GITEA_TOKEN: { secretId: 'sec_other' } } },
+      }),
+    });
+    expect(replaced.status).toBe(404);
+  });
+
+  describe('POST /registry/migrate-env: plaintext env → vault', () => {
+    it('переносит значение в vault и envSecrets, из реестра значение исчезает', async () => {
+      await registry.add({
+        name: 'gitea',
+        config: stdioEnvConfig({ GITEA_TOKEN: PLAINTEXT_VALUE, GITEA_URL: 'https://gitea.example' }),
+        origin: 'instance',
+        trust: 'builtin',
+      });
+
+      const res = await migrateEnv('admin');
+      expect(res.status).toBe(200);
+      const body = await res.json() as {
+        migrated: Array<{ name: string; keys: string[] }>;
+        skipped: Array<{ name: string; key?: string; reason: string }>;
+      };
+      expect(body.migrated).toEqual([{ name: 'gitea', keys: ['GITEA_TOKEN'] }]);
+      expect(body.skipped).toEqual([]);
+      // Отчёт без значений.
+      expect(JSON.stringify(body)).not.toContain(PLAINTEXT_VALUE);
+
+      const stored = await registry.getByName('gitea');
+      // Значение ушло из реестра: остался только не-секретный ключ.
+      expect(stored?.config.env).toEqual({ GITEA_URL: 'https://gitea.example' });
+      const ref = stored?.config.envSecrets?.GITEA_TOKEN;
+      expect(ref?.secretId).toBeTruthy();
+      expect(JSON.stringify(stored)).not.toContain(PLAINTEXT_VALUE);
+
+      // Секрет создан в скоупе записи (instance), вид token, значение — то же.
+      const meta = await vault.get({ scope: 'instance', projectId: null }, ref!.secretId);
+      expect(meta?.name).toBe('gitea-gitea_token');
+      expect(meta?.kind).toBe('token');
+      expect(await vault.reveal({ scope: 'instance', projectId: null }, ref!.secretId)).toBe(
+        PLAINTEXT_VALUE,
+      );
+
+      // Менеджер перечитал конфигурацию (подключение теперь берёт значение из vault).
+      expect(mcpManager.setConfig).toHaveBeenCalled();
+      // Аудит: создание секрета (scope vault) и правка записи (scope mcp), без значений.
+      const vaultEntries = await audit.list({ scope: 'vault' });
+      expect(vaultEntries).toHaveLength(1);
+      expect(vaultEntries[0]!.after).toMatchObject({ op: 'create', kind: 'token', scope: 'instance' });
+      const mcpEntries = await audit.list({ scope: 'mcp' });
+      expect(mcpEntries).toHaveLength(1);
+      expect(mcpEntries[0]!).toMatchObject({ action: 'update', actor: 'admin' });
+      expect(JSON.stringify(mcpEntries[0]!.after)).not.toContain(PLAINTEXT_VALUE);
+      expect(JSON.stringify(vaultEntries[0]!.after)).not.toContain(PLAINTEXT_VALUE);
+    });
+
+    it('идемпотентность: повторный вызов → migrated: []', async () => {
+      await registry.add({
+        name: 'gitea',
+        config: stdioEnvConfig({ GITEA_TOKEN: PLAINTEXT_VALUE }),
+        origin: 'instance',
+        trust: 'builtin',
+      });
+
+      expect((await migrateEnv('admin')).status).toBe(200);
+      const second = await migrateEnv('admin');
+      expect(second.status).toBe(200);
+      expect(await second.json()).toEqual({ migrated: [], skipped: [] });
+      // Секрет один: повторной вставки нет.
+      expect(await vault.list({ scope: 'instance', projectId: null })).toHaveLength(1);
+    });
+
+    it('имя секрета занято → skipped name_exists, значение остаётся в env', async () => {
+      await vault.create({
+        name: 'gitea-gitea_token',
+        scope: 'instance',
+        kind: 'token',
+        value: 'other-value',
+        createdBy: null,
+      });
+      await registry.add({
+        name: 'gitea',
+        config: stdioEnvConfig({ GITEA_TOKEN: PLAINTEXT_VALUE }),
+        origin: 'instance',
+        trust: 'builtin',
+      });
+
+      const body = await (await migrateEnv('admin')).json() as {
+        migrated: unknown[];
+        skipped: Array<{ name: string; key?: string; reason: string }>;
+      };
+      expect(body.migrated).toEqual([]);
+      expect(body.skipped).toEqual([{ name: 'gitea', key: 'GITEA_TOKEN', reason: 'name_exists' }]);
+      expect(JSON.stringify(body)).not.toContain(PLAINTEXT_VALUE);
+      // Данные не потеряны: ключ на месте.
+      expect((await registry.getByName('gitea'))?.config.env?.GITEA_TOKEN).toBe(PLAINTEXT_VALUE);
+    });
+
+    it('не-ADMIN → 403, реестр не изменён', async () => {
+      await registry.add({
+        name: 'gitea',
+        config: stdioEnvConfig({ GITEA_TOKEN: PLAINTEXT_VALUE }),
+        origin: 'instance',
+        trust: 'builtin',
+      });
+
+      expect((await migrateEnv('dev')).status).toBe(403);
+      expect((await registry.getByName('gitea'))?.config.env?.GITEA_TOKEN).toBe(PLAINTEXT_VALUE);
+      expect(await vault.list({ scope: 'instance', projectId: null })).toHaveLength(0);
+    });
+
+    it('без порта секретов → 503 VAULT_UNAVAILABLE', async () => {
+      const res = await makeApp({ secrets: false }).request('/api/v2/mcp/registry/migrate-env', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer admin' },
+      });
+      expect(res.status).toBe(503);
+      const body = await res.json() as { error: { code: string } };
+      expect(body.error.code).toBe('VAULT_UNAVAILABLE');
+    });
   });
 });

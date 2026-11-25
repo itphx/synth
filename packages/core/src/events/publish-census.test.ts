@@ -343,6 +343,9 @@ const WRITE_PATHS: readonly WritePath[] = [
   { file: 'server/routes/mcp-registry.ts', key: 'createMcpRegistryRoutes POST /registry', resource: 'mcp' },
   { file: 'server/routes/mcp-registry.ts', key: 'createMcpRegistryRoutes PUT /registry/:id', resource: 'mcp' },
   { file: 'server/routes/mcp-registry.ts', key: 'createMcpRegistryRoutes DELETE /registry/:id', resource: 'mcp' },
+  // PROP-145 (шаг 3a): перенос plaintext `config.env` в vault меняет конфиг
+  // записей реестра → `mcp.updated` (панели MCP перечитывают состав).
+  { file: 'server/routes/mcp-registry.ts', key: 'createMcpRegistryRoutes POST /registry/migrate-env', resource: 'mcp' },
   // Проектный MCP-скоуп: мутация проекта → `project.updated` + `mcp.updated`
   // (`scope: 'project'`), панели MCP и вкладка проекта перечитывают состав.
   { file: 'server/routes/projects.ts', key: 'createProjectRoutes PUT /:id/mcp', resource: 'mcp' },

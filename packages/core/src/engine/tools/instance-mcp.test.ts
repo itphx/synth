@@ -1089,3 +1089,176 @@ describe('PROP-145: секрет vault в synth_mcp_add/synth_mcp_update', () =>
     expect(registry.update).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * PROP-145 (шаг 3a): `config.envSecrets` в write-тулах реестра
+ * (`synth_mcp_add`/`synth_mcp_update`).
+ *
+ * Правила те же, что у HTTP-границы (`server/mcp-secret-guard.ts`): право на
+ * каждую ссылку решает шов `canUseSecret`, значения секрета в ответе тула нет.
+ * Ссылки, уже лежащие в записи, повторно не проверяются (правка снимком из UI).
+ */
+describe('PROP-145 шаг 3a: envSecrets в synth_mcp_add/synth_mcp_update', () => {
+  /** Фиктивное значение: проверяем, что оно не утекает в ответы. */
+  const ENV_VALUE = 'vault-env-token-8520';
+
+  /** stdio-конфиг с `envSecrets` (переменная окружения из vault). */
+  const envSecretConfig = (
+    envSecrets: Record<string, { secretId: string }>,
+    env: Record<string, string> = { NODE_ENV: 'production' },
+  ): McpServerConfig => ({
+    type: 'stdio',
+    command: 'node',
+    args: ['s.js'],
+    env,
+    envSecrets,
+  });
+
+  let vault: MemoryVaultSecretRepository;
+
+  beforeEach(() => {
+    vault = new MemoryVaultSecretRepository();
+  });
+
+  /** Instance-секрет в vault (`token` либо `hash`). */
+  async function createSecret(kind: 'token' | 'hash' = 'token'): Promise<string> {
+    const created = await vault.create({
+      name: `instance-env-${kind}`,
+      scope: 'instance',
+      kind,
+      value: ENV_VALUE,
+      createdBy: null,
+    });
+    return created.id;
+  }
+
+  it('нет права (USER): stdio + envSecrets → instance.mcp.instance_forbidden', async () => {
+    const registry = makeRegistry();
+    const secretId = await createSecret();
+    const result = await synthMcpAddTool.execute(
+      { name: 'srv', config: envSecretConfig({ GITEA_TOKEN: { secretId } }) },
+      makeCtx({ registry, manager: makeManager(), session: session(), vaultSecrets: vault }),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata?.i18n).toMatchObject({ key: 'instance.mcp.instance_forbidden' });
+    expect(registry.add).not.toHaveBeenCalled();
+    expect(JSON.stringify(result)).not.toContain(ENV_VALUE);
+  });
+
+  it('ADMIN: envSecrets сохраняется ссылкой, значения нет в ответе', async () => {
+    const registry = makeRegistry();
+    const secretId = await createSecret();
+    const result = await synthMcpAddTool.execute(
+      { name: 'srv', config: envSecretConfig({ GITEA_TOKEN: { secretId } }) },
+      makeCtx({
+        registry,
+        manager: makeManager(),
+        session: session(),
+        vaultSecrets: vault,
+        principal: { userId: 'u1', roles: ['ADMIN'] },
+      }),
+    );
+
+    expect(result.isError).toBeUndefined();
+    expect(registry.add).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'srv',
+        origin: 'instance',
+        config: expect.objectContaining({ envSecrets: { GITEA_TOKEN: { secretId } } }),
+      }),
+    );
+    // Ответ тула конфиг не отдаёт вовсе — значения секрета в нём нет ни в каком виде.
+    expect(JSON.stringify(result)).not.toContain(ENV_VALUE);
+  });
+
+  it('ADMIN: несуществующий секрет в envSecrets → secret_denied, запись не создана', async () => {
+    const registry = makeRegistry();
+    const result = await synthMcpAddTool.execute(
+      { name: 'srv', config: envSecretConfig({ GITEA_TOKEN: { secretId: 'sec_missing' } }) },
+      makeCtx({
+        registry,
+        manager: makeManager(),
+        session: session(),
+        vaultSecrets: vault,
+        principal: { userId: 'u1', roles: ['ADMIN'] },
+      }),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata?.i18n).toMatchObject({ key: 'instance.mcp.secret_denied' });
+    expect(result.content).toContain('sec_missing');
+    expect(registry.add).not.toHaveBeenCalled();
+  });
+
+  it('ADMIN: hash в envSecrets → secret_denied (hash_not_usable)', async () => {
+    const registry = makeRegistry();
+    const secretId = await createSecret('hash');
+    const result = await synthMcpAddTool.execute(
+      { name: 'srv', config: envSecretConfig({ TOKEN_HASH: { secretId } }) },
+      makeCtx({
+        registry,
+        manager: makeManager(),
+        session: session(),
+        vaultSecrets: vault,
+        principal: { userId: 'u1', roles: ['ADMIN'] },
+      }),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata?.i18n).toMatchObject({ key: 'instance.mcp.secret_denied' });
+    expect(result.content).toContain('hash_not_usable');
+    expect(registry.add).not.toHaveBeenCalled();
+  });
+
+  it('ключ и в env, и в envSecrets → отказ схемы с MCP_ENV_SECRET_DUPLICATE', async () => {
+    const registry = makeRegistry();
+    const secretId = await createSecret();
+    const result = await synthMcpAddTool.execute(
+      {
+        name: 'srv',
+        config: envSecretConfig({ GITEA_TOKEN: { secretId } }, { GITEA_TOKEN: 'plain-in-env' }),
+      },
+      makeCtx({
+        registry,
+        manager: makeManager(),
+        session: session(),
+        vaultSecrets: vault,
+        principal: { userId: 'u1', roles: ['ADMIN'] },
+      }),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.content).toContain('MCP_ENV_SECRET_DUPLICATE');
+    expect(registry.add).not.toHaveBeenCalled();
+  });
+
+  it('synth_mcp_update: та же ссылка envSecrets правится без повторной проверки секрета', async () => {
+    const registry = makeRegistry([
+      makeEntry({
+        name: 'srv',
+        origin: 'instance',
+        scopeId: null,
+        config: envSecretConfig({ GITEA_TOKEN: { secretId: 'sec_removed' } }),
+      }),
+    ]);
+    // Секрет уже удалён из vault: запись правится снимком с той же ссылкой —
+    // право проверено при первой записи, повторной проверки нет.
+    const result = await synthMcpUpdateTool.execute(
+      {
+        name: 'srv',
+        config: envSecretConfig({ GITEA_TOKEN: { secretId: 'sec_removed' } }, { NODE_ENV: 'test' }),
+      },
+      makeCtx({
+        registry,
+        manager: makeManager(),
+        session: session(),
+        vaultSecrets: vault,
+        principal: { userId: 'u1', roles: ['ADMIN'] },
+      }),
+    );
+
+    expect(result.isError).toBeUndefined();
+    expect(registry.update).toHaveBeenCalled();
+  });
+});

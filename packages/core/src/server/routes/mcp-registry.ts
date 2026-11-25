@@ -2,8 +2,10 @@ import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
-import type { McpServerConfig, McpNetworkPolicy, McpRegistryEntry, McpRegistryOrigin, User } from '@itphx/synth-shared';
+import type { McpServerConfig, McpNetworkPolicy, McpRegistryEntry, McpRegistryOrigin, McpVaultSecretRef, User } from '@itphx/synth-shared';
 import {
+  generateId,
+  nowISO,
   sessionMcpScopeSchema,
   hasServiceScope,
   findForbiddenMcpSecretHeaders,
@@ -12,10 +14,12 @@ import {
   mcpSecretNotFoundMessage,
   mcpSecretForbiddenMessage,
   mcpSecretScopeMismatchMessage,
-  mcpSecretScopeRequiredMessage,
   findRedactedMcpEnvKeys,
   redactMcpServerConfigSecrets,
   resolveMcpServerConfigEnvMasks,
+  MCP_ENV_SECRET_DUPLICATE,
+  MCP_ENV_SECRET_EMPTY,
+  MCP_ENV_SECRET_NOT_ALLOWED,
   MCP_REMOTE_MODES,
   MCP_REGISTRY_ORIGINS,
   MCP_PROJECT_STDIO_FORBIDDEN,
@@ -32,11 +36,16 @@ import type { SessionManager } from '../../sessions/manager.js';
 import type { McpRegistryRepository } from '../../storage/ports/mcp-registry-repository.js';
 import type { ExternalCredentialRepository } from '../../storage/ports/external-credential-repository.js';
 import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
+import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
 import { McpRegistryValidationError } from '../../storage/mcp-registry-store.js';
 import { createCredentialBindGuard } from '../credential-bind-guard.js';
 import { createMcpSecretGuard, type McpSecretViolation } from '../mcp-secret-guard.js';
+// PROP-145 (шаг 3a): ссылки, уже лежащие в записи (`auth`/`envSecrets`) —
+// повторная проверка права того же секрета не требуется (общий шов с тулами).
+import { collectStoredSecretRefs } from '../../engine/mcp/secret-auth.js';
 import { getServiceCredential, requireScope, requireScopeOrAdminRole } from '../service-scope.js';
 import type { McpChangedHook, SessionEventPublisherLike } from '../../events/mcp-events.js';
+import { findPlaintextMcpEnvKeys } from '../../maintenance/mcp-plaintext-env.js';
 
 /**
  * ADR-071 §2.5: единый реестр MCP-серверов — HTTP-контур (core + managed).
@@ -99,6 +108,8 @@ export interface McpRegistryRouteMessages {
   secretScopeMismatch: (c: Context) => string;
   /** PROP-145: вид секрета не подставляется в транспорт (`hash`/`oauth2`/`dsn`). */
   secretKindUnsupported: (c: Context, kind: string) => string;
+  /** PROP-145 (шаг 3a): миграция `env` → vault без порта секретов невозможна. */
+  vaultUnavailable: (c: Context) => string;
 }
 
 const DEFAULT_MESSAGES: McpRegistryRouteMessages = {
@@ -131,6 +142,8 @@ const DEFAULT_MESSAGES: McpRegistryRouteMessages = {
   secretForbidden: (_c, reason) => mcpSecretForbiddenMessage(reason),
   secretScopeMismatch: () => mcpSecretScopeMismatchMessage(),
   secretKindUnsupported: (_c, kind) => mcpSecretKindUnsupportedMessage(kind),
+  vaultUnavailable: () =>
+    'Слой секретов (vault) недоступен: перенести env в vault нельзя (PROP-145)',
 };
 
 export interface McpRegistryRoutesOptions {
@@ -156,6 +169,13 @@ export interface McpRegistryRoutesOptions {
    * (fail-closed).
    */
   secrets?: VaultSecretRepository;
+  /**
+   * PROP-145 (шаг 3a): журнал security-аудита для миграции plaintext
+   * `config.env` в vault (`scope:'vault'` — созданный секрет, `scope:'mcp'` —
+   * правка записи). Не задан — миграция идёт без записей в журнал (best-effort,
+   * как и аудит секретов).
+   */
+  securityAudit?: SecurityAuditRepository;
   /**
    * ADR-105 (Ф3): право участника проекта **изменять содержимое** проекта
    * (`OWNER`/`EDITOR`, а также `LEAD`/`ADMIN`) — для доступа уровня проекта
@@ -318,12 +338,25 @@ function redactConfig(config: McpServerConfig): McpServerConfig {
  * PROP-145: ссылка на секрет со `scope:'project'` без `projectId` — ошибка схемы
  * (`MCP_SECRET_SCOPE_REQUIRED`). Схема несёт код в тексте issue, роут достаёт его
  * и отдаёт машинный `error.code` (а не общий `VALIDATION_ERROR`).
+ *
+ * PROP-145 (шаг 3a): тем же путём идут коды `envSecrets`
+ * (`MCP_ENV_SECRET_DUPLICATE`/`MCP_ENV_SECRET_NOT_ALLOWED`/`MCP_ENV_SECRET_EMPTY`):
+ * для оператора это разные починки, и общий `VALIDATION_ERROR` их не различает.
  */
-function secretScopeValidationError(issues: readonly { message: string }[]):
+const CONFIG_ISSUE_CODES = [
+  MCP_SECRET_SCOPE_REQUIRED,
+  MCP_ENV_SECRET_DUPLICATE,
+  MCP_ENV_SECRET_NOT_ALLOWED,
+  MCP_ENV_SECRET_EMPTY,
+] as const;
+
+function configIssueValidationError(issues: readonly { message: string }[]):
   { code: string; message: string } | null {
-  const issue = issues.find((item) => item.message.includes(MCP_SECRET_SCOPE_REQUIRED));
-  if (!issue) return null;
-  return { code: MCP_SECRET_SCOPE_REQUIRED, message: mcpSecretScopeRequiredMessage() };
+  for (const code of CONFIG_ISSUE_CODES) {
+    const issue = issues.find((item) => item.message.includes(code));
+    if (issue) return { code, message: issue.message };
+  }
+  return null;
 }
 
 /**
@@ -525,8 +558,8 @@ export function createMcpRegistryRoutes(
     const parsed = addServerSchema.safeParse(body);
     if (!parsed.success) {
       // PROP-145: проектная ссылка на секрет без `projectId` — свой машинный код.
-      const scopeError = secretScopeValidationError(parsed.error.issues);
-      if (scopeError) return c.json({ error: scopeError }, 400);
+      const configError = configIssueValidationError(parsed.error.issues);
+      if (configError) return c.json({ error: configError }, 400);
       return c.json({ error: { code: 'VALIDATION_ERROR', message: parsed.error.message } }, 400);
     }
 
@@ -607,8 +640,8 @@ export function createMcpRegistryRoutes(
     const body = await c.req.json();
     const parsed = updateServerSchema.safeParse(body);
     if (!parsed.success) {
-      const scopeError = secretScopeValidationError(parsed.error.issues);
-      if (scopeError) return c.json({ error: scopeError }, 400);
+      const configError = configIssueValidationError(parsed.error.issues);
+      if (configError) return c.json({ error: configError }, 400);
       return c.json({ error: { code: 'VALIDATION_ERROR', message: parsed.error.message } }, 400);
     }
 
@@ -644,13 +677,15 @@ export function createMcpRegistryRoutes(
 
     // PROP-145: право использовать секрет vault — потребитель — скоуп самой
     // записи (instance-запись не может сослаться на проектный секрет).
+    // Ссылки, уже сохранённые в записи (`auth`/`envSecrets`), проверку не требуют:
+    // право по ним проверено при первой записи (PROP-145 шаг 3a).
     const secretAccessError = await checkSecretAccess.checkConfig(
       c,
       nextConfig,
       entry.origin === 'project' && entry.scopeId
         ? { scope: 'project', projectId: entry.scopeId }
         : { scope: 'instance', projectId: null },
-      entry.config.auth?.kind === 'secret' ? entry.config.auth.secretId : undefined,
+      collectStoredSecretRefs(entry.config),
     );
     if (secretAccessError) {
       const response = secretViolationResponse(secretAccessError);
@@ -948,8 +983,8 @@ export function createMcpRegistryRoutes(
     const parsed = registryAddSchema.safeParse(body);
     if (!parsed.success) {
       // PROP-145: проектная ссылка на секрет без `projectId` — свой машинный код.
-      const scopeError = secretScopeValidationError(parsed.error.issues);
-      if (scopeError) return c.json({ error: scopeError }, 400);
+      const configError = configIssueValidationError(parsed.error.issues);
+      if (configError) return c.json({ error: configError }, 400);
       return c.json({ error: { code: 'VALIDATION_ERROR', message: parsed.error.message } }, 400);
     }
 
@@ -1105,8 +1140,8 @@ export function createMcpRegistryRoutes(
     const parsed = registryUpdateSchema.safeParse(body);
     if (!parsed.success) {
       // PROP-145: проектная ссылка на секрет без `projectId` — свой машинный код.
-      const scopeError = secretScopeValidationError(parsed.error.issues);
-      if (scopeError) return c.json({ error: scopeError }, 400);
+      const configError = configIssueValidationError(parsed.error.issues);
+      if (configError) return c.json({ error: configError }, 400);
       return c.json({ error: { code: 'VALIDATION_ERROR', message: parsed.error.message } }, 400);
     }
 
@@ -1156,13 +1191,14 @@ export function createMcpRegistryRoutes(
 
     // PROP-145: право использовать секрет vault, на который ссылается запись
     // (потребитель — её скоуп; правка ссылки на другой секрет проверяется заново).
+    // Уже сохранённые ссылки (`auth`/`envSecrets`) повторно не проверяются.
     const secretUseError = await checkSecretAccess.checkConfig(
       c,
       nextConfig,
       existing.origin === 'project' && existing.scopeId
         ? { scope: 'project', projectId: existing.scopeId }
         : { scope: 'instance', projectId: null },
-      existing.config.auth?.kind === 'secret' ? existing.config.auth.secretId : undefined,
+      collectStoredSecretRefs(existing.config),
     );
     if (secretUseError) {
       const response = secretViolationResponse(secretUseError);
@@ -1220,6 +1256,149 @@ export function createMcpRegistryRoutes(
     // PROP-146: `scopeId` удалённой записи (её уже нет в реестре — берём из снимка).
     options.onMcpChanged?.({ name: existing.name, action: 'remove', scopeId: existing.scopeId });
     return c.json({ success: true });
+  });
+
+  /**
+   * PROP-145 (шаг 3a): **идемпотентная** серверная миграция plaintext `config.env`
+   * stdio-записей в vault (ADMIN).
+   *
+   * Для каждого «подозрительного» ключа (`maintenance/mcp-plaintext-env.ts` — тот
+   * же шов, что у проверки `synth doctor`) в **скоупе записи** создаётся секрет
+   * `kind:'token'` с именем `<server>-<ключ>` в нижнем регистре (дедуп по
+   * имени+скоупу: уже существующее имя — `skipped`, значение не перезаписываем),
+   * значение переносится в `envSecrets`, а ключ удаляется из `env`. Запись
+   * обновляется точечно (`registry.update`), менеджер перечитывается
+   * (`syncManagerConfig`), изменение публикуется как `mcp.updated` (инвариант 27).
+   *
+   * Ответ — **без значений**: `{ migrated: [{ name, keys }], skipped: [{ name, key?, reason }] }`.
+   * Идемпотентность: после переноса подозрительных ключей в `env` не остаётся,
+   * поэтому повторный вызов возвращает `migrated: []`.
+   *
+   * Аудит: `scope:'vault'` — на каждый созданный секрет (имя/скоуп/вид, без
+   * значения), `scope:'mcp'` — на правку записи реестра.
+   */
+  app.post('/registry/migrate-env', adminGuard, async (c) => {
+    const secrets = options.secrets;
+    if (!secrets) {
+      return c.json(
+        { error: { code: 'VAULT_UNAVAILABLE', message: messages.vaultUnavailable(c) } },
+        503,
+      );
+    }
+
+    /** Запись в журнал безопасности; значений секретов в записях нет. */
+    const audit = async (
+      scope: 'vault' | 'mcp',
+      action: 'create' | 'update',
+      after: unknown,
+    ): Promise<void> => {
+      const sink = options.securityAudit;
+      if (!sink) return;
+      try {
+        await sink.append({
+          id: `sa_${generateId()}`,
+          ts: nowISO(),
+          // Миграция — системная операция ADMIN-эндпоинта: актор — запросивший.
+          actor: currentUser(c)?.id ?? 'system:migration',
+          scope,
+          action,
+          source: 'runtime',
+          before: null,
+          after,
+          version: 1,
+        });
+      } catch {
+        // Аудит — best-effort: запись в реестр уже произошла.
+      }
+    };
+
+    const migrated: Array<{ name: string; keys: string[] }> = [];
+    const skipped: Array<{ name: string; key?: string; reason: string }> = [];
+
+    for (const entry of await registry.list()) {
+      const suspicious = findPlaintextMcpEnvKeys(entry.config);
+      if (suspicious.length === 0) continue;
+
+      // `envSecrets`/`env` — атрибуты stdio: у http/sse переносить некуда.
+      if (entry.config.type !== 'stdio') {
+        skipped.push({ name: entry.name, reason: 'env_secrets_not_allowed' });
+        continue;
+      }
+
+      const projectScoped = entry.origin === 'project' && !!entry.scopeId;
+      const scopeRef = projectScoped
+        ? { scope: 'project' as const, projectId: entry.scopeId! }
+        : { scope: 'instance' as const, projectId: null };
+      const env: Record<string, string> = { ...(entry.config.env ?? {}) };
+      const envSecrets: Record<string, McpVaultSecretRef> = { ...(entry.config.envSecrets ?? {}) };
+      const movedKeys: string[] = [];
+
+      for (const key of suspicious) {
+        const value = env[key];
+        if (typeof value !== 'string') continue;
+        // Имя секрета — `<server>-<ключ>` в нижнем регистре (PROP-145 шаг 3a).
+        const secretName = `${entry.name}-${key}`.toLowerCase();
+        const existing = await secrets.findByName(scopeRef, secretName);
+        if (existing) {
+          // Дедуп по имени+скоупу: чужое значение не перезаписываем, ключ
+          // остаётся в `env` (оператор разберётся вручную).
+          skipped.push({ name: entry.name, key, reason: 'name_exists' });
+          continue;
+        }
+
+        try {
+          const created = await secrets.create({
+            name: secretName,
+            description: `MCP «${entry.name}»: env ${key} (перенос PROP-145)`,
+            scope: scopeRef.scope,
+            ...(projectScoped ? { projectId: scopeRef.projectId } : {}),
+            kind: 'token',
+            value,
+            createdBy: 'system:migration',
+          });
+          envSecrets[key] = projectScoped
+            ? { secretId: created.id, scope: 'project', projectId: entry.scopeId! }
+            : { secretId: created.id };
+          delete env[key];
+          movedKeys.push(key);
+          await audit('vault', 'create', {
+            op: 'create',
+            name: created.name,
+            kind: created.kind,
+            scope: created.scope,
+            projectId: created.projectId,
+            createdBy: 'system:migration',
+          });
+        } catch (err) {
+          // Дубль/невалидное значение — ключ остаётся в `env` (данные не теряем).
+          const code = (err as { code?: string }).code;
+          skipped.push({ name: entry.name, key, reason: code ?? 'vault_error' });
+        }
+      }
+
+      if (movedKeys.length === 0) continue;
+
+      const nextConfig: McpServerConfig = { ...entry.config, envSecrets };
+      // Пустой `env` в записи не оставляем: ключей, которые были секретами,
+      // там больше нет.
+      if (Object.keys(env).length > 0) nextConfig.env = env;
+      else delete nextConfig.env;
+
+      await registry.update(entry.id, { config: nextConfig });
+      await audit('mcp', 'update', {
+        op: 'migrate-env',
+        name: entry.name,
+        scopeId: entry.scopeId,
+        keys: movedKeys,
+      });
+      // Инвариант 27: правка реестра видна другим клиентам сразу.
+      options.onMcpChanged?.({ name: entry.name, action: 'update', scopeId: entry.scopeId });
+      migrated.push({ name: entry.name, keys: movedKeys });
+    }
+
+    if (migrated.length > 0) await syncManagerConfig();
+
+    return c.json({ migrated, skipped });
   });
 
   return app;

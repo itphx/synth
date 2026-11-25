@@ -643,6 +643,49 @@ describe('Secrets API (PROP-145 шаг 2b)', () => {
       .toBe(204);
   });
 
+  it('PROP-145 шаг 3a: envSecrets считается ссылкой — удаление → 409 SECRET_IN_USE', async () => {
+    const app = makeApp();
+    const meta = await (await postJson(app, '/api/v2/secrets', {
+      name: 'env-pat', scope: 'instance', kind: 'token', value: SECRET_VALUE,
+    })).json() as { id: string };
+
+    // stdio-сервер держит значение переменной окружения в vault: в реестре —
+    // только ссылка `envSecrets` (значение при удалении секрета пропало бы молча).
+    const entry = await registry.add({
+      name: 'gitea',
+      config: {
+        type: 'stdio',
+        command: 'npx',
+        args: ['-y', 'gitea-mcp'],
+        env: { GITEA_URL: 'https://gitea.example' },
+        envSecrets: { GITEA_TOKEN: { secretId: meta.id } },
+      },
+      origin: 'instance',
+    });
+
+    const refs = await req(app, `/api/v2/secrets/${meta.id}/refs?scope=instance`);
+    expect(refs.status).toBe(200);
+    const refsBody = await refs.json() as {
+      refs: Array<{ kind: string; name: string; scopeId: string | null; origin: string }>;
+    };
+    expect(refsBody.refs).toEqual([
+      { kind: 'mcp', name: 'gitea', scopeId: null, origin: 'instance' },
+    ]);
+
+    const blocked = await req(app, `/api/v2/secrets/${meta.id}?scope=instance`, { method: 'DELETE' });
+    expect(blocked.status).toBe(409);
+    const blockedBody = await blocked.json() as {
+      error: { code: string; details: { refs: Array<{ name: string }> } };
+    };
+    expect(blockedBody.error.code).toBe('SECRET_IN_USE');
+    expect(blockedBody.error.details.refs.map((r) => r.name)).toEqual(['gitea']);
+
+    // Ссылку убрали — секрет удаляется.
+    await registry.remove(entry.id);
+    expect((await req(app, `/api/v2/secrets/${meta.id}?scope=instance`, { method: 'DELETE' })).status)
+      .toBe(204);
+  });
+
   it('refs не считает ссылкой секрет другого скоупа', async () => {
     const app = makeApp();
     const meta = await (await postJson(app, '/api/v2/secrets', {

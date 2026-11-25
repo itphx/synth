@@ -346,8 +346,9 @@ describe('runDoctor — backend=postgres (ADR-097)', () => {
     const text = renderDoctorResult(result);
     expect(text).toContain('− Схема данных');
     expect(text).toContain('неприменимо (backend=postgres)');
-    // 5 файловых проверок + `vault-secrets` (нет порта секретов — PROP-145 шаг 1c-1).
-    expect(text).toContain('skipped: 6');
+    // 5 файловых проверок + `vault-secrets` (нет порта секретов — PROP-145 шаг 1c-1)
+    // + `mcp-plaintext-env` (реестр в БД — PROP-145 шаг 3a).
+    expect(text).toContain('skipped: 7');
   });
 });
 
@@ -500,5 +501,112 @@ describe('runDoctor — секреты vault (PROP-145)', () => {
     });
 
     expect(byId(result.checks, 'vault-secrets')?.status).toBe('skipped');
+  });
+});
+
+/**
+ * PROP-145 (шаг 3a): проверка `mcp-plaintext-env` — plaintext-секреты в
+ * `config.env` файлового реестра MCP.
+ *
+ * Это `warn` (секреты работают, но лежат открытым текстом в документе реестра и
+ * в бэкапе), лечение — перенос в vault (`POST /api/v2/mcp/registry/migrate-env`).
+ * При `storage.backend=postgres` реестр живёт в БД — проверка `skipped`.
+ * Наружу уходят только `server/KEY`, значения — никогда.
+ */
+describe('runDoctor — mcp-plaintext-env (PROP-145 шаг 3a)', () => {
+  let tmpDir: string;
+
+  /** Фиктивное значение plaintext-«секрета» (длинное и «плотное»). */
+  const PLAINTEXT_VALUE = 'ghp_0123456789abcdefghijABCDEFGHIJ';
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-doctor-mcp-env-'));
+    await mkdir(join(tmpDir, 'mcp'), { recursive: true });
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function byId(checks: DoctorCheck[], id: string): DoctorCheck | undefined {
+    return checks.find((c) => c.id === id);
+  }
+
+  /** Записать файловый реестр MCP с одной stdio-записью и её `env`. */
+  async function writeRegistry(env: Record<string, string>, name = 'gitea'): Promise<void> {
+    await writeFile(
+      join(tmpDir, 'mcp', 'registry.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        entries: [
+          {
+            id: `mcp_${name}`,
+            name,
+            config: { type: 'stdio', command: 'npx', args: ['-y', 'server'], env },
+            origin: 'instance',
+            trust: 'builtin',
+            enabled: true,
+            enabledByDefault: false,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+  }
+
+  it('plaintext-секрет в env → warn с именем сервера и ключа (без значения)', async () => {
+    await writeRegistry({ GITEA_TOKEN: PLAINTEXT_VALUE, GITEA_URL: 'https://gitea.example' });
+
+    const result = await runDoctor({ dataDir: tmpDir });
+    const check = byId(result.checks, 'mcp-plaintext-env');
+
+    expect(check?.status).toBe('warn');
+    expect(check?.detail).toContain('gitea/GITEA_TOKEN');
+    // Не-секретный ключ в находки не попадает.
+    expect(check?.detail).not.toContain('GITEA_URL');
+    expect(check?.hint).toContain('migrate-env');
+    // Значения в отчёт не попадают.
+    expect(JSON.stringify(result)).not.toContain(PLAINTEXT_VALUE);
+    // warn не делает ok=false.
+    expect(result.ok).toBe(true);
+  });
+
+  it('секретов в env нет → ok', async () => {
+    await writeRegistry({ NODE_ENV: 'production', GITEA_URL: 'https://gitea.example' });
+
+    const check = byId((await runDoctor({ dataDir: tmpDir })).checks, 'mcp-plaintext-env');
+    expect(check?.status).toBe('ok');
+    expect(check?.detail).toContain('plaintext-секретов');
+  });
+
+  it('файла реестра нет → ok (проверять нечего)', async () => {
+    await rm(join(tmpDir, 'mcp'), { recursive: true, force: true });
+
+    const check = byId((await runDoctor({ dataDir: tmpDir })).checks, 'mcp-plaintext-env');
+    expect(check?.status).toBe('ok');
+    expect(check?.detail).toContain('реестра нет');
+  });
+
+  it('битый JSON реестра → skipped (дефект целостности, а не секретов)', async () => {
+    await writeFile(join(tmpDir, 'mcp', 'registry.json'), '{ not json', 'utf-8');
+
+    const check = byId((await runDoctor({ dataDir: tmpDir })).checks, 'mcp-plaintext-env');
+    expect(check?.status).toBe('skipped');
+    expect(check?.detail).toContain('не разобран');
+  });
+
+  it('backend=postgres → skipped (реестр в БД, значения через порт не читаются)', async () => {
+    await writeRegistry({ GITEA_TOKEN: PLAINTEXT_VALUE });
+
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      storageBackend: 'postgres',
+      dbHealth: async () => ({ ok: true, schemaVersion: 5, expectedSchemaVersion: 5 }),
+    });
+
+    const check = byId(result.checks, 'mcp-plaintext-env');
+    expect(check?.status).toBe('skipped');
+    expect(check?.detail).toContain('postgres');
+    expect(JSON.stringify(result)).not.toContain(PLAINTEXT_VALUE);
   });
 });

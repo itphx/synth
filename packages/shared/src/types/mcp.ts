@@ -589,8 +589,8 @@ export function isMcpSecretSupportedKind(kind: string): kind is McpSecretSupport
 }
 
 /**
- * Нормализованная ссылка на секрет из `auth` коннектора: `scope` по умолчанию
- * `instance`, `projectId` есть только у проектной ссылки.
+ * Нормализованная ссылка на секрет: `scope` по умолчанию `instance`,
+ * `projectId` есть только у проектной ссылки.
  */
 export interface McpSecretAuthRef {
   secretId: string;
@@ -599,18 +599,45 @@ export interface McpSecretAuthRef {
 }
 
 /**
- * Разбор ссылки `auth.kind='secret'` (PROP-145). `null` — ссылки нет либо
- * `secretId` пуст (схема такое не пропустит, но потребители должны быть
- * fail-closed и без неё).
+ * PROP-145 (шаг 3a): **единая** форма ссылки потребителя на секрет vault.
+ *
+ * Одна форма на два места коннектора — значения в них нет никогда:
+ * - `auth.kind: 'secret'` (шаг 2a) — коннектор авторизуется секретом;
+ * - `config.envSecrets` (шаг 3a) — переменная окружения `stdio`-сервера берёт
+ *   значение из vault, а `config.env` остаётся для **не-секретных** значений.
+ *
+ * `scope` не задан — `instance`; для `scope: 'project'` `projectId` обязателен.
+ * Значение читается только в момент подключения
+ * (`engine/mcp/secret-auth.ts`), в реестре и в выдаче API — лишь ссылка
+ * (`envSecrets` отдаётся как есть: это не секрет).
  */
-export function resolveMcpSecretAuthRef(
-  auth: { secretId?: unknown; scope?: unknown; projectId?: unknown } | null | undefined,
-): McpSecretAuthRef | null {
-  if (!auth || typeof auth.secretId !== 'string') return null;
-  const secretId = auth.secretId.trim();
+export interface McpVaultSecretRef {
+  secretId: string;
+  scope?: 'instance' | 'project';
+  projectId?: string;
+}
+
+/**
+ * Нормализованная ссылка на секрет — общая для `auth` и `envSecrets`
+ * (PROP-145). Отдельное имя оставлено ради читаемости потребителей.
+ */
+export type McpNormalizedSecretRef = McpSecretAuthRef;
+
+/**
+ * Разбор **любой** ссылки на секрет vault (PROP-145 шаг 3a): `auth.kind='secret'`
+ * и элемент `config.envSecrets`.
+ *
+ * `null` — ссылки нет либо `secretId` пуст (схема такое не пропустит, но
+ * потребители должны быть fail-closed и без неё).
+ */
+export function resolveMcpVaultSecretRef(
+  ref: { secretId?: unknown; scope?: unknown; projectId?: unknown } | null | undefined,
+): McpNormalizedSecretRef | null {
+  if (!ref || typeof ref.secretId !== 'string') return null;
+  const secretId = ref.secretId.trim();
   if (secretId === '') return null;
-  const scope: 'instance' | 'project' = auth.scope === 'project' ? 'project' : 'instance';
-  const rawProjectId = typeof auth.projectId === 'string' ? auth.projectId.trim() : '';
+  const scope: 'instance' | 'project' = ref.scope === 'project' ? 'project' : 'instance';
+  const rawProjectId = typeof ref.projectId === 'string' ? ref.projectId.trim() : '';
   return {
     secretId,
     scope,
@@ -618,10 +645,27 @@ export function resolveMcpSecretAuthRef(
   };
 }
 
+/**
+ * Разбор ссылки `auth.kind='secret'` (PROP-145 шаг 2a).
+ *
+ * Тонкая обёртка над `resolveMcpVaultSecretRef`: форма ссылки одна на `auth` и
+ * `envSecrets`, поэтому и разбор один.
+ */
+export function resolveMcpSecretAuthRef(
+  auth: { secretId?: unknown; scope?: unknown; projectId?: unknown } | null | undefined,
+): McpSecretAuthRef | null {
+  return resolveMcpVaultSecretRef(auth);
+}
+
 /** Текст ошибки «вид секрета не поддержан» (значения секрета в тексте нет). */
 export function mcpSecretKindUnsupportedMessage(kind: string): string {
   return `Вид секрета «${kind}» не поддерживается MCP-коннектором: поддерживаются token и basic `
     + '(oauth2, dsn, pem, keypair и hash — отдельные шаги PROP-145)';
+}
+
+/** Текст ошибки «ссылка на секрет без secretId» (значения секрета в тексте нет). */
+export function mcpSecretIdRequiredMessage(): string {
+  return 'Ссылка на секрет vault без secretId: укажите id записи (auth.kind=\'secret\'/envSecrets, PROP-145)';
 }
 
 /** Текст ошибки «проектная ссылка без проекта» (несёт машинный код). */
@@ -647,6 +691,114 @@ export function mcpSecretNotFoundMessage(secretId: string): string {
  */
 export function mcpSecretForbiddenMessage(reason: string): string {
   return `Использовать секрет нельзя (${reason}): нет права, срок истёк либо вид не подходит (PROP-145)`;
+}
+
+// --- PROP-145 (шаг 3a): `config.envSecrets` — переменные окружения из vault ---
+//
+// `config.env` stdio-сервера хранит **не-секретные** значения; секреты
+// (`GITEA_TOKEN` и т.п.) лежат в vault, а в реестре — только ссылки
+// `envSecrets: { KEY: { secretId, scope?, projectId? } }`. Значения читаются в
+// момент подключения (`engine/mcp/secret-auth.ts`), в выдаче API `envSecrets`
+// отдаётся как есть (это ссылки, а не значения), а `env` по-прежнему
+// маскируется.
+
+/** Ключ есть и в `env`, и в `envSecrets`: непонятно, что подставлять. */
+export const MCP_ENV_SECRET_DUPLICATE = 'MCP_ENV_SECRET_DUPLICATE';
+
+/** `envSecrets` у `http`/`sse`: переменные окружения есть только у `stdio`. */
+export const MCP_ENV_SECRET_NOT_ALLOWED = 'MCP_ENV_SECRET_NOT_ALLOWED';
+
+/** Пустой `secretId` — ссылка никуда не ведёт (значение взять неоткуда). */
+export const MCP_ENV_SECRET_EMPTY = 'MCP_ENV_SECRET_EMPTY';
+
+/** Нарушение правил `envSecrets`: машинный код + текст для оператора. */
+export interface McpEnvSecretViolation {
+  code: string;
+  message: string;
+}
+
+/** Текст ошибки «ключ и в `env`, и в `envSecrets`» (значений в тексте нет). */
+export function mcpEnvSecretDuplicateMessage(keys: readonly string[]): string {
+  return `${MCP_ENV_SECRET_DUPLICATE}: ключи (${keys.join(', ')}) заданы и в env, и в envSecrets: `
+    + 'оставьте значение в чём-то одном — секрет в vault (envSecrets), обычное значение в env (PROP-145)';
+}
+
+/** Текст ошибки «envSecrets только для stdio» (значений в тексте нет). */
+export function mcpEnvSecretNotAllowedMessage(type: string): string {
+  return `${MCP_ENV_SECRET_NOT_ALLOWED}: envSecrets допустим только для stdio-сервера `
+    + `(передан type=${type || 'unknown'}): у http/sse переменных окружения нет — `
+    + 'используйте auth.kind=\'secret\' (PROP-145)';
+}
+
+/** Текст ошибки «пустой secretId в envSecrets» (значений в тексте нет). */
+export function mcpEnvSecretEmptyMessage(keys: readonly string[]): string {
+  return `${MCP_ENV_SECRET_EMPTY}: в envSecrets у ключей (${keys.join(', ')}) пустой secretId — `
+    + 'ссылка на секрет не задана (PROP-145)';
+}
+
+/**
+ * Проверка правил `config.envSecrets` (PROP-145 шаг 3a).
+ *
+ * - `envSecrets` у `http`/`sse` — `MCP_ENV_SECRET_NOT_ALLOWED`;
+ * - ключ есть и в `env`, и в `envSecrets` — `MCP_ENV_SECRET_DUPLICATE`;
+ * - пустой `secretId` — `MCP_ENV_SECRET_EMPTY`.
+ *
+ * Побочных эффектов нет; значения секретов здесь не участвуют вообще.
+ */
+export function findMcpEnvSecretViolations(
+  config: {
+    type?: unknown;
+    env?: Record<string, string> | undefined;
+    envSecrets?: Record<string, McpVaultSecretRef> | undefined;
+  } | null | undefined,
+): McpEnvSecretViolation[] {
+  const envSecrets = config?.envSecrets;
+  if (!envSecrets || typeof envSecrets !== 'object') return [];
+  const keys = Object.keys(envSecrets);
+  if (keys.length === 0) return [];
+
+  if (config?.type !== 'stdio') {
+    return [
+      {
+        code: MCP_ENV_SECRET_NOT_ALLOWED,
+        message: mcpEnvSecretNotAllowedMessage(String(config?.type ?? '')),
+      },
+    ];
+  }
+
+  const violations: McpEnvSecretViolation[] = [];
+  const envKeys = new Set(Object.keys(config?.env ?? {}));
+  const duplicates = keys.filter((key) => envKeys.has(key));
+  if (duplicates.length > 0) {
+    violations.push({
+      code: MCP_ENV_SECRET_DUPLICATE,
+      message: mcpEnvSecretDuplicateMessage(duplicates),
+    });
+  }
+
+  const empty = keys.filter((key) => resolveMcpVaultSecretRef(envSecrets[key]) === null);
+  if (empty.length > 0) {
+    violations.push({ code: MCP_ENV_SECRET_EMPTY, message: mcpEnvSecretEmptyMessage(empty) });
+  }
+  return violations;
+}
+
+/**
+ * Нормализованные ссылки `envSecrets` — пары «имя переменной окружения → ссылка».
+ *
+ * Ссылки с пустым `secretId` пропускаются (их отсекает схема конфига; для
+ * потребителя «ссылки нет» = fail-closed, а не подстановка пустого значения).
+ */
+export function resolveMcpEnvSecretRefs(
+  envSecrets: Record<string, McpVaultSecretRef> | null | undefined,
+): Array<{ key: string; ref: McpNormalizedSecretRef }> {
+  if (!envSecrets || typeof envSecrets !== 'object') return [];
+  const resolved: Array<{ key: string; ref: McpNormalizedSecretRef }> = [];
+  for (const key of Object.keys(envSecrets)) {
+    const ref = resolveMcpVaultSecretRef(envSecrets[key]);
+    if (ref) resolved.push({ key, ref });
+  }
+  return resolved;
 }
 
 // --- ADR-105: маскирование секретов `config.env` в выдаче API ---

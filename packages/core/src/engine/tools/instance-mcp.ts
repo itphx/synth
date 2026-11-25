@@ -32,6 +32,7 @@ import {
   resolveMcpServerConfigEnvMasks,
   canWriteWithProjectRole,
   resolveProjectAccess,
+  resolveMcpEnvSecretRefs,
 } from '@itphx/synth-shared';
 import type {
   McpServerConfig,
@@ -51,6 +52,7 @@ import { syncMcpManagerFromRegistry } from '../mcp/manager-sync.js';
 import { McpRegistryValidationError, assertNoMcpSecretHeaders } from '../../storage/mcp-registry-store.js';
 import { canUseSecret } from '../../security/can-use-secret.js';
 import type { SecretConsumer } from '../../security/can-use-secret.js';
+import { collectStoredSecretRefs } from '../mcp/secret-auth.js';
 import { evaluateMcpNetworkAccess } from '../mcp/network-policy.js';
 import { canEditProject } from './project-access.js';
 import { publishMcpUpdated } from '../../events/mcp-events.js';
@@ -143,10 +145,39 @@ async function checkSecretAccess(
   viewer: { userId: string; groups?: readonly string[] },
   config: McpServerConfig,
   consumer: SecretConsumer,
+  previous?: { authSecretId?: string; envSecretIds?: readonly string[] },
 ): Promise<string | null> {
-  if (config.auth?.kind !== 'secret') return null;
-  const ref = resolveMcpSecretAuthRef(config.auth);
-  if (!ref) return null;
+  // 1. `auth.kind='secret'` — коннектор авторизуется секретом.
+  if (config.auth?.kind === 'secret') {
+    const ref = resolveMcpSecretAuthRef(config.auth);
+    if (ref && ref.secretId !== previous?.authSecretId) {
+      const denial = await checkRefAccess(ctx, extra, viewer, ref, consumer);
+      if (denial) return denial;
+    }
+  }
+
+  // 2. `config.envSecrets` (шаг 3a): переменные окружения stdio-сервера из vault —
+  // у каждой ссылки то же право, потребитель — скоуп записи.
+  const previousEnv = new Set(previous?.envSecretIds ?? []);
+  for (const { ref } of resolveMcpEnvSecretRefs(config.envSecrets)) {
+    if (previousEnv.has(ref.secretId)) continue;
+    const denial = await checkRefAccess(ctx, extra, viewer, ref, consumer);
+    if (denial) return denial;
+  }
+  return null;
+}
+
+/**
+ * Право на **одну** ссылку (общая для `auth` и `envSecrets`): решение принимает
+ * шов `canUseSecret`, здесь — только чтение метаданных и текст причины.
+ */
+async function checkRefAccess(
+  ctx: ToolContext,
+  extra: InstanceMcpExtra,
+  viewer: { userId: string; groups?: readonly string[] },
+  ref: { secretId: string; scope: 'instance' | 'project'; projectId: string | null },
+  consumer: SecretConsumer,
+): Promise<string | null> {
   const secrets = extra.vaultSecrets;
   // Порт не подключён — право проверить нечем (fail-closed).
   if (!secrets) return mcpSecretForbiddenMessage('no_grant');
@@ -573,10 +604,11 @@ export const synthMcpUpdateTool: ToolDefinition = {
 
       // PROP-145: право использовать секрет vault — потребитель — скоуп самой
       // записи (instance-запись не может сослаться на проектный секрет).
+      // Ссылки, уже лежащие в записи, повторно не проверяются (PROP-145 шаг 3a).
       const secretDenial = await checkSecretAccess(ctx, extra, viewer, nextConfig, {
         scope: entry.origin === 'project' ? 'project' : 'instance',
         projectId: entry.origin === 'project' ? entry.scopeId : null,
-      });
+      }, collectStoredSecretRefs(entry.config));
       if (secretDenial) return fail('instance.mcp.secret_denied', { reason: secretDenial });
     }
 

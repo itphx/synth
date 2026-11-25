@@ -20,6 +20,7 @@ import {
   buildSecretHeaders,
   createVaultMcpSecretSource,
   type McpSecretHeadersRequest,
+  type McpSecretValueRequest,
 } from './secret-auth.js';
 import { MemoryVaultSecretRepository } from '../../storage/memory/vault-secrets.js';
 import { MemorySecurityAuditRepository } from '../../storage/memory/security-audit.js';
@@ -426,5 +427,188 @@ describe('McpSecretError: контракт ошибки', () => {
     expect(error.code).toBe('not_found');
     expect(error.name).toBe('McpSecretError');
     expect(error).toBeInstanceOf(Error);
+  });
+});
+
+/**
+ * PROP-145 (шаг 3a): `resolveValue` — значение для `env` stdio-транспорта
+ * (`config.envSecrets`).
+ *
+ * Правила те же, что у заголовков (один проход `revealSecret`): существование,
+ * скоуп записи, поддержанный вид, `touch` и аудит `use`. Отличие одно: наружу
+ * отдаётся **сам материал** (его подставляет транспорт), а в журнале появляется
+ * **имя** переменной окружения — значения там нет никогда.
+ */
+describe('PROP-145 шаг 3a: resolveValue — значение для env', () => {
+  let secrets: MemoryVaultSecretRepository;
+  let audit: MemorySecurityAuditRepository;
+
+  beforeEach(() => {
+    secrets = new MemoryVaultSecretRepository();
+    audit = new MemorySecurityAuditRepository();
+  });
+
+  /** Запрос значения: по умолчанию `GITEA_TOKEN` instance-секрета. */
+  function valueRequest(
+    overrides: Partial<McpSecretValueRequest> = {},
+  ): McpSecretValueRequest {
+    return { ...request(), envKey: 'GITEA_TOKEN', ...overrides };
+  }
+
+  /** Создать секрет нужного вида и вернуть id. */
+  async function createSecret(
+    kind: 'token' | 'basic' | 'hash' | 'oauth2' | 'dsn' | 'pem' | 'keypair',
+    value = TOKEN,
+  ): Promise<string> {
+    const created = await secrets.create({
+      name: `instance-${kind}`,
+      scope: 'instance',
+      kind,
+      value,
+      createdBy: null,
+    });
+    return created.id;
+  }
+
+  it('token → значение как есть (материал, не заголовок)', async () => {
+    const secretId = await createSecret('token');
+    const source = createVaultMcpSecretSource({ secrets });
+    await expect(
+      source.resolveValue(valueRequest({ secretId })),
+    ).resolves.toBe(TOKEN);
+  });
+
+  it('basic → login:password (материал целиком)', async () => {
+    const secretId = await createSecret('basic', BASIC);
+    const source = createVaultMcpSecretSource({ secrets });
+    await expect(source.resolveValue(valueRequest({ secretId }))).resolves.toBe(BASIC);
+  });
+
+  it.each(['hash', 'oauth2', 'dsn', 'pem', 'keypair'] as const)(
+    'вид %s → kind_unsupported, значение не расшифровывается',
+    async (kind) => {
+      const secretId = await createSecret(kind);
+      const reveal = vi.spyOn(secrets, 'reveal');
+      const source = createVaultMcpSecretSource({ secrets });
+      const error = await expectSecretError(
+        source.resolveValue(valueRequest({ secretId })),
+        'kind_unsupported',
+        TOKEN,
+      );
+      expect(error.message).toContain(kind);
+      expect(reveal).not.toHaveBeenCalled();
+    },
+  );
+
+  it('несуществующий секрет → not_found (в тексте только id)', async () => {
+    const source = createVaultMcpSecretSource({ secrets });
+    const error = await expectSecretError(
+      source.resolveValue(valueRequest({ secretId: 'sec_missing' })),
+      'not_found',
+      TOKEN,
+    );
+    expect(error.message).toContain('sec_missing');
+  });
+
+  it('instance-запись + проектный секрет → scope_mismatch (без расшифровки)', async () => {
+    const created = await secrets.create({
+      name: 'project-token',
+      scope: 'project',
+      projectId: 'p1',
+      kind: 'token',
+      value: TOKEN,
+      createdBy: 'u1',
+    });
+    const reveal = vi.spyOn(secrets, 'reveal');
+    const source = createVaultMcpSecretSource({ secrets });
+    await expectSecretError(
+      source.resolveValue(
+        valueRequest({
+          secretId: created.id,
+          ref: projectRef('p1'),
+          consumer: { scope: 'instance', projectId: null },
+        }),
+      ),
+      'scope_mismatch',
+      TOKEN,
+    );
+    expect(reveal).not.toHaveBeenCalled();
+  });
+
+  it('проектная запись своего проекта + проектный секрет → значение', async () => {
+    const created = await secrets.create({
+      name: 'project-token',
+      scope: 'project',
+      projectId: 'p1',
+      kind: 'token',
+      value: TOKEN,
+      createdBy: 'u1',
+    });
+    const source = createVaultMcpSecretSource({ secrets });
+    await expect(
+      source.resolveValue(
+        valueRequest({
+          secretId: created.id,
+          ref: projectRef('p1'),
+          consumer: { scope: 'project', projectId: 'p1' },
+        }),
+      ),
+    ).resolves.toBe(TOKEN);
+  });
+
+  it('touch обновляет lastUsedAt и для env-подстановки', async () => {
+    const secretId = await createSecret('token');
+    expect((await secrets.get(INSTANCE, secretId))?.lastUsedAt).toBeUndefined();
+
+    const source = createVaultMcpSecretSource({ secrets });
+    await source.resolveValue(valueRequest({ secretId }));
+
+    expect((await secrets.get(INSTANCE, secretId))?.lastUsedAt).toBeDefined();
+  });
+
+  it('аудит use несёт имя переменной (env), id секрета и не несёт значения', async () => {
+    const secretId = await createSecret('token');
+    const source = createVaultMcpSecretSource({ secrets, audit });
+    await source.resolveValue(valueRequest({ secretId }));
+
+    const entries = await audit.list({ scope: 'mcp' });
+    expect(entries).toHaveLength(1);
+    const [entry] = entries;
+    expect(entry!.after).toMatchObject({
+      op: 'use',
+      secretId,
+      serverName: 'demo',
+      purpose: 'mcp',
+      env: 'GITEA_TOKEN',
+      outcome: 'ok',
+    });
+    // Значения нет ни в каком виде: журнал знает имя переменной, не значение.
+    expect(JSON.stringify(entry)).not.toContain(TOKEN);
+  });
+
+  it('отказ по секрету пишется с env и кодом причины', async () => {
+    const source = createVaultMcpSecretSource({ secrets, audit });
+    await expectSecretError(
+      source.resolveValue(valueRequest({ secretId: 'sec_missing' })),
+      'not_found',
+    );
+
+    const [entry] = await audit.list({ scope: 'mcp' });
+    expect(entry!.after).toMatchObject({
+      op: 'use',
+      env: 'GITEA_TOKEN',
+      outcome: 'error',
+      errorCode: 'not_found',
+    });
+    expect(JSON.stringify(entry)).not.toContain(TOKEN);
+  });
+
+  it('подстановка заголовков не пишет поле env (формы ссылок различимы в журнале)', async () => {
+    const secretId = await createSecret('token');
+    const source = createVaultMcpSecretSource({ secrets, audit });
+    await source.resolveHeaders(request({ secretId }));
+
+    const [entry] = await audit.list({ scope: 'mcp' });
+    expect(entry!.after).not.toHaveProperty('env');
   });
 });

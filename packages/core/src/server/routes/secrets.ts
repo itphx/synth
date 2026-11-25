@@ -42,6 +42,7 @@ import {
   VAULT_SECRET_SCOPES,
   generateId,
   nowISO,
+  resolveMcpEnvSecretRefs,
   resolveMcpSecretAuthRef,
   vaultSecretCreateSchema,
   vaultSecretRotateSchema,
@@ -385,12 +386,20 @@ export function createSecretsRoutes(
     const entries = await options.mcpRegistry.list();
     const refs: VaultSecretRefInfo[] = [];
     for (const entry of entries) {
-      const entryAuth = entry.config.auth;
-      if (!entryAuth || entryAuth.kind !== 'secret') continue;
-      const ref = resolveMcpSecretAuthRef(entryAuth);
-      if (!ref || ref.secretId !== meta.id) continue;
-      if (ref.scope !== meta.scope) continue;
-      if (meta.scope === 'project' && (ref.projectId ?? null) !== (meta.projectId ?? null)) continue;
+      // PROP-145: ссылка на секрет — `auth.kind='secret'` (шаг 2a) либо
+      // `config.envSecrets` (шаг 3a): переменная окружения stdio-сервера тоже
+      // держит секрет — иначе удаление такого секрета прошло бы молча.
+      const authRef = entry.config.auth?.kind === 'secret'
+        ? resolveMcpSecretAuthRef(entry.config.auth)
+        : null;
+      const envRefs = resolveMcpEnvSecretRefs(entry.config.envSecrets).map((item) => item.ref);
+      const matched = [authRef, ...envRefs].some((ref) => {
+        if (!ref || ref.secretId !== meta.id) return false;
+        if (ref.scope !== meta.scope) return false;
+        if (meta.scope === 'project' && (ref.projectId ?? null) !== (meta.projectId ?? null)) return false;
+        return true;
+      });
+      if (!matched) continue;
       refs.push({
         kind: 'mcp',
         name: entry.name,

@@ -3,6 +3,9 @@ import {
   DEFAULT_MCP_NETWORK_POLICY,
   DEFAULT_MCP_PRIVATE_CIDRS,
   FORBIDDEN_MCP_SECRET_HEADERS,
+  MCP_ENV_SECRET_DUPLICATE,
+  MCP_ENV_SECRET_EMPTY,
+  MCP_ENV_SECRET_NOT_ALLOWED,
   MCP_INSTANCE_SCOPE_FORBIDDEN,
   MCP_LEGACY_USER_ORIGIN,
   MCP_PROJECT_SCOPE_REQUIRED,
@@ -19,6 +22,7 @@ import {
   MCP_SECRET_SCOPE_REQUIRED,
   MCP_SECRET_SUPPORTED_KINDS,
   findForbiddenMcpSecretHeaders,
+  findMcpEnvSecretViolations,
   findMcpScopeViolation,
   findRedactedMcpEnvKeys,
   isMcpProjectEntry,
@@ -33,7 +37,9 @@ import {
   mcpSecretScopeRequiredMessage,
   normalizeMcpRegistryEntry,
   redactMcpServerConfigSecrets,
+  resolveMcpEnvSecretRefs,
   resolveMcpSecretAuthRef,
+  resolveMcpVaultSecretRef,
   resolveMcpServerConfigEnvMasks,
   type McpRegistryEntryLike,
 } from './mcp.js';
@@ -465,5 +471,152 @@ describe('PROP-145: ссылка на секрет vault', () => {
       expect(message).toContain('X-Api-Key');
       expect(message).toContain("auth.kind='credential'");
     });
+  });
+});
+
+/**
+ * PROP-145 (шаг 3a): `config.envSecrets` — переменные окружения stdio-сервера,
+ * значение которых лежит в vault.
+ *
+ * В реестре — только ссылки (значения нет никогда). Правила одни на схему
+ * конфигуратора, HTTP-роут реестра, тул `synth_mcp_add` и миграцию
+ * `POST /api/v2/mcp/registry/migrate-env`, поэтому живут в shared одним швом
+ * (`findMcpEnvSecretViolations`/`resolveMcpEnvSecretRefs`).
+ */
+describe('PROP-145 шаг 3a: envSecrets (переменные окружения из vault)', () => {
+  const stdioBase = { type: 'stdio' as const, command: 'npx', args: ['-y', 'server'] };
+
+  /** Текст всех issue схемы (по нему роут достаёт машинный код). */
+  function issueText(input: unknown): string {
+    const parsed = mcpServerConfigSchema.safeParse(input);
+    expect(parsed.success).toBe(false);
+    return (parsed.error?.issues ?? []).map((issue) => issue.message).join('\n');
+  }
+
+  it('envSecrets валиден для stdio и сохраняется в конфиге как ссылка', () => {
+    const parsed = mcpServerConfigSchema.safeParse({
+      ...stdioBase,
+      env: { GITEA_URL: 'https://gitea.example' },
+      envSecrets: {
+        GITEA_TOKEN: { secretId: 'sec_1' },
+        OTHER_TOKEN: { secretId: 'sec_2', scope: 'project', projectId: 'p1' },
+      },
+    });
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.envSecrets).toEqual({
+      GITEA_TOKEN: { secretId: 'sec_1' },
+      OTHER_TOKEN: { secretId: 'sec_2', scope: 'project', projectId: 'p1' },
+    });
+    // env не-секретных значений не тронут.
+    expect(parsed.data?.env).toEqual({ GITEA_URL: 'https://gitea.example' });
+  });
+
+  it('ключ в env и envSecrets одновременно → MCP_ENV_SECRET_DUPLICATE', () => {
+    expect(
+      issueText({
+        ...stdioBase,
+        env: { GITEA_TOKEN: 'ghp_plain' },
+        envSecrets: { GITEA_TOKEN: { secretId: 'sec_1' } },
+      }),
+    ).toContain(MCP_ENV_SECRET_DUPLICATE);
+  });
+
+  it('envSecrets у http/sse → MCP_ENV_SECRET_NOT_ALLOWED (переменных окружения там нет)', () => {
+    expect(
+      issueText({
+        type: 'http',
+        url: 'http://93.184.216.34/mcp',
+        envSecrets: { GITEA_TOKEN: { secretId: 'sec_1' } },
+      }),
+    ).toContain(MCP_ENV_SECRET_NOT_ALLOWED);
+    expect(
+      issueText({
+        type: 'sse',
+        url: 'http://93.184.216.34/mcp',
+        envSecrets: { GITEA_TOKEN: { secretId: 'sec_1' } },
+      }),
+    ).toContain(MCP_ENV_SECRET_NOT_ALLOWED);
+  });
+
+  it('пустой secretId → MCP_ENV_SECRET_EMPTY (ссылка никуда не ведёт)', () => {
+    expect(issueText({ ...stdioBase, envSecrets: { GITEA_TOKEN: { secretId: '   ' } } })).toContain(
+      MCP_ENV_SECRET_EMPTY,
+    );
+  });
+
+  it('findMcpEnvSecretViolations: пусто/без поля — нарушений нет, оба кода — вместе', () => {
+    expect(findMcpEnvSecretViolations({ type: 'stdio' })).toEqual([]);
+    expect(findMcpEnvSecretViolations({ type: 'stdio', envSecrets: {} })).toEqual([]);
+    expect(findMcpEnvSecretViolations(undefined)).toEqual([]);
+
+    const violations = findMcpEnvSecretViolations({
+      type: 'stdio',
+      env: { A: 'x' },
+      envSecrets: { A: { secretId: 'sec_1' }, B: { secretId: '  ' } },
+    });
+    expect(violations.map((item) => item.code)).toEqual([
+      MCP_ENV_SECRET_DUPLICATE,
+      MCP_ENV_SECRET_EMPTY,
+    ]);
+    // Тексты называют ключи, но не значения.
+    expect(violations[0]!.message).toContain('A');
+    expect(violations[0]!.message).not.toContain('x');
+  });
+
+  it('resolveMcpVaultSecretRef: scope по умолчанию instance, project требует projectId', () => {
+    expect(resolveMcpVaultSecretRef({ secretId: 'sec_1' })).toEqual({
+      secretId: 'sec_1',
+      scope: 'instance',
+      projectId: null,
+    });
+    expect(resolveMcpVaultSecretRef({ secretId: 'sec_1', scope: 'project', projectId: 'p1' })).toEqual({
+      secretId: 'sec_1',
+      scope: 'project',
+      projectId: 'p1',
+    });
+    // Проектная ссылка без projectId: разбор не выдумывает проект (fail-closed —
+    // потребитель получает `projectId: null` и отказывает по not_found).
+    expect(resolveMcpVaultSecretRef({ secretId: 'sec_1', scope: 'project' })).toEqual({
+      secretId: 'sec_1',
+      scope: 'project',
+      projectId: null,
+    });
+    // instance + projectId — projectId отбрасывается (скоуп не проектный).
+    expect(resolveMcpVaultSecretRef({ secretId: 'sec_1', projectId: 'p1' })).toEqual({
+      secretId: 'sec_1',
+      scope: 'instance',
+      projectId: null,
+    });
+    expect(resolveMcpVaultSecretRef({ secretId: '  sec_1  ' })?.secretId).toBe('sec_1');
+    expect(resolveMcpVaultSecretRef({ secretId: '' })).toBeNull();
+    expect(resolveMcpVaultSecretRef(null)).toBeNull();
+  });
+
+  it('resolveMcpEnvSecretRefs: пары «ключ → ссылка», пустые ссылки пропускаются', () => {
+    expect(
+      resolveMcpEnvSecretRefs({
+        GITEA_TOKEN: { secretId: 'sec_1' },
+        OTHER_TOKEN: { secretId: 'sec_2', scope: 'project', projectId: 'p1' },
+        BROKEN: { secretId: '   ' },
+      }),
+    ).toEqual([
+      { key: 'GITEA_TOKEN', ref: { secretId: 'sec_1', scope: 'instance', projectId: null } },
+      {
+        key: 'OTHER_TOKEN',
+        ref: { secretId: 'sec_2', scope: 'project', projectId: 'p1' },
+      },
+    ]);
+    expect(resolveMcpEnvSecretRefs(undefined)).toEqual([]);
+    expect(resolveMcpEnvSecretRefs({})).toEqual([]);
+  });
+
+  it('регрессия: auth.kind=secret вместе с envSecrets — обе ссылки валидны', () => {
+    const parsed = mcpServerConfigSchema.safeParse({
+      ...stdioBase,
+      auth: { kind: 'secret', secretId: 'sec_auth' },
+      envSecrets: { GITEA_TOKEN: { secretId: 'sec_1' } },
+    });
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.auth).toEqual({ kind: 'secret', secretId: 'sec_auth' });
   });
 });

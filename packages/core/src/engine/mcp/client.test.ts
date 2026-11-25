@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { McpClient } from './client.js';
-import { McpSecretError } from './secret-auth.js';
+import { McpSecretError, type McpSecretSource } from './secret-auth.js';
 import { egressFetch } from '../../security/tls.js';
 import { resetEgressProxyState, setEgressProxyConfig } from '../../security/proxy-state.js';
 import { resolveProxyConfig, type McpServerConfig } from '@itphx/synth-shared';
@@ -636,9 +636,18 @@ describe('McpClient: вложения MCP-результата (ADR-115)', () =>
 describe('McpClient: PROP-145 секрет vault в транспорте', () => {
   const SECRET_VALUE = 'test-token-123';
 
-  /** Источник секрета-заглушка: отдаёт готовый заголовок. */
-  function makeSource(headers: Record<string, string> = { Authorization: `Bearer ${SECRET_VALUE}` }) {
-    return { resolveHeaders: vi.fn(async () => headers) };
+  /**
+   * Источник секрета-заглушка: отдаёт готовый заголовок и значение для `env`
+   * (PROP-145 шаг 3a — у источника две формы подстановки).
+   */
+  function makeSource(
+    headers: Record<string, string> = { Authorization: `Bearer ${SECRET_VALUE}` },
+    value: string = SECRET_VALUE,
+  ): McpSecretSource {
+    return {
+      resolveHeaders: vi.fn(async () => headers),
+      resolveValue: vi.fn(async () => value),
+    };
   }
 
   beforeEach(() => {
@@ -745,14 +754,13 @@ describe('McpClient: PROP-145 секрет vault в транспорте', () =>
   });
 
   it('отказ источника (скоуп/вид) прокидывается как ошибка подключения', async () => {
-    const source = {
-      resolveHeaders: vi.fn(async () => {
-        throw new McpSecretError(
-          'scope_mismatch',
-          'Секрет «sec_1» принадлежит проекту, а запись реестра MCP — инстансная',
-        );
-      }),
+    const deny = async (): Promise<never> => {
+      throw new McpSecretError(
+        'scope_mismatch',
+        'Секрет «sec_1» принадлежит проекту, а запись реестра MCP — инстансная',
+      );
     };
+    const source: McpSecretSource = { resolveHeaders: vi.fn(deny), resolveValue: vi.fn(deny) };
     const client = new McpClient('secret-srv', makeSseConfig({ auth: { kind: 'secret', secretId: 'sec_1' } }), {
       secretSource: source,
     });
@@ -791,5 +799,176 @@ describe('McpClient: PROP-145 секрет vault в транспорте', () =>
     expect(options.fetch).not.toBe(egressFetch);
     expect(options.requestInit).toBeUndefined();
     expect(JSON.stringify(options)).not.toContain('cred-token-abc');
+  });
+});
+
+/**
+ * PROP-145 (шаг 3a): `config.envSecrets` — переменные окружения stdio-сервера,
+ * значение которых лежит в vault.
+ *
+ * Инварианты:
+ * - значения подставляются в **рантайм**-`env` транспорта, документ реестра
+ *   (`config.env`/`config.envSecrets`) не мутируется и значения не содержит;
+ * - источник получает ссылку, скоуп записи, имя сервера и **имя** переменной;
+ * - при совпадении ключа побеждает vault (совпадение запрещено схемой —
+ *   `MCP_ENV_SECRET_DUPLICATE`, но клиент обязан пережить данные старого реестра);
+ * - отказ источника — fail-closed: подключение падает, транспорт не создаётся;
+ * - значения не попадают в тексты ошибок.
+ */
+describe('McpClient: PROP-145 envSecrets (env из vault)', () => {
+  const ENV_VALUE = 'vault-token-9876';
+
+  /** Параметры, переданные в `StdioClientTransport` (SDK). */
+  function stdioOptions(): { env?: Record<string, string> } {
+    return mockStdioCtor.mock.calls[0]![0] as { env?: Record<string, string> };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockConnect.mockResolvedValue(undefined);
+    mockListTools.mockResolvedValue({ tools: [] });
+    mockClose.mockResolvedValue(undefined);
+  });
+
+  it('значение из vault попадает в env транспорта, config.env не изменён', async () => {
+    const config = makeStdioConfig({
+      env: { NODE_ENV: 'test' },
+      envSecrets: { GITEA_TOKEN: { secretId: 'sec_1' } },
+    });
+    const snapshot = structuredClone(config);
+    const source: McpSecretSource = {
+      resolveHeaders: vi.fn(async () => ({})),
+      resolveValue: vi.fn(async () => ENV_VALUE),
+    };
+    const client = new McpClient('env-srv', config, { secretSource: source });
+
+    await client.connect();
+    await client.disconnect();
+
+    expect(stdioOptions().env).toMatchObject({ NODE_ENV: 'test', GITEA_TOKEN: ENV_VALUE });
+    // Реестр (то, что лежит в документе) не изменился: там только ссылка.
+    expect(config).toEqual(snapshot);
+    expect(JSON.stringify(config)).not.toContain(ENV_VALUE);
+  });
+
+  it('источник получает ссылку, скоуп записи, имя сервера и имя переменной', async () => {
+    const source: McpSecretSource = {
+      resolveHeaders: vi.fn(async () => ({})),
+      resolveValue: vi.fn(async () => ENV_VALUE),
+    };
+    const client = new McpClient(
+      'env-srv',
+      makeStdioConfig({
+        envSecrets: { GITEA_TOKEN: { secretId: ' sec_1 ', scope: 'project', projectId: 'p1' } },
+      }),
+      { secretSource: source, recordScope: { scope: 'project', projectId: 'p1' } },
+    );
+
+    await client.connect();
+    await client.disconnect();
+
+    expect(source.resolveValue).toHaveBeenCalledWith({
+      secretId: 'sec_1',
+      ref: { scope: 'project', projectId: 'p1' },
+      consumer: { scope: 'project', projectId: 'p1' },
+      serverName: 'env-srv',
+      envKey: 'GITEA_TOKEN',
+    });
+  });
+
+  it('скоуп записи по умолчанию — instance; у каждого ключа своё значение', async () => {
+    const values: Record<string, string> = { A_TOKEN: 'value-a', B_TOKEN: 'value-b' };
+    const source: McpSecretSource = {
+      resolveHeaders: vi.fn(async () => ({})),
+      resolveValue: vi.fn(async (req) => values[req.envKey]!),
+    };
+    const client = new McpClient(
+      'env-srv',
+      makeStdioConfig({ envSecrets: { A_TOKEN: { secretId: 'sec_a' }, B_TOKEN: { secretId: 'sec_b' } } }),
+      { secretSource: source },
+    );
+
+    await client.connect();
+    await client.disconnect();
+
+    expect(stdioOptions().env).toMatchObject({
+      NODE_ENV: 'test',
+      A_TOKEN: 'value-a',
+      B_TOKEN: 'value-b',
+    });
+    for (const call of vi.mocked(source.resolveValue).mock.calls) {
+      expect(call[0].consumer).toEqual({ scope: 'instance', projectId: null });
+    }
+  });
+
+  it('env и envSecrets вместе: оба доезжают, при совпадении ключа побеждает vault', async () => {
+    // Совпадение ключа схема не пропускает (`MCP_ENV_SECRET_DUPLICATE`), но
+    // запись могла прийти из старого реестра/импорта — клиент не падает.
+    const source: McpSecretSource = {
+      resolveHeaders: vi.fn(async () => ({})),
+      resolveValue: vi.fn(async () => ENV_VALUE),
+    };
+    const client = new McpClient(
+      'env-srv',
+      makeStdioConfig({
+        env: { NODE_ENV: 'test', GITEA_TOKEN: 'plain-stale' },
+        envSecrets: { GITEA_TOKEN: { secretId: 'sec_1' } },
+      }),
+      { secretSource: source },
+    );
+
+    await client.connect();
+    await client.disconnect();
+
+    expect(stdioOptions().env).toMatchObject({ NODE_ENV: 'test', GITEA_TOKEN: ENV_VALUE });
+  });
+
+  it('без envSecrets источник не вызывается (поведение прежнее)', async () => {
+    const source: McpSecretSource = {
+      resolveHeaders: vi.fn(async () => ({})),
+      resolveValue: vi.fn(async () => ENV_VALUE),
+    };
+    const client = new McpClient('env-srv', makeStdioConfig(), { secretSource: source });
+
+    await client.connect();
+    await client.disconnect();
+
+    expect(source.resolveValue).not.toHaveBeenCalled();
+    expect(source.resolveHeaders).not.toHaveBeenCalled();
+  });
+
+  it('без источника секретов подключение падает (fail-closed, транспорт не создан)', async () => {
+    const client = new McpClient(
+      'env-srv',
+      makeStdioConfig({ envSecrets: { GITEA_TOKEN: { secretId: 'sec_1' } } }),
+    );
+
+    await expect(client.connect()).rejects.toThrow(/envSecrets задан, но источник секретов недоступен/);
+    expect(client.isConnected).toBe(false);
+    expect(mockStdioCtor).not.toHaveBeenCalled();
+  });
+
+  it('отказ источника → fail-closed, значение не в тексте ошибки', async () => {
+    const source: McpSecretSource = {
+      resolveHeaders: vi.fn(async () => ({})),
+      resolveValue: vi.fn(async () => {
+        throw new McpSecretError('not_found', 'Секрет «sec_1» не найден (instance)');
+      }),
+    };
+    const client = new McpClient(
+      'env-srv',
+      makeStdioConfig({ envSecrets: { GITEA_TOKEN: { secretId: 'sec_1' } } }),
+      { secretSource: source },
+    );
+
+    const error = await client.connect().then(
+      () => null,
+      (err: unknown) => err as Error,
+    );
+    expect(error?.message).toContain('sec_1');
+    expect(error?.message).not.toContain(ENV_VALUE);
+    expect(client.isConnected).toBe(false);
+    // Переменная не подставилась «наполовину»: подключение не начиналось.
+    expect(mockStdioCtor).not.toHaveBeenCalled();
   });
 });

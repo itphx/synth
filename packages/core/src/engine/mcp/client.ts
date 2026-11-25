@@ -3,7 +3,11 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { McpServerConfig } from '@itphx/synth-shared';
-import { SYNTH_VERSION, resolveMcpSecretAuthRef } from '@itphx/synth-shared';
+import {
+  SYNTH_VERSION,
+  resolveMcpEnvSecretRefs,
+  resolveMcpSecretAuthRef,
+} from '@itphx/synth-shared';
 import { info, warning, error } from '../../logger.js';
 import { egressFetch, getTlsCaPath } from '../../security/tls.js';
 import { mcpProxyEnv } from '../../security/proxy-state.js';
@@ -521,12 +525,18 @@ export class McpClient {
       throw new Error(`MCP-сервер "${this._name}": не указана команда для stdio`);
     }
 
+    // PROP-145 (шаг 3a): значения переменных окружения из vault. В реестре
+    // лежат только ссылки (`config.envSecrets`), значение читается здесь, в
+    // рантайм-конфиге транспорта, и не попадает ни в запись, ни в лог, ни в
+    // текст ошибки (в ошибке — только имя переменной и id секрета).
+    const secretEnv = await this._resolveEnvSecrets();
+
     // ADR-099 (D1): прокси и CA — в окружение дочернего процесса.
     // SDK (`StdioClientTransport`) мержит `getDefaultEnvironment()` (whitelist
     // HOME/PATH/…) с переданным `env` без фильтрации, поэтому HTTP_PROXY/
     // HTTPS_PROXY/ALL_PROXY/NO_PROXY/NODE_EXTRA_CA_CERTS реально доезжают до
-    // MCP-сервера. Приоритет: config.env < resolved proxy/CA (управляется
-    // инстансом, не сервером).
+    // MCP-сервера. Приоритет: config.env < envSecrets (vault) < resolved
+    // proxy/CA (управляется инстансом, не сервером).
     const caFile = getTlsCaPath();
     const managedEnv: Record<string, string> = {
       ...mcpProxyEnv(),
@@ -535,7 +545,7 @@ export class McpClient {
     const transport = new StdioClientTransport({
       command,
       args: this._config.args || [],
-      env: { ...(this._config.env ?? {}), ...managedEnv },
+      env: { ...(this._config.env ?? {}), ...secretEnv, ...managedEnv },
     });
 
     const client = new Client(
@@ -546,6 +556,41 @@ export class McpClient {
     await client.connect(transport);
     this._client = client;
     this._transport = transport;
+  }
+
+  /**
+   * PROP-145 (шаг 3a): собрать `env` stdio-транспорта из `config.envSecrets`.
+   *
+   * Для каждой пары «имя переменной → ссылка» значение читается через
+   * `McpSecretSource.resolveValue` (тот же источник, что у `auth.kind='secret'`:
+   * проверка существования/скоупа/вида, `touch` и аудит `use` — поле `env`
+   * содержит **имя** переменной, не значение).
+   *
+   * Fail-closed: ссылки нет/пустая, источник не подключён или секрет не подошёл —
+   * подключение падает, а не идёт без переменной. `config.env` не мутируется:
+   * значения живут только в рантайм-конфиге транспорта, документа реестра они
+   * не касаются.
+   */
+  private async _resolveEnvSecrets(): Promise<Record<string, string>> {
+    const refs = resolveMcpEnvSecretRefs(this._config.envSecrets);
+    if (refs.length === 0) return {};
+    if (!this._secretSource) {
+      throw new Error(
+        `MCP-сервер "${this._name}": envSecrets задан, но источник секретов недоступен (PROP-145)`,
+      );
+    }
+
+    const resolved: Record<string, string> = {};
+    for (const { key, ref } of refs) {
+      resolved[key] = await this._secretSource.resolveValue({
+        secretId: ref.secretId,
+        ref: { scope: ref.scope, projectId: ref.projectId },
+        consumer: this._recordScope,
+        serverName: this._name,
+        envKey: key,
+      });
+    }
+    return resolved;
   }
 
   private async _connectStreamableHttp(): Promise<void> {
