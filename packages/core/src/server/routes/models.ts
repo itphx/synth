@@ -7,6 +7,8 @@ import type { DefaultModelPair } from '../../storage/runtime-settings.js';
 import { hasPriceInput, lookupContextWindow, parseCurrencyInput, parseModelCompatibilityInput } from '@itphx/synth-shared';
 import { ProviderFactory } from '../../providers/index.js';
 import type { ModelsChangedHook } from '../../events/models-events.js';
+// PROP-145 (шаг 3b): код ошибки резолвера ключа (без значений).
+import { providerApiKeyErrorCode } from '../../security/provider-api-key.js';
 import { paginate } from '../pagination.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
@@ -185,6 +187,11 @@ export interface ModelRoutesOptions {
   fetchMiddleware?: Middleware[];
   /** Кеш провайдеров: нужен для set_as_default (обновление provider.defaultModel). */
   providerCache?: Map<string, ProviderConfig>;
+  /**
+   * PROP-145 (шаг 3b): резолвер API-ключа провайдера (`POST /fetch` ходит в API
+   * провайдера за каталогом моделей). Не задан — берётся legacy `provider.apiKey`.
+   */
+  resolveApiKey?: (provider: ProviderConfig) => Promise<{ value: string; source: string }>;
   /** Поддержать `set_as_default` в POST / (core и backend; в core включено с явной runtime-парой). */
   supportSetAsDefault?: boolean;
   /**
@@ -255,6 +262,7 @@ export function createModelRoutes(
   const fetchGuard = opts?.fetchGuard ?? auth.requireAuth;
   const fetchMiddleware = opts?.fetchMiddleware ?? [];
   const providerCache = opts?.providerCache;
+  const resolveApiKey = opts?.resolveApiKey;
   const supportSetAsDefault = opts?.supportSetAsDefault ?? false;
   const getDefaultModel = opts?.getDefaultModel;
   const setDefaultModel = opts?.setDefaultModel;
@@ -288,11 +296,23 @@ export function createModelRoutes(
     let wrote = false;
 
     for (const provider of enabledProviders) {
+      // PROP-145 (шаг 3b): ключ — из единого резолвера (env > vault > legacy).
+      // Неразрешимая ссылка на секрет — провайдер пропускается с машинным кодом
+      // (значение ключа в текст ошибки не попадает).
+      let apiKey = provider.apiKey || '';
+      if (resolveApiKey) {
+        try {
+          apiKey = (await resolveApiKey(provider)).value;
+        } catch (err) {
+          errors.push(`${provider.name}: ${providerApiKeyErrorCode(err)}`);
+          continue;
+        }
+      }
       const providerConfig = {
         type: provider.type,
         name: provider.name,
         url: provider.baseUrl || '',
-        apiKey: provider.apiKey || '',
+        apiKey,
         model: provider.defaultModel || '',
         timeout: 30,
         currency: provider.currency,

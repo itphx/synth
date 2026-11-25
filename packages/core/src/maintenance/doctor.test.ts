@@ -347,8 +347,9 @@ describe('runDoctor — backend=postgres (ADR-097)', () => {
     expect(text).toContain('− Схема данных');
     expect(text).toContain('неприменимо (backend=postgres)');
     // 5 файловых проверок + `vault-secrets` (нет порта секретов — PROP-145 шаг 1c-1)
-    // + `mcp-plaintext-env` (реестр в БД — PROP-145 шаг 3a).
-    expect(text).toContain('skipped: 7');
+    // + `mcp-plaintext-env` (реестр в БД — PROP-145 шаг 3a)
+    // + `provider-plaintext-key` (документы в БД — PROP-145 шаг 3b).
+    expect(text).toContain('skipped: 8');
   });
 });
 
@@ -608,5 +609,96 @@ describe('runDoctor — mcp-plaintext-env (PROP-145 шаг 3a)', () => {
     expect(check?.status).toBe('skipped');
     expect(check?.detail).toContain('postgres');
     expect(JSON.stringify(result)).not.toContain(PLAINTEXT_VALUE);
+  });
+});
+
+/**
+ * PROP-145 (шаг 3b): проверка `provider-plaintext-key` — plaintext-ключ
+ * провайдера в документе каталога. Это `warn` (ключ работает, но лежит открытым
+ * текстом), лечение — идемпотентная миграция `POST /api/v2/providers/migrate-keys`.
+ */
+describe('runDoctor — provider-plaintext-key (PROP-145 шаг 3b)', () => {
+  let tmpDir: string;
+
+  /** Значение legacy-ключа: не должно появляться в отчёте. */
+  const PLAINTEXT_KEY = 'sk-legacy-plaintext-0123456789';
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-doctor-provider-key-'));
+    await mkdir(join(tmpDir, 'providers'), { recursive: true });
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function byId(checks: DoctorCheck[], id: string): DoctorCheck | undefined {
+    return checks.find((c) => c.id === id);
+  }
+
+  /** Записать документ провайдера (`{dataDir}/providers/<name>.json`). */
+  async function writeProvider(name: string, doc: Record<string, unknown>): Promise<void> {
+    await writeFile(
+      join(tmpDir, 'providers', `${name}.json`),
+      JSON.stringify({ name, type: 'openai', baseUrl: 'https://api.example.com/v1', ...doc }),
+      'utf-8',
+    );
+  }
+
+  it('plaintext-ключ без ссылки на vault → warn с именем провайдера (без значения)', async () => {
+    await writeProvider('legacy-p', { apiKey: PLAINTEXT_KEY });
+
+    const result = await runDoctor({ dataDir: tmpDir });
+    const check = byId(result.checks, 'provider-plaintext-key');
+
+    expect(check?.status).toBe('warn');
+    expect(check?.detail).toContain('legacy-p');
+    expect(check?.hint).toContain('migrate-keys');
+    // Значение ключа в отчёт не попадает.
+    expect(JSON.stringify(result)).not.toContain(PLAINTEXT_KEY);
+    // warn не делает ok=false.
+    expect(result.ok).toBe(true);
+  });
+
+  it('ключ со ссылкой на vault → ok (значение в файле историческое, не дефект)', async () => {
+    await writeProvider('vault-p', {
+      apiKey: PLAINTEXT_KEY,
+      apiKeyRef: { secretId: 'sec_0123456789', scope: 'instance' },
+    });
+
+    const check = byId((await runDoctor({ dataDir: tmpDir })).checks, 'provider-plaintext-key');
+    expect(check?.status).toBe('ok');
+    expect(check?.detail).toContain('plaintext-ключей провайдеров нет');
+    expect(JSON.stringify(check)).not.toContain(PLAINTEXT_KEY);
+  });
+
+  it('провайдер без ключа → ok', async () => {
+    await writeProvider('ollama', { type: 'ollama', baseUrl: 'http://localhost:11434' });
+
+    const check = byId((await runDoctor({ dataDir: tmpDir })).checks, 'provider-plaintext-key');
+    expect(check?.status).toBe('ok');
+  });
+
+  it('каталога провайдеров нет → ok (проверять нечего)', async () => {
+    await rm(join(tmpDir, 'providers'), { recursive: true, force: true });
+
+    const check = byId((await runDoctor({ dataDir: tmpDir })).checks, 'provider-plaintext-key');
+    expect(check?.status).toBe('ok');
+    expect(check?.detail).toContain('каталога провайдеров нет');
+  });
+
+  it('backend=postgres → skipped (документы в БД, файловых ключей нет)', async () => {
+    await writeProvider('legacy-p', { apiKey: PLAINTEXT_KEY });
+
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      storageBackend: 'postgres',
+      dbHealth: async () => ({ ok: true, schemaVersion: 5, expectedSchemaVersion: 5 }),
+    });
+
+    const check = byId(result.checks, 'provider-plaintext-key');
+    expect(check?.status).toBe('skipped');
+    expect(check?.detail).toContain('postgres');
+    expect(JSON.stringify(result)).not.toContain(PLAINTEXT_KEY);
   });
 });

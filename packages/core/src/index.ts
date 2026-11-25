@@ -1011,6 +1011,31 @@ export type {
   McpSecretHeadersRequest,
   VaultMcpSecretSourceDeps,
 } from './engine/mcp/index.js';
+// PROP-145 (шаг 3b): единый резолвер API-ключа LLM-провайдера (env > vault >
+// legacy > none) + кэш для синхронного пути движка.
+export {
+  ProviderApiKeyCache,
+  ProviderApiKeyError,
+  linkProviderApiKey,
+  maskProviderApiKey,
+  providerApiKeyEnvNames,
+  providerApiKeyErrorCode,
+  providerApiKeySecretDescription,
+  providerApiKeySecretName,
+  removeProviderApiKey,
+  resetProviderApiKeyLegacyWarnings,
+  resolveProviderApiKey,
+} from './security/provider-api-key.js';
+export type {
+  LinkProviderApiKeyInput,
+  ProviderApiKeyCacheOptions,
+  ProviderApiKeyDeps,
+  ProviderApiKeyErrorCode,
+  ProviderApiKeyRefLike,
+  ProviderApiKeyResolution,
+  ProviderApiKeySource,
+  ProviderApiKeyTarget,
+} from './security/provider-api-key.js';
 // PROP-145: граница «секрет vault для MCP-записи» (реестр MCP + проектный скоуп).
 export { createMcpSecretGuard } from './server/mcp-secret-guard.js';
 export type {
@@ -2673,6 +2698,9 @@ export type {
   ProviderRoutesOptions,
   ProviderRouteMessages,
   ProviderFetchIconOptions,
+  // PROP-145 (шаг 3b): контур ключа провайдера (vault) — опции фабрики
+  // (backend пробрасывает порт секретов/журнал/пересборку кэша ключей).
+  ProviderApiKeyVaultOptions,
 } from './server/routes/providers.js';
 export { createModelRoutes } from './server/routes/models.js';
 export type { ModelRoutesAuth, ModelRoutesOptions, ModelRouteMessages } from './server/routes/models.js';

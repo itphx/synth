@@ -68,6 +68,8 @@ import {
   CommandService,
   SnippetService,
   detectRuntimeDeps, syncProvidersFromEnv,
+  // PROP-145 (шаг 3b): кэш разрешённых API-ключей провайдеров (env > vault > legacy).
+  ProviderApiKeyCache,
   // ADR-115 × ADR-101: доступность `ffmpeg` — обработчик вложения aux-моделью шага.
   isFfmpegAvailable,
   HookBus,
@@ -1228,7 +1230,10 @@ export async function createBackendDeps(
     // Fail-closed: отключённый администратором провайдер не создаётся ни в чате,
     // ни в ретраях, ни в пайплайнах/эмбеддингах/суммаризации.
     if (!provider || provider.enabled === false) return null;
-    return provider;
+    // PROP-145 (шаг 3b): `apiKey` в отдаваемом конфиге — уже разрешённое
+    // значение (env > vault > legacy); при неразрешимой ссылке — ошибка с
+    // машинным кодом (fail-closed вместо вызова API без ключа).
+    return providerApiKeys.apply(provider);
   };
 
   // ADR-038: синхронизация провайдеров/моделей из переменных окружения (общая
@@ -1248,6 +1253,21 @@ export async function createBackendDeps(
   (await modelStore.list()).forEach((m) => {
     modelCache.set(m.id, m);
   });
+
+  // PROP-145 (шаг 3b): ключи провайдеров живут в vault (или в env), а не
+  // plaintext в `providers/<name>.json`. Движок получает провайдера
+  // **синхронно** (`providerLoader` → `toCoreProviderConfig`), поэтому ключи
+  // разрешаются заранее единым резолвером (`resolveProviderApiKey`:
+  // env > vault > legacy > none), а провайдер с неразрешимой ссылкой отказывает
+  // fail-closed при первой попытке вызова (машинный код, не пустой ключ).
+  // Пересборка — после мутаций каталога (`onApiKeysChanged` роутов провайдеров).
+  const providerApiKeys = new ProviderApiKeyCache({
+    load: (name) => providerCache.get(name) ?? null,
+    names: () => [...providerCache.keys()],
+    secrets: storageContext.secrets,
+    env: process.env,
+  });
+  await providerApiKeys.refreshAll();
 
   // Загрузчик сохранённого контекстного окна модели (ModelConfig.contextWindow)
   const modelWindowLoader = (modelName: string): number => {
@@ -3028,6 +3048,9 @@ export async function createBackendDeps(
     webhooksConfig,
     providerLoader,
     providerCache,
+    // PROP-145 (шаг 3b): кэш разрешённых ключей провайдеров (env > vault >
+    // legacy) — пересобирается роутами каталога после мутации ключа/ссылки.
+    providerApiKeys,
     modelCache,
     modelLoader,
     modelWindowLoader,

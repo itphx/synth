@@ -2,9 +2,23 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { createMiddleware } from 'hono/factory';
 import type { JsonStoreLike } from '../../storage/json-store.js';
-import type { EgressPolicy, ProviderConfig } from '@itphx/synth-shared';
+import type {
+  EgressPolicy,
+  ProviderApiKeyRef,
+  ProviderConfig,
+  SecurityAuditAction,
+  SecurityAuditEntry,
+  SecurityAuditScope,
+} from '@itphx/synth-shared';
 import type { DefaultModelPair } from '../../storage/runtime-settings.js';
-import { parseCurrencyInput, parseModelCompatibilityInput, renderIcon } from '@itphx/synth-shared';
+import {
+  generateId,
+  nowISO,
+  parseCurrencyInput,
+  parseModelCompatibilityInput,
+  providerApiKeyRefSchema,
+  renderIcon,
+} from '@itphx/synth-shared';
 import {
   PRIVATE_EGRESS_POLICY,
   checkEgressUrl,
@@ -14,6 +28,21 @@ import {
 } from '../../engine/net/egress-guard.js';
 import { ProviderFactory } from '../../index.js';
 import type { ModelsChangedHook } from '../../events/models-events.js';
+import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
+import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
+// PROP-145 (шаг 3b): ключ провайдера — ссылка на vault, а не plaintext в файле.
+import {
+  ProviderApiKeyError,
+  linkProviderApiKey,
+  maskProviderApiKey,
+  providerApiKeyErrorCode,
+  providerApiKeySecretDescription,
+  providerApiKeySecretName,
+  removeProviderApiKey,
+  resolveProviderApiKey,
+  type ProviderApiKeyRefLike,
+  type ProviderApiKeySource,
+} from '../../security/provider-api-key.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
 type Middleware = ReturnType<typeof createMiddleware>;
@@ -89,6 +118,30 @@ function isAbsoluteHttpUrl(value: unknown): value is string {
   }
 }
 
+/**
+ * PROP-145 (шаг 3b): контур хранения API-ключа провайдера.
+ *
+ * Ключ живёт в vault (порт `VaultSecretRepository`), в `providers/<name>.json`
+ * остаётся только ссылка `apiKeyRef`. Значение не возвращается ни одним
+ * ответом фабрики (наружу — маска + `apiKeySource`).
+ */
+export interface ProviderApiKeyVaultOptions {
+  /** Порт секретов (`StorageContext.secrets`). Не задан — запись ключа через API отказывает `VAULT_UNAVAILABLE`. */
+  secrets?: VaultSecretRepository | null;
+  /** Окружение для резолвера (`SYNTH_<NAME>_API_KEY`, приоритетнее vault). */
+  env?: NodeJS.ProcessEnv;
+  /** Журнал безопасности: `scope:'vault'` (создание/правка секрета) и `scope:'models'` (смена ссылки). */
+  securityAudit?: SecurityAuditRepository;
+  /** Актор запроса для `createdBy` записи vault (по умолчанию — id пользователя либо `local`). */
+  resolveActor?: (c: Context) => string;
+  /**
+   * Ключи провайдеров изменились (создание/правка/удаление/миграция) — точка
+   * сборки пересобирает кэш движка (`ProviderApiKeyCache.refresh`), иначе ход
+   * продолжил бы работать старым ключом до перезапуска.
+   */
+  onApiKeysChanged?: (names: string[]) => void | Promise<void>;
+}
+
 export interface ProviderRoutesOptions {
   /** Guard для POST / и DELETE /:name (backend — requireAdmin, core — requireAuth). */
   writeGuard?: Middleware;
@@ -122,6 +175,8 @@ export interface ProviderRoutesOptions {
    * сторонние потребители).
    */
   onModelsChanged?: ModelsChangedHook;
+  /** PROP-145 (шаг 3b): контур ключа провайдера — vault, не plaintext-файл. */
+  apiKeyVault?: ProviderApiKeyVaultOptions;
 }
 
 const DEFAULT_MESSAGES: ProviderRouteMessages = {
@@ -154,6 +209,226 @@ export function createProviderRoutes(
   const testMiddleware = opts.testMiddleware ?? [];
   const messages: ProviderRouteMessages = { ...DEFAULT_MESSAGES, ...opts.messages };
   const onModelsChanged = opts.onModelsChanged;
+
+  // -------------------------------------------------------------------------
+  // PROP-145 (шаг 3b): ключ провайдера — vault, а не plaintext в файле.
+  //
+  // Всё, что связано со значением ключа, собрано здесь: разбор входа
+  // (`parseApiKeyInput`), сохранение в vault (`linkProviderApiKey`), сериализация
+  // ответа (только маска + `apiKeySource`) и журнал (`scope:'vault'`/`'models'`).
+  // Значение ключа не попадает ни в ответ, ни в лог — по конструкции.
+  // -------------------------------------------------------------------------
+  const vaultOpts = opts.apiKeyVault ?? {};
+  const secrets = vaultOpts.secrets ?? null;
+  const apiKeyEnv = vaultOpts.env ?? process.env;
+  const resolveActor = (c: Context): string => {
+    if (vaultOpts.resolveActor) return vaultOpts.resolveActor(c);
+    const user = c.get('user' as never) as { id?: string } | undefined;
+    return user?.id ?? 'local';
+  };
+
+  /** Запись в журнал безопасности (значений ключа в снимках нет). */
+  const recordAudit = async (
+    c: Context,
+    scope: SecurityAuditScope,
+    action: SecurityAuditAction,
+    before: unknown,
+    after: unknown,
+  ): Promise<void> => {
+    const sink = vaultOpts.securityAudit;
+    if (!sink) return;
+    const entry: SecurityAuditEntry = {
+      id: `sa_${generateId()}`,
+      ts: nowISO(),
+      actor: resolveActor(c),
+      scope,
+      action,
+      source: 'runtime',
+      before,
+      after,
+      version: 1,
+    };
+    try {
+      await sink.append(entry);
+    } catch (err) {
+      // Аудит — best-effort: ошибка журнала не отменяет уже выполненную мутацию.
+      console.warn(
+        `[providers] аудит не записан: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  /**
+   * Снимок для журнала: только адрес ключа (значение не попадает даже сюда).
+   */
+  const auditKeySnapshot = (
+    provider: Pick<ProviderConfig, 'name' | 'apiKey' | 'apiKeyRef'>,
+    source: ProviderApiKeySource,
+  ): unknown => ({
+    name: provider.name,
+    apiKeySource: source,
+    ...(provider.apiKeyRef ? { apiKeyRef: { secretId: provider.apiKeyRef.secretId, scope: 'instance' as const } } : {}),
+    // Факт plaintext-ключа фиксируем без значения.
+    ...(provider.apiKey ? { plaintextApiKey: true } : {}),
+  });
+
+  /** Ответ фабрики: значение ключа не возвращается ни при каких условиях. */
+  const serializeProvider = async (
+    provider: ProviderConfig,
+  ): Promise<Record<string, unknown>> => {
+    let value = '';
+    let source: ProviderApiKeySource = 'none';
+    let error: string | undefined;
+    try {
+      const resolved = await resolveProviderApiKey(provider, { secrets, env: apiKeyEnv });
+      value = resolved.value;
+      source = resolved.source;
+    } catch (err) {
+      // Значения нет и при ошибке: только машинный код причины.
+      error = providerApiKeyErrorCode(err);
+      source = provider.apiKeyRef ? 'vault' : provider.apiKey ? 'legacy' : 'none';
+    }
+    const body: Record<string, unknown> = { ...provider };
+    delete body.apiKey;
+    body.apiKey = maskProviderApiKey(value);
+    body.apiKeySource = source;
+    if (error !== undefined) body.apiKeyError = error;
+    return body;
+  };
+
+  /** Ошибка vault/резолвера — машинный код без значений. */
+  const apiKeyError = (c: Context, err: unknown): Response => {
+    if (err instanceof ProviderApiKeyError) {
+      const code = err.code === 'secrets_unavailable' ? 'VAULT_UNAVAILABLE' : err.code.toUpperCase();
+      return c.json({ error: { code, message: err.message } }, err.code === 'secrets_unavailable' ? 409 : 500);
+    }
+    const code = providerApiKeyErrorCode(err);
+    return c.json({
+      error: { code: code.toUpperCase(), message: 'Секрет с ключом провайдера недоступен (значение не возвращается)' },
+    }, 500);
+  };
+
+  /** Другие провайдеры ссылаются на тот же секрет (тогда удалять его нельзя). */
+  const referencedByOthers = async (secretId: string, selfName: string): Promise<boolean> => {
+    const all = await store.list();
+    return all.some((p) => p.name !== selfName && p.apiKeyRef?.secretId === secretId);
+  };
+
+  /** Итог разбора ключа из тела запроса (PROP-145 шаг 3b). */
+  type ApiKeyInputResult =
+    | { ok: true; apiKeyRef: ProviderApiKeyRef | undefined; legacyApiKey: string | undefined }
+    | { ok: false; response: Response };
+
+  /**
+   * Разбор ключа в теле `POST`/`PATCH`:
+   *
+   * - `api_key`/`apiKey` непустой — создаём/обновляем vault-секрет
+   *   `<provider>-api-key` и пишем в файл **только** `apiKeyRef`;
+   * - пустая строка — ссылка снимается (секрет удаляется, если на него больше
+   *   никто не ссылается), legacy-значение из файла убирается;
+   * - `apiKeyRef` объектом — готовая ссылка (валидация zod-схемой), `null` — снять
+   *   ссылку (сам секрет остаётся — его могли создать вручную);
+   * - поля нет — ссылка и legacy-значение не меняются (частичное обновление:
+   *   UI присылает снимок формы без ключа).
+   */
+  const parseApiKeyInput = async (
+    c: Context,
+    name: string,
+    body: Record<string, unknown>,
+    existing: ProviderConfig | null,
+  ): Promise<ApiKeyInputResult> => {
+    const rawValue = firstDefined(body.api_key, body.apiKey);
+    if (typeof rawValue === 'string') {
+      const trimmed = rawValue.trim();
+      if (trimmed === '') {
+        // Очистка: снять ссылку (и секрет, если им больше никто не пользуется).
+        if (existing?.apiKeyRef && secrets) {
+          try {
+            await removeProviderApiKey(secrets, existing.apiKeyRef, {
+              stillReferenced: (secretId) => referencedByOthers(secretId, name),
+            });
+          } catch (err) {
+            return { ok: false, response: apiKeyError(c, err) };
+          }
+        }
+        return { ok: true, apiKeyRef: undefined, legacyApiKey: undefined };
+      }
+      if (!secrets) {
+        // Запись — только в vault (PROP-145): без порта не пишем plaintext в файл.
+        return {
+          ok: false,
+          response: c.json({
+            error: {
+              code: 'VAULT_UNAVAILABLE',
+              message: 'Слой секретов не подключён: API-ключ провайдера хранится только в vault (PROP-145)',
+            },
+          }, 409),
+        };
+      }
+      try {
+        const linked = await linkProviderApiKey(secrets, {
+          providerName: name,
+          value: trimmed,
+          actor: resolveActor(c),
+          existingRef: existing?.apiKeyRef,
+        });
+        await recordAudit(
+          c,
+          'vault',
+          linked.action,
+          null,
+          {
+            id: linked.secretId,
+            name: providerApiKeySecretName(name),
+            kind: 'token',
+            scope: 'instance',
+            description: providerApiKeySecretDescription(name),
+          },
+        );
+        return {
+          ok: true,
+          apiKeyRef: { secretId: linked.secretId, scope: 'instance' },
+          legacyApiKey: undefined,
+        };
+      } catch (err) {
+        return { ok: false, response: apiKeyError(c, err) };
+      }
+    }
+
+    // Готовая ссылка от клиента (например, после выбора секрета в разделе «Секреты»).
+    if ('apiKeyRef' in body) {
+      const rawRef = body.apiKeyRef;
+      if (rawRef === null) {
+        return { ok: true, apiKeyRef: undefined, legacyApiKey: existing?.apiKey };
+      }
+      const parsedRef = providerApiKeyRefSchema.safeParse(rawRef);
+      if (!parsedRef.success) {
+        return {
+          ok: false,
+          response: c.json({
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: 'apiKeyRef: ожидается { secretId, scope: "instance" }',
+            },
+          }, 400),
+        };
+      }
+      return {
+        ok: true,
+        apiKeyRef: { secretId: parsedRef.data.secretId, scope: 'instance' },
+        legacyApiKey: undefined,
+      };
+    }
+
+    // Поля нет — прежние значения остаются как есть (legacy читается, не пишется).
+    return { ok: true, apiKeyRef: existing?.apiKeyRef, legacyApiKey: existing?.apiKey };
+  };
+
+  /**
+   * PROP-145 (шаг 3b): снимок ссылки для журнала (без значения).
+   */
+  const refSnapshot = (ref: ProviderApiKeyRefLike | undefined): unknown =>
+    ref ? { secretId: ref.secretId, scope: 'instance' } : null;
 
   // POST /api/v2/providers/fetch-icon — получить favicon с домена.
   // Статический сегмент регистрируем ДО параметрических (`/:name`).
@@ -312,7 +587,10 @@ export function createProviderRoutes(
     if (!isAbsoluteHttpUrl(baseUrl)) {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.urlInvalid(c) } }, 400);
     }
-    const apiKey = firstDefined(body.api_key, body.apiKey, existing?.apiKey);
+    // PROP-145 (шаг 3b): ключ — только в vault. Значение из тела не попадает в
+    // файл (там остаётся ссылка `apiKeyRef`); при ошибке vault — машинный код.
+    const apiKeyInput = await parseApiKeyInput(c, name, body, existing);
+    if (!apiKeyInput.ok) return apiKeyInput.response;
     const defaultModel = firstDefined(
       body.default_model, body.defaultModel, body.model, existing?.defaultModel,
     );
@@ -332,7 +610,11 @@ export function createProviderRoutes(
       name,
       type: body.type || existing?.type || 'openai',
       baseUrl,
-      apiKey: typeof apiKey === 'string' ? apiKey : undefined,
+      // legacy-поле: только если оно уже было (обратная совместимость) — через
+      // API plaintext больше не пишется (`apiKey` остаётся undefined и в файл
+      // не попадает — JSON.stringify опускает undefined).
+      ...(apiKeyInput.legacyApiKey !== undefined ? { apiKey: apiKeyInput.legacyApiKey } : {}),
+      ...(apiKeyInput.apiKeyRef ? { apiKeyRef: apiKeyInput.apiKeyRef } : {}),
       defaultModel: typeof defaultModel === 'string' ? defaultModel : undefined,
       timeout: body.timeout ?? existing?.timeout ?? 120,
       enabled: body.enabled ?? existing?.enabled ?? true,
@@ -343,10 +625,23 @@ export function createProviderRoutes(
     };
     await store.save(name, provider);
     providerCache.set(name, provider);
+    // Кэш ключей движка: новый секрет/ссылка должны начать действовать без
+    // перезапуска (PROP-145 шаг 3b).
+    await vaultOpts.onApiKeysChanged?.([name]);
+    await recordAudit(
+      c,
+      'models',
+      'update',
+      refSnapshot(existing?.apiKeyRef),
+      auditKeySnapshot(
+        provider,
+        apiKeyInput.apiKeyRef ? 'vault' : (apiKeyInput.legacyApiKey ? 'legacy' : 'none'),
+      ),
+    );
     // Каталог изменился — в payload только имя и вид мутации (конфиг
     // провайдера содержит api_key/baseUrl, в событие он не попадает).
     onModelsChanged?.({ provider: name, action: 'provider' });
-    return c.json(provider, existing ? 200 : 201);
+    return c.json(await serializeProvider(provider), existing ? 200 : 201);
   });
 
   // PATCH /:name — частичное обновление (те же алиасы полей и валидация URL).
@@ -367,7 +662,9 @@ export function createProviderRoutes(
     if (!isAbsoluteHttpUrl(baseUrl)) {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.urlInvalid(c) } }, 400);
     }
-    const apiKey = firstDefined(body.api_key, body.apiKey, existing.apiKey);
+    // PROP-145 (шаг 3b): та же логика, что у POST (значение → vault, в файл — ссылка).
+    const apiKeyInput = await parseApiKeyInput(c, name, body, existing);
+    if (!apiKeyInput.ok) return apiKeyInput.response;
     const defaultModel = firstDefined(
       body.default_model, body.defaultModel, body.model, existing.defaultModel,
     );
@@ -385,7 +682,8 @@ export function createProviderRoutes(
       ...existing,
       type: body.type || existing.type,
       baseUrl,
-      apiKey: typeof apiKey === 'string' ? apiKey : undefined,
+      ...(apiKeyInput.legacyApiKey !== undefined ? { apiKey: apiKeyInput.legacyApiKey } : { apiKey: undefined }),
+      ...(apiKeyInput.apiKeyRef ? { apiKeyRef: apiKeyInput.apiKeyRef } : { apiKeyRef: undefined }),
       defaultModel: typeof defaultModel === 'string' ? defaultModel : undefined,
       timeout: body.timeout ?? existing.timeout,
       enabled: body.enabled ?? existing.enabled,
@@ -396,8 +694,19 @@ export function createProviderRoutes(
     };
     await store.save(name, provider);
     providerCache.set(name, provider);
+    await vaultOpts.onApiKeysChanged?.([name]);
+    await recordAudit(
+      c,
+      'models',
+      'update',
+      refSnapshot(existing.apiKeyRef),
+      auditKeySnapshot(
+        provider,
+        apiKeyInput.apiKeyRef ? 'vault' : (apiKeyInput.legacyApiKey ? 'legacy' : 'none'),
+      ),
+    );
     onModelsChanged?.({ provider: name, action: 'provider' });
-    return c.json(provider, 200);
+    return c.json(await serializeProvider(provider), 200);
   });
 
   app.delete('/:name', writeGuard, async (c) => {
@@ -411,15 +720,80 @@ export function createProviderRoutes(
     return c.body(null, 204);
   });
 
+  // ---------------------------------------------------------------------------
+  // POST /api/v2/providers/migrate-keys — поместить legacy plaintext-ключи в vault.
+  // PROP-145 (шаг 3b): идемпотентная миграция; статический сегмент — ДО `/:name`.
+  // Значения ключей не логируются и не возвращаются — только имена.
+  // ---------------------------------------------------------------------------
+  app.post('/migrate-keys', writeGuard, async (c) => {
+    if (!secrets) {
+      return c.json({
+        error: {
+          code: 'VAULT_UNAVAILABLE',
+          message: 'Слой секретов не подключён: перенос ключей в vault невозможен (PROP-145)',
+        },
+      }, 409);
+    }
+
+    const migrated: Array<{ name: string }> = [];
+    const skipped: Array<{ name: string; reason: string }> = [];
+
+    for (const provider of await store.list()) {
+      // Уже со ссылкой — переносить нечего (идемпотентность).
+      if (provider.apiKeyRef?.secretId) {
+        skipped.push({ name: provider.name, reason: 'already_linked' });
+        continue;
+      }
+      const plaintext = (provider.apiKey ?? '').trim();
+      if (plaintext === '') {
+        skipped.push({ name: provider.name, reason: 'no_plaintext_key' });
+        continue;
+      }
+      try {
+        const linked = await linkProviderApiKey(secrets, {
+          providerName: provider.name,
+          value: plaintext,
+          actor: resolveActor(c),
+        });
+        // В файле остаётся **только** ссылка: значение убираем из документа.
+        const next: ProviderConfig = { ...provider, apiKeyRef: { secretId: linked.secretId, scope: 'instance' } };
+        delete next.apiKey;
+        await store.save(provider.name, next);
+        providerCache.set(provider.name, next);
+        await recordAudit(c, 'vault', linked.action, null, {
+          id: linked.secretId,
+          name: providerApiKeySecretName(provider.name),
+          kind: 'token',
+          scope: 'instance',
+          description: providerApiKeySecretDescription(provider.name),
+        });
+        await recordAudit(c, 'models', 'update', auditKeySnapshot(provider, 'legacy'), {
+          ...(auditKeySnapshot(next, 'vault') as Record<string, unknown>),
+          migrated: true,
+        });
+        migrated.push({ name: provider.name });
+      } catch (err) {
+        // Один непереносимый провайдер не рвёт всю миграцию — код причины в списке.
+        skipped.push({ name: provider.name, reason: providerApiKeyErrorCode(err) });
+      }
+    }
+
+    if (migrated.length > 0) {
+      await vaultOpts.onApiKeysChanged?.(migrated.map((item) => item.name));
+      // Каталог изменился (у провайдеров появилась ссылка) — одно событие.
+      onModelsChanged?.({ provider: 'providers', action: 'provider' });
+    }
+    return c.json({ migrated, skipped });
+  });
+
   app.get('/:name', detailGuard, async (c) => {
     const provider = await store.load(c.req.param('name'));
     if (!provider) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.providerNotFound(c) } }, 404);
     }
-    return c.json({
-      ...provider,
-      apiKey: provider.apiKey ? `${provider.apiKey.slice(0, 3)}...${provider.apiKey.slice(-4)}` : '',
-    });
+    // PROP-145 (шаг 3b): наружу — маска (`apiKey`), ссылка (`apiKeyRef`) и
+    // источник (`apiKeySource`). Значение не возвращается ни при каких условиях.
+    return c.json(await serializeProvider(provider));
   });
 
   if (opts.testEnabled) {
@@ -444,11 +818,24 @@ export function createProviderRoutes(
       }
 
       try {
+        // PROP-145 (шаг 3b): ключ проверки — из того же резолвера, что у движка
+        // (env > vault > legacy); при неразрешимой ссылке — машинный код, а не
+        // «пустой ключ».
+        let apiKey = '';
+        try {
+          apiKey = (await resolveProviderApiKey(provider, { secrets, env: apiKeyEnv })).value;
+        } catch (err) {
+          return c.json({
+            status: 'error',
+            code: providerApiKeyErrorCode(err),
+            error: err instanceof Error ? err.message : messages.connectionError(c),
+          }, 500);
+        }
         const instance = ProviderFactory.create(provider.name, {
           type: provider.type,
           name: provider.name,
           url: provider.baseUrl,
-          apiKey: provider.apiKey || '',
+          apiKey,
           model: provider.defaultModel || '',
           timeout: 30,
           numCtx: provider.numCtx,

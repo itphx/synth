@@ -1309,6 +1309,23 @@ project read or edit right). Sources — `packages/core/src/server/routes/projec
 | DELETE | `/api/v2/providers/:name` | both | ADMIN / auth | Delete |
 | POST | `/api/v2/providers/:name/test` | both | ADMIN / auth | Connection test |
 | POST | `/api/v2/providers/fetch-icon` | both | ADMIN / auth | Domain favicon (a raw data URL); the UI stores the icon already compressed (a small PNG data URL) |
+| POST | `/api/v2/providers/migrate-keys` | both | ADMIN / auth | Move legacy plaintext keys into the vault (`{migrated:[{name}], skipped:[{name,reason}]}`, idempotent) |
+
+> **A provider API key is a vault reference, not plaintext (PROP-145 phase 3b).**
+> `providers/<name>.json` no longer holds the key: `POST`/`PATCH` with a non-empty `api_key`
+> create (or update) a vault secret `kind:'token'` named `<provider>-api-key` in the
+> `instance` scope and store only the reference `apiKeyRef {secretId, scope:'instance'}` in
+> the config; an empty string drops the reference (and removes the secret when nothing else
+> references it). **The value is never returned by any response** — only a mask
+> (`abc...xyz`) and `apiKeySource` (`env` | `vault` | `legacy` | `none`). Resolution order:
+> env `SYNTH_<NAME>_API_KEY` (alias `SYNTH_PROVIDER_<NAME>_API_KEY`; `env` stays a locked
+> source) → vault via `apiKeyRef` → legacy `apiKey` in the file (read compatibility, `warn`
+> in the log, `doctor` marks it deprecated). An env key is never written to the file:
+> `syncProvidersFromEnv` stores no value, the resolver reads env itself. Errors carry no
+> values: `409 VAULT_UNAVAILABLE` (no secrets port), `secret_not_found`,
+> `secret_kind_unsupported`, `secret_scope_mismatch`; migration — `POST
+> /providers/migrate-keys` (ADMIN), idempotent, report without values; audit —
+> `scope:'vault'` (create/update) and `scope:'models'` (update).
 
 > **The `num_ctx` / `numCtx` field (context size).** The context size
 > of a provider (`ProviderConfig.numCtx`, for Ollama — `num_ctx`) is set by the field

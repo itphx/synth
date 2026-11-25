@@ -895,6 +895,8 @@
     `DELETE` — сброс к встроенным). Зависимость — порт `SecretPatternRepository`
     (`deps.gatewayPatternStore`). Guard — `adminGuard` (managed — `requireAdmin`,
     core — `requireAuth`), `messages`.
+- **Ключ LLM-провайдера (PROP-145 фаза 3b).** В `providers/<name>.json` ключа нет: `apiKeyRef` → vault (`kind:'token'`, `<provider>-api-key`, скоуп `instance`). Единый резолвер — `security/provider-api-key.ts` (env `SYNTH_<NAME>_API_KEY` > vault > legacy `apiKey` с `warn`), кэш `ProviderApiKeyCache` в точках сборки (`server/app/deps.ts`, `backend/src/app/deps.ts`, `server/chat.ts`); значения не возвращаются ни одним ответом (маска + `apiKeySource`), миграция — `POST /providers/migrate-keys`, doctor — `provider-plaintext-key`.
+- **MCP `envSecrets` (PROP-145 фаза 3a).** `config.env` — только несекретные значения; секреты — `envSecrets: {KEY: {secretId, scope, projectId?}}` (только `stdio`), подстановка при подключении через `McpSecretSource.resolveValue`, миграция `POST /mcp/registry/migrate-env`, doctor `mcp-plaintext-env`.
   - `server/routes/secrets.ts` — `createSecretsRoutes(auth, secrets, opts)`: `/api/v2/secrets*`
     (PROP-145, шаг 2b; одна фабрика на core и managed). **Write-only**: значение идёт только на
     входе (`POST /secrets`, `POST /secrets/:id/rotate`), наружу — `VaultSecretMeta` с необратимой

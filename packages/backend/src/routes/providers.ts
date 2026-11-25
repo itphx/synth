@@ -4,7 +4,7 @@ import type { JsonStoreLike } from '@itphx/synth-core';
 import type { DefaultModelPair } from '@itphx/synth-core';
 import type { EgressPolicy, ProviderConfig } from '@itphx/synth-shared';
 import { createProviderRoutes as createCoreProviderRoutes } from '@itphx/synth-core';
-import type { EgressLogSink, ModelsChangedHook } from '@itphx/synth-core';
+import type { EgressLogSink, ModelsChangedHook, ProviderApiKeyVaultOptions } from '@itphx/synth-core';
 import { t } from '../lib/i18n.js';
 import { createRateLimiter } from '../middleware/rate-limiter.js';
 
@@ -30,6 +30,12 @@ export interface ProviderRoutesEgressOptions {
  * изменился»: точка сборки передаёт `modelsChangedPublisher(eventBus)`
  * (`models.updated` в инстансный канал шины), чтобы селект модели в чате и
  * админ-панели обновлялись без перезагрузки страницы.
+ *
+ * `apiKeyVault` (PROP-145 шаг 3b) — контур хранения API-ключа провайдера:
+ * значение живёт в vault (порт секретов), в `providers/<name>.json` остаётся
+ * только ссылка `apiKeyRef`. Значение не возвращается ни одним ответом
+ * (наружу — маска и `apiKeySource`); `POST /migrate-keys` переносит legacy
+ * plaintext-ключи в vault.
  */
 export function createProviderRoutes(
   kit: AuthKit,
@@ -38,6 +44,7 @@ export function createProviderRoutes(
   egress: ProviderRoutesEgressOptions = {},
   getDefaultModel?: () => DefaultModelPair | null | Promise<DefaultModelPair | null>,
   onModelsChanged?: ModelsChangedHook,
+  apiKeyVault?: ProviderApiKeyVaultOptions,
 ): Hono {
   const app = new Hono();
 
@@ -65,6 +72,9 @@ export function createProviderRoutes(
       },
       getDefaultModel,
       ...(onModelsChanged ? { onModelsChanged } : {}),
+      // PROP-145 (шаг 3b): ключ провайдера — ссылка на vault, а не plaintext
+      // в `providers/<name>.json` (значения наружу не отдаются).
+      ...(apiKeyVault ? { apiKeyVault } : {}),
       messages: {
         nameRequired: (c) => t('errors.validation.nameRequired', undefined, c),
         providerNotFound: (c) => t('errors.notFound.provider', undefined, c),

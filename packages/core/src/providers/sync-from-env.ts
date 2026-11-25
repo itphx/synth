@@ -53,7 +53,13 @@ export async function syncProvidersFromEnv(
       name,
       type: envConfig.type || existing?.type || 'openai',
       baseUrl: envConfig.baseUrl || existing?.baseUrl,
-      apiKey: envConfig.apiKey || existing?.apiKey,
+      // PROP-145 (шаг 3b): env-ключ в файл **не** пишется — его читает сам
+      // резолвер (`resolveProviderApiKey`: env > vault > legacy > none), и
+      // запись env-значения делала бы plaintext-копию обходным путём.
+      // Legacy-ключ, уже лежавший в файле, сохраняется как есть (не затираем и
+      // не превращаем env в legacy), ссылка на vault переносится без потерь.
+      ...(existing?.apiKey !== undefined ? { apiKey: existing.apiKey } : {}),
+      ...(existing?.apiKeyRef !== undefined ? { apiKeyRef: existing.apiKeyRef } : {}),
       defaultModel: envConfig.model || existing?.defaultModel,
       timeout: existing?.timeout ?? 120,
       enabled: true,

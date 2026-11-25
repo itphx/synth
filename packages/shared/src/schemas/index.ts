@@ -1799,3 +1799,42 @@ export type VaultSecretKindSpecInput = z.infer<typeof vaultSecretKindSpecSchema>
 export type VaultSecretCreateRequest = z.infer<typeof vaultSecretCreateSchema>;
 export type VaultSecretUpdateRequest = z.infer<typeof vaultSecretUpdateSchema>;
 export type VaultSecretRotateRequest = z.infer<typeof vaultSecretRotateSchema>;
+
+// --- PROP-145 (шаг 3b): ключ LLM-провайдера — ссылка на vault ---
+
+/**
+ * Ссылка провайдера на секрет vault (`ProviderConfig.apiKeyRef`).
+ *
+ * Скоуп — **только** `instance` (провайдер живёт на инстансе, проектного скоупа
+ * у него нет). Пустой `secretId` — ошибка: ссылка без адреса не разрешается.
+ */
+export const providerApiKeyRefSchema = z
+  .object({
+    secretId: z.string().min(1).max(200),
+    scope: z.literal('instance'),
+  })
+  .strict();
+
+/**
+ * Документ провайдера (`{dataDir}/providers/<name>.json`, PROP-145 шаг 3b).
+ *
+ * Инвариант шага: в записи **либо** ссылка `apiKeyRef`, **либо** legacy
+ * `apiKey` (обратная совместимость чтения существующих установок), но не оба
+ * сразу — при записи через API значение в файл больше не попадает.
+ *
+ * Остальные поля (`compatibility`, `currency`, …) описаны типами
+ * `ProviderConfig`; схема намеренно не `strict` — она про ключ, а не про
+ * перепись всех полей каталога.
+ */
+export const providerConfigSchema = z
+  .object({
+    name: z.string().min(1),
+    type: z.string().min(1),
+    baseUrl: z.string().optional(),
+    // PROP-145: legacy plaintext-ключ (deprecated) — читается, не пишется.
+    apiKey: z.string().optional(),
+    apiKeyRef: providerApiKeyRefSchema.optional(),
+  })
+  .passthrough();
+
+export type ProviderApiKeyRefInput = z.infer<typeof providerApiKeyRefSchema>;

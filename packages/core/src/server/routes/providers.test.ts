@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createProviderRoutes } from './providers.js';
 import { JsonStore } from '../../storage/json-store.js';
+import { MemoryVaultSecretRepository } from '../../storage/memory/vault-secrets.js';
+import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 import type { AuthKit } from '../../auth/local.js';
 import type { ProviderConfig } from '@itphx/synth-shared';
 
@@ -15,11 +17,16 @@ function createMockAuth(): AuthKit {
   } as unknown as AuthKit;
 }
 
-async function makeApp(tmpDir: string) {
+async function makeApp(tmpDir: string, secrets: VaultSecretRepository | null = new MemoryVaultSecretRepository()) {
   const providerStore = new JsonStore<ProviderConfig>({ dataDir: tmpDir, subdir: 'providers' });
   const providerCache = new Map<string, ProviderConfig>();
-  const app = createProviderRoutes(createMockAuth(), providerStore, providerCache, { testEnabled: true });
-  return { app, providerStore, providerCache };
+  const app = createProviderRoutes(createMockAuth(), providerStore, providerCache, {
+    testEnabled: true,
+    // PROP-145 (шаг 3b): ключ провайдера пишется только в vault (порт
+    // секретов): без него create/patch с ключом отказывает `409 VAULT_UNAVAILABLE`.
+    ...(secrets ? { apiKeyVault: { secrets, env: {} } } : {}),
+  });
+  return { app, providerStore, providerCache, secrets };
 }
 
 function postJSON(body: unknown): RequestInit {
@@ -43,7 +50,7 @@ describe('routes/providers (core): синхронизация in-memory кеша
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  it('POST /providers добавляет провайдера в кеш', async () => {
+  it('POST /providers добавляет провайдера в кеш (ключ уезжает в vault, не в файл)', async () => {
     const res = await stores.app.request('/', postJSON({
       name: 'new-provider',
       type: 'openai',
@@ -53,6 +60,12 @@ describe('routes/providers (core): синхронизация in-memory кеша
     expect(res.status).toBe(201);
 
     expect(stores.providerCache.get('new-provider')?.baseUrl).toBe('https://api.example.com/v1');
+    // PROP-145 (шаг 3b): в документе провайдера — только ссылка на vault;
+    // прежнее ожидание (`apiKey: 'sk-test'` в файле) фиксировало старый дефект.
+    const saved = await stores.providerStore.load('new-provider');
+    expect(saved?.apiKey).toBeUndefined();
+    expect(saved?.apiKeyRef?.scope).toBe('instance');
+    expect((await res.json() as { apiKey?: string }).apiKey).toBe('s...t');
   });
 
   it('DELETE /providers/:name удаляет провайдера из кеша', async () => {
@@ -96,7 +109,21 @@ describe('routes/providers (core): алиасы полей и валидация
     const saved = await stores.providerStore.load('by-get');
     expect(saved?.baseUrl).toBe('https://api.example.com/v1');
     expect(saved?.defaultModel).toBe('gpt-4o-mini');
-    expect(saved?.apiKey).toBe('sk-alias');
+    // PROP-145 (шаг 3b): значение ключа в файл больше не пишется — там ссылка
+    // `apiKeyRef`; и ответ не отдаёт значение (прежние ожидания `saved.apiKey
+    // === 'sk-alias'` и значение в теле ответа фиксировали старый дефект).
+    expect(saved?.apiKey).toBeUndefined();
+    expect(saved?.apiKeyRef?.secretId).toMatch(/^sec_/);
+    expect(JSON.stringify(await res.json())).not.toContain('sk-alias');
+
+    const detail = await (await stores.app.request('/by-get')).json() as {
+      apiKey?: string;
+      apiKeySource?: string;
+    };
+    // Наружу — только маска и источник, никогда значение.
+    expect(detail.apiKey).toBe('s...s');
+    expect(detail.apiKeySource).toBe('vault');
+    expect(JSON.stringify(detail)).not.toContain('sk-alias');
 
     const list = await (await stores.app.request('/')).json() as {
       providers: Array<Record<string, unknown>>;
@@ -501,5 +528,251 @@ describe('routes/providers (core): compatibility (слой opencode)', () => {
     const body = await res.json() as { error: { code: string } };
     expect(body.error.code).toBe('VALIDATION_ERROR');
     expect(await stores.providerStore.load('bad-audio')).toBeNull();
+  });
+});
+
+/**
+ * PROP-145 (шаг 3b): ключ провайдера — ссылка на vault.
+ *
+ * Проверяется главное свойство шага: **значение ключа не попадает ни в файл
+ * (`providers/<name>.json`), ни в один ответ API** — наружу отдаются только
+ * маска (`apiKey`) и источник (`apiKeySource`), а legacy plaintext-ключи
+ * переносятся в vault идемпотентной миграцией.
+ */
+describe('routes/providers (core): ключ провайдера — vault (PROP-145 шаг 3b)', () => {
+  let tmpDir: string;
+  let stores: Awaited<ReturnType<typeof makeApp>>;
+
+  /** Скоуп instance — единственный, доступный провайдеру. */
+  const INSTANCE = { scope: 'instance' as const, projectId: null };
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-core-providers-vault-'));
+    stores = await makeApp(tmpDir);
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  /** Порт секретов теста (`makeApp` всегда даёт его, кроме кейса «без vault»). */
+  function secrets(): VaultSecretRepository {
+    if (!stores.secrets) throw new Error('порт секретов не подключён в тесте');
+    return stores.secrets;
+  }
+
+  it('POST с api_key: значение — в vault, в файле только ссылка, ответ без значения', async () => {
+    const res = await stores.app.request('/', postJSON({
+      name: 'openai',
+      type: 'openai',
+      base_url: 'https://api.example.com/v1',
+      api_key: 'sk-vaulted-0123456789',
+    }));
+    expect(res.status).toBe(201);
+
+    const saved = await stores.providerStore.load('openai');
+    expect(saved?.apiKey).toBeUndefined();
+    expect(saved?.apiKeyRef).toEqual({ secretId: expect.stringMatching(/^sec_/), scope: 'instance' });
+    // Ссылка рабочая: значение действительно лежит в vault.
+    expect(await secrets().reveal(INSTANCE, saved!.apiKeyRef!.secretId)).toBe('sk-vaulted-0123456789');
+
+    const body = await res.json() as { apiKey?: string; apiKeySource?: string };
+    expect(body.apiKey).toBe('sk-...6789');
+    expect(body.apiKeySource).toBe('vault');
+    // Значения нет ни в одном поле ответа.
+    expect(JSON.stringify(body)).not.toContain('sk-vaulted-0123456789');
+    // И в документе на диске тоже (не только в памяти).
+    expect(JSON.stringify(saved)).not.toContain('sk-vaulted-0123456789');
+  });
+
+  it('PATCH с api_key обновляет значение того же секрета (не плодит записи)', async () => {
+    await stores.app.request('/', postJSON({
+      name: 'p-rotate',
+      type: 'openai',
+      base_url: 'https://api.example.com/v1',
+      api_key: 'sk-first-000000001',
+    }));
+    const first = await stores.providerStore.load('p-rotate');
+
+    const patched = await stores.app.request('/p-rotate', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ api_key: 'sk-second-000002' }),
+    });
+    expect(patched.status).toBe(200);
+
+    const second = await stores.providerStore.load('p-rotate');
+    expect(second?.apiKey).toBeUndefined();
+    expect(second?.apiKeyRef?.secretId).toBe(first?.apiKeyRef?.secretId);
+    expect(await secrets().reveal(INSTANCE, second!.apiKeyRef!.secretId)).toBe('sk-second-000002');
+    expect(await secrets().list(INSTANCE)).toHaveLength(1);
+  });
+
+  it('GET /:name — маска + apiKeySource, значение не отдаётся', async () => {
+    await stores.app.request('/', postJSON({
+      name: 'p-detail',
+      type: 'openai',
+      base_url: 'https://api.example.com/v1',
+      api_key: 'sk-detail-987654321',
+    }));
+
+    const detail = await (await stores.app.request('/p-detail')).json() as {
+      apiKey?: string;
+      apiKeySource?: string;
+      apiKeyRef?: { secretId: string };
+    };
+    expect(detail.apiKey).toBe('sk-...4321');
+    expect(detail.apiKeySource).toBe('vault');
+    expect(detail.apiKeyRef?.secretId).toMatch(/^sec_/);
+    expect(JSON.stringify(detail)).not.toContain('sk-detail-987654321');
+  });
+
+  it('env приоритетнее vault: GET /:name отдаёт apiKeySource «env»', async () => {
+    const secretsPort = new MemoryVaultSecretRepository();
+    const providerStore = new JsonStore<ProviderConfig>({ dataDir: tmpDir, subdir: 'providers' });
+    await providerStore.save('p-env', {
+      name: 'p-env',
+      type: 'openai',
+      baseUrl: 'https://api.example.com/v1',
+      enabled: true,
+      apiKeyRef: { secretId: 'sec_ignored', scope: 'instance' },
+    });
+    const app = createProviderRoutes(createMockAuth(), providerStore, new Map(), {
+      apiKeyVault: { secrets: secretsPort, env: { SYNTH_P_ENV_API_KEY: 'sk-from-env-0000001' } },
+    });
+
+    const detail = await (await app.request('/p-env')).json() as {
+      apiKey?: string;
+      apiKeySource?: string;
+    };
+    expect(detail.apiKeySource).toBe('env');
+    expect(detail.apiKey).toBe('sk-...0001');
+    expect(JSON.stringify(detail)).not.toContain('sk-from-env-0000001');
+  });
+
+  it('пустая строка снимает ссылку: секрет удаляется, если на него никто не ссылается', async () => {
+    await stores.app.request('/', postJSON({
+      name: 'p-clear',
+      type: 'openai',
+      base_url: 'https://api.example.com/v1',
+      api_key: 'sk-to-be-removed-01',
+    }));
+    const before = await stores.providerStore.load('p-clear');
+    const secretId = before!.apiKeyRef!.secretId;
+
+    const cleared = await stores.app.request('/p-clear', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ api_key: '' }),
+    });
+    expect(cleared.status).toBe(200);
+
+    const after = await stores.providerStore.load('p-clear');
+    expect(after?.apiKeyRef).toBeUndefined();
+    expect(after?.apiKey).toBeUndefined();
+    expect(await secrets().get(INSTANCE, secretId)).toBeNull();
+
+    const detail = await (await stores.app.request('/p-clear')).json() as {
+      apiKey?: string;
+      apiKeySource?: string;
+    };
+    expect(detail.apiKey).toBe('');
+    expect(detail.apiKeySource).toBe('none');
+  });
+
+  it('миграция: legacy plaintext-ключ уезжает в vault, файл остаётся без значения', async () => {
+    await stores.providerStore.save('legacy-p', {
+      name: 'legacy-p',
+      type: 'openai',
+      baseUrl: 'https://api.example.com/v1',
+      enabled: true,
+      apiKey: 'sk-legacy-migrate-01',
+    });
+    await stores.providerStore.save('no-key-p', {
+      name: 'no-key-p', type: 'ollama', baseUrl: 'http://localhost:11434', enabled: true,
+    });
+
+    const res = await stores.app.request('/migrate-keys', { method: 'POST' });
+    expect(res.status).toBe(200);
+    const body = await res.json() as {
+      migrated: Array<{ name: string }>;
+      skipped: Array<{ name: string; reason: string }>;
+    };
+    expect(body.migrated).toEqual([{ name: 'legacy-p' }]);
+    expect(body.skipped).toEqual([{ name: 'no-key-p', reason: 'no_plaintext_key' }]);
+    // Значений ключей в ответе нет.
+    expect(JSON.stringify(body)).not.toContain('sk-legacy-migrate-01');
+
+    const migrated = await stores.providerStore.load('legacy-p');
+    expect(migrated?.apiKey).toBeUndefined();
+    expect(migrated?.apiKeyRef?.scope).toBe('instance');
+    expect(await secrets().reveal(INSTANCE, migrated!.apiKeyRef!.secretId)).toBe('sk-legacy-migrate-01');
+    // Кэш провайдеров обновлён тем же документом (без значения).
+    expect(stores.providerCache.get('legacy-p')?.apiKey).toBeUndefined();
+  });
+
+  it('миграция идемпотентна: повторный запуск ничего не переносит', async () => {
+    await stores.providerStore.save('legacy-once', {
+      name: 'legacy-once',
+      type: 'openai',
+      baseUrl: 'https://api.example.com/v1',
+      enabled: true,
+      apiKey: 'sk-legacy-once-0001',
+    });
+
+    expect((await stores.app.request('/migrate-keys', { method: 'POST' })).status).toBe(200);
+    const second = await stores.app.request('/migrate-keys', { method: 'POST' });
+    const body = await second.json() as {
+      migrated: Array<{ name: string }>;
+      skipped: Array<{ name: string; reason: string }>;
+    };
+
+    expect(body.migrated).toEqual([]);
+    expect(body.skipped).toEqual([{ name: 'legacy-once', reason: 'already_linked' }]);
+    expect(await secrets().list(INSTANCE)).toHaveLength(1);
+  });
+
+  it('миграция пустого каталога — пустые списки, без ошибок', async () => {
+    const res = await stores.app.request('/migrate-keys', { method: 'POST' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ migrated: [], skipped: [] });
+  });
+
+  it('без порта секретов: запись ключа и миграция → 409 VAULT_UNAVAILABLE (без значений)', async () => {
+    const noVault = await makeApp(tmpDir, null);
+
+    const create = await noVault.app.request('/', postJSON({
+      name: 'no-vault',
+      type: 'openai',
+      base_url: 'https://api.example.com/v1',
+      api_key: 'sk-must-not-leak-01',
+    }));
+    expect(create.status).toBe(409);
+    const createBody = await create.json() as { error: { code: string } };
+    expect(createBody.error.code).toBe('VAULT_UNAVAILABLE');
+    expect(JSON.stringify(createBody)).not.toContain('sk-must-not-leak-01');
+    // Провайдер не создан: без vault ключ не пишется в файл.
+    expect(await noVault.providerStore.load('no-vault')).toBeNull();
+
+    const migrate = await noVault.app.request('/migrate-keys', { method: 'POST' });
+    expect(migrate.status).toBe(409);
+    expect((await migrate.json() as { error: { code: string } }).error.code).toBe('VAULT_UNAVAILABLE');
+  });
+
+  it('битая ссылка: GET /:name → пустая маска и машинный код (значения нет)', async () => {
+    await stores.providerStore.save('p-broken', {
+      name: 'p-broken',
+      type: 'openai',
+      baseUrl: 'https://api.example.com/v1',
+      enabled: true,
+      apiKeyRef: { secretId: 'sec_missing', scope: 'instance' },
+    });
+
+    const res = await stores.app.request('/p-broken');
+    expect(res.status).toBe(200);
+    const body = await res.json() as { apiKey?: string; apiKeySource?: string; apiKeyError?: string };
+    expect(body.apiKey).toBe('');
+    expect(body.apiKeySource).toBe('vault');
+    expect(body.apiKeyError).toBe('secret_not_found');
   });
 });

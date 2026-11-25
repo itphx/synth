@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createProviderRoutes } from './providers.js';
-import { JsonStore } from '@itphx/synth-core';
+import { JsonStore, MemoryVaultSecretRepository } from '@itphx/synth-core';
 import type { ProviderConfig } from '@itphx/synth-shared';
 
 const BASE = '/api/v2/providers';
@@ -24,7 +24,17 @@ async function makeApp(
   const providerStore = new JsonStore<ProviderConfig>({ dataDir: tmpDir, subdir: 'providers' });
   const providerCache = new Map<string, ProviderConfig>();
   const app = new Hono();
-  app.route(BASE, createProviderRoutes(createKit() as never, providerStore, providerCache, egress));
+  app.route(BASE, createProviderRoutes(
+    createKit() as never,
+    providerStore,
+    providerCache,
+    egress,
+    undefined,
+    undefined,
+    // PROP-145 (шаг 3b): ключ провайдера пишется только в vault — без порта
+    // секретов create/patch с ключом отказывает `409 VAULT_UNAVAILABLE`.
+    { secrets: new MemoryVaultSecretRepository(), env: {} },
+  ));
   return { app, providerStore, providerCache };
 }
 
@@ -82,6 +92,9 @@ describe('routes/providers: синхронизация in-memory кеша (LLM P
     const cached = stores.providerCache.get('new-provider');
     expect(cached).toBeDefined();
     expect(cached?.baseUrl).toBe('https://api.example.com/v1');
+    // PROP-145 (шаг 3b): ключ уехал в vault — в документе провайдера только ссылка.
+    expect(cached?.apiKey).toBeUndefined();
+    expect(cached?.apiKeyRef?.scope).toBe('instance');
   });
 
   it('POST /providers с существующим именем обновляет кеш', async () => {

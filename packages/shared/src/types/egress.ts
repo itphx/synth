@@ -141,8 +141,12 @@ export interface EgressRequestLogEntry {
  * `vault` (PROP-145, шаг 2b) — HTTP-контур единого слоя секретов: создание,
  * правка метаданных, замена значения (ротация), удаление записи и ротация
  * мастер-ключа. Значений секретов в записях нет (только имя/вид/скоуп/срок).
+ * `models` (PROP-145, шаг 3b) — каталог провайдеров/моделей: перенос plaintext
+ * `apiKey` провайдера в vault (`POST /api/v2/providers/migrate-keys`) и смена
+ * ссылки `apiKeyRef` при создании/правке провайдера. Значений ключа в записях
+ * нет (только имя провайдера и id секрета).
  */
-export const SECURITY_AUDIT_SCOPES = ['tools', 'webhooks', 'mcp', 'proxy', 'tls', 'attachments', 'context-window', 'context-defaults', 'sticky-notes', 'agents', 'projects', 'limits', 'permission', 'ssh', 'timer', 'session', 'background', 'vault'] as const;
+export const SECURITY_AUDIT_SCOPES = ['tools', 'webhooks', 'mcp', 'proxy', 'tls', 'attachments', 'context-window', 'context-defaults', 'sticky-notes', 'agents', 'projects', 'limits', 'permission', 'ssh', 'timer', 'session', 'background', 'vault', 'models'] as const;
 export type SecurityAuditScope = (typeof SECURITY_AUDIT_SCOPES)[number];
 
 /**

@@ -186,6 +186,8 @@ import {
   type StorageContext,
 } from '../../index.js';
 import { syncProvidersFromEnv } from '../../providers/sync-from-env.js';
+// PROP-145 (шаг 3b): ключи провайдеров — единый резолвер (env > vault > legacy).
+import { ProviderApiKeyCache } from '../../security/provider-api-key.js';
 import { createInstanceExecutionPort } from '../../execution/factory.js';
 import { createExecutionRouter } from '../../execution/router.js';
 import {
@@ -1367,6 +1369,21 @@ export async function createStandaloneDeps(
     providerCache.set(p.name, p);
   });
 
+  // PROP-145 (шаг 3b): ключи провайдеров живут в vault (или в env), а не
+  // plaintext в `providers/<name>.json`. Движок получает провайдера
+  // **синхронно** (`providerLoader` → `toCoreProviderConfig`), поэтому ключи
+  // разрешаются заранее единым резолвером (`resolveProviderApiKey`:
+  // env > vault > legacy > none), а провайдеры с неразрешимой ссылкой
+  // отказывают fail-closed при первой попытке вызова (машинный код, не пустой
+  // ключ). Пересборка — после мутаций каталога (`onApiKeysChanged`).
+  const providerApiKeys = new ProviderApiKeyCache({
+    load: (name) => providerCache.get(name) ?? null,
+    names: () => [...providerCache.keys()],
+    secrets: storageContext.secrets,
+    env: process.env,
+  });
+  await providerApiKeys.refreshAll();
+
   const modelCache = new Map<string, ModelConfig>();
   (await modelStore.list()).forEach((m) => {
     modelCache.set(m.id, m);
@@ -1385,7 +1402,10 @@ export async function createStandaloneDeps(
     // Fail-closed: отключённый администратором провайдер не создаётся ни в чате,
     // ни в ретраях, ни в пайплайнах/эмбеддингах/суммаризации.
     if (!provider || provider.enabled === false) return null;
-    return provider;
+    // PROP-145 (шаг 3b): `apiKey` в отдаваемом конфиге — уже разрешённое
+    // значение (env > vault > legacy); при неразрешимой ссылке — ошибка с
+    // машинным кодом (fail-closed вместо вызова API без ключа).
+    return providerApiKeys.apply(provider);
   };
 
   // Загрузчик сохранённого контекстного окна модели (ModelConfig.contextWindow)
@@ -3139,6 +3159,9 @@ export async function createStandaloneDeps(
     // legacy-UUID профиля `local` (списки/доступ/WS-подписка).
     localOwnerResolver,
     providerCache,
+    // PROP-145 (шаг 3b): кэш разрешённых ключей провайдеров (env > vault >
+    // legacy) — пересобирается роутами каталога после мутации ключа/ссылки.
+    providerApiKeys,
     modelCache,
     modelWindowLoader,
     contextOptimizer,

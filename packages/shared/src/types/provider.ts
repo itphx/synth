@@ -532,11 +532,45 @@ export function parseModelCompatibilityInput(
 }
 
 // --- Provider ---
+
+/**
+ * PROP-145 (шаг 3b): **ссылка** провайдера на секрет vault вместо plaintext
+ * `apiKey` в `providers/<name>.json`.
+ *
+ * Провайдер — сущность инстанса, поэтому скоуп ссылки всегда `instance`
+ * (проектного скоупа у провайдера нет). Значение читается единым резолвером
+ * `resolveProviderApiKey` (`packages/core/src/security/provider-api-key.ts`):
+ * `env` > vault по ссылке > legacy `apiKey` > `none`.
+ */
+export interface ProviderApiKeyRef {
+  /** id записи `VaultSecretRepository` (вид `token`, скоуп `instance`). */
+  secretId: string;
+  /**
+   * Скоуп записи: у провайдера он единственный — `instance`. Поле обязательно,
+   * чтобы ссылка была самодостаточной (как у MCP `envSecrets`).
+   */
+  scope: 'instance';
+}
+
 export interface ProviderConfig {
   name: string;
   type: string;
   baseUrl?: string;
+  /**
+   * PROP-145 (шаг 3b): ссылка на секрет vault с API-ключом провайдера —
+   * **единственный** способ записи через API (`POST/PATCH /api/v2/providers`).
+   *
+   * @deprecated PROP-145 (шаг 3b): plaintext-ключ. Читается как legacy, если
+   * ссылки нет (обратная совместимость существующих установок); через API
+   * больше не пишется, переносится в vault миграцией
+   * `POST /api/v2/providers/migrate-keys` (doctor: `provider-plaintext-key`).
+   */
   apiKey?: string;
+  /**
+   * PROP-145 (шаг 3b): ссылка на секрет vault. Значение ключа в файле не
+   * хранится: в ответах API — только маска (`apiKey`) и `apiKeySource`.
+   */
+  apiKeyRef?: ProviderApiKeyRef;
   defaultModel?: string;
   timeout?: number;
   enabled?: boolean;

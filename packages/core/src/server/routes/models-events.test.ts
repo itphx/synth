@@ -31,6 +31,7 @@ import { join } from 'node:path';
 import { createProviderRoutes } from './providers.js';
 import { createModelRoutes } from './models.js';
 import { JsonStore } from '../../storage/json-store.js';
+import { MemoryVaultSecretRepository } from '../../storage/memory/vault-secrets.js';
 import { ProviderFactory } from '../../providers/index.js';
 import type { AuthKit } from '../../auth/local.js';
 import type { ModelConfig, ProviderConfig } from '@itphx/synth-shared';
@@ -83,11 +84,15 @@ let tmpDir: string;
 function makeProvidersApp(published: PublishedEvent[]) {
   const providerStore = new JsonStore<ProviderConfig>({ dataDir: tmpDir, subdir: 'providers' });
   const providerCache = new Map<string, ProviderConfig>();
+  // PROP-145 (шаг 3b): ключ провайдера пишется в vault, а не в конфиг — без
+  // порта секретов запись с `api_key` законно отвечает `409 VAULT_UNAVAILABLE`.
+  const secrets = new MemoryVaultSecretRepository();
   const app = createProviderRoutes(createMockAuth(), providerStore, providerCache, {
     testEnabled: true,
     onModelsChanged: modelsHook(published),
+    apiKeyVault: { secrets, env: {} },
   });
-  return { app, providerStore, providerCache };
+  return { app, providerStore, providerCache, secrets };
 }
 
 function makeModelsApp(

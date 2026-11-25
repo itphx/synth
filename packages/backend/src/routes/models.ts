@@ -18,6 +18,12 @@ export interface ModelRoutesDefaultOptions {
    * страницы.
    */
   onModelsChanged?: ModelsChangedHook;
+  /**
+   * PROP-145 (шаг 3b): единый резолвер API-ключа провайдера
+   * (env > vault > legacy) для `POST /models/fetch` — в конфиге провайдера
+   * ключа больше нет, он живёт в vault/окружении.
+   */
+  resolveApiKey?: (provider: ProviderConfig) => Promise<{ value: string; source: string }>;
 }
 
 /**
@@ -50,6 +56,7 @@ export function createModelRoutes(
       getDefaultModel: defaults.getDefaultModel,
       setDefaultModel: defaults.setDefaultModel,
       ...(defaults.onModelsChanged ? { onModelsChanged: defaults.onModelsChanged } : {}),
+      ...(defaults.resolveApiKey ? { resolveApiKey: defaults.resolveApiKey } : {}),
       messages: {
         idRequired: (c) => t('errors.validation.idRequired', undefined, c),
         modelNotFound: (c) => t('errors.notFound.model', undefined, c),

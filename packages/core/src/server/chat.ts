@@ -23,6 +23,8 @@ import { DEFAULT_AGENT_ID } from '../engine/agents/index.js';
 import { createExecutionPortForConfig } from '../execution/factory.js';
 import { SkillService } from '../engine/skills/service.js';
 import { CommandService, isLocalCommandStatus } from '../engine/commands/service.js';
+// PROP-145 (шаг 3b): ключ провайдера — единый резолвер (env > vault > legacy).
+import { ProviderApiKeyCache } from '../security/provider-api-key.js';
 
 export interface SingleChatOptions {
   message: string;
@@ -90,6 +92,20 @@ async function _runSingleChat(options: SingleChatOptions, storage: StorageContex
   (await providerStore.list()).forEach((p) => providerCache.set(p.name, p));
   const modelCache = new Map<string, ModelConfig>();
   (await modelStore.list()).forEach((m) => modelCache.set(m.id, m));
+
+  // PROP-145 (шаг 3b): ключ провайдера — в vault (или env), не plaintext в
+  // `providers/<name>.json`. CLI-чат собирает зависимости сам (вне
+  // `createStandaloneDeps`), поэтому кэш разрешённых значений гидратируется
+  // здесь тем же единым резолвером (env > vault > legacy > none): движок
+  // читает ключ синхронно через `providerLoader`, а резолв — асинхронный.
+  // Неразрешимая ссылка отказывает при вызове (машинный код, не пустой ключ).
+  const providerApiKeys = new ProviderApiKeyCache({
+    load: (name) => providerCache.get(name) ?? null,
+    names: () => [...providerCache.keys()],
+    secrets: storage.secrets,
+    env: process.env,
+  });
+  await providerApiKeys.refreshAll();
 
   // ADR-126: сервис скиллов + slash-команд (резолвинг в core до LLM).
   // ADR-116: instance-скиллы — порт хранения (`storage.skills`), иначе сервис
@@ -162,7 +178,12 @@ async function _runSingleChat(options: SingleChatOptions, storage: StorageContex
     defaultLanguage: 'ru',
   });
 
-  const providerLoader = (name: string): ProviderConfig | null => providerCache.get(name) ?? null;
+  // PROP-145 (шаг 3b): `apiKey` — уже разрешённое значение (env > vault >
+  // legacy); неразрешимая ссылка бросает ошибку с машинным кодом (fail-closed).
+  const providerLoader = (name: string): ProviderConfig | null => {
+    const provider = providerCache.get(name);
+    return provider ? providerApiKeys.apply(provider) : null;
+  };
 
   // Загрузчик сохранённого контекстного окна модели (ModelConfig.contextWindow)
   const modelWindowLoader = (modelName: string): number => {

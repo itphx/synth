@@ -1503,6 +1503,24 @@ sha256, небезопасный путь в архиве, небезопасн�
 | DELETE | `/api/v2/providers/:name` | оба | ADMIN / auth | Удалить |
 | POST | `/api/v2/providers/:name/test` | оба | ADMIN / auth | Тест подключения |
 | POST | `/api/v2/providers/fetch-icon` | оба | ADMIN / auth | Favicon домена (сырой data-URL); UI сохраняет иконку уже сжатой (маленький PNG data-URL) |
+| POST | `/api/v2/providers/migrate-keys` | оба | ADMIN / auth | Перенос legacy plaintext-ключей в vault (`{migrated:[{name}], skipped:[{name,reason}]}`, идемпотентно) |
+
+> **API-ключ провайдера — ссылка на vault, а не plaintext (PROP-145 фаза 3b).**
+> В `providers/<name>.json` ключа больше нет: `POST`/`PATCH` с непустым `api_key`
+> создают (или обновляют) запись vault `kind:'token'` с именем `<provider>-api-key`
+> в скоупе `instance` и сохраняют в конфиге только ссылку `apiKeyRef
+> {secretId, scope:'instance'}`; пустая строка снимает ссылку (и удаляет секрет,
+> если на него никто не ссылается). **Значение не возвращается ни одним ответом** —
+> только маска (`abc...xyz`) и `apiKeySource` (`env` | `vault` | `legacy` | `none`).
+> Приоритет разрешения ключа: env `SYNTH_<NAME>_API_KEY` (алиас
+> `SYNTH_PROVIDER_<NAME>_API_KEY`; `env` остаётся locked-источником) → vault по
+> `apiKeyRef` → legacy `apiKey` в файле (совместимость чтения, `warn` в лог, `doctor`
+> помечает как deprecated). Env-ключ в файл не пишется: `syncProvidersFromEnv` не
+> сохраняет значение, резолвер читает env сам. Ошибки без значений: `409
+> VAULT_UNAVAILABLE` (порт секретов не подключён), `secret_not_found`,
+> `secret_kind_unsupported`, `secret_scope_mismatch`; миграция — `POST
+> /providers/migrate-keys` (ADMIN), идемпотентно, отчёт без значений; аудит —
+> `scope:'vault'` (create/update) и `scope:'models'` (update).
 
 > **Поле `num_ctx` / `numCtx` (размер контекста).** Размер контекста
 > провайдера (`ProviderConfig.numCtx`, у Ollama — `num_ctx`) задаётся полем

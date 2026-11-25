@@ -529,6 +529,77 @@ async function _checkMcpPlaintextEnv(
   };
 }
 
+/**
+ * PROP-145 (шаг 3b): проверка `provider-plaintext-key` — в документе провайдера
+ * (`{dataDir}/providers/<name>.json`) остался **plaintext API-ключ** (`apiKey`)
+ * без ссылки на vault (`apiKeyRef`).
+ *
+ * Это `warn`, а не `fail`: ключ работает (legacy-чтение сохранено), но лежит
+ * открытым текстом в документе и в бэкапе. Лечение — идемпотентная миграция
+ * `POST /api/v2/providers/migrate-keys` (значение уезжает в vault, в файле
+ * остаётся только ссылка).
+ *
+ * Наружу уходят только **имена провайдеров** (значение ключа не читается в
+ * отчёт). При `storage.backend=postgres` документы живут в БД — проверка
+ * `skipped`: файловых ключей там нет.
+ */
+async function _checkProviderPlaintextKeys(
+  dataDir: string,
+  storageBackend: StorageBackendKind | undefined,
+): Promise<DoctorCheck> {
+  const base: Pick<DoctorCheck, 'id' | 'title'> = {
+    id: 'provider-plaintext-key',
+    title: 'Провайдеры: ключи в открытом виде',
+  };
+  if (storageBackend === 'postgres') {
+    return {
+      ...base,
+      status: 'skipped',
+      detail: 'каталог в БД: файловых ключей нет — backend=postgres',
+    };
+  }
+
+  const dir = join(dataDir, 'providers');
+  let names: string[];
+  try {
+    names = (await readdir(dir)).filter((name) => name.endsWith('.json'));
+  } catch {
+    // Каталога нет — провайдеров ещё не заводили: проверять нечего.
+    return { ...base, status: 'ok', detail: 'каталога провайдеров нет' };
+  }
+
+  const findings: string[] = [];
+  for (const file of names) {
+    let parsed: { name?: unknown; apiKey?: unknown; apiKeyRef?: { secretId?: unknown } } | null;
+    try {
+      parsed = JSON.parse(await readFile(join(dir, file), 'utf-8')) as typeof parsed;
+    } catch {
+      // Битый JSON — дефект целостности (проверка `data-integrity`), не ключей.
+      continue;
+    }
+    const apiKey = typeof parsed?.apiKey === 'string' ? parsed.apiKey.trim() : '';
+    if (apiKey === '') continue;
+    // Ссылка на vault есть — значение в файле осталось историческим (не defect).
+    const hasRef = typeof parsed?.apiKeyRef?.secretId === 'string'
+      && parsed.apiKeyRef.secretId.trim() !== '';
+    if (hasRef) continue;
+    const name = typeof parsed?.name === 'string' && parsed.name.trim() !== ''
+      ? parsed.name.trim()
+      : file.replace(/\.json$/, '');
+    findings.push(name);
+  }
+
+  if (findings.length === 0) {
+    return { ...base, status: 'ok', detail: 'plaintext-ключей провайдеров нет' };
+  }
+  return {
+    ...base,
+    status: 'warn',
+    detail: `plaintext-ключ в файле провайдера (${findings.length}): ${_limitList(findings)}`,
+    hint: 'перенесите ключи в vault: POST /api/v2/providers/migrate-keys',
+  };
+}
+
 /** Проверка 5: целостность JSON-записей и сводка по каталогам данных. */
 async function _checkDataIntegrity(dataDir: string): Promise<DoctorCheck> {
   const base: Pick<DoctorCheck, 'id' | 'title'> = {
@@ -741,6 +812,12 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
         title: 'MCP: секреты в env',
         run: () => _checkMcpPlaintextEnv(opts.dataDir, opts.storageBackend),
       },
+      // PROP-145 (шаг 3b): plaintext API-ключи провайдеров в файлах каталога.
+      {
+        id: 'provider-plaintext-key',
+        title: 'Провайдеры: ключи в открытом виде',
+        run: () => _checkProviderPlaintextKeys(opts.dataDir, opts.storageBackend),
+      },
       { id: 'schema', title: 'Схема данных', run: async () => _skippedCheck('schema', 'Схема данных') },
       {
         id: 'data-integrity',
@@ -774,6 +851,12 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
         id: 'mcp-plaintext-env',
         title: 'MCP: секреты в env',
         run: () => _checkMcpPlaintextEnv(opts.dataDir, opts.storageBackend),
+      },
+      // PROP-145 (шаг 3b): plaintext API-ключи провайдеров в файлах каталога.
+      {
+        id: 'provider-plaintext-key',
+        title: 'Провайдеры: ключи в открытом виде',
+        run: () => _checkProviderPlaintextKeys(opts.dataDir, opts.storageBackend),
       },
       {
         id: 'data-integrity',

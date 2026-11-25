@@ -108,6 +108,8 @@ import {
   // Реестр сниппетов изменился — `snippets.updated` (шов write-путей
   // `createSnippetRoutes`, `events/snippets-events.ts`).
   snippetsChangedPublisher,
+  // PROP-145 (шаг 3b): единый резолвер API-ключа провайдера (`POST /models/fetch`).
+  resolveProviderApiKey,
 } from '../../index.js';
 import type { StorageContext } from '../../index.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
@@ -514,6 +516,15 @@ export function mountStandaloneRoutes(
     // шины): селект модели в чате и админ-панели перечитывают каталог без
     // перезагрузки страницы.
     onModelsChanged: modelsChangedPublisher(eventBus),
+    // PROP-145 (шаг 3b): ключ провайдера — ссылка на vault, а не plaintext в
+    // `providers/<name>.json`; значения не отдаются ни одним ответом.
+    apiKeyVault: {
+      secrets: deps.storageContext.secrets,
+      env: process.env,
+      securityAudit,
+      // Мутация ключа/ссылки должна действовать сразу — без перезапуска.
+      onApiKeysChanged: (names) => deps.providerApiKeys.refreshNames(names),
+    },
     // Дефолтный провайдер — из явной пары provider+model (runtime, fallback — config).
     getDefaultModel: async () => (await settingsStore.getDefaultModel()) ?? configDefaultModel(),
     // ADR-099/PROP-100: favicon домена — через общий egress-guard (SSRF-политика
@@ -541,6 +552,10 @@ export function mountStandaloneRoutes(
     // Модель по умолчанию — явная пара provider+model (runtime приоритетнее config).
     supportSetAsDefault: true,
     providerCache,
+    // PROP-145 (шаг 3b): `POST /models/fetch` ходит в API провайдера — ключ из
+    // единого резолвера (env > vault > legacy).
+    resolveApiKey: (provider) =>
+      resolveProviderApiKey(provider, { secrets: deps.storageContext.secrets, env: process.env }),
     // Модель сохранена/удалена/синхронизирована или сменилась дефолтная пара →
     // `models.updated` (тот же шов, что у роутов провайдеров).
     onModelsChanged: modelsChangedPublisher(eventBus),

@@ -89,6 +89,8 @@ import {
   // Каталог провайдеров/моделей инстанса изменился — `models.updated` (общий шов
   // роутов провайдеров и моделей, `events/models-events.ts`).
   modelsChangedPublisher,
+  // PROP-145 (шаг 3b): единый резолвер API-ключа провайдера (`POST /models/fetch`).
+  resolveProviderApiKey,
   // Каталог профилей исполнения изменился — `execution.updated` (общий шов
   // роутов настроек исполнения и пулов, `events/execution-events.ts`).
   executionChangedPublisher,
@@ -511,16 +513,28 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
   // Providers routes
   // `onModelsChanged`: каталог изменился → `models.updated` (инстансный канал) —
   // селект модели в чате и админ-панели перечитывают каталог без перезагрузки.
+  // PROP-145 (шаг 3b): ключ провайдера — ссылка на vault, а не plaintext
+  // в `providers/<name>.json`; значения ключей не отдаются ни одним ответом,
+  // мутация ключа/ссылки сразу пересобирает кэш ключей движка.
   app.route('/api/v2/providers', createProviderRoutes(auth, providerStore, providerCache, {
     resolvePolicy: () => egressResolver.resolveTools(),
     log: currentEgressLog(),
-  }, async () => (await settingsStore.getDefaultModel()) ?? backendConfigDefaultModel(), modelsChangedPublisher(eventBus)));
+  }, async () => (await settingsStore.getDefaultModel()) ?? backendConfigDefaultModel(), modelsChangedPublisher(eventBus), {
+    secrets: deps.storageContext.secrets,
+    env: process.env,
+    securityAudit,
+    onApiKeysChanged: (names) => deps.providerApiKeys.refreshNames(names),
+  }));
 
   // Models routes
   app.route('/api/v2/models', createModelRoutes(auth, modelStore, providerStore, modelCache, providerCache, {
     getDefaultModel: async () => (await settingsStore.getDefaultModel()) ?? backendConfigDefaultModel(),
     setDefaultModel: (pair) => settingsStore.setDefaultModel(pair),
     onModelsChanged: modelsChangedPublisher(eventBus),
+    // PROP-145 (шаг 3b): `POST /models/fetch` ходит в API провайдера — ключ из
+    // единого резолвера (env > vault > legacy).
+    resolveApiKey: (provider) =>
+      resolveProviderApiKey(provider, { secrets: deps.storageContext.secrets, env: process.env }),
   }));
 
   // Agents routes

@@ -373,6 +373,10 @@ const WRITE_PATHS: readonly WritePath[] = [
   { file: 'server/routes/providers.ts', key: 'createProviderRoutes POST /', resource: 'models' },
   { file: 'server/routes/providers.ts', key: 'createProviderRoutes PATCH /:name', resource: 'models' },
   { file: 'server/routes/providers.ts', key: 'createProviderRoutes DELETE /:name', resource: 'models' },
+  // PROP-145 (шаг 3b): перенос legacy plaintext-ключей в vault меняет документы
+  // провайдеров (появляется `apiKeyRef`) → `models.updated` (админка «Модели»
+  // перечитывает каталог; значения ключей в событие не попадают).
+  { file: 'server/routes/providers.ts', key: 'createProviderRoutes POST /migrate-keys', resource: 'models' },
   { file: 'server/routes/models.ts', key: 'createModelRoutes POST /fetch', resource: 'models' },
   { file: 'server/routes/models.ts', key: 'createModelRoutes POST /', resource: 'models' },
   { file: 'server/routes/models.ts', key: 'createModelRoutes DELETE /:id', resource: 'models' },
