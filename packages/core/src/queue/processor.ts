@@ -5,6 +5,8 @@ import { t as sm, i18n as i18nMeta } from '../engine/system-messages.js';
 import type { EventBus } from '../events/bus.js';
 import type { ContextOptimizer } from '../engine/context/optimizer.js';
 import { isLlmErrorRecoverable, LLM_MAX_ATTEMPTS, LLM_RETRY_DELAYS_MS } from '../engine/llm-error.js';
+// ADR-118 §5 (addendum «живость хода»): heartbeat молчащего хода.
+import { startTurnHeartbeat, TURN_HEARTBEAT_INTERVAL_MS } from '../engine/turn-heartbeat.js';
 import type { AnalyticsRecorder } from '../analytics/recorder.js';
 import { sessionAxes } from '../analytics/recorder.js';
 // ADR-118 §4: снимок сообщения для события `message.enqueued` — та же
@@ -658,9 +660,41 @@ export class QueueProcessor {
       if (!fresh) break;
       session = fresh;
 
+      /**
+       * Heartbeat хода объявлен **до** `try`: гасится он в `finally`, а
+       * объявление внутри `try` блочной областью до `finally` не дотягивается.
+       * `undefined` — ход до старта heartbeat не дошёл (ранний `break`).
+       */
+      let turnHeartbeat: { stop(): void } | undefined;
+
       try {
         // Phase 2 — вызов LLM через processMessage
         const abortController = new AbortController();
+
+        /**
+         * ADR-118 §5 (addendum «живость хода»): heartbeat хода.
+         *
+         * Пока идёт ход, бывают **легальные** паузы без единого события
+         * (молчащий вызов модели, foreground-инструмент до 10 минут —
+         * `TIMEOUT_FG_MAX_SEC`). UI считает ход живым только по событиям хода и
+         * на 120-й секунде тишины гасит точку (`STALE_TURN_SILENCE_MS`), —
+         * поэтому сервер сам раз в `TURN_HEARTBEAT_INTERVAL_MS` подтверждает
+         * «ход жив», **только если канал молчит** (`EventBus.lastPublishAt`): на
+         * здоровом ходе сигнал не публикуется. Гасится в `finally` блока
+         * (успех, ошибка, отмена) — после хода публикаций нет.
+         */
+        turnHeartbeat = startTurnHeartbeat({
+          publish: () => {
+            this.eventBus.publish(this.sessionId, 'turnheartbeat', {
+              stream_id: streamId,
+              session_id: this.sessionId,
+            });
+          },
+          isQuiet: () => {
+            const last = this.eventBus.lastPublishAt(this.sessionId);
+            return last === undefined || Date.now() - last >= TURN_HEARTBEAT_INTERVAL_MS;
+          },
+        });
 
         // «Стоп» мог прийти в окне между границей цикла (проверка выше) и
         // стартом LLM-вызова: Phase 1 пишет сессию (файл) и публикует
@@ -877,6 +911,12 @@ export class QueueProcessor {
         this._resumeMessage = undefined;
         delete this._retryDelays[streamId];
         break;
+      } finally {
+        // Heartbeat живёт ровно один ход: гасим на **любом** исходе (успех,
+        // ошибка, отмена — включая `continue`/`break` этого блока). Иначе
+        // интервал пережил бы ход и продлевал «живость» вечно, а сторож
+        // зависших ходов (`useStaleTurnGuard`) молчал бы.
+        turnHeartbeat?.stop();
       }
     }
 

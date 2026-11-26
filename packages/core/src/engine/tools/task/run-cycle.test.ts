@@ -52,6 +52,8 @@ import {
 } from './run-cycle.js';
 import { t as sm } from '../../system-messages.js';
 import { MAX_OUTPUT_LIMIT_CONTINUATIONS, MAX_OUTPUT_LIMIT_STREAK } from '../../output-limit-notice.js';
+// ADR-118 §5 (addendum «живость хода»): такты heartbeat'ов — из одного места.
+import { TOOL_PROGRESS_INTERVAL_MS, TURN_HEARTBEAT_INTERVAL_MS } from '../../turn-heartbeat.js';
 import type { TaskExtra } from './types.js';
 
 interface Chunk {
@@ -3353,6 +3355,525 @@ describe('run-cycle — живой ход дочерней сессии (ADR-118
       streamId: 'stream-foreign',
       turnId: 'turn-foreign',
     });
+  });
+});
+
+/**
+ * ADR-118 §5 (addendum «живость хода»): heartbeat хода ребёнка и heartbeat его
+ * вызова.
+ *
+ * Регресс владельца: у открытой вкладки саб-агента (и у дерева сессий) индикатор
+ * «идёт работа» гас, если легальная операция молчала дольше порога тишины
+ * (`STALE_TURN_SILENCE_MS`, 120 с). Легальных пауз две: foreground-инструмент до
+ * 10 минут (`TIMEOUT_FG_MAX_SEC`) и молчащий вызов модели. В цикле саб-агента
+ * между `tool_call.started` и `tool_call.result` событий хода нет **по
+ * построению**, поэтому:
+ *   • `tool_call.progress` — раз в `TOOL_PROGRESS_INTERVAL_MS`, пока вызов
+ *     исполняется (в **оба** канала: родителю — под `parent_call_id`, ребёнку —
+ *     обычной карточкой без него);
+ *   • `turnheartbeat` — в канал **ребёнка** и только при тишине по существу
+ *     (`EventBus.lastPublishAt`).
+ *
+ * Проверяются инварианты: (1) прогресс строго между `started` и `result` и в
+ * обоих каналах; (2) быстрый вызов прогресса не публикует; (3) на ошибке и на
+ * отмене таймер погашен (после исхода публикаций нет, утечки интервалов нет);
+ * (4) `turnheartbeat` хода ребёнка — ровно один на такт тишины, гасится на
+ * терминальном пути.
+ */
+describe('run-cycle — heartbeat хода и вызова (ADR-118 §5)', () => {
+  /** База времени: сдвиг системного времени делает паузу детерминированной. */
+  const T0 = new Date('2026-11-20T10:00:00.000Z').getTime();
+
+  /** Захват событий шины с указанием канала (сессии). */
+  function captureBus(bus: EventBus) {
+    const events: Array<{ type: string; sessionId: string; data: Record<string, unknown> }> = [];
+    bus.subscribeAll((e) => {
+      events.push({ type: e.type, sessionId: e.sessionId, data: e.data as Record<string, unknown> });
+    });
+    return events;
+  }
+
+  /**
+   * Реестр с «медленным» инструментом: исполнение висит на гейте до
+   * `release()`. `started` резолвится в момент фактического входа в
+   * `execute()` — с этого момента таймер прогресса уже заведён.
+   */
+  function makeGatedRegistry(name: string, failWith?: Error): {
+    registry: ToolRegistry;
+    started: Promise<void>;
+    release: () => void;
+  } {
+    const registry = new ToolRegistry();
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    registry.register({
+      name,
+      description: name,
+      parameters: z.object({}).passthrough(),
+      capabilities: [],
+      execute: async () => {
+        markStarted();
+        await gate;
+        if (failWith) throw failWith;
+        return { content: `${name} ok` };
+      },
+    } as unknown as ToolDefinition);
+    return { registry, started, release };
+  }
+
+  /**
+   * События вызова из канала: `tool_call.progress` — только они и нужны
+   * (heartbeat хода ребёнка идёт рядом и к карточке вызова не относится).
+   */
+  function progressOf(
+    events: Array<{ type: string; data: Record<string, unknown> }>,
+  ): Array<Record<string, unknown>> {
+    return events.filter((e) => e.type === 'tool_call.progress').map((e) => e.data);
+  }
+
+  /** Порядок событий вызова: `<event>:<call_id>`. */
+  function callEvents(
+    events: Array<{ type: string; data: Record<string, unknown> }>,
+  ): string[] {
+    return events
+      .filter((e) => e.type === 'tool_call.started'
+        || e.type === 'tool_call.progress'
+        || e.type === 'tool_call.result')
+      .map((e) => `${e.type}:${String(e.data.call_id)}`);
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('медленный вызов: прогресс в оба канала строго между started и result', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const child = await sessionManager.createSession({
+      title: 'C', parentId: parent.id, sessionOrigin: 'subagent',
+    });
+    const bus = new EventBus();
+    const events = captureBus(bus);
+    /** Родительский канал (`extra.publish` = publishChunk оркестратора). */
+    const parentEvents: Array<{ type: string; data: Record<string, unknown> }> = [];
+    const { provider } = scriptedProvider([
+      [toolCallChunk('slow_noop', { a: 1 }, 'child-tool-call')],
+      [{ isFinal: true, content: 'готово' }],
+    ]);
+    const { registry, started, release } = makeGatedRegistry('slow_noop');
+
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    try {
+      const runPromise = runSubagent(makeConfig({
+        maxSteps: 3,
+        tools: llmTools(),
+        extra: makeExtra({
+          provider,
+          eventBus: bus,
+          sessionManager,
+          sessionId: parent.id,
+          toolRegistry: registry,
+          callId: 'parent-task-call',
+          streamId: 'stream-parent',
+          publish: (type: string, data: Record<string, unknown>) => parentEvents.push({ type, data }),
+        }),
+        childSessionId: child.id,
+        parentSessionId: parent.id,
+      }));
+
+      // Ждём фактического старта вызова: таймер прогресса уже заведён.
+      await started;
+      expect(callEvents(parentEvents)).toEqual(['tool_call.started:child-tool-call']);
+
+      // До такта прогресса событий нет — тишина, из-за которой гас индикатор.
+      await vi.advanceTimersByTimeAsync(TOOL_PROGRESS_INTERVAL_MS - 1);
+      expect(progressOf(parentEvents)).toHaveLength(0);
+
+      // Такт — прогресс есть, результата ещё нет.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(callEvents(parentEvents)).toEqual([
+        'tool_call.started:child-tool-call',
+        'tool_call.progress:child-tool-call',
+      ]);
+
+      release();
+      const result = await runPromise;
+      expect(result.isError).toBeFalsy();
+      expect(result.content).toContain('готово');
+
+      // Родитель: started → progress → result, прогресс не терминален.
+      expect(callEvents(parentEvents)).toEqual([
+        'tool_call.started:child-tool-call',
+        'tool_call.progress:child-tool-call',
+        'tool_call.result:child-tool-call',
+      ]);
+      const parentProgress = progressOf(parentEvents)[0]!;
+      // Payload: идентичность вызова, такт и длительность на момент кадра.
+      expect(parentProgress).toMatchObject({
+        call_id: 'child-tool-call',
+        name: 'slow_noop',
+        session_id: parent.id,
+        stream_id: 'stream-parent',
+        iteration: 0,
+        elapsed_ms: TOOL_PROGRESS_INTERVAL_MS,
+        parent_call_id: 'parent-task-call',
+      });
+      // Терминального содержания в прогрессе нет — это только живость.
+      expect(parentProgress.result).toBeUndefined();
+
+      // Ребёнок: та же пара + прогресс, но обычной карточкой (без вложенности).
+      const childToolEvents = events.filter(
+        (e) => e.sessionId === child.id && e.type.startsWith('tool_call.'),
+      );
+      expect(childToolEvents.map((e) => e.type)).toEqual([
+        'tool_call.started',
+        'tool_call.progress',
+        'tool_call.result',
+      ]);
+      const childProgress = progressOf(childToolEvents)[0]!;
+      expect(childProgress).toMatchObject({
+        call_id: 'child-tool-call',
+        session_id: child.id,
+        iteration: 0,
+        elapsed_ms: TOOL_PROGRESS_INTERVAL_MS,
+      });
+      // `parent_call_id` в канал ребёнка не попадает: это не вложенный вызов.
+      expect(childProgress.parent_call_id).toBeUndefined();
+
+      // После `result` публикаций нет, интервалы сняты (утечки таймеров нет).
+      await vi.advanceTimersByTimeAsync(TOOL_PROGRESS_INTERVAL_MS * 5);
+      expect(progressOf(parentEvents)).toHaveLength(1);
+      expect(progressOf(childToolEvents)).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('быстрый вызов: ни одного tool_call.progress', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const child = await sessionManager.createSession({
+      title: 'C', parentId: parent.id, sessionOrigin: 'subagent',
+    });
+    const bus = new EventBus();
+    const events = captureBus(bus);
+    const parentEvents: Array<{ type: string; data: Record<string, unknown> }> = [];
+    const { provider } = scriptedProvider([
+      [toolCallChunk('noop', { a: 1 }, 'fast-call')],
+      [{ isFinal: true, content: 'готово' }],
+    ]);
+    const { registry } = makeRegistry({ noop: () => ({ content: 'ok' }) });
+
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    try {
+      await runSubagent(makeConfig({
+        maxSteps: 3,
+        tools: llmTools(),
+        extra: makeExtra({
+          provider,
+          eventBus: bus,
+          sessionManager,
+          sessionId: parent.id,
+          toolRegistry: registry,
+          callId: 'parent-task-call',
+          streamId: 'stream-parent',
+          publish: (type: string, data: Record<string, unknown>) => parentEvents.push({ type, data }),
+        }),
+        childSessionId: child.id,
+        parentSessionId: parent.id,
+      }));
+
+      // Вызов уложился в такт — прогресса нет ни в одном канале.
+      expect(progressOf(parentEvents)).toHaveLength(0);
+      expect(callEvents(parentEvents)).toEqual(['tool_call.started:fast-call', 'tool_call.result:fast-call']);
+      expect(progressOf(events.filter((e) => e.sessionId === child.id))).toHaveLength(0);
+
+      // Даже если время пройдёт — публиковать уже нечего: таймер снят.
+      await vi.advanceTimersByTimeAsync(TOOL_PROGRESS_INTERVAL_MS * 3);
+      expect(progressOf(parentEvents)).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ошибка инструмента: таймер погашен, публикаций после результата нет', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const child = await sessionManager.createSession({
+      title: 'C', parentId: parent.id, sessionOrigin: 'subagent',
+    });
+    const bus = new EventBus();
+    const events = captureBus(bus);
+    const parentEvents: Array<{ type: string; data: Record<string, unknown> }> = [];
+    const { provider } = scriptedProvider([
+      [toolCallChunk('boom_tool', {}, 'boom-call')],
+      [{ isFinal: true, content: 'готово' }],
+    ]);
+    const { registry, started, release } = makeGatedRegistry('boom_tool', new Error('бум'));
+
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    try {
+      const runPromise = runSubagent(makeConfig({
+        maxSteps: 3,
+        tools: llmTools(),
+        extra: makeExtra({
+          provider,
+          eventBus: bus,
+          sessionManager,
+          sessionId: parent.id,
+          toolRegistry: registry,
+          callId: 'parent-task-call',
+          streamId: 'stream-parent',
+          publish: (type: string, data: Record<string, unknown>) => parentEvents.push({ type, data }),
+        }),
+        childSessionId: child.id,
+        parentSessionId: parent.id,
+      }));
+
+      await started;
+      await vi.advanceTimersByTimeAsync(TOOL_PROGRESS_INTERVAL_MS);
+      expect(progressOf(parentEvents)).toHaveLength(1);
+
+      release();
+      const result = await runPromise;
+      expect(result.isError).toBeFalsy();
+
+      // Исход вызова опубликован (ошибка — исход), прогресс только до него.
+      expect(callEvents(parentEvents)).toEqual([
+        'tool_call.started:boom-call',
+        'tool_call.progress:boom-call',
+        'tool_call.result:boom-call',
+      ]);
+      const lastToolEvent = parentEvents
+        .filter((e) => e.type === 'tool_call.started'
+          || e.type === 'tool_call.progress'
+          || e.type === 'tool_call.result')
+        .at(-1)!;
+      expect(lastToolEvent.type).toBe('tool_call.result');
+      expect((lastToolEvent.data.result as ToolResult).isError).toBe(true);
+
+      // Таймер снят в `finally`: после исхода молчание, утечки интервалов нет.
+      await vi.advanceTimersByTimeAsync(TOOL_PROGRESS_INTERVAL_MS * 5);
+      expect(progressOf(parentEvents)).toHaveLength(1);
+      expect(progressOf(events.filter((e) => e.sessionId === child.id))).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('отмена во время вызова: после исхода прогресс не публикуется, таймер погашен', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const child = await sessionManager.createSession({
+      title: 'C', parentId: parent.id, sessionOrigin: 'subagent',
+    });
+    const bus = new EventBus();
+    const events = captureBus(bus);
+    const parentEvents: Array<{ type: string; data: Record<string, unknown> }> = [];
+    const ac = new AbortController();
+    const { provider } = scriptedProvider([
+      [toolCallChunk('slow_cancel', {}, 'cancel-call')],
+      [{ isFinal: true, content: 'не должно выполниться' }],
+    ]);
+    const { registry, started, release } = makeGatedRegistry('slow_cancel');
+
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    try {
+      const runPromise = runSubagent(makeConfig({
+        maxSteps: 3,
+        tools: llmTools(),
+        extra: makeExtra({
+          provider,
+          eventBus: bus,
+          sessionManager,
+          sessionId: parent.id,
+          toolRegistry: registry,
+          callId: 'parent-task-call',
+          streamId: 'stream-parent',
+          publish: (type: string, data: Record<string, unknown>) => parentEvents.push({ type, data }),
+        }),
+        childSessionId: child.id,
+        parentSessionId: parent.id,
+        ctx: makeCtx({ abortSignal: ac.signal }),
+      }));
+
+      await started;
+      await vi.advanceTimersByTimeAsync(TOOL_PROGRESS_INTERVAL_MS);
+      expect(progressOf(parentEvents)).toHaveLength(1);
+
+      // «Стоп» во время исполнения: вызов доходит до своего исхода.
+      ac.abort();
+      release();
+      const result = await runPromise;
+      expect(result.metadata!.stopped_by).toBe('user');
+
+      // Прогресс — только ДО результата: после settle публикаций нет.
+      const order = callEvents(parentEvents);
+      const resultIndex = order.indexOf('tool_call.result:cancel-call');
+      expect(resultIndex).toBeGreaterThanOrEqual(0);
+      expect(order.slice(resultIndex + 1).filter((e) => e.includes('progress'))).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(TOOL_PROGRESS_INTERVAL_MS * 5);
+      expect(progressOf(parentEvents)).toHaveLength(1);
+      expect(progressOf(events.filter((e) => e.sessionId === child.id))).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('turnheartbeat хода ребёнка: один сигнал на такт тишины, после прогона — тишина', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const child = await sessionManager.createSession({
+      title: 'C', parentId: parent.id, sessionOrigin: 'subagent',
+    });
+    const bus = new EventBus();
+    const events = captureBus(bus);
+    // Молчащий вызов модели: до первого чанка событий хода нет вообще (это
+    // легальная пауза провайдера — ровно та, из-за которой гас индикатор).
+    let releaseLlm!: () => void;
+    const llmGate = new Promise<void>((resolve) => { releaseLlm = resolve; });
+    let markLlmStarted!: () => void;
+    const llmStarted = new Promise<void>((resolve) => { markLlmStarted = resolve; });
+    const chatAsync = vi.fn(() => (async function* () {
+      markLlmStarted();
+      await llmGate;
+      yield { isFinal: true, content: 'готово' } as Chunk;
+    })());
+    const provider = { model: 'test-model', name: 'test-provider', chatAsync } as unknown as BaseProvider;
+
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    try {
+      const runPromise = runSubagent(makeConfig({
+        maxSteps: 3,
+        extra: makeExtra({
+          provider,
+          eventBus: bus,
+          sessionManager,
+          sessionId: parent.id,
+          streamId: 'stream-parent',
+        }),
+        childSessionId: child.id,
+        parentSessionId: parent.id,
+      }));
+
+      await llmStarted;
+      /** Heartbeat'ы канала ребёнка. */
+      const heartbeats = (): Array<Record<string, unknown>> =>
+        events.filter((e) => e.type === 'turnheartbeat').map((e) => e.data);
+      expect(heartbeats()).toHaveLength(0);
+
+      // До такта сигнала нет: событий хода ещё не было, но и тишина не набрана.
+      await vi.advanceTimersByTimeAsync(TURN_HEARTBEAT_INTERVAL_MS - 1);
+      expect(heartbeats()).toHaveLength(0);
+
+      // Такт тишины — ровно один сигнал в канал ребёнка.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(heartbeats()).toHaveLength(1);
+      const payload = heartbeats()[0]!;
+      expect(payload).toEqual({
+        stream_id: 'stream-parent',
+        session_id: child.id,
+        // У цикла саб-агента своего `turnId` нет — он равен id ребёнка.
+        turn_id: child.id,
+      });
+      // Сигнал живёт в канале ребёнка (его вкладка) — родителю он не нужен.
+      expect(events.filter((e) => e.type === 'turnheartbeat').map((e) => e.sessionId))
+        .toEqual([child.id]);
+
+      releaseLlm();
+      const result = await runPromise;
+      expect(result.isError).toBeFalsy();
+
+      // После прогона heartbeat погашен: публикаций нет, интервалов не осталось.
+      await vi.advanceTimersByTimeAsync(TURN_HEARTBEAT_INTERVAL_MS * 3);
+      expect(heartbeats()).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('turnheartbeat не дублирует живой канал: при событиях хода сигнала нет', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const child = await sessionManager.createSession({
+      title: 'C', parentId: parent.id, sessionOrigin: 'subagent',
+    });
+    const bus = new EventBus();
+    const events = captureBus(bus);
+    // Провайдер «шумит»: чанк приходит внутри такта — канал ребёнка не молчит,
+    // значит сигнал живости не нужен (предохранитель `isQuiet` по
+    // `EventBus.lastPublishAt`). Паузы управляются гейтами теста, а не
+    // `setTimeout`, иначе гонка «прогон ещё не дошёл до ожидания» даёт флак.
+    const gates: Array<() => void> = [];
+    /** Ожидающие теста: резолвятся, когда генератор дошёл до следующей паузы. */
+    const registered: Array<() => void> = [];
+    const waitGate = (): Promise<void> => new Promise<void>((resolve) => {
+      gates.push(resolve);
+      registered.shift()?.();
+    });
+    const nextGateRegistered = (): Promise<void> => new Promise<void>((resolve) => {
+      registered.push(resolve);
+    });
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const chatAsync = vi.fn(() => (async function* () {
+      markStarted();
+      // «Модель думает» — пауза без событий.
+      await waitGate();
+      yield { isFinal: false, content: 'ч0' } as Chunk;
+      // Вторая пауза: она тоже молчит, но канал свежий (чанк был 15 с назад).
+      await waitGate();
+      yield { isFinal: true, content: 'готово' } as Chunk;
+    })());
+    const provider = { model: 'test-model', name: 'test-provider', chatAsync } as unknown as BaseProvider;
+
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    try {
+      const runPromise = runSubagent(makeConfig({
+        maxSteps: 3,
+        extra: makeExtra({
+          provider,
+          eventBus: bus,
+          sessionManager,
+          sessionId: parent.id,
+          streamId: 'stream-parent',
+        }),
+        childSessionId: child.id,
+        parentSessionId: parent.id,
+      }));
+
+      // Генератор стоит на первой паузе (до первого чанка событий нет).
+      await started;
+      // 5 с после старта: до первого такта heartbeat'а.
+      await vi.advanceTimersByTimeAsync(5_000);
+      // Отпускаем первую паузу: чанк обработан — в канал ребёнка ушло событие.
+      const secondPause = nextGateRegistered();
+      gates.shift()!();
+      await secondPause;
+
+      // Такт heartbeat'а наступает через 20 с после старта — но каналу 15 с
+      // свежести: он не молчит, публикации нет.
+      await vi.advanceTimersByTimeAsync(TURN_HEARTBEAT_INTERVAL_MS - 5_000);
+      expect(events.filter((e) => e.type === 'turnheartbeat')).toHaveLength(0);
+
+      gates.shift()!();
+      const result = await runPromise;
+      expect(result.isError).toBeFalsy();
+
+      // Канал не молчал: heartbeat не публиковался ни разу.
+      expect(events.filter((e) => e.type === 'turnheartbeat')).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

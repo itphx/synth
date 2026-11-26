@@ -54,6 +54,12 @@ import {
   MAX_SUBAGENT_MID_TURN_COMPRESSIONS,
 } from './child-compaction.js';
 import { applySteerInjections, dropSteerInjections } from '../../steering/apply.js';
+// ADR-118 §5 (addendum «живость хода»): heartbeat хода ребёнка и вызова.
+import {
+  startTurnHeartbeat,
+  TOOL_PROGRESS_INTERVAL_MS,
+  TURN_HEARTBEAT_INTERVAL_MS,
+} from '../../turn-heartbeat.js';
 import { makeReasoningParts, toLlmReasoningBlocks, type ReasoningBlockLike } from '../../reasoning-blocks.js';
 import { hasVisibleStepContent } from '../../orchestrator/persistence.js';
 import type { AssistantMessageStatus } from '../../orchestrator/persistence.js';
@@ -772,7 +778,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
    *   `session_id` — id дочерней сессии (не родительской).
    */
   const publishToolEvent = (
-    type: 'tool_call.started' | 'tool_call.result',
+    type: 'tool_call.started' | 'tool_call.result' | 'tool_call.progress',
     data: Record<string, unknown>,
   ): void => {
     publish?.(type, data);
@@ -952,6 +958,34 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
       { turnId: childSessionId, messageId: childUserMessageId ?? childSessionId },
     );
   }
+
+  /**
+   * ADR-118 §5 (addendum «живость хода»): heartbeat **хода ребёнка**.
+   *
+   * Открытая вкладка саб-агента живёт по тем же правилам, что и основной чат:
+   * точка мигает, только пока события хода не старше порога тишины. Долгий
+   * инструмент или молчащий вызов модели ребёнка — такая же легальная пауза (до
+   * 10 минут), поэтому в канал **ребёнка** (тот же, куда идут его
+   * `turn.started`/`step.started`) раз в `TURN_HEARTBEAT_INTERVAL_MS` уходит
+   * `turnheartbeat` — и только когда по существу событий нет
+   * (`EventBus.lastPublishAt`). Гасится в `finally` ниже (успех, ошибка,
+   * отмена, жёсткий сбой).
+   */
+  const childHeartbeat = childSessionId && extra.eventBus
+    ? startTurnHeartbeat({
+      publish: () => {
+        publishChildEvent('turnheartbeat', {
+          stream_id: extra.streamId,
+          session_id: childSessionId,
+          turn_id: childSessionId,
+        });
+      },
+      isQuiet: () => {
+        const last = extra.eventBus!.lastPublishAt(childSessionId);
+        return last === undefined || Date.now() - last >= TURN_HEARTBEAT_INTERVAL_MS;
+      },
+    })
+    : null;
 
   try {
     let finalContent = '';
@@ -2680,6 +2714,11 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
          * исполняется, проходит IPI-обёртку и только тогда публикуется
          * `result`: быстрый вызов больше не висит «выполняется» всё время
          * работы медленного соседа (например `task` рядом с `plan_write`).
+         *
+         * ADR-118 §5 (addendum «живость хода»): пока вызов исполняется, раз в
+         * `TOOL_PROGRESS_INTERVAL_MS` в оба канала уходит `tool_call.progress`
+         * (в дочерний — обычной карточкой, без `parent_call_id`). Таймер гасится
+         * в `finally`: публикаций после `result` нет.
          */
         const instrumentRun = (
           name: string,
@@ -2700,23 +2739,41 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
               parent_call_id: extra.callId,
             });
           }
-          const raw = await execute();
-          // IPI-защита: тот же слой, что в основном ходе, — ДО публикации и
-          // персиста, чтобы UI и история видели одинаковый контент.
-          const result = applySubagentContentFilter(extra, name, args, raw, ctx);
-          if (!events.result) {
-            events.result = true;
-            publishToolEvent('tool_call.result', {
+          const startedAt = Date.now();
+          const progressTimer = setInterval(() => {
+            publishToolEvent('tool_call.progress', {
               stream_id: extra.streamId,
               session_id: extra.sessionId,
               call_id: tcId,
               name,
-              result,
               iteration: stepIteration,
+              elapsed_ms: Date.now() - startedAt,
               parent_call_id: extra.callId,
             });
+          }, TOOL_PROGRESS_INTERVAL_MS);
+          // `unref` есть у таймеров Node; в тестовых средах может отсутствовать.
+          if (typeof progressTimer.unref === 'function') progressTimer.unref();
+          try {
+            const raw = await execute();
+            // IPI-защита: тот же слой, что в основном ходе, — ДО публикации и
+            // персиста, чтобы UI и история видели одинаковый контент.
+            const result = applySubagentContentFilter(extra, name, args, raw, ctx);
+            if (!events.result) {
+              events.result = true;
+              publishToolEvent('tool_call.result', {
+                stream_id: extra.streamId,
+                session_id: extra.sessionId,
+                call_id: tcId,
+                name,
+                result,
+                iteration: stepIteration,
+                parent_call_id: extra.callId,
+              });
+            }
+            return { result, finalized: true };
+          } finally {
+            clearInterval(progressTimer);
           }
-          return { result, finalized: true };
         };
 
         // Шаг-лимит (паритет с opencode): вызов запрещён `toolChoice: 'none'`,
@@ -3639,6 +3696,10 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
       metadata: { subagent_type: subagentType, ...todoMetadata(crashTodos) },
     };
   } finally {
+    // Heartbeat хода ребёнка живёт ровно один прогон: гасим на любом
+    // терминальном пути, иначе интервал пережил бы ход и продлевал «живость»
+    // вечно (сторож зависших ходов при этом молчал бы).
+    childHeartbeat?.stop();
     // ADR-104: очередь инъекций ребёнка снимается в **любом** терминальном
     // пути прогона (нормальный выход, ошибка провайдера, отмена, жёсткий
     // сбой) — иначе остаток «протекает» в следующий ход ребёнка. Повторный

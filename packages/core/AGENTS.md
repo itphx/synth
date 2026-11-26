@@ -523,6 +523,13 @@
   номера не получает и в журнал не попадает; `latestEventSeq(sessionId)` — номер последнего
   события **этой** сессии; явный `opts.eventSeq` (удалённый источник) не ломает монотонность —
   `seq = max(глобальный счётчик + 1, явный)`.
+- **Heartbeat'ы живости хода** (ADR-118 §5 addendum «живость хода», `engine/turn-heartbeat.ts`):
+  `tool_call.progress` (такт `TOOL_PROGRESS_INTERVAL_MS` = 20 с, пока вызов исполняется) и
+  `turnheartbeat` (`TURN_HEARTBEAT_INTERVAL_MS` = 20 с, предел `TURN_HEARTBEAT_MAX_MS` = 60 мин,
+  публикация **только при тишине** — `EventBus.lastPublishAt(sessionId)`) — сигналы для индикатора
+  UI на легальных паузах (foreground-инструмент до 10 минут, молчащий вызов модели). В историю они
+  **не** пишутся, персиста/терминальных последствий нет; таймеры гасятся в `finally` (успех,
+  ошибка, отмена, сбой) и `unref`-нуты. Порог тишины в UI (120 с) при этом **не** менялся.
 - **`GET /api/v2/meta`** (`server/routes/meta.ts`, **без аутентификации**; монтируется и в core, и
   в backend; в обеих сборках публичен — общий allowlist `server/app/public-routes.ts`):
   `{messageModel: 2, eventSeq: true, replay: true, version}`; аддитивное `attachments`

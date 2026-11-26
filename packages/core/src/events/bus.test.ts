@@ -329,6 +329,42 @@ describe('EventBus — eventSeq и журнал событий (ADR-118 §6)', (
     expect(bus.latestEventSeq('s1')).toBe(2);
   });
 
+  it('lastPublishAt: метка обновляется публикацией в канал сессии', () => {
+    // ADR-118 §5 (addendum «живость хода»): по этой метке решается «канал
+    // молчит» — heartbeat хода публикуется только при тишине по существу.
+    expect(bus.lastPublishAt('s1')).toBeUndefined();
+
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-20T10:00:00.000Z').getTime());
+      bus.publish('s1', 'part.delta', {});
+      expect(bus.lastPublishAt('s1')).toBe(Date.now());
+
+      vi.setSystemTime(new Date('2026-11-20T10:00:05.000Z').getTime());
+      bus.publish('s1', 'tool_call.progress', { call_id: 'c1' });
+      expect(bus.lastPublishAt('s1')).toBe(Date.now());
+      // Чужая сессия своей метки не получает.
+      expect(bus.lastPublishAt('s2')).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lastPublishAt: публикация без подписчиков метку тоже двигает', () => {
+    // Метка — факт публикации, а не доставки: ход считается живым, даже если
+    // в этот момент никто не слушал канал (переподключение клиента).
+    bus.publish('s1', 'turnheartbeat', { stream_id: 'st-1' });
+    expect(typeof bus.lastPublishAt('s1')).toBe('number');
+  });
+
+  it('lastPublishAt: инстансный канал метку сессии не обновляет', () => {
+    // Инстансные события (`pipeline.run.*`, ADR-101) к живости хода отношения
+    // не имеют — иначе heartbeat замолкал бы из-за чужой работы.
+    bus.publishInstance('pipeline.run.started', { runId: 'r1' });
+    expect(bus.lastPublishAt(INSTANCE_EVENT_CHANNEL)).toBeUndefined();
+    expect(bus.lastPublishAt('s1')).toBeUndefined();
+  });
+
   it('явный eventSeq из удалённого источника не уменьшает глобальный счётчик', () => {
     const handler = vi.fn();
     bus.subscribe('s1', handler);

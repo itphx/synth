@@ -155,6 +155,12 @@ export class EventBus {
   private _globalSeq = 0;
   /** ADR-118: журнал событий по сессиям (кольцевой буфер). */
   private _journal = new Map<string, BusEvent[]>();
+  /**
+   * ADR-118 §5 (addendum «живость хода»): метка **последней публикации** в
+   * сессионный канал (`Date.now()`, мс). Инстансный канал сюда не пишется:
+   * `pipeline.run.*` — не жизнь хода (ADR-101).
+   */
+  private _lastPublishAt = new Map<string, number>();
 
   subscribe(sessionId: string, handler: EventHandler, opts: SubscribeOptions = {}): () => void {
     if (!this._subscribers.has(sessionId)) {
@@ -268,6 +274,12 @@ export class EventBus {
     // `since` (максимум по всем сессиям) отсекал события «хвостовой» сессии.
     // Инстансный канал в журнал сессий не попадает и номера не получает.
     if (!isInstanceChannel) {
+      // ADR-118 §5 (addendum «живость хода»): метка публикации — по ней решается
+      // «канал молчит» (heartbeat хода публикуется только при тишине по
+      // существу). Пишется на **любую** публикацию сессионного канала (до
+      // проверки подписчиков: публикация состоялась, даже если её никто не
+      // слушал).
+      this._lastPublishAt.set(sessionId, Date.now());
       const explicit = typeof opts.eventSeq === 'number' && Number.isSafeInteger(opts.eventSeq) && opts.eventSeq > 0
         ? opts.eventSeq
         : undefined;
@@ -370,6 +382,20 @@ export class EventBus {
     }
     out.sort((a, b) => (a.eventSeq ?? 0) - (b.eventSeq ?? 0));
     return out;
+  }
+
+  /**
+   * ADR-118 §5 (addendum «живость хода»): момент последней публикации в
+   * **сессионный** канал (`Date.now()`, мс); `undefined` — публикаций не было.
+   *
+   * Нужна решению «канал молчит»: heartbeat хода (`engine/turn-heartbeat.ts`)
+   * публикуется только тогда, когда по существу событий нет — иначе он
+   * забивал бы канал на здоровом ходе. По тому же месту снимается метка для
+   * heartbeat'а вызова (`tool_call.progress`) — оба сигнала означают одно:
+   * «сервер всё ещё работает над ходом».
+   */
+  lastPublishAt(sessionId: string): number | undefined {
+    return this._lastPublishAt.get(sessionId);
   }
 
   /**

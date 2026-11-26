@@ -42,6 +42,8 @@ import {
 } from './context/environment.js';
 import { createStateMessage, findLastStateMessage, buildModeChangeContent, buildPlanUpdatedContent, wrapStateContent, type UnavailableTool } from './context/state-messages.js';
 import { toLlmReasoningBlocks, makeReasoningParts, type ReasoningBlockLike } from './reasoning-blocks.js';
+// ADR-118 §5 (addendum «живость хода»): период heartbeat'а исполняемого вызова.
+import { TOOL_PROGRESS_INTERVAL_MS } from './turn-heartbeat.js';
 import type { ToolRegistry } from './tools/registry.js';
 import type { AutomationRuntime } from './tools/automation-runtime.js';
 // ADR-091/ADR-092: зависимости тулов обслуживания инстанса — та же прокладка,
@@ -7385,6 +7387,31 @@ export class ChatOrchestrator {
         };
 
         /**
+         * ADR-118 §5 (addendum «живость хода»): `tool_call.progress` — вызов ещё
+         * **исполняется** (heartbeat длительности, не терминальное событие).
+         *
+         * Зачем: между `tool_call.started` и `tool_call.result` событий хода нет
+         * по построению (идёт `await execute()`), а легальная тишина
+         * foreground-инструмента — до 10 минут (`TIMEOUT_FG_MAX_SEC`). Без этого
+         * кадра индикатор работы гас на 120-й секунде (`STALE_TURN_SILENCE_MS` в
+         * UI) — ровно на легальной работе.
+         */
+        const publishToolCallProgress = (
+          callId: string,
+          name: string,
+          elapsedMs: number,
+        ): void => {
+          publishChunk('tool_call.progress', {
+            stream_id: streamId,
+            session_id: session.id,
+            call_id: callId,
+            name,
+            iteration: toolIteration,
+            elapsed_ms: elapsedMs,
+          });
+        };
+
+        /**
          * Очередь lazy-догрузки инструкций (ADR-069 §4).
          *
          * Состояние загрузчика (`loaded`/`claims`) — per-session и рассчитано
@@ -7496,6 +7523,11 @@ export class ChatOrchestrator {
          * инструкций, тем же контентом, что уйдёт в историю). Отменённый вызов
          * не оборачивается — фиксация отмены пишет результат как есть, как и
          * прежде.
+         *
+         * ADR-118 §5 (addendum «живость хода»): пока вызов исполняется, раз в
+         * `TOOL_PROGRESS_INTERVAL_MS` публикуется `tool_call.progress` — иначе
+         * долгий инструмент был бы «тишиной» и индикатор работы гас. Таймер гасится
+         * в `finally` (успех, ошибка, отмена): публикаций после `result` нет.
          */
         const instrumentToolRun = (
           call: {
@@ -7511,15 +7543,25 @@ export class ChatOrchestrator {
             events.started = true;
             publishToolCallStarted(call.tcId, call.toolName, call.toolArgs);
           }
-          const execution = await execute();
-          const result = execution.cancelled
-            ? execution.result
-            : await finalizeToolResult(call.toolName, call.toolDef, call.toolArgs, execution.result);
-          if (!events.result) {
-            events.result = true;
-            publishToolCallResult(call.tcId, call.toolName, result);
+          const startedAt = Date.now();
+          const progressTimer = setInterval(() => {
+            publishToolCallProgress(call.tcId, call.toolName, Date.now() - startedAt);
+          }, TOOL_PROGRESS_INTERVAL_MS);
+          // `unref` есть у таймеров Node; в тестовых средах может отсутствовать.
+          if (typeof progressTimer.unref === 'function') progressTimer.unref();
+          try {
+            const execution = await execute();
+            const result = execution.cancelled
+              ? execution.result
+              : await finalizeToolResult(call.toolName, call.toolDef, call.toolArgs, execution.result);
+            if (!events.result) {
+              events.result = true;
+              publishToolCallResult(call.tcId, call.toolName, result);
+            }
+            return { result, cancelled: execution.cancelled, finalized: !execution.cancelled };
+          } finally {
+            clearInterval(progressTimer);
           }
-          return { result, cancelled: execution.cancelled, finalized: !execution.cancelled };
         };
 
         const prepareToolCall = async (tc: Record<string, unknown>): Promise<ToolCallPlan> => {

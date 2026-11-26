@@ -37,6 +37,7 @@ vi.mock('@/hooks/useNotification', () => ({ notifyMessage: vi.fn() }))
 
 import {
   createDispatcher,
+  isTurnEvent,
   lastEventAtBySession,
   lastTurnEventAtBySession,
   sessionSilenceMs,
@@ -166,6 +167,19 @@ describe('живость хода: события хода тишину сбра
       arguments: {},
       iteration: 0,
     }],
+    // ADR-118 §5 (addendum «живость хода»): heartbeat **вызова** — вызов ещё
+    // исполняется (легальная тишина foreground-инструмента до 10 минут).
+    ['tool_call.progress', {
+      stream_id: 'st-1',
+      session_id: SESSION,
+      call_id: 'call-3',
+      name: 'execute_shell',
+      iteration: 0,
+      elapsed_ms: 20_000,
+    }],
+    // Heartbeat **хода**: молчащий вызов модели. Имя без точки — отдельный
+    // сигнал «ход жив», а не подтип `turn.*`.
+    ['turnheartbeat', { stream_id: 'st-1', session_id: SESSION }],
   ]
 
   for (const [type, payload] of TURN_EVENTS) {
@@ -234,6 +248,57 @@ describe('живость хода: правило «совпал turn_id/stream_
     }))
 
     expect(sessionSilenceMs(SESSION)).toBe(GAP_MS)
+  })
+})
+
+describe('живость хода: контракт предиката `isTurnEvent`', () => {
+  /**
+   * Heartbeat'ы живости (ADR-118 §5, addendum «живость хода») — прямое
+   * утверждение предиката, без диспетчера: ошибка в списке семейств не видна
+   * глазом, а стоит она либо погашенного индикатора на легальной работе (нет
+   * heartbeat'а в списке), либо вечно мигающей точки (фон попал в список).
+   *
+   * Payload для `turnheartbeat` — пустой намеренно: живость продлевает **сам
+   * тип**, идентичность хода (`turn_id`/`stream_id`) тут не нужна.
+   */
+  it('turnheartbeat продлевает живость (пустой payload, без идентичности хода)', () => {
+    expect(isTurnEvent('turnheartbeat', {}, SESSION)).toBe(true)
+  })
+
+  it('tool_call.progress продлевает живость (heartbeat исполняемого вызова)', () => {
+    expect(isTurnEvent('tool_call.progress', {
+      stream_id: 'st-other',
+      session_id: SESSION,
+      call_id: 'call-1',
+      name: 'execute_shell',
+      iteration: 0,
+      elapsed_ms: 20_000,
+    }, SESSION)).toBe(true)
+  })
+
+  /** Фон и инстансные мутации живость хода не продлевают (регресс не сломан). */
+  const NOT_TURN_EVENTS: Array<[string, Record<string, unknown>]> = [
+    ['process.started', { background_run_id: 'bgr_1', process_id: 'proc_1' }],
+    ['process.exited', { background_run_id: 'bgr_1', process_id: 'proc_1', code: 0 }],
+    ['child.started', { background_run_id: 'bgr_2', child_session_id: 'child-1' }],
+    ['fs.changed', { scope: 'all', paths: ['src/a.ts'], op: 'write' }],
+    ['session.updated', { session_id: SESSION, activity: { type: 'busy', turnId: 't-1', streamId: 'st-1' } }],
+    ['queue.state', { pendingCount: 1, steerCount: 0 }],
+    // Похожие по имени, но не heartbeat'ы живости: своего семейства у них нет.
+    ['terminal.updated', { terminal_id: 'term-1', status: 'running' }],
+    ['timer.fired', { timer_id: 'tmr-1', status: 'fired' }],
+  ]
+
+  for (const [type, payload] of NOT_TURN_EVENTS) {
+    it(`${type}: живость хода не продлевает`, () => {
+      expect(isTurnEvent(type, payload, SESSION)).toBe(false)
+    })
+  }
+
+  it('префикс `turn.` по-прежнему покрывает семейство хода (`turn.finished`)', () => {
+    // Сердцевина регресса: `turnheartbeat` — не подтип `turn.*`, но список
+    // семейств после правки не должен был потерять сам `turn.`.
+    expect(isTurnEvent('turn.finished', { turnId: 't-1', status: 'completed' }, SESSION)).toBe(true)
   })
 })
 

@@ -66,6 +66,14 @@ export type EventType =
   | 'message.mentioned'
   | 'turn.started'
   | 'turn.finished'
+  // ADR-118 §5 (addendum «живость хода»): сервер подтверждает, что ход **жив**,
+  // хотя событий по существу нет — молчащий вызов модели или ожидание
+  // инструмента. Payload: `stream_id`, `session_id`, `turn_id?`. Имя дано **без
+  // точки** намеренно: это не подтип `turn.*` (он не открывает и не закрывает
+  // ход), а отдельный сигнал живости — поэтому UI продлевает по нему живость
+  // хода точной строкой, а не префиксом. Не терминальное событие, в историю не
+  // пишется, своего обработчика у клиента нет.
+  | 'turnheartbeat'
   | 'step.started'
   | 'step.finished'
   // ADR-118 §4 (аддитивно): исполнение инструментов шага. `step.finished` —
@@ -106,6 +114,14 @@ export type EventType =
   | 'context.instructions_loaded'
   | 'tool_call.started'
   | 'tool_call.result'
+  // ADR-118 §5 (addendum «живость хода»): вызов ещё **исполняется** — heartbeat
+  // длительности. Payload: `stream_id`, `session_id`, `call_id`, `name`,
+  // `iteration`, `elapsed_ms`, `parent_call_id?`. Публикуется раз в ~20 с, пока
+  // идёт `await execute()`: легальная тишина foreground-инструмента — до 10
+  // минут (`TIMEOUT_FG_MAX_SEC`), и без такого кадра клиент считал бы ход
+  // зависшим (точка в дереве гасла на 120-й секунде). Не терминальное событие,
+  // в историю не пишется — только продлевает живость хода.
+  | 'tool_call.progress'
   | 'tool_call.loop'
   | 'subagent.progress'
   | 'subagent.retry'

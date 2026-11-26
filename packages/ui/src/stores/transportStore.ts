@@ -1545,6 +1545,13 @@ export const lastEventAtBySession = new Map<string, number>()
  * `subagent.*`/`subagent_*` — либо любым событием, чей `turn_id`/`stream_id`
  * совпал с активным ходом сессии.
  *
+ * Сюда же попадают heartbeat'ы живости (ADR-118 §5, addendum «живость хода»):
+ * `tool_call.progress` (по префиксу `tool_call.`) и `turnheartbeat` (точным
+ * именем в {@link TURN_EVENT_PREFIXES}) — оба означают «сервер всё ещё работает
+ * над ходом», поэтому продлевают живость, хотя ничего в ленте не меняют. Именно
+ * для них порог тишины (`STALE_TURN_SILENCE_MS`) остался прежним: без heartbeat'ов
+ * долгий инструмент гасил индикатор несмотря на легальную работу.
+ *
  * Фоновая и инстансная работа (`process.*`, `child.*`, `terminal.*`,
  * `timer.*`, `alarm.*`, `fs.changed`, `session.*`, `project.*`, `plan.*`,
  * `queue.*`, `permission.*`, `mcp.*`, `skills.*`, `models.*`, `pipeline.*`,
@@ -1565,11 +1572,21 @@ export const lastTurnEventAtBySession = new Map<string, number>()
  */
 const TURN_EVENT_PREFIXES = [
   'turn.',
+  // `turnheartbeat` — имя **без точки** намеренно (ADR-118 §5, addendum
+  // «живость хода»): это не подтип `turn.*`, а отдельный сигнал «ход жив»
+  // (молчащий вызов модели / ожидание инструмента). Префиксу `turn.` оно не
+  // соответствует, поэтому стоит в списке точной строкой: событие только
+  // продлевает живость хода, своего `case` в диспетчере у него нет (no-op) —
+  // нулевого обработчика в `switch` нет намеренно.
+  'turnheartbeat',
   'stream.',
   'stream_',
   'step.',
   'step_',
   'part.',
+  // `tool_call.progress` (heartbeat длительности вызова, ADR-118 §5) покрыт
+  // этим префиксом: отдельного `case` ему не нужно — важно только продление
+  // живости.
   'tool_call.',
   'tool_call_',
   'subagent.',
@@ -1622,8 +1639,11 @@ const NON_TURN_EVENT_PREFIXES = [
  * `message.*` правилом 3 не покрыт сознательно: реплика другого клиента — не
  * доказательство того, что наш ход жив (её приносит обычная запись сообщения),
  * поэтому живость она продлевает только по совпадению id хода (правило 2).
+ *
+ * Экспортируется для юнит-тестов контракта (живость хода — единственное
+ * место, где ошибка в списке семейств не видна глазом).
  */
-function isTurnEvent(type: string, payload: Record<string, unknown>, sid: string): boolean {
+export function isTurnEvent(type: string, payload: Record<string, unknown>, sid: string): boolean {
   for (const prefix of NON_TURN_EVENT_PREFIXES) {
     if (type.startsWith(prefix)) return false
   }

@@ -533,6 +533,22 @@ stateDiagram-v2
 снимает мигание (`busy-live` → статичный `busy`) и включает сторож зависших ходов
 (`hooks/useStaleTurnGuard`: сверка с серверным `activity` → закрытие хода при `idle` без `blocked`).
 
+**Живость хода: heartbeat'ы.** Порог тишины (120 с) при этом **не менялся** — изменилась другая
+сторона: сервер сам подтверждает «ход жив», когда событий по существу нет. Легальных пауз две:
+foreground-инструмент исполняется до 10 минут (`TIMEOUT_FG_MAX_SEC`; между `tool_call.started` и
+`tool_call.result` событий хода нет **по построению**) и молчащий вызов модели (провайдер думает,
+стрима ещё нет). Поэтому живость продлевают ещё два типа — `tool_call.progress` (такт
+`TOOL_PROGRESS_INTERVAL_MS` = 20 с, пока вызов исполняется) и `turnheartbeat` (такт
+`TURN_HEARTBEAT_INTERVAL_MS` = 20 с, жёсткий предел жизни `TURN_HEARTBEAT_MAX_MS` = 60 мин,
+публикация **только при тишине** в канале — `EventBus.lastPublishAt`). Оба события
+нетерминальные: ни истории, ни ленты они не меняют, своего обработчика у клиента нет
+(`isTurnEvent` — единственный потребитель; событие лишь продлевает живость). Фоновая работа
+(`process.*`, `child.*`, `terminal.*`, `timer.*`, `alarm.*`, `fs.changed`) и инстансные мутации
+(`session.*`, `project.*`, `plan.*`, `queue.*`, `permission.*`, `mcp.*`, `skills.*`, `models.*`,
+`pipeline.*`, `agents.*`) живость хода **не** продлевают и с heartbeat'ами не смешиваются: точка
+не должна мигать по фону. Реализация — `engine/turn-heartbeat.ts` (один таймер на основной ход и
+на цикл саб-агента), ADR-118 §5 addendum «Heartbeat хода и вызова».
+
 ### 6.3 Группировка, сегменты и части
 
 - Сообщения сортируются по **`ord`** (`sortMessagesByOrd`): у обоих есть `ord` — по нему, tie-break
@@ -757,6 +773,8 @@ assistant-сообщение хода**, `seedInFlightToolParts` сеет live-�
 | `part.updated` | канал сессии | `messageId`, `partId`, `part` | Reasoning целиком; часть вызова инструмента | Upsert части (reasoning/карточка вызова) |
 | `tool_call.started` | канал сессии | `stream_id`, `session_id`, `call_id`, `name`, `arguments`, `iteration`, `parent_call_id?` | В момент **фактического старта** вызова (обёртка исполнения; в т. ч. вызовы саб-агента). Для неисполняемых вызовов (`short-circuit`/`deny`/отказ в подтверждении) — в фазе фиксации, парой к `tool_call.result` | Карточка вызова в live-части: `queued` → `running` |
 | `tool_call.result` | канал сессии | `stream_id`, `session_id`, `call_id`, `name`, `result`, `iteration` | Как только готов исход **этого** вызова (в т. ч. ошибки/отказ политики), не дожидаясь остальных вызовов батча | Результат в карточке |
+| `tool_call.progress` | канал сессии (у вызовов саб-агента — **оба** канала: родительский с `parent_call_id`, канал ребёнка без него) | `stream_id`, `session_id`, `call_id`, `name`, `iteration`, `elapsed_ms`, `parent_call_id?` | Вызов **ещё исполняется**: обёртка исполнения публикует кадр раз в `TOOL_PROGRESS_INTERVAL_MS` (20 с) — heartbeat длительности, а не исход | Ничего в ленте не меняет: только продлевает живость хода (обработчика у клиента нет). Существует ради легальной тишины foreground-инструмента (до 10 минут, `TIMEOUT_FG_MAX_SEC`) |
+| `turnheartbeat` | канал сессии (у хода ребёнка — канал ребёнка, `turn_id` = id ребёнка) | `stream_id`, `session_id`, `turn_id?` | Сервер подтверждает «ход жив» раз в `TURN_HEARTBEAT_INTERVAL_MS` (20 с) и **только при тишине** в канале (`EventBus.lastPublishAt`); предел жизни — `TURN_HEARTBEAT_MAX_MS` (60 мин) | Ничего в ленте не меняет: только продлевает живость хода (обработчика нет). Существует ради молчащего вызова модели |
 | `tool_call.loop` | канал сессии | `stream_id`, `session_id`, `iteration`, `total_tool_calls` | Конец итерации инструментов | Диагностика/прогресс |
 | `stream.retry` | канал сессии | `stream_id`, `attempt`, `max_retries`, `retry_in`, `error` | Recoverable-ошибка, перед backoff | Плашка «Повтор N/M» у реплики |
 | `stream.error` | канал сессии | `stream_id`, `error`, `error_type`, `retry_count`, `can_retry`, `message_id` (аддитивно — id user-реплики этого хода), `turn_id?` (аддитивно — id хода; снимается до очистки `current_stream`) | Терминальная ошибка (или отмена повторов) | Тост + плашка ошибки, закрытие хода |
@@ -779,6 +797,9 @@ assistant-сообщение хода**, `seedInFlightToolParts` сеет live-�
 > `part.updated` с `toolCallPart`, результаты — с сообщением шага). `tool_call.started`/`tool_call.result`
 > идут в **оба** канала: в родительский — с `parent_call_id` (парт `task`), в канал ребёнка — без него
 > (обычная карточка вкладки саб-агента); `subagent.progress`/`subagent.retry` — в канал **родителя**.
+> Heartbeat'ы живости (ADR-118 §5): `tool_call.progress` — в оба канала (то же правило про
+> `parent_call_id`), `turnheartbeat` — в канал **ребёнка** (`turn_id` = id ребёнка): открытая вкладка
+> саб-агента живёт по тем же правилам, что основной чат, и её индикатор горит на легальных паузах.
 > Ввод ребёнку **от родительского агента** (тул `task`, `delivery: steer|queue` — мимо HTTP-роута)
 > материализуется его `message.delivered`, лимит инъекций — его `steer.dropped`. Ввод **от человека**
 > в дочернюю сессию запрещён: `POST /sessions/<child>/prompt` → `403 SUBAGENT_INPUT_BLOCKED` (до

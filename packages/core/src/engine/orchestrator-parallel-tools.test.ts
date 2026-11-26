@@ -15,7 +15,7 @@
  * - **отмена**: ход завершается как отмена, результаты исполненных вызовов
  *   остаются в истории.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -33,6 +33,7 @@ import type { LLMMessage, CancellationToken } from '../providers/base.js';
 import type { ContextBuilder } from './context/builder.js';
 import type { PermissionConfig, ToolDefinition, Message } from '@itphx/synth-shared';
 import { generateId, MessageRole, nowISO, makeTextPart, ToolCapability } from '@itphx/synth-shared';
+import { TOOL_PROGRESS_INTERVAL_MS } from './turn-heartbeat.js';
 
 function makeCtxBuilder(): ContextBuilder {
   return {
@@ -658,5 +659,281 @@ describe('PROP-127 T2: параллельное исполнение вызов�
     expect(toolMessages.map((m) => m.toolCallId)).toEqual(['call_slow', 'call_fast']);
 
     await rm(h.tmpDir, { recursive: true, force: true });
+  });
+});
+
+/**
+ * ADR-118 §5 (addendum «живость хода»): `tool_call.progress` — heartbeat
+ * длительности вызова.
+ *
+ * Регресс владельца: точка «идёт работа» у названия сессии гасла, если
+ * инструмент исполнялся дольше 120 с (`STALE_TURN_SILENCE_MS`). Между
+ * `tool_call.started` и `tool_call.result` событий хода нет **по построению**
+ * (идёт `await execute()`), а легальная тишина foreground-инструмента — до
+ * 10 минут (`TIMEOUT_FG_MAX_SEC`). Теперь обёртка исполнения раз в
+ * `TOOL_PROGRESS_INTERVAL_MS` подтверждает «вызов ещё исполняется».
+ *
+ * Проверяем три инварианта: (1) прогресс строго между `started` и `result`;
+ * (2) быстрый вызов прогресса не публикует вовсе; (3) таймер гаснет на любом
+ * исходе — публикаций после `result` нет, утечки интервалов нет.
+ */
+describe('ADR-118 §5: heartbeat исполняемого вызова (tool_call.progress)', () => {
+  // Тот же провайдер-сценарий, что у PROP-127: регистрация типа живёт на тест,
+  // иначе оркестратор не создаст провайдера и вызова не будет вовсе.
+  beforeEach(() => {
+    ProviderFactory.register('parallel-script', ParallelScriptProvider);
+    ParallelScriptProvider.calls = 0;
+    ParallelScriptProvider.script = [];
+  });
+
+  afterEach(() => {
+    ProviderFactory['_providers'].delete('parallel-script');
+  });
+
+  /** События прогресса из собранных чанков. */
+  function progressOf(
+    chunks: Array<{ event: string; data: Record<string, unknown> }>,
+  ): Array<Record<string, unknown>> {
+    return chunks.filter((c) => c.event === 'tool_call.progress').map((c) => c.data);
+  }
+
+  /** Порядок событий вызова: `<event>:<call_id>` (без `tool_call.loop` — он про итерацию). */
+  function callEvents(
+    chunks: Array<{ event: string; data: Record<string, unknown> }>,
+  ): string[] {
+    return chunks
+      .filter((c) => c.event === 'tool_call.started'
+        || c.event === 'tool_call.progress'
+        || c.event === 'tool_call.result')
+      .map((c) => `${c.event}:${String(c.data.call_id)}`);
+  }
+
+  it('медленный вызов: прогресс строго между started и result, с длительностью', async () => {
+    let releaseTool!: () => void;
+    const toolGate = new Promise<void>((resolve) => { releaseTool = resolve; });
+    let markStarted!: () => void;
+    const toolStarted = new Promise<void>((resolve) => { markStarted = resolve; });
+
+    const slow: ToolDefinition = {
+      name: 'slow_shell',
+      description: 'долгий инструмент (shell на 10 минут)',
+      parameters: z.object({}).passthrough(),
+      capabilities: [ToolCapability.RUNTIME],
+      async execute() {
+        markStarted();
+        await toolGate;
+        return { content: 'slow: ok' };
+      },
+    } as unknown as ToolDefinition;
+
+    ParallelScriptProvider.script = [
+      { content: 'Шаг 1: долгий вызов', toolCalls: [{ id: 'call_slow', name: 'slow_shell' }] },
+      { content: 'Готово' },
+    ];
+    const h = await makeHarness([slow]);
+
+    // Часы и интервалы — фейковые: длительность вызова не должна занимать
+    // реальное время теста.
+    vi.useFakeTimers();
+    try {
+      const chunks: Array<{ event: string; data: Record<string, unknown> }> = [];
+      const runPromise = run(h, new AbortController().signal, (event, data) => chunks.push({ event, data }));
+
+      // Ждём фактического старта вызова (таймер прогресса уже заведён).
+      await toolStarted;
+      expect(callEvents(chunks)).toEqual(['tool_call.started:call_slow']);
+
+      // До такта прогресса событий нет.
+      await vi.advanceTimersByTimeAsync(TOOL_PROGRESS_INTERVAL_MS - 1);
+      expect(progressOf(chunks)).toHaveLength(0);
+
+      // Такт — прогресс есть, результат ещё не готов.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(progressOf(chunks)).toHaveLength(1);
+      expect(callEvents(chunks)).toEqual([
+        'tool_call.started:call_slow',
+        'tool_call.progress:call_slow',
+      ]);
+
+      releaseTool();
+      const result = await runPromise;
+      expect(result.error).toBeUndefined();
+
+      // Порядок: started → progress → result (не терминальное событие в середине).
+      expect(callEvents(chunks)).toEqual([
+        'tool_call.started:call_slow',
+        'tool_call.progress:call_slow',
+        'tool_call.result:call_slow',
+      ]);
+
+      // Payload: идентичность вызова, такт и длительность на момент кадра.
+      const event = progressOf(chunks)[0]!;
+      expect(event.call_id).toBe('call_slow');
+      expect(event.name).toBe('slow_shell');
+      expect(event.stream_id).toBeTypeOf('string');
+      expect(event.session_id).toBe(h.sessionId);
+      expect(event.iteration).toBe(0);
+      expect(event.elapsed_ms).toBe(TOOL_PROGRESS_INTERVAL_MS);
+      // Терминального содержания в событии нет — это только живость.
+      expect(event.result).toBeUndefined();
+
+      // После `result` публикаций нет, интервал снят (утечки таймеров нет).
+      await vi.advanceTimersByTimeAsync(TOOL_PROGRESS_INTERVAL_MS * 5);
+      expect(progressOf(chunks)).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      await rm(h.tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('быстрый вызов: ни одного события прогресса', async () => {
+    const fast: ToolDefinition = {
+      name: 'fast_tool',
+      description: 'мгновенный инструмент',
+      parameters: z.object({}).passthrough(),
+      capabilities: [ToolCapability.RUNTIME],
+      async execute() {
+        return { content: 'fast: ok' };
+      },
+    } as unknown as ToolDefinition;
+
+    ParallelScriptProvider.script = [
+      { content: 'Шаг 1: быстрый вызов', toolCalls: [{ id: 'call_fast', name: 'fast_tool' }] },
+      { content: 'Готово' },
+    ];
+    const h = await makeHarness([fast]);
+
+    vi.useFakeTimers();
+    try {
+      const chunks: Array<{ event: string; data: Record<string, unknown> }> = [];
+      const result = await run(h, new AbortController().signal, (event, data) => chunks.push({ event, data }));
+      expect(result.error).toBeUndefined();
+
+      expect(progressOf(chunks)).toHaveLength(0);
+      expect(callEvents(chunks)).toEqual(['tool_call.started:call_fast', 'tool_call.result:call_fast']);
+
+      // Даже если время пройдёт — публиковать уже нечего: таймер снят.
+      await vi.advanceTimersByTimeAsync(TOOL_PROGRESS_INTERVAL_MS * 3);
+      expect(progressOf(chunks)).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      await rm(h.tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('исключение вызова: таймер погашен, публикаций после result нет', async () => {
+    let releaseTool!: () => void;
+    const toolGate = new Promise<void>((resolve) => { releaseTool = resolve; });
+    let markStarted!: () => void;
+    const toolStarted = new Promise<void>((resolve) => { markStarted = resolve; });
+
+    const boom: ToolDefinition = {
+      name: 'boom_tool',
+      description: 'падает после долгого ожидания',
+      parameters: z.object({}).passthrough(),
+      capabilities: [ToolCapability.RUNTIME],
+      async execute() {
+        markStarted();
+        await toolGate;
+        throw new Error('бум');
+      },
+    } as unknown as ToolDefinition;
+
+    ParallelScriptProvider.script = [
+      { content: 'Шаг 1: падающий вызов', toolCalls: [{ id: 'call_boom', name: 'boom_tool' }] },
+      { content: 'Готово' },
+    ];
+    const h = await makeHarness([boom]);
+
+    vi.useFakeTimers();
+    try {
+      const chunks: Array<{ event: string; data: Record<string, unknown> }> = [];
+      const runPromise = run(h, new AbortController().signal, (event, data) => chunks.push({ event, data }));
+
+      await toolStarted;
+      await vi.advanceTimersByTimeAsync(TOOL_PROGRESS_INTERVAL_MS);
+      expect(progressOf(chunks)).toHaveLength(1);
+
+      releaseTool();
+      await runPromise;
+
+      // Результат опубликован (исход вызова есть), прогресс — только до него.
+      const events = callEvents(chunks);
+      expect(events).toEqual([
+        'tool_call.started:call_boom',
+        'tool_call.progress:call_boom',
+        'tool_call.result:call_boom',
+      ]);
+      const last = chunks.filter((c) => c.event === 'tool_call.started'
+        || c.event === 'tool_call.progress'
+        || c.event === 'tool_call.result')
+        .at(-1) as { event: string; data: Record<string, unknown> };
+      expect(last.event).toBe('tool_call.result');
+      expect((last.data.result as { isError?: boolean }).isError).toBe(true);
+
+      // Таймер снят в `finally`: после результата молчание, утечки интервалов нет.
+      await vi.advanceTimersByTimeAsync(TOOL_PROGRESS_INTERVAL_MS * 5);
+      expect(progressOf(chunks)).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      await rm(h.tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('отмена во время вызова: таймер погашен, публикаций после settle нет', async () => {
+    const ac = new AbortController();
+    let releaseTool!: () => void;
+    const toolGate = new Promise<void>((resolve) => { releaseTool = resolve; });
+    let markStarted!: () => void;
+    const toolStarted = new Promise<void>((resolve) => { markStarted = resolve; });
+
+    const slow: ToolDefinition = {
+      name: 'slow_cancel',
+      description: 'долгий инструмент, который отменяют',
+      parameters: z.object({}).passthrough(),
+      capabilities: [ToolCapability.RUNTIME],
+      async execute() {
+        markStarted();
+        await toolGate;
+        return { content: 'slow: ok' };
+      },
+    } as unknown as ToolDefinition;
+
+    ParallelScriptProvider.script = [
+      { content: 'Шаг 1: долгий вызов', toolCalls: [{ id: 'call_cancel', name: 'slow_cancel' }] },
+      { content: 'не должно выполниться' },
+    ];
+    const h = await makeHarness([slow]);
+
+    vi.useFakeTimers();
+    try {
+      const chunks: Array<{ event: string; data: Record<string, unknown> }> = [];
+      const runPromise = run(h, ac.signal, (event, data) => chunks.push({ event, data }));
+
+      await toolStarted;
+      await vi.advanceTimersByTimeAsync(TOOL_PROGRESS_INTERVAL_MS);
+      expect(progressOf(chunks)).toHaveLength(1);
+
+      // «Стоп» во время исполнения инструмента — вызов доходит до своего исхода.
+      ac.abort();
+      releaseTool();
+      await runPromise;
+
+      const events = callEvents(chunks);
+      const resultIndex = events.findIndex((e) => e === 'tool_call.result:call_cancel');
+      expect(resultIndex).toBeGreaterThanOrEqual(0);
+      // Прогресс только ДО результата — публикаций после settle нет.
+      expect(events.slice(resultIndex + 1).filter((e) => e.includes('progress'))).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(TOOL_PROGRESS_INTERVAL_MS * 5);
+      expect(progressOf(chunks)).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      await rm(h.tmpDir, { recursive: true, force: true });
+    }
   });
 });

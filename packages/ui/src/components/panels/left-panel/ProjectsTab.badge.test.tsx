@@ -653,3 +653,65 @@ describe('ProjectsTab — мигание только по живому подт
     expect(dot!.classList.contains('animate-notification-blink')).toBe(true)
   })
 })
+
+/**
+ * ADR-118 §5 (addendum «живость хода»): heartbeat'ы (`turnheartbeat` и
+ * `tool_call.progress`) продлевают живость, поэтому точка не гаснет на
+ * **легальной** паузе (молчащий вызов модели, foreground-инструмент до 10 минут).
+ *
+ * Регресс владельца: длинный ход выглядел брошенным — порог тишины (120 с) не
+ * менялся, но событий «по существу» в паузе нет вовсе, и индикатор гас на
+ * 120-й секунде работающего сервера.
+ */
+describe('ProjectsTab — heartbeat удерживает `busy-live` (ADR-118 §5)', () => {
+  /** Такт heartbeat'а сервера (`TURN_HEARTBEAT_INTERVAL_MS` в core). */
+  const HEARTBEAT_MS = 20_000
+
+  /** Ход в сторе: стартовал `startedAgoMs` назад, сервер занят. */
+  function setTurn(startedAgoMs: number): void {
+    useChatStore.setState({
+      turnBySession: {
+        s1: { turnId: 't1', status: 'streaming', startedAt: Date.now() - startedAgoMs },
+      } as never,
+    })
+  }
+
+  /**
+   * Метка живости «как её двигали бы heartbeat'ы»: по кадру раз в
+   * `HEARTBEAT_MS` за последние `spanMs` (последний — `HEARTBEAT_MS` назад).
+   */
+  function heartbeatSeries(spanMs: number): void {
+    const now = Date.now()
+    for (let age = spanMs; age >= HEARTBEAT_MS; age -= HEARTBEAT_MS) {
+      lastTurnEventAtBySession.set('s1', now - age)
+    }
+  }
+
+  it('системное время сдвинуто на 5 минут, но heartbeat каждые 20 с: точка `busy-live`', async () => {
+    setSessions([session('s1', { activity: { type: 'busy', turnId: 't1' } })])
+    // Часы «ушли» на 5 минут: старт хода давно за порогом тишины.
+    setTurn(5 * 60_000)
+    heartbeatSeries(5 * 60_000)
+
+    const container = await renderTree()
+
+    const dot = statusDot(sessionNode(container, 's1'))
+    expect(dot).not.toBeNull()
+    expect(dot!.classList.contains('bg-status-info')).toBe(true)
+    expect(dot!.classList.contains('animate-notification-blink')).toBe(true)
+    // Подпись для скринридера — «идёт стрим», а не «ждёт действия».
+    expect(dot!.getAttribute('aria-label')).toBe('Streaming')
+  })
+
+  it('регресс: событий хода нет 3 минуты — точки нет, даже если ход в сторе `streaming`', async () => {
+    setSessions([session('s1', { activity: { type: 'busy', turnId: 't1' } })])
+    setTurn(5 * 60_000)
+    // Тишина больше порога (3 минуты > `STALE_TURN_SILENCE_MS`) — heartbeat'ов нет.
+    lastTurnEventAtBySession.set('s1', Date.now() - 3 * 60_000)
+    lastEventAtBySession.set('s1', Date.now())
+
+    const container = await renderTree()
+
+    expect(statusDot(sessionNode(container, 's1'))).toBeNull()
+  })
+})
