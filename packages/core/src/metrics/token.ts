@@ -56,7 +56,8 @@ export function metricsTokenDescriptor(dataDir: string): InstanceSecretDescripto
   return {
     name: 'metrics-token',
     filePath: metricsTokenPath(dataDir),
-    description: 'Bearer-токен GET /metrics (ADR-094)',
+    // Пользовательская строка: без внутренних номеров решений (ADR-094).
+    description: 'Bearer-токен доступа к GET /metrics',
     kind: 'token',
     envKey: 'SYNTH_METRICS_TOKEN',
   };

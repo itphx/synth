@@ -516,6 +516,8 @@ export class WebhookStore implements WebhookRepository, WebhookSecretRefWriter {
       id: record.id,
       label: record.label ?? '',
       hasSecretRef: isWebhookSecretRef(record.secretRef),
+      // id записи vault (не секрет) — для обратного индекса ссылок.
+      ...(isWebhookSecretRef(record.secretRef) ? { secretId: record.secretRef.secretId } : {}),
       hasLegacySecret: typeof record.secret === 'string' && record.secret.trim() !== '',
     }));
   }

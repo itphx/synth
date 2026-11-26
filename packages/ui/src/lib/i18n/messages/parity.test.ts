@@ -115,3 +115,20 @@ describe('capability-ключи админки «Агенты»', () => {
     expect(missing, `нет переводов: ${missing.join(', ')}`).toEqual([])
   })
 })
+
+/**
+ * Номера архитектурных решений живут в коде и документации, а не в интерфейсе:
+ * пользователь не должен видеть «ADR-N» ни в подписи поля, ни в подсказке.
+ * Проверяется именно пользовательский текст — значения словарей.
+ */
+describe('UI-словари без номеров решений', () => {
+  it('ни одно значение ru/en не содержит «ADR-<номер>»', () => {
+    const offenders = [
+      ...Object.entries(ru).map(([key, value]) => ['ru', key, value] as const),
+      ...Object.entries(en).map(([key, value]) => ['en', key, value] as const),
+    ]
+      .filter(([, , value]) => /ADR-\d/.test(value))
+      .map(([locale, key]) => `${locale}:${key}`)
+    expect(offenders, `номера ADR в UI-строках: ${offenders.join(', ')}`).toEqual([])
+  })
+})

@@ -2640,10 +2640,15 @@ export type {
 } from './server/session-secrets-guard.js';
 // PROP-145 (закрытие долга фазы 4b): обратный индекс «сессия → ссылки на vault»
 // (`Session.obfuscationRefs`, только метаданные) — вход TTL-чистки авто-секретов.
-export { collectSessionSecretRefs, isObfuscationSecretRef } from './security/vault-refs.js';
+export {
+  collectSessionSecretRefs,
+  findSessionsReferencingSecret,
+  isObfuscationSecretRef,
+} from './security/vault-refs.js';
 export type {
   CollectSessionSecretRefsOptions,
   SessionSecretRefHolder,
+  SessionSecretRefMatch,
   SessionSecretRefSource,
 } from './security/vault-refs.js';
 // ADR-091: `synth backup`/`restore` — архив каталога данных с манифестом,

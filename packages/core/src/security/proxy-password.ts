@@ -72,6 +72,19 @@ export function proxyPasswordSecretName(name: string): string {
   return name === 'default' ? 'proxy-password' : `proxy-${name}-password`;
 }
 
+/**
+ * Обратное к {@link proxyPasswordSecretName}: имя профиля по имени записи vault.
+ *
+ * Нужно там, где известна только запись секрета (раздел «Секреты», `refs`), а
+ * человеку показывается имя **профиля** прокси. `null` — запись не пароль прокси
+ * (конвенция имён живёт здесь, а не у потребителей).
+ */
+export function proxyProfileNameFromSecretName(secretName: string): string | null {
+  if (secretName === 'proxy-password') return 'default';
+  const match = /^proxy-(.+)-password$/.exec(secretName);
+  return match?.[1] ? match[1] : null;
+}
+
 /** Описание инстансного секрета пароля прокси (для раздела «Секреты»). */
 export function proxyPasswordDescriptor(
   dataDir: string,
@@ -80,9 +93,10 @@ export function proxyPasswordDescriptor(
   return {
     name: proxyPasswordSecretName(name),
     filePath: proxyProfilePasswordPath(dataDir, name),
+    // Пользовательская строка: без внутренних номеров решений (ADR-099).
     description: name === 'default'
-      ? 'Пароль Basic-аутентификации прокси (профиль default, ADR-099)'
-      : `Пароль Basic-аутентификации прокси (профиль ${name}, ADR-099)`,
+      ? 'Пароль Basic-аутентификации прокси (профиль default)'
+      : `Пароль Basic-аутентификации прокси (профиль ${name})`,
     kind: 'token',
     envKey: proxyProfilePasswordEnv(name),
   };

@@ -23,6 +23,10 @@ import type { ObfuscationSecretRef } from '@itphx/synth-shared';
 /** Минимум сведений о сессии, нужный индексу: ссылки на записи vault. */
 export interface SessionSecretRefHolder {
   obfuscationRefs?: Record<string, ObfuscationSecretRef> | undefined;
+  /** id сессии (для обратного индекса «кто ссылается» — человеку нужен адрес). */
+  id?: string;
+  /** Заголовок сессии (для показа в UI; значения секрета не касается). */
+  title?: string;
 }
 
 /**
@@ -36,11 +40,16 @@ export interface SessionSecretRefHolder {
  * Достаточно любого из методов; оба — лёгкие (без истории).
  */
 export interface SessionSecretRefSource {
-  listSessions?: (
+  /**
+   * Метод-стиль (не свойство-стрелка) сознательно: параметры методов в TS
+   * бивариантны, поэтому `SessionManager.listSessions` (свой типизированный
+   * фильтр) структурно подходит к этому источнику без обёрток/приведений.
+   */
+  listSessions?(
     filter?: unknown,
     options?: { includeArchived?: boolean },
-  ) => Promise<readonly SessionSecretRefHolder[]>;
-  listLight?: () => Promise<readonly SessionSecretRefHolder[]>;
+  ): Promise<readonly SessionSecretRefHolder[]>;
+  listLight?(): Promise<readonly SessionSecretRefHolder[]>;
 }
 
 export interface CollectSessionSecretRefsOptions {
@@ -62,6 +71,46 @@ export function isObfuscationSecretRef(value: unknown): value is ObfuscationSecr
   const ref = value as { scope?: unknown; secretId?: unknown };
   const scopeOk = ref.scope === 'instance' || ref.scope === 'project';
   return scopeOk && typeof ref.secretId === 'string' && ref.secretId.trim() !== '';
+}
+
+/** Сессия, в метаданных которой есть ссылка на конкретную запись vault. */
+export interface SessionSecretRefMatch {
+  /** id сессии (пустой у источника без id — тогда запись всё равно не теряется). */
+  id: string;
+  /** Заголовок сессии (`''`, если его нет). */
+  title: string;
+}
+
+/**
+ * Сессии, ссылающиеся на запись vault ({@link collectSessionSecretRefs}, но в
+ * обратную сторону).
+ *
+ * Используется там, где нужен **список потребителей** секрета, а не только
+ * факт «кто-то ссылается» (`GET /api/v2/secrets/:id/refs`, UI-карточка записи).
+ * Собирается только по метаданным (лёгкий список сессий): истории, вложения и
+ * тулы не читаются, значений секретов в ссылке нет по конструкции.
+ */
+export async function findSessionsReferencingSecret(
+  source: SessionSecretRefSource,
+  secretId: string,
+  opts: CollectSessionSecretRefsOptions = {},
+): Promise<SessionSecretRefMatch[]> {
+  if (secretId.trim() === '') return [];
+  const sessions = await _listSessions(source, opts);
+  const matches: SessionSecretRefMatch[] = [];
+  for (const session of sessions) {
+    const refs = session?.obfuscationRefs;
+    if (!refs || typeof refs !== 'object') continue;
+    const hit = Object.values(refs).some(
+      (ref) => isObfuscationSecretRef(ref) && ref.secretId === secretId,
+    );
+    if (!hit) continue;
+    const id = (session.id ?? '').trim();
+    // Без id сессию нельзя адресовать, но и «ссылки нет» утверждать нельзя:
+    // отдаём запись, чтобы удаление не прошло молча.
+    matches.push({ id, title: (session.title ?? '').trim() });
+  }
+  return matches;
 }
 
 /**

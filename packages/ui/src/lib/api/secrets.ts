@@ -27,18 +27,46 @@ export interface SecretsPage {
   next_offset: number | null
 }
 
+/** Вид потребителя, ссылающегося на секрет (`GET /secrets/:id/refs`). */
+export type VaultSecretRefKind =
+  | 'mcp'
+  | 'provider'
+  | 'sshKey'
+  | 'webhook'
+  | 'metrics'
+  | 'plugin'
+  | 'proxy'
+  | 'session'
+
 /**
  * Ссылка потребителя на секрет (PROP-145 «Ссылки из потребителей»).
  *
- * На шаге 2b источник ссылок один — реестр MCP (`kind: 'mcp'`); поле
- * расширяемое (провайдеры/вебхуки — следующие фазы).
+ * Сервер перечисляет **все** группы потребителей (`kind`), каждая — своими
+ * полями подписи: MCP-сервер/провайдер/SSH-ключ/метрики/плагин — `name`,
+ * вебхук — `label`, профиль прокси — `profile`, сессия — `id` и `title`
+ * (в UI сессии не перечисляются: показывается только их количество).
+ *
+ * Форма **расширяемая и необязательная по подписи**: старый сервер отдаёт только
+ * `mcp`, новый добавляет группы. Поэтому поля подписи опциональны, а разбор
+ * (`lib/vault/secretRefs.ts`) читает первое непустое из алиасов и не падает на
+ * неизвестном виде. Значений секретов в ссылках нет и быть не может.
  */
 export interface VaultSecretRef {
-  kind: 'mcp'
-  name: string
+  kind: VaultSecretRefKind
+  /** Имя ресурса-потребителя (MCP-сервер, провайдер, SSH-ключ, метрики, плагин). */
+  name?: string
+  /** Метка подписки webhooks (`kind: 'webhook'`). */
+  label?: string
+  /** Имя профиля прокси (`kind: 'proxy'`). */
+  profile?: string
+  /** Заголовок сессии (`kind: 'session'`; в UI сессии не перечисляются). */
+  title?: string
+  /** Адрес ресурса-потребителя (SSH-ключ, подписка webhook, сессия) — не секрет. */
+  id?: string
   /** Скоуп потребителя: `null` — instance-запись, иначе `projectId` (PROP-146). */
-  scopeId: string | null
-  origin: string
+  scopeId?: string | null
+  /** Источник записи (`instance`/`project`). */
+  origin?: string
 }
 
 /** Сводка для вкладки «Управление» (`GET /secrets/status`). */
@@ -180,12 +208,13 @@ export const secretsApi = {
     })
   },
 
-  /** `GET /secrets/:id/refs` — кто ссылается (MCP-реестр). */
+  /** `GET /secrets/:id/refs` — кто ссылается (MCP, провайдеры, ключи, вебхуки, …). */
   async getSecretRefs(ref: VaultSecretScopeRef, id: string): Promise<VaultSecretRef[]> {
-    const response = await fetchJSON<{ refs: VaultSecretRef[] }>(
+    const response = await fetchJSON<{ refs?: VaultSecretRef[] }>(
       `${BASE_URL}/secrets/${encodeURIComponent(id)}/refs?${secretsScopeQuery(ref)}`,
     )
-    return response.refs
+    // Ответ без `refs` (старый/урезанный сервер) — пустой список, а не падение.
+    return Array.isArray(response.refs) ? response.refs : []
   },
 
   /** `GET /secrets/status` — счётчики, источник мастер-ключа и проверка doctor. */

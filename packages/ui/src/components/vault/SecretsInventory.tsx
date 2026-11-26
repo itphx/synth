@@ -7,17 +7,12 @@ import {
 import { useI18n } from '@/lib/i18n'
 import {
   EMPTY_INVENTORY_FILTERS,
-  SECRET_CONSUMER_KINDS,
-  buildConsumerGroups,
   isAutoCapturedSecret,
   matchesInventoryFilters,
   summarizeInventory,
   type InventoryFilters,
   type InventoryKindFilter,
   type InventoryScopeFilter,
-  type SecretConsumerGroup,
-  type SecretConsumerKind,
-  type SecretConsumerRow,
 } from '@/lib/vault/inventory'
 import {
   EMPTY_INVENTORY_DATA,
@@ -34,7 +29,7 @@ const FILTER_SELECT_CLASS =
 export interface SecretsInventoryProps {
   /**
    * Метаданные инстанс-скоупа (уже прочитаны разделом «Секреты»; `null` — ещё
-   * нет). По ним считаются пометки «материал в vault» и сводка.
+   * нет). По ним считается сводка и строится список записей.
    */
   instanceItems: VaultSecretMeta[] | null
   /** Право читать `GET /maintenance/doctor` (только `ADMIN`). */
@@ -51,13 +46,16 @@ export interface SecretsInventoryProps {
  * - клиентские фильтры по виду/скоупу и «только авто» (по уже загруженным
  *   метаданным — серверную фильтрацию не дублируем);
  * - сводку: всего, по скоупам, авто-записей и разбивку по видам;
- * - строки-ссылки «где используется»: MCP-серверы (ссылки `auth`/`envSecrets`),
- *   SSH-ключи, провайдеры с ключом в vault, webhooks, метрики/плагин;
+ * - список записей обоих скоупов (имя, вид, скоуп);
  * - предупреждение doctor `secrets-inventory` (`warn`) с перечнем «должны
  *   переехать» и подсказкой `synth doctor --fix`.
  *
+ * Ссылок потребителей здесь нет: «Используется в» показывает карточка
+ * конкретного секрета (`SecretCard`, `GET /secrets/:id/refs`) — там ссылка стоит
+ * рядом с записью, к которой относится, и не отрывается от неё отдельным блоком.
+ *
  * **Значений секретов здесь нет ни в одном виде** — ни в разметке, ни в
- * подписях: только имена, виды, скоупы и факт покрытия vault.
+ * подписях: только имена, виды и скоупы.
  *
  * Деградация — норма: источник, недоступный роли или упавший, не роняет блок;
  * он показывает доступное и перечисляет, что прочитать не удалось.
@@ -74,7 +72,7 @@ export function SecretsInventory({
   const [data, setData] = useState<SecretsInventoryData>(EMPTY_INVENTORY_DATA)
   const [loading, setLoading] = useState(true)
 
-  // Чтение инвентаря: проектные записи + потребители + предупреждение doctor.
+  // Чтение инвентаря: проектные записи + предупреждение doctor.
   // Загрузка не бросает (`loadSecretsInventory` глотает отказы источников), а
   // отменённый эффект не пишет состояние — иначе поздний ответ перебил бы новый.
   useEffect(() => {
@@ -102,46 +100,6 @@ export function SecretsInventory({
     [allItems, filters],
   )
 
-  // Пометки «материал в vault»: имена записей — инстанс-скоуп (SSH-ключи,
-  // подписки webhooks, ключи провайдеров и токены инстанса), id — оба скоупа
-  // (MCP-ссылка адресует запись по id, в том числе проектную).
-  const vaultNames = useMemo(
-    () =>
-      new Set(
-        (instanceItems ?? [])
-          .filter((item) => item.scope === 'instance')
-          .map((item) => item.name),
-      ),
-    [instanceItems],
-  )
-  const vaultSecretIds = useMemo(() => new Set(allItems.map((item) => item.id)), [allItems])
-
-  const consumerGroups = useMemo(
-    () =>
-      buildConsumerGroups({
-        vaultNames,
-        vaultSecretIds,
-        ...(data.sources.sshKeys !== undefined ? { sshKeys: data.sources.sshKeys } : {}),
-        ...(data.sources.providers !== undefined ? { providers: data.sources.providers } : {}),
-        ...(data.sources.mcp !== undefined ? { mcp: data.sources.mcp } : {}),
-        ...(data.sources.webhooks !== undefined ? { webhooks: data.sources.webhooks } : {}),
-        ...(data.sources.metricsToken !== undefined
-          ? { metricsToken: data.sources.metricsToken }
-          : {}),
-      }),
-    [vaultNames, vaultSecretIds, data.sources],
-  )
-
-  /** Источники, которые прочитать не удалось (роль/ошибка) — блок деградирует. */
-  const unavailable = useMemo(() => {
-    const missing: SecretConsumerKind[] = []
-    if (data.sources.mcp === undefined) missing.push('mcp')
-    if (data.sources.sshKeys === undefined) missing.push('sshKey')
-    if (data.sources.providers === undefined) missing.push('provider')
-    if (data.sources.webhooks === undefined) missing.push('webhook')
-    return missing
-  }, [data.sources])
-
   const filtersActive =
     filters.kind !== 'all' || filters.scope !== 'all' || filters.autoOnly
 
@@ -152,59 +110,6 @@ export function SecretsInventory({
       ? t('secrets.inventory.projectScope', { name })
       : t('secrets.filter.scope.project')
   }
-
-  const tagLabel = (row: SecretConsumerRow): string => {
-    const parts: string[] = []
-    if (row.tags && row.tags.length > 0) parts.push(row.tags.join(' · '))
-    if (row.envRefs !== undefined && row.envRefs > 0) {
-      parts.push(t('secrets.inventory.envRefs', { count: row.envRefs }))
-    }
-    if (row.tokenSource !== undefined) {
-      parts.push(
-        t('secrets.inventory.tokenSourceLabel', {
-          source: t(`secrets.inventory.tokenSource.${row.tokenSource}`),
-        }),
-      )
-    }
-    return parts.join(' · ')
-  }
-
-  const renderGroup = (group: SecretConsumerGroup) => (
-    <div
-      className="space-y-1 min-w-0"
-      data-testid={`${testIdPrefix}-consumer-${group.kind}`}
-      key={group.kind}
-    >
-      <p className="text-[0.625rem] font-medium uppercase tracking-wide text-muted-foreground/70">
-        {t(`secrets.inventory.consumer.${group.kind}`)} ({group.rows.length})
-      </p>
-      <ul className="flex min-w-0 flex-col gap-0.5">
-        {group.rows.map((row) => {
-          const detail = tagLabel(row)
-          return (
-            <li
-              key={row.id}
-              data-testid={`${testIdPrefix}-consumer-${group.kind}-${row.id}`}
-              className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[0.6875rem]"
-            >
-              <span className="min-w-0 break-words text-foreground">{row.name}</span>
-              {detail && <span className="min-w-0 break-words text-muted-foreground">{detail}</span>}
-              <span
-                className={
-                  row.inVault
-                    ? 'shrink-0 rounded bg-status-success/15 px-1.5 text-[0.625rem] text-status-success'
-                    : 'shrink-0 rounded bg-status-warning/15 px-1.5 text-[0.625rem] text-status-warning'
-                }
-                data-testid={`${testIdPrefix}-consumer-${group.kind}-${row.id}-vault`}
-              >
-                {row.inVault ? t('secrets.inventory.inVault') : t('secrets.inventory.notInVault')}
-              </span>
-            </li>
-          )
-        })}
-      </ul>
-    </div>
-  )
 
   return (
     <div className="space-y-3 min-w-0" data-testid={testIdPrefix}>
@@ -382,41 +287,6 @@ export function SecretsInventory({
           ))}
         </ul>
       )}
-
-      {/* «Где используется»: строки-ссылки на связанные ресурсы, без значений. */}
-      <div className="space-y-1.5 min-w-0" data-testid={`${testIdPrefix}-consumers`}>
-        <p className="text-sm font-medium text-foreground">{t('secrets.inventory.consumersTitle')}</p>
-        <p className="text-[0.6875rem] text-muted-foreground min-w-0 break-words">
-          {t('secrets.inventory.consumersHint')}
-        </p>
-
-        {consumerGroups.length === 0 && (
-          <p
-            className="text-[0.6875rem] text-muted-foreground min-w-0 break-words"
-            data-testid={`${testIdPrefix}-consumers-empty`}
-          >
-            {t('secrets.inventory.consumersEmpty')}
-          </p>
-        )}
-
-        {SECRET_CONSUMER_KINDS.map((kind) => {
-          const group = consumerGroups.find((entry) => entry.kind === kind)
-          return group ? renderGroup(group) : null
-        })}
-
-        {unavailable.length > 0 && (
-          <p
-            className="text-[0.6875rem] text-muted-foreground/80 min-w-0 break-words"
-            data-testid={`${testIdPrefix}-consumers-unavailable`}
-          >
-            {t('secrets.inventory.consumersUnavailable', {
-              sources: unavailable
-                .map((kind) => t(`secrets.inventory.consumer.${kind}`))
-                .join(', '),
-            })}
-          </p>
-        )}
-      </div>
     </div>
   )
 }

@@ -24,7 +24,9 @@ import {
   createMemoryStorage,
   resolveMasterKey,
 } from '../../index.js';
+import type { ProviderConfig } from '@itphx/synth-shared';
 import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
+import type { WebhookSecretRefWriter } from '../../storage/ports/webhook-repository.js';
 import { createSecretsRoutes } from './secrets.js';
 
 interface MockUser {
@@ -684,6 +686,197 @@ describe('Secrets API (PROP-145 шаг 2b)', () => {
 
     // Ссылку убрали — секрет удаляется.
     await registry.remove(entry.id);
+    expect((await req(app, `/api/v2/secrets/${meta.id}?scope=instance`, { method: 'DELETE' })).status)
+      .toBe(204);
+  });
+
+  // -------------------------------------------------------------------------
+  // PROP-145 «Ссылки из потребителей»: все виды потребителей, а не только MCP
+  // -------------------------------------------------------------------------
+
+  /** Стаб конфигов провайдеров (`providers/*.json`): только `name`/`apiKeyRef`. */
+  const providersWith = (secretId: string, name = 'openai'): {
+    list: () => Promise<ProviderConfig[]>;
+  } => ({
+    list: async () => [
+      { name, type: 'openai', apiKeyRef: { secretId, scope: 'instance' } } as ProviderConfig,
+    ],
+  });
+
+  it('refs: провайдер, SSH-ключ, вебхук, metrics/plugin/proxy и сессии', async () => {
+    const storage = createMemoryStorage();
+
+    // 1. Провайдер: ссылка — `ProviderConfig.apiKeyRef.secretId`.
+    const providerSecret = await storage.secrets.create({
+      name: 'openai-key',
+      scope: 'instance',
+      kind: 'token',
+      value: SECRET_VALUE,
+      createdBy: 'local',
+    });
+    const storeApp = makeApp(storage.secrets, {
+      sshKeys: storage.sshKeys,
+      webhooks: storage.webhooks,
+      providers: providersWith(providerSecret.id),
+    });
+    const providerRes = await req(
+      storeApp,
+      `/api/v2/secrets/${providerSecret.id}/refs?scope=instance`,
+    );
+    expect(providerRes.status).toBe(200);
+    const providerText = await providerRes.text();
+    expect(providerText).not.toContain(SECRET_VALUE);
+    expect(JSON.parse(providerText)).toEqual({
+      refs: [{ kind: 'provider', name: 'openai', scopeId: null, origin: 'instance' }],
+      total: 1,
+    });
+    // Удаление секрета, на который ссылается провайдер, — 409.
+    const providerBlocked = await req(
+      storeApp,
+      `/api/v2/secrets/${providerSecret.id}?scope=instance`,
+      { method: 'DELETE' },
+    );
+    expect(providerBlocked.status).toBe(409);
+    expect((await providerBlocked.json() as { error: { code: string } }).error.code)
+      .toBe('SECRET_IN_USE');
+
+    // 2. SSH-ключ: материал ключа — в vault, в записи только `secretRef`.
+    const key = await storage.sshKeys.create({
+      name: 'deploy-key',
+      privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nAAA\n-----END OPENSSH PRIVATE KEY-----',
+    });
+    const keySecretId = (await storage.sshKeys.listRaw())
+      .find((item) => item.id === key.id)?.secretRef?.secretId;
+    expect(keySecretId).toBeTruthy();
+    const keyRes = await req(
+      storeApp,
+      `/api/v2/secrets/${keySecretId}/refs?scope=instance`,
+    );
+    expect(keyRes.status).toBe(200);
+    const keyBody = await keyRes.json() as { refs: unknown[]; total: number };
+    expect(keyBody.refs).toEqual([
+      { kind: 'sshKey', name: 'deploy-key', id: key.id, scopeId: null, origin: 'instance' },
+    ]);
+    expect(keyBody.total).toBe(1);
+    // Материал ключа в ответ не попадает.
+    expect(JSON.stringify(keyBody)).not.toContain('BEGIN OPENSSH PRIVATE KEY');
+    const keyBlocked = await req(storeApp, `/api/v2/secrets/${keySecretId}?scope=instance`, {
+      method: 'DELETE',
+    });
+    expect(keyBlocked.status).toBe(409);
+
+    // 3. Вебхук: signing-секрет — в vault, в подписке только `secretRef`.
+    const hook = await storage.webhooks.create(
+      { label: 'deploy-hook', url: 'https://example.com/hooks' },
+      'local',
+    );
+    const hookWriter = storage.webhooks as unknown as WebhookSecretRefWriter;
+    const hookSecretId = (await hookWriter.listSecretPlacements())
+      .find((item) => item.id === hook.id)?.secretId;
+    expect(hookSecretId).toBeTruthy();
+    const hookRes = await req(
+      storeApp,
+      `/api/v2/secrets/${hookSecretId}/refs?scope=instance`,
+    );
+    expect(hookRes.status).toBe(200);
+    const hookText = await hookRes.text();
+    // Значение signing-секрета не утекло в ответ.
+    expect(hookText).not.toContain(hook.secret);
+    expect((JSON.parse(hookText) as { refs: unknown[] }).refs).toEqual([
+      { kind: 'webhook', label: 'deploy-hook', id: hook.id, scopeId: null, origin: 'instance' },
+    ]);
+    const hookBlocked = await req(storeApp, `/api/v2/secrets/${hookSecretId}?scope=instance`, {
+      method: 'DELETE',
+    });
+    expect(hookBlocked.status).toBe(409);
+
+    // 4. Системные записи: потребитель известен по конвенции имени.
+    const nameApp = storeApp;
+    for (const [name, expected] of [
+      ['metrics-token', { kind: 'metrics', name: 'metrics-token', scopeId: null, origin: 'instance' }],
+      ['plugin-token', { kind: 'plugin', name: 'plugin-token', scopeId: null, origin: 'instance' }],
+      ['proxy-password', { kind: 'proxy', profile: 'default', scopeId: null, origin: 'instance' }],
+      ['proxy-corp-password', { kind: 'proxy', profile: 'corp', scopeId: null, origin: 'instance' }],
+    ] as const) {
+      const created = await storage.secrets.create({
+        name, scope: 'instance', kind: 'token', value: SECRET_VALUE, createdBy: 'system:instance',
+      });
+      const body = await (await req(
+        nameApp,
+        `/api/v2/secrets/${created.id}/refs?scope=instance`,
+      )).json() as { refs: unknown[]; total: number };
+      expect(body.refs, name).toEqual([expected]);
+      expect(body.total, name).toBe(1);
+      // Потребитель известен — удаление закрыто тем же 409.
+      expect(
+        (await req(nameApp, `/api/v2/secrets/${created.id}?scope=instance`, { method: 'DELETE' })).status,
+        name,
+      ).toBe(409);
+    }
+
+    // 5. Сессии: по ссылке на каждую (`id` + заголовок), без значений.
+    const sessionApp = makeApp(storage.secrets, {
+      sessions: {
+        listLight: async () => [
+          {
+            id: 'sess_1',
+            title: 'Правка конфига CI',
+            obfuscationRefs: { '<<SECRET_1>>': { scope: 'instance', secretId: providerSecret.id } },
+          },
+          {
+            id: 'sess_2',
+            title: 'Ротация ключа',
+            obfuscationRefs: { '<<SECRET_2>>': { scope: 'instance', secretId: providerSecret.id } },
+          },
+          {
+            id: 'sess_3',
+            title: 'Посторонняя сессия',
+            obfuscationRefs: { '<<SECRET_3>>': { scope: 'instance', secretId: 'sec_other' } },
+          },
+        ],
+      },
+    });
+    const sessionRes = await req(
+      sessionApp,
+      `/api/v2/secrets/${providerSecret.id}/refs?scope=instance`,
+    );
+    expect(sessionRes.status).toBe(200);
+    const sessionBody = await sessionRes.json() as {
+      refs: Array<{ kind: string; id?: string; title?: string }>;
+      total: number;
+    };
+    expect(sessionBody.refs.map((ref) => ref.kind)).toEqual(['session', 'session']);
+    expect(sessionBody.refs.map((ref) => ref.id)).toEqual(['sess_1', 'sess_2']);
+    expect(sessionBody.refs.map((ref) => ref.title)).toEqual(['Правка конфига CI', 'Ротация ключа']);
+    expect(sessionBody.total).toBe(2);
+    expect(JSON.stringify(sessionBody)).not.toContain(SECRET_VALUE);
+
+    // Сессия — тоже блокирующая ссылка для удаления.
+    expect(
+      (await req(sessionApp, `/api/v2/secrets/${providerSecret.id}?scope=instance`, { method: 'DELETE' }))
+        .status,
+    ).toBe(409);
+  });
+
+  it('refs: секрет без ссылок → пустой массив и total: 0', async () => {
+    const storage = createMemoryStorage();
+    const app = makeApp(storage.secrets, {
+      sshKeys: storage.sshKeys,
+      webhooks: storage.webhooks,
+      providers: { list: async () => [] },
+      sessions: { listLight: async () => [] },
+    });
+    const meta = await (await postJson(app, '/api/v2/secrets', {
+      name: 'lonely', scope: 'instance', kind: 'token', value: SECRET_VALUE,
+    })).json() as { id: string };
+
+    const res = await req(app, `/api/v2/secrets/${meta.id}/refs?scope=instance`);
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).not.toContain(SECRET_VALUE);
+    expect(JSON.parse(text)).toEqual({ refs: [], total: 0 });
+
+    // Ссылок нет — секрет удаляется.
     expect((await req(app, `/api/v2/secrets/${meta.id}?scope=instance`, { method: 'DELETE' })).status)
       .toBe(204);
   });

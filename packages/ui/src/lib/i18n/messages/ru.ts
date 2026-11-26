@@ -6237,7 +6237,7 @@ export const dict = {
   'settings.help.mcpAdmin.env': 'Переменные окружения stdio-процесса по одной на строку в формате KEY=value; пустые строки игнорируются.',
   'settings.help.mcpAdmin.url': 'Адрес HTTP/SSE-эндпоинта MCP, например http://localhost:8765/mcp.',
   'settings.help.mcpAdmin.auth':
-    'Способ авторизации коннектора: без авторизации, внешний доступ OAuth (ADR-105) или секрет vault (PROP-145: в реестре только ссылка, значение подставляется в рантайме).',
+    'Способ авторизации коннектора: без авторизации, внешний доступ OAuth или секрет vault (в реестре только ссылка, значение подставляется в рантайме).',
   'settings.help.mcpAdmin.authSecret':
     'Секрет vault, значение которого подставляется в заголовки при подключении. Показываются только имя, вид и скоуп записи — значение в UI не появляется (PROP-145).',
   'settings.help.mcpAdmin.masterEnabled': 'Мастер-доступность: выключенный сервер недоступен ни в одном проекте или сессии.',
@@ -7152,7 +7152,16 @@ export const dict = {
   'secrets.refs.title': 'Используется в',
   'secrets.refs.empty': 'Ссылок нет',
   'secrets.refs.deleteBlocked': 'Секрет используется — сначала уберите ссылки',
-  'secrets.refs.kind.mcp': 'MCP',
+  // Подписи групп потребителей: номеров решений и предложений в UI не бывает.
+  'secrets.refs.kind.mcp': 'MCP-сервер',
+  'secrets.refs.kind.provider': 'Провайдер',
+  'secrets.refs.kind.sshKey': 'SSH-ключ',
+  'secrets.refs.kind.webhook': 'Вебхук',
+  'secrets.refs.kind.metrics': 'Метрики',
+  'secrets.refs.kind.plugin': 'Плагины',
+  'secrets.refs.kind.proxy': 'Прокси',
+  'secrets.refs.kind.session': 'Сессии',
+  'secrets.refs.kind.other': 'Прочее',
   'secrets.delete.title': 'Удалить секрет?',
   'secrets.delete.message': 'Секрет «{name}» будет удалён без возможности восстановления.',
   'secrets.manage.statusTitle': 'Состояние хранилища',
@@ -7194,11 +7203,11 @@ export const dict = {
   'secrets.settings.instanceEmpty': 'Секретов инстанса нет',
   'secrets.settings.manageTitle': 'Управление',
   'secrets.settings.manageDescription': 'Состояние хранилища, проверка doctor и ротация мастер-ключа.',
-  // PROP-145 (фаза 5e): инвентарь секретов — оба скоупа, сводка и потребители.
-  // Значений здесь нет: только имена, виды, скоупы и факт наличия материала.
+  // PROP-145 (фаза 5e): инвентарь секретов — оба скоупа и сводка.
+  // Значений здесь нет: только имена, виды и скоупы.
   'secrets.inventory.title': 'Инвентарь',
   'secrets.inventory.settingsDescription':
-    'Все записи vault обоих скоупов: фильтры по виду и скоупу, сводка и связи с потребителями. Значения не показываются — только имена и наличие материала.',
+    'Все записи vault обоих скоупов: фильтры по виду и скоупу, сводка и список записей. Значения не показываются — только имена, виды и скоупы.',
   'secrets.inventory.summary':
     'Всего записей: {total}; инстанс — {instance}, проекты — {project}; авто-захват — {auto}',
   'secrets.inventory.projectScope': 'Проект «{name}»',
@@ -7208,27 +7217,6 @@ export const dict = {
   'secrets.inventory.empty': 'В vault нет записей: секреты не заведены и авто-захват ничего не нашёл',
   'secrets.inventory.filterEmpty':
     'Под фильтры ничего не подходит — измените вид, скоуп или снимите «только авто»',
-  'secrets.inventory.consumersTitle': 'Где используется',
-  'secrets.inventory.consumersHint':
-    'Связанные ресурсы инстанса: у каждой строки видно, лежит ли материал уже в vault. Значения не читаются.',
-  'secrets.inventory.consumersEmpty':
-    'Потребителей нет: секреты ещё не связаны с MCP-серверами, ключами, провайдерами и подписками',
-  'secrets.inventory.consumersUnavailable':
-    'Не удалось прочитать источники: {sources} — показано только доступное',
-  'secrets.inventory.consumer.mcp': 'MCP-серверы',
-  'secrets.inventory.consumer.sshKey': 'SSH-ключи',
-  'secrets.inventory.consumer.provider': 'Провайдеры',
-  'secrets.inventory.consumer.webhook': 'Webhooks',
-  'secrets.inventory.consumer.metrics': 'Метрики',
-  'secrets.inventory.consumer.plugin': 'Плагин',
-  'secrets.inventory.inVault': 'в vault',
-  'secrets.inventory.notInVault': 'не в vault',
-  'secrets.inventory.envRefs':
-    '{count, plural, one {# переменная окружения из vault} few {# переменные окружения из vault} many {# переменных окружения из vault} other {# переменной окружения из vault}}',
-  'secrets.inventory.tokenSourceLabel': 'источник токена: {source}',
-  'secrets.inventory.tokenSource.env': 'переменная окружения',
-  'secrets.inventory.tokenSource.file': 'файл secrets/metrics-token',
-  'secrets.inventory.tokenSource.none': 'не задан',
   'secrets.inventory.doctorWarnTitle': 'Проверка doctor: часть секретов ещё хранится в файлах',
   'secrets.inventory.doctorWarnFix':
     'Перенесите перечисленные секреты в vault (synth doctor --fix) — после переноса предупреждение исчезнет.',

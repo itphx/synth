@@ -4,28 +4,20 @@
 // Источники (все — существующие эндпоинты, новых не заводим):
 // | Источник | Что берём | Кому доступно |
 // |----------|-----------|---------------|
+// | `GET /projects` | метки проектов для скоупа записи | чтение — все |
 // | `GET /secrets?scope=project&project_id=…` | метаданные проектных записей | участник проекта |
-// | `GET /ssh-keys` | имена/способы использования ключей (без материала) | чтение — все |
-// | `GET /providers` | имена провайдеров (ключ — в vault по конвенции) | чтение — все |
-// | `GET /mcp/registry` | ссылки `auth`/`envSecrets` (не значения) | чтение — все |
-// | `GET /webhooks` | метки подписок (без signing-секрета) | чтение — все |
-// | `GET /settings/metrics` | источник токена `/metrics` (`env`/`file`/`none`) | ADMIN |
 // | `GET /maintenance/doctor` | проверка `secrets-inventory` (`warn` → перечень) | ADMIN |
 //
+// Ссылки потребителей («где используется») блок не собирает: их показывает
+// карточка конкретного секрета (`SecretCard`, `GET /secrets/:id/refs`) — там
+// ссылка стоит рядом с записью, к которой относится.
+//
 // Каждый источник читается **независимо**: отказ (роль, сеть, отсутствующий
-// маршрут) не роняет блок — он деградирует (показывает то, что доступно), а UI
-// отмечает недоступные группы. Значения секретов не запрашиваются ни одним
-// вызовом: ответы `/secrets` — метаданные, `/providers` — маска ключа.
+// маршрут) не роняет блок — он деградирует (показывает то, что доступно).
+// Значения секретов не запрашиваются ни одним вызовом: ответ `/secrets` —
+// метаданные.
 import type { VaultSecretMeta } from '@itphx/synth-shared/types'
 import { synthApi } from '@/lib/api/synthApi'
-import type {
-  InventoryConsumerSources,
-  InventoryMcpServer,
-  InventoryProvider,
-  InventorySshKey,
-  InventoryTokenSource,
-  InventoryWebhook,
-} from './inventory'
 
 /**
  * Сколько проектов опрашивается по одному на инвентарь.
@@ -59,11 +51,6 @@ export interface SecretsInventoryData {
   projectsTotal: number
   /** Сколько проектов опрошено (≤ `INVENTORY_PROJECT_LIMIT`). */
   projectsScanned: number
-  /** Потребители секретов; `undefined` — источник недоступен (роль/ошибка). */
-  sources: Pick<
-    InventoryConsumerSources,
-    'sshKeys' | 'providers' | 'mcp' | 'webhooks' | 'metricsToken'
-  >
   /** Предупреждение doctor `secrets-inventory` (`warn`); иначе `null`. */
   doctorWarn: SecretsInventoryDoctorWarning | null
 }
@@ -74,7 +61,6 @@ export const EMPTY_INVENTORY_DATA: SecretsInventoryData = {
   projectNames: {},
   projectsTotal: 0,
   projectsScanned: 0,
-  sources: {},
   doctorWarn: null,
 }
 
@@ -105,74 +91,6 @@ function doctorWarningOf(result: unknown): SecretsInventoryDoctorWarning | null 
   }
 }
 
-/** Ответ `/ssh-keys` → строки инвентаря (без материала: API его не отдаёт). */
-function toSshKeys(value: unknown): InventorySshKey[] {
-  if (!Array.isArray(value)) return []
-  const keys: InventorySshKey[] = []
-  for (const item of value) {
-    const entry = item as { id?: unknown; name?: unknown; usages?: unknown } | null
-    if (typeof entry?.id !== 'string' || typeof entry.name !== 'string') continue
-    const usages = Array.isArray(entry.usages)
-      ? entry.usages.filter((usage): usage is string => typeof usage === 'string')
-      : undefined
-    keys.push({ id: entry.id, name: entry.name, ...(usages ? { usages } : {}) })
-  }
-  return keys
-}
-
-/** Ответ `/providers` → имена провайдеров (ключ и его маска инвентарю не нужны). */
-function toProviders(value: unknown): InventoryProvider[] {
-  const providers = (value as { providers?: unknown } | null | undefined)?.providers
-  if (!Array.isArray(providers)) return []
-  const names: InventoryProvider[] = []
-  for (const item of providers) {
-    const name = (item as { name?: unknown } | null)?.name
-    if (typeof name === 'string' && name !== '') names.push({ name })
-  }
-  return names
-}
-
-/** Ответ `/mcp/registry` → записи в объёме ссылок на секреты. */
-function toMcpServers(value: unknown): InventoryMcpServer[] {
-  const entries = (value as { entries?: unknown } | null | undefined)?.entries
-  if (!Array.isArray(entries)) return []
-  const servers: InventoryMcpServer[] = []
-  for (const item of entries) {
-    const entry = item as
-      | {
-          name?: unknown
-          config?: {
-            auth?: { kind?: string; secretId?: string } | null
-            envSecrets?: Record<string, { secretId?: string } | null> | null
-          } | null
-        }
-      | null
-    if (typeof entry?.name !== 'string' || entry.name === '') continue
-    servers.push({ name: entry.name, config: entry.config ?? null })
-  }
-  return servers
-}
-
-/** Ответ `/webhooks` → подписки (метка + id; signing-секрет API не отдаёт). */
-function toWebhooks(value: unknown): InventoryWebhook[] {
-  const subscriptions = (value as { subscriptions?: unknown } | null | undefined)?.subscriptions
-  if (!Array.isArray(subscriptions)) return []
-  const hooks: InventoryWebhook[] = []
-  for (const item of subscriptions) {
-    const entry = item as { id?: unknown; label?: unknown } | null
-    if (typeof entry?.id !== 'string') continue
-    hooks.push({ id: entry.id, label: typeof entry.label === 'string' ? entry.label : entry.id })
-  }
-  return hooks
-}
-
-/** Источник bearer-токена `/metrics` из `GET /settings/metrics` (значения нет). */
-function toMetricsToken(value: unknown): InventoryTokenSource | undefined {
-  const token = (value as { token?: { source?: unknown } } | null | undefined)?.token
-  const source = token?.source
-  return source === 'env' || source === 'file' || source === 'none' ? source : undefined
-}
-
 /**
  * Читает данные инвентаря одним проходом (все источники — параллельно).
  *
@@ -185,17 +103,10 @@ function toMetricsToken(value: unknown): InventoryTokenSource | undefined {
 export async function loadSecretsInventory(opts: {
   canReadDoctor: boolean
 }): Promise<SecretsInventoryData> {
-  const [projectsValue, sshValue, providersValue, mcpValue, webhooksValue, metricsValue, doctorValue] =
-    await Promise.all([
-      settle(async () => await synthApi.getProjects()),
-      settle(async () => await synthApi.listSshKeys()),
-      settle(async () => await synthApi.getProviders()),
-      settle(async () => await synthApi.getMcpRegistry()),
-      settle(async () => await synthApi.getWebhookSubscriptions()),
-      // `synthApi.get` — runtime-настройки наблюдаемости (`GET /settings/metrics`).
-      settle(async () => await synthApi.get()),
-      opts.canReadDoctor ? settle(async () => await synthApi.getDoctor()) : Promise.resolve(undefined),
-    ])
+  const [projectsValue, doctorValue] = await Promise.all([
+    settle(async () => await synthApi.getProjects()),
+    opts.canReadDoctor ? settle(async () => await synthApi.getDoctor()) : Promise.resolve(undefined),
+  ])
 
   const projects = Array.isArray(projectsValue) ? projectsValue : []
   const scanned = projects.slice(0, INVENTORY_PROJECT_LIMIT)
@@ -220,24 +131,11 @@ export async function loadSecretsInventory(opts: {
     if (page && Array.isArray(page.secrets)) projectItems.push(...page.secrets)
   }
 
-  const sshKeys = sshValue === undefined ? undefined : toSshKeys(sshValue)
-  const providers = providersValue === undefined ? undefined : toProviders(providersValue)
-  const mcp = mcpValue === undefined ? undefined : toMcpServers(mcpValue)
-  const webhooks = webhooksValue === undefined ? undefined : toWebhooks(webhooksValue)
-  const metricsToken = metricsValue === undefined ? undefined : toMetricsToken(metricsValue)
-
   return {
     projectItems,
     projectNames,
     projectsTotal: projects.length,
     projectsScanned: Object.keys(projectNames).length,
-    sources: {
-      ...(sshKeys !== undefined ? { sshKeys } : {}),
-      ...(providers !== undefined ? { providers } : {}),
-      ...(mcp !== undefined ? { mcp } : {}),
-      ...(webhooks !== undefined ? { webhooks } : {}),
-      ...(metricsToken !== undefined ? { metricsToken } : {}),
-    },
     doctorWarn: doctorWarningOf(doctorValue),
   }
 }

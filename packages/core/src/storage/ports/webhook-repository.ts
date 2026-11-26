@@ -45,6 +45,12 @@ export interface WebhookSecretPlacement {
   label: string;
   /** Ссылка на запись vault уже стоит (материал в vault). */
   hasSecretRef: boolean;
+  /**
+   * id записи vault (`sec_…`), если ссылка стоит — метаданные для обратного
+   * индекса ссылок (`GET /api/v2/secrets/:id/refs`) и диагностики. Значения
+   * здесь нет и быть не может: ссылка его не содержит.
+   */
+  secretId?: string;
   /** В записи ещё лежит legacy-секрет (зашифрованный `secret`/`secret_enc`). */
   hasLegacySecret: boolean;
 }

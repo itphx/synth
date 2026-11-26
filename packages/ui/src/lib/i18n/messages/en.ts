@@ -5403,7 +5403,7 @@ export const dict = {
   'settings.help.mcpAdmin.env': 'stdio process environment variables, one KEY=value per line; empty lines are ignored.',
   'settings.help.mcpAdmin.url': 'HTTP/SSE MCP endpoint URL, e.g. http://localhost:8765/mcp.',
   'settings.help.mcpAdmin.auth':
-    'Connector authorization: none, an OAuth external access (ADR-105) or a vault secret (PROP-145: only a reference is stored, the value is injected at runtime).',
+    'Connector authorization: none, an OAuth external access or a vault secret (only a reference is stored, the value is injected at runtime).',
   'settings.help.mcpAdmin.authSecret':
     'Vault secret whose value is injected into headers on connect. Only name, kind and scope are shown — the value never appears in the UI (PROP-145).',
   'settings.help.mcpAdmin.masterEnabled': 'Master availability: a disabled server is unavailable in every project and session.',
@@ -6365,7 +6365,16 @@ export const dict = {
   'secrets.refs.title': 'Used in',
   'secrets.refs.empty': 'No references',
   'secrets.refs.deleteBlocked': 'The secret is in use — remove the references first',
-  'secrets.refs.kind.mcp': 'MCP',
+  // Consumer group labels: decision/proposal numbers never appear in the UI.
+  'secrets.refs.kind.mcp': 'MCP server',
+  'secrets.refs.kind.provider': 'Provider',
+  'secrets.refs.kind.sshKey': 'SSH key',
+  'secrets.refs.kind.webhook': 'Webhook',
+  'secrets.refs.kind.metrics': 'Metrics',
+  'secrets.refs.kind.plugin': 'Plugins',
+  'secrets.refs.kind.proxy': 'Proxy',
+  'secrets.refs.kind.session': 'Sessions',
+  'secrets.refs.kind.other': 'Other',
   'secrets.delete.title': 'Delete secret?',
   'secrets.delete.message': 'Secret "{name}" will be deleted irreversibly.',
   'secrets.manage.statusTitle': 'Storage state',
@@ -6409,7 +6418,7 @@ export const dict = {
   'secrets.settings.manageDescription': 'Storage state, doctor check and master key rotation.',
   'secrets.inventory.title': 'Inventory',
   'secrets.inventory.settingsDescription':
-    'Every vault record of both scopes: kind and scope filters, a summary and consumer links. Values are never shown — only names and whether the material is present.',
+    'Every vault record of both scopes: kind and scope filters, a summary and the record list. Values are never shown — only names, kinds and scopes.',
   'secrets.inventory.summary':
     'Records: {total}; instance — {instance}, projects — {project}; auto-captured — {auto}',
   'secrets.inventory.projectScope': 'Project "{name}"',
@@ -6420,27 +6429,6 @@ export const dict = {
     'The vault has no records: no secrets were created and auto-capture found nothing',
   'secrets.inventory.filterEmpty':
     'Nothing matches the filters — change the kind or scope, or clear "auto-captured only"',
-  'secrets.inventory.consumersTitle': 'Where it is used',
-  'secrets.inventory.consumersHint':
-    'Related instance resources: each row shows whether the material already lives in the vault. Values are never read.',
-  'secrets.inventory.consumersEmpty':
-    'No consumers: the secrets are not linked to MCP servers, keys, providers or subscriptions yet',
-  'secrets.inventory.consumersUnavailable':
-    'Failed to read the sources: {sources} — only what is available is shown',
-  'secrets.inventory.consumer.mcp': 'MCP servers',
-  'secrets.inventory.consumer.sshKey': 'SSH keys',
-  'secrets.inventory.consumer.provider': 'Providers',
-  'secrets.inventory.consumer.webhook': 'Webhooks',
-  'secrets.inventory.consumer.metrics': 'Metrics',
-  'secrets.inventory.consumer.plugin': 'Plugin',
-  'secrets.inventory.inVault': 'in vault',
-  'secrets.inventory.notInVault': 'not in vault',
-  'secrets.inventory.envRefs':
-    '{count, plural, one {# env var from the vault} other {# env vars from the vault}}',
-  'secrets.inventory.tokenSourceLabel': 'token source: {source}',
-  'secrets.inventory.tokenSource.env': 'environment variable',
-  'secrets.inventory.tokenSource.file': 'secrets/metrics-token file',
-  'secrets.inventory.tokenSource.none': 'not set',
   'secrets.inventory.doctorWarnTitle': 'Doctor check: some secrets still live in files',
   'secrets.inventory.doctorWarnFix':
     'Move the listed secrets into the vault (synth doctor --fix) — the warning disappears once they are migrated.',

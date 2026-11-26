@@ -1468,8 +1468,14 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     secrets: deps.storageContext.secrets,
     projectStore,
     options: {
-      // Ссылки из потребителей на шаге 2b — только реестр MCP.
+      // Ссылки из потребителей: реестр MCP, конфиги провайдеров, SSH-ключи,
+      // подписки webhooks, системные записи по имени и ссылки сессий
+      // (`obfuscationRefs`). Значения секретов не читаются.
       mcpRegistry: mcpRegistryStore,
+      sshKeys: deps.storageContext.sshKeys,
+      webhooks: deps.storageContext.webhooks,
+      providers: providerStore,
+      sessions: sessionManager,
       securityAudit,
       // Каталог данных и эффективный ключ — ротация мастер-ключа и `status`.
       dataDir,

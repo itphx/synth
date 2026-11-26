@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 // ВАЖНО: рантайм-значение берём из подпути `types`, а не из барреля пакета.
 // Баррель `@itphx/synth-shared` реэкспортирует `./config` (а тот — `defaults.ts`
 // с `os.cpus()` при инициализации): в браузерном бандле это валило модалку
@@ -16,6 +16,7 @@ import {
   type SecretFormValues,
   type SecretValuePayload,
 } from '@/lib/vault/secretValidation'
+import { buildSecretRefLines, secretRefLineValue } from '@/lib/vault/secretRefs'
 import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -74,6 +75,12 @@ export function SecretCard({
   const [revealGeneration, setRevealGeneration] = useState(0)
 
   const inUse = refs.length > 0
+  /**
+   * Строки «Используется в» — по группам потребителей (MCP, провайдер, ключ,
+   * вебхук, метрики, плагин, прокси, сессии). Разбор терпимый: неизвестный вид и
+   * ответ старого сервера (только `mcp`) не роняют карточку.
+   */
+  const refLines = useMemo(() => buildSecretRefLines(refs), [refs])
   /**
    * PROP-145 (фаза 4b): запись создана **авто-захватом** обфускации, а не
    * человеком. Помечаем бейджем и подсказкой: такую запись можно спокойно
@@ -265,7 +272,7 @@ export function SecretCard({
         </p>
       )}
 
-      {/* «Используется в»: ссылки потребителей (на шаге 2b — реестр MCP). */}
+      {/* «Используется в»: потребители по группам (MCP, провайдер, ключ, …). */}
       <div
         className="space-y-0.5 min-w-0"
         data-testid={`${testIdPrefix}-${secret.name}-refs`}
@@ -275,13 +282,13 @@ export function SecretCard({
         </span>
         {inUse ? (
           <ul className="flex min-w-0 flex-col gap-0.5">
-            {refs.map((ref) => (
+            {refLines.map((line) => (
               <li
-                key={`${ref.kind}:${ref.name}:${ref.scopeId ?? ''}`}
+                key={line.kind}
+                data-testid={`${testIdPrefix}-${secret.name}-refs-${line.kind}`}
                 className="min-w-0 break-words text-[0.6875rem] text-foreground"
               >
-                {t(`secrets.refs.kind.${ref.kind}`)}: {ref.name}
-                {ref.scopeId ? ` · ${ref.scopeId}` : ''}
+                {t(`secrets.refs.kind.${line.kind}`)}: {secretRefLineValue(line)}
               </li>
             ))}
           </ul>

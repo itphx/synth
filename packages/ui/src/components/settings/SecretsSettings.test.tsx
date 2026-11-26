@@ -29,6 +29,8 @@ const mocks = vi.hoisted(() => ({
   rotateMasterKey: vi.fn(),
   notify: vi.fn(),
   // PROP-145 (фаза 5e): источники блока «Инвентарь» — только чтение метаданных.
+  // Реестры потребителей (MCP/SSH/провайдеры/вебхуки/метрики) инвентарь больше
+  // не читает — они остаются в моках, чтобы тесты доказывали отсутствие вызовов.
   getProjects: vi.fn(),
   listSshKeys: vi.fn(),
   getProviders: vi.fn(),
@@ -417,10 +419,10 @@ describe('SecretsSettings — одна страница без вкладок (P
  * PROP-145 (фаза 5e): блок «Инвентарь» раздела «Секреты».
  *
  * Контракт блока: он показывает **оба** скоупа (инстанс и доступные проекты),
- * фильтрует их клиентски (вид/скоуп/«только авто»), считает сводку, перечисляет
- * потребителей секретов («где используется») и показывает предупреждение doctor
- * `secrets-inventory`. Значений секретов в блоке нет, а недоступный источник
- * (роль/ошибка) деградирует блок, а не роняет его.
+ * фильтрует их клиентски (вид/скоуп/«только авто»), считает сводку и
+ * показывает предупреждение doctor `secrets-inventory`. Ссылок потребителей
+ * здесь нет — их показывает карточка секрета. Значений секретов в блоке нет, а
+ * недоступный источник (роль/ошибка) деградирует блок, а не роняет его.
  */
 describe('SecretsSettings — инвентарь секретов (PROP-145 фаза 5e)', () => {
   const PREFIX = 'secrets-settings-inventory'
@@ -428,7 +430,7 @@ describe('SecretsSettings — инвентарь секретов (PROP-145 фа
     container.querySelector(`[data-testid="${PREFIX}-${testId}"]`)
   const text = (container: HTMLElement, testId: string) => q(container, testId)?.textContent ?? ''
 
-  it('блок рендерится: сводка, записи обоих скоупов и «где используется»', async () => {
+  it('блок рендерится: сводка и записи обоих скоупов, без «Где используется»', async () => {
     const container = await renderSettings()
 
     // Секция на странице — рядом с секретами инстанса и «Управлением».
@@ -454,29 +456,21 @@ describe('SecretsSettings — инвентарь секретов (PROP-145 фа
       formatMessage(enDict, 'secrets.inventory.projectScope', { name: 'Alpha' }, 'en'),
     )
 
-    // Потребители: покрытие выводится из имён/id записей, а не из значений.
-    const ssh = q(container, 'consumer-sshKey-sshKey:k1')!
-    expect(ssh.textContent).toContain('deploy')
-    expect(ssh.textContent).toContain(enDict['secrets.inventory.inVault'])
-    const mcp = q(container, 'consumer-mcp-mcp:registry-main')!
-    expect(mcp.textContent).toContain('registry-main')
-    // Ссылка MCP адресует запись `sec_mcp`, которой в vault нет.
-    expect(mcp.textContent).toContain(enDict['secrets.inventory.notInVault'])
-    expect(text(container, 'consumer-provider-provider:openrouter')).toContain('openrouter')
-    expect(text(container, 'consumer-webhook-webhook:wh1')).toContain('CI')
+    // Секции «Где используется» в инвентаре больше нет: потребителей показывает
+    // карточка секрета, а не общий блок.
+    const section = container.querySelector('[data-settings-section="secrets-inventory"]')!
+    expect(section.textContent).not.toContain(enDict['secrets.refs.title'])
+    expect(section.querySelector('[data-testid$="-consumers"]')).toBeNull()
+    expect(section.querySelector('[data-testid*="consumer-"]')).toBeNull()
 
-    // Метрики: источник токена из `/settings/metrics` (значения нет).
-    expect(text(container, 'consumer-metrics-metrics')).toContain(
-      formatMessage(
-        enDict,
-        'secrets.inventory.tokenSourceLabel',
-        { source: enDict['secrets.inventory.tokenSource.none'] },
-        'en',
-      ),
-    )
+    // Источники потребителей инвентарь больше не читает — лишних запросов нет.
+    expect(mocks.listSshKeys).not.toHaveBeenCalled()
+    expect(mocks.getProviders).not.toHaveBeenCalled()
+    expect(mocks.getMcpRegistry).not.toHaveBeenCalled()
+    expect(mocks.getWebhookSubscriptions).not.toHaveBeenCalled()
+    expect(mocks.get).not.toHaveBeenCalled()
 
-    // Все источники доступны — строки «не удалось прочитать» нет, warn нет.
-    expect(q(container, 'consumers-unavailable')).toBeNull()
+    // Все источники доступны — warn нет.
     expect(q(container, 'doctor-warn')).toBeNull()
   })
 
@@ -561,8 +555,9 @@ describe('SecretsSettings — инвентарь секретов (PROP-145 фа
 
     expect(mocks.getDoctor).not.toHaveBeenCalled()
     expect(q(container, 'doctor-warn')).toBeNull()
-    // Инвентарь при этом работает: потребители и записи инстанса на месте.
-    expect(q(container, 'consumer-mcp-mcp:registry-main')).toBeTruthy()
+    // Инвентарь при этом работает: сводка и записи на месте.
+    expect(q(container, 'summary')).toBeTruthy()
+    expect(q(container, 'item-gitverse')).toBeTruthy()
   })
 
   it('значений секретов в блоке нет — даже если сервер прислал их в ответе', async () => {
@@ -580,26 +575,21 @@ describe('SecretsSettings — инвентарь секретов (PROP-145 фа
     // Маски в инвентаре тоже нет: там только имена, виды и скоупы.
     expect(section.innerHTML).not.toContain('mask:0123456789abcdef')
     expect(container.innerHTML).not.toContain(SECRET_VALUE)
+    // Номеров решений в интерфейсе нет (они живут в коде и документации).
+    expect(container.innerHTML).not.toMatch(/ADR-\d/)
   })
 
-  it('недоступный источник не роняет блок: MCP-реестр отказал', async () => {
+  it('отказы реестров-потребителей инвентарь не ломают: он их не читает', async () => {
     mocks.getMcpRegistry.mockRejectedValue(new Error('403 forbidden'))
+    mocks.listSshKeys.mockRejectedValue(new Error('403 forbidden'))
     const container = await renderSettings()
 
     // Блок жив: сводка и записи на месте.
     expect(q(container, 'summary')).toBeTruthy()
     expect(q(container, 'item-gitverse')).toBeTruthy()
-    // Недоступный источник честно перечислен, а остальные группы показаны.
-    expect(text(container, 'consumers-unavailable')).toContain(
-      formatMessage(
-        enDict,
-        'secrets.inventory.consumersUnavailable',
-        { sources: enDict['secrets.inventory.consumer.mcp'] },
-        'en',
-      ),
-    )
-    expect(q(container, 'consumer-mcp-registry-main')).toBeNull()
-    expect(q(container, 'consumer-sshKey-sshKey:k1')).toBeTruthy()
+    // Строки «не удалось прочитать» больше нет: потребители — дело карточки.
+    expect(q(container, 'consumers-unavailable')).toBeNull()
+    expect(q(container, 'consumer-sshKey-sshKey:k1')).toBeNull()
   })
 
   it('недоступные секреты инстанса: блок предупреждает и показывает проектные', async () => {

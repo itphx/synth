@@ -157,7 +157,8 @@ export function pluginTokenDescriptor(secretsDir: string): InstanceSecretDescrip
   return {
     name: PLUGIN_TOKEN_FILE,
     filePath: pluginTokenPath(secretsDir),
-    description: 'Bearer-токен удалённых плагинов инстанса (ADR-090)',
+    // Пользовательская строка: без внутренних номеров решений (ADR-090).
+    description: 'Токен доступа удалённых плагинов',
     kind: 'token',
   };
 }

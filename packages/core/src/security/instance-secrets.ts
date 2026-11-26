@@ -229,6 +229,47 @@ export async function materializeSecretFile(options: MaterializeSecretFileOption
   }
 }
 
+/**
+ * Признак внутренней разметки в описании: ссылка на номер решения (`ADR-123`).
+ *
+ * Такая разметка уместна в комментариях кода, а `description` записи vault —
+ * **пользовательская строка** (раздел «Секреты»), поэтому её убираем.
+ */
+const DECISION_REF_PATTERN = /ADR-\d+/i;
+
+/** Запись создана кодом инстанса (`system:instance`, `system:migration`, …). */
+export function isSystemCreatedSecret(meta: Pick<VaultSecretMeta, 'createdBy'>): boolean {
+  return (meta.createdBy ?? '').trim().startsWith('system:');
+}
+
+/**
+ * Нормализация описания **системной** записи: убрать из него номер решения.
+ *
+ * Зачем: до этого изменения описания инстансных секретов содержали ссылки на
+ * решения («Bearer-токен GET /metrics (ADR-094)») и попадали в UI. Менять файл
+ * хранилища вручную нельзя, а перезаписывать пользовательские описания нельзя
+ * тем более — поэтому правится только то, что создала **сама система**
+ * (`createdBy: 'system:*'`) и только если в описании есть `ADR-…`.
+ *
+ * Идемпотентно: после первого прохода `ADR-…` в описании нет — `update` больше
+ * не вызывается (в т.ч. когда оператор потом правит описание руками).
+ * Значение секрета не читается и не перезаписывается.
+ */
+export async function normalizeInstanceSecretDescription(
+  secrets: VaultSecretRepository | undefined,
+  descriptor: InstanceSecretDescriptor,
+  meta: VaultSecretMeta,
+): Promise<boolean> {
+  if (!secrets) return false;
+  if (!isSystemCreatedSecret(meta)) return false;
+  const current = (meta.description ?? '').trim();
+  if (current === '' || !DECISION_REF_PATTERN.test(current)) return false;
+  const next = descriptor.description.trim();
+  if (next === '' || next === current) return false;
+  const updated = await secrets.update(INSTANCE_SECRET_SCOPE_REF, meta.id, { description: next });
+  return updated !== null;
+}
+
 /** Итог bootstrap-переноса файла в vault. */
 export type InstanceSecretBootstrapResult =
   /** Запись создана из файла. */
@@ -248,6 +289,11 @@ export type InstanceSecretBootstrapResult =
  * (значение живёт в файле, vault пуст, а `rotate`/UI работают с vault).
  * Идемпотентно: наличие записи в vault `created` не повторяет, значение в файле
  * не перезаписывается (файл — материализация, а не наоборот).
+ *
+ * Тот же вызов — точка **нормализации описания** существующей записи
+ * ({@link normalizeInstanceSecretDescription}): описание созданных системой
+ * записей выравнивается на актуальную пользовательскую формулировку (без
+ * «ADR-…»); значения это не касается.
  */
 export async function bootstrapInstanceSecret(
   secrets: VaultSecretRepository | undefined,
@@ -256,7 +302,16 @@ export async function bootstrapInstanceSecret(
 ): Promise<InstanceSecretBootstrapResult> {
   if (!secrets) return 'skipped';
   const existing = await findInstanceSecretMeta(secrets, descriptor);
-  if (existing) return 'exists';
+  if (existing) {
+    // Запись уже есть: значение не трогаем, но описание системной записи
+    // приводим к актуальной формулировке (без номеров решений) — идемпотентно.
+    try {
+      await normalizeInstanceSecretDescription(secrets, descriptor, existing);
+    } catch {
+      // Best-effort, как и сам bootstrap: описание — подсказка человеку.
+    }
+    return 'exists';
+  }
   const fromFile = opts.readFile?.(descriptor.filePath)?.trim();
   if (!fromFile) return 'absent';
   try {

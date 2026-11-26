@@ -1299,8 +1299,15 @@ export function mountStandaloneRoutes(
     { requireAuth: auth.requireAuth },
     deps.storageContext.secrets,
     {
-      // Ссылки из потребителей — реестр MCP (`config.auth.kind: 'secret'`).
+      // Ссылки из потребителей: реестр MCP (`config.auth.kind: 'secret'`,
+      // `envSecrets`), конфиги провайдеров (`apiKeyRef`), SSH-ключи и подписки
+      // webhooks (`secretRef`), системные записи по имени и ссылки сессий
+      // (`obfuscationRefs`). Читаются только метаданные — значений нет.
       mcpRegistry: deps.mcpRegistryStore,
+      sshKeys: deps.storageContext.sshKeys,
+      webhooks: deps.storageContext.webhooks,
+      providers: providerStore,
+      sessions: sessionManager,
       // Журнал безопасности `scope:'vault'` (значений секретов в записях нет).
       securityAudit,
       // Каталог данных и эффективный ключ — ротация мастер-ключа (`synth secrets
