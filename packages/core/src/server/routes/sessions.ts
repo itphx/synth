@@ -591,11 +591,25 @@ export interface SessionRoutesOptions {
    * Standalone (один локальный пользователь, `resolveUserId` → `local`)
    * поведение прежнее: владелец видит свои значения.
    *
-   * Backend задаёт правило явно: владелец сессии + `ADMIN`/`AUDITOR` (тот же
-   * набор привилегий, что у `GET /:id/secrets`); остальным читателям
-   * (участник проекта, `LEAD` без владения) значения вычищаются.
+   * Backend задаёт правило явно: владелец сессии + `ADMIN` (значения). Роль
+   * аудита (`AUDITOR`) значения НЕ раскрывает — она отсекается `resolveAuditor`
+   * ниже (ADR-151, аудит F-4). Остальным читателям (участник проекта, `LEAD`
+   * без владения, `AUDITOR`) значения вычищаются.
    */
   canRevealSecrets?: (c: Context, session: Session) => boolean | Promise<boolean>;
+  /**
+   * ADR-151 (аудит F-4): роль аудита инстанса (`AUDITOR`) у пользователя запроса.
+   *
+   * Аудит **наблюдает** за политикой, но не получает материал: карта обфускации
+   * сессии (`GET /:id/secrets`) отдаёт ему маски, а раскрытие значений
+   * (`?with_secrets=1`) и реальные значения в чтении сессии — нет. Проверка
+   * стоит в ОДНОЙ точке (`resolveCanRevealSecrets`), поэтому правило не
+   * дублируется между чтением сессии и маршрутом карты.
+   *
+   * Backend передаёт `hasRole(c, 'AUDITOR')`; core (standalone, один локальный
+   * пользователь) опцию не задаёт — ролей аудита там нет.
+   */
+  resolveAuditor?: (c: Context) => boolean | Promise<boolean>;
   /**
    * Принципал, отвечающий на запрос подтверждения (ADR-106 Ф3) — **аутентифицированный**
    * пользователь запроса, а не присланный клиентом. Backend передаёт роли
@@ -1690,22 +1704,48 @@ export function createSessionRoutes(
    * владелец сессии (fail-closed). Проверка — здесь, в ОДНОЙ точке: обработчики
    * только форматируют ответ по решению (инвариант 16 — правило не дублируется
    * между guard'ом и обработчиком).
+   *
+   * ADR-151 (аудит F-4): роль `AUDITOR` значения не раскрывает даже когда
+   * политика бэкенда её пропускает — аудит видит, что секреты есть (маски), но
+   * не материал. Владельца запрет не касается: свои значения он видит всегда,
+   * роли лишь добавляют права, а не отнимают их.
    */
   const resolveCanRevealSecrets = async (
     c: Context,
     session: Session,
     userId?: string,
   ): Promise<boolean> => {
-    if (opts.canRevealSecrets) return (await opts.canRevealSecrets(c, session)) === true;
     const owner = session.ownerId ?? session.userId;
-    if (!owner) return false;
-    const uid = userId ?? (await resolveUserId(c));
-    if (owner === uid) return true;
-    // ADR-089 (standalone): legacy-владелец (UUID профиля `local`) — локальный.
-    if (opts.localOwnerResolver && (await opts.localOwnerResolver.isLocalOwner(owner))) {
-      return await opts.localOwnerResolver.isLocalOwner(uid);
+    if (owner) {
+      const uid = userId ?? (await resolveUserId(c));
+      if (owner === uid) return true;
+      // ADR-089 (standalone): legacy-владелец (UUID профиля `local`) — локальный.
+      if (opts.localOwnerResolver && (await opts.localOwnerResolver.isLocalOwner(owner))) {
+        if (await opts.localOwnerResolver.isLocalOwner(uid)) return true;
+      }
     }
+    // Роль аудита: наблюдение без раскрытия (ADR-151, F-4). Проверка — до
+    // политики бэкенда, иначе `AUDITOR` попал бы в неё как «полный читатель».
+    if (opts.resolveAuditor && (await opts.resolveAuditor(c))) return false;
+    if (opts.canRevealSecrets) return (await opts.canRevealSecrets(c, session)) === true;
     return false;
+  };
+
+  /**
+   * ADR-151 (аудит F-4): право читать САМУ карту обфускации (плейсхолдеры и
+   * маски) — владелец, политика бэкенда (`ADMIN`) либо роль аудита.
+   *
+   * Отдельно от `resolveCanRevealSecrets` именно потому, что это разные
+   * привилегии: аудит состав карты видит, значения — нет. Правило маски/значения
+   * одно (`decideSessionSecretsAccess` в `server/session-secrets.ts`).
+   */
+  const resolveCanReadSecretMasks = async (
+    c: Context,
+    session: Session,
+    userId?: string,
+  ): Promise<boolean> => {
+    if (await resolveCanRevealSecrets(c, session, userId)) return true;
+    return opts.resolveAuditor ? (await opts.resolveAuditor(c)) === true : false;
   };
 
   /**
@@ -3213,14 +3253,16 @@ export function createSessionRoutes(
   // ===== ADR-036: карта обфускации сессии (вкладка «Безопасность») =====
   //
   // Managed backend регистрирует собственный `/:id/secrets` раньше core-фабрики
-  // (`requirePermission('ADMIN','AUDITOR')`) и сохраняет прежнюю политику.
-  // Core-версия обслуживает standalone/гибрид: право — `resolveCanRevealSecrets`
-  // (владелец сессии; backend передаёт владелец|ADMIN|AUDITOR). Нет права → 403.
+  // (`createSessionSecretsGuard` — владелец|ADMIN значения, +AUDITOR маски) и
+  // сохраняет эту политику. Core-версия обслуживает standalone/гибрид: право —
+  // `resolveCanReadSecretMasks` (маски) и `resolveCanRevealSecrets` (значения).
+  // Нет права на маски → 403; нет права на значения при `?with_secrets=1` → 403.
   //
   // PROP-145 (закрытие долга): форма ответа — `{sessionId, placeholders[], secrets}`
   // (`server/session-secrets.ts`, тот же шов у backend): по умолчанию `secrets`
   // содержит маски для legacy-значений и пусто для vault-ссылок; значения — только
-  // по явному `?with_secrets=1` (право маршрута при этом не меняется).
+  // по явному `?with_secrets=1` И при праве раскрытия (ADR-151, аудит F-4:
+  // `with_secrets` — намерение, а не право).
   app.get('/:id/secrets', auth.requireAuth, async (c) => {
     const id = c.req.param('id');
     const withSecrets = wantsSessionSecretValues(c.req.query('with_secrets'));
@@ -3230,8 +3272,9 @@ export function createSessionRoutes(
         return c.json({ error: { code: 'REMOTE_UNAVAILABLE', message: 'Гибридный режим не настроен' } }, 502);
       }
       try {
+        // Право раскрытия удалённой сессии решает её стор (там же и её роли);
+        // `sessionId` в ответе — ссылка на сущность удалённого мира.
         const remote = (await remoteClient.getSessionSecrets(toLocalId(id), { withSecrets })) as Record<string, unknown>;
-        // `sessionId` — ссылка на сущность удалённого мира.
         return c.json({ ...remote, sessionId: toRemoteRef(toLocalId(id)) });
       } catch (err) {
         const mapped = mapRemoteError(c, err);
@@ -3243,11 +3286,16 @@ export function createSessionRoutes(
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
-    const allowed = await resolveCanRevealSecrets(c, session);
-    if (!allowed) {
+    // Две привилегии (инвариант 16: проверка — на границе, а не в сборке ответа).
+    const canReadMasks = await resolveCanReadSecretMasks(c, session);
+    if (!canReadMasks) {
       return c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
     }
-    return c.json(buildSessionSecretsPayload(session, { withSecrets }));
+    const canReveal = await resolveCanRevealSecrets(c, session);
+    if (withSecrets && !canReveal) {
+      return c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
+    }
+    return c.json(buildSessionSecretsPayload(session, { withSecrets: withSecrets && canReveal }));
   });
 
   // ===== Sticky Notes (заметки сессии) =====

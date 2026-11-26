@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { MetricsRegistry } from '../../metrics/registry.js';
 import { MetricsRegistry as Registry } from '../../metrics/registry.js';
-import { metricsTokenPath, resolveMetricsToken } from '../../metrics/token.js';
+import { metricsTokenPath, resolveMetricsTokenAsync } from '../../metrics/token.js';
 import { RuntimeSettingsStore } from '../../storage/runtime-settings.js';
 import { createMetricsRoutes } from './metrics.js';
 import { createMetricsSettingsRoutes, resolveMetricsEnabled } from './metrics-settings.js';
@@ -265,7 +265,7 @@ describe('createMetricsSettingsRoutes', () => {
     metricsApp.route('/', createMetricsRoutes({
       registry,
       enabled: true,
-      getToken: () => resolveMetricsToken(dataDir, {}),
+      getToken: () => resolveMetricsTokenAsync(dataDir, undefined, {}),
     }));
     const settingsApp = createApp({ dataDir, runningEnabled: true });
 
@@ -284,7 +284,7 @@ describe('createMetricsSettingsRoutes', () => {
   it('после смены токена старый не действует', async () => {
     const registry = new Registry();
     const metricsApp = new Hono();
-    metricsApp.route('/', createMetricsRoutes({ registry, enabled: true, getToken: () => resolveMetricsToken(dataDir, {}) }));
+    metricsApp.route('/', createMetricsRoutes({ registry, enabled: true, getToken: () => resolveMetricsTokenAsync(dataDir, undefined, {}) }));
     const settingsApp = createApp({ dataDir });
 
     await put(settingsApp, '/metrics/token', { token: TOKEN });

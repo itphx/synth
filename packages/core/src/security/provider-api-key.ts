@@ -28,6 +28,8 @@
  * асинхронный и выполняется **до** вызовами (`refresh`/`refreshAll`), как
  * требует контракт движка.
  */
+import { maskExternalSecret } from '@itphx/synth-shared';
+
 import type { VaultSecretRepository } from '../storage/ports/vault-secret-repository.js';
 import { VaultSecretStoreError } from '../storage/ports/vault-secret-repository.js';
 import { warning } from '../logger.js';
@@ -62,6 +64,13 @@ export interface ProviderApiKeyDeps {
 export interface ProviderApiKeyResolution {
   value: string;
   source: ProviderApiKeySource;
+  /**
+   * Готовая маска записи vault (необратимая сводка **шифротекста**, ADR-151,
+   * `VaultSecretMeta.mask`). Задана только для `source:'vault'` — это лучший
+   * вариант маски: она не пересчитывается из значения и не зависит от длины
+   * открытого ключа.
+   */
+  mask?: string;
 }
 
 /** Машинные коды ошибок разрешения (без значений ключа в текстах). */
@@ -116,16 +125,25 @@ export function providerApiKeyEnvNames(providerName: string): string[] {
 }
 
 /**
- * Маска ключа для ответов API: `abc...xyz` (никогда не значение целиком).
+ * Маска ключа для ответов API — **необратимая сводка** значения.
  *
- * Короткие ключи (≤ 8 символов) маскируются до `a...z` — иначе «маска»
- * показывала бы больше половины значения.
+ * Security-аудит ADR-151 (F-6): прежняя маска (`sk-...cdef`) показывала
+ * префикс и суффикс **открытого** значения — этого достаточно, чтобы
+ * подтвердить догадку о ключе (вендоры выдают ключи с узнаваемым префиксом) и
+ * чтобы увести часть значения в логи/скриншоты. Теперь наружу идёт только
+ * отпечаток той же природы, что у прочих секретов (`maskExternalSecret`,
+ * FNV-1a): `mask:<16 hex>`. Из него нельзя восстановить ни значение, ни его
+ * длину, ни префикс/суффикс, но можно отличить один записанный ключ от другого
+ * и заметить ротацию (стабильность + различие).
+ *
+ * Для `source:'vault'` вызывающий предпочитает маску **шифротекста** из
+ * метаданных записи (`ProviderApiKeyResolution.mask`) — она и вовсе не зависит
+ * от значения. Эта функция — для `env`/`legacy`-ключей, где метаданных нет.
  */
 export function maskProviderApiKey(value: string | null | undefined): string {
   const raw = (value ?? '').trim();
   if (raw === '') return '';
-  if (raw.length <= 8) return `${raw.slice(0, 1)}...${raw.slice(-1)}`;
-  return `${raw.slice(0, 3)}...${raw.slice(-4)}`;
+  return maskExternalSecret(raw);
 }
 
 /** Признак «ключа нет» (пустая строка/пробелы — отсутствие, PROP-145). */
@@ -210,7 +228,8 @@ export async function resolveProviderApiKey(
         `Провайдер «${provider.name}»: секрет ${ref.secretId} пуст — ключ не задан (PROP-145)`,
       );
     }
-    return { value: revealed.trim(), source: 'vault' };
+    // Маска — из метаданных записи (сводка шифротекста), а не из значения.
+    return { value: revealed.trim(), source: 'vault', ...(meta.mask ? { mask: meta.mask } : {}) };
   }
 
   // 3. legacy — plaintext в `providers/<name>.json` (deprecated, читается).

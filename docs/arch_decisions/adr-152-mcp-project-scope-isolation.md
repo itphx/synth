@@ -1,9 +1,9 @@
-# PROP-146: MCP-серверы — проектный скоуп и изоляция записей реестра
+# ADR-152: MCP-серверы — проектный скоуп и изоляция записей реестра
 
-> **Статус:** 🧩 Предложение — 🛠 **реализовано частично** (2026-11-25): `user`-скоуп выведен из обращения, `origin: 'instance' | 'project'` + `scopeId` живут в коде (`MCP_REGISTRY_ORIGINS`), права и видимость — на сервере. Сделано: фазы **1** (модель, порт, файловый/memory/PG-бэкенды, миграция `040_mcp_registry_scope`), **2** (резолв скоупа сессии, менеджер, промпт, события), **4** (API реестра + UI-панели и хелперы), **5** (матрицы и переписи доступа); фаза **0** (маскировка `config.env`) закрыта отдельно (ADR-105). Остаток: фаза **3** — `canUseSecret` при подключении — ждёт фазы 2 [PROP-145](./prop-145-vault-secrets-layer.md).
-> **Решение до:** 2026-12-20
+> **Статус:** ✅ Реализовано (2026-11-26): `user`-скоуп выведен из обращения, `origin: 'instance' | 'project'` + `scopeId` в коде, права и видимость — на сервере (права использования секретов — через [`ADR-151`](./adr-151-vault-secrets-layer.md)).
+> **Дата:** 2026-11-26
 > **Дата:** 2026-11-25
-> **Связано:** [ADR-071](./adr-071-mcp-servers-prompt.md) (MCP-серверы в промпте, единый реестр), [ADR-125](./adr-125-hybrid-remote-mcp.md) (серверные MCP и релей), [ADR-140](./adr-140-project-access-sharing.md) (доступ к проекту), [ADR-052](./adr-052-public-api-platform.md) (service-keys, `allowedProjects`), [ADR-040](./adr-040-sessions-without-project.md), [ADR-105](./adr-105-external-credentials.md), [PROP-145](./prop-145-vault-secrets-layer.md) (vault: ссылки вместо `env`-секретов)
+> **Связано:** [ADR-071](./adr-071-mcp-servers-prompt.md) (MCP-серверы в промпте, единый реестр), [ADR-125](./adr-125-hybrid-remote-mcp.md) (серверные MCP и релей), [ADR-140](./adr-140-project-access-sharing.md) (доступ к проекту), [ADR-052](./adr-052-public-api-platform.md) (service-keys, `allowedProjects`), [ADR-040](./adr-040-sessions-without-project.md), [ADR-105](./adr-105-external-credentials.md), [ADR-151](./adr-151-vault-secrets-layer.md) (vault: ссылки вместо `env`-секретов)
 
 ## Контекст: как было до реализации (проверено по коду на 2026-11-25)
 
@@ -68,7 +68,7 @@ McpRegistryEntry {
 
 ### Потребители и границы
 
-- **Секреты**: MCP-коннектор ссылается на секрет (`PROP-145`); при подключении проверяется `canUseSecret(principal, secretRef, purpose)` — то есть проектный секрет нельзя использовать инстансному коннектору, и наоборот.
+- **Секреты**: MCP-коннектор ссылается на секрет (`ADR-151`); при подключении проверяется `canUseSecret(principal, secretRef, purpose)` — то есть проектный секрет нельзя использовать инстансному коннектору, и наоборот.
 - **Гибрид**: серверные MCP (ADR-125) остаются instance-level — там секреты и egress живут на backend; проектный скоуп на них не распространяется (ограничение зафиксировать в `docs/API_V2.md` §5.16).
 - **Service-keys**: при желании сузить машинный доступ — по образцу `allowedProjects` (`service-scope.ts:98-120`), но это отдельный шаг, не в этом объёме.
 
@@ -83,7 +83,7 @@ McpRegistryEntry {
 
 ## Миграция
 
-1. `origin:'user'` → `origin:'instance'`, `scopeId: null`: нормализация при чтении (`normalizeMcpRegistryEntry` — файловый и memory backend, legacy-данные и входные DTO) + PostgreSQL-миграция `040_mcp_registry_scope` (`UPDATE mcp_registry SET origin='instance' WHERE origin='user'`, идемпотентна). Файловый backend при первом чтении материализует результат на диск и пишет однократный отчёт в лог (`[MCP] PROP-146: N записей личного скоупа перенесены в instance (…)` — только имена, без значений `config`); в PG отчёт — сама миграция.
+1. `origin:'user'` → `origin:'instance'`, `scopeId: null`: нормализация при чтении (`normalizeMcpRegistryEntry` — файловый и memory backend, legacy-данные и входные DTO) + PostgreSQL-миграция `040_mcp_registry_scope` (`UPDATE mcp_registry SET origin='instance' WHERE origin='user'`, идемпотентна). Файловый backend при первом чтении материализует результат на диск и пишет однократный отчёт в лог (`[MCP] ADR-152: N записей личного скоупа перенесены в instance (…)` — только имена, без значений `config`); в PG отчёт — сама миграция.
 2. ~~`name UNIQUE` → `UNIQUE(project_id, name)`~~ — **отменено**: имя остаётся глобально уникальным (см. «Отклонение от первоначальной модели»).
 3. `knownServers` для `GET/PUT /projects/:id/mcp` = instance-записи + проектные записи этого проекта; тот же набор — у сессии (`GET/PUT /sessions/:id/mcp`, legacy `/mcp/session/:sessionId`).
 4. События: payload `mcp.updated` расширен `scopeId` (`null` — instance, `projectId` — проектная); уровневые операции идут с `scope: 'project'`/`'session'`, как раньше.
@@ -95,7 +95,7 @@ McpRegistryEntry {
 | **0** | **Быстрый фикс доступа**: `GET /mcp/registry` (и ответы `POST/PUT` записей) не отдают `config.env` и прочие секретные значения — маска по образцу заголовков (`MCP_SECRET_HEADER_FORBIDDEN`/`mask`); тест «значение не возвращается» | любой не-ADMIN видит `env: {KEY: '•••'}`; попытка отдать значение → тест падает | ✅ закрыта (ADR-105) |
 | 1 | `origin: project` + `scopeId`: типы, порт, файловый и PG backend, глобальная уникальность имени, права создания (только `http`/`sse`; `stdio` → 403) | участник проекта создаёт свой сервер; другой проект его не видит; stdio в проекте — 403 | ✅ закрыта |
 | 2 | Резолв и менеджер: набор сессии = instance + проектные; ключ соединения — имя; промпт — короткие имена; события | сессия проекта A видит сервер проекта A; сессия проекта B — нет; записи чужих проектов в набор не попадают | ✅ закрыта |
-| 3 | `credential-auth`: проверка `canUseSecret` при подключении (совместно с PROP-145, фаза 2) | коннектор проекта с проектным секретом работает; он же с чужим проектным — `deny` с машинным кодом | ⏳ ждёт PROP-145 фаза 2 |
+| 3 | `credential-auth`: проверка `canUseSecret` при подключении (совместно с ADR-151, фаза 2) | коннектор проекта с проектным секретом работает; он же с чужим проектным — `deny` с машинным кодом | ⏳ ждёт ADR-151 фаза 2 |
 | 4 | Миграция `user` → `instance` + UI: проектная панель «MCP проекта» (создать/править/включить), админская панель без `user`-скоупа | старые записи доступны как instance; UI не предлагает «личный сервер» | ✅ закрыта (API + UI) |
 | 5 | Матрицы и переписи: `route-access-census`, `mcp-relay`-тесты, `session-idor-matrix` — новые правила видимости | новые правила зафиксированы тестами, обход по id → 403 | ✅ закрыта |
 
@@ -103,7 +103,7 @@ McpRegistryEntry {
 
 1. **Коллизии имён** в промпте и в целях Authority `mcp:<server>/<tool>`: короткое имя в сессии решает проблему, но в журналах нужен fully-qualified — иначе разбор инцидентов невозможен. — **снято**: имя глобально уникально, идентификатор в промпте, журналах и Authority один (см. «Отклонение от первоначальной модели»).
 2. **Менеджер и ресурсы**: проектные серверы множат соединения; без ленивого подключения и idle-закрытия получим десятки живых транспортов.
-3. **`env`-секреты** до PROP-145 остаются в записях (только маскируются при выдаче) — полное решение — vault (фаза 3 PROP-145).
+3. **`env`-секреты** до ADR-151 остаются в записях (только маскируются при выдаче) — полное решение — vault (фаза 3 ADR-151).
 4. **Гибрид**: серверные MCP не станут проектными — это ограничение, его надо явно написать, иначе будут ждать несуществующего.
 5. **Тесты доступа** (`route-access-census.test.ts`, матрица IDOR) придётся расширять — иначе новое правило «видимость по проекту» останется непроверенным. — **сделано** (фаза 5).
 6. **UI-паритет**: сейчас фильтрация живёт в клиенте; после перевода — на сервере, клиентские фильтры удалить, иначе правила разъедутся. — **сделано**: видимость фильтрует сервер, в клиенте остался только фильтр отображения «мои записи» (права из него не выводятся).
@@ -114,7 +114,21 @@ McpRegistryEntry {
 2. Кто создаёт проектный сервер: `EDITOR` или только `OWNER` проекта? — **закрыт**: `EDITOR`/`OWNER` (+ `LEAD`/`ADMIN` сквозным правом), см. «Отклонение от первоначальной модели».
 3. Нужен ли «шаринг» instance-записи в проект с другим секретом (тот же сервер, другой токен) — сейчас это две записи с разными именами; устраивает? — **закрыт**: имя глобально уникально, вариант «оверрайд по имени» отклонён (см. «Альтернативы»).
 
+## Статус в коде (2026-11-26)
+
+| Слой | Где |
+|---|---|
+| Модель | `packages/shared/src/types/mcp.ts` (`MCP_REGISTRY_ORIGINS = ['instance','project']`, `scopeId`, `McpVaultSecretRef`, `envSecrets`) |
+| Порт и бэкенды | `storage/ports/mcp-registry-repository.ts`, `storage/mcp-registry-store.ts`, `storage/memory/events.ts`, `packages/storage-postgres/src/ports/content.ts` + миграция `040_mcp_registry_scope` |
+| Резолв | `engine/mcp/scope.ts` (проектная запись видна только сессии своего проекта), `engine/orchestrator.ts`, `engine/pipelines/step-context.ts` |
+| API | `server/routes/mcp-registry.ts` (`canSeeEntry`/`canManageEntry`, `MCP_PROJECT_STDIO_FORBIDDEN`, `MCP_SCOPE_IMMUTABLE`, `migrate-env`), `server/routes/projects.ts` (`getMcpServers(projectId)`) |
+| Права секретов | `server/mcp-secret-guard.ts` + `security/can-use-secret.ts` (см. ADR-151) |
+| UI | `components/settings/McpRegistryForm.tsx` (селектор секрета + инлайн-создание), `McpSettings`, `panels/ProjectTab.tsx`, `panels/SecretsTab.tsx` |
+| Переписи | `backend/src/app/route-access-census.test.ts` (правило `admin-or-installer | project-edit`), `backend/src/routes/mcp-registry.test.ts` (матрица доступа) |
+
+Тесты: резолв скоупа (`scope`, `orchestrator-mcp-scope`, `step-context`), реестр (CRUD/права/видимость), MCP-секреты (`secret-auth`, `mcp-secret-guard`), UI-панели.
+
 ## История
 
 - 2026-11-25 — документ создан: факты отсутствия изоляции `user`-записей, решения владельца (`stdio` вне проекта, миграция `user` → `instance`), фазы 0–5.
-- 2026-11-25 — **реализовано частично** (серверная часть + UI): `origin: 'instance' | 'project'` и `scopeId` (миграция `040_mcp_registry_scope`), права/видимость на сервере (`canSeeEntry`/`canManageEntry`, `404` для чужой проектной записи, `403 MCP_PROJECT_STDIO_FORBIDDEN`, `MCP_SCOPE_IMMUTABLE`), резолв набора сессии и проекта, `scopeId` в payload `mcp.updated`, матрицы/переписи (фазы 1, 2, 4, 5). Зафиксировано отклонение «имя уникально глобально» (вместо `(project_id, name)`) и закрыты открытые вопросы 2–3. Остаток — фаза 3 (`canUseSecret` при подключении) за PROP-145 фаза 2.
+- 2026-11-25 — **реализовано частично** (серверная часть + UI): `origin: 'instance' | 'project'` и `scopeId` (миграция `040_mcp_registry_scope`), права/видимость на сервере (`canSeeEntry`/`canManageEntry`, `404` для чужой проектной записи, `403 MCP_PROJECT_STDIO_FORBIDDEN`, `MCP_SCOPE_IMMUTABLE`), резолв набора сессии и проекта, `scopeId` в payload `mcp.updated`, матрицы/переписи (фазы 1, 2, 4, 5). Зафиксировано отклонение «имя уникально глобально» (вместо `(project_id, name)`) и закрыты открытые вопросы 2–3. Остаток — фаза 3 (`canUseSecret` при подключении) за ADR-151 фаза 2.

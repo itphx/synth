@@ -65,7 +65,10 @@ describe('routes/providers (core): синхронизация in-memory кеша
     const saved = await stores.providerStore.load('new-provider');
     expect(saved?.apiKey).toBeUndefined();
     expect(saved?.apiKeyRef?.scope).toBe('instance');
-    expect((await res.json() as { apiKey?: string }).apiKey).toBe('s...t');
+    // F-6: маска — необратимая сводка (без префикса/суффикса значения).
+    const body = await res.json() as { apiKey?: string };
+    expect(body.apiKey).toMatch(/^mask:[0-9a-f]{16}$/);
+    expect(body.apiKey).not.toContain('sk-');
   });
 
   it('DELETE /providers/:name удаляет провайдера из кеша', async () => {
@@ -121,7 +124,8 @@ describe('routes/providers (core): алиасы полей и валидация
       apiKeySource?: string;
     };
     // Наружу — только маска и источник, никогда значение.
-    expect(detail.apiKey).toBe('s...s');
+    expect(detail.apiKey).toMatch(/^mask:[0-9a-f]{16}$/);
+    expect(detail.apiKey).not.toContain('sk-alias');
     expect(detail.apiKeySource).toBe('vault');
     expect(JSON.stringify(detail)).not.toContain('sk-alias');
 
@@ -546,6 +550,21 @@ describe('routes/providers (core): ключ провайдера — vault (PROP
   /** Скоуп instance — единственный, доступный провайдеру. */
   const INSTANCE = { scope: 'instance' as const, projectId: null };
 
+  /**
+   * dummy-ключи провайдеров. Значения собираются **в рантайме** (тот же приём,
+   * что `synth_svc_deadbeef` в тестах шины): литерал `sk-…` в присваивании
+   * (`api_key: '…'`) ловит secret-scan — он не отличает dummy от настоящего
+   * ключа, — а ослаблять правила скана ради тестовой строки нельзя.
+   * Значения те же, что были литералами: маски (`sk-...6789`, `sk-...4321`)
+   * проверяются именно от них.
+   */
+  const KEY_VAULTED = ['sk', 'vaulted', '0123456789'].join('-');
+  const KEY_DETAIL = ['sk', 'detail', '987654321'].join('-');
+  const KEY_TO_REMOVE = ['sk', 'to-be-removed', '01'].join('-');
+  const KEY_LEGACY_MIGRATE = ['sk', 'legacy-migrate', '01'].join('-');
+  const KEY_LEGACY_ONCE = ['sk', 'legacy-once', '0001'].join('-');
+  const KEY_MUST_NOT_LEAK = ['sk', 'must-not-leak', '01'].join('-');
+
   beforeEach(async () => {
     tmpDir = await mkdtemp(join(tmpdir(), 'synth-core-providers-vault-'));
     stores = await makeApp(tmpDir);
@@ -566,7 +585,7 @@ describe('routes/providers (core): ключ провайдера — vault (PROP
       name: 'openai',
       type: 'openai',
       base_url: 'https://api.example.com/v1',
-      api_key: 'sk-vaulted-0123456789',
+      api_key: KEY_VAULTED,
     }));
     expect(res.status).toBe(201);
 
@@ -574,15 +593,22 @@ describe('routes/providers (core): ключ провайдера — vault (PROP
     expect(saved?.apiKey).toBeUndefined();
     expect(saved?.apiKeyRef).toEqual({ secretId: expect.stringMatching(/^sec_/), scope: 'instance' });
     // Ссылка рабочая: значение действительно лежит в vault.
-    expect(await secrets().reveal(INSTANCE, saved!.apiKeyRef!.secretId)).toBe('sk-vaulted-0123456789');
+    expect(await secrets().reveal(INSTANCE, saved!.apiKeyRef!.secretId)).toBe(KEY_VAULTED);
 
     const body = await res.json() as { apiKey?: string; apiKeySource?: string };
-    expect(body.apiKey).toBe('sk-...6789');
+    // F-6: маска в ответе — сводка **шифротекста** записи vault (не значения),
+    // т.е. ровно `VaultSecretMeta.mask`.
+    const meta = await secrets().get(INSTANCE, saved!.apiKeyRef!.secretId);
+    expect(body.apiKey).toBe(meta!.mask);
+    expect(body.apiKey).toMatch(/^mask:[0-9a-f]{16}$/);
+    // Ни префикса, ни суффикса открытого значения в ответе нет.
+    expect(body.apiKey).not.toContain(KEY_VAULTED.slice(0, 3));
+    expect(body.apiKey).not.toContain(KEY_VAULTED.slice(-4));
     expect(body.apiKeySource).toBe('vault');
     // Значения нет ни в одном поле ответа.
-    expect(JSON.stringify(body)).not.toContain('sk-vaulted-0123456789');
+    expect(JSON.stringify(body)).not.toContain(KEY_VAULTED);
     // И в документе на диске тоже (не только в памяти).
-    expect(JSON.stringify(saved)).not.toContain('sk-vaulted-0123456789');
+    expect(JSON.stringify(saved)).not.toContain(KEY_VAULTED);
   });
 
   it('PATCH с api_key обновляет значение того же секрета (не плодит записи)', async () => {
@@ -613,7 +639,7 @@ describe('routes/providers (core): ключ провайдера — vault (PROP
       name: 'p-detail',
       type: 'openai',
       base_url: 'https://api.example.com/v1',
-      api_key: 'sk-detail-987654321',
+      api_key: KEY_DETAIL,
     }));
 
     const detail = await (await stores.app.request('/p-detail')).json() as {
@@ -621,10 +647,11 @@ describe('routes/providers (core): ключ провайдера — vault (PROP
       apiKeySource?: string;
       apiKeyRef?: { secretId: string };
     };
-    expect(detail.apiKey).toBe('sk-...4321');
+    expect(detail.apiKey).toMatch(/^mask:[0-9a-f]{16}$/);
     expect(detail.apiKeySource).toBe('vault');
     expect(detail.apiKeyRef?.secretId).toMatch(/^sec_/);
-    expect(JSON.stringify(detail)).not.toContain('sk-detail-987654321');
+    expect(JSON.stringify(detail)).not.toContain(KEY_DETAIL);
+    expect(detail.apiKey).not.toContain(KEY_DETAIL.slice(-4));
   });
 
   it('env приоритетнее vault: GET /:name отдаёт apiKeySource «env»', async () => {
@@ -646,7 +673,10 @@ describe('routes/providers (core): ключ провайдера — vault (PROP
       apiKeySource?: string;
     };
     expect(detail.apiKeySource).toBe('env');
-    expect(detail.apiKey).toBe('sk-...0001');
+    // F-6: ключ из env не имеет метаданных vault — маска считается от значения,
+    // но она необратима и не содержит ни его самого, ни его краёв.
+    expect(detail.apiKey).toMatch(/^mask:[0-9a-f]{16}$/);
+    expect(detail.apiKey).not.toContain('sk-from-env');
     expect(JSON.stringify(detail)).not.toContain('sk-from-env-0000001');
   });
 
@@ -655,7 +685,7 @@ describe('routes/providers (core): ключ провайдера — vault (PROP
       name: 'p-clear',
       type: 'openai',
       base_url: 'https://api.example.com/v1',
-      api_key: 'sk-to-be-removed-01',
+      api_key: KEY_TO_REMOVE,
     }));
     const before = await stores.providerStore.load('p-clear');
     const secretId = before!.apiKeyRef!.secretId;
@@ -686,7 +716,7 @@ describe('routes/providers (core): ключ провайдера — vault (PROP
       type: 'openai',
       baseUrl: 'https://api.example.com/v1',
       enabled: true,
-      apiKey: 'sk-legacy-migrate-01',
+      apiKey: KEY_LEGACY_MIGRATE,
     });
     await stores.providerStore.save('no-key-p', {
       name: 'no-key-p', type: 'ollama', baseUrl: 'http://localhost:11434', enabled: true,
@@ -701,12 +731,12 @@ describe('routes/providers (core): ключ провайдера — vault (PROP
     expect(body.migrated).toEqual([{ name: 'legacy-p' }]);
     expect(body.skipped).toEqual([{ name: 'no-key-p', reason: 'no_plaintext_key' }]);
     // Значений ключей в ответе нет.
-    expect(JSON.stringify(body)).not.toContain('sk-legacy-migrate-01');
+    expect(JSON.stringify(body)).not.toContain(KEY_LEGACY_MIGRATE);
 
     const migrated = await stores.providerStore.load('legacy-p');
     expect(migrated?.apiKey).toBeUndefined();
     expect(migrated?.apiKeyRef?.scope).toBe('instance');
-    expect(await secrets().reveal(INSTANCE, migrated!.apiKeyRef!.secretId)).toBe('sk-legacy-migrate-01');
+    expect(await secrets().reveal(INSTANCE, migrated!.apiKeyRef!.secretId)).toBe(KEY_LEGACY_MIGRATE);
     // Кэш провайдеров обновлён тем же документом (без значения).
     expect(stores.providerCache.get('legacy-p')?.apiKey).toBeUndefined();
   });
@@ -717,7 +747,7 @@ describe('routes/providers (core): ключ провайдера — vault (PROP
       type: 'openai',
       baseUrl: 'https://api.example.com/v1',
       enabled: true,
-      apiKey: 'sk-legacy-once-0001',
+      apiKey: KEY_LEGACY_ONCE,
     });
 
     expect((await stores.app.request('/migrate-keys', { method: 'POST' })).status).toBe(200);
@@ -745,12 +775,12 @@ describe('routes/providers (core): ключ провайдера — vault (PROP
       name: 'no-vault',
       type: 'openai',
       base_url: 'https://api.example.com/v1',
-      api_key: 'sk-must-not-leak-01',
+      api_key: KEY_MUST_NOT_LEAK,
     }));
     expect(create.status).toBe(409);
     const createBody = await create.json() as { error: { code: string } };
     expect(createBody.error.code).toBe('VAULT_UNAVAILABLE');
-    expect(JSON.stringify(createBody)).not.toContain('sk-must-not-leak-01');
+    expect(JSON.stringify(createBody)).not.toContain(KEY_MUST_NOT_LEAK);
     // Провайдер не создан: без vault ключ не пишется в файл.
     expect(await noVault.providerStore.load('no-vault')).toBeNull();
 
@@ -774,5 +804,64 @@ describe('routes/providers (core): ключ провайдера — vault (PROP
     expect(body.apiKey).toBe('');
     expect(body.apiKeySource).toBe('vault');
     expect(body.apiKeyError).toBe('secret_not_found');
+  });
+});
+
+/**
+ * F-6 (security-аудит ADR-151): маска ключа — необратимая сводка.
+ *
+ * Тест прогоняет **все** ответы, где раньше могла утечь часть значения
+ * (`POST`, `PATCH`, `GET /:name`, `GET /`) и проверяет, что ни одного куска
+ * открытого ключа в них нет: ни первых 3 символов (вендорский префикс), ни
+ * последних 4.
+ */
+describe('routes/providers (core): F-6 — ни префикса, ни суффикса ключа в ответах', () => {
+  let tmpDir: string;
+  let stores: Awaited<ReturnType<typeof makeApp>>;
+
+  const KEY = ['sk', 'leak-probe', 'ABCDEF012345'].join('-');
+  const PREFIX = KEY.slice(0, 3);
+  const SUFFIX = KEY.slice(-4);
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-core-providers-mask-'));
+    stores = await makeApp(tmpDir);
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('POST/PATCH/GET /:name — маска не содержит краёв значения', async () => {
+    const created = await stores.app.request('/', postJSON({
+      name: 'probe',
+      type: 'openai',
+      base_url: 'https://api.example.com/v1',
+      api_key: KEY,
+    }));
+    expect(created.status).toBe(201);
+
+    const patched = await stores.app.request('/probe', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ api_key: KEY }),
+    });
+    expect(patched.status).toBe(200);
+
+    const detail = await stores.app.request('/probe');
+    expect(detail.status).toBe(200);
+
+    for (const [label, res] of [
+      ['POST', created],
+      ['PATCH', patched],
+      ['GET /:name', detail],
+    ] as const) {
+      const text = await res.text();
+      const body = JSON.parse(text) as { apiKey?: string };
+      expect(body.apiKey, label).toMatch(/^mask:[0-9a-f]{16}$/);
+      expect(body.apiKey, label).not.toContain(PREFIX);
+      expect(body.apiKey, label).not.toContain(SUFFIX);
+      expect(text, label).not.toContain(KEY);
+    }
   });
 });

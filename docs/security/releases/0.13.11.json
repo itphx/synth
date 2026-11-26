@@ -1,0 +1,87 @@
+{
+  "schema": "synth.security.audit/v1",
+  "version": "0.13.11",
+  "commit": "6484c6fa4273f6daf3eeceb1b1496d111e1a3445",
+  "date": "2026-11-26",
+  "auditor": {
+    "name": "security-auditor (внутренний аудит, роль AUDITOR)",
+    "role": "AUDITOR",
+    "mode": "read-only"
+  },
+  "status": "approved_with_exceptions",
+  "summary": "Аудит изменений релиза 0.13.11: ADR-151 (единый слой секретов vault) и ADR-152 (проектный скоуп MCP). Проверено: значения секретов не отдаются ни одним ответом /api/v2/secrets (VaultSecretMeta = mask/hasRefresh/revealable; material/refreshEnc не входят), маски необратимы (FNV-1a по шифротексту), журналы vault/mcp/models и Authority-журнал без значений, canUseSecret + сужающий Authority (allow политики не расширяет базовый запрет), доступ к секретам проверяется на границе (route-level guard'ы, матрица IDOR по /api/v2/secrets*), маскирование LLM-контекста/системного блока/tool-результатов и маскировка user-сообщения при записи в историю. Найдены и исправлены в этой же работе до записи: F-1 (33 находки secret-scan — литеральные dummy-фикстуры; переведены на рантайм-сборку, узкий allowlist для истории), F-2 (GET /providers без read-guard + apiKeySource), F-4 (AUDITOR получал legacy-значения при with_secrets), F-6 (маска ключа провайдера показывала края значения), F-8 (vault отсутствовал в IDOR-матрице — добавлены 21 строка матрицы и тесты решающих швов). Остаются осознанные исключения: F-3 (превью ask-карточки/журнал решений показывают значение вместо плейсхолдера — долг ADR-151), F-5 (AUDITOR обходит проектную границу в canRead метаданных vault), F-2-остаток (readGuard списка провайдеров настраивается монтажом), известный долг экспорта (AUDITOR получает obfuscationMap в GET /:id/export). Классы containment/SSRF/egress/supply-chain закрыты по коду и гейтом зависимостей (counts 0/0 при baseline 0/1); фактический прогон CI GitVerse заполняет релиз-менеджер. Живые проверки на dev: создание секрета, MCP-коннектор с секретом, провайдер с apiKeyRef (маска), бэкап с секретами (vault/ + master.key в архиве), восстановление (секрет/провайдер/MCP-запись восстановлены с тем же шифротекстом, страховочная копия), ротация мастер-ключа (2 записи перешифрованы, reveal после рестарта работает).",
+  "checks": {
+    "secret-scan": {
+      "status": "pass",
+      "command": "node scripts/secret-scan.mjs --mode worktree,commits,blobs && node scripts/security-gate.mjs --version 0.13.11 --skip-tests",
+      "result": "ЧИСТО — находок нет; просканировано worktree=3907, commits=1398796, blobs=26037, подавлено allowlist 181 (исторические dummy-фикстуры с маркером do-not-leak и узкие FP-правила: путь+точный маркер). Литеральные фикстуры PROP-145 переведены на рантайм-сборку; в истории они подавлены узким allowlist (точные маркеры), реальный секрет остаётся находкой.",
+      "date": "2026-11-26"
+    },
+    "auth-matrix": {
+      "status": "pass",
+      "command": "pnpm --filter @itphx/synth-backend exec vitest run src/routes/session-idor-matrix.test.ts src/routes/sessions-access.test.ts src/app/route-access-census.test.ts && pnpm --filter @itphx/synth-core exec vitest run src/server/routes/secrets.test.ts src/server/session-secrets.test.ts src/server/mcp-secret-guard.test.ts src/security",
+      "result": "Backend: session-idor-matrix + sessions-access + route-access-census — 141+ тестов passed (секция 9: VAULT_MATRIX 21 строка × субъекты владелец/EDITOR/VIEWER/ADMIN/LEAD/AUDITOR/чужой/service-key, позитивные и негативные клетки, 404 при чужом id, 401 аноним). Core: /api/v2/secrets (20), session-secrets (16), mcp-secret-guard (29) — passed; AUDITOR читает маски, мутации 403, with_secrets без права — 403.",
+      "date": "2026-11-26"
+    },
+    "ci-baseline": {
+      "status": "pass_with_exceptions",
+      "command": "CI GitVerse: ci.yaml на коммите записи (выполняет релиз-менеджер)",
+      "result": "Локально эквивалент: pnpm typecheck (0 ошибок), pnpm lint --max-warnings 0 (чисто), pnpm warnings (бюджет 0/0), полные прогоны core (13 789 passed), storage-postgres (195), backend (1092), ui (5633). Фактический run id CI на коммите записи заполняет релиз-менеджер (в среде аудита CI недоступен).",
+      "date": "2026-11-26"
+    },
+    "dependencies": {
+      "status": "pass",
+      "command": "pnpm audit --json (в составе scripts/security-gate.mjs --version 0.13.11 --skip-tests)",
+      "result": "Профиль ратчета post-upgrade: critical 0/0, high 0/1 (принятый dev-only риск picomatch GHSA-fc5q-39xc-vjpf, патча нет), moderate 1, low 1, прямых уязвимых модулей 0. Новых зависимостей в релизе нет.",
+      "date": "2026-11-26",
+      "counts": {
+        "critical": 0,
+        "high": 0
+      }
+    },
+    "security-review": {
+      "status": "pass_with_exceptions",
+      "command": "docs/security/AUDIT-CHECKLIST.md §3 + прогоны vitest + живые проверки на dev-инстансе (tmp/vault-live)",
+      "result": "Обзор диффа: новых сетевых приёмников нет; новые маршруты под requireAuth с route-level правилами; секреты не отдаются наружу (VaultSecretMeta), маскирование покрывает сообщения/системный блок/tools и историю; SQL PG-портов параметризован, миграции 040-046 аддитивны (ADD COLUMN IF NOT EXISTS / DROP NOT NULL / CREATE TABLE). Живые проверки: секрет (маска, без материала), MCP с auth.kind:'secret', провайдер с apiKeyRef (apiKeySource=vault, маска mask:<hex>), бэкап withSecrets (vault/instance.json + secrets/master.key в архиве), восстановление (секрет и MCP/провайдер восстановлены, шифротекст тот же, страховочная копия), ротация мастер-ключа (vault 2 записи, reveal после рестарта ок).",
+      "date": "2026-11-26"
+    }
+  },
+  "exceptions": [
+    {
+      "id": "ask-card-shows-vault-value-instead-of-placeholder",
+      "scope": "Превью ask-карточки подтверждения (engine/permission preview) и журнал решений пополняются аргументами после деобфускации, поэтому значение из vault может отображаться реально вместо плейсхолдера.",
+      "justification": "В LLM-контекст значение не уходит (маскирование на исходящем запросе покрыто gateway-provider/obfuscation-refs тестами); утечка ограничена UI-представлением и журналом решений. Долг зафиксирован в ADR-151 (§История, шаг 4a).",
+      "followUp": "Показывать в превью и журнале плейсхолдер, значение подставлять только при исполнении; тест «в ask-карточке и журнале permission нет значения vault, есть плейсхолдер».",
+      "owner": "владелец подсистемы permissions (core)",
+      "dueRelease": "0.13.12"
+    },
+    {
+      "id": "auditor-metadata-read-bypasses-project-gate",
+      "scope": "core/src/server/routes/secrets.ts: VAULT_READER_ROLES (ADMIN/LEAD/AUDITOR) в canRead возвращает true до проверки canReadProject — AUDITOR читает метаданные проектных секретов любого проекта (name/kind/mask/description, без значений).",
+      "justification": "Значения не раскрываются; обзор метаданных — осознанная функция роли AUDITOR (аудит). Поведение зафиксировано тестом.",
+      "followUp": "Сделать обход проектными ролями явным правилом с комментарием и тестом «AUDITOR не участник проекта», пересмотреть description (может содержать «где взять, кто владелец») как разведывательные метаданные.",
+      "owner": "владелец подсистемы vault (core/security)",
+      "dueRelease": "0.13.12"
+    },
+    {
+      "id": "export-full-session-secrets-for-auditor",
+      "scope": "createSessionExportGuard (backend) даёт AUDITOR полный экспорт сессии с obfuscationMap (реальные legacy-значения) — расхождение с новым правилом «AUDITOR не раскрывает материал».",
+      "justification": "Экспорт — отдельное решение (документировано ранее), в объём релиза не менялся; ветка vault в экспорте значений не добавляет (плейсхолдеры/ссылки).",
+      "followUp": "Решить, должен ли AUDITOR получать карту обфускации при GET /:id/export; при отрицательном решении — маскировать и добавить кейс в матрицу.",
+      "owner": "владелец подсистемы сессий (core/server)",
+      "dueRelease": "0.13.12"
+    },
+    {
+      "id": "audit-classes-containment-egress-detailed-probe",
+      "scope": "Классы containment (realpath/симлинки в materializeSecretFile и путях материализации) и SSRF/egress проверены чтением кода и гейтом зависимостей, но без отдельного прогонного probe на релизе.",
+      "justification": "materializeSecretFile пишет по пути из дескриптора потребителя (не из пользовательского ввода), новых исходящих вызовов в дельте нет (migrate-env/migrate-keys работают только с портами), egress-guard не менялся.",
+      "followUp": "Добавить probe-тест containment для materializeSecretFile и прогон egress-политики в регрессионный набор релиза.",
+      "owner": "владелец релиза + владелец подсистемы хранения",
+      "dueRelease": "0.13.12"
+    }
+  ],
+  "artifacts": {
+    "evidence": "tmp/security/gate-skiptests.log; tmp/security/ss-full.json; tmp/security/ss-worktree.json (локальные артефакты аудита, не коммитятся)",
+    "ci_run": "CI GitVerse: ci.yaml на коммите записи (6484c6fa4273f6daf3eeceb1b1496d111e1a3445) — run id/статус джоб заполняет релиз-менеджер перед тегом; локальный эквивалент: typecheck 0 ошибок, lint --max-warnings 0 чисто, pnpm warnings 0/0, полные прогоны core/storage-postgres/backend/ui зелёные"
+  }
+}

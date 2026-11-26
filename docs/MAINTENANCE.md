@@ -67,7 +67,7 @@ home), [ADR-076](./arch_decisions/adr-076-git-repo-registry-ssh.md) (масте�
    «PostgreSQL как backend хранения»).
 4. Проверки преимущественно read-only; единственная запись — пробный файл `{dataDir}/.doctor-probe`
    (создать → удалить) для проверки доступа.
-5. **Лечение переноса секретов в vault — явный флаг (`PROP-145`).** `synth doctor --fix` до прогона
+5. **Лечение переноса секретов в vault — явный флаг (`ADR-151`).** `synth doctor --fix` до прогона
    проверок переносит в vault материал SSH-ключей (`ssh-keys-vault`) и signing-секреты подписок
    webhooks (`webhooks-vault`) — идемпотентно, значения не печатаются (только счётчики и коды причин):
 
@@ -80,7 +80,7 @@ home), [ADR-076](./arch_decisions/adr-076-git-repo-registry-ssh.md) (масте�
    `--purge-legacy` удаляет резерв **только после сверки** значения с vault (не совпало/не прочиталось —
    остаётся). Файловые токены (`secrets/metrics-token`, `plugin-token`, пароли прокси) переносит
    bootstrap при старте инстанса — отдельного флага не нужно; их раскладку показывает
-   `secrets-inventory` (детали — [CONFIGURATION.md](./CONFIGURATION.md) §«Где живут секреты (PROP-145)»).
+   `secrets-inventory` (детали — [CONFIGURATION.md](./CONFIGURATION.md) §«Где живут секреты (ADR-151)»).
 6. Прочее: логи dev-запуска — `tmp/*.log`; типовые проблемы — [TROUBLESHOOTING.md](./TROUBLESHOOTING.md).
 
 ### Метрики и готовность (`/metrics`, `/ready`)
@@ -2052,7 +2052,7 @@ synth mcp list
 # 2. HTTP/SSE-сервер (по умолчанию — instance-запись: общая, политикой не проверяется)
 synth mcp add --name search --type http --url https://mcp.example/mcp --description "Поиск"
 
-# 2а. Проектная запись (PROP-146) — нужен проект; сервер проходит проверку сетевой политики MCP
+# 2а. Проектная запись (ADR-152) — нужен проект; сервер проходит проверку сетевой политики MCP
 synth mcp add --name search --type http --url https://mcp.example/mcp --origin project --project <projectId>
 
 # 3. stdio-сервер: команда, аргументы и переменные окружения (флаги можно повторять)
@@ -2070,7 +2070,7 @@ synth mcp reconnect search
 synth mcp remove search
 ```
 
-**Скоуп записи (PROP-146).** `--origin instance|project`; без флага — `instance` (CLI ходит
+**Скоуп записи (ADR-152).** `--origin instance|project`; без флага — `instance` (CLI ходит
 ключом инстанса, а в standalone это ADMIN — паритет с HTTP-роутом реестра). `--origin project`
 или просто `--project <projectId>` (флаг сам включает проектный скоуп) создаёт запись проекта:
 её видят участники этого проекта, а меняет — участник с правом редактирования. Проектная запись
@@ -2082,7 +2082,7 @@ synth mcp remove search
 `--origin project` без `--project` и `--project` вместе с `--origin instance` — `VALIDATION_ERROR`
 (код выхода 1). `stdio` в проектной записи сервер запрещает (`MCP_PROJECT_STDIO_FORBIDDEN`):
 запуск процесса — произвольный код на инстансе. Личного `user`-скоупа в модели больше нет (legacy
-`origin:'user'` читается как `instance` — см. PROP-146).
+`origin:'user'` читается как `instance` — см. ADR-152).
 
 `add` не включает сервер в сессии/проекты — это делает инструмент `synth_mcp_enable`
 (у CLI нет контекста сессии). **Секреты:** заголовки (`headers`) CLI не поддерживает — токены
@@ -2249,4 +2249,4 @@ curl 'http://localhost:5000/api/v2/maintenance/audit?limit=5' \
 - 2026-10-18 — добавлен runbook «Перезапуск инстанса» (ADR-092 п. 7): graceful shutdown с exit 75, режимы `disabled|process|supervisor`, площадки (K8s/Helm, Docker Compose, systemd, pm2, `dev.sh`, bare `synth serve`), multi-replica и `kubectl rollout restart`, аудит `restart.requested`, диагностика; в «Обслуживание из UI»/«по API» добавлен блок «Перезапуск».
 - 2026-10-20 — исправлено правило о секретах в портативном архиве проекта: прежняя формулировка «без секретов» была неверна — в архив попадала **карта обфускации LLM Gateway** (`obfuscation_map` сессии и `messages[].metadata.secrets` сообщений), то есть реальные секреты других участников проекта. Теперь карта **вырезается** при упаковке session-payload'ов; opt-in `--with-secrets`/`?withSecrets=true` — только `ADMIN`/`LEAD` (в standalone/core — локальный владелец), выдача пишется в аудит `export.created` (деталь `withSecrets: true`), архив с секретами — **сам секрет**. Экспорт сессии `GET /api/v2/sessions/:id/export`: доступ — по праву на чтение сессии, карта обфускации — привилегия владельца|`ADMIN`|`AUDITOR`, прочим читателям (участник проекта, `LEAD`) — 200 с очищенным телом (гибридный publish/fork переносит сессии токеном пользователя — 403 сломал бы перенос), без доступа на чтение — 403 `FORBIDDEN`. Экспорт/импорт проекта переведены на `StorageContext` инстанса (на `storage.backend=postgres` экспорт отдавал 404, а импорт уходил в файловое хранилище).
 - 2026-10-20 — добавлены **лимиты распакованного объёма** при импорте портативного архива проекта (`DEFAULT_PROJECT_IMPORT_LIMITS`: 100 000 записей / 128 МиБ на запись / 2 ГиБ суммарно; проверка — в момент чтения архива, по заголовку записи ДО буферизации содержимого): защита от archive-«бомб», ранее лимитирован только размер загруженного файла (100 МиБ). Превышение → `invalid-archive` (HTTP 400 `VALIDATION_ERROR`), переопределение — `ImportProjectOptions.limits`. Зафиксирована асимметрия: экспорт не ограничен (потоковая запись на диск), ограничен импорт; путь `synth restore` (бэкап инстанса) — другой артефакт и этими лимитами **не** ограничен. Уточнено правило вырезания карты обфускации в портативном архиве: `metadata.secrets` вырезается **рекурсивно, во всех носителях сообщений сессии** (`messages[]`, `pendingMessages[]`, `checkpoints[].messages[]`), а не только в `messages[]`.
-- 2026-11-26 — `synth doctor --fix` покрывает не только SSH-ключи, но и **signing-секреты подписок webhooks** (PROP-145 фаза 5b/5c): добавлены проверки `webhooks-vault` (подписки без `secretRef` → `warn`) и `secrets-inventory` (раскладка `{dataDir}/secrets`: покрыто vault / осознанные исключения / «должны переехать» — только имена файлов, содержимое не читается); `--purge-legacy` сверяет материал с vault перед удалением, файловые токены переносит bootstrap при старте.
+- 2026-11-26 — `synth doctor --fix` покрывает не только SSH-ключи, но и **signing-секреты подписок webhooks** (ADR-151 фаза 5b/5c): добавлены проверки `webhooks-vault` (подписки без `secretRef` → `warn`) и `secrets-inventory` (раскладка `{dataDir}/secrets`: покрыто vault / осознанные исключения / «должны переехать» — только имена файлов, содержимое не читается); `--purge-legacy` сверяет материал с vault перед удалением, файловые токены переносит bootstrap при старте.

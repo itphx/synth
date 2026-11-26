@@ -770,4 +770,79 @@ describe('Session access control для backend-only роутов (ADR-089, IDOR
       expect(JSON.stringify(await ownerMessages.json())).toContain(REAL_SECRET);
     });
   });
+  /**
+   * ADR-151 (аудит F-4): карта обфускации сессии — ДВЕ привилегии.
+   *
+   * Было: маршрут закрывался ролевым гейтом `requirePermission('ADMIN','AUDITOR')`,
+   * а раскрытие legacy-значений решал query-параметр `?with_secrets=1` в
+   * обработчике — роль `AUDITOR` получала реальные значения любой сессии.
+   *
+   * Стало (`createSessionSecretsGuard`): маски — владелец|ADMIN|AUDITOR,
+   * значения — владелец|ADMIN; запрос раскрытия без права → 403 (а не «тихие
+   * маски»).
+   */
+  describe('GET /:id/secrets — маски и раскрытие значений (ADR-151, F-4)', () => {
+    it('владелец и ADMIN: маски без параметра, значения с ?with_secrets=1', async () => {
+      const { app, id } = await seedOwnedSession();
+
+      for (const user of ['owner', 'admin']) {
+        const masks = await app.request(`/api/v2/sessions/${id}/secrets`, { headers: auth(user) });
+        expect(masks.status, user).toBe(ok);
+        const masksText = await masks.text();
+        expect(masksText, user).not.toContain(REAL_SECRET);
+        const masksBody = JSON.parse(masksText) as {
+          placeholders: Array<{ placeholder: string; source: string }>;
+          secrets: Record<string, string>;
+        };
+        // Адрес виден, значение — маска.
+        expect(masksBody.placeholders, user).toEqual([{ placeholder: PLACEHOLDER, source: 'legacy' }]);
+        expect(masksBody.secrets, user).toEqual({ [PLACEHOLDER]: '•••' });
+
+        const revealed = await app.request(
+          `/api/v2/sessions/${id}/secrets?with_secrets=1`,
+          { headers: auth(user) },
+        );
+        expect(revealed.status, user).toBe(ok);
+        expect((await revealed.json() as { secrets: Record<string, string> }).secrets, user)
+          .toEqual({ [PLACEHOLDER]: REAL_SECRET });
+      }
+    });
+
+    it('AUDITOR: маски видны, а ?with_secrets=1 → 403 FORBIDDEN (материал не раскрывается)', async () => {
+      const { app, id } = await seedOwnedSession();
+
+      const masks = await app.request(`/api/v2/sessions/${id}/secrets`, { headers: auth('auditor') });
+      expect(masks.status).toBe(ok);
+      const masksText = await masks.text();
+      expect(masksText).not.toContain(REAL_SECRET);
+      expect((JSON.parse(masksText) as { secrets: Record<string, string> }).secrets)
+        .toEqual({ [PLACEHOLDER]: '•••' });
+
+      // Намерение раскрыть без права — отказ, а не ответ с масками.
+      const revealed = await app.request(
+        `/api/v2/sessions/${id}/secrets?with_secrets=1`,
+        { headers: auth('auditor') },
+      );
+      expect(revealed.status).toBe(denied);
+      const revealedText = await revealed.text();
+      expect((JSON.parse(revealedText) as { error: { code: string } }).error.code).toBe('FORBIDDEN');
+      expect(revealedText).not.toContain(REAL_SECRET);
+    });
+
+    it('прочие читатели (LEAD не владелец, чужой) → 403 на маски', async () => {
+      const { app, id } = await seedOwnedSession();
+      for (const user of ['lead', 'other']) {
+        const res = await app.request(`/api/v2/sessions/${id}/secrets`, { headers: auth(user) });
+        expect(res.status, user).toBe(denied);
+        expect(((await res.json()) as { error: { code: string } }).error.code, user).toBe('FORBIDDEN');
+      }
+    });
+
+    it('неизвестная сессия → 404 NOT_FOUND (не 403)', async () => {
+      const { app } = await makeApp();
+      const res = await app.request('/api/v2/sessions/no-such/secrets', { headers: auth('owner') });
+      expect(res.status).toBe(404);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe('NOT_FOUND');
+    });
+  });
 });

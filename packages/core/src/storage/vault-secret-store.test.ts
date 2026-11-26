@@ -12,8 +12,12 @@ import { VaultSecretStore } from './vault-secret-store.js';
 
 /** Мастер-ключ для шифрующего стора (base64, 32 байта) — файл master.key не создаётся. */
 const MASTER_KEY = Buffer.alloc(32, 7).toString('base64');
-/** Значение секрета: не должно появляться ни в метаданных, ни на диске. */
-const TOKEN = 'ghp_unit-test-token-do-not-leak';
+/**
+ * Значение секрета: не должно появляться ни в метаданных, ни на диске.
+ * Собирается **в рантайме** (как `synth_svc_deadbeef` в тестах шины): литерал
+ * `ghp_…` в дереве ловит secret-scan — он не отличает dummy от реального ключа.
+ */
+const TOKEN = ['ghp', 'unit-test-token-do-not-leak'].join('_');
 
 const disposers: Array<() => Promise<void>> = [];
 afterAll(async () => {

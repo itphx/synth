@@ -41,8 +41,8 @@ import type {
   CreateVaultSecretInput,
   VaultSecretRepository,
 } from '../storage/ports/vault-secret-repository.js';
-import { VaultSecretStoreError } from '../storage/ports/vault-secret-repository.js';
 import { SSHKeyStoreError } from '../storage/ssh-key-store.js';
+import { mapVaultMaterialError, upsertVaultSecretByName } from './vault-record.js';
 
 /** Группа логирования (совпадает с группой SSH-инструментов). */
 const LOG_GROUP = 'SSH';
@@ -119,22 +119,14 @@ export function deriveSshKeyPublicKey(privateKey: string): string | undefined {
 
 /** Маппинг ошибки порта секретов в доменную ошибку хранилища SSH-ключей. */
 function mapVaultError(err: unknown, keyName: string): SSHKeyStoreError {
-  if (err instanceof SSHKeyStoreError) return err;
-  if (err instanceof VaultSecretStoreError) {
-    if (err.code === 'decrypt_failed' || err.code === 'encryption_unavailable') {
-      return new SSHKeyStoreError(err.code, err.message);
-    }
+  return mapVaultMaterialError(err, {
+    isOwn: (e): e is SSHKeyStoreError => e instanceof SSHKeyStoreError,
+    create: (code, message) => new SSHKeyStoreError(code, message),
     // `not_found`/`invalid`/`duplicate_name`/… — материал недоступен; значение в
     // текст не попадает (порт его и не содержит).
-    return new SSHKeyStoreError(
-      'decrypt_failed',
-      `Секрет SSH-ключа «${keyName}» недоступен в vault (${err.code})`,
-    );
-  }
-  return new SSHKeyStoreError(
-    'decrypt_failed',
-    `Не удалось прочитать материал SSH-ключа «${keyName}» из vault`,
-  );
+    unavailable: (code) => `Секрет SSH-ключа «${keyName}» недоступен в vault (${code})`,
+    failed: `Не удалось прочитать материал SSH-ключа «${keyName}» из vault`,
+  });
 }
 
 /** Параметры создания записи vault с материалом ключа. */
@@ -173,46 +165,47 @@ export async function createSshKeyVaultSecret(
   };
 
   try {
-    const created = await opts.secrets.create(input);
-    return sshKeySecretRef(created.id);
+    const result = await upsertVaultSecretByName(opts.secrets, input, {
+      // Материал сравниваем с текущим: совпал — переписывать нечего (лишний
+      // `rotatedAt` и лишняя работа); не читается (чужой мастер-ключ/повреждение)
+      // — перезаписываем переданным материалом.
+      patch: async (existing) => (
+        await isSameSshKeyMaterial(opts.secrets, existing, opts.material)
+          ? undefined
+          : {
+            value: opts.material.privateKey,
+            refreshValue: opts.material.passphrase ?? '',
+            ...(publicKey !== undefined ? { kindSpec: { publicKey } } : {}),
+          }
+      ),
+    });
+    // `missing` — запись удалили между `create` и `findByName`/`update`: материала
+    // нет, и молчаливое «ссылка есть» оставило бы ключ без содержимого.
+    if (result.action === 'missing') throw mapVaultError(result.error, opts.name);
+    return sshKeySecretRef(result.meta.id);
   } catch (err) {
-    if (!(err instanceof VaultSecretStoreError) || err.code !== 'duplicate_name') {
-      throw mapVaultError(err, opts.name);
-    }
-    // Запись уже существует (повторный вызов/частичный сбой миграции) — берём её
-    // и приводим материал к переданному.
-    const existing = await opts.secrets.findByName(SSH_KEY_SECRET_SCOPE_REF, name);
-    if (!existing) throw mapVaultError(err, opts.name);
-    await syncSshKeyVaultMaterial(opts.secrets, existing, opts.name, opts.material);
-    return sshKeySecretRef(existing.id);
+    throw mapVaultError(err, opts.name);
   }
 }
 
 /**
- * Приводит материал существующей записи vault к переданному (только при
- * расхождении: лишняя перезапись — это лишний `rotatedAt` и лишняя работа).
+ * Материал записи vault совпадает с переданным (только при расхождении
+ * перезапись: лишний `rotatedAt` и лишняя работа нам не нужны).
  */
-async function syncSshKeyVaultMaterial(
+async function isSameSshKeyMaterial(
   secrets: VaultSecretRepository,
   secret: VaultSecretMeta,
-  keyName: string,
   material: SshKeyMaterial,
-): Promise<void> {
-  let current: SshKeyMaterial | null = null;
+): Promise<boolean> {
+  let current: SshKeyMaterial;
   try {
     current = await readSshKeyVaultMaterial(secrets, { scope: 'instance', secretId: secret.id });
   } catch {
-    // Не читается (чужой мастер-ключ/повреждение) — перезаписываем материалом.
+    // Не читается (чужой мастер-ключ/повреждение) — считаем «не совпало».
+    return false;
   }
-  const sameMaterial =
-    current !== null
-    && current.privateKey === material.privateKey
+  return current.privateKey === material.privateKey
     && (current.passphrase ?? '') === (material.passphrase ?? '');
-  if (sameMaterial) return;
-  await updateSshKeyVaultMaterial(secrets, { scope: 'instance', secretId: secret.id }, {
-    keyName,
-    material,
-  });
 }
 
 /** Расшифрованный материал ключа из vault (значение не логируется). */

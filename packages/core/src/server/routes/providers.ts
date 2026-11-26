@@ -147,6 +147,19 @@ export interface ProviderRoutesOptions {
   writeGuard?: Middleware;
   /** Guard для GET /:name (backend — requireAdmin, core — requireAuth). */
   detailGuard?: Middleware;
+  /**
+   * Guard для **списка** `GET /` (security-аудит ADR-151, F-2).
+   *
+   * До этого список читался любым аутентифицированным пользователем: это
+   * расходилось с `GET /:name` (`detailGuard` = `requireAdmin` в managed) и
+   * отдавало каталог провайдеров (адреса эндпоинтов, модели, валюту, признак
+   * `is_default`) любому, кому достаточно прочитать любую сессию.
+   *
+   * Не задан — `auth.requireAuth`: в standalone пользователь один (инвариант 19)
+   * и локальный ключ выдаёт `ADMIN`, поэтому поведение не меняется; managed
+   * передаёт свой ролевой guard — те же роли, что читают детали.
+   */
+  readGuard?: Middleware;
   /** Регистрировать POST /:name/test (проверка подключения). */
   testEnabled?: boolean;
   /** Guard для POST /:name/test (по умолчанию auth.requireAuth). */
@@ -205,6 +218,7 @@ export function createProviderRoutes(
   const app = new Hono();
   const writeGuard = opts.writeGuard ?? auth.requireAuth;
   const detailGuard = opts.detailGuard ?? auth.requireAuth;
+  const readGuard = opts.readGuard ?? auth.requireAuth;
   const testGuard = opts.testGuard ?? auth.requireAuth;
   const testMiddleware = opts.testMiddleware ?? [];
   const messages: ProviderRouteMessages = { ...DEFAULT_MESSAGES, ...opts.messages };
@@ -278,11 +292,14 @@ export function createProviderRoutes(
   ): Promise<Record<string, unknown>> => {
     let value = '';
     let source: ProviderApiKeySource = 'none';
+    let mask = '';
     let error: string | undefined;
     try {
       const resolved = await resolveProviderApiKey(provider, { secrets, env: apiKeyEnv });
       value = resolved.value;
       source = resolved.source;
+      // Маска шифротекста из метаданных vault (F-6): не зависит от значения.
+      mask = resolved.mask ?? '';
     } catch (err) {
       // Значения нет и при ошибке: только машинный код причины.
       error = providerApiKeyErrorCode(err);
@@ -290,7 +307,9 @@ export function createProviderRoutes(
     }
     const body: Record<string, unknown> = { ...provider };
     delete body.apiKey;
-    body.apiKey = maskProviderApiKey(value);
+    // F-6 (security-аудит): наружу — только необратимая сводка (форма ответа
+    // прежняя: `apiKey` — маска, `apiKeySource` — источник).
+    body.apiKey = mask !== '' ? mask : maskProviderApiKey(value);
     body.apiKeySource = source;
     if (error !== undefined) body.apiKeyError = error;
     return body;
@@ -543,7 +562,10 @@ export function createProviderRoutes(
     });
   }
 
-  app.get('/', auth.requireAuth, async (c) => {
+  // Список — та же граница чтения, что у деталей (`readGuard`, F-2): состав
+  // каталога и его настройки не должны быть видны читателю, которому закрыт
+  // `GET /:name`.
+  app.get('/', readGuard, async (c) => {
     const providers = await store.list();
     // Модель по умолчанию — явная пара provider+model (runtime-настройка или
     // config-fallback), а не «первый провайдер в каталоге».

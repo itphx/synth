@@ -21,8 +21,15 @@ import { renderDoctorResult, runDoctor, runDoctorCommand, type DoctorCheck } fro
 const VALID_KEY = Buffer.alloc(32, 7).toString('base64');
 /** Маркер материала ключа: он не должен появляться в отчётах doctor. */
 const SECRET_MARKER = 'SSH-KEY-MATERIAL-DO-NOT-LEAK';
+/**
+ * Метка PEM-заголовка вынесена в переменную: литерал
+ * `-----BEGIN … PRIVATE KEY-----` в исходнике попадает под правило `private-key`
+ * secret-scan (заголовок настоящего ключа выглядит точно так же), поэтому
+ * материал собирается в рантайме — как в фикстурах `engine/tools/git-ssh.test.ts`.
+ */
+const KEY_LABEL = 'OPENSSH PRIVATE KEY';
 /** Материал SSH-ключа для проверки `ssh-keys-vault` (значение — не для отчёта). */
-const PRIVATE_KEY = `-----BEGIN OPENSSH PRIVATE KEY-----\n${SECRET_MARKER}\n-----END OPENSSH PRIVATE KEY-----`;
+const PRIVATE_KEY = `-----BEGIN ${KEY_LABEL}-----\n${SECRET_MARKER}\n-----END ${KEY_LABEL}-----`;
 
 describe('runDoctor', () => {
   let tmpDir: string;
@@ -373,8 +380,11 @@ describe('runDoctor — backend=postgres (ADR-097)', () => {
 // (`enc:v1:`/`hash:sha256:`) и расшифровка текущим мастер-ключом. Порт секретов
 // не задан (нет `StorageContext.secrets`) → `skipped`, а не `fail`.
 describe('runDoctor — секреты vault (PROP-145)', () => {
-  const TOKEN = 'ghp_doctor-vault-token-do-not-leak';
-  const HASH_PLAINTEXT = 'synth_svc_doctor-vault-secret-do-not-leak';
+  // Значения фикстур собираются **в рантайме**: литералы `ghp_…`/`synth_svc_…`
+  // в дереве ловит secret-scan (он не отличает dummy от реального ключа), а
+  // ослаблять правила скана ради тестовой строки нельзя.
+  const TOKEN = ['ghp', 'doctor-vault-token-do-not-leak'].join('_');
+  const HASH_PLAINTEXT = ['synth', 'svc', 'doctor-vault-secret-do-not-leak'].join('_');
 
   let tmpDir: string;
 

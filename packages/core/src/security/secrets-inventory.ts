@@ -32,6 +32,7 @@
  * показывает, что осталось до `synth doctor --fix` (вебхуки/SSH-ключи) и до
  * bootstrap при следующем старте (файловые токены).
  */
+import { sshKeySecretName } from './ssh-key-vault.js';
 import { proxyPasswordSecretName } from './proxy-password.js';
 
 /** Группа инвентаря: покрыто vault / осознанное исключение / должно переехать. */
@@ -202,7 +203,7 @@ function sshKeySecretNameForFile(path: string): string | null {
   if (!path.startsWith(SSH_KEYS_SUBDIR) || !path.endsWith('.json')) return null;
   const id = path.slice(SSH_KEYS_SUBDIR.length, -'.json'.length);
   if (id === '' || id.includes('/')) return null;
-  return `ssh-${id}`;
+  return sshKeySecretName(id);
 }
 
 /** Классификация одного имени файла относительно `secrets/`. */

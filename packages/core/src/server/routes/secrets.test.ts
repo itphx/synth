@@ -21,6 +21,8 @@ import {
   MemorySecurityAuditRepository,
   MemoryVaultSecretRepository,
   VaultSecretStore,
+  createMemoryStorage,
+  resolveMasterKey,
 } from '../../index.js';
 import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 import { createSecretsRoutes } from './secrets.js';
@@ -773,17 +775,27 @@ describe('Secrets API (PROP-145 шаг 2b)', () => {
     expect(await reopened.reveal({ scope: 'instance', projectId: null }, meta.id)).toBe(SECRET_VALUE);
   });
 
-  it('rotate-master-key: в БД-контуре ротация через API отказывает 409 (данные не теряются)', async () => {
-    // PROP-145: `rotateSecretsMasterKey` перешифровывает только файловые стора
-    // и перезаписывает `master.key`. При `storage.backend=postgres` записи
-    // остались бы под старым ключом — фабрика обязана отказать, а не сделать
-    // вид, что ротация прошла.
-    const app = makeApp(secrets, { rotateMasterKeyEnabled: false });
+  it('rotate-master-key: в БД-контуре ротация идёт через порты и не теряет записи', async () => {
+    // PROP-145: файловый путь (`rotateSecretsMasterKey`) перешифровал бы только
+    // файловые стора и перезаписал `master.key` — записи БД остались бы под
+    // старым ключом. Передан слой хранения — ротация идёт через порты
+    // (`rotateStorageMasterKey`), поэтому backend хранения не важен.
+    const storage = createMemoryStorage();
+    // `master.key` — источник старого ключа ротации (env в тесте пуст).
+    await resolveMasterKey({ dataDir, env: {} });
+    const app = makeApp(storage.secrets, { storage, dataDir });
+    const meta = await (await postJson(app, '/api/v2/secrets', {
+      name: 'db-rot', scope: 'instance', kind: 'token', value: SECRET_VALUE,
+    })).json() as { id: string };
+
     const res = await postJson(app, '/api/v2/secrets/rotate-master-key', { confirm: true });
-    expect(res.status).toBe(409);
-    const body = await res.json() as { error: { code: string; message: string } };
-    expect(body.error.code).toBe('ROTATION_UNSUPPORTED');
-    expect(body.error.message).toContain('synth secrets rotate');
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).not.toContain(SECRET_VALUE);
+    expect((JSON.parse(body) as { rotated: number }).rotated).toBe(1);
+    // Ротация прошла по записи порта, а не мимо неё: значение читается.
+    expect(await storage.secrets.reveal({ scope: 'instance', projectId: null }, meta.id))
+      .toBe(SECRET_VALUE);
   });
 
   it('регрессия: после ротации долговечный порт видит новый ключ (vault + mcpRegistry на одном dataDir)', async () => {    // PROP-145: ротация перезаписывает `master.key` и сбрасывает процесс-глобальный

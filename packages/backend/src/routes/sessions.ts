@@ -10,7 +10,7 @@ import { isRemoteRef } from '@itphx/synth-core';
 // PROP-145 (закрытие долга): форма `GET /:id/secrets` — общая с core-фабрикой
 // (`buildSessionSecretsPayload`): плейсхолдеры с источником + значения только
 // по `?with_secrets=1` (второй копии сборки ответа нет).
-import { buildSessionSecretsPayload, wantsSessionSecretValues } from '@itphx/synth-core';
+import { buildSessionSecretsPayload, createSessionSecretsGuard, getSessionSecretsDecision } from '@itphx/synth-core';
 import type { AnalyticsRecorder } from '@itphx/synth-core';
 import {
   MessageRole,
@@ -94,9 +94,10 @@ const MAX_IMPORT_SOURCE_ID_LENGTH = 200;
  *
  * Исключения из общего prefix-guard'а (собственные правила, роуты зарегистрированы
  * до guard'а): `/:id/mcp` (владелец|ADMIN, ADR-071 §2.4) и `/:id/secrets`
- * (ADMIN|AUDITOR — карта обфускации). В core-фабрике есть версии этих маршрутов
- * для standalone/гибрида; здесь они регистрируются раньше и потому выигрывают,
- * сохраняя прежнюю политику. `/:id/export` — ПОД guard'ом: доступ к
+ * (ADR-151: маски карты обфускации — владелец|ADMIN|AUDITOR, значения —
+ * владелец|ADMIN, решение — `createSessionSecretsGuard`). В core-фабрике есть
+ * версии этих маршрутов для standalone/гибрида; здесь они регистрируются раньше и
+ * потому выигрывают, сохраняя свою политику. `/:id/export` — ПОД guard'ом: доступ к
  * сессии решает ЕДИНЫЙ prefix-guard, а привилегию карты обфускации — отдельный
  * route-level guard (`createSessionExportGuard`, ADR-036); в обработчике проверок
  * доступа нет (инвариант 16).
@@ -294,11 +295,17 @@ export function createSessionRoutes(
 
   /**
    * `GET /:id/export` — единственный `:id`-маршрут, где роль аудита инстанса
-   * (`AUDITOR`) является **читателем** сессии: карта обфускации ЛЮБОЙ сессии ему
-   * и так доступна (`GET /:id/secrets` — `ADMIN`/`AUDITOR`), поэтому экспорт
+   * (`AUDITOR`) является **читателем** сессии: состав карты обфускации ЛЮБОЙ
+   * сессии ему и так виден (`GET /:id/secrets` отдаёт ему маски), поэтому экспорт
    * сессии для него не привилегия сверх того, что у него уже есть. На остальных
    * `:id`-маршрутах правило доступа не меняется (см. матрицу
    * `session-idor-matrix.test.ts`).
+   *
+   * ВНИМАНИЕ (ADR-151, аудит F-4): здесь `AUDITOR` получает полный экспорт
+   * ВМЕСТЕ с картой обфускации (`obfuscationMap` — реальные значения), тогда как
+   * `GET /:id/secrets` даёт ему только маски. Это осознанно оставленное
+   * расхождение (экспорт — отдельное решение), но оно — известный долг: правило
+   * «аудит не раскрывает материал» на экспорте пока не действует.
    */
   const isSessionExportRequest = (c: { req: { method: string; path: string } }): boolean =>
     c.req.method === 'GET' && isSessionExportPath(c.req.path);
@@ -467,20 +474,45 @@ export function createSessionRoutes(
   });
 
   // GET /api/v2/sessions/:id/secrets — карта обфускации LLM Gateway (ADR-036).
-  // RBAC: только ADMIN/AUDITOR — маршрут раскрывает, какие секреты есть в сессии.
   //
   // PROP-145 (закрытие долга): форма ответа — общая с core
   // (`buildSessionSecretsPayload`): `{sessionId, placeholders[], secrets}`.
   // По умолчанию `secrets` содержит маски для legacy-значений и пусто для
-  // vault-ссылок; реальные значения — только по явному `?with_secrets=1`
-  // (RBAC-гейт тот же: `ADMIN`/`AUDITOR`).
-  app.get('/:id/secrets', kit.requirePermission('ADMIN', 'AUDITOR'), async (c) => {
-    const session = await sessionManager.getSession(c.req.param('id'));
-    if (!session) {
-      return c.json({ error: { code: 'NOT_FOUND', message: t('errors.notFound.session', undefined, c) } }, 404);
+  // vault-ссылок; реальные значения — только по явному `?with_secrets=1`.
+  //
+  // ADR-151 (аудит F-4): раскрытие значений — ОТДЕЛЬНАЯ привилегия, и решает её
+  // route-level guard (`createSessionSecretsGuard`), а не ролевой гейт маршрута:
+  //   - маски (что в сессии есть) — владелец сессии, `ADMIN`, `AUDITOR`;
+  //   - значения (`with_secrets`) — владелец сессии и `ADMIN`; `AUDITOR`
+  //     наблюдает, но материал не раскрывает (`with_secrets` → 403).
+  // Раньше гейт `requirePermission('ADMIN','AUDITOR')` не различал маски и
+  // раскрытие, поэтому `AUDITOR` получал реальные legacy-значения любой сессии.
+  // Обработчик только форматирует ответ по решению guard'а (инвариант 16).
+  const sessionSecretsGuard = createSessionSecretsGuard({
+    param: 'id',
+    resolveSession: (id) => sessionManager.getSession(id),
+    resolveUserId: async (c) => (await kit.getCurrentUser(c))?.id ?? '',
+    isAdmin: (c) =>
+      typeof kit.isAdmin === 'function' && kit.isAdmin(c as Parameters<typeof kit.isAdmin>[0]),
+    isAuditor: (c) =>
+      typeof kit.hasRole === 'function' && kit.hasRole(c as Parameters<typeof kit.hasRole>[0], 'AUDITOR'),
+    messages: {
+      sessionNotFound: (c) => t('errors.notFound.session', undefined, c),
+      forbidden: (c) => t('auth.forbidden', undefined, c),
+    },
+  });
+
+  app.get('/:id/secrets', kit.requireAuth, sessionSecretsGuard as never, async (c) => {
+    const decision = getSessionSecretsDecision(c);
+    if (!decision) {
+      // Fail-closed: guard не отработал — ответ «по умолчанию» недопустим.
+      return c.json(
+        { error: { code: 'INTERNAL_ERROR', message: t('auth.forbidden', undefined, c) } },
+        500,
+      );
     }
-    return c.json(buildSessionSecretsPayload(session, {
-      withSecrets: wantsSessionSecretValues(c.req.query('with_secrets')),
+    return c.json(buildSessionSecretsPayload(decision.session, {
+      withSecrets: decision.withSecrets,
     }));
   });
 
@@ -512,7 +544,9 @@ export function createSessionRoutes(
   //
   // - **владелец сессии** (`ownerId ?? userId` === текущий пользователь),
   //   **ADMIN**, **AUDITOR** → полный экспорт с картой: это его собственные
-  //   секреты (ADMIN/AUDITOR — тот же набор привилегий, что у `GET /:id/secrets`);
+  //   секреты (ADMIN — тот же набор привилегий, что у раскрытия в
+  //   `GET /:id/secrets`; AUDITOR — осознанное исключение экспорта, см. выше
+  //   про долг ADR-151/аудит F-4);
   // - **прочие читатели сессии** (участник проекта VIEWER/EDITOR, владелец
   //   проекта, который не владеет сессией, LEAD) → 200, но ответ **очищен**:
   //   без `obfuscationMap` и без `metadata.secrets`. Переносится разговор,
@@ -1021,19 +1055,27 @@ export function createSessionRoutes(
       resolveDefaultAgent,
       // ADR-036: право видеть РЕАЛЬНЫЕ значения секретов (плейсхолдер → значение)
       // в обычном чтении сессии (`GET /sessions/:id`, `GET /sessions/:id/messages`,
-      // список сессий): владелец сессии + `ADMIN`/`AUDITOR` — тот же набор
-      // привилегий, что у `GET /:id/secrets` и у полного экспорта сессии
-      // (`createSessionExportGuard`). Остальным читателям (участник проекта
-      // VIEWER/EDITOR, владелец проекта, LEAD без владения) значения
-      // вычищаются из ответа — ключи-плейсхолдеры остаются.
+      // список сессий): владелец сессии + `ADMIN` — тот же набор привилегий, что
+      // у раскрытия в `GET /:id/secrets` (ADR-151, аудит F-4). Остальным читателям
+      // (участник проекта VIEWER/EDITOR, владелец проекта, LEAD без владения,
+      // `AUDITOR`) значения вычищаются из ответа — ключи-плейсхолдеры остаются.
+      //
+      // `AUDITOR` сюда НЕ входит осознанно: аудит наблюдает, но материал не
+      // раскрывает. Роль отсекается в core (`resolveAuditor` ниже), иначе она
+      // вернулась бы через эту же политику.
       canRevealSecrets: async (c, session) => {
         const user = await kit.getCurrentUser(c);
         if (!user) return false;
         const ctx = c as Parameters<typeof kit.isAdmin>[0];
         if (typeof kit.isAdmin === 'function' && kit.isAdmin(ctx)) return true;
-        if (typeof kit.hasRole === 'function' && kit.hasRole(ctx, 'AUDITOR')) return true;
         return (session.ownerId ?? session.userId) === user.id;
       },
+      // ADR-151 (аудит F-4): роль аудита инстанса — маски карты обфускации без
+      // раскрытия значений. Проверка — в одной точке core (`resolveCanRevealSecrets`),
+      // поэтому одинаково закрывает и чтение сессии, и `GET /:id/secrets`.
+      resolveAuditor: (c) =>
+        typeof kit.hasRole === 'function' &&
+        kit.hasRole(c as Parameters<typeof kit.hasRole>[0], 'AUDITOR'),
       // ADR-052 (этап I): scope-гейт и проектная проекция service-key (i18n-403).
       scopeGuard,
       serviceProjectProjection,

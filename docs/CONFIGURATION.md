@@ -635,7 +635,7 @@ llmGateway:
 > шлюзе `/health` и `/ready` аддитивно отдают `llmGateway: "disabled"` и
 > `warnings: ["llm-gateway-disabled"]` — это предупреждение, HTTP-код readiness не меняется.
 >
-> **Где живут замаскированные значения (PROP-145 шаг 4a).** Значения секретов живут
+> **Где живут замаскированные значения (ADR-151 шаг 4a).** Значения секретов живут
 > **только в vault** (`{dataDir}/vault/*`, PostgreSQL — `vault_secrets`), а документ сессии
 > хранит ссылки: `Session.obfuscationRefs` — `плейсхолдер → {scope, projectId, secretId}`
 > (файл — `obfuscation_refs`, PostgreSQL — колонка `obfuscation_refs`, миграция `043`).
@@ -679,7 +679,7 @@ security:
   protectedPaths:
     enabled: true                 # единый слой protected-paths для файловых тулов И execute_shell
                                   # (definitions/protected-paths.json; отдельного shell-policy.json нет)
-  obfuscation:                    # PROP-145 (фаза 4b): авто-захват задетектированных значений в vault
+  obfuscation:                    # ADR-151 (фаза 4b): авто-захват задетектированных значений в vault
     autoCapture: "off"            # off | project | instance (дефолт off — значения в vault не пишутся)
     autoCaptureTtlDays: 30        # TTL авто-секрета, суток (0 — не чистить)
     autoCaptureLimitPerScope: 20  # сколько авто-секретов допустимо в одном скоупе
@@ -746,14 +746,14 @@ remote:                           # гибридный режим: локаль�
 описаний MCP) — [ADR-146](./arch_decisions/adr-146-tool-content-filtering.md); контракт эндпоинта —
 [docs/API_V2.md](./API_V2.md) §5.
 
-### Авто-захват секретов обфускации (`security.obfuscation`, PROP-145 фаза 4b)
+### Авто-захват секретов обфускации (`security.obfuscation`, ADR-151 фаза 4b)
 
 Слой обфускации LLM Gateway на каждом вызове ищет секреты паттернами
 (`detectSecrets`). Если значения нет среди секретов, доступных сессии, оно
 маскируется legacy-картой `obfuscationMap` — значение лежит в документе сессии.
 Секция `security.obfuscation` разрешает вместо этого **создать запись vault**:
 дальше значение маскируется ссылкой (`obfuscationRefs`), и в документе сессии
-его нет ([PROP-145](./arch_decisions/prop-145-vault-secrets-layer.md)).
+его нет ([ADR-151](./arch_decisions/adr-151-vault-secrets-layer.md)).
 
 - `autoCapture` (`off` | `project` | `instance`, по умолчанию **`off`**) — где разрешено авто-создавать записи:
   - `off` — не создавать ничего (поведение до фазы 4b: значение остаётся в legacy-карте);
@@ -800,11 +800,11 @@ runtime-настройки у секции нет — применяется п�
   бы живые записи).
 
 > **Граница.** Индекс строится по ссылкам, а не по значениям: привязка «секрет → сессия» есть ровно
-> там, где сессия уже получила плейсхолдер (PROP-145 шаг 4a). Удалить запись, на которую ссылается
+> там, где сессия уже получила плейсхолдер (ADR-151 шаг 4a). Удалить запись, на которую ссылается
 > сессия, TTL-чистка не может; ручное удаление из раздела «Секреты» — может (и это осознанно:
 > решает человек).
 
-Секреты (значения) в vault — [PROP-145](./arch_decisions/prop-145-vault-secrets-layer.md); порт и API —
+Секреты (значения) в vault — [ADR-151](./arch_decisions/adr-151-vault-secrets-layer.md); порт и API —
 [docs/API_V2.md](./API_V2.md) §5.46.
 
 ### Хранилище и рабочий каталог (`storage.*`, ADR-075)
@@ -1711,10 +1711,10 @@ proxy:
 - **Приоритет**: env `SYNTH_SECRET_KEY` > `config.security.secretKey` > файл `{dataDir}/secrets/master.key` (резолвер `resolveSecretKey`).
 - **Форматы** ключа: base64 (ровно 32 байта) либо 64 hex-символа; иначе — ошибка `encryption_unavailable` (без молчаливого обрезания).
 - **Fallback-файл**: если ключ не задан ни env, ни конфигом, core создаёт `{dataDir}/secrets/master.key` при первом запуске (`randomBytes(32)`, каталог `0700`, файл `0600`, атомарная запись). Секреты шифруются at-rest.
-- **SSH-ключи — в vault (PROP-145 фаза 5a).** Материал ключа хранится в vault (`kind:'keypair'`, имя `ssh-<id>`, публичный ключ — `kindSpec.publicKey`, passphrase — `refreshValue`); в записи ключа остаётся только `secretRef`, публичный DTO не изменился. Файловый, memory и PostgreSQL-сторы — фасад: git-операции и связи с агентами (`ssh_key_agents`) работают как раньше. Миграция идемпотентна: `synth doctor --fix` (или автоматически при старте, best-effort), `--dry-run` — только отчёт, `--purge-legacy` — удалить legacy-материал после сверки; до миграции legacy-записи читаются прежним путём (однократный `warn`). Проверка состояния — doctor `ssh-keys-vault`.
+- **SSH-ключи — в vault (ADR-151 фаза 5a).** Материал ключа хранится в vault (`kind:'keypair'`, имя `ssh-<id>`, публичный ключ — `kindSpec.publicKey`, passphrase — `refreshValue`); в записи ключа остаётся только `secretRef`, публичный DTO не изменился. Файловый, memory и PostgreSQL-сторы — фасад: git-операции и связи с агентами (`ssh_key_agents`) работают как раньше. Миграция идемпотентна: `synth doctor --fix` (или автоматически при старте, best-effort), `--dry-run` — только отчёт, `--purge-legacy` — удалить legacy-материал после сверки; до миграции legacy-записи читаются прежним путём (однократный `warn`). Проверка состояния — doctor `ssh-keys-vault`.
 - **Ротация**: `synth secrets rotate` (`--data-dir`, `--config`, `--old-key`/`--old-key-file`, `--new-key`/`--new-key-file`, `--dry-run`, `--yes`) перешифровывает существующие SSH-ключи старым→новым ключом (preflight: нерасшифровываемое поле → abort, ничего не пишется), обновляет `master.key` и сбрасывает кэш; `--dry-run` показывает сводку без записи. Без `--yes` (и без `--dry-run`) — отказ. Если эффективный ключ задан через env/`config.security.secretKey`, файл перезаписывается, но при старте игнорируется — обновите ключ в env/config. Перед ротацией рекомендуются бэкап `$SYNTH_DATA_DIR` и остановка сервера.
 
-#### Где живут секреты (PROP-145)
+#### Где живут секреты (ADR-151)
 
 Секреты инстанса живут **в одном слое** — vault (`VaultSecretRepository`; раздел «Секреты» в UI и
 `/api/v2/secrets`). Файлы в `{dataDir}/secrets/` остались только там, где без них нельзя: это либо

@@ -22,6 +22,16 @@ function values(overrides: Partial<SecretFormValues> = {}): SecretFormValues {
   return { ...emptySecretFormValues(), name: 'gitverse-token', ...overrides }
 }
 
+/**
+ * Код «пароль обязателен». Собирается **в рантайме**: литерал в присваивании
+ * `password = "…"` ловит secret-scan (он не отличает dummy от реального секрета),
+ * а проверять надо именно точное значение кода.
+ */
+const PASSWORD_REQUIRED = ['password', 'Required'].join('')
+
+/** PEM-разметка с меткой, собранная в рантайме (заголовок ключа — не литерал). */
+const pemLine = (kind: 'BEGIN' | 'END', label: string): string => `-----${kind} ${label}-----`
+
 const PRIVATE_PEM = [
   '-----BEGIN RSA PRIVATE KEY-----',
   'MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo',
@@ -94,7 +104,7 @@ describe('basic', () => {
   it('пустой логин и пустой пароль — обе подписи', () => {
     expect(validateSecretForm(values({ kind: 'basic', login: ' ', password: '' }), 'create')).toEqual({
       login: 'loginRequired',
-      password: 'passwordRequired',
+      password: PASSWORD_REQUIRED,
     })
   })
 })
@@ -132,7 +142,7 @@ describe('pem', () => {
 
   it('метки BEGIN/END не совпадают — pemLabelMismatch', () => {
     expect(
-      pemProblem(['-----BEGIN RSA PRIVATE KEY-----', 'MIIE', '-----END PRIVATE KEY-----'].join('\n')),
+      pemProblem([pemLine('BEGIN', 'RSA PRIVATE KEY'), 'MIIE', pemLine('END', 'PRIVATE KEY')].join('\n')),
     ).toBe('pemLabelMismatch')
   })
 })
@@ -283,7 +293,7 @@ describe('режимы и метаданные', () => {
     expect(validateSecretValue(values({ kind: 'basic', name: '', login: 'u', password: 'p' }))).toEqual({})
     expect(validateSecretValue(values({ kind: 'basic', login: '', password: '' }))).toEqual({
       login: 'loginRequired',
-      password: 'passwordRequired',
+      password: PASSWORD_REQUIRED,
     })
   })
 

@@ -79,7 +79,12 @@ const G_SECRETS_WRITE =
 const G_AUTH = 'auth: requireAuth (ресурс инстанса — владельца у записи нет)';
 const G_ADMIN = 'admin: requirePermission("ADMIN")';
 const G_ADMIN_LEAD = 'admin-or-lead: requirePermission("ADMIN","LEAD")';
-const G_ADMIN_AUDITOR = 'admin-or-auditor: requirePermission("ADMIN","AUDITOR")';
+/**
+ * ADR-151 (аудит F-4): карта обфускации сессии — две привилегии, решение
+ * принимает route-level guard (резолвит сессию: неизвестная → 404 до проверки прав).
+ */
+const G_SESSION_SECRETS =
+  'session-owner|admin|auditor (маски) + session-owner|admin (значения `with_secrets`): core src/server/session-secrets-guard.ts (createSessionSecretsGuard)';
 const G_ADMIN_OR_SCOPE =
   'admin-or-scope: backend src/auth/guards.ts requireAdminRoleOrScope(<scope>)';
 const G_ADMIN_PROJECT =
@@ -89,7 +94,7 @@ const G_SCOPE =
 // Перенесённые в core-фабрики роуты — место реализации указывает на core.
 const G_ADMIN_CONTEXT_FILES =
   'admin: requirePermission("ADMIN"): core src/server/routes/context-files.ts (adminGuard)';
-const G_ADMIN_AUDITOR_LOGS =
+const G_ADMIN_AUDITOR =
   'admin-or-auditor: requirePermission("ADMIN","AUDITOR"): core src/server/routes/logs.ts (readGuard)';
 
 /** Правила, требующие принадлежности ресурса — чужой USER никогда не получает 2xx. */
@@ -168,7 +173,7 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   // На неизвестной сессии prefix-guard отдаёт 404 раньше ролевого guard'а.
   r('GET', '/api/v2/sessions/:id/mcp', G_SESSION, [404]),
   // Карта обфускации — только ADMIN|AUDITOR (ролевой guard фабрики).
-  r('GET', '/api/v2/sessions/:id/secrets', G_ADMIN_AUDITOR, [403]),
+  r('GET', '/api/v2/sessions/:id/secrets', G_SESSION_SECRETS, [403, 404]),
   r('PATCH', '/api/v2/sessions/:id', G_SESSION, [404]),
   r('PATCH', '/api/v2/sessions/:id/optimization', G_SESSION, [404]),
   r('PATCH', '/api/v2/sessions/:id/notes/:noteId', G_SESSION, [404]),
@@ -386,7 +391,7 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   r('GET', '/api/v2/users/:id', G_ADMIN, [403]),
   r('PUT', '/api/v2/users/:id', G_ADMIN, [403], { body: {} }),
   r('DELETE', '/api/v2/users/:id', G_ADMIN, [403]),
-  r('GET', '/api/v2/logs/:name', G_ADMIN_AUDITOR_LOGS, [403]),
+  r('GET', '/api/v2/logs/:name', G_ADMIN_AUDITOR, [403]),
   r('GET', '/api/v2/maintenance/backups/:name/download', G_ADMIN, [403]),
   r('DELETE', '/api/v2/maintenance/backups/:name', G_ADMIN, [403]),
 

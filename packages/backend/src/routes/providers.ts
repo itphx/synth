@@ -57,6 +57,12 @@ export function createProviderRoutes(
     {
       writeGuard: kit.requireAdmin,
       detailGuard: kit.requireAdmin,
+      // Security-аудит ADR-151 (F-2): список каталога — та же граница чтения,
+      // что у деталей. Раньше `GET /providers` читал любой аутентифицированный
+      // пользователь, тогда как `GET /providers/:name` был закрыт `ADMIN`.
+      // Сквозное чтение каталога: `ADMIN`/`LEAD`/`AUDITOR` (как у секретов и
+      // журналов — роли обзора инстанса).
+      readGuard: kit.requirePermission('ADMIN', 'LEAD', 'AUDITOR'),
       testEnabled: true,
       testGuard: kit.requireAdmin,
       testMiddleware: [createRateLimiter(5, 60_000)],

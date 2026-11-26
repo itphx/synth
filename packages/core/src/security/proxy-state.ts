@@ -13,7 +13,6 @@
 import { createHash } from 'node:crypto';
 import {
   NoProxyMatcher,
-  emptyResolvedProxyConfig,
   proxyStatus,
   proxyUrlFor,
   resolveProxyRoute,
@@ -361,11 +360,6 @@ export function wrapDispatcherWithVia(
 /** Сброс модульного состояния (изоляция тестов). */
 export function resetEgressProxyState(): void {
   _config = null;
-}
-
-/** Конфигурация «прокси выключен» для мест без инициализации. */
-export function disabledProxyConfig(): ResolvedProxyConfig {
-  return emptyResolvedProxyConfig();
 }
 
 /** Матчер для произвольного списка (экспорт для переиспользования/тестов). */

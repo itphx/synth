@@ -16,15 +16,15 @@
  * Содержимое **не логируется**. Токен читается на каждый запрос `/metrics` —
  * правка из UI применяется без рестарта.
  */
-import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { VaultSecretRepository } from '../storage/ports/vault-secret-repository.js';
 import {
-  INSTANCE_SECRET_SCOPE_REF,
   bootstrapInstanceSecret,
-  findInstanceSecretMeta,
+  inspectInstanceSecret,
+  materializeSecretFile,
+  readInstanceSecret,
   removeInstanceSecret,
   writeInstanceSecret,
   type InstanceSecretBootstrapResult,
@@ -62,12 +62,6 @@ export function metricsTokenDescriptor(dataDir: string): InstanceSecretDescripto
   };
 }
 
-/** Непустое env-значение (пустая строка/пробелы — «не задано»). */
-function envToken(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const fromEnv = env.SYNTH_METRICS_TOKEN?.trim();
-  return fromEnv || undefined;
-}
-
 /**
  * Прочитать токен из файла (trim). `undefined` — файла нет/пустой.
  * Ошибки чтения (кроме отсутствия) не пробрасываются: `/metrics` в этом случае
@@ -82,15 +76,12 @@ export function readMetricsTokenFile(path: string): string | undefined {
   }
 }
 
-/** Токен `/metrics` или `undefined`, если не задан ни в env, ни в файле. */
-export function resolveMetricsToken(dataDir: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  return envToken(env) ?? readMetricsTokenFile(metricsTokenPath(dataDir));
-}
-
 /**
  * Эффективный токен с учётом vault: **env > vault > файл**.
  *
- * Асинхронная форма — потому что vault это порт хранения. `/metrics` вызывает её
+ * Приоритеты — общие для инстансных секретов (`readInstanceSecret`,
+ * `security/instance-secrets.ts`): отдельной копии каскада здесь нет.
+ * Асинхронная форма — потому что vault это порт хранения: `/metrics` вызывает её
  * на каждый скрейп (`getToken` в роуте понимает промис), поэтому правка из UI
  * применяется без рестарта.
  */
@@ -99,20 +90,11 @@ export async function resolveMetricsTokenAsync(
   secrets?: VaultSecretRepository,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | undefined> {
-  const fromEnv = envToken(env);
-  if (fromEnv !== undefined) return fromEnv;
-  if (secrets) {
-    try {
-      const meta = await findInstanceSecretMeta(secrets, metricsTokenDescriptor(dataDir));
-      if (meta) {
-        const value = (await secrets.reveal(INSTANCE_SECRET_SCOPE_REF, meta.id)).trim();
-        if (value !== '') return value;
-      }
-    } catch {
-      // Материал не читается — файл-материализация остаётся рабочим путём.
-    }
-  }
-  return readMetricsTokenFile(metricsTokenPath(dataDir));
+  const resolved = await readInstanceSecret(secrets, metricsTokenDescriptor(dataDir), {
+    env,
+    readFile: readMetricsTokenFile,
+  });
+  return resolved.value;
 }
 
 /** Источник и наличие токена (значение не возвращается). */
@@ -121,34 +103,11 @@ export async function getMetricsTokenStatusAsync(
   secrets?: VaultSecretRepository,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<MetricsTokenStatus> {
-  if (envToken(env) !== undefined) return { configured: true, source: 'env' };
-  if (secrets) {
-    try {
-      const meta = await findInstanceSecretMeta(secrets, metricsTokenDescriptor(dataDir));
-      if (meta) {
-        const value = (await secrets.reveal(INSTANCE_SECRET_SCOPE_REF, meta.id)).trim();
-        if (value !== '') return { configured: true, source: 'vault' };
-      }
-    } catch {
-      // Не читается — проверяем файл ниже.
-    }
-  }
-  if (readMetricsTokenFile(metricsTokenPath(dataDir)) !== undefined) {
-    return { configured: true, source: 'file' };
-  }
-  return { configured: false, source: 'none' };
-}
-
-/** Статус без порта секретов (прежняя семантика: env > файл). */
-export function getMetricsTokenStatus(
-  dataDir: string,
-  env: NodeJS.ProcessEnv = process.env,
-): MetricsTokenStatus {
-  if (envToken(env) !== undefined) return { configured: true, source: 'env' };
-  if (readMetricsTokenFile(metricsTokenPath(dataDir)) !== undefined) {
-    return { configured: true, source: 'file' };
-  }
-  return { configured: false, source: 'none' };
+  const status = await inspectInstanceSecret(secrets, metricsTokenDescriptor(dataDir), {
+    env,
+    readFile: readMetricsTokenFile,
+  });
+  return { configured: status.set, source: status.source };
 }
 
 /**
@@ -172,22 +131,7 @@ export async function writeMetricsToken(
 
 /** Материализация файла токена (без vault): атомарно, `0600`, каталог `0700`. */
 export async function materializeMetricsTokenFile(dataDir: string, token: string): Promise<void> {
-  const value = token.trim();
-  const path = metricsTokenPath(dataDir);
-  const dir = dirname(path);
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  // Каталог мог существовать с более широкими правами — сужаем (best-effort).
-  await chmod(dir, 0o700).catch(() => {});
-  const tmp = join(dir, `.${basename(path)}.${randomUUID()}.tmp`);
-  try {
-    await writeFile(tmp, `${value}\n`, { encoding: 'utf-8', mode: 0o600 });
-    await chmod(tmp, 0o600).catch(() => {});
-    await rename(tmp, path);
-    await chmod(path, 0o600).catch(() => {});
-  } catch (err) {
-    await rm(tmp, { force: true }).catch(() => {});
-    throw err;
-  }
+  await materializeSecretFile({ filePath: metricsTokenPath(dataDir), value: token });
 }
 
 /**

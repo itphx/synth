@@ -44,11 +44,7 @@
  * возвращает `enforced: false` — базовое решение не меняется (ADR-106
  * §«Совместимость и миграция»).
  */
-import {
-  AUTHORITY_SECRET_PURPOSES,
-  type AuthoritySecretPurpose,
-  type VaultSecretMeta,
-} from '@itphx/synth-shared';
+import { type AuthoritySecretPurpose, type VaultSecretMeta } from '@itphx/synth-shared';
 
 /**
  * Принципал запроса: идентичность + роли (те же, что у `requireAuth`/
@@ -63,8 +59,6 @@ export interface SecretPrincipal {
 export interface SecretAccessDeps {
   /** Право **изменять** содержимое проекта (`OWNER`/`EDITOR`/`LEAD`/`ADMIN`). */
   canEditProject(projectId: string, userId: string): Promise<boolean>;
-  /** Опционально: право чтения проекта (для будущих режимов использования). */
-  canReadProject?(projectId: string, userId: string): Promise<boolean>;
   /**
    * Сужающий слой Authority-слоя (ADR-106, PROP-145 фаза 5d).
    *
@@ -120,7 +114,11 @@ export interface SecretConsumer {
 export type SecretUseDenyCode =
   /** Нет права: роль/участие в проекте не даёт использования секрета. */
   | 'no_grant'
-  /** Секрет отозван (резерв модели: статус появится позже). */
+  /**
+   * Секрет отозван. Код зарезервирован: статуса «отозван» в модели vault нет
+   * (PROP-145, шаг 1a) — решение его не возвращает, контракт готов к появлению
+   * статуса без изменения потребителей.
+   */
   | 'revoked'
   /** Срок действия материала истёк (`expiresAt` в прошлом). */
   | 'expired'
@@ -156,9 +154,6 @@ export interface SecretUseDecision {
  * «разрешено для `mcp`» молча не применился бы.
  */
 export type SecretPurpose = AuthoritySecretPurpose;
-
-/** Список назначений (значение — для валидации/тестов, форма — в shared). */
-export const SECRET_PURPOSES: readonly SecretPurpose[] = AUTHORITY_SECRET_PURPOSES;
 
 /** Вход решения: принципал, скоуп потребителя, метаданные секрета, назначение. */
 export interface CanUseSecretInput {

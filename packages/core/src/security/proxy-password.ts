@@ -21,9 +21,8 @@
  * Права `0600`, каталоги — `0700`; запись атомарная (tmp → rename), как
  * `FileStore` (ADR-005).
  */
-import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { readFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import {
   PROXY_PASSWORD_ENV,
   proxyProfilePasswordEnv,
@@ -35,6 +34,7 @@ import {
   INSTANCE_SECRET_SCOPE_REF,
   bootstrapInstanceSecret,
   findInstanceSecretMeta,
+  materializeSecretFile,
   removeInstanceSecret,
   writeInstanceSecret,
   type InstanceSecretBootstrapResult,
@@ -173,22 +173,13 @@ export async function materializeProxyProfilePasswordFile(
 ): Promise<void> {
   const value = password.trim();
   if (!value) throw new ProxyPasswordFileError('proxy: пароль не может быть пустым');
-  const path = proxyProfilePasswordPath(dataDir, name);
-  const dir = dirname(path);
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  // Каталог мог существовать с более широкими правами — сужаем (best-effort).
-  await chmod(dir, 0o700).catch(() => {});
-  const tmp = join(dir, `.${basename(path)}.${randomUUID()}.tmp`);
-  try {
-    await writeFile(tmp, `${value}\n`, { encoding: 'utf-8', mode: 0o600 });
-    await chmod(tmp, 0o600).catch(() => {});
-    await rename(tmp, path);
-    await chmod(path, 0o600).catch(() => {});
-  } catch (err) {
-    await rm(tmp, { force: true }).catch(() => {});
-    const reason = err instanceof Error ? err.message : String(err);
-    throw new ProxyPasswordFileError(`proxy: не удалось записать пароль: ${reason}`);
-  }
+  await materializeSecretFile({
+    filePath: proxyProfilePasswordPath(dataDir, name),
+    value,
+    wrapError: (err) => new ProxyPasswordFileError(
+      `proxy: не удалось записать пароль: ${err instanceof Error ? err.message : String(err)}`,
+    ),
+  });
 }
 
 /** Записать пароль legacy-default (`{dataDir}/secrets/proxy-password` + vault). */

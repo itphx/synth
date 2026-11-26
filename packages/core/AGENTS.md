@@ -752,7 +752,7 @@
   golden-тесты), `http.ts` (Hono-middleware: `method`/шаблон `route`/`status`, `in_flight`,
   `streams_active`; `/metrics` пропускается, SSE/WS вне гистограммы), `process.ts` (RSS/heap/CPU/
   event loop lag/uptime/`build_info`), `token.ts` (`SYNTH_METRICS_TOKEN` → `{dataDir}/secrets/metrics-token`;
-  `getMetricsTokenStatus`/`writeMetricsToken`/`removeMetricsToken`, минимум 16 символов, атомарно `0600`),
+  `getMetricsTokenStatusAsync`/`writeMetricsToken`/`removeMetricsToken`, минимум 16 символов, атомарно `0600`),
   `collectors/*` (`bus` — turns/streams/retries/cost (считаются по `turn.*`/`step.finished`, ADR-118: имена и лейблы не менялись), `llm` — `createLlmCallRecorder` для
   `GatewayProvider.onCall`, `sessions` — 15 c, `storage` — записи/деградация 60 c и `{dataDir}` 300 c,
   `events` — ingest/decisions + журнал 5 мин, `scheduler`, `webhooks`, `hybrid`, `decision`,
@@ -895,14 +895,14 @@
     `DELETE` — сброс к встроенным). Зависимость — порт `SecretPatternRepository`
     (`deps.gatewayPatternStore`). Guard — `adminGuard` (managed — `requireAdmin`,
     core — `requireAuth`), `messages`.
-- **Authority × секреты (PROP-145 фаза 5d).** `canUseSecret` спрашивает Authority последним и только как сужающий слой: цель `secret` (`instance/<имя>` / `project/<projectId>/<имя>`), действие `use`, назначение — `constraints.purposes`; `shadow` пишет решение в журнал, `enforced` даёт `authority_denied`/`authority_approval_required`; базовый `deny` политикой не отменяется, `ttlMs`/`maxCount` не учитываются.
-- **SSH-ключи в vault (PROP-145 фаза 5a).** Материал ключа — в vault (`kind:'keypair'`, `ssh-<id>`, `kindSpec.publicKey`, passphrase — `refreshValue`), в записи ключа только `secretRef`; файловый/memory/PG сторы — фасад (git-операции и `ssh_key_agents` не изменились), миграция `044_ssh_key_secret_ref` + `migrateSshKeysToVault` (старт/`synth doctor --fix`), doctor-проверка `ssh-keys-vault`; legacy-записи читаются с однократным `warn`.
-- **Webhooks в vault (PROP-145 фаза 5b).** Signing-секрет подписки — в vault (`kind:'token'`, `webhook-<id>`), в записи — только `secretRef` + `secretPrefix` (правила записи — один фасад `security/webhook-vault.ts`, `listSecretPlacements`/`assignSecretRef` — внутренняя операция хранилища, доменный `WebhookRepository` не менялся); миграция `migrateWebhookSecretsToVault` (старт + `synth doctor --fix`, `--purge-legacy` только после сверки с vault), doctor `webhooks-vault`.
-- **Файловые инстансные секреты (PROP-145 фаза 5c).** `metrics-token`/`plugin-token`/`proxy-password`/`proxy/<name>.password` — источник истины vault, файл в `secrets/` — **материализация** (приоритет `env > vault > файл`), единый шов `security/instance-secrets.ts` + bootstrap при старте (`instance-secrets-bootstrap.ts`); раскладку каталога классифицирует чистая функция `security/secrets-inventory.ts` (только имена, без значений) — doctor `secrets-inventory`; осознанные исключения (остаются файлами): `master.key`, `api-key`, `postgres-password`, `executor-token`, `tls/**`, `oauth/<provider>.client_secret`.
-- **Ключ LLM-провайдера (PROP-145 фаза 3b).** В `providers/<name>.json` ключа нет: `apiKeyRef` → vault (`kind:'token'`, `<provider>-api-key`, скоуп `instance`). Единый резолвер — `security/provider-api-key.ts` (env `SYNTH_<NAME>_API_KEY` > vault > legacy `apiKey` с `warn`), кэш `ProviderApiKeyCache` в точках сборки (`server/app/deps.ts`, `backend/src/app/deps.ts`, `server/chat.ts`); значения не возвращаются ни одним ответом (маска + `apiKeySource`), миграция — `POST /providers/migrate-keys`, doctor — `provider-plaintext-key`.
-- **MCP `envSecrets` (PROP-145 фаза 3a).** `config.env` — только несекретные значения; секреты — `envSecrets: {KEY: {secretId, scope, projectId?}}` (только `stdio`), подстановка при подключении через `McpSecretSource.resolveValue`, миграция `POST /mcp/registry/migrate-env`, doctor `mcp-plaintext-env`.
+- **Authority × секреты (ADR-151 фаза 5d).** `canUseSecret` спрашивает Authority последним и только как сужающий слой: цель `secret` (`instance/<имя>` / `project/<projectId>/<имя>`), действие `use`, назначение — `constraints.purposes`; `shadow` пишет решение в журнал, `enforced` даёт `authority_denied`/`authority_approval_required`; базовый `deny` политикой не отменяется, `ttlMs`/`maxCount` не учитываются.
+- **SSH-ключи в vault (ADR-151 фаза 5a).** Материал ключа — в vault (`kind:'keypair'`, `ssh-<id>`, `kindSpec.publicKey`, passphrase — `refreshValue`), в записи ключа только `secretRef`; файловый/memory/PG сторы — фасад (git-операции и `ssh_key_agents` не изменились), миграция `044_ssh_key_secret_ref` + `migrateSshKeysToVault` (старт/`synth doctor --fix`), doctor-проверка `ssh-keys-vault`; legacy-записи читаются с однократным `warn`.
+- **Webhooks в vault (ADR-151 фаза 5b).** Signing-секрет подписки — в vault (`kind:'token'`, `webhook-<id>`), в записи — только `secretRef` + `secretPrefix` (правила записи — один фасад `security/webhook-vault.ts`, `listSecretPlacements`/`assignSecretRef` — внутренняя операция хранилища, доменный `WebhookRepository` не менялся); миграция `migrateWebhookSecretsToVault` (старт + `synth doctor --fix`, `--purge-legacy` только после сверки с vault), doctor `webhooks-vault`.
+- **Файловые инстансные секреты (ADR-151 фаза 5c).** `metrics-token`/`plugin-token`/`proxy-password`/`proxy/<name>.password` — источник истины vault, файл в `secrets/` — **материализация** (приоритет `env > vault > файл`), единый шов `security/instance-secrets.ts` + bootstrap при старте (`instance-secrets-bootstrap.ts`); раскладку каталога классифицирует чистая функция `security/secrets-inventory.ts` (только имена, без значений) — doctor `secrets-inventory`; осознанные исключения (остаются файлами): `master.key`, `api-key`, `postgres-password`, `executor-token`, `tls/**`, `oauth/<provider>.client_secret`.
+- **Ключ LLM-провайдера (ADR-151 фаза 3b).** В `providers/<name>.json` ключа нет: `apiKeyRef` → vault (`kind:'token'`, `<provider>-api-key`, скоуп `instance`). Единый резолвер — `security/provider-api-key.ts` (env `SYNTH_<NAME>_API_KEY` > vault > legacy `apiKey` с `warn`), кэш `ProviderApiKeyCache` в точках сборки (`server/app/deps.ts`, `backend/src/app/deps.ts`, `server/chat.ts`); значения не возвращаются ни одним ответом (маска + `apiKeySource`), миграция — `POST /providers/migrate-keys`, doctor — `provider-plaintext-key`.
+- **MCP `envSecrets` (ADR-151 фаза 3a).** `config.env` — только несекретные значения; секреты — `envSecrets: {KEY: {secretId, scope, projectId?}}` (только `stdio`), подстановка при подключении через `McpSecretSource.resolveValue`, миграция `POST /mcp/registry/migrate-env`, doctor `mcp-plaintext-env`.
   - `server/routes/secrets.ts` — `createSecretsRoutes(auth, secrets, opts)`: `/api/v2/secrets*`
-    (PROP-145, шаг 2b; одна фабрика на core и managed). **Write-only**: значение идёт только на
+    (ADR-151, шаг 2b; одна фабрика на core и managed). **Write-only**: значение идёт только на
     входе (`POST /secrets`, `POST /secrets/:id/rotate`), наружу — `VaultSecretMeta` с необратимой
     маской. Права — опциями: `canReadProject`/`canEditProject` для project-скоупа (`VIEWER`
     читает, но не мутирует), instance-скоуп — сквозные `ADMIN`/`LEAD`/`AUDITOR` на чтение и только
@@ -1478,7 +1478,7 @@
   живут только там, в журнал плагинов уходят лишь канонические `denied`/`deny_downgraded`/`unavailable`.
   `filters` прокидывается из оркестратора (`Options.llmFilters`/`llmFilterTimeoutMs`, шов
   `getLlmFilters()`) в пул, decision- и optimizer-gateway; пустой реестр — поведение прежнее.
-- **Обфускация «плейсхолдер → secretRef» (PROP-145 шаг 4a):** у сессии два носителя — legacy
+- **Обфускация «плейсхолдер → secretRef» (ADR-151 шаг 4a):** у сессии два носителя — legacy
   `Session.obfuscationMap` (плейсхолдер → значение: только паттерн-детекты, которых нет в vault) и
   `Session.obfuscationRefs` (плейсхолдер → `{scope, projectId, secretId}`, значения нет; файл —
   `obfuscation_refs`, PostgreSQL — миграция `043_session_obfuscation_refs`). Значения доступных сессии
@@ -2665,7 +2665,7 @@
 - `cli/mcp-commands.ts` — **CLI `synth mcp`** (ADR-071/ADR-131): тонкий клиент реестра MCP
   локального инстанса (`list`/`add`/`test`/`remove`/`reconnect`), без дублирования логики
   HTTP-контура; ключ читается внутри процесса (env/config/`{dataDir}/secrets/api-key`) и
-  **не печатается**. Скоуп записи — как в модели PROP-146: `--origin instance|project`
+  **не печатается**. Скоуп записи — как в модели ADR-152: `--origin instance|project`
   (дефолт `instance`), проектная запись — `--project <projectId>` (`origin:'project'`
   включён самим флагом; `--origin project` без проекта — `VALIDATION_ERROR` без запроса);
   личного `user`-скоупа нет. Подключён в `main.ts` и `packages/synth/src/cli.ts`.
@@ -3234,7 +3234,7 @@
 - `storage/` — **слой хранения (ADR-096):** доменные порты `storage/ports/*` (48 файлов-описаний, `DocumentRepository<T>` даёт три поля; `AnalyticsRollupRepository` — суточные роллапы аналитики, ADR-102;
   `ExternalCredentialRepository` — внешние доступы к коннекторам (ADR-105 Ф1; файловое/в-памяти
   хранилища — `ExternalCredentialStore`, контракт — `storage/contract/external-credential-repository.contract.ts`);
-  `VaultSecretRepository` — единый слой секретов (vault; PROP-145: `StorageContext.secrets`, скоуп
+  `VaultSecretRepository` — единый слой секретов (vault; ADR-151: `StorageContext.secrets`, скоуп
   `instance|project` — **в ключе** `(scope, scopeId, id)`, наружу только `VaultSecretMeta` с маской,
   необязательное `description` (до 500 — `VAULT_SECRET_DESCRIPTION_MAX`, `''` в PATCH — удалить; метаданные, не материал),
   `hash`-материал необратим; файловый шардинг по скоупу — `{dataDir}/vault/{instance.json,project/<id>.json}`
@@ -3980,7 +3980,7 @@ blob-порты и `blob_refs` — ADR-116.
   `server/app/deps.ts` (рядом с созданием `McpManager`), монтирование роутов —
   `server/app/mount-routes.ts` (`/api/v2/mcp`), дефолты новых проектов/сессий —
   `mcpRegistryStore.toDefaultServers()`.
-- **Скоуп записи реестра (PROP-146)** — `origin: 'instance' | 'project'` + `scopeId` (`null` у instance,
+- **Скоуп записи реестра (ADR-152)** — `origin: 'instance' | 'project'` + `scopeId` (`null` у instance,
   `projectId` у проектной; legacy `user` нормализуется в `instance`); имя **глобально уникально** (ключ
   менеджера, префикс `<server>_<tool>`, цель Authority `mcp:<server>/<tool>`). Проектная запись — только
   `http`/`sse` (`stdio` → 403 `MCP_PROJECT_STDIO_FORBIDDEN`), создаёт/правит участник с правом

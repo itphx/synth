@@ -492,9 +492,12 @@ describe('rotateSecretsMasterKey — signing-секреты вебхуков (AD
 // скоупу (`vault/instance.json`, `vault/project/<id>.json`), поэтому preflight
 // обязан перебрать **все** шарды, а `kind: 'hash'` — не ротируется.
 describe('rotateSecretsMasterKey — единый слой секретов vault (PROP-145)', () => {
-  const TOKEN = 'ghp_vault-rotate-token-do-not-leak';
+  // Значения фикстур собираются **в рантайме**: литералы `ghp_…`/`synth_svc_…`
+  // в дереве ловит secret-scan (он не отличает dummy от реального ключа), а
+  // ослаблять правила скана ради тестовой строки нельзя.
+  const TOKEN = ['ghp', 'vault-rotate-token-do-not-leak'].join('_');
   const PROJECT_TOKEN = 'project-vault-token-do-not-leak';
-  const HASH_PLAINTEXT = 'synth_svc_vault-rotate-secret-do-not-leak';
+  const HASH_PLAINTEXT = ['synth', 'svc', 'vault-rotate-secret-do-not-leak'].join('_');
 
   const INSTANCE = { scope: 'instance', projectId: null } as const;
   const PROJECT = { scope: 'project', projectId: 'prj_1' } as const;

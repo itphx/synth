@@ -2,8 +2,8 @@
 
 > 🌐 **English** · [Russian](../CONFIGURATION.md)
 
-> ⚠️ RU-версия обновлена 2026-11-25 (**PROP-145 фаза 4b**, `security.obfuscation`) — **переведено**:
-> новая секция «Auto-capture of obfuscation secrets (`security.obfuscation`, PROP-145 phase 4b)» —
+> ⚠️ RU-версия обновлена 2026-11-25 (**ADR-151 фаза 4b**, `security.obfuscation`) — **переведено**:
+> новая секция «Auto-capture of obfuscation secrets (`security.obfuscation`, ADR-151 phase 4b)» —
 > `autoCapture` (`off`/`project`/`instance`), `autoCaptureTtlDays`, `autoCaptureLimitPerScope`,
 > env-имена и алиасы, дедуп по `fingerprint`, пометка `createdBy:'system:obfuscation'`, TTL-чистка в
 > `synth doctor` (+`--dry-run`) и ограничение (ссылки сессий не учитываются).
@@ -642,7 +642,7 @@ llmGateway:
 > gateway is off, `/health` and `/ready` add `llmGateway: "disabled"` and
 > `warnings: ["llm-gateway-disabled"]` — a warning; the readiness HTTP code does not change.
 >
-> **Where masked values live (PROP-145 step 4a).** Secret values live **only in the vault**
+> **Where masked values live (ADR-151 step 4a).** Secret values live **only in the vault**
 > (`{dataDir}/vault/*`, PostgreSQL — `vault_secrets`), while the session document stores
 > references: `Session.obfuscationRefs` — `placeholder → {scope, projectId, secretId}`
 > (file — `obfuscation_refs`, PostgreSQL — the `obfuscation_refs` column, migration `043`).
@@ -683,7 +683,7 @@ security:
   protectedPaths:
     enabled: true                 # one protected-paths layer for file tools AND execute_shell
                                   # (definitions/protected-paths.json; there is no separate shell-policy.json)
-  obfuscation:                    # PROP-145 (phase 4b): auto-capture of detected values into the vault
+  obfuscation:                    # ADR-151 (phase 4b): auto-capture of detected values into the vault
     autoCapture: "off"            # off | project | instance (default off — nothing is written to the vault)
     autoCaptureTtlDays: 30        # auto-secret TTL, days (0 — never prune)
     autoCaptureLimitPerScope: 20  # how many auto-secrets one scope may hold
@@ -750,14 +750,14 @@ How the protection is built (one layer for all Tool Use cycles, trust matrix, es
 of MCP descriptions) — [ADR-146](../arch_decisions/adr-146-tool-content-filtering.md); endpoint
 contract — [docs/API_V2.md](./API_V2.md) §5.
 
-### Auto-capture of obfuscation secrets (`security.obfuscation`, PROP-145 phase 4b)
+### Auto-capture of obfuscation secrets (`security.obfuscation`, ADR-151 phase 4b)
 
 The LLM Gateway obfuscation layer detects secrets with patterns (`detectSecrets`) on every call.
 When a value is not among the secrets available to the session, it is masked with the legacy
 `obfuscationMap` — the value lives in the session document. The `security.obfuscation` section
 allows creating a **vault record** instead: afterwards the value is masked with a reference
 (`obfuscationRefs`) and is absent from the session document
-([PROP-145](../arch_decisions/prop-145-vault-secrets-layer.md)).
+([ADR-151](../arch_decisions/adr-151-vault-secrets-layer.md)).
 
 - `autoCapture` (`off` | `project` | `instance`, default **`off`**) — where auto-creation is allowed:
   - `off` — create nothing (the behaviour before phase 4b: the value stays in the legacy map);
@@ -806,10 +806,10 @@ References of two kinds are taken into account:
   honestly `skipped` (fail-open would delete live records).
 
 > **Boundary.** The index is built from references, not values: the “secret → session” link exists exactly
-> where the session has already got a placeholder (PROP-145 step 4a). TTL pruning cannot delete a record a
+> where the session has already got a placeholder (ADR-151 step 4a). TTL pruning cannot delete a record a
 > session references; a manual delete from the “Secrets” section can (deliberately: a human decides).
 
-Vault secrets (values) — [PROP-145](../arch_decisions/prop-145-vault-secrets-layer.md); port and API —
+Vault secrets (values) — [ADR-151](../arch_decisions/adr-151-vault-secrets-layer.md); port and API —
 [docs/API_V2.md](./API_V2.md) §5.46.
 
 ### Storage and working directory (`storage.*`, ADR-075)
@@ -1734,10 +1734,10 @@ Profile passwords live only in env/files (not shown above): `SYNTH_PROXY_PASSWOR
 - **Priority**: env `SYNTH_SECRET_KEY` > `config.security.secretKey` > the file `{dataDir}/secrets/master.key` (the `resolveSecretKey` resolver).
 - **Key formats**: base64 (exactly 32 bytes) or 64 hex characters; otherwise — the error `encryption_unavailable` (no silent truncation).
 - **Fallback file**: if the key is set neither via env nor via the config, core creates `{dataDir}/secrets/master.key` on the first start (`randomBytes(32)`, directory `0700`, file `0600`, atomic write). Secrets are encrypted at rest.
-- **SSH keys live in the vault (PROP-145 phase 5a).** Key material is stored in the vault (`kind:'keypair'`, name `ssh-<id>`, public key — `kindSpec.publicKey`, passphrase — `refreshValue`); the key record keeps only `secretRef`, the public DTO is unchanged. The file, memory and PostgreSQL stores are facades: git operations and agent links (`ssh_key_agents`) work as before. Migration is idempotent: `synth doctor --fix` (or best-effort at startup), `--dry-run` reports only, `--purge-legacy` removes legacy material after verification; until migrated, legacy records are read the old way (one-time `warn`). State check — doctor `ssh-keys-vault`.
+- **SSH keys live in the vault (ADR-151 phase 5a).** Key material is stored in the vault (`kind:'keypair'`, name `ssh-<id>`, public key — `kindSpec.publicKey`, passphrase — `refreshValue`); the key record keeps only `secretRef`, the public DTO is unchanged. The file, memory and PostgreSQL stores are facades: git operations and agent links (`ssh_key_agents`) work as before. Migration is idempotent: `synth doctor --fix` (or best-effort at startup), `--dry-run` reports only, `--purge-legacy` removes legacy material after verification; until migrated, legacy records are read the old way (one-time `warn`). State check — doctor `ssh-keys-vault`.
 - **Rotation**: `synth secrets rotate` (`--data-dir`, `--config`, `--old-key`/`--old-key-file`, `--new-key`/`--new-key-file`, `--dry-run`, `--yes`) re-encrypts the existing SSH keys from the old key to the new one (preflight: an undecryptable field → abort, nothing is written), updates `master.key` and resets the cache; `--dry-run` shows a summary without writing. Without `--yes` (and without `--dry-run`) — refusal. If the effective key is set via env/`config.security.secretKey`, the file is overwritten but ignored at start — update the key in env/config. Before rotation a backup of `$SYNTH_DATA_DIR` and stopping the server are recommended.
 
-#### Where secrets live (PROP-145)
+#### Where secrets live (ADR-151)
 
 Instance secrets live in **one layer** — the vault (`VaultSecretRepository`; the "Secrets" section in the UI
 and `/api/v2/secrets`). Files in `{dataDir}/secrets/` remain only where they cannot be avoided: either a

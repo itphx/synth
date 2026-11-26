@@ -16,9 +16,17 @@
  *   vault-ссылок: ссылка значения не содержит, а маршрут его не читает —
  *   значение раскрывается в разделе «Секреты» под своим правом.
  *
- * Право на сам маршрут не меняется: его решает guard раскрытия
- * (`resolveCanRevealSecrets` в core, `ADMIN`/`AUDITOR` в backend) — маски лишь
- * убирают значения из «обычного» ответа.
+ * Право на маршрут — **две отдельные привилегии** (ADR-151, аудит F-4):
+ *
+ * - **маски** (что вообще есть в сессии: плейсхолдеры, источник) — владелец
+ *   сессии, `ADMIN`, `AUDITOR` (аудит наблюдает, что секреты есть);
+ * - **значения** (`?with_secrets=1`) — владелец сессии и `ADMIN`. `AUDITOR`
+ *   значения НЕ раскрывает: наблюдение за политикой ≠ доступ к материалу.
+ *
+ * Правило живёт здесь ровно в одном месте (`decideSessionSecretsAccess`), чтобы
+ * core-фабрика и backend не разошлись (инвариант 16). `with_secrets` — это
+ * намерение клиента, а не право: без права раскрытия запрос отклоняется, а не
+ * «тихо» отдаёт маски.
  */
 
 import type { Session, VaultSecretScope } from '@itphx/synth-shared';
@@ -112,6 +120,45 @@ export function buildSessionSecretsPayload(
 export function wantsSessionSecretValues(raw: string | undefined): boolean {
   const value = (raw ?? '').trim().toLowerCase();
   return value === '1' || value === 'true';
+}
+
+/** Кто запрашивает карту обфускации — признаки, из которых выводится право. */
+export interface SessionSecretsPrincipal {
+  /** Владелец сессии (`ownerId ?? userId` === текущий пользователь). */
+  isOwner: boolean;
+  /** Роль `ADMIN` инстанса. */
+  isAdmin: boolean;
+  /** Роль `AUDITOR` инстанса (наблюдение без раскрытия значений). */
+  isAuditor: boolean;
+}
+
+/** Право на карту обфускации: отдельно «видеть состав», отдельно «видеть значения». */
+export interface SessionSecretsAccess {
+  /** Можно читать плейсхолдеры и маски. */
+  masks: boolean;
+  /** Можно раскрывать значения legacy-карты (`?with_secrets=1`). */
+  reveal: boolean;
+}
+
+/**
+ * ADR-151 (аудит F-4): **одно** правило «кто видит карту и кто — значения».
+ *
+ * - `masks`: владелец сессии, `ADMIN`, `AUDITOR` — то есть все, кому доступен
+ *   сам маршрут (аудит обязан видеть, что в сессии есть секреты, не получая
+ *   материал);
+ * - `reveal`: владелец сессии и `ADMIN`. `AUDITOR` значений не раскрывает, а
+ *   `LEAD` (сквозной обзор/право мутации чужой сессии) — тем более: право
+ *   редактировать сессию не даёт права на её секреты. `LEAD` в набор не входит
+ *   осознанно (решение аудита F-4, как и прежде у backend-гейта).
+ *
+ * Fail-closed: неизвестный принципал (все признаки `false`) не получает ничего.
+ */
+export function decideSessionSecretsAccess(
+  principal: SessionSecretsPrincipal,
+): SessionSecretsAccess {
+  const masks = principal.isOwner || principal.isAdmin || principal.isAuditor;
+  const reveal = principal.isOwner || principal.isAdmin;
+  return { masks, reveal };
 }
 
 /** Сортировка плейсхолдеров: числовой хвост важнее лексикографики. */

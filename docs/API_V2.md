@@ -101,7 +101,7 @@ Debug-пользователи (`SYNTH_AUTH_DEBUG=true`):
 | `attachUser` | Глобальный middleware `app.use('*', ...)`: кладёт пользователя в `c.set('user', ...)`, если он есть, и всегда вызывает `next()`. |
 | `requireAuth` | Нет пользователя → `401 {error:{code:'UNAUTHORIZED'}}`; иначе кладёт в контекст и `next()`. |
 | `requireAdmin` | Нет пользователя → `401 UNAUTHORIZED`; пользователь есть, но нет роли `ADMIN` → `403 {error:{code:'FORBIDDEN'}}`. |
-| `requirePermission(...roles)` | Нет пользователя → `401 UNAUTHORIZED`; пользователь есть, но ни одной из перечисленных ролей → `403 FORBIDDEN`. Используют `audit`, `logs` (`ADMIN`,`AUDITOR`), `sessions/:id/secrets` (`ADMIN`,`AUDITOR`), service-keys (`ADMIN`), webhooks (`ADMIN`), maintenance (`ADMIN`), events bindings/routes/keys (`ADMIN`,`LEAD`). |
+| `requirePermission(...roles)` | Нет пользователя → `401 UNAUTHORIZED`; пользователь есть, но ни одной из перечисленных ролей → `403 FORBIDDEN`. Используют `audit`, `logs` (`ADMIN`,`AUDITOR`), service-keys (`ADMIN`), webhooks (`ADMIN`), maintenance (`ADMIN`), events bindings/routes/keys (`ADMIN`,`LEAD`). Для `sessions/:id/secrets` роль — не единственное правило: маски видят владелец/`ADMIN`/`AUDITOR`, раскрытие legacy-значений — только владелец/`ADMIN` (route-level guard `createSessionSecretsGuard`, ADR-151). |
 
 > **Правило 401/403 (semantics):** отсутствие аутентификации → `401 UNAUTHORIZED`; аутентифицирован, но роли/прав не хватает → `403 FORBIDDEN`; service-key без нужного scope → `403 SCOPE_REQUIRED` (это про scope, не про аутентификацию).
 
@@ -752,7 +752,7 @@ RBAC-колонка: `—` — без auth, `auth` — любой аутенти
 | PUT | `/api/v2/sessions/:id/mcp` | оба | auth (core — доступ к сессии; managed — owner/ADMIN) | Переключить MCP (один тумблер): `{name, enabled}` → `mcpServers`/`mcpDisabledServers` (opt-out системных — через `enabled:false`), либо `{mcpServers?, mcpDisabledServers?}`. Неизвестное имя сервера → `400 VALIDATION_ERROR`; ответ — тот же payload, публикуется `session.updated` |
 | PATCH | `/api/v2/sessions/:id` | оба | auth | `{name, title, mode: plan\|act\|yolo, settings, project_id, move_consent?}`; `worktreeId: string\|null` — привязка сессии к worktree (ADR-114, §5.40); **`title: ""` (пустая строка) — регенерация имени**: сервер синхронно генерирует заголовок по диалогу и возвращает DTO сессии (собрать имя не удалось — заголовок прежний, ответ 200). **Перенос между проектами (ADR-142):** живые ресурсы (ход, фоновые прогоны, терминалы, автоматизации) → `409 SESSION_HAS_ATTACHED_STATE` + `details`; повтор с `move_consent:{stop_running?,cancel_automations?}` (только человек; service-key → 403, `remote:` → 409); эффекты — в `session.moved.effects[]` и в служебном `session_moved`. **Security-поля сессии** (`settings.permission`/`mcpToolSettings`/`executorProfile`/`browserProfile`) — отдельная привилегия: владелец сессии (или сессия без владельца) и `ADMIN`/`LEAD`; право редактирования проекта их **не** даёт → `403 FORBIDDEN` (блокируется **фактическое изменение** значения: «эхо» неизменённого поля из снимка `settings` проходит — инвариант 33). **Перенос в другой проект** требует права редактирования целевого проекта (`403 FORBIDDEN` для `VIEWER`/чужого, `400 PROJECT_NOT_FOUND`). Журнал решений пишет выдачу/снятие `allow` (`allow`/`revoke`) с актором-запросившим (инвариант 34) |
 | DELETE | `/api/v2/sessions/:id` | оба | auth | Удалить → 204 |
-| GET | `/api/v2/sessions/:id/secrets` | оба | auth (core — владелец сессии; managed — ADMIN/AUDITOR) | Карта обфускации Gateway в форме `{sessionId, placeholders:[{placeholder, source:'vault'\|'legacy', secretId?, scope?, projectId?}], secrets}` (ADR-036 × PROP-145, см. примечание ниже). Значения — только по `?with_secrets=1` и только legacy-значений. Core-версия нужна standalone/гибриду (для `remote:`-сессии форвардится, право проверяет удалённая сторона); managed сохраняет строгий ролевой `requirePermission('ADMIN','AUDITOR')` |
+| GET | `/api/v2/sessions/:id/secrets` | оба | guard `session-secrets` (маски: владелец/ADMIN/AUDITOR; раскрытие: владелец/ADMIN) | Карта обфускации Gateway в форме `{sessionId, placeholders:[{placeholder, source:'vault'\|'legacy', secretId?, scope?, projectId?}], secrets}` (ADR-036 × ADR-151, см. примечание ниже). Значения — только по `?with_secrets=1` и только legacy-значений. Core-версия нужна standalone/гибриду (для `remote:`-сессии форвардится, право проверяет удалённая сторона); managed сохраняет строгий ролевой `requirePermission('ADMIN','AUDITOR')` |
 | POST | `/api/v2/sessions/:id/fork` | оба | auth | Форк; `{message_id?, message_index?, title?}` → 201 |
 | GET | `/api/v2/sessions/:id/children` | оба | auth | Дочерние сессии |
 | GET | `/api/v2/sessions/:id/tree` | оба | auth | Дерево сессий |
@@ -797,8 +797,8 @@ RBAC-колонка: `—` — без auth, `auth` — любой аутенти
 | PATCH | `/api/v2/sessions/:id/notes/:noteId` | оба | auth | Обновить заметку `{content?, disabled?}` → `{notes}` + `context.sticky_note_updated`; `content` длиннее `maxChars` → 400 `VALIDATION_ERROR`; нет заметки → 404 `NOT_FOUND` |
 | DELETE | `/api/v2/sessions/:id/notes/:noteId` | оба | auth | Удалить заметку → `{notes}` + `context.sticky_note_deleted` |
 
-> **`GET /api/v2/sessions/:id/secrets` — форма ответа (ADR-036 × PROP-145).** Ответ разделяет **адрес** и **значение**: `{sessionId, placeholders:[{placeholder, source:'vault'|'legacy', secretId?, scope?, projectId?}], secrets}`.
-> **`placeholders[]`** — что вообще есть в сессии: `source:'vault'` — плейсхолдер адресует запись единого слоя секретов (PROP-145 шаг 4a; `secretId`/`scope`/`projectId`, значения в документе сессии нет и маршрут его не читает), `source:'legacy'` — значение лежит в `obfuscationMap` сессии (паттерн-детект, записи в vault нет). Порядок — числовой по номеру плейсхолдера (`⟦SYNTH_SECRET_2⟧` раньше `⟦SYNTH_SECRET_10⟧`).
+> **`GET /api/v2/sessions/:id/secrets` — форма ответа (ADR-036 × ADR-151).** Ответ разделяет **адрес** и **значение**: `{sessionId, placeholders:[{placeholder, source:'vault'|'legacy', secretId?, scope?, projectId?}], secrets}`.
+> **`placeholders[]`** — что вообще есть в сессии: `source:'vault'` — плейсхолдер адресует запись единого слоя секретов (ADR-151 шаг 4a; `secretId`/`scope`/`projectId`, значения в документе сессии нет и маршрут его не читает), `source:'legacy'` — значение лежит в `obfuscationMap` сессии (паттерн-детект, записи в vault нет). Порядок — числовой по номеру плейсхолдера (`⟦SYNTH_SECRET_2⟧` раньше `⟦SYNTH_SECRET_10⟧`).
 > **`secrets`** — плейсхолдер → значение. Без параметра — маски (`'•••'`) для legacy-значений и **пусто** для vault-ссылок; реальные значения — только по явному `?with_secrets=1` (принимается и `with_secrets=true`) и **только legacy**: значение vault этот маршрут не раскрывает (он раскрывается в разделе «Секреты» под своим правом — `canUseSecret`).
 > **Право не изменилось:** managed — `requirePermission('ADMIN','AUDITOR')`; core (standalone/гибрид) — владелец сессии (`resolveCanRevealSecrets`), иначе `403 FORBIDDEN`; для `remote:`-сессии запрос (вместе с `with_secrets`) форвардится на удалённую сторону — право проверяет она. Сборка ответа — один шов `packages/core/src/server/session-secrets.ts` (`buildSessionSecretsPayload`), одинаковый для core и backend (двух копий формы нет).
 
@@ -1510,7 +1510,7 @@ sha256, небезопасный путь в архиве, небезопасн�
 | POST | `/api/v2/providers/fetch-icon` | оба | ADMIN / auth | Favicon домена (сырой data-URL); UI сохраняет иконку уже сжатой (маленький PNG data-URL) |
 | POST | `/api/v2/providers/migrate-keys` | оба | ADMIN / auth | Перенос legacy plaintext-ключей в vault (`{migrated:[{name}], skipped:[{name,reason}]}`, идемпотентно) |
 
-> **API-ключ провайдера — ссылка на vault, а не plaintext (PROP-145 фаза 3b).**
+> **API-ключ провайдера — ссылка на vault, а не plaintext (ADR-151 фаза 3b).**
 > В `providers/<name>.json` ключа больше нет: `POST`/`PATCH` с непустым `api_key`
 > создают (или обновляют) запись vault `kind:'token'` с именем `<provider>-api-key`
 > в скоупе `instance` и сохраняют в конфиге только ссылку `apiKeyRef
@@ -1954,17 +1954,17 @@ Runtime-настройка инстанса: как SSH-ключи реестр�
 
 | Метод | Путь | Сборка | RBAC (backend / core) | Назначение |
 |---|---|---|---|---|
-| GET | `/api/v2/mcp/servers` | оба | auth | Настроенные серверы + `connected`; проектные записи — только при праве чтения их проекта (PROP-146) |
+| GET | `/api/v2/mcp/servers` | оба | auth | Настроенные серверы + `connected`; проектные записи — только при праве чтения их проекта (ADR-152) |
 | POST | `/api/v2/mcp/servers` | оба | ADMIN | `{name, config}` → 201 (создаёт **instance**-запись) |
 | GET | `/api/v2/mcp/servers/:name` | оба | auth | Конфиг сервера; невидимая проектная запись чужого проекта → 404 `NOT_FOUND` |
 | PUT | `/api/v2/mcp/servers/:name` | оба | ADMIN или scope `addons:install` | Обновить конфиг |
 | DELETE | `/api/v2/mcp/servers/:name` | оба | ADMIN или scope `addons:install` | Удалить |
 | POST | `/api/v2/mcp/servers/:name/test` | оба | ADMIN или scope `addons:install` | Проверить подключение (+опц. `config`) |
 | GET | `/api/v2/mcp/servers/:name/tools` | оба | auth | Инструменты сервера (probe при необходимости); невидимая проектная запись → 404 `NOT_FOUND` |
-| GET | `/api/v2/mcp/session/:sessionId` | оба | владелец\|ADMIN | Legacy: `{mcpServers, mcpDisabledServers, allServers}` (канонический — `/sessions/:id/mcp`); набор = instance-записи + проектные записи проекта сессии (PROP-146) |
+| GET | `/api/v2/mcp/session/:sessionId` | оба | владелец\|ADMIN | Legacy: `{mcpServers, mcpDisabledServers, allServers}` (канонический — `/sessions/:id/mcp`); набор = instance-записи + проектные записи проекта сессии (ADR-152) |
 | PUT | `/api/v2/mcp/session/:sessionId` | оба | владелец\|ADMIN | Legacy: `{mcpServers?, mcpDisabledServers?}` (совместим с `/sessions/:id/mcp`) |
 | POST | `/api/v2/mcp/probe` | оба | auth | `{name}` → `{name, tools}`, `MCP_CONNECT_ERROR` |
-| GET | `/api/v2/mcp/registry` | оба | auth | Единый реестр MCP-серверов (ADR-071 §2.5): `{entries}`; запись несёт `origin` (`instance\|project`), `scopeId` (`null` у instance, `projectId` у проектной), `trust`, `enabled` (мастер hard-gate, дефолт `true`) и `enabledByDefault` (дефолт для НОВЫХ проектов). Проектные записи видны только при праве **чтения** их проекта (PROP-146) |
+| GET | `/api/v2/mcp/registry` | оба | auth | Единый реестр MCP-серверов (ADR-071 §2.5): `{entries}`; запись несёт `origin` (`instance\|project`), `scopeId` (`null` у instance, `projectId` у проектной), `trust`, `enabled` (мастер hard-gate, дефолт `true`) и `enabledByDefault` (дефолт для НОВЫХ проектов). Проектные записи видны только при праве **чтения** их проекта (ADR-152) |
 | POST | `/api/v2/mcp/registry` | оба | auth (instance — ADMIN или scope `addons:install`; проектная — право редактирования проекта) | Добавить запись: `{name, config, enabled?, enabledByDefault?, origin?, projectId?, remoteMode?}` → 201. `origin:'project'` + `projectId` — проектная запись: нужно право редактирования проекта, допустимы только `http`/`sse` (иначе 403 `MCP_PROJECT_STDIO_FORBIDDEN`); `origin:'instance'` (или без `origin` у ADMIN/installer-ключа) — instance-запись: только ADMIN или service-key со scope `addons:install`, `stdio` — **только** ADMIN (scope не ослабляет). `origin` не указан и instance-прав нет → нужен `projectId` (иначе 400 `VALIDATION_ERROR`); явный `origin:'instance'` без прав → 403 `FORBIDDEN`; service-key без scope `addons:install` → 403 `SCOPE_REQUIRED`. Дубликат имени (в т.ч. в другом проекте — имя уникально глобально) → 409 `CONFLICT`. `remoteMode` (`auto\|relay\|tools`, дефолт `auto`) — режим доставки серверного MCP в локальные сессии гибрида (ADR-125) |
 | PUT | `/api/v2/mcp/registry/:id` | оба | instance — ADMIN или scope `addons:install`; проектная — право редактирования проекта | Обновить запись (`enabled` — мастер-флаг реестра); **авторство прав не даёт**; `origin`/`scopeId` неизменяемы (`MCP_SCOPE_IMMUTABLE`); installer-ключ со scope обновляет instance-записи (scope-ветка переживает ротацию ключа) |
 | DELETE | `/api/v2/mcp/registry/:id` | оба | instance — ADMIN или scope `addons:install`; проектная — право редактирования проекта | Удалить запись; авторство прав не даёт |
@@ -1984,7 +1984,7 @@ Runtime-настройка инстанса: как SSH-ключи реестр�
 >
 > Резолвинг MCP per-item (ADR-071 §2.4): `enabled = systemOn && projectOn && !sessionOff && (snapshotOn || sessionOn)`; дефолт — opt-in (off). Мастер `enabled` (реестр) и проектный `enabled` — live hard-gate (в т.ч. старые сессии и системные серверы), `enabledByDefault`/`project.defaultOn` — snapshot (`mcpDefaultOn`). Причины: `system_disabled\|project_disabled\|session_optout\|not_default`. `McpServerConfig.enabled` — только сид записи реестра (`seedFromConfig`), в резолвинге не участвует. Отсутствие `project.mcp` — гейт не задан (legacy).
 
-> **Скоуп записи: `instance` и `project` (PROP-146).** Личного (`user`) скоупа больше нет. Запись реестра — либо **instance** (`origin:'instance'`, `scopeId:null` — общая для инстанса), либо **проектная** (`origin:'project'`, `scopeId` = `projectId`). Legacy-записи `origin:'user'` нормализуются при чтении в `instance` (`scopeId:null`; в PostgreSQL — миграция `040_mcp_registry_scope`). Имя записи **уникально глобально**, а не в скоупе: имя — ключ менеджера соединений, префикс имён инструментов `<server>_<tool>`, ключ `mcpToolSettings`/permission-правил и цель Authority `mcp:<server>/<tool>`, поэтому квалифицированные ключи дали бы риск регрессий без выгоды. Следствие: два проекта не могут иметь одноимённые серверы → **409** `CONFLICT`. `trust` — `builtin` у instance-записи, `community` у проектной. `scopeId` управляет **видимостью**, а не уникальностью.
+> **Скоуп записи: `instance` и `project` (ADR-152).** Личного (`user`) скоупа больше нет. Запись реестра — либо **instance** (`origin:'instance'`, `scopeId:null` — общая для инстанса), либо **проектная** (`origin:'project'`, `scopeId` = `projectId`). Legacy-записи `origin:'user'` нормализуются при чтении в `instance` (`scopeId:null`; в PostgreSQL — миграция `040_mcp_registry_scope`). Имя записи **уникально глобально**, а не в скоупе: имя — ключ менеджера соединений, префикс имён инструментов `<server>_<tool>`, ключ `mcpToolSettings`/permission-правил и цель Authority `mcp:<server>/<tool>`, поэтому квалифицированные ключи дали бы риск регрессий без выгоды. Следствие: два проекта не могут иметь одноимённые серверы → **409** `CONFLICT`. `trust` — `builtin` у instance-записи, `community` у проектной. `scopeId` управляет **видимостью**, а не уникальностью.
 >
 > **Создание (`POST /mcp/registry`).** Проектная запись (`origin:'project'` + `projectId`) требует права **редактирования** проекта (`OWNER`/`EDITOR`, а также `LEAD`/`ADMIN`) и допускает только `http`/`sse`: `stdio` в проекте запрещён всегда, включая `ADMIN` → **403** `MCP_PROJECT_STDIO_FORBIDDEN` (запуск процесса — произвольный код на инстансе). Instance-запись создаёт только `ADMIN` или service-key со scope `addons:install` (`stdio` — **только** `ADMIN`: доверие пакету не равно доверию команде). `origin` не указан: `ADMIN`/installer получают instance-запись, остальным нужен проект — без `projectId` → **400** `VALIDATION_ERROR` (проектного контекста у реестра нет, угадывать проект нельзя); явный `origin:'instance'` без прав → **403** `FORBIDDEN`; `stdio` без `ADMIN` → **403** `FORBIDDEN`. Адресная политика (`mcp.networkPolicy`) проверяется для проектных `http`/`sse` → **400** `NETWORK_POLICY_VIOLATION`; instance-записи доверенные. Плюс общие гейты записи (ниже): секретные заголовки → **400** `MCP_SECRET_HEADER_FORBIDDEN`, право привязки внешнего доступа → **403**/**404**, маска в `env` → **400** `VALIDATION_ERROR`.
 >
@@ -1992,9 +1992,9 @@ Runtime-настройка инстанса: как SSH-ключи реестр�
 >
 > **Мутации.** Instance-запись меняет и удаляет только `ADMIN` (или installer-ключ со scope `addons:install`) — **авторство прав не даёт**: после миграции `user` → `instance` автор legacy-записи не должен управлять общей записью инстанса. Проектную запись — участник с правом **редактирования** проекта (или `ADMIN`/installer). Легаси-путь `/mcp/servers*` остаётся административным (`ADMIN` или scope `addons:install`); проектные записи правятся через `/mcp/registry/:id`. Скоуп неизменяем: `origin`/`scopeId` задаются при создании, смена отвергается `MCP_SCOPE_IMMUTABLE` (в теле `PUT` эти поля не принимаются — запрет держит слой хранения). Смена транспорта проектной записи на `stdio` → **403** `MCP_PROJECT_STDIO_FORBIDDEN`; instance-записи на `stdio` — только `ADMIN` (иначе **403** `FORBIDDEN`). Переименование в занятое имя → **409** `CONFLICT`.
 >
-> **Событие.** Payload `mcp.updated` (инстансный канал) расширен полем `scopeId` (PROP-146): `null` — instance-запись, `projectId` — проектная; по нему подписчики отличают проектную запись от instance-записи (имя у них общее пространство). Конфиг сервера в payload не идёт — в `env`/`headers` бывают секреты (инвариант 13).
+> **Событие.** Payload `mcp.updated` (инстансный канал) расширен полем `scopeId` (ADR-152): `null` — instance-запись, `projectId` — проектная; по нему подписчики отличают проектную запись от instance-записи (имя у них общее пространство). Конфиг сервера в payload не идёт — в `env`/`headers` бывают секреты (инвариант 13).
 >
-> **Известные ограничения.** Серверные MCP гибрида (ADR-125) остаются **instance-level**: записи и подключения живут на backend, `GET /mcp/remote/servers` отдаёт состав реестра как есть (проектной проекции по проекту сессии нет), сеть/TLS/SSRF/доступы — на сервере; проектный скоуп на них **не** распространяется. Значения `config.env` до появления vault остаются в записях и только маскируются при выдаче — полное устранение (`canUseSecret` при подключении, ссылки вместо `env`-секретов) — PROP-145 (vault, фаза 3).
+> **Известные ограничения.** Серверные MCP гибрида (ADR-125) остаются **instance-level**: записи и подключения живут на backend, `GET /mcp/remote/servers` отдаёт состав реестра как есть (проектной проекции по проекту сессии нет), сеть/TLS/SSRF/доступы — на сервере; проектный скоуп на них **не** распространяется. Значения `config.env` до появления vault остаются в записях и только маскируются при выдаче — полное устранение (`canUseSecret` при подключении, ссылки вместо `env`-секретов) — ADR-151 (vault, фаза 3).
 
 > `config.auth` (ADR-105 Ф0/Ф3) — ссылка на внешний доступ: `{kind:'credential', credentialId}`; коннектор авторизуется токеном из слоя доступов, сам токен в реестре/конфиге не лежит. Поле аддитивно — записи без `auth` валидны. Токен подставляет транспорт (`Authorization: Bearer <token>` в каждом HTTP-запросе), при `401` он обновляется (refresh) и запрос повторяется — **ровно один refresh на запрос**. Выдача/ротация доступов — Ф4 (`/api/v2/oauth/credentials`, ещё не реализовано); до этого доступ заводится кодом (через порт), а коннектор ссылается на него по `credentialId`.
 >
@@ -2131,7 +2131,7 @@ instance без ADMIN), `404 NOT_FOUND`, `409 CONFLICT` (имя занято). �
 | GET | `/api/v2/settings/mcp-policy` | auth | Политика включения **MCP**-инструментов (ADR-071 §2.3): `{mcpPolicy:"consistency"\|"available"\|"auto", isOverridden, defaults}` (runtime из `settings.json`, иначе `mcp.policy` из config.yaml; дефолт `auto`) |
 | PUT | `/api/v2/settings/mcp-policy` | ADMIN (managed) / auth (core) | `{mcpPolicy}` (live-применение, persist); независима от `tools-policy`; неизвестное значение → 400 |
 | DELETE | `/api/v2/settings/mcp-policy` | ADMIN (managed) / auth (core) | Сброс к config-дефолту; `{status:"restored", mcpPolicy, isOverridden:false, defaults}` + live-применение дефолта |
-| GET | `/api/v2/settings/mcp-network-policy` | auth | Сетевая политика для **проектных** (`origin:'project'`) HTTP/SSE MCP-серверов (ADR-071 §2.3.1, PROP-146; экземпляр общей egress-политики, ADR-099): `{policy:{mode:"deny"\|"allow",list:string[],exceptions:string[]}, isOverridden, defaults}` (дефолт — deny приватных диапазонов) |
+| GET | `/api/v2/settings/mcp-network-policy` | auth | Сетевая политика для **проектных** (`origin:'project'`) HTTP/SSE MCP-серверов (ADR-071 §2.3.1, ADR-152; экземпляр общей egress-политики, ADR-099): `{policy:{mode:"deny"\|"allow",list:string[],exceptions:string[]}, isOverridden, defaults}` (дефолт — deny приватных диапазонов) |
 | PUT | `/api/v2/settings/mcp-network-policy` | ADMIN (managed) / auth (core) | `{policy:{mode:"deny"\|"allow",list:string[],exceptions?:string[]}}` (live-применение, persist); невалидная запись → 400 `VALIDATION_ERROR` |
 | DELETE | `/api/v2/settings/mcp-network-policy` | ADMIN (managed) / auth (core) | Сброс к config-дефолту; `{status:"restored", policy, isOverridden:false, defaults}` + live-применение дефолта |
 | GET | `/api/v2/settings/egress/tools` | auth | Адресная egress-политика встроенных инструментов и внутренних потребителей (`web_fetch`/`web_search`, URL-скиллы/инструкции, иконки провайдеров; ADR-099): `{policy:{mode:"deny"\|"allow",list:string[],exceptions:string[]}, isOverridden, defaults}` |
@@ -4176,7 +4176,7 @@ core и backend). Таймер — **персистентная** автомат
 **Деградированный режим хранилища (ADR-098).** Движок таймеров не создаётся —
 контур `/api/v2/timers*` **не монтируется** (404), как у фоновых прогонов.
 
-### 5.46 Секреты — `/api/v2/secrets` (оба, PROP-145 шаг 2b)
+### 5.46 Секреты — `/api/v2/secrets` (оба, ADR-151 шаг 2b)
 
 HTTP-контур единого слоя секретов (vault; единая core-фабрика
 `createSecretsRoutes` для core и backend). Порт — `VaultSecretRepository`
@@ -4184,7 +4184,7 @@ HTTP-контур единого слоя секретов (vault; единая 
 (`{dataDir}/vault/instance.json` + `{dataDir}/vault/project/<id>.json`,
 `0700`/`0600`), в PostgreSQL — таблица `vault_secrets`.
 
-**Значение секрета никогда не возвращается** (PROP-145 «Метаданные наружу —
+**Значение секрета никогда не возвращается** (ADR-151 «Метаданные наружу —
 никогда значение»): наружу идёт `VaultSecretMeta` — необратимая маска `mask`,
 признаки `revealable`/`hasRefresh`, вид, срок, `rotatedAt`/`lastUsedAt`, имя и
 необязательное `description?` (описание записи; его нет — поля нет в ответе).
@@ -4223,9 +4223,9 @@ HTTP-контур единого слоя секретов (vault; единая 
 | PATCH | `/api/v2/secrets/:id` | как у создания | Только метаданные `{name?, description?, kind_spec?, expires_at?}` (значение меняет лишь `rotate`; смена `kind`/скоупа запрещена) → 200 `VaultSecretMeta`; `description` — до **500** символов, `''` — **удалить** описание (как `expires_at` для срока) |
 | POST | `/api/v2/secrets/:id/rotate` | как у создания | Замена значения `{value, refresh_value?}` (перешифровка) → 200 `VaultSecretMeta` + `rotatedAt`; пустое значение → 400 |
 | DELETE | `/api/v2/secrets/:id` | как у создания | Удаление → 204; со ссылками потребителей → 409 `SECRET_IN_USE` + `details.refs[]` |
-| POST | `/api/v2/secrets/rotate-master-key` | **только `ADMIN`** | Ротация мастер-ключа (SSH-ключи, внешние доступы, вебхуки, vault) — **storage-aware через порты слоя хранения** (PROP-145), поэтому работает во всех backend'ах (`file`/`memory`/`postgres`, раннего `409 ROTATION_UNSUPPORTED` больше нет); без `{confirm:true}` → 400 `VALIDATION_ERROR`; → 200 `{rotated, skipped, points?}` (значений в ответе нет; `points` — счётчики точек хранения: `vault`/`sshKeys`/`externalCredentials`/`webhooks` + `supported`) |
+| POST | `/api/v2/secrets/rotate-master-key` | **только `ADMIN`** | Ротация мастер-ключа (SSH-ключи, внешние доступы, вебхуки, vault) — **storage-aware через порты слоя хранения** (ADR-151), поэтому работает во всех backend'ах (`file`/`memory`/`postgres`, раннего `409 ROTATION_UNSUPPORTED` больше нет); без `{confirm:true}` → 400 `VALIDATION_ERROR`; → 200 `{rotated, skipped, points?}` (значений в ответе нет; `points` — счётчики точек хранения: `vault`/`sshKeys`/`externalCredentials`/`webhooks` + `supported`) |
 
-**Поля значения по видам (PROP-145, UI «Секреты»).** Набор полей формы зависит
+**Поля значения по видам (ADR-151, UI «Секреты»).** Набор полей формы зависит
 от `kind`, а в тело запроса попадает:
 
 | `kind` | `value` | `kind_spec` |
@@ -4243,7 +4243,7 @@ HTTP-контур единого слоя секретов (vault; единая 
 признак `hasRefresh`. `kind_spec` сохраняется как получен (включая
 `publicKey`); значения секрета в нём нет по конструкции.
 
-**`description` — метаданные, не материал** (PROP-145, шаг 2c). Свободный текст
+**`description` — метаданные, не материал** (ADR-151, шаг 2c). Свободный текст
 «для чего секрет»: живёт рядом с именем/сроком (не в материале и не в
 `kind_spec`), в шифровании не участвует, в журнал `scope:'vault'` попадает
 снимком «до/после» как обычное поле метаданных. Лимит — **500** символов
@@ -4274,7 +4274,7 @@ security-конфигурации).
 `{dataDir}/secrets/master.key` и сбрасывает процесс-глобальный кэш ключа; все
 порты шифрования (vault, SSH-ключи, внешние доступы, вебхуки — файловые и
 PostgreSQL) сверяют поколение кэша и перечитывают ключ, иначе записи,
-созданные после ротации, шифровались бы старым ключом (PROP-145).
+созданные после ротации, шифровались бы старым ключом (ADR-151).
 
 ## 6. Источники
 
@@ -4298,7 +4298,7 @@ PostgreSQL) сверяют поколение кэша и перечитываю
 | Фоновые прогоны: реестр, сервисы, HTTP-контур (ADR-111, PROP-096/097) | `packages/core/src/server/routes/processes.ts`, `packages/core/src/engine/background/*`, `packages/core/src/engine/processes/*`, `packages/core/src/storage/ports/background-run-repository.ts`, `packages/backend/src/routes/processes.ts`, `packages/shared/src/types/background.ts` |
 | Worktrees: сервис, порт инвентаря, HTTP-контур, событие (ADR-114) | `packages/core/src/engine/worktree/*`, `packages/core/src/storage/ports/worktree-repository.ts`, `packages/core/src/storage/file-worktree-store.ts`, `packages/core/src/server/routes/projects.ts`, `packages/core/src/server/routes/sessions.ts`, `packages/core/src/engine/tools/worktree.ts`, `packages/shared/src/types/worktree.ts` |
 | Терминалы: сервис, кольцевой буфер, аудит, метрики, снимки, HTTP-контур (ADR-132) | `packages/core/src/engine/terminal/*`, `packages/core/src/server/routes/terminals.ts`, `packages/core/src/server/app/terminal-service.ts`, `packages/core/src/server/app/terminal-port.ts`, `packages/shared/src/types/bus-events.ts` |
-| Секреты vault: порт, реализация, HTTP-контур, ротация ключа (PROP-145) | `packages/core/src/server/routes/secrets.ts`, `packages/core/src/storage/vault-secret-store.ts`, `packages/core/src/storage/ports/vault-secret-repository.ts`, `packages/core/src/security/{crypto,rotate}.ts`, `packages/core/src/maintenance/doctor.ts`, `packages/backend/src/routes/secrets.ts`, `packages/shared/src/types/vault-secrets.ts` |
+| Секреты vault: порт, реализация, HTTP-контур, ротация ключа (ADR-151) | `packages/core/src/server/routes/secrets.ts`, `packages/core/src/storage/vault-secret-store.ts`, `packages/core/src/storage/ports/vault-secret-repository.ts`, `packages/core/src/security/{crypto,rotate}.ts`, `packages/core/src/maintenance/doctor.ts`, `packages/backend/src/routes/secrets.ts`, `packages/shared/src/types/vault-secrets.ts` |
 | Таймеры и будильники: движок, порты, HTTP-контур (PROP-141, этап 5 B-2) | `packages/core/src/engine/timers/*`, `packages/core/src/storage/ports/timer-repository.ts`, `packages/core/src/storage/file-timer-store.ts`, `packages/core/src/storage/file-timer-firing-store.ts`, `packages/core/src/server/routes/timers.ts`, `packages/backend/src/routes/project-access.ts`, `packages/shared/src/types/timers.ts` |
 | EventHub | `packages/backend/src/events/hub.ts` |
 | Rate limiter | `packages/backend/src/middleware/rate-limiter.ts` |

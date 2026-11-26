@@ -600,8 +600,3 @@ export async function checkProxyTarget(
     await dispatcher.destroy().catch(() => undefined);
   }
 }
-
-/** Безопасное представление проверяемого прокси (для логов/диагностики). */
-export function describeProxyTarget(raw: string | undefined): string {
-  return redactProxyUrl(raw);
-}

@@ -24,13 +24,19 @@
  * TLS-материалы (`secrets/tls/*`), пароль PostgreSQL, `api-key`, `master.key`,
  * executor-токен — они нужны до старта vault (корень доверия/подключение к БД)
  * либо внешним процессам; инвентарь и причины — `synth doctor` (`secrets-inventory`).
+ *
+ * Общие кирпичи (ими пользуются все потребители фазы 5c и фасады
+ * `ssh-key-vault`/`webhook-vault`): `upsertVaultSecretByName` — «создать запись
+ * по имени либо обновить существующую» (`vault-record.ts`), и
+ * `materializeSecretFile` — файл-материализация (`0600`, атомарно). Своих копий
+ * этих правил у потребителей нет: иначе права/порядок записи расходятся.
  */
+import { randomUUID } from 'node:crypto';
+import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import type { VaultSecretKind, VaultSecretMeta } from '@itphx/synth-shared';
-import type {
-  CreateVaultSecretInput,
-  VaultSecretRepository,
-} from '../storage/ports/vault-secret-repository.js';
-import { VaultSecretStoreError } from '../storage/ports/vault-secret-repository.js';
+import type { VaultSecretRepository } from '../storage/ports/vault-secret-repository.js';
+import { upsertVaultSecretByName } from './vault-record.js';
 
 /** Скоуп инстансных секретов (все потребители фазы 5c — инстансные). */
 export const INSTANCE_SECRET_SCOPE = 'instance' as const;
@@ -127,7 +133,8 @@ export async function inspectInstanceSecret(
  * (делает вызывающий — у каждого потребителя свой формат/права записи).
  *
  * Идемпотентно: запись по имени переиспользуется и обновляется
- * (`duplicate_name` не всплывает — гонка двух записей даёт одно состояние).
+ * (`duplicate_name` не всплывает — гонка двух записей даёт одно состояние) —
+ * дедуп имени общий для всех фасадов vault (`upsertVaultSecretByName`).
  * Значение не логируется и наружу не возвращается.
  */
 export async function writeInstanceSecret(
@@ -137,23 +144,20 @@ export async function writeInstanceSecret(
   createdBy = INSTANCE_SECRET_CREATED_BY,
 ): Promise<void> {
   if (!secrets) return;
-  const input: CreateVaultSecretInput = {
+  // `missing` (запись исчезла между `create` и `findByName` — гонка с удалением)
+  // для потребителя то же, что успешная запись: писать некуда, ошибки нет.
+  await upsertVaultSecretByName(secrets, {
     name: descriptor.name,
     description: descriptor.description,
     scope: INSTANCE_SECRET_SCOPE,
     kind: descriptor.kind ?? INSTANCE_SECRET_KIND,
     value,
     createdBy,
-  };
-  try {
-    await secrets.create(input);
-    return;
-  } catch (err) {
-    if (!(err instanceof VaultSecretStoreError) || err.code !== 'duplicate_name') throw err;
-  }
-  const existing = await secrets.findByName(INSTANCE_SECRET_SCOPE_REF, descriptor.name);
-  if (!existing) return;
-  await secrets.update(INSTANCE_SECRET_SCOPE_REF, existing.id, { value });
+  }, {
+    // Существующая запись: выравниваем только значение — описание/вид остаются
+    // те, что уже видны оператору в разделе «Секреты».
+    patch: () => ({ value }),
+  });
 }
 
 /** Удалить запись vault (идемпотентно; файл-материализацию удаляет вызывающий). */
@@ -171,7 +175,7 @@ export async function removeInstanceSecret(
   }
 }
 
-/** Метаданные записи vault по имени (диагностика: есть ли запись, без значения). */
+/** Метаданные записи по имени (диагностика: есть ли запись, без значения). */
 export async function findInstanceSecretMeta(
   secrets: VaultSecretRepository | undefined,
   descriptor: InstanceSecretDescriptor,
@@ -181,6 +185,47 @@ export async function findInstanceSecretMeta(
     return await secrets.findByName(INSTANCE_SECRET_SCOPE_REF, descriptor.name);
   } catch {
     return null;
+  }
+}
+
+/** Параметры материализации файла-секрета (`{dataDir}/secrets/...`). */
+export interface MaterializeSecretFileOptions {
+  /** Путь файла-материализации. */
+  filePath: string;
+  /** Значение (обязательно непустое после trim; ведущие/хвостовые пробелы срезаются). */
+  value: string;
+  /**
+   * Обёртка ошибки записи в доменную ошибку вызывающего
+   * (`ProxyPasswordFileError`, `PluginLoadError`): у каждого потребителя свой
+   * машинный код и текст. Не задана — ошибка уходит как есть.
+   */
+  wrapError?: (err: unknown) => Error;
+}
+
+/**
+ * Материализует файл-секрет: каталог `0700`, файл `0600`, атомарная запись
+ * tmp→rename (ADR-005). Одна реализация на все файловые материализации
+ * PROP-145 (токен `/metrics`, пароль прокси, токен плагинов): права и порядок
+ * записи не должны расходиться между подсистемами.
+ *
+ * Значение не логируется; текст ошибки значения не содержит.
+ */
+export async function materializeSecretFile(options: MaterializeSecretFileOptions): Promise<void> {
+  const value = options.value.trim();
+  const path = options.filePath;
+  const dir = dirname(path);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  // Каталог мог существовать с более широкими правами — сужаем (best-effort).
+  await chmod(dir, 0o700).catch(() => {});
+  const tmp = join(dir, `.${basename(path)}.${randomUUID()}.tmp`);
+  try {
+    await writeFile(tmp, `${value}\n`, { encoding: 'utf-8', mode: 0o600 });
+    await chmod(tmp, 0o600).catch(() => {});
+    await rename(tmp, path);
+    await chmod(path, 0o600).catch(() => {});
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw options.wrapError ? options.wrapError(err) : err;
   }
 }
 

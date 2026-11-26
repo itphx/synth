@@ -223,7 +223,7 @@ Debug users (`SYNTH_AUTH_DEBUG=true`):
 | `attachUser` | Global middleware `app.use('*', ...)`: puts the user into `c.set('user', ...)` if it exists and always calls `next()`. |
 | `requireAuth` | No user → `401 {error:{code:'UNAUTHORIZED'}}`; otherwise puts them into the context and calls `next()`. |
 | `requireAdmin` | No user → `401 UNAUTHORIZED`; user present but no `ADMIN` role → `403 {error:{code:'FORBIDDEN'}}`. |
-| `requirePermission(...roles)` | No user → `401 UNAUTHORIZED`; user present but holds none of the listed roles → `403 FORBIDDEN`. Used by `audit`, `logs` (`ADMIN`,`AUDITOR`), `sessions/:id/secrets` (`ADMIN`,`AUDITOR`), service-keys (`ADMIN`), webhooks (`ADMIN`), maintenance (`ADMIN`), events bindings/routes/keys (`ADMIN`,`LEAD`). |
+| `requirePermission(...roles)` | No user → `401 UNAUTHORIZED`; user present but holds none of the listed roles → `403 FORBIDDEN`. Used by `audit`, `logs` (`ADMIN`,`AUDITOR`), `sessions/:id/secrets` (masks: owner/`ADMIN`/`AUDITOR`; reveal: owner/`ADMIN`, see ADR-151), service-keys (`ADMIN`), webhooks (`ADMIN`), maintenance (`ADMIN`), events bindings/routes/keys (`ADMIN`,`LEAD`). |
 
 > **401/403 rule (semantics):** no authentication → `401 UNAUTHORIZED`; authenticated but lacking the role/rights → `403 FORBIDDEN`; a service key missing the required scope → `403 SCOPE_REQUIRED` (this is about scope, not authentication).
 
@@ -706,7 +706,7 @@ configuration (`metrics.enabled`, token) — [CONFIGURATION.md](./CONFIGURATION.
 | PUT | `/api/v2/sessions/:id/mcp` | both | auth (core — session access; managed — owner/ADMIN) | Toggle MCP (a single switch): `{name, enabled}` → `mcpServers`/`mcpDisabledServers` (opt-out of system ones — via `enabled:false`), or `{mcpServers?, mcpDisabledServers?}`. An unknown server name → `400 VALIDATION_ERROR`; the response is the same payload, `session.updated` is published |
 | PATCH | `/api/v2/sessions/:id` | both | auth | `{name, title, mode: plan\|act\|yolo, settings, project_id}`; **`title: ""` (an empty string) — title regeneration**: the server generates the title from the conversation synchronously and returns the session DTO (the name could not be built — the previous title is kept, the response is 200) |
 | DELETE | `/api/v2/sessions/:id` | both | auth | Delete → 204 |
-| GET | `/api/v2/sessions/:id/secrets` | both | auth (core — session owner; managed — ADMIN/AUDITOR) | Gateway obfuscation map in the shape `{sessionId, placeholders:[{placeholder, source:'vault'\|'legacy', secretId?, scope?, projectId?}], secrets}` (ADR-036 × PROP-145, see the note below). Values only with `?with_secrets=1` and only for legacy entries. The core version serves standalone/hybrid (a `remote:` session is forwarded, the remote side checks the right); managed keeps the strict role-based `requirePermission('ADMIN','AUDITOR')` |
+| GET | `/api/v2/sessions/:id/secrets` | both | auth (core — session owner; managed — ADMIN/AUDITOR) | Gateway obfuscation map in the shape `{sessionId, placeholders:[{placeholder, source:'vault'\|'legacy', secretId?, scope?, projectId?}], secrets}` (ADR-036 × ADR-151, see the note below). Values only with `?with_secrets=1` and only for legacy entries. The core version serves standalone/hybrid (a `remote:` session is forwarded, the remote side checks the right); managed keeps the strict role-based `requirePermission('ADMIN','AUDITOR')` |
 | POST | `/api/v2/sessions/:id/fork` | both | auth | Fork; `{message_id?, message_index?, title?}` → 201 |
 | GET | `/api/v2/sessions/:id/children` | both | auth | Child sessions |
 | GET | `/api/v2/sessions/:id/tree` | both | auth | Session tree |
@@ -749,8 +749,8 @@ configuration (`metrics.enabled`, token) — [CONFIGURATION.md](./CONFIGURATION.
 | PUT | `/api/v2/sessions/:id/todos/order` | both | auth (**mutation**) | New order: `{ids: string[]}` → `{todos}`; only existing ids are accepted (unknown ids are ignored, the items not named go to the end) |
 | POST | `/api/v2/sessions/:id/todos/clear` | both | auth (**mutation**) | Clear by status: `{statuses?}` → `{todos}` (by default — `completed` + `cancelled`) |
 
-> **`GET /api/v2/sessions/:id/secrets` — response shape (ADR-036 × PROP-145).** The answer separates the **address** from the **value**: `{sessionId, placeholders:[{placeholder, source:'vault'|'legacy', secretId?, scope?, projectId?}], secrets}`.
-> **`placeholders[]`** — what the session has at all: `source:'vault'` — the placeholder addresses a record of the unified secrets layer (PROP-145 step 4a; `secretId`/`scope`/`projectId`, the session holds no value and the route does not read one), `source:'legacy'` — the value lives in the session `obfuscationMap` (pattern detection, no vault record). Ordering is numeric by placeholder number (`⟦SYNTH_SECRET_2⟧` before `⟦SYNTH_SECRET_10⟧`).
+> **`GET /api/v2/sessions/:id/secrets` — response shape (ADR-036 × ADR-151).** The answer separates the **address** from the **value**: `{sessionId, placeholders:[{placeholder, source:'vault'|'legacy', secretId?, scope?, projectId?}], secrets}`.
+> **`placeholders[]`** — what the session has at all: `source:'vault'` — the placeholder addresses a record of the unified secrets layer (ADR-151 step 4a; `secretId`/`scope`/`projectId`, the session holds no value and the route does not read one), `source:'legacy'` — the value lives in the session `obfuscationMap` (pattern detection, no vault record). Ordering is numeric by placeholder number (`⟦SYNTH_SECRET_2⟧` before `⟦SYNTH_SECRET_10⟧`).
 > **`secrets`** — placeholder → value. Without the parameter — masks (`'•••'`) for legacy entries and **empty** for vault references; real values only with an explicit `?with_secrets=1` (also `with_secrets=true`) and **only legacy**: this route never discloses a vault value (it is revealed in the “Secrets” section under its own right — `canUseSecret`).
 > **Access is unchanged:** managed — `requirePermission('ADMIN','AUDITOR')`; core (standalone/hybrid) — the session owner (`resolveCanRevealSecrets`), otherwise `403 FORBIDDEN`; for a `remote:` session the request (including `with_secrets`) is forwarded and the remote side decides. The payload is built by a single seam `packages/core/src/server/session-secrets.ts` (`buildSessionSecretsPayload`), shared by core and backend (no second copy of the shape).
 
@@ -1316,7 +1316,7 @@ project read or edit right). Sources — `packages/core/src/server/routes/projec
 | POST | `/api/v2/providers/fetch-icon` | both | ADMIN / auth | Domain favicon (a raw data URL); the UI stores the icon already compressed (a small PNG data URL) |
 | POST | `/api/v2/providers/migrate-keys` | both | ADMIN / auth | Move legacy plaintext keys into the vault (`{migrated:[{name}], skipped:[{name,reason}]}`, idempotent) |
 
-> **A provider API key is a vault reference, not plaintext (PROP-145 phase 3b).**
+> **A provider API key is a vault reference, not plaintext (ADR-151 phase 3b).**
 > `providers/<name>.json` no longer holds the key: `POST`/`PATCH` with a non-empty `api_key`
 > create (or update) a vault secret `kind:'token'` named `<provider>-api-key` in the
 > `instance` scope and store only the reference `apiKeyRef {secretId, scope:'instance'}` in
@@ -1736,17 +1736,17 @@ duration of the call). The source of truth is the code
 
 | Method | Path | Build | RBAC (backend / core) | Purpose |
 |---|---|---|---|---|
-| GET | `/api/v2/mcp/servers` | both | auth | Configured servers + `connected`; project entries — only with read access to their project (PROP-146) |
+| GET | `/api/v2/mcp/servers` | both | auth | Configured servers + `connected`; project entries — only with read access to their project (ADR-152) |
 | POST | `/api/v2/mcp/servers` | both | ADMIN | `{name, config}` → 201 (creates an **instance** entry) |
 | GET | `/api/v2/mcp/servers/:name` | both | auth | Server config; an invisible project entry of a foreign project → 404 `NOT_FOUND` |
 | PUT | `/api/v2/mcp/servers/:name` | both | ADMIN or scope `addons:install` | Update the config |
 | DELETE | `/api/v2/mcp/servers/:name` | both | ADMIN or scope `addons:install` | Delete |
 | POST | `/api/v2/mcp/servers/:name/test` | both | ADMIN or scope `addons:install` | Test the connection (+optional `config`) |
 | GET | `/api/v2/mcp/servers/:name/tools` | both | auth | Server tools (probe if needed); an invisible project entry → 404 `NOT_FOUND` |
-| GET | `/api/v2/mcp/session/:sessionId` | both | owner\|ADMIN | Legacy: `{mcpServers, mcpDisabledServers, allServers}` (canonical — `/sessions/:id/mcp`); the set = instance entries + project entries of the session's project (PROP-146) |
+| GET | `/api/v2/mcp/session/:sessionId` | both | owner\|ADMIN | Legacy: `{mcpServers, mcpDisabledServers, allServers}` (canonical — `/sessions/:id/mcp`); the set = instance entries + project entries of the session's project (ADR-152) |
 | PUT | `/api/v2/mcp/session/:sessionId` | both | owner\|ADMIN | Legacy: `{mcpServers?, mcpDisabledServers?}` (compatible with `/sessions/:id/mcp`) |
 | POST | `/api/v2/mcp/probe` | both | auth | `{name}` → `{name, tools}`, `MCP_CONNECT_ERROR` |
-| GET | `/api/v2/mcp/registry` | both | auth | Unified MCP server registry (ADR-071 §2.5): `{entries}`; an entry carries `origin` (`instance\|project`), `scopeId` (`null` for instance, `projectId` for a project entry), `trust`, `enabled` (master hard-gate, default `true`) and `enabledByDefault` (default for NEW projects). Project entries are visible only with **read** access to their project (PROP-146) |
+| GET | `/api/v2/mcp/registry` | both | auth | Unified MCP server registry (ADR-071 §2.5): `{entries}`; an entry carries `origin` (`instance\|project`), `scopeId` (`null` for instance, `projectId` for a project entry), `trust`, `enabled` (master hard-gate, default `true`) and `enabledByDefault` (default for NEW projects). Project entries are visible only with **read** access to their project (ADR-152) |
 | POST | `/api/v2/mcp/registry` | both | auth (instance — ADMIN or scope `addons:install`; project — project edit rights) | Add an entry: `{name, config, enabled?, enabledByDefault?, origin?, projectId?, remoteMode?}` → 201. `origin:'project'` + `projectId` — a project entry: project edit rights required, only `http`/`sse` are allowed (otherwise 403 `MCP_PROJECT_STDIO_FORBIDDEN`); `origin:'instance'` (or no `origin` for ADMIN/an installer key) — an instance entry: ADMIN or a service key with the `addons:install` scope only, `stdio` — **ADMIN only** (a scope does not relax this). Without `origin` and without instance rights a `projectId` is required (otherwise 400 `VALIDATION_ERROR`); an explicit `origin:'instance'` without rights → 403 `FORBIDDEN`; a service key without the `addons:install` scope → 403 `SCOPE_REQUIRED`. A duplicate name (including in another project — names are globally unique) → 409 `CONFLICT`. `remoteMode` (`auto\|relay\|tools`, default `auto`) — the delivery mode of a server-side MCP into the local hybrid sessions (ADR-125) |
 | PUT | `/api/v2/mcp/registry/:id` | both | instance — ADMIN or scope `addons:install`; project — project edit rights | Update an entry (`enabled` — the registry master flag); **authorship grants no rights**; `origin`/`scopeId` are immutable (`MCP_SCOPE_IMMUTABLE`); an installer key with the scope updates instance entries (the scope branch survives key rotation) |
 | DELETE | `/api/v2/mcp/registry/:id` | both | instance — ADMIN or scope `addons:install`; project — project edit rights | Delete an entry; authorship grants no rights |
@@ -1766,7 +1766,7 @@ duration of the call). The source of truth is the code
 >
 > MCP per-item resolution (ADR-071 §2.4): `enabled = systemOn && projectOn && !sessionOff && (snapshotOn || sessionOn)`; the default is opt-in (off). The registry master `enabled` and the project `enabled` are a live hard-gate (including old sessions and system servers); `enabledByDefault`/`project.defaultOn` are a snapshot (`mcpDefaultOn`). Reasons: `system_disabled\|project_disabled\|session_optout\|not_default`. `McpServerConfig.enabled` is only the seed of a registry entry (`seedFromConfig`) and does not participate in resolution. A missing `project.mcp` means no gate is set (legacy).
 
-> **The scope of an entry: `instance` and `project` (PROP-146).** A personal (`user`) scope no longer exists. A registry entry is either an **instance** entry (`origin:'instance'`, `scopeId:null` — shared by the instance) or a **project** entry (`origin:'project'`, `scopeId` = `projectId`). Legacy `origin:'user'` entries are normalized on read to `instance` (`scopeId:null`; in PostgreSQL — the `040_mcp_registry_scope` migration). The name is **globally unique**, not per scope: the name is the connection manager key, the prefix of tool names `<server>_<tool>`, the key of `mcpToolSettings`/permission rules and the Authority target `mcp:<server>/<tool>`, so qualified keys would risk regressions for little gain. Consequence: two projects cannot have same-named servers → **409** `CONFLICT`. `trust` — `builtin` for an instance entry, `community` for a project entry. `scopeId` controls **visibility**, not uniqueness.
+> **The scope of an entry: `instance` and `project` (ADR-152).** A personal (`user`) scope no longer exists. A registry entry is either an **instance** entry (`origin:'instance'`, `scopeId:null` — shared by the instance) or a **project** entry (`origin:'project'`, `scopeId` = `projectId`). Legacy `origin:'user'` entries are normalized on read to `instance` (`scopeId:null`; in PostgreSQL — the `040_mcp_registry_scope` migration). The name is **globally unique**, not per scope: the name is the connection manager key, the prefix of tool names `<server>_<tool>`, the key of `mcpToolSettings`/permission rules and the Authority target `mcp:<server>/<tool>`, so qualified keys would risk regressions for little gain. Consequence: two projects cannot have same-named servers → **409** `CONFLICT`. `trust` — `builtin` for an instance entry, `community` for a project entry. `scopeId` controls **visibility**, not uniqueness.
 >
 > **Creation (`POST /mcp/registry`).** A project entry (`origin:'project'` + `projectId`) requires **edit** rights on the project (`OWNER`/`EDITOR`, and also `LEAD`/`ADMIN`) and allows `http`/`sse` only: `stdio` in a project is always forbidden, `ADMIN` included → **403** `MCP_PROJECT_STDIO_FORBIDDEN` (starting a process means arbitrary code on the instance). An instance entry is created only by `ADMIN` or a service key with the `addons:install` scope (`stdio` — **ADMIN only**: trusting a package is not the same as trusting its command). Without `origin`: `ADMIN`/an installer key get an instance entry, everyone else must pass a project — without `projectId` → **400** `VALIDATION_ERROR` (the registry has no project context and cannot guess a project); an explicit `origin:'instance'` without rights → **403** `FORBIDDEN`; `stdio` without `ADMIN` → **403** `FORBIDDEN`. The address policy (`mcp.networkPolicy`) is checked for project `http`/`sse` entries → **400** `NETWORK_POLICY_VIOLATION`; instance entries are trusted. Plus the shared write gates (below): secret headers → **400** `MCP_SECRET_HEADER_FORBIDDEN`, external access binding rights → **403**/**404**, a mask in `env` → **400** `VALIDATION_ERROR`.
 >
@@ -1774,9 +1774,9 @@ duration of the call). The source of truth is the code
 >
 > **Mutations.** An instance entry is updated and deleted only by `ADMIN` (or an installer key with the `addons:install` scope) — **authorship grants no rights**: after the `user` → `instance` migration the author of a legacy entry must not manage the shared instance entry. A project entry — a member with **edit** rights on the project (or `ADMIN`/an installer key). The legacy `/mcp/servers*` path stays administrative (`ADMIN` or the `addons:install` scope); project entries are edited through `/mcp/registry/:id`. The scope is immutable: `origin`/`scopeId` are set on creation, a change is rejected with `MCP_SCOPE_IMMUTABLE` (the `PUT` body does not accept these fields — the storage layer enforces the ban). Switching a project entry to `stdio` → **403** `MCP_PROJECT_STDIO_FORBIDDEN`; an instance entry to `stdio` — `ADMIN` only (otherwise **403** `FORBIDDEN`). Renaming to a taken name → **409** `CONFLICT`.
 >
-> **The event.** The `mcp.updated` payload (the instance channel) is extended with `scopeId` (PROP-146): `null` — an instance entry, `projectId` — a project entry; subscribers use it to tell a project entry from an instance entry (they share one name space). The server config never goes into the payload — `env`/`headers` may hold secrets (invariant 13).
+> **The event.** The `mcp.updated` payload (the instance channel) is extended with `scopeId` (ADR-152): `null` — an instance entry, `projectId` — a project entry; subscribers use it to tell a project entry from an instance entry (they share one name space). The server config never goes into the payload — `env`/`headers` may hold secrets (invariant 13).
 >
-> **Known limitations.** Server-side hybrid MCP (ADR-125) stays **instance-level**: entries and connections live on the backend, `GET /mcp/remote/servers` returns the registry as is (no projection by the project of a session), the network/TLS/SSRF/credentials stay on the server; the project scope does **not** extend to them. `config.env` values remain in the entries until the vault exists and are only masked on output — the full fix (`canUseSecret` on connect, references instead of `env` secrets) is PROP-145 (vault, phase 3).
+> **Known limitations.** Server-side hybrid MCP (ADR-125) stays **instance-level**: entries and connections live on the backend, `GET /mcp/remote/servers` returns the registry as is (no projection by the project of a session), the network/TLS/SSRF/credentials stay on the server; the project scope does **not** extend to them. `config.env` values remain in the entries until the vault exists and are only masked on output — the full fix (`canUseSecret` on connect, references instead of `env` secrets) is ADR-151 (vault, phase 3).
 >
 > `config.auth` (ADR-105 F0/F3) — a reference to an external access: `{kind:'credential', credentialId}`; the connector is authorized with a token from the access layer, the token itself never lives in the registry/config. The field is additive — entries without `auth` are valid. The transport injects the token (`Authorization: Bearer <token>` on every HTTP request); on `401` it refreshes the token and repeats the request — **exactly one refresh per request**. Issuing/rotating accesses is F4 (`/api/v2/oauth/credentials`, not implemented yet); until then an access is created in code (through the port) and connectors reference it by `credentialId`.
 >
@@ -1914,7 +1914,7 @@ instance without ADMIN), `404 NOT_FOUND`, `409 CONFLICT` (name taken). Name — 
 | GET | `/api/v2/settings/mcp-policy` | auth | Policy for enabling **MCP** tools (ADR-071 §2.3): `{mcpPolicy:"consistency"\|"available"\|"auto", isOverridden, defaults}` (runtime from `settings.json`, otherwise `mcp.policy` from config.yaml; default `auto`) |
 | PUT | `/api/v2/settings/mcp-policy` | ADMIN (managed) / auth (core) | `{mcpPolicy}` (live application, persisted); independent of `tools-policy`; an unknown value → 400 |
 | DELETE | `/api/v2/settings/mcp-policy` | ADMIN (managed) / auth (core) | Reset to the config default; `{status:"restored", mcpPolicy, isOverridden:false, defaults}` + live application of the default |
-| GET | `/api/v2/settings/mcp-network-policy` | auth | Network policy for **project** (`origin:'project'`) HTTP/SSE MCP servers (ADR-071 §2.3.1, PROP-146; an instance of the shared egress policy, ADR-099): `{policy:{mode:"deny"\|"allow",list:string[],exceptions:string[]}, isOverridden, defaults}` (default — deny private ranges) |
+| GET | `/api/v2/settings/mcp-network-policy` | auth | Network policy for **project** (`origin:'project'`) HTTP/SSE MCP servers (ADR-071 §2.3.1, ADR-152; an instance of the shared egress policy, ADR-099): `{policy:{mode:"deny"\|"allow",list:string[],exceptions:string[]}, isOverridden, defaults}` (default — deny private ranges) |
 | PUT | `/api/v2/settings/mcp-network-policy` | ADMIN (managed) / auth (core) | `{policy:{mode:"deny"\|"allow",list:string[],exceptions?:string[]}}` (live application, persisted); an invalid rule → 400 `VALIDATION_ERROR` |
 | DELETE | `/api/v2/settings/mcp-network-policy` | ADMIN (managed) / auth (core) | Reset to the config default; `{status:"restored", policy, isOverridden:false, defaults}` + live application of the default |
 | GET | `/api/v2/settings/egress/tools` | auth | Address egress policy for built-in tools and internal consumers (`web_fetch`/`web_search`, URL skills/instructions, provider icons; ADR-099): `{policy:{mode:"deny"\|"allow",list:string[],exceptions:string[]}, isOverridden, defaults}` |
@@ -3533,7 +3533,7 @@ is not written to the execution journal (the
 **Error codes.** `400 VALIDATION_ERROR` — an empty body, an unknown key, a wrong
 type, a number out of bounds, a shell with spaces/arguments.
 
-### 5.46 Secrets — `/api/v2/secrets` (both, PROP-145 phase 2b)
+### 5.46 Secrets — `/api/v2/secrets` (both, ADR-151 phase 2b)
 
 The HTTP contour of the unified secrets layer (the vault; a single core factory
 `createSecretsRoutes` for core and backend). The port is
@@ -3541,7 +3541,7 @@ The HTTP contour of the unified secrets layer (the vault; a single core factory
 (`{dataDir}/vault/instance.json` + `{dataDir}/vault/project/<id>.json`,
 `0700`/`0600`); in PostgreSQL it is the `vault_secrets` table.
 
-**A secret value is never returned** (PROP-145 “metadata out — never the
+**A secret value is never returned** (ADR-151 “metadata out — never the
 value”): the response carries `VaultSecretMeta` — an irreversible `mask`, the
 `revealable`/`hasRefresh` flags, the kind, the expiry, `rotatedAt`/`lastUsedAt`,
 the name and an optional `description?` (the record description; when there is
@@ -3582,9 +3582,9 @@ reading/writing the storage layer and before any response with data.
 | PATCH | `/api/v2/secrets/:id` | as create | Metadata only `{name?, description?, kind_spec?, expires_at?}` (the value is changed by `rotate` only; changing `kind`/scope is forbidden) → 200 `VaultSecretMeta`; `description` is up to **500** characters, `''` **removes** the description (like `expires_at` for the expiry) |
 | POST | `/api/v2/secrets/:id/rotate` | as create | Replace the value `{value}` (re-encryption) → 200 `VaultSecretMeta` + `rotatedAt`; an empty value → 400 |
 | DELETE | `/api/v2/secrets/:id` | as create | Delete → 204; with consumer references → 409 `SECRET_IN_USE` + `details.refs[]` |
-| POST | `/api/v2/secrets/rotate-master-key` | **`ADMIN` only** | Master-key rotation (SSH keys, external credentials, webhooks, the vault) — **storage-aware through the storage layer ports** (PROP-145), so it works on every backend (`file`/`memory`/`postgres`; the earlier `409 ROTATION_UNSUPPORTED` is gone); without `{confirm:true}` → 400 `VALIDATION_ERROR`; → 200 `{rotated, skipped, points?}` (no values in the response; `points` — per-storage-point counters: `vault`/`sshKeys`/`externalCredentials`/`webhooks` plus `supported`) |
+| POST | `/api/v2/secrets/rotate-master-key` | **`ADMIN` only** | Master-key rotation (SSH keys, external credentials, webhooks, the vault) — **storage-aware through the storage layer ports** (ADR-151), so it works on every backend (`file`/`memory`/`postgres`; the earlier `409 ROTATION_UNSUPPORTED` is gone); without `{confirm:true}` → 400 `VALIDATION_ERROR`; → 200 `{rotated, skipped, points?}` (no values in the response; `points` — per-storage-point counters: `vault`/`sshKeys`/`externalCredentials`/`webhooks` plus `supported`) |
 
-**`description` is metadata, not material** (PROP-145, phase 2c). Free text
+**`description` is metadata, not material** (ADR-151, phase 2c). Free text
 “what the secret is for”: it sits next to the name/expiry (not in the material
 and not in `kind_spec`), it takes no part in encryption, and the security
 journal (`scope:'vault'`) records it as an ordinary metadata field in the
@@ -3619,7 +3619,7 @@ security configuration is paired with a journal record).
 encryption port (the vault, SSH keys, external credentials, webhooks — file and
 PostgreSQL) compares the cache generation and re-reads the key, otherwise the
 records created after the rotation would be encrypted with the old key
-(PROP-145).
+(ADR-151).
 `409 ENV_LOCKED` — `{error:{code:"ENV_LOCKED", message, fields:[<fields>]}}`:
 all env-fixed fields of the **request** are listed, no change is applied.
 
@@ -3662,7 +3662,7 @@ execution point is unavailable, the directory is gone), the terminal stays
 | External credentials (ADR-105) | `packages/core/src/server/routes/oauth.ts`, `packages/core/src/engine/oauth/*` (client, service, registry, audit), `packages/core/src/storage/external-credential-store.ts`, `packages/core/src/storage/ports/{external-credential-repository,credential-audit-repository}.ts`, `packages/shared/src/types/external-credentials.ts` |
 | Background runs: the registry, the services, the HTTP contour (ADR-111, PROP-096/097) | `packages/core/src/server/routes/processes.ts`, `packages/core/src/engine/background/*`, `packages/core/src/engine/processes/*`, `packages/core/src/storage/ports/background-run-repository.ts`, `packages/backend/src/routes/processes.ts`, `packages/shared/src/types/background.ts` |
 | Terminals: the service, the ring buffer, the audit, the metrics, the HTTP contour (ADR-132) | `packages/core/src/engine/terminal/*`, `packages/core/src/server/routes/terminals.ts`, `packages/core/src/server/app/terminal-service.ts`, `packages/shared/src/types/bus-events.ts` |
-| Vault secrets: the port, the implementation, the HTTP contour, the key rotation (PROP-145) | `packages/core/src/server/routes/secrets.ts`, `packages/core/src/storage/vault-secret-store.ts`, `packages/core/src/storage/ports/vault-secret-repository.ts`, `packages/core/src/security/{crypto,rotate}.ts`, `packages/core/src/maintenance/doctor.ts`, `packages/backend/src/routes/secrets.ts`, `packages/shared/src/types/vault-secrets.ts` |
+| Vault secrets: the port, the implementation, the HTTP contour, the key rotation (ADR-151) | `packages/core/src/server/routes/secrets.ts`, `packages/core/src/storage/vault-secret-store.ts`, `packages/core/src/storage/ports/vault-secret-repository.ts`, `packages/core/src/security/{crypto,rotate}.ts`, `packages/core/src/maintenance/doctor.ts`, `packages/backend/src/routes/secrets.ts`, `packages/shared/src/types/vault-secrets.ts` |
 | EventHub | `packages/backend/src/events/hub.ts` |
 | Rate limiter | `packages/backend/src/middleware/rate-limiter.ts` |
 | Core standalone app + SSE/WS | `packages/core/src/server/app.ts` |

@@ -37,8 +37,8 @@ import type {
   CreateVaultSecretInput,
   VaultSecretRepository,
 } from '../storage/ports/vault-secret-repository.js';
-import { VaultSecretStoreError } from '../storage/ports/vault-secret-repository.js';
 import { WebhookStoreError } from '../storage/webhook-store.js';
+import { mapVaultMaterialError, upsertVaultSecretByName } from './vault-record.js';
 
 /** Группа логирования (совпадает с группой подсистемы webhooks). */
 const LOG_GROUP = 'WEBHOOKS';
@@ -87,22 +87,14 @@ export function webhookSecretRef(secretId: string): WebhookSecretRef {
 
 /** Маппинг ошибки порта секретов в доменную ошибку хранилища подписок. */
 function mapVaultError(err: unknown, label: string): WebhookStoreError {
-  if (err instanceof WebhookStoreError) return err;
-  if (err instanceof VaultSecretStoreError) {
-    if (err.code === 'decrypt_failed' || err.code === 'encryption_unavailable') {
-      return new WebhookStoreError(err.code, err.message);
-    }
+  return mapVaultMaterialError(err, {
+    isOwn: (e): e is WebhookStoreError => e instanceof WebhookStoreError,
+    create: (code, message) => new WebhookStoreError(code, message),
     // `not_found`/`invalid`/`duplicate_name`/… — секрет недоступен; значение в
     // текст не попадает (порт его и не содержит).
-    return new WebhookStoreError(
-      'decrypt_failed',
-      `Signing-секрет подписки «${label}» недоступен в vault (${err.code})`,
-    );
-  }
-  return new WebhookStoreError(
-    'decrypt_failed',
-    `Не удалось прочитать signing-секрет подписки «${label}» из vault`,
-  );
+    unavailable: (code) => `Signing-секрет подписки «${label}» недоступен в vault (${code})`,
+    failed: `Не удалось прочитать signing-секрет подписки «${label}» из vault`,
+  });
 }
 
 /** Параметры создания записи vault со signing-секретом. */
@@ -139,19 +131,17 @@ export async function createWebhookVaultSecret(
   };
 
   try {
-    const created = await opts.secrets.create(input);
-    return webhookSecretRef(created.id);
-  } catch (err) {
-    if (!(err instanceof VaultSecretStoreError) || err.code !== 'duplicate_name') {
-      throw mapVaultError(err, opts.label);
-    }
-    const existing = await opts.secrets.findByName(WEBHOOK_SECRET_SCOPE_REF, name);
-    if (!existing) throw mapVaultError(err, opts.label);
-    await updateWebhookVaultSecret(opts.secrets, webhookSecretRef(existing.id), {
-      label: opts.label,
-      secret: opts.secret,
+    const result = await upsertVaultSecretByName(opts.secrets, input, {
+      // Существующая запись: выравниваем значение (повторный вызов/сбой
+      // миграции сходятся к одному состоянию).
+      patch: () => ({ value: opts.secret }),
     });
-    return webhookSecretRef(existing.id);
+    // `missing` — запись удалили между `create` и `findByName`/`update`:
+    // доставка без подписи недопустима, поэтому это ошибка, а не «ссылка есть».
+    if (result.action === 'missing') throw mapVaultError(result.error, opts.label);
+    return webhookSecretRef(result.meta.id);
+  } catch (err) {
+    throw mapVaultError(err, opts.label);
   }
 }
 

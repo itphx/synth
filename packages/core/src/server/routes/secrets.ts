@@ -140,12 +140,6 @@ export interface SecretsRouteMessages {
   confirmRequired: (c: Context) => string;
   /** Ошибка ротации мастер-ключа (значений в тексте нет). */
   rotationFailed: (c: Context, code: string) => string;
-  /**
-   * Легаси-текст откоза `409 ROTATION_UNSUPPORTED` (отвечал до появления
-   * storage-aware ротации). Оставлен для совместимости переопределений
-   * (backend i18n) — самим роутом больше не используется.
-   */
-  rotationUnsupported: (c: Context) => string;
 }
 
 const DEFAULT_MESSAGES: SecretsRouteMessages = {
@@ -161,8 +155,6 @@ const DEFAULT_MESSAGES: SecretsRouteMessages = {
   confirmRequired: () => 'Требуется подтверждение (confirm: true)',
   rotationFailed: (_c, code) =>
     `Ротация мастер-ключа не выполнена (${code}); значения секретов не изменены`,
-  rotationUnsupported: () =>
-    'Ротация мастер-ключа через API недоступна для этого backend’а хранения — используйте CLI `synth secrets rotate`',
 };
 
 export interface SecretsRoutesOptions {

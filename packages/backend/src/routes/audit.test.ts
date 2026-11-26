@@ -375,12 +375,25 @@ describe('routes/audit: GET /api/v2/sessions/:id/secrets (backend-фабрика
     expect(body.secrets).toEqual({});
   });
 
-  it('возвращает 404 для несуществующей сессии и 403 для USER', async () => {
-    const { app } = createSessionsApp(adminUser);
+  // ADR-151 (аудит F-4): маршрут закрыт route-level guard'ом
+  // (`createSessionSecretsGuard`), а не ролевым гейтом: guard резолвит сессию,
+  // поэтому неизвестная сессия — 404 (как у остальных `:id`-маршрутов, а не
+  // «403 по роли до проверки существования»), а отказ по правам на
+  // СУЩЕСТВУЮЩУЮ чужую сессию — 403.
+  it('возвращает 404 для несуществующей сессии и 403 для USER на чужой', async () => {
+    const { app, sessionManager } = createSessionsApp(adminUser);
     const notFound = await app.request('/api/v2/sessions/nope/secrets');
     expect(notFound.status).toBe(404);
+    expect(((await notFound.json()) as ApiErrorBody).error.code).toBe('NOT_FOUND');
 
-    const denied = await createSessionsApp(userUser).app.request('/api/v2/sessions/nope/secrets');
-    expect(denied.status).toBe(403);
+    // Неизвестная сессия — 404 независимо от роли (существование не подтверждаем).
+    const userView = await createSessionsApp(userUser).app.request('/api/v2/sessions/nope/secrets');
+    expect(userView.status).toBe(404);
+
+    // Чужая сессия: USER не получает даже масок (право — владелец|ADMIN|AUDITOR).
+    const session = await sessionManager.createSession({ title: 'S1', userId: 'admin' });
+    const foreign = await createSessionsApp(userUser).app.request(`/api/v2/sessions/${session.id}/secrets`);
+    expect(foreign.status).toBe(403);
+    expect(((await foreign.json()) as ApiErrorBody).error.code).toBe('FORBIDDEN');
   });
 });

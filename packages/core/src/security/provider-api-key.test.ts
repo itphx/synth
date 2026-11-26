@@ -203,14 +203,32 @@ describe('resolveProviderApiKey — ошибки разрешения (маши�
   });
 });
 
-describe('maskProviderApiKey — наружу только маска', () => {
-  it('длинный ключ → abc...wxyz', () => {
-    expect(maskProviderApiKey('sk-0123456789abcdef')).toBe('sk-...cdef');
+describe('maskProviderApiKey — наружу только необратимая сводка (F-6)', () => {
+  it('маска — отпечаток `mask:<hex>` без префикса/суффикса значения', () => {
+    const value = 'sk-0123456789abcdef';
+    const mask = maskProviderApiKey(value);
+    expect(mask).toMatch(/^mask:[0-9a-f]{16}$/);
+    // Никакой части открытого значения в маске нет.
+    expect(mask).not.toContain('sk-');
+    expect(mask).not.toContain(value.slice(0, 3));
+    expect(mask).not.toContain(value.slice(-4));
   });
 
-  it('короткий ключ → a...z (маска не раскрывает половину значения)', () => {
-    expect(maskProviderApiKey('sk-alias')).toBe('s...s');
-    expect(maskProviderApiKey('abcd')).toBe('a...d');
+  it('длина маски не зависит от длины ключа (форма ответа не выдаёт длину)', () => {
+    const short = maskProviderApiKey('abcd');
+    const long = maskProviderApiKey('sk-0123456789abcdefghijklmnop');
+    expect(short).toMatch(/^mask:[0-9a-f]{16}$/);
+    expect(long).toMatch(/^mask:[0-9a-f]{16}$/);
+    expect(short).toHaveLength(long.length);
+    // Прежняя маска (`a...d`) раскрывала крайние символы — формат сменился.
+    expect(short.startsWith('mask:')).toBe(true);
+    expect(short).not.toContain('...');
+  });
+
+  it('стабильна для одного значения и различает разные ключи (видна ротация)', () => {
+    const first = maskProviderApiKey('sk-first-key-0001');
+    expect(maskProviderApiKey('sk-first-key-0001')).toBe(first);
+    expect(maskProviderApiKey('sk-second-key-0002')).not.toBe(first);
   });
 
   it('пусто/undefined → пустая строка', () => {

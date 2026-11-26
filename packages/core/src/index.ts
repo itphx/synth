@@ -2621,7 +2621,22 @@ export type {
   SessionSecretPlaceholder,
   SessionSecretSource,
   BuildSessionSecretsPayloadOptions,
+  SessionSecretsAccess,
+  SessionSecretsPrincipal,
 } from './server/session-secrets.js';
+// ADR-151 (аудит F-4): привилегия карты обфускации сессии — route-level guard
+// (маски: владелец|ADMIN|AUDITOR; значения: владелец|ADMIN). Решение — в
+// контексте Hono, в обработчике проверок доступа нет.
+export {
+  createSessionSecretsGuard,
+  getSessionSecretsDecision,
+  SESSION_SECRETS_CONTEXT_KEY,
+} from './server/session-secrets-guard.js';
+export type {
+  SessionSecretsGuardOptions,
+  SessionSecretsDecision,
+  SessionSecretsMessages,
+} from './server/session-secrets-guard.js';
 // PROP-145 (закрытие долга фазы 4b): обратный индекс «сессия → ссылки на vault»
 // (`Session.obfuscationRefs`, только метаданные) — вход TTL-чистки авто-секретов.
 export { collectSessionSecretRefs, isObfuscationSecretRef } from './security/vault-refs.js';
@@ -3400,9 +3415,7 @@ export {
   createHttpMetricsMiddleware,
   normalizeRouteTemplate,
   registerProcessMetrics,
-  resolveMetricsToken,
   metricsTokenPath,
-  getMetricsTokenStatus,
   writeMetricsToken,
   removeMetricsToken,
   MIN_METRICS_TOKEN_LENGTH,

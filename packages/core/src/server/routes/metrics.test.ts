@@ -7,7 +7,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MetricsRegistry } from '../../metrics/registry.js';
-import { metricsTokenPath, resolveMetricsToken } from '../../metrics/token.js';
+import { metricsTokenPath, resolveMetricsTokenAsync } from '../../metrics/token.js';
 import { createMetricsRoutes } from './metrics.js';
 
 async function makeDataDir(): Promise<string> {
@@ -18,18 +18,18 @@ afterEach(() => {
   delete process.env.SYNTH_METRICS_TOKEN;
 });
 
-describe('resolveMetricsToken', () => {
+describe('resolveMetricsTokenAsync', () => {
   it('env приоритетнее файла, значения trim; файл не создаётся', async () => {
     const dataDir = await makeDataDir();
     try {
-      expect(resolveMetricsToken(dataDir)).toBeUndefined();
+      expect(await resolveMetricsTokenAsync(dataDir)).toBeUndefined();
 
       await mkdir(join(dataDir, 'secrets'), { recursive: true });
       await writeFile(metricsTokenPath(dataDir), '  file-token\n', 'utf-8');
-      expect(resolveMetricsToken(dataDir)).toBe('file-token');
+      expect(await resolveMetricsTokenAsync(dataDir)).toBe('file-token');
 
       process.env.SYNTH_METRICS_TOKEN = '  env-token  ';
-      expect(resolveMetricsToken(dataDir)).toBe('env-token');
+      expect(await resolveMetricsTokenAsync(dataDir)).toBe('env-token');
     } finally {
       await rm(dataDir, { recursive: true, force: true });
     }
@@ -68,7 +68,7 @@ describe('createMetricsRoutes', () => {
     process.env.SYNTH_METRICS_TOKEN = 'env-secret';
     const dataDir = await makeDataDir();
     try {
-      const token = resolveMetricsToken(dataDir);
+      const token = await resolveMetricsTokenAsync(dataDir);
       expect(token).toBe('env-secret');
       const app = createMetricsRoutes({ registry: new MetricsRegistry(), enabled: true, token });
 
@@ -91,7 +91,7 @@ describe('createMetricsRoutes', () => {
     try {
       await mkdir(join(dataDir, 'secrets'), { recursive: true });
       await writeFile(metricsTokenPath(dataDir), '  file-secret\n', 'utf-8');
-      const token = resolveMetricsToken(dataDir);
+      const token = await resolveMetricsTokenAsync(dataDir);
       expect(token).toBe('file-secret');
 
       const app = createMetricsRoutes({ registry: new MetricsRegistry(), enabled: true, token });

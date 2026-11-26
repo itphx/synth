@@ -519,7 +519,7 @@
 
 ### Роли и доступ
 - Роль — из `useAuthStore(s => s.user)?.roles`; UI лишь прячет недоступное, защита — на сервере. Примеры: `obfuscation` (ADMIN/AUDITOR, `RightPanel.tsx:31`), админ-разделы настроек (`roles[]`, `SettingsModal.tsx:32`).
-- **PROP-145: две разные вкладки, не путать.** `secrets` — «Секреты» (vault: проектные секреты, доступна всем ролям, мутации — по праву редактирования проекта) и `obfuscation` — «Словарь обфускации» (ADR-036, ADMIN/AUDITOR). Модального окна секретов нет: проектные — панель, инстансные + «Управление» — раздел настроек без вкладок (`SecretsSettings`).
+- **ADR-151: две разные вкладки, не путать.** `secrets` — «Секреты» (vault: проектные секреты, доступна всем ролям, мутации — по праву редактирования проекта) и `obfuscation` — «Словарь обфускации» (ADR-036, ADMIN/AUDITOR). Модального окна секретов нет: проектные — панель, инстансные + «Управление» — раздел настроек без вкладок (`SecretsSettings`).
 - PROP-133: **доступ к проекту** — зеркало серверного резолвера в `lib/projectAccess.ts` (`resolveProjectRole`/`canReadProject`/`canManageProject`/`canEditProjectContent`, проекции `author`/`selected`/`all`, сборка тела `buildProjectAccessBody`); блок «Доступ» в панели проекта и при создании (`ProjectAccessProjectionField`, `ProjectAccessBadge`), каталог — `useUsersDirectory` (`GET /api/v2/users/directory`, только при `features.users`). Ключи i18n — `project.access.*` (RU/EN).
 - ADR-140 Ф2: **группы** — каталог `useGroupsCatalog` / `getGroupsDirectory` (`GET /api/v2/users/groups`, только при `features.users`); блок групп в `ProjectTab` и `CreateProjectPopover`, `group_members` уходит в тело; грант группе **вне каталога** не теряется (мерж при сохранении — снять такой грант можно явно); бейдж режима — **по составу** (только группы / группы и пользователи / пользователи, `project.access.badge.*`); зеркало `resolveProjectRole` учитывает `User.groups` (`groups: user.groups ?? []`).
 
@@ -823,7 +823,7 @@
 - **Сессия:** в «Настройках сессии» (`SessionSettingsTab`) — бейдж по `srv.source === 'server'`; в деталях строки к статусу дописывается причина `srv.error` (backend офлайн / сервер упал / relay не поднялся).
 - **Статистика:** в `StatsTab` — колонка «Источник» (`local`/`server`) в таблице MCP.
 - **Режим доставки:** админ-раздел MCP (`McpSettings` + `useMcpRegistryEditor`) — выбор `remoteMode` (`auto`/`relay`/`tools`) в записи реестра; дефолт `auto`, у записей без поля — тоже `auto`.
-- **Скоуп записи реестра (PROP-146).** Запись — instance (`origin:'instance'`, `scopeId:null`) или проектная (`origin:'project'`, `scopeId` = `projectId`); личного `user`-скоупа нет. Видимость и права решает **сервер** (`GET /mcp/registry` отдаёт только доступное, чужая проектная запись → 404, редактор — только при праве) — клиентских фильтров «по автору» как границы доступа не держим: фильтр по `author` в панели — отображение «мои записи», не право.
+- **Скоуп записи реестра (ADR-152).** Запись — instance (`origin:'instance'`, `scopeId:null`) или проектная (`origin:'project'`, `scopeId` = `projectId`); личного `user`-скоупа нет. Видимость и права решает **сервер** (`GET /mcp/registry` отдаёт только доступное, чужая проектная запись → 404, редактор — только при праве) — клиентских фильтров «по автору» как границы доступа не держим: фильтр по `author` в панели — отображение «мои записи», не право.
 
 ### Чат: очередь подтверждений прав (ADR-127)
 

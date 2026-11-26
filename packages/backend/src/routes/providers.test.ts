@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createProviderRoutes } from './providers.js';
-import { JsonStore, MemoryVaultSecretRepository } from '@itphx/synth-core';
+import { JsonStore, MemoryVaultSecretRepository, createProviderRoutes as createCoreProviderRoutes } from '@itphx/synth-core';
 import type { ProviderConfig } from '@itphx/synth-shared';
 
 const BASE = '/api/v2/providers';
@@ -14,6 +14,9 @@ function createKit() {
   return {
     requireAuth: async (_c: Context, next: Next) => { await next(); },
     requireAdmin: async (_c: Context, next: Next) => { await next(); },
+    // F-2: реальный AuthKit всегда отдаёт `requirePermission` (managed-обёртка
+    // передаёт им `readGuard` списка) — фейк обязан его повторять.
+    requirePermission: (..._roles: string[]) => async (_c: Context, next: Next) => { await next(); },
   };
 }
 
@@ -47,6 +50,8 @@ function createRbacKit() {
   return {
     requireAuth: async (_c: Context, next: Next) => { await next(); },
     requireAdmin: async (c: Context) =>
+      c.json({ error: { code: 'FORBIDDEN', message: 'Access denied' } }, 403),
+    requirePermission: (..._roles: string[]) => async (c: Context) =>
       c.json({ error: { code: 'FORBIDDEN', message: 'Access denied' } }, 403),
   };
 }
@@ -200,7 +205,7 @@ describe('routes/providers: валюта по умолчанию', () => {
   });
 });
 
-describe('routes/providers: RBAC (мутации/детали/тест — только ADMIN)', () => {
+describe('routes/providers: RBAC (список/мутации/детали/тест — ролевой guard)', () => {
   let tmpDir: string;
   let stores: Awaited<ReturnType<typeof makeRbacApp>>;
 
@@ -213,9 +218,12 @@ describe('routes/providers: RBAC (мутации/детали/тест — то�
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  it('GET / — requireAuth пропускает, 200', async () => {
+  // F-2 (security-аудит ADR-151): раньше список читался любым аутентифицированным
+  // (`auth.requireAuth` в core-фабрике), теперь managed передаёт `readGuard` —
+  // тот же ролевой набор, что у деталей/обзора. Ожидание изменено намеренно.
+  it('GET / — 403 без роли обзора (readGuard списка, F-2)', async () => {
     const res = await stores.app.request(BASE);
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(403);
   });
 
   it('POST / — 403 (writeGuard = requireAdmin)', async () => {
@@ -241,6 +249,101 @@ describe('routes/providers: RBAC (мутации/детали/тест — то�
   it('POST /fetch-icon — 403 (requireAdmin), guard раньше валидации тела', async () => {
     const res = await stores.app.request(`${BASE}/fetch-icon`, postJSON({}));
     expect(res.status).toBe(403);
+  });
+});
+
+describe('routes/providers: readGuard списка — F-2 (список = детали по правам)', () => {
+  let tmpDir: string;
+
+  /**
+   * Kit с настоящей ролевой проверкой: пользователь приходит заголовками
+   * (`x-user`/`x-roles`), `requirePermission` сверяет роли — так проверяется
+   * именно поведение границы, а не заглушка.
+   */
+  function roleKit() {
+    const currentRoles = (c: Context): string[] =>
+      (c.get('user' as never) as { roles?: string[] } | undefined)?.roles ?? [];
+    return {
+      requireAuth: async (c: Context, next: Next) => {
+        const id = c.req.header('x-user');
+        if (!id) return c.json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } }, 401);
+        const roles = (c.req.header('x-roles') ?? '').split(',').filter((r) => r !== '');
+        c.set('user' as never, { id, roles } as never);
+        await next();
+      },
+      requireAdmin: async (c: Context, next: Next) => {
+        if (!currentRoles(c).includes('ADMIN')) {
+          return c.json({ error: { code: 'FORBIDDEN', message: 'Access denied' } }, 403);
+        }
+        await next();
+      },
+      requirePermission: (...roles: string[]) => async (c: Context, next: Next) => {
+        if (!roles.some((role) => currentRoles(c).includes(role))) {
+          return c.json({ error: { code: 'FORBIDDEN', message: 'Access denied' } }, 403);
+        }
+        await next();
+      },
+    };
+  }
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-providers-readguard-test-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  /**
+   * Правило F-2: список каталога читают те же роли, что детали (`ADMIN`), плюс
+   * роли обзора инстанса (`LEAD`/`AUDITOR`, как у секретов и журналов). Обычный
+   * `USER` получает `403`, а не весь каталог провайдеров.
+   *
+   * Guard применяется только когда он задан (managed): в standalone дефолт —
+   * `auth.requireAuth` (пользователь один, инвариант 19) — см. тест выше
+   * «GET / без явного readGuard».
+   */
+  it('managed readGuard: USER → 403, ADMIN/LEAD/AUDITOR → 200, аноним → 401', async () => {
+    const kit = roleKit();
+    const store = new JsonStore<ProviderConfig>({ dataDir: tmpDir, subdir: 'providers' });
+    const guarded = new Hono();
+    guarded.use('*', kit.requireAuth as never);
+    // Поведение границы проверяется на core-фабрике (managed передаёт тот же
+    // guard в `readGuard`; факт передачи — следующим тестом).
+    guarded.route(BASE, createCoreProviderRoutes(
+      kit as never,
+      store,
+      new Map<string, ProviderConfig>(),
+      { readGuard: kit.requirePermission('ADMIN', 'LEAD', 'AUDITOR') } as never,
+    ));
+
+    const denied = await guarded.request(BASE, { headers: { 'x-user': 'dev', 'x-roles': 'USER' } });
+    expect(denied.status).toBe(403);
+    expect((await denied.json() as { error: { code: string } }).error.code).toBe('FORBIDDEN');
+
+    for (const role of ['ADMIN', 'LEAD', 'AUDITOR']) {
+      const ok = await guarded.request(BASE, { headers: { 'x-user': role.toLowerCase(), 'x-roles': role } });
+      expect(ok.status, role).toBe(200);
+      expect(await ok.json()).toHaveProperty('providers');
+    }
+
+    const anonymous = await guarded.request(BASE);
+    expect(anonymous.status).toBe(401);
+  });
+
+  it('managed-обёртка передаёт readGuard в core-фабрику (ADMIN/LEAD/AUDITOR)', async () => {
+    const requested: string[][] = [];
+    const kit = roleKit();
+    const wrapped = {
+      ...kit,
+      requirePermission: (...roles: string[]) => {
+        requested.push(roles);
+        return kit.requirePermission(...roles);
+      },
+    };
+    const store = new JsonStore<ProviderConfig>({ dataDir: tmpDir, subdir: 'providers' });
+    createProviderRoutes(wrapped as never, store, new Map<string, ProviderConfig>());
+    expect(requested).toContainEqual(['ADMIN', 'LEAD', 'AUDITOR']);
   });
 });
 

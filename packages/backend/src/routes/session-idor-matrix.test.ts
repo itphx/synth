@@ -33,7 +33,8 @@
  *    Явные исключения (не «проектное» правило, задокументированы в коде):
  *    - `/:id/mcp` — владелец сессии|ADMIN (ADR-071 §2.4): настройка MCP-скоупа
  *      сессии, не проектные данные;
- *    - `/:id/secrets` — ADMIN|AUDITOR (карта обфускации);
+ *    - `/:id/secrets` — маски: владелец сессии|ADMIN|AUDITOR, значения
+ *      (`?with_secrets=1`): владелец|ADMIN (ADR-151, аудит F-4);
  *    - `/:id/export` — маршрут ПОД prefix-guard'ом (доступ к сессии решает он,
  *      отдельного правила в обработчике нет — инвариант 16), привилегия карты
  *      обфускации — route-level guard core (`createSessionExportGuard`):
@@ -59,6 +60,7 @@ import {
   EventBus,
   FileStore,
   ProjectStore,
+  VaultSecretStore,
   createSessionSkillScopeRoutes,
   ActiveRunRegistry,
   MemoryQuestionRepository,
@@ -73,6 +75,7 @@ import { MessageRole, ProjectRole, nowISO, makeTextPart, defaultConfig } from '@
 import { createSessionRoutes as createBackendSessionRoutes } from './sessions.js';
 import { createMessageRoutes as createBackendMessageRoutes } from './messages.js';
 import { createQueueRoutes as createBackendQueueRoutes } from './queue.js';
+import { createSecretsRoutes as createBackendSecretsRoutes } from './secrets.js';
 import { createBackendApp } from '../app.js';
 import type { BackendAppHandle } from '../app.js';
 
@@ -211,9 +214,14 @@ const MATRIX: Row[] = [
   row('sessions', 'GET', '/:id/mcp', { viewer: 403, editor: 403, projectOwner: 403, lead: 403 }),
   // PUT с пустым телом у разрешённых (владелец/ADMIN) → 400 (валидация схемы).
   row('sessions', 'PUT', '/:id/mcp', { status: 400, viewer: 403, editor: 403, projectOwner: 403, lead: 403 }),
-  // Карта обфускации — только ADMIN/AUDITOR (ролевой guard раньше доступа).
+  // Карта обфускации сессии (ADR-151, аудит F-4): маршрут даёт МАСКИ
+  // (плейсхолдеры + источник) владельцу сессии, `ADMIN` и `AUDITOR`;
+  // раскрытие значений (`?with_secrets=1`) — только владелец сессии и `ADMIN`
+  // (запрос с намерением раскрыть аудитором → 403, проверка — в
+  // `sessions-access.test.ts`). `LEAD`/участники проекта — 403: право
+  // редактировать сессию не даёт права на её секреты.
   row('sessions', 'GET', '/:id/secrets', {
-    owner: 403, viewer: 403, editor: 403, projectOwner: 403, lead: 403, admin: 200, auditor: 200,
+    viewer: 403, editor: 403, projectOwner: 403, lead: 403, admin: 200, auditor: 200,
   }),
   // security-фикс 0.11.3: экспорт сессии — доступ на ЧТЕНИЕ + различие по
   // привилегии. Читатели сессии (участник проекта VIEWER/EDITOR, владелец
@@ -338,6 +346,15 @@ const USERS: Record<string, MockUser> = {
   lead: { id: 'lead', username: 'lead', roles: ['LEAD'] } as MockUser,
   auditor: { id: 'auditor', username: 'auditor', roles: ['AUDITOR'] } as MockUser,
   stranger: { id: 'stranger', username: 'stranger', roles: ['USER'] } as MockUser,
+  // ADR-052: service-key — синтетический пользователь (роли/скоупы ключа). На
+  // vault-маршрутах scope-гейт не вешается, поэтому проверяются именно роли:
+  // `USER` без участия в проектах не получает ни чтения, ни записи.
+  serviceKey: {
+    id: 'service:svc-vault',
+    username: 'svc-vault',
+    roles: ['USER'],
+    scopes: ['secrets:read'],
+  } as MockUser & { scopes: string[] },
 };
 
 function userFromHeader(header: string | undefined): MockUser | null {
@@ -380,6 +397,10 @@ interface World {
   projectStore: ProjectStore;
   projectId: string;
   sourceSessionId: string;
+  /** PROP-145/ADR-151: порт секретов (маршруты `/api/v2/secrets`). */
+  secrets: VaultSecretStore;
+  /** Чужой проект (владелец `stranger`) — контроль scope/vault-матрицы. */
+  foreignProjectId: string;
 }
 
 function createMockQueueManager() {
@@ -492,6 +513,14 @@ async function buildWorld(tmpDir: string): Promise<World> {
   project.members['editor'] = ProjectRole.EDITOR;
   await projectStore.save(project);
 
+  // PROP-145/ADR-151: чужой проект (владелец `stranger`) — контроль того, что
+  // проектный секрет не пересекает границу проекта (403 чтения, 404 на чужой id).
+  const foreignProject = projectStore.create('Foreign', 'stranger', { workspace: join(tmpDir, 'foreign') });
+  await projectStore.save(foreignProject);
+
+  // PROP-145: единый слой секретов (тот же порт, что в production).
+  const secrets = new VaultSecretStore({ dataDir: tmpDir });
+
   const app = new Hono();
   const kit = createMockKit();
 
@@ -600,7 +629,28 @@ async function buildWorld(tmpDir: string): Promise<World> {
 
   const source = await sessionManager.createSession({ title: 'Source', userId: 'owner', ownerId: 'owner' });
 
-  return { app, sessionManager, projectStore, projectId: project.id, sourceSessionId: source.id };
+  // PROP-145/ADR-151: HTTP-контур секретов («Секреты») — тот же backend-монтаж
+  // (`createSecretsRoutes` → core-фабрика с managed-RBAC), что в production.
+  app.route('/api/v2/secrets', createBackendSecretsRoutes(kit as never, {
+    secrets,
+    projectStore: projectStore as never,
+    options: {
+      // Каталог данных — ротация мастер-ключа (`POST /secrets/rotate-master-key`).
+      dataDir: tmpDir,
+      // Пустое окружение: тест не зависит от `SYNTH_SECRET_KEY` машины.
+      env: {},
+    },
+  }));
+
+  return {
+    app,
+    sessionManager,
+    projectStore,
+    projectId: project.id,
+    sourceSessionId: source.id,
+    secrets,
+    foreignProjectId: foreignProject.id,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1556,5 +1606,471 @@ describe('IDOR: parent_id в теле импорта (F-P6)', () => {
     // Импорт из другого мира: родителя локально нет — наследовать нечего.
     const foreign = await importWith('owner', 'remote:00000000-0000-4000-8000-000000000000');
     expect(foreign.status).toBe(201);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 9. PROP-145 / ADR-151: vault-матрица доступа к `/api/v2/secrets*`
+//    (инвариант 17 — перепись `:id`-маршрутов ресурса + негативные и
+//    положительные клетки по субъектам).
+// ---------------------------------------------------------------------------
+//
+// Тот же принцип, что у матрицы сессий: правило проверяется **на границе**
+// (core-фабрика `createSecretsRoutes` → `canRead`/`canWrite`), а не в обработчике,
+// поэтому таблица ниже — единственный источник правды о доступе к секретам:
+//
+// - **instance-скоуп**: чтение — сквозное (`ADMIN`/`LEAD`/`AUDITOR`), запись —
+//   только `ADMIN`;
+// - **project-скоуп**: чтение — право чтения проекта (владелец/участник; сквозные
+//   роли тоже), запись — право **редактирования** содержимого (`OWNER`/`EDITOR`,
+//   а также `LEAD`/`ADMIN`); `VIEWER` читает, но не мутирует (инвариант 21);
+// - **чужой проект**: чтение/запись → 403; адресация чужого id **в своём скоупе**
+//   → 404 (запись не подтверждается существованием — `NOT_FOUND`, не `403`);
+// - **`AUDITOR`**: читает instance и любые проектные записи (обзор), но ни одной
+//   мутации — ни `POST`, ни `PATCH`, ни `rotate`, ни `DELETE`, ни
+//   `rotate-master-key` (там только `ADMIN`);
+// - **service-key** (`roles:['USER']`, scope `secrets:read`): scope-гейт на vault
+//   не вешается, роли/участие проверяются как у пользователя → везде 403;
+// - значение секрета не появляется ни в одном ответе (наружу — `VaultSecretMeta`
+//   с необратимой маской) — это тоже проверяется ниже.
+
+type VaultScope = 'instance' | 'team' | 'foreign';
+
+type VaultActor =
+  | 'teamOwner'
+  | 'teamEditor'
+  | 'teamViewer'
+  | 'admin'
+  | 'lead'
+  | 'auditor'
+  | 'stranger'
+  | 'serviceKey';
+
+const VAULT_ACTORS: VaultActor[] = [
+  'teamOwner',
+  'teamEditor',
+  'teamViewer',
+  'admin',
+  'lead',
+  'auditor',
+  'stranger',
+  'serviceKey',
+];
+
+/** Субъект vault-матрицы → фикстура пользователя (id и роли — те же). */
+const VAULT_USER: Record<VaultActor, string> = {
+  teamOwner: 'projectOwner',
+  teamEditor: 'editor',
+  teamViewer: 'viewer',
+  admin: 'admin',
+  lead: 'lead',
+  auditor: 'auditor',
+  stranger: 'stranger',
+  serviceKey: 'serviceKey',
+};
+
+const VAULT_PREFIX = '/api/v2/secrets';
+
+/** Строка vault-матрицы: маршрут + адресуемый скоуп + ожидаемые коды. */
+interface VaultRow {
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  /** Путь под префиксом (`''` — коллекция). */
+  path: '' | '/status' | '/:id' | '/:id/refs' | '/:id/rotate' | '/rotate-master-key';
+  /** Скоуп в адресе (query `scope`/`project_id`; для создания — и в теле). */
+  scope?: VaultScope;
+  /** Запись, на которую адресован `:id` (`'unknown'` — несуществующий id). */
+  target?: VaultScope | 'unknown';
+  expected: Record<VaultActor, number>;
+}
+
+/**
+ * Строка vault-матрицы: базовое ожидание — **403 у всех** (vault закрыт по
+ * умолчанию, fail-closed), разрешённые клетки перечисляются явно.
+ */
+function vaultRow(
+  method: VaultRow['method'],
+  path: VaultRow['path'],
+  opts: { scope?: VaultScope; target?: VaultRow['target'] } & Partial<Record<VaultActor, number>> = {},
+): VaultRow {
+  const { scope, target, ...cells } = opts;
+  const expected = {} as Record<VaultActor, number>;
+  for (const actor of VAULT_ACTORS) expected[actor] = cells[actor] ?? 403;
+  return {
+    method,
+    path,
+    ...(scope ? { scope } : {}),
+    ...(target ? { target } : {}),
+    expected,
+  };
+}
+
+/** Сквозное чтение vault (коды одинаковы у всех трёх ролей). */
+const VAULT_READERS = { admin: 200, lead: 200, auditor: 200 } as const;
+
+const VAULT_MATRIX: VaultRow[] = [
+  // --- instance-скоуп: чтение ADMIN/LEAD/AUDITOR, запись только ADMIN ---
+  vaultRow('GET', '', { scope: 'instance', ...VAULT_READERS }),
+  vaultRow('GET', '/status', VAULT_READERS),
+  vaultRow('GET', '/:id', { scope: 'instance', target: 'instance', ...VAULT_READERS }),
+  vaultRow('GET', '/:id/refs', { scope: 'instance', target: 'instance', ...VAULT_READERS }),
+  vaultRow('POST', '', { scope: 'instance', admin: 201 }),
+  vaultRow('PATCH', '/:id', { scope: 'instance', target: 'instance', admin: 200 }),
+  vaultRow('DELETE', '/:id', { scope: 'instance', target: 'instance', admin: 204 }),
+  // Ротация мастер-ключа — необратимая операция инстанса: только ADMIN
+  // (`LEAD`/`AUDITOR` читают vault, но материалом не управляют).
+  vaultRow('POST', '/rotate-master-key', { admin: 200 }),
+
+  // --- project-скоуп своего проекта: чтение — право чтения проекта ---
+  vaultRow('GET', '', {
+    scope: 'team',
+    teamOwner: 200,
+    teamEditor: 200,
+    teamViewer: 200,
+    ...VAULT_READERS,
+  }),
+  vaultRow('GET', '/:id', {
+    scope: 'team',
+    target: 'team',
+    teamOwner: 200,
+    teamEditor: 200,
+    teamViewer: 200,
+    ...VAULT_READERS,
+  }),
+  vaultRow('GET', '/:id/refs', {
+    scope: 'team',
+    target: 'team',
+    teamOwner: 200,
+    teamEditor: 200,
+    teamViewer: 200,
+    ...VAULT_READERS,
+  }),
+  // Запись в проект — право редактирования содержимого: VIEWER → 403
+  // (инвариант 21); `LEAD`/`ADMIN` проходят как сквозные.
+  vaultRow('POST', '', { scope: 'team', teamOwner: 201, teamEditor: 201, admin: 201, lead: 201 }),
+  vaultRow('PATCH', '/:id', {
+    scope: 'team',
+    target: 'team',
+    teamOwner: 200,
+    teamEditor: 200,
+    admin: 200,
+    lead: 200,
+  }),
+  vaultRow('DELETE', '/:id', {
+    scope: 'team',
+    target: 'team',
+    teamOwner: 204,
+    teamEditor: 204,
+    admin: 204,
+    lead: 204,
+  }),
+  vaultRow('POST', '/:id/rotate', {
+    scope: 'team',
+    target: 'team',
+    teamOwner: 200,
+    teamEditor: 200,
+    admin: 200,
+    lead: 200,
+  }),
+
+  // --- чужой проект: 403 на всё, сквозные роли читают/пишут (обзор) ---
+  vaultRow('GET', '', { scope: 'foreign', stranger: 200, ...VAULT_READERS }),
+  vaultRow('GET', '/:id', { scope: 'foreign', target: 'foreign', stranger: 200, ...VAULT_READERS }),
+  vaultRow('GET', '/:id/refs', { scope: 'foreign', target: 'foreign', stranger: 200, ...VAULT_READERS }),
+  vaultRow('POST', '', { scope: 'foreign', stranger: 201, admin: 201, lead: 201 }),
+  vaultRow('PATCH', '/:id', { scope: 'foreign', target: 'foreign', stranger: 200, admin: 200, lead: 200 }),
+  vaultRow('DELETE', '/:id', { scope: 'foreign', target: 'foreign', stranger: 204, admin: 204, lead: 204 }),
+
+  // --- адресация чужого id в СВОЁМ скоупе: 404, а не 403 ---
+  // Правом чтения instance-скоупа обладают сквозные роли — они и получают
+  // NOT_FOUND (существование проектной записи в другом шарде не подтверждается).
+  vaultRow('GET', '/:id', {
+    scope: 'instance',
+    target: 'team',
+    admin: 404,
+    lead: 404,
+    auditor: 404,
+  }),
+  // Несуществующая запись в скоупе, который читателю доступен, — тоже 404
+  // (а кому скоуп не доступен — 403: до чтения записи дело не доходит).
+  vaultRow('GET', '/:id', {
+    scope: 'team',
+    target: 'unknown',
+    teamOwner: 404,
+    teamEditor: 404,
+    teamViewer: 404,
+    admin: 404,
+    lead: 404,
+    auditor: 404,
+  }),
+];
+
+/** Уникальные `METHOD /path` vault-матрицы (без подстановок). */
+function declaredVaultRoutes(): string[] {
+  return [...new Set(VAULT_MATRIX.map((row) => `${row.method} ${VAULT_PREFIX}${row.path}`))].sort();
+}
+
+/** Фактические маршруты vault на смонтированном приложении. */
+function vaultRoutes(app: Hono): string[] {
+  const set = new Set<string>();
+  for (const route of routesOf(app)) {
+    if (route.method === 'ALL') continue;
+    if (!/^\/api\/v2\/secrets(\/|$)/.test(route.path)) continue;
+    set.add(`${route.method} ${route.path}`);
+  }
+  return [...set].sort();
+}
+
+let vaultSeq = 0;
+
+interface VaultSeed {
+  instanceId: string;
+  teamId: string;
+  foreignId: string;
+}
+
+/**
+ * Свежие секреты в трёх скоупах на каждую клетку матрицы.
+ *
+ * Мутации матрицы (DELETE/rotate/PATCH) не должны влиять на соседние клетки,
+ * поэтому сид создаётся заново для каждой пары (строка, субъект).
+ */
+async function seedVaultSecrets(world: World): Promise<VaultSeed> {
+  vaultSeq += 1;
+  const create = async (
+    label: string,
+    scope: 'instance' | 'project',
+    projectId: string | null,
+  ): Promise<string> =>
+    (await world.secrets.create({
+      name: `${label}-${vaultSeq}`,
+      scope,
+      projectId,
+      kind: 'token',
+      value: 'vault-value-do-not-leak',
+      createdBy: 'admin',
+    })).id;
+
+  return {
+    instanceId: await create('instance', 'instance', null),
+    teamId: await create('team', 'project', world.projectId),
+    foreignId: await create('foreign', 'project', world.foreignProjectId),
+  };
+}
+
+/** Скоуп адреса строки → фрагмент query. */
+function vaultScopeQuery(world: World, scope: VaultScope): string {
+  if (scope === 'instance') return 'scope=instance';
+  const projectId = scope === 'team' ? world.projectId : world.foreignProjectId;
+  return `scope=project&project_id=${projectId}`;
+}
+
+/** URL строки с подстановкой id записи. */
+function vaultUrl(world: World, row: VaultRow, seed: VaultSeed): string {
+  const idOf: Record<NonNullable<VaultRow['target']>, string> = {
+    instance: seed.instanceId,
+    team: seed.teamId,
+    foreign: seed.foreignId,
+    unknown: 'vs_unknown',
+  };
+  const path = row.path.replace(':id', row.target ? idOf[row.target] : '');
+  const query = row.scope ? `?${vaultScopeQuery(world, row.scope)}` : '';
+  return `${VAULT_PREFIX}${path}${query}`;
+}
+
+/** Тело запроса строки (по маршруту и адресуемому скоупу). */
+function vaultBody(world: World, row: VaultRow): Record<string, unknown> | undefined {
+  if (row.method === 'GET' || row.method === 'DELETE') return undefined;
+  if (row.path === '') {
+    vaultSeq += 1;
+    const projectId = row.scope === 'team'
+      ? world.projectId
+      : row.scope === 'foreign' ? world.foreignProjectId : '';
+    return {
+      name: `cell-${vaultSeq}`,
+      scope: projectId ? 'project' : 'instance',
+      ...(projectId ? { project_id: projectId } : {}),
+      kind: 'token',
+      value: 'vault-value-do-not-leak',
+    };
+  }
+  if (row.path === '/:id') {
+    vaultSeq += 1;
+    return { name: `renamed-${vaultSeq}` };
+  }
+  if (row.path === '/:id/rotate') return { value: 'vault-rotated-do-not-leak' };
+  if (row.path === '/rotate-master-key') return { confirm: true };
+  return {};
+}
+
+/** Запрос клетки vault-матрицы: код ответа + текст (для проверки «значения нет»). */
+async function callVault(
+  world: World,
+  row: VaultRow,
+  actor: VaultActor,
+): Promise<{ status: number; text: string; body: unknown }> {
+  const seed = await seedVaultSecrets(world);
+  const body = vaultBody(world, row);
+  const res = await world.app.request(vaultUrl(world, row, seed), {
+    method: row.method,
+    headers: {
+      Authorization: `Bearer ${VAULT_USER[actor]}`,
+      'Content-Type': 'application/json',
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  const text = await res.text();
+  return { status: res.status, text, body: text ? JSON.parse(text) : null };
+}
+
+describe('IDOR: vault — перепись маршрутов `/api/v2/secrets*` (инвариант 17)', () => {
+  it('перечень маршрутов vault === матрица', () => {
+    expect(vaultRoutes(world.app)).toEqual(declaredVaultRoutes());
+  });
+
+  it('песочница монтирует тот же vault-контур, что и реальный createBackendApp()', async () => {
+    const backendDir = await mkdtemp(join(tmpdir(), 'synth-idor-vault-'));
+    let backend: BackendAppHandle | undefined;
+    try {
+      backend = await createBackendApp({ dataDir: backendDir, authDebug: true });
+      expect(vaultRoutes(world.app)).toEqual(vaultRoutes(backend.app));
+    } finally {
+      backend?.stopScheduler();
+      backend?.stopEphemeralSweeper();
+      backend?.stopEventJournalPruner();
+      backend?.stopWebhookService();
+      backend?.stopWebhookDeliveryPruner();
+      await rm(backendDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  it('аноним на vault-маршрутах → 401 UNAUTHORIZED (гейт границы)', async () => {
+    for (const row of VAULT_MATRIX) {
+      const seed = await seedVaultSecrets(world);
+      const res = await world.app.request(vaultUrl(world, row, seed), { method: row.method });
+      expect(res.status, `${row.method} ${row.path}`).toBe(401);
+    }
+  });
+});
+
+describe('IDOR: vault — матрица доступа по субъектам', () => {
+  for (const row of VAULT_MATRIX) {
+    it(`${row.method} ${VAULT_PREFIX}${row.path}${row.scope ? ` (адрес: ${row.scope}, запись: ${row.target ?? '—'})` : ''}`, async () => {
+      for (const actor of VAULT_ACTORS) {
+        const { status } = await callVault(world, row, actor);
+        expect(status, `${actor} → ${row.method} ${row.path}`).toBe(row.expected[actor]);
+      }
+    });
+  }
+});
+
+describe('IDOR: vault — семантика отказов и отсутствие значений', () => {
+  it('AUDITOR: читает instance и любой проектный скоуп, но ни одной мутации', async () => {
+    const seed = await seedVaultSecrets(world);
+    const auth = { Authorization: `Bearer ${VAULT_USER.auditor}` };
+
+    // Чтение — сквозное (обзор политики), значения при этом не отдаются.
+    for (const url of [
+      `${VAULT_PREFIX}?scope=instance`,
+      `${VAULT_PREFIX}?scope=project&project_id=${world.projectId}`,
+      `${VAULT_PREFIX}?scope=project&project_id=${world.foreignProjectId}`,
+      `${VAULT_PREFIX}/${seed.instanceId}?scope=instance`,
+    ]) {
+      const res = await world.app.request(url, { headers: auth });
+      expect(res.status, url).toBe(200);
+      expect(await res.text(), url).not.toContain('vault-value-do-not-leak');
+    }
+
+    // Мутации закрыты: ни instance, ни чужой проект.
+    for (const [method, url, body] of [
+      ['POST', `${VAULT_PREFIX}?scope=instance`, { name: 'by-auditor', scope: 'instance', kind: 'token', value: 'x' }],
+      ['POST', `${VAULT_PREFIX}/${seed.instanceId}/rotate?scope=instance`, { value: 'y' }],
+      ['DELETE', `${VAULT_PREFIX}/${seed.foreignId}?scope=project&project_id=${world.foreignProjectId}`, undefined],
+      ['POST', `${VAULT_PREFIX}/rotate-master-key`, { confirm: true }],
+    ] as const) {
+      const res = await world.app.request(url, {
+        method,
+        headers: { ...auth, 'Content-Type': 'application/json' },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      expect(res.status, `AUDITOR ${method} ${url}`).toBe(403);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe('FORBIDDEN');
+    }
+  });
+
+  it('чужой проект: чтение 403, мутация 403 (граница проекта, не роль)', async () => {
+    const seed = await seedVaultSecrets(world);
+    const foreign = `scope=project&project_id=${world.foreignProjectId}`;
+    for (const actor of ['teamOwner', 'teamEditor', 'teamViewer'] as const) {
+      const read = await world.app.request(`${VAULT_PREFIX}/${seed.foreignId}?${foreign}`, {
+        headers: { Authorization: `Bearer ${VAULT_USER[actor]}` },
+      });
+      expect(read.status, `${actor} → чтение чужого проекта`).toBe(403);
+
+      const del = await world.app.request(`${VAULT_PREFIX}/${seed.foreignId}?${foreign}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${VAULT_USER[actor]}` },
+      });
+      expect(del.status, `${actor} → удаление в чужом проекте`).toBe(403);
+    }
+    // Запись жива (её не удалили).
+    expect(await world.secrets.get(
+      { scope: 'project', projectId: world.foreignProjectId },
+      seed.foreignId,
+    )).not.toBeNull();
+  });
+
+  it('адресация записи чужого скоупа своим адресом → 404 NOT_FOUND (не 403)', async () => {
+    const seed = await seedVaultSecrets(world);
+    const res = await world.app.request(`${VAULT_PREFIX}/${seed.teamId}?scope=instance`, {
+      headers: { Authorization: `Bearer ${VAULT_USER.admin}` },
+    });
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('NOT_FOUND');
+  });
+
+  it('значение секрета не появляется ни в одном ответе (создание, чтение, ссылки)', async () => {
+    const created = await world.app.request(`${VAULT_PREFIX}?scope=instance`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${VAULT_USER.admin}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: `leak-probe-${(vaultSeq += 1)}`,
+        scope: 'instance',
+        kind: 'token',
+        value: 'vault-value-do-not-leak',
+      }),
+    });
+    expect(created.status).toBe(201);
+    const createdText = await created.text();
+    expect(createdText).not.toContain('vault-value-do-not-leak');
+    const meta = JSON.parse(createdText) as { id: string };
+
+    for (const url of [
+      `${VAULT_PREFIX}/${meta.id}?scope=instance`,
+      `${VAULT_PREFIX}/${meta.id}/refs?scope=instance`,
+      `${VAULT_PREFIX}?scope=instance`,
+    ]) {
+      const res = await world.app.request(url, {
+        headers: { Authorization: `Bearer ${VAULT_USER.admin}` },
+      });
+      expect(res.status, url).toBe(200);
+      expect(await res.text(), url).not.toContain('vault-value-do-not-leak');
+    }
+  });
+
+  it('service-key с ролями USER не обходит RBAC vault (скоуп ключа — не право роли)', async () => {
+    const seed = await seedVaultSecrets(world);
+    for (const [method, url, body] of [
+      ['GET', `${VAULT_PREFIX}?scope=instance`, undefined],
+      ['GET', `${VAULT_PREFIX}/${seed.instanceId}?scope=instance`, undefined],
+      ['POST', `${VAULT_PREFIX}?scope=instance`, { name: 'svc', scope: 'instance', kind: 'token', value: 'x' }],
+      ['GET', `${VAULT_PREFIX}?scope=project&project_id=${world.projectId}`, undefined],
+    ] as const) {
+      const res = await world.app.request(url, {
+        method,
+        headers: { Authorization: `Bearer ${VAULT_USER.serviceKey}`, 'Content-Type': 'application/json' },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      expect(res.status, `serviceKey ${method} ${url}`).toBe(403);
+    }
   });
 });

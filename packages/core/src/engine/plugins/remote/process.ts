@@ -46,9 +46,9 @@
  * (`failMode` фильтра, пустой блок промпта).
  */
 import { spawn as nodeSpawn } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { readFile, stat } from 'node:fs/promises';
+import { isAbsolute, join, resolve, sep } from 'node:path';
 
 import { PLUGIN_PROTOCOL_PATHS, parsePluginServerReadyLine } from '@itphx/synth-shared';
 
@@ -60,6 +60,7 @@ import {
   INSTANCE_SECRET_SCOPE_REF,
   bootstrapInstanceSecret,
   findInstanceSecretMeta,
+  materializeSecretFile,
   writeInstanceSecret,
   type InstanceSecretDescriptor,
 } from '../../../security/instance-secrets.js';
@@ -476,22 +477,14 @@ export class PluginProcessManager {
     const token = randomBytes(32).toString('hex');
     // Vault — источник истины (значение не логируется); файл — материализация.
     await writeInstanceSecret(secrets, descriptor, token);
-    const dir = dirname(path);
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    // Каталог мог существовать с более широкими правами — сужаем (best-effort).
-    await chmod(dir, 0o700).catch(() => undefined);
-    const tmp = join(dir, `.${basename(path)}.${randomUUID()}.tmp`);
-    try {
-      await writeFile(tmp, `${token}\n`, { encoding: 'utf-8', mode: 0o600 });
-      await chmod(tmp, 0o600).catch(() => undefined);
-      await rename(tmp, path);
-      await chmod(path, 0o600).catch(() => undefined);
-    } catch (err) {
-      await rm(tmp, { force: true }).catch(() => undefined);
-      throw new PluginLoadError(
+    await materializeSecretFile({
+      filePath: path,
+      value: token,
+      // `describeError` — тот же текст, что был у прежней локальной копии записи.
+      wrapError: (err) => new PluginLoadError(
         `не удалось создать файл токена плагинов «${path}»: ${describeError(err)}`,
-      );
-    }
+      ),
+    });
     // Несколько реплик инстанса могут создать файл одновременно (общий PVC).
     // После записи перечитываем файл: побеждает тот, кто записал последним, —
     // так все реплики сойдутся на одном токене.

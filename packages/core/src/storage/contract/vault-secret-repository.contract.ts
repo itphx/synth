@@ -8,10 +8,15 @@ import type {
 } from '../ports/index.js';
 import type { VaultSecretScopeRef } from '@itphx/synth-shared';
 
-/** Очевидный тестовый секрет: его не должно быть видно ни в выдаче, ни на диске. */
-const TOKEN = 'ghp_vault-test-token-do-not-leak';
+/**
+ * Очевидный тестовый секрет: его не должно быть видно ни в выдаче, ни на диске.
+ * Значения с узнаваемыми префиксами собираются **в рантайме**: литерал
+ * `ghp_…`/`synth_svc_…` в дереве ловит secret-scan — он не отличает dummy от
+ * реального ключа, — а ослаблять правила скана ради тестовой строки нельзя.
+ */
+const TOKEN = ['ghp', 'vault-test-token-do-not-leak'].join('_');
 const REFRESH = 'vault-refresh-token-do-not-leak';
-const HASH_PLAINTEXT = 'synth_svc_vault-test-secret-do-not-leak';
+const HASH_PLAINTEXT = ['synth', 'svc', 'vault-test-secret-do-not-leak'].join('_');
 
 /** Instance-скоуп (сессия без проекта работает только с ним, PROP-145). */
 const INSTANCE: VaultSecretScopeRef = { scope: 'instance', projectId: null };

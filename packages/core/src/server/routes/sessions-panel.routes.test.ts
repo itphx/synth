@@ -148,11 +148,17 @@ describe('панель сессии: core-маршруты (оптимизаци
    * @param opts.optimizer — подключать `contextOptimizer` (иначе — фоллбек `/check`).
    * @param opts.canAccessAll — правило доступа «любой аутентифицированный»
    *   (нужно, чтобы отличать отказ guard'а от отказа права раскрытия карты).
+   * @param opts.auditorUser — имя пользователя с ролью `AUDITOR` (ADR-151, F-4:
+   *   маски без значений).
+   * @param opts.revealUsers — пользователи с правом раскрытия по политике
+   *   бэкенда (`canRevealSecrets` — владелец|ADMIN в managed-контуре).
    */
   function makeApp(opts: {
     remote?: FakeRemote | null;
     optimizer?: boolean;
     canAccessAll?: boolean;
+    auditorUser?: string;
+    revealUsers?: string[];
   } = {}): Hono {
     const app = new Hono();
     app.route('/api/v2/sessions', createSessionRoutes(
@@ -173,6 +179,16 @@ describe('панель сессии: core-маршруты (оптимизаци
         canAccess: opts.canAccessAll
           ? () => true
           : (session, _c, userId) => (session.ownerId ?? session.userId) === userId,
+        // ADR-151 (F-4): роль аудита инстанса — маски без значений.
+        ...(opts.auditorUser
+          ? { resolveAuditor: (c: Context) => userOf(c) === opts.auditorUser }
+          : {}),
+        // Политика раскрытия managed-контура: владелец|ADMIN.
+        ...(opts.revealUsers
+          ? {
+              canRevealSecrets: (c: Context) => opts.revealUsers!.includes(userOf(c)),
+            }
+          : {}),
       },
     ));
     return app;
@@ -512,6 +528,57 @@ describe('панель сессии: core-маршруты (оптимизаци
       const res = await makeApp({ canAccessAll: true })
         .request('/api/v2/sessions/unknown/secrets', { headers: AUTH });
       expect(res.status).toBe(404);
+    });
+
+    // ADR-151 (аудит F-4): раскрытие — отдельная привилегия. Аудит видит
+    // состав карты (маски), но не значения: `with_secrets` без права — отказ,
+    // а не «тихие маски» (иначе клиент считает, что значения получены).
+    it('AUDITOR: маски видны, а `?with_secrets=1` → 403 FORBIDDEN', async () => {
+      const sessionId = await seed();
+      await sessionManager.withLock(sessionId, async (s) => {
+        s.obfuscationMap = { '⟦SYNTH_SECRET_1⟧': 'sk-real' };
+        await sessionManager.saveSession(s);
+      });
+
+      const app = makeApp({ canAccessAll: true, auditorUser: 'auditor' });
+      const AUDITOR = { authorization: 'Bearer auditor' };
+
+      const masks = await app.request(`/api/v2/sessions/${sessionId}/secrets`, { headers: AUDITOR });
+      expect(masks.status).toBe(200);
+      const body = (await masks.json()) as { secrets: Record<string, string> };
+      expect(body.secrets).toEqual({ '⟦SYNTH_SECRET_1⟧': '•••' });
+      expect(JSON.stringify(body)).not.toContain('sk-real');
+
+      const reveal = await app.request(
+        `/api/v2/sessions/${sessionId}/secrets?with_secrets=1`,
+        { headers: AUDITOR },
+      );
+      expect(reveal.status).toBe(403);
+      expect(((await reveal.json()) as { error: { code: string } }).error.code).toBe('FORBIDDEN');
+    });
+
+    it('ADMIN (политика раскрытия): маски без параметра, значения с `with_secrets=1`', async () => {
+      const sessionId = await seed();
+      await sessionManager.withLock(sessionId, async (s) => {
+        s.obfuscationMap = { '⟦SYNTH_SECRET_1⟧': 'sk-real' };
+        await sessionManager.saveSession(s);
+      });
+
+      const app = makeApp({ canAccessAll: true, revealUsers: ['owner', 'admin'] });
+      const ADMIN = { authorization: 'Bearer admin' };
+
+      const masks = await app.request(`/api/v2/sessions/${sessionId}/secrets`, { headers: ADMIN });
+      expect(masks.status).toBe(200);
+      expect(((await masks.json()) as { secrets: Record<string, string> }).secrets)
+        .toEqual({ '⟦SYNTH_SECRET_1⟧': '•••' });
+
+      const reveal = await app.request(
+        `/api/v2/sessions/${sessionId}/secrets?with_secrets=1`,
+        { headers: ADMIN },
+      );
+      expect(reveal.status).toBe(200);
+      expect(((await reveal.json()) as { secrets: Record<string, string> }).secrets)
+        .toEqual({ '⟦SYNTH_SECRET_1⟧': 'sk-real' });
     });
   });
 

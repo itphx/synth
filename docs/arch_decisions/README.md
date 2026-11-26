@@ -80,6 +80,8 @@
 | ADR-146 | Фильтрация контента инструментов — единый слой, правила в промпте и advisory-скан MCP | ✅ Реализовано | [adr-146-tool-content-filtering.md](./adr-146-tool-content-filtering.md) |
 | ADR-147 | LLM-шлюз включён по умолчанию во всех профилях | ✅ Реализовано | [adr-147-llm-gateway-default-on.md](./adr-147-llm-gateway-default-on.md) |
 | ADR-150 | Причина остановки хода — durable запись `execution_stopped` в истории | ✅ Реализовано | [adr-150-stop-reason-history.md](./adr-150-stop-reason-history.md) |
+| ADR-151 | Vault — секреты инстанса и проекта вместо «OAuth-хранилища»; OAuth — частный случай | ✅ Реализовано | [adr-151-vault-secrets-layer.md](./adr-151-vault-secrets-layer.md) |
+| ADR-152 | MCP-серверы — проектный скоуп и изоляция записей реестра | ✅ Реализовано | [adr-152-mcp-project-scope-isolation.md](./adr-152-mcp-project-scope-isolation.md) |
 
 ## Частично
 
@@ -140,8 +142,6 @@
 | PROP-131 | Зеркала внешних зависимостей сборки | 🧩 Предложение | [prop-131-external-dependency-mirrors.md](./prop-131-external-dependency-mirrors.md) |
 | PROP-140 | Класс исполнителей MCP — пулы, хостящие MCP-серверы | 🧩 Предложение | [prop-140-mcp-executor-class.md](./prop-140-mcp-executor-class.md) |
 | PROP-144 | MCP Events (SEP-3415) — события апстрима как источник автоматизаций; курс на protocol 2026-07-28 и SDK v2 | 🧩 Предложение | [prop-144-mcp-events-extension.md](./prop-144-mcp-events-extension.md) |
-| PROP-145 | Vault — секреты инстанса и проекта вместо «OAuth-хранилища»; OAuth — частный случай | 🧩 Предложение | [prop-145-vault-secrets-layer.md](./prop-145-vault-secrets-layer.md) |
-| PROP-146 | MCP-серверы — проектный скоуп и изоляция записей реестра | 🧩 Предложение | [prop-146-mcp-project-scope-isolation.md](./prop-146-mcp-project-scope-isolation.md) |
 | PROP-050 | Внешние движки (opencode/cline) — Runner: EngineManager, адаптеры, WS-канал backend↔runner, LLM Proxy :9090 | 🧊 Icebox | [prop-050-external-engines-runner.md](./prop-050-external-engines-runner.md) |
 
 ## Vision
@@ -205,5 +205,5 @@
 
 ---
 
-Всего документов: 132 (Решения: 68, Частично: 29, Предложения: 23, Vision: 7, Icebox: 1, Legacy: 4).
+Всего документов: 132 (Решения: 70, Частично: 29, Предложения: 21, Vision: 7, Icebox: 1, Legacy: 4).
 Удалено: 33 (принятые и поглощённые предложения; связь — в таблице «Принятые и поглощённые (файлы удалены)»).

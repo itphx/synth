@@ -1,9 +1,9 @@
-# PROP-145: Vault — секреты инстанса и проекта вместо «OAuth-хранилища»; OAuth — частный случай
+# ADR-151: Vault — единый слой секретов инстанса и проекта; OAuth как частный случай
 
-> **Статус:** 🧩 Предложение — ввести единый слой секретов (vault): запись с материалом (`enc:v1:`), видом (`token`/`oauth2`/`hash`/`pem`/`keypair`/`basic`/`dsn`) и **скоупом `instance | project`**; потребители ссылаются на секрет по id, значение живёт только в vault. OAuth-доступ становится одним из видов (`oauth2`), а не отдельной подсистемой. Право использования — шов `canUseSecret` (скоуп + роль), который позже может быть подкреплён сужающим решением Authority-слоя (ADR-106). Пользовательский скоуп секретов **не вводится** (решение владельца 2026-11-25).
-> **Решение до:** 2027-01-15
+> **Статус:** ✅ Реализовано (2026-11-26). Единый слой секретов **vault**: запись с материалом (`enc:v1:`), видом (`token`/`oauth2`/`hash`/`pem`/`keypair`/`basic`/`dsn`), **скоупом `instance | project`**; потребители ссылаются на секрет по id/ссылке, значение живёт только в vault; OAuth-доступ — один из видов, а не отдельная подсистема. Право использования — `canUseSecret` (скоуп + роль), подкреплённый сужающим слоем Authority. Пользовательский скоуп секретов **не вводится**.
+> **Дата:** 2026-11-26
 > **Дата:** 2026-11-25
-> **Связано:** [ADR-105](./adr-105-external-credentials.md) (внешние доступы — поглощается этим решением), [ADR-106](./adr-106-authority-layer.md) (полномочия как контент), [ADR-096](./adr-096-storage-layer.md) (порты хранения), [ADR-140](./adr-140-project-access-sharing.md) (доступ к проекту как граница), [ADR-040](./adr-040-sessions-without-project.md) (сессии без проекта), [ADR-091](./adr-091-backup-restore-transfer.md) (бэкап/перенос), [ADR-036](./adr-036-llm-gateway.md) (обфускация), [ADR-148](./adr-148-history-storage-page.md) (точечные мутации, а не документ), [ADR-099](./adr-099-egress-tls-trust.md) (прокси/TLS), [PROP-144](./prop-144-mcp-events-extension.md), [PROP-146](./prop-146-mcp-project-scope-isolation.md) (проектные MCP-серверы — соседняя работа)
+> **Связано:** [ADR-105](./adr-105-external-credentials.md) (внешние доступы — поглощается этим решением), [ADR-106](./adr-106-authority-layer.md) (полномочия как контент), [ADR-096](./adr-096-storage-layer.md) (порты хранения), [ADR-140](./adr-140-project-access-sharing.md) (доступ к проекту как граница), [ADR-040](./adr-040-sessions-without-project.md) (сессии без проекта), [ADR-091](./adr-091-backup-restore-transfer.md) (бэкап/перенос), [ADR-036](./adr-036-llm-gateway.md) (обфускация), [ADR-148](./adr-148-history-storage-page.md) (точечные мутации, а не документ), [ADR-099](./adr-099-egress-tls-trust.md) (прокси/TLS), [PROP-144](./prop-144-mcp-events-extension.md), [ADR-152](./adr-152-mcp-project-scope-isolation.md) (проектные MCP-серверы — соседняя работа)
 
 ## Контекст
 
@@ -120,7 +120,7 @@ canUseSecret({ principal, secretRef: { scope, projectId?, id }, purpose }): 'all
 2. `ssh_keys`, `webhook-secret` → переносятся как `kind:'keypair'`/`kind:'token'` (шифротекст уже `enc:v1:` — перепаковка не нужна, меняется только локация/метаданные). **Решение владельца (2026-11-25):** перенос SSH-ключей **отложен** до фазы 5 (вместе с вебхуками/прокси/TLS) и делается через фасад: `ssh_keys`/`secrets/ssh-keys` остаются точкой доступа для git-операций и связей с агентами (`ssh_key_agents`), хранилище — vault; до переезда ключи живут отдельным слоем (тот же `master.key`, `enc:v1:`, ротация общая).
 3. `service-keys.json`, `events/api-keys.json` → `kind:'hash'` (перевыпуск не требуется, значения хешей переносятся).
 4. Провайдеры (`apiKey`) → `kind:'token'` + `apiKeyRef`; `env`-синк сохраняется (значение из env пишется в vault при старте, как сейчас пишется в файл).
-5. MCP `config.env` → ссылки на vault (снимает plaintext и побочно закрывает видимость `env` через `GET /mcp/registry`; см. PROP-146, там же — фаза 0 маскировки).
+5. MCP `config.env` → ссылки на vault (снимает plaintext и побочно закрывает видимость `env` через `GET /mcp/registry`; см. ADR-152, там же — фаза 0 маскировки).
 6. `obfuscationMap`/`metadata.secrets` → ссылки (ленивая миграция при чтении + фоновая чистка).
 7. `doctor`-гейт: «plaintext-секретов нет» + «все ссылки разрешаются» + «ротация покрывает все записи, кроме `hash` (у них — перевыпуск)».
 
@@ -150,6 +150,29 @@ canUseSecret({ principal, secretRef: { scope, projectId?, id }, purpose }): 'all
 2. UI: единый раздел «Секреты» или сохранить контекстные блоки (провайдеры/прокси/MCP) с «выбрать существующий секрет | создать»?
 3. `postgres-password` — оставить файлом навсегда (нужен до старта) или ввести двухфазный bootstrap?
 4. Перенос проекта (ADR-091/ADR-142): проектные секреты уезжают только с `--with-secrets` — фиксируем это как правило или нужен «портативный» режим без секретов по умолчанию?
+
+## Статус в коде (2026-11-26)
+
+| Слой | Где |
+|---|---|
+| Модель записи и метаданных | `packages/shared/src/types/vault-secrets.ts` (`VaultSecret`/`VaultSecretMeta`, скоупы `instance|project`, виды, `kindSpec`, `description`, `fingerprint`, хеш-материал) |
+| Порт | `packages/core/src/storage/ports/vault-secret-repository.ts` (`list/get/findByName/create/update/remove/reveal/revealRefresh/verify/touch/listRaw/listRawAll/rotateMasterKey`) |
+| Файловый backend | `packages/core/src/storage/vault-secret-store.ts` (шардинг `{dataDir}/vault/instance.json` + `vault/project/<id>.json`, `0700/0600`, atomicWrite) |
+| Memory | `packages/core/src/storage/memory/vault-secrets.ts` |
+| PostgreSQL | `packages/storage-postgres/src/ports/vault-secrets.ts` + миграция `041_vault_secrets` (далее `042` — `description`, `046` — `secret_context` журнала Authority) |
+| Право использования | `packages/core/src/security/can-use-secret.ts` (базовые правила) + `security/secret-authority.ts` (Authority, цель `secret` × `use`, `shadow`/`enforced`) |
+| HTTP | `packages/core/src/server/routes/secrets.ts` (`/api/v2/secrets`, write-only, `SECRET_IN_USE`, `refs`, `status`, `rotate-master-key`) |
+| MCP | `engine/mcp/secret-auth.ts` + `auth.kind:'secret'` и `config.envSecrets`; граница — `server/mcp-secret-guard.ts`; миграция `POST /mcp/registry/migrate-env` |
+| Ключи провайдеров | `security/provider-api-key.ts` (`apiKeyRef`, резолвер env > vault > legacy, `ProviderApiKeyCache`), миграция `POST /providers/migrate-keys` |
+| Обфускация | `engine/gateway/obfuscator.ts` (`knownSecrets`/`refs`), `security/secret-values-cache.ts`, `obfuscation-refs` в сессии (миграция `043_session_obfuscation_refs`), авто-захват `engine/gateway/secret-auto-capture.ts` + `security/vault-gc.ts` |
+| SSH-ключи | фасад `security/ssh-key-vault.ts` (материал в vault, `secretRef` в записи), миграция `044_ssh_key_secret_ref` |
+| Вебхуки | фасад `security/webhook-vault.ts` (signing-секрет в vault), миграция `045_webhook_secret_ref` |
+| Instance-секреты | `security/instance-secrets.ts` (vault + материализация файла): `metrics-token`, `plugin-token`, пароли прокси |
+| Обслуживание | `security/rotate.ts` (`rotateSecretsMasterKey` / `rotateStorageMasterKey`), `security/vault-gc.ts`, `security/secrets-inventory.ts`, doctor-проверки `vault-secrets`/`vault-auto-capture`/`ssh-keys-vault`/`webhooks-vault`/`secrets-inventory`/`mcp-plaintext-env`/`provider-plaintext-key` |
+| UI | `packages/ui/src/components/vault/*` (панель «Секреты» + раздел настроек, инвентарь), `stores/secretsStore.ts`, `lib/api/secrets.ts` |
+| Документация | `docs/API_V2.md` §5.46, `docs/CONFIGURATION.md` §«Секреты at-rest»/«Где живут секреты», `docs/AUTHORITY.md` (вид `secret`) |
+
+Тесты: контракт порта (`storage/contract/vault-secret-repository.contract.ts`), миграции и маппинг PG, `canUseSecret` + Authority, MCP/провайдеры/обфускация/GC/SSH/вебхуки, UI (форма по видам, инвентарь).
 
 ## История
 
@@ -192,3 +215,4 @@ canUseSecret({ principal, secretRef: { scope, projectId?, id }, purpose }): 'all
   **4. Маскировка user-сообщения при записи в историю.** `ChatOrchestrator.obfuscateUserMessageForHistory` шёл паттерн-детектом, поэтому значение из vault **без узнаваемого префикса** уезжало в историю открытым текстом (и `metadata.secrets` оставался единственным носителем значения). Теперь это **тот же путь**, что у input guard: `refs = obfMapStore.getRefs(sessionId)` + известные значения сессии (`SecretValuesCache.resolveForSession(await getSessionMeta(sessionId))` — только метаданные, история не тянется, ADR-148) → `obfuscateSecrets(text, map, { knownSecrets, refsByValue, refs })` → запись **одной** точечной мутацией метаданных `setWithRefs(sessionId, map, refs)` (инвариант 2). Значение из vault пишется **ссылкой** в `obfuscationRefs`, а не значением в `obfuscationMap`; `metadata.secrets` сообщения заполняется **только legacy-значениями** (vault-значения туда не попадают; плейсхолдер, который есть в `refs`, пропускается). Аудит `type:'obfuscated'` перечисляет новые плейсхолдеры обоих носителей, секреты — только маской. Нет порта секретов (`vaultSecrets`) — прежнее поведение (паттерн-детект + legacy-карта).
   **Тесты.** `engine/gateway/integration.test.ts` — новый кейс «значение из vault без паттерна»: в тексте/частях сообщения плейсхолдер, в `metadata.secrets` только legacy-значение (email), в сессии `obfuscationRefs` — ссылка `{scope, projectId, secretId}`, значения vault нет ни в документе сессии, ни в ссылках; прежние кейсы (email-паттерн, переиспользование плейсхолдера, аудит, выключенный gateway, `enqueueUserMessage`) зелёные. `security/rotate.test.ts` — storage-aware путь (счётчики по точкам, `supported:false`, preflight, dry-run, env-ключ без записи файла), `security/vault-refs.test.ts` (индекс из метаданных, архивные, мусор в ссылках, `listSessions`/`listLight`, ошибка источника), `security/vault-gc.test.ts` (запись, на которую ссылается сессия, не удаляется; без `sessionRefs` — прежнее поведение), `maintenance/doctor.test.ts` (skipped при нечитаемых метаданных сессий), `server/routes/sessions-panel.routes.test.ts` (форма ответа, маски, `with_secrets`, ссылки vault), `backend/src/routes/audit.test.ts`, UI — `ObfuscationTab.test.tsx`, `lib/api/sessionSecrets.test.ts`.
   **Что осталось (не долг, а следующая работа).** Признак «плейсхолдер закреплён за записью» при снятом кэше значений; ручное «закрепить/удалить» авто-запись в UI; `ttlMs`/`maxCount` грантов Authority для секретов; состав бэкапа при `--with-secrets`.
+- 2026-11-26 — **переход в ADR и аудит**: документ переведён из PROP в ADR-151 (решение принято и реализовано), добавлен раздел «Статус в коде». Внутренний аудит безопасности (0.13.11) нашёл и работа исправила до записи: литеральные dummy-фикстуры в тестах (secret-scan: 33 находки → 0, фикстуры собираются в рантайме, для истории — узкий allowlist по маркерам), `GET /providers` без read-guard (добавлен `readGuard`, managed — ADMIN/LEAD/AUDITOR), раскрытие `?with_secrets=1` отделено от масок (`createSessionSecretsGuard`: маски — владелец/ADMIN/AUDITOR, раскрытие — владелец/ADMIN), маска ключа провайдера стала необратимой сводкой (`mask:<hex>` по шифротексту), vault добавлен в IDOR-матрицу (21 строка × субъекты) и появились тесты решающих швов (`session-secrets`, `mcp-secret-guard`). Остаются осознанные исключения (due 0.13.12): плейсхолдеры в превью ask-карточки и журнале решений, обход проектной границы ролью AUDITOR в `canRead` метаданных, карта обфускации в полном экспорте для AUDITOR, probe containment/egress для `materializeSecretFile`. Запись аудита — `docs/security/releases/0.13.11.json` (status `approved_with_exceptions`, гейт пройден).

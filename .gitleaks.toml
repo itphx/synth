@@ -473,3 +473,78 @@ regexes = [
   '''executor-pty-client-token-test-1234567890''',
 ]
 regexTarget = "line"
+
+# 14. PROP-145 (единый слой секретов, vault): dummy-фикстуры `ghp_…`/`synth_svc_…`
+#     и заглушка PEM в тестах слоя секретов и `synth doctor`.
+#     В рабочем дереве значения уже собираются **в рантайме** (`['ghp', '…'].join('_')`,
+#     заголовок PEM — шаблон с меткой-переменной), поэтому находок в дереве нет; этот
+#     блок нужен для прошлых ревизий (коммиты c752a7a2/8eb373cd/4aa321b9 — история
+#     `master` неизменяема и публична, переписать её нельзя).
+#     Подавление — пара «путь + dummy-маркер» (AND), поэтому настоящий ключ/токен в тех же
+#     файлах (другое значение, без маркера) остаётся находкой.
+#     Маркер `do-not-leak` — часть самих dummy-значений (они помечены как «не настоящие»
+#     при объявлении); `\$\{SECRET_MARKER\}` — интерполяция маркера внутри шаблона
+#     заглушки PEM в старой ревизии `doctor.test.ts` (реального ключа с такой подстановкой
+#     не бывает). Тела `sk-…`/`synth_svc_…` здесь не перечисляются: их узнаваемый
+#     префикс попал бы под правила сканера в самом конфиге.
+[[allowlists]]
+description = "историческое вхождение dummy-фикстур слоя секретов (PROP-145, TEST ONLY)"
+paths = [
+  '''packages/core/src/maintenance/doctor\.test\.ts$''',
+  '''packages/core/src/security/rotate\.test\.ts$''',
+  '''packages/core/src/storage/vault-secret-store\.test\.ts$''',
+  '''packages/core/src/storage/contract/vault-secret-repository\.contract\.ts$''',
+]
+regexes = [
+  '''do-not-leak''',
+  '''\$\{SECRET_MARKER\}''',
+]
+regexTarget = "line"
+
+# 15. PROP-145 (шаг 3b): dummy-ключи провайдеров в тесте vault-ссылок (`sk-…`).
+#     В рабочем дереве значения собираются в рантайме (`['sk', '…'].join('-')`), блок нужен
+#     для закоммиченной ревизии (a6fcea90).
+#     Подавление — пара «путь + точное dummy-значение» (AND): настоящий ключ провайдера
+#     в том же файле (другое значение) остаётся находкой.
+[[allowlists]]
+description = "исторические dummy-ключи провайдеров в тесте vault-ссылок (PROP-145, TEST ONLY)"
+paths = [
+  '''packages/core/src/server/routes/providers\.test\.ts$''',
+]
+regexes = [
+  '''sk-vaulted-0123456789''',
+  '''sk-detail-987654321''',
+  '''sk-to-be-removed-01''',
+  '''sk-legacy-migrate-01''',
+  '''sk-legacy-once-0001''',
+  '''sk-must-not-leak-01''',
+]
+regexTarget = "line"
+
+# 16. PROP-145: ложное срабатывание на **production**-коде валидации формы секрета
+#     (`packages/ui/src/lib/vault/secretValidation.ts`) и inline-PEM-литерал в её тесте.
+#     Причина FP: код ошибки — машинный код, а не кред, но правило
+#     `generic-credential-literal` видит в присваивании `errors.password = '<16 симв>'`
+#     литеральный секрет (слово `password`, `=`, закавыченное значение ровно 16 символов).
+#     Поведение production-кода при этом НЕ меняется (задача — подавить FP, а не
+#     переписать валидацию): подавление точечное — точный путь файла + точный маркер
+#     (сам код ошибки), без расширения allowlist по каталогам.
+#     В тесте (`secretValidation.test.ts`) те же литералы заменены значениями, собранными
+#     **в рантайме** (`['password', 'Required'].join('')`, метка PEM — шаблон `pemLine(...)`),
+#     поэтому в рабочем дереве блок подавляет только production-строку, а в истории —
+#     ещё и старые ревизии обоих файлов (коммит 79bbbd7b, история `master` неизменяема).
+#     Подавление — пара «путь + точный маркер» (AND): настоящий пароль/ключ в этих файлах
+#     (другое значение) остаётся находкой.
+#     Маркер PEM включает и заголовок, и dummy-тело `MIIE`, и несовпадающую метку END —
+#     так он соответствует ровно литералу старой ревизии теста, а не настоящему ключу.
+[[allowlists]]
+description = "FP: код ошибки валидации формы секрета и inline-PEM в её тесте (PROP-145, TEST/FP)"
+paths = [
+  '''packages/ui/src/lib/vault/secretValidation\.ts$''',
+  '''packages/ui/src/lib/vault/secretValidation\.test\.ts$''',
+]
+regexes = [
+  '''passwordRequired''',
+  '''BEGIN RSA PRIVATE KEY-----', 'MIIE', '-----END PRIVATE KEY''',
+]
+regexTarget = "line"
