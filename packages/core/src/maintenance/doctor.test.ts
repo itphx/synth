@@ -7,6 +7,7 @@ import { VAULT_AUTO_CAPTURE_CREATED_BY } from '@itphx/synth-shared';
 import { SCHEMA_VERSION } from '../storage/instance-meta.js';
 import { MemorySecurityAuditRepository } from '../storage/memory/security-audit.js';
 import { MemorySSHKeyRepository } from '../storage/memory/content.js';
+import { MemoryWebhookRepository } from '../storage/memory/webhooks.js';
 import { SSHKeyStore } from '../storage/ssh-key-store.js';
 import { clearMasterKeyCache } from '../security/crypto.js';
 import { MemoryVaultSecretRepository } from '../storage/memory/vault-secrets.js';
@@ -359,10 +360,12 @@ describe('runDoctor — backend=postgres (ADR-097)', () => {
     expect(text).toContain('неприменимо (backend=postgres)');
     // 5 файловых проверок + `vault-secrets` (нет порта секретов — PROP-145 шаг 1c-1)
     // + `ssh-keys-vault` (нет портов SSH-ключей/секретов — PROP-145 фаза 5a)
+    // + `webhooks-vault` (нет портов подписок/секретов — PROP-145 фаза 5b)
+    // + `secrets-inventory` (нет каталога secrets/порта секретов — PROP-145 фаза 5c)
     // + `vault-auto-capture` (нет портов vault/реестра MCP — PROP-145 фаза 4b)
     // + `mcp-plaintext-env` (реестр в БД — PROP-145 шаг 3a)
     // + `provider-plaintext-key` (документы в БД — PROP-145 шаг 3b).
-    expect(text).toContain('skipped: 10');
+    expect(text).toContain('skipped: 12');
   });
 });
 
@@ -1075,5 +1078,340 @@ describe('runDoctor — ssh-keys-vault (PROP-145 фаза 5a)', () => {
     const raw = await readFile(join(tmpDir, 'secrets', 'ssh-keys', `${created.id}.json`), 'utf-8');
     expect(JSON.parse(raw)).toMatchObject({ secretRef: { scope: 'instance' } });
     expect(raw).toContain('enc:v1:');
+  });
+});
+
+/**
+ * PROP-145 (фаза 5b): проверка `webhooks-vault` — signing-секрет подписки в
+ * едином слое секретов. `warn` — подписки без `secretRef`, `ok` — все переехали,
+ * `skipped` — портов нет/раскладка не читается. Лечение — `synth doctor --fix`.
+ */
+describe('runDoctor — webhooks-vault (PROP-145 фаза 5b)', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-doctor-webhooks-'));
+  });
+
+  afterEach(async () => {
+    clearMasterKeyCache();
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function byId(checks: DoctorCheck[], id: string): DoctorCheck | undefined {
+    return checks.find((c) => c.id === id);
+  }
+
+  /** Подписка с legacy-раскладкой: секрет живёт в самой записи (без порта vault). */
+  async function legacySubscription(label = 'deploy-hook'): Promise<string> {
+    const webhooks = new MemoryWebhookRepository();
+    const created = await webhooks.create(
+      { label, url: 'https://example.com/hooks' },
+      'local',
+    );
+    return created.secret;
+  }
+
+  it('нет портов (слой хранения недоступен) → skipped, а не fail', async () => {
+    const result = await runDoctor({ dataDir: tmpDir });
+
+    const check = byId(result.checks, 'webhooks-vault');
+    expect(check?.status).toBe('skipped');
+    expect(check?.detail).toContain('недоступны');
+    expect(result.ok).toBe(true);
+  });
+
+  it('только порт подписок без порта секретов → skipped (проверять нечем)', async () => {
+    const result = await runDoctor({ dataDir: tmpDir, webhooks: new MemoryWebhookRepository() });
+
+    expect(byId(result.checks, 'webhooks-vault')?.status).toBe('skipped');
+  });
+
+  it('подписок нет → ok «подписок нет»', async () => {
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      secrets: new MemoryVaultSecretRepository(),
+      webhooks: new MemoryWebhookRepository(),
+    });
+
+    const check = byId(result.checks, 'webhooks-vault');
+    expect(check?.status).toBe('ok');
+    expect(check?.detail).toContain('подписок нет');
+  });
+
+  it('все подписки с secretRef → ok, в detail только счётчики', async () => {
+    const secrets = new MemoryVaultSecretRepository();
+    const webhooks = new MemoryWebhookRepository(secrets);
+    const created = await webhooks.create(
+      { label: 'deploy-hook', url: 'https://example.com/hooks' },
+      'local',
+    );
+
+    const result = await runDoctor({ dataDir: tmpDir, secretKey: VALID_KEY, secrets, webhooks });
+
+    const check = byId(result.checks, 'webhooks-vault');
+    expect(check?.status).toBe('ok');
+    expect(check?.detail).toContain('подписок: 1');
+    expect(check?.detail).toContain('все с secretRef');
+    // Метка и значение подписи в отчёт не попадают.
+    expect(JSON.stringify(check)).not.toContain('deploy-hook');
+    expect(JSON.stringify(check)).not.toContain(created.secret);
+  });
+
+  it('legacy-подписка (секрет не в vault) → warn с hint --fix, без меток и значений', async () => {
+    const secret = await legacySubscription();
+    const legacyStore = new MemoryWebhookRepository();
+    await legacyStore.create({ label: 'deploy-hook', url: 'https://example.com/hooks' }, 'local');
+
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      secretKey: VALID_KEY,
+      secrets: new MemoryVaultSecretRepository(),
+      webhooks: legacyStore,
+    });
+
+    const check = byId(result.checks, 'webhooks-vault');
+    expect(check?.status).toBe('warn');
+    expect(check?.detail).toContain('signing-секрет не в vault: 1');
+    expect(check?.hint).toContain('--fix');
+    expect(JSON.stringify(check)).not.toContain('deploy-hook');
+    expect(JSON.stringify(check)).not.toContain(secret);
+    // warn не делает ok=false.
+    expect(result.ok).toBe(true);
+  });
+
+  it('порт подписок не читается (деградированное хранилище) → skipped', async () => {
+    const broken = {
+      listSecretPlacements: async () => {
+        throw new Error('нет соединения с БД');
+      },
+      assignSecretRef: async () => false,
+    } as unknown as import('../storage/ports/webhook-repository.js').WebhookRepository;
+
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      secrets: new MemoryVaultSecretRepository(),
+      webhooks: broken,
+    });
+
+    const check = byId(result.checks, 'webhooks-vault');
+    expect(check?.status).toBe('skipped');
+    expect(check?.detail).toContain('не удалось прочитать');
+  });
+
+  it('synth doctor --fix: переносит signing-секреты и делает проверку ok; --dry-run — не пишет', async () => {
+    const secrets = new MemoryVaultSecretRepository();
+    const webhooks = new MemoryWebhookRepository();
+    const before = await webhooks.create(
+      { label: 'deploy-hook', url: 'https://example.com/hooks' },
+      'local',
+    );
+
+    const legacy = await runDoctor({ dataDir: tmpDir, secrets, webhooks });
+    expect(byId(legacy.checks, 'webhooks-vault')?.status).toBe('warn');
+    // до лечения ссылки нет и legacy-значение на месте
+    expect((await webhooks.listSecretPlacements())[0]).toMatchObject({
+      hasSecretRef: false,
+      hasLegacySecret: true,
+    });
+
+    const dryLines: string[] = [];
+    await runDoctorCommand({
+      dataDir: tmpDir,
+      secrets,
+      webhooks,
+      fix: true,
+      dryRun: true,
+      log: (line) => dryLines.push(line),
+    });
+    expect(dryLines.join('\n')).toContain('Webhooks: будет перенесено 1 из 1 legacy');
+    expect(dryLines.join('\n')).not.toContain(before.secret);
+    expect((await webhooks.listSecretPlacements())[0]).toMatchObject({ hasSecretRef: false });
+
+    const lines: string[] = [];
+    const code = await runDoctorCommand({
+      dataDir: tmpDir,
+      secrets,
+      webhooks,
+      fix: true,
+      log: (line) => lines.push(line),
+    });
+    expect(code).toBe(0);
+    const log = lines.join('\n');
+    expect(log).toContain('Webhooks: перенесено 1 из 1 legacy');
+    // Значение и метка в лог не попадают.
+    expect(log).not.toContain(before.secret);
+
+    const after = await runDoctor({ dataDir: tmpDir, secrets, webhooks });
+    expect(byId(after.checks, 'webhooks-vault')?.status).toBe('ok');
+    // Ссылка появилась; legacy-секрет остался резервом (без --purge-legacy).
+    expect((await webhooks.listSecretPlacements())[0]).toMatchObject({
+      hasSecretRef: true,
+      hasLegacySecret: true,
+    });
+  });
+
+  it('--fix --purge-legacy: legacy-секрет удаляется из записи после сверки', async () => {
+    const secrets = new MemoryVaultSecretRepository();
+    const webhooks = new MemoryWebhookRepository();
+    await webhooks.create({ label: 'deploy-hook', url: 'https://example.com/hooks' }, 'local');
+
+    await runDoctorCommand({
+      dataDir: tmpDir,
+      secrets,
+      webhooks,
+      fix: true,
+      purgeLegacy: true,
+      log: () => {},
+    });
+
+    expect((await webhooks.listSecretPlacements())[0]).toMatchObject({
+      hasSecretRef: true,
+      hasLegacySecret: false,
+    });
+  });
+});
+
+/**
+ * PROP-145 (фаза 5c): проверка `secrets-inventory` — раскладка каталога
+ * `{dataDir}/secrets`: покрыто vault / осознанное исключение / должно переехать.
+ * В отчёт попадают только имена файлов и групп.
+ */
+describe('runDoctor — secrets-inventory (PROP-145 фаза 5c)', () => {
+  /** Маркер материала: он не должен появляться в отчётах (содержимое не читается). */
+  const FILE_MARKER = 'INVENTORY-SECRET-DO-NOT-LEAK';
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-doctor-inventory-'));
+  });
+
+  afterEach(async () => {
+    clearMasterKeyCache();
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function byId(checks: DoctorCheck[], id: string): DoctorCheck | undefined {
+    return checks.find((c) => c.id === id);
+  }
+
+  /** Файл-материализация с маркером внутри (доказательство «не читаем»). */
+  async function writeSecretFile(relative: string): Promise<void> {
+    const path = join(tmpDir, 'secrets', relative);
+    await mkdir(join(path, '..'), { recursive: true, mode: 0o700 });
+    await writeFile(path, `${FILE_MARKER}\n`, { encoding: 'utf-8', mode: 0o600 });
+  }
+
+  it('каталога secrets нет → skipped', async () => {
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      secrets: new MemoryVaultSecretRepository(),
+    });
+
+    const check = byId(result.checks, 'secrets-inventory');
+    expect(check?.status).toBe('skipped');
+    expect(check?.detail).toContain('каталога secrets нет');
+    expect(result.ok).toBe(true);
+  });
+
+  it('порт секретов недоступен → skipped (покрытие vault доказать нечем)', async () => {
+    await writeSecretFile('metrics-token');
+
+    const result = await runDoctor({ dataDir: tmpDir });
+
+    const check = byId(result.checks, 'secrets-inventory');
+    expect(check?.status).toBe('skipped');
+    expect(check?.detail).toContain('порт секретов недоступен');
+  });
+
+  it('покрытые файлы и исключения → ok, значения не читаются', async () => {
+    const secrets = new MemoryVaultSecretRepository();
+    await secrets.create({
+      name: 'metrics-token',
+      scope: 'instance',
+      kind: 'token',
+      value: 'metrics-value-do-not-leak',
+      createdBy: 'local',
+    });
+    await writeSecretFile('metrics-token');
+    await writeSecretFile('master.key');
+    await writeSecretFile('tls/ca.pem');
+    await writeSecretFile('oauth/google.client_secret');
+
+    const result = await runDoctor({ dataDir: tmpDir, secretKey: VALID_KEY, secrets });
+
+    const check = byId(result.checks, 'secrets-inventory');
+    expect(check?.status).toBe('ok');
+    expect(check?.detail).toContain('в vault: 1');
+    expect(check?.detail).toContain('исключений: 3');
+    expect(check?.detail).toContain('legacy нет');
+    expect(JSON.stringify(result)).not.toContain(FILE_MARKER);
+  });
+
+  it('материализация без записи vault → warn с именем файла и hint', async () => {
+    await writeSecretFile('metrics-token');
+    await writeSecretFile('proxy/team.password');
+
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      secretKey: VALID_KEY,
+      secrets: new MemoryVaultSecretRepository(),
+    });
+
+    const check = byId(result.checks, 'secrets-inventory');
+    expect(check?.status).toBe('warn');
+    expect(check?.detail).toContain('должны переехать (2)');
+    expect(check?.detail).toContain('metrics-token');
+    expect(check?.detail).toContain('proxy/team.password');
+    expect(check?.hint).toContain('--fix');
+    // warn не делает ok=false; содержимое файлов в отчёт не попадает.
+    expect(result.ok).toBe(true);
+    expect(JSON.stringify(check)).not.toContain(FILE_MARKER);
+  });
+
+  it('legacy-подписки webhooks попадают в перечень «должны переехать»', async () => {
+    const secrets = new MemoryVaultSecretRepository();
+    await secrets.create({
+      name: 'metrics-token',
+      scope: 'instance',
+      kind: 'token',
+      value: 'metrics-value-do-not-leak',
+      createdBy: 'local',
+    });
+    await writeSecretFile('metrics-token');
+    const webhooks = new MemoryWebhookRepository();
+    await webhooks.create({ label: 'deploy-hook', url: 'https://example.com/hooks' }, 'local');
+
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      secretKey: VALID_KEY,
+      secrets,
+      webhooks,
+    });
+
+    const check = byId(result.checks, 'secrets-inventory');
+    expect(check?.status).toBe('warn');
+    expect(check?.detail).toContain('webhooks/subscriptions.json');
+    expect(JSON.stringify(check)).not.toContain('deploy-hook');
+
+    // Лечение вебхуков снимает legacy-факт: инвентарь становится ok.
+    await runDoctorCommand({ dataDir: tmpDir, secrets, webhooks, fix: true, log: () => {} });
+    const after = await runDoctor({ dataDir: tmpDir, secretKey: VALID_KEY, secrets, webhooks });
+    expect(byId(after.checks, 'secrets-inventory')?.status).toBe('ok');
+  });
+
+  it('vault не читается → skipped (не «все файлы legacy»)', async () => {
+    await writeSecretFile('metrics-token');
+    const broken = {
+      list: async () => {
+        throw new Error('нет соединения с БД');
+      },
+    } as unknown as VaultSecretRepository;
+
+    const result = await runDoctor({ dataDir: tmpDir, secrets: broken });
+
+    const check = byId(result.checks, 'secrets-inventory');
+    expect(check?.status).toBe('skipped');
+    expect(check?.detail).toContain('не удалось прочитать vault');
   });
 });

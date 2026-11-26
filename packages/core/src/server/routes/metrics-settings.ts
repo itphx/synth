@@ -26,11 +26,12 @@ import type { SettingsRepository } from '../../storage/ports/settings-repository
 import { SERIES_DROPPED_METRIC, type MetricsRegistry } from '../../metrics/registry.js';
 import {
   MIN_METRICS_TOKEN_LENGTH,
-  getMetricsTokenStatus,
+  getMetricsTokenStatusAsync,
   removeMetricsToken,
   writeMetricsToken,
   type MetricsTokenStatus,
 } from '../../metrics/token.js';
+import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на `createMiddleware`). */
 type Middleware = ReturnType<typeof createMiddleware>;
@@ -48,8 +49,13 @@ export interface MetricsReadiness {
 export interface MetricsSettingsDeps {
   /** Порт runtime-настроек (`{dataDir}/settings.json` / PG). */
   settingsStore: SettingsRepository;
-  /** Каталог данных — файл `{dataDir}/secrets/metrics-token`. */
+  /** Каталог данных — vault-запись и файл `{dataDir}/secrets/metrics-token`. */
   dataDir: string;
+  /**
+   * PROP-145 (фаза 5c): порт секретов (vault) — источник истины токена. Не задан
+   * — работает прежняя раскладка (env > файл), как у one-shot утилит/тестов.
+   */
+  secrets?: VaultSecretRepository;
   /**
    * Базовое значение из config/env (без runtime): `metrics.enabled` после
    * применения `SYNTH_METRICS_ENABLED`. Используется для `defaults` и источника
@@ -151,7 +157,9 @@ export function createMetricsSettingsRoutes(
   const invalidToken = opts.messages?.invalidToken ?? (() => DEFAULT_INVALID_TOKEN);
   const tokenFromEnv = opts.messages?.tokenFromEnv ?? (() => DEFAULT_TOKEN_FROM_ENV);
 
-  const tokenStatus = (): MetricsTokenStatus => getMetricsTokenStatus(deps.dataDir, env);
+  /** Статус токена: **env > vault > файл** (PROP-145 фаза 5c; значение не отдаётся). */
+  const tokenStatus = async (): Promise<MetricsTokenStatus> =>
+    getMetricsTokenStatusAsync(deps.dataDir, deps.secrets, env);
 
   /** Снимок настроек: значение, дефолт, источник, running/restart, токен. */
   const buildView = async () => {
@@ -169,12 +177,12 @@ export function createMetricsSettingsRoutes(
       source,
       running: deps.runningEnabled,
       restartRequired: enabled !== deps.runningEnabled,
-      token: tokenStatus(),
+      token: await tokenStatus(),
       endpoints: { ...ENDPOINTS },
     };
   };
 
-  const tokenResponse = () => ({ token: tokenStatus() });
+  const tokenResponse = async () => ({ token: await tokenStatus() });
 
   /**
    * ADR-094: настройки наблюдаемости (эффективное значение + источник).
@@ -244,7 +252,7 @@ export function createMetricsSettingsRoutes(
       version: deps.version,
       uptimeSec: deps.getUptimeSec(),
       exposition: { series, bytes, droppedSeries },
-      token: tokenStatus(),
+      token: await tokenStatus(),
       endpoints: { ...ENDPOINTS },
     });
   });
@@ -254,7 +262,7 @@ export function createMetricsSettingsRoutes(
    * При env-токене (`SYNTH_METRICS_TOKEN`) изменение запрещено — 409.
    */
   app.put('/metrics/token', writeGuard, async (c) => {
-    if (tokenStatus().source === 'env') {
+    if ((await tokenStatus()).source === 'env') {
       return c.json(
         { error: { code: 'CONFLICT', message: tokenFromEnv(c) } },
         409,
@@ -269,19 +277,20 @@ export function createMetricsSettingsRoutes(
       );
     }
 
-    await writeMetricsToken(deps.dataDir, token);
-    return c.json(tokenResponse());
+    // PROP-145 (фаза 5c): vault — источник истины, файл — материализация.
+    await writeMetricsToken(deps.dataDir, token, deps.secrets);
+    return c.json(await tokenResponse());
   });
 
   app.delete('/metrics/token', writeGuard, async (c) => {
-    if (tokenStatus().source === 'env') {
+    if ((await tokenStatus()).source === 'env') {
       return c.json(
         { error: { code: 'CONFLICT', message: tokenFromEnv(c) } },
         409,
       );
     }
-    await removeMetricsToken(deps.dataDir);
-    return c.json(tokenResponse());
+    await removeMetricsToken(deps.dataDir, deps.secrets);
+    return c.json(await tokenResponse());
   });
 
   return app;

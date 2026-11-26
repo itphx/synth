@@ -227,7 +227,9 @@ export function buildPostgresStorageContext(opts: BuildPostgresContextOptions): 
     locks: createPostgresLocks(opts.connection),
     ...buildSessionPorts(deps),
     ...buildPrincipalPorts(deps),
-    ...buildEventPorts(deps),
+    // PROP-145 (фаза 5b): `events` получает порт секретов — signing-секрет
+    // подписки живёт в vault, в строке остаётся `secret_ref`.
+    ...buildEventPorts(deps, { secrets: vaultPorts.secrets }),
     // PROP-145 (фаза 5a): `content` получает порт секретов — материал SSH-ключей
     // живёт в vault, в строке ключа остаётся `secret_ref`.
     ...buildContentPorts(deps, { secrets: vaultPorts.secrets }),

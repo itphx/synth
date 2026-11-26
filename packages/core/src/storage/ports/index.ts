@@ -59,7 +59,12 @@ export type { EventBindingRepository } from './event-binding-repository.js';
 export type { EventRouteRepository } from './event-route-repository.js';
 export type { EventJournalRepository } from './event-journal-repository.js';
 export type { IdentityClaimRepository } from './identity-claim-repository.js';
-export type { WebhookRepository } from './webhook-repository.js';
+export type {
+  WebhookRepository,
+  // PROP-145 (фаза 5b): внутренние операции обслуживания — ссылка на vault.
+  WebhookSecretPlacement,
+  WebhookSecretRefWriter,
+} from './webhook-repository.js';
 export type { WebhookDeliveryRepository } from './webhook-delivery-repository.js';
 export type { ScheduleRepository } from './schedule-repository.js';
 export type { JobRepository } from './job-repository.js';

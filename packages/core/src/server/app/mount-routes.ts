@@ -901,6 +901,9 @@ export function mountStandaloneRoutes(
     // ADR-099: TLS/CA — config-уровень (read-only в UI; runtime — bootstrap).
     fallbackTls: config.securityConfig?.tls,
     dataDir,
+    // PROP-145 (фаза 5c): пароли прокси — в vault (источник истины),
+    // файл `secrets/proxy-password` остаётся материализацией для старта прокси.
+    secrets: deps.storageContext.secrets,
     env: process.env,
     securityAudit,
     onEgressChange: () => {
@@ -945,6 +948,9 @@ export function mountStandaloneRoutes(
     {
       settingsStore,
       dataDir,
+      // PROP-145 (фаза 5c): токен `/metrics` — в vault (источник истины),
+      // файл остаётся материализацией для синхронного чтения.
+      secrets: deps.storageContext.secrets,
       configEnabled: config.metricsConfig?.enabled ?? false,
       runningEnabled: ctx.metrics.runningEnabled,
       getRegistry: ctx.metrics.getRegistry,

@@ -27,7 +27,7 @@ import {
   createHttpMetricsMiddleware,
   MetricsRegistry,
   registerProcessMetrics,
-  resolveMetricsToken,
+  resolveMetricsTokenAsync,
   setSynthReady,
 } from '../metrics/index.js';
 import type { RemoteRequestInfo } from '../metrics/index.js';
@@ -444,10 +444,13 @@ export async function createStandaloneApp(config: StandaloneConfig) {
 
   // ADR-094: `/metrics` — до auth (скрейп по сети pod'а, опциональный bearer).
   // Токен читается на каждый запрос — правка из UI применяется без рестарта.
+  // PROP-145 (фаза 5c): источник истины — vault (env > vault > файл-материализация).
   app.route('/', createMetricsRoutes({
     registry: metrics,
     enabled: metricsEnabled,
-    getToken: metricsEnabled ? () => resolveMetricsToken(config.dataDir) : undefined,
+    getToken: metricsEnabled
+      ? () => resolveMetricsTokenAsync(config.dataDir, storage.secrets)
+      : undefined,
   }));
 
   // Hybrid status — без auth (как health): UI опрашивает статус подключения

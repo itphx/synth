@@ -1733,6 +1733,42 @@ Profile passwords live only in env/files (not shown above): `SYNTH_PROXY_PASSWOR
 - **SSH keys live in the vault (PROP-145 phase 5a).** Key material is stored in the vault (`kind:'keypair'`, name `ssh-<id>`, public key — `kindSpec.publicKey`, passphrase — `refreshValue`); the key record keeps only `secretRef`, the public DTO is unchanged. The file, memory and PostgreSQL stores are facades: git operations and agent links (`ssh_key_agents`) work as before. Migration is idempotent: `synth doctor --fix` (or best-effort at startup), `--dry-run` reports only, `--purge-legacy` removes legacy material after verification; until migrated, legacy records are read the old way (one-time `warn`). State check — doctor `ssh-keys-vault`.
 - **Rotation**: `synth secrets rotate` (`--data-dir`, `--config`, `--old-key`/`--old-key-file`, `--new-key`/`--new-key-file`, `--dry-run`, `--yes`) re-encrypts the existing SSH keys from the old key to the new one (preflight: an undecryptable field → abort, nothing is written), updates `master.key` and resets the cache; `--dry-run` shows a summary without writing. Without `--yes` (and without `--dry-run`) — refusal. If the effective key is set via env/`config.security.secretKey`, the file is overwritten but ignored at start — update the key in env/config. Before rotation a backup of `$SYNTH_DATA_DIR` and stopping the server are recommended.
 
+#### Where secrets live (PROP-145)
+
+Instance secrets live in **one layer** — the vault (`VaultSecretRepository`; the "Secrets" section in the UI
+and `/api/v2/secrets`). Files in `{dataDir}/secrets/` remain only where they cannot be avoided: either a
+**materialization** of a vault record or a **deliberate exception** (the value is needed before the vault
+starts, or by an external process). The value is never returned by any response and never written to the
+logs — only record names and machine-readable reason codes.
+
+| Secret | Class | Source of truth | File in `{dataDir}` |
+|--------|-------|-----------------|---------------------|
+| `/metrics` token | vault + materialization | vault `instance/metrics-token` | `secrets/metrics-token` (`0600`) |
+| plugin token (ADR-090) | vault + materialization | vault `instance/plugin-token` | `secrets/plugin-token` (`0600`) |
+| proxy password (ADR-099) | vault + materialization | vault `instance/proxy-password`, `instance/proxy-<name>-password` | `secrets/proxy-password`, `secrets/proxy/<name>.password` (`0600`) |
+| SSH keys (ADR-076) | vault | vault `instance/ssh-<id>` (`kind:'keypair'`) | `secrets/ssh-keys/<id>.json` — `secretRef` only |
+| webhook subscription signing secret (ADR-052) | vault | vault `instance/webhook-<id>` (`kind:'token'`) | `webhooks/subscriptions.json` — `secretRef` only |
+| LLM provider key | vault | vault `instance/<provider>-api-key` | `providers/<name>.json` — `apiKeyRef` only |
+| MCP server secrets (ADR-071) | vault | `config.envSecrets` references | `mcp/registry.json` — references only |
+| `master.key` | exception | file | `secrets/master.key` — the root of trust, needed before the vault starts |
+| local API `api-key` | exception | file | `secrets/api-key` — bootstrap authentication |
+| PostgreSQL password (ADR-097) | exception | file/env | `secrets/postgres-password` — needed before the first connection |
+| executor token (ADR-135) | exception | file/env | usually **outside** `dataDir` (`/run/secrets/executor-token`); the inventory reports it only if it ended up in `secrets/` |
+| TLS/mTLS material (ADR-099) | exception | files | `secrets/tls/**` (`0600`) |
+| OAuth `client_secret` (ADR-105) | exception | env/file | `secrets/oauth/<provider>.client_secret` (`0600`) |
+
+- **Read priority: env > vault > file** (`SYNTH_METRICS_TOKEN`, `SYNTH_PROXY_PASSWORD`,
+  `SYNTH_PROXY_<NAME>_PASSWORD`). Env stays locked: with it, the value is not written from the UI (`409 CONFLICT`).
+- **Writing** (API/UI/CLI) goes to the vault **and** materializes the file (atomic tmp→rename, `0600`,
+  directory `0700`). The file is needed for compatibility: the synchronous config resolver, plugin child
+  processes, several replicas on a shared PVC.
+- **Startup bootstrap.** The file exists but the vault record does not — the record is created from the file
+  (the value is not logged), so existing installations migrate without manual steps.
+- **Diagnostics.** `synth doctor` runs two checks: `secrets-inventory` (the `secrets/` layout: covered by the
+  vault / exceptions / "must migrate" — file names only) and `webhooks-vault` (subscriptions without
+  `secretRef`). The cure is `synth doctor --fix` (moves webhook signing secrets and SSH key material into the
+  vault, idempotently); file tokens are moved by the bootstrap on the next start.
+
 ### External access secrets (OAuth, ADR-105)
 
 External access secrets (OAuth connectors) are **never stored in `config.yaml`** (invariant 13) — only env variables or files in the `secrets/` directory.

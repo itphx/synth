@@ -90,6 +90,21 @@ export interface WebhookSubscription {
   disabledAt?: string;
 }
 
+/**
+ * PROP-145 (фаза 5b): ссылка записи подписки на vault-секрет с signing-значением.
+ *
+ * Скоуп — всегда `instance` (подписка принадлежит инстансу, а не проекту).
+ * Имя записи в vault — `webhook-<id подписки>`; `kind: 'token'`. В самой записи
+ * подписки секрета нет — только `secretRef` и `secretPrefix` (префикс для UI,
+ * секретом не является). HMAC-подпись доставки требует исходное значение,
+ * поэтому в vault лежит материал, извлекаемый (`reveal`), а не хеш.
+ */
+export interface WebhookSecretRef {
+  scope: 'instance';
+  /** `sec_…` — id записи vault. */
+  secretId: string;
+}
+
 /** Ответ создания/ротации подписки — метаданные + однократный signing-секрет. */
 export interface WebhookSubscriptionCreated extends WebhookSubscription {
   /** Plaintext signing-секрет `whsec_<base64url>`; возвращается единственный раз. */

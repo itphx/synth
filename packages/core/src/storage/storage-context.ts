@@ -717,6 +717,9 @@ export function createFileStorage(config: StorageContextConfig): StorageContext 
       dataDir,
       secretKey: config.secretKey,
       env: config.env,
+      // PROP-145 (фаза 5b): signing-секрет подписки живёт в vault, в записи —
+      // `secretRef` + `secretPrefix` (материал извлекаем: нужен HMAC).
+      secrets: secretsStore,
     }),
     webhookDeliveries: new WebhookDeliveryStore({ dataDir }),
     schedules: new ScheduleStore({
@@ -838,7 +841,9 @@ export function createMemoryStorage(config: Partial<StorageContextConfig> = {}):
     eventRoutes: new MemoryEventRouteRepository(),
     eventJournal: new MemoryEventJournalRepository(),
     identityClaims: new MemoryIdentityClaimRepository(),
-    webhooks: new MemoryWebhookRepository(),
+    // PROP-145 (фаза 5b): тот же in-memory порт секретов — паритет с файловым и
+    // SQL-бэкендами (signing-секрет подписки в vault, в записи — ссылка).
+    webhooks: new MemoryWebhookRepository(secretsStore),
     webhookDeliveries: new MemoryWebhookDeliveryRepository(),
     schedules: new MemoryScheduleRepository(),
     jobs: new MemoryJobRepository(),

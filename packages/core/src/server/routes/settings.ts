@@ -29,6 +29,7 @@ import {
   writeProxyPasswordFile,
   writeProxyProfilePasswordFile,
 } from '../../security/proxy-password.js';
+import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 import {
   proxyProfileTlsFilePath,
   removeProxyProfileTlsFile,
@@ -439,8 +440,13 @@ export interface SettingsRoutesDeps {
   fallbackProxy?: Partial<ProxyConfig>;
   /** ADR-099: `config.yaml security.tls` (read-only слой для UI; env приоритетнее). */
   fallbackTls?: SecurityTlsConfig;
-  /** ADR-099: каталог данных — файл `{dataDir}/secrets/proxy-password`. */
+  /** ADR-099: каталог данных — vault-запись и файл `{dataDir}/secrets/proxy-password`. */
   dataDir?: string;
+  /**
+   * PROP-145 (фаза 5c): порт секретов (vault) — источник истины паролей прокси
+   * (env > vault > файл-материализация). Не задан — прежняя раскладка (env > файл).
+   */
+  secrets?: VaultSecretRepository;
   /** ADR-099: env (тесты); по умолчанию `process.env`. */
   env?: NodeJS.ProcessEnv;
   /** ADR-099 (D1): проверка коннекта к прокси (по умолчанию — TCP/HTTP-проба). */
@@ -833,12 +839,13 @@ async function withProfilePasswords(
   status: EgressProxyStatus,
   env: NodeJS.ProcessEnv,
   dataDir: string | undefined,
+  secrets?: VaultSecretRepository,
 ): Promise<EgressProxyStatusWithPasswords> {
   const profiles: Record<string, ProxyProfileStatusWithPassword> = {};
   for (const [name, profile] of Object.entries(status.profiles ?? {})) {
     profiles[name] = {
       ...profile,
-      password: await getProxyProfilePasswordStatus(env, dataDir, name),
+      password: await getProxyProfilePasswordStatus(env, dataDir, name, secrets),
     };
   }
   return { ...status, profiles };
@@ -1658,8 +1665,8 @@ export function createSettingsRoutes(
     }
     const runningConfig = runningProxyConfig();
     const running = deps.getProxyStatus ? deps.getProxyStatus() : proxyStatus(runningConfig);
-    const password = await getProxyPasswordStatus(proxyEnv, deps.dataDir);
-    const savedStatus = await withProfilePasswords(proxyStatus(saved), proxyEnv, deps.dataDir);
+    const password = await getProxyPasswordStatus(proxyEnv, deps.dataDir, deps.secrets);
+    const savedStatus = await withProfilePasswords(proxyStatus(saved), proxyEnv, deps.dataDir, deps.secrets);
     const restartRequired = proxyConfigFingerprint(saved) !== proxyConfigFingerprint(runningConfig);
     return c.json({
       // Обратная совместимость: плоские поля = saved (эффективная конфигурация).
@@ -1740,9 +1747,10 @@ export function createSettingsRoutes(
     if (!deps.dataDir) {
       return c.json({ error: { code: 'INTERNAL_ERROR', message: 'dataDir не задан — файл пароля недоступен' } }, 500);
     }
-    const before = await getProxyPasswordStatus(proxyEnv, deps.dataDir);
-    await writeProxyPasswordFile(deps.dataDir, password);
-    const after = await getProxyPasswordStatus(proxyEnv, deps.dataDir);
+    const before = await getProxyPasswordStatus(proxyEnv, deps.dataDir, deps.secrets);
+    // PROP-145 (фаза 5c): vault — источник истины, файл — материализация.
+    await writeProxyPasswordFile(deps.dataDir, password, deps.secrets);
+    const after = await getProxyPasswordStatus(proxyEnv, deps.dataDir, deps.secrets);
     await auditPolicy(c, 'proxy', 'update', { password: before }, { password: after });
     return c.json({ password: after });
   });
@@ -1759,9 +1767,9 @@ export function createSettingsRoutes(
     if (!deps.dataDir) {
       return c.json({ error: { code: 'INTERNAL_ERROR', message: 'dataDir не задан — файл пароля недоступен' } }, 500);
     }
-    const before = await getProxyPasswordStatus(proxyEnv, deps.dataDir);
-    await removeProxyPasswordFile(deps.dataDir);
-    const after = await getProxyPasswordStatus(proxyEnv, deps.dataDir);
+    const before = await getProxyPasswordStatus(proxyEnv, deps.dataDir, deps.secrets);
+    await removeProxyPasswordFile(deps.dataDir, deps.secrets);
+    const after = await getProxyPasswordStatus(proxyEnv, deps.dataDir, deps.secrets);
     await auditPolicy(c, 'proxy', 'reset', { password: before }, { password: after });
     return c.json({ password: after });
   });
@@ -1793,9 +1801,9 @@ export function createSettingsRoutes(
     if (!deps.dataDir) {
       return c.json({ error: { code: 'INTERNAL_ERROR', message: 'dataDir не задан — файл пароля недоступен' } }, 500);
     }
-    const before = await getProxyProfilePasswordStatus(proxyEnv, deps.dataDir, name);
-    await writeProxyProfilePasswordFile(deps.dataDir, name, password);
-    const after = await getProxyProfilePasswordStatus(proxyEnv, deps.dataDir, name);
+    const before = await getProxyProfilePasswordStatus(proxyEnv, deps.dataDir, name, deps.secrets);
+    await writeProxyProfilePasswordFile(deps.dataDir, name, password, deps.secrets);
+    const after = await getProxyProfilePasswordStatus(proxyEnv, deps.dataDir, name, deps.secrets);
     await auditPolicy(c, 'proxy', 'update', { profile: name, password: before }, { profile: name, password: after });
     return c.json({ password: after });
   });
@@ -1816,9 +1824,9 @@ export function createSettingsRoutes(
     if (!deps.dataDir) {
       return c.json({ error: { code: 'INTERNAL_ERROR', message: 'dataDir не задан — файл пароля недоступен' } }, 500);
     }
-    const before = await getProxyProfilePasswordStatus(proxyEnv, deps.dataDir, name);
-    await removeProxyProfilePasswordFile(deps.dataDir, name);
-    const after = await getProxyProfilePasswordStatus(proxyEnv, deps.dataDir, name);
+    const before = await getProxyProfilePasswordStatus(proxyEnv, deps.dataDir, name, deps.secrets);
+    await removeProxyProfilePasswordFile(deps.dataDir, name, deps.secrets);
+    const after = await getProxyProfilePasswordStatus(proxyEnv, deps.dataDir, name, deps.secrets);
     await auditPolicy(c, 'proxy', 'reset', { profile: name, password: before }, { profile: name, password: after });
     return c.json({ password: after });
   });
@@ -1827,7 +1835,7 @@ export function createSettingsRoutes(
   const proxyTlsResponse = async (): Promise<{ status: EgressProxyStatusWithPasswords; restartRequired: true }> => {
     const saved = await savedProxyConfig();
     return {
-      status: await withProfilePasswords(proxyStatus(saved), proxyEnv, deps.dataDir),
+      status: await withProfilePasswords(proxyStatus(saved), proxyEnv, deps.dataDir, deps.secrets),
       restartRequired: true,
     };
   };

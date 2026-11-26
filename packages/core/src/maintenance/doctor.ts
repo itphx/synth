@@ -28,6 +28,21 @@ import {
 import {
   pruneAutoCapturedSecrets,
 } from '../security/vault-gc.js';
+// PROP-145 (фаза 5b): signing-секреты подписок — проверка `webhooks-vault` и
+// лечение `--fix` (тот же шов миграции, что у старта инстанса).
+import {
+  countLegacyWebhooks,
+  isWebhookSecretRefWriter,
+  migrateWebhookSecretsToVault,
+} from '../security/webhook-secrets-migrate.js';
+// PROP-145 (фаза 5c): раскладка `{dataDir}/secrets` «файл ↔ vault» — проверка
+// `secrets-inventory`. Классификация — чистая функция (значения не читаются).
+import {
+  classifySecretsInventory,
+  type SecretsInventoryLegacyHint,
+} from '../security/secrets-inventory.js';
+import { INSTANCE_SECRET_SCOPE_REF } from '../security/instance-secrets.js';
+import type { WebhookRepository, WebhookSecretPlacement } from '../storage/ports/webhook-repository.js';
 import type { McpRegistryRepository } from '../storage/ports/mcp-registry-repository.js';
 // PROP-145 (шаг 3a): единый эвристический шов «в `config.env` лежит секрет» —
 // тот же, что у миграции `POST /api/v2/mcp/registry/migrate-env`.
@@ -121,6 +136,13 @@ export interface DoctorOptions {
    * `ssh-keys-vault` показывается как `skipped`, а не как `fail`.
    */
   sshKeys?: SSHKeyRepository;
+  /**
+   * PROP-145 (фаза 5b): порт подписок webhooks (`StorageContext.webhooks`) —
+   * источник факта «signing-секрет ещё в записи подписки, а не в vault».
+   * Не задан (нет слоя хранения в этом режиме либо хранилище деградировано) —
+   * проверки `webhooks-vault` и `secrets-inventory` показываются как `skipped`.
+   */
+  webhooks?: WebhookRepository;
 }
 
 /** Опции CLI-команды `synth doctor` (ADR-091). */
@@ -130,14 +152,15 @@ export interface DoctorCommandOptions extends DoctorOptions {
   /** Канал вывода (по умолчанию `console.log`). */
   log?: (msg: string) => void;
   /**
-   * PROP-145 (фаза 5a): `--fix` — выполнить перенос материала SSH-ключей в vault
-   * **до** прогона проверок (лечение проверки `ssh-keys-vault`). Без флага
-   * doctor остаётся диагностикой и только предупреждает.
+   * PROP-145 (фаза 5a/5b): `--fix` — выполнить перенос материала SSH-ключей и
+   * signing-секретов подписок webhooks в vault **до** прогона проверок (лечение
+   * проверок `ssh-keys-vault` и `webhooks-vault`). Без флага doctor остаётся
+   * диагностикой и только предупреждает.
    */
   fix?: boolean;
   /**
-   * PROP-145 (фаза 5a): `--fix --purge-legacy` — после сверки удалить legacy-материал
-   * из записей ключей (по умолчанию остаётся резервом до проверки человеком).
+   * PROP-145 (фаза 5a/5b): `--fix --purge-legacy` — после сверки с vault удалить
+   * legacy-материал (по умолчанию остаётся резервом до проверки человеком).
    */
   purgeLegacy?: boolean;
 }
@@ -630,6 +653,247 @@ async function _fixSshKeysVault(
 }
 
 /**
+ * PROP-145 (фаза 5b): проверка `webhooks-vault` — signing-секрет подписки в
+ * едином слое секретов, а не в самой записи подписки.
+ *
+ * Что считается состоянием:
+ * - `ok` — подписок нет либо у всех есть `secretRef` (значение в vault);
+ * - `warn` — есть подписки без `secretRef` (секрет `enc:v1:…` в
+ *   `webhooks/subscriptions.json` либо `secret_enc` в БД). Подписи работают
+ *   (legacy-чтение сохранено), но материал лежит в документе/таблице и в бэкапе;
+ *   лечение — `synth doctor --fix` (`migrateWebhookSecretsToVault`, идемпотентно);
+ * - `skipped` — нет портов (нет слоя хранения в этом режиме), порт не отдаёт
+ *   раскладку секретов либо записи не читаются (деградированное хранилище):
+ *   выдать «секрет не в vault» без данных значило бы вводить в заблуждение.
+ *
+ * Наружу уходят только счётчики: ни меток подписок, ни значений (ADR-091: doctor
+ * не раскрывает секреты даже в диагностике).
+ */
+async function _checkWebhooksVault(opts: DoctorOptions): Promise<DoctorCheck> {
+  const base: Pick<DoctorCheck, 'id' | 'title'> = {
+    id: 'webhooks-vault',
+    title: 'Webhooks (vault)',
+  };
+  if (!opts.webhooks || !opts.secrets) {
+    return {
+      ...base,
+      status: 'skipped',
+      detail: 'порты подписок/секретов недоступны в этом режиме',
+    };
+  }
+  // Раскладку отдаёт внутренняя операция хранилища (как `listRaw` у других
+  // портов); доменный контракт `WebhookRepository` её не содержит.
+  if (!isWebhookSecretRefWriter(opts.webhooks)) {
+    return {
+      ...base,
+      status: 'skipped',
+      detail: 'порт подписок не отдаёт раскладку секретов — перенос невозможен',
+    };
+  }
+
+  let placements: WebhookSecretPlacement[];
+  try {
+    placements = await opts.webhooks.listSecretPlacements();
+  } catch (err) {
+    // Нет соединения с БД/повреждён каталог — это не «секреты утекли», а
+    // неприменимость проверки (целостность смотрят data-integrity/db-*).
+    return {
+      ...base,
+      status: 'skipped',
+      detail: `не удалось прочитать: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  if (placements.length === 0) {
+    return { ...base, status: 'ok', detail: 'подписок нет' };
+  }
+  const legacy = countLegacyWebhooks(placements);
+  if (legacy === 0) {
+    return { ...base, status: 'ok', detail: `подписок: ${placements.length}, все с secretRef` };
+  }
+  return {
+    ...base,
+    status: 'warn',
+    detail: `подписок: ${placements.length}, signing-секрет не в vault: ${legacy}`,
+    hint: 'synth doctor --fix (идемпотентно переносит signing-секреты в vault)',
+  };
+}
+
+/**
+ * PROP-145 (фаза 5b): лечение проверки `webhooks-vault` (`synth doctor --fix`).
+ *
+ * Идёт **до** прогона проверок, чтобы отчёт показывал фактическое состояние
+ * (после успешного переноса проверка `ok`). Перенос идемпотентен, значения в лог
+ * не попадают: печатаются счётчики, а по ошибкам — метка подписки и машинный код
+ * причины (`no_secret`/`decrypt_failed`/…). Сбой шага не роняет doctor.
+ */
+async function _fixWebhooksVault(
+  opts: DoctorOptions & { purgeLegacy?: boolean | undefined },
+  log: (msg: string) => void,
+): Promise<void> {
+  const webhooks = opts.webhooks;
+  const secrets = opts.secrets;
+  if (!webhooks || !secrets) return;
+  if (!isWebhookSecretRefWriter(webhooks)) {
+    log('Webhooks: порт подписок не отдаёт раскладку секретов — перенос пропущен');
+    return;
+  }
+
+  const dryRun = opts.dryRun === true;
+  try {
+    const report = await migrateWebhookSecretsToVault({
+      webhooks,
+      secrets,
+      dryRun,
+      purgeLegacy: opts.purgeLegacy === true,
+    });
+    const head = dryRun ? 'будет перенесено' : 'перенесено';
+    const errors = report.errors.length > 0
+      ? `, ошибок ${report.errors.length}: ${report.errors
+        .map((error) => `${error.label || error.subscriptionId} (${error.code})`)
+        .join(', ')}`
+      : '';
+    const purged = report.purged > 0 ? `, удалён legacy-секрет: ${report.purged}` : '';
+    log(
+      `Webhooks: ${head} ${report.migrated} из ${report.legacy} legacy`
+        + ` (всего ${report.total}, уже в vault: ${report.skipped}${purged}${errors})`,
+    );
+    if (dryRun && report.migrated > 0) {
+      log('Webhooks: запись не выполнялась (--dry-run)');
+    }
+  } catch (err) {
+    // Best-effort: значения в текст ошибки не попадают (порт их и не содержит).
+    log(
+      `Webhooks: перенос не выполнен (${
+        err instanceof Error ? err.message : String(err)
+      }) — synth doctor покажет состояние`,
+    );
+  }
+}
+
+/** Файл подписок файлового backend'а (для отчёта о legacy-раскладке). */
+const WEBHOOKS_FILE = 'webhooks/subscriptions.json';
+
+/**
+ * Legacy-факты подписок для инвентаря секретов (только признак, без значений).
+ *
+ * Файл подписок живёт вне `secrets/`, поэтому «должен переехать» из имён файлов
+ * каталога не выводится: факт берётся у порта (та же раскладка, что у
+ * `webhooks-vault`). Нет порта/раскладка не читается — фактов нет: инвентарь
+ * покажет раскладку `secrets/`, а состояние подписок — проверка `webhooks-vault`.
+ */
+async function _webhookLegacyHints(
+  webhooks: WebhookRepository | undefined,
+): Promise<SecretsInventoryLegacyHint[]> {
+  if (!webhooks || !isWebhookSecretRefWriter(webhooks)) return [];
+  try {
+    const placements = await webhooks.listSecretPlacements();
+    if (countLegacyWebhooks(placements) === 0) return [];
+    return [{ file: WEBHOOKS_FILE, code: 'webhook-no-secret-ref' }];
+  } catch {
+    return [];
+  }
+}
+
+/** Имена файлов в каталоге рекурсивно (пути — через `/`; нет каталога — пусто). */
+async function _collectFiles(dir: string, prefix = ''): Promise<string[]> {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const files: string[] = [];
+  for (const entry of entries) {
+    const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      files.push(...(await _collectFiles(join(dir, entry.name), relative)));
+    } else if (entry.isFile()) {
+      files.push(relative);
+    }
+  }
+  return files;
+}
+
+/**
+ * PROP-145 (фаза 5c): проверка `secrets-inventory` — раскладка каталога
+ * `{dataDir}/secrets`: что уже покрыто vault, что остаётся файлом осознанно и
+ * что ещё должно переехать.
+ *
+ * Что считается состоянием:
+ * - `ok` — legacy пусто: все секреты PROP-145 либо в vault (файл —
+ *   материализация), либо в списке осознанных исключений (`master.key`,
+ *   `api-key`, `postgres-password`, `executor-token`, `tls/**`,
+ *   `oauth/<provider>.client_secret`);
+ * - `warn` — есть «должны переехать» (перечень имён в `detail`); лечение —
+ *   `synth doctor --fix` (вебхуки/SSH-ключи) и bootstrap при следующем старте
+ *   (файловые токены `metrics-token`/`plugin-token`/пароли прокси);
+ * - `skipped` — каталога `secrets` нет либо порт секретов недоступен (покрытие
+ *   vault доказать нечем).
+ *
+ * В отчёт попадают **только имена файлов и группы**: содержимое не читается ни на
+ * одном шаге (ADR-091).
+ */
+async function _checkSecretsInventory(opts: DoctorOptions): Promise<DoctorCheck> {
+  const base: Pick<DoctorCheck, 'id' | 'title'> = {
+    id: 'secrets-inventory',
+    title: 'Раскладка секретов (файлы/vault)',
+  };
+  const dir = join(opts.dataDir, 'secrets');
+  try {
+    const info = await stat(dir);
+    if (!info.isDirectory()) {
+      return { ...base, status: 'skipped', detail: `${dir} — не каталог` };
+    }
+  } catch {
+    return { ...base, status: 'skipped', detail: 'каталога secrets нет' };
+  }
+  if (!opts.secrets) {
+    return {
+      ...base,
+      status: 'skipped',
+      detail: 'порт секретов недоступен в этом режиме',
+    };
+  }
+
+  let vaultNames: string[];
+  try {
+    const metas = await opts.secrets.list(INSTANCE_SECRET_SCOPE_REF);
+    vaultNames = metas.map((meta) => meta.name);
+  } catch (err) {
+    return {
+      ...base,
+      status: 'skipped',
+      detail: `не удалось прочитать vault: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  const files = await _collectFiles(dir);
+  const inventory = classifySecretsInventory({
+    files,
+    vaultNames,
+    legacy: await _webhookLegacyHints(opts.webhooks),
+  });
+
+  const total = inventory.covered.length + inventory.exceptions.length + inventory.legacy.length;
+  if (inventory.legacy.length === 0) {
+    return {
+      ...base,
+      status: 'ok',
+      detail: `файлов: ${total}, в vault: ${inventory.covered.length}, `
+        + `исключений: ${inventory.exceptions.length} — legacy нет`,
+    };
+  }
+  return {
+    ...base,
+    status: 'warn',
+    detail: `должны переехать (${inventory.legacy.length}): `
+      + _limitList(inventory.legacy.map((item) => item.file)),
+    hint: 'synth doctor --fix (вебхуки/SSH-ключи) либо старт инстанса — bootstrap переносит файловые токены в vault',
+  };
+}
+
+/**
  * PROP-145 (фаза 4b): проверка `vault-auto-capture` — авто-секреты обфускации
  * и их TTL-чистка.
  *
@@ -1056,6 +1320,19 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
         title: 'SSH-ключи (vault)',
         run: () => _checkSshKeysVault(opts),
       },
+      // PROP-145 (фаза 5b): signing-секреты подписок — в vault (`secretRef`).
+      {
+        id: 'webhooks-vault',
+        title: 'Webhooks (vault)',
+        run: () => _checkWebhooksVault(opts),
+      },
+      // PROP-145 (фаза 5c): раскладка `{dataDir}/secrets` — что в vault, что
+      // остаётся файлом осознанно, что должно переехать (только имена).
+      {
+        id: 'secrets-inventory',
+        title: 'Раскладка секретов (файлы/vault)',
+        run: () => _checkSecretsInventory(opts),
+      },
       // PROP-145 (фаза 4b): авто-секреты обфускации — TTL-чистка (`--dry-run` — только отчёт).
       {
         id: 'vault-auto-capture',
@@ -1107,6 +1384,19 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
         id: 'ssh-keys-vault',
         title: 'SSH-ключи (vault)',
         run: () => _checkSshKeysVault(opts),
+      },
+      // PROP-145 (фаза 5b): signing-секреты подписок — в vault (`secretRef`).
+      {
+        id: 'webhooks-vault',
+        title: 'Webhooks (vault)',
+        run: () => _checkWebhooksVault(opts),
+      },
+      // PROP-145 (фаза 5c): раскладка `{dataDir}/secrets` — что в vault, что
+      // остаётся файлом осознанно, что должно переехать (только имена).
+      {
+        id: 'secrets-inventory',
+        title: 'Раскладка секретов (файлы/vault)',
+        run: () => _checkSecretsInventory(opts),
       },
       // PROP-145 (фаза 4b): авто-секреты обфускации — TTL-чистка (`--dry-run` — только отчёт).
       {
@@ -1186,9 +1476,10 @@ export function renderDoctorResult(result: DoctorResult, opts?: { json?: boolean
 /**
  * Тело CLI-команды `synth doctor` (ADR-091): прогон проверок и вывод.
  *
- * С `--fix` (PROP-145, фаза 5a) **до** прогона выполняется перенос материала
- * SSH-ключей в vault: doctor остаётся диагностикой, а лечение — явный флаг, и
- * отчёт после него показывает фактическое состояние (`ssh-keys-vault` → `ok`).
+ * С `--fix` (PROP-145, фазы 5a/5b) **до** прогона выполняется перенос материала
+ * SSH-ключей и signing-секретов подписок webhooks в vault: doctor остаётся
+ * диагностикой, а лечение — явный флаг, и отчёт после него показывает фактическое
+ * состояние (`ssh-keys-vault`/`webhooks-vault` → `ok`).
  *
  * @returns код выхода процесса (1 — есть `fail`, иначе 0).
  */
@@ -1196,6 +1487,7 @@ export async function runDoctorCommand(opts: DoctorCommandOptions): Promise<numb
   const log = opts.log ?? ((msg: string) => console.log(msg));
   if (opts.fix === true) {
     await _fixSshKeysVault({ ...opts, purgeLegacy: opts.purgeLegacy === true }, log);
+    await _fixWebhooksVault({ ...opts, purgeLegacy: opts.purgeLegacy === true }, log);
   }
   const result = await runDoctor(opts);
   log(renderDoctorResult(result, { json: opts.json }));

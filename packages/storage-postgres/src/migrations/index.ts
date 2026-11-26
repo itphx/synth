@@ -53,6 +53,7 @@ import { MIGRATION_041_VAULT_SECRETS } from './041-vault-secrets.js';
 import { MIGRATION_042_VAULT_SECRET_DESCRIPTION } from './042-vault-secret-description.js';
 import { MIGRATION_043_SESSION_OBFUSCATION_REFS } from './043-session-obfuscation-refs.js';
 import { MIGRATION_044_SSH_KEY_SECRET_REF } from './044-ssh-key-secret-ref.js';
+import { MIGRATION_045_WEBHOOK_SECRET_REF } from './045-webhook-secret-ref.js';
 
 /** Одна версионированная SQL-миграция. */
 export interface PostgresMigration {
@@ -116,6 +117,9 @@ export const MIGRATIONS: readonly PostgresMigration[] = [
   // PROP-145 (фаза 5a): материал SSH-ключа — в vault (ссылка `secret_ref`,
   // legacy-колонки `private_enc`/`passphrase_enc` становятся nullable).
   { version: 44, id: '044_ssh_key_secret_ref', sql: MIGRATION_044_SSH_KEY_SECRET_REF },
+  // PROP-145 (фаза 5b): signing-секрет подписки webhook — в vault (ссылка
+  // `secret_ref`, legacy-колонка `secret_enc` становится nullable).
+  { version: 45, id: '045_webhook_secret_ref', sql: MIGRATION_045_WEBHOOK_SECRET_REF },
 ];
 
 /** Последняя (ожидаемая) версия схемы. */

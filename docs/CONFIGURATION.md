@@ -1708,6 +1708,43 @@ proxy:
 - **SSH-ключи — в vault (PROP-145 фаза 5a).** Материал ключа хранится в vault (`kind:'keypair'`, имя `ssh-<id>`, публичный ключ — `kindSpec.publicKey`, passphrase — `refreshValue`); в записи ключа остаётся только `secretRef`, публичный DTO не изменился. Файловый, memory и PostgreSQL-сторы — фасад: git-операции и связи с агентами (`ssh_key_agents`) работают как раньше. Миграция идемпотентна: `synth doctor --fix` (или автоматически при старте, best-effort), `--dry-run` — только отчёт, `--purge-legacy` — удалить legacy-материал после сверки; до миграции legacy-записи читаются прежним путём (однократный `warn`). Проверка состояния — doctor `ssh-keys-vault`.
 - **Ротация**: `synth secrets rotate` (`--data-dir`, `--config`, `--old-key`/`--old-key-file`, `--new-key`/`--new-key-file`, `--dry-run`, `--yes`) перешифровывает существующие SSH-ключи старым→новым ключом (preflight: нерасшифровываемое поле → abort, ничего не пишется), обновляет `master.key` и сбрасывает кэш; `--dry-run` показывает сводку без записи. Без `--yes` (и без `--dry-run`) — отказ. Если эффективный ключ задан через env/`config.security.secretKey`, файл перезаписывается, но при старте игнорируется — обновите ключ в env/config. Перед ротацией рекомендуются бэкап `$SYNTH_DATA_DIR` и остановка сервера.
 
+#### Где живут секреты (PROP-145)
+
+Секреты инстанса живут **в одном слое** — vault (`VaultSecretRepository`; раздел «Секреты» в UI и
+`/api/v2/secrets`). Файлы в `{dataDir}/secrets/` остались только там, где без них нельзя: это либо
+**материализация** записи vault, либо **осознанное исключение** (значение нужно до старта vault или
+внешнему процессу). Значение не возвращается ни одним ответом и не пишется в логи — только имена
+записей и машинные коды причин.
+
+| Секрет | Класс | Источник истины | Файл в `{dataDir}` |
+|--------|-------|------------------|-------------------|
+| токен `/metrics` | vault + материализация | vault `instance/metrics-token` | `secrets/metrics-token` (`0600`) |
+| токен плагинов (ADR-090) | vault + материализация | vault `instance/plugin-token` | `secrets/plugin-token` (`0600`) |
+| пароль прокси (ADR-099) | vault + материализация | vault `instance/proxy-password`, `instance/proxy-<name>-password` | `secrets/proxy-password`, `secrets/proxy/<name>.password` (`0600`) |
+| SSH-ключи (ADR-076) | vault | vault `instance/ssh-<id>` (`kind:'keypair'`) | `secrets/ssh-keys/<id>.json` — только `secretRef` |
+| signing-секрет подписки webhook (ADR-052) | vault | vault `instance/webhook-<id>` (`kind:'token'`) | `webhooks/subscriptions.json` — только `secretRef` |
+| ключ LLM-провайдера | vault | vault `instance/<provider>-api-key` | `providers/<name>.json` — только `apiKeyRef` |
+| секреты MCP-сервера (ADR-071) | vault | ссылки `config.envSecrets` | `mcp/registry.json` — только ссылки |
+| `master.key` | исключение | файл | `secrets/master.key` — корень доверия, нужен до старта vault |
+| `api-key` локального API | исключение | файл | `secrets/api-key` — bootstrap-аутентификация |
+| пароль PostgreSQL (ADR-097) | исключение | файл/env | `secrets/postgres-password` — нужен до первого подключения |
+| токен исполнителя (ADR-135) | исключение | файл/env | обычно **вне** `dataDir` (`/run/secrets/executor-token`), в инвентаре ищется только если попал в `secrets/` |
+| TLS/mTLS-материал (ADR-099) | исключение | файлы | `secrets/tls/**` (`0600`) |
+| `client_secret` OAuth (ADR-105) | исключение | env/файл | `secrets/oauth/<provider>.client_secret` (`0600`) |
+
+- **Приоритет чтения: env > vault > файл** (`SYNTH_METRICS_TOKEN`, `SYNTH_PROXY_PASSWORD`,
+  `SYNTH_PROXY_<NAME>_PASSWORD`). Env остаётся locked: при нём значение из UI не пишется (`409 CONFLICT`).
+- **Запись** (API/UI/CLI) идёт в vault **и** материализует файл (атомарно tmp→rename, `0600`, каталог
+  `0700`). Файл нужен совместимости: синхронный резолвер конфига, дочерние процессы плагинов,
+  несколько реплик на общем PVC.
+- **Bootstrap при старте.** Файл есть, а записи vault нет — запись создаётся из файла (значение не
+  логируется), поэтому существующие инсталляции переезжают без ручных действий.
+- **Диагностика.** `synth doctor` показывает две проверки: `secrets-inventory` (раскладка
+  `secrets/`: покрыто vault / исключения / «должны переехать» — только имена файлов) и
+  `webhooks-vault` (подписки без `secretRef`). Лечение — `synth doctor --fix` (переносит
+  signing-секреты webhooks и материал SSH-ключей в vault, идемпотентно); файловые токены переносит
+  bootstrap при следующем старте.
+
 ### Секреты внешних доступов (OAuth, ADR-105)
 
 Секреты внешних доступов (OAuth-коннекторы) **в `config.yaml` не хранятся** (инвариант 13) — только env или файлы в каталоге `secrets/`.

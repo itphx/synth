@@ -2,6 +2,7 @@ import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type {
+  WebhookSecretRef,
   WebhookSubscription,
   WebhookSubscriptionCreated,
   CreateWebhookSubscriptionInput,
@@ -17,7 +18,20 @@ import {
   masterKeyCacheGenerationValue,
   resolveMasterKey,
 } from '../security/crypto.js';
-import type { WebhookRepository } from './ports/webhook-repository.js';
+import type {
+  WebhookRepository,
+  WebhookSecretPlacement,
+  WebhookSecretRefWriter,
+} from './ports/webhook-repository.js';
+import type { VaultSecretRepository } from './ports/vault-secret-repository.js';
+import {
+  createWebhookVaultSecret,
+  isWebhookSecretRef,
+  readWebhookVaultSecret,
+  removeWebhookVaultSecret,
+  updateWebhookVaultSecret,
+  warnLegacyWebhook,
+} from '../security/webhook-vault.js';
 
 /** ADR-052 (этап II): версия схемы файла подписок webhooks (для будущей миграции ADR-096). */
 export const WEBHOOKS_SCHEMA_VERSION = 1;
@@ -29,6 +43,13 @@ export interface WebhookStoreConfig {
   /** Явный мастер-ключ (base64 32 Б / hex 64); пусто — env/файл. */
   secretKey?: string;
   env?: NodeJS.ProcessEnv;
+  /**
+   * PROP-145 (фаза 5b): порт секретов (vault) — signing-секрет подписки живёт
+   * там, запись несёт только `secretRef` + `secretPrefix`. Не задан — прежнее
+   * поведение (секрет зашифрован в самой записи); так работают one-shot утилиты
+   * и тесты, которым нужен именно legacy-путь.
+   */
+  secrets?: VaultSecretRepository;
 }
 
 /**
@@ -83,16 +104,29 @@ export interface RotateWebhookKeyResult {
   upgraded: number;
   /** Подписок, уже зашифрованных новым ключом (ничего не изменено). */
   skipped: number;
+  /**
+   * PROP-145 (фаза 5b): подписок, чей секрет живёт в vault — их материал
+   * перешифровывает порт секретов (`VaultSecretRepository.rotateMasterKey`),
+   * в файле подписок менять нечего.
+   */
+  vaultBacked: number;
   /** id подписок, которые были бы/были изменены (rotated + upgraded). */
   ids: string[];
 }
 
 /**
- * Внутренняя persisted-запись: публичные поля `WebhookSubscription` + `secret`
- * (signing-секрет, зашифрованный at-rest `enc:v1:…`). Наружу секрет не отдаётся.
+ * Внутренняя persisted-запись: публичные поля `WebhookSubscription` + секрет.
+ *
+ * PROP-145 (фаза 5b): signing-секрет живёт в vault, здесь — только
+ * `secretRef` + `secretPrefix`. Legacy-поле `secret` (`enc:v1:…`) сохранено для
+ * записей, которые ещё не переехали, и для стора, собранного без порта секретов.
+ * Наружу ни то, ни другое не отдаётся.
  */
 export interface WebhookRecord extends WebhookSubscription {
-  secret: string;
+  /** Legacy: signing-секрет, зашифрованный at-rest (`enc:v1:…`). */
+  secret?: string;
+  /** PROP-145 (фаза 5b): ссылка на запись vault со signing-секретом. */
+  secretRef?: WebhookSecretRef;
 }
 
 interface WebhooksFile {
@@ -100,18 +134,30 @@ interface WebhooksFile {
   subscriptions: WebhookRecord[];
 }
 
+/** Запись валидна, если у неё есть id/url и **хоть один** источник секрета. */
+function isWebhookRecord(value: unknown): value is WebhookRecord {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Partial<WebhookRecord>;
+  if (typeof record.id !== 'string' || typeof record.url !== 'string') return false;
+  return typeof record.secret === 'string' || isWebhookSecretRef(record.secretRef);
+}
+
 /**
  * ADR-052 (этап II): реестр подписок на исходящие события.
  *
  * Хранится одним JSON-файлом `{dataDir}/webhooks/subscriptions.json` (ADR-005,
  * атомарная запись tmp→rename). В отличие от API-ключей (ADR-089/ADR-052), здесь
- * нельзя хранить sha256-хеш: HMAC-подпись доставки требует исходный секрет,
- * поэтому `secret` шифруется at-rest мастер-ключом (AES-256-GCM, ADR-076) и
- * расшифровывается только при отправке (`getSecret`). Plaintext наружу —
- * единственный раз при создании/ротации. Модель PG-ready (ADR-097): плоские
- * записи со стабильным `id` и `schemaVersion`.
+ * нельзя хранить sha256-хеш: HMAC-подпись доставки требует исходный секрет.
+ *
+ * **PROP-145 (фаза 5b):** секрет живёт в едином слое секретов (vault,
+ * `VaultSecretRepository`, `kind: 'token'`, имя `webhook-<id>`), а в записи
+ * остаются ссылка `secretRef` и `secretPrefix` (префикс для UI, секретом не
+ * является). Legacy-раскладка (`secret` = `enc:v1:…` в самой записи) сохранена
+ * для записей, которые ещё не переехали, и для стора без порта секретов:
+ * чтение идёт прежним путём с предупреждением один раз на подписку. Модель
+ * PG-ready (ADR-097): плоские записи со стабильным `id` и `schemaVersion`.
  */
-export class WebhookStore implements WebhookRepository {
+export class WebhookStore implements WebhookRepository, WebhookSecretRefWriter {
   private _lock = new AsyncLock();
   private _masterKeyPromise?: Promise<Buffer>;
   /** Поколение кэша мастер-ключа, при котором получен `_masterKeyPromise` (PROP-145). */
@@ -139,10 +185,7 @@ export class WebhookStore implements WebhookRepository {
       }
       return {
         schemaVersion: parsed.schemaVersion ?? WEBHOOKS_SCHEMA_VERSION,
-        subscriptions: parsed.subscriptions.filter(
-          (s): s is WebhookRecord =>
-            !!s && typeof s.id === 'string' && typeof s.secret === 'string' && typeof s.url === 'string',
-        ),
+        subscriptions: parsed.subscriptions.filter(isWebhookRecord),
       };
     } catch {
       return { schemaVersion: WEBHOOKS_SCHEMA_VERSION, subscriptions: [] };
@@ -165,10 +208,11 @@ export class WebhookStore implements WebhookRepository {
     );
   }
 
-  /** Убирает `secret` из внутренней записи — публичное представление. */
+  /** Убирает секрет/ссылки из внутренней записи — публичное представление. */
   private _toPublic(record: WebhookRecord): WebhookSubscription {
-    const { secret, ...pub } = record;
+    const { secret, secretRef, ...pub } = record;
     void secret;
+    void secretRef;
     return pub;
   }
 
@@ -212,6 +256,11 @@ export class WebhookStore implements WebhookRepository {
     return this._masterKeyPromise;
   }
 
+  /** Новое signing-значение подписки (`whsec_<base64url>`). */
+  private _newSecretValue(): string {
+    return `${WEBHOOK_SECRET_PREFIX}${randomBytes(24).toString('base64url')}`;
+  }
+
   /** Публичные метаданные всех подписок. */
   async list(): Promise<WebhookSubscription[]> {
     const file = await this._load();
@@ -227,21 +276,35 @@ export class WebhookStore implements WebhookRepository {
 
   /**
    * Создаёт подписку: генерирует signing-секрет `whsec_<base64url>`, сохраняет
-   * его зашифрованным мастер-ключом и возвращает публичные метаданные + plaintext
-   * (единственный раз). Метка `label` обязательна и уникальна глобально по
-   * инстансу (регистронезависимо) — иначе `WebhookConflictError`.
+   * его в vault (PROP-145 фаза 5b; без порта секретов — зашифрованным в записи)
+   * и возвращает публичные метаданные + plaintext (единственный раз). Метка
+   * `label` обязательна и уникальна глобально по инстансу
+   * (регистронезависимо) — иначе `WebhookConflictError`.
    */
   async create(
     input: CreateWebhookSubscriptionInput,
     createdBy: string,
   ): Promise<WebhookSubscriptionCreated> {
     const label = this._normalizeLabel(input.label);
-    const key = await this._masterKey();
+    const secrets = this._config.secrets;
+    // Мастер-ключ нужен только legacy-раскладке: с портом секретов шифрует он.
+    const key = secrets ? undefined : await this._masterKey();
+    const id = `whk_${generateId()}`;
+    const secret = this._newSecretValue();
+    const secretRef = secrets
+      ? await createWebhookVaultSecret({
+        secrets,
+        subscriptionId: id,
+        label,
+        secret,
+        createdBy: createdBy || 'system',
+      })
+      : undefined;
+
     await this._lock.acquire();
     try {
-      const secret = `${WEBHOOK_SECRET_PREFIX}${randomBytes(24).toString('base64url')}`;
       const record: WebhookRecord = {
-        id: `whk_${generateId()}`,
+        id,
         label,
         ...(input.description !== undefined ? { description: input.description } : {}),
         url: input.url,
@@ -250,7 +313,8 @@ export class WebhookStore implements WebhookRepository {
         secretPrefix: `${secret.slice(0, SECRET_PREFIX_VISIBLE)}…`,
         createdBy,
         createdAt: nowISO(),
-        secret: encryptSecret(secret, key),
+        ...(secretRef !== undefined ? { secretRef } : {}),
+        ...(key !== undefined ? { secret: encryptSecret(secret, key) } : {}),
       };
 
       const file = await this._load();
@@ -259,6 +323,11 @@ export class WebhookStore implements WebhookRepository {
       await this._save(file);
 
       return { ...this._toPublic(record), secret };
+    } catch (err) {
+      // Запись в vault уже создана, а подписка не сохранилась (конфликт метки) —
+      // убираем сироту, чтобы не копить секреты без владельца.
+      if (secretRef && secrets) await removeWebhookVaultSecret(secrets, secretRef);
+      throw err;
     } finally {
       this._lock.release();
     }
@@ -311,36 +380,74 @@ export class WebhookStore implements WebhookRepository {
     }
   }
 
-  /** Удаление подписки; `true`, если существовала. */
+  /**
+   * Удаление подписки; `true`, если существовала.
+   *
+   * PROP-145 (фаза 5b): вместе с записью удаляется её vault-секрет — но только
+   * если на него не ссылается другая запись (ссылка уникальна по построению,
+   * проверка всё же есть: «мусор» в vault лучше оставить, чем сломать живую
+   * подписку).
+   */
   async remove(id: string): Promise<boolean> {
     this._validateId(id);
+    const secrets = this._config.secrets;
+    let removedRef: WebhookSecretRef | undefined;
     await this._lock.acquire();
     try {
       const file = await this._load();
+      const target = file.subscriptions.find((s) => s.id === id);
       const next = file.subscriptions.filter((s) => s.id !== id);
       if (next.length === file.subscriptions.length) return false;
       file.subscriptions = next;
       await this._save(file);
-      return true;
+      if (target?.secretRef && secrets && !this._isRefUsed(next, target.secretRef)) {
+        removedRef = target.secretRef;
+      }
     } finally {
       this._lock.release();
     }
+    if (removedRef && secrets) await removeWebhookVaultSecret(secrets, removedRef);
+    return true;
+  }
+
+  /** Ссылается ли какая-то из записей на этот vault-секрет. */
+  private _isRefUsed(records: readonly WebhookRecord[], ref: WebhookSecretRef): boolean {
+    return records.some((record) => record.secretRef?.secretId === ref.secretId);
   }
 
   /**
-   * Ротация signing-секрета: генерирует новый `whsec_…`, сохраняет зашифрованным
-   * и возвращает публичные метаданные + plaintext (единственный раз). `null`,
-   * если подписки нет.
+   * Ротация signing-секрета: генерирует новый `whsec_…`, сохраняет его в vault
+   * (PROP-145 фаза 5b; legacy — в записи) и возвращает публичные метаданные +
+   * plaintext (единственный раз). `null`, если подписки нет.
+   *
+   * Старое значение: при vault-раскладке ссылка та же (материал перезаписан),
+   * при legacy — перешифрован в записи. Прежний секрет после ротации не
+   * используется ни одной подписью (значение принадлежит только этой подписке).
    */
   async regenerateSecret(id: string): Promise<WebhookSubscriptionCreated | null> {
-    const key = await this._masterKey();
+    const secrets = this._config.secrets;
     await this._lock.acquire();
     try {
       const file = await this._load();
       const record = file.subscriptions.find((s) => s.id === id);
       if (!record) return null;
-      const secret = `${WEBHOOK_SECRET_PREFIX}${randomBytes(24).toString('base64url')}`;
-      record.secret = encryptSecret(secret, key);
+      const secret = this._newSecretValue();
+      if (record.secretRef && secrets) {
+        await updateWebhookVaultSecret(secrets, record.secretRef, { label: record.label, secret });
+      } else if (secrets && !record.secretRef) {
+        // Legacy-запись, а порт секретов уже есть: при ротации переводим её в
+        // vault (значение всё равно меняется), legacy-секрет удаляем.
+        record.secretRef = await createWebhookVaultSecret({
+          secrets,
+          subscriptionId: record.id,
+          label: record.label,
+          secret,
+          createdBy: record.createdBy || 'system',
+        });
+        delete record.secret;
+      } else {
+        record.secret = encryptSecret(secret, await this._masterKey());
+      }
       record.secretPrefix = `${secret.slice(0, SECRET_PREFIX_VISIBLE)}…`;
       await this._save(file);
       return { ...this._toPublic(record), secret };
@@ -352,13 +459,36 @@ export class WebhookStore implements WebhookRepository {
   /**
    * Расшифрованный signing-секрет подписки (только для доставки). Неизвестный
    * id — `null`; повреждённый/чужой ключ шифрования — исключение криптослоя.
+   *
+   * PROP-145 (фаза 5b): vault-backed подписка — `reveal` через порт секретов,
+   * legacy — прежним путём (расшифровка из записи) с однократным предупреждением.
    */
   async getSecret(id: string): Promise<string | null> {
-    const key = await this._masterKey();
     const file = await this._load();
     const record = file.subscriptions.find((s) => s.id === id);
     if (!record) return null;
-    return isEncrypted(record.secret) ? decryptSecret(record.secret, key) : record.secret;
+    if (record.secretRef) {
+      const secrets = this._config.secrets;
+      if (!secrets) {
+        // Стор собран без порта секретов, а запись ссылается на vault: читать
+        // нечего и подписывать «вслепую» нельзя — fail-closed.
+        throw new WebhookStoreError(
+          'decrypt_failed',
+          `Signing-секрет подписки «${record.label}» лежит в vault, но порт секретов не подключён`,
+        );
+      }
+      return readWebhookVaultSecret(secrets, record.secretRef, record.label);
+    }
+    const legacy = record.secret;
+    if (legacy === undefined) {
+      throw new WebhookStoreError(
+        'decrypt_failed',
+        `У подписки «${record.label}» нет signing-секрета (ни vault, ни legacy)`,
+      );
+    }
+    warnLegacyWebhook(record);
+    const key = await this._masterKey();
+    return isEncrypted(legacy) ? decryptSecret(legacy, key) : legacy;
   }
 
   /** Best-effort отметка последней доставки (`lastDeliveryAt`/`lastStatus`). */
@@ -377,19 +507,59 @@ export class WebhookStore implements WebhookRepository {
   }
 
   /**
+   * PROP-145 (фаза 5b): раскладка секретов всех подписок (без значений) — вход
+   * миграции `migrateWebhookSecretsToVault` и проверки `webhooks-vault`.
+   */
+  async listSecretPlacements(): Promise<WebhookSecretPlacement[]> {
+    const file = await this._load();
+    return file.subscriptions.map((record) => ({
+      id: record.id,
+      label: record.label ?? '',
+      hasSecretRef: isWebhookSecretRef(record.secretRef),
+      hasLegacySecret: typeof record.secret === 'string' && record.secret.trim() !== '',
+    }));
+  }
+
+  /**
+   * PROP-145 (фаза 5b): записать ссылку на vault-секрет; `purgeLegacy` —
+   * удалить legacy-секрет из записи (вызывающий уже сверил материал).
+   *
+   * @returns `false`, если подписки нет (удалена параллельно).
+   */
+  async assignSecretRef(
+    id: string,
+    ref: WebhookSecretRef,
+    opts: { purgeLegacy?: boolean } = {},
+  ): Promise<boolean> {
+    await this._lock.acquire();
+    try {
+      const file = await this._load();
+      const record = file.subscriptions.find((s) => s.id === id);
+      if (!record) return false;
+      record.secretRef = ref;
+      if (opts.purgeLegacy === true) delete record.secret;
+      await this._save(file);
+      return true;
+    } finally {
+      this._lock.release();
+    }
+  }
+
+  /**
    * Ротация мастер-ключа (one-shot) — по образцу
    * `ExternalCredentialStore.rotateMasterKey`/`SSHKeyStore.rotateMasterKey`.
    *
-   * Signing-секрет подписки шифруется at-rest мастер-ключом (ADR-052 этап II),
-   * поэтому после смены мастер-ключа подписки перестают подписывать доставки
-   * («Секрет недоступен»), пока секрет не перешифрован.
+   * PROP-145 (фаза 5b): владельцем материала signing-секретов теперь является
+   * vault, поэтому ротация **делегируется** порту секретов
+   * (`VaultSecretRepository.rotateMasterKey`), а сама подписка хранит только
+   * ссылку — в файле подписок менять нечего (счётчик `vaultBacked`).
    *
-   * Порядок: сначала **preflight по всем подпискам** (каждый секрет должен
+   * Legacy-записи (секрет ещё в файле, `enc:v1:…`) перешифровываются прежним
+   * путём: сначала **preflight по всем legacy-подпискам** (каждый секрет должен
    * расшифровываться новым либо старым ключом; иначе `preflight_failed` со
    * списком id и **ничего не записывается**), затем перешифровка старым→новым
-   * (идемпотентно: уже новые — `skipped`), plaintext-секрет «апгрейдится» новым
-   * ключом. Запись — атомарно (весь файл перезаписывается tmp→rename, ADR-005).
-   * `dryRun` — без записи.
+   * (идемпотентно: уже новые — `skipped`). `dryRun` — без записи в файл и без
+   * ротации vault.
    */
   async rotateMasterKey(
     oldKey: Buffer,
@@ -409,9 +579,11 @@ export class WebhookStore implements WebhookRepository {
         changed: boolean;
         kind: 'rotated' | 'upgraded' | 'skipped';
       }> = [];
+      const vaultBacked = file.subscriptions.filter((s) => isWebhookSecretRef(s.secretRef)).length;
 
-      // Preflight: планируем все изменения в памяти, ничего не записывая.
+      // Preflight по legacy-записям: планируем все изменения в памяти.
       for (const record of file.subscriptions) {
+        if (isWebhookSecretRef(record.secretRef)) continue;
         const item = planSubscriptionRotation(record, oldKey, newKey, failures);
         if (item) planned.push(item);
       }
@@ -425,7 +597,7 @@ export class WebhookStore implements WebhookRepository {
 
       let rotated = 0;
       let upgraded = 0;
-      let skipped = 0;
+      let skipped = vaultBacked;
       const ids: string[] = [];
       let dirty = false;
 
@@ -445,12 +617,25 @@ export class WebhookStore implements WebhookRepository {
         if (index >= 0) file.subscriptions[index] = item.record;
       }
 
-      // Запись — одна атомарная перезапись файла (ADR-005, tmp→rename).
+      // Vault-материал перешифровывает порт секретов (он владеет своими шардами).
+      const secrets = this._config.secrets;
+      if (!opts.dryRun && secrets && vaultBacked > 0) {
+        try {
+          await secrets.rotateMasterKey(oldKey.toString('base64'), newKey.toString('base64'));
+        } catch (err) {
+          throw new WebhookStoreError(
+            'preflight_failed',
+            `Ротация секретов vault не выполнена: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+
+      // Запись файла подписок — одна атомарная перезапись (ADR-005, tmp→rename).
       if (dirty && !opts.dryRun) {
         await this._save(file);
       }
 
-      return { total: file.subscriptions.length, rotated, upgraded, skipped, ids };
+      return { total: file.subscriptions.length, rotated, upgraded, skipped, vaultBacked, ids };
     } finally {
       this._lock.release();
     }
@@ -498,8 +683,9 @@ function rotateWebhookSecret(
 }
 
 /**
- * Планирует ротацию одной подписки; при нерасшифровываемом секрете пишет id в
- * `failures` (preflight-отказ).
+ * Планирует ротацию одной legacy-подписки; при нерасшифровываемом секрете пишет
+ * id в `failures` (preflight-отказ). Подписка без legacy-секрета (дефект данных)
+ * — тоже отказ: доказать, что материал цел, нечем.
  */
 function planSubscriptionRotation(
   record: WebhookRecord,
@@ -507,6 +693,10 @@ function planSubscriptionRotation(
   newKey: Buffer,
   failures: Set<string>,
 ): { record: WebhookRecord; changed: boolean; kind: 'rotated' | 'upgraded' | 'skipped' } | null {
+  if (record.secret === undefined) {
+    failures.add(record.id);
+    return null;
+  }
   const result = rotateWebhookSecret(record.secret, oldKey, newKey);
   if ('invalid' in result) {
     failures.add(record.id);

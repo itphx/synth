@@ -224,6 +224,15 @@ import { applyStartupMigrations, applyPendingRestore } from '../../maintenance/s
 // PROP-145 (фаза 5a): идемпотентный перенос материала SSH-ключей в vault
 // (best-effort при старте: поведение ключей не меняется).
 import { applyStartupSshKeysMigration } from '../../security/ssh-keys-migrate.js';
+// PROP-145 (фаза 5b): идемпотентный перенос signing-секретов webhook-подписок в
+// vault (best-effort при старте: legacy-значение читается прежним путём).
+import { applyStartupWebhookSecretsMigration } from '../../security/webhook-secrets-migrate.js';
+// PROP-145 (фаза 5c): bootstrap инстансных секретов (токен `/metrics`, пароли
+// прокси) — файл-материализация → запись vault (значения не логируются).
+import {
+  bootstrapInstanceSecrets,
+  proxyPasswordProfileNames,
+} from '../../security/instance-secrets-bootstrap.js';
 import { warning } from '../../logger.js';
 import { SkillService } from '../../engine/skills/service.js';
 import { SnippetService } from '../../engine/snippets/service.js';
@@ -1561,6 +1570,27 @@ export async function createStandaloneDeps(
       // Лог без значений: только счётчики и имена/id ключей — отчёт фасада.
       log: (message) => warning('SSH', message),
     });
+
+    // PROP-145 (фаза 5b): signing-секреты webhook-подписок переезжают в vault
+    // (`secretRef` в записи подписки). Best-effort и идемпотентно: legacy-значение
+    // читается прежним путём, поэтому сбой шага не останавливает старт (состояние
+    // покажет `synth doctor` — проверка `webhooks-vault`). Лог без значений.
+    await applyStartupWebhookSecretsMigration({
+      webhooks: storageContext.webhooks,
+      secrets: storageContext.secrets,
+      log: (message) => warning('WEBHOOKS', message),
+    });
+
+    // PROP-145 (фаза 5c): инстансные секреты, жившие только файлами (токен
+    // `/metrics`, пароли прокси), получают запись в vault — файл остаётся
+    // материализацией (совместимость: синхронный резолвер и внешние процессы).
+    // Идемпотентно: есть запись — файл не перезаписывается, значение не логируется.
+    await bootstrapInstanceSecrets({
+      dataDir,
+      secrets: storageContext.secrets,
+      proxyProfileNames: proxyPasswordProfileNames(config.proxyConfig),
+      log: (message) => warning('SECRETS', message),
+    });
   }
 
   // ADR-126 §1: slash-команды и bundles — единый резолвинг в core (UI/CLI/гибрид).
@@ -2349,6 +2379,9 @@ export async function createStandaloneDeps(
   // процессов при остановке инстанса).
   const pluginProcessManager = new PluginProcessManager({
     secretsDir: join(dataDir, 'secrets'),
+    // PROP-145 (фаза 5c): токен плагинов — в vault (источник истины), файл
+    // `secrets/plugin-token` — материализация для реплик на общем PVC.
+    secrets: storageContext.secrets,
     logger: { warn: (message: string) => console.warn(`[plugin-process] ${message}`) },
   });
 

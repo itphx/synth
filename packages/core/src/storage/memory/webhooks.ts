@@ -7,9 +7,11 @@
  * отдаётся единожды при `create`/`regenerateSecret`, append-журнал доставок в
  * порядке добавления с `slice(-N)` и retention-prune по `createdAt`.
  *
- * Расхождение с файловой реализацией: секрет в памяти хранится как есть (без
- * шифрования at-rest — шифровать нечего, состояние живёт в процессе),
- * `getSecret` возвращает его напрямую. Имя доменного конфликта
+ * PROP-145 (фаза 5b): при переданном порте секретов signing-значение живёт в
+ * vault (как у файлового и SQL-бэкендов: `kind: 'token'`, имя `webhook-<id>`,
+ * в записи — `secretRef`). Без порта секретов сохраняется прежнее поведение:
+ * секрет лежит в памяти процесса как есть (шифровать нечего — состояние живёт в
+ * процессе), `getSecret` возвращает его напрямую. Имя доменного конфликта
  * (`WebhookConflictError`) совпадает — импортируется из файлового стора.
  */
 
@@ -18,27 +20,52 @@ import type {
   CreateWebhookSubscriptionInput,
   UpdateWebhookSubscriptionPatch,
   WebhookDelivery,
+  WebhookSecretRef,
   WebhookSubscription,
   WebhookSubscriptionCreated,
 } from '@itphx/synth-shared';
 import { WEBHOOK_SECRET_PREFIX, generateId, nowISO } from '@itphx/synth-shared';
-import type { WebhookDeliveryRepository, WebhookRepository } from '../ports/index.js';
+import type {
+  VaultSecretRepository,
+  WebhookDeliveryRepository,
+  WebhookRepository,
+  WebhookSecretPlacement,
+  WebhookSecretRefWriter,
+} from '../ports/index.js';
 import { WebhookConflictError } from '../webhook-store.js';
+import {
+  createWebhookVaultSecret,
+  isWebhookSecretRef,
+  readWebhookVaultSecret,
+  removeWebhookVaultSecret,
+  updateWebhookVaultSecret,
+  warnLegacyWebhook,
+} from '../../security/webhook-vault.js';
 
 const SECRET_PREFIX_VISIBLE = 12;
 
-/** Внутренняя запись подписки: публичные поля + signing-секрет (в памяти — plaintext). */
+/**
+ * Внутренняя запись подписки: публичные поля + секрет.
+ *
+ * PROP-145 (фаза 5b): `secretRef` — ссылка на vault; `secret` — legacy-значение
+ * (plaintext в памяти: шифровать нечего, а совместимость с прежним тестом/путём
+ * сохраняется).
+ */
 interface MemoryWebhookRecord extends WebhookSubscription {
-  secret: string;
+  secret?: string;
+  secretRef?: WebhookSecretRef;
 }
 
 /** Порт реестра подписок webhooks поверх `Map` (семантика `WebhookStore`). */
-export class MemoryWebhookRepository implements WebhookRepository {
+export class MemoryWebhookRepository implements WebhookRepository, WebhookSecretRefWriter {
   private readonly _subscriptions = new Map<string, MemoryWebhookRecord>();
 
+  constructor(private readonly _secrets?: VaultSecretRepository) {}
+
   private _toPublic(record: MemoryWebhookRecord): WebhookSubscription {
-    const { secret, ...pub } = record;
+    const { secret, secretRef, ...pub } = record;
     void secret;
+    void secretRef;
     return structuredClone(pub);
   }
 
@@ -57,6 +84,10 @@ export class MemoryWebhookRepository implements WebhookRepository {
     else record.disabledAt = nowISO();
   }
 
+  private _newSecretValue(): string {
+    return `${WEBHOOK_SECRET_PREFIX}${randomBytes(24).toString('base64url')}`;
+  }
+
   async list(): Promise<WebhookSubscription[]> {
     return [...this._subscriptions.values()].map((s) => this._toPublic(s));
   }
@@ -69,9 +100,20 @@ export class MemoryWebhookRepository implements WebhookRepository {
   async create(input: CreateWebhookSubscriptionInput, createdBy: string): Promise<WebhookSubscriptionCreated> {
     const label = (input.label ?? '').trim();
     if (!label) throw new Error('label обязателен');
-    const secret = `${WEBHOOK_SECRET_PREFIX}${randomBytes(24).toString('base64url')}`;
+    const id = `whk_${generateId()}`;
+    const secret = this._newSecretValue();
+    // PROP-145 (фаза 5b): с портом секретов материал — в vault, в записи — ссылка.
+    const secretRef = this._secrets
+      ? await createWebhookVaultSecret({
+        secrets: this._secrets,
+        subscriptionId: id,
+        label,
+        secret,
+        createdBy: createdBy || 'system',
+      })
+      : undefined;
     const record: MemoryWebhookRecord = {
-      id: `whk_${generateId()}`,
+      id,
       label,
       ...(input.description !== undefined ? { description: input.description } : {}),
       url: input.url,
@@ -80,9 +122,14 @@ export class MemoryWebhookRepository implements WebhookRepository {
       secretPrefix: `${secret.slice(0, SECRET_PREFIX_VISIBLE)}…`,
       createdBy,
       createdAt: nowISO(),
-      secret,
+      ...(secretRef !== undefined ? { secretRef } : { secret }),
     };
-    this._assertLabelUnique(label);
+    try {
+      this._assertLabelUnique(label);
+    } catch (err) {
+      if (secretRef && this._secrets) await removeWebhookVaultSecret(this._secrets, secretRef);
+      throw err;
+    }
     this._subscriptions.set(record.id, record);
     return { ...this._toPublic(record), secret };
   }
@@ -115,21 +162,63 @@ export class MemoryWebhookRepository implements WebhookRepository {
   }
 
   async remove(id: string): Promise<boolean> {
-    return this._subscriptions.delete(id);
+    const record = this._subscriptions.get(id);
+    if (!record) return false;
+    this._subscriptions.delete(id);
+    // PROP-145 (фаза 5b): вместе с подпиской уходит её vault-секрет (если на
+    // него не ссылается другая запись — ссылка уникальна по построению).
+    if (record.secretRef && this._secrets && !this._isRefUsed(record.secretRef)) {
+      await removeWebhookVaultSecret(this._secrets, record.secretRef);
+    }
+    return true;
+  }
+
+  private _isRefUsed(ref: WebhookSecretRef): boolean {
+    for (const record of this._subscriptions.values()) {
+      if (record.secretRef?.secretId === ref.secretId) return true;
+    }
+    return false;
   }
 
   async regenerateSecret(id: string): Promise<WebhookSubscriptionCreated | null> {
     const record = this._subscriptions.get(id);
     if (!record) return null;
-    const secret = `${WEBHOOK_SECRET_PREFIX}${randomBytes(24).toString('base64url')}`;
-    record.secret = secret;
+    const secret = this._newSecretValue();
+    if (record.secretRef && this._secrets) {
+      await updateWebhookVaultSecret(this._secrets, record.secretRef, { label: record.label, secret });
+    } else if (this._secrets) {
+      // Legacy-запись при подключённом порте: при ротации переводим в vault.
+      record.secretRef = await createWebhookVaultSecret({
+        secrets: this._secrets,
+        subscriptionId: record.id,
+        label: record.label,
+        secret,
+        createdBy: record.createdBy || 'system',
+      });
+      delete record.secret;
+    } else {
+      record.secret = secret;
+    }
     record.secretPrefix = `${secret.slice(0, SECRET_PREFIX_VISIBLE)}…`;
     return { ...this._toPublic(record), secret };
   }
 
   async getSecret(id: string): Promise<string | null> {
     const record = this._subscriptions.get(id);
-    return record ? record.secret : null;
+    if (!record) return null;
+    if (record.secretRef) {
+      if (!this._secrets) {
+        throw new Error(
+          `Signing-секрет подписки «${record.label}» лежит в vault, но порт секретов не подключён`,
+        );
+      }
+      return readWebhookVaultSecret(this._secrets, record.secretRef, record.label);
+    }
+    if (record.secret === undefined) {
+      throw new Error(`У подписки «${record.label}» нет signing-секрета (ни vault, ни legacy)`);
+    }
+    warnLegacyWebhook(record);
+    return record.secret;
   }
 
   async touchDelivery(id: string, status: 'ok' | 'failed'): Promise<void> {
@@ -137,6 +226,29 @@ export class MemoryWebhookRepository implements WebhookRepository {
     if (!record) return;
     record.lastDeliveryAt = nowISO();
     record.lastStatus = status;
+  }
+
+  /** PROP-145 (фаза 5b): раскладка секретов (без значений) — вход миграции/doctor. */
+  async listSecretPlacements(): Promise<WebhookSecretPlacement[]> {
+    return [...this._subscriptions.values()].map((record) => ({
+      id: record.id,
+      label: record.label ?? '',
+      hasSecretRef: isWebhookSecretRef(record.secretRef),
+      hasLegacySecret: typeof record.secret === 'string' && record.secret.trim() !== '',
+    }));
+  }
+
+  /** PROP-145 (фаза 5b): поставить ссылку на vault-секрет (`purgeLegacy` — снять legacy). */
+  async assignSecretRef(
+    id: string,
+    ref: WebhookSecretRef,
+    opts: { purgeLegacy?: boolean } = {},
+  ): Promise<boolean> {
+    const record = this._subscriptions.get(id);
+    if (!record) return false;
+    record.secretRef = ref;
+    if (opts.purgeLegacy === true) delete record.secret;
+    return true;
   }
 }
 

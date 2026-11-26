@@ -30,7 +30,7 @@ import {
   MetricsRegistry,
   registerProcessMetrics,
   resolveMetricsEnabled,
-  resolveMetricsToken,
+  resolveMetricsTokenAsync,
   resolvePluginServerPolicy,
   setSynthReady,
 } from '@itphx/synth-core';
@@ -254,7 +254,9 @@ export async function createBackendApp(opts: CreateBackendAppOptions = {}): Prom
     app.route('/', createMetricsRoutes({
       registry: metrics,
       enabled: metricsEnabled,
-      getToken: metricsEnabled ? () => resolveMetricsToken(backendConfig.dataDir) : undefined,
+      getToken: metricsEnabled
+        ? () => resolveMetricsTokenAsync(backendConfig.dataDir, storage.secrets)
+        : undefined,
     }));
 
     // Динамический CORS origin (fail-closed): явный ORIGIN через env `SYNTH_CORS_ORIGIN`;

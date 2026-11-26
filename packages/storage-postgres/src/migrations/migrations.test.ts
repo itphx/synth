@@ -322,7 +322,7 @@ describe('миграция 035_project_access (список доступа к п
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('035_project_access');
     expect(migration!.sql).toBe(MIGRATION_035_PROJECT_ACCESS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(44);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(45);
   });
 
   it('добавляет колонки group_members и everyone_role идемпотентно', () => {
@@ -356,7 +356,7 @@ describe('миграция 036_message_mentions (@-упоминания, ADR-126
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('036_message_mentions');
     expect(migration!.sql).toBe(MIGRATION_036_MESSAGE_MENTIONS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(44);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(45);
   });
 
   it('добавляет messages.mentions jsonb идемпотентно', () => {
@@ -373,7 +373,7 @@ describe('миграция 037_timers (таймеры и будильники, P
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('037_timers');
     expect(migration!.sql).toBe(MIGRATION_037_TIMERS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(44);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(45);
   });
 
   it('заводит таблицу timers: проект и сессия обязательны, повтор — jsonb', () => {
@@ -403,7 +403,7 @@ describe('миграция 038_schedule_project_id (проект расписа�
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('038_schedule_project_id');
     expect(migration!.sql).toBe(MIGRATION_038_SCHEDULE_PROJECT_ID);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(44);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(45);
   });
 
   it('добавляет колонку project_id идемпотентно + индекс по ней', () => {
@@ -446,7 +446,7 @@ describe('миграция 039_session_context_usage (кэш занятости 
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('039_session_context_usage');
     expect(migration!.sql).toBe(MIGRATION_039_SESSION_CONTEXT_USAGE);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(44);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(45);
   });
 
   it('добавляет колонки кэша идемпотентно и только аддитивно', () => {
@@ -476,7 +476,7 @@ describe('миграция 040_mcp_registry_scope (проектный скоуп
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('040_mcp_registry_scope');
     expect(migration!.sql).toBe(MIGRATION_040_MCP_REGISTRY_SCOPE);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(44);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(45);
   });
 
   it('добавляет nullable-колонку scope_id идемпотентно', () => {
@@ -513,7 +513,7 @@ describe('миграция 041_vault_secrets (единый слой секрет
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('041_vault_secrets');
     expect(migration!.sql).toBe(MIGRATION_041_VAULT_SECRETS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(44);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(45);
   });
 
   it('заводит таблицу vault_secrets со скоупом в ключе', () => {
@@ -568,7 +568,7 @@ describe('миграция 042_vault_secret_description (описание сек
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('042_vault_secret_description');
     expect(migration!.sql).toBe(MIGRATION_042_VAULT_SECRET_DESCRIPTION);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(44);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(45);
   });
 
   it('добавляет nullable-колонку description идемпотентно', () => {
@@ -608,7 +608,7 @@ describe('миграция 043_session_obfuscation_refs (ссылки обфус
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('043_session_obfuscation_refs');
     expect(migration!.sql).toBe(MIGRATION_043_SESSION_OBFUSCATION_REFS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(44);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(45);
   });
 
   it('добавляет колонку obfuscation_refs jsonb идемпотентно', () => {
@@ -644,7 +644,7 @@ describe('миграция 044_ssh_key_secret_ref (материал SSH-ключ
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('044_ssh_key_secret_ref');
     expect(migration!.sql).toBe(MIGRATION_044_SSH_KEY_SECRET_REF);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(44);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(45);
   });
 
   it('добавляет колонку secret_ref jsonb идемпотентно', () => {

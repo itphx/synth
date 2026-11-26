@@ -18,7 +18,10 @@ import type { PortDeps } from './deps.js';
 import { buildEventBindingPorts } from './events-bindings.js';
 import { buildEventJournalPorts } from './events-journal.js';
 import { buildEventSchedulerPorts } from './events-scheduler.js';
-import { buildEventWebhookPorts } from './events-webhooks.js';
+import {
+  buildEventWebhookPorts,
+  type BuildEventWebhookPortsOptions,
+} from './events-webhooks.js';
 
 /** Часть `StorageContext`, которой владеет группа `events`. */
 export type EventPorts = Pick<
@@ -36,11 +39,15 @@ export type EventPorts = Pick<
 >;
 
 /** Собрать порты группы `events`. */
-export function buildEventPorts(deps: PortDeps): EventPorts {
+export function buildEventPorts(
+  deps: PortDeps,
+  opts: BuildEventWebhookPortsOptions = {},
+): EventPorts {
   return {
     ...buildEventBindingPorts(deps),
     ...buildEventJournalPorts(deps),
     ...buildEventSchedulerPorts(deps),
-    ...buildEventWebhookPorts(deps),
+    // PROP-145 (фаза 5b): signing-секрет подписки живёт в vault (`secret_ref`).
+    ...buildEventWebhookPorts(deps, opts),
   };
 }

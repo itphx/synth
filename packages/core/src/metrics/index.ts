@@ -35,6 +35,16 @@ export type { HttpMetricsOptions } from './http.js';
 export { registerProcessMetrics } from './process.js';
 export type { ProcessMetricsHandle } from './process.js';
 export { resolveMetricsToken, metricsTokenPath } from './token.js';
+// PROP-145 (фаза 5c): токен `/metrics` — в vault (env > vault > файл-материализация).
+export {
+  resolveMetricsTokenAsync,
+  getMetricsTokenStatusAsync,
+  materializeMetricsTokenFile,
+  readMetricsTokenFile,
+  removeMetricsTokenFile,
+  metricsTokenDescriptor,
+  bootstrapMetricsToken,
+} from './token.js';
 export {
   MIN_METRICS_TOKEN_LENGTH,
   getMetricsTokenStatus,

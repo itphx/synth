@@ -25,9 +25,14 @@
  * ходит к прокси за командами и файлами — к исполнителю напрямую не ходит.
  * Прокси закрывается вместе с процессом.
  *
- * **Токен инстанса.** Файл `{secretsDir}/plugin-token`: читается, если есть,
- * иначе создаётся (`32` случайных байта hex, `0600`, каталог `0700`). Один
- * токен на инстанс (все удалённые плагины) — как в ADR-090.
+ * **Токен инстанса.** **PROP-145 (фаза 5c):** источник истины — единый слой
+ * секретов (vault, запись `instance/plugin-token`, `kind: 'token'`), а файл
+ * `{secretsDir}/plugin-token` — **материализация** (нужна как совместимость:
+ * несколько реплик инстанса на общем PVC сходятся на одном токене, а токен
+ * читается сразу после старта). Чтение: **vault → файл** (env для этого токена
+ * нет); файл без vault-записи — bootstrap в vault при чтении. Создание нового
+ * токена (`32` случайных байта hex, `0600`, каталог `0700`) пишется в vault **и**
+ * в файл. Один токен на инстанс (все удалённые плагины) — как в ADR-090.
  * Значение не логируется и вырезается из текстов ошибок/логов stderr.
  *
  * **Fail-closed.** Нет строки готовности за `readyTimeoutMs`, процесс вышел до
@@ -50,6 +55,14 @@ import { PLUGIN_PROTOCOL_PATHS, parsePluginServerReadyLine } from '@itphx/synth-
 import { PluginLoadError } from '../activation.js';
 import type { PluginLogger } from '../activation.js';
 import { createRuntimeProxy, type PluginRuntimeEndpoint } from './runtime-proxy.js';
+import type { VaultSecretRepository } from '../../../storage/ports/vault-secret-repository.js';
+import {
+  INSTANCE_SECRET_SCOPE_REF,
+  bootstrapInstanceSecret,
+  findInstanceSecretMeta,
+  writeInstanceSecret,
+  type InstanceSecretDescriptor,
+} from '../../../security/instance-secrets.js';
 
 /** Серверная точка входа бандла по умолчанию (относительно `rootDir`). */
 export const DEFAULT_PLUGIN_SERVER_ENTRY = 'dist/server.js';
@@ -102,8 +115,14 @@ export interface RemotePluginProcess {
 
 /** Опции менеджера процессов плагинов. */
 export interface PluginProcessManagerOptions {
-  /** Каталог секретов инстанса (`{dataDir}/secrets`) — здесь живёт `plugin-token`. */
+  /** Каталог секретов инстанса (`{dataDir}/secrets`) — материализация `plugin-token`. */
   secretsDir: string;
+  /**
+   * PROP-145 (фаза 5c): порт секретов (vault) — источник истины токена
+   * (`instance/plugin-token`), файл — материализация. Не задан — прежняя
+   * раскладка (значение только в файле).
+   */
+  secrets?: VaultSecretRepository;
   /** Таймаут готовности процесса (по умолчанию 10 000 мс). */
   readyTimeoutMs?: number;
   /** Таймаут запроса health (по умолчанию 2 000 мс). */
@@ -124,9 +143,22 @@ export interface PluginProcessManagerOptions {
   ) => PluginProcessHandle;
 }
 
-/** Путь к файлу токена инстанса. */
+/** Путь к файлу токена инстанса (материализация vault, PROP-145 фаза 5c). */
 export function pluginTokenPath(secretsDir: string): string {
   return join(secretsDir, PLUGIN_TOKEN_FILE);
+}
+
+/**
+ * PROP-145 (фаза 5c): описание инстансного секрета токена плагинов.
+ * Env-переменной нет: токен генерируется инстансом и только им используется.
+ */
+export function pluginTokenDescriptor(secretsDir: string): InstanceSecretDescriptor {
+  return {
+    name: PLUGIN_TOKEN_FILE,
+    filePath: pluginTokenPath(secretsDir),
+    description: 'Bearer-токен удалённых плагинов инстанса (ADR-090)',
+    kind: 'token',
+  };
 }
 
 /**
@@ -144,6 +176,8 @@ export class PluginProcessManager {
   private readonly _spawn: NonNullable<PluginProcessManagerOptions['spawn']>;
   /** Живые процессы (убираются при выходе). */
   private readonly _processes = new Set<ManagedPluginProcess>();
+  /** PROP-145 (фаза 5c): порт секретов (источник истины токена). */
+  private readonly _secrets?: VaultSecretRepository;
   /** Кэш токена инстанса (один на все процессы). */
   private _token: string | undefined;
   /** Идущее чтение/создание токена — сериализует параллельные `start`. */
@@ -151,6 +185,7 @@ export class PluginProcessManager {
 
   constructor(options: PluginProcessManagerOptions) {
     this._secretsDir = options.secretsDir;
+    this._secrets = options.secrets;
     this._readyTimeoutMs = pickPositive(
       options.readyTimeoutMs,
       DEFAULT_PLUGIN_READY_TIMEOUT_MS,
@@ -404,10 +439,32 @@ export class PluginProcessManager {
 
   /** Чтение существующего токена или атомарное создание нового (`0600`). */
   private async _readOrCreateToken(): Promise<string> {
-    const path = pluginTokenPath(this._secretsDir);
+    const secrets = this._secrets;
+    const descriptor = pluginTokenDescriptor(this._secretsDir);
+    const path = descriptor.filePath;
+
+    // PROP-145 (фаза 5c): vault — источник истины.
+    if (secrets) {
+      try {
+        const meta = await findInstanceSecretMeta(secrets, descriptor);
+        if (meta) {
+          const fromVault = (await secrets.reveal(INSTANCE_SECRET_SCOPE_REF, meta.id)).trim();
+          if (fromVault.length > 0) return fromVault;
+        }
+      } catch {
+        // Материал не читается — падать нельзя: материализация в файле ниже
+        // остаётся рабочим путём (до `synth secrets rotate`).
+      }
+    }
+
     try {
       const existing = (await readFile(path, 'utf-8')).trim();
-      if (existing.length > 0) return existing;
+      if (existing.length > 0) {
+        // Файл есть, а vault-записи нет — bootstrap (идемпотентно, без лога
+        // значения): значение живёт в файле с прежних версий.
+        await bootstrapInstanceSecret(secrets, descriptor, { readFile: () => existing });
+        return existing;
+      }
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
         throw new PluginLoadError(
@@ -417,6 +474,8 @@ export class PluginProcessManager {
     }
 
     const token = randomBytes(32).toString('hex');
+    // Vault — источник истины (значение не логируется); файл — материализация.
+    await writeInstanceSecret(secrets, descriptor, token);
     const dir = dirname(path);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     // Каталог мог существовать с более широкими правами — сужаем (best-effort).

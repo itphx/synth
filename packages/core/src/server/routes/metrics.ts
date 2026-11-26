@@ -21,10 +21,13 @@ export interface MetricsRoutesOptions {
   token?: string;
   /**
    * ADR-094: динамическое разрешение токена на каждый запрос. Приоритетнее
-   * `token` — позволяет UI менять токен без рестарта (файл
-   * `{dataDir}/secrets/metrics-token` читается каждый скрейп).
+   * `token` — позволяет UI менять токен без рестарта (vault/файл
+   * `{dataDir}/secrets/metrics-token` читаются каждый скрейп).
+   *
+   * PROP-145 (фаза 5c): допускается промис — источник истины теперь vault
+   * (порт хранения, асинхронный), файл — материализация.
    */
-  getToken?: () => string | undefined;
+  getToken?: () => string | undefined | Promise<string | undefined>;
 }
 
 /** Сравнение токена без утечки времени: длины, затем `timingSafeEqual`. */
@@ -49,7 +52,7 @@ export function createMetricsRoutes(opts: MetricsRoutesOptions): Hono {
     'Number of metric series in the registry.',
   );
 
-  app.get('/metrics', (c) => {
+  app.get('/metrics', async (c) => {
     if (!opts.enabled) {
       return c.json(
         { error: { code: 'NOT_FOUND', message: 'Экспорт метрик отключён' } },
@@ -57,7 +60,8 @@ export function createMetricsRoutes(opts: MetricsRoutesOptions): Hono {
       );
     }
     if (opts.enabled) {
-      const expected = opts.getToken ? opts.getToken() : opts.token;
+      // PROP-145 (фаза 5c): токен может резолвиться асинхронно (vault).
+      const expected = opts.getToken ? await opts.getToken() : opts.token;
       if (expected && !tokenMatches(c.req.header('Authorization'), expected)) {
         return c.json(
           { error: { code: 'UNAUTHORIZED', message: 'Неверный или отсутствующий токен /metrics' } },

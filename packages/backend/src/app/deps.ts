@@ -83,6 +83,13 @@ import {
   // PROP-145 (фаза 5a): идемпотентный перенос материала SSH-ключей в vault
   // (best-effort при старте: поведение ключей не меняется) + лог-хелпер.
   applyStartupSshKeysMigration,
+  // PROP-145 (фаза 5b): идемпотентный перенос signing-секретов webhook-подписок в
+  // vault (best-effort при старте; паритет со standalone-core).
+  applyStartupWebhookSecretsMigration,
+  // PROP-145 (фаза 5c): bootstrap инстансных секретов (токен `/metrics`, пароли
+  // прокси) — файл-материализация → запись vault (значения не логируются).
+  bootstrapInstanceSecrets,
+  proxyPasswordProfileNames,
   warning,
   EventRouter, RequestSessionService, EventIngress, eventToMessage,
   addEventAttachmentRefs, AttachmentService,
@@ -2212,6 +2219,9 @@ export async function createBackendDeps(
   // `PluginRuntime.dispose()` при остановке инстанса.
   const pluginProcessManager = new PluginProcessManager({
     secretsDir: join(dataDir, 'secrets'),
+    // PROP-145 (фаза 5c): токен плагинов — в vault (источник истины), файл
+    // `secrets/plugin-token` — материализация для реплик на общем PVC.
+    secrets: storageContext.secrets,
     logger: { warn: (message: string) => console.warn(`[plugin-process] ${message}`) },
   });
 
@@ -2927,6 +2937,26 @@ export async function createBackendDeps(
       secrets: storageContext.secrets,
       // Лог без значений: только счётчики и имена/id ключей — отчёт фасада.
       log: (message) => warning('SSH', message),
+    });
+
+    // PROP-145 (фаза 5b): signing-секреты webhook-подписок переезжают в vault
+    // (`secretRef` в записи подписки). Best-effort и идемпотентно (паритет со
+    // standalone-core): legacy-значение читается прежним путём, поэтому сбой шага
+    // не останавливает старт (состояние покажет `synth doctor` — `webhooks-vault`).
+    await applyStartupWebhookSecretsMigration({
+      webhooks: storageContext.webhooks,
+      secrets: storageContext.secrets,
+      log: (message) => warning('WEBHOOKS', message),
+    });
+
+    // PROP-145 (фаза 5c): инстансные секреты, жившие только файлами (токен
+    // `/metrics`, пароли прокси), получают запись в vault — файл остаётся
+    // материализацией. Идемпотентно, значения не логируются.
+    await bootstrapInstanceSecrets({
+      dataDir,
+      secrets: storageContext.secrets,
+      proxyProfileNames: proxyPasswordProfileNames(config.synth.proxy),
+      log: (message) => warning('SECRETS', message),
     });
   }
 

@@ -263,11 +263,13 @@ export interface EgressProxyStatus {
 
 /**
  * Источник пароля Basic-аутентификации прокси (значение **никогда** не отдаётся).
- * `env` — `SYNTH_PROXY_PASSWORD` (деплой, UI не может удалить); `file` —
- * `{dataDir}/secrets/proxy-password` (управляется через API); `none` — не задан.
+ * `env` — `SYNTH_PROXY_PASSWORD` (деплой, UI не может удалить); `vault` — запись
+ * единого слоя секретов (PROP-145, фаза 5c; файл при этом — лишь материализация);
+ * `file` — `{dataDir}/secrets/proxy-password` (legacy-материализация без записи в
+ * vault); `none` — не задан.
  */
 export interface ProxyPasswordStatus {
-  source: 'env' | 'file' | 'none';
+  source: 'env' | 'vault' | 'file' | 'none';
   set: boolean;
   /** `true` — пароль можно удалить через `DELETE /settings/proxy/password`. */
   removable: boolean;

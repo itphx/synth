@@ -1742,6 +1742,54 @@ export type {
   StartupSshKeysMigrationOptions,
   SSHKeyRepositoryWithSecretRef,
 } from './security/ssh-keys-migrate.js';
+// PROP-145 (фаза 5b): фасад vault для signing-секретов webhooks — материал живёт
+// в едином слое секретов (`kind: 'token'`, `webhook-<id>`), в записи подписки —
+// только `secretRef`. Экспортируется, потому что им пользуется и PG-драйвер
+// (через ленивый `loadCore()`): иначе правила разъехались бы по backend'ам.
+export {
+  createWebhookVaultSecret,
+  readWebhookVaultSecret,
+  updateWebhookVaultSecret,
+  removeWebhookVaultSecret,
+  findWebhookVaultSecret,
+  isWebhookSecretRef,
+  warnLegacyWebhook,
+  resetLegacyWebhookWarnings,
+  webhookSecretName,
+  webhookSecretDescription,
+  WEBHOOK_SECRET_CREATED_BY,
+  WEBHOOK_MIGRATION_CREATED_BY,
+} from './security/webhook-vault.js';
+export type {
+  CreateWebhookVaultSecretOptions,
+  UpdateWebhookVaultSecretOptions,
+} from './security/webhook-vault.js';
+// PROP-145 (фаза 5b): идемпотентная миграция signing-секретов webhooks в vault
+// (подписки без `secretRef` читаются прежним путём — перенос поведение не меняет).
+export {
+  migrateWebhookSecretsToVault,
+  applyStartupWebhookSecretsMigration,
+  countLegacyWebhooks,
+  isWebhookSecretRefWriter,
+} from './security/webhook-secrets-migrate.js';
+export type {
+  WebhookSecretsMigrationReport,
+  WebhookSecretsMigrationError,
+  MigrateWebhookSecretsToVaultOptions,
+  StartupWebhookSecretsMigrationOptions,
+  WebhookRepositoryWithSecretRef,
+} from './security/webhook-secrets-migrate.js';
+// PROP-145 (фаза 5c): инвентарь `{dataDir}/secrets` — покрыто vault / осознанное
+// исключение / должно переехать (чистая классификация по именам, без значений).
+export { classifySecretsFile, classifySecretsInventory } from './security/secrets-inventory.js';
+export type {
+  SecretsInventoryCode,
+  SecretsInventoryGroup,
+  SecretsInventoryInput,
+  SecretsInventoryItem,
+  SecretsInventoryLegacyHint,
+  SecretsInventoryResult,
+} from './security/secrets-inventory.js';
 // ADR-105 (Ф1): хранилище внешних доступов (OAuth-креды к коннекторам).
 export {
   ExternalCredentialStore,
@@ -3315,7 +3363,39 @@ export {
   writeMetricsToken,
   removeMetricsToken,
   MIN_METRICS_TOKEN_LENGTH,
+  // PROP-145 (фаза 5c): токен `/metrics` — в vault (env > vault > файл).
+  resolveMetricsTokenAsync,
+  getMetricsTokenStatusAsync,
+  materializeMetricsTokenFile,
+  metricsTokenDescriptor,
+  bootstrapMetricsToken,
 } from './metrics/index.js';
+// PROP-145 (фаза 5c): инстансные секреты «vault + материализация файла»
+// (токен `/metrics`, токен плагинов, пароли прокси).
+export {
+  readInstanceSecret,
+  inspectInstanceSecret,
+  writeInstanceSecret,
+  removeInstanceSecret,
+  findInstanceSecretMeta,
+  bootstrapInstanceSecret,
+  INSTANCE_SECRET_SCOPE_REF,
+  INSTANCE_SECRET_CREATED_BY,
+  INSTANCE_SECRET_KIND,
+} from './security/instance-secrets.js';
+export type {
+  InstanceSecretDescriptor,
+  InstanceSecretValue,
+  InstanceSecretStatus,
+  InstanceSecretBootstrapResult,
+} from './security/instance-secrets.js';
+// PROP-145 (фаза 5c): bootstrap инстансных секретов при старте (файл-материализация
+// → запись vault) — один шов для standalone-core и managed backend.
+export { bootstrapInstanceSecrets, proxyPasswordProfileNames } from './security/instance-secrets-bootstrap.js';
+export type {
+  BootstrapInstanceSecretsOptions,
+  BootstrapInstanceSecretsReport,
+} from './security/instance-secrets-bootstrap.js';
 export type {
   MetricLabels,
   MetricSnapshot,
