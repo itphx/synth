@@ -38,6 +38,7 @@ export type AuthorityMetricAction =
   | 'approve'
   | 'sign'
   | 'delegate'
+  | 'use'
   | 'other';
 
 /** Эффект решения в метрике (конечный набор). */
@@ -60,6 +61,8 @@ const ACTIONS: readonly string[] = [
   'approve',
   'sign',
   'delegate',
+  // PROP-145 (фаза 5d): действие над целью `secret` (`canUseSecret`).
+  'use',
 ];
 
 const EFFECTS: readonly string[] = ['allow', 'ask', 'deny'];

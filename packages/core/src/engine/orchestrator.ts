@@ -58,6 +58,7 @@ import type { McpManager } from './mcp/manager.js';
 import type { RemoteBackendClient } from '../remote/client.js';
 import type { McpRegistryRepository } from '../storage/ports/mcp-registry-repository.js';
 import type { VaultSecretRepository } from '../storage/ports/vault-secret-repository.js';
+import type { SecretUseAuthorityGate } from '../security/can-use-secret.js';
 import type { SecurityAuditRepository } from '../storage/ports/security-audit-repository.js';
 import type { DocumentRepository } from '../storage/ports/document-repository.js';
 import type { InstanceRuntimeMeta } from './instance/meta.js';
@@ -808,6 +809,13 @@ export interface OrchestratorOptions {
    */
   vaultSecrets?: VaultSecretRepository;
   /**
+   * PROP-145 (фаза 5d): сужающий слой Authority (ADR-106) для шва
+   * `canUseSecret` — используется кэшем значений обфускации и write-тулами
+   * MCP (то же правило, что у HTTP-границы). Не задан/слой выключен —
+   * решение остаётся базовым.
+   */
+  secretAuthority?: SecretUseAuthorityGate;
+  /**
    * PROP-145 (фаза 4b): порт журнала security-политик — авто-захват пишет в него
    * создание авто-секрета (`scope:'vault'`, `action:'create'`, `actor:'system:obfuscation'`).
    *
@@ -1481,6 +1489,8 @@ export class ChatOrchestrator {
   private readonly _mcpRegistry: McpRegistryRepository | null;
   /** PROP-145: порт секретов vault для write-тулов реестра MCP. */
   private readonly _vaultSecrets: VaultSecretRepository | null;
+  /** PROP-145 (фаза 5d): сужающий слой Authority для `canUseSecret`. */
+  private readonly _secretAuthority: SecretUseAuthorityGate | undefined;
   private readonly _getMcpNetworkPolicy: (() => Promise<McpNetworkPolicy | undefined>) | null;
   private readonly _instanceMeta: InstanceRuntimeMeta | null;
   private readonly _cancellationTokens = new Map<string, CancellationToken>();
@@ -2170,6 +2180,7 @@ export class ChatOrchestrator {
     this._getRemoteClient = options.getRemoteClient ?? null;
     this._mcpRegistry = options.mcpRegistry ?? null;
     this._vaultSecrets = options.vaultSecrets ?? null;
+    this._secretAuthority = options.secretAuthority;
     this._getMcpNetworkPolicy = options.getMcpNetworkPolicy ?? null;
     this._instanceMeta = options.instanceMeta ?? null;
     this._routerConfig = options.routerConfig ?? null;
@@ -2185,6 +2196,7 @@ export class ChatOrchestrator {
       ? new SecretValuesCache({
           secrets: options.vaultSecrets,
           instanceMode: options.instanceMeta?.mode,
+          ...(options.secretAuthority ? { authority: options.secretAuthority } : {}),
           loadProject: (projectId: string) =>
             this._projectStore ? this._projectStore.load(projectId) : Promise.resolve(null),
         })
@@ -8126,6 +8138,9 @@ export class ChatOrchestrator {
                   getRemoteClient: this._getRemoteClient ?? undefined,
                   mcpRegistry: this._mcpRegistry ?? undefined,
                   vaultSecrets: this._vaultSecrets ?? undefined,
+                  // PROP-145 (фаза 5d): сужающий слой Authority — тот же шов
+                  // `canUseSecret`, что у HTTP-границы и кэша значений.
+                  secretAuthority: this._secretAuthority ?? undefined,
                   // PROP-145 (шаг 4a): кэш значений vault — тулы восстанавливают
                   // плейсхолдеры-ссылки в точках потребления; без кэша — только
                   // прямое чтение порта (адаптер-резолвер в `tools/obfuscation`).

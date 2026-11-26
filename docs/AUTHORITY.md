@@ -34,8 +34,8 @@ permission-слоя.
 | Сущность | Смысл | Ключевые поля |
 |---|---|---|
 | `Principal` | от чьего имени исполняется ход | `kind: 'user'\|'agent'\|'service'\|'scheduler'\|'event'`, `id`, `roles[]` |
-| `Action` | доменный глагол | `id` (`read`/`write`/`execute`/`commit`/`publish`/`approve`/`sign`/`delegate`), `mutating`, `requires[]` |
-| `Target` | типизированный ресурс | `kind` (`project`/`path`/`session`/`mcp`/`external`/`workspace`/`outside`), `ref`, `scope?` |
+| `Action` | доменный глагол | `id` (`read`/`write`/`execute`/`commit`/`publish`/`approve`/`sign`/`delegate`/`use`), `mutating`, `requires[]` |
+| `Target` | типизированный ресурс | `kind` (`project`/`path`/`session`/`mcp`/`external`/`workspace`/`outside`/`secret`), `ref`, `scope?` |
 | `Grant` | разрешение «действие × цель» | `action`, `targetPattern` (`<вид>:<шаблон>`), `effect: 'allow'\|'ask'\|'deny'`, `constraints?` (`once`, `ttlMs`, `maxCount`, `requireConfirm`) |
 | `Role` | именованный набор грантов | `id`, `displayName?`, `domain`, `grants[]` |
 | `Ceiling` | верхняя граница активных прав | `grants[]`, `source: 'user'\|'session'\|'pack'\|'instance'` |
@@ -57,7 +57,7 @@ permission-слоя.
 
 `AUTHORITY_CORE_TARGET_KINDS` (`packages/shared/src/types/authority.ts`): `project`, `path`, `session`, `mcp`,
 `external`, `workspace`, `outside` (путь **вне** периметра — отдельный вид цели, к нему относятся
-правило `external_directory` и его fail-closed дефолт).
+правило `external_directory` и его fail-closed дефолт), `secret` (PROP-145: использование секрета vault).
 
 **Периметр цели (ADR-114).** `path` — путь внутри **рабочего каталога сессии или любого из
 `allowedRoots`** (`project.workspace` у сессии в git-worktree); `outside` — только вне обоих.
@@ -81,6 +81,7 @@ permission-слоя.
 | `session` | id сессии (план, todo, профиль, делегирование) | |
 | `external` | `host + path` | query-строка и userinfo URL не попадают в цель (там бывают секреты) |
 | `mcp` | `<server>/<tool>` | |
+| `secret` | `instance/<имя>` \| `project/<projectId>/<имя>` | цель — **имя** записи vault, не `secretId`; значения секрета в журнале/метриках нет; назначение (`purpose`: `mcp`/`provider`/`webhook`/`proxy`/`tls`/`obfuscation`) сужает грант через `constraints.purposes` |
 
 ## 3. Резолвер
 
@@ -112,6 +113,8 @@ permission-слоя.
 | ни одна ось не дала разрешающего гранта | `deny` | `no_grant` |
 | совпал `ask`-грант или `allow` c `requireConfirm` | `ask` | — |
 | иначе | `allow` | — |
+
+**Использование секрета (PROP-145).** Кроме `decide` (вызовы тулов) есть `decideTarget` — решение по цели, которая не выводится из вызова тула (сейчас единственный случай — `secret` × `use`). Порядок для секретов: **сначала базовые правила** (`canUseSecret`: скоуп, роль/право проекта, `hash`/срок), затем Authority как **сужающий** слой: базовый `deny` не переопределяется (`allow` в политике ничего не расширяет), `deny`/`ask` политики ужесточают. Потолок сессии к `secret` не применяется (использование секрета — не действие пользователя в workspace): сужение дают только гранты ролей и потолки инстанса. `ttlMs`/`maxCount` в грантах секретов пока не учитываются (у гранта нет счётчика применений в ядре) — учитывается `requireConfirm` и `constraints.purposes`.
 
 ### 3.3 Подтверждение
 

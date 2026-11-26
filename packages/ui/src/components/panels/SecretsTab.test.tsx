@@ -143,6 +143,18 @@ async function setInputValue(testId: string, value: string) {
   })
 }
 
+/** Выбор значения в выпадающем списке (фильтр по виду) — событие `change`. */
+async function setSelectValue(testId: string, value: string) {
+  const el = document.body.querySelector(`[data-testid="${testId}"]`) as HTMLSelectElement | null
+  expect(el, `список ${testId}`).toBeTruthy()
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!
+    setter.call(el, value)
+    el!.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await act(async () => {})
+}
+
 /** Контекст: активная сессия `s1` (её проект — `projectId`, `null` — без проекта). */
 function renderTab(projectId: string | null = 'p1'): Promise<HTMLElement> {
   useUIStore.setState({
@@ -348,5 +360,39 @@ describe('SecretsTab — секреты проекта (PROP-145)', () => {
 
     expect(container.querySelector('[data-testid="secrets-panel-add"]')).toBeTruthy()
     expect(container.querySelector('[data-testid="secrets-panel-readonly"]')).toBeNull()
+  })
+
+  /**
+   * PROP-145 (фаза 5e): вид записи — неизменяемый признак, поэтому фильтр
+   * чисто клиентский и сочетается с поиском (оба условия применяются вместе).
+   */
+  it('фильтр по виду отсеивает записи другого вида и сбрасывается', async () => {
+    server.projects.p1 = [meta(), meta({ id: 'sec_pem', name: 'proj-pem', kind: 'pem' })]
+    const container = await renderTab('p1')
+
+    expect(container.querySelector('[data-testid="secrets-panel-proj-token"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-panel-proj-pem"]')).toBeTruthy()
+
+    await setSelectValue('secrets-panel-kind-filter', 'pem')
+    expect(container.querySelector('[data-testid="secrets-panel-proj-pem"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-panel-proj-token"]')).toBeNull()
+
+    // Сброс возвращает весь список проекта.
+    await clickTestId('secrets-panel-filters-reset', container)
+    expect(container.querySelector('[data-testid="secrets-panel-proj-token"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-panel-proj-pem"]')).toBeTruthy()
+  })
+
+  it('фильтр по виду без совпадений — отдельный текст, а не «секретов нет»', async () => {
+    server.projects.p1 = [meta()]
+    const container = await renderTab('p1')
+
+    await setSelectValue('secrets-panel-kind-filter', 'hash')
+
+    expect(container.querySelector('[data-testid="secrets-panel-no-matches"]')!.textContent).toBe(
+      enDict['secrets.searchEmpty'],
+    )
+    // «Секретов нет» — другое состояние: список проекта не пуст.
+    expect(container.querySelector('[data-testid="secrets-panel-empty"]')).toBeNull()
   })
 })

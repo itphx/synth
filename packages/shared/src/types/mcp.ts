@@ -693,6 +693,26 @@ export function mcpSecretForbiddenMessage(reason: string): string {
   return `Использовать секрет нельзя (${reason}): нет права, срок истёк либо вид не подходит (PROP-145)`;
 }
 
+/**
+ * Текст отказа «Authority-слой запретил использование секрета» (PROP-145 фаза
+ * 5d, ADR-106). База разрешила, сужение дало `deny` — оператору нужно понять,
+ * что дело в политике полномочий, а не в правах на секрет.
+ */
+export function mcpSecretAuthorityDeniedMessage(): string {
+  return 'Authority-слой запретил использование секрета (authority_denied): '
+    + 'базовые права есть, но политика полномочий не разрешает это назначение (ADR-106/PROP-145)';
+}
+
+/**
+ * Текст отказа «требуется подтверждение» (PROP-145 фаза 5d): Authority вернул
+ * `ask`. Фактический UI-ask — отдельный шаг, сейчас это отказ с машинным кодом
+ * `authority_approval_required`.
+ */
+export function mcpSecretAuthorityApprovalRequiredMessage(): string {
+  return 'Использовать секрет сейчас нельзя: требуется подтверждение — Authority-слой вернул '
+    + 'ask (authority_approval_required, ADR-106/PROP-145)';
+}
+
 // --- PROP-145 (шаг 3a): `config.envSecrets` — переменные окружения из vault ---
 //
 // `config.env` stdio-сервера хранит **не-секретные** значения; секреты

@@ -140,6 +140,30 @@ export interface AuthorityDecideOptions {
    * сессии — на каждый вызов тула.
    */
   principalGrants?: readonly AuthorityGrant[];
+  /**
+   * Назначение использования (PROP-145, фаза 5d) для constraint `purposes`
+   * гранта: задан у гранта и не содержит назначение — грант к вызову **не
+   * применяется** (то же, что «нет гранта»: оси только сужают). Грант без
+   * `purposes` назначением не ограничен. Не задано — гранты с `purposes` не
+   * применяются (назначение неизвестно → fail-closed).
+   */
+  purpose?: string;
+}
+
+/**
+ * Применим ли грант к контексту вызова (сейчас — только constraint `purposes`).
+ *
+ * `ttlMs`/`maxCount`/`once` здесь **не** проверяются: механики счётчика
+ * применений гранта в ядре нет (она нужна только для подтверждений —
+ * `AuthorityResolver._consumed`). Отдельный счётчик для секретов не заводим:
+ * он разошёлся бы с моделью; когда общий счётчик появится — он встанет сюда
+ * и сразу покроет все цели.
+ */
+function grantMatchesContext(grant: AuthorityGrant, purpose: string | undefined): boolean {
+  const purposes = grant.constraints?.purposes;
+  if (!purposes || purposes.length === 0) return true;
+  if (purpose === undefined) return false;
+  return purposes.includes(purpose as (typeof purposes)[number]);
 }
 
 /**
@@ -254,7 +278,10 @@ export class AuthorityResolver {
       const matching = axis.grants.filter(
         (grant) =>
           grant.action === action &&
-          matchAuthorityTargetPattern(grant.targetPattern, target, altRefs),
+          matchAuthorityTargetPattern(grant.targetPattern, target, altRefs) &&
+          // PROP-145 (фаза 5d): constraint `purposes` — грант ограничен
+          // назначением использования секрета.
+          grantMatchesContext(grant, opts?.purpose),
       );
 
       const deny = matching.find((grant) => grant.effect === 'deny');

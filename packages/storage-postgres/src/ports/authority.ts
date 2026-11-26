@@ -11,7 +11,9 @@
  *   (`FileAuthorityPolicyStore`).
  * - `authority_decisions` — append-only журнал решений (таблица из миграции
  *   014; `seq bigserial` — порядок «свежие первыми», как у `security_audit`/
- *   `plugin_audit`).
+ *   `plugin_audit`). Контекст использования секрета (`secret_context jsonb`,
+ *   PROP-145 фаза 5d, миграция 046) — назначение и скоуп записи vault для
+ *   цели `secret`; **значения секрета в нём нет**.
  *
  * Политика и журнал — **отдельные** сущности: журнал фиксирует решения о
  * правах, политика — потолок инстанса (ADR-106 §«Инварианты модели», п. 8).
@@ -21,7 +23,11 @@
  */
 
 import type { AuthorityDecisionEntry, AuthorityPolicy } from '@itphx/synth-shared';
-import { authorityPolicySchema, nowISO } from '@itphx/synth-shared';
+import {
+  authorityDecisionSecretContextSchema,
+  authorityPolicySchema,
+  nowISO,
+} from '@itphx/synth-shared';
 import type {
   AuthorityDecisionJournal,
   AuthorityDecisionListOptions,
@@ -112,6 +118,8 @@ interface AuthorityDecisionRow extends Row {
   reason: string | null;
   mode: string | null;
   permission_effect: string | null;
+  /** PROP-145 (фаза 5d): `{purpose, scope, projectId?}` — без значения секрета. */
+  secret_context?: unknown;
 }
 
 function rowToDecision(row: AuthorityDecisionRow): AuthorityDecisionEntry {
@@ -130,6 +138,21 @@ function rowToDecision(row: AuthorityDecisionRow): AuthorityDecisionEntry {
   if (row.permission_effect !== null && row.permission_effect !== undefined) {
     entry.permissionEffect = row.permission_effect as AuthorityDecisionEntry['permissionEffect'];
   }
+  // PROP-145 (фаза 5d): контекст использования секрета есть только у решений
+  // по цели `secret`. Невалидный документ читается как «контекста нет»
+  // (fail-closed: колонка — метаданные разбора, решение уже записано) —
+  // паритет с чтением политики.
+  if (row.secret_context !== null && row.secret_context !== undefined) {
+    const parsed = authorityDecisionSecretContextSchema.safeParse(row.secret_context);
+    if (parsed.success) {
+      entry.secret = parsed.data;
+    } else {
+      console.warn(
+        '[PostgresAuthorityDecisionJournal] контекст секрета в записи журнала невалиден — пропущен: '
+        + parsed.error.issues.map((issue) => issue.path.join('.')).join('; '),
+      );
+    }
+  }
   return entry;
 }
 
@@ -144,8 +167,9 @@ class PostgresAuthorityDecisionJournal implements AuthorityDecisionJournal {
   async append(entry: AuthorityDecisionEntry): Promise<void> {
     await this._db().query(
       `INSERT INTO authority_decisions
-         (id, ts, principal, action, target, effect, source, reason, mode, permission_effect)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+         (id, ts, principal, action, target, effect, source, reason, mode, permission_effect,
+          secret_context)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb)`,
       [
         entry.id,
         entry.ts,
@@ -157,6 +181,9 @@ class PostgresAuthorityDecisionJournal implements AuthorityDecisionJournal {
         entry.reason ?? null,
         entry.mode ?? 'shadow',
         entry.permissionEffect ?? null,
+        // PROP-145 (фаза 5d): назначение и скоуп записи vault (без значения
+        // секрета) — NULL у остальных целей.
+        entry.secret ? jsonbLiteral(entry.secret) : null,
       ],
     );
   }

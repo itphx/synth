@@ -248,6 +248,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
         const project = await projectStore.load(projectId);
         return project ? projectAccess.canEditProjectContent(c as never, project, user.id) : false;
       },
+      // PROP-145 (фаза 5d): сужающий слой Authority (ADR-106) — тот же гейт, что
+      // у реестра MCP и тулов; слой выключен — поведение прежнее.
+      ...(deps.secretAuthority ? { authority: deps.secretAuthority } : {}),
     })));
 
   // PROP-054: точечные операции плана проекта (`/projects/:id/plan*`) —
@@ -1413,6 +1416,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     // PROP-145 (шаг 2a): порт секретов — право использовать секрет vault,
     // на который ссылается запись (`auth.kind: 'secret'`), проверяется на границе.
     secrets: deps.storageContext.secrets,
+    // PROP-145 (фаза 5d): сужающий слой Authority (ADR-106) — решение по цели
+    // `secret` может запретить/потребовать подтверждение поверх базового права.
+    ...(deps.secretAuthority ? { authority: deps.secretAuthority } : {}),
     // ADR-105 (Ф3): проектный доступ привязывает участник проекта с правом
     // изменения содержимого (OWNER/EDITOR + LEAD/ADMIN; VIEWER — нет).
     canEditProject: async (c, projectId) => {

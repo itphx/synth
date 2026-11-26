@@ -138,7 +138,29 @@ describe('PostgresAuthorityDecisionJournal', () => {
       null,
       'shadow',
       null,
+      // PROP-145 (фаза 5d): у цели `path` контекста секрета нет.
+      null,
     ]);
+  });
+
+  // PROP-145 (фаза 5d): цель `secret` несёт назначение и скоуп записи vault.
+  it('append: контекст секрета (`secret_context`) — назначение и скоуп, без значения', async () => {
+    const { deps, queries } = makeDeps([]);
+    const { authorityDecisions } = buildAuthorityPorts(deps);
+
+    await authorityDecisions!.append(decision({
+      action: 'use',
+      target: 'project/p1/gitverse-pat',
+      mode: 'enforced',
+      secret: { purpose: 'mcp', scope: 'project', projectId: 'p1' },
+    }));
+
+    expect(queries[0]!.text).toContain('secret_context');
+    expect(queries[0]!.text).toContain('$11::jsonb');
+    const stored = JSON.parse(queries[0]!.params[10] as string);
+    expect(stored).toEqual({ purpose: 'mcp', scope: 'project', projectId: 'p1' });
+    // Значения секрета в журнале нет — только назначение и скоуп.
+    expect(Object.keys(stored).sort()).toEqual(['projectId', 'purpose', 'scope']);
   });
 
   it('append: `permissionEffect` (shadow) сохраняется, режим enforced — без него', async () => {
@@ -197,6 +219,7 @@ describe('PostgresAuthorityDecisionJournal', () => {
         reason: null,
         mode: 'shadow',
         permission_effect: null,
+        secret_context: null,
       },
     ]);
     const { authorityDecisions } = buildAuthorityPorts(deps);
@@ -209,6 +232,54 @@ describe('PostgresAuthorityDecisionJournal', () => {
     expect(list[0]!.reason).toBeNull();
     expect(list[0]!.mode).toBe('shadow');
     expect(list[0]!.permissionEffect).toBeUndefined();
+    expect(list[0]!.secret).toBeUndefined();
+  });
+
+  it('list — `secret_context` разбирается в поле `secret` (PROP-145 фаза 5d)', async () => {
+    const { deps } = makeDeps([
+      {
+        id: 'ad_2',
+        ts: new Date('2026-01-01T00:00:00.000Z'),
+        principal: 'user:developer',
+        action: 'use',
+        target: 'instance/gitverse-pat',
+        effect: 'deny',
+        source: 'instance',
+        reason: 'explicit',
+        mode: 'enforced',
+        permission_effect: null,
+        secret_context: { purpose: 'mcp', scope: 'instance' },
+      },
+    ]);
+    const { authorityDecisions } = buildAuthorityPorts(deps);
+
+    const list = await authorityDecisions!.list();
+    expect(list[0]!.secret).toEqual({ purpose: 'mcp', scope: 'instance' });
+  });
+
+  it('list — невалидный `secret_context` не ломает чтение журнала (контекста нет)', async () => {
+    const { deps } = makeDeps([
+      {
+        id: 'ad_3',
+        ts: new Date('2026-01-01T00:00:00.000Z'),
+        principal: 'user:developer',
+        action: 'use',
+        target: 'instance/gitverse-pat',
+        effect: 'allow',
+        source: 'user',
+        reason: null,
+        mode: 'enforced',
+        permission_effect: null,
+        // Назначение вне объявленного набора — документ невалиден.
+        secret_context: { purpose: 'не-назначение', scope: 'instance' },
+      },
+    ]);
+    const { authorityDecisions } = buildAuthorityPorts(deps);
+
+    const list = await authorityDecisions!.list();
+    expect(list).toHaveLength(1);
+    expect(list[0]!.secret).toBeUndefined();
+    expect(list[0]!.target).toBe('instance/gitverse-pat');
   });
 
   it('clear — полная очистка журнала с числом удалённых записей', async () => {

@@ -117,6 +117,17 @@ export function SecretForm({
 
   const isOauth = values.kind === 'oauth2'
   const descriptionLength = values.description.trim().length
+  /**
+   * Подсказка по виду записи (PROP-145, фаза 5e): у `keypair`/`hash` есть
+   * особенности хранения, которые видны только в тексте — публичный ключ
+   * `keypair` живёт в метаданных, хеш необратим. Выводится под выбором вида.
+   */
+  const kindHint =
+    values.kind === 'keypair'
+      ? t('secrets.form.keypairHint')
+      : values.kind === 'hash'
+        ? t('secrets.form.hashNotice')
+        : undefined
 
   return (
     <div
@@ -193,6 +204,15 @@ export function SecretForm({
               ))}
             </select>
           </label>
+
+          {kindHint && (
+            <p
+              className="text-[0.6875rem] text-muted-foreground min-w-0 break-words"
+              data-testid={`${testIdPrefix}-kind-hint`}
+            >
+              {kindHint}
+            </p>
+          )}
 
           {/* Поля значения — по виду записи (PROP-145). */}
           <SecretValueFields

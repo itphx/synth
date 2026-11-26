@@ -428,6 +428,9 @@ export function mountStandaloneRoutes(
         return { userId: user?.id ?? LOCAL_USER_ID, roles: user?.roles ?? ['ADMIN'] };
       },
       canEditProject: async () => true,
+      // PROP-145 (фаза 5d): тот же сужающий гейт Authority, что у реестра MCP и
+      // тулов (слой выключен — гейта нет, поведение прежнее).
+      ...(deps.secretAuthority ? { authority: deps.secretAuthority } : {}),
     }),
     onProjectChanged: publishProjectChange,
     // ADR-071 §2.4 / ADR-126 §11: сид скоупа нового проекта (снимок дефолтов).
@@ -1208,6 +1211,10 @@ export function mountStandaloneRoutes(
       // PROP-145 (шаг 2a): порт секретов — право использовать секрет vault,
       // на который ссылается запись (`auth.kind: 'secret'`), проверяется на границе.
       secrets: deps.storageContext.secrets,
+      // PROP-145 (фаза 5d): сужающий слой Authority (ADR-106) — решение по
+      // цели `secret` может запретить/потребовать подтверждение поверх базового
+      // права; выключен — поведение не меняется.
+      ...(deps.secretAuthority ? { authority: deps.secretAuthority } : {}),
       // PROP-145 (шаг 3a): журнал `scope:'vault'`/`scope:'mcp'` — перенос
       // plaintext `config.env` в vault (`POST /registry/migrate-env`).
       ...(securityAudit ? { securityAudit } : {}),

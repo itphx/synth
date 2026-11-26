@@ -52,6 +52,11 @@ export const AUTHORITY_CORE_ACTIONS = [
   'approve',
   'sign',
   'delegate',
+  // PROP-145 (фаза 5d): «использовать секрет» — действие над целью `secret`.
+  // К тулам не относится: вызов идёт через шов `canUseSecret`, а не через
+  // permission-слой (тут нет текста команды и аргументов тула), поэтому в
+  // `TOOL_ACTIONS` его нет и быть не должно.
+  'use',
 ] as const;
 
 export type AuthorityCoreAction = (typeof AUTHORITY_CORE_ACTIONS)[number];

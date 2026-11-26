@@ -998,8 +998,19 @@ export type {
   SecretPurpose,
   SecretUseDenyCode,
   SecretUseDecision,
+  SecretUseAuthorityGate,
+  SecretAuthorityOutcome,
+  SecretAuthorityRequest,
   CanUseSecretInput,
 } from './security/can-use-secret.js';
+// PROP-145 (фаза 5d): Authority-слой как **сужающее** подкрепление шва
+// `canUseSecret` (действие `use` × цель `secret`). Гейт собирается в точках
+// сборки зависимостей (core/backend `app/deps.ts`) из уже существующего guard'а.
+export { createSecretAuthorityGate, SECRET_USE_ACTION } from './security/secret-authority.js';
+export type {
+  SecretAuthorityGateOptions,
+  SecretAuthorityGuardLike,
+} from './security/secret-authority.js';
 export {
   McpSecretError,
   buildSecretHeaders,

@@ -31,9 +31,11 @@ import {
   AUTHORITY_CORE_TARGET_KINDS,
   type AuthorityCeiling,
   type AuthorityDecisionEntry,
+  type AuthorityDecisionSecretContext,
   type AuthorityGrant,
   type AuthorityPolicy,
   type AuthorityPrincipal,
+  type AuthorityTarget,
   type AuthorityTurn,
   type PermissionConfig,
   type SessionParticipantRole,
@@ -89,6 +91,47 @@ interface TurnState {
 }
 
 /**
+ * Вход решения по цели, **не** выведенной из вызова тула (PROP-145, фаза 5d).
+ *
+ * Шов `canUseSecret` решает про ресурс vault, а не про тул: у него нет ни
+ * `toolName`, ни `params`, ни режима сессии. Поэтому цель и действие приходят
+ * готовыми, а не вычисляются `deriveAuthorityTarget`.
+ */
+export interface AuthorityTargetDecisionInput {
+  /** Действие (для секрета — `use`). */
+  action: string;
+  /** Цель решения. */
+  target: AuthorityTarget;
+  /** Дополнительные формы ссылки (сопоставление с шаблоном гранта). */
+  altRefs?: readonly string[];
+  /** Назначение использования — constraint `purposes` гранта. */
+  purpose?: string;
+  /** Принципал (по умолчанию — локальный пользователь без ролей). */
+  principal?: AuthorityPrincipal;
+  /** Сессия (для журнала/осей; не задана — решения не зависят от сессии). */
+  sessionId?: string;
+  /** Контекст секрета для журнала (назначение и скоуп; без значения). */
+  secret?: AuthorityDecisionSecretContext;
+  /**
+   * Решение базового правила шва (для shadow-записи, аналог
+   * `permissionEffect`): по нему видно расхождение «база разрешила —
+   * Authority сузила» или наоборот.
+   */
+  baseEffect?: 'allow' | 'ask' | 'deny';
+}
+
+/**
+ * Часть входа, нужная записи журнала (общая для вызова тула и готовой цели).
+ */
+interface AuthorityJournalInput {
+  principal?: AuthorityPrincipal;
+  /** Решение базового правила — пишется только в shadow-режиме. */
+  baseEffect?: 'allow' | 'ask' | 'deny';
+  /** Контекст использования секрета (PROP-145, фаза 5d). */
+  secret?: AuthorityDecisionSecretContext;
+}
+
+/**
  * Guard Authority-слоя: считает решения и (в enforced-режиме) применяет их.
  *
  * Экземпляр — **на инстанс**: состояние (использованные подтверждения) живёт
@@ -131,7 +174,13 @@ export class AuthorityGuard {
       // Ошибка слоя не влияет на решение прав.
       return undefined;
     }
-    this._enqueue(this._entry(computed, input, this.enforced ? 'enforced' : 'shadow'));
+    this._enqueue(
+      this._entry(
+        computed,
+        { ...(input.principal ? { principal: input.principal } : {}), baseEffect: input.decision.action },
+        this.enforced ? 'enforced' : 'shadow',
+      ),
+    );
     return {
       effect: computed.decision.effect,
       action: computed.action,
@@ -155,12 +204,99 @@ export class AuthorityGuard {
     } catch {
       return;
     }
-    this._enqueue(this._entry(computed, input, 'shadow'));
+    this._enqueue(
+      this._entry(
+        computed,
+        { ...(input.principal ? { principal: input.principal } : {}), baseEffect: input.decision.action },
+        'shadow',
+      ),
+    );
   };
 
   /** Дождаться завершения очереди записей (тесты/остановка инстанса). */
   async flush(): Promise<void> {
     await this._queue;
+  }
+
+  /**
+   * Решение по паре «действие × цель», цель которой пришла **готовой**
+   * (PROP-145, фаза 5d: шов `canUseSecret`).
+   *
+   * Отличается от `gate` только источником цели: потолок сессии (режим
+   * `plan`, роль `viewer`) здесь **не применяется** — использование секрета не
+   * является вызовом тула (MCP-коннектору нужен секрет и при подключении в
+   * `plan`-режиме, и для обфускации хода). База — «разрешено всё»: слой
+   * Authority — **сужающий** (ADR-106 §«Инварианты модели», п. 3), поэтому без
+   * политики решения остаются базовыми; сужение даёт явный `deny`/`ask` в
+   * политике инстанса (роли/потолки).
+   *
+   * Ошибка слоя/слой выключен → `undefined` (решение базового правила в силе),
+   * как у `gate`.
+   */
+  readonly decideTarget = (
+    input: AuthorityTargetDecisionInput,
+  ): AuthorityGateResult | undefined => {
+    if (!this._options.enabled) return undefined;
+    let computed: ComputedAuthorityDecision;
+    try {
+      computed = this._computeTarget(input);
+    } catch {
+      return undefined;
+    }
+    this._enqueue(
+      this._entry(
+        computed,
+        {
+          ...(input.principal ? { principal: input.principal } : {}),
+          ...(input.baseEffect ? { baseEffect: input.baseEffect } : {}),
+          ...(input.secret ? { secret: input.secret } : {}),
+        },
+        this.enforced ? 'enforced' : 'shadow',
+      ),
+    );
+    return {
+      effect: computed.decision.effect,
+      action: computed.action,
+      reason: computed.decision.reason,
+      source: computed.decision.source,
+      enforced: this.enforced,
+      requiresConfirm: computed.requiresConfirm,
+    };
+  };
+
+  /** Решение по готовой цели (без потолка сессии — см. `decideTarget`). */
+  private _computeTarget(input: AuthorityTargetDecisionInput): ComputedAuthorityDecision {
+    const principal: AuthorityPrincipal = input.principal ?? {
+      kind: 'user',
+      id: 'local',
+      roles: [],
+      groups: [],
+    };
+    const turn: AuthorityTurn = {
+      id: `turn:${input.sessionId ?? 'secret'}`,
+      sessionId: input.sessionId ?? 'secret',
+      principal,
+      // Потолок сессии **не** задаётся: использование секрета не является
+      // вызовом тула, и режим хода (`plan`/`viewer` → «только чтение») к нему
+      // не применяется (см. doc-comment `decideTarget`).
+      ceiling: [],
+      startedAt: new Date().toISOString(),
+    };
+    const resolver = new AuthorityResolver({ policy: this._options.policy ?? null });
+    const decision = resolver.decide(turn, input.action, input.target, input.altRefs, {
+      // База — «разрешено всё»: оси складываются конъюнкцией (пустая ось
+      // «пользователь» дала бы `deny('no_grant')` даже без политики), поэтому
+      // базовое право объявляется грантами, а сужение дают гранты ролей
+      // принципала и потолка инстанса — `deny`/`ask` в них сильнее базы.
+      principalGrants: this._allowAllCeilingGrants(false),
+      ...(input.purpose !== undefined ? { purpose: input.purpose } : {}),
+    });
+    return {
+      decision,
+      requiresConfirm: decision.effect === 'ask' && decision.source !== 'user',
+      action: input.action,
+      target: `${input.target.kind}:${input.target.ref}`,
+    };
   }
 
   /** Считает решение по паре «действие × цель». */
@@ -324,7 +460,7 @@ export class AuthorityGuard {
   /** Строит запись журнала решений. */
   private _entry(
     computed: ComputedAuthorityDecision,
-    input: AuthorityShadowInput,
+    input: AuthorityJournalInput,
     mode: 'shadow' | 'enforced',
   ): AuthorityDecisionEntry {
     const principal = input.principal ?? { kind: 'user' as const, id: 'local', roles: [] };
@@ -338,8 +474,10 @@ export class AuthorityGuard {
       source: computed.decision.source,
       reason: computed.decision.reason,
       mode,
-      // Решение permission-слоя — для разбора расхождений миграции (shadow).
-      ...(mode === 'shadow' ? { permissionEffect: input.decision.action } : {}),
+      // Решение базового правила — для разбора расхождений миграции (shadow).
+      ...(mode === 'shadow' && input.baseEffect ? { permissionEffect: input.baseEffect } : {}),
+      // PROP-145 (фаза 5d): назначение и скоуп записи vault — без значения.
+      ...(input.secret ? { secret: input.secret } : {}),
     };
   }
 

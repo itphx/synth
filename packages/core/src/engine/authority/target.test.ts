@@ -9,7 +9,9 @@ import { describe, expect, it } from 'vitest';
 
 import {
   deriveAuthorityTarget,
+  deriveSecretAuthorityTarget,
   resolveAuthorityPathTarget,
+  secretAuthorityTargetRef,
 } from './target.js';
 
 const WORKTREE = '/workspace/worktree';
@@ -128,5 +130,48 @@ describe('deriveAuthorityTarget — рабочая область по пери�
       sessionId: 's1',
     });
     expect(derived.target).toEqual({ kind: 'path', ref: 'src/a.ts' });
+  });
+});
+
+describe('deriveSecretAuthorityTarget — цель `secret` (PROP-145 фаза 5d)', () => {
+  it('instance-запись → `secret:instance/<имя>`', () => {
+    const derived = deriveSecretAuthorityTarget({ scope: 'instance', name: 'gitverse-pat' });
+    expect(derived.target).toEqual({ kind: 'secret', ref: 'instance/gitverse-pat' });
+    // id записи в сопоставление не подмешивается: грант «на имя» переживает
+    // пересоздание записи.
+    expect(derived.altRefs).toEqual([]);
+  });
+
+  it('project-запись → `secret:project/<projectId>/<имя>` (та же схема сегментов, что у пути)', () => {
+    const derived = deriveSecretAuthorityTarget({
+      scope: 'project',
+      projectId: 'p1',
+      name: 'deploy-token',
+    });
+    expect(derived.target).toEqual({ kind: 'secret', ref: 'project/p1/deploy-token' });
+  });
+
+  it('пустое имя → цели нет (fail-closed: вызывающий получает `deny(unknown)`)', () => {
+    expect(deriveSecretAuthorityTarget({ scope: 'instance', name: '   ' }).target).toBeUndefined();
+  });
+
+  it('project-запись без projectId → цели нет', () => {
+    expect(
+      deriveSecretAuthorityTarget({ scope: 'project', projectId: null, name: 'deploy-token' })
+        .target,
+    ).toBeUndefined();
+    expect(
+      deriveSecretAuthorityTarget({ scope: 'project', projectId: '  ', name: 'deploy-token' })
+        .target,
+    ).toBeUndefined();
+  });
+
+  it('ссылка нормализуется тримом имени — грант и журнал совпадают по форме', () => {
+    expect(secretAuthorityTargetRef({ scope: 'instance', name: '  gitverse-pat  ' })).toBe(
+      'instance/gitverse-pat',
+    );
+    expect(
+      secretAuthorityTargetRef({ scope: 'project', projectId: ' p1 ', name: 'deploy-token' }),
+    ).toBe('project/p1/deploy-token');
   });
 });

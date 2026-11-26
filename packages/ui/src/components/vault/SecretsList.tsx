@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { VaultSecretMeta, VaultSecretScopeRef } from '@itphx/synth-shared'
+import {
+  VAULT_SECRET_KINDS,
+  type VaultSecretKind,
+  type VaultSecretMeta,
+  type VaultSecretScopeRef,
+} from '@itphx/synth-shared'
 import { useI18n } from '@/lib/i18n'
 import {
   buildSecretCreateInput,
@@ -24,6 +29,18 @@ export function matchesSecretQuery(secret: VaultSecretMeta, query: string): bool
   if (needle === '') return true
   if (secret.name.toLowerCase().includes(needle)) return true
   return (secret.description ?? '').toLowerCase().includes(needle)
+}
+
+/**
+ * Фильтр по виду записи (PROP-145, фаза 5e): `all` — без отсева. Вид —
+ * неизменяемый признак записи, поэтому фильтр чисто клиентский и с поиском
+ * сочетается: оба условия применяются вместе.
+ */
+export type SecretsKindFilter = VaultSecretKind | 'all'
+
+/** Проходит ли запись через фильтр по виду (значения не участвуют). */
+export function matchesSecretKind(secret: VaultSecretMeta, kind: SecretsKindFilter): boolean {
+  return kind === 'all' || secret.kind === kind
 }
 
 export interface SecretsListProps {
@@ -73,6 +90,8 @@ export function SecretsList({
   const [formError, setFormError] = useState<string | null>(null)
   /** Поиск по имени и описанию (клиентский: список уже прочитан целиком). */
   const [query, setQuery] = useState('')
+  /** Фильтр по виду записи (PROP-145, фаза 5e) — рядом с поиском. */
+  const [kind, setKind] = useState<SecretsKindFilter>('all')
 
   // Ссылки потребителей: нужны и для показа, и для блокировки удаления.
   // Перечитываются при смене состава списка и после мутаций (`revision`).
@@ -117,9 +136,13 @@ export function SecretsList({
 
   const allItems = useMemo(() => items ?? [], [items])
   const visibleItems = useMemo(
-    () => allItems.filter((item) => matchesSecretQuery(item, query)),
-    [allItems, query],
+    () =>
+      allItems.filter(
+        (item) => matchesSecretQuery(item, query) && matchesSecretKind(item, kind),
+      ),
+    [allItems, query, kind],
   )
+  const filtersActive = query.trim() !== '' || kind !== 'all'
 
   return (
     <div className="space-y-2 min-w-0" data-testid={testIdPrefix}>
@@ -142,13 +165,50 @@ export function SecretsList({
       {/* Поиск — по имени и описанию (PROP-145, шаг 2с): поле есть всегда,
           когда есть что искать (иначе оно только загромождает пустой блок). */}
       {(allItems.length > 0 || query !== '') && (
-        <TextField
-          aria-label={t('secrets.search')}
-          placeholder={t('secrets.searchPlaceholder')}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          data-testid="secrets-search"
-        />
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end min-w-0">
+          <TextField
+            aria-label={t('secrets.search')}
+            placeholder={t('secrets.searchPlaceholder')}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            data-testid="secrets-search"
+            containerClassName="min-w-0 flex-1"
+          />
+          {/* Вид записи — второй клиентский фильтр (PROP-145, фаза 5e). */}
+          <label className="block shrink-0 space-y-1 min-w-0 sm:w-44">
+            <span className="block text-xs font-medium text-foreground">
+              {t('secrets.filter.kind')}
+            </span>
+            <select
+              value={kind}
+              onChange={(e) => setKind(e.target.value as SecretsKindFilter)}
+              aria-label={t('secrets.filter.kind')}
+              data-testid={`${testIdPrefix}-kind-filter`}
+              className="w-full min-w-0 rounded-lg border border-border bg-background px-3 py-1 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+            >
+              <option value="all">{t('secrets.filter.kindAll')}</option>
+              {VAULT_SECRET_KINDS.map((option) => (
+                <option key={option} value={option}>
+                  {t(`secrets.kind.${option}`)}
+                </option>
+              ))}
+            </select>
+          </label>
+          {filtersActive && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="shrink-0"
+              onClick={() => {
+                setQuery('')
+                setKind('all')
+              }}
+              data-testid={`${testIdPrefix}-filters-reset`}
+            >
+              {t('secrets.filter.reset')}
+            </Button>
+          )}
+        </div>
       )}
 
       {creating && canWrite && (

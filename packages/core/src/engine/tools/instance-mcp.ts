@@ -26,6 +26,8 @@ import {
   nowISO,
   ToolCapability,
   findRedactedMcpEnvKeys,
+  mcpSecretAuthorityApprovalRequiredMessage,
+  mcpSecretAuthorityDeniedMessage,
   mcpSecretForbiddenMessage,
   mcpSecretNotFoundMessage,
   resolveMcpSecretAuthRef,
@@ -200,9 +202,17 @@ async function checkRefAccess(
     {
       canEditProject: async (projectId: string) =>
         canEditEntryProject(extra, viewer, projectId),
+      // PROP-145 (фаза 5d): сужающий слой Authority (если включён).
+      ...(extra.secretAuthority ? { authority: extra.secretAuthority } : {}),
     },
   );
   if (decision.allowed) return null;
+  // PROP-145 (фаза 5d): решения Authority-слоя несут свои коды и тексты
+  // (база разрешила, сужение — нет).
+  if (decision.code === 'authority_denied') return mcpSecretAuthorityDeniedMessage();
+  if (decision.code === 'authority_approval_required') {
+    return mcpSecretAuthorityApprovalRequiredMessage();
+  }
   return mcpSecretForbiddenMessage(decision.code ?? 'no_grant');
 }
 

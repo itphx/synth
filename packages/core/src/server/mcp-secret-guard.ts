@@ -31,6 +31,8 @@ import {
   MCP_SECRET_KIND_UNSUPPORTED,
   MCP_SECRET_NOT_FOUND,
   MCP_SECRET_SCOPE_MISMATCH,
+  mcpSecretAuthorityApprovalRequiredMessage,
+  mcpSecretAuthorityDeniedMessage,
   mcpSecretForbiddenMessage,
   mcpSecretKindUnsupportedMessage,
   mcpSecretNotFoundMessage,
@@ -43,6 +45,7 @@ import {
   type SecretAccessDeps,
   type SecretConsumer,
   type SecretPrincipal,
+  type SecretUseAuthorityGate,
   type SecretUseDenyCode,
 } from '../security/can-use-secret.js';
 import type { VaultSecretRepository } from '../storage/ports/vault-secret-repository.js';
@@ -96,6 +99,11 @@ export interface McpSecretGuardOptions {
    * Не задан — проектный секрет использовать нельзя (fail-closed).
    */
   canEditProject?: (c: Context, projectId: string) => boolean | Promise<boolean>;
+  /**
+   * PROP-145 (фаза 5d): сужающий слой Authority-слоя (ADR-106).
+   * Не задан/слой выключен — решение остаётся базовым (`canUseSecret`).
+   */
+  authority?: SecretUseAuthorityGate;
   /** Сообщения об отказе. */
   messages?: Partial<McpSecretGuardMessages>;
 }
@@ -154,6 +162,13 @@ function violationMessage(
 ): string {
   if (reason === 'scope_mismatch') return messages.scopeMismatch(c);
   if (reason === 'hash_not_usable') return messages.unsupported(c, kind);
+  // PROP-145 (фаза 5d): свои тексты у решений Authority — оператору важно
+  // различать «нет права» и «политика не разрешает / нужно подтверждение».
+  if (reason === 'authority_denied') return mcpSecretAuthorityDeniedMessage();
+  if (reason === 'authority_approval_required') {
+    return mcpSecretAuthorityApprovalRequiredMessage();
+  }
+  // Машинный код разрешённой причины остаётся в `reason` ответа.
   return messages.forbidden(c, reason);
 }
 
@@ -176,6 +191,7 @@ export function createMcpSecretGuard(opts: McpSecretGuardOptions): McpSecretGuar
       if (!opts.canEditProject) return false;
       return !!(await opts.canEditProject(c, projectId));
     },
+    ...(opts.authority ? { authority: opts.authority } : {}),
   });
 
   /**

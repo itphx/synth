@@ -3,6 +3,7 @@ import { useI18n } from '@/lib/i18n'
 import { useAuthStore } from '@/stores/authStore'
 import { SECRETS_INSTANCE_KEY, useSecretsStore } from '@/stores/secretsStore'
 import { SecretsList } from '@/components/vault/SecretsList'
+import { SecretsInventory } from '@/components/vault/SecretsInventory'
 import { SecretsManagement } from '@/components/vault/SecretsManagement'
 import { SettingsPanel, SettingsSection } from '@/components/ui/settings'
 
@@ -14,7 +15,9 @@ const INSTANCE_SCOPE = { scope: 'instance', projectId: null } as const
  * модального окна** (решение владельца по дизайну UI).
  *
  * Сверху блок «Секреты инстанса» (список + инлайн-форма создания), под ним
- * блок «Управление» (`SecretsManagement`: счётчики vault, источник мастер-ключа,
+ * блок «Инвентарь» (PROP-145 фаза 5e: фильтры по виду/скоупу, сводка, строки
+ * «где используется» и предупреждение doctor `secrets-inventory`), ниже блок
+ * «Управление» (`SecretsManagement`: счётчики vault, источник мастер-ключа,
  * проверка doctor, plaintext-находки, ротация мастер-ключа с подтверждением).
  *
  * Гейт роли — каталог настроек (`lib/settings-catalog.ts`): раздел видят
@@ -57,6 +60,19 @@ export function SecretsSettings() {
           canWrite={isAdmin}
           emptyText={t('secrets.settings.instanceEmpty')}
           testIdPrefix="secrets-settings-instance"
+        />
+      </SettingsSection>
+
+      <SettingsSection
+        id="secrets-inventory"
+        title={t('secrets.inventory.title')}
+        description={t('secrets.inventory.settingsDescription')}
+      >
+        <SecretsInventory
+          instanceItems={items}
+          canReadDoctor={isAdmin}
+          revision={revision}
+          testIdPrefix="secrets-settings-inventory"
         />
       </SettingsSection>
 

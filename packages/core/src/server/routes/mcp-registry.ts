@@ -40,6 +40,8 @@ import type { SecurityAuditRepository } from '../../storage/ports/security-audit
 import { McpRegistryValidationError } from '../../storage/mcp-registry-store.js';
 import { createCredentialBindGuard } from '../credential-bind-guard.js';
 import { createMcpSecretGuard, type McpSecretViolation } from '../mcp-secret-guard.js';
+// PROP-145 (фаза 5d): сужающий слой Authority-слоя для решений `canUseSecret`.
+import type { SecretUseAuthorityGate } from '../../security/can-use-secret.js';
 // PROP-145 (шаг 3a): ссылки, уже лежащие в записи (`auth`/`envSecrets`) —
 // повторная проверка права того же секрета не требуется (общий шов с тулами).
 import { collectStoredSecretRefs } from '../../engine/mcp/secret-auth.js';
@@ -169,6 +171,12 @@ export interface McpRegistryRoutesOptions {
    * (fail-closed).
    */
   secrets?: VaultSecretRepository;
+  /**
+   * PROP-145 (фаза 5d): сужающий слой Authority-слоя (ADR-106) для решений
+   * `canUseSecret` по цели `secret`. Не задан/слой выключен — решение остаётся
+   * базовым.
+   */
+  authority?: SecretUseAuthorityGate;
   /**
    * PROP-145 (шаг 3a): журнал security-аудита для миграции plaintext
    * `config.env` в vault (`scope:'vault'` — созданный секрет, `scope:'mcp'` —
@@ -435,6 +443,7 @@ export function createMcpRegistryRoutes(
    */
   const checkSecretAccess = createMcpSecretGuard({
     ...(options.secrets ? { secrets: options.secrets } : {}),
+    ...(options.authority ? { authority: options.authority } : {}),
     registry,
     resolvePrincipal: (c) => {
       const user = currentUser(c);

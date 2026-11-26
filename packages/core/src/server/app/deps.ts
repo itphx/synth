@@ -214,6 +214,10 @@ import { assertInstanceDataNotTooNew } from '../../storage/instance-meta.js';
 // хранилища (иначе EACCES всплывает позже и неясно, где именно).
 import { assertDataDirWritable } from '../../storage/data-dir-check.js';
 import { AuthorityGuard } from '../../engine/authority/guard.js';
+// PROP-145 (фаза 5d): Authority-слой как **сужающее** подкрепление шва
+// `canUseSecret` — гейт собирается из того же guard'а (второго экземпляра слоя
+// не появляется).
+import { createSecretAuthorityGate } from '../../security/secret-authority.js';
 import {
   buildApprovalResponderProfile,
   createApprovalCoverageResolver,
@@ -1855,6 +1859,17 @@ export async function createStandaloneDeps(
       })
     : undefined;
 
+  // PROP-145 (фаза 5d): шов `canUseSecret` получает **сужающий** слой Authority.
+  // Гейт собирается из того же guard'а (один экземпляр слоя на инстанс) и
+  // действует только когда слой включён: `deny`/`ask` сужают базовое право
+  // использовать секрет, `allow` ничего не добавляет. Слой выключен
+  // (`authority.enabled: false`) — гейта нет, поведение прежнее; в shadow-режиме
+  // гейт пишет решение в журнал и возвращает `enforced: false` (права не
+  // меняются).
+  const secretAuthority = authorityGuard
+    ? createSecretAuthorityGate({ guard: authorityGuard })
+    : undefined;
+
   // ADR-106 Ф3: реестр подтверждений. Задаётся **только** в enforced-режиме
   // (слой Authority применяет решения): ответ на `permission_reply` принимает
   // лишь носитель покрывающего гранта. В shadow/выключенном режиме реестра
@@ -2014,6 +2029,9 @@ export async function createStandaloneDeps(
     // ADR-106 Ф1/Ф2: шов решения Authority-слоя (считает, журналит и —
     // в enforced-режиме — применяет решение).
     authorityGate: authorityGuard?.gate,
+    // PROP-145 (фаза 5d): тот же слой — сужающий гейт для решений
+    // `canUseSecret` в тулах и кэше значений обфускации.
+    ...(secretAuthority ? { secretAuthority } : {}),
     // ADR-106 Ф3: реестр подтверждений (привязка к ходу + носитель гранта).
     ...(approvalRegistry ? { approvalRegistry } : {}),
     // ADR-029: отдельное хранилище ожиданий подтверждения (ADR-096) —
@@ -3099,6 +3117,10 @@ export async function createStandaloneDeps(
     fallbackExecutionConfig: baseExecutionConfig,
     // ADR-106 Ф3: реестр подтверждений (enforced-режим Authority-слоя).
     approvalRegistry,
+    // PROP-145 (фаза 5d): сужающий гейт Authority для решений `canUseSecret` —
+    // HTTP-граница (реестр MCP, проектный скоуп) берёт его отсюда, чтобы слой
+    // не собирался второй раз.
+    secretAuthority,
     // ADR-096: контекст хранения инстанса — для операций, которым нужен
     // целиком (напр. портативный экспорт/импорт проекта, ADR-091).
     storageContext,

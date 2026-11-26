@@ -28,6 +28,14 @@ const mocks = vi.hoisted(() => ({
   getSecretsStatus: vi.fn(),
   rotateMasterKey: vi.fn(),
   notify: vi.fn(),
+  // PROP-145 (фаза 5e): источники блока «Инвентарь» — только чтение метаданных.
+  getProjects: vi.fn(),
+  listSshKeys: vi.fn(),
+  getProviders: vi.fn(),
+  getMcpRegistry: vi.fn(),
+  getWebhookSubscriptions: vi.fn(),
+  get: vi.fn(),
+  getDoctor: vi.fn(),
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
@@ -37,7 +45,7 @@ vi.mock('@/hooks/useNotification', () => ({
 
 import type { VaultSecretMeta } from '@itphx/synth-shared'
 import type { SecretCreateInput } from '@/lib/api/synthApi'
-import { I18nProvider, useI18nStore } from '@/lib/i18n'
+import { I18nProvider, formatMessage, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useAuthStore } from '@/stores/authStore'
@@ -67,7 +75,12 @@ function meta(overrides: Partial<VaultSecretMeta> = {}): VaultSecretMeta {
   }
 }
 
-const server = { instance: [] as VaultSecretMeta[], created: 0 }
+/** Серверное состояние теста: записи инстанса и проектов читаются раздельно. */
+const server = {
+  instance: [] as VaultSecretMeta[],
+  projects: {} as Record<string, VaultSecretMeta[]>,
+  created: 0,
+}
 
 function page(secrets: VaultSecretMeta[]) {
   return { secrets, total: secrets.length, offset: 0, limit: 100, next_offset: null }
@@ -100,6 +113,18 @@ async function setInputValue(testId: string, value: string) {
   })
 }
 
+/** Выбор значения в выпадающем списке (фильтры инвентаря) — событие `change`. */
+async function setSelectValue(testId: string, value: string) {
+  const el = document.body.querySelector(`[data-testid="${testId}"]`) as HTMLSelectElement | null
+  expect(el, `список ${testId}`).toBeTruthy()
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!
+    setter.call(el, value)
+    el!.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await act(async () => {})
+}
+
 async function renderSettings(): Promise<HTMLElement> {
   useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
   const container = document.createElement('div')
@@ -122,7 +147,25 @@ async function renderSettings(): Promise<HTMLElement> {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  server.instance = [meta()]
+  // Инстанс: токен и записи потребителей (их имена — конвенции ядра, по ним
+  // инвентарь отвечает «материал уже в vault»).
+  server.instance = [
+    meta(),
+    meta({ id: 'sec_key', name: 'openrouter-api-key' }),
+    meta({ id: 'sec_ssh', name: 'ssh-k1' }),
+    meta({ id: 'sec_wh', name: 'webhook-wh1' }),
+  ]
+  server.projects = {
+    p1: [
+      meta({
+        id: 'sec_p1',
+        name: 'proj-pem',
+        scope: 'project',
+        projectId: 'p1',
+        kind: 'pem',
+      }),
+    ],
+  }
   server.created = 0
 
   useSecretsStore.setState({
@@ -137,7 +180,11 @@ beforeEach(() => {
   })
   setUser(['ADMIN'])
 
-  mocks.listSecrets.mockImplementation(async () => page(server.instance))
+  // `listSecrets` — скоуп-зависимый: инстанс и проекты адресуются раздельно.
+  mocks.listSecrets.mockImplementation(
+    async (ref: { scope: string; projectId: string | null }) =>
+      page(ref.scope === 'instance' ? server.instance : (server.projects[ref.projectId ?? ''] ?? [])),
+  )
   mocks.getSecretRefs.mockResolvedValue([])
   mocks.getSecretsStatus.mockResolvedValue({
     counts: { instance: 1, projects: 2 },
@@ -157,6 +204,26 @@ beforeEach(() => {
     return created
   })
   mocks.rotateMasterKey.mockResolvedValue({ rotated: 3, skipped: 1 })
+
+  // --- источники инвентаря (PROP-145 фаза 5e) ---
+  mocks.getProjects.mockResolvedValue([{ id: 'p1', name: 'Alpha' }])
+  mocks.listSshKeys.mockResolvedValue([{ id: 'k1', name: 'deploy', usages: ['git'] }])
+  mocks.getProviders.mockResolvedValue({
+    providers: [{ name: 'openrouter' }],
+    default_provider: 'openrouter',
+  })
+  mocks.getMcpRegistry.mockResolvedValue({
+    entries: [{ name: 'registry-main', config: { auth: { kind: 'secret', secretId: 'sec_mcp' } } }],
+  })
+  mocks.getWebhookSubscriptions.mockResolvedValue({
+    subscriptions: [{ id: 'wh1', label: 'CI' }],
+  })
+  mocks.get.mockResolvedValue({ token: { configured: false, source: 'none' } })
+  // По умолчанию проверка doctor чиста: баннер не показывается.
+  mocks.getDoctor.mockResolvedValue({
+    ok: true,
+    checks: [{ id: 'secrets-inventory', status: 'ok', detail: '', hint: '' }],
+  })
 })
 
 afterEach(async () => {
@@ -343,5 +410,208 @@ describe('SecretsSettings — одна страница без вкладок (P
 
     // Описание записи тоже показывается карточкой (метаданные, не материал).
     expect(card.textContent).toContain('Токен публикаций')
+  })
+})
+
+/**
+ * PROP-145 (фаза 5e): блок «Инвентарь» раздела «Секреты».
+ *
+ * Контракт блока: он показывает **оба** скоупа (инстанс и доступные проекты),
+ * фильтрует их клиентски (вид/скоуп/«только авто»), считает сводку, перечисляет
+ * потребителей секретов («где используется») и показывает предупреждение doctor
+ * `secrets-inventory`. Значений секретов в блоке нет, а недоступный источник
+ * (роль/ошибка) деградирует блок, а не роняет его.
+ */
+describe('SecretsSettings — инвентарь секретов (PROP-145 фаза 5e)', () => {
+  const PREFIX = 'secrets-settings-inventory'
+  const q = (container: HTMLElement, testId: string) =>
+    container.querySelector(`[data-testid="${PREFIX}-${testId}"]`)
+  const text = (container: HTMLElement, testId: string) => q(container, testId)?.textContent ?? ''
+
+  it('блок рендерится: сводка, записи обоих скоупов и «где используется»', async () => {
+    const container = await renderSettings()
+
+    // Секция на странице — рядом с секретами инстанса и «Управлением».
+    expect(container.querySelector('[data-settings-section="secrets-inventory"]')).toBeTruthy()
+
+    // Сводка: всего/инстанс/проекты/авто — из уже прочитанных метаданных.
+    expect(text(container, 'summary')).toContain(
+      formatMessage(
+        enDict,
+        'secrets.inventory.summary',
+        { total: 5, instance: 4, project: 1, auto: 0 },
+        'en',
+      ),
+    )
+    // Разбивка по видам: четыре токена инстанса и один проектный pem.
+    expect(text(container, 'kind-token')).toContain('4')
+    expect(text(container, 'kind-pem')).toContain('1')
+
+    // Записи обоих скоупов: инстанс и проектная (подписана именем проекта).
+    expect(q(container, 'item-gitverse')).toBeTruthy()
+    const projectItem = q(container, 'item-proj-pem')!
+    expect(projectItem.textContent).toContain(
+      formatMessage(enDict, 'secrets.inventory.projectScope', { name: 'Alpha' }, 'en'),
+    )
+
+    // Потребители: покрытие выводится из имён/id записей, а не из значений.
+    const ssh = q(container, 'consumer-sshKey-sshKey:k1')!
+    expect(ssh.textContent).toContain('deploy')
+    expect(ssh.textContent).toContain(enDict['secrets.inventory.inVault'])
+    const mcp = q(container, 'consumer-mcp-mcp:registry-main')!
+    expect(mcp.textContent).toContain('registry-main')
+    // Ссылка MCP адресует запись `sec_mcp`, которой в vault нет.
+    expect(mcp.textContent).toContain(enDict['secrets.inventory.notInVault'])
+    expect(text(container, 'consumer-provider-provider:openrouter')).toContain('openrouter')
+    expect(text(container, 'consumer-webhook-webhook:wh1')).toContain('CI')
+
+    // Метрики: источник токена из `/settings/metrics` (значения нет).
+    expect(text(container, 'consumer-metrics-metrics')).toContain(
+      formatMessage(
+        enDict,
+        'secrets.inventory.tokenSourceLabel',
+        { source: enDict['secrets.inventory.tokenSource.none'] },
+        'en',
+      ),
+    )
+
+    // Все источники доступны — строки «не удалось прочитать» нет, warn нет.
+    expect(q(container, 'consumers-unavailable')).toBeNull()
+    expect(q(container, 'doctor-warn')).toBeNull()
+  })
+
+  it('фильтр по виду оставляет только записи выбранного вида', async () => {
+    const container = await renderSettings()
+
+    await setSelectValue(`${PREFIX}-filter-kind`, 'pem')
+
+    expect(q(container, 'item-proj-pem')).toBeTruthy()
+    expect(q(container, 'item-gitverse')).toBeNull()
+    expect(q(container, 'item-openrouter-api-key')).toBeNull()
+
+    // Сброс фильтров возвращает полный список.
+    await clickTestId(`${PREFIX}-filter-reset`)
+    expect(q(container, 'item-gitverse')).toBeTruthy()
+    expect(q(container, 'item-proj-pem')).toBeTruthy()
+  })
+
+  it('фильтр по скоупу разделяет инстанс и проектные записи', async () => {
+    const container = await renderSettings()
+
+    await setSelectValue(`${PREFIX}-filter-scope`, 'project')
+    expect(q(container, 'item-proj-pem')).toBeTruthy()
+    expect(q(container, 'item-gitverse')).toBeNull()
+
+    await setSelectValue(`${PREFIX}-filter-scope`, 'instance')
+    expect(q(container, 'item-gitverse')).toBeTruthy()
+    expect(q(container, 'item-proj-pem')).toBeNull()
+  })
+
+  it('«только авто» оставляет авто-захват; пустой результат — отдельный текст', async () => {
+    server.instance = [
+      meta(),
+      meta({ id: 'sec_auto', name: 'auto-1a2b3c4d', createdBy: 'system:obfuscation' }),
+    ]
+    const container = await renderSettings()
+
+    // Бейдж авто-записи виден сразу (это метаданные, не значение).
+    expect(q(container, 'item-auto-1a2b3c4d-auto')).toBeTruthy()
+
+    await clickTestId(`${PREFIX}-filter-auto`)
+    expect(q(container, 'item-auto-1a2b3c4d')).toBeTruthy()
+    expect(q(container, 'item-gitverse')).toBeNull()
+    expect(q(container, 'filter-empty')).toBeNull()
+
+    // Авто + вид, которого у авто-записи нет → пусто под фильтрами.
+    await setSelectValue(`${PREFIX}-filter-kind`, 'pem')
+    expect(q(container, 'filter-empty')!.textContent).toBe(enDict['secrets.inventory.filterEmpty'])
+    expect(q(container, 'items')).toBeNull()
+  })
+
+  it('предупреждение doctor `secrets-inventory` показывается с перечнем и подсказкой', async () => {
+    mocks.getDoctor.mockResolvedValue({
+      ok: true,
+      checks: [
+        {
+          id: 'secrets-inventory',
+          status: 'warn',
+          detail: 'secrets/metrics-token: plaintext',
+          hint: 'synth doctor --fix',
+        },
+      ],
+    })
+    const container = await renderSettings()
+
+    const banner = q(container, 'doctor-warn')!
+    expect(banner).toBeTruthy()
+    expect(banner.textContent).toContain(enDict['secrets.inventory.doctorWarnTitle'])
+    expect(text(container, 'doctor-warn-detail')).toBe('secrets/metrics-token: plaintext')
+    // Подсказка ядра в UI не показывается дословно — своя формулировка с `--fix`.
+    expect(banner.textContent).toContain(enDict['secrets.inventory.doctorWarnFix'])
+  })
+
+  it('LEAD не читает doctor: запроса нет и баннера нет', async () => {
+    // Роль без ADMIN: `/maintenance/doctor` ей недоступен, лишний запрос не шлём.
+    mocks.getDoctor.mockResolvedValue({
+      ok: true,
+      checks: [{ id: 'secrets-inventory', status: 'warn', detail: 'x', hint: 'y' }],
+    })
+    setUser(['LEAD'])
+    const container = await renderSettings()
+
+    expect(mocks.getDoctor).not.toHaveBeenCalled()
+    expect(q(container, 'doctor-warn')).toBeNull()
+    // Инвентарь при этом работает: потребители и записи инстанса на месте.
+    expect(q(container, 'consumer-mcp-mcp:registry-main')).toBeTruthy()
+  })
+
+  it('значений секретов в блоке нет — даже если сервер прислал их в ответе', async () => {
+    // Защита от «лишних полей»: инвентарь рисует только метаданные.
+    const leaked = { ...meta(), value: SECRET_VALUE } as unknown as VaultSecretMeta
+    mocks.listSecrets.mockImplementation(
+      async (ref: { scope: string; projectId: string | null }) =>
+        page(ref.scope === 'instance' ? [leaked] : (server.projects[ref.projectId ?? ''] ?? [])),
+    )
+    const container = await renderSettings()
+
+    const section = container.querySelector('[data-settings-section="secrets-inventory"]')!
+    expect(section.querySelector(`[data-testid="${PREFIX}-item-gitverse"]`)).toBeTruthy()
+    expect(section.innerHTML).not.toContain(SECRET_VALUE)
+    // Маски в инвентаре тоже нет: там только имена, виды и скоупы.
+    expect(section.innerHTML).not.toContain('mask:0123456789abcdef')
+    expect(container.innerHTML).not.toContain(SECRET_VALUE)
+  })
+
+  it('недоступный источник не роняет блок: MCP-реестр отказал', async () => {
+    mocks.getMcpRegistry.mockRejectedValue(new Error('403 forbidden'))
+    const container = await renderSettings()
+
+    // Блок жив: сводка и записи на месте.
+    expect(q(container, 'summary')).toBeTruthy()
+    expect(q(container, 'item-gitverse')).toBeTruthy()
+    // Недоступный источник честно перечислен, а остальные группы показаны.
+    expect(text(container, 'consumers-unavailable')).toContain(
+      formatMessage(
+        enDict,
+        'secrets.inventory.consumersUnavailable',
+        { sources: enDict['secrets.inventory.consumer.mcp'] },
+        'en',
+      ),
+    )
+    expect(q(container, 'consumer-mcp-registry-main')).toBeNull()
+    expect(q(container, 'consumer-sshKey-sshKey:k1')).toBeTruthy()
+  })
+
+  it('недоступные секреты инстанса: блок предупреждает и показывает проектные', async () => {
+    // Инстанс-список читает стор — ошибка оставляет `items` пустыми (null).
+    mocks.listSecrets.mockImplementation(async (ref: { scope: string; projectId: string | null }) => {
+      if (ref.scope === 'instance') throw new Error('403 forbidden')
+      return page(server.projects[ref.projectId ?? ''] ?? [])
+    })
+    const container = await renderSettings()
+
+    expect(text(container, 'instance-unavailable')).toBe(enDict['secrets.inventory.instanceUnavailable'])
+    expect(q(container, 'item-proj-pem')).toBeTruthy()
+    expect(q(container, 'item-gitverse')).toBeNull()
   })
 })

@@ -75,6 +75,14 @@ export const AUTHORITY_CORE_TARGET_KINDS = [
   // журнал решений и метрики не попадает (инвариант 25, ADR-094), а
   // сопоставление с шаблоном гранта идёт по `altRefs` (абсолютный путь).
   'outside',
+  // PROP-145 (фаза 5d): запись vault — ресурс, к которому применяется действие
+  // `use` («вправе ли этот потребитель использовать этот секрет»). Ссылка цели
+  // строится по **имени** записи в скоупе: `instance/<имя>` либо
+  // `project/<projectId>/<имя>`. Id записи (`sec_…`) в цель не попадает: цель —
+  // стабильное человекочитаемое имя в скоупе, а id живёт в модели vault и в
+  // аудите потребителя (смешивать два пространства имён в журнале нельзя —
+  // грант «на этот секрет» иначе зависел бы от пересоздания записи).
+  'secret',
 ] as const;
 export type AuthorityCoreTargetKind = (typeof AUTHORITY_CORE_TARGET_KINDS)[number];
 
@@ -155,9 +163,31 @@ export type AuthorityGrantEffect = (typeof AUTHORITY_GRANT_EFFECTS)[number];
 export const authorityGrantEffectSchema = z.enum(AUTHORITY_GRANT_EFFECTS);
 
 /**
+ * Назначения использования секрета vault (PROP-145): constraint `purposes`
+ * гранта цели `secret` ограничивает, **для чего** запись разрешена
+ * (`mcp` — коннектор, `provider` — ключ LLM-провайдера, `webhook` — подпись
+ * подписки, `proxy` — пароль прокси, `tls` — TLS-материал, `obfuscation` —
+ * маскирование в контексте). Грант без `purposes` назначением не ограничен.
+ */
+export const AUTHORITY_SECRET_PURPOSES = [
+  'mcp',
+  'provider',
+  'webhook',
+  'proxy',
+  'tls',
+  'obfuscation',
+] as const;
+export type AuthoritySecretPurpose = (typeof AUTHORITY_SECRET_PURPOSES)[number];
+export const authoritySecretPurposeSchema = z.enum(AUTHORITY_SECRET_PURPOSES);
+
+/**
  * Ограничения гранта (ADR-106 §«Модель»): `once` (одноразовость),
  * `ttlMs` (срок жизни), `maxCount` (лимит применений), `requireConfirm`
  * (требовать подтверждения даже при `allow`).
+ *
+ * PROP-145 (фаза 5d): `purposes` — назначения использования секрета; задан и не
+ * содержит назначение вызова — грант к этому вызову **не применяется** (то же,
+ * что «нет гранта»: оси только сужают).
  */
 export const authorityGrantConstraintsSchema = z
   .object({
@@ -169,6 +199,8 @@ export const authorityGrantConstraintsSchema = z
     maxCount: z.number().int().positive().max(1_000_000).optional(),
     /** Даже `allow` требует подтверждения носителем гранта. */
     requireConfirm: z.boolean().optional(),
+    /** Назначения использования секрета (цель `secret`), PROP-145 фаза 5d. */
+    purposes: z.array(authoritySecretPurposeSchema).min(1).max(16).optional(),
   })
   .strict();
 export type AuthorityGrantConstraints = z.infer<typeof authorityGrantConstraintsSchema>;
@@ -360,6 +392,28 @@ export type AuthorityPolicy = z.infer<typeof authorityPolicySchema>;
 // --- Запись журнала решений ---
 
 /**
+ * Контекст использования секрета в записи журнала (PROP-145, фаза 5d).
+ *
+ * Зачем отдельное поле, а не хвост `reason`: эти данные нужны для разбора
+ * решений по цели `secret` и не должны искажать семантику причины. **Значения
+ * секрета здесь нет и быть не может** — только назначение и скоуп; имя записи
+ * уже входит в `target` (`secret:<скоуп>/[<projectId>/]<имя>`).
+ */
+export const authorityDecisionSecretContextSchema = z
+  .object({
+    /** Назначение использования (`mcp`/`provider`/`webhook`/`proxy`/`tls`/`obfuscation`). */
+    purpose: authoritySecretPurposeSchema,
+    /** Скоуп записи vault. */
+    scope: z.enum(['instance', 'project']),
+    /** Проект записи (только для `scope: 'project'`). */
+    projectId: z.string().min(1).max(128).optional(),
+  })
+  .strict();
+export type AuthorityDecisionSecretContext = z.infer<
+  typeof authorityDecisionSecretContextSchema
+>;
+
+/**
  * Запись append-only журнала решений Authority-слоя (ADR-106 §«Инварианты
  * модели», п. 8): `principal`/`action`/`target`/`effect`/`source` — **без
  * секретов и без сырых путей** (путь нормализуется до относительного внутри
@@ -387,6 +441,12 @@ export const authorityDecisionEntrySchema = z
      * это дефект миграции»). В enforced-режиме поле отсутствует.
      */
     permissionEffect: z.enum(['allow', 'ask', 'deny']).optional(),
+    /**
+     * PROP-145 (фаза 5d): контекст использования секрета — назначение и скоуп
+     * записи vault (значения секрета нет). Есть только у решений по цели
+     * `secret`.
+     */
+    secret: authorityDecisionSecretContextSchema.optional(),
   })
   .strict();
 export type AuthorityDecisionEntry = z.infer<typeof authorityDecisionEntrySchema>;

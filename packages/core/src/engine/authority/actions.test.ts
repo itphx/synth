@@ -13,7 +13,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { authorityActionForTool, authorityTargetKindForTool } from './actions.js';
+import { AUTHORITY_CORE_ACTIONS, authorityActionForTool, authorityTargetKindForTool, isCoreAuthorityAction } from './actions.js';
+import { AUTHORITY_CORE_TARGET_KINDS, isCoreTargetKind } from '@itphx/synth-shared';
 import {
   PIPELINE_READ_TOOLS,
   PIPELINE_WRITE_TOOLS,
@@ -79,5 +80,25 @@ describe('Authority — маппинг тулов автоматизации (AD
   it('capability pipeline/schedule — фоллбак для плагинных тулов', () => {
     expect(authorityActionForTool('plugin_x_pipeline_tool', ['pipeline'])).toBe('write');
     expect(authorityActionForTool('plugin_x_schedule_tool', ['schedule'])).toBe('write');
+  });
+});
+
+describe('Authority — действие `use` и вид цели `secret` (PROP-145 фаза 5d)', () => {
+  it('`use` — действие ядра: секрет входит в модель как «действие × цель»', () => {
+    expect(AUTHORITY_CORE_ACTIONS).toContain('use');
+    expect(isCoreAuthorityAction('use')).toBe(true);
+  });
+
+  it('`use` не отображается на тулы: шов `canUseSecret`, а не permission-слой', () => {
+    // Ни один тул не проецируется в `use` — иначе решение по секрету зависело бы
+    // от текста команды/аргументов тула (цель обязана быть ресурсом).
+    expect(authorityActionForTool('use')).toBeUndefined();
+    // Неизвестный тул по-прежнему уходит в фоллбак capability, а не в `use`.
+    expect(authorityActionForTool('plugin_x_read', ['file_read'])).toBe('read');
+  });
+
+  it('`secret` — вид цели ядра (наследуется `_allowAllCeilingGrants`)', () => {
+    expect(AUTHORITY_CORE_TARGET_KINDS).toContain('secret');
+    expect(isCoreTargetKind('secret')).toBe(true);
   });
 });

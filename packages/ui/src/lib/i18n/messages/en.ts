@@ -6234,6 +6234,10 @@ export const dict = {
   'secrets.form.valueRequired': 'Enter the secret value',
   'secrets.form.valueHint': 'Write-only field: after saving only the mask is returned.',
   'secrets.form.hashHint': 'The value is hashed and cannot be shown',
+  'secrets.form.keypairHint':
+    'The public part of the key pair is stored as a parameter (not a secret), the private part lives in the vault and is never exposed.',
+  'secrets.form.hashNotice':
+    'A hash is irreversible: the value can be neither read nor shown after saving — only verification is available.',
   'secrets.form.header': 'Header',
   'secrets.form.headerHint': 'HTTP header used to send the token',
   'secrets.form.prefix': 'Prefix',
@@ -6272,6 +6276,14 @@ export const dict = {
   'secrets.search': 'Search secrets',
   'secrets.searchPlaceholder': 'Name or description',
   'secrets.searchEmpty': 'Nothing matches the query',
+  'secrets.filter.kind': 'Kind',
+  'secrets.filter.kindAll': 'All kinds',
+  'secrets.filter.scope': 'Scope',
+  'secrets.filter.scopeAll': 'All scopes',
+  'secrets.filter.scope.instance': 'Instance',
+  'secrets.filter.scope.project': 'Project',
+  'secrets.filter.auto': 'Auto-captured only',
+  'secrets.filter.reset': 'Reset filters',
   'secrets.form.error.headerInvalid':
     'The header must be an HTTP token name: letters, digits and !#$%&\'*+.^_`|~-',
   'secrets.form.error.loginRequired': 'Enter the login',
@@ -6347,6 +6359,43 @@ export const dict = {
   'secrets.settings.instanceEmpty': 'No instance secrets',
   'secrets.settings.manageTitle': 'Management',
   'secrets.settings.manageDescription': 'Storage state, doctor check and master key rotation.',
+  'secrets.inventory.title': 'Inventory',
+  'secrets.inventory.settingsDescription':
+    'Every vault record of both scopes: kind and scope filters, a summary and consumer links. Values are never shown — only names and whether the material is present.',
+  'secrets.inventory.summary':
+    'Records: {total}; instance — {instance}, projects — {project}; auto-captured — {auto}',
+  'secrets.inventory.projectScope': 'Project "{name}"',
+  'secrets.inventory.projectsLimited': 'Projects scanned: {shown} of {total}',
+  'secrets.inventory.instanceUnavailable':
+    'Instance secrets are not available to your role — only project records are shown',
+  'secrets.inventory.empty':
+    'The vault has no records: no secrets were created and auto-capture found nothing',
+  'secrets.inventory.filterEmpty':
+    'Nothing matches the filters — change the kind or scope, or clear "auto-captured only"',
+  'secrets.inventory.consumersTitle': 'Where it is used',
+  'secrets.inventory.consumersHint':
+    'Related instance resources: each row shows whether the material already lives in the vault. Values are never read.',
+  'secrets.inventory.consumersEmpty':
+    'No consumers: the secrets are not linked to MCP servers, keys, providers or subscriptions yet',
+  'secrets.inventory.consumersUnavailable':
+    'Failed to read the sources: {sources} — only what is available is shown',
+  'secrets.inventory.consumer.mcp': 'MCP servers',
+  'secrets.inventory.consumer.sshKey': 'SSH keys',
+  'secrets.inventory.consumer.provider': 'Providers',
+  'secrets.inventory.consumer.webhook': 'Webhooks',
+  'secrets.inventory.consumer.metrics': 'Metrics',
+  'secrets.inventory.consumer.plugin': 'Plugin',
+  'secrets.inventory.inVault': 'in vault',
+  'secrets.inventory.notInVault': 'not in vault',
+  'secrets.inventory.envRefs':
+    '{count, plural, one {# env var from the vault} other {# env vars from the vault}}',
+  'secrets.inventory.tokenSourceLabel': 'token source: {source}',
+  'secrets.inventory.tokenSource.env': 'environment variable',
+  'secrets.inventory.tokenSource.file': 'secrets/metrics-token file',
+  'secrets.inventory.tokenSource.none': 'not set',
+  'secrets.inventory.doctorWarnTitle': 'Doctor check: some secrets still live in files',
+  'secrets.inventory.doctorWarnFix':
+    'Move the listed secrets into the vault (synth doctor --fix) — the warning disappears once they are migrated.',
   'projectTab.secrets.title': 'Secrets',
   'projectTab.secrets.description': 'Project secrets open in the right panel: values are shown as a mask only.',
   'projectTab.secrets.open': 'Open the "Secrets" panel',

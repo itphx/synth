@@ -7014,6 +7014,12 @@ export const dict = {
   'secrets.form.valueRequired': 'Укажите значение секрета',
   'secrets.form.valueHint': 'Поле write-only: после сохранения наружу отдаётся только маска.',
   'secrets.form.hashHint': 'Значение хешируется, показать нельзя',
+  // PROP-145 (фаза 5e): подсказки по видам записи — особенности хранения
+  // видны только текстом (публичный ключ живёт в метаданных, хеш необратим).
+  'secrets.form.keypairHint':
+    'Публичная часть ключевой пары хранится как параметр (не секрет), приватная — в vault и наружу не отдаётся.',
+  'secrets.form.hashNotice':
+    'Хеш необратим: значение нельзя ни прочитать, ни показать после сохранения — доступна только проверка.',
   'secrets.form.header': 'Заголовок',
   'secrets.form.headerHint': 'Заголовок HTTP для передачи токена',
   'secrets.form.prefix': 'Префикс',
@@ -7052,6 +7058,15 @@ export const dict = {
   'secrets.search': 'Поиск по секретам',
   'secrets.searchPlaceholder': 'Имя или описание',
   'secrets.searchEmpty': 'По запросу ничего не найдено',
+  // PROP-145 (фаза 5e): клиентские фильтры списка и инвентаря (вид, скоуп, авто).
+  'secrets.filter.kind': 'Вид',
+  'secrets.filter.kindAll': 'Все виды',
+  'secrets.filter.scope': 'Скоуп',
+  'secrets.filter.scopeAll': 'Все скоупы',
+  'secrets.filter.scope.instance': 'Инстанс',
+  'secrets.filter.scope.project': 'Проект',
+  'secrets.filter.auto': 'Только авто',
+  'secrets.filter.reset': 'Сбросить фильтры',
   'secrets.form.error.headerInvalid':
     'Заголовок должен быть HTTP-именем токена: буквы, цифры и !#$%&\'*+.^_`|~-',
   'secrets.form.error.loginRequired': 'Укажите логин',
@@ -7128,6 +7143,44 @@ export const dict = {
   'secrets.settings.instanceEmpty': 'Секретов инстанса нет',
   'secrets.settings.manageTitle': 'Управление',
   'secrets.settings.manageDescription': 'Состояние хранилища, проверка doctor и ротация мастер-ключа.',
+  // PROP-145 (фаза 5e): инвентарь секретов — оба скоупа, сводка и потребители.
+  // Значений здесь нет: только имена, виды, скоупы и факт наличия материала.
+  'secrets.inventory.title': 'Инвентарь',
+  'secrets.inventory.settingsDescription':
+    'Все записи vault обоих скоупов: фильтры по виду и скоупу, сводка и связи с потребителями. Значения не показываются — только имена и наличие материала.',
+  'secrets.inventory.summary':
+    'Всего записей: {total}; инстанс — {instance}, проекты — {project}; авто-захват — {auto}',
+  'secrets.inventory.projectScope': 'Проект «{name}»',
+  'secrets.inventory.projectsLimited': 'Просканировано проектов: {shown} из {total}',
+  'secrets.inventory.instanceUnavailable':
+    'Секреты инстанса недоступны вашей роли — показаны только проектные записи',
+  'secrets.inventory.empty': 'В vault нет записей: секреты не заведены и авто-захват ничего не нашёл',
+  'secrets.inventory.filterEmpty':
+    'Под фильтры ничего не подходит — измените вид, скоуп или снимите «только авто»',
+  'secrets.inventory.consumersTitle': 'Где используется',
+  'secrets.inventory.consumersHint':
+    'Связанные ресурсы инстанса: у каждой строки видно, лежит ли материал уже в vault. Значения не читаются.',
+  'secrets.inventory.consumersEmpty':
+    'Потребителей нет: секреты ещё не связаны с MCP-серверами, ключами, провайдерами и подписками',
+  'secrets.inventory.consumersUnavailable':
+    'Не удалось прочитать источники: {sources} — показано только доступное',
+  'secrets.inventory.consumer.mcp': 'MCP-серверы',
+  'secrets.inventory.consumer.sshKey': 'SSH-ключи',
+  'secrets.inventory.consumer.provider': 'Провайдеры',
+  'secrets.inventory.consumer.webhook': 'Webhooks',
+  'secrets.inventory.consumer.metrics': 'Метрики',
+  'secrets.inventory.consumer.plugin': 'Плагин',
+  'secrets.inventory.inVault': 'в vault',
+  'secrets.inventory.notInVault': 'не в vault',
+  'secrets.inventory.envRefs':
+    '{count, plural, one {# переменная окружения из vault} few {# переменные окружения из vault} many {# переменных окружения из vault} other {# переменной окружения из vault}}',
+  'secrets.inventory.tokenSourceLabel': 'источник токена: {source}',
+  'secrets.inventory.tokenSource.env': 'переменная окружения',
+  'secrets.inventory.tokenSource.file': 'файл secrets/metrics-token',
+  'secrets.inventory.tokenSource.none': 'не задан',
+  'secrets.inventory.doctorWarnTitle': 'Проверка doctor: часть секретов ещё хранится в файлах',
+  'secrets.inventory.doctorWarnFix':
+    'Перенесите перечисленные секреты в vault (synth doctor --fix) — после переноса предупреждение исчезнет.',
   'projectTab.secrets.title': 'Секреты',
   'projectTab.secrets.description': 'Секреты проекта открываются в правой панели: значения показываются только маской.',
   'projectTab.secrets.open': 'Открыть панель «Секреты»',

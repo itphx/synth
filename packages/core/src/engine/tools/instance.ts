@@ -28,6 +28,7 @@ import type { SessionManager } from '../../sessions/manager.js';
 import type { ProjectStoreContract } from '../../storage/project-store.js';
 import type { McpRegistryRepository } from '../../storage/ports/mcp-registry-repository.js';
 import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
+import type { SecretUseAuthorityGate } from '../../security/can-use-secret.js';
 import type { McpManager } from '../mcp/manager.js';
 import type { AgentRegistry } from '../agents/registry.js';
 import type { InstanceRuntimeMeta } from '../instance/meta.js';
@@ -63,6 +64,11 @@ export interface InstanceToolsExtra extends PrincipalExtra {
    * Не задан — ссылка на секрет из тулов не создаётся (fail-closed).
    */
   vaultSecrets?: VaultSecretRepository;
+  /**
+   * PROP-145 (фаза 5d): сужающий слой Authority (ADR-106) для того же шва
+   * `canUseSecret`. Не задан/слой выключен — решение остаётся базовым.
+   */
+  secretAuthority?: SecretUseAuthorityGate;
   resolveMcpServers?: () => Promise<McpServerEffective[]>;
   /** Резолв эффективного MCP-скоупа для **произвольной** сессии (write-тулы). */
   resolveMcpServersFor?: (session: Session) => Promise<McpServerEffective[]>;

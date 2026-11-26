@@ -20,6 +20,9 @@
  *   пользовательская часть URL **не попадают** в цель (там могут быть
  *   секреты).
  * - `mcp:<server>/<tool>` — инструмент внешнего MCP-сервера.
+ * - `secret:<скоуп>/[<projectId>/]<имя>` — запись vault (PROP-145, фаза 5d);
+ *   выводится не из вызова тула, а из метаданных записи
+ *   (`deriveSecretAuthorityTarget`) — см. ниже.
  */
 import { createHash } from 'node:crypto';
 import { relative } from 'node:path';
@@ -135,6 +138,63 @@ export function resolveAuthorityPathTarget(
  */
 export function outsideTargetRef(absolutePath: string): string {
   return createHash('sha256').update(absolutePath).digest('hex').slice(0, 16);
+}
+
+/**
+ * Вывод цели `secret` (PROP-145, фаза 5d).
+ *
+ * Цель — **запись vault**, а не вызов тула, поэтому цель строится не из
+ * `toolName`/`params`, а из метаданных записи (`VaultSecretMeta`: значение в
+ * решении не участвует):
+ *
+ * - `secret:instance/<имя>` — инстансная запись;
+ * - `secret:project/<projectId>/<имя>` — проектная (та же схема сегментов, что
+ *   у пути: `*` не пересекает `/`, `**` пересекает).
+ *
+ * Почему имя, а не id: грант «этому коннектору можно этот PAT» должен
+ * переживать пересоздание записи (id меняется, имя — нет), а журнал не должен
+ * смешивать два пространства имён (id живёт в модели vault и в аудите
+ * потребителя, PROP-145 шаг 2a). Имя без id — не секрет: это адрес записи в
+ * скоупе (оно и так видно в UI «Секреты»).
+ *
+ * Пустое имя / пустой `projectId` проектной записи → цели нет (fail-closed:
+ * вызывающий получает `deny('unknown')`, как у неразрешённой цели тула).
+ */
+export interface SecretAuthorityTargetInput {
+  /** Скоуп записи vault. */
+  scope: 'instance' | 'project';
+  /** Проект записи (обязателен по смыслу для `scope: 'project'`). */
+  projectId?: string | null;
+  /** Имя записи в скоупе (не id). */
+  name: string;
+}
+
+/**
+ * Ссылка цели `secret` (часть после `secret:`): `<скоуп>/[<projectId>/]<имя>`.
+ *
+ * Единая точка нормализации: её же используют гранты (`secret:project/p1/*`)
+ * и журнал — иначе решение и запись разошлись бы по форме ссылки.
+ */
+export function secretAuthorityTargetRef(input: SecretAuthorityTargetInput): string | undefined {
+  const name = (input.name ?? '').trim();
+  if (name === '') return undefined;
+  if (input.scope === 'project') {
+    const projectId = (input.projectId ?? '').trim();
+    if (projectId === '') return undefined;
+    return `project/${projectId}/${name}`;
+  }
+  return `instance/${name}`;
+}
+
+/** Цель использования секрета (`secret:<скоуп>/[<projectId>/]<имя>`). */
+export function deriveSecretAuthorityTarget(
+  input: SecretAuthorityTargetInput,
+): DerivedAuthorityTarget {
+  const ref = secretAuthorityTargetRef(input);
+  if (ref === undefined) return { altRefs: [] };
+  // `altRefs` пусты: у цели нет второй формы ссылки — id записи в сопоставление
+  // не подмешивается (иначе грант «на имя» неожиданно совпал бы с id).
+  return { target: { kind: 'secret', ref }, altRefs: [] };
 }
 
 /**

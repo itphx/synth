@@ -171,6 +171,10 @@ import {
   createCommandPolicyMetrics,
   createCommandPolicyProvider,
   AuthorityGuard,
+  // PROP-145 (фаза 5d): Authority-слой как **сужающее** подкрепление шва
+  // `canUseSecret` (действие `use` × цель `secret`) — гейт собирается из того же
+  // guard'а, второго экземпляра слоя не появляется.
+  createSecretAuthorityGate,
   // ADR-106 Ф3: реестр подтверждений + покрытие (носитель покрывающего гранта).
   ApprovalRegistry,
   // Журнал решений по подтверждениям прав (`scope:'permission'`): шов записи.
@@ -1713,6 +1717,14 @@ export async function createBackendDeps(
       })
     : undefined;
 
+  // PROP-145 (фаза 5d): шов `canUseSecret` получает **сужающий** слой Authority.
+  // Гейт собирается из того же guard'а (один экземпляр слоя на инстанс):
+  // `deny`/`ask` сужают базовое право использовать секрет, `allow` не добавляет
+  // ничего; слой выключен — гейта нет, поведение прежнее.
+  const secretAuthority = authorityGuard
+    ? createSecretAuthorityGate({ guard: authorityGuard })
+    : undefined;
+
   // ADR-106 Ф3: реестр подтверждений. Задаётся **только** в enforced-режиме
   // (слой Authority применяет решения): ответ на `permission_reply` принимает
   // лишь носитель покрывающего гранта — не «кто видит сессию» (дыра
@@ -1873,6 +1885,9 @@ export async function createBackendDeps(
     // ADR-106 Ф1/Ф2: шов решения Authority-слоя (считает, журналит и —
     // в enforced-режиме — применяет решение).
     authorityGate: authorityGuard?.gate,
+    // PROP-145 (фаза 5d): тот же слой — сужающий гейт для решений
+    // `canUseSecret` в тулах и кэше значений обфускации.
+    ...(secretAuthority ? { secretAuthority } : {}),
     // ADR-106 Ф3: реестр подтверждений (привязка к ходу + носитель гранта).
     ...(approvalRegistry ? { approvalRegistry } : {}),
     // ADR-029: отдельное хранилище ожиданий подтверждения (ADR-096) —
@@ -2973,6 +2988,10 @@ export async function createBackendDeps(
     fallbackExecutionConfig: baseExecution,
     // ADR-106 Ф3: реестр подтверждений (enforced-режим Authority-слоя).
     approvalRegistry,
+    // PROP-145 (фаза 5d): сужающий гейт Authority для решений `canUseSecret` —
+    // HTTP-граница (реестр MCP, проектный скоуп) берёт его отсюда, чтобы слой
+    // не собирался второй раз.
+    secretAuthority,
     // ADR-096: контекст хранения инстанса — для операций, которым нужен
     // целиком (напр. портативный экспорт/импорт проекта, ADR-091).
     storageContext,

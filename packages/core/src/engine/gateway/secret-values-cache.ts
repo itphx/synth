@@ -36,7 +36,11 @@ import type {
   VaultSecretScopeRef,
 } from '@itphx/synth-shared';
 
-import { canUseSecret, type SecretPrincipal } from '../../security/can-use-secret.js';
+import {
+  canUseSecret,
+  type SecretPrincipal,
+  type SecretUseAuthorityGate,
+} from '../../security/can-use-secret.js';
 import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 import { canEditProject } from '../tools/project-access.js';
 import { warning } from '../../logger.js';
@@ -75,6 +79,12 @@ export interface SecretValuesCacheOptions {
   resolvePrincipal?: (session: Session) => SecretPrincipal | null;
   /** Режим инстанса — нужен только дефолтному принципалу (standalone → ADMIN). */
   instanceMode?: 'standalone' | 'managed' | 'hybrid';
+  /**
+   * PROP-145 (фаза 5d): сужающий слой Authority (ADR-106) — решение по цели
+   * `secret` может запретить/потребовать подтверждение поверх базового права.
+   * Не задан — решение остаётся базовым.
+   */
+  authority?: SecretUseAuthorityGate;
   /** TTL кэша, мс. */
   ttlMs?: number;
   /** Часы (тесты). */
@@ -120,6 +130,7 @@ export class SecretValuesCache implements SecretValueResolver {
   private readonly _loadProject?: (projectId: string) => Promise<Project | null>;
   private readonly _resolvePrincipal?: (session: Session) => SecretPrincipal | null;
   private readonly _instanceMode?: 'standalone' | 'managed' | 'hybrid';
+  private readonly _authority?: SecretUseAuthorityGate;
   private readonly _ttlMs: number;
   private readonly _now: () => number;
   private readonly _warn: (message: string) => void;
@@ -131,6 +142,7 @@ export class SecretValuesCache implements SecretValueResolver {
     this._loadProject = options.loadProject;
     this._resolvePrincipal = options.resolvePrincipal;
     this._instanceMode = options.instanceMode;
+    this._authority = options.authority;
     this._ttlMs = options.ttlMs ?? SECRET_VALUES_CACHE_TTL_MS;
     this._now = options.now ?? (() => Date.now());
     this._warn = options.onWarn ?? ((message: string) => warning('GATEWAY', message));
@@ -274,7 +286,10 @@ export class SecretValuesCache implements SecretValueResolver {
           secret: meta,
           purpose: 'obfuscation',
         },
-        { canEditProject: (projectId, userId) => this._canEditProject(projectId, userId) },
+        {
+          canEditProject: (projectId, userId) => this._canEditProject(projectId, userId),
+          ...(this._authority ? { authority: this._authority } : {}),
+        },
       );
       if (!decision.allowed) continue;
 
