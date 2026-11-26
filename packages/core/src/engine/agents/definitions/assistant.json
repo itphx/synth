@@ -32,7 +32,8 @@
     "instance",
     "agents",
     "sessions",
-    "diagnostics"
+    "diagnostics",
+    "secrets"
   ],
   "icon": "robot-3",
   "color": "--status-success",

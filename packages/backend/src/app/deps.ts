@@ -2031,6 +2031,17 @@ export async function createBackendDeps(
     // PROP-145 (шаг 2a): порт секретов — `synth_mcp_add`/`synth_mcp_update`
     // проверяют право использовать секрет vault (`auth.kind: 'secret'`).
     vaultSecrets: storageContext.secrets,
+    // ADR-151: тулы `synth_secret_*` — источники обратного индекса ссылок на
+    // записи vault: ровно те порты, что получает HTTP-фабрика
+    // `createSecretsRoutes` (реестр MCP, SSH-ключи, подписки webhooks, конфиги
+    // провайдеров, метаданные сессий).
+    secretRefs: {
+      mcpRegistry: mcpRegistryStore,
+      sshKeys: storageContext.sshKeys,
+      webhooks: storageContext.webhooks,
+      providers: providerStore,
+      sessions: sessionManager,
+    },
     // PROP-145 (фаза 4b): авто-захват задетектированных значений в vault пишет
     // атрибутированную запись журнала (`scope:'vault'`); в деградированном
     // режиме порт не передаётся (fail-closed, ADR-098 — как у diagnostics).

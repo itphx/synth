@@ -163,6 +163,7 @@ const iconMap: Record<string, React.ComponentType<{ className?: string; style?: 
   'code-s-slash': RiCodeSSlashLine,
   'command': RiCommandLine,
   'computer': RiComputerLine,
+  'copy': RiFileCopyLine,
   'corner-up-right': RiCornerUpRightLine,
   'cpu': RiCpuLine,
   'database-2': RiDatabase2Line,

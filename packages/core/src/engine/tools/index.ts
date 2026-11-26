@@ -96,6 +96,18 @@ import {
   synthSessionHistoryTool,
 } from './instance-diagnostics.js';
 export type { DiagnosticsDeps, DiagnosticsExtra } from './instance-diagnostics.js';
+// ADR-151: секреты vault из чата — метаданные/ссылки (чтение) и
+// create/update/rotate/delete (запись; значение — только на вход).
+import {
+  synthSecretListTool,
+  synthSecretGetTool,
+  synthSecretRefsTool,
+  synthSecretCreateTool,
+  synthSecretUpdateTool,
+  synthSecretRotateTool,
+  synthSecretDeleteTool,
+} from './instance-secrets.js';
+export type { InstanceSecretsExtra } from './instance-secrets.js';
 import { planEnterTool, planExitTool, planReadTool, planListTool, planWriteTool } from './plan.js';
 import {
   todoWriteTool, todoListTool, todoAddTool, todoUpdateTool, todoDeleteTool,
@@ -279,6 +291,14 @@ export const ALL_BUILTIN_TOOLS: ToolDefinition[] = [
   synthPermissionJournalTool,
   synthSessionPendingTool,
   synthSessionHistoryTool,
+  // ADR-151: секреты vault (метаданные и ссылки; значение наружу не отдаётся).
+  synthSecretListTool,
+  synthSecretGetTool,
+  synthSecretRefsTool,
+  synthSecretCreateTool,
+  synthSecretUpdateTool,
+  synthSecretRotateTool,
+  synthSecretDeleteTool,
   taskTool,
   skillTool,
   classifyConversationTool,

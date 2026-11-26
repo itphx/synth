@@ -474,6 +474,27 @@ describe('SecretsSettings — инвентарь секретов (PROP-145 фа
     expect(q(container, 'doctor-warn')).toBeNull()
   })
 
+  it('у каждой записи виден id (`sec_…`) — по нему секрет привязывают в API/тулах', async () => {
+    const container = await renderSettings()
+
+    // Идентификатор записи — компактно в строке записи, моно-шрифтом.
+    const id = container.querySelector('[data-testid="secrets-inventory-id-sec_i1"]')
+    expect(id).toBeTruthy()
+    expect(id!.textContent).toBe('sec_i1')
+    expect(id!.className).toContain('font-mono')
+
+    // Проектная запись — тоже со своим id.
+    expect(
+      container.querySelector('[data-testid="secrets-inventory-id-sec_p1"]')!.textContent,
+    ).toBe('sec_p1')
+
+    // id стоит в строке своей записи, а не отдельным блоком.
+    expect(q(container, 'item-gitverse')!.contains(id!)).toBe(true)
+
+    // Значение секрета рядом не появляется — только идентификатор.
+    expect(container.innerHTML).not.toContain(SECRET_VALUE)
+  })
+
   it('фильтр по виду оставляет только записи выбранного вида', async () => {
     const container = await renderSettings()
 

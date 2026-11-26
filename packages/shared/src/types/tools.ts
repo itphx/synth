@@ -169,6 +169,25 @@ export const ToolCapability = {
    * разрешена в plan-режиме: все четыре тула только читают.
    */
   DIAGNOSTICS: 'diagnostics',
+  /**
+   * Секреты vault (ADR-151): тулы `synth_secret_list`, `synth_secret_get`,
+   * `synth_secret_refs` (чтение метаданных и ссылок) и `synth_secret_create`/
+   * `synth_secret_update`/`synth_secret_rotate`/`synth_secret_delete` (мутации).
+   *
+   * Отдельная capability по той же причине, что `instance`/`agents`/`sessions`:
+   * vault — доменный ресурс инстанса/проекта (записи с материалом, ссылки
+   * потребителей, журнал), а не примитив ядра. Capability **не** привязана к
+   * рабочему каталогу проекта (`WORKSPACE_CAPABILITIES`) — секреты доступны и
+   * без workspace.
+   *
+   * **Значение секрета не возвращается ни одним тулом** (есть только `mask`):
+   * создание и ротация принимают значение **на вход**, чтение отдаёт
+   * метаданные. Доступ — как у HTTP-контура `createSecretsRoutes`: instance —
+   * `ADMIN`/`LEAD`/`AUDITOR` на чтение и `ADMIN` на запись, project — право
+   * чтения/редактирования проекта. В plan-режиме разрешены только чтения
+   * (`isPlanBlockedTool`, `permission/evaluator.ts`).
+   */
+  SECRETS: 'secrets',
 } as const;
 
 export type ToolCapability = (typeof ToolCapability)[keyof typeof ToolCapability];
@@ -236,6 +255,11 @@ export const TOOL_CAPABILITY_META: Record<string, { label: string; description: 
     label: 'Диагностика сессий',
     description:
       'synth_session_inspect, synth_permission_journal, synth_session_pending, synth_session_history (только чтение)',
+  },
+  [ToolCapability.SECRETS]: {
+    label: 'Секреты (vault)',
+    description:
+      'synth_secret_list, synth_secret_get, synth_secret_refs, synth_secret_create, synth_secret_update, synth_secret_rotate, synth_secret_delete (значение наружу не отдаётся)',
   },
 };
 

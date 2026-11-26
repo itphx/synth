@@ -1054,6 +1054,37 @@ export const SYSTEM_MESSAGES = {
     'History tail of session {id} (last {tail} of {total} messages):\n{json}',
   'diagnostics.history.empty': 'Session {id} has no messages yet.',
 
+  // --- Секреты vault из чата (ADR-151) ---
+  // Значение секрета не возвращается ни одним ключом: наружу идут метаданные
+  // (`VaultSecretMeta` с необратимой маской), ссылки и счётчики. Тексты ошибок
+  // несут машинный код (`FORBIDDEN`/`NOT_FOUND`/`SECRET_IN_USE`/…) и адрес
+  // записи — значения в них нет по конструкции.
+  'secrets.tool.deps_unavailable':
+    'Error: the vault secrets port is unavailable in this build ({tool})',
+  'secrets.forbidden':
+    'Error: FORBIDDEN — insufficient rights for a vault secret operation (scope: {scope})',
+  'secrets.not_found': 'Error: NOT_FOUND — secret {id} not found in scope {scope}',
+  'secrets.project_required':
+    'Error: PROJECT_REQUIRED — a project-scoped secret requires projectId',
+  'secrets.scope_mismatch':
+    'Error: SCOPE_MISMATCH — an instance-scoped secret does not accept projectId, a project secret requires it',
+  'secrets.duplicate_name': 'Error: CONFLICT — a secret named {name} already exists in this scope',
+  'secrets.in_use':
+    'Error: SECRET_IN_USE — secret {name} is still referenced: {refs}. Remove the references first, or pass force: true to delete it anyway.',
+  'secrets.invalid': 'Error: INVALID — the vault rejected the request: {error}',
+  'secrets.vault_unavailable':
+    'Error: VAULT_UNAVAILABLE — the vault operation failed ({code}): {error}',
+  'secrets.list': 'Vault secrets ({count} of {total}):\n{json}',
+  'secrets.list_empty': 'No vault secrets in the requested scope.',
+  'secrets.get': 'Vault secret {id}:\n{json}',
+  'secrets.refs': 'References of secret {id} ({count}):\n{json}',
+  'secrets.refs_empty': 'Secret {id} has no references — removing it is safe.',
+  'secrets.create.created':
+    'Secret {name} created ({id}, scope: {scope}). The value is stored encrypted and is never returned.',
+  'secrets.update.updated': 'Secret {name} updated ({id}). The value was not touched.',
+  'secrets.rotate.rotated': 'Secret {name} rotated ({id}, rotatedAt: {rotatedAt}).',
+  'secrets.delete.removed': 'Secret {name} removed ({id}).',
+
   // --- Интерактивные терминалы (PROP-132, Ф5) ---
   'terminal.tool.deps_unavailable':
     'Error: the terminal service is not available in this session',

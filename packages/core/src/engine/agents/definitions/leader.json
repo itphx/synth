@@ -31,7 +31,8 @@
     "instance",
     "agents",
     "sessions",
-    "diagnostics"
+    "diagnostics",
+    "secrets"
   ],
   "icon": "clipboard",
   "color": "--primary",

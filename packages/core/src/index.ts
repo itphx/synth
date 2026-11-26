@@ -388,6 +388,28 @@ export type { StoredDictionary, DictionaryLanguage } from './engine/router/index
 export type { RoutingRequest, RoutingDecision, ContentCategory, ClassifyRequest, ClassifyResult, QualityCheckInput, QualityCheckResult } from './engine/router/index.js';
 
 export { createToolRegistry, ToolRegistry } from './engine/tools/index.js';
+// ADR-151: агентские тулы секретов vault (`synth_secret_*`) — метаданные и
+// ссылки (чтение), create/update/rotate/delete (запись; значение — только на
+// вход, наружу не отдаётся). Экспорт — для сборок/тестов и внешних потребителей.
+export {
+  synthSecretListTool,
+  synthSecretGetTool,
+  synthSecretRefsTool,
+  synthSecretCreateTool,
+  synthSecretUpdateTool,
+  synthSecretRotateTool,
+  synthSecretDeleteTool,
+  secretTools,
+} from './engine/tools/instance-secrets.js';
+export type { InstanceSecretsExtra } from './engine/tools/instance-secrets.js';
+// ADR-151 / PROP-145: обратный индекс ссылок на запись vault и журнал мутаций —
+// общий шов HTTP-фабрики `createSecretsRoutes` и тулов `synth_secret_*`.
+export { collectVaultSecretRefs, describeVaultSecretRef } from './security/vault-refs-collect.js';
+export type {
+  VaultSecretRefSources,
+} from './security/vault-refs-collect.js';
+export { recordVaultAudit, vaultAuditSnapshot } from './security/vault-audit.js';
+export type { VaultAuditInput } from './security/vault-audit.js';
 export type { InstanceRuntimeMeta } from './engine/instance/meta.js';
 // Этап 1 roadmap 0.13 (блок 3): подсистема «вопрос пользователю» (`ask_user`) —
 // сервис (постановка/ожидание/ответ/отмена), retention-очистка и типизированные

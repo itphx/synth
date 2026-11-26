@@ -46,7 +46,7 @@ export interface SecretsInventoryProps {
  * - клиентские фильтры по виду/скоупу и «только авто» (по уже загруженным
  *   метаданным — серверную фильтрацию не дублируем);
  * - сводку: всего, по скоупам, авто-записей и разбивку по видам;
- * - список записей обоих скоупов (имя, вид, скоуп);
+ * - список записей обоих скоупов (имя, вид, скоуп, `id`);
  * - предупреждение doctor `secrets-inventory` (`warn`) с перечнем «должны
  *   переехать» и подсказкой `synth doctor --fix`.
  *
@@ -55,7 +55,7 @@ export interface SecretsInventoryProps {
  * рядом с записью, к которой относится, и не отрывается от неё отдельным блоком.
  *
  * **Значений секретов здесь нет ни в одном виде** — ни в разметке, ни в
- * подписях: только имена, виды и скоупы.
+ * подписях: только имена, виды, скоупы и `id` (публичный идентификатор записи).
  *
  * Деградация — норма: источник, недоступный роли или упавший, не роняет блок;
  * он показывает доступное и перечисляет, что прочитать не удалось.
@@ -274,6 +274,18 @@ export function SecretsInventory({
               <span className="min-w-0 break-words text-muted-foreground">
                 {scopeLabel(item.scope, item.projectId)}
               </span>
+              {/* ADR-151: id записи (`sec_…`) — публичный идентификатор: по нему
+                  секрет ссылается в API/тулах (`secretId`). Компактно, в строке
+                  записи; значения рядом нет и не может быть. */}
+              {item.id && (
+                <span
+                  className="min-w-0 break-all font-mono text-[0.6875rem] text-muted-foreground/80"
+                  title={t('secrets.meta.id')}
+                  data-testid={`secrets-inventory-id-${item.id}`}
+                >
+                  {item.id}
+                </span>
+              )}
               {isAutoCapturedSecret(item) && (
                 <span
                   className="shrink-0 rounded bg-status-warning/15 px-1.5 text-[0.625rem] text-status-warning"

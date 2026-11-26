@@ -3427,6 +3427,7 @@ export const dict = {
   'admin.agents.cap.agents': 'реестр агентов',
   'admin.agents.cap.sessions': 'сессии инстанса',
   'admin.agents.cap.diagnostics': 'диагностика сессий',
+  'admin.agents.cap.secrets': 'секреты vault',
 
   // Subagent fields
   'admin.agents.agentMode': 'Тип агента',
@@ -4168,6 +4169,33 @@ export const dict = {
   'diagnostics.history.summary':
     'Хвост истории сессии {id} (последние {tail} из {total} сообщений):\n{json}',
   'diagnostics.history.empty': 'В истории сессии {id} нет сообщений.',
+
+  // --- Секреты vault (ADR-151) ---
+  // Тулы `synth_secret_*`: значение секрета не возвращается ни одним ответом —
+  // только метаданные с маской, ссылки и счётчики. en-шаблоны — в
+  // `engine/system-messages.ts`.
+  'secrets.tool.deps_unavailable': 'Слой секретов (vault) недоступен в этой сборке ({tool})',
+  'secrets.forbidden':
+    'Недостаточно прав для операции с секретом vault (скоуп: {scope})',
+  'secrets.not_found': 'Секрет {id} не найден в скоупе {scope}',
+  'secrets.project_required': 'Для проектного секрета нужен projectId',
+  'secrets.scope_mismatch':
+    'Instance-секрет не привязан к проекту, проектный — требует projectId',
+  'secrets.duplicate_name': 'Секрет с именем {name} уже есть в этом скоупе',
+  'secrets.in_use':
+    'Секрет {name} используется: {refs}. Сначала уберите ссылки (тул synth_secret_refs) либо передайте force: true.',
+  'secrets.invalid': 'Слой секретов отклонил запрос: {error}',
+  'secrets.vault_unavailable': 'Операция с vault не выполнена ({code}): {error}',
+  'secrets.list': 'Секреты vault ({count} из {total}):\n{json}',
+  'secrets.list_empty': 'В запрошенном скоупе секретов нет.',
+  'secrets.get': 'Секрет vault {id}:\n{json}',
+  'secrets.refs': 'Ссылки на секрет {id} ({count}):\n{json}',
+  'secrets.refs_empty': 'Ссылок на секрет {id} нет — удаление безопасно.',
+  'secrets.create.created':
+    'Секрет {name} создан ({id}, скоуп: {scope}). Значение хранится зашифрованным и наружу не отдаётся.',
+  'secrets.update.updated': 'Секрет {name} обновлён ({id}). Значение не менялось.',
+  'secrets.rotate.rotated': 'Секрет {name} ротирован ({id}, rotatedAt: {rotatedAt}).',
+  'secrets.delete.removed': 'Секрет {name} удалён ({id}).',
 
   // --- Сабагент (task) ---
   'task.stopped_by_user': 'Задача остановлена пользователем',
@@ -7051,6 +7079,10 @@ export const dict = {
   'secrets.meta.createdBy': 'Создал',
   'secrets.meta.never': 'бессрочно',
   'secrets.meta.neverUsed': 'не использовался',
+  // ADR-151: публичный идентификатор записи (`sec_…`) — по нему секрет
+  // связывают с потребителем (`secretId` в реестре MCP и в тулах).
+  'secrets.meta.id': 'Идентификатор',
+  'secrets.meta.idCopied': 'Скопировано',
   // PROP-145 (фаза 4b): авто-секрет обфускации (создан без действия человека).
   'secrets.autoBadge': 'авто',
   'secrets.autoHint':

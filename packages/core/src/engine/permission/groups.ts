@@ -251,6 +251,29 @@ export const DIAGNOSTICS_TOOLS = [
 ];
 
 /**
+ * ADR-151: секреты vault из чата — `synth_secret_list`/`synth_secret_get`/
+ * `synth_secret_refs` (чтение метаданных и ссылок) и `synth_secret_create`/
+ * `synth_secret_update`/`synth_secret_rotate`/`synth_secret_delete` (мутации).
+ *
+ * Отдельная группа, как `instance`/`agents`/`sessions`: vault — доменный ресурс
+ * (записи с материалом + журнал), а не примитив ядра. Ключ группы совпадает
+ * со значением capability `secrets`, поэтому правило `permission.rules.secrets`
+ * работает и по именам встроенных тулов, и по capability плагинного тула.
+ *
+ * Чтения в plan-режиме **разрешены** (планирование часто требует знать, какие
+ * записи есть и кто на них ссылается), мутации — заблокированы
+ * (`isPlanBlockedTool`, `evaluator.ts`): план ничего не меняет.
+ */
+export const SECRETS_READ_TOOLS = ['synth_secret_list', 'synth_secret_get', 'synth_secret_refs'];
+export const SECRETS_WRITE_TOOLS = [
+  'synth_secret_create',
+  'synth_secret_update',
+  'synth_secret_rotate',
+  'synth_secret_delete',
+];
+export const SECRETS_TOOLS = [...SECRETS_READ_TOOLS, ...SECRETS_WRITE_TOOLS];
+
+/**
  * ADR-039: операционный список задач сессии (`session.todos`, не `project.plan`).
  *
  * Имена **уже** входят в `RUNTIME_TOOLS` — группа `runtime` продолжает их
@@ -361,6 +384,8 @@ export const PERMISSION_GROUPS: Record<string, string[]> = {
   // Диагностика сессии — только чтение (ключ совпадает с capability
   // `diagnostics`). Записи у группы нет: в plan-режиме разрешена целиком.
   diagnostics: DIAGNOSTICS_TOOLS,
+  // ADR-151: секреты vault (ключ совпадает с capability `secrets`).
+  secrets: SECRETS_TOOLS,
   // ADR-039: список задач сессии (ключ совпадает с capability `todo`).
   // Имена дублируются в `runtime` намеренно: тул принадлежит обеим группам.
   todo: TODO_TOOLS,
@@ -412,6 +437,9 @@ export const PERMISSION_GROUP_ORDER: string[] = [
   // ADR-092: сессии инстанса — замыкает порядок (набор имён не пересекается
   // с прочими группами).
   'sessions',
+  // ADR-151: секреты vault — перед `diagnostics` (набор имён не пересекается с
+  // прочими группами); `diagnostics` остаётся замыкающей группой порядка.
+  'secrets',
   // Диагностика сессии — в конце (набор имён не пересекается с прочими
   // группами), чтобы новая группа не сдвигала порядок проверки старых.
   'diagnostics',

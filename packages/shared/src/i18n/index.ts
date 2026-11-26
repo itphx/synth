@@ -783,6 +783,26 @@ export const ENGINE_MESSAGE_KEYS = [
   'diagnostics.pending.empty',
   'diagnostics.history.summary',
   'diagnostics.history.empty',
+  // ADR-151: секреты vault из чата (`synth_secret_*`). Значение секрета не
+  // возвращается ни одним ключом — только метаданные/маска/счётчики.
+  'secrets.tool.deps_unavailable',
+  'secrets.forbidden',
+  'secrets.not_found',
+  'secrets.project_required',
+  'secrets.scope_mismatch',
+  'secrets.duplicate_name',
+  'secrets.in_use',
+  'secrets.invalid',
+  'secrets.vault_unavailable',
+  'secrets.list',
+  'secrets.list_empty',
+  'secrets.get',
+  'secrets.refs',
+  'secrets.refs_empty',
+  'secrets.create.created',
+  'secrets.update.updated',
+  'secrets.rotate.rotated',
+  'secrets.delete.removed',
 ] as const;
 
 export type EngineMessageKey = (typeof ENGINE_MESSAGE_KEYS)[number];
@@ -1517,6 +1537,24 @@ export const ENGINE_MESSAGE_PARAMS: Record<EngineMessageKey, readonly string[]> 
   'diagnostics.pending.empty': [],
   'diagnostics.history.summary': ["id","json","tail","total"],
   'diagnostics.history.empty': ["id"],
+  'secrets.tool.deps_unavailable': ["tool"],
+  'secrets.forbidden': ["scope"],
+  'secrets.not_found': ["id","scope"],
+  'secrets.project_required': [],
+  'secrets.scope_mismatch': [],
+  'secrets.duplicate_name': ["name"],
+  'secrets.in_use': ["name","refs"],
+  'secrets.invalid': ["error"],
+  'secrets.vault_unavailable': ["code","error"],
+  'secrets.list': ["count","json","total"],
+  'secrets.list_empty': [],
+  'secrets.get': ["id","json"],
+  'secrets.refs': ["count","id","json"],
+  'secrets.refs_empty': ["id"],
+  'secrets.create.created': ["id","name","scope"],
+  'secrets.update.updated': ["id","name"],
+  'secrets.rotate.rotated': ["id","name","rotatedAt"],
+  'secrets.delete.removed': ["id","name"],
 };
 
 /** Достаёт имена {param}-плейсхолдеров из шаблона. Уникальные, в порядке появления. */

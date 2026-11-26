@@ -60,6 +60,8 @@ import type { McpManager } from './mcp/manager.js';
 import type { RemoteBackendClient } from '../remote/client.js';
 import type { McpRegistryRepository } from '../storage/ports/mcp-registry-repository.js';
 import type { VaultSecretRepository } from '../storage/ports/vault-secret-repository.js';
+// ADR-151: источники обратного индекса ссылок на записи vault (`synth_secret_refs`).
+import type { VaultSecretRefSources } from '../security/vault-refs-collect.js';
 import type { SecretUseAuthorityGate } from '../security/can-use-secret.js';
 import type { SecurityAuditRepository } from '../storage/ports/security-audit-repository.js';
 import type { DocumentRepository } from '../storage/ports/document-repository.js';
@@ -812,6 +814,15 @@ export interface OrchestratorOptions {
    */
   vaultSecrets?: VaultSecretRepository;
   /**
+   * ADR-151: источники обратного индекса ссылок на записи vault для тулов
+   * `synth_secret_refs`/`synth_secret_delete` — ровно те порты, что получает
+   * HTTP-фабрика `createSecretsRoutes` (реестр MCP, SSH-ключи, подписки
+   * webhooks, конфиги провайдеров, метаданные сессий). Не заданы — тул видит
+   * только ссылки по конвенции имени и `session`-ссылки из того, что есть
+   * (fail-closed по удалению: ошибка источника — отказ тула).
+   */
+  secretRefs?: VaultSecretRefSources;
+  /**
    * PROP-145 (фаза 5d): сужающий слой Authority (ADR-106) для шва
    * `canUseSecret` — используется кэшем значений обфускации и write-тулами
    * MCP (то же правило, что у HTTP-границы). Не задан/слой выключен —
@@ -1492,6 +1503,16 @@ export class ChatOrchestrator {
   private readonly _mcpRegistry: McpRegistryRepository | null;
   /** PROP-145: порт секретов vault для write-тулов реестра MCP. */
   private readonly _vaultSecrets: VaultSecretRepository | null;
+  /**
+   * ADR-151: источники обратного индекса ссылок на записи vault
+   * (`synth_secret_refs`/`synth_secret_delete`).
+   */
+  private readonly _secretRefs: VaultSecretRefSources | undefined;
+  /**
+   * PROP-145 (фаза 4b)/ADR-151: журнал безопасности (авто-захват обфускации и
+   * мутации vault из тулов `synth_secret_*`).
+   */
+  private readonly _securityAudit: SecurityAuditRepository | undefined;
   /** PROP-145 (фаза 5d): сужающий слой Authority для `canUseSecret`. */
   private readonly _secretAuthority: SecretUseAuthorityGate | undefined;
   private readonly _getMcpNetworkPolicy: (() => Promise<McpNetworkPolicy | undefined>) | null;
@@ -2183,6 +2204,8 @@ export class ChatOrchestrator {
     this._getRemoteClient = options.getRemoteClient ?? null;
     this._mcpRegistry = options.mcpRegistry ?? null;
     this._vaultSecrets = options.vaultSecrets ?? null;
+    this._secretRefs = options.secretRefs;
+    this._securityAudit = options.securityAudit;
     this._secretAuthority = options.secretAuthority;
     this._getMcpNetworkPolicy = options.getMcpNetworkPolicy ?? null;
     this._instanceMeta = options.instanceMeta ?? null;
@@ -8212,6 +8235,10 @@ export class ChatOrchestrator {
                   getRemoteClient: this._getRemoteClient ?? undefined,
                   mcpRegistry: this._mcpRegistry ?? undefined,
                   vaultSecrets: this._vaultSecrets ?? undefined,
+                  // ADR-151: тулы `synth_secret_*` — источники обратного индекса
+                  // ссылок и журнал безопасности (`scope:'vault'`).
+                  ...(this._secretRefs ? { secretRefs: this._secretRefs } : {}),
+                  ...(this._securityAudit ? { securityAudit: this._securityAudit } : {}),
                   // PROP-145 (фаза 5d): сужающий слой Authority — тот же шов
                   // `canUseSecret`, что у HTTP-границы и кэша значений.
                   secretAuthority: this._secretAuthority ?? undefined,

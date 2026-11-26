@@ -18,6 +18,13 @@ vi.hoisted(() => {
   }
 })
 
+// Тост копирования проверяем моком уведомлений (react-toastify в тесте не нужен).
+const mocks = vi.hoisted(() => ({ notify: vi.fn() }))
+
+vi.mock('@/hooks/useNotification', () => ({
+  useNotification: () => ({ notify: mocks.notify }),
+}))
+
 import type { VaultSecretMeta } from '@itphx/synth-shared'
 import type { VaultSecretRef } from '@/lib/api/synthApi'
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
@@ -99,6 +106,11 @@ async function renderCard(props: {
 
 beforeEach(() => {
   useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
+  vi.clearAllMocks()
+  Object.defineProperty(navigator, 'clipboard', {
+    value: { writeText: vi.fn().mockResolvedValue(undefined) },
+    configurable: true,
+  })
 })
 
 afterEach(async () => {
@@ -322,5 +334,109 @@ describe('SecretCard — бейдж авто-секрета (PROP-145 фаза 4
     const remove = query('secret-gitverse-delete') as HTMLButtonElement
     expect(remove).toBeTruthy()
     expect(remove.disabled).toBe(false)
+  })
+})
+
+/** Значение, которого в карточке быть не должно (в метаданных его и нет). */
+const SECRET_VALUE = 'super-secret-material-do-not-render'
+
+/**
+ * ADR-151: `id` записи (`sec_…`) — **публичный** идентификатор, а не материал.
+ *
+ * По нему секрет связывают с потребителем (`secretId` в реестре MCP и в
+ * аргументах тулов), поэтому он должен быть виден и копироваться с карточки —
+ * без похода в API и без раскрытия значения (рядом остаётся только маска).
+ */
+describe('SecretCard — идентификатор записи (ADR-151)', () => {
+  it('id показан моно-шрифтом, с подписью и своим data-testid', async () => {
+    await renderCard({ secret: meta({ id: 'sec_7f3a91' }) })
+
+    const id = query('secret-gitverse-id')
+    expect(id).toBeTruthy()
+    expect(id!.textContent).toBe('sec_7f3a91')
+    // Моно-шрифт: идентификатор читается посимвольно (его переписывают в API).
+    expect(id!.className).toContain('font-mono')
+    // Подпись поля — в той же строке, из словаря (ru/en паритет).
+    const row = id!.parentElement!
+    expect(row.textContent).toContain(enDict['secrets.meta.id'])
+    expect(row.textContent).toContain('sec_7f3a91')
+  })
+
+  it('кнопка копирования кладёт id в буфер и показывает тост', async () => {
+    await renderCard({ secret: meta({ id: 'sec_7f3a91' }) })
+
+    const button = query('secret-gitverse-id-copy') as HTMLButtonElement | null
+    expect(button).toBeTruthy()
+    // Подпись кнопки — действие + подпись поля; значения секрета в ней нет.
+    expect(button!.getAttribute('aria-label')).toBe(
+      `${enDict['common.copy']}: ${enDict['secrets.meta.id']}`,
+    )
+
+    await act(async () => {
+      button!.click()
+    })
+    await act(async () => {})
+
+    expect(vi.mocked(navigator.clipboard.writeText)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(navigator.clipboard.writeText).mock.calls[0]![0]).toBe('sec_7f3a91')
+    expect(mocks.notify).toHaveBeenCalledTimes(1)
+    expect(mocks.notify.mock.calls[0]![0]).toMatchObject({
+      text: enDict['secrets.meta.idCopied'],
+      type: 'success',
+      category: 'system',
+    })
+  })
+
+  it('значение секрета не попадает в DOM — только маска и id', async () => {
+    // Даже если ответ сервера принесёт материал лишними полями, карточка его не рисует.
+    const withMaterial = {
+      ...meta({ id: 'sec_7f3a91' }),
+      value: SECRET_VALUE,
+      material: SECRET_VALUE,
+    } as unknown as VaultSecretMeta
+    const container = await renderCard({ secret: withMaterial })
+
+    const html = container.innerHTML
+    expect(html).not.toContain(SECRET_VALUE)
+    // Единственная форма «значения» — маска; рядом с ней стоит id.
+    expect(container.textContent).toContain('mask:0123456789abcdef')
+    expect(container.textContent).toContain('sec_7f3a91')
+    // Подписи управления тоже не раскрывают ни значения, ни маски.
+    const copy = query('secret-gitverse-id-copy')!
+    expect(copy.getAttribute('aria-label')).not.toContain(SECRET_VALUE)
+    expect(copy.getAttribute('title')).not.toContain(SECRET_VALUE)
+    expect(copy.getAttribute('aria-label')).not.toContain('mask:0123456789abcdef')
+  })
+
+  it('без права записи id виден и копируется — это чтение, а не мутация', async () => {
+    await renderCard({ secret: meta({ id: 'sec_7f3a91' }), canWrite: false })
+
+    expect(query('secret-gitverse-id')!.textContent).toBe('sec_7f3a91')
+    expect(query('secret-gitverse-id-copy')).toBeTruthy()
+    // Действия-мутации по-прежнему скрыты.
+    expect(query('secret-gitverse-edit')).toBeNull()
+  })
+
+  it('запись без id (старый ответ сервера) — блока id нет, карточка жива', async () => {
+    await renderCard({ secret: meta({ id: '' }) })
+
+    expect(query('secret-gitverse-id')).toBeNull()
+    expect(query('secret-gitverse-id-copy')).toBeNull()
+    // Остальные метаданные на месте: пустой id не ломает карточку.
+    expect(query('secret-gitverse-mask')!.textContent).toContain('mask:0123456789abcdef')
+  })
+
+  it('ошибка буфера обмена не ломает карточку и не даёт тоста об успехе', async () => {
+    vi.mocked(navigator.clipboard.writeText).mockRejectedValueOnce(new Error('denied'))
+    await renderCard({ secret: meta({ id: 'sec_7f3a91' }) })
+
+    const button = query('secret-gitverse-id-copy')!
+    await act(async () => {
+      button.click()
+    })
+    await act(async () => {})
+
+    expect(mocks.notify).not.toHaveBeenCalled()
+    expect(query('secret-gitverse-id')!.textContent).toBe('sec_7f3a91')
   })
 })

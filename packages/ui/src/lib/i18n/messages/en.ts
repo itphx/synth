@@ -3405,6 +3405,7 @@ export const dict = {
   'admin.agents.cap.agents': 'agent registry',
   'admin.agents.cap.sessions': 'instance sessions',
   'admin.agents.cap.diagnostics': 'session diagnostics',
+  'admin.agents.cap.secrets': 'vault secrets',
 
   // Subagent fields
   'admin.agents.agentMode': 'Agent type',
@@ -6268,6 +6269,10 @@ export const dict = {
   'secrets.meta.createdBy': 'Created by',
   'secrets.meta.never': 'no expiry',
   'secrets.meta.neverUsed': 'never used',
+  // ADR-151: the public record identifier (`sec_…`) — consumers reference it
+  // (`secretId` in the MCP registry and in tools).
+  'secrets.meta.id': 'ID',
+  'secrets.meta.idCopied': 'Copied',
   // PROP-145 (phase 4b): auto-secret captured by obfuscation (no human action).
   'secrets.autoBadge': 'auto',
   'secrets.autoHint':

@@ -28,7 +28,8 @@
     "models",
     "todo",
     "instance",
-    "agents"
+    "agents",
+    "secrets"
   ],
   "icon": "shield-keyhole",
   "color": "--status-error",

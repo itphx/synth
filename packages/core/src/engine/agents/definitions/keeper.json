@@ -24,7 +24,8 @@
     "process",
     "schedule",
     "sessions",
-    "diagnostics"
+    "diagnostics",
+    "secrets"
   ],
   "icon": "tools",
   "color": "--syntax-function",

@@ -7,6 +7,7 @@ import { VAULT_AUTO_CAPTURE_CREATED_BY, type VaultSecretMeta } from '@itphx/synt
 import type { SecretPatchInput, VaultSecretRef } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
 import { formatDateTime } from '@/lib/formatDate'
+import { useNotification } from '@/hooks/useNotification'
 import {
   buildKindSpec,
   buildSecretValue,
@@ -42,9 +43,10 @@ export interface SecretCardProps {
 /**
  * PROP-145: карточка секрета.
  *
- * Показывает **только метаданные**: имя, вид, маску, срок, `rotated_at`,
- * `last_used_at` и создателя. Значение не выводится никогда — даже сразу после
- * создания или ротации (write-only): в DOM попадает лишь `mask`.
+ * Показывает **только метаданные**: имя, `id` (`sec_…`, публичный идентификатор
+ * для ссылок в API/тулах), вид, маску, срок, `rotated_at`, `last_used_at` и
+ * создателя. Значение не выводится никогда — даже сразу после создания или
+ * ротации (write-only): в DOM попадает лишь `mask`.
  *
  * Действия (`Метаданные`/`Ротировать`/`Удалить`) видны только при праве записи;
  * удаление используемого секрета заблокировано (ссылку держит потребитель,
@@ -60,6 +62,7 @@ export function SecretCard({
   testIdPrefix = 'secret',
 }: SecretCardProps) {
   const { t, locale } = useI18n()
+  const { notify } = useNotification()
   const [editing, setEditing] = useState(false)
   const [rotating, setRotating] = useState(false)
   const [rotateValues, setRotateValues] = useState<SecretFormValues>(() => secretFormValues(secret))
@@ -142,6 +145,25 @@ export function SecretCard({
       await onDelete()
       setConfirmDelete(false)
     })
+  }
+
+  /** Подпись кнопки копирования: действие + подпись поля, без значения секрета. */
+  const copyIdLabel = `${t('common.copy')}: ${t('secrets.meta.id')}`
+
+  /**
+   * `id` (`sec_…`) — публичный идентификатор записи: копируем только его и
+   * только по явному действию человека. Значение секрета не читается вовсе
+   * (его нет в метаданных, PROP-145), поэтому в буфер попасть не может.
+   */
+  const copyId = () => {
+    void navigator.clipboard
+      .writeText(secret.id)
+      .then(() => {
+        notify({ text: t('secrets.meta.idCopied'), type: 'success', category: 'system' })
+      })
+      // Буфер обмена недоступен (нет разрешения/не secure context) — карточка
+      // остаётся рабочей, id виден и переписывается вручную.
+      .catch(() => undefined)
   }
 
   return (
@@ -229,6 +251,33 @@ export function SecretCard({
         >
           {secret.description}
         </p>
+      )}
+
+      {/* Публичный идентификатор записи (ADR-151): по нему секрет привязывают
+          к потребителю (`secretId` реестра MCP и аргументов тулов), поэтому он
+          виден и копируется прямо с карточки. Значение рядом не показываем —
+          только маска ниже. Нет `id` (старый ответ) — блока нет. */}
+      {secret.id && (
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          <span className="text-[0.6875rem] text-muted-foreground">{t('secrets.meta.id')}:</span>
+          <span
+            className="min-w-0 break-all font-mono text-[0.6875rem] text-foreground"
+            data-testid={`${testIdPrefix}-${secret.name}-id`}
+          >
+            {secret.id}
+          </span>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-5 shrink-0"
+            onClick={copyId}
+            title={copyIdLabel}
+            aria-label={copyIdLabel}
+            data-testid={`${testIdPrefix}-${secret.name}-id-copy`}
+          >
+            <Icon name="copy" className="size-3" />
+          </Button>
+        </div>
       )}
 
       {/* Маска — единственная форма «значения» в UI (PROP-145). */}

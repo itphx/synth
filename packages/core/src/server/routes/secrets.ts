@@ -40,17 +40,12 @@ import {
   GlobalRole,
   VAULT_SECRET_KINDS,
   VAULT_SECRET_SCOPES,
-  generateId,
-  nowISO,
-  resolveMcpEnvSecretRefs,
-  resolveMcpSecretAuthRef,
   vaultSecretCreateSchema,
   vaultSecretRotateSchema,
   vaultSecretUpdateSchema,
 } from '@itphx/synth-shared';
 import type {
   SecurityAuditAction,
-  SecurityAuditEntry,
   VaultSecretKind,
   VaultSecretMeta,
   VaultSecretScopeRef,
@@ -78,62 +73,23 @@ import type {
 } from '../../storage/ports/webhook-repository.js';
 import type { JsonStoreLike } from '../../storage/json-store.js';
 import type { ProviderConfig } from '@itphx/synth-shared';
-// PROP-145 «Ссылки из потребителей»: обратный индекс по метаданным сессий и
-// конвенция имён паролей прокси живут в своих модулях — роут только собирает.
-import {
-  findSessionsReferencingSecret,
-  type SessionSecretRefSource,
-} from '../../security/vault-refs.js';
-import { proxyProfileNameFromSecretName } from '../../security/proxy-password.js';
+// PROP-145 «Ссылки из потребителей»: обратный индекс (все потребители записи) и
+// снимок метаданных для журнала — общий шов с агентскими тулами
+// `synth_secret_*`; правило живёт в одном модуле, а не копией в роуте и тулах.
+import { collectVaultSecretRefs } from '../../security/vault-refs-collect.js';
+import type { SessionSecretRefSource } from '../../security/vault-refs.js';
+import { recordVaultAudit, vaultAuditSnapshot } from '../../security/vault-audit.js';
 import { paginate, parseBoundedInt } from '../pagination.js';
-
-/** Имя инстансной записи vault с токеном `/metrics` (конвенция `metrics/token.ts`). */
-const METRICS_TOKEN_SECRET_NAME = 'metrics-token';
-
-/** Имя записи vault с токеном удалённых плагинов (`PLUGIN_TOKEN_FILE` в `engine/plugins/remote/process.ts`). */
-const PLUGIN_TOKEN_SECRET_NAME = 'plugin-token';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
 type Middleware = ReturnType<typeof createMiddleware>;
 
-/** Ссылка на секрет из потребителя (PROP-145 «Ссылки из потребителей»). */
-export interface VaultSecretRefInfo {
-  /**
-   * Вид потребителя записи vault: `mcp` (реестр MCP), `provider` (конфиг
-   * провайдера), `sshKey` (запись SSH-ключа), `webhook` (подписка вебхука),
-   * `metrics`/`plugin`/`proxy` (системные токены/пароли — по конвенции имени) и
-   * `session` (ссылки `obfuscationRefs`).
-   */
-  kind: VaultSecretRefKind;
-  /**
-   * Имя ресурса-потребителя: имя MCP-сервера, имя провайдера, имя SSH-ключа,
-   * имя записи для `metrics`/`plugin`.
-   */
-  name?: string;
-  /** Метка подписки webhooks (`kind: 'webhook'`). */
-  label?: string;
-  /** Имя профиля прокси (`kind: 'proxy'`). */
-  profile?: string;
-  /** Заголовок сессии (`kind: 'session'`; в UI сессии не перечисляются). */
-  title?: string;
-  /** Скоуп потребителя: `null` — instance-запись, иначе `projectId` (PROP-146). */
-  scopeId?: string | null;
-  /** Источник записи (`instance`/`project`). */
-  origin?: string;
-  /** id ресурса-потребителя (SSH-ключ, подписка webhook, сессия) — адрес, не секрет. */
-  id?: string;
-}
-
-/** Вид потребителя записи vault в обратном индексе ссылок. */
-export type VaultSecretRefKind =
-  | 'mcp'
-  | 'provider'
-  | 'sshKey'
-  | 'webhook'
-  | 'metrics'
-  | 'plugin'
-  | 'proxy'
-  | 'session';
+/**
+ * Ссылка на секрет из потребителя и её вид — реэкспорт общего шва
+ * (`security/vault-refs-collect.ts`): тот же сбор используют тулы
+ * `synth_secret_refs`/`synth_secret_delete`.
+ */
+export type { VaultSecretRefInfo, VaultSecretRefKind } from '../../security/vault-refs-collect.js';
 
 /** Итог ротации мастер-ключа в ответе роута (счётчики vault + точки хранения). */
 export interface RotateMasterKeyResponse extends RotateVaultSecretsKeyResult {
@@ -286,20 +242,9 @@ type ScopeParse =
 
 /**
  * Снимок метаданных для журнала (`before`/`after`): **без значения** и без
- * материала — только то, что видно в списке.
+ * материала. Реализация — общий шов `security/vault-audit.ts`.
  */
-function auditSnapshot(meta: VaultSecretMeta | null | undefined): unknown {
-  if (!meta) return null;
-  return {
-    id: meta.id,
-    name: meta.name,
-    scope: meta.scope,
-    projectId: meta.projectId,
-    kind: meta.kind,
-    ...(meta.description !== undefined ? { description: meta.description } : {}),
-    ...(meta.expiresAt !== undefined ? { expiresAt: meta.expiresAt } : {}),
-  };
-}
+const auditSnapshot = vaultAuditSnapshot;
 
 /**
  * PROP-145 (шаг 2b): HTTP-контур секретов vault.
@@ -423,185 +368,32 @@ export function createSecretsRoutes(
     before: unknown,
     after: unknown,
   ): Promise<void> => {
-    const sink = options.securityAudit;
-    if (!sink) return;
-    const entry: SecurityAuditEntry = {
-      id: `sa_${generateId()}`,
-      ts: nowISO(),
+    await recordVaultAudit(options.securityAudit, {
       actor: resolveActor(c),
-      scope: 'vault',
       action,
-      source: 'runtime',
       before,
       after,
-      version: 1,
-    };
-    try {
-      await sink.append(entry);
-    } catch (err) {
-      // Аудит — best-effort: ошибка журнала не отменяет уже выполненную мутацию.
-      console.warn(
-        `[secrets] аудит не записан: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
+    });
   };
 
   /**
    * Ссылки на секрет (PROP-145 «Ссылки из потребителей») — **все** потребители.
    *
-   * Источники (каждый — только метаданные, значения не читаются):
-   * - `mcp` — реестр MCP (`config.auth.kind:'secret'` и `config.envSecrets`);
-   * - `provider` — конфиг провайдера (`ProviderConfig.apiKeyRef.secretId`);
-   * - `sshKey` — сырые записи ключей (`SSHKey.secretRef.secretId`);
-   * - `webhook` — раскладка секретов подписок (`secretRef.secretId`);
-   * - `metrics`/`plugin`/`proxy` — по конвенции имени инстансной записи
-   *   (`metrics-token`, `plugin-token`, `proxy-password`/`proxy-<name>-password`);
-   * - `session` — ссылки `obfuscationRefs` из лёгких метаданных сессий.
-   *
-   * Ошибки источника **не глотаются**: «ссылок нет» разрешило бы удалить
-   * используемый секрет (fail-closed — как у MCP раньше).
+   * Реализация — общий шов `security/vault-refs-collect.ts` (`mcp`, `provider`,
+   * `sshKey`, `webhook`, системные записи по имени, `session`): тот же сбор
+   * используют агентские тулы `synth_secret_refs`/`synth_secret_delete`, поэтому
+   * правило не дублируется. Источники читают только метаданные, ошибки не
+   * глотаются (fail-closed: «ссылок нет» разрешило бы удалить используемый
+   * секрет).
    */
-  const collectRefs = async (meta: VaultSecretMeta): Promise<VaultSecretRefInfo[]> => {
-    const refs: VaultSecretRefInfo[] = [
-      ...(await collectMcpRefs(meta)),
-      ...(await collectProviderRefs(meta)),
-      ...(await collectSshKeyRefs(meta)),
-      ...(await collectWebhookRefs(meta)),
-      ...collectInstanceNameRefs(meta),
-      ...(await collectSessionRefs(meta)),
-    ];
-    return refs;
-  };
-
-  /**
-   * Ссылки из реестра MCP: `config.auth.kind === 'secret'` (секрет подставляется
-   * в заголовки) либо `config.envSecrets` (переменная окружения stdio-сервера).
-   * Скоуп потребителя и записи должны совпасть (PROP-145, решение 3).
-   */
-  const collectMcpRefs = async (meta: VaultSecretMeta): Promise<VaultSecretRefInfo[]> => {
-    if (!options.mcpRegistry) return [];
-    const entries = await options.mcpRegistry.list();
-    const refs: VaultSecretRefInfo[] = [];
-    for (const entry of entries) {
-      const authRef = entry.config.auth?.kind === 'secret'
-        ? resolveMcpSecretAuthRef(entry.config.auth)
-        : null;
-      const envRefs = resolveMcpEnvSecretRefs(entry.config.envSecrets).map((item) => item.ref);
-      const matched = [authRef, ...envRefs].some((ref) => {
-        if (!ref || ref.secretId !== meta.id) return false;
-        if (ref.scope !== meta.scope) return false;
-        if (meta.scope === 'project' && (ref.projectId ?? null) !== (meta.projectId ?? null)) return false;
-        return true;
-      });
-      if (!matched) continue;
-      refs.push({
-        kind: 'mcp',
-        name: entry.name,
-        scopeId: entry.scopeId ?? null,
-        origin: entry.origin,
-      });
-    }
-    return refs;
-  };
-
-  /**
-   * Ссылки из конфигов провайдеров: `ApiKeyRef.secretId` (ключ в vault, не в
-   * файле). Провайдер — сущность инстанса, поэтому скоуп записи только `instance`.
-   */
-  const collectProviderRefs = async (meta: VaultSecretMeta): Promise<VaultSecretRefInfo[]> => {
-    if (!options.providers || meta.scope !== 'instance') return [];
-    const providers = await options.providers.list();
-    const refs: VaultSecretRefInfo[] = [];
-    for (const provider of providers) {
-      const ref = provider.apiKeyRef;
-      if (!ref || ref.scope !== 'instance' || ref.secretId !== meta.id) continue;
-      refs.push({ kind: 'provider', name: provider.name, scopeId: null, origin: 'instance' });
-    }
-    return refs;
-  };
-
-  /**
-   * Ссылки из записей SSH-ключей: `SSHKey.secretRef.secretId` (материал ключа
-   * живёт в vault). Сырые записи (`listRaw`) нужны только чтобы увидеть ссылку —
-   * наружу идут id/имя ключа, материал не читается.
-   */
-  const collectSshKeyRefs = async (meta: VaultSecretMeta): Promise<VaultSecretRefInfo[]> => {
-    if (!options.sshKeys || meta.scope !== 'instance') return [];
-    const keys = await options.sshKeys.listRaw();
-    const refs: VaultSecretRefInfo[] = [];
-    for (const key of keys) {
-      const ref = key.secretRef;
-      if (!ref || ref.scope !== 'instance' || ref.secretId !== meta.id) continue;
-      refs.push({
-        kind: 'sshKey',
-        name: key.name,
-        id: key.id,
-        scopeId: null,
-        origin: 'instance',
-      });
-    }
-    return refs;
-  };
-
-  /**
-   * Ссылки из подписок webhooks: `secretRef.secretId` (signing-секрет в vault).
-   * Раскладка читается внутренней операцией хранилища (`listSecretPlacements`) —
-   * публичный DTO подписки ссылку не отдаёт.
-   */
-  const collectWebhookRefs = async (meta: VaultSecretMeta): Promise<VaultSecretRefInfo[]> => {
-    const port = options.webhooks;
-    if (!port || meta.scope !== 'instance') return [];
-    if (typeof port.listSecretPlacements !== 'function') return [];
-    const placements = await port.listSecretPlacements();
-    const refs: VaultSecretRefInfo[] = [];
-    for (const placement of placements) {
-      if (placement.secretId !== meta.id) continue;
-      refs.push({
-        kind: 'webhook',
-        label: placement.label,
-        id: placement.id,
-        scopeId: null,
-        origin: 'instance',
-      });
-    }
-    return refs;
-  };
-
-  /**
-   * Системные записи, потребитель которых известен по **конвенции имени**:
-   * токен `/metrics`, токен удалённых плагинов, пароль профиля прокси
-   * (у прокси в ответе — имя профиля, а не имя записи). Скоуп у всех — `instance`.
-   */
-  const collectInstanceNameRefs = (meta: VaultSecretMeta): VaultSecretRefInfo[] => {
-    if (meta.scope !== 'instance') return [];
-    const refs: VaultSecretRefInfo[] = [];
-    if (meta.name === METRICS_TOKEN_SECRET_NAME) {
-      refs.push({ kind: 'metrics', name: meta.name, scopeId: null, origin: 'instance' });
-    }
-    if (meta.name === PLUGIN_TOKEN_SECRET_NAME) {
-      refs.push({ kind: 'plugin', name: meta.name, scopeId: null, origin: 'instance' });
-    }
-    const profile = proxyProfileNameFromSecretName(meta.name);
-    if (profile !== null) {
-      refs.push({ kind: 'proxy', profile, scopeId: null, origin: 'instance' });
-    }
-    return refs;
-  };
-
-  /**
-   * Ссылки из сессий (`Session.obfuscationRefs`): по одной на сессию — с id и
-   * заголовком, без значений. Архивные сессии учитываются: архив — «сессия
-   * закрыта», а плейсхолдер всё ещё должен разворачиваться.
-   */
-  const collectSessionRefs = async (meta: VaultSecretMeta): Promise<VaultSecretRefInfo[]> => {
-    if (!options.sessions) return [];
-    const matches = await findSessionsReferencingSecret(options.sessions, meta.id);
-    return matches.map((session) => ({
-      kind: 'session' as const,
-      ...(session.title !== '' ? { title: session.title, name: session.title } : {}),
-      ...(session.id !== '' ? { id: session.id } : {}),
-    }));
-  };
+  const collectRefs = async (meta: VaultSecretMeta) =>
+    collectVaultSecretRefs(meta, {
+      ...(options.mcpRegistry ? { mcpRegistry: options.mcpRegistry } : {}),
+      ...(options.sshKeys ? { sshKeys: options.sshKeys } : {}),
+      ...(options.webhooks ? { webhooks: options.webhooks } : {}),
+      ...(options.providers ? { providers: options.providers } : {}),
+      ...(options.sessions ? { sessions: options.sessions } : {}),
+    });
 
   /**
    * Источник действующего мастер-ключа (как у doctor `master-key`, но без

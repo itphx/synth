@@ -3547,6 +3547,13 @@ The HTTP contour of the unified secrets layer (the vault; a single core factory
 (`{dataDir}/vault/instance.json` + `{dataDir}/vault/project/<id>.json`,
 `0700`/`0600`); in PostgreSQL it is the `vault_secrets` table.
 
+**The record `id` (`sec_…`) is a public identifier.** Every `VaultSecretMeta`
+carries it and it is the address of `/secrets/:id`; consumers **reference** a
+secret by it (`secretId` in the MCP registry `config.auth`, §5.16, and in tool
+arguments), which is why the UI shows it in the secret card and in the
+inventory and lets the user copy it. It is neither material nor a secret: no
+endpoint reveals the value by `id` (metadata carries `mask` only).
+
 **A secret value is never returned** (ADR-151 “metadata out — never the
 value”): the response carries `VaultSecretMeta` — an irreversible `mask`, the
 `revealable`/`hasRefresh` flags, the kind, the expiry, `rotatedAt`/`lastUsedAt`,
