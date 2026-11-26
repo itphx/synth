@@ -310,6 +310,8 @@ describe('режимы и метаданные', () => {
       updatedAt: '',
       mask: 'mask:1',
       hasRefresh: true,
+      state: 'active',
+      initialized: true,
       revealable: true,
     } as VaultSecretMeta
     const form = secretFormValues(meta)

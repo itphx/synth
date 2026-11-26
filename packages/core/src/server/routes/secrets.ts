@@ -22,11 +22,18 @@
  * | GET    | `/status`               | счётчики, источник мастер-ключа, doctor   | ADMIN/LEAD/AUDITOR       |
  * | GET    | `/:id`                  | метаданные одной записи                   | как у списка             |
  * | GET    | `/:id/refs`             | все потребители записи (MCP, провайдеры, ключи, вебхуки, сист. токены, сессии) | как у списка |
- * | POST   | `/`                     | создание (значение на входе) → 201        | instance: ADMIN; project: право редактирования |
+ * | POST   | `/`                     | создание (`value` необязателен: без него — `pending`) → 201 | instance: ADMIN; project: право редактирования |
  * | PATCH  | `/:id`                  | метаданные (имя/описание/срок; значение — только `rotate`) | как у создания |
- * | POST   | `/:id/rotate`           | замена значения → метаданные + `rotatedAt` | как у создания           |
+ * | POST   | `/:id/rotate`           | замена значения (в т.ч. заполнение `pending`) → метаданные + `rotatedAt` | как у создания |
+ * | POST   | `/:id/revoke`           | отзыв записи → метаданные (`state:'revoked'`) | как у создания         |
+ * | POST   | `/:id/restore`          | возврат в строй → метаданные (`state` пересчитан) | как у создания         |
  * | DELETE | `/:id`                  | удаление (204); со ссылками → 409         | как у создания           |
  * | POST   | `/rotate-master-key`    | ротация мастер-ключа (`{confirm:true}`)   | только ADMIN             |
+ *
+ * Состояние записи (ADR-151) — часть выдачи (`state`/`initialized`), а не
+ * отдельный ресурс: `pending` (нет значения) → `rotate` заполняет, `revoked`
+ * (`revoke`) → `restore` возвращает в строй. Значение в обоих направлениях не
+ * отдаётся.
  *
  * Право проверяется **на границе** (инвариант 16, ADR-105): до чтения/записи
  * слоя хранения и до любого ответа с данными. Скоуп — часть адреса
@@ -140,6 +147,10 @@ export interface SecretsRouteMessages {
   confirmRequired: (c: Context) => string;
   /** Ошибка ротации мастер-ключа (значений в тексте нет). */
   rotationFailed: (c: Context, code: string) => string;
+  /** Значение секрета ещё не вписано (`pending`, ADR-151). */
+  notInitialized: (c: Context, id: string) => string;
+  /** Запись отозвана (`revoked`, ADR-151). */
+  revoked: (c: Context, id: string) => string;
 }
 
 const DEFAULT_MESSAGES: SecretsRouteMessages = {
@@ -155,6 +166,10 @@ const DEFAULT_MESSAGES: SecretsRouteMessages = {
   confirmRequired: () => 'Требуется подтверждение (confirm: true)',
   rotationFailed: (_c, code) =>
     `Ротация мастер-ключа не выполнена (${code}); значения секретов не изменены`,
+  notInitialized: (_c, id) =>
+    `Секрет «${id}» создан без значения: впишите его (POST /api/v2/secrets/${id}/rotate)`,
+  revoked: (_c, id) =>
+    `Секрет «${id}» отозван: верните его в строй (POST /api/v2/secrets/${id}/restore)`,
 };
 
 export interface SecretsRoutesOptions {
@@ -354,6 +369,20 @@ export function createSecretsRoutes(
       case 'hash_not_revealable':
         // Значение `kind:'hash'` необратимо — раскрытия нет по конструкции.
         return invalid(c, err.message);
+      case 'not_initialized':
+        // ADR-151: запись создана без значения — читать нечего, впишите его.
+        return c.json(
+          {
+            error: { code: 'SECRET_NOT_INITIALIZED', message: messages.notInitialized(c, fallback?.id ?? ``) },
+          },
+          409,
+        );
+      case 'revoked':
+        // ADR-151: отзыв останавливает использование до `restore`.
+        return c.json(
+          { error: { code: 'SECRET_REVOKED', message: messages.revoked(c, fallback?.id ?? ``) } },
+          409,
+        );
       default:
         // `decrypt_failed`/`encryption_unavailable`: секреты не читаются ключом
         // инстанса. Текст без значений; лечение — `synth secrets rotate`.
@@ -576,7 +605,9 @@ export function createSecretsRoutes(
         scope: ref.scope,
         projectId: ref.projectId,
         kind: input.kind,
-        value: input.value,
+        // ADR-151: значение необязательно — без него запись создаётся `pending`
+        // (агент заводит запись и просит человека вписать значение).
+        ...(input.value !== undefined ? { value: input.value } : {}),
         // PROP-145: refresh-токен OAuth — отдельное поле тела (не склейка в `value`).
         ...(input.refresh_value !== undefined ? { refreshValue: input.refresh_value } : {}),
         ...(input.kind_spec !== undefined ? { kindSpec: input.kind_spec } : {}),
@@ -688,6 +719,61 @@ export function createSecretsRoutes(
 
     // `rotate` — замена материала: в журнале только адрес записи (значения нет).
     await recordAudit(c, 'rotate', auditSnapshot(before), auditSnapshot(meta));
+    return c.json(meta);
+  });
+
+  // ---------------------------------------------------------------------------
+  // POST /api/v2/secrets/:id/revoke — отзыв записи (ADR-151).
+  // Материал сохраняется: `restore` вернёт запись в строй без перевыпуска.
+  // ---------------------------------------------------------------------------
+  app.post('/:id/revoke', auth.requireAuth, async (c) => {
+    const parsed = parseScope(c);
+    if (!parsed.ok) return scopeError(c, parsed);
+    if (!(await canWrite(c, parsed.ref))) return forbidden(c);
+
+    const id = c.req.param('id');
+    const before = await secrets.get(parsed.ref, id);
+    if (!before) return notFound(c, id);
+
+    let meta: VaultSecretMeta | null;
+    try {
+      meta = await secrets.revoke(parsed.ref, id);
+    } catch (err) {
+      return storeError(c, err, { id });
+    }
+    if (!meta) return notFound(c, id);
+
+    // Журнал: `revoke` — состояние меняется, значения в записи нет.
+    await recordAudit(c, 'revoke', auditSnapshot(before), auditSnapshot(meta));
+    return c.json(meta);
+  });
+
+  // ---------------------------------------------------------------------------
+  // POST /api/v2/secrets/:id/restore — возврат отозванной записи в строй (ADR-151).
+  // Состояние пересчитывается по данным записи (`active`/`expired`/`pending`).
+  // ---------------------------------------------------------------------------
+  app.post('/:id/restore', auth.requireAuth, async (c) => {
+    const parsed = parseScope(c);
+    if (!parsed.ok) return scopeError(c, parsed);
+    if (!(await canWrite(c, parsed.ref))) return forbidden(c);
+
+    const id = c.req.param('id');
+    const before = await secrets.get(parsed.ref, id);
+    if (!before) return notFound(c, id);
+
+    let meta: VaultSecretMeta | null;
+    try {
+      meta = await secrets.restore(parsed.ref, id);
+    } catch (err) {
+      return storeError(c, err, { id });
+    }
+    if (!meta) return notFound(c, id);
+
+    // Журнал: вид изменение — `update` (снятие отзыва меняет состояние записи).
+    await recordAudit(c, 'update', auditSnapshot(before), {
+      ...(auditSnapshot(meta) as Record<string, unknown>),
+      reason: 'restore',
+    });
     return c.json(meta);
   });
 

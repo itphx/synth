@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { atomicWrite, isVaultHashMaterial } from '@itphx/synth-shared';
+import { atomicWrite, hasVaultMaterial, isVaultHashMaterial } from '@itphx/synth-shared';
 import type { VaultSecret, VaultSecretKind, VaultSecretScope } from '@itphx/synth-shared';
 import {
   MASTER_KEY_LENGTH,
@@ -235,9 +235,17 @@ async function planVaultRotation(
       name: secret.name,
       kind: secret.kind,
     } satisfies Omit<VaultRotationPlanEntry, 'action'>;
-    if (secret.kind === 'hash' || isVaultHashMaterial(secret.material)) {
+    if (secret.kind === 'hash' || isVaultHashMaterial(secret.material as string)) {
       // PROP-145: `hash` необратим — ротация ключа его не касается (нужен
       // перевыпуск значения), поэтому в плане он `skip`, а не ошибка.
+      skipped += 1;
+      plan.push({ ...entry, action: 'skip' });
+      continue;
+    }
+
+    // ADR-151: у `pending`-записи материала нет — перешифровывать нечего
+    // (значение впишут позже, оно сразу будет зашифровано действующим ключом).
+    if (!hasVaultMaterial(secret.material)) {
       skipped += 1;
       plan.push({ ...entry, action: 'skip' });
       continue;
@@ -246,7 +254,7 @@ async function planVaultRotation(
     // `planFieldRotation` — тот же хелпер, которым считает сама ротация
     // (`FieldRotation`): plaintext → шифр новым (`upgraded`), старый шифр →
     // перешифровка (`rotated`), уже новый → `unchanged`, иначе `null` (=отказ).
-    const material = planFieldRotation(secret.material, oldKey, newKey);
+    const material = planFieldRotation(secret.material as string, oldKey, newKey);
     let failed = material === null;
     let changed = material !== null && material.kind !== 'unchanged';
     if (!failed && secret.refreshEnc !== undefined && secret.refreshEnc !== '') {

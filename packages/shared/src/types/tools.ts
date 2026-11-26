@@ -172,7 +172,8 @@ export const ToolCapability = {
   /**
    * Секреты vault (ADR-151): тулы `synth_secret_list`, `synth_secret_get`,
    * `synth_secret_refs` (чтение метаданных и ссылок) и `synth_secret_create`/
-   * `synth_secret_update`/`synth_secret_rotate`/`synth_secret_delete` (мутации).
+   * `synth_secret_update`/`synth_secret_rotate`/`synth_secret_revoke`/
+   * `synth_secret_restore`/`synth_secret_delete` (мутации).
    *
    * Отдельная capability по той же причине, что `instance`/`agents`/`sessions`:
    * vault — доменный ресурс инстанса/проекта (записи с материалом, ссылки
@@ -259,7 +260,7 @@ export const TOOL_CAPABILITY_META: Record<string, { label: string; description: 
   [ToolCapability.SECRETS]: {
     label: 'Секреты (vault)',
     description:
-      'synth_secret_list, synth_secret_get, synth_secret_refs, synth_secret_create, synth_secret_update, synth_secret_rotate, synth_secret_delete (значение наружу не отдаётся)',
+      'synth_secret_list, synth_secret_get, synth_secret_refs, synth_secret_create, synth_secret_update, synth_secret_rotate, synth_secret_revoke, synth_secret_restore, synth_secret_delete (значение наружу не отдаётся)',
   },
 };
 

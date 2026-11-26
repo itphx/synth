@@ -37,6 +37,8 @@ function meta(overrides: Partial<VaultSecretMeta> = {}): VaultSecretMeta {
     updatedAt: '2026-01-01T00:00:00.000Z',
     mask: 'mask:0000',
     hasRefresh: false,
+    state: 'active',
+    initialized: true,
     revealable: true,
     ...overrides,
   };
@@ -254,6 +256,99 @@ describe('canUseSecret: необратимый hash', () => {
   });
 });
 
+describe('canUseSecret: состояние записи (ADR-151)', () => {
+  it('pending (материала нет) → not_initialized, даже для ADMIN', async () => {
+    const accessDeps = deps(true);
+    const decision = await decide(
+      meta({ state: 'pending', initialized: false, mask: '' }),
+      instanceConsumer,
+      admin,
+      accessDeps,
+    );
+    expect(decision).toEqual({ allowed: false, code: 'not_initialized' });
+    // Права не считаются: подставлять всё равно нечего.
+    expect(accessDeps.canEditProject).not.toHaveBeenCalled();
+  });
+
+  it('revoked → revoked (даже для ADMIN и владельца проекта)', async () => {
+    const revoked = meta({ state: 'revoked', revokedAt: '2026-05-01T00:00:00.000Z' });
+    expect(await decide(revoked, instanceConsumer, admin)).toEqual({
+      allowed: false,
+      code: 'revoked',
+    });
+    const projectRevoked = projectMeta({
+      state: 'revoked',
+      revokedAt: '2026-05-01T00:00:00.000Z',
+    });
+    expect((await decide(projectRevoked, projectConsumer('p1'), user, deps(true))).code).toBe(
+      'revoked',
+    );
+  });
+
+  it('active → решение идёт по правам (ADMIN — allow, USER — no_grant)', async () => {
+    const active = meta({ state: 'active', initialized: true });
+    expect(await decide(active, instanceConsumer, admin)).toEqual({ allowed: true });
+    expect((await decide(active, instanceConsumer, user)).code).toBe('no_grant');
+  });
+
+  it('expired → expired (после pending/hash, но до скоупа и прав)', async () => {
+    const expired = projectMeta({ state: 'expired', expiresAt: '2000-01-01' });
+    expect((await decide(expired, instanceConsumer, admin)).code).toBe('expired');
+  });
+
+  it('приоритет: revoked > pending > hash > expired', async () => {
+    // revoked поверх всего.
+    expect(
+      (
+        await decide(
+          meta({
+            state: 'revoked',
+            revokedAt: '2026-05-01T00:00:00.000Z',
+            initialized: false,
+            kind: 'hash',
+            expiresAt: '2000-01-01',
+          }),
+          instanceConsumer,
+          admin,
+        )
+      ).code,
+    ).toBe('revoked');
+    // pending важнее hash и срока.
+    expect(
+      (
+        await decide(
+          meta({ state: 'pending', initialized: false, kind: 'hash', expiresAt: '2000-01-01' }),
+          instanceConsumer,
+          admin,
+        )
+      ).code,
+    ).toBe('not_initialized');
+    // hash важнее срока (как и было до ADR-151).
+    expect(
+      (
+        await decide(
+          meta({ kind: 'hash', expiresAt: '2000-01-01' }),
+          instanceConsumer,
+          admin,
+        )
+      ).code,
+    ).toBe('hash_not_usable');
+  });
+
+  it('состояние пересчитывается по данным, а не берётся из `state` вслепую', async () => {
+    // Метаданные утверждают «active», но срока нет значения: б/у материал — revoked.
+    const staleRevoked = meta({
+      state: 'active',
+      initialized: true,
+      revokedAt: '2026-05-01T00:00:00.000Z',
+    });
+    expect((await decide(staleRevoked, instanceConsumer, admin)).code).toBe('revoked');
+    // И наоборот: `state: 'active'` без материала — всё равно pending.
+    const staleActive = meta({ state: 'active', initialized: false });
+    expect((await decide(staleActive, instanceConsumer, admin)).code).toBe('not_initialized');
+  });
+});
+
 describe('canUseSecret: срок действия', () => {
   it('expiresAt в прошлом → expired (даже для ADMIN)', async () => {
     const decision = await decide(
@@ -312,7 +407,7 @@ describe('canUseSecret: контракт решения', () => {
     expect(decision.code).toBeUndefined();
   });
 
-  it('`revoked` зарезервирован и сейчас не возвращается ни в одной комбинации', async () => {
+  it('`revoked` возвращается только при реальном отзыве (revokedAt), прочие комбинации — нет', async () => {
     const cases: Array<[VaultSecretMeta, SecretConsumer, SecretPrincipal]> = [
       [meta(), instanceConsumer, admin],
       [meta(), instanceConsumer, user],
@@ -325,6 +420,14 @@ describe('canUseSecret: контракт решения', () => {
       const decision = await decide(secret, consumer, principal, deps(true));
       expect(decision.code).not.toBe('revoked');
     }
+    // Отзыв задан данными (`revokedAt`) — код возвращается.
+    const revoked = await decide(
+      meta({ revokedAt: '2026-05-01T00:00:00.000Z' }),
+      instanceConsumer,
+      admin,
+      deps(true),
+    );
+    expect(revoked.code).toBe('revoked');
   });
 
   it('назначение (`purpose`) не меняет правило шага 2a', async () => {

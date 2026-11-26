@@ -8,6 +8,11 @@
 // Скоуп — часть адреса: `scope: 'instance'` не имеет `project_id`,
 // `scope: 'project'` требует его (иначе сервер отвечает 400
 // `PROJECT_REQUIRED`/`SCOPE_MISMATCH`, PROP-145).
+//
+// Жизненный цикл записи (ADR-151): `POST /secrets` без `value` даёт `pending`
+// (значение вписывают `rotateSecret`), `revokeSecret`/`restoreSecret` —
+// обратимый отзыв и возврат в строй, `patchSecret` с `expires_at` — продление
+// срока. Состояние в ответах приходит готовым (`VaultSecretMeta.state`).
 
 import type {
   VaultSecretKind,
@@ -15,8 +20,19 @@ import type {
   VaultSecretMeta,
   VaultSecretScope,
   VaultSecretScopeRef,
+  VaultSecretState,
 } from '@itphx/synth-shared'
 import { BASE_URL, fetchJSON } from './base'
+
+/**
+ * Состояние записи vault (`pending`/`active`/`expired`/`revoked`, ADR-151).
+ *
+ * Приходит **готовым** в метаданных (`VaultSecretMeta.state`): сервер считает
+ * его из данных записи, поэтому клиент не складывает `expiresAt`/`revokedAt` и
+ * «материал есть» сам — расхождение правил исключено. Псевдоним нужен, чтобы
+ * UI-код не тянул полный тип модели ради одного union'а.
+ */
+export type SecretState = VaultSecretState
 
 /** Страница-сводка списка секретов (ADR-118 §4). */
 export interface SecretsPage {
@@ -127,7 +143,8 @@ export interface SecretCreateInput {
  * Тело PATCH (`/secrets/:id`): **только метаданные**.
  *
  * Значение меняет отдельный маршрут `rotateSecret`; вид и скоуп неизменяемы
- * (сервер отвечает 400) — поэтому их в теле нет.
+ * (сервер отвечает 400) — поэтому их в теле нет. `expires_at` — путь «продлить
+ * срок» у истёкшей записи (состояние пересчитывает сервер).
  */
 export interface SecretPatchInput {
   name?: string
@@ -201,6 +218,32 @@ export const secretsApi = {
     )
   },
 
+  /**
+   * `POST /secrets/:id/revoke` — отзыв записи (ADR-151) → метаданные `revoked`.
+   *
+   * Материал сохраняется: `restoreSecret` вернёт запись в строй без перевыпуска
+   * значения, поэтому отзыв — обратимая операция (в отличие от удаления).
+   */
+  async revokeSecret(ref: VaultSecretScopeRef, id: string): Promise<VaultSecretMeta> {
+    return fetchJSON<VaultSecretMeta>(
+      `${BASE_URL}/secrets/${encodeURIComponent(id)}/revoke?${secretsScopeQuery(ref)}`,
+      { method: 'POST', body: JSON.stringify({}) },
+    )
+  },
+
+  /**
+   * `POST /secrets/:id/restore` — возврат отозванной записи в строй (ADR-151).
+   *
+   * Состояние пересчитывается сервером по данным записи (`active`/`expired`/
+   * `pending`): «восстановили» не значит «активен» — срок мог истечь.
+   */
+  async restoreSecret(ref: VaultSecretScopeRef, id: string): Promise<VaultSecretMeta> {
+    return fetchJSON<VaultSecretMeta>(
+      `${BASE_URL}/secrets/${encodeURIComponent(id)}/restore?${secretsScopeQuery(ref)}`,
+      { method: 'POST', body: JSON.stringify({}) },
+    )
+  },
+
   /** `DELETE /secrets/:id` — удаление; со ссылками потребителей → 409 `SECRET_IN_USE`. */
   async deleteSecret(ref: VaultSecretScopeRef, id: string): Promise<void> {
     await fetchJSON<void>(`${BASE_URL}/secrets/${encodeURIComponent(id)}?${secretsScopeQuery(ref)}`, {
@@ -247,6 +290,10 @@ export const SECRET_ERROR_CODES = [
   'PROJECT_REQUIRED',
   'SCOPE_MISMATCH',
   'SECRET_IN_USE',
+  // ADR-151: запись создана без значения (`pending`) — использовать нечего.
+  'SECRET_NOT_INITIALIZED',
+  // ADR-151: запись отозвана (`revoked`) — использование запрещено до `restore`.
+  'SECRET_REVOKED',
   'ROTATION_UNSUPPORTED',
   'CONFLICT',
   'FORBIDDEN',

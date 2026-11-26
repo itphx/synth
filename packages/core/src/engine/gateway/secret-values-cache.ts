@@ -24,7 +24,8 @@
  * при обфускации; в предупреждениях и ошибках — только id записи.
  *
  * Fail-closed: нет принципала, нет права (`canUseSecret`), удалённый/недоступный
- * секрет, `kind: 'hash'` — значение **не** включается (и не подставляется).
+ * секрет, `kind: 'hash'`, запись без значения (`pending`) или отозванная
+ * (`revoked`, ADR-151) — значение **не** включается (и не подставляется).
  */
 
 import type {
@@ -44,6 +45,17 @@ import {
 import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 import { canEditProject } from '../tools/project-access.js';
 import { warning } from '../../logger.js';
+
+/**
+ * Ошибка порта «запись непригодна к подстановке» (ADR-151): значения нет
+ * (`pending`) либо запись отозвана (`revoked`). Оба случая — ожидаемое состояние,
+ * а не сбой: обфускация просто не видит значение и не шумит предупреждением
+ * «секрет не расшифровался».
+ */
+function isUnusableStateError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  return code === 'not_initialized' || code === 'revoked';
+}
 
 /** TTL кэша значений по умолчанию (секунды хода: значения меняются редко). */
 export const SECRET_VALUES_CACHE_TTL_MS = 60_000;
@@ -342,6 +354,12 @@ export function createVaultSecretValueResolver(
         );
         return typeof value === 'string' && value !== '' ? value : null;
       } catch (e) {
+        // ADR-151: `pending`/`revoked` — ожидаемое состояние (значения просто
+        // нет), а не сбой: только предупреждение, без деталей ошибки.
+        if (isUnusableStateError(e)) {
+          warn(`Секрет ${ref.secretId} не используется: значения нет или запись отозвана`);
+          return null;
+        }
         warn(`Не удалось получить значение секрета ${ref.secretId}: ${e instanceof Error ? e.message : String(e)}`);
         return null;
       }

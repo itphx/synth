@@ -7,7 +7,7 @@
 // файл `{dataDir}/.doctor-probe` (создать → удалить) для проверки доступа.
 import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { SYNTH_VERSION, isVaultHashMaterial } from '@itphx/synth-shared';
+import { SYNTH_VERSION, hasVaultMaterial, isVaultHashMaterial } from '@itphx/synth-shared';
 import type { ObfuscationConfig, SSHKey, VaultSecret } from '@itphx/synth-shared';
 import { resolveObfuscationConfig } from '@itphx/synth-shared';
 import { checkInstanceCompatibility, readInstanceMeta } from '../storage/instance-meta.js';
@@ -482,12 +482,16 @@ export async function inspectVaultSecrets(
   const unreadable: string[] = [];
   for (const secret of records) {
     const address = _vaultAddress(secret);
+    // ADR-151: запись создана без значения (`pending`) — проверять нечего: это
+    // не дефект, а ожидающее состояние (значение впишет человек).
+    if (!hasVaultMaterial(secret.material)) continue;
+    const material = secret.material as string;
     // `hash` необратим: расшифровки нет — проверяется только формат материала.
     if (secret.kind === 'hash') {
-      if (!isVaultHashMaterial(secret.material)) plaintext.push(address);
+      if (!isVaultHashMaterial(material)) plaintext.push(address);
       continue;
     }
-    if (!isEncrypted(secret.material)) {
+    if (!isEncrypted(material)) {
       plaintext.push(address);
       continue;
     }

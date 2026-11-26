@@ -800,9 +800,14 @@ export const ENGINE_MESSAGE_KEYS = [
   'secrets.refs',
   'secrets.refs_empty',
   'secrets.create.created',
+  'secrets.create.pending',
   'secrets.update.updated',
   'secrets.rotate.rotated',
+  'secrets.revoke.revoked',
+  'secrets.restore.restored',
   'secrets.delete.removed',
+  'secrets.not_initialized',
+  'secrets.revoked',
 ] as const;
 
 export type EngineMessageKey = (typeof ENGINE_MESSAGE_KEYS)[number];
@@ -1552,9 +1557,14 @@ export const ENGINE_MESSAGE_PARAMS: Record<EngineMessageKey, readonly string[]> 
   'secrets.refs': ["count","id","json"],
   'secrets.refs_empty': ["id"],
   'secrets.create.created': ["id","name","scope"],
+  'secrets.create.pending': ["id","name","scope","state"],
   'secrets.update.updated': ["id","name"],
   'secrets.rotate.rotated': ["id","name","rotatedAt"],
+  'secrets.revoke.revoked': ["id","name","state"],
+  'secrets.restore.restored': ["id","name","state"],
   'secrets.delete.removed': ["id","name"],
+  'secrets.not_initialized': ["id","scope"],
+  'secrets.revoked': ["id","scope"],
 };
 
 /** Достаёт имена {param}-плейсхолдеров из шаблона. Уникальные, в порядке появления. */

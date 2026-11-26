@@ -25,6 +25,8 @@ function meta(overrides: Partial<VaultSecretMeta> = {}): VaultSecretMeta {
     updatedAt: '2026-11-25T10:00:00.000Z',
     mask: 'mask:0123456789abcdef',
     hasRefresh: false,
+    state: 'active',
+    initialized: true,
     revealable: true,
     ...overrides,
   }
@@ -74,6 +76,18 @@ describe('inventory — фильтры (PROP-145 фаза 5e)', () => {
     )
   })
 
+  it('фильтр по состоянию (ADR-151) различает pending/active/expired/revoked', () => {
+    const pending = meta({ state: 'pending', initialized: false, mask: '' })
+    const revoked = meta({ state: 'revoked', revokedAt: '2026-12-01T00:00:00.000Z' })
+
+    expect(matchesInventoryFilters(pending, filters({ state: 'pending' }))).toBe(true)
+    expect(matchesInventoryFilters(pending, filters({ state: 'active' }))).toBe(false)
+    expect(matchesInventoryFilters(revoked, filters({ state: 'revoked' }))).toBe(true)
+    expect(matchesInventoryFilters(revoked, filters({ state: 'expired' }))).toBe(false)
+    // `all` — без отсева по состоянию.
+    expect(matchesInventoryFilters(revoked, EMPTY_INVENTORY_FILTERS)).toBe(true)
+  })
+
   it('фильтры комбинируются (вид + скоуп + авто)', () => {
     const match = meta({
       scope: 'project',
@@ -97,6 +111,7 @@ describe('inventory — сводка', () => {
       instance: 0,
       project: 0,
       auto: 0,
+      pending: 0,
       byKind: [],
     })
   })
@@ -118,6 +133,18 @@ describe('inventory — сводка', () => {
       { kind: 'pem', count: 1 },
       { kind: 'hash', count: 1 },
     ])
+  })
+
+  it('считает записи, ждущие значения (ADR-151): их нельзя использовать', () => {
+    const summary = summarizeInventory([
+      meta({ id: 'sec_1', state: 'pending', initialized: false, mask: '' }),
+      meta({ id: 'sec_2', state: 'pending', initialized: false, mask: '' }),
+      meta({ id: 'sec_3' }),
+      meta({ id: 'sec_4', state: 'revoked', revokedAt: '2026-12-01T00:00:00.000Z' }),
+    ])
+
+    expect(summary.total).toBe(4)
+    expect(summary.pending).toBe(2)
   })
 
   it('виды с нулём не показываются, порядок — канонический', () => {

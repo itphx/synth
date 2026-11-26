@@ -3554,6 +3554,8 @@ arguments), which is why the UI shows it in the secret card and in the
 inventory and lets the user copy it. It is neither material nor a secret: no
 endpoint reveals the value by `id` (metadata carries `mask` only).
 
+**Record states** (ADR-151): `pending` — the record was created **without a value** (an agent may create it and ask the human to fill the value in; the secret cannot be used — `SECRET_NOT_INITIALIZED`, filled by `POST /:id/rotate`), `active` — the value exists and the expiry has not passed, `expired` — `expires_at` is in the past (`SECRET_EXPIRED`), `revoked` — revoked (`POST /:id/revoke`, `SECRET_REVOKED` until `POST /:id/restore`; the material is kept on revoke). The state is carried by `VaultSecretMeta` (`state`, `initialized`, `revokedAt?`) and never reveals the value; consumers (MCP connector, provider, webhook, obfuscation) get the matching machine-readable denial code.
+
 **A secret value is never returned** (ADR-151 “metadata out — never the
 value”): the response carries `VaultSecretMeta` — an irreversible `mask`, the
 `revealable`/`hasRefresh` flags, the kind, the expiry, `rotatedAt`/`lastUsedAt`,

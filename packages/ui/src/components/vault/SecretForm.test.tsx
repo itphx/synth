@@ -298,6 +298,8 @@ describe('SecretForm — правка и write-only', () => {
         updatedAt: '',
         mask: 'mask:1',
         hasRefresh: false,
+        state: 'active',
+        initialized: true,
         revealable: true,
       },
     })
@@ -412,6 +414,8 @@ describe('SecretForm — описание (PROP-145, шаг 2c)', () => {
         updatedAt: '',
         mask: 'mask:1',
         hasRefresh: false,
+        state: 'active',
+        initialized: true,
         revealable: true,
       },
     })
@@ -570,6 +574,8 @@ describe('SecretForm — подписи и дефолты парных поле�
         updatedAt: '',
         mask: 'mask:1',
         hasRefresh: false,
+        state: 'active',
+        initialized: true,
         revealable: true,
       },
     })

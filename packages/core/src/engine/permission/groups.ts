@@ -269,6 +269,8 @@ export const SECRETS_WRITE_TOOLS = [
   'synth_secret_create',
   'synth_secret_update',
   'synth_secret_rotate',
+  'synth_secret_revoke',
+  'synth_secret_restore',
   'synth_secret_delete',
 ];
 export const SECRETS_TOOLS = [...SECRETS_READ_TOOLS, ...SECRETS_WRITE_TOOLS];

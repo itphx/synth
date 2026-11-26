@@ -3586,6 +3586,10 @@ export const dict = {
   'mcp.auth.error.kindUnsupported':
     'This secret kind is not supported by the connector: token or basic is required.',
   'mcp.auth.error.scopeRequired': 'A project-scoped secret requires a project.',
+  'mcp.auth.error.notInitialized':
+    'The secret has no value yet: ask the user to fill it in on the secret card.',
+  'mcp.auth.error.revoked':
+    'The secret is revoked: restore it or point the connector at another record.',
 
   // PROP-125: режим доставки серверного MCP в локальные сессии гибрида.
   'mcp.remoteMode.label': 'Hybrid delivery',
@@ -6249,6 +6253,12 @@ export const dict = {
   'secrets.patched': 'Metadata saved',
   'secrets.rotated': 'Value rotated',
   'secrets.deleted': 'Secret deleted',
+  // ADR-151: record states (`pending`/`active`/`expired`/`revoked`) and the two
+  // reversible operations — revoke and restore (the value is not reissued).
+  'secrets.toast.revoked': 'Secret revoked: usage stopped',
+  'secrets.toast.restored': 'Secret restored',
+  'secrets.toast.filled': 'Value set',
+  'secrets.toast.extended': 'Expiry extended',
   // PROP-145: right panel "Secrets" — secrets of the project of the active context.
   'secrets.panel.title': 'Project secrets',
   'secrets.panel.projectTitle': 'Secrets of “{name}”',
@@ -6262,11 +6272,19 @@ export const dict = {
   'secrets.kind.pem': 'PEM',
   'secrets.kind.dsn': 'DSN',
   'secrets.kind.hash': 'Hash (irreversible)',
+  // ADR-151: record state — badge label; the meaning is carried by the text,
+  // not by colour alone.
+  'secrets.state.pending': 'Awaiting value',
+  'secrets.state.active': 'Active',
+  'secrets.state.expired': 'Expired',
+  'secrets.state.revoked': 'Revoked',
   'secrets.meta.mask': 'Value',
   'secrets.meta.expiresAt': 'Expires',
   'secrets.meta.rotatedAt': 'Value rotated',
   'secrets.meta.lastUsedAt': 'Last used',
   'secrets.meta.createdBy': 'Created by',
+  // ADR-151: state field label — read by the badge `aria-label`.
+  'secrets.meta.state': 'State',
   'secrets.meta.never': 'no expiry',
   'secrets.meta.neverUsed': 'never used',
   // ADR-151: the public record identifier (`sec_…`) — consumers reference it
@@ -6277,6 +6295,10 @@ export const dict = {
   'secrets.autoBadge': 'auto',
   'secrets.autoHint':
     'Created automatically: obfuscation detected the value in a model request. Expired auto-secrets without references are removed by maintenance (synth doctor).',
+  // ADR-151: state hints — what exactly is blocked and how to fix it.
+  'secrets.hint.notInitialized':
+    'No value set: the secret cannot be used (MCP and providers get a refusal)',
+  'secrets.hint.revoked': 'Revoked: usage is forbidden until it is restored',
   'secrets.form.createTitle': 'New secret',
   'secrets.form.editTitle': 'Secret metadata',
   'secrets.form.name': 'Name',
@@ -6336,6 +6358,8 @@ export const dict = {
   'secrets.filter.scope.instance': 'Instance',
   'secrets.filter.scope.project': 'Project',
   'secrets.filter.auto': 'Auto-captured only',
+  'secrets.filter.state': 'State',
+  'secrets.filter.stateAll': 'All states',
   'secrets.filter.reset': 'Reset filters',
   'secrets.form.error.headerInvalid':
     'The header must be an HTTP token name: letters, digits and !#$%&\'*+.^_`|~-',
@@ -6364,9 +6388,21 @@ export const dict = {
   'secrets.form.rotateTitle': 'Rotate value',
   'secrets.form.rotateHint': 'The old value is replaced; only the mask is shown.',
   'secrets.form.rotateSubmit': 'Rotate',
+  // ADR-151: set the value of a `pending` record and extend the expiry of an `expired` one.
+  'secrets.form.fillTitle': 'Set value',
+  'secrets.form.fillHint': 'The record was created without a value: consumers are refused until it is set.',
+  'secrets.form.fillSubmit': 'Save value',
+  'secrets.form.extendTitle': 'Extend expiry',
+  'secrets.form.extendHint':
+    'New expiry in ISO-8601 (for example 2027-01-01); after it the record becomes expired.',
+  'secrets.form.extendSubmit': 'Extend',
   'secrets.action.rotate': 'Rotate value',
   'secrets.action.edit': 'Metadata',
   'secrets.action.delete': 'Delete',
+  'secrets.action.revoke': 'Revoke',
+  'secrets.action.restore': 'Restore',
+  'secrets.action.fillValue': 'Set value',
+  'secrets.action.extend': 'Extend expiry',
   'secrets.refs.title': 'Used in',
   'secrets.refs.empty': 'No references',
   'secrets.refs.deleteBlocked': 'The secret is in use — remove the references first',
@@ -6382,6 +6418,11 @@ export const dict = {
   'secrets.refs.kind.other': 'Other',
   'secrets.delete.title': 'Delete secret?',
   'secrets.delete.message': 'Secret "{name}" will be deleted irreversibly.',
+  // ADR-151: revocation is reversible, but it takes effect immediately.
+  'secrets.confirm.revokeTitle': 'Revoke the secret?',
+  'secrets.confirm.revokeMessage':
+    'Secret "{name}" will be revoked: usage stops immediately — MCP servers and providers are refused until it is restored.',
+  'secrets.confirm.revokeConfirm': 'Revoke',
   'secrets.manage.statusTitle': 'Storage state',
   'secrets.manage.counts': 'Records: instance — {instance}, projects — {projects}',
   'secrets.manage.masterKeySource': 'Master key source',
@@ -6404,6 +6445,9 @@ export const dict = {
   'secrets.error.projectRequired': 'project_id is required: a project secret cannot be created without a project',
   'secrets.error.scopeMismatch': 'Scope and project mismatch: an instance secret is not bound to a project',
   'secrets.error.inUse': 'The secret is in use: remove the consumer references first',
+  'secrets.error.notInitialized':
+    'The secret has no value yet — set it (rotate the value)',
+  'secrets.error.revoked': 'The secret is revoked — restore it first',
   'secrets.error.rotationUnsupported': 'API rotation is not available for this storage backend — use the CLI',
   'secrets.error.conflict': 'A secret with this name already exists in this scope',
   'secrets.error.forbidden': 'Not enough permissions for this operation',
@@ -6426,6 +6470,8 @@ export const dict = {
     'Every vault record of both scopes: kind and scope filters, a summary and the record list. Values are never shown — only names, kinds and scopes.',
   'secrets.inventory.summary':
     'Records: {total}; instance — {instance}, projects — {project}; auto-captured — {auto}',
+  // ADR-151: how many records still wait for a value (they cannot be used).
+  'secrets.inventory.pendingSummary': 'Awaiting value: {count}',
   'secrets.inventory.projectScope': 'Project "{name}"',
   'secrets.inventory.projectsLimited': 'Projects scanned: {shown} of {total}',
   'secrets.inventory.instanceUnavailable':
@@ -6433,7 +6479,7 @@ export const dict = {
   'secrets.inventory.empty':
     'The vault has no records: no secrets were created and auto-capture found nothing',
   'secrets.inventory.filterEmpty':
-    'Nothing matches the filters — change the kind or scope, or clear "auto-captured only"',
+    'Nothing matches the filters — change the kind, scope or state, or clear "auto-captured only"',
   'secrets.inventory.doctorWarnTitle': 'Doctor check: some secrets still live in files',
   'secrets.inventory.doctorWarnFix':
     'Move the listed secrets into the vault (synth doctor --fix) — the warning disappears once they are migrated.',

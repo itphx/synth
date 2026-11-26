@@ -24,6 +24,8 @@ const mocks = vi.hoisted(() => ({
   patchSecret: vi.fn(),
   rotateSecret: vi.fn(),
   deleteSecret: vi.fn(),
+  revokeSecret: vi.fn(),
+  restoreSecret: vi.fn(),
   getSecretRefs: vi.fn(),
   getSecretsStatus: vi.fn(),
   rotateMasterKey: vi.fn(),
@@ -72,6 +74,8 @@ function meta(overrides: Partial<VaultSecretMeta> = {}): VaultSecretMeta {
     updatedAt: '2026-11-25T10:00:00.000Z',
     mask: 'mask:0123456789abcdef',
     hasRefresh: false,
+    state: 'active',
+    initialized: true,
     revealable: true,
     ...overrides,
   }
@@ -624,5 +628,190 @@ describe('SecretsSettings — инвентарь секретов (PROP-145 фа
     expect(text(container, 'instance-unavailable')).toBe(enDict['secrets.inventory.instanceUnavailable'])
     expect(q(container, 'item-proj-pem')).toBeTruthy()
     expect(q(container, 'item-gitverse')).toBeNull()
+  })
+})
+
+/**
+/**
+ * ADR-151: состояния секретов в разделе «Секреты».
+ *
+ * Раздел обязан показать, что запись «есть, но не работает» (`pending` ждёт
+ * значения, `revoked` отозвана), и дать ровно те действия, которые сервер
+ * примет: `revoke` для активной, `restore` для отозванной, `rotate` для
+ * заполнения `pending`, `PATCH expires_at` для продления срока.
+ */
+describe('SecretsSettings — состояния секретов (ADR-151)', () => {
+  /** Блок «Инвентарь» адресуется своим префиксом, карточки — префиксом списка. */
+  const INVENTORY = 'secrets-settings-inventory'
+  const inv = (container: HTMLElement, testId: string) =>
+    container.querySelector(`[data-testid="${INVENTORY}-${testId}"]`)
+  const invText = (container: HTMLElement, testId: string) =>
+    inv(container, testId)?.textContent ?? ''
+
+  const PENDING = meta({
+    id: 'sec_pending',
+    name: 'waiting',
+    state: 'pending',
+    initialized: false,
+    mask: '',
+  })
+  const REVOKED = meta({
+    id: 'sec_revoked',
+    name: 'old-token',
+    state: 'revoked',
+    revokedAt: '2026-12-01T00:00:00.000Z',
+  })
+  const EXPIRED = meta({
+    id: 'sec_expired',
+    name: 'stale',
+    state: 'expired',
+    expiresAt: '2020-01-01',
+  })
+
+  it('фильтр по состоянию оставляет только записи выбранного состояния', async () => {
+    server.instance = [meta(), PENDING, REVOKED, EXPIRED]
+    const container = await renderSettings()
+
+    await setSelectValue(`${INVENTORY}-filter-state`, 'pending')
+    expect(inv(container, 'item-waiting')).toBeTruthy()
+    expect(inv(container, 'item-gitverse')).toBeNull()
+    expect(inv(container, 'item-old-token')).toBeNull()
+
+    await setSelectValue(`${INVENTORY}-filter-state`, 'revoked')
+    expect(inv(container, 'item-old-token')).toBeTruthy()
+    expect(inv(container, 'item-waiting')).toBeNull()
+
+    await setSelectValue(`${INVENTORY}-filter-state`, 'all')
+    for (const name of ['gitverse', 'waiting', 'old-token', 'stale']) {
+      expect(inv(container, `item-${name}`), `запись ${name}`).toBeTruthy()
+    }
+  })
+
+  it('состояние видно в строке записи инвентаря', async () => {
+    server.instance = [meta(), PENDING, REVOKED]
+    const container = await renderSettings()
+
+    expect(invText(container, 'item-gitverse-state')).toBe(enDict['secrets.state.active'])
+    expect(invText(container, 'item-waiting-state')).toBe(enDict['secrets.state.pending'])
+    expect(invText(container, 'item-old-token-state')).toBe(enDict['secrets.state.revoked'])
+  })
+
+  it('сводка считает записи, ждущие значения', async () => {
+    server.instance = [meta(), PENDING]
+    const container = await renderSettings()
+
+    expect(invText(container, 'pending-summary')).toBe(
+      formatMessage(enDict, 'secrets.inventory.pendingSummary', { count: 1 }, 'en'),
+    )
+
+    // Нет ожидающих — нет и строки счётчика (она не шумит нулём).
+    server.instance = [meta()]
+    const clean = await renderSettings()
+    expect(inv(clean, 'pending-summary')).toBeNull()
+  })
+
+  it('pending: «Вписать значение» шлёт rotate и тост о заданном значении', async () => {
+    server.instance = [PENDING]
+    mocks.rotateSecret.mockResolvedValue(meta({ id: 'sec_pending', name: 'waiting' }))
+    const container = await renderSettings()
+
+    // Ротации и отзыва у записи без значения нет — сервер бы отказал.
+    expect(
+      container.querySelector('[data-testid="secrets-settings-instance-waiting-rotate"]'),
+    ).toBeNull()
+    expect(
+      container.querySelector('[data-testid="secrets-settings-instance-waiting-revoke"]'),
+    ).toBeNull()
+
+    await clickTestId('secrets-settings-instance-waiting-fill')
+    await setInputValue('secrets-settings-instance-waiting-fill-value', SECRET_VALUE)
+    await clickTestId('secrets-settings-instance-waiting-fill-submit')
+
+    expect(mocks.rotateSecret).toHaveBeenCalledTimes(1)
+    expect(mocks.rotateSecret.mock.calls[0]!.slice(0, 3)).toEqual([
+      { scope: 'instance', projectId: null },
+      'sec_pending',
+      SECRET_VALUE,
+    ])
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ text: enDict['secrets.toast.filled'], type: 'success' }),
+    )
+    // Значение не попало ни в разметку, ни в подписи.
+    expect(container.innerHTML).not.toContain(SECRET_VALUE)
+  })
+
+  it('active: отзыв через подтверждение — revoke и тост', async () => {
+    mocks.revokeSecret.mockResolvedValue(REVOKED)
+    await renderSettings()
+
+    await clickTestId('secrets-settings-instance-gitverse-revoke')
+    expect(mocks.revokeSecret).not.toHaveBeenCalled()
+    await clickTestId('secrets-settings-instance-gitverse-revoke-confirm')
+
+    expect(mocks.revokeSecret).toHaveBeenCalledWith({ scope: 'instance', projectId: null }, 'sec_i1')
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ text: enDict['secrets.toast.revoked'], type: 'success' }),
+    )
+  })
+
+  it('revoked: «Восстановить» шлёт restore и тост', async () => {
+    server.instance = [REVOKED]
+    mocks.restoreSecret.mockResolvedValue(meta({ id: 'sec_revoked', name: 'old-token' }))
+    const container = await renderSettings()
+
+    // У отозванной записи нет ни ротации, ни повторного отзыва.
+    expect(
+      container.querySelector('[data-testid="secrets-settings-instance-old-token-rotate"]'),
+    ).toBeNull()
+    expect(
+      container.querySelector('[data-testid="secrets-settings-instance-old-token-revoke"]'),
+    ).toBeNull()
+    expect(
+      container.querySelector('[data-testid="secrets-settings-instance-old-token-state-hint"]')!
+        .textContent,
+    ).toBe(enDict['secrets.hint.revoked'])
+
+    await clickTestId('secrets-settings-instance-old-token-restore')
+
+    expect(mocks.restoreSecret).toHaveBeenCalledWith(
+      { scope: 'instance', projectId: null },
+      'sec_revoked',
+    )
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ text: enDict['secrets.toast.restored'], type: 'success' }),
+    )
+  })
+
+  it('expired: «Продлить срок» шлёт PATCH только с expires_at', async () => {
+    server.instance = [EXPIRED]
+    mocks.patchSecret.mockResolvedValue(meta({ id: 'sec_expired', name: 'stale' }))
+    await renderSettings()
+
+    await clickTestId('secrets-settings-instance-stale-extend')
+    await setInputValue('secrets-settings-instance-stale-extend-input', '2031-01-01')
+    await clickTestId('secrets-settings-instance-stale-extend-submit')
+
+    expect(mocks.patchSecret).toHaveBeenCalledWith(
+      { scope: 'instance', projectId: null },
+      'sec_expired',
+      { expires_at: '2031-01-01' },
+    )
+  })
+
+  it('LEAD (только чтение): бейдж виден, кнопок состояния нет', async () => {
+    server.instance = [PENDING, REVOKED]
+    setUser(['LEAD'])
+    const container = await renderSettings()
+
+    expect(invText(container, 'item-waiting-state')).toBe(enDict['secrets.state.pending'])
+    expect(invText(container, 'item-old-token-state')).toBe(enDict['secrets.state.revoked'])
+    for (const action of ['fill', 'restore', 'revoke', 'rotate', 'delete']) {
+      for (const name of ['waiting', 'old-token']) {
+        expect(
+          container.querySelector(`[data-testid="secrets-settings-instance-${name}-${action}"]`),
+          `кнопки ${name}/${action} быть не должно`,
+        ).toBeNull()
+      }
+    }
   })
 })

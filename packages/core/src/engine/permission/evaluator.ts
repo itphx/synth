@@ -217,7 +217,7 @@ export function isPlanBlockedTool(toolName: string, capabilities?: readonly stri
   // Снимок `synth_sessions_active` остаётся доступен: план часто требует знать,
   // что сейчас работает.
   if (SESSIONS_WRITE_TOOLS.includes(toolName)) return true;
-  // ADR-151: мутации vault (`synth_secret_create|update|rotate|delete`) —
+  // ADR-151: мутации vault (`synth_secret_create|update|rotate|revoke|restore|delete`) —
   // запись в доменное хранилище секретов: в plan-режиме блокируются целиком.
   // Чтения (`synth_secret_list|get|refs`) остаются доступны — план часто
   // требует знать, какие записи есть и кто на них ссылается.

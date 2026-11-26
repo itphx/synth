@@ -63,8 +63,8 @@ const EXPECTED_API_METHODS = [
   'resetExecutionSettings',
   'resetGatewayPatterns', 'resetLlmGatewaySettings', 'resetMcpNetworkPolicy', 'resetMcpPolicy',
   'resetMcpSettings', 'resetPermissionSettings', 'resetPluginsSettings', 'resetProtectedPaths', 'resetProxy', 'resetRecoverySettings', 'resetRequestLimits', 'resetSecurityAuditSettings', 'resetSecuritySettings', 'resetSkillsSettings',
-  'resetSshMode', 'resetTerminalSettings', 'resetToolsDisabled', 'resetToolsPolicy', 'resetUpdatesSettings', 'resizeTerminal', 'restartInstance', 'restartTerminal', 'resumePipelineRun', 'resumeQueue',
-  'resumeSubagent', 'resumeTimer', 'retryMessage', 'retryQueueNow', 'returnQueue', 'revokeEventBindingKey', 'revokeServiceKey',
+  'resetSshMode', 'resetTerminalSettings', 'resetToolsDisabled', 'resetToolsPolicy', 'resetUpdatesSettings', 'resizeTerminal', 'restartInstance', 'restartTerminal', 'restoreSecret', 'resumePipelineRun', 'resumeQueue',
+  'resumeSubagent', 'resumeTimer', 'retryMessage', 'retryQueueNow', 'returnQueue', 'revokeEventBindingKey', 'revokeSecret', 'revokeServiceKey',
   'rollbackPlugin', 'rotateMasterKey', 'rotateSecret', 'runSchedule', 'runSessionScript', 'saveAgent', 'saveContextFile', 'saveDebugConfig', 'saveDictionary',
   'saveEgressPolicy', 'saveExecutionSettings', 'saveGatewayPatterns', 'saveLlmGatewaySettings', 'saveMcpNetworkPolicy', 'saveMcpPolicy',
   'saveMcpToolSettings', 'saveModel', 'savePermissionSettings', 'saveProtectedPaths', 'saveProxy', 'saveSecurityAuditSettings', 'saveSecuritySettings',
@@ -86,7 +86,7 @@ const EXPECTED_API_METHODS = [
 ] as const
 
 describe('synthApi contract (ADR-095)', () => {
-  it('набор методов совпадает с зафиксированным (472)', () => {
+  it('набор методов совпадает с зафиксированным (474)', () => {
     expect(Object.keys(synthApi).sort()).toEqual([...EXPECTED_API_METHODS])
   })
 

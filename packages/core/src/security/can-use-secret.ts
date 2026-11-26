@@ -12,22 +12,27 @@
  * - **fail-closed по скоупу**: инстансный потребитель проектный секрет не
  *   получает (`scope_mismatch`, PROP-145 решение 3), проектный потребитель —
  *   не получает секрет чужого проекта;
+ * - **состояние записи** (ADR-151): отозванная — `revoked`, без значения —
+ *   `not_initialized` (агент создал запись и ждёт значения от человека);
  * - `kind: 'hash'` необратим: подстановка значения невозможна
  *   (`hash_not_usable`) — такой материал проверяется только `verify()`;
  * - `expiresAt` в прошлом — `expired`.
  *
- * Порядок проверок: сначала «секрет вообще пригоден к использованию» (вид,
- * срок, скоуп), затем права. Иначе `ADMIN` «прошёл бы» по гранту и получил
+ * Порядок проверок: сначала «секрет вообще пригоден к использованию» (состояние,
+ * вид, срок, скоуп), затем права. Иначе `ADMIN` «прошёл бы» по гранту и получил
  * deny-случай как allow (истёкший токен не становится валидным от роли).
+ *
+ * Приоритет внутри пригодности — `revoked` → `pending` → `hash` → `expired`
+ * (`resolveVaultSecretState`): один источник правила на модель и решение, чтобы
+ * код отказа не расходился с `state` в метаданных.
  *
  * Шов сознательно **чистый** (никаких портов хранения, кроме резолверов права):
  * вызывающая граница сама читает метаданные из порта секретов
  * (`VaultSecretRepository.get`) — так правило остаётся одним, а чтение
  * остаётся за слоем хранения (ADR-096).
  *
- * Статуса «отзыв» в модели vault пока нет (PROP-145 шаг 1a): код `revoked`
- * зарезервирован и сейчас не возвращается — добавление статуса не должно
- * менять контракт решения.
+ * Статус записи `revoked`/`pending` учитывается первым (ADR-151): материал
+ * сохранён или его нет — но использовать такую запись нельзя.
  *
  * ## Сужающий слой Authority (PROP-145 фаза 5d, ADR-106)
  *
@@ -44,7 +49,11 @@
  * возвращает `enforced: false` — базовое решение не меняется (ADR-106
  * §«Совместимость и миграция»).
  */
-import { type AuthoritySecretPurpose, type VaultSecretMeta } from '@itphx/synth-shared';
+import {
+  resolveVaultSecretState,
+  type AuthoritySecretPurpose,
+  type VaultSecretMeta,
+} from '@itphx/synth-shared';
 
 /**
  * Принципал запроса: идентичность + роли (те же, что у `requireAuth`/
@@ -114,12 +123,13 @@ export interface SecretConsumer {
 export type SecretUseDenyCode =
   /** Нет права: роль/участие в проекте не даёт использования секрета. */
   | 'no_grant'
-  /**
-   * Секрет отозван. Код зарезервирован: статуса «отозван» в модели vault нет
-   * (PROP-145, шаг 1a) — решение его не возвращает, контракт готов к появлению
-   * статуса без изменения потребителей.
-   */
+  /** Запись отозвана (`revokedAt`, ADR-151): использование запрещено до `restore`. */
   | 'revoked'
+  /**
+   * Значения нет (`pending`, ADR-151): запись создана без материала и ждёт,
+   * чтобы его вписали. Подставлять нечего.
+   */
+  | 'not_initialized'
   /** Срок действия материала истёк (`expiresAt` в прошлом). */
   | 'expired'
   /** Материал `kind: 'hash'` необратим — подставить его нельзя. */
@@ -172,14 +182,6 @@ const INSTANCE_WIDE_ROLES = ['ADMIN', 'LEAD'] as const;
 function hasRole(principal: SecretPrincipal, role: string): boolean {
   const expected = role.toUpperCase();
   return (principal.roles ?? []).some((value) => value.toUpperCase() === expected);
-}
-
-/** Срок действия материала истёк (`expiresAt` в прошлом; битая дата — истёк). */
-function isExpired(secret: VaultSecretMeta, now: number = Date.now()): boolean {
-  if (!secret.expiresAt) return false;
-  const ts = Date.parse(secret.expiresAt);
-  if (Number.isNaN(ts)) return true;
-  return ts <= now;
 }
 
 const deny = (code: SecretUseDenyCode): SecretUseDecision => ({ allowed: false, code });
@@ -240,15 +242,23 @@ export async function canUseSecret(
     (await narrowByAuthority(deps.authority, { principal, consumer, secret, purpose })) ??
     allow();
 
-  // 1. Материал непригоден к подстановке: `hash` необратим (PROP-145).
+  // 1. Состояние записи (ADR-151): отзыв важнее всего, а у записи без значения
+  //    (`pending`) нет того, что можно было бы подставить.
+  //    Состояние пересчитывается по данным метаданных (`resolveVaultSecretState`),
+  //    а не берётся из `state` вслепую: срок мог истечь между чтением и решением.
+  const state = resolveVaultSecretState(secret);
+  if (state === 'revoked') return deny('revoked');
+  if (state === 'pending') return deny('not_initialized');
+
+  // 2. Материал непригоден к подстановке: `hash` необратим (PROP-145).
   //    Назначения шва (`mcp`/`provider`/…) — все про **использование значения**,
   //    поэтому hash-запись отклоняется всегда.
   if (secret.kind === 'hash') return deny('hash_not_usable');
 
-  // 2. Срок действия материала.
-  if (isExpired(secret)) return deny('expired');
+  // 3. Срок действия материала.
+  if (state === 'expired') return deny('expired');
 
-  // 3. Скоуп: инстансный потребитель не видит проектные секреты, проектный —
+  // 4. Скоуп: инстансный потребитель не видит проектные секреты, проектный —
   //    секреты чужих проектов (fail-closed, PROP-145 решение 3).
   if (secret.scope === 'project') {
     if (consumer.scope !== 'project') return deny('scope_mismatch');
@@ -258,13 +268,13 @@ export async function canUseSecret(
     }
   }
 
-  // 4. Права: сквозной доступ инстанса — сразу базовый allow.
+  // 5. Права: сквозной доступ инстанса — сразу базовый allow.
   if (INSTANCE_WIDE_ROLES.some((role) => hasRole(principal, role))) return withAuthority();
 
-  // 5. Instance-секрет: только сквозной доступ (проверен выше) — иначе no_grant.
+  // 6. Instance-секрет: только сквозной доступ (проверен выше) — иначе no_grant.
   if (secret.scope === 'instance') return deny('no_grant');
 
-  // 6. Проектный секрет: право **изменения** содержимого своего проекта.
+  // 7. Проектный секрет: право **изменения** содержимого своего проекта.
   const projectId = (secret.projectId ?? '').trim();
   if (projectId === '') return deny('no_grant');
   const userId = (principal.userId ?? '').trim();

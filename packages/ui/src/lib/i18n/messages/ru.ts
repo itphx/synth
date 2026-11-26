@@ -3608,6 +3608,10 @@ export const dict = {
   'mcp.auth.error.kindUnsupported':
     'Этот вид секрета не поддерживается коннектором: нужен token или basic.',
   'mcp.auth.error.scopeRequired': 'Для секрета со скоупом «проект» нужен проект.',
+  'mcp.auth.error.notInitialized':
+    'У секрета ещё нет значения: попросите человека вписать его в карточке секрета.',
+  'mcp.auth.error.revoked':
+    'Секрет отозван: верните его в строй или привяжите коннектор к другой записи.',
 
   // PROP-125: режим доставки серверного MCP в локальные сессии гибрида.
   'mcp.remoteMode.label': 'Доставка в гибрид',
@@ -4193,9 +4197,19 @@ export const dict = {
   'secrets.refs_empty': 'Ссылок на секрет {id} нет — удаление безопасно.',
   'secrets.create.created':
     'Секрет {name} создан ({id}, скоуп: {scope}). Значение хранится зашифрованным и наружу не отдаётся.',
+  'secrets.create.pending':
+    'Секрет {name} создан без значения ({id}, скоуп: {scope}, состояние: {state}). Попросите человека вписать значение (UI или synth_secret_rotate) — до этого потребители получают SECRET_NOT_INITIALIZED.',
   'secrets.update.updated': 'Секрет {name} обновлён ({id}). Значение не менялось.',
   'secrets.rotate.rotated': 'Секрет {name} ротирован ({id}, rotatedAt: {rotatedAt}).',
+  'secrets.revoke.revoked':
+    'Секрет {name} отозван ({id}, состояние: {state}). Материал сохранён, но потребители получают отказ (SECRET_REVOKED) до synth_secret_restore.',
+  'secrets.restore.restored':
+    'Секрет {name} возвращён в строй ({id}, состояние: {state}). Значение не перевыпускалось — если материал нужно заменить, используйте synth_secret_rotate.',
   'secrets.delete.removed': 'Секрет {name} удалён ({id}).',
+  'secrets.not_initialized':
+    'Ошибка: SECRET_NOT_INITIALIZED — у секрета {id} ещё нет значения (скоуп: {scope}); впишите его через synth_secret_rotate',
+  'secrets.revoked':
+    'Ошибка: SECRET_REVOKED — секрет {id} отозван (скоуп: {scope}); верните его в строй через synth_secret_restore',
 
   // --- Сабагент (task) ---
   'task.stopped_by_user': 'Задача остановлена пользователем',
@@ -7059,6 +7073,12 @@ export const dict = {
   'secrets.patched': 'Метаданные сохранены',
   'secrets.rotated': 'Значение заменено',
   'secrets.deleted': 'Секрет удалён',
+  // ADR-151: состояния записи (`pending`/`active`/`expired`/`revoked`) и две
+  // обратимые операции — отзыв и возврат в строй (значение не перевыпускается).
+  'secrets.toast.revoked': 'Секрет отозван: использование прекращено',
+  'secrets.toast.restored': 'Секрет возвращён в строй',
+  'secrets.toast.filled': 'Значение задано',
+  'secrets.toast.extended': 'Срок действия продлён',
   // PROP-145: правая панель «Секреты» — секреты проекта активного контекста.
   'secrets.panel.title': 'Секреты проекта',
   'secrets.panel.projectTitle': 'Секреты проекта «{name}»',
@@ -7072,11 +7092,19 @@ export const dict = {
   'secrets.kind.pem': 'PEM',
   'secrets.kind.dsn': 'DSN',
   'secrets.kind.hash': 'Хеш (необратимый)',
+  // ADR-151: состояние записи — подпись бейджа; смысл дублируется текстом,
+  // а не только цветом.
+  'secrets.state.pending': 'Ожидает значения',
+  'secrets.state.active': 'Активен',
+  'secrets.state.expired': 'Истёк',
+  'secrets.state.revoked': 'Отозван',
   'secrets.meta.mask': 'Значение',
   'secrets.meta.expiresAt': 'Срок',
   'secrets.meta.rotatedAt': 'Значение заменено',
   'secrets.meta.lastUsedAt': 'Последнее использование',
   'secrets.meta.createdBy': 'Создал',
+  // ADR-151: подпись поля состояния — её читает `aria-label` бейджа.
+  'secrets.meta.state': 'Состояние',
   'secrets.meta.never': 'бессрочно',
   'secrets.meta.neverUsed': 'не использовался',
   // ADR-151: публичный идентификатор записи (`sec_…`) — по нему секрет
@@ -7087,6 +7115,10 @@ export const dict = {
   'secrets.autoBadge': 'авто',
   'secrets.autoHint':
     'Запись создана автоматически: обфускация нашла значение в запросе к модели. Просроченные авто-секреты без ссылок удаляются при обслуживании (synth doctor).',
+  // ADR-151: подсказки состояний — что именно нельзя и что делать.
+  'secrets.hint.notInitialized':
+    'Значение не задано: секрет нельзя использовать (MCP/провайдер получат отказ)',
+  'secrets.hint.revoked': 'Отозван: использование запрещено до восстановления',
   'secrets.form.createTitle': 'Новый секрет',
   'secrets.form.editTitle': 'Метаданные секрета',
   'secrets.form.name': 'Имя',
@@ -7149,6 +7181,8 @@ export const dict = {
   'secrets.filter.scope.instance': 'Инстанс',
   'secrets.filter.scope.project': 'Проект',
   'secrets.filter.auto': 'Только авто',
+  'secrets.filter.state': 'Состояние',
+  'secrets.filter.stateAll': 'Все состояния',
   'secrets.filter.reset': 'Сбросить фильтры',
   'secrets.form.error.headerInvalid':
     'Заголовок должен быть HTTP-именем токена: буквы, цифры и !#$%&\'*+.^_`|~-',
@@ -7178,9 +7212,21 @@ export const dict = {
   'secrets.form.rotateTitle': 'Ротировать значение',
   'secrets.form.rotateHint': 'Старое значение будет заменено; показывается только маска.',
   'secrets.form.rotateSubmit': 'Ротировать',
+  // ADR-151: вписать значение `pending`-записи и продлить срок `expired`-записи.
+  'secrets.form.fillTitle': 'Вписать значение',
+  'secrets.form.fillHint': 'Запись создана без значения: пока оно не задано, потребители получают отказ.',
+  'secrets.form.fillSubmit': 'Сохранить значение',
+  'secrets.form.extendTitle': 'Продлить срок',
+  'secrets.form.extendHint':
+    'Новый срок в ISO-8601 (например 2027-01-01); после него запись станет «истёкшей».',
+  'secrets.form.extendSubmit': 'Продлить',
   'secrets.action.rotate': 'Ротировать значение',
   'secrets.action.edit': 'Метаданные',
   'secrets.action.delete': 'Удалить',
+  'secrets.action.revoke': 'Отозвать',
+  'secrets.action.restore': 'Восстановить',
+  'secrets.action.fillValue': 'Вписать значение',
+  'secrets.action.extend': 'Продлить срок',
   'secrets.refs.title': 'Используется в',
   'secrets.refs.empty': 'Ссылок нет',
   'secrets.refs.deleteBlocked': 'Секрет используется — сначала уберите ссылки',
@@ -7196,6 +7242,11 @@ export const dict = {
   'secrets.refs.kind.other': 'Прочее',
   'secrets.delete.title': 'Удалить секрет?',
   'secrets.delete.message': 'Секрет «{name}» будет удалён без возможности восстановления.',
+  // ADR-151: отзыв обратим, но действие мгновенное — подтверждение объясняет это.
+  'secrets.confirm.revokeTitle': 'Отозвать секрет?',
+  'secrets.confirm.revokeMessage':
+    'Секрет «{name}» будет отозван: использование сразу прекратится — MCP-серверы и провайдеры получат отказ, пока секрет не восстановят.',
+  'secrets.confirm.revokeConfirm': 'Отозвать',
   'secrets.manage.statusTitle': 'Состояние хранилища',
   'secrets.manage.counts': 'Записей: инстанс — {instance}, проекты — {projects}',
   'secrets.manage.masterKeySource': 'Источник мастер-ключа',
@@ -7218,6 +7269,9 @@ export const dict = {
   'secrets.error.projectRequired': 'Нужен project_id: проектный секрет без проекта не создаётся',
   'secrets.error.scopeMismatch': 'Скоуп и проект несовместимы: instance-секрет не привязан к проекту',
   'secrets.error.inUse': 'Секрет используется: сначала уберите ссылки потребителей',
+  'secrets.error.notInitialized':
+    'У секрета не задано значение — впишите его (ротация значения)',
+  'secrets.error.revoked': 'Секрет отозван — сначала восстановите его',
   'secrets.error.rotationUnsupported': 'Ротация через API недоступна для этого backend’а хранения — используйте CLI',
   'secrets.error.conflict': 'Секрет с таким именем уже есть в этом скоупе',
   'secrets.error.forbidden': 'Недостаточно прав для этой операции',
@@ -7242,13 +7296,15 @@ export const dict = {
     'Все записи vault обоих скоупов: фильтры по виду и скоупу, сводка и список записей. Значения не показываются — только имена, виды и скоупы.',
   'secrets.inventory.summary':
     'Всего записей: {total}; инстанс — {instance}, проекты — {project}; авто-захват — {auto}',
+  // ADR-151: счётчик записей, которые ждут значения (их нельзя использовать).
+  'secrets.inventory.pendingSummary': 'Ожидают значения: {count}',
   'secrets.inventory.projectScope': 'Проект «{name}»',
   'secrets.inventory.projectsLimited': 'Просканировано проектов: {shown} из {total}',
   'secrets.inventory.instanceUnavailable':
     'Секреты инстанса недоступны вашей роли — показаны только проектные записи',
   'secrets.inventory.empty': 'В vault нет записей: секреты не заведены и авто-захват ничего не нашёл',
   'secrets.inventory.filterEmpty':
-    'Под фильтры ничего не подходит — измените вид, скоуп или снимите «только авто»',
+    'Под фильтры ничего не подходит — измените вид, скоуп, состояние или снимите «только авто»',
   'secrets.inventory.doctorWarnTitle': 'Проверка doctor: часть секретов ещё хранится в файлах',
   'secrets.inventory.doctorWarnFix':
     'Перенесите перечисленные секреты в vault (synth doctor --fix) — после переноса предупреждение исчезнет.',

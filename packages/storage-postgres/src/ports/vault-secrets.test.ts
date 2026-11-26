@@ -19,6 +19,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { resolveVaultSecretState, toVaultSecretMeta } from '@itphx/synth-shared';
 import type { VaultSecret } from '@itphx/synth-shared';
 import {
   rowToVaultSecret,
@@ -96,6 +97,7 @@ describe('rowToVaultSecret (строка → запись)', () => {
       refresh_enc: 'enc:v1:BBBB',
       kind_spec: { header: 'X-Api-Key', prefix: '' },
       expires_at: '2027-01-01',
+      revoked_at: null,
       rotated_at: new Date('2026-11-25T10:00:00.000Z'),
       last_used_at: new Date('2026-11-25T11:00:00.000Z'),
       created_by: 'user-1',
@@ -134,6 +136,7 @@ describe('rowToVaultSecret (строка → запись)', () => {
       refresh_enc: null,
       kind_spec: null,
       expires_at: null,
+      revoked_at: null,
       rotated_at: null,
       last_used_at: null,
       created_by: null,
@@ -147,6 +150,7 @@ describe('rowToVaultSecret (строка → запись)', () => {
     expect('refreshEnc' in record).toBe(false);
     expect('kindSpec' in record).toBe(false);
     expect('expiresAt' in record).toBe(false);
+    expect('revokedAt' in record).toBe(false);
     expect('rotatedAt' in record).toBe(false);
     expect('lastUsedAt' in record).toBe(false);
   });
@@ -206,6 +210,7 @@ describe('vaultSecretToRow (запись → строка)', () => {
       refresh_enc: null,
       kind_spec: null,
       expires_at: null,
+      revoked_at: null,
       rotated_at: null,
       last_used_at: null,
       created_by: null,
@@ -270,6 +275,58 @@ describe('round-trip row ⇄ запись не теряет поля', () => {
   it('описание (PROP-145 шаг 2c) переживает round-trip', () => {
     const secret = minimalSecret({ description: 'service-key для CI' });
     expect(vaultSecretToRow(secret).description).toBe('service-key для CI');
+    expect(rowToVaultSecret(vaultSecretToRow(secret))).toEqual(secret);
+  });
+});
+
+describe('состояние записи (ADR-151): material NULL — pending, revoked_at — revoked', () => {
+  it('material IS NULL → поля нет, запись считается `pending`', () => {
+    const record = rowToVaultSecret({
+      ...vaultSecretToRow(minimalSecret()),
+      material: null,
+    });
+    expect('material' in record).toBe(false);
+    // Состояние — общий хелпер shared (тот же у файловой и in-memory реализаций).
+    expect(resolveVaultSecretState(record)).toBe('pending');
+    expect(toVaultSecretMeta(record).state).toBe('pending');
+    expect(toVaultSecretMeta(record).initialized).toBe(false);
+    // Маски у `pending` нет — скрывать нечего.
+    expect(toVaultSecretMeta(record).mask).toBe('');
+  });
+
+  it('revoked_at заполнен → `revoked`, момент отзыва в метаданных', () => {
+    const record = rowToVaultSecret({
+      ...vaultSecretToRow(minimalSecret()),
+      revoked_at: new Date('2026-12-01T10:00:00.000Z'),
+    });
+    expect(record.revokedAt).toBe('2026-12-01T10:00:00.000Z');
+    const meta = toVaultSecretMeta(record);
+    expect(meta.state).toBe('revoked');
+    expect(meta.revokedAt).toBe('2026-12-01T10:00:00.000Z');
+    // Материал при отзыве не теряется: `restore` вернёт запись в строй.
+    expect(record.material).toBe('hash:sha256:abc');
+  });
+
+  it('revoked_at важнее срока и отсутствия материала (приоритет состояния)', () => {
+    const record = rowToVaultSecret({
+      ...vaultSecretToRow(minimalSecret({ expiresAt: '2000-01-01' })),
+      material: null,
+      revoked_at: '2026-12-01T10:00:00.000Z',
+    });
+    expect(resolveVaultSecretState(record)).toBe('revoked');
+  });
+
+  it('pending-запись переживает round-trip (материала нет — поля нет)', () => {
+    const pending = minimalSecret();
+    delete pending.material;
+    const row = vaultSecretToRow(pending);
+    expect(row.material).toBeNull();
+    expect(rowToVaultSecret(row)).toEqual(pending);
+  });
+
+  it('revokedAt переживает round-trip', () => {
+    const secret = minimalSecret({ revokedAt: '2026-12-01T10:00:00.000Z' });
+    expect(vaultSecretToRow(secret).revoked_at).toBe('2026-12-01T10:00:00.000Z');
     expect(rowToVaultSecret(vaultSecretToRow(secret))).toEqual(secret);
   });
 });

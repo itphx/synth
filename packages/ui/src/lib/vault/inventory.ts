@@ -13,6 +13,7 @@ import {
   type VaultSecretKind,
   type VaultSecretMeta,
   type VaultSecretScope,
+  type VaultSecretState,
 } from '@itphx/synth-shared/types'
 
 /** Фильтр по виду записи: `all` — без отсева. */
@@ -21,10 +22,21 @@ export type InventoryKindFilter = VaultSecretKind | 'all'
 /** Фильтр по скоупу записи: `all` — инстанс и проекты вместе. */
 export type InventoryScopeFilter = VaultSecretScope | 'all'
 
+/**
+ * Фильтр по состоянию записи (ADR-151): `all` — любое состояние.
+ *
+ * Состояние приходит готовым в метаданных (`VaultSecretMeta.state`), поэтому
+ * фильтр чисто клиентский и не дублирует правила сервера (`pending` → нельзя
+ * использовать, `revoked` → нужен `restore`).
+ */
+export type InventoryStateFilter = VaultSecretState | 'all'
+
 /** Клиентские фильтры блока «Инвентарь» (серверная фильтрация не дублируется). */
 export interface InventoryFilters {
   kind: InventoryKindFilter
   scope: InventoryScopeFilter
+  /** Состояние записи (ADR-151): `pending`/`active`/`expired`/`revoked`. */
+  state: InventoryStateFilter
   /** Только авто-записи обфускации (`createdBy: 'system:obfuscation'`). */
   autoOnly: boolean
 }
@@ -33,6 +45,7 @@ export interface InventoryFilters {
 export const EMPTY_INVENTORY_FILTERS: InventoryFilters = {
   kind: 'all',
   scope: 'all',
+  state: 'all',
   autoOnly: false,
 }
 
@@ -51,6 +64,7 @@ export function matchesInventoryFilters(
 ): boolean {
   if (filters.kind !== 'all' && meta.kind !== filters.kind) return false
   if (filters.scope !== 'all' && meta.scope !== filters.scope) return false
+  if (filters.state !== 'all' && meta.state !== filters.state) return false
   if (filters.autoOnly && !isAutoCapturedSecret(meta)) return false
   return true
 }
@@ -68,6 +82,12 @@ export interface InventorySummary {
   project: number
   /** Сколько записей создано авто-захватом обфускации. */
   auto: number
+  /**
+   * Сколько записей ждёт значения (`pending`, ADR-151) — их нельзя
+   * использовать, пока человек не впишет значение. Счётчик нужен сводке: это
+   * единственный класс записей, который «есть» и одновременно не работает.
+   */
+  pending: number
   /** Виды с ненулевым количеством — в каноническом порядке `VAULT_SECRET_KINDS`. */
   byKind: InventoryKindCount[]
 }
@@ -83,12 +103,14 @@ export function summarizeInventory(items: readonly VaultSecretMeta[]): Inventory
   let instance = 0
   let project = 0
   let auto = 0
+  let pending = 0
 
   for (const item of items) {
     counts.set(item.kind, (counts.get(item.kind) ?? 0) + 1)
     if (item.scope === 'instance') instance += 1
     else project += 1
     if (isAutoCapturedSecret(item)) auto += 1
+    if (item.state === 'pending') pending += 1
   }
 
   const byKind: InventoryKindCount[] = []
@@ -97,5 +119,5 @@ export function summarizeInventory(items: readonly VaultSecretMeta[]): Inventory
     if (count > 0) byKind.push({ kind, count })
   }
 
-  return { total: items.length, instance, project, auto, byKind }
+  return { total: items.length, instance, project, auto, pending, byKind }
 }

@@ -32,6 +32,8 @@ import {
   synthSecretCreateTool,
   synthSecretUpdateTool,
   synthSecretRotateTool,
+  synthSecretRevokeTool,
+  synthSecretRestoreTool,
   synthSecretDeleteTool,
 } from './instance-secrets.js';
 import type { InstanceSecretsExtra } from './instance-secrets.js';
@@ -182,6 +184,26 @@ describe('synth_secret_create / list / get: значение не возвращ
       .toBe(SECRET_VALUE);
   });
 
+  it('создание без value → pending (ключ i18n pending), значения в ответе нет', async () => {
+    const { extra, storage } = makeHarness();
+    const result = await synthSecretCreateTool.execute(
+      { name: 'await-value', kind: 'token', description: 'ключ впишет человек' },
+      makeCtx(extra),
+    );
+
+    expect(result.isError, fullText(result)).toBeFalsy();
+    const meta = result.metadata as unknown as VaultSecretMeta;
+    expect(meta.state).toBe('pending');
+    expect(meta.initialized).toBe(false);
+    expect(meta.mask).toBe('');
+    expect(i18nKey(result)).toBe('secrets.create.pending');
+    // Ни маски, ни значения: скрывать нечего.
+    expect(fullText(result)).not.toContain('mask:');
+    // Порт отказывает машинным кодом, пока значения нет.
+    await expect(storage.secrets.reveal({ scope: 'instance', projectId: null }, meta.id))
+      .rejects.toMatchObject({ code: 'not_initialized' });
+  });
+
   it('список: пагинация и метаданные, значения нет', async () => {
     const { extra } = makeHarness();
     await createSecret(extra, { name: 'a' });
@@ -262,6 +284,79 @@ describe('synth_secret_create / list / get: значение не возвращ
     expect(i18nKey(result)).toBe('secrets.rotate.rotated');
     expect(await storage.secrets.reveal({ scope: 'instance', projectId: null }, created.id))
       .toBe(ROTATED_VALUE);
+  });
+
+  it('revoke/restore: состояние переключается, материал сохраняется, аудит пишется', async () => {
+    const { extra, storage } = makeHarness();
+    const created = await createSecret(extra);
+
+    const revoked = await synthSecretRevokeTool.execute({ id: created.id }, makeCtx(extra));
+    expect(revoked.isError, fullText(revoked)).toBeFalsy();
+    const revokedMeta = revoked.metadata as unknown as VaultSecretMeta;
+    expect(revokedMeta.state).toBe('revoked');
+    expect(revokedMeta.revokedAt).toBeTruthy();
+    expect(i18nKey(revoked)).toBe('secrets.revoke.revoked');
+    expect(fullText(revoked)).not.toContain(SECRET_VALUE);
+    await expect(storage.secrets.reveal({ scope: 'instance', projectId: null }, created.id))
+      .rejects.toMatchObject({ code: 'revoked' });
+
+    const restored = await synthSecretRestoreTool.execute({ id: created.id }, makeCtx(extra));
+    expect(restored.isError, fullText(restored)).toBeFalsy();
+    const restoredMeta = restored.metadata as unknown as VaultSecretMeta;
+    expect(restoredMeta.state).toBe('active');
+    expect(restoredMeta.revokedAt).toBeUndefined();
+    expect(i18nKey(restored)).toBe('secrets.restore.restored');
+    expect(fullText(restored)).not.toContain(SECRET_VALUE);
+    // Значение не перевыпускалось — то же самое читается после восстановления.
+    expect(await storage.secrets.reveal({ scope: 'instance', projectId: null }, created.id))
+      .toBe(SECRET_VALUE);
+
+    // Журнал: `revoke` и `update` (reason restore) со снимками без значения.
+    const entries = await storage.securityAudit.list();
+    const vaultEntries = entries.filter((entry) => entry.scope === 'vault');
+    expect(vaultEntries.some((entry) => entry.action === 'revoke')).toBe(true);
+    expect(
+      vaultEntries.some(
+        (entry) =>
+          entry.action === 'update'
+          && (entry.after as { reason?: string } | null)?.reason === 'restore',
+      ),
+    ).toBe(true);
+    expect(JSON.stringify(vaultEntries)).not.toContain(SECRET_VALUE);
+  });
+
+  it('revoke/restore: права как у мутаций — LEAD/AUDITOR/USER не могут', async () => {
+    const { extra, storage } = makeHarness();
+    const created = await createSecret(extra);
+
+    for (const principal of [LEAD, AUDITOR, USER]) {
+      const deniedRevoke = await synthSecretRevokeTool.execute(
+        { id: created.id },
+        makeCtx({ ...extra, principal }),
+      );
+      expect(code(deniedRevoke), principal.userId).toBe('FORBIDDEN');
+      const deniedRestore = await synthSecretRestoreTool.execute(
+        { id: created.id },
+        makeCtx({ ...extra, principal }),
+      );
+      expect(code(deniedRestore), principal.userId).toBe('FORBIDDEN');
+    }
+    // Запись не тронута отказами.
+    expect(
+      (await storage.secrets.get({ scope: 'instance', projectId: null }, created.id))?.state,
+    ).toBe('active');
+
+    // Неизвестный id — NOT_FOUND.
+    expect(code(await synthSecretRevokeTool.execute({ id: 'sec_missing' }, makeCtx(extra))))
+      .toBe('NOT_FOUND');
+    expect(code(await synthSecretRestoreTool.execute({ id: 'sec_missing' }, makeCtx(extra))))
+      .toBe('NOT_FOUND');
+  });
+
+  it('revoke/restore: блокируются в plan-режиме (write-имена группы secrets)', () => {
+    expect(isPlanBlockedTool('synth_secret_revoke')).toBe(true);
+    expect(isPlanBlockedTool('synth_secret_restore')).toBe(true);
+    expect(isPlanBlockedTool('synth_secret_list')).toBe(false);
   });
 
   it('скоуп: project без projectId → PROJECT_REQUIRED, instance с projectId → SCOPE_MISMATCH', async () => {
@@ -817,10 +912,12 @@ describe('capability secrets у дефолтных агентов', () => {
     synthSecretCreateTool,
     synthSecretUpdateTool,
     synthSecretRotateTool,
+    synthSecretRevokeTool,
+    synthSecretRestoreTool,
     synthSecretDeleteTool,
   ];
 
-  it('keeper и admin получают capability и видят все семь тулов', () => {
+  it('keeper и admin получают capability и видят все девять тулов', () => {
     for (const id of ['keeper', 'admin']) {
       const agent = byId.get(id)!;
       expect(agent.capabilities, id).toContain(ToolCapability.SECRETS);

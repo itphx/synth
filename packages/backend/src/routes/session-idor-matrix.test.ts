@@ -1675,7 +1675,15 @@ const VAULT_PREFIX = '/api/v2/secrets';
 interface VaultRow {
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   /** Путь под префиксом (`''` — коллекция). */
-  path: '' | '/status' | '/:id' | '/:id/refs' | '/:id/rotate' | '/rotate-master-key';
+  path:
+    | ''
+    | '/status'
+    | '/:id'
+    | '/:id/refs'
+    | '/:id/rotate'
+    | '/:id/revoke'
+    | '/:id/restore'
+    | '/rotate-master-key';
   /** Скоуп в адресе (query `scope`/`project_id`; для создания — и в теле). */
   scope?: VaultScope;
   /** Запись, на которую адресован `:id` (`'unknown'` — несуществующий id). */
@@ -1716,6 +1724,9 @@ const VAULT_MATRIX: VaultRow[] = [
   vaultRow('POST', '', { scope: 'instance', admin: 201 }),
   vaultRow('PATCH', '/:id', { scope: 'instance', target: 'instance', admin: 200 }),
   vaultRow('DELETE', '/:id', { scope: 'instance', target: 'instance', admin: 204 }),
+  // PROP-145 (состояния): отзыв/восстановление — мутации, как rotate/patch.
+  vaultRow('POST', '/:id/revoke', { scope: 'instance', target: 'instance', admin: 200 }),
+  vaultRow('POST', '/:id/restore', { scope: 'instance', target: 'instance', admin: 200 }),
   // Ротация мастер-ключа — необратимая операция инстанса: только ADMIN
   // (`LEAD`/`AUDITOR` читают vault, но материалом не управляют).
   vaultRow('POST', '/rotate-master-key', { admin: 200 }),

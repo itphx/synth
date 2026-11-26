@@ -124,6 +124,8 @@ const SECRET_INSTANCE: VaultSecretMeta = {
   kind: 'token',
   mask: 'mask:aaaaaaaaaaaa',
   hasRefresh: false,
+  state: 'active',
+  initialized: true,
   revealable: true,
   createdBy: 'u1',
   createdAt: '',

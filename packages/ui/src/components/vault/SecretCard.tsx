@@ -18,9 +18,17 @@ import {
   type SecretValuePayload,
 } from '@/lib/vault/secretValidation'
 import { buildSecretRefLines, secretRefLineValue } from '@/lib/vault/secretRefs'
+import {
+  resolveSecretState,
+  secretStateActions,
+  STATE_BADGE_CLASSES,
+  STATE_HINT_KEYS,
+  STATE_LABEL_KEYS,
+} from '@/lib/vault/secretState'
 import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { TextField } from '@/components/ui/settings'
 import { secretsErrorMessage } from '@/stores/secretsStore'
 import { SecretForm } from './SecretForm'
 import { SecretValueFields } from './SecretValueFields'
@@ -36,6 +44,10 @@ export interface SecretCardProps {
   /** Замена значения (`value` + отдельный refresh-токен OAuth). */
   onRotate: (payload: SecretValuePayload) => Promise<void> | void
   onDelete: () => Promise<void> | void
+  /** Отзыв записи (ADR-151): использование прекращается, материал сохраняется. */
+  onRevoke: () => Promise<void> | void
+  /** Возврат отозванной записи в строй (состояние пересчитывает сервер). */
+  onRestore: () => Promise<void> | void
   /** Префикс `data-testid` (разные скоупы на одном экране). */
   testIdPrefix?: string
 }
@@ -48,9 +60,11 @@ export interface SecretCardProps {
  * создателя. Значение не выводится никогда — даже сразу после создания или
  * ротации (write-only): в DOM попадает лишь `mask`.
  *
- * Действия (`Метаданные`/`Ротировать`/`Удалить`) видны только при праве записи;
- * удаление используемого секрета заблокировано (ссылку держит потребитель,
- * например MCP-коннектор) — сервер ответил бы `409 SECRET_IN_USE`.
+ * Действия видны только при праве записи и **зависят от состояния** записи
+ * (ADR-151): `pending` — «Вписать значение», `active` — «Ротировать»/«Метаданные»/
+ * «Отозвать», `revoked` — «Восстановить», `expired` — «Продлить срок» и
+ * «Ротировать». Удаление используемого секрета заблокировано (ссылку держит
+ * потребитель, например MCP-коннектор) — сервер ответил бы `409 SECRET_IN_USE`.
  */
 export function SecretCard({
   secret,
@@ -59,23 +73,36 @@ export function SecretCard({
   onPatch,
   onRotate,
   onDelete,
+  onRevoke,
+  onRestore,
   testIdPrefix = 'secret',
 }: SecretCardProps) {
   const { t, locale } = useI18n()
   const { notify } = useNotification()
   const [editing, setEditing] = useState(false)
-  const [rotating, setRotating] = useState(false)
+  /** Открыта ли форма значения: `rotate` — замена, `fill` — вписать `pending`. */
+  const [valueForm, setValueForm] = useState<'rotate' | 'fill' | null>(null)
   const [rotateValues, setRotateValues] = useState<SecretFormValues>(() => secretFormValues(secret))
   /** Пользователь уже правил поле ротации — можно показывать ошибки. */
   const [rotateDirty, setRotateDirty] = useState(false)
+  /** Открыт ли ввод нового срока (`expired` — «Продлить срок»). */
+  const [extending, setExtending] = useState(false)
+  const [extendsAt, setExtendsAt] = useState(() => secret.expiresAt ?? '')
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [confirmRevoke, setConfirmRevoke] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   /**
    * Счётчик успешных замен значения (PROP-145, шаг 2c): сбрасывает «показать
-   * значение» у полей ротации — раскрытое значение не остаётся после сохранения.
+   * значение» у полей значения — раскрытое значение не остаётся после сохранения.
    */
   const [revealGeneration, setRevealGeneration] = useState(0)
+
+  /** Состояние записи (ADR-151) и набор допустимых действий для него. */
+  const state = resolveSecretState(secret.state)
+  const actions = secretStateActions(state)
+  const stateLabel = t(STATE_LABEL_KEYS[state])
+  const stateHintKey = STATE_HINT_KEYS[state]
 
   const inUse = refs.length > 0
   /**
@@ -119,10 +146,15 @@ export function SecretCard({
     })
   }
 
-  /** Ошибки полей значения ротации — та же валидация, что при создании. */
+  /** Ошибки полей значения — та же валидация, что при создании. */
   const rotateErrors = validateSecretValue(rotateValues)
   const rotateInvalid = hasSecretErrors(rotateErrors)
 
+  /**
+   * Отправка значения: одна форма на два случая — замена (`active`/`expired`) и
+   * заполнение `pending`-записи. Оба идут одним маршрутом `POST /:id/rotate`
+   * (до него у `pending` материала нет), поэтому и обработчик один.
+   */
   const handleRotate = () => {
     if (rotateInvalid) return
     const payload = buildSecretValue(rotateValues)
@@ -134,9 +166,33 @@ export function SecretCard({
       // Значение держим в состоянии формы, а не в DOM после успеха: сбрасываем.
       setRotateValues(secretFormValues(secret))
       setRotateDirty(false)
-      setRotating(false)
+      setValueForm(null)
       // Поля снова под маской (PROP-145, шаг 2c).
       setRevealGeneration((value) => value + 1)
+    })
+  }
+
+  /** Продление срока: `PATCH` только `expires_at` — состояние пересчитает сервер. */
+  const handleExtend = () => {
+    const expiresAt = extendsAt.trim()
+    // Пустой срок сервер отвергнет (`expires_at` минимум 1 символ) — не шлём.
+    if (expiresAt === '') return
+    void run(async () => {
+      await onPatch({ expires_at: expiresAt })
+      setExtending(false)
+    })
+  }
+
+  const handleRevoke = () => {
+    void run(async () => {
+      await onRevoke()
+      setConfirmRevoke(false)
+    })
+  }
+
+  const handleRestore = () => {
+    void run(async () => {
+      await onRestore()
     })
   }
 
@@ -176,6 +232,16 @@ export function SecretCard({
           <span className="min-w-0 break-words text-sm font-semibold text-foreground">
             {secret.name}
           </span>
+          {/* ADR-151: состояние записи — смысл в тексте и `title`/`aria-label`, цвет — дополнение. */}
+          <span
+            className={`shrink-0 rounded px-1.5 py-0.5 text-[0.625rem] font-medium ${STATE_BADGE_CLASSES[state]}`}
+            title={stateLabel}
+            aria-label={`${t('secrets.meta.state')}: ${stateLabel}`}
+            data-state={state}
+            data-testid={`${testIdPrefix}-${secret.name}-state`}
+          >
+            {stateLabel}
+          </span>
           <span className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-[0.625rem] font-medium text-primary">
             {t(`secrets.kind.${secret.kind}`)}
           </span>
@@ -196,37 +262,116 @@ export function SecretCard({
           )}
         </div>
         {canWrite && (
-          <div className="flex shrink-0 items-center gap-1">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setRotating((v) => !v)
-                setEditing(false)
-                setError(null)
-              }}
-              disabled={busy}
-              title={t('secrets.action.rotate')}
-              aria-label={t('secrets.action.rotate')}
-              data-testid={`${testIdPrefix}-${secret.name}-rotate`}
-            >
-              <Icon name="refresh" className="size-4" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setEditing((v) => !v)
-                setRotating(false)
-                setError(null)
-              }}
-              disabled={busy}
-              title={t('secrets.action.edit')}
-              aria-label={t('secrets.action.edit')}
-              data-testid={`${testIdPrefix}-${secret.name}-edit`}
-            >
-              <Icon name="edit-2" className="size-4" />
-            </Button>
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+            {/* ADR-151: действия — строго по состоянию записи: чего сервер не
+                примет (`rotate` без значения, повторный отзыв), того нет и в UI. */}
+            {actions.fillValue && (
+              <Button
+                variant="outline-primary"
+                size="sm"
+                onClick={() => {
+                  setValueForm((v) => (v === 'fill' ? null : 'fill'))
+                  setEditing(false)
+                  setExtending(false)
+                  setError(null)
+                }}
+                disabled={busy}
+                title={t('secrets.action.fillValue')}
+                aria-label={t('secrets.action.fillValue')}
+                data-testid={`${testIdPrefix}-${secret.name}-fill`}
+              >
+                <Icon name="key" className="size-4" />
+                {t('secrets.action.fillValue')}
+              </Button>
+            )}
+            {actions.rotate && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setValueForm((v) => (v === 'rotate' ? null : 'rotate'))
+                  setEditing(false)
+                  setExtending(false)
+                  setError(null)
+                }}
+                disabled={busy}
+                title={t('secrets.action.rotate')}
+                aria-label={t('secrets.action.rotate')}
+                data-testid={`${testIdPrefix}-${secret.name}-rotate`}
+              >
+                <Icon name="refresh" className="size-4" />
+              </Button>
+            )}
+            {actions.extend && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setExtending((v) => !v)
+                  setValueForm(null)
+                  setEditing(false)
+                  setExtendsAt(secret.expiresAt ?? '')
+                  setError(null)
+                }}
+                disabled={busy}
+                title={t('secrets.action.extend')}
+                aria-label={t('secrets.action.extend')}
+                data-testid={`${testIdPrefix}-${secret.name}-extend`}
+              >
+                <Icon name="calendar-schedule" className="size-4" />
+                {t('secrets.action.extend')}
+              </Button>
+            )}
+            {actions.restore && (
+              <Button
+                variant="outline-primary"
+                size="sm"
+                onClick={handleRestore}
+                disabled={busy}
+                title={t('secrets.action.restore')}
+                aria-label={t('secrets.action.restore')}
+                data-testid={`${testIdPrefix}-${secret.name}-restore`}
+              >
+                <Icon name="shield-check" className="size-4" />
+                {t('secrets.action.restore')}
+              </Button>
+            )}
+            {actions.edit && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setEditing((v) => !v)
+                  setValueForm(null)
+                  setExtending(false)
+                  setError(null)
+                }}
+                disabled={busy}
+                title={t('secrets.action.edit')}
+                aria-label={t('secrets.action.edit')}
+                data-testid={`${testIdPrefix}-${secret.name}-edit`}
+              >
+                <Icon name="edit-2" className="size-4" />
+              </Button>
+            )}
+            {actions.revoke && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="hover:text-destructive"
+                onClick={() => {
+                  setError(null)
+                  setConfirmRevoke(true)
+                }}
+                disabled={busy}
+                title={t('secrets.action.revoke')}
+                aria-label={t('secrets.action.revoke')}
+                data-testid={`${testIdPrefix}-${secret.name}-revoke`}
+              >
+                <Icon name="stop" className="size-4" />
+                {t('secrets.action.revoke')}
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="sm"
@@ -250,6 +395,18 @@ export function SecretCard({
           data-testid={`${testIdPrefix}-${secret.name}-description`}
         >
           {secret.description}
+        </p>
+      )}
+
+      {/* ADR-151: подсказка для состояний, в которых использовать нельзя. */}
+      {stateHintKey && (
+        <p
+          className={`min-w-0 break-words text-[0.6875rem] ${
+            state === 'revoked' ? 'text-destructive' : 'text-status-caution'
+          }`}
+          data-testid={`${testIdPrefix}-${secret.name}-state-hint`}
+        >
+          {t(stateHintKey)}
         </p>
       )}
 
@@ -364,13 +521,17 @@ export function SecretCard({
         </div>
       )}
 
-      {rotating && canWrite && (
+      {valueForm !== null && canWrite && (
         <div
           className="space-y-2 rounded-lg border border-border/60 bg-background p-2 min-w-0"
-          data-testid={`${testIdPrefix}-${secret.name}-rotate-form`}
+          data-testid={`${testIdPrefix}-${secret.name}-${valueForm}-form`}
         >
-          <p className="text-xs font-medium text-foreground">{t('secrets.form.rotateTitle')}</p>
-          <p className="text-[0.6875rem] text-muted-foreground">{t('secrets.form.rotateHint')}</p>
+          <p className="text-xs font-medium text-foreground">
+            {valueForm === 'fill' ? t('secrets.form.fillTitle') : t('secrets.form.rotateTitle')}
+          </p>
+          <p className="text-[0.6875rem] text-muted-foreground">
+            {valueForm === 'fill' ? t('secrets.form.fillHint') : t('secrets.form.rotateHint')}
+          </p>
           {/* Та же типовая форма значения, что при создании (PROP-145). */}
           <SecretValueFields
             kind={secret.kind}
@@ -383,18 +544,18 @@ export function SecretCard({
               setRotateValues((prev) => ({ ...prev, ...patch }))
               setRotateDirty(true)
             }}
-            testIdPrefix={`${testIdPrefix}-${secret.name}-rotate`}
+            testIdPrefix={`${testIdPrefix}-${secret.name}-${valueForm}`}
           />
           <div className="flex justify-end gap-2">
             <Button
               variant="outline-muted"
               onClick={() => {
-                setRotating(false)
+                setValueForm(null)
                 setRotateValues(secretFormValues(secret))
                 setRotateDirty(false)
               }}
               disabled={busy}
-              data-testid={`${testIdPrefix}-${secret.name}-rotate-cancel`}
+              data-testid={`${testIdPrefix}-${secret.name}-${valueForm}-cancel`}
             >
               {t('common.cancel')}
             </Button>
@@ -402,9 +563,52 @@ export function SecretCard({
               variant="primary"
               onClick={handleRotate}
               disabled={busy || rotateInvalid}
-              data-testid={`${testIdPrefix}-${secret.name}-rotate-submit`}
+              data-testid={`${testIdPrefix}-${secret.name}-${valueForm}-submit`}
             >
-              {t('secrets.form.rotateSubmit')}
+              {valueForm === 'fill'
+                ? t('secrets.form.fillSubmit')
+                : t('secrets.form.rotateSubmit')}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Продление срока: единственное лечение `expired` без перевыпуска значения. */}
+      {extending && canWrite && (
+        <div
+          className="space-y-2 rounded-lg border border-border/60 bg-background p-2 min-w-0"
+          data-testid={`${testIdPrefix}-${secret.name}-extend-form`}
+        >
+          <p className="text-xs font-medium text-foreground">{t('secrets.form.extendTitle')}</p>
+          <TextField
+            label={t('secrets.form.expiresAt')}
+            value={extendsAt}
+            onChange={(e) => setExtendsAt(e.target.value)}
+            placeholder="2027-01-01"
+            description={t('secrets.form.extendHint')}
+            disabled={busy}
+            mono
+            data-testid={`${testIdPrefix}-${secret.name}-extend-input`}
+          />
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline-muted"
+              onClick={() => {
+                setExtending(false)
+                setExtendsAt(secret.expiresAt ?? '')
+              }}
+              disabled={busy}
+              data-testid={`${testIdPrefix}-${secret.name}-extend-cancel`}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              onClick={handleExtend}
+              disabled={busy || extendsAt.trim() === ''}
+              data-testid={`${testIdPrefix}-${secret.name}-extend-submit`}
+            >
+              {t('secrets.form.extendSubmit')}
             </Button>
           </div>
         </div>
@@ -432,6 +636,19 @@ export function SecretCard({
         icon="delete-bin"
         confirmTestId={`${testIdPrefix}-${secret.name}-delete-confirm`}
         onConfirm={handleDelete}
+      />
+
+      {/* ADR-151: отзыв обратим, но действует сразу — подтверждение говорит об этом. */}
+      <ConfirmDialog
+        open={confirmRevoke}
+        onOpenChange={setConfirmRevoke}
+        title={t('secrets.confirm.revokeTitle')}
+        message={t('secrets.confirm.revokeMessage', { name: secret.name })}
+        confirmLabel={t('secrets.confirm.revokeConfirm')}
+        variant="warning"
+        icon="stop"
+        confirmTestId={`${testIdPrefix}-${secret.name}-revoke-confirm`}
+        onConfirm={handleRevoke}
       />
     </div>
   )

@@ -4196,6 +4196,8 @@ HTTP-контур единого слоя секретов (vault; единая 
 Это не материал и не секрет: значение по `id` не раскрывается ни одним
 эндпоинтом (только `mask` в метаданных).
 
+**Состояния записи** (ADR-151): `pending` — запись создана **без значения** (агент может завести её и попросить человека вписать значение; использовать нельзя — `SECRET_NOT_INITIALIZED`, заполняется `POST /:id/rotate`), `active` — значение есть и срок не истёк, `expired` — `expires_at` прошёл (`SECRET_EXPIRED`), `revoked` — отозвана (`POST /:id/revoke`, `SECRET_REVOKED` до `POST /:id/restore`; материал при отзыве сохраняется). Состояние приходит в `VaultSecretMeta` (`state`, `initialized`, `revokedAt?`) и не раскрывает значение; потребители (MCP-коннектор, провайдер, вебхук, обфускация) получают машинный отказ соответствующего кода.
+
 **Значение секрета никогда не возвращается** (ADR-151 «Метаданные наружу —
 никогда значение»): наружу идёт `VaultSecretMeta` — необратимая маска `mask`,
 признаки `revealable`/`hasRefresh`, вид, срок, `rotatedAt`/`lastUsedAt`, имя и
@@ -4230,8 +4232,8 @@ HTTP-контур единого слоя секретов (vault; единая 
 | GET | `/api/v2/secrets` | instance: `ADMIN`/`LEAD`/`AUDITOR`; project: чтение проекта | Список метаданных — **страница-сводка** `{secrets,total,offset,limit,next_offset}` (ADR-118 §4); фильтры `scope`/`project_id`, `kind` (`token`/`basic`/`oauth2`/`hash`/…), `name` (точное); невалидные `kind`/`limit`/`offset` → 400 `VALIDATION_ERROR`; значений в выдаче нет |
 | GET | `/api/v2/secrets/status` | `ADMIN`/`LEAD`/`AUDITOR` | Сводка для вкладки «Управление»: `{counts:{instance,projects}, masterKeySource, doctor:{status,detail}, plaintextFindings[]}`; проверка `vault-secrets` — **та же**, что у `synth doctor` (`maintenance/doctor.ts`); источник ключа — `env`/`config`/`file`/`none` (значения нет) |
 | GET | `/api/v2/secrets/:id` | как у списка | Метаданные одной записи (значения нет); нет записи в этом скоупе → 404 `NOT_FOUND` |
-| GET | `/api/v2/secrets/:id/refs` | как у списка | Кто ссылается: `{refs:[{kind:'mcp',name,scopeId,origin}]}` — реестр MCP с `config.auth.kind:'secret'` (совпадение id **и** скоупа) |
-| POST | `/api/v2/secrets` | instance: `ADMIN`; project: право редактирования | Создание `{name, description?, scope, project_id?, kind, value, refresh_value?, kind_spec?, expires_at?}` → 201 `VaultSecretMeta`; `description` — строка до **500** символов (`VAULT_SECRET_DESCRIPTION_MAX`), пустая — «описания нет»; дубль имени в скоупе → 409 `CONFLICT` |
+| GET | `/api/v2/secrets/:id/refs` | как у списка | Кто ссылается: `{refs, total}`; группы `mcp` (`config.auth.kind:'secret'` + `envSecrets`), `provider` (`apiKeyRef`), `sshKey`/`webhook` (`secretRef`), `metrics`/`plugin`/`proxy` (по имени записи), `session` (ссылки обфускации: количество и заголовки, без значений) |
+| POST | `/api/v2/secrets` | instance: `ADMIN`; project: право редактирования | Создание `{name, description?, scope, project_id?, kind, value?, refresh_value?, kind_spec?, expires_at?}` → 201 `VaultSecretMeta`; **`value` необязателен**: без него запись создаётся в состоянии `pending` (значение вписывается позже через `rotate`), использовать её нельзя (`SECRET_NOT_INITIALIZED`); `description` — до **500** символов, пустая — «описания нет»; дубль имени в скоупе → 409 `CONFLICT` |
 | PATCH | `/api/v2/secrets/:id` | как у создания | Только метаданные `{name?, description?, kind_spec?, expires_at?}` (значение меняет лишь `rotate`; смена `kind`/скоупа запрещена) → 200 `VaultSecretMeta`; `description` — до **500** символов, `''` — **удалить** описание (как `expires_at` для срока) |
 | POST | `/api/v2/secrets/:id/rotate` | как у создания | Замена значения `{value, refresh_value?}` (перешифровка) → 200 `VaultSecretMeta` + `rotatedAt`; пустое значение → 400 |
 | DELETE | `/api/v2/secrets/:id` | как у создания | Удаление → 204; со ссылками потребителей → 409 `SECRET_IN_USE` + `details.refs[]` |

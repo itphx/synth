@@ -39,6 +39,7 @@ import {
   buildVaultHashMaterial,
   cloneVaultKindSpec,
   generateId,
+  hasVaultMaterial,
   isVaultHashMaterial,
   normalizeVaultDescription,
   nowISO,
@@ -252,8 +253,9 @@ export class VaultSecretStore implements VaultSecretRepository {
 
     const path = this.scopeFilePath(scopeRef);
     const id = input.id?.trim() || `${VAULT_SECRET_ID_PREFIX}${generateId()}`;
-    // Ключ нужен только для шифрования: hash-материал и перенос готового
-    // материала не должны создавать `master.key`.
+    // Ключ нужен только для шифрования: hash-материал, перенос готового
+    // материала и создание без значения (`pending`, ADR-151) не должны
+    // создавать `master.key`.
     const material = await this._buildMaterial(input);
     const refreshEnc =
       input.refreshValue !== undefined && input.refreshValue !== ''
@@ -284,7 +286,9 @@ export class VaultSecretStore implements VaultSecretRepository {
         scope: scopeRef.scope,
         projectId: scopeRef.projectId,
         kind: input.kind,
-        material,
+        // ADR-151: материал необязателен — без него запись `pending` (ждёт
+        // значения от человека); поля в файле просто нет.
+        ...(material !== undefined ? { material } : {}),
         ...(refreshEnc !== undefined ? { refreshEnc } : {}),
         ...(kindSpec !== undefined ? { kindSpec } : {}),
         ...(input.expiresAt !== undefined && input.expiresAt !== ''
@@ -399,9 +403,56 @@ export class VaultSecretStore implements VaultSecretRepository {
     }
   }
 
+  /**
+   * Отзыв записи (ADR-151): ставит `revokedAt`, материал остаётся на месте —
+   * `restore` возвращает запись в строй без перевыпуска значения.
+   */
+  async revoke(ref: VaultSecretScopeRef, id: string): Promise<VaultSecretMeta | null> {
+    const path = this.scopeFilePath(ref);
+
+    await this._lock.acquire();
+    try {
+      const file = await this._load(path);
+      const secret = file.secrets.find((item) => item.id === id);
+      if (!secret) return null;
+      const now = nowISO();
+      // Идемпотентно: повторный отзыв не двигает момент отзыва.
+      if (secret.revokedAt === undefined || secret.revokedAt === null || secret.revokedAt === '') {
+        secret.revokedAt = now;
+      }
+      secret.updatedAt = now;
+      await this._save(path, file);
+      return toVaultSecretMeta(secret);
+    } finally {
+      this._lock.release();
+    }
+  }
+
+  /** Возврат отозванной записи в строй: снимает `revokedAt`. */
+  async restore(ref: VaultSecretScopeRef, id: string): Promise<VaultSecretMeta | null> {
+    const path = this.scopeFilePath(ref);
+
+    await this._lock.acquire();
+    try {
+      const file = await this._load(path);
+      const secret = file.secrets.find((item) => item.id === id);
+      if (!secret) return null;
+      delete secret.revokedAt;
+      secret.updatedAt = nowISO();
+      await this._save(path, file);
+      return toVaultSecretMeta(secret);
+    } finally {
+      this._lock.release();
+    }
+  }
+
   async reveal(ref: VaultSecretScopeRef, id: string): Promise<string> {
     const secret = await this._requireRaw(ref, id);
-    if (secret.kind === 'hash' || isVaultHashMaterial(secret.material)) {
+    // ADR-151: у `pending`-записи нечего раскрывать, у отозванной — запрещено
+    // (материал есть, но использование остановлено). Проверки — до криптослоя.
+    this._assertUsable(secret);
+    const material = secret.material as string;
+    if (secret.kind === 'hash' || isVaultHashMaterial(material)) {
       // PROP-145: у hash-материала нет обратного преобразования — только verify.
       throw new VaultSecretStoreError(
         'hash_not_revealable',
@@ -409,9 +460,9 @@ export class VaultSecretStore implements VaultSecretRepository {
       );
     }
     try {
-      return isEncrypted(secret.material)
-        ? decryptSecret(secret.material, await this._masterKey())
-        : secret.material;
+      return isEncrypted(secret.material as string)
+        ? decryptSecret(secret.material as string, await this._masterKey())
+        : (secret.material as string);
     } catch (err) {
       throw mapCryptoError(err);
     }
@@ -431,16 +482,17 @@ export class VaultSecretStore implements VaultSecretRepository {
 
   async verify(ref: VaultSecretScopeRef, id: string, plaintext: string): Promise<boolean> {
     const secret = await this._findRaw(ref, id);
-    // Fail-closed: неизвестный id — «не подтверждено», без исключения.
+    // Fail-closed: неизвестный id и запись без материала — «не подтверждено»,
+    // без исключения (ADR-151: `pending` проверять нечем).
     if (!secret) return false;
-    if (secret.kind === 'hash' || isVaultHashMaterial(secret.material)) {
-      return verifyVaultHashMaterial(secret.material, plaintext);
+    if (!hasVaultMaterial(secret.material)) return false;
+    const material = secret.material as string;
+    if (secret.kind === 'hash' || isVaultHashMaterial(material)) {
+      return verifyVaultHashMaterial(material, plaintext);
     }
     let value: string;
     try {
-      value = isEncrypted(secret.material)
-        ? decryptSecret(secret.material, await this._masterKey())
-        : secret.material;
+      value = isEncrypted(material) ? decryptSecret(material, await this._masterKey()) : material;
     } catch {
       return false;
     }
@@ -506,11 +558,17 @@ export class VaultSecretStore implements VaultSecretRepository {
         let changed = false;
 
         for (const secret of file.secrets) {
-          if (secret.kind === 'hash' || isVaultHashMaterial(secret.material)) {
+          // ADR-151: у `pending`-записи материала нет — перешифровывать нечего.
+          if (!hasVaultMaterial(secret.material)) {
             skipped += 1;
             continue;
           }
-          const material = planFieldRotation(secret.material, oldK, newK);
+          const currentMaterial = secret.material as string;
+          if (secret.kind === 'hash' || isVaultHashMaterial(currentMaterial)) {
+            skipped += 1;
+            continue;
+          }
+          const material = planFieldRotation(currentMaterial, oldK, newK);
           if (material === null) {
             failures.push(secret.id);
             continue;
@@ -582,18 +640,40 @@ export class VaultSecretStore implements VaultSecretRepository {
     return secret;
   }
 
-  /** Материал при создании: готовый (`material`) либо значение (`value`). */
-  private async _buildMaterial(input: CreateVaultSecretInput): Promise<string> {
+  /**
+   * Материал записи можно использовать (ADR-151): не `pending` и не `revoked`.
+   * Проверка до криптослоя — чтобы отказ не зависел от мастер-ключа.
+   */
+  private _assertUsable(secret: VaultSecret): void {
+    if (!hasVaultMaterial(secret.material)) {
+      throw new VaultSecretStoreError(
+        'not_initialized',
+        `Секрет ${secret.name} создан без значения: впишите его (rotate) и повторите`,
+      );
+    }
+    if (typeof secret.revokedAt === 'string' && secret.revokedAt.trim() !== '') {
+      throw new VaultSecretStoreError(
+        'revoked',
+        `Секрет ${secret.name} отозван: верните его в строй (restore) и повторите`,
+      );
+    }
+  }
+
+  /**
+   * Материал при создании: готовый (`material`) либо значение (`value`).
+   * Ни того, ни другого — `undefined`: запись создаётся `pending` (ADR-151).
+   */
+  private async _buildMaterial(input: CreateVaultSecretInput): Promise<string | undefined> {
     const material = input.material ?? '';
     if (material !== '') {
       return validateVaultMaterial(input.kind, material);
     }
     const value = input.value;
-    if (value === undefined || value === '') {
-      throw new VaultSecretStoreError(
-        'invalid',
-        'Значение секрета обязательно (value или готовый material)',
-      );
+    // Отсутствие значения и пустая строка — разные вещи: первое — `pending`,
+    // второе — ошибка формы (значение вписали пустым).
+    if (value === undefined) return undefined;
+    if (value === '') {
+      throw new VaultSecretStoreError('invalid', 'Значение секрета не может быть пустым');
     }
     if (input.kind === 'hash') return buildVaultHashMaterial(value);
     return encryptSecret(value, await this._masterKey());
@@ -721,8 +801,9 @@ function isValidVaultSecret(value: unknown): value is VaultSecret {
     (record.scope === 'instance' || record.scope === 'project') &&
     (record.projectId === null || typeof record.projectId === 'string') &&
     typeof record.kind === 'string' &&
-    typeof record.material === 'string' &&
-    record.material !== '' &&
+    // ADR-151: материала может не быть (`pending`) — это легальная запись, а не
+    // повреждённая: иначе первая же запись «вымыла» бы такую запись из шарда.
+    (record.material === undefined || record.material === null || typeof record.material === 'string') &&
     typeof record.createdAt === 'string'
   );
 }

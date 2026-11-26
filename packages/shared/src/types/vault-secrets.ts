@@ -11,6 +11,11 @@
  * - **значение наружу не отдаётся**: публичная форма — `VaultSecretMeta`
  *   (метаданные + необратимая маска), материал живёт только внутри слоя
  *   хранения/сервисов (PROP-145 «Метаданные наружу — никогда значение»);
+ * - **состояние записи** (ADR-151): запись можно создать **без значения**
+ *   (`pending`) и заполнить позже, а также **отозвать** (`revoked`) и вернуть в
+ *   строй (`restore`). Состояние вычисляется из данных записи
+ *   (`resolveVaultSecretState`), а не хранится отдельным полем: иначе
+ *   `expiresAt`/`revokedAt` и «материал есть» могли бы разойтись между собой;
  * - **OAuth — частный случай** (`kind: 'oauth2'`), а не отдельное хранилище:
  *   refresh-токен лежит в том же материале (`refreshEnc`);
  * - **`kind: 'hash'` необратим**: такие записи (service-keys, event binding keys)
@@ -51,6 +56,26 @@ export type VaultSecretKind = (typeof VAULT_SECRET_KINDS)[number];
 
 /** Префикс id записи секрета (id генерирует хранилище). */
 export const VAULT_SECRET_ID_PREFIX = 'sec_';
+
+/**
+ * Состояния записи vault (ADR-151).
+ *
+ * - `pending` — материал **не задан**: агент создал запись и попросил человека
+ *   вписать значение (`POST /secrets` без `value`, `synth_secret_create` без
+ *   `value`). Использовать такую запись нельзя (`not_initialized`), значение
+ *   вписывается `rotate`;
+ * - `active` — материал есть, срок не истёк, отзыва не было;
+ * - `expired` — `expiresAt` в прошлом (материал есть, но невалиден);
+ * - `revoked` — запись отозвана (`revokedAt`): материал сохраняется, но не
+ *   используется до `restore`.
+ *
+ * Состояние — **вычисляемая** величина (`resolveVaultSecretState`), а не
+ * отдельная колонка: приоритет — `revoked` > `pending` > `expired` > `active`.
+ * Один признак-источник правды на каждое условие исключает расхождение «отозван,
+ * но помечен активным».
+ */
+export const VAULT_SECRET_STATES = ['pending', 'active', 'expired', 'revoked'] as const;
+export type VaultSecretState = (typeof VAULT_SECRET_STATES)[number];
 
 /** Версия схемы persisted-файла vault (PROP-145 шаг 1a, ADR-096). */
 export const VAULT_SECRET_SCHEMA_VERSION = 1;
@@ -158,13 +183,25 @@ export interface VaultSecret {
   /** Для `scope: 'project'` — обязателен; для `instance` — всегда `null`. */
   projectId: string | null;
   kind: VaultSecretKind;
-  /** Материал: `enc:v1:…` (AES-256-GCM, мастер-ключ) либо `hash:sha256:…`. */
-  material: string;
+  /**
+   * Материал: `enc:v1:…` (AES-256-GCM, мастер-ключ) либо `hash:sha256:…`.
+   *
+   * `null`/отсутствие — «значения ещё нет» (ADR-151): запись в состоянии
+   * `pending`, её заполняют `rotate`/`update` с `value`. Обе формы (`null` и
+   * отсутствие поля) означают одно и то же — реализация порта использует ту,
+   * что естественна для backend'а (файл/память — отсутствие, SQL — `NULL`).
+   */
+  material?: string | null;
   /** Зашифрованный refresh-токен (`kind: 'oauth2'`, `enc:v1:…`). */
   refreshEnc?: string;
   kindSpec?: VaultSecretKindSpec;
   /** ISO-8601 срок действия материала. */
   expiresAt?: string;
+  /**
+   * ISO-8601 момент отзыва записи (ADR-151): материал остаётся, использование
+   * запрещено до `restore`. `null`/отсутствие — записи не отзывали.
+   */
+  revokedAt?: string | null;
   /** ISO-8601 момент последней замены материала (ротация значения). */
   rotatedAt?: string;
   /** ISO-8601 последнее использование (best-effort, `touch`). */
@@ -189,12 +226,28 @@ export interface VaultSecretMeta {
   kind: VaultSecretKind;
   kindSpec?: VaultSecretKindSpec;
   expiresAt?: string;
+  /** ISO-8601 момент отзыва записи (ADR-151); не отозвана — поля нет. */
+  revokedAt?: string;
   rotatedAt?: string;
   lastUsedAt?: string;
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;
-  /** Необратимая маска материала (`mask:…`): отличить запись/ротацию, не раскрывая. */
+  /**
+   * Состояние записи (ADR-151) — вычислено из данных записи
+   * (`resolveVaultSecretState`). Клиенту не нужно складывать `expiresAt`,
+   * `revokedAt` и «материал есть» самостоятельно.
+   */
+  state: VaultSecretState;
+  /**
+   * Материал задан (`true`) либо запись ждёт значения от человека (`false`,
+   * состояние `pending`). Значение при этом не раскрывается.
+   */
+  initialized: boolean;
+  /**
+   * Необратимая маска материала (`mask:…`): отличить запись/ротацию, не
+   * раскрывая. У `pending`-записи маски нет — пустая строка.
+   */
   mask: string;
   /** Есть ли refresh-токен (сам токен не раскрывается). */
   hasRefresh: boolean;
@@ -218,6 +271,13 @@ export const VAULT_SECRET_ERROR_CODES = [
   'scope_mismatch',
   /** Материал `kind: 'hash'` нельзя раскрыть (только `verify`). */
   'hash_not_revealable',
+  /**
+   * Материала нет: запись создана без значения (`pending`, ADR-151) — читать и
+   * использовать нечего, значение вписывают `rotate`/`update`.
+   */
+  'not_initialized',
+  /** Запись отозвана (`revoked`, ADR-151): материал не используется до `restore`. */
+  'revoked',
   /** Не удалось расшифровать материал (смена мастер-ключа, повреждение). */
   'decrypt_failed',
   /** Мастер-ключ недоступен/некорректен — шифрование невозможно. */
@@ -331,6 +391,61 @@ export function isVaultHashMaterial(value: string): boolean {
 }
 
 /**
+ * Материал у записи есть (`true`) либо его нет (`false`) — ADR-151.
+ *
+ * Нет материала = запись в состоянии `pending` (значение ещё не вписано).
+ * `null`, `undefined` и пустая строка — одно и то же «значения нет»: так
+ * файловая, in-memory и SQL реализации отдают один и тот же признак.
+ */
+export function hasVaultMaterial(material?: string | null): boolean {
+  return typeof material === 'string' && material !== '';
+}
+
+/**
+ * Вход вычисления состояния: хватает и полной записи (`VaultSecret`), и
+ * публичных метаданных (`VaultSecretMeta` — у них есть `initialized`, а
+ * материала нет).
+ */
+export interface VaultSecretStateInput {
+  /** Материал записи (нет/`null` — `pending`). */
+  material?: string | null;
+  /** ISO-8601 момент отзыва. */
+  revokedAt?: string | null;
+  /** ISO-8601 срок действия материала. */
+  expiresAt?: string;
+  /** Признак метаданных «материал задан» (у полной записи выводится из `material`). */
+  initialized?: boolean;
+}
+
+/**
+ * Состояние записи vault (ADR-151) — **чистая** функция, один источник правила.
+ *
+ * Приоритет проверок — `revoked` > `pending` > `expired` > `active`:
+ * - `revokedAt` задан → `revoked` (даже если материал есть и срок не истёк:
+ *   отзыв важнее);
+ * - материала нет → `pending` (запись ждёт значения; срок/срок годности при этом
+ *   не имеют смысла — использовать всё равно нечего);
+ * - `expiresAt` в прошлом (битая дата тоже считается истёкшей: сомнение — не в
+ *   пользу использования секрета) → `expired`;
+ * - иначе `active`.
+ *
+ * `now` — миллисекунды (тесты подставляют фиксированное время).
+ */
+export function resolveVaultSecretState(
+  secret: VaultSecretStateInput,
+  now: number = Date.now(),
+): VaultSecretState {
+  if (typeof secret.revokedAt === 'string' && secret.revokedAt.trim() !== '') return 'revoked';
+  const initialized = hasVaultMaterial(secret.material) || secret.initialized === true;
+  if (!initialized) return 'pending';
+  if (typeof secret.expiresAt === 'string' && secret.expiresAt.trim() !== '') {
+    const ts = Date.parse(secret.expiresAt);
+    if (Number.isNaN(ts) || ts <= now) return 'expired';
+  }
+  return 'active';
+}
+
+/**
  * Строит необратимый материал `hash:sha256:<hex>` из plaintext (PROP-145:
  * service-keys и event binding keys хранятся хешем, раскрытие невозможно).
  */
@@ -352,12 +467,23 @@ export function verifyVaultHashMaterial(material: string, plaintext: string): bo
 
 /**
  * Маппер «запись → метаданные» (PROP-145): убирает материал и refresh-токен,
- * добавляет маску. Единственное место, где значение «прячется» из публичной
- * выдачи.
+ * добавляет маску и вычисленное состояние записи (ADR-151). Единственное место,
+ * где значение «прячется» из публичной выдачи.
+ *
+ * `state`/`initialized` считаются по тем же данным, что и в порте
+ * (`resolveVaultSecretState`), поэтому файловая, in-memory и SQL реализации
+ * отдают одинаковое состояние без собственных копий правила. Маска у
+ * `pending`-записи пуста: скрывать нечего.
  */
 export function toVaultSecretMeta(secret: VaultSecret): VaultSecretMeta {
   const kindSpec = cloneVaultKindSpec(secret.kindSpec);
   const description = normalizeVaultDescription(secret.description);
+  const initialized = hasVaultMaterial(secret.material);
+  const state = resolveVaultSecretState(secret);
+  const revokedAt =
+    typeof secret.revokedAt === 'string' && secret.revokedAt.trim() !== ''
+      ? secret.revokedAt
+      : undefined;
   return {
     id: secret.id,
     name: secret.name,
@@ -367,12 +493,15 @@ export function toVaultSecretMeta(secret: VaultSecret): VaultSecretMeta {
     kind: secret.kind,
     ...(kindSpec !== undefined ? { kindSpec } : {}),
     ...(secret.expiresAt !== undefined ? { expiresAt: secret.expiresAt } : {}),
+    ...(revokedAt !== undefined ? { revokedAt } : {}),
     ...(secret.rotatedAt !== undefined ? { rotatedAt: secret.rotatedAt } : {}),
     ...(secret.lastUsedAt !== undefined ? { lastUsedAt: secret.lastUsedAt } : {}),
     createdBy: secret.createdBy,
     createdAt: secret.createdAt,
     updatedAt: secret.updatedAt,
-    mask: maskExternalSecret(secret.material),
+    state,
+    initialized,
+    mask: initialized ? maskExternalSecret(secret.material as string) : '',
     hasRefresh: secret.refreshEnc !== undefined && secret.refreshEnc !== '',
     // `hash` необратим: значение нельзя извлечь ни одним путём (PROP-145).
     revealable: secret.kind !== 'hash',

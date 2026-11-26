@@ -69,6 +69,14 @@ async function expectCode(promise: Promise<unknown>, code: string): Promise<void
  * БД-реализации они не задаются и пропускаются. Кейс ротации требует
  * `rotateKeys` (материалы ключей реализации) — без них пропускается.
  *
+ * ADR-151: состояние записи — часть контракта порта:
+ * - create без `value` → `pending` (`initialized:false`, `mask:''`),
+ *   `reveal` → `not_initialized`, `verify` → `false`;
+ * - `update({value})` заполняет `pending` → `active` (и ставит `rotatedAt`);
+ * - `revoke` → `revoked` + `reveal` отказ, материал сохраняется;
+ * - `restore` → снова `active` (значение читается);
+ * - `expiresAt` в прошлом → `expired` (материал есть).
+ *
  * Деградация хранилища (ADR-098) — **общий HTTP-механизм**
  * (`server/storage-degraded.ts`), порт проверок не дублирует.
  */
@@ -211,7 +219,7 @@ export function describeVaultSecretRepository(
 
       const raw = await repo.listRaw(INSTANCE);
       expect(raw).toHaveLength(1);
-      expect(raw[0]!.material.startsWith('hash:sha256:')).toBe(true);
+      expect(raw[0]!.material!.startsWith('hash:sha256:')).toBe(true);
       expect(raw[0]!.material).not.toContain(HASH_PLAINTEXT);
 
       await expectCode(repo.reveal(INSTANCE, created.id), 'hash_not_revealable');
@@ -334,7 +342,7 @@ export function describeVaultSecretRepository(
 
       const raw = await repo.listRaw(INSTANCE);
       expect(raw).toHaveLength(1);
-      expect(raw[0]!.material.startsWith('enc:v1:')).toBe(true);
+      expect(raw[0]!.material!.startsWith('enc:v1:')).toBe(true);
       expect(raw[0]!.refreshEnc?.startsWith('enc:v1:')).toBe(true);
       expect(JSON.stringify(raw)).not.toContain(TOKEN);
       expect(JSON.stringify(raw)).not.toContain(REFRESH);
@@ -367,10 +375,10 @@ export function describeVaultSecretRepository(
         all.findIndex((secret) => secret.scope === 'instance'),
       );
       // Материал есть (это операция хранилища), значения секрета — нет.
-      expect(all.find((secret) => secret.id === instance.id)!.material.startsWith('enc:v1:')).toBe(
+      expect(all.find((secret) => secret.id === instance.id)!.material!.startsWith('enc:v1:')).toBe(
         true,
       );
-      expect(all.find((secret) => secret.id === hash.id)!.material.startsWith('hash:sha256:')).toBe(
+      expect(all.find((secret) => secret.id === hash.id)!.material!.startsWith('hash:sha256:')).toBe(
         true,
       );
       expect(JSON.stringify(all)).not.toContain(TOKEN);
@@ -381,8 +389,91 @@ export function describeVaultSecretRepository(
       expect(await repo.findByName(INSTANCE, 'instance-token')).not.toBeNull();
     });
 
-    it('project-скоуп без projectId — project_required', async () => {
+    // --- ADR-151: состояние записи (pending/active/revoked/expired) ---
+
+    it('create без значения → pending: reveal отказывает not_initialized, verify — false', async () => {
       const { repo } = await make();
+      const pending = await repo.create({
+        name: 'no-value-yet',
+        scope: 'instance',
+        projectId: null,
+        kind: 'token',
+        createdBy: 'agent',
+      });
+
+      expect(pending.state).toBe('pending');
+      expect(pending.initialized).toBe(false);
+      // Скрывать нечего — маски нет (а не `mask:` от пустой строки).
+      expect(pending.mask).toBe('');
+      expect(pending.revealable).toBe(true);
+
+      // Метаданные значения не содержат, запись видна в списке.
+      const list = await repo.list(INSTANCE);
+      expect(list.map((item) => item.id)).toEqual([pending.id]);
+      expect(list[0]!.state).toBe('pending');
+
+      // Материала нет: раскрытие — машинный код, проверка — false (fail-closed).
+      await expectCode(repo.reveal(INSTANCE, pending.id), 'not_initialized');
+      expect(await repo.verify(INSTANCE, pending.id, TOKEN)).toBe(false);
+      // Текст ошибки не содержит значения (его и нет).
+      await expect(repo.reveal(INSTANCE, pending.id)).rejects.not.toThrow(TOKEN);
+    });
+
+    it('rotate заполняет pending → active (материал появляется, reveal отдаёт значение)', async () => {
+      const { repo } = await make();
+      const pending = await repo.create({
+        name: 'filled-later',
+        scope: 'instance',
+        projectId: null,
+        kind: 'token',
+        createdBy: 'agent',
+      });
+
+      const filled = await repo.update(INSTANCE, pending.id, { value: TOKEN });
+      expect(filled?.state).toBe('active');
+      expect(filled?.initialized).toBe(true);
+      expect(filled?.mask.startsWith('mask:')).toBe(true);
+      expect(filled?.rotatedAt).toBeTruthy();
+      expect(await repo.reveal(INSTANCE, pending.id)).toBe(TOKEN);
+      expect(await repo.verify(INSTANCE, pending.id, TOKEN)).toBe(true);
+    });
+
+    it('revoke → revoked (reveal отказывает, материал сохранён); restore → active', async () => {
+      const { repo } = await make();
+      const created = await repo.create(input());
+
+      const revoked = await repo.revoke(INSTANCE, created.id);
+      expect(revoked?.state).toBe('revoked');
+      expect(revoked?.revokedAt).toBeTruthy();
+      // Материал при отзыве не стирается — `restore` вернёт запись без перевыпуска.
+      expect(revoked?.initialized).toBe(true);
+      await expectCode(repo.reveal(INSTANCE, created.id), 'revoked');
+
+      // Повторный отзыв идемпотентен: момент отзыва не сдвигается.
+      const again = await repo.revoke(INSTANCE, created.id);
+      expect(again?.revokedAt).toBe(revoked?.revokedAt);
+
+      const restored = await repo.restore(INSTANCE, created.id);
+      expect(restored?.state).toBe('active');
+      expect('revokedAt' in (restored ?? {})).toBe(false);
+      expect(await repo.reveal(INSTANCE, created.id)).toBe(TOKEN);
+
+      // Неизвестный id — null, без исключения (как `update`).
+      expect(await repo.revoke(INSTANCE, 'sec_missing')).toBeNull();
+      expect(await repo.restore(INSTANCE, 'sec_missing')).toBeNull();
+    });
+
+    it('expiresAt в прошлом → expired (материал есть, но невалиден)', async () => {
+      const { repo } = await make();
+      const created = await repo.create(input({ name: 'old-token', expiresAt: '2000-01-01' }));
+      expect(created.state).toBe('expired');
+      expect(created.initialized).toBe(true);
+      // expired — про срок, а не про отсутствие материала: значение читается
+      // (решение «нельзя использовать» принимает canUseSecret, а не порт).
+      expect(await repo.reveal(INSTANCE, created.id)).toBe(TOKEN);
+    });
+
+    it('project-скоуп без projectId — project_required', async () => {      const { repo } = await make();
       await expectCode(
         repo.create(input({ scope: 'project', projectId: null })),
         'project_required',
@@ -408,13 +499,12 @@ export function describeVaultSecretRepository(
         input({ name: 'svc-key', kind: 'hash', value: HASH_PLAINTEXT }),
       );
       const before = (await repo.listRaw(INSTANCE)).find((s) => s.id === token.id)!.material;
-
       const result = await repo.rotateMasterKey(rotateKeys.oldKey, rotateKeys.newKey);
       expect(result.rotated).toBe(1);
       // hash не ротируется (нужен перевыпуск), его материал не менялся.
       expect(result.skipped).toBeGreaterThanOrEqual(1);
 
-      const after = (await repo.listRaw(INSTANCE)).find((s) => s.id === token.id)!.material;
+      const after = (await repo.listRaw(INSTANCE)).find((s) => s.id === token.id)!.material!;
       expect(after.startsWith('enc:v1:')).toBe(true);
       expect(after).not.toBe(before);
       // Значение после ротации расшифровывается новым ключом экземпляра.

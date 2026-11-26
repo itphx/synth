@@ -30,7 +30,13 @@
  */
 import { generateId, nowISO, resolveTokenHeader } from '@itphx/synth-shared';
 import type { VaultSecretKind, VaultSecretMeta, McpVaultSecretRef } from '@itphx/synth-shared';
-import { resolveMcpEnvSecretRefs, resolveMcpSecretAuthRef } from '@itphx/synth-shared';
+import {
+  resolveMcpEnvSecretRefs,
+  resolveMcpSecretAuthRef,
+  resolveVaultSecretState,
+  MCP_SECRET_NOT_INITIALIZED,
+  MCP_SECRET_REVOKED,
+} from '@itphx/synth-shared';
 import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
 import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 import type { SecretConsumer } from '../../security/can-use-secret.js';
@@ -45,6 +51,13 @@ export type McpSecretErrorCode =
   | 'material_invalid'
   /** Скоуп секрета не совпадает со скоупом записи реестра. */
   | 'scope_mismatch'
+  /**
+   * Запись создана без значения (`pending`, ADR-151): подставлять нечего.
+   * Машинный код в тексте — `MCP_SECRET_NOT_INITIALIZED`.
+   */
+  | 'not_initialized'
+  /** Запись отозвана (`revoked`, ADR-151): использование запрещено до `restore`. */
+  | 'revoked'
   /** Слой секретов недоступен (ошибка чтения/расшифровки). */
   | 'unavailable';
 
@@ -292,6 +305,23 @@ export function createVaultMcpSecretSource(
     try {
       // Скоуп — до чтения значения: чужой секрет не должен даже расшифровываться.
       assertScopeMatches(meta, request.consumer, request.secretId);
+      // ADR-151: состояние записи проверяется до расшифровки — у `pending`
+      // материала нет, у отозванной запись использовать нельзя.
+      const state = resolveVaultSecretState(meta);
+      if (state === 'pending') {
+        throw new McpSecretError(
+          'not_initialized',
+          `${MCP_SECRET_NOT_INITIALIZED}: секрет «${request.secretId}» создан без значения — `
+            + 'его нужно вписать (POST /api/v2/secrets/:id/rotate) или перепривязать коннектор (ADR-151)',
+        );
+      }
+      if (state === 'revoked') {
+        throw new McpSecretError(
+          'revoked',
+          `${MCP_SECRET_REVOKED}: секрет «${request.secretId}» отозван — `
+            + 'верните его в строй (POST /api/v2/secrets/:id/restore) или перепривяжите коннектор (ADR-151)',
+        );
+      }
       // Вид — тоже до расшифровки: `hash` необратим, `oauth2`/`dsn` не поддержаны.
       if (meta.kind !== 'token' && meta.kind !== 'basic') {
         throw new McpSecretError(

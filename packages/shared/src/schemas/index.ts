@@ -1743,7 +1743,14 @@ export const vaultSecretKindSpecSchema = z
   .strict();
 
 /**
- * Тело `POST /api/v2/secrets` (PROP-145): имя, скоуп, вид и **значение**.
+ * Тело `POST /api/v2/secrets` (PROP-145): имя, скоуп и вид; **значение**
+ * необязательно (ADR-151).
+ *
+ * Нет `value` — запись создаётся в состоянии `pending`: агент заводит её и
+ * просит человека вписать значение (потом — `POST /secrets/:id/rotate`).
+ * Пустая строка значением не считается (`min(1)`) — это ошибка формы.
+ * `material` (готовый шифротекст) через HTTP не принимается — только перенос
+ * данных внутри слоя хранения.
  *
  * `project_id` обязателен для `scope: 'project'` и запрещён для `instance`;
  * семантику кодов (`PROJECT_REQUIRED`/`SCOPE_MISMATCH`) даёт роут — схема
@@ -1762,7 +1769,8 @@ export const vaultSecretCreateSchema = z
     scope: z.enum(VAULT_SECRET_SCOPES),
     project_id: z.string().min(1).optional(),
     kind: z.enum(VAULT_SECRET_KINDS),
-    value: z.string().min(1),
+    // ADR-151: значение необязательно — без него запись создаётся `pending`.
+    value: z.string().min(1).optional(),
     refresh_value: z.string().min(1).optional(),
     kind_spec: vaultSecretKindSpecSchema.optional(),
     expires_at: z.string().min(1).max(100).optional(),

@@ -18,12 +18,16 @@
  * - создание и ротация принимают значение **на вход** (write-only): оно ухо-
  *   дит в порт `VaultSecretRepository` и шифруется слоем хранения. В ответе —
  *   метаданные, значения нет;
+ * - **создание без значения** (ADR-151): `value` необязателен — запись создаётся в
+ *   состоянии `pending`, а значение вписывает человек через UI или
+ *   `synth_secret_rotate`. Отзыв и возврат в строй — `synth_secret_revoke`/
+ *   `synth_secret_restore` (значение при этом не перевыпускается);
  * - мутации идут **через существующие порты** (`VaultSecretRepository`),
  *   логика HTTP-роутов не дублируется: сбор ссылок — общий шов
  *   `security/vault-refs-collect.ts`, снимок для журнала — `security/vault-audit.ts`;
  * - **аудит** каждой мутации — журнал безопасности со `scope:'vault'` и
- *   action `create|update|rotate|remove`; в `before`/`after` нет ни значения,
- *   ни материала (только адрес записи и описательные поля);
+ *   action `create|update|rotate|remove`/`revoke`; в `before`/`after` нет ни
+ *   значения, ни материала (только адрес записи и описательные поля);
  * - ошибки — машинные коды (`FORBIDDEN`, `NOT_FOUND`, `SECRET_IN_USE`,
  *   `VAULT_UNAVAILABLE`, …) в `metadata.code`; в тексте — адрес записи, но не
  *   значение (тексты порта устроены так же).
@@ -304,6 +308,15 @@ function storeError(
     case 'invalid':
     case 'hash_not_revealable':
       return fail('secrets.invalid', 'INVALID', { error: err.message });
+    case 'not_initialized':
+      // ADR-151: запись создана без значения — читать и использовать нечего.
+      return fail('secrets.not_initialized', 'SECRET_NOT_INITIALIZED', {
+        id: address.id ?? '',
+        scope,
+      });
+    case 'revoked':
+      // ADR-151: использование остановлено до `synth_secret_restore`.
+      return fail('secrets.revoked', 'SECRET_REVOKED', { id: address.id ?? '', scope });
     default:
       // `decrypt_failed`/`encryption_unavailable`: материал не читается ключом
       // инстанса. Текст без значений; лечение — `synth secrets rotate`.
@@ -534,8 +547,12 @@ const createSchema = z.object({
   name: z.string().min(1).max(200).describe('Unique name inside the scope (e.g. gitverse-pat)'),
   ...scopeShape,
   kind: z.enum(VAULT_SECRET_KINDS).describe('Secret kind (token, oauth2, basic, keypair, pem, dsn, hash)'),
-  value: z.string().min(1)
-    .describe('Secret value (write-only: it is encrypted and never returned by any tool)'),
+  value: z.string().min(1).optional()
+    .describe(
+      'Secret value (write-only: it is encrypted and never returned by any tool). '
+      + 'Omit it to create a pending record and ask the user to fill the value in later '
+      + '(synth_secret_rotate or the UI).',
+    ),
   description: z.string().max(500).optional().describe('What the secret is for'),
   kindSpec: z
     .object({
@@ -557,7 +574,8 @@ export const synthSecretCreateTool: ToolDefinition = {
   description:
     'Create a vault secret (write, ADMIN for instance scope / project edit rights for project scope). '
     + 'The value is passed IN (write-only): it is encrypted by the storage layer and is never returned — '
-    + 'the answer carries metadata only. A duplicate name inside the scope is reported as CONFLICT; '
+    + 'the answer carries metadata only. Omit value to create a PENDING record (state "pending") and ask '
+    + 'the user to fill the value in; a duplicate name inside the scope is reported as CONFLICT; '
     + 'every mutation is journaled in the security audit (scope "vault") without the value.',
   parameters: createSchema,
   capabilities: [ToolCapability.SECRETS],
@@ -570,7 +588,7 @@ export const synthSecretCreateTool: ToolDefinition = {
       scope?: VaultSecretScopeRef['scope'];
       projectId?: string;
       kind: VaultSecretMeta['kind'];
-      value: string;
+      value?: string;
       description?: string;
       kindSpec?: VaultSecretMeta['kindSpec'];
       expiresAt?: string;
@@ -592,7 +610,8 @@ export const synthSecretCreateTool: ToolDefinition = {
         scope: scope.ref.scope,
         projectId: scope.ref.projectId,
         kind: params.kind,
-        value: params.value,
+        // ADR-151: без значения запись создаётся `pending` (значение впишет человек).
+        ...(params.value !== undefined ? { value: params.value } : {}),
         ...(params.description !== undefined ? { description: params.description } : {}),
         ...(params.kindSpec !== undefined ? { kindSpec: params.kindSpec } : {}),
         ...(params.expiresAt !== undefined ? { expiresAt: params.expiresAt } : {}),
@@ -609,10 +628,11 @@ export const synthSecretCreateTool: ToolDefinition = {
       after: vaultAuditSnapshot(meta),
     });
 
-    const textParams = { name: meta.name, id: meta.id, scope: meta.scope };
+    const textParams = { name: meta.name, id: meta.id, scope: meta.scope, state: meta.state };
+    const key = meta.state === 'pending' ? 'secrets.create.pending' : 'secrets.create.created';
     return {
-      content: sm('secrets.create.created', textParams),
-      metadata: { ...metaPayload(meta), i18n: i18nMeta('secrets.create.created', textParams) },
+      content: sm(key, textParams),
+      metadata: { ...metaPayload(meta), i18n: i18nMeta(key, textParams) },
     };
   },
 };
@@ -783,6 +803,136 @@ export const synthSecretRotateTool: ToolDefinition = {
   },
 };
 
+const revokeSchema = z.object({ ...recordShape });
+
+export const synthSecretRevokeTool: ToolDefinition = {
+  name: 'synth_secret_revoke',
+  description:
+    'Revoke a vault secret (write). The material is kept, but the record cannot be used until it is '
+    + 'restored: consumers get SECRET_REVOKED / MCP_SECRET_REVOKED and obfuscation skips it. The value '
+    + 'is never returned or rotated here; the answer carries metadata (state "revoked"). The mutation '
+    + 'is journaled (scope "vault", action revoke) without the value.',
+  parameters: revokeSchema,
+  capabilities: [ToolCapability.SECRETS],
+  async execute(args, ctx) {
+    if (isAborted(ctx)) return abortedResult(this.name);
+    const parsed = this.parameters.safeParse(args);
+    if (!parsed.success) return argErrorResult(this.name, parsed.error.issues);
+    const params = parsed.data as {
+      id: string;
+      scope?: VaultSecretScopeRef['scope'];
+      projectId?: string;
+    };
+
+    const extra = getExtra(ctx);
+    const secrets = extra.vaultSecrets;
+    if (!secrets) return depsError(this.name);
+
+    const scope = parseScope(params);
+    if (!scope.ok) return scope.result;
+    const denied = await authorize(ctx, extra, scope.ref, 'write');
+    if (denied) return denied;
+
+    let before: VaultSecretMeta | null;
+    try {
+      before = await secrets.get(scope.ref, params.id);
+    } catch (err) {
+      return storeError(err, { id: params.id, scope: scope.ref.scope });
+    }
+    if (!before) {
+      return fail('secrets.not_found', 'NOT_FOUND', { id: params.id, scope: scope.ref.scope });
+    }
+
+    let meta: VaultSecretMeta | null;
+    try {
+      meta = await secrets.revoke(scope.ref, params.id);
+    } catch (err) {
+      return storeError(err, { id: params.id, scope: scope.ref.scope });
+    }
+    if (!meta) {
+      return fail('secrets.not_found', 'NOT_FOUND', { id: params.id, scope: scope.ref.scope });
+    }
+
+    await recordVaultAudit(extra.securityAudit, {
+      actor: actorOf(ctx),
+      action: 'revoke',
+      before: vaultAuditSnapshot(before),
+      after: vaultAuditSnapshot(meta),
+    });
+
+    const textParams = { name: meta.name, id: meta.id, state: meta.state };
+    return {
+      content: sm('secrets.revoke.revoked', textParams),
+      metadata: { ...metaPayload(meta), i18n: i18nMeta('secrets.revoke.revoked', textParams) },
+    };
+  },
+};
+
+const restoreSchema = z.object({ ...recordShape });
+
+export const synthSecretRestoreTool: ToolDefinition = {
+  name: 'synth_secret_restore',
+  description:
+    'Restore a revoked vault secret (write): clears the revocation and the state is recomputed '
+    + '("active", "expired" or "pending" depending on the record). The value is not reissued — a '
+    + 'revoked record keeps its material, use synth_secret_rotate to replace it. The answer carries '
+    + 'metadata only; the mutation is journaled (scope "vault", action update, reason restore).',
+  parameters: restoreSchema,
+  capabilities: [ToolCapability.SECRETS],
+  async execute(args, ctx) {
+    if (isAborted(ctx)) return abortedResult(this.name);
+    const parsed = this.parameters.safeParse(args);
+    if (!parsed.success) return argErrorResult(this.name, parsed.error.issues);
+    const params = parsed.data as {
+      id: string;
+      scope?: VaultSecretScopeRef['scope'];
+      projectId?: string;
+    };
+
+    const extra = getExtra(ctx);
+    const secrets = extra.vaultSecrets;
+    if (!secrets) return depsError(this.name);
+
+    const scope = parseScope(params);
+    if (!scope.ok) return scope.result;
+    const denied = await authorize(ctx, extra, scope.ref, 'write');
+    if (denied) return denied;
+
+    let before: VaultSecretMeta | null;
+    try {
+      before = await secrets.get(scope.ref, params.id);
+    } catch (err) {
+      return storeError(err, { id: params.id, scope: scope.ref.scope });
+    }
+    if (!before) {
+      return fail('secrets.not_found', 'NOT_FOUND', { id: params.id, scope: scope.ref.scope });
+    }
+
+    let meta: VaultSecretMeta | null;
+    try {
+      meta = await secrets.restore(scope.ref, params.id);
+    } catch (err) {
+      return storeError(err, { id: params.id, scope: scope.ref.scope });
+    }
+    if (!meta) {
+      return fail('secrets.not_found', 'NOT_FOUND', { id: params.id, scope: scope.ref.scope });
+    }
+
+    await recordVaultAudit(extra.securityAudit, {
+      actor: actorOf(ctx),
+      action: 'update',
+      before: vaultAuditSnapshot(before),
+      after: { ...(vaultAuditSnapshot(meta) as Record<string, unknown>), reason: 'restore' },
+    });
+
+    const textParams = { name: meta.name, id: meta.id, state: meta.state };
+    return {
+      content: sm('secrets.restore.restored', textParams),
+      metadata: { ...metaPayload(meta), i18n: i18nMeta('secrets.restore.restored', textParams) },
+    };
+  },
+};
+
 const deleteSchema = z.object({
   ...recordShape,
   force: z.boolean().optional()
@@ -878,5 +1028,7 @@ export const secretTools: ToolDefinition[] = [
   synthSecretCreateTool,
   synthSecretUpdateTool,
   synthSecretRotateTool,
+  synthSecretRevokeTool,
+  synthSecretRestoreTool,
   synthSecretDeleteTool,
 ];

@@ -81,6 +81,13 @@ export type ProviderApiKeyErrorCode =
   | 'secret_not_found'
   /** Секрет другого вида (`oauth2`/`pem`/`hash`/…) — ключом провайдера быть не может. */
   | 'secret_kind_unsupported'
+  /**
+   * Секрет создан без значения (`pending`, ADR-151): материала нет — ключ нужно
+   * вписать. Ошибка своего домена: провайдер не может работать без ключа.
+   */
+  | 'secret_not_initialized'
+  /** Секрет отозван (`revokedAt`, ADR-151): использовать его нельзя до `restore`. */
+  | 'secret_revoked'
   /** Ссылка не `instance`-скоупа: провайдер инстансный, проектный секрет ему недоступен. */
   | 'secret_scope_mismatch'
   /** Секрет раскрылся в пустое значение — использовать его как ключ нельзя. */
@@ -219,6 +226,22 @@ export async function resolveProviderApiKey(
         'secret_kind_unsupported',
         `Провайдер «${provider.name}»: секрет ${ref.secretId} вида «${meta.kind}» — `
           + 'ключом провайдера может быть только secret вида token (PROP-145)',
+      );
+    }
+    // ADR-151: запись без значения или отозванная — для провайдера материала нет
+    // (ошибка своего домена, а не "пустой ключ").
+    if (!meta.initialized) {
+      throw new ProviderApiKeyError(
+        'secret_not_initialized',
+        `Провайдер «${provider.name}»: у секрета ${ref.secretId} нет значения — `
+          + 'впишите ключ (POST /api/v2/secrets/:id/rotate, ADR-151)',
+      );
+    }
+    if (meta.state === 'revoked') {
+      throw new ProviderApiKeyError(
+        'secret_revoked',
+        `Провайдер «${provider.name}»: секрет ${ref.secretId} отозван — `
+          + 'верните его в строй (POST /api/v2/secrets/:id/restore, ADR-151)',
       );
     }
     const revealed = await deps.secrets.reveal(scopeRef, ref.secretId);

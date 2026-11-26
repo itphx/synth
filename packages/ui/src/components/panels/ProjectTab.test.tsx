@@ -110,6 +110,8 @@ const SECRET_PROJECT: VaultSecretMeta = {
   kind: 'basic',
   mask: 'mask:bbbbbbbbbbbb',
   hasRefresh: false,
+  state: 'active',
+  initialized: true,
   revealable: true,
   createdBy: 'u1',
   createdAt: '',

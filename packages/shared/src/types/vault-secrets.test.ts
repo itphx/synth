@@ -6,14 +6,17 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildVaultHashMaterial,
+  hasVaultMaterial,
   isVaultHashMaterial,
   assertVaultScopeRef,
   resolveTokenHeader,
+  resolveVaultSecretState,
   toVaultSecretMeta,
   vaultScopeId,
   verifyVaultHashMaterial,
   VAULT_HASH_PREFIX,
   VAULT_SECRET_ID_PREFIX,
+  VAULT_SECRET_STATES,
   VaultSecretScopeError,
   type VaultSecret,
 } from './vault-secrets.js';
@@ -95,8 +98,114 @@ describe('toVaultSecretMeta (PROP-145)', () => {
   });
 });
 
-describe('hash-материал (PROP-145)', () => {
-  it('строится как hash:sha256:<64 hex> и детерминирован', () => {
+/**
+ * ADR-151: состояние записи — четыре значения и жёсткий приоритет
+ * (`revoked` > `pending` > `expired` > `active`). Правило живёт в одном хелпере,
+ * поэтому проверяется отдельно от хранилищ/HTTP.
+ */
+describe('resolveVaultSecretState (ADR-151 — состояние записи)', () => {
+  /** Фиксированное «сейчас» для проверки срока. */
+  const NOW = Date.parse('2026-06-01T00:00:00.000Z');
+
+  it('набор состояний — ровно четыре и в объявленном порядке', () => {
+    expect(VAULT_SECRET_STATES).toEqual(['pending', 'active', 'expired', 'revoked']);
+  });
+
+  it('материал есть, срок не истёк — active', () => {
+    expect(
+      resolveVaultSecretState({ material: 'enc:v1:x', expiresAt: '2027-01-01' }, NOW),
+    ).toBe('active');
+    // Без срока — тоже active (срок необязателен).
+    expect(resolveVaultSecretState({ material: 'enc:v1:x' }, NOW)).toBe('active');
+  });
+
+  it('материала нет (undefined/null/пусто) — pending', () => {
+    expect(resolveVaultSecretState({}, NOW)).toBe('pending');
+    expect(resolveVaultSecretState({ material: null }, NOW)).toBe('pending');
+    expect(resolveVaultSecretState({ material: '' }, NOW)).toBe('pending');
+    // Метаданные несут признак `initialized` — он источник правды без материала.
+    expect(resolveVaultSecretState({ initialized: false }, NOW)).toBe('pending');
+    expect(resolveVaultSecretState({ initialized: true }, NOW)).toBe('active');
+  });
+
+  it('срок в прошлом (и битая дата) — expired', () => {
+    expect(
+      resolveVaultSecretState({ material: 'enc:v1:x', expiresAt: '2026-05-31T23:59:59.000Z' }, NOW),
+    ).toBe('expired');
+    // Срок «сейчас» — уже истёк (сомнение не в пользу использования секрета).
+    expect(
+      resolveVaultSecretState({ material: 'enc:v1:x', expiresAt: '2026-06-01T00:00:00.000Z' }, NOW),
+    ).toBe('expired');
+    expect(resolveVaultSecretState({ material: 'enc:v1:x', expiresAt: 'не-дата' }, NOW)).toBe(
+      'expired',
+    );
+  });
+
+  it('revokedAt задан — revoked', () => {
+    expect(
+      resolveVaultSecretState({ material: 'enc:v1:x', revokedAt: '2026-05-01T00:00:00.000Z' }, NOW),
+    ).toBe('revoked');
+  });
+
+  it('приоритет: revoked > pending > expired', () => {
+    // revoked поверх всего — даже без материала и с истёкшим сроком.
+    expect(
+      resolveVaultSecretState(
+        { material: null, expiresAt: '2000-01-01', revokedAt: '2026-05-01T00:00:00.000Z' },
+        NOW,
+      ),
+    ).toBe('revoked');
+    // pending важнее срока: использовать всё равно нечего.
+    expect(resolveVaultSecretState({ material: null, expiresAt: '2000-01-01' }, NOW)).toBe(
+      'pending',
+    );
+  });
+});
+
+describe('toVaultSecretMeta: state/initialized/mask (ADR-151)', () => {
+  it('active-запись: initialized true, state active, маска непустая', () => {
+    const meta = toVaultSecretMeta(secret({ expiresAt: '2099-01-01' }));
+    expect(meta.initialized).toBe(true);
+    expect(meta.state).toBe('active');
+    expect(meta.mask.startsWith('mask:')).toBe(true);
+    expect('revokedAt' in meta).toBe(false);
+  });
+
+  it('pending-запись: initialized false, state pending, маска пуста', () => {
+    const pending = secret();
+    delete pending.material;
+    const meta = toVaultSecretMeta(pending);
+    expect(meta.initialized).toBe(false);
+    expect(meta.state).toBe('pending');
+    // Скрывать нечего — маски нет (пустая строка), а не `mask:` от пустоты.
+    expect(meta.mask).toBe('');
+    // Поля материала в метаданных всё равно нет.
+    expect(Object.keys(meta)).not.toContain('material');
+  });
+
+  it('истёкшая запись: state expired, но initialized true (материал есть)', () => {
+    const meta = toVaultSecretMeta(secret({ expiresAt: '2000-01-01' }));
+    expect(meta.state).toBe('expired');
+    expect(meta.initialized).toBe(true);
+  });
+
+  it('отозванная запись: state revoked, revokedAt в метаданных, маска сохранена', () => {
+    const meta = toVaultSecretMeta(secret({ revokedAt: '2026-05-01T00:00:00.000Z' }));
+    expect(meta.state).toBe('revoked');
+    expect(meta.revokedAt).toBe('2026-05-01T00:00:00.000Z');
+    expect(meta.initialized).toBe(true);
+    expect(meta.mask.startsWith('mask:')).toBe(true);
+  });
+
+  it('hasVaultMaterial: null/undefined/пустая строка — «материала нет»', () => {
+    expect(hasVaultMaterial('enc:v1:x')).toBe(true);
+    expect(hasVaultMaterial('')).toBe(false);
+    expect(hasVaultMaterial(null)).toBe(false);
+    expect(hasVaultMaterial(undefined)).toBe(false);
+  });
+});
+
+describe('hash-материал (PROP-145)', () => {  it('строится как hash:sha256:<64 hex> и детерминирован', () => {
     const material = buildVaultHashMaterial(PLAINTEXT);
     expect(material.startsWith(VAULT_HASH_PREFIX)).toBe(true);
     expect(material.slice(VAULT_HASH_PREFIX.length)).toMatch(/^[0-9a-f]{64}$/);

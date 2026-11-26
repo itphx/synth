@@ -55,6 +55,7 @@ import { MIGRATION_043_SESSION_OBFUSCATION_REFS } from './043-session-obfuscatio
 import { MIGRATION_044_SSH_KEY_SECRET_REF } from './044-ssh-key-secret-ref.js';
 import { MIGRATION_045_WEBHOOK_SECRET_REF } from './045-webhook-secret-ref.js';
 import { MIGRATION_046_AUTHORITY_SECRET_CONTEXT } from './046-authority-secret-context.js';
+import { MIGRATION_047_VAULT_SECRET_STATE } from './047-vault-secret-state.js';
 
 /** Одна версионированная SQL-миграция. */
 export interface PostgresMigration {
@@ -124,6 +125,9 @@ export const MIGRATIONS: readonly PostgresMigration[] = [
   // PROP-145 (фаза 5d): контекст использования секрета в журнале решений
   // Authority-слоя (цель `secret` — назначение и скоуп, без значения).
   { version: 46, id: '046_authority_secret_context', sql: MIGRATION_046_AUTHORITY_SECRET_CONTEXT },
+  // ADR-151: состояние записи vault — материал может отсутствовать (`pending`)
+  // и появляется момент отзыва (`revoked_at`); состояние вычисляется, не хранится.
+  { version: 47, id: '047_vault_secret_state', sql: MIGRATION_047_VAULT_SECRET_STATE },
 ];
 
 /** Последняя (ожидаемая) версия схемы. */

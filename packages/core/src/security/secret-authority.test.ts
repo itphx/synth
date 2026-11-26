@@ -45,6 +45,8 @@ function meta(overrides: Partial<VaultSecretMeta> = {}): VaultSecretMeta {
     updatedAt: '2026-01-01T00:00:00.000Z',
     mask: 'mask:0000',
     hasRefresh: false,
+    state: 'active',
+    initialized: true,
     revealable: true,
     ...overrides,
   };

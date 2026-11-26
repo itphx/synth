@@ -432,6 +432,8 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   r('GET', '/api/v2/secrets/:id/refs', G_SECRETS_READ, [403]),
   r('PATCH', '/api/v2/secrets/:id', G_SECRETS_WRITE, [403], { body: {} }),
   r('POST', '/api/v2/secrets/:id/rotate', G_SECRETS_WRITE, [403], { body: { value: 'x' } }),
+  r('POST', '/api/v2/secrets/:id/revoke', G_SECRETS_WRITE, [403]),
+  r('POST', '/api/v2/secrets/:id/restore', G_SECRETS_WRITE, [403]),
   r('DELETE', '/api/v2/secrets/:id', G_SECRETS_WRITE, [403]),
 
   // --- Внешние доступы (ADR-105 Ф4): только свои (владелец|ADMIN/LEAD) ---

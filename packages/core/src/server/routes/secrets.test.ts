@@ -289,7 +289,7 @@ describe('Secrets API (PROP-145 шаг 2b)', () => {
     expect(edge.status).toBe(201);
   });
 
-  it('дубль имени в скоупе → 409 CONFLICT; пустое тело → 400', async () => {
+  it('дубль имени в скоупе → 409 CONFLICT; пустое тело → 400; без value → 201 pending', async () => {
     const app = makeApp();
     const body = { name: 'dup', scope: 'instance', kind: 'token', value: SECRET_VALUE };
     expect((await postJson(app, '/api/v2/secrets', body)).status).toBe(201);
@@ -298,9 +298,18 @@ describe('Secrets API (PROP-145 шаг 2b)', () => {
     expect((await second.json() as { error: { code: string } }).error.code).toBe('CONFLICT');
 
     expect((await postJson(app, '/api/v2/secrets', {})).status).toBe(400);
-    // `value` обязателен (иначе нечего хранить).
-    expect((await postJson(app, '/api/v2/secrets', {
+    // ADR-151: без `value` — легальное создание `pending` (агент просит человека
+    // вписать значение); пустое значение — ошибка формы.
+    const pendingRes = await postJson(app, '/api/v2/secrets', {
       name: 'x', scope: 'instance', kind: 'token',
+    });
+    expect(pendingRes.status).toBe(201);
+    const pendingBody = await pendingRes.json() as { state: string; initialized: boolean; mask: string };
+    expect(pendingBody.state).toBe('pending');
+    expect(pendingBody.initialized).toBe(false);
+    expect(pendingBody.mask).toBe('');
+    expect((await postJson(app, '/api/v2/secrets', {
+      name: 'y', scope: 'instance', kind: 'token', value: '',
     })).status).toBe(400);
   });
 
@@ -576,6 +585,160 @@ describe('Secrets API (PROP-145 шаг 2b)', () => {
   });
 
   // -------------------------------------------------------------------------
+  // ADR-151: состояние записи (pending → active → revoked → active)
+  // -------------------------------------------------------------------------
+
+  it('pending: создание без value → 201, rotate заполняет, значение не в ответе', async () => {
+    const app = makeApp();
+    const created = await postJson(app, '/api/v2/secrets', {
+      name: 'await-value', scope: 'instance', kind: 'token',
+      description: 'ключ впишет человек',
+    });
+    expect(created.status).toBe(201);
+    const pending = await created.json() as {
+      id: string; state: string; initialized: boolean; mask: string; description?: string;
+    };
+    expect(pending.state).toBe('pending');
+    expect(pending.initialized).toBe(false);
+    expect(pending.mask).toBe('');
+    expect(pending.description).toBe('ключ впишет человек');
+
+    // Чтение порта отказывает машинным кодом — значения нет.
+    await expect(secrets.reveal({ scope: 'instance', projectId: null }, pending.id))
+      .rejects.toMatchObject({ code: 'not_initialized' });
+
+    // Заполнение — тот же `rotate` (пустое значение — 400, запись остаётся pending).
+    expect((await postJson(app, `/api/v2/secrets/${pending.id}/rotate?scope=instance`, {
+      value: '',
+    })).status).toBe(400);
+    const filled = await postJson(app, `/api/v2/secrets/${pending.id}/rotate?scope=instance`, {
+      value: SECRET_VALUE,
+    });
+    expect(filled.status).toBe(200);
+    const filledText = await filled.text();
+    expect(filledText).not.toContain(SECRET_VALUE);
+    const filledMeta = JSON.parse(filledText) as { state: string; initialized: boolean; mask: string };
+    expect(filledMeta.state).toBe('active');
+    expect(filledMeta.initialized).toBe(true);
+    expect(filledMeta.mask.startsWith('mask:')).toBe(true);
+    expect(await secrets.reveal({ scope: 'instance', projectId: null }, pending.id)).toBe(
+      SECRET_VALUE,
+    );
+  });
+
+  it('revoke/restore: состояние меняется, аудит пишется (revoke / update+restore), значение не в ответе', async () => {
+    const app = makeApp();
+    const meta = await (await postJson(app, '/api/v2/secrets', {
+      name: 'to-revoke', scope: 'instance', kind: 'token', value: SECRET_VALUE,
+    })).json() as { id: string };
+
+    const revoked = await postJson(app, `/api/v2/secrets/${meta.id}/revoke?scope=instance`, {});
+    expect(revoked.status).toBe(200);
+    const revokedText = await revoked.text();
+    expect(revokedText).not.toContain(SECRET_VALUE);
+    const revokedMeta = JSON.parse(revokedText) as {
+      state: string; initialized: boolean; revokedAt?: string;
+    };
+    expect(revokedMeta.state).toBe('revoked');
+    expect(revokedMeta.revokedAt).toBeTruthy();
+    // Материал сохранён: маска/признак на месте, но читать его нельзя.
+    expect(revokedMeta.initialized).toBe(true);
+    await expect(secrets.reveal({ scope: 'instance', projectId: null }, meta.id))
+      .rejects.toMatchObject({ code: 'revoked' });
+
+    const restored = await postJson(app, `/api/v2/secrets/${meta.id}/restore?scope=instance`, {});
+    expect(restored.status).toBe(200);
+    const restoredText = await restored.text();
+    expect(restoredText).not.toContain(SECRET_VALUE);
+    const restoredMeta = JSON.parse(restoredText) as { state: string; revokedAt?: string };
+    expect(restoredMeta.state).toBe('active');
+    expect(restoredMeta.revokedAt).toBeUndefined();
+    expect(await secrets.reveal({ scope: 'instance', projectId: null }, meta.id)).toBe(SECRET_VALUE);
+
+    // Неизвестная запись → 404 на обоих маршрутах.
+    expect((await postJson(app, '/api/v2/secrets/sec_missing/revoke?scope=instance', {})).status)
+      .toBe(404);
+    expect((await postJson(app, '/api/v2/secrets/sec_missing/restore?scope=instance', {})).status)
+      .toBe(404);
+
+    // Журнал: revoke — action `revoke`, restore — `update` с причиной (без значения).
+    const entries = await audit.list();
+    const vaultEntries = entries.filter((entry) => entry.scope === 'vault');
+    expect(vaultEntries.some((entry) => entry.action === 'revoke')).toBe(true);
+    const restoreEntry = vaultEntries.find((entry) =>
+      (entry.after as { reason?: string } | null)?.reason === 'restore',
+    );
+    expect(restoreEntry?.action).toBe('update');
+    expect(JSON.stringify(vaultEntries)).not.toContain(SECRET_VALUE);
+  });
+
+  it('revoke/restore: права как у мутаций (LEAD/USER — 403), project — EDITOR правит, VIEWER — нет', async () => {
+    const app = makeApp();
+    const instanceMeta = await (await postJson(app, '/api/v2/secrets', {
+      name: 'rights', scope: 'instance', kind: 'token', value: SECRET_VALUE,
+    })).json() as { id: string };
+
+    for (const token of ['lead-key', 'user-key']) {
+      expect((await postJson(app, `/api/v2/secrets/${instanceMeta.id}/revoke?scope=instance`, {}, token))
+        .status).toBe(403);
+    }
+    // AUDITOR читает, но не мутирует.
+    expect((await postJson(app, `/api/v2/secrets/${instanceMeta.id}/restore?scope=instance`, {}, 'auditor-key'))
+      .status).toBe(403);
+
+    const projectMeta = await (await postJson(app, '/api/v2/secrets', {
+      name: 'project-rights', scope: 'project', project_id: 'p_edit', kind: 'token',
+      value: SECRET_VALUE,
+    }, 'user-key')).json() as { id: string };
+    // EDITOR (p_edit) может отозвать и вернуть.
+    expect((await postJson(app, `/api/v2/secrets/${projectMeta.id}/revoke?scope=project&project_id=p_edit`, {},
+      'user-key')).status).toBe(200);
+    expect((await postJson(app, `/api/v2/secrets/${projectMeta.id}/restore?scope=project&project_id=p_edit`, {},
+      'user-key')).status).toBe(200);
+
+    const viewerMeta = await (await postJson(app, '/api/v2/secrets', {
+      name: 'viewed', scope: 'project', project_id: 'p_view', kind: 'token', value: SECRET_VALUE,
+    }, 'admin-key')).json() as { id: string };
+    // VIEWER читает, но не отзывает (инвариант 21).
+    expect((await postJson(app, `/api/v2/secrets/${viewerMeta.id}/revoke?scope=project&project_id=p_view`, {},
+      'user-key')).status).toBe(403);
+  });
+
+  it('pending без ссылок удаляется без force; со ссылкой — 409 SECRET_IN_USE', async () => {
+    const app = makeApp();
+    const free = await (await postJson(app, '/api/v2/secrets', {
+      name: 'pending-free', scope: 'instance', kind: 'token',
+    })).json() as { id: string; state: string };
+    expect(free.state).toBe('pending');
+    expect((await req(app, `/api/v2/secrets/${free.id}?scope=instance`, { method: 'DELETE' }))
+      .status).toBe(204);
+
+    // Ссылка коннектора делает удаление невозможным — как и для заполненной записи.
+    const used = await (await postJson(app, '/api/v2/secrets', {
+      name: 'pending-used', scope: 'instance', kind: 'token',
+    })).json() as { id: string; name: string };
+    await registry.add({
+      name: 'pending-connector',
+      config: {
+        type: 'sse',
+        url: 'https://example.com/mcp',
+        auth: { kind: 'secret', secretId: used.id, scope: 'instance' },
+      },
+      origin: 'instance',
+    });
+    const inUse = await req(app, `/api/v2/secrets/${used.id}?scope=instance`, { method: 'DELETE' });
+    expect(inUse.status).toBe(409);
+    const inUseBody = await inUse.json() as { error: { code: string } };
+    expect(inUseBody.error.code).toBe('SECRET_IN_USE');
+
+    // refs учитывает состояние: запись видна и перечисляет потребителя.
+    const refs = await req(app, `/api/v2/secrets/${used.id}/refs?scope=instance`);
+    expect(refs.status).toBe(200);
+    const refsBody = await refs.json() as { total: number };
+    expect(refsBody.total).toBe(1);
+  });
+
+  // -------------------------------------------------------------------------
   // kind: 'hash'
   // -------------------------------------------------------------------------
 
@@ -593,7 +756,7 @@ describe('Secrets API (PROP-145 шаг 2b)', () => {
     expect(meta.mask).not.toContain('synth_svc_test-secret');
 
     const raw = await secrets.listRawAll();
-    expect(raw[0]?.material.startsWith('hash:sha256:')).toBe(true);
+    expect(raw[0]?.material?.startsWith('hash:sha256:')).toBe(true);
     await expect(secrets.reveal({ scope: 'instance', projectId: null }, meta.id))
       .rejects.toMatchObject({ code: 'hash_not_revealable' });
     expect(await secrets.verify({ scope: 'instance', projectId: null }, meta.id, 'synth_svc_test-secret'))

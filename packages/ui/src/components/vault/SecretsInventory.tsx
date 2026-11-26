@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   VAULT_SECRET_KINDS,
+  VAULT_SECRET_STATES,
   type VaultSecretMeta,
   type VaultSecretScope,
 } from '@itphx/synth-shared/types'
@@ -13,18 +14,22 @@ import {
   type InventoryFilters,
   type InventoryKindFilter,
   type InventoryScopeFilter,
+  type InventoryStateFilter,
 } from '@/lib/vault/inventory'
 import {
   EMPTY_INVENTORY_DATA,
   loadSecretsInventory,
   type SecretsInventoryData,
 } from '@/lib/vault/inventoryData'
+// Смыслы и цвета состояний — общий модуль с карточкой (ADR-151): не расходятся.
+import { resolveSecretState, STATE_BADGE_CLASSES, STATE_LABEL_KEYS } from '@/lib/vault/secretState'
 import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
 
 /** Класс выпадающего списка фильтра — как у выбора вида в форме секрета. */
 const FILTER_SELECT_CLASS =
   'w-full min-w-0 rounded-lg border border-border bg-background px-3 py-1 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-ring'
+
 
 export interface SecretsInventoryProps {
   /**
@@ -43,10 +48,10 @@ export interface SecretsInventoryProps {
  * PROP-145 (фаза 5e): блок «Инвентарь» раздела «Секреты».
  *
  * Показывает **все** виды секретов, а не только заведённые вручную:
- * - клиентские фильтры по виду/скоупу и «только авто» (по уже загруженным
- *   метаданным — серверную фильтрацию не дублируем);
- * - сводку: всего, по скоупам, авто-записей и разбивку по видам;
- * - список записей обоих скоупов (имя, вид, скоуп, `id`);
+ * - клиентские фильтры по виду/скоупу/состоянию (ADR-151) и «только авто» (по
+ *   уже загруженным метаданным — серверную фильтрацию не дублируем);
+ * - сводку: всего, по скоупам, авто-записей, ожидающих значения и разбивку по видам;
+ * - список записей обоих скоупов (имя, состояние, вид, скоуп, `id`);
  * - предупреждение doctor `secrets-inventory` (`warn`) с перечнем «должны
  *   переехать» и подсказкой `synth doctor --fix`.
  *
@@ -101,7 +106,7 @@ export function SecretsInventory({
   )
 
   const filtersActive =
-    filters.kind !== 'all' || filters.scope !== 'all' || filters.autoOnly
+    filters.kind !== 'all' || filters.scope !== 'all' || filters.state !== 'all' || filters.autoOnly
 
   const scopeLabel = (scope: VaultSecretScope, projectId: string | null): string => {
     if (scope === 'instance') return t('secrets.filter.scope.instance')
@@ -114,7 +119,7 @@ export function SecretsInventory({
   return (
     <div className="space-y-3 min-w-0" data-testid={testIdPrefix}>
       {/* Фильтры — клиентские, по уже прочитанным метаданным. */}
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 min-w-0" data-testid={`${testIdPrefix}-filters`}>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4 min-w-0" data-testid={`${testIdPrefix}-filters`}>
         <label className="block space-y-1 min-w-0">
           <span className="block text-xs font-medium text-foreground">{t('secrets.filter.kind')}</span>
           <select
@@ -145,6 +150,25 @@ export function SecretsInventory({
             <option value="all">{t('secrets.filter.scopeAll')}</option>
             <option value="instance">{t('secrets.filter.scope.instance')}</option>
             <option value="project">{t('secrets.filter.scope.project')}</option>
+          </select>
+        </label>
+
+        {/* ADR-151: состояние записи — третий клиентский фильтр (счётчик в сводке рядом). */}
+        <label className="block space-y-1 min-w-0">
+          <span className="block text-xs font-medium text-foreground">{t('secrets.filter.state')}</span>
+          <select
+            value={filters.state}
+            onChange={(e) => setFilters((prev) => ({ ...prev, state: e.target.value as InventoryStateFilter }))}
+            aria-label={t('secrets.filter.state')}
+            data-testid={`${testIdPrefix}-filter-state`}
+            className={FILTER_SELECT_CLASS}
+          >
+            <option value="all">{t('secrets.filter.stateAll')}</option>
+            {VAULT_SECRET_STATES.map((state) => (
+              <option key={state} value={state}>
+                {t(`secrets.state.${state}`)}
+              </option>
+            ))}
           </select>
         </label>
 
@@ -184,6 +208,15 @@ export function SecretsInventory({
             auto: summary.auto,
           })}
         </p>
+        {/* ADR-151: сколько записей ждёт значения — их нельзя использовать. */}
+        {summary.pending > 0 && (
+          <p
+            className="text-[0.6875rem] text-status-caution min-w-0 break-words"
+            data-testid={`${testIdPrefix}-pending-summary`}
+          >
+            {t('secrets.inventory.pendingSummary', { count: summary.pending })}
+          </p>
+        )}
         {summary.byKind.length > 0 && (
           <ul className="flex min-w-0 flex-wrap gap-1" data-testid={`${testIdPrefix}-kinds`}>
             {summary.byKind.map((entry) => (
@@ -268,6 +301,15 @@ export function SecretsInventory({
               className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[0.6875rem]"
             >
               <span className="min-w-0 break-words text-foreground">{item.name}</span>
+              {/* ADR-151: состояние — компактно в строке записи (смысл в тексте). */}
+              <span
+                className={`shrink-0 rounded px-1.5 text-[0.625rem] ${STATE_BADGE_CLASSES[resolveSecretState(item.state)]}`}
+                title={t(STATE_LABEL_KEYS[resolveSecretState(item.state)])}
+                data-state={item.state}
+                data-testid={`${testIdPrefix}-item-${item.name}-state`}
+              >
+                {t(STATE_LABEL_KEYS[resolveSecretState(item.state)])}
+              </span>
               <span className="shrink-0 rounded bg-primary/15 px-1.5 text-[0.625rem] text-primary">
                 {t(`secrets.kind.${item.kind}`)}
               </span>

@@ -30,6 +30,8 @@ const META = {
   updatedAt: '2026-11-25T10:00:00.000Z',
   mask: 'mask:0123456789abcdef',
   hasRefresh: false,
+  state: 'active',
+  initialized: true,
   revealable: true,
 }
 

@@ -181,7 +181,7 @@ describe('VaultSecretStore: метаданные и материал (PROP-145)'
 
     // listRaw — материал шифротекстом (для rotate/бэкапа).
     const raw = await repo.listRaw({ scope: 'instance', projectId: null });
-    expect(raw[0]!.material.startsWith('enc:v1:')).toBe(true);
+    expect(raw[0]!.material!.startsWith('enc:v1:')).toBe(true);
     expect(JSON.stringify(raw)).not.toContain(TOKEN);
   });
 
@@ -235,11 +235,28 @@ describe('VaultSecretStore: метаданные и материал (PROP-145)'
     ).rejects.toMatchObject({ code: 'invalid' });
   });
 
-  it('создание без значения и без материала — invalid', async () => {
+  it('создание без значения — `pending` (ADR-151), пустое значение — invalid', async () => {
     const dir = await tmp();
     const repo = store(dir);
+    const scopeRef = { scope: 'instance' as const, projectId: null };
+    // Отсутствие значения — легальное состояние: запись ждёт значения от человека.
+    const pending = await repo.create({
+      name: 'empty',
+      scope: 'instance',
+      kind: 'token',
+      createdBy: null,
+    });
+    expect(pending.state).toBe('pending');
+    expect(pending.initialized).toBe(false);
+    expect(pending.mask).toBe('');
+    await expect(repo.reveal(scopeRef, pending.id)).rejects.toMatchObject({
+      code: 'not_initialized',
+    });
+    expect(await repo.verify(scopeRef, pending.id, 'x')).toBe(false);
+
+    // Пустая строка — ошибка формы (значение вписали пустым), а не `pending`.
     await expect(
-      repo.create({ name: 'empty', scope: 'instance', kind: 'token', createdBy: null }),
+      repo.create({ name: 'blank', scope: 'instance', kind: 'token', value: '', createdBy: null }),
     ).rejects.toMatchObject({ code: 'invalid' });
     await expect(
       repo.create({ name: '  ', scope: 'instance', kind: 'token', value: 'x', createdBy: null }),

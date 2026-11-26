@@ -6,6 +6,11 @@ import React from 'react'
 const mocks = vi.hoisted(() => ({
   listSecrets: vi.fn(),
   getSecretRefs: vi.fn(),
+  rotateSecret: vi.fn(),
+  patchSecret: vi.fn(),
+  revokeSecret: vi.fn(),
+  restoreSecret: vi.fn(),
+  deleteSecret: vi.fn(),
   notify: vi.fn(),
 }))
 
@@ -38,6 +43,8 @@ function meta(overrides: Partial<VaultSecretMeta> = {}): VaultSecretMeta {
     updatedAt: '2026-11-25T10:00:00.000Z',
     mask: 'mask:0123456789abcdef',
     hasRefresh: false,
+    state: 'active',
+    initialized: true,
     revealable: true,
     ...overrides,
   }
@@ -61,6 +68,27 @@ async function setSearch(value: string) {
     setter.call(el, value)
     el!.dispatchEvent(new Event('input', { bubbles: true }))
   })
+}
+
+/** Ввод в поле по `data-testid` (контролируемый input). */
+async function setInputValue(testId: string, value: string) {
+  const el = query(testId) as HTMLInputElement | null
+  expect(el, `поле ${testId}`).toBeTruthy()
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setter.call(el, value)
+    el!.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => {})
+}
+
+async function clickTestId(testId: string) {
+  const el = query(testId)
+  expect(el, `элемент ${testId}`).toBeTruthy()
+  await act(async () => {
+    ;(el as HTMLElement).click()
+  })
+  await act(async () => {})
 }
 
 async function renderList(props: {
@@ -206,5 +234,121 @@ describe('SecretsList — поиск по имени и описанию (PROP-1
     // Отсутствующее описание не роняет фильтр.
     expect(matchesSecretQuery(plain, 'key')).toBe(true)
     expect(matchesSecretQuery(plain, 'продак')).toBe(false)
+  })
+})
+
+/**
+ * ADR-151: бейдж состояния в строке списка и действия, которые он влечёт.
+ *
+ * Список — простой перебор карточек-строк: у каждой в шапке видно состояние
+ * (текстом, не только цветом), а кнопки подстраиваются под него. Действия идут
+ * через стор → API, поэтому проверяются и вызовы, и тосты.
+ */
+describe('SecretsList — состояние записи в строке (ADR-151)', () => {
+  const PENDING = meta({ id: 'sec_pending', name: 'waiting', state: 'pending', initialized: false, mask: '' })
+  const REVOKED = meta({
+    id: 'sec_revoked',
+    name: 'old-token',
+    state: 'revoked',
+    revokedAt: '2026-12-01T00:00:00.000Z',
+  })
+
+  it('у каждой записи в шапке строки виден бейдж состояния', async () => {
+    await renderList({ items: [meta(), PENDING, REVOKED] })
+
+    expect(query('secrets-list-gitverse-state')!.textContent).toBe(enDict['secrets.state.active'])
+    expect(query('secrets-list-waiting-state')!.textContent).toBe(enDict['secrets.state.pending'])
+    expect(query('secrets-list-old-token-state')!.textContent).toBe(
+      enDict['secrets.state.revoked'],
+    )
+    // Бейдж стоит в шапке своей строки, а не отдельным блоком.
+    expect(query('secrets-list-waiting')!.contains(query('secrets-list-waiting-state')!)).toBe(true)
+  })
+
+  it('pending: «Вписать значение» шлёт ротацию и тост о заданном значении', async () => {
+    mocks.rotateSecret.mockResolvedValue(meta({ id: 'sec_pending', name: 'waiting' }))
+    await renderList({ items: [PENDING] })
+
+    await clickTestId('secrets-list-waiting-fill')
+    await setInputValue('secrets-list-waiting-fill-value', 'value-for-pending')
+    await clickTestId('secrets-list-waiting-fill-submit')
+
+    expect(mocks.rotateSecret).toHaveBeenCalledTimes(1)
+    expect(mocks.rotateSecret.mock.calls[0]!.slice(0, 3)).toEqual([
+      { scope: 'instance', projectId: null },
+      'sec_pending',
+      'value-for-pending',
+    ])
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ text: enDict['secrets.toast.filled'], type: 'success' }),
+    )
+  })
+
+  it('active: отзыв через подтверждение — вызов revoke и тост', async () => {
+    mocks.revokeSecret.mockResolvedValue(
+      meta({ id: 'sec_1', name: 'gitverse', state: 'revoked', revokedAt: '2026-12-01T00:00:00.000Z' }),
+    )
+    await renderList({ items: [meta()] })
+
+    await clickTestId('secrets-list-gitverse-revoke')
+    expect(mocks.revokeSecret).not.toHaveBeenCalled()
+    await clickTestId('secrets-list-gitverse-revoke-confirm')
+
+    expect(mocks.revokeSecret).toHaveBeenCalledWith({ scope: 'instance', projectId: null }, 'sec_1')
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ text: enDict['secrets.toast.revoked'], type: 'success' }),
+    )
+  })
+
+  it('revoked: «Восстановить» шлёт restore и тост', async () => {
+    mocks.restoreSecret.mockResolvedValue(meta({ id: 'sec_revoked', name: 'old-token' }))
+    await renderList({ items: [REVOKED] })
+
+    // Отозванная строка не предлагает ни ротации, ни повторного отзыва.
+    expect(query('secrets-list-old-token-rotate')).toBeNull()
+    expect(query('secrets-list-old-token-revoke')).toBeNull()
+
+    await clickTestId('secrets-list-old-token-restore')
+
+    expect(mocks.restoreSecret).toHaveBeenCalledWith(
+      { scope: 'instance', projectId: null },
+      'sec_revoked',
+    )
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ text: enDict['secrets.toast.restored'], type: 'success' }),
+    )
+  })
+
+  it('expired: «Продлить срок» шлёт PATCH с новым сроком и тост', async () => {
+    const expired = meta({ id: 'sec_old', name: 'stale', state: 'expired', expiresAt: '2020-01-01' })
+    mocks.patchSecret.mockResolvedValue(meta({ id: 'sec_old', name: 'stale' }))
+    await renderList({ items: [expired] })
+
+    await clickTestId('secrets-list-stale-extend')
+    await setInputValue('secrets-list-stale-extend-input', '2030-06-01')
+    await clickTestId('secrets-list-stale-extend-submit')
+
+    expect(mocks.patchSecret).toHaveBeenCalledWith(
+      { scope: 'instance', projectId: null },
+      'sec_old',
+      { expires_at: '2030-06-01' },
+    )
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ text: enDict['secrets.patched'], type: 'success' }),
+    )
+  })
+
+  it('без права записи: бейдж есть, кнопок мутаций нет', async () => {
+    await renderList({ items: [meta(), PENDING, REVOKED], canWrite: false })
+
+    for (const name of ['gitverse', 'waiting', 'old-token']) {
+      expect(query(`secrets-list-${name}-state`), `бейдж ${name}`).toBeTruthy()
+      for (const action of ['fill', 'rotate', 'edit', 'revoke', 'restore', 'extend', 'delete']) {
+        expect(
+          query(`secrets-list-${name}-${action}`),
+          `кнопки ${name}/${action} быть не должно`,
+        ).toBeNull()
+      }
+    }
   })
 })

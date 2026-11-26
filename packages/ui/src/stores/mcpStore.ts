@@ -6,6 +6,8 @@ import {
   MCP_SECRET_FORBIDDEN,
   MCP_SECRET_KIND_UNSUPPORTED,
   MCP_SECRET_NOT_FOUND,
+  MCP_SECRET_NOT_INITIALIZED,
+  MCP_SECRET_REVOKED,
   MCP_SECRET_SCOPE_MISMATCH,
   MCP_SECRET_SCOPE_REQUIRED,
 } from '@itphx/synth-shared/types'
@@ -114,6 +116,9 @@ const MCP_SECRET_ERROR_KEYS: Record<string, string> = {
   [MCP_SECRET_SCOPE_MISMATCH]: 'mcp.auth.error.scopeMismatch',
   [MCP_SECRET_KIND_UNSUPPORTED]: 'mcp.auth.error.kindUnsupported',
   [MCP_SECRET_SCOPE_REQUIRED]: 'mcp.auth.error.scopeRequired',
+  // ADR-151: состояние записи — своя починка (вписать значение / вернуть в строй).
+  [MCP_SECRET_NOT_INITIALIZED]: 'mcp.auth.error.notInitialized',
+  [MCP_SECRET_REVOKED]: 'mcp.auth.error.revoked',
 }
 
 /**

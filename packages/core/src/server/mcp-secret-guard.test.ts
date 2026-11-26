@@ -54,6 +54,8 @@ function meta(over: Partial<VaultSecretMeta> & Pick<VaultSecretMeta, 'id'>): Vau
     updatedAt: NOW,
     mask: 'mask:1a2b',
     hasRefresh: false,
+    state: 'active',
+    initialized: true,
     revealable: true,
     ...over,
   };
@@ -483,5 +485,30 @@ describe('createMcpSecretGuard: включение записей в проек�
     expect(await runCheckServers({ secrets, principal: ADMIN }, 'p1', ['instance-with-secret'])).toBeNull();
     expect(await runCheckServers({ registry, principal: ADMIN }, 'p1', ['instance-with-secret'])).toBeNull();
     expect(await runCheckServers({ secrets, registry, principal: ADMIN }, 'p1', [])).toBeNull();
+  });
+
+  it('pending-секрет (без значения) → MCP_SECRET_NOT_INITIALIZED, значение не читается', async () => {
+    const secrets = secretsPort({
+      'sec_pending': meta({ id: 'sec_pending', initialized: false, state: 'pending', mask: '' }),
+    });
+    const { violation, text } = await runCheckConfig(
+      { secrets },
+      authSecretConfig('sec_pending'),
+      instanceConsumer,
+    );
+    expect(violation?.code).toBe('MCP_SECRET_NOT_INITIALIZED');
+    expect(text).not.toContain(SECRET_VALUE);
+  });
+
+  it('revoked-секрет → MCP_SECRET_REVOKED', async () => {
+    const secrets = secretsPort({
+      'sec_revoked': meta({ id: 'sec_revoked', revokedAt: '2026-01-01T00:00:00.000Z', state: 'revoked' }),
+    });
+    const { violation } = await runCheckConfig(
+      { secrets },
+      authSecretConfig('sec_revoked'),
+      instanceConsumer,
+    );
+    expect(violation?.code).toBe('MCP_SECRET_REVOKED');
   });
 });

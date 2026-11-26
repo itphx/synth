@@ -65,6 +65,10 @@ export interface SecretsListProps {
  * Значения здесь нет и появиться не может: создание отправляет значение на
  * сервер, а в списке остаётся только маска. Ссылки потребителей читаются
  * пачкой — по ним блокируется удаление используемого секрета.
+ *
+ * Действия карточки зависят от состояния записи (ADR-151): тосты различают
+ * заполнение `pending`-записи, отзыв и возврат в строй — по тому же действию
+ * стора, что прислала карточка.
  */
 export function SecretsList({
   scope,
@@ -85,6 +89,8 @@ export function SecretsList({
   const patchSecret = useSecretsStore((s) => s.patchSecret)
   const rotateSecret = useSecretsStore((s) => s.rotateSecret)
   const deleteSecret = useSecretsStore((s) => s.deleteSecret)
+  const revokeSecret = useSecretsStore((s) => s.revokeSecret)
+  const restoreSecret = useSecretsStore((s) => s.restoreSecret)
   const revision = useSecretsStore((s) => s.revision)
 
   const [creating, setCreating] = useState(false)
@@ -128,7 +134,24 @@ export function SecretsList({
 
   const handleRotate = async (item: VaultSecretMeta, payload: SecretValuePayload) => {
     await rotateSecret(scope, item.id, payload.value, payload.refreshValue)
-    notify({ text: t('secrets.rotated'), type: 'success', category: 'system' })
+    // ADR-151: у `pending`-записи та же операция не «заменяет», а задаёт значение.
+    notify({
+      text: item.state === 'pending' ? t('secrets.toast.filled') : t('secrets.rotated'),
+      type: 'success',
+      category: 'system',
+    })
+  }
+
+  /** Отзыв (ADR-151): обратимая остановка использования — запись остаётся. */
+  const handleRevoke = async (item: VaultSecretMeta) => {
+    await revokeSecret(scope, item.id)
+    notify({ text: t('secrets.toast.revoked'), type: 'success', category: 'system' })
+  }
+
+  /** Возврат в строй: состояние считает сервер (`active`/`expired`/`pending`). */
+  const handleRestore = async (item: VaultSecretMeta) => {
+    await restoreSecret(scope, item.id)
+    notify({ text: t('secrets.toast.restored'), type: 'success', category: 'system' })
   }
 
   const handleDelete = async (item: VaultSecretMeta) => {
@@ -272,6 +295,8 @@ export function SecretsList({
               onPatch={(patch) => handlePatch(item, patch)}
               onRotate={(payload) => handleRotate(item, payload)}
               onDelete={() => handleDelete(item)}
+              onRevoke={() => handleRevoke(item)}
+              onRestore={() => handleRestore(item)}
               testIdPrefix={testIdPrefix}
             />
           ))}

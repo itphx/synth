@@ -8,10 +8,14 @@
  * ответа. Тот же модуль использует проектный роут (`PUT /projects/:id/mcp`),
  * чтобы правило включения записи в проект не расходилось с правилом её создания.
  *
- * Коды ответа (PROP-145):
+ * Коды ответа (PROP-145, ADR-151):
  * - `MCP_SECRET_NOT_FOUND` — ссылка ведёт в несуществующую запись (404);
- * - `MCP_SECRET_FORBIDDEN` — отказ `canUseSecret` (`no_grant`/`revoked`/`expired`),
+ * - `MCP_SECRET_FORBIDDEN` — отказ `canUseSecret` (`no_grant`/`expired`),
  *   точная причина — в `error.reason`;
+ * - `MCP_SECRET_NOT_INITIALIZED` — запись создана без значения (`pending`): починка
+ *   — вписать значение, а не выдать право;
+ * - `MCP_SECRET_REVOKED` — запись отозвана (`revokedAt`): починка — `restore` или
+ *   перепривязка коннектора;
  * - `MCP_SECRET_SCOPE_MISMATCH` — скоуп секрета не совпадает со скоупом записи
  *   (instance-запись ↔ проектный секрет, проектная ↔ чужой проект);
  * - `MCP_SECRET_KIND_UNSUPPORTED` — материал необратим/непригоден
@@ -30,12 +34,16 @@ import {
   MCP_SECRET_FORBIDDEN,
   MCP_SECRET_KIND_UNSUPPORTED,
   MCP_SECRET_NOT_FOUND,
+  MCP_SECRET_NOT_INITIALIZED,
+  MCP_SECRET_REVOKED,
   MCP_SECRET_SCOPE_MISMATCH,
   mcpSecretAuthorityApprovalRequiredMessage,
   mcpSecretAuthorityDeniedMessage,
   mcpSecretForbiddenMessage,
   mcpSecretKindUnsupportedMessage,
   mcpSecretNotFoundMessage,
+  mcpSecretNotInitializedMessage,
+  mcpSecretRevokedMessage,
   mcpSecretScopeMismatchMessage,
   resolveMcpEnvSecretRefs,
   resolveMcpSecretAuthRef,
@@ -150,6 +158,8 @@ const DEFAULT_MESSAGES: McpSecretGuardMessages = {
 function violationCode(reason: SecretUseDenyCode | undefined): string {
   if (reason === 'scope_mismatch') return MCP_SECRET_SCOPE_MISMATCH;
   if (reason === 'hash_not_usable') return MCP_SECRET_KIND_UNSUPPORTED;
+  if (reason === 'not_initialized') return MCP_SECRET_NOT_INITIALIZED;
+  if (reason === 'revoked') return MCP_SECRET_REVOKED;
   return MCP_SECRET_FORBIDDEN;
 }
 
@@ -159,9 +169,14 @@ function violationMessage(
   messages: McpSecretGuardMessages,
   reason: SecretUseDenyCode,
   kind: string,
+  secretId: string,
 ): string {
   if (reason === 'scope_mismatch') return messages.scopeMismatch(c);
   if (reason === 'hash_not_usable') return messages.unsupported(c, kind);
+  // ADR-151: у `pending`/`revoked` свои тексты и свои машинные коды — починка у
+  // них операционная (вписать значение / вернуть запись в строй), а не правовая.
+  if (reason === 'not_initialized') return mcpSecretNotInitializedMessage(secretId);
+  if (reason === 'revoked') return mcpSecretRevokedMessage(secretId);
   // PROP-145 (фаза 5d): свои тексты у решений Authority — оператору важно
   // различать «нет права» и «политика не разрешает / нужно подтверждение».
   if (reason === 'authority_denied') return mcpSecretAuthorityDeniedMessage();
@@ -245,7 +260,7 @@ export function createMcpSecretGuard(opts: McpSecretGuardOptions): McpSecretGuar
     const reason = decision.code ?? 'no_grant';
     return {
       code: violationCode(reason),
-      message: violationMessage(c, messages, reason, meta.kind),
+      message: violationMessage(c, messages, reason, meta.kind, ref.secretId),
       reason,
     };
   };

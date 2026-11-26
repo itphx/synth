@@ -43,6 +43,10 @@ const SECRET_ERROR_KEYS: Record<string, string> = {
   PROJECT_REQUIRED: 'secrets.error.projectRequired',
   SCOPE_MISMATCH: 'secrets.error.scopeMismatch',
   SECRET_IN_USE: 'secrets.error.inUse',
+  // ADR-151: «значения ещё нет» и «запись отозвана» — оба запрещают
+  // использование; текст говорит, чем это лечится (`rotate` / `restore`).
+  SECRET_NOT_INITIALIZED: 'secrets.error.notInitialized',
+  SECRET_REVOKED: 'secrets.error.revoked',
   ROTATION_UNSUPPORTED: 'secrets.error.rotationUnsupported',
   CONFLICT: 'secrets.error.conflict',
   FORBIDDEN: 'secrets.error.forbidden',
@@ -109,6 +113,14 @@ interface SecretsStore {
     refreshValue?: string,
   ) => Promise<VaultSecretMeta>
   deleteSecret: (ref: VaultSecretScopeRef, id: string) => Promise<void>
+  /**
+   * Отзыв записи (ADR-151): материал остаётся, использование прекращается до
+   * восстановления. Возвращённые метаданные (`state: 'revoked'`) кладутся в
+   * список — карточка сразу показывает кнопки своего состояния.
+   */
+  revokeSecret: (ref: VaultSecretScopeRef, id: string) => Promise<VaultSecretMeta>
+  /** Возврат отозванной записи в строй; состояние пересчитывает сервер. */
+  restoreSecret: (ref: VaultSecretScopeRef, id: string) => Promise<VaultSecretMeta>
   rotateMasterKey: () => Promise<RotateMasterKeyResult>
   /** Сброс состояния (модалка закрыта — следующий вход читает данные заново). */
   reset: () => void
@@ -231,6 +243,32 @@ export const useSecretsStore = create<SecretsStore>((set, get) => ({
         revision: s.revision + 1,
       }
     })
+  },
+
+  revokeSecret: async (ref, id) => {
+    const meta = await synthApi.revokeSecret(ref, id)
+    const key = secretsScopeKey(ref)
+    set((s) => ({
+      items: {
+        ...s.items,
+        [key]: (s.items[key] ?? []).map((item) => (item.id === id ? meta : item)),
+      },
+      revision: s.revision + 1,
+    }))
+    return meta
+  },
+
+  restoreSecret: async (ref, id) => {
+    const meta = await synthApi.restoreSecret(ref, id)
+    const key = secretsScopeKey(ref)
+    set((s) => ({
+      items: {
+        ...s.items,
+        [key]: (s.items[key] ?? []).map((item) => (item.id === id ? meta : item)),
+      },
+      revision: s.revision + 1,
+    }))
+    return meta
   },
 
   rotateMasterKey: async () => {

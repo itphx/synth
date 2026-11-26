@@ -1081,9 +1081,19 @@ export const SYSTEM_MESSAGES = {
   'secrets.refs_empty': 'Secret {id} has no references — removing it is safe.',
   'secrets.create.created':
     'Secret {name} created ({id}, scope: {scope}). The value is stored encrypted and is never returned.',
+  'secrets.create.pending':
+    'Secret {name} created without a value ({id}, scope: {scope}, state: {state}). Ask the user to fill the value in (UI or synth_secret_rotate) — until then every consumer gets SECRET_NOT_INITIALIZED.',
   'secrets.update.updated': 'Secret {name} updated ({id}). The value was not touched.',
   'secrets.rotate.rotated': 'Secret {name} rotated ({id}, rotatedAt: {rotatedAt}).',
+  'secrets.revoke.revoked':
+    'Secret {name} revoked ({id}, state: {state}). The material is kept, but consumers are refused (SECRET_REVOKED) until synth_secret_restore.',
+  'secrets.restore.restored':
+    'Secret {name} restored ({id}, state: {state}). The value was not reissued — rotate it if the material must change.',
   'secrets.delete.removed': 'Secret {name} removed ({id}).',
+  'secrets.not_initialized':
+    'Error: SECRET_NOT_INITIALIZED — secret {id} has no value yet (scope: {scope}); fill it in with synth_secret_rotate',
+  'secrets.revoked':
+    'Error: SECRET_REVOKED — secret {id} is revoked (scope: {scope}); restore it with synth_secret_restore',
 
   // --- Интерактивные терминалы (PROP-132, Ф5) ---
   'terminal.tool.deps_unavailable':

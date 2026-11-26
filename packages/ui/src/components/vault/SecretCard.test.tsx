@@ -25,9 +25,9 @@ vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
 }))
 
-import type { VaultSecretMeta } from '@itphx/synth-shared'
+import type { VaultSecretMeta, VaultSecretState } from '@itphx/synth-shared'
 import type { VaultSecretRef } from '@/lib/api/synthApi'
-import { I18nProvider, useI18nStore } from '@/lib/i18n'
+import { I18nProvider, formatMessage, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { SecretCard } from './SecretCard'
 
@@ -51,6 +51,8 @@ function meta(overrides: Partial<VaultSecretMeta> = {}): VaultSecretMeta {
     updatedAt: '2026-11-25T10:00:00.000Z',
     mask: 'mask:0123456789abcdef',
     hasRefresh: false,
+    state: 'active',
+    initialized: true,
     revealable: true,
     ...overrides,
   }
@@ -76,6 +78,40 @@ const ALL_REFS: VaultSecretRef[] = [
 const query = (testId: string): HTMLElement | null =>
   document.body.querySelector(`[data-testid="${testId}"]`)
 
+/**
+ * Обработчики карточки: карточка ничего не знает про API — она сообщает о
+ * намерении, а вызов делает список (`SecretsList`) через стор. Поэтому здесь
+ * проверяется именно выбор действия и его аргументы.
+ */
+const handlers = {
+  onPatch: vi.fn(),
+  onRotate: vi.fn(),
+  onRevoke: vi.fn(),
+  onRestore: vi.fn(),
+  onDelete: vi.fn(),
+}
+
+/** Ввод значения в поле (нативное событие `input` для контролируемого input). */
+async function setInputValue(testId: string, value: string): Promise<void> {
+  const el = query(testId) as HTMLInputElement | null
+  expect(el, `поле ${testId}`).toBeTruthy()
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setter.call(el, value)
+    el!.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => {})
+}
+
+async function clickTestId(testId: string): Promise<void> {
+  const el = query(testId)
+  expect(el, `элемент ${testId}`).toBeTruthy()
+  await act(async () => {
+    ;(el as HTMLElement).click()
+  })
+  await act(async () => {})
+}
+
 async function renderCard(props: {
   secret?: VaultSecretMeta
   refs?: VaultSecretRef[]
@@ -92,9 +128,11 @@ async function renderCard(props: {
           secret={props.secret ?? meta()}
           refs={props.refs ?? []}
           canWrite={props.canWrite ?? true}
-          onPatch={vi.fn()}
-          onRotate={vi.fn()}
-          onDelete={vi.fn()}
+          onPatch={handlers.onPatch}
+          onRotate={handlers.onRotate}
+          onRevoke={handlers.onRevoke}
+          onRestore={handlers.onRestore}
+          onDelete={handlers.onDelete}
           testIdPrefix="secret"
         />
       </I18nProvider>,
@@ -439,4 +477,190 @@ describe('SecretCard — идентификатор записи (ADR-151)', () 
     expect(mocks.notify).not.toHaveBeenCalled()
     expect(query('secret-gitverse-id')!.textContent).toBe('sec_7f3a91')
   })
+})
+
+/** Метаданные записи в заданном состоянии (ADR-151). */
+function stateMeta(
+  state: VaultSecretState,
+  overrides: Partial<VaultSecretMeta> = {},
+): VaultSecretMeta {
+  const initialized = state !== 'pending'
+  return meta({
+    state,
+    initialized,
+    // У `pending`-записи маски нет: скрывать нечего (материала ещё нет).
+    mask: initialized ? 'mask:0123456789abcdef' : '',
+    ...(state === 'expired' ? { expiresAt: '2020-01-01T00:00:00.000Z' } : {}),
+    ...(state === 'revoked' ? { revokedAt: '2026-12-01T00:00:00.000Z' } : {}),
+    ...overrides,
+  })
+}
+
+/**
+ * ADR-151: состояние записи и действия по нему.
+ *
+ * Состояние `pending`/`active`/`expired`/`revoked` приходит готовым в
+ * метаданных; карточка предлагает **только** то, что сервер примет: у `pending`
+ * нет значения (нужно «Вписать значение», а не ротация/отзыв), `revoked` лечится
+ * `restore`, истёкшая запись — новым сроком. Смысл бейджа несёт текст, а не
+ * только цвет: `title`/`aria-label` дублируют подпись.
+ */
+describe('SecretCard — состояние записи (ADR-151)', () => {
+  const CASES: Array<[VaultSecretState, keyof typeof enDict, string]> = [
+    ['pending', 'secrets.state.pending', 'bg-status-caution'],
+    ['active', 'secrets.state.active', 'bg-status-success'],
+    ['expired', 'secrets.state.expired', 'bg-status-warning'],
+    ['revoked', 'secrets.state.revoked', 'bg-destructive'],
+  ]
+
+  it.each(CASES)('%s — бейдж: подпись, цвет, title и aria-label', async (state, labelKey, color) => {
+    await renderCard({ secret: stateMeta(state) })
+
+    const badge = query('secret-gitverse-state')
+    expect(badge, 'бейдж состояния').toBeTruthy()
+    expect(badge!.textContent).toBe(enDict[labelKey])
+    // Цвет — по смыслу состояния; смысл при этом читается из текста.
+    expect(badge!.className).toContain(color)
+    expect(badge!.getAttribute('data-state')).toBe(state)
+    expect(badge!.getAttribute('title')).toBe(enDict[labelKey])
+    expect(badge!.getAttribute('aria-label')).toBe(
+      `${enDict['secrets.meta.state']}: ${enDict[labelKey]}`,
+    )
+  })
+
+  it('pending: «Вписать значение» есть, ротации и отзыва нет', async () => {
+    await renderCard({ secret: stateMeta('pending') })
+
+    const fill = query('secret-gitverse-fill') as HTMLButtonElement
+    expect(fill).toBeTruthy()
+    expect(fill.textContent).toContain(enDict['secrets.action.fillValue'])
+    expect(fill.getAttribute('aria-label')).toBe(enDict['secrets.action.fillValue'])
+    // Ротация и отзыв бессмысленны: значения нет, отзывать нечего.
+    expect(query('secret-gitverse-rotate')).toBeNull()
+    expect(query('secret-gitverse-revoke')).toBeNull()
+    expect(query('secret-gitverse-restore')).toBeNull()
+    expect(query('secret-gitverse-extend')).toBeNull()
+    // Удаление доступно: запись без значения можно убрать.
+    expect(query('secret-gitverse-delete')).toBeTruthy()
+    // Подсказка объясняет, почему секрет не работает.
+    expect(query('secret-gitverse-state-hint')!.textContent).toBe(
+      enDict['secrets.hint.notInitialized'],
+    )
+  })
+
+  it('pending: «Вписать значение» открывает форму и отправляет значение ротацией', async () => {
+    await renderCard({ secret: stateMeta('pending') })
+
+    await clickTestId('secret-gitverse-fill')
+    expect(query('secret-gitverse-fill-form')).toBeTruthy()
+    expect(document.body.textContent).toContain(enDict['secrets.form.fillTitle'])
+
+    await setInputValue('secret-gitverse-fill-value', 'fresh-secret-value')
+    await clickTestId('secret-gitverse-fill-submit')
+
+    expect(handlers.onRotate).toHaveBeenCalledTimes(1)
+    expect(handlers.onRotate.mock.calls[0]![0]).toEqual({ value: 'fresh-secret-value' })
+    // Значение не остаётся в DOM после успешной отправки.
+    expect(document.body.innerHTML).not.toContain('fresh-secret-value')
+    expect(query('secret-gitverse-fill-form')).toBeNull()
+  })
+
+  it('active: ротация, метаданные, отзыв и удаление; заполнения/восстановления нет', async () => {
+    await renderCard({ secret: stateMeta('active') })
+
+    expect(query('secret-gitverse-rotate')).toBeTruthy()
+    expect(query('secret-gitverse-edit')).toBeTruthy()
+    expect(query('secret-gitverse-revoke')).toBeTruthy()
+    expect(query('secret-gitverse-delete')).toBeTruthy()
+    expect(query('secret-gitverse-fill')).toBeNull()
+    expect(query('secret-gitverse-restore')).toBeNull()
+    expect(query('secret-gitverse-extend')).toBeNull()
+    // Активной записи объяснять нечего — подсказки состояния нет.
+    expect(query('secret-gitverse-state-hint')).toBeNull()
+  })
+
+  it('active: отзыв — через подтверждение, с предупреждением о прекращении использования', async () => {
+    await renderCard({ secret: stateMeta('active') })
+
+    await clickTestId('secret-gitverse-revoke')
+    // До подтверждения API не вызывается.
+    expect(handlers.onRevoke).not.toHaveBeenCalled()
+    const dialog = document.querySelector('[role="dialog"]')
+    expect(dialog, 'диалог подтверждения').toBeTruthy()
+    expect(dialog!.textContent).toContain(
+      formatMessage(enDict, 'secrets.confirm.revokeMessage', { name: 'gitverse' }, 'en'),
+    )
+
+    await clickTestId('secret-gitverse-revoke-confirm')
+    expect(handlers.onRevoke).toHaveBeenCalledTimes(1)
+  })
+
+  it('revoked: «Восстановить» и удаление, без ротации и повторного отзыва', async () => {
+    await renderCard({ secret: stateMeta('revoked') })
+
+    const restore = query('secret-gitverse-restore') as HTMLButtonElement
+    expect(restore).toBeTruthy()
+    expect(restore.textContent).toContain(enDict['secrets.action.restore'])
+    expect(query('secret-gitverse-delete')).toBeTruthy()
+    expect(query('secret-gitverse-rotate')).toBeNull()
+    expect(query('secret-gitverse-revoke')).toBeNull()
+    expect(query('secret-gitverse-fill')).toBeNull()
+    expect(query('secret-gitverse-extend')).toBeNull()
+    expect(query('secret-gitverse-state-hint')!.textContent).toBe(enDict['secrets.hint.revoked'])
+
+    await clickTestId('secret-gitverse-restore')
+    expect(handlers.onRestore).toHaveBeenCalledTimes(1)
+  })
+
+  it('expired: «Продлить срок» шлёт PATCH с новым сроком; ротация и удаление на месте', async () => {
+    await renderCard({ secret: stateMeta('expired') })
+
+    const extend = query('secret-gitverse-extend') as HTMLButtonElement
+    expect(extend).toBeTruthy()
+    expect(extend.textContent).toContain(enDict['secrets.action.extend'])
+    expect(query('secret-gitverse-rotate')).toBeTruthy()
+    expect(query('secret-gitverse-delete')).toBeTruthy()
+    // Отзыв и восстановление истёкшей записи не предлагаются: сначала срок.
+    expect(query('secret-gitverse-revoke')).toBeNull()
+    expect(query('secret-gitverse-restore')).toBeNull()
+    expect(query('secret-gitverse-fill')).toBeNull()
+
+    await clickTestId('secret-gitverse-extend')
+    const input = query('secret-gitverse-extend-input') as HTMLInputElement
+    expect(input).toBeTruthy()
+    // Поле предзаполнено текущим сроком (правка, а не ввод с нуля).
+    expect(input.value).toBe('2020-01-01T00:00:00.000Z')
+
+    await setInputValue('secret-gitverse-extend-input', '2030-01-01')
+    await clickTestId('secret-gitverse-extend-submit')
+
+    expect(handlers.onPatch).toHaveBeenCalledTimes(1)
+    expect(handlers.onPatch.mock.calls[0]![0]).toEqual({ expires_at: '2030-01-01' })
+    expect(query('secret-gitverse-extend-form')).toBeNull()
+  })
+
+  it('пустой срок не отправляется: кнопка «Продлить» заблокирована', async () => {
+    await renderCard({ secret: stateMeta('expired') })
+
+    await clickTestId('secret-gitverse-extend')
+    await setInputValue('secret-gitverse-extend-input', '   ')
+
+    const submit = query('secret-gitverse-extend-submit') as HTMLButtonElement
+    expect(submit.disabled).toBe(true)
+    expect(handlers.onPatch).not.toHaveBeenCalled()
+  })
+
+  it.each<VaultSecretState>(['pending', 'active', 'expired', 'revoked'])(
+    '%s без права записи: бейдж и подсказка есть, кнопок нет',
+    async (state) => {
+      await renderCard({ secret: stateMeta(state), canWrite: false })
+
+      expect(query('secret-gitverse-state')!.textContent).toBe(
+        enDict[`secrets.state.${state}` as keyof typeof enDict],
+      )
+      for (const action of ['fill', 'rotate', 'edit', 'revoke', 'restore', 'extend', 'delete']) {
+        expect(query(`secret-gitverse-${action}`), `кнопки ${action} быть не должно`).toBeNull()
+      }
+    },
+  )
 })

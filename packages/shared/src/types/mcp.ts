@@ -559,6 +559,21 @@ export const MCP_SECRET_NOT_FOUND = 'MCP_SECRET_NOT_FOUND';
 export const MCP_SECRET_FORBIDDEN = 'MCP_SECRET_FORBIDDEN';
 
 /**
+ * Секрет создан **без значения** (ADR-151): запись в состоянии `pending` ждёт,
+ * чтобы человек вписал значение (`POST /secrets/:id/rotate` или UI). До этого
+ * подставлять в транспорт нечего — отдельный код, а не `FORBIDDEN`: починка
+ * другая (вписать значение, а не выдать право).
+ */
+export const MCP_SECRET_NOT_INITIALIZED = 'MCP_SECRET_NOT_INITIALIZED';
+
+/**
+ * Секрет **отозван** (ADR-151, `revokedAt`): материал сохранён, но использование
+ * запрещено. Починка — вернуть запись в строй (`POST /secrets/:id/restore`) или
+ * перепривязать коннектор к другой записи.
+ */
+export const MCP_SECRET_REVOKED = 'MCP_SECRET_REVOKED';
+
+/**
  * Вид секрета не поддерживается коннектором: в шаге 2a PROP-145 подставляются
  * только `token` и `basic`; `oauth2` (перенос OAuth в vault), `dsn`, `pem`,
  * `keypair` и необратимый `hash` — отдельные шаги.
@@ -682,6 +697,24 @@ export function mcpSecretScopeMismatchMessage(): string {
 /** Текст ошибки «секрет не найден» — только id записи, значения нет. */
 export function mcpSecretNotFoundMessage(secretId: string): string {
   return `Секрет «${secretId}» не найден в указанном скоупе (PROP-145)`;
+}
+
+/**
+ * Текст отказа «значение секрета ещё не вписано» (ADR-151): запись создана без
+ * значения. Несёт машинный код, значения секрета в тексте нет.
+ */
+export function mcpSecretNotInitializedMessage(secretId: string): string {
+  return `${MCP_SECRET_NOT_INITIALIZED}: секрет «${secretId}» создан без значения — `
+    + 'впишите его (POST /api/v2/secrets/:id/rotate) или перепривяжите коннектор (ADR-151)';
+}
+
+/**
+ * Текст отказа «секрет отозван» (ADR-151): материал есть, но использование
+ * запрещено до восстановления записи.
+ */
+export function mcpSecretRevokedMessage(secretId: string): string {
+  return `${MCP_SECRET_REVOKED}: секрет «${secretId}» отозван — `
+    + 'верните его в строй (POST /api/v2/secrets/:id/restore) или перепривяжите коннектор (ADR-151)';
 }
 
 /**

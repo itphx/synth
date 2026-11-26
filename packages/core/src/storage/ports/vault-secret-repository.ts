@@ -11,8 +11,13 @@
  *
  * Инварианты порта (ADR-096 — домен работает только через порты):
  * - наружу отдаются **только метаданные** (`VaultSecretMeta` с необратимой
- *   маской); значение доступно исключительно `reveal()`/`revealRefresh()` —
+ *   маской и состояниями); значение доступно исключительно `reveal()`/`revealRefresh()` —
  *   потребителю (подстановка в транспорт), не модели и не UI;
+ * - запись может быть создана **без значения** (ADR-151): тогда она в состоянии
+ *   `pending`, `reveal` отвечает `not_initialized`, `verify` — `false`, а значение
+ *   вписывается `update`/`rotate` (`value`);
+ * - отзыв — `revoke`/`restore`: материал сохраняется, но использование запрещено
+ *   (`reveal` на отозванной записи — `revoked`) до восстановления;
  * - `kind: 'hash'` необратим: `reveal()` по такой записи — ошибка
  *   `hash_not_revealable`, проверка — только `verify()`;
  * - имя уникально **в скоупе** (`duplicate_name`); `kind`, `scope` и
@@ -65,7 +70,13 @@ export interface CreateVaultSecretInput {
   /** Обязателен для `scope: 'project'`; для `instance` — не задаётся. */
   projectId?: string | null;
   kind: VaultSecretKind;
-  /** Plaintext-значение — хранилище зашифрует (или захеширует для `hash`). */
+  /**
+   * Plaintext-значение — хранилище зашифрует (или захеширует для `hash`).
+   *
+   * **Не задано** — запись создаётся без значения (`pending`, ADR-151): агент
+   * заводит её и просит человека вписать значение (`rotate`). Пустая строка —
+   * ошибка `invalid` (отсутствие поля и пустое значение — разные вещи).
+   */
   value?: string;
   /** Готовый материал (`enc:v1:…`/`hash:sha256:…`) — для переноса данных. */
   material?: string;
@@ -143,8 +154,20 @@ export interface VaultSecretRepository {
   /** Удаляет запись: `true` — удалена, `false` — не найдена. */
   remove(ref: VaultSecretScopeRef, id: string): Promise<boolean>;
   /**
+   * Отзывает запись (ADR-151): ставит `revokedAt`, материал **сохраняется**.
+   * Неизвестный id — `null` (как `update`). Повторный вызов идемпотентен.
+   */
+  revoke(ref: VaultSecretScopeRef, id: string): Promise<VaultSecretMeta | null>;
+  /**
+   * Возвращает отозванную запись в строй: снимает `revokedAt` (состояние
+   * пересчитывается — `active`/`expired`/`pending` по данным записи). Неизвестный
+   * id — `null`.
+   */
+  restore(ref: VaultSecretScopeRef, id: string): Promise<VaultSecretMeta | null>;
+  /**
    * Расшифрованное значение — **только** для потребителя (подстановка в
-   * транспорт/DSN). `kind: 'hash'` → `hash_not_revealable`; неизвестный id →
+   * транспорт/DSN). `kind: 'hash'` → `hash_not_revealable`; запись без значения
+   * (`pending`) → `not_initialized`; отозванная → `revoked`; неизвестный id →
    * `not_found`.
    */
   reveal(ref: VaultSecretScopeRef, id: string): Promise<string>;
@@ -152,7 +175,8 @@ export interface VaultSecretRepository {
   revealRefresh(ref: VaultSecretScopeRef, id: string): Promise<string | null>;
   /**
    * Проверка без раскрытия (`service-keys`, `event binding keys`): сверка
-   * plaintext с материалом. Неизвестный id — `false` (fail-closed, не ошибка).
+   * plaintext с материалом. Неизвестный id и запись без материала (`pending`) —
+   * `false` (fail-closed, не ошибка).
    */
   verify(ref: VaultSecretScopeRef, id: string, plaintext: string): Promise<boolean>;
   /** Best-effort отметка использования (`lastUsedAt`); неизвестный id — no-op. */
