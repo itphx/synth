@@ -1289,6 +1289,10 @@ export function mountStandaloneRoutes(
       dataDir,
       ...(config.secretKey !== undefined ? { secretKey: config.secretKey } : {}),
       env: process.env,
+      // PROP-145: ротация — storage-aware через порты слоя хранения (vault,
+      // SSH-ключи, внешние доступы, подписки webhooks): backend хранения не
+      // важен, поэтому файловый и БД-контуры идут одним путём.
+      storage: deps.storageContext,
       // Право участника проекта в standalone не сужается (пользователь один).
       canReadProject: async () => true,
       canEditProject: async () => true,

@@ -792,9 +792,12 @@ export class RemoteBackendClient {
   }
 
   // Карта обфускации Gateway (ADR-036) удалённой сессии: право проверяет
-  // удалённая сторона (ADMIN/AUDITOR в managed).
-  getSessionSecrets(id: string): Promise<unknown> {
-    return this.request<unknown>('GET', `/api/v2/sessions/${encodeURIComponent(id)}/secrets`);
+  // удалённая сторона (ADMIN/AUDITOR в managed). `withSecrets` — явное раскрытие
+  // значений (`?with_secrets=1`): по умолчанию ответ несёт только плейсхолдеры и маски
+  // (PROP-145, закрытие долга).
+  getSessionSecrets(id: string, opts?: { withSecrets?: boolean }): Promise<unknown> {
+    const query = opts?.withSecrets ? '?with_secrets=1' : '';
+    return this.request<unknown>('GET', `/api/v2/sessions/${encodeURIComponent(id)}/secrets${query}`);
   }
 
   // Панельные `:id`-маршруты удалённой сессии (ADR-042): вкладки «Сессия»,

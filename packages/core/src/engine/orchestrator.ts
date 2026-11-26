@@ -169,6 +169,7 @@ import type {
   CommandPolicyVerdict,
 } from './security/command-policy.js';
 import { GatewayProvider, AuditLogger, RateLimiter, ObfuscationMapStore, SecretAutoCapture, SecretValuesCache, obfuscateSecrets, maskSecret, DISABLED_GATEWAY_CONFIG, LlmFilterRegistry } from './gateway/index.js';
+import type { SessionSecretValues } from './gateway/index.js';
 import type { SecretPatternRepository } from '../storage/ports/secret-pattern-repository.js';
 import type { MetricsRegistry } from '../metrics/registry.js';
 import type { AuthorityGateHook, AuthorityShadowHook } from './authority/hook.js';
@@ -5265,17 +5266,43 @@ export class ChatOrchestrator {
 
   /**
    * ADR-036: обфусцирует user-сообщение при сохранении в историю (до отправки в LLM).
-   * Карта обфускации сессии обновляется и сохраняется; в message.metadata.secrets
-   * встраиваются реальные значения для раскрытия в UI. Если gateway выключен или
-   * секретов не найдено — возвращает сообщение без изменений (обратная совместимость).
+   *
+   * PROP-145 (закрытие долга): маскировка идёт **тем же путём**, что у input
+   * guard — не только паттерн-детектом, но и по значениям секретов vault,
+   * доступных сессии (`knownSecrets`). Иначе значение из vault без узнаваемого
+   * префикса уезжало в историю открытым текстом.
+   *
+   * Носители (`ObfuscationMapStore`):
+   * - значение **из vault** → ссылка в `obfuscationRefs` (`setWithRefs`), самого
+   *   значения в документе сессии нет;
+   * - паттерн-детект без vault-совпадения → прежняя legacy-карта
+   *   `obfuscationMap` (значение, как и раньше).
+   *
+   * `message.metadata.secrets` (раскрытие в UI кликом) заполняется **только**
+   * legacy-значениями: значения vault в историю/метаданные не пишутся.
+   * Gateway выключен, порта секретов нет или секретов не найдено — сообщение
+   * возвращается без изменений (обратная совместимость).
    */
   async obfuscateUserMessageForHistory(sessionId: string, message: Message): Promise<Message> {
     if (!this._gatewayConfig || !this._obfMapStore) return message;
     try {
       const map = await this._obfMapStore.get(sessionId);
-      const { text, map: newMap, found } = obfuscateSecrets(message.content, map);
+      const refs = await this._obfMapStore.getRefs(sessionId);
+      // PROP-145: значения доступных сессии секретов vault (маскируются даже без
+      // паттерна) + ссылка на запись по значению. `resolveForSession` читает
+      // только владельца и проект сессии — историю не тянем (ADR-148).
+      let vaultValues: SessionSecretValues | null = null;
+      if (this._secretValues) {
+        const meta = await this._sessionManager.getSessionMeta(sessionId);
+        if (meta) vaultValues = await this._secretValues.resolveForSession(meta);
+      }
+      const { text, map: newMap, refs: newRefs, found } = obfuscateSecrets(message.content, map, {
+        ...(vaultValues ? { knownSecrets: vaultValues.values, refsByValue: vaultValues.refsByValue } : {}),
+        refs,
+      });
       if (found.length === 0) return message;
-      await this._obfMapStore.set(sessionId, newMap);
+      // Одна точечная мутация метаданных (инвариант 2): карта + ссылки.
+      await this._obfMapStore.setWithRefs(sessionId, newMap, newRefs);
       // ADR-036: аудит обфускации user-сообщения (секреты — только маской,
       // плейсхолдеры — без значений). Не должен ронять обфускацию.
       try {
@@ -5287,7 +5314,10 @@ export class ChatOrchestrator {
           provider: message.provider,
           model: message.model,
           secretsFound: found.map((s) => maskSecret(s)),
-          placeholders: Object.keys(newMap),
+          placeholders: [
+            ...Object.keys(newMap).filter((key) => !(key in map)),
+            ...Object.keys(newRefs).filter((key) => !(key in refs)),
+          ],
         });
       } catch (e) {
         warning('ORCHESTRATOR', `Ошибка аудита обфускации: ${e instanceof Error ? e.message : String(e)}`);
@@ -5295,6 +5325,8 @@ export class ChatOrchestrator {
       const metadata = { ...(message.metadata || {}) };
       const secrets: Record<string, string> = { ...(metadata.secrets as Record<string, string> | undefined) };
       for (const ph of Object.keys(newMap)) {
+        // Значение vault в метаданные не попадает: у ссылки значения нет.
+        if (ph in newRefs) continue;
         if (text.includes(ph)) secrets[ph] = newMap[ph]!;
       }
       if (Object.keys(secrets).length > 0) metadata.secrets = secrets;

@@ -10,7 +10,8 @@ import { WebhookStore, WebhookStoreError } from '../storage/webhook-store.js';
 import { VaultSecretStore } from '../storage/vault-secret-store.js';
 import { VaultSecretStoreError } from '../storage/ports/vault-secret-repository.js';
 import { clearMasterKeyCache, decryptSecret, masterKeyFilePath } from './crypto.js';
-import { rotateSecretsMasterKey } from './rotate.js';
+import { rotateSecretsMasterKey, rotateStorageMasterKey } from './rotate.js';
+import { createFileStorage, createMemoryStorage } from '../storage/storage-context.js';
 
 const SECRET_MARKER = 'SUPERSECRETPRIVATEKEYMATERIAL';
 const SAMPLE_KEY = `-----BEGIN OPENSSH PRIVATE KEY-----\n${SECRET_MARKER}\n-----END OPENSSH PRIVATE KEY-----`;
@@ -705,5 +706,207 @@ describe('rotateSecretsMasterKey — единый слой секретов vaul
     expect(result.vault).toEqual({ rotated: 0, skipped: 0, plan: [] });
     // Каталог vault не создаётся ротацией (читать было нечего).
     await expect(stat(join(tmpDir, 'vault'))).rejects.toThrow();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// PROP-145: storage-aware ротация (закрытие долга «ротация в БД-контуре»)
+// ---------------------------------------------------------------------------
+
+describe('rotateStorageMasterKey — через порты слоя хранения (PROP-145)', () => {
+  let tmpDir: string;
+  let oldKey: Buffer;
+  const INSTANCE = { scope: 'instance', projectId: null } as const;
+  const VALUE = 'tok_do-not-leak-storage-rotate';
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-rotate-storage-'));
+    oldKey = randomBytes(32);
+    await mkdir(join(tmpDir, 'secrets'), { recursive: true });
+    await writeFile(masterKeyFilePath(tmpDir), oldKey.toString('base64'), { mode: 0o600 });
+    clearMasterKeyCache();
+  });
+
+  afterEach(async () => {
+    clearMasterKeyCache();
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  /** Слой хранения файлового backend'а: порты те же, что у PG (контракт один). */
+  function fileStorage() {
+    return createFileStorage({ dataDir: tmpDir, env: {} });
+  }
+
+  it('dryRun: считает счётчики по точкам, но ничего не пишет', async () => {
+    const storage = fileStorage();
+    const meta = await storage.secrets.create({
+      name: 'token', scope: 'instance', kind: 'token', value: VALUE, createdBy: null,
+    });
+    const key = await storage.sshKeys.create({ name: 'k', privateKey: SAMPLE_KEY });
+    const masterBefore = await readFile(masterKeyFilePath(tmpDir), 'utf-8');
+    const vaultBefore = await readFile(join(tmpDir, 'vault', 'instance.json'), 'utf-8');
+
+    const newKey = randomBytes(32);
+    const result = await rotateStorageMasterKey({
+      storage,
+      dataDir: tmpDir,
+      newKey: newKey.toString('base64'),
+      env: {},
+      dryRun: true,
+    });
+
+    expect(result.dryRun).toBe(true);
+    expect(result.masterKeyFileWritten).toBe(false);
+    // Материал SSH-ключа тоже живёт в vault (`ssh-<id>`, PROP-145 фаза 5a):
+    // записей в vault две — токен и пара ключа.
+    expect(result.points.vault).toMatchObject({ supported: true, rotated: 2, skipped: 0, total: 2 });
+    // План — адреса записей без значений.
+    expect(result.points.vault.plan).toHaveLength(2);
+    expect(result.points.vault.plan).toEqual(
+      expect.arrayContaining([
+        { scope: 'instance', projectId: null, name: 'token', kind: 'token', action: 'rotate' },
+        {
+          scope: 'instance',
+          projectId: null,
+          name: `ssh-${key.id}`,
+          kind: 'keypair',
+          action: 'rotate',
+        },
+      ]),
+    );
+    expect(JSON.stringify(result)).not.toContain(VALUE);
+    expect(JSON.stringify(result)).not.toContain(SAMPLE_KEY);
+    // Запись SSH-ключа несёт только ссылку (`secretRef`) — шифротекста в ней нет,
+    // поэтому в плане самого порта ключей она `skipped`; материал ротирует vault.
+    expect(result.points.sshKeys).toMatchObject({ supported: true, total: 1, rotated: 0, skipped: 1 });
+
+    // Ничего не записано: `master.key`, шард vault и материал ключа — как были.
+    expect(await readFile(masterKeyFilePath(tmpDir), 'utf-8')).toBe(masterBefore);
+    expect(await readFile(join(tmpDir, 'vault', 'instance.json'), 'utf-8')).toBe(vaultBefore);
+    // Контекст переоткрываем целиком: переехавший материал читается только
+    // через порт секретов, «голый» стор ключей его не видит.
+    const reopened = fileStorage();
+    expect(await reopened.secrets.reveal(INSTANCE, meta.id)).toBe(VALUE);
+    expect(await reopened.sshKeys.reveal(key.id)).toEqual({ privateKey: SAMPLE_KEY });
+  });
+
+  it('успешная ротация: значения читаются новым ключом из `master.key`', async () => {
+    const storage = fileStorage();
+    const meta = await storage.secrets.create({
+      name: 'token', scope: 'instance', kind: 'token', value: VALUE, createdBy: null,
+    });
+    const key = await storage.sshKeys.create({ name: 'k', privateKey: SAMPLE_KEY, passphrase: 'p@ss' });
+
+    const newKey = randomBytes(32);
+    const result = await rotateStorageMasterKey({
+      storage,
+      dataDir: tmpDir,
+      newKey: newKey.toString('base64'),
+      env: {},
+    });
+
+    expect(result.dryRun).toBe(false);
+    expect(result.masterKeyFileWritten).toBe(true);
+    expect(result.oldKeySource).toBe('file');
+    // В vault две записи: секрет-токен и материал SSH-ключа (`ssh-<id>`).
+    expect(result.points.vault).toMatchObject({ supported: true, rotated: 2, skipped: 0, total: 2 });
+    // Порт ключей видит запись со ссылкой на vault: перешифровывать в ней нечего.
+    expect(result.points.sshKeys).toMatchObject({ supported: true, total: 1, rotated: 0, skipped: 1 });
+    // Подписки webhooks в файловом backend есть, но записей нет.
+    expect(result.points.webhooks).toMatchObject({ supported: true, total: 0 });
+    expect(JSON.stringify(result)).not.toContain(VALUE);
+    expect(JSON.stringify(result)).not.toContain(SAMPLE_KEY);
+
+    // `master.key` перезаписан новым ключом (0600), кэш сброшен.
+    const filePath = masterKeyFilePath(tmpDir);
+    expect((await stat(filePath)).mode & 0o777).toBe(0o600);
+    expect(Buffer.from((await readFile(filePath, 'utf-8')).trim(), 'base64').equals(newKey)).toBe(true);
+
+    // Новый процесс читает и секрет vault, и материал SSH-ключа новым ключом.
+    const reopened = fileStorage();
+    expect(await reopened.secrets.reveal(INSTANCE, meta.id)).toBe(VALUE);
+    expect(await reopened.sshKeys.reveal(key.id)).toEqual({ privateKey: SAMPLE_KEY, passphrase: 'p@ss' });
+    // Старым ключом — уже не читается (данные перешифрованы).
+    const withOld = new VaultSecretStore({ dataDir: tmpDir, secretKey: oldKey.toString('base64') });
+    await expect(withOld.reveal(INSTANCE, meta.id)).rejects.toMatchObject({ code: 'decrypt_failed' });
+  });
+
+  it('отказ preflight не меняет данные ни в одной точке', async () => {
+    // Запись под «третьим» ключом: ни старый, ни новый её не читают.
+    const foreign = new VaultSecretStore({
+      dataDir: tmpDir, secretKey: randomBytes(32).toString('base64'), env: {},
+    });
+    await foreign.create({
+      name: 'broken', scope: 'instance', kind: 'token', value: 'broken-do-not-leak', createdBy: null,
+    });
+    const storage = fileStorage();
+    const key = await storage.sshKeys.create({ name: 'k', privateKey: SAMPLE_KEY });
+    const masterBefore = await readFile(masterKeyFilePath(tmpDir), 'utf-8');
+
+    const err = await rotateStorageMasterKey({
+      storage,
+      dataDir: tmpDir,
+      newKey: randomBytes(32).toString('base64'),
+      env: {},
+    }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(VaultSecretStoreError);
+    expect((err as VaultSecretStoreError).code).toBe('decrypt_failed');
+    expect((err as VaultSecretStoreError).message).toContain('instance/broken');
+    expect((err as VaultSecretStoreError).message).not.toContain('broken-do-not-leak');
+
+    // `master.key` и материал SSH-ключа не тронуты: чтение старым ключом работает
+    // (материал — в vault, поэтому читаем через собранный слой хранения).
+    expect(await readFile(masterKeyFilePath(tmpDir), 'utf-8')).toBe(masterBefore);
+    clearMasterKeyCache();
+    expect(await fileStorage().sshKeys.reveal(key.id)).toEqual({ privateKey: SAMPLE_KEY });
+  });
+
+  it('ключ из env: файл `master.key` не перезаписывается, в отчёте — предупреждение', async () => {
+    const envKey = randomBytes(32).toString('base64');
+    const storage = createFileStorage({ dataDir: tmpDir, env: { SYNTH_SECRET_KEY: envKey } });
+    const meta = await storage.secrets.create({
+      name: 'token', scope: 'instance', kind: 'token', value: VALUE, createdBy: null,
+    });
+    const masterBefore = await readFile(masterKeyFilePath(tmpDir), 'utf-8');
+
+    const newKey = randomBytes(32);
+    const result = await rotateStorageMasterKey({
+      storage,
+      dataDir: tmpDir,
+      newKey: newKey.toString('base64'),
+      env: { SYNTH_SECRET_KEY: envKey },
+    });
+
+    expect(result.oldKeySource).toBe('env');
+    expect(result.masterKeyFileWritten).toBe(false);
+    expect(result.warnings.join(' ')).toContain('SYNTH_SECRET_KEY');
+    // Файл остался прежним: ключ живёт в env, файл при старте игнорируется.
+    expect(await readFile(masterKeyFilePath(tmpDir), 'utf-8')).toBe(masterBefore);
+    // Данные всё же перешифрованы новым ключом (и читаются им).
+    expect(await new VaultSecretStore({ dataDir: tmpDir, secretKey: newKey.toString('base64'), env: {} })
+      .reveal(INSTANCE, meta.id)).toBe(VALUE);
+  });
+
+  it('порт без `rotateMasterKey` — `supported: false`, а не ошибка', async () => {
+    // In-memory подписки webhooks не умеют ротацию (материал живёт ссылкой в
+    // vault): точка честно помечается неподдерживаемой, ротация остальных идёт.
+    const storage = createMemoryStorage();
+    const meta = await storage.secrets.create({
+      name: 'token', scope: 'instance', kind: 'token', value: VALUE, createdBy: null,
+    });
+
+    const result = await rotateStorageMasterKey({
+      storage,
+      dataDir: tmpDir,
+      newKey: randomBytes(32).toString('base64'),
+      env: {},
+    });
+
+    expect(result.points.webhooks.supported).toBe(false);
+    expect(result.points.webhooks).toMatchObject({ total: 0, rotated: 0, skipped: 0 });
+    expect(result.points.vault.rotated + result.points.vault.skipped).toBe(1);
+    // Значение по-прежнему читается (memory-порт работает новым ключом).
+    expect(await storage.secrets.reveal(INSTANCE, meta.id)).toBe(VALUE);
   });
 });

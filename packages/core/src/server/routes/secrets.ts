@@ -57,7 +57,13 @@ import type {
 } from '@itphx/synth-shared';
 import { inspectVaultSecrets } from '../../maintenance/doctor.js';
 import { readMasterKeyFile } from '../../security/crypto.js';
-import { MasterKeyRotationError, rotateSecretsMasterKey } from '../../security/rotate.js';
+import {
+  MasterKeyRotationError,
+  rotateSecretsMasterKey,
+  rotateStorageMasterKey,
+} from '../../security/rotate.js';
+import type { RotateStorageMasterKeyResult } from '../../security/rotate.js';
+import type { StorageContext } from '../../storage/storage-context.js';
 import {
   VaultSecretStoreError,
   type RotateVaultSecretsKeyResult,
@@ -83,6 +89,16 @@ export interface VaultSecretRefInfo {
   scopeId: string | null;
   /** Источник записи (`instance`/`project`). */
   origin: string;
+}
+
+/** Итог ротации мастер-ключа в ответе роута (счётчики vault + точки хранения). */
+export interface RotateMasterKeyResponse extends RotateVaultSecretsKeyResult {
+  /**
+   * PROP-145: счётчики всех точек хранения (vault/SSH-ключи/внешние доступы/
+   * подписки webhooks). Значений секретов нет — только числа и `supported`.
+   * Задано, когда ротация шла storage-aware путём.
+   */
+  points?: RotateStorageMasterKeyResult['points'];
 }
 
 /** Итог проверки `GET /secrets/status` (вкладка «Управление» UI). */
@@ -124,7 +140,11 @@ export interface SecretsRouteMessages {
   confirmRequired: (c: Context) => string;
   /** Ошибка ротации мастер-ключа (значений в тексте нет). */
   rotationFailed: (c: Context, code: string) => string;
-  /** Ротация через этот контур не поддержана (БД-backend) — только CLI. */
+  /**
+   * Легаси-текст откоза `409 ROTATION_UNSUPPORTED` (отвечал до появления
+   * storage-aware ротации). Оставлен для совместимости переопределений
+   * (backend i18n) — самим роутом больше не используется.
+   */
   rotationUnsupported: (c: Context) => string;
 }
 
@@ -174,21 +194,19 @@ export interface SecretsRoutesOptions {
   /** Окружение процесса (источник `SYNTH_SECRET_KEY` для отчёта/ротации). */
   env?: NodeJS.ProcessEnv;
   /**
-   * Реализация ротации мастер-ключа. По умолчанию — `rotateSecretsMasterKey`
-   * (как CLI `synth secrets rotate`: SSH-ключи, внешние доступы, вебхуки, vault,
-   * затем перезапись `master.key`). Передаётся, когда слой секретов не файловый
-   * (например `storage.backend=postgres`) — тогда ротацию ведёт вызывающий.
+   * PROP-145: собранный слой хранения — источник портов для **storage-aware**
+   * ротации мастер-ключа (`rotateStorageMasterKey`): vault, SSH-ключи, внешние
+   * доступы, подписки webhooks. Задан — ротация идёт через порты и работает в
+   * любом backend'е (`file`/`memory`/`postgres`). Не задан — файловый путь
+   * (`rotateSecretsMasterKey`) либо явный колбэк `rotateMasterKey`.
    */
-  rotateMasterKey?: () => Promise<RotateVaultSecretsKeyResult>;
+  storage?: Pick<StorageContext, 'secrets' | 'sshKeys' | 'externalCredentials' | 'webhooks'>;
   /**
-   * PROP-145: разрешена ли ротация мастер-ключа через этот роут.
-   *
-   * При `storage.backend=postgres` контур секретов живёт в БД, а `rotateSecretsMasterKey`
-   * перешифровывает только файловые стора и перезаписывает `master.key` — записи в БД
-   * остались бы под старым ключом (тихая потеря данных). Пока storage-aware ротация
-   * не реализована, роут отвечает `409 ROTATION_UNSUPPORTED` и отсылает к CLI.
+   * Реализация ротации мастер-ключа. По умолчанию: `storage` задан →
+   * `rotateStorageMasterKey` (storage-aware), иначе `rotateSecretsMasterKey`
+   * (как CLI `synth secrets rotate` в файловом контуре).
    */
-  rotateMasterKeyEnabled?: boolean;
+  rotateMasterKey?: () => Promise<RotateMasterKeyResponse>;
   /** Актор для журнала (по умолчанию — id пользователя запроса либо `local`). */
   resolveActor?: (c: Context) => string;
   /** Сообщения об отказах (backend — i18n, core — русские литералы). */
@@ -423,14 +441,28 @@ export function createSecretsRoutes(
     return fromFile ? 'file' : 'none';
   };
 
-  /** Ротация всех записей vault мастер-ключом (по умолчанию — как CLI). */
-  const rotateAll = async (): Promise<RotateVaultSecretsKeyResult> => {
+  /**
+   * Ротация всех точек мастер-ключом: storage-aware через порты (если передан
+   * слой хранения) либо файловый путь CLI.
+   */
+  const rotateAll = async (): Promise<RotateMasterKeyResponse> => {
     if (options.rotateMasterKey) return options.rotateMasterKey();
     if (!options.dataDir) {
       throw new VaultSecretStoreError(
         'encryption_unavailable',
         'Ротация мастер-ключа недоступна: каталог данных не передан в конфигурацию роутов',
       );
+    }
+    if (options.storage) {
+      // PROP-145: storage-aware — перешифровка через порты, поэтому backend
+      // хранения не важен (раньше в БД-контуре роут отказывал 409).
+      const result = await rotateStorageMasterKey({
+        storage: options.storage,
+        dataDir: options.dataDir,
+        ...(options.secretKey !== undefined ? { secretKey: options.secretKey } : {}),
+        env: options.env ?? process.env,
+      });
+      return { rotated: result.points.vault.rotated, skipped: result.points.vault.skipped, points: result.points };
     }
     const result = await rotateSecretsMasterKey({
       dataDir: options.dataDir,
@@ -468,18 +500,6 @@ export function createSecretsRoutes(
   // ---------------------------------------------------------------------------
   app.post('/rotate-master-key', auth.requireAuth, async (c) => {
     if (!isAdmin(c)) return forbidden(c);
-    // PROP-145: в неизвестном/БД-контуре контура секретов ротация не производится.
-    if (options.rotateMasterKeyEnabled === false) {
-      return c.json(
-        {
-          error: {
-            code: 'ROTATION_UNSUPPORTED',
-            message: messages.rotationUnsupported(c),
-          },
-        },
-        409,
-      );
-    }
     const body = await c.req.json().catch(() => ({}));
     if ((body as { confirm?: unknown }).confirm !== true) {
       return c.json(
@@ -488,7 +508,7 @@ export function createSecretsRoutes(
       );
     }
 
-    let summary: RotateVaultSecretsKeyResult;
+    let summary: RotateMasterKeyResponse;
     try {
       summary = await rotateAll();
     } catch (err) {
@@ -507,8 +527,10 @@ export function createSecretsRoutes(
       operation: 'master-key',
       rotated: summary.rotated,
       skipped: summary.skipped,
+      // Точки хранения — счётчики без значений (storage-aware ротация).
+      ...(summary.points ? { points: summary.points } : {}),
     });
-    return c.json({ rotated: summary.rotated, skipped: summary.skipped });
+    return c.json(summary);
   });
 
   // ---------------------------------------------------------------------------

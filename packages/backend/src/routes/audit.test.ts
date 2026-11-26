@@ -28,9 +28,15 @@ interface AuditLogPage {
   entries: Array<{ type?: string; userId?: string; [key: string]: unknown }>;
 }
 
-/** Карта обфускации сессии (`GET /api/v2/sessions/:id/secrets`). */
+/**
+ * Карта обфускации сессии (`GET /api/v2/sessions/:id/secrets`).
+ *
+ * PROP-145 (закрытие долга): форма — `placeholders` с источником + `secrets`
+ * (значения только по `?with_secrets=1`, по умолчанию маски).
+ */
 interface SessionSecretsBody {
   sessionId: string;
+  placeholders: Array<{ placeholder: string; source: 'vault' | 'legacy'; secretId?: string }>;
   secrets: Record<string, string>;
 }
 
@@ -313,7 +319,7 @@ describe('routes/audit: GET /api/v2/sessions/:id/secrets (backend-фабрика
     return { app, sessionManager };
   }
 
-  it('возвращает пустую карту для сессии без обфускации', async () => {
+  it('пустая карта: нет плейсхолдеров и значений', async () => {
     const { app, sessionManager } = createSessionsApp(adminUser);
     const session = await sessionManager.createSession({ title: 'S1', userId: 'admin' });
 
@@ -321,10 +327,11 @@ describe('routes/audit: GET /api/v2/sessions/:id/secrets (backend-фабрика
     expect(res.status).toBe(200);
     const body = (await res.json()) as SessionSecretsBody;
     expect(body.sessionId).toBe(session.id);
+    expect(body.placeholders).toEqual([]);
     expect(body.secrets).toEqual({});
   });
 
-  it('возвращает карту обфускации сессии', async () => {
+  it('по умолчанию — плейсхолдеры и маска, без значения (ADR-036 + PROP-145)', async () => {
     const { app, sessionManager } = createSessionsApp(adminUser);
     const session = await sessionManager.createSession({ title: 'S1', userId: 'admin' });
     session.obfuscationMap = { '⟦SYNTH_SECRET_1⟧': 'sk-abc123' };
@@ -333,7 +340,39 @@ describe('routes/audit: GET /api/v2/sessions/:id/secrets (backend-фабрика
     const res = await app.request(`/api/v2/sessions/${session.id}/secrets`);
     expect(res.status).toBe(200);
     const body = (await res.json()) as SessionSecretsBody;
+    expect(body.placeholders).toEqual([{ placeholder: '⟦SYNTH_SECRET_1⟧', source: 'legacy' }]);
+    expect(body.secrets).toEqual({ '⟦SYNTH_SECRET_1⟧': '•••' });
+    // Значение не ушло даже в тексте ответа.
+    expect(JSON.stringify(body)).not.toContain('sk-abc123');
+  });
+
+  it('?with_secrets=1 — явное раскрытие: значения legacy-карты', async () => {
+    const { app, sessionManager } = createSessionsApp(adminUser);
+    const session = await sessionManager.createSession({ title: 'S1', userId: 'admin' });
+    session.obfuscationMap = { '⟦SYNTH_SECRET_1⟧': 'sk-abc123' };
+    await sessionManager.updateSession(session);
+
+    const res = await app.request(`/api/v2/sessions/${session.id}/secrets?with_secrets=1`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as SessionSecretsBody;
     expect(body.secrets).toEqual({ '⟦SYNTH_SECRET_1⟧': 'sk-abc123' });
+  });
+
+  it('vault-ссылка: плейсхолдер с source=vault и без значения (даже с with_secrets)', async () => {
+    const { app, sessionManager } = createSessionsApp(adminUser);
+    const session = await sessionManager.createSession({ title: 'S1', userId: 'admin' });
+    session.obfuscationRefs = {
+      '⟦SYNTH_SECRET_1⟧': { scope: 'instance', projectId: null, secretId: 'vs_1' },
+    };
+    await sessionManager.updateSession(session);
+
+    const res = await app.request(`/api/v2/sessions/${session.id}/secrets?with_secrets=1`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as SessionSecretsBody;
+    expect(body.placeholders).toEqual([
+      { placeholder: '⟦SYNTH_SECRET_1⟧', source: 'vault', secretId: 'vs_1', scope: 'instance', projectId: null },
+    ]);
+    expect(body.secrets).toEqual({});
   });
 
   it('возвращает 404 для несуществующей сессии и 403 для USER', async () => {

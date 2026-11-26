@@ -796,14 +796,18 @@ found one is reused (dedup by `fingerprint`). Creation is journaled in the secur
 
 **TTL pruning.** Expired auto-secrets without references are removed by the `vault-auto-capture` check
 of `synth doctor` (without `--dry-run` — for real, with `--dry-run` — a report only: “will be removed: N”).
-The only references taken into account are MCP registry consumers (`auth.kind: 'secret'`,
-`config.envSecrets`).
+References of two kinds are taken into account:
 
-> **Limitation.** References from session `obfuscationRefs` are **not** counted (there is no
-> “secretId → sessions” reverse index yet). Practical effect: an expired auto-secret referenced by an old
-> session is removed, and that session's placeholder stops resolving — the value is not substituted
-> (there is no leak, the degradation is visible). Remedy: `autoCaptureTtlDays: 0` (never prune) or
-> deleting the old sessions that are no longer needed.
+- MCP registry consumers (`auth.kind: 'secret'`, `config.envSecrets`);
+- **sessions** — the reverse index of `secretId` from `Session.obfuscationRefs` (`security/vault-refs.ts`,
+  seam `collectSessionSecretRefs`). It is built from **metadata only** (a light session list, the history
+  is not read); archived sessions are included (an archive means “the session is closed”, not “the
+  reference is gone”). An error of the source is not treated as “no references” — the check is then
+  honestly `skipped` (fail-open would delete live records).
+
+> **Boundary.** The index is built from references, not values: the “secret → session” link exists exactly
+> where the session has already got a placeholder (PROP-145 step 4a). TTL pruning cannot delete a record a
+> session references; a manual delete from the “Secrets” section can (deliberately: a human decides).
 
 Vault secrets (values) — [PROP-145](../arch_decisions/prop-145-vault-secrets-layer.md); port and API —
 [docs/API_V2.md](./API_V2.md) §5.46.

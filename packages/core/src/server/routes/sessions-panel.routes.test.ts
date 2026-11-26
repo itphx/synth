@@ -12,7 +12,8 @@
  * - `/optimization/check` (с оптимизатором и фоллбек без него);
  * - `/optimization/cancel-summarization` (снимает `summarizationPending`);
  * - `GET/PUT /:id/mcp` (точечный toggle, полная замена, неизвестное имя → 400);
- * - `GET /:id/secrets` (владелец видит карту, читатель без права → 403);
+ * - `GET /:id/secrets` (владелец видит плейсхолдеры + маски, значения — только
+ *   с `?with_secrets=1`, читатель без права → 403);
  * - remote-ветки: для `remote:<id>` вызывается соответствующий метод
  *   `RemoteBackendClient`, локальный `sessionManager` не трогается.
  */
@@ -444,10 +445,13 @@ describe('панель сессии: core-маршруты (оптимизаци
   // ─────────────── Карта обфускации ───────────────
 
   describe('GET /:id/secrets', () => {
-    it('владелец видит карту обфускации', async () => {
+    it('по умолчанию — плейсхолдеры с источником и маски (без значений)', async () => {
       const sessionId = await seed();
       await sessionManager.withLock(sessionId, async (s) => {
         s.obfuscationMap = { '⟦SYNTH_SECRET_1⟧': 'sk-real' };
+        s.obfuscationRefs = {
+          '⟦SYNTH_SECRET_2⟧': { scope: 'instance', projectId: null, secretId: 'vs_1' },
+        };
         await sessionManager.saveSession(s);
       });
 
@@ -456,19 +460,52 @@ describe('панель сессии: core-маршруты (оптимизаци
       const res = await makeApp({ canAccessAll: true })
         .request(`/api/v2/sessions/${sessionId}/secrets`, { headers: AUTH });
       expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({
-        sessionId,
-        secrets: { '⟦SYNTH_SECRET_1⟧': 'sk-real' },
-      });
+      const body = (await res.json()) as {
+        sessionId: string;
+        placeholders: Array<Record<string, unknown>>;
+        secrets: Record<string, string>;
+      };
+      expect(body.sessionId).toBe(sessionId);
+      // legacy — из карты сессии, vault — ссылка без значения.
+      expect(body.placeholders).toEqual([
+        { placeholder: '⟦SYNTH_SECRET_1⟧', source: 'legacy' },
+        {
+          placeholder: '⟦SYNTH_SECRET_2⟧',
+          source: 'vault',
+          secretId: 'vs_1',
+          scope: 'instance',
+          projectId: null,
+        },
+      ]);
+      expect(body.secrets).toEqual({ '⟦SYNTH_SECRET_1⟧': '•••' });
+      expect(JSON.stringify(body)).not.toContain('sk-real');
     });
 
-    it('читатель без права раскрытия → 403 FORBIDDEN', async () => {
+    it('?with_secrets=1 — явное раскрытие значений legacy-карты', async () => {
       const sessionId = await seed();
-      const res = await makeApp({ canAccessAll: true }).request(`/api/v2/sessions/${sessionId}/secrets`, {
-        headers: { authorization: 'Bearer reader' },
+      await sessionManager.withLock(sessionId, async (s) => {
+        s.obfuscationMap = { '⟦SYNTH_SECRET_1⟧': 'sk-real' };
+        await sessionManager.saveSession(s);
       });
-      expect(res.status).toBe(403);
-      expect((await res.json() as { error: { code: string } }).error.code).toBe('FORBIDDEN');
+
+      const res = await makeApp({ canAccessAll: true })
+        .request(`/api/v2/sessions/${sessionId}/secrets?with_secrets=1`, { headers: AUTH });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { secrets: Record<string, string> };
+      expect(body.secrets).toEqual({ '⟦SYNTH_SECRET_1⟧': 'sk-real' });
+    });
+
+    it('читатель без права раскрытия → 403 FORBIDDEN (и с with_secrets тоже)', async () => {
+      const sessionId = await seed();
+      const app = makeApp({ canAccessAll: true });
+      for (const url of [
+        `/api/v2/sessions/${sessionId}/secrets`,
+        `/api/v2/sessions/${sessionId}/secrets?with_secrets=1`,
+      ]) {
+        const res = await app.request(url, { headers: { authorization: 'Bearer reader' } });
+        expect(res.status, url).toBe(403);
+        expect((await res.json() as { error: { code: string } }).error.code).toBe('FORBIDDEN');
+      }
     });
 
     it('неизвестная сессия → 404', async () => {
@@ -545,8 +582,12 @@ describe('панель сессии: core-маршруты (оптимизаци
 
       const secrets = await app.request('/api/v2/sessions/remote:s1/secrets', { headers: AUTH });
       expect(secrets.status).toBe(200);
-      expect(remote.getSessionSecrets).toHaveBeenCalledWith('s1');
+      // `withSecrets` форвардится на удалённую сторону (явное раскрытие не теряется).
+      expect(remote.getSessionSecrets).toHaveBeenCalledWith('s1', { withSecrets: false });
       expect(await secrets.json()).toEqual({ sessionId: 'remote:s1', secrets: { '⟦S⟧': 'sk' } });
+
+      await app.request('/api/v2/sessions/remote:s1/secrets?with_secrets=1', { headers: AUTH });
+      expect(remote.getSessionSecrets).toHaveBeenCalledWith('s1', { withSecrets: true });
     });
 
     it('ошибка удалённой стороны маппится в HTTP (404)', async () => {

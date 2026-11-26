@@ -908,7 +908,8 @@
     читает, но не мутирует), instance-скоуп — сквозные `ADMIN`/`LEAD`/`AUDITOR` на чтение и только
     `ADMIN` на запись; `POST /secrets/rotate-master-key` — только `ADMIN`. Зависимости:
     `mcpRegistry` (ссылки потребителей → `SECRET_IN_USE`), `securityAudit` (`scope:'vault'`),
-    `dataDir`/`secretKey`/`env` (ротация и `status`).
+    `dataDir`/`secretKey`/`env` (ротация и `status`), `storage` (storage-aware ротация через порты —
+    работает и в БД-контуре; без неё — файловый путь, и в `postgres` это тихая потеря данных).
   - `server/routes/context-files.ts` — `createContextFileRoutes(auth, repo, opts)`:
     `GET/POST/DELETE /api/v2/context/files*`, `GET/POST /api/v2/context/enabled` — файлы
     контекста/промптов инстанца (ADR-069/ADR-070). Зависимость — порт
@@ -1487,6 +1488,15 @@
   отбор по `canUseSecret`, ключ `(scope, projectId)`+принципал, `invalidate`/`invalidateAll`, fail-closed;
   значения не логируются — только id записи). Хелпер `obfuscationStoreFor(ctx)` (`engine/tools/obfuscation.ts`)
   — единственная точка сборки store для тулов и MCP-менеджера.
+- **История: маскировка user-сообщения — тем же путём** (`obfuscateUserMessageForHistory`): `getRefs`
+  + `SecretValuesCache.resolveForSession(getSessionMeta)` (история не читается, ADR-148) → `obfuscateSecrets(…, { knownSecrets, refsByValue, refs })` → одна мутация метаданных `setWithRefs`; значение
+  vault пишется **ссылкой** в `obfuscationRefs`, а `message.metadata.secrets` получает **только legacy-значения**
+  (vault-значения в историю/метаданные не попадают). Аудит `type:'obfuscated'` — только маски и новые
+  плейсхолдеры обоих носителей.
+- **`GET /api/v2/sessions/:id/secrets` — адрес отдельно от значения** (`server/session-secrets.ts`,
+  общий шов core/backend): `{sessionId, placeholders:[{placeholder, source:'vault'|'legacy', secretId?, scope?, projectId?}], secrets}`;
+  `secrets` — маски (`'•••'`) для legacy и пусто для vault-ссылок, реальные значения — только по
+  явному `?with_secrets=1` (право маршрута не меняется; в гибриде параметр форвардится).
 - `engine/router/*` — routing моделей и micro-model слой (ADR-034/035); decision-слой — `DecisionContentClassifier` (`decision-content-classifier.ts`, ADR-084), `DecisionModel` в `micro/models/` (`kind='decision'`, per-session `decisionFirst`), единый каскад `decision-cascade.ts` (`decideChoiceCascade`: `primary → escalation` по необязательной паре `escalationProvider`/`escalationModel`, fail-safe) и агрегатные метрики `decision-metrics.ts` (синглтон `decisionMetrics`: `calls`/`handled`/`fallback`/`escalated`/`attempts`/`rejected`/`by_model`). Мультимодальный контракт (задел PROP-085): `MicroInput.images`/`videos`, `ClassifyRequest.images`/`videos`, `DecisionProvider.decide(opts.images/videos)` — добавляются в тело запроса только если непусты.
 - `engine/permission/*` — permissions (`PERMISSION_GROUPS`; группа `plugin` — ADR-090 Ф3в: матчится
   **по источнику** `ToolSource` (`getToolGroups(toolName, capabilities, source?)`,

@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { atomicWrite, isVaultHashMaterial } from '@itphx/synth-shared';
-import type { VaultSecretKind, VaultSecretScope } from '@itphx/synth-shared';
+import type { VaultSecret, VaultSecretKind, VaultSecretScope } from '@itphx/synth-shared';
 import {
   MASTER_KEY_LENGTH,
   clearMasterKeyCache,
@@ -19,6 +19,7 @@ import {
   VaultSecretStoreError,
   type RotateVaultSecretsKeyResult,
 } from '../storage/ports/vault-secret-repository.js';
+import type { StorageContext } from '../storage/storage-context.js';
 
 /**
  * ADR-076/ADR-105/ADR-052/PROP-145: one-shot ротация мастер-ключа шифрования секретов.
@@ -217,7 +218,7 @@ export async function rotateSecretsMasterKey(
  * значения секретов не покидают слой хранения (PROP-145).
  */
 async function planVaultRotation(
-  store: VaultSecretStore,
+  store: { listRawAll(): Promise<VaultSecret[]> },
   oldKey: Buffer,
   newKey: Buffer,
 ): Promise<RotateVaultSecretsSummary> {
@@ -361,4 +362,266 @@ async function writeMasterKeyFile(dataDir: string, key: Buffer): Promise<void> {
     key.toString('base64'),
   );
   await chmod(filePath, 0o600);
+}
+
+// ---------------------------------------------------------------------------
+// Storage-aware ротация (PROP-145: закрытие долга «ротация в БД-контуре»)
+// ---------------------------------------------------------------------------
+
+/**
+ * Сводка ротации **одной точки** хранения (без значений и без id записей).
+ *
+ * `supported: false` — порт этого backend'а не предоставляет
+ * `rotateMasterKey` (например, подписки webhooks в PG: legacy-колонки там нет,
+ * signing-секрет живёт ссылкой на vault). Такая точка не ошибка: ротировать
+ * нечего, потому что зашифрованных полей в записях нет.
+ */
+export interface StorageRotationPointSummary {
+  supported: boolean;
+  /** Записей в хранилище точки (`0`, если порт не сообщает). */
+  total: number;
+  /** Перешифровано старым ключом на новый. */
+  rotated: number;
+  /** Зашифровано новым ключом впервые (plaintext → шифр). */
+  upgraded: number;
+  /** Не изменено (уже новый ключ, либо менять нечего — `hash`/ссылка на vault). */
+  skipped: number;
+}
+
+/** Точки ротации: ровно те порты `StorageContext`, у которых есть `rotateMasterKey`. */
+export interface StorageRotationPoints {
+  /** Единый слой секретов (`StorageContext.secrets`) — плюс план адресов записей. */
+  vault: StorageRotationPointSummary & { plan: VaultRotationPlanEntry[] };
+  /** SSH-ключи агентов (ADR-076, PROP-145 фаза 5a). */
+  sshKeys: StorageRotationPointSummary;
+  /** Внешние доступы/креды коннекторов (ADR-105). */
+  externalCredentials: StorageRotationPointSummary;
+  /** Signing-секреты подписок webhooks (ADR-052 этап II, PROP-145 фаза 5b). */
+  webhooks: StorageRotationPointSummary;
+}
+
+export interface RotateStorageMasterKeyResult {
+  dryRun: boolean;
+  oldKeySource: MasterKeySource;
+  newKeySource: 'explicit' | 'generated';
+  /**
+   * Новый ключ записан в `{dataDir}/secrets/master.key`. `false` — эффективный
+   * ключ задан через env/config (файл при старте игнорируется): ключ нужно
+   * обновить там, иначе данные под новым ключом не прочитаются.
+   */
+  masterKeyFileWritten: boolean;
+  warnings: string[];
+  points: StorageRotationPoints;
+}
+
+export interface RotateStorageMasterKeyOptions {
+  /**
+   * Собранный слой хранения (ADR-096): ротация идёт **через порты**, поэтому
+   * работает в любом backend'е (`file`, `memory`, `postgres`) без ветвлений по
+   * типу хранилища.
+   */
+  storage: Pick<StorageContext, 'secrets' | 'sshKeys' | 'externalCredentials' | 'webhooks'> & {
+    /**
+     * Тип backend'а (`memory` — эфемерное хранилище без at-rest шифрования:
+     * материал там зашифрован ключом самого процесса, поэтому план по ключам
+     * не строится и ротация — забота порта).
+     */
+    kind?: StorageContext['kind'];
+  };
+  /** Каталог данных: файл `secrets/master.key` и путь в предупреждениях. */
+  dataDir: string;
+  /** Явный старый мастер-ключ (base64 32 Б / hex 64); приоритетнее env/config/файла. */
+  oldKey?: string;
+  /** Файл со старым мастер-ключом (альтернатива `oldKey`). */
+  oldKeyFile?: string;
+  /** Явный новый мастер-ключ; пусто — сгенерировать случайные 32 байта. */
+  newKey?: string;
+  /** Файл с новым мастер-ключом (альтернатива `newKey`). */
+  newKeyFile?: string;
+  /** Эффективный ключ из env/config (`resolveSecretKey`); пусто — файл `master.key`. */
+  secretKey?: string;
+  env?: NodeJS.ProcessEnv;
+  /** Предпросмотр: preflight и счётчики, ничего не пишется. */
+  dryRun?: boolean;
+}
+
+/** Порт с бинарным материалом ключа (`sshKeys`/`externalCredentials`/`webhooks`). */
+type BufferKeyRotator = (
+  oldKey: Buffer,
+  newKey: Buffer,
+  opts?: { dryRun?: boolean },
+) => Promise<unknown>;
+
+/** Порт vault: материал ключа — строкой (base64/hex), без `dryRun` (preflight внутри). */
+type StringKeyRotator = (oldKey: string, newKey: string) => Promise<unknown>;
+
+/** Структурный признак «порт умеет ротацию» — без приведения к конкретному классу. */
+function _rotatorOf<T>(port: unknown): T | null {
+  if (!port || typeof port !== 'object') return null;
+  const candidate = port as { rotateMasterKey?: unknown };
+  if (typeof candidate.rotateMasterKey !== 'function') return null;
+  return candidate.rotateMasterKey.bind(port) as unknown as T;
+}
+
+/** Счётчики из ответа порта (`total`/`rotated`/`upgraded`/`skipped`) — без id. */
+function _pointCounters(result: unknown): Omit<StorageRotationPointSummary, 'supported'> {
+  const record = (result ?? {}) as Record<string, unknown>;
+  const num = (key: string): number => {
+    const value = record[key];
+    return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  };
+  return { total: num('total'), rotated: num('rotated'), upgraded: num('upgraded'), skipped: num('skipped') };
+}
+
+/** Пустая сводка точки (`supported: true`, счётчики нулевые). */
+function _emptyPoint(supported: boolean): StorageRotationPointSummary {
+  return { supported, total: 0, rotated: 0, upgraded: 0, skipped: 0 };
+}
+
+/**
+ * PROP-145: **storage-aware** ротация мастер-ключа — перешифровка идёт через
+ * порты `StorageContext`, а не по файловому каталогу.
+ *
+ * Зачем отдельно от {@link rotateSecretsMasterKey}: тот собирает файловые стора
+ * по `--data-dir` и перезаписывает `master.key`. При `storage.backend=postgres`
+ * записи живут в БД, и такой путь оставил бы их под старым ключом (тихая потеря
+ * данных) — поэтому раньше роут отвечал `409 ROTATION_UNSUPPORTED`. Здесь
+ * перебираются **порты**, у которых есть `rotateMasterKey`
+ * (`secrets`/`sshKeys`/`externalCredentials`/`webhooks`), поэтому backend
+ * хранения не важен.
+ *
+ * Порядок и гарантии те же, что у файловой ротации:
+ * 1. **preflight всех точек** до первой записи (сухой прогон каждого порта +
+ *    план vault по `listRawAll`): запись, которая не расшифровывается ни старым,
+ *    ни новым ключом, прерывает операцию, ничего не записав;
+ * 2. перешифровка: vault — **первым** (порты SSH-ключей/вебхуков делегируют
+ *    материал, живущий в vault: их повторный проход идемпотентен и даёт
+ *    `skipped`), затем остальные точки;
+ * 3. запись `{dataDir}/secrets/master.key` (0600) и сброс кэша мастер-ключа —
+ *    только если файл и есть источник ключа (или ключи заданы явно). При
+ *    env/config ключе файл не пишется (иначе он молча ничего не значит), а в
+ *    `warnings` попадает требование обновить ключ в env/config.
+ *
+ * Значения секретов не читаются наружу и не попадают в отчёт: только адреса
+ * записей vault (`plan`) и счётчики.
+ */
+export async function rotateStorageMasterKey(
+  opts: RotateStorageMasterKeyOptions,
+): Promise<RotateStorageMasterKeyResult> {
+  const env = opts.env ?? process.env;
+  const dryRun = !!opts.dryRun;
+
+  const { material: oldMaterial, source: oldKeySource } = await resolveOldKeyMaterial(opts, env);
+  const oldKey = decodeKey(oldMaterial, 'старого');
+  const newMaterial = await resolveMaterial(opts.newKey, opts.newKeyFile, 'нового');
+  const newKey = newMaterial ? decodeKey(newMaterial, 'нового') : randomBytes(MASTER_KEY_LENGTH);
+  const newKeySource: 'explicit' | 'generated' = newMaterial ? 'explicit' : 'generated';
+
+  const warnings: string[] = [];
+  const keyFromEnvOrConfig = oldKeySource === 'env' || oldKeySource === 'config';
+  if (keyFromEnvOrConfig) {
+    const where = oldKeySource === 'env' ? 'env SYNTH_SECRET_KEY' : 'config.security.secretKey';
+    warnings.push(
+      `Эффективный мастер-ключ задан через ${where}; файл ${masterKeyFilePath(opts.dataDir)} не записан — `
+        + `обновите ключ в ${where} до перезапуска, иначе данные под новым ключом не прочитаются.`,
+    );
+  }
+  if (oldKey.equals(newKey)) {
+    warnings.push('Новый ключ совпадает со старым — ротация не требуется.');
+  }
+
+  const vaultRotator = _rotatorOf<StringKeyRotator>(opts.storage.secrets);
+  const sshRotator = _rotatorOf<BufferKeyRotator>(opts.storage.sshKeys);
+  const credentialRotator = _rotatorOf<BufferKeyRotator>(opts.storage.externalCredentials);
+  const webhookRotator = _rotatorOf<BufferKeyRotator>(opts.storage.webhooks);
+
+  if (!vaultRotator) {
+    throw new VaultSecretStoreError(
+      'encryption_unavailable',
+      'Порт секретов не предоставляет ротацию мастер-ключа: обновите слой хранения',
+    );
+  }
+
+  // 1. Preflight всех точек ДО первой записи. Для ssh/credentials/webhooks это
+  //    штатный `dryRun` порта (считает план и расшифровывает каждое поле), для
+  //    vault — план по сырым записям всех шардов (`listRawAll`, без записи).
+  //
+  //    Исключение — эфемерный `memory`-backend: его материал зашифрован ключом
+  //    самого процесса, а не мастер-ключом, поэтому план по паре ключей там не
+  //    строится (любая запись «не расшифровывается») — счётчики берём из самого
+  //    порта, а перешифровку делает он же.
+  const ephemeral = opts.storage.kind === 'memory';
+  const vaultPlan = ephemeral
+    ? { rotated: 0, skipped: (await opts.storage.secrets.listRawAll()).length, plan: [] as VaultRotationPlanEntry[] }
+    : await planVaultRotation(opts.storage.secrets, oldKey, newKey);
+  const sshPlan = sshRotator ? _pointCounters(await sshRotator(oldKey, newKey, { dryRun: true })) : null;
+  const credentialPlan = credentialRotator
+    ? _pointCounters(await credentialRotator(oldKey, newKey, { dryRun: true }))
+    : null;
+  const webhookPlan = webhookRotator
+    ? _pointCounters(await webhookRotator(oldKey, newKey, { dryRun: true }))
+    : null;
+
+  const plannedVault: StorageRotationPointSummary = {
+    supported: true,
+    total: vaultPlan.rotated + vaultPlan.skipped,
+    rotated: vaultPlan.rotated,
+    upgraded: 0,
+    skipped: vaultPlan.skipped,
+  };
+  if (dryRun) {
+    return {
+      dryRun: true,
+      oldKeySource,
+      newKeySource,
+      masterKeyFileWritten: false,
+      warnings,
+      points: {
+        vault: { ...plannedVault, plan: vaultPlan.plan },
+        sshKeys: sshPlan ? { ...sshPlan, supported: true } : _emptyPoint(false),
+        externalCredentials: credentialPlan ? { ...credentialPlan, supported: true } : _emptyPoint(false),
+        webhooks: webhookPlan ? { ...webhookPlan, supported: true } : _emptyPoint(false),
+      },
+    };
+  }
+
+  // 2. Перешифровка. vault — первым: SSH-ключи и подписки webhooks хранят
+  //    материал ссылкой в vault, и их порты делегируют ротацию ему; повторный
+  //    проход идемпотентен (уже новый ключ → `skipped`), поэтому двойной
+  //    перешифровки не происходит.
+  const vaultSummary = await vaultRotator(oldMaterial, newKey.toString('base64'));
+  const sshSummary = sshRotator ? _pointCounters(await sshRotator(oldKey, newKey)) : null;
+  const credentialSummary = credentialRotator
+    ? _pointCounters(await credentialRotator(oldKey, newKey))
+    : null;
+  const webhookSummary = webhookRotator ? _pointCounters(await webhookRotator(oldKey, newKey)) : null;
+
+  // 3. Файл ключа — только когда он и есть источник (или ключи заданы явно).
+  const masterKeyFileWritten = !keyFromEnvOrConfig;
+  if (masterKeyFileWritten) await writeMasterKeyFile(opts.dataDir, newKey);
+  clearMasterKeyCache();
+
+  return {
+    dryRun: false,
+    oldKeySource,
+    newKeySource,
+    masterKeyFileWritten,
+    warnings,
+    points: {
+      // Счётчики vault — из ответа порта; `total` — из плана (порт его не отдаёт).
+      vault: {
+        supported: true,
+        total: plannedVault.total,
+        rotated: _pointCounters(vaultSummary).rotated,
+        upgraded: 0,
+        skipped: _pointCounters(vaultSummary).skipped,
+        plan: vaultPlan.plan,
+      },
+      sshKeys: sshSummary ? { ...sshSummary, supported: true } : _emptyPoint(false),
+      externalCredentials: credentialSummary
+        ? { ...credentialSummary, supported: true }
+        : _emptyPoint(false),
+      webhooks: webhookSummary ? { ...webhookSummary, supported: true } : _emptyPoint(false),
+    },
+  };
 }

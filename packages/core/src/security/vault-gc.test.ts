@@ -8,12 +8,13 @@
  *    человеческих секретов TTL не касается никогда;
  * 2. возраст (`lastUsedAt ?? createdAt`) больше TTL; `0` — «не чистить»;
  * 3. на запись никто не ссылается: реестр MCP (`auth.kind: 'secret'`,
- *    `config.envSecrets`) — единственный проверяемый источник ссылок.
+ *    `config.envSecrets`) и сессии (`Session.obfuscationRefs` — обратный индекс
+ *    `security/vault-refs.ts`, считает вызывающий и передаёт в `sessionRefs`).
  *
- * Осознанное ограничение фиксируется тестом: ссылки из `obfuscationRefs`
- * сессий при подсчёте **не** учитываются (обратного индекса «secretId → сессии»
- * ещё нет), поэтому просроченный авто-секрет, на который ссылается старая
- * сессия, будет удалён — лечение `autoCaptureTtlDays: 0`.
+ * PROP-145 (закрытие долга фазы 4b): раньше ссылки сессий не учитывались и
+ * просроченная запись, на которую ссылается старая сессия, удалялась. Теперь
+ * такая запись защищена — это и проверяется ниже (со ссылкой — остаётся, без
+ * ссылки — удаляется).
  *
  * Значения секретов не читаются и не логируются: проверяется, что ни отчёт, ни
  * журнал не содержат материала записи.
@@ -31,6 +32,7 @@ import {
   VAULT_GC_ACTOR,
   pruneAutoCapturedSecrets,
 } from './vault-gc.js';
+import { collectSessionSecretRefs } from './vault-refs.js';
 
 /** Стаб реестра MCP: проверке нужен только `list()` (форма ссылок — в `config`). */
 function registry(entries: readonly unknown[] = []): McpRegistryRepository {
@@ -294,10 +296,54 @@ describe('pruneAutoCapturedSecrets: TTL-чистка авто-секретов (
     ).rejects.toThrow('нет соединения с БД');
   });
 
-  it('ссылки из obfuscationRefs сессий не учитываются (ограничение фазы 4b)', async () => {
-    // Ограничение осознанное: обратного индекса «secretId → сессии» ещё нет,
-    // поэтому запись, на которую ссылается старая сессия, чистится по TTL.
-    // Лечение — `autoCaptureTtlDays: 0`; тест фиксирует поведение как факт.
+  it('ссылка из сессии (obfuscationRefs) защищает запись, без ссылки — удаляется', async () => {
+    // Индекс считает вызывающий (`collectSessionSecretRefs` по метаданным
+    // сессий); здесь он передаётся готовым `Set`-ом — иначе функция тянула бы
+    // зависимость от слоя сессий.
+    const { secrets, audit, oldId } = await seed();
+    // Вторая просроченная авто-запись — на неё никто не ссылается.
+    vi.setSystemTime(new Date('2026-01-02T00:00:00.000Z'));
+    const orphan = await secrets.create({
+      name: 'auto-orphan',
+      scope: 'instance',
+      kind: 'token',
+      value: 'v9-secret-value',
+      createdBy: VAULT_AUTO_CAPTURE_CREATED_BY,
+    });
+    vi.setSystemTime(new Date('2026-03-01T00:00:00.000Z'));
+
+    const sessionRefs = await collectSessionSecretRefs({
+      listSessions: async () => [
+        {
+          obfuscationRefs: {
+            '⟦SYNTH_SECRET_1⟧': { scope: 'instance', projectId: null, secretId: oldId },
+          },
+        },
+      ],
+    });
+
+    const result = await pruneAutoCapturedSecrets({
+      secrets,
+      mcpRegistry: registry(),
+      audit,
+      ttlDays: 30,
+      sessionRefs,
+    });
+
+    // Просрочены обе (`auto-old`, `auto-orphan`), но ссылка из сессии держит одну.
+    expect(result.expired).toBe(1);
+    expect(result.removed).toBe(1);
+    const left = (await secrets.listRawAll()).map((secret) => secret.id);
+    expect(left).toContain(oldId);
+    expect(left).not.toContain(orphan.id);
+    // В журнал попадает только реально удалённая запись (без значений).
+    const journal = await audit.list({ scope: 'vault' });
+    expect(journal).toHaveLength(1);
+    expect(journal[0]?.before).toMatchObject({ id: orphan.id });
+    expect(JSON.stringify(journal)).not.toContain('v1-secret-value');
+  });
+
+  it('без `sessionRefs` ссылки сессий не проверяются (вызывающий не дал индекс)', async () => {
     const { secrets, oldId } = await seed();
 
     const result = await pruneAutoCapturedSecrets({ secrets, mcpRegistry: registry(), ttlDays: 30 });

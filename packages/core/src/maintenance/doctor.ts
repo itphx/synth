@@ -28,6 +28,9 @@ import {
 import {
   pruneAutoCapturedSecrets,
 } from '../security/vault-gc.js';
+// PROP-145 (закрытие долга фазы 4b): обратный индекс «сессия → ссылки на vault»
+// для TTL-чистки авто-секретов (`Session.obfuscationRefs`, только метаданные).
+import { collectSessionSecretRefs, type SessionSecretRefSource } from '../security/vault-refs.js';
 // PROP-145 (фаза 5b): signing-секреты подписок — проверка `webhooks-vault` и
 // лечение `--fix` (тот же шов миграции, что у старта инстанса).
 import {
@@ -113,6 +116,15 @@ export interface DoctorOptions {
    * Не задан — проверка `skipped` (доказать отсутствие ссылок нечем).
    */
   mcpRegistry?: McpRegistryRepository;
+  /**
+   * PROP-145 (закрытие долга фазы 4b): источник метаданных сессий для проверки
+   * `vault-auto-capture` — `SessionManager` (`listSessions`) либо порт
+   * `SessionRepository` (`listLight`). Из него собирается обратный индекс
+   * «на какой секрет ссылается сессия» (`Session.obfuscationRefs`): такую
+   * запись TTL-чистка не удаляет. Не задан — реестр MCP остаётся единственным
+   * проверяемым источником ссылок.
+   */
+  sessions?: SessionSecretRefSource;
   /**
    * PROP-145 (фаза 4b): журнал security-политик — запись `scope:'vault'`,
    * `action:'remove'` об удалённых авто-секретах. Не задан — удаление без записи.
@@ -899,7 +911,8 @@ async function _checkSecretsInventory(opts: DoctorOptions): Promise<DoctorCheck>
  *
  * Авто-захват создаёт записи vault без действия человека, поэтому у них есть
  * срок жизни: просроченные (`lastUsedAt ?? createdAt` старше TTL) и никому не
- * нужные (нет ссылок из реестра MCP) удаляются. Без `dryRun` проверка **сама
+ * нужные (нет ссылок ни из реестра MCP, ни из сессий — `obfuscationRefs` через
+ * `collectSessionSecretRefs`) удаляются. Без `dryRun` проверка **сама
  * выполняет** чистку и отчитывается счётчиком `removed`; с `dryRun` (`synth
  * doctor --dry-run`) — только «будет удалено» (`warn`, чтобы отличать от
  * выполненной чистки).
@@ -907,7 +920,8 @@ async function _checkSecretsInventory(opts: DoctorOptions): Promise<DoctorCheck>
  * Наружу уходят только счётчики (`total`/`expired`/`removed`) — значений и имён
  * нет. Нет порта секретов или реестра MCP — `skipped`: доказать, что запись не
  * используется, нечем, а «удалить на всякий случай» нельзя (doctor не ломает
- * данные из-за отсутствующего порта).
+ * данные из-за отсутствующего порта). То же — если источник сессий задан, но
+ * метаданные не читаются: без индекса ссылок чистка не выполняется (fail-closed).
  */
 async function _checkVaultAutoCapture(opts: DoctorOptions): Promise<DoctorCheck> {
   const base: Pick<DoctorCheck, 'id' | 'title'> = {
@@ -924,12 +938,29 @@ async function _checkVaultAutoCapture(opts: DoctorOptions): Promise<DoctorCheck>
 
   const ttlDays = resolveObfuscationConfig(opts.obfuscationConfig).autoCaptureTtlDays;
   const dryRun = opts.dryRun === true;
+
+  // Ссылки из сессий (`obfuscationRefs`): без индекса не удаляем — иначе TTL
+  // вычистил бы запись, плейсхолдер которой живёт в истории старой сессии.
+  let sessionRefs: Set<string> | undefined;
+  if (opts.sessions) {
+    try {
+      sessionRefs = await collectSessionSecretRefs(opts.sessions);
+    } catch (err) {
+      return {
+        ...base,
+        status: 'skipped',
+        detail: `не удалось прочитать метаданные сессий: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+
   const result = await pruneAutoCapturedSecrets({
     secrets: opts.secrets,
     mcpRegistry: opts.mcpRegistry,
     audit: opts.securityAudit ?? null,
     ttlDays,
     dryRun,
+    ...(sessionRefs ? { sessionRefs } : {}),
   });
 
   if (result.total === 0) {

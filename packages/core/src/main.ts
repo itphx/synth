@@ -63,6 +63,23 @@ async function buildCliStorage(
 }
 
 /**
+ * Подпись точки ротации для вывода `synth secrets rotate` (storage-aware путь).
+ * Значений секретов не печатаем — только имя точки и счётчики.
+ */
+function rotationPointLabel(name: string): string {
+  switch (name) {
+    case 'sshKeys':
+      return 'SSH-ключи';
+    case 'externalCredentials':
+      return 'внешние доступы';
+    case 'webhooks':
+      return 'вебхуки';
+    default:
+      return name;
+  }
+}
+
+/**
  * ADR-077: режим исполнения — **параметр запуска** (инвариант 24: смена режима
  * — только рестартом). Fail-closed:
  * - неизвестное значение `mode`/`failMode` (env/CLI/config) — ошибка с текстом;
@@ -1324,42 +1341,91 @@ program
         }
 
         try {
-          const { rotateSecretsMasterKey } = await import('./security/rotate.js');
-          const result = await rotateSecretsMasterKey({
-            dataDir,
-            oldKey: options.oldKey,
-            oldKeyFile: options.oldKeyFile,
-            newKey: options.newKey,
-            newKeyFile: options.newKeyFile,
-            secretKey: resolveSecretKey(synth, process.env),
-            env: process.env,
-            dryRun,
-          });
+          const { rotateSecretsMasterKey, rotateStorageMasterKey } = await import('./security/rotate.js');
+          // PROP-145: в БД-контуре (`storage.backend=postgres`) записи живут в
+          // базе, а файловый путь перезаписал бы только `master.key` — тогда
+          // строки остались бы под старым ключом (тихая потеря данных). Там
+          // ротация идёт storage-aware: через порты `StorageContext`.
+          const backend = resolveStorageBackend(synth, process.env);
+          if (backend === 'postgres') {
+            const storage = await buildCliStorage(synth, dataDir, home, { postgresSchemaMode: 'skip' });
+            try {
+              const result = await rotateStorageMasterKey({
+                storage,
+                dataDir,
+                oldKey: options.oldKey,
+                oldKeyFile: options.oldKeyFile,
+                newKey: options.newKey,
+                newKeyFile: options.newKeyFile,
+                secretKey: resolveSecretKey(synth, process.env),
+                env: process.env,
+                dryRun,
+              });
 
-          console.log(`${dryRun ? '[dry-run] ' : ''}Ротация мастер-ключа (SSH-ключи, внешние доступы, вебхуки) (${dataDir})`);
-          console.log(`  всего записей: ${result.total}`);
-          console.log(`  перешифровано: ${result.rotated}`);
-          console.log(`  апгрейд plaintext: ${result.upgraded}`);
-          console.log(`  пропущено (уже новый ключ): ${result.skipped}`);
-          if (result.ids.length > 0) console.log(`  id: ${result.ids.join(', ')}`);
-          const creds = result.credentials;
-          console.log(`  внешние доступы: всего ${creds.total}, перешифровано ${creds.rotated}, апгрейд ${creds.upgraded}, пропущено ${creds.skipped}`);
-          const hooks = result.webhooks;
-          console.log(`  вебхуки: всего ${hooks.total}, перешифровано ${hooks.rotated}, апгрейд ${hooks.upgraded}, пропущено ${hooks.skipped}`);
-          // PROP-145 (шаг 1c-1): единый слой секретов (vault). План — адреса
-          // записей без значений; `hash` не ротируется (нужен перевыпуск).
-          const vault = result.vault;
-          console.log(`  vault: ${vault.rotated} записей, ${vault.skipped} пропущено (hash)`);
-          if (dryRun && vault.plan.length > 0) {
-            const list = vault.plan
-              .map((entry) =>
-                `${entry.scope === 'instance' ? 'instance' : `project/${entry.projectId}`}/${entry.name} (${entry.kind}) — ${entry.action === 'rotate' ? 'перешифровать' : 'пропустить'}`,
-              )
-              .join(', ');
-            console.log(`  vault (план): ${list}`);
+              console.log(`${dryRun ? '[dry-run] ' : ''}Ротация мастер-ключа (${backend}: vault, SSH-ключи, внешние доступы, вебхуки) (${dataDir})`);
+              for (const [name, point] of Object.entries(result.points)) {
+                if (name === 'vault') continue;
+                if (!point.supported) {
+                  console.log(`  ${rotationPointLabel(name)}: ротация не требуется (записей с шифром нет)`);
+                  continue;
+                }
+                console.log(`  ${rotationPointLabel(name)}: всего ${point.total}, перешифровано ${point.rotated}, апгрейд ${point.upgraded}, пропущено ${point.skipped}`);
+              }
+              const vault = result.points.vault;
+              console.log(`  vault: ${vault.rotated} записей, ${vault.skipped} пропущено (hash/ссылки)`);
+              if (vault.plan.length > 0) {
+                const list = vault.plan
+                  .map((entry) =>
+                    `${entry.scope === 'instance' ? 'instance' : `project/${entry.projectId}`}/${entry.name} (${entry.kind}) — ${entry.action === 'rotate' ? 'перешифровать' : 'пропустить'}`,
+                  )
+                  .join(', ');
+                console.log(`  vault (план): ${list}`);
+              }
+              if (!dryRun) {
+                console.log(`  master.key: ${result.masterKeyFileWritten ? 'записан новым ключом' : 'не записан (ключ из env/config)'}`);
+              }
+              for (const warning of result.warnings) console.warn(`  Предупреждение: ${warning}`);
+              if (dryRun) console.log('  (dry-run: изменения не записаны)');
+            } finally {
+              await storage.close?.().catch(() => {});
+            }
+          } else {
+            const result = await rotateSecretsMasterKey({
+              dataDir,
+              oldKey: options.oldKey,
+              oldKeyFile: options.oldKeyFile,
+              newKey: options.newKey,
+              newKeyFile: options.newKeyFile,
+              secretKey: resolveSecretKey(synth, process.env),
+              env: process.env,
+              dryRun,
+            });
+
+            console.log(`${dryRun ? '[dry-run] ' : ''}Ротация мастер-ключа (SSH-ключи, внешние доступы, вебхуки) (${dataDir})`);
+            console.log(`  всего записей: ${result.total}`);
+            console.log(`  перешифровано: ${result.rotated}`);
+            console.log(`  апгрейд plaintext: ${result.upgraded}`);
+            console.log(`  пропущено (уже новый ключ): ${result.skipped}`);
+            if (result.ids.length > 0) console.log(`  id: ${result.ids.join(', ')}`);
+            const creds = result.credentials;
+            console.log(`  внешние доступы: всего ${creds.total}, перешифровано ${creds.rotated}, апгрейд ${creds.upgraded}, пропущено ${creds.skipped}`);
+            const hooks = result.webhooks;
+            console.log(`  вебхуки: всего ${hooks.total}, перешифровано ${hooks.rotated}, апгрейд ${hooks.upgraded}, пропущено ${hooks.skipped}`);
+            // PROP-145 (шаг 1c-1): единый слой секретов (vault). План — адреса
+            // записей без значений; `hash` не ротируется (нужен перевыпуск).
+            const vault = result.vault;
+            console.log(`  vault: ${vault.rotated} записей, ${vault.skipped} пропущено (hash)`);
+            if (dryRun && vault.plan.length > 0) {
+              const list = vault.plan
+                .map((entry) =>
+                  `${entry.scope === 'instance' ? 'instance' : `project/${entry.projectId}`}/${entry.name} (${entry.kind}) — ${entry.action === 'rotate' ? 'перешифровать' : 'пропустить'}`,
+                )
+                .join(', ');
+              console.log(`  vault (план): ${list}`);
+            }
+            for (const warning of result.warnings) console.warn(`  Предупреждение: ${warning}`);
+            if (dryRun) console.log('  (dry-run: изменения не записаны)');
           }
-          for (const warning of result.warnings) console.warn(`  Предупреждение: ${warning}`);
-          if (dryRun) console.log('  (dry-run: изменения не записаны)');
         } catch (err) {
           console.error(`Ошибка ротации: ${err instanceof Error ? err.message : String(err)}`);
           process.exit(1);
@@ -1564,6 +1630,17 @@ program
       securityAudit = new SecurityAuditStore({ dataDir });
     }
 
+    // PROP-145 (закрытие долга фазы 4b): проверка `vault-auto-capture` учитывает
+    // ссылки из сессий (`Session.obfuscationRefs`) — источник — лёгкий список
+    // метаданных (история не читается). `postgres` — порт контекста, `file` — стор.
+    let sessions: import('./security/vault-refs.js').SessionSecretRefSource | undefined;
+    if (storage) {
+      sessions = storage.sessions;
+    } else if (backend === 'file') {
+      const { FileStore } = await import('./storage/file-store.js');
+      sessions = new FileStore({ dataDir });
+    }
+
     // PROP-145 (фаза 5b): проверка `webhooks-vault` и `--fix` идут через порт
     // подписок; `file` — стор создаётся напрямую (конструктор без ввода-вывода),
     // `postgres` — порт контекста драйвера; нет — проверки честно `skipped`.
@@ -1598,6 +1675,7 @@ program
         ...(sshKeys ? { sshKeys } : {}),
         ...(webhooks ? { webhooks } : {}),
         ...(mcpRegistry ? { mcpRegistry } : {}),
+        ...(sessions ? { sessions } : {}),
         ...(securityAudit ? { securityAudit } : {}),
         ...(synth.security.obfuscation ? { obfuscationConfig: synth.security.obfuscation } : {}),
       });

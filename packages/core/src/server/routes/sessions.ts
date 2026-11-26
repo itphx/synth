@@ -15,6 +15,9 @@ import {
   SUMMARY_SERIALIZE_OPTS,
 } from '../serialize.js';
 import type { SerializeSessionOptions } from '../serialize.js';
+// PROP-145 (закрытие долга): DTO `GET /:id/secrets` — один шов для core и backend
+// (плейсхолдеры с источником + значения только по `?with_secrets=1`).
+import { buildSessionSecretsPayload, wantsSessionSecretValues } from '../session-secrets.js';
 // Общие помощники постраничной выдачи (`limit`/`offset`/`next_offset`) — один
 // контракт на все списки с пагинацией (сессии, проекты, пайплайны).
 import { paginate, parseBoundedInt } from '../pagination.js';
@@ -3213,15 +3216,21 @@ export function createSessionRoutes(
   // (`requirePermission('ADMIN','AUDITOR')`) и сохраняет прежнюю политику.
   // Core-версия обслуживает standalone/гибрид: право — `resolveCanRevealSecrets`
   // (владелец сессии; backend передаёт владелец|ADMIN|AUDITOR). Нет права → 403.
+  //
+  // PROP-145 (закрытие долга): форма ответа — `{sessionId, placeholders[], secrets}`
+  // (`server/session-secrets.ts`, тот же шов у backend): по умолчанию `secrets`
+  // содержит маски для legacy-значений и пусто для vault-ссылок; значения — только
+  // по явному `?with_secrets=1` (право маршрута при этом не меняется).
   app.get('/:id/secrets', auth.requireAuth, async (c) => {
     const id = c.req.param('id');
+    const withSecrets = wantsSessionSecretValues(c.req.query('with_secrets'));
     if (hasRemoteGetter && isRemoteRef(id)) {
       const remoteClient = resolveClient();
       if (!remoteClient) {
         return c.json({ error: { code: 'REMOTE_UNAVAILABLE', message: 'Гибридный режим не настроен' } }, 502);
       }
       try {
-        const remote = (await remoteClient.getSessionSecrets(toLocalId(id))) as Record<string, unknown>;
+        const remote = (await remoteClient.getSessionSecrets(toLocalId(id), { withSecrets })) as Record<string, unknown>;
         // `sessionId` — ссылка на сущность удалённого мира.
         return c.json({ ...remote, sessionId: toRemoteRef(toLocalId(id)) });
       } catch (err) {
@@ -3238,7 +3247,7 @@ export function createSessionRoutes(
     if (!allowed) {
       return c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
     }
-    return c.json({ sessionId: session.id, secrets: session.obfuscationMap ?? {} });
+    return c.json(buildSessionSecretsPayload(session, { withSecrets }));
   });
 
   // ===== Sticky Notes (заметки сессии) =====

@@ -9,7 +9,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ChatOrchestrator } from '../orchestrator.js';
+import { ChatOrchestrator, type OrchestratorOptions } from '../orchestrator.js';
 import { SessionManager } from '../../sessions/manager.js';
 import { FileStore } from '../../storage/file-store.js';
 import { EventBus } from '../../events/bus.js';
@@ -20,9 +20,10 @@ import { DebugCollector } from '../../debug.js';
 import { ContextConfig } from '../context/config.js';
 import { ContextBuilder } from '../context/builder.js';
 import type { ContextOptimizer, ContextOptimizerGatewayHooks } from '../context/optimizer.js';
-import type { Session, Message, LLMGatewayConfig, TokenUsage } from '@itphx/synth-shared';
-import { MessageRole, nowISO } from '@itphx/synth-shared';
+import type { Session, Message, LLMGatewayConfig, TokenUsage, Project } from '@itphx/synth-shared';
+import { MessageRole, ProjectRole, nowISO } from '@itphx/synth-shared';
 import { enqueueUserMessage, QueueProcessorManager, type ProcessMessageFn } from '../../queue/processor.js';
+import { MemoryVaultSecretRepository } from '../../storage/memory/vault-secrets.js';
 
 class MockGwProvider extends BaseProvider {
   static capturedSystemPrompt: string | null = null;
@@ -73,6 +74,14 @@ function makeGatewayConfig(): LLMGatewayConfig {
   };
 }
 
+/** Проект, в котором владелец сессии — `OWNER` (право на проектный секрет). */
+const PROJECT_ID = 'proj-1';
+/**
+ * PROP-145: значение секрета vault **без узнаваемого паттерна** — именно оно
+ * раньше уезжало в историю открытым текстом.
+ */
+const PLAIN_VAULT_VALUE = 'Zq7-vaultplain-value';
+
 describe('ChatOrchestrator × LLM Gateway (ADR-036)', () => {
   let tmpDir: string;
   let sessionManager: SessionManager;
@@ -94,6 +103,8 @@ describe('ChatOrchestrator × LLM Gateway (ADR-036)', () => {
     auditLogger?: AuditLogger,
     contextBuilder?: ContextBuilder,
     contextOptimizer?: ContextOptimizer,
+    /** PROP-145: дополнительные зависимости (vault-порт, projectStore) для тестов. */
+    extra?: Partial<OrchestratorOptions>,
   ) {
     return new ChatOrchestrator({
       sessionManager,
@@ -111,10 +122,11 @@ describe('ChatOrchestrator × LLM Gateway (ADR-036)', () => {
       gatewayConfig,
       gatewayAuditLogger: auditLogger,
       ...(contextOptimizer ? { contextOptimizer } : {}),
+      ...extra,
     });
   }
 
-  async function makeSession(opts: { obfuscationMap?: Record<string, string>; language?: string; systemPrompt?: string } = {}): Promise<Session> {
+  async function makeSession(opts: { obfuscationMap?: Record<string, string>; language?: string; systemPrompt?: string; projectId?: string } = {}): Promise<Session> {
     const session = await sessionManager.createSession({
       title: 'S',
       settings: {
@@ -123,6 +135,7 @@ describe('ChatOrchestrator × LLM Gateway (ADR-036)', () => {
         language: opts.language,
         systemPrompt: opts.systemPrompt,
       },
+      projectId: opts.projectId,
       userId: 'u1',
     });
     if (opts.obfuscationMap) {
@@ -417,6 +430,66 @@ describe('ChatOrchestrator × LLM Gateway (ADR-036)', () => {
 
     const updated = await sessionManager.getSession(session.id);
     expect(updated?.obfuscationMap).toBeUndefined();
+  });
+
+  it('obfuscateUserMessageForHistory маскирует значение из vault без паттерна: ссылка вместо значения', async () => {
+    // PROP-145: значение из vault маскируется даже без узнаваемого префикса —
+    // тем же путём, что input guard (`knownSecrets` + `refsByValue`).
+    const vault = new MemoryVaultSecretRepository();
+    const secret = await vault.create({
+      name: 'plain-project-value',
+      scope: 'project',
+      projectId: PROJECT_ID,
+      kind: 'token',
+      value: PLAIN_VAULT_VALUE,
+      createdBy: null,
+    });
+    const project = {
+      id: PROJECT_ID,
+      name: 'P',
+      ownerId: 'u1',
+      members: { u1: ProjectRole.OWNER },
+      description: '',
+      createdAt: nowISO(),
+      updatedAt: nowISO(),
+    } as unknown as Project;
+    const orch = makeOrchestrator(makeGatewayConfig(), undefined, undefined, undefined, {
+      vaultSecrets: vault,
+      projectStore: { load: async () => project },
+    });
+    const session = await makeSession({ projectId: PROJECT_ID });
+
+    const result = await orch.obfuscateUserMessageForHistory(
+      session.id,
+      makeUserMessage(`Пиши на a@b.com, пароль ${PLAIN_VAULT_VALUE}`),
+    );
+
+    // Оба значения замаскированы, плейсхолдеры — в тексте и в parts.
+    expect(result.content).not.toContain(PLAIN_VAULT_VALUE);
+    expect(result.content).not.toContain('a@b.com');
+
+    // metadata.secrets — только legacy-значение (паттерн-детект).
+    const secretsMeta = (result.metadata?.secrets as Record<string, string> | undefined) ?? {};
+    expect(Object.values(secretsMeta)).toEqual(['a@b.com']);
+    expect(JSON.stringify(result.metadata ?? {})).not.toContain(PLAIN_VAULT_VALUE);
+
+    // Одна точечная мутация: legacy-карта (значение) + ссылка на запись vault.
+    const updated = await sessionManager.getSession(session.id);
+    const legacyMap = updated?.obfuscationMap ?? {};
+    const refs = updated?.obfuscationRefs ?? {};
+    expect(Object.values(legacyMap)).toEqual(['a@b.com']);
+    expect(Object.values(refs)).toEqual([
+      { scope: 'project', projectId: PROJECT_ID, secretId: secret.id },
+    ]);
+    // Оба плейсхолдера есть в тексте и в частях сообщения.
+    expect(result.content).toContain(Object.keys(legacyMap)[0]!);
+    expect(result.content).toContain(Object.keys(refs)[0]!);
+    expect(result.parts[0]).toMatchObject({
+      type: 'text',
+      data: expect.stringContaining(Object.keys(refs)[0]!),
+    });
+    // Значения vault нет ни в документе сессии, ни в ссылках.
+    expect(JSON.stringify(updated)).not.toContain(PLAIN_VAULT_VALUE);
   });
 
   it('obfuscateUserMessageForHistory переиспользует существующий плейсхолдер для повторного секрета', async () => {

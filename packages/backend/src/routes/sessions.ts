@@ -7,6 +7,10 @@ import type { ChatOrchestrator } from '@itphx/synth-core';
 import type { ContextOptimizer } from '@itphx/synth-core';
 import type { RequestSessionService } from '@itphx/synth-core';
 import { isRemoteRef } from '@itphx/synth-core';
+// PROP-145 (закрытие долга): форма `GET /:id/secrets` — общая с core-фабрикой
+// (`buildSessionSecretsPayload`): плейсхолдеры с источником + значения только
+// по `?with_secrets=1` (второй копии сборки ответа нет).
+import { buildSessionSecretsPayload, wantsSessionSecretValues } from '@itphx/synth-core';
 import type { AnalyticsRecorder } from '@itphx/synth-core';
 import {
   MessageRole,
@@ -463,13 +467,21 @@ export function createSessionRoutes(
   });
 
   // GET /api/v2/sessions/:id/secrets — карта обфускации LLM Gateway (ADR-036).
-  // RBAC: только ADMIN/AUDITOR — сама карта является секретом.
+  // RBAC: только ADMIN/AUDITOR — маршрут раскрывает, какие секреты есть в сессии.
+  //
+  // PROP-145 (закрытие долга): форма ответа — общая с core
+  // (`buildSessionSecretsPayload`): `{sessionId, placeholders[], secrets}`.
+  // По умолчанию `secrets` содержит маски для legacy-значений и пусто для
+  // vault-ссылок; реальные значения — только по явному `?with_secrets=1`
+  // (RBAC-гейт тот же: `ADMIN`/`AUDITOR`).
   app.get('/:id/secrets', kit.requirePermission('ADMIN', 'AUDITOR'), async (c) => {
     const session = await sessionManager.getSession(c.req.param('id'));
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: t('errors.notFound.session', undefined, c) } }, 404);
     }
-    return c.json({ sessionId: session.id, secrets: session.obfuscationMap ?? {} });
+    return c.json(buildSessionSecretsPayload(session, {
+      withSecrets: wantsSessionSecretValues(c.req.query('with_secrets')),
+    }));
   });
 
   // Единый prefix-guard ресурса сессий: вешается ПОСЛЕ `/:id/mcp` и `/:id/secrets`

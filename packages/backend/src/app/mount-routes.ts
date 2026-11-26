@@ -1453,10 +1453,11 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       dataDir,
       secretKey: resolveSecretKey(config.synth),
       env: process.env,
-      // PROP-145: ротация через API — только файловый контур. В postgres-режиме
-      // `rotateSecretsMasterKey` перезаписал бы `master.key`, оставив записи в БД
-      // под старым ключом (тихая потеря данных) — роут отвечает 409.
-      rotateMasterKeyEnabled: resolveStorageBackend(config.synth, process.env) !== 'postgres',
+      // PROP-145: storage-aware ротация — через порты слоя хранения (vault,
+      // SSH-ключи, внешние доступы, подписки webhooks). Раньше в postgres-контуре
+      // роут отвечал 409: файловый путь перезаписал бы `master.key`, оставив
+      // записи в БД под старым ключом.
+      storage: deps.storageContext,
     },
   }));
 

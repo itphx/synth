@@ -11,16 +11,14 @@
  * 2. возраст (`lastUsedAt ?? createdAt`) больше `ttlDays` суток; `ttlDays <= 0`
  *    — чистка выключена (`expired: 0`), запись владельца «не чистить»;
  * 3. на запись **никто не ссылается**: реестр MCP (`auth.kind: 'secret'`,
- *    `config.envSecrets`) — единственный проверяемый источник ссылок.
+ *    `config.envSecrets`) и сессии (`Session.obfuscationRefs`, обратный индекс —
+ *    `security/vault-refs.ts`).
  *
- * Ограничение (осознанное, PROP-145 фаза 4b): ссылки из `obfuscationRefs`
- * сессий **не** считаются — обратный индекс «secretId → сессии» появится
- * вместе с перестройкой хранения истории (`GET /sessions/:id/secrets` пока не
- * отдаёт ссылки). Практический эффект: просроченный авто-секрет, на который
- * ссылается старая сессия, будет удалён, и её плейсхолдер перестанет
- * разворачиваться (`ObfuscationMapStore` оставит плейсхолдер как есть — значение
- * не подставится, утечки нет, деградация видима). Лечение — та же настройка TTL
- * (`autoCaptureTtlDays: 0` выключает чистку) либо ручное «закрепить» запись.
+ * Ссылки из сессий учитываются с PROP-145 (закрытие долга фазы 4b): индекс
+ * «secretId → ссылки» собирается из метаданных сессий (`collectSessionSecretRefs`)
+ * и передаётся готовым `Set`-ом в `sessionRefs` — функция не тянет зависимости
+ * слоя сессий. Если индекс не передан (вызывающий не дал источник), ссылки
+ * сессий не проверяются — это видно вызывающему по отсутствию параметра.
  *
  * Значения секретов не читаются и не логируются: работаем только с
  * метаданными (`listRawAll` — единственный порт-путь «все шарды»; материал не
@@ -66,6 +64,14 @@ export interface PruneAutoCapturedSecretsOptions {
   audit?: SecurityAuditRepository | null;
   /** TTL авто-секрета, суток; `0` — не чистить. */
   ttlDays: number;
+  /**
+   * PROP-145 (закрытие долга фазы 4b): ссылки из сессий (`obfuscationRefs`) —
+   * `secretId`, на которые ссылается хотя бы одна сессия. Собирается
+   * вызывающим через `collectSessionSecretRefs` (источник — метаданные сессий),
+   * поэтому сюда приходит готовый `Set` и функция не зависит от слоя сессий.
+   * Не задан — ссылки сессий не проверяются (вызывающий не дал источник).
+   */
+  sessionRefs?: ReadonlySet<string>;
   /** Только отчёт: ничего не удалять. */
   dryRun?: boolean;
   /** Канал предупреждений (тесты). По умолчанию — логгер `VAULT`. */
@@ -119,8 +125,8 @@ function _referencedSecretIds(entries: readonly { config?: unknown }[]): Set<str
 }
 
 /**
- * Удалить просроченные авто-секреты, на которые не ссылается реестр MCP
- * (PROP-145 фаза 4b; вызывается `synth doctor`, `dryRun` — только отчёт).
+ * Удалить просроченные авто-секреты, на которые не ссылаются ни реестр MCP, ни
+ * сессии (PROP-145 фаза 4b; вызывается `synth doctor`, `dryRun` — только отчёт).
  *
  * Ошибки портов не пробрасываются как отказ операции: чтение хранилища/реестра
  * — исключение (возвращать «0 просроченных» при недоступном хранилище нельзя,
@@ -146,9 +152,14 @@ export async function pruneAutoCapturedSecrets(
   if (ttlDays === 0 || autoRecords.length === 0) return result;
 
   const referenced = _referencedSecretIds(await options.mcpRegistry.list());
+  // PROP-145 (закрытие долга фазы 4b): сессия ссылается на запись — запись живая.
+  const sessionRefs = options.sessionRefs;
   const now = Date.now();
   const expired = autoRecords.filter(
-    (secret) => !referenced.has(secret.id) && _ageDays(secret, now) > ttlDays,
+    (secret) =>
+      !referenced.has(secret.id)
+      && !(sessionRefs?.has(secret.id) ?? false)
+      && _ageDays(secret, now) > ttlDays,
   );
   result.expired = expired.length;
   if (dryRun || expired.length === 0) return result;

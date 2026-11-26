@@ -100,8 +100,29 @@ export interface ProtectedPathsRaw {
   isOverridden: boolean
 }
 
+/** Источник значения плейсхолдера: vault-ссылка (PROP-145) либо карта сессии. */
+export type SessionSecretSource = 'vault' | 'legacy'
+
+/** Плейсхолдер сессии: адрес, но не значение. */
+export interface SessionSecretPlaceholder {
+  placeholder: string
+  source: SessionSecretSource
+  /** id записи vault (только для `source: 'vault'`). */
+  secretId?: string
+  /** Скоуп записи vault. */
+  scope?: 'instance' | 'project'
+  projectId?: string | null
+}
+
+/**
+ * Ответ `GET /sessions/:id/secrets` (PROP-145: плейсхолдеры + значения по запросу).
+ *
+ * `secrets` без `with_secrets=1` несёт маски (для legacy-значений) и пусто для
+ * vault-ссылок: значение ссылки живёт только в vault.
+ */
 export interface SessionSecretsResponse {
   sessionId: string
+  placeholders: SessionSecretPlaceholder[]
   secrets: Record<string, string>
 }
 
@@ -199,9 +220,18 @@ export const securityApi = {
     })
   },
 
-  /** Полная карта обфускации сессии (ADR-036): плейсхолдер → реальное значение. Доступ ADMIN/AUDITOR. */
-  async getSessionSecrets(sessionId: string): Promise<SessionSecretsResponse> {
-    return fetchJSON<SessionSecretsResponse>(`${BASE_URL}/sessions/${encodeURIComponent(sessionId)}/secrets`)
+  /**
+   * Карта обфускации сессии (ADR-036): плейсхолдеры с источником; значения —
+   * только при `withSecrets` (явное раскрытие). Доступ ADMIN/AUDITOR.
+   */
+  async getSessionSecrets(
+    sessionId: string,
+    opts: { withSecrets?: boolean } = {},
+  ): Promise<SessionSecretsResponse> {
+    const query = opts.withSecrets ? '?with_secrets=1' : ''
+    return fetchJSON<SessionSecretsResponse>(
+      `${BASE_URL}/sessions/${encodeURIComponent(sessionId)}/secrets${query}`,
+    )
   },
 
   /** Логирование раскрытия секрета (ADR-036, тип 'revealed'). Эндпоинт может отсутствовать — fire-and-forget. */

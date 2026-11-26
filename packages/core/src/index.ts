@@ -1836,10 +1836,21 @@ export {
 } from './storage/vault-secret-store.js';
 export type { FieldRotation, VaultSecretStoreConfig } from './storage/vault-secret-store.js';
 // ADR-076: one-shot ротация мастер-ключа секретов (SSH-ключи).
-export { rotateSecretsMasterKey, MasterKeyRotationError } from './security/rotate.js';
+// PROP-145: `rotateStorageMasterKey` — storage-aware вариант через порты
+// `StorageContext` (работает и в PG-контуре, где файловый путь оставил бы
+// записи в БД под старым ключом).
+export {
+  rotateSecretsMasterKey,
+  rotateStorageMasterKey,
+  MasterKeyRotationError,
+} from './security/rotate.js';
 export type {
   RotateSecretsMasterKeyOptions,
   RotateSecretsMasterKeyResult,
+  RotateStorageMasterKeyOptions,
+  RotateStorageMasterKeyResult,
+  StorageRotationPointSummary,
+  StorageRotationPoints,
   MasterKeyRotationErrorCode,
   MasterKeySource,
 } from './security/rotate.js';
@@ -2598,6 +2609,27 @@ export type {
   PruneAutoCapturedSecretsOptions,
   PruneAutoCapturedSecretsResult,
 } from './security/vault-gc.js';
+// PROP-145 (закрытие долга): DTO `GET /sessions/:id/secrets` — один шов для core и
+// backend (плейсхолдеры с источником; значения только по `?with_secrets=1`).
+export {
+  buildSessionSecretsPayload,
+  wantsSessionSecretValues,
+  SESSION_SECRET_MASK,
+} from './server/session-secrets.js';
+export type {
+  SessionSecretsPayload,
+  SessionSecretPlaceholder,
+  SessionSecretSource,
+  BuildSessionSecretsPayloadOptions,
+} from './server/session-secrets.js';
+// PROP-145 (закрытие долга фазы 4b): обратный индекс «сессия → ссылки на vault»
+// (`Session.obfuscationRefs`, только метаданные) — вход TTL-чистки авто-секретов.
+export { collectSessionSecretRefs, isObfuscationSecretRef } from './security/vault-refs.js';
+export type {
+  CollectSessionSecretRefsOptions,
+  SessionSecretRefHolder,
+  SessionSecretRefSource,
+} from './security/vault-refs.js';
 // ADR-091: `synth backup`/`restore` — архив каталога данных с манифестом,
 // контрольными суммами, опциональными секретами и страховочной копией.
 export {
