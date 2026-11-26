@@ -1,5 +1,9 @@
 import { useState } from 'react'
-import { VAULT_AUTO_CAPTURE_CREATED_BY, type VaultSecretMeta } from '@itphx/synth-shared'
+// ВАЖНО: рантайм-значение берём из подпути `types`, а не из барреля пакета.
+// Баррель `@itphx/synth-shared` реэкспортирует `./config` (а тот — `defaults.ts`
+// с `os.cpus()` при инициализации): в браузерном бандле это валило модалку
+// настроек (`(0, Q.cpus) is not a function`).
+import { VAULT_AUTO_CAPTURE_CREATED_BY, type VaultSecretMeta } from '@itphx/synth-shared/types'
 import type { SecretPatchInput, VaultSecretRef } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
 import { formatDateTime } from '@/lib/formatDate'

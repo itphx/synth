@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
+// Рантайм-значения — из подпути `types` (баррель тянет `config/defaults`
+// с `os.cpus()` и ломает браузерный бандл — см. `SecretCard.tsx`).
 import {
   VAULT_SECRET_KINDS,
   type VaultSecretKind,
   type VaultSecretMeta,
   type VaultSecretScopeRef,
-} from '@itphx/synth-shared'
+} from '@itphx/synth-shared/types'
 import { useI18n } from '@/lib/i18n'
 import {
   buildSecretCreateInput,
