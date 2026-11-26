@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => ({
   removeProcess: vi.fn(),
   runSessionScript: vi.fn(),
   resumeSubagent: vi.fn(),
+  recoveryRetry: vi.fn(),
   confirm: vi.fn(),
   notify: vi.fn(),
   listTerminals: vi.fn(),
@@ -53,6 +54,7 @@ vi.mock('@/lib/api/synthApi', () => ({
     removeProcess: mocks.removeProcess,
     runSessionScript: mocks.runSessionScript,
     resumeSubagent: mocks.resumeSubagent,
+    recoveryRetry: mocks.recoveryRetry,
   },
 }))
 // Список терминалов проекта — серверный; в тесте перехватываем запрос.
@@ -219,6 +221,7 @@ beforeEach(() => {
   mocks.removeProcess.mockResolvedValue(undefined)
   mocks.moveSessionToBackground.mockResolvedValue({ sessionId: 's1', detached: [] })
   mocks.resumeSubagent.mockResolvedValue({ status: 'started' })
+  mocks.recoveryRetry.mockResolvedValue({ status: 'started' })
   mocks.runSessionScript.mockResolvedValue({
     run_id: 'bgr_2',
     process_id: 'proc_2',
@@ -652,6 +655,54 @@ describe('ProcessesTab — продолжение потерянного про�
         text: expect.stringContaining('нельзя продолжить'),
         type: 'error',
       }),
+    )
+  })
+})
+
+/**
+ * ADR-149 (остаток п.1): ручной повтор восстановления дочерней сессии прогона.
+ *
+ * Источник флага — уже загруженный список сессий (`status.recovery_exhausted`),
+ * отдельных запросов на карточку нет. Нет записи сессии в сторе — нет кнопки
+ * (fail-closed).
+ */
+describe('ProcessesTab — повтор восстановления прогона (ADR-149)', () => {
+  it('без исчерпанного бюджета кнопки нет (регресс)', async () => {
+    mocks.listProcesses.mockResolvedValue([
+      makeRun('bgr_1', { kind: 'subagent', status: 'orphaned', childSessionId: 'child-1' }),
+    ])
+
+    const container = await renderProcesses()
+
+    expect(container.querySelector('[data-testid="processes-recovery-retry-bgr_1"]')).toBeNull()
+    expect(mocks.recoveryRetry).not.toHaveBeenCalled()
+  })
+
+  it('исчерпанный бюджет → кнопка есть, клик зовёт recoveryRetry дочерней сессии', async () => {
+    mocks.listProcesses.mockResolvedValue([
+      makeRun('bgr_1', { kind: 'subagent', status: 'orphaned', childSessionId: 'child-1' }),
+    ])
+    useSessionsStore.setState({
+      sessions: [
+        {
+          id: 'child-1',
+          name: 'Child',
+          project_id: 'p1',
+          status: { blocked: null, recovery_exhausted: true },
+        },
+      ] as never,
+    })
+
+    const container = await renderProcesses()
+
+    expect(container.querySelector('[data-testid="processes-recovery-retry-bgr_1"]')).not.toBeNull()
+
+    await click(container, 'processes-recovery-retry-bgr_1')
+
+    // Адресат — дочерняя сессия прогона.
+    expect(mocks.recoveryRetry).toHaveBeenCalledWith('child-1')
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'Recovery started', type: 'success' }),
     )
   })
 })

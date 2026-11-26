@@ -7,7 +7,15 @@ vi.mock('@/lib/api/synthApi', () => ({
   synthApi: {
     resumeSubagent: vi.fn().mockResolvedValue({ status: 'started' }),
     stopGeneration: vi.fn().mockResolvedValue(undefined),
+    // ADR-149: ручной повтор восстановления (сброс бюджета + запуск).
+    recoveryRetry: vi.fn(),
   },
+}))
+
+const notify = vi.hoisted(() => vi.fn())
+vi.mock('@/hooks/useNotification', () => ({
+  notifyMessage: vi.fn(),
+  useNotification: () => ({ notify }),
 }))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
@@ -24,6 +32,7 @@ async function renderBar(
   sessionId: string,
   lastError: SubagentSessionError | null,
   handlers: { onResume: () => void; onStop: () => void },
+  extra?: { recoveryExhausted?: boolean; onRecoveryStarted?: () => void },
 ): Promise<HTMLElement> {
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -32,7 +41,14 @@ async function renderBar(
   await act(async () => {
     root.render(
       <I18nProvider>
-        <SubagentResumeBar sessionId={sessionId} lastError={lastError} onResume={handlers.onResume} onStop={handlers.onStop} />
+        <SubagentResumeBar
+          sessionId={sessionId}
+          lastError={lastError}
+          onResume={handlers.onResume}
+          onStop={handlers.onStop}
+          recoveryExhausted={extra?.recoveryExhausted}
+          onRecoveryStarted={extra?.onRecoveryStarted}
+        />
       </I18nProvider>,
     )
   })
@@ -54,6 +70,8 @@ afterEach(async () => {
     container.remove()
   }
   useChatStore.setState({ subagentRetryBySession: {}, subagentResumingBySession: {} })
+  notify.mockReset()
+  vi.mocked(synthApi.recoveryRetry).mockReset()
 })
 
 describe('SubagentResumeBar (B8: плашка в дочерней сессии над read-only заглушкой)', () => {
@@ -188,5 +206,128 @@ describe('SubagentResumeBar (B8: плашка в дочерней сессии �
     }, { onResume: () => {}, onStop: () => {} })
     expect(findBtn(container, 'Продолжить')).toBeDefined()
     expect(container.textContent).not.toContain('внутренняя ошибка')
+  })
+})
+
+/** Кнопка «Повторить восстановление» (ADR-149) — по `data-testid`. */
+function recoveryButton(container: HTMLElement): HTMLButtonElement | undefined {
+  return container.querySelector('[data-testid="chat-recovery-retry"]') as HTMLButtonElement | null ?? undefined
+}
+
+/**
+ * ADR-149 (остаток п.1): автовосстановление отказано бюджетом
+ * (`status.recovery_exhausted`) → человеку даётся ручной повтор
+ * (`POST /sessions/:id/recovery/retry`). Показ — **только** по флагу: у
+ * обычной остановки плашка остаётся прежней (регресс ниже).
+ */
+describe('SubagentResumeBar — ADR-149: повтор восстановления после отказа по бюджету', () => {
+  beforeAll(() => {
+    useI18nStore.setState({ locale: 'ru', dictionary: ruDict, loadingLocale: null })
+  })
+
+  it('recovery_exhausted=false → кнопки повтора нет (регресс)', async () => {
+    vi.mocked(synthApi.recoveryRetry).mockResolvedValue({ status: 'started' } as never)
+    const container = await renderBar('child', {
+      attempts: 2, maxRetries: 3, errorType: 'network',
+    }, { onResume: () => {}, onStop: () => {} }, { recoveryExhausted: false })
+    expect(recoveryButton(container)).toBeUndefined()
+    expect(container.textContent).not.toContain('Повторить восстановление')
+    // Прежнее действие на месте.
+    expect(findBtn(container, 'Продолжить')).toBeDefined()
+  })
+
+  it('recovery_exhausted=true → кнопка есть, клик зовёт recoveryRetry и перечитывает сессию', async () => {
+    vi.mocked(synthApi.recoveryRetry).mockResolvedValue({ status: 'started' } as never)
+    let reloaded = 0
+    const container = await renderBar('child', {
+      attempts: 3, maxRetries: 3, errorType: 'network',
+    }, { onResume: () => {}, onStop: () => {} }, {
+      recoveryExhausted: true,
+      onRecoveryStarted: () => { reloaded += 1 },
+    })
+    const btn = recoveryButton(container)
+    expect(btn).toBeDefined()
+    await act(async () => {
+      btn!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(synthApi.recoveryRetry).toHaveBeenCalledTimes(1)
+    expect(synthApi.recoveryRetry).toHaveBeenCalledWith('child')
+    expect(reloaded).toBe(1)
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ text: 'Восстановление запущено' }))
+  })
+
+  it('200 nothing_to_resume → тост «Восстанавливать нечего», не ошибка', async () => {
+    vi.mocked(synthApi.recoveryRetry).mockResolvedValue({ status: 'nothing_to_resume' } as never)
+    const container = await renderBar('child', {
+      attempts: 3, maxRetries: 3, errorType: 'network',
+    }, { onResume: () => {}, onStop: () => {} }, { recoveryExhausted: true })
+    await act(async () => {
+      recoveryButton(container)!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(notify).toHaveBeenCalledTimes(1)
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({
+      text: 'Восстанавливать нечего',
+      type: 'info',
+    }))
+  })
+
+  it('409 LOCKED → тост «Сессия занята…», тип warning', async () => {
+    vi.mocked(synthApi.recoveryRetry).mockRejectedValue(
+      Object.assign(new Error('Сессия занята'), { status: 409, code: 'LOCKED' }) as never,
+    )
+    const container = await renderBar('child', {
+      attempts: 3, maxRetries: 3, errorType: 'network',
+    }, { onResume: () => {}, onStop: () => {} }, { recoveryExhausted: true })
+    await act(async () => {
+      recoveryButton(container)!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({
+      text: 'Сессия занята — повторите после завершения хода',
+      type: 'warning',
+    }))
+  })
+
+  it('повторный клик во время запроса не отправляет второй запрос', async () => {
+    let release: ((value: unknown) => void) | undefined
+    vi.mocked(synthApi.recoveryRetry).mockImplementation(
+      () => new Promise((resolve) => { release = resolve }) as never,
+    )
+    const container = await renderBar('child', {
+      attempts: 3, maxRetries: 3, errorType: 'network',
+    }, { onResume: () => {}, onStop: () => {} }, { recoveryExhausted: true })
+    const btn = recoveryButton(container)!
+    await act(async () => {
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await act(async () => {
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(synthApi.recoveryRetry).toHaveBeenCalledTimes(1)
+    // Кнопка заблокирована, пока запрос в полёте.
+    expect(recoveryButton(container)!.disabled).toBe(true)
+    await act(async () => {
+      release?.({ status: 'started' })
+    })
+    expect(recoveryButton(container)!.disabled).toBe(false)
+  })
+
+  it('причина restart + исчерпанный бюджет → плашка с повтором (раньше не показывалась)', async () => {
+    vi.mocked(synthApi.recoveryRetry).mockResolvedValue({ status: 'started' } as never)
+    const container = await renderBar('child', {
+      stopReason: 'restart',
+    }, { onResume: () => {}, onStop: () => {} }, { recoveryExhausted: true })
+    // «Продолжить» у причины-ограничителя нет (решение владельца), а повтор есть.
+    expect(findBtn(container, 'Продолжить')).toBeUndefined()
+    expect(recoveryButton(container)).toBeDefined()
+    expect(container.textContent).toContain('Автовосстановление отказано')
+  })
+
+  it('нет причины, но бюджет исчерпан → плашка-действие', async () => {
+    vi.mocked(synthApi.recoveryRetry).mockResolvedValue({ status: 'started' } as never)
+    const container = await renderBar('child', null, { onResume: () => {}, onStop: () => {} }, {
+      recoveryExhausted: true,
+    })
+    expect(container.querySelector('[data-testid="subagent-recovery-bar"]')).not.toBeNull()
+    expect(recoveryButton(container)).toBeDefined()
   })
 })

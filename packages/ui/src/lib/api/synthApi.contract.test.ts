@@ -41,7 +41,7 @@ const EXPECTED_API_METHODS = [
   'getProcessLogs', 'getProject', 'getProjectInvariants', 'getProjectLogPage', 'getProjectMcp',
   'getProjectPipeline', 'getProjectPipelines', 'getProjectPipelinesPage', 'getProjectPlan', 'getProjectSkills',
   'getProjectStats', 'getProjects', 'getProjectsPage', 'getProtectedPaths', 'getProviders', 'getProxy',
-  'getPublishProgress', 'getRequestLimits', 'getRestartStatus', 'getScheduleJobs', 'getSchedules', 'getSecret', 'getSecretRefs', 'getSecretsStatus', 'getSecurityAudit', 'getSecurityAuditSettings', 'getSecuritySettings', 'getSecuritySettingsInfo',
+  'getPublishProgress', 'getRecoverySettings', 'getRequestLimits', 'getRestartStatus', 'getScheduleJobs', 'getSchedules', 'getSecret', 'getSecretRefs', 'getSecretsStatus', 'getSecurityAudit', 'getSecurityAuditSettings', 'getSecuritySettings', 'getSecuritySettingsInfo',
   'getServiceKey', 'getServiceKeyScopes', 'getServiceKeys', 'getSession', 'getSessionInstructions',
   'getSessionMcpEffective', 'getSessionMemory', 'getSessionMessage', 'getSessionMessages', 'getSessionPrompt',
   'getSessionReferences', 'getSessionSecrets', 'getSessionSkills', 'getSessionSkillsEffective', 'getSessionStats',
@@ -62,7 +62,7 @@ const EXPECTED_API_METHODS = [
   'resetDefaultAgent', 'resetDefaultModel', 'resetDictionary', 'resetEgressPolicy', 'resetEventsSettings',
   'resetExecutionSettings',
   'resetGatewayPatterns', 'resetLlmGatewaySettings', 'resetMcpNetworkPolicy', 'resetMcpPolicy',
-  'resetMcpSettings', 'resetPermissionSettings', 'resetPluginsSettings', 'resetProtectedPaths', 'resetProxy', 'resetRequestLimits', 'resetSecurityAuditSettings', 'resetSecuritySettings', 'resetSkillsSettings',
+  'resetMcpSettings', 'resetPermissionSettings', 'resetPluginsSettings', 'resetProtectedPaths', 'resetProxy', 'resetRecoverySettings', 'resetRequestLimits', 'resetSecurityAuditSettings', 'resetSecuritySettings', 'resetSkillsSettings',
   'resetSshMode', 'resetTerminalSettings', 'resetToolsDisabled', 'resetToolsPolicy', 'resetUpdatesSettings', 'resizeTerminal', 'restartInstance', 'restartTerminal', 'resumePipelineRun', 'resumeQueue',
   'resumeSubagent', 'resumeTimer', 'retryMessage', 'retryQueueNow', 'returnQueue', 'revokeEventBindingKey', 'revokeServiceKey',
   'rollbackPlugin', 'rotateMasterKey', 'rotateSecret', 'runSchedule', 'runSessionScript', 'saveAgent', 'saveContextFile', 'saveDebugConfig', 'saveDictionary',
@@ -76,7 +76,7 @@ const EXPECTED_API_METHODS = [
   'unlinkAgentSshKey', 'updateAttachmentsSettings', 'updateBackgroundSettings', 'updateDecisionSettings', 'updateEventBindingKey',
   'updateEventsSettings', 'updateMcpRegistryEntry', 'updateOptimization', 'updatePlugin', 'updatePluginsSettings',
   'updateProject', 'updateProjectLogEntry', 'updateProjectMcp', 'updateProjectPipeline',
-  'updateProjectPlanColumn', 'updateProjectPlanItem', 'updateProjectSkills', 'updateProvider', 'updateSchedule',
+  'updateProjectPlanColumn', 'updateProjectPlanItem', 'updateProjectSkills', 'updateProvider', 'updateRecoverySettings', 'updateSchedule',
   'updateServiceKey', 'updateSession', 'updateSessionMcp', 'updateSessionSkills', 'updateSessionTodo',
   'updateSkill', 'updateSkillBundle', 'updateSkillsSettings', 'updateSnippet', 'updateSshKey', 'updateStickyNote', 'updateTerminal', 'updateTerminalSettings', 'updateTls',
   'updateTlsMapping', 'updateUser', 'updateWebhookSubscription', 'uploadCa', 'uploadFile', 'uploadProfileCa',
@@ -86,7 +86,7 @@ const EXPECTED_API_METHODS = [
 ] as const
 
 describe('synthApi contract (ADR-095)', () => {
-  it('набор методов совпадает с зафиксированным (469)', () => {
+  it('набор методов совпадает с зафиксированным (472)', () => {
     expect(Object.keys(synthApi).sort()).toEqual([...EXPECTED_API_METHODS])
   })
 

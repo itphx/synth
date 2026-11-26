@@ -2,9 +2,9 @@ import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { atomicWrite, AsyncLock } from '@itphx/synth-shared';
 import type { EgressPolicy, EgressPolicyScope, WebhooksEgressPolicy, McpServerToolSettings, LLMGatewayConfig, McpNetworkPolicy, PermissionConfig, PermissionRule, SecurityConfig, ToolsPolicy, ToolsDisabledConfig, SkillsDisabledRequest, WorkspaceOutsideRootPolicy, SynthConfig, DecisionConfig, ProxyConfig, PluginsConfig, AttachmentsConfig, AttachmentFamily, ModalityModelAssignments, ModalityModelRef, ContextWindowPolicy, ContextDefaults, StickyNotesLimits, SshMode, ExecutionRuntimeSettings } from '@itphx/synth-shared';
-import type { BackgroundConfig } from '@itphx/synth-shared/config';
+import type { BackgroundConfig, RecoveryConfig } from '@itphx/synth-shared/config';
 import { ATTACHMENT_FAMILIES, CONTEXT_WINDOW_POLICIES, DEFAULT_LLM_GATEWAY_RATE_LIMIT, DEFAULT_LLM_FILTER_TIMEOUT_MS, SSH_MODES } from '@itphx/synth-shared';
-import { defaultConfig, parseAttachmentsModalities, parseExecutionRuntimeSettings, DEFAULT_SUBAGENT_MAX_INPUT_TOKENS, DEFAULT_SESSION_OPS_PER_MINUTE, DEFAULT_PROMPT_INJECTION_CONFIG } from '@itphx/synth-shared/config';
+import { defaultConfig, parseAttachmentsModalities, parseExecutionRuntimeSettings, DEFAULT_SUBAGENT_MAX_INPUT_TOKENS, DEFAULT_SESSION_OPS_PER_MINUTE, DEFAULT_PROMPT_INJECTION_CONFIG, ENV_OVERRIDES, envOverrideName, parseEnvValue } from '@itphx/synth-shared/config';
 import type { PromptInjectionRuntimePatch } from '@itphx/synth-shared/config';
 import { DEFAULT_ASK_TIMEOUT_MS } from '../engine/permission/derive.js';
 import type { SettingsRepository } from './ports/settings-repository.js';
@@ -896,6 +896,247 @@ export function createLiveBackgroundSettings(params: {
 }
 
 /**
+ * ADR-149 (остаток п.2): runtime-патч секции `recovery` — бюджет
+ * автовосстановления прерванных ходов после рестарта инстанса.
+ *
+ * Состав — ровно четыре поля `recoveryConfigSchema` (`shared/config/types.ts`):
+ * мастер-выключатель, попытки на ход и детект crash-loop (окно + число
+ * рестартов в нём). Патч **частичный**, в том числе вложенный:
+ * `crashLoop.windowMinutes` можно прислать без `maxRestarts`, незаданное поле
+ * берётся из слоёв ниже.
+ *
+ * Применяется при **следующем** старте процесса: бюджет читается один раз в
+ * boot-контуре (`resolveRecoveryBudgetFrom` в `deps.ts`), поэтому API отдаёт
+ * `restartRequired: true` (инвариант 24: переинициализация на лету не делается).
+ */
+export interface RecoveryRuntimeSettings {
+  /** Мастер-выключатель автовосстановления (`recovery.autoResume`). */
+  autoResume?: boolean;
+  /** Максимум автовосстановлений одного хода (`recovery.maxAttempts`). */
+  maxAttempts?: number;
+  /** Детект crash-loop: окно (минуты) и число рестартов в нём. */
+  crashLoop?: {
+    windowMinutes?: number;
+    maxRestarts?: number;
+  };
+}
+
+/**
+ * Поле секции `recovery` в плоском виде (с вложенным `crashLoop`).
+ *
+ * Плоские имена нужны для `sources`/`envLockedFields` и валидации тела `PUT`:
+ * `crashLoop` в запросе — вложенный объект, а в перечне полей он представлен
+ * двумя ключами.
+ */
+export type RecoverySettingsField =
+  | 'autoResume'
+  | 'maxAttempts'
+  | 'crashLoop.windowMinutes'
+  | 'crashLoop.maxRestarts';
+
+/** Источник эффективного значения поля секции `recovery`. */
+export type RecoverySettingsSource = 'env' | 'runtime' | 'config' | 'default';
+
+/** Канонический порядок полей секции (для `envLockedFields` и обхода). */
+export const RECOVERY_SETTINGS_FIELDS: readonly RecoverySettingsField[] = [
+  'autoResume',
+  'maxAttempts',
+  'crashLoop.windowMinutes',
+  'crashLoop.maxRestarts',
+];
+
+/** Дефолты схемы — совпадают с `defaultConfig.recovery` (ADR-149). */
+export const DEFAULT_RECOVERY_CONFIG: RecoveryConfig = defaultConfig.recovery;
+
+/** Эффективные значения секции `recovery` (все поля заданы). */
+export interface RecoveryBudgetSettings {
+  autoResume: boolean;
+  maxAttempts: number;
+  crashLoop: { windowMinutes: number; maxRestarts: number };
+}
+
+/** Результат резолвинга секции `recovery` (env > runtime > config > defaults). */
+export interface ResolvedRecoverySettings {
+  /** Эффективные значения — их читает boot-контур при сборке бюджета. */
+  effective: RecoveryBudgetSettings;
+  /** Наиболее специфичный источник среди полей. */
+  source: RecoverySettingsSource;
+  /** Источник **каждого** поля секции. */
+  sources: Record<RecoverySettingsField, RecoverySettingsSource>;
+  /** База без runtime (к чему вернёт `DELETE`). */
+  defaults: RecoveryBudgetSettings;
+  /** Сохранённый runtime-патч (`null` — не задан). */
+  saved: RecoveryRuntimeSettings | null;
+  /** Хотя бы одно поле задано через env: runtime его не перекрывает. */
+  envLocked: boolean;
+  /** Поля, зафиксированные env: из UI они `disabled` и не уходят в `PUT`. */
+  envLockedFields: RecoverySettingsField[];
+}
+
+/**
+ * Env-имя поля секции `recovery`.
+ *
+ * Строки env **не дублируются**: имя собирается из реестра `ENV_OVERRIDES`
+ * (`shared/config/env-overrides.ts`) — единственного источника истины
+ * (`SYNTH_RECOVERY_AUTO_RESUME`, `SYNTH_RECOVERY_MAX_ATTEMPTS`,
+ * `SYNTH_RECOVERY_CRASH_LOOP_WINDOW_MINUTES`,
+ * `SYNTH_RECOVERY_CRASH_LOOP_MAX_RESTARTS`).
+ */
+function recoveryEnvName(field: RecoverySettingsField): string | null {
+  const key = field;
+  const def = ENV_OVERRIDES.find((item) => item.section === 'recovery' && item.key === key);
+  return def ? envOverrideName(def) : null;
+}
+
+/** Значение поля секции из вложенного объекта (плоское имя → значение). */
+function readRecoveryField(
+  source: { autoResume?: unknown; maxAttempts?: unknown; crashLoop?: unknown } | undefined,
+  field: RecoverySettingsField,
+): unknown {
+  if (!source) return undefined;
+  if (field === 'autoResume') return source.autoResume;
+  if (field === 'maxAttempts') return source.maxAttempts;
+  const crashLoop =
+    source.crashLoop && typeof source.crashLoop === 'object'
+      ? (source.crashLoop as { windowMinutes?: unknown; maxRestarts?: unknown })
+      : undefined;
+  if (!crashLoop) return undefined;
+  return field === 'crashLoop.windowMinutes' ? crashLoop.windowMinutes : crashLoop.maxRestarts;
+}
+
+/**
+ * Прочитать env-значения секции `recovery`.
+ *
+ * Валидное значение фиксируется в `envLockedFields` (runtime его не
+ * перекрывает); невалидное — warn и игнор (fail-soft, как у
+ * `applyEnvOverrides`: опечатка в env не должна ломать старт процесса).
+ * Границы — как у схемы: `maxAttempts`/`windowMinutes`/`maxRestarts` — целые ≥ 1.
+ */
+function readRecoveryEnv(env: NodeJS.ProcessEnv): {
+  values: RecoveryRuntimeSettings;
+  locked: RecoverySettingsField[];
+} {
+  const values: RecoveryRuntimeSettings = {};
+  const locked: RecoverySettingsField[] = [];
+
+  for (const field of RECOVERY_SETTINGS_FIELDS) {
+    const name = recoveryEnvName(field);
+    if (!name) continue;
+    const raw = env[name];
+    if (raw === undefined || raw === '') continue;
+
+    const parsed = parseEnvValue(raw, field === 'autoResume' ? 'boolean' : 'number');
+    const value = parsed.ok ? parsed.value : undefined;
+    const valid =
+      field === 'autoResume'
+        ? typeof value === 'boolean'
+        : typeof value === 'number'
+          && Number.isFinite(value)
+          && Number.isInteger(value)
+          && value >= 1;
+    if (!valid) {
+      const expected = field === 'autoResume' ? 'boolean' : 'целое ≥ 1';
+      console.warn(
+        `[config] невалидное значение ${name}="${raw}" (ожидается ${expected}) — игнорируется`,
+      );
+      continue;
+    }
+
+    if (field === 'crashLoop.windowMinutes' || field === 'crashLoop.maxRestarts') {
+      const crashLoop = values.crashLoop ?? {};
+      if (field === 'crashLoop.windowMinutes') crashLoop.windowMinutes = value as number;
+      else crashLoop.maxRestarts = value as number;
+      values.crashLoop = crashLoop;
+    } else {
+      (values as Record<string, unknown>)[field] = value;
+    }
+    locked.push(field);
+  }
+
+  return { values, locked };
+}
+
+/**
+ * Эффективные настройки секции `recovery` — приоритет
+ * **env > runtime > config.yaml > дефолт схемы** (ADR-023).
+ *
+ * **«Задано явно» vs «дефолт».** Схема префилит секцию
+ * (`recoveryConfigSchema.prefault({})`), поэтому на чистом инстансе значение
+ * из конфига уже равно дефолту — поле отдаётся с `source:'default'` (тот же
+ * приём, что у `resolveBackgroundConfig`: эффективное значение одно и то же).
+ *
+ * Функция чистая (без I/O): boot-контур читает её один раз при старте, а
+ * `GET/PUT /api/v2/settings/recovery` — на каждый запрос. Env-фиксация
+ * проверяется **по полю**: фиксация `maxAttempts` не блокирует `autoResume`.
+ */
+export function resolveRecoverySettings(params: {
+  config?: Partial<RecoveryConfig>;
+  runtime?: RecoveryRuntimeSettings;
+  env?: NodeJS.ProcessEnv;
+} = {}): ResolvedRecoverySettings {
+  const env = params.env ?? process.env;
+  const config = params.config;
+  const runtime = params.runtime ?? {};
+  const { values: envValues, locked } = readRecoveryEnv(env);
+
+  const effective = {} as RecoveryBudgetSettings;
+  const defaults = {} as RecoveryBudgetSettings;
+  const sources = {} as Record<RecoverySettingsField, RecoverySettingsSource>;
+
+  for (const field of RECOVERY_SETTINGS_FIELDS) {
+    const fallback = readRecoveryField(DEFAULT_RECOVERY_CONFIG, field) as number | boolean;
+    const configValue = readRecoveryField(config, field) as number | boolean | undefined;
+    const envValue = readRecoveryField(envValues, field) as number | boolean | undefined;
+    const runtimeValue = readRecoveryField(runtime, field) as number | boolean | undefined;
+
+    let value: number | boolean;
+    if (envValue !== undefined) {
+      value = envValue;
+      sources[field] = 'env';
+    } else if (runtimeValue !== undefined) {
+      value = runtimeValue;
+      sources[field] = 'runtime';
+    } else if (configValue !== undefined && configValue !== fallback) {
+      value = configValue;
+      sources[field] = 'config';
+    } else {
+      value = fallback;
+      sources[field] = 'default';
+    }
+
+    const base = configValue !== undefined ? configValue : fallback;
+    if (field === 'crashLoop.windowMinutes' || field === 'crashLoop.maxRestarts') {
+      const setValue = (target: RecoveryBudgetSettings, v: number | boolean): void => {
+        target.crashLoop ??= { windowMinutes: 0, maxRestarts: 0 };
+        if (field === 'crashLoop.windowMinutes') target.crashLoop.windowMinutes = v as number;
+        else target.crashLoop.maxRestarts = v as number;
+      };
+      setValue(effective, value);
+      setValue(defaults, base);
+    } else {
+      (effective as unknown as Record<string, number | boolean>)[field] = value;
+      (defaults as unknown as Record<string, number | boolean>)[field] = base;
+    }
+  }
+
+  // Общий `source` — самый специфичный слой среди полей.
+  const order: RecoverySettingsSource[] = ['env', 'runtime', 'config', 'default'];
+  const source = order.find((layer) =>
+    RECOVERY_SETTINGS_FIELDS.some((field) => sources[field] === layer),
+  ) ?? 'default';
+
+  return {
+    effective,
+    source,
+    sources,
+    defaults,
+    saved: Object.keys(runtime).length > 0 ? { ...runtime } : null,
+    envLocked: locked.length > 0,
+    envLockedFields: RECOVERY_SETTINGS_FIELDS.filter((field) => locked.includes(field)),
+  };
+}
+
+/**
  * Runtime-настройки журнала **решений по подтверждениям прав**
  * (`scope:'permission'` security-аудита), сохраняемые через UI.
  *
@@ -1610,6 +1851,13 @@ export interface RuntimeSettings {
    * вызов) — `restartRequired: false` в API.
    */
   background?: BackgroundRuntimeSettings;
+  /**
+   * ADR-149 (остаток п.2): runtime-патч секции `recovery` — бюджет
+   * автовосстановления прерванных ходов (мастер-выключатель, попытки на ход,
+   * детект crash-loop). Применяется при **следующем** старте процесса
+   * (boot-контур читает бюджет один раз) — `restartRequired: true` в API.
+   */
+  recovery?: RecoveryRuntimeSettings;
   /**
    * Журнал решений по подтверждениям прав (`scope:'permission'`):
    * режим (`decisions`|`all`) и срок хранения записей. Применяется **сразу** —
@@ -2672,6 +2920,24 @@ export class RuntimeSettingsStore implements SettingsRepository {
     await this._update((current) => {
       const next = { ...current };
       delete next.background;
+      return next;
+    });
+  }
+
+  /** ADR-149: runtime-патч бюджета автовосстановления (`recovery`), {} — не задан. */
+  async getRecovery(): Promise<Partial<RecoveryRuntimeSettings>> {
+    const settings = await this.load();
+    return settings.recovery ?? {};
+  }
+
+  async setRecovery(config: Partial<RecoveryRuntimeSettings>): Promise<void> {
+    await this._update((current) => ({ ...current, recovery: config }));
+  }
+
+  async clearRecovery(): Promise<void> {
+    await this._update((current) => {
+      const next = { ...current };
+      delete next.recovery;
       return next;
     });
   }

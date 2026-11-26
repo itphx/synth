@@ -21,7 +21,10 @@
  */
 
 import type { SessionRecoveryState } from '@itphx/synth-shared';
+import type { RecoveryConfig } from '@itphx/synth-shared/config';
 import { evaluateRecovery, type RecoveryBudgetConfig, type RecoveryDenyReason } from './recovery.js';
+import type { RecoveryRuntimeSettings } from '../storage/runtime-settings.js';
+import { resolveRecoverySettings } from '../storage/runtime-settings.js';
 
 /**
  * План восстановления одной сессии при старте инстанса.
@@ -141,13 +144,6 @@ function readRecoverySection(source: unknown): RecoverySectionLike | undefined {
   return undefined;
 }
 
-/** Целое число ≥ 1 (невалидное значение — дефолт). */
-function positiveInt(value: unknown, fallback: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
-  const rounded = Math.floor(value);
-  return rounded >= 1 ? rounded : fallback;
-}
-
 /**
  * Собрать бюджет восстановления из конфига инстанса.
  *
@@ -157,21 +153,83 @@ function positiveInt(value: unknown, fallback: number): number {
  *
  * Секция не найдена или поле невалидно — берётся дефолт (fail-safe: бюджет
  * действует всегда, даже если конфиг не задан).
+ *
+ * Runtime-патч (`settings.json`/PG) **не** учитывается — его читает
+ * `resolveRecoveryBudgetFrom` (boot-контур); эта функция — частный случай без
+ * runtime-слоя (совместимость и чистые вызовы).
  */
 export function resolveRecoveryBudget(source: unknown): RecoveryBudgetConfig {
+  return resolveRecoveryBudgetFrom({ config: source });
+}
+
+/**
+ * Прочитать секцию `recovery` в виде `Partial<RecoveryConfig>` без мусорных
+ * значений.
+ *
+ * Невалидное значение поля (`maxAttempts: '3'`, `0`, `1.5`) в частичный конфиг
+ * не попадает: слой конфига для такого поля считается незаданным, и значение
+ * берётся из дефолта схемы (fail-safe — как у `resolveRecoveryBudget`).
+ */
+function readRecoveryConfig(source: unknown): Partial<RecoveryConfig> {
   const section = readRecoverySection(source);
-  if (!section) return { ...DEFAULT_RECOVERY_BUDGET };
+  if (!section) return {};
   const crashLoop =
     section.crashLoop && typeof section.crashLoop === 'object'
       ? (section.crashLoop as { windowMinutes?: unknown; maxRestarts?: unknown })
       : {};
+
+  const config: Partial<RecoveryConfig> = {};
+  if (typeof section.autoResume === 'boolean') config.autoResume = section.autoResume;
+  if (typeof section.maxAttempts === 'number' && Number.isInteger(section.maxAttempts) && section.maxAttempts >= 1) {
+    config.maxAttempts = section.maxAttempts;
+  }
+  const windowMinutes =
+    typeof crashLoop.windowMinutes === 'number'
+      && Number.isInteger(crashLoop.windowMinutes)
+      && crashLoop.windowMinutes >= 1
+      ? crashLoop.windowMinutes
+      : undefined;
+  const maxRestarts =
+    typeof crashLoop.maxRestarts === 'number'
+      && Number.isInteger(crashLoop.maxRestarts)
+      && crashLoop.maxRestarts >= 1
+      ? crashLoop.maxRestarts
+      : undefined;
+  if (windowMinutes !== undefined || maxRestarts !== undefined) {
+    config.crashLoop = {
+      windowMinutes: windowMinutes ?? DEFAULT_RECOVERY_BUDGET.windowMinutes,
+      maxRestarts: maxRestarts ?? DEFAULT_RECOVERY_BUDGET.maxRestarts,
+    };
+  }
+  return config;
+}
+
+/**
+ * Бюджет восстановления с учётом **всех** слоёв: env > runtime > config.yaml >
+ * дефолт схемы (ADR-023, инвариант 10).
+ *
+ * Единственная точка сборки бюджета: boot-контур (`server/app/deps.ts` в core
+ * и `backend/app/deps.ts`) вызывает её при старте процесса, поэтому
+ * runtime-значение (`PUT /api/v2/settings/recovery`) применяется при
+ * **следующем** старте (`restartRequired: true`).
+ *
+ * `config` принимает три формы (как `resolveRecoveryBudget`): секция, объект с
+ * полем `recovery`/`recoveryConfig` или `synth`-обёртка managed-конфига.
+ */
+export function resolveRecoveryBudgetFrom(params: {
+  config?: unknown;
+  runtime?: RecoveryRuntimeSettings;
+  env?: NodeJS.ProcessEnv;
+} = {}): RecoveryBudgetConfig {
+  const resolved = resolveRecoverySettings({
+    config: readRecoveryConfig(params.config),
+    ...(params.runtime !== undefined ? { runtime: params.runtime } : {}),
+    ...(params.env !== undefined ? { env: params.env } : {}),
+  });
   return {
-    autoResume:
-      typeof section.autoResume === 'boolean'
-        ? section.autoResume
-        : DEFAULT_RECOVERY_BUDGET.autoResume,
-    maxAttempts: positiveInt(section.maxAttempts, DEFAULT_RECOVERY_BUDGET.maxAttempts),
-    windowMinutes: positiveInt(crashLoop.windowMinutes, DEFAULT_RECOVERY_BUDGET.windowMinutes),
-    maxRestarts: positiveInt(crashLoop.maxRestarts, DEFAULT_RECOVERY_BUDGET.maxRestarts),
+    autoResume: resolved.effective.autoResume,
+    maxAttempts: resolved.effective.maxAttempts,
+    windowMinutes: resolved.effective.crashLoop.windowMinutes,
+    maxRestarts: resolved.effective.crashLoop.maxRestarts,
   };
 }

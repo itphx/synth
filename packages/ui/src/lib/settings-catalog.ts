@@ -2826,6 +2826,49 @@ export const SETTINGS_CATALOG: SettingsCatalogEntry[] = [
     labelKey: 'settings.background.retention.label',
     keywords: ['retention', 'days', 'log', 'хранение', 'дни', 'лог'],
   },
+  // ADR-149: восстановление после рестарта (`recovery` — отдельная runtime-секция).
+  {
+    id: 'background.recovery',
+    categoryId: 'background',
+    sectionId: 'background-recovery',
+    labelKey: 'settings.background.recovery.title',
+    keywords: [
+      'recovery',
+      'restart',
+      'crash-loop',
+      'восстановление',
+      'перезапуск',
+      'автовосстановление',
+    ],
+  },
+  {
+    id: 'background.autoResume',
+    categoryId: 'background',
+    sectionId: 'background-recovery',
+    labelKey: 'settings.background.recovery.autoResume.label',
+    keywords: ['autoresume', 'auto resume', 'resume', 'восстановление', 'возобновление'],
+  },
+  {
+    id: 'background.maxAttempts',
+    categoryId: 'background',
+    sectionId: 'background-recovery',
+    labelKey: 'settings.background.recovery.maxAttempts.label',
+    keywords: ['attempts', 'попытки', 'попыток', 'восстановление'],
+  },
+  {
+    id: 'background.crashLoop.windowMinutes',
+    categoryId: 'background',
+    sectionId: 'background-recovery',
+    labelKey: 'settings.background.recovery.windowMinutes.label',
+    keywords: ['crash-loop', 'crash loop', 'window', 'окно', 'перезапуск'],
+  },
+  {
+    id: 'background.crashLoop.maxRestarts',
+    categoryId: 'background',
+    sectionId: 'background-recovery',
+    labelKey: 'settings.background.recovery.maxRestarts.label',
+    keywords: ['crash-loop', 'restarts', 'перезапуск', 'рестарты'],
+  },
   // Управление контекстом (`context-defaults` + `context.windowPolicy`, instance-wide).
   {
     id: 'contextManagement.defaults',

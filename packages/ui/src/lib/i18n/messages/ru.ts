@@ -245,6 +245,43 @@ export const dict = {
     'Значение зафиксировано переменной окружения — измените его в окружении.',
   'settings.background.loadError': 'Не удалось загрузить настройки фоновой работы',
   'settings.background.retry': 'Повторить',
+  // ADR-149: восстановление после рестарта — runtime-секция `recovery`
+  // (`/settings/recovery`). Значения читаются при старте процесса.
+  'settings.background.recovery.title': 'Восстановление после рестарта',
+  'settings.background.recovery.description':
+    'Автовосстановление прерванных ходов и защита от crash-loop. Значения читаются при старте инстанса.',
+  'settings.background.recovery.autoResume.label': 'Автовосстановление ходов',
+  'settings.background.recovery.autoResume.description':
+    'прерванный рестартом ход продолжается автоматически',
+  'settings.background.recovery.maxAttempts.label': 'Попыток восстановления',
+  'settings.background.recovery.maxAttempts.description':
+    'сколько раз один ход может быть восстановлен (целое ≥ 1)',
+  'settings.background.recovery.windowMinutes.label': 'Окно crash-loop, минут',
+  'settings.background.recovery.windowMinutes.description':
+    'за сколько минут считаются рестарты для детекта crash-loop',
+  'settings.background.recovery.maxRestarts.label': 'Рестартов в окне',
+  'settings.background.recovery.maxRestarts.description':
+    'если рестартов в окне больше предела — восстановление не запускается',
+  'settings.background.recovery.defaults':
+    'База: автовосстановление — {autoResume}, попыток — {maxAttempts}, окно — {windowMinutes} мин., рестартов — {maxRestarts}.',
+  'settings.background.recovery.restart.badge': 'после перезапуска',
+  'settings.background.recovery.restart.banner':
+    'Значения читаются один раз при старте инстанса: изменения вступят в силу только после его перезапуска (Настройки → Обслуживание → Перезапуск).',
+  'settings.background.recovery.field.invalid': 'Укажите целое число ≥ 1',
+  'settings.background.recovery.envBadge': 'задано через ENV',
+  'settings.background.recovery.envFieldBadge': 'ENV',
+  'settings.background.recovery.envBanner':
+    'Значение зафиксировано переменной окружения — из UI его не изменить.',
+  'settings.background.recovery.envFields': 'Зафиксированы через ENV: {fields}',
+  'settings.background.recovery.envLocked': 'Значение зафиксировано переменной окружения',
+  'settings.background.recovery.conflict':
+    'Значение зафиксировано переменной окружения — измените его в окружении.',
+  'settings.background.recovery.saved': 'Настройки восстановления сохранены',
+  'settings.background.recovery.saveError': 'Не удалось сохранить: {error}',
+  'settings.background.recovery.resetDone': 'Настройки восстановления сброшены к базе',
+  'settings.background.recovery.reset': 'Сбросить',
+  'settings.background.recovery.loadError': 'Не удалось загрузить настройки восстановления',
+  'settings.background.recovery.retry': 'Повторить',
   'settings.agentsLimits.description': 'Бюджет промпта саб-агента (токены). 0 — без лимита. У саб-агентов нет авто-сжатия контекста, поэтому при 0 длинный прогон может упереться в окно модели.',
   'settings.agentsLimits.field.title': 'Бюджет промпта',
   'settings.agentsLimits.field.description': 'Предохранитель объёма входного промпта саб-агента. Действует на следующие прогоны без перезапуска.',
@@ -2281,6 +2318,20 @@ export const dict = {
   'chat.subagent.stepsLoading': 'Загружаю шаги…',
   'chat.subagent.stepsFailed': 'Не удалось загрузить шаги',
   'chat.subagent.stepsRetry': 'Повторить',
+
+  // ADR-149 (остаток п.1): ручной повтор восстановления после отказа
+  // автовосстановления по бюджету. Формулировка — «Повторить восстановление»
+  // (а не «Сбросить бюджет»): сброс — внутренний эффект сервера, от человека
+  // ожидается действие «повторить попытку»; так же называется операция в API.
+  'chat.recovery.retry': 'Повторить восстановление',
+  'chat.recovery.retrying': 'Восстановление…',
+  'chat.recovery.started': 'Восстановление запущено',
+  'chat.recovery.nothingToResume': 'Восстанавливать нечего',
+  'chat.recovery.locked': 'Сессия занята — повторите после завершения хода',
+  'chat.recovery.error': 'Не удалось повторить восстановление',
+  'chat.recovery.banner.title': 'Ход остановлен: исчерпан бюджет автовосстановления',
+  'chat.recovery.banner.body': 'Попыток автовосстановления: {attempts}. Продолжить вручную?',
+  'chat.recovery.barOnlyAction': 'Автовосстановление отказано: исчерпан бюджет',
 
   'chat.streamError.generic': 'Обработка остановлена: ошибка провайдера',
   'chat.streamError.contextLength': 'Контекстное окно модели превышено. Начните новую сессию или сократите историю',

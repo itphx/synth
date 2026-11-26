@@ -28,6 +28,8 @@ import {
   useContextWindowWarning,
 } from '@/hooks/useContextWindowUsage'
 import { SubagentResumeBar, type SubagentSessionError } from './SubagentResumeBar'
+import { RecoveryRetryButton, useRecoveryRetry } from './recoveryRetry'
+import { Icon } from '../icon/Icon'
 import { useBackgroundHotkey } from './useBackgroundHotkey'
 import type { CenterTab } from '@/stores/useUIStore'
 import { useUIStore } from '@/stores/useUIStore'
@@ -176,6 +178,28 @@ export function ChatTab({ tab }: ChatTabProps) {
   // стор сессий: новых запросов нет.
   const currentTurnKey = useSessionsStore((s) =>
     turnKey(s.sessions.find((x) => x.id === sessionId)?.status?.last_turn ?? null),
+  )
+  /**
+   * ADR-149 (остаток п.1): автовосстановление хода **запрещено бюджетом**
+   * (`status.recovery_exhausted` DTO). Источник — уже загруженный стор сессий
+   * (поле аддитивное: списки и деталь его отдают, старый бэкенд — нет).
+   * Отдельного запроса не делаем.
+   */
+  const recoveryExhausted = useSessionsStore((s) =>
+    s.sessions.find((x) => x.id === sessionId)?.status?.recovery_exhausted === true,
+  )
+  /** Сколько попыток автовосстановления израсходовано (`status.recovery.attempts`). */
+  const recoveryAttempts = useSessionsStore((s) =>
+    s.sessions.find((x) => x.id === sessionId)?.status?.recovery?.attempts ?? 0,
+  )
+  /**
+   * Серверная активность сессии (`activity.type`): `busy`/`retry` — ход идёт
+   * даже когда локального живого стрима уже нет (длинный инструмент, догон).
+   * Нужна для решения «показывать ли действие восстановления»: занятая сессия
+   * на повтор отвечает `409 LOCKED`.
+   */
+  const sessionActivity = useSessionsStore((s) =>
+    s.sessions.find((x) => x.id === sessionId)?.activity?.type ?? null,
   )
   // Пагинация истории: есть ли сообщения старше загруженной страницы
   // (кнопка «Загрузить старые» над лентой).
@@ -472,6 +496,55 @@ export function ChatTab({ tab }: ChatTabProps) {
       notify({ text: t('chat.error.loadOlder'), type: 'error', category: 'error', sessionId })
     }
   }, [sessionId, notify, t])
+
+  /**
+   * Перечитать состояние сессии и последнюю страницу истории — штатный путь
+   * после серверных действий, меняющих ход (ADR-149: ручной повтор
+   * восстановления). Сбрасывать флаг бюджета и живой ход оптимистично нельзя:
+   * источник истины — сервер (`status.recovery`/`recovery_exhausted`,
+   * `activity`), поэтому после `202` читаем сессию и историю заново.
+   *
+   * Ошибки тихие: тост об успехе уже показан, а состояние догонит событие
+   * шины (`session.updated`/`message.*`).
+   */
+  const reloadSessionState = useCallback(async () => {
+    try {
+      const [page, session] = await Promise.all([
+        synthApi.getSessionMessages(sessionId, { limit: MESSAGES_PAGE_LIMIT }),
+        synthApi.getSession(sessionId),
+      ])
+      applyHistoryPage(sessionId, page)
+      useSessionsStore.getState().upsertSession(session)
+      restoreLiveTurnFromSession(sessionId, session)
+    } catch {
+      // Сервер/сеть недоступны — остаёмся на текущем состоянии.
+    }
+  }, [sessionId])
+
+  /**
+   * ADR-149: ручной повтор восстановления. Один обработчик ответов на обе
+   * плашки: основную (ниже) и дочернюю (`SubagentResumeBar` — тем же хуком
+   * внутри неё, с `reloadSessionState` в качестве продолжения).
+   */
+  const recovery = useRecoveryRetry(sessionId, reloadSessionState)
+
+  /**
+   * Ход идёт: живой стрим в клиенте **или** серверная активность `busy`/`retry`.
+   * Пока ход идёт, действие восстановления не показывается — сессия занята
+   * (сервер ответил бы `409 LOCKED`).
+   */
+  const turnRunning = hasActiveStream || sessionActivity === 'busy' || sessionActivity === 'retry'
+  /**
+   * Плашка основной сессии «ход остановлен: исчерпан бюджет
+   * автовосстановления» (ADR-149). Только основная сессия (у дочерней — своя
+   * плашка `SubagentResumeBar`), только вне хода, только пока сессия доступна.
+   *
+   * Тон — предупреждение, а не ошибка: это ограничитель, а не сбой (как у
+   * причин-ограничителей в `lib/stopReason.ts`). Факт остановки показывает
+   * durable-запись `execution_stopped` в ленте — плашка только действие, текст
+   * причины здесь не дублируется.
+   */
+  const showRecoveryBanner = !isSubagent && !isReadOnly && recoveryExhausted && !turnRunning
 
   const handleFork = useCallback(
     async (msg: MessageData) => {
@@ -948,7 +1021,7 @@ export function ChatTab({ tab }: ChatTabProps) {
             только между фактическими элементами), поэтому пустые отступы не
             рисуются.
           */}
-          {(isSubagent || (!inputExpanded && !!finalError)) && (
+          {(isSubagent || (!inputExpanded && !!finalError) || showRecoveryBanner) && (
             <div
               data-testid="chat-composer-zone"
               className="flex shrink-0 flex-col gap-2"
@@ -962,12 +1035,38 @@ export function ChatTab({ tab }: ChatTabProps) {
                 />
               )}
 
+              {showRecoveryBanner && (
+                <div
+                  data-testid="chat-recovery-banner"
+                  className="shrink-0 mx-auto w-4/5 rounded-lg border border-status-warning/20 bg-status-warning/5"
+                >
+                  <div className="flex items-center gap-2 px-3 py-1.5">
+                    <Icon
+                      name="information"
+                      className="size-3.5 shrink-0 text-status-warning"
+                    />
+                    <span className="min-w-0 flex-1 text-xs text-status-warning">
+                      {t('chat.recovery.banner.title')}
+                      <span className="block text-[0.625rem] text-muted-foreground">
+                        {t('chat.recovery.banner.body', { attempts: String(recoveryAttempts) })}
+                      </span>
+                    </span>
+                    <RecoveryRetryButton
+                      recovery={recovery}
+                      className="bg-status-warning/15 text-status-warning hover:bg-status-warning/25"
+                    />
+                  </div>
+                </div>
+              )}
+
               {isSubagent && (
                 <SubagentResumeBar
                   sessionId={sessionId}
                   lastError={lastSessionError}
                   onResume={handleResumeSubagent}
                   onStop={handleStopSubagentResume}
+                  recoveryExhausted={recoveryExhausted}
+                  onRecoveryStarted={() => void reloadSessionState()}
                 />
               )}
             </div>

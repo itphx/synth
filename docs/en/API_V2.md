@@ -2,6 +2,12 @@
 
 > 🌐 **English** · [Russian](../API_V2.md)
 
+> ⚠️ RU-версия обновлена 2026-11-26 (ADR-149, остаток): **перевод отстаёт** — в EN-файле нет
+> строк `GET/PUT/DELETE /api/v2/settings/recovery` (runtime-бюджет автовосстановления:
+> `autoResume`/`maxAttempts`/`crashLoop.*`, приоритет env > runtime > config > default,
+> `restartRequired:true`, `400 VALIDATION_ERROR`, `409 ENV_LOCKED` по полю, аудит `scope:'recovery'`)
+> и полей DTO `status.recovery`/`status.recovery_exhausted`.
+
 > ⚠️ RU-версия обновлена 2026-11-20; **перевод отстаёт** — в EN-файле нет строк
 > `GET/PUT/DELETE /api/v2/settings/audit` (настройки журнала решений по подтверждениям прав:
 > `permission.mode`/`permission.retentionDays`, приоритет env > runtime > default,

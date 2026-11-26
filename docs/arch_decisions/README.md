@@ -79,6 +79,7 @@
 | ADR-145 | Фоновая работа — таймаут, вывод и контракт detach | ✅ Реализовано | [adr-145-background-timeout-output-detach.md](./adr-145-background-timeout-output-detach.md) |
 | ADR-146 | Фильтрация контента инструментов — единый слой, правила в промпте и advisory-скан MCP | ✅ Реализовано | [adr-146-tool-content-filtering.md](./adr-146-tool-content-filtering.md) |
 | ADR-147 | LLM-шлюз включён по умолчанию во всех профилях | ✅ Реализовано | [adr-147-llm-gateway-default-on.md](./adr-147-llm-gateway-default-on.md) |
+| ADR-149 | Управление сабагентом на ходу и автовосстановление прерванных прогонов | ✅ Реализовано | [adr-149-subagent-control-auto-recovery.md](./adr-149-subagent-control-auto-recovery.md) |
 | ADR-150 | Причина остановки хода — durable запись `execution_stopped` в истории | ✅ Реализовано | [adr-150-stop-reason-history.md](./adr-150-stop-reason-history.md) |
 | ADR-151 | Vault — секреты инстанса и проекта вместо «OAuth-хранилища»; OAuth — частный случай | ✅ Реализовано | [adr-151-vault-secrets-layer.md](./adr-151-vault-secrets-layer.md) |
 | ADR-152 | MCP-серверы — проектный скоуп и изоляция записей реестра | ✅ Реализовано | [adr-152-mcp-project-scope-isolation.md](./adr-152-mcp-project-scope-isolation.md) |
@@ -115,7 +116,6 @@
 | ADR-137 | Изоляция исполнителя — non-root, сеть и файловая система | ⚠️ Частично | [adr-137-executor-isolation.md](./adr-137-executor-isolation.md) |
 | ADR-138 | Контур исполнения плагинных инструментов — capability → пул, `ctx.runtime` | ⚠️ Частично | [adr-138-plugin-execution-contour.md](./adr-138-plugin-execution-contour.md) |
 | ADR-148 | Хранение истории сессии — постранично вместо единого документа | ⚠️ Частично | [adr-148-history-storage-page.md](./adr-148-history-storage-page.md) |
-| ADR-149 | Управление сабагентом на ходу и автовосстановление прерванных прогонов | ⚠️ Частично | [adr-149-subagent-control-auto-recovery.md](./adr-149-subagent-control-auto-recovery.md) |
 
 ## Предложения
 
@@ -205,5 +205,5 @@
 
 ---
 
-Всего документов: 132 (Решения: 70, Частично: 29, Предложения: 21, Vision: 7, Icebox: 1, Legacy: 4).
+Всего документов: 132 (Решения: 71, Частично: 28, Предложения: 21, Vision: 7, Icebox: 1, Legacy: 4).
 Удалено: 33 (принятые и поглощённые предложения; связь — в таблице «Принятые и поглощённые (файлы удалены)»).

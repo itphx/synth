@@ -25,6 +25,7 @@ import type {
   LlmGatewayRuntimeSettings,
   MetricsRuntimeSettings,
   PluginsRuntimeSettings,
+  RecoveryRuntimeSettings,
   RuntimeSettings,
   SecurityRuntimeSettings,
   AttachmentsRuntimeSettings,
@@ -153,6 +154,17 @@ export interface SettingsRepository {
   getBackground(): Promise<Partial<BackgroundRuntimeSettings>>;
   setBackground(config: Partial<BackgroundRuntimeSettings>): Promise<void>;
   clearBackground(): Promise<void>;
+
+  /**
+   * ADR-149 (остаток п.2): runtime-патч секции `recovery` (бюджет
+   * автовосстановления прерванных ходов: мастер-выключатель, попытки на ход,
+   * детект crash-loop). Частичный набор полей (в т.ч. вложенный `crashLoop`);
+   * пустой объект — «не задано». Применяется при **следующем** старте
+   * процесса (бюджет читается один раз в boot-контуре) — `restartRequired: true`.
+   */
+  getRecovery(): Promise<Partial<RecoveryRuntimeSettings>>;
+  setRecovery(config: Partial<RecoveryRuntimeSettings>): Promise<void>;
+  clearRecovery(): Promise<void>;
 
   /**
    * Журнал решений по подтверждениям прав (`audit.permission`): режим

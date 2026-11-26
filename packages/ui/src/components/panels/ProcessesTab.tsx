@@ -21,6 +21,7 @@ import { PanelTab } from './PanelTab'
 import { PanelSectionEmpty, PanelSectionHeader } from './PanelSection'
 import { TerminalsSection } from './TerminalsSection'
 import { BlockingRunCard } from './BlockingRunCard'
+import { useRecoveryRetry } from '@/components/chat/recoveryRetry'
 
 /**
  * Вкладка «Процессы» правой панели — единый реестр фоновой работы:
@@ -154,6 +155,22 @@ export const ProcessesTab: React.FC = () => {
   const sessionProjects = useMemo(() => {
     const map = new Map<string, string | null>()
     for (const session of sessions) map.set(session.id, session.project_id ?? null)
+    return map
+  }, [sessions])
+
+  /**
+   * ADR-149: у каких сессий **исчерпан бюджет** автовосстановления
+   * (`status.recovery_exhausted`). Источник — уже загруженный список сессий
+   * (поле аддитивное), поэтому карточка прогона решает про кнопку без
+   * дополнительных запросов. Сессии нет в списке (не догружена страница,
+   * удалённый мир, старый бэкенд) — кнопки нет: fail-closed, лишний трафик
+   * на каждую карточку не нужен.
+   */
+  const recoveryExhaustedBySession = useMemo(() => {
+    const map = new Map<string, boolean>()
+    for (const session of sessions) {
+      if (session.status?.recovery_exhausted === true) map.set(session.id, true)
+    }
     return map
   }, [sessions])
 
@@ -700,6 +717,11 @@ export const ProcessesTab: React.FC = () => {
                   sessionName={sessionNames.get(run.sessionId) ?? run.sessionId}
                   onOpenSession={() => handleOpenSession(run)}
                   onResume={run.status === 'orphaned' && run.childSessionId ? () => void handleResumeLost(run) : undefined}
+                  recoveryExhausted={
+                    run.childSessionId != null
+                    && recoveryExhaustedBySession.get(run.childSessionId) === true
+                  }
+                  onRecoveryStarted={() => void loadScope()}
                   onStop={() => void handleStop(run)}
                   onRerun={(script) => void handleRerunScript(run, script)}
                   onRemove={() => void handleRemove(run)}
@@ -728,6 +750,13 @@ interface RunCardProps {
   onOpenSession?: () => void
   /** Продолжить потерянный прогон саб-агента (`status='orphaned'`). */
   onResume?: () => void
+  /**
+   * ADR-149: у дочерней сессии прогона исчерпан бюджет автовосстановления —
+   * показать «Повторить восстановление» (ручной сброс бюджета).
+   */
+  recoveryExhausted?: boolean
+  /** Перечитать реестр после запуска ручного восстановления. */
+  onRecoveryStarted?: () => void
   /** Остановить прогон. */
   onStop: () => void
   /** Запустить скрипт снова. */
@@ -748,11 +777,17 @@ function RunCard({
   onOutput,
   onOpenSession,
   onResume,
+  recoveryExhausted = false,
+  onRecoveryStarted,
   onStop,
   onRerun,
   onRemove,
 }: RunCardProps) {
   const { t, locale } = useI18n()
+  // ADR-149: ручной повтор восстановления дочерней сессии прогона. Хук — на
+  // карточку (своя сессия и своё состояние загрузки); запрос уходит только
+  // по клику — карточка без `recoveryExhausted` его не делает.
+  const recovery = useRecoveryRetry(run.childSessionId ?? '', onRecoveryStarted)
   const isRunning = run.status === 'running'
   const script = scriptName(run)
   const uptimeMs = runUptimeMs(run, now)
@@ -868,6 +903,19 @@ function RunCard({
             data-testid={`processes-resume-${run.id}`}
           >
             <Icon name="refresh" className="size-4" />
+          </Button>
+        )}
+        {recoveryExhausted && run.childSessionId && (
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => void recovery.retry()}
+            disabled={busy || recovery.retrying}
+            title={t('chat.recovery.retry')}
+            aria-label={t('chat.recovery.retry')}
+            data-testid={`processes-recovery-retry-${run.id}`}
+          >
+            <Icon name="play" className="size-4" />
           </Button>
         )}
         {run.kind === 'process' && onOutput && (

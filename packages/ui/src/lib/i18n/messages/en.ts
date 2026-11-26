@@ -249,6 +249,43 @@ export const dict = {
     'The value is fixed by an environment variable — change it in the environment.',
   'settings.background.loadError': 'Could not load background work settings',
   'settings.background.retry': 'Retry',
+  // ADR-149: recovery after restart — runtime section `recovery`
+  // (`/settings/recovery`). Values are read at process start.
+  'settings.background.recovery.title': 'Recovery after restart',
+  'settings.background.recovery.description':
+    'Automatic recovery of interrupted turns and crash-loop protection. Values are read at instance start.',
+  'settings.background.recovery.autoResume.label': 'Automatic turn recovery',
+  'settings.background.recovery.autoResume.description':
+    'a turn interrupted by a restart continues automatically',
+  'settings.background.recovery.maxAttempts.label': 'Recovery attempts',
+  'settings.background.recovery.maxAttempts.description':
+    'how many times one turn can be recovered (integer ≥ 1)',
+  'settings.background.recovery.windowMinutes.label': 'Crash-loop window, minutes',
+  'settings.background.recovery.windowMinutes.description':
+    'how many minutes back restarts are counted for crash-loop detection',
+  'settings.background.recovery.maxRestarts.label': 'Restarts per window',
+  'settings.background.recovery.maxRestarts.description':
+    'more restarts in the window than this limit — recovery does not start',
+  'settings.background.recovery.defaults':
+    'Defaults: auto resume — {autoResume}, attempts — {maxAttempts}, window — {windowMinutes} min, restarts — {maxRestarts}.',
+  'settings.background.recovery.restart.badge': 'after restart',
+  'settings.background.recovery.restart.banner':
+    'Values are read once at instance start: changes take effect only after it is restarted (Settings → Maintenance → Restart).',
+  'settings.background.recovery.field.invalid': 'Enter an integer ≥ 1',
+  'settings.background.recovery.envBadge': 'set via ENV',
+  'settings.background.recovery.envFieldBadge': 'ENV',
+  'settings.background.recovery.envBanner':
+    'The value is fixed by an environment variable — it cannot be changed from the UI.',
+  'settings.background.recovery.envFields': 'Fixed via ENV: {fields}',
+  'settings.background.recovery.envLocked': 'The value is fixed by an environment variable',
+  'settings.background.recovery.conflict':
+    'The value is fixed by an environment variable — change it in the environment.',
+  'settings.background.recovery.saved': 'Recovery settings saved',
+  'settings.background.recovery.saveError': 'Could not save: {error}',
+  'settings.background.recovery.resetDone': 'Recovery settings reset to defaults',
+  'settings.background.recovery.reset': 'Reset',
+  'settings.background.recovery.loadError': 'Could not load recovery settings',
+  'settings.background.recovery.retry': 'Retry',
   'settings.agentsLimits.description': 'Subagent prompt budget (tokens). 0 means no limit. Subagents have no automatic context compaction, so with 0 a long run may hit the model window.',
   'settings.agentsLimits.field.title': 'Prompt budget',
   'settings.agentsLimits.field.description': 'Safeguard for the subagent input prompt size. Applies to subsequent runs without restart.',
@@ -2296,6 +2333,17 @@ export const dict = {
   'chat.subagent.stepsLoading': 'Loading steps…',
   'chat.subagent.stepsFailed': 'Failed to load steps',
   'chat.subagent.stepsRetry': 'Retry',
+
+  // ADR-149: manual recovery retry after the auto-recovery budget gave up.
+  'chat.recovery.retry': 'Retry recovery',
+  'chat.recovery.retrying': 'Recovering…',
+  'chat.recovery.started': 'Recovery started',
+  'chat.recovery.nothingToResume': 'Nothing to resume',
+  'chat.recovery.locked': 'Session is busy — try again after the turn finishes',
+  'chat.recovery.error': 'Failed to retry recovery',
+  'chat.recovery.banner.title': 'Turn stopped: the auto-recovery budget is exhausted',
+  'chat.recovery.banner.body': 'Automatic recovery attempts: {attempts}. Continue manually?',
+  'chat.recovery.barOnlyAction': 'Auto-recovery refused: the budget is exhausted',
 
   'chat.streamError.generic': 'Processing stopped: provider error',
   'chat.streamError.contextLength': 'Model context window exceeded. Start a new session or shorten the history',

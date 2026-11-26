@@ -235,7 +235,9 @@ import {
   // ADR-149: бюджет автовосстановления + планировщик boot-восстановления.
   recordRecoveryAttempt,
   planBootRecovery,
-  resolveRecoveryBudget,
+  resolveRecoveryBudgetFrom,
+  // ADR-149: тот же бюджет — для сводок в событиях `session.updated`.
+  setSummaryRecoveryBudget,
   // ADR-150: durable-запись причины остановки хода (след отказа по бюджету).
   appendStopRecord,
 } from '@itphx/synth-core';
@@ -920,8 +922,19 @@ export async function createBackendDeps(
   // В деградации хранилище read-only — ничего не пишем и не запускаем.
   //
   // ADR-149: автовосстановление — **под бюджетом** (попытки на ход +
-  // детект crash-loop). Секция `recovery` конфига (`shared/config/types.ts`).
-  const recoveryBudget = resolveRecoveryBudget(config.synth);
+  // детект crash-loop). Бюджет собирается из **всех** слоёв: env > runtime
+  // (`settings.json`/PG, `PUT /api/v2/settings/recovery`) > `config.yaml`
+  // `recovery.*` > дефолт схемы (инвариант 10). Читается **один раз** при
+  // старте — runtime-значение вступает в силу со следующего рестарта
+  // (`restartRequired: true` в API, инвариант 24).
+  const recoveryBudget = resolveRecoveryBudgetFrom({
+    config: config.synth,
+    runtime: await settingsStore.getRecovery(),
+    env: process.env,
+  });
+  // ADR-149: тот же бюджет — для **сводок** в событиях `session.updated`
+  // (UI мержит событие поверх записи сессии и иначе теряет плашку повтора).
+  setSummaryRecoveryBudget(recoveryBudget);
   /**
    * Отказ по бюджету автовосстановления: след в истории (ADR-150) —
    * durable-запись `execution_stopped` с причиной `orphaned`. Запись
@@ -3102,6 +3115,9 @@ export async function createBackendDeps(
     // Этап 1 roadmap 0.13 (блок 4): живое состояние секции `background`
     // (сервисы/прунеры/оркестратор + админ-API `/settings/background`).
     backgroundSettings,
+    // ADR-149: собранный бюджет автовосстановления (env > runtime > config >
+    // дефолт) — boot-план и производное поле DTO `status.recovery_exhausted`.
+    recoveryBudget,
     // Журнал решений по подтверждениям прав: живое состояние секции `audit`
     // (режим + retention) и шов записи — для мутаций правил вне хода.
     auditSettings,

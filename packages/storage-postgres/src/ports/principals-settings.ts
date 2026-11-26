@@ -57,6 +57,9 @@ const SECTION_KEYS = [
   'terminal',
   // Этап 1 roadmap 0.13 (блок 4): runtime-патч секции `background`.
   'background',
+  // ADR-149 (остаток п.2): runtime-патч секции `recovery` (бюджет
+  // автовосстановления прерванных ходов).
+  'recovery',
   // Журнал решений по подтверждениям прав (`audit.permission`).
   'audit',
   // Правила подтверждений по умолчанию (`permission.rules`).
@@ -396,6 +399,19 @@ export function createPrincipalSettingsPort(conn: PostgresConnection): SettingsP
     },
     async clearBackground(): Promise<void> {
       await deleteSetting(conn, 'background');
+    },
+
+    // ADR-149: runtime-патч секции `recovery` (бюджет автовосстановления
+    // прерванных ходов). Хранится тем же JSON-документом настроек — отдельной
+    // миграции не требуется.
+    async getRecovery(): Promise<RuntimeSettingsValue<'recovery'>> {
+      return (await readSetting<RuntimeSettingsValue<'recovery'>>(conn, 'recovery')) ?? {};
+    },
+    async setRecovery(config: RuntimeSettingsValue<'recovery'>): Promise<void> {
+      await writeSetting(conn, 'recovery', config);
+    },
+    async clearRecovery(): Promise<void> {
+      await deleteSetting(conn, 'recovery');
     },
 
     async getContextWindowPolicy(): Promise<RuntimeSettingsValue<'contextWindowPolicy'> | undefined> {

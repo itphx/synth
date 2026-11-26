@@ -5,6 +5,7 @@ import { useRetryCountdown } from './RetryStatus'
 import { useChatStore, type SubagentRetryState } from '@/stores/chatStore'
 import { isRecoverableErrorType } from '@/lib/streamErrors'
 import { stopReasonInfo, type StopSeverity } from '@/lib/stopReason'
+import { RecoveryRetryButton, useRecoveryRetry } from './recoveryRetry'
 
 /** Ошибка дочерней сессии (последнее сообщение с role=error / metadata.error). */
 export interface SubagentSessionError {
@@ -27,6 +28,20 @@ interface SubagentResumeBarProps {
   lastError: SubagentSessionError | null
   onResume: () => void
   onStop: () => void
+  /**
+   * ADR-149: автовосстановление **запрещено бюджетом**
+   * (`status.recovery_exhausted` DTO сессии). При `true` в плашке появляется
+   * второе действие — ручной повтор (`POST /sessions/:id/recovery/retry`),
+   * и плашка показывается даже у причин без `resumable` (`restart`/
+   * `orphaned`): именно у них отказ по бюджету и оставляет человека без
+   * действия, хотя ход можно продолжить.
+   *
+   * `false`/отсутствие (старый бэкенд) — поведение прежнее: только
+   * «Продолжить» у recoverable-причин.
+   */
+  recoveryExhausted?: boolean
+  /** Перечитать сессию/историю после запуска ручного восстановления. */
+  onRecoveryStarted?: () => void
 }
 
 /**
@@ -78,12 +93,27 @@ const TONES: Record<StopSeverity, { box: string; text: string; icon: IconName; b
  *     (legacy-запись скрыта), поэтому текст остаётся здесь, а кнопка — по
  *     recoverable-типу ошибки.
  *  5. Нечего показывать → null.
+ *
+ * ADR-149 (остаток п.1): при `recoveryExhausted` (автовосстановление отказано
+ * бюджетом) плашка не скрывается правилами 3–4, а получает второе действие —
+ * «Повторить восстановление» (ручной сброс бюджета + запуск восстановления).
+ * Это не дубль «Продолжить»: «Продолжить» — служебный resume прогона, а
+ * повтор доступен и там, где `resumable` выключен (`restart`/`orphaned`).
  */
-export function SubagentResumeBar({ sessionId, lastError, onResume, onStop }: SubagentResumeBarProps) {
+export function SubagentResumeBar({
+  sessionId,
+  lastError,
+  onResume,
+  onStop,
+  recoveryExhausted = false,
+  onRecoveryStarted,
+}: SubagentResumeBarProps) {
   const { t } = useI18n()
   const resuming = useChatStore((s) => s.subagentResumingBySession[sessionId] || null)
   const retry: SubagentRetryState | null = useChatStore((s) => s.subagentRetryBySession[sessionId] || null)
   const secondsLeft = useRetryCountdown(retry?.retryInMs ?? 5000)
+  // Хук вызывается безусловно (правила хуков): запрос уходит только по клику.
+  const recovery = useRecoveryRetry(sessionId, onRecoveryStarted)
 
   if (resuming) {
     return (
@@ -113,7 +143,25 @@ export function SubagentResumeBar({ sessionId, lastError, onResume, onStop }: Su
     )
   }
 
-  if (!lastError) return null
+  // Нет причины, но бюджет исчерпан — плашка-действие: без неё человек не
+  // узнает, что автовосстановление отказано, и не сможет продолжить работу.
+  if (!lastError) {
+    if (!recoveryExhausted) return null
+    return (
+      <div
+        className={cn('shrink-0 mx-auto w-4/5 rounded-lg border', TONES.warning.box)}
+        data-testid="subagent-recovery-bar"
+      >
+        <div className="flex items-center gap-2 px-3 py-1.5">
+          <Icon name={TONES.warning.icon} className={cn('size-3.5 shrink-0', TONES.warning.text)} />
+          <span className={cn('text-xs flex-1 min-w-0', TONES.warning.text)}>
+            {t('chat.recovery.barOnlyAction')}
+          </span>
+          <RecoveryRetryButton recovery={recovery} className={TONES.warning.button} />
+        </div>
+      </div>
+    )
+  }
 
   const stopReason = lastError.stopReason
   // Durable-запись остановки: тон и решение о продолжении — из таблицы причин;
@@ -122,9 +170,17 @@ export function SubagentResumeBar({ sessionId, lastError, onResume, onStop }: Su
   const tone = TONES[info?.severity ?? 'error']
   // У причин без продолжения (лимиты шагов/контекста/вывода, рестарт, отказ,
   // потеря прогона, остановка человеком) действия нет — плашку не рисуем:
-  // причина и так видна служебным блоком в ленте.
-  if (info && !info.resumable) return null
+  // причина и так видна служебным блоком в ленте. Исключение — исчерпанный
+  // бюджет автовосстановления (ADR-149): ручной повтор доступен и здесь.
+  if (info && !info.resumable && !recoveryExhausted) return null
   const recoverable = info ? info.resumable : isRecoverableErrorType(lastError.errorType)
+  /**
+   * Единственное действие плашки — ручной повтор восстановления: причина хода
+   * продолжения не даёт (`restart`/`orphaned`/лимиты), но бюджет
+   * автовосстановления исчерпан. Тогда «Продолжить» нет, а вместо пустого
+   * места человеку нужна подпись, что именно произошло (ADR-149).
+   */
+  const recoveryOnly = !recoverable && recoveryExhausted
   const attemptsLabel = lastError.attempts != null
     ? t('chat.subagent.errorAttempts', {
         attempts: String(lastError.attempts),
@@ -139,9 +195,15 @@ export function SubagentResumeBar({ sessionId, lastError, onResume, onStop }: Su
         {info
           // Плашка durable-записи — только действие: причина уже в ленте,
           // остаётся длительность попыток мелким шрифтом (может отсутствовать).
-          ? (attemptsLabel && (
-              <span className="min-w-0 flex-1 text-[0.625rem] text-muted-foreground">{attemptsLabel}</span>
-            ))
+          ? (recoveryOnly
+              ? (
+                  <span className={cn('text-xs flex-1 min-w-0', tone.text)}>
+                    {t('chat.recovery.barOnlyAction')}
+                  </span>
+                )
+              : (attemptsLabel && (
+                  <span className="min-w-0 flex-1 text-[0.625rem] text-muted-foreground">{attemptsLabel}</span>
+                )))
           : (
             <span className={cn('text-xs flex-1 min-w-0', tone.text)}>
               {t('chat.subagent.errorStopped')}
@@ -150,7 +212,7 @@ export function SubagentResumeBar({ sessionId, lastError, onResume, onStop }: Su
               )}
             </span>
           )}
-        {info && !attemptsLabel && <span className="flex-1" />}
+        {info && !recoveryOnly && !attemptsLabel && <span className="flex-1" />}
         {recoverable && (
           <button
             onClick={onResume}
@@ -161,6 +223,9 @@ export function SubagentResumeBar({ sessionId, lastError, onResume, onStop }: Su
           >
             {t('chat.subagent.resume')}
           </button>
+        )}
+        {recoveryExhausted && (
+          <RecoveryRetryButton recovery={recovery} className={tone.button} />
         )}
       </div>
     </div>

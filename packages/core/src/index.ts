@@ -48,6 +48,7 @@ export {
   planBootRecovery,
   isChildSession,
   resolveRecoveryBudget,
+  resolveRecoveryBudgetFrom,
   DEFAULT_RECOVERY_BUDGET,
 } from './sessions/recovery-boot.js';
 export type { BootRecoveryPlan, BootRecoverySession } from './sessions/recovery-boot.js';
@@ -2790,6 +2791,19 @@ export type {
   ResolvedBackgroundConfig,
   LiveBackgroundSettings,
 } from './storage/runtime-settings.js';
+// ADR-149 (остаток п.2): runtime-секция `recovery` (бюджет автовосстановления).
+export {
+  resolveRecoverySettings,
+  RECOVERY_SETTINGS_FIELDS,
+  DEFAULT_RECOVERY_CONFIG,
+} from './storage/runtime-settings.js';
+export type {
+  RecoveryRuntimeSettings,
+  RecoverySettingsField,
+  RecoverySettingsSource,
+  RecoveryBudgetSettings,
+  ResolvedRecoverySettings,
+} from './storage/runtime-settings.js';
 export type {
   LiveSshMode,
   ResolvedSshMode,
@@ -3275,6 +3289,15 @@ export type {
   BackgroundSettingsMessages,
   BackgroundSettingsView,
 } from './server/routes/settings-background.js';
+// ADR-149 (остаток п.2): настройки секции `recovery` (бюджет автовосстановления
+// прерванных ходов) — `/api/v2/settings/recovery`.
+export { createRecoverySettingsRoutes } from './server/routes/settings-recovery.js';
+export type {
+  RecoverySettingsDeps,
+  RecoverySettingsOptions,
+  RecoverySettingsMessages,
+  RecoverySettingsView,
+} from './server/routes/settings-recovery.js';
 // Журнал решений по подтверждениям прав: настройки секции `audit`
 // (`mode`/`retentionDays`) — `/api/v2/settings/audit`.
 export { createAuditSettingsRoutes } from './server/routes/settings-audit.js';
@@ -3622,6 +3645,9 @@ export {
   serializeSession,
   // Сводка без истории — для событий `session.updated` (см. `serialize.ts`).
   SUMMARY_SERIALIZE_OPTS,
+  // ADR-149: бюджет автовосстановления для сводок (boot-контур задаёт один раз).
+  setSummaryRecoveryBudget,
+  getSummaryRecoveryBudget,
   serializeMessage,
   serializeProject,
   serializeProjectArchive,

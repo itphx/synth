@@ -60,6 +60,7 @@ import { publishQueueState, queueCounts } from '../../queue/processor.js';
 // ADR-149: бюджет автовосстановления прерванных ходов (сброс — ручной
 // повтор через `POST /:id/recovery/retry`).
 import { resetRecoveryState } from '../../sessions/recovery.js';
+import type { RecoveryBudgetConfig } from '../../sessions/recovery.js';
 import type { MemoryFactRepository } from '../../storage/ports/memory-fact-repository.js';
 import type { MemoryIndexRepository } from '../../storage/ports/memory-index-repository.js';
 // Этап 1 roadmap 0.13 (блок 3): «вопрос пользователю» (`ask_user`).
@@ -324,6 +325,15 @@ export interface SessionRoutesDeps {
    * прежним путём (под локом, без проверки привязанного состояния).
    */
   moveService?: SessionMoveService;
+  /**
+   * ADR-149: бюджет автовосстановления прерванных ходов (env > runtime >
+   * config > дефолт), собранный boot-контуром (`resolveRecoveryBudgetFrom`).
+   *
+   * Нужен только для производного поля DTO `status.recovery_exhausted`:
+   * «исчерпан» — по тому же `evaluateRecovery`, что и в boot-плане (единый
+   * источник истины). Не задан (герметичные тесты/частичный мок) — флаг `false`.
+   */
+  recoveryBudget?: RecoveryBudgetConfig;
   /**
    * ADR-115: вложения сообщений — blob-хранилище, учёт ссылок и лимиты
    * (`POST /:id/attachments`, `GET /:id/attachments/:partId`,
@@ -1769,6 +1779,9 @@ export function createSessionRoutes(
     return serializeSession(session, {
       agentRegistry,
       redactSecrets: !canReveal,
+      // ADR-149: `status.recovery` + `status.recovery_exhausted` — из
+      // метаданных сессии и бюджета (история не читается).
+      ...(deps.recoveryBudget ? { recoveryBudget: deps.recoveryBudget } : {}),
       ...serializeOpts,
     });
   };

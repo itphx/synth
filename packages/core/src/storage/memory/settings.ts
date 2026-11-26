@@ -45,6 +45,7 @@ import type {
   LlmGatewayRuntimeSettings,
   MetricsRuntimeSettings,
   PluginsRuntimeSettings,
+  RecoveryRuntimeSettings,
   RuntimeSettings,
   SecurityRuntimeSettings,
   AttachmentsRuntimeSettings,
@@ -355,6 +356,19 @@ export class MemorySettingsRepository implements SettingsRepository {
 
   async clearBackground(): Promise<void> {
     this._clear('background');
+  }
+
+  /** ADR-149: runtime-патч бюджета автовосстановления (`recovery`). */
+  async getRecovery(): Promise<Partial<RecoveryRuntimeSettings>> {
+    return structuredClone(this._settings.recovery ?? {});
+  }
+
+  async setRecovery(config: Partial<RecoveryRuntimeSettings>): Promise<void> {
+    this._patch({ recovery: structuredClone(config) });
+  }
+
+  async clearRecovery(): Promise<void> {
+    this._clear('recovery');
   }
 
   async getAudit(): Promise<Partial<AuditRuntimeSettings>> {

@@ -66,6 +66,8 @@ import type { ScriptService, CommandAuditLog } from '@itphx/synth-core';
 // Журнал решений по подтверждениям прав (`scope:'permission'`): снятие
 // сессионного allow-правила пишется `action:'revoke'` (core-фабрика).
 import type { SecurityAuditRepository } from '@itphx/synth-core';
+// ADR-149: бюджет автовосстановления — DTO `status.recovery_exhausted`.
+import type { RecoveryBudgetConfig } from '@itphx/synth-core';
 import type { PermissionConfig } from '@itphx/synth-shared';
 import { createProjectAccess } from './projects.js';
 
@@ -240,6 +242,13 @@ export function createSessionRoutes(
    * в core-фабрике (`PATCH /:id { settings.permission }`) пишет `revoke`.
    */
   securityAudit?: SecurityAuditRepository,
+  /**
+   * ADR-149: бюджет автовосстановления прерванных ходов (env > runtime >
+   * config > дефолт), собранный boot-контуром (`resolveRecoveryBudgetFrom`).
+   * Прокидывается в core-фабрику — производное поле DTO
+   * `status.recovery_exhausted` (тот же `evaluateRecovery`, что в boot-плане).
+   */
+  recoveryBudget?: RecoveryBudgetConfig,
 ): Hono {
   const app = new Hono();
   const agentRegistry = orchestrator.agentRegistry;
@@ -987,7 +996,7 @@ export function createSessionRoutes(
   // ADMIN|AUDITOR соответственно) — порядок регистрации оставляет её в силе.
   app.route('/', createCoreSessionRoutes(
     { requireAuth: kit.requireAuth },
-    { sessionManager, eventBus, queueManager, processMessage, orchestrator, contextOptimizer, projectStore, profilesStore, requestSessionService, analytics, ...(memory ? { memory } : {}), ...(questionService ? { questionService } : {}), ...(worktreeService ? { worktreeService } : {}), ...(attachments ? { attachments } : {}), ...(backgroundService ? { backgroundService } : {}), ...(approvalRegistry ? { approvalRegistry } : {}), ...(llmAvailability ? { llmAvailability } : {}), ...(executionProfileCatalog ? { executionProfileCatalog } : {}), ...(browserProfileCatalog ? { browserProfileCatalog } : {}), ...(snippetService ? { snippetService } : {}), ...(resolveProjectWorkspace ? { resolveProjectWorkspace } : {}), ...(scriptService ? { scriptService } : {}), ...(permissionConfig ? { permissionConfig } : {}), ...(commandAudit ? { commandAudit } : {}), ...(defaultWorkingDir ? { defaultWorkingDir } : {}), ...(moveService ? { moveService } : {}), ...(securityAudit ? { securityAudit } : {}) },
+    { sessionManager, eventBus, queueManager, processMessage, orchestrator, contextOptimizer, projectStore, profilesStore, requestSessionService, analytics, ...(memory ? { memory } : {}), ...(questionService ? { questionService } : {}), ...(worktreeService ? { worktreeService } : {}), ...(attachments ? { attachments } : {}), ...(backgroundService ? { backgroundService } : {}), ...(approvalRegistry ? { approvalRegistry } : {}), ...(llmAvailability ? { llmAvailability } : {}), ...(executionProfileCatalog ? { executionProfileCatalog } : {}), ...(browserProfileCatalog ? { browserProfileCatalog } : {}), ...(snippetService ? { snippetService } : {}), ...(resolveProjectWorkspace ? { resolveProjectWorkspace } : {}), ...(scriptService ? { scriptService } : {}), ...(permissionConfig ? { permissionConfig } : {}), ...(commandAudit ? { commandAudit } : {}), ...(defaultWorkingDir ? { defaultWorkingDir } : {}), ...(moveService ? { moveService } : {}), ...(securityAudit ? { securityAudit } : {}), ...(recoveryBudget ? { recoveryBudget } : {}) },
     {
       resolveUserId: async (c) => (await kit.getCurrentUser(c))!.id,
       resolveOwner:  async (c) => (await kit.getCurrentUser(c))!.id,

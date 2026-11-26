@@ -59,6 +59,7 @@ import { sessionMemoryApi } from './session-memory'
 import { questionsApi } from './questions'
 import { processesApi } from './processes'
 import { backgroundSettingsApi } from './backgroundSettings'
+import { recoverySettingsApi } from './settings-recovery'
 import { securityAuditSettingsApi } from './securityAuditSettings'
 import { permissionSettingsApi } from './permissionSettings'
 import { worktreesApi } from './worktrees'
@@ -521,6 +522,15 @@ export type {
   BackgroundSettingsSource,
   BackgroundSettingsValues,
 } from './backgroundSettings'
+// ADR-149: автовосстановление после рестарта (`/api/v2/settings/recovery`).
+export type {
+  RecoveryCrashLoop,
+  RecoverySettings,
+  RecoverySettingsField,
+  RecoverySettingsPatch,
+  RecoverySettingsSource,
+  RecoverySettingsValues,
+} from './settings-recovery'
 // Журнал решений по правам (`/api/v2/settings/audit`).
 export type {
   SecurityAuditSettings,
@@ -707,6 +717,9 @@ export const synthApi = {
   // Настройки фоновой работы — имена с префиксом домена (`get`/`update`/`reset`
   // в barrel заняты соседними доменами).
   ...backgroundSettingsApi,
+  // ADR-149: настройки автовосстановления после рестарта — имена с префиксом
+  // домена (`get`/`update`/`reset` в barrel заняты соседними доменами).
+  ...recoverySettingsApi,
   // Журнал решений по правам (`/settings/audit`) — имена с префиксом домена.
   ...securityAuditSettingsApi,
   // Правила подтверждений по умолчанию (`/settings/permissions`) — имена

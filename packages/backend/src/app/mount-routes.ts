@@ -45,6 +45,7 @@ import {
   createStickyNotesSettingsRoutes,
   createSshSettingsRoutes,
   createBackgroundSettingsRoutes,
+  createRecoverySettingsRoutes,
   // Журнал решений по подтверждениям прав (`/api/v2/settings/audit`).
   createAuditSettingsRoutes,
   // Правила подтверждений по умолчанию (`/api/v2/settings/permissions`).
@@ -441,6 +442,8 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     // Журнал решений по подтверждениям прав (`scope:'permission'`): снятие
     // сессионного allow-правила пишется `action:'revoke'`.
     securityAudit,
+    // ADR-149: бюджет автовосстановления — DTO `status.recovery_exhausted`.
+    deps.recoveryBudget,
   ));
 
   // Messages routes
@@ -1113,6 +1116,25 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       settingsStore,
       config: config.synth.background,
       live: deps.backgroundSettings,
+      securityAudit,
+      env: process.env,
+    },
+    {
+      readGuard: auth.requirePermission('ADMIN'),
+      writeGuard: auth.requirePermission('ADMIN'),
+    },
+  ));
+
+  // ADR-149 (остаток п.2): настройки секции `recovery` (бюджет
+  // автовосстановления прерванных ходов: мастер-выключатель, попытки на ход,
+  // детект crash-loop). Применяются при **следующем** старте процесса:
+  // бюджет читается один раз в boot-контуре (`resolveRecoveryBudgetFrom`) →
+  // `restartRequired: true` (инвариант 24). Managed RBAC — ADMIN.
+  app.route('/api/v2/settings', createRecoverySettingsRoutes(
+    { requireAuth: auth.requireAuth },
+    {
+      settingsStore,
+      config: config.synth.recovery,
       securityAudit,
       env: process.env,
     },

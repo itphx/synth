@@ -145,8 +145,11 @@ export interface EgressRequestLogEntry {
  * `apiKey` провайдера в vault (`POST /api/v2/providers/migrate-keys`) и смена
  * ссылки `apiKeyRef` при создании/правке провайдера. Значений ключа в записях
  * нет (только имя провайдера и id секрета).
+ * `recovery` (ADR-149, остаток п.2) — runtime-секция `recovery` (бюджет
+ * автовосстановления прерванных ходов: мастер-выключатель, попытки на ход,
+ * детект crash-loop): правка и сброс через `/api/v2/settings/recovery`.
  */
-export const SECURITY_AUDIT_SCOPES = ['tools', 'webhooks', 'mcp', 'proxy', 'tls', 'attachments', 'context-window', 'context-defaults', 'sticky-notes', 'agents', 'projects', 'limits', 'permission', 'ssh', 'timer', 'session', 'background', 'vault', 'models'] as const;
+export const SECURITY_AUDIT_SCOPES = ['tools', 'webhooks', 'mcp', 'proxy', 'tls', 'attachments', 'context-window', 'context-defaults', 'sticky-notes', 'agents', 'projects', 'limits', 'permission', 'ssh', 'timer', 'session', 'background', 'vault', 'models', 'recovery'] as const;
 export type SecurityAuditScope = (typeof SECURITY_AUDIT_SCOPES)[number];
 
 /**

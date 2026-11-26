@@ -123,6 +123,35 @@ const VIEW = {
   restartRequired: false,
 }
 
+/** Снимок секции `recovery` (ADR-149) — отдельный эндпоинт и свой ряд действий. */
+const RECOVERY_DEFAULTS = {
+  autoResume: true,
+  maxAttempts: 3,
+  crashLoop: { windowMinutes: 10, maxRestarts: 3 },
+}
+
+const RECOVERY_VIEW = {
+  ...RECOVERY_DEFAULTS,
+  saved: null as Record<string, unknown> | null,
+  defaults: RECOVERY_DEFAULTS,
+  source: 'default' as const,
+  sources: {
+    autoResume: 'default' as const,
+    maxAttempts: 'default' as const,
+    'crashLoop.windowMinutes': 'default' as const,
+    'crashLoop.maxRestarts': 'default' as const,
+  },
+  envLocked: false,
+  envLockedFields: [] as string[],
+  restartRequired: true,
+}
+
+const isRecoveryCall = (call: FetchCall): boolean => call.url.endsWith('/settings/recovery')
+
+/** Значение числового поля секции `recovery` (по `data-testid` обёртки). */
+const recoveryInput = (container: HTMLElement, testId: string): HTMLInputElement =>
+  byTestId(container, testId)?.querySelector('input') as HTMLInputElement
+
 describe('BackgroundSettings', () => {
   it('рендерит значения, сохраняет частичный патч и сбрасывает runtime', async () => {
     const calls = stubFetch((call) => {
@@ -191,6 +220,132 @@ describe('BackgroundSettings', () => {
     await typeInto(input, '-1')
 
     expect(buttonByText(container, 'Save').disabled).toBe(true)
+    expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(0)
+  })
+})
+
+describe('BackgroundSettings — секция «Восстановление после рестарта» (ADR-149)', () => {
+  it('GET отдаёт значения секции — поля заполнены', async () => {
+    stubFetch((call) => (isRecoveryCall(call) ? { body: RECOVERY_VIEW } : { body: VIEW }))
+    const container = await render()
+
+    expect(recoveryInput(container, 'background-recovery-max-attempts').value).toBe('3')
+    expect(recoveryInput(container, 'background-recovery-window-minutes').value).toBe('10')
+    expect(recoveryInput(container, 'background-recovery-max-restarts').value).toBe('3')
+
+    const toggle = byTestId(container, 'background-recovery-auto-resume')?.querySelector(
+      '[role="switch"]',
+    )
+    expect(toggle?.getAttribute('aria-checked')).toBe('true')
+    expect(byTestId(container, 'background-recovery-source-badge')?.textContent).toContain('default')
+  })
+
+  it('Save отправляет только изменённые поля, включая вложенный crashLoop', async () => {
+    const calls = stubFetch((call) => {
+      if (isRecoveryCall(call) && call.method === 'PUT') {
+        return {
+          body: {
+            ...RECOVERY_VIEW,
+            maxAttempts: 5,
+            crashLoop: { windowMinutes: 20, maxRestarts: 3 },
+            saved: { maxAttempts: 5, crashLoop: { windowMinutes: 20 } },
+            source: 'runtime',
+          },
+        }
+      }
+      return { body: isRecoveryCall(call) ? RECOVERY_VIEW : VIEW }
+    })
+    const container = await render()
+
+    await typeInto(recoveryInput(container, 'background-recovery-max-attempts'), '5')
+    await typeInto(recoveryInput(container, 'background-recovery-window-minutes'), '20')
+    await act(async () => {
+      byTestId(container, 'background-recovery-save')?.click()
+    })
+
+    const put = calls.find((c) => c.method === 'PUT' && isRecoveryCall(c))
+    expect(put?.body).toBe(JSON.stringify({ maxAttempts: 5, crashLoop: { windowMinutes: 20 } }))
+    expect(byTestId(container, 'background-recovery-source-badge')?.textContent).toContain('runtime')
+  })
+
+  it('409 ENV_LOCKED: поле помечено (disabled), ошибка показана, значение не сохранено', async () => {
+    const calls = stubFetch((call) => {
+      if (isRecoveryCall(call) && call.method === 'PUT') {
+        return {
+          status: 409,
+          body: {
+            error: { code: 'ENV_LOCKED', message: 'recovery: fixed', fields: ['maxAttempts'] },
+          },
+        }
+      }
+      return { body: isRecoveryCall(call) ? RECOVERY_VIEW : VIEW }
+    })
+    const container = await render()
+
+    await typeInto(recoveryInput(container, 'background-recovery-max-attempts'), '9')
+    await act(async () => {
+      byTestId(container, 'background-recovery-save')?.click()
+    })
+
+    expect(byTestId(container, 'background-recovery-action-error')).not.toBeNull()
+    expect(byTestId(container, 'background-recovery-env-banner')).not.toBeNull()
+    expect(byTestId(container, 'background-recovery-env-field-maxAttempts')).not.toBeNull()
+    expect(recoveryInput(container, 'background-recovery-max-attempts').disabled).toBe(true)
+    // Ничего не применено: источник остался базовым, DELETE не вызывался.
+    expect(byTestId(container, 'background-recovery-source-badge')?.textContent).toContain('default')
+    expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(0)
+  })
+
+  it('Reset вызывает DELETE и перечитывает значения из ответа', async () => {
+    const overridden = {
+      ...RECOVERY_VIEW,
+      maxAttempts: 5,
+      saved: { maxAttempts: 5 },
+      source: 'runtime' as const,
+      sources: { ...RECOVERY_VIEW.sources, maxAttempts: 'runtime' as const },
+    }
+    const calls = stubFetch((call) => {
+      if (isRecoveryCall(call) && call.method === 'DELETE') {
+        return { body: { ...RECOVERY_VIEW, source: 'config' } }
+      }
+      return { body: isRecoveryCall(call) ? overridden : VIEW }
+    })
+    const container = await render()
+
+    expect(recoveryInput(container, 'background-recovery-max-attempts').value).toBe('5')
+    await act(async () => {
+      byTestId(container, 'background-recovery-reset')?.click()
+    })
+
+    expect(calls.filter((c) => c.method === 'DELETE' && isRecoveryCall(c))).toHaveLength(1)
+    // Перечитка: поле вернулось к базе из ответа DELETE.
+    expect(recoveryInput(container, 'background-recovery-max-attempts').value).toBe('3')
+    expect(byTestId(container, 'background-recovery-source-badge')?.textContent).toContain('config')
+  })
+
+  it('показывает предупреждение restartRequired', async () => {
+    stubFetch((call) => (isRecoveryCall(call) ? { body: RECOVERY_VIEW } : { body: VIEW }))
+    const container = await render()
+
+    const banner = byTestId(container, 'background-recovery-restart-banner')
+    expect(banner).not.toBeNull()
+    expect(banner?.textContent ?? '').toMatch(/restart/i)
+    expect(byTestId(container, 'background-recovery-restart-badge')?.textContent).toBe(
+      'after restart',
+    )
+  })
+
+  it('невалидное значение (0 или пусто) не отправляется', async () => {
+    const calls = stubFetch((call) => (isRecoveryCall(call) ? { body: RECOVERY_VIEW } : { body: VIEW }))
+    const container = await render()
+    const save = () => byTestId(container, 'background-recovery-save') as HTMLButtonElement
+
+    await typeInto(recoveryInput(container, 'background-recovery-max-attempts'), '0')
+    expect(save().disabled).toBe(true)
+    expect(container.textContent ?? '').toContain('Enter an integer ≥ 1')
+
+    await typeInto(recoveryInput(container, 'background-recovery-max-attempts'), '')
+    expect(save().disabled).toBe(true)
     expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(0)
   })
 })

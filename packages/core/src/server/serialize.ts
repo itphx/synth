@@ -3,6 +3,7 @@ import type { EnqueuedMessageSnapshot } from '@itphx/synth-shared/types';
 import { DEFAULT_CONTEXT_WINDOW, deriveProjectVisibility } from '@itphx/synth-shared';
 import { isModeApplicable } from '../engine/agents/mode.js';
 import { getLiveStreamSnapshot } from '../engine/live-stream-snapshot.js';
+import { evaluateRecovery, type RecoveryBudgetConfig } from '../sessions/recovery.js';
 import {
   computeContextUsage,
   type ContextUsage,
@@ -106,6 +107,17 @@ export interface SerializeSessionOptions {
    * Не задано — поле не включается в DTO (у клиента = 0).
    */
   pendingApprovals?: number;
+  /**
+   * ADR-149: бюджет автовосстановления прерванных ходов (env > runtime >
+   * config > дефолт, собран boot-контуром — `resolveRecoveryBudgetFrom`).
+   *
+   * Нужен **только** для производного флага `status.recovery_exhausted`:
+   * бюджет — единственный источник истины о том, разрешено ли
+   * автовосстановление (`evaluateRecovery`). Не передан (частичный мок,
+   * вызов без контекста) — `recovery_exhausted: false`, аддитивно: UI просто
+   * не покажет кнопку повтора, прежнее поведение клиента не меняется.
+   */
+  recoveryBudget?: RecoveryBudgetConfig;
 }
 
 /**
@@ -130,6 +142,49 @@ export interface SerializeSessionOptions {
  * `serializeSession(...)` без этих опций роняет тест.
  */
 export const SUMMARY_SERIALIZE_OPTS = { includeMessages: false } as const;
+
+/**
+ * ADR-149: бюджет автовосстановления для **сводок** (`session.updated`).
+ *
+ * Зачем модульное значение, а не только `opts.recoveryBudget`: событие
+ * `session.updated` публикуется из десятка мест, у которых нет доступа к deps
+ * boot-контура (`orchestrator`, `move-service`, `notify-parent`, `processor`),
+ * но все они сериализуют **сводку** (`includeMessages: false`). Без бюджета в
+ * событии всегда летел `recovery_exhausted: false`, а UI мержит его поверх
+ * записи сессии — плашка «Повторить восстановление» исчезала после любого
+ * события (находка при приёмке остатка ADR-149).
+ *
+ * Значение задаёт boot-контур один раз при старте (`setSummaryRecoveryBudget`)
+ * — тот же бюджет, что у `evaluateRecovery` в boot-последовательности
+ * (`resolveRecoveryBudgetFrom`), так что событие и `GET /sessions/:id` дают
+ * одинаковый флаг.
+ */
+let summaryRecoveryBudget: RecoveryBudgetConfig | undefined;
+
+/** Задать бюджет автовосстановления для сводок (`session.updated`). Boot-контур. */
+export function setSummaryRecoveryBudget(budget?: RecoveryBudgetConfig): void {
+  summaryRecoveryBudget = budget;
+}
+
+/** Текущий бюджет сводок (для тестов/диагностики). */
+export function getSummaryRecoveryBudget(): RecoveryBudgetConfig | undefined {
+  return summaryRecoveryBudget;
+}
+
+/**
+ * ADR-149: “автовосстановление запрещено бюджетом” для DTO.
+ *
+ * Бюджет берётся из опций; для **сводок** (`includeMessages: false` — то есть
+ * события `session.updated`) — из модульного значения, если сайт его не
+ * передал (см. `setSummaryRecoveryBudget`). Нет бюджета совсем — `false`
+ * (аддитивно: клиент просто не покажет действие).
+ */
+function isRecoveryExhausted(session: Session, opts?: SerializeSessionOptions): boolean {
+  const budget = opts?.recoveryBudget
+    ?? (opts?.includeMessages === false ? summaryRecoveryBudget : undefined);
+  if (!budget) return false;
+  return !evaluateRecovery(session.status.recovery, budget).allowed;
+}
 
 /**
  * ADR-036: копия `metadata` сообщения БЕЗ реальных значений секретов.
@@ -314,6 +369,36 @@ export function serializeSession(session: Session, opts?: SerializeSessionOption
             at: session.status.lastTurn.at,
           }
         : null,
+      /**
+       * ADR-149: durable-счётчик автовосстановления хода (`status.recovery`).
+       *
+       * `attempts` — сколько раз инстанс сам возобновлял прерванный ход,
+       * `attempts_at` — метки попыток (по ним считается crash-loop),
+       * `last_at` — момент последней попытки. `null` — попыток не было
+       * (счётчик не заводился либо сброшен ручным повтором
+       * `POST /sessions/:id/recovery/retry`). Только метаданные — историю
+       * сообщений DTO не читает.
+       */
+      recovery: session.status.recovery
+        ? {
+            attempts: session.status.recovery.attempts ?? 0,
+            attempts_at: Array.isArray(session.status.recovery.attemptsAt)
+              ? [...session.status.recovery.attemptsAt]
+              : [],
+            last_at: session.status.recovery.lastAt ?? null,
+          }
+        : null,
+      /**
+       * ADR-149: автовосстановление запрещено бюджетом — производный флаг для
+       * UI («Повторить восстановление»).
+       *
+       * Считается **единственным источником истины** — `evaluateRecovery`
+       * по тому же бюджету, что у boot-контура: `false` — возобновление
+       * разрешено (или бюджет не передан в опциях), `true` — отказано
+       * (выключено/попытки исчерпаны/crash-loop). Сессия с `activity !== 'idle'`
+       * не показывает кнопку (решает клиент).
+       */
+      recovery_exhausted: isRecoveryExhausted(session, opts),
     },
     settings: session.settings,
     /** ADR-070 §2.4: состояние промпта per-agent (generation/hash/prefix). */

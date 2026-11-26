@@ -49,6 +49,7 @@ import {
   createStickyNotesSettingsRoutes,
   createSshSettingsRoutes,
   createBackgroundSettingsRoutes,
+  createRecoverySettingsRoutes,
   createAuditSettingsRoutes,
   createPermissionSettingsRoutes,
   createStagingAttachmentRoutes, AttachmentService,
@@ -315,7 +316,9 @@ export function mountStandaloneRoutes(
       // ADR-106 Ф3: HTTP-ответ на подтверждение принимает решение через тот же
       // реестр, что и WS-кадр `permission_reply`.
       ...(deps.approvalRegistry ? { approvalRegistry: deps.approvalRegistry } : {}),
-      // Отключённые провайдер/модель отклоняются до постановки в очередь
+      // ADR-149: бюджет автовосстановления — производное поле DTO
+      // `status.recovery_exhausted` (тот же `evaluateRecovery`, что в boot-плане).
+      recoveryBudget: deps.recoveryBudget,      // Отключённые провайдер/модель отклоняются до постановки в очередь
       // (каталог — `providerCache`/`modelCache`; нет записи — не блокируем).
       llmAvailability: {
         isProviderEnabled: (name: string) => {
@@ -1097,6 +1100,22 @@ export function mountStandaloneRoutes(
       settingsStore,
       config: config.backgroundConfig,
       live: deps.backgroundSettings,
+      securityAudit,
+      env: process.env,
+    },
+  ));
+
+  // ADR-149 (остаток п.2): настройки секции `recovery` (бюджет
+  // автовосстановления прерванных ходов: мастер-выключатель, попытки на ход,
+  // детект crash-loop). Применяются при **следующем** старте процесса:
+  // бюджет читается один раз в boot-контуре (`resolveRecoveryBudgetFrom`) →
+  // `restartRequired: true` (инвариант 24).
+  // Core — `requireAuth` (single-user).
+  app.route('/api/v2/settings', createRecoverySettingsRoutes(
+    { requireAuth: auth.requireAuth },
+    {
+      settingsStore,
+      config: config.recoveryConfig,
       securityAudit,
       env: process.env,
     },

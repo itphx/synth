@@ -2648,8 +2648,8 @@ agents:
 | `recovery.crashLoop.windowMinutes` | Окно детекта crash-loop (минуты). Env — `SYNTH_RECOVERY_CRASH_LOOP_WINDOW_MINUTES` | `10` |
 | `recovery.crashLoop.maxRestarts` | Сколько попыток/рестартов в окне считаются crash-loop'ом; превышение → терминализация. Env — `SYNTH_RECOVERY_CRASH_LOOP_MAX_RESTARTS` | `3` |
 
-- **Приоритет** — env `SYNTH_RECOVERY_*` > `config.yaml` > дефолт (ADR-023); секция действует в
-  **standalone и managed** (managed — через конфиг/UI инстанса).
+- **Приоритет** — env `SYNTH_RECOVERY_*` > runtime (UI `GET/PUT/DELETE /api/v2/settings/recovery`, `settings.json`/PG) > `config.yaml` > дефолт (ADR-023; runtime-слой добавлен остатком ADR-149). Секция действует в **standalone и managed**.
+- **Изменение из UI** — «Настройки → Фоновые прогоны → Восстановление после рестарта» (`background-recovery`): поля `autoResume`/`maxAttempts`/`crashLoop.*`, бейджи источника и env-фиксации (env-зафиксированное поле → `409 ENV_LOCKED`, ничего не применяется), аудит `scope:'recovery'`. Значения читаются **один раз при старте**, поэтому применение — со следующего перезапуска (`restartRequired: true`).
 - **При отказе** (выключено / исчерпан бюджет / crash-loop) ход не возобновляется: он
   терминализируется, в историю сессии-владельца пишется durable-запись
   `execution_stopped` (`reason='orphaned'`, ADR-150), запись реестра фонового прогона

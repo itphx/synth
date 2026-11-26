@@ -15,7 +15,7 @@ import { DEFAULT_TOOL_OUTPUT_MAX_BYTES, DEFAULT_TOOL_OUTPUT_MAX_LINES } from '@i
 // ADR-135: применение runtime-каталога профилей исполнения (runtime > config,
 // env/CLI выше — их разрешает `resolveExecutionConfig`, ADR-023).
 import { applyExecutionRuntimeSettings, resolvePromptInjection } from '@itphx/synth-shared/config';
-import { serializeMessage } from '../serialize.js';
+import { serializeMessage, setSummaryRecoveryBudget } from '../serialize.js';
 // PROP-141 (Часть D): сервис переноса сессии между проектами (единый шов).
 import { SessionMoveService } from '../../sessions/move-service.js';
 // ADR-092: «Стоп» сессии — единая семантика (`POST /:id/abort` и инстансный тул
@@ -65,7 +65,7 @@ import {
   // ADR-149: бюджет автовосстановления + планировщик boot-восстановления.
   recordRecoveryAttempt,
   planBootRecovery,
-  resolveRecoveryBudget,
+  resolveRecoveryBudgetFrom,
   // ADR-150: durable-запись причины остановки хода (след отказа по бюджету).
   appendStopRecord,
   // PROP-097 (блок 5b): сервис фоновых шелл-процессов + retention логов.
@@ -1038,8 +1038,20 @@ export async function createStandaloneDeps(
   // В деградации хранилище read-only — ничего не пишем и не запускаем.
   //
   // ADR-149: автовосстановление — **под бюджетом** (попытки на ход +
-  // детект crash-loop). Секция `recovery` конфига (`shared/config/types.ts`).
-  const recoveryBudget = resolveRecoveryBudget(config);
+  // детект crash-loop). Бюджет собирается из **всех** слоёв: env > runtime
+  // (`settings.json`/PG, `PUT /api/v2/settings/recovery`) > `config.yaml`
+  // `recovery.*` > дефолт схемы (инвариант 10). Читается **один раз** при
+  // старте — runtime-значение вступает в силу со следующего рестарта
+  // (`restartRequired: true` в API, инвариант 24).
+  const recoveryBudget = resolveRecoveryBudgetFrom({
+    config,
+    runtime: await settingsStore.getRecovery(),
+    env: process.env,
+  });
+  // ADR-149: тот же бюджет — для **сводок** в событиях `session.updated`.
+  // Без него событие летело с `recovery_exhausted: false`, и UI, мержущий
+  // событие поверх записи сессии, терял плашку «Повторить восстановление».
+  setSummaryRecoveryBudget(recoveryBudget);
   /**
    * Отказ по бюджету автовосстановления: след в истории (ADR-150) —
    * durable-запись `execution_stopped` с причиной `orphaned`. Запись
@@ -3187,6 +3199,9 @@ export async function createStandaloneDeps(
     // Этап 1 roadmap 0.13 (блок 4): живое состояние секции `background`
     // (сервисы/прунеры/оркестратор + админ-API `/settings/background`).
     backgroundSettings,
+    // ADR-149: собранный бюджет автовосстановления (env > runtime > config >
+    // дефолт) — boot-план и производное поле DTO `status.recovery_exhausted`.
+    recoveryBudget,
     // Журнал решений по подтверждениям прав: живое состояние секции `audit`
     // (режим + retention) — шов `permissionAuditSink` читает его на каждое
     // решение; роут `/settings/audit` обновляет и вызывает `refresh()`.
