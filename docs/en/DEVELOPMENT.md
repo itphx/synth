@@ -46,6 +46,22 @@ The all-purpose development script — `synth/scripts/dev.sh`:
 
 Logs are written to `tmp/backend.log`, `tmp/ui.log`, `tmp/core.log` (inside `synth/`). They are cleared on restart. On Ctrl+C the log paths are printed.
 
+### Building dependencies before startup
+
+The backend resolves `@itphx/synth-shared`, `@itphx/synth-core` and
+`@itphx/synth-storage-postgres` from their `dist`, not from `src`. That is why
+`dev.sh` rebuilds the **whole chain** (`shared → core → storage-postgres`) before
+starting the backend: otherwise a `src` fix never reaches the runtime, and a stale
+`dist` crashes startup — e.g. `settingsStore.getRecovery is not a function`
+(the new settings-port method exists in `src`/tests but not in the built DB
+driver). The build is incremental and takes seconds.
+
+If the UI shows a blank screen or `(0, X.cpus) is not a function` in the
+`SecretsList-*.js` chunk, it is a **stale bundle from the Service Worker cache**
+(PWA): reload with the SW update (the PWA update prompt) or clear the site data.
+The code fix (runtime values imported from the `@itphx/synth-shared/types`
+subpath instead of the barrel that pulls in `os.cpus`) is already in the repo.
+
 ### dev.sh environment variables
 
 - `SYNTH_AUTH_DEBUG=true` — debug mode with test users

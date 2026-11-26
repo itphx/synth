@@ -180,6 +180,18 @@ _start_supervised() {
     done
 }
 
+# Backend резолвит shared/core/storage-postgres из dist. Собираем всю цепочку
+# перед стартом: дешёвая инкрементальная сборка снимает класс ошибок «в src
+# фикс есть, а в рантайме старый dist» (например, новый метод порта настроек).
+_build_backend_deps() {
+    pnpm --filter @itphx/synth-shared build || return 1
+    pnpm --filter @itphx/synth-core build || return 1
+    # Драйвер БД опционален (standalone без postgres): собираем, если он есть.
+    if [ -d "$SYNTH/packages/storage-postgres" ]; then
+        pnpm --filter @itphx/synth-storage-postgres build || return 1
+    fi
+}
+
 start_backend() {
     echo "━━━ Synth Backend (Hono) ━━━"
     cd "$SYNTH"
@@ -195,12 +207,15 @@ start_backend() {
     }
     echo " ok"
 
-    # Backend импортирует @itphx/synth-core из dist — всегда пересобираем
-    # core ПЕРЕД стартом, иначе фиксы в src не попадут в работающий бэкенд.
-    echo -n "  сборка core..."
-    pnpm --filter @itphx/synth-core build >>"$LOGDIR/backend.log" 2>&1 || {
+    # Backend резолвит @itphx/synth-shared, @itphx/synth-core и
+    # @itphx/synth-storage-postgres из их dist — пересобираем ВСЮ цепочку
+    # зависимостей перед стартом, иначе фиксы в src не попадают в работающий
+    # бэкенд, а устаревшие dist дают падения на старте (например
+    # «settingsStore.getRecovery is not a function»).
+    echo -n "  сборка зависимостей (shared, core, storage-postgres)..."
+    _build_backend_deps >>"$LOGDIR/backend.log" 2>&1 || {
         echo ""
-        echo "  ОШИБКА: не удалось собрать @itphx/synth-core. Лог:"
+        echo "  ОШИБКА: не удалось собрать пакеты-зависимости backend. Лог:"
         tail -20 "$LOGDIR/backend.log"
         exit 1
     }
