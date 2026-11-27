@@ -16,6 +16,7 @@ import { CommandAutocomplete } from './CommandAutocomplete'
 import { SkillAutocomplete } from './SkillAutocomplete'
 import { SnippetAutocomplete } from './SnippetAutocomplete'
 import { ScriptAutocomplete } from './ScriptAutocomplete'
+import { SecretAutocomplete } from './SecretAutocomplete'
 import { composerTokenClass, highlightComposer } from './composerHighlight'
 import { ModelSelector } from './ModelSelector'
 import { AgentModeSelector } from './AgentModeSelector'
@@ -120,6 +121,22 @@ const SYMBOL_TOKEN_BODY_REGEX = /^[\p{L}][\p{L}\p{N}._-]*$/u
 const SNIPPET_TRIGGER_REGEX = /(^|\s)#([^\s#]*)$/u
 
 /**
+ * ADR-126 §6: триггер `&`-пикера секретов — `&` в начале слова (начало текста
+ * или после пробела) и тело токена до курсора. Ядро заменяет `&имя` (и
+ * `&имя:ключ` для `kv`) на самодостаточный токен `⟦SYNTH_SECRET:<адрес>⟧`
+ * (ADR-153 §1), поэтому композер подставляет только текст ссылки.
+ */
+const SECRET_TRIGGER_REGEX = /(^|\s)&([^\s&]*)$/u
+
+/**
+ * Тело `&`-ссылки: имя записи vault (`[A-Za-z0-9][A-Za-z0-9._-]*`) и, для
+ * `kv`, ключ через `:` — наборы ASCII-овые, как в модели shared: `&цена`
+ * ссылкой не является. Хвост `:` без ключа допустим осознанно: это состояние
+ * набора `&имя:` — пикер остаётся открытым и показывает подменю ключей.
+ */
+const SECRET_TOKEN_BODY_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9_]*)?$/u
+
+/**
  * ADR-126 §5: триггер `!`-пикера — `!` **первым непробельным токеном**
  * сообщения и ещё не завершённое имя скрипта (`!`, `!de`). Пробел после
  * имени закрывает пикер (имя завершено, дальше — аргументы). Ядро резолвит
@@ -176,6 +193,24 @@ function findScriptTrigger(
   if (!match) return null
   const query = match[2] ?? ''
   if (query && !/^[a-z0-9]/u.test(query)) return null
+  const start = match.index + match[1].length
+  return { query, start, end: textBeforeCursor.length }
+}
+
+/**
+ * ADR-126 §6: ищет `&`-ссылку на секрет в тексте до курсора.
+ *
+ * Возвращает `null`, если триггера нет: `&` не в начале слова, после `&`
+ * пробел, прогон `&&` (обычный текст) или тело — не имя/ключ vault
+ * (`&цена`, `&name:`).
+ */
+function findSecretTrigger(
+  textBeforeCursor: string,
+): { query: string; start: number; end: number } | null {
+  const match = SECRET_TRIGGER_REGEX.exec(textBeforeCursor)
+  if (!match) return null
+  const query = match[2] ?? ''
+  if (query && !SECRET_TOKEN_BODY_REGEX.test(query)) return null
   const start = match.index + match[1].length
   return { query, start, end: textBeforeCursor.length }
 }
@@ -442,6 +477,14 @@ export function ChatInput({
     position: { left: number }
   } | null>(null)
   const [scriptMatches, setScriptMatches] = useState(0)
+  // ADR-126 §6: `&`-пикер секретов (триггер — `&` в начале слова).
+  const [secretState, setSecretState] = useState<{
+    query: string
+    start: number
+    end: number
+    position: { left: number }
+  } | null>(null)
+  const [secretMatches, setSecretMatches] = useState(0)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const valueRef = useRef(value)
   valueRef.current = value
@@ -692,6 +735,22 @@ export function ChatInput({
     } else {
       setScriptState(null)
     }
+
+    // ADR-126 §6: `&`-ссылка на секрет — `&` в начале слова; внутри кода
+    // токен не ссылка, поэтому пикер там не открывается.
+    const secretTrigger = isInsideCode(textBeforeCursor)
+      ? null
+      : findSecretTrigger(textBeforeCursor)
+    if (secretTrigger) {
+      setSecretState({
+        query: secretTrigger.query,
+        start: secretTrigger.start,
+        end: secretTrigger.end,
+        position: { left: 0 },
+      })
+    } else {
+      setSecretState(null)
+    }
   }
 
   const handleSelectCommand = useCallback((command: CommandSummary) => {
@@ -704,6 +763,8 @@ export function ChatInput({
     setSnippetMatches(0)
     setScriptState(null)
     setScriptMatches(0)
+    setSecretState(null)
+    setSecretMatches(0)
     textareaRef.current?.focus()
   }, [setValue])
 
@@ -727,6 +788,8 @@ export function ChatInput({
     setValue(nextValue)
     setSkillState(null)
     setSkillMatches(0)
+    setSecretState(null)
+    setSecretMatches(0)
     textareaRef.current?.focus()
   }, [skillState, setValue])
 
@@ -750,6 +813,8 @@ export function ChatInput({
     setValue(nextValue)
     setSnippetState(null)
     setSnippetMatches(0)
+    setSecretState(null)
+    setSecretMatches(0)
     textareaRef.current?.focus()
   }, [snippetState, setValue])
 
@@ -776,11 +841,52 @@ export function ChatInput({
     setValue(nextValue)
     setScriptState(null)
     setScriptMatches(0)
+    setSecretState(null)
+    setSecretMatches(0)
     textareaRef.current?.focus()
   }, [scriptState, setValue])
 
   const handleScriptMatches = useCallback((count: number) => {
     setScriptMatches(count)
+  }, [])
+
+  /**
+   * ADR-126 §6: подстановка выбранного секрета — `&<имя> ` либо
+   * `&<имя>:<ключ> ` (для `kv`). Пробел в конце, чтобы токен не слипся со
+   * следующим словом; сам адрес и токен `⟦SYNTH_SECRET:<адрес>⟧` собирает core
+   * на приёме промпта (ADR-153 §2).
+   */
+  const handleSelectSecret = useCallback(
+    (name: string, key: string | null) => {
+      if (!secretState) return
+      const current = valueRef.current
+      const before = current.slice(0, secretState.start)
+      const after = current.slice(secretState.end)
+      const inserted = `&${name}${key === null ? '' : `:${key}`} `
+      const nextValue = `${before}${inserted}${after}`
+      valueRef.current = nextValue
+      pendingCaretRef.current = secretState.start + inserted.length
+      setValue(nextValue)
+      setSecretState(null)
+      setSecretMatches(0)
+      // Кросс-сброс: выбор в одном пикере закрывает остальные.
+      setMentionState(null)
+      setMentionMatches(0)
+      setCommandState(null)
+      setCommandMatches(0)
+      setSkillState(null)
+      setSkillMatches(0)
+      setSnippetState(null)
+      setSnippetMatches(0)
+      setScriptState(null)
+      setScriptMatches(0)
+      textareaRef.current?.focus()
+    },
+    [secretState, setValue],
+  )
+
+  const handleSecretMatches = useCallback((count: number) => {
+    setSecretMatches(count)
   }, [])
 
   /**
@@ -796,6 +902,8 @@ export function ChatInput({
     setValue(newValue)
     setMentionState(null)
     setMentionMatches(0)
+    setSecretState(null)
+    setSecretMatches(0)
     textareaRef.current.focus()
   }
 
@@ -1102,6 +1210,8 @@ export function ChatInput({
     setSnippetMatches(0)
     setScriptState(null)
     setScriptMatches(0)
+    setSecretState(null)
+    setSecretMatches(0)
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto'
     }
@@ -1385,6 +1495,8 @@ export function ChatInput({
     setSnippetMatches(0)
     setScriptState(null)
     setScriptMatches(0)
+    setSecretState(null)
+    setSecretMatches(0)
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto'
     }
@@ -1451,6 +1563,28 @@ export function ChatInput({
       if (
         scriptMatches > 0
         && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === 'Tab')
+      ) {
+        e.preventDefault()
+        return
+      }
+    }
+
+    // ADR-126 §6: пока открыт непустой список секретов — навигация/выбор у
+    // SecretAutocomplete, сообщение не отправляется.
+    if (secretState) {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setSecretState(null)
+        return
+      }
+      if (
+        secretMatches > 0
+        && (e.key === 'ArrowDown'
+          || e.key === 'ArrowUp'
+          || e.key === 'ArrowLeft'
+          || e.key === 'ArrowRight'
+          || e.key === 'Enter'
+          || e.key === 'Tab')
       ) {
         e.preventDefault()
         return
@@ -1626,6 +1760,17 @@ export function ChatInput({
               onSelect={handleSelectScript}
               onClose={() => setScriptState(null)}
               onMatchesChange={handleScriptMatches}
+            />
+          )}
+
+          {secretState && (
+            <SecretAutocomplete
+              query={secretState.query}
+              position={secretState.position}
+              projectId={mentionProjectId}
+              onSelect={handleSelectSecret}
+              onClose={() => setSecretState(null)}
+              onMatchesChange={handleSecretMatches}
             />
           )}
         </div>

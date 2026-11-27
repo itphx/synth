@@ -73,6 +73,9 @@ export const MARKDOWN_ALLOWED_ATTR = [
   'alt', 'title', 'class', 'id', 'type', 'checked', 'disabled',
   'data-ph', 'data-lang', 'data-copy-code', 'data-numbered', 'data-copied',
   'data-download-code', 'data-downloaded', 'data-file-path',
+  // ADR-153 §2: чип ссылки на секрет (`&имя`). Значение секрета в этих
+  // атрибутах не появляется — только имя/скоуп/состояние.
+  'data-secret-ref', 'data-secret-state',
   'data-math',
   'target', 'rel', 'open', 'align',
 ]

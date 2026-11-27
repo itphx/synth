@@ -2887,6 +2887,21 @@ export const dict = {
   'chat.snippetAutocomplete.scope.user': 'пользователь',
   'chat.snippetAutocomplete.untrusted': 'недоверенный',
 
+  // ADR-126 §6 / ADR-153 §2: `&`-ссылка на секрет — пикер в композере и чип
+  // в истории сообщений. В строках нет значений секретов — только имена,
+  // ключи `kv`, скоуп и состояние.
+  'chat.secretAutocomplete.title': 'Секреты',
+  'chat.secretAutocomplete.empty': 'Ничего не найдено',
+  'chat.secretAutocomplete.keyboardHint': '↑↓ навигация • Enter выбор • Esc закрыть',
+  'chat.secretAutocomplete.scope.instance': 'инстанс',
+  'chat.secretAutocomplete.scope.project': 'проект',
+  'chat.secretAutocomplete.whole': 'весь секрет',
+  'chat.secretAutocomplete.expandKeys': 'ключи ›',
+  'chat.secretAutocomplete.collapseKeys': 'ключи ‹',
+  'chat.secretChip.scope.instance': 'секрет инстанса',
+  'chat.secretChip.scope.project': 'секрет проекта',
+  'chat.secretChip.unavailable': 'недоступен',
+
   // ADR-126 §5: скрипты проекта (`!`-запуск) — пикер в композере и карточка
   // фонового прогона.
   'scripts.autocomplete.title': 'Скрипты',

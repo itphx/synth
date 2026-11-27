@@ -2,8 +2,8 @@
  * ADR-126: подсветка ссылочных токенов в композере.
  *
  * Полноценный markdown-рендер здесь не нужен: подсвечиваем только то, что
- * имеет семантику ввода — `/команда`, `$скилл`, `#сниппет`, `@упоминание`
- * и `!скрипт`.
+ * имеет семантику ввода — `/команда`, `$скилл`, `#сниппет`, `@упоминание`,
+ * `!скрипт` и `&секрет`.
  * Правила совпадают с core-лексером (`engine/input-surface/parser.ts`):
  * начало слова, code-блоки и inline-code не трогаются, `$5`/`#123` — не токены.
  *
@@ -11,7 +11,7 @@
  * меняется — только размечается классами.
  */
 
-export type ComposerTokenKind = 'command' | 'skill' | 'snippet' | 'mention' | 'script'
+export type ComposerTokenKind = 'command' | 'skill' | 'snippet' | 'mention' | 'script' | 'secret'
 
 export interface ComposerHighlightPart {
   text: string
@@ -26,6 +26,11 @@ const CLASS_NAME: Record<ComposerTokenKind, string> = {
   // `text-accent` — приглушённый песочный тон (светлая тема: почти фон), токен
   // в нём не читается; `text-status-success`/`text-status-warning` заняты `$`/`#`.
   script: 'text-status-caution',
+  // `&`-ссылка на секрет (ADR-126 §6): слоты `status-success`/`status-warning`/
+  // `status-info`/`status-caution` и `primary` уже заняты `$`, `#`, `@`, `!`, `/`.
+  // Из свободных текстовых слотов остаётся `status-error` — красный читается как
+  // «чувствительное» (тем же тоном секреты помечены в остальном UI).
+  secret: 'text-status-error',
 }
 
 export function composerTokenClass(kind: ComposerTokenKind): string {
@@ -41,6 +46,16 @@ const WHITESPACE = /\s/u
  * core: `^[a-z0-9]+(-[a-z0-9]+)*$`).
  */
 const SCRIPT_NAME_BODY = /[a-z0-9-]/u
+/**
+ * ADR-126 §6: тело `&`-ссылки на секрет — имя записи vault
+ * (`VAULT_SECRET_NAME_PATTERN`: `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`) и, для
+ * `kv`, ключ (`VAULT_KV_KEY_PATTERN`: `[A-Za-z_][A-Za-z0-9_]{0,63}`) через `:`.
+ * Наборы ASCII-овые (как в модели shared), поэтому `&цена` токеном не является.
+ */
+const SECRET_NAME_START = /[A-Za-z0-9]/u
+const SECRET_NAME_BODY = /[A-Za-z0-9._-]/u
+const SECRET_KEY_START = /[A-Za-z_]/u
+const SECRET_KEY_BODY = /[A-Za-z0-9_]/u
 
 /** Fenced-блок ```/~~~ и inline-code — внутри токены не подсвечиваются. */
 function buildCodeMask(text: string): boolean[] {
@@ -108,6 +123,27 @@ function readSymbolToken(text: string, start: number): number | null {
   return end
 }
 
+/**
+ * `&`-ссылка на секрет: `&имя` либо `&имя:ключ`. `&&` и `& ` токеном не
+ * являются (двойной амперсанд — обычный текст, как `##` у сниппета).
+ * Возвращает конец токена либо `null`.
+ */
+function readSecretToken(text: string, start: number): number | null {
+  if (text[start + 1] === '&') return null
+  let end = start + 1
+  if (!SECRET_NAME_START.test(text[end] ?? '')) return null
+  while (end < text.length && SECRET_NAME_BODY.test(text[end] ?? '')) end++
+  // `:ключ` — только у `kv`-ссылки; без валидного ключа `:` остаётся текстом.
+  if (text[end] === ':') {
+    const keyStart = end + 1
+    if (!SECRET_KEY_START.test(text[keyStart] ?? '')) return end
+    let keyEnd = keyStart
+    while (keyEnd < text.length && SECRET_KEY_BODY.test(text[keyEnd] ?? '')) keyEnd++
+    end = keyEnd
+  }
+  return end
+}
+
 function readMentionToken(text: string, start: number, mask: boolean[]): number | null {
   let end = start + 1
   while (end < text.length) {
@@ -137,7 +173,12 @@ export function highlightComposer(text: string): ComposerHighlightPart[] {
   while (i < text.length) {
     if (
       mask[i] ||
-      (text[i] !== '/' && text[i] !== '$' && text[i] !== '#' && text[i] !== '@' && text[i] !== '!')
+      (text[i] !== '/' &&
+        text[i] !== '$' &&
+        text[i] !== '#' &&
+        text[i] !== '@' &&
+        text[i] !== '!' &&
+        text[i] !== '&')
     ) {
       i++
       continue
@@ -171,6 +212,13 @@ export function highlightComposer(text: string): ComposerHighlightPart[] {
           kind = 'script'
           end = j
         }
+      }
+    } else if (text[i] === '&') {
+      // ADR-126 §6: `&имя[:ключ]` — ссылка на секрет; `&&`/`&`/`&цена` — нет.
+      const tokenEnd = readSecretToken(text, i)
+      if (tokenEnd) {
+        kind = 'secret'
+        end = tokenEnd
       }
     } else if (text[i] === '$' || text[i] === '#') {
       if (text[i] === '#' && (text[i + 1] === '#' || WHITESPACE.test(text[i + 1] ?? ''))) {

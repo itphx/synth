@@ -2897,6 +2897,21 @@ export const dict = {
   'chat.snippetAutocomplete.scope.user': 'user',
   'chat.snippetAutocomplete.untrusted': 'untrusted',
 
+  // ADR-126 §6 / ADR-153 §2: `&` secret reference — composer picker and
+  // history chip. No secret values in these strings: names, `kv` keys, scope
+  // and state only.
+  'chat.secretAutocomplete.title': 'Secrets',
+  'chat.secretAutocomplete.empty': 'Nothing found',
+  'chat.secretAutocomplete.keyboardHint': '↑↓ navigate • Enter select • Esc close',
+  'chat.secretAutocomplete.scope.instance': 'instance',
+  'chat.secretAutocomplete.scope.project': 'project',
+  'chat.secretAutocomplete.whole': 'whole secret',
+  'chat.secretAutocomplete.expandKeys': 'keys ›',
+  'chat.secretAutocomplete.collapseKeys': 'keys ‹',
+  'chat.secretChip.scope.instance': 'instance secret',
+  'chat.secretChip.scope.project': 'project secret',
+  'chat.secretChip.unavailable': 'unavailable',
+
   // ADR-126 §5: project scripts (`!` launch) — composer picker and background
   // run card.
   'scripts.autocomplete.title': 'Scripts',

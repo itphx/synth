@@ -4,7 +4,7 @@ import { Icon } from '../icon/Icon'
 import { getToolIcon, getToolDisplayName } from '@/lib/toolIcons'
 import { useI18n, useResolveI18n } from '@/lib/i18n'
 import { moveSessionToBackground } from '@/lib/backgroundDetach'
-import { splitBySecretPlaceholders, SecretPlaceholder } from './SecretPlaceholder'
+import { splitBySecretPlaceholders, SecretPlaceholder, SecretRefChipToken } from './SecretPlaceholder'
 import { DiffView } from './DiffView'
 import { AnsiText } from '@/components/ansi/AnsiText'
 
@@ -57,7 +57,7 @@ interface ToolCallPartProps {
   resultFirst?: boolean
 }
 
-/** JSON-строка (аргументы тула) с плейсхолдерами секретов: текст + кликабельные бейджи. */
+/** JSON-строка (аргументы тула) с плейсхолдерами/ссылками секретов: текст + кликабельные бейджи. */
 function ArgsWithSecrets({ text, secrets, sessionId }: { text: string; secrets?: Record<string, string>; sessionId?: string }) {
   const segments = splitBySecretPlaceholders(text)
   return (
@@ -65,6 +65,9 @@ function ArgsWithSecrets({ text, secrets, sessionId }: { text: string; secrets?:
       {segments.map((seg, i) =>
         seg.type === 'text' ? (
           <span key={i}>{seg.value}</span>
+        ) : seg.type === 'secret-ref' ? (
+          // ADR-153 §2: v2-ссылка — чип имени (значение в аргументах не появляется).
+          <SecretRefChipToken key={i} token={seg.value} />
         ) : (
           <SecretPlaceholder key={i} placeholder={seg.value} value={secrets?.[seg.value]} sessionId={sessionId} />
         ),

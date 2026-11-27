@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   getSkills: vi.fn(),
   listSnippets: vi.fn(),
   listSessionScripts: vi.fn(),
+  listSecrets: vi.fn(),
   getSession: vi.fn(),
   listDirectory: vi.fn(),
   onSend: vi.fn(),
@@ -21,6 +22,7 @@ vi.mock('@/lib/api/synthApi', () => ({
     getSkills: mocks.getSkills,
     listSnippets: mocks.listSnippets,
     listSessionScripts: mocks.listSessionScripts,
+    listSecrets: mocks.listSecrets,
     getSession: mocks.getSession,
     listDirectory: mocks.listDirectory,
   },
@@ -38,9 +40,11 @@ import { ChatInput, splitMessageWithTags } from './ChatInput'
 import type { AgentInfo } from '@/lib/api/synthApi'
 import type { Snippet } from '@/lib/api/synthApi'
 import type { SkillSummary, ScriptSummary, SteerMode } from '@itphx/synth-shared/types'
+import type { VaultSecretMeta } from '@itphx/synth-shared/types'
 import { useChatStore } from '@/stores/chatStore'
 import { useComposerDraftsStore } from '@/stores/composerDraftsStore'
 import { useSkillsStore } from '@/stores/skillsStore'
+import { useSecretsStore } from '@/stores/secretsStore'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -82,6 +86,34 @@ const SCRIPT: ScriptSummary = {
   origin: 'project',
   available: true,
   trusted: true,
+}
+
+/** Секрет инстанса (`GET /api/v2/secrets?scope=instance`) — источник `&`-пикера. */
+const SECRET: VaultSecretMeta = {
+  id: 'sec_1',
+  name: 'gitverse-pat',
+  description: 'PAT для GitVerse',
+  scope: 'instance',
+  projectId: null,
+  kind: 'token',
+  createdBy: 'local',
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+  state: 'active',
+  initialized: true,
+  mask: 'mask:abcd',
+  hasRefresh: false,
+  revealable: true,
+}
+
+/** `kv`-секрет: в метаданных только имена ключей (`kindSpec.keys`). */
+const SECRET_KV: VaultSecretMeta = {
+  ...SECRET,
+  id: 'sec_2',
+  name: 'corp-env',
+  description: 'переменные окружения',
+  kind: 'kv',
+  kindSpec: { keys: ['API_URL', 'DB_PASS'] },
 }
 
 async function renderInput(props?: {
@@ -128,6 +160,13 @@ beforeEach(() => {
   mocks.getSkills.mockResolvedValue({ skills: [SKILL], diagnostics: [] })
   mocks.listSnippets.mockResolvedValue({ snippets: [SNIPPET], diagnostics: [] })
   mocks.listSessionScripts.mockResolvedValue({ scripts: [SCRIPT], diagnostics: [] })
+  mocks.listSecrets.mockImplementation(async (ref: { scope: string }) => ({
+    secrets: ref.scope === 'instance' ? [SECRET, SECRET_KV] : [],
+    total: ref.scope === 'instance' ? 2 : 0,
+    offset: 0,
+    limit: 100,
+    next_offset: null,
+  }))
   // Снимок сессии — источник участников (`@user`) и проекта (`@file`).
   mocks.getSession.mockResolvedValue({
     id: 's1',
@@ -147,6 +186,17 @@ beforeEach(() => {
   })
   useChatStore.setState({ retryInputBySession: {} })
   useComposerDraftsStore.setState({ textBySession: {} })
+  // Реестр секретов — источник `&`-пикера; значения в нём отсутствуют (маска).
+  useSecretsStore.setState({
+    items: {},
+    refs: {},
+    loading: {},
+    error: {},
+    status: null,
+    statusLoading: false,
+    statusError: null,
+    revision: 0,
+  })
   useSkillsStore.setState({
     commands: null,
     commandsLoading: false,
@@ -630,6 +680,197 @@ describe('ChatInput — `!`-пикер скриптов (ADR-126 §5)', () => {
       textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     })
     expect(mocks.onSend).not.toHaveBeenCalled()
+  })
+})
+
+describe('ChatInput — `&`-пикер секретов (ADR-126 §6)', () => {
+  it('открывается на `&` и не открывает другие пикеры', async () => {
+    const container = await renderInput()
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement
+
+    await act(async () => {
+      setTextareaValue(textarea, '&')
+    })
+    await act(async () => {})
+    await act(async () => {})
+
+    expect(container.querySelector('[data-testid="secret-autocomplete"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="secret-row-gitverse-pat"]')).not.toBeNull()
+    // Один триггер — один пикер: `&` не открывает `/`, `$`, `#`, `!`.
+    expect(container.querySelector('[data-testid="command-autocomplete"]')).toBeNull()
+    expect(container.querySelector('[data-testid="skill-autocomplete"]')).toBeNull()
+    expect(container.querySelector('[data-testid="snippet-autocomplete"]')).toBeNull()
+    expect(container.querySelector('[data-testid="script-autocomplete"]')).toBeNull()
+  })
+
+  it('выбор подставляет `&name ` без отправки', async () => {
+    const container = await renderInput()
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement
+
+    await act(async () => {
+      setTextareaValue(textarea, 'ключ &git')
+    })
+    await act(async () => {})
+    await act(async () => {})
+
+    const item = container.querySelector(
+      '[data-testid="secret-row-gitverse-pat"]',
+    ) as HTMLButtonElement
+    expect(item).not.toBeNull()
+
+    await act(async () => {
+      item.click()
+    })
+
+    expect(textarea.value).toBe('ключ &gitverse-pat ')
+    expect(container.querySelector('[data-testid="secret-autocomplete"]')).toBeNull()
+    expect(mocks.onSend).not.toHaveBeenCalled()
+  })
+
+  it('`kv`: подменю ключей и подстановка `&name:key `', async () => {
+    const container = await renderInput()
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement
+
+    await act(async () => {
+      setTextareaValue(textarea, '&corp-env')
+    })
+    await act(async () => {})
+    await act(async () => {})
+
+    // Первый выбор `kv`-записи раскрывает подменю ключей.
+    await act(async () => {
+      ;(container.querySelector('[data-testid="secret-row-corp-env"]') as HTMLButtonElement).click()
+    })
+    const keyRow = container.querySelector(
+      '[data-testid="secret-row-corp-env-key-API_URL"]',
+    ) as HTMLButtonElement
+    expect(keyRow).not.toBeNull()
+
+    await act(async () => {
+      keyRow.click()
+    })
+
+    expect(textarea.value).toBe('&corp-env:API_URL ')
+    expect(mocks.onSend).not.toHaveBeenCalled()
+  })
+
+  it('ввод `&имя:` не закрывает пикер — раскрывается подменю ключей `kv`', async () => {
+    const container = await renderInput()
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement
+
+    await act(async () => {
+      setTextareaValue(textarea, '&corp-env:')
+    })
+    await act(async () => {})
+    await act(async () => {})
+
+    expect(container.querySelector('[data-testid="secret-autocomplete"]')).not.toBeNull()
+    expect(
+      container.querySelector('[data-testid="secret-row-corp-env-key-API_URL"]'),
+    ).not.toBeNull()
+  })
+
+  it('Enter при открытом пикере не отправляет, после подстановки — отправляет', async () => {
+    const container = await renderInput()
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement
+
+    await act(async () => {
+      setTextareaValue(textarea, '&')
+    })
+    await act(async () => {})
+    await act(async () => {})
+
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(mocks.onSend).not.toHaveBeenCalled()
+
+    await act(async () => {
+      ;(container.querySelector('[data-testid="secret-row-gitverse-pat"]') as HTMLButtonElement).click()
+    })
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(mocks.onSend).toHaveBeenCalledWith(
+      '&gitverse-pat',
+      undefined,
+      undefined,
+      undefined,
+      expect.objectContaining({ streamId: expect.any(String) }),
+    )
+  })
+
+  it('`&&` и `&` внутри code-блока пикер не открывают', async () => {    const container = await renderInput()
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement
+
+    await act(async () => {
+      setTextareaValue(textarea, 'a && b')
+    })
+    await act(async () => {})
+    expect(container.querySelector('[data-testid="secret-autocomplete"]')).toBeNull()
+
+    await act(async () => {
+      setTextareaValue(textarea, '```bash\ncurl -H "$TOKEN" &gitverse')
+    })
+    await act(async () => {})
+    expect(container.querySelector('[data-testid="secret-autocomplete"]')).toBeNull()
+  })
+
+  it('`$`, `#`, `!` и `/` не открывают `&`-пикер (обратные кросс-пары)', async () => {
+    const container = await renderInput()
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement
+
+    for (const [text, otherTestId] of [
+      ['$', 'skill-autocomplete'],
+      ['#', 'snippet-autocomplete'],
+      ['!', 'script-autocomplete'],
+      ['/he', 'command-autocomplete'],
+    ] as const) {
+      await act(async () => {
+        setTextareaValue(textarea, text)
+      })
+      await act(async () => {})
+      await act(async () => {})
+      expect(container.querySelector(`[data-testid="${otherTestId}"]`)).not.toBeNull()
+      expect(container.querySelector('[data-testid="secret-autocomplete"]')).toBeNull()
+    }
+  })
+
+  it('секрет недоступен в пикере, если запись не active: Enter отправляет текст как есть', async () => {
+    const revoked: VaultSecretMeta = {
+      ...SECRET,
+      state: 'revoked',
+      revokedAt: '2026-02-01T00:00:00.000Z',
+    }
+    mocks.listSecrets.mockImplementation(async (ref: { scope: string }) => ({
+      secrets: ref.scope === 'instance' ? [revoked] : [],
+      total: ref.scope === 'instance' ? 1 : 0,
+      offset: 0,
+      limit: 100,
+      next_offset: null,
+    }))
+    const container = await renderInput()
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement
+
+    await act(async () => {
+      setTextareaValue(textarea, '&git')
+    })
+    await act(async () => {})
+    await act(async () => {})
+
+    // Строка видна (человек понимает, почему нельзя), но невыбираемая — и не
+    // считается совпадением для Enter (иначе отправка бы блокировалась без причины).
+    expect(container.querySelector('[data-testid="secret-row-gitverse-pat"]')).not.toBeNull()
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(mocks.onSend).toHaveBeenCalledWith(
+      '&git',
+      undefined,
+      undefined,
+      undefined,
+      expect.objectContaining({ streamId: expect.any(String) }),
+    )
   })
 })
 

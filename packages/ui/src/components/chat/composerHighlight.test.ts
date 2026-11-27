@@ -62,3 +62,38 @@ describe('highlightComposer — `!`-скрипт (ADR-126 §5)', () => {
     expect(kinds('user!name@example.com')).toEqual({})
   })
 })
+
+describe('highlightComposer — `&`-ссылка на секрет (ADR-126 §6)', () => {
+  it('подсвечивает имя секрета и ключ `kv`', () => {
+    expect(kinds('&gitverse-pat')).toEqual({ '&gitverse-pat': 'secret' })
+    expect(kinds('возьми &corp-env:API_URL для сборки')).toEqual({
+      '&corp-env:API_URL': 'secret',
+    })
+    // Имя может содержать `.`/`_`/`-` (как в модели vault shared).
+    expect(kinds('&my.tok_1')).toEqual({ '&my.tok_1': 'secret' })
+  })
+
+  it('`&&`, `&` без имени и не-имя токеном не являются', () => {
+    expect(kinds('a && b')).toEqual({})
+    expect(kinds('&&')).toEqual({})
+    expect(kinds('&')).toEqual({})
+    expect(kinds('& имя')).toEqual({})
+    // Charset имени ASCII-овый (`VAULT_SECRET_NAME_PATTERN`) — кириллица в имя не входит.
+    expect(kinds('&цена')).toEqual({})
+  })
+
+  it('`&` в середине слова — обычный символ', () => {
+    expect(kinds('a&b')).toEqual({})
+    expect(kinds('rock&roll')).toEqual({})
+  })
+
+  it('code-блок и inline-code не подсвечиваются', () => {
+    expect(kinds('```\n&gitverse-pat\n```')).toEqual({})
+    expect(kinds('`&gitverse-pat`')).toEqual({})
+  })
+
+  it('текст не теряется при разметке', () => {
+    const text = 'токен &gitverse-pat и `&inline`'
+    expect(highlightComposer(text).map((part) => part.text).join('')).toBe(text)
+  })
+})
