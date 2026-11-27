@@ -41,6 +41,17 @@ export const SYSTEM_MESSAGES = {
   // выдаёт третий обрезок за ответ.
   'session.output_limit_exhausted':
     'The response is still cut off by the output token limit after two continuations. Break the work into smaller parts (or raise the output limit) and retry.',
+  // P4 × ADR-041: обрезка «reasoning-only» — весь бюджет вывода ушёл в
+  // размышления и видимого текста не осталось вовсе. Продолжения с тем же
+  // лимитом заведомо бесполезны (ход завершается сразу, без серии повторов).
+  // `tokens` — сколько токенов ушло на размышления.
+  'session.output_limit_reasoning':
+    'The model spent the whole output budget on reasoning ({tokens} tokens) and returned no text. Raise the output limit or switch to another model.',
+  // Предохранитель контекстного окна: оценка промпта больше свободного места
+  // окна модели (`window − резерв под вывод`). Появляется и в `409` приёма
+  // сообщения, и в причине остановки хода (`context_budget`).
+  'session.context_window_exceeded':
+    'The prompt does not fit the model context window: about {estimated} tokens against the limit {needed} (model {model}, window {window}). Compact the context or start a new session.',
   'session.default_title': 'New session',
   'session.reference_label': 'Session',
   'session.reference_link': 'Session link: {label} ({id}, messages {from}-{to})',

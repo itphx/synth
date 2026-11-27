@@ -21,6 +21,11 @@ export const ENGINE_MESSAGE_KEYS = [
   'session.empty_response',
   'session.output_limit',
   'session.output_limit_exhausted',
+  // P4: обрезка «reasoning-only» — весь лимит вывода ушёл на размышления,
+  // видимого текста нет; продолжения заведомо бесполезны (сразу терминал).
+  'session.output_limit_reasoning',
+  // Предохранитель контекстного окна: промпт не влезает в окно модели
+  'session.context_window_exceeded',
   'session.default_title',
   'session.reference_label',
   'session.reference_link',
@@ -822,6 +827,8 @@ export const ENGINE_MESSAGE_PARAMS: Record<EngineMessageKey, readonly string[]> 
   'session.empty_response': [],
   'session.output_limit': ["limit","reasoning"],
   'session.output_limit_exhausted': [],
+  'session.output_limit_reasoning': ["tokens"],
+  'session.context_window_exceeded': ["estimated","model","window","needed"],
   'session.default_title': [],
   'session.reference_label': [],
   'session.reference_link': ["label","id","from","to"],

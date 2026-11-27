@@ -86,9 +86,13 @@ export function resolveAssistantStatus(
       return 'stopped';
     // ADR-041 × continuation: серия обрезанных ответов исчерпала продолжения —
     // ответ остался за лимитом вывода: это `limit`, а не «ошибка модели».
+    // P4: обрезка «reasoning-only» (`session.output_limit_reasoning`) —
+    // терминальный исход тот же (`output_limit`): ответа нет, потому что весь
+    // бюджет ушёл на размышления, а не «модель ошиблась».
     case 'session.max_iterations':
     case 'session.steps_limit':
     case 'session.output_limit_exhausted':
+    case 'session.output_limit_reasoning':
       return 'limit';
     // ADR-041 × task: пустой финальный ответ саб-агента и его срез лимитом
     // вывода — не «успех»: в собственной истории ребёнка такой ответ должен

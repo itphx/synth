@@ -240,6 +240,12 @@ export async function handleLlmFailure(
   // и из него берётся id хода (`currentStream.turnId`) для записи причины
   // остановки (ADR-150).
   let freshSession: Awaited<ReturnType<SessionManager['getSession']>> = null;
+  /**
+   * Ход принят вопреки превышению окна (`allowOverContext`): авторетраи для
+   * него отключены, и в durable-записи стоит `retry_suppressed` — UI по нему не
+   * предлагает «Повторить» (решение владельца).
+   */
+  let retrySuppressed = false;
   try {
     // `last_error` — служебная пометка реплики хода: пишем точечно (по `id`
     // свежего снимка) и **без** `touchUpdatedAt` — сессия не «оживляется» и
@@ -248,6 +254,7 @@ export async function handleLlmFailure(
     const userMsg = freshSession?.messages.find(
       (m) => m.role === MessageRole.USER && m.metadata?.stream_id === streamId,
     );
+    retrySuppressed = userMsg?.metadata?.context_override === true;
     if (userMsg) {
       await deps.sessionManager.mutateMessage(sessionId, userMsg.id, (target) => {
         target.metadata = { ...target.metadata, last_error: humanError };
@@ -289,6 +296,8 @@ export async function handleLlmFailure(
           agentRole: ctx?.agentRole,
           turnId,
           streamId,
+          // Аддитивно: ход с отключёнными авторетраями (override контекста).
+          ...(retrySuppressed ? { retrySuppressed: true } : {}),
         },
         dedupeKey: streamId,
         ...(deps.obfuscate

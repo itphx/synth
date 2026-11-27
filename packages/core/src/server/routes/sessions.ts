@@ -86,6 +86,9 @@ import { resolveFileMentions } from '../../engine/input-surface/file-mentions.js
 // ADR-118 §2: монотонный `ord` — счётчик порядка записи в историю; максимум по
 // выданным значениям (без загрузки истории целиком) — общий помощник порта.
 import { maxOrdOf } from '../../storage/session-meta.js';
+// P3.2: окно модели и его источник для пересчёта кэша занятости контекста
+// (`PATCH /:id` при смене модели/провайдера) — тот же шов, что у pre-flight.
+import { resolveContextWindowInfo } from '../../engine/context/context-fit.js';
 // PROP-132: контекст терминала, приходящий с клиента вместе с вопросом
 // (`POST /:id/prompt`, поле `context`) — служебное сообщение с выводом
 // терминала, которое доставляется **перед** вопросом.
@@ -2471,6 +2474,51 @@ export function createSessionRoutes(
     const addedRules = parsed.data.settings?.permission !== undefined
       ? addedAllowRules(session.settings.permission, parsed.data.settings.permission)
       : [];
+    /**
+     * P3.2 × ADR-148 (этап 5): кэш занятости контекста (`contextTokens`/
+     * `contextWindow`) при смене модели/провайдера **пересчитывается**, а не
+     * удаляется.
+     *
+     * Зачем: pre-flight приёма сообщения (`POST /:id/prompt` →
+     * `orchestrator.checkContextFit`) берёт базу оценки из этого кэша — в роуте
+     * `session` это `SessionMeta` без истории, считать `estimatePromptTokens`
+     * там нечем. Удаление кэша делало проверку **слепой ровно после смены
+     * модели**: pre-flight видел ≈0 токенов и пропускал отправку в историю,
+     * которая в новое (меньшее) окно не влезает — тот самый сценарий, ради
+     * которого предохранитель и делался («история 500k, новая модель 200k»).
+     *
+     * Считается **до** мутации: `mutateMeta` строго синхронный, а оценка
+     * проходит по всей истории. Настройки слиты (`...session.settings,
+     * ...body.settings`): база замера берётся только у сообщения **новой**
+     * модели, иначе оценка осталась бы замером прежней.
+     *
+     * Считается только когда запрос **фактически** меняет пару (сравнение с
+     * предварительным чтением — источник «до»; свежее значение под локом
+     * перепроверяет мутатор). «Эхо» той же пары историю не читает вовсе.
+     *
+     * Оптимизатора нет (тесты/альтернативные сборки) — прежнее поведение:
+     * кэш удаляется (DTO и pre-flight посчитают своим путём).
+     */
+    const requestedModel = parsed.data.settings?.model;
+    const requestedProvider = parsed.data.settings?.provider;
+    const modelPairRequested = (requestedModel !== undefined && requestedModel !== session.settings.model)
+      || (requestedProvider !== undefined && requestedProvider !== session.settings.provider);
+    const contextCacheRecompute = modelPairRequested
+      && typeof deps.contextOptimizer?.estimatePromptTokens === 'function'
+      ? (() => {
+        const optimizer = deps.contextOptimizer!;
+        const estimateSession: Session = {
+          ...session,
+          settings: { ...session.settings, ...parsed.data.settings },
+        };
+        return {
+          tokens: optimizer.estimatePromptTokens(estimateSession),
+          // Окно — из каталога моделей (как у pre-flight: блокировать можно
+          // только по окну из каталога), иначе справочное/`0` (неизвестно).
+          windowTokens: resolveContextWindowInfo(optimizer, estimateSession.settings.model).windowTokens,
+        };
+      })()
+      : undefined;
     const outcome = await sessionManager.mutateMeta<{
       prevProjectId?: string;
       prevTitle?: string;
@@ -2577,7 +2625,38 @@ export function createSessionRoutes(
       if (parsed.data.settings !== undefined) {
         // Семантика прежняя: поверх текущих настроек (merge по ключам верхнего
         // уровня), а не замена объекта целиком.
+        const prevModel = s.settings.model;
+        const prevProvider = s.settings.provider;
         s.settings = { ...s.settings, ...parsed.data.settings };
+        // ADR-119/ADR-148 (этап 5): кэш занятости контекста (`contextTokens`/
+        // `contextWindow`) посчитан для окна **прежней** модели. Смена модели или
+        // провайдера делает его неверным (замер чужой модели против нового окна),
+        // поэтому кэш **пересчитывается** для новой модели (`contextCacheRecompute`,
+        // посчитан до мутации): pre-flight приёма сообщения берёт базу оценки
+        // именно отсюда, и удаление кэша делало бы его слепым ровно после смены
+        // модели. «Эхо» того же значения изменением не считается.
+        if (s.settings.model !== prevModel || s.settings.provider !== prevProvider) {
+          if (contextCacheRecompute) {
+            const { tokens, windowTokens } = contextCacheRecompute;
+            // Оценка конечна и неотрицательна — иначе кэш не пишем (DTO/pre-flight
+            // посчитают своим путём, как у legacy-сессии без кэша).
+            if (typeof tokens === 'number' && Number.isFinite(tokens) && tokens >= 0) {
+              s.contextTokens = tokens;
+            } else {
+              delete s.contextTokens;
+            }
+            // `0` — окно неизвестно: ключ не пишем (DTO отдаст фолбэк-оценку и
+            // `estimated: true`, как при удалённом кэше окна).
+            if (typeof windowTokens === 'number' && Number.isFinite(windowTokens) && windowTokens > 0) {
+              s.contextWindow = windowTokens;
+            } else {
+              delete s.contextWindow;
+            }
+          } else {
+            delete s.contextTokens;
+            delete s.contextWindow;
+          }
+        }
       }
       return {
         prevProjectId,
@@ -3776,6 +3855,37 @@ export function createSessionRoutes(
       content = `${content}${fileBlocks}`;
     }
 
+    // Предохранитель контекстного окна (решение владельца): приём сообщения
+    // **не создаёт** его и не начинает ход, если оценка промпта с учётом нового
+    // текста больше лимита окна модели — `window − резерв под вывод` — и окно
+    // известно из каталога (`context-fit.ts` → `orchestrator.checkContextFit`).
+    //
+    // База оценки — кэш занятости сессии (`contextTokens`, ADR-148 этап 5: то
+    // же значение `estimatePromptTokens`, что считает движок), плюс символы
+    // нового сообщения. История здесь не читается (ADR-148 этап 4).
+    //
+    // `allowOverContext: true` — человек принял риск осознанно: ход
+    // принимается, но авторетраи у него отключены (`metadata.context_override`
+    // → `QueueProcessor` + `retry_suppressed` в durable-записи причины).
+    const allowOverContext = body.allowOverContext === true;
+    if (!allowOverContext && content && typeof orchestrator.checkContextFit === 'function') {
+      const fit = await orchestrator.checkContextFit({ session, incomingChars: content.length });
+      if (!fit.ok) {
+        return c.json({
+          error: {
+            code: fit.code,
+            message: sm('session.context_window_exceeded', {
+              estimated: String(fit.details.estimatedTokens),
+              model: fit.details.model ?? effectiveModelName ?? '-',
+              window: String(fit.details.windowTokens),
+              needed: String(fit.details.allowLimit),
+            }),
+            details: fit.details,
+          },
+        }, 409);
+      }
+    }
+
     // ADR-115: вложения — пути объектов blob-хранилища (`attachments/<sha2>/<sha256>`),
     // полученные из `POST /sessions/:id/attachments`. Порядок частей: текст,
     // затем вложения. Неизвестный/невалидный путь — 400 с перечнем проблемных
@@ -4013,6 +4123,10 @@ export function createSessionRoutes(
         ...(snippetExpansions ? { snippetExpansions } : {}),
         // ADR-126 §2: какие `@file` прочитаны (аддитивно).
         ...(fileMentions ? { fileMentions } : {}),
+        // Решение пользователя «отправить вопреки превышению окна»: ход идёт,
+        // но без авторетраев (`QueueProcessor` по этому флагу), а в
+        // durable-записи причины появляется `retry_suppressed`.
+        ...(allowOverContext ? { context_override: true } : {}),
       },
     };
 
@@ -4935,6 +5049,43 @@ export function createSessionRoutes(
       return c.json({ error: { code: 'QUEUE_FULL', message: 'Queue is full' } }, 429);
     }
     return c.json({ status: 'enqueued', stream_id: streamId });
+  });
+
+  // POST /api/v2/sessions/:id/context/compact — ручная компактизация контекста.
+  //
+  // Служебная операция обслуживания («Сжать контекст» в плашке заполнения):
+  // **сообщение не отправляется** и ход не начинается — в отличие от
+  // `POST /:id/summarize` (там в очередь кладётся служебный запрос). Работа
+  // идёт поверх того же `forceCompression`, что у overflow-восстановления
+  // (`orchestrator.compactSessionContext`), — второго пути сжатия нет.
+  //
+  // Доступ — prefix-guard `/:id` (мутация: владелец/участник с правом
+  // редактирования/ADMIN/LEAD). Ошибки сжатия — не 500: штатный ответ
+  // `{compressed: false, reason}` (нечего сжимать, режим выключен, провайдер
+  // недоступен).
+  app.post('/:id/context/compact', chainMiddleware([auth.requireAuth, scoped('sessions:prompt')]), async (c) => {
+    const id = c.req.param('id');
+    // Гибрид: сжатие выполняет сторона сессии (у неё история и провайдер).
+    // Контракт ответа — тот же (`{compressed, before_tokens?, after_tokens?,
+    // reason?}`): роут есть только в новом ядре, старое ответит 404 —
+    // ошибка удалённой стороны отдаётся как есть (`mapRemoteError`).
+    const forwarded = await forwardRemoteSession(
+      c, id,
+      (client, localId) => client.request<unknown>(
+        'POST',
+        `/api/v2/sessions/${encodeURIComponent(localId)}/context/compact`,
+      ),
+    );
+    if (forwarded) return forwarded;
+
+    if (typeof orchestrator.compactSessionContext !== 'function') {
+      // Минимальный оркестратор (тесты/иная сборка) — сервис сжатия недоступен,
+      // но это не ошибка клиента: отвечаем штатной формой.
+      return c.json({ compressed: false, reason: 'unavailable' });
+    }
+
+    const result = await orchestrator.compactSessionContext(id);
+    return c.json(result);
   });
 
   app.get('/:id/children', auth.requireAuth, async (c) => {

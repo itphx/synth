@@ -746,7 +746,18 @@ export class QueueProcessor {
             ? result.canRetry
             : this._isRecoverable(result.error, result.errorType);
 
-          if (!isRecoverable || retryCount > LLM_MAX_ATTEMPTS) {
+          // Решение владельца: ход, принятый вопреки превышению контекстного
+          // окна (`allowOverContext` → `metadata.context_override`), НЕ
+          // повторяется автоматически — первый же сбой терминален. Повтор без
+          // решения человека бессмыслен: причина (объём промпта) не изменилась,
+          // а расход/шум растут. В durable-записи причины (`errors.ts`) ставится
+          // `retry_suppressed: true`, по нему UI не показывает «Повторить».
+          const contextOverride = message.metadata?.context_override === true;
+          const retriesExhausted = contextOverride
+            ? retryCount >= 1
+            : retryCount > LLM_MAX_ATTEMPTS;
+
+          if (!isRecoverable || retriesExhausted) {
             // Unrecoverable или исчерпаны попытки — удалить из очереди
             // ADR-118 §4 (аддитивно): адресация ошибки — `message_id` реплики и
             // `turn_id` хода. `turnId` снимаем ДО очистки `currentStream`.
@@ -1395,6 +1406,13 @@ export async function enqueueUserMessage(
         }
         meta.settings.provider = newProvider;
         meta.settings.model = newModel;
+        // ADR-148 (этап 5): кэш занятости контекста (`contextTokens`/
+        // `contextWindow`) посчитан для окна **прежней** модели — после смены
+        // пары он неверен (замер чужой модели против нового окна) и до
+        // финализации хода показывал бы ложную занятость. Сбрасываем точечно
+        // в той же мутации (ADR-144, полной записи нет).
+        delete meta.contextTokens;
+        delete meta.contextWindow;
         return true;
       }, { shouldWrite: (changed) => changed });
     }

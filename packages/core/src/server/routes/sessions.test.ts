@@ -23,8 +23,20 @@ import { SessionMoveService } from '../../sessions/move-service.js';
 import { WorktreeService } from '../../engine/worktree/service.js';
 import { MemoryWorktreeRepository } from '../../storage/memory/worktrees.js';
 import type { AuthKit } from '../../auth/local.js';
-import { MessageRole, generateId, makeTextPart, nowISO, ProjectRole } from '@itphx/synth-shared';
-import type { Message, ProfileStore, Project, Session, BackgroundRunRecord, SessionStats } from '@itphx/synth-shared';
+import { MessageRole, generateId, makeTextPart, nowISO, ProjectRole, DEFAULT_CONTEXT_WINDOW } from '@itphx/synth-shared';
+import type {
+  ContextWindowPolicy,
+  Message,
+  ProfileStore,
+  Project,
+  ProviderConfig,
+  Session,
+  BackgroundRunRecord,
+  SessionStats,
+} from '@itphx/synth-shared';
+// P3-core: проверка «влезает ли промпт» и ручная компактизация — код движка.
+import { ChatOrchestrator } from '../../engine/orchestrator.js';
+import type { ContextBuilder } from '../../engine/context/builder.js';
 import type { MutateMetaOptions, SessionMeta } from '../../storage/ports/session-repository.js';
 import type { PromptDiagnostics } from '../../engine/orchestrator.js';
 import { recordLastTurn } from '../../engine/orchestrator/last-turn.js';
@@ -2217,6 +2229,517 @@ describe('Session API Routes — context_usage (ADR-119)', () => {
     const body = (await res.json()) as SessionListPage;
     expect(body.sessions.length).toBeGreaterThan(0);
     expect('context_usage' in body.sessions[0]!).toBe(false);
+  });
+
+  /**
+   * Стаб с окном по модели: у прежней (`old-model`) 100k, у новой (`new-model`)
+   * 1M. Возвращаются зависимость и шпион счётчика — тесты проверяют и сам факт
+   * пересчёта кэша занятости при смене модели (P3.2).
+   */
+  function modelAwareOptimizerStub() {
+    const estimatePromptTokens = vi.fn(() => 12_345);
+    const optimizer = {
+      estimatePromptTokens,
+      getContextWindow: vi.fn((model?: string) => (model === 'new-model' ? 1_000_000 : 100_000)),
+    } as unknown as SessionRoutesDeps['contextOptimizer'];
+    return { optimizer, estimatePromptTokens };
+  }
+
+  /** Кэш занятости в записи — как его пишут финализация хода и сжатие. */
+  async function seedContextCache(sessionManager: SessionManager, sessionId: string): Promise<void> {
+    await sessionManager.mutateMeta(sessionId, (meta) => {
+      meta.contextTokens = 150_000;
+      meta.contextWindow = 100_000;
+    });
+  }
+
+  function patchSession(app: Hono, sessionId: string, settings: Record<string, unknown>): Promise<Response> {
+    return Promise.resolve(app.request(`/api/v2/sessions/${sessionId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings }),
+    }));
+  }
+
+  it('смена модели пересчитывает кэш занятости → context_usage по новой модели', async () => {
+    const { optimizer, estimatePromptTokens } = modelAwareOptimizerStub();
+    const { app, sessionManager } = createTestApp(tmpDir, undefined, undefined, undefined, {
+      contextOptimizer: optimizer,
+    });
+    const session = await sessionManager.createSession({
+      title: 'S', userId: 'local', settings: { model: 'old-model' },
+    });
+    await seedContextCache(sessionManager, session.id);
+
+    // До смены — кэш (замер прежней модели против её окна).
+    const before = await app.request(`/api/v2/sessions/${session.id}`);
+    expect(((await before.json()) as SessionDetail).context_usage)
+      .toEqual({ tokens: 150_000, limit: 100_000, estimated: false });
+
+    const res = await patchSession(app, session.id, { model: 'new-model' });
+    expect(res.status).toBe(200);
+    // P3.2: кэш **пересчитан** для новой модели (`estimatePromptTokens` +
+    // окно новой модели), а не удалён — иначе pre-flight приёма сообщения
+    // (`POST /prompt`) видел бы ≈0 токенов и не блокировал отправку в историю,
+    // которая в новое (меньшее) окно не влезает.
+    expect(estimatePromptTokens).toHaveBeenCalledTimes(1);
+    expect(((await res.json()) as SessionDetail).context_usage)
+      .toEqual({ tokens: 12_345, limit: 1_000_000, estimated: false });
+    const stored = await sessionManager.getSession(session.id);
+    expect(stored!.contextTokens).toBe(12_345);
+    expect(stored!.contextWindow).toBe(1_000_000);
+  });
+
+  it('смена провайдера тоже пересчитывает кэш занятости', async () => {
+    const { optimizer } = modelAwareOptimizerStub();
+    const { app, sessionManager } = createTestApp(tmpDir, undefined, undefined, undefined, {
+      contextOptimizer: optimizer,
+    });
+    const session = await sessionManager.createSession({
+      title: 'S', userId: 'local', settings: { provider: 'old-provider', model: 'old-model' },
+    });
+    await seedContextCache(sessionManager, session.id);
+
+    const res = await patchSession(app, session.id, { provider: 'new-provider' });
+    expect(res.status).toBe(200);
+    const stored = await sessionManager.getSession(session.id);
+    expect(stored!.contextTokens).toBe(12_345);
+    // Модель не менялась — окно её же (100k).
+    expect(stored!.contextWindow).toBe(100_000);
+  });
+
+  it('«эхо» той же модели/провайдера кэш не сбрасывает', async () => {
+    const { optimizer, estimatePromptTokens } = modelAwareOptimizerStub();
+    const { app, sessionManager } = createTestApp(tmpDir, undefined, undefined, undefined, {
+      contextOptimizer: optimizer,
+    });
+    const session = await sessionManager.createSession({
+      title: 'S', userId: 'local', settings: { provider: 'mock', model: 'old-model' },
+    });
+    await seedContextCache(sessionManager, session.id);
+
+    const res = await patchSession(app, session.id, { provider: 'mock', model: 'old-model' });
+    expect(res.status).toBe(200);
+    // Неизменённые значения — не смена модели: кэш остаётся прежним (и не
+    // пересчитывается вовсе — история под локом не читается).
+    expect(((await res.json()) as SessionDetail).context_usage)
+      .toEqual({ tokens: 150_000, limit: 100_000, estimated: false });
+    expect(estimatePromptTokens).not.toHaveBeenCalled();
+    expect((await sessionManager.getSession(session.id))!.contextTokens).toBe(150_000);
+  });
+
+  it('окно новой модели неизвестно (0) — токены пересчитаны, ключ окна снят', async () => {
+    // Граница: каталог окна не знает — писать `contextWindow: 0` нечем; ключ
+    // снимается, DTO отдаёт фолбэк-оценку и `estimated: true`, а pre-flight
+    // такое окно не блокирует (`windowSource: 'fallback'`).
+    const optimizer = {
+      estimatePromptTokens: vi.fn(() => 42_000),
+      getCatalogContextWindow: vi.fn(() => 0),
+      getContextWindow: vi.fn(() => 0),
+    } as unknown as SessionRoutesDeps['contextOptimizer'];
+    const { app, sessionManager } = createTestApp(tmpDir, undefined, undefined, undefined, {
+      contextOptimizer: optimizer,
+    });
+    const session = await sessionManager.createSession({
+      title: 'S', userId: 'local', settings: { model: 'old-model' },
+    });
+    await seedContextCache(sessionManager, session.id);
+
+    const res = await patchSession(app, session.id, { model: 'new-model' });
+    expect(res.status).toBe(200);
+    const stored = await sessionManager.getSession(session.id);
+    expect(stored!.contextTokens).toBe(42_000);
+    expect(stored!.contextWindow).toBeUndefined();
+    expect(((await res.json()) as SessionDetail).context_usage).toEqual({
+      tokens: 42_000,
+      limit: DEFAULT_CONTEXT_WINDOW,
+      estimated: true,
+    });
+  });
+
+  it('без оптимизатора контекста — прежнее поведение: кэш удаляется', async () => {    // Тесты/альтернативные сборки без `deps.contextOptimizer`: пересчитать
+    // нечем — кэш сбрасывается, DTO и pre-flight посчитают своим путём.
+    const { app, sessionManager } = createTestApp(tmpDir);
+    const session = await sessionManager.createSession({
+      title: 'S', userId: 'local', settings: { model: 'old-model' },
+    });
+    await seedContextCache(sessionManager, session.id);
+
+    const res = await patchSession(app, session.id, { model: 'new-model' });
+    expect(res.status).toBe(200);
+    const stored = await sessionManager.getSession(session.id);
+    expect(stored!.contextTokens).toBeUndefined();
+    expect(stored!.contextWindow).toBeUndefined();
+  });
+});
+
+/**
+ * P3-core: предохранитель контекстного окна на приёме сообщения и ручная
+ * компактизация (`engine/context/context-fit.ts` → `orchestrator.checkContextFit`).
+ *
+ * Контракты:
+ *  - `policy=enforce` + окно ИЗ КАТАЛОГА + превышение → `409` с
+ *    `code='CONTEXT_WINDOW_EXCEEDED'` и полными `details`; сообщение в историю
+ *    не добавлено, очередь пуста;
+ *  - `allowOverContext: true` — решение человека: сообщение принято, у него
+ *    `metadata.context_override` (авторетраи такого хода отключены);
+ *  - `policy=warn` и «примерное» окно (`windowSource='fallback'`) не блокируют;
+ *  - `POST /:id/context/compact` — служебная операция: сообщение не
+ *    отправляется, при успехе публикуется `session.updated` без истории
+ *    (инвариант 27), ощибка сжатия — штатный `{compressed:false}`, не 500.
+ *
+ * Оркестратор здесь **настоящий** (шаг проверки и сжатие — код движка),
+ * заглушён только оптимизатор контекста.
+ */
+describe('предохранитель контекстного окна и компактизация (P3-core)', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-session-context-fit-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  /**
+   * Оптимизатор контекста: окно из каталога плюс рабочая заглушка сжатия
+   * (её дёргает `POST /:id/context/compact`).
+   */
+  function optimizerStub(opts: { catalogWindow: number; window?: number; failPrepare?: Error }) {
+    const stub = {
+      setGatewayHooks: () => {},
+      estimateTokens: () => 0,
+      // Занятость контекста = число активных сообщений (после сжатия меньше).
+      estimatePromptTokens: (sessionObj: { messages: Message[] }) =>
+        sessionObj.messages.filter((m) => !m.disabled).length,
+      getCatalogContextWindow: () => opts.catalogWindow,
+      getContextWindow: () => opts.window ?? opts.catalogWindow,
+      getMessagesForLlm: (sessionObj: { messages: Message[] }) =>
+        sessionObj.messages.filter((m) => !m.disabled),
+      canSummarize: () => true,
+      effectiveMode: () => 'summarization',
+      shouldCompress: () => ({ triggered: false }),
+      clearCompressionFailure: () => {},
+      prepareCompression: () => {
+        if (opts.failPrepare) throw opts.failPrepare;
+        return {
+          mode: 'summarization',
+          provider: {},
+          llmMessages: [],
+          systemPrompt: 'SUMMARIZER',
+          messagesToCompress: [],
+          coveredIndices: [0],
+          keepFromIndex: -1,
+          keepMessages: [],
+        };
+      },
+      completeCompression: async () => ({
+        content: 'резюме',
+        response: {
+          content: 'резюме',
+          model: 'm',
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+        },
+      }),
+    };
+    return stub as unknown as SessionRoutesDeps['contextOptimizer'];
+  }
+
+  /** Приложение с настоящим оркестратором: проверяется цепочка роут → движок. */
+  function createFitApp(opts: {
+    policy?: ContextWindowPolicy;
+    catalogWindow: number;
+    window?: number;
+    failPrepare?: Error;
+  }) {
+    return createTestApp(tmpDir, undefined, undefined, undefined, ({ sessionManager, eventBus }) => ({
+      orchestrator: new ChatOrchestrator({
+        sessionManager,
+        eventBus,
+        contextBuilder: {
+          buildSystemPrompt: async () => 'system prompt',
+          buildBaseBlocks: async () => [],
+        } as unknown as ContextBuilder,
+        contextOptimizer: optimizerStub(opts),
+        providerLoader: (name: string) => ({
+          name,
+          type: 'mockcontextfit',
+          baseUrl: '',
+          apiKey: '',
+          defaultModel: 'm',
+        }) as unknown as ProviderConfig,
+        defaultWorkingDir: tmpDir,
+        contextWindowPolicy: () => opts.policy ?? 'enforce',
+      }) as unknown as SessionRoutesDeps['orchestrator'],
+    }));
+  }
+
+  async function postPrompt(
+    app: Hono,
+    sessionId: string,
+    body: Record<string, unknown>,
+  ): Promise<Response> {
+    return app.request(`/api/v2/sessions/${sessionId}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  }
+
+  /**
+   * Оптимизатор «тяжёлой истории»: занятость не зависит от модели (250 000
+   * токенов), окно — из каталога по модели: `big-model` — 1M, `small-model` —
+   * 200k. Один и тот же источник получают и роут (пересчёт кэша в `PATCH /:id`),
+   * и оркестратор (pre-flight приёма сообщения).
+   */
+  function heavyHistoryOptimizer() {
+    const windowOf = (model?: string): number => (model === 'small-model' ? 200_000 : 1_000_000);
+    return {
+      setGatewayHooks: () => {},
+      estimateTokens: (chars: number) => Math.ceil(chars / 4),
+      estimatePromptTokens: () => 250_000,
+      getCatalogContextWindow: windowOf,
+      getContextWindow: windowOf,
+      canSummarize: () => false,
+      canCompress: () => false,
+      effectiveMode: () => false,
+      shouldCompress: () => ({ triggered: false }),
+      clearCompressionFailure: () => {},
+    } as unknown as SessionRoutesDeps['contextOptimizer'];
+  }
+
+  /** Приложение с **одним** оптимизатором и на роуте, и в оркестраторе. */
+  function createShrinkApp(opts?: { policy?: ContextWindowPolicy }) {
+    const optimizer = heavyHistoryOptimizer();
+    return createTestApp(tmpDir, undefined, undefined, undefined, ({ sessionManager, eventBus }) => ({
+      contextOptimizer: optimizer,
+      orchestrator: new ChatOrchestrator({
+        sessionManager,
+        eventBus,
+        contextBuilder: {
+          buildSystemPrompt: async () => 'system prompt',
+          buildBaseBlocks: async () => [],
+        } as unknown as ContextBuilder,
+        contextOptimizer: optimizer,
+        providerLoader: (name: string) => ({
+          name,
+          type: 'mockcontextfit',
+          baseUrl: '',
+          apiKey: '',
+          defaultModel: 'm',
+        }) as unknown as ProviderConfig,
+        defaultWorkingDir: tmpDir,
+        contextWindowPolicy: () => opts?.policy ?? 'enforce',
+      }) as unknown as SessionRoutesDeps['orchestrator'],
+    }));
+  }
+
+  it('смена модели на меньшую: pre-flight POST /prompt сразу даёт 409 (кэш пересчитан)', async () => {
+    const { app, sessionManager } = createShrinkApp();
+    const session = await sessionManager.createSession({
+      title: 'S', userId: 'local', settings: { provider: 'mock', model: 'big-model' },
+    });
+    // История «на 250k токенов»: сам счётчик — заглушка оптимизатора; важно, что
+    // pre-flight берёт базу оценки из кэша занятости (`contextTokens`), потому
+    // что в роуте `session` — метaданные без истории.
+    await sessionManager.mutateMeta(session.id, (meta) => {
+      meta.contextTokens = 250_000;
+      meta.contextWindow = 1_000_000;
+    });
+
+    // Прежняя модель (окно 1M) — 250k влезает: сообщение принято.
+    const before = await postPrompt(app, session.id, { content: 'короткий вопрос' });
+    expect(before.status).toBe(202);
+
+    // Переключение на модель с окном 200k — кэш **пересчитан** в той же мутации.
+    const patch = await app.request(`/api/v2/sessions/${session.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings: { model: 'small-model' } }),
+    });
+    expect(patch.status).toBe(200);
+    const stored = (await sessionManager.getSession(session.id))!;
+    expect(stored.contextTokens).toBe(250_000);
+    expect(stored.contextWindow).toBe(200_000);
+
+    // Сразу после смены модели pre-flight блокирует отправку: история (250k)
+    // в новое окно (200k) не влезает. С прежним поведением (удаление кэша)
+    // проверка видела бы ≈0 токенов и пропускала сообщение.
+    const pendingBefore = stored.pendingMessages.length;
+    const res = await postPrompt(app, session.id, { content: 'ещё вопрос' });
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as ApiErrorBody;
+    expect(body.error?.code).toBe('CONTEXT_WINDOW_EXCEEDED');
+    expect(body.error?.details).toMatchObject({
+      model: 'small-model',
+      windowTokens: 200_000,
+      windowSource: 'catalog',
+    });
+    // Сообщение не принято: очередь не выросла.
+    expect((await sessionManager.getSession(session.id))!.pendingMessages)
+      .toHaveLength(pendingBefore);
+  });
+
+  it('превышение при enforce + окно из каталога → 409 CONTEXT_WINDOW_EXCEEDED с details', async () => {
+    const { app, sessionManager } = createFitApp({ catalogWindow: 1_000 });
+    const session = await sessionManager.createSession({
+      title: 'S', userId: 'local', settings: { provider: 'mock', model: 'm' },
+    });
+
+    const res = await postPrompt(app, session.id, { content: 'привет' });
+
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as ApiErrorBody;
+    expect(body.error?.code).toBe('CONTEXT_WINDOW_EXCEEDED');
+    const details = body.error?.details as unknown as Record<string, unknown>;
+    expect(details).toMatchObject({
+      model: 'm',
+      windowTokens: 1_000,
+      windowSource: 'catalog',
+    });
+    // Все поля контракта `ContextFitDetails` на месте и согласованы.
+    expect(details.estimatedTokens).toBeGreaterThan(0);
+    expect(details.allowLimit).toBeLessThan(details.windowTokens as number);
+    expect(details.overBy).toBe((details.estimatedTokens as number) - (details.allowLimit as number));
+    expect(body.error?.message).toBeTruthy();
+
+    // Сообщение не создано: истории нет, очередь пуста.
+    const stored = (await sessionManager.getSession(session.id))!;
+    expect(stored.messages).toEqual([]);
+    expect(stored.pendingMessages).toEqual([]);
+  });
+
+  it('allowOverContext: сообщение принято и помечено context_override', async () => {
+    const { app, sessionManager } = createFitApp({ catalogWindow: 1_000 });
+    const session = await sessionManager.createSession({
+      title: 'S', userId: 'local', settings: { provider: 'mock', model: 'm' },
+    });
+
+    const res = await postPrompt(app, session.id, { content: 'привет', allowOverContext: true });
+
+    expect(res.status).toBe(202);
+    const stored = (await sessionManager.getSession(session.id))!;
+    expect(stored.pendingMessages).toHaveLength(1);
+    // Метка решения человека: по ней `QueueProcessor` не повторяет ход
+    // автоматически, а durable-запись причины несёт `retry_suppressed`.
+    expect(stored.pendingMessages[0]!.metadata?.context_override).toBe(true);
+  });
+
+  it('policy=warn: блокировки нет даже при превышении', async () => {
+    const { app, sessionManager } = createFitApp({ policy: 'warn', catalogWindow: 1_000 });
+    const session = await sessionManager.createSession({
+      title: 'S', userId: 'local', settings: { provider: 'mock', model: 'm' },
+    });
+
+    const res = await postPrompt(app, session.id, { content: 'привет' });
+
+    expect(res.status).toBe(202);
+    const stored = (await sessionManager.getSession(session.id))!;
+    expect(stored.pendingMessages).toHaveLength(1);
+    // Политика warn — блокировки нет, но и метки override нет (её не просили).
+    expect(stored.pendingMessages[0]!.metadata?.context_override).toBeUndefined();
+  });
+
+  it('окно из справочника (fallback) при enforce → блокировки нет', async () => {
+    // Каталог модели окна не задаёт: источник отдаёт оценку — по ней блокировать нельзя.
+    const { app, sessionManager } = createFitApp({ catalogWindow: 0, window: 1_000 });
+    const session = await sessionManager.createSession({
+      title: 'S', userId: 'local', settings: { provider: 'mock', model: 'm' },
+    });
+
+    const res = await postPrompt(app, session.id, { content: 'привет' });
+
+    expect(res.status).toBe(202);
+    expect((await sessionManager.getSession(session.id))!.pendingMessages).toHaveLength(1);
+  });
+
+  it('POST /:id/context/compact: 200 {compressed:true}, session.updated без истории, ход не начат', async () => {
+    const { app, sessionManager, eventBus } = createFitApp({ catalogWindow: 100_000 });
+    const session = await sessionManager.createSession({
+      title: 'C', userId: 'local', settings: { provider: 'mock', model: 'm' },
+    });
+    for (const content of ['вопрос', 'ответ']) {
+      await sessionManager.addMessage(session.id, {
+        id: generateId(),
+        role: content === 'вопрос' ? MessageRole.USER : MessageRole.ASSISTANT,
+        seq: 0,
+        origin: 'local',
+        parts: [makeTextPart(content)],
+        content,
+        createdAt: nowISO(),
+        disabled: false,
+        pinned: false,
+        hidden: false,
+        author: content === 'вопрос' ? 'user' : 'assistant',
+      });
+    }
+
+    const published: Array<Record<string, unknown>> = [];
+    eventBus.subscribe(session.id, (event) => {
+      if (event.type === 'session.updated') published.push(event.data as Record<string, unknown>);
+    });
+
+    const res = await app.request(`/api/v2/sessions/${session.id}/context/compact`, {
+      method: 'POST',
+    });
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body.compressed).toBe(true);
+    expect(typeof body.before_tokens).toBe('number');
+    expect(typeof body.after_tokens).toBe('number');
+
+    // Инвариант 27: занятость контекста видна другому клиенту — сводка без истории.
+    expect(published).toHaveLength(1);
+    expect(published[0]!.id).toBe(session.id);
+    expect(published[0]!.messages).toBeUndefined();
+
+    // Сообщение не отправлено и ход не начат.
+    const stored = (await sessionManager.getSession(session.id))!;
+    expect(stored.pendingMessages).toEqual([]);
+    expect(stored.messages.filter((m) => m.role === MessageRole.USER)).toHaveLength(1);
+    expect(stored.currentStream).toBeUndefined();
+    // Кэш занятости обновлён точечной мутацией (ADR-148 этап 5).
+    expect(stored.contextTokens).toBe(body.after_tokens);
+  });
+
+  it('POST /:id/context/compact: ошибка сжатия → 200 {compressed:false}, не 500', async () => {
+    const { app, sessionManager, eventBus } = createFitApp({
+      catalogWindow: 100_000,
+      failPrepare: new Error('No messages to compress'),
+    });
+    const session = await sessionManager.createSession({
+      title: 'C', userId: 'local', settings: { provider: 'mock', model: 'm' },
+    });
+    await sessionManager.addMessage(session.id, {
+      id: generateId(),
+      role: MessageRole.USER,
+      seq: 0,
+      origin: 'local',
+      parts: [makeTextPart('вопрос')],
+      content: 'вопрос',
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+      author: 'user',
+    });
+
+    const published: string[] = [];
+    eventBus.subscribe(session.id, (event) => published.push(event.type));
+
+    const res = await app.request(`/api/v2/sessions/${session.id}/context/compact`, {
+      method: 'POST',
+    });
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body.compressed).toBe(false);
+    expect(body.reason).toBeTruthy();
+    // Неуспех — не повод рассылать `session.updated` и трогать кэш.
+    expect(published).not.toContain('session.updated');
+    expect((await sessionManager.getSession(session.id))!.contextTokens).toBeUndefined();
   });
 });
 

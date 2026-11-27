@@ -260,8 +260,7 @@ describe('ChatOrchestrator — продолжение после лимита в
     expect(stopRecords(all)).toHaveLength(0);
   });
 
-  it('3×length → исход output_limit: 3 вызова, session.output_limit_exhausted, запись reason=output_limit', async () => {
-    OutputLimitScriptProvider.configure([
+  it('3×length → исход output_limit: 3 вызова, session.output_limit_exhausted, запись reason=output_limit', async () => {    OutputLimitScriptProvider.configure([
       { content: 'Обрезок 1', finishReason: 'length' },
       { content: 'Обрезок 2', finishReason: 'length' },
       { content: 'Обрезок 3', finishReason: 'length' },
@@ -295,6 +294,46 @@ describe('ChatOrchestrator — продолжение после лимита в
     expect(assistantContents).toContain('Обрезок 1');
     expect(assistantContents).toContain('Обрезок 2');
     expect(assistantContents).toContain('Обрезок 3');
+  });
+
+  it('reasoning-only (размышления есть, текста нет, max_tokens) → без продолжений, исход output_limit', async () => {
+    // Весь бюджет вывода ушёл в thinking: продолжения с тем же лимитом
+    // заведомо бесполезны — пользователь увидел бы N пустых ответов подряд.
+    OutputLimitScriptProvider.configure([
+      {
+        content: '',
+        finishReason: 'max_tokens',
+        usage: { inputTokens: 10, outputTokens: 4096, totalTokens: 4106, reasoningTokens: 4096 },
+      },
+    ]);
+    const sessionId = await createSession('OutputLimitReasoningOnly');
+
+    await runTurn(sessionId);
+
+    // Провайдер вызван **ровно один раз**: серии продолжений нет.
+    expect(OutputLimitScriptProvider.calls).toHaveLength(1);
+
+    const all = await messagesOf(sessionId);
+    // Инструкций продолжения нет (продолжать нечего).
+    expect(notices(all)).toHaveLength(0);
+
+    // Финальный текст — новый ключ: модель израсходовала весь лимит на
+    // размышления и не вернула текст.
+    const final = lastAssistant(all);
+    expect(final?.content).toBe(sm('session.output_limit_reasoning', { tokens: '4096' }));
+    expect(final?.metadata?.status).toBe('limit');
+    expect(final?.metadata?.i18n).toMatchObject({ key: 'session.output_limit_reasoning' });
+
+    // ADR-150: durable-причина — та же (`output_limit`), но аддитивно помечена
+    // `reasoning_only`/`reasoning_tokens`; конверт прежний.
+    const records = stopRecords(all);
+    expect(records).toHaveLength(1);
+    expect(records[0]!.metadata).toMatchObject({
+      reason: 'output_limit',
+      reasoning_only: true,
+      reasoning_tokens: 4096,
+    });
+    expect(records[0]!.content).toContain('reason="output_limit"');
   });
 
   it('обычный ответ (end_turn) не затронут: один вызов, notice нет', async () => {

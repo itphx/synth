@@ -994,6 +994,13 @@ async function continueChildSession(opts: {
           meta.settings.model = explicitModelRaw;
           changed = true;
         }
+        if (changed) {
+          // ADR-148 (этап 5): кэш занятости контекста рассчитан на окно прежней
+          // модели — после смены пары он неверен (замер чужой модели против
+          // нового окна). Сброс — в той же точечной мутации (ADR-144).
+          delete meta.contextTokens;
+          delete meta.contextWindow;
+        }
         return changed;
       }, { touchUpdatedAt: false, shouldWrite: (changed) => changed });
       const refreshed = await sessionManager.getSessionMeta(child.id);

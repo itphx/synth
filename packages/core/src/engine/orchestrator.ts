@@ -33,7 +33,12 @@ import type { ComposerSkillsCatalog } from './skills/catalog.js';
 import type { SkillRuntime, SkillScopeOptions } from './skills/types.js';
 import type { CommandRuntime } from '@itphx/synth-shared';
 import { calibrateCharsPerToken, estimateTokens, DEFAULT_CHARS_PER_TOKEN } from './context/token-ratio.js';
-import { checkContextWindowWindow } from './context/window-guard.js';
+// Решение «влезает ли промпт» — единый шов для приёма сообщения и старта хода
+// (правило и источник окна — `context-fit.ts`).
+import { assertContextFits, resolveContextWindowInfo } from './context/context-fit.js';
+import type { ContextFitResult, ContextWindowProbe } from './context/context-fit.js';
+// ADR-119: занятость контекста — тот же расчёт, что у `context_usage` в DTO.
+import { computeContextUsage } from './context/context-usage.js';
 import { DEFAULT_SUBAGENT_MAX_INPUT_TOKENS, DEFAULT_SUBAGENT_DEPTH } from '@itphx/synth-shared/config';
 import { agentKeyOf } from './context/prompt-state.js';
 import {
@@ -4329,11 +4334,18 @@ export class ChatOrchestrator {
    * ADR-041 × continuation: исход `output_limit` — серия обрезанных ответов
    * исчерпала продолжения. Пишет durable-запись причины остановки (ADR-150)
    * с ключом дедупликации хода; ошибка записи ход не ломает.
+   *
+   * `extra.reasoningOnly` — обрезка «reasoning-only» (весь бюджет вывода ушёл
+   * на размышления, видимого текста нет): причина та же (`output_limit`), но в
+   * `metadata` аддитивно пишутся `reasoning_only`/`reasoning_tokens` — клиент
+   * по ним отличает «модель думала и не ответила» от «ответ обрезан после
+   * продолжений». Конверт `execution_stopped` при этом не меняется.
    */
   private async _appendOutputLimitStopRecord(
     session: Session,
     streamId: string,
     attempts: number,
+    extra?: { reasoningOnly?: boolean; reasoningTokens?: number },
   ): Promise<void> {
     try {
       await appendStopRecord({
@@ -4345,6 +4357,10 @@ export class ChatOrchestrator {
           attempts,
           maxRetries: MAX_OUTPUT_LIMIT_CONTINUATIONS,
           streamId,
+          ...(extra?.reasoningOnly !== undefined ? { reasoningOnly: extra.reasoningOnly } : {}),
+          ...(extra?.reasoningTokens !== undefined
+            ? { reasoningTokens: extra.reasoningTokens }
+            : {}),
         },
         dedupeKey: streamId,
       });
@@ -6171,6 +6187,96 @@ export class ChatOrchestrator {
         effectiveReasoningLevel, sessionMode, planMode, planApproved, author, attempt,
       }, this._processSetupDeps(session));
       if (setup.failed) return setup.result;
+
+      // ADR-118 §1/§10: реплика, с которой ход начался, получает `turnId` — по
+      // решению пользователя (override) ход идёт даже при превышении окна: он
+      // принимает риск осознанно (`allowOverContext`). Блокировка в таком ходе
+      // снята и здесь, и в шаге цикла — иначе кнопка «Всё равно отправить»
+      // вела бы в тот же отказ, но уже без решения пользователя.
+      const turnContextOverride = message.metadata?.context_override === true;
+      if (!turnContextOverride && message.role === MessageRole.USER
+        && (this._contextWindowPolicy?.() ?? 'warn') !== 'off') {
+        // Модель хода — фактическая (резолвер установки), а не только настройка.
+        const modelForCheck = setup.state.modelName || session.settings.model || '';
+        // Сообщение об ошибке — тот же ключ, что у 409 приёма (ADR-041).
+        const turnEstimate = estimateTokens(
+          this._estimatePromptChars(
+            setup.state.baseLlmMessages,
+            setup.state.finalSystemPrompt,
+            setup.state.tools as Record<string, unknown>[] | undefined,
+          ),
+          setup.state.loadedTokenRatio,
+        );
+        const fit = await this.checkContextFit({ session, estimatedTokens: turnEstimate });
+        // Источник, который не различает каталог и справочник (частичный мок/
+        // альтернативная реализация), блокировку на СТАРТЕ не даёт: шаг цикла
+        // ниже продолжает работать по прежнему правилу. Предохранитель старта —
+        // новая строгая проверка, и она должна быть уверена, что окно — факт
+        // из каталога, а не оценка.
+        const sourceKnowsCatalog = typeof (this._optimizer as ContextWindowProbe | null)
+          ?.getCatalogContextWindow === 'function';
+        if (sourceKnowsCatalog && !fit.ok) {
+          const overText = sm('session.context_window_exceeded', {
+            estimated: String(fit.details.estimatedTokens),
+            model: fit.details.model ?? session.settings.model ?? '-',
+            window: String(fit.details.windowTokens),
+            needed: String(fit.details.allowLimit),
+          });
+          warning(
+            'ORCHESTRATOR',
+            `Промпт хода не влезает в окно модели: оценка ${fit.details.estimatedTokens} > лимит ${fit.details.allowLimit} `
+              + `(окно ${fit.details.windowTokens}, превышение ${fit.details.overBy}) — LLM-вызов не отправлен`,
+          );
+          // ADR-150: durable-запись причины (`context_budget`) — тот же писатель,
+          // что у цикла сабагента (`tokens`/`steps` уже есть в формате).
+          try {
+            await appendStopRecord({
+              sessionManager: this._sessionManager,
+              eventBus: this._eventBus,
+              sessionId: session.id,
+              input: {
+                reason: 'context_budget',
+                tokens: fit.details.estimatedTokens,
+                steps: 0,
+                ...(setup.state.providerName ? { provider: setup.state.providerName } : {}),
+                ...(modelForCheck ? { model: modelForCheck } : {}),
+                ...(effectiveAgentRole ? { agentRole: effectiveAgentRole } : {}),
+                streamId,
+                ...(turnContextOverride ? { retrySuppressed: true } : {}),
+              },
+              dedupeKey: streamId,
+              obfuscate: (m) => this.obfuscateUserMessageForHistory(session.id, m),
+            });
+          } catch (recordError) {
+            warning(
+              'ORCHESTRATOR',
+              `Не удалось записать причину остановки (context_budget): ${recordError instanceof Error ? recordError.message : String(recordError)}`,
+            );
+          }
+          // `last_error` — служебная пометка реплики хода (точечно, без
+          // `touchUpdatedAt`): UI показывает плашку по тому же ключу.
+          try {
+            const triggerMessage = session.messages.find(
+              (m) => m.role === MessageRole.USER && m.metadata?.stream_id === streamId,
+            );
+            if (triggerMessage) {
+              await this._sessionManager.mutateMessage(session.id, triggerMessage.id, (target) => {
+                target.metadata = { ...(target.metadata ?? {}), last_error: overText };
+              }, { touchUpdatedAt: false });
+            }
+          } catch (markError) {
+            warning(
+              'ORCHESTRATOR',
+              `Не удалось записать last_error: ${markError instanceof Error ? markError.message : String(markError)}`,
+            );
+          }
+          // Терминальный исход без обращения к провайдеру: очередь снимает
+          // сообщение и публикует сводку, клиент получает `stream.error` без
+          // `can_retry` (кнопки «Повторить» нет).
+          return { error: overText, errorType: 'context_length', canRetry: false };
+        }
+      }
+
       // Авто-именование сессии — сразу после подготовки запроса (провайдер уже
       // выбран роутером), до `turn.started`. Fire-and-forget: ход не ждёт LLM.
       this._maybeAutoTitle(session, setup.state.provider, setup.state.providerName);
@@ -6559,35 +6665,53 @@ export class ChatOrchestrator {
         try {
           // Политика `enforce`: не отправляем LLM-вызов, если оценка промпта не
           // влезает в окно модели за вычетом резерва на вывод. `warn`/`off` не
-          // блокируют, неизвестное окно (`0`) — тоже (оценка без окна
-          // бессмысленна). Ошибка уходит общим путём (`_handleLlmFailure` →
-          // `error_type: 'context_length'`, ключ `router.context_length_exceeded`).
+          // блокируют, «примерное» окно (справочник/фоллбэк) — тоже: блокировка
+          // возможна только по окну ИЗ КАТАЛОГА (`assertContextFits`). Ошибка уходит
+          // общим путём (`_handleLlmFailure` → `error_type: 'context_length'`,
+          // ключ `router.context_length_exceeded`).
           const windowPolicy = this._contextWindowPolicy?.() ?? 'warn';
           if (windowPolicy !== 'off') {
-            const windowTokens = this._resolveModelContextWindow(modelName);
+            const windowInfo = resolveContextWindowInfo(this._optimizer, modelName);
+            const windowTokens = windowInfo.windowTokens;
             const estimatedTokens = estimateTokens(iterationPromptChars, loadedTokenRatio);
             // Резерв на вывод — адаптивный: лимит ужимается до свободного места
             // в окне (паритет с лимитом, который реально уходит провайдеру).
+            // `requireReasoning` обязателен: reasoning-пол входит в фактический
+            // `max_tokens` запроса, и `allowLimit` без него завышается.
             // `measured` здесь нет: точный usage прошлого вызова — забота
             // провайдера, а предохранитель работает по оценке текущего промпта.
-            const reserveTokens = resolveMaxOutputTokens({
-              sessionMax: session.settings.maxTokens,
-              modelMax: this._resolveModelMaxOutputTokens?.(providerName, modelName),
-              configMax: this._defaultMaxOutputTokens,
-              ...(windowTokens > 0 ? { contextWindow: windowTokens } : {}),
-              ...(estimatedTokens > 0 ? { inputEstimatedTokens: estimatedTokens } : {}),
+            const reserveTokens = this._resolveContextFitReserve({
+              session,
+              providerName,
+              modelName,
+              windowTokens,
+              estimatedTokens,
             });
-            const decision = checkContextWindowWindow({
+            const decision = assertContextFits({
               policy: windowPolicy,
               estimatedTokens,
               windowTokens,
               reserveTokens,
+              windowSource: windowInfo.windowSource,
+              ...(modelName ? { model: modelName } : {}),
             });
-            if (decision.action === 'block') {
+            // Решение пользователя `allowOverContext`: ход идёт вопреки
+            // превышению (он принял риск осознанно), авторетраи у такого хода
+            // отключены (`QueueProcessor` + `retry_suppressed` в §записи).
+            if (!decision.ok && turnContextOverride) {
               warning(
                 'ORCHESTRATOR',
-                `Контекстное окно превышено (policy=enforce): оценка ${estimatedTokens} > лимит ${decision.allowLimit} ` +
-                  `(окно ${windowTokens}, резерв ${reserveTokens}) — LLM-вызов не отправлен`,
+                `Контекстное окно превышено, но продолжение разрешено пользователем `
+                  + `(context_override): оценка ${decision.details.estimatedTokens} > лимит ${decision.details.allowLimit} `
+                  + `(окно ${decision.details.windowTokens})`,
+              );
+            }
+            if (!decision.ok && !turnContextOverride) {
+              const details = decision.details;
+              warning(
+                'ORCHESTRATOR',
+                `Контекстное окно превышено (policy=enforce, окно из каталога): оценка ${details.estimatedTokens} > лимит ${details.allowLimit} `
+                  + `(окно ${details.windowTokens}, резерв ${reserveTokens}, превышение ${details.overBy}) — LLM-вызов не отправлен`,
               );
               throw new ContextLengthExceededError();
             }
@@ -7054,6 +7178,16 @@ export class ChatOrchestrator {
             const truncatedModel = chunkModel ?? finalModel;
             const truncatedUsage = iterationUsage ?? finalUsage;
             const truncatedCost = this._computeMessageCost(truncatedModel, truncatedUsage);
+            // P4: «reasoning-only» обрезка — видимого текста нет вовсе, а
+            // размышления были: весь бюджет вывода ушёл в thinking
+            // (`reasoningTokens ≈ outputTokens`, `content === ''`). Продолжения
+            // с тем же промптом и лимитом заведомо бесполезны — пользователь
+            // увидел бы три пустых ответа подряд и тот же `output_limit`.
+            // Поэтому такой шаг терминален сразу (причина та же —
+            // `output_limit`), без серии продолжений.
+            const stepReasoningTokens = iterationUsage?.reasoningTokens ?? 0;
+            const reasoningOnly = accumulatedContent.trim() === ''
+              && (stepReasoningTokens > 0 || accumulatedReasoning.trim() !== '');
             // Обрезанный шаг закрывается терминальным статусом: запись
             // черновика иначе осталась бы `streaming` до конца хода.
             await draft.finalize({
@@ -7096,6 +7230,28 @@ export class ChatOrchestrator {
             // шаг агента: `agentSteps` не растёт, лимит `maxSteps` продолжение
             // не расходует.
             toolIteration += 1;
+
+            // «Reasoning-only» — исключение из серии: продолжать нечего
+            // (модель не начала ответ, бюджет уже израсходован на
+            // размышления), инструкция продолжения только повторила бы тот же
+            // вызов. Сразу терминальный исход с объяснением, что изменить.
+            if (reasoningOnly) {
+              info(
+                'ORCHESTRATOR',
+                `Ответ обрезан лимитом вывода и весь ушёл в размышления (${stepReasoningTokens} токенов) — продолжения не делаем, ход завершается исходом output_limit`,
+              );
+              finalContent = sm('session.output_limit_reasoning', {
+                tokens: String(stepReasoningTokens),
+              });
+              fallbackI18n = i18nMeta('session.output_limit_reasoning', {
+                tokens: String(stepReasoningTokens),
+              });
+              await this._appendOutputLimitStopRecord(session, streamId, outputLimitStreak, {
+                reasoningOnly: true,
+                reasoningTokens: stepReasoningTokens,
+              });
+              break;
+            }
 
             if (outputLimitStreak < MAX_OUTPUT_LIMIT_STREAK) {
               // Инструкция продолжения — в историю и в контекст следующего
@@ -9428,6 +9584,14 @@ export class ChatOrchestrator {
             meta.settings.model = explicitModel;
             changed = true;
           }
+          if (changed) {
+            // ADR-148 (этап 5): кэш занятости контекста посчитан для окна
+            // прежней модели — после смены пары он неверен (замер чужой
+            // модели против нового окна). Сброс — в той же точечной мутации
+            // (ADR-144); DTO `context_usage` пересчитается по новой модели.
+            delete meta.contextTokens;
+            delete meta.contextWindow;
+          }
           return changed;
         }, { touchUpdatedAt: false, shouldWrite: (changed) => changed });
       } catch {
@@ -9721,6 +9885,195 @@ export class ChatOrchestrator {
    */
   private _resolveModelContextWindow(modelName: string): number {
     return resolveModelContextWindow(modelName, this._optimizer);
+  }
+
+  /**
+   * Требует ли модель обязательного reasoning (adaptive thinking в том же
+   * `max_tokens`).
+   *
+   * Источник ровно тот же, что у создания провайдера
+   * (`routing.ts: callMaxOutputTokens`): явное значение модели в каталоге →
+   * явное значение провайдера → эвристика протокола/хоста. Нужен везде, где
+   * считается резерв под вывод (предохранитель окна, pre-flight приёма
+   * сообщения): reasoning-пол `REASONING_MIN_OUTPUT_TOKENS` — часть резерва, и
+   * без него `allowLimit` завышается.
+   */
+  private _resolveRequiresReasoning(providerName: string, modelName: string): boolean {
+    const providerConfig = this._providerLoader(providerName);
+    if (!providerConfig) return false;
+    try {
+      return resolveProviderCompatibility({
+        type: providerConfig.type,
+        name: providerConfig.name,
+        url: providerConfig.baseUrl,
+        model: modelName,
+        compatibility: this._resolveModelCompatibility?.(providerName, modelName)
+          ?? providerConfig.compatibility,
+      }).requireReasoning;
+    } catch {
+      // Эвристика сломаться не должна, но резерв без пола — не повод падать.
+      return false;
+    }
+  }
+
+  /**
+   * Резерв под вывод для проверки окна — единый расчёт для предохранителя в
+   * шаге цикла и для pre-flight приёма сообщения.
+   *
+   * В шаге цикла есть только оценка промпта (точный `usage` предыдущего вызова
+   * — забота провайдера), поэтому `inputMeasuredTokens` не передаётся.
+   * `requireReasoning` обязателен: у reasoning-модели пол
+   * `REASONING_MIN_OUTPUT_TOKENS` входит в фактический `max_tokens` запроса, и
+   * `allowLimit` без него завышается ровно на эту разницу.
+   */
+  private _resolveContextFitReserve(args: {
+    session: Pick<Session, 'settings'>;
+    providerName: string;
+    modelName: string;
+    windowTokens: number;
+    estimatedTokens: number;
+  }): number {
+    return resolveMaxOutputTokens({
+      sessionMax: args.session.settings.maxTokens,
+      modelMax: this._resolveModelMaxOutputTokens?.(args.providerName, args.modelName),
+      configMax: this._defaultMaxOutputTokens,
+      requireReasoning: this._resolveRequiresReasoning(args.providerName, args.modelName),
+      ...(args.windowTokens > 0 ? { contextWindow: args.windowTokens } : {}),
+      ...(args.estimatedTokens > 0 ? { inputEstimatedTokens: args.estimatedTokens } : {}),
+    });
+  }
+
+  /**
+   * Pre-flight проверка объёма промпта относительно окна модели — **единый
+   * шов** (`assertContextFits`) для приёма сообщения (`POST /sessions/:id/prompt`)
+   * и страховки на старте хода.
+   *
+   * Оценка: база — либо готовая (`estimatedTokens` — вызывающий уже посчитал
+   * по истории), либо кэш занятости сессии (`contextTokens`, ADR-148 этап 5:
+   * то же значение `estimatePromptTokens`, записанное в конце хода), плюс
+   * оценка новых символов сообщения тем же chars-per-token, что у промпта
+   * (`estimateTokens`).
+   *
+   * Блокировка — только реальное превышение по окну ИЗ КАТАЛОГА и только при
+   * политике `enforce` (решение владельца); «примерное» окно не блокирует.
+   */
+  async checkContextFit(input: {
+    session: Pick<Session, 'settings' | 'contextTokens'>;
+    /** Готовая оценка промпта (токены) — если посчитана по истории. */
+    estimatedTokens?: number;
+    /** Дополнительные символы нового сообщения (оценка `chars / ratio`). */
+    incomingChars?: number;
+  }): Promise<ContextFitResult> {
+    const policy = this._contextWindowPolicy?.() ?? 'warn';
+    const modelName = input.session.settings.model ?? '';
+    const providerName = input.session.settings.provider ?? '';
+    const windowInfo = resolveContextWindowInfo(this._optimizer, modelName);
+
+    let estimatedTokens = input.estimatedTokens ?? input.session.contextTokens ?? 0;
+    if (!Number.isFinite(estimatedTokens) || estimatedTokens < 0) estimatedTokens = 0;
+    const incomingChars = input.incomingChars ?? 0;
+    if (incomingChars > 0) {
+      const ratio = await this._resolveTokenRatio(modelName);
+      estimatedTokens += estimateTokens(incomingChars, ratio);
+    }
+
+    const reserveTokens = this._resolveContextFitReserve({
+      session: input.session,
+      providerName,
+      modelName,
+      windowTokens: windowInfo.windowTokens,
+      estimatedTokens,
+    });
+
+    return assertContextFits({
+      policy,
+      estimatedTokens,
+      windowTokens: windowInfo.windowTokens,
+      reserveTokens,
+      windowSource: windowInfo.windowSource,
+      ...(modelName ? { model: modelName } : {}),
+    });
+  }
+
+  /**
+   * Ручная компактизация контекста сессии (`POST /sessions/:id/context/compact`).
+   *
+   * Вызов **не отправляет сообщение** и не начинает ход: это служебная
+   * операция обслуживания контекста (кнопка «Сжать контекст»). Работа идёт
+   * через тот же `forceCompression`, что у overflow-восстановления — второго
+   * пути сжатия не появляется.
+   *
+   * После успеха: кэш занятости (`contextTokens`/`contextWindow`, ADR-148 этап
+   * 5) обновляется точечной мутацией метаданных и в канал сессии уходит
+   * `session.updated` **без истории** (инвариант 27) — иначе DTO показывал бы
+   * до-сжатый уровень до финализации следующего хода.
+   *
+   * Ошибки сжатия (нечего сжимать, выключенный режим, недоступный провайдер,
+   * обрезка лимитом вывода) — не 500: возвращается штатный ответ с
+   * `compressed: false` и машинной причиной.
+   */
+  async compactSessionContext(sessionId: string): Promise<{
+    compressed: boolean;
+    before_tokens?: number;
+    after_tokens?: number;
+    reason?: string;
+  }> {
+    const optimizer = this._optimizer;
+    if (!optimizer) return { compressed: false, reason: 'unavailable' };
+
+    const session = await this._sessionManager.getSession(sessionId);
+    if (!session) return { compressed: false, reason: 'not_found' };
+
+    const beforeUsage = computeContextUsage(optimizer, session);
+    // M4: выключенный режим сжатия — честная причина, без вызова LLM.
+    if (!optimizer.effectiveMode(session)) {
+      return { compressed: false, before_tokens: beforeUsage.tokens, reason: 'mode_disabled' };
+    }
+
+    try {
+      const result = await forceCompression(
+        session,
+        {
+          optimizer,
+          sessionManager: this._sessionManager,
+          eventBus: this._eventBus,
+          saveSummary: createCompressionSummarySaver(this._saveAssistantMessage.bind(this)),
+        },
+        { reason: 'manual' },
+      );
+
+      const afterUsage = computeContextUsage(optimizer, result.session);
+      // ADR-148 этап 5: кэш занятости — точечная мутация метаданных (ADR-144),
+      // значения те же, что у `context_usage` в DTO (`computeContextUsage`).
+      await this._sessionManager.mutateMeta(sessionId, (s) => {
+        s.contextTokens = afterUsage.tokens;
+        // `estimated` — окно модели неизвестно: в кэш пишем `0` (= неизвестно),
+        // и DTO снова отдаст фолбэк-оценку и `estimated: true`.
+        s.contextWindow = afterUsage.estimated ? 0 : afterUsage.limit;
+      }, { touchUpdatedAt: false });
+
+      // Инвариант 27: занятость контекста видна другому клиенту — сводка без
+      // истории (`SUMMARY_SERIALIZE_OPTS` = `includeMessages: false`).
+      const meta = await this._sessionManager.getSessionMeta(sessionId);
+      if (meta) {
+        this._eventBus.publish(
+          sessionId,
+          'session.updated',
+          serializeSession(meta, SUMMARY_SERIALIZE_OPTS),
+        );
+      }
+
+      return { compressed: true, before_tokens: beforeUsage.tokens, after_tokens: afterUsage.tokens };
+    } catch (e) {
+      // Штатный ответ вместо 500: «сжать нечего», гонка с авто-сжатием,
+      // недоступный провайдер — ожидаемые исходы ручной операции.
+      const reason = compressionFailureReason(e);
+      warning(
+        'CONTEXT',
+        `Manual compaction failed (${reason}): ${e instanceof Error ? e.message : String(e)}`,
+      );
+      return { compressed: false, before_tokens: beforeUsage.tokens, reason };
+    }
   }
 
   /**

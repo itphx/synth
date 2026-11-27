@@ -1818,3 +1818,152 @@ describe('QueueProcessor — сводка сессии после снятия �
     expect(payload).not.toHaveProperty('messages');
   });
 });
+
+/**
+ * P3-core: ход, принятый вопреки превышению контекстного окна
+ * (`allowOverContext` → `metadata.context_override`), автоматически **не**
+ * повторяется: первый же сбой провайдера терминален (повтор без решения
+ * человека бессмыслен — причина, объём промпта, не изменилась).
+ */
+describe('QueueProcessor — context_override: первый сбой терминален', () => {
+  let sessionManager: SessionManager;
+  let eventBus: EventBus;
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-qoverride-'));
+    sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+    eventBus = new EventBus();
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  /** Сообщение хода с меткой решения «отправить вопреки превышению». */
+  async function enqueueOverride(): Promise<{ sessionId: string; streamId: string }> {
+    const session = await sessionManager.createSession({ title: 'Q-override' });
+    const msg = makeMessage();
+    msg.metadata = { ...(msg.metadata ?? {}), context_override: true };
+    await sessionManager.addPendingMessage(session.id, msg);
+    return { sessionId: session.id, streamId: msg.metadata.stream_id as string };
+  }
+
+  it('recoverable-ошибка не ретраится: вызов провайдера один, stream.retry нет', async () => {
+    const { sessionId, streamId } = await enqueueOverride();
+    const events = collectEvents(eventBus, sessionId);
+    let calls = 0;
+
+    const processor = new QueueProcessor(sessionId, sessionManager, eventBus, async () => {
+      calls += 1;
+      // Ошибка, которая в обычном ходе привела бы к повтору через backoff.
+      return { error: 'timeout', errorType: 'timeout', canRetry: true };
+    });
+    await processor.start();
+
+    expect(calls).toBe(1);
+    expect(events.some((e) => e.type === 'stream.retry')).toBe(false);
+    const errorEvent = events.find((e) => e.type === 'stream.error')!;
+    expect(errorEvent.data).toMatchObject({
+      stream_id: streamId,
+      can_retry: false,
+      error_type: 'timeout',
+      retry_count: 1,
+    });
+    const s = await sessionManager.getSession(sessionId);
+    expect(s!.pendingMessages).toHaveLength(0);
+    expect(s!.status.blocked).toBeUndefined();
+    expect(s!.currentStream).toBeUndefined();
+    expect(s!.retry).toBeUndefined();
+  });
+
+  it('без метки тот же сбой ретраится (контроль прежнего поведения)', async () => {
+    const session = await sessionManager.createSession({ title: 'Q-normal' });
+    await sessionManager.addPendingMessage(session.id, makeMessage());
+    const events = collectEvents(eventBus, session.id);
+    let calls = 0;
+
+    const processor = new QueueProcessor(session.id, sessionManager, eventBus, async () => {
+      calls += 1;
+      if (calls === 1) return { error: 'timeout', errorType: 'timeout', canRetry: true };
+      return {};
+    });
+
+    const startPromise = processor.start();
+    await waitForEvent(events, 'stream.retry');
+    processor.retryNow();
+    await startPromise;
+
+    expect(calls).toBe(2);
+  });
+});
+
+/**
+ * ADR-148 (этап 5): кэш занятости контекста верен только для своей модели —
+ * при смене пары провайдер/модель (в т.ч. авто-переключение на фоллбек) он
+ * сбрасывается точечной мутацией метаданных (ADR-144), а не полной записью.
+ */
+describe('enqueueUserMessage — смена пары модель/провайдер сбрасывает кэш занятости', () => {
+  let sessionManager: SessionManager;
+  let eventBus: EventBus;
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-qswitch-'));
+    sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+    eventBus = new EventBus();
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  async function sessionWithCache(): Promise<string> {
+    const session = await sessionManager.createSession({
+      title: 'Switch',
+      settings: { provider: 'mock', model: 'old-model' },
+    });
+    await sessionManager.mutateMeta(session.id, (meta) => {
+      meta.contextTokens = 150_000;
+      meta.contextWindow = 100_000;
+    });
+    return session.id;
+  }
+
+  function messageWithModel(provider: string, model: string): Message {
+    const msg = makeMessage();
+    msg.provider = provider;
+    msg.model = model;
+    return msg;
+  }
+
+  it('фоллбек-пара сообщения становится настройками сессии, кэш сброшен', async () => {
+    const sessionId = await sessionWithCache();
+    const manager = { createProcessor: vi.fn() } as unknown as Parameters<typeof enqueueUserMessage>[4];
+
+    await enqueueUserMessage(
+      sessionManager, eventBus, sessionId, messageWithModel('mock', 'fallback-model'), manager,
+      (async () => ({})) as never,
+    );
+
+    const stored = (await sessionManager.getSession(sessionId))!;
+    expect(stored.settings.provider).toBe('mock');
+    expect(stored.settings.model).toBe('fallback-model');
+    expect(stored.contextTokens).toBeUndefined();
+    expect(stored.contextWindow).toBeUndefined();
+  });
+
+  it('та же пара — кэш занятости остаётся (это не смена модели)', async () => {
+    const sessionId = await sessionWithCache();
+    const manager = { createProcessor: vi.fn() } as unknown as Parameters<typeof enqueueUserMessage>[4];
+
+    await enqueueUserMessage(
+      sessionManager, eventBus, sessionId, messageWithModel('mock', 'old-model'), manager,
+      (async () => ({})) as never,
+    );
+
+    const stored = (await sessionManager.getSession(sessionId))!;
+    expect(stored.contextTokens).toBe(150_000);
+    expect(stored.contextWindow).toBe(100_000);
+  });
+});

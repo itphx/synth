@@ -102,6 +102,33 @@ export interface StopRecordInput {
    * идёт — модель уже видит сам отчёт (или его отсутствие).
    */
   reportDelivered?: boolean;
+  /**
+   * Автоматические повторы для хода подавлены (аддитивно, только `metadata`).
+   *
+   * Ставится для хода, принятого вопреки превышению контекстного окна
+   * (`allowOverContext`, `metadata.context_override`): первый сбой терминален,
+   * а UI по флагу не предлагает «Повторить» (решение владельца). В конверт
+   * (`renderStopEnvelope`) флаг не пишется — это не сигнал модели, а состояние
+   * хода для клиента (как `report_delivered`); формат прежних записей не
+   * меняется.
+   */
+  retrySuppressed?: boolean;
+  /**
+   * P4 × ADR-041: обрезка «reasoning-only» — весь бюджет вывода ушёл на
+   * размышления, видимого текста нет вовсе, поэтому продолжения не делались.
+   *
+   * Аддитивное поле **только** `metadata` записи (`reasoning_only`): конверт
+   * `execution_stopped` не меняется — для модели это тот же `output_limit`.
+   * Клиент по флагу отличает «модель думала и не ответила» от «ответ обрезан
+   * после нескольких продолжений».
+   */
+  reasoningOnly?: boolean;
+  /**
+   * Сколько токенов ушло на размышления (аддитивно, только
+   * `metadata.reasoning_tokens`). Нужны UI/диагностике, чтобы показать цену
+   * «пустого» ответа без разбора `usage` шага.
+   */
+  reasoningTokens?: number;
 }
 
 /** Экранирование значения XML-атрибута (`&`, `<`, `>`, `"`). */
@@ -212,6 +239,12 @@ export function buildStopRecord(input: StopRecordInput): Message {
   // Отчёт по лимиту шагов доставлен/нет — только metadata (UI), в конверт
   // (`renderStopEnvelope`) поле намеренно не попадает: для модели это не сигнал.
   if (input.reportDelivered !== undefined) metadata.report_delivered = input.reportDelivered;
+  // Аддитивно: авторетраи хода подавлены (решение пользователя `allowOverContext`).
+  if (input.retrySuppressed !== undefined) metadata.retry_suppressed = input.retrySuppressed;
+  // Аддитивно: обрезка «reasoning-only» (весь бюджет вывода ушёл на
+  // размышления) — продолжений не было, причина та же (`output_limit`).
+  if (input.reasoningOnly !== undefined) metadata.reasoning_only = input.reasoningOnly;
+  if (input.reasoningTokens !== undefined) metadata.reasoning_tokens = input.reasoningTokens;
   if (input.provider !== undefined) metadata.provider = input.provider;
   if (input.model !== undefined) metadata.model = input.model;
   if (input.agentRole !== undefined) metadata.agent_role = input.agentRole;

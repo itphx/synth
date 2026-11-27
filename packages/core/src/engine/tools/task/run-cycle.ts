@@ -2217,6 +2217,17 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           outputLimitStreak += 1;
           if (reasoning) subagentReasoning = reasoning;
 
+          // P4: «reasoning-only» обрезка — видимого текста нет вовсе, а
+          // размышления были (весь бюджет вывода ушёл в thinking). Продолжения
+          // с тем же промптом и лимитом заведомо бесполезны: родитель получил бы
+          // три пустых прогона и тот же `output_limit`. Такой шаг терминален
+          // сразу — причина та же (`output_limit`), но в записи аддитивно
+          // помечено `reasoning_only`/`reasoning_tokens` (паритет с основным
+          // циклом).
+          const stepReasoningTokens = stepUsage?.reasoningTokens ?? 0;
+          const reasoningOnly = accumulatedContent.trim() === ''
+            && (stepReasoningTokens > 0 || (reasoning ?? '').trim() !== '');
+
           // Срезанная часть ответа — отдельным сообщением в историю ребёнка: она
           // уже ушла в ленту дельтами и после reload не должна исчезнуть. Она же
           // нужна в LLM-контексте: модель продолжает с места остановки, а не
@@ -2250,8 +2261,10 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           }
 
           // Ещё есть продолжения: инструкция — в диалог и в следующий вызов,
-          // прогон не завершаем (шаг агента не потрачен).
-          if (outputLimitStreak < MAX_OUTPUT_LIMIT_STREAK) {
+          // прогон не завершаем (шаг агента не потрачен). «Reasoning-only» —
+          // исключение: продолжать нечего (модель не начала ответ, бюджет уже
+          // израсходован на размышления), сразу терминальный исход ниже.
+          if (!reasoningOnly && outputLimitStreak < MAX_OUTPUT_LIMIT_STREAK) {
             await appendOutputLimitNotice({
               attempt: outputLimitStreak,
               max: MAX_OUTPUT_LIMIT_CONTINUATIONS,
@@ -2261,12 +2274,18 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             continue;
           }
 
-          // Продолжения исчерпаны — прогон **провален** исходом `output_limit`
+          // Продолжения исчерпаны (или продолжать заведомо бессмысленно —
+          // «reasoning-only») — прогон **провален** исходом `output_limit`
           // (третий обрезок, выданный за готовый ответ, скрывал бы, что работа
-          // не дописана). Текст причины нейтрален к типу сессии и уже
-          // локализован в UI (`session.output_limit_exhausted`); цифры расхода —
-          // в метаданных и в самой инструкции продолжения выше.
-          finalContent = sm('session.output_limit_exhausted');
+          // не дописана). Текст причины нейтрален к типу сессии и локализован в
+          // UI: `session.output_limit_exhausted` — серия исчерпана,
+          // `session.output_limit_reasoning` — бюджет ушёл на размышления;
+          // цифры расхода — в метаданных и в самой инструкции продолжения выше.
+          const limitKey = reasoningOnly
+            ? 'session.output_limit_reasoning' as const
+            : 'session.output_limit_exhausted' as const;
+          const limitParams = reasoningOnly ? { tokens: String(stepReasoningTokens) } : undefined;
+          finalContent = sm(limitKey, limitParams);
           // Диагностика — отдельной записью: срезанный хвост последней попытки
           // (если он есть) уже сохранён выше своим сообщением, а `usage` и
           // размышления принадлежат ему — здесь они дали бы дубль в счётчиках
@@ -2277,11 +2296,14 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             output_limit_attempts: outputLimitStreak,
             attempts: outputLimitStreak,
             max_attempts: MAX_OUTPUT_LIMIT_CONTINUATIONS,
+            ...(reasoningOnly
+              ? { reasoning_only: true, reasoning_tokens: stepReasoningTokens }
+              : {}),
             ...(stepFinishReason ? { finish_reason: stepFinishReason } : {}),
             // Видимого текста не было вовсе — отчёта нет (тот же маркер, что у
             // пустого финала: машиночитаемо для аналитики/UI).
             ...(partialSaved ? {} : { report_missing: true }),
-            i18n: i18nMeta('session.output_limit_exhausted'),
+            i18n: i18nMeta(limitKey, limitParams),
           }, partialSaved ? undefined : stepMessageId, 'error',
           partialSaved ? undefined : stepUsage,
           iteration,
@@ -2289,11 +2311,15 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
 
           // ADR-150: durable-запись причины остановки (`output_limit`) — серия
           // обрезанных ответов не должна выглядеть успехом после reload.
+          // «Reasoning-only» помечается аддитивно (`metadata.reasoning_only`).
           await writeStopRecord({
             reason: 'output_limit',
             ...(stepFinishReason ? { finishReason: stepFinishReason } : {}),
             attempts: outputLimitStreak,
             maxRetries: MAX_OUTPUT_LIMIT_CONTINUATIONS,
+            ...(reasoningOnly
+              ? { reasoningOnly: true, reasoningTokens: stepReasoningTokens }
+              : {}),
           });
 
           // Терминальный путь провала — как у ошибки провайдера и пустого
@@ -2342,10 +2368,13 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
               // Видимого текста в последней попытке не было — отчёта нет (тот
               // же маркер, что у пустого финала/лимита шагов).
               ...(partialSaved ? {} : { report_missing: true }),
+              ...(reasoningOnly
+                ? { reasoning_only: true, reasoning_tokens: stepReasoningTokens }
+                : {}),
               ...(stepFinishReason ? { finish_reason: stepFinishReason } : {}),
               ...(stepUsage ? { usage: stepUsage } : {}),
               final_content: finalContent,
-              i18n: i18nMeta('session.output_limit_exhausted'),
+              i18n: i18nMeta(limitKey, limitParams),
               // ADR-070 §2.6: per-message статистика сабагентов (попап сообщения).
               subagent_usage: subagentUsage,
               subagent_model: subagentModel,

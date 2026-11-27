@@ -386,7 +386,7 @@ describe('run-cycle — пустой финальный ответ модели 
     expect(stops[0]!.content).toContain(sm('stop.empty'));
   });
 
-  it('пустой ответ с finish_reason=max_tokens → ветка лимита вывода, а не «молчание» (приоритет у length)', async () => {
+  it('пустой ответ с finish_reason=max_tokens и размышлениями → output_limit без повторов (reasoning_only)', async () => {
     const parent = await sessionManager.createSession({ title: 'P' });
     const child = await sessionManager.createSession({ title: 'C', parentId: parent.id, sessionOrigin: 'subagent' });
     const usage: TokenUsage = {
@@ -408,24 +408,30 @@ describe('run-cycle — пустой финальный ответ модели 
     expect(result.metadata!.empty_response).toBeUndefined();
     expect(result.metadata!.empty_retries).toBeUndefined();
     expect(result.metadata!.output_limit).toBe(true);
-    expect(result.metadata!.output_limit_attempts).toBe(MAX_OUTPUT_LIMIT_STREAK);
     expect(result.metadata!.finish_reason).toBe('max_tokens');
-    // Текста в последней попытке нет — отчёт отсутствует (маркер как у пустого финала).
+    // P4: весь бюджет ушёл на размышления (текста нет) — повторы с тем же
+    // лимитом заведомо бесполезны: провайдер вызван **один раз**.
+    expect(calls()).toBe(1);
+    expect(result.metadata!.output_limit_attempts).toBe(1);
+    expect(result.metadata!.reasoning_only).toBe(true);
+    expect(result.metadata!.reasoning_tokens).toBe(8000);
+    // Текста нет — отчёт отсутствует (маркер как у пустого финала).
     expect(result.metadata!.report_missing).toBe(true);
-    // Цифры расхода не потеряны: они уходят в инструкцию продолжения.
+    // Пользователь/родитель видит объяснение причины и что изменить.
     expect(result.isError).toBe(true);
-    expect(calls()).toBe(MAX_OUTPUT_LIMIT_STREAK);
+    expect(result.content).toContain(sm('session.output_limit_reasoning', { tokens: '8000' }));
 
     const saved = (await sessionManager.getSession(child.id))!;
-    const notices = outputNotices(saved.messages);
-    expect(notices).toHaveLength(MAX_OUTPUT_LIMIT_CONTINUATIONS);
-    expect(notices[0]!.content).toContain('8192');
-    expect(notices[0]!.content).toContain('8000');
+    // Инструкций продолжения нет — продолжать нечего.
+    expect(outputNotices(saved.messages)).toHaveLength(0);
 
     const stops = stopRecords(saved.messages);
     expect(stops).toHaveLength(1);
     expect(stops[0]!.metadata!.reason).toBe('output_limit');
     expect(stops[0]!.metadata!.finish_reason).toBe('max_tokens');
+    // Аддитивные поля записи причины (формат конверта прежний).
+    expect(stops[0]!.metadata!.reasoning_only).toBe(true);
+    expect(stops[0]!.metadata!.reasoning_tokens).toBe(8000);
     expect(stops[0]!.content).toContain('finish_reason="max_tokens"');
 
     const final = saved.messages.find(
@@ -433,7 +439,8 @@ describe('run-cycle — пустой финальный ответ модели 
         && m.metadata?.output_limit_attempts !== undefined,
     )!;
     expect(final.status).toBe('error');
-    expect((final.metadata!.i18n as { key?: string }).key).toBe('session.output_limit_exhausted');
+    expect(final.metadata!.reasoning_only).toBe(true);
+    expect((final.metadata!.i18n as { key?: string }).key).toBe('session.output_limit_reasoning');
   });
 
   it('`length` в терминах провайдера ведёт ту же ветку продолжения', async () => {

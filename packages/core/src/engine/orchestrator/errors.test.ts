@@ -190,6 +190,54 @@ describe('handleLlmFailure', () => {
     expect(recordUsage).toHaveBeenCalledTimes(1);
   });
 
+  /**
+   * Ход, принятый вопреки превышению контекстного окна (`allowOverContext`):
+   * авторетраи для него отключены (`QueueProcessor`), и durable-запись причины
+   * несёт `retry_suppressed` — по нему UI не предлагает «Повторить».
+   */
+  it('ход с context_override: запись причины несёт retry_suppressed', async () => {
+    const session = await sessionManager.createSession({ title: 'E-override' });
+    const overrideMessage: Message = {
+      id: generateId(),
+      role: MessageRole.USER,
+      seq: 0,
+      origin: 'local',
+      parts: [makeTextPart('вопрос')],
+      content: 'вопрос',
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+      author: 'user',
+      metadata: { stream_id: 'stream-override', context_override: true },
+    };
+    await sessionManager.addMessage(session.id, overrideMessage);
+
+    await handleLlmFailure(
+      session.id, 'stream-override', new Error('401 Unauthorized'), 1, context({ model: 'm' }), deps(),
+    );
+
+    const messages = (await sessionManager.getSession(session.id))!.messages;
+    const stopRecord = messages.find((m) => m.metadata?.type === STOP_MESSAGE_TYPE)!;
+    expect(stopRecord).toBeDefined();
+    expect(stopRecord.metadata?.retry_suppressed).toBe(true);
+    expect(stopRecord.metadata?.reason).toBe('provider_error');
+  });
+
+  it('обычный ход (без context_override): retry_suppressed не пишется', async () => {
+    const sessionId = await sessionWithUserMessage('stream1');
+
+    await handleLlmFailure(
+      sessionId, 'stream1', new Error('401 Unauthorized'), 1, context({ model: 'm' }), deps(),
+    );
+
+    const messages = (await sessionManager.getSession(sessionId))!.messages;
+    const stopRecord = messages.find((m) => m.metadata?.type === STOP_MESSAGE_TYPE)!;
+    expect(stopRecord).toBeDefined();
+    // Поле аддитивное: у прежних записей его нет — формат не меняется.
+    expect('retry_suppressed' in (stopRecord.metadata ?? {})).toBe(false);
+  });
+
   it('невосполнимая ошибка (401) терминальна даже на первой попытке', async () => {
     const sessionId = await sessionWithUserMessage('stream1');
 
