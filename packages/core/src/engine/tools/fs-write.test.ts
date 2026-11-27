@@ -8,6 +8,8 @@ import { MAX_TOOL_FILE_BYTES } from './file-limits.js';
 import type { ToolContext } from '@itphx/synth-shared';
 import type { ExecRequest, ExecResult, ExecutionFs, ExecutionPort } from '../../execution/ports/index.js';
 import { ExecutionFsUnavailableError } from '../../execution/ports/index.js';
+import type { SessionManager } from '../../sessions/manager.js';
+import type { SecretValueResolver } from '../gateway/secret-values-cache.js';
 
 describe('fs-write tools — path resolution', () => {
   let tmpDir: string;
@@ -790,6 +792,8 @@ describe('fs-write tools — работа через порт исполнени
   /** Порт с подменённой FS-реализацией (операции — из порта). */
   class FakeFsPort implements ExecutionPort {
     readonly calls: string[] = [];
+    /** Записи через порт с опциями (ADR-153: `mode` секретного режима). */
+    readonly writes: Array<{ path: string; content: string; mode?: number }> = [];
     readonly fs: ExecutionFs;
 
     constructor(fs?: Partial<ExecutionFs>) {
@@ -800,8 +804,9 @@ describe('fs-write tools — работа через порт исполнени
         readText: async () => ({ lines: [], totalLines: 0, truncated: false, bytes: 0 }),
         sniff: async () => ({ binary: false }),
         readBytes: async () => ({ dataBase64: '', size: 0 }),
-        writeFile: async (path, content) => {
+        writeFile: async (path, content, opts) => {
           this.calls.push(`writeFile:${path}:${content}`);
+          this.writes.push({ path, content, ...(opts?.mode !== undefined ? { mode: opts.mode } : {}) });
         },
         mkdir: async (path) => {
           this.calls.push(`mkdir:${path}`);
@@ -1000,6 +1005,28 @@ describe('fs-write tools — работа через порт исполнени
     expect(result.isError).toBe(true);
     expect(result.content).toContain('Filesystem operations are unavailable');
   });
+
+  it('write_file: режим 0600 уезжает в порт (remote-топология), без токена — без mode', async () => {
+    const port = new FakeFsPort();
+    const SECRET_TOKEN = '⟦SYNTH_SECRET:instance/gitverse-pat⟧';
+
+    const plain = await writeFileTool.execute({ file_path: 'plain.txt', content: 'x' }, makeCtx(port));
+    expect(plain.isError).toBeFalsy();
+    expect(port.writes.at(-1)).toEqual({ path: join(tmpDir, 'plain.txt'), content: 'x' });
+
+    // Карты сессии в контексте нет — в порт уходит текст как есть; проверяется
+    // именно контракт порта: режим `0600` едет с записью (в remote-топологии он
+    // уходит полем `mode` тела `POST /fs/write-file`).
+    const secret = await writeFileTool.execute(
+      { file_path: 'secret.env', content: `TOKEN=${SECRET_TOKEN}` },
+      makeCtx(port),
+    );
+    expect(secret.isError).toBeFalsy();
+    expect(port.writes.at(-1)).toMatchObject({
+      path: join(tmpDir, 'secret.env'),
+      mode: 0o600,
+    });
+  });
 });
 
 /**
@@ -1085,5 +1112,180 @@ describe('fs-write tools — new_string не интерпретируется к
       const actual = await readFile(file, 'utf-8');
       expect(actual, item.name).toBe(`${literal}\n${literal}\n${literal}\n`);
     }
+  });
+});
+
+/**
+ * ADR-153 §5 (волна C): **секретный режим записи файла**.
+ *
+ * Если во входных аргументах есть v2-ссылка на секрет (`⟦SYNTH_SECRET:<адрес>⟧`),
+ * в файл попадает **значение**, поэтому файл пишется с правами `0600`, а
+ * содержимое не выводится в результат/метаданные тула. Явный параметр `secret`
+ * отключает авторежим (`false` — «обычные данные») либо форсирует его (`true`).
+ */
+describe('fs-write tools — ADR-153: секретный режим файла (0600)', () => {
+  const SECRET_TOKEN = '⟦SYNTH_SECRET:instance/gitverse-pat⟧';
+  const SECRET_VALUE = 'значение-секрета-из-vault';
+
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-fswrite-secret-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  /**
+   * Контекст с деобфускацией: карта сессии пустая, v2-токен разрешается
+   * резолвером (`extra.secretValues`) — так проверяется подстановка значения.
+   */
+  function secretCtx(overrides: Partial<ToolContext> = {}): ToolContext {
+    const sessionManager = {
+      getSessionMeta: async () => ({ id: 's1', projectId: null }),
+    } as unknown as SessionManager;
+    const secretValues: SecretValueResolver = {
+      reveal: async () => null,
+      resolveToken: async (token: string) =>
+        token === SECRET_TOKEN
+          ? { ok: true, value: SECRET_VALUE }
+          : { ok: false, reason: 'not_found' },
+    };
+    return {
+      sessionId: 's1',
+      messageId: 'm1',
+      workingDir: tmpDir,
+      extra: { sessionManager, secretValues },
+      ...overrides,
+    };
+  }
+
+  /** Права файла (младшие 9 бит). */
+  async function modeOf(path: string): Promise<number> {
+    return (await stat(path)).mode & 0o777;
+  }
+
+  it('write_file: токен → файл 0600, значение подставлено, значения нет в результате', async () => {
+    const result = await writeFileTool.execute(
+      { file_path: 'secret.env', content: `GITEA_TOKEN=${SECRET_TOKEN}` },
+      secretCtx(),
+    );
+
+    expect(result.isError).toBeFalsy();
+    // Содержимое расшифровано: в файле значение, а не ссылка.
+    await expect(readFile(join(tmpDir, 'secret.env'), 'utf-8')).resolves.toBe(
+      `GITEA_TOKEN=${SECRET_VALUE}`,
+    );
+    expect(await modeOf(join(tmpDir, 'secret.env'))).toBe(0o600);
+    // Флаг режима виден, содержимого в результате нет.
+    expect(result.metadata).toMatchObject({ secret: true });
+    expect(result.metadata).not.toHaveProperty('lines');
+    expect(result.content).not.toContain(SECRET_VALUE);
+    expect(JSON.stringify(result)).not.toContain(SECRET_VALUE);
+  });
+
+  it('write_file: secret=false — прежнее поведение (обычные права, флага нет)', async () => {
+    // Контрольный файл — те же правила, что у обычной записи без токенов.
+    await writeFileTool.execute({ file_path: 'plain.env', content: 'X=1' }, secretCtx());
+
+    const result = await writeFileTool.execute(
+      { file_path: 'fixture.env', content: `GITEA_TOKEN=${SECRET_TOKEN}`, secret: false },
+      secretCtx(),
+    );
+
+    expect(result.isError).toBeFalsy();
+    expect(await modeOf(join(tmpDir, 'fixture.env'))).toBe(await modeOf(join(tmpDir, 'plain.env')));
+    expect(result.metadata).not.toHaveProperty('secret');
+    expect(result.metadata).toMatchObject({ bytes: expect.any(Number), lines: 1 });
+  });
+
+  it('write_file: существующий 0644 + токен → права сужены до 0600', async () => {
+    const file = join(tmpDir, 'existing.env');
+    await writeFile(file, 'OLD=1\n', 'utf-8');
+    await chmod(file, 0o644);
+
+    const result = await writeFileTool.execute(
+      { file_path: 'existing.env', content: `${SECRET_TOKEN}\n` },
+      secretCtx(),
+    );
+
+    expect(result.isError).toBeFalsy();
+    expect(await modeOf(file)).toBe(0o600);
+    await expect(readFile(file, 'utf-8')).resolves.toBe(`${SECRET_VALUE}\n`);
+  });
+
+  it('write_file: secret=true без токена форсирует 0600', async () => {
+    const result = await writeFileTool.execute(
+      { file_path: 'forced.txt', content: 'значение подставит следующая команда', secret: true },
+      secretCtx(),
+    );
+
+    expect(result.isError).toBeFalsy();
+    expect(await modeOf(join(tmpDir, 'forced.txt'))).toBe(0o600);
+    expect(result.metadata).toMatchObject({ secret: true });
+  });
+
+  it('write_file без токенов: прежнее поведение (регресс)', async () => {
+    const result = await writeFileTool.execute(
+      { file_path: 'plain.txt', content: 'hello\nworld\n' },
+      secretCtx(),
+    );
+
+    expect(result.isError).toBeFalsy();
+    expect(await modeOf(join(tmpDir, 'plain.txt'))).not.toBe(0o600);
+    expect(result.metadata).toMatchObject({ lines: 2, bytes: 12 });
+    expect(result.metadata).not.toHaveProperty('secret');
+    await expect(readFile(join(tmpDir, 'plain.txt'), 'utf-8')).resolves.toBe('hello\nworld\n');
+  });
+
+  it('edit_file: токен в new_string → файл 0600, диффа и значения в результате нет', async () => {
+    const file = join(tmpDir, 'app.env');
+    await writeFile(file, 'GITEA_TOKEN=old\n', 'utf-8');
+    await chmod(file, 0o644);
+
+    const result = await editFileTool.execute(
+      { file_path: 'app.env', old_string: 'old', new_string: SECRET_TOKEN },
+      secretCtx(),
+    );
+
+    expect(result.isError).toBeFalsy();
+    await expect(readFile(file, 'utf-8')).resolves.toBe(`GITEA_TOKEN=${SECRET_VALUE}\n`);
+    expect(await modeOf(file)).toBe(0o600);
+    expect(result.metadata).toMatchObject({ replacements: 1, secret: true });
+    // Дифф нёс бы значение секрета — его нет ни в метаданных, ни в тексте.
+    expect(result.metadata).not.toHaveProperty('diff');
+    expect(JSON.stringify(result)).not.toContain(SECRET_VALUE);
+  });
+
+  it('edit_file: secret=false — дифф и прежние права на месте', async () => {
+    const file = join(tmpDir, 'doc.md');
+    await writeFile(file, 'TOKEN: placeholder\n', 'utf-8');
+    await chmod(file, 0o644);
+
+    const result = await editFileTool.execute(
+      { file_path: 'doc.md', old_string: 'placeholder', new_string: SECRET_TOKEN, secret: false },
+      secretCtx(),
+    );
+
+    expect(result.isError).toBeFalsy();
+    expect(await modeOf(file)).toBe(0o644);
+    expect(result.metadata).not.toHaveProperty('secret');
+    expect(typeof (result.metadata as { diff?: string }).diff).toBe('string');
+  });
+
+  it('edit_file без токенов: дифф и права прежние (регресс)', async () => {
+    const file = join(tmpDir, 'regress.txt');
+    await writeFile(file, 'a\nb\n', 'utf-8');
+    await chmod(file, 0o644);
+
+    const result = await editFileTool.execute(
+      { file_path: 'regress.txt', old_string: 'b', new_string: 'c' },
+      secretCtx(),
+    );
+
+    expect(result.isError).toBeFalsy();
+    expect(await modeOf(file)).toBe(0o644);
+    expect((result.metadata as { diff?: string }).diff).toContain('+c');
   });
 });

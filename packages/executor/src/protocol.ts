@@ -1338,12 +1338,18 @@ export function parseFsBytesRequestBody(
  *
  * `content` — текст файла целиком (запись строковая: бинарные данные через
  * порт не едут — это Ф3, потоковая передача).
+ *
+ * `mode` (ADR-153) — явные права файла: нужны секретному режиму (`0600`),
+ * где права существующего файла не сохраняются, а сужаются. Поле
+ * аддитивное: старый исполнитель его игнорирует.
  */
 export interface FsWriteRequestBody {
   path: string;
   cwd?: string;
   /** Новое содержимое файла. */
   content: string;
+  /** Явные права файла (`chmod`-маска), например `0o600`. */
+  mode?: number;
 }
 
 /**
@@ -1552,7 +1558,8 @@ export const EXECUTOR_FS_MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
  * Разбор тела запроса записи файла (`POST /fs/write-file`).
  *
  * База — `parseFsRequestBody` (путь обязателен, `cwd` необязателен); сверху —
- * `content` (обязательная строка) и потолок размера содержимого.
+ * `content` (обязательная строка), необязательные явные права `mode` и
+ * потолок размера содержимого.
  */
 export function parseFsWriteRequestBody(
   body: unknown,
@@ -1568,6 +1575,19 @@ export function parseFsWriteRequestBody(
       ok: false,
       message: `поле content: больше ${EXECUTOR_FS_MAX_WRITE_BYTES} байт`,
     };
+  }
+  // ADR-153: явные права файла. Только `chmod`-маска в допустимом диапазоне:
+  // отрицательные/дробные/вне 0o777 значения отвергаем до записи.
+  if (raw.mode !== undefined) {
+    if (
+      typeof raw.mode !== 'number'
+      || !Number.isInteger(raw.mode)
+      || raw.mode < 0
+      || raw.mode > 0o777
+    ) {
+      return { ok: false, message: 'поле mode: целое число в диапазоне 0…0o777 (права файла)' };
+    }
+    return { ok: true, value: { ...base.value, content: raw.content, mode: raw.mode } };
   }
   return { ok: true, value: { ...base.value, content: raw.content } };
 }

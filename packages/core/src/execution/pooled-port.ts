@@ -568,7 +568,8 @@ function createPooledFs(
     readText: (path: string, opts) => call((fs) => fs.readText(path, opts), true),
     sniff: (path: string, maxBytes?: number) => call((fs) => fs.sniff(path, maxBytes), true),
     readBytes: (path: string, maxBytes: number) => call((fs) => fs.readBytes(path, maxBytes), true),
-    writeFile: (path: string, content: string) => call((fs) => fs.writeFile(path, content)),
+    writeFile: (path: string, content: string, opts) =>
+      call((fs) => fs.writeFile(path, content, opts)),
     mkdir: (path: string) => call((fs) => fs.mkdir(path)),
     remove: (path: string) => call((fs) => fs.remove(path)),
     readRawText: (path: string, maxBytes: number) => call((fs) => fs.readRawText(path, maxBytes), true),

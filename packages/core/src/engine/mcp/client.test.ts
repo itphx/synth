@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { McpClient } from './client.js';
-import { McpSecretError, type McpSecretSource } from './secret-auth.js';
+import { McpSecretError, type McpSecretSource, type McpSecretValueRequest } from './secret-auth.js';
 import { egressFetch } from '../../security/tls.js';
 import { resetEgressProxyState, setEgressProxyConfig } from '../../security/proxy-state.js';
 import { resolveProxyConfig, type McpServerConfig } from '@itphx/synth-shared';
@@ -646,7 +646,10 @@ describe('McpClient: PROP-145 секрет vault в транспорте', () =>
   ): McpSecretSource {
     return {
       resolveHeaders: vi.fn(async () => headers),
-      resolveValue: vi.fn(async () => value),
+      // ADR-153: источник отдаёт **карту** «имя переменной → значение».
+      resolveValue: vi.fn(async (request: McpSecretValueRequest) => ({
+        [request.envKey]: value,
+      })),
     };
   }
 
@@ -838,7 +841,7 @@ describe('McpClient: PROP-145 envSecrets (env из vault)', () => {
     const snapshot = structuredClone(config);
     const source: McpSecretSource = {
       resolveHeaders: vi.fn(async () => ({})),
-      resolveValue: vi.fn(async () => ENV_VALUE),
+      resolveValue: vi.fn(async () => ({ GITEA_TOKEN: ENV_VALUE })),
     };
     const client = new McpClient('env-srv', config, { secretSource: source });
 
@@ -854,7 +857,7 @@ describe('McpClient: PROP-145 envSecrets (env из vault)', () => {
   it('источник получает ссылку, скоуп записи, имя сервера и имя переменной', async () => {
     const source: McpSecretSource = {
       resolveHeaders: vi.fn(async () => ({})),
-      resolveValue: vi.fn(async () => ENV_VALUE),
+      resolveValue: vi.fn(async () => ({ GITEA_TOKEN: ENV_VALUE })),
     };
     const client = new McpClient(
       'env-srv',
@@ -880,7 +883,7 @@ describe('McpClient: PROP-145 envSecrets (env из vault)', () => {
     const values: Record<string, string> = { A_TOKEN: 'value-a', B_TOKEN: 'value-b' };
     const source: McpSecretSource = {
       resolveHeaders: vi.fn(async () => ({})),
-      resolveValue: vi.fn(async (req) => values[req.envKey]!),
+      resolveValue: vi.fn(async (req: McpSecretValueRequest) => ({ [req.envKey]: values[req.envKey]! })),
     };
     const client = new McpClient(
       'env-srv',
@@ -901,12 +904,13 @@ describe('McpClient: PROP-145 envSecrets (env из vault)', () => {
     }
   });
 
-  it('env и envSecrets вместе: оба доезжают, при совпадении ключа побеждает vault', async () => {
+  it('env и envSecrets вместе: оба доезжают, явное env сервера не перекрывается секретом', async () => {
     // Совпадение ключа схема не пропускает (`MCP_ENV_SECRET_DUPLICATE`), но
     // запись могла прийти из старого реестра/импорта — клиент не падает.
+    // ADR-153: приоритет у **явного** значения сервера, а не у секрета.
     const source: McpSecretSource = {
       resolveHeaders: vi.fn(async () => ({})),
-      resolveValue: vi.fn(async () => ENV_VALUE),
+      resolveValue: vi.fn(async () => ({ GITEA_TOKEN: ENV_VALUE })),
     };
     const client = new McpClient(
       'env-srv',
@@ -920,13 +924,13 @@ describe('McpClient: PROP-145 envSecrets (env из vault)', () => {
     await client.connect();
     await client.disconnect();
 
-    expect(stdioOptions().env).toMatchObject({ NODE_ENV: 'test', GITEA_TOKEN: ENV_VALUE });
+    expect(stdioOptions().env).toMatchObject({ NODE_ENV: 'test', GITEA_TOKEN: 'plain-stale' });
   });
 
   it('без envSecrets источник не вызывается (поведение прежнее)', async () => {
     const source: McpSecretSource = {
       resolveHeaders: vi.fn(async () => ({})),
-      resolveValue: vi.fn(async () => ENV_VALUE),
+      resolveValue: vi.fn(async () => ({ GITEA_TOKEN: ENV_VALUE })),
     };
     const client = new McpClient('env-srv', makeStdioConfig(), { secretSource: source });
 
@@ -969,6 +973,111 @@ describe('McpClient: PROP-145 envSecrets (env из vault)', () => {
     expect(error?.message).not.toContain(ENV_VALUE);
     expect(client.isConnected).toBe(false);
     // Переменная не подставилась «наполовину»: подключение не начиналось.
+    expect(mockStdioCtor).not.toHaveBeenCalled();
+  });
+
+  // --- ADR-153 (волна C): `kv`-секрет — все ключи становятся переменными ---
+
+  it('kv-секрет: все ключи материала попадают в env транспорта', async () => {
+    const config = makeStdioConfig({
+      env: { NODE_ENV: 'test' },
+      envSecrets: { CORP_ENV: { secretId: 'sec_kv' } },
+    });
+    const snapshot = structuredClone(config);
+    const source: McpSecretSource = {
+      resolveHeaders: vi.fn(async () => ({})),
+      resolveValue: vi.fn(async () => ({ API_URL: 'https://api.example', API_TOKEN: 'kv-value' })),
+    };
+    const client = new McpClient('env-srv', config, { secretSource: source });
+
+    await client.connect();
+    await client.disconnect();
+
+    expect(stdioOptions().env).toMatchObject({
+      NODE_ENV: 'test',
+      API_URL: 'https://api.example',
+      API_TOKEN: 'kv-value',
+    });
+    // Ключ ссылки (`CORP_ENV`) сам переменной не становится, значения в
+    // документе реестра нет.
+    expect(stdioOptions().env).not.toHaveProperty('CORP_ENV');
+    expect(config).toEqual(snapshot);
+    expect(JSON.stringify(config)).not.toContain('kv-value');
+  });
+
+  it('kv: явное значение env сервера не перекрывается ключом секрета', async () => {
+    const source: McpSecretSource = {
+      resolveHeaders: vi.fn(async () => ({})),
+      resolveValue: vi.fn(async () => ({ API_URL: 'from-vault', OTHER: 'from-vault' })),
+    };
+    const client = new McpClient(
+      'env-srv',
+      makeStdioConfig({
+        env: { NODE_ENV: 'test', API_URL: 'explicit' },
+        envSecrets: { CORP_ENV: { secretId: 'sec_kv' } },
+      }),
+      { secretSource: source },
+    );
+
+    await client.connect();
+    await client.disconnect();
+
+    expect(stdioOptions().env).toMatchObject({
+      NODE_ENV: 'test',
+      API_URL: 'explicit',
+      OTHER: 'from-vault',
+    });
+  });
+
+  it('пустой kv ({}) — ноль переменных, подключение не падает', async () => {
+    const source: McpSecretSource = {
+      resolveHeaders: vi.fn(async () => ({})),
+      resolveValue: vi.fn(async () => ({})),
+    };
+    const client = new McpClient(
+      'env-srv',
+      makeStdioConfig({
+        env: { NODE_ENV: 'test' },
+        envSecrets: { EMPTY_BUNDLE: { secretId: 'sec_kv' } },
+      }),
+      { secretSource: source },
+    );
+
+    await expect(client.connect()).resolves.toBeUndefined();
+    await client.disconnect();
+
+    expect(stdioOptions().env).toMatchObject({ NODE_ENV: 'test' });
+    expect(stdioOptions().env).not.toHaveProperty('EMPTY_BUNDLE');
+    expect(client.isConnected).toBe(false);
+  });
+
+  it('два секрета на одну переменную — MCP_SECRET_ENV_CONFLICT, значений в тексте нет', async () => {
+    const source: McpSecretSource = {
+      resolveHeaders: vi.fn(async () => ({})),
+      resolveValue: vi.fn(async (req: McpSecretValueRequest) =>
+        req.secretId === 'sec_a' ? { SHARED: 'value-a' } : { SHARED: 'value-b' }),
+    };
+    const client = new McpClient(
+      'env-srv',
+      makeStdioConfig({
+        envSecrets: { A_BUNDLE: { secretId: 'sec_a' }, B_BUNDLE: { secretId: 'sec_b' } },
+      }),
+      { secretSource: source },
+    );
+
+    const error = await client.connect().then(
+      () => null,
+      (err: unknown) => err as Error,
+    );
+    expect(error?.message).toContain('MCP_SECRET_ENV_CONFLICT');
+    // Видно, какая переменная и какие записи столкнулись; значений нет.
+    expect(error?.message).toContain('SHARED');
+    expect(error?.message).toContain('sec_a');
+    expect(error?.message).toContain('sec_b');
+    expect(error?.message).not.toContain('value-a');
+    expect(error?.message).not.toContain('value-b');
+    expect(client.isConnected).toBe(false);
+    // Подключение не начиналось: неполный env не уходит серверу.
     expect(mockStdioCtor).not.toHaveBeenCalled();
   });
 });

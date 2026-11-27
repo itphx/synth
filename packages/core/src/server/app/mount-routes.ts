@@ -26,6 +26,8 @@ import {
   createOAuthRoutes, bindCredentialToConnector,
   // PROP-145 (шаг 2b): HTTP-контур единого слоя секретов («Секреты»).
   createSecretsRoutes,
+  // ADR-153 §5: переименование секрета распространяется на историю сессий.
+  createSecretRenameService,
   createAuditRoutes,
   createServiceKeyRoutes, createWebhookRoutes, createSkillRoutes, createCommandRoutes,
   createSnippetRoutes,
@@ -1329,6 +1331,13 @@ export function mountStandaloneRoutes(
       // Право участника проекта в standalone не сужается (пользователь один).
       canReadProject: async () => true,
       canEditProject: async () => true,
+      // ADR-153 §5: переименование записи распространяется на историю сессий —
+      // тот же шов (`security/secret-rename.ts`), что у тула `synth_secret_update`.
+      secretRename: createSecretRenameService({
+        sessions: sessionManager,
+        eventBus,
+        ...(securityAudit ? { audit: securityAudit } : {}),
+      }),
     },
   ));
 

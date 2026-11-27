@@ -57,4 +57,5 @@ export type {
   FsBytesResult,
   FsUploadMode,
   FsUploadOptions,
+  FsWriteOptions,
 } from './execution-fs.js';

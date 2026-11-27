@@ -580,6 +580,19 @@ export const MCP_SECRET_REVOKED = 'MCP_SECRET_REVOKED';
  */
 export const MCP_SECRET_KIND_UNSUPPORTED = 'MCP_SECRET_KIND_UNSUPPORTED';
 
+/**
+ * Два секрета `config.envSecrets` дают одну и ту же **переменную окружения**
+ * (ADR-153, волна C): подставлять нечего — неясно, чьё значение главнее.
+ *
+ * Возможно только у `kv`-записи: у остальных видов имя переменной задаёт ключ
+ * ссылки, а `findMcpEnvSecretViolations` такую коллизию отсекает на записи.
+ * У `kv` имена переменных приходят из материала секрета и на момент записи
+ * конфига неизвестны — коллизия обнаруживается в момент подключения, поэтому
+ * это ошибка подключения (`det`-правило: явные `env` не перекрываются, а
+ * коллизия секрет↔секрет — отказ).
+ */
+export const MCP_SECRET_ENV_CONFLICT = 'MCP_SECRET_ENV_CONFLICT';
+
 /** Ссылка со `scope: 'project'` без `projectId`: непонятно, где искать секрет. */
 export const MCP_SECRET_SCOPE_REQUIRED = 'MCP_SECRET_SCOPE_REQUIRED';
 
@@ -614,10 +627,14 @@ export function isMcpSecretSupportedKind(kind: string): kind is McpSecretSupport
  * Здесь в переменную окружения кладётся **материал как он есть**, поэтому
  * кроме `token`/`basic` допустим документ без собственной структуры — `text`.
  *
- * `kv` пока не поддержан: он раскрывается в несколько переменных сразу — это
- * отдельный шаг (`ADR-153`, волна C). `hash` недопустим всегда (необратим).
+ * `kv` (ADR-153, волна C) раскрывается в **несколько** переменных сразу: имена
+ * берутся из самого материала (`parseVaultKvValue`), поэтому переменная
+ * окружения — каждая пара записи, а ключ ссылки `envSecrets` служит адресом
+ * записи (не именем единственной переменной). Ключи `kv` по шаблону
+ * (`VAULT_KV_KEY_PATTERN`) — валидные имена переменных окружения, так что
+ * отображение всегда возможно. `hash` недопустим всегда (необратим).
  */
-export const MCP_ENV_SECRET_SUPPORTED_KINDS = ['token', 'basic', 'text'] as const;
+export const MCP_ENV_SECRET_SUPPORTED_KINDS = ['token', 'basic', 'text', 'kv'] as const;
 export type McpEnvSecretSupportedKind = (typeof MCP_ENV_SECRET_SUPPORTED_KINDS)[number];
 
 /** Вид секрета подставляется в env stdio-сервера. */
@@ -698,10 +715,24 @@ export function resolveMcpSecretAuthRef(
 export function mcpSecretKindUnsupportedMessage(kind: string): string {
   return `Вид секрета «${kind}» не поддерживается MCP-коннектором: `
     + 'в заголовки (auth.kind=secret) подставляются только token и basic; '
-    + 'в envSecrets (stdio) допустимы token, basic и text '
-    + '(oauth2, keypair, pem и dsn раскрываются в env отдельными шагами PROP-145); '
-    + 'kv — раскрытие ключей в env, следующий шаг; '
+    + 'в envSecrets (stdio) допустимы token, basic, text и kv '
+    + '(kv раскрывается во все свои ключи; oauth2, keypair, pem и dsn '
+    + 'раскрываются в env отдельными шагами PROP-145); '
     + 'hash — нельзя (материал необратим)';
+}
+
+/**
+ * Текст ошибки «два секрета дают одну переменную окружения» (ADR-153, волна C).
+ *
+ * В тексте — **имена переменной и записей** (id секретов), значений нет.
+ */
+export function mcpSecretEnvConflictMessage(
+  envKey: string,
+  secretIds: readonly string[],
+): string {
+  return `${MCP_SECRET_ENV_CONFLICT}: переменную окружения «${envKey}» дают сразу `
+    + `несколько секретов (${secretIds.join(', ')}) — оставьте её за одной записью `
+    + '(ADR-153)';
 }
 
 /** Текст ошибки «ссылка на секрет без secretId» (значения секрета в тексте нет). */

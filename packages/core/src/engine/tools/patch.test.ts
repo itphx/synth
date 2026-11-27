@@ -13,6 +13,8 @@ import { PermissionEvaluator, extractPaths } from '../permission/evaluator.js';
 import { getToolGroups } from '../permission/groups.js';
 import type { ExecRequest, ExecResult, ExecutionFs, ExecutionPort } from '../../execution/ports/index.js';
 import { FsPathError } from '../../execution/ports/index.js';
+import type { SessionManager } from '../../sessions/manager.js';
+import type { SecretValueResolver } from '../gateway/secret-values-cache.js';
 
 const CWD = '/workspace/project';
 
@@ -1038,5 +1040,129 @@ describe('patch — new_string не интерпретируется как ша
     const meta = result.metadata as { files: Array<{ diff?: string }> };
     expect(meta.files[0]!.diff).toContain(`+${literal}`);
     await expect(readFile(file, 'utf-8')).resolves.toBe(`alpha\n${literal}\n`);
+  });
+});
+
+/**
+ * ADR-153 §5 (волна C): секретный режим `patch`.
+ *
+ * Правка, в которой есть v2-ссылка на секрет (`new_string` у `update`, `content`
+ * у `add`), пишет файл с правами `0600`, а дифф (он несёт значение) в результат
+ * не попадает. Флаг `secret` — на весь вызов: `false` отключает авторежим,
+ * `true` форсирует его.
+ */
+describe('patch — ADR-153: секретный режим файла (0600)', () => {
+  const SECRET_TOKEN = '⟦SYNTH_SECRET:instance/gitverse-pat⟧';
+  const SECRET_VALUE = 'значение-секрета-из-vault';
+
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-patch-secret-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function makeCtx(): ToolContext {
+    const sessionManager = {
+      getSessionMeta: async () => ({ id: 's1', projectId: null }),
+    } as unknown as SessionManager;
+    const secretValues: SecretValueResolver = {
+      reveal: async () => null,
+      resolveToken: async (token: string) =>
+        token === SECRET_TOKEN
+          ? { ok: true, value: SECRET_VALUE }
+          : { ok: false, reason: 'not_found' },
+    };
+    return {
+      sessionId: 's1',
+      messageId: 'm1',
+      workingDir: tmpDir,
+      extra: { sessionManager, secretValues },
+    };
+  }
+
+  async function modeOf(path: string): Promise<number> {
+    return (await stat(path)).mode & 0o777;
+  }
+
+  it('add с токеном → новый файл 0600, значение подставлено, диффа/значения в результате нет', async () => {
+    const result = await patchTool.execute({
+      edits: [{ op: 'add', file_path: 'secret.env', content: `GITEA_TOKEN=${SECRET_TOKEN}` }],
+    }, makeCtx());
+
+    expect(result.isError).toBeFalsy();
+    await expect(readFile(join(tmpDir, 'secret.env'), 'utf-8')).resolves.toBe(
+      `GITEA_TOKEN=${SECRET_VALUE}`,
+    );
+    expect(await modeOf(join(tmpDir, 'secret.env'))).toBe(0o600);
+    expect(result.metadata).toMatchObject({ secret: true });
+    expect((result.metadata as { files: Array<{ secret?: boolean }> }).files[0])
+      .toMatchObject({ secret: true });
+    expect(JSON.stringify(result)).not.toContain(SECRET_VALUE);
+  });
+
+  it('update существующего 0644 с токеном → 0600, дифф не выводится', async () => {
+    const file = join(tmpDir, 'app.env');
+    await writeFile(file, 'GITEA_TOKEN=old\n', 'utf-8');
+    await chmod(file, 0o644);
+
+    const result = await patchTool.execute({
+      edits: [{ op: 'update', file_path: 'app.env', old_string: 'old', new_string: SECRET_TOKEN }],
+    }, makeCtx());
+
+    expect(result.isError).toBeFalsy();
+    await expect(readFile(file, 'utf-8')).resolves.toBe(`GITEA_TOKEN=${SECRET_VALUE}\n`);
+    expect(await modeOf(file)).toBe(0o600);
+    const files = (result.metadata as { files: Array<{ diff?: string; secret?: boolean }> }).files;
+    expect(files[0]).toMatchObject({ secret: true });
+    expect(files[0]!.diff).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain(SECRET_VALUE);
+  });
+
+  it('secret=false — прежнее поведение (права и дифф на месте)', async () => {
+    const file = join(tmpDir, 'fixture.env');
+    await writeFile(file, 'TOKEN=placeholder\n', 'utf-8');
+    await chmod(file, 0o644);
+
+    const result = await patchTool.execute({
+      secret: false,
+      edits: [{ op: 'update', file_path: 'fixture.env', old_string: 'placeholder', new_string: SECRET_TOKEN }],
+    }, makeCtx());
+
+    expect(result.isError).toBeFalsy();
+    expect(await modeOf(file)).toBe(0o644);
+    expect(result.metadata).not.toHaveProperty('secret');
+    const files = (result.metadata as { files: Array<{ diff?: string }> }).files;
+    expect(files[0]!.diff).toContain(SECRET_VALUE);
+  });
+
+  it('secret=true без токена форсирует 0600', async () => {
+    const result = await patchTool.execute({
+      secret: true,
+      edits: [{ op: 'add', file_path: 'forced.txt', content: 'данные' }],
+    }, makeCtx());
+
+    expect(result.isError).toBeFalsy();
+    expect(await modeOf(join(tmpDir, 'forced.txt'))).toBe(0o600);
+    expect(result.metadata).toMatchObject({ secret: true });
+  });
+
+  it('без токенов: права и дифф прежние (регресс)', async () => {
+    const file = join(tmpDir, 'regress.txt');
+    await writeFile(file, 'a\nb\n', 'utf-8');
+    await chmod(file, 0o644);
+
+    const result = await patchTool.execute({
+      edits: [{ op: 'update', file_path: 'regress.txt', old_string: 'b', new_string: 'c' }],
+    }, makeCtx());
+
+    expect(result.isError).toBeFalsy();
+    expect(await modeOf(file)).toBe(0o644);
+    expect(result.metadata).not.toHaveProperty('secret');
+    const files = (result.metadata as { files: Array<{ diff?: string }> }).files;
+    expect(files[0]!.diff).toContain('+c');
   });
 });

@@ -27,10 +27,10 @@
  * а в реестре `envSecrets` лежит только ссылка. Правила скоупа/аудита одни для
  * заголовков и для env; набор видов различается (ADR-151): заголовки — `token`
  * (материал как есть) и `basic` (`login:password`), env — ещё и `text`
- * (многострочный документ как есть). `kv` в env — отдельный шаг (раскрытие
- * ключей), `hash` необратим: оба — `kind_unsupported`.
+ * (многострочный документ как есть) и `kv` (ADR-153, волна C: **все** ключи
+ * записи становятся переменными окружения). `hash` необратим — `kind_unsupported`.
  */
-import { generateId, nowISO, resolveTokenHeader } from '@itphx/synth-shared';
+import { generateId, nowISO, parseVaultKvValue, resolveTokenHeader } from '@itphx/synth-shared';
 import type { VaultSecretKind, VaultSecretMeta, McpVaultSecretRef } from '@itphx/synth-shared';
 import {
   isMcpEnvSecretSupportedKind,
@@ -148,14 +148,19 @@ export interface McpSecretSource {
   /** Заголовки транспорта для ссылки на секрет (значение не кэшируется). */
   resolveHeaders(request: McpSecretHeadersRequest): Promise<Record<string, string>>;
   /**
-   * Значение для `env`-переменной stdio-сервера (PROP-145 шаг 3a).
+   * Значения для `env`-переменных stdio-сервера (PROP-145 шаг 3a, ADR-153).
    *
-   * `token` — материал как есть, `basic` — `login:password` (материал целиком),
-   * `text` — многострочный документ как есть (ADR-151). Остальные виды —
-   * `kind_unsupported` (`kv` — раскрытие ключей в env, следующий шаг;
-   * `hash` необратим).
+   * Ключи результата — **имена переменных окружения**:
+   *
+   * - `token`, `basic`, `text` — одна переменная (`envKey` запроса), материал
+   *   как есть — прежнее поведение;
+   * - `kv` — **все** ключи материала (`parseVaultKvValue`): имена переменных
+   *   берутся из самого секрета, а `envKey` ссылки служит его адресом. Пустой
+   *   материал (`{}`) — пустая карта (ноль переменных, подключение не падает).
+   *
+   * Остальные виды — `kind_unsupported` (`hash` необратим).
    */
-  resolveValue(request: McpSecretValueRequest): Promise<string>;
+  resolveValue(request: McpSecretValueRequest): Promise<Record<string, string>>;
 }
 
 /** Зависимости источника: порт секретов и (опционально) журнал security-аудита. */
@@ -234,6 +239,18 @@ export function buildSecretHeaders(
 }
 
 /**
+ * Код причины из ошибки слоя хранения — **без** текста исключения.
+ *
+ * Текст ошибки порта/крипто-слоя может содержать фрагмент материала (класс
+ * «секрет в тексте ошибки»), а он уходит в коннектор и в журнал. Наружу отдаём
+ * только машинный код (`not_found`, `decrypt_failed`, …) либо `unknown`.
+ */
+function secretErrorCode(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && code !== '' ? code : 'unknown';
+}
+
+/**
  * Источник заголовков поверх порта секретов (PROP-145 шаг 2a).
  *
  * Чтение — `get` (метаданные) + `reveal` (значение, единственный метод порта,
@@ -248,6 +265,7 @@ export function createVaultMcpSecretSource(
     outcome: 'ok' | 'error',
     errorCode?: string,
     envKey?: string,
+    envKeys?: readonly string[],
   ): Promise<void> => {
     if (!deps.audit) return;
     try {
@@ -269,6 +287,9 @@ export function createVaultMcpSecretSource(
           // PROP-145 шаг 3a: для `envSecrets` в журнале — **имя** переменной
           // (значения в записи нет и быть не может).
           ...(envKey ? { env: envKey } : {}),
+          // ADR-153: у `kv` переменных несколько — в журнал идёт список их имён
+          // (ключи материала — метаданные записи, не значения).
+          ...(envKeys && envKeys.length > 0 ? { envKeys: [...envKeys] } : {}),
           ...(outcome === 'error' ? { outcome, errorCode: errorCode ?? 'error' } : { outcome }),
         },
         version: 1,
@@ -284,10 +305,10 @@ export function createVaultMcpSecretSource(
    * Один проход на заголовки (`auth.kind='secret'`) и на `envSecrets` (шаг 3a):
    * правила скоупа/вида не могут разойтись между двумя формами ссылки.
    *
-   * `mode` — место подстановки (ADR-151): в заголовок идут только `token` и
-   * `basic`, в переменную окружения — ещё и `text` (материал как есть).
-   * Наборы видов — общие предикаты shared, те же, что у границы
-   * `server/mcp-secret-guard.ts`.
+   * `mode` — место подстановки (ADR-151/ADR-153): в заголовок идут только
+   * `token` и `basic`, в переменную окружения — ещё и `text` (материал как есть)
+   * и `kv` (все ключи материала). Наборы видов — общие предикаты shared, те же,
+   * что у границы `server/mcp-secret-guard.ts`.
    */
   const revealSecret = async (
     request: McpSecretBaseRequest,
@@ -302,7 +323,7 @@ export function createVaultMcpSecretSource(
       await auditUse(request, 'error', 'unavailable', envKey);
       throw new McpSecretError(
         'unavailable',
-        `Слой секретов недоступен при чтении «${request.secretId}»: ${err instanceof Error ? err.message : String(err)}`,
+        `Слой секретов недоступен при чтении «${request.secretId}»: ${secretErrorCode(err)}`,
       );
     }
     if (!meta) {
@@ -316,6 +337,8 @@ export function createVaultMcpSecretSource(
     try {
       // Скоуп — до чтения значения: чужой секрет не должен даже расшифровываться.
       assertScopeMatches(meta, request.consumer, request.secretId);
+      /** Имена переменных `kv`-секрета — для журнала (значений нет). */
+      let kvEnvKeys: string[] | undefined;
       // ADR-151: состояние записи проверяется до расшифровки — у `pending`
       // материала нет, у отозванной запись использовать нельзя.
       const state = resolveVaultSecretState(meta);
@@ -343,7 +366,7 @@ export function createVaultMcpSecretSource(
       if (!supported) {
         const hint =
           mode === 'env'
-            ? 'поддерживаются token, basic и text (kv — раскрытие ключей в env, следующий шаг; hash необратим)'
+            ? 'поддерживаются token, basic, text и kv (hash необратим)'
             : 'поддерживаются token и basic (text, kv, oauth2, dsn, pem и keypair — не для заголовков)';
         throw new McpSecretError(
           'kind_unsupported',
@@ -351,13 +374,30 @@ export function createVaultMcpSecretSource(
         );
       }
       const material = await deps.secrets.reveal(ref, request.secretId);
+      // ADR-153 (волна C): `kv` раскрывается в **несколько** переменных — материал
+      // обязан быть JSON-объектом со строковыми значениями. Разбор — до журнала
+      // и до `touch`: неудачный материал — это отказ (`material_invalid`), а не
+      // «использование» (текст ошибки содержит только код причины — ни куска
+      // значения, ни текста исключения парсера).
+      if (mode === 'env' && meta.kind === 'kv') {
+        const parsed = parseVaultKvValue(material);
+        if (!parsed.ok) {
+          throw new McpSecretError(
+            'material_invalid',
+            `Секрет «${request.secretId}» вида kv содержит невалидный материал (${parsed.reason}): `
+              + 'ожидается JSON-объект, все значения которого — строки',
+          );
+        }
+        // ADR-153 (волна C): в журнал — только имена переменных (ключи материала).
+        kvEnvKeys = parsed.keys;
+      }
       // `lastUsedAt` — best-effort: не влияет на подключение.
       try {
         await deps.secrets.touch(ref, request.secretId);
       } catch {
         // отметка использования не критична
       }
-      await auditUse(request, 'ok', undefined, envKey);
+      await auditUse(request, 'ok', undefined, envKey, kvEnvKeys);
       return { meta, material };
     } catch (err) {
       if (err instanceof McpSecretError) {
@@ -367,7 +407,7 @@ export function createVaultMcpSecretSource(
       await auditUse(request, 'error', 'unavailable', envKey);
       throw new McpSecretError(
         'unavailable',
-        `Не удалось получить значение секрета «${request.secretId}»: ${err instanceof Error ? err.message : String(err)}`,
+        `Не удалось получить значение секрета «${request.secretId}»: ${secretErrorCode(err)}`,
       );
     }
   };
@@ -378,9 +418,25 @@ export function createVaultMcpSecretSource(
       return buildSecretHeaders(meta, material);
     },
 
-    async resolveValue(request: McpSecretValueRequest): Promise<string> {
-      const { material } = await revealSecret(request, 'env', request.envKey);
-      return material;
+    async resolveValue(request: McpSecretValueRequest): Promise<Record<string, string>> {
+      const { meta, material } = await revealSecret(request, 'env', request.envKey);
+      if (meta.kind !== 'kv') {
+        // Прежнее поведение: одна переменная (имя — ключ ссылки `envSecrets`).
+        return { [request.envKey]: material };
+      }
+      // `kv` — все ключи материала становятся переменными окружения (ADR-153).
+      // Разбор уже выполнен в `revealSecret` (отказ до журнала); здесь он нужен
+      // ради самих пар — материал в памяти, повторный разбор дешёвый.
+      const parsed = parseVaultKvValue(material);
+      if (!parsed.ok) {
+        // Недостижимо после проверки выше; оставлено fail-closed на случай
+        // расхождения правил (лучше отказ, чем половина переменных).
+        throw new McpSecretError(
+          'material_invalid',
+          `Секрет «${request.secretId}» вида kv содержит невалидный материал (${parsed.reason})`,
+        );
+      }
+      return parsed.entries;
     },
   };
 }

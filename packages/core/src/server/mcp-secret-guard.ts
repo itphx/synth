@@ -20,7 +20,7 @@
  *   (instance-запись ↔ проектный секрет, проектная ↔ чужой проект);
  * - `MCP_SECRET_KIND_UNSUPPORTED` — материал необратим/непригоден
  *   (`hash_not_usable`), либо вид не подставляется в это место: в заголовки —
- *   только `token`/`basic`, в `envSecrets` — ещё и `text` (ADR-151).
+ *   только `token`/`basic`, в `envSecrets` — ещё и `text`/`kv` (ADR-151/ADR-153).
  *
  * Значения секрета нигде не читаются: решение принимается по метаданным
  * (`VaultSecretMeta`), поэтому guard не может утечь значением.
@@ -218,10 +218,10 @@ export function createMcpSecretGuard(opts: McpSecretGuardOptions): McpSecretGuar
    * Своя копия правила на каждую форму ссылки разошлась бы с другой — правила
    * скоупа и маппинг кодов живут здесь ровно в одном месте.
    *
-   * `mode` — куда подставляется значение (ADR-151): в заголовок
+   * `mode` — куда подставляется значение (ADR-151/ADR-153): в заголовок
    * (`auth.kind='secret'` — только `token`/`basic`) либо в переменную окружения
-   * stdio-сервера (`envSecrets` — ещё и `text`). Набор видов берётся из общих
-   * предикатов shared, чтобы граница и коннектор не расходились.
+   * stdio-сервера (`envSecrets` — ещё и `text`, и `kv`). Набор видов берётся из
+   * общих предикатов shared, чтобы граница и коннектор не расходились.
    */
   const checkRef = async (
     c: Context,
@@ -268,7 +268,8 @@ export function createMcpSecretGuard(opts: McpSecretGuardOptions): McpSecretGuar
     if (decision.allowed) {
       // ADR-151: вид проверяется после права — `hash` до этого уже отвергнут
       // швом (`hash_not_usable`), а `text`/`kv` проверяются по месту подстановки:
-      // в заголовке допустимы только `token`/`basic`.
+      // в заголовке допустимы только `token`/`basic`, в `envSecrets` — ещё и
+      // `text`/`kv` (ADR-153: `kv` раскрывается во все свои ключи).
       const supported =
         mode === 'env'
           ? isMcpEnvSecretSupportedKind(meta.kind)

@@ -185,6 +185,11 @@ export async function writeFileAtomic(
       // `mode` у Node применяется только при СОЗДАНИИ файла; существующий файл
       // сохраняет свои права (в атомарном пути ту же роль играет chmod по tmp).
       await writeFile(target, content, { encoding: 'utf-8', mode });
+      // Явные права (секретный режим, ADR-153) доводим `chmod`-ом: у
+      // существующего файла `mode` при записи не применяется.
+      if (mode !== undefined) {
+        await chmod(target, mode);
+      }
       return;
     }
     throw err;
@@ -198,15 +203,24 @@ export async function writeFileAtomic(
  * права существующего файла (`mode & 0o777`) → атомарная запись
  * (tmp → `chmod` → `rename`).
  *
+ * `overrideMode` (ADR-153) — **явные** права файла: нужны секретному режиму
+ * (`0o600`), где права существующего файла не сохраняются, а сужаются. Права
+ * ставятся `chmod`-ом по временному файлу до `rename`, поэтому файл никогда
+ * не виден с широкими правами.
+ *
  * Ошибки — типизированные (`FsPathError`): `not_found` / `permission` /
  * `invalid` / `unresolvable`.
  */
-export async function writeTextFileAtomic(path: string, content: string): Promise<void> {
+export async function writeTextFileAtomic(
+  path: string,
+  content: string,
+  overrideMode?: number,
+): Promise<void> {
   const target = await resolveWriteTarget(requirePath(path));
   try {
     await mkdir(dirname(target), { recursive: true });
     const existing = await stat(target).catch(() => null);
-    const mode = existing?.isFile() ? existing.mode & 0o777 : undefined;
+    const mode = overrideMode ?? (existing?.isFile() ? existing.mode & 0o777 : undefined);
     await writeFileAtomic(target, content, mode);
   } catch (err) {
     throw toFsPathError(err, path);

@@ -103,6 +103,7 @@ import type {
   FsTextOptions,
   FsTextPage,
   FsUploadOptions,
+  FsWriteOptions,
   PtyHandle,
   PtyOpenRequest,
 } from '@itphx/synth-core';
@@ -561,8 +562,11 @@ export class RemoteExecutionPort implements ExecutionPort {
     },
     // Запись/создание каталога/удаление (PROP-135 Ф2): исполнитель отвечает
     // `204` — тела нет, поэтому проверять нечего: успех — это и есть «204».
-    writeFile: async (path: string, content: string): Promise<void> => {
-      await this._fsRequest<unknown>('write-file', path, { content });
+    writeFile: async (path: string, content: string, opts?: FsWriteOptions): Promise<void> => {
+      await this._fsRequest<unknown>('write-file', path, {
+        content,
+        ...(opts?.mode !== undefined ? { mode: opts.mode } : {}),
+      });
     },
     mkdir: async (path: string): Promise<void> => {
       await this._fsRequest<unknown>('mkdir', path);

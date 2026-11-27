@@ -10,6 +10,9 @@ import { MAX_TOOL_FILE_BYTES } from './file-limits.js';
 import { detectLineEndings, fromLfView, toLfView } from './line-endings.js';
 import { matchEdit, type EditMatchStrategy } from './edit-match.js';
 import { withFileLocks } from './file-lock.js';
+// ADR-153 §5: секретный режим записи — файл со значением секрета пишется
+// `0600`, содержимое не попадает в результат/метаданные тула.
+import { isSecretFileWrite, writeFileViaPort } from './secret-file.js';
 // PROP-135 (Ф2): запись/создание каталога/удаление/правка — в контуре исполнения
 // (в split-топологии рабочий каталог живёт на исполнителе).
 import { resolveExecutionPort } from '../../execution/tool-port.js';
@@ -128,10 +131,16 @@ export const writeFileTool: ToolDefinition = {
   description:
     'Write content to a file. Creates the file if it does not exist, overwrites if it does. Parent directories are created automatically. '
     + 'Overwriting an existing binary file is refused — use another tool for binary data. '
+    + 'If the content contains a vault secret reference (⟦SYNTH_SECRET:…⟧), the file is written with mode 0600 '
+    + 'and the content is not echoed in the result; pass secret=false to write such text as ordinary data, secret=true to force 0600. '
     + 'Path is resolved against the project working directory; prefer relative paths. Paths outside it require explicit user approval and are normally denied.',
   parameters: z.object({
     file_path: z.string().describe('Path to the file to write (absolute or relative to the working directory)'),
     content: z.string().describe('Content to write to the file'),
+    secret: z
+      .boolean()
+      .optional()
+      .describe('Secret file mode (mode 0600): false disables the automatic rule for secret references, true forces it'),
   }),
   capabilities: [ToolCapability.FILE_WRITE],
   async execute(args, ctx) {
@@ -141,7 +150,7 @@ export const writeFileTool: ToolDefinition = {
     if (!parsed.success) {
       return argErrorResult(this.name, parsed.error.issues);
     }
-    const params = parsed.data as { file_path: string; content: string };
+    const params = parsed.data as { file_path: string; content: string; secret?: boolean };
     validateInputPath(params.file_path, 'file_path');
     const resolvedPath = resolvePath(params.file_path, ctx.workingDir);
 
@@ -162,6 +171,9 @@ export const writeFileTool: ToolDefinition = {
     }
 
     // ADR-036: деобфускация в точке потребления — контент может содержать токен секрета (⟦SYNTH_SECRET_N⟧ либо ⟦SYNTH_SECRET:<адрес>⟧)
+    // ADR-153 §5: признак секретного режима снимается с **входного** текста (до
+    // подстановки — после неё в тексте значение, а не ссылка).
+    const secretMode = isSecretFileWrite([params.content], params.secret);
     const content = await deobfuscateText(ctx, params.content);
 
     // Предел объёма: содержимое держится в памяти целиком.
@@ -193,7 +205,11 @@ export const writeFileTool: ToolDefinition = {
       // Запись — через порт: атомарно (tmp → rename), права существующего
       // файла сохраняются, родительские каталоги создаются (правила —
       // общие для control plane и исполнителя, `execution/fs-atomic.ts`).
-      const written = await fsCall(() => fs.writeFile(resolvedPath, content));
+      //
+      // ADR-153 §5: у секретного файла права **явные** (`0600`) — и у нового, и
+      // у существующего (0644 → 0600); режим едет в порт, т.е. соблюдается и в
+      // inline-, и в remote-топологии.
+      const written = await fsCall(() => writeFileViaPort(fs, resolvedPath, content, secretMode));
       if (!written.ok) return written.result;
 
       // `bytes` — в UTF-8 (кириллица/эмодзи занимают больше одного байта),
@@ -204,6 +220,19 @@ export const writeFileTool: ToolDefinition = {
         ? 0
         : content.split('\n').length - (content.endsWith('\n') ? 1 : 0);
       const textParams = { path: params.file_path, lines: String(lines), bytes: String(bytes) };
+      if (secretMode) {
+        // Секретный файл: в метаданных — только путь, байты и флаг режима
+        // (ни строк, ни диффа: содержимое наружу не идёт).
+        return {
+          content: sm('fs.file_written', textParams),
+          metadata: {
+            path: resolvedPath,
+            bytes,
+            secret: true,
+            i18n: i18nMeta('fs.file_written', textParams),
+          },
+        };
+      }
       return {
         content: sm('fs.file_written', textParams),
         metadata: {
@@ -227,12 +256,18 @@ export const editFileTool: ToolDefinition = {
     + 'the replacement is applied to the original text, so the rest of the file stays unchanged. '
     + 'Line endings of the file are preserved: an LF file is edited as is, a CRLF file is matched in LF view and written back as CRLF, '
     + 'a file with mixed line endings is refused. '
+    + 'If new_string contains a vault secret reference (⟦SYNTH_SECRET:…⟧), the file is written with mode 0600 '
+    + 'and the diff is not echoed; pass secret=false to edit such text as ordinary data, secret=true to force 0600. '
     + 'Path is resolved against the project working directory; prefer relative paths. Paths outside it require explicit user approval and are normally denied.',
   parameters: z.object({
     file_path: z.string().describe('Path to the file to modify (absolute or relative to the working directory)'),
     old_string: z.string().describe('Text to replace (must be unique in file)'),
     new_string: z.string().describe('Text to replace it with'),
     replace_all: z.boolean().optional().default(false).describe('Replace all occurrences (default: false)'),
+    secret: z
+      .boolean()
+      .optional()
+      .describe('Secret file mode (mode 0600): false disables the automatic rule for secret references, true forces it'),
   }),
   capabilities: [ToolCapability.FILE_WRITE],
   async execute(args, ctx) {
@@ -242,7 +277,13 @@ export const editFileTool: ToolDefinition = {
     if (!parsed.success) {
       return argErrorResult(this.name, parsed.error.issues);
     }
-    const params = parsed.data as { file_path: string; old_string: string; new_string: string; replace_all?: boolean };
+    const params = parsed.data as {
+      file_path: string;
+      old_string: string;
+      new_string: string;
+      replace_all?: boolean;
+      secret?: boolean;
+    };
     validateInputPath(params.file_path, 'file_path');
     const resolvedPath = resolvePath(params.file_path, ctx.workingDir);
 
@@ -261,6 +302,8 @@ export const editFileTool: ToolDefinition = {
     }
 
     // ADR-036: деобфускация в точке потребления — текст патча может содержать токен секрета (⟦SYNTH_SECRET_N⟧ либо ⟦SYNTH_SECRET:<адрес>⟧)
+    // ADR-153 §5: секретный режим — по `new_string` (до подстановки).
+    const secretMode = isSecretFileWrite([params.new_string], params.secret);
     const oldString = await deobfuscateText(ctx, params.old_string);
     const newString = await deobfuscateText(ctx, params.new_string);
 
@@ -382,8 +425,25 @@ export const editFileTool: ToolDefinition = {
       // Запись — через порт: атомарно (tmp → `rename`), права существующего
       // файла сохраняются (`execution/fs-atomic.ts` — тем же кодом пишет
       // исполнитель), симлинк разыменовывается.
-      const saved = await fsCall(() => fs.writeFile(resolvedPath, written));
+      // ADR-153 §5: у секретного файла права явные (`0600`) — существующий 0644
+      // приводится к 0600, т.е. правка не оставляет секрет в читаемом всеми файле.
+      const saved = await fsCall(() => writeFileViaPort(fs, resolvedPath, written, secretMode));
       if (!saved.ok) return saved.result;
+
+      const textParams = { path: params.file_path, count: String(count) };
+      if (secretMode) {
+        // Секретный файл: без диффа — он несёт значение секрета — и без флага
+        // стратегии сопоставления (это данные о содержимом файла).
+        return {
+          content: sm('fs.file_edited', textParams),
+          metadata: {
+            path: resolvedPath,
+            replacements: count,
+            secret: true,
+            i18n: i18nMeta('fs.file_edited', textParams),
+          },
+        };
+      }
 
       const diff = generateUnifiedDiff(content, newContent, params.file_path);
       return {

@@ -184,6 +184,8 @@ import {
   type PluginEmbedFn,
   type StepExecutionContext,
   type StorageContext,
+  // ADR-153 §6: перенос проектных секретов вместе с сессией.
+  createSecretTransferService,
 } from '../../index.js';
 import { syncProvidersFromEnv } from '../../providers/sync-from-env.js';
 // PROP-145 (шаг 3b): ключи провайдеров — единый резолвер (env > vault > legacy).
@@ -709,6 +711,10 @@ export async function createStandaloneDeps(
         await settingsStore.getSkillsDisabledForNewProjects(),
       )).enabled,
     }),
+    // ADR-153 §6: форк наследует ссылки на записи vault (дефект «ветвление
+    // теряет адреса»); порт здесь — чтобы отбросить ссылки на уже удалённые
+    // записи (без порта форк копирует ссылки как есть).
+    vaultSecrets: storageContext.secrets,
   });
   // ADR-089: авто-архивация ephemeral-сессий по TTL. Таймер `unref`-ится
   // (тесты/короткоживущие процессы не держатся); остановка — на shutdown
@@ -3120,6 +3126,14 @@ export async function createStandaloneDeps(
         isTurnActive: isBackgroundTurnActive,
         eventBus,
         ...(securityAudit ? { audit: securityAudit } : {}),
+        // ADR-153 §6: использованные проектные секреты переезжают в целевой
+        // проект (эффекты `secret.{copied|reused|renamed}` в `effects[]`).
+        secretTransfer: createSecretTransferService({
+          secrets: storageContext.secrets,
+          sessions: sessionManager,
+          eventBus,
+          ...(securityAudit ? { audit: securityAudit } : {}),
+        }),
       });
   moveServiceRef.service = moveService;
 

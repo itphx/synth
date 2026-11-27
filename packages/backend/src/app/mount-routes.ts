@@ -118,6 +118,8 @@ import {
   snippetsChangedPublisher,
   // PROP-145 (шаг 2a): граница «секрет vault для MCP-записи».
   createMcpSecretGuard,
+  // ADR-153 §5: распространение переименования секрета на историю сессий.
+  createSecretRenameService,
 } from '@itphx/synth-core';
 import type { AuthKit as CoreAuthKit, MetricsReadiness, MetricsRegistry, StorageContext, ExecutionProfileCatalog } from '@itphx/synth-core';
 import { createProjectRoutes, createProjectAccess } from '../routes/projects.js';
@@ -1486,6 +1488,13 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       // роут отвечал 409: файловый путь перезаписал бы `master.key`, оставив
       // записи в БД под старым ключом.
       storage: deps.storageContext,
+      // ADR-153 §5: переименование записи распространяется на историю сессий —
+      // тот же шов (`security/secret-rename.ts`), что у тула `synth_secret_update`.
+      secretRename: createSecretRenameService({
+        sessions: sessionManager,
+        eventBus,
+        ...(securityAudit ? { audit: securityAudit } : {}),
+      }),
     },
   }));
 

@@ -10,7 +10,7 @@
  * RBAC здесь — тем, что передаёт фабрике `canReadProject`/`canEditProject`
  * (managed-матрица целиком — `packages/backend/src/routes/secrets.test.ts`).
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -1333,5 +1333,75 @@ describe('Secrets API (PROP-145 шаг 2b)', () => {
       // В снимках — только адрес записи, без материала/маски.
       expect(serialized).not.toContain('enc:v1:');
     }
+  });
+
+  // -------------------------------------------------------------------------
+  // ADR-153 §5: переименование распространяется на историю сессий
+  // -------------------------------------------------------------------------
+
+  it('PATCH rename: объём выше лимита → 409 без изменений, force выполняет, отчёт в ответе', async () => {
+    const preview = vi.fn(async () => ({
+      sessions: 300,
+      messages: 900,
+      placeholders: 900,
+      limit: 200,
+      tooLarge: true,
+    }));
+    const propagate = vi.fn(async (_request: unknown) => ({
+      affected: { sessions: 2, messages: 3, placeholders: 3 },
+      failed: [],
+    }));
+    const app = makeApp(secrets, { secretRename: { preview, propagate } });
+    const meta = await (await postJson(app, '/api/v2/secrets', {
+      name: 'pat', scope: 'instance', kind: 'token', value: SECRET_VALUE,
+    })).json() as { id: string };
+
+    const refused = await patchJson(app, `/api/v2/secrets/${meta.id}?scope=instance`, {
+      name: 'pat-v2',
+    });
+    expect(refused.status).toBe(409);
+    const refusedBody = await refused.text();
+    expect(refusedBody).toContain('SECRET_RENAME_TOO_LARGE');
+    expect(refusedBody).toContain('300');
+    expect(refusedBody).not.toContain(SECRET_VALUE);
+    // Отказ пришёл до записи: имя не изменилось, распространения не было.
+    expect(propagate).not.toHaveBeenCalled();
+    expect((await secrets.get({ scope: 'instance', projectId: null }, meta.id))?.name).toBe('pat');
+
+    const forced = await patchJson(app, `/api/v2/secrets/${meta.id}?scope=instance&force=1`, {
+      name: 'pat-v2',
+    });
+    expect(forced.status).toBe(200);
+    const forcedBody = await forced.json() as {
+      name: string;
+      rename?: { affected: { sessions: number; messages: number } };
+    };
+    expect(forcedBody.name).toBe('pat-v2');
+    expect(forcedBody.rename?.affected).toEqual({ sessions: 2, messages: 3, placeholders: 3 });
+    expect(propagate).toHaveBeenCalledTimes(1);
+    expect(propagate.mock.calls[0]?.[0]).toMatchObject({
+      secretId: meta.id,
+      fromName: 'pat',
+      toName: 'pat-v2',
+      force: true,
+      skipLimitCheck: true,
+    });
+    expect(JSON.stringify(forcedBody)).not.toContain(SECRET_VALUE);
+  });
+
+  it('PATCH rename без шва распространения: ответ — метаданные без поля rename', async () => {
+    const app = makeApp();
+    const meta = await (await postJson(app, '/api/v2/secrets', {
+      name: 'plain', scope: 'instance', kind: 'token', value: SECRET_VALUE,
+    })).json() as { id: string };
+
+    const patched = await patchJson(app, `/api/v2/secrets/${meta.id}?scope=instance`, {
+      name: 'plain-2',
+    });
+
+    expect(patched.status).toBe(200);
+    const body = await patched.json() as { name: string; rename?: unknown };
+    expect(body.name).toBe('plain-2');
+    expect(body.rename).toBeUndefined();
   });
 });

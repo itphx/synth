@@ -399,7 +399,8 @@ describe('createMcpSecretGuard: config.envSecrets (PROP-145 шаг 3a)', () => {
   });
 
   // ADR-151 (обновление 2026-11-26): `text` в envSecrets допустим (материал — как
-  // есть), `kv` — нет (раскрытие в несколько переменных — отдельный шаг).
+  // есть). ADR-153 (волна C): `kv` тоже допустим — он раскрывается во все свои
+  // ключи (имена переменных берутся из материала).
 
   it('allow: text-секрет в envSecrets', async () => {
     const secrets = secretsPort({ vs_text: meta({ id: 'vs_text', kind: 'text' }) });
@@ -412,11 +413,22 @@ describe('createMcpSecretGuard: config.envSecrets (PROP-145 шаг 3a)', () => {
     expect(text).not.toContain(SECRET_VALUE);
   });
 
-  it('kind_unsupported: kv-секрет в envSecrets (раскрытие ключей — следующий шаг)', async () => {
+  it('allow: kv-секрет в envSecrets (все ключи → переменные, ADR-153)', async () => {
+    const secrets = secretsPort({ vs_kv: meta({ id: 'vs_kv', kind: 'kv' }) });
+    const { violation, text } = await runCheckConfig(
+      { secrets, principal: ADMIN },
+      envSecretsConfig({ ENV_BUNDLE: { secretId: 'vs_kv' } }),
+      instanceConsumer,
+    );
+    expect(violation).toBeNull();
+    expect(text).not.toContain(SECRET_VALUE);
+  });
+
+  it('kv в заголовках по-прежнему отказ (в заголовок идёт готовая строка auth)', async () => {
     const secrets = secretsPort({ vs_kv: meta({ id: 'vs_kv', kind: 'kv' }) });
     const { violation } = await runCheckConfig(
       { secrets, principal: ADMIN },
-      envSecretsConfig({ ENV_BUNDLE: { secretId: 'vs_kv' } }),
+      authSecretConfig('vs_kv'),
       instanceConsumer,
     );
     expect(violation?.code).toBe(MCP_SECRET_KIND_UNSUPPORTED);

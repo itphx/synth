@@ -268,12 +268,14 @@ export class ExecutorFsService {
    * Правила записи — **общим кодом core** (`execution/fs-atomic.ts`): тем же
    * кодом пишет control plane, поэтому записанный файл не зависит от
    * топологии (права существующего файла, атомарность, симлинки).
+   *
+   * `mode` (ADR-153) — явные права файла (секретный режим `0600`).
    */
   async writeFile(req: FsWriteRequestBody): Promise<void> {
     const target = this._resolve(req);
     try {
       const core = await import('@itphx/synth-core');
-      await core.writeTextFileAtomic(target, req.content);
+      await core.writeTextFileAtomic(target, req.content, req.mode);
     } catch (err) {
       throw this._toError(err, target);
     }

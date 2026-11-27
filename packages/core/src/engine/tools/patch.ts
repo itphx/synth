@@ -9,6 +9,9 @@ import { MAX_TOOL_FILE_BYTES } from './file-limits.js';
 import { generateUnifiedDiff } from './fs-write.js';
 import { detectLineEndings, fromLfView, toLfView } from './line-endings.js';
 import { withFileLocks } from './file-lock.js';
+// ADR-153 §5: секретный режим записи — файл со значением секрета пишется
+// `0600`, дифф/содержимое не попадают в результат/метаданные тула.
+import { isSecretFileWrite, writeFileViaPort } from './secret-file.js';
 import { t as sm, i18n as i18nMeta } from '../system-messages.js';
 import { argErrorResult } from './arg-error.js';
 // PROP-135 (Ф2): пат — целиком в контуре исполнения (в split-топологии рабочий
@@ -126,6 +129,12 @@ interface PlannedFile {
   origin: 'update' | 'add' | 'rename';
   /** Откуда файл перенесён (rename) — для отчёта и отката. */
   movedFrom?: string;
+  /**
+   * В файл попадает значение секрета (ADR-153 §5): права `0600`, дифф не
+   * выводится. Ставится, если в правке этого файла была v2-ссылка на секрет
+   * либо тул вызван с `secret: true`.
+   */
+  secret: boolean;
 }
 
 /**
@@ -159,7 +168,7 @@ type ReportEntry =
   | { kind: 'update'; resolvedPath: string; path: string; count: number }
   | { kind: 'add'; resolvedPath: string; path: string }
   | { kind: 'delete'; resolvedPath: string; path: string }
-  | { kind: 'rename'; from: string; to: string };
+  | { kind: 'rename'; from: string; to: string; resolvedPath: string };
 
 function patchError(
   key: PatchErrorKey,
@@ -221,6 +230,10 @@ export const patchTool: ToolDefinition = {
       .min(1)
       .max(MAX_PATCH_EDITS)
       .describe('1..50 file operations applied in order (op: update|add|delete|rename)'),
+    secret: z
+      .boolean()
+      .optional()
+      .describe('Secret file mode (mode 0600) for the whole call: false disables the automatic rule for secret references, true forces it'),
   }),
   capabilities: [ToolCapability.FILE_WRITE],
   async execute(args, ctx): Promise<ToolResult> {
@@ -232,7 +245,10 @@ export const patchTool: ToolDefinition = {
     }
     // `parameters` — схема произвольной формы (`ToolDefinition`), поэтому
     // результат `safeParse` типизирован как `unknown`: сужаем к форме аргументов.
-    const data = parsed.data as { edits: Array<Record<string, unknown>> };
+    const data = parsed.data as { edits: Array<Record<string, unknown>>; secret?: boolean };
+    // ADR-153 §5: явный флаг тула — на весь вызов (`false` отключает авторежим,
+    // `true` форсирует `0600` всем файлам вызова).
+    const secretFlag = data.secret;
     // `op` без значения — это `update` (правка без `op` — старый формат).
     const edits = data.edits.map(
       (edit) => ({ ...edit, op: (typeof edit.op === 'string' ? edit.op : 'update') }) as unknown as PatchEdit,
@@ -278,12 +294,12 @@ export const patchTool: ToolDefinition = {
         const paths = resolvedPaths[index]!;
 
         if (edit.op === 'update') {
-          const failure = await applyUpdateEdit(edit, index, paths, plan, report, ctx, roots, fs);
+          const failure = await applyUpdateEdit(edit, index, paths, plan, report, ctx, roots, fs, secretFlag);
           if (failure) return failure;
           continue;
         }
         if (edit.op === 'add') {
-          const failure = await applyAddEdit(edit, paths, plan, report, ctx, roots, fs);
+          const failure = await applyAddEdit(edit, paths, plan, report, ctx, roots, fs, secretFlag);
           if (failure) return failure;
           continue;
         }
@@ -324,7 +340,9 @@ export const patchTool: ToolDefinition = {
           await fs.mkdir(dirname(file.resolvedPath));
           // Запись — через порт: атомарно (tmp → `rename`), права
           // существующего файла сохраняются, симлинк разыменовывается.
-          await fs.writeFile(file.resolvedPath, content);
+          // ADR-153 §5: у секретного файла права явные (`0600`) — они едут в
+          // порт, поэтому режим одинаков в inline- и remote-топологии.
+          await writeFileViaPort(fs, file.resolvedPath, content, file.secret);
         }
         // Удаление — после записей: перенос уже унёс источник на диске.
         for (const path of plan.deletions.keys()) {
@@ -421,6 +439,7 @@ async function applyUpdateEdit(
   ctx: ToolContext,
   roots: string[],
   fs: ExecutionFs,
+  secretFlag?: boolean,
 ): Promise<ToolResult | null> {
   const displayPath = edit.file_path;
   const resolvedPath = paths.resolved[0]!;
@@ -437,6 +456,8 @@ async function applyUpdateEdit(
   }
 
   // ADR-036: деобфускация в точке потребления — тексты правки могут содержать ⟦SYNTH_SECRET_N⟧
+  // ADR-153 §5: секретный режим — по `new_string` (до подстановки), на файл целиком.
+  if (isSecretFileWrite([edit.new_string], secretFlag)) planned.secret = true;
   const oldString = await deobfuscateText(ctx, edit.old_string);
   const newString = await deobfuscateText(ctx, edit.new_string);
 
@@ -493,6 +514,7 @@ async function applyAddEdit(
   ctx: ToolContext,
   roots: string[],
   fs: ExecutionFs,
+  secretFlag?: boolean,
 ): Promise<ToolResult | null> {
   const displayPath = edit.file_path;
   const resolvedPath = paths.resolved[0]!;
@@ -510,6 +532,8 @@ async function applyAddEdit(
   }
 
   // ADR-036: деобфускация в точке потребления — контент может содержать токен секрета (⟦SYNTH_SECRET_N⟧ либо ⟦SYNTH_SECRET:<адрес>⟧)
+  // ADR-153 §5: секретный режим — по контенту нового файла (до подстановки).
+  const secret = isSecretFileWrite([edit.content], secretFlag);
   const content = await deobfuscateText(ctx, edit.content);
   const bytes = Buffer.byteLength(content, 'utf-8');
   if (bytes > MAX_PATCH_FILE_BYTES) {
@@ -535,6 +559,7 @@ async function applyAddEdit(
     replacements: 0,
     isNew: true,
     origin: 'add',
+    secret,
   });
   report.push({ kind: 'add', resolvedPath, path: displayPath });
   return null;
@@ -648,7 +673,7 @@ async function applyRenameEdit(
     for (const entry of report) {
       if ('resolvedPath' in entry && entry.resolvedPath === fromPath) entry.resolvedPath = toPath;
     }
-    report.push({ kind: 'rename', from: fromDisplay, to: toDisplay });
+    report.push({ kind: 'rename', from: fromDisplay, to: toDisplay, resolvedPath: toPath });
     return null;
   }
 
@@ -665,7 +690,7 @@ async function applyRenameEdit(
   }
   // Чистый перенос: файл уезжает на цель целиком — содержимое не переписывается.
   plan.renames.set(fromPath, { from: fromPath, to: toPath, rawOriginal: loaded.file.rawOriginal });
-  report.push({ kind: 'rename', from: fromDisplay, to: toDisplay });
+  report.push({ kind: 'rename', from: fromDisplay, to: toDisplay, resolvedPath: toPath });
   return null;
 }
 
@@ -747,6 +772,9 @@ async function loadPatchTarget(
       replacements: 0,
       isNew: false,
       origin: 'update',
+      // Секретный режим решает конкретная правка (в файле может не быть
+      // ссылки, а в `new_string` — быть; и наоборот).
+      secret: false,
     },
   };
 }
@@ -835,16 +863,33 @@ function buildPatchResult(plan: PatchPlan, report: ReportEntry[]): ToolResult {
   const files = entries.map((entry) => {
     if (entry.kind === 'update') {
       const file = plan.files.get(entry.resolvedPath);
+      // ADR-153 §5: в секретном файле дифф несёт значение секрета — в
+      // метаданные идёт только путь и флаг режима.
+      if (file?.secret) {
+        return { path: entry.path, replacements: entry.count, secret: true as const };
+      }
       return {
         path: entry.path,
         replacements: entry.count,
         diff: file ? generateUnifiedDiff(file.original ?? '', file.content, entry.path) : '',
       };
     }
-    if (entry.kind === 'add') return { path: entry.path, op: 'add' as const };
+    if (entry.kind === 'add') {
+      const file = plan.files.get(entry.resolvedPath);
+      return file?.secret
+        ? { path: entry.path, op: 'add' as const, secret: true as const }
+        : { path: entry.path, op: 'add' as const };
+    }
     if (entry.kind === 'delete') return { path: entry.path, op: 'delete' as const };
-    return { path: entry.to, op: 'rename' as const, from: entry.from, to: entry.to };
+    const renamed = plan.files.get(entry.resolvedPath);
+    return renamed?.secret
+      ? { path: entry.to, op: 'rename' as const, from: entry.from, to: entry.to, secret: true as const }
+      : { path: entry.to, op: 'rename' as const, from: entry.from, to: entry.to };
   });
+
+  // ADR-153 §5: признак секретного режима — и в сводке (клиенту/модели видно,
+  // что файл закрыт правами `0600`), без какого-либо содержимого.
+  const hasSecret = [...plan.files.values()].some((file) => file.secret);
 
   return {
     content: lines.join('\n'),
@@ -852,6 +897,7 @@ function buildPatchResult(plan: PatchPlan, report: ReportEntry[]): ToolResult {
       files,
       totalReplacements,
       summary: { added, updated: updatedFiles.length, deleted, renamed },
+      ...(hasSecret ? { secret: true } : {}),
       i18n: i18nMeta('fs.patch_applied', appliedParams),
     },
   };

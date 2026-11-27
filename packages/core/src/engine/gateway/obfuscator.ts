@@ -356,3 +356,79 @@ export function collectSecretTokens(input: unknown): string[] {
   walk(input);
   return tokens;
 }
+
+/** Итог замены токенов: новое значение (copy-on-write) и число замен. */
+export interface RewriteSecretTokensResult {
+  /** Значение с переписанными токенами; неизменённые узлы — те же объекты. */
+  value: unknown;
+  /** Сколько вхождений токенов реально переписано (для отчёта/лимитов). */
+  replaced: number;
+}
+
+/**
+ * Заменяет известные токены на другие (ADR-153 §5–6): переименование секрета и
+ * перенос сессии переписывают адрес внутри плейсхолдера, а не значение.
+ *
+ * Замены — явная карта `старый токен → новый токен`: адрес нового токена
+ * собирает вызывающий (`formatVaultSecretToken` — единственное место формата),
+ * потому что только он знает, в каком проекте теперь живёт запись.
+ *
+ * Обход — как у {@link collectSecretTokens}: строки внутри массивов/объектов
+ * (значения), **не** ключи объектов — переименование ключа сломало бы форму
+ * документа. Замена — `split`/`join`, а не регулярка: токены содержат
+ * юникод-скобки, экранировать их незачем.
+ *
+ * Идемпотентность: пара `from → from` пропускается, поэтому повторный проход по
+ * уже переписанному сообщению ничего не меняет.
+ */
+export function rewriteSecretTokens(
+  input: unknown,
+  replacements: ReadonlyMap<string, string>,
+): RewriteSecretTokensResult {
+  const pairs = [...replacements].filter(([from, to]) => from !== '' && from !== to);
+  if (pairs.length === 0) return { value: input, replaced: 0 };
+
+  let replaced = 0;
+
+  const rewriteText = (text: string): string => {
+    if (!text.includes('⟦SYNTH_SECRET')) return text;
+    let out = text;
+    for (const [from, to] of pairs) {
+      const parts = out.split(from);
+      if (parts.length === 1) continue;
+      replaced += parts.length - 1;
+      out = parts.join(to);
+    }
+    return out;
+  };
+
+  const walk = (node: unknown): unknown => {
+    if (typeof node === 'string') {
+      const next = rewriteText(node);
+      return next === node ? node : next;
+    }
+    if (Array.isArray(node)) {
+      let changed = false;
+      const out = node.map((item) => {
+        const next = walk(item);
+        if (next !== item) changed = true;
+        return next;
+      });
+      return changed ? out : node;
+    }
+    if (node !== null && typeof node === 'object') {
+      let changed = false;
+      const out: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(node)) {
+        const next = walk(value);
+        if (next !== value) changed = true;
+        out[key] = next;
+      }
+      return changed ? out : node;
+    }
+    return node;
+  };
+
+  const value = walk(input);
+  return { value, replaced };
+}

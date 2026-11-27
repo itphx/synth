@@ -410,6 +410,41 @@ export type {
 } from './security/vault-refs-collect.js';
 export { recordVaultAudit, vaultAuditSnapshot } from './security/vault-audit.js';
 export type { VaultAuditInput } from './security/vault-audit.js';
+// ADR-153 §5: переименование записи vault распространяется на историю сессий —
+// общий шов HTTP-фабрики `createSecretsRoutes` и тула `synth_secret_update`.
+export {
+  SecretRenameService,
+  SecretRenameError,
+  createSecretRenameService,
+  RENAME_MAX_SESSIONS,
+  SECRET_RENAME_TOO_LARGE,
+} from './security/secret-rename.js';
+export type {
+  RenameSessionHolder,
+  SecretRenameEventSink,
+  SecretRenamePreview,
+  SecretRenameRequest,
+  SecretRenameResult,
+  SecretRenameSessions,
+  SecretRenameServiceDeps,
+  SecretRenameVolume,
+} from './security/secret-rename.js';
+// ADR-153 §6: перенос проектных секретов вместе с сессией (точка вызова —
+// `SessionMoveService`, эффекты — в `effects[]` события `session.moved`).
+export {
+  SecretTransferService,
+  SecretTransferError,
+  createSecretTransferService,
+  SECRET_TRANSFER_FORBIDDEN,
+} from './sessions/secret-transfer.js';
+export type {
+  SecretTransferEffect,
+  SecretTransferPermissions,
+  SecretTransferRequest,
+  SecretTransferResult,
+  SecretTransferServiceDeps,
+  SecretTransferSessions,
+} from './sessions/secret-transfer.js';
 export type { InstanceRuntimeMeta } from './engine/instance/meta.js';
 // Этап 1 roadmap 0.13 (блок 3): подсистема «вопрос пользователю» (`ask_user`) —
 // сервис (постановка/ожидание/ответ/отмена), retention-очистка и типизированные
@@ -672,6 +707,8 @@ export type {
   FsBytesResult,
   FsUploadMode,
   FsUploadOptions,
+  // ADR-153: явные права файла у записи через порт (секретный режим `0600`).
+  FsWriteOptions,
   // План терминалов (Ф1): контракт PTY-сессии.
   PtyForeground,
   PtyHandle,

@@ -29,6 +29,9 @@ import type { Message, Schedule, Session, Timer } from '@itphx/synth-shared';
 import { generateId, makeTextPart, MessageRole, nowISO } from '@itphx/synth-shared';
 import type { SessionManager } from './manager.js';
 import type { EventBus } from '../events/bus.js';
+import type { SecretTransferService } from './secret-transfer.js';
+import { SecretTransferError } from './secret-transfer.js';
+import type { SecretTransferPermissions } from './secret-transfer.js';
 import { serializeMessage, serializeSession, SUMMARY_SERIALIZE_OPTS } from '../server/serialize.js';
 import type { BackgroundRunRepository } from '../storage/ports/background-run-repository.js';
 import type { TimerRepository } from '../storage/ports/timer-repository.js';
@@ -97,7 +100,9 @@ export type SessionMoveEffectKind =
   | 'alarm'
   | 'schedule'
   | 'worktree'
-  | 'session';
+  | 'session'
+  /** ADR-153 §6: запись vault, переехавшая вместе с сессией (проектный секрет). */
+  | 'secret';
 
 /** Действие эффекта переноса. */
 export type SessionMoveEffectAction =
@@ -113,7 +118,15 @@ export type SessionMoveEffectAction =
    * нет безопасного способа сменить проект (реестр в памяти процесса,
    * `TerminalService.update` меняет только заголовок/привязку к сессии).
    */
-  | 'left_in_old_project';
+  | 'left_in_old_project'
+  /**
+   * ADR-153 §6: исходы переноса проектных секретов — создана копия (`copied`),
+   * переиспользована запись с тем же отпечатком (`reused`), создана копия с
+   * суффиксом имени (`renamed`).
+   */
+  | 'copied'
+  | 'reused'
+  | 'renamed';
 
 /** Фактическое последствие переноса (одна запись на ресурс). */
 export interface SessionMoveEffect {
@@ -136,7 +149,9 @@ export type SessionMoveErrorCode =
   | 'SESSION_NOT_FOUND'
   | 'SESSION_HAS_ATTACHED_STATE'
   | 'SESSION_MOVE_REMOTE_UNSUPPORTED'
-  | 'SESSION_MOVE_STOP_FAILED';
+  | 'SESSION_MOVE_STOP_FAILED'
+  /** ADR-153 §6: нет прав на перенос проектных секретов — перенос отклонён. */
+  | 'SECRET_TRANSFER_FORBIDDEN';
 
 /**
  * Типизированная ошибка переноса: HTTP-код + машинный код + детали
@@ -195,6 +210,14 @@ export interface SessionMoveServiceDeps {
   eventBus?: EventBus;
   /** Аудит (best-effort): `scope:'session'`, `action:'move'`. */
   audit?: SecurityAuditRepository;
+  /**
+   * ADR-153 §6: перенос использованных сессией **проектных** секретов в целевой
+   * проект. Не задан — секреты не переносятся (ссылки на записи исходного
+   * проекта останутся как есть: разрешение по `obfuscationRefs` продолжает
+   * работать, пока запись существует). Ошибка переноса секретов **отменяет**
+   * перенос целиком (fail-closed: сессия не должна переехать без своих ссылок).
+   */
+  secretTransfer?: SecretTransferService;
 }
 
 /** Вход переноса сессии. */
@@ -210,6 +233,13 @@ export interface SessionMoveRequest {
   actor?: string;
   /** Согласие на последствия (без него — 409 при блокерах). */
   consent?: SessionMoveConsent;
+  /**
+   * ADR-153 §6: права инициатора на перенос проектных секретов (`use` на
+   * исходную запись, `create` в целевом проекте). Не заданы — граница уже
+   * проверила доступ к целевому проекту (инвариант 32); заданы — проверяются
+   * до первой мутации.
+   */
+  secretPermissions?: SecretTransferPermissions;
 }
 
 /** Предел глубины обхода поддерева сессий (защита от циклов). */
@@ -318,8 +348,10 @@ export class SessionMoveService {
     // 4. Отмена таймеров/будильников и отключение расписаний.
     await this._cancelAutomations(sessionId, state, effects);
 
-    // 5. Снятие worktree + перенос поддерева + смена projectId.
-    const moved = await this._moveSessions(session, targetProjectId, effects);
+    // 5. Снятие worktree + перенос поддерева + смена projectId. Перенос
+    //    проектных секретов (ADR-153 §6) врезан внутрь шага: он должен пройти
+    //    **до** смены `projectId`, пока поддерево ещё адресуется старым.
+    const moved = await this._moveSessions(session, targetProjectId, effects, request);
 
     // 6. Переатрибуция завершённых записей (фоновые прогоны).
     await this._reattributeRuns(moved, prevProjectId, targetProjectId, effects);
@@ -605,14 +637,22 @@ export class SessionMoveService {
   /**
    * Снятие worktree + перенос поддерева сессий + смена `projectId` корневой
    * сессии. Возвращает id перенесённых сессий (корень + поддерево).
+   *
+   * Между сбором поддерева и первой мутацией переезжают **проектные секреты**
+   * (ADR-153 §6): пока `projectId` ещё старый, ссылки сессий адресуют исходный
+   * проект, и копирование в целевой идёт под исходными адресами. Отказ переноса
+   * секретов отменяет весь перенос ДО изменений (fail-closed).
    */
   private async _moveSessions(
     session: Session,
     targetProjectId: string | undefined,
     effects: SessionMoveEffect[],
+    request: SessionMoveRequest,
   ): Promise<string[]> {
     const prevProjectId = session.projectId;
     const subtree = await this._collectSubtree(session.id, prevProjectId);
+
+    await this._transferSecrets(session.id, prevProjectId, targetProjectId, subtree, effects, request);
 
     // Поддерево: смена проекта + снятие worktree (ADR-114 §3.4). Точечная
     // правка метаданных вместо `withLock`+`updateSession` (снимок затирал
@@ -651,6 +691,67 @@ export class SessionMoveService {
       effects.push({ kind: 'session', action: 'moved', id });
     }
     return moved;
+  }
+
+  /**
+   * Копирование использованных проектных секретов в целевой проект (ADR-153 §6).
+   *
+   * Эффекты `secret.{copied|reused|renamed}` встают в тот же `effects[]`, что и
+   * остальные последствия переноса (и попадают в событие `session.moved`).
+   *
+   * Осознанное ограничение: переносится только то, на что есть ссылка в
+   * `obfuscationRefs` (токен в тексте без ссылки не переносится — ADR-153 §5).
+   */
+  private async _transferSecrets(
+    rootSessionId: string,
+    prevProjectId: string | undefined,
+    targetProjectId: string | undefined,
+    subtree: readonly Session[],
+    effects: SessionMoveEffect[],
+    request: SessionMoveRequest,
+  ): Promise<void> {
+    const service = this._deps.secretTransfer;
+    if (!service || !prevProjectId || !targetProjectId) return;
+    if (prevProjectId === targetProjectId) return;
+
+    try {
+      const result = await service.transfer({
+        sessionIds: [rootSessionId, ...subtree.map((child) => child.id)],
+        fromProjectId: prevProjectId,
+        toProjectId: targetProjectId,
+        ...(request.actor !== undefined ? { actor: request.actor } : {}),
+        ...(request.secretPermissions !== undefined
+          ? { permissions: request.secretPermissions }
+          : {}),
+      });
+      for (const effect of result.effects) {
+        effects.push({
+          kind: 'secret',
+          action: effect.action,
+          id: effect.id,
+          name: effect.name,
+        });
+      }
+      for (const failure of result.failed) {
+        // Сбой перезаписи ссылок одной сессии не отменяет перенос (записи уже
+        // скопированы): факт уходит в лог, значения в нём нет.
+        console.warn(
+          `[session-move] ссылки сессии ${failure.sessionId} не переписаны: ${failure.reason}`,
+        );
+      }
+    } catch (err) {
+      if (err instanceof SecretTransferError) {
+        throw new SessionMoveError(
+          'SECRET_TRANSFER_FORBIDDEN',
+          err.code === 'SECRET_TRANSFER_FORBIDDEN'
+            ? 'Нет прав на перенос использованных проектных секретов — перенос отменён'
+            : err.message,
+          err.status,
+          { failed: { kind: 'secret', ...(err.details ?? {}) } },
+        );
+      }
+      throw err;
+    }
   }
 
   /**

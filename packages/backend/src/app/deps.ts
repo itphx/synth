@@ -240,6 +240,8 @@ import {
   setSummaryRecoveryBudget,
   // ADR-150: durable-запись причины остановки хода (след отказа по бюджету).
   appendStopRecord,
+  // ADR-153 §6: перенос использованных проектных секретов при смене проекта сессии.
+  createSecretTransferService,
 } from '@itphx/synth-core';
 import type {
   DecisionAgentCandidate,
@@ -533,6 +535,9 @@ export async function createBackendDeps(
         },
       });
     },
+    // ADR-153 §6: форк наследует ссылки на записи vault (дефект «ветвление теряет
+    // адреса»); порт нужен, чтобы отбросить ссылки на удалённые записи.
+    ...(storageDegraded ? {} : { vaultSecrets: storageContext.secrets }),
     // Дефолты оптимизации контекста новых сессий (`context.defaults` + runtime).
     contextDefaults: () => contextDefaultsSettings.getDefaults(),
     // ADR-102: точка персиста сообщений (`messages_assistant`/`messages_tool`).
@@ -2932,6 +2937,16 @@ export async function createBackendDeps(
         isTurnActive: isBackgroundTurnActive,
         eventBus,
         ...(securityAudit ? { audit: securityAudit } : {}),
+        // ADR-153 §6: использованные проектные секреты переезжают в целевой
+        // проект (эффекты `secret.{copied|reused|renamed}` в `effects[]`).
+        ...(storageDegraded ? {} : {
+          secretTransfer: createSecretTransferService({
+            secrets: storageContext.secrets,
+            sessions: sessionManager,
+            eventBus,
+            ...(securityAudit ? { audit: securityAudit } : {}),
+          }),
+        }),
       });
   moveServiceRef.service = moveService;
 

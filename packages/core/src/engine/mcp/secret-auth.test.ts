@@ -27,6 +27,23 @@ import { MemorySecurityAuditRepository } from '../../storage/memory/security-aud
 import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
 
+/**
+ * Порт с `kv`-записью, материал которой может быть невалидным.
+ *
+ * Нужен для проверки отказа `material_invalid`: слой хранения сегодня такую
+ * запись создать не даёт, но подставить можно и старые/чужие данные —
+ * источник обязан отказать, а не отдать часть переменных.
+ */
+function kvPort(material: string): VaultSecretRepository {
+  const record = meta({ id: 'sec_kv', name: 'corp-env', kind: 'kv' });
+  return {
+    get: async () => record,
+    reveal: async () => material,
+    touch: async () => undefined,
+    findByName: async () => record,
+  } as unknown as VaultSecretRepository;
+}
+
 /** Фиктивное значение секрета: проверяем, что оно не утекает наружу. */
 const TOKEN = 'test-token-123';
 const BASIC = 'robot:s3cret-pass';
@@ -477,37 +494,110 @@ describe('PROP-145 шаг 3a: resolveValue — значение для env', () 
     const source = createVaultMcpSecretSource({ secrets });
     await expect(
       source.resolveValue(valueRequest({ secretId })),
-    ).resolves.toBe(TOKEN);
+    ).resolves.toEqual({ GITEA_TOKEN: TOKEN });
   });
 
   it('basic → login:password (материал целиком)', async () => {
     const secretId = await createSecret('basic', BASIC);
     const source = createVaultMcpSecretSource({ secrets });
-    await expect(source.resolveValue(valueRequest({ secretId }))).resolves.toBe(BASIC);
+    await expect(source.resolveValue(valueRequest({ secretId }))).resolves.toEqual({
+      GITEA_TOKEN: BASIC,
+    });
   });
 
-  // ADR-151 (обновление 2026-11-26): `text` — многострочный документ как есть;
-  // `kv` в env пока не раскрывается (несколько переменных сразу — отдельный шаг).
+  // ADR-151 (обновление 2026-11-26): `text` — многострочный документ как есть.
 
   it('text → многострочное значение как есть', async () => {
     const doc = '---\nkey: значение\nlist:\n  - один\n';
     const secretId = await createSecret('text', doc);
     const source = createVaultMcpSecretSource({ secrets });
-    await expect(source.resolveValue(valueRequest({ secretId }))).resolves.toBe(doc);
+    await expect(source.resolveValue(valueRequest({ secretId }))).resolves.toEqual({
+      GITEA_TOKEN: doc,
+    });
   });
 
-  it('kv → kind_unsupported, значение не расшифровывается', async () => {
-    const value = JSON.stringify({ A: 'kv-secret-value-do-not-leak' });
+  // ADR-153 (волна C): `kv` раскрывается в **все** свои ключи — именами
+  // переменных становятся ключи материала, а не ключ ссылки `envSecrets`.
+
+  it('kv → все ключи материала как переменные окружения', async () => {
+    const value = JSON.stringify({ API_URL: 'https://api.example', API_TOKEN: 'kv-token' });
     const secretId = await createSecret('kv', value);
-    const reveal = vi.spyOn(secrets, 'reveal');
     const source = createVaultMcpSecretSource({ secrets });
+    await expect(source.resolveValue(valueRequest({ secretId }))).resolves.toEqual({
+      API_URL: 'https://api.example',
+      API_TOKEN: 'kv-token',
+    });
+  });
+
+  // ADR-153 (волна C): в журнале у `kv` — имена переменных (`envKeys`), значений нет.
+
+  it('kv → журнал несёт envKeys (только имена), значения не попадают', async () => {
+    const apiUrl = ['https', '://api', '.example'].join('');
+    const apiToken = ['kv', 'audit', 'value'].join('-');
+    const secretId = await createSecret('kv', JSON.stringify({ API_URL: apiUrl, API_TOKEN: apiToken }));
+    const source = createVaultMcpSecretSource({ secrets, audit });
+
+    await source.resolveValue(valueRequest({ secretId }));
+
+    const [entry] = await audit.list({ scope: 'mcp' });
+    expect(entry?.after).toMatchObject({
+      op: 'use',
+      secretId,
+      purpose: 'mcp',
+      envKeys: ['API_URL', 'API_TOKEN'],
+      outcome: 'ok',
+    });
+    // Значения ключей в журнал не попадают (только имена переменных).
+    const serialized = JSON.stringify(entry);
+    expect(serialized).not.toContain(apiUrl);
+    expect(serialized).not.toContain(apiToken);
+  });
+
+  it('kv с пустым материалом ({}) → пустая карта (ноль переменных, не ошибка)', async () => {
+    const secretId = await createSecret('kv', '{}');
+    const source = createVaultMcpSecretSource({ secrets });
+    await expect(source.resolveValue(valueRequest({ secretId }))).resolves.toEqual({});
+  });
+
+  it('kv с невалидным материалом → material_invalid, значения в тексте нет', async () => {
+    // Порт слоя хранения не даст создать такую запись сегодня, но подставлять
+    // можно и данные до валидации (legacy/чужой backend) — источник обязан
+    // отказать, а не отдать половину переменных.
+    const material = 'not-json-kv-material';
+    const source = createVaultMcpSecretSource({ secrets: kvPort(material) });
     const error = await expectSecretError(
-      source.resolveValue(valueRequest({ secretId })),
-      'kind_unsupported',
-      value,
+      source.resolveValue(valueRequest({ secretId: 'sec_kv' })),
+      'material_invalid',
+      material,
     );
     expect(error.message).toContain('kv');
-    expect(reveal).not.toHaveBeenCalled();
+    // Текст исключения JSON-парсера (с фрагментом входа) не пробрасывается:
+    // наружу идёт только код причины.
+    expect(error.message).toContain('invalid_json');
+  });
+
+  it('kv с нестроковым значением ключа → material_invalid', async () => {
+    const material = JSON.stringify({ A: 1 });
+    const source = createVaultMcpSecretSource({ secrets: kvPort(material) });
+    const error = await expectSecretError(
+      source.resolveValue(valueRequest({ secretId: 'sec_kv' })),
+      'material_invalid',
+      material,
+    );
+    expect(error.message).toContain('non_string_value');
+  });
+
+  it('имена ключей kv — валидные имена переменных окружения по шаблону', async () => {
+    // Шаблон ключа kv (`VAULT_KV_KEY_PATTERN`) — подмножество имён переменных
+    // окружения: буква или `_` в начале, далее буквы/цифры/`_`; ни `=`, ни
+    // пробелов, ни NUL — значит отображение «ключ → переменная» возможно всегда.
+    const secretId = await createSecret('kv', JSON.stringify({ A_1: 'x', _B: 'y' }));
+    const source = createVaultMcpSecretSource({ secrets });
+    const values = await source.resolveValue(valueRequest({ secretId }));
+    expect(Object.keys(values).sort()).toEqual(['A_1', '_B']);
+    for (const key of Object.keys(values)) {
+      expect(key).toMatch(/^[A-Za-z_][A-Za-z0-9_]*$/);
+    }
   });
 
   it.each(['hash', 'oauth2', 'dsn', 'pem', 'keypair'] as const)(
@@ -579,7 +669,7 @@ describe('PROP-145 шаг 3a: resolveValue — значение для env', () 
           consumer: { scope: 'project', projectId: 'p1' },
         }),
       ),
-    ).resolves.toBe(TOKEN);
+    ).resolves.toEqual({ GITEA_TOKEN: TOKEN });
   });
 
   it('touch обновляет lastUsedAt и для env-подстановки', async () => {

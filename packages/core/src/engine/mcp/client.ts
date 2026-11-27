@@ -5,6 +5,7 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { McpServerConfig } from '@itphx/synth-shared';
 import {
   SYNTH_VERSION,
+  mcpSecretEnvConflictMessage,
   resolveMcpEnvSecretRefs,
   resolveMcpSecretAuthRef,
 } from '@itphx/synth-shared';
@@ -535,8 +536,10 @@ export class McpClient {
     // SDK (`StdioClientTransport`) мержит `getDefaultEnvironment()` (whitelist
     // HOME/PATH/…) с переданным `env` без фильтрации, поэтому HTTP_PROXY/
     // HTTPS_PROXY/ALL_PROXY/NO_PROXY/NODE_EXTRA_CA_CERTS реально доезжают до
-    // MCP-сервера. Приоритет: config.env < envSecrets (vault) < resolved
-    // proxy/CA (управляется инстансом, не сервером).
+    // MCP-сервера. Приоритет: config.env (явное значение сервера главнее
+    // секрета — ADR-153, коллизии исключены в `_resolveEnvSecrets`), затем
+    // envSecrets (vault), затем resolved proxy/CA (управляется инстансом, не
+    // сервером).
     const caFile = getTlsCaPath();
     const managedEnv: Record<string, string> = {
       ...mcpProxyEnv(),
@@ -559,12 +562,23 @@ export class McpClient {
   }
 
   /**
-   * PROP-145 (шаг 3a): собрать `env` stdio-транспорта из `config.envSecrets`.
+   * PROP-145 (шаг 3a) + ADR-153 (волна C): собрать `env` stdio-транспорта из
+   * `config.envSecrets`.
    *
-   * Для каждой пары «имя переменной → ссылка» значение читается через
+   * Для каждой пары «ключ ссылки → ссылка» значения читаются через
    * `McpSecretSource.resolveValue` (тот же источник, что у `auth.kind='secret'`:
    * проверка существования/скоупа/вида, `touch` и аудит `use` — поле `env`
-   * содержит **имя** переменной, не значение).
+   * содержит **имя** переменной, не значение). Источник отдаёт карту «имя
+   * переменной → значение»: у `token`/`basic`/`text` там одна пара (имя — ключ
+   * ссылки), у `kv` — все ключи секрета.
+   *
+   * Коллизии имён (ADR-153) разрешаются детерминированно:
+   *
+   * - **явные `env` сервера не перекрываются** секретом: такой ключ
+   *   пропускается (человек задал значение руками — оно главнее);
+   * - **два секрета на одну переменную** — ошибка подключения
+   *   (`MCP_SECRET_ENV_CONFLICT`): выбрать за человека нельзя. В тексте — имя
+   *   переменной и id записей, значений нет.
    *
    * Fail-closed: ссылки нет/пустая, источник не подключён или секрет не подошёл —
    * подключение падает, а не идёт без переменной. `config.env` не мутируется:
@@ -580,15 +594,29 @@ export class McpClient {
       );
     }
 
+    const explicitEnv = this._config.env ?? {};
     const resolved: Record<string, string> = {};
+    /** Кто дал переменную (id секрета) — для детекта коллизии между секретами. */
+    const owners = new Map<string, string>();
     for (const { key, ref } of refs) {
-      resolved[key] = await this._secretSource.resolveValue({
+      const values = await this._secretSource.resolveValue({
         secretId: ref.secretId,
         ref: { scope: ref.scope, projectId: ref.projectId },
         consumer: this._recordScope,
         serverName: this._name,
         envKey: key,
       });
+      for (const [envKey, value] of Object.entries(values)) {
+        const owner = owners.get(envKey);
+        if (owner !== undefined && owner !== ref.secretId) {
+          // Два разных секрета дают одну переменную — выбирать за человека нельзя.
+          throw new Error(mcpSecretEnvConflictMessage(envKey, [owner, ref.secretId]));
+        }
+        owners.set(envKey, ref.secretId);
+        // Явное значение сервера не перекрывается секретом (ADR-153).
+        if (Object.prototype.hasOwnProperty.call(explicitEnv, envKey)) continue;
+        resolved[envKey] = value;
+      }
     }
     return resolved;
   }

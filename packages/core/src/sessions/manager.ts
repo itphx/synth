@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Session, Message, SessionSettings, Checkpoint, SessionOrigin, SessionReference, McpServerToolSettings, Project, ContextDefaults } from '@itphx/synth-shared';
+import type { Session, Message, SessionSettings, Checkpoint, SessionOrigin, SessionReference, McpServerToolSettings, Project, ContextDefaults, VaultSecretMeta, VaultSecretScopeRef, ObfuscationSecretRef } from '@itphx/synth-shared';
 import { getForkedTitle, MessageRole, MAX_STEER_INJECTIONS_PER_TURN, orderSteerInjections, isDefaultTitle } from '@itphx/synth-shared';
 import { nowISO, generateId, makeTextPart, makePart, stripNullBytes, stripNullBytesDeep } from '@itphx/synth-shared';
 import { MESSAGE_REPAIRED_METADATA_KEY, ORPHAN_TOOL_CALLS_REPAIRED } from '@itphx/synth-shared';
@@ -93,6 +93,15 @@ export interface SessionManagerOptions {
    * (ошибка логируется).
    */
   onSessionDeleting?: (sessionId: string) => void | Promise<void>;
+  /**
+   * ADR-153 §6 (исправление дефекта «ветвление теряет адреса»): порт секретов —
+   * **только чтобы проверить живость ссылок** при форке (`obfuscationRefs`).
+   *
+   * Не задан — форк всё равно копирует ссылки (значения живут в vault, копировать
+   * нечего): деградация без порта — «ссылки без проверки», а не «форк упал»
+   * (fail-safe: форк — materialization, он не должен зависеть от vault).
+   */
+  vaultSecrets?: { get(ref: VaultSecretScopeRef, id: string): Promise<VaultSecretMeta | null> };
 }
 
 export interface SessionTree {
@@ -1896,10 +1905,56 @@ export class SessionManager {
         .filter((n) => !n.disabled)
         .map((n) => ({ ...structuredClone(n), id: generateId() }));
 
+      // ADR-153 §6: форк наследует **ссылки** на записи vault (`obfuscationRefs`).
+      // Без этого плейсхолдеры истории форка не разворачиваются (дефект из
+      // «Контекста» ADR-153): адрес в токене самодостаточен, но значение
+      // подставляется только по ссылке сессии. Значения остаются в vault —
+      // копируются ссылки (id записи), не материал.
+      const inheritedRefs = await this._inheritObfuscationRefs(source.obfuscationRefs);
+      if (inheritedRefs) forked.obfuscationRefs = inheritedRefs;
+
       forked.pendingMessages = [];
 
       await this.store.save(forked);
       return forked;
     });
+  }
+
+  /**
+   * Ссылки на записи vault для форка (ADR-153 §6).
+   *
+   * Копируются всегда (значения живут в vault, документ сессии их не несёт).
+   * Если порт секретов задан — ссылки на уже удалённые записи отбрасываются
+   * (гигиена: форк не должен тащить мёртвые адреса). Ошибка порта не отменяет
+   * форк (fail-safe): копируются все ссылки, как без порта.
+   */
+  private async _inheritObfuscationRefs(
+    refs: Record<string, ObfuscationSecretRef> | undefined,
+  ): Promise<Record<string, ObfuscationSecretRef> | undefined> {
+    if (!refs || typeof refs !== 'object') return undefined;
+    const entries = Object.entries(refs);
+    if (entries.length === 0) return undefined;
+
+    const clone = (): Record<string, ObfuscationSecretRef> =>
+      Object.fromEntries(entries.map(([token, ref]) => [token, { ...ref }]));
+
+    const port = this._options.vaultSecrets;
+    if (!port) return clone();
+
+    try {
+      const alive: [string, ObfuscationSecretRef][] = [];
+      for (const [token, ref] of entries) {
+        if (typeof ref?.secretId !== 'string' || ref.secretId === '') continue;
+        const meta = await port.get(
+          { scope: ref.scope, projectId: ref.projectId ?? null },
+          ref.secretId,
+        );
+        if (meta) alive.push([token, { ...ref }]);
+      }
+      return alive.length > 0 ? Object.fromEntries(alive) : undefined;
+    } catch {
+      // Порт недоступен/ошибся — форк не должен страдать: копируем как есть.
+      return clone();
+    }
   }
 }

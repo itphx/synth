@@ -87,6 +87,7 @@ import {
   type FsTextOptions,
   type FsTextPage,
   type FsUploadOptions,
+  type FsWriteOptions,
   type PtyHandle,
   type PtyOpenRequest,
 } from './ports/index.js';
@@ -724,9 +725,15 @@ async function inlineReadBytes(path: string, maxBytes: number): Promise<FsBytesR
  * исполнитель, поэтому записанный файл не зависит от топологии (права,
  * атомарность, симлинки). Ошибки — типизированные (`FsPathError`).
  */
-async function inlineWriteFile(path: string, content: string): Promise<void> {
+async function inlineWriteFile(
+  path: string,
+  content: string,
+  opts?: FsWriteOptions,
+): Promise<void> {
   const target = requireValidFsPath(path);
-  await writeTextFileAtomic(target, content);
+  // `opts.mode` — явные права (секретный режим `0600`, ADR-153): они важнее
+  // права существующего файла.
+  await writeTextFileAtomic(target, content, opts?.mode);
 }
 
 /** Создание каталога (inline, PROP-135 Ф2) — общий модуль `execution/fs-atomic.ts`. */
@@ -966,7 +973,8 @@ export class InlineExecutionPort implements ExecutionPort {
     readText: (path: string, opts?: FsTextOptions) => inlineReadText(path, opts),
     sniff: (path: string, maxBytes?: number) => inlineSniff(path, maxBytes),
     readBytes: (path: string, maxBytes: number) => inlineReadBytes(path, maxBytes),
-    writeFile: (path: string, content: string) => inlineWriteFile(path, content),
+    writeFile: (path: string, content: string, opts?: FsWriteOptions) =>
+      inlineWriteFile(path, content, opts),
     mkdir: (path: string) => inlineMkdir(path),
     remove: (path: string) => inlineRemove(path),
     readRawText: (path: string, maxBytes: number) => inlineReadRawText(path, maxBytes),

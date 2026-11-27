@@ -87,6 +87,14 @@ import type { ProviderConfig } from '@itphx/synth-shared';
 import { collectVaultSecretRefs } from '../../security/vault-refs-collect.js';
 import type { SessionSecretRefSource } from '../../security/vault-refs.js';
 import { recordVaultAudit, vaultAuditSnapshot } from '../../security/vault-audit.js';
+// ADR-153 §5: переименование записи распространяется на историю сессий — тот же
+// шов, что у агентского тула `synth_secret_update`.
+import { SecretRenameError } from '../../security/secret-rename.js';
+import type {
+  SecretRenamePreview,
+  SecretRenameRequest,
+  SecretRenameResult,
+} from '../../security/secret-rename.js';
 import { paginate, parseBoundedInt } from '../pagination.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
@@ -152,6 +160,11 @@ export interface SecretsRouteMessages {
   notInitialized: (c: Context, id: string) => string;
   /** Запись отозвана (`revoked`, ADR-151). */
   revoked: (c: Context, id: string) => string;
+  /** Переименование затронуло больше сессий, чем разрешено (ADR-153 §5). */
+  renameTooLarge: (
+    c: Context,
+    volume: { sessions: number; messages: number; limit: number },
+  ) => string;
 }
 
 const DEFAULT_MESSAGES: SecretsRouteMessages = {
@@ -171,6 +184,9 @@ const DEFAULT_MESSAGES: SecretsRouteMessages = {
     `Секрет «${id}» создан без значения: впишите его (POST /api/v2/secrets/${id}/rotate)`,
   revoked: (_c, id) =>
     `Секрет «${id}» отозван: верните его в строй (POST /api/v2/secrets/${id}/restore)`,
+  renameTooLarge: (_c, volume) =>
+    `SECRET_RENAME_TOO_LARGE: переименование затронет ${volume.sessions} сессий `
+    + `(лимит ${volume.limit}, сообщений — ${volume.messages}); повторите с ?force=1`,
 };
 
 export interface SecretsRoutesOptions {
@@ -242,6 +258,19 @@ export interface SecretsRoutesOptions {
   /** Размер страницы по умолчанию и потолок для `GET /secrets`. */
   defaultLimit?: number;
   maxLimit?: number;
+  /**
+   * ADR-153 §5: распространение переименования на историю сессий — переписать
+   * токены в затронутых сообщениях (`mutateMessage`), переложить ключи
+   * `obfuscationRefs`, опубликовать `message.updated`, записать журнал.
+   *
+   * Не задано — переименование меняет только запись vault (прежние токены в
+   * документах остаются с старым именем и дают fail-closed в точках
+   * потребления — известное ограничение ADR-153 §5).
+   */
+  secretRename?: {
+    preview(request: SecretRenameRequest): Promise<SecretRenamePreview>;
+    propagate(request: SecretRenameRequest): Promise<SecretRenameResult>;
+  };
 }
 
 /** Роли сквозного чтения vault: `ADMIN`/`LEAD`/`AUDITOR`. */
@@ -670,6 +699,12 @@ export function createSecretsRoutes(
 
   // ---------------------------------------------------------------------------
   // PATCH /api/v2/secrets/:id — метаданные (значение меняется только `rotate`).
+  //
+  // Смена `name` — не только запись vault (ADR-153 §5): плейсхолдеры в истории
+  // сессий несут имя в адресе, поэтому переименование распространяется на них.
+  // Объём считается **до** записи (`preview`) — ответ 409 не должен оставить
+  // запись с новым именем и старыми токенами; повтор с `?force=1`/`force:true`
+  // выполняет операцию без потолка.
   // ---------------------------------------------------------------------------
   app.patch('/:id', auth.requireAuth, async (c) => {
     const parsed = parseScope(c);
@@ -680,10 +715,40 @@ export function createSecretsRoutes(
     const parsedBody = vaultSecretUpdateSchema.safeParse(body);
     if (!parsedBody.success) return invalid(c);
     const patch = parsedBody.data;
+    /** `force` — вне схемы метаданных: `?force=1` либо `force: true` в теле. */
+    const force = (c.req.query('force') ?? '').trim() === '1'
+      || (c.req.query('force') ?? '').trim().toLowerCase() === 'true'
+      || (body as { force?: unknown } | null)?.force === true;
 
     const id = c.req.param('id');
     const before = await secrets.get(parsed.ref, id);
     if (!before) return notFound(c, id);
+
+    // ADR-153 §5: проверка объёма — до мутации записи.
+    const renaming = patch.name !== undefined && patch.name !== before.name;
+    const rename = renaming ? options.secretRename : undefined;
+    if (rename) {
+      const preview = await rename.preview({
+        scope: parsed.ref.scope,
+        projectId: parsed.ref.projectId,
+        secretId: before.id,
+        fromName: before.name,
+        toName: patch.name as string,
+        ...(force ? { force: true } : {}),
+      });
+      if (preview.tooLarge && !force) {
+        return c.json(
+          {
+            error: {
+              code: 'SECRET_RENAME_TOO_LARGE',
+              message: messages.renameTooLarge(c, preview),
+              details: { sessions: preview.sessions, messages: preview.messages, limit: preview.limit },
+            },
+          },
+          409,
+        );
+      }
+    }
 
     /**
      * `kindSpec` при правке метаданных. ADR-151: `keys` у `kv` — **производные**
@@ -713,7 +778,40 @@ export function createSecretsRoutes(
     if (!meta) return notFound(c, id);
 
     await recordAudit(c, 'update', auditSnapshot(before), auditSnapshot(meta));
-    return c.json(meta);
+
+    // ADR-153 §5: распространение переименования на историю сессий (значений
+    // в ответе и журнале нет — только имена/id и числа). Лимит уже проверен.
+    let renameResult: SecretRenameResult | undefined;
+    if (rename) {
+      try {
+        renameResult = await rename.propagate({
+          scope: parsed.ref.scope,
+          projectId: parsed.ref.projectId,
+          secretId: meta.id,
+          fromName: before.name,
+          toName: meta.name,
+          skipLimitCheck: true,
+          ...(force ? { force: true } : {}),
+          actor: resolveActor(c),
+        });
+      } catch (err) {
+        if (err instanceof SecretRenameError) {
+          return c.json(
+            {
+              error: {
+                code: err.code,
+                message: messages.renameTooLarge(c, err.details),
+                details: err.details,
+              },
+            },
+            err.status as 409,
+          );
+        }
+        throw err;
+      }
+    }
+
+    return c.json(renameResult ? { ...meta, rename: renameResult } : meta);
   });
 
   // ---------------------------------------------------------------------------

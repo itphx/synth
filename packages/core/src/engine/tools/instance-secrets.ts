@@ -64,6 +64,7 @@ import {
   resolveProjectAccess,
 } from '@itphx/synth-shared';
 import type {
+  ObfuscationSecretRef,
   Project,
   ToolContext,
   ToolDefinition,
@@ -72,6 +73,7 @@ import type {
   VaultSecretScopeRef,
 } from '@itphx/synth-shared';
 import type { ProjectStoreContract } from '../../storage/project-store.js';
+import type { SessionManager } from '../../sessions/manager.js';
 import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
 import {
   VaultSecretStoreError,
@@ -87,6 +89,18 @@ import {
   type VaultSecretRefSources,
 } from '../../security/vault-refs-collect.js';
 import { recordVaultAudit, vaultAuditSnapshot } from '../../security/vault-audit.js';
+// ADR-153 §5/§7: переименование распространяется на историю сессий, а готовый
+// плейсхолдер регистрирует ссылку — общий шов HTTP-границы и тулов.
+import {
+  SECRET_RENAME_TOO_LARGE,
+  SecretRenameError,
+  SecretRenameService,
+} from '../../security/secret-rename.js';
+import type {
+  SecretRenameEventSink,
+  SecretRenameResult,
+} from '../../security/secret-rename.js';
+import { formatVaultSecretToken } from '@itphx/synth-shared';
 import { paginate } from '../../server/pagination.js';
 import { isAborted, abortedResult } from './abort.js';
 import { t as sm, i18n as i18nMeta } from '../system-messages.js';
@@ -115,6 +129,15 @@ export interface InstanceSecretsExtra extends PrincipalExtra, InstanceAuthExtra 
   securityAudit?: SecurityAuditRepository;
   /** Проектный порт — права проектного скоупа. */
   projectStore?: ProjectStoreContract;
+  /**
+   * Менеджер сессий (инвариант 2: только точечные мутации) — ADR-153 §5/§7:
+   * регистрация ссылки в `obfuscationRefs` текущей сессии и распространение
+   * переименования на её историю. Не задан — тулы работают как прежде (ссылки
+   * не регистрируются, переименование не распространяется).
+   */
+  sessionManager?: SessionManager;
+  /** Шина событий — `message.updated` при распространении переименования. */
+  eventBus?: SecretRenameEventSink;
 }
 
 /** Роли сквозного чтения vault (`ADMIN`/`LEAD`/`AUDITOR`) — как у HTTP-фабрики. */
@@ -283,7 +306,100 @@ async function authorize(
 
 /** Метаданные записи (значения в них нет по контракту порта). */
 function metaPayload(meta: VaultSecretMeta) {
-  return { ...meta };
+  // ADR-153 §7: готовый плейсхолдер в ответе — модели не нужно собирать адрес
+  // руками (опечатка в юникод-скобках давала бы "нераскрытый токен"). Значение
+  // при этом не читается: адрес — это имя + (для `kv`) ключ.
+  const placeholder = placeholderOf(meta);
+  return { ...meta, ...(placeholder ? { placeholder } : {}) };
+}
+
+/**
+ * Плейсхолдер записи (ADR-153 §1): адрес самодостаточен — инстансный секрет
+ * пишется как `instance/<имя>`, проектный — `<projectId>/<имя>`.
+ *
+ * `null` — имя/скоуп невалидны для адреса (импорт, ручная правка хранилища):
+ * ломать ответ тула из-за этого незачем, поле просто не отдаётся.
+ */
+function placeholderOf(meta: VaultSecretMeta): string | null {
+  try {
+    return formatVaultSecretToken({
+      projectId: meta.scope === 'project' ? (meta.projectId ?? null) : null,
+      name: meta.name,
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Best-effort регистрация ссылки в `obfuscationRefs` **текущей** сессии
+ * (ADR-153 §5/§7): индекс — единственный источник «кто чем пользуется», по нему
+ * работают переименование и GC (`security/vault-gc.ts`).
+ *
+ * Свойства:
+ * - значение **не читается** (`reveal` не вызывается) — в ссылке только адрес;
+ * - идемпотентно: уже зарегистрированная ссылка запись не двигает
+ *   (`shouldWrite`), поэтому повторный `synth_secret_list` ничего не пишет;
+ * - best-effort: нет сессии/менеджера/ошибка хранилища — ссылка не
+ *   зарегистрирована, ответ тула не меняется.
+ */
+async function registerSessionSecretRefs(
+  ctx: ToolContext,
+  metas: readonly VaultSecretMeta[],
+): Promise<void> {
+  const extra = getExtra(ctx);
+  const manager = extra.sessionManager;
+  const sessionId = (ctx.sessionId ?? '').trim();
+  if (!manager || sessionId === '') return;
+
+  const entries: Record<string, ObfuscationSecretRef> = {};
+  for (const meta of metas) {
+    const token = placeholderOf(meta);
+    if (!token) continue;
+    entries[token] = {
+      scope: meta.scope,
+      projectId: meta.scope === 'project' ? (meta.projectId ?? null) : null,
+      secretId: meta.id,
+    };
+  }
+  if (Object.keys(entries).length === 0) return;
+
+  try {
+    await manager.mutateMeta(sessionId, (meta) => {
+      const current = meta.obfuscationRefs ?? {};
+      const next: Record<string, ObfuscationSecretRef> = { ...current };
+      let changed = 0;
+      for (const [token, ref] of Object.entries(entries)) {
+        const existing = next[token];
+        if (existing && existing.scope === ref.scope && existing.secretId === ref.secretId) continue;
+        next[token] = ref;
+        changed += 1;
+      }
+      if (changed > 0) meta.obfuscationRefs = next;
+      return { changed };
+    }, { touchUpdatedAt: false, shouldWrite: (value) => value.changed > 0 });
+  } catch {
+    // Best-effort: ссылка не зарегистрирована — не повод ронять чтение тула.
+  }
+}
+
+/**
+ * Сервис распространения переименования для тула (ADR-153 §5).
+ * Нет менеджера сессий — нет распространения (тул работает как прежде).
+ */
+function renameServiceOf(extra: InstanceSecretsExtra): SecretRenameService | null {
+  if (!extra.sessionManager) return null;
+  return new SecretRenameService({
+    sessions: extra.sessionManager,
+    ...(extra.eventBus ? { eventBus: extra.eventBus } : {}),
+    ...(extra.securityAudit ? { audit: extra.securityAudit } : {}),
+  });
+}
+
+/** Текст отказа `SECRET_RENAME_TOO_LARGE` — только числа и код, значений нет. */
+function renameTooLargeText(volume: { sessions: number; messages: number; limit: number }): string {
+  return `${SECRET_RENAME_TOO_LARGE}: ${volume.sessions} sessions reference the secret `
+    + `(limit ${volume.limit}, messages: ${volume.messages}); repeat with force: true`;
 }
 
 /**
@@ -364,9 +480,11 @@ export const synthSecretListTool: ToolDefinition = {
   name: 'synth_secret_list',
   description:
     'List vault secret metadata (read-only): id, name, scope, projectId, kind, mask, description, '
-    + 'expiresAt, rotatedAt, lastUsedAt, createdBy, createdAt — plus total/offset/limit/next_offset. '
-    + 'The secret value is never returned. Access: instance scope — ADMIN/LEAD/AUDITOR; project scope — '
-    + 'project read access. Use synth_secret_refs to see who consumes a record.',
+    + 'expiresAt, rotatedAt, lastUsedAt, createdBy, createdAt, placeholder — plus total/offset/limit/'
+    + 'next_offset. `placeholder` is the ready-to-use reference (⟦SYNTH_SECRET:…⟧) for prompts and tool '
+    + 'arguments; it is registered in the session secret refs. The secret value is never returned. '
+    + 'Access: instance scope — ADMIN/LEAD/AUDITOR; project scope — project read access. '
+    + 'Use synth_secret_refs to see who consumes a record.',
   parameters: listSchema,
   capabilities: [ToolCapability.SECRETS],
   async execute(args, ctx) {
@@ -404,6 +522,9 @@ export const synthSecretListTool: ToolDefinition = {
     const offset = params.offset ?? 0;
     const limit = Math.min(params.limit ?? DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT);
     const page = paginate(items, offset, limit);
+    // ADR-153 §5/§7: выданные плейсхолдеры регистрируются ссылками в сессии —
+    // иначе переименование и GC не увидят потребителя (значение не читается).
+    await registerSessionSecretRefs(ctx, page.page);
     const payload = {
       secrets: page.page.map(metaPayload),
       total: page.total,
@@ -432,8 +553,8 @@ export const synthSecretGetTool: ToolDefinition = {
   name: 'synth_secret_get',
   description:
     'Get vault secret metadata for one record (read-only) — the same DTO as the list (mask, kind, '
-    + 'kindSpec, expiresAt, rotatedAt, lastUsedAt, createdBy, timestamps). The value is never returned '
-    + 'and there is no reveal: use synth_secret_refs to see the consumers of the record.',
+    + 'kindSpec, expiresAt, rotatedAt, lastUsedAt, createdBy, timestamps, placeholder). The value is '
+    + 'never returned and there is no reveal: use synth_secret_refs to see the consumers of the record.',
   parameters: getSchema,
   capabilities: [ToolCapability.SECRETS],
   async execute(args, ctx) {
@@ -461,6 +582,8 @@ export const synthSecretGetTool: ToolDefinition = {
       return fail('secrets.not_found', 'NOT_FOUND', { id: params.id, scope: scope.ref.scope });
     }
 
+    // ADR-153 §5/§7: ссылка на просмотренную запись — в `obfuscationRefs` сессии.
+    await registerSessionSecretRefs(ctx, [meta]);
     const payload = metaPayload(meta);
     const json = JSON.stringify(payload);
     const textParams = { id: meta.id, json };
@@ -670,14 +793,23 @@ const updateSchema = z.object({
     .optional()
     .describe('New usage parameters'),
   expiresAt: z.string().min(1).max(100).optional().describe('New ISO-8601 expiry'),
+  force: z
+    .boolean()
+    .optional()
+    .describe(
+      'Rename only: ignore the session limit (ADR-153 §5 — token rewriting across session history)',
+    ),
 });
 
 export const synthSecretUpdateTool: ToolDefinition = {
   name: 'synth_secret_update',
   description:
     'Update vault secret metadata (write) — name, description, kindSpec, expiresAt. The kind, the scope '
-    + 'and the value cannot be changed here: a new value goes through synth_secret_rotate. The answer '
-    + 'carries metadata only; the mutation is journaled (scope "vault") without the value.',
+    + 'and the value cannot be changed here: a new value goes through synth_secret_rotate. A rename is '
+    + 'propagated to the session history: placeholders in affected messages are rewritten (metadata '
+    + 'reports affected.sessions/messages and failed sessions); above the session limit (ADR-153 §5) '
+    + 'the call is refused with SECRET_RENAME_TOO_LARGE unless force: true. The answer carries metadata '
+    + 'only; the mutation is journaled (scope "vault") without the value.',
   parameters: updateSchema,
   capabilities: [ToolCapability.SECRETS],
   async execute(args, ctx) {
@@ -692,6 +824,7 @@ export const synthSecretUpdateTool: ToolDefinition = {
       description?: string;
       kindSpec?: VaultSecretMeta['kindSpec'];
       expiresAt?: string;
+      force?: boolean;
     };
 
     const extra = getExtra(ctx);
@@ -711,6 +844,26 @@ export const synthSecretUpdateTool: ToolDefinition = {
     }
     if (!before) {
       return fail('secrets.not_found', 'NOT_FOUND', { id: params.id, scope: scope.ref.scope });
+    }
+
+    // ADR-153 §5: объём распространения переименования считается **до** записи —
+    // отказ по лимиту не должен оставлять запись с новым именем и старой историей.
+    const renaming = params.name !== undefined && params.name !== before.name;
+    const renameService = renaming ? renameServiceOf(extra) : null;
+    if (renameService) {
+      const preview = await renameService.preview({
+        scope: scope.ref.scope,
+        projectId: scope.ref.projectId,
+        secretId: before.id,
+        fromName: before.name,
+        toName: params.name as string,
+        ...(params.force === true ? { force: true } : {}),
+      });
+      if (preview.tooLarge && params.force !== true) {
+        return fail('secrets.invalid', SECRET_RENAME_TOO_LARGE, {
+          error: renameTooLargeText(preview),
+        });
+      }
     }
 
     let meta: VaultSecretMeta | null;
@@ -739,10 +892,38 @@ export const synthSecretUpdateTool: ToolDefinition = {
       after: vaultAuditSnapshot(meta),
     });
 
+    // ADR-153 §5: имя изменилось — токены в истории затронутых сессий
+    // переписываются точечными мутациями, ссылки re-key, журнал с числами.
+    // Объём уже проверен до записи, поэтому лимит здесь не повторяем.
+    let rename: SecretRenameResult | undefined;
+    if (renameService) {
+      try {
+        rename = await renameService.propagate({
+          scope: scope.ref.scope,
+          projectId: scope.ref.projectId,
+          secretId: meta.id,
+          fromName: before.name,
+          toName: meta.name,
+          skipLimitCheck: true,
+          ...(params.force === true ? { force: true } : {}),
+          actor: actorOf(ctx),
+        });
+      } catch (err) {
+        if (err instanceof SecretRenameError) {
+          return fail('secrets.invalid', err.code, { error: err.message });
+        }
+        throw err;
+      }
+    }
+
     const textParams = { name: meta.name, id: meta.id };
     return {
       content: sm('secrets.update.updated', textParams),
-      metadata: { ...metaPayload(meta), i18n: i18nMeta('secrets.update.updated', textParams) },
+      metadata: {
+        ...metaPayload(meta),
+        ...(rename ? { rename } : {}),
+        i18n: i18nMeta('secrets.update.updated', textParams),
+      },
     };
   },
 };
