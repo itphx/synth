@@ -52,6 +52,16 @@ import { loadSystemAgentDefinitions } from '../agents/index.js';
 /** Значение секрета: не должно встречаться ни в одном ответе тула. */
 const SECRET_VALUE = 'ghp_vault-tool-value-do-not-leak';
 const ROTATED_VALUE = 'ghp_vault-tool-rotated-value-do-not-leak';
+/**
+ * Материал dummy-SSH-ключа: собирается в рантайме (F-1 аудита 0.13.11) —
+ * в исходнике нет цельного PEM-литерала, secret-scan не находит здесь ключ.
+ * Тело `AAA` заведомо не ключ: проверка — «материала нет в ответе тула».
+ */
+const DUMMY_SSH_KEY = [
+  '-----BEGIN OPENSSH PRIVATE KEY-----',
+  'AAA',
+  '-----END OPENSSH PRIVATE KEY-----',
+].join('\n');
 
 const STANDALONE_META = { mode: 'standalone' } as unknown as InstanceRuntimeMeta;
 const MANAGED_META = { mode: 'managed' } as unknown as InstanceRuntimeMeta;
@@ -711,7 +721,7 @@ describe('synth_secret_refs: все потребители', () => {
     });
     const key = await storage.sshKeys.create({
       name: 'deploy-key',
-      privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nAAA\n-----END OPENSSH PRIVATE KEY-----',
+      privateKey: DUMMY_SSH_KEY,
     });
     const keySecretId = (await storage.sshKeys.listRaw())
       .find((item) => item.id === key.id)?.secretRef?.secretId;

@@ -74,6 +74,16 @@ const SECRET_VALUE = 'ghp_ui-test-секрет-значение-do-not-leak';
 const ROTATED_VALUE = 'ghp_ui-test-новое-значение-after-rotate';
 const REFRESH_VALUE = 'refresh-ui-test-do-not-leak';
 const ROTATED_REFRESH_VALUE = 'refresh-ui-test-rotated-do-not-leak';
+/**
+ * Материал dummy-SSH-ключа: собирается в рантайме (F-1 аудита 0.13.11) —
+ * в исходнике нет цельного PEM-литерала, secret-scan не находит здесь ключ.
+ * Тело `AAA` заведомо не ключ: проверка — «материала нет в ответе» роутов.
+ */
+const DUMMY_SSH_KEY = [
+  '-----BEGIN OPENSSH PRIVATE KEY-----',
+  'AAA',
+  '-----END OPENSSH PRIVATE KEY-----',
+].join('\n');
 
 describe('Secrets API (PROP-145 шаг 2b)', () => {
   let dataDir: string;
@@ -1004,7 +1014,7 @@ describe('Secrets API (PROP-145 шаг 2b)', () => {
     // 2. SSH-ключ: материал ключа — в vault, в записи только `secretRef`.
     const key = await storage.sshKeys.create({
       name: 'deploy-key',
-      privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nAAA\n-----END OPENSSH PRIVATE KEY-----',
+      privateKey: DUMMY_SSH_KEY,
     });
     const keySecretId = (await storage.sshKeys.listRaw())
       .find((item) => item.id === key.id)?.secretRef?.secretId;

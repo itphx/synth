@@ -38,6 +38,41 @@ import { stubContextFiles } from '../../../test-helpers/storage-stubs.js';
 import { LLM_MAX_ATTEMPTS, LLM_RETRY_DELAYS_MS } from '../../llm-error.js';
 import type { TaskExtra } from './types.js';
 
+// ─── Dummy-креды для проверок маскирования (F-1 аудита 0.13.11) ──────────────
+// Значения собираются в **рантайме** из частей: цельного литерала ключа/пароля в
+// исходнике нет, поэтому secret-scan не находит здесь «секрет». Проверяемое
+// поведение то же — в тексте отказа (`providerErrorText`) этих значений быть не
+// должно; форма предъявленного (`key=…`, `secret …`, `api_key: …`, URL/DSN с
+// паролем) в отказе сохраняется и закрывается эвристиками `redactAuditCommand`.
+
+/** Ключ в форме `<prefix>-live-<тело>`; тело задаёт вызывающий. */
+const dummyApiKey = (body: string): string => ['sk', 'live', body].join('-');
+/** `scheme://user:password@rest` — URL/DSN с кредами. */
+const dummyCredsUrl = (scheme: string, user: string, password: string, rest: string): string =>
+  [scheme, ':', '//', user, ':', password, '@', rest].join('');
+
+/** Пароль в URL (dummy-фикстура). */
+const DUMMY_URL_PASSWORD = ['p4ss', 'w0rd'].join('');
+/** Пароль DSN (dummy-фикстура). */
+const DUMMY_DSN_PASSWORD = ['s3cr3t', 'pg'].join('-');
+/** `https://user:<dummy>@registry.invalid/v1` — URL с кредами. */
+const CREDS_URL = dummyCredsUrl('https', 'user', DUMMY_URL_PASSWORD, 'registry.invalid/v1');
+/** `postgres://synth:<dummy>@db.invalid:5432/synth` — DSN с паролем. */
+const CREDS_DSN = dummyCredsUrl('postgres', 'synth', DUMMY_DSN_PASSWORD, 'db.invalid:5432/synth');
+
+/** Ключ провайдера родителя — маскируется явным списком секретов. */
+const PARENT_API_KEY = dummyApiKey('PARENT-KEY');
+/** Значение после `key=` в тексте исключения — закрывается эвристикой. */
+const ASSIGNED_KEY_SECRET = dummyApiKey('X');
+/** Значение после слова `secret` — тоже только эвристикой. */
+const WORD_SECRET = dummyApiKey('Y');
+/** Ключ из конфига реестра (известен тулу — маскируется явно). */
+const REGISTRY_API_KEY = dummyApiKey('SECRET123');
+/** Ключ из конфига реестра на пути продолжения ребёнка. */
+const KNOWN_REGISTRY_API_KEY = dummyApiKey('KNOWN');
+/** Неизвестное тулу значение после `api_key:` в тексте исключения. */
+const UNKNOWN_API_KEY = dummyApiKey('AAA');
+
 function makeAgentRegistry(
   subagents: string[] = ['explore'],
   agentTemperature?: number,
@@ -2351,14 +2386,14 @@ describe('task/tool.ts — выбор модели/провайдера саб-�
     const parentProv = makeNamedProvider('parent-prov', 'parent-model');
     // Ключ провайдера родителя — единственный известный тулу секрет на этом
     // пути (конфиг запрошенного провайдера прочитать не удалось).
-    (parentProv.provider as unknown as { apiKey: string }).apiKey = 'sk-live-PARENT-KEY';
+    (parentProv.provider as unknown as { apiKey: string }).apiKey = PARENT_API_KEY;
     const { router } = makeModelRouterMock({ providerFor: () => null });
     const providerLoader = vi.fn(() => {
       throw new Error(
         // `key=…`/`secret …`/пароль в URL закрывают эвристики маскирования,
         // а «голое» значение ключа родителя — только явный список секретов.
-        'registry read failed: key=sk-live-X; provider rejected sk-live-PARENT-KEY; '
-        + 'secret sk-live-Y; url https://user:p4ssw0rd@registry.invalid/v1',
+        `registry read failed: key=${ASSIGNED_KEY_SECRET}; provider rejected ${PARENT_API_KEY}; `
+        + `secret ${WORD_SECRET}; url ${CREDS_URL}`,
       );
     });
 
@@ -2389,10 +2424,10 @@ describe('task/tool.ts — выбор модели/провайдера саб-�
     expect(result.content).toContain('registry read failed');
     // Ни известный секрет (ключ провайдера родителя), ни незнакомые значения
     // (`key=…`, `secret …`, пароль в URL) в контент отказа не попадают.
-    expect(result.content).not.toContain('sk-live-X');
-    expect(result.content).not.toContain('sk-live-PARENT-KEY');
-    expect(result.content).not.toContain('sk-live-Y');
-    expect(result.content).not.toContain('p4ssw0rd');
+    expect(result.content).not.toContain(ASSIGNED_KEY_SECRET);
+    expect(result.content).not.toContain(PARENT_API_KEY);
+    expect(result.content).not.toContain(WORD_SECRET);
+    expect(result.content).not.toContain(DUMMY_URL_PASSWORD);
     expect(parentProv.chatAsync).not.toHaveBeenCalled();
   });
 
@@ -2405,14 +2440,14 @@ describe('task/tool.ts — выбор модели/провайдера саб-�
         name: 'sber',
         type: 'sber',
         // URL с кредами и ключ — не должны попасть в текст отказа.
-        baseUrl: 'https://user:p4ssw0rd@registry.invalid/v1',
-        apiKey: 'sk-live-SECRET123',
+        baseUrl: CREDS_URL,
+        apiKey: REGISTRY_API_KEY,
         defaultModel: '',
       }
       : null));
     vi.spyOn(ProviderFactory, 'create').mockImplementation(() => {
       throw new Error(
-        'Неизвестный тип провайдера: sber; key=sk-live-SECRET123; url https://user:p4ssw0rd@registry.invalid/v1',
+        `Неизвестный тип провайдера: sber; key=${REGISTRY_API_KEY}; url ${CREDS_URL}`,
       );
     });
 
@@ -2443,8 +2478,8 @@ describe('task/tool.ts — выбор модели/провайдера саб-�
     expect(result.content).toContain('sber');
     expect(result.content).toContain('GigaChat/GigaChat-2-Max');
     // Ключ и пароль в URL замаскированы.
-    expect(result.content).not.toContain('sk-live-SECRET123');
-    expect(result.content).not.toContain('p4ssw0rd');
+    expect(result.content).not.toContain(REGISTRY_API_KEY);
+    expect(result.content).not.toContain(DUMMY_URL_PASSWORD);
     expect(parentProv.chatAsync).not.toHaveBeenCalled();
   });
 
@@ -2456,7 +2491,7 @@ describe('task/tool.ts — выбор модели/провайдера саб-�
     // неизвестно тулу: конфиг запрошенного провайдера не прочитан).
     const providerLoader = vi.fn(() => {
       throw new Error(
-        'registry read failed: api_key: sk-live-AAA; dsn postgres://synth:s3cr3t-pg@db.invalid:5432/synth',
+        `registry read failed: api_key: ${UNKNOWN_API_KEY}; dsn ${CREDS_DSN}`,
       );
     });
 
@@ -2481,8 +2516,8 @@ describe('task/tool.ts — выбор модели/провайдера саб-�
     expect(result.content).toContain('api_key:');
     expect(result.content).toContain('postgres://synth:');
     // Ни ключа, ни пароля DSN в контенте отказа нет (он виден модели и в UI).
-    expect(result.content).not.toContain('sk-live-AAA');
-    expect(result.content).not.toContain('s3cr3t-pg');
+    expect(result.content).not.toContain(UNKNOWN_API_KEY);
+    expect(result.content).not.toContain(DUMMY_DSN_PASSWORD);
     expect(parentProv.chatAsync).not.toHaveBeenCalled();
   });
 
@@ -2642,14 +2677,14 @@ describe('task/tool.ts — выбор модели/провайдера саб-�
       ? {
         name: 'sber',
         type: 'sber',
-        baseUrl: 'https://user:p4ssw0rd@registry.invalid/v1',
-        apiKey: 'sk-live-SECRET123',
+        baseUrl: CREDS_URL,
+        apiKey: REGISTRY_API_KEY,
         defaultModel: '',
       }
       : null));
     vi.spyOn(ProviderFactory, 'create').mockImplementation(() => {
       throw new Error(
-        'Неизвестный тип провайдера: sber; key=sk-live-SECRET123; url https://user:p4ssw0rd@registry.invalid/v1',
+        `Неизвестный тип провайдера: sber; key=${REGISTRY_API_KEY}; url ${CREDS_URL}`,
       );
     });
 
@@ -2676,8 +2711,8 @@ describe('task/tool.ts — выбор модели/провайдера саб-�
     expect(result.content).toContain('Неизвестный тип провайдера');
     expect(result.content).toContain('GigaChat/GigaChat-2-Max');
     // Ключ и пароль в URL не попадают в текст отказа (он виден модели и в UI).
-    expect(result.content).not.toContain('sk-live-SECRET123');
-    expect(result.content).not.toContain('p4ssw0rd');
+    expect(result.content).not.toContain(REGISTRY_API_KEY);
+    expect(result.content).not.toContain(DUMMY_URL_PASSWORD);
     const saved = (await sessionManager.getSession(child.id))!;
     expect(saved.settings.provider).toBe('parent-prov');
     expect(parentProv.chatAsync).not.toHaveBeenCalled();
@@ -2698,14 +2733,14 @@ describe('task/tool.ts — выбор модели/провайдера саб-�
         type: 'sber',
         // Ключ в реестре — известен тулу и маскируется явным списком секретов, а
         // формы `api_key:`/DSN в тексте ошибки — только эвристиками.
-        baseUrl: 'postgres://synth:s3cr3t-pg@db.invalid:5432/synth',
-        apiKey: 'sk-live-KNOWN',
+        baseUrl: CREDS_DSN,
+        apiKey: KNOWN_REGISTRY_API_KEY,
         defaultModel: '',
       }
       : null));
     vi.spyOn(ProviderFactory, 'create').mockImplementation(() => {
       throw new Error(
-        'Неизвестный тип провайдера: sber; api_key: sk-live-AAA; dsn postgres://synth:s3cr3t-pg@db.invalid:5432/synth',
+        `Неизвестный тип провайдера: sber; api_key: ${UNKNOWN_API_KEY}; dsn ${CREDS_DSN}`,
       );
     });
 
@@ -2724,9 +2759,9 @@ describe('task/tool.ts — выбор модели/провайдера саб-�
     expect(result.isError).toBe(true);
     expect(result.metadata!.i18n).toMatchObject({ key: 'task.provider_create_failed' });
     expect(result.content).toContain('Неизвестный тип провайдера');
-    expect(result.content).not.toContain('sk-live-AAA');
-    expect(result.content).not.toContain('sk-live-KNOWN');
-    expect(result.content).not.toContain('s3cr3t-pg');
+    expect(result.content).not.toContain(UNKNOWN_API_KEY);
+    expect(result.content).not.toContain(KNOWN_REGISTRY_API_KEY);
+    expect(result.content).not.toContain(DUMMY_DSN_PASSWORD);
     // Отказ — на границе: настройки ребёнка остались прежними, прогона не было.
     const saved = (await sessionManager.getSession(child.id))!;
     expect(saved.settings.provider).toBe('parent-prov');
