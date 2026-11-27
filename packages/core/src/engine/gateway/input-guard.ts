@@ -12,7 +12,7 @@ import { nowISO, type LLMGatewayConfig, type ObfuscationSecretRef } from '@itphx
 import { resolveSystemPromptText, type LLMMessage, type SystemPromptInput } from '../../providers/base.js';
 import { detectSecrets, maskSecret } from './secret-detector.js';
 import { t as sm } from '../system-messages.js';
-import { obfuscateSecrets, type ObfuscateResult } from './obfuscator.js';
+import { obfuscateSecrets, type ObfuscateResult, type ObfuscationValueRef } from './obfuscator.js';
 import type { AuditLogger } from './audit-logger.js';
 import type { SecretPattern } from './secret-pattern-store.js';
 
@@ -51,7 +51,7 @@ export interface InputGuardMeta {
 export interface InputGuardSecrets {
   refs?: Readonly<Record<string, ObfuscationSecretRef>>;
   knownSecrets?: readonly string[];
-  refsByValue?: ReadonlyMap<string, ObfuscationSecretRef>;
+  refsByValue?: ReadonlyMap<string, ObfuscationValueRef>;
 }
 
 /**

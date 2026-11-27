@@ -727,7 +727,8 @@ export class ContextConfig implements ContextFileRepository {
   }
 
   /**
-   * ADR-036: инструкция по работе с обфусцированными секретами (⟦SYNTH_SECRET_N⟧).
+   * ADR-036/ADR-153: инструкция по работе с токенами секретов
+   * (`⟦SYNTH_SECRET:<адрес>⟧` — v2; `⟦SYNTH_SECRET_N⟧` — legacy-номерной).
    * Файлы: prompts/system/GATEWAY.{lang}.md → GATEWAY.md (fallback).
    */
   getGatewayInstructions(language = 'ru'): string {

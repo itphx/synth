@@ -13,6 +13,7 @@ import { createPluginRuntime } from '../../execution/plugin-runtime.js';
 import { isExecutionPort } from '../../execution/ports/index.js';
 import { EXECUTION_PORT_KEY } from '../../execution/tool-port.js';
 import { i18n as i18nMeta, t as sm } from '../system-messages.js';
+import { SECRET_UNRESOLVED_CODE, isSecretUnresolvedError } from '../gateway/secret-unresolved.js';
 import { argErrorResult } from './arg-error.js';
 import { errorText } from './error-text.js';
 import { boundToolOutput, type ToolOutputLimits } from './output-bound.js';
@@ -270,6 +271,27 @@ function applyOutputLimit(result: ToolResult, context: ToolContext): ToolResult 
 }
 
 /**
+ * ADR-153 §4: результат отказа «ссылка на секрет не разрешилась».
+ *
+ * Текст — `SECRET_UNRESOLVED: секрет <имя/id> недоступен: <код причины>`: модели
+ * нужен и машинный код (её же просит промпт `GATEWAY`), и адрес записи, чтобы
+ * понять, чего не хватает. Значения секрета здесь нет и быть не может —
+ * конструктор ошибки принимает только имя/код (anti-leak ADR-151/ADR-153).
+ */
+function secretUnresolvedResult(err: { secret: string; reason: string }): ToolResult {
+  const text = `${SECRET_UNRESOLVED_CODE}: секрет ${err.secret} недоступен: ${err.reason}`;
+  return {
+    content: text,
+    isError: true,
+    metadata: {
+      code: SECRET_UNRESOLVED_CODE,
+      secret: err.secret,
+      reason: err.reason,
+    },
+  };
+}
+
+/**
  * Единое исполнение тула: `safeParse` → `execute` → `catch`.
  * Ошибки валидации/исполнения оформляются как `isError`-результаты с i18n-ключом
  * (как в оркестраторе). Не бросает.
@@ -306,6 +328,12 @@ export async function executeToolDef(
     // Общий предел вывода (`tools.outputMaxLines`/`tools.outputMaxBytes`).
     return applyOutputLimit(sanitized, context);
   } catch (execError) {
+    // ADR-153 §4: неразрешённая ссылка на секрет — отдельный контракт отказа
+    // (`SECRET_UNRESOLVED`): инструмент не исполнялся, в тексте только имя/id
+    // записи и код причины. Маппинг живёт здесь — в единственном пути
+    // исполнения тулов (оркестратор, саб-агент, шаги пайплайна), а не в каждом
+    // туле: `deobfuscateText/Args` бросают, точка сборки ответа одна.
+    if (isSecretUnresolvedError(execError)) return secretUnresolvedResult(execError);
     // git-слой и MCP бросают plain-объекты `{ error, code }`: `String()` дал бы
     // `[object Object]` (см. `error-text.ts`).
     const error = errorText(execError);

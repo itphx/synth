@@ -118,7 +118,7 @@ export const executeShellTool: ToolDefinition = {
     const cwd = resolvePath(params.cwd, ctx.workingDir);
     if (isSymlinkEscapeInRoots(toolRoots(ctx), cwd)) return pathEscapesWorkspaceResult(cwd);
 
-    // ADR-036: деобфускация в точке потребления — команда может содержать ⟦SYNTH_SECRET_N⟧
+    // ADR-036: деобфускация в точке потребления — команда может содержать токен секрета (⟦SYNTH_SECRET_N⟧ либо ⟦SYNTH_SECRET:<адрес>⟧)
     const command = await deobfuscateText(ctx, params.command);
 
     // PROP-124 §2: секреты вызова (режим `ssh.mode = 'agent'`) — резолвит

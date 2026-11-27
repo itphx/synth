@@ -161,7 +161,7 @@ export const writeFileTool: ToolDefinition = {
       return pathEscapesWorkspaceResult(resolvedPath);
     }
 
-    // ADR-036: деобфускация в точке потребления — контент может содержать ⟦SYNTH_SECRET_N⟧
+    // ADR-036: деобфускация в точке потребления — контент может содержать токен секрета (⟦SYNTH_SECRET_N⟧ либо ⟦SYNTH_SECRET:<адрес>⟧)
     const content = await deobfuscateText(ctx, params.content);
 
     // Предел объёма: содержимое держится в памяти целиком.
@@ -260,7 +260,7 @@ export const editFileTool: ToolDefinition = {
       return pathEscapesWorkspaceResult(resolvedPath);
     }
 
-    // ADR-036: деобфускация в точке потребления — текст патча может содержать ⟦SYNTH_SECRET_N⟧
+    // ADR-036: деобфускация в точке потребления — текст патча может содержать токен секрета (⟦SYNTH_SECRET_N⟧ либо ⟦SYNTH_SECRET:<адрес>⟧)
     const oldString = await deobfuscateText(ctx, params.old_string);
     const newString = await deobfuscateText(ctx, params.new_string);
 

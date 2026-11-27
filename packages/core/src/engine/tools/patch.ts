@@ -509,7 +509,7 @@ async function applyAddEdit(
     return patchError('fs.patch_add_exists', { path: displayPath }, { path: resolvedPath });
   }
 
-  // ADR-036: деобфускация в точке потребления — контент может содержать ⟦SYNTH_SECRET_N⟧
+  // ADR-036: деобфускация в точке потребления — контент может содержать токен секрета (⟦SYNTH_SECRET_N⟧ либо ⟦SYNTH_SECRET:<адрес>⟧)
   const content = await deobfuscateText(ctx, edit.content);
   const bytes = Buffer.byteLength(content, 'utf-8');
   if (bytes > MAX_PATCH_FILE_BYTES) {

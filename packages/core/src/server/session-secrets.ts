@@ -9,7 +9,8 @@
  * Новая форма разделяет **адрес** и **значение**:
  *
  * - `placeholders[]` — что вообще есть в сессии: плейсхолдер и его источник
- *   (`vault` — ссылка на запись единого слоя секретов, PROP-145 шаг 4a;
+ *   (`vault` — ссылка на запись единого слоя секретов, PROP-145 шаг 4a, либо
+ *   самодостаточный v2-токен `⟦SYNTH_SECRET:<проект>/<имя>⟧` из ADR-153 §1;
  *   `legacy` — значение в `obfuscationMap` сессии);
  * - `secrets` — значения **только по явному запросу** (`?with_secrets=1`).
  *   По умолчанию это маски (`'•••'`) для legacy-записей и пусто для
@@ -30,6 +31,7 @@
  */
 
 import type { Session, VaultSecretScope } from '@itphx/synth-shared';
+import { parseVaultSecretToken } from '@itphx/synth-shared';
 
 import { isObfuscationSecretRef } from '../security/vault-refs.js';
 
@@ -41,11 +43,11 @@ export type SessionSecretSource = 'vault' | 'legacy';
 
 /** Один плейсхолдер сессии: адрес, но не значение. */
 export interface SessionSecretPlaceholder {
-  /** Плейсхолдер в тексте (`⟦SYNTH_SECRET_N⟧`). */
+  /** Токен в тексте: v2 `⟦SYNTH_SECRET:<проект>/<имя>⟧` либо legacy `⟦SYNTH_SECRET_N⟧`. */
   placeholder: string;
   /** `vault` — ссылка на запись секретов; `legacy` — значение в карте сессии. */
   source: SessionSecretSource;
-  /** id записи vault (только для `source: 'vault'`). */
+  /** id записи vault (только для `source: 'vault'`, когда адрес пришёл из ссылки). */
   secretId?: string;
   /** Скоуп записи vault (только для `source: 'vault'`). */
   scope?: VaultSecretScope;
@@ -99,6 +101,20 @@ export function buildSessionSecretsPayload(
         secretId: ref.secretId,
         scope: ref.scope,
         projectId: ref.projectId ?? null,
+      });
+      continue;
+    }
+    // ADR-153 §1: самодостаточный токен `⟦SYNTH_SECRET:<проект>/<имя>⟧` — это
+    // тоже адрес записи, даже если ссылки в `obfuscationRefs` нет (текст
+    // пришёл из другой сессии). UI рисует по нему чип; значения не отдаём.
+    const address = parseVaultSecretToken(placeholder);
+    if (address) {
+      placeholders.push({
+        placeholder,
+        source: 'vault',
+        // `secretId` неизвестен: адрес его не несёт (в refs его нет).
+        scope: address.projectId === null ? 'instance' : 'project',
+        projectId: address.projectId,
       });
       continue;
     }

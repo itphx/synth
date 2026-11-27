@@ -1851,6 +1851,9 @@ export {
   withVaultKvKeys,
   // PROP-145 (шаг 2c): нормализация и лимит описания записи (500 символов).
   validateVaultDescription,
+  // ADR-153 §1: имя записи — часть адреса ссылки (charset + длина), одно
+  // правило для файлового, in-memory и SQL-бэкенда.
+  validateVaultSecretName,
   assertVaultPatchMutable,
   resolveVaultScopeRef,
   resolveVaultScopeId,

@@ -210,7 +210,7 @@ export const grepFilesTool: ToolDefinition = {
       return searchPathErrorResult('search.path_not_directory', params.path ?? searchDir);
     }
 
-    // ADR-036: деобфускация в точке потребления — паттерн может содержать ⟦SYNTH_SECRET_N⟧
+    // ADR-036: деобфускация в точке потребления — паттерн может содержать токен секрета (⟦SYNTH_SECRET_N⟧ либо ⟦SYNTH_SECRET:<адрес>⟧)
     const pattern = await deobfuscateText(ctx, params.pattern);
     const limit = Math.min(params.limit ?? DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT);
     const hidden = params.hidden === true;

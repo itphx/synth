@@ -17,6 +17,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import type { VaultSecretScope } from '@itphx/synth-shared';
+import { formatVaultSecretToken } from '@itphx/synth-shared';
 import {
   SESSION_SECRET_MASK,
   buildSessionSecretsPayload,
@@ -27,6 +28,9 @@ import {
 /** Значение legacy-карты: не должно встречаться в ответе без раскрытия. */
 const LEGACY_VALUE = 'sk-legacy-do-not-leak-0123456789';
 const LEGACY_VALUE_2 = 'ghp-second-do-not-leak-9876543210';
+
+/** id проекта в адресе ссылки (ADR-153 §1: проект адресуется id). */
+const PROJECT_ID = '194f188b-9f6f-4491-9f52-47e1489e45b6';
 
 /** Минимум сведений о сессии для сборки ответа (история не нужна). */
 const sessionWith = (
@@ -110,6 +114,40 @@ describe('buildSessionSecretsPayload — маски по умолчанию (з�
       const payload = buildSessionSecretsPayload(session);
       expect(payload).toEqual({ sessionId: 's1', placeholders: [], secrets: {} });
     }
+  });
+
+  it('ADR-153: v2-токен в ссылках → source vault (адрес, значения нет)', () => {
+    const literal = formatVaultSecretToken({ projectId: PROJECT_ID, name: 'corp-env', key: 'API_URL' });
+    const payload = buildSessionSecretsPayload(sessionWith(undefined, {
+      [literal]: { scope: 'project', projectId: PROJECT_ID, secretId: 'vs_9' },
+    }));
+
+    expect(payload.placeholders).toEqual([{
+      placeholder: literal,
+      source: 'vault',
+      secretId: 'vs_9',
+      scope: 'project',
+      projectId: PROJECT_ID,
+    }]);
+    expect(payload.secrets).toEqual({});
+  });
+
+  it('ADR-153: v2-токен без ссылки (текст из другой сессии) → тоже vault, scope из адреса', () => {
+    const instanceToken = formatVaultSecretToken({ name: 'gitverse-pat' });
+    const projectToken = formatVaultSecretToken({ projectId: PROJECT_ID, name: 'corp-token' });
+    // Токен как ключ legacy-карты: значение не отдаётся ни при каком раскрытии —
+    // адрес значения не несёт, а карту с таким ключом писать нечему.
+    const payload = buildSessionSecretsPayload(sessionWith(
+      { [instanceToken]: LEGACY_VALUE, [projectToken]: LEGACY_VALUE_2 },
+    ), { withSecrets: true });
+
+    expect(payload.placeholders).toEqual(expect.arrayContaining([
+      { placeholder: instanceToken, source: 'vault', scope: 'instance', projectId: null },
+      { placeholder: projectToken, source: 'vault', scope: 'project', projectId: PROJECT_ID },
+    ]));
+    expect(payload.secrets).toEqual({});
+    expect(JSON.stringify(payload)).not.toContain(LEGACY_VALUE);
+    expect(JSON.stringify(payload)).not.toContain(LEGACY_VALUE_2);
   });
 
   it('пустое значение → плейсхолдер есть, маски нет (маскировать нечего)', () => {

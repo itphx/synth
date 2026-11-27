@@ -36,6 +36,7 @@ import type {
   VaultSecretScope,
   VaultSecretScopeRef,
 } from '@itphx/synth-shared';
+import { parseVaultKvValue, parseVaultSecretToken } from '@itphx/synth-shared';
 
 import {
   canUseSecret,
@@ -44,6 +45,7 @@ import {
 } from '../../security/can-use-secret.js';
 import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 import { canEditProject } from '../tools/project-access.js';
+import type { ObfuscationValueRef } from './obfuscator.js';
 import { warning } from '../../logger.js';
 
 /**
@@ -61,20 +63,45 @@ function isUnusableStateError(err: unknown): boolean {
 export const SECRET_VALUES_CACHE_TTL_MS = 60_000;
 
 /**
+ * Итог разрешения v2-токена: значение либо **машинный код причины** отказа.
+ *
+ * Коды — из `SecretUseDenyCode` (права/состояние), порта (`not_found`,
+ * `decrypt_failed`) и адреса (`invalid_token`, `scope_mismatch`,
+ * `key_not_found`, `not_kv`). Значение в отказе отсутствует по конструкции.
+ */
+export type SecretTokenResolution =
+  | { ok: true; value: string }
+  | { ok: false; reason: string };
+
+/**
  * Резолвер значения по ссылке vault — то, что нужно деобфускации
  * (`ObfuscationMapStore`). Реализуется кэшем; порт подходит через адаптер
  * (`createVaultSecretValueResolver`).
  */
 export interface SecretValueResolver {
   reveal(ref: ObfuscationSecretRef): Promise<string | null>;
+  /**
+   * ADR-153 §3: значение по v2-токену — разбор адреса → `findByName` →
+   * `canUseSecret` → `reveal` (ключ `kv` — из материала).
+   *
+   * Не реализован — токен разрешается только через `obfuscationRefs` сессии;
+   * иначе точка потребления получает fail-closed (`SECRET_UNRESOLVED`).
+   */
+  resolveToken?(token: string, session: Session): Promise<SecretTokenResolution>;
 }
 
 /** Итог отбора значений для сессии: значения + соответствие «значение → ссылка». */
 export interface SessionSecretValues {
   /** Значения доступных секретов (только для точного сравнения при обфускации). */
   values: string[];
-  /** Значение → ссылка на запись vault (по ней пишется `obfuscationRefs`). */
-  refsByValue: Map<string, ObfuscationSecretRef>;
+  /**
+   * Значение → адрес записи vault (по нему пишется `obfuscationRefs`).
+   *
+   * ADR-153 §2: карта несёт **имя** записи — из него собирается v2-токен
+   * (`⟦SYNTH_SECRET:<проект>/<имя>⟧`), поэтому значение маскируется адресом, а
+   * не номером.
+   */
+  refsByValue: Map<string, ObfuscationValueRef>;
 }
 
 export interface SecretValuesCacheOptions {
@@ -177,7 +204,7 @@ export class SecretValuesCache implements SecretValueResolver {
       : [{ scope: 'instance', projectId: null }];
 
     const values: string[] = [];
-    const refsByValue = new Map<string, ObfuscationSecretRef>();
+    const refsByValue = new Map<string, ObfuscationValueRef>();
 
     for (const scopeRef of scopes) {
       const cacheKey = `${scopeKeyOf(scopeRef)}|${principal.userId}`;
@@ -235,12 +262,89 @@ export class SecretValuesCache implements SecretValueResolver {
   }
 
   /**
+   * ADR-153 §3: значение по **v2-токену** (`⟦SYNTH_SECRET:<проект>/<имя>:<ключ>⟧`).
+   *
+   * Порядок — как у точки потребления: разбор адреса → граница скоупа (проектный
+   * секрет адресуется только из сессии **этого** проекта) → `findByName` →
+   * `canUseSecret(purpose: 'obfuscation')` → `reveal`. Для `kv`-ключа значение
+   * берётся из разобранного материала (`parseVaultKvValue`).
+   *
+   * Побочных эффектов, кроме чтения, нет. Отказ всегда приходит **кодом**, без
+   * значения: точка потребления превращает его в `SECRET_UNRESOLVED` (§4).
+   */
+  async resolveToken(token: string, session: Session): Promise<SecretTokenResolution> {
+    const address = parseVaultSecretToken(token);
+    if (!address) return { ok: false, reason: 'invalid_token' };
+
+    const principal = this._principalOf(session);
+    if (!principal) return { ok: false, reason: 'no_grant' };
+
+    const projectId = address.projectId;
+    const sessionProjectId = (session.projectId ?? '').trim();
+    if (projectId !== null && (sessionProjectId === '' || sessionProjectId !== projectId)) {
+      // Чужой проект: «похожего» поиска нет — fail-closed (ADR-153 §3).
+      return { ok: false, reason: 'scope_mismatch' };
+    }
+
+    const scopeRef: VaultSecretScopeRef = projectId === null
+      ? { scope: 'instance', projectId: null }
+      : { scope: 'project', projectId };
+
+    let meta: VaultSecretMeta | null;
+    try {
+      meta = await this._secrets.findByName(scopeRef, address.name);
+    } catch (e) {
+      // Текст порта не содержит значения (ADR-151), но и его не пересказываем:
+      // наружу идёт только код причины.
+      this._warn(
+        `Не удалось прочитать секрет ${address.name}: ${e instanceof Error ? e.message : String(e)}`,
+      );
+      return { ok: false, reason: 'unavailable' };
+    }
+    if (!meta) return { ok: false, reason: 'not_found' };
+
+    const decision = await canUseSecret(
+      {
+        principal,
+        consumer: projectId === null
+          ? { scope: 'instance', projectId: null }
+          : { scope: 'project', projectId },
+        secret: meta,
+        purpose: 'obfuscation',
+      },
+      {
+        canEditProject: (id, userId) => this._canEditProject(id, userId),
+        ...(this._authority ? { authority: this._authority } : {}),
+      },
+    );
+    if (!decision.allowed) return { ok: false, reason: decision.code ?? 'no_grant' };
+
+    const ref: ObfuscationSecretRef = {
+      scope: meta.scope,
+      projectId: meta.scope === 'instance' ? null : (meta.projectId ?? ''),
+      secretId: meta.id,
+    };
+    const material = await this.reveal(ref);
+    if (material === null) return { ok: false, reason: 'unavailable' };
+
+    if (address.key === null) return { ok: true, value: material };
+    if (meta.kind !== 'kv') return { ok: false, reason: 'not_kv' };
+
+    const parsed = parseVaultKvValue(material);
+    if (!parsed.ok) return { ok: false, reason: parsed.reason };
+    const value = parsed.entries[address.key];
+    // `Object.fromEntries` даёт собственные свойства: обращение по ключу не
+    // подхватит `__proto__`/`toString` из прототипа.
+    if (typeof value !== 'string') return { ok: false, reason: 'key_not_found' };
+    return { ok: true, value };
+  }
+
+  /**
    * Инвалидация кэша: скоуп целиком либо запись конкретного проекта.
    * `projectId` не задан для `instance` — чистится instance-скоуп. Вызывается
    * HTTP-событиями `mcp.updated`/`credentials.updated` и мутациями секретов.
    */
-  invalidate(scope: VaultSecretScope, projectId?: string | null): void {
-    const prefix = scope === 'instance' ? 'instance' : `project:${(projectId ?? '').trim()}`;
+  invalidate(scope: VaultSecretScope, projectId?: string | null): void {    const prefix = scope === 'instance' ? 'instance' : `project:${(projectId ?? '').trim()}`;
     for (const map of [this._selections, this._values]) {
       for (const key of [...map.keys()]) {
         if (key === prefix || key.startsWith(`${prefix}|`)) map.delete(key);
@@ -286,7 +390,7 @@ export class SecretValuesCache implements SecretValueResolver {
     }
 
     const values: string[] = [];
-    const refsByValue = new Map<string, ObfuscationSecretRef>();
+    const refsByValue = new Map<string, ObfuscationValueRef>();
     for (const meta of metas) {
       const decision = await canUseSecret(
         {
@@ -305,10 +409,12 @@ export class SecretValuesCache implements SecretValueResolver {
       );
       if (!decision.allowed) continue;
 
-      const ref: ObfuscationSecretRef = {
+      const ref: ObfuscationValueRef = {
         scope: meta.scope,
         projectId: meta.scope === 'instance' ? null : (meta.projectId ?? ''),
         secretId: meta.id,
+        // ADR-153 §2: имя записи — адрес v2-токена (значение наружу не идёт).
+        name: meta.name,
       };
       const value = await this.reveal(ref);
       if (value === null) continue;
@@ -338,6 +444,12 @@ export class SecretValuesCache implements SecretValueResolver {
 /**
  * Адаптер «порт → резолвер значения»: для путей, где кэша нет (тулы вне
  * оркестратора, тесты). Кэширования нет — прямое `reveal` порта.
+ *
+ * ADR-153 §3: разрешение **v2-токена по адресу** здесь fail-closed. Принципала
+ * (идентичности и ролей) у адаптера нет, а `canUseSecret` без него не решает
+ * «можно ли»: подставить значение по имени без проверки прав значило бы обойти
+ * шов прав. Работают только ссылки из `obfuscationRefs` сессии (по `secretId`),
+ * которые резолвит `reveal`.
  */
 export function createVaultSecretValueResolver(
   secrets: VaultSecretRepository,
@@ -363,6 +475,17 @@ export function createVaultSecretValueResolver(
         warn(`Не удалось получить значение секрета ${ref.secretId}: ${e instanceof Error ? e.message : String(e)}`);
         return null;
       }
+    },
+    async resolveToken(token: string, session: Session): Promise<SecretTokenResolution> {
+      const address = parseVaultSecretToken(token);
+      if (!address) return { ok: false, reason: 'invalid_token' };
+      const projectId = address.projectId;
+      const sessionProjectId = (session.projectId ?? '').trim();
+      if (projectId !== null && (sessionProjectId === '' || sessionProjectId !== projectId)) {
+        return { ok: false, reason: 'scope_mismatch' };
+      }
+      // Принципала нет — нет и права: отказ без обращения к порту (fail-closed).
+      return { ok: false, reason: 'no_grant' };
     },
   };
 }

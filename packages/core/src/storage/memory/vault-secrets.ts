@@ -59,6 +59,7 @@ import {
   validateVaultDescription,
   validateVaultMaterial,
   validateVaultPlainValue,
+  validateVaultSecretName,
 } from '../vault-secret-store.js';
 
 /** Ключ карты: `scope\u0000scopeId\u0000id` — ровно ключ порта (PROP-145). */
@@ -92,10 +93,8 @@ export class MemoryVaultSecretRepository implements VaultSecretRepository {
 
   async create(input: CreateVaultSecretInput): Promise<VaultSecretMeta> {
     const scope = resolveVaultScopeRef(input.scope, input.projectId);
-    const name = (input.name ?? '').trim();
-    if (name === '') {
-      throw new VaultSecretStoreError('invalid', 'Имя секрета обязательно');
-    }
+    // ADR-153 §1: то же правило имени, что у файлового и SQL-бэкенда.
+    const name = validateVaultSecretName(input.name);
     if (!VAULT_SECRET_KINDS.includes(input.kind)) {
       throw new VaultSecretStoreError('invalid', `Неизвестный вид секрета: ${String(input.kind)}`);
     }
@@ -153,10 +152,7 @@ export class MemoryVaultSecretRepository implements VaultSecretRepository {
 
     let changed = false;
     if (patch.name !== undefined) {
-      const name = patch.name.trim();
-      if (name === '') {
-        throw new VaultSecretStoreError('invalid', 'Имя секрета не может быть пустым');
-      }
+      const name = validateVaultSecretName(patch.name);
       if (this._scopeRecords(ref).some((item) => item.id !== id && item.name === name)) {
         throw new VaultSecretStoreError(
           'duplicate_name',

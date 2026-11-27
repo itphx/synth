@@ -41,6 +41,7 @@ import {
   generateId,
   hasVaultMaterial,
   isVaultHashMaterial,
+  isVaultSecretName,
   normalizeVaultDescription,
   nowISO,
   parseVaultKvValue,
@@ -48,6 +49,7 @@ import {
   toVaultSecretMeta,
   VAULT_HASH_PREFIX,
   VAULT_KV_KEY_PATTERN,
+  VAULT_SECRET_NAME_MAX,
   VAULT_SECRET_DESCRIPTION_MAX,
   VAULT_SECRET_ID_PREFIX,
   VAULT_SECRET_KINDS,
@@ -247,10 +249,8 @@ export class VaultSecretStore implements VaultSecretRepository {
 
   async create(input: CreateVaultSecretInput): Promise<VaultSecretMeta> {
     const scopeRef = resolveVaultScopeRef(input.scope, input.projectId);
-    const name = (input.name ?? '').trim();
-    if (name === '') {
-      throw new VaultSecretStoreError('invalid', 'Имя секрета обязательно');
-    }
+    // ADR-153 §1: имя обязано разбираться как адрес ссылки (charset + длина).
+    const name = validateVaultSecretName(input.name);
     if (!VAULT_SECRET_KINDS.includes(input.kind)) {
       throw new VaultSecretStoreError('invalid', `Неизвестный вид секрета: ${String(input.kind)}`);
     }
@@ -326,10 +326,8 @@ export class VaultSecretStore implements VaultSecretRepository {
 
       let changed = false;
       if (patch.name !== undefined) {
-        const name = patch.name.trim();
-        if (name === '') {
-          throw new VaultSecretStoreError('invalid', 'Имя секрета не может быть пустым');
-        }
+        // ADR-153 §1: переименование подчиняется тому же шаблону адреса.
+        const name = validateVaultSecretName(patch.name);
         if (file.secrets.some((item) => item.id !== id && item.name === name)) {
           throw new VaultSecretStoreError(
             'duplicate_name',
@@ -691,6 +689,30 @@ export class VaultSecretStore implements VaultSecretRepository {
       throw mapCryptoError(err);
     }
   }
+}
+
+/**
+ * Проверка **имени** записи секрета (ADR-153 §1): имя входит в адрес ссылки
+ * (`⟦SYNTH_SECRET:<проект>/<имя>⟧`), поэтому его charset и длина общие для
+ * файловой, in-memory и SQL-реализаций порта — иначе запись можно было бы
+ * создать, но нельзя адресовать (ссылка не разберётся).
+ *
+ * Действующие прод-имена (`gitverse-pat`, `ssh-…`, `auto-<hex>`) шаблону
+ * соответствуют: миграция не нужна. В тексте ошибки — только имя, значения там
+ * нет по конструкции.
+ */
+export function validateVaultSecretName(name: string): string {
+  const text = (name ?? '').trim();
+  if (text === '') {
+    throw new VaultSecretStoreError('invalid', 'Имя секрета обязательно');
+  }
+  if (!isVaultSecretName(text)) {
+    throw new VaultSecretStoreError(
+      'invalid',
+      `Недопустимое имя секрета ${text}: латиница, цифры, «.», «_», «-», не длиннее ${VAULT_SECRET_NAME_MAX}`,
+    );
+  }
+  return text;
 }
 
 /**

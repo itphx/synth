@@ -478,6 +478,8 @@ describe('ChatOrchestrator × LLM Gateway (ADR-036)', () => {
     const legacyMap = updated?.obfuscationMap ?? {};
     const refs = updated?.obfuscationRefs ?? {};
     expect(Object.values(legacyMap)).toEqual(['a@b.com']);
+    // ADR-153 §2: форма сохранённой ссылки прежняя (скоуп/проект/id записи);
+    // имя записи живёт в ключе-токене, а не в ссылке.
     expect(Object.values(refs)).toEqual([
       { scope: 'project', projectId: PROJECT_ID, secretId: secret.id },
     ]);
@@ -587,7 +589,7 @@ describe('ChatOrchestrator × LLM Gateway (ADR-036)', () => {
     return processMessage(session, msg, new AbortController().signal, () => {});
   }
 
-  it('system prompt содержит [GATEWAY] и ⟦SYNTH_SECRET_N⟧ когда gateway включён', async () => {
+  it('system prompt содержит [GATEWAY] и v2-токен ссылки когда gateway включён', async () => {
     const contextBuilder = new ContextBuilder(new ContextConfig({ userDataDir: join(tmpDir, 'context') }));
     const orch = makeOrchestrator(makeGatewayConfig(), undefined, contextBuilder);
     const session = await makeSession({ language: 'ru' });
@@ -600,7 +602,10 @@ describe('ChatOrchestrator × LLM Gateway (ADR-036)', () => {
 
     const sp = MockGwProvider.capturedSystemPrompt ?? '';
     expect(sp).toContain('[GATEWAY]');
-    expect(sp).toContain('⟦SYNTH_SECRET_N⟧');
+    // ADR-153 §1: инструкция объясняет **v2**-токен (`⟦SYNTH_SECRET:<адрес>⟧`),
+    // а не прежний номерной вид.
+    expect(sp).toContain('⟦SYNTH_SECRET:');
+    expect(sp).toContain('instance/');
   });
 
   it('system prompt НЕ содержит [GATEWAY] когда gateway выключен', async () => {
@@ -616,7 +621,7 @@ describe('ChatOrchestrator × LLM Gateway (ADR-036)', () => {
 
     const sp = MockGwProvider.capturedSystemPrompt ?? '';
     expect(sp).not.toContain('[GATEWAY]');
-    expect(sp).not.toContain('⟦SYNTH_SECRET_N⟧');
+    expect(sp).not.toContain('⟦SYNTH_SECRET:');
   });
 
   it('gateway-инструкция добавляется даже когда systemPrompt задан пользователем', async () => {
@@ -633,6 +638,6 @@ describe('ChatOrchestrator × LLM Gateway (ADR-036)', () => {
     const sp = MockGwProvider.capturedSystemPrompt ?? '';
     expect(sp).toContain('Ты — персональный ассистент.');
     expect(sp).toContain('[GATEWAY]');
-    expect(sp).toContain('⟦SYNTH_SECRET_N⟧');
+    expect(sp).toContain('⟦SYNTH_SECRET:');
   });
 });

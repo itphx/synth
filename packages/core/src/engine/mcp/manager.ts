@@ -1021,7 +1021,7 @@ export class McpManager {
           // исполнителя по нему резолвит **проектный** (браузерный) пул; остальные
           // транспорты параметр игнорируют.
           const target = ctx.projectId ? { projectId: ctx.projectId } : undefined;
-          // ADR-036: деобфускация в точке потребления — аргументы могут содержать ⟦SYNTH_SECRET_N⟧.
+          // ADR-036: деобфускация в точке потребления — аргументы могут содержать токен секрета (⟦SYNTH_SECRET_N⟧ либо ⟦SYNTH_SECRET:<адрес>⟧).
           // Карта обфускации — у сессии хода (`extra.sessionId`), не у ребёнка.
           const store = obfuscationStoreFor(ctx);
           if (store) {

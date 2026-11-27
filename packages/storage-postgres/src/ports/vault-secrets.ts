@@ -346,10 +346,8 @@ export class PostgresVaultSecretRepository implements VaultSecretRepository {
       scope: input.scope,
       projectId: input.projectId ?? null,
     });
-    const name = (input.name ?? '').trim();
-    if (name === '') {
-      throw new core.VaultSecretStoreError('invalid', 'Имя секрета обязательно');
-    }
+    // ADR-153 §1: то же правило имени, что у файлового и in-memory бэкенда.
+    const name = core.validateVaultSecretName(input.name);
     if (!VAULT_SECRET_KINDS.includes(input.kind)) {
       throw new core.VaultSecretStoreError(
         'invalid',
@@ -446,11 +444,7 @@ export class PostgresVaultSecretRepository implements VaultSecretRepository {
     };
 
     if (patch.name !== undefined) {
-      const name = patch.name.trim();
-      if (name === '') {
-        throw new core.VaultSecretStoreError('invalid', 'Имя секрета не может быть пустым');
-      }
-      set('name', name);
+      set('name', core.validateVaultSecretName(patch.name));
     }
 
     if (patch.material !== undefined) {

@@ -107,15 +107,18 @@ describe('SecretValuesCache.resolveForSession: отбор по правам', ()
     expect([...result.values].sort()).toEqual([INSTANCE_VALUE, PROJECT_VALUE].sort());
     expect(result.refsByValue.size).toBe(2);
     // Каждому значению соответствует ссылка на **свою** запись vault.
+    // ADR-153 §2: карта несёт имя записи — из него собирается адрес v2-токена.
     expect(result.refsByValue.get(INSTANCE_VALUE)).toEqual({
       scope: 'instance',
       projectId: null,
       secretId: instanceMeta.id,
+      name: 'instance-token',
     });
     expect(result.refsByValue.get(PROJECT_VALUE)).toEqual({
       scope: 'project',
       projectId: PROJECT_ID,
       secretId: projectMeta.id,
+      name: 'project-token',
     });
     // В ссылках значений нет — только адрес записи.
     expect(JSON.stringify([...result.refsByValue.values()])).not.toContain(INSTANCE_VALUE);
@@ -137,6 +140,7 @@ describe('SecretValuesCache.resolveForSession: отбор по правам', ()
       scope: 'project',
       projectId: PROJECT_ID,
       secretId: projectMeta.id,
+      name: 'project-token',
     });
   });
 

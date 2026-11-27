@@ -606,7 +606,7 @@ export const gitCommitTool: ToolDefinition = {
     // (`git.localTimeoutMs`), иначе дефолт класса.
     const timeoutMs = params.timeout !== undefined ? params.timeout * 1000 : localTimeoutMs(ctx);
 
-    // ADR-036: деобфускация в точке потребления — message может содержать ⟦SYNTH_SECRET_N⟧
+    // ADR-036: деобфускация в точке потребления — message может содержать токен секрета (⟦SYNTH_SECRET_N⟧ либо ⟦SYNTH_SECRET:<адрес>⟧)
     const restored = (await deobfuscateArgs(ctx, params)) as { path?: string; repo_path?: string; message: string; allow_empty?: boolean; timeout?: number };
 
     try {
@@ -836,7 +836,7 @@ export const gitCheckoutTool: ToolDefinition = {
     // (`git.localTimeoutMs`), иначе дефолт класса.
     const timeoutMs = params.timeout !== undefined ? params.timeout * 1000 : localTimeoutMs(ctx);
 
-    // ADR-036: деобфускация в точке потребления — target может содержать ⟦SYNTH_SECRET_N⟧
+    // ADR-036: деобфускация в точке потребления — target может содержать токен секрета (⟦SYNTH_SECRET_N⟧ либо ⟦SYNTH_SECRET:<адрес>⟧)
     const restored = (await deobfuscateArgs(ctx, params)) as { path?: string; repo_path?: string; target: string; create_branch?: boolean; timeout?: number };
 
     // Значение от модели не должно стать флагом git (`-f`, `-B`, `--orphan`).
@@ -1120,7 +1120,7 @@ export const gitStashTool: ToolDefinition = {
     // предел из конфига инстанца (`git.localTimeoutMs`), иначе дефолт класса.
     const timeoutMs = params.timeout !== undefined ? params.timeout * 1000 : localTimeoutMs(ctx);
 
-    // ADR-036: деобфускация в точке потребления — message может содержать ⟦SYNTH_SECRET_N⟧
+    // ADR-036: деобфускация в точке потребления — message может содержать токен секрета (⟦SYNTH_SECRET_N⟧ либо ⟦SYNTH_SECRET:<адрес>⟧)
     const restored = (await deobfuscateArgs(ctx, params)) as typeof params;
 
     try {

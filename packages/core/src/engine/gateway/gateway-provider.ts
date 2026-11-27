@@ -29,6 +29,7 @@ import { t as sm } from '../system-messages.js';
 import { runInputGuard, type InputGuardResult } from './input-guard.js';
 import { runOutputGuard } from './output-guard.js';
 import { maskSecret } from './secret-detector.js';
+import type { ObfuscationValueRef } from './obfuscator.js';
 import { writePayloadLog } from './payload-logger.js';
 import type { AuditLogger } from './audit-logger.js';
 import type { RateLimiter } from './rate-limiter.js';
@@ -79,7 +80,7 @@ export interface GatewayProviderOptions {
    */
   getKnownSecrets?: () => Promise<{
     values: string[];
-    refsByValue: Map<string, ObfuscationSecretRef>;
+    refsByValue: Map<string, ObfuscationValueRef>;
   } | null>;
   /**
    * PROP-145 (фаза 4b): авто-захват задетектированных значений в vault.
@@ -566,7 +567,7 @@ export class GatewayProvider extends BaseProvider {
     // Сбой получения значений не блокирует вызов: guard продолжит с
     // паттерн-детектом (fail-open только здесь — сама маскировка значений
     // остаётся обязательной для валидных секретов).
-    let knownSecrets: { values: string[]; refsByValue: Map<string, ObfuscationSecretRef> } | null = null;
+    let knownSecrets: { values: string[]; refsByValue: Map<string, ObfuscationValueRef> } | null = null;
     try {
       knownSecrets = (await this._opts.getKnownSecrets?.()) ?? null;
     } catch (e) {
@@ -657,7 +658,7 @@ export class GatewayProvider extends BaseProvider {
    */
   private async _captureDetectedSecrets(
     guard: InputGuardResult,
-    knownSecrets: { values: string[]; refsByValue: Map<string, ObfuscationSecretRef> } | null,
+    knownSecrets: { values: string[]; refsByValue: Map<string, ObfuscationValueRef> } | null,
   ): Promise<void> {
     const capture = this._opts.captureDetectedSecrets;
     if (!capture) return;

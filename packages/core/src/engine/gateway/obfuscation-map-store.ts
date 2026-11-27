@@ -1,22 +1,37 @@
 /**
- * ObfuscationMapStore (ADR-036) — доступ к карте обфускации сессии через
- * SessionManager. Карта живёт в `Session.obfuscationMap`, ссылки — в
+ * ObfuscationMapStore (ADR-036, ADR-153) — доступ к карте обфускации сессии
+ * через SessionManager. Карта живёт в `Session.obfuscationMap`, ссылки — в
  * `Session.obfuscationRefs` (PROP-145 шаг 4a); запись — точечная мутация
  * метаданных (`mutateMeta`, только строка сессии, без истории).
  *
- * Два носителя:
- * - `obfuscationMap` — **legacy**: плейсхолдер → реальное значение (только
- *   паттерн-детекты, которых нет в vault);
- * - `obfuscationRefs` — плейсхолдер → ссылка на запись vault: значения в
- *   документе сессии нет, оно подставляется на границе (`secrets.reveal` через
- *   `SecretValuesCache`).
+ * Три носителя (по возрастанию «самодостаточности»):
+ * - `obfuscationMap` — **legacy**: плейсхолдер `⟦SYNTH_SECRET_N⟧` → реальное
+ *   значение (только паттерн-детекты, которых нет в vault);
+ * - `obfuscationRefs` — плейсхолдер (**номер либо v2-токен**) → ссылка на запись
+ *   vault: значения в документе сессии нет, оно подставляется на границе
+ *   (`secrets.reveal` через `SecretValuesCache`);
+ * - **v2-токен в тексте** (ADR-153 §1) — самодостаточный адрес: разрешается, даже
+ *   если сессия про него ничего не знает (текст перенесли из другой сессии).
+ *
+ * Деобфускация (ADR-153 §3–4):
+ * 1. значения по ссылкам сессии (`obfuscationRefs[key].secretId`) — авторитетно;
+ * 2. v2-токены, которых в ссылках нет: разбор адреса → `findByName` →
+ *    `canUseSecret` → `reveal` (резолвер);
+ * 3. если v2-токен так и не разрешился — **fail-closed**: инструмент не
+ *    исполняется, вызывающий получает `SecretUnresolvedError` (`SECRET_UNRESOLVED`).
+ *    Legacy-номера без значения остаются в тексте как прежде: у них значение
+ *    есть всегда.
  */
 
 import type { ObfuscationSecretRef } from '@itphx/synth-shared';
+import { parseVaultSecretToken } from '@itphx/synth-shared';
 
 import type { SessionManager } from '../../sessions/manager.js';
-import { deobfuscateSecrets, restoreSecrets } from './obfuscator.js';
+import { collectSecretTokens, deobfuscateSecretTokens, restoreSecretTokens } from './obfuscator.js';
+import { SecretUnresolvedError } from './secret-unresolved.js';
 import type { SecretValueResolver } from './secret-values-cache.js';
+
+export type { ObfuscationValueRef } from './obfuscator.js';
 
 export class ObfuscationMapStore {
   constructor(
@@ -24,7 +39,7 @@ export class ObfuscationMapStore {
     /**
      * Резолвер значений по ссылкам vault (PROP-145 шаг 4a). Не задан —
      * деобфусцируются только legacy-значения карты: плейсхолдер ссылки
-     * остаётся как есть (fail-safe, без падения).
+     * остаётся как есть, а v2-токен даёт fail-closed (`SECRET_UNRESOLVED`).
      */
     private _secretValues?: SecretValueResolver | null,
   ) {}
@@ -37,7 +52,7 @@ export class ObfuscationMapStore {
     return session?.obfuscationMap ?? {};
   }
 
-  /** PROP-145 шаг 4a: ссылки сессии (плейсхолдер → запись vault). */
+  /** PROP-145 шаг 4a: ссылки сессии (плейсхолдер/токен → запись vault). */
   async getRefs(sessionId: string): Promise<Record<string, ObfuscationSecretRef>> {
     const session = await this._sessionManager.getSessionMeta(sessionId);
     return session?.obfuscationRefs ?? {};
@@ -80,38 +95,103 @@ export class ObfuscationMapStore {
     if (!result.found) throw new Error(`Session ${sessionId} not found`);
   }
 
+  /**
+   * Деобфускация строки перед внешним I/O (shell, файл, веб, git, grep, MCP).
+   *
+   * Бросает `SecretUnresolvedError` (`SECRET_UNRESOLVED`), если в тексте остался
+   * неразрешённый **v2-токен**: подставлять нечего, а исполнять команду с
+   * литералом ссылки нельзя (ADR-153 §4).
+   */
   async restoreForText(sessionId: string, text: string): Promise<string> {
-    const { map, refValues } = await this._resolve(sessionId);
-    return deobfuscateSecrets(text, map, refValues);
+    const { map, refValues, reasons } = await this._resolve(sessionId, collectSecretTokens(text));
+    const restored = deobfuscateSecretTokens(text, map, refValues);
+    this._assertResolved(restored.unresolvedTokens, reasons);
+    return restored.text;
   }
 
+  /** То же для аргументов инструмента (рекурсивно по строкам). */
   async restoreForArgs(sessionId: string, args: unknown): Promise<unknown> {
-    const { map, refValues } = await this._resolve(sessionId);
-    return restoreSecrets(args, map, refValues);
+    const { map, refValues, reasons } = await this._resolve(sessionId, collectSecretTokens(args));
+    const restored = restoreSecretTokens(args, map, refValues);
+    this._assertResolved(restored.unresolvedTokens, reasons);
+    return restored.value;
   }
 
   /**
-   * Значения по ссылкам сессии: `плейсхолдер → значение`.
+   * Неразрешённый v2-токен → отказ. Первый по порядку появления в тексте: он и
+   * попадёт в текст ошибки (модель увидит, какой ссылки не хватает).
+   */
+  private _assertResolved(unresolvedTokens: readonly string[], reasons: ReadonlyMap<string, string>): void {
+    const token = unresolvedTokens[0];
+    if (!token) return;
+    // В тексте ошибки — адрес (имя/id), но никогда значение: имя берём из
+    // разбора токена, а `reason` — машинный код.
+    const secret = _tokenLabel(token);
+    throw new SecretUnresolvedError(secret, reasons.get(token) ?? 'unresolved');
+  }
+
+  /**
+   * Значения по ссылкам сессии и по v2-токенам текста: `плейсхолдер → значение`.
    *
-   * Удалённый/недоступный секрет **не** попадает в результат — плейсхолдер
-   * остаётся как есть (без падения деобфускации). Значение в предупреждение не
-   * пишется: только id записи.
+   * Удалённый/недоступный legacy-секрет **не** попадает в результат —
+   * плейсхолдер остаётся как есть (без падения деобфускации). Для v2-токена
+   * причина отказа сохраняется (`reasons`) и превращается в `SECRET_UNRESOLVED`.
+   * Значение в предупреждение не пишется: только id/имя записи.
    */
   private async _resolve(
     sessionId: string,
-  ): Promise<{ map: Record<string, string>; refValues: Map<string, string> }> {
+    tokens: readonly string[],
+  ): Promise<{
+    map: Record<string, string>;
+    refValues: Map<string, string>;
+    reasons: Map<string, string>;
+  }> {
     const meta = await this._sessionManager.getSessionMeta(sessionId);
     const map = meta?.obfuscationMap ?? {};
     const refs = meta?.obfuscationRefs ?? {};
     const refValues = new Map<string, string>();
-    if (!this._secretValues || Object.keys(refs).length === 0) return { map, refValues };
+    const reasons = new Map<string, string>();
+    if (!meta) {
+      // Сессии нет — разрешать нечего: любой v2-токен fail-closed.
+      for (const token of tokens) reasons.set(token, 'session_not_found');
+      return { map, refValues, reasons };
+    }
+    if (!this._secretValues) {
+      for (const token of tokens) reasons.set(token, 'resolver_unavailable');
+      return { map, refValues, reasons };
+    }
 
+    // 1. Ссылки сессии — авторитетно (по `secretId`), включая legacy-номера.
     for (const [placeholder, ref] of Object.entries(refs)) {
       const value = await this._secretValues.reveal(ref);
       if (value !== null) refValues.set(placeholder, value);
     }
-    return { map, refValues };
+
+    // 2. v2-токены текста, которых нет среди ссылок: адрес → права → reveal.
+    for (const token of tokens) {
+      if (refValues.has(token) || reasons.has(token)) continue;
+      const resolveToken = this._secretValues.resolveToken?.bind(this._secretValues);
+      if (!resolveToken) {
+        reasons.set(token, 'resolver_unavailable');
+        continue;
+      }
+      const resolution = await resolveToken(token, meta);
+      if (resolution.ok) refValues.set(token, resolution.value);
+      else reasons.set(token, resolution.reason);
+    }
+
+    return { map, refValues, reasons };
   }
+}
+
+/**
+ * Подпись токена для текста ошибки: имя записи (метаданные, ADR-153 §4).
+ * Значения здесь нет и быть не может: разбор адреса даёт только имя/проект.
+ */
+function _tokenLabel(token: string): string {
+  const address = parseVaultSecretToken(token);
+  if (!address) return token;
+  return address.projectId === null ? address.name : `${address.projectId}/${address.name}`;
 }
 
 /**

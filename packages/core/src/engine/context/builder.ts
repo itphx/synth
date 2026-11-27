@@ -207,7 +207,8 @@ export class ContextBuilder {
   }
 
   /**
-   * ADR-036: инструкция по работе с обфусцированными секретами (⟦SYNTH_SECRET_N⟧).
+   * ADR-036/ADR-153: инструкция по работе с токенами секретов
+   * (`⟦SYNTH_SECRET:<адрес>⟧` — v2; `⟦SYNTH_SECRET_N⟧` — legacy-номерной).
    * Делегирует ContextConfig.getGatewayInstructions (prompts/system/GATEWAY.{lang}.md).
    */
   getGatewayInstructions(language = 'ru'): string {

@@ -196,6 +196,45 @@ describe('ContextConfig.getContentRules / getRoutingInstructions (локализ
   });
 });
 
+describe('ContextConfig.getGatewayInstructions (ADR-153: токен-ссылка v2)', () => {
+  let userDataDir: string;
+
+  beforeEach(async () => {
+    userDataDir = await mkdtemp(join(tmpdir(), 'synth-gateway-'));
+  });
+
+  afterEach(async () => {
+    await rm(userDataDir, { recursive: true, force: true });
+  });
+
+  it('оба языка объясняют v2-токен `⟦SYNTH_SECRET:<адрес>⟧` и fail-closed', () => {
+    const config = new ContextConfig({ userDataDir });
+
+    const ru = config.getGatewayInstructions('ru');
+    expect(ru).toContain('[GATEWAY]');
+    // Формат ссылки (ADR-153 §1): адрес внутри токена, инстанс — `instance/<имя>`.
+    expect(ru).toContain('⟦SYNTH_SECRET:');
+    expect(ru).toContain('instance/');
+    // Промпт обязан предупредить про код отказа (ADR-153 §4).
+    expect(ru).toContain('SECRET_UNRESOLVED');
+    // Прежние правила сохраняются: значение не раскрывать, механизм не объяснять.
+    expect(ru).toContain('НЕ пытайся раскрыть');
+    expect(ru).toContain('не объясняй механизм');
+
+    const en = config.getGatewayInstructions('en');
+    expect(en).toContain('[GATEWAY]');
+    expect(en).toContain('⟦SYNTH_SECRET:');
+    expect(en).toContain('instance/');
+    expect(en).toContain('SECRET_UNRESOLVED');
+    expect(en).toContain('Do NOT try to reveal');
+    expect(en).toContain('explain the mechanism');
+
+    // Прежний номерной вид в инструкции больше не упоминается как основной.
+    expect(ru).not.toContain('⟦SYNTH_SECRET_N⟧');
+    expect(en).not.toContain('⟦SYNTH_SECRET_N⟧');
+  });
+});
+
 describe('ContextConfig.getPlanModePrompt / getPlanGuide (ADR-028/ADR-039)', () => {
   let userDataDir: string;
 

@@ -7,8 +7,24 @@ export { detectSecrets, maskSecret, DEFAULT_PATTERNS } from './secret-detector.j
 export type { SecretDetectorPattern } from './secret-detector.js';
 export { SecretPatternStore } from './secret-pattern-store.js';
 export type { SecretPattern, SecretPatternStoreOptions, SecretPatternsRaw } from './secret-pattern-store.js';
-export { obfuscateSecrets, deobfuscateSecrets, restoreSecrets, PLACEHOLDER_PATTERN, PLACEHOLDER_REGEX } from './obfuscator.js';
-export type { ObfuscateOptions, ObfuscateResult } from './obfuscator.js';
+export {
+  obfuscateSecrets,
+  deobfuscateSecrets,
+  deobfuscateSecretTokens,
+  restoreSecrets,
+  restoreSecretTokens,
+  collectSecretTokens,
+  PLACEHOLDER_PATTERN,
+  PLACEHOLDER_REGEX,
+} from './obfuscator.js';
+export type {
+  ObfuscateOptions,
+  ObfuscateResult,
+  ObfuscationValueRef,
+  DeobfuscateResult,
+  RestoreResult,
+} from './obfuscator.js';
+export { SECRET_UNRESOLVED_CODE, SecretUnresolvedError, isSecretUnresolvedError } from './secret-unresolved.js';
 export { runInputGuard } from './input-guard.js';
 export type { InputGuardResult, InputGuardMeta, InputGuardSecrets } from './input-guard.js';
 export {
@@ -17,6 +33,7 @@ export {
   SECRET_VALUES_CACHE_TTL_MS,
 } from './secret-values-cache.js';
 export type {
+  SecretTokenResolution,
   SecretValueResolver,
   SecretValuesCacheOptions,
   SessionSecretValues,

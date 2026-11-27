@@ -919,7 +919,7 @@ export const webFetchTool: ToolDefinition = {
     if (rawUrls.length === 0) {
       return { content: sm('tool.args_error', { tool: this.name, issues: sm('web.fetch_args_url_required') }), isError: true, metadata: { i18n: i18nMeta('web.fetch_args_url_required') } };
     }
-    // ADR-036: деобфускация в точке потребления — URL может содержать ⟦SYNTH_SECRET_N⟧
+    // ADR-036: деобфускация в точке потребления — URL может содержать токен секрета (⟦SYNTH_SECRET_N⟧ либо ⟦SYNTH_SECRET:<адрес>⟧)
     const restoredUrls = await Promise.all(rawUrls.map((u) => deobfuscateText(ctx, u)));
     const urls = restoredUrls.slice(0, MAX_FETCH_URLS).map(normalizeUrl);
     const timeoutMs = (params.timeout ?? 30) * 1000;
@@ -1080,7 +1080,7 @@ export const webSearchTool: ToolDefinition = {
     const params = parsed.data as { query: string; max_results?: number };
     const limit = params.max_results ?? 10;
 
-    // ADR-036: деобфускация в точке потребления — запрос может содержать ⟦SYNTH_SECRET_N⟧
+    // ADR-036: деобфускация в точке потребления — запрос может содержать токен секрета (⟦SYNTH_SECRET_N⟧ либо ⟦SYNTH_SECRET:<адрес>⟧)
     const query = await deobfuscateText(ctx, params.query);
 
     // Один снимок политики на весь поиск (включая fallback-провайдера).
