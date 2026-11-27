@@ -12,6 +12,8 @@
 import type { ProviderConfig as SharedProviderConfig, LLMGatewayConfig, ReasoningLevel, ModelCompatibility } from '@itphx/synth-shared';
 import { ProviderFactory } from '../../providers/base.js';
 import type { BaseProvider } from '../../providers/base.js';
+import { warning } from '../../logger.js';
+import { AUDIT_REDACTED, redactAuditCommand } from '../permission/audit-redact.js';
 import { toCoreProviderConfig } from './utils.js';
 
 /**
@@ -24,6 +26,38 @@ function _compatibilityKey(compatibility: ModelCompatibility | undefined): strin
     .filter(([, value]) => value !== undefined)
     .sort(([a], [b]) => a.localeCompare(b));
   return entries.length > 0 ? JSON.stringify(entries) : 'auto';
+}
+
+/**
+ * Текст причины, по которой пул не отдал провайдера.
+ *
+ * Наружу пул возвращает `null` (fail-closed у вызывающих), поэтому без записи в
+ * лог причина исчезала: отказ `task` выглядел как «провайдер не настроен» даже
+ * когда провайдер настроен и работает. В лог идут только имя провайдера,
+ * модель и текст ошибки — креды/URL с паролем/заголовки маскируются.
+ */
+function _failureText(
+  providerName: string,
+  modelName: string,
+  error: unknown,
+  apiKey?: string,
+): string {
+  const reason = error instanceof Error ? error.message : String(error);
+  // Значение `apiKey` провайдера могло попасть в текст исключения (конструктор
+  // провайдера) — маскируем его явно, остальное (DSN с паролем, `Bearer`,
+  // заголовки) — эвристиками того же модуля, что журнал решений по правам.
+  const safe = redactAuditCommand(_maskKnownSecrets(reason, [apiKey]));
+  return `не удалось создать провайдера "${providerName}" для модели "${modelName}" (${safe})`;
+}
+
+/** Замаскировать в тексте заранее известные значения-секреты. */
+function _maskKnownSecrets(text: string, secrets: readonly (string | undefined)[]): string {
+  let out = text;
+  for (const secret of secrets) {
+    if (!secret || secret.length < 4) continue;
+    out = out.split(secret).join(AUDIT_REDACTED);
+  }
+  return out;
 }
 
 export class ProviderPool {
@@ -101,7 +135,8 @@ export class ProviderPool {
       const wrapped = this._applyGateway(provider);
       this._cache.set(cacheKey, wrapped);
       return wrapped;
-    } catch {
+    } catch (e) {
+      warning('ORCHESTRATOR', `ProviderPool.getProvider: ${_failureText(providerName, modelName, e, sharedConfig.apiKey)}`);
       return null;
     }
   }
@@ -140,7 +175,8 @@ export class ProviderPool {
         : provider;
       this._decisionCache.set(cacheKey, wrapped);
       return wrapped;
-    } catch {
+    } catch (e) {
+      warning('ORCHESTRATOR', `ProviderPool.getDecisionProvider: ${_failureText(providerName, model, e, sharedConfig.apiKey)}`);
       return null;
     }
   }

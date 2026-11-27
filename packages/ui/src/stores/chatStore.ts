@@ -485,6 +485,14 @@ interface ChatStore {
   partsBySession: Record<string, Record<string, Record<string, LivePart>>>
   /** ADR-118 §1: активный ход сессии (границы группировки в ленте). */
   turnBySession: Record<string, ActiveTurn | null>
+  /**
+   * Мягкие пометки хода (событие `turn.warning`): `sessionId → turn_id → kind[]`.
+   *
+   * Хранятся отдельно от сообщений: пометка относится к **ходу**, а не к
+   * конкретному сообщению, и не дублируется в каждом сегменте. По набору kind
+   * блок хода рисует нейтральную плашку (`TurnWarningNotice`).
+   */
+  turnWarningsBySession: Record<string, Record<string, string[]>>
   streamFinishTickBySession: Record<string, number>
   queueBySession: Record<string, QueueState>
   pendingBySession: Record<string, QueuedMessage[]>
@@ -572,6 +580,14 @@ interface ChatStore {
   finishTurn: (sessionId: string, turnId: string, status?: ActiveTurn['status']) => void
   /** Точечная правка активного хода (агент/модель/шаг). */
   patchTurn: (sessionId: string, patch: Partial<ActiveTurn>) => void
+  /** Пометка хода (`turn.warning`): одна запись на `turn_id` и kind. */
+  addTurnWarning: (sessionId: string, turnId: string, kind: string) => void
+  /**
+   * Снять пометки хода: без `turnIds` — все пометки сессии, с ними — только
+   * указанные. Нужно при очистке/удалении истории: пометка относится к ходу, а
+   * хода в ленте больше нет — плашка висеть не должна.
+   */
+  clearTurnWarnings: (sessionId: string, turnIds?: string[]) => void
 
   setStreamRetry: (sessionId: string, retry: StreamRetry | null) => void
   setSubagentRetry: (sessionId: string, retry: SubagentRetryState | null) => void
@@ -703,6 +719,7 @@ export const useChatStore = create<ChatStore>((set) => ({
   messagesBySession: {},
   partsBySession: {},
   turnBySession: {},
+  turnWarningsBySession: {},
   streamFinishTickBySession: {},
   queueBySession: {},
   pendingBySession: {},
@@ -926,11 +943,48 @@ export const useChatStore = create<ChatStore>((set) => ({
       }
     }),
 
+  addTurnWarning: (sessionId, turnId, kind) =>
+    set((s) => {
+      if (!turnId || !kind) return s
+      const byTurn = s.turnWarningsBySession[sessionId] ?? {}
+      const existing = byTurn[turnId] ?? []
+      // Идемпотентно: повторная доставка того же kind дубля не даёт.
+      if (existing.includes(kind)) return s
+      return {
+        turnWarningsBySession: {
+          ...s.turnWarningsBySession,
+          [sessionId]: { ...byTurn, [turnId]: [...existing, kind] },
+        },
+      }
+    }),
+
+  clearTurnWarnings: (sessionId, turnIds) =>
+    set((s) => {
+      const byTurn = s.turnWarningsBySession[sessionId]
+      if (!byTurn) return s
+      const drop = turnIds ? new Set(turnIds) : null
+      const next: Record<string, string[]> = {}
+      let changed = false
+      for (const [turnId, kinds] of Object.entries(byTurn)) {
+        if (drop && !drop.has(turnId)) {
+          next[turnId] = kinds
+          continue
+        }
+        changed = true
+      }
+      if (!changed) return s
+      const turnWarningsBySession = { ...s.turnWarningsBySession }
+      // Пустая карта сессии не хранится: `undefined` — это же состояние, что у
+      // сессии без пометок (читатели уже проверяют его на `undefined`).
+      if (Object.keys(next).length === 0) delete turnWarningsBySession[sessionId]
+      else turnWarningsBySession[sessionId] = next
+      return { turnWarningsBySession }
+    }),
+
   setStreamRetry: (sessionId, retry) =>
     set((s) => ({
       retryBySession: { ...s.retryBySession, [sessionId]: retry },
     })),
-
   setSubagentRetry: (sessionId, retry) =>
     set((s) => ({
       subagentRetryBySession: { ...s.subagentRetryBySession, [sessionId]: retry },
@@ -1213,6 +1267,8 @@ export const useChatStore = create<ChatStore>((set) => ({
       delete partsBySession[sessionId]
       const turnBySession = { ...s.turnBySession }
       delete turnBySession[sessionId]
+      const turnWarningsBySession = { ...s.turnWarningsBySession }
+      delete turnWarningsBySession[sessionId]
       const queueBySession = { ...s.queueBySession }
       delete queueBySession[sessionId]
       const pendingBySession = { ...s.pendingBySession }
@@ -1233,6 +1289,7 @@ export const useChatStore = create<ChatStore>((set) => ({
         messagesBySession,
         partsBySession,
         turnBySession,
+        turnWarningsBySession,
         queueBySession,
         pendingBySession,
         retryBySession,

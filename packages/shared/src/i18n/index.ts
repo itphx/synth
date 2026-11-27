@@ -60,6 +60,8 @@ export const ENGINE_MESSAGE_KEYS = [
   'task.subagent_not_allowed',
   'task.deps_unavailable',
   'task.model_unavailable',
+  'task.provider_unavailable',
+  'task.provider_create_failed',
   'task.model_not_in_catalog',
   'task.subagent_exec_error_after_retries',
   'task.depth_limit',
@@ -372,6 +374,11 @@ export const ENGINE_MESSAGE_KEYS = [
   'stop.restarted',
   'stop.orphaned',
   'stop.internal',
+  // --- Пометки хода (`turn.warning`) ---
+  // Одноразовая engine-ремарка к следующему запросу, если в пачке инструментов
+  // был результат с `isError`: модель не должна утверждать, что действие
+  // выполнено, если инструмент вернул ошибку.
+  'turn.tool_error_remark',
   'qc.min_length_ok',
   'qc.min_length_fail_detail',
   'qc.min_length_fail',
@@ -861,6 +868,8 @@ export const ENGINE_MESSAGE_PARAMS: Record<EngineMessageKey, readonly string[]> 
   'task.subagent_not_allowed': ["type","modes"],
   'task.deps_unavailable': [],
   'task.model_unavailable': ["provider","model"],
+  'task.provider_unavailable': ["provider"],
+  'task.provider_create_failed': ["provider","model","error"],
   'task.model_not_in_catalog': ["provider","model","available"],
   'task.subagent_exec_error_after_retries': ["type","attempts","error"],
   'task.depth_limit': ["limit"],
@@ -1150,6 +1159,8 @@ export const ENGINE_MESSAGE_PARAMS: Record<EngineMessageKey, readonly string[]> 
   'stop.restarted': [],
   'stop.orphaned': [],
   'stop.internal': [],
+  // Ремарка без параметров: текст самодостаточен (см. core/system-messages).
+  'turn.tool_error_remark': [],
   'qc.min_length_ok': ["length","min"],
   'qc.min_length_fail_detail': ["min","length"],
   'qc.min_length_fail': ["min"],

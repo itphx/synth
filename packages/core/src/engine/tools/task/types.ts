@@ -3,7 +3,7 @@
  *
  * ADR-095 (шаг 5): вынесено из `task.ts` без изменения поведения.
  */
-import type { SessionSettings, RouterConfig, PermissionConfig, SecurityConfig, WorkspaceOutsideRootPolicy, ProfileStore, ModelConfig } from '@itphx/synth-shared';
+import type { SessionSettings, RouterConfig, PermissionConfig, SecurityConfig, WorkspaceOutsideRootPolicy, ProfileStore, ModelConfig, ProviderConfig as SharedProviderConfig, ModelCompatibility } from '@itphx/synth-shared';
 import type { AgentRegistry } from '../../agents/registry.js';
 import type { BaseProvider } from '../../../providers/base.js';
 import type { ToolRegistry } from '../registry.js';
@@ -84,6 +84,32 @@ export interface TaskExtra {
    * поведение прежнее (валидация только через пул провайдеров роутера).
    */
   listModels?: () => Promise<ModelConfig[]>;
+  /**
+   * Резервный резолв явной пары `task({provider, model})`: загрузчик конфига
+   * провайдера из реестра инстанса (тот же, что у пула/оркестратора).
+   *
+   * Пул роутера спрашивается **первым**; если он вернул `null` (роутер
+   * выключен, пары нет в пуле, пул скрыл ошибку создания провайдера),
+   * провайдер собирается напрямую из реестра — иначе запрос на работающую
+   * модель отвергался как «провайдер не настроен». Не задан — резервного пути
+   * нет (поведение прежнее, причина отказа не диагностируется).
+   */
+  providerLoader?: (name: string) => SharedProviderConfig | null;
+  /**
+   * Резолвер совместимости `provider/model` по каталогу (слияние
+   * `provider.compatibility` и `model.compatibility`) — тот же, что у пула
+   * провайдеров и `getProvider` оркестратора. Нужен только резервному пути.
+   */
+  resolveModelCompatibility?: (providerName: string, modelName: string) => ModelCompatibility | undefined;
+  /**
+   * Обёртка провайдера в `GatewayProvider` (ADR-036, инвариант 3): оркестратор
+   * передаёт `wrapProviderWithGateway` (пул-вариант — без привязки к сессии).
+   *
+   * Нужна резервному пути: провайдер, собранный в обход пула, иначе пошёл бы
+   * мимо guard/обфускации/аудита. Не задана — провайдер без обвязки (как в
+   * пуле без фабрики).
+   */
+  wrapProviderWithGateway?: (provider: BaseProvider) => BaseProvider;
   contextConfig?: ContextFileRepository;
   /**
    * ADR-135/PROP-135: вид среды исполнения (`inline` / `remote-instance` /

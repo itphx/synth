@@ -2772,6 +2772,30 @@ export function createDispatcher(): EventDispatcher {
     }
 
     /**
+     * Снять пометки (`turn.warning`) ходов, которых больше нет в ленте.
+     *
+     * Пометка относится к **ходу**, а не к сообщению, поэтому обычное удаление
+     * сообщений её не трогает. Но после очистки/удаления истории хода в ленте
+     * не осталось — плашка «модель утверждала действие» повисла бы на
+     * несуществующем ходе. Живые ходы не страдают: у них есть сообщения с
+     * `turn_id` (текст шага пишется до терминального статуса).
+     */
+    const dropWarningsOfMissingTurns = (): void => {
+      const chat = useChatStore.getState()
+      const byTurn = chat.turnWarningsBySession[sid]
+      if (!byTurn) return
+      // Живой ход не трогаем: его сообщения могут быть ещё не в ленте (снимок
+      // отстаёт), а пометка относится именно к нему — ход ещё идёт.
+      const activeTurnId = chat.turnBySession[sid]?.turnId
+      const alive = new Set<string>()
+      for (const m of chat.messagesBySession[sid] ?? []) {
+        if (m.turn_id) alive.add(m.turn_id)
+      }
+      const stale = Object.keys(byTurn).filter((turnId) => turnId !== activeTurnId && !alive.has(turnId))
+      if (stale.length > 0) chat.clearTurnWarnings(sid, stale)
+    }
+
+    /**
      * Терминальное событие хода (`stream.error`/`stream.cancelled`) закрывает
      * ход.
      *
@@ -3013,6 +3037,22 @@ export function createDispatcher(): EventDispatcher {
         // делал каждый `step.finished` — до 10 загрузок истории на tool-loop;
         // окно коалесинга склеивает пачку терминалов в один запрос.
         requestHistoryRefresh(sid)
+        break
+      }
+
+      // Мягкая пометка хода (не ошибка): ход закрылся текстом без вызовов
+      // инструментов, хотя в ходе был провал инструмента. Пометка живёт в
+      // `chatStore` по `turn_id` — блок хода рисует нейтральную плашку.
+      case 'turn.warning': {
+        const kind = (payload.kind as string) || ''
+        if (!kind) break
+        // `turnId` — из payload; фоллбек — активный ход сессии (событие
+        // публикуется в финале хода, до `turn.finished`).
+        const turnId = (payload.turnId as string)
+          || useChatStore.getState().turnBySession[sid]?.turnId
+          || ''
+        if (!turnId) break
+        useChatStore.getState().addTurnWarning(sid, turnId, kind)
         break
       }
 
@@ -3290,6 +3330,10 @@ export function createDispatcher(): EventDispatcher {
             return { partsBySession: { ...s.partsBySession, [sid]: nextSession } }
           })
         }
+        // Пометки ходов, которых больше нет в ленте, снимаются вместе с лентой:
+        // иначе плашка «модель утверждала действие» осталась бы на удалённом
+        // ходе (в т.ч. когда удалили последнее сообщение хода).
+        dropWarningsOfMissingTurns()
         break
       }
 
@@ -3898,6 +3942,8 @@ export function createDispatcher(): EventDispatcher {
               })
             }
             useChatStore.getState().setMessages(sid, r.messages)
+            // Ходов прежней истории больше нет — пометки их ходов снимаются.
+            dropWarningsOfMissingTurns()
             // История очищена — курсор пагинации удаляется, а затем берётся из
             // свежего снимка: иначе в смонтированной вкладке кнопка «Загрузить
             // старые» не вернулась бы, даже когда старые сообщения есть.

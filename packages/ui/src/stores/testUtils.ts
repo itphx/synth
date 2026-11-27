@@ -9,6 +9,7 @@ export function resetChatStore(): void {
     messagesBySession: {},
     partsBySession: {},
     turnBySession: {},
+    turnWarningsBySession: {},
     streamFinishTickBySession: {},
     queueBySession: {},
     pendingBySession: {},

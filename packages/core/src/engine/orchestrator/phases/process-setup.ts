@@ -44,7 +44,7 @@ import type { LazyInstructionsLoader } from '../../context/lazy-instructions.js'
 import type { RoutingDecision } from '../../router/router.js';
 import type { ProviderOverrides } from '../routing.js';
 import type { LlmFailureContext } from '../errors.js';
-import { syncStateMessages } from '../../context/state-messages.js';
+import { applyStateMessageSync, syncStateMessages } from '../../context/state-messages.js';
 import { suppressDisabledTurns } from '../../context/disabled-turns.js';
 import { agentKeyOf, buildPromptState, computeExpected, isBlockChanged, isPrefixUnchanged, type PromptStateReason } from '../../context/prompt-state.js';
 import { sessionMessagesToLlm, resolveTurnQuery } from '../prompt-info.js';
@@ -499,13 +499,13 @@ export async function runProcessSetup(
     ),
   });
   if (stateSync.changed) {
-    for (const stateMsg of stateSync.added) {
-      // ADR-148 (этап 1): точечная дозапись — история целиком не читается.
-      await deps.sessionManager.appendMessage(session.id, stateMsg);
-    }
-    // Локальная сессия должна увидеть новые state-сообщения при сборке
-    // messagesForLlm в этом же ходе.
-    session.messages.push(...stateSync.added);
+    // ADR-070 §2.8: изменённое состояние **обновляет** существующее state-сообщение
+    // (точечная мутация `content`/`parts`), а не добавляет новое. Дозапись на
+    // каждое изменение плана/todo оставляла в контексте десятки копий снимка
+    // (один `plan_updated` занимал 121 051 символ). Обновление невозможно
+    // (remote-origin/ошибка записи) — прежнее поведение: новое + `disabled`
+    // у предыдущего. Локальная `session.messages` синхронизируется в том же ходе.
+    await applyStateMessageSync(session, stateSync, deps.sessionManager);
   }
 
   // 2. Build context (сначала получить summary из сообщений).

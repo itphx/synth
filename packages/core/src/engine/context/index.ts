@@ -46,6 +46,11 @@ export {
   type UnavailableTool,
   type SyncStateMessagesDeps,
   type SyncStateMessagesResult,
+  type StateMessageUpdate,
+  type StateMessageWritePort,
+  type ApplyStateMessagesResult,
+  STATE_MESSAGE_MAX_CHARS,
+  STATE_ITEM_DESCRIPTION_MAX_CHARS,
   wrapStateContent,
   createStateMessage,
   findLastStateMessage,
@@ -54,6 +59,7 @@ export {
   buildPlanUpdatedContent,
   buildTodosUpdatedContent,
   syncStateMessages,
+  applyStateMessageSync,
 } from './state-messages.js';
 export { isInterviewCompleted } from './interview.js';
 export { ContextOptimizer, type SummarizationResult, type SlidingWindowResult } from './optimizer.js';

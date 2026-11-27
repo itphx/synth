@@ -12,6 +12,7 @@ import { z } from 'zod';
 import { MessageRole, ToolCapability, generateId, makeTextPart, nowISO } from '@itphx/synth-shared';
 import type { Message, Session, SessionSettings, ToolContext, RouterConfig, ToolForLLM, ToolDefinition } from '@itphx/synth-shared';
 import type { BaseProvider } from '../../../providers/base.js';
+import { ProviderFactory } from '../../../providers/base.js';
 import type { AgentRegistry } from '../../agents/registry.js';
 import type { ModelRouter } from '../../router/router.js';
 import { FileStore } from '../../../storage/file-store.js';
@@ -1829,6 +1830,7 @@ describe('task/tool.ts — выбор модели/провайдера саб-�
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
@@ -2198,6 +2200,600 @@ describe('task/tool.ts — выбор модели/провайдера саб-�
     // Дочерней сессии не создано.
     const sessionsAfter = await sessionManager.listSessions();
     expect(sessionsAfter).toHaveLength(sessionsBefore.length);
+  });
+
+  // ─── Резервный резолв явной пары (пул роутера → реестр провайдеров) ───
+  // Живой дефект: пара с **работающей** моделью отвергалась как «провайдер не
+  // настроен», потому что пул роутера отдавал `null` (роутер выключен /
+  // провайдера нет в пуле) и резервного пути не было.
+  it('резервный резолв: пул отдал null → провайдер собирается из реестра и прогон стартует', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const parentProv = makeNamedProvider('parent-prov', 'parent-model');
+    const registryProv = makeNamedProvider('deepseek', 'deepseek-v4-pro');
+    // Пул не знает пару — ровно как в инстансе с выключенным роутером.
+    const { route, getProvider, router } = makeModelRouterMock({ providerFor: () => null });
+    const providerLoader = vi.fn((name: string) => (name === 'deepseek'
+      ? {
+        name: 'deepseek',
+        type: 'mocktaskregistry',
+        baseUrl: 'https://registry.invalid/v1',
+        apiKey: 'sk-registry-test',
+        defaultModel: 'deepseek-flash',
+      }
+      : null));
+    const compatibility = vi.fn((_providerName: string, _modelName: string) => ({ requireReasoning: false }));
+    const create = vi.spyOn(ProviderFactory, 'create').mockReturnValue(registryProv.provider);
+    const wrap = vi.fn((inner: BaseProvider) => inner);
+
+    const result = await taskTool.execute(
+      { description: 'd', prompt: 'go', subagent_type: 'explore', provider: 'deepseek', model: 'deepseek-v4-pro' },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        modelRouter: router,
+        routerConfig: makeRouterConfig(),
+        providerLoader,
+        resolveModelCompatibility: compatibility,
+        wrapProviderWithGateway: wrap,
+      }, parent.id),
+    );
+
+    expect(result.isError).toBeFalsy();
+    // Пул спрошен первым (и не дал провайдера) — резервный путь второй.
+    expect(getProvider).toHaveBeenCalled();
+    expect(providerLoader).toHaveBeenCalledWith('deepseek');
+    expect(compatibility).toHaveBeenCalledWith('deepseek', 'deepseek-v4-pro');
+    expect(create).toHaveBeenCalledWith(
+      'deepseek',
+      expect.objectContaining({ model: 'deepseek-v4-pro', url: 'https://registry.invalid/v1' }),
+      undefined,
+      undefined,
+      undefined,
+    );
+    // Инвариант 3: провайдер из реестра всё равно идёт через Gateway-обвязку.
+    expect(wrap).toHaveBeenCalledWith(registryProv.provider);
+    // Прогон пошёл на провайдере из реестра, а не на родительском.
+    expect(registryProv.chatAsync).toHaveBeenCalledTimes(1);
+    expect(parentProv.chatAsync).not.toHaveBeenCalled();
+    expect(route).not.toHaveBeenCalled();
+    // Фактическая пара попала и в настройки ребёнка, и в метаданные прогона.
+    const child = (await sessionManager.getSession(result.metadata!.child_session_id as string))!;
+    expect(child.settings.provider).toBe('deepseek');
+    expect(child.settings.model).toBe('deepseek-v4-pro');
+    expect(result.metadata!.routing_strategy).toBe('explicit');
+  });
+
+  it('явные provider + model с дублированным префиксом провайдера нормализуются', async () => {
+    // Живой случай (2026-11-27): модель передала provider:'routerai' И
+    // model:'routerai/qwen/…' → пара «routerai/routerai/qwen/…» уходила в отказ
+    // task.model_not_in_catalog. Один префикс провайдера снимается при резолве.
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const parentProv = makeNamedProvider('parent-prov', 'parent-model');
+    const registryProv = makeNamedProvider('deepseek', 'deepseek-v4-pro');
+    const { getProvider, router } = makeModelRouterMock({ providerFor: () => null });
+    const providerLoader = vi.fn((name: string) => (name === 'deepseek'
+      ? {
+        name: 'deepseek',
+        type: 'mocktaskregistry',
+        baseUrl: 'https://registry.invalid/v1',
+        apiKey: 'sk-registry-test',
+        defaultModel: 'deepseek-flash',
+      }
+      : null));
+    const create = vi.spyOn(ProviderFactory, 'create').mockReturnValue(registryProv.provider);
+
+    const result = await taskTool.execute(
+      { description: 'd', prompt: 'go', subagent_type: 'explore', provider: 'deepseek', model: 'deepseek/deepseek-v4-pro' },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        modelRouter: router,
+        routerConfig: makeRouterConfig(),
+        providerLoader,
+      }, parent.id),
+    );
+
+    expect(result.isError).toBeFalsy();
+    expect(getProvider).toHaveBeenCalledWith(expect.objectContaining({ modelName: 'deepseek-v4-pro' }), undefined);
+    expect(create).toHaveBeenCalledWith(
+      'deepseek',
+      expect.objectContaining({ model: 'deepseek-v4-pro' }),
+      undefined,
+      undefined,
+      undefined,
+    );
+    const child = (await sessionManager.getSession(result.metadata!.child_session_id as string))!;
+    expect(child.settings.model).toBe('deepseek-v4-pro');
+  });
+
+  it('резервный резолв: провайдера нет в реестре → отказ task.provider_unavailable', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const parentProv = makeNamedProvider('parent-prov', 'parent-model');
+    const { router } = makeModelRouterMock({ providerFor: () => null });
+    const providerLoader = vi.fn(() => null);
+    const create = vi.spyOn(ProviderFactory, 'create');
+    const sessionsBefore = await sessionManager.listSessions();
+
+    const result = await taskTool.execute(
+      { description: 'd', prompt: 'go', subagent_type: 'explore', provider: 'deepseek', model: 'deepseek-v4-pro' },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        modelRouter: router,
+        routerConfig: makeRouterConfig(),
+        providerLoader,
+      }, parent.id),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata!.i18n).toMatchObject({ key: 'task.provider_unavailable' });
+    // Текст называет именно провайдера (реестр), а не «модель неизвестна».
+    expect(result.content).toContain('deepseek');
+    expect(result.content).toContain('registry');
+    // Создавать нечего: провайдера в реестре нет.
+    expect(create).not.toHaveBeenCalled();
+    expect(parentProv.chatAsync).not.toHaveBeenCalled();
+    const sessionsAfter = await sessionManager.listSessions();
+    expect(sessionsAfter).toHaveLength(sessionsBefore.length);
+  });
+
+  it('резервный резолв: загрузчик провайдеров бросил → причина без секретов', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const parentProv = makeNamedProvider('parent-prov', 'parent-model');
+    // Ключ провайдера родителя — единственный известный тулу секрет на этом
+    // пути (конфиг запрошенного провайдера прочитать не удалось).
+    (parentProv.provider as unknown as { apiKey: string }).apiKey = 'sk-live-PARENT-KEY';
+    const { router } = makeModelRouterMock({ providerFor: () => null });
+    const providerLoader = vi.fn(() => {
+      throw new Error(
+        // `key=…`/`secret …`/пароль в URL закрывают эвристики маскирования,
+        // а «голое» значение ключа родителя — только явный список секретов.
+        'registry read failed: key=sk-live-X; provider rejected sk-live-PARENT-KEY; '
+        + 'secret sk-live-Y; url https://user:p4ssw0rd@registry.invalid/v1',
+      );
+    });
+
+    const result = await taskTool.execute(
+      {
+        description: 'd',
+        prompt: 'go',
+        subagent_type: 'explore',
+        provider: 'sber',
+        model: 'GigaChat/GigaChat-2-Max',
+      },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        modelRouter: router,
+        routerConfig: makeRouterConfig(),
+        providerLoader,
+      }, parent.id),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata!.i18n).toMatchObject({ key: 'task.provider_create_failed' });
+    // Сбой чтения назван, а не выдан за «провайдера нет в реестре».
+    expect(providerLoader).toHaveBeenCalledWith('sber');
+    expect(result.content).toContain('registry read failed');
+    // Ни известный секрет (ключ провайдера родителя), ни незнакомые значения
+    // (`key=…`, `secret …`, пароль в URL) в контент отказа не попадают.
+    expect(result.content).not.toContain('sk-live-X');
+    expect(result.content).not.toContain('sk-live-PARENT-KEY');
+    expect(result.content).not.toContain('sk-live-Y');
+    expect(result.content).not.toContain('p4ssw0rd');
+    expect(parentProv.chatAsync).not.toHaveBeenCalled();
+  });
+
+  it('резервный резолв: ProviderFactory.create бросил → task.provider_create_failed с причиной без секретов', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const parentProv = makeNamedProvider('parent-prov', 'parent-model');
+    const { router } = makeModelRouterMock({ providerFor: () => null });
+    const providerLoader = vi.fn((name: string) => (name === 'sber'
+      ? {
+        name: 'sber',
+        type: 'sber',
+        // URL с кредами и ключ — не должны попасть в текст отказа.
+        baseUrl: 'https://user:p4ssw0rd@registry.invalid/v1',
+        apiKey: 'sk-live-SECRET123',
+        defaultModel: '',
+      }
+      : null));
+    vi.spyOn(ProviderFactory, 'create').mockImplementation(() => {
+      throw new Error(
+        'Неизвестный тип провайдера: sber; key=sk-live-SECRET123; url https://user:p4ssw0rd@registry.invalid/v1',
+      );
+    });
+
+    const result = await taskTool.execute(
+      {
+        description: 'd',
+        prompt: 'go',
+        subagent_type: 'explore',
+        provider: 'sber',
+        model: 'GigaChat/GigaChat-2-Max',
+      },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        modelRouter: router,
+        routerConfig: makeRouterConfig(),
+        providerLoader,
+      }, parent.id),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata!.i18n).toMatchObject({ key: 'task.provider_create_failed' });
+    // Причина создания названа.
+    expect(result.content).toContain('Неизвестный тип провайдера');
+    expect(result.content).toContain('sber');
+    expect(result.content).toContain('GigaChat/GigaChat-2-Max');
+    // Ключ и пароль в URL замаскированы.
+    expect(result.content).not.toContain('sk-live-SECRET123');
+    expect(result.content).not.toContain('p4ssw0rd');
+    expect(parentProv.chatAsync).not.toHaveBeenCalled();
+  });
+
+  it('резервный резолв: загрузчик бросил с `api_key: …` и DSN с паролем → в отказе только маска', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const parentProv = makeNamedProvider('parent-prov', 'parent-model');
+    const { router } = makeModelRouterMock({ providerFor: () => null });
+    // Две формы, которые ловятся только эвристиками маскирования (значение
+    // неизвестно тулу: конфиг запрошенного провайдера не прочитан).
+    const providerLoader = vi.fn(() => {
+      throw new Error(
+        'registry read failed: api_key: sk-live-AAA; dsn postgres://synth:s3cr3t-pg@db.invalid:5432/synth',
+      );
+    });
+
+    const result = await taskTool.execute(
+      { description: 'd', prompt: 'go', subagent_type: 'explore', provider: 'sber', model: 'm' },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        modelRouter: router,
+        routerConfig: makeRouterConfig(),
+        providerLoader,
+      }, parent.id),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata!.i18n).toMatchObject({ key: 'task.provider_create_failed' });
+    // Причина названа, форма сохранена (журнал/отказ отвечают «что было предъявлено»).
+    expect(result.content).toContain('registry read failed');
+    expect(result.content).toContain('api_key:');
+    expect(result.content).toContain('postgres://synth:');
+    // Ни ключа, ни пароля DSN в контенте отказа нет (он виден модели и в UI).
+    expect(result.content).not.toContain('sk-live-AAA');
+    expect(result.content).not.toContain('s3cr3t-pg');
+    expect(parentProv.chatAsync).not.toHaveBeenCalled();
+  });
+
+  it('пул отдал провайдера → резервный резолв из реестра не вызывается', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const parentProv = makeNamedProvider('parent-prov', 'parent-model');
+    const poolProv = makeNamedProvider('deepseek', 'deepseek-v4-pro');
+    const { router } = makeModelRouterMock({
+      providerFor: (d) => (d.providerName === 'deepseek' ? poolProv.provider : null),
+    });
+    // Задан и резервный путь: если бы он сработал, был бы отказ provider_unavailable.
+    const providerLoader = vi.fn(() => null);
+    const create = vi.spyOn(ProviderFactory, 'create');
+
+    const result = await taskTool.execute(
+      { description: 'd', prompt: 'go', subagent_type: 'explore', provider: 'deepseek', model: 'deepseek-v4-pro' },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        modelRouter: router,
+        routerConfig: makeRouterConfig(),
+        providerLoader,
+      }, parent.id),
+    );
+
+    expect(result.isError).toBeFalsy();
+    expect(providerLoader).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(poolProv.chatAsync).toHaveBeenCalledTimes(1);
+    expect(parentProv.chatAsync).not.toHaveBeenCalled();
+  });
+
+  // ─── Резервный резолв при продолжении ребёнка (`task_id`) ──
+  // Живой сценарий владельца: перевести ребёнка на другую пару. При выключенном
+  // роутере пул не даёт ничего, поэтому без резервного пути смена пары
+  // отвергалась, хотя провайдер есть в реестре.
+  it('resume: смена пары при выключенном роутере → провайдер из реестра, настройки ребёнка и прогон — новые', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const parentProv = makeNamedProvider('parent-prov', 'parent-model');
+    const newProv = makeNamedProvider('deepseek', 'deepseek-v4-pro');
+    const child = await sessionManager.createSession({
+      title: 'C',
+      parentId: parent.id,
+      sessionOrigin: 'subagent',
+      settings: { agentRole: 'explore', provider: 'parent-prov', model: 'parent-model' },
+    });
+    // Каталог знает пару (как в живом дефекте) — валидация пары пройдена,
+    // ломается только резолв провайдера.
+    const providerLoader = vi.fn((name: string) => (name === 'deepseek'
+      ? {
+        name: 'deepseek',
+        type: 'mocktaskregistry',
+        baseUrl: 'https://registry.invalid/v1',
+        apiKey: 'sk-registry-test',
+        defaultModel: 'deepseek-flash',
+      }
+      : null));
+    const create = vi.spyOn(ProviderFactory, 'create').mockReturnValue(newProv.provider);
+    const wrap = vi.fn((inner: BaseProvider) => inner);
+
+    const result = await taskTool.execute(
+      {
+        description: 'd',
+        prompt: 'go',
+        task_id: child.id,
+        provider: 'deepseek',
+        model: 'deepseek-v4-pro',
+      },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(['explore']),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        // Роутера нет — пул недоступен, работает только резервный путь.
+        listModels: async () => [
+          { id: 'm1', provider: 'deepseek', name: 'deepseek-v4-pro', enabled: true },
+        ],
+        providerLoader,
+        wrapProviderWithGateway: wrap,
+      }, parent.id),
+    );
+
+    expect(result.isError).toBeFalsy();
+    expect(providerLoader).toHaveBeenCalledWith('deepseek');
+    expect(create).toHaveBeenCalledWith(
+      'deepseek',
+      expect.objectContaining({ model: 'deepseek-v4-pro', url: 'https://registry.invalid/v1' }),
+      // Температуры/sampling нет ни у агента, ни у ребёнка — не задано.
+      undefined,
+      undefined,
+      undefined,
+    );
+    // `maxTokens` ребёнка `0`/не задан → лимит вывода не проставляется
+    // (`0` сломал бы запрос Anthropic: `max_tokens: 0`).
+    const passedConfig = create.mock.calls[0]![1] as { maxTokens?: number };
+    expect(passedConfig.maxTokens).toBeUndefined();
+    // Инвариант 3: собранный в обход пула провайдер идёт через Gateway-обвязку.
+    expect(wrap).toHaveBeenCalledWith(newProv.provider);
+    // Смысл сценария: пара ребёнка реально переключена (settings), а не осталась прежней.
+    const saved = (await sessionManager.getSession(child.id))!;
+    expect(saved.settings.provider).toBe('deepseek');
+    expect(saved.settings.model).toBe('deepseek-v4-pro');
+    // И прогон идёт на новом провайдере, а не на родительском.
+    expect(newProv.chatAsync).toHaveBeenCalledTimes(1);
+    expect(parentProv.chatAsync).not.toHaveBeenCalled();
+  });
+
+  it('resume: провайдера нет в реестре → отказ task.provider_unavailable, настройки ребёнка не тронуты', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const parentProv = makeNamedProvider('parent-prov', 'parent-model');
+    const child = await sessionManager.createSession({
+      title: 'C',
+      parentId: parent.id,
+      sessionOrigin: 'subagent',
+      settings: { agentRole: 'explore', provider: 'parent-prov', model: 'parent-model' },
+    });
+    const providerLoader = vi.fn(() => null);
+    const create = vi.spyOn(ProviderFactory, 'create');
+
+    const result = await taskTool.execute(
+      { description: 'd', prompt: 'go', task_id: child.id, provider: 'deepseek', model: 'deepseek-v4-pro' },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(['explore']),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        providerLoader,
+      }, parent.id),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata!.i18n).toMatchObject({ key: 'task.provider_unavailable' });
+    expect(result.content).toContain('deepseek');
+    expect(create).not.toHaveBeenCalled();
+    // Отказ — на границе: пара ребёнка осталась прежней, прогона не было.
+    const saved = (await sessionManager.getSession(child.id))!;
+    expect(saved.settings.provider).toBe('parent-prov');
+    expect(saved.settings.model).toBe('parent-model');
+    expect(parentProv.chatAsync).not.toHaveBeenCalled();
+  });
+
+  it('resume: ProviderFactory.create бросил → task.provider_create_failed с причиной без секретов', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const parentProv = makeNamedProvider('parent-prov', 'parent-model');
+    const child = await sessionManager.createSession({
+      title: 'C',
+      parentId: parent.id,
+      sessionOrigin: 'subagent',
+      settings: { agentRole: 'explore', provider: 'parent-prov', model: 'parent-model' },
+    });
+    const providerLoader = vi.fn((name: string) => (name === 'sber'
+      ? {
+        name: 'sber',
+        type: 'sber',
+        baseUrl: 'https://user:p4ssw0rd@registry.invalid/v1',
+        apiKey: 'sk-live-SECRET123',
+        defaultModel: '',
+      }
+      : null));
+    vi.spyOn(ProviderFactory, 'create').mockImplementation(() => {
+      throw new Error(
+        'Неизвестный тип провайдера: sber; key=sk-live-SECRET123; url https://user:p4ssw0rd@registry.invalid/v1',
+      );
+    });
+
+    const result = await taskTool.execute(
+      {
+        description: 'd',
+        prompt: 'go',
+        task_id: child.id,
+        provider: 'sber',
+        model: 'GigaChat/GigaChat-2-Max',
+      },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(['explore']),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        providerLoader,
+      }, parent.id),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata!.i18n).toMatchObject({ key: 'task.provider_create_failed' });
+    expect(result.content).toContain('Неизвестный тип провайдера');
+    expect(result.content).toContain('GigaChat/GigaChat-2-Max');
+    // Ключ и пароль в URL не попадают в текст отказа (он виден модели и в UI).
+    expect(result.content).not.toContain('sk-live-SECRET123');
+    expect(result.content).not.toContain('p4ssw0rd');
+    const saved = (await sessionManager.getSession(child.id))!;
+    expect(saved.settings.provider).toBe('parent-prov');
+    expect(parentProv.chatAsync).not.toHaveBeenCalled();
+  });
+
+  it('resume: create бросил с DSN и `api_key: …` → в отказе ни значения, ни пароля', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const parentProv = makeNamedProvider('parent-prov', 'parent-model');
+    const child = await sessionManager.createSession({
+      title: 'C',
+      parentId: parent.id,
+      sessionOrigin: 'subagent',
+      settings: { agentRole: 'explore', provider: 'parent-prov', model: 'parent-model' },
+    });
+    const providerLoader = vi.fn((name: string) => (name === 'sber'
+      ? {
+        name: 'sber',
+        type: 'sber',
+        // Ключ в реестре — известен тулу и маскируется явным списком секретов, а
+        // формы `api_key:`/DSN в тексте ошибки — только эвристиками.
+        baseUrl: 'postgres://synth:s3cr3t-pg@db.invalid:5432/synth',
+        apiKey: 'sk-live-KNOWN',
+        defaultModel: '',
+      }
+      : null));
+    vi.spyOn(ProviderFactory, 'create').mockImplementation(() => {
+      throw new Error(
+        'Неизвестный тип провайдера: sber; api_key: sk-live-AAA; dsn postgres://synth:s3cr3t-pg@db.invalid:5432/synth',
+      );
+    });
+
+    const result = await taskTool.execute(
+      { description: 'd', prompt: 'go', task_id: child.id, provider: 'sber', model: 'm' },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(['explore']),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        providerLoader,
+      }, parent.id),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata!.i18n).toMatchObject({ key: 'task.provider_create_failed' });
+    expect(result.content).toContain('Неизвестный тип провайдера');
+    expect(result.content).not.toContain('sk-live-AAA');
+    expect(result.content).not.toContain('sk-live-KNOWN');
+    expect(result.content).not.toContain('s3cr3t-pg');
+    // Отказ — на границе: настройки ребёнка остались прежними, прогона не было.
+    const saved = (await sessionManager.getSession(child.id))!;
+    expect(saved.settings.provider).toBe('parent-prov');
+    expect(parentProv.chatAsync).not.toHaveBeenCalled();
+  });
+
+  it('регресс: resume без смены пары (явная пара = пара ребёнка) не отвергается', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const parentProv = makeNamedProvider('parent-prov', 'parent-model');
+    const child = await sessionManager.createSession({
+      title: 'C',
+      parentId: parent.id,
+      sessionOrigin: 'subagent',
+      settings: { agentRole: 'explore', provider: 'parent-prov', model: 'parent-model' },
+    });
+    const { getProvider, router } = makeModelRouterMock({ providerFor: () => null });
+    const create = vi.spyOn(ProviderFactory, 'create');
+
+    const result = await taskTool.execute(
+      { description: 'd', prompt: 'go', task_id: child.id, provider: 'parent-prov', model: 'parent-model' },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(['explore']),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        modelRouter: router,
+      }, parent.id),
+    );
+
+    // Родительская пара — доступна всегда (провайдер уже в руках): ни против
+    // пула, ни против реестра не проверяется.
+    expect(result.isError).toBeFalsy();
+    expect(getProvider).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(parentProv.chatAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('регресс: resume без явной пары идёт на провайдере ребёнка (как раньше)', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const parentProv = makeNamedProvider('parent-prov', 'parent-model');
+    const child = await sessionManager.createSession({
+      title: 'C',
+      parentId: parent.id,
+      sessionOrigin: 'subagent',
+      settings: { agentRole: 'explore', provider: 'parent-prov', model: 'parent-model' },
+    });
+    const providerLoader = vi.fn(() => null);
+    const create = vi.spyOn(ProviderFactory, 'create');
+
+    const result = await taskTool.execute(
+      { description: 'd', prompt: 'go', task_id: child.id },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(['explore']),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        providerLoader,
+      }, parent.id),
+    );
+
+    expect(result.isError).toBeFalsy();
+    // Пары нет — ни пул, ни реестр не нужны.
+    expect(providerLoader).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(parentProv.chatAsync).toHaveBeenCalledTimes(1);
   });
 
   it('регрессия: блок ROUTING в промпте — только при своём выборе модели, не при родительской паре', async () => {

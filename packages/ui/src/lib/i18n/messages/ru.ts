@@ -2245,6 +2245,12 @@ export const dict = {
   'notify.compactionFailed.outputLimit':
     'Сжатие контекста упёрлось в лимит вывода — попробуйте ещё раз или уменьшите хвост контекста',
   'chat.notice.copy': 'Копировать',
+  // Пометка хода (событие `turn.warning`): ход закрылся текстом без вызовов
+  // инструментов, хотя в ходе была ошибка инструмента. Тон нейтральный —
+  // это подсказка, а не ошибка.
+  'chat.turnWarning.noActionAfterError.label': 'Проверьте результат',
+  'chat.turnWarning.noActionAfterError.text':
+    'В ходе была ошибка инструмента, а ответ пришёл без вызовов. Проверьте, действительно ли действие выполнено.',
 
   'chat.message.copied': 'Скопировано',
   'chat.message.disabled': 'Сообщение выключено',
@@ -3239,6 +3245,9 @@ export const dict = {
   'admin.compatibility.requireAssistantAfterToolHint': 'Требовать сообщение ассистента после результата инструмента — нужно некоторым провайдерам.',
   'admin.compatibility.streamUsage': 'Usage в стриме',
   'admin.compatibility.streamUsageHint': 'Запрашивать статистику токенов в потоковом ответе. «Авто» — включено.',
+  'admin.compatibility.cacheTokensInPrompt': 'Кэш в prompt_tokens',
+  'admin.compatibility.cacheTokensInPromptAuto': 'Авто (определить по ответу)',
+  'admin.compatibility.cacheTokensInPromptHint': 'Входит ли кэш в usage.prompt_tokens. «Да» — семантика OpenAI (кэш — часть входа), «Нет» — провайдер отдаёт только некэшированную часть (cloud.ru). «Авто» — сервер определяет по ответу (cached_tokens > prompt_tokens).',
   'admin.compatibility.supportsToolChoice': 'Поддержка tool_choice',
   'admin.compatibility.supportsToolChoiceHint': 'Умеет ли провайдер tool_choice. У нативного Ollama нет — «Нет» отключает передачу параметра.',
   'admin.compatibility.supportsEffortUpdates': 'Режим effort (output_config)',
@@ -4245,6 +4254,10 @@ export const dict = {
   'task.deps_unavailable': 'Ошибка: провайдер или реестр агентов недоступны для запуска сабагента',
   'task.model_unavailable':
     'Ошибка: модель «{provider}/{model}», запрошенная для сабагента, недоступна — провайдер не настроен или модель неизвестна',
+  'task.provider_unavailable':
+    'Ошибка: провайдера с именем «{provider}» нет в реестре провайдеров инстанса — проверь имя через list_models или добавь провайдера в реестр',
+  'task.provider_create_failed':
+    'Ошибка: провайдер «{provider}» в реестре есть, но создать его для модели «{model}» не удалось: {error}',
   'task.model_not_in_catalog':
     'Ошибка: модели «{provider}/{model}» нет в каталоге моделей инстанса (или она отключена). Доступные пары: {available}. Выбери пару provider/model через инструмент list_models.',
   'task.subagent_exec_error_after_retries': 'Ошибка выполнения сабагента «{type}» после {attempts} попыток: {error}',
@@ -4284,6 +4297,11 @@ export const dict = {
   'stop.restarted': 'Исполнение прервано перезапуском инстанса',
   'stop.orphaned': 'Прогон потерян: исполнение больше не существует',
   'stop.internal': 'Исполнение остановлено внутренней ошибкой',
+  // Мягкий гейт «утверждает действие без tool-вызовов»: одноразовая ремарка к
+  // следующему запросу, если инструмент вернул ошибку.
+  'turn.tool_error_remark':
+    '[ОШИБКА ИНСТРУМЕНТА] Вызов инструмента в этом ходе вернул ошибку. '
+    + 'Не утверждай, что действие выполнено: либо исправь вызов и повтори его, либо сообщи об ошибке пользователю.',
 
   // --- Фоновые саб-агенты и лимит шагов (этап 1 roadmap 0.13, блок 4) ---
   'task.steps_limit':

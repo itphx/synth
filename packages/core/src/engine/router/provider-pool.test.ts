@@ -5,7 +5,7 @@
  * и не оборачивается когда фабрика не задана.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ProviderPool } from './provider-pool.js';
 import { ProviderFactory, BaseProvider } from '../../providers/base.js';
 import type { LLMMessage, CancellationToken } from '../../providers/base.js';
@@ -263,6 +263,90 @@ describe('ProviderPool × LLM Gateway (ADR-036)', () => {
     const pool = new ProviderPool(makeDecisionLoader());
     const provider = pool.getDecisionProvider('decision-mock', 'clef-flash');
     expect(provider).toBeInstanceOf(MockDecisionProvider);
+  });
+});
+
+/**
+ * Диагностика причины отказа: пул возвращает `null` (fail-closed у вызывающих),
+ * поэтому без записи в лог причина исчезала и отказ `task` врал про
+ * «провайдер не настроен». В лог идут имя провайдера, модель и текст ошибки —
+ * без ключей/заголовков/URL с паролем.
+ */
+describe('ProviderPool — причина отказа в логе', () => {
+  /** Провайдер, конструктор которого падает (как сломанный конфиг реестра). */
+  class MockBrokenProvider extends BaseProvider {
+    constructor(params: { url: string; apiKey: string; model: string }) {
+      super(params);
+      throw new Error(`битый конфиг: ${params.apiKey} ${params.url}`);
+    }
+
+    chat(): Promise<import('@itphx/synth-shared').LLMResponse> {
+      throw new Error('not chat');
+    }
+
+    chatAsync(): AsyncGenerator<import('@itphx/synth-shared').LLMChunk> {
+      throw new Error('not chat');
+    }
+
+    getProviderName(): string {
+      return 'mockbroken';
+    }
+  }
+
+  const API_KEY = 'sk-live-SECRET123';
+  const loaderWithSecrets = (name: string): import('@itphx/synth-shared').ProviderConfig | null => {
+    if (name !== 'mockbroken') return null;
+    return {
+      name,
+      type: 'mockbroken',
+      baseUrl: 'https://user:p4ssw0rd@registry.invalid/v1',
+      apiKey: API_KEY,
+      defaultModel: 'broken-model',
+      timeout: 10,
+    };
+  };
+
+  let warn: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    ProviderFactory.register('mockbroken', MockBrokenProvider);
+    warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    ProviderFactory['_providers'].delete('mockbroken');
+    warn.mockRestore();
+  });
+
+  it('getProvider: ошибка создания → null + warning без секретов', () => {
+    const pool = new ProviderPool(loaderWithSecrets);
+
+    expect(pool.getProvider('mockbroken', 'broken-model')).toBeNull();
+
+    const lines = warn.mock.calls.map((call: unknown[]) => String(call[0]));
+    expect(lines).toHaveLength(1);
+    const line = lines[0];
+    // Причина названа: провайдер, модель и текст исключения.
+    expect(line).toContain('mockbroken');
+    expect(line).toContain('broken-model');
+    expect(line).toContain('битый конфиг');
+    // Кредов, DSN с паролем и заголовков в логе нет.
+    expect(line).not.toContain(API_KEY);
+    expect(line).not.toContain('p4ssw0rd');
+    expect(line).not.toMatch(/apiKey|Bearer|token=/i);
+  });
+
+  it('getDecisionProvider: ошибка создания → null + warning без секретов', () => {
+    const pool = new ProviderPool(loaderWithSecrets);
+
+    expect(pool.getDecisionProvider('mockbroken', 'broken-model')).toBeNull();
+
+    const lines = warn.mock.calls.map((call: unknown[]) => String(call[0]));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('mockbroken');
+    expect(lines[0]).not.toContain(API_KEY);
+    expect(lines[0]).not.toContain('p4ssw0rd');
+    expect(lines[0]).not.toMatch(/apiKey|Bearer|token=/i);
   });
 });
 

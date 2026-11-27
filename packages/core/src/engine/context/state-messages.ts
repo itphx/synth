@@ -7,13 +7,24 @@
  * в messages) — см. `ChatOrchestrator._sessionMessagesToLlm`.
  *
  * `syncStateMessages` идемпотентен: он сравнивает актуальный контент с последним
- * сообщением каждого типа и добавляет новое только при отличии. Пустые контент не
- * добавляются, уже существующие сообщения не трогаются.
+ * сообщением каждого типа и **обновляет существующее** сообщение при отличии
+ * (`mutateMessage` через `applyStateMessageSync`), а не добавляет новое. Пустые
+ * контент не добавляются.
+ *
+ * Почему обновление, а не дозапись: state-сообщение живёт в контексте модели
+ * постоянно и переотправляется каждый ход, а старые копии не вытесняются
+ * (`ContextOptimizer.getMessagesForLlm` фильтрует только `disabled`/`hidden`/
+ * `ephemeral`/`info`). Дозапись на каждое изменение плана/todo давала в живой
+ * сессии сообщение `plan_updated` на 121 051 символ и десятки его копий в
+ * запросе. Полное обновление на месте возможно только для локального сообщения
+ * (`origin !== 'remote:…'`); иначе — прежнее поведение (новое сообщение +
+ * предыдущее `disabled: true`).
  */
 
 import type { Message, ProjectPlan, Session, SessionMode, PlanMode, TodoItem } from '@itphx/synth-shared';
 import { MessageRole, generateId, makeTextPart, nowISO } from '@itphx/synth-shared';
 import type { ContextFileRepository } from '../../storage/ports/context-file-repository.js';
+import type { MutateMessageOptions, MutateMessageResult } from '../../storage/ports/session-repository.js';
 import { renderPlanMarkdown } from '../tools/plan.js';
 import { renderTodosMarkdown } from '../tools/todo.js';
 
@@ -159,16 +170,104 @@ export function buildAgentSwitchContent(
   return [header, activeLine, section].filter((part) => part !== '').join('\n');
 }
 
-/** ADR-039: актуальное состояние плана проекта (`[APPROVED PLAN]` + markdown). */
-export function buildPlanUpdatedContent(plan: ProjectPlan | null | undefined): string {
-  if (!plan || plan.items.length === 0) return '';
-  return `[APPROVED PLAN]\n${renderPlanMarkdown(plan)}`;
+/**
+ * ADR-070 §2.8: кап объёма одного state-сообщения (символы).
+ *
+ * State-сообщения не вытесняются из контекста и переотправляются каждый ход,
+ * поэтому «снимок» состояния обязан быть компактным: один `plan_updated` с
+ * полным `renderPlanMarkdown` занимал 121 051 символ. Полная версия плана
+ * доступна модели тулом `plan_read`, списка — `todo_list`.
+ */
+export const STATE_MESSAGE_MAX_CHARS = 32_000;
+
+/** Кап описания пункта плана / текста пункта todo в state-сообщении. */
+export const STATE_ITEM_DESCRIPTION_MAX_CHARS = 200;
+
+/** Хвост усечённого state-сообщения: где взять полную версию. */
+const PLAN_STATE_TAIL = {
+  ru: '… (план сокращён; полный план — `plan_read`)',
+  en: '... (plan abridged; the full plan — `plan_read`)',
+} as const;
+const TODOS_STATE_TAIL = {
+  ru: '… (список сокращён; полный список — `todo_list`)',
+  en: '... (list abridged; the full list — `todo_list`)',
+} as const;
+
+/** Усечение текста с многоточием: длина результата ≤ `max`. */
+function truncateText(text: string, max: number): string {
+  if (max <= 0 || text.length <= max) return text;
+  return `${text.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
 }
 
-/** ADR-039: актуальный список todo сессии (`[TODO]` + markdown). Пустой → ''. */
-export function buildTodosUpdatedContent(todos: TodoItem[] | null | undefined): string {
-  const markdown = renderTodosMarkdown(todos ?? []);
-  return markdown ? `[TODO]\n${markdown}` : '';
+/**
+ * Кап объёма state-сообщения с явным хвостом-подсказкой.
+ *
+ * `abridged` — содержимое уже усечено по пунктам: хвост нужен даже если общий
+ * объём влезает в кап (модель должна знать, что видит не полный текст). Режем
+ * по границе строки — иначе markdown рвётся посреди пункта.
+ */
+function capStateContent(content: string, tail: string, abridged: boolean): string {
+  const budget = STATE_MESSAGE_MAX_CHARS - tail.length - 1;
+  if (content.length <= budget) return abridged ? `${content}\n${tail}` : content;
+  const cut = content.slice(0, Math.max(0, budget));
+  const newline = cut.lastIndexOf('\n');
+  const head = (newline > 0 ? cut.slice(0, newline) : cut).trimEnd();
+  return `${head}\n${tail}`;
+}
+
+/**
+ * ADR-039: актуальное состояние плана проекта (`[APPROVED PLAN]` + markdown).
+ *
+ * ADR-070 §2.8: описания пунктов усекаются до
+ * {@link STATE_ITEM_DESCRIPTION_MAX_CHARS}, общий объём — до
+ * {@link STATE_MESSAGE_MAX_CHARS}; усечённое сообщение несёт хвост
+ * «полный план — `plan_read`».
+ */
+export function buildPlanUpdatedContent(
+  plan: ProjectPlan | null | undefined,
+  language: string = 'ru',
+): string {
+  if (!plan || plan.items.length === 0) return '';
+  let abridged = false;
+  const compact: ProjectPlan = {
+    ...plan,
+    items: plan.items.map((item) => {
+      if (!item.description) return item;
+      const description = truncateText(item.description, STATE_ITEM_DESCRIPTION_MAX_CHARS);
+      if (description === item.description) return item;
+      abridged = true;
+      return { ...item, description };
+    }),
+  };
+  const tail = language === 'en' ? PLAN_STATE_TAIL.en : PLAN_STATE_TAIL.ru;
+  const body = capStateContent(renderPlanMarkdown(compact), tail, abridged);
+  return `[APPROVED PLAN]\n${body}`;
+}
+
+/**
+ * ADR-039: актуальный список todo сессии (`[TODO]` + markdown). Пустой → ''.
+ *
+ * ADR-070 §2.8: тексты пунктов усекаются до {@link STATE_ITEM_DESCRIPTION_MAX_CHARS},
+ * общий объём — до {@link STATE_MESSAGE_MAX_CHARS}; усечённое сообщение несёт
+ * хвост «полный список — `todo_list`».
+ */
+export function buildTodosUpdatedContent(
+  todos: TodoItem[] | null | undefined,
+  language: string = 'ru',
+): string {
+  const list = todos ?? [];
+  if (list.length === 0) return '';
+  let abridged = false;
+  const compact = list.map((item) => {
+    const content = truncateText(item.content ?? '', STATE_ITEM_DESCRIPTION_MAX_CHARS);
+    if (content === item.content) return item;
+    abridged = true;
+    return { ...item, content };
+  });
+  const markdown = renderTodosMarkdown(compact);
+  if (!markdown) return '';
+  const tail = language === 'en' ? TODOS_STATE_TAIL.en : TODOS_STATE_TAIL.ru;
+  return `[TODO]\n${capStateContent(markdown, tail, abridged)}`;
 }
 
 export interface SyncStateMessagesDeps {
@@ -182,8 +281,30 @@ export interface SyncStateMessagesDeps {
   unavailableTools?: UnavailableTool[];
 }
 
+/**
+ * Изменение содержимого уже существующего state-сообщения (ADR-070 §2.8).
+ *
+ * `appendRequired` — обновление на месте **невозможно** без мутации: сообщение
+ * принадлежит другому миру/сессии (`origin !== 'local'` либо `remote:`-id).
+ * Вызывающая сторона добавляет новое сообщение и помечает предыдущее
+ * `disabled: true` (прежнее поведение).
+ */
+export interface StateMessageUpdate {
+  /** `id` существующего state-сообщения. */
+  id: string;
+  /** Тип state-сообщения (нужен для fallback-дозаписи). */
+  type: StateMessageType;
+  /** Новое содержимое. */
+  content: string;
+  /** Обновление на месте невозможно (чужой мир/сессия) — нужно новое сообщение. */
+  appendRequired: boolean;
+}
+
 export interface SyncStateMessagesResult {
+  /** Новые state-сообщения (мутаций не требуют). */
   added: Message[];
+  /** Существующие локальные state-сообщения с изменившимся содержимым. */
+  updated: StateMessageUpdate[];
   changed: boolean;
 }
 
@@ -197,9 +318,24 @@ export function findLastStateMessage(messages: Message[], type: StateMessageType
 }
 
 /**
+ * Сообщение нельзя обновить на месте: оно принадлежит другому миру/сессии.
+ *
+ * ADR-042: id удалённых сущностей — `remote:<uuid>`, а `origin` сообщения
+ * говорит о его происхождении (`inherited`/`merged`/`crosspost`) — такая
+ * запись — чужая копия, и переписывать её локально нельзя.
+ */
+function isForeignStateMessage(message: Message): boolean {
+  const origin = typeof message.origin === 'string' ? message.origin : '';
+  if (origin !== '' && origin !== 'local') return true;
+  return typeof message.id === 'string' && message.id.startsWith('remote:');
+}
+
+/**
  * Идемпотентно синхронизирует состояние режима/плана/todo с историей.
- * Возвращает добавленные сообщения (не сохранённые) и признак изменения —
- * вызывающая сторона сохраняет их через `SessionManager.addMessage`.
+ *
+ * Возвращает **дескрипторы** изменений, ничего не записывая: добавленные
+ * сообщения и список существующих сообщений, у которых изменилось содержимое.
+ * Применяет их `applyStateMessageSync` (точечные записи порта).
  */
 export function syncStateMessages(
   session: Session,
@@ -227,17 +363,137 @@ export function syncStateMessages(
     });
   }
   candidates.push(
-    { type: 'plan_updated', content: buildPlanUpdatedContent(deps.plan ?? null) },
-    { type: 'todos_updated', content: buildTodosUpdatedContent(session.todos ?? []) },
+    { type: 'plan_updated', content: buildPlanUpdatedContent(deps.plan ?? null, language) },
+    { type: 'todos_updated', content: buildTodosUpdatedContent(session.todos ?? [], language) },
   );
 
   const added: Message[] = [];
+  const updated: StateMessageUpdate[] = [];
   for (const { type, content } of candidates) {
     if (content === '') continue; // пустые не добавляем
     const last = findLastStateMessage(session.messages, type);
-    if (last && last.content === content) continue; // без изменений — идемпотентно
+    // Без изменений — идемпотентно. Отключённое сообщение актуальным не
+    // считается: активной копии нет — нужна новая.
+    if (last && !last.disabled && last.content === content) continue;
+    if (last && !last.disabled) {
+      // ADR-070 §2.8: обновляем существующее — иначе каждое изменение плана/todo
+      // оставляло бы в контексте ещё одну копию снимка состояния.
+      updated.push({ id: last.id, type, content, appendRequired: isForeignStateMessage(last) });
+      continue;
+    }
     added.push(createStateMessage(type, content));
   }
 
-  return { added, changed: added.length > 0 };
+  return { added, updated, changed: added.length > 0 || updated.length > 0 };
+}
+
+/**
+ * Порт точечной записи сессии, нужный применению state-сообщений.
+ * Структурно совместим с `SessionManager` (инвариант 2/ADR-144: только
+ * точечные мутации — ни `save`, ни `saveSession`).
+ */
+export interface StateMessageWritePort {
+  appendMessage(sessionId: string, message: Message): Promise<Message>;
+  mutateMessage<T>(
+    sessionId: string,
+    messageId: string,
+    mutator: (message: Message) => T,
+    opts?: MutateMessageOptions,
+  ): Promise<MutateMessageResult<T>>;
+}
+
+export interface ApplyStateMessagesResult {
+  /** Сколько сообщений обновлено на месте. */
+  updated: number;
+  /** Сколько сообщений добавлено (включая fallback-путь после неудачи мутации). */
+  added: number;
+}
+
+/**
+ * Применяет результат `syncStateMessages` к истории и к локальной сессии хода.
+ *
+ * - `updated` → `mutateMessage` (`content`/`parts`); локальный объект в
+ *   `session.messages` правится в том же ходе, иначе сборка запроса следующего
+ *   шага увидела бы старое содержимое;
+ * - обновление невозможно (`appendRequired` / сообщение исчезло / ошибка
+ *   записи) — прежнее поведение: добавляем новое сообщение, предыдущее
+ *   помечаем `disabled: true` (best-effort);
+ * - `added` → `appendMessage` (ADR-148: точечная дозапись, история не читается).
+ *
+ * Мутация идёт без `touchUpdatedAt`: служебное состояние не должно «оживлять»
+ * сессию в списках (паритет с прежним `saveSession`).
+ */
+export async function applyStateMessageSync(
+  session: Session,
+  sync: SyncStateMessagesResult,
+  port: StateMessageWritePort,
+): Promise<ApplyStateMessagesResult> {
+  let updated = 0;
+  let added = 0;
+
+  for (const change of sync.updated) {
+    const previous = session.messages.find((message) => message.id === change.id) ?? null;
+    const applied = change.appendRequired
+      ? false
+      : await mutateStateMessageContent(port, session.id, change);
+    if (applied) {
+      // Локальная синхронизация: тот же объект, что в `session.messages`.
+      if (previous) {
+        previous.content = change.content;
+        previous.parts = [makeTextPart(change.content)];
+      }
+      updated += 1;
+      continue;
+    }
+    // Fallback (remote/ошибка мутации) — прежнее поведение.
+    if (previous && !previous.disabled) {
+      await disableStateMessage(port, session.id, previous);
+    }
+    const created = createStateMessage(change.type, change.content);
+    await port.appendMessage(session.id, created);
+    session.messages.push(created);
+    added += 1;
+  }
+
+  for (const message of sync.added) {
+    await port.appendMessage(session.id, message);
+    session.messages.push(message);
+    added += 1;
+  }
+
+  return { updated, added };
+}
+
+/** Точечная мутация содержимого state-сообщения. `false` — не удалось. */
+async function mutateStateMessageContent(
+  port: StateMessageWritePort,
+  sessionId: string,
+  change: StateMessageUpdate,
+): Promise<boolean> {
+  try {
+    const result = await port.mutateMessage(sessionId, change.id, (message) => {
+      message.content = change.content;
+      message.parts = [makeTextPart(change.content)];
+    });
+    return result.found;
+  } catch {
+    // Ошибка записи обновления не роняет ход: сработает fallback-ветка.
+    return false;
+  }
+}
+
+/** Пометить предыдущее state-сообщение отключённым (best-effort). */
+async function disableStateMessage(
+  port: StateMessageWritePort,
+  sessionId: string,
+  message: Message,
+): Promise<void> {
+  try {
+    const result = await port.mutateMessage(sessionId, message.id, (target) => {
+      target.disabled = true;
+    });
+    if (result.found) message.disabled = true;
+  } catch {
+    // Сбой отключения старой копии не должен ломать ход.
+  }
 }

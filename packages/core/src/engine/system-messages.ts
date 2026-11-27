@@ -118,6 +118,12 @@ export const SYSTEM_MESSAGES = {
   'task.deps_unavailable': 'Error: provider or agent registry unavailable for subagent launch',
   'task.model_unavailable':
     'Error: the model "{provider}/{model}" requested for the subagent is unavailable — the provider is not configured or the model is unknown',
+  // Честные причины отказа вместо одной общей (явная пара `task({provider, model})`):
+  // провайдера нет в реестре инстанса и провайдер есть, но создать не удалось.
+  'task.provider_unavailable':
+    'Error: there is no provider named "{provider}" in the instance provider registry — check the name with list_models or add the provider to the registry',
+  'task.provider_create_failed':
+    'Error: the provider "{provider}" is registered, but it could not be created for model "{model}": {error}',
   'task.model_not_in_catalog':
     'Error: the model "{provider}/{model}" requested for the subagent is not in the instance model catalog (or is disabled). Available: {available}. Use the list_models tool to pick a provider/model pair.',
   'task.subagent_exec_error_after_retries': 'Subagent execution error "{type}" after {attempts} attempt(s): {error}',
@@ -537,6 +543,15 @@ export const SYSTEM_MESSAGES = {
   'stop.restarted': 'Execution was interrupted by an instance restart',
   'stop.orphaned': 'Execution was lost: the run no longer exists',
   'stop.internal': 'Execution stopped by an internal error',
+
+  // --- Пометки хода (`turn.warning`) ---
+  // Мягкий гейт «утверждает действие без tool-вызовов»: в пачке инструментов
+  // был результат с `isError` — модель часто отвечает текстом «я всё сделал»,
+  // не исправив вызов. Ремарка идёт **отдельным** сообщением следующего
+  // запроса (не в историю) и не повторяется больше одного раза за ход.
+  'turn.tool_error_remark':
+    '[TOOL ERROR] A tool call in this turn returned an error. Do not claim the action is done: '
+    + 'either fix the call and retry it, or report the error to the user.',
 
   // --- Quality check (ADR-034) ---
   'qc.min_length_ok': 'Response length {length} >= {min}',

@@ -6344,6 +6344,24 @@ export class ChatOrchestrator {
       let finalContent = '';
       let allReasoning: ReasoningBlock[] = [];
       /**
+       * Мягкий гейт «утверждает действие без tool-вызовов».
+       *
+       * `toolErrorInTurn` — в этом ходе был результат инструмента с `isError`
+       * (по нему в финале публикуется `turn.warning`). `toolErrorRemarkSent` —
+       * одноразовость engine-ремарки: она добавляется в следующий запрос НЕ
+       * более одного раза за ход, иначе цикл ошвибк получил бы нарастающий
+       * хвост одинаковых замечаний (и сам раздувал бы контекст).
+       */
+      let toolErrorInTurn = false;
+      let toolErrorRemarkSent = false;
+      /**
+       * Ремарка о провале инструмента ждёт **следующего** запроса (ставится после
+       * пачки тулов, вставляется на границе следующего шага — после инъекций
+       * steer, чтобы вклинивание пользователя оставалось сразу за результатом
+       * инструмента).
+       */
+      let pendingToolErrorRemark = false;
+      /**
        * Legacy: сводка текстов промежуточных шагов. Для сообщений **хода**
        * (`step.turnId` задан) она не пишется — тексты шагов живут в сообщениях
        * своих шагов (ADR-118 §1). Основной ход её не собирает (мёртвый
@@ -6545,6 +6563,24 @@ export class ChatOrchestrator {
         await this._applySteerInjections(
           session, currentMessages, publishChunk, effectiveAgentRole, author, streamId, turnId,
         );
+        // Мягкий гейт «утверждает действие без tool-вызовов»: в пачке
+        // инструментов прошлого шага был результат с `isError` — добавляем
+        // **одноразовую** engine-ремарку к этому запросу (после инъекций steer,
+        // чтобы вклинивание пользователя осталось сразу за tool-результатом).
+        // В историю не пишется: ремарка нужна только этому ходу и не копится.
+        if (pendingToolErrorRemark) {
+          pendingToolErrorRemark = false;
+          toolErrorRemarkSent = true;
+          currentMessages.push({
+            id: '',
+            role: 'user',
+            content: sm('turn.tool_error_remark'),
+            usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+            disabled: false,
+            pinned: false,
+            branchId: '',
+          });
+        }
         // Лимит шагов агента исчерпан — этот шаг финальный (механика opencode):
         // инструменты остаются в запросе (кэшированный префикс провайдера),
         // вызов запрещается `toolChoice: 'none'`, инструкция «только текст»
@@ -7282,6 +7318,12 @@ export class ChatOrchestrator {
             break;
           }
           finalContent = accumulatedContent;
+          // Мягкий гейт «утверждает действие без tool-вызовов»: ход закрывается
+          // **текстом без вызовов**, а в ходе был провал инструмента — пометка
+          // `turn.warning` (UI рисует нейтральную плашку, метрики не трогает).
+          if (toolErrorInTurn && accumulatedContent.trim() !== '') {
+            publishChunk('turn.warning', { turnId, kind: 'no-action-after-error' });
+          }
           // ADR-102: расход финальной итерации уже в `turnUsage` (накопление
           // выше) — в финальное сообщение уйдёт сумма расходов всех шагов.
           // Шаг 2б: дожидаемся последней записи, запоминаем черновик — финальное
@@ -8408,6 +8450,16 @@ export class ChatOrchestrator {
                   resolveMcpServersFor: (target: Session) => this.resolveMcpServers(target),
                   modelRouter: this._router ?? undefined,
                   routerConfig: this._routerConfig ?? undefined,
+                  // Резервный резолв явной пары `task({provider, model})`: пул
+                  // роутера спрашивается первым, а при `null` провайдер
+                  // собирается напрямую из реестра (`providerLoader`). Без этого
+                  // при выключенном роутере любая не-родительская пара с
+                  // работающей моделью отвергалась как «провайдер не настроен».
+                  providerLoader: this._providerLoader,
+                  resolveModelCompatibility: this._resolveModelCompatibility ?? undefined,
+                  // Инвариант 3: провайдер, собранный в обход пула, всё равно
+                  // идёт через `GatewayProvider` (та же пул-обвязка, без сессии).
+                  wrapProviderWithGateway: (provider: BaseProvider) => this.wrapProviderWithGateway(provider),
                   contextConfig: this._contextConfig ?? undefined,
                   // ADR-135/PROP-135: среда исполнения — саб-агент получает тот же
                   // блок `[СРЕДА ИСПОЛНЕНИЯ]`, что и основная сессия.
@@ -9311,6 +9363,21 @@ export class ChatOrchestrator {
               workspaceReady,
             ),
           );
+        }
+
+        // Мягкий гейт «утверждает действие без tool-вызовов»: в пачке
+        // инструментов был результат с `isError` — модель часто отвечает текстом
+        // «я всё сделал», не исправив вызов. Сама ремарка добавляется на
+        // **границе следующего шага** (`pendingToolErrorRemark`), после инъекций
+        // steer: она уходит только в запрос, а история не правится.
+        const stepToolError = allToolCalls.some((call) => {
+          if (call.iteration !== toolIteration) return false;
+          const result = call.result as { isError?: boolean } | undefined;
+          return result?.isError === true;
+        });
+        if (stepToolError) {
+          toolErrorInTurn = true;
+          if (!toolErrorRemarkSent) pendingToolErrorRemark = true;
         }
 
         // Отмена между тулами итерации (например во время IPI-обработки) —

@@ -5,7 +5,7 @@
  * Журнал хранит для `execute_shell` саму команду (наследие записи `grant`), а
  * команды регулярно несут секреты в аргументах: `curl -H "Authorization:
  * Bearer …"`, `TOKEN=… cmd`, `psql "postgres://user:pass@host/db"`,
- * `--password=…`, `-u user:pass`. С появлением режима `audit.permission.mode
+ * `--password=…`, `-u user:pass`, `key=…`/`api_key: …`. С появлением режима `audit.permission.mode
  * = 'all'` (журналируются и автоматические решения по правилам) объём записей
  * и поверхность утечки выросли, а маскирования не было.
  *
@@ -76,6 +76,29 @@ const ENV_ASSIGNMENT =
   /(^|[\s;&|()?])([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'[^']*'|[^\s;&|)"']*)/g;
 
 /**
+ * Присваивание/пара «имя-секрет: значение» в любой форме: `key=…`, `key: …`,
+ * `api_key: …`, `apiKey=…`, `access_key=…`, `token=…`, `password: …`.
+ *
+ * Прежние проходы ловили только `ENV_ASSIGNMENT` (имена с
+ * TOKEN/SECRET/PASSWORD/API_KEY) и заголовки `X-Api-Key: …` — поэтому короткие
+ * имена (`key=<value>`, `api_key: <value>`) оставались открытыми, а значение в
+ * отказе выглядело замаскированным только потому, что совпадало с известным
+ * `apiKey` (другое значение утекало). Имена перечислены явно; `\b` не даёт
+ * зацепить `monkey=`/`keystore=`, а значение — в кавычках или до разделителя
+ * команды.
+ */
+const SECRET_ASSIGNMENT =
+  /(\b(?:key|api[_-]?key|apikey|access[_-]?key|secret[_-]?key|private[_-]?key|token|password|passwd|secret)\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s;&|"']+)/gi;
+
+/**
+ * `secret <значение>` без разделителя — форма из текстов ошибок провайдеров
+ * («invalid secret …», «bad secret …»). Алфавит/длина значения ограничены
+ * (`{8,}`), чтобы не маскировать обычные слова («secret value»); уже
+ * замаскированное значение не матчится (в `<redacted>` есть `<`).
+ */
+const SECRET_WORD = /(\bsecret\s+)([A-Za-z0-9._~+/=-]{8,})/gi;
+
+/**
  * Флаги, значение которых — секрет: `--token …`, `--token=…`, `--password …`,
  * `--api-key=…`, `--secret …`, `--key=…` и т.п.
  */
@@ -130,6 +153,14 @@ export function redactAuditCommand(command: string): string {
     if (!SECRET_ENV_NAME.test(name)) return match;
     return `${prefix}${name}=${MASK}`;
   });
+
+  // Имя-секрет в любой форме: `key=…`, `api_key: …`, `token=…`, `password: …`.
+  // Идёт после `ENV_ASSIGNMENT` (там имя — переменная окружения целиком) и до
+  // флагов: `--key k3y` флагом и остаётся.
+  out = out.replace(SECRET_ASSIGNMENT, `$1${MASK}`);
+
+  // `secret <значение>` без разделителя (тексты ошибок провайдеров).
+  out = out.replace(SECRET_WORD, `$1${MASK}`);
 
   // Флаги со значением: `--password=…`, `--token …`.
   out = out.replace(SECRET_FLAGS, `$1${MASK}`);

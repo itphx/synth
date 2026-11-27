@@ -2263,6 +2263,10 @@ export const dict = {
   'notify.compactionFailed.outputLimit':
     'Context compaction hit the output limit — try again or shorten the context tail',
   'chat.notice.copy': 'Copy',
+  // Пометка хода (событие `turn.warning`) — паритет с ru.
+  'chat.turnWarning.noActionAfterError.label': 'Check the result',
+  'chat.turnWarning.noActionAfterError.text':
+    'A tool call in this turn returned an error, and the answer came without tool calls. Check whether the action is actually done.',
 
   'chat.message.copied': 'Copied',
   'chat.message.disabled': 'Message disabled',
@@ -3222,6 +3226,9 @@ export const dict = {
   'admin.compatibility.requireAssistantAfterToolHint': 'Require an assistant message after a tool result — some providers need it.',
   'admin.compatibility.streamUsage': 'Usage in stream',
   'admin.compatibility.streamUsageHint': 'Request token usage in a streamed response. “Auto” — enabled.',
+  'admin.compatibility.cacheTokensInPrompt': 'Cache inside prompt_tokens',
+  'admin.compatibility.cacheTokensInPromptAuto': 'Auto (detect from response)',
+  'admin.compatibility.cacheTokensInPromptHint': 'Whether the cache is included in usage.prompt_tokens. “Yes” — OpenAI semantics (cache is a part of the input), “No” — the provider reports only the non-cached part (cloud.ru). “Auto” — the server detects it from the response (cached_tokens > prompt_tokens).',
   'admin.compatibility.supportsToolChoice': 'tool_choice support',
   'admin.compatibility.supportsToolChoiceHint': 'Whether the provider supports tool_choice. Native Ollama does not — “No” stops sending the parameter.',
   'admin.compatibility.supportsEffortUpdates': 'Effort mode (output_config)',
@@ -4227,6 +4234,10 @@ export const dict = {
     'Session {id} is busy or already running — it cannot be continued right now',
   'task.model_unavailable':
     'Error: the model "{provider}/{model}" requested for the subagent is unavailable — the provider is not configured or the model is unknown',
+  'task.provider_unavailable':
+    'Error: there is no provider named "{provider}" in the instance provider registry — check the name with list_models or add the provider to the registry',
+  'task.provider_create_failed':
+    'Error: the provider "{provider}" is registered, but it could not be created for model "{model}": {error}',
   'task.model_not_in_catalog':
     'Error: the model "{provider}/{model}" requested for the subagent is not in the instance model catalog (or is disabled). Available: {available}. Use the list_models tool to pick a provider/model pair.',
 

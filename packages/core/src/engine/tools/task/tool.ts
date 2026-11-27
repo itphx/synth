@@ -5,12 +5,15 @@
  * в `run-cycle.ts`, создание дочерней сессии — в `fork.ts`, промпт — в `prompt.ts`.
  */
 import { MessageRole, nowISO, generateId, generateStreamId, makeTextPart, ToolCapability, MAX_STEER_INJECTIONS_PER_TURN } from '@itphx/synth-shared';
-import type { ToolDefinition, Message, Session, SessionSettings, ToolForLLM, ToolContext, ToolResult, ModelConfig, TodoItem, AgentDefinition } from '@itphx/synth-shared';
+import type { ToolDefinition, Message, Session, SessionSettings, ToolForLLM, ToolContext, ToolResult, ModelConfig, TodoItem, AgentDefinition, ReasoningLevel, ProviderConfig as SharedProviderConfig } from '@itphx/synth-shared';
 import { DEFAULT_SUBAGENT_DEPTH } from '@itphx/synth-shared/config';
 import { normalizeAgentModes } from '../../agents/normalize.js';
 import { resolveAgentRoleAlias } from '../../agents/migrations.js';
 import type { CancellationToken, LLMMessage, BaseProvider } from '../../../providers/base.js';
+import { ProviderFactory } from '../../../providers/base.js';
 import type { ModelRouter } from '../../router/router.js';
+import { toCoreProviderConfig } from '../../router/utils.js';
+import { redactAuditCommand, AUDIT_REDACTED } from '../../permission/audit-redact.js';
 import { formatSkillsCatalogBlock } from '../../skills/catalog.js';
 import { t as sm, i18n as i18nMeta } from '../../system-messages.js';
 import { argErrorResult } from '../arg-error.js';
@@ -185,7 +188,7 @@ export const taskTool: ToolDefinition = {
       topK: agentTopK,
     });
     if (resolution.unavailable) {
-      const { provider, model, available } = resolution.unavailable;
+      const { provider, model, available, reason, error } = resolution.unavailable;
       // Каталог знает доступные пары — отказ объясняет, что запрошенной пары
       // нет (или модель отключена), и перечисляет альтернативы.
       if (available !== undefined) {
@@ -196,12 +199,7 @@ export const taskTool: ToolDefinition = {
           metadata: { available_models: available, i18n: i18nMeta('task.model_not_in_catalog', params) },
         };
       }
-      const params = { provider, model };
-      return {
-        content: sm('task.model_unavailable', params),
-        isError: true,
-        metadata: { i18n: i18nMeta('task.model_unavailable', params) },
-      };
+      return pairUnavailableResult(provider, model, reason !== undefined ? { reason, error } : undefined);
     }
 
     // ─── Настройки роутинга для дочерней сессии (ADR-034 Фаза 4) ──
@@ -602,6 +600,171 @@ async function validateChildExecutorProfile(
   return null;
 }
 
+/**
+ * Известная причина недоступности запрошенной пары `provider/model`.
+ *
+ * `provider_unavailable` — провайдера с таким именем нет в реестре инстанса;
+ * `provider_create_failed` — провайдер в реестре есть, но создать его не
+ * удалось (текст ошибки — в `error`).
+ */
+type PairFailureReason = 'provider_unavailable' | 'provider_create_failed';
+
+/** Предел длины текста ошибки создания провайдера в отказе тула. */
+const PROVIDER_ERROR_LIMIT = 300;
+
+/** Текст исключения для отказов/логов: без кредов и URL с паролем. */
+function providerErrorText(error: unknown, secrets: readonly (string | undefined)[] = []): string {
+  const text = error instanceof Error ? error.message : String(error);
+  let safe = text;
+  // Значение `apiKey` провайдера могло попасть в текст исключения (конструктор
+  // провайдера) — маскируем известные секреты явно, остальное (DSN с паролем,
+  // `Bearer`, заголовки) — эвристиками того же модуля, что журнал прав.
+  for (const secret of secrets) {
+    if (!secret || secret.length < 4) continue;
+    safe = safe.split(secret).join(AUDIT_REDACTED);
+  }
+  // Текст уходит в контент тула (виден модели и в UI).
+  safe = redactAuditCommand(safe).replace(/\s+/g, ' ').trim();
+  return safe.length > PROVIDER_ERROR_LIMIT ? `${safe.slice(0, PROVIDER_ERROR_LIMIT)}…` : safe;
+}
+
+/** Результат резервной сборки провайдера из реестра инстанса. */
+type RegistryProviderResolution =
+  | { provider: BaseProvider }
+  | { provider: null; reason: 'registry_absent' | 'unknown' }
+  | { provider: null; reason: 'create_failed'; error: string };
+
+/**
+ * Резервный резолв провайдера: собрать его напрямую из реестра инстанса.
+ *
+ * Нужен, когда пул провайдеров роутера вернул `null`: роутер выключен
+ * (`extra.modelRouter` не передан), пары нет в пуле или пул скрыл ошибку
+ * создания — во всех этих случаях `task({provider, model})` с **работающей**
+ * моделью отвергался как «провайдер не настроен».
+ *
+ * Путь тот же, что у `getProvider` в `engine/orchestrator/routing.ts`:
+ * конфиг из реестра (`providerLoader`) → `toCoreProviderConfig` →
+ * `ProviderFactory.create`, затем обвязка `GatewayProvider` (инвариант 3).
+ * Окно/лимит вывода не считаются (как в пуле) — передаётся готовый `maxTokens`.
+ *
+ * `null` от загрузчика ≠ ошибка: провайдера нет в реестре
+ * (`registry_absent`). Исключение — провайдер есть, но создать не удалось
+ * (`create_failed` + текст ошибки). `unknown` — загрузчик не передан.
+ */
+function resolveProviderFromRegistry(
+  extra: TaskExtra,
+  providerName: string,
+  modelName: string,
+  opts: {
+    temperature?: number;
+    topP?: number;
+    topK?: number;
+    reasoningLevel?: ReasoningLevel;
+    maxTokens?: number;
+  },
+): RegistryProviderResolution {
+  const load = extra.providerLoader;
+  if (!load) return { provider: null, reason: 'unknown' };
+
+  let shared: SharedProviderConfig | null;
+  try {
+    shared = load(providerName);
+  } catch (error) {
+    // Загрузчик может бросить (недоступное хранилище провайдеров) — это не
+    // «провайдера нет», а сбой чтения; причина попадает в текст отказа.
+    //
+    // Ключ **запрошенного** провайдера здесь неизвестен (конфиг не прочитан),
+    // поэтому маскируем тем, что у тула есть: ключом провайдера родителя
+    // (`extra.provider`) — сборка конфига и резолв ключа общие, и значение
+    // могло попасть в текст исключения. Значения, которых мы не знаем,
+    // закрывают эвристики `redactAuditCommand` (`key=…`, `api_key: …`,
+    // `secret …`, `Bearer …`, DSN с паролем).
+    return {
+      provider: null,
+      reason: 'create_failed',
+      error: providerErrorText(error, [extra.provider?.apiKey]),
+    };
+  }
+  if (!shared) return { provider: null, reason: 'registry_absent' };
+
+  try {
+    const effectiveModel = modelName || shared.defaultModel || '';
+    const compatibility = extra.resolveModelCompatibility?.(providerName, effectiveModel);
+    const coreConfig = toCoreProviderConfig(shared, effectiveModel, opts.reasoningLevel, compatibility);
+    // `numCtx` уже выставлен из shared-конфига (`toCoreProviderConfig`) —
+    // приоритет тот же, что у пула; окно контекста здесь не вычисляется.
+    // Лимит вывода — только положительный: `0`/`undefined` означают «не задано»,
+    // иначе Anthropic получил бы `max_tokens: 0` (пул передаёт `undefined`).
+    if (opts.maxTokens !== undefined && opts.maxTokens > 0) {
+      coreConfig.maxTokens = opts.maxTokens;
+    }
+    const provider = ProviderFactory.create(providerName, coreConfig, opts.temperature, opts.topP, opts.topK);
+    // Инвариант 3: LLM-вызов только через GatewayProvider — провайдер,
+    // собранный в обход пула, оборачивается той же пул-обвязкой оркестратора.
+    return {
+      provider: extra.wrapProviderWithGateway ? extra.wrapProviderWithGateway(provider) : provider,
+    };
+  } catch (error) {
+    return { provider: null, reason: 'create_failed', error: providerErrorText(error, [shared.apiKey]) };
+  }
+}
+
+/**
+ * Причина отказа по результату резервного резолва — `undefined`, если провайдер
+ * собрался или причина объективно неизвестна (резервного резолва не было).
+ *
+ * Единый маппинг для всех трёх точек резолва пары: новый прогон
+ * (`resolveRequestedPair`), продолжение ребёнка (`continueChildSession`) и
+ * его предварительная проверка (`validateContinuationPair`).
+ */
+function registryFailure(
+  resolution: RegistryProviderResolution,
+): { reason: PairFailureReason; error?: string } | undefined {
+  if (resolution.provider) return undefined;
+  if (resolution.reason === 'registry_absent') return { reason: 'provider_unavailable' };
+  if (resolution.reason === 'create_failed') {
+    return { reason: 'provider_create_failed', error: resolution.error };
+  }
+  return undefined;
+}
+
+/**
+ * Отказ тула по недоступной паре `provider/model` с **честной** причиной.
+ *
+ * Раньше на все случаи был один текст («провайдер не настроен или модель
+ * неизвестна») — в том числе когда провайдер настроен и работает. Теперь
+ * причина называется, если она известна; неизвестна (резервного резолва нет) —
+ * прежний текст `task.model_unavailable`, который не утверждает больше знания.
+ */
+function pairUnavailableResult(
+  provider: string,
+  model: string,
+  failure?: { reason: PairFailureReason; error?: string },
+): ToolResult {
+  if (failure?.reason === 'provider_unavailable') {
+    const params = { provider };
+    return {
+      content: sm('task.provider_unavailable', params),
+      isError: true,
+      metadata: { i18n: i18nMeta('task.provider_unavailable', params) },
+    };
+  }
+  if (failure?.reason === 'provider_create_failed') {
+    const params = { provider, model, error: failure.error ?? '' };
+    return {
+      content: sm('task.provider_create_failed', params),
+      isError: true,
+      metadata: { i18n: i18nMeta('task.provider_create_failed', params) },
+    };
+  }
+  const params = { provider, model };
+  return {
+    content: sm('task.model_unavailable', params),
+    isError: true,
+    metadata: { i18n: i18nMeta('task.model_unavailable', params) },
+  };
+}
+
 /** Результат резолвинга провайдера/модели саб-агента. */
 interface SubagentProviderResolution {
   /** Провайдер, которым реально пойдёт прогон саб-агента. */
@@ -624,6 +787,17 @@ interface SubagentProviderResolution {
      * Наличие поля переключает текст отказа на `task.model_not_in_catalog`.
      */
     available?: string;
+    /**
+     * Причина отказа, если она известна (её даёт только резервный резолв из
+     * реестра): провайдера с таким именем нет в реестре
+     * (`task.provider_unavailable`) либо провайдер есть, но создать его не
+     * удалось (`task.provider_create_failed`, текст — в `error`).
+     * `undefined` — причина неизвестна (резервного резолва нет) — прежний
+     * текст `task.model_unavailable`.
+     */
+    reason?: PairFailureReason;
+    /** Текст ошибки создания провайдера (креды/URL с паролем замаскированы). */
+    error?: string;
   };
 }
 
@@ -679,10 +853,15 @@ function getPoolProvider(
  *  5. иначе — `modelRouter.route()` (прежнее поведение ADR-034).
  *
  * Пункты 1–3 роутер **не** зовут: провайдер резолвится напрямую через
- * `modelRouter.getProvider()` (с температурой и sampling агента). Если
- * запрошенная пара недоступна (провайдер не настроен/модель неизвестна) —
- * отказ тула `task.model_unavailable`, без тихого отката на родителя: иначе
- * прогон ушёл бы на другой модели, чем запросили.
+ * `modelRouter.getProvider()` (с температурой и sampling агента). Если пул
+ * провайдеров вернул `null`, пара пересобирается из реестра инстанса
+ * (`resolveProviderFromRegistry`): пул мог не знать о паре (роутер выключен,
+ * провайдера ещё нет в пуле) или скрыть ошибку создания. Если и это не
+ * удалось (fail-closed) — отказ с **честной** причиной: `task.provider_unavailable`
+ * (провайдера нет в реестре), `task.provider_create_failed` (есть, но не
+ * создался) либо прежний `task.model_unavailable` (причина неизвестна —
+ * резервного резолва нет). Тихого отката на родителя нет: иначе прогон ушёл бы
+ * на другой модели, чем запросили.
  */
 async function resolveSubagentProvider(opts: {
   params: TaskParams;
@@ -732,6 +911,12 @@ async function resolveSubagentProvider(opts: {
     const slash = explicitModel.indexOf('/');
     explicitProvider = explicitModel.slice(0, slash).trim();
     explicitModel = explicitModel.slice(slash + 1).trim();
+  } else if (explicitProvider && explicitModel.startsWith(`${explicitProvider}/`)) {
+    // Оба поля заданы явно, но `model` тоже начинаётся с имени провайдера
+    // (`provider:'routerai', model:'routerai/qwen/qwen3.7-flash'`) — модель
+    // дублировала бы провайдер и попала в отказ `task.model_not_in_catalog`
+    // с бессмысленной парой `routerai/routerai/…`. Снимаем ровно один префикс.
+    explicitModel = explicitModel.slice(explicitProvider.length + 1).trim();
   }
   const cfgModel = subagentCfgEnabled ? (subagentCfg?.model?.trim() || '') : '';
   const cfgProvider = subagentCfgEnabled ? (subagentCfg?.provider?.trim() || '') : '';
@@ -806,11 +991,38 @@ async function resolveSubagentProvider(opts: {
     if (isParentPair) {
       return base;
     }
+    // Резервный путь: пул не дал провайдера, но сама пара может быть рабочей —
+    // роутер выключен или провайдера ещё нет в пуле. Собираем его напрямую из
+    // реестра инстанса — иначе запрос на **работающую** модель отвергался бы
+    // как «провайдер не настроен» (и причина была бы вымыслом).
+    const fromRegistry = resolveProviderFromRegistry(extra, providerName, modelName, {
+      temperature,
+      topP,
+      topK,
+      reasoningLevel: parentSettings?.reasoningLevel,
+      maxTokens: parentSettings?.maxTokens,
+    });
+    if (fromRegistry.provider) {
+      return {
+        ...base,
+        provider: fromRegistry.provider,
+        providerName,
+        modelName,
+        routingDecisionInfo: { providerName, modelName, strategy },
+      };
+    }
+    // Fail-closed сохраняется: провайдера нет либо создать не удалось — отказ с
+    // третьей (честной) причиной вместо прежнего текста про «не настроен».
+    const failure = registryFailure(fromRegistry);
     return {
       ...base,
       providerName,
       modelName,
-      unavailable: { provider: providerName, model: modelName },
+      unavailable: {
+        provider: providerName,
+        model: modelName,
+        ...(failure ?? {}),
+      },
     };
   };
 
@@ -1076,27 +1288,49 @@ async function continueChildSession(opts: {
   const desiredProvider = explicitProvider || agentProvider || currentChild.settings.provider || extra.provider.name;
   const desiredModel = explicitModelRaw || agentModel || currentChild.settings.model || extra.provider.model;
 
-  // Пара отличается от провайдера родителя — берём её из пула роутера
-  // (с температурой и sampling агента); иначе — клон родительского.
+  // Пара отличается от пары родителя — её надо собрать: сначала пул роутера
+  // (с температурой и sampling агента), затем — реестр инстанса (резервный
+  // путь, см. `resolveProviderFromRegistry`). Пара родителя берётся как есть:
+  // её провайдер уже в руках (`extra.provider`).
+  const pairDiffersFromParent = desiredProvider !== extra.provider.name
+    || desiredModel !== extra.provider.model;
   let childProvider: BaseProvider | null = null;
-  if (extra.modelRouter && (desiredProvider !== extra.provider.name || desiredModel !== extra.provider.model)) {
-    childProvider = getPoolProvider(
-      extra.modelRouter,
-      { providerName: desiredProvider, modelName: desiredModel, reason: 'agent pair', strategy: 'default' },
-      childTemperature,
-      agentTopP,
-      agentTopK,
-    );
-  }
-  // Явная пара, которой нет в пуле, — **отказ**, а не тихий откат на
-  // родительского провайдера (иначе ребёнок пошёл бы на другой модели).
-  if (!childProvider && (explicitProvider || explicitModelRaw)) {
-    const i18nParams = { provider: desiredProvider, model: desiredModel };
-    return {
-      content: sm('task.model_unavailable', i18nParams),
-      isError: true,
-      metadata: { i18n: i18nMeta('task.model_unavailable', i18nParams) },
-    };
+  if (pairDiffersFromParent) {
+    if (extra.modelRouter) {
+      childProvider = getPoolProvider(
+        extra.modelRouter,
+        { providerName: desiredProvider, modelName: desiredModel, reason: 'agent pair', strategy: 'default' },
+        childTemperature,
+        agentTopP,
+        agentTopK,
+      );
+    }
+    let fromRegistry: RegistryProviderResolution | undefined;
+    if (!childProvider) {
+      // Смысл `task({task_id, provider, model})` — перевести ребёнка на
+      // запрошенную пару. `null` от пула (роутер выключен / пары нет в пуле /
+      // пул скрыл ошибку создания) — не повод отказывать, пока провайдер есть
+      // в реестре; при выключенном роутере пул не спрашивается вообще.
+      fromRegistry = resolveProviderFromRegistry(extra, desiredProvider, desiredModel, {
+        temperature: childTemperature,
+        topP: agentTopP,
+        topK: agentTopK,
+        reasoningLevel: agentDef.reasoningLevel ?? currentChild.settings.reasoningLevel,
+        maxTokens: currentChild.settings.maxTokens,
+      });
+      childProvider = fromRegistry.provider;
+    }
+    // Явная пара, которой нет ни в пуле, ни в реестре, — **отказ** с честной
+    // причиной, а не тихий откат на родительского провайдера (иначе ребёнок
+    // пошёл бы на другой модели, чем запросили). Неявная пара (агент /
+    // настройки ребёнка) без доступного провайдера — прежний откат на родителя.
+    if (!childProvider && (explicitProvider || explicitModelRaw)) {
+      return pairUnavailableResult(
+        desiredProvider,
+        desiredModel,
+        fromRegistry ? registryFailure(fromRegistry) : undefined,
+      );
+    }
   }
   childProvider ??= withAgentSampling(extra.provider, childTemperature, agentTopP, agentTopK);
 
@@ -1346,8 +1580,9 @@ async function deliverToBusyChild(opts: {
  * Проверка запрошенной пары `provider/model` при продолжении (ADR-149).
  *
  * Порядок: каталог моделей инстанса (тот же загрузчик, что у нового прогона)
- * → пул провайдеров роутера. Каталога и роутера нет — проверку пропускаем
- * (резолвер провайдера прогона отработает штатно).
+ * → пул провайдеров роутера → реестр инстанса (резервный резолв). Каталога,
+ * роутера и загрузчика нет — проверку пропускаем (резолвер провайдера прогона
+ * отработает штатно).
  */
 async function validateContinuationPair(opts: {
   extra: TaskExtra;
@@ -1383,27 +1618,23 @@ async function validateContinuationPair(opts: {
       return null;
     }
   }
-  // Каталога нет — проверяем пулом провайдеров роутера. Пара родителя
-  // доступна всегда (провайдер уже в руках).
+  // Каталога нет — проверяем пулом провайдеров роутера, затем реестром
+  // инстанса (тот же резервный путь, что у резолва прогона: при выключенном
+  // роутере пул не даёт ничего, и работающая пара не должна отвергаться).
+  // Пара родителя доступна всегда (провайдер уже в руках).
   if (provider === extra.provider.name && model === extra.provider.model) return null;
-  if (extra.modelRouter) {
-    const resolved = getPoolProvider(
-      extra.modelRouter,
-      { providerName: provider, modelName: model, reason: 'explicit override', strategy: 'default' },
-      undefined,
-      undefined,
-      undefined,
-    );
-    if (!resolved) {
-      const i18nParams = { provider, model };
-      return {
-        content: sm('task.model_unavailable', i18nParams),
-        isError: true,
-        metadata: { i18n: i18nMeta('task.model_unavailable', i18nParams) },
-      };
-    }
-  }
-  return null;
+  const resolved = getPoolProvider(
+    extra.modelRouter,
+    { providerName: provider, modelName: model, reason: 'explicit override', strategy: 'default' },
+    undefined,
+    undefined,
+    undefined,
+  );
+  if (resolved) return null;
+  const fromRegistry = resolveProviderFromRegistry(extra, provider, model, {});
+  if (fromRegistry.provider) return null;
+  // Fail-closed: пару не удалось собрать — отказ с честной причиной.
+  return pairUnavailableResult(provider, model, registryFailure(fromRegistry));
 }
 
 /**

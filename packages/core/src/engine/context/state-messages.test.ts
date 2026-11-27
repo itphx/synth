@@ -103,20 +103,26 @@ describe('state-messages', () => {
     expect(second.added).toEqual([]);
   });
 
-  it('смена session.mode plan→act добавляет новый mode_change', () => {
+  it('смена session.mode plan→act ОБНОВЛЯЕТ существующий mode_change (не плодит копии)', () => {
     const session = makeSession({ mode: 'plan', planMode: 'auto' });
     const deps = { contextConfig: makeContextConfig(), language: 'ru' };
 
-    session.messages.push(...syncStateMessages(session, deps).added);
+    const first = syncStateMessages(session, deps).added;
+    session.messages.push(...first);
+    const previousId = first.find((m) => m.metadata?.type === 'mode_change')!.id;
 
     session.mode = 'act';
     const second = syncStateMessages(session, deps);
 
     expect(second.changed).toBe(true);
-    const added = second.added.find((m) => m.metadata?.type === 'mode_change');
-    expect(added).toBeDefined();
-    expect(added!.content).toContain('[MODE: ACT]');
-    expect(added!.content).not.toContain('[MODE: PLAN]');
+    // ADR-070 §2.8: новое сообщение не добавляется — обновляется существующее.
+    expect(second.added).toEqual([]);
+    const update = second.updated.find((u) => u.type === 'mode_change');
+    expect(update).toBeDefined();
+    expect(update!.id).toBe(previousId);
+    expect(update!.appendRequired).toBe(false);
+    expect(update!.content).toContain('[MODE: ACT]');
+    expect(update!.content).not.toContain('[MODE: PLAN]');
   });
 
   it('контент mode_change содержит текст режима (getModePrompt) и план-режим', () => {
@@ -154,13 +160,16 @@ describe('state-messages', () => {
     const same = syncStateMessages(session, deps);
     expect(same.added.some((m) => m.metadata?.type === 'todos_updated')).toBe(false);
 
-    // Изменение → новое сообщение.
+    // Изменение → обновление существующего (ADR-070 §2.8), а не новое сообщение.
     session.todos = [
       { id: 't1', content: 'шаг 1', status: 'completed', priority: 'high' },
       { id: 't2', content: 'шаг 2', status: 'pending', priority: 'low' },
     ];
     const changed = syncStateMessages(session, deps);
-    expect(changed.added.some((m) => m.metadata?.type === 'todos_updated')).toBe(true);
+    expect(changed.added.some((m) => m.metadata?.type === 'todos_updated')).toBe(false);
+    const update = changed.updated.find((u) => u.type === 'todos_updated');
+    expect(update).toBeDefined();
+    expect(update!.content).toContain('шаг 2');
   });
 
   it('plan_updated добавляется при непустом плане, отсутствует при null/пустом', () => {
@@ -399,5 +408,6 @@ describe('state-messages', () => {
     const second = syncStateMessages(session, deps);
     expect(second.changed).toBe(false);
     expect(second.added).toEqual([]);
+    expect(second.updated).toEqual([]);
   });
 });

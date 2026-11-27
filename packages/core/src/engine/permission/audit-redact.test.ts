@@ -201,6 +201,51 @@ const CASES: Case[] = [
     expected: 'pnpm test',
     secrets: [],
   },
+  // Формы из текстов отказов/ошибок провайдеров: имя-секрет без `--` и без
+  // «секретной» переменной окружения (`KEY=…` прежние проходы не ловили, и
+  // значение оставалось в журнале, если не совпадало с известным `apiKey`).
+  {
+    name: 'key=<value> без секретного имени переменной',
+    input: 'provider failed: key=sk-live-XYZ123 status=400',
+    expected: `provider failed: key=${AUDIT_REDACTED} status=400`,
+    secrets: ['sk-live-XYZ123'],
+  },
+  {
+    name: 'api_key: <value> (двоеточие + подчёркивание)',
+    input: 'bad credential api_key: sk-live-ABC987',
+    expected: `bad credential api_key: ${AUDIT_REDACTED}`,
+    secrets: ['sk-live-ABC987'],
+  },
+  {
+    name: 'api-key: <value> и camelCase apiKey=',
+    input: 'api-key: k-777 apiKey=ak-888',
+    expected: `api-key: ${AUDIT_REDACTED} apiKey=${AUDIT_REDACTED}`,
+    secrets: ['k-777', 'ak-888'],
+  },
+  {
+    name: 'token= и password: — тоже секретные имена',
+    input: 'curl -X POST token=tok-555 password: pa55-666',
+    expected: `curl -X POST token=${AUDIT_REDACTED} password: ${AUDIT_REDACTED}`,
+    secrets: ['tok-555', 'pa55-666'],
+  },
+  {
+    name: 'secret <value> без разделителя',
+    input: 'invalid secret sk-live-QWE456 provided',
+    expected: `invalid secret ${AUDIT_REDACTED} provided`,
+    secrets: ['sk-live-QWE456'],
+  },
+  {
+    name: 'value в кавычках после имени-секрета',
+    input: 'env key="sk-live-QUOTED"',
+    expected: `env key=${AUDIT_REDACTED}`,
+    secrets: ['sk-live-QUOTED'],
+  },
+  {
+    name: 'имя со секретной подстрокой не в начале слова не маскируется ложно',
+    input: 'monkey=banana keystore=/tmp/x pnpm test',
+    expected: 'monkey=banana keystore=/tmp/x pnpm test',
+    secrets: [],
+  },
 ];
 
 describe('redactAuditCommand', () => {
