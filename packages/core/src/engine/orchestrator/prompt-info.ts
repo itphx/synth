@@ -205,7 +205,11 @@ export function sessionMessagesToLlm(
       // tool-результаты не осиротели. Чужому агенту добавляем текстовый
       // префикс атрибуции (при пустом content достаточно одних tool_calls).
       llmRole = MessageRole.ASSISTANT;
-      toolUse = msg.toolCalls;
+      // `index` — служебный ключ сборки стрима (номер дельты одного ответа,
+      // `providers/tool-calls.ts`); в протоколе его нет, и на провод он не
+      // уходит: часть OpenAI-совместимых провайдеров отвергает лишнее поле в
+      // `tool_calls` истории.
+      toolUse = msg.toolCalls?.map(({ index: _index, ...rest }) => rest);
       for (const tc of msg.toolCalls ?? []) {
         if (typeof tc.id === 'string') emittedToolCallIds.add(tc.id);
       }

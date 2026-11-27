@@ -791,3 +791,152 @@ describe('RemoteProvider — reasoning_effort (ADR-117)', () => {
     expect(readBody(fetchMock).reasoning_effort).toBeUndefined();
   });
 });
+
+describe('RemoteProvider — семантика usage через прокси (cacheTokensInPrompt)', () => {
+  function sse(events: unknown[]): Response {
+    return new Response(events.map((e) => `data: ${typeof e === 'string' ? e : JSON.stringify(e)}\n\n`).join(''), {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+  }
+
+  it('auto-детект: cached > prompt (вход без кэша) → вход = prompt + cached', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      usage: {
+        prompt_tokens: 50,
+        prompt_tokens_details: { cached_tokens: 7168 },
+        completion_tokens: 26,
+        total_tokens: 76,
+      },
+    })));
+
+    const resp = await makeProvider().chat([makeMessage()]);
+
+    expect(resp.usage).toMatchObject({
+      inputTokens: 7218,
+      cacheReadTokens: 7168,
+      outputTokens: 26,
+      totalTokens: 7244,
+    });
+  });
+
+  it('явный cacheTokensInPrompt:false у провайдера → та же поправка', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      usage: {
+        prompt_tokens: 50,
+        prompt_tokens_details: { cached_tokens: 7168 },
+        completion_tokens: 26,
+        total_tokens: 76,
+      },
+    })));
+
+    const provider = makeProvider();
+    provider.compatibility = { cacheTokensInPrompt: false };
+    const resp = await provider.chat([makeMessage()]);
+
+    expect(resp.usage).toMatchObject({ inputTokens: 7218, cacheReadTokens: 7168, totalTokens: 7244 });
+  });
+
+  it('Anthropic-fallback cache_read_input_tokens тоже участвует в нормализации', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 100, cache_read_input_tokens: 40, completion_tokens: 5, total_tokens: 105 },
+    })));
+
+    const resp = await makeProvider().chat([makeMessage()]);
+    expect(resp.usage).toMatchObject({ inputTokens: 100, cacheReadTokens: 40 });
+  });
+
+  it('стрим: толерантность к битому чанку — warning и продолжение', async () => {
+    const broken = '{"choices": [{"delta": {"content": "x"';
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sse([
+      { choices: [{ index: 0, delta: { content: 'ok' } }] },
+      broken,
+      { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+      '[DONE]',
+    ])));
+
+    const chunks: LLMChunk[] = [];
+    for await (const c of makeProvider().chatAsync([makeMessage()])) chunks.push(c);
+
+    expect(chunks.find((c) => c.isFinal)!.content).toBe('ok');
+    const lines = warn.mock.calls.map((args) => String(args[0]));
+    const brokenWarning = lines.find((line) => line.includes('Битый чанк стрима #2'));
+    expect(brokenWarning).toBeDefined();
+    expect(brokenWarning).toContain(`${broken.length} символов`);
+    warn.mockRestore();
+  });
+});
+
+describe('RemoteProvider — группировка tool_calls без index', () => {
+  function sse(events: unknown[]): Response {
+    return new Response(events.map((e) => `data: ${typeof e === 'string' ? e : JSON.stringify(e)}\n\n`).join(''), {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+  }
+
+  async function drainAll(provider: RemoteProvider): Promise<LLMChunk[]> {
+    const chunks: LLMChunk[] = [];
+    for await (const c of provider.chatAsync([makeMessage()])) chunks.push(c);
+    return chunks;
+  }
+
+  it('два вызова без index (разные id) → два tool_call', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sse([
+      { choices: [{ index: 0, delta: { tool_calls: [
+        { id: 'call_a', function: { name: 'read_file', arguments: '{"path":"a.ts"}' } },
+      ] } }] },
+      { choices: [{ index: 0, delta: { tool_calls: [
+        { id: 'call_b', function: { name: 'web_search', arguments: '{"query":"x"}' } },
+      ] } }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+      '[DONE]',
+    ])));
+
+    const final = (await drainAll(makeProvider())).find((c) => c.isFinal)!;
+    expect(final.toolCalls).toHaveLength(2);
+    expect(final.toolCalls!.map((tc) => tc.id)).toEqual(['call_a', 'call_b']);
+  });
+
+  it('дельты одного вызова без index/id → один вызов со склеенными аргументами', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sse([
+      { choices: [{ index: 0, delta: { tool_calls: [{ function: { name: 'read_file', arguments: '{"pa' } }] } }] },
+      { choices: [{ index: 0, delta: { tool_calls: [{ function: { arguments: 'th":"a.ts"}' } }] } }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+      '[DONE]',
+    ])));
+
+    const final = (await drainAll(makeProvider())).find((c) => c.isFinal)!;
+    expect(final.toolCalls).toHaveLength(1);
+    expect(final.toolCalls![0]!.function).toEqual({ name: 'read_file', arguments: '{"path":"a.ts"}' });
+  });
+
+  it('тело запроса истории: tool_calls без поля index', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({
+      choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      usage: {},
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await makeProvider().chat([
+      makeMessage({
+        role: 'assistant',
+        content: '',
+        toolUse: [{ index: 0, id: 'call_a', type: 'function', function: { name: 'read_file', arguments: '{}' } }],
+      }),
+      makeMessage({ role: 'tool', content: 'ok', toolCallId: 'call_a' }),
+    ]);
+
+    const body = JSON.parse(fetchMock.mock.calls[0]![1]!.body as string) as {
+      messages: Array<Record<string, unknown>>;
+    };
+    const assistant = body.messages.find((m) => m.role === 'assistant')!;
+    const calls = assistant.tool_calls as Array<Record<string, unknown>>;
+    expect(calls[0]).not.toHaveProperty('index');
+    expect(calls[0]!.id).toBe('call_a');
+  });
+});

@@ -62,7 +62,9 @@ describe('OllamaProvider — нормализация function.arguments', () =>
     expect(fn.arguments).toEqual({ category: 'research' });
     expect(fn.name).toBe('classify_conversation');
     expect(tc.id).toBe('call_1');
-    expect(tc.index).toBe(0);
+    // `index` — служебный ключ сборки стрима (`tool-calls.ts`), в протоколе его
+    // нет: на провод он не уходит (паритет с OpenAI/remote-провайдерами).
+    expect(tc).not.toHaveProperty('index');
   });
 
   it('_formatMessages: уже объект не трогается', () => {
@@ -763,5 +765,86 @@ describe('OllamaProvider — done_reason', () => {
     expect(final.content).toBe('ok');
     expect(final.finishReason).toBe('max_tokens');
     expect(final.usage).toMatchObject({ inputTokens: 12, outputTokens: 3, totalTokens: 15 });
+  });
+});
+
+describe('OllamaProvider — tool_calls истории на проводе', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /**
+   * Общий аккумулятор дельт (`providers/tool-calls.ts`) в Ollama-пути **не
+   * участвует** — это N/A, а не пропущенное покрытие: нативный `/api/chat`
+   * отдаёт `tool_calls` целыми объектами (`ollama.ts:309-325` собирает их
+   * прямым `push` без склейки строк), дельт с `index`/`id` у этого протокола
+   * нет. Поэтому ниже проверяется то, что для Ollama обязательно: форма
+   * собранных вызовов и то, что на провод (`_formatMessages`) не уходит
+   * служебный `index`.
+   */
+  it('в теле запроса tool_calls нет поля index', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ message: { content: 'ok' } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new OllamaProvider(baseParams);
+    await provider.chat([
+      makeMessage({
+        content: '',
+        toolUse: [
+          // `index` приходит из сборки стрима OpenAI-совместимого ответа
+          // (`tool-calls.ts`): в истории он может лежать, на провод — нет.
+          { index: 0, id: 'call_a', type: 'function', function: { name: 'read_file', arguments: '{}' } },
+        ],
+      }),
+      makeMessage({ role: 'tool', content: 'ok', toolCallId: 'call_a' }),
+    ]);
+
+    const body = JSON.parse(fetchMock.mock.calls[0]![1]!.body as string) as {
+      messages: Array<Record<string, unknown>>;
+    };
+    const assistant = body.messages.find((m) => m.role === 'assistant')!;
+    const calls = assistant.tool_calls as Array<Record<string, unknown>>;
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).not.toHaveProperty('index');
+    expect(calls[0]!.id).toBe('call_a');
+    expect(calls[0]!.function).toEqual({ name: 'read_file', arguments: {} });
+  });
+
+  it('два вызова в ответе → два tool_call в теле запроса, без index', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ message: { content: 'ok' } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    // История после хода с двумя инструментами: `index` мог прийти из сборки
+    // OpenAI-совместимого стрима, на провод его быть не должно, а сами вызовы
+    // не должны схлопнуться в один.
+    await new OllamaProvider(baseParams).chat([
+      makeMessage({
+        content: '',
+        toolUse: [
+          { index: 0, id: 'call_a', type: 'function', function: { name: 'read_file', arguments: '{"path":"a.ts"}' } },
+          { index: 1, id: 'call_b', type: 'function', function: { name: 'web_search', arguments: '{"query":"x"}' } },
+        ],
+      }),
+      makeMessage({ role: 'tool', content: 'a', toolCallId: 'call_a' }),
+      makeMessage({ role: 'tool', content: 'b', toolCallId: 'call_b' }),
+    ]);
+
+    const body = JSON.parse(fetchMock.mock.calls[0]![1]!.body as string) as {
+      messages: Array<Record<string, unknown>>;
+    };
+    const assistant = body.messages.find((m) => m.role === 'assistant')!;
+    const calls = assistant.tool_calls as Array<Record<string, unknown>>;
+    expect(calls).toHaveLength(2);
+    expect(calls.map((c) => c.id)).toEqual(['call_a', 'call_b']);
+    for (const call of calls) expect(call).not.toHaveProperty('index');
+    // Аргументы-строки уходят объектами — иначе Ollama отвечает 400.
+    expect(calls[0]!.function).toEqual({ name: 'read_file', arguments: { path: 'a.ts' } });
+    expect(calls[1]!.function).toEqual({ name: 'web_search', arguments: { query: 'x' } });
   });
 });

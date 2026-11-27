@@ -61,7 +61,9 @@ describe('OpenAIProvider — нормализация function.arguments и reas
     expect(fn.arguments).toBe('{"command":"pwd"}');
     expect(fn.name).toBe('execute_shell');
     expect(firstToolCall(formatted).id).toBe('call_1');
-    expect(firstToolCall(formatted).index).toBe(0);
+    // `index` — служебный ключ сборки стрима (`tool-calls.ts`), в протоколе его
+    // нет: на провод он не уходит (часть провайдеров отвергает лишнее поле).
+    expect(firstToolCall(formatted)).not.toHaveProperty('index');
   });
 
   it('_formatMessages: arguments-строка не трогается', () => {
@@ -1474,5 +1476,300 @@ describe('OpenAIProvider — finish_reason и reasoning_tokens', () => {
     const resp = await new OpenAIProvider(plainParams).chat([makeMessage()]);
     expect(resp.finishReason).toBe('max_tokens');
     expect(resp.usage).toMatchObject({ outputTokens: 100, reasoningTokens: 90 });
+  });
+});
+
+describe('OpenAIProvider — семантика usage: cacheTokensInPrompt (cloud.ru)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** Ответ cloud.ru: `prompt_tokens` — только некэшированная часть. */
+  const cloudRuUsage = {
+    prompt_tokens: 50,
+    prompt_tokens_details: { cached_tokens: 7168 },
+    completion_tokens: 26,
+    total_tokens: 76,
+  };
+
+  function jsonWithUsage(usage: Record<string, unknown>): Response {
+    return new Response(JSON.stringify({
+      choices: [{ index: 0, message: { content: 'ok' }, finish_reason: 'stop' }],
+      usage,
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }
+
+  it('OpenAI-семантика по умолчанию: prompt_tokens включает кэш', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonWithUsage({
+      prompt_tokens: 7218,
+      prompt_tokens_details: { cached_tokens: 7168 },
+      completion_tokens: 26,
+      total_tokens: 7244,
+    })));
+
+    const resp = await new OpenAIProvider(plainParams).chat([makeMessage()]);
+    expect(resp.usage).toMatchObject({
+      inputTokens: 7218,
+      cacheReadTokens: 7168,
+      outputTokens: 26,
+      totalTokens: 7244,
+    });
+  });
+
+  it('cacheTokensInPrompt:false — вход = prompt_tokens + cached_tokens', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonWithUsage(cloudRuUsage)));
+
+    const resp = await new OpenAIProvider({
+      ...plainParams,
+      compatibility: { cacheTokensInPrompt: false },
+    }).chat([makeMessage()]);
+
+    expect(resp.usage).toMatchObject({
+      inputTokens: 7218,
+      cacheReadTokens: 7168,
+      outputTokens: 26,
+      // Провайдер занизил итог (76) — поднимаем до входа + выхода.
+      totalTokens: 7244,
+    });
+  });
+
+  it('cacheTokensInPrompt:true — при cached > prompt кэш клампится входом', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonWithUsage(cloudRuUsage)));
+
+    const resp = await new OpenAIProvider({
+      ...plainParams,
+      compatibility: { cacheTokensInPrompt: true },
+    }).chat([makeMessage()]);
+
+    expect(resp.usage).toMatchObject({ inputTokens: 50, cacheReadTokens: 50 });
+  });
+
+  it('авто-детект без конфига: cached > prompt → провайдер отдаёт вход без кэша', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonWithUsage(cloudRuUsage)));
+
+    // Флаг не задан вовсе — уже настроенные инстансы исправляются сами.
+    const resp = await new OpenAIProvider(plainParams).chat([makeMessage()]);
+
+    expect(resp.usage).toMatchObject({
+      inputTokens: 7218,
+      cacheReadTokens: 7168,
+      totalTokens: 7244,
+    });
+    // Инвариант ADR-070 §2.3: nonCached + cacheRead = input.
+    const usage = resp.usage;
+    expect(usage.inputTokens - (usage.cacheReadTokens ?? 0)).toBe(50);
+  });
+
+  it('chatAsync: cloud.ru usage в финальном чанке нормализуется так же', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response([
+      JSON.stringify({ choices: [{ index: 0, delta: { content: 'ok' } }] }),
+      JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: cloudRuUsage }),
+      '[DONE]',
+    ].map((e) => `data: ${e}\n\n`).join(''), {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    })));
+
+    const chunks: LLMChunk[] = [];
+    for await (const c of new OpenAIProvider(plainParams).chatAsync([makeMessage()])) chunks.push(c);
+
+    expect(chunks.find((c) => c.isFinal)!.usage).toMatchObject({
+      inputTokens: 7218,
+      cacheReadTokens: 7168,
+      totalTokens: 7244,
+    });
+  });
+});
+
+describe('OpenAIProvider — окно контекста из каталога: max_model_len', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function catalogResponse(data: unknown[]): Response {
+    return new Response(JSON.stringify({ data }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
+  it('context_length отсутствует → окно из max_model_len (cloud.ru)', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(catalogResponse([{
+      id: 'GigaChat/GigaChat-4-708B-A41',
+      max_model_len: 1_000_000,
+      max_output_tokens: 8192,
+      metadata: { input_modalities: ['text'] },
+    }])));
+
+    const models = await new OpenAIProvider(baseParams).listModelsDetailed();
+
+    expect(models[0]).toMatchObject({
+      id: 'GigaChat/GigaChat-4-708B-A41',
+      contextWindow: 1_000_000,
+      maxOutputTokens: 8192,
+    });
+  });
+
+  it('context_length приоритетнее max_model_len', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(catalogResponse([{
+      id: 'model-x',
+      context_length: 128_000,
+      max_model_len: 32_768,
+    }])));
+
+    const models = await new OpenAIProvider(baseParams).listModelsDetailed();
+    expect(models[0]!.contextWindow).toBe(128_000);
+  });
+
+  it('оба поля отсутствуют → окно не задаётся (действует справочник)', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(catalogResponse([{ id: 'plain-model' }])));
+
+    const models = await new OpenAIProvider(baseParams).listModelsDetailed();
+    expect(models[0]).not.toHaveProperty('contextWindow');
+    expect(models[0]).not.toHaveProperty('maxOutputTokens');
+  });
+});
+
+describe('OpenAIProvider — устойчивость стрима tool_calls', () => {
+  function sse(events: unknown[]): Response {
+    return new Response(events.map((e) => `data: ${typeof e === 'string' ? e : JSON.stringify(e)}\n\n`).join(''), {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+  }
+
+  async function drainAll(provider: OpenAIProvider): Promise<LLMChunk[]> {
+    const chunks: LLMChunk[] = [];
+    for await (const c of provider.chatAsync([makeMessage()])) chunks.push(c);
+    return chunks;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('два вызова без index (разные id) → два tool_call, аргументы не склеены', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sse([
+      { choices: [{ index: 0, delta: { tool_calls: [
+        { id: 'call_a', type: 'function', function: { name: 'read_file', arguments: '{"path":"a.ts"}' } },
+      ] } }] },
+      { choices: [{ index: 0, delta: { tool_calls: [
+        { id: 'call_b', type: 'function', function: { name: 'web_search', arguments: '{"query":"x"}' } },
+      ] } }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+      '[DONE]',
+    ])));
+
+    const final = (await drainAll(new OpenAIProvider(plainParams))).find((c) => c.isFinal)!;
+
+    expect(final.toolCalls).toHaveLength(2);
+    expect(final.toolCalls!.map((tc) => tc.id)).toEqual(['call_a', 'call_b']);
+    expect(final.toolCalls![0]!.function).toEqual({ name: 'read_file', arguments: '{"path":"a.ts"}' });
+    expect(final.toolCalls![1]!.function).toEqual({ name: 'web_search', arguments: '{"query":"x"}' });
+  });
+
+  it('дельты одного вызова без index/id → один вызов со склеенными аргументами', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sse([
+      { choices: [{ index: 0, delta: { tool_calls: [
+        { function: { name: 'read_file', arguments: '{"pa' } },
+      ] } }] },
+      { choices: [{ index: 0, delta: { tool_calls: [{ function: { arguments: 'th":"a.ts"}' } }] } }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+      '[DONE]',
+    ])));
+
+    const final = (await drainAll(new OpenAIProvider(plainParams))).find((c) => c.isFinal)!;
+
+    expect(final.toolCalls).toHaveLength(1);
+    expect(final.toolCalls![0]!.function).toEqual({ name: 'read_file', arguments: '{"path":"a.ts"}' });
+    expect(final.toolCalls![0]!.id).toBeUndefined();
+  });
+
+  it('вызов без index/id после закрытого вызова с index → отдельный вызов (не смешиваются)', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sse([
+      { choices: [{ index: 0, delta: { tool_calls: [
+        { index: 0, id: 'call_a', function: { name: 'read_file', arguments: '{"path":"a.ts"}' } },
+      ] } }] },
+      { choices: [{ index: 0, delta: { tool_calls: [
+        { id: 'call_b', function: { name: 'web_search', arguments: '{"query":"y"}' } },
+      ] } }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+      '[DONE]',
+    ])));
+
+    const final = (await drainAll(new OpenAIProvider(plainParams))).find((c) => c.isFinal)!;
+
+    expect(final.toolCalls).toHaveLength(2);
+    expect(final.toolCalls![0]!.function).toEqual({ name: 'read_file', arguments: '{"path":"a.ts"}' });
+    expect(final.toolCalls![1]!.function).toEqual({ name: 'web_search', arguments: '{"query":"y"}' });
+  });
+
+  it('несколько вызовов с index в одном чанке (cloud.ru) группируются как раньше', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sse([
+      { choices: [{ index: 0, delta: { tool_calls: [
+        { index: 0, id: 'call_a', function: { name: 'read_file', arguments: '{"path":"a.ts"}' } },
+        { index: 1, id: 'call_b', function: { name: 'web_search', arguments: '{"query":"z"}' } },
+      ] } }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+      '[DONE]',
+    ])));
+
+    const final = (await drainAll(new OpenAIProvider(plainParams))).find((c) => c.isFinal)!;
+
+    expect(final.toolCalls).toHaveLength(2);
+    expect(final.toolCalls!.map((tc) => tc.id)).toEqual(['call_a', 'call_b']);
+  });
+
+  it('битый JSON-чанк → warning с номером и длиной, стрим не рвётся', async () => {
+    const broken = '{"choices": [{"index": 0, "delta": {"content": "x"';
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sse([
+      { choices: [{ index: 0, delta: { content: 'ok' } }] },
+      broken,
+      { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+      '[DONE]',
+    ])));
+
+    const final = (await drainAll(new OpenAIProvider(plainParams))).find((c) => c.isFinal)!;
+    expect(final.content).toBe('ok');
+
+    const messages = warn.mock.calls.map((args) => String(args[0]));
+    const brokenWarning = messages.find((line) => line.includes('Битый чанк стрима #2'));
+    expect(brokenWarning).toBeDefined();
+    expect(brokenWarning).toContain(`${broken.length} символов`);
+    // Содержимое аргументов/текста в лог не попадает.
+    expect(brokenWarning).not.toContain('"delta"');
+  });
+
+  it('в теле запроса tool_calls истории нет поля index', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      choices: [{ index: 0, message: { content: 'ok' }, finish_reason: 'stop' }],
+      usage: {},
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new OpenAIProvider(plainParams);
+    await provider.chat([
+      makeMessage({
+        role: 'assistant',
+        content: '',
+        toolUse: [
+          { index: 0, id: 'call_a', type: 'function', function: { name: 'read_file', arguments: '{}' } },
+        ],
+      }),
+      makeMessage({ role: 'tool', content: 'ok', toolCallId: 'call_a' }),
+    ]);
+
+    const body = JSON.parse(fetchMock.mock.calls[0]![1]!.body as string) as {
+      messages: Array<Record<string, unknown>>;
+    };
+    const assistant = body.messages.find((m) => m.role === 'assistant')!;
+    const calls = assistant.tool_calls as Array<Record<string, unknown>>;
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).not.toHaveProperty('index');
+    expect(calls[0]!.id).toBe('call_a');
+    expect(calls[0]!.function).toEqual({ name: 'read_file', arguments: '{}' });
   });
 });

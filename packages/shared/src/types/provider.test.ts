@@ -27,6 +27,33 @@ describe('resolveModelCompatibility — порядок «модель → про
     });
   });
 
+  it('cacheTokensInPrompt не дефолтится: «не задано» остаётся undefined (авто-детект)', () => {
+    // Резолвер не подставляет `true`: объект резолва уходит в конфиг
+    // провайдера, и подставленный дефолт отключил бы авто-детект семантики
+    // `usage.prompt_tokens` (`normalizePromptUsage`). Дефолт применяется там
+    // же, где вычисляется, — в `providers/usage.ts`.
+    expect(resolveModelCompatibility().cacheTokensInPrompt).toBeUndefined();
+    expect(resolveModelCompatibility(undefined, { cacheFormat: 'anthropic' }).cacheTokensInPrompt)
+      .toBeUndefined();
+    expect(
+      resolveModelCompatibility(undefined, undefined, { cacheTokensInPrompt: undefined })
+        .cacheTokensInPrompt,
+    ).toBeUndefined();
+  });
+
+  it('cacheTokensInPrompt: явное значение модели/провайдера/эвристики сохраняется', () => {
+    expect(resolveModelCompatibility(undefined, { cacheTokensInPrompt: false }).cacheTokensInPrompt).toBe(false);
+    expect(resolveModelCompatibility({ cacheTokensInPrompt: false }).cacheTokensInPrompt).toBe(false);
+    // Модель перекрывает провайдера.
+    expect(
+      resolveModelCompatibility({ cacheTokensInPrompt: false }, { cacheTokensInPrompt: true })
+        .cacheTokensInPrompt,
+    ).toBe(true);
+    expect(
+      resolveModelCompatibility(undefined, undefined, { cacheTokensInPrompt: true }).cacheTokensInPrompt,
+    ).toBe(true);
+  });
+
   it('явное значение модели перекрывает провайдера, провайдер — эвристику', () => {
     const providerCompat: ModelCompatibility = {
       reasoningField: 'reasoning',
@@ -199,6 +226,20 @@ describe('parseModelCompatibilityInput — API-контракт', () => {
     expect(parseModelCompatibilityInput({ reasoningField: '' }).ok).toBe(false);
     expect(parseModelCompatibilityInput([]).ok).toBe(false);
     expect(parseModelCompatibilityInput('x').ok).toBe(false);
+  });
+
+  it('cacheTokensInPrompt: boolean принимается, иное — ошибка', () => {
+    expect(parseModelCompatibilityInput({ cacheTokensInPrompt: false })).toEqual({
+      ok: true,
+      value: { cacheTokensInPrompt: false },
+    });
+    expect(parseModelCompatibilityInput({ cacheTokensInPrompt: true })).toEqual({
+      ok: true,
+      value: { cacheTokensInPrompt: true },
+    });
+    for (const bad of ['no', 0, null, {}]) {
+      expect(parseModelCompatibilityInput({ cacheTokensInPrompt: bad }).ok).toBe(false);
+    }
   });
 
   it('cacheFormat: принимаются только anthropic/alibaba', () => {

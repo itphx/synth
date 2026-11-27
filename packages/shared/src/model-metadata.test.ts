@@ -61,4 +61,32 @@ describe('lookupContextWindow', () => {
   it('KNOWN_MODEL_WINDOWS содержит хотя бы 50 записей', () => {
     expect(Object.keys(KNOWN_MODEL_WINDOWS).length).toBeGreaterThanOrEqual(50);
   });
+
+  describe('namespaced-id (вендор в префиксе и в имени модели)', () => {
+    it('вендорный префикс + известная модель находится по суффиксу', () => {
+      // Прежняя логика брала только сегмент после последнего `/` — для
+      // `GigaChat/deepseek-v3` он совпал бы, а для двойного префикса нет.
+      expect(lookupContextWindow('GigaChat/deepseek-v3')).toEqual({ window: 128_000, source: 'reference' });
+      expect(lookupContextWindow('vendor/sub/claude-3-5-sonnet-latest')).toEqual({
+        window: 200_000,
+        source: 'reference',
+      });
+    });
+
+    it('вендор повторён в имени модели → промах справочника даёт unknown', () => {
+      // `GigaChat/GigaChat-4-708B-A41` в справочнике нет ни целиком, ни по
+      // суффиксу `gigachat-4-708b-a41` — окно должно прийти из каталога
+      // провайдера (`max_model_len`), а не подменяться дефолтом справочника.
+      expect(lookupContextWindow('GigaChat/GigaChat-4-708B-A41')).toEqual({ window: 0, source: 'unknown' });
+    });
+
+    it('суффикс известной модели в namespaced-id разрешается (регистр не важен)', () => {
+      expect(lookupContextWindow('GigaChat/GPT-4O')).toEqual({ window: 128_000, source: 'reference' });
+    });
+
+    it('пустой id → unknown (без исключений)', () => {
+      expect(lookupContextWindow('')).toEqual({ window: 0, source: 'unknown' });
+      expect(lookupContextWindow('/')).toEqual({ window: 0, source: 'unknown' });
+    });
+  });
 });

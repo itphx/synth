@@ -193,6 +193,31 @@ export function CompatibilityFields({ draft, onChange, saved = false }: Compatib
           </SelectField>
 
           <SelectField
+            label={t('admin.compatibility.cacheTokensInPrompt')}
+            tooltip={t('admin.compatibility.cacheTokensInPromptHint')}
+            value={draft.cacheTokensInPrompt}
+            onValueChange={(value) => update({ cacheTokensInPrompt: value as CompatibilityTristate })}
+            ariaLabel={t('admin.compatibility.cacheTokensInPrompt')}
+            triggerTestId="compatibility-cache-tokens-in-prompt"
+            // «Авто» здесь — не «Да», а **авто-детект семантики по ответу**
+            // (`cached_tokens > prompt_tokens` — провайдер отдаёт вход без кэша);
+            // подпись «Авто (Да)» читалась бы как «явно включено».
+            items={tristateItems.map((item) => ({
+              ...item,
+              label: item.value === '' ? t('admin.compatibility.cacheTokensInPromptAuto') : item.label,
+            }))}
+          >
+            <SelectContent>
+              <SelectItem value="">{t('admin.compatibility.cacheTokensInPromptAuto')}</SelectItem>
+              {tristateItems
+                .filter((item) => item.value !== '')
+                .map((item) => (
+                  <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
+                ))}
+            </SelectContent>
+          </SelectField>
+
+          <SelectField
             label={t('admin.compatibility.requireAssistantAfterTool')}
             tooltip={t('admin.compatibility.requireAssistantAfterToolHint')}
             value={draft.requireAssistantAfterTool}

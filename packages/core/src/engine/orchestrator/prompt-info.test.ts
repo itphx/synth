@@ -159,6 +159,27 @@ describe('sessionMessagesToLlm — фильтрация и инвариант to
     expect(llm[2]).toMatchObject({ role: MessageRole.TOOL, toolCallId: 'call_1', content: 'результат' });
   });
 
+  it('внутренний index tool_calls не попадает в историю LLM (служебный ключ сборки стрима)', () => {
+    const messages = [
+      msg({ role: MessageRole.USER, content: 'задача', author: 'user' }),
+      msg({
+        role: MessageRole.ASSISTANT,
+        content: '',
+        agentRole: 'fixer',
+        toolCalls: [
+          { index: 0, id: 'call_1', type: 'function', function: { name: 'read_file', arguments: '{}' } },
+        ],
+      }),
+      msg({ role: MessageRole.TOOL, content: 'результат', toolCallId: 'call_1', agentRole: 'fixer' }),
+    ];
+
+    const llm = sessionMessagesToLlm(messages, 'fixer', 'user');
+    const toolUse = llm[1]!.toolUse!;
+    expect(toolUse).toHaveLength(1);
+    expect(toolUse[0]).not.toHaveProperty('index');
+    expect(toolUse[0]).toMatchObject({ id: 'call_1', type: 'function' });
+  });
+
   it('осиротевший tool (нет вызова выше) уходит user-текстом с атрибуцией', () => {
     const messages = [
       msg({ role: MessageRole.USER, content: 'задача', author: 'user' }),

@@ -20,7 +20,8 @@ import { info, warning } from '../logger.js';
 import type { DebugCollector } from '../debug.js';
 import { ContextLengthExceededError, ProviderError, RateLimitError } from './exceptions.js';
 import { sanitizeProviderErrorBody } from './error-body.js';
-import { parseUsageCost } from './usage.js';
+import { normalizePromptUsage, parseUsageCost } from './usage.js';
+import { accumulateToolCalls, createToolCallsAccumulator } from './tool-calls.js';
 // ADR-099: запросы провайдера — через единый транспорт доверия TLS/CA.
 import { egressFetch } from '../security/tls.js';
 
@@ -304,7 +305,10 @@ export class OpenAIProvider extends BaseProvider {
     let accumulatedContent = '';
     let accumulatedReasoning = '';
     let accumulatedUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
-    const accumulatedToolCalls: Record<string, unknown>[] = [];
+    // Группировка дельт `tool_calls`: `index` → `id` → продолжение текущего
+    // вызова. Раньше искали только по `index`, и без него все вызовы
+    // схлопывались в один (см. `tool-calls.ts`).
+    const toolCalls = createToolCallsAccumulator();
     // ADR-117: `finish_reason` — признак корректного завершения стрима.
     // Провайдер, закрывший соединение без него, отдал недописанный ответ;
     // ловим это после чтения (дефолт — ошибка, `requireFinishReason: false` —
@@ -374,6 +378,8 @@ export class OpenAIProvider extends BaseProvider {
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
+      // Номер разобранного чанка — для диагностики битых строк (без содержимого).
+      let chunkSeq = 0;
 
       try {
         while (true) {
@@ -396,6 +402,7 @@ export class OpenAIProvider extends BaseProvider {
             const dataStr = trimmed.slice(5).trim();
             if (dataStr === '[DONE]') break;
 
+            chunkSeq += 1;
             try {
               const chunkData = JSON.parse(dataStr) as Record<string, unknown>;
               debugCollector?.captureRawModelResponse(dataStr);
@@ -454,7 +461,7 @@ export class OpenAIProvider extends BaseProvider {
                     content: delta.content,
                     isFinal: false,
                     usage: accumulatedUsage,
-                    toolCalls: accumulatedToolCalls.length ? accumulatedToolCalls : undefined,
+                    toolCalls: toolCalls.calls.length ? toolCalls.calls : undefined,
                     reasoning: accumulatedReasoning || undefined,
                   };
                 }
@@ -464,28 +471,7 @@ export class OpenAIProvider extends BaseProvider {
                     firstChunkReceived = true;
                     clearTimeout(timer);
                   }
-                  for (const tc of delta.tool_calls as Array<Record<string, unknown>>) {
-                    const tcIndex = tc.index as number;
-                    const func = tc.function as Record<string, unknown> | undefined;
-                    const existing = accumulatedToolCalls.find(
-                      (t) => (t.index as number) === tcIndex,
-                    );
-                    if (existing) {
-                      const ef = existing.function as Record<string, unknown>;
-                      if (func?.name) ef.name = func.name;
-                      ef.arguments = String(ef.arguments || '') + String(func?.arguments || '');
-                    } else {
-                      accumulatedToolCalls.push({
-                        index: tcIndex,
-                        id: tc.id,
-                        type: 'function',
-                        function: {
-                          name: func?.name || '',
-                          arguments: func?.arguments || '',
-                        },
-                      });
-                    }
-                  }
+                  accumulateToolCalls(toolCalls, delta.tool_calls);
                 }
               }
 
@@ -493,6 +479,14 @@ export class OpenAIProvider extends BaseProvider {
                 accumulatedUsage = this._parseUsage(chunkData.usage as Record<string, unknown>);
               }
             } catch {
+              // Битый чанк не роняет стрим, но и не исчезает молча: без следа в
+              // логе потерянный вызов/аргументы выглядели бы как «модель ничего
+              // не прислала». Содержимое (аргументы/текст) в лог не пишем —
+              // только номер чанка и длину строки.
+              warning(
+                'OPENAI',
+                `Битый чанк стрима #${chunkSeq}: не разобран JSON (${dataStr.length} символов) — пропущен`,
+              );
               continue;
             }
           }
@@ -537,7 +531,7 @@ export class OpenAIProvider extends BaseProvider {
         //    ушёл в размышления, повтор не поможет (диагностика — на уровне
         //    цикла: `session.output_limit`/`task.output_limit`).
         const emptyCompletion = accumulatedContent.trim() === ''
-          && accumulatedToolCalls.length === 0
+          && toolCalls.calls.length === 0
           && accumulatedReasoning.trim() === ''
           && (accumulatedUsage.reasoningTokens ?? 0) === 0;
         if (emptyCompletion) {
@@ -552,7 +546,7 @@ export class OpenAIProvider extends BaseProvider {
           usage: accumulatedUsage,
           model: this.model,
           finish_reason: finishReasonValue ?? null,
-          tool_calls: accumulatedToolCalls.length ? accumulatedToolCalls : undefined,
+          tool_calls: toolCalls.calls.length ? toolCalls.calls : undefined,
         });
 
         const finalContent = accumulatedContent || '';
@@ -560,7 +554,7 @@ export class OpenAIProvider extends BaseProvider {
           content: finalContent,
           isFinal: true,
           usage: accumulatedUsage,
-          toolCalls: accumulatedToolCalls.length ? accumulatedToolCalls : undefined,
+          toolCalls: toolCalls.calls.length ? toolCalls.calls : undefined,
           reasoning: accumulatedReasoning || undefined,
           model: this.model,
           finishReason: finishReasonValue,
@@ -594,6 +588,16 @@ export class OpenAIProvider extends BaseProvider {
     return `${baseUrl}/models`;
   }
 
+  /**
+   * Разбор записи каталога моделей.
+   *
+   * Окно контекста берётся из `context_length` (RouterAI/OpenRouter), а если
+   * его нет — из `max_model_len` (vLLM-совместимые каталоги). Живой замер
+   * 2026-11-27: cloud.ru Foundation Models отдаёт `max_model_len`
+   * (`GigaChat/GigaChat-4-708B-A41` → 1 000 000), а `context_length` — нет, и
+   * окно проваливалось в справочник/дефолт. `max_output_tokens` — лимит вывода,
+   * если каталог его сообщает.
+   */
   private _parseModel(raw: Record<string, unknown>): DetailedModelInfo {
     const id = typeof raw.id === 'string' ? raw.id : String(raw.id ?? '');
     const result: DetailedModelInfo = { id };
@@ -601,8 +605,14 @@ export class OpenAIProvider extends BaseProvider {
 
     if (typeof raw.name === 'string' && raw.name) result.name = raw.name;
 
-    const contextWindow = toNonNegativeNumber(raw.context_length);
+    const contextWindow = toNonNegativeNumber(raw.context_length)
+      ?? toNonNegativeNumber(raw.max_model_len);
     if (contextWindow !== undefined && contextWindow > 0) result.contextWindow = contextWindow;
+
+    const maxOutputTokens = toNonNegativeNumber(raw.max_output_tokens);
+    if (maxOutputTokens !== undefined && maxOutputTokens > 0) {
+      result.maxOutputTokens = maxOutputTokens;
+    }
 
     // ADR-115: модальности входа из каталога провайдера.
     const modalities = parseArchitectureModalities(
@@ -690,7 +700,12 @@ export class OpenAIProvider extends BaseProvider {
         // API (DeepSeek через open-webui) требуют строку и возвращают 400
         // «invalid type: map, expected a string» на объекте. Строку не трогаем,
         // невалидное/undefined оставляем как есть — запрос не роняем.
-        entry.tool_calls = msg.toolUse.map((tc) => {
+        //
+        // `index` — служебный ключ сборки стрима (`tool-calls.ts`), в протоколе
+        // его нет: на провод он не уходит (часть провайдеров отвергает лишнее
+        // поле в `tool_calls` истории).
+        entry.tool_calls = msg.toolUse.map((raw) => {
+          const { index: _index, ...tc } = raw;
           const fn = tc.function as Record<string, unknown> | undefined;
           if (!fn || typeof fn.arguments !== 'object' || fn.arguments === null) return tc;
           try {
@@ -880,10 +895,14 @@ export class OpenAIProvider extends BaseProvider {
   }
 
   /**
-   * ADR-070 §2.3: нормализация OpenAI usage. `prompt_tokens` уже включает
-   * кэшированные токены; `prompt_tokens_details.cached_tokens` → cacheRead,
-   * `nonCached = prompt_tokens − cached_tokens` вычисляется потребителем.
-   * Явных cache write у OpenAI нет — 0.
+   * ADR-070 §2.3: нормализация OpenAI usage.
+   *
+   * Семантика `prompt_tokens` у провайдеров разная: OpenAI-совместимые шлюзы
+   * (по умолчанию) отдают **весь** вход и кэш отдельным полем
+   * `prompt_tokens_details.cached_tokens`; cloud.ru Foundation Models — только
+   * некэшированную часть (`{prompt_tokens: 50, cached_tokens: 7168}`) — см.
+   * `compatibility.cacheTokensInPrompt` и `normalizePromptUsage`. Явных
+   * cache write у OpenAI нет — 0.
    */
   private _parseUsage(usage?: Record<string, unknown>): TokenUsage {
     if (!usage) {
@@ -892,11 +911,20 @@ export class OpenAIProvider extends BaseProvider {
     const completionDetails = usage.completion_tokens_details as Record<string, number> | undefined;
     const promptDetails = usage.prompt_tokens_details as Record<string, number> | undefined;
     const cost = parseUsageCost(usage);
-    return {
-      inputTokens: (usage.prompt_tokens as number) || 0,
+    const normalized = normalizePromptUsage({
+      promptTokens: (usage.prompt_tokens as number) || 0,
+      cachedTokens: promptDetails?.cached_tokens || 0,
       outputTokens: (usage.completion_tokens as number) || 0,
       totalTokens: (usage.total_tokens as number) || 0,
-      cacheReadTokens: promptDetails?.cached_tokens || 0,
+      // Явное значение — из конфига модели/провайдера; `undefined` — авто-детект
+      // по самому ответу (`cached_tokens > prompt_tokens`).
+      cacheTokensInPrompt: this.compatibility?.cacheTokensInPrompt,
+    });
+    return {
+      inputTokens: normalized.inputTokens,
+      outputTokens: normalized.outputTokens,
+      totalTokens: normalized.totalTokens,
+      cacheReadTokens: normalized.cacheReadTokens,
       cacheWriteTokens: 0,
       reasoningTokens: completionDetails?.reasoning_tokens || 0,
       ...(cost ? { cost } : {}),

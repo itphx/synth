@@ -643,7 +643,13 @@ export class OllamaProvider extends BaseProvider {
       if (msg.toolUse) {
         // Старые сессии хранят arguments строкой — приводим к объекту
         // перед отправкой, иначе Ollama вернёт 400.
-        entry.tool_calls = msg.toolUse.map((tc) => {
+        //
+        // `index` — служебный ключ сборки стрима (`tool-calls.ts`), в протоколе
+        // его нет: на провод он не уходит (паритет с `OpenAIProvider`/
+        // `RemoteProvider` — часть провайдеров/прокси отвергает лишнее поле в
+        // `tool_calls` истории).
+        entry.tool_calls = msg.toolUse.map((raw) => {
+          const { index: _index, ...tc } = raw;
           const fn = tc.function as Record<string, unknown> | undefined;
           if (!fn || typeof fn.arguments === 'undefined') return tc;
           return {

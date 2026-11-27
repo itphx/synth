@@ -7,6 +7,10 @@ import type { Currency, TokenUsage } from '@itphx/synth-shared';
  * Cache hit rate — доля кэшированных входных токенов:
  * `cacheReadTokens / inputTokens`. При `inputTokens === 0` (нет входных
  * токенов) возвращает 0, а не NaN/Infinity.
+ *
+ * Результат ограничен диапазоном 0..1: кэш — часть входа, и доля больше 100%
+ * означает, что `usage` провайдера понят неверно (см. `normalizePromptUsage`),
+ * а не «очень хороший кэш» — в UI такой процент выглядел бы поломкой.
  */
 export function computeCacheHitRate(
   cacheReadTokens: number | undefined,
@@ -14,7 +18,76 @@ export function computeCacheHitRate(
 ): number {
   const input = inputTokens || 0;
   if (input <= 0) return 0;
-  return (cacheReadTokens || 0) / input;
+  const rate = (cacheReadTokens || 0) / input;
+  if (!Number.isFinite(rate) || rate <= 0) return 0;
+  return Math.min(rate, 1);
+}
+
+/** Сырые токенные поля `usage` провайдера, нужные для нормализации входа. */
+export interface PromptUsageInput {
+  /** `usage.prompt_tokens` как пришло от провайдера. */
+  promptTokens: number;
+  /** `usage.prompt_tokens_details.cached_tokens` (0 — кэша не было). */
+  cachedTokens: number;
+  /** `usage.completion_tokens`. */
+  outputTokens: number;
+  /** `usage.total_tokens` как пришло от провайдера (может быть занижено). */
+  totalTokens: number;
+  /**
+   * Семантика `prompt_tokens` (`ModelCompatibility.cacheTokensInPrompt`).
+   * `undefined` — авто-детект по самому ответу.
+   */
+  cacheTokensInPrompt?: boolean;
+}
+
+/** Нормализованный вход и итог `usage` (инварианты ADR-070 §2.3). */
+export interface NormalizedPromptUsage {
+  /** Полный вход: кэш + некэшированная часть. */
+  inputTokens: number;
+  outputTokens: number;
+  /** `totalTokens >= inputTokens + outputTokens` (провайдер мог занизить итог). */
+  totalTokens: number;
+  /** Кэшированная часть входа, не больше самого входа. */
+  cacheReadTokens: number;
+}
+
+/**
+ * ADR-070 §2.3: нормализация `usage` провайдера к инварианту
+ * `nonCached + cacheRead + cacheWrite = input`.
+ *
+ * Семантика `prompt_tokens` у провайдеров разная:
+ *
+ *  - OpenAI (и большинство шлюзов): `prompt_tokens` — **весь** вход, кэш — его
+ *    часть (`prompt_tokens_details.cached_tokens`);
+ *  - cloud.ru Foundation Models (живой замер 2026-11-27): `prompt_tokens` —
+ *    **только некэшированная** часть (`{prompt_tokens: 50, cached_tokens: 7168}`).
+ *
+ * Порядок выбора: явный флаг `cacheTokensInPrompt` → авто-детект по ответу
+ * (`cached_tokens > prompt_tokens` возможно только во второй семантике) →
+ * OpenAI-семантика. Авто-детект важен без конфига: он сам исправляет уже
+ * настроенные инстансы, где флаг никто не ставил.
+ *
+ * Клампы (страховка от кривых ответов): `cacheReadTokens` не больше входа
+ * (иначе hit-rate > 100%), `totalTokens` не меньше `input + output` (провайдер
+ * мог прислать только видимую часть).
+ */
+export function normalizePromptUsage(input: PromptUsageInput): NormalizedPromptUsage {
+  const promptTokens = toTokenCount(input.promptTokens);
+  const cachedTokens = toTokenCount(input.cachedTokens);
+  const outputTokens = toTokenCount(input.outputTokens);
+  const rawTotal = toTokenCount(input.totalTokens);
+
+  const cacheInPrompt = input.cacheTokensInPrompt ?? cachedTokens <= promptTokens;
+  const inputTokens = cacheInPrompt ? promptTokens : promptTokens + cachedTokens;
+  const cacheReadTokens = Math.min(cachedTokens, inputTokens);
+  const totalTokens = Math.max(rawTotal, inputTokens + outputTokens);
+
+  return { inputTokens, outputTokens, totalTokens, cacheReadTokens };
+}
+
+/** Токенное поле ответа: отрицательные/нечисловые значения → 0. */
+function toTokenCount(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 /** Цены модели за 1M токенов (совместимо с `ModelPricing` оркестратора). */

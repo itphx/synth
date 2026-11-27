@@ -61,6 +61,12 @@ export interface CompatibilityDraft {
   maxTokensField: '' | 'max_tokens' | 'max_completion_tokens'
   requireAssistantAfterTool: CompatibilityTristate
   streamUsage: CompatibilityTristate
+  /**
+   * `usage.prompt_tokens` включает кэш. `''` — авто (сервер сам определит
+   * семантику по ответу), `'true'` — OpenAI (кэш входит во вход), `'false'` —
+   * провайдер отдаёт только некэшированную часть (cloud.ru Foundation Models).
+   */
+  cacheTokensInPrompt: CompatibilityTristate
   supportsToolChoice: CompatibilityTristate
   /** `''` — авто (только `prompt_cache_key`), иначе inline-маркеры `cache_control`. */
   cacheFormat: CompatibilityCacheFormat
@@ -84,6 +90,7 @@ export function emptyCompatibilityDraft(): CompatibilityDraft {
     maxTokensField: '',
     requireAssistantAfterTool: '',
     streamUsage: '',
+    cacheTokensInPrompt: '',
     supportsToolChoice: '',
     cacheFormat: '',
     requireFinishReason: '',
@@ -132,6 +139,7 @@ export function draftFromCompatibility(value?: ModelCompatibility | null): Compa
       : ''
   draft.requireAssistantAfterTool = tristateToDraft(value.requireAssistantAfterTool)
   draft.streamUsage = tristateToDraft(value.streamUsage)
+  draft.cacheTokensInPrompt = tristateToDraft(value.cacheTokensInPrompt)
   draft.supportsToolChoice = tristateToDraft(value.supportsToolChoice)
   draft.cacheFormat =
     value.cacheFormat === 'anthropic' || value.cacheFormat === 'alibaba' ? value.cacheFormat : ''
@@ -171,6 +179,10 @@ export function compatibilityFromDraft(draft: CompatibilityDraft): ModelCompatib
   if (requireAssistantAfterTool !== undefined) out.requireAssistantAfterTool = requireAssistantAfterTool
   const streamUsage = tristateToBool(draft.streamUsage)
   if (streamUsage !== undefined) out.streamUsage = streamUsage
+  // Семантика `prompt_tokens`: «авто» — поле не отправляем (сервер определит
+  // её по самому ответу, `cached_tokens > prompt_tokens`).
+  const cacheTokensInPrompt = tristateToBool(draft.cacheTokensInPrompt)
+  if (cacheTokensInPrompt !== undefined) out.cacheTokensInPrompt = cacheTokensInPrompt
   const supportsToolChoice = tristateToBool(draft.supportsToolChoice)
   if (supportsToolChoice !== undefined) out.supportsToolChoice = supportsToolChoice
   if (draft.cacheFormat) out.cacheFormat = draft.cacheFormat

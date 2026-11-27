@@ -122,6 +122,26 @@ export interface ModelCompatibility {
    */
   streamUsage?: boolean;
   /**
+   * Семантика `usage.prompt_tokens` в ответе провайдера: входят ли в него
+   * кэшированные входные токены.
+   *
+   *  - `true` (**дефолт**, семантика OpenAI): `prompt_tokens` — весь вход,
+   *    `prompt_tokens_details.cached_tokens` — его кэшированная часть;
+   *  - `false`: `prompt_tokens` — **только некэшированная** часть, полный вход =
+   *    `prompt_tokens + cached_tokens` (семантика ОБРАТНА OpenAI).
+   *
+   * Живой замер 2026-11-27 (cloud.ru Foundation Models, OpenAI-совместимый):
+   * в ответе пришло `{prompt_tokens: 50, prompt_tokens_details: {cached_tokens:
+   * 7168}}` — то есть во `prompt_tokens` лежит только некэшированная часть, и
+   * без поправки `cacheReadTokens/inputTokens` давало «попадание в кэш > 100%»,
+   * а full-input оказывался заниженным.
+   *
+   * Не задано — **авто-детект по ответу**: `cached_tokens > prompt_tokens`
+   * возможно только при «вход без кэша» (у OpenAI-семантики кэш — часть входа),
+   * поэтому уже настроенные инстансы исправляются без правки конфига.
+   */
+  cacheTokensInPrompt?: boolean;
+  /**
    * Провайдер понимает `tool_choice`. Дефолт `true`; для нативного Ollama
    * `/api/chat` — `false` (эвристика по `type: 'ollama'`).
    */
@@ -189,6 +209,20 @@ export interface ResolvedModelCompatibility {
   maxTokensField: MaxTokensField;
   requireAssistantAfterTool: boolean;
   streamUsage: boolean;
+  /**
+   * `usage.prompt_tokens` включает кэш.
+   *
+   * **Единственное поле резолва, у которого «не задано» — рабочее состояние, а
+   * не дефолт** (как `cacheFormat`): `true` — OpenAI-семантика (кэш — часть
+   * входа), `false` — провайдер отдаёт «вход без кэша» (cloud.ru Foundation
+   * Models), `undefined` — **авто-детект** по самому ответу
+   * (`cached_tokens > prompt_tokens`). Подставлять здесь `true` нельзя: объект
+   * резолва уходит в конфиг провайдера (`toCoreProviderConfig` на путях
+   * `deps.ts`), и подставленный дефолт навсегда отключил бы авто-детект у уже
+   * настроенных инстансов. Дефолт `true` применяется только в момент
+   * вычисления — `normalizePromptUsage` (`providers/usage.ts`).
+   */
+  cacheTokensInPrompt?: boolean;
   supportsToolChoice: boolean;
   requireFinishReason: boolean;
   /**
@@ -235,6 +269,7 @@ export const MODEL_COMPATIBILITY_KEYS = [
   'maxTokensField',
   'requireAssistantAfterTool',
   'streamUsage',
+  'cacheTokensInPrompt',
   'supportsToolChoice',
   'cacheFormat',
   'requireFinishReason',
@@ -377,6 +412,11 @@ export function mergeModelCompatibility(
  * встроенный дефолт**. `reasoningField`, заданный явно на любом уровне, сам по
  * себе означает `requireReasoning: true` (как в opencode) — если
  * `requireReasoning` не переопределён явно (в т.ч. `false`).
+ *
+ * Исключения из «встроенного дефолта» — поля, у которых «не задано» само по себе
+ * осмысленное состояние: `cacheFormat` (маркеры кэша только явно) и
+ * `cacheTokensInPrompt` («авто-детект по ответу провайдера»; дефолт `true`
+ * подставляет `normalizePromptUsage`).
  */
 export function resolveModelCompatibility(
   providerCompat?: ModelCompatibility,
@@ -403,6 +443,14 @@ export function resolveModelCompatibility(
       ?? providerCompat?.streamUsage
       ?? heuristics.streamUsage
       ?? true,
+    // Семантика `prompt_tokens`: явное значение модели → провайдера → эвристика,
+    // иначе `undefined` — «авто-детект по ответу» (дефолт `true` подставляет
+    // `normalizePromptUsage` в момент вычисления, а не резолвер: иначе
+    // подставленное значение уехало бы в конфиг провайдера и отключило
+    // авто-детект — см. `ResolvedModelCompatibility.cacheTokensInPrompt`).
+    cacheTokensInPrompt: modelCompat?.cacheTokensInPrompt
+      ?? providerCompat?.cacheTokensInPrompt
+      ?? heuristics.cacheTokensInPrompt,
     supportsToolChoice: modelCompat?.supportsToolChoice
       ?? providerCompat?.supportsToolChoice
       ?? heuristics.supportsToolChoice
@@ -497,6 +545,7 @@ export function parseModelCompatibilityInput(
     'requireReasoning',
     'requireAssistantAfterTool',
     'streamUsage',
+    'cacheTokensInPrompt',
     'supportsToolChoice',
     'requireFinishReason',
     'supportsEffortUpdates',

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { act } from 'react'
+import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
 import React from 'react'
@@ -8,6 +8,7 @@ import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import {
+  compatibilityFromDraft,
   draftFromCompatibility,
   emptyCompatibilityDraft,
   type CompatibilityDraft,
@@ -142,5 +143,108 @@ describe('CompatibilityFields: нативные видео/аудио (ADR-117)'
     expect(
       container.querySelector('[data-testid="compatibility-native-audio-formats"]')!.textContent,
     ).toContain('Not accepted natively')
+  })
+})
+
+/** Открывает Base UI select и кликает опцию по подписи (опции рендерятся в portal). */
+async function selectOption(trigger: HTMLElement, label: string): Promise<void> {
+  await act(async () => {
+    trigger.click()
+  })
+  const listId = trigger.getAttribute('aria-controls')
+  const scope = listId ? document.getElementById(listId) ?? document.body : document.body
+  const option = [...scope.querySelectorAll('[role="option"]')].find(
+    (o) => o.textContent?.trim().startsWith(label),
+  ) as HTMLElement | undefined
+  expect(option, `option "${label}"`).toBeTruthy()
+  await act(async () => {
+    option!.click()
+  })
+  await act(async () => {})
+}
+
+/**
+ * Рендер с состоянием: `onChange` обновляет черновик (как в реальной форме), —
+ * так проверяется полный три-стейт «авто → да/нет → авто».
+ */
+async function renderControlledFields(
+  initial: CompatibilityDraft,
+): Promise<{ container: HTMLElement; changes: CompatibilityDraft[] }> {
+  useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  roots.push({ root, container })
+  const changes: CompatibilityDraft[] = []
+
+  function Host() {
+    const [draft, setDraft] = useState(initial)
+    return (
+      <CompatibilityFields
+        draft={draft}
+        saved
+        onChange={(next) => {
+          changes.push(next)
+          setDraft(next)
+        }}
+      />
+    )
+  }
+
+  await act(async () => {
+    root.render(
+      <I18nProvider>
+        <TooltipProvider>
+          <Host />
+        </TooltipProvider>
+      </I18nProvider>,
+    )
+  })
+  await act(async () => {})
+  return { container, changes }
+}
+
+const cacheTokensTrigger = (container: HTMLElement): HTMLElement =>
+  container.querySelector('[data-testid="compatibility-cache-tokens-in-prompt"]') as HTMLElement
+
+describe('CompatibilityFields: семантика usage (cacheTokensInPrompt)', () => {
+  it('контрол есть в развёрнутом блоке, «Авто» — авто-детект, а не «Да»', async () => {
+    const container = await renderFields(emptyCompatibilityDraft())
+    const trigger = cacheTokensTrigger(container)
+    expect(trigger).toBeTruthy()
+    // «Авто (on)» читалось бы как «явно включено»: для этого поля незаданное
+    // значение означает авто-детект семантики по ответу провайдера.
+    expect(trigger.textContent).toContain('Auto (detect from response)')
+    expect(trigger.textContent).not.toContain('Auto (on)')
+  })
+
+  it('сохранённые true/false показываются в триггере', async () => {
+    const on = await renderFields(draftFromCompatibility({ cacheTokensInPrompt: true }))
+    expect(cacheTokensTrigger(on).textContent).toContain('Yes')
+
+    const off = await renderFields(draftFromCompatibility({ cacheTokensInPrompt: false }))
+    expect(cacheTokensTrigger(off).textContent).toContain('No')
+    expect(cacheTokensTrigger(off).textContent).not.toContain('Auto')
+  })
+
+  it('три-стейт: «Нет» → явный false в payload, «Авто» → поле не отправляется', async () => {
+    const { container, changes } = await renderControlledFields(emptyCompatibilityDraft())
+
+    await selectOption(cacheTokensTrigger(container), 'No')
+    const explicit = changes.at(-1)!
+    expect(explicit.cacheTokensInPrompt).toBe('false')
+    // Явное значение уходит на сервер как boolean.
+    expect(compatibilityFromDraft(explicit)).toEqual({ cacheTokensInPrompt: false })
+    expect(cacheTokensTrigger(container).textContent).toContain('No')
+
+    // Обратно в «Авто» — «не задано»: ключ в payload не попадает вовсе.
+    await selectOption(cacheTokensTrigger(container), 'Auto (detect from response)')
+    const auto = changes.at(-1)!
+    expect(auto.cacheTokensInPrompt).toBe('')
+    expect(compatibilityFromDraft(auto)).toBeNull()
+
+    // И «Да» — явное true.
+    await selectOption(cacheTokensTrigger(container), 'Yes')
+    expect(compatibilityFromDraft(changes.at(-1)!)).toEqual({ cacheTokensInPrompt: true })
   })
 })

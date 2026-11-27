@@ -132,40 +132,61 @@ export const KNOWN_MODEL_WINDOWS: Record<string, number> = {
 
 /**
  * Ищет известное контекстное окно для модели по её ID или имени.
- * Отрезает префиксы провайдеров (openai/, google/, ...) перед поиском.
- * Проверяет точное совпадение, затем по префиксам (без суффиксов дат).
+ *
+ * ID в каталогах бывают namespaced: `<vendor>/<model>` (`openai/gpt-4o`),
+ * двойными (`openrouter/openai/gpt-4o`) и с вендором в самом имени модели
+ * (`GigaChat/GigaChat-4-708B-A41` — живой каталог cloud.ru Foundation Models).
+ * Поиск идёт по **всем** суффиксам по `/` слева-направо — от полного ключа к
+ * самому короткому: сначала пробуется сам id, затем он же без первого сегмента
+ * и так далее. Существующее поведение при этом сохраняется (`openai/gpt-4o` →
+ * `gpt-4o`), а namespaced-модели находятся и без потери вендорного префикса.
+ * Порядок важен: полный ключ приоритетнее отрезка, поэтому совпадение по
+ * длинному имени не перебивается более общим суффиксом.
+ *
+ * Для каждого варианта проверяется точное совпадение, затем без суффикса даты
+ * (`:`), затем по префиксу известной модели.
  */
 export function lookupContextWindow(modelId: string): { window: number; source: 'reference' | 'unknown' } {
-  let key = modelId.toLowerCase();
+  const key = (modelId ?? '').toLowerCase().trim();
+  if (!key) return { window: 0, source: 'unknown' };
 
-  // Отрезаем префикс провайдера (напр. "openai/gpt-4o" → "gpt-4o",
-  // "openrouter/openai/gpt-4o" → "gpt-4o")
-  const slashIdx = key.lastIndexOf('/');
-  if (slashIdx >= 0) {
-    key = key.slice(slashIdx + 1);
+  for (const candidate of keySuffixes(key)) {
+    const found = lookupExactOrPrefix(candidate);
+    if (found !== undefined) return { window: found, source: 'reference' };
   }
 
-  // Точное совпадение
+  return { window: 0, source: 'unknown' };
+}
+
+/** Варианты ключа: полный id, затем все суффиксы по `/` слева-направо. */
+function keySuffixes(key: string): string[] {
+  const parts = key.split('/').filter((part) => part.length > 0);
+  const variants: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const candidate = parts.slice(i).join('/');
+    if (candidate && !variants.includes(candidate)) variants.push(candidate);
+  }
+  return variants;
+}
+
+/** Точное совпадение → без суффикса даты (`:beta`) → по префиксу. */
+function lookupExactOrPrefix(key: string): number | undefined {
   const exactMatch = KNOWN_MODEL_WINDOWS[key];
-  if (exactMatch !== undefined) {
-    return { window: exactMatch, source: 'reference' };
-  }
+  if (exactMatch !== undefined) return exactMatch;
 
   // Отсекаем суффиксы дат (:beta, :free, :2024-01-01) для поиска
   const baseId = key.split(':')[0]!;
   if (baseId !== key) {
     const baseMatch = KNOWN_MODEL_WINDOWS[baseId];
-    if (baseMatch !== undefined) {
-      return { window: baseMatch, source: 'reference' };
-    }
+    if (baseMatch !== undefined) return baseMatch;
   }
 
   // Поиск по префиксу (совпадение с началом известной модели)
   for (const [knownId, window] of Object.entries(KNOWN_MODEL_WINDOWS)) {
     if (key.startsWith(knownId.toLowerCase())) {
-      return { window, source: 'reference' };
+      return window;
     }
   }
 
-  return { window: 0, source: 'unknown' };
+  return undefined;
 }

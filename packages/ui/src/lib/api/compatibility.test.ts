@@ -63,6 +63,16 @@ describe('compatibility: черновик формы ↔ сохранённый 
     expect(compatibilityFromDraft(draft)).toEqual(saved)
   })
 
+  it('cacheTokensInPrompt: явное false переживает round-trip, «авто» — не отправляется', () => {
+    const saved = { cacheTokensInPrompt: false }
+    const draft = draftFromCompatibility(saved)
+    expect(draft.cacheTokensInPrompt).toBe('false')
+    expect(compatibilityFromDraft(draft)).toEqual(saved)
+    // «Авто» — семантику определяет сервер по ответу, поле не отправляем.
+    expect(draftFromCompatibility({}).cacheTokensInPrompt).toBe('')
+    expect(compatibilityFromDraft(emptyCompatibilityDraft())).toBeNull()
+  })
+
   it('cacheFormat/requireFinishReason: «авто» не попадает в объект, явные значения — попадают', () => {
     const auto = draftFromCompatibility({})
     expect(auto.cacheFormat).toBe('')

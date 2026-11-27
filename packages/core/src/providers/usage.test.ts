@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { computeCacheHitRate, computeUsageCost, parseUsageCost } from './usage.js';
+import { computeCacheHitRate, computeUsageCost, normalizePromptUsage, parseUsageCost } from './usage.js';
 import type { TokenUsage } from '@itphx/synth-shared';
 
 const USAGE: TokenUsage = {
@@ -25,6 +25,110 @@ describe('computeCacheHitRate (ADR-070 §2.3)', () => {
 
   it('undefined cacheRead трактуется как 0', () => {
     expect(computeCacheHitRate(undefined, 100)).toBe(0);
+  });
+
+  it('результат ограничен 0..1: кэш — часть входа', () => {
+    // Кривой usage (кэш больше «входа»: провайдер отдал вход без кэша) не
+    // превращается в «попадание 500%» в статистике и UI.
+    expect(computeCacheHitRate(500, 100)).toBe(1);
+    expect(computeCacheHitRate(-5, 100)).toBe(0);
+    // Нечисловое значение — не «идеальный кэш», а отсутствие данных.
+    expect(computeCacheHitRate(Number.POSITIVE_INFINITY, 100)).toBe(0);
+  });
+});
+
+describe('normalizePromptUsage (семантика prompt_tokens)', () => {
+  it('OpenAI-семантика по умолчанию: prompt_tokens включает кэш', () => {
+    const usage = normalizePromptUsage({
+      promptTokens: 100,
+      cachedTokens: 40,
+      outputTokens: 10,
+      totalTokens: 110,
+    });
+    expect(usage).toEqual({ inputTokens: 100, outputTokens: 10, totalTokens: 110, cacheReadTokens: 40 });
+    // Инвариант ADR-070 §2.3: nonCached + cacheRead = input.
+    expect(usage.inputTokens - usage.cacheReadTokens).toBe(60);
+  });
+
+  it('явный флаг false: prompt_tokens — только некэшированная часть (cloud.ru)', () => {
+    // Живой замер 2026-11-27: {prompt_tokens: 50, cached_tokens: 7168}.
+    const usage = normalizePromptUsage({
+      promptTokens: 50,
+      cachedTokens: 7168,
+      outputTokens: 26,
+      totalTokens: 76,
+      cacheTokensInPrompt: false,
+    });
+    expect(usage.inputTokens).toBe(7218);
+    expect(usage.cacheReadTokens).toBe(7168);
+    // Провайдер занизил итог (76 — только видимая часть) → поднимаем до входа+выхода.
+    expect(usage.totalTokens).toBe(7218 + 26);
+  });
+
+  it('явный флаг true: даже при cached > prompt кэш не прибавляется', () => {
+    const usage = normalizePromptUsage({
+      promptTokens: 50,
+      cachedTokens: 7168,
+      outputTokens: 26,
+      totalTokens: 76,
+      cacheTokensInPrompt: true,
+    });
+    expect(usage.inputTokens).toBe(50);
+    // Кламп: кэш не больше входа (иначе hit-rate > 100%).
+    expect(usage.cacheReadTokens).toBe(50);
+    expect(usage.totalTokens).toBe(76);
+  });
+
+  it('авто-детект: cached > prompt → вход без кэша (без конфига)', () => {
+    const usage = normalizePromptUsage({
+      promptTokens: 50,
+      cachedTokens: 7168,
+      outputTokens: 26,
+      totalTokens: 76,
+    });
+    expect(usage.inputTokens).toBe(7218);
+    expect(usage.cacheReadTokens).toBe(7168);
+  });
+
+  it('авто-детект не срабатывает на OpenAI-семантике (cached <= prompt)', () => {
+    const usage = normalizePromptUsage({
+      promptTokens: 7218,
+      cachedTokens: 7168,
+      outputTokens: 26,
+      totalTokens: 7244,
+    });
+    expect(usage.inputTokens).toBe(7218);
+    expect(usage.cacheReadTokens).toBe(7168);
+    expect(usage.totalTokens).toBe(7244);
+  });
+
+  it('total не опускается ниже input + output (провайдер занизил итог)', () => {
+    const usage = normalizePromptUsage({
+      promptTokens: 100,
+      cachedTokens: 0,
+      outputTokens: 20,
+      totalTokens: 0,
+    });
+    expect(usage.totalTokens).toBe(120);
+  });
+
+  it('пустой usage → нули без NaN', () => {
+    expect(normalizePromptUsage({
+      promptTokens: 0,
+      cachedTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+    })).toEqual({ inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0 });
+  });
+
+  it('отрицательные/нечисловые значения → 0', () => {
+    const usage = normalizePromptUsage({
+      promptTokens: -10,
+      cachedTokens: Number.NaN,
+      outputTokens: -1,
+      totalTokens: -3,
+    });
+    expect(usage).toEqual({ inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0 });
   });
 });
 

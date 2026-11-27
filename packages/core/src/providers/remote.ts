@@ -13,7 +13,8 @@ import type { LLMChunk, LLMResponse, ReasoningLevel, TokenUsage } from '@itphx/s
 import { effortForReasoningLevel } from '@itphx/synth-shared';
 import { BaseProvider, resolveSystemPromptText, type LLMMessage, type SystemPromptInput, type CancellationToken, type ChatOptions } from './base.js';
 import { ProviderError, ContextLengthExceededError, RateLimitError, RemoteAuthExpiredError } from './exceptions.js';
-import { parseUsageCost } from './usage.js';
+import { normalizePromptUsage, parseUsageCost } from './usage.js';
+import { accumulateToolCalls, createToolCallsAccumulator } from './tool-calls.js';
 import { info, warning } from '../logger.js';
 import { t as sm } from '../engine/system-messages.js';
 // ADR-099: запросы к backend-прокси — через единый транспорт доверия TLS/CA.
@@ -136,7 +137,10 @@ export class RemoteProvider extends BaseProvider {
     let accumulatedContent = '';
     let accumulatedReasoning = '';
     let accumulatedUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
-    const accumulatedToolCalls: Record<string, unknown>[] = [];
+    // Группировка дельт `tool_calls`: `index` → `id` → продолжение текущего
+    // вызова (см. `tool-calls.ts`). Раньше искали только по `index`, и без него
+    // все вызовы схлопывались в один.
+    const toolCalls = createToolCallsAccumulator();
 
     const controller = new AbortController();
     // Таймаут — на заголовки и ПЕРВЫЙ чанк тела (как в OpenAIProvider):
@@ -148,6 +152,9 @@ export class RemoteProvider extends BaseProvider {
     let firstChunkReceived = false;
     let bytesReceived = 0;
     let chunkCount = 0;
+    // Номер разобранной строки `data:` — для диагностики битых чанков (без
+    // содержимого аргументов).
+    let lineSeq = 0;
 
     // Кнопка «Стоп»: отмена пользователя немедленно прерывает fetch/reader.read().
     if (cancellationToken) {
@@ -221,6 +228,7 @@ export class RemoteProvider extends BaseProvider {
             break;
           }
 
+          lineSeq += 1;
           try {
             const chunkData = JSON.parse(dataStr) as Record<string, unknown>;
             chunkCount += 1;
@@ -273,28 +281,7 @@ export class RemoteProvider extends BaseProvider {
                   firstChunkReceived = true;
                   clearTimeout(timer);
                 }
-                for (const tc of delta.tool_calls as Array<Record<string, unknown>>) {
-                  const tcIndex = tc.index as number;
-                  const func = tc.function as Record<string, unknown> | undefined;
-                  const existing = accumulatedToolCalls.find(
-                    (t) => (t.index as number) === tcIndex,
-                  );
-                  if (existing) {
-                    const ef = existing.function as Record<string, unknown>;
-                    if (func?.name) ef.name = func.name;
-                    ef.arguments = String(ef.arguments || '') + String(func?.arguments || '');
-                  } else {
-                    accumulatedToolCalls.push({
-                      index: tcIndex,
-                      id: tc.id,
-                      type: 'function',
-                      function: {
-                        name: func?.name || '',
-                        arguments: func?.arguments || '',
-                      },
-                    });
-                  }
-                }
+                accumulateToolCalls(toolCalls, delta.tool_calls);
               }
             }
 
@@ -307,7 +294,13 @@ export class RemoteProvider extends BaseProvider {
             if (e instanceof ProviderError || e instanceof ContextLengthExceededError || e instanceof RateLimitError) {
               throw e;
             }
-            // Невалидный JSON — пропускаем строку.
+            // Невалидный JSON — пропускаем строку, но не молча: битый чанк
+            // терял бы вызов/аргументы без следа в логе. Содержимое (текст,
+            // аргументы) не пишем — только номер чанка и длину строки.
+            warning(
+              'REMOTE',
+              `Битый чанк стрима #${lineSeq}: не разобран JSON (${dataStr.length} символов) — пропущен`,
+            );
             continue;
           }
         }
@@ -360,14 +353,14 @@ export class RemoteProvider extends BaseProvider {
       debugCollector?.captureApiResponse({
         usage: accumulatedUsage,
         model: this.model,
-        tool_calls: accumulatedToolCalls.length ? accumulatedToolCalls : undefined,
+        tool_calls: toolCalls.calls.length ? toolCalls.calls : undefined,
       });
 
       yield {
         content: accumulatedContent || '',
         isFinal: true,
         usage: accumulatedUsage,
-        toolCalls: accumulatedToolCalls.length ? accumulatedToolCalls : undefined,
+        toolCalls: toolCalls.calls.length ? toolCalls.calls : undefined,
         reasoning: accumulatedReasoning || undefined,
         model: this.model,
       };
@@ -597,7 +590,10 @@ export class RemoteProvider extends BaseProvider {
 
       if (msg.toolUse) {
         // Нормализация function.arguments: объект → JSON-строка (как в OpenAIProvider).
-        entry.tool_calls = msg.toolUse.map((tc) => {
+        // `index` — служебный ключ сборки стрима (`tool-calls.ts`), в протоколе
+        // его нет: на провод не уходит.
+        entry.tool_calls = msg.toolUse.map((raw) => {
+          const { index: _index, ...tc } = raw;
           const fn = tc.function as Record<string, unknown> | undefined;
           if (!fn || typeof fn.arguments !== 'object' || fn.arguments === null) return tc;
           try {
@@ -637,24 +633,37 @@ export class RemoteProvider extends BaseProvider {
     };
   }
 
+  /**
+   * ADR-070 §2.3: backend LLM Proxy отдаёт OpenAI-совместимый usage; cache read
+   * приходит в `prompt_tokens_details.cached_tokens` (fallback — Anthropic-поле
+   * `cache_read_input_tokens`), cache write — `cache_creation_input_tokens`.
+   *
+   * Семантика `prompt_tokens` за прокси — та же, что у нижележащего провайдера:
+   * cloud.ru Foundation Models отдаёт **только некэшированную** часть, поэтому
+   * нормализация общая с `OpenAIProvider` (`normalizePromptUsage`: явный флаг
+   * `cacheTokensInPrompt` → авто-детект по ответу → OpenAI-семантика).
+   */
   private _parseUsage(usage?: Record<string, unknown>): TokenUsage {
     if (!usage) {
       return { inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
     }
     const completionDetails = usage.completion_tokens_details as Record<string, number> | undefined;
     const promptDetails = usage.prompt_tokens_details as Record<string, number> | undefined;
-    // ADR-070 §2.3: backend LLM Proxy отдаёт OpenAI-совместимый usage; cache read
-    // приходит в prompt_tokens_details.cached_tokens (fallback — Anthropic-поле).
-    const cacheReadTokens =
-      promptDetails?.cached_tokens
-      ?? (usage.cache_read_input_tokens as number)
-      ?? 0;
-    const cost = parseUsageCost(usage);
-    return {
-      inputTokens: (usage.prompt_tokens as number) || 0,
+    const normalized = normalizePromptUsage({
+      promptTokens: (usage.prompt_tokens as number) || 0,
+      cachedTokens: promptDetails?.cached_tokens
+        ?? (usage.cache_read_input_tokens as number)
+        ?? 0,
       outputTokens: (usage.completion_tokens as number) || 0,
       totalTokens: (usage.total_tokens as number) || 0,
-      cacheReadTokens,
+      cacheTokensInPrompt: this.compatibility?.cacheTokensInPrompt,
+    });
+    const cost = parseUsageCost(usage);
+    return {
+      inputTokens: normalized.inputTokens,
+      outputTokens: normalized.outputTokens,
+      totalTokens: normalized.totalTokens,
+      cacheReadTokens: normalized.cacheReadTokens,
       cacheWriteTokens: (usage.cache_creation_input_tokens as number) || 0,
       reasoningTokens: completionDetails?.reasoning_tokens || 0,
       ...(cost ? { cost } : {}),

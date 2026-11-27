@@ -111,6 +111,24 @@ describe('cacheHitRate / cacheHitPct / tokensPerSecond', () => {
     expect(cacheHitPct(1, 0)).toBe(0)
   })
 
+  it('cacheHitPct: не выше 100 (кэш — часть входа)', () => {
+    // Провайдер отдал prompt_tokens без кэша (cloud.ru): до серверной
+    // нормализации доля > 1 — в UI она не должна показываться как 1xx%.
+    expect(cacheHitPct(7168, 50)).toBe(100)
+    expect(cacheHitRate(7168, 50)).toBe(1)
+  })
+
+  it('отрицательный/NaN cacheRead → 0, а не отрицательный процент', () => {
+    // Битый `usage` провайдера: отрицательное значение или нечисло не должно
+    // давать «-5%»/«NaN%» в индикаторе попадания в кэш.
+    expect(cacheHitRate(-5, 100)).toBe(0)
+    expect(cacheHitPct(-5, 100)).toBe(0)
+    expect(cacheHitRate(NaN, 100)).toBe(0)
+    expect(cacheHitPct(NaN, 100)).toBe(0)
+    expect(cacheHitRate(Number.NEGATIVE_INFINITY, 100)).toBe(0)
+    expect(cacheHitPct(50, undefined)).toBe(0)
+  })
+
   it('tokensPerSecond: output / (ms / 1000)', () => {
     expect(tokensPerSecond(100, 1000)).toBe(100)
     expect(tokensPerSecond(50, 2000)).toBe(25)

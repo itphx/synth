@@ -31,16 +31,27 @@ export function formatCost(usd: number, currency?: string | null): string {
   return formatMoney(usd, currency, { compact: true })
 }
 
-/** ADR-070 §2.3: cache hit rate = cacheRead / input (0 при input = 0). */
+/**
+ * ADR-070 §2.3: cache hit rate = cacheRead / input (0 при input = 0).
+ * Ограничен 0..1 — кэш является частью входа; больше 100% не бывает.
+ */
 export function cacheHitRate(cacheRead: number | undefined, inputTokens: number | undefined): number {
   const input = inputTokens || 0
   if (input <= 0) return 0
-  return (cacheRead || 0) / input
+  const rate = (cacheRead || 0) / input
+  if (!Number.isFinite(rate) || rate <= 0) return 0
+  return Math.min(rate, 1)
 }
 
-/** То же, что `cacheHitRate`, но округлённый процент (0..100+). */
+/**
+ * То же, что `cacheHitRate`, но округлённый процент (0..100).
+ *
+ * Верхняя граница — 100: кэш — часть входа, и «попадание > 100%» означает, что
+ * `usage` провайдера понят неверно (провайдер отдаёт `prompt_tokens` без кэша,
+ * см. `ModelCompatibility.cacheTokensInPrompt` на сервере), а не хороший кэш.
+ */
 export function cacheHitPct(cacheRead: number | undefined, inputTokens: number | undefined): number {
-  return Math.round(cacheHitRate(cacheRead, inputTokens) * 100)
+  return Math.min(100, Math.round(cacheHitRate(cacheRead, inputTokens) * 100))
 }
 
 /** output_tokens / (duration_ms / 1000); undefined при отсутствии длительности. */
