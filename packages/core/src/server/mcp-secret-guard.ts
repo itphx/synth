@@ -19,7 +19,8 @@
  * - `MCP_SECRET_SCOPE_MISMATCH` — скоуп секрета не совпадает со скоупом записи
  *   (instance-запись ↔ проектный секрет, проектная ↔ чужой проект);
  * - `MCP_SECRET_KIND_UNSUPPORTED` — материал необратим/непригоден
- *   (`hash_not_usable`): подставить его в транспорт нельзя.
+ *   (`hash_not_usable`), либо вид не подставляется в это место: в заголовки —
+ *   только `token`/`basic`, в `envSecrets` — ещё и `text` (ADR-151).
  *
  * Значения секрета нигде не читаются: решение принимается по метаданным
  * (`VaultSecretMeta`), поэтому guard не может утечь значением.
@@ -45,6 +46,8 @@ import {
   mcpSecretNotInitializedMessage,
   mcpSecretRevokedMessage,
   mcpSecretScopeMismatchMessage,
+  isMcpEnvSecretSupportedKind,
+  isMcpSecretSupportedKind,
   resolveMcpEnvSecretRefs,
   resolveMcpSecretAuthRef,
 } from '@itphx/synth-shared';
@@ -214,11 +217,17 @@ export function createMcpSecretGuard(opts: McpSecretGuardOptions): McpSecretGuar
    *
    * Своя копия правила на каждую форму ссылки разошлась бы с другой — правила
    * скоупа и маппинг кодов живут здесь ровно в одном месте.
+   *
+   * `mode` — куда подставляется значение (ADR-151): в заголовок
+   * (`auth.kind='secret'` — только `token`/`basic`) либо в переменную окружения
+   * stdio-сервера (`envSecrets` — ещё и `text`). Набор видов берётся из общих
+   * предикатов shared, чтобы граница и коннектор не расходились.
    */
   const checkRef = async (
     c: Context,
     ref: { secretId: string; scope: 'instance' | 'project'; projectId: string | null },
     consumer: SecretConsumer,
+    mode: 'header' | 'env',
   ): Promise<McpSecretViolation | null> => {
     if (!opts.secrets) {
       return {
@@ -256,7 +265,23 @@ export function createMcpSecretGuard(opts: McpSecretGuardOptions): McpSecretGuar
       };
     }
 
-    if (decision.allowed) return null;
+    if (decision.allowed) {
+      // ADR-151: вид проверяется после права — `hash` до этого уже отвергнут
+      // швом (`hash_not_usable`), а `text`/`kv` проверяются по месту подстановки:
+      // в заголовке допустимы только `token`/`basic`.
+      const supported =
+        mode === 'env'
+          ? isMcpEnvSecretSupportedKind(meta.kind)
+          : isMcpSecretSupportedKind(meta.kind);
+      if (!supported) {
+        return {
+          code: MCP_SECRET_KIND_UNSUPPORTED,
+          message: messages.unsupported(c, meta.kind),
+          reason: 'kind_unsupported',
+        };
+      }
+      return null;
+    }
     const reason = decision.code ?? 'no_grant';
     return {
       code: violationCode(reason),
@@ -279,7 +304,7 @@ export function createMcpSecretGuard(opts: McpSecretGuardOptions): McpSecretGuar
       // Схема конфигуратора не пропускает пустой `secretId`; для прочих
       // потребителей — «ссылки нет, проверять нечего».
       if (ref && ref.secretId !== previous?.authSecretId) {
-        const violation = await checkRef(c, ref, consumer);
+        const violation = await checkRef(c, ref, consumer, 'header');
         if (violation) return violation;
       }
     }
@@ -289,7 +314,7 @@ export function createMcpSecretGuard(opts: McpSecretGuardOptions): McpSecretGuar
     const previousEnv = new Set(previous?.envSecretIds ?? []);
     for (const { ref } of resolveMcpEnvSecretRefs(config.envSecrets)) {
       if (previousEnv.has(ref.secretId)) continue;
-      const violation = await checkRef(c, ref, consumer);
+      const violation = await checkRef(c, ref, consumer, 'env');
       if (violation) return violation;
     }
 

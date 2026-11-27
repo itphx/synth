@@ -18,6 +18,8 @@
  * **Правила модели — из общих хелперов core** (`storage/vault-secret-store.ts`),
  * чтобы файловая, in-memory и SQL-реализации не расходились:
  * `validateVaultMaterial` (согласованность `kind` и материала),
+ * `validateVaultPlainValue` (правила plaintext-значения по виду — `text`/`kv`,
+ * ADR-151),
  * `validateVaultDescription` (нормализация и лимит описания — PROP-145 шаг 2c),
  * `assertVaultPatchMutable` (`kind`/скоуп неизменяемы), `resolveVaultScopeRef`
  * (instance ⇒ без проекта, project ⇒ проект обязателен), `sortSecrets`/
@@ -455,9 +457,8 @@ export class PostgresVaultSecretRepository implements VaultSecretRepository {
       set('material', core.validateVaultMaterial(secret.kind, patch.material));
       set('rotated_at', nowISO());
     } else if (patch.value !== undefined) {
-      if (patch.value === '') {
-        throw new core.VaultSecretStoreError('invalid', 'Значение секрета не может быть пустым');
-      }
+      // Пустое значение и правила вида `text`/`kv` — общая проверка core (ADR-151).
+      core.validateVaultPlainValue(secret.kind, patch.value);
       const material =
         secret.kind === 'hash'
           ? buildVaultHashMaterial(patch.value)
@@ -789,9 +790,8 @@ export class PostgresVaultSecretRepository implements VaultSecretRepository {
     if (material !== '') return core.validateVaultMaterial(input.kind, material);
     const value = input.value;
     if (value === undefined) return undefined;
-    if (value === '') {
-      throw new core.VaultSecretStoreError('invalid', 'Значение секрета не может быть пустым');
-    }
+    // Пустое значение и правила вида `text`/`kv` — общая проверка core (ADR-151).
+    core.validateVaultPlainValue(input.kind, value);
     if (input.kind === 'hash') return buildVaultHashMaterial(value);
     return core.encryptSecret(value, (await this._masterKey()).key);
   }

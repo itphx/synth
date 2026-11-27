@@ -204,6 +204,39 @@ describe('synth_secret_create / list / get: значение не возвращ
       .rejects.toMatchObject({ code: 'not_initialized' });
   });
 
+  it("kv: создание тулом → kindSpec.keys заполнен сервером, значения в ответе нет", async () => {
+    const { extra, storage } = makeHarness();
+    const value = JSON.stringify({ API_URL: 'https://api.example.com', NOTE: 'a\nb' });
+    const result = await synthSecretCreateTool.execute(
+      { name: 'env-bundle', kind: 'kv', value },
+      makeCtx(extra),
+    );
+
+    expect(result.isError, fullText(result)).toBeFalsy();
+    const meta = result.metadata as unknown as VaultSecretMeta;
+    expect(meta.kind).toBe('kv');
+    // Клиент ключи не присылал — их выводит сервер из значения.
+    expect(meta.kindSpec?.keys).toEqual(['API_URL', 'NOTE']);
+    // Ни значения, ни его фрагментов в ответе тула нет.
+    expect(fullText(result)).not.toContain('api.example.com');
+    expect(fullText(result)).not.toContain(value);
+    // Значение лежит в порте (раскрытие — не для тулов, а для потребителей).
+    expect(await storage.secrets.reveal({ scope: 'instance', projectId: null }, meta.id))
+      .toBe(value);
+  });
+
+  it('kv: невалидное значение → отказ без значения в тексте', async () => {
+    const { extra } = makeHarness();
+    const marker = 'marker-do-not-leak-tool-91';
+    const result = await synthSecretCreateTool.execute(
+      { name: 'bad-kv', kind: 'kv', value: `{TOKEN: ${marker}}` },
+      makeCtx(extra),
+    );
+
+    expect(result.isError, fullText(result)).toBeTruthy();
+    expect(fullText(result)).not.toContain(marker);
+  });
+
   it('список: пагинация и метаданные, значения нет', async () => {
     const { extra } = makeHarness();
     await createSecret(extra, { name: 'a' });

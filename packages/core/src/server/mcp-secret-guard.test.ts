@@ -187,6 +187,26 @@ describe('createMcpSecretGuard: auth.kind=secret (PROP-145 шаг 2a)', () => {
     expect(violation?.message).toContain('hash');
   });
 
+  // ADR-151: в заголовки (auth.kind='secret') подставляются только token/basic:
+  // text/kv там не имеют смысла (в заголовок нужна готовая строка аутентификации).
+  it.each(['text', 'kv'] as const)(
+    'kind_unsupported: %s-секрет нельзя подставить в заголовок',
+    async (kind) => {
+      const secrets = secretsPort({ vs_x: meta({ id: 'vs_x', kind }) });
+      const { violation, text } = await runCheckConfig(
+        { secrets, principal: ADMIN },
+        authSecretConfig('vs_x'),
+        instanceConsumer,
+      );
+      expect(violation?.code).toBe(MCP_SECRET_KIND_UNSUPPORTED);
+      // Текст перечисляет места подстановки и объясняет, где вид допустим.
+      expect(violation?.message).toContain('token и basic');
+      expect(violation?.message).toContain('envSecrets');
+      expect(violation?.message).toContain('text');
+      expect(text).not.toContain(SECRET_VALUE);
+    },
+  );
+
   it('project-секрет своего проекта: право редактирования проекта даёт allow', async () => {
     const secrets = secretsPort({ vs_p: meta({ id: 'vs_p', scope: 'project', projectId: 'p1' }) });
     const allowed = await runCheckConfig(
@@ -376,6 +396,31 @@ describe('createMcpSecretGuard: config.envSecrets (PROP-145 шаг 3a)', () => {
       instanceConsumer,
     );
     expect(violation?.code).toBe(MCP_SECRET_KIND_UNSUPPORTED);
+  });
+
+  // ADR-151 (обновление 2026-11-26): `text` в envSecrets допустим (материал — как
+  // есть), `kv` — нет (раскрытие в несколько переменных — отдельный шаг).
+
+  it('allow: text-секрет в envSecrets', async () => {
+    const secrets = secretsPort({ vs_text: meta({ id: 'vs_text', kind: 'text' }) });
+    const { violation, text } = await runCheckConfig(
+      { secrets, principal: ADMIN },
+      envSecretsConfig({ CONFIG_DOC: { secretId: 'vs_text' } }),
+      instanceConsumer,
+    );
+    expect(violation).toBeNull();
+    expect(text).not.toContain(SECRET_VALUE);
+  });
+
+  it('kind_unsupported: kv-секрет в envSecrets (раскрытие ключей — следующий шаг)', async () => {
+    const secrets = secretsPort({ vs_kv: meta({ id: 'vs_kv', kind: 'kv' }) });
+    const { violation } = await runCheckConfig(
+      { secrets, principal: ADMIN },
+      envSecretsConfig({ ENV_BUNDLE: { secretId: 'vs_kv' } }),
+      instanceConsumer,
+    );
+    expect(violation?.code).toBe(MCP_SECRET_KIND_UNSUPPORTED);
+    expect(violation?.message).toContain('kv');
   });
 
   it('пустой envSecrets — проверять нечего', async () => {

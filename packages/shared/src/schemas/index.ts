@@ -25,6 +25,9 @@ import {
   VAULT_SECRET_DESCRIPTION_MAX,
   VAULT_SECRET_KINDS,
   VAULT_SECRET_SCOPES,
+  VAULT_SECRET_VALUE_MAX,
+  VAULT_KV_KEY_PATTERN,
+  VAULT_KV_MAX_KEYS,
 } from '../types/index.js';
 import type { GitRepoConfig, ProjectIconKey, ProjectColorKey, SessionParticipantRole } from '../types/index.js';
 import { normalizeProjectAccessRole } from '../types/project-access.js';
@@ -1748,6 +1751,14 @@ export const vaultSecretKindSpecSchema = z
     username: z.string().max(200).optional(),
     // PEM публичного ключа: RSA-4096 — это единицы килобайт, потолок с запасом.
     publicKey: z.string().max(16_384).optional(),
+    // ADR-151: имена ключей `kv` — **только имена** (значений тут нет по
+    // конструкции). Сервер выводит их из значения сам; клиент может прислать
+    // спек снимком (UI правит другие поля) — поэтому массив принимается, но
+    // обязан соответствовать шаблону и потолку числа ключей.
+    keys: z
+      .array(z.string().regex(new RegExp(VAULT_KV_KEY_PATTERN), 'invalid_kv_key'))
+      .max(VAULT_KV_MAX_KEYS)
+      .optional(),
   })
   .strict();
 
@@ -1779,7 +1790,9 @@ export const vaultSecretCreateSchema = z
     project_id: z.string().min(1).optional(),
     kind: z.enum(VAULT_SECRET_KINDS),
     // ADR-151: значение необязательно — без него запись создаётся `pending`.
-    value: z.string().min(1).optional(),
+    // Потолок — общий предел plaintext-значения (`VAULT_SECRET_VALUE_MAX`,
+    // 64 КиБ): так же его проверяет слой хранения (`validateVaultPlainValue`).
+    value: z.string().min(1).max(VAULT_SECRET_VALUE_MAX).optional(),
     refresh_value: z.string().min(1).optional(),
     kind_spec: vaultSecretKindSpecSchema.optional(),
     expires_at: z.string().min(1).max(100).optional(),
@@ -1807,7 +1820,8 @@ export const vaultSecretUpdateSchema = z
  */
 export const vaultSecretRotateSchema = z
   .object({
-    value: z.string().min(1),
+    // Потолок — тот же предел plaintext-значения (`VAULT_SECRET_VALUE_MAX`).
+    value: z.string().min(1).max(VAULT_SECRET_VALUE_MAX),
     refresh_value: z.string().min(1).optional(),
   })
   .strict();

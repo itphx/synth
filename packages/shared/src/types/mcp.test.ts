@@ -21,12 +21,14 @@ import {
   MCP_SECRET_SCOPE_MISMATCH,
   MCP_SECRET_SCOPE_REQUIRED,
   MCP_SECRET_SUPPORTED_KINDS,
+  MCP_ENV_SECRET_SUPPORTED_KINDS,
   findForbiddenMcpSecretHeaders,
   findMcpEnvSecretViolations,
   findMcpScopeViolation,
   findRedactedMcpEnvKeys,
   isMcpProjectEntry,
   isMcpSecretSupportedKind,
+  isMcpEnvSecretSupportedKind,
   isRedactedMcpValue,
   mcpScopeImmutableMessage,
   mcpSecretForbiddenMessage,
@@ -390,6 +392,33 @@ describe('PROP-145: ссылка на секрет vault', () => {
     });
   });
 
+  /**
+   * ADR-151 (обновление 2026-11-26): `envSecrets` — второе место подстановки,
+   * и набор видов у него шире: в переменную окружения кладётся материал как он
+   * есть, поэтому допустим и `text` (многострочный документ). `kv` пока нет —
+   * он раскрывается в несколько переменных сразу (отдельный шаг), `hash` —
+   * никогда (необратим).
+   */
+  describe('isMcpEnvSecretSupportedKind (виды для envSecrets)', () => {
+    it('token, basic и text — допустимы', () => {
+      expect(MCP_ENV_SECRET_SUPPORTED_KINDS).toEqual(['token', 'basic', 'text']);
+      for (const kind of ['token', 'basic', 'text']) {
+        expect(isMcpEnvSecretSupportedKind(kind), kind).toBe(true);
+      }
+    });
+
+    it('kv и hash — нет (kv — раскрытие ключей, следующий шаг; hash необратим)', () => {
+      for (const kind of ['kv', 'hash', 'oauth2', 'dsn', 'pem', 'keypair', '']) {
+        expect(isMcpEnvSecretSupportedKind(kind), kind).toBe(false);
+      }
+    });
+
+    it('набор заголовков уже набора env: text — только env', () => {
+      expect(isMcpSecretSupportedKind('text')).toBe(false);
+      expect(isMcpEnvSecretSupportedKind('text')).toBe(true);
+    });
+  });
+
   describe('машинные коды и тексты ошибок', () => {
     it('коды MCP_SECRET_* различимы и не пустые', () => {
       const codes = [
@@ -413,6 +442,21 @@ describe('PROP-145: ссылка на секрет vault', () => {
       expect(mcpSecretScopeMismatchMessage()).toContain('instance-запись');
       expect(mcpSecretScopeRequiredMessage()).toContain(MCP_SECRET_SCOPE_REQUIRED);
       expect(mcpSecretScopeRequiredMessage()).toContain('projectId');
+    });
+
+    it('текст «вид не поддержан» перечисляет места подстановки, text и kv (ADR-151)', () => {
+      const text = mcpSecretKindUnsupportedMessage('kv');
+      // Заголовки — только token/basic; envSecrets — ещё и text.
+      expect(text).toContain('заголовки');
+      expect(text).toContain('token и basic');
+      expect(text).toContain('envSecrets');
+      expect(text).toContain('text');
+      // `kv` — следующий шаг (раскрытие ключей в env), `hash` — нельзя.
+      expect(text).toContain('kv');
+      expect(text).toContain('следующий шаг');
+      expect(text).toContain('hash');
+      // Значения секрета в тексте нет по конструкции, а машинный код — рядом.
+      expect(text).not.toContain('secret-value-do-not-leak');
     });
 
     it('схема конфига: project-ссылка без projectId отвергается кодом MCP_SECRET_SCOPE_REQUIRED', () => {

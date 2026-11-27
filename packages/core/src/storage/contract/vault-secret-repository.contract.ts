@@ -7,6 +7,7 @@ import type {
   VaultSecretRepository,
 } from '../ports/index.js';
 import type { VaultSecretScopeRef } from '@itphx/synth-shared';
+import { VAULT_SECRET_VALUE_MAX } from '@itphx/synth-shared';
 
 /**
  * Очевидный тестовый секрет: его не должно быть видно ни в выдаче, ни на диске.
@@ -76,6 +77,12 @@ async function expectCode(promise: Promise<unknown>, code: string): Promise<void
  * - `revoke` → `revoked` + `reveal` отказ, материал сохраняется;
  * - `restore` → снова `active` (значение читается);
  * - `expiresAt` в прошлом → `expired` (материал есть).
+ *
+ * ADR-151 (обновление 2026-11-26): виды `text`/`kv` — часть контракта:
+ * - `text` — многострочное значение переживает round-trip (`reveal`);
+ * - `kv` — JSON-объект со строковыми значениями, `kindSpec.keys` (имена без
+ *   значений) сохраняются;
+ * - значение длиннее `VAULT_SECRET_VALUE_MAX` → `invalid` с текстом без значения.
  *
  * Деградация хранилища (ADR-098) — **общий HTTP-механизм**
  * (`server/storage-degraded.ts`), порт проверок не дублирует.
@@ -471,6 +478,81 @@ export function describeVaultSecretRepository(
       // expired — про срок, а не про отсутствие материала: значение читается
       // (решение «нельзя использовать» принимает canUseSecret, а не порт).
       expect(await repo.reveal(INSTANCE, created.id)).toBe(TOKEN);
+    });
+
+    // --- ADR-151 (обновление 2026-11-26): виды `text` и `kv` ---
+
+    it("kind:'text': многострочное значение переживает round-trip", async () => {
+      const { repo } = await make();
+      const text = 'первая строка\nвторая строка\n\n---\nключ = значение 🚀';
+      const created = await repo.create(input({ name: 'note', kind: 'text', value: text }));
+
+      expect(created.kind).toBe('text');
+      expect(created.revealable).toBe(true);
+      expect(created.state).toBe('active');
+      expect(await repo.reveal(INSTANCE, created.id)).toBe(text);
+      // В метаданных значения нет (только маска).
+      expect(JSON.stringify(await repo.list(INSTANCE))).not.toContain('вторая строка');
+
+      // Ротация текста — тоже многострочная и читается целиком.
+      const rotated = 'другой\nмногострочный\nдокумент';
+      await repo.update(INSTANCE, created.id, { value: rotated });
+      expect(await repo.reveal(INSTANCE, created.id)).toBe(rotated);
+    });
+
+    it("kind:'kv': значение — JSON-объект, kindSpec.keys сохраняется", async () => {
+      const { repo } = await make();
+      const value = JSON.stringify({ API_URL: 'https://api.example.com', PRIVATE_NOTE: 'a\nb' });
+      const created = await repo.create(
+        input({
+          name: 'env-bundle',
+          kind: 'kv',
+          value,
+          kindSpec: { keys: ['API_URL', 'PRIVATE_NOTE'] },
+        }),
+      );
+
+      expect(created.kind).toBe('kv');
+      expect(created.kindSpec?.keys).toEqual(['API_URL', 'PRIVATE_NOTE']);
+      expect(await repo.reveal(INSTANCE, created.id)).toBe(value);
+
+      // Наружу — имена ключей, но не значения.
+      const list = JSON.stringify(await repo.list(INSTANCE));
+      expect(list).toContain('API_URL');
+      expect(list).not.toContain('api.example.com');
+      expect(list).not.toContain('PRIVATE_NOTE\u0000');
+    });
+
+    it("kind:'kv': невалидное значение → invalid, текст без значения", async () => {
+      const { repo } = await make();
+      const marker = 'marker-do-not-leak-kv-contract';
+      // Невалидный JSON: имя ключа без кавычек + фрагмент значения.
+      const broken = `{TOKEN: ${marker}}`;
+      const error = await repo
+        .create(input({ name: 'bad-kv', kind: 'kv', value: broken }))
+        .catch((err: unknown) => err);
+      expect(error).toMatchObject({ code: 'invalid' });
+      expect(String((error as Error).message)).not.toContain(marker);
+      // Запись не создана.
+      expect(await repo.list(INSTANCE)).toEqual([]);
+    });
+
+    it("kind:'text': значение длиннее лимита → invalid", async () => {
+      const { repo } = await make();
+      await expectCode(
+        repo.create(input({ name: 'too-big', kind: 'text', value: 'x'.repeat(VAULT_SECRET_VALUE_MAX + 1) })),
+        'invalid',
+      );
+      // Граница включительна: ровно лимит символов — валидное значение.
+      const edge = await repo.create(
+        input({ name: 'edge', kind: 'text', value: 'x'.repeat(VAULT_SECRET_VALUE_MAX) }),
+      );
+      expect(edge.state).toBe('active');
+      // И на ротации тот же предел.
+      await expectCode(
+        repo.update(INSTANCE, edge.id, { value: 'y'.repeat(VAULT_SECRET_VALUE_MAX + 1) }),
+        'invalid',
+      );
     });
 
     it('project-скоуп без projectId — project_required', async () => {      const { repo } = await make();

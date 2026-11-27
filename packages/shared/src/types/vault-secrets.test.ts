@@ -6,17 +6,24 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildVaultHashMaterial,
+  cloneVaultKindSpec,
   hasVaultMaterial,
   isVaultHashMaterial,
   assertVaultScopeRef,
+  kvKeysOf,
+  parseVaultKvValue,
   resolveTokenHeader,
   resolveVaultSecretState,
   toVaultSecretMeta,
   vaultScopeId,
   verifyVaultHashMaterial,
   VAULT_HASH_PREFIX,
+  VAULT_KV_KEY_PATTERN,
+  VAULT_KV_MAX_KEYS,
   VAULT_SECRET_ID_PREFIX,
+  VAULT_SECRET_KINDS,
   VAULT_SECRET_STATES,
+  VAULT_SECRET_VALUE_MAX,
   VaultSecretScopeError,
   type VaultSecret,
 } from './vault-secrets.js';
@@ -304,5 +311,134 @@ describe('resolveTokenHeader (PROP-145)', () => {
   it('пустой header откатывается к дефолту, пустой prefix — значимое значение', () => {
     expect(resolveTokenHeader({ header: '   ' }).header).toBe('Authorization');
     expect(resolveTokenHeader({ prefix: '' }).prefix).toBe('');
+  });
+});
+
+/**
+ * ADR-151 (обновление 2026-11-26): виды `text` и `kv`.
+ *
+ * `kv` хранится как JSON-объект со строковыми значениями; наружу отдаются
+ * только **имена** ключей (`kindSpec.keys`). Разбор — browser-safe хелпер, общий
+ * для слоя хранения, HTTP и UI.
+ */
+describe('виды text/kv (ADR-151)', () => {
+  it('состав видов: новые добавлены в конец, существующие не сдвинуты', () => {
+    expect(VAULT_SECRET_KINDS).toEqual([
+      'token',
+      'oauth2',
+      'basic',
+      'keypair',
+      'pem',
+      'dsn',
+      'hash',
+      'text',
+      'kv',
+    ]);
+  });
+
+  it('лимит plaintext-значения и шаблон ключа — единые константы', () => {
+    expect(VAULT_SECRET_VALUE_MAX).toBe(64 * 1024);
+    expect(VAULT_KV_KEY_PATTERN).toBe('^[A-Za-z_][A-Za-z0-9_]{0,63}$');
+    expect(VAULT_KV_MAX_KEYS).toBe(200);
+  });
+
+  describe('parseVaultKvValue', () => {
+    it('happy path: пары «ключ → значение», многострочность и unicode', () => {
+      const value = JSON.stringify({
+        API_URL: 'https://api.example.com',
+        PRIVATE_NOTE: 'первая строка\nвторая строка\n\tтретья — с тире и 🚀',
+        _internal: 'ok',
+      });
+      const parsed = parseVaultKvValue(value);
+      expect(parsed.ok).toBe(true);
+      if (!parsed.ok) return;
+      expect(parsed.keys).toEqual(['API_URL', 'PRIVATE_NOTE', '_internal']);
+      expect(parsed.entries.API_URL).toBe('https://api.example.com');
+      // Многострочное значение переживает разбор без своего формата.
+      expect(parsed.entries.PRIVATE_NOTE!.split('\n')).toHaveLength(3);
+      expect(parsed.entries.PRIVATE_NOTE).toContain('🚀');
+    });
+
+    it('пустой объект — валидный kv без ключей', () => {
+      const parsed = parseVaultKvValue('{}');
+      expect(parsed).toEqual({ ok: true, entries: {}, keys: [] });
+    });
+
+    it('invalid_json: результат не содержит ни значения, ни его фрагмента', () => {
+      const marker = 'marker-do-not-leak-0123456789';
+      const parsed = parseVaultKvValue(`{"TOKEN": ${marker}}`);
+      expect(parsed).toEqual({ ok: false, reason: 'invalid_json' });
+      expect(JSON.stringify(parsed)).not.toContain(marker);
+    });
+
+    it('not_object: null, массив, число, строка, boolean', () => {
+      for (const value of ['null', '[1,2]', '42', '"строка"', 'true']) {
+        expect(parseVaultKvValue(value), value).toEqual({ ok: false, reason: 'not_object' });
+      }
+    });
+
+    it('invalid_key: имя ключа вне шаблона', () => {
+      for (const key of ['1KEY', 'bad-key', 'ключ', 'with space', 'a'.repeat(65)]) {
+        const parsed = parseVaultKvValue(JSON.stringify({ [key]: 'x' }));
+        expect(parsed, key).toEqual({ ok: false, reason: 'invalid_key' });
+      }
+    });
+
+    it('non_string_value: значение ключа — не строка', () => {
+      for (const value of [
+        JSON.stringify({ A: 1 }),
+        JSON.stringify({ A: null }),
+        JSON.stringify({ A: { nested: 'x' } }),
+        JSON.stringify({ A: ['x'] }),
+      ]) {
+        expect(parseVaultKvValue(value), value).toEqual({
+          ok: false,
+          reason: 'non_string_value',
+        });
+      }
+    });
+
+    it('too_large: длиннее VAULT_SECRET_VALUE_MAX проверяется до разбора', () => {
+      const big = `{"A": "${'x'.repeat(VAULT_SECRET_VALUE_MAX)}"}`;
+      expect(parseVaultKvValue(big)).toEqual({ ok: false, reason: 'too_large' });
+      // Граница включительна: ровно в пределах лимита — ещё валидно.
+      const exact = JSON.stringify({ A: 'x'.repeat(VAULT_SECRET_VALUE_MAX - 10) });
+      expect(exact.length).toBeLessThanOrEqual(VAULT_SECRET_VALUE_MAX);
+      expect(parseVaultKvValue(exact).ok).toBe(true);
+    });
+  });
+
+  describe('kvKeysOf', () => {
+    it('отдаёт имена ключей валидного значения', () => {
+      expect(kvKeysOf(JSON.stringify({ B: '2', A: '1' }))).toEqual(['B', 'A']);
+    });
+
+    it('невалидное значение — пустой массив (без исключения и без текста ошибки)', () => {
+      const marker = 'marker-do-not-leak-abcdef';
+      for (const value of ['', 'не json', `{"A": ${marker}}`, '[]', '{"A": 1}']) {
+        expect(kvKeysOf(value), value).toEqual([]);
+      }
+    });
+  });
+
+  it('cloneVaultKindSpec копирует keys (без общих ссылок)', () => {
+    const spec = { keys: ['TOKEN', 'API_URL'] };
+    const copy = cloneVaultKindSpec(spec)!;
+    expect(copy.keys).toEqual(['TOKEN', 'API_URL']);
+    copy.keys!.push('extra');
+    expect(spec.keys).toEqual(['TOKEN', 'API_URL']);
+  });
+
+  it('метаданные kv несут имена ключей и не несут значения', () => {
+    const meta = toVaultSecretMeta(
+      secret({
+        kind: 'kv',
+        kindSpec: { keys: ['API_URL', 'TOKEN'] },
+      }),
+    );
+    expect(meta.kind).toBe('kv');
+    expect(meta.kindSpec?.keys).toEqual(['API_URL', 'TOKEN']);
+    expect(meta.revealable).toBe(true);
+    expect(JSON.stringify(meta)).not.toContain(PLAINTEXT);
   });
 });

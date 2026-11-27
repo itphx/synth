@@ -43,18 +43,22 @@ import {
   isVaultHashMaterial,
   normalizeVaultDescription,
   nowISO,
+  parseVaultKvValue,
   safeJsonParse,
   toVaultSecretMeta,
   VAULT_HASH_PREFIX,
+  VAULT_KV_KEY_PATTERN,
   VAULT_SECRET_DESCRIPTION_MAX,
   VAULT_SECRET_ID_PREFIX,
   VAULT_SECRET_KINDS,
   VAULT_SECRET_SCHEMA_VERSION,
+  VAULT_SECRET_VALUE_MAX,
   VaultSecretScopeError,
   assertVaultScopeRef,
   vaultScopeId,
   verifyVaultHashMaterial,
 } from '@itphx/synth-shared';
+import type { VaultKvParseFailureReason, VaultSecretKindSpec } from '@itphx/synth-shared';
 import {
   CryptoError,
   decodeMasterKey,
@@ -341,9 +345,9 @@ export class VaultSecretStore implements VaultSecretRepository {
         secret.rotatedAt = nowISO();
         changed = true;
       } else if (patch.value !== undefined) {
-        if (patch.value === '') {
-          throw new VaultSecretStoreError('invalid', 'Значение секрета не может быть пустым');
-        }
+        // Пустое значение — ошибка формы; `text`/`kv` проверяются по виду общей
+        // функцией (`validateVaultPlainValue`, ADR-151).
+        validateVaultPlainValue(secret.kind, patch.value);
         secret.material =
           secret.kind === 'hash'
             ? buildVaultHashMaterial(patch.value)
@@ -670,11 +674,11 @@ export class VaultSecretStore implements VaultSecretRepository {
     }
     const value = input.value;
     // Отсутствие значения и пустая строка — разные вещи: первое — `pending`,
-    // второе — ошибка формы (значение вписали пустым).
+    // второе — ошибка формы (значение вписали пустым). Проверка значения по виду
+    // (`text`/`kv`, ADR-151) — общая для файловой, in-memory и SQL-реализаций
+    // (`validateVaultPlainValue`).
     if (value === undefined) return undefined;
-    if (value === '') {
-      throw new VaultSecretStoreError('invalid', 'Значение секрета не может быть пустым');
-    }
+    validateVaultPlainValue(input.kind, value);
     if (input.kind === 'hash') return buildVaultHashMaterial(value);
     return encryptSecret(value, await this._masterKey());
   }
@@ -733,6 +737,76 @@ export function validateVaultMaterial(kind: VaultSecretKind, material: string): 
     throw new VaultSecretStoreError('invalid', 'Hash-материал допустим только для kind=hash');
   }
   return material;
+}
+
+/**
+ * Тексты ошибок разбора `kv`-значения — **фиксированные**, по коду причины
+ * (ADR-151).
+ *
+ * Почему не сообщение парсера: `JSON.parse` цитирует фрагмент входа, то есть
+ * само значение секрета. Сюда можно добавлять только лимиты и шаблоны — ни
+ * значение, ни его фрагмент, ни `err.message` шифрования в текст не попадают.
+ */
+const KV_VALUE_ERROR_TEXT: Record<VaultKvParseFailureReason, string> = {
+  invalid_json: 'Значение kv-секрета не является валидным JSON',
+  not_object: 'Значение kv-секрета должно быть JSON-объектом вида { "КЛЮЧ": "значение" }',
+  invalid_key: `Ключ kv-секрета не соответствует шаблону ${VAULT_KV_KEY_PATTERN}`,
+  non_string_value: 'Значение ключа kv-секрета должно быть строкой',
+  too_large: `Значение kv-секрета длиннее ${VAULT_SECRET_VALUE_MAX} символов`,
+};
+
+/**
+ * Проверка **plaintext-значения** до шифрования: согласованность значения и
+ * вида (ADR-151, обновление 2026-11-26). Общая для **всех** реализаций порта
+ * (файловой, in-memory, PostgreSQL), поэтому вынесена сюда, а не в каждую.
+ *
+ * - пустая строка — ошибка формы у любого вида (отсутствие значения и пустое
+ *   значение — разные вещи: первое — `pending`);
+ * - `text` — непусто и не длиннее `VAULT_SECRET_VALUE_MAX`; любые символы,
+ *   многострочность разрешена;
+ * - `kv` — разбор `parseVaultKvValue` (JSON-объект со строковыми значениями);
+ * - прочие виды — без дополнительных ограничений (кроме общего лимита).
+ *
+ * Anti-leak: текст ошибки — только код причины и лимиты, **никогда** значение,
+ * его фрагмент или `err.message` парсера.
+ */
+export function validateVaultPlainValue(kind: VaultSecretKind, value: string): string {
+  if (value === '') {
+    throw new VaultSecretStoreError('invalid', 'Значение секрета не может быть пустым');
+  }
+  if (value.length > VAULT_SECRET_VALUE_MAX) {
+    throw new VaultSecretStoreError(
+      'invalid',
+      `Значение секрета длиннее ${VAULT_SECRET_VALUE_MAX} символов`,
+    );
+  }
+  if (kind === 'kv') {
+    const parsed = parseVaultKvValue(value);
+    if (!parsed.ok) throw new VaultSecretStoreError('invalid', KV_VALUE_ERROR_TEXT[parsed.reason]);
+  }
+  return value;
+}
+
+/**
+ * Дополнение `kindSpec` выведенными метаданными (ADR-151): для `kv` — имена
+ * ключей из значения.
+ *
+ * Источник истины для `keys` — **значение**, а не клиент: UI рисует список
+ * строк и может прислать спек без `keys` (или с устаревшими). Вызывается в
+ * точках записи значения (HTTP `POST /secrets`, `POST /:id/rotate`, агентские
+ * тулы) — после проверки значения.
+ */
+export function withVaultKvKeys(
+  kind: VaultSecretKind,
+  spec: VaultSecretKindSpec | undefined,
+  value: string | undefined,
+): VaultSecretKindSpec | undefined {
+  if (kind !== 'kv' || value === undefined) return spec;
+  const parsed = parseVaultKvValue(value);
+  // Невалидное значение отказ даёт отдельно (`validateVaultPlainValue`): здесь
+  // молча не трогаем спек, чтобы не «терять» присланные клиентом имена.
+  if (!parsed.ok) return spec;
+  return { ...(spec ?? {}), keys: parsed.keys };
 }
 
 /**

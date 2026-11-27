@@ -157,6 +157,17 @@ describe('inventory — сводка', () => {
     // Нулевые виды остаются только в фильтре, в сводке их нет.
     expect(summary.byKind.map((entry) => entry.kind)).not.toContain('pem')
     // Канонический порядок — из shared (источник истины для UI и ядра).
-    expect(VAULT_SECRET_KINDS).toEqual(['token', 'oauth2', 'basic', 'keypair', 'pem', 'dsn', 'hash'])
+    // ADR-151: виды `text` и `kv` добавлены в конец (существующие не сдвинуты).
+    expect(VAULT_SECRET_KINDS).toEqual([
+      'token',
+      'oauth2',
+      'basic',
+      'keypair',
+      'pem',
+      'dsn',
+      'hash',
+      'text',
+      'kv',
+    ])
   })
 })

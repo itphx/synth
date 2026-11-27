@@ -594,6 +594,10 @@ export const MCP_SECRET_SCOPE_MISMATCH = 'MCP_SECRET_SCOPE_MISMATCH';
  * Виды секретов, которые коннектор умеет подставить в транспорт на шаге 2a
  * PROP-145: `token` (заголовок из `kindSpec`) и `basic`
  * (`Authorization: Basic base64(login:password)` из материала).
+ *
+ * Это набор именно для **заголовков** (`auth.kind: 'secret'`): в заголовок
+ * кладётся готовая строка аутентификации, поэтому `text`/`kv` там не имеют
+ * смысла (ADR-151).
  */
 export const MCP_SECRET_SUPPORTED_KINDS = ['token', 'basic'] as const;
 export type McpSecretSupportedKind = (typeof MCP_SECRET_SUPPORTED_KINDS)[number];
@@ -601,6 +605,24 @@ export type McpSecretSupportedKind = (typeof MCP_SECRET_SUPPORTED_KINDS)[number]
 /** Вид секрета поддержан коннектором (шаг 2a PROP-145). */
 export function isMcpSecretSupportedKind(kind: string): kind is McpSecretSupportedKind {
   return (MCP_SECRET_SUPPORTED_KINDS as readonly string[]).includes(kind);
+}
+
+/**
+ * Виды секретов, допустимые в `config.envSecrets` (переменные окружения
+ * stdio-сервера, PROP-145 шаг 3a + ADR-151).
+ *
+ * Здесь в переменную окружения кладётся **материал как он есть**, поэтому
+ * кроме `token`/`basic` допустим документ без собственной структуры — `text`.
+ *
+ * `kv` пока не поддержан: он раскрывается в несколько переменных сразу — это
+ * отдельный шаг (`ADR-153`, волна C). `hash` недопустим всегда (необратим).
+ */
+export const MCP_ENV_SECRET_SUPPORTED_KINDS = ['token', 'basic', 'text'] as const;
+export type McpEnvSecretSupportedKind = (typeof MCP_ENV_SECRET_SUPPORTED_KINDS)[number];
+
+/** Вид секрета подставляется в env stdio-сервера. */
+export function isMcpEnvSecretSupportedKind(kind: string): kind is McpEnvSecretSupportedKind {
+  return (MCP_ENV_SECRET_SUPPORTED_KINDS as readonly string[]).includes(kind);
 }
 
 /**
@@ -674,8 +696,12 @@ export function resolveMcpSecretAuthRef(
 
 /** Текст ошибки «вид секрета не поддержан» (значения секрета в тексте нет). */
 export function mcpSecretKindUnsupportedMessage(kind: string): string {
-  return `Вид секрета «${kind}» не поддерживается MCP-коннектором: поддерживаются token и basic `
-    + '(oauth2, dsn, pem, keypair и hash — отдельные шаги PROP-145)';
+  return `Вид секрета «${kind}» не поддерживается MCP-коннектором: `
+    + 'в заголовки (auth.kind=secret) подставляются только token и basic; '
+    + 'в envSecrets (stdio) допустимы token, basic и text '
+    + '(oauth2, keypair, pem и dsn раскрываются в env отдельными шагами PROP-145); '
+    + 'kv — раскрытие ключей в env, следующий шаг; '
+    + 'hash — нельзя (материал необратим)';
 }
 
 /** Текст ошибки «ссылка на секрет без secretId» (значения секрета в тексте нет). */

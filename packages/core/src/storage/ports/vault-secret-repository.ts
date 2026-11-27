@@ -58,7 +58,7 @@ export interface VaultSecretFilter {
  * готового материала (`enc:v1:…`/`hash:sha256:…`, миграция/бэкап).
  */
 export interface CreateVaultSecretInput {
-  /** Имя, уникальное в скоупе (`gitverse-pat`, `proxy-corp`). */
+  /** Имя, уникальное в скоупе (`deploy-token`, `corp-proxy`). */
   name: string;
   /**
    * Необязательное описание записи (PROP-145, до

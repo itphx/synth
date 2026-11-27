@@ -51,6 +51,12 @@ export const VAULT_SECRET_KINDS = [
   'pem',
   'dsn',
   'hash',
+  // ADR-151 (обновление 2026-11-26): `text` — произвольный многострочный текст
+  // (конфиг, JSON, приватный документ), `kv` — JSON-объект со строковыми
+  // значениями. Оба вида **обратимы** и хранятся как остальные обратимые виды
+  // (шифруются целиком); имена ключей `kv` живут в `kindSpec.keys`.
+  'text',
+  'kv',
 ] as const;
 export type VaultSecretKind = (typeof VAULT_SECRET_KINDS)[number];
 
@@ -111,6 +117,33 @@ export const VAULT_AUTO_CAPTURE_NAME_PREFIX = 'auto-';
  */
 export const VAULT_SECRET_DESCRIPTION_MAX = 500;
 
+/**
+ * Предел **plaintext**-значения секрета (ADR-151, обновление 2026-11-26):
+ * `64 КиБ` символов. Один лимит на все слои (порт, HTTP-схема, тулы) — иначе
+ * файловая, in-memory и SQL-реализации разошлись бы в том, какое значение
+ * считать допустимым.
+ *
+ * Ограничение относится прежде всего к видам, у которых значение — документ
+ * (`text`, `kv`), и проверяется общей функцией `validateVaultPlainValue` в
+ * core: у остальных видов значение короткое по природе (токен, DSN, PEM), но
+ * лимит применяется единообразно — это защита от «случайно вставили мегабайт».
+ */
+export const VAULT_SECRET_VALUE_MAX = 64 * 1024;
+
+/**
+ * Шаблон **имени** ключа `kv`-секрета (ADR-151): латинская буква или `_` в
+ * начале, дальше буквы/цифры/`_`, всего до 64 символов. Тот же вид, что у
+ * переменных окружения и ключей конфигурации, — `kv` применяется как раз в env
+ * и в файлы. Значение ключа регулируется отдельно (только строка).
+ */
+export const VAULT_KV_KEY_PATTERN = '^[A-Za-z_][A-Za-z0-9_]{0,63}$';
+
+/**
+ * Потолок числа ключей `kv`-секрета: имена ключей отдаются наружу
+ * (`kindSpec.keys`) и рисуются в карточке записи, поэтому список ограничен.
+ */
+export const VAULT_KV_MAX_KEYS = 200;
+
 /** Заголовок по умолчанию для `kind: 'token'` (PROP-145, GitVerse достаточно). */
 export const DEFAULT_TOKEN_HEADER = 'Authorization';
 
@@ -149,6 +182,17 @@ export interface VaultSecretKindSpec {
    * использования, а не в материале; приватный — в `material`.
    */
   publicKey?: string;
+  /**
+   * **Имена** ключей `kv`-секрета (ADR-151, обновление 2026-11-26) — без
+   * значений. Нужны карточке записи, пикеру ссылок и предпроверке
+   * `envSecrets`: что вообще лежит в документе, видно без раскрытия.
+   *
+   * Выводит их **сервер** из значения (`parseVaultKvValue` → `keys`), а не
+   * клиент: источник истины — материал записи, иначе метаданные разошлись бы с
+   * содержимым. Приём тот же, что у `publicKey`: в `kindSpec` живёт только
+   * несекретное.
+   */
+  keys?: string[];
   /**
    * PROP-145 (фаза 4b): sha256 значения **авто-секрета** (`createdBy:
    * 'system:obfuscation'`) — ключ дедупликации авто-захвата.
@@ -379,10 +423,89 @@ export function cloneVaultKindSpec(spec?: VaultSecretKindSpec): VaultSecretKindS
   if (spec.scopes !== undefined) copy.scopes = [...spec.scopes];
   if (spec.username !== undefined) copy.username = spec.username;
   if (spec.publicKey !== undefined) copy.publicKey = spec.publicKey;
+  // ADR-151: имена ключей `kv` — такой же массив, копируется (запись не должна
+  // делить ссылку на массив с вызывающим кодом).
+  if (spec.keys !== undefined) copy.keys = [...spec.keys];
   // PROP-145 (фаза 4b): ключ дедупликации авто-секретов переживает копирование
   // (иначе файловая/in-memory/SQL реализации теряли бы его на записи).
   if (spec.fingerprint !== undefined) copy.fingerprint = spec.fingerprint;
   return copy;
+}
+
+// --- `kv`-секрет (ADR-151, обновление 2026-11-26): разбор значения ---
+
+/** Скомпилированный шаблон имени ключа (без флага `g`: `test` не хранит состояние). */
+const VAULT_KV_KEY_RE = new RegExp(VAULT_KV_KEY_PATTERN);
+
+/**
+ * Почему значение `kv` не принято. Коды фиксированы, чтобы вызывающий слой
+ * строил **свой** текст ошибки: сообщение `JSON.parse` содержит фрагмент входа,
+ * а это значение секрета — наружу оно попасть не должно.
+ *
+ * - `invalid_json` — строка не разбирается как JSON;
+ * - `not_object` — разобралась, но это не объект (`null`, массив, число);
+ * - `invalid_key` — имя ключа не соответствует `VAULT_KV_KEY_PATTERN`;
+ * - `non_string_value` — значение ключа не строка (вложенный объект/число/…);
+ * - `too_large` — длиннее `VAULT_SECRET_VALUE_MAX`.
+ */
+export type VaultKvParseFailureReason =
+  | 'invalid_json'
+  | 'not_object'
+  | 'invalid_key'
+  | 'non_string_value'
+  | 'too_large';
+
+/** Итог разбора `kv`-значения: либо пары «ключ → значение», либо код причины. */
+export type VaultKvParseResult =
+  | { ok: true; entries: Record<string, string>; keys: string[] }
+  | { ok: false; reason: VaultKvParseFailureReason };
+
+/**
+ * Разбор значения `kind: 'kv'` (ADR-151) — **единственное** место правила
+ * «что такое корректный kv», общее для слоя хранения, HTTP и тулов.
+ *
+ * Значение — JSON-объект, все значения которого — **строки** (многострочные в
+ * том числе: JSON это позволяет без своего формата). Дубликатов ключей не
+ * бывает по природе JSON-объекта.
+ *
+ * Ответ **никогда** не содержит исходный текст ошибки парсера: он включает
+ * фрагмент входа, то есть значение секрета. Наружу идёт только код причины.
+ */
+export function parseVaultKvValue(value: string): VaultKvParseResult {
+  // Длину проверяем до разбора: на 64 КиБ невалидного текста парсер — лишняя работа.
+  const text = typeof value === 'string' ? value : '';
+  if (text.length > VAULT_SECRET_VALUE_MAX) return { ok: false, reason: 'too_large' };
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // Текст исключения намеренно не читается и не пробрасывается.
+    return { ok: false, reason: 'invalid_json' };
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, reason: 'not_object' };
+  }
+
+  const pairs: Array<[string, string]> = [];
+  for (const [key, item] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!VAULT_KV_KEY_RE.test(key)) return { ok: false, reason: 'invalid_key' };
+    if (typeof item !== 'string') return { ok: false, reason: 'non_string_value' };
+    pairs.push([key, item]);
+  }
+  // `Object.fromEntries` создаёт **собственные** свойства: ключ `__proto__` в
+  // JSON-объекте не подменяет прототип результата (вход недоверенный).
+  return { ok: true, entries: Object.fromEntries(pairs), keys: pairs.map(([key]) => key) };
+}
+
+/**
+ * Имена ключей `kv`-значения — для `kindSpec.keys` (наружу отдаётся только
+ * список имён). Невалидное значение — пустой массив: функция не бросает и не
+ * раскрывает текст ошибки парсера (валидацию делает вызывающий слой).
+ */
+export function kvKeysOf(value: string): string[] {
+  const parsed = parseVaultKvValue(value);
+  return parsed.ok ? parsed.keys : [];
 }
 
 /** Материал является необратимым `hash:sha256:…` (PROP-145, `kind: 'hash'`). */

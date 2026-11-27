@@ -58,6 +58,7 @@ import {
   sortSecretsAcrossScopes,
   validateVaultDescription,
   validateVaultMaterial,
+  validateVaultPlainValue,
 } from '../vault-secret-store.js';
 
 /** Ключ карты: `scope\u0000scopeId\u0000id` — ровно ключ порта (PROP-145). */
@@ -171,9 +172,8 @@ export class MemoryVaultSecretRepository implements VaultSecretRepository {
       secret.rotatedAt = nowISO();
       changed = true;
     } else if (patch.value !== undefined) {
-      if (patch.value === '') {
-        throw new VaultSecretStoreError('invalid', 'Значение секрета не может быть пустым');
-      }
+      // Пустое значение и правила вида `text`/`kv` — общая проверка (ADR-151).
+      validateVaultPlainValue(secret.kind, patch.value);
       secret.material =
         secret.kind === 'hash'
           ? buildVaultHashMaterial(patch.value)
@@ -433,9 +433,8 @@ export class MemoryVaultSecretRepository implements VaultSecretRepository {
     if (material !== '') return validateVaultMaterial(input.kind, material);
     const value = input.value;
     if (value === undefined) return undefined;
-    if (value === '') {
-      throw new VaultSecretStoreError('invalid', 'Значение секрета не может быть пустым');
-    }
+    // Пустое значение и правила вида `text`/`kv` — общая проверка (ADR-151).
+    validateVaultPlainValue(input.kind, value);
     if (input.kind === 'hash') return buildVaultHashMaterial(value);
     return encryptSecret(value, this._key);
   }

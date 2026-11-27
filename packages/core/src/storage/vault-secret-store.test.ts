@@ -9,6 +9,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 
 import { createTmpDir } from './contract/helpers.js';
 import { VaultSecretStore } from './vault-secret-store.js';
+import { VAULT_SECRET_VALUE_MAX } from '@itphx/synth-shared';
 
 /** Мастер-ключ для шифрующего стора (base64, 32 байта) — файл master.key не создаётся. */
 const MASTER_KEY = Buffer.alloc(32, 7).toString('base64');
@@ -261,6 +262,156 @@ describe('VaultSecretStore: метаданные и материал (PROP-145)'
     await expect(
       repo.create({ name: '  ', scope: 'instance', kind: 'token', value: 'x', createdBy: null }),
     ).rejects.toMatchObject({ code: 'invalid' });
+  });
+});
+
+/**
+ * ADR-151 (обновление 2026-11-26): виды `text` и `kv` — валидация значения по
+ * виду в слое хранения (общая для файловой, in-memory и SQL-реализаций).
+ *
+ * Главное проверяемое свойство — **анти-утечка**: текст ошибки содержит только код
+ * причины и лимиты. Сообщение `JSON.parse` цитирует фрагмент входа (то есть
+ * значение секрета), поэтому в ошибку оно попасть не должно.
+ */
+describe('VaultSecretStore: валидация значения text/kv (ADR-151)', () => {
+  const REF = { scope: 'instance' as const, projectId: null };
+
+  it('text: многострочное значение сохраняется целиком и не попадает на диск', async () => {
+    const dir = await tmp();
+    const repo = store(dir);
+    const value = '---\nkey: значение\nlist:\n  - один\n  - два\n';
+    const created = await repo.create({
+      name: 'note',
+      scope: 'instance',
+      kind: 'text',
+      value,
+      createdBy: null,
+    });
+
+    expect(created.kind).toBe('text');
+    expect(created.state).toBe('active');
+    expect(await repo.reveal(REF, created.id)).toBe(value);
+    // На диске только шифротекст (значение не появляется даже частично).
+    const raw = await readFile(join(dir, 'vault', 'instance.json'), 'utf-8');
+    expect(raw).toContain('enc:v1:');
+    expect(raw).not.toContain('list:');
+  });
+
+  it('text: пустое значение и значение длиннее лимита — invalid', async () => {
+    const dir = await tmp();
+    const repo = store(dir);
+
+    await expect(
+      repo.create({ name: 'blank', scope: 'instance', kind: 'text', value: '', createdBy: null }),
+    ).rejects.toMatchObject({ code: 'invalid' });
+
+    // Лимит — из shared, в тексте ошибки только число (без значения).
+    const tooBig = {
+      name: 'huge',
+      scope: 'instance' as const,
+      kind: 'text' as const,
+      value: 'x'.repeat(VAULT_SECRET_VALUE_MAX + 1),
+      createdBy: null,
+    };
+    await expect(repo.create(tooBig)).rejects.toMatchObject({ code: 'invalid' });
+    await expect(repo.create({ ...tooBig, name: 'huge-2' })).rejects.toThrow(
+      String(VAULT_SECRET_VALUE_MAX),
+    );
+  });
+
+  it('kv: валидный JSON-объект принимается, ключи видны в kindSpec', async () => {
+    const dir = await tmp();
+    const repo = store(dir);
+    const value = JSON.stringify({ API_URL: 'https://api.example.com', NOTE: 'a\nb' });
+    const created = await repo.create({
+      name: 'bundle',
+      scope: 'instance',
+      kind: 'kv',
+      value,
+      kindSpec: { keys: ['API_URL', 'NOTE'] },
+      createdBy: null,
+    });
+
+    expect(created.kind).toBe('kv');
+    expect(created.kindSpec?.keys).toEqual(['API_URL', 'NOTE']);
+    expect(await repo.reveal(REF, created.id)).toBe(value);
+  });
+
+  it('kv: невалидные значения → invalid по каждому коду причины', async () => {
+    const dir = await tmp();
+    const repo = store(dir);
+
+    const cases: Array<[string, RegExp]> = [
+      // Не JSON (ключ без кавычек).
+      ['{TOKEN: "x"}', /JSON/],
+      // Массив — не объект.
+      ['["x"]', /JSON-объектом/],
+      // Имя ключа вне шаблона.
+      [JSON.stringify({ 'bad-key': 'x' }), /шаблону/],
+      // Значение ключа — не строка.
+      [JSON.stringify({ A: 1 }), /строкой/],
+    ];
+    for (const [index, [value, pattern]] of cases.entries()) {
+      const error = await repo
+        .create({ name: `kv-${index}`, scope: 'instance', kind: 'kv', value, createdBy: null })
+        .catch((err: unknown) => err);
+      expect(error, value).toMatchObject({ code: 'invalid' });
+      expect(String((error as Error).message), value).toMatch(pattern);
+    }
+    // Ни одна запись не создана (валидация до записи).
+    expect(await repo.list(REF)).toEqual([]);
+  });
+
+  it('kv: значение длиннее лимита — invalid с текстом только о лимите', async () => {
+    const dir = await tmp();
+    const repo = store(dir);
+    const tooBig = JSON.stringify({ A: 'x'.repeat(VAULT_SECRET_VALUE_MAX) });
+
+    const error = await repo
+      .create({ name: 'big-kv', scope: 'instance', kind: 'kv', value: tooBig, createdBy: null })
+      .catch((err: unknown) => err);
+    expect(error).toMatchObject({ code: 'invalid' });
+    expect(String((error as Error).message)).toContain(String(VAULT_SECRET_VALUE_MAX));
+    expect(String((error as Error).message)).not.toContain('xxxx');
+  });
+
+  it('kv: текст ошибки не содержит значения и фрагмента входа (анти-утечка)', async () => {
+    const dir = await tmp();
+    const repo = store(dir);
+    // Уникальный маркер внутри невалидного значения: ни он, ни соседний текст
+    // не должны попасть ни в `message`, ни в `String(err)` — их источник —
+    // `JSON.parse`, чьё сообщение цитирует вход.
+    const marker = 'marker-do-not-leak-7f3e1a9b';
+    const value = `{"TOKEN": ${marker}}`;
+
+    const error = await repo
+      .create({ name: 'leaky', scope: 'instance', kind: 'kv', value, createdBy: null })
+      .catch((err: unknown) => err);
+    expect(error).toMatchObject({ code: 'invalid' });
+    const message = (error as Error).message;
+    expect(message).not.toContain(marker);
+    expect(String(error)).not.toContain(marker);
+    // Причина при этом названа (оператор понимает, что чинить).
+    expect(message).toContain('JSON');
+    expect(JSON.stringify((error as { stack?: string }).stack ?? '')).not.toContain(marker);
+  });
+
+  it('kv: ротация невалидного значения отклоняется, старое значение остаётся', async () => {
+    const dir = await tmp();
+    const repo = store(dir);
+    const valid = JSON.stringify({ A: 'one' });
+    const created = await repo.create({
+      name: 'rot-kv',
+      scope: 'instance',
+      kind: 'kv',
+      value: valid,
+      createdBy: null,
+    });
+
+    await expect(repo.update(REF, created.id, { value: '{"A": 1}' })).rejects.toMatchObject({
+      code: 'invalid',
+    });
+    expect(await repo.reveal(REF, created.id)).toBe(valid);
   });
 });
 

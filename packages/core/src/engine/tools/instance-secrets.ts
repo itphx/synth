@@ -57,6 +57,9 @@ import {
   ToolCapability,
   VAULT_SECRET_KINDS,
   VAULT_SECRET_SCOPES,
+  VAULT_SECRET_VALUE_MAX,
+  VAULT_KV_KEY_PATTERN,
+  VAULT_KV_MAX_KEYS,
   canWriteWithProjectRole,
   resolveProjectAccess,
 } from '@itphx/synth-shared';
@@ -74,6 +77,8 @@ import {
   VaultSecretStoreError,
   type VaultSecretRepository,
 } from '../../storage/ports/vault-secret-repository.js';
+// ADR-151: `kindSpec.keys` для `kv` выводится из значения — тот же шов, что у HTTP-роутов.
+import { withVaultKvKeys } from '../../storage/vault-secret-store.js';
 import type { SessionSecretRefSource } from '../../security/vault-refs.js';
 import {
   collectVaultSecretRefs,
@@ -544,14 +549,17 @@ async function collectRefs(
 }
 
 const createSchema = z.object({
-  name: z.string().min(1).max(200).describe('Unique name inside the scope (e.g. gitverse-pat)'),
+  name: z.string().min(1).max(200).describe('Unique name inside the scope (e.g. ci-deploy-token)'),
   ...scopeShape,
-  kind: z.enum(VAULT_SECRET_KINDS).describe('Secret kind (token, oauth2, basic, keypair, pem, dsn, hash)'),
-  value: z.string().min(1).optional()
+  kind: z.enum(VAULT_SECRET_KINDS).describe(
+    'Secret kind (token, oauth2, basic, keypair, pem, dsn, hash, text, kv). '
+    + 'text — arbitrary multi-line document; kv — JSON object with string values',
+  ),
+  value: z.string().min(1).max(VAULT_SECRET_VALUE_MAX).optional()
     .describe(
       'Secret value (write-only: it is encrypted and never returned by any tool). '
       + 'Omit it to create a pending record and ask the user to fill the value in later '
-      + '(synth_secret_rotate or the UI).',
+      + '(synth_secret_rotate or the UI). For kind=kv pass a JSON object, e.g. {"API_URL": "https://…"}.',
     ),
   description: z.string().max(500).optional().describe('What the secret is for'),
   kindSpec: z
@@ -562,10 +570,13 @@ const createSchema = z.object({
       scopes: z.array(z.string().max(200)).max(50).optional(),
       username: z.string().max(200).optional(),
       publicKey: z.string().max(16_384).optional(),
+      // ADR-151: имена ключей `kv` — производные метаданные (сервер выводит их из
+      // значения); принимаются для снимка спека, но не являются источником истины.
+      keys: z.array(z.string().regex(new RegExp(VAULT_KV_KEY_PATTERN))).max(VAULT_KV_MAX_KEYS).optional(),
     })
     .strict()
     .optional()
-    .describe('Usage parameters (token: header/prefix; oauth2: provider/scopes; basic: username; keypair: publicKey)'),
+    .describe('Usage parameters (token: header/prefix; oauth2: provider/scopes; basic: username; keypair: publicKey; kv: keys)'),
   expiresAt: z.string().min(1).max(100).optional().describe('ISO-8601 expiry of the material'),
 });
 
@@ -603,6 +614,9 @@ export const synthSecretCreateTool: ToolDefinition = {
     const denied = await authorize(ctx, extra, scope.ref, 'write');
     if (denied) return denied;
 
+    // ADR-151: `kindSpec.keys` для `kv` выводится из значения (сервер — источник истины).
+    const kindSpec = withVaultKvKeys(params.kind, params.kindSpec, params.value);
+
     let meta: VaultSecretMeta;
     try {
       meta = await secrets.create({
@@ -613,7 +627,7 @@ export const synthSecretCreateTool: ToolDefinition = {
         // ADR-151: без значения запись создаётся `pending` (значение впишет человек).
         ...(params.value !== undefined ? { value: params.value } : {}),
         ...(params.description !== undefined ? { description: params.description } : {}),
-        ...(params.kindSpec !== undefined ? { kindSpec: params.kindSpec } : {}),
+        ...(kindSpec !== undefined ? { kindSpec } : {}),
         ...(params.expiresAt !== undefined ? { expiresAt: params.expiresAt } : {}),
         createdBy: actorOf(ctx),
       });
@@ -650,6 +664,7 @@ const updateSchema = z.object({
       scopes: z.array(z.string().max(200)).max(50).optional(),
       username: z.string().max(200).optional(),
       publicKey: z.string().max(16_384).optional(),
+      keys: z.array(z.string().regex(new RegExp(VAULT_KV_KEY_PATTERN))).max(VAULT_KV_MAX_KEYS).optional(),
     })
     .strict()
     .optional()
@@ -734,8 +749,11 @@ export const synthSecretUpdateTool: ToolDefinition = {
 
 const rotateSchema = z.object({
   ...recordShape,
-  value: z.string().min(1)
-    .describe('New secret value (write-only: it is encrypted and never returned)'),
+  value: z.string().min(1).max(VAULT_SECRET_VALUE_MAX)
+    .describe(
+      'New secret value (write-only: it is encrypted and never returned). '
+      + 'For kind=kv pass a JSON object with string values.',
+    ),
 });
 
 export const synthSecretRotateTool: ToolDefinition = {
@@ -779,7 +797,14 @@ export const synthSecretRotateTool: ToolDefinition = {
 
     let meta: VaultSecretMeta | null;
     try {
-      meta = await secrets.update(scope.ref, params.id, { value: params.value });
+      // ADR-151: у `kv` имена ключей пересчитываются из нового значения.
+      const rotatedKindSpec = withVaultKvKeys(before.kind, before.kindSpec, params.value);
+      meta = await secrets.update(scope.ref, params.id, {
+        value: params.value,
+        ...(before.kind === 'kv' && rotatedKindSpec !== undefined
+          ? { kindSpec: rotatedKindSpec }
+          : {}),
+      });
     } catch (err) {
       return storeError(err, { id: params.id, scope: scope.ref.scope, name: before.name });
     }

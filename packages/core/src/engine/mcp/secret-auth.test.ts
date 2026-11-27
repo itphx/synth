@@ -144,8 +144,8 @@ describe('buildSecretHeaders: чистая сборка заголовков (PR
     );
   });
 
-  it.each(['hash', 'oauth2', 'dsn', 'pem', 'keypair'] as const)(
-    'вид %s → kind_unsupported',
+  it.each(['hash', 'oauth2', 'dsn', 'pem', 'keypair', 'text', 'kv'] as const)(
+    'вид %s → kind_unsupported для заголовка',
     async (kind) => {
       const error = await expectSecretError(
         Promise.resolve().then(() => buildSecretHeaders(meta({ kind }), TOKEN)),
@@ -459,7 +459,7 @@ describe('PROP-145 шаг 3a: resolveValue — значение для env', () 
 
   /** Создать секрет нужного вида и вернуть id. */
   async function createSecret(
-    kind: 'token' | 'basic' | 'hash' | 'oauth2' | 'dsn' | 'pem' | 'keypair',
+    kind: 'token' | 'basic' | 'hash' | 'oauth2' | 'dsn' | 'pem' | 'keypair' | 'text' | 'kv',
     value = TOKEN,
   ): Promise<string> {
     const created = await secrets.create({
@@ -484,6 +484,30 @@ describe('PROP-145 шаг 3a: resolveValue — значение для env', () 
     const secretId = await createSecret('basic', BASIC);
     const source = createVaultMcpSecretSource({ secrets });
     await expect(source.resolveValue(valueRequest({ secretId }))).resolves.toBe(BASIC);
+  });
+
+  // ADR-151 (обновление 2026-11-26): `text` — многострочный документ как есть;
+  // `kv` в env пока не раскрывается (несколько переменных сразу — отдельный шаг).
+
+  it('text → многострочное значение как есть', async () => {
+    const doc = '---\nkey: значение\nlist:\n  - один\n';
+    const secretId = await createSecret('text', doc);
+    const source = createVaultMcpSecretSource({ secrets });
+    await expect(source.resolveValue(valueRequest({ secretId }))).resolves.toBe(doc);
+  });
+
+  it('kv → kind_unsupported, значение не расшифровывается', async () => {
+    const value = JSON.stringify({ A: 'kv-secret-value-do-not-leak' });
+    const secretId = await createSecret('kv', value);
+    const reveal = vi.spyOn(secrets, 'reveal');
+    const source = createVaultMcpSecretSource({ secrets });
+    const error = await expectSecretError(
+      source.resolveValue(valueRequest({ secretId })),
+      'kind_unsupported',
+      value,
+    );
+    expect(error.message).toContain('kv');
+    expect(reveal).not.toHaveBeenCalled();
   });
 
   it.each(['hash', 'oauth2', 'dsn', 'pem', 'keypair'] as const)(

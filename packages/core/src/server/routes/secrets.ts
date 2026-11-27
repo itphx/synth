@@ -66,6 +66,7 @@ import {
 } from '../../security/rotate.js';
 import type { RotateStorageMasterKeyResult } from '../../security/rotate.js';
 import type { StorageContext } from '../../storage/storage-context.js';
+import { validateVaultPlainValue, withVaultKvKeys } from '../../storage/vault-secret-store.js';
 import {
   VaultSecretStoreError,
   type RotateVaultSecretsKeyResult,
@@ -596,6 +597,20 @@ export function createSecretsRoutes(
     };
     if (!(await canWrite(c, ref))) return forbidden(c);
 
+    // ADR-151 (виды `text`/`kv`): значение проверяется **той же** общей
+    // функцией слоя хранения, а не копией правила в роуте. Отказ приходит до
+    // записи и без значения в тексте (причина — только код и лимиты).
+    if (input.value !== undefined) {
+      try {
+        validateVaultPlainValue(input.kind, input.value);
+      } catch (err) {
+        return storeError(c, err, { name: input.name });
+      }
+    }
+    // Сервер — источник истины для имён ключей `kv`: они выводятся из значения
+    // (`kindSpec.keys`), даже если клиент их не присылал.
+    const kindSpec = withVaultKvKeys(input.kind, input.kind_spec, input.value);
+
     let meta: VaultSecretMeta;
     try {
       meta = await secrets.create({
@@ -610,7 +625,8 @@ export function createSecretsRoutes(
         ...(input.value !== undefined ? { value: input.value } : {}),
         // PROP-145: refresh-токен OAuth — отдельное поле тела (не склейка в `value`).
         ...(input.refresh_value !== undefined ? { refreshValue: input.refresh_value } : {}),
-        ...(input.kind_spec !== undefined ? { kindSpec: input.kind_spec } : {}),
+        // ADR-151: `kindSpec.keys` (для `kv`) заполняет сервер.
+        ...(kindSpec !== undefined ? { kindSpec } : {}),
         ...(input.expires_at !== undefined ? { expiresAt: input.expires_at } : {}),
         createdBy: resolveActor(c),
       });
@@ -669,13 +685,26 @@ export function createSecretsRoutes(
     const before = await secrets.get(parsed.ref, id);
     if (!before) return notFound(c, id);
 
+    /**
+     * `kindSpec` при правке метаданных. ADR-151: `keys` у `kv` — **производные**
+     * метаданные (выводятся из значения, `withVaultKvKeys`), поэтому правкой
+     * спека они не задаются: сохраняем текущие имена ключей, чтобы карточка
+     * записи не «теряла» список после сохранения формы.
+     */
+    const nextKindSpec =
+      patch.kind_spec === undefined
+        ? undefined
+        : before.kind === 'kv' && before.kindSpec?.keys !== undefined
+          ? { ...patch.kind_spec, keys: [...before.kindSpec.keys] }
+          : patch.kind_spec;
+
     let meta: VaultSecretMeta | null;
     try {
       meta = await secrets.update(parsed.ref, id, {
         ...(patch.name !== undefined ? { name: patch.name } : {}),
         // `''` — удалить описание (как `expires_at` для срока).
         ...(patch.description !== undefined ? { description: patch.description } : {}),
-        ...(patch.kind_spec !== undefined ? { kindSpec: patch.kind_spec } : {}),
+        ...(nextKindSpec !== undefined ? { kindSpec: nextKindSpec } : {}),
         ...(patch.expires_at !== undefined ? { expiresAt: patch.expires_at } : {}),
       });
     } catch (err) {
@@ -703,13 +732,27 @@ export function createSecretsRoutes(
     const before = await secrets.get(parsed.ref, id);
     if (!before) return notFound(c, id);
 
+    // ADR-151: новое значение проверяется по виду записи — общей функцией слоя
+    // хранения (не копией). Для `kv` имена ключей пересчитываются из значения.
+    const rotatedValue = parsedBody.data.value;
+    try {
+      validateVaultPlainValue(before.kind, rotatedValue);
+    } catch (err) {
+      return storeError(c, err, { id });
+    }
+    const rotatedKindSpec = withVaultKvKeys(before.kind, before.kindSpec, rotatedValue);
+
     let meta: VaultSecretMeta | null;
     try {
       meta = await secrets.update(parsed.ref, id, {
-        value: parsedBody.data.value,
+        value: rotatedValue,
         // PROP-145: refresh-токен меняется тем же вызовом (не задан — не трогаем).
         ...(parsedBody.data.refresh_value !== undefined
           ? { refreshValue: parsedBody.data.refresh_value }
+          : {}),
+        // ADR-151: у `kv` спек переписывается (ключи могли измениться).
+        ...(before.kind === 'kv' && rotatedKindSpec !== undefined
+          ? { kindSpec: rotatedKindSpec }
           : {}),
       });
     } catch (err) {

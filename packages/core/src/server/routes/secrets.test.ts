@@ -25,6 +25,7 @@ import {
   resolveMasterKey,
 } from '../../index.js';
 import type { ProviderConfig } from '@itphx/synth-shared';
+import { VAULT_SECRET_VALUE_MAX } from '@itphx/synth-shared';
 import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 import type { WebhookSecretRefWriter } from '../../storage/ports/webhook-repository.js';
 import { createSecretsRoutes } from './secrets.js';
@@ -624,6 +625,103 @@ describe('Secrets API (PROP-145 шаг 2b)', () => {
     expect(await secrets.reveal({ scope: 'instance', projectId: null }, pending.id)).toBe(
       SECRET_VALUE,
     );
+  });
+
+  // -------------------------------------------------------------------------
+  // ADR-151 (обновление 2026-11-26): виды `text` и `kv`
+  // -------------------------------------------------------------------------
+
+  it("kind:'text': многострочное значение → 201, значение не в ответе", async () => {
+    const app = makeApp();
+    const text = '---\nkey: значение\nlist:\n  - один\n';
+    const created = await postJson(app, '/api/v2/secrets', {
+      name: 'config-note',
+      scope: 'instance',
+      kind: 'text',
+      value: text,
+    });
+    expect(created.status).toBe(201);
+    const textBody = await created.text();
+    // Значение не возвращается ни в каком виде.
+    expect(textBody).not.toContain('list:');
+    expect(textBody).not.toContain('key: значение');
+    const meta = JSON.parse(textBody) as { id: string; kind: string; state: string };
+    expect(meta.kind).toBe('text');
+    expect(meta.state).toBe('active');
+    expect(await secrets.reveal({ scope: 'instance', projectId: null }, meta.id)).toBe(text);
+  });
+
+  it("kind:'kv': 201, имена ключей заполняет сервер (клиент их не присылал)", async () => {
+    const app = makeApp();
+    const value = JSON.stringify({ API_URL: 'https://api.example.com', NOTE: 'a\nb' });
+    const created = await postJson(app, '/api/v2/secrets', {
+      name: 'env-bundle',
+      scope: 'instance',
+      kind: 'kv',
+      value,
+    });
+    expect(created.status).toBe(201);
+    const body = await created.text();
+    // Ни значения, ни его фрагментов в ответе нет — только имена ключей.
+    expect(body).not.toContain('api.example.com');
+    expect(body).not.toContain(value);
+    const meta = JSON.parse(body) as {
+      id: string; kind: string; kindSpec?: { keys?: string[] };
+    };
+    expect(meta.kind).toBe('kv');
+    expect(meta.kindSpec?.keys).toEqual(['API_URL', 'NOTE']);
+
+    // Список — то же: имена ключей есть, значений нет.
+    const listText = await (await req(app, '/api/v2/secrets?scope=instance')).text();
+    expect(listText).toContain('API_URL');
+    expect(listText).not.toContain('api.example.com');
+
+    // Ротация пересчитывает ключи из нового значения.
+    const rotated = await postJson(app, `/api/v2/secrets/${meta.id}/rotate?scope=instance`, {
+      value: JSON.stringify({ ONLY_KEY: 'x' }),
+    });
+    expect(rotated.status).toBe(200);
+    const rotatedBody = await rotated.text();
+    expect(rotatedBody).not.toContain('ONLY_KEY\u0000');
+    const rotatedMeta = JSON.parse(rotatedBody) as { kindSpec?: { keys?: string[] } };
+    expect(rotatedMeta.kindSpec?.keys).toEqual(['ONLY_KEY']);
+  });
+
+  it("kind:'kv': невалидное значение → 400 с машинным кодом и без значения", async () => {
+    const app = makeApp();
+    const marker = 'marker-do-not-leak-route-42';
+    // Ключ без кавычек — не JSON; маркер лежит внутри значения.
+    const broken = `{TOKEN: ${marker}}`;
+    const res = await postJson(app, '/api/v2/secrets', {
+      name: 'bad-kv',
+      scope: 'instance',
+      kind: 'kv',
+      value: broken,
+    });
+    expect(res.status).toBe(400);
+    const body = await res.text();
+    expect(body).not.toContain(marker);
+    const parsed = JSON.parse(body) as { error: { code: string; message: string } };
+    expect(parsed.error.code).toBe('VALIDATION_ERROR');
+    expect(parsed.error.message).toContain('JSON');
+    // Запись не создана: список пуст.
+    const list = await (await req(app, '/api/v2/secrets?scope=instance')).json() as {
+      total: number;
+    };
+    expect(list.total).toBe(0);
+  });
+
+  it("kind:'text': значение длиннее лимита → 400 (в тексте только лимит)", async () => {
+    const app = makeApp();
+    const res = await postJson(app, '/api/v2/secrets', {
+      name: 'too-big',
+      scope: 'instance',
+      kind: 'text',
+      value: 'x'.repeat(VAULT_SECRET_VALUE_MAX + 1),
+    });
+    expect(res.status).toBe(400);
+    const parsed = await res.json() as { error: { code: string } };
+    expect(parsed.error.code).toBe('VALIDATION_ERROR');
   });
 
   it('revoke/restore: состояние меняется, аудит пишется (revoke / update+restore), значение не в ответе', async () => {

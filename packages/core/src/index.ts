@@ -1844,6 +1844,11 @@ export {
   // переиспользует PG-драйвер (`packages/storage-postgres/src/ports/vault-secrets.ts`),
   // чтобы правила валидации/скоупа/ротации не дублировались в двух местах.
   validateVaultMaterial,
+  // ADR-151 (обновление 2026-11-26): правила plaintext-значения по виду
+  // (`text`/`kv`) — общая проверка всех реализаций порта и HTTP-контура.
+  validateVaultPlainValue,
+  // ADR-151: `kindSpec.keys` для `kv` выводится из значения (сервер — источник истины).
+  withVaultKvKeys,
   // PROP-145 (шаг 2c): нормализация и лимит описания записи (500 символов).
   validateVaultDescription,
   assertVaultPatchMutable,

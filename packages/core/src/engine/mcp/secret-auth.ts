@@ -24,13 +24,17 @@
  *
  * PROP-145 (шаг 3a): тот же источник отдаёт **значение** для `config.envSecrets`
  * (`resolveValue`) — переменные окружения stdio-сервера берут значение из vault,
- * а в реестре `envSecrets` лежит только ссылка. Правила скоупа/вида/аудита одни
- * для заголовков и для env: `token` — материал как есть, `basic` —
- * `login:password`, остальные виды — `kind_unsupported`.
+ * а в реестре `envSecrets` лежит только ссылка. Правила скоупа/аудита одни для
+ * заголовков и для env; набор видов различается (ADR-151): заголовки — `token`
+ * (материал как есть) и `basic` (`login:password`), env — ещё и `text`
+ * (многострочный документ как есть). `kv` в env — отдельный шаг (раскрытие
+ * ключей), `hash` необратим: оба — `kind_unsupported`.
  */
 import { generateId, nowISO, resolveTokenHeader } from '@itphx/synth-shared';
 import type { VaultSecretKind, VaultSecretMeta, McpVaultSecretRef } from '@itphx/synth-shared';
 import {
+  isMcpEnvSecretSupportedKind,
+  isMcpSecretSupportedKind,
   resolveMcpEnvSecretRefs,
   resolveMcpSecretAuthRef,
   resolveVaultSecretState,
@@ -146,9 +150,10 @@ export interface McpSecretSource {
   /**
    * Значение для `env`-переменной stdio-сервера (PROP-145 шаг 3a).
    *
-   * Поддержаны те же виды, что у заголовков: `token` — материал как есть,
-   * `basic` — `login:password` (материал целиком). Остальные виды —
-   * `kind_unsupported`.
+   * `token` — материал как есть, `basic` — `login:password` (материал целиком),
+   * `text` — многострочный документ как есть (ADR-151). Остальные виды —
+   * `kind_unsupported` (`kv` — раскрытие ключей в env, следующий шаг;
+   * `hash` необратим).
    */
   resolveValue(request: McpSecretValueRequest): Promise<string>;
 }
@@ -278,9 +283,15 @@ export function createVaultMcpSecretSource(
    *
    * Один проход на заголовки (`auth.kind='secret'`) и на `envSecrets` (шаг 3a):
    * правила скоупа/вида не могут разойтись между двумя формами ссылки.
+   *
+   * `mode` — место подстановки (ADR-151): в заголовок идут только `token` и
+   * `basic`, в переменную окружения — ещё и `text` (материал как есть).
+   * Наборы видов — общие предикаты shared, те же, что у границы
+   * `server/mcp-secret-guard.ts`.
    */
   const revealSecret = async (
     request: McpSecretBaseRequest,
+    mode: 'header' | 'env',
     envKey?: string,
   ): Promise<{ meta: VaultSecretMeta; material: string }> => {
     const ref = { scope: request.ref.scope, projectId: request.ref.projectId ?? '' };
@@ -322,12 +333,21 @@ export function createVaultMcpSecretSource(
             + 'верните его в строй (POST /api/v2/secrets/:id/restore) или перепривяжите коннектор (ADR-151)',
         );
       }
-      // Вид — тоже до расшифровки: `hash` необратим, `oauth2`/`dsn` не поддержаны.
-      if (meta.kind !== 'token' && meta.kind !== 'basic') {
+      // Вид — тоже до расшифровки (ADR-151): `hash` необратим, `kv`/`oauth2` в
+      // это место не подставляются. Набор зависит от места: заголовок — только
+      // `token`/`basic`, env stdio-сервера — ещё и `text` (материал как есть).
+      const supported =
+        mode === 'env'
+          ? isMcpEnvSecretSupportedKind(meta.kind)
+          : isMcpSecretSupportedKind(meta.kind);
+      if (!supported) {
+        const hint =
+          mode === 'env'
+            ? 'поддерживаются token, basic и text (kv — раскрытие ключей в env, следующий шаг; hash необратим)'
+            : 'поддерживаются token и basic (text, kv, oauth2, dsn, pem и keypair — не для заголовков)';
         throw new McpSecretError(
           'kind_unsupported',
-          `Секрет «${request.secretId}» вида ${meta.kind} нельзя подставить в MCP-коннектор: `
-            + 'поддерживаются token и basic (oauth2, dsn, pem, keypair и hash — отдельные шаги PROP-145)',
+          `Секрет «${request.secretId}» вида ${meta.kind} нельзя подставить в MCP-коннектор: ${hint}`,
         );
       }
       const material = await deps.secrets.reveal(ref, request.secretId);
@@ -354,12 +374,12 @@ export function createVaultMcpSecretSource(
 
   return {
     async resolveHeaders(request: McpSecretHeadersRequest): Promise<Record<string, string>> {
-      const { meta, material } = await revealSecret(request);
+      const { meta, material } = await revealSecret(request, 'header');
       return buildSecretHeaders(meta, material);
     },
 
     async resolveValue(request: McpSecretValueRequest): Promise<string> {
-      const { material } = await revealSecret(request, request.envKey);
+      const { material } = await revealSecret(request, 'env', request.envKey);
       return material;
     },
   };

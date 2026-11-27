@@ -277,6 +277,24 @@ describe('round-trip row ⇄ запись не теряет поля', () => {
     expect(vaultSecretToRow(secret).description).toBe('service-key для CI');
     expect(rowToVaultSecret(vaultSecretToRow(secret))).toEqual(secret);
   });
+
+  // ADR-151 (обновление 2026-11-26): новые виды `text`/`kv` не требуют миграции
+  // (колонка `kind` — text без CHECK), а `kindSpec.keys` живёт в `jsonb`.
+  it("виды text/kv и kindSpec.keys переживают round-trip", () => {
+    const text = minimalSecret({ kind: 'text', kindSpec: {} });
+    expect(rowToVaultSecret(vaultSecretToRow(text))).toEqual(text);
+
+    const kv = fullSecret({
+      kind: 'kv',
+      kindSpec: { keys: ['API_URL', 'PRIVATE_NOTE'] },
+    });
+    const row = vaultSecretToRow(kv);
+    expect(row.kind).toBe('kv');
+    expect(rowToVaultSecret(row)).toEqual(kv);
+    // Наружу — имена ключей, значений в спеке нет по конструкции.
+    const meta = toVaultSecretMeta(rowToVaultSecret(row));
+    expect(meta.kindSpec?.keys).toEqual(['API_URL', 'PRIVATE_NOTE']);
+  });
 });
 
 describe('состояние записи (ADR-151): material NULL — pending, revoked_at — revoked', () => {
