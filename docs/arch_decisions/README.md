@@ -116,6 +116,7 @@
 | ADR-137 | Изоляция исполнителя — non-root, сеть и файловая система | ⚠️ Частично | [adr-137-executor-isolation.md](./adr-137-executor-isolation.md) |
 | ADR-138 | Контур исполнения плагинных инструментов — capability → пул, `ctx.runtime` | ⚠️ Частично | [adr-138-plugin-execution-contour.md](./adr-138-plugin-execution-contour.md) |
 | ADR-148 | Хранение истории сессии — постранично вместо единого документа | ⚠️ Частично | [adr-148-history-storage-page.md](./adr-148-history-storage-page.md) |
+| ADR-153 | Ссылки на секреты — самодостаточные плейсхолдеры в диалоге и вызовах инструментов | ⚠️ Частично | [adr-153-secret-references.md](./adr-153-secret-references.md) |
 
 ## Предложения
 
@@ -142,6 +143,7 @@
 | PROP-131 | Зеркала внешних зависимостей сборки | 🧩 Предложение | [prop-131-external-dependency-mirrors.md](./prop-131-external-dependency-mirrors.md) |
 | PROP-140 | Класс исполнителей MCP — пулы, хостящие MCP-серверы | 🧩 Предложение | [prop-140-mcp-executor-class.md](./prop-140-mcp-executor-class.md) |
 | PROP-144 | MCP Events (SEP-3415) — события апстрима как источник автоматизаций; курс на protocol 2026-07-28 и SDK v2 | 🧩 Предложение | [prop-144-mcp-events-extension.md](./prop-144-mcp-events-extension.md) |
+| PROP-147 | Внешние хранилища секретов (HashiCorp Vault и др.) — шов backend, вид `external`, замена порта | 🧩 Предложение | [prop-147-external-secret-backends.md](./prop-147-external-secret-backends.md) |
 | PROP-050 | Внешние движки (opencode/cline) — Runner: EngineManager, адаптеры, WS-канал backend↔runner, LLM Proxy :9090 | 🧊 Icebox | [prop-050-external-engines-runner.md](./prop-050-external-engines-runner.md) |
 
 ## Vision
@@ -205,5 +207,5 @@
 
 ---
 
-Всего документов: 132 (Решения: 71, Частично: 28, Предложения: 21, Vision: 7, Icebox: 1, Legacy: 4).
+Всего документов: 134 (Решения: 71, Частично: 29, Предложения: 22, Vision: 7, Icebox: 1, Legacy: 4).
 Удалено: 33 (принятые и поглощённые предложения; связь — в таблице «Принятые и поглощённые (файлы удалены)»).
