@@ -2,6 +2,15 @@
 
 > 🌐 **English** · [Russian](../API_V2.md)
 
+> ⚠️ RU-версия обновлена 2026-11-28 (секреты: ссылки, виды `text`/`kv`, волны A–C ADR-153): в EN-файл
+> перенесены `text`/`kv` (§5.46, incl. the 64 KiB value limit and server-derived `kindSpec.keys`),
+> rename propagation in `PATCH /api/v2/secrets/:id` (`rename.affected`, `409 SECRET_RENAME_TOO_LARGE`,
+> `force`) and the MCP `envSecrets` block (§5.16, incl. `kv` → all keys and `MCP_SECRET_ENV_CONFLICT`);
+> **перевод по-прежнему отстаёт** — в EN-файле нет блоков про поверхность `&` на приёме промпта
+> (`POST /sessions/:id/prompt`, codes `SECRET_REFERENCE_*`, `metadata.secretRefs`), про эффекты
+> `secret.{copied|reused|renamed}` в `session.moved.effects[]` и про `source:'vault'` для v2-токенов в
+> `GET /sessions/:id/secrets`.
+
 > ⚠️ RU-версия обновлена 2026-11-27 (предохранитель контекстного окна, ADR-148 этап 5): в EN-файл
 > перенесены строка `POST /api/v2/sessions/:id/context/compact`, блок «context-window guard on
 > message acceptance» (`409 CONTEXT_WINDOW_EXCEEDED`, `allowOverContext`, `context_budget`) и блок
@@ -1798,6 +1807,7 @@ duration of the call). The source of truth is the code
 >
 > `config.auth` (ADR-105 F0/F3) — a reference to an external access: `{kind:'credential', credentialId}`; the connector is authorized with a token from the access layer, the token itself never lives in the registry/config. The field is additive — entries without `auth` are valid. The transport injects the token (`Authorization: Bearer <token>` on every HTTP request); on `401` it refreshes the token and repeats the request — **exactly one refresh per request**. Issuing/rotating accesses is F4 (`/api/v2/oauth/credentials`, not implemented yet); until then an access is created in code (through the port) and connectors reference it by `credentialId`.
 >
+> **Connector secrets — references only (`config.auth.kind:'secret'` and `config.envSecrets`, ADR-151/ADR-153).** `config.env` carries non-secret values; secrets live in the vault and the registry entry holds a reference `{secretId, scope, projectId?}`. Headers (`auth.kind:'secret'`) substitute `token` (`header`/`prefix` from `kindSpec`) and `basic` (`Authorization: Basic …`) only; `envSecrets` (`stdio` only) — `{KEY: {secretId, scope, projectId?}}` — additionally accepts `text` (the material as is, one variable) and `kv` (**all** material keys become environment variables; the journal records their names — `envKeys`, never the values). Collisions resolve deterministically: an explicit `config.env` value is **never overridden** by a secret (that key is skipped), while two different secrets feeding one variable fail the connection with `MCP_SECRET_ENV_CONFLICT` (the text names the variable and the record ids). Invalid `kv` material → `material_invalid` (a reason code, no value); `hash` is irreversible → `KIND_UNSUPPORTED`. Scope: an instance registry entry cannot use a project secret; a project entry may use a `project` secret of its own project and an `instance` one.
 > **Plaintext secrets are forbidden (ADR-105 F3).** The headers `authorization`/`proxy-authorization`/`x-api-key`/`cookie` in `config.headers` are forbidden: registry writes (`POST/PUT /api/v2/mcp/registry`, `POST/PUT /api/v2/mcp/servers`) and `POST /api/v2/mcp/probe` → **400** `MCP_SECRET_HEADER_FORBIDDEN`; existing registry entries are migrated to `auth: { kind: 'credential', credentialId }`.
 >
 > **`config.env` secrets are masked (ADR-105).** `config.env` values are never returned: `GET /api/v2/mcp/registry`, `GET /api/v2/mcp/servers`, `GET /api/v2/mcp/servers/:name` and the `POST/PUT` responses (`/registry*`, `/servers*`) return the mask `••••••` instead of every value (keys and their order are preserved); the values themselves live only inside the process (connection, seeding from config). A `PUT` carrying the mask means "keep as is": the value is taken from the stored config by the same key (a UI round-trip never overwrites the token), while a mask for a key absent from the stored config → **400** `VALIDATION_ERROR` (the message carries key names only). An entry cannot be created with a mask (`POST` with a mask in `env` → **400** `VALIDATION_ERROR`). `POST /api/v2/mcp/servers/:name/test` and `POST /api/v2/mcp/probe` never return the config (tools only) and connect using the registry's real values.
@@ -3606,10 +3616,23 @@ reading/writing the storage layer and before any response with data.
 | GET | `/api/v2/secrets/:id` | as the list | Metadata of one record (no value); no record in this scope → 404 `NOT_FOUND` |
 | GET | `/api/v2/secrets/:id/refs` | as the list | Who references it: `{refs:[{kind:'mcp',name,scopeId,origin}]}` — the MCP registry with `config.auth.kind:'secret'` (matching id **and** scope) |
 | POST | `/api/v2/secrets` | instance: `ADMIN`; project: edit right | Create `{name, description?, scope, project_id?, kind, value, kind_spec?, expires_at?}` → 201 `VaultSecretMeta`; `description` is a string of up to **500** characters (`VAULT_SECRET_DESCRIPTION_MAX`), an empty one means “no description”; duplicate name in the scope → 409 `CONFLICT` |
-| PATCH | `/api/v2/secrets/:id` | as create | Metadata only `{name?, description?, kind_spec?, expires_at?}` (the value is changed by `rotate` only; changing `kind`/scope is forbidden) → 200 `VaultSecretMeta`; `description` is up to **500** characters, `''` **removes** the description (like `expires_at` for the expiry) |
+| PATCH | `/api/v2/secrets/:id` | as create | Metadata only `{name?, description?, kind_spec?, expires_at?}` (the value is changed by `rotate` only; changing `kind`/scope is forbidden) → 200 `VaultSecretMeta`; `description` is up to **500** characters, `''` **removes** the description (like `expires_at` for the expiry). **A rename propagates (ADR-153 §5):** tokens in session documents and `obfuscationRefs` links are rewritten — affected sessions are found by metadata (the history is not read), the changes are targeted (`mutateMessage` + `message.updated`, re-keyed `refs`), and the response gains `rename: {affected: {sessions, messages, placeholders}, failed[]}` (`noop:true` — nothing to change); more than **200** sessions → `409 SECRET_RENAME_TOO_LARGE` (`details` = the volume + `limit`), bypass with `force` (`?force=1` or `force: true` in the body) |
 | POST | `/api/v2/secrets/:id/rotate` | as create | Replace the value `{value}` (re-encryption) → 200 `VaultSecretMeta` + `rotatedAt`; an empty value → 400 |
 | DELETE | `/api/v2/secrets/:id` | as create | Delete → 204; with consumer references → 409 `SECRET_IN_USE` + `details.refs[]` |
 | POST | `/api/v2/secrets/rotate-master-key` | **`ADMIN` only** | Master-key rotation (SSH keys, external credentials, webhooks, the vault) — **storage-aware through the storage layer ports** (ADR-151), so it works on every backend (`file`/`memory`/`postgres`; the earlier `409 ROTATION_UNSUPPORTED` is gone); without `{confirm:true}` → 400 `VALIDATION_ERROR`; → 200 `{rotated, skipped, points?}` (no values in the response; `points` — per-storage-point counters: `vault`/`sshKeys`/`externalCredentials`/`webhooks` plus `supported`) |
+
+**Kinds `text` and `kv` (ADR-151, update 2026-11-26).** Both are reversible (encrypted as a whole),
+`revealable`. The material limit is **64 KiB** (`VAULT_SECRET_VALUE_MAX`, shared by every kind), the
+record **name** limit is **128** characters (`[A-Za-z0-9][A-Za-z0-9._-]*`: `/` and `:` separate the
+reference address, Cyrillic is forbidden). In `kv` a key is `[A-Za-z_][A-Za-z0-9_]{0,63}`, there are
+no duplicates (it is a JSON object) and the values are strings (multi-line allowed);
+`kind_spec.keys` is **derived by the server** from the value (client-supplied `keys` are ignored, and a metadata
+patch keeps the current ones), which is why the picker and the `:key` reference rely on the actual key names. Invalid `kv` material →
+`400 VALIDATION_ERROR` (`details.reason` — `invalid_json`/`not_object`/`invalid_key`/
+`non_string_value`/`too_large`; neither the parser text nor the value appears in the response). Usage:
+`text` — one value (an env variable, an argument, a file), `kv` — all keys into MCP `envSecrets` (§5.16)
+or a single key via the reference `⟦SYNTH_SECRET:name:KEY⟧`; neither kind is substituted into MCP HTTP
+headers (`token`/`basic` only).
 
 **`description` is metadata, not material** (ADR-151, phase 2c). Free text
 “what the secret is for”: it sits next to the name/expiry (not in the material

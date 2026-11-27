@@ -1,6 +1,6 @@
 # ADR-153: Ссылки на секреты — самодостаточные плейсхолдеры в диалоге и вызовах инструментов
 
-> **Статус:** ⚠️ Частично (2026-11-26): формат ссылки, правила резолва, поверхность `&` и семантика переноса зафиксированы; реализация — волны A–C (раздел «Остаток»), код по этому ADR не начат.
+> **Статус:** ✅ Реализовано (2026-11-27): волны A–C закрыты — формат адреса, fail-closed, поверхность `&`, распространение переименования, перенос проектных секретов, файл `0600`, `kv` в `envSecrets`; подключено и в standalone/core, и в managed-backend (раздел «Реализовано волнами» / «Статус в коде»).
 > **Дата:** 2026-11-26
 > **Связано:** [ADR-151](./adr-151-vault-secrets-layer.md) (vault: модель записи, скоупы, состояния, `canUseSecret`), [ADR-036](./adr-036-llm-gateway.md) (обфускация и деобфускация в точках потребления), [ADR-126](./adr-126-input-surface-commands-mentions-snippets.md) (§6 — поверхность `&`), [ADR-142](./adr-142-session-move-effects.md) (перенос сессии, `effects[]`), [ADR-033](./adr-033-session-branching-merge.md) (ветвление сессии), [ADR-029](./adr-029-granular-permissions.md) (права), [ADR-144](./adr-144-atomic-session-writes.md) (точечные мутации сессии), [ADR-040](./adr-040-sessions-without-project.md) (сессии без проекта). Спецификация — [docs/SECRETS.md](../SECRETS.md).
 
@@ -68,16 +68,37 @@ key    := [A-Za-z_][A-Za-z0-9_]{0,63}
 
 **Минусы/цена.** Токен длиннее номерного (~30–40 символов против 18) — расход токенов и риск опечатки при перепечатывании (снимается fail-closed + готовым токеном в `synth_secret_list`); имя секрета видно модели и попадает в документ/экспорт (это метаданные по ADR-151 — принимается осознанно); вводится charset имён; переименование требует прохода по сессиям.
 
-## Остаток
+## Реализовано волнами
 
-- **Волна A** — виды `text`/`kv` (см. блок «Обновлено» в [ADR-151](./adr-151-vault-secrets-layer.md)): JSON-материал `kv`, `kindSpec.keys`, лимит значения, UI-строки добавления/удаления пар, нейтральный пример имени в форме.
-- **Волна B** — формат §1 в обфускаторе и резолвере, fail-closed (§4), поверхность `&` (§2) с пикером и подсветкой, чипы в истории, промпт `GATEWAY.{ru,en}`, спецификация [docs/SECRETS.md](../SECRETS.md).
-- **Волна C** — распространение переименования (§5), перенос проектных секретов при копировании/переносе (§6), секретный режим `write_file` (`0600`, без содержимого в событиях), `kv`/`text` в `envSecrets`, готовый плейсхолдер в `synth_secret_list`/`synth_secret_get`.
+Волны — порядок поставки, а не частичное состояние: все три закрыты, ADR переведён в `✅ Реализовано`.
+
+- **Волна A — виды `text`/`kv`** (блок «Обновлено» в [ADR-151](./adr-151-vault-secrets-layer.md)): JSON-материал `kv`, `kindSpec.keys` выводится сервером, лимит значения `VAULT_SECRET_VALUE_MAX` (64 КиБ), лимит имени `VAULT_SECRET_NAME_MAX` (128, `/` и `:` исключены), UI-строки добавления/удаления пар, нейтральный пример имени в форме. Код: `shared/src/types/vault-secrets.ts` (`parseVaultKvValue`/`kvKeysOf`, `VAULT_KV_KEY_PATTERN`), `core/src/storage/vault-secret-store.ts` (`validateVaultPlainValue`), три реализации порта (`file`/`memory`/`postgres`).
+- **Волна B — адрес в токене, fail-closed, поверхность `&`, чипы.** Код: `shared/src/types/vault-secret-token.ts` (`parseVaultSecretToken`/`formatVaultSecretToken`/`findVaultSecretTokens`/`VAULT_SECRET_TOKEN_REGEX`), `shared/src/types/mentions.ts` (`InputSecretRef`, `collectInputTokens` → `kind:'secret'`), `core/src/engine/input-surface/parser.ts` (лексер `&`) и `secret-references.ts` (резолвер на приёме промпта), `core/src/server/routes/sessions.ts` (замена токена адресом, `obfuscationRefs`, `metadata.secretRefs`, коды `SECRET_REFERENCE_*`), `core/src/engine/gateway/obfuscator.ts` (маска адресом), `secret-values-cache.ts::resolveToken` (резолв токена в значение), `engine/gateway/secret-unresolved.ts` (`SECRET_UNRESOLVED`, шов `executeToolDef`), `core/src/server/session-secrets.ts` (`source:'vault'` и по форме токена), промпт `GATEWAY.{ru,en}.md`; UI — `ui/src/components/chat/SecretAutocomplete.tsx`, `composerHighlight.ts` (`ComposerTokenKind 'secret'`), `SecretPlaceholder.tsx` (чипы `&имя`).
+- **Волна C — распространение переименования, перенос, файл `0600`, `kv`→env, готовый плейсхолдер.** Код: `core/src/security/secret-rename.ts` (+ врезка в `PATCH /secrets/:id` и в backend-обвязку), `core/src/sessions/secret-transfer.ts` (+ `SessionMoveService`/`forkSession`), `core/src/engine/tools/secret-file.ts` (+ аддитивный `FsWriteOptions.mode` в порте исполнения и протоколе исполнителя), `core/src/engine/mcp/secret-auth.ts` и `client.ts` (`kv` в `envSecrets`, `MCP_SECRET_ENV_CONFLICT`), `core/src/engine/tools/instance-secrets.ts` (`placeholder` в `synth_secret_list`/`synth_secret_get`).
 
 ## Статус в коде
 
-На 2026-11-26 существует только прежний механизм: номерные плейсхолдеры, `obfuscationMap`/`obfuscationRefs`, деобфускация в тулах, `canUseSecret`, `GET /sessions/:id/secrets` (`server/session-secrets.ts`). Формат §1, поверхность `&`, fail-closed, распространение переименования и перенос секретов **не реализованы** — см. «Остаток».
+Механизм существует целиком; ниже — где именно (на 2026-11-27):
+
+| Что | Модули |
+|---|---|
+| Формат адреса | `shared/src/types/vault-secret-token.ts`, `vault-secrets.ts` (`VAULT_SECRET_NAME_PATTERN`) |
+| Приём `&` | `core/src/engine/input-surface/parser.ts`, `engine/input-surface/secret-references.ts`, `server/routes/sessions.ts` |
+| Fail-closed | `core/src/engine/gateway/secret-unresolved.ts`, `engine/tools/tool-execution.ts` (шов `executeToolDef`) |
+| Резолв в значение | `core/src/engine/gateway/secret-values-cache.ts` (`resolveToken`), `engine/gateway/obfuscation-map-store.ts` (деобфускация), `engine/tools/obfuscation.ts` (сборка store для тулов) |
+| Обфускация адресом | `core/src/engine/gateway/obfuscator.ts`, `obfuscation-map-store.ts` (`obfuscationRefs`) |
+| Переименование | `core/src/security/secret-rename.ts`, `server/routes/secrets.ts` (`PATCH`), `backend/src/app/mount-routes.ts` |
+| Перенос/форк | `core/src/sessions/secret-transfer.ts`, `sessions/move-service.ts`, `sessions/manager.ts` (`forkSession`) |
+| Файл `0600` | `core/src/engine/tools/secret-file.ts`, `engine/tools/fs-write.ts`/`patch.ts`, `execution/ports/execution-fs.ts` (`FsWriteOptions.mode`), `executor` (поле `mode` тела `POST /fs/write-file`) |
+| `kv` → env MCP | `core/src/engine/mcp/secret-auth.ts`, `engine/mcp/client.ts` |
+| Плейсхолдер в тулах | `core/src/engine/tools/instance-secrets.ts` |
+| UI | `ui/src/components/chat/{SecretAutocomplete.tsx,composerHighlight.ts,SecretPlaceholder.tsx}`, `lib/vault/secretState.ts`, `stores/secretsStore.ts` |
+
+Тесты шва: `engine/input-surface/parser.test.ts` (лексер `&`), `engine/input-surface/secret-references.test.ts` (резолвер), `server/routes/sessions-secret-refs.routes.test.ts` (маршрут и коды), `security/secret-rename.test.ts`, `sessions/secret-transfer.test.ts`, `sessions/move-service.test.ts`, `engine/tools/fs-write.test.ts`/`patch.test.ts` (права `0600`), `engine/tools/instance-secrets-placeholder.test.ts`, `engine/mcp/client.test.ts` (`kv` в env и `MCP_SECRET_ENV_CONFLICT`), `server/session-secrets.test.ts`.
+
+Остаток за рамками этого ADR: env-подстановка в `execute_shell` (отклонена, §«Альтернативы») и внешние хранилища — [PROP-147](./prop-147-external-secret-backends.md).
 
 ## История
 
 - 2026-11-26 — решение зафиксировано (формат адреса, `&`, fail-closed, переименование, перенос проектных секретов); спецификация вынесена в [docs/SECRETS.md](../SECRETS.md), внешние хранилища — [PROP-147](./prop-147-external-secret-backends.md).
+- 2026-11-27 — статус `⚠️ Частично` → `✅ Реализовано`: волны A–C закрыты (виды `text`/`kv`, адрес в токене и fail-closed, поверхность `&`, переименование и перенос, файл `0600`, `kv` в `envSecrets`, `placeholder` в тулах); managed-backend подключён к тем же сервисам; раздел «Остаток» заменён на «Реализовано волнами» + таблица «Статус в коде»; в [docs/SECRETS.md](../SECRETS.md) сняты все пометки ⏳.

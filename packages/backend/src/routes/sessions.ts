@@ -12,6 +12,10 @@ import { isRemoteRef } from '@itphx/synth-core';
 // по `?with_secrets=1` (второй копии сборки ответа нет).
 import { buildSessionSecretsPayload, createSessionSecretsGuard, getSessionSecretsDecision } from '@itphx/synth-core';
 import type { AnalyticsRecorder } from '@itphx/synth-core';
+// ADR-153: приём ссылок на секреты (`&имя`/`&имя:ключ`) в `POST /:id/prompt` —
+// порт vault и сужающий слой Authority (те же швы, что у кэша значений и MCP).
+import type { SecretUseAuthorityGate } from '@itphx/synth-core';
+import type { VaultSecretRepository } from '@itphx/synth-core';
 import {
   MessageRole,
   generateStreamId,
@@ -249,6 +253,18 @@ export function createSessionRoutes(
    * `status.recovery_exhausted` (тот же `evaluateRecovery`, что в boot-плане).
    */
   recoveryBudget?: RecoveryBudgetConfig,
+  /**
+   * ADR-126 §6/ADR-153 §2: порт секретов vault — ссылки `&имя` в тексте
+   * сообщения разрешаются на приёме промпта (адрес `⟦SYNTH_SECRET:…⟧` +
+   * ссылка в `obfuscationRefs`; значение не читается). Не задан — поверхность
+   * `&` в managed-контуре не работает (текст уходит как есть).
+   */
+  vaultSecrets?: VaultSecretRepository,
+  /**
+   * PROP-145 (фаза 5d): сужающий слой Authority для `canUseSecret` — тот же
+   * гейт, что у реестра MCP и кэша значений обфускации.
+   */
+  secretAuthority?: SecretUseAuthorityGate,
 ): Hono {
   const app = new Hono();
   const agentRegistry = orchestrator.agentRegistry;
@@ -996,7 +1012,7 @@ export function createSessionRoutes(
   // ADMIN|AUDITOR соответственно) — порядок регистрации оставляет её в силе.
   app.route('/', createCoreSessionRoutes(
     { requireAuth: kit.requireAuth },
-    { sessionManager, eventBus, queueManager, processMessage, orchestrator, contextOptimizer, projectStore, profilesStore, requestSessionService, analytics, ...(memory ? { memory } : {}), ...(questionService ? { questionService } : {}), ...(worktreeService ? { worktreeService } : {}), ...(attachments ? { attachments } : {}), ...(backgroundService ? { backgroundService } : {}), ...(approvalRegistry ? { approvalRegistry } : {}), ...(llmAvailability ? { llmAvailability } : {}), ...(executionProfileCatalog ? { executionProfileCatalog } : {}), ...(browserProfileCatalog ? { browserProfileCatalog } : {}), ...(snippetService ? { snippetService } : {}), ...(resolveProjectWorkspace ? { resolveProjectWorkspace } : {}), ...(scriptService ? { scriptService } : {}), ...(permissionConfig ? { permissionConfig } : {}), ...(commandAudit ? { commandAudit } : {}), ...(defaultWorkingDir ? { defaultWorkingDir } : {}), ...(moveService ? { moveService } : {}), ...(securityAudit ? { securityAudit } : {}), ...(recoveryBudget ? { recoveryBudget } : {}) },
+    { sessionManager, eventBus, queueManager, processMessage, orchestrator, contextOptimizer, projectStore, profilesStore, requestSessionService, analytics, ...(memory ? { memory } : {}), ...(questionService ? { questionService } : {}), ...(worktreeService ? { worktreeService } : {}), ...(attachments ? { attachments } : {}), ...(backgroundService ? { backgroundService } : {}), ...(approvalRegistry ? { approvalRegistry } : {}), ...(llmAvailability ? { llmAvailability } : {}), ...(executionProfileCatalog ? { executionProfileCatalog } : {}), ...(browserProfileCatalog ? { browserProfileCatalog } : {}), ...(snippetService ? { snippetService } : {}), ...(resolveProjectWorkspace ? { resolveProjectWorkspace } : {}), ...(scriptService ? { scriptService } : {}), ...(permissionConfig ? { permissionConfig } : {}), ...(commandAudit ? { commandAudit } : {}), ...(defaultWorkingDir ? { defaultWorkingDir } : {}), ...(moveService ? { moveService } : {}), ...(securityAudit ? { securityAudit } : {}), ...(recoveryBudget ? { recoveryBudget } : {}), ...(vaultSecrets ? { vaultSecrets } : {}), ...(secretAuthority ? { secretAuthority } : {}) },
     {
       resolveUserId: async (c) => (await kit.getCurrentUser(c))!.id,
       resolveOwner:  async (c) => (await kit.getCurrentUser(c))!.id,
@@ -1044,6 +1060,12 @@ export function createSessionRoutes(
         return resolveVisibleProjectIds(projectStore, { userId, ...(groups ? { groups } : {}) });
       },
       resolveAuthor: async (c) => (await kit.getCurrentUser(c))!.username,
+      // ADR-153 §4: роли принципала для `canUseSecret(purpose:'prompt-ref')` —
+      // из IdP запроса (в standalone локальный владелец = ADMIN, инвариант 19).
+      resolveSecretRoles: (c) => {
+        const user = c.get('user') as User | undefined;
+        return user?.roles ?? [];
+      },
       // ADR-106 Ф3: принципал ответа на подтверждение — аутентифицированный
       // пользователь запроса (клиенту не доверяем) и его роли инстанса.
       resolvePermissionResponder: async (c) => {

@@ -446,6 +446,10 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     securityAudit,
     // ADR-149: бюджет автовосстановления — DTO `status.recovery_exhausted`.
     deps.recoveryBudget,
+    // ADR-126 §6/ADR-153 §2: порт секретов и Authority — приём ссылок `&имя`
+    // в `POST /:id/prompt` (адрес + ссылка в `obfuscationRefs`, без значения).
+    deps.storageContext.secrets,
+    deps.secretAuthority,
   ));
 
   // Messages routes

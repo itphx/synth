@@ -1532,6 +1532,34 @@
   отбор по `canUseSecret`, ключ `(scope, projectId)`+принципал, `invalidate`/`invalidateAll`, fail-closed;
   значения не логируются — только id записи). Хелпер `obfuscationStoreFor(ctx)` (`engine/tools/obfuscation.ts`)
   — единственная точка сборки store для тулов и MCP-менеджера.
+- **Ссылки на секреты — слой «адрес вместо значения» (ADR-153, волны A–C).** Адрес записи —
+  `⟦SYNTH_SECRET:<проект>/<имя>[:<ключ>]⟧` (`shared/src/types/vault-secret-token.ts`: `parseVaultSecretToken`/
+  `formatVaultSecretToken`/`findVaultSecretTokens`, `VAULT_SECRET_NAME_PATTERN` — `/` и `:` исключены из
+  charset имени, проектная часть — **id проекта**); номерной `⟦SYNTH_SECRET_N⟧` остаётся legacy
+  (создаётся только для паттерн-детектов без записи vault). Модули шва:
+  - `engine/input-surface/secret-references.ts` (+ лексер `parser.ts`) — **приём `&`** на промпте:
+    `&имя` / `&имя:ключ`, проектная запись проекта сессии приоритетнее инстансной, значение **не читается**
+    (только метаданные и `canUseSecret(purpose:'prompt-ref')`), токен заменяется адресом и **всегда**
+    пишется в `obfuscationRefs` точечной мутацией (идемпотентно); отказы — `SECRET_REFERENCE_*`
+    (`400` на границе), аддитивно `metadata.secretRefs`.
+  - `engine/gateway/secret-unresolved.ts` — **fail-closed**: неразрешённый адрес в аргументах даёт
+    `SECRET_UNRESOLVED`, инструмент **не исполняется** (единый шов `executeToolDef`, без try/catch в тулах).
+  - `security/secret-rename.ts` — **распространение переименования**: затронутые сессии ищутся по
+    метаданным (`obfuscationRefs`, история не читается), токены переписываются точечными `mutateMessage`
+    (`message.updated`, инвариант 27), ссылки re-key одной `mutateMeta`, отчёт
+    `affected {sessions, messages, placeholders}`; лимит `RENAME_MAX_SESSIONS = 200` проверяется **до**
+    изменений → `409 SECRET_RENAME_TOO_LARGE`, обход — `force`.
+  - `sessions/secret-transfer.ts` — **перенос проектных секретов** при смене проекта/форке: `copied` /
+    `reused` (совпадение sha256-отпечатка) / `renamed` (конфликт имени → суффикс + перезапись токенов),
+    права `use`+`create` проверяются до первой мутации (`SECRET_TRANSFER_FORBIDDEN`), `instance`-секреты
+    не копируются, эффекты `secret.*` идут в `session.moved.effects[]` (ADR-142).
+  - `engine/tools/secret-file.ts` — **секретный режим записи файла**: `SECRET_FILE_MODE = 0o600`, включается
+    автоматически по v2-токену во входном тексте (до деобфускации), переключатель `secret?: boolean`
+    (`false` — обычные данные, `true` — форсировать); содержимое не попадает в результат/метаданные.
+  - `engine/gateway/secret-values-cache.ts::resolveToken` — резолв токена в значение: ссылка сессии
+    (по `secretId`) → разбор адреса → `findByName` → `canUseSecret` → `reveal`; кэш fail-closed.
+  **Текст ошибки — только имя/id записи и машинный код** (`reason`), никогда значение и никогда его
+  фрагмент — ни в исключении, ни в логе, ни в журнале `scope:'vault'`, ни в `metadata` результата.
 - **История: маскировка user-сообщения — тем же путём** (`obfuscateUserMessageForHistory`): `getRefs`
   + `SecretValuesCache.resolveForSession(getSessionMeta)` (история не читается, ADR-148) → `obfuscateSecrets(…, { knownSecrets, refsByValue, refs })` → одна мутация метаданных `setWithRefs`; значение
   vault пишется **ссылкой** в `obfuscationRefs`, а `message.metadata.secrets` получает **только legacy-значения**

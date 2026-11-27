@@ -24,6 +24,22 @@ corresponding tag range.
 
 ### Added
 
+- **Secrets: addressable references, `text`/`kv` kinds, fail-closed substitution (ADR-151/ADR-153).**
+  A secret is addressed by a self-contained placeholder `⟦SYNTH_SECRET:<project>/<name>[:<key>]⟧`
+  (the project part is its **id**): the reference works in child sessions and forks and survives text
+  copying, while the value never reaches the history. The composer gained the `&` surface (`&name`,
+  `&name:key` for `kv`) with a picker and highlighting: on prompt acceptance the token is replaced by the
+  address, the reference is **always** recorded in `obfuscationRefs`, refusals are `400
+  SECRET_REFERENCE_*`, and `metadata.secretRefs` is added. An unresolved address in tool arguments yields
+  `SECRET_UNRESOLVED` and the tool is **not executed** (fail-closed; only the name/id and the reason code
+  appear in the text). New record kinds: `text` (a multi-line document) and `kv` (a JSON object;
+  `kindSpec.keys` is derived by the server, the value limit is 64 KiB); `kv` in MCP `envSecrets` expands
+  into **all** variables (a collision → `MCP_SECRET_ENV_CONFLICT`; explicit server `env` is never
+  overridden). Renaming a record propagates to the session history (a ceiling of 200 sessions, bypass
+  with `force`), a session move or fork carries the used project secrets over (`effects[]`:
+  `secret.copied|reused|renamed`), and a file that receives a value (`write_file`/`edit_file`/`patch`) is
+  written with `0600` permissions (`secret: false` disables the automatic mode). Details —
+  [docs/SECRETS.md](./docs/SECRETS.md).
 - **Context window guard (ADR-148 stage 5).** `POST /api/v2/sessions/:id/prompt` answers
   `409 CONTEXT_WINDOW_EXCEEDED` (with `details`: `windowTokens`/`estimatedTokens`/`allowLimit`/
   `overBy`/`windowSource`) when the prompt estimate does not fit the model window minus the output
