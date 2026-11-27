@@ -416,16 +416,29 @@ function ChatMessageInner({
   )
 
   const actionsSupported = isUser || isAssistant || isSummary || isDebug
-  const actionsVisible = showActions && actionsSupported
+  const actionsVisible = (showActions || (isAssistant && message.status === 'streaming')) && actionsSupported
 
   // ADR-070 §2.6: строка статистики — только для ответов ассистента с данными.
   // Скрытые/выключенные и служебные tool-chain сообщения исключаем.
+  // Во время хода у стримящегося сообщения ещё нет usage/длительности — чтобы
+  // кнопка статистики не «мигала», берём разбивку последнего завершённого
+  // шага с данными (кнопки относятся к последнему завершённому шагу).
+  const sessionMessages = useChatStore((s) => (sessionId ? s.messagesBySession[sessionId] : undefined))
+  const statsSourceMessage = useMemo(() => {
+    if (hasMessageStats(message)) return message
+    if (!sessionMessages) return null
+    for (let i = sessionMessages.length - 1; i >= 0; i--) {
+      const m = sessionMessages[i]
+      if (m && m.role === 'assistant' && m !== message && hasMessageStats(m)) return m
+    }
+    return null
+  }, [message, sessionMessages])
   const showStats =
     isAssistant &&
     !message.disabled &&
     !message.hidden &&
     message.metadata?.tool_chain !== true &&
-    hasMessageStats(message)
+    !!statsSourceMessage
 
   /**
    * Компактные маркеры сообщения: «Шаг не отправлен модели» (`isRepaired`) и
@@ -945,7 +958,7 @@ function ChatMessageInner({
               debugActive={debugActive}
               readOnly={readOnly}
               hasStats={showStats}
-              statsContent={<MessageStats message={message} />}
+              statsContent={<MessageStats message={statsSourceMessage ?? message} />}
               onCopy={handleCopy}
               onToggle={handleToggle}
               onPin={handlePin}
@@ -1094,7 +1107,7 @@ function ChatMessageInner({
               debugActive={debugActive}
               readOnly={readOnly}
               hasStats={showStats}
-              statsContent={<MessageStats message={message} />}
+              statsContent={<MessageStats message={statsSourceMessage ?? message} />}
               onCopy={handleCopy}
               onToggle={handleToggle}
               onPin={handlePin}
@@ -1214,7 +1227,7 @@ function ChatMessageInner({
               debugActive={debugActive}
               readOnly={readOnly}
               hasStats={showStats}
-              statsContent={<MessageStats message={message} />}
+              statsContent={<MessageStats message={statsSourceMessage ?? message} />}
               onCopy={handleCopy}
               onToggle={handleToggle}
               onPin={handlePin}
@@ -1297,7 +1310,7 @@ function ChatMessageInner({
               debugActive={debugActive}
               readOnly={readOnly}
               hasStats={showStats}
-              statsContent={<MessageStats message={message} />}
+              statsContent={<MessageStats message={statsSourceMessage ?? message} />}
               onCopy={handleCopy}
               onToggle={handleToggle}
               onPin={handlePin}
@@ -1371,7 +1384,7 @@ function ChatMessageInner({
               debugActive={debugActive}
               readOnly={readOnly}
               hasStats={showStats}
-              statsContent={<MessageStats message={message} />}
+              statsContent={<MessageStats message={statsSourceMessage ?? message} />}
               onCopy={handleCopy}
               onToggle={handleToggle}
               onPin={handlePin}
@@ -1457,7 +1470,7 @@ function ChatMessageInner({
               debugActive={debugActive}
               readOnly={readOnly}
               hasStats={showStats}
-              statsContent={<MessageStats message={message} />}
+              statsContent={<MessageStats message={statsSourceMessage ?? message} />}
               onCopy={handleCopy}
               onToggle={handleToggle}
               onPin={handlePin}
@@ -1537,7 +1550,7 @@ function ChatMessageInner({
               debugActive={debugActive}
               readOnly={readOnly}
               hasStats={showStats}
-              statsContent={<MessageStats message={message} />}
+              statsContent={<MessageStats message={statsSourceMessage ?? message} />}
               onCopy={handleCopy}
               onToggle={handleToggle}
               onPin={handlePin}
@@ -1771,7 +1784,7 @@ function ChatMessageInner({
               readOnly={readOnly}
               hasStats={showStats}
               // ADR-070 §2.6: статистика ответа — в поповере по кнопке (единый путь).
-              statsContent={<MessageStats message={message} />}
+              statsContent={<MessageStats message={statsSourceMessage ?? message} />}
               onCopy={handleCopy}
               onToggle={handleToggle}
               onPin={handlePin}

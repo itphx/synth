@@ -1,4 +1,4 @@
-import React, { Fragment, useEffect, useState, useMemo } from 'react'
+import React, { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { SessionStats } from '@itphx/synth-shared'
 import { cn, resolveColor, userColor } from '@/lib/utils'
 import { useChatStore, selectLiveSubagentUsage } from '@/stores/chatStore'
@@ -328,7 +328,11 @@ export const StatsTab: React.FC = () => {
   const lastTps = lastDurationMs && lastDurationMs > 0 && typeof lastOutputTokens === 'number'
     ? lastOutputTokens / (lastDurationMs / 1000)
     : undefined
-  // Bug 4 (ADR-070 §2.6): usage мог быть оценён при отмене/сбое — помечаем `~`.
+  // Скорость показываем всегда (без «мигания»): если у текущего шага TPS не
+  // вычислился — держим последнее известное значение (сброс при смене сессии).
+  const lastKnownTpsRef = useRef<number | undefined>(undefined)
+  if (lastTps !== undefined) lastKnownTpsRef.current = lastTps
+  const displayTps = lastTps ?? lastKnownTpsRef.current
   // Префикс берётся у того сообщения, из которого реально взята разбивка
   // (`fallbackUsageMsg`), — финальное сообщение без usage не должно терять `~`.
 
@@ -346,9 +350,9 @@ export const StatsTab: React.FC = () => {
     ? (liveStreamUsageEstimated ? '~' : '')
     : (fallbackUsageMsg?.metadata?.usage_estimated === true ? '~' : '')
   const displayModel = liveStreamModel ?? lastAssistantMsg?.model
-  // Пока стрим активен, длительность/скорость ответа ещё не финализированы.
+  // Пока стрим активен, длительность ответа ещё не финализирована (скорость
+  // показываем всегда — с последним известным значением, см. `displayTps`).
   const displayDurationMs = hasLiveUsage ? undefined : lastDurationMs
-  const displayTps = hasLiveUsage ? undefined : lastTps
 
   const displayInputTokens = displayUsage?.input_tokens ?? 0
   // Предупреждение согласовано с блоком над композером: порог 90%.
@@ -430,6 +434,12 @@ export const StatsTab: React.FC = () => {
       .catch(() => { if (!cancelled) setSessionStats(null) })
     return () => { cancelled = true }
   }, [activeSessionId, lastAssistantMsg?.id, streamFinishTick])
+
+  // Сброс «последней известной скорости» при смене сессии (иначе из другой
+  // сессии протаскивается чужое значение).
+  useEffect(() => {
+    lastKnownTpsRef.current = undefined
+  }, [activeSessionId])
 
   // ADR-070 §2.5: порядок записей задаёт бэкенд (реальный порядок отправки:
   // тир → order, tools — последним). UI не пересортировывает.
@@ -585,17 +595,11 @@ export const StatsTab: React.FC = () => {
                 value={`${cacheHitPct(displayUsage!.cache_read_tokens, displayInputTokens)}%`}
               />
             </div>
-            {displayTps !== undefined && (
-              <StatCell icon="rocket" color={METRIC_COLORS.speed} label={t('rightPanel.stats.speed')} value={formatTps(displayTps)} />
-            )}
-            {displayDurationMs !== undefined && (
-              <StatCell icon="time" color={METRIC_COLORS.duration} label={t('rightPanel.stats.duration')} value={formatDuration(displayDurationMs)} />
-            )}
-            {displayCostUsd !== undefined && (
-              <div className="col-span-2">
-                <StatCell icon="bar-chart-2" color={METRIC_COLORS.cost} label={t('rightPanel.stats.cost')} value={formatCost(displayCostUsd, displayCostCurrency)} />
-              </div>
-            )}
+            <StatCell icon="rocket" color={METRIC_COLORS.speed} label={t('rightPanel.stats.speed')} value={displayTps !== undefined ? formatTps(displayTps) : '—'} />
+            <StatCell icon="time" color={METRIC_COLORS.duration} label={t('rightPanel.stats.duration')} value={displayDurationMs !== undefined ? formatDuration(displayDurationMs) : '—'} />
+            <div className="col-span-2">
+              <StatCell icon="bar-chart-2" color={METRIC_COLORS.cost} label={t('rightPanel.stats.cost')} value={displayCostUsd !== undefined ? formatCost(displayCostUsd, displayCostCurrency) : '—'} />
+            </div>
           </div>
 
           {hasLastSubagents && (

@@ -83,6 +83,8 @@ interface MessageStatsProps {
 export function MessageStats({ message, className }: MessageStatsProps) {
   const { t } = useI18n()
 
+  if (!message) return null
+
   const usage = message.usage
   // ADR-102: TPS — по длительности своего вызова, не хода.
   const stepDurationMs = readNumber(message.metadata, 'step_duration_ms')
