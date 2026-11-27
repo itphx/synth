@@ -42,7 +42,7 @@ import {
   type GatewayWrapDeps,
   type GetProviderDeps,
 } from './routing.js';
-import { DEFAULT_MAX_OUTPUT_TOKENS, REASONING_MIN_OUTPUT_TOKENS } from './max-output.js';
+import { DEFAULT_MAX_OUTPUT_TOKENS, OUTPUT_TOKEN_MIN, REASONING_MIN_OUTPUT_TOKENS } from './max-output.js';
 
 class MockProvider extends BaseProvider {
   async chat(): Promise<LLMResponse> {
@@ -262,6 +262,32 @@ describe('getProvider', () => {
       deps({ providerLoader: loader, resolveModelMaxOutputTokens: () => 4096 }),
     )!;
     expect(capped.maxTokens).toBe(4096);
+  });
+
+  /**
+   * Инцидент `output_limit`: у reasoning-модели адаптивное ужатие по окну
+   * опускало `max_tokens` до `OUTPUT_TOKEN_MIN` (1024) — thinking съедал весь
+   * бюджет, видимый ответ приходил пустым с `finish_reason: max_tokens`.
+   * Проводка (`callMaxOutputTokens` передаёт окно и оценку входа) не должна
+   * опускать лимит ниже reasoning-пола.
+   */
+  it('reasoning-модель + узкое окно: лимит не ужимается ниже пола', () => {
+    const loader = providerLoader({
+      minimax: {
+        name: 'minimax', type: 'orchmock', baseUrl: 'https://api.minimax.io/v1',
+        apiKey: '', defaultModel: 'MiniMax-M3.1',
+      } as unknown as SharedProviderConfig,
+    });
+    const optimizer = {
+      getContextWindow: () => 16_000,
+      estimatePromptTokens: () => 15_400,
+    } as unknown as ContextOptimizer;
+    const provider = getProvider(
+      'minimax', makeSession({ model: 'MiniMax-M3.1', maxTokens: 0 }), undefined,
+      deps({ providerLoader: loader, optimizer }),
+    )!;
+    expect(provider.maxTokens).toBe(REASONING_MIN_OUTPUT_TOKENS);
+    expect(provider.maxTokens).toBeGreaterThan(OUTPUT_TOKEN_MIN);
   });
 
   it('явная температура (агента) приоритетнее настройки сессии', () => {

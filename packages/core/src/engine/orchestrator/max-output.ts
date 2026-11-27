@@ -19,9 +19,20 @@
  * до свободного места:
  *
  * ```text
- * room   = floor(contextWindow * (1 - headroom)) - measured - ceil(estimated * 1.15)
- * result = min(min(base, OUTPUT_TOKEN_MAX), max(OUTPUT_TOKEN_MIN, room))
+ * room      = floor(contextWindow * (1 - headroom)) - measured - ceil(estimated * 1.15)
+ * shrunk    = min(min(base, OUTPUT_TOKEN_MAX), max(OUTPUT_TOKEN_MIN, room))
+ * reasoning = min(REASONING_MIN_OUTPUT_TOKENS, modelMax)   // только при requireReasoning
+ * result    = max(shrunk, reasoning)
  * ```
+ *
+ * **Пол reasoning неприкосновенен — он применяется ПОСЛЕ ужатия.** Порядок
+ * «сначала пол, потом ужатие» давал на большом входе (`room ≈ 0`) лимит
+ * `OUTPUT_TOKEN_MIN = 1024` **ниже** пола 8192: у reasoning-модели эти токены
+ * целиком уходили в thinking, видимый ответ приходил пустым с
+ * `finish_reason: max_tokens`, повторы ADR-041 били тем же лимитом, и ход падал
+ * в `output_limit`. Поэтому ужатие лимит уменьшает, но не ниже пола; нехватку
+ * места в окне закрывает предохранитель контекста (`checkContextWindowWindow`)
+ * и сжатие/компактизация, а не молчаливое урезание вывода.
  *
  * `1.15` — запас на ошибку оценки входа. Неизвестное окно модели (`0`) или
  * неизвестный размер входа — поведение прежнее (fail-open: только базовый
@@ -91,12 +102,16 @@ export function resolveMaxOutputTokens(input: {
   let base = sessionMax ?? modelMax ?? configMax ?? DEFAULT_MAX_OUTPUT_TOKENS;
   if (modelMax !== undefined) base = Math.min(base, modelMax);
 
-  if (input.requireReasoning) {
-    const floor = modelMax !== undefined
+  // Пол reasoning: у моделей с обязательным thinking тот же `max_tokens` кормит
+  // и размышления, поэтому маленький лимит = гарантированно пустой ответ.
+  // Пол считается один раз и применяется и к базе (ниже), и повторно к
+  // результату ужатия (см. `shrunk`) — он неприкосновенен.
+  const reasoningFloor = input.requireReasoning
+    ? (modelMax !== undefined
       ? Math.min(REASONING_MIN_OUTPUT_TOKENS, modelMax)
-      : REASONING_MIN_OUTPUT_TOKENS;
-    if (base < floor) base = floor;
-  }
+      : REASONING_MIN_OUTPUT_TOKENS)
+    : undefined;
+  if (reasoningFloor !== undefined && base < reasoningFloor) base = reasoningFloor;
 
   // Потолок запроса: выше него не поднимаем ни при каком окне.
   let limit = Math.min(base, OUTPUT_TOKEN_MAX);
@@ -111,7 +126,10 @@ export function resolveMaxOutputTokens(input: {
     const room = Math.floor(window * (1 - headroom))
       - (measured ?? 0)
       - Math.ceil((estimated ?? 0) * INPUT_ESTIMATE_MARGIN);
-    limit = Math.min(limit, Math.max(OUTPUT_TOKEN_MIN, room));
+    const shrunk = Math.min(limit, Math.max(OUTPUT_TOKEN_MIN, room));
+    // Пол применяется ПОСЛЕ ужатия: нехватку окна закрывает предохранитель
+    // контекста/сжатие, а не урезание вывода ниже reasoning-пола.
+    limit = reasoningFloor !== undefined ? Math.max(shrunk, reasoningFloor) : shrunk;
   }
 
   return Math.max(1, Math.trunc(limit));

@@ -145,12 +145,61 @@ describe('resolveMaxOutputTokens — лимит вывода вызова', () =
       contextWindow: 1_000_000,
       inputEstimatedTokens: 1000,
     })).toBe(4096);
-    // Пол reasoning поднимает базу до 32768, но ужатие окна всё равно применяется:
-    // room = floor(20000*0.99) - 0 - ceil(12000*1.15) = 19800 - 13800 = 6000.
+    // Пол reasoning поднимает базу до 32768, но ужатие окна всё равно
+    // применяется — **кроме** опускания ниже пола: room =
+    // floor(20000*0.99) - 0 - ceil(12000*1.15) = 19800 - 13800 = 6000, и это
+    // меньше пола, поэтому лимит остаётся на полу 8192. Урезать до 6000 (а тем
+    // более до OUTPUT_TOKEN_MIN) нельзя: thinking съест весь бюджет и ответ
+    // придёт пустым с `finish_reason: max_tokens` (→ `output_limit`).
     expect(resolveMaxOutputTokens({
       requireReasoning: true,
       contextWindow: 20_000,
       inputEstimatedTokens: 12_000,
-    })).toBe(6000);
+    })).toBe(REASONING_MIN_OUTPUT_TOKENS);
+  });
+
+  // ─── Пол reasoning неприкосновенен: ужатие окна не опускает лимит ниже него ───
+  it('reasoning + маленькое окно: лимит не падает до OUTPUT_TOKEN_MIN', () => {
+    // room = floor(16000*0.99) - 0 - ceil(15900*1.15) < 0 → ужатие дало бы пол
+    // ужатия (1024), но пол reasoning (8192) важнее.
+    expect(resolveMaxOutputTokens({
+      requireReasoning: true,
+      contextWindow: 16_000,
+      inputEstimatedTokens: 15_900,
+    })).toBe(REASONING_MIN_OUTPUT_TOKENS);
+    expect(REASONING_MIN_OUTPUT_TOKENS).toBeGreaterThan(OUTPUT_TOKEN_MIN);
+  });
+
+  it('reasoning + кап модели меньше пола: приоритет у каталога', () => {
+    // Модель умеет 4096 — пол снижается до капа и ужатие ниже него не опускает.
+    expect(resolveMaxOutputTokens({
+      requireReasoning: true,
+      modelMax: 4096,
+      contextWindow: 16_000,
+      inputEstimatedTokens: 15_900,
+    })).toBe(4096);
+  });
+
+  it('reasoning + очень маленькое окно: пол сохраняется (переполнение — забота предохранителя)', () => {
+    // Свободного места в окне 8k нет вовсе, но лимит остаётся на полу: иначе
+    // reasoning-модель гарантированно отдаст пустой ответ. Нехватку окна
+    // закрывает `checkContextWindowWindow` + сжатие/компактизация.
+    expect(resolveMaxOutputTokens({
+      requireReasoning: true,
+      contextWindow: 8_000,
+      inputEstimatedTokens: 7_900,
+    })).toBe(REASONING_MIN_OUTPUT_TOKENS);
+  });
+
+  it('без reasoning ужатие по-прежнему опускает лимит до OUTPUT_TOKEN_MIN (регресс)', () => {
+    expect(resolveMaxOutputTokens({
+      contextWindow: 16_000,
+      inputEstimatedTokens: 15_900,
+    })).toBe(OUTPUT_TOKEN_MIN);
+    expect(resolveMaxOutputTokens({
+      requireReasoning: false,
+      contextWindow: 8_000,
+      inputEstimatedTokens: 7_900,
+    })).toBe(OUTPUT_TOKEN_MIN);
   });
 });

@@ -24,7 +24,7 @@ import { GatewayProvider, ObfuscationMapStore } from '../gateway/index.js';
 import type { AuditLogger, LlmFilterRegistry, RateLimiter, SecretAutoCapture, SecretValuesCache } from '../gateway/index.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
 import { toCoreProviderConfig } from '../router/utils.js';
-import { resolveMaxOutputTokens } from '../orchestrator/max-output.js';
+import { INPUT_ESTIMATE_MARGIN, resolveMaxOutputTokens } from '../orchestrator/max-output.js';
 // Расход всех вызовов попытки сжатия суммируется (ответ повтора не затирает
 // расход первого вызова).
 import { addTokenUsage } from '../orchestrator/usage.js';
@@ -884,39 +884,45 @@ export class ContextOptimizer {
     // 20% окна) на ответ и промпт. Без известного окна бюджет не применяем.
     const compressionModel = target.modelName || session.settings.model || '';
     const window = this.getContextWindow(compressionModel);
+    // Токены промпта, которые занимают всё, КРОМЕ базового транскрипта: они не
+    // зависят от бюджета и участвуют в обеих сборках промпта.
+    const tailTokens = tailTranscript ? Math.ceil(tailTranscript.length / 4) : 0;
+    const tailHeaderTokens = tailTranscript ? Math.ceil(tailHeader.length / 4) : 0;
+    const promptOverheadTokens = Math.ceil(systemPrompt.length / 4)
+      + Math.ceil(prevSummaryBlock.length / 4)
+      + Math.ceil('## Диалог\n'.length / 4)
+      + tailTokens
+      + tailHeaderTokens;
+
     let maxTranscriptChars = Number.POSITIVE_INFINITY;
     if (window > 0) {
       const reserve = Math.max(4000, Math.floor(window * 0.2));
       const budgetTokens = Math.max(0, window - reserve);
-      const tailTokens = tailTranscript ? Math.ceil(tailTranscript.length / 4) : 0;
-      const tailHeaderTokens = tailTranscript ? Math.ceil(tailHeader.length / 4) : 0;
-      const promptTokens = Math.ceil(systemPrompt.length / 4)
-        + Math.ceil(prevSummaryBlock.length / 4)
-        + Math.ceil('## Диалог\n'.length / 4)
-        + tailTokens
-        + tailHeaderTokens;
-      maxTranscriptChars = Math.max(0, (budgetTokens - promptTokens) * 4);
+      maxTranscriptChars = Math.max(0, (budgetTokens - promptOverheadTokens) * 4);
     }
 
-    const baseTranscript = this._renderCompressionTranscriptBounded(
-      boundary.messages,
-      mode,
-      lang,
-      maxTranscriptChars,
-    );
-    promptParts.push(`## Диалог\n${baseTranscript}`);
-    if (tailTranscript) promptParts.push(`${tailHeader}${tailTranscript}`);
-
-    const userContent = promptParts.join('\n\n');
-    const llmMessages: LLMMessage[] = [{
-      id: '',
-      role: 'user',
-      content: userContent,
-      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-      disabled: false,
-      pinned: false,
-      branchId: '',
-    }];
+    /** Собрать промпт сжатия из транскрипта заданного размера (символы). */
+    const assemblePrompt = (
+      transcript: string,
+    ): { userContent: string; llmMessages: LLMMessage[]; promptTokens: number } => {
+      const parts = [...promptParts, `## Диалог\n${transcript}`];
+      if (tailTranscript) parts.push(`${tailHeader}${tailTranscript}`);
+      const userContent = parts.join('\n\n');
+      const messages: LLMMessage[] = [{
+        id: '',
+        role: 'user',
+        content: userContent,
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        disabled: false,
+        pinned: false,
+        branchId: '',
+      }];
+      return {
+        userContent,
+        llmMessages: messages,
+        promptTokens: estimateCharsTokens(estimatePromptCharsShared(messages, systemPrompt)),
+      };
+    };
 
     // Лимит вывода вызова сжатия (`max_tokens`) — по **свободному месту окна** с
     // учётом фактической оценки собранного промпта, `headroom: 0` (служебный
@@ -924,14 +930,61 @@ export class ContextOptimizer {
     // «транскрипт-бюджет (M8) + max_tokens» на узком окне превышала окно, и
     // провайдер отвечал `context_length` вместо резюме. Неизвестное окно/оценка —
     // прежнее поведение (каталог модели / `llm.maxTokens` / дефолт ядра).
-    const maxOutputTokens = resolveMaxOutputTokens({
+    const resolveLimit = (inputEstimatedTokens?: number): number => resolveMaxOutputTokens({
       modelMax: this._resolveModelMaxOutputTokens?.(target.providerName, target.modelName),
       configMax: this._defaultMaxOutputTokens,
       requireReasoning: target.requireReasoning,
-      contextWindow: window,
-      inputEstimatedTokens: estimateCharsTokens(estimatePromptCharsShared(llmMessages, systemPrompt)),
+      ...(window > 0 ? { contextWindow: window } : {}),
+      ...(inputEstimatedTokens !== undefined && inputEstimatedTokens > 0
+        ? { inputEstimatedTokens }
+        : {}),
       headroom: 0,
     });
+
+    let baseTranscript = this._renderCompressionTranscriptBounded(
+      boundary.messages,
+      mode,
+      lang,
+      maxTranscriptChars,
+    );
+    let prompt = assemblePrompt(baseTranscript);
+    let maxOutputTokens = resolveLimit(prompt.promptTokens);
+
+    // M8 (поправка): фактический `max_tokens` вызова сжатия — **такая же часть
+    // окна**, как и промпт. Резерв `max(4000, 20% окна)` не покрывает
+    // reasoning-пол (`REASONING_MIN_OUTPUT_TOKENS` = 8192): на узком окне
+    // (≤ 32k) промпт, собранный под прежний резерв, плюс пол выходили за окно,
+    // и провайдер отвечал `context_length` вместо резюме — ход оставался без
+    // сжатия именно там, где оно нужнее всего.
+    //
+    // Поэтому лимит вычитается из бюджета промпта: если «промпт + лимит» не
+    // влезает, транскрипт пересобирается под `(window − max_tokens) / 1.15`
+    // (`1.15` — запас на ошибку оценки, тот же `INPUT_ESTIMATE_MARGIN`, что в
+    // резолве лимита), и лимит уточняется по фактическому промпту.
+    if (window > 0) {
+      const allowedPromptTokens = Math.max(
+        0,
+        Math.floor((window - maxOutputTokens) / INPUT_ESTIMATE_MARGIN),
+      );
+      if (prompt.promptTokens > allowedPromptTokens) {
+        const transcriptTokens = Math.ceil(baseTranscript.length / 4);
+        const nextTranscriptTokens = Math.max(
+          0,
+          transcriptTokens - (prompt.promptTokens - allowedPromptTokens),
+        );
+        maxTranscriptChars = nextTranscriptTokens * 4;
+        baseTranscript = this._renderCompressionTranscriptBounded(
+          boundary.messages,
+          mode,
+          lang,
+          maxTranscriptChars,
+        );
+        prompt = assemblePrompt(baseTranscript);
+        maxOutputTokens = resolveLimit(prompt.promptTokens);
+      }
+    }
+
+    const { llmMessages } = prompt;
 
     const provider = this._createSummarizationProvider(session, maxOutputTokens);
     if (!provider) {
@@ -1243,6 +1296,20 @@ export class ContextOptimizer {
     return result.window;
   }
 
+  /**
+   * Окно модели **только из каталога** (`ModelConfig.contextWindow`); `0` — не
+   * задано.
+   *
+   * Нужно предохранителю контекста (`context-fit.ts`): блокировать ход можно
+   * лишь по окну, которое известно как факт о модели. Значение справочника
+   * (`lookupContextWindow`) — оценка, и по ней блокировка была бы ложной.
+   */
+  getCatalogContextWindow(modelId?: string): number {
+    if (!modelId) return 0;
+    const saved = this._modelWindowLoader?.(modelId) ?? 0;
+    return saved > 0 ? saved : 0;
+  }
+
   // ====================================================================
   // Приватные методы
   // ====================================================================
@@ -1271,9 +1338,32 @@ export class ContextOptimizer {
     return messages.filter((m) => m.role === MessageRole.USER && !m.disabled && !m.hidden && !m.ephemeral);
   }
 
+  /**
+   * Размер сообщения в токенах — **по символам** (единственная корректная
+   * оценка «сколько места сообщение занимает в промпте»).
+   *
+   * `usage.totalTokens` брать здесь нельзя: это полный расход вызова
+   * (вход + выход + cache), а не размер сообщения. Суммирование такого значения
+   * по истории даёт O(n²) «токенов»: на сессии в 200 ответов — десятки
+   * миллионов, и стоит сменить модель (для новой модели «своего» замера ещё
+   * нет → fallback считает всю выборку) — оценка промпта улетает в потолок,
+   * лимит вывода схлопывается до `OUTPUT_TOKEN_MIN` и reasoning-модель отдаёт
+   * пустой ответ (`finish_reason: max_tokens` → `output_limit`).
+   */
   private _estimateMessageTokens(msg: Message): number {
-    if (msg.usage?.totalTokens) return msg.usage.totalTokens;
     return Math.ceil(msg.content.length / ContextOptimizer.CHARS_PER_TOKEN);
+  }
+
+  /**
+   * Оценка сообщения для **бюджетов** сжатия и скользящего окна (`keepTokens`,
+   * окно по «ходам»): сохранённый `usage.totalTokens` как верхняя граница
+   * оставленного хвоста — намеренно консервативно (хвост меньше, сжатие
+   * покрывает больше), поэтому поведение этих бюджетов не меняется.
+   * К оценке объёма промпта (`estimatePromptTokens`) отношения не имеет.
+   */
+  private _estimateMessageBudgetTokens(msg: Message): number {
+    if (msg.usage?.totalTokens) return msg.usage.totalTokens;
+    return this._estimateMessageTokens(msg);
   }
 
   /**
@@ -1312,7 +1402,7 @@ export class ContextOptimizer {
     let cumulative = 0;
     for (let i = groups.length - 1; i >= 0; i--) {
       const group = groups[i]!;
-      const groupTokens = group.reduce((sum, m) => sum + this._estimateMessageTokens(m), 0);
+      const groupTokens = group.reduce((sum, m) => sum + this._estimateMessageBudgetTokens(m), 0);
       if (cumulative + groupTokens <= maxTokens || windowMessages.length === 0) {
         windowMessages.unshift(...group);
         cumulative += groupTokens;
@@ -1419,7 +1509,7 @@ export class ContextOptimizer {
     if (budget > 0 && candidates.length > 0) {
       let cumulative = 0;
       for (let i = candidates.length - 1; i >= 0; i--) {
-        const tokens = this._estimateMessageTokens(candidates[i]!.msg);
+        const tokens = this._estimateMessageBudgetTokens(candidates[i]!.msg);
         const isNewest = i === candidates.length - 1;
         if (!isNewest && cumulative + tokens > budget) break;
         startPos = i;

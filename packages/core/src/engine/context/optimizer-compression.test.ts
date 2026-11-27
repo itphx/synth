@@ -9,7 +9,7 @@ import type { CompressionPlan } from './optimizer.js';
 import { ContextConfig } from './config.js';
 import { BaseProvider, ProviderFactory } from '../../providers/base.js';
 import type { CancellationToken, LLMMessage, SystemPromptInput } from '../../providers/base.js';
-import { DEFAULT_MAX_OUTPUT_TOKENS, INPUT_ESTIMATE_MARGIN, OUTPUT_TOKEN_MIN } from '../orchestrator/max-output.js';
+import { DEFAULT_MAX_OUTPUT_TOKENS, INPUT_ESTIMATE_MARGIN, OUTPUT_TOKEN_MIN, REASONING_MIN_OUTPUT_TOKENS } from '../orchestrator/max-output.js';
 import { estimatePromptChars, estimateTokens } from './token-ratio.js';
 import { hasValidToolPairs } from '../orchestrator/overflow.js';
 import { sessionMessagesToLlm } from '../orchestrator/prompt-info.js';
@@ -562,6 +562,26 @@ describe('ContextOptimizer — shouldCompress / effectiveMode', () => {
       }),
     ], { compactionTokenThreshold: 85 });
     expect(optimizer.estimatePromptTokens(s)).toBe(101_000);
+  });
+
+  it('M9: замеры чужой модели не суммируются — оценка по символам (chars/4)', () => {
+    // Сессию переключили на новую модель: «своего» замера ещё нет, а в истории
+    // 5 ответов прежней модели, у каждого usage — полный расход того вызова
+    // (`total_tokens` 200 000). До фикса fallback суммировал usage по истории
+    // (O(n²): на 200 ответах — десятки миллионов «токенов») и схлопывал лимит
+    // вывода; после — размер сообщения считается по символам.
+    const messages: Message[] = [msg('u1', MessageRole.USER, 'история')];
+    for (let i = 0; i < 5; i++) {
+      messages.push(msg(`a${i}`, MessageRole.ASSISTANT, 'ответ прежней модели', {
+        model: 'old-model',
+        provider: 'mock',
+        usage: { inputTokens: 190_000, outputTokens: 10_000, totalTokens: 200_000 },
+      }));
+    }
+    const s = session(messages, { model: 'new-model' });
+    // 7 символов → 2 токена, 20 символов → 5 токенов (×5) = 27.
+    expect(optimizer.estimatePromptTokens(s)).toBe(27);
+    expect(optimizer.estimatePromptTokens(s)).toBeLessThan(1000);
   });
 
   it('M2: после сжатия старое измерение неактуально — триггер снят', () => {
@@ -1436,6 +1456,53 @@ describe('ContextOptimizer — max_tokens вызова сжатия', () => {
       .toBeLessThanOrEqual(8_000);
     // Ниже пола не опускаемся — иначе ответ всегда был бы обрезанным.
     expect(maxTokens).toBeGreaterThanOrEqual(OUTPUT_TOKEN_MIN);
+  });
+
+  /**
+   * M8 (поправка): фактический `max_tokens` вызова сжатия — **такая же часть
+   * окна**, как и промпт. У reasoning-компрессора в лимит входит пол
+   * `REASONING_MIN_OUTPUT_TOKENS` (8192), которого не покрывал прежний резерв
+   * `max(4000, 20% окна)`: на узком окне «промпт + лимит» выходил за окно, и
+   * провайдер отвечал `context_length` вместо резюме. Теперь лимит вычитается
+   * из бюджета транскрипта (пересборка под `(window − max_tokens) / 1.15`).
+   */
+  it('reasoning-компрессор: промпт + max_tokens не выходят за окно', () => {
+    const create = vi.spyOn(ProviderFactory, 'create').mockReturnValue(
+      new MockCompressionProvider({ url: 'http://mock', apiKey: 'k', model: 'mock-compressor' }),
+    );
+    // `deepseek` — эвристика `requireReasoning` (пол 8192 в том же `max_tokens`).
+    const reasoningOptimizer = new ContextOptimizer(
+      new ContextConfig({ userDataDir: tmpDir }),
+      () => ({
+        name: 'mock', type: 'deepseek', baseUrl: 'http://mock', apiKey: 'k',
+      }) as never,
+      { provider: 'mock', model: 'mock-compressor', temperature: 0.1, promptFile: 'COMPACTOR' },
+      () => 20_000,
+      { resolveModelMaxOutputTokens: () => 12_000, defaultMaxOutputTokens: 40_000 },
+    );
+
+    // История, которую прежний бюджет (резерв `max(4000, 20% окна)`) сжимал
+    // ровно до 16000 токенов: вместе с полом 8192 это 26000+ токенов на окне
+    // 20000 — провайдер отвечал `context_length` вместо резюме. Сообщения
+    // мелкие — пересборка транскрипта может их выбрасывать по одному.
+    const history: Message[] = [];
+    for (let i = 0; i < 40; i++) {
+      history.push(msg(`h${i}`, i % 2 === 0 ? MessageRole.USER : MessageRole.ASSISTANT, 'a'.repeat(2_000)));
+    }
+    const plan = reasoningOptimizer.prepareCompression(
+      session(history, { compactionKeepTokens: 0 }),
+      'ru',
+    );
+    const maxTokens = (create.mock.calls[0]![1] as { maxTokens?: number }).maxTokens!;
+
+    const inputTokens = estimateTokens(estimatePromptChars(plan.llmMessages, plan.systemPrompt));
+    // Пол reasoning сохраняется (иначе thinking съест весь бюджет).
+    expect(maxTokens).toBeGreaterThanOrEqual(REASONING_MIN_OUTPUT_TOKENS);
+    // Транскрипт пересобран под остаток окна: без пересборки вход был бы ~16000.
+    expect(inputTokens).toBeLessThan(14_000);
+    // Вход (с запасом на ошибку оценки) + лимит вывода укладываются в окно.
+    expect(inputTokens + Math.ceil(inputTokens * (INPUT_ESTIMATE_MARGIN - 1)) + maxTokens)
+      .toBeLessThanOrEqual(20_000);
   });
 });
 
