@@ -176,6 +176,10 @@ const MATRIX: Row[] = [
   // восстанавливать → 200 `nothing_to_resume`.
   row('sessions', 'POST', '/:id/recovery/retry'),
   row('sessions', 'POST', '/:id/summarize', { status: 400 }),
+  // P3-core: ручная компактизация контекста («Сжать контекст») — мутация
+  // сессии: право владельца/редактирования проекта/ADMIN/LEAD; VIEWER и
+  // посторонний — 403. Сообщение не отправляется и ход не начинается.
+  row('sessions', 'POST', '/:id/context/compact'),
   row('sessions', 'GET', '/:id/children'),
   row('sessions', 'GET', '/:id/tree'),
   row('sessions', 'POST', '/:id/fork', { status: 201 }),

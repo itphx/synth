@@ -188,6 +188,9 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   r('DELETE', '/api/v2/sessions/:id/todos/:todoId', G_SESSION, [404]),
   r('DELETE', '/api/v2/sessions/:id/attachments/uploads/:uploadId', G_SESSION, [404]),
   r('POST', '/api/v2/sessions/:id/prompt', G_SESSION, [404], { body: {} }),
+  // P3-core: ручная компактизация контекста — мутация сессии (write-уровень
+  // prefix-guard'а по HTTP-методу); чужой/неизвестный id → 404.
+  r('POST', '/api/v2/sessions/:id/context/compact', G_SESSION, [404], { body: {} }),
   r('POST', '/api/v2/sessions/:id/clear', G_SESSION, [404], { body: {} }),
   r('POST', '/api/v2/sessions/:id/abort', G_SESSION, [404], { body: {} }),
   r('POST', '/api/v2/sessions/:id/background', G_SESSION, [404], { body: {} }),
