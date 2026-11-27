@@ -2352,6 +2352,15 @@ export const dict = {
   'chat.context.actionAuto': 'Включить автосуммаризацию или скользящее окно истории',
   'chat.context.actionDisable': 'Отключить часть сообщений или ответов, чтобы сократить историю',
   'chat.context.estimated': 'Окно модели не задано — используется оценка {max} токенов',
+  'chat.context.confirmTitle': 'Контекст почти заполнен',
+  'chat.context.confirmMessage':
+    'Контекст модели заполнен на {percent}% ({used} из {max} токенов). Провайдер может вернуть ошибку переполнения контекста, и ход завершится ошибкой.',
+  'chat.context.confirmSendAnyway': 'Всё равно отправить',
+  'chat.context.confirmCompact': 'Компактизация',
+  'chat.context.confirmCompacting': 'Сжимаем…',
+  'chat.context.compactionDone': 'Контекст сжат — сообщение можно отправлять',
+  'chat.context.compactionNothing': 'Сжимать было нечего: история короткая',
+  'chat.context.compactionFailed': 'Не удалось сжать контекст',
   'chat.error.retryLast': 'Не удалось повторить запрос:',
 
   'chat.queue.stalled': 'Обработка остановлена: {count} сообщ.',
@@ -4128,6 +4137,12 @@ export const dict = {
   // ADR-041 × continuation: серия обрезанных ответов исчерпала продолжения.
   'session.output_limit_exhausted':
     'Ответ всё ещё обрезан лимитом вывода после двух продолжений. Разбейте работу на меньшие части (или увеличьте лимит вывода) и повторите.',
+  // P4: обрезка «reasoning-only» — весь лимит вывода ушёл на размышления,
+  // видимого текста нет; продолжения с тем же лимитом бесполезны.
+  'session.output_limit_reasoning':
+    'Модель израсходовала весь лимит вывода на размышления ({tokens} токенов) и не вернула текст. Увеличьте лимит вывода или смените модель.',
+  'session.context_window_exceeded':
+    'Промпт не влезает в контекстное окно модели: оценка {estimated} токенов против лимита {needed} (модель {model}, окно {window}). Сожмите контекст или начните новую сессию.',
   'session.default_title': 'Новая сессия',
   'session.reference_label': 'Сессия',
   'session.reference_link': 'Ссылка на сессию: {label} ({id}, сообщения {from}-{to})',

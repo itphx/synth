@@ -252,6 +252,19 @@ export interface ContextUsage {
   estimated: boolean
 }
 
+/**
+ * Ответ компактизации контекста (`POST /sessions/:id/context/compact`).
+ *
+ * `compressed: false` — сжимать было нечего (причина в `reason`); `after_tokens`
+ * — занятость окна после сжатия (обновляет индикатор без перечитывания сессии).
+ */
+export interface CompactContextResponse {
+  compressed: boolean
+  before_tokens?: number
+  after_tokens?: number
+  reason?: string
+}
+
 export interface SessionWorktreeBinding {
   /** Идентификатор записи worktree. */
   worktree_id: string
@@ -678,6 +691,12 @@ export const sessionsApi = {
      * сообщения остаётся чистым. Не задан — поля `context` в теле нет.
      */
     context?: TerminalPromptContext
+    /**
+     * Отправка **поверх** контекстного окна (подтверждена человеком): сервер
+     * принимает ход и сам отключает авторетраи для него. Не задан — поля в
+     * теле нет (поведение прежнее).
+     */
+    allowOverContext?: boolean
   }): Promise<PromptAcceptedResponse> {
     const body: Record<string, unknown> = {
       content: message,
@@ -691,6 +710,7 @@ export const sessionsApi = {
         ? { attachments: options.attachments }
         : {}),
       ...(options?.context ? { context: options.context } : {}),
+      ...(options?.allowOverContext ? { allowOverContext: true } : {}),
     }
 
     // `fetchJSON` пробрасывает `status`/`code`/`details` (ADR-075/ADR-114):
@@ -711,6 +731,21 @@ export const sessionsApi = {
       mode: payload?.mode || (options?.mode && options.mode !== 'queue' ? options.mode : 'queue'),
       position: typeof payload?.position === 'number' ? payload.position : null,
     }
+  },
+
+  /**
+   * Компактизация истории сессии (`POST /sessions/:id/context/compact`).
+   *
+   * Вызывается из диалога подтверждения отправки при почти переполненном
+   * контексте: сжимаем историю и **не** отправляем сообщение — текст остаётся
+   * в композере. `after_tokens` — новая занятость окна (для индикатора);
+   * `compressed: false` — сжимать было нечего (причина в `reason`).
+   */
+  async compactContext(sessionId: string): Promise<CompactContextResponse> {
+    return fetchJSON<CompactContextResponse>(
+      `${BASE_URL}/sessions/${encodeURIComponent(sessionId)}/context/compact`,
+      { method: 'POST', body: JSON.stringify({}) },
+    )
   },
 
   // API v2: abort

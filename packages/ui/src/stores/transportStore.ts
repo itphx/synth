@@ -2226,8 +2226,11 @@ interface TransportState {
      * ADR-118 §3: id попытки отправки (идемпотентность приёма). Композер держит
      * его стабильным, пока попытка не удалась (повтор после ошибки/двойной клик
      * не создаёт второе сообщение). Не задан — id генерируется здесь, как раньше.
+     * `allowOverContext` — отправка поверх переполненного контекста (человек
+     * подтвердил в диалоге): уходит в тело `POST /prompt`, сервер сам отключает
+     * авторетраи такого хода.
      */
-    options?: { streamId?: string },
+    options?: { streamId?: string; allowOverContext?: boolean },
   ) => Promise<PromptAcceptedResponse>
   cancel: (sessionId: string) => void
   /**
@@ -4741,6 +4744,9 @@ export const useTransportStore = create<TransportState>()((set, get) => ({
       streamId: messageId,
       attachments: attachmentIds,
       context,
+      // Подтверждённая отправка поверх окна (диалог композера) — поле тела
+      // запроса; без подтверждения его нет (поведение прежнее).
+      ...(options?.allowOverContext ? { allowOverContext: true } : {}),
     })
 
     // Строка очереди: показывается сразу (своя реплика — не утечка чужих

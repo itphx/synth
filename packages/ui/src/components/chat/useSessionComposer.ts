@@ -19,6 +19,7 @@ import { useTransportStore } from '@/stores/transportStore'
 import { synthApi } from '@/lib/api/synthApi'
 import type { TerminalPromptContext } from '@/lib/api/sessions'
 import { isQueueChangedError } from '@/lib/api/queue'
+import { isContextWindowExceededError } from '@/lib/api/errors'
 import { stickyNoteErrorKey, useStickyNotesLimits } from '@/lib/api/stickyNotesLimits'
 import { sendBlockedFromError, type SendBlockedState } from './SendBlockedPanel'
 import { toQueuedMessage } from './queueMessages'
@@ -42,6 +43,12 @@ export interface SessionSendOptions {
    * нажатие не создают второе сообщение. Не задан — id генерирует транспорт.
    */
   streamId?: string
+  /**
+   * Отправка **поверх** контекстного окна — только после явного подтверждения
+   * человека в диалоге композера (`ContextConfirmDialog`). Сервер сам отключает
+   * авторетраи такого хода. Не задан — поля в теле запроса нет.
+   */
+  allowOverContext?: boolean
 }
 
 /**
@@ -153,7 +160,13 @@ export function useSessionComposer(sessionId: string): SessionComposerController
           mode,
           attachmentIds,
           options?.context,
-          options?.streamId ? { streamId: options.streamId } : undefined,
+          options?.streamId || options?.allowOverContext
+            ? {
+                ...(options.streamId ? { streamId: options.streamId } : {}),
+                // Подтверждённая отправка поверх окна (диалог композера).
+                ...(options.allowOverContext ? { allowOverContext: true } : {}),
+              }
+            : undefined,
         )
         setSendBlocked(null)
         notify({
@@ -163,6 +176,10 @@ export function useSessionComposer(sessionId: string): SessionComposerController
           sessionId,
         })
       } catch (e) {
+        // Переполнение контекста (`409 CONTEXT_WINDOW_EXCEEDED`) — не «ошибка
+        // провайдера»: композер открывает диалог подтверждения (Отмена /
+        // Компактизация / Всё равно отправить), тост об ошибке не нужен.
+        if (isContextWindowExceededError(e)) throw e
         const blocked = sendBlockedFromError(e)
         if (blocked) {
           // Отключённая пара: показываем плашку по коду (тост не дублируем).

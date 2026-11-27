@@ -6,6 +6,20 @@ import type { IconName } from '@/components/icon/icons'
 
 export type ConfirmVariant = 'danger' | 'warning' | 'default'
 
+/**
+ * Третье действие диалога (например, «Компактизация» рядом с «Отмена»).
+ *
+ * Кнопка **не закрывает** диалог сама: решение «закрыть или остаться» принимает
+ * вызывающий код (успешная компактизация закрывает, ошибка — оставляет).
+ */
+export interface ConfirmSecondaryAction {
+  label: string
+  onClick: () => void
+  /** `data-testid` кнопки (для точечных тестов сценария). */
+  testId?: string
+  variant?: ConfirmVariant
+}
+
 export interface ConfirmDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -17,6 +31,11 @@ export interface ConfirmDialogProps {
   cancelLabel?: string
   /** `data-testid` кнопки подтверждения (для точечных тестов сценария). */
   confirmTestId?: string
+  /**
+   * Необязательное третье действие — рендерится между «Отмена» и
+   * подтверждением. Без него диалог выглядит и ведёт себя как раньше.
+   */
+  secondaryAction?: ConfirmSecondaryAction
   variant?: ConfirmVariant
   icon?: IconName
   onConfirm: () => void
@@ -37,6 +56,7 @@ export function ConfirmDialog({
   confirmLabel,
   cancelLabel,
   confirmTestId,
+  secondaryAction,
   variant = 'default',
   icon,
   onConfirm,
@@ -66,6 +86,19 @@ export function ConfirmDialog({
             >
               {cancelLabel ?? t('common.cancel')}
             </button>
+            {secondaryAction && (
+              <button
+                onClick={secondaryAction.onClick}
+                data-testid={secondaryAction.testId}
+                className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+                  secondaryAction.variant && secondaryAction.variant !== 'default'
+                    ? variantConfig[secondaryAction.variant].buttonClass
+                    : 'border border-primary/60 text-primary hover:bg-primary/10'
+                }`}
+              >
+                {secondaryAction.label}
+              </button>
+            )}
             <button
               onClick={() => { onConfirm(); onOpenChange(false) }}
               data-testid={confirmTestId}

@@ -42,6 +42,35 @@ export const CONTEXT_WARN_PERCENT = 80
 export const CONTEXT_BLOCK_PERCENT = 90
 
 /**
+ * Порог **подтверждения отправки**, %.
+ *
+ * С этого заполнения клик «Отправить» открывает диалог с выбором
+ * «Отмена / Компактизация / Всё равно отправить» — провайдер на таком
+ * контексте может ответить ошибкой переполнения (409 `CONTEXT_WINDOW_EXCEEDED`).
+ * Решение владельца: плашка живёт с 90 %, спрашиваем — с 95 %.
+ */
+export const CONTEXT_CONFIRM_PERCENT = 95
+
+/** Минимум полей заполнения, нужных условию подтверждения отправки. */
+export interface ContextConfirmUsage {
+  percent: number
+  /** Окно — фолбэк-оценка (у модели не задан `context_window`). */
+  isEstimated: boolean
+}
+
+/**
+ * Нужно ли подтверждение отправки в почти переполненный контекст.
+ *
+ * Окно берётся **только из каталога моделей**: если оно оценено клиентом
+ * (`isEstimated`, фолбэк `DEFAULT_CONTEXT_WINDOW`) — процентам верить нельзя,
+ * лишнего диалога не показываем (в работе остаётся плашка ≥ 90 %).
+ */
+export function shouldConfirmContextSend(usage: ContextConfirmUsage): boolean {
+  if (usage.isEstimated) return false
+  return usage.percent >= CONTEXT_CONFIRM_PERCENT
+}
+
+/**
  * Уровень заполнения: цвет индикатора и допустимые предупреждения.
  * `ok` < 50 ≤ `notice` < 75 ≤ `warning` < 90 ≤ `critical`.
  */
@@ -96,6 +125,27 @@ function findModelId(
 }
 
 /**
+ * Пара «модель/провайдер» **из настроек сессии** (без глобального выбора).
+ *
+ * Нужна проверке применимости клиентского замера: `usage` сообщения снят на
+ * конкретной модели, и у другой модели окно другое.
+ */
+function findSessionModelPair(
+  sessions: ReadonlyArray<{ id: string; settings?: unknown }>,
+  sessionId: string | undefined,
+): { model?: string; provider?: string } {
+  if (!sessionId) return {}
+  const settings = sessions.find((s) => s.id === sessionId)?.settings as
+    | Record<string, unknown>
+    | undefined
+  const model = typeof settings?.model === 'string' && settings.model !== '' ? settings.model : undefined
+  const provider = typeof settings?.provider === 'string' && settings.provider !== ''
+    ? settings.provider
+    : undefined
+  return { model, provider }
+}
+
+/**
  * Total токенов usage сообщения: `total_tokens`, иначе `input + output`.
  *
  * ADR-102/ADR-118 + opencode `contextUsage`: контекст показывает **total
@@ -143,12 +193,23 @@ function lastSummaryIndex(messages: MessageData[]): number {
  * Сообщения без `usage` (фоллбек ошибки, служебные) и отключённые/скрытые
  * пропускаются — иначе индикатор обнулялся в конце такого хода.
  *
+ * `sessionModel`/`sessionProvider` — текущие настройки сессии: замер
+ * сообщения, снятого **другой** моделью/провайдером, неприменим (окно у новой
+ * модели другое — после смены модели на 1M замер старой модели показывал бы
+ * «контекст переполнен»). Такой замер пропускается: источником занятости
+ * становится серверная оценка `context_usage` (ADR-119). Параметр не задан
+ * (или не задан у сообщения) — поведение прежнее.
+ *
  * Считается **по последнему ответу**, а не по сумме загруженных сообщений:
  * при постраничной истории (пагинация `GET /sessions/:id/messages`) лента может
  * быть неполной, а контекстное окно определяется последним вызовом провайдера —
  * число остаётся верным независимо от того, сколько страниц загружено.
  */
-export function lastAssistantContextTokens(messages: MessageData[] | undefined): number {
+export function lastAssistantContextTokens(
+  messages: MessageData[] | undefined,
+  sessionModel?: string,
+  sessionProvider?: string,
+): number {
   if (!messages) return 0
   const summaryIdx = lastSummaryIndex(messages)
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -159,6 +220,9 @@ export function lastAssistantContextTokens(messages: MessageData[] | undefined):
     // M2: измерение до последнего резюме неактуально (сообщение покрыто
     // резюме) — оценку даёт сервер, а не этот замер.
     if (summaryIdx >= 0 && i <= summaryIdx) continue
+    // Замер чужой модели неприменим: окно другой модели — другое значение.
+    if (sessionModel && message.model && message.model !== sessionModel) continue
+    if (sessionProvider && message.provider && message.provider !== sessionProvider) continue
     const tokens = usageTotalTokens(message.usage)
     if (tokens > 0) return tokens
   }
@@ -183,6 +247,9 @@ export function useContextWindowUsage(sessionId?: string): ContextWindowUsage {
   const sessions = useSessionsStore((s) => s.sessions)
   const selectedModelName = useProvidersStore((s) => s.selectedModelName)
   const modelId = findModelId(sessions, sessionId, selectedModelName)
+  // Настройки модели/провайдера самой сессии — фильтр применимости замера.
+  const sessionModel = useSessionsStore((s) => findSessionModelPair(s.sessions, sessionId).model)
+  const sessionProvider = useSessionsStore((s) => findSessionModelPair(s.sessions, sessionId).provider)
 
   // Каталог моделей постраничный: модель сессии может быть не на загруженной
   // странице — догружаем её, иначе окно контекста неизвестно (оценка).
@@ -202,6 +269,16 @@ export function useContextWindowUsage(sessionId?: string): ContextWindowUsage {
   // Два примитивных селектора: изменение числа перерисовывает компонент,
   // изменение не относящихся к делу сообщений — нет.
   const lastTokens = useChatStore((s) =>
+    lastAssistantContextTokens(sessionId ? s.messagesBySession[sessionId] : undefined, sessionModel, sessionProvider),
+  )
+  /**
+   * Прежнее поведение — замер без учёта модели.
+   *
+   * Нужно только как фолбэк: серверной оценки (`context_usage`) может не быть
+   * (деталь сессии не перечитывалась) — тогда не ломаем индикатор и
+   * показываем то же, что и раньше.
+   */
+  const lastTokensAny = useChatStore((s) =>
     lastAssistantContextTokens(sessionId ? s.messagesBySession[sessionId] : undefined),
   )
   const liveTokens = useChatStore((s) =>
@@ -220,16 +297,23 @@ export function useContextWindowUsage(sessionId?: string): ContextWindowUsage {
   /**
    * Выбор источника занятости:
    * - `lastTokens > 0` — свежий клиентский замер (последний assistant **после**
-   *   последнего резюме): он растёт по ходам, поэтому важнее серверного;
-   * - `lastTokens === 0` — свежего замера на сжатом промпте нет (сразу после
-   *   сжатия, при открытии сессии, когда последний замер был до резюме) →
-   *   берём серверную оценку (она уже посчитана с учётом компактизации).
+   *   последнего резюме, снятый **текущей** моделью): он растёт по ходам, поэтому
+   *   важнее серверного;
+   * - `lastTokens === 0` — применимого замера нет (сразу после сжатия, при
+   *   открытии сессии, либо все замеры сняты другой моделью — после смены
+   *   модели) → берём серверную оценку (она уже посчитана с учётом
+   *   компактизации и текущей модели).
    */
   const useServerUsage = !!serverUsage && lastTokens === 0
+  /**
+   * Клиентский замер для показа: применимый к текущей модели, иначе (серверной
+   * оценки нет) — прежнее поведение без фильтра по модели.
+   */
+  const clientTokens = lastTokens > 0 ? lastTokens : lastTokensAny
 
   const inputTokens = useServerUsage
     ? Math.max(serverTokens, liveTokens)
-    : Math.max(lastTokens, liveTokens)
+    : Math.max(clientTokens, liveTokens)
   // Окно модели — из серверной оценки, если она есть (окно одно и то же).
   const windowTokens = serverUsage?.limit ?? modelWindowTokens
   const isEstimated = serverUsage ? serverUsage.estimated : isModelWindowEstimated

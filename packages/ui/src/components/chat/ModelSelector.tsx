@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect, useRef, useCallback, memo } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { useProvidersStore } from '@/stores/providersStore'
+import { useChatStore } from '@/stores/chatStore'
 import { useI18n } from '@/lib/i18n'
 import { useDevice } from '@/hooks/useDevice'
 import { useUIStore } from '@/stores/useUIStore'
@@ -358,22 +359,40 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
     return items
   }, [favoriteModels, recentModels, groupedByProvider, searchQuery, isFavorite, collapsedProviders, catalogLoading, catalogModels.length, modelsError, error, providers.length, t])
 
+  /**
+   * Смена модели/провайдера сессии (PATCH `settings`) + свежая занятость
+   * контекста из ответа.
+   *
+   * ADR-119: после смены модели кэш занятости в записи сессии сбрасывается
+   * (окно другое) и ответ несёт `context_usage`, посчитанный **по новой**
+   * модели. Без применения этого значения индикатор ещё долго показывал бы
+   * замер прежней модели против прежнего окна.
+   */
+  const patchSessionModel = useCallback(
+    (providerName: string, modelName: string) => {
+      if (!sessionId) return
+      synthApi.updateSession(sessionId, {
+        settings: { provider: providerName, model: modelName },
+      })
+        .then((updated) => {
+          if (updated.context_usage) {
+            useChatStore.getState().setContextUsage(sessionId, updated.context_usage)
+          }
+        })
+        .catch(() => {})
+    },
+    [sessionId],
+  )
+
   const handleSelectModel = useCallback(
     (model: ModelInfo, provider: ProviderInfo) => {
       setSelectedProvider(provider.name)
       setSelectedModel(model.name)
-      if (sessionId) {
-        synthApi.updateSession(sessionId, {
-          settings: {
-            provider: provider.name,
-            model: model.name,
-          },
-        }).catch(() => {})
-      }
+      patchSessionModel(provider.name, model.name)
       setOpen(false)
       setSearchQuery('')
     },
-    [setSelectedProvider, setSelectedModel, sessionId],
+    [setSelectedProvider, setSelectedModel, patchSessionModel],
   )
 
   const getItemSize = useCallback(
@@ -438,16 +457,12 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
     if (!defaultModel) return
     setSelectedProvider(defaultModel.provider)
     setSelectedModel(defaultModel.name)
-    if (sessionId) {
-      synthApi.updateSession(sessionId, {
-        settings: { provider: defaultModel.provider, model: defaultModel.name },
-      }).catch(() => {})
-    }
+    patchSessionModel(defaultModel.provider, defaultModel.name)
     // Выбор сделан — список закрывается, как при выборе пункта (и как у агента):
     // на мобильном лист иначе остаётся открытым, хотя сброс уже выполнен.
     setOpen(false)
     setSearchQuery('')
-  }, [defaultModel, setSelectedProvider, setSelectedModel, sessionId])
+  }, [defaultModel, setSelectedProvider, setSelectedModel, patchSessionModel])
 
   /**
    * Строка поиска — общая для селекторов композера (`SelectorSearchRow`):

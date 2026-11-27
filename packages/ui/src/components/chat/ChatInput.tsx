@@ -28,6 +28,9 @@ import { useAttachmentDrop } from './attachments/useAttachmentDrop'
 import { useAttachmentPaste } from './attachments/useAttachmentPaste'
 import type { AgentInfo, StickyNoteData } from '@/lib/api/synthApi'
 import { synthApi } from '@/lib/api/synthApi'
+import { isContextWindowExceededError, contextWindowExceededDetails } from '@/lib/api/errors'
+import { shouldConfirmContextSend, useContextWindowUsage } from '@/hooks/useContextWindowUsage'
+import { ContextConfirmDialog } from './ContextConfirmDialog'
 import { useStickyNotesLimitsState } from '@/lib/api/stickyNotesLimits'
 import type { CommandSummary } from '@itphx/synth-shared'
 import type { SteerMode } from '@itphx/synth-shared/types'
@@ -52,7 +55,12 @@ interface ChatInputProps {
     agentRole?: string,
     mode?: SteerMode,
     attachments?: string[],
-    options?: { streamId?: string },
+    /**
+     * `allowOverContext` — отправка **поверх** переполненного контекста
+     * (человек подтвердил в диалоге композера): сервер сам отключает
+     * авторетраи такого хода.
+     */
+    options?: { streamId?: string; allowOverContext?: boolean },
   ) => Promise<void>
   /**
    * ADR-104: режим отправки композера (значение задаёт вызывающий код; в UI —
@@ -863,15 +871,21 @@ export function ChatInput({
    *
    * ADR-118 §3: каждой части выдаётся id попытки (`attemptIdFor`), стабильный
    * до успеха — повтор после ошибки не создаёт дубль.
+   *
+   * `allowOverContext` — отправка поверх переполненного контекста (человек
+   * подтвердил её в диалоге): флаг доходит до тела `POST /prompt`.
    */
   const sendWithAttachments = useCallback(
-    async (text: string, parts: TagPart[] | null) => {
+    async (text: string, parts: TagPart[] | null, allowOverContext = false) => {
       const readyIds = useAttachmentsStore.getState().readyPartIds(sessionId)
       const attachmentIds = readyIds.length > 0 ? readyIds : undefined
+      // Поле уходит только при подтверждённой отправке — тело запроса прежнее.
+      const overContext = allowOverContext ? { allowOverContext: true } : {}
 
       if (!parts) {
         await onSend(text, undefined, effectiveMode, attachmentIds, {
           streamId: attemptIdFor(text),
+          ...overContext,
         })
         return
       }
@@ -882,7 +896,7 @@ export function ChatInput({
           part.agentRole,
           effectiveMode,
           index === 0 ? attachmentIds : undefined,
-          { streamId: attemptIdFor(`${index}:${part.text}`) },
+          { streamId: attemptIdFor(`${index}:${part.text}`), ...overContext },
         )
       }
     },
@@ -1040,6 +1054,102 @@ export function ChatInput({
     [pasteFiles, attachFiles],
   )
 
+  /**
+   * Заполнение контекстного окна — **те же** числа, что в плашке ≥ 90 %
+   * (`ContextWarningPanel`): порог подтверждения отправки и признак «окно —
+   * фоллбэк-оценка» берутся из общего хука, второго расчёта нет.
+   */
+  const contextUsage = useContextWindowUsage(sessionId)
+  /**
+   * Отложенная отправка, ожидающая решения в диалоге переполнения контекста:
+   * `null` — диалог закрыт. Пока диалог открыт, текст остаётся в композере
+   * (отправка не начата), поэтому «Отмена» и «Компактизация» ничего не теряют.
+   *
+   * `usedTokens`/`windowTokens` — числа **от сервера** (из `details` отказа
+   * `409 CONTEXT_WINDOW_EXCEEDED`): они свежее клиентского замера и показываются
+   * в диалоге вместо локальных.
+   */
+  const [contextConfirm, setContextConfirm] = useState<{
+    text: string
+    parts: TagPart[] | null
+    usedTokens?: number
+    windowTokens?: number
+  } | null>(null)
+  /** Компактизация в полёте: повторный клик по кнопке диалога игнорируется. */
+  const [compacting, setCompacting] = useState(false)
+
+  // Смена сессии закрывает диалог: его числа и текст относились к прошлой.
+  useEffect(() => {
+    setContextConfirm(null)
+  }, [sessionId])
+
+  /**
+   * Уборка композера после **успешной** отправки (реплика или строка очереди):
+   * очистка черновика, пикеров и вложений, сброс высоты поля. При ошибке не
+   * вызывается — черновик остаётся, повтор идёт с тем же id попытки (ADR-118 §3).
+   */
+  const resetAfterSend = useCallback(() => {
+    // Попытка удалась: следующий текст — новая попытка с новым id.
+    attemptIdsRef.current.clear()
+    setValue('')
+    setMentionState(null)
+    setMentionMatches(0)
+    setCommandState(null)
+    setCommandMatches(0)
+    setSkillState(null)
+    setSkillMatches(0)
+    setSnippetState(null)
+    setSnippetMatches(0)
+    setScriptState(null)
+    setScriptMatches(0)
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto'
+    }
+    clearAttachments(sessionId)
+  }, [sessionId, clearAttachments, setValue])
+
+  /**
+   * Открыть диалог подтверждения отправки для уже подготовленного текста.
+   *
+   * Один вход для двух причин: проактивный порог (`percent ≥ 95 %` при окне из
+   * каталога) и ответ сервера `409 CONTEXT_WINDOW_EXCEEDED` (гонка/нестандартный
+   * клиент) — пользователю показывается один и тот же диалог.
+   */
+  const openContextConfirm = useCallback(
+    (
+      text: string,
+      parts: TagPart[] | null,
+      numbers?: { usedTokens?: number; windowTokens?: number },
+    ) => {
+      setContextConfirm({
+        text,
+        parts,
+        ...(numbers?.usedTokens !== undefined ? { usedTokens: numbers.usedTokens } : {}),
+        ...(numbers?.windowTokens !== undefined ? { windowTokens: numbers.windowTokens } : {}),
+      })
+    },
+    [],
+  )
+
+  /**
+   * Числа для диалога: серверные из `details` отказа, иначе локальный замер
+   * (те же значения, что в плашке ≥ 90 %).
+   */
+  const confirmNumbers = useMemo(() => {
+    const usedTokens = contextConfirm?.usedTokens ?? contextUsage.inputTokens
+    const windowTokens = contextConfirm?.windowTokens ?? contextUsage.windowTokens
+    const percent = contextConfirm?.usedTokens !== undefined && windowTokens > 0
+      ? Math.min(100, Math.round((usedTokens / windowTokens) * 100))
+      : contextUsage.percent
+    return { usedTokens, windowTokens, percent }
+  }, [
+    contextConfirm?.usedTokens,
+    contextConfirm?.windowTokens,
+    contextUsage.inputTokens,
+    contextUsage.windowTokens,
+    contextUsage.percent,
+  ])
+
   const handleSend = useCallback(async () => {
     // Попытка уже в полёте: повторный клик/Enter — no-op (ни дублей, ни тоста).
     // Guard — до первой `await`: иначе второй клик проскочил бы до ре-рендера.
@@ -1066,34 +1176,35 @@ export function ChatInput({
         if (!ok) return
       }
 
-      try {
-        await sendWithAttachments(text, parts)
-      } catch {
-        // Ошибку показал вызывающий код (ChatTab). Текст и вложения остаются в
-        // композере: пользователь может повторить отправку без потерь — с тем же
-        // id попытки, поэтому второе сообщение не создастся (ADR-118 §3).
+      // Перехват перед фактической отправкой: почти переполненный контекст —
+      // спрашиваем человека (Отмена / Компактизация / Всё равно отправить).
+      // Окно-оценка (`isEstimated`) диалога не даёт: проценты недостоверны,
+      // в работе остаётся плашка ≥ 90 %.
+      if (shouldConfirmContextSend(contextUsage)) {
+        openContextConfirm(text, parts)
         return
       }
 
-      // Попытка удалась: следующий текст — новая попытка с новым id.
-      attemptIdsRef.current.clear()
+      try {
+        await sendWithAttachments(text, parts)
+      } catch (err) {
+        // 409 `CONTEXT_WINDOW_EXCEEDED` (окно кончилось между замером и ходом) —
+        // тот же диалог вместо «ошибки провайдера»; текст ошибки не показываем.
+        if (isContextWindowExceededError(err)) {
+          const details = contextWindowExceededDetails(err)
+          openContextConfirm(text, parts, {
+            usedTokens: details.usedTokens,
+            windowTokens: details.maxTokens,
+          })
+        }
+        // Прочие ошибки показал вызывающий код (ChatTab). Текст и вложения
+        // остаются в композере: повтор без потерь — с тем же id попытки, поэтому
+        // второе сообщение не создастся (ADR-118 §3).
+        return
+      }
 
       // Очистка — только после успешной отправки: при ошибке черновик не теряем.
-      setValue('')
-      setMentionState(null)
-      setMentionMatches(0)
-      setCommandState(null)
-      setCommandMatches(0)
-      setSkillState(null)
-      setSkillMatches(0)
-      setSnippetState(null)
-      setSnippetMatches(0)
-      setScriptState(null)
-      setScriptMatches(0)
-      if (textareaRef.current) {
-        textareaRef.current.style.height = 'auto'
-      }
-      clearAttachments(sessionId)
+      resetAfterSend()
       // Развёрнутый композер сворачивается после успешной отправки: экран
       // возвращается к ленте, а не остаётся занятым полем ввода на всю высоту.
       // При ошибке отправки (выше — `return`) режим сохраняется.
@@ -1104,7 +1215,103 @@ export function ChatInput({
       busyRef.current = false
       setSending(false)
     }
-  }, [value, agents, sendWithAttachments, sessionId, clearAttachments, setValue, expanded, onToggleExpand])
+  }, [
+    value,
+    agents,
+    sendWithAttachments,
+    sessionId,
+    expanded,
+    onToggleExpand,
+    contextUsage,
+    openContextConfirm,
+    resetAfterSend,
+  ])
+
+  /** «Отмена» в диалоге: ничего не отправлено, текст остаётся в композере. */
+  const handleContextConfirmCancel = useCallback(() => {
+    setContextConfirm(null)
+  }, [])
+
+  /**
+   * «Компактизация» в диалоге: сжимаем историю и **не отправляем** сообщение —
+   * после успеха диалог закрывается, текст остаётся в композере (автоотправки
+   * нет). `after_tokens` сразу обновляет индикатор заполнения окна.
+   */
+  const handleContextCompact = useCallback(async () => {
+    if (!contextConfirm || compacting) return
+    setCompacting(true)
+    try {
+      const result = await synthApi.compactContext(sessionId)
+      if (result.compressed === false) {
+        // Сжимать было нечего (короткая история) — сообщение всё равно не влезло:
+        // диалог остаётся открытым, человек выбирает другое действие.
+        notifyMessage({
+          text: t('chat.context.compactionNothing'),
+          type: 'info',
+          category: 'message',
+          sessionId,
+        })
+        return
+      }
+      if (typeof result.after_tokens === 'number') {
+        useChatStore.getState().setContextUsage(sessionId, {
+          tokens: result.after_tokens,
+          limit: confirmNumbers.windowTokens,
+          estimated: contextUsage.isEstimated,
+        })
+      }
+      setContextConfirm(null)
+      notifyMessage({
+        text: t('chat.context.compactionDone'),
+        type: 'success',
+        category: 'message',
+        sessionId,
+      })
+    } catch {
+      // Диалог остаётся открытым: причину по коду не различаем, текст сервера
+      // пользователю не показываем — предлагаем повторить или отправить так.
+      notifyMessage({
+        text: t('chat.context.compactionFailed'),
+        type: 'error',
+        category: 'error',
+        sessionId,
+      })
+    } finally {
+      setCompacting(false)
+    }
+  }, [contextConfirm, compacting, sessionId, confirmNumbers.windowTokens, contextUsage.isEstimated, t])
+
+  /** «Всё равно отправить»: та же отправка, но с `allowOverContext: true`. */
+  const handleContextSendAnyway = useCallback(async () => {
+    const pending = contextConfirm
+    if (!pending || busyRef.current) return
+    setContextConfirm(null)
+    busyRef.current = true
+    setSending(true)
+    try {
+      await sendWithAttachments(pending.text, pending.parts, true)
+    } catch (err) {
+      // Повторный 409 (контекст всё ещё не влезает) — снова диалог; прочие
+      // ошибки показал вызывающий код, черновик не трогаем.
+      if (isContextWindowExceededError(err)) {
+        const details = contextWindowExceededDetails(err)
+        openContextConfirm(pending.text, pending.parts, {
+          usedTokens: details.usedTokens,
+          windowTokens: details.maxTokens,
+        })
+      }
+      return
+    }
+    resetAfterSend()
+    if (expanded) onToggleExpand?.()
+  }, [
+    contextConfirm,
+    sendWithAttachments,
+    openContextConfirm,
+    resetAfterSend,
+    expanded,
+    onToggleExpand,
+  ])
 
   const handleEnqueue = useCallback(async () => {
     // Та же защита, что у `handleSend`: очередь не должна получить дубль.
@@ -1133,34 +1340,25 @@ export function ChatInput({
       // ход (`steer`) композер не выставляет — это возможность API.
       try {
         await sendWithAttachments(text, parts)
-      } catch {
+      } catch (err) {
+        // 409 переполнения контекста и здесь даёт диалог, а не общий тост.
+        if (isContextWindowExceededError(err)) {
+          const details = contextWindowExceededDetails(err)
+          openContextConfirm(text, parts, {
+            usedTokens: details.usedTokens,
+            windowTokens: details.maxTokens,
+          })
+        }
         return
       }
 
-      // Очередь приняла сообщение — следующая отправка это новая попытка.
-      attemptIdsRef.current.clear()
-
-      // Очистка — только после успешной постановки в очередь/отправки.
-      setValue('')
-      setMentionState(null)
-      setMentionMatches(0)
-      setCommandState(null)
-      setCommandMatches(0)
-      setSkillState(null)
-      setSkillMatches(0)
-      setSnippetState(null)
-      setSnippetMatches(0)
-      setScriptState(null)
-      setScriptMatches(0)
-      if (textareaRef.current) {
-        textareaRef.current.style.height = 'auto'
-      }
-      clearAttachments(sessionId)
+      // Очередь приняла сообщение — уборка как после отправки.
+      resetAfterSend()
     } finally {
       busyRef.current = false
       setSending(false)
     }
-  }, [value, agents, sendWithAttachments, sessionId, clearAttachments, setValue])
+  }, [value, agents, sendWithAttachments, sessionId, openContextConfirm, resetAfterSend])
 
   const handleCreateNote = () => {
     const text = value.trim()
@@ -1561,6 +1759,19 @@ export function ChatInput({
         index={gallery.index}
         onIndexChange={(index) => setGallery({ open: true, index })}
         onOpenChange={(open) => setGallery((prev) => ({ ...prev, open }))}
+      />
+
+      {/* Подтверждение отправки в почти переполненный контекст (≥ 95 %, окно из
+          каталога). Открывается проактивно и по 409 `CONTEXT_WINDOW_EXCEEDED`. */}
+      <ContextConfirmDialog
+        open={contextConfirm !== null}
+        usedTokens={confirmNumbers.usedTokens}
+        windowTokens={confirmNumbers.windowTokens}
+        percent={confirmNumbers.percent}
+        compacting={compacting}
+        onCancel={handleContextConfirmCancel}
+        onCompact={() => void handleContextCompact()}
+        onSendAnyway={() => void handleContextSendAnyway()}
       />
     </div>
   )

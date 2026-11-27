@@ -3,6 +3,7 @@ import type { TodoItem, TodoPriority, TodoStatus, McpServerEffective } from '@it
 import { useI18n } from '@/lib/i18n'
 import { useUIStore } from '@/stores/useUIStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
+import { useChatStore } from '@/stores/chatStore'
 import { useProjectsStore } from '@/stores/projectsStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useProvidersStore } from '@/stores/providersStore'
@@ -678,6 +679,12 @@ export function SessionSettingsTab() {
       },
       onSuccess: (updated) => {
         useSessionsStore.getState().upsertSession(updated)
+        // ADR-119: смена модели/провайдера сбрасывает серверный кэш занятости
+        // контекста, и ответ несёт `context_usage` по новой модели — индикатор
+        // пересчитывается сразу, а не после следующего хода.
+        if (updated.context_usage) {
+          useChatStore.getState().setContextUsage(updated.id, updated.context_usage)
+        }
       },
       onError: () => {
         // Ошибка сохранения: форма возвращается к последнему серверному состоянию —

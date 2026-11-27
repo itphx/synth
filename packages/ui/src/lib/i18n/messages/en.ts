@@ -3,6 +3,11 @@ export const dict = {
   // здесь только новые, добавленные вместе с ru для паритета.
   'session.steps_limit':
     'The step limit ({limit}) is exhausted: the agent stopped at the step limit without a textual report',
+  'session.context_window_exceeded':
+    'The prompt does not fit the model context window: about {estimated} tokens against the limit {needed} (model {model}, window {window}). Compact the context or start a new session.',
+  // P4: обрезка «reasoning-only» — весь лимит вывода ушёл на размышления.
+  'session.output_limit_reasoning':
+    'The model spent the whole output budget on reasoning ({tokens} tokens) and returned no text. Raise the output limit or switch to another model.',
   'common.loading': 'Loading...',
   'common.language.english': 'English',
   'common.language.russian': 'Russian',
@@ -2364,6 +2369,15 @@ export const dict = {
   'chat.context.actionAuto': 'Enable auto-summarization or a sliding history window',
   'chat.context.actionDisable': 'Disable some messages or answers to shorten the history',
   'chat.context.estimated': 'The model has no context window set — an estimate of {max} tokens is used',
+  'chat.context.confirmTitle': 'The context is almost full',
+  'chat.context.confirmMessage':
+    'The model context is {percent}% full ({used} of {max} tokens). The provider may return a context-overflow error and the turn will fail.',
+  'chat.context.confirmSendAnyway': 'Send anyway',
+  'chat.context.confirmCompact': 'Compact',
+  'chat.context.confirmCompacting': 'Compacting…',
+  'chat.context.compactionDone': 'Context compacted — the message can be sent',
+  'chat.context.compactionNothing': 'There was nothing to compact: the history is short',
+  'chat.context.compactionFailed': 'Could not compact the context',
   'chat.error.retryLast': 'Failed to retry the request:',
 
   'chat.queue.stalled': 'Processing stopped: {count} messages',

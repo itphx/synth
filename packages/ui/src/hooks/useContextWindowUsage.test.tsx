@@ -348,6 +348,48 @@ describe('useContextWindowUsage — после компактизации (ADR-1
   })
 })
 
+/**
+ * Смена модели сессии: `usage` последнего assistant снят **другой** моделью
+ * (окно у неё другое), поэтому клиентский замер неприменим — занятость берётся
+ * из серверной оценки `context_usage`, посчитанной по текущей модели.
+ */
+describe('useContextWindowUsage — после смены модели (ADR-119)', () => {
+  it('замер другой модели не применяется — источник серверная оценка', async () => {
+    setContextUsage('s1', { tokens: 42_000, limit: 1_000_000, estimated: true })
+    setMessages([withUsage('m1', 195_593, { model: 'old-model' })])
+    await render(<Probe sessionId="s1" />)
+    // Замер прежней модели (195 603) против окна 1M дал бы 20% «наугад».
+    expect(usage.inputTokens).toBe(42_000)
+    expect(usage.windowTokens).toBe(1_000_000)
+    expect(usage.percent).toBe(4)
+    expect(usage.isEstimated).toBe(true)
+  })
+
+  it('провайдер другой модели тоже отсекает замер', async () => {
+    useSessionsStore.setState({
+      sessions: [{ id: 's1', name: 'S', project_id: 'p1', settings: { model: 'mm', provider: 'mock' } }],
+    } as never)
+    setContextUsage('s1', { tokens: 42_000, limit: 1_000_000, estimated: false })
+    setMessages([withUsage('m1', 195_593, { provider: 'other-provider' })])
+    await render(<Probe sessionId="s1" />)
+    expect(usage.inputTokens).toBe(42_000)
+  })
+
+  it('серверной оценки нет — прежнее поведение (замер не обнуляется)', async () => {
+    setMessages([withUsage('m1', 195_593, { model: 'old-model' })])
+    await render(<Probe sessionId="s1" />)
+    expect(usage.inputTokens).toBe(195_603)
+    expect(usage.percent).toBe(98)
+  })
+
+  it('замер своей модели по-прежнему важнее серверной оценки', async () => {
+    setContextUsage('s1', { tokens: 42_000, limit: 200_000, estimated: false })
+    setMessages([withUsage('m1', 100_000, { model: 'mm', provider: 'mock' })])
+    await render(<Probe sessionId="s1" />)
+    expect(usage.inputTokens).toBe(100_010)
+  })
+})
+
 describe('contextLevel — пороги', () => {
   it('ok < 50, notice 50..74, warning 75..89, critical ≥ 90', () => {
     expect(contextLevel(0)).toBe('ok')
