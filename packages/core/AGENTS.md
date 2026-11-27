@@ -1224,6 +1224,9 @@
   `contextWindow` и оценке входа лимит режется свободным местом —
   `min(base, max(OUTPUT_TOKEN_MIN=1024, floor(window·(1−headroom)) − measured − ceil(estimated·1.15)))`,
   потолок `OUTPUT_TOKEN_MAX=256000`; `headroom` 1 % для обычного шага и 0 для компактизации/суммаризации.
+  Пол reasoning применяется **после** ужатия (`result = max(shrunk, reasoningFloor)`), поэтому у
+  `requireReasoning`-моделей лимит не опускается ниже 8192 — иначе ужатие съедало весь бюджет
+  thinking'ом и ответ приходил пустым (подробности — блок «Кэш занятости контекста…» ниже).
   Оценка входа — один источник (`ContextOptimizer.estimatePromptTokens`), второго оценщика не заводить;
   неизвестное окно/вход — поведение прежнее (только базовый лимит, fail-open). Причина завершения нормализуется адаптерами в
   `LlmFinishReason` (`LLMChunk`/`LLMResponse.finishReason`: Anthropic `stop_reason`, OpenAI
@@ -1262,14 +1265,40 @@
   **Политика контекстного окна (`context.windowPolicy`).** `off` | `warn` (дефолт) | `enforce`;
   резолвер `resolveContextWindowPolicy` (env `SYNTH_CONTEXT_WINDOW_POLICY` > runtime
   `settings.json`/PG > `config.yaml` > default) читается оркестратором перед **каждым** LLM-вызовом,
-  поэтому `/api/v2/settings/context-window` применяется без рестарта. Проверка —
-  `checkContextWindowWindow` (`engine/context/window-guard.ts`): оценка промпта
-  (`estimatePromptChars` + калиброванный chars-per-token) сравнивается с окном
-  `ModelConfig.contextWindow` за вычетом резерва на вывод (`resolveMaxOutputTokens`); при `enforce`
-  и `оценка > окно − резерв` провайдер **не вызывается**, ход завершается ошибкой
-  `router.context_length_exceeded` (`error_type: 'context_length'`, metadata
-  `context_window_exceeded`/`context_window_tokens`). Неизвестное окно (`0`) не блокирует никогда —
+  поэтому `/api/v2/settings/context-window` применяется без рестарта. Решение «влезает ли промпт» —
+  **единый шов** `assertContextFits` (`engine/context/context-fit.ts`): арифметику считает
+  `checkContextWindowWindow` (`engine/context/window-guard.ts`) — оценка промпта
+  (`estimatePromptChars` + калиброванный chars-per-token) против `окно − резерв на вывод`
+  (`resolveMaxOutputTokens` с `requireReasoning`), — а шов сужает её правилом
+  `block ⟺ policy === 'enforce' && windowSource === 'catalog' && estimatedTokens > allowLimit`
+  (`allowLimit = windowTokens − reserveTokens`, строго `>`; источник окна даёт
+  `resolveContextWindowInfo`: `catalog` — `ModelConfig.contextWindow > 0`, `fallback` — справочник/
+  `DEFAULT_CONTEXT_WINDOW`, по нему **никогда** не блокируем). Точки применения — ровно две: шаг
+  цикла (страховка; блок → `ContextLengthExceededError`, `router.context_length_exceeded`,
+  `error_type: 'context_length'`) и pre-flight приёма сообщения / страховка **старта** хода
+  (`POST /:id/prompt` → `409 CONTEXT_WINDOW_EXCEEDED` с `details`; старт хода → durable
+  `execution_stopped reason='context_budget'`, LLM не вызывается). Своих проверок в обработчиках и
+  в шаге не заводить; `allowOverContext` (`metadata.context_override`) снимает блокировку и
+  отключает авторетраи (`retry_suppressed`). Неизвестное окно (`0`) не блокирует никогда —
   это предохранитель, а не бюджетирование.
+  **Кэш занятости контекста (`contextTokens`/`contextWindow`, ADR-148 этап 5) + пол reasoning и
+  reasoning-only.** (1) Кэш пишут финализация хода и успешная компактизация (`mutateMeta`,
+  `touchUpdatedAt:false`); DTO `context_usage` и pre-flight читают **его**, а не `estimatePromptTokens`
+  по истории. При фактической смене `settings.model`/`settings.provider` (`PATCH /:id`) кэш
+  **пересчитывается** (`estimatePromptTokens` по слитым настройкам + окно новой модели через
+  `resolveContextWindowInfo`) — удаление делало pre-flight слепым сразу после смены модели; «эхо»
+  того же значения историю не читает. То же при авто-переключении модели на фоллбек (очередь/
+  саб-агент). (2) `reasoningFloor = min(REASONING_MIN_OUTPUT_TOKENS, modelMax)` применяется в
+  `resolveMaxOutputTokens` **после** адаптивного ужатия (`result = max(shrunk, reasoningFloor)`):
+  порядок «пол → ужатие» давал на большом входе 1024 токена ниже пола 8192, весь бюджет уходил в
+  thinking, ответ приходил пустым. (3) M8-бюджет сжатия (`prepareCompression`) вычитает из окна
+  **фактический** `max_tokens` вызова сжатия (`allowedPromptTokens = (window − max_tokens)/1.15`) —
+  резерв `max(4000, 20 % окна)` не покрывал reasoning-пол, и на узком окне провайдер отвечал
+  `context_length` вместо резюме. (4) «Reasoning-only» обрезанный ответ (пустой `content`,
+  `usage.reasoningTokens > 0`, `finish_reason` `max_tokens`/`length`) **не продолжается**: сразу
+  терминальный `output_limit`, текст `session.output_limit_reasoning`, аддитивные
+  `metadata.reasoning_only`/`reasoning_tokens`; обычный случай (текст есть + `length`) — прежние
+  `MAX_OUTPUT_LIMIT_CONTINUATIONS = 2`. То же в цикле саб-агента (`task/run-cycle.ts`).
   **Дефолты оптимизации контекста новых сессий (`context.defaults`).** Instance-wide значения
   резолвит `resolveContextDefaults`
   (runtime `settings.json`/PG > `config.yaml` > дефолты схемы; env нет) — `SessionManager` читает

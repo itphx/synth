@@ -20,6 +20,42 @@ What follows is a compressed, human-readable journal of the released versions wi
 notes. Every entry below is traceable either to a prepared release note or to the commits of the
 corresponding tag range.
 
+## [Unreleased]
+
+### Added
+
+- **Context window guard (ADR-148 stage 5).** `POST /api/v2/sessions/:id/prompt` answers
+  `409 CONTEXT_WINDOW_EXCEEDED` (with `details`: `windowTokens`/`estimatedTokens`/`allowLimit`/
+  `overBy`/`windowSource`) when the prompt estimate does not fit the model window minus the output
+  reserve; the message is not created and no turn starts. Blocking happens only with the
+  `context.windowPolicy: enforce` policy and a window **from the catalog**; an estimated window never
+  blocks. The additive `allowOverContext: true` accepts the turn despite the overflow but **without
+  automatic retries** (the first failure is terminal, the durable stop record carries
+  `retry_suppressed`). The same check guards the turn start (queue/`steer`): the LLM is not called,
+  a durable `execution_stopped reason='context_budget'` is written.
+- **Manual context compaction — `POST /api/v2/sessions/:id/context/compact`.** Compresses the history
+  on demand and does **not** send a message: the response is `{compressed, before_tokens?,
+  after_tokens?, reason?}`, refusals (`unavailable`/`mode_disabled`/`not_found`/compression failure)
+  are a normal answer rather than `500`; on success the usage cache is refreshed and `session.updated`
+  is published.
+- **Send confirmation on a nearly full context (UI).** From 95 % usage (and only when the model window
+  comes from the catalog) the “Send” click opens a dialog with “Cancel / Compaction / Send anyway”;
+  a server `409` opens the same dialog with the server numbers.
+
+### Fixed
+
+- **Context estimate after a model switch.** `estimatePromptTokens` no longer sums the `usage` of the
+  whole history (that grew quadratically and produced tens of millions of “tokens” after a model
+  switch): the base is the `input + output` measurement of the last answer of the **current** model,
+  otherwise a character estimate (`ceil(content.length / 4)`) with the calibrated per-model ratio.
+- **Reasoning floor under adaptive output shrinking.** For models with mandatory reasoning the output
+  limit is not lowered below 8192: the floor is applied **after** the shrink, otherwise the whole
+  budget went into thinking and the answer came back empty.
+- **“Reasoning-only” truncated answer is not repeated.** When there is no visible text, reasoning was
+  present and `finish_reason` is `max_tokens`/`length`, the answer is no longer continued twice: the
+  terminal `output_limit` outcome is reported immediately with a clear text
+  (`session.output_limit_reasoning`) and the additive `metadata.reasoning_only`/`reasoning_tokens`.
+
 ## [0.13.10] — 2026-11-18
 
 Cumulative notes for two waves — 0.13.9 and 0.13.10: 258 commits after v0.13.8. Version 0.13.9 was

@@ -362,6 +362,14 @@ stateDiagram-v2
   обрезалось («Compression response was cut off by the output limit»); без ужатия по окну
   связка «бюджет транскрипта + `max_tokens`» на узком окне превышала окно, и провайдер отвечал
   `context_length`.
+- **Пол reasoning применяется ПОСЛЕ ужатия.** У моделей с обязательным reasoning (`requireReasoning`)
+  `max_tokens` считается как `max(shrunk, min(8192, каталог))`: ужатие лимит уменьшает, но **не ниже
+  reasoning-пола**. Обратный порядок («пол, потом ужатие») на большом входе (`room ≈ 0`) давал
+  `OUTPUT_TOKEN_MIN = 1024` **ниже** пола — весь бюджет уходил в thinking, а ответ приходил пустым
+  (`finish_reason: max_tokens`), и ход падал в `output_limit` (`output_limit_reasoning`, §8.35 п. 7).
+  Нехватку места в окне закрывает предохранитель контекста (страховка старта хода и pre-flight
+  приёма сообщения — `engine/context/context-fit.ts`) и сжатие/компактизация, а не молчаливое
+  урезание вывода. Запас `1.15` в формуле `room` — тот же `INPUT_ESTIMATE_MARGIN` резолва лимита.
 - **Обрезка ответа сжатия — один shorten-повтор.** `finish_reason` `length`/`max_tokens` не
   повторяется тем же запросом: ядро делает **один** повтор с требованием сократить резюме (тот же
   системный промпт + подсказка «сократи, сохрани обязательные разделы»). Бюджет попытки — не
@@ -1231,9 +1239,13 @@ sequenceDiagram
 2. `reason` — нормализованный код (`engine/stop-reason.ts`): `provider_error | steps_limit |
    context_budget | stopped_by_user | denied | empty | output_limit | internal | restart | orphaned`.
    `empty` — модель завершила ход без содержимого (пустой финал саб-агента, §8.15 п. 6);
-   `output_limit` — серия обрезанных ответов исчерпала продолжения (§8.35) **или** ответ сжатия
-   остался обрезанным лимитом вывода даже после shorten-повтора (§8.36),
-   `finish_reason` в метаданных отличает «модель промолчала» от среза лимитом вывода.
+   `output_limit` — серия обрезанных ответов исчерпала продолжения (§8.35), **или** «reasoning-only»
+   обрезка (весь бюджет ушёл в размышления, текст пуст — без продолжений, §8.35 п. 7), **или**
+   ответ сжатия остался обрезанным лимитом вывода даже после shorten-повтора (§8.36),
+   `finish_reason` в метаданных отличает «модель промолчала» от среза лимитом вывода; аддитивные
+   `metadata.reasoning_only`/`reasoning_tokens` отделяют reasoning-only от серии продолжений.
+   `context_budget` — предохранитель контекстного окна сработал на **старте** хода/прогона
+   (п. 9).
 3. `content` — **конверт** (единственное, что видит модель):
 
    ```text
@@ -1263,11 +1275,28 @@ sequenceDiagram
    `output_limit` — срез лимитом вывода, §8.36, `stopped_by_user`, `denied`), `task/run-cycle.ts`
    (дочерняя — замена `role:'error'`, `steps_limit`, `context_budget`, `empty`),
    `engine/background/service.ts` + `lost-records.ts` (`restart`/`orphaned` — в историю
-   сессии-владельца). Публикуется обычный `message.added` (инвариант 27), новых каналов и
-   событий нет.
+   сессии-владельца), предохранитель окна на старте хода (основная сессия — `context_budget`, п. 9).
+   Публикуется обычный `message.added` (инвариант 27), новых каналов и событий нет.
+9. **`context_budget` на старте хода (предохранитель контекстного окна).** Оценка промпта не
+   влезла в окно модели — LLM **не вызывается**: в историю пишется durable-запись
+   `reason: 'context_budget'` с `tokens` (оценка объёма промпта) и `steps` (выполненные шаги хода),
+   ход завершается терминально (`stream.error` без `can_retry` — кнопки «Повторить» нет), очередь
+   снимает сообщение и публикует сводку сессии, а реплике хода ставится `metadata.last_error` с
+   текстом `session.context_window_exceeded` (тот же ключ, что у `409 CONTEXT_WINDOW_EXCEEDED`
+   приёма сообщения, `docs/API_V2.md` §5.5). Правило блокировки — единый шов
+   `engine/context/context-fit.ts` (`assertContextFits`): `policy === 'enforce'` **и** окно
+   **из каталога** (`ModelConfig.contextWindow`) **и** реальное превышение
+   `estimated > окно − резерв на вывод` (резерв — `resolveMaxOutputTokens` с reasoning-полом).
+   Окно-«оценка» (справочник/`DEFAULT_CONTEXT_WINDOW`) не блокирует **никогда**,
+   `warn`/`off` — тоже; политика — `context.windowPolicy`. Ход, принятый с `allowOverContext`
+   (`metadata.context_override`), блокировку не встречает ни на старте, ни в шаге цикла — авторетраи
+   у него при этом отключены (`metadata.retry_suppressed`). Тот же предохранитель стоит и в шаге
+   цикла (страховка между шагами): там блок даёт `error_type: 'context_length'`
+   (`router.context_length_exceeded`).
 
 Код: `packages/core/src/engine/stop-reason.ts`, `engine/stop-record.ts`,
-`engine/background/lost-records.ts`, `sessions/user-messages.ts`,
+`engine/background/lost-records.ts`, `engine/context/context-fit.ts` (правило блокировки окна),
+`engine/orchestrator.ts` (старт хода и шаг цикла), `sessions/user-messages.ts`,
 `packages/ui/src/components/chat/ChatMessage.tsx`.
 
 ### 8.17 Отказ в доступе к инструменту (permission deny)
@@ -1623,6 +1652,16 @@ sequenceDiagram
 6. **Обрезанный tool-call.** Аргументы, не разобранные из-за лимита, — вызов не исполняется,
    модели возвращается `tool.input_incomplete` («разбей payload на меньшие вызовы и повтори»),
    а не ошибка схемы аргументов.
+7. **«Reasoning-only» — продолжений нет.** Если видимого текста нет вовсе (`content` пуст), а
+   размышления были (`usage.reasoningTokens > 0` либо непустые reasoning-части) и
+   `finish_reason` — `max_tokens`/`length`, серия продолжений **не начинается**: тот же промпт и
+   тот же лимит ушли бы в thinking снова (прежние до 2 продолжений давали три пустых ответа
+   подряд). Шаг закрывается терминально, исход — тот же `output_limit`, текст —
+   `session.output_limit_reasoning` («модель израсходовала весь лимит вывода на размышления
+   ({tokens} токенов) и не вернула текст; увеличьте лимит вывода или смените модель»), в
+   durable-записи причины (§8.16) — аддитивные `metadata.reasoning_only: true` и
+   `metadata.reasoning_tokens: N`. Обычный случай (текст есть + `length`) — прежние два
+   продолжения (п. 2). То же правило в цикле саб-агента.
 
 Код: `engine/output-limit-notice.ts`, `engine/orchestrator.ts`, `engine/tools/task/run-cycle.ts`,
 `engine/tools/incomplete-call.ts`, `prompts/system/OUTPUT_LIMIT.{ru,en}.md`.
@@ -1632,6 +1671,15 @@ sequenceDiagram
 Сжатие — служебный вызов (ADR-119): отдельным ходом очереди (ручной `/compact`, авто в конце хода,
 overflow) или mid-turn на границе шага (§5.3, ADR-128). Его провал **не** должен оставлять в ленте
 пузырь с обрывком резюме и **не** должен выглядеть как сбой провайдера.
+
+> **Ручная компактизация без сообщения — `POST /api/v2/sessions/:id/context/compact`.** Тот же
+> `forceCompression`, что у overflow-восстановления, вызывается по запросу клиента: сообщение **не
+> отправляется**, ход не начинается (в отличие от `POST /:id/summarize`, который кладёт служебный
+> запрос в очередь). Ответ `{compressed, before_tokens?, after_tokens?, reason?}`; провал — штатный
+> `compressed:false` с причиной (`unavailable`/`mode_disabled`/`not_found`/`validation`/
+> `no_coverage`/`output_limit`/`error`), а не `500`. После успеха обновляется кэш занятости
+> (`contextTokens`/`contextWindow`) и публикуется `session.updated` без истории (инвариант 27).
+> Спека — [docs/API_V2.md](./API_V2.md) §5.5.
 
 1. **Бюджет вывода и один shorten-повтор.** Вызов сжатия получает `max_tokens` по общей политике
    шага агента (каталог модели → `llm.maxTokens` → дефолт ядра, пол для reasoning-моделей, ужатие
