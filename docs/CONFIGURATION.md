@@ -2937,6 +2937,13 @@ context:
 (синхронизация с каталогом провайдера). Поля каталога (цены, `contextWindow`, `modalities`,
 `compatibility`) — **свойства модели**, отдельных ключей в `config.yaml` у них нет.
 
+Разбор записи каталога (`OpenAIProvider._parseModel`): окно контекста — `context_length`
+(RouterAI/OpenRouter), а при его отсутствии `max_model_len` (vLLM-совместимые каталоги; живой каталог
+cloud.ru Foundation Models отдаёт именно его), лимит вывода — `max_output_tokens`. Значения
+провайдера приоритетнее справочника `KNOWN_MODEL_WINDOWS` (`lookupContextWindow`; справочник ищет по
+полному id, затем по всем суффиксам по `/` слева-направо, поэтому namespaced-id вида
+`vendor/model` находят известные модели).
+
 Детали поведения протоколов и слоя совместимости (эвристики, порядок резолва, особенности
 OpenAI-chat / Anthropic / Ollama, лимит шагов) — [PROVIDERS.md](./PROVIDERS.md).
 
@@ -2953,6 +2960,7 @@ OpenAI-chat / Anthropic / Ollama, лимит шагов) — [PROVIDERS.md](./PR
 | `maxTokensField` | Поле лимита вывода: `max_tokens` \| `max_completion_tokens` | `max_tokens` (`max_completion_tokens` — только явно) |
 | `requireAssistantAfterTool` | Нужен assistant-турн после `tool`-результатов (Mistral-семейство) | `false` (эвристика) |
 | `streamUsage` | Отправлять `stream_options: {include_usage: true}` в стриме | `true` |
+| `cacheTokensInPrompt` | Семантика `usage.prompt_tokens`: входит ли в него кэш. `true` — OpenAI (`prompt_tokens` — весь вход, кэш в `prompt_tokens_details.cached_tokens`); `false` — провайдер отдаёт **только некэшированную** часть, полный вход = `prompt_tokens + cached_tokens` (живой замер 2026-11-27, cloud.ru Foundation Models: `{prompt_tokens: 50, cached_tokens: 7168}`). Не задано — авто-детект по ответу (`cached_tokens > prompt_tokens` возможно только при «входе без кэша»), поэтому настроенные инстансы исправляются без правки конфига. Нормализация клампит `cache_read <= input` и `total >= input + output` | `true` (авто-детект, если не задано) |
 | `supportsToolChoice` | Провайдер понимает `tool_choice` | `true` (у нативного Ollama — `false`) |
 | `cacheFormat` | Формат inline-маркеров prompt-cache (`cache_control: {type:'ephemeral'}`): `anthropic` — последний tool + system + граница последнего сообщения; `alibaba` — system + граница последнего сообщения (без tools). Бюджет — ≤4 breakpoint'а; при заданном значении `prompt_cache_key` **не** отправляется | Не задан (только `prompt_cache_key`) |
 | `requireFinishReason` | Требовать `finish_reason` в стриме: провайдер, закрывший стрим без него, отдал недописанный ответ (incomplete-stream, не ретраится) | `true` |
@@ -2969,7 +2977,7 @@ OpenAI-chat / Anthropic / Ollama, лимит шагов) — [PROVIDERS.md](./PR
   `nativeAudioFormats`/`supportsNativeVideo` по матрице «тип протокола × RouterAI-совместимый хост»
   (`isRouterAiUrl` в shared — единственный носитель host-знания и **только эвристика умолчания**:
   не-routerai прокси `itphx` нативное видео умеет — живой тест 2026-11-03, ADR-117).
-  `maxTokensField`, `streamUsage`,
+  `maxTokensField`, `streamUsage`, `cacheTokensInPrompt`,
   `cacheFormat`, `requireFinishReason` и `supportsEffortUpdates` не эвристицируются: локальные
   OpenAI-совместимые серверы часто не знают `max_completion_tokens`, а inline-маркеры кэша, требование
   `finish_reason` и effort-режим включаются только явным значением (поведение существующих записей

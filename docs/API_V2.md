@@ -447,6 +447,7 @@ SSE `GET /api/v2/events` требует query-параметр **`messageModel=2
 | `project.updated` / `project.deleted` | канал каждой сессии проекта | `project_id` — `PUT`/`DELETE /projects/:id` (удаление — до удаления, пока сессии перечисляются); `project.updated` также несёт `kind` (`updated`\|`access`\|`log`\|`invariants`) — изменились проект, состояние доступа, журнал или инварианты проекта |
 | `turn.started` | канал сессии | `turnId`, `messageId` (реплика, начавшая ход) |
 | `turn.finished` | канал сессии | `turnId`, `status` (`completed`\|`cancelled`\|`error`\|`stopped`) |
+| `turn.warning` | канал сессии | `turnId`, `kind` (`no-action-after-error`) — ход закрылся текстом без tool-вызовов, хотя в этом ходе инструмент вернул ошибку (мягкий гейт «утверждает действие без tool-вызовов»); событие **не** durable — клиент рисует нейтральную пометку в блоке хода, после перезагрузки не восстанавливается (источник истины — история), см. `docs/MESSAGE_FLOW.md` §3.1 |
 | `step.started` | канал сессии | `turnId`, `stepIndex` (0-based), `messageId` — assistant-сообщение шага создаётся здесь |
 | `step.finished` | канал сессии | `turnId`, `stepIndex`, `messageId`, `status` (`streaming`\|`completed`\|`cancelled`\|`error`), `usage?`, `provider?`, `model?`, `costUsd?`/`costCurrency?`, `agentRole?`, `attachments?` (`{sha256, mime, size, name?}[]`, ADR-115), `debugInfo?` (ADR-070), `timings?`, `discard?` (`true` — содержимое шага в историю **не** попало: служебный шаг сжатия провалился/отменён и записи у него нет; аддитивно, ADR-119) |
 | `step.tools.started` | канал сессии | `turnId`, `stepIndex`, `messageId`, `callIds` (`string[]` — `callId` исполняемых вызовов, порядок — как у модели) — **аддитивно**: шаг `step.finished`, но идут инструменты |
@@ -1550,7 +1551,9 @@ sha256, небезопасный путь в архиве, небезопасн�
 > Необязательный объект `ModelCompatibility`: `reasoningField` (имя reasoning-поля openai-chat,
 > дефолт `reasoning_content`),
 > `requireReasoning`, `maxTokensField` (`max_tokens` \| `max_completion_tokens`), `requireAssistantAfterTool`,
-> `streamUsage`, `supportsToolChoice`, `cacheFormat` (`anthropic` \| `alibaba` — inline-маркеры
+> `streamUsage`, `cacheTokensInPrompt` (семантика `usage.prompt_tokens`: `true` — OpenAI, кэш входит во
+> вход; `false` — провайдер отдаёт только некэшированную часть, cloud.ru Foundation Models; не задано —
+> авто-детект по ответу `cached_tokens > prompt_tokens`), `supportsToolChoice`, `cacheFormat` (`anthropic` \| `alibaba` — inline-маркеры
 > `cache_control`, бюджет ≤4; при заданном значении `prompt_cache_key` не отправляется),
 > `requireFinishReason` (дефолт `true`), `supportsEffortUpdates` (дефолт `false`),
 > `supportsNativeVideo` (дефолт `false`) и `nativeAudioFormats` (список контейнеров нативного пути:
@@ -1596,7 +1599,7 @@ sha256, небезопасный путь в архиве, небезопасн�
 > 2026-11-03).** Модель может
 > перекрывать провайдерский слой совместимости (§5.9) полем `compatibility` — тот же объект
 > (`reasoningField`, `requireReasoning`, `maxTokensField`, `requireAssistantAfterTool`, `streamUsage`,
-> `supportsToolChoice`, `cacheFormat`, `requireFinishReason`, `supportsEffortUpdates`,
+> `supportsToolChoice`, `cacheTokensInPrompt`, `cacheFormat`, `requireFinishReason`, `supportsEffortUpdates`,
 > `supportsNativeVideo`, `nativeAudioFormats`), семантика **замены**: объект заменяет
 > значение целиком, `null`/`{}` — сброс,
 > поле не передано — без изменений, неизвестное поле/тип → `400 VALIDATION_ERROR`.

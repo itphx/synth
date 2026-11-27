@@ -174,6 +174,7 @@ Anthropic/OpenAI — нет.
 | `maxTokensField` | `max_tokens` | Поле лимита вывода: `max_tokens` \| `max_completion_tokens` (второе — только явным значением) | openai-chat |
 | `requireAssistantAfterTool` | `false` (эвристика Mistral) | Assistant-«мост» после `tool`-результатов и в конце истории, если она закончилась `tool` | openai-chat |
 | `streamUsage` | `true` | `stream_options: {include_usage: true}` в стриме (без него usage в стриме нулевой) | openai-chat |
+| `cacheTokensInPrompt` | `true` (не задано — авто-детект по ответу) | Семантика `usage.prompt_tokens`: `true` — OpenAI (вход включает кэш), `false` — провайдер отдаёт только некэшированную часть (полный вход = `prompt_tokens + cached_tokens`; cloud.ru Foundation Models, замер 2026-11-27). Авто-детект: `cached_tokens > prompt_tokens` возможно только при «входе без кэша» | openai-chat, remote (через прокси) |
 | `supportsToolChoice` | `true` (у `type: ollama` — `false`) | Отправлять ли `tool_choice` | openai-chat, Ollama |
 | `cacheFormat` | не задан | Inline-маркеры prompt-cache `cache_control: {type:'ephemeral'}`: `anthropic` — последний tool + system + хвост последнего сообщения; `alibaba` — system + хвост, **без** tools. Бюджет ≤ 4 breakpoint'а; при заданном значении `prompt_cache_key` **не** отправляется | openai-chat |
 | `requireFinishReason` | `true` | Стрим без `finish_reason` = недописанный ответ (incomplete-stream) → ошибка, не ретраится | openai-chat |

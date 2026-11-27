@@ -1012,7 +1012,15 @@
   `engine/usage-accounting.ts` (`recordAuxUsage`: счётчики сессии + роллап `requests=1` **без**
   `messages`; best-effort; `messages:1` — для микро-ответа, `model=micro:<taskClass>`). `TokenUsage.cost` (стоимость от провайдера) приоритетнее каталога
   (`providers/usage.ts: parseUsageCost`/`computeUsageCost`; `0` достоверен, breakdown — нули,
-  разные валюты не складываются); стоимость хода копится **по шагам их моделями**
+  разные валюты не складываются); **семантика `usage.prompt_tokens` у провайдеров разная** и
+  нормализуется единым швом `providers/usage.ts: normalizePromptUsage` (общий для
+  `OpenAIProvider._parseUsage` и `RemoteProvider._parseUsage`): OpenAI-совместимые шлюзы кладут
+  кэш **внутрь** входа, cloud.ru Foundation Models отдаёт `prompt_tokens` **без** кэша
+  (`{prompt_tokens: 50, cached_tokens: 7168}`) — при `compatibility.cacheTokensInPrompt: false`
+  вход = `prompt_tokens + cached_tokens`, а без флага семантика определяется авто-детектом
+  (`cached_tokens > prompt_tokens` возможно только при «входе без кэша»). Клампы шва:
+  `cache_read <= input` (иначе hit-rate > 100%, `computeCacheHitRate` дополнительно ограничен 0..1)
+  и `total >= input + output` (провайдер мог занизить итог); стоимость хода копится **по шагам их моделями**
   (`turnCostByCurrency`/`turnCostBreakdown`), поэтому смена модели между шагами не искажает
   аналитику. `metadata.step_duration_ms` — длительность своего вызова (TPS), `metadata.duration_ms`
   — хода (аналитика/`computeSessionStats`). `finalUsage` (расход последнего вызова) — оценка
@@ -1615,7 +1623,15 @@
   (`agentKeyOf`/`DEFAULT_AGENT_KEY`, `buildPromptState`/`computeExpected`/`validateExpected`, запись
   `session.promptStates[agentKey]` только при смене generation); `state-messages.ts` — chronological
   state-сообщения (`mode_change`/`plan_updated`/`todos_updated`/`agent_switch`, `syncStateMessages`,
-  обёртка `<system-state type="…">`, `UnavailableTool`). Блок `memory.guide` (`prompts/system/MEMORY.{ru,en}.md`, тир context, order 25) подключается только при доступной памяти — резолвер `context/memory-availability.ts` (проект не выключил память, capability `memory`, есть включённый тул плагина). Блок `environment` (`prompts/system/ENVIRONMENT.<kind>.{ru,en}.md`, stable) добавляется **всегда**
+  обёртка `<system-state type="…">`, `UnavailableTool`). **State-сообщение — снимок, а не хроника:**
+  изменилось содержимое — `syncStateMessages` возвращает дескриптор `updated`, а применяет его
+  `applyStateMessageSync` точечной мутацией (`mutateMessage`, контент + `parts`), новое сообщение
+  дописывается только когда обновление невозможно (чужой `origin`/`remote:`-id, сбой записи) —
+  тогда предыдущая копия помечается `disabled: true`. Объём ограничен
+  `STATE_MESSAGE_MAX_CHARS` (32 000) и `STATE_ITEM_DESCRIPTION_MAX_CHARS` (200) с хвостом-подсказкой
+  на `plan_read`/`todo_list`. Мягкий гейт «утверждает действие без tool-вызовов»: ключ
+  `turn.tool_error_remark` (i18n ядра, одноразовая ремарка после ошибки инструмента, в историю не
+  пишется) и событие `turn.warning {kind:'no-action-after-error'}` в канал сессии. Блок `memory.guide` (`prompts/system/MEMORY.{ru,en}.md`, тир context, order 25) подключается только при доступной памяти — резолвер `context/memory-availability.ts` (проект не выключил память, capability `memory`, есть включённый тул плагина). Блок `environment` (`prompts/system/ENVIRONMENT.<kind>.{ru,en}.md`, stable) добавляется **всегда**
   и описывает среду исполнения: `inline` (standalone/hybrid), `remote-instance` (общий пул на
   инстанс, смонтирован весь workspace) или `remote-project` (пул на проект/сессию, только его
   каталог; браузер — отдельный контейнер). Вид вычисляет оркестратор (`resolveExecutionEnvironmentKind`:
@@ -2115,9 +2131,17 @@
   модель. Если оркестратор передал `extra.listModels` (тот же загрузчик, что у
   `list_models`), явная пара валидируется по каталогу (существует и не
   `enabled:false`); иначе — отказ `task.model_not_in_catalog` с доступными парами
-  (до 10, `provider/model`) и отсылкой к `list_models`. Без каталога — прежняя
-  проверка через пул провайдеров роутера (`task.model_unavailable`, без тихого
-  отката на родителя).
+  (до 10, `provider/model`) и отсылкой к `list_models`. Без каталога — резолв
+  пары: пул провайдеров роутера, затем **резервный резолв из реестра инстанса**
+  (`providerLoader` → `toCoreProviderConfig` → `ProviderFactory.create` + обёртка
+  `GatewayProvider`, инвариант 3). При недоступности — три честные причины:
+  `task.provider_unavailable` (провайдера нет в реестре),
+  `task.provider_create_failed` (провайдер есть, создать не удалось; текст причины
+  маскируется от кредов) и `task.model_unavailable` (причина объективно
+  неизвестна: резервного резолва нет). Тихого отката на родителя нет; то же
+  правило действует для `task({task_id, provider, model})` (resume) —
+  `continueChildSession`/`validateContinuationPair` резолвят пару так же. Пул
+  логирует причину отказа (`warning('ORCHESTRATOR', …)`, без секретов).
   **Температура саб-агента.** `agentDef.temperature ?? extra.parentSessionSettings?.temperature`
   (иначе дефолт модели) уходит **двумя** путями: провайдеру прогона
   (`resolveSubagentProvider` — клон родительского через `withTemperature`,
