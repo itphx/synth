@@ -4,9 +4,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import React from 'react'
 
 import { VAULT_SECRET_DESCRIPTION_MAX } from '@itphx/synth-shared/types'
-import { I18nProvider, useI18nStore } from '@/lib/i18n'
+import { I18nProvider, formatMessage, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
-import { buildSecretValue } from '@/lib/vault/secretValidation'
+import { buildSecretCreateInput, buildSecretValue } from '@/lib/vault/secretValidation'
 import { SecretForm, type SecretFormProps } from './SecretForm'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -104,6 +104,16 @@ async function setKind(kind: string) {
 async function clickSubmit() {
   await act(async () => {
     submitButton().click()
+  })
+  await act(async () => {})
+}
+
+/** Клик по кнопке по `data-testid` (добавление/удаление строк `kv`, глазик). */
+async function clickTestId(testId: string) {
+  const el = query(testId) as HTMLButtonElement | null
+  expect(el, `кнопка ${testId}`).toBeTruthy()
+  await act(async () => {
+    el!.click()
   })
   await act(async () => {})
 }
@@ -279,6 +289,189 @@ describe('SecretForm — поля по видам', () => {
     expect(submitButton().disabled).toBe(false)
     await clickSubmit()
     expect(buildSecretValue(form.submitted())).toEqual({ value: SECRET_VALUE })
+  })
+})
+
+/**
+ * ADR-151: виды-документы `text` и `kv` в форме создания.
+ *
+ * Владелец решил: `kv` вводится **списком строк** «ключ + значение» (не JSON
+ * руками), `text` — одной многострочной `textarea` под маской. На сервер уходит
+ * `kind: 'kv'` и JSON-объект в порядке строк; `kindSpec.keys` клиент не
+ * заполняет — имена выводит сервер из значения.
+ */
+describe('SecretForm — виды text и kv (ADR-151)', () => {
+  const KV_VALUE_ONE = 'https://api.local/v1'
+  const KV_VALUE_TWO = 'line-A\nline-B'
+
+  const rowKey = (index: number) => `secret-form-kv-row-${index}-key`
+  const rowValue = (index: number) => `secret-form-kv-row-${index}-value`
+  const removeRow = (index: number) => `secret-form-kv-remove-${index}`
+
+  it('kv: строки «ключ + значение», добавление и удаление строк работает', async () => {
+    const form = await renderForm()
+    await setKind('kv')
+
+    // Пустой список — одна пустая строка (есть куда вводить).
+    expect(query(rowKey(0))).toBeTruthy()
+    expect(query(rowKey(1))).toBeNull()
+    // Ключ — однострочное поле без подсказок менеджера паролей, значение — textarea.
+    expect((query(rowKey(0)) as HTMLInputElement).tagName).toBe('INPUT')
+    expect(query(rowKey(0))!.getAttribute('autocomplete')).toBe('off')
+    expect(query(rowKey(0))!.getAttribute('spellcheck')).toBe('false')
+    expect((query(rowValue(0)) as HTMLTextAreaElement).tagName).toBe('TEXTAREA')
+    expect(query(rowValue(0))!.getAttribute('autocomplete')).toBe('off')
+
+    await clickTestId('secret-form-kv-add')
+    expect(query(rowKey(1))).toBeTruthy()
+    expect(query(rowValue(1))).toBeTruthy()
+
+    await setInputValue(rowKey(0), 'API_URL')
+    await setInputValue(rowValue(0), KV_VALUE_ONE)
+    await setInputValue(rowKey(1), 'PRIVATE_NOTE')
+    await setInputValue(rowValue(1), KV_VALUE_TWO)
+
+    await clickTestId(removeRow(0))
+    // Удаление убирает именно свою строку: осталась вторая.
+    expect((query(rowKey(0)) as HTMLInputElement).value).toBe('PRIVATE_NOTE')
+    expect(query(rowKey(1))).toBeNull()
+
+    // Вернули первую строку — отправляем пару.
+    await clickTestId('secret-form-kv-add')
+    await setInputValue(rowKey(1), 'API_URL')
+    await setInputValue(rowValue(1), KV_VALUE_ONE)
+    await setInputValue('secret-form-name', 'service-env')
+    await clickSubmit()
+
+    const values = form.submitted()
+    expect(values.kind).toBe('kv')
+    const input = buildSecretCreateInput('instance', null, values)
+    expect(input.kind).toBe('kv')
+    // JSON-объект в порядке строк; многострочное значение экранируется как есть.
+    expect(input.value).toBe(`{"PRIVATE_NOTE":"line-A\\nline-B","API_URL":"${KV_VALUE_ONE}"}`)
+    // Имена ключей в `kind_spec` не отправляются — их выводит сервер.
+    expect(input.kind_spec).toBeUndefined()
+    // Значения не попадают в разметку вне полей ввода.
+    expect(htmlOutsideFields(form.container)).not.toContain(KV_VALUE_ONE)
+    expect(htmlOutsideFields(form.container)).not.toContain('line-A')
+  })
+
+  it('kv: пустой ключ, дубликат и невалидное имя блокируют создание', async () => {
+    const form = await renderForm()
+    await setKind('kv')
+
+    await setInputValue('secret-form-name', 'service-env')
+    // Одна пустая строка — нечего отправлять.
+    expect(submitButton().disabled).toBe(true)
+
+    await setInputValue(rowKey(0), 'API_URL')
+    await setInputValue(rowValue(0), 'a')
+    expect(submitButton().disabled).toBe(false)
+
+    await clickTestId('secret-form-kv-add')
+    await setInputValue(rowKey(1), 'API_URL')
+    await setInputValue(rowValue(1), 'b')
+    expect(form.container.textContent).toContain(enDict['secrets.form.error.kvKeyDuplicate'])
+    expect(submitButton().disabled).toBe(true)
+
+    // Имя не по шаблону — своя подпись.
+    await setInputValue(rowKey(1), 'BAD KEY')
+    expect(form.container.textContent).toContain(enDict['secrets.form.error.kvKeyInvalid'])
+    expect(submitButton().disabled).toBe(true)
+
+    // Валидное уникальное имя — ошибки нет, форма отправляется.
+    await setInputValue(rowKey(1), 'TOKEN')
+    expect(form.container.textContent).not.toContain(enDict['secrets.form.error.kvKeyDuplicate'])
+    expect(form.container.textContent).not.toContain(enDict['secrets.form.error.kvKeyInvalid'])
+    expect(submitButton().disabled).toBe(false)
+
+    await clickSubmit()
+    expect(buildSecretValue(form.submitted()).value).toBe('{"API_URL":"a","TOKEN":"b"}')
+  })
+
+  it('text: многострочная textarea под маской, счётчик длины и «показать»', async () => {
+    const form = await renderForm()
+    await setKind('text')
+
+    const area = query('secret-form-value') as HTMLTextAreaElement
+    expect(area.tagName).toBe('TEXTAREA')
+    expect(area.rows).toBeGreaterThan(1)
+    // Под маской: глифы не рисуются (текст прозрачный, вместо него — размытие).
+    expect(area.style.textShadow).not.toBe('')
+    expect(query('secret-form-value-toggle')).toBeTruthy()
+
+    const TEXT_DOC = 'line-one\nline-two'
+    await setInputValue('secret-form-name', 'service-config')
+    await setInputValue('secret-form-value', TEXT_DOC)
+
+    const counter = query('secret-form-value-counter')!.textContent?.trim() ?? ''
+    expect(counter).toContain('lines: 2')
+    expect(counter).toContain(String(TEXT_DOC.length))
+    // Содержимого в счётчике и подсказках нет — только размеры.
+    expect(htmlOutsideFields(form.container)).not.toContain('line-one')
+
+    await clickTestId('secret-form-value-toggle')
+    expect(query('secret-form-value-toggle')!.getAttribute('aria-pressed')).toBe('true')
+    expect((query('secret-form-value') as HTMLTextAreaElement).style.textShadow).toBe('')
+
+    await clickSubmit()
+    expect(form.submitted().kind).toBe('text')
+    expect(buildSecretValue(form.submitted())).toEqual({ value: TEXT_DOC })
+  })
+
+  it('подсказка вида объясняет формат значения', async () => {
+    await renderForm()
+    await setKind('kv')
+    expect(query('secret-form-kind-hint')!.textContent).toBe(enDict['secrets.form.kindHint.kv'])
+    await setKind('text')
+    expect(query('secret-form-kind-hint')!.textContent).toBe(enDict['secrets.form.kindHint.text'])
+    // Имя по умолчанию в подсказке — нейтральное, без конкретного коннектора.
+    expect(enDict['secrets.form.namePlaceholder']).toBe('my-service-token')
+    expect(enDict['secrets.form.namePlaceholder']).not.toContain('gitverse')
+  })
+
+  it('text/kv при правке показывают только метаданные — значение меняется ротацией', async () => {
+    const form = await renderForm({
+      mode: 'edit',
+      secret: {
+        id: 'sec_doc',
+        name: 'service-env',
+        scope: 'instance',
+        projectId: null,
+        kind: 'kv',
+        kindSpec: { keys: ['API_URL', 'TOKEN'] },
+        createdBy: 'u1',
+        createdAt: '',
+        updatedAt: '',
+        mask: 'mask:1',
+        hasRefresh: false,
+        state: 'active',
+        initialized: true,
+        revealable: true,
+      },
+    })
+
+    // Полей значения в правке нет вообще — ни строк kv, ни textarea.
+    expect(query('secret-form-kv')).toBeNull()
+    expect(query('secret-form-value')).toBeNull()
+    expect(query('secret-form-kind')).toBeNull()
+    expect((query('secret-form-name') as HTMLInputElement).value).toBe('service-env')
+    expect(query('secret-form-expires')).toBeTruthy()
+
+    await clickSubmit()
+    expect(form.onSubmit).toHaveBeenCalledTimes(1)
+    expect(form.submitted().value).toBe('')
+    expect(form.submitted().rows).toEqual([
+      { key: 'API_URL', value: '' },
+      { key: 'TOKEN', value: '' },
+    ])
+  })
+
+  it('счётчик text собирается из словаря (formatMessage)', () => {
+    // Проверка шаблона без рендера: параметры — только числа, не значение.
+    expect(
+      formatMessage(enDict, 'secrets.form.textSize', { chars: 10, max: 65536, lines: 2 }, 'en'),
+    ).toBe('10 / 65536 characters · lines: 2')
   })
 })
 

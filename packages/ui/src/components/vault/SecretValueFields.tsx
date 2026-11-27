@@ -1,11 +1,15 @@
-import { useState } from 'react'
+import { useState, type CSSProperties } from 'react'
 import type { VaultSecretKind } from '@itphx/synth-shared'
+import { VAULT_SECRET_VALUE_MAX } from '@itphx/synth-shared/types'
 import { useI18n } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import {
   SECRET_VALIDATION_MESSAGE_KEYS,
+  normalizeKvRows,
+  secretValidationParams,
   type SecretFieldKey,
   type SecretFormValues,
+  type SecretKvRow,
   type SecretValidationErrors,
 } from '@/lib/vault/secretValidation'
 import { Icon } from '@/components/icon/Icon'
@@ -26,6 +30,44 @@ const PAIR_GRID_CLASS = 'grid grid-cols-1 items-end gap-2 sm:grid-cols-2 min-w-0
  * начинаются на одном уровне.
  */
 const PAIR_FIELD_CLASS = 'min-w-0 [&>label]:min-h-5'
+
+/**
+ * Маска **многострочного** значения (ADR-151: `text` и значения строк `kv`).
+ *
+ * `type="password"` у `textarea` не существует, а `-webkit-text-security` в
+ * Firefox молча игнорируется (значение оказалось бы открытым текстом). Поэтому
+ * глифы не рисуются вообще: текст прозрачный, вместо него — размытие тенью
+ * (`text-shadow` работает во всех движках). Значение остаётся в поле ввода: в
+ * разметку, `title`/`aria-label` и тосты оно не попадает никогда.
+ */
+const MASKED_VALUE_STYLE: CSSProperties = {
+  color: 'transparent',
+  textShadow: '0 0 6px var(--color-foreground)',
+}
+
+/**
+ * Строк в значении (для счётчика `text`): пустое — ноль строк, иначе число
+ * переводов строк плюс первая.
+ */
+function countLines(value: string): number {
+  return value === '' ? 0 : value.split('\n').length
+}
+
+/**
+ * «Показать/скрыть» на всю форму (ADR-151): у `kv` строк много, а состояние
+ * раскрытия одно — иначе «показать» пришлось бы нажимать на каждой строке.
+ * Смена контекста (другой вид записи, новая отправка) снова скрывает значение.
+ */
+function useRevealState(revealResetKey: string): [boolean, () => void] {
+  const [revealed, setRevealed] = useState(false)
+  const [resetKey, setResetKey] = useState(revealResetKey)
+  // Сброс — прямо в рендере («adjust state during render»), без мигания кадра.
+  if (resetKey !== revealResetKey) {
+    setResetKey(revealResetKey)
+    setRevealed(false)
+  }
+  return [revealed, () => setRevealed((value) => !value)]
+}
 
 export interface SecretValueFieldsProps {
   /** Вид записи: набор полей значения определяется им (PROP-145). */
@@ -124,6 +166,10 @@ function SecretPasswordField({
  * браузером/менеджером паролей и не попадает в DOM (React ставит `value`
  * свойством, а не атрибутом). Значение **никогда** не выводится текстом и не
  * уходит в тосты/логи — ни в подписи, ни в `title`/`aria-label` кнопки.
+ *
+ * Виды-документы (ADR-151): `text` — одна многострочная `textarea` под маской,
+ * `kv` — список строк «ключ + значение» (ключ открыт, значение под маской),
+ * с кнопками добавления/удаления строк и общим на форму «показать значение».
  */
 export function SecretValueFields({
   kind,
@@ -140,11 +186,29 @@ export function SecretValueFields({
   /** Подпись ошибки под полем (текст — только по машинному коду, без значения). */
   const errorOf = (key: SecretFieldKey): string | undefined => {
     const code = errors?.[key]
-    return code ? t(SECRET_VALIDATION_MESSAGE_KEYS[code]) : undefined
+    return code ? t(SECRET_VALIDATION_MESSAGE_KEYS[code], secretValidationParams(code)) : undefined
   }
 
   // Сброс раскрытия: вид записи (смена вида) и внешний ключ (новая отправка).
   const revealKey = `${kind}:${revealResetKey ?? ''}`
+  /** Общее на форму «показать значение» (многострочные виды: `text`, `kv`). */
+  const [revealed, toggleReveal] = useRevealState(revealKey)
+  const revealLabel = revealed ? t('secrets.form.hideValue') : t('secrets.form.showValue')
+
+  /** Строка `kv` по индексу: список показывается через `normalizeKvRows`. */
+  const setRow = (index: number, patch: Partial<SecretKvRow>) => {
+    const next = normalizeKvRows(values.rows)
+    next[index] = { ...next[index]!, ...patch }
+    onChange({ rows: next })
+  }
+
+  const addRow = () => {
+    onChange({ rows: [...normalizeKvRows(values.rows), { key: '', value: '' }] })
+  }
+
+  const removeRow = (index: number) => {
+    onChange({ rows: normalizeKvRows(values.rows).filter((_, i) => i !== index) })
+  }
 
   const valueField = (
     <SecretPasswordField
@@ -391,6 +455,169 @@ export function SecretValueFields({
           testId={`${testIdPrefix}-value`}
         />
       )
+
+    case 'text':
+      // ADR-151: `text` — произвольный многострочный документ. Маска та же, что
+      // у `password`-полей, но через прозрачный текст + размытие (у `textarea`
+      // нет `type`), а «показать/скрыть» — одна кнопка под полем: абсолютная
+      // кнопка внутри многострочного поля смещалась бы от числа строк и ошибки.
+      return (
+        <div className="space-y-1 min-w-0" data-testid={`${testIdPrefix}-text`}>
+          <TextArea
+            label={t('secrets.form.value')}
+            rows={6}
+            autoComplete="off"
+            spellCheck={false}
+            data-1p-ignore
+            value={values.value}
+            onChange={(e) => onChange({ value: e.target.value })}
+            error={errorOf('value')}
+            description={withHints ? t('secrets.form.textHint') : undefined}
+            required
+            mono
+            disabled={disabled}
+            style={revealed ? undefined : MASKED_VALUE_STYLE}
+            data-testid={`${testIdPrefix}-value`}
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+            {/* Счётчик длины и строк: без него лимит `VAULT_SECRET_VALUE_MAX`
+                был бы невидим до отказа сервера. Содержимого в нём нет. */}
+            <span
+              className="min-w-0 break-words text-[0.625rem] text-muted-foreground"
+              data-testid={`${testIdPrefix}-value-counter`}
+            >
+              {t('secrets.form.textSize', {
+                chars: values.value.length,
+                max: VAULT_SECRET_VALUE_MAX,
+                lines: countLines(values.value),
+              })}
+            </span>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="shrink-0 gap-1"
+              onClick={toggleReveal}
+              aria-pressed={revealed}
+              aria-label={revealLabel}
+              title={revealLabel}
+              disabled={disabled}
+              data-testid={`${testIdPrefix}-value-toggle`}
+            >
+              <Icon name={revealed ? 'eye-off' : 'eye'} className="size-4" />
+              {revealLabel}
+            </Button>
+          </div>
+        </div>
+      )
+
+    case 'kv': {
+      // ADR-151: `kv` — список строк «ключ + значение», а не JSON руками: имена
+      // ключей видны, значения — под маской, дубликаты/невалидные имена ловятся
+      // до отправки (сервер отверг бы такое `400 VALIDATION_ERROR`).
+      const rows = normalizeKvRows(values.rows)
+      const listError = errorOf('kv')
+      return (
+        <div className="space-y-2 min-w-0" data-testid={`${testIdPrefix}-kv`}>
+          <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+            <span className="min-w-0 text-xs font-medium text-foreground">
+              {t('secrets.form.kvTitle')}
+            </span>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="shrink-0 gap-1"
+              onClick={toggleReveal}
+              aria-pressed={revealed}
+              aria-label={revealLabel}
+              title={revealLabel}
+              disabled={disabled}
+              data-testid={`${testIdPrefix}-kv-reveal`}
+            >
+              <Icon name={revealed ? 'eye-off' : 'eye'} className="size-4" />
+              {revealLabel}
+            </Button>
+          </div>
+
+          {rows.map((row, index) => (
+            <div
+              key={index}
+              // Ключ узкий, значение широкое, кнопка удаления — по нижней границе
+              // поля, чтобы не съезжать при подсказке/ошибке.
+              className="grid grid-cols-1 items-end gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto] min-w-0"
+              data-testid={`${testIdPrefix}-kv-row-${index}`}
+            >
+              <TextField
+                label={t('secrets.form.kvKey')}
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                // Менеджер паролей не должен подставлять сюда сохранённые логины.
+                data-1p-ignore
+                value={row.key}
+                onChange={(e) => setRow(index, { key: e.target.value })}
+                error={errorOf(`kv${index}.key`)}
+                required
+                mono
+                disabled={disabled}
+                containerClassName={PAIR_FIELD_CLASS}
+                data-testid={`${testIdPrefix}-kv-row-${index}-key`}
+              />
+              <TextArea
+                label={t('secrets.form.kvValue')}
+                rows={2}
+                autoComplete="off"
+                spellCheck={false}
+                data-1p-ignore
+                value={row.value}
+                onChange={(e) => setRow(index, { value: e.target.value })}
+                error={errorOf(`kv${index}.value`)}
+                required
+                mono
+                disabled={disabled}
+                containerClassName={PAIR_FIELD_CLASS}
+                style={revealed ? undefined : MASKED_VALUE_STYLE}
+                data-testid={`${testIdPrefix}-kv-row-${index}-value`}
+              />
+              <Button
+                variant="ghost"
+                size="sm"
+                className="size-7 shrink-0 p-0"
+                onClick={() => removeRow(index)}
+                aria-label={t('secrets.form.kvRemove')}
+                title={t('secrets.form.kvRemove')}
+                disabled={disabled}
+                data-testid={`${testIdPrefix}-kv-remove-${index}`}
+              >
+                <Icon name="delete-bin" className="size-4" />
+              </Button>
+            </div>
+          ))}
+
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <Button
+              variant="outline"
+              size="sm"
+              className="shrink-0 gap-1"
+              onClick={addRow}
+              disabled={disabled}
+              data-testid={`${testIdPrefix}-kv-add`}
+            >
+              <Icon name="add" className="size-3.5" />
+              {t('secrets.form.kvAdd')}
+            </Button>
+            {/* Агрегатная ошибка списка (число ключей, размер JSON) — под списком. */}
+            {listError && (
+              <span
+                className="min-w-0 break-words text-[0.6875rem] text-destructive"
+                data-testid={`${testIdPrefix}-kv-error`}
+              >
+                {listError}
+              </span>
+            )}
+          </div>
+        </div>
+      )
+    }
 
     default:
       return null

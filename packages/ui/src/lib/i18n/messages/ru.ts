@@ -7125,6 +7125,9 @@ export const dict = {
   'secrets.kind.pem': 'PEM',
   'secrets.kind.dsn': 'DSN',
   'secrets.kind.hash': 'Хеш (необратимый)',
+  // ADR-151 (обновление 2026-11-26): виды-документы.
+  'secrets.kind.text': 'Текст',
+  'secrets.kind.kv': 'Ключи и значения',
   // ADR-151: состояние записи — подпись бейджа; смысл дублируется текстом,
   // а не только цветом.
   'secrets.state.pending': 'Ожидает значения',
@@ -7132,6 +7135,8 @@ export const dict = {
   'secrets.state.expired': 'Истёк',
   'secrets.state.revoked': 'Отозван',
   'secrets.meta.mask': 'Значение',
+  // ADR-151: `kv` — видны только имена ключей (значений в метаданных нет).
+  'secrets.meta.kvKeys': '{count, plural, one {# ключ} few {# ключа} many {# ключей}}: {keys}',
   'secrets.meta.expiresAt': 'Срок',
   'secrets.meta.rotatedAt': 'Значение заменено',
   'secrets.meta.lastUsedAt': 'Последнее использование',
@@ -7155,7 +7160,7 @@ export const dict = {
   'secrets.form.createTitle': 'Новый секрет',
   'secrets.form.editTitle': 'Метаданные секрета',
   'secrets.form.name': 'Имя',
-  'secrets.form.namePlaceholder': 'gitverse-token',
+  'secrets.form.namePlaceholder': 'my-service-token',
   'secrets.form.nameRequired': 'Укажите имя секрета',
   'secrets.form.kind': 'Вид',
   'secrets.form.value': 'Значение',
@@ -7168,6 +7173,11 @@ export const dict = {
     'Публичная часть ключевой пары хранится как параметр (не секрет), приватная — в vault и наружу не отдаётся.',
   'secrets.form.hashNotice':
     'Хеш необратим: значение нельзя ни прочитать, ни показать после сохранения — доступна только проверка.',
+  // ADR-151: подсказки видов-документов — формат значения и что видно наружу.
+  'secrets.form.kindHint.text':
+    'Произвольный многострочный текст (конфиг, JSON, документ): значение шифруется целиком, наружу отдаётся только маска.',
+  'secrets.form.kindHint.kv':
+    'Значение — набор пар «ключ → строка»: имена ключей видны в карточке, значения — нет. Ключ: латинская буква или «_», далее буквы, цифры и «_», до 64 символов; значения могут быть многострочными.',
   'secrets.form.header': 'Заголовок',
   'secrets.form.headerHint': 'Заголовок HTTP для передачи токена',
   'secrets.form.prefix': 'Префикс',
@@ -7185,6 +7195,14 @@ export const dict = {
   'secrets.form.publicKeyHint': 'Необязательно: PEM «PUBLIC KEY» или «RSA PUBLIC KEY» — хранится как параметр, не как секрет',
   'secrets.form.dsn': 'Строка подключения',
   'secrets.form.dsnHint': 'URI вида scheme://… (postgres/mysql/redis/http) — показывается только маской',
+  // ADR-151: многострочный текст под маской и список строк `kv`.
+  'secrets.form.textHint': 'Многострочный текст; в поле — под маской, наружу — только маска',
+  'secrets.form.textSize': '{chars} / {max} символов · строк: {lines}',
+  'secrets.form.kvTitle': 'Пары «ключ → значение»',
+  'secrets.form.kvKey': 'Ключ',
+  'secrets.form.kvValue': 'Значение',
+  'secrets.form.kvAdd': 'Добавить строку',
+  'secrets.form.kvRemove': 'Удалить строку',
   'secrets.form.provider': 'Провайдер',
   'secrets.form.providerHint': 'Ключ OAuth-провайдера (например keycloak)',
   'secrets.form.scopes': 'Scopes',
@@ -7197,6 +7215,16 @@ export const dict = {
   'secrets.form.oauthExpiresAtHint': 'Срок действия токена (пусто — бессрочно)',
   'secrets.form.error.valueEdgeSpaces': 'Значение не должно начинаться или заканчиваться пробелом',
   'secrets.form.error.descriptionTooLong': 'Описание длиннее 500 символов',
+  // ADR-151: ошибки видов-документов. Только лимиты из shared, без значения.
+  'secrets.form.error.valueTooLarge': 'Значение длиннее {max} символов',
+  'secrets.form.error.kvKeyRequired': 'Укажите имя ключа',
+  'secrets.form.error.kvKeyInvalid':
+    'Имя ключа: латинская буква или «_», затем буквы, цифры и «_» (до 64 символов)',
+  'secrets.form.error.kvKeyDuplicate': 'Имя ключа уже занято — ключи должны быть уникальны',
+  'secrets.form.error.kvValueRequired': 'Укажите значение для ключа',
+  'secrets.form.error.kvTooManyKeys': 'Слишком много ключей: не больше {max}',
+  'secrets.form.error.kvTooLarge':
+    'Значение kv-секрета длиннее {max} символов после сериализации в JSON',
   'secrets.form.description': 'Описание',
   'secrets.form.descriptionPlaceholder': 'Для чего секрет, где взять, кто владелец',
   'secrets.form.descriptionHint': 'Необязательно; видно в списке и учитывается в поиске',

@@ -33,6 +33,9 @@ import { secretsErrorMessage } from '@/stores/secretsStore'
 import { SecretForm } from './SecretForm'
 import { SecretValueFields } from './SecretValueFields'
 
+/** Сколько имён ключей `kv` показывать в карточке (остальные — «…»). */
+const KV_KEYS_PREVIEW = 6
+
 export interface SecretCardProps {
   /** Метаданные записи — значения в них нет (только `mask`, PROP-145). */
   secret: VaultSecretMeta
@@ -117,6 +120,16 @@ export function SecretCard({
    * удалить или закрепить (TTL-чистка) — она не результат ручного ввода.
    */
   const isAuto = secret.createdBy === VAULT_AUTO_CAPTURE_CREATED_BY
+
+  /**
+   * ADR-151: у `kv` в метаданных есть только **имена** ключей (`kindSpec.keys`),
+   * значения не отдаются ни одним ответом. Показываем число и имена; длинный
+   * список обрезаем — карточка не должна превращаться в свалку имён. Для
+   * `text` выводить нечего: размера в метаданных нет (значение write-only).
+   */
+  const kvKeys = secret.kind === 'kv' ? (secret.kindSpec?.keys ?? []) : []
+  const kvKeysPreview =
+    kvKeys.slice(0, KV_KEYS_PREVIEW).join(', ') + (kvKeys.length > KV_KEYS_PREVIEW ? '…' : '')
 
   const run = async (action: () => Promise<void> | void) => {
     setBusy(true)
@@ -465,6 +478,16 @@ export function SecretCard({
       {!secret.revealable && (
         <p className="text-[0.6875rem] text-muted-foreground/80 min-w-0 break-words">
           {t('secrets.form.hashHint')}
+        </p>
+      )}
+
+      {/* ADR-151: `kv` — число и имена ключей из метаданных, без значений. */}
+      {kvKeys.length > 0 && (
+        <p
+          className="min-w-0 break-words text-[0.6875rem] text-muted-foreground"
+          data-testid={`${testIdPrefix}-${secret.name}-kv-keys`}
+        >
+          {t('secrets.meta.kvKeys', { count: kvKeys.length, keys: kvKeysPreview })}
         </p>
       )}
 

@@ -1,19 +1,27 @@
 import { describe, it, expect } from 'vitest'
+import { VAULT_KV_MAX_KEYS, VAULT_SECRET_VALUE_MAX } from '@itphx/synth-shared/types'
 import {
   areScopesValid,
   buildKindSpec,
+  buildKvValue,
+  buildSecretCreateInput,
   buildSecretValue,
   dsnProblem,
   emptySecretFormValues,
   fromDateTimeLocalValue,
   hasSecretErrors,
+  kvRowsFromKeys,
+  normalizeKvRows,
   parseScopes,
   pemProblem,
   secretFormValues,
+  secretValidationParams,
   toDateTimeLocalValue,
+  validateKvRows,
   validateSecretForm,
   validateSecretValue,
   type SecretFormValues,
+  type SecretKvRow,
 } from './secretValidation'
 import type { VaultSecretMeta } from '@itphx/synth-shared'
 
@@ -269,6 +277,169 @@ describe('hash', () => {
     expect(validateSecretForm(values({ kind: 'hash', value: '' }), 'create')).toEqual({
       value: 'valueRequired',
     })
+  })
+})
+
+/** Строки `kv` из пар (имя ключа и значение в фикстурах — заведомо не секреты). */
+const kvRows = (...pairs: Array<[string, string]>): SecretKvRow[] =>
+  pairs.map(([key, value]) => ({ key, value }))
+
+/**
+ * ADR-151 (виды `text` и `kv`): правила значения — те же, что у серверного
+ * разбора (`parseVaultKvValue`), иначе UI пропускал бы ввод, на который сервер
+ * отвечает `400 VALIDATION_ERROR`.
+ */
+describe('text', () => {
+  const DOC = ['[service]', 'url = https://api.local', 'token = ${TOKEN}'].join('\n')
+
+  it('валиден: многострочный текст; пробелы по краям значимы и не мешают', () => {
+    const form = values({ kind: 'text', value: DOC })
+    expect(validateSecretForm(form, 'create')).toEqual({})
+    expect(buildSecretValue(form)).toEqual({ value: DOC })
+    // Значение уходит как есть, kindSpec вида-документа пуст.
+    expect(buildKindSpec(form)).toBeUndefined()
+    expect(validateSecretForm(values({ kind: 'text', value: '  padded  ' }), 'create')).toEqual({})
+  })
+
+  it('пустое значение — valueRequired', () => {
+    expect(validateSecretForm(values({ kind: 'text', value: '' }), 'create')).toEqual({
+      value: 'valueRequired',
+    })
+  })
+
+  it('длиннее лимита — valueTooLarge (сообщение — лимит, не значение)', () => {
+    const tooLong = 'x'.repeat(VAULT_SECRET_VALUE_MAX + 1)
+    const errors = validateSecretForm(values({ kind: 'text', value: tooLong }), 'create')
+    expect(errors).toEqual({ value: 'valueTooLarge' })
+    expect(secretValidationParams('valueTooLarge')).toEqual({ max: VAULT_SECRET_VALUE_MAX })
+    // В коде ошибки и её подписи значения нет — только лимит.
+    expect(String(errors.value)).not.toContain('xxx')
+  })
+})
+
+describe('kv', () => {
+  it('собирает JSON-объект в порядке строк; значения могут быть многострочными', () => {
+    const form = values({
+      kind: 'kv',
+      rows: kvRows(['API_URL', 'https://api.local/v1'], ['PRIVATE_NOTE', 'first\nsecond']),
+    })
+    expect(validateSecretForm(form, 'create')).toEqual({})
+    const payload = buildSecretValue(form)
+    expect(payload.value).toBe('{"API_URL":"https://api.local/v1","PRIVATE_NOTE":"first\\nsecond"}')
+    expect(payload.kindSpec).toBeUndefined()
+    // Порядок ключей — как в форме, а не алфавитный.
+    expect(Object.keys(JSON.parse(payload.value) as Record<string, string>)).toEqual([
+      'API_URL',
+      'PRIVATE_NOTE',
+    ])
+    expect((JSON.parse(payload.value) as Record<string, string>).PRIVATE_NOTE).toBe('first\nsecond')
+  })
+
+  it('пустые имена ключей — kvKeyRequired у каждой строки, значения — kvValueRequired', () => {
+    expect(validateKvRows(kvRows(['', ''], ['API_URL', 'a']))).toEqual({
+      'kv0.key': 'kvKeyRequired',
+      'kv0.value': 'kvValueRequired',
+    })
+    // Пустой список — одна пустая строка (правило формы и валидации одно).
+    expect(validateKvRows([])).toEqual({
+      'kv0.key': 'kvKeyRequired',
+      'kv0.value': 'kvValueRequired',
+    })
+    expect(normalizeKvRows([])).toEqual([{ key: '', value: '' }])
+  })
+
+  it('имя ключа не по шаблону — kvKeyInvalid (цифра в начале, дефис, кириллица, 65 символов)', () => {
+    for (const key of ['1BAD', 'has-dash', 'ключ', `K${'x'.repeat(64)}`]) {
+      expect(validateKvRows(kvRows([key, 'v']))).toEqual({ 'kv0.key': 'kvKeyInvalid' })
+    }
+    // Допустимые имена: буква/подчёркивание в начале, ровно 64 символа.
+    expect(validateKvRows(kvRows(['_A1', 'v'], [`K${'x'.repeat(63)}`, 'v']))).toEqual({})
+  })
+
+  it('дубликат имени помечается у повторной строки — kvKeyDuplicate', () => {
+    expect(validateKvRows(kvRows(['API_URL', 'a'], ['API_URL', 'b']))).toEqual({
+      'kv1.key': 'kvKeyDuplicate',
+    })
+  })
+
+  it('имя ключа обрезается по краям (вставка с пробелом не ломает запись)', () => {
+    expect(validateKvRows(kvRows([' API_URL ', 'a']))).toEqual({})
+    expect(buildKvValue(kvRows([' API_URL ', 'a']))).toBe('{"API_URL":"a"}')
+  })
+
+  it('ключей больше потолка — kvTooManyKeys', () => {
+    const many = Array.from({ length: VAULT_KV_MAX_KEYS + 1 }, (_, i) => kvRows([`K${i}`, 'v']))
+    const rows = many.flat()
+    expect(validateKvRows(rows)).toEqual({ kv: 'kvTooManyKeys' })
+    expect(secretValidationParams('kvTooManyKeys')).toEqual({ max: VAULT_KV_MAX_KEYS })
+    // Ровно на потолке — ошибки нет.
+    expect(validateKvRows(rows.slice(0, VAULT_KV_MAX_KEYS))).toEqual({})
+  })
+
+  it('сериализованный JSON длиннее лимита — kvTooLarge (без значения в коде)', () => {
+    const errors = validateKvRows(kvRows(['NOTE', 'x'.repeat(VAULT_SECRET_VALUE_MAX)]))
+    expect(errors).toEqual({ kv: 'kvTooLarge' })
+    expect(secretValidationParams('kvTooLarge')).toEqual({ max: VAULT_SECRET_VALUE_MAX })
+    expect(String(errors.kv)).not.toContain('xxx')
+  })
+
+  it('несколько ошибок сразу адресуются своим строкам', () => {
+    const errors = validateKvRows(kvRows(['', 'a'], ['BAD KEY', 'b'], ['API_URL', '']))
+    expect(errors).toEqual({
+      'kv0.key': 'kvKeyRequired',
+      'kv1.key': 'kvKeyInvalid',
+      'kv2.value': 'kvValueRequired',
+    })
+  })
+
+  it('форма ротации проверяет строки, форма правки метаданных — нет', () => {
+    expect(validateSecretValue(values({ kind: 'kv', rows: [] }))).toEqual({
+      'kv0.key': 'kvKeyRequired',
+      'kv0.value': 'kvValueRequired',
+    })
+    expect(validateSecretForm(values({ kind: 'kv', rows: [] }), 'edit')).toEqual({})
+  })
+
+  it('в тело запроса уходят kind kv, JSON-значение и без kind_spec.keys', () => {
+    const input = buildSecretCreateInput(
+      'instance',
+      null,
+      values({ kind: 'kv', rows: kvRows(['API_URL', 'a'], ['TOKEN', 'b']) }),
+    )
+    expect(input.kind).toBe('kv')
+    expect(input.value).toBe('{"API_URL":"a","TOKEN":"b"}')
+    // Имена ключей выводит сервер из значения: клиент их не подменяет.
+    expect(input.kind_spec).toBeUndefined()
+  })
+
+  it('строки формы из метаданных: имена ключей есть, значений нет', () => {
+    expect(kvRowsFromKeys(['API_URL', 'TOKEN'])).toEqual([
+      { key: 'API_URL', value: '' },
+      { key: 'TOKEN', value: '' },
+    ])
+    expect(kvRowsFromKeys(undefined)).toEqual([])
+    const meta = {
+      id: 'sec_kv',
+      name: 'service-env',
+      scope: 'instance',
+      projectId: null,
+      kind: 'kv',
+      kindSpec: { keys: ['API_URL', 'TOKEN'] },
+      createdBy: 'u1',
+      createdAt: '',
+      updatedAt: '',
+      mask: 'mask:1',
+      hasRefresh: false,
+      state: 'active',
+      initialized: true,
+      revealable: true,
+    } as VaultSecretMeta
+    const form = secretFormValues(meta)
+    expect(form.rows).toEqual([
+      { key: 'API_URL', value: '' },
+      { key: 'TOKEN', value: '' },
+    ])
+    expect(hasSecretErrors(validateSecretValue(form))).toBe(true)
   })
 })
 

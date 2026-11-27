@@ -8,10 +8,12 @@ import {
   fromDateTimeLocalValue,
   hasSecretErrors,
   secretFormValues,
+  secretValidationParams,
   toDateTimeLocalValue,
   validateSecretForm,
   type SecretFieldKey,
   type SecretFormValues,
+  type SecretTouchedKey,
 } from '@/lib/vault/secretValidation'
 import { Button } from '@/components/ui/button'
 import { TextArea, TextField } from '@/components/ui/settings'
@@ -50,7 +52,9 @@ export interface SecretFormProps {
  * Вид определяет набор полей значения (`SecretValueFields`): токен — значение +
  * заголовок/префикс; `basic` — логин и пароль; `pem`/`keypair` — многострочные
  * PEM; `dsn` — строка подключения; `oauth2` — провайдер, scopes, access/refresh
- * токены; `hash` — значение с честной подписью о необратимости.
+ * токены; `hash` — значение с честной подписью о необратимости; `text` —
+ * многострочный документ под маской; `kv` — список строк «ключ + значение»
+ * (ADR-151: собирается в JSON-значение на сервере, не руками в тексте).
  *
  * Описание (PROP-145, шаг 2c) — необязательные метаданные: `textarea` в две
  * строки со счётчиком до `VAULT_SECRET_DESCRIPTION_MAX`; по нему (вместе с
@@ -72,7 +76,7 @@ export function SecretForm({
 }: SecretFormProps) {
   const { t } = useI18n()
   const [values, setValues] = useState<SecretFormValues>(() => secretFormValues(secret))
-  const [touched, setTouched] = useState<Set<SecretFieldKey>>(() => new Set())
+  const [touched, setTouched] = useState<Set<SecretTouchedKey>>(() => new Set())
   /**
    * Счётчик отправок: сбрасывает «показать значение» у полей под маской
    * (PROP-145, шаг 2c) — после отправки формы значение снова скрыто.
@@ -93,16 +97,23 @@ export function SecretForm({
     setValues((prev) => ({ ...prev, ...patch }))
     setTouched((prev) => {
       const next = new Set(prev)
-      for (const key of Object.keys(patch)) next.add(key as SecretFieldKey)
+      for (const key of Object.keys(patch)) next.add(key as SecretTouchedKey)
       return next
     })
   }
 
-  /** Подпись ошибки под полем: только для «тронутого» поля, без значения. */
+  /**
+   * Подпись ошибки под полем: только для «тронутого» поля, без значения.
+   * Строки `kv` показывают свои ошибки после правки **любой** строки (ключ
+   * `rows`): человеку виден весь список, и ждать правки именно этой строки —
+   * значит скрывать причину недоступной кнопки.
+   */
   const errorText = (key: SecretFieldKey): string | undefined => {
     const code = errors[key]
-    if (!code || !touched.has(key)) return undefined
-    return t(SECRET_VALIDATION_MESSAGE_KEYS[code])
+    if (!code) return undefined
+    const isKvField = key.startsWith('kv')
+    if (!touched.has(key) && !(isKvField && touched.has('rows'))) return undefined
+    return t(SECRET_VALIDATION_MESSAGE_KEYS[code], secretValidationParams(code))
   }
 
   // Подсказка на заблокированной кнопке: почему создать нельзя.
@@ -118,16 +129,19 @@ export function SecretForm({
   const isOauth = values.kind === 'oauth2'
   const descriptionLength = values.description.trim().length
   /**
-   * Подсказка по виду записи (PROP-145, фаза 5e): у `keypair`/`hash` есть
-   * особенности хранения, которые видны только в тексте — публичный ключ
-   * `keypair` живёт в метаданных, хеш необратим. Выводится под выбором вида.
+   * Подсказка по виду записи (PROP-145, фаза 5e; ADR-151 — `text`/`kv`): у
+   * `keypair`/`hash` есть особенности хранения, а у видов-документов — формат
+   * значения и лимиты. Выводится под выбором вида.
    */
-  const kindHint =
+  const kindHintKey =
     values.kind === 'keypair'
-      ? t('secrets.form.keypairHint')
+      ? 'secrets.form.keypairHint'
       : values.kind === 'hash'
-        ? t('secrets.form.hashNotice')
-        : undefined
+        ? 'secrets.form.hashNotice'
+        : values.kind === 'text' || values.kind === 'kv'
+          ? `secrets.form.kindHint.${values.kind}`
+          : undefined
+  const kindHint = kindHintKey ? t(kindHintKey) : undefined
 
   return (
     <div
@@ -227,7 +241,9 @@ export function SecretForm({
         </>
       )}
 
-      {/* Правка: только метаданные — значение меняется ротацией. */}
+      {/* Правка: только метаданные — значение меняется ротацией. Для `text`/`kv`
+          (ADR-151) это единственный режим смены имени/описания/срока: самого
+          значения в метаданных нет, оно вводится заново в «Ротировать». */}
       {mode === 'edit' && values.kind === 'token' && (
         <div className={PAIR_GRID_CLASS} data-testid={`${testIdPrefix}-pair-token`}>
           <TextField
@@ -325,7 +341,11 @@ export function SecretForm({
           onClick={handleSubmit}
           // Невалидная форма не отправляется: кнопка блокируется (PROP-145).
           disabled={saving || invalid}
-          title={invalid && firstError ? t(SECRET_VALIDATION_MESSAGE_KEYS[firstError]) : undefined}
+          title={
+            invalid && firstError
+              ? t(SECRET_VALIDATION_MESSAGE_KEYS[firstError], secretValidationParams(firstError))
+              : undefined
+          }
           className={cn(saving && 'cursor-progress')}
           data-testid={`${testIdPrefix}-submit`}
         >

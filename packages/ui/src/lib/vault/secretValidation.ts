@@ -14,13 +14,20 @@
  * - `basic` склеивается в `login:password` (формат `kind: 'basic'`), логин
  *   дополнительно уходит в `kindSpec.username`;
  * - refresh-токен OAuth — **отдельное поле** тела запроса (`refresh_value`), а
- *   не часть `value`.
+ *   не часть `value`;
+ * - виды-документы `text`/`kv` (ADR-151, обновление 2026-11-26): `text` — одна
+ *   многострочная строка, `kv` — список строк «ключ + значение», который здесь
+ *   же собирается в JSON-объект. `kindSpec.keys` для `kv` **не** заполняется:
+ *   имена ключей выводит сервер из значения (источник истины — материал).
  */
 
 import {
   DEFAULT_TOKEN_HEADER,
   DEFAULT_TOKEN_PREFIX,
+  VAULT_KV_KEY_PATTERN,
+  VAULT_KV_MAX_KEYS,
   VAULT_SECRET_DESCRIPTION_MAX,
+  VAULT_SECRET_VALUE_MAX,
 } from '@itphx/synth-shared/types'
 import type {
   VaultSecretKind,
@@ -39,6 +46,20 @@ export type SecretValidationCode =
   | 'nameRequired'
   | 'valueRequired'
   | 'valueEdgeSpaces'
+  /** Значение (`text`) длиннее `VAULT_SECRET_VALUE_MAX`. */
+  | 'valueTooLarge'
+  /** Строка `kv`: имя ключа не заполнено. */
+  | 'kvKeyRequired'
+  /** Строка `kv`: имя ключа не соответствует `VAULT_KV_KEY_PATTERN`. */
+  | 'kvKeyInvalid'
+  /** Строка `kv`: имя ключа уже занято другой строкой (JSON-объект не допускает дублей). */
+  | 'kvKeyDuplicate'
+  /** Строка `kv`: значение ключа не заполнено. */
+  | 'kvValueRequired'
+  /** Ключей больше `VAULT_KV_MAX_KEYS`. */
+  | 'kvTooManyKeys'
+  /** Сериализованный JSON `kv` длиннее `VAULT_SECRET_VALUE_MAX`. */
+  | 'kvTooLarge'
   | 'headerInvalid'
   | 'loginRequired'
   | 'loginColon'
@@ -57,7 +78,13 @@ export type SecretValidationCode =
   | 'scopesInvalid'
   | 'descriptionTooLong'
 
-/** Поля формы, у которых может быть инлайн-ошибка (подпись — под полем). */
+/**
+ * Поля формы, у которых может быть инлайн-ошибка (подпись — под полем).
+ *
+ * Строки `kv` адресуются динамическими ключами (`kv0.key`, `kv0.value`) — ошибка
+ * показывается под своей строкой, а не общей подписью; агрегат списка (число
+ * ключей, размер JSON) живёт в ключе `kv`.
+ */
 export type SecretFieldKey =
   | 'name'
   | 'value'
@@ -68,6 +95,17 @@ export type SecretFieldKey =
   | 'provider'
   | 'scopes'
   | 'description'
+  /** Агрегат списка `kv`: ошибка относится ко всему списку (лимиты). */
+  | 'kv'
+  | `kv${number}.key`
+  | `kv${number}.value`
+
+/**
+ * Ключи «тронутости» полей: поля формы + `rows` — псевдо-поле «человек правил
+ * строки `kv`». Правка любой строки делает видимыми ошибки всех строк списка
+ * (иначе ошибка ждала бы именно своего поля, а человек уже видел весь список).
+ */
+export type SecretTouchedKey = SecretFieldKey | 'rows'
 
 /** Ошибки по полям: пусто — форма валидна (кнопка «Создать» активна). */
 export type SecretValidationErrors = Partial<Record<SecretFieldKey, SecretValidationCode>>
@@ -77,6 +115,13 @@ export const SECRET_VALIDATION_MESSAGE_KEYS: Record<SecretValidationCode, string
   nameRequired: 'secrets.form.nameRequired',
   valueRequired: 'secrets.form.valueRequired',
   valueEdgeSpaces: 'secrets.form.error.valueEdgeSpaces',
+  valueTooLarge: 'secrets.form.error.valueTooLarge',
+  kvKeyRequired: 'secrets.form.error.kvKeyRequired',
+  kvKeyInvalid: 'secrets.form.error.kvKeyInvalid',
+  kvKeyDuplicate: 'secrets.form.error.kvKeyDuplicate',
+  kvValueRequired: 'secrets.form.error.kvValueRequired',
+  kvTooManyKeys: 'secrets.form.error.kvTooManyKeys',
+  kvTooLarge: 'secrets.form.error.kvTooLarge',
   headerInvalid: 'secrets.form.error.headerInvalid',
   loginRequired: 'secrets.form.error.loginRequired',
   loginColon: 'secrets.form.error.loginColon',
@@ -94,6 +139,33 @@ export const SECRET_VALIDATION_MESSAGE_KEYS: Record<SecretValidationCode, string
   providerRequired: 'secrets.form.error.providerRequired',
   scopesInvalid: 'secrets.form.error.scopesInvalid',
   descriptionTooLong: 'secrets.form.error.descriptionTooLong',
+}
+
+/**
+ * Числовые параметры подписи ошибки: только лимиты из shared — значение секрета
+ * и его фрагменты в подпись не попадают никогда (код + лимит, не материал).
+ */
+export function secretValidationParams(
+  code: SecretValidationCode,
+): Record<string, number> | undefined {
+  switch (code) {
+    case 'valueTooLarge':
+    case 'kvTooLarge':
+      return { max: VAULT_SECRET_VALUE_MAX }
+    case 'kvTooManyKeys':
+      return { max: VAULT_KV_MAX_KEYS }
+    default:
+      return undefined
+  }
+}
+
+/**
+ * Строка `kv`-секрета в форме (ADR-151): имя ключа и его значение. Значение —
+ * обычная строка, поэтому многострочный текст выражается без отдельного формата.
+ */
+export interface SecretKvRow {
+  key: string
+  value: string
 }
 
 /**
@@ -129,6 +201,12 @@ export interface SecretFormValues {
   refreshToken: string
   /** Срок действия (ISO-8601; пусто — бессрочно). */
   expiresAt: string
+  /**
+   * Строки `kv`-секрета (ADR-151): список «ключ + значение» вместо ручного JSON.
+   * Порядок строк — порядок ключей в собранном значении. Для остальных видов
+   * поле не используется.
+   */
+  rows: SecretKvRow[]
 }
 
 /** Пустые значения формы (вид по умолчанию — `token`, как и в UI). */
@@ -147,7 +225,27 @@ export function emptySecretFormValues(kind: VaultSecretKind = 'token'): SecretFo
     scopes: '',
     refreshToken: '',
     expiresAt: '',
+    rows: [],
   }
+}
+
+/**
+ * Строки `kv` для показа: пустой список — **одна пустая строка** (ADR-151).
+ * Правило одно для формы и валидации, поэтому «пустая форма» и «пустая строка»
+ * не расходятся: пользователь всегда видит, куда вводить.
+ */
+export function normalizeKvRows(rows: readonly SecretKvRow[] | undefined): SecretKvRow[] {
+  return rows && rows.length > 0 ? rows.map((row) => ({ ...row })) : [{ key: '', value: '' }]
+}
+
+/**
+ * Строки формы `kv` из имён ключей метаданных (`kindSpec.keys`): значения
+ * пустые — материала в метаданных нет. Так ротация сохраняет набор ключей,
+ * не показывая старых значений.
+ */
+export function kvRowsFromKeys(keys?: readonly string[]): SecretKvRow[] {
+  if (!keys || keys.length === 0) return []
+  return keys.map((key) => ({ key, value: '' }))
 }
 
 /**
@@ -170,6 +268,10 @@ export function secretFormValues(secret?: VaultSecretMeta | null): SecretFormVal
     provider: spec?.provider ?? '',
     scopes: (spec?.scopes ?? []).join(' '),
     expiresAt: secret.expiresAt ?? '',
+    // `kv`: имена ключей видны в метаданных (`kindSpec.keys`) — подставляем их
+    // строками формы, значения человек вводит заново (ротация). Для прочих
+    // видов строк нет: значение меняется только ротацией.
+    rows: secret.kind === 'kv' ? kvRowsFromKeys(spec?.keys) : [],
   }
 }
 
@@ -276,6 +378,65 @@ function tokenValueProblem(raw: string): SecretValidationCode | null {
   return null
 }
 
+/**
+ * Проверка значения `text` (ADR-151): только непустота и лимит материала.
+ *
+ * Пробелы по краям здесь значимы (документ конфига, JSON, отрывок текста) —
+ * поэтому `valueEdgeSpaces` к этому виду не применяется.
+ */
+function textValueProblem(raw: string): SecretValidationCode | null {
+  if (raw === '') return 'valueRequired'
+  if (raw.length > VAULT_SECRET_VALUE_MAX) return 'valueTooLarge'
+  return null
+}
+
+/** Скомпилированный шаблон имени ключа `kv` (без `g`: `test` не хранит состояние). */
+const KV_KEY_RE = new RegExp(VAULT_KV_KEY_PATTERN)
+
+/**
+ * Проверка строк `kv`-секрета (ADR-151).
+ *
+ * Правила — те же, что у серверного разбора значения (`parseVaultKvValue` в
+ * shared): ключ непустой и соответствует `VAULT_KV_KEY_PATTERN`, без дублей
+ * (JSON-объект не допускает повторов), значение непустое (многострочное —
+ * допустимо), ключей не больше `VAULT_KV_MAX_KEYS`, а сериализованный JSON —
+ * не длиннее `VAULT_SECRET_VALUE_MAX`. Иначе UI пропускал бы ввод, на который
+ * сервер отвечает `400 VALIDATION_ERROR`.
+ *
+ * Ошибки адресные: `kv<i>.key`/`kv<i>.value` — под своей строкой, `kv` — под
+ * списком. Текста значения в коде ошибки нет по построению: код машинный.
+ */
+export function validateKvRows(rows: readonly SecretKvRow[] | undefined): SecretValidationErrors {
+  const list = normalizeKvRows(rows)
+  const errors: SecretValidationErrors = {}
+  const seen = new Set<string>()
+
+  list.forEach((row, index) => {
+    const key = row.key.trim()
+    if (key === '') {
+      errors[`kv${index}.key`] = 'kvKeyRequired'
+    } else if (!KV_KEY_RE.test(key)) {
+      errors[`kv${index}.key`] = 'kvKeyInvalid'
+    } else if (seen.has(key)) {
+      // Дубль помечается у **повторной** строки: первая остаётся «правильной»,
+      // человеку видно, какую именно переименовать.
+      errors[`kv${index}.key`] = 'kvKeyDuplicate'
+    } else {
+      seen.add(key)
+    }
+    if (row.value === '') errors[`kv${index}.value`] = 'kvValueRequired'
+  })
+
+  // Лимит числа ключей проверяется всегда: он не зависит от заполненности строк.
+  if (seen.size > VAULT_KV_MAX_KEYS) errors.kv = 'kvTooManyKeys'
+  else if (Object.keys(errors).length === 0) {
+    // Размер считаем только у структурно корректного списка: иначе к основной
+    // ошибке добавилась бы вторая, производная от неверного значения.
+    if (buildKvValue(list).length > VAULT_SECRET_VALUE_MAX) errors.kv = 'kvTooLarge'
+  }
+  return errors
+}
+
 /** Проверка полей значения по виду (без метаданных). */
 function validateValueFields(values: SecretFormValues): SecretValidationErrors {
   switch (values.kind) {
@@ -306,6 +467,12 @@ function validateValueFields(values: SecretFormValues): SecretValidationErrors {
       return values.value === '' ? { value: 'valueRequired' } : {}
     case 'hash':
       return values.value === '' ? { value: 'valueRequired' } : {}
+    case 'text': {
+      const problem = textValueProblem(values.value)
+      return problem ? { value: problem } : {}
+    }
+    case 'kv':
+      return validateKvRows(values.rows)
     default:
       return {}
   }
@@ -377,6 +544,10 @@ export function hasSecretErrors(errors: SecretValidationErrors): boolean {
  * `basic` и `keypair` дают `username`/`publicKey`; для видов без параметров
  * (`pem`/`dsn`/`hash`) возвращается `undefined` — тогда поле в теле запроса не
  * отправляется, и правка метаданных не затирает уже сохранённые параметры.
+ *
+ * Для `text`/`kv` тоже `undefined`: `kindSpec.keys` у `kv` выводит **сервер** из
+ * значения (`parseVaultKvValue` → `keys`) — клиент не должен подменять источник
+ * истины догадкой о содержимом.
  */
 export function buildKindSpec(values: SecretFormValues): VaultSecretKindSpec | undefined {
   switch (values.kind) {
@@ -396,9 +567,28 @@ export function buildKindSpec(values: SecretFormValues): VaultSecretKindSpec | u
         ? { provider: values.provider.trim() }
         : { provider: values.provider.trim(), scopes }
     }
+    case 'text':
+    case 'kv':
+      return undefined
     default:
       return undefined
   }
+}
+
+/**
+ * Значение `kv`-секрета: JSON-объект из строк формы (ADR-151).
+ *
+ * Порядок ключей — как в форме (имена ключей по шаблону не бывают целыми
+ * числами, поэтому JS-объект не переставляет их по возрастанию). Пустые строки
+ * в значение не попадают: до отправки такой список блокирует `validateKvRows`, а
+ * сервер получил бы `invalid_key`. Значения подставляются как есть — многострочный
+ * текст JSON допускает без экранирования руками.
+ */
+export function buildKvValue(rows: readonly SecretKvRow[] | undefined): string {
+  const entries = normalizeKvRows(rows)
+    .filter((row) => row.key.trim() !== '')
+    .map((row) => [row.key.trim(), row.value] as const)
+  return JSON.stringify(Object.fromEntries(entries))
 }
 
 /** Полезная нагрузка значения: только она уходит на сервер (create/rotate). */
@@ -416,7 +606,8 @@ export interface SecretValuePayload {
  * - `basic` → `login:password`;
  * - `oauth2` → access token в `value`, refresh — отдельным `refreshValue`;
  * - `keypair` → приватный ключ в `value`, публичный — в `kindSpec`;
- * - `token`/`pem`/`dsn`/`hash` → значение как есть.
+ * - `kv` → JSON-объект из строк формы (см. `buildKvValue`);
+ * - `token`/`pem`/`dsn`/`hash`/`text` → значение как есть.
  */
 export function buildSecretValue(values: SecretFormValues): SecretValuePayload {
   const kindSpec = buildKindSpec(values)
@@ -424,6 +615,8 @@ export function buildSecretValue(values: SecretFormValues): SecretValuePayload {
   switch (values.kind) {
     case 'basic':
       return { value: `${values.login.trim()}:${values.password}`, ...spec }
+    case 'kv':
+      return { value: buildKvValue(values.rows), ...spec }
     case 'oauth2':
       return {
         value: values.value,

@@ -6297,6 +6297,9 @@ export const dict = {
   'secrets.kind.pem': 'PEM',
   'secrets.kind.dsn': 'DSN',
   'secrets.kind.hash': 'Hash (irreversible)',
+  // ADR-151 (update 2026-11-26): document kinds.
+  'secrets.kind.text': 'Text',
+  'secrets.kind.kv': 'Keys and values',
   // ADR-151: record state — badge label; the meaning is carried by the text,
   // not by colour alone.
   'secrets.state.pending': 'Awaiting value',
@@ -6304,6 +6307,8 @@ export const dict = {
   'secrets.state.expired': 'Expired',
   'secrets.state.revoked': 'Revoked',
   'secrets.meta.mask': 'Value',
+  // ADR-151: `kv` — only key names are exposed (metadata carries no values).
+  'secrets.meta.kvKeys': '{count, plural, one {# key} other {# keys}}: {keys}',
   'secrets.meta.expiresAt': 'Expires',
   'secrets.meta.rotatedAt': 'Value rotated',
   'secrets.meta.lastUsedAt': 'Last used',
@@ -6327,7 +6332,7 @@ export const dict = {
   'secrets.form.createTitle': 'New secret',
   'secrets.form.editTitle': 'Secret metadata',
   'secrets.form.name': 'Name',
-  'secrets.form.namePlaceholder': 'gitverse-token',
+  'secrets.form.namePlaceholder': 'my-service-token',
   'secrets.form.nameRequired': 'Enter the secret name',
   'secrets.form.kind': 'Kind',
   'secrets.form.value': 'Value',
@@ -6338,6 +6343,11 @@ export const dict = {
     'The public part of the key pair is stored as a parameter (not a secret), the private part lives in the vault and is never exposed.',
   'secrets.form.hashNotice':
     'A hash is irreversible: the value can be neither read nor shown after saving — only verification is available.',
+  // ADR-151: document-kind hints — value format and what is exposed.
+  'secrets.form.kindHint.text':
+    'Arbitrary multi-line text (config, JSON, a document): the value is encrypted as a whole and only the mask is exposed.',
+  'secrets.form.kindHint.kv':
+    'The value is a set of key → string pairs: key names are visible on the card, values are not. A key starts with a latin letter or "_", followed by letters, digits and "_", up to 64 characters; values may be multi-line.',
   'secrets.form.header': 'Header',
   'secrets.form.headerHint': 'HTTP header used to send the token',
   'secrets.form.prefix': 'Prefix',
@@ -6355,6 +6365,14 @@ export const dict = {
   'secrets.form.publicKeyHint': 'Optional: "PUBLIC KEY" or "RSA PUBLIC KEY" PEM — kept as a parameter, not as a secret',
   'secrets.form.dsn': 'Connection string',
   'secrets.form.dsnHint': 'URI like scheme://… (postgres/mysql/redis/http) — shown only as a mask',
+  // ADR-151: masked multi-line text and the `kv` row list.
+  'secrets.form.textHint': 'Multi-line text; masked in the field, only the mask is exposed',
+  'secrets.form.textSize': '{chars} / {max} characters · lines: {lines}',
+  'secrets.form.kvTitle': 'Key → value pairs',
+  'secrets.form.kvKey': 'Key',
+  'secrets.form.kvValue': 'Value',
+  'secrets.form.kvAdd': 'Add row',
+  'secrets.form.kvRemove': 'Remove row',
   'secrets.form.provider': 'Provider',
   'secrets.form.providerHint': 'OAuth provider key (for example keycloak)',
   'secrets.form.scopes': 'Scopes',
@@ -6367,6 +6385,15 @@ export const dict = {
   'secrets.form.oauthExpiresAtHint': 'Token expiry (empty — no expiry)',
   'secrets.form.error.valueEdgeSpaces': 'The value must not start or end with a space',
   'secrets.form.error.descriptionTooLong': 'Description is longer than 500 characters',
+  // ADR-151: document-kind errors. Only limits from shared, never the value.
+  'secrets.form.error.valueTooLarge': 'The value is longer than {max} characters',
+  'secrets.form.error.kvKeyRequired': 'Enter the key name',
+  'secrets.form.error.kvKeyInvalid':
+    'Key name: a latin letter or "_", then letters, digits and "_" (up to 64 characters)',
+  'secrets.form.error.kvKeyDuplicate': 'This key name is already used — keys must be unique',
+  'secrets.form.error.kvValueRequired': 'Enter a value for the key',
+  'secrets.form.error.kvTooManyKeys': 'Too many keys: at most {max}',
+  'secrets.form.error.kvTooLarge': 'The kv secret is longer than {max} characters after JSON serialization',
   'secrets.form.description': 'Description',
   'secrets.form.descriptionPlaceholder': 'What the secret is for, where to get it, who owns it',
   'secrets.form.descriptionHint': 'Optional; shown in the list and used by search',

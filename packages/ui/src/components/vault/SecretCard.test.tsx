@@ -93,10 +93,12 @@ const handlers = {
 
 /** Ввод значения в поле (нативное событие `input` для контролируемого input). */
 async function setInputValue(testId: string, value: string): Promise<void> {
-  const el = query(testId) as HTMLInputElement | null
+  const el = query(testId) as HTMLInputElement | HTMLTextAreaElement | null
   expect(el, `поле ${testId}`).toBeTruthy()
   await act(async () => {
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    const proto =
+      el!.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')!.set!
     setter.call(el, value)
     el!.dispatchEvent(new Event('input', { bubbles: true }))
   })
@@ -663,4 +665,74 @@ describe('SecretCard — состояние записи (ADR-151)', () => {
       }
     },
   )
+})
+
+/**
+ * ADR-151: карточка `kv`-секрета показывает **число и имена** ключей из
+ * `kindSpec.keys`. Значений в метаданных нет вообще (значение write-only), так
+ * что в разметку карточки они попасть не могут — проверяем именно отсутствие
+ * лишнего: длинный список обрезается, у других видов строки ключей нет.
+ */
+describe('SecretCard — вид kv (ADR-151)', () => {
+  it('показывает число и имена ключей, но не значения', async () => {
+    const container = await renderCard({
+      secret: meta({ kind: 'kv', kindSpec: { keys: ['API_URL', 'TOKEN'] } }),
+    })
+
+    const line = query('secret-gitverse-kv-keys')
+    expect(line, 'строка с ключами').toBeTruthy()
+    expect(line!.textContent).toBe('2 keys: API_URL, TOKEN')
+    // В разметке нет ни значения, ни его фрагментов: показываются только имена.
+    expect(container.innerHTML).not.toContain('secret-value')
+  })
+
+  it('длинный список обрезается, а число ключей — полное', async () => {
+    const keys = ['A_ONE', 'B_TWO', 'C_THREE', 'D_FOUR', 'E_FIVE', 'F_SIX', 'G_SEVEN']
+    await renderCard({ secret: meta({ kind: 'kv', kindSpec: { keys } }) })
+
+    const text = query('secret-gitverse-kv-keys')!.textContent ?? ''
+    expect(text.startsWith('7 keys: A_ONE, B_TWO, C_THREE, D_FOUR, E_FIVE, F_SIX')).toBe(true)
+    expect(text.endsWith('…')).toBe(true)
+    // Седьмое имя в превью не попадает — карточка остаётся читаемой.
+    expect(text).not.toContain('G_SEVEN')
+  })
+
+  it('у остальных видов (в том числе у text) строки ключей нет', async () => {
+    await renderCard({ secret: meta({ kind: 'text', kindSpec: undefined }) })
+    expect(query('secret-gitverse-kv-keys')).toBeNull()
+  })
+
+  it('kv без имён ключей (старый ответ сервера) не рисует строку', async () => {
+    await renderCard({ secret: meta({ kind: 'kv', kindSpec: {} }) })
+    expect(query('secret-gitverse-kv-keys')).toBeNull()
+  })
+
+  it('ротация kv: строки с именами ключей из метаданных, значения — под маской', async () => {
+    await renderCard({ secret: meta({ kind: 'kv', kindSpec: { keys: ['API_URL', 'TOKEN'] } }) })
+    await clickTestId('secret-gitverse-rotate')
+
+    // Имена ключей известны из метаданных — список предзаполнен ими.
+    const key0 = query('secret-gitverse-rotate-kv-row-0-key') as HTMLInputElement
+    const key1 = query('secret-gitverse-rotate-kv-row-1-key') as HTMLInputElement
+    expect(key0.value).toBe('API_URL')
+    expect(key1.value).toBe('TOKEN')
+    // Значения пусты (материала в метаданных нет) и показываются под маской.
+    const value0 = query('secret-gitverse-rotate-kv-row-0-value') as HTMLTextAreaElement
+    expect(value0.tagName).toBe('TEXTAREA')
+    expect(value0.value).toBe('')
+    expect(value0.style.textShadow).not.toBe('')
+    // Второе поле существует и тоже под маской (значения обоих ключей пусты).
+    expect(query('secret-gitverse-rotate-kv-row-1-value')!.getAttribute('data-testid')).toBeTruthy()
+
+    await setInputValue('secret-gitverse-rotate-kv-row-0-value', 'https://api.local/v1')
+    await setInputValue('secret-gitverse-rotate-kv-row-1-value', 'token-one')
+    await clickTestId('secret-gitverse-rotate-submit')
+
+    expect(handlers.onRotate).toHaveBeenCalledTimes(1)
+    expect(handlers.onRotate.mock.calls[0]![0]).toEqual({
+      value: '{"API_URL":"https://api.local/v1","TOKEN":"token-one"}',
+    })
+    // Значения не остаются в разметке карточки после отправки.
+    expect(document.body.innerHTML).not.toContain('token-one')
+  })
 })
