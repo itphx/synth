@@ -2,7 +2,9 @@
  * Новая UX-модель индикатора: отдельной строки активности хода
  * (`turn-activity`, «Выполняется…»/«Выполняется инструмент…») больше нет —
  * «идёт» показывают точки в шапке последнего сегмента хода, а автоповтор
- * (`RetryStatus`) живёт **внизу ответа** у последнего сегмента (не у реплики).
+ * (`RetryStatus`) живёт **внизу ответа** у последнего сегмента; пока контента
+ * хода нет (assistant-сегмента ещё не существует) — у последней человеческой
+ * user-реплики хода (`retryById`).
  */
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { act } from 'react'
@@ -222,5 +224,76 @@ describe('MessageList: автоповтор внизу последнего се
     expect(
       (text.compareDocumentPosition(plate!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
     ).toBe(true)
+  })
+
+  it('до первого чанка хода (нет assistant-сегмента) плашка повтора — у user-реплики', async () => {
+    const container = await renderList(
+      [USER_REPLY],
+      { turnId: 't1', streamId: 's-1', status: 'streaming', contentStarted: false },
+      { streamId: 's-1', attempt: 2, maxRetries: 3, retryInMs: 5000 },
+    )
+
+    const reply = container.querySelector('[data-message-id="u-1"]') as HTMLElement
+    expect(reply.textContent).toContain('Retry 2/3 in')
+    expect(reply.querySelector('button[title="Retry now"]')).not.toBeNull()
+    expect(reply.querySelector('button[title="Cancel"]')).not.toBeNull()
+    expect(reply.querySelector('[data-testid="retry-status"]')).not.toBeNull()
+  })
+
+  it('до первого чанка, но retry чужого стрима — плашки нет нигде', async () => {
+    const container = await renderList(
+      [USER_REPLY],
+      { turnId: 't1', streamId: 's-1', status: 'streaming', contentStarted: false },
+      { streamId: 's-2', attempt: 1, maxRetries: 3, retryInMs: 5000 },
+    )
+
+    expect(container.textContent).not.toContain('Retry 1/3 in')
+  })
+
+  it('контент начался — якорь возвращается на assistant-сегмент, у реплики плашки нет', async () => {
+    const container = await renderList(
+      [USER_REPLY, ANSWER],
+      { turnId: 't1', streamId: 's-1', status: 'streaming', contentStarted: true },
+      { streamId: 's-1', attempt: 2, maxRetries: 3, retryInMs: 5000 },
+    )
+
+    const segment = container.querySelector('[data-message-id="a-1"]') as HTMLElement
+    expect(segment.textContent).toContain('Retry 2/3 in')
+    // Внизу сегмента — прежнее оформление плашки (та же, что была до правки).
+    expect(segment.querySelector('[data-testid="retry-status"]')).not.toBeNull()
+    const reply = container.querySelector('[data-message-id="u-1"]') as HTMLElement
+    expect(reply.textContent).not.toContain('Retry 2/3 in')
+  })
+
+  it('пустой live-сегмент до первого чанка не дублирует плашку — она одна, у реплики', async () => {
+    const emptyLive = msg({
+      id: 'a-empty',
+      index: 1,
+      ord: 2,
+      role: 'assistant',
+      turn_id: 't1',
+      step_index: 0,
+      status: 'streaming',
+      content: '',
+      parts: [],
+    })
+    const container = await renderList(
+      [USER_REPLY, emptyLive],
+      {
+        turnId: 't1',
+        messageId: 'a-empty',
+        streamId: 's-1',
+        status: 'streaming',
+        contentStarted: false,
+        toolsRunning: true,
+      },
+      { streamId: 's-1', attempt: 2, maxRetries: 3, retryInMs: 5000 },
+    )
+
+    // Якоря взаимоисключающие (`segmentRetry` / `retryById`): ровно одна плашка.
+    const plates = container.textContent?.match(/Retry \d+\/\d+ in/g) ?? []
+    expect(plates).toHaveLength(1)
+    const reply = container.querySelector('[data-message-id="u-1"]') as HTMLElement
+    expect(reply.textContent).toContain('Retry 2/3 in')
   })
 })

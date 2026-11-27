@@ -220,11 +220,37 @@ function isHumanReply(msg: MessageData): boolean {
 }
 
 /**
+ * Последняя **человеческая** user-реплика хода — **единый** якорь для плашек
+ * у реплики: «обработка» (`pendingById`) и автоповтор (`retryById`).
+ *
+ * Правила вынесены в один хелпер, чтобы плашки не разъехались:
+ * - реплики текущего хода (`turn_id` хода) приоритетны: уведомления о фоне и
+ *   служебные блоки приходят как `role: 'user'` без своего `turn_id` и этому
+ *   ходу не принадлежат (если у хода есть своя реплика — выбираем среди
+ *   реплик с `turn_id`, иначе среди всех человеческих);
+ * - последняя реплика с чужим `turn_id` — не якорь (`null`);
+ * - возвращаем `null`, если подходящей реплики нет;
+ * - ADR-118 §7: адресация — по `id` сообщения (индекс нестабилен).
+ */
+function lastHumanReplyOfTurn(
+  messages: MessageData[],
+  turn: ActiveTurn | null | undefined,
+): MessageData | null {
+  const humanReplies = messages.filter((m) => m.role === 'user' && isHumanReply(m))
+  const turnId = turn?.turnId
+  const hasOwnReply = !!turnId && humanReplies.some((m) => m.turn_id === turnId)
+  const candidates = hasOwnReply
+    ? humanReplies.filter((m) => m.turn_id != null)
+    : humanReplies
+  const lastUser = candidates[candidates.length - 1]
+  if (!lastUser) return null
+  if (turnId && lastUser.turn_id && lastUser.turn_id !== turnId) return null
+  return lastUser
+}
+
+/**
  * Статус «идёт обработка» у последней user-реплики, пока в ходе ещё нет живого
  * сообщения (первой дельты). Возвращает `null` — статус не показываем.
- *
- * Автоповтор (`retry`) у реплики больше не рисуется: `RetryStatus` живёт внизу
- * последнего сегмента ответа (новая UX-модель индикатора).
  */
 function computePendingStatus(
   turn: ActiveTurn | null | undefined,
@@ -517,7 +543,9 @@ export function MessageList({
    * assistant-сообщения его **последней** группы (группа после `Notice` тоже
    * учитывается — она идёт позже, значит её сегмент и будет последним).
    *
-   * Внизу этого сегмента рисуется плашка автоповтора (`RetryStatus`).
+   * Плашка автоповтора (`RetryStatus`) живёт внизу этого сегмента **после**
+   * начала контента хода; пока контента нет, assistant-сегмента-якоря в ленте
+   * не существует и плашка идёт к реплике (`retryById`).
    */
   const lastTurnSegmentId = useMemo(() => {
     const map = new Map<string, string>()
@@ -573,20 +601,32 @@ export function MessageList({
     if (turnContentStarted) return map
     const status = computePendingStatus(turn)
     if (!status) return map
-    const humanReplies = visibleMessages.filter((m) => m.role === 'user' && isHumanReply(m))
-    // Реплика текущего хода (`turn_id` хода) — приоритетная: реплики без
-    // `turn_id` (уведомления о фоне, служебные) этому ходу не принадлежат.
-    const turnId = turn?.turnId
-    const hasOwnReply = !!turnId && humanReplies.some((m) => m.turn_id === turnId)
-    const candidates = hasOwnReply
-      ? humanReplies.filter((m) => m.turn_id != null)
-      : humanReplies
-    const lastUser = candidates[candidates.length - 1]
+    const lastUser = lastHumanReplyOfTurn(visibleMessages, turn)
     if (!lastUser) return map
-    if (turn?.turnId && lastUser.turn_id && lastUser.turn_id !== turn.turnId) return map
     map.set(messageKeyOf(lastUser), status)
     return map
   }, [visibleMessages, turn, turnContentStarted])
+
+  /**
+   * Автоповтор до первого чанка хода: якорь плашки «Повтор N/M» — последняя
+   * **человеческая** user-реплика активного хода. Пока контента хода нет
+   * (`turnContentStarted`), assistant-сегмента-якоря в ленте не существует
+   * (ошибка провайдера прилетела до первого чанка) — плашка жила бы «в воздухе».
+   * Как только контент начался, якорь возвращается на последний assistant-сегмент
+   * (ниже, `segmentRetry`); этот мемо в этот момент пустеет — двойного показа нет.
+   *
+   * ADR-118 §7: адресация — по `id` сообщения (индекс нестабилен).
+   */
+  const retryById = useMemo(() => {
+    const map = new Map<string, StreamRetry>()
+    if (turnContentStarted) return map
+    if (!turn || turn.status !== 'streaming') return map
+    if (!retry || !turn.streamId || retry.streamId !== turn.streamId) return map
+    const lastUser = lastHumanReplyOfTurn(visibleMessages, turn)
+    if (!lastUser) return map
+    map.set(messageKeyOf(lastUser), retry)
+    return map
+  }, [visibleMessages, turn, turnContentStarted, retry])
 
   /**
    * `toolsRunning` — идёт вызов инструмента шага (`step.tools.started`):
@@ -940,6 +980,7 @@ export function MessageList({
     const segmentRetry = isLastTurnSegment && retry && turn?.streamId && retry.streamId === turn.streamId
       ? retry
       : null
+    const shownRetry = segmentRetry ?? (msg.role === 'user' ? retryById.get(messageKeyOf(msg)) ?? null : null)
     // ADR-118 §10: у контейнера хода pin пинит весь ход — у первого сегмента
     // (прежнее поведение) и у последнего в едином блоке (там ряд действий).
     const pinTurn = pinTurnHandlers?.get(group.key)
@@ -1000,8 +1041,11 @@ export function MessageList({
         showLivePlaceholder={
           msg.status === 'streaming' && (turn?.contentStarted === true || toolsRunning)
         }
-        retry={segmentRetry}
-        showRetry={segmentRetry != null}
+        // Автоповтор — внизу последнего сегмента активного хода; пока контента
+        // хода нет (ошибка провайдера до первого чанка) — у последней
+        // user-реплики хода (якорь `retryById`), иначе плашка висела бы в воздухе.
+        retry={shownRetry}
+        showRetry={shownRetry != null}
         onRetryNow={onRetryNow}
         onCancelRetry={onCancelRetry}
         /**

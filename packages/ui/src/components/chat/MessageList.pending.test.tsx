@@ -2,8 +2,10 @@
  * ADR-118 §5 + новая UX-модель индикатора: пока ход не дал контента, «идёт»
  * живёт **у реплики пользователя** (точки «обработка»); после первой части
  * ответа — точки в шапке последнего сегмента хода. Пустой живой сегмент
- * рисуется только заголовком с точками. Плашка автоповтора у реплики убрана —
- * `RetryStatus` живёт внизу последнего сегмента ответа.
+ * рисуется только заголовком с точками. Плашка автоповтора (`RetryStatus`)
+ * живёт внизу последнего сегмента ответа, а пока контента хода нет
+ * (ошибка провайдера до первого чанка — assistant-сегмента-якоря ещё нет) —
+ * у реплики пользователя, рядом с точками «обработка».
  *
  * Регрессии, которые закрывает набор:
  * - `turn.started` не должен создавать живое сообщение: плашка «обработка»
@@ -186,7 +188,7 @@ describe('MessageList: индикатор «идёт» у реплики пол�
     expect(container.querySelector('[data-testid="processing-indicator"]')).not.toBeNull()
   })
 
-  it('автоповтор не рисуется у реплики — там только точки «обработка»', async () => {
+  it('автоповтор до первого чанка — плашка «Повтор N/M» у реплики с кнопками', async () => {
     const container = await renderList(
       [USER_REPLY],
       {
@@ -196,6 +198,27 @@ describe('MessageList: индикатор «идёт» у реплики пол�
         contentStarted: false,
       },
       { streamId: 'stream-1', attempt: 1, maxRetries: 3, retryInMs: 5000 },
+    )
+
+    const reply = container.querySelector('[data-message-id="u-1"]') as HTMLElement
+    // Точки «обработка» у реплики остаются (ход жив, контента нет).
+    expect(reply.querySelector('[data-testid="processing-indicator"]')).not.toBeNull()
+    // Автоповтор до первого чанка якорится к реплике: индикация + кнопки.
+    expect(reply.textContent).toContain('Retry 1/3 in')
+    expect(reply.querySelector('button[title="Retry now"]')).not.toBeNull()
+    expect(reply.querySelector('button[title="Cancel"]')).not.toBeNull()
+  })
+
+  it('автоповтор чужого стрима у реплики не рисуется (только точки)', async () => {
+    const container = await renderList(
+      [USER_REPLY],
+      {
+        turnId: 't1',
+        streamId: 'stream-1',
+        status: 'streaming',
+        contentStarted: false,
+      },
+      { streamId: 'stream-2', attempt: 1, maxRetries: 3, retryInMs: 5000 },
     )
 
     const reply = container.querySelector('[data-message-id="u-1"]') as HTMLElement

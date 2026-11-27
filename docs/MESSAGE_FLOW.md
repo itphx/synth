@@ -121,7 +121,7 @@ sequenceDiagram
 
   alt recoverable ошибка провайдера
     Q->>B: stream.retry attempt, max_retries, retry_in, error
-    B-->>L: плашка «Повтор N/M» у реплики
+    B-->>L: плашка «Повтор N/M»: у реплики (пока контента хода нет), иначе внизу последнего сегмента
     Q->>Q: backoff и новая попытка
   else терминальная ошибка
     Q->>B: stream.error can_retry false
@@ -512,9 +512,9 @@ stateDiagram-v2
 
 | Состояние | Что рисуется | Условие |
 |---|---|---|
-| `ReplyBadge` | `processing-indicator` в шапке последней **человеческой** user-реплики | `turn.status === 'streaming'` и `!turnHasContent(...)`; последняя реплика хода — по `turn_id`. Плашки автоповтора у реплики нет |
+| `ReplyBadge` | `processing-indicator` в шапке последней **человеческой** user-реплики | `turn.status === 'streaming'` и `!turnHasContent(...)`; последняя реплика хода — по `turn_id` (общий хелпер `lastHumanReplyOfTurn`). У той же реплики — плашка автоповтора (`retryById`), пока контента хода нет |
 | `HeaderDots` | `processing-indicator` в шапке **последнего визуального блока активного хода** (у первого сегмента группы, вместо времени) | `turn.status === 'streaming'`, `group.turnId === turn.turnId`, группа — последняя assistant-группа этого `turn_id` (шаг может быть уже `completed` — идут инструменты/пауза) |
-| `HeaderRetry` | `RetryStatus` («Повтор N/M», таймер, «Повторить сейчас»/«Отменить») **внизу ответа** последнего сегмента хода | `retry.streamId === turn.streamId` и сегмент — последний |
+| `HeaderRetry` | `RetryStatus` («Повтор N/M», таймер, «Повторить сейчас»/«Отменить») **внизу ответа** последнего сегмента хода | `retry.streamId === turn.streamId` и сегмент — последний; **если контента хода ещё нет** (ошибка провайдера до первого чанка — assistant-сегмента-якоря в ленте не существует) плашка идёт к последней человеческой user-реплике хода (`retryById`, тот же хелпер `lastHumanReplyOfTurn`), иначе она висела бы «в воздухе» без кнопок. Якоря взаимоисключающие: `retryById` пуст, как только `turnHasContent(...)` = true |
 | `Idle` | ничего | ход не `streaming` |
 
 **Единый предикат «контент хода был»** — `turnHasContent(messages, turn, fallback?)`: флаг
@@ -925,7 +925,10 @@ sequenceDiagram
 1. LLM-вызов падает с recoverable типом (`isLlmErrorRecoverable`).
 2. `Session.retry` записывается под локом (`attempt`, `maxRetries` = `LLM_MAX_ATTEMPTS` = 3,
    `retryAt`), публикуется `stream.retry` (`retry_in` — 5 с / 15 с / 30 с по попыткам 1–3).
-3. UI: плашка «Повтор N/M» у реплики; при `activity` после reload — та же плашка.
+3. UI: плашка «Повтор N/M» — у последней **человеческой** user-реплики хода, пока
+   контент хода не начался (ошибка до первого чанка не имеет assistant-сегмента-якоря);
+   после первой части ответа — внизу последнего сегмента хода. При `activity.retry`
+   после reload — та же плашка (якорь считается по восстановленным `streamId`/`contentStarted`).
 4. Новая попытка: `retry` снимается, ход остаётся `busy`; успех → обычный финал, исчерпание
    попыток → `stream.error` (`can_retry: false`) и терминальный статус.
 

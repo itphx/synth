@@ -39,7 +39,10 @@ export function RetryStatus({
   const secondsLeft = useRetryCountdown(retry.retryInMs)
 
   return (
-    <div className={cn('flex flex-wrap items-center gap-2 mt-2 pt-1.5 border-t border-status-warning/20', className)}>
+    <div
+      data-testid="retry-status"
+      className={cn('flex flex-wrap items-center gap-2 mt-2 pt-1.5 border-t border-status-warning/20', className)}
+    >
       <Icon name="refresh" className="size-3.5 text-status-warning shrink-0" />
       <span className="text-xs text-status-warning">
         {t('chat.retry.inProgress', {
