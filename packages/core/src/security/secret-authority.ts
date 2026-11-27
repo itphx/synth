@@ -12,7 +12,7 @@
  * | вид цели | `secret` (`AUTHORITY_CORE_TARGET_KINDS`) |
  * | ссылка цели | `instance/<имя>` · `project/<projectId>/<имя>` (по **имени** записи, не по id) |
  * | действие | `use` (`AUTHORITY_CORE_ACTIONS`) |
- * | назначение | `purpose` шва (`mcp`/`provider`/`webhook`/`proxy`/`tls`/`obfuscation`) → constraint `purposes` гранта |
+ * | назначение | `purpose` шва (`mcp`/`provider`/`webhook`/`proxy`/`tls`/`obfuscation`/`prompt-ref`) → constraint `purposes` гранта |
  * | журнал | запись `AuthorityDecisionEntry` с `secret: { purpose, scope, projectId? }` — **без значения** секрета |
  *
  * Почему гейт живёт в `security/`, а не в `engine/authority/`: зависимость

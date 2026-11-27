@@ -83,6 +83,17 @@ import {
   type UserMentionSplit,
 } from '../../engine/input-surface/user-mentions.js';
 import { resolveFileMentions } from '../../engine/input-surface/file-mentions.js';
+// ADR-126 §6 / ADR-153 §2: ссылки на секреты (`&имя`, `&имя:ключ`) — резолв на
+// приёме промпта (адрес `⟦SYNTH_SECRET:…⟧` + ссылка в `obfuscationRefs`).
+import {
+  resolveSecretReferences,
+  SecretReferenceError,
+  type SecretReferenceErrorCode,
+} from '../../engine/input-surface/secret-references.js';
+import { parseInput } from '../../engine/input-surface/parser.js';
+import { canEditProject as canEditProjectContent } from '../../engine/tools/project-access.js';
+import type { SecretUseAuthorityGate } from '../../security/can-use-secret.js';
+import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 // ADR-118 §2: монотонный `ord` — счётчик порядка записи в историю; максимум по
 // выданным значениям (без загрузки истории целиком) — общий помощник порта.
 import { maxOrdOf } from '../../storage/session-meta.js';
@@ -416,6 +427,21 @@ export interface SessionRoutesDeps {
    * Не задан (деградированный инстанс/тесты) — записи нет.
    */
   securityAudit?: SecurityAuditRepository;
+  /**
+   * ADR-126 §6 / ADR-153 §2: порт секретов (vault) — резолв ссылок `&имя` на
+   * приёме промпта (`POST /:id/prompt`). Не задан — поверхность `&` не работает:
+   * текст уходит как есть (фича не подключена, обратная совместимость).
+   *
+   * Значение секрета резолвер **не читает**: только метаданные
+   * (`VaultSecretRepository.findByName`) и шов `canUseSecret`.
+   */
+  vaultSecrets?: VaultSecretRepository;
+  /**
+   * PROP-145 (фаза 5d): сужающий слой Authority (ADR-106) для решений
+   * `canUseSecret` при резолве ссылок `&имя` (цель `secret` × действие `use`).
+   * Не задан — решение остаётся базовым.
+   */
+  secretAuthority?: SecretUseAuthorityGate;
 }
 
 /** Локализуемые сообщения: backend передаёт t(), core — русские литералы по умолчанию. */
@@ -470,6 +496,16 @@ export interface SessionRouteMessages {
   /** ADR-126 §2: `@file` не разрешён/не прочитан (400 `VALIDATION_ERROR`). */
   invalidFileMentions?: (c: Context, paths: string[], reasons: string[]) => string;
   /**
+   * ADR-126 §6 / ADR-153 §2: ссылка на секрет (`&имя`) не разрешилась
+   * (400 с машинным кодом `SECRET_REFERENCE_*`). `code` — машинный код,
+   * `name` — имя записи; значения секрета в тексте нет и быть не может.
+   */
+  secretReferenceDenied?: (
+    c: Context,
+    code: SecretReferenceErrorCode,
+    name: string,
+  ) => string;
+  /**
    * PROP-132: поле `context` тела промпта невалидно (400 `VALIDATION_ERROR`).
    * `reason` — понятная причина отказа от разбора контекста.
    */
@@ -509,6 +545,15 @@ export interface SessionRoutesOptions {
    * Core standalone — опция не задана (групп нет). Backend — `groupsOf(user)`.
    */
   resolveUserGroups?: (c: Context) => readonly string[] | undefined;
+  /**
+   * ADR-126 §6 / ADR-153 §2: **роли** пользователя запроса для шва
+   * `canUseSecret` при резолве ссылок `&имя` (backend передаёт роли из IdP).
+   *
+   * Не задана — дефолт: локальный пользователь standalone — `ADMIN` (инвариант 19,
+   * тот же дефолт, что у кэша значений обфускации), остальные — без ролей
+   * (fail-closed: инстансный секрет требует сквозного доступа).
+   */
+  resolveSecretRoles?: (c: Context) => readonly string[] | undefined;
   /** Владелец при создании сессии. По умолчанию — resolveUserId(). */
   resolveOwner?: (c: Context) => string | Promise<string>;
   /** Передавать владельца в forkSession. Core — false; backend — true. */
@@ -677,6 +722,27 @@ const DEFAULT_MESSAGES: SessionRouteMessages = {
   invalidMentions: () => 'Поле mentions должно быть массивом упоминаний корректной формы',
   invalidFileMentions: (_c: Context, paths: string[], reasons: string[]) =>
     `Не удалось прочитать файлы: ${paths.map((path, index) => `${path} (${reasons[index] ?? 'error'})`).join(', ')}`,
+  secretReferenceDenied: (_c: Context, code: SecretReferenceErrorCode, name: string) => {
+    // Тексты — по машинному коду; значения секрета нет (ADR-153 §4).
+    switch (code) {
+      case 'SECRET_REFERENCE_NOT_FOUND':
+        return `Секрет «${name}» не найден`;
+      case 'SECRET_REFERENCE_NOT_INITIALIZED':
+        return `У секрета «${name}» не задано значение`;
+      case 'SECRET_REFERENCE_REVOKED':
+        return `Секрет «${name}» отозван`;
+      case 'SECRET_REFERENCE_EXPIRED':
+        return `Срок действия секрета «${name}» истёк`;
+      case 'SECRET_REFERENCE_KEY_NOT_FOUND':
+        return `Ключ не найден в записи «${name}»`;
+      case 'SECRET_REFERENCE_NOT_KV':
+        return `Секрет «${name}» не имеет ключей (это не kv-секрет)`;
+      case 'SECRET_REFERENCE_UNAVAILABLE':
+        return 'Хранилище секретов недоступно';
+      default:
+        return `Секрет «${name}» недоступен`;
+    }
+  },
   terminalContextInvalid: (_c: Context, reason: string) => reason,
   terminalContextWithInterrupt: () =>
     'Контекст терминала нельзя отправлять вместе с mode=interrupt',
@@ -3821,6 +3887,93 @@ export function createSessionRoutes(
       fileBlocks = fileResult.text.slice(originalAgentText.length);
     }
 
+    // ADR-126 §6 / ADR-153 §2: ссылки на секреты (`&имя`, `&имя:ключ`) — тоже
+    // только в **агентской** части (user-directed хвост LLM не видит, и
+    // подставлять в него секреты незачем).
+    //
+    // Порядок: до раскрытия `#`-сниппетов — резолвятся только токены, набранные
+    // человеком (тело сниппета не становится ссылкой на секрет по совпадению).
+    // Каждая разрешённая ссылка заменяется адресом `⟦SYNTH_SECRET:…⟧` и
+    // **всегда** пишется в `Session.obfuscationRefs` (ADR-153 §5 — индекс для
+    // переименования, GC и чипов). Значение не читается: только метаданные и шов
+    // `canUseSecret` (`purpose:'prompt-ref'`); аудит — `scope:'vault'`.
+    let secretRefs: Array<{ name: string; scope: string; secretId: string; key?: string }>
+      | undefined;
+    if (deps.vaultSecrets && content && !content.trimStart().startsWith('/')) {
+      const secretTokens = parseInput(content).secrets;
+      if (secretTokens.length > 0) {
+        const secretUserId = (await resolveUserId(c)) || '';
+        const secretOwnerId = session.ownerId ?? session.userId ?? '';
+        const secretActorUserId = secretUserId || secretOwnerId || LOCAL_USER_ID;
+        // Роли — из опций (backend: из IdP); в standalone локальный владелец —
+        // ADMIN инстанса (инвариант 19) — тот же дефолт, что у кэша значений
+        // обфускации (`SecretValuesCache._principalOf`).
+        const secretRoles = opts.resolveSecretRoles?.(c) ??
+          (secretActorUserId === LOCAL_USER_ID ? ['ADMIN'] : []);
+        const secretActor = (await resolveAuthor(c)) || secretActorUserId;
+        try {
+          const resolvedSecrets = await resolveSecretReferences({
+            text: content,
+            secrets: secretTokens,
+            projectId: session.projectId ?? null,
+            principal: { userId: secretActorUserId, roles: [...secretRoles] },
+            repository: deps.vaultSecrets,
+            // Право изменения проекта — тот же шов, что у `canUseSecret` в
+            // кэше значений/MCP-пути (без него проектный секрет недоступен).
+            canEditProject: async (projectId, userId) => {
+              const project = deps.projectStore
+                ? await deps.projectStore.load(projectId).catch(() => null)
+                : null;
+              if (!project) return false;
+              if (opts.canEditProject) {
+                return (await opts.canEditProject(c, project, userId)) === true;
+              }
+              return canEditProjectContent({ userId } as Session, project);
+            },
+            ...(deps.secretAuthority ? { authority: deps.secretAuthority } : {}),
+            ...(deps.securityAudit
+              ? { audit: { repository: deps.securityAudit, actor: secretActor } }
+              : {}),
+            // Точечная мутация метаданных (инвариант 2, ADR-144): ссылки
+            // сливаются с уже известными сессии (идемпотентно).
+            writeRefs: async (refs) => {
+              await sessionManager.mutateMeta(sessionId, (meta) => {
+                meta.obfuscationRefs = { ...(meta.obfuscationRefs ?? {}), ...refs };
+              }, { touchUpdatedAt: false });
+            },
+          });
+          content = resolvedSecrets.text;
+          secretRefs = resolvedSecrets.resolved.length > 0
+            ? resolvedSecrets.resolved.map((entry) => ({
+                name: entry.name,
+                scope: entry.scope,
+                secretId: entry.secretId,
+                ...(entry.key === null ? {} : { key: entry.key }),
+              }))
+            : undefined;
+        } catch (err) {
+          if (err instanceof SecretReferenceError) {
+            return c.json(
+              {
+                error: {
+                  code: err.code,
+                  message: messages.secretReferenceDenied?.(c, err.code, err.secretName)
+                    ?? err.message,
+                  details: {
+                    name: err.secretName,
+                    ...(err.key === null ? {} : { key: err.key }),
+                    ...(err.reason ? { reason: err.reason } : {}),
+                  },
+                },
+              },
+              400,
+            );
+          }
+          throw err;
+        }
+      }
+    }
+
     // ADR-126 §4: раскрытие `#`-сниппетов — на входе промпта, до очереди и до
     // LLM (один и тот же путь для CLI/гибрида/шлюзов). Раскрывается **только
     // пользовательский текст**: `/`-команда не разворачивается (иначе сниппет
@@ -4123,6 +4276,9 @@ export function createSessionRoutes(
         ...(snippetExpansions ? { snippetExpansions } : {}),
         // ADR-126 §2: какие `@file` прочитаны (аддитивно).
         ...(fileMentions ? { fileMentions } : {}),
+        // ADR-126 §6 / ADR-153 §2: на какие записи vault ссылается сообщение
+        // (аддитивно; адрес, без значения и без токена).
+        ...(secretRefs ? { secretRefs } : {}),
         // Решение пользователя «отправить вопреки превышению окна»: ход идёт,
         // но без авторетраев (`QueueProcessor` по этому флагу), а в
         // durable-записи причины появляется `retry_suppressed`.

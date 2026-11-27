@@ -266,6 +266,13 @@ export function mountStandaloneRoutes(
       // сессионного allow-правила в `PATCH /:id { settings.permission }`
       // пишется `action:'revoke'`.
       ...(securityAudit ? { securityAudit } : {}),
+      // ADR-126 §6 / ADR-153 §2: порт секретов (vault) — ссылки `&имя` в тексте
+      // сообщения разрешаются на приёме промпта (адрес + ссылка в
+      // `obfuscationRefs`; значение не читается).
+      ...(deps.storageContext ? { vaultSecrets: deps.storageContext.secrets } : {}),
+      // PROP-145 (фаза 5d): сужающий слой Authority для `canUseSecret` — тот же
+      // гейт, что у реестра MCP и кэша значений обфускации.
+      ...(deps.secretAuthority ? { secretAuthority: deps.secretAuthority } : {}),
       // Рабочий каталог проекта — project-уровень сниппетов. Резолв тот же,
       // что у snippet-routes (относительный workspace — от `workspacesRoot`).
       resolveProjectWorkspace: async (projectId) => {

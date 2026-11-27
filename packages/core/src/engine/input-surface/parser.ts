@@ -1,6 +1,7 @@
 /**
- * ADR-126 §2/§2/§5: общий **core-парсер префиксов ввода** — `@` (упоминания),
- * `$` (скиллы), `#` (сниппеты), `!` (запуск скрипта проекта).
+ * ADR-126 §2/§2/§5/§6: общий **core-парсер префиксов ввода** — `@` (упоминания),
+ * `$` (скиллы), `#` (сниппеты), `!` (запуск скрипта проекта), `&` (ссылки на
+ * секреты vault).
  *
  * Зачем: текущий `@`-парсер агентский и уже неоднозначен — регулярка
  * `@(\w+)` (UI: `packages/ui/src/components/chat/ChatInput.tsx`) даёт тег `src`
@@ -19,7 +20,7 @@
  *   пробела/пунктуации; внутри слова токена нет (`a@b.com` — не упоминание);
  * - внутри fenced-блоков (``` … ``` или ~~~ … ~~~) и inline-кода (`…`) токены
  *   не распознаются;
- * - экранирование `\@`, `\$`, `\#` (и `\\`): токен **не создаётся**, обратный
+ * - экранирование `\@`, `\$`, `\#`, `\&` (и `\\`): токен **не создаётся**, обратный
  *   слэш **остаётся в тексте** — разбор ничего в тексте не переписывает
  *   (`ParsedInput.text` — исходная строка как есть);
  * - неизвестный/невалидный токен остаётся обычным текстом — ошибка разбора не
@@ -32,10 +33,16 @@
  * | `@` | любые непробельные символы (путь, имя агента, имя пользователя) | без завершающей пунктуации |
  * | `$` | буквы/цифры/`.`/`_`/`-` (Unicode-aware) | без завершающей пунктуации |
  * | `#` | буквы/цифры/`.`/`_`/`-` (Unicode-aware) | без завершающей пунктуации |
+ * | `&` | `name` либо `name:key` по шаблонам shared (ADR-153 §1) | имя (и ключ) как есть |
  *
  * У `$`/`#` имя обязано начинаться с буквы: `$5` (цена) и `#123` (номер) — не
  * токены. У `#` дополнительно: пробел после `#` (`# Заголовок`) — markdown-
  * заголовок, а не сниппет; прогон `#` (`##`, `###`) — тоже заголовок.
+ *
+ * У `&` (ссылка на секрет vault, ADR-126 §6): тело — `name` либо `name:key` по
+ * шаблонам shared (`VAULT_SECRET_NAME_PATTERN`/`VAULT_KV_KEY_PATTERN`); `&&`
+ * токеном не является (два «и» подряд — обычный текст), как и `&5`/`&-x`/
+ * `&имя` (кириллица): имя начинается с латинской буквы или цифры.
  *
  * Span: индексы исходного текста, 0-based, `end` — exclusive, в единицах UTF-16
  * (как индексы JS-строки). Span покрывает **исходный токен** (с префиксом и
@@ -43,14 +50,17 @@
  * нормализованный ключ для поиска сущности.
  */
 
-import type {
-  InputMention,
-  InputToken,
-  MentionKind,
-  ParsedInput,
-  ScriptRunMention,
-  SkillMention,
-  SnippetMention,
+import {
+  isVaultSecretName,
+  VAULT_KV_KEY_PATTERN,
+  type InputMention,
+  type InputSecretRef,
+  type InputToken,
+  type MentionKind,
+  type ParsedInput,
+  type ScriptRunMention,
+  type SkillMention,
+  type SnippetMention,
 } from '@itphx/synth-shared';
 
 /** Префикс упоминания. */
@@ -59,6 +69,8 @@ const MENTION_PREFIX = '@';
 const SKILL_PREFIX = '$';
 /** Префикс ссылки на сниппет. */
 const SNIPPET_PREFIX = '#';
+/** Префикс ссылки на секрет vault (`&`, ADR-126 §6). */
+const SECRET_PREFIX = '&';
 /** Префикс вызова скрипта проекта (`!`, ADR-126 §5). */
 const SCRIPT_PREFIX = '!';
 
@@ -79,6 +91,28 @@ const LETTER = /\p{L}/u;
 
 /** Символ тела `$`/`#`-токена: буква, цифра, точка, подчёркивание, дефис. */
 const SYMBOL_BODY_CHAR = /[\p{L}\p{N}._-]/u;
+
+/**
+ * Символ тела **имени** секрета (`&`): латинская буква/цифра/`.`/`_`/`-`
+ * (ADR-153 §1). Кириллица и разделители адреса (`/`, `:`) в имя не входят —
+ * разбор адреса в токене остаётся однозначным.
+ */
+const SECRET_NAME_CHAR = /[A-Za-z0-9._-]/;
+
+/** Символ тела **ключа** `kv`-секрета (`&имя:ключ`): буква/цифра/`_` (ADR-153 §1). */
+const SECRET_KEY_CHAR = /[A-Za-z0-9_]/;
+
+/** Скомпилированный шаблон ключа `kv` (тот же, что у адреса токена). */
+const SECRET_KEY_RE = new RegExp(VAULT_KV_KEY_PATTERN);
+
+/**
+ * Первый символ имени секрета — латинская буква.
+ *
+ * Шаблон shared допускает и цифру в начале (`^[A-Za-z0-9]`), но на **вводе**
+ * `&5` — это счёт/цена, а не ссылка на секрет (те же соображения, что у `$5` и
+ * `#123`): токен создаётся только от латинской буквы.
+ */
+const SECRET_NAME_FIRST = /[A-Za-z]/;
 
 /**
  * Символ тела имени скрипта (`!`, ADR-126 §5): строчная буква, цифра или
@@ -110,6 +144,8 @@ interface ParsedToken {
   end: number;
   /** Вид упоминания — только для `@`. */
   kind?: MentionKind;
+  /** Ключ `kv`-секрета — только для `&` (`null` — весь секрет). */
+  secretKey?: string | null;
 }
 
 /**
@@ -125,7 +161,8 @@ export function parseInput(text: string): ParsedInput {
   const mentions: InputMention[] = [];
   const skills: SkillMention[] = [];
   const snippets: SnippetMention[] = [];
-  if (!text) return { text, mentions, skills, snippets };
+  const secrets: InputSecretRef[] = [];
+  if (!text) return { text, mentions, skills, snippets, secrets };
 
   const masked = buildCodeMask(text);
   // ADR-126 §5: `!name [args]` — первый непробельный токен сообщения.
@@ -139,13 +176,14 @@ export function parseInput(text: string): ParsedInput {
       continue;
     }
     if (char === '\\') {
-      // Экранирование: `\@`, `\$`, `\#`, `\!` (и `\\`) — токен не создаётся,
+      // Экранирование: `\@`, `\$`, `\#`, `\&`, `\!` (и `\\`) — токен не создаётся,
       // обратный слэш остаётся в тексте.
       const next = text.charAt(index + 1);
       if (
         next === MENTION_PREFIX ||
         next === SKILL_PREFIX ||
         next === SNIPPET_PREFIX ||
+        next === SECRET_PREFIX ||
         next === '!' ||
         next === '\\'
       ) {
@@ -155,7 +193,12 @@ export function parseInput(text: string): ParsedInput {
       index++;
       continue;
     }
-    if (char !== MENTION_PREFIX && char !== SKILL_PREFIX && char !== SNIPPET_PREFIX) {
+    if (
+      char !== MENTION_PREFIX &&
+      char !== SKILL_PREFIX &&
+      char !== SNIPPET_PREFIX &&
+      char !== SECRET_PREFIX
+    ) {
       index++;
       continue;
     }
@@ -178,6 +221,9 @@ export function parseInput(text: string): ParsedInput {
       });
     } else if (char === SKILL_PREFIX) {
       skills.push({ id: token.id, label: token.label, span });
+    } else if (char === SECRET_PREFIX) {
+      // ADR-126 §6: ссылка на секрет vault — имя (и ключ `kv`) как есть.
+      secrets.push({ name: token.id, key: token.secretKey ?? null, span });
     } else {
       snippets.push({ id: token.id, label: token.label, span });
     }
@@ -189,6 +235,7 @@ export function parseInput(text: string): ParsedInput {
     mentions,
     skills,
     snippets,
+    secrets,
     ...(scriptRun ? { scriptRun } : {}),
   };
 }
@@ -230,8 +277,8 @@ function readScriptRun(text: string, masked: boolean[]): ScriptRunMention | unde
 }
 
 /**
- * Плоский список токенов ввода (упоминания + скиллы + сниппеты) в порядке
- * появления — удобно для подсветки и чипов в композере UI.
+ * Плоский список токенов ввода (упоминания + скиллы + сниппеты + ссылки на
+ * секреты) в порядке появления — удобно для подсветки и чипов в композере UI.
  */
 export function collectInputTokens(parsed: ParsedInput): InputToken[] {
   const tokens: InputToken[] = [];
@@ -249,6 +296,14 @@ export function collectInputTokens(parsed: ParsedInput): InputToken[] {
   for (const snippet of parsed.snippets) {
     tokens.push({ kind: 'snippet', id: snippet.id, label: snippet.label, span: snippet.span });
   }
+  for (const secret of parsed.secrets) {
+    tokens.push({
+      kind: 'secret',
+      id: secret.name,
+      label: secret.key === null ? secret.name : `${secret.name}:${secret.key}`,
+      span: secret.span,
+    });
+  }
   return tokens.sort((a, b) => a.span.start - b.span.start);
 }
 
@@ -259,8 +314,13 @@ export function collectInputTokens(parsed: ParsedInput): InputToken[] {
 function isTokenStart(text: string, index: number): boolean {
   if (index === 0) return true;
   const previous = text.charAt(index - 1);
-  // Два префикса подряд (`@@alice`) — токеном не считаем.
-  if (previous === MENTION_PREFIX || previous === SKILL_PREFIX || previous === SNIPPET_PREFIX) {
+  // Два префикса подряд (`@@alice`, `&&cfg`) — токеном не считаем.
+  if (
+    previous === MENTION_PREFIX ||
+    previous === SKILL_PREFIX ||
+    previous === SNIPPET_PREFIX ||
+    previous === SECRET_PREFIX
+  ) {
     return false;
   }
   return !WORD_CHAR.test(previous);
@@ -286,7 +346,37 @@ function readToken(
     if (isWhitespaceChar(text.charAt(start + 1))) return null;
     return readSymbolToken(text, start);
   }
+  if (prefix === SECRET_PREFIX) return readSecretToken(text, start);
   return readMentionToken(text, start, masked);
+}
+
+/**
+ * Тело `&`-токена (ADR-126 §6, ADR-153 §1): `name` либо `name:key`.
+ *
+ * Без валидации по шаблонам shared токен был бы ложным срабатыванием: имя
+ * обязано начинаться с латинской буквы (`&5`, `&-x`, `&имя` — не токены), а в
+ * `kv`-ключе допустимы только буквы/цифры/`_`.
+ *
+ * Невалидная форма — токена нет: разбор не блокирует отправку (ADR-126 §2).
+ */
+function readSecretToken(text: string, start: number): ParsedToken | null {
+  let end = start + 1;
+  while (end < text.length && SECRET_NAME_CHAR.test(text.charAt(end))) end++;
+  const name = text.slice(start + 1, end);
+  if (!SECRET_NAME_FIRST.test(name.charAt(0))) return null;
+  if (!isVaultSecretName(name)) return null;
+
+  // `:ключ` — только `kv`-секрет; в имени `:` запрещён, поэтому позиция
+  // однозначна (ADR-153 §1). Пустой/невалидный ключ — тоже не токен.
+  if (text.charAt(end) !== ':') {
+    return { id: name, label: name, start, end, secretKey: null };
+  }
+  const keyStart = end + 1;
+  let keyEnd = keyStart;
+  while (keyEnd < text.length && SECRET_KEY_CHAR.test(text.charAt(keyEnd))) keyEnd++;
+  const key = text.slice(keyStart, keyEnd);
+  if (!SECRET_KEY_RE.test(key)) return null;
+  return { id: name, label: name, start, end: keyEnd, secretKey: key };
 }
 
 /** Тело `$`/`#`-токена: буквы/цифры/`.`/`_`/`-`; имя начинается с буквы. */

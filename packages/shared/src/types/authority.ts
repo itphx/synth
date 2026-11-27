@@ -167,7 +167,8 @@ export const authorityGrantEffectSchema = z.enum(AUTHORITY_GRANT_EFFECTS);
  * гранта цели `secret` ограничивает, **для чего** запись разрешена
  * (`mcp` — коннектор, `provider` — ключ LLM-провайдера, `webhook` — подпись
  * подписки, `proxy` — пароль прокси, `tls` — TLS-материал, `obfuscation` —
- * маскирование в контексте). Грант без `purposes` назначением не ограничен.
+ * маскирование в контексте, `prompt-ref` — ссылка `&имя` в тексте сообщения,
+ * ADR-153 §2). Грант без `purposes` назначением не ограничен.
  */
 export const AUTHORITY_SECRET_PURPOSES = [
   'mcp',
@@ -176,6 +177,7 @@ export const AUTHORITY_SECRET_PURPOSES = [
   'proxy',
   'tls',
   'obfuscation',
+  'prompt-ref',
 ] as const;
 export type AuthoritySecretPurpose = (typeof AUTHORITY_SECRET_PURPOSES)[number];
 export const authoritySecretPurposeSchema = z.enum(AUTHORITY_SECRET_PURPOSES);

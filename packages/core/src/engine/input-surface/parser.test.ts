@@ -274,6 +274,85 @@ describe('parseInput — кириллица и границы', () => {
   });
 });
 
+describe('parseInput — ссылки на секреты `&` (ADR-126 §6)', () => {
+  it('разбирает простую ссылку на секрет', () => {
+    const parsed = parseInput('возьми &gitverse-pat');
+    expect(parsed.secrets).toEqual([
+      { name: 'gitverse-pat', key: null, span: { start: 7, end: 20 } },
+    ]);
+    // Соседние поверхности не задеты: `&` не создаёт упоминаний/скиллов/сниппетов.
+    expect(parsed.mentions).toEqual([]);
+    expect(parsed.skills).toEqual([]);
+    expect(parsed.snippets).toEqual([]);
+  });
+
+  it('разбирает ключ `kv`-секрета (`&имя:ключ`)', () => {
+    const parsed = parseInput('&corp-env:API_URL');
+    expect(parsed.secrets).toEqual([
+      { name: 'corp-env', key: 'API_URL', span: { start: 0, end: 17 } },
+    ]);
+  });
+
+  it('допускает точки и дефисы в имени', () => {
+    const parsed = parseInput('&prod.db-password.v2');
+    expect(parsed.secrets).toEqual([
+      { name: 'prod.db-password.v2', key: null, span: { start: 0, end: 20 } },
+    ]);
+  });
+
+  it('не считает токеном `&&` (два «и» подряд)', () => {
+    expect(parseInput('&&cfg').secrets).toEqual([]);
+    expect(parseInput('a && b').secrets).toEqual([]);
+  });
+
+  it('цифра в начале / дефис в начале / кириллица — не токен', () => {
+    expect(parseInput('&5').secrets).toEqual([]);
+    expect(parseInput('&-x').secrets).toEqual([]);
+    expect(parseInput('&имя').secrets).toEqual([]);
+    expect(parseInput('&5abc').secrets).toEqual([]);
+  });
+
+  it('не создаёт токен в середине слова', () => {
+    expect(parseInput('R&D').secrets).toEqual([]);
+    expect(parseInput('a&cfg').secrets).toEqual([]);
+  });
+
+  it('не распознаёт токен в fenced-блоке и inline-коде', () => {
+    expect(parseInput('```\n&cfg\n```').secrets).toEqual([]);
+    expect(parseInput('`&cfg`').secrets).toEqual([]);
+    // Вне кода токен по-прежнему работает.
+    expect(parseInput('`&a` и &cfg').secrets).toEqual([
+      { name: 'cfg', key: null, span: { start: 7, end: 11 } },
+    ]);
+  });
+
+  it('экранирование `\\&` токена не создаёт', () => {
+    expect(parseInput('\\&cfg').secrets).toEqual([]);
+    const escaped = parseInput('\\&cfg');
+    // Текст не переписывается: обратный слэш остаётся на месте.
+    expect(escaped.text).toBe('\\&cfg');
+    expect(parseInput('\\&cfg и &real').secrets).toEqual([
+      { name: 'real', key: null, span: { start: 8, end: 13 } },
+    ]);
+  });
+
+  it('находит несколько ссылок в порядке появления', () => {
+    const parsed = parseInput('&first и &second:K, потом &first');
+    expect(parsed.secrets).toEqual([
+      { name: 'first', key: null, span: { start: 0, end: 6 } },
+      { name: 'second', key: 'K', span: { start: 9, end: 18 } },
+      { name: 'first', key: null, span: { start: 26, end: 32 } },
+    ]);
+  });
+
+  it('невалидная форма ключа — не токен', () => {
+    // Ключ — `[A-Za-z_][A-Za-z0-9_]{0,63}` (ADR-153 §1).
+    expect(parseInput('&cfg:').secrets).toEqual([]);
+    expect(parseInput('&cfg:1key').secrets).toEqual([]);
+    expect(parseInput('&cfg:ключ').secrets).toEqual([]);
+  });
+});
+
 describe('collectInputTokens', () => {
   it('склеивает токены в один список в порядке появления', () => {
     const parsed = parseInput('@alice $skill #snippet');
@@ -281,6 +360,14 @@ describe('collectInputTokens', () => {
       { kind: 'mention', id: 'alice', label: 'alice', span: { start: 0, end: 6 } },
       { kind: 'skill', id: 'skill', label: 'skill', span: { start: 7, end: 13 } },
       { kind: 'snippet', id: 'snippet', label: 'snippet', span: { start: 14, end: 22 } },
+    ]);
+  });
+
+  it('включает ссылки на секреты как `kind: secret`', () => {
+    const parsed = parseInput('@alice &cfg:KEY');
+    expect(collectInputTokens(parsed)).toEqual([
+      { kind: 'mention', id: 'alice', label: 'alice', span: { start: 0, end: 6 } },
+      { kind: 'secret', id: 'cfg', label: 'cfg:KEY', span: { start: 7, end: 15 } },
     ]);
   });
 });
