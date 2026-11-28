@@ -125,6 +125,16 @@ function threeStepsSameTurn(): MessageData[] {
   ]
 }
 
+/**
+ * Пустой сегмент шага: ни текста, ни вызовов, ни размышлений, ни частей.
+ *
+ * `ChatMessage` для такого сообщения рендерит `null` (шаг без тела и без
+ * живого плейсхолдера) — разделять на его границе нечего.
+ */
+function emptyStep(id: string, ord: number, step: number): MessageData {
+  return msg({ id, index: ord, ord, turn_id: 't1', step_index: step, content: '', agent_role: 'fixer' })
+}
+
 describe('MessageList: ход как один блок (ADR-118 §1)', () => {
   it('группа из двух шагов — один контейнер-пузырь, сегменты без своих пузырей', async () => {
     const container = await renderList(twoStepsSameTurn())
@@ -220,6 +230,46 @@ describe('MessageList: ход как один блок (ADR-118 §1)', () => {
     // …а на последнем сегменте правило не матчится.
     const lastSegment = block.querySelector('[data-message-id="a3"]') as HTMLElement
     expect(lastSegment.matches(segmentSelector)).toBe(false)
+  })
+
+  it('последний сегмент пустой — линии между шагами нет (разделять нечего)', async () => {
+    const container = await renderList([
+      msg({ id: 'a1', index: 1, ord: 10, turn_id: 't1', step_index: 0, content: 'Шаг первый', agent_role: 'fixer' }),
+      emptyStep('a2', 11, 1),
+    ])
+    const block = container.querySelector('[data-testid="turn-block"]') as HTMLElement
+    expect(block).not.toBeNull()
+
+    // Содержательный сегмент — на месте, пустой шаг не рисует ничего (как раньше).
+    expect(block.querySelector('[data-message-id="a1"]')).not.toBeNull()
+    expect(block.querySelector('[data-message-id="a2"]')).toBeNull()
+    // Единственная граница хода — между содержимым и пустотой: линии нет
+    // (иначе она висела бы под карточкой/текстом «в пустоте»).
+    expect(block.querySelectorAll('[data-step-divider]')).toHaveLength(0)
+  })
+
+  it('два содержательных сегмента — ровно одна линия', async () => {
+    const container = await renderList(twoStepsSameTurn())
+    const block = container.querySelector('[data-testid="turn-block"]') as HTMLElement
+    expect(block).not.toBeNull()
+    expect(block.querySelectorAll(':scope > [data-step-divider]')).toHaveLength(1)
+  })
+
+  it('пустой сегмент в середине — обе его границы без линий', async () => {
+    const container = await renderList([
+      msg({ id: 'a1', index: 1, ord: 10, turn_id: 't1', step_index: 0, content: 'Шаг первый', agent_role: 'fixer' }),
+      emptyStep('a2', 11, 1),
+      msg({ id: 'a3', index: 3, ord: 12, turn_id: 't1', step_index: 2, content: 'Шаг третий', agent_role: 'fixer' }),
+    ])
+    const block = container.querySelector('[data-testid="turn-block"]') as HTMLElement
+    expect(block).not.toBeNull()
+
+    // Содержательные сегменты рисуются (последний — с рядом действий).
+    expect(block.querySelector('[data-message-id="a1"]')).not.toBeNull()
+    expect(block.querySelector('[data-message-id="a3"]')).not.toBeNull()
+    expect(block.querySelectorAll('.message-actions')).toHaveLength(1)
+    // Ни одна из двух границ не разделяет два видимых сегмента.
+    expect(block.querySelectorAll('[data-step-divider]')).toHaveLength(0)
   })
 
   it('заголовок агента — один на блок (у первого сегмента)', async () => {

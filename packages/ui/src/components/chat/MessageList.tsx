@@ -7,6 +7,7 @@ import { ScrollableOverlay } from '../ui/ScrollableOverlay'
 import { cn } from '@/lib/utils'
 import { isLlmFailureMessage, isVisibleMessage } from './messageVisibility'
 import { turnHasContent } from '@/lib/messageParts'
+import { hasVisibleBoundary } from '@/lib/segmentContent'
 import {
   sortMessagesByOrd,
   useChatStore,
@@ -1106,6 +1107,11 @@ export function MessageList({
       // разделители скрыты вместе с содержимым шагов (возвращаются после
       // раскрытия — `revealedServiceGroups`).
       if (!turnBlock || i === 0 || compactCollapsed) return segment
+      // Линия — только между двумя **видимыми** сегментами: пустой шаг
+      // рендерится как `null`, и разделитель висел бы в пустоте (под карточкой
+      // инструмента, без второй стороны границы). Сами сегменты рендерятся все:
+      // у последнего — ряд действий и pin.
+      if (!hasVisibleBoundary(group.messages[i - 1], msg)) return segment
       // Между шагами — тонкий разделитель, без отдельных карточек. Это
       // **отдельный пустой элемент** (сиблиг сегмента), а не обёртка сегмента:
       // так DOM хода однороден и структурное CSS-правило
