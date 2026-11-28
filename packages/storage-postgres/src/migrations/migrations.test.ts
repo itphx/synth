@@ -781,7 +781,7 @@ describe('миграция 048_project_archived_at (PROP-154 Ф1)', () => {
   it('зарегистрирована в реестре под версией 48', () => {
     const migration = MIGRATIONS.find((m) => m.version === 48);
     expect(migration).toBeDefined();
-    expect(migration!.id).toBe('048_project_archived_at');
+    expect(migration!.id).toBe(MIGRATION_048_NAME);
     expect(migration!.sql).toBe(MIGRATION_048_PROJECT_ARCHIVED_AT);
   });
 
@@ -805,7 +805,7 @@ describe('миграция 049_user_settings (PROP-154 Ф2)', () => {
   it('зарегистрирована в реестре под версией 49', () => {
     const migration = MIGRATIONS.find((m) => m.version === 49);
     expect(migration).toBeDefined();
-    expect(migration!.id).toBe('049_user_settings');
+    expect(migration!.id).toBe(MIGRATION_049_NAME);
     expect(migration!.sql).toBe(MIGRATION_049_USER_SETTINGS);
   });
 
@@ -825,7 +825,7 @@ describe('миграция 050_session_completed_at (PROP-154 Ф3)', () => {
   it('зарегистрирована в реестре под версией 50', () => {
     const migration = MIGRATIONS.find((m) => m.version === 50);
     expect(migration).toBeDefined();
-    expect(migration!.id).toBe('050_session_completed_at');
+    expect(migration!.id).toBe(MIGRATION_050_NAME);
     expect(migration!.sql).toBe(MIGRATION_050_SESSION_COMPLETED_AT);
   });
 
