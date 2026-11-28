@@ -26,7 +26,8 @@ import { useChatStore } from '@/stores/chatStore'
 import { useAgentsStore } from '@/stores/agentsStore'
 import { useI18n, useResolveI18n } from '@/lib/i18n'
 import type { MessageData, LiveToolCall, ReasoningBlockData, IntermediateTextBlockData, StreamRetry } from '@/stores/chatStore'
-import { buildPartsView, resolveLiveParts } from '@/lib/messageParts'
+import { buildSegmentContent } from '@/lib/messageParts'
+import { segmentHasBody, segmentIsVisible, segmentHasStats } from '@/lib/segmentContent'
 import { buildUsageSegments } from '@/lib/statsSegments'
 import { normalizeStopReason, stopReasonInfo, type StopSeverity } from '@/lib/stopReason'
 import { moveSessionToBackground } from '@/lib/backgroundDetach'
@@ -36,60 +37,6 @@ import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
 import { applyHistoryPage } from '@/stores/transportStore'
 import { useCallback, useMemo, useState } from 'react'
 import { Icon } from '@/components/icon/Icon'
-
-/**
- * Вызов инструмента в форме UI (имя есть — карточку рисовать можно).
- */
-type UiToolCall = NonNullable<MessageData['tool_calls']>[number] & { name: string }
-
-/**
- * Вызовы инструментов из устаревшего поля `tool_calls` сообщения.
- *
- * Форма UI — `{name, args, result, …}`. Сырой вызов провайдера
- * (`{type:'function', function:{name, arguments}}`) карточкой **не** является:
- * имени и аргументов в форме UI у него нет, а карточка вызова приходит в
- * финальном сообщении хода (с результатом) — её и рисуем. Иначе в блоке хода
- * появлялась бы пустая карточка («#0») рядом с настоящей.
- */
-function useToolCallData(toolCalls: MessageData['tool_calls']) {
-  return useMemo(() => {
-    if (!toolCalls || toolCalls.length === 0) return []
-    return toolCalls
-      .filter((tc): tc is UiToolCall => typeof tc.name === 'string' && tc.name.length > 0)
-      .map((tc) => ({
-        callId: tc.id || `tc_${Math.random().toString(36).slice(2, 8)}`,
-        name: tc.name,
-        args: tc.args ?? {},
-        status: 'done' as const,
-        result: tc.result,
-        startedAt: tc.started_at || '',
-        completedAt: tc.completed_at,
-        iteration: tc.iteration || 0,
-        parentCallId: undefined,
-      }))
-  }, [toolCalls])
-}
-
-function getReasoningBlocks(message: MessageData): ReasoningBlockData[] {
-  if (message.reasoning_blocks && message.reasoning_blocks.length > 0) {
-    return message.reasoning_blocks
-  }
-  if (message.reasoning) {
-    return message.reasoning.split('\n\n---\n\n').map((text, i) => ({ text, iteration: i }))
-  }
-  return []
-}
-
-function getIntermediateTextBlocks(message: MessageData): IntermediateTextBlockData[] {
-  if (message.intermediate_text_blocks && message.intermediate_text_blocks.length > 0) {
-    return message.intermediate_text_blocks
-  }
-  const fromMetadata = message.metadata?.intermediate_text_blocks as IntermediateTextBlockData[] | undefined
-  if (fromMetadata && fromMetadata.length > 0) {
-    return fromMetadata
-  }
-  return []
-}
 
 /**
  * ADR-150: тело конверта остановки — сырой текст провайдера.
@@ -433,12 +380,9 @@ function ChatMessageInner({
     }
     return null
   }, [message, sessionMessages])
-  const showStats =
-    isAssistant &&
-    !message.disabled &&
-    !message.hidden &&
-    message.metadata?.tool_chain !== true &&
-    !!statsSourceMessage
+  // Правило флага — общее с предикатом видимости (`lib/segmentContent`):
+  // разделитель шага и ряд статистики не должны расходиться.
+  const showStats = segmentHasStats(message, !!statsSourceMessage)
 
   /**
    * Компактные маркеры сообщения: «Шаг не отправлен модели» (`isRepaired`) и
@@ -556,9 +500,6 @@ function ChatMessageInner({
     }
   }
 
-  const toolCalls = message.tool_calls || []
-  const fallbackToolCalls = useToolCallData(toolCalls)
-  const fallbackReasoning = getReasoningBlocks(message)
   const intermediateTextMode = useUIStore((s) => s.intermediateTextDisplay)
   const isInline = intermediateTextMode !== 'bottom'
   const isLive = message.status === 'streaming'
@@ -574,26 +515,16 @@ function ChatMessageInner({
     return s.partsBySession[sessionId]?.[message.id]
   })
   /**
-   * Live-части — источник истины **во время шага**. У финального сообщения
-   * источник истины — части/контент из истории («застрявшие» части шага давали
-   * в блоке хода текст чужого шага), но пока части из истории не пришли
-   * (окно между `step.finished` и ответом `GET /messages`) live-части остаются
-   * фоллбеком — иначе текст, который пользователь уже видел, исчезал бы на
-   * миг (ADR-118 §5).
+   * Эффективный контент сегмента (ADR-118 §1/§5) — **общая** сборка с
+   * предикатом видимости (`lib/segmentContent`): части DTO + живые части шага
+   * (источник истины во время шага), фоллбеки истории до ADR-118 и
+   * промежуточные тексты шага.
    */
-  const liveParts = useMemo(() => {
-    // Нормализация вызова тула (`{name, args}`) — внутри `buildPartsView`.
-    const parts = livePartMap ? Object.values(livePartMap) : undefined
-    return resolveLiveParts(parts, { isLive, dtoParts: message.parts })
-  }, [isLive, livePartMap, message.parts])
-  const partsView = useMemo(
-    () => buildPartsView(message.parts, liveParts, {
-      content: message.content,
-      reasoningBlocks: fallbackReasoning,
-      toolCalls: fallbackToolCalls,
-    }),
-    [message.parts, liveParts, message.content, fallbackReasoning, fallbackToolCalls]
+  const segmentContent = useMemo(
+    () => buildSegmentContent(message, livePartMap),
+    [message, livePartMap],
   )
+  const partsView = segmentContent.partsView
   const liveToolCalls = partsView.toolCalls
   const reasoningBlocks = partsView.reasoning
 
@@ -606,16 +537,10 @@ function ChatMessageInner({
    * нарисованы в своих сегментах склеенного блока хода, рисовать их снова
    * нельзя (текст шага дублировался бы в блоке хода); промежуточный текст,
    * совпадающий с основным текстом сообщения, тоже не рисуется — основной
-   * текст показывается ровно один раз.
+   * текст показывается ровно один раз. Отбор — в `buildSegmentContent`
+   * (общий с предикатом видимости сегмента).
    */
-  const isLaterStep = typeof message.step_index === 'number' && message.step_index > 0
-  const intermediateTextBlocks = useMemo(() => {
-    if (isLaterStep) return []
-    const blocks = getIntermediateTextBlocks(message)
-    const main = partsView.text.trim()
-    if (!main) return blocks
-    return blocks.filter((block) => block.text.trim() !== main)
-  }, [isLaterStep, message, partsView.text])
+  const intermediateTextBlocks = segmentContent.intermediateTextBlocks
 
   /**
    * ADR-111 §detach + ADR-070 §2.6: живое сообщение несёт индикатор хода,
@@ -740,6 +665,27 @@ function ChatMessageInner({
   // ассистент может вернуть картинку/файл через тул).
   const messageParts = message.parts ?? []
   const hasAttachments = hasMediaParts(messageParts)
+
+  /**
+   * Входы предиката видимости сегмента (`lib/segmentContent`) — **те же данные,
+   * что у рендера**. Один экземпляр правила на ранний выход ниже и на
+   * разделитель шага в `MessageList`: иначе «пустой сегмент» считался бы по
+   * двум разным наборам данных (регрессия нестабильных разделителей).
+   */
+  const visibilityInput = {
+    message,
+    content: segmentContent,
+    liveParts: livePartMap,
+    hasAttachments,
+    showStats,
+    hasServiceToggle: !!onToggleService,
+    serviceKey,
+    serviceToolCount,
+    serviceReasoningCount,
+    showHeader,
+    headerProcessing,
+    showLivePlaceholder,
+  }
 
   // ADR-126 §14: reasoning / intermediate / tool-call блоки. Для assistant
   // рендерятся в пузыре напрямую, для summary/debug — внутри Notice-тела.
@@ -998,16 +944,11 @@ function ChatMessageInner({
   // токена) рисуется **только заголовком с точками** — без тела.
   // Компакт: сегмент со сводкой не должен исчезать, даже если весь его контент
   // скрыт (иначе пропала бы строка-сводка с тумблером).
-  if (
-    !displayContent &&
-    !message.reasoning &&
-    liveToolCalls.length === 0 &&
-    reasoningBlocks.length === 0 &&
-    intermediateTextBlocks.length === 0 &&
-    !hasAttachments &&
-    !showStats &&
-    !hasServiceSummary
-  ) {
+  //
+  // Условие — **общий** предикат (`lib/segmentContent`, `segmentHasBody`),
+  // которым пользуется и разделитель шага (`MessageList`): контент считается
+  // по эффективным данным рендера (части DTO + живые части шага).
+  if (!segmentHasBody(visibilityInput)) {
     // Пустой сегмент: рендерится **только шапка с точками** — когда это
     // шапка последнего блока активного хода (`headerProcessing`, точки
     // «идёт» в шапке вместо времени) либо живой плейсхолдер шага
@@ -1016,7 +957,7 @@ function ChatMessageInner({
     // окно «точек нет нигде»: пузырь ответа хода уже в ленте, контента ещё
     // нет — точки у реплики погашены (`turnAnswerPresent`), шапка ответа
     // обязана их показать.
-    if (!isAssistant || (!showLivePlaceholder && !headerProcessing) || !showHeader) return null
+    if (!segmentIsVisible(visibilityInput) || !isAssistant) return null
     return (
       <div className={containerClass} data-message-id={message.id} data-role={message.role}>
         <div className={bubbleClass} data-bubble="">

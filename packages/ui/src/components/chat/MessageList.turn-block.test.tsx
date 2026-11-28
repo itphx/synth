@@ -42,7 +42,7 @@ if (typeof Element !== 'undefined' && typeof Element.prototype.scrollTo !== 'fun
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { MessageList } from './MessageList'
-import type { MessageData } from '@/stores/chatStore'
+import { useChatStore, type LivePart, type MessageData } from '@/stores/chatStore'
 
 const noopMsg = (_msg: MessageData) => {}
 const stableToggleSelect = (_messageId: string, _shiftKey: boolean) => {}
@@ -65,6 +65,8 @@ const roots: Array<{ root: Root; container: HTMLElement }> = []
 interface RenderOpts {
   onPinTurn?: (segments: MessageData[]) => void
   onPin?: (msg: MessageData) => void
+  /** Сессия списка: нужна, чтобы читались живые части (`partsBySession`). */
+  sessionId?: string
 }
 
 async function renderList(messages: MessageData[], opts: RenderOpts = {}): Promise<HTMLElement> {
@@ -77,6 +79,7 @@ async function renderList(messages: MessageData[], opts: RenderOpts = {}): Promi
       <I18nProvider>
         <MessageList
           messages={messages}
+          sessionId={opts.sessionId}
           onCopy={noopMsg}
           onToggle={noopMsg}
           onPin={opts.onPin ?? noopMsg}
@@ -95,6 +98,8 @@ async function renderList(messages: MessageData[], opts: RenderOpts = {}): Promi
 
 beforeEach(() => {
   useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
+  // Живые части шага — состояние стора: сбрасываем, чтобы кейсы не влияли друг на друга.
+  useChatStore.setState({ partsBySession: {} })
 })
 
 afterEach(async () => {
@@ -106,6 +111,7 @@ afterEach(async () => {
     container.remove()
   }
   document.body.innerHTML = ''
+  useChatStore.setState({ partsBySession: {} })
 })
 
 /** Два assistant-шага одного хода: каждый сам по себе — «сообщение». */
@@ -133,6 +139,16 @@ function threeStepsSameTurn(): MessageData[] {
  */
 function emptyStep(id: string, ord: number, step: number): MessageData {
   return msg({ id, index: ord, ord, turn_id: 't1', step_index: step, content: '', agent_role: 'fixer' })
+}
+
+/** Живая текстовая часть шага (`partsBySession[sid][msgId]` — карта по id части). */
+function liveText(text: string): LivePart {
+  return { id: 'msg:text:0', type: 'text', text }
+}
+
+/** Живая часть вызова инструмента (карточка инструмента). */
+function liveToolUse(name: string): LivePart {
+  return { id: `call-${name}`, type: 'tool_use', text: '', data: { name, args: {}, status: 'done' } }
 }
 
 describe('MessageList: ход как один блок (ADR-118 §1)', () => {
@@ -253,6 +269,62 @@ describe('MessageList: ход как один блок (ADR-118 §1)', () => {
     const block = container.querySelector('[data-testid="turn-block"]') as HTMLElement
     expect(block).not.toBeNull()
     expect(block.querySelectorAll(':scope > [data-step-divider]')).toHaveLength(1)
+  })
+
+  /**
+   * Регрессия владельца: число линий не зависит от того, **откуда** сейчас взялся
+   * контент сегмента.
+   *
+   * Пока шаг живой, контент лежит только в живых частях (`partsBySession`), а
+   * `message.parts`/`content` из DTO пусты → предикат по полям сообщения говорил
+   * «пусто» (линии нет), а после перечитывания истории (`GET /messages`) части
+   * приходили в DTO и линии «разом» появлялись. Теперь предикат считает тот же
+   * эффективный контент, что и рендер.
+   */
+  it('стабильность: живой контент (`partsBySession`) и контент в DTO дают одно число линий', async () => {
+    // Один и тот же ход из двух содержательных шагов — но контент приходит
+    // разными путями: (а) только живые части, (б) те же части в DTO.
+    const emptySteps = (): MessageData[] => [
+      msg({ id: 'a1', index: 1, ord: 10, turn_id: 't1', step_index: 0, content: '', agent_role: 'fixer' }),
+      msg({ id: 'a2', index: 2, ord: 11, turn_id: 't1', step_index: 1, content: '', agent_role: 'fixer' }),
+    ]
+    const dtoSteps = (): MessageData[] => {
+      const steps = emptySteps()
+      steps[0]!.parts = [{ id: 'msg:text:0', type: 'text', data: { text: 'Шаг первый' } }]
+      steps[1]!.parts = [
+        { id: 'call-shell', type: 'tool_use', data: { name: 'execute_shell', args: {}, status: 'done' } },
+      ]
+      return steps
+    }
+    const dividerCount = (container: HTMLElement): number => {
+      const block = container.querySelector('[data-testid="turn-block"]') as HTMLElement | null
+      expect(block).not.toBeNull()
+      expect(block!.querySelector('[data-message-id="a1"]')).not.toBeNull()
+      expect(block!.querySelector('[data-message-id="a2"]')).not.toBeNull()
+      return block!.querySelectorAll('[data-step-divider]').length
+    }
+
+    // (а) контент только в живых частях шага — как сразу после прихода шага.
+    useChatStore.setState({
+      partsBySession: {
+        s1: {
+          a1: { 'msg:text:0': liveText('Шаг первый') },
+          a2: { 'call-shell': liveToolUse('execute_shell') },
+        },
+      },
+    })
+    const liveCount = dividerCount(await renderList(emptySteps(), { sessionId: 's1' }))
+
+    // (б) тот же контент приехал в DTO — как после `GET /messages`.
+    // `act` — чтобы сброс живых частей не обновлял уже смонтированный список вне act.
+    await act(async () => {
+      useChatStore.setState({ partsBySession: {} })
+    })
+    const dtoCount = dividerCount(await renderList(dtoSteps(), { sessionId: 's1' }))
+
+    expect(liveCount).toBe(1)
+    expect(dtoCount).toBe(1)
+    expect(liveCount).toBe(dtoCount)
   })
 
   it('пустой сегмент в середине — обе его границы без линий', async () => {

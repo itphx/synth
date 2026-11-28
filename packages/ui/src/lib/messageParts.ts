@@ -108,6 +108,67 @@ export function turnHasContent(
   return false
 }
 
+/**
+ * Вызов инструмента в форме UI (имя есть — карточку рисовать можно).
+ *
+ * Форма UI — `{name, args, result, …}`. Сырой вызов провайдера
+ * (`{type:'function', function:{name, arguments}}`) карточкой **не** является:
+ * имени и аргументов в форме UI у него нет, а карточка вызова приходит в
+ * финальном сообщении хода (с результатом) — её и рисуем.
+ */
+export type UiToolCall = NonNullable<MessageData['tool_calls']>[number] & { name: string }
+
+/**
+ * Вызовы инструментов из устаревшего поля `tool_calls` сообщения (история до
+ * ADR-118). Сырые вызовы провайдера отбрасываются — см. `UiToolCall`.
+ */
+export function legacyToolCallsOf(toolCalls: MessageData['tool_calls']): LiveToolCall[] {
+  if (!toolCalls || toolCalls.length === 0) return []
+  return toolCalls
+    .filter((tc): tc is UiToolCall => typeof tc.name === 'string' && tc.name.length > 0)
+    .map((tc) => ({
+      callId: tc.id || `tc_${Math.random().toString(36).slice(2, 8)}`,
+      name: tc.name,
+      args: tc.args ?? {},
+      status: 'done' as const,
+      result: tc.result,
+      startedAt: tc.started_at || '',
+      completedAt: tc.completed_at,
+      iteration: tc.iteration || 0,
+      parentCallId: undefined,
+    }))
+}
+
+/**
+ * Блоки рассуждений сообщения.
+ *
+ * Источник — поле `reasoning_blocks`; у истории до ADR-118 рассуждения лежат
+ * одной строкой (`reasoning`) и дробятся по разделителю `\n\n---\n\n`.
+ */
+export function reasoningBlocksOf(message: MessageData): ReasoningBlockData[] {
+  if (message.reasoning_blocks && message.reasoning_blocks.length > 0) {
+    return message.reasoning_blocks
+  }
+  if (message.reasoning) {
+    return message.reasoning.split('\n\n---\n\n').map((text, i) => ({ text, iteration: i }))
+  }
+  return []
+}
+
+/** Промежуточные тексты прошлых шагов: поле сообщения, затем `metadata`. */
+export function intermediateTextBlocksOf(message: MessageData): IntermediateTextBlockData[] {
+  if (message.intermediate_text_blocks && message.intermediate_text_blocks.length > 0) {
+    return message.intermediate_text_blocks
+  }
+  const fromMetadata = message.metadata?.intermediate_text_blocks as
+    | IntermediateTextBlockData[]
+    | undefined
+  if (fromMetadata && fromMetadata.length > 0) {
+    return fromMetadata
+  }
+  return []
+}
+
 /** Часть → «живая» форма (накопленный текст + структурные данные). */
 export function toLivePart(part: Part): LivePart {
   return {
@@ -351,4 +412,61 @@ export function buildPartsView(
   }
 
   return { text, reasoning: reasoningBlocks, toolCalls: calls, media }
+}
+
+/** Живые части шага: список, карта по id (`partsBySession`) или ничего. */
+export type LivePartsInput = LivePart[] | Record<string, LivePart> | null | undefined
+
+/** Живые части в виде списка (`partsBySession` хранит карту по id части). */
+export function livePartsList(input: LivePartsInput): LivePart[] | undefined {
+  if (!input) return undefined
+  if (Array.isArray(input)) return input.length > 0 ? input : undefined
+  const values = Object.values(input)
+  return values.length > 0 ? values : undefined
+}
+
+/**
+ * Эффективный контент сегмента шага — **то же**, что уходит в рендер
+ * `ChatMessage` (ADR-118 §1/§5).
+ *
+ * Единственная точка сборки: части из DTO + живые части шага
+ * (`partsBySession`), фоллбеки истории до ADR-118 (`content`,
+ * `reasoning_blocks`, `tool_calls`) и промежуточные тексты шага. Нужна и
+ * рендеру (тело сегмента), и предикату видимости (`lib/segmentContent`) —
+ * иначе решение «сегмент что-то рисует» считалось бы по другому набору данных,
+ * чем сам рендер (регрессия: разделители появлялись только после перечитывания
+ * истории, когда части приходили в DTO).
+ */
+export interface SegmentContent {
+  /** Представление по частям: текст, рассуждения, вызовы, медиа. */
+  partsView: PartsView
+  /**
+   * Промежуточные тексты шага: у сообщения шага `step_index > 0` их нет (тексты
+   * прошлых шагов уже нарисованы в своих сегментах), совпадающие с основным
+   * текстом не дублируются.
+   */
+  intermediateTextBlocks: IntermediateTextBlockData[]
+}
+
+/** Собрать эффективный контент сегмента (см. `SegmentContent`). */
+export function buildSegmentContent(
+  message: MessageData,
+  livePartsInput?: LivePartsInput,
+): SegmentContent {
+  const liveParts = resolveLiveParts(livePartsList(livePartsInput), {
+    isLive: message.status === 'streaming',
+    dtoParts: message.parts,
+  })
+  const partsView = buildPartsView(message.parts, liveParts, {
+    content: message.content,
+    reasoningBlocks: reasoningBlocksOf(message),
+    toolCalls: legacyToolCallsOf(message.tool_calls),
+  })
+  const isLaterStep = typeof message.step_index === 'number' && message.step_index > 0
+  const blocks = isLaterStep ? [] : intermediateTextBlocksOf(message)
+  const main = partsView.text.trim()
+  const intermediateTextBlocks = main
+    ? blocks.filter((block) => block.text.trim() !== main)
+    : blocks
+  return { partsView, intermediateTextBlocks }
 }

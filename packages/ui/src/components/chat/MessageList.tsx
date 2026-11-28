@@ -1,4 +1,4 @@
-import { Fragment, useRef, useCallback, useState, useEffect, useLayoutEffect, useMemo } from 'react'
+import { Fragment, useRef, useCallback, useState, useEffect, useLayoutEffect, useMemo, type ComponentProps } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ChatMessage, type PendingStreamStatus } from './ChatMessage'
 import { ScrollToBottomButton } from './ScrollToBottomButton'
@@ -6,8 +6,14 @@ import { TerminalFloatingButton } from './TerminalFloatingButton'
 import { ScrollableOverlay } from '../ui/ScrollableOverlay'
 import { cn } from '@/lib/utils'
 import { isLlmFailureMessage, isVisibleMessage } from './messageVisibility'
+import { hasMediaParts } from './attachments/MessageAttachments'
+import { hasMessageStats } from './MessageStats'
 import { turnHasContent } from '@/lib/messageParts'
-import { hasVisibleBoundary } from '@/lib/segmentContent'
+import {
+  hasVisibleBoundary,
+  segmentHasStats,
+  type SegmentVisibilityInput,
+} from '@/lib/segmentContent'
 import {
   sortMessagesByOrd,
   useChatStore,
@@ -446,6 +452,28 @@ export function MessageList({
     }
     return size
   })
+
+  /**
+   * Карта живых частей сессии (ADR-118 §5) — **один** селектор на список.
+   *
+   * По ней предикат видимости (`hasVisibleBoundary`) видит тот же контент шага,
+   * что и рендер (`ChatMessage` берёт части из того же `partsBySession`). Хуки
+   * внутри маппинга групп/сегментов недопустимы — читаем один раз здесь и
+   * пробрасываем вниз.
+   */
+  const livePartsByMessage = useChatStore((s) =>
+    sessionId ? s.partsBySession[sessionId] : undefined,
+  )
+
+  /**
+   * Есть ли в сессии хоть одно assistant-сообщение со статистикой — вход
+   * флага `showStats` (`segmentHasStats`). В `ChatMessage` тот же флаг считается
+   * по `messagesBySession`, т.е. по этому же списку сообщений.
+   */
+  const sessionHasStats = useMemo(
+    () => messages.some((m) => m.role === 'assistant' && hasMessageStats(m)),
+    [messages],
+  )
 
   // Служебные сообщения tool-chain (metadata.tool_chain === true) не рендерятся
   // отдельными пузырями — их визуальное представление уже в сообщениях шагов
@@ -982,12 +1010,22 @@ export function MessageList({
     lastClickedRef.current = messageId
   }, [onToggleSelect, onSelectRange])
 
-  const renderSegment = (
+  /**
+   * Данные одного сегмента: пропсы рендера + входы предиката видимости.
+   *
+   * Считаются **один раз** на сегмент и используются дважды: в `ChatMessage` и в
+   * `hasVisibleBoundary`. Это ключ к стабильности разделителей: правило «сегмент
+   * что-то рисует» (`lib/segmentContent`) не должно считаться по другому набору
+   * данных, чем рендер сегмента (раньше оно смотрело только поля сообщения из
+   * стора — и линии появлялись только после перечитывания истории, когда контент
+   * приходил в DTO, а до того жил лишь в живых частях).
+   */
+  const segmentView = (
     group: MessageGroup,
     msg: MessageData,
     first: boolean,
     opts?: { bare?: boolean; last?: boolean; expanded?: boolean },
-  ) => {
+  ): { props: ComponentProps<typeof ChatMessage>; visibility: SegmentVisibilityInput } => {
     const bare = opts?.bare === true
     const last = opts?.last === true
     // Развёрнутый ответ (панель `message-expanded-pane`): пузырь на всю ширину.
@@ -1042,67 +1080,87 @@ export function MessageList({
     // этом общие на ход (`turn_id`), поэтому у хода, разорванного уведомлением,
     // обе группы показывают суммарные числа.
     const ownsSummary = serviceActive && summaryOwnerKey === messageKeyOf(msg)
-    return (
-      <ChatMessage
-        key={msg.id ?? `${msg.role}-${msg.index}-${msg.created_at}`}
-        message={msg}
-        sessionId={sessionId}
-        onCopy={onCopy}
-        onToggle={onToggle}
-        onPin={pinHandler}
-        onDelete={onDelete}
-        onRetry={onRetry}
-        onDebug={onDebug}
-        onFork={onFork}
-        readOnly={readOnly}
-        isSubagent={isSubagent}
-        selectionMode={selectionMode}
-        isSelected={msg.id ? (selectedIds?.has(msg.id) ?? false) : false}
-        onToggleSelect={handleToggleSelect}
-        pending={pendingById.get(messageKeyOf(msg)) ?? null}
-        // Одна шапка «агент · модель · время» на визуальный блок — у первого
-        // сегмента группы.
-        showHeader={first}
-        compact={!first}
-        // ADR-118 §1: в общем блоке хода пузырь рисует контейнер группы.
-        bare={bare}
-        // …и ряд действий — только у последнего сегмента (внизу блока).
-        showActions={!bare || last}
-        // Пока ход идёт — в шапке последнего блока точки вместо времени.
-        headerProcessing={isHeaderSegment}
-        // Пустой живой сегмент (новый шаг до первого токена) — только шапка с
-        // точками; до начала контента хода индикатор живёт у реплики.
-        showLivePlaceholder={
-          msg.status === 'streaming' && (turn?.contentStarted === true || toolsRunning)
-        }
-        // Автоповтор — внизу последнего сегмента активного хода; пока контента
-        // хода нет (ошибка провайдера до первого чанка) — у последней
-        // user-реплики хода (якорь `retryById`), иначе плашка висела бы в воздухе.
-        retry={shownRetry}
-        showRetry={shownRetry != null}
-        onRetryNow={onRetryNow}
-        onCancelRetry={onCancelRetry}
-        /**
-         * ADR-118 §1: дебаг-цель хода (финальное сообщение с `debug_data`).
-         * `undefined` — цель совпадает с самим сообщением (одиночные сообщения).
-         */
-        debugTarget={group.turnId ? debugTargetByTurn.get(group.turnId) : undefined}
-        // Разворот ответа агента: ключ — группа (ход), ссылки стабильны между
-        // рендерами (см. `toggleGroupExpanded`). `expanded` — только в панели.
-        expandKey={group.key}
-        expanded={expanded}
-        onToggleExpand={toggleGroupExpanded}
-        // Компактная плотность ленты: у прошлых ходов скрываем размышления и
-        // карточки инструментов, оставляя тихую строку-сводку (раскрывается
-        // кликом). Все значения — примитивы, колбэк стабилен (memo).
-        serviceCollapsed={serviceCollapsed}
-        serviceToolCount={ownsSummary ? (serviceCounts?.tools ?? 0) : 0}
-        serviceReasoningCount={ownsSummary ? (serviceCounts?.reasoning ?? 0) : 0}
-        serviceKey={ownsSummary ? group.key : undefined}
-        serviceExpanded={serviceRevealed}
-        onToggleService={serviceActive ? toggleServiceExpanded : undefined}
-      />
-    )
+    /**
+     * Пропсы сегмента — **только вычисления без JSX**: тот же объект уходит и в
+     * `ChatMessage`, и в предикат видимости (см. `visibility` ниже).
+     */
+    const props: ComponentProps<typeof ChatMessage> = {
+      message: msg,
+      sessionId,
+      onCopy,
+      onToggle,
+      onPin: pinHandler,
+      onDelete,
+      onRetry,
+      onDebug,
+      onFork,
+      readOnly,
+      isSubagent,
+      selectionMode,
+      isSelected: msg.id ? (selectedIds?.has(msg.id) ?? false) : false,
+      onToggleSelect: handleToggleSelect,
+      pending: pendingById.get(messageKeyOf(msg)) ?? null,
+      // Одна шапка «агент · модель · время» на визуальный блок — у первого
+      // сегмента группы.
+      showHeader: first,
+      compact: !first,
+      // ADR-118 §1: в общем блоке хода пузырь рисует контейнер группы.
+      bare,
+      // …и ряд действий — только у последнего сегмента (внизу блока).
+      showActions: !bare || last,
+      // Пока ход идёт — в шапке последнего блока точки вместо времени.
+      headerProcessing: isHeaderSegment,
+      // Пустой живой сегмент (новый шаг до первого токена) — только шапка с
+      // точками; до начала контента хода индикатор живёт у реплики.
+      showLivePlaceholder:
+        msg.status === 'streaming' && (turn?.contentStarted === true || toolsRunning),
+      // Автоповтор — внизу последнего сегмента активного хода; пока контента
+      // хода нет (ошибка провайдера до первого чанка) — у последней
+      // user-реплики хода (якорь `retryById`), иначе плашка висела бы в воздухе.
+      retry: shownRetry,
+      showRetry: shownRetry != null,
+      onRetryNow,
+      onCancelRetry,
+      /**
+       * ADR-118 §1: дебаг-цель хода (финальное сообщение с `debug_data`).
+       * `undefined` — цель совпадает с самим сообщением (одиночные сообщения).
+       */
+      debugTarget: group.turnId ? debugTargetByTurn.get(group.turnId) : undefined,
+      // Разворот ответа агента: ключ — группа (ход), ссылки стабильны между
+      // рендерами (см. `toggleGroupExpanded`). `expanded` — только в панели.
+      expandKey: group.key,
+      expanded,
+      onToggleExpand: toggleGroupExpanded,
+      // Компактная плотность ленты: у прошлых ходов скрываем размышления и
+      // карточки инструментов, оставляя тихую строку-сводку (раскрывается
+      // кликом). Все значения — примитивы, колбэк стабилен (memo).
+      serviceCollapsed,
+      serviceToolCount: ownsSummary ? (serviceCounts?.tools ?? 0) : 0,
+      serviceReasoningCount: ownsSummary ? (serviceCounts?.reasoning ?? 0) : 0,
+      serviceKey: ownsSummary ? group.key : undefined,
+      serviceExpanded: serviceRevealed,
+      onToggleService: serviceActive ? toggleServiceExpanded : undefined,
+    }
+    /**
+     * Входы предиката видимости — из **тех же** значений, что ушли в рендер, плюс
+     * живые части шага (`partsBySession`): контент живого сегмента лежит только
+     * там, а флаги-контент (`showStats`, вложения, сводка) считаются теми же
+     * правилами, что в `ChatMessage`.
+     */
+    const visibility: SegmentVisibilityInput = {
+      message: msg,
+      liveParts: msg.id ? livePartsByMessage?.[msg.id] : undefined,
+      hasAttachments: hasMediaParts(msg.parts),
+      showStats: segmentHasStats(msg, sessionHasStats),
+      hasServiceToggle: props.onToggleService != null,
+      serviceKey: props.serviceKey,
+      serviceToolCount: props.serviceToolCount,
+      serviceReasoningCount: props.serviceReasoningCount,
+      showHeader: props.showHeader,
+      headerProcessing: props.headerProcessing,
+      showLivePlaceholder: props.showLivePlaceholder,
+    }
+    return { props, visibility }
   }
 
   /**
@@ -1130,12 +1188,25 @@ export function MessageList({
       !groupHasError &&
       groupHasAssistant &&
       !revealedServiceSet.has(group.key)
-    const segments = group.messages.map((msg, i) => {
-      const segment = renderSegment(group, msg, i === 0, {
+    /**
+     * Данные сегментов группы — считаются один раз: те же объекты уходят в
+     * `ChatMessage` и в проверку границы (`hasVisibleBoundary`).
+     */
+    const views = group.messages.map((msg, i) =>
+      segmentView(group, msg, i === 0, {
         bare: turnBlock,
         last: i === group.messages.length - 1,
         expanded: pane,
-      })
+      }),
+    )
+    const segments = group.messages.map((msg, i) => {
+      const view = views[i]!
+      const segment = (
+        <ChatMessage
+          key={msg.id ?? `${msg.role}-${msg.index}-${msg.created_at}`}
+          {...view.props}
+        />
+      )
       // Первый сегмент разделителя не имеет; при свёрнутой сводке компакта
       // разделители скрыты вместе с содержимым шагов (возвращаются после
       // раскрытия — `revealedServiceGroups`).
@@ -1144,16 +1215,23 @@ export function MessageList({
       // рендерится как `null`, и разделитель висел бы в пустоте (под карточкой
       // инструмента, без второй стороны границы). Сами сегменты рендерятся все:
       // у последнего — ряд действий и pin.
-      if (!hasVisibleBoundary(group.messages[i - 1], msg)) return segment
+      // Видимость считается по тем же данным, что у рендера (пропсы + живые
+      // части шага), — иначе линии зависели бы от того, пришёл контент в DTO
+      // или живёт только в `partsBySession`.
+      if (!hasVisibleBoundary(views[i - 1]!.visibility, views[i]!.visibility)) return segment
       // Между шагами — тонкий разделитель, без отдельных карточек. Это
       // **отдельный пустой элемент** (сиблиг сегмента), а не обёртка сегмента:
       // так DOM хода однороден и структурное CSS-правило
       // (`styles/index.css`) снимает нижний отступ последнего блока
-      // предыдущего сегмента одинаково на **каждой** границе (иначе у хода
-      // из 3+ сегментов зазоры внутри различались: 8px против 16px).
+      // предыдущего сегмента одинаково на **каждой** границе.
+      //
+      // Отступы симметричные и небольшие (`my-1`): у соседних строк-карточек
+      // свои одинаковые вертикальные поля (`py-1.5`), поэтому равные margin
+      // дают равные зазоры сверху и снизу от линии. Раньше был только `mt-2` —
+      // линия прилипала к следующему шагу (снизу зазор был вдвое меньше).
       return (
         <Fragment key={`divider:${msg.id ?? msg.index}`}>
-          <div data-step-divider className="mt-2 w-full border-t border-border/30" />
+          <div data-step-divider className="my-1 w-full border-t border-border/30" />
           {segment}
         </Fragment>
       )
