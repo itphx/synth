@@ -24,6 +24,23 @@ corresponding tag range.
 
 ### Added
 
+- **Session/project archive (read-only), per-user Favorites, “session completed” mark (ADR-154).**
+  New routes: `POST /api/v2/sessions/:id/{archive,unarchive,complete,pin}`,
+  `POST /api/v2/projects/:id/{archive,unarchive,favorite}`, `GET/PUT /api/v2/user-settings` (per-user
+  document: pinned sessions, favorite projects, tree sort mode; snake_case wire form, `UserSettingsRepository`
+  port for file/PG/memory). An archived session/project is **read-only**: any write →
+  `409 SESSION_ARCHIVED`/`PROJECT_ARCHIVED`, and the prefix guard allows exactly a whitelist (fork,
+  unarchive, `PATCH /:id` — project transfer only). Archiving runs a preflight: active timers/alarms, enabled
+  schedules targeting the session, unfinished background runs and live terminals → `409 ARCHIVE_BLOCKED` with
+  the list (`force:true` — ADMIN/LEAD only); archiving a project turns its bindings off (they are not
+  deleted). Lists accept `?include_archived=` (archived hidden by default), DTOs carry
+  `archived_at`/`completed_at`/`completed_by`. In the tree: Favorites as the first section (star/pin, list
+  order = display order), a collapsed Archive section at the bottom, a sort-mode button (added/alpha/updated),
+  a completed check for all clients and a composer banner with “Clear the mark” (the mark is cleared
+  automatically when a non-`completed` Todo appears). `user_settings.updated` is delivered to the user's
+  **personal** channel only. See [ADR-154](./docs/arch_decisions/adr-154-archive-favorites-completed.md) and
+  [docs/API_V2.md](./docs/API_V2.md) §5.5/§5.8/§5.47.
+
 - **Secrets: addressable references, `text`/`kv` kinds, fail-closed substitution (ADR-151/ADR-153).**
   A secret is addressed by a self-contained placeholder `⟦SYNTH_SECRET:<project>/<name>[:<key>]⟧`
   (the project part is its **id**): the reference works in child sessions and forks and survives text
@@ -60,6 +77,22 @@ corresponding tag range.
 
 ### Fixed
 
+- **Archive/Favorites/completed mark — acceptance defects (ADR-154).** An archived session could be renamed
+  and re-configured via `PATCH` carrying `project_id` (now only a project transfer is allowed; any other key →
+  `409 SESSION_ARCHIVED`); the archived-write whitelist counted path segments and depended on the mount prefix;
+  `409` was returned before the access check, so a stranger could tell “exists and archived” from “no access”
+  (order is now `404`→`403`→`409`). Favorites and sort mode were not persisted at all (the server answered
+  camelCase while the UI expected snake_case — every `PUT` wiped the lists), and `user_settings.updated` was
+  published into a channel nobody subscribed to (clients are now subscribed to their own channel in both
+  managed and standalone). `POST /sessions/:id/complete` with an empty body silently cleared the mark (now
+  `400`), and the automatic clear published a hand-made partial payload instead of a summary. The Archive
+  section did not load until expanded and showed active sessions (`include_archived` was not implemented),
+  while archived projects were duplicated in the tree. Writing tools checked the archive in 12 copies and also
+  blocked **reads** (`plan_read`/`project_log_read` on an archived project). Project archiving was non-atomic
+  (bindings were switched off before the write and the result was dropped), the projects `onError` turned any
+  error into `500`, and `POST /projects/:id/favorite` accepted an arbitrary id without a visibility check. Also
+  fixed: 10 `lint` errors (unused imports, dead code), string comparison of ISO dates in the tree sort, and
+  duplicated `session.updated` publications (consolidated into `publishSessionSummary`).
 - **Context estimate after a model switch.** `estimatePromptTokens` no longer sums the `usage` of the
   whole history (that grew quadratically and produced tens of millions of “tokens” after a model
   switch): the base is the `input + output` measurement of the last answer of the **current** model,
