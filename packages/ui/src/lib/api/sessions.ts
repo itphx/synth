@@ -182,6 +182,16 @@ export interface SessionData {
      * показывать — решение клиента (сервер ответит `409 LOCKED`).
      */
     recovery_exhausted?: boolean
+    /**
+     * Серверная метка «исход последнего хода просмотрен» (новый сервер; `null` —
+     * не просмотрено). Формат ключа — `"<outcome>|<at>"`, тот же, что у `turnKey`
+     * в `session-badge-state.ts`; модель сверяет его с текущим `last_turn` на
+     * равенство.
+     *
+     * Отсутствие поля — старый сервер: решает локальная метка
+     * (`notificationStore.ackedTurnBySession`). Поле аддитивное.
+     */
+    viewed_turn_key?: string | null
   }
   /**
    * Статус активности сессии (публичный контракт ядра): `retry` > `busy` > `idle`.
@@ -619,6 +629,25 @@ export const sessionsApi = {
     return fetchJSON<void>(`${BASE_URL}/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
     })
+  },
+
+  /**
+   * POST /sessions/:id/view — серверная метка «исход последнего хода просмотрен».
+   *
+   * Идемпотентно (повторный вызов с тем же ключом — 200 без записи). Старый
+   * сервер без эндпоинта отвечает 404 — возвращается `null`: локальная метка
+   * (`notificationStore.markSessionAcked`) остаётся быстрым предпутём и
+   * фолбэком. Сетевые ошибки/403 — тоже тихий `null`: отметка не ломает чат.
+   */
+  async markSessionViewed(sessionId: string): Promise<{ viewed_turn_key: string | null } | null> {
+    try {
+      return await fetchJSON<{ viewed_turn_key: string | null }>(
+        `${BASE_URL}/sessions/${encodeURIComponent(sessionId)}/view`,
+        { method: 'POST' },
+      )
+    } catch {
+      return null
+    }
   },
 
   async forkSession(sessionId: string, options?: { message_id?: string; message_index?: number; title?: string }): Promise<SessionData> {

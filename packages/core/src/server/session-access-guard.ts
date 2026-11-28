@@ -99,6 +99,16 @@ export interface SessionAccessGuardOptions {
    * запрос пропускается: сессия живёт на удалённой стороне, доступ проверяет она.
    */
   skipForId?: (id: string) => boolean;
+  /**
+   * Пути (полный `c.req.path`), на которых вид доступа принудительно `read`
+   * независимо от HTTP-метода.
+   *
+   * `POST /sessions/:id/view` пишет durable-метку «просмотрено», но право на неё
+   * даёт **чтение** сессии: человек, открывший чат (в т.ч. VIEWER проекта),
+   * может отметить — иначе цвет названия снимался бы только у редакторов, а
+   * инвариант «любой клиент снимает цвет у всех» требует отметки от читателя.
+   */
+  forceReadAccess?: (path: string) => boolean;
 }
 
 /**
@@ -120,7 +130,7 @@ export function createSessionAccessGuard(opts: SessionAccessGuardOptions): Middl
       return c.json({ error: { code: 'NOT_FOUND', message: opts.messages.sessionNotFound(c) } }, 404);
     }
     const userId = await opts.resolveUserId(c);
-    const access = accessKindOf(c.req.method);
+    const access = opts.forceReadAccess?.(c.req.path) ? 'read' : accessKindOf(c.req.method);
     if (await opts.isAllowed(session, c, userId, access)) {
       await next();
       return;

@@ -168,12 +168,31 @@ describe('ChatMessage: индикатор «идёт» — только в ша�
     expect(container.textContent).toContain('fixer')
   })
 
-  it('пустой живой сегмент без showLivePlaceholder не рендерится', async () => {
+  it('пустой сегмент — шапка активного хода (headerProcessing) без showLivePlaceholder: шапка с точками, без тела', async () => {
     const container = await renderChat(
-      msg({ id: 'empty-2', content: '', parts: [], status: 'streaming' }),
-      { headerProcessing: true },
+      msg({ id: 'empty-2', content: '', parts: [], status: 'streaming', agent_role: 'fixer', model: 'model-x' }),
+      { headerProcessing: true, showLivePlaceholder: false },
     )
 
-    expect(container.querySelector('[data-message-id="empty-2"]')).toBeNull()
+    // Окно «точек нет нигде» закрыто: header-сегмент активного хода рендерит
+    // шапку с точками, даже когда showLivePlaceholder ещё false (пузырь ответа
+    // уже в ленте, контента хода ещё нет).
+    const segment = container.querySelector('[data-message-id="empty-2"]') as HTMLElement
+    expect(segment).not.toBeNull()
+    expect(segment.querySelector('[data-testid="processing-indicator"]')).not.toBeNull()
+    expect(segment.querySelector('.markdown-content')).toBeNull()
+    expect(segment.querySelector('button[title="Response stats"]')).toBeNull()
+    expect(container.textContent).toContain('fixer')
+  })
+
+  it('пустой не-шапочный сегмент (headerProcessing=false, без showLivePlaceholder): null', async () => {
+    const container = await renderChat(
+      msg({ id: 'empty-3', content: '', parts: [], status: 'streaming' }),
+      { headerProcessing: false, showLivePlaceholder: false },
+    )
+
+    // Не-шапочный пустой сегмент ничего не рисует: шапку блока с точками
+    // несёт первый сегмент группы, дублировать индикатор нельзя.
+    expect(container.querySelector('[data-message-id="empty-3"]')).toBeNull()
   })
 })

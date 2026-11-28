@@ -12,9 +12,29 @@
 import { create } from 'zustand'
 import type { QuestionRecord } from '@itphx/synth-shared/types'
 
+/** Черновик набранных ответов дока вопросов (память инстанса, не персист). */
+export interface QuestionDraft {
+  /** Текущий вопрос (индекс в записи). */
+  step: number
+  /** Выбранные значения вариантов по индексу вопроса. */
+  selected: Record<number, string[]>
+  /** Текст «своего ответа» по индексу вопроса. */
+  custom: Record<number, string>
+  /** Раскрыто ли поле «свой ответ» по индексу вопроса. */
+  customOpen: Record<number, boolean>
+  /** Текущий шаг дока: ответы или итоговая проверка. */
+  phase: 'answer' | 'reviewing'
+  /** Свёрнут ли док. */
+  collapsed: boolean
+  /** Была ли попытка продолжить/отправить без ответов на все вопросы. */
+  attempted: boolean
+}
+
 interface QuestionStore {
   /** Записи вопросов по сессиям (pending — первыми, свежие первыми). */
   bySession: Record<string, QuestionRecord[]>
+  /** Черновики дока: ключ `${sessionId}:${recordId}` (только память стора). */
+  drafts: Record<string, QuestionDraft>
 
   /** Добавить запись, если её ещё нет (дедуп по `id`). */
   add: (sessionId: string, record: QuestionRecord) => void
@@ -26,6 +46,25 @@ interface QuestionStore {
   clearSession: (sessionId: string) => void
   /** Заменить весь набор записей сессии (восстановление после перезагрузки). */
   setAll: (sessionId: string, records: QuestionRecord[]) => void
+  /**
+   * Сохранить черновик дока вопросов сессии (ключ `${sessionId}:${recordId}`).
+   *
+   * Только память стора: переживает переключение вкладок и размонтирование
+   * дока (развёрнутый композер, закрытие вкладки), но не reload страницы —
+   * набранные ответы не «переезжают» в док другой сессии (ключ сессии).
+   */
+  saveDraft: (sessionId: string, recordId: string, draft: QuestionDraft) => void
+  /** Черновик дока по сессии и записи (нет — undefined). */
+  getDraft: (sessionId: string, recordId: string) => QuestionDraft | undefined
+  /** Удалить черновик (успешная отправка/отмена — ответы больше не нужны). */
+  clearDraft: (sessionId: string, recordId: string) => void
+  /** Удалить все черновики сессии (вместе с записями при очистке сессии). */
+  clearSessionDrafts: (sessionId: string) => void
+}
+
+/** Ключ черновика дока: ответы сессии A не должны попадать в док сессии B. */
+function draftKey(sessionId: string, recordId: string): string {
+  return `${sessionId}:${recordId}`
 }
 
 /** Время создания записи (0 — дата не разбирается). */
@@ -73,9 +112,11 @@ export const useQuestionStore = create<QuestionStore>()((set, get) => ({
         delete bySession[sessionId]
         return { bySession }
       })
+      get().clearDraft(sessionId, id)
       return
     }
     set((s) => ({ bySession: { ...s.bySession, [sessionId]: next } }))
+    get().clearDraft(sessionId, id)
   },
 
   clearSession: (sessionId) => {
@@ -84,10 +125,56 @@ export const useQuestionStore = create<QuestionStore>()((set, get) => ({
       delete bySession[sessionId]
       return { bySession }
     })
+    get().clearSessionDrafts(sessionId)
   },
 
   setAll: (sessionId, records) => {
     set((s) => ({ bySession: { ...s.bySession, [sessionId]: sortRecords(records) } }))
+  },
+
+  drafts: {},
+
+  saveDraft: (sessionId, recordId, draft) => {
+    if (!sessionId || !recordId) return
+    const key = draftKey(sessionId, recordId)
+    set((s) => {
+      if (s.drafts[key] === draft) return s
+      return { drafts: { ...s.drafts, [key]: draft } }
+    })
+  },
+
+  getDraft: (sessionId, recordId) => {
+    if (!sessionId || !recordId) return undefined
+    return get().drafts[draftKey(sessionId, recordId)]
+  },
+
+  clearDraft: (sessionId, recordId) => {
+    if (!sessionId || !recordId) return
+    const key = draftKey(sessionId, recordId)
+    set((s) => {
+      if (!(key in s.drafts)) return s
+      const next = { ...s.drafts }
+      delete next[key]
+      return { drafts: next }
+    })
+  },
+
+  clearSessionDrafts: (sessionId) => {
+    if (!sessionId) return
+    const prefix = `${sessionId}:`
+    set((s) => {
+      let changed = false
+      const next: Record<string, QuestionDraft> = {}
+      for (const [key, value] of Object.entries(s.drafts)) {
+        if (key.startsWith(prefix)) {
+          changed = true
+          continue
+        }
+        next[key] = value
+      }
+      if (!changed) return s
+      return { drafts: next }
+    })
   },
 }))
 

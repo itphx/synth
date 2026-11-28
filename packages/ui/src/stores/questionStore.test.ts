@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import type { QuestionRecord } from '@itphx/synth-shared/types'
-import { useQuestionStore, pendingFor } from './questionStore'
+import { useQuestionStore, pendingFor, type QuestionDraft } from './questionStore'
 
 function makeRecord(id: string, overrides: Partial<QuestionRecord> = {}): QuestionRecord {
   return {
@@ -22,7 +22,7 @@ function makeRecord(id: string, overrides: Partial<QuestionRecord> = {}): Questi
 
 describe('questionStore', () => {
   beforeEach(() => {
-    useQuestionStore.setState({ bySession: {} })
+    useQuestionStore.setState({ bySession: {}, drafts: {} })
   })
 
   it('добавляет записи вопросов в сессию', () => {
@@ -105,5 +105,196 @@ describe('questionStore', () => {
 
   it('pendingFor для сессии без вопросов — пустой список', () => {
     expect(pendingFor('unknown')).toEqual([])
+  })
+
+  it('saveDraft/getDraft пишут и читают черновик по ключу sessionId:recordId', () => {
+    const store = useQuestionStore.getState()
+    const draft: QuestionDraft = {
+      step: 2,
+      selected: { 0: ['a'], 1: ['b', 'c'] },
+      custom: { 1: 'свой ответ' },
+      customOpen: { 1: true },
+      phase: 'reviewing',
+      collapsed: true,
+      attempted: true,
+    }
+
+    store.saveDraft('s1', 'qst_1', draft)
+    expect(store.getDraft('s1', 'qst_1')).toEqual(draft)
+  })
+
+  it('saveDraft перезаписывает черновик той же записи, не трогая чужие', () => {
+    const store = useQuestionStore.getState()
+    store.saveDraft('s1', 'qst_1', {
+      step: 0,
+      selected: { 0: ['a'] },
+      custom: {},
+      customOpen: {},
+      phase: 'answer',
+      collapsed: false,
+      attempted: false,
+    })
+    store.saveDraft('s1', 'qst_2', {
+      step: 1,
+      selected: {},
+      custom: { 0: 'текст' },
+      customOpen: {},
+      phase: 'answer',
+      collapsed: false,
+      attempted: false,
+    })
+
+    store.saveDraft('s1', 'qst_1', {
+      step: 0,
+      selected: { 0: ['b'] },
+      custom: {},
+      customOpen: {},
+      phase: 'answer',
+      collapsed: false,
+      attempted: false,
+    })
+
+    expect(store.getDraft('s1', 'qst_1')?.selected).toEqual({ 0: ['b'] })
+    expect(store.getDraft('s1', 'qst_2')?.custom).toEqual({ 0: 'текст' })
+  })
+
+  it('getDraft без записи/сессии возвращает undefined', () => {
+    const store = useQuestionStore.getState()
+    store.saveDraft('s1', 'qst_1', {
+      step: 0,
+      selected: {},
+      custom: {},
+      customOpen: {},
+      phase: 'answer',
+      collapsed: false,
+      attempted: false,
+    })
+
+    expect(store.getDraft('s1', 'missing')).toBeUndefined()
+    expect(store.getDraft('missing', 'qst_1')).toBeUndefined()
+    expect(store.getDraft('', 'qst_1')).toBeUndefined()
+    expect(store.getDraft('s1', '')).toBeUndefined()
+  })
+
+  it('clearDraft убирает черновик одной записи, чужие остаются', () => {
+    const store = useQuestionStore.getState()
+    store.saveDraft('s1', 'qst_1', {
+      step: 0,
+      selected: { 0: ['a'] },
+      custom: {},
+      customOpen: {},
+      phase: 'answer',
+      collapsed: false,
+      attempted: false,
+    })
+    store.saveDraft('s1', 'qst_2', {
+      step: 0,
+      selected: {},
+      custom: {},
+      customOpen: {},
+      phase: 'answer',
+      collapsed: false,
+      attempted: false,
+    })
+
+    store.clearDraft('s1', 'qst_1')
+
+    expect(store.getDraft('s1', 'qst_1')).toBeUndefined()
+    expect(store.getDraft('s1', 'qst_2')).toEqual(
+      expect.objectContaining({ step: 0 }),
+    )
+    // Повторный вызов — без ошибки и без побочных эффектов.
+    store.clearDraft('s1', 'qst_1')
+    expect(store.getDraft('s1', 'qst_2')).toEqual(
+      expect.objectContaining({ step: 0 }),
+    )
+  })
+
+  it('clearSessionDrafts чистит черновики сессии, чужие сессии не трогает', () => {
+    const store = useQuestionStore.getState()
+    store.saveDraft('s1', 'qst_1', {
+      step: 0,
+      selected: { 0: ['a'] },
+      custom: {},
+      customOpen: {},
+      phase: 'answer',
+      collapsed: false,
+      attempted: false,
+    })
+    store.saveDraft('s1', 'qst_2', {
+      step: 1,
+      selected: {},
+      custom: {},
+      customOpen: {},
+      phase: 'answer',
+      collapsed: false,
+      attempted: false,
+    })
+    store.saveDraft('s2', 'qst_1', {
+      step: 2,
+      selected: {},
+      custom: {},
+      customOpen: {},
+      phase: 'reviewing',
+      collapsed: false,
+      attempted: false,
+    })
+
+    store.clearSessionDrafts('s1')
+
+    expect(store.getDraft('s1', 'qst_1')).toBeUndefined()
+    expect(store.getDraft('s1', 'qst_2')).toBeUndefined()
+    expect(store.getDraft('s2', 'qst_1')).toEqual(
+      expect.objectContaining({ step: 2 }),
+    )
+    // Пустая сессия — без ошибок.
+    store.clearSessionDrafts('missing')
+  })
+
+  it('clearSession убирает и записи, и черновики сессии', () => {
+    const store = useQuestionStore.getState()
+    store.add('s1', makeRecord('q1'))
+    store.saveDraft('s1', 'q1', {
+      step: 0,
+      selected: { 0: ['a'] },
+      custom: {},
+      customOpen: {},
+      phase: 'answer',
+      collapsed: false,
+      attempted: false,
+    })
+    store.saveDraft('s2', 'q1', {
+      step: 0,
+      selected: {},
+      custom: {},
+      customOpen: {},
+      phase: 'answer',
+      collapsed: false,
+      attempted: false,
+    })
+
+    store.clearSession('s1')
+
+    expect(store.bySession['s1']).toBeUndefined()
+    expect(store.getDraft('s1', 'q1')).toBeUndefined()
+    expect(store.getDraft('s2', 'q1')).toEqual(expect.objectContaining({ step: 0 }))
+  })
+
+  it('remove записи снимает и её черновик', () => {
+    const store = useQuestionStore.getState()
+    store.add('s1', makeRecord('q1'))
+    store.saveDraft('s1', 'q1', {
+      step: 0,
+      selected: { 0: ['a'] },
+      custom: {},
+      customOpen: {},
+      phase: 'answer',
+      collapsed: false,
+      attempted: false,
+    })
+
+    store.remove('s1', 'q1')
+
+    expect(store.getDraft('s1', 'q1')).toBeUndefined()
   })
 })

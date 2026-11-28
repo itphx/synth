@@ -461,6 +461,12 @@ export function ChatTab({ tab }: ChatTabProps) {
    */
   useEffect(() => {
     if (activeCenterTabId !== `chat-${sessionId}`) return
+    // Серверная метка «просмотрено» (новый сервер): любой клиент, открывший
+    // чат, снимает цвет названия у ВСЕХ клиентов (локальная метка — быстрый
+    // предпуть и фолбэк для старого сервера без эндпоинта; 404/ошибка —
+    // тихий null, чат не ломается). Ключ исхода сервер считает сам из
+    // `status.lastTurn` — повторный вызов идемпотентен.
+    void synthApi.markSessionViewed(sessionId)
     // Исхода нет (ход ещё ни разу не завершался) — отмечать нечего.
     if (currentTurnKey === null) return
     useNotificationStore.getState().markSessionAcked(sessionId, currentTurnKey)

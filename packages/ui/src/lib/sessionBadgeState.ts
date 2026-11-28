@@ -87,6 +87,18 @@ export interface SessionBadgeInput {
    * нужен. `null`/`undefined` — не просмотрено.
    */
   ackedTurnKey?: string | null
+  /**
+   * Серверная метка «просмотрено» (`session.status.viewed_turn_key`, пишет
+   * `POST /sessions/:id/view`).
+   *
+   * Приоритет ВЫШЕ локальной `ackedTurnKey`: совпала с ключом текущего исхода —
+   * исход просмотрен на ЛЮБОМ устройстве (человек открыл чат на другом
+   * устройстве/в другом браузере — цвет названия снимается у всех клиентов).
+   * `null`/отсутствие — сервер метку не хранит (старый сервер): решает
+   * локальная метка. Ключ есть, но не совпал (метка про старый исход) —
+   * решает локальная метка (это устройство могло видеть текущий исход).
+   */
+  serverViewedTurnKey?: string | null
 }
 
 /** Результат модели: что рисовать и как подписать для скринридера. */
@@ -157,8 +169,29 @@ export function turnKey(
  * (ключа нет) считаем просмотренным: красить по нечитаемым данным хуже, чем
  * не красить вовсе.
  */
-function isUnacked(ackedTurnKey: string | null | undefined, currentTurnKey: string | null): boolean {
+/**
+ * Не просмотрен ли исход последнего хода.
+ *
+ * Серверная метка (`serverViewedTurnKey`, пишет `POST /sessions/:id/view`) —
+ * авторитет: совпала с ключом текущего исхода → исход просмотрен на любом
+ * устройстве, локальная метка не нужна (приоритет выше локальной — инвариант
+ * «любой клиент снимает цвет у всех»).
+ *
+ * Иначе (серверной метки нет — старый сервер; ключ не совпал — метка про
+ * другой исход) решает локальная метка `ackedTurnKey` (фолбэк и быстрый
+ * предпуть: снимается сразу, не дожидаясь ответа сервера/события).
+ *
+ * Нет метки/ключ другой (новый ход) — не просмотрено. Нечитаемый исход
+ * (ключа нет) считаем просмотренным: красить по нечитаемым данным хуже, чем
+ * не красить вовсе.
+ */
+function isUnacked(
+  serverViewedTurnKey: string | null | undefined,
+  ackedTurnKey: string | null | undefined,
+  currentTurnKey: string | null,
+): boolean {
   if (currentTurnKey === null) return false
+  if (serverViewedTurnKey === currentTurnKey) return false
   return ackedTurnKey !== currentTurnKey
 }
 
@@ -208,7 +241,7 @@ function isUnacked(ackedTurnKey: string | null | undefined, currentTurnKey: stri
  * работы ребёнка виден в отчёте родителя (его `last_turn`).
  */
 export function sessionBadgeState(input: SessionBadgeInput): SessionBadgeState {
-  const { session, live, ackedTurnKey } = input
+  const { session, live, ackedTurnKey, serverViewedTurnKey } = input
   // `status` у сессии из стора может отсутствовать, хотя тип DTO его требует:
   // `session.created` из пайплайна публикует частичный payload (`id`/`owner_id`/
   // `user_id`/`project_id`/`name`) и `transportStore` кладёт его в список как
@@ -256,7 +289,7 @@ export function sessionBadgeState(input: SessionBadgeInput): SessionBadgeState {
   // 4. Критическая ошибка последнего хода: durable-запись есть, она ещё не
   //    просмотрена и работа не идёт. Точки нет — это не «что-то происходит», а
   //    «требуется вмешательство».
-  if (lastTurn?.outcome === 'error' && isUnacked(ackedTurnKey, currentTurnKey) && !turnRunning) {
+  if (lastTurn?.outcome === 'error' && isUnacked(serverViewedTurnKey, ackedTurnKey, currentTurnKey) && !turnRunning) {
     return { labelTone: 'error', dot: null, ariaKey: ARIA.executionFailed }
   }
 
@@ -283,7 +316,7 @@ export function sessionBadgeState(input: SessionBadgeInput): SessionBadgeState {
     live.approvalRequests === 0 &&
     !live.hasOpenQuestion &&
     !hasOpenTodo(session.todos) &&
-    isUnacked(ackedTurnKey, currentTurnKey)
+    isUnacked(serverViewedTurnKey, ackedTurnKey, currentTurnKey)
   ) {
     return { labelTone: 'success', dot: null, ariaKey: ARIA.workCompleted }
   }
@@ -300,7 +333,7 @@ export function sessionBadgeState(input: SessionBadgeInput): SessionBadgeState {
   //    `pending`-точка информативнее.
   if (
     lastTurn !== null &&
-    isUnacked(ackedTurnKey, currentTurnKey) &&
+    isUnacked(serverViewedTurnKey, ackedTurnKey, currentTurnKey) &&
     !session.parent_id &&
     !status.queue_stopped &&
     live.queuePending === 0 &&

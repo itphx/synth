@@ -44,11 +44,13 @@ function state(
   session: BadgeSession,
   live: BadgeLive = makeLive(),
   ackedTurnKey?: string | null,
+  serverViewedTurnKey?: string | null,
 ): SessionBadgeState {
   return sessionBadgeState({
     session,
     live,
     ...(ackedTurnKey !== undefined ? { ackedTurnKey } : {}),
+    ...(serverViewedTurnKey !== undefined ? { serverViewedTurnKey } : {}),
   })
 }
 
@@ -542,6 +544,92 @@ describe('sessionBadgeState: очередь и текущая работа', () 
       labelTone: 'neutral',
       dot: 'busy-live',
       ariaKey: 'leftPanel.streaming',
+    })
+  })
+})
+
+
+describe('sessionBadgeState: серверная метка «просмотрено» (viewed_turn_key)', () => {
+  const errorSession = () =>
+    makeSession({ status: { blocked: null, last_turn: { outcome: 'error', at: TURN_AT } } })
+  const stoppedSession = () =>
+    makeSession({ status: { blocked: null, last_turn: { outcome: 'stopped', at: TURN_AT } } })
+  const completedSession = () =>
+    makeSession({ status: { blocked: null, last_turn: { outcome: 'completed', at: TURN_AT } } })
+  const currentKey = turnKey({ outcome: 'error', at: TURN_AT })
+
+  it('совпавший серверный ключ снимает красный (правило 4 не красит)', () => {
+    expect(state(errorSession(), makeLive(), undefined, currentKey)).toEqual({
+      labelTone: 'neutral',
+      dot: null,
+      ariaKey: '',
+    })
+  })
+
+  it('приоритет серверной метки выше локальной: локальной нет, серверная совпала — не красит', () => {
+    expect(state(errorSession(), makeLive(), null, currentKey)).toEqual({
+      labelTone: 'neutral',
+      dot: null,
+      ariaKey: '',
+    })
+  })
+
+  it('другой серверный ключ (метка про старый исход) — красный остаётся', () => {
+    expect(
+      state(errorSession(), makeLive(), undefined, turnKey({ outcome: 'error', at: '2025-12-31T23:59:00.000Z' })).labelTone,
+    ).toBe('error')
+  })
+
+  it('другой серверный ключ + локальная метка совпала с текущим — локальная снимает цвет', () => {
+    expect(state(errorSession(), makeLive(), currentKey, turnKey({ outcome: 'error', at: '2025-12-31T23:59:00.000Z' }))).toEqual({
+      labelTone: 'neutral',
+      dot: null,
+      ariaKey: '',
+    })
+  })
+
+  it('серверное поле null (новый сервер, метки нет) — решает локальная метка', () => {
+    expect(state(stoppedSession(), makeLive(), turnKey({ outcome: 'stopped', at: TURN_AT }), null)).toEqual({
+      labelTone: 'neutral',
+      dot: null,
+      ariaKey: '',
+    })
+  })
+
+  it('серверное поле отсутствует (старый сервер) — локальная метка снимает жёлтый', () => {
+    expect(state(stoppedSession(), makeLive(), turnKey({ outcome: 'stopped', at: TURN_AT }))).toEqual({
+      labelTone: 'neutral',
+      dot: null,
+      ariaKey: '',
+    })
+  })
+
+  it('серверное поле отсутствует, локальной метки нет — жёлтый остаётся', () => {
+    expect(state(stoppedSession()).labelTone).toBe('warning')
+  })
+
+  it('совпавший серверный ключ снимает зелёный (правило 6 не красит)', () => {
+    expect(state(completedSession(), makeLive(), undefined, turnKey({ outcome: 'completed', at: TURN_AT }))).toEqual({
+      labelTone: 'neutral',
+      dot: null,
+      ariaKey: '',
+    })
+  })
+
+  it('совпавший серверный ключ снимает жёлтый (правило 7 не красит)', () => {
+    expect(state(stoppedSession(), makeLive(), undefined, turnKey({ outcome: 'stopped', at: TURN_AT }))).toEqual({
+      labelTone: 'neutral',
+      dot: null,
+      ariaKey: '',
+    })
+  })
+
+  it('нет исхода (last_turn null) — серверный ключ не красит и не ломает', () => {
+    const session = makeSession({ status: { blocked: null, last_turn: null } })
+    expect(state(session, makeLive(), undefined, 'completed|2026-01-01T00:00:00.000Z')).toEqual({
+      labelTone: 'neutral',
+      dot: null,
+      ariaKey: '',
     })
   })
 })

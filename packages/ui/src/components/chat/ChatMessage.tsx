@@ -1008,7 +1008,15 @@ function ChatMessageInner({
     !showStats &&
     !hasServiceSummary
   ) {
-    if (!isAssistant || !showLivePlaceholder || !showHeader) return null
+    // Пустой сегмент: рендерится **только шапка с точками** — когда это
+    // шапка последнего блока активного хода (`headerProcessing`, точки
+    // «идёт» в шапке вместо времени) либо живой плейсхолдер шага
+    // (`showLivePlaceholder`). Не-шапочный пустой сегмент — `null` (шапку
+    // блока уже несёт первый сегмент, дублировать точки нельзя). Закрывает
+    // окно «точек нет нигде»: пузырь ответа хода уже в ленте, контента ещё
+    // нет — точки у реплики погашены (`turnAnswerPresent`), шапка ответа
+    // обязана их показать.
+    if (!isAssistant || (!showLivePlaceholder && !headerProcessing) || !showHeader) return null
     return (
       <div className={containerClass} data-message-id={message.id} data-role={message.role}>
         <div className={bubbleClass} data-bubble="">

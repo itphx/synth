@@ -59,6 +59,11 @@ vi.mock('@/lib/api/synthApi', async (importOriginal) => {
       getAgents: vi.fn(),
       getSession: vi.fn(),
       deleteMessage: vi.fn(),
+      // Серверная метка «просмотрено» (новый сервер). 404/ошибка — тихий null:
+      // локальная метка остаётся предпутём и фолбэком, чат не ломается.
+      // Значение проставляется в beforeEach (фабрика мок-модуля хоистится —
+      // верхнеуровневые переменные в ней недоступны).
+      markSessionViewed: vi.fn(),
     },
   }
 })
@@ -161,6 +166,9 @@ beforeEach(() => {
   // Детальный ответ сессии заменяет запись в сторе — держим тот же исход.
   vi.mocked(synthApi.getSession).mockImplementation(async () => sessionData(TURN_AT) as never)
   vi.mocked(synthApi.deleteMessage).mockResolvedValue({ success: true } as never)
+  vi.mocked(synthApi.markSessionViewed).mockResolvedValue(
+    { viewed_turn_key: turnKey({ outcome: 'completed', at: TURN_AT }) } as never,
+  )
 })
 
 afterEach(async () => {
@@ -208,6 +216,50 @@ describe('ChatTab — метка «просмотрено»', () => {
     await mount()
 
     expect(useNotificationStore.getState().getAckedTurnKey(SESSION)).toBeUndefined()
+  })
+
+  it('активная вкладка вызывает серверную метку markSessionViewed (fire-and-forget)', async () => {
+    useUIStore.setState({ activeCenterTabId: 'chat-s1' })
+    await mount()
+
+    expect(vi.mocked(synthApi.markSessionViewed)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(synthApi.markSessionViewed)).toHaveBeenCalledWith(SESSION)
+  })
+
+  it('неактивная вкладка серверную метку не вызывает', async () => {
+    useUIStore.setState({ activeCenterTabId: 'chat-other' })
+    await mount()
+
+    expect(vi.mocked(synthApi.markSessionViewed)).not.toHaveBeenCalled()
+  })
+
+  it('смена исхода при активной вкладке — серверная метка вызывается снова (идемпотентно)', async () => {
+    useUIStore.setState({ activeCenterTabId: 'chat-s1' })
+    await mount()
+    expect(vi.mocked(synthApi.markSessionViewed)).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      setStoredTurn(NEXT_TURN_AT)
+    })
+    await flush()
+
+    expect(vi.mocked(synthApi.markSessionViewed)).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(synthApi.markSessionViewed)).toHaveBeenLastCalledWith(SESSION)
+  })
+
+  it('404 от markSessionViewed не ломает чат и не мешает локальной метке', async () => {
+    vi.mocked(synthApi.markSessionViewed).mockRejectedValueOnce(new Error('404'))
+    useUIStore.setState({ activeCenterTabId: 'chat-s1' })
+
+    await mount()
+
+    await flush()
+    expect(useNotificationStore.getState().getAckedTurnKey(SESSION)).toBe(
+      turnKey({ outcome: 'completed', at: TURN_AT }),
+    )
+    // Отметка «не ломает чат» = рендер прошёл, ошибка проглочена (reject в
+    // fire-and-forget `void` не роняет эффект).
+    expect(vi.mocked(synthApi.markSessionViewed)).toHaveBeenCalledWith(SESSION)
   })
 
   it('исхода нет (ход ни разу не завершался) — метки нет', async () => {

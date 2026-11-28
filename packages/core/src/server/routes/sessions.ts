@@ -51,6 +51,9 @@ import { MEMORY_NAMESPACE } from '../../engine/plugins/memory-namespace.js';
 // Семантика «Стоп» (`POST /:id/abort`) — единая реализация: тот же путь
 // использует инстансный тул `synth_session_stop` (ADR-092).
 import { abortSessionTurn } from '../../sessions/turn-abort.js';
+// Ключ исхода последнего хода для серверной метки «просмотрено» (тот же формат,
+// что у клиентского `turnKey` в `session-badge-state.ts`).
+import { lastTurnKeyOf } from '../../engine/orchestrator/last-turn.js';
 // ADR-118 §4 / ADR-148 этап 2: нарезка страницы истории — доменный помощник
 // (`sessions/message-page.ts`), общий с фоллбеком `SessionManager.getMessagesPage`.
 import { selectMessagePage } from '../../sessions/message-page.js';
@@ -1487,6 +1490,10 @@ export function createSessionRoutes(
     },
     messages: { sessionNotFound: messages.sessionNotFound, forbidden: messages.forbidden },
     skipForId: (id) => hasRemoteGetter && isRemoteRef(id),
+    // `POST /sessions/:id/view` пишет durable-метку «просмотрено», но право на
+    // неё — чтение сессии (человек, открывший чат, отмечает; в т.ч. VIEWER
+    // проекта): guard иначе дал бы write по HTTP-методу и 403 у читателя.
+    forceReadAccess: (path) => /\/view\/?$/.test(path),
   });
   if (opts.registerAccessGuard !== false) {
     app.use('/:id', auth.requireAuth);
@@ -4253,7 +4260,7 @@ export function createSessionRoutes(
     // **человеку**, а не агенту. Оно попадает в историю сразу, публикует
     // `message.delivered` (ADR-118) и `message.mentioned` (ADR-126 §2 п. 7),
     // но **не** ставится в очередь, **не** попадает в `steerInbox` и **не**
-    // запускает ход (ADR-126 §2 п. 5).
+    // запускает ход.
     const userMessageId = content ? generateStreamId() : acceptedMessageId;
 
     const persistUserDirected = async (): Promise<void> => {
@@ -4672,6 +4679,58 @@ export function createSessionRoutes(
       queue_stopped: result?.queueStopped ?? false,
       pending: result?.pending ?? 0,
     });
+  });
+
+  // POST /api/v2/sessions/:id/view — серверная метка «исход последнего хода
+  // просмотрен» (ADR-118 §1).
+  //
+  // Зачем: цвет названия сессии (жёлтый `warning` = «активность прекратилась,
+  // исход не просмотрен», зелёный `success` = «работы завершены») снимается
+  // меткой «просмотрено». Локальная метка (`ackedTurnKey` в notificationStore)
+  // живёт per-browser — на другом устройстве/в другом браузере цвет не снимался.
+  // Серверная метка (`status.viewedTurnKey`, durable, пишется точечной мутацией
+  // меты как `lastTurn`) делает «просмотрено» видимым у ВСЕХ клиентов: событие
+  // `session.updated` со сводкой разносит поле до дерева без перезагрузки.
+  //
+  // Идемпотентно: ключ текущего исхода уже равен `status.viewedTurnKey` — 200
+  // без записи и события. Исхода нет (ход ни разу не завершался) — 200
+  // `{viewed_turn_key: null}`, отмечать нечего. Сессии нет — 404, нет доступа —
+  // 403 (граничный prefix-guard; вид доступа принудительно `read` — см.
+  // `forceReadAccess` в `session-access-guard.ts`).
+  //
+  // Старый сервер без эндпоинта отвечает 404 — клиент трактует как «метка не
+  // записана» (локальная метка остаётся быстрым предпутём и фолбэком).
+  app.post('/:id/view', auth.requireAuth, scoped('sessions:read'), async (c) => {
+    const id = c.req.param('id');
+    // Гибрид: у удалённой сессии локальной записи нет (метка живёт на
+    // удалённой стороне). 404 — клиент no-op, локальная метка работает.
+    if (hasRemoteGetter && isRemoteRef(id)) {
+      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
+    }
+    const session = await sessionManager.getSessionMeta(id);
+    if (!session) {
+      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
+    }
+    const viewedTurnKey = lastTurnKeyOf(session.status.lastTurn);
+    // Исхода нет — отмечать нечего (и ключа для сравнения нет).
+    if (viewedTurnKey === null) {
+      return c.json({ viewed_turn_key: null });
+    }
+    if (session.status.viewedTurnKey === viewedTurnKey) {
+      // Уже отмечено: ни записи, ни события (идемпотентность).
+      return c.json({ viewed_turn_key: viewedTurnKey });
+    }
+    const result = await sessionManager.mutateMeta(id, (meta) => {
+      meta.status.viewedTurnKey = viewedTurnKey;
+    }, { touchUpdatedAt: false });
+    if (!result.found) {
+      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
+    }
+    const fresh = await sessionManager.getSessionMeta(id);
+    if (fresh) {
+      eventBus.publish(fresh.id, 'session.updated', serializeSession(fresh, SUMMARY_SERIALIZE_OPTS));
+    }
+    return c.json({ viewed_turn_key: viewedTurnKey });
   });
 
   // POST /api/v2/sessions/:id/permissions/:approvalId — ответ на запрос

@@ -105,11 +105,32 @@ function withPendingApprovals(prev: SessionData | undefined, next: SessionData):
   return { ...next, pending_approvals: prev.pending_approvals }
 }
 
+/**
+ * Серверная метка «исход просмотрен» (`status.viewed_turn_key`) проходит через
+ * merge/upsert: DTO с полем (новый сервер) заменяет значение; DTO без поля
+ * (старый сервер, частичный payload `session.created`) НЕ затирает ранее
+ * пришедшую метку — иначе событие без поля стирает её, и цвет названия
+ * возвращается до следующего открытия чата.
+ *
+ * `null` — значимое значение (сервер явно сказал «не просмотрено»): его
+ * сохраняем. `status` целиком отсутствует (частичный payload) — `viewed_turn_key`
+ * не трогаем, остальное не меняем (поля `status` не перезаписываем).
+ */
+function withViewedTurnKey(prev: SessionData | undefined, next: SessionData): SessionData {
+  const prevKey = prev?.status?.viewed_turn_key
+  if (prevKey === undefined) return next
+  if (next.status?.viewed_turn_key !== undefined) return next
+  // Поле не пришло (старый сервер / частичный payload без `status`) — сохраняем
+  // прежнюю серверную метку: иначе событие без поля стирает её, и цвет названия
+  // возвращается до следующего открытия чата.
+  return { ...next, status: { ...(next.status ?? {}), viewed_turn_key: prevKey } }
+}
+
 /** Обновить запись сессии в сторе по ответу сервера. */
 function applySession(sessionId: string, updated: SessionData): void {
   useSessionsStore.setState((s) => ({
     sessions: s.sessions.map((sess) =>
-      sess.id === sessionId ? withPendingApprovals(sess, updated) : sess,
+      sess.id === sessionId ? withViewedTurnKey(sess, withPendingApprovals(sess, updated)) : sess,
     ),
   }))
 }
@@ -139,7 +160,7 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
         // счётчики ожиданий сохраняем: отсутствие поля не значит «ожиданий нет».
         const prevById = new Map(s.sessions.map((sess) => [sess.id, sess]))
         const incoming = (page.sessions ?? []).map((sess) =>
-          withPendingApprovals(prevById.get(sess.id), sess),
+          withViewedTurnKey(prevById.get(sess.id), withPendingApprovals(prevById.get(sess.id), sess)),
         )
         if (!remoteOffline) {
           return {
@@ -261,7 +282,7 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
       if (!isTransportConnected()) {
         set((s) => ({
           sessions: s.sessions.map((sess) =>
-            sess.id === sessionId ? withPendingApprovals(sess, updated) : sess,
+            sess.id === sessionId ? withViewedTurnKey(sess, withPendingApprovals(sess, updated)) : sess,
           ),
         }))
       }
@@ -302,7 +323,7 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
       const updated = await synthApi.updateSession(sessionId, meta)
       set((s) => ({
         sessions: s.sessions.map((sess) =>
-          sess.id === sessionId ? withPendingApprovals(sess, { ...sess, ...updated }) : sess,
+          sess.id === sessionId ? withViewedTurnKey(sess, withPendingApprovals(sess, { ...sess, ...updated })) : sess,
         ),
       }))
       return updated
@@ -351,7 +372,7 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
       const updated = await synthApi.patchSessionMode(sessionId, mode)
       set((s) => ({
         sessions: s.sessions.map((sess) =>
-          sess.id === sessionId ? withPendingApprovals(sess, updated) : sess,
+          sess.id === sessionId ? withViewedTurnKey(sess, withPendingApprovals(sess, updated)) : sess,
         ),
       }))
       return updated
@@ -373,7 +394,7 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
       if (!exists) return { sessions: [session, ...s.sessions] }
       return {
         sessions: s.sessions.map((ses) =>
-          ses.id === session.id ? withPendingApprovals(ses, session) : ses,
+          ses.id === session.id ? withViewedTurnKey(ses, withPendingApprovals(ses, session)) : ses,
         ),
       }
     }),

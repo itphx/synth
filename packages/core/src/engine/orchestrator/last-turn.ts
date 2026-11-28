@@ -54,6 +54,30 @@ export interface LastTurnOutcome {
 }
 
 /**
+ * Ключ исхода последнего хода — «идентичность записи» для серверной метки
+ * «просмотрено» (`status.viewedTurnKey`).
+ *
+ * Тот же формат, что у клиентского `turnKey`
+ * (`packages/ui/src/lib/session-badge-state.ts`): `"<outcome>|<at>"`. Сервер
+ * (пишет `status.viewedTurnKey` в `POST /sessions/:id/view`) и клиент (сверяет
+ * `status.viewed_turn_key` с текущим исходом) сравнивают ключи на равенство —
+ * расхождение форматов сломало бы снятие цвета названия у всех клиентов.
+ *
+ * `null` — исхода нет (legacy-сессия / ход ни разу не завершался): отмечать
+ * нечего, красить нечего.
+ */
+export function lastTurnKeyOf(lastTurn: SessionLastTurn | null | undefined): string | null {
+  if (!lastTurn) return null;
+  // `outcome` может отсутствовать/быть пустым (legacy-запись) — ключ нечитаем,
+  // отмечать нечего. `at` может отсутствовать (бэкенд старше поля) — тогда ключ
+  // уникален только по исходу: следующий ход с тем же `outcome` без `at` ключ не сменит.
+  const outcome = typeof lastTurn.outcome === 'string' ? lastTurn.outcome : '';
+  if (outcome === '') return null;
+  const at = typeof lastTurn.at === 'string' ? lastTurn.at : '';
+  return `${outcome}|${at}`;
+}
+
+/**
  * Терминальный статус сообщения хода → исход хода.
  *
  * Соответствие статусов (`AssistantMessageStatus`, ADR-070 §2.6):

@@ -3358,3 +3358,146 @@ describe('очистка истории и откат контекста — т�
     expect(published).toEqual([]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// POST /api/v2/sessions/:id/view — серверная метка «исход просмотрен»
+// ---------------------------------------------------------------------------
+
+describe('POST /api/v2/sessions/:id/view — серверная метка «просмотрено»', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-session-view-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  const TURN_AT = '2026-01-02T03:04:05.000Z';
+  const TURN_KEY = `error|${TURN_AT}`;
+
+  /** Сессия с исходом последнего хода (durable `status.lastTurn`). */
+  async function sessionWithTurn(
+    sessionManager: SessionManager,
+    userId: string,
+    outcome: 'completed' | 'error' = 'error',
+    at: string = TURN_AT,
+  ): Promise<string> {
+    const session = await sessionManager.createSession({ title: 'S', userId });
+    await sessionManager.mutateMeta(session.id, (meta) => {
+      meta.status.lastTurn = { outcome, at };
+    });
+    return session.id;
+  }
+
+  it('пишет viewedTurnKey из status.lastTurn и публикует session.updated', async () => {
+    const { app, sessionManager, eventBus } = createTestApp(tmpDir);
+    const sessionId = await sessionWithTurn(sessionManager, 'local');
+    const published: Array<Record<string, unknown>> = [];
+    eventBus.subscribe(sessionId, (e) => {
+      if (e.type === 'session.updated') published.push(e.data as Record<string, unknown>);
+    });
+
+    const res = await app.request(`/api/v2/sessions/${sessionId}/view`, { method: 'POST' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ viewed_turn_key: TURN_KEY });
+
+    const meta = await sessionManager.getSessionMeta(sessionId);
+    expect(meta?.status.viewedTurnKey).toBe(TURN_KEY);
+    // Событие со сводкой (без истории) — поле доезжает до дерева у всех клиентов.
+    expect(published).toHaveLength(1);
+    const status = (published[0]!.status ?? {}) as Record<string, unknown>;
+    expect(status.viewed_turn_key).toBe(TURN_KEY);
+    expect((published[0]!.messages as unknown) ?? undefined).toBeUndefined();
+  });
+
+  it('идемпотентно: ключ уже совпадает — 200 без записи и без события', async () => {
+    const { app, sessionManager, eventBus } = createTestApp(tmpDir);
+    const sessionId = await sessionWithTurn(sessionManager, 'local');
+    await sessionManager.mutateMeta(sessionId, (meta) => {
+      meta.status.viewedTurnKey = TURN_KEY;
+    });
+    const published: string[] = [];
+    eventBus.subscribe(sessionId, (e) => {
+      if (e.type === 'session.updated') published.push(e.type);
+    });
+
+    const res = await app.request(`/api/v2/sessions/${sessionId}/view`, { method: 'POST' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ viewed_turn_key: TURN_KEY });
+    // Ни повторной записи, ни события: метка не «дёргает» подписчиков.
+    expect(published).toEqual([]);
+    const meta = await sessionManager.getSessionMeta(sessionId);
+    expect(meta?.status.viewedTurnKey).toBe(TURN_KEY);
+  });
+
+  it('новый исход после метки — ключ перезаписывается и событие публикуется', async () => {
+    const { app, sessionManager, eventBus } = createTestApp(tmpDir);
+    const sessionId = await sessionWithTurn(sessionManager, 'local', 'completed', TURN_AT);
+    await sessionManager.mutateMeta(sessionId, (meta) => {
+      meta.status.viewedTurnKey = `completed|${TURN_AT}`;
+    });
+    // Ход завершился новым исходом (ключ сменился).
+    const NEXT_AT = '2026-01-03T09:00:00.000Z';
+    await sessionManager.mutateMeta(sessionId, (meta) => {
+      meta.status.lastTurn = { outcome: 'error', at: NEXT_AT };
+    });
+    const published: Array<Record<string, unknown>> = [];
+    eventBus.subscribe(sessionId, (e) => {
+      if (e.type === 'session.updated') published.push(e.data as Record<string, unknown>);
+    });
+
+    const res = await app.request(`/api/v2/sessions/${sessionId}/view`, { method: 'POST' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ viewed_turn_key: `error|${NEXT_AT}` });
+
+    const meta = await sessionManager.getSessionMeta(sessionId);
+    expect(meta?.status.viewedTurnKey).toBe(`error|${NEXT_AT}`);
+    expect(published).toHaveLength(1);
+  });
+
+  it('исхода нет (lastTurn null) — 200 {viewed_turn_key: null}, метка не пишется', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir);
+    const session = await sessionManager.createSession({ title: 'S', userId: 'local' });
+
+    const res = await app.request(`/api/v2/sessions/${session.id}/view`, { method: 'POST' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ viewed_turn_key: null });
+
+    const meta = await sessionManager.getSessionMeta(session.id);
+    expect(meta?.status.viewedTurnKey).toBeUndefined();
+  });
+
+  it('404 на несуществующую сессию (не 403)', async () => {
+    const { app } = createTestApp(tmpDir);
+    const res = await app.request('/api/v2/sessions/00000000-0000-4000-8000-000000000000/view', {
+      method: 'POST',
+    });
+    expect(res.status).toBe(404);
+    const body = (await res.json()) as { error?: { code?: string } };
+    expect(body.error?.code).toBe('NOT_FOUND');
+  });
+
+  it('403 без доступа (владелец не local — read-правило guard’а не проходит)', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir);
+    const sessionId = await sessionWithTurn(sessionManager, 'other-user');
+
+    const res = await app.request(`/api/v2/sessions/${sessionId}/view`, { method: 'POST' });
+    expect(res.status).toBe(403);
+  });
+
+  it('сводка GET /sessions/:id отдаёт viewed_turn_key', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir);
+    const sessionId = await sessionWithTurn(sessionManager, 'local');
+    await sessionManager.mutateMeta(sessionId, (meta) => {
+      meta.status.viewedTurnKey = TURN_KEY;
+    });
+
+    const res = await app.request(`/api/v2/sessions/${sessionId}`, { method: 'GET' });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { status?: { viewed_turn_key?: string | null } };
+    expect(body.status?.viewed_turn_key).toBe(TURN_KEY);
+  });
+});
+

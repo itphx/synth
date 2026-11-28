@@ -5,26 +5,13 @@ import { useI18n } from '@/lib/i18n'
 import { useNotification } from '@/hooks/useNotification'
 import { synthApi } from '@/lib/api/synthApi'
 import { restorePendingQuestions } from '@/lib/pendingRestore'
-import { useQuestionStore, pendingFor } from '@/stores/questionStore'
+import { useQuestionStore, pendingFor, type QuestionDraft } from '@/stores/questionStore'
 import { formatRemaining } from '@/lib/formatDuration'
 import { cn } from '@/lib/utils'
 
 interface QuestionDockProps {
   sessionId: string
 }
-
-/** Выбранные значения вариантов по индексу вопроса. */
-type SelectionMap = Record<number, string[]>
-/** Текст «своего ответа» по индексу вопроса. */
-type CustomMap = Record<number, string>
-
-/**
- * Шаг дока: ответы на вопросы или итоговая проверка перед отправкой.
- *
- * `reviewing` — экран подтверждения: список вопросов с выбранными ответами,
- * «Изменить» возвращает к нужному вопросу (ответы сохраняются).
- */
-type DockPhase = 'answer' | 'reviewing'
 
 /**
  * Док вопросов агента над полем ввода (этап 1 roadmap 0.13 — блок 1.3).
@@ -45,6 +32,13 @@ type DockPhase = 'answer' | 'reviewing'
  * «Назад»/«Далее». Перед отправкой ответов — шаг проверки (`reviewing`):
  * список «вопрос → ответ», «Изменить» возврат к вопросу, «Отправить»
  * вызывает `answer` (активна, когда отвечены все вопросы).
+ *
+ * Набранные ответы живут в сторе (`questionStore.drafts`, ключ
+ * `${sessionId}:${recordId}`): инстанс дока переживает смену сессии
+ * (`CenterPanel` рендерит `<ChatTab>` без key), а сам док размонтирован при
+ * развёрнутом композере, при закрытии вкладки и reload страницы. Черновик
+ * в сторе переживает размонтирование и переключение вкладок (не reload) и
+ * привязан к сессии — ответы сессии A не «переезжают» в док сессии B.
  */
 export function QuestionDock({ sessionId }: QuestionDockProps) {
   const { t } = useI18n()
@@ -56,28 +50,60 @@ export function QuestionDock({ sessionId }: QuestionDockProps) {
     [sessionId, records],
   )
   const record: QuestionRecord | undefined = pending[0]
+  const recordId = record?.id
 
-  const [step, setStep] = useState(0)
-  const [selected, setSelected] = useState<SelectionMap>({})
-  const [custom, setCustom] = useState<CustomMap>({})
-  const [customOpen, setCustomOpen] = useState<Record<number, boolean>>({})
+  /**
+   * Набранные ответы дока живут в сторе (`drafts`, ключ `${sessionId}:${recordId}`),
+   * а не в useState инстанса: тот же инстанс переживает смену сессии (CenterPanel
+   * рендерит <ChatTab> без key), а сам док размонтирован при развёрнутом композере,
+   * при закрытии вкладки и reload страницы. Черновик в сторе переживает
+   * размонтирование и переключение вкладок (не reload) и привязан к сессии —
+   * ответы сессии A не «переезжают» в док сессии B.
+   */
+  const draftKey = recordId ? `${sessionId}:${recordId}` : ''
+  const draft = useQuestionStore((s) => (draftKey ? s.drafts[draftKey] : undefined))
+
+  const step = draft?.step ?? 0
+  const selected = draft?.selected ?? {}
+  const custom = draft?.custom ?? {}
+  const customOpen = draft?.customOpen ?? {}
   const [busy, setBusy] = useState(false)
   /** Свёрнут ли док (шапка с превью вместо полного шага). */
-  const [collapsed, setCollapsed] = useState(false)
+  const collapsed = draft?.collapsed ?? false
   /** Текущий шаг дока: ответы или итоговая проверка. */
-  const [phase, setPhase] = useState<DockPhase>('answer')
+  const phase = draft?.phase ?? 'answer'
   /**
    * Была ли попытка продолжить/отправить, не ответив на все вопросы.
    * Подсказку «Ответьте на каждый вопрос» показываем только после неё:
    * при первом показе вопроса это читается как ошибка под кнопками.
    */
-  const [attempted, setAttempted] = useState(false)
+  const attempted = draft?.attempted ?? false
   /** Текущее время — основа обратного отсчёта до истечения вопроса. */
   const [now, setNow] = useState(() => Date.now())
 
-  const recordId = record?.id
   /** Срок ожидания ответа (ISO-8601) — без таймаута поля нет. */
   const expiresAt = record?.expiresAt
+
+  /**
+   * Записать черновик дока в стор. Все мутации состояния дока (выбор, текст,
+   * шаг, фаза, сворачивание, попытка) идут через него — черновик всегда актуален.
+   */
+  const writeDraft = useCallback(
+    (next: (current: QuestionDraft) => QuestionDraft) => {
+      if (!recordId) return
+      const current = useQuestionStore.getState().getDraft(sessionId, recordId) ?? {
+        step: 0,
+        selected: {},
+        custom: {},
+        customOpen: {},
+        phase: 'answer',
+        collapsed: false,
+        attempted: false,
+      }
+      useQuestionStore.getState().saveDraft(sessionId, recordId, next(current))
+    },
+    [sessionId, recordId],
+  )
 
   // Восстановление после перезагрузки: pending-вопросы сессии с сервера.
   // Ошибка загрузки — тихая (событие/следующая попытка покажут вопрос).
@@ -88,17 +114,12 @@ export function QuestionDock({ sessionId }: QuestionDockProps) {
     void restorePendingQuestions(sessionId)
   }, [sessionId])
 
-  // Новый вопрос — новые ответы (шаги/выборы не переносятся между записями).
+  // Новая запись — у неё нет черновика, поэтому док читает дефолты (шаг 0,
+  // пустые ответы, развёрнут, шаг ответов): прежние ответы не переносятся.
+  // Черновик прежней записи остаётся в сторе — возврат к ней их восстанавливает.
+  // `busy` сбрасываем: запрос мог оборваться вместе с исчезновением записи.
   useEffect(() => {
-    setStep(0)
-    setSelected({})
-    setCustom({})
-    setCustomOpen({})
     setBusy(false)
-    // Новая запись — док раскрыт и снова на шаге ответов.
-    setCollapsed(false)
-    setPhase('answer')
-    setAttempted(false)
   }, [recordId])
 
   // Обратный отсчёт до истечения вопроса: тик раз в секунду. Без срока
@@ -144,33 +165,37 @@ export function QuestionDock({ sessionId }: QuestionDockProps) {
   /** Отвечен ли текущий вопрос: как только да — подсказка-причина не нужна. */
   const currentStepAnswered = answerFor(step).length > 0
   useEffect(() => {
-    if (currentStepAnswered) setAttempted(false)
-  }, [currentStepAnswered])
+    if (currentStepAnswered) writeDraft((draft) => ({ ...draft, attempted: false }))
+  }, [currentStepAnswered, writeDraft])
 
   const toggleOption = (index: number, value: string, multiple: boolean) => {
-    setSelected((prev) => {
-      const currentValues = prev[index] ?? []
+    writeDraft((draft) => {
+      const currentValues = draft.selected[index] ?? []
+      const selected = { ...draft.selected }
       if (!multiple) {
-        return { ...prev, [index]: currentValues.includes(value) ? [] : [value] }
-      }
-      return {
-        ...prev,
-        [index]: currentValues.includes(value)
+        selected[index] = currentValues.includes(value) ? [] : [value]
+      } else {
+        selected[index] = currentValues.includes(value)
           ? currentValues.filter((v) => v !== value)
-          : [...currentValues, value],
+          : [...currentValues, value]
       }
+      const next: QuestionDraft = { ...draft, selected }
+      // Свой ответ снимает выбор варианта (для одиночного вопроса).
+      if (!multiple && (draft.custom[index] ?? '').trim()) {
+        next.custom = { ...draft.custom, [index]: '' }
+      }
+      return next
     })
-    // Свой ответ снимает выбор варианта (для одиночного вопроса).
-    if (!multiple && (custom[index] ?? '').trim()) {
-      setCustom((prev) => ({ ...prev, [index]: '' }))
-    }
   }
 
   const handleCustomChange = (index: number, value: string, multiple: boolean) => {
-    setCustom((prev) => ({ ...prev, [index]: value }))
-    if (value.trim() && !multiple) {
-      setSelected((prev) => ({ ...prev, [index]: [] }))
-    }
+    writeDraft((draft) => {
+      const next: QuestionDraft = { ...draft, custom: { ...draft.custom, [index]: value } }
+      if (value.trim() && !multiple) {
+        next.selected = { ...draft.selected, [index]: [] }
+      }
+      return next
+    })
   }
 
   const handleSubmit = useCallback(async () => {
@@ -179,6 +204,7 @@ export function QuestionDock({ sessionId }: QuestionDockProps) {
     setBusy(true)
     try {
       await synthApi.answer(sessionId, record.id, payload)
+      useQuestionStore.getState().clearDraft(sessionId, record.id)
       useQuestionStore.getState().remove(sessionId, record.id)
     } catch {
       notify({
@@ -197,6 +223,7 @@ export function QuestionDock({ sessionId }: QuestionDockProps) {
     setBusy(true)
     try {
       await synthApi.cancel(sessionId, record.id, 'user')
+      useQuestionStore.getState().clearDraft(sessionId, record.id)
       useQuestionStore.getState().remove(sessionId, record.id)
       notify({
         text: t('question.dock.cancelled'),
@@ -220,10 +247,12 @@ export function QuestionDock({ sessionId }: QuestionDockProps) {
    * Переход к другому вопросу (точки/«Назад»/«Изменить») сбрасывает «попытку»:
    * подсказка-причина не должна висеть при обычной навигации.
    */
-  const goToStep = useCallback((next: number) => {
-    setAttempted(false)
-    setStep(next)
-  }, [])
+  const goToStep = useCallback(
+    (next: number) => {
+      writeDraft((draft) => ({ ...draft, step: next, attempted: false }))
+    },
+    [writeDraft],
+  )
 
   /**
    * Открыть шаг итоговой проверки (перед отправкой ответов). Без ответов
@@ -231,15 +260,17 @@ export function QuestionDock({ sessionId }: QuestionDockProps) {
    * кнопки «Отправить» будет видна.
    */
   const openReview = useCallback(() => {
-    if (!allAnswered) setAttempted(true)
-    setPhase('reviewing')
-  }, [allAnswered])
+    writeDraft((draft) => ({ ...draft, phase: 'reviewing', attempted: !allAnswered ? true : draft.attempted }))
+  }, [allAnswered, writeDraft])
 
   /** «Далее»: переходим даже без ответа, но фиксируем попытку (показываем причину). */
   const handleNext = useCallback(() => {
-    if (!allAnswered) setAttempted(true)
-    setStep((s) => Math.min(total - 1, s + 1))
-  }, [allAnswered, total])
+    writeDraft((draft) => ({
+      ...draft,
+      step: Math.min(total - 1, draft.step + 1),
+      attempted: !allAnswered ? true : draft.attempted,
+    }))
+  }, [allAnswered, total, writeDraft])
 
   /**
    * Основное действие текущего шага.
@@ -250,12 +281,12 @@ export function QuestionDock({ sessionId }: QuestionDockProps) {
   const handlePrimary = useCallback(async () => {
     if (phase === 'reviewing' || total === 1) {
       // Ctrl/Cmd+Enter без ответа — тоже попытка (кнопка может быть disabled).
-      if (!allAnswered) setAttempted(true)
+      if (!allAnswered) writeDraft((draft) => ({ ...draft, attempted: true }))
       await handleSubmit()
       return
     }
     openReview()
-  }, [phase, total, allAnswered, handleSubmit, openReview])
+  }, [phase, total, allAnswered, handleSubmit, openReview, writeDraft])
 
   // Горячие клавиши работают по актуальным обработчикам ( refs ).
   const submitRef = useRef(handleSubmit)
@@ -403,7 +434,7 @@ export function QuestionDock({ sessionId }: QuestionDockProps) {
           aria-expanded={!collapsed}
           aria-label={collapsed ? t('question.dock.expand') : t('question.dock.collapse')}
           title={collapsed ? t('question.dock.expand') : t('question.dock.collapse')}
-          onClick={() => setCollapsed((prev) => !prev)}
+          onClick={() => writeDraft((draft) => ({ ...draft, collapsed: !draft.collapsed }))}
           className="flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
         >
           <Icon name={collapsed ? 'arrow-up-s' : 'arrow-down-s'} className="size-4" />
@@ -438,7 +469,7 @@ export function QuestionDock({ sessionId }: QuestionDockProps) {
             )}
             <button
               type="button"
-              onClick={() => setCollapsed(false)}
+              onClick={() => writeDraft((draft) => ({ ...draft, collapsed: false }))}
               className="ml-auto flex shrink-0 items-center gap-1.5 rounded px-1.5 py-1 text-[0.6875rem] text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
             >
               <Icon name="arrow-up-s" className="size-3 shrink-0" />
@@ -474,10 +505,7 @@ export function QuestionDock({ sessionId }: QuestionDockProps) {
                     </div>
                     <button
                       type="button"
-                      onClick={() => {
-                        goToStep(index)
-                        setPhase('answer')
-                      }}
+                      onClick={() => writeDraft((draft) => ({ ...draft, step: index, phase: 'answer', attempted: false }))}
                       className="shrink-0 rounded px-1.5 py-1 text-[0.6875rem] text-primary transition-colors hover:bg-primary/10"
                     >
                       {t('question.dock.review.edit')}
@@ -490,10 +518,7 @@ export function QuestionDock({ sessionId }: QuestionDockProps) {
             <div className="flex flex-wrap items-center gap-1">
               <button
                 type="button"
-                onClick={() => {
-                  goToStep(total - 1)
-                  setPhase('answer')
-                }}
+                onClick={() => writeDraft((draft) => ({ ...draft, step: total - 1, phase: 'answer', attempted: false }))}
                 disabled={busy}
                 className="rounded px-2 py-1 text-[0.6875rem] text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground disabled:opacity-40"
               >
@@ -574,7 +599,7 @@ export function QuestionDock({ sessionId }: QuestionDockProps) {
             <div className="space-y-1">
               <button
                 type="button"
-                onClick={() => setCustomOpen((prev) => ({ ...prev, [step]: !customVisible }))}
+                onClick={() => writeDraft((draft) => ({ ...draft, customOpen: { ...draft.customOpen, [step]: !customVisible } }))}
                 className="flex items-center gap-1.5 rounded px-1.5 py-1 text-[0.6875rem] text-muted-foreground hover:text-foreground hover:bg-interactive-hover transition-colors"
               >
                 <Icon name={customVisible ? 'arrow-down-s' : 'arrow-right-s'} className="size-3 shrink-0" />

@@ -100,7 +100,7 @@ afterEach(async () => {
     })
     container.remove()
   }
-  useQuestionStore.setState({ bySession: {} })
+  useQuestionStore.setState({ bySession: {}, drafts: {} })
   vi.clearAllMocks()
   // Тесты с fake-возвратами восстанавливают реальные часы.
   vi.useRealTimers()

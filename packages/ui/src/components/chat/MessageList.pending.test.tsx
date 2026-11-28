@@ -1,17 +1,23 @@
 /**
- * ADR-118 §5 + новая UX-модель индикатора: пока ход не дал контента, «идёт»
- * живёт **у реплики пользователя** (точки «обработка»); после первой части
- * ответа — точки в шапке последнего сегмента хода. Пустой живой сегмент
- * рисуется только заголовком с точками. Плашка автоповтора (`RetryStatus`)
- * живёт внизу последнего сегмента ответа, а пока контента хода нет
- * (ошибка провайдера до первого чанка — assistant-сегмента-якоря ещё нет) —
- * у реплики пользователя, рядом с точками «обработка».
+ * ADR-118 §5 + новая UX-модель индикатора: «идёт» живёт **ровно в одном
+ * месте**. Пока в видимой ленте нет пузыря ответа хода (assistant-сообщение
+ * с `turn_id` хода — пустой живой сегмент шага до первого токена тоже
+ * пузырь), точки «обработка» у последней человеческой user-реплики; как
+ * только пузырь появился — точки у реплики гаснут и остаются только в шапке
+ * последнего блока хода (`processing-indicator`). Плашка автоповтора
+ * (`RetryStatus`) живёт внизу последнего сегмента ответа, а пока контента
+ * хода нет (ошибка провайдера до первого чанка — assistant-сегмента-якоря
+ * ещё нет) — у реплики пользователя, рядом с точками «обработка».
  *
  * Регрессии, которые закрывает набор:
  * - `turn.started` не должен создавать живое сообщение: плашка «обработка»
  *   у реплики видна от отправки до первого чанка (а не исчезает);
- * - пустой живой сегмент (шаг без контента) до начала контента хода скрыт,
- *   иначе точки дублировались бы (у реплики и в сегменте).
+ * - пузырь ответа хода уже в ленте, контента ещё нет: точек у реплики нет,
+ *   шапка ответа несёт точки (окно «точек нет нигде» закрыто — пустой
+ *   header-сегмент активного хода рендерит шапку с точками и без
+ *   `showLivePlaceholder`);
+ * - пустой живой сегмент (шаг без контента) до пузыря ответа скрыт, иначе
+ *   точки дублировались бы (у реплики и в сегменте).
  */
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { act } from 'react'
@@ -138,7 +144,7 @@ afterEach(async () => {
 })
 
 describe('MessageList: индикатор «идёт» у реплики пользователя', () => {
-  it('ход без контента: у реплики плашка «обработка», пустого пузыря-ответа нет', async () => {
+  it('пузыря ответа хода в ленте нет: у реплики плашка «обработка», пустого пузыря-ответа нет', async () => {
     const container = await renderList([USER_REPLY], {
       turnId: 't1',
       status: 'streaming',
@@ -150,14 +156,26 @@ describe('MessageList: индикатор «идёт» у реплики пол�
     expect(container.querySelector('[data-testid="live-indicator"]')).toBeNull()
   })
 
-  it('контент хода начался: плашка «обработка» у реплики исчезает', async () => {
-    const container = await renderList([USER_REPLY], {
+  it('пузырь ответа хода в ленте, контента ещё нет: точек у реплики нет, в шапке ответа есть', async () => {
+    const container = await renderList([USER_REPLY, LIVE_STEP], {
       turnId: 't1',
+      messageId: 'a-1',
       status: 'streaming',
-      contentStarted: true,
+      contentStarted: false,
     })
 
-    expect(container.querySelector('[data-testid="processing-indicator"]')).toBeNull()
+    // Пузырь ответа (assistant-сообщение хода) уже в ленте — точки у реплики
+    // погашены, единственное место индикатора — шапка пузыря.
+    const reply = container.querySelector('[data-message-id="u-1"]') as HTMLElement
+    expect(reply).not.toBeNull()
+    expect(reply.querySelector('[data-testid="processing-indicator"]')).toBeNull()
+
+    const segment = container.querySelector('[data-message-id="a-1"]') as HTMLElement
+    expect(segment).not.toBeNull()
+    expect(segment.querySelector('[data-testid="processing-indicator"]')).not.toBeNull()
+    expect(segment.querySelector('.markdown-content')).toBeNull()
+    // Строки активности хода больше нет.
+    expect(container.querySelector('[data-testid="turn-activity"]')).toBeNull()
   })
 
   it('пустой живой сегмент при contentStarted=true рисуется только шапкой с точками', async () => {
@@ -176,7 +194,7 @@ describe('MessageList: индикатор «идёт» у реплики пол�
     expect(container.querySelector('[data-testid="turn-activity"]')).toBeNull()
   })
 
-  it('пустой живой сегмент при contentStarted=false не рисуется (плашка у реплики)', async () => {
+  it('пустой живой сегмент до пузыря ответа: точек у реплики нет, шапка сегмента несёт точки', async () => {
     const container = await renderList([USER_REPLY, LIVE_STEP], {
       turnId: 't1',
       messageId: 'a-1',
@@ -184,8 +202,14 @@ describe('MessageList: индикатор «идёт» у реплики пол�
       contentStarted: false,
     })
 
-    expect(container.querySelector('[data-testid="live-indicator"]')).toBeNull()
-    expect(container.querySelector('[data-testid="processing-indicator"]')).not.toBeNull()
+    // Окно «точек нет нигде» закрыто: header-сегмент активного хода (пустой,
+    // без showLivePlaceholder) рендерит шапку с точками.
+    const reply = container.querySelector('[data-message-id="u-1"]') as HTMLElement
+    expect(reply.querySelector('[data-testid="processing-indicator"]')).toBeNull()
+    const segment = container.querySelector('[data-message-id="a-1"]') as HTMLElement
+    expect(segment).not.toBeNull()
+    expect(segment.querySelector('[data-testid="processing-indicator"]')).not.toBeNull()
+    expect(segment.querySelector('.markdown-content')).toBeNull()
   })
 
   it('автоповтор до первого чанка — плашка «Повтор N/M» у реплики с кнопками', async () => {

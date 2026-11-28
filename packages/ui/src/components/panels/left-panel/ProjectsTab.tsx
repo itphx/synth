@@ -392,6 +392,10 @@ export function ProjectsTab() {
         ),
       },
       ackedTurnKey: ackedTurnBySession[session.id] ?? null,
+      // Серверная метка «просмотрено» (новый сервер; `null`/отсутствие —
+      // старый сервер): при совпавшем ключе снимает цвет названия у всех
+      // клиентов, локальная метка — фолбэк.
+      serverViewedTurnKey: session.status?.viewed_turn_key ?? null,
     })
 
   const scrollTarget = useMemo(() => {

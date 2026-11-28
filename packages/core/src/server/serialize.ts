@@ -391,6 +391,17 @@ export function serializeSession(session: Session, opts?: SerializeSessionOption
           }
         : null,
       /**
+       * Серверная метка «исход последнего хода просмотрен» (ADR-118 §1):
+       * `status.viewedTurnKey` (формат `"<outcome>|<at>"`, парный к клиентскому
+       * `turnKey`). `null` — не просмотрено (legacy-сессия / метку не ставили).
+       *
+       * Поле аддитивное: старый сервер его не отдаёт — клиент работает от
+       * локальной метки. Пишется `POST /sessions/:id/view` (точечная мутация
+       * меты), разносится `session.updated` сводкой — доезжает до дерева у
+       * всех клиентов без перезагрузки.
+       */
+      viewed_turn_key: session.status.viewedTurnKey ?? null,
+      /**
        * ADR-149: durable-счётчик автовосстановления хода (`status.recovery`).
        *
        * `attempts` — сколько раз инстанс сам возобновлял прерванный ход,

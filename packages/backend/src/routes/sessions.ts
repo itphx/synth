@@ -367,6 +367,10 @@ export function createSessionRoutes(
     },
     // `/import` и `/import-batch` — статические сегменты (не id сессии).
     skipForId: (id) => id === 'import' || id === 'import-batch',
+    // `POST /sessions/:id/view` пишет durable-метку «просмотрено», но право на
+    // неё — чтение сессии (человек, открывший чат, отмечает; в т.ч. VIEWER
+    // проекта): guard иначе дал бы write по HTTP-методу и 403 у читателя.
+    forceReadAccess: (path) => /\/view\/?$/.test(path),
   });
 
   /**

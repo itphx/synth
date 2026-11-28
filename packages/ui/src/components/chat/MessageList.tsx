@@ -251,6 +251,32 @@ function lastHumanReplyOfTurn(
 }
 
 /**
+ * Пузырь ответа хода уже в видимой ленте? (ADR-118 §1, новая UX-модель
+ * индикатора: «идёт» живёт ровно в одном месте.)
+ *
+ * Пока assistant-сообщения текущего хода в ленте нет, точки «обработка»
+ * остаются у последней человеческой user-реплики; как только пузырь ответа
+ * появился (assistant-сообщение с `turn_id` хода — в т.ч. пустой живой сегмент
+ * шага до первого токена), точки у реплики гаснут и остаются только в шапке
+ * последнего блока хода (`headerProcessing`). Принадлежность хода — как у
+ * `turnHasContent`: по `turn_id` либо по `id` сообщения шага (восстановленный
+ * ход, где live-сообщение адресуется по `messageId`).
+ */
+function turnAnswerPresent(
+  messages: MessageData[],
+  turn: ActiveTurn | null | undefined,
+): boolean {
+  const turnId = turn?.turnId
+  const messageId = turn?.messageId
+  if (turnId == null && messageId == null) return false
+  return messages.some((m) => {
+    if (m.role !== 'assistant') return false
+    if (turnId != null && m.turn_id === turnId) return true
+    return messageId != null && m.id === messageId
+  })
+}
+
+/**
  * Статус «идёт обработка» у последней user-реплики, пока в ходе ещё нет живого
  * сообщения (первой дельты). Возвращает `null` — статус не показываем.
  */
@@ -581,9 +607,13 @@ export function MessageList({
    * (`turnHasContent`): флаг `contentStarted` хода либо непустой контент
    * assistant-сообщения хода (для восстановленного после перезагрузки хода).
    *
-   * Пока контента нет, индикатор «идёт» живёт **у реплики пользователя**
-   * (точки «обработка»); после первой части ответа — у последнего сегмента
-   * хода (точки в шапке вместо времени).
+   * Предикат остаётся для якоря автоповтора (`retryById`, ниже) и
+   * восстановления хода: плашка «Повтор N/M» живёт у реплики, пока контент
+   * хода не начался (assistant-сегмента-якоря в ленте ещё нет). Гейт точек
+   * «обработка» у реплики — НЕ этот предикат, а `turnAnswerPresent` (пузырь
+   * ответа хода в видимой ленте): точки у реплики гаснут, как только пузырь
+   * появился, не дожидаясь первой части ответа — иначе в окне «пузырь уже
+   * в ленте, контента ещё нет» точки горели бы и у реплики, и в шапке ответа.
    */
   const turnContentStarted = useMemo(
     () => turnHasContent(visibleMessages, turn),
@@ -591,23 +621,25 @@ export function MessageList({
   )
 
   /**
-   * Статус «обработка/повтор» — только у последней **человеческой**
-   * user-реплики и только пока контент хода ещё не начался (до первой части
-   * ответа). Мемоизирован, чтобы `React.memo(ChatMessage)` не сбрасывался на
-   * каждом рендере списка.
+   * Статус «обработка» — только у последней **человеческой** user-реплики и
+   * только пока в видимой ленте нет пузыря ответа хода (assistant-сообщение
+   * с `turn_id` хода; пустой живой сегмент шага до первого токена — тоже
+   * пузырь). Как только пузырь появился, точки у реплики гаснут и остаются
+   * только в шапке последнего блока хода (`headerProcessing`). Мемоизирован,
+   * чтобы `React.memo(ChatMessage)` не сбрасывался на каждом рендере списка.
    *
    * ADR-118 §7: адресация — по `id` сообщения (индекс нестабилен).
    */
   const pendingById = useMemo(() => {
     const map = new Map<string, PendingStreamStatus>()
-    if (turnContentStarted) return map
+    if (turnAnswerPresent(visibleMessages, turn)) return map
     const status = computePendingStatus(turn)
     if (!status) return map
     const lastUser = lastHumanReplyOfTurn(visibleMessages, turn)
     if (!lastUser) return map
     map.set(messageKeyOf(lastUser), status)
     return map
-  }, [visibleMessages, turn, turnContentStarted])
+  }, [visibleMessages, turn])
 
   /**
    * Автоповтор до первого чанка хода: якорь плашки «Повтор N/M» — последняя

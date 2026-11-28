@@ -193,6 +193,9 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   r('POST', '/api/v2/sessions/:id/context/compact', G_SESSION, [404], { body: {} }),
   r('POST', '/api/v2/sessions/:id/clear', G_SESSION, [404], { body: {} }),
   r('POST', '/api/v2/sessions/:id/abort', G_SESSION, [404], { body: {} }),
+  // `POST /sessions/:id/view` — метка «просмотрено»: доступ — чтение сессии
+  // (тот же скоуп, что GET /:id; guard принудительно `read` по пути).
+  r('POST', '/api/v2/sessions/:id/view', G_SESSION, [404]),
   r('POST', '/api/v2/sessions/:id/background', G_SESSION, [404], { body: {} }),
   r('POST', '/api/v2/sessions/:id/resume-subagent', G_SESSION, [404], { body: {} }),
   // ADR-149: ручной повтор восстановления — тот же prefix-guard
