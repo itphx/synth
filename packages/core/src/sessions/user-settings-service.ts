@@ -5,9 +5,10 @@
  * - чтение с дефолтами (нет записи — пустой документ с `treeSortMode:'updated'`,
  *   **не сохраняется**; legacy-запись без поля — тот же дефолт при отдаче);
  * - запись мержем поверх существующего документа с нормализацией
- *   (невалидные поля молча отбрасываются — как нормализация в других местах:
- *   списки — только массивы строк, дубликаты обрезаются, потолок 500;
+ *   (списки — только массивы строк, дубликаты обрезаются, потолок 500;
  *   `treeSortMode` — только enum, иначе поле не пишется);
+ *   **валидация тела — на HTTP-границе** (`server/routes/user-settings.ts`:
+ *   `wireToDoc` отдаёт 400 на невалидное поле, а не молча его глотает);
  * - toggle закреплённой сессии / избранного проекта (добавление в конец
  *   списка / удаление по id, порядок = порядок отображения);
  * - событие `user_settings.updated` в **личный канал** пользователя после
@@ -19,7 +20,7 @@
  * видимости — на стороне чтения UI, не здесь).
  */
 
-import type { UserSettingsDoc, UserSettingsRecord, UserSettingsRepository } from '../storage/ports/user-settings-repository.js';
+import type { UserSettingsDoc, UserSettingsRepository } from '../storage/ports/user-settings-repository.js';
 import { USER_SETTINGS_DEFAULT_TREE_SORT_MODE, USER_SETTINGS_LIST_MAX } from '../storage/ports/user-settings-repository.js';
 
 /** Полный документ с применёнными дефолтами (форма отдачи наружу). */
@@ -66,24 +67,6 @@ function withDefaults(doc: UserSettingsDoc): UserSettingsView {
   };
 }
 
-/** Мерж патча поверх существующего документа (без сохранения). Невалидные поля патча не пишутся (остаётся база). */
-function mergeDoc(base: UserSettingsDoc, patch: Partial<UserSettingsDoc>): UserSettingsDoc {
-  const next: UserSettingsDoc = { ...base };
-  if (patch.pinnedSessions !== undefined) {
-    const norm = normalizeList(patch.pinnedSessions);
-    if (norm !== undefined) next.pinnedSessions = norm;
-  }
-  if (patch.favoriteProjects !== undefined) {
-    const norm = normalizeList(patch.favoriteProjects);
-    if (norm !== undefined) next.favoriteProjects = norm;
-  }
-  if (patch.treeSortMode !== undefined) {
-    const mode = normalizeTreeSortMode(patch.treeSortMode);
-    if (mode !== undefined) next.treeSortMode = mode;
-  }
-  return next;
-}
-
 export class UserSettingsService {
   private readonly _repo: UserSettingsRepository;
   private readonly _publish?: (userId: string, event: string, payload: unknown) => void | Promise<void>;
@@ -104,9 +87,10 @@ export class UserSettingsService {
   }
 
   /**
-   * Запись мержем поверх существующего документа (или пустого). Невалидные
-   * поля патча молча отбрасываются (нормализация). После записи публикуется
-   * `user_settings.updated` в личный канал пользователя.
+   * Запись мержем поверх существующего документа (или пустого). Валидацию
+   * тела делает HTTP-граница (`wireToDoc` → 400); здесь только нормализация
+   * валидных значений. После записи публикуется `user_settings.updated` в
+   * личный канал пользователя.
    */
   async putUserSettings(userId: string, patch: Partial<UserSettingsDoc>): Promise<UserSettingsView> {
     // PROP-154 (Ф2): PUT — **замена** списков (отсутствующий список в теле → пустой,

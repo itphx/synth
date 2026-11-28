@@ -15,6 +15,8 @@ import {
   type FakeRemoteHandler,
 } from '../../test-helpers/fake-remote-client.js';
 import { createSessionTodoRoutes } from './session-todos.js';
+import { t as sm } from '../../engine/system-messages.js';
+import { nowISO } from '@itphx/synth-shared';
 
 /**
  * HTTP-контур списка задач сессии (ADR-130): CRUD/порядок/очистка, событие
@@ -110,6 +112,53 @@ describe('HTTP списка задач сессии (ADR-130)', () => {
 
     expect(events.length).toBeGreaterThanOrEqual(3);
     expect(events[0]!.session_id).toBe(sessionId);
+  });
+
+  it('архивная сессия: 409 SESSION_ARCHIVED с локализованным текстом (PROP-154 Ф1)', async () => {
+    const app = makeLocalApp();
+    await sessionManager.mutateMeta(sessionId, (meta) => {
+      meta.archivedAt = nowISO();
+    });
+
+    const res = await app.request(`/api/v2/sessions/${sessionId}/todos`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: 'нельзя' }),
+    });
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe('SESSION_ARCHIVED');
+    // Инвариант 9: текст — из словаря ключей (`sm`), а не `err.message` класса
+    // (там был бы английский текст с id сессии).
+    expect(body.error.message).toBe(sm('todo.session_archived'));
+    expect(body.error.message).not.toContain(sessionId);
+  });
+
+  it('авто-снятие отметки «завершена» публикует session.updated со сводкой', async () => {
+    const app = makeLocalApp();
+    const published: Array<{ type: string; data: Record<string, unknown> }> = [];
+    eventBus.subscribe(sessionId, (e) => {
+      published.push({ type: e.type, data: e.data as Record<string, unknown> });
+    });
+    await sessionManager.mutateMeta(sessionId, (meta) => {
+      meta.completedAt = nowISO();
+      meta.completedBy = 'u1';
+    });
+
+    const created = await app.request(`/api/v2/sessions/${sessionId}/todos`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: 'новая работа' }),
+    });
+    expect(created.status).toBe(200);
+
+    const updated = published.filter((e) => e.type === 'session.updated');
+    expect(updated).toHaveLength(1);
+    const payload = updated[0]!.data;
+    // Сводка (`SUMMARY_SERIALIZE_OPTS`): id сессии есть, истории — нет (инвариант 27).
+    expect(payload.id).toBe(sessionId);
+    expect(payload.messages).toBeUndefined();
+    expect(payload.completed_at).toBeNull();
   });
 });
 

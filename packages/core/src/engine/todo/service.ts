@@ -73,14 +73,6 @@ export class TodoValidationError extends Error {
   }
 }
 
-/** PROP-154 (Ф1): сессия в архиве (read-only) — правка ToDo запрещена (HTTP 409 `SESSION_ARCHIVED`). */
-export class TodoArchivedError extends Error {
-  constructor() {
-    super('Session is archived — changes are forbidden');
-    this.name = 'TodoArchivedError';
-  }
-}
-
 /** Превышен лимит Markdown-текста пункта (HTTP 400 `VALIDATION_ERROR`). */
 export class TodoLimitExceededError extends Error {
   constructor(

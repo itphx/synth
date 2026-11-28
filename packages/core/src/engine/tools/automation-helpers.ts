@@ -30,7 +30,7 @@
 import type { Project, Schedule, Session, ToolContext, ToolResult } from '@itphx/synth-shared';
 import type { PipelineChangeAction } from '@itphx/synth-shared';
 import type { AutomationRuntime } from './automation-runtime.js';
-import { getSessionExtra, loadSessionProject , projectArchivedToolResult } from './project-manage.js';
+import { getSessionExtra, loadWritableSessionProject } from './project-manage.js';
 import { parentSessionIdOf } from './session-scope.js';
 import { canEditProject, resolveSessionUserId } from './project-access.js';
 import { principalGroups } from './project-resolve.js';
@@ -113,9 +113,12 @@ export async function loadAutomationScope(
   const automation = getAutomation(ctx);
   if (!automation) return { ok: false, result: depsUnavailable(toolName) };
 
-  const { session, project, projectArchived } = await loadSessionProject(ctx);
-  if (projectArchived) return { ok: false, result: projectArchivedToolResult() };
-  if (!session || !project) return { ok: false, result: noProject() };
+  const loaded = await loadWritableSessionProject(ctx, noProject);
+  if (!loaded.ok) return { ok: false, result: loaded.result };
+  const { session, project } = loaded;
+  // Сессия без проекта ищется выше по проекту — здесь только типовой guard
+  // (`loadSessionProject` отдаёт `session: null` лишь вместе с `project: null`).
+  if (!session) return { ok: false, result: noProject() };
 
   const groups = principalGroups(ctx);
   return { ok: true, automation, session, project, ...(groups ? { groups } : {}) };

@@ -243,10 +243,13 @@ import {
   // ADR-153 §6: перенос использованных проектных секретов при смене проекта сессии.
   createSecretTransferService,
   // PROP-154 (Ф1): preflight архивации (сессия/проект) + отключение привязок проекта.
+  createArchiveLookups,
+  createProjectArchiveLookups,
   sessionArchiveBlockers,
   projectArchiveBlockers,
   disableProjectBindings,
 } from '@itphx/synth-core';
+import type { ArchiveLookupDeps } from '@itphx/synth-core';
 import type {
   DecisionAgentCandidate,
   EventsRuntimeSettings,
@@ -3018,6 +3021,22 @@ export async function createBackendDeps(
     });
   }
 
+  // PROP-154 (Ф1): источники preflight'а архивации — один набор для сессии и
+  // проекта (фабрика `sessions/archive-preflight.ts`), чтобы четыре замыкания
+  // не расползались копиями по точкам сборки.
+  const archiveDeps = {
+    timers: storageContext.timers,
+    schedules: storageContext.schedules,
+    backgroundRuns: storageContext.backgroundRuns,
+    countSessionTerminals: (id: string) => terminalService.countLiveTerminalsForSession(id),
+  } satisfies ArchiveLookupDeps;
+  const archiveLookups = createArchiveLookups(archiveDeps);
+  const archiveProjectLookups = createProjectArchiveLookups({
+    ...archiveDeps,
+    listSessions: (filter) => sessionManager.listSessions(filter),
+    listSchedules: () => storageContext.schedules.list(),
+  });
+
   return {
     dataDir,
     // PROP-135 Ф6a: роутер портов исполнения — каталог профилей для
@@ -3086,31 +3105,15 @@ export async function createBackendDeps(
     // PROP-154 (Ф1): preflight архивации сессии (таймеры/расписания/процессы/терминалы).
     // Чистая логика в core `sessions/archive-preflight.ts`; здесь только замыкания
     // над портами/сервисом (без зависимостей у модуля).
-    archivePreflight: (sessionId: string) =>
-      sessionArchiveBlockers(sessionId, {
-        countActiveTimers: (id) => storageContext.timers.countActive(id),
-        hasEnabledScheduleFor: (id) => storageContext.schedules.hasEnabledTargetFor(id),
-        countRunningRuns: (id) =>
-          storageContext.backgroundRuns.list({ sessionId: id, status: 'running' }).then((r) => r.length),
-        countLiveTerminals: (id) => Promise.resolve(terminalService.countLiveTerminalsForSession(id)),
-      }),
+    archivePreflight: (sessionId: string) => sessionArchiveBlockers(sessionId, archiveLookups),
     // PROP-154 (Ф1): preflight архивации проекта (агрегация блокеров по сессиям проекта).
-    archiveProjectPreflight: (projectId: string) =>
-      projectArchiveBlockers(projectId, {
-        countActiveTimers: (id) => storageContext.timers.countActive(id),
-        hasEnabledScheduleFor: (id) => storageContext.schedules.hasEnabledTargetFor(id),
-        countRunningRuns: (id) =>
-          storageContext.backgroundRuns.list({ sessionId: id, status: 'running' }).then((r) => r.length),
-        countLiveTerminals: (id) => Promise.resolve(terminalService.countLiveTerminalsForSession(id)),
-        listSessions: (filter) => sessionManager.listSessions(filter),
-        listSchedules: () => storageContext.schedules.list(),
-      }),
+    archiveProjectPreflight: (projectId: string) => projectArchiveBlockers(projectId, archiveProjectLookups),
     // PROP-154 (Ф1): отключение привязок проекта при архивации (расписания/будильники/таймеры; флаг).
     disableProjectBindings: (projectId: string) =>
-      disableProjectBindings(projectId, {
-        listSessions: (filter) => sessionManager.listSessions(filter),
-        listSchedules: () => storageContext.schedules.list(),
-      }, { timers: storageContext.timers, schedules: storageContext.schedules }),
+      disableProjectBindings(projectId, archiveProjectLookups, {
+        timers: storageContext.timers,
+        schedules: storageContext.schedules,
+      }),
     // PROP-136b (слайс 136b-2a): зеркальный чекер команд — для тестов/UI.
     commandPolicyProvider,
     // ADR-102 (волна 1): порт пред-агрегированных роллапов аналитики — для роутов отчётов.

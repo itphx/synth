@@ -427,6 +427,40 @@ describe('createStandaloneApp: WS /ws/events — авто-подписка по 
   });
 });
 
+describe('createStandaloneApp: WS /ws/events — личный канал пользователя (PROP-154 Ф2)', () => {
+  // Регресс: `user_settings.updated` публикуется в канал `userId`, но подписки
+  // на канал пользователя не было — событие терялось («0 subscribers»), и
+  // второй клиент того же пользователя не обновлял списки «Избранного».
+  it('PUT /user-settings доставляет user_settings.updated подключённому клиенту (канал = id пользователя)', async () => {
+    const { app, port, close } = await startApp();
+    const client = connect(port);
+    try {
+      await client.ready;
+      await waitForMessage(client.received, (m) => m.type === 'connected');
+
+      const res = await req(app, '/api/v2/user-settings', {
+        method: 'PUT',
+        body: { pinned_sessions: ['s1'], tree_sort_mode: 'alpha' },
+      });
+      expect(res.status).toBe(200);
+
+      const event = await waitForMessage(
+        client.received,
+        (m) => m.type === 'user_settings.updated',
+      );
+      // Канал события — id пользователя (`local` в standalone).
+      expect(event.sessionId).toBe('local');
+      expect(event.data).toEqual({
+        user_id: 'local',
+        settings: { pinned_sessions: ['s1'], favorite_projects: [], tree_sort_mode: 'alpha' },
+      });
+    } finally {
+      client.ws.terminate();
+      await close();
+    }
+  });
+});
+
 describe('createStandaloneApp: WS /ws/events — кадр cancel (ADR-005/ADR-104)', () => {
   /**
    * `cancel` пишет `currentStream.cancelled` **точечно** (`mutateMeta`):

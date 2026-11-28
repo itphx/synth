@@ -316,6 +316,8 @@ export function attachEventWebSocket(deps: EventWebSocketDeps): WebSocketServer 
           // Гибрид: события удалённых сессий (remote:<id>) публикует мост —
           // подписываемся на все события (без дублей для локальных).
           // `userFacing`: это UI-клиент — он может ответить на `permission.asked`.
+          // Личный канал пользователя (события `user_settings.updated`, канал = id
+          // пользователя) этой подпиской уже покрыт: `subscribeAll` отдаёт всё.
           unsubs.push(eventBus.subscribeAll(handler, { userFacing: true }));
         } else {
           // ADR-089 (standalone): legacy-владелец (UUID профиля `local`) входит в
@@ -332,6 +334,13 @@ export function attachEventWebSocket(deps: EventWebSocketDeps): WebSocketServer 
           // поэтому per-session подписки его не касаются. Клиент подписывается на
           // инстансный канал шины (в гибриде его покрывает `subscribeAll`).
           subscribe(INSTANCE_EVENT_CHANNEL);
+          // PROP-154 (Ф2): личный канал пользователя (`channelId = id
+          // пользователя`) — сюда публикуется `user_settings.updated`. Без этой
+          // подписки событие не доходило никому (0 subscribers) и второй клиент
+          // того же пользователя не обновлял списки «Избранного». Только
+          // **свой** канал: чужой id канала клиент не подписывает (в managed-хабе
+          // то же правило — `EventHub._subscribeClientToUserChannel`).
+          subscribe(user.id);
           // ADR-089: сессии, материализованные funnel'ом (`RequestSessionService`)
           // ПОСЛЕ этого снимка, доставляются точечной подпиской владельца —
           // `onSessionMaterialized` → `subscribeToSession`.

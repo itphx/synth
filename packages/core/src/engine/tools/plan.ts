@@ -9,7 +9,7 @@ import type { EventBus } from '../../events/bus.js';
 import type { ProjectStoreContract } from '../../storage/project-store.js';
 import { isAborted, abortedResult } from './abort.js';
 import { canEditProject } from './project-access.js';
-import { loadSessionProject , projectArchivedToolResult } from './project-manage.js';
+import { loadSessionProject, loadWritableSessionProject } from './project-manage.js';
 import type { PrincipalExtra } from './project-resolve.js';
 import { t as sm, i18n as i18nMeta } from '../system-messages.js';
 import { argErrorResult } from './arg-error.js';
@@ -179,8 +179,8 @@ export const planReadTool: ToolDefinition = {
   async execute(_args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
-    const { project, projectArchived } = await loadSessionProject(ctx);
-    if (projectArchived) return projectArchivedToolResult();
+    // PROP-154 (Ф1): архив — read-only, а не «нечитаемо»: план архивного проекта читается.
+    const { project } = await loadSessionProject(ctx);
     if (!project) {
       return { content: sm('plan.no_project_read'), metadata: { i18n: i18nMeta('plan.no_project_read') } };
     }
@@ -199,8 +199,8 @@ export const planListTool: ToolDefinition = {
   async execute(_args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
-    const { project, projectArchived } = await loadSessionProject(ctx);
-    if (projectArchived) return projectArchivedToolResult();
+    // PROP-154 (Ф1): архив — read-only, а не «нечитаемо»: план архивного проекта читается.
+    const { project } = await loadSessionProject(ctx);
     if (!project) {
       return {
         content: sm('plan.no_project_read'),
@@ -376,11 +376,13 @@ export const planWriteTool: ToolDefinition = {
       return { content: sm('plan.project_store_unavailable'), isError: true, metadata: { i18n: i18nMeta('plan.project_store_unavailable') } };
     }
 
-    const { session, project, projectArchived } = await loadSessionProject(ctx);
-    if (projectArchived) return projectArchivedToolResult();
-    if (!project) {
-      return { content: sm('plan.no_project'), isError: true, metadata: { i18n: i18nMeta('plan.no_project') } };
-    }
+    const loaded = await loadWritableSessionProject(ctx, () => ({
+      content: sm('plan.no_project'),
+      isError: true,
+      metadata: { i18n: i18nMeta('plan.no_project') },
+    }));
+    if (!loaded.ok) return loaded.result;
+    const { session, project } = loaded;
     // ADR-075/D5: менять план вправе только владелец/редактор (до мутации).
     if (!canEditProject(session, project, extra?.principal?.groups)) {
       return {

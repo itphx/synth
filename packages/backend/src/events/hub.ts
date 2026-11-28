@@ -39,6 +39,16 @@ export class EventHub {
    * в пересчёте подписок (`resyncClient`), ни в догоне (`replayForClient`).
    */
   private instanceSubs = new WeakMap<EventClient, () => void>();
+  /**
+   * Подписка клиента на **свой личный** канал (`channelId = client.userId`) —
+   * отдельно от per-session: адресат у канала — сам пользователь, а не сессия.
+   *
+   * Зачем: `user_settings.updated` (PROP-154 Ф2) публикуется в канал `userId` —
+   * без подписки такое событие не доставлялось никому (0 subscribers). Канал
+   * строго собственный: чужой `userId` клиент не видит (никакого расширения
+   * видимости сессий/project'ов здесь нет).
+   */
+  private userChannelSubs = new WeakMap<EventClient, () => void>();
 
   constructor(
     private eventBus: EventBus,
@@ -71,6 +81,9 @@ export class EventHub {
     // Обычный пользователь: инстансный канал — только «пользовательские» типы
     // (реестры UI и прогоны пайплайнов), см. `instance-events.ts`.
     this._subscribeClientToInstance(client);
+    // Личный канал пользователя: события персональных настроек
+    // (`user_settings.updated`) уходят в канал `userId`.
+    this._subscribeClientToUserChannel(client);
 
     // Нужны id сессий, видимых пользователю: свои + сессии всех проектов, где
     // у него есть роль (PROP-133 §6, инвариант 18). Лёгкая выборка (без истории
@@ -95,6 +108,7 @@ export class EventHub {
 
     this._unsubscribeClientFromAll(client);
     this._unsubscribeClientFromInstance(client);
+    this._unsubscribeClientFromUserChannel(client);
     const remaining = arr.length;
     console.log(`[EventHub] Unregister client: user=${client.username} remaining=${remaining}`);
   }
@@ -150,6 +164,7 @@ export class EventHub {
       for (const client of clients) {
         this._unsubscribeClientFromAll(client);
         this._unsubscribeClientFromInstance(client);
+        this._unsubscribeClientFromUserChannel(client);
       }
     }
     this.clients.clear();
@@ -235,6 +250,36 @@ export class EventHub {
     if (!unsub) return;
     unsub();
     this.instanceSubs.delete(client);
+  }
+
+  /**
+   * Подписка клиента на собственный личный канал (`client.userId`).
+   *
+   * Права это **не** расширяет: канал — идентификатор самого пользователя,
+   * один клиент не может подписаться на канал другого (идентичность берётся из
+   * аутентификации при регистрации клиента). Watch-all клиент (`allSessions`)
+   * покрыт `subscribeAll` — отдельная подписка дала бы дубли.
+   */
+  private _subscribeClientToUserChannel(client: EventClient): void {
+    if (client.allSessions) return;
+    if (!client.userId) return;
+    if (this.userChannelSubs.has(client)) return;
+
+    const unsub = this.eventBus.subscribe(
+      client.userId,
+      (event: BusEvent) => {
+        this._deliver(client, event);
+      },
+      { userId: client.userId },
+    );
+    this.userChannelSubs.set(client, unsub);
+  }
+
+  private _unsubscribeClientFromUserChannel(client: EventClient): void {
+    const unsub = this.userChannelSubs.get(client);
+    if (!unsub) return;
+    unsub();
+    this.userChannelSubs.delete(client);
   }
 
   /**

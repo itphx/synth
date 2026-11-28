@@ -4,6 +4,9 @@ import type { Context } from 'hono';
 import type { Project, Session, WorkspaceOutsideRootPolicy, ProjectMcpSettings, ProjectSkillSettings } from '@itphx/synth-shared';
 import { ProjectArchivedError } from '@itphx/synth-shared';
 import { UserSettingsService } from '../../sessions/user-settings-service.js';
+// PROP-154 (Ф2): wire-маппинг per-user настроек на HTTP-границе (snake_case) и
+// публикация события в snake_case — тот же шов, что у `/user-settings`.
+import { docToWire, userSettingsEventPublisher } from './user-settings.js';
 import type { UserSettingsRepository } from '../../storage/ports/user-settings-repository.js';
 import {
   projectMcpUpdateSchema,
@@ -488,6 +491,11 @@ export function createProjectRoutes(
   // PROP-154 (Ф1): шов хранения бросает `ProjectArchivedError` на мутации
   // архивного проекта (тулы/контуры вне HTTP-guard'а) — маппим в 409 здесь
   // (guard на `/:id` отдаёт 409 до хендлера; это — второй путь).
+  //
+  // Обработчик **узкий**: всё, что не `ProjectArchivedError`, пробрасывается
+  // (`throw err`) штатному обработчику Hono. Свой общий 500 здесь глотал бы
+  // `HTTPException` (её статус — 404/409/…) и любые другие коды роутера:
+  // ошибка бизнес-логики превращалась бы в «внутреннюю ошибку сервера».
   app.onError((err, c) => {
     if (err instanceof ProjectArchivedError) {
       return c.json(
@@ -495,8 +503,7 @@ export function createProjectRoutes(
         409,
       );
     }
-    // Hono-дефолт: пробрасываем как 500 (не глушим неизвестные ошибки).
-    return c.json({ error: { code: 'INTERNAL_ERROR', message: 'Внутренняя ошибка сервера' } }, 500);
+    throw err;
   });
   const resolveClient = (): RemoteBackendClient | undefined => getRemoteClient?.() ?? undefined;
   const workspaceRoot = (): string | undefined => opts.getWorkspacesRoot?.() || undefined;
@@ -609,6 +616,12 @@ export function createProjectRoutes(
     if (offset === null) {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: 'offset должен быть целым числом' } }, 400);
     }
+    // PROP-154 (Ф1): архив проектов по умолчанию **скрыт** в списке (архив —
+    // отдельный раздел UI: `include_archived=true`/`1`). Фильтр применяется до
+    // пагинации, иначе `total`/`next_offset` считались бы по невидимым записям.
+    const includeArchived = c.req.query('include_archived') === 'true' || c.req.query('include_archived') === '1';
+    const visible = (projects: Project[]): Project[] =>
+      includeArchived ? projects : projects.filter((p) => !p.archivedAt);
     const remoteClient = resolveClient();
     // ADR-089: elevated (ADMIN/LEAD) — все проекты; иначе — проекты пользователя.
     const elevated = (await opts.resolveElevated?.(c)) ?? false;
@@ -617,9 +630,10 @@ export function createProjectRoutes(
     // списке (проект читается по `GET /:id`, но в список не попадает).
     const groups = elevated ? undefined : opts.resolveViewerGroups?.(c);
     // PROP-133: список не-elevated фильтруется единым резолвером доступа.
-    const projects = elevated
+    const listed = elevated
       ? await store.list()
       : await store.list({ userId, ...(groups ? { groups } : {}) });
+    const projects = visible(listed);
     if (!remoteClient) {
       const { page, total, next_offset } = paginate(projects, offset, limit);
       const localDto = page.map(serializeProjectSummary);
@@ -631,9 +645,15 @@ export function createProjectRoutes(
       // нарезается страница — иначе порядок «новые сверху» ломался бы на
       // границе миров, а курсор `next_offset` нельзя было бы выдать.
       const remoteAll = await remoteClient.listAllProjects();
+      // Тот же фильтр архива для удалённого мира: удалённая запись — сводка
+      // проекта, архивный признак в ней `archived_at` (ADR-042: id не смешиваем,
+      // но правило видимости архива одинаково для обоих миров).
+      const remoteItems = mergeItems([], remoteAll.items).filter(
+        (item) => includeArchived || !item.archived_at,
+      );
       const entries: HybridListEntry<unknown>[] = [
         ...localEntries(projects),
-        ...remoteEntries(mergeItems([], remoteAll.items)),
+        ...remoteEntries(remoteItems),
       ];
       const sorted = sortHybridList(entries);
       const { page, total, next_offset } = paginate(sorted, offset, limit);
@@ -1310,11 +1330,26 @@ export function createProjectRoutes(
         );
       }
     }
-    // Отключить привязки проекта (решение владельца: не удалять — флаг).
-    await opts.disableProjectBindings?.(id);
+    // Порядок важен: **сначала архив** (`store.save` — авторитетная мутация,
+    // она должна состояться, даже если гашение привязок упадёт), затем
+    // best-effort отключение привязок (решение владельца: не удалять — флаг),
+    // затем уведомление сессий проекта. Обратный порядок оставлял бы проект
+    // вне архива с уже погашенными расписаниями/таймерами, а падение гашения
+    // отменяло бы саму архивацию.
     project.archivedAt = nowISO();
     project.updatedAt = nowISO();
     await store.save(project);
+    if (opts.disableProjectBindings) {
+      try {
+        await opts.disableProjectBindings(id);
+      } catch (err) {
+        // Сбой гашения не отменяет архив и не ломает ответ: проект уже в архиве,
+        // привязки можно погасить повторно (`force` / ручное отключение).
+        console.warn(
+          `[projects] отключение привязок при архивации не удалось: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
     // Инвариант 27: мутация видна другому клиенту — `project.updated` в каналы сессий проекта.
     await opts.onProjectChanged?.(project.id, 'updated');
     return c.json(serializeProjectSummary(project), 200);
@@ -1338,7 +1373,19 @@ export function createProjectRoutes(
   });
 
   // POST /api/v2/projects/:id/favorite — PROP-154 (Ф2): toggle «Избранного» у текущего пользователя.
+  //
+  // Ресурс проверяется **на границе**, как у остальных проектных роутов
+  // (инвариант 16): несуществующий id — 404, чужой/нечитаемый проект — 403
+  // (тем же предикатом `canRead`, что `GET /:id`). Без этого списком
+  // «Избранное» можно было набить произвольные id: UI читает видимость сам,
+  // но значение всё равно писалось в per-user документ.
   app.post('/:id/favorite', auth.requireAuth, async (c) => {
+    const id = c.req.param('id');
+    const project = await store.load(id);
+    if (!project) return jsonNotFound(c);
+    const uid = await currentUserId(c);
+    if (!uid) return jsonForbidden(c);
+    if (!canRead(c, project, uid)) return jsonForbidden(c);
     let body: unknown;
     try {
       body = await c.req.json();
@@ -1348,12 +1395,13 @@ export function createProjectRoutes(
     if (typeof body !== 'object' || body === null || Array.isArray(body) || typeof (body as Record<string, unknown>).favorite !== 'boolean') {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Невалидное тело favorite-запроса' } }, 400);
     }
-    const uid = await currentUserId(c);
-    if (!uid) return jsonForbidden(c);
     if (!opts.userSettings) return c.json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'Per-user настройки недоступны' } }, 503);
-    const service = new UserSettingsService({ userSettings: opts.userSettings, publishUserEvent: (u, ev, payload) => opts.userSettingsEventBus?.publish(u, ev, payload) });
-    const settings = await service.toggleFavoriteProject(uid, c.req.param('id'), (body as Record<string, unknown>).favorite as boolean);
-    return c.json({ settings }, 200);
+    const service = new UserSettingsService({
+      userSettings: opts.userSettings,
+      publishUserEvent: userSettingsEventPublisher(opts.userSettingsEventBus),
+    });
+    const settings = await service.toggleFavoriteProject(uid, project.id, (body as Record<string, unknown>).favorite as boolean);
+    return c.json({ settings: docToWire(settings) }, 200);
   });
 
   app.delete('/:id', auth.requireAuth, async (c) => {

@@ -212,6 +212,28 @@ describe('plan_read / plan_list / plan_write', () => {
     expect(result.content).toContain('No project');
   });
 
+  it('архив проекта: plan_write запрещён, plan_read/plan_list работают (PROP-154 Ф1)', async () => {
+    // План пишем до архивации: guard архива — в тулах/HTTP, не в порту хранения.
+    await planWriteTool.execute({ action: 'create_item', title: 'Шаг 1' }, makeCtx());
+    await projectStore.mutate(projectId, (target) => {
+      target.archivedAt = nowISO();
+    });
+
+    const write = await planWriteTool.execute({ action: 'create_item', title: 'Шаг 2' }, makeCtx());
+    expect(write.isError).toBe(true);
+    expect(write.metadata?.i18n).toEqual({ key: 'project.archived' });
+    // План не изменился — архив read-only.
+    expect((await projectStore.load(projectId))!.plan!.items).toHaveLength(1);
+
+    const read = await planReadTool.execute({}, makeCtx());
+    expect(read.isError).toBeUndefined();
+    expect(read.content).toContain('Шаг 1');
+
+    const list = await planListTool.execute({}, makeCtx());
+    expect(list.isError).toBeUndefined();
+    expect((JSON.parse(list.content as string) as { items: unknown[] }).items).toHaveLength(1);
+  });
+
   it('plan_write create_item / move_item / delete_item', async () => {
     // create_item (defaults: backlog, medium, order=0)
     const created = await planWriteTool.execute({ action: 'create_item', title: 'Шаг 1' }, makeCtx());

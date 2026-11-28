@@ -50,6 +50,79 @@ export interface ProjectBindingRepos {
   schedules: ScheduleRepository;
 }
 
+/**
+ * Источники счётчиков для preflight (`createArchiveLookups`) — ровно то, что
+ * нужно четырём проверкам: два порта, реестр фоновых прогонов и счётчик живых
+ * терминалов сессии.
+ *
+ * Тип **структурный** (не импорт конкретных сервисов): модуль остаётся без
+ * зависимостей от `server/app/deps.ts`/`engine/terminal`, а тесты подставляют
+ * обычные объекты.
+ */
+export interface ArchiveLookupDeps {
+  /** Порт таймеров/будильников (`countActive` + `list`/`update` для гашения). */
+  timers: TimerRepository;
+  /** Порт расписаний (`hasEnabledTargetFor` + `list`/`update` для гашения). */
+  schedules: ScheduleRepository;
+  /** Реестр фоновых прогонов: незавершённые (`status: 'running'`) блокируют архив. */
+  backgroundRuns: {
+    list(filter: { sessionId: string; status: 'running' }): Promise<readonly unknown[]>;
+  };
+  /** Живые терминалы сессии (`TerminalService.countLiveTerminalsForSession`, sync). */
+  countSessionTerminals: (sessionId: string) => number;
+  /** Сессии проекта — нужен проектному варианту (агрегация/гашение привязок). */
+  listSessions?: (filter: { projectId?: string }) => Promise<Session[]>;
+  /** Все расписания — нужен проектному варианту (агрегация по target/проекту). */
+  listSchedules?: () => Promise<Schedule[]>;
+}
+
+/**
+ * Готовый набор lookup'ов: четыре сессионные проверки (+ проектные, если заданы
+ * `listSessions`/`listSchedules`).
+ */
+export type ArchiveLookups = SessionPreflightLookups & Partial<ProjectPreflightLookups>;
+
+/**
+ * Фабрика preflight-lookup'ов — один шов вместо копии из четырёх замыканий в
+ * каждой точке сборки (`core/server/app/deps.ts`, `backend/app/deps.ts`).
+ *
+ * Поведение прежнее: таймеры — `countActive` сессии, расписание — включённое с
+ * target на сессию, прогоны — `list({ sessionId, status: 'running' })`, живые
+ * терминалы — синхронный счётчик сервиса терминалов.
+ */
+export function createArchiveLookups(deps: ArchiveLookupDeps): ArchiveLookups {
+  const sessionLookups: SessionPreflightLookups = {
+    countActiveTimers: (sessionId) => deps.timers.countActive(sessionId),
+    hasEnabledScheduleFor: (sessionId) => deps.schedules.hasEnabledTargetFor(sessionId),
+    countRunningRuns: (sessionId) =>
+      deps.backgroundRuns.list({ sessionId, status: 'running' }).then((runs) => runs.length),
+    countLiveTerminals: (sessionId) => Promise.resolve(deps.countSessionTerminals(sessionId)),
+  };
+  return {
+    ...sessionLookups,
+    ...(deps.listSessions ? { listSessions: deps.listSessions } : {}),
+    ...(deps.listSchedules ? { listSchedules: deps.listSchedules } : {}),
+  };
+}
+
+/**
+ * Проектный набор lookup'ов: четыре сессионные проверки + агрегация по сессиям
+ * проекта (`listSessions`) и полный список расписаний (`listSchedules`).
+ *
+ * Отдельная фабрика, а не overload `createArchiveLookups`: тип результата
+ * проекта **требует** этих двух источников, и промах одного из них должен быть
+ * ошибкой компиляции, а не runtime-«undefined is not a function».
+ */
+export function createProjectArchiveLookups(
+  deps: ArchiveLookupDeps & Required<Pick<ArchiveLookupDeps, 'listSessions' | 'listSchedules'>>,
+): ProjectPreflightLookups {
+  return {
+    ...createArchiveLookups(deps),
+    listSessions: deps.listSessions,
+    listSchedules: deps.listSchedules,
+  };
+}
+
 const REASONS: Record<ArchiveBlockerKind, string> = {
   timer: 'активный таймер/будильник на сессию',
   schedule: 'включённое расписание с target на сессию',

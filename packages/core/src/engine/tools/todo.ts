@@ -4,6 +4,7 @@ import type { ToolDefinition, TodoItem, TodoStatus, TodoPriority } from '@itphx/
 import type { SessionManager } from '../../sessions/manager.js';
 import type { EventBus } from '../../events/bus.js';
 import { isAborted, abortedResult } from './abort.js';
+import { publishSessionSummary } from '../../sessions/session-events.js';
 import { t as sm, i18n as i18nMeta } from '../system-messages.js';
 import { argErrorResult } from './arg-error.js';
 import { embedMultiline } from '../markdown.js';
@@ -47,25 +48,23 @@ const TODO_PRIORITIES = ['high', 'medium', 'low'] as const;
  */
 const TODO_ITEM_WRAPPER_KEYS = ['item', 'items', 'todos'] as const;
 
-/**
- * PROP-154 (Ф3): сервис ToDo с хуком авто-снятия отметки «завершена».
- * Единый шов — `TodoService._mutateTodos`; здесь только публикация
- * `session.updated` (дерево/плашка у всех клиентов без перезагрузки).
- */
 /** PROP-154 (Ф1/Ф3): ошибка сервиса ToDo → текст для тула (архив — понятное сообщение). */
 function todoServiceError(err: unknown): string {
   if (err instanceof SessionArchivedError) return sm('todo.session_archived');
   return err instanceof Error ? err.message : String(err);
 }
 
+/**
+ * Сервис ToDo с хуком авто-снятия отметки «завершена» (PROP-154, Ф3).
+ * Единый шов — `TodoService._mutateTodos`; здесь только публикация
+ * `session.updated` **сводкой** (`publishSessionSummary`: `SUMMARY_SERIALIZE_OPTS`,
+ * без истории — инвариант 27) — самодельный частичный payload
+ * (`{completed_at: null}`) в канале сессии недопустим.
+ */
 function todoServiceWithHook(extra: TodoToolExtra | undefined): TodoService {
   return new TodoService(extra!.sessionManager!, {
-    onCompletedCleared: (sessionId: string) => {
-      extra!.eventBus?.publish(sessionId, 'session.updated', {
-        session_id: sessionId,
-        completed_at: null,
-        completed_by: null,
-      });
+    onCompletedCleared: async (sessionId: string) => {
+      await publishSessionSummary(extra!.eventBus, extra!.sessionManager, sessionId);
     },
   });
 }

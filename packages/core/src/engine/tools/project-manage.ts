@@ -3,6 +3,7 @@ import { nowISO, ToolCapability, PROJECT_ICON_KEYS, PROJECT_COLOR_KEYS, isProjec
 import type {
   ToolDefinition,
   ToolContext,
+  ToolResult,
   Project,
   ProjectLogEntry,
   Session,
@@ -246,6 +247,44 @@ export function projectArchivedToolResult() {
     isError: true as const,
     metadata: { i18n: i18nMeta('project.archived') },
   };
+}
+
+/** Отказ «у сессии нет проекта» (общий ключ `project.no_project`). */
+export function noProjectResult(): ToolResult {
+  return {
+    content: sm('project.no_project'),
+    isError: true,
+    metadata: { i18n: i18nMeta('project.no_project') },
+  };
+}
+
+/** Итог `loadWritableSessionProject`: проект найден либо готовый отказ. */
+export type WritableSessionProjectResult =
+  | { ok: true; session: Session | null; project: Project }
+  | { ok: false; result: ToolResult };
+
+/**
+ * Единый шов **пишущих** тулов проектов (PROP-154 Ф1, ADR-154
+ * §«Read-only enforcement»).
+ *
+ * Проверка «проект в архиве» была скопирована по месту в каждом туле, поэтому
+ * вместе с пишущими блокировались и читающие (`plan_read`, `project_log_read`,
+ * `project_invariants_read`) — а архив означает read-only, не «нечитаемо».
+ * Здесь остаётся ровно одно правило, и читающие тулы его **не** зовут:
+ *
+ * - проекта у сессии нет → `noProject()` (ключ ошибки — прежний у вызывающего:
+ *   `project.no_project`, `project.log_no_project`, …);
+ * - проект в архиве → `projectarchived` (мутации запрещены);
+ * - иначе — `ok` с сессией и проектом.
+ */
+export async function loadWritableSessionProject(
+  ctx: ToolContext,
+  noProject: () => ToolResult = noProjectResult,
+): Promise<WritableSessionProjectResult> {
+  const { session, project, projectArchived } = await loadSessionProject(ctx);
+  if (projectArchived) return { ok: false, result: projectArchivedToolResult() };
+  if (!project) return { ok: false, result: noProject() };
+  return { ok: true, session, project };
 }
 
 function missingDepsError(toolName: string) {
@@ -506,7 +545,6 @@ export const projectAttachTool: ToolDefinition = {
       // точное совпадение без учёта регистра; неоднозначность — кандидаты.
       const viewer = await resolveViewer(ctx, extra);
       const resolved = await resolveProjectRef(extra.projectStore, params.project!, viewer);
-      if (resolved.status === 'archived') return projectArchivedToolResult();
       if (resolved.status === 'not_found') {
         if (client) {
           const remote = await fetchRemoteProjectsForAttach(client);
@@ -554,6 +592,10 @@ export const projectAttachTool: ToolDefinition = {
         };
       }
       project = resolved.project;
+      // PROP-154 (Ф1): архивный проект — read-only: привязка сессии (запись
+      // `projectId`) запрещена. Проверку пишущий тул делает сам — резолвер не
+      // знает, зачем тул спросил проект (чтение архивного легально).
+      if (project.archivedAt !== undefined) return projectArchivedToolResult();
 
       // Локальный проект найден: при доступном remote-мире проверяем одноимённый
       // удалённый проект — молча привязывать к локальному нельзя.
@@ -715,11 +757,9 @@ export const projectUpdateTool: ToolDefinition = {
       return missingDepsError(this.name);
     }
 
-    const { session, project, projectArchived } = await loadSessionProject(ctx);
-    if (projectArchived) return projectArchivedToolResult();
-    if (!project) {
-      return { content: sm('project.no_project'), isError: true, metadata: { i18n: i18nMeta('project.no_project') } };
-    }
+    const loaded = await loadWritableSessionProject(ctx);
+    if (!loaded.ok) return loaded.result;
+    const { session, project } = loaded;
     // ADR-075/D5: менять проект вправе только владелец/редактор (до мутации).
     if (!canEditProject(session, project, extra.principal?.groups)) {
       return {
@@ -795,11 +835,9 @@ export const projectWorkspaceSetTool: ToolDefinition = {
       return missingDepsError(this.name);
     }
 
-    const { session, project, projectArchived } = await loadSessionProject(ctx);
-    if (projectArchived) return projectArchivedToolResult();
-    if (!project) {
-      return { content: sm('project.no_project'), isError: true, metadata: { i18n: i18nMeta('project.no_project') } };
-    }
+    const loaded = await loadWritableSessionProject(ctx);
+    if (!loaded.ok) return loaded.result;
+    const { session, project } = loaded;
     // ADR-075/D5: смена workspace вправе только владелец/редактор (до мутации).
     if (!canEditProject(session, project, extra.principal?.groups)) {
       return {
@@ -900,11 +938,9 @@ export const projectLogWriteTool: ToolDefinition = {
       return missingDepsError(this.name);
     }
 
-    const { session, project, projectArchived } = await loadSessionProject(ctx);
-    if (projectArchived) return projectArchivedToolResult();
-    if (!project) {
-      return { content: NO_PROJECT_LOG_ERROR, isError: true };
-    }
+    const loaded = await loadWritableSessionProject(ctx, () => ({ content: NO_PROJECT_LOG_ERROR, isError: true }));
+    if (!loaded.ok) return loaded.result;
+    const { session, project } = loaded;
     // ADR-075/D5: писать лог проекта вправе только владелец/редактор (до мутации).
     if (!canEditProject(session, project, extra.principal?.groups)) {
       return {
@@ -980,11 +1016,9 @@ export const projectLogUpdateTool: ToolDefinition = {
       return missingDepsError(this.name);
     }
 
-    const { session, project, projectArchived } = await loadSessionProject(ctx);
-    if (projectArchived) return projectArchivedToolResult();
-    if (!project) {
-      return { content: NO_PROJECT_LOG_ERROR, isError: true };
-    }
+    const loaded = await loadWritableSessionProject(ctx, () => ({ content: NO_PROJECT_LOG_ERROR, isError: true }));
+    if (!loaded.ok) return loaded.result;
+    const { session, project } = loaded;
     if (!canEditProject(session, project, extra.principal?.groups)) {
       return {
         content: sm('project.write_forbidden'),
@@ -1055,11 +1089,9 @@ export const projectLogDeleteTool: ToolDefinition = {
       return missingDepsError(this.name);
     }
 
-    const { session, project, projectArchived } = await loadSessionProject(ctx);
-    if (projectArchived) return projectArchivedToolResult();
-    if (!project) {
-      return { content: NO_PROJECT_LOG_ERROR, isError: true };
-    }
+    const loaded = await loadWritableSessionProject(ctx, () => ({ content: NO_PROJECT_LOG_ERROR, isError: true }));
+    if (!loaded.ok) return loaded.result;
+    const { session, project } = loaded;
     if (!canEditProject(session, project, extra.principal?.groups)) {
       return {
         content: sm('project.write_forbidden'),
@@ -1110,8 +1142,8 @@ export const projectLogReadTool: ToolDefinition = {
       return missingDepsError(this.name);
     }
 
-    const { project, projectArchived } = await loadSessionProject(ctx);
-    if (projectArchived) return projectArchivedToolResult();
+    // PROP-154 (Ф1): архив — read-only, а не «нечитаемо»: чтение журнала разрешено.
+    const { project } = await loadSessionProject(ctx);
     if (!project) {
       return { content: NO_PROJECT_LOG_ERROR, isError: true };
     }
@@ -1149,8 +1181,8 @@ export const projectInvariantsReadTool: ToolDefinition = {
       return missingDepsError(this.name);
     }
 
-    const { project, projectArchived } = await loadSessionProject(ctx);
-    if (projectArchived) return projectArchivedToolResult();
+    // PROP-154 (Ф1): архив — read-only, а не «нечитаемо»: чтение инвариантов разрешено.
+    const { project } = await loadSessionProject(ctx);
     if (!project) {
       return { content: NO_PROJECT_INVARIANTS_ERROR, isError: true };
     }
@@ -1197,11 +1229,12 @@ export const projectInvariantsWriteTool: ToolDefinition = {
       return missingDepsError(this.name);
     }
 
-    const { session, project, projectArchived } = await loadSessionProject(ctx);
-    if (projectArchived) return projectArchivedToolResult();
-    if (!project) {
-      return { content: NO_PROJECT_INVARIANTS_ERROR, isError: true };
-    }
+    const loaded = await loadWritableSessionProject(
+      ctx,
+      () => ({ content: NO_PROJECT_INVARIANTS_ERROR, isError: true }),
+    );
+    if (!loaded.ok) return loaded.result;
+    const { session, project } = loaded;
     // ADR-075/D5: менять инварианты вправе только владелец/редактор (до мутации).
     if (!canEditProject(session, project, extra.principal?.groups)) {
       return {

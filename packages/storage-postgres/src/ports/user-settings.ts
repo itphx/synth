@@ -52,15 +52,14 @@ export class PgUserSettingsRepository implements UserSettingsRepository {
   }
 
   async put(userId: string, doc: UserSettingsDoc): Promise<UserSettingsRecord> {
-    await this._deps.connection.query(
+    // Один запрос: upsert + `RETURNING` (прежде был отдельный `SELECT` — лишний
+    // круг до БД и гонка с параллельной записью того же пользователя).
+    const rows = await this._deps.connection.query<UserSettingsRow>(
       `INSERT INTO user_settings (user_id, settings, updated_at)
        VALUES ($1, $2::jsonb, now())
-       ON CONFLICT (user_id) DO UPDATE SET settings = EXCLUDED.settings, updated_at = now()`,
+       ON CONFLICT (user_id) DO UPDATE SET settings = EXCLUDED.settings, updated_at = now()
+       RETURNING user_id, settings, created_at, updated_at`,
       [userId, jsonbParam(doc)],
-    );
-    const rows = await this._deps.connection.query<UserSettingsRow>(
-      'SELECT user_id, settings, created_at, updated_at FROM user_settings WHERE user_id = $1 LIMIT 1',
-      [userId],
     );
     return rows[0] ? toRecord(rows[0]) : { userId, settings: doc, updatedAt: new Date().toISOString() };
   }

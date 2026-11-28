@@ -340,6 +340,16 @@ export type EventType =
   | 'timer.fired'
   | 'timer.cancelled'
   | 'timer.deleted'
+  // PROP-154 (Ф2): per-user настройки UI изменились (закреплённые сессии,
+  // избранные проекты, режим сортировки дерева) — после `PUT /user-settings`
+  // и toggle'ов `pin`/`favorite`. Канал — **личный канал пользователя**
+  // (`channelId = userId`), не сессия и не инстанс: это личные настройки, и
+  // чужим клиентам они не доставляются (`EventHub`/WS подписывают клиента
+  // только на его собственный id). Payload —
+  // `{ user_id, settings: { pinned_sessions, favorite_projects, tree_sort_mode } }`
+  // (snake_case, как HTTP-ответ; UI обновляет списки «Избранного» во всех
+  // клиентах пользователя).
+  | 'user_settings.updated'
   | 'error';
 
 export interface BusEvent {

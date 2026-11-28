@@ -376,11 +376,15 @@ export function createSessionRoutes(
     // неё — чтение сессии (человек, открывший чат, отмечает; в т.ч. VIEWER
     // проекта): guard иначе дал бы write по HTTP-методу и 403 у читателя.
     forceReadAccess: (path) => /\/view\/?$/.test(path),
-    // PROP-154 (Ф1): whitelist write в архивную сессию — форк/разархивация + PATCH на сам
-    // ресурс (перенос `PATCH /:id { project_id }`, в т.ч. `null`); PATCH на под-ресурс
-    // архивной (`/:id/view`, ≥5 непустых сегментов) — НЕ whitelist: 409 от guard'а.
-    allowArchivedWrite: (path, method) =>
-      /\/fork\/?$/.test(path) || /\/(archive|unarchive)\/?$/.test(path) || (method === 'PATCH' && !/\/[^/]+\/[^/]+\/[^/]+\/[^/]+\/[^/]+$/.test(path)),
+    // PROP-154 (Ф1): whitelist write в архивную сессию — форк/разархивация + PATCH
+    // на сам ресурс (перенос `PATCH /:id { project_id }`). Проверка по форме пути,
+    // а не по числу сегментов (тот вариант зависел от монтажного префикса и
+    // пропускал PATCH под-ресурсов). `id` передаёт guard — сравнение точное.
+    allowArchivedWrite: (path, method, id) => {
+      const trimmed = path.replace(/\/+$/, '');
+      return /\/(fork|archive|unarchive)$/.test(trimmed)
+        || (method.toUpperCase() === 'PATCH' && trimmed.endsWith(`/${id}`));
+    },
   });
 
   /**

@@ -283,13 +283,11 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   // PROP-154 (Ф1): выход проекта из архива — то же правило проекта.
   r('POST', '/api/v2/projects/:id/unarchive', G_PROJECT, [404], { body: {} }),
   // PROP-154 (Ф2): toggle «Избранного» проекта у текущего пользователя (per-user
-  // стор). Проверки существования/права проекта в обработчике НЕТ — до
-  // guard'а доходит только requireAuth; тело `{}` не проходит валидацию
-  // схемы (`favorite:boolean`) → 400 раньше проверки ресурса.
-  r('POST', '/api/v2/projects/:id/favorite', G_AUTH, [400], {
-    body: {},
-    note: 'per-user стор: requireAuth + валидация тела ({} → 400); проверки существования проекта/права в обработчике нет',
-  }),
+  // стор). Мутация — per-user, но **ресурс проверяется на границе**: проект
+  // должен существовать (404) и быть читаемым запросившим (403) — тем же
+  // предикатом `canReadProject`, что `GET /:id` (раньше здесь доходило только
+  // до requireAuth и в список можно было набить произвольные id).
+  r('POST', '/api/v2/projects/:id/favorite', G_PROJECT, [404], { body: {} }),
   r('PATCH', '/api/v2/projects/:id/log/:entryId', G_PROJECT, [404], { body: { text: 'entry' } }),
   r('PATCH', '/api/v2/projects/:id/plan/items/:itemId', G_PROJECT, [404], { body: { title: 'x' } }),
   r('PATCH', '/api/v2/projects/:id/plan/items/:itemId/move', G_PROJECT, [404], { body: { columnId: 'c' } }),

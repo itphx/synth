@@ -172,8 +172,9 @@ const MATRIX: Row[] = [
   row('sessions', 'POST', '/:id/archive', { status: 200, editor: 403, projectOwner: 403 }),
   // PROP-154 (Ф1): выход из архива — тот же доступ, что у `/:id/archive`.
   row('sessions', 'POST', '/:id/unarchive', { status: 200, editor: 403, projectOwner: 403 }),
-  // PROP-154 (Ф3): отметка «сессия завершена» — владелец|ADMIN|LEAD
-  // (тело `{}` → `completed` не задан → снятие отметки → 200).
+  // PROP-154 (Ф3): отметка «сессия завершена» — владелец|ADMIN|LEAD.
+  // Тело `{completed:false}` (снятие отметки) — иначе хендлер ответил бы 400
+  // валидацией и доступ по-настоящему не проверялся бы (см. `bodyFor`).
   row('sessions', 'POST', '/:id/complete', { status: 200, editor: 403, projectOwner: 403 }),
   // PROP-154 (Ф2): закреп сессии у текущего пользователя (per-user стор).
   // Тело без `pinned:boolean` → 400 валидации до проверки права (и до userSettings).
@@ -849,6 +850,10 @@ function bodyFor(row: Row, world: World): string | undefined {
     return JSON.stringify({ answers: [['a']] });
   }
   if (p.endsWith('/optimization')) return JSON.stringify({ summarization_enabled: true });
+  // PROP-154 (Ф3): `POST /:id/complete` требует явного boolean `completed`
+  // (пустое тело → 400), поэтому матрица шлёт «снять отметку» — тогда доступ
+  // проверяется по-настоящему (владелец → 200, чужой → 403).
+  if (p.endsWith('/complete')) return JSON.stringify({ completed: false });
   return JSON.stringify({});
 }
 

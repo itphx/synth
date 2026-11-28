@@ -58,13 +58,28 @@ export { abortSessionTurn } from './sessions/turn-abort.js';
 // PROP-154 (Ф2): сервис per-user настроек UI (закреплённые сессии/избранные проекты/сортировка дерева).
 export { UserSettingsService } from './sessions/user-settings-service.js';
 // PROP-154 (Ф1): preflight архивации (сессии/проекта) и отключение привязок проекта.
+// `createArchiveLookups` — единая фабрика четырёх preflight-замыканий (таймеры/
+// расписания/прогоны/терминалы): точки сборки (core и backend `app/deps.ts`) не
+// держат собственных копий этого набора.
 export {
+  createArchiveLookups,
+  createProjectArchiveLookups,
   sessionArchiveBlockers,
   projectArchiveBlockers,
   disableProjectBindings,
 } from './sessions/archive-preflight.js';
-export type { ArchiveBlocker, ArchiveBlockerKind } from './sessions/archive-preflight.js';
+export type {
+  ArchiveBlocker,
+  ArchiveBlockerKind,
+  ArchiveLookupDeps,
+  ArchiveLookups,
+} from './sessions/archive-preflight.js';
 export type { UserSettingsView, UserSettingsServiceOptions } from './sessions/user-settings-service.js';
+// Инвариант 27 / ADR-148: единая публикация сводки сессии (`session.updated`
+// без истории) — вместо копирования `serializeSession(…, SUMMARY_SERIALIZE_OPTS)`
+// по роутам/тулам/очереди.
+export { publishSessionSummary } from './sessions/session-events.js';
+export type { SessionMetaSource } from './sessions/session-events.js';
 export type { AbortSessionTurnDeps, AbortSessionTurnResult } from './sessions/turn-abort.js';
 // F-P4 (REPORT.md): материализация унаследованных правил в детей при удалении
 // сессии-родителя (ADR-029: живое наследование по `parentId`, fail-open резолва).
@@ -3514,13 +3529,24 @@ export { createQueueRoutes } from './server/routes/queue.js';
 export type { QueueRoutesAuth, QueueRoutesOptions, QueueRouteMessages } from './server/routes/queue.js';
 export { createSessionRoutes } from './server/routes/sessions.js';
 // PROP-154 (Ф2): HTTP-контур per-user настроек UI (`/api/v2/user-settings`).
-export { createUserSettingsRoutes } from './server/routes/user-settings.js';
+// Маппинг контракта (`docToWire`/`wireToDoc`) — тоже здесь: `POST /projects/:id/favorite`
+// и `POST /sessions/:id/pin` отвечают той же wire-формой (snake_case), что GET/PUT.
+export {
+  createUserSettingsRoutes,
+  docToWire,
+  wireToDoc,
+  userSettingsEventPublisher,
+  userSettingsUpdatedPayload,
+} from './server/routes/user-settings.js';
 export type {
   UserSettingsRoutesAuth,
   UserSettingsRoutesDeps,
   UserSettingsRoutesOptions,
   UserSettingsRouteMessages,
   UserSettingsEventBusLike,
+  UserSettingsWireDoc,
+  UserSettingsWireParse,
+  UserSettingsTreeSortMode,
 } from './server/routes/user-settings.js';
 export type { SessionRoutesAuth, SessionRoutesDeps, SessionRoutesOptions, SessionRouteMessages } from './server/routes/sessions.js';
 // ADR-094: наблюдаемость — мини-реестр метрик Prometheus, `/metrics`, `/ready`,

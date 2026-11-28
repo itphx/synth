@@ -18,7 +18,14 @@ import { applyExecutionRuntimeSettings, resolvePromptInjection } from '@itphx/sy
 import { serializeMessage, setSummaryRecoveryBudget } from '../serialize.js';
 // PROP-141 (Часть D): сервис переноса сессии между проектами (единый шов).
 import { SessionMoveService } from '../../sessions/move-service.js';
-import { disableProjectBindings, projectArchiveBlockers, sessionArchiveBlockers } from '../../sessions/archive-preflight.js';
+import {
+  createArchiveLookups,
+  createProjectArchiveLookups,
+  disableProjectBindings,
+  projectArchiveBlockers,
+  sessionArchiveBlockers,
+} from '../../sessions/archive-preflight.js';
+import type { ArchiveLookupDeps } from '../../sessions/archive-preflight.js';
 // ADR-092: «Стоп» сессии — единая семантика (`POST /:id/abort` и инстансный тул
 // `synth_session_stop`), поэтому прокладка тулов собирается здесь же.
 import { abortSessionTurn } from '../../sessions/turn-abort.js';
@@ -3142,6 +3149,22 @@ export async function createStandaloneDeps(
   // через рантайм автоматизации (late-bound).
   automationRuntime.scheduler = schedulerService;
 
+  // PROP-154 (Ф1): источники preflight'а архивации — один набор для сессии и
+  // проекта (фабрика `sessions/archive-preflight.ts`), чтобы четыре замыкания
+  // не расползались копиями по точкам сборки.
+  const archiveDeps = {
+    timers: storageContext.timers,
+    schedules: storageContext.schedules,
+    backgroundRuns: storageContext.backgroundRuns,
+    countSessionTerminals: (id: string) => terminalService.countLiveTerminalsForSession(id),
+  } satisfies ArchiveLookupDeps;
+  const archiveLookups = createArchiveLookups(archiveDeps);
+  const archiveProjectLookups = createProjectArchiveLookups({
+    ...archiveDeps,
+    listSessions: (filter) => sessionManager.listSessions(filter),
+    listSchedules: () => storageContext.schedules.list(),
+  });
+
   return {
     dataDir,
     // PROP-135 Ф6a: роутер портов исполнения — каталог профилей для
@@ -3268,29 +3291,13 @@ export async function createStandaloneDeps(
     // PROP-154 (Ф1): preflight архивации (сессия/проект) + отключение привязок
     // проекта при архивации. Чистая логика в `sessions/archive-preflight.ts`;
     // здесь только замыкания над портами/сервисом (без зависимостей у модуля).
-    archivePreflight: (sessionId: string) =>
-      sessionArchiveBlockers(sessionId, {
-        countActiveTimers: (id) => storageContext.timers.countActive(id),
-        hasEnabledScheduleFor: (id) => storageContext.schedules.hasEnabledTargetFor(id),
-        countRunningRuns: (id) =>
-          storageContext.backgroundRuns.list({ sessionId: id, status: 'running' }).then((r) => r.length),
-        countLiveTerminals: (id) => Promise.resolve(terminalService.countLiveTerminalsForSession(id)),
-      }),
-    archiveProjectPreflight: (projectId: string) =>
-      projectArchiveBlockers(projectId, {
-        countActiveTimers: (id) => storageContext.timers.countActive(id),
-        hasEnabledScheduleFor: (id) => storageContext.schedules.hasEnabledTargetFor(id),
-        countRunningRuns: (id) =>
-          storageContext.backgroundRuns.list({ sessionId: id, status: 'running' }).then((r) => r.length),
-        countLiveTerminals: (id) => Promise.resolve(terminalService.countLiveTerminalsForSession(id)),
-        listSessions: (filter) => sessionManager.listSessions(filter),
-        listSchedules: () => storageContext.schedules.list(),
-      }),
+    archivePreflight: (sessionId: string) => sessionArchiveBlockers(sessionId, archiveLookups),
+    archiveProjectPreflight: (projectId: string) => projectArchiveBlockers(projectId, archiveProjectLookups),
     disableProjectBindings: (projectId: string) =>
-      disableProjectBindings(projectId, {
-        listSessions: (filter) => sessionManager.listSessions(filter),
-        listSchedules: () => storageContext.schedules.list(),
-      }, { timers: storageContext.timers, schedules: storageContext.schedules }),
+      disableProjectBindings(projectId, archiveProjectLookups, {
+        timers: storageContext.timers,
+        schedules: storageContext.schedules,
+      }),
     // ADR-036: порт regex-паттернов детекции секретов (`GET /api/v2/gateway/patterns`).
     gatewayPatternStore: patternStore,
     // ADR-102 (волна 1): порт пред-агрегированных роллапов аналитики — для роутов отчётов.

@@ -13,8 +13,9 @@ import { SessionManager } from '../../sessions/manager.js';
 import { FileStore } from '../../storage/file-store.js';
 import { EventBus } from '../../events/bus.js';
 import { executeToolDef } from './tool-execution.js';
+import { t as sm } from '../system-messages.js';
 import type { TodoItem, ToolContext } from '@itphx/synth-shared';
-import { generateId } from '@itphx/synth-shared';
+import { generateId, nowISO } from '@itphx/synth-shared';
 
 interface TodoInput {
   id?: string;
@@ -645,3 +646,107 @@ describe('todo tools — ownership через todoSessionId (саб-агент)'
   });
 });
 
+
+// ---------------------------------------------------------------------------
+// PROP-154 (Ф1/Ф3): архивная сессия — read-only, а авто-снятие отметки
+// «завершена» публикует `session.updated` **сводкой** (инвариант 27).
+// ---------------------------------------------------------------------------
+describe('todo tools — архивная сессия и авто-снятие отметки (PROP-154)', () => {
+  let store: FileStore;
+  let sessionManager: SessionManager;
+  let eventBus: EventBus;
+  let tmpDir: string;
+  let sessionId: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-todo-archived-'));
+    store = new FileStore({ dataDir: tmpDir });
+    sessionManager = new SessionManager(store);
+    eventBus = new EventBus();
+    const session = await sessionManager.createSession({ title: 'Archived todo' });
+    sessionId = session.id;
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function makeCtx(): ToolContext {
+    return {
+      sessionId,
+      messageId: generateId(),
+      abortSignal: new AbortController().signal,
+      workingDir: tmpDir,
+      extra: { sessionManager, eventBus, sessionId },
+    };
+  }
+
+  async function archiveSession(): Promise<void> {
+    await sessionManager.mutateMeta(sessionId, (meta) => {
+      meta.archivedAt = nowISO();
+    });
+  }
+
+  it('todo_add на архивной сессии → локализованный текст todo.session_archived, список не изменён', async () => {
+    await archiveSession();
+
+    const result = await todoAddTool.execute({ todos: { content: 'нельзя' } }, makeCtx());
+    expect(result.isError).toBe(true);
+    // Текст — из словаря ключей (а не `err.message` класса с id сессии).
+    expect(result.content).toContain(sm('todo.session_archived'));
+    expect(result.content).not.toContain(sessionId);
+    expect((await sessionManager.getSession(sessionId))!.todos ?? []).toHaveLength(0);
+  });
+
+  it('todo_write/todo_update/todo_delete на архивной сессии → todo.session_archived', async () => {
+    await todoAddTool.execute({ todos: { content: 'до архива' } }, makeCtx());
+    const before = (await sessionManager.getSession(sessionId))!.todos!;
+    await archiveSession();
+
+    const written = await todoWriteTool.execute(
+      { todos: [{ content: 'новый', status: 'pending', priority: 'medium' }] },
+      makeCtx(),
+    );
+    expect(written.isError).toBe(true);
+    expect(written.content).toContain(sm('todo.session_archived'));
+
+    const updated = await todoUpdateTool.execute(
+      { id: before[0]!.id, content: 'правка' },
+      makeCtx(),
+    );
+    expect(updated.isError).toBe(true);
+    expect(updated.content).toContain(sm('todo.session_archived'));
+
+    const deleted = await todoDeleteTool.execute({ ids: before[0]!.id }, makeCtx());
+    expect(deleted.isError).toBe(true);
+    expect(deleted.content).toContain(sm('todo.session_archived'));
+
+    // Список тот же, что до архивации.
+    expect((await sessionManager.getSession(sessionId))!.todos).toEqual(before);
+  });
+
+  it('авто-снятие отметки «завершена» публикует session.updated со сводкой (без messages)', async () => {
+    const published: Array<{ type: string; data: Record<string, unknown> }> = [];
+    eventBus.subscribe(sessionId, (e) => published.push({ type: e.type, data: e.data as Record<string, unknown> }));
+
+    await sessionManager.mutateMeta(sessionId, (meta) => {
+      meta.completedAt = nowISO();
+      meta.completedBy = 'u1';
+    });
+
+    // Не-`completed` пункт снимает отметку (единый шов `_mutateTodos`).
+    const result = await todoAddTool.execute({ todos: { content: 'новая работа' } }, makeCtx());
+    expect(result.isError).toBeUndefined();
+
+    const updated = published.filter((e) => e.type === 'session.updated');
+    expect(updated).toHaveLength(1);
+    const payload = updated[0]!.data;
+    // Сводка: id сессии есть, истории в кадре — нет (ADR-148/инвариант 27).
+    expect(payload.id).toBe(sessionId);
+    expect(payload.messages).toBeUndefined();
+    expect(payload.completed_at).toBeNull();
+
+    const session = (await sessionManager.getSession(sessionId))!;
+    expect(session.completedAt).toBeUndefined();
+  });
+});

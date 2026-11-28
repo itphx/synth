@@ -1169,3 +1169,122 @@ describe('project_attach / project_create при привязанном сост
     expect((await sessionManager.getSession(sessionId))?.projectId).toBe(project.id);
   });
 });
+
+// ---------------------------------------------------------------------------
+// PROP-154 (Ф1), ADR-154 §«Read-only enforcement»: архив проекта — **read-only**,
+// а не «нечитаемо». Запрет мутаций — один шов (`loadWritableSessionProject`,
+// `project.archived`); читающие тулы архивный проект читают как обычный.
+// ---------------------------------------------------------------------------
+describe('PROP-154 (Ф1): архивный проект — пишущие тулы запрещены, чтение работает', () => {
+  let tmpDir: string;
+  let sessionManager: SessionManager;
+  let projectStore: ProjectStore;
+  let eventBus: EventBus;
+  let sessionId: string;
+  let projectId: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-project-archived-'));
+    sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+    projectStore = new ProjectStore({ dataDir: tmpDir });
+    eventBus = new EventBus();
+
+    const project = projectStore.create('Archived One', 'u1');
+    projectId = project.id;
+    // Журнал/инварианты — до архивации: порт (`ProjectStore.mutate`) сам
+    // отказывает в правке архивного проекта (`ProjectArchivedError`).
+    project.log = [{ id: 'l1', text: 'Запись до архива', createdAt: nowISO(), author: 'assistant' }];
+    project.invariants = 'Правило до архива';
+    await projectStore.save(project);
+
+    const session = await sessionManager.createSession({ title: 'Archive' });
+    sessionId = session.id;
+    await sessionManager.withLock(sessionId, async (s) => {
+      s.ownerId = 'u1';
+      s.projectId = projectId;
+      await sessionManager.saveSession(s);
+    });
+
+    // Архив ставит владелец/ADMIN (роут `POST /projects/:id/archive`); guard
+    // живёт на границе, в тулах и в самом порту.
+    await projectStore.mutate(projectId, (target) => {
+      target.archivedAt = nowISO();
+    });
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function makeCtx(): ToolContext {
+    return {
+      sessionId,
+      messageId: generateId(),
+      abortSignal: new AbortController().signal,
+      workingDir: tmpDir,
+      extra: { sessionManager, projectStore, sessionId, eventBus, workspacesRoot: join(tmpDir, 'workspaces') },
+    };
+  }
+
+  it('project_log_write на архивном проекте → project.archived, журнал не изменён', async () => {
+    const result = await projectLogWriteTool.execute({ text: 'нельзя' }, makeCtx());
+    expect(result.isError).toBe(true);
+    expect(result.metadata?.i18n).toEqual({ key: 'project.archived' });
+    const log = (await projectStore.load(projectId))!.log ?? [];
+    expect(log).toHaveLength(1);
+    expect(log[0]!.text).toBe('Запись до архива');
+  });
+
+  it('project_invariants_write на архивном проекте → project.archived, инварианты не изменены', async () => {
+    const result = await projectInvariantsWriteTool.execute({ invariants: 'нельзя' }, makeCtx());
+    expect(result.isError).toBe(true);
+    expect(result.metadata?.i18n).toEqual({ key: 'project.archived' });
+    expect((await projectStore.load(projectId))!.invariants).toBe('Правило до архива');
+  });
+
+  it('project_update и project_workspace_set на архивном проекте → project.archived', async () => {
+    const renamed = await projectUpdateTool.execute({ name: 'New name' }, makeCtx());
+    expect(renamed.isError).toBe(true);
+    expect(renamed.metadata?.i18n).toEqual({ key: 'project.archived' });
+
+    const ws = await projectWorkspaceSetTool.execute({ workspace: 'rel-ws' }, makeCtx());
+    expect(ws.isError).toBe(true);
+    expect(ws.metadata?.i18n).toEqual({ key: 'project.archived' });
+
+    const stored = (await projectStore.load(projectId))!;
+    expect(stored.name).toBe('Archived One');
+    expect(stored.workspace).toBeUndefined();
+  });
+
+  it('project_attach к архивному проекту (по id и по имени) → project.archived, сессия не перенесена', async () => {
+    const other = projectStore.create('Other', 'u1');
+    await projectStore.save(other);
+    await sessionManager.withLock(sessionId, async (s) => {
+      s.projectId = other.id;
+      await sessionManager.saveSession(s);
+    });
+
+    const byId = await projectAttachTool.execute({ projectId }, makeCtx());
+    expect(byId.isError).toBe(true);
+    expect(byId.metadata?.i18n).toEqual({ key: 'project.archived' });
+
+    const byName = await projectAttachTool.execute({ project: 'archived one' }, makeCtx());
+    expect(byName.isError).toBe(true);
+    expect(byName.metadata?.i18n).toEqual({ key: 'project.archived' });
+
+    // Привязка не изменилась ни одним вызовом.
+    expect((await sessionManager.getSession(sessionId))!.projectId).toBe(other.id);
+  });
+
+  it('project_log_read на архивном проекте РАБОТАЕТ (архив ≠ «нечитаемо»)', async () => {
+    const result = await projectLogReadTool.execute({}, makeCtx());
+    expect(result.isError).toBeUndefined();
+    expect(result.content).toContain('Запись до архива');
+  });
+
+  it('project_invariants_read на архивном проекте РАБОТАЕТ', async () => {
+    const result = await projectInvariantsReadTool.execute({}, makeCtx());
+    expect(result.isError).toBeUndefined();
+    expect(result.content).toBe('Правило до архива');
+  });
+});

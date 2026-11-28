@@ -425,7 +425,8 @@ export const getProjectTool: ToolDefinition = {
       }
     }
 
-    const resolved = await resolveProjectRef(extra.projectStore, ref, viewer, { archivedCheck: false });
+    // Архивный проект читается как обычный (PROP-154 Ф1: read-only, не «нечитаемо»).
+    const resolved = await resolveProjectRef(extra.projectStore, ref, viewer);
 
     if (resolved.status === 'not_found') {
       let remoteOffline = false;

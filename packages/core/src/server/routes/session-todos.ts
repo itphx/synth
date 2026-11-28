@@ -44,6 +44,8 @@ import {
   TodoNotFoundError,
   TodoValidationError,
 } from '../../engine/todo/service.js';
+import { publishSessionSummary } from '../../sessions/session-events.js';
+import { t as sm } from '../../engine/system-messages.js';
 import { forwardRemoteRequest, type RemoteForwardMethod } from './remote-forward.js';
 import type { ProjectWorkRoutesAuth } from './project-work.js';
 
@@ -67,20 +69,18 @@ export function createSessionTodoRoutes(deps: SessionTodoRoutesDeps): Hono {
   const app = new Hono();
   const service = new TodoService(deps.sessionManager, {
     // PROP-154 (Ф3): авто-снятие отметки «завершена» публикует `session.updated`
-    // (дерево/плашка у всех клиентов без перезагрузки; payload минимальный —
-    // стор мержит `completed_at`/`completed_by` из события).
-    onCompletedCleared: (sessionId: string) => {
-      deps.eventBus?.publish(sessionId, 'session.updated', {
-        session_id: sessionId,
-        completed_at: null,
-        completed_by: null,
-      });
+    // **сводкой** (инвариант 27: `SUMMARY_SERIALIZE_OPTS`, без истории) —
+    // единый хелпер, тот же у тулов ToDo.
+    onCompletedCleared: async (sessionId: string) => {
+      await publishSessionSummary(deps.eventBus, deps.sessionManager, sessionId);
     },
   });
 
   const serviceError = (c: Context, err: unknown): Response | null => {
     if (err instanceof SessionArchivedError) {
-      return c.json({ error: { code: 'SESSION_ARCHIVED', message: err.message } }, 409);
+      // Инвариант 9 / ADR-041: текст — из словаря ключей (`sm`), а не из
+      // `err.message`: иначе клиент получал бы английскую строку класса.
+      return c.json({ error: { code: 'SESSION_ARCHIVED', message: sm('todo.session_archived') } }, 409);
     }
     if (err instanceof TodoNotFoundError) {
       return c.json({ error: { code: 'NOT_FOUND', message: err.message } }, 404);

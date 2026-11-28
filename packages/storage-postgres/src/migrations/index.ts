@@ -132,11 +132,11 @@ export const MIGRATIONS: readonly PostgresMigration[] = [
   // и появляется момент отзыва (`revoked_at`); состояние вычисляется, не хранится.
   { version: 47, id: '047_vault_secret_state', sql: MIGRATION_047_VAULT_SECRET_STATE },
   // PROP-154 (Ф1): архив проектов — `projects.archived_at` (паритет с `sessions.archived_at`).
-  { version: 48, id: '048_project_archived_at', sql: MIGRATION_048_PROJECT_ARCHIVED_AT },
+  { version: 48, id: MIGRATION_048_NAME, sql: MIGRATION_048_PROJECT_ARCHIVED_AT },
   // PROP-154 (Ф2): per-user настройки UI (`user_settings`: pinned/favorite/sort mode).
-  { version: 49, id: '049_user_settings', sql: MIGRATION_049_USER_SETTINGS },
+  { version: 49, id: MIGRATION_049_NAME, sql: MIGRATION_049_USER_SETTINGS },
   // PROP-154 (Ф3): отметка «сессия завершена» (`sessions.completed_at`/`completed_by`).
-  { version: 50, id: '050_session_completed_at', sql: MIGRATION_050_SESSION_COMPLETED_AT },
+  { version: 50, id: MIGRATION_050_NAME, sql: MIGRATION_050_SESSION_COMPLETED_AT },
 ];
 
 /** Последняя (ожидаемая) версия схемы. */

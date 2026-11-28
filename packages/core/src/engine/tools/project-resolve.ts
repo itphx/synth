@@ -156,12 +156,11 @@ export async function listVisibleProjects(
   });
 }
 
-/** Результат резолвинга: найден / не найден / неоднозначное имя / архивный (PROP-154 Ф1). */
+/** Результат резолвинга: найден / не найден / неоднозначное имя (PROP-154 Ф1). */
 export type ProjectResolution =
   | { status: 'found'; project: Project }
   | { status: 'not_found' }
-  | { status: 'ambiguous'; candidates: Project[] }
-  | { status: 'archived'; project: Project };
+  | { status: 'ambiguous'; candidates: Project[] };
 
 /**
  * Резолвит ссылку на проект: id (загрузка) → точное имя среди видимых.
@@ -173,12 +172,16 @@ export type ProjectResolution =
  *
  * PROP-133 §1: и по id, и по имени видимость считает **единый** резолвер
  * доступа (`resolveProjectAccess` через `isProjectVisible`/`listVisibleProjects`).
+ *
+ * Архив (`archivedAt`, PROP-154 Ф1) резолвер **не** фильтрует и не отвечает
+ * статусом `archived`: он не знает, зачем тул спросил проект — чтение
+ * архивного легально, а запрет мутаций — забота пишущего тула
+ * (`loadWritableSessionProject`).
  */
 export async function resolveProjectRef(
   store: ProjectStoreContract,
   ref: string,
   viewer: ProjectViewer,
-  opts?: { archivedCheck?: boolean },
 ): Promise<ProjectResolution> {
   const query = ref.trim();
   if (!query) return { status: 'not_found' };
@@ -190,7 +193,6 @@ export async function resolveProjectRef(
     byId = null;
   }
   if (byId) {
-    if (opts?.archivedCheck !== false && byId.archivedAt !== undefined) return { status: 'archived', project: byId };
     return isProjectVisible(byId, viewer)
       ? { status: 'found', project: byId }
       : { status: 'not_found' };
@@ -200,10 +202,7 @@ export async function resolveProjectRef(
   const needle = query.toLowerCase();
   const matches = projects.filter((project) => project.name.trim().toLowerCase() === needle);
   if (matches.length === 0) return { status: 'not_found' };
-  if (matches.length === 1) {
-    if (opts?.archivedCheck !== false && matches[0]!.archivedAt !== undefined) return { status: 'archived', project: matches[0]! };
-    return { status: 'found', project: matches[0]! };
-  }
+  if (matches.length === 1) return { status: 'found', project: matches[0]! };
   return { status: 'ambiguous', candidates: matches };
 }
 

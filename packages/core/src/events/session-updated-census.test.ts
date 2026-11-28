@@ -67,6 +67,11 @@ const KNOWN_PUBLISHERS: readonly string[] = [
   'packages/core/src/queue/processor.ts',
   'packages/core/src/server/routes/sessions.ts',
   'packages/core/src/sessions/move-service.ts',
+  // Единая публикация сводки (`publishSessionSummary`): один сайт на все
+  // контуры, которым нужен `session.updated` документом (архив/отметка
+  // «завершена», ToDo-хук, очередь). Появился при разборе PROP-154 вместо
+  // копий `serializeSession(…, SUMMARY_SERIALIZE_OPTS)` по месту.
+  'packages/core/src/sessions/session-events.ts',
 ];
 
 /** Публикация, найденная в исходнике. */

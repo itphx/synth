@@ -413,6 +413,97 @@ describe('EventHub — подписка на сессии проекта с об
 });
 
 // ---------------------------------------------------------------------------
+// PROP-154 (Ф2): личный канал пользователя (`channelId = userId`).
+//
+// Регресс: `user_settings.updated` публикуется в канал `userId`, но подписок на
+// канал пользователя не было ни у кого (0 subscribers — событие терялось):
+// второй клиент того же пользователя не обновлял списки «Избранного».
+// ---------------------------------------------------------------------------
+
+describe('EventHub — личный канал пользователя (PROP-154 Ф2)', () => {
+  it('событие в канал userId доставляется клиенту этого пользователя', async () => {
+    const { eventBus, hub } = makeHub([]);
+    const { client, received } = makeClient();
+    await hub.registerClient(client);
+
+    eventBus.publish('u1', 'user_settings.updated', {
+      user_id: 'u1',
+      settings: { pinned_sessions: ['s1'], favorite_projects: [], tree_sort_mode: 'updated' },
+    });
+
+    const event = received.find((e) => e.type === 'user_settings.updated');
+    expect(event).toBeDefined();
+    expect(event!.sessionId).toBe('u1');
+    expect(event!.data.settings).toEqual({
+      pinned_sessions: ['s1'],
+      favorite_projects: [],
+      tree_sort_mode: 'updated',
+    });
+  });
+
+  it('событие в канал другого пользователя НЕ доставляется (только свой канал)', async () => {
+    const { eventBus, hub } = makeHub([]);
+    const { client, received } = makeClient();
+    await hub.registerClient(client);
+
+    eventBus.publish('u2', 'user_settings.updated', {
+      user_id: 'u2',
+      settings: { pinned_sessions: ['s2'], favorite_projects: [], tree_sort_mode: 'added' },
+    });
+
+    expect(received.some((e) => e.type === 'user_settings.updated')).toBe(false);
+  });
+
+  it('два клиента разных пользователей: каждый получает только своё событие', async () => {
+    const { eventBus, hub } = makeHub([]);
+    const first = makeClient();
+    const second = makeClient();
+    const secondClient: EventClient = {
+      ...second.client,
+      userId: 'u2',
+      username: 'u2',
+      send: (event: BusEvent) => second.received.push(event),
+    };
+    await hub.registerClient(first.client);
+    await hub.registerClient(secondClient);
+
+    eventBus.publish('u1', 'user_settings.updated', { user_id: 'u1', settings: { pinned_sessions: ['a'] } });
+    eventBus.publish('u2', 'user_settings.updated', { user_id: 'u2', settings: { pinned_sessions: ['b'] } });
+
+    expect(first.received.filter((e) => e.type === 'user_settings.updated')).toHaveLength(1);
+    expect(first.received[0]!.data.user_id).toBe('u1');
+    expect(second.received.filter((e) => e.type === 'user_settings.updated')).toHaveLength(1);
+    expect(second.received[0]!.data.user_id).toBe('u2');
+  });
+
+  it('unregisterClient снимает подписку на личный канал (событие больше не течёт)', async () => {
+    const { eventBus, hub } = makeHub([]);
+    const { client, received } = makeClient();
+    await hub.registerClient(client);
+    hub.unregisterClient(client);
+
+    eventBus.publish('u1', 'user_settings.updated', { user_id: 'u1', settings: { pinned_sessions: ['s1'] } });
+
+    expect(received.some((e) => e.type === 'user_settings.updated')).toBe(false);
+  });
+
+  it('личная подписка не расширяет видимость сессий (чужая сессия по-прежнему закрыта)', async () => {
+    const { eventBus, hub } = makeHub(['mine']);
+    const { client, received } = makeClient();
+    await hub.registerClient(client);
+
+    eventBus.publish('foreign', 'step.finished', {
+      turnId: 'turn-personal',
+      stepIndex: 0,
+      messageId: 'msg-personal',
+      status: 'completed',
+    });
+
+    expect(received.some((e) => e.sessionId === 'foreign')).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // ADR-140 Ф2: изменение доступа к проекту применяется к **уже подключённым**
 // клиентам — подписки WS/SSE пересчитываются (`resyncAllClients`).
 // ---------------------------------------------------------------------------

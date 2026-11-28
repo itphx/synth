@@ -268,7 +268,13 @@ export function createProjectRoutes(
       ...(disableProjectBindings ? { disableProjectBindings } : {}),
       // PROP-154 (Ф2): per-user стор (favorite) + резолвер userId + шина — из opts wrapper'а.
       ...(userSettings ? { userSettings } : {}),
-      getCurrentUserId: getCurrentUserId ?? ((c) => (kit.getCurrentUser(c) as { id?: string } | undefined)?.id ?? ''),
+      // PROP-154 (Ф2): userId запроса. `AuthKit.getCurrentUser` — **async**
+      // (`Promise<User|null>`), поэтому дефолт обязан ждать результат: без
+      // `await` сюда попадал `undefined` (промис) → `''` → все проектные
+      // проверки роли падали в 403 (тесты/встраивания без явного резолвера;
+      // `mount-routes` передаёт свой async-резолвер, поэтому в проде дефект был
+      // не виден).
+      getCurrentUserId: getCurrentUserId ?? (async (c) => (await kit.getCurrentUser(c))?.id ?? ''),
       ...(userSettingsEventBus ? { userSettingsEventBus } : {}),
       // ADR-118 §4: изменение/удаление проекта — в канал каждой сессии проекта.
       ...(eventBus
