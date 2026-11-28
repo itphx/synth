@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { TransportClient, type WSEvent, type TransportKind } from '@/lib/api/transport'
 import { useChatStore, withServerTime } from './chatStore'
-import { useSessionsStore, withStableMeta, withViewedTurnKey, withPendingApprovals } from './sessionsStore'
+import { useSessionsStore, mergeSession } from './sessionsStore'
 import { useUserSettingsStore } from './userSettingsStore'
 import { useProjectsStore } from './projectsStore'
 import { useGitStore } from './gitStore'
@@ -3899,7 +3899,7 @@ export function createDispatcher(): EventDispatcher {
         useSessionsStore.setState((s) => ({
           sessions: s.sessions.map((sess) =>
             sess.id === sid
-              ? withStableMeta(sess, withViewedTurnKey(sess, withPendingApprovals(sess, { ...sess, ...patch } as SessionData)))
+              ? mergeSession(sess, { ...sess, ...patch } as SessionData)
               : sess,
           ),
         }))

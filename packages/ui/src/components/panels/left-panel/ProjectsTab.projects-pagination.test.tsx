@@ -168,7 +168,12 @@ describe('ProjectsTab — пагинация списка проектов', () 
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
 
-    expect(synthApi.getProjectsPage).toHaveBeenLastCalledWith({ limit: 100, offset: 1 })
+    // PROP-154 (Ф1): набор страниц тот же, что у первой (включая архивные).
+    expect(synthApi.getProjectsPage).toHaveBeenLastCalledWith({
+      limit: 100,
+      offset: 1,
+      include_archived: true,
+    })
     expect(useProjectsStore.getState().projects.map((p) => p.id)).toEqual(['p1', 'p2'])
     // Последняя страница — кнопки больше нет.
     expect(loadMoreButton(container)).toBeNull()

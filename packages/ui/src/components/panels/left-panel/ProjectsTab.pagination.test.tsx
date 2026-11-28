@@ -110,6 +110,21 @@ function loadMoreButton(container: ParentNode): HTMLButtonElement | null {
   return container.querySelector<HTMLButtonElement>('[data-testid="load-more-sessions"]')
 }
 
+/**
+ * Ответ `GET /sessions` по параметрам запроса.
+ *
+ * С панелью грузятся **два** списка: активные сессии и архив
+ * (`include_archived=true`) — матчинг по параметрам, а не по порядку вызовов.
+ */
+function mockSessionsPage(active: () => unknown) {
+  vi.mocked(synthApi.getSessionsPage).mockImplementation(async (params) => {
+    if (params?.include_archived === true) {
+      return { sessions: [], total: 0, offset: 0, limit: 100, next_offset: null }
+    }
+    return active() as never
+  })
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   useSessionsStore.setState({
@@ -134,13 +149,13 @@ afterEach(async () => {
 
 describe('ProjectsTab — пагинация списка сессий', () => {
   it('кнопки нет, когда список умещается в одну страницу', async () => {
-    vi.mocked(synthApi.getSessionsPage).mockResolvedValue({
+    mockSessionsPage(() => ({
       sessions: [session('s1')],
       total: 1,
       offset: 0,
       limit: 100,
       next_offset: null,
-    })
+    }))
 
     const container = await renderTree()
 
@@ -148,19 +163,12 @@ describe('ProjectsTab — пагинация списка сессий', () => {
   })
 
   it('при next_offset кнопка «Показать ещё» догружает следующую страницу', async () => {
-    vi.mocked(synthApi.getSessionsPage).mockResolvedValueOnce({
-      sessions: [session('s1')],
-      total: 2,
-      offset: 0,
-      limit: 100,
-      next_offset: 1,
-    })
-    vi.mocked(synthApi.getSessionsPage).mockResolvedValueOnce({
-      sessions: [session('s2')],
-      total: 2,
-      offset: 1,
-      limit: 100,
-      next_offset: null,
+    mockSessionsPage(() => {
+      const requested = vi.mocked(synthApi.getSessionsPage).mock.calls.at(-1)?.[0]
+      if (requested?.offset === 1) {
+        return { sessions: [session('s2')], total: 2, offset: 1, limit: 100, next_offset: null }
+      }
+      return { sessions: [session('s1')], total: 2, offset: 0, limit: 100, next_offset: 1 }
     })
 
     const container = await renderTree()

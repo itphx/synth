@@ -140,7 +140,13 @@ export const useProjectsStore = create<ProjectsStore>((set, get) => ({
     set({ loading: true, error: null })
     try {
       // Список проектов пагинирован: грузим **первую** страницу.
-      const page = await synthApi.getProjectsPage({ limit: PROJECTS_PAGE_LIMIT })
+      // `include_archived: true` — сервер по умолчанию архивные **скрывает**
+      // (PROP-154 Ф1), а дерево само раскладывает их по секциям («активные» /
+      // «Архив»); без флага архивный проект пропадал бы из секции «Архив».
+      const page = await synthApi.getProjectsPage({
+        limit: PROJECTS_PAGE_LIMIT,
+        include_archived: true,
+      })
       const remoteOffline = page.remote_offline === true
       useHybridStore.getState().markRemoteDegraded(remoteOffline)
       const incoming = page.projects ?? []
@@ -195,6 +201,9 @@ export const useProjectsStore = create<ProjectsStore>((set, get) => ({
       const page = await synthApi.getProjectsPage({
         limit: PROJECTS_PAGE_LIMIT,
         offset: nextOffset,
+        // Тот же набор, что у первой страницы (курсоры считаются по набору):
+        // иначе догрузка «съезжала» бы на число архивных проектов.
+        include_archived: true,
       })
       set((s) => {
         const seen = new Set(s.projects.map((p) => p.id))

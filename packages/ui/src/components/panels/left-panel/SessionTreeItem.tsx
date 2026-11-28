@@ -47,7 +47,10 @@ export function SessionTreeItem<T extends SessionTreeItemLike>({
         <Icon
           name="check"
           className="h-3 w-3 shrink-0 text-status-success"
-          title={t('chat.completedBanner.you')}
+          // Нейтральная подпись: галочка видна всем, а кто именно поставил
+          // отметку — дело плашки в чате (в дереве «Вы отметили…» было бы
+          // ложью для чужой сессии).
+          title={t('leftPanel.completedBadge')}
           data-testid="session-completed-badge"
         />
       )}

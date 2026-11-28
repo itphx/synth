@@ -17,7 +17,7 @@ import { SessionTreeItem } from './SessionTreeItem'
 
 const roots: Array<{ root: Root; container: HTMLElement }> = []
 
-type Session = { id: string; name?: string }
+type Session = { id: string; name?: string; completed_at?: string | null; archived_at?: string | null }
 
 const renderSessionNode = vi.fn((s: Session, depth: number) => ({
   id: `session:${s.id}`,
@@ -120,5 +120,30 @@ describe('SessionTreeItem — рекурсия и ограничение глу�
 
     expect(sessionIds(container)).toEqual(['session:s1', 'session:c1', 'session:g1'])
     expect(renderSessionNode).toHaveBeenCalledWith(expect.objectContaining({ id: 'g1' }), 2, expect.any(Boolean), expect.any(Boolean), expect.any(Function))
+  })
+})
+
+describe('SessionTreeItem — серверные метки PROP-154', () => {
+  it('галочка «завершена» с нейтральной подписью (не «Вы отметили…»)', async () => {
+    const container = await mount({
+      session: { id: 's1', name: 'One', completed_at: '2026-02-01T00:00:00.000Z' },
+      depth: 0,
+    })
+
+    const badge = container.querySelector('[data-testid="session-completed-badge"]')
+    expect(badge).not.toBeNull()
+    // Галочка видна всем, кто поставил отметку — дело плашки в чате.
+    expect(badge!.getAttribute('title')).toBe('Session completed')
+  })
+
+  it('бейдж «архив» — только у архивной сессии', async () => {
+    const archived = await mount({
+      session: { id: 's1', name: 'One', archived_at: '2026-02-01T00:00:00.000Z' },
+      depth: 0,
+    })
+    expect(archived.querySelector('[data-testid="session-archive-badge"]')).not.toBeNull()
+
+    const active = await mount({ session: { id: 's2', name: 'Two' }, depth: 0 })
+    expect(active.querySelector('[data-testid="session-archive-badge"]')).toBeNull()
   })
 })

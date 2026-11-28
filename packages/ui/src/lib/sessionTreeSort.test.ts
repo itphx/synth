@@ -61,3 +61,53 @@ describe('compareTreeItems (PROP-154, Ф2)', () => {
     expect(compareTreeItems('updated', a, b)).toBeLessThan(0)
   })
 })
+
+describe('compareTreeItems — сравниваются моменты времени, а не строки', () => {
+  it('разные offset: 10:00+05:00 (=05:00Z) старше, чем 06:00Z', () => {
+    // Строковое сравнение считало '2026-11-29T10:00:00+05:00' > '2026-11-29T06:00:00Z'
+    // (символ '1' > '0') — и ставило наверх реально более старую запись.
+    const a = mk('a', 'A', '2026-11-29T10:00:00+05:00') // 05:00Z
+    const b = mk('b', 'B', '2026-11-29T06:00:00Z') // 06:00Z — позже
+    expect(compareTreeItems('updated', a, b)).toBeGreaterThan(0)
+    expect(compareTreeItems('updated', b, a)).toBeLessThan(0)
+    expect(compareTreeItems('added', a, b)).toBeGreaterThan(0)
+  })
+
+  it('разные offset: один и тот же момент даёт 0', () => {
+    const a = mk('a', 'A', '2026-11-29T11:00:00+05:00') // 06:00Z
+    const b = mk('b', 'B', '2026-11-29T06:00:00Z')
+    expect(compareTreeItems('updated', a, b)).toBe(0)
+    expect(compareTreeItems('added', a, b)).toBe(0)
+  })
+
+  it('разные offset: реально более поздний идёт первым (DESC)', () => {
+    // 12:00+05:00 = 07:00Z — позже, чем 06:00Z (строкой было бы наоборот).
+    const later = mk('later', 'Later', '2026-11-29T12:00:00+05:00')
+    const earlier = mk('earlier', 'Earlier', '2026-11-29T06:00:00Z')
+    expect(compareTreeItems('updated', later, earlier)).toBeLessThan(0)
+    expect(compareTreeItems('updated', earlier, later)).toBeGreaterThan(0)
+    expect(compareTreeItems('added', later, earlier)).toBeLessThan(0)
+  })
+
+  it('сортировка массива: порядок по моменту, а не по строке', () => {
+    const items = [
+      mk('a', 'A', '2026-11-29T10:00:00+05:00'), // 05:00Z
+      mk('b', 'B', '2026-11-29T06:00:00Z'), // 06:00Z
+      mk('c', 'C', '2026-11-29T12:00:00+05:00'), // 07:00Z — самый поздний
+    ]
+    const sorted = [...items].sort((x, y) => compareTreeItems('updated', x, y))
+    // Строкой было бы ['c', 'a', 'b'] ('10:00+05:00' > '06:00Z').
+    expect(sorted.map((i) => i.id)).toEqual(['c', 'b', 'a'])
+  })
+
+  it('метка без зоны трактуется как UTC (parseISODate), невалидная — в конец', () => {
+    const withDate = mk('a', 'A', '2026-11-29T10:00:00')
+    const utc = mk('b', 'B', '2026-11-29T10:00:00Z')
+    expect(compareTreeItems('updated', withDate, utc)).toBe(0)
+
+    const broken = mk('c', 'C', 'не-дата')
+    expect(compareTreeItems('updated', withDate, broken)).toBeLessThan(0)
+    expect(compareTreeItems('updated', broken, withDate)).toBeGreaterThan(0)
+    expect(compareTreeItems('updated', mk('d', 'D', undefined as unknown as string), broken)).toBe(0)
+  })
+})

@@ -12,6 +12,8 @@
  *   отображения), незакреплённые — по `updated_at` DESC. В других режимах
  *   игнорируется (порядок списка «Избранного» задаёт стор, не компаратор).
  */
+import { parseISODate } from '@/lib/formatDate'
+
 export type TreeSortable = { id: string; name?: string | null; updated_at?: string }
 
 export function compareTreeItems(
@@ -38,9 +40,27 @@ export function compareTreeItems(
   return compareUpdatedDesc(a, b)
 }
 
+/**
+ * Момент времени из ISO-метки; `null` — метки нет или она не разбирается.
+ *
+ * Сравнивать метки **строками** нельзя: `2026-11-29T10:00:00+05:00` и
+ * `2026-11-29T06:00:00Z` — один и тот же миг, но разные строки (а разная
+ * точность/суффикс `Z` ломает порядок ещё сильнее). Разбираем через
+ * `parseISODate` (он же достраивает `Z` метке без зоны).
+ */
+function toTime(value: string | undefined): number | null {
+  if (!value) return null
+  const time = parseISODate(value).getTime()
+  return Number.isNaN(time) ? null : time
+}
+
+/** По убыванию `updated_at`; элемент без метки — в конец, равные метки — 0 (стабильно). */
 function compareUpdatedDesc(a: TreeSortable, b: TreeSortable): number {
-  const aTime = a.updated_at ?? ''
-  const bTime = b.updated_at ?? ''
+  const aTime = toTime(a.updated_at)
+  const bTime = toTime(b.updated_at)
+  if (aTime === null && bTime === null) return 0
+  if (aTime === null) return 1
+  if (bTime === null) return -1
   if (aTime === bTime) return 0
   return aTime > bTime ? -1 : 1
 }

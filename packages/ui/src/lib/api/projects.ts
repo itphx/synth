@@ -6,6 +6,7 @@ import type { ProjectMcpSettings } from '@itphx/synth-shared'
 import type { PlanDependency, PlanItem, ProjectPlan } from '@itphx/synth-shared/types'
 import type { EntityOrigin } from './common'
 import type { GitRepoConfigData } from './git'
+import type { UserSettingsResponse } from './user-settings'
 import { BASE_URL, fetchJSON } from './base'
 
 /**
@@ -165,6 +166,14 @@ export interface ProjectListParams {
   limit?: number
   /** Смещение страницы (номер первого элемента). */
   offset?: number
+  /**
+   * PROP-154 (Ф1): включить архивные проекты (`?include_archived=true`).
+   *
+   * По умолчанию сервер архивные **скрывает**; дерево запрашивает их явно и
+   * само раскладывает по секциям («активные» / «Архив») — иначе архивный
+   * проект пропадал бы из секции «Архив» вовсе.
+   */
+  include_archived?: boolean
 }
 
 /**
@@ -469,6 +478,7 @@ async function fetchProjectsPage(params?: ProjectListParams): Promise<ProjectLis
   const query = new URLSearchParams()
   if (params?.limit !== undefined) query.set('limit', String(params.limit))
   if (params?.offset !== undefined) query.set('offset', String(params.offset))
+  if (params?.include_archived === true) query.set('include_archived', 'true')
   const qs = query.toString()
   return fetchJSON<ProjectListPage>(`${BASE_URL}/projects${qs ? `?${qs}` : ''}`)
 }
@@ -491,14 +501,18 @@ export const projectsApi = {
    * выбора): страницы обходятся подряд, пока сервер не отдаст `next_offset:
    * null`. Списки, которые растут (дерево проектов), берут страницу через
    * {@link projectsApi.getProjectsPage} — с кнопкой «Показать ещё».
+   *
+   * `include_archived` пробрасывается в каждую страницу: обход страниц без
+   * архива и с архивом даёт разные наборы (курсоры считаются по своему набору).
    */
-  async getProjects(): Promise<ProjectData[]> {
+  async getProjects(params?: { include_archived?: boolean }): Promise<ProjectData[]> {
     const projects: ProjectData[] = []
     let offset: number | undefined
     for (let page = 0; page < PROJECTS_MAX_PAGES; page++) {
       const result = await fetchProjectsPage({
         limit: PROJECTS_MAX_LIMIT,
         ...(offset !== undefined ? { offset } : {}),
+        ...(params?.include_archived === true ? { include_archived: true } : {}),
       })
       projects.push(...(result.projects ?? []))
       const next = result.next_offset
@@ -801,8 +815,8 @@ export const projectsApi = {
   },
 
   /** PROP-154 (Ф2): «избранное» проекта у текущего пользователя (порядок = порядок отображения). */
-  async favoriteProject(projectId: string, favorite: boolean): Promise<{ favorite_projects: string[] }> {
-    return fetchJSON<{ favorite_projects: string[] }>(
+  async favoriteProject(projectId: string, favorite: boolean): Promise<UserSettingsResponse> {
+    return fetchJSON<UserSettingsResponse>(
       `${BASE_URL}/projects/${encodeURIComponent(projectId)}/favorite`,
       { method: 'POST', body: JSON.stringify({ favorite }) },
     )

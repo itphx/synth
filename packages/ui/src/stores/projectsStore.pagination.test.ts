@@ -86,7 +86,9 @@ describe('projectsStore — пагинация списка проектов', (
 
     await useProjectsStore.getState().loadProjects()
 
-    expect(mocks.getProjectsPage).toHaveBeenCalledWith({ limit: 100 })
+    // PROP-154 (Ф1): сервер по умолчанию архивные скрывает — дерево
+    // запрашивает их явно и раскладывает по секциям само.
+    expect(mocks.getProjectsPage).toHaveBeenCalledWith({ limit: 100, include_archived: true })
     const state = useProjectsStore.getState()
     expect(state.projects.map((p) => p.id)).toEqual(['p1', 'p2'])
     expect(state.total).toBe(5)
@@ -101,7 +103,12 @@ describe('projectsStore — пагинация списка проектов', (
     await useProjectsStore.getState().loadProjects()
     await useProjectsStore.getState().loadMoreProjects()
 
-    expect(mocks.getProjectsPage).toHaveBeenLastCalledWith({ limit: 100, offset: 1 })
+    // Набор страниц тот же, что у первой: иначе курсоры разъезжаются на число архивных.
+    expect(mocks.getProjectsPage).toHaveBeenLastCalledWith({
+      limit: 100,
+      offset: 1,
+      include_archived: true,
+    })
     const state = useProjectsStore.getState()
     expect(state.projects.map((p) => p.id)).toEqual(['p1', 'p2'])
     // Последняя страница — курсора больше нет.

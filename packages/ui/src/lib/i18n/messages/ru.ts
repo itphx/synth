@@ -1205,6 +1205,9 @@ export const dict = {
   'leftPanel.sortMode.alpha': 'По имени',
   'leftPanel.sortMode.updated': 'По обновлению',
   'leftPanel.archiveBadge': 'архив',
+  // PROP-154 (Ф3): нейтральный тултип галочки «сессия завершена» в дереве
+  // (видна всем; кто поставил отметку — плашка в чате).
+  'leftPanel.completedBadge': 'Сессия завершена',
 
   'git.repo': 'Репозиторий',
   'git.workspaceRoot': 'Корень workspace',

@@ -1233,6 +1233,9 @@ export const dict = {
   'leftPanel.sortMode.alpha': 'By name',
   'leftPanel.sortMode.updated': 'By updated',
   'leftPanel.archiveBadge': 'archive',
+  // PROP-154 (Ф3): neutral tooltip of the “session completed” check in the tree
+  // (visible to everyone; who marked it — the banner in chat).
+  'leftPanel.completedBadge': 'Session completed',
 
   'git.repo': 'Repository',
   'git.workspaceRoot': 'Workspace root',

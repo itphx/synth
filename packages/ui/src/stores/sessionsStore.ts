@@ -30,6 +30,12 @@ interface SessionsStore {
   nextOffset: number | null
   /** Идёт ли догрузка следующей страницы (`loadMoreSessions`). */
   loadingMore: boolean
+  /**
+   * Идёт ли загрузка списка «Архив» (`loadArchivedSessions`) — **отдельно** от
+   * `loading`: разворачивание секции «Архив» не должно поднимать спиннер всего
+   * дерева (список активных сессий при этом не меняется).
+   */
+  archivedLoading: boolean
   /** Фильтр проекта, под которым загружен список (`null` — без проекта). */
   listProjectId: string | null
   /**
@@ -101,67 +107,53 @@ async function patchSession(sessionId: string, patch: SessionPatch): Promise<Ses
 }
 
 /**
- * Правило счётчика висящих подтверждений (`pending_approvals`).
+ * Слияние частичного DTO сессии с уже загруженной записью (PROP-154).
  *
- * **Отсутствие поля в DTO ≠ «ожиданий нет»**: старый сервер (или точечный
- * ответ `GET /sessions/:id` без счётчика) поле не отдаёт — прежнее значение
- * сохраняем, иначе метка «ждёт подтверждения прав» пропала бы вслед за
- * любым точечным обновлением сессии. Поле есть — доверяем ему (даже `0`).
+ * Три серверные метки живут отдельно от тела сводки и приходят не в каждом
+ * ответе (точечный `PATCH`, событие `session.updated`, ответ `GET /sessions` со
+ * старого сервера): **отсутствие поля в DTO ≠ «метки нет»** — прежнее значение
+ * сохраняется, иначе любое точечное обновление стирает результат:
+ *
+ * - `pending_approvals` — счётчик висящих подтверждений (метка «ждёт
+ *   подтверждения прав»): поле есть — доверяем (даже `0`);
+ * - `status.viewed_turn_key` — серверная метка «исход последнего хода
+ *   просмотрен» (`null` — значимое значение: сервер явно сказал «не просмотрено»);
+ * - `archived_at`/`completed_at`/`completed_by` — архив (read-only) и отметка
+ *   «сессия завершена».
+ *
+ * Один шов на все места применения DTO (стор сессий + транспорт): раньше это
+ * была композиция трёх функций `withStableMeta(withViewedTurnKey(withPendingApprovals(…)))`,
+ * скопированная в четырёх местах — любая правка правил забывалась в одном из них.
  */
-/** PROP-154: правило счётчика висящих подтверждений (`pending_approvals`) — экспорт для transportStore. */
-export function withPendingApprovals(prev: SessionData | undefined, next: SessionData): SessionData {
-  if (!prev || next.pending_approvals !== undefined) return next
-  if (prev.pending_approvals === undefined) return next
-  return { ...next, pending_approvals: prev.pending_approvals }
-}
-
-/**
- * Серверная метка «исход просмотрен» (`status.viewed_turn_key`) — экспорт для
- * transportStore. `null` — значимое значение (сервер явно сказал «не просмотрено»).
- */
-export function withViewedTurnKey(prev: SessionData | undefined, next: SessionData): SessionData {
-  const prevKey = prev?.status?.viewed_turn_key
-  if (prevKey === undefined) return next
-  if (next.status?.viewed_turn_key !== undefined) return next
-  // Поле не пришло (старый сервер / частичный payload без `status`) — сохраняем
-  // прежнюю серверную метку: иначе событие без поля стирает её, и цвет названия
-  // возвращается до следующего открытия чата.
-  return { ...next, status: { ...(next.status ?? {}), viewed_turn_key: prevKey } }
-}
-
-/**
- * PROP-154: `archived_at`/`completed_at`/`completed_by` — серверные метки сессии
- * (архив / «завершена»). Частичный payload (`session.updated`, точечный ответ
- * PATCH) их не присылает — отсутствие поля НЕ значит «метки нет»: прежнее
- * значение сохраняем, иначе событие без поля стирает галочку/бейдж архива.
- */
-/** PROP-154: сохранение `archived_at`/`completed_at`/`completed_by` при частичном payload. Экспорт для transportStore. */
-export function withStableMeta(prev: SessionData | undefined, next: SessionData): SessionData {
+export function mergeSession(prev: SessionData | undefined, next: SessionData): SessionData {
   if (!prev) return next
-  const prevArchivedAt = prev.archived_at
-  const prevCompletedAt = prev.completed_at
-  const prevCompletedBy = prev.completed_by
-  const nextArchivedAt = next.archived_at
-  const nextCompletedAt = next.completed_at
-  const nextCompletedBy = next.completed_by
-  if (
-    nextArchivedAt !== undefined
-    && nextCompletedAt !== undefined
-    && nextCompletedBy !== undefined
-  ) return next
-  return {
-    ...next,
-    ...(nextArchivedAt === undefined ? { archived_at: prevArchivedAt } : {}),
-    ...(nextCompletedAt === undefined ? { completed_at: prevCompletedAt } : {}),
-    ...(nextCompletedBy === undefined ? { completed_by: prevCompletedBy } : {}),
+  const merged: SessionData = { ...next }
+
+  // Счётчик ожиданий подтверждений.
+  if (merged.pending_approvals === undefined && prev.pending_approvals !== undefined) {
+    merged.pending_approvals = prev.pending_approvals
   }
+
+  // Серверная метка «просмотрено» (`null` — значимое значение, поэтому проверка
+  // именно на `undefined`).
+  const prevViewedKey = prev.status?.viewed_turn_key
+  if (prevViewedKey !== undefined && next.status?.viewed_turn_key === undefined) {
+    merged.status = { ...(next.status ?? {}), viewed_turn_key: prevViewedKey }
+  }
+
+  // Серверные метки архива и отметки «завершена».
+  if (merged.archived_at === undefined) merged.archived_at = prev.archived_at
+  if (merged.completed_at === undefined) merged.completed_at = prev.completed_at
+  if (merged.completed_by === undefined) merged.completed_by = prev.completed_by
+
+  return merged
 }
 
 /** Обновить запись сессии в сторе по ответу сервера. */
 function applySession(sessionId: string, updated: SessionData): void {
   useSessionsStore.setState((s) => ({
     sessions: s.sessions.map((sess) =>
-      sess.id === sessionId ? withStableMeta(sess, withViewedTurnKey(sess, withPendingApprovals(sess, updated))) : sess,
+      sess.id === sessionId ? mergeSession(sess, updated) : sess,
     ),
   }))
 }
@@ -174,6 +166,7 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
   total: 0,
   nextOffset: null,
   loadingMore: false,
+  archivedLoading: false,
   listProjectId: null,
   stale: false,
 
@@ -191,9 +184,7 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
         // Список DTO без `pending_approvals` (старый сервер) — прежние
         // счётчики ожиданий сохраняем: отсутствие поля не значит «ожиданий нет».
         const prevById = new Map(s.sessions.map((sess) => [sess.id, sess]))
-        const incoming = (page.sessions ?? []).map((sess) =>
-          withViewedTurnKey(prevById.get(sess.id), withPendingApprovals(prevById.get(sess.id), sess)),
-        )
+        const incoming = (page.sessions ?? []).map((sess) => mergeSession(prevById.get(sess.id), sess))
         if (!remoteOffline) {
           return {
             sessions: incoming,
@@ -233,23 +224,27 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
 
   /**
    * PROP-154 (Ф1): архив сессий — `GET /sessions?include_archived=true` (первая
-   * страница). Список DTO без `pending_approvals` (старый сервер) — прежние
-   * счётчики ожиданий сохраняем (отсутствие поля не значит «ожиданий нет»).
+   * страница), затем **фильтр на клиенте** до `archived_at != null`: с флагом
+   * сервер отдаёт и активные, а секции «Архив» нужны только архивные (иначе
+   * каждая сессия показывалась бы дважды — в дереве и в архиве).
+   *
+   * Флаг `archivedLoading`, а не общий `loading`: дерево активных сессий в это
+   * время не перерисовывается спиннером.
    */
   loadArchivedSessions: async () => {
-    set({ loading: true, error: null })
+    set({ archivedLoading: true, error: null })
     try {
       const page = await synthApi.getSessionsPage({
         include_archived: true,
         limit: SESSIONS_PAGE_LIMIT,
       })
       const prevById = new Map(get().archivedSessions.map((sess) => [sess.id, sess]))
-      const incoming = (page.sessions ?? []).map((sess) =>
-        withStableMeta(prevById.get(sess.id), withViewedTurnKey(prevById.get(sess.id), withPendingApprovals(prevById.get(sess.id), sess))),
-      )
-      set({ archivedSessions: incoming, loading: false })
+      const incoming = (page.sessions ?? [])
+        .filter((sess) => sess.archived_at !== undefined && sess.archived_at !== null)
+        .map((sess) => mergeSession(prevById.get(sess.id), sess))
+      set({ archivedSessions: incoming, archivedLoading: false })
     } catch (e) {
-      set({ error: (e as Error).message, loading: false })
+      set({ error: (e as Error).message, archivedLoading: false })
     }
   },
 
@@ -336,7 +331,7 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
       if (!isTransportConnected()) {
         set((s) => ({
           sessions: s.sessions.map((sess) =>
-            sess.id === sessionId ? withViewedTurnKey(sess, withPendingApprovals(sess, updated)) : sess,
+            sess.id === sessionId ? mergeSession(sess, updated) : sess,
           ),
         }))
       }
@@ -377,7 +372,7 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
       const updated = await synthApi.updateSession(sessionId, meta)
       set((s) => ({
         sessions: s.sessions.map((sess) =>
-          sess.id === sessionId ? withViewedTurnKey(sess, withPendingApprovals(sess, { ...sess, ...updated })) : sess,
+          sess.id === sessionId ? mergeSession(sess, { ...sess, ...updated }) : sess,
         ),
       }))
       return updated
@@ -464,7 +459,7 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
       const updated = await synthApi.patchSessionMode(sessionId, mode)
       set((s) => ({
         sessions: s.sessions.map((sess) =>
-          sess.id === sessionId ? withViewedTurnKey(sess, withPendingApprovals(sess, updated)) : sess,
+          sess.id === sessionId ? mergeSession(sess, updated) : sess,
         ),
       }))
       return updated
@@ -478,15 +473,15 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
   // Повторяет паттерн setSessionMode (map), но добавляет сессию, если её ещё нет
   // в сторе (например, до loadSessions или для сессии из другого проекта).
   //
-  // DTO без `pending_approvals` (старый сервер, событие без счётчика) —
-  // отсутствие поля НЕ значит «ожиданий нет»: прежнее значение сохраняем.
+  // DTO без серверных меток (старый сервер, событие без полей) — их сохраняет
+  // `mergeSession`: отсутствие поля не значит «метки нет».
   upsertSession: (session) =>
     set((s) => {
       const exists = s.sessions.some((ses) => ses.id === session.id)
       if (!exists) return { sessions: [session, ...s.sessions] }
       return {
         sessions: s.sessions.map((ses) =>
-          ses.id === session.id ? withStableMeta(ses, withViewedTurnKey(ses, withPendingApprovals(ses, session))) : ses,
+          ses.id === session.id ? mergeSession(ses, session) : ses,
         ),
       }
     }),

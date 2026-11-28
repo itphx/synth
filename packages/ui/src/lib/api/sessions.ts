@@ -12,6 +12,7 @@ import type {
 import type { PromptAcceptedResponse, SessionMode, SteerMode } from '@itphx/synth-shared/types'
 import type { TodoPriority, TodoStatus } from '@itphx/synth-shared/types'
 import type { EntityOrigin } from './common'
+import type { UserSettingsResponse } from './user-settings'
 import { BASE_URL, fetchJSON } from './base'
 import {
   PERMISSION_ASK_TIMEOUT_MS,
@@ -689,9 +690,16 @@ export const sessionsApi = {
     })
   },
 
-  /** PROP-154 (Ф2): закреп сессии у текущего пользователя (порядок = порядок отображения). */
-  async pinSession(sessionId: string, pinned: boolean): Promise<{ pinned_sessions: string[] }> {
-    return fetchJSON<{ pinned_sessions: string[] }>(
+  /**
+   * PROP-154 (Ф2): закреп сессии у текущего пользователя (порядок = порядок
+   * отображения).
+   *
+   * Ответ — тот же документ per-user настроек, что у `GET/PUT /user-settings`
+   * (`{ settings: { pinned_sessions, favorite_projects, tree_sort_mode } }`,
+   * snake_case): стор применяет его целиком, без догадок о том, что изменилось.
+   */
+  async pinSession(sessionId: string, pinned: boolean): Promise<UserSettingsResponse> {
+    return fetchJSON<UserSettingsResponse>(
       `${BASE_URL}/sessions/${encodeURIComponent(sessionId)}/pin`,
       { method: 'POST', body: JSON.stringify({ pinned }) },
     )

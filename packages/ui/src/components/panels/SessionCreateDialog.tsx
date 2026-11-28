@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import type { EntityOrigin, SessionData } from '@/lib/api/synthApi'
 import { Icon } from '@/components/icon/Icon'
@@ -34,6 +34,9 @@ export function SessionCreateDialog({
 }: SessionCreateDialogProps) {
   const { t } = useI18n()
   const projects = useProjectsStore((s) => s.projects)
+  // PROP-154 (Ф1): архивный проект — read-only, сервер отклонит создание сессии
+  // в нём (`409 PROJECT_ARCHIVED`), поэтому в выборе его нет.
+  const selectableProjects = useMemo(() => projects.filter((p) => !p.archived_at), [projects])
   const createSession = useSessionsStore((s) => s.createSession)
   const openTab = useUIStore((s) => s.openTab)
   const hybridEnabled = useHybridStore((s) => s.enabled)
@@ -124,7 +127,7 @@ export function SessionCreateDialog({
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="">{t('leftPanel.noProject')}</SelectItem>
-              {projects.map((project) => (
+              {selectableProjects.map((project) => (
                 <SelectItem key={project.id} value={project.id}>
                   {project.name}
                 </SelectItem>
