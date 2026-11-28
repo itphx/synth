@@ -2,10 +2,7 @@
  * Мягкий гейт «утверждает действие без tool-вызовов»: если в пачке инструментов
  * был результат с `isError`, следующий запрос получает **одноразовую**
  * engine-ремарку (`turn.tool_error_remark`) — модель не должна отвечать «я всё
- * сделал», не исправив вызов. Пометка `turn.warning`
- * (`kind: 'no-action-after-error'`) публикуется только в том случае, когда ход
- * действительно закрылся **текстом без tool-вызовов**, а провал инструмента в
- * ходе был.
+ * сделал», не исправив вызов.
  *
  * Эвристик по тексту нет: решение принимается по фактам хода (`isError` в
  * результатах пачки, наличие tool-вызовов в финальном шаге).
@@ -189,10 +186,9 @@ describe('Мягкий гейт «утверждает действие без t
     ProviderFactory['_providers'].delete('mocktoolerror');
   });
 
-  it('ошибка инструмента → ремарка в следующем запросе + turn.warning в финале', async () => {
+  it('ошибка инструмента → ремарка в следующем запросе', async () => {
     const h = await makeHarness(makeTool('fail_tool', true));
-    const events: Array<{ event: string; data: Record<string, unknown> }> = [];
-    const result = await run(h, (event, data) => events.push({ event, data }));
+    const result = await run(h);
 
     expect(result.error).toBeUndefined();
     // Оба шага сделаны: второй запрос содержит ремарку, первый — нет.
@@ -205,26 +201,19 @@ describe('Мягкий гейт «утверждает действие без t
     const session = (await h.sessionManager.getSession(h.sessionId))!;
     expect(session.messages.some((m) => m.content === REMARK)).toBe(false);
 
-    // Ход закрылся текстом без вызовов при провале инструмента — ровно одна пометка.
-    const warnings = events.filter((e) => e.event === 'turn.warning');
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]!.data.kind).toBe('no-action-after-error');
-
     await rm(h.tmpDir, { recursive: true, force: true });
   });
 
-  it('успешный инструмент → ремарки нет и turn.warning не публикуется', async () => {
+  it('успешный инструмент → ремарки нет', async () => {
     const h = await makeHarness(makeTool('ok_tool', false));
     TwoStepProvider.toolName = 'ok_tool';
-    const events: Array<{ event: string; data: Record<string, unknown> }> = [];
-    const result = await run(h, (event, data) => events.push({ event, data }));
+    const result = await run(h);
 
     expect(result.error).toBeUndefined();
     expect(TwoStepProvider.requests).toHaveLength(2);
     for (const request of TwoStepProvider.requests) {
       expect(request.some((m) => m.content === REMARK)).toBe(false);
     }
-    expect(events.filter((e) => e.event === 'turn.warning')).toHaveLength(0);
 
     await rm(h.tmpDir, { recursive: true, force: true });
   });
@@ -232,15 +221,15 @@ describe('Мягкий гейт «утверждает действие без t
 
 /**
  * Провайдер для **негативных** путей гейта: первый шаг — вызов падающего
- * инструмента (значит `toolErrorInTurn` уже взведён), второй шаг закрывает ход
- * не «текстом без вызовов», а одним из отказных исходов:
+ * инструмента, второй шаг закрывает ход не «текстом без вызовов», а одним из
+ * отказных исходов:
  *
  *  - `cancel` — пришёл «Стоп» (отмена по ходу стрима);
  *  - `error` — провайдер бросил (ошибка хода);
  *  - `output_limit` — ответ обрезан лимитом вывода и весь ушёл в размышления.
  *
- * Во всех трёх случаях пометка `turn.warning` публиковаться не должна: ход не
- * «закрылся текстом», он закрылся отказом.
+ * Во всех трёх случаях ход закрылся отказом, а не «текстом без вызовов» —
+ * фиксируем сам отказной исход.
  */
 class RefusalPathProvider extends BaseProvider {
   static mode: 'cancel' | 'error' | 'output_limit' = 'cancel';
@@ -337,7 +326,7 @@ describe('Мягкий гейт «утверждает действие без t
     ProviderFactory['_providers'].delete('mocktoolerror');
   });
 
-  it('отмена хода («Стоп») → turn.warning не публикуется', async () => {
+  it('отмена хода («Стоп») → ход закрывается отказом', async () => {
     RefusalPathProvider.mode = 'cancel';
     const h = await makeHarness(makeTool('fail_tool', true));
     const events: Array<{ event: string; data: Record<string, unknown> }> = [];
@@ -357,38 +346,31 @@ describe('Мягкий гейт «утверждает действие без t
     // путь отмены внутри итерации её не дублирует).
     const lastMessage = (await h.sessionManager.getSession(h.sessionId))!.messages.at(-1)!;
     expect(lastMessage.metadata?.status).toBe('cancelled');
-    // Пометки «модель утверждает действие» на пути отмены нет.
-    expect(events.filter((e) => e.event === 'turn.warning')).toHaveLength(0);
 
     await rm(h.tmpDir, { recursive: true, force: true });
   });
 
-  it('ошибка хода (провайдер упал) → turn.warning не публикуется', async () => {
+  it('ошибка хода (провайдер упал) → ход закрывается ошибкой', async () => {
     RefusalPathProvider.mode = 'error';
     const h = await makeHarness(makeTool('fail_tool', true));
-    const events: Array<{ event: string; data: Record<string, unknown> }> = [];
-    const result = await run(h, (event, data) => events.push({ event, data }));
+    const result = await run(h);
 
     // Ход закрылся ошибкой — это не «текст без вызовов».
     expect(result.error).toBeTruthy();
-    expect(events.filter((e) => e.event === 'turn.warning')).toHaveLength(0);
 
     await rm(h.tmpDir, { recursive: true, force: true });
   });
 
-  it('output_limit (ответ обрезан и весь в размышления) → turn.warning не публикуется', async () => {
+  it('output_limit (ответ обрезан и весь в размышления) → исход output_limit', async () => {
     RefusalPathProvider.mode = 'output_limit';
     const h = await makeHarness(makeTool('fail_tool', true));
-    const events: Array<{ event: string; data: Record<string, unknown> }> = [];
-    const result = await run(h, (event, data) => events.push({ event, data }));
+    const result = await run(h);
 
     expect(result.error).toBeUndefined();
     // Исход действительно `output_limit` (durable-причина записана).
     const records = await stopRecords(h);
     expect(records.map((r) => r.metadata?.reason)).toContain('output_limit');
     expect(records.map((r) => r.metadata?.reasoning_only)).toContain(true);
-    // Обрезанный ответ — не «утверждение действия текстом»: пометки нет.
-    expect(events.filter((e) => e.event === 'turn.warning')).toHaveLength(0);
 
     await rm(h.tmpDir, { recursive: true, force: true });
   });

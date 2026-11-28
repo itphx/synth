@@ -6346,13 +6346,10 @@ export class ChatOrchestrator {
       /**
        * Мягкий гейт «утверждает действие без tool-вызовов».
        *
-       * `toolErrorInTurn` — в этом ходе был результат инструмента с `isError`
-       * (по нему в финале публикуется `turn.warning`). `toolErrorRemarkSent` —
-       * одноразовость engine-ремарки: она добавляется в следующий запрос НЕ
-       * более одного раза за ход, иначе цикл ошвибк получил бы нарастающий
-       * хвост одинаковых замечаний (и сам раздувал бы контекст).
+       * `toolErrorRemarkSent` — одноразовость engine-ремарки: она добавляется в
+       * следующий запрос НЕ более одного раза за ход, иначе цикл ошибок получил
+       * бы нарастающий хвост одинаковых замечаний (и сам раздувал бы контекст).
        */
-      let toolErrorInTurn = false;
       let toolErrorRemarkSent = false;
       /**
        * Ремарка о провале инструмента ждёт **следующего** запроса (ставится после
@@ -7318,12 +7315,6 @@ export class ChatOrchestrator {
             break;
           }
           finalContent = accumulatedContent;
-          // Мягкий гейт «утверждает действие без tool-вызовов»: ход закрывается
-          // **текстом без вызовов**, а в ходе был провал инструмента — пометка
-          // `turn.warning` (UI рисует нейтральную плашку, метрики не трогает).
-          if (toolErrorInTurn && accumulatedContent.trim() !== '') {
-            publishChunk('turn.warning', { turnId, kind: 'no-action-after-error' });
-          }
           // ADR-102: расход финальной итерации уже в `turnUsage` (накопление
           // выше) — в финальное сообщение уйдёт сумма расходов всех шагов.
           // Шаг 2б: дожидаемся последней записи, запоминаем черновик — финальное
@@ -9376,7 +9367,6 @@ export class ChatOrchestrator {
           return result?.isError === true;
         });
         if (stepToolError) {
-          toolErrorInTurn = true;
           if (!toolErrorRemarkSent) pendingToolErrorRemark = true;
         }
 

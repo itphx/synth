@@ -544,7 +544,7 @@ export const SYSTEM_MESSAGES = {
   'stop.orphaned': 'Execution was lost: the run no longer exists',
   'stop.internal': 'Execution stopped by an internal error',
 
-  // --- Пометки хода (`turn.warning`) ---
+  // --- Ремарка после ошибки инструмента (`turn.tool_error_remark`) ---
   // Мягкий гейт «утверждает действие без tool-вызовов»: в пачке инструментов
   // был результат с `isError` — модель часто отвечает текстом «я всё сделал»,
   // не исправив вызов. Ремарка идёт **отдельным** сообщением следующего

@@ -1659,7 +1659,7 @@
   `STATE_MESSAGE_MAX_CHARS` (32 000) и `STATE_ITEM_DESCRIPTION_MAX_CHARS` (200) с хвостом-подсказкой
   на `plan_read`/`todo_list`. Мягкий гейт «утверждает действие без tool-вызовов»: ключ
   `turn.tool_error_remark` (i18n ядра, одноразовая ремарка после ошибки инструмента, в историю не
-  пишется) и событие `turn.warning {kind:'no-action-after-error'}` в канал сессии. Блок `memory.guide` (`prompts/system/MEMORY.{ru,en}.md`, тир context, order 25) подключается только при доступной памяти — резолвер `context/memory-availability.ts` (проект не выключил память, capability `memory`, есть включённый тул плагина). Блок `environment` (`prompts/system/ENVIRONMENT.<kind>.{ru,en}.md`, stable) добавляется **всегда**
+  пишется). Блок `memory.guide` (`prompts/system/MEMORY.{ru,en}.md`, тир context, order 25) подключается только при доступной памяти — резолвер `context/memory-availability.ts` (проект не выключил память, capability `memory`, есть включённый тул плагина). Блок `environment` (`prompts/system/ENVIRONMENT.<kind>.{ru,en}.md`, stable) добавляется **всегда**
   и описывает среду исполнения: `inline` (standalone/hybrid), `remote-instance` (общий пул на
   инстанс, смонтирован весь workspace) или `remote-project` (пул на проект/сессию, только его
   каталог; браузер — отдельный контейнер). Вид вычисляет оркестратор (`resolveExecutionEnvironmentKind`:

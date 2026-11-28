@@ -2263,10 +2263,6 @@ export const dict = {
   'notify.compactionFailed.outputLimit':
     'Context compaction hit the output limit — try again or shorten the context tail',
   'chat.notice.copy': 'Copy',
-  // Пометка хода (событие `turn.warning`) — паритет с ru.
-  'chat.turnWarning.noActionAfterError.label': 'Check the result',
-  'chat.turnWarning.noActionAfterError.text':
-    'A tool call in this turn returned an error, and the answer came without tool calls. Check whether the action is actually done.',
 
   'chat.message.copied': 'Copied',
   'chat.message.disabled': 'Message disabled',

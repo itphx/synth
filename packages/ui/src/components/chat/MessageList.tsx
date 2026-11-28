@@ -1,7 +1,6 @@
 import { Fragment, useRef, useCallback, useState, useEffect, useLayoutEffect, useMemo } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ChatMessage, type PendingStreamStatus } from './ChatMessage'
-import { TurnWarningNotice } from './TurnWarningNotice'
 import { ScrollToBottomButton } from './ScrollToBottomButton'
 import { TerminalFloatingButton } from './TerminalFloatingButton'
 import { ScrollableOverlay } from '../ui/ScrollableOverlay'
@@ -419,16 +418,6 @@ export function MessageList({
     }
     return size
   })
-
-  /**
-   * Мягкие пометки хода (событие `turn.warning`): `turn_id → kind[]`.
-   *
-   * Плашка рисуется в **блоке хода** (после сегментов), а не отдельным
-   * сообщением: пометка не имеет своего сообщения в истории и не должна
-   * дублироваться в каждом сегменте. Ссылка — стабильная (объект меняется только
-   * при новом kind), лишних рендеров нет.
-   */
-  const turnWarnings = useChatStore((s) => (sessionId ? s.turnWarningsBySession[sessionId] : undefined))
 
   // Служебные сообщения tool-chain (metadata.tool_chain === true) не рендерятся
   // отдельными пузырями — их визуальное представление уже в сообщениях шагов
@@ -1131,7 +1120,6 @@ export function MessageList({
       )
     })
     if (!turnBlock) return segments
-    const warnings = group.turnId ? (turnWarnings?.[group.turnId] ?? []) : []
     const block = (
       <div
         data-testid="turn-block"
@@ -1142,8 +1130,6 @@ export function MessageList({
         )}
       >
         {segments}
-        {/* Пометка хода — внизу блока, скрыта вместе с содержимым свёрнутой сводки. */}
-        {warnings.length > 0 && !compactCollapsed && <TurnWarningNotice kinds={warnings} />}
       </div>
     )
     if (pane) {
