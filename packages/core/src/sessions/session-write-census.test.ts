@@ -259,8 +259,6 @@ const ALLOWED_ADD_MESSAGE: Readonly<Record<string, string>> = {
     'info-блок восстановления при boot: индекс записи из длины истории',
   'packages/backend/src/app/deps.ts':
     'info-блок восстановления при boot (managed): индекс из длины истории',
-  'packages/core/src/server/routes/sessions.ts':
-    'роуты сессий (`/:id` prompt/patch): ответ и события с очередью (следующий этап ADR-148)',
 };
 
 /** Правило детекта `addMessage` (вызов метода, а не упоминание). */

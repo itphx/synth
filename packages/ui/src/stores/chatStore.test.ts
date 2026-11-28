@@ -126,7 +126,8 @@ describe('chatStore: сортировка сообщений по ord (ADR-118 �
   it('живое сообщение (streaming) — последнее: клиентское время с серверным не смешиваем', () => {
     // Живой ответ агента: `created_at` — **клиентское** время (ensureLiveMessage),
     // у серверного сообщения — серверное. Часы разъезжаются → по времени
-    // сравнивать нельзя, живое сообщение всегда последнее.
+    // сравнивать нельзя (происхождение времени разное), живое сообщение всегда
+    // последнее.
     const live = msg({
       index: 9,
       id: 'live',
@@ -134,12 +135,14 @@ describe('chatStore: сортировка сообщений по ord (ADR-118 �
       status: 'streaming',
       ord: null,
       created_at: '2026-10-30T09:00:00Z',
+      time_origin: 'client',
     })
     const server = msg({
       index: 1,
       id: 'server',
       ord: 12,
       created_at: '2026-10-30T10:00:00Z',
+      time_origin: 'server',
     })
 
     expect(compareMessagesByOrd(server, live)).toBeLessThan(0)
@@ -155,8 +158,9 @@ describe('chatStore: сортировка сообщений по ord (ADR-118 �
       status: 'streaming',
       ord: null,
       created_at: '2026-10-30T12:00:00Z',
+      time_origin: 'client',
     })
-    const server = msg({ index: 4, id: 'server', ord: 5, created_at: '2026-10-30T10:00:00Z' })
+    const server = msg({ index: 4, id: 'server', ord: 5, created_at: '2026-10-30T10:00:00Z', time_origin: 'server' })
 
     expect(sortMessagesByOrd([live, server]).map((m) => m.id)).toEqual(['server', 'live'])
   })
@@ -235,7 +239,8 @@ describe('chatStore: сортировка вклиниваний (ADR-118 §4)',
       msg({ index: 0, id: 'prev', ord: 1, created_at: '2026-10-30T10:00:00Z' }),
       msg({ index: 1, id: 'step1', role: 'assistant', ord: 2, created_at: '2026-10-30T10:00:01Z' }),
       msg({ index: 3, id: 'steer', ord: null, steerPending: true, content: 'уточнение', created_at: '2026-10-30T10:00:03Z' }),
-      msg({ index: 4, id: 'step2', role: 'assistant', status: 'streaming', ord: null, created_at: '2026-10-30T10:00:02Z' }),
+      // Живой шаг после вклинивания — ещё не записан, время клиентское.
+      msg({ index: 4, id: 'step2', role: 'assistant', status: 'streaming', ord: null, created_at: '2026-10-30T10:00:02Z', time_origin: 'client' }),
     ])
     const ids = () => (useChatStore.getState().messagesBySession['s1'] ?? []).map((m) => m.id)
 

@@ -147,7 +147,7 @@ describe('POST /api/v2/sessions/:id/prompt — контекст терминал
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  it('queue без активного хода: контекст в истории ДО вопроса, ord контекста < ord вопроса', async () => {
+  it('queue без активного хода: контекст в истории ДО вопроса, ord вопроса — при записи', async () => {
     const { app, sessionManager, eventBus } = createTestApp(tmpDir);
     const session = await sessionManager.createSession({ title: 'P', userId: 'local' });
 
@@ -175,12 +175,18 @@ describe('POST /api/v2/sessions/:id/prompt — контекст терминал
     expect(context!.metadata?.type).toBe('background_run_result');
     expect(context!.content).toContain('[CONTENT terminal=term_ctx');
 
-    // Вопрос — в очереди, его `ord` больше `ord` контекста (контекст
-    // материализован до постановки вопроса в очередь).
+    // Вопрос — в очереди; `ord` на приёме **не** резервируется (ADR-118 §2,
+    // addendum): номер выдаёт порт при записи, поэтому у вопроса его пока нет.
     expect(fresh.pendingMessages).toHaveLength(1);
     const question = fresh.pendingMessages[0]!;
     expect(question.content).toBe('вопрос');
-    expect(question.ord!).toBeGreaterThan(context!.ord!);
+    expect(question.ord).toBeUndefined();
+
+    // Порядок задаёт порядок записи: контекст уже в истории (`ord` 1), вопрос
+    // получает следующий номер при материализации — контекст остаётся **до** него.
+    expect(context!.ord).toBe(1);
+    const deliveredQuestion = await sessionManager.appendMessage(session.id, question);
+    expect(deliveredQuestion.ord!).toBeGreaterThan(context!.ord!);
 
     // Контекст виден UI сразу: `message.added` опубликован **до** событий
     // постановки вопроса в очередь.

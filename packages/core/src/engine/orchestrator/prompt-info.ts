@@ -51,8 +51,10 @@ export interface CurrentModelPair {
 export interface LlmHistoryOptions {
   /**
    * ADR-126 §2: сообщение-триггер хода. User-directed сообщения (адресованные
-   * человеку, а не агенту), **новее** триггера, из текущего хода исключаются:
-   * в следующем ходе они уже старше триггера и в контекст попадают.
+   * человеку, а не агенту), относящиеся к этому ходу, из его контекста
+   * исключаются; в следующем ходе они уже принадлежат прошлому и в контекст
+   * попадают. Принадлежность — ссылка `metadata.userDirectedFor` = `trigger.id`
+   * (legacy-записи без ссылки — по порядку: «новее триггера»).
    */
   trigger?: Message;
 }
@@ -84,6 +86,30 @@ function compareMessageOrder(a: Message, b: Message): number {
  */
 function isUserDirected(message: Message): boolean {
   return message.metadata?.userDirected === true;
+}
+
+/**
+ * ADR-126 §2 (addendum): «хвост текущего хода» — user-directed сообщение
+ * («@alice проверь»), которое относится к ходу `trigger` и поэтому **не**
+ * попадает в LLM-контекст этого хода (в следующем ходе оно уже принадлежит
+ * прошлому и уходит модели как обычная реплика).
+ *
+ * Принадлежность определяется **ссылкой** `metadata.userDirectedFor` (id
+ * триггера, проставляется при приёме промпта — `server/routes/sessions.ts`), а
+ * не порядком записи: `ord` выдаётся при материализации (ADR-118 §2), хвост
+ * пишется в историю сразу, а триггер — когда начнётся ход, поэтому у хвоста
+ * `ord` **меньше**. Сравнение порядка как признак хода ненадёжно: оно путало
+ * «новее» с «записано позже».
+ *
+ * Legacy-фоллбэк (записи до появления ссылки): прежнее правило
+ * `compareMessageOrder(msg, trigger) > 0` — так exclusion работает на уже
+ * сохранённых историях (`userDirectedFor` в них нет).
+ */
+export function isUserDirectedTailOfTurn(message: Message, trigger: Message): boolean {
+  if (!isUserDirected(message)) return false;
+  const link = message.metadata?.userDirectedFor;
+  if (typeof link === 'string' && link !== '') return link === trigger.id;
+  return compareMessageOrder(message, trigger) > 0;
 }
 
 /**
@@ -129,8 +155,8 @@ export function sessionMessagesToLlm(
   const emittedToolCallIds = new Set<string>();
 
   // ADR-126 §2: user-directed сообщение (адресовано человеку) не должно
-  // попадать в контекст текущего хода, если оно новее триггера. В следующем
-  // ходе триггер новее — и сообщение в контекст попадает.
+  // попадать в контекст хода, к которому относится (ссылка
+  // `metadata.userDirectedFor`; legacy — «новее триггера»).
   const trigger = options?.trigger;
 
   // Атрибуция чужого сообщения: `[agent]: ` / `{author}: ` / `[anonymous]: `.
@@ -144,10 +170,11 @@ export function sessionMessagesToLlm(
     if (msg.disabled || msg.hidden) continue;
 
     // ADR-126 §2: user-directed хвост («@alice проверь») — это сообщение
-    // человеку, а не агенту. В текущем ходе (триггер — агентская часть) оно
-    // новее триггера → в контекст не идёт; в следующем ходе — уже старше и
-    // попадает.
-    if (trigger && isUserDirected(msg) && compareMessageOrder(msg, trigger) > 0) continue;
+    // человеку, а не агенту. Хвост своего хода (ссылка на его триггер) в
+    // контекст не идёт; в следующем ходе он уже принадлежит прошлому и
+    // попадает в контекст. Признак — ссылка, а не порядок записи (см.
+    // `isUserDirectedTailOfTurn`).
+    if (trigger && isUserDirectedTailOfTurn(msg, trigger)) continue;
 
     const role = msg.role;
     if (role === MessageRole.INFO) continue;

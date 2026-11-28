@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { createSessionRoutes } from './sessions.js';
 import { SessionManager, EventBus, FileStore } from '../../index.js';
 import type { QueueProcessorManager, ChatOrchestrator } from '../../index.js';
+import { sessionMessagesToLlm } from '../../engine/orchestrator/prompt-info.js';
 import type { BusEvent } from '@itphx/synth-shared';
 import type { AuthKit } from '../../auth/local.js';
 
@@ -175,5 +176,54 @@ describe('POST /api/v2/sessions/:id/prompt — @user (ADR-126 §2)', () => {
     expect(tail?.content).toBe('@alice посмотри $skill и #snippet');
     expect(tail?.metadata?.dollarSkills).toBeUndefined();
     expect(tail?.metadata?.snippetExpansions).toBeUndefined();
+  });
+
+  it('ADR-126 §2 (addendum): хвост ссылается на триггер хода, а не «новее по ord»', async () => {
+    const { app, sessionManager, session } = await seed();
+    const body = await (await app.request(`/api/v2/sessions/${session.id}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: 'сделай X @alice проверь' }),
+    })).json() as { messageId: string };
+
+    const accepted = (await sessionManager.getSession(session.id))!;
+    const trigger = accepted.pendingMessages[0]!;
+    const tail = accepted.messages.find((message) => message.metadata?.userDirected === true)!;
+
+    // ADR-118 §2: `ord` на приёме не заказывается — номер выдаст порт при записи.
+    expect(trigger.ord).toBeUndefined();
+    // Хвост записан сразу, но ссылается на триггер своего хода.
+    expect(tail.metadata?.userDirectedFor).toBe(body.messageId);
+    expect(tail.ord).toBe(1);
+
+    // Материализация триггера (это делает процессор очереди на старте хода):
+    // номер выдаёт порт, и он **больше** ординала хвоста — триггер записан позже.
+    const savedTrigger = await sessionManager.appendMessage(session.id, trigger);
+    expect(savedTrigger.ord).toBe(2);
+
+    // Исключение из контекста хода от порядка не зависит: хвост исключён по
+    // ссылке (`userDirectedFor`), хотя его `ord` меньше.
+    const after = (await sessionManager.getSession(session.id))!;
+    const llm = sessionMessagesToLlm(after.messages, undefined, 'bob', undefined, {
+      trigger: savedTrigger,
+    });
+    const text = llm.map((message) => message.content).join('\n');
+    expect(text).toContain('сделай X');
+    expect(text).not.toContain('@alice проверь');
+  });
+
+  it('ADR-118 §2 (addendum): порядок очереди задаёт порядок записи, ord на приёме не резервируется', async () => {
+    const { app, sessionManager, session } = await seed();
+    await prompt(app, sessionManager, session.id, { content: 'первый', messageId: 'c1' });
+    const { fresh } = await prompt(app, sessionManager, session.id, { content: 'второй', messageId: 'c2' });
+
+    // Ни у одного принятого сообщения номера ещё нет — они не записаны в историю.
+    expect(fresh.pendingMessages.map((message) => message.ord)).toEqual([undefined, undefined]);
+
+    // Материализация в порядке очереди ⇒ возрастающие `ord` (порт выдаёт при записи).
+    const first = await sessionManager.appendMessage(session.id, fresh.pendingMessages[0]!);
+    const second = await sessionManager.appendMessage(session.id, fresh.pendingMessages[1]!);
+    expect(first.ord).toBe(1);
+    expect(second.ord).toBe(2);
   });
 });

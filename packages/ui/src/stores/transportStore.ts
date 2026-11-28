@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { TransportClient, type WSEvent, type TransportKind } from '@/lib/api/transport'
-import { useChatStore } from './chatStore'
+import { useChatStore, withServerTime } from './chatStore'
 import { useSessionsStore } from './sessionsStore'
 import { useProjectsStore } from './projectsStore'
 import { useGitStore } from './gitStore'
@@ -528,6 +528,56 @@ function isNewerThanSnapshot(m: MessageData, bounds: SnapshotBounds): boolean {
   return false
 }
 
+/**
+ * Фантом — сообщение **шага**, созданное на клиенте из live-событий
+ * (`step.started`/`part.delta` → `ensureLiveMessage`) и так и не записанное
+ * сервером в историю.
+ *
+ * Зачем удалять: снимок истории — источник истины по **составу** ленты
+ * (ADR-118 §4/§7). Живой шаг существует в ленте до терминального статуса;
+ * сервер материализует сообщение вместе с `ord`. Ход/шаг закрыт, а записи в
+ * истории нет (`ord == null` и id нет в снимке) — значит шаг не был
+ * персистнут: это пузырь, который не переживёт перезагрузку страницы. Прежнее
+ * правило удаления требовало `ord != null` и такой фантом не ловило, поэтому
+ * он жил в ленте до перезагрузки.
+ *
+ * Условия (все обязательны — иначе можно снести живое):
+ * 1. `time_origin === 'client'` — запись не серверного происхождения.
+ *    У записи снимка/события с `timestamp` происхождение серверное: «нет в
+ *    снимке» для неё означает гонку (снимок снят раньше записи), а не
+ *    несуществующее сообщение;
+ * 2. `ord == null` — в историю не записана. Запись с `ord` — обычный случай
+ *    синхронизации удалений между клиентами (инвариант 27), его решает прежнее
+ *    правило по снимку;
+ * 3. `role: 'assistant' | 'tool'` — это шаг хода. Реплики `user` исключены
+ *    намеренно: оптимистичная реплика отправителя создаётся без `ord` и её
+ *    подтверждает отдельное событие `message.delivered` — снимок мог быть снят
+ *    до материализации, и удаление «съедало» бы только что отправленный текст;
+ * 4. `id` есть и **отсутствует** в снимке — сервер о записи не знает;
+ * 5. id не совпадает с `messageId` живого шага текущего хода
+ *    (`turnBySession[sid].messageId`): персист живого сегмента отстаёт
+ *    (троттлинг/гонка), и его удаление уносило бы карточки инструментов и
+ *    прогресс саб-агентов, хотя ход жив (ADR-118 §5);
+ * 6. `steerPending !== true` — у вклиниваний свой жизненный цикл
+ *    (`message.delivered`/`steer.dropped`), снимок истории о них не знает.
+ *
+ * Эвристик по времени/количеству нет: решение принимается по происхождению
+ * времени и серверным признакам записи (`ord`, состав снимка).
+ */
+function isPhantomStepMessage(
+  m: MessageData,
+  serverIds: Set<string>,
+  liveTurnMessageId: string | undefined,
+): boolean {
+  if (!m.id || serverIds.has(m.id)) return false
+  if (m.time_origin !== 'client') return false
+  if (m.ord != null) return false
+  if (m.role !== 'assistant' && m.role !== 'tool') return false
+  if (m.id === liveTurnMessageId) return false
+  if (m.steerPending === true) return false
+  return true
+}
+
 export function mergeServerMessages(
   sid: string,
   messages: MessageData[],
@@ -536,6 +586,11 @@ export function mergeServerMessages(
   const chat = useChatStore.getState()
   const current = chat.messagesBySession[sid] || []
   const byId = new Map<string, MessageData>()
+  // Снимок истории — серверное время: DTO отдаёт его в `timestamp`, —
+  // нормализуем в `created_at` + `time_origin: 'server'` (без этого у всех
+  // записей истории `created_at` был `undefined`, и место в ленте решал
+  // тай-брейк по `id`).
+  const serverMessages = messages.map(withServerTime)
   // Локальные сообщения без серверного id (ещё не подтверждены) не мержатся:
   // у них нет ключа, но терять их нельзя — сохраняем как есть.
   const turnActive = chat.turnBySession[sid]?.status === 'streaming'
@@ -543,18 +598,22 @@ export function mergeServerMessages(
   const localIndexes = new Set(localOnly.map((m) => m.index))
   // Сообщения сервера без id (локальные ответы системных команд) тоже
   // сохраняем: мержить их не по чему, но терять нельзя.
-  const serverLocal = messages.filter((m) => !m.id && !localIndexes.has(m.index))
+  const serverLocal = serverMessages.filter((m) => !m.id && !localIndexes.has(m.index))
   // ADR-118 §4/§7: снимок истории — источник истины по **составу** ленты.
   // Удалённое на сервере сообщение (есть `id`/`ord`, не live, не вклинивание)
   // из снимка пропадает и здесь, иначе лента другого клиента «залипала».
-  const serverIds = new Set(messages.map((m) => m.id).filter((id): id is string => !!id))
+  const serverIds = new Set(serverMessages.map((m) => m.id).filter((id): id is string => !!id))
   const activeTurnId = turnActive ? chat.turnBySession[sid]?.turnId : undefined
+  // Живой сегмент **текущего** шага хода (ADR-118 §5): его персист может
+  // отставать, поэтому по снимку он не удаляется (см. `isPhantomStepMessage`,
+  // условие 5).
+  const liveTurnMessageId = chat.turnBySession[sid]?.messageId
   // Пагинация истории: снимок — только последняя страница → сообщения старше
   // её границы в снимке не значатся, удалять их нельзя.
   const preserveOlder = page?.hasMore === true
   // Границы снимка: `index` (абсолютная позиция в полной истории) надёжнее
   // `seq` — в legacy-данных `seq` бывает `0`/немонотонным.
-  const bounds = snapshotBounds(messages)
+  const bounds = snapshotBounds(serverMessages)
   // Гонка «снимок старше записи»: снимок мог быть снят до материализации
   // сообщения (ход уже закрыт `turn.finished`, а записи в снимке нет). Такое
   // сообщение заведомо новее снимка — сохраняем.
@@ -572,6 +631,13 @@ export function mergeServerMessages(
     const belongsToActiveTurn = !!activeTurnId && m.turn_id === activeTurnId
     const outsideLoadedPage = preserveOlder && isOutsideLoadedPage(m, bounds)
     const newerThanSnapshot = isNewerThanSnapshot(m, bounds)
+    // Фантом — локальная запись шага, которую сервер не подтвердил: `ord` у неё
+    // как раз нет (правило ниже требует `ord != null`), поэтому удаляется
+    // отдельным, семантическим условием (`isPhantomStepMessage`), а не по
+    // времени/количеству. Условия `outsideLoadedPage`/`newerThanSnapshot` сюда
+    // не применяются: у фантома `index` всегда «после всего», и они спасали бы
+    // его от уборки ровно так же, как раньше спасал `ord == null`.
+    if (isPhantomStepMessage(m, serverIds, liveTurnMessageId)) continue
     if (
       !belongsToActiveTurn
       && !serverIds.has(m.id)
@@ -585,7 +651,7 @@ export function mergeServerMessages(
     }
     byId.set(m.id, m)
   }
-  for (const m of messages) {
+  for (const m of serverMessages) {
     if (!m.id) continue
     const known = byId.get(m.id)
     if (!known) {
@@ -680,6 +746,14 @@ function mergeKnownMessage(
   if (m.status == null && known.status != null) merged.status = known.status
   if (m.turn_id == null && known.turn_id != null) merged.turn_id = known.turn_id
   if (m.step_index == null && known.step_index != null) merged.step_index = known.step_index
+  // Время: **серверное перекрывает клиентское**, клиентское серверное не
+  // затирает. У живой записи `created_at` — клиентское `new Date()`; после
+  // мержа истории у неё есть настоящее серверное время — по нему только и
+  // можно сравнивать место в ленте (часы клиента и инстанса расходятся).
+  if (m.time_origin !== 'server' && known.time_origin === 'server') {
+    merged.time_origin = 'server'
+    merged.created_at = known.created_at
+  }
   // ADR-118 §1: вызовы инструментов живого шага не затираются отстающим
   // снимком (у черновика шага `tool_calls` ещё нет) — иначе после переключения
   // вкладок карточки инструментов пропадали бы вместе с результатами.
@@ -909,6 +983,9 @@ function applyLiveStreamSnapshot(
       pinned: false,
       hidden: false,
       created_at: new Date().toISOString(),
+      // Живой сегмент: время клиентское (`new Date()`), серверного у него нет
+      // до записи в историю — с серверным временем его сравнивать нельзя.
+      time_origin: 'client',
       ...(turnId ? { turn_id: turnId } : {}),
       ...(stepIndex != null ? { step_index: stepIndex } : {}),
       ...(reasoning ? { reasoning } : {}),
@@ -1356,6 +1433,9 @@ function steerPendingMessageFromSnapshot(
     pinned: false,
     hidden: false,
     created_at: createdAt,
+    // Снимок вклинивания приходит с сервера (`serializeEnqueuedMessage`) — время
+    // серверное, сравнивать его с клиентским нельзя.
+    time_origin: 'server',
     steerPending: true,
   }
 }
@@ -1476,7 +1556,7 @@ async function loadDeliveredMessage(
       void mergeHistory(sid)
       return
     }
-    useChatStore.getState().upsertMessage(sid, { ...dto, ...patch })
+    useChatStore.getState().upsertMessage(sid, withServerTime({ ...dto, ...patch }))
   } catch {
     void mergeHistory(sid)
   }
@@ -2708,6 +2788,7 @@ export function createDispatcher(): EventDispatcher {
         pinned: false,
         hidden: false,
         created_at: new Date().toISOString(),
+        time_origin: 'client',
         ...extra,
       }
       chat.upsertMessage(sid, message)
@@ -3264,7 +3345,12 @@ export function createDispatcher(): EventDispatcher {
           disabled: false,
           pinned: false,
           hidden: false,
-          created_at: new Date().toISOString(),
+          created_at: typeof src.timestamp === 'string' && src.timestamp
+            ? src.timestamp
+            : new Date().toISOString(),
+          // Время события с `timestamp` — серверное; без него (старое ядро)
+          // остаётся клиентское — сравнивать его с серверным нельзя.
+          time_origin: typeof src.timestamp === 'string' && src.timestamp ? 'server' : 'client',
         }
         upsertMessage(sid, msg)
         break
@@ -3897,7 +3983,7 @@ export function createDispatcher(): EventDispatcher {
                 return { partsBySession: { ...s.partsBySession, [sid]: nextParts } }
               })
             }
-            useChatStore.getState().setMessages(sid, r.messages)
+            useChatStore.getState().setMessages(sid, r.messages.map(withServerTime))
             // История очищена — курсор пагинации удаляется, а затем берётся из
             // свежего снимка: иначе в смонтированной вкладке кнопка «Загрузить
             // старые» не вернулась бы, даже когда старые сообщения есть.
@@ -4793,6 +4879,9 @@ export const useTransportStore = create<TransportState>()((set, get) => ({
       hidden: false,
       ...(steerMeta ? { metadata: steerMeta } : {}),
       created_at: new Date().toISOString(),
+      // Оптимистичная вставка: время клиентское — серверное придёт с
+      // `message.delivered`/снимком истории.
+      time_origin: 'client',
     })
     return accepted
   },

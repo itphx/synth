@@ -32,6 +32,16 @@ export interface IntermediateTextBlockData {
  */
 export type ResponseStatus = 'completed' | 'cancelled' | 'stopped' | 'error' | 'limit' | 'interrupted'
 
+/**
+ * Происхождение времени сообщения (`time_origin`, см. `MessageData`).
+ *
+ * `server` — время пришло из снимка истории/ответа API (`timestamp` в DTO);
+ * `client` — `new Date()` на клиенте (живой сегмент хода, оптимистичная
+ * реплика). Часы клиента и инстанса расходятся, поэтому сравнивать время
+ * можно только внутри одного происхождения.
+ */
+export type MessageTimeOrigin = 'server' | 'client'
+
 export interface MessageData {
   /** Позиционный индекс в истории (серверный, ADR-118: не идентичность). */
   index: number
@@ -106,8 +116,27 @@ export interface MessageData {
   agent_role?: string | null
   summary_of?: number[] | null
   metadata?: Record<string, unknown> | null
+  /**
+   * Время сообщения (ISO) — клиентское представление.
+   *
+   * У записи из снимка истории заполняется из **серверного** `timestamp`
+   * (`withServerTime`): REST-сериализатор отдаёт время только в `timestamp`,
+   * поля `created_at` в DTO нет — без нормализации оно оставалось `undefined`,
+   * и сортировка ленты падала в тай-брейк по `id`.
+   */
   created_at: string
+  /** Серверное время сообщения (`serialize.ts`: `timestamp`) — как его отдал REST. */
   timestamp?: string
+  /**
+   * Откуда взято `created_at` — `server` (снимок истории/событие сервера) или
+   * `client` (`new Date()` на клиенте).
+   *
+   * Зачем: сравнивать время можно **только внутри одного происхождения** —
+   * часы клиента и инстанса расходятся, и по смешанным часам «кто позже» не
+   * решается. Серверное время перекрывает клиентское при сведении с историей,
+   * клиентское серверное не затирает.
+   */
+  time_origin?: MessageTimeOrigin
   qa_pass?: boolean
   qa_reason?: string
 }
@@ -341,14 +370,26 @@ export interface QueuedMessage {
  * Ключи порядка сообщения (ADR-118 §2).
  *
  * - `ord` — монотонный порядок записи в истории (единственный «настоящий»
- *   ключ порядка);
+ *   ключ порядка): есть `ord` — место в ленте уже определено;
  * - `id` — устойчивая идентичность (ADR-118 §7), тай-брейк;
- * - `created_at` — время материализации (ISO) — фолбэк, когда `ord` есть
- *   только у одного из сообщений;
+ * - `created_at` + `time_origin` — время материализации и его происхождение:
+ *   фолбэк, когда `ord` есть только у одной стороны;
  * - `index` — позиция в серверном массиве: **не** ключ порядка (смешивать с
- *   `ord` нельзя — это разные шкалы).
+ *   `ord` нельзя — это разные шкалы);
+ * - `steerPending` — маркер вклинивания (ADR-118 §4).
+ *
+ * `status` в ключах порядка **нет намеренно**: переход `streaming → completed`
+ * не меняет места сообщения в ленте. Пока он участвовал (любое `streaming`
+ * уезжало в конец), место зависело от **отсутствия полей**: шаги ответа
+ * получают `ord` только мержем истории и весь ход живут клиентским временем,
+ * поэтому реплика человека с серверным `ord` сравнивалась с ними по `id` и
+ * уезжала под шаги ответа. Место решает `ord` (он доминирует над статусом), а
+ * для незаписанных записей — происхождение времени.
  */
-export type MessageOrderKey = Pick<MessageData, 'ord' | 'id' | 'index' | 'status' | 'steerPending'> & {
+export type MessageOrderKey = Pick<
+  MessageData,
+  'ord' | 'id' | 'index' | 'steerPending' | 'time_origin'
+> & {
   created_at?: string
 }
 
@@ -370,27 +411,44 @@ function tieBreakById(a: MessageOrderKey, b: MessageOrderKey): number {
 }
 
 /**
- * «Живое» сообщение — источник времени **клиентский** (`new Date()` в
- * `ensureLiveMessage`), серверного времени у него нет:
+ * Класс времени сообщения — по нему решается, можно ли сравнивать метки.
  *
- * - `ord` нет и `created_at` нет — ещё не материализовано в истории;
- * - `ord` нет, но идёт ход (`status: 'streaming'`) — клиентский live-сегмент
- *   до материализации: `ord` ему выдаётся только при записи в историю.
+ * - `none` — времени нет (живая запись до первого снимка истории);
+ * - `client` — клиентское время (`new Date()`: живой сегмент хода,
+ *   оптимистичная реплика);
+ * - `server` — серверное (снимок истории, событие сервера).
  *
- * **`ord` важнее статуса**: сообщение с выданным `ord` уже материализовано —
- * его место в ленте определяется этим `ord`, даже если шаг ещё стримится.
- * Раньше любое `streaming` уезжало в конец, и застрявший черновик шага из
- * истории (шаг так и не финализировали, позже он стал `disabled`) «прилипал»
- * к концу ленты — после финального ответа. Живым по порядку считается только
- * то, у чего `ord` ещё нет.
+ * Отсутствие отметки `time_origin` считается **серверным** временем: все точки
+ * приёма проставляют происхождение явно (`withServerTime` — для REST-снимка,
+ * `'client'` — для локальных созданий), а исторически `created_at` записи из
+ * ленты и означал «время материализации на сервере» — без этого фолбэка
+ * legacy-запись нельзя было бы сравнить ни с чем.
  *
- * Клиентское и серверное время смешивать нельзя (часы клиента и инстанса
- * разъезжаются) — поэтому живое сообщение идёт в конец ленты, но **перед
- * вклиниванием** (`steerPending`): то — ещё более свежая реплика пользователя.
+ * Смешивать классы нельзя: часы клиента и инстанса расходятся.
  */
-function isLiveOrderKey(m: MessageOrderKey, ord: number | null, createdAt: string): boolean {
-  if (ord !== null) return false
-  return m.status === 'streaming' || !createdAt
+function messageTimeClass(m: MessageOrderKey): 'server' | 'client' | 'none' {
+  const at = m.created_at
+  if (!at) return 'none'
+  return m.time_origin === 'client' ? 'client' : 'server'
+}
+
+/** Сравнение двух ISO-меток (лексикографически: формат фиксированный). */
+function compareIso(a: string, b: string): number {
+  if (a === b) return 0
+  return a < b ? -1 : 1
+}
+
+/**
+ * Сравнить по времени материализации — только внутри одного происхождения.
+ *
+ * `null` — сравнивать нельзя: у одной из сторон времени нет либо классы разные
+ * (клиентские часы против серверных).
+ */
+function compareByTime(a: MessageOrderKey, b: MessageOrderKey): number | null {
+  const aClass = messageTimeClass(a)
+  const bClass = messageTimeClass(b)
+  if (aClass === 'none' || bClass === 'none' || aClass !== bClass) return null
+  return compareIso(a.created_at!, b.created_at!)
 }
 
 /**
@@ -412,63 +470,112 @@ function isSteerPendingOrderKey(m: MessageOrderKey, ord: number | null): boolean
 /**
  * Сортировка сообщений по `ord` (ADR-118 §2) — монотонный порядок записи.
  *
- * - вклинивающееся сообщение (`message.enqueued`: `ord` не выдан, маркер
- *   `steerPending`) — **последнее**: это самая свежая реплика пользователя,
- *   она не может стоять выше уже печатающегося ответа; между собой — по
- *   `created_at`, при равенстве — по `id`;
- * - живое сообщение (ещё не материализованное — `ord` нет) — предпоследним
- *   среди «ещё не записанных»: его `created_at` — клиентское время, смешивать
- *   его с серверным нельзя; сообщение с `ord` (даже `streaming`) стоит по
- *   `ord` — место в истории уже определено;
- * - у обоих есть `ord` — по нему; при равном `ord` — tie-break по `id`
- *   (ADR-118 «Порядок и идемпотентность»);
- * - `ord` есть только у одного — сравниваем **по времени материализации**
- *   (`created_at`, ISO — лексикографически), и только при полном равенстве —
- *   по `id`. Позиционный `index` здесь не участвует: это позиция в серверном
- *   массиве, а не порядок записи; смешивание шкал уводило сообщение
- *   (например, уведомление о завершении фонового прогона) под ответ агента;
- * - время сравнивается, только когда оба времени одного происхождения
- *   (оба серверные либо оба клиентские) — смешанные часы не сравниваем;
- * - нет ни `ord`, ни `created_at` — живое (ещё не материализованное)
- *   сообщение: оно новее всех записанных → в конец.
+ * Порядок проверок:
+ *
+ * 1. вклинивающееся сообщение (`message.enqueued`: `ord` не выдан, маркер
+ *    `steerPending`) — **последнее**: это самая свежая реплика пользователя,
+ *    она не может стоять выше уже печатающегося ответа; между собой — по
+ *    `created_at`, при равенстве — по `id`;
+ * 2. `ord` у обоих — по нему; при равном `ord` — tie-break по `id`
+ *    (ADR-118 «Порядок и идемпотентность»);
+ * 3. `ord` есть только у одной стороны — материализованное стоит по `ord`, а
+ *    **незаписанная сторона новее**, если её время клиентское или его нет
+ *    вовсе; если у обеих время серверное — сравниваем по `created_at`; сравнить
+ *    по времени нельзя — незаписанная идёт после. Позиционный `index` здесь не
+ *    участвует: это позиция в серверном массиве, а не порядок записи;
+ *    смешивание шкал уводило сообщение (например, уведомление о завершении
+ *    фонового прогона) под ответ агента;
+ * 4. `ord` нет ни у одной — по времени, но только при одинаковом происхождении;
+ *    при разном клиентская запись идёт после серверной; при
+ *    равенстве/отсутствии времени — `id`, затем `index`;
+ * 5. `status` в решении о порядке не участвует нигде (см. `MessageOrderKey`):
+ *    застрявшие черновики отсекаются тем, что у них есть `ord` — `ord`
+ *    доминирует над статусом.
  */
 export function compareMessagesByOrd(a: MessageOrderKey, b: MessageOrderKey): number {
   const ao = a.ord ?? null
   const bo = b.ord ?? null
-  const ac = a.created_at ?? ''
-  const bc = b.created_at ?? ''
 
   // ADR-118 §4: вклинивающееся сообщение (`message.enqueued`) — **самое
   // последнее** в ленте: это свежайшая реплика пользователя, она не может
-  // стоять выше ответа, который уже печатается. Проверяется раньше живого
-  // сегмента: живое сообщение — предпоследнее среди «ещё не записанных».
+  // стоять выше ответа, который уже печатается.
   const aSteer = isSteerPendingOrderKey(a, ao)
   const bSteer = isSteerPendingOrderKey(b, bo)
   if (aSteer !== bSteer) return aSteer ? 1 : -1
+  if (aSteer && bSteer) {
+    const steerCmp = compareByTime(a, b)
+    if (steerCmp !== null && steerCmp !== 0) return steerCmp
+    return tieBreakById(a, b)
+  }
 
-  // Живое сообщение (клиентское время) — новее всех записанных → в конец
-  // (но до вклинивания, см. выше).
-  const aLive = isLiveOrderKey(a, ao, ac)
-  const bLive = isLiveOrderKey(b, bo, bc)
-  if (aLive !== bLive) return aLive ? 1 : -1
-
-  // `ord` у обоих — монотонный порядок записи (ADR-118 §2).
+  // Оба записаны в историю — место решает `ord`, при равенстве — `id`.
   if (ao !== null && bo !== null) {
     if (ao !== bo) return ao - bo
     return tieBreakById(a, b)
   }
 
-  // `ord` есть только у одного (или у обоих нет) — сравниваем по времени
-  // материализации; при равенстве — тай-брейк по `id`.
-  if (ac && bc) {
-    if (ac !== bc) return ac < bc ? -1 : 1
+  // `ord` только у одной стороны.
+  if (ao !== null || bo !== null) {
+    const aSaved = ao !== null
+    const saved = aSaved ? a : b
+    const pending = aSaved ? b : a
+    let cmp: number
+    if (messageTimeClass(pending) !== 'server') {
+      // Время незаписанной стороны клиентское (или его нет): её место в
+      // истории ещё не определено, а клиентские часы с серверными не
+      // сравниваются — она новее записанной (записанная → раньше).
+      cmp = -1
+    } else {
+      // У обеих время серверное — по времени материализации; сравнить нельзя
+      // (у записанной времени нет) — незаписанная идёт после.
+      cmp = compareByTime(saved, pending) ?? -1
+      if (cmp === 0) cmp = tieBreakById(saved, pending)
+    }
+    // `cmp` — позиция **записанной** стороны относительно незаписанной;
+    // при обратном порядке аргументов знак меняется.
+    return aSaved ? cmp : -cmp
   }
+
+  // `ord` нет ни у одной — по времени, если происхождение одно.
+  const aClass = messageTimeClass(a)
+  const bClass = messageTimeClass(b)
+  if (aClass !== 'none' && bClass !== 'none' && aClass !== bClass) {
+    // Разное происхождение: часы несравнимы, но клиентская запись создана
+    // локально и сервером ещё не подтверждена — она новее.
+    return aClass === 'client' ? 1 : -1
+  }
+  const timeCmp = compareByTime(a, b)
+  if (timeCmp !== null && timeCmp !== 0) return timeCmp
   return tieBreakById(a, b)
 }
 
 /** Сортировка сообщений сессии по `ord` (ADR-118 §2). */
 export function sortMessagesByOrd(messages: MessageData[]): MessageData[] {
   return [...messages].sort(compareMessagesByOrd)
+}
+
+/**
+ * Сообщение из REST-снимка (`GET /sessions/:id/messages`, `…/messages/:id`).
+ *
+ * DTO отдаёт время в `timestamp`, а поля `created_at` в нём нет — без
+ * нормализации `created_at` оставалось `undefined`, и сортировка ленты падала в
+ * тай-брейк по `id` (реплика человека уезжала под шаги ответа). Происхождение —
+ * `server`: сравнивать это время можно только с серверным.
+ *
+ * Уже известное клиентское происхождение не переписывается: через мерж проходит
+ * и то, что клиент знает как живой сегмент (клиентское время); апгрейд до
+ * серверного времени — только при сведении с серверной записью
+ * (`mergeKnownMessage`), где серверная сторона — источник истины.
+ */
+export function withServerTime(m: MessageData): MessageData {
+  if (m.time_origin === 'client') return m
+  const at = m.timestamp || m.created_at
+  if (m.time_origin === 'server' && (!at || at === m.created_at)) return m
+  return {
+    ...m,
+    ...(at ? { created_at: at } : {}),
+    time_origin: 'server',
+  }
 }
 
 interface ChatStore {
@@ -738,7 +845,12 @@ export const useChatStore = create<ChatStore>((set) => ({
       const current = s.messagesBySession[sessionId] || []
       const merged = new Map<string, MessageData>()
       for (const m of current) merged.set(m.id ?? `idx:${m.index}`, m)
-      for (const m of messages) merged.set(m.id ?? `idx:${m.index}`, m)
+      // Страница приходит из снимка истории (`GET /sessions/:id/messages`) —
+      // время серверное, `created_at` заполняется из `timestamp`.
+      for (const m of messages) {
+        const serverMessage = withServerTime(m)
+        merged.set(serverMessage.id ?? `idx:${serverMessage.index}`, serverMessage)
+      }
       return {
         messagesBySession: {
           ...s.messagesBySession,
@@ -782,6 +894,13 @@ export const useChatStore = create<ChatStore>((set) => ({
         // уже известный полный контент.
         content: prev.content || message.content,
         metadata: { ...(prev.metadata ?? {}), ...(message.metadata ?? {}) },
+        // Частичный снимок (`message.enqueued`, `message.added` без DTO-полей)
+        // не должен затирать уже известный порядок/статус/ход `null`'ом — иначе
+        // живой шаг терял `ord` и уезжал в конец ленты от любого неполного
+        // события (а `ord` — единственный ключ места в истории).
+        ord: message.ord ?? prev.ord ?? null,
+        status: message.status ?? prev.status ?? null,
+        turn_id: message.turn_id ?? prev.turn_id ?? null,
         // Материализованное сообщение (`ord` выдан) вклинивающимся быть не
         // может: маркер ожидания снимается (ADR-118 §4, `message.enqueued`).
         ...(message.ord != null ? { steerPending: false } : {}),

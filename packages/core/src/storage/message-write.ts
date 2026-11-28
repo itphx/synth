@@ -60,6 +60,9 @@ function nextSeq(messages: Message[]): number {
  * выданные значения **не перенумеровываются**, поэтому новое сообщение всегда
  * получает большее `ord`, даже если вставлено в середину истории. Legacy-записи
  * без `ord` дают 0 — как и legacy `seq = 0`.
+ *
+ * Это же значение — нижняя граница для запрошенного `ord`
+ * (`prepareMessageForAppend`): счётчик не идёт назад (ADR-118 §2).
  */
 export function nextOrd(messages: Message[]): number {
   const max = messages.reduce((acc, message) => {
@@ -84,19 +87,31 @@ function withMessageDefaults(message: Message): Message {
 
 /**
  * Сообщение для `appendMessage`: дефолты обязательных полей, `seq = max+1`,
- * `ord = max(ord)+1` (ADR-118), NUL-санитайзинг (U+0000 несовместим с
- * PostgreSQL — чистим на границе порта).
+ * `ord` по инварианту «никогда не назад» (ADR-118 §2), NUL-санитайзинг
+ * (U+0000 несовместим с PostgreSQL — чистим на границе порта).
  *
- * `ord` — монотонный счётчик сессии, выдаётся портом в момент материализации
- * записи в историю. Уже выданный `ord` (если его проставил вызывающий) не
- * перетирается: ранее выданные значения не перенумеровываются.
+ * `ord` — монотонный счётчик сессии, и монотонность **проверяется здесь**, на
+ * границе хранения, а не на честном слове вызывающего: запрошенный `ord`
+ * принимается, только если он больше последнего выданного (`max(ord)`), иначе
+ * запись получает `max(ord)+1`. Причина — материализация записи не совпадает с
+ * моментом приёма: пока реплика ждёт в очереди, шаги текущего хода получают
+ * свои `ord`, и «зарезервированный заранее» номер оказался бы меньше
+ * порядкового номера ответа, напечатанного до неё (лента встала бы против
+ * порядка чтения — реплика выше ответа, ADR-118 §2, addendum).
+ *
+ * Ранее выданные значения при этом **не перенумеровываются** (в отличие от
+ * `seq`): растёт только счётчик. Импорт/миграция не страдают — они пишут
+ * возрастающие `ord` (1…N либо `max+1, max+2, …`), для которых `Math.max` —
+ * тождество; явно заданный «далёкий вперёд» номер (например, перенос записи)
+ * сохраняется как есть.
  */
 export function prepareMessageForAppend(session: Session, message: Message): Message {
   const prepared = withMessageDefaults(message);
   prepared.seq = nextSeq(session.messages);
-  if (!Number.isFinite(prepared.ord)) {
-    prepared.ord = nextOrd(session.messages);
-  }
+  const next = nextOrd(session.messages);
+  prepared.ord = Number.isFinite(prepared.ord)
+    ? Math.max(prepared.ord as number, next)
+    : next;
   return stripNullBytesDeep(prepared);
 }
 

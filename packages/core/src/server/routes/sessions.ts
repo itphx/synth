@@ -94,9 +94,6 @@ import { parseInput } from '../../engine/input-surface/parser.js';
 import { canEditProject as canEditProjectContent } from '../../engine/tools/project-access.js';
 import type { SecretUseAuthorityGate } from '../../security/can-use-secret.js';
 import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
-// ADR-118 §2: монотонный `ord` — счётчик порядка записи в историю; максимум по
-// выданным значениям (без загрузки истории целиком) — общий помощник порта.
-import { maxOrdOf } from '../../storage/session-meta.js';
 // P3.2: окно модели и его источник для пересчёта кэша занятости контекста
 // (`PATCH /:id` при смене модели/провайдера) — тот же шов, что у pre-flight.
 import { resolveContextWindowInfo } from '../../engine/context/context-fit.js';
@@ -827,42 +824,6 @@ function mediaPartsOf(parts: Part[]): Array<{ blobPath: string; size: number }> 
     });
   }
   return result;
-}
-
-/**
- * Сколько последних сообщений истории читать при резерве `ord` (ADR-148
- * этап 4). `ord` растёт по порядку записи, поэтому максимум выданного счётчика
- * лежит в хвосте истории; окно ограничено, чтобы не читать историю целиком.
- */
-const ORD_TAIL_PROBE = 20;
-
-/**
- * ADR-118 §2 / ADR-148 (этап 4): следующий `ord` для принимаемого сообщения —
- * **без загрузки истории целиком**.
- *
- * `ord` — монотонный счётчик сессии, и он **резервируется** в момент приёма:
- * сообщение уходит в очередь (`pendingMessages`/`steerInbox`) ещё до
- * материализации в историю, но `ord` уже держит. Поэтому максимум считается по
- * трём источникам сразу:
- *   1. хвост истории (`getMessagesTail`, `ORD_TAIL_PROBE` записей);
- *   2. `pendingMessages` — очередь, ждущая хода;
- *   3. `steerInbox` — инъекции в текущий ход.
- *
- * Без (2)/(3) новое сообщение получило бы уже занятый `ord` и оказалось бы
- * «старше» ждущего в очереди. База — `1` (пустая история и пустая очередь:
- * `maxOrdOf` на пустом списке даёт 0).
- */
-async function reserveNextOrd(
-  sessionManager: SessionManager,
-  sessionId: string,
-  session: Pick<Session, 'pendingMessages' | 'steerInbox'>,
-): Promise<number> {
-  const tail = await sessionManager.getMessagesTail(sessionId, ORD_TAIL_PROBE);
-  return maxOrdOf([
-    ...(tail ?? []),
-    ...(session.pendingMessages ?? []),
-    ...(session.steerInbox ?? []),
-  ]) + 1;
 }
 
 /**
@@ -4184,8 +4145,8 @@ export function createSessionRoutes(
     if (detachBeforeHandle) await detachBlockingRuns(sessionId);
 
     // PROP-132: контекст терминала доставляется **до** вопроса — он должен
-    // попасть в историю раньше вопроса (`ord` контекста < `ord` вопроса),
-    // поэтому материализуется до расчёта `baseOrd` (ADR-118 §2).
+    // попасть в историю раньше вопроса (порядок записи задаёт `ord`, ADR-118
+    // §2), поэтому материализуется до постановки вопроса в очередь.
     let contextInSteer = false;
     if (contextMessage) {
       if (turnActive) {
@@ -4232,15 +4193,14 @@ export function createSessionRoutes(
       }
     }
 
-    // ADR-118 §2: `ord` — монотонный порядок записи в историю. Резервируем его
-    // для агентской части **до** постановки в очередь: user-directed хвост
-    // записывается в историю сразу и должен быть **новее** триггера — тогда он
-    // исключается из LLM-контекста текущего хода и попадает в следующий
-    // (ADR-126 §2 п. 6).
-    //
-    // ADR-148 (этап 4): история целиком для этого не нужна — максимум берётся по
-    // её хвосту и по очередям (см. `reserveNextOrd`).
-    const baseOrd = await reserveNextOrd(sessionManager, sessionId, session);
+    // ADR-118 §2: `ord` здесь **не** заказывается. Порядок записи в историю
+    // задаёт порядок материализации: `ord` выдаёт порт в момент записи
+    // (`appendMessage` → `prepareMessageForAppend`/`resolveOrd`), и счётчик
+    // никогда не идёт назад. Приём в очередь не является записью: пока реплика
+    // ждёт хода, шаги этого хода получают свои `ord` — предзаказ номера на
+    // приёме приводил к инверсии (реплика вставала выше ответа, напечатанного
+    // раньше неё). Признак «хвост текущего хода» — ссылка
+    // `metadata.userDirectedFor` (ADR-126 §2), а не сравнение порядка.
 
     // `seq` — позиционный номер записи. Фактическое значение выдаёт **порт** в
     // момент материализации (`storage/message-write.ts`,
@@ -4256,8 +4216,6 @@ export function createSessionRoutes(
       id: streamId,
       role: MessageRole.USER,
       seq: messageCount + 1,
-      // ADR-118 §2: монотонный порядок записи (резервируется заранее — см. выше).
-      ord: baseOrd,
       origin: 'local',
       parts: messageParts,
       content: messageContent,
@@ -4307,8 +4265,10 @@ export function createSessionRoutes(
         // одно на запрос; seq у agent-части уже занят). Фактический `seq` выдаёт
         // порт при записи (`prepareMessageForAppend`).
         seq: messageCount + 2,
-        // ADR-126 §2 п. 6: хвост **новее** триггера (агентской части).
-        ord: baseOrd + 1,
+        // `ord` не заказываем: хвост — обычная запись истории, номер выдаёт порт
+        // в момент записи (ADR-118 §2). Порядок пары «хвост/триггер» зависит от
+        // порядка материализации и значения не имеет: принадлежность хвоста
+        // ходу определяется ссылкой `metadata.userDirectedFor` (ниже).
         origin: 'local',
         parts: userDirectedParts,
         content: userDirectedContent,
@@ -4328,17 +4288,28 @@ export function createSessionRoutes(
           stream_id: userMessageId,
           // ADR-126 §2: признак user-directed сообщения (аддитивно).
           userDirected: true,
+          // ADR-126 §2 (addendum): хвост относится к конкретному ходу — ссылка
+          // на его триггер (агентскую часть того же запроса). По ней хвост
+          // исключается из LLM-контекста **текущего** хода и попадает в
+          // следующий; сравнение `ord` для этого не используется (номер теперь
+          // выдаётся при записи и у хвоста он меньше — он записан раньше).
+          // Ветка «сообщение целиком адресовано человеку» (`content` пуст)
+          // хода не создаёт — ссылаться не на что.
+          ...(content ? { userDirectedFor: acceptedMessageId } : {}),
         },
       };
-      await sessionManager.addMessage(sessionId, userMessage);
+      // Запись точечная (`appendMessage`): возвращает материализованную запись
+      // — вместе с выданным портом `ord`, который и уходит в `message.delivered`
+      // (ADR-118 §4). Полная перезагрузка документа здесь не нужна (ADR-148).
+      const savedTail = await sessionManager.appendMessage(sessionId, userMessage);
       // ADR-118 §4: сообщение материализовано в истории — `message.delivered`
       // (канал сессии): id, `ord`, роль, автор и принципал.
       eventBus.publish(sessionId, 'message.delivered', {
-        messageId: userMessage.id,
-        ord: userMessage.ord ?? 0,
-        role: userMessage.role,
-        ...(userMessage.author ? { author: userMessage.author } : {}),
-        ...(userMessage.principal ? { principal: userMessage.principal } : {}),
+        messageId: savedTail.id,
+        ord: Number.isFinite(savedTail.ord) ? (savedTail.ord as number) : 0,
+        role: savedTail.role,
+        ...(savedTail.author ? { author: savedTail.author } : {}),
+        ...(savedTail.principal ? { principal: savedTail.principal } : {}),
       });
       // ADR-126 §2 п. 7: уведомление и бейдж. Self-mention допускается,
       // но уведомление себе не отправляется (п. 4).
@@ -4346,7 +4317,7 @@ export function createSessionRoutes(
         .map((mention) => mention.id)
         .filter((userId) => userId !== senderUserId);
       eventBus.publish(sessionId, 'message.mentioned', {
-        message_id: userMessage.id,
+        message_id: savedTail.id,
         user_ids: [...new Set(notifiedUserIds)],
         session_id: sessionId,
       });

@@ -260,8 +260,67 @@ describe('sessionMessagesToLlm — фильтрация и инвариант to
   });
 });
 
-describe('sessionMessagesToLlm — thinking только своей пары provider+model (ADR-117)', () => {
-  const ownPair = { provider: 'anthropic', model: 'claude-sonnet-4-5' };
+describe('ADR-126 §2 (addendum): хвост текущего хода — по ссылке, а не по порядку', () => {
+  // `ord` выдаётся при материализации (ADR-118 §2): хвост пишется в историю
+  // сразу, триггер — когда начнётся ход, поэтому у хвоста `ord` **меньше**.
+  // Принадлежность ходу определяется ссылкой `metadata.userDirectedFor`.
+  const makeTail = (content: string, ord: number, forId?: string): Message => msg({
+    role: MessageRole.USER,
+    content,
+    ord,
+    metadata: forId === undefined
+      ? { userDirected: true }
+      : { userDirected: true, userDirectedFor: forId },
+  });
+
+  it('(i) хвост со ссылкой на текущий триггер исключён (хотя его ord меньше)', () => {
+    const trigger = msg({ role: MessageRole.USER, content: 'сделай X', ord: 2, id: 'trig-1' });
+    const tail = makeTail('@alice проверь', 1, 'trig-1');
+
+    const llm = sessionMessagesToLlm([tail, trigger], undefined, 'user', undefined, { trigger });
+    const text = llm.map((message) => message.content).join('\n');
+    expect(text).toContain('сделай X');
+    expect(text).not.toContain('@alice проверь');
+  });
+
+  it('(ii) хвост со ссылкой на другой (старый) триггер включён', () => {
+    const trigger = msg({ role: MessageRole.USER, content: 'сделай X', ord: 2, id: 'trig-2' });
+    // Ссылка на прошлый ход: хвост принадлежит ему, а не текущему — значит для
+    // текущего он уже история и в контекст идёт, хотя нумерован позже триггера
+    // (прежнее правило по `ord` исключило бы его).
+    const tail = makeTail('@alice проверь', 3, 'trig-1');
+
+    const llm = sessionMessagesToLlm([trigger, tail], undefined, 'user', undefined, { trigger });
+    const text = llm.map((message) => message.content).join('\n');
+    expect(text).toContain('сделай X');
+    expect(text).toContain('@alice проверь');
+  });
+
+  it('(iii) legacy-хвост без ссылки — прежнее правило «новее триггера»', () => {
+    const trigger = msg({ role: MessageRole.USER, content: 'сделай X', ord: 2, id: 'trig-3' });
+    const older = makeTail('@bob ранее', 1);
+    const newer = makeTail('@alice проверь', 3);
+
+    const llm = sessionMessagesToLlm([older, trigger, newer], undefined, 'user', undefined, { trigger });
+    const text = llm.map((message) => message.content).join('\n');
+    expect(text).toContain('@bob ранее');
+    expect(text).not.toContain('@alice проверь');
+  });
+
+  it('(iv) user-directed реплика не выбирается триггером хода по умолчанию', () => {
+    // Хвост без ссылки и с большим `ord`: если бы триггером стала сама
+    // user-directed реплика, она попала бы в контекст (сравнение с собой — 0).
+    const agent = msg({ role: MessageRole.USER, content: 'сделай X', ord: 1, author: 'user' });
+    const tail = makeTail('@alice проверь', 2);
+    const info = buildPromptHistoryInfo(makeSession([agent, tail], { userId: 'user' }), 'fixer');
+
+    // Триггер по умолчанию — агентская реплика ('сделай X'); хвост новее и не
+    // имеет ссылки → исключён legacy-правилом.
+    expect(info.messages.count).toBe(1);
+  });
+});
+
+describe('sessionMessagesToLlm — thinking только своей пары provider+model (ADR-117)', () => {  const ownPair = { provider: 'anthropic', model: 'claude-sonnet-4-5' };
 
   function assistantWithThinking(extra: Partial<Message> = {}): Message {
     return msg({
