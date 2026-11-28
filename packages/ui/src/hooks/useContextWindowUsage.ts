@@ -25,6 +25,7 @@ import { useChatStore, type MessageData } from '@/stores/chatStore'
 import { useProvidersStore } from '@/stores/providersStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useEnsureModelsLoaded } from '@/hooks/useEnsureModelsLoaded'
+import type { ModelInfo } from '@/lib/api/synthApi'
 
 /**
  * Фолбэк окна модели, если у модели не задан `context_window` (оценка).
@@ -243,6 +244,28 @@ export function streamingContextTokens(messages: MessageData[] | undefined): num
   return 0
 }
 
+/**
+ * Окно модели из каталога: `id` или `name` модели (окно — одно и то же поле).
+ *
+ * Ищем в **полном** каталоге (`catalogModels`) первым: `models` — это страница
+ * каталога (`applyModelGroups`), и модели сессии на ней может не быть — тогда
+ * окно выглядело бы неизвестным (фолбэк 200 000) при известном каталогу
+ * значении. `models` остаётся фолбэком: часть экранов грузит только страницу.
+ *
+ * @returns `0` — окно неизвестно (у модели нет `context_window`).
+ */
+function catalogWindowTokens(
+  catalogModels: ReadonlyArray<ModelInfo>,
+  models: ReadonlyArray<ModelInfo>,
+  modelId: string | undefined,
+): number {
+  if (!modelId) return 0
+  const pick = (list: ReadonlyArray<ModelInfo>) =>
+    list.find((m) => m.id === modelId || m.name === modelId)
+  const window = (pick(catalogModels) ?? pick(models))?.context_window
+  return typeof window === 'number' && window > 0 ? window : 0
+}
+
 export function useContextWindowUsage(sessionId?: string): ContextWindowUsage {
   const sessions = useSessionsStore((s) => s.sessions)
   const selectedModelName = useProvidersStore((s) => s.selectedModelName)
@@ -255,16 +278,11 @@ export function useContextWindowUsage(sessionId?: string): ContextWindowUsage {
   // странице — догружаем её, иначе окно контекста неизвестно (оценка).
   useEnsureModelsLoaded([modelId])
 
-  const modelWindowTokens = useProvidersStore((s) => {
-    const model = s.models.find((m) => m.id === modelId || m.name === modelId)
-    const window = model?.context_window
-    return typeof window === 'number' && window > 0 ? window : DEFAULT_CONTEXT_WINDOW
-  })
-  const isModelWindowEstimated = useProvidersStore((s) => {
-    const model = s.models.find((m) => m.id === modelId || m.name === modelId)
-    const window = model?.context_window
-    return !(typeof window === 'number' && window > 0)
-  })
+  const catalogWindow = useProvidersStore((s) =>
+    catalogWindowTokens(s.catalogModels ?? [], s.models, modelId),
+  )
+  const catalogLoaded = useProvidersStore((s) => s.catalogLoaded)
+  const loadCatalogModels = useProvidersStore((s) => s.loadCatalogModels)
 
   // Два примитивных селектора: изменение числа перерисовывает компонент,
   // изменение не относящихся к делу сообщений — нет.
@@ -314,12 +332,39 @@ export function useContextWindowUsage(sessionId?: string): ContextWindowUsage {
   const inputTokens = useServerUsage
     ? Math.max(serverTokens, liveTokens)
     : Math.max(clientTokens, liveTokens)
-  // Окно модели — из серверной оценки, если она есть (окно одно и то же).
-  const windowTokens = serverUsage?.limit ?? modelWindowTokens
-  const isEstimated = serverUsage ? serverUsage.estimated : isModelWindowEstimated
+  /**
+   * Окно контекста. Приоритет:
+   * 1. сервер говорит «окно известно» (`!estimated`) — берём его: оно посчитано
+   *    тем же `getContextWindow`, что и счётчик токенов;
+   * 2. сервер отдал оценку (или `context_usage` ещё нет), а каталог окно знает —
+   *    берём **каталог**: кэш записи сессии мог сохранить «оценку» (`contextWindow: 0`)
+   *    в тот момент, когда модель была неизвестна/не на загруженной странице, и
+   *    сам не восстанавливается — иначе индикатор навсегда показывал бы 200 000
+   *    при реальном 1 000 000 (лечил только повторный выбор модели);
+   * 3. окно неизвестно и там и там — прежний фолбэк `DEFAULT_CONTEXT_WINDOW`.
+   */
+  const serverWindowEstimated = serverUsage?.estimated === true
+  const serverWindowKnown = !!serverUsage && !serverWindowEstimated
+  const windowTokens = serverWindowKnown
+    ? serverUsage.limit
+    : catalogWindow > 0
+      ? catalogWindow
+      : (serverUsage?.limit ?? DEFAULT_CONTEXT_WINDOW)
+  const isEstimated = serverWindowKnown ? false : catalogWindow <= 0
   const percent = windowTokens > 0
     ? Math.min(100, Math.max(0, Math.round((inputTokens / windowTokens) * 100)))
     : 0
+
+  /**
+   * Оценённое сервером окно — признак того, что кэш записи сессии писался, когда
+   * каталог окна ещё не знал. Догружаем **полный** каталог один раз
+   * (`loadCatalogModels` идемпотентен): иначе окно после перезагрузки страницы
+   * бралось бы из урезанной страницы и снова оказалось бы 200 000.
+   */
+  useEffect(() => {
+    if (!serverWindowEstimated || catalogLoaded) return
+    void loadCatalogModels()
+  }, [serverWindowEstimated, catalogLoaded, loadCatalogModels])
 
   return {
     inputTokens,

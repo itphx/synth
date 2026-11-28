@@ -1,6 +1,40 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+
+// Каталог читается через API (`GET /models`), в тестах его заменяет мок:
+// `ensureModelLoaded` делает точечный поиск модели по ссылке.
+const apiMock = vi.hoisted(() => ({
+  getModelGroups: vi.fn(),
+  getModels: vi.fn(async () => []),
+  getProviders: vi.fn(async () => ({ providers: [], default_provider: '' })),
+  updatePreferences: vi.fn(async () => ({})),
+}))
+
+vi.mock('@/lib/api/synthApi', () => ({
+  synthApi: apiMock,
+  mergeModelGroups: (
+    prev: Array<{ provider: { name: string }; models: Array<{ id: string }> }>,
+    next: Array<{ provider: { name: string }; models: Array<{ id: string }> }>,
+  ) => {
+    const byName = new Map(prev.map((g) => [g.provider.name, { ...g, models: [...g.models] }]))
+    for (const g of next) {
+      const current = byName.get(g.provider.name)
+      if (!current) {
+        byName.set(g.provider.name, { provider: g.provider, models: [...g.models] })
+        continue
+      }
+      const known = new Set(current.models.map((m) => m.id))
+      for (const m of g.models) {
+        if (known.has(m.id)) continue
+        known.add(m.id)
+        current.models.push(m)
+      }
+    }
+    return [...byName.values()]
+  },
+}))
+
 import { useProvidersStore } from './providersStore'
-import type { ModelGroup, ProviderInfo } from '@/lib/api/synthApi'
+import type { ModelGroup, ModelGroupsPage, ModelInfo, ProviderInfo } from '@/lib/api/synthApi'
 
 function provider(name: string, extra: Partial<ProviderInfo> = {}): ProviderInfo {
   return { name, type: 'openai', icon: '', url: '', model: '', enabled: true, ...extra }
@@ -31,6 +65,7 @@ beforeEach(() => {
     favorites: [],
     recents: [],
   })
+  apiMock.getModelGroups.mockReset()
 })
 
 describe('providersStore.applyProviders', () => {
@@ -137,5 +172,101 @@ describe('providersStore.applyModelGroups', () => {
       group('b', [{ name: 'b1', enabled: false }, { name: 'b2' }]),
     ])
     expect(useProvidersStore.getState().selectedModelName).toBe('b2')
+  })
+})
+
+/**
+ * Ссылка на модель бывает **namespaced**: имя `GigaChat/GigaChat-4-708B-A41`
+ * (провайдер при этом — `cloud-ru`). Разбор «provider/name по первой косой
+ * черте» давал провайдера `GigaChat` — такого нет → поиск пуст → модель не
+ * попадала в `models`, окно контекста оставалось неизвестным (фолбэк 200 000
+ * при реальном 1 000 000 в каталоге). Поэтому ссылка ищется **целиком**, а
+ * разбор по косой — только как резервный вариант.
+ */
+describe('providersStore.ensureModelLoaded — namespaced имя модели', () => {
+  const gigachat: ModelInfo = {
+    id: 'uuid-gigachat-4',
+    name: 'GigaChat/GigaChat-4-708B-A41',
+    provider: 'cloud-ru',
+    enabled: true,
+    isDefault: false,
+    context_window: 1_000_000,
+  }
+
+  function page(models: ModelInfo[]): ModelGroupsPage {
+    return {
+      groups: models.length > 0
+        ? [{ provider: { name: 'cloud-ru', type: 'openai', icon: '', defaultModel: '' }, models }]
+        : [],
+      page: { models, total: models.length, offset: 0, limit: 5, next_offset: null },
+    }
+  }
+
+  it('находит модель по имени целиком — без фильтра provider: GigaChat', async () => {
+    apiMock.getModelGroups.mockResolvedValue(page([gigachat]))
+
+    const found = await useProvidersStore
+      .getState()
+      .ensureModelLoaded('GigaChat/GigaChat-4-708B-A41')
+
+    // Один запрос — по ссылке целиком, без выдуманного провайдера.
+    expect(apiMock.getModelGroups).toHaveBeenCalledTimes(1)
+    expect(apiMock.getModelGroups).toHaveBeenCalledWith({
+      search: 'GigaChat/GigaChat-4-708B-A41',
+      limit: 5,
+    })
+    expect(found?.name).toBe('GigaChat/GigaChat-4-708B-A41')
+    // Модель попала в загруженный список — окно контекста теперь известно.
+    expect(
+      useProvidersStore
+        .getState()
+        .models.find((m) => m.id === 'uuid-gigachat-4')?.context_window,
+    ).toBe(1_000_000)
+  })
+
+  it('ссылка provider/name по-прежнему работает (резервный разбор по первой косой)', async () => {
+    apiMock.getModelGroups
+      .mockResolvedValueOnce(page([]))
+      .mockResolvedValueOnce(page([gigachat]))
+
+    const found = await useProvidersStore
+      .getState()
+      .ensureModelLoaded('cloud-ru/GigaChat/GigaChat-4-708B-A41')
+
+    expect(apiMock.getModelGroups).toHaveBeenNthCalledWith(1, {
+      search: 'cloud-ru/GigaChat/GigaChat-4-708B-A41',
+      limit: 5,
+    })
+    expect(apiMock.getModelGroups).toHaveBeenNthCalledWith(2, {
+      search: 'GigaChat/GigaChat-4-708B-A41',
+      provider: 'cloud-ru',
+      limit: 5,
+    })
+    expect(found?.name).toBe('GigaChat/GigaChat-4-708B-A41')
+  })
+
+  it('модели нет в каталоге → null (без исключения)', async () => {
+    apiMock.getModelGroups.mockResolvedValue(page([]))
+
+    const found = await useProvidersStore.getState().ensureModelLoaded('нет/такой-модели')
+
+    expect(found).toBeNull()
+  })
+
+  it('уже загруженная модель — без запроса к API', async () => {
+    useProvidersStore.getState().applyModelGroups([
+      {
+        provider: { name: 'cloud-ru', type: 'openai', icon: '', defaultModel: '' },
+        models: [gigachat],
+      },
+    ])
+    apiMock.getModelGroups.mockClear()
+
+    const found = await useProvidersStore
+      .getState()
+      .ensureModelLoaded('GigaChat/GigaChat-4-708B-A41')
+
+    expect(found?.id).toBe('uuid-gigachat-4')
+    expect(apiMock.getModelGroups).not.toHaveBeenCalled()
   })
 })

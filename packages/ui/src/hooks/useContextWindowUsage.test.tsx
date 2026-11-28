@@ -125,6 +125,20 @@ function setModel(contextWindow?: number): void {
   } as never)
 }
 
+/**
+ * Полный каталог для селекторов (`catalogModels`) — основной источник окна.
+ *
+ * `contextWindow === undefined` — модель без `context_window` (окно неизвестно).
+ */
+function setCatalogModel(contextWindow?: number): void {
+  useProvidersStore.setState({
+    catalogModels: contextWindow === undefined
+      ? [{ id: 'mm', name: 'mm', provider: 'mock', enabled: true, isDefault: false }]
+      : [{ id: 'mm', name: 'mm', provider: 'mock', enabled: true, isDefault: false, context_window: contextWindow }],
+    catalogLoaded: true,
+  } as never)
+}
+
 beforeEach(() => {
   mocks.notify.mockClear()
   mocks.policy = 'warn'
@@ -138,6 +152,15 @@ beforeEach(() => {
     sessions: [{ id: 's1', name: 'S', project_id: 'p1', settings: { model: 'mm' } }],
   } as never)
   setModel(200_000)
+  // Полный каталог по умолчанию не задействован: окно берётся из страницы
+  // (`models`). Тесты про `catalogModels` выставляют его сами
+  // (`setCatalogModel`); `catalogLoaded: true` — чтобы фоновая догрузка каталога
+  // не ходила в сеть там, где она не повод теста.
+  useProvidersStore.setState({
+    catalogModels: [],
+    catalogLoaded: true,
+    loadCatalogModels: async () => {},
+  } as never)
   setMessages([])
   useChatStore.setState({ contextUsageBySession: {} } as never)
 })
@@ -326,15 +349,23 @@ describe('useContextWindowUsage — после компактизации (ADR-1
     expect(usage.isEstimated).toBe(false)
   })
 
-  it('серверная оценка с оценённым окном — isEstimated берётся из неё', async () => {
+  /**
+   * Осознанное изменение поведения (решение владельца): серверная оценка окна
+   * больше не перекрывает окно, известное каталогу. Кэш записи сессии хранит
+   * `contextWindow: 0` → `estimated: true`, и сам не восстанавливается — при
+   * старом правиле индикатор навсегда показывал фолбэк 200 000 при реальном
+   * 1 000 000 (лечил только повторный выбор модели).
+   */
+  it('сервер отдал оценку окна — окно берётся из каталога, isEstimated снимается', async () => {
     setContextUsage('s1', { tokens: 40_000, limit: 200_000, estimated: true })
     setMessages([withUsage('m1', 195_593)])
     await render(<Probe sessionId="s1" />)
-    expect(usage.isEstimated).toBe(true)
-    // Источник занятости — свежий клиентский замер, окно — серверное.
+    // Источник занятости — свежий клиентский замер, окно — из каталога (200 000,
+    // его знает модель сессии), оценка сервера не используется.
     expect(usage.inputTokens).toBe(195_603)
     expect(usage.windowTokens).toBe(200_000)
     expect(usage.percent).toBe(98)
+    expect(usage.isEstimated).toBe(false)
   })
 
   it('сообщение без usage в конце по-прежнему не сбрасывает индикатор в 0', async () => {
@@ -355,6 +386,8 @@ describe('useContextWindowUsage — после компактизации (ADR-1
  */
 describe('useContextWindowUsage — после смены модели (ADR-119)', () => {
   it('замер другой модели не применяется — источник серверная оценка', async () => {
+    // Каталог окна не знает (модель вне каталога) — окно и оценка серверные.
+    setModel(undefined)
     setContextUsage('s1', { tokens: 42_000, limit: 1_000_000, estimated: true })
     setMessages([withUsage('m1', 195_593, { model: 'old-model' })])
     await render(<Probe sessionId="s1" />)
@@ -387,6 +420,66 @@ describe('useContextWindowUsage — после смены модели (ADR-119)
     setMessages([withUsage('m1', 100_000, { model: 'mm', provider: 'mock' })])
     await render(<Probe sessionId="s1" />)
     expect(usage.inputTokens).toBe(100_010)
+  })
+})
+
+/**
+ * Окно из **полного** каталога (`catalogModels`).
+ *
+ * Кэш записи сессии (`context_usage`) сам не восстанавливается: если ход
+ * закончился, когда окно модели было неизвестно, он хранит `estimated: true`
+ * с фолбэком `DEFAULT_CONTEXT_WINDOW`. Известное каталогу окно (1 000 000 у
+ * `GigaChat/…`) должно побеждать серверную оценку, иначе индикатор навсегда
+ * показывал бы «≈200 000 (100%)» и «окно модели не задано».
+ */
+describe('useContextWindowUsage — окно из полного каталога', () => {
+  it('сервер отдал оценку окна, а каталог знает 1 000 000 → окно каталога, isEstimated: false', async () => {
+    setCatalogModel(1_000_000)
+    setContextUsage('s1', { tokens: 222_014, limit: 200_000, estimated: true })
+    setMessages([])
+    await render(<Probe sessionId="s1" />)
+    expect(usage.inputTokens).toBe(222_014)
+    expect(usage.windowTokens).toBe(1_000_000)
+    expect(usage.percent).toBe(22)
+    expect(usage.isEstimated).toBe(false)
+  })
+
+  it('каталог окна не знает + сервер отдал оценку → прежнее поведение (200 000 / true)', async () => {
+    setModel(undefined)
+    setContextUsage('s1', { tokens: 222_014, limit: 200_000, estimated: true })
+    setMessages([])
+    await render(<Probe sessionId="s1" />)
+    expect(usage.windowTokens).toBe(200_000)
+    expect(usage.isEstimated).toBe(true)
+    // Переполнение клампится — ровно то, что видел владелец.
+    expect(usage.percent).toBe(100)
+  })
+
+  it('серверное окно известно → оно главнее каталога (одна пара, один источник)', async () => {
+    setCatalogModel(200_000)
+    setContextUsage('s1', { tokens: 20_000, limit: 50_000, estimated: false })
+    setMessages([])
+    await render(<Probe sessionId="s1" />)
+    expect(usage.windowTokens).toBe(50_000)
+    expect(usage.isEstimated).toBe(false)
+  })
+
+  it('окно не загруженного полного каталога догружается (один раз, идемпотентно)', async () => {
+    const loadCatalogModels = vi.fn(async () => {})
+    useProvidersStore.setState({ catalogLoaded: false, loadCatalogModels } as never)
+    setContextUsage('s1', { tokens: 222_014, limit: 200_000, estimated: true })
+    setMessages([])
+    await render(<Probe sessionId="s1" />)
+    expect(loadCatalogModels).toHaveBeenCalledTimes(1)
+  })
+
+  it('окно каталога не запрашивается, когда сервер его знает', async () => {
+    const loadCatalogModels = vi.fn(async () => {})
+    useProvidersStore.setState({ catalogLoaded: false, loadCatalogModels } as never)
+    setContextUsage('s1', { tokens: 20_000, limit: 50_000, estimated: false })
+    setMessages([])
+    await render(<Probe sessionId="s1" />)
+    expect(loadCatalogModels).not.toHaveBeenCalled()
   })
 })
 

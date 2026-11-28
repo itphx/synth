@@ -40,6 +40,14 @@ function makeOptimizer() {
   };
 }
 
+/** Источник, окна модели **не** знающий (`0` — «данных нет»). */
+function makeBlindOptimizer() {
+  return {
+    estimatePromptTokens: vi.fn(() => 999),
+    getContextWindow: vi.fn(() => 0),
+  };
+}
+
 describe('serializeSession: context_usage из кэша записи сессии (ADR-148 этап 5)', () => {
   it('кэш есть → значение берётся из записи, оптимизатор не вызывается', () => {
     const optimizer = makeOptimizer();
@@ -52,32 +60,61 @@ describe('serializeSession: context_usage из кэша записи сесси�
     expect(optimizer.getContextWindow).not.toHaveBeenCalled();
   });
 
-  it('кэш есть, окно неизвестно (0) → фоллбэк-окно и estimated: true', () => {
+  it('кэш есть, окно неизвестно (0), источник его тоже не знает → фолбэк и estimated: true', () => {
+    const optimizer = makeBlindOptimizer();
     const session = makeSession({ contextTokens: 500, contextWindow: 0 });
 
-    const dto = serializeSession(session, { contextOptimizer: makeOptimizer() });
+    const dto = serializeSession(session, { contextOptimizer: optimizer });
 
     expect(dto.context_usage).toEqual({
       tokens: 500,
       limit: DEFAULT_CONTEXT_WINDOW,
       estimated: true,
     });
+    // История не читается: токены — из кэша.
+    expect(optimizer.estimatePromptTokens).not.toHaveBeenCalled();
   });
 
-  it('кэш есть без окна → прежнее поведение: окно считается оптимизатором', () => {
+  // Самовосстановление окна: запись хранит «оценку» (окно на момент хода было
+  // неизвестно), но каталог его уже знает. Кэш сам не обновится — дочитываем
+  // окно живым источником (без чтения истории).
+  it('кэш без окна + источник знает окно → досчитывается только окно', () => {
     const optimizer = makeOptimizer();
     const session = makeSession({ contextTokens: 700 });
 
     const dto = serializeSession(session, { contextOptimizer: optimizer });
 
-    // Окно неизвестно из кэша — берём фоллбэк, а не окно модели: кэш хранит
-    // и окно (пара), иначе сводка разошлась бы с сохранённым значением.
-    expect(dto.context_usage).toEqual({
-      tokens: 700,
-      limit: DEFAULT_CONTEXT_WINDOW,
-      estimated: true,
-    });
+    expect(dto.context_usage).toEqual({ tokens: 700, limit: 1000, estimated: false });
+    // Токены — из кэша (история не читается, ADR-148).
     expect(optimizer.estimatePromptTokens).not.toHaveBeenCalled();
+    expect(optimizer.getContextWindow).toHaveBeenCalledWith('m');
+  });
+
+  it('самовосстановление окна: кэш 222 014 + источник 1 000 000 → 1M, estimated: false', () => {
+    const optimizer = { getContextWindow: vi.fn(() => 1_000_000) };
+    const session = makeSession({ contextTokens: 222_014 });
+
+    const dto = serializeSession(session, { contextOptimizer: optimizer });
+
+    expect(dto.context_usage).toEqual({
+      tokens: 222_014,
+      limit: 1_000_000,
+      estimated: false,
+    });
+  });
+
+  it('кэш с известным окном не пересчитывается (живой источник не спрашивается)', () => {
+    const optimizer = { getContextWindow: vi.fn(() => 1_000_000) };
+    const session = makeSession({ contextTokens: 222_014, contextWindow: 200_000 });
+
+    const dto = serializeSession(session, { contextOptimizer: optimizer });
+
+    expect(dto.context_usage).toEqual({
+      tokens: 222_014,
+      limit: 200_000,
+      estimated: false,
+    });
+    expect(optimizer.getContextWindow).not.toHaveBeenCalled();
   });
 
   it('кэша нет → прежний расчёт по истории (оптимизатор вызывается)', () => {

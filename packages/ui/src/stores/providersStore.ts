@@ -90,6 +90,30 @@ interface ProvidersStore {
 }
 
 /**
+ * Точечный поиск модели по ссылке: `ref` — точное имя/id (сервер ищет
+ * подстрокой по id/имени/провайдеру), `provider` — необязательный фильтр.
+ *
+ * Возвращает модель только при **точном** совпадении id или имени: подстрочный
+ * поиск иначе подсунул бы чужую модель (например, `gemini` → `gemini-2.5`).
+ */
+async function findModelByRef(ref: string, provider?: string): Promise<ModelInfo | null> {
+  try {
+    const { page } = await synthApi.getModelGroups({
+      search: ref,
+      ...(provider ? { provider } : {}),
+      limit: 5,
+    })
+    return (
+      page.models.find(
+        (m) => m.id === ref || (m.name === ref && (!provider || m.provider === provider)),
+      ) ?? null
+    )
+  } catch {
+    return null
+  }
+}
+
+/**
  * Выбор провайдера при обновлении каталога (только когда текущий невалиден/пуст):
  * включённый провайдер с непустым `model` → первый включённый → первый.
  * Отключённый провайдер не становится выбором «по умолчанию» — если только его
@@ -258,37 +282,36 @@ export const useProvidersStore = create<ProvidersStore>((set, get) => ({
       .find((m) => m.id === modelRef || m.name === modelRef)
     if (known) return known
 
-    // Ссылка может быть `provider/model` (в имени модели тоже бывает «/» —
-    // например `routerai/google/gemini-…`), поэтому провайдера отделяем по
-    // первой косой черте, а имя ищем целиком.
-    const slash = modelRef.indexOf('/')
-    const provider = slash > 0 ? modelRef.slice(0, slash) : undefined
-    const name = slash > 0 ? modelRef.slice(slash + 1) : modelRef
-    try {
-      const { page } = await synthApi.getModelGroups({
-        search: name,
-        provider,
-        limit: 5,
-      })
-      const model = page.models.find(
-        (m) => m.id === modelRef || (m.name === name && (!provider || m.provider === provider)),
-      )
-      if (!model) return null
-      const groups = [...get().modelGroups]
-      const group = groups.find((g) => g.provider.name === model.provider)
-      if (group) {
-        if (!group.models.some((m) => m.id === model.id)) group.models.push(model)
-      } else {
-        groups.push({
-          provider: { name: model.provider, type: '', icon: '', defaultModel: '' },
-          models: [model],
-        })
+    // 1. Ссылка **целиком**, без фильтра по провайдеру: имя модели бывает
+    // namespaced (`GigaChat/GigaChat-4-708B-A41`), и разбор по первой косой
+    // черте выдал бы несуществующего провайдера `GigaChat` → пустой поиск →
+    // модель не попадает в список, а окно контекста остаётся «неизвестным»
+    // (фолбэк 200 000 при реальном 1 000 000).
+    let model = await findModelByRef(modelRef)
+
+    // 2. Не нашлось — значит ссылка, вероятно, `provider/name`: отделяем
+    // провайдера по первой косой черте и ищем имя целиком (с фильтром).
+    if (!model) {
+      const slash = modelRef.indexOf('/')
+      if (slash > 0) {
+        model = await findModelByRef(modelRef.slice(slash + 1), modelRef.slice(0, slash))
       }
-      get().applyModelGroups(groups, { authoritative: false })
-      return model
-    } catch {
-      return null
     }
+    if (!model) return null
+
+    const found: ModelInfo = model
+    const groups = [...get().modelGroups]
+    const group = groups.find((g) => g.provider.name === found.provider)
+    if (group) {
+      if (!group.models.some((m) => m.id === found.id)) group.models.push(found)
+    } else {
+      groups.push({
+        provider: { name: found.provider, type: '', icon: '', defaultModel: '' },
+        models: [found],
+      })
+    }
+    get().applyModelGroups(groups, { authoritative: false })
+    return found
   },
 
   ensureSelectedModelVisible: async () => {

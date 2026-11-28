@@ -49,9 +49,30 @@ function cachedContextUsage(session: Session): ContextUsage | null {
 /**
  * ADR-119/ADR-148: занятость контекста для DTO — кэш записи сессии, иначе
  * расчёт оптимизатором (прежнее поведение).
+ *
+ * Самовосстановление окна: кэш хранит пару «токены + окно», и если окно на
+ * момент записи было неизвестно (`contextWindow: 0` → `estimated: true`), запись
+ * сама это не исправит — финализация хода пишет кэш только в конце хода, а
+ * `GET /sessions/:id` до него отдавал бы фолбэк `DEFAULT_CONTEXT_WINDOW`
+ * навсегда (даже когда каталог уже знает окно модели: у `GigaChat/…` было
+ * 1 000 000 против показанных 200 000). Поэтому, увидев оценённый кэш, DTO
+ * **дочитывает только окно** живым источником: это O(1) без чтения истории
+ * (ADR-148 — принципиально: сводка сессии не должна проходить по сообщениям).
+ * Токены при этом берутся из кэша — они посчитаны тем же счётчиком, что и
+ * триггер сжатия, и пересчитывать их «на лету» нельзя.
  */
 function resolveContextUsage(source: ContextUsageSource, session: Session): ContextUsage {
-  return cachedContextUsage(session) ?? computeContextUsage(source, session);
+  const cached = cachedContextUsage(session);
+  // Кэша нет — прежний расчёт по истории.
+  if (!cached) return computeContextUsage(source, session);
+  // Окно в кэше известно — значение авторитетно, не пересчитываем.
+  if (!cached.estimated) return cached;
+  // Окно неизвестно: пробуем досчитать его живым источником (историю не читаем).
+  const window = typeof source.getContextWindow === 'function'
+    ? source.getContextWindow(session.settings.model)
+    : 0;
+  if (!(Number.isFinite(window) && window > 0)) return cached;
+  return { tokens: cached.tokens, limit: window, estimated: false };
 }
 
 /** Минимальный тип реестра агентов для вычисления modeApplicable. */

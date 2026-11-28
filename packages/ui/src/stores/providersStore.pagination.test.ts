@@ -233,13 +233,19 @@ describe('providersStore — полный каталог для селектор
 
 describe('providersStore — догрузка конкретной модели', () => {
   it('ensureModelLoaded: точечный поиск по ссылке provider/model', async () => {
+    // id модели не совпадает со ссылкой (ссылка — пара provider/name), поэтому
+    // первый заход — поиск ссылки целиком, второй — по имени с фильтром.
     apiMock.getModelGroups.mockResolvedValue(
-      page([model('itphx/m-off-page', 'm-off-page')], null),
+      page([model('uuid-m-off-page', 'm-off-page')], null),
     )
 
     const found = await useProvidersStore.getState().ensureModelLoaded('itphx/m-off-page')
 
-    expect(apiMock.getModelGroups).toHaveBeenCalledWith({
+    expect(apiMock.getModelGroups).toHaveBeenNthCalledWith(1, {
+      search: 'itphx/m-off-page',
+      limit: 5,
+    })
+    expect(apiMock.getModelGroups).toHaveBeenLastCalledWith({
       search: 'm-off-page',
       provider: 'itphx',
       limit: 5,
