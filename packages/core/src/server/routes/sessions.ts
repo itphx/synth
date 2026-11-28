@@ -37,6 +37,9 @@ import { resolveAgentRoleAlias } from '../../engine/agents/migrations.js';
 import { resolveUserPrincipal } from '../../engine/authority/principal.js';
 import type { ScopeGuardFactory, ServiceProjectProjectionGuard } from '../service-scope.js';
 import { createSessionAccessGuard, createSessionAccessPredicate } from '../session-access-guard.js';
+import type { ArchiveBlocker } from '../../sessions/archive-preflight.js';
+import { UserSettingsService } from '../../sessions/user-settings-service.js';
+import type { UserSettingsRepository } from '../../storage/ports/user-settings-repository.js';
 import type { SessionAccessKind } from '../session-access-guard.js';
 import { createSessionModeGuard, getSessionModeDecision } from '../session-mode-guard.js';
 // F-P2 (security-аудит): security-поля сессии — вторая привилегия, отдельная от
@@ -450,6 +453,10 @@ export interface SessionRouteMessages {
   /** `GET /:id/messages/:messageId` — сообщения с таким id в сессии нет (404). */
   messageNotFound: (c: Context) => string;
   forbidden: (c: Context) => string;
+  /** PROP-154 (Ф1): 409 `SESSION_ARCHIVED` — write в архивную сессию вне whitelist guard'а. */
+  archived: (c: Context) => string;
+  /** PROP-154 (Ф1): 409 `ARCHIVE_BLOCKED` — preflight нашёл живые привязки (перечень в `details`). */
+  archiveBlocked: (c: Context, reasons: string[]) => string;
   contentRequired: (c: Context) => string;
   queueFull: (c: Context, max: number) => string;
   /** ADR-104: превышен лимит инъекций на ход (`mode: 'steer'`/`'interrupt'`). */
@@ -533,6 +540,10 @@ export interface SessionRouteMessages {
 }
 
 export interface SessionRoutesOptions {
+  /** PROP-154 (Ф1): preflight архивации сессии — живые привязки (таймеры/расписания/процессы/терминалы). Пустой массив — можно архивировать. */
+  archivePreflight?: (sessionId: string) => Promise<ArchiveBlocker[]>;
+  /** PROP-154 (Ф2): per-user стор для `POST /:id/pin` (toggle закрепления). */
+  userSettings?: UserSettingsRepository;
   /** userId запроса. Core — 'local'; backend — user.id. */
   resolveUserId?: (c: Context) => string | Promise<string>;
   /**
@@ -692,6 +703,11 @@ const DEFAULT_MESSAGES: SessionRouteMessages = {
   sessionNotFound: () => 'Сессия не найдена',
   messageNotFound: () => 'Сообщение не найдено',
   forbidden: () => 'Доступ к сессии запрещён',
+  /** PROP-154 (Ф1): 409 — write в архивную сессию вне whitelist (форк/разархивация/перенос). */
+  archived: () => 'Сессия в архиве — изменения запрещены',
+  /** PROP-154 (Ф1): 409 — preflight архивации нашёл живые привязки (перечень в `details.reasons`). */
+  archiveBlocked: (_c: Context, reasons: string[]) =>
+    `Архивация заблокирована: ${reasons.join('; ')}`,
   contentRequired: () => 'Контент обязателен',
   queueFull: (_c: Context, max: number) => `Очередь сообщений заполнена (макс. ${max})`,
   steerLimitExceeded: (_c: Context, max: number) =>
@@ -1488,12 +1504,21 @@ export function createSessionRoutes(
       if ((await opts.resolveElevated?.(c)) ?? false) return true;
       return canAccessSession(session, c, userId, access);
     },
-    messages: { sessionNotFound: messages.sessionNotFound, forbidden: messages.forbidden },
+    messages: { sessionNotFound: messages.sessionNotFound, forbidden: messages.forbidden, archived: messages.archived },
     skipForId: (id) => hasRemoteGetter && isRemoteRef(id),
     // `POST /sessions/:id/view` пишет durable-метку «просмотрено», но право на
     // неё — чтение сессии (человек, открывший чат, отмечает; в т.ч. VIEWER
     // проекта): guard иначе дал бы write по HTTP-методу и 403 у читателя.
     forceReadAccess: (path) => /\/view\/?$/.test(path),
+    // PROP-154 (Ф1): whitelist write в архивную сессию — форк (ребёнок активный),
+    // разархивация (снятие самой метки) + PATCH на сам ресурс (`PATCH /:id` —
+    // перенос `projectId`/`project_id`, в т.ч. `null` = «в проект по умолчанию»;
+    // тело в guard'е не читается — «архивная без projectId» решает хендлер по
+    // наличию ключа). PATCH на под-ресурс (`/:id/view`, ≥5 непустых сегментов) —
+    // НЕ whitelist: 409 от guard'а.
+    allowArchivedWrite: (path, method) =>
+      /\/fork\/?$/.test(path) || /\/(archive|unarchive)\/?$/.test(path)
+      || (method === 'PATCH' && !/\/[^/]+\/[^/]+\/[^/]+\/[^/]+\/[^/]+$/.test(path)),
   });
   if (opts.registerAccessGuard !== false) {
     app.use('/:id', auth.requireAuth);
@@ -2227,6 +2252,16 @@ export function createSessionRoutes(
     const patchDenied = serviceProjectProjection(c, session.projectId);
     if (patchDenied) return patchDenied;
     const body = await c.req.json().catch(() => ({}));
+
+    // PROP-154 (Ф1): архивная сессия — read-only. Единственное исключение из
+    // guard'а (тело различает перенос, guard его не читает): `projectId` —
+    // перенос сессии (остаётся доступным из архива). Всё остальное → 409.
+    const hasProjectKey = 'projectId' in (body as Record<string, unknown>) || 'project_id' in (body as Record<string, unknown>);
+    // PROP-154 (Ф1): архивная сессия — read-only; перенос (ключ `projectId`/`project_id`
+    // присутствует, в т.ч. `null` = «в проект по умолчанию») — whitelist; остальное → 409.
+    if (session.archivedAt && !hasProjectKey) {
+      return c.json({ error: { code: 'SESSION_ARCHIVED', message: messages.archived(c) } }, 409);
+    }
 
     // Регенерация заголовка: `title: ""` (пустая строка) — пересобрать имя
     // сессии по диалогу (force). Непустой `title` — обычное переименование.
@@ -5371,6 +5406,129 @@ export function createSessionRoutes(
       }),
       201,
     );
+  });
+
+  // POST /api/v2/sessions/:id/archive — PROP-154 (Ф1): архив (read-only). Владелец/ADMIN/LEAD.
+  app.post('/:id/archive', auth.requireAuth, async (c) => {
+    const id = c.req.param('id');
+    const session = await sessionManager.getSessionMeta(id);
+    if (!session) {
+      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
+    }
+    const uid = await resolveUserId(c);
+    const elevated = (await opts.resolveElevated?.(c)) ?? false;
+    const isOwner = session.ownerId === uid || session.userId === uid;
+    if (!isOwner && !elevated) {
+      return c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as { force?: boolean };
+    if (!body.force) {
+      const blockers = await opts.archivePreflight?.(id) ?? [];
+      if (blockers.length > 0) {
+        return c.json(
+          {
+            error: {
+              code: 'ARCHIVE_BLOCKED',
+              message: messages.archiveBlocked(c, blockers.map((b) => b.reason)),
+              details: { reasons: blockers.map((b) => b.reason), blockers },
+            },
+          },
+          409,
+        );
+      }
+    }
+    const archived = await sessionManager.archiveSession(id);
+    const fresh = await sessionManager.getSessionMeta(id);
+    const dto = serializeSession((fresh ?? archived) as Session, { agentRegistry, ...SUMMARY_SERIALIZE_OPTS });
+    // Инвариант 27: мутация видна другому клиенту — `session.updated` (сводка).
+    if (archived) eventBus.publish(id, 'session.updated', dto);
+    return c.json(dto, 200);
+  });
+
+  // POST /api/v2/sessions/:id/unarchive — PROP-154 (Ф1): выход из архива (без preflight).
+  app.post('/:id/unarchive', auth.requireAuth, async (c) => {
+    const id = c.req.param('id');
+    const session = await sessionManager.getSessionMeta(id);
+    if (!session) {
+      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
+    }
+    const uid = await resolveUserId(c);
+    const elevated = (await opts.resolveElevated?.(c)) ?? false;
+    const isOwner = session.ownerId === uid || session.userId === uid;
+    if (!isOwner && !elevated) {
+      return c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
+    }
+    const changed = await sessionManager.mutateMeta(id, (meta) => {
+      if (!meta.archivedAt) return false;
+      meta.archivedAt = undefined;
+      return true;
+    }, { shouldWrite: (ok) => ok });
+    const fresh = await sessionManager.getSessionMeta(id);
+    const dto = serializeSession((fresh ?? session) as Session, { agentRegistry, ...SUMMARY_SERIALIZE_OPTS });
+    if (changed.found && changed.value) eventBus.publish(id, 'session.updated', dto);
+    return c.json(dto, 200);
+  });
+
+  // POST /api/v2/sessions/:id/complete — PROP-154 (Ф3): отметка «сессия завершена».
+  // Владелец/ADMIN/LEAD. `completed:true` — только если все ToDo `completed`
+  // (пустой список — можно). Снятие (`completed:false`) — всегда. Архивная
+  // сессия — read-only (guard: `/:id/complete` не в whitelist → 409).
+  app.post('/:id/complete', auth.requireAuth, async (c) => {
+    const id = c.req.param('id');
+    const body = (await c.req.json().catch(() => ({}))) as { completed?: boolean };
+    const completed = body.completed === true;
+    const session = await sessionManager.getSessionMeta(id);
+    if (!session) {
+      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
+    }
+    const uid = await resolveUserId(c);
+    const elevated = (await opts.resolveElevated?.(c)) ?? false;
+    const isOwner = session.ownerId === uid || session.userId === uid;
+    if (!isOwner && !elevated) {
+      return c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
+    }
+    const result = await sessionManager.mutateMeta(id, (meta) => {
+      if (completed) {
+        const todos = meta.todos ?? [];
+        const allDone = todos.length === 0 || todos.every((t) => t.status === 'completed');
+        if (!allDone) return 'NOT_ALL_COMPLETED' as const;
+        meta.completedAt = nowISO();
+        meta.completedBy = uid;
+      } else {
+        meta.completedAt = undefined;
+        meta.completedBy = undefined;
+      }
+      return 'OK' as const;
+    }, { shouldWrite: (ok) => ok !== 'NOT_ALL_COMPLETED' });
+    if (!result.found || result.value === 'NOT_ALL_COMPLETED') {
+      return c.json(
+        { error: { code: 'SESSION_NOT_COMPLETABLE', message: 'Не все пункты ToDo выполнены' } },
+        409,
+      );
+    }
+    const fresh = await sessionManager.getSessionMeta(id);
+    const dto = serializeSession((fresh ?? session) as Session, { agentRegistry, ...SUMMARY_SERIALIZE_OPTS });
+    if (result.found && result.value === 'OK') eventBus.publish(id, 'session.updated', dto);
+    return c.json(dto, 200);
+  });
+
+  // POST /api/v2/sessions/:id/pin — PROP-154 (Ф2): закреп сессии у текущего пользователя.
+  app.post('/:id/pin', auth.requireAuth, async (c) => {
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Невалидное тело pin-запроса' } }, 400);
+    }
+    if (typeof body !== 'object' || body === null || Array.isArray(body) || typeof (body as Record<string, unknown>).pinned !== 'boolean') {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Невалидное тело pin-запроса' } }, 400);
+    }
+    const userId = await resolveUserId(c);
+    if (!userId) return c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
+    if (!opts.userSettings) return c.json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'Per-user настройки недоступны' } }, 503);
+    const service = new UserSettingsService({ userSettings: opts.userSettings, publishUserEvent: (uid, ev, payload) => { void deps.eventBus?.publish(uid, ev as never, payload as Record<string, unknown> | undefined); } });
+    const settings = await service.togglePinnedSession(userId, c.req.param('id'), (body as Record<string, unknown>).pinned as boolean);
+    return c.json({ settings }, 200);
   });
 
   /** Ссылка удалённой сессии: `sessionId`/`session_id` переписываются в `remote:`. */

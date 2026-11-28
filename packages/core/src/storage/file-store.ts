@@ -204,6 +204,10 @@ interface SerializedSession {
   expires_at?: string;
   /** ADR-089: время архивации сессии. */
   archived_at?: string;
+  /** PROP-154 (Ф3): момент отметки «сессия завершена». */
+  completed_at?: string;
+  /** PROP-154 (Ф3): id пользователя, поставившего отметку «завершена». */
+  completed_by?: string;
   input_tokens: number;
   output_tokens: number;
   total_tokens: number;
@@ -532,6 +536,9 @@ function serializeSession(session: Session): SerializedSession {
     updated_at: session.updatedAt,
     expires_at: session.expiresAt,
     archived_at: session.archivedAt,
+    /** PROP-154 (Ф3): отметка «сессия завершена» (нет значения — ключа нет). */
+    ...(session.completedAt !== undefined ? { completed_at: session.completedAt } : {}),
+    ...(session.completedBy !== undefined ? { completed_by: session.completedBy } : {}),
     input_tokens: session.inputTokens,
     output_tokens: session.outputTokens,
     total_tokens: session.totalTokens,
@@ -645,6 +652,9 @@ function deserializeSession(data: SerializedSession): Session {
     updatedAt: data.updated_at,
     expiresAt: data.expires_at,
     archivedAt: data.archived_at,
+    /** PROP-154 (Ф3): отметка «сессия завершена» (legacy-записи без полей — undefined). */
+    ...(typeof data.completed_at === 'string' ? { completedAt: data.completed_at } : {}),
+    ...(typeof data.completed_by === 'string' ? { completedBy: data.completed_by } : {}),
     inputTokens: data.input_tokens,
     outputTokens: data.output_tokens,
     totalTokens: data.total_tokens,

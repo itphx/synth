@@ -75,6 +75,8 @@ import type {
   WebhookDeliveryRepository,
   WebhookRepository,
   WorktreeRepository,
+  // PROP-154 (Ф2): per-user настройки UI.
+  UserSettingsRepository,
 } from './ports/index.js';
 
 // ── Файловые реализации ────────────────────────────────────────────────
@@ -143,6 +145,8 @@ import { FilePendingApprovalStore } from './file-pending-approval-store.js';
 // append-only история срабатываний (`timers/firings.jsonl`).
 import { FileTimerStore } from './file-timer-store.js';
 import { FileTimerFiringStore } from './file-timer-firing-store.js';
+// PROP-154 (Ф2): файловый стор per-user настроек UI (`{dataDir}/user-settings/<userId>.json`).
+import { FileUserSettingsStore } from './user-settings-store.js';
 import { ContextConfig } from '../engine/context/config.js';
 import { SSHKeyStore } from './ssh-key-store.js';
 import { FileBlobStore } from './file-blob-store.js';
@@ -207,6 +211,8 @@ import {
   MemoryPendingApprovalRepository,
   MemoryTimerRepository,
   MemoryTimerFiringRepository,
+  // PROP-154 (Ф2): per-user настройки UI — in-memory реализация.
+  MemoryUserSettingsRepository,
 } from './memory/index.js';
 
 /** Физический backend хранения (`storage.backend` в конфиге). */
@@ -495,6 +501,12 @@ export interface StorageContext {
    * драйвером PostgreSQL (таблица `timer_firings`).
    */
   timerFirings: TimerFiringRepository;
+  /**
+   * PROP-154 (Ф2): per-user настройки UI — закреплённые сессии, избранные
+   * проекты и режим сортировки дерева (`{dataDir}/user-settings/<userId>.json`,
+   * PG `user_settings`, миграция 049). Запись — только сам пользователь.
+   */
+  userSettings: UserSettingsRepository;
 }
 
 /** Параметры сборки слоя хранения (общие для file/memory). */
@@ -809,6 +821,8 @@ export function createFileStorage(config: StorageContextConfig): StorageContext 
     // append-only история срабатываний (`timers/firings.jsonl`).
     timers: new FileTimerStore({ dataDir }),
     timerFirings: new FileTimerFiringStore({ dataDir }),
+    // PROP-154 (Ф2): per-user настройки UI (`user-settings/<userId>.json`).
+    userSettings: new FileUserSettingsStore({ dataDir }),
   };
 }
 
@@ -886,6 +900,8 @@ export function createMemoryStorage(config: Partial<StorageContextConfig> = {}):
     // PROP-141 (Часть B): реестр таймеров/будильников и история срабатываний.
     timers: new MemoryTimerRepository(),
     timerFirings: new MemoryTimerFiringRepository(),
+    // PROP-154 (Ф2): per-user настройки UI — эфемерная карта (ключ `userId`).
+    userSettings: new MemoryUserSettingsRepository(),
   };
 }
 

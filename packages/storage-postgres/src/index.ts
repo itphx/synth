@@ -95,6 +95,9 @@ export type { ContextFilePorts, ContextFilePortOptions, ContextOverrideSourceLik
 // история их срабатываний (`timer_firings`) — миграция 037.
 export { buildTimerPorts, PgTimerRepository, PgTimerFiringRepository } from './ports/timers.js';
 export type { TimerPorts } from './ports/timers.js';
+// PROP-154 (Ф2): per-user настройки UI — таблица `user_settings` (миграция 049).
+export { buildUserSettingsPorts, PgUserSettingsRepository } from './ports/user-settings.js';
+export type { UserSettingsPorts } from './ports/user-settings.js';
 // PROP-145 (шаг 1b): единый слой секретов (vault) — таблица `vault_secrets`
 // (миграция 041), скоуп в ключе `(scope_kind, scope_id, id)`. Мапперы строки в
 // запись и обратно экспонируются для юнит-теста схемы без БД.

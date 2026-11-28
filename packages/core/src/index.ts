@@ -55,6 +55,16 @@ export type { BootRecoveryPlan, BootRecoverySession } from './sessions/recovery-
 // ADR-092: «Стоп» хода сессии — единая семантика (`POST /:id/abort` и тул
 // `synth_session_stop`): HTTP-роут и точка сборки backend'а используют один шов.
 export { abortSessionTurn } from './sessions/turn-abort.js';
+// PROP-154 (Ф2): сервис per-user настроек UI (закреплённые сессии/избранные проекты/сортировка дерева).
+export { UserSettingsService } from './sessions/user-settings-service.js';
+// PROP-154 (Ф1): preflight архивации (сессии/проекта) и отключение привязок проекта.
+export {
+  sessionArchiveBlockers,
+  projectArchiveBlockers,
+  disableProjectBindings,
+} from './sessions/archive-preflight.js';
+export type { ArchiveBlocker, ArchiveBlockerKind } from './sessions/archive-preflight.js';
+export type { UserSettingsView, UserSettingsServiceOptions } from './sessions/user-settings-service.js';
 export type { AbortSessionTurnDeps, AbortSessionTurnResult } from './sessions/turn-abort.js';
 // F-P4 (REPORT.md): материализация унаследованных правил в детей при удалении
 // сессии-родителя (ADR-029: живое наследование по `parentId`, fail-open резолва).
@@ -1580,6 +1590,17 @@ export type {
   BlobStat,
   BlobReadRange,
 } from './storage/ports/index.js';
+// PROP-154 (Ф2): per-user настройки UI — порт слоя хранения.
+export type {
+  UserSettingsDoc,
+  UserSettingsRecord,
+  UserSettingsRepository,
+} from './storage/ports/user-settings-repository.js';
+export { USER_SETTINGS_LIST_MAX, USER_SETTINGS_DEFAULT_TREE_SORT_MODE } from './storage/ports/user-settings-repository.js';
+// PROP-154 (Ф2): файловая реализация порта (`{dataDir}/user-settings/<userId>.json`).
+export { FileUserSettingsStore } from './storage/user-settings-store.js';
+// PROP-154 (Ф2): in-memory реализация порта.
+export { MemoryUserSettingsRepository } from './storage/memory/index.js';
 // ADR-105 (Ф0/Ф1): доменная ошибка хранилища внешних доступов — значение
 // (не только тип): её бросают реализации порта, в т.ч. PostgreSQL-драйвер
 // (`@itphx/synth-storage-postgres`) через ленивый `import()` core.
@@ -3492,6 +3513,15 @@ export type { MessageRoutesAuth, MessageRoutesOptions, MessageRouteMessages } fr
 export { createQueueRoutes } from './server/routes/queue.js';
 export type { QueueRoutesAuth, QueueRoutesOptions, QueueRouteMessages } from './server/routes/queue.js';
 export { createSessionRoutes } from './server/routes/sessions.js';
+// PROP-154 (Ф2): HTTP-контур per-user настроек UI (`/api/v2/user-settings`).
+export { createUserSettingsRoutes } from './server/routes/user-settings.js';
+export type {
+  UserSettingsRoutesAuth,
+  UserSettingsRoutesDeps,
+  UserSettingsRoutesOptions,
+  UserSettingsRouteMessages,
+  UserSettingsEventBusLike,
+} from './server/routes/user-settings.js';
 export type { SessionRoutesAuth, SessionRoutesDeps, SessionRoutesOptions, SessionRouteMessages } from './server/routes/sessions.js';
 // ADR-094: наблюдаемость — мини-реестр метрик Prometheus, `/metrics`, `/ready`,
 // HTTP/процессные коллекторы. Доменные коллекторы подключаются отдельной задачей.

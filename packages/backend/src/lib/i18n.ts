@@ -6,6 +6,7 @@ type Dictionary = Record<string, string>;
 const en: Dictionary = {
   // Not found errors
   'errors.notFound.session': 'Session not found',
+  'errors.archived.session': 'The session is archived — changes are forbidden',
   'errors.notFound.project': 'Project not found',
   'errors.notFound.provider': 'Provider not found',
   'errors.notFound.model': 'Model not found',
@@ -61,6 +62,8 @@ const en: Dictionary = {
 
   // ADR-052 (этап I): service-key
   'errors.validation.invalidServiceKey': 'Invalid service key payload',
+  // PROP-154 (Ф2): невалидное тело `/api/v2/user-settings` (не объект / `pinned`|`favorite` не boolean).
+  'errors.validation.invalidUserSettingsBody': 'Invalid user-settings request body',
   'errors.notFound.serviceKey': 'Service key not found',
   'errors.notFound.credential': 'External access not found',
   'errors.conflict.serviceKeyLabel': 'Service key label is already used',
@@ -216,6 +219,7 @@ const en: Dictionary = {
 const ru: Dictionary = {
   // Not found errors
   'errors.notFound.session': 'Сессия не найдена',
+  'errors.archived.session': 'Сессия в архиве — изменения запрещены',
   'errors.notFound.project': 'Проект не найден',
   'errors.notFound.provider': 'Провайдер не найден',
   'errors.notFound.model': 'Модель не найдена',
@@ -271,6 +275,8 @@ const ru: Dictionary = {
 
   // ADR-052 (этап I): service-key
   'errors.validation.invalidServiceKey': 'Некорректное тело service-key',
+  // PROP-154 (Ф2): невалидное тело `/api/v2/user-settings` (не объект / `pinned`|`favorite` не boolean).
+  'errors.validation.invalidUserSettingsBody': 'Некорректное тело запроса user-settings',
   'errors.notFound.serviceKey': 'Service-key не найден',
   // ADR-105 (Ф3): внешний доступ (OAuth-кред) не найден.
   'errors.notFound.credential': 'Внешний доступ не найден',

@@ -8,7 +8,7 @@ import type {
 import { createProjectRoutes as createCoreProjectRoutes, resolveProjectSkillSeed } from '@itphx/synth-core';
 import type { ExecutionProfileCatalog } from '@itphx/synth-core';
 // ADR-071 §2.4: хук «MCP-скоуп проекта изменился» — тот же шов, что у роутов реестра.
-import type { McpChangedHook } from '@itphx/synth-core';
+import type { ArchiveBlocker, McpChangedHook, UserSettingsRepository } from '@itphx/synth-core';
 // PROP-145 (шаг 2a): граница «секрет vault включаемой MCP-записи».
 import type { McpSecretGuard } from '@itphx/synth-core';
 // ADR-114: сервис worktree — контур `/projects/:id/worktrees*`.
@@ -154,6 +154,16 @@ export function createProjectRoutes(
    * Не задан — поведение прежнее.
    */
   onMcpChanged?: McpChangedHook,
+  /** PROP-154 (Ф1): preflight архивации проекта (агрегация по сессиям проекта). */
+  archivePreflightProject?: (projectId: string) => Promise<ArchiveBlocker[]>,
+  /** PROP-154 (Ф1): отключить привязки проекта при архивации (расписания/будильники/таймеры; флаг). */
+  disableProjectBindings?: (projectId: string) => Promise<{ timers: number; schedules: number }>,
+  /** PROP-154 (Ф2): per-user стор (favorite проекта — POST /projects/:id/favorite). */
+  userSettings?: UserSettingsRepository,
+  /** userId запроса (backend — id из AuthKit). */
+  getCurrentUserId?: (c: import('hono').Context) => string | Promise<string>,
+  /** Шина для `user_settings.updated` в личный канал (не задан — без события). */
+  userSettingsEventBus?: { publish(channel: string, event: string, payload: unknown): void },
   /**
    * PROP-145 (шаг 2a): граница «секрет vault включаемой MCP-записи доступен
    * запросившему» — тот же guard, что у реестра MCP (`createMcpSecretGuard`).
@@ -192,11 +202,10 @@ export function createProjectRoutes(
       resolveElevated: (c) =>
         (typeof kit.isAdmin === 'function' && kit.isAdmin(c as Parameters<typeof kit.isAdmin>[0]))
         || (typeof kit.hasRole === 'function' && kit.hasRole(c as Parameters<typeof kit.hasRole>[0], 'LEAD')),
-      // PROP-133 §1/§6: группы принципала — грант по группе должен попадать и
+      // ADR-089 §1/§6: группы принципала — грант по группе должен попадать и
       // в список проектов (иначе проект читается по `GET /:id`, но в списке
       // отсутствует). Нет поля/не массив/пусто — групп нет (fail-closed).
       resolveViewerGroups: (c) => groupsOf(c.get('user') as User),
-      getCurrentUserId: async (c) => (await kit.getCurrentUser(c))?.id ?? '',
       messages: {
         nameRequired: (c) => t('errors.validation.nameRequired', undefined, c),
         notFound: (c) => t('errors.notFound.project', undefined, c),
@@ -254,6 +263,13 @@ export function createProjectRoutes(
       getOutsideRootPolicy: () => 'deny',
       // ADR-114: контур worktree проекта.
       ...(worktreeService ? { worktrees: worktreeService } : {}),
+      // PROP-154 (Ф1): preflight/отключение привязок проекта при архивации.
+      ...(archivePreflightProject ? { archivePreflightProject } : {}),
+      ...(disableProjectBindings ? { disableProjectBindings } : {}),
+      // PROP-154 (Ф2): per-user стор (favorite) + резолвер userId + шина — из opts wrapper'а.
+      ...(userSettings ? { userSettings } : {}),
+      getCurrentUserId: getCurrentUserId ?? ((c) => (kit.getCurrentUser(c) as { id?: string } | undefined)?.id ?? ''),
+      ...(userSettingsEventBus ? { userSettingsEventBus } : {}),
       // ADR-118 §4: изменение/удаление проекта — в канал каждой сессии проекта.
       ...(eventBus
         ? {

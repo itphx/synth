@@ -221,3 +221,10 @@ export type {
   TimerRepository,
   TimerFiringRepository,
 } from './timer-repository.js';
+// PROP-154 (Ф2): per-user настройки UI (закреплённые сессии/избранные проекты/сортировка дерева).
+export type {
+  UserSettingsDoc,
+  UserSettingsRecord,
+  UserSettingsRepository,
+} from './user-settings-repository.js';
+export { USER_SETTINGS_LIST_MAX, USER_SETTINGS_DEFAULT_TREE_SORT_MODE } from './user-settings-repository.js';

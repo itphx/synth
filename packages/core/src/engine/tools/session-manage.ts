@@ -283,7 +283,7 @@ export const listSessionsTool: ToolDefinition = {
         projectFilter = params.project;
       } else {
         if (!extra.projectStore) return missingDepsError(this.name);
-        const resolved = await resolveProjectRef(extra.projectStore, params.project, viewer);
+        const resolved = await resolveProjectRef(extra.projectStore, params.project, viewer, { archivedCheck: false });
         if (resolved.status === 'not_found') {
           return {
             content: sm('project.query_not_found', { name: params.project }),

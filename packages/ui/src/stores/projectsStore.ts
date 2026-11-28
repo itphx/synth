@@ -68,6 +68,10 @@ interface ProjectsStore {
   deleteProject: (id: string) => Promise<boolean>
   /** Заменяет проект в списке сохранённым объектом (после PATCH /projects/:id). */
   updateProjectInList: (project: ProjectData) => void
+  /** PROP-154 (Ф1): архив проекта (read-only). `force` — ADMIN/LEAD, пропускает preflight. */
+  archiveProject: (id: string, force?: boolean) => Promise<ProjectData | null>
+  /** PROP-154 (Ф1): выход проекта из архива (без preflight). */
+  unarchiveProject: (id: string) => Promise<ProjectData | null>
   /**
    * ADR-140 Ф3: передача владения проектом другому пользователю.
    *
@@ -116,6 +120,10 @@ function mergeProjectSummary(existing: ProjectData | undefined, incoming: Projec
     group_members: incoming.group_members !== undefined ? incoming.group_members : existing.group_members ?? null,
     everyone_role: incoming.everyone_role !== undefined ? incoming.everyone_role : existing.everyone_role ?? null,
     visibility: incoming.visibility !== undefined ? incoming.visibility : existing.visibility,
+    // PROP-154 (Ф1): `archived_at` — серверная метка архива. Частичный payload
+    // без поля (старое событие/точечный ответ) НЕ затирает метку: отсутствие
+    // поля — «сервер не знает», значение (включая `null`) — авторитетно.
+    archived_at: incoming.archived_at !== undefined ? incoming.archived_at : existing.archived_at,
   }
 }
 
@@ -279,6 +287,30 @@ export const useProjectsStore = create<ProjectsStore>((set, get) => ({
 
   updateProjectInList: (project) => {
     set((s) => ({ projects: s.projects.map((p) => (p.id === project.id ? project : p)) }))
+  },
+
+  /** PROP-154 (Ф1): архив проекта (read-only). `force` — ADMIN/LEAD, пропускает preflight. */
+  archiveProject: async (id, force?) => {
+    try {
+      const updated = await synthApi.archiveProject(id, { force })
+      set((s) => ({ projects: s.projects.map((p) => (p.id === id ? updated : p)) }))
+      return updated
+    } catch (e) {
+      set({ error: (e as Error).message })
+      return null
+    }
+  },
+
+  /** PROP-154 (Ф1): выход проекта из архива (без preflight). */
+  unarchiveProject: async (id) => {
+    try {
+      const updated = await synthApi.unarchiveProject(id)
+      set((s) => ({ projects: s.projects.map((p) => (p.id === id ? updated : p)) }))
+      return updated
+    } catch (e) {
+      set({ error: (e as Error).message })
+      return null
+    }
   },
 
   /**

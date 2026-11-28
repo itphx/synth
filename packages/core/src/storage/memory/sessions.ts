@@ -14,6 +14,7 @@
  */
 
 import type { Message, ProfileData, Project, ProjectViewer, Session, SessionReference } from '@itphx/synth-shared';
+import { ProjectArchivedError } from '@itphx/synth-shared';
 import type { CreateProfileParams, ExternalIdentity } from '@itphx/synth-shared';
 import {
   ProjectRole,
@@ -438,6 +439,8 @@ export class MemoryProjectRepository implements ProjectRepository {
   async mutate(id: string, mutator: (project: Project) => void): Promise<Project | null> {
     const stored = this._projects.get(id);
     if (!stored) return null;
+    // PROP-154 (Ф1): архивный проект — read-only (шов хранения).
+    if (stored.archivedAt !== undefined) throw new ProjectArchivedError(id);
     const project = structuredClone(stored);
     mutator(project);
     project.icon = normalizeIconKey(project.icon);

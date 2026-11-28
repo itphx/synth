@@ -26,7 +26,7 @@ import type { EntityOrigin, ProjectData, SessionData } from '@/lib/api/synthApi'
 import { resolveIconName, resolveIconColor } from '@/lib/entityIcon'
 import { useEntityEditStore } from '@/stores/entityEditStore'
 import { formatRelativeTime, parseISODate } from '@/lib/formatDate'
-import { TreeContainer } from '@/components/tree'
+import { TreeContainer, TreeNode, TreeChildren } from '@/components/tree'
 import type { TreeNodeBase, TreeAction, ContextMenuEntry } from '@/components/tree'
 import { OriginBadge } from '@/components/ui/OriginBadge'
 import type { ContextMenuItem } from '@/components/ui/contextMenu'
@@ -37,6 +37,9 @@ import { ForkProjectDialog } from '@/components/projects/ForkProjectDialog'
 import { useAutoScroll } from './useAutoScroll'
 import type { ConfirmAction } from './types'
 import { GroupNode } from './GroupNode'
+import { SessionTreeItem } from './SessionTreeItem'
+import { compareTreeItems } from '@/lib/sessionTreeSort'
+import { useUserSettingsStore } from '@/stores/userSettingsStore'
 
 // ---- Projects tab ----
 
@@ -154,10 +157,24 @@ export function ProjectsTab() {
   const centerTabs = useUIStore((s) => s.centerTabs)
   const activeCenterTabId = useUIStore((s) => s.activeCenterTabId)
   const forwardMode = useUIStore((s) => s.forwardMode)
-  const sortMode = useSessionsTreeStore(s => s.sortMode)
   const selectionMode = useSessionsTreeStore(s => s.selectionMode)
   const selectedIds = useSessionsTreeStore(s => s.selectedIds)
   const toggleSelected = useSessionsTreeStore(s => s.toggleSelected)
+  // PROP-154 (Ф2): «Избранное» (pinnedSessions/favoriteProjects) и режим
+  // сортировки дерева (treeSortMode) — единый источник в userSettingsStore.
+  const pinnedSessions = useUserSettingsStore(s => s.pinnedSessions)
+  const favoriteProjects = useUserSettingsStore(s => s.favoriteProjects)
+  const treeSortMode = useUserSettingsStore(s => s.treeSortMode)
+  const togglePinnedSession = useUserSettingsStore(s => s.togglePinnedSession)
+  const toggleFavoriteProject = useUserSettingsStore(s => s.toggleFavoriteProject)
+  // PROP-154 (Ф1): архив сессий (GET /sessions?include_archived=true) и мутации
+  // архива/«завершена» — read-only действия в контекстном меню дерева.
+  const archivedSessions = useSessionsStore(s => s.archivedSessions)
+  const loadArchivedSessions = useSessionsStore(s => s.loadArchivedSessions)
+  const archiveSession = useSessionsStore(s => s.archiveSession)
+  const unarchiveSession = useSessionsStore(s => s.unarchiveSession)
+  const archiveProject = useProjectsStore(s => s.archiveProject)
+  const unarchiveProject = useProjectsStore(s => s.unarchiveProject)
   const turnBySession = useChatStore((s) => s.turnBySession)
   const queueBySession = useChatStore((s) => s.queueBySession)
   // Запросы подтверждения прав (`permission.asked`): ждём действия пользователя.
@@ -194,6 +211,9 @@ export function ProjectsTab() {
   // Гибрид: перенос проектов между мирами — проект, для которого открыт диалог.
   const [publishTarget, setPublishTarget] = useState<ProjectData | null>(null)
   const [forkTarget, setForkTarget] = useState<ProjectData | null>(null)
+  // PROP-154 (Ф2): «Избранное» развёрнуто по умолчанию, «Архив» — свёрнут.
+  const [favoritesCollapsed, setFavoritesCollapsed] = useState(false)
+  const [archiveCollapsed, setArchiveCollapsed] = useState(true)
 
   // Switch to Projects tab when forward mode activates
   useEffect(() => {
@@ -284,9 +304,11 @@ export function ProjectsTab() {
 
   const sessionsByProject = useMemo(() => {
     const map: Record<string, SessionData[]> = {}
-    const sortFn = sortMode === 'date'
-      ? (a: SessionData, b: SessionData) => parseISODate(b.updated_at).getTime() - parseISODate(a.updated_at).getTime()
-      : (a: SessionData, b: SessionData) => a.id.localeCompare(b.id)
+    // PROP-154 (Ф2): единый компаратор для всех списков дерева (Избранное /
+    // активные / архив). Режим — treeSortMode из userSettingsStore; в режиме
+    // `added` закреплённые сессии (pinnedSessions) идут в порядке списка
+    // «Избранного», остальные — по updated_at DESC.
+    const sortFn = (a: SessionData, b: SessionData) => compareTreeItems(treeSortMode, a, b, pinnedSessions)
     const seen = new Set<string>()
     map['__none__'] = []
     for (const s of sessions) {
@@ -298,7 +320,7 @@ export function ProjectsTab() {
     }
     for (const pid of Object.keys(map)) map[pid].sort(sortFn)
     return map
-  }, [sessions, sortMode])
+  }, [sessions, treeSortMode, pinnedSessions])
 
   const childrenByParentId = useMemo(() => {
     const map: Record<string, SessionData[]> = {}
@@ -321,9 +343,11 @@ export function ProjectsTab() {
   }, [])
 
   const sortedProjects = useMemo(() => {
-    if (sortMode === 'date') return projects
-    return [...projects].sort((a, b) => a.name.localeCompare(b.name))
-  }, [projects, sortMode])
+    // PROP-154 (Ф2): тот же компаратор для списка проектов (в `added`
+    // избранные проекты — в порядке списка favoriteProjects, остальные по
+    // updated_at DESC; `alpha` — по имени; `updated` — по updated_at DESC).
+    return [...projects].sort((a, b) => compareTreeItems(treeSortMode, a, b, favoriteProjects))
+  }, [projects, treeSortMode, favoriteProjects])
 
   const sessionTabOpenSet = useMemo(() => {
     const set = new Set<string>()
@@ -436,7 +460,7 @@ export function ProjectsTab() {
     setRenameValue('')
   }
 
-  const renderSessionNode = (session: SessionData, depth: number, hasChildren: boolean, isExpanded: boolean, onToggle: () => void): TreeNodeBase => {
+  const renderSessionNode = (session: SessionData, depth: number, hasChildren: boolean, isExpanded: boolean, onToggle: () => void, archived = false, pinAlwaysVisible = false): TreeNodeBase => {
     const isSubagent = session.session_origin === 'subagent'
     const badge = getSessionBadge(session)
     const isForwardSource = forwardMode.active && session.id === forwardMode.sourceSessionId
@@ -445,6 +469,22 @@ export function ProjectsTab() {
     const isOfflineRemote = isOffline && session.origin === 'remote'
     const isTabOpen = sessionTabOpenSet.has(session.id)
     const isActive = activeCenterTabId === `chat-${session.id}`
+    // PROP-154 (Ф2): булавка «Избранное» в строке — toggle через стор сразу,
+    // без подтверждения (оптимистично + PUT на сервер, refetch при ошибке).
+    const pinned = pinnedSessions.includes(session.id)
+    const pinAction: TreeAction = {
+      id: 'toggle-pinned',
+      icon: 'pushpin',
+      title: t('leftPanel.favorites'),
+      className: pinned ? 'text-primary' : undefined,
+      alwaysVisible: pinAlwaysVisible,
+      onClick: () => void togglePinnedSession(session.id),
+    }
+    // PROP-154 (Ф1): у архивной строки контекстное меню — только «Разархивировать»
+    // (других мутаций у архивной сессии нет). Права режет сервер — пункт всегда.
+    const archiveItems: ContextMenuEntry[] = archived
+      ? [{ label: t('leftPanel.unarchive'), icon: 'inbox', onClick: () => void unarchiveSession(session.id) }]
+      : [{ label: t('leftPanel.archiveSession'), icon: 'inbox', onClick: () => void archiveSession(session.id) }]
     return {
       id: `session:${session.id}`,
       label: session.name || session.id,
@@ -487,7 +527,7 @@ export function ProjectsTab() {
         setRenameValue('')
       },
       onRenameCancel: () => { setRenamingId(null); setRenameValue('') },
-      draggable: !selectionMode && !isTouch,
+      draggable: !selectionMode && !isTouch && !archived,
       onDragStart: isTouch ? undefined : (e) => { e.dataTransfer.setData('text/plain', session.id); e.dataTransfer.effectAllowed = 'move' },
       className: cn(
         isForwardSource && 'opacity-40 pointer-events-none',
@@ -495,7 +535,8 @@ export function ProjectsTab() {
         isOfflineRemote && 'opacity-60',
       ),
       title: isOfflineRemote ? t('hybrid.unavailableNode') : undefined,
-      contextItems: [
+      actions: archived ? [] : [pinAction],
+      contextItems: archived ? archiveItems : [
         { label: t('leftPanel.rename'), icon: 'pencil-ai', onClick: () => { setRenamingId(session.id); setRenameValue(session.name || session.id) } },
         // Перегенерация авто-названия: сервер генерирует заголовок по диалогу
         // и возвращает DTO сессии — заголовок обновляем из ответа.
@@ -516,6 +557,7 @@ export function ProjectsTab() {
             openTab({ id: `chat-${result.id}`, type: 'chat', title: result.name || result.id, data: { sessionId: result.id, projectId: result.project_id || undefined } })
           }
         }},
+        ...archiveItems,
         { label: t('leftPanel.clearSession'), icon: 'close', onClick: () => setConfirm({
           title: t('leftPanel.clearSession'),
           message: t('leftPanel.confirmClearSession'),
@@ -630,6 +672,79 @@ export function ProjectsTab() {
 
   const noneSessionAction = makeSessionAction(null, undefined)
 
+  // PROP-154 (Ф1/Ф2): строка проекта — контекстное меню (у активного
+  // «Архивировать», у архивного только «Разархивировать»; права режет сервер —
+  // пункт показываем всегда) + звезда «Избранное» (toggle через стор сразу,
+  // без подтверждения; в «Избранном» звезда всегда видна, в дереве — по hover).
+  const projectRowItems = (project: ProjectData, archived: boolean, starAlwaysVisible = false): { contextItems: ContextMenuEntry[]; actions: TreeAction[] } => {
+    const favorited = favoriteProjects.includes(project.id)
+    const starAction: TreeAction = {
+      id: 'toggle-favorite',
+      icon: favorited ? 'star-fill' : 'star',
+      title: t('leftPanel.favorites'),
+      className: favorited ? 'text-primary' : undefined,
+      alwaysVisible: starAlwaysVisible,
+      onClick: () => void toggleFavoriteProject(project.id),
+    }
+    if (archived) {
+      return {
+        contextItems: [{ label: t('leftPanel.unarchive'), icon: 'inbox', onClick: () => void unarchiveProject(project.id) }],
+        actions: [],
+      }
+    }
+    const transferItem: ContextMenuEntry | null = hybridOnline && project.origin === 'local'
+      ? { label: t('hybrid.publishProject'), icon: 'upload' as const, onClick: () => setPublishTarget(project) }
+      : hybridOnline && project.origin === 'remote'
+        ? { label: t('hybrid.cloneProject'), icon: 'download' as const, onClick: () => setForkTarget(project) }
+        : null
+    const createItems = makeProjectCreateItems(project.id, project.origin)
+    const contextItems: ContextMenuEntry[] = [
+      { label: t('leftPanel.rename'), icon: 'pencil-ai' as const, onClick: () => { setRenamingProjectId(project.id); setRenameValue(project.name) } },
+      { label: t('leftPanel.editProject'), icon: 'settings-3' as const, onClick: () => useEntityEditStore.getState().openEntityEdit({
+        kind: 'project',
+        id: project.id,
+        name: project.name,
+        description: project.description ?? '',
+        icon: project.icon ?? null,
+        color: project.color ?? null,
+      }) },
+    ]
+    if (transferItem) contextItems.push('separator' as const, transferItem)
+    if (createItems.length > 0) contextItems.push('separator' as const, ...createItems)
+    contextItems.push(
+      'separator' as const,
+      { label: t('leftPanel.archiveProject'), icon: 'inbox', onClick: () => void archiveProject(project.id) },
+      { label: t('leftPanel.delete'), icon: 'delete-bin' as const, onClick: () => setConfirm({
+        title: t('leftPanel.delete'),
+        message: t('leftPanel.confirmDelete'),
+        variant: 'danger',
+        onConfirm: async () => { await deleteProject(project.id) },
+      }), destructive: true },
+    )
+    return { contextItems, actions: [starAction] }
+  }
+
+  // PROP-154 (Ф2): строки «Избранного» и «Архива» — плоские (без вложенности
+  // саб-агентов и без «+»/DnD): у архивных сессий других мутаций нет, у строк
+  // «Избранного» — звезда/булавка (всегда видна) + меню активного элемента.
+  const favoritesProjects = useMemo(
+    () => projects.filter((p) => favoriteProjects.includes(p.id)).sort((a, b) => compareTreeItems(treeSortMode, a, b, favoriteProjects)),
+    [projects, favoriteProjects, treeSortMode],
+  )
+  const favoritesSessions = useMemo(
+    () => sessions.filter((s) => pinnedSessions.includes(s.id)).sort((a, b) => compareTreeItems(treeSortMode, a, b, pinnedSessions)),
+    [sessions, pinnedSessions, treeSortMode],
+  )
+  const archivedProjects = useMemo(
+    () => projects.filter((p) => p.archived_at).sort((a, b) => compareTreeItems(treeSortMode, a, b)),
+    [projects, treeSortMode],
+  )
+  const archivedSessionsSorted = useMemo(
+    () => [...archivedSessions].sort((a, b) => compareTreeItems(treeSortMode, a, b)),
+    [archivedSessions, treeSortMode],
+  )
+  const sectionHeaderClass = 'px-2 pt-1 pb-0.5 text-[0.7rem] uppercase tracking-wide text-muted-foreground'
+
   if (!hasItems) {
     return (
       <TreeContainer>
@@ -726,6 +841,77 @@ export function ProjectsTab() {
         </Dialog>
       )}
 
+      {/* PROP-154 (Ф2): «Избранное» — ПЕРВЫЙ элемент дерева (выше «Без проекта»/проектов). */}
+      {(favoritesProjects.length > 0 || favoritesSessions.length > 0) && (
+        <>
+          <GroupNode
+            id="favorites"
+            label={t('leftPanel.favorites')}
+            icon="star"
+            isCollapsed={favoritesCollapsed}
+            onToggle={() => setFavoritesCollapsed(v => !v)}
+            sessions={[]}
+            expandedGroups={expandedGroups}
+            toggleGroupExpand={(k) => setExpandedGroups(prev => { const n = new Set(prev); if (n.has(k)) n.delete(k); else n.add(k); return n })}
+            renderSessionNode={renderSessionNode}
+            childrenByParentId={childrenByParentId}
+            expandedSessions={expandedSessions}
+            toggleSessionExpand={toggleSessionExpand}
+            projectId={null}
+            onCreateSession={() => {}}
+            projectActions={[]}
+            onDropSession={() => {}}
+            isTouch={isTouch}
+            t={t}
+          />
+          {!favoritesCollapsed && (
+            <TreeChildren totalCount={favoritesProjects.length + favoritesSessions.length} emptyText={t('leftPanel.noSessions')}>
+              {favoritesProjects.length > 0 && (
+                <>
+                  <div className={sectionHeaderClass}>{t('leftPanel.favorites.projects')}</div>
+                  {favoritesProjects.map((project) => {
+                    const { contextItems, actions } = projectRowItems(project, false, true)
+                    return (
+                      <TreeNode
+                        key={project.id}
+                        id={`project:${project.id}`}
+                        label={project.name}
+                        icon={resolveIconName(project.icon) ?? 'folder-3'}
+                        iconColor={resolveIconColor(project.color)}
+                        depth={1}
+                        isActive={selectedProjectId === project.id}
+                        onClick={() => handleProjectClick(project.id)}
+                        contextItems={contextItems}
+                        actions={actions}
+                        draggable={false}
+                        className={isOffline && project.origin === 'remote' ? 'opacity-60' : undefined}
+                        title={isOffline && project.origin === 'remote' ? t('hybrid.unavailableNode') : undefined}
+                      />
+                    )
+                  })}
+                </>
+              )}
+              {favoritesSessions.length > 0 && (
+                <>
+                  <div className={sectionHeaderClass}>{t('leftPanel.favorites.sessions')}</div>
+                  {favoritesSessions.map((session) => (
+                    <SessionTreeItem
+                      key={session.id}
+                      session={session}
+                      depth={1}
+                      childrenByParentId={childrenByParentId}
+                      renderSessionNode={(s, d, h, e, o) => renderSessionNode(s, d, h, e, o, false, true)}
+                      expandedSessions={expandedSessions}
+                      onToggleExpand={toggleSessionExpand}
+                    />
+                  ))}
+                </>
+              )}
+            </TreeChildren>
+          )}
+        </>
+      )}
+
       <GroupNode
         id="__none__"
         label={t('leftPanel.noProject')}
@@ -750,44 +936,9 @@ export function ProjectsTab() {
       {sortedProjects.map((project) => {
         const isCollapsed = collapsedProjects.has(project.id)
         const sessionAction = makeSessionAction(project.id, project.origin)
+        const { contextItems: projectContextItems, actions: starAction } = projectRowItems(project, false, false)
         // В offline remote-проект недоступен — «+» скрываем, создание сессии не предлагаем.
-        const projectActions = sessionAction ? [sessionAction] : []
-        const createItems = makeProjectCreateItems(project.id, project.origin)
-        // Гибрид: перенос проекта между мирами. Локальный → «Опубликовать на сервер»,
-        // remote → «Склонировать локально». В offline/вне гибрида пунктов нет.
-        const transferItem: ContextMenuItem | null = hybridOnline && project.origin === 'local'
-          ? { label: t('hybrid.publishProject'), icon: 'upload' as const, onClick: () => setPublishTarget(project) }
-          : hybridOnline && project.origin === 'remote'
-            ? { label: t('hybrid.cloneProject'), icon: 'download' as const, onClick: () => setForkTarget(project) }
-            : null
-        const projectContextItems: ContextMenuEntry[] = [
-          { label: t('leftPanel.rename'), icon: 'pencil-ai' as const, onClick: () => { setRenamingProjectId(project.id); setRenameValue(project.name) } },
-          { label: t('leftPanel.editProject'), icon: 'settings-3' as const, onClick: () => useEntityEditStore.getState().openEntityEdit({
-            kind: 'project',
-            id: project.id,
-            name: project.name,
-            description: project.description ?? '',
-            icon: project.icon ?? null,
-            color: project.color ?? null,
-          }) },
-        ]
-        if (transferItem) {
-          projectContextItems.push('separator' as const, transferItem)
-        }
-        if (createItems.length > 0) {
-          projectContextItems.push('separator' as const, ...createItems)
-        }
-        if (transferItem || createItems.length > 0) {
-          projectContextItems.push('separator' as const)
-        }
-        projectContextItems.push({
-          label: t('leftPanel.delete'), icon: 'delete-bin' as const, onClick: () => setConfirm({
-            title: t('leftPanel.delete'),
-            message: t('leftPanel.confirmDelete'),
-            variant: 'danger',
-            onConfirm: async () => { await deleteProject(project.id) },
-          }), destructive: true,
-        })
+        const projectActions = sessionAction ? [sessionAction, ...starAction] : starAction
         return (
           <GroupNode
             key={project.id}
@@ -861,6 +1012,84 @@ export function ProjectsTab() {
             {loadingMoreSessions ? t('leftPanel.loadingMoreSessions') : t('leftPanel.loadMoreSessions')}
           </button>
         </div>
+      )}
+
+      {/* PROP-154 (Ф1): «Архив» — в самом низу дерева, свёрнут по умолчанию.
+        Подсекции «Проекты» (архив проектов) и «Сессии» (архив сессий): строки с
+        бейджем «архив», у архивных — контекстное меню только «Разархивировать»
+        (права режет сервер — пункт показываем всегда; у архивных сессий других
+        мутаций нет), у активных строк дерева выше — «Архивировать». */}
+      {(archivedProjects.length > 0 || archivedSessionsSorted.length > 0) && (
+        <>
+          <GroupNode
+            id="archive"
+            label={t('leftPanel.archive')}
+            icon="inbox"
+            isCollapsed={archiveCollapsed}
+            onToggle={() => {
+              setArchiveCollapsed(v => !v)
+              if (archiveCollapsed && archivedSessions.length === 0) void loadArchivedSessions()
+            }}
+            sessions={[]}
+            expandedGroups={expandedGroups}
+            toggleGroupExpand={(k) => setExpandedGroups(prev => { const n = new Set(prev); if (n.has(k)) n.delete(k); else n.add(k); return n })}
+            renderSessionNode={renderSessionNode}
+            childrenByParentId={childrenByParentId}
+            expandedSessions={expandedSessions}
+            toggleSessionExpand={toggleSessionExpand}
+            projectId={null}
+            onCreateSession={() => {}}
+            projectActions={[]}
+            onDropSession={() => {}}
+            isTouch={isTouch}
+            t={t}
+          />
+          {!archiveCollapsed && (
+            <>
+              <TreeChildren totalCount={archivedProjects.length} emptyText={t('leftPanel.noProjects')}>
+                {archivedProjects.length > 0 && (
+                  <>
+                    <div className={sectionHeaderClass}>{t('leftPanel.favorites.projects')}</div>
+                    {archivedProjects.map((project) => {
+                      const { contextItems } = projectRowItems(project, true, false)
+                      return (
+                        <TreeNode
+                          key={project.id}
+                          id={`project:${project.id}`}
+                          label={project.name}
+                          icon={resolveIconName(project.icon) ?? 'folder-3'}
+                          iconColor={resolveIconColor(project.color)}
+                          depth={1}
+                          badge={<span className="inline-flex items-center rounded border border-sidebar-border bg-surface-subtle px-1 text-[0.6rem] text-muted-foreground" title={t('leftPanel.archive')} data-testid="project-archive-badge">{t('leftPanel.archiveBadge')}</span>}
+                          contextItems={contextItems}
+                          draggable={false}
+                        />
+                      )
+                    })}
+                  </>
+                )}
+              </TreeChildren>
+              <TreeChildren totalCount={archivedSessionsSorted.length} emptyText={t('leftPanel.noSessions')}>
+                {archivedSessionsSorted.length > 0 && (
+                  <>
+                    <div className={sectionHeaderClass}>{t('leftPanel.favorites.sessions')}</div>
+                    {archivedSessionsSorted.map((session) => (
+                      <SessionTreeItem
+                        key={session.id}
+                        session={session}
+                        depth={1}
+                        childrenByParentId={childrenByParentId}
+                        renderSessionNode={(s: SessionData, d: number, h: boolean, e: boolean, o: () => void) => renderSessionNode(s, d, h, e, o, true)}
+                        expandedSessions={expandedSessions}
+                        onToggleExpand={toggleSessionExpand}
+                      />
+                    ))}
+                  </>
+                )}
+              </TreeChildren>
+            </>
+          )}
+        </>
       )}
     </TreeContainer>
   )

@@ -209,10 +209,14 @@ function moveBlockedResult(state: AttachedState) {
 const NO_PROJECT_LOG_ERROR = sm('project.log_no_project');
 const NO_PROJECT_INVARIANTS_ERROR = sm('project.invariants_no_project');
 
-/** Загружает сессию и её проект. project === null, если проекта нет (или сессия не найдена). */
+/**
+ * Загружает сессию и её проект. `project === null`, если проекта нет (или сессия
+ * не найдена). `projectArchived` — проект найден, но в архиве (PROP-154 Ф1:
+ * read-only; мутации запрещены — тулы возвращают `project.archived`).
+ */
 export async function loadSessionProject(
   ctx: ToolContext,
-): Promise<{ session: Session | null; project: Project | null }> {
+): Promise<{ session: Session | null; project: Project | null; projectArchived?: boolean }> {
   const extra = getSessionExtra(ctx);
   if (!extra.projectStore || !extra.sessionManager) {
     return { session: null, project: null };
@@ -228,10 +232,20 @@ export async function loadSessionProject(
     if (!session) return { session: null, project: null };
     if (!session.projectId) return { session, project: null };
     const project = await extra.projectStore.load(session.projectId);
-    return { session, project };
+    return { session, project, projectArchived: project?.archivedAt !== undefined };
   } catch {
     return { session: null, project: null };
   }
+}
+
+
+/** PROP-154 (Ф1): проект в архиве — read-only (HTTP guard + тулы). */
+export function projectArchivedToolResult() {
+  return {
+    content: sm('project.archived'),
+    isError: true as const,
+    metadata: { i18n: i18nMeta('project.archived') },
+  };
 }
 
 function missingDepsError(toolName: string) {
@@ -486,11 +500,13 @@ export const projectAttachTool: ToolDefinition = {
       if (!project) {
         return { content: sm('project.not_found', { id: params.projectId }), isError: true, metadata: { i18n: i18nMeta('project.not_found', { id: params.projectId }) } };
       }
+      if (project.archivedAt !== undefined) return projectArchivedToolResult();
     } else {
       // Имя (или id, если агент передал его в `project`) — общий резолвер:
       // точное совпадение без учёта регистра; неоднозначность — кандидаты.
       const viewer = await resolveViewer(ctx, extra);
       const resolved = await resolveProjectRef(extra.projectStore, params.project!, viewer);
+      if (resolved.status === 'archived') return projectArchivedToolResult();
       if (resolved.status === 'not_found') {
         if (client) {
           const remote = await fetchRemoteProjectsForAttach(client);
@@ -699,7 +715,8 @@ export const projectUpdateTool: ToolDefinition = {
       return missingDepsError(this.name);
     }
 
-    const { session, project } = await loadSessionProject(ctx);
+    const { session, project, projectArchived } = await loadSessionProject(ctx);
+    if (projectArchived) return projectArchivedToolResult();
     if (!project) {
       return { content: sm('project.no_project'), isError: true, metadata: { i18n: i18nMeta('project.no_project') } };
     }
@@ -778,7 +795,8 @@ export const projectWorkspaceSetTool: ToolDefinition = {
       return missingDepsError(this.name);
     }
 
-    const { session, project } = await loadSessionProject(ctx);
+    const { session, project, projectArchived } = await loadSessionProject(ctx);
+    if (projectArchived) return projectArchivedToolResult();
     if (!project) {
       return { content: sm('project.no_project'), isError: true, metadata: { i18n: i18nMeta('project.no_project') } };
     }
@@ -882,7 +900,8 @@ export const projectLogWriteTool: ToolDefinition = {
       return missingDepsError(this.name);
     }
 
-    const { session, project } = await loadSessionProject(ctx);
+    const { session, project, projectArchived } = await loadSessionProject(ctx);
+    if (projectArchived) return projectArchivedToolResult();
     if (!project) {
       return { content: NO_PROJECT_LOG_ERROR, isError: true };
     }
@@ -961,7 +980,8 @@ export const projectLogUpdateTool: ToolDefinition = {
       return missingDepsError(this.name);
     }
 
-    const { session, project } = await loadSessionProject(ctx);
+    const { session, project, projectArchived } = await loadSessionProject(ctx);
+    if (projectArchived) return projectArchivedToolResult();
     if (!project) {
       return { content: NO_PROJECT_LOG_ERROR, isError: true };
     }
@@ -1035,7 +1055,8 @@ export const projectLogDeleteTool: ToolDefinition = {
       return missingDepsError(this.name);
     }
 
-    const { session, project } = await loadSessionProject(ctx);
+    const { session, project, projectArchived } = await loadSessionProject(ctx);
+    if (projectArchived) return projectArchivedToolResult();
     if (!project) {
       return { content: NO_PROJECT_LOG_ERROR, isError: true };
     }
@@ -1089,7 +1110,8 @@ export const projectLogReadTool: ToolDefinition = {
       return missingDepsError(this.name);
     }
 
-    const { project } = await loadSessionProject(ctx);
+    const { project, projectArchived } = await loadSessionProject(ctx);
+    if (projectArchived) return projectArchivedToolResult();
     if (!project) {
       return { content: NO_PROJECT_LOG_ERROR, isError: true };
     }
@@ -1127,7 +1149,8 @@ export const projectInvariantsReadTool: ToolDefinition = {
       return missingDepsError(this.name);
     }
 
-    const { project } = await loadSessionProject(ctx);
+    const { project, projectArchived } = await loadSessionProject(ctx);
+    if (projectArchived) return projectArchivedToolResult();
     if (!project) {
       return { content: NO_PROJECT_INVARIANTS_ERROR, isError: true };
     }
@@ -1174,7 +1197,8 @@ export const projectInvariantsWriteTool: ToolDefinition = {
       return missingDepsError(this.name);
     }
 
-    const { session, project } = await loadSessionProject(ctx);
+    const { session, project, projectArchived } = await loadSessionProject(ctx);
+    if (projectArchived) return projectArchivedToolResult();
     if (!project) {
       return { content: NO_PROJECT_INVARIANTS_ERROR, isError: true };
     }

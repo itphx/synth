@@ -82,3 +82,5 @@ export { MemoryWorktreeRepository } from './worktrees.js';
 export { MemoryPendingApprovalRepository } from './pending-approvals.js';
 // PROP-141 (Часть B): реестр таймеров/будильников и история их срабатываний.
 export { MemoryTimerRepository, MemoryTimerFiringRepository } from './timers.js';
+// PROP-154 (Ф2): per-user настройки UI (закреплённые сессии/избранные проекты/сортировка дерева).
+export { MemoryUserSettingsRepository } from './user-settings.js';

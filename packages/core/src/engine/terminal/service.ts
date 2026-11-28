@@ -539,6 +539,20 @@ export class TerminalService {
   }
 
   /**
+   * PROP-154 (Ф1): число **живых** терминалов, привязанных к сессии
+   * (`record.sessionId`). Preflight архивации: живой терминал блокирует перенос
+   * в архив. Терминалы, закрытые/отвязанные, в `_terminals` не держатся.
+   */
+  countLiveTerminalsForSession(sessionId: string): number {
+    if (!sessionId) return 0;
+    let count = 0;
+    for (const runtime of this._terminals.values()) {
+      if (runtime.record.sessionId === sessionId) count += 1;
+    }
+    return count;
+  }
+
+  /**
    * Журналировать ли ввод в терминал (`terminal.auditInput`).
    *
    * `false` — записи `terminal.input` в журнал исполнений не пишутся; аудит

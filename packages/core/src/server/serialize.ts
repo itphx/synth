@@ -489,6 +489,12 @@ export function serializeSession(session: Session, opts?: SerializeSessionOption
     processor_running: null,
     created_at: session.createdAt,
     updated_at: session.updatedAt,
+    /** PROP-154 (Ф1): момент архивации (NULL — не в архиве; списки «Архив» через `includeArchived`). */
+    archived_at: session.archivedAt ?? null,
+    /** PROP-154 (Ф3): отметка «сессия завершена» — зелёная галочка в дереве у всех. */
+    completed_at: session.completedAt ?? null,
+    /** PROP-154 (Ф3): кто поставил отметку (id; клиент резолвит «Вы»/имя для баннера). */
+    completed_by: session.completedBy ?? null,
   };
 }
 
@@ -645,6 +651,8 @@ export function serializeProjectSummary(project: Project) {
     })),
     created_at: project.createdAt,
     updated_at: project.updatedAt,
+    /** PROP-154 (Ф1): момент архивации проекта (NULL — не в архиве; «Архив проектов» через `includeArchived`). */
+    archived_at: project.archivedAt ?? null,
   };
 }
 

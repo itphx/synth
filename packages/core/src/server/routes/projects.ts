@@ -1,7 +1,10 @@
 import { Hono } from 'hono';
+import { createMiddleware } from 'hono/factory';
 import type { Context } from 'hono';
-import type { createMiddleware } from 'hono/factory';
 import type { Project, Session, WorkspaceOutsideRootPolicy, ProjectMcpSettings, ProjectSkillSettings } from '@itphx/synth-shared';
+import { ProjectArchivedError } from '@itphx/synth-shared';
+import { UserSettingsService } from '../../sessions/user-settings-service.js';
+import type { UserSettingsRepository } from '../../storage/ports/user-settings-repository.js';
 import {
   projectMcpUpdateSchema,
   projectMemoryUpdateSchema,
@@ -40,6 +43,8 @@ import type { McpChangedHook } from '../../events/mcp-events.js';
 // фабрики проектов к портам секретов/реестра (тип-онли импорт).
 import type { McpSecretGuard as McpSecretGuardLike } from '../mcp-secret-guard.js';
 import { isWorktreeError, worktreeErrorHttpStatus } from '../../engine/worktree/errors.js';
+import type { ArchiveBlocker } from '../../sessions/archive-preflight.js';
+import { accessKindOf } from '../session-access-guard.js';
 import { worktreeCreateSchema, worktreePruneSchema } from '@itphx/synth-shared';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
@@ -55,12 +60,21 @@ export interface ProjectRouteMessages {
   nameRequired: (c: Context) => string;
   notFound: (c: Context) => string;
   forbidden: (c: Context) => string;
+  /** PROP-154 (Ф1): 409 `PROJECT_ARCHIVED` — write в архивный проект вне whitelist (перенос). */
+  archived?: (c: Context) => string;
+  /** PROP-154 (Ф1): 409 `ARCHIVE_BLOCKED` — preflight нашёл живые привязки (перечень в `details`). */
+  archiveBlocked?: (c: Context, reasons: string[]) => string;
 }
 
 const DEFAULT_MESSAGES: ProjectRouteMessages = {
   nameRequired: () => 'Имя обязательно',
   notFound: () => 'Проект не найден',
   forbidden: () => 'Доступ запрещён',
+  /** PROP-154 (Ф1): 409 — write в архивный проект (перенос остаётся доступным). */
+  archived: () => 'Проект в архиве — изменения запрещены',
+  /** PROP-154 (Ф1): 409 — preflight архивации нашёл живые привязки (перечень в `details.reasons`). */
+  archiveBlocked: (_c: Context, reasons: string[]) =>
+    `Архивация заблокирована: ${reasons.join('; ')}`,
 };
 
 /** Источник сессий проекта для `/stats` (структурно совместим с core/backend SessionManager). */
@@ -126,6 +140,14 @@ export interface ProjectRoutesOptions {
    * `undefined`/`false` — прежнее поведение (проекты пользователя).
    */
   resolveElevated?: (c: Context) => boolean | Promise<boolean>;
+  /** PROP-154 (Ф1): preflight архивации проекта — агрегация по сессиям проекта (таймеры/расписания/процессы/терминалы). Пустой массив — можно архивировать. */
+  archivePreflightProject?: (projectId: string) => Promise<ArchiveBlocker[]>;
+  /** PROP-154 (Ф2): per-user стор для `POST /:id/favorite` (toggle «Избранного»). */
+  userSettings?: UserSettingsRepository;
+  /** Шина для `user_settings.updated` в личный канал (не задан — без события). */
+  userSettingsEventBus?: { publish(channel: string, event: string, payload: unknown): void };
+  /** PROP-154 (Ф1): отключить привязки проекта при архивации (расписания/будильники/таймеры; не удалять — флаг). */
+  disableProjectBindings?: (projectId: string) => Promise<{ timers: number; schedules: number }>;
   /**
    * PROP-133 §1/§6: группы принципала — для фильтрации списка проектов
    * (гранты по группам, Ф2).
@@ -463,6 +485,19 @@ export function createProjectRoutes(
   opts: ProjectRoutesOptions = {},
 ): Hono {
   const app = new Hono();
+  // PROP-154 (Ф1): шов хранения бросает `ProjectArchivedError` на мутации
+  // архивного проекта (тулы/контуры вне HTTP-guard'а) — маппим в 409 здесь
+  // (guard на `/:id` отдаёт 409 до хендлера; это — второй путь).
+  app.onError((err, c) => {
+    if (err instanceof ProjectArchivedError) {
+      return c.json(
+        { error: { code: 'PROJECT_ARCHIVED', message: messages.archived?.(c) ?? 'Проект в архиве — изменения запрещены' } },
+        409,
+      );
+    }
+    // Hono-дефолт: пробрасываем как 500 (не глушим неизвестные ошибки).
+    return c.json({ error: { code: 'INTERNAL_ERROR', message: 'Внутренняя ошибка сервера' } }, 500);
+  });
   const resolveClient = (): RemoteBackendClient | undefined => getRemoteClient?.() ?? undefined;
   const workspaceRoot = (): string | undefined => opts.getWorkspacesRoot?.() || undefined;
   const outsideRootPolicy = (): WorkspaceOutsideRootPolicy => opts.getOutsideRootPolicy?.() ?? 'confirm';
@@ -489,6 +524,38 @@ export function createProjectRoutes(
     c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
   const jsonNotFound = (c: Context) =>
     c.json({ error: { code: 'NOT_FOUND', message: messages.notFound(c) } }, 404);
+
+  /**
+   * PROP-154 (Ф1): архив проекта — read-only. Prefix-guard на `/:id` и `/:id/*`
+   * (регистрируется ДО маршрутов — покрывает и будущие). Whitelist: перенос
+   * проекта (`/:id/transfer`) остаётся доступным из архива. Чтение архивных —
+   * по праву чтения (список «Архив проектов» через `includeArchived`).
+   * `load`-промах не 404 здесь: 404/403 отдаёт хендлер/права (не плодим
+   * расхождение «есть проект / нет проекта» между guard'ом и рутом).
+   */
+  const archivedWriteAllowed = (c: Context): boolean => /\/(transfer|archive|unarchive)\/?$/.test(c.req.path);
+  const projectArchivedGuard = createMiddleware(async (c, next) => {
+    const id = c.req.param('id');
+    if (!id) {
+      await next();
+      return;
+    }
+    const project = await store.load(id);
+    if (!project || !project.archivedAt) {
+      await next();
+      return;
+    }
+    if (accessKindOf(c.req.method) === 'write' && !archivedWriteAllowed(c)) {
+      return c.json(
+        { error: { code: 'PROJECT_ARCHIVED', message: messages.archived?.(c) ?? 'Проект в архиве — изменения запрещены' } },
+        409,
+      );
+    }
+    await next();
+  });
+  // ДО маршрутов: `app.use` здесь (после определения) — маршруты ниже.
+  app.use('/:id', projectArchivedGuard);
+  app.use('/:id/*', projectArchivedGuard);
 
   /**
    * PROP-133 §3.1: аудит изменения состояния доступа (best-effort).
@@ -1216,6 +1283,77 @@ export function createProjectRoutes(
     // на сессии проекта пересчитываются).
     await opts.onProjectChanged?.(updated.id, 'access');
     return c.json(serializeProject(updated));
+  });
+
+  // POST /api/v2/projects/:id/archive — PROP-154 (Ф1): архив (read-only). Владелец/ADMIN/LEAD.
+  app.post('/:id/archive', auth.requireAuth, async (c) => {
+    const id = c.req.param('id');
+    const project = await store.load(id);
+    if (!project) return jsonNotFound(c);
+    const uid = await currentUserId(c);
+    const elevated = (await opts.resolveElevated?.(c)) ?? false;
+    if (!canManage(c, project, uid) && !elevated) return jsonForbidden(c);
+    if (project.archivedAt) return c.json(serializeProjectSummary(project), 200);
+    const body = (await c.req.json().catch(() => ({}))) as { force?: boolean };
+    if (!body.force) {
+      const blockers = await opts.archivePreflightProject?.(id) ?? [];
+      if (blockers.length > 0) {
+        return c.json(
+          {
+            error: {
+              code: 'ARCHIVE_BLOCKED',
+              message: messages.archiveBlocked?.(c, blockers.map((b) => b.reason)) ?? `Архивация заблокирована: ${blockers.map((b) => b.reason).join('; ')}`,
+              details: { reasons: blockers.map((b) => b.reason), blockers },
+            },
+          },
+          409,
+        );
+      }
+    }
+    // Отключить привязки проекта (решение владельца: не удалять — флаг).
+    await opts.disableProjectBindings?.(id);
+    project.archivedAt = nowISO();
+    project.updatedAt = nowISO();
+    await store.save(project);
+    // Инвариант 27: мутация видна другому клиенту — `project.updated` в каналы сессий проекта.
+    await opts.onProjectChanged?.(project.id, 'updated');
+    return c.json(serializeProjectSummary(project), 200);
+  });
+
+  // POST /api/v2/projects/:id/unarchive — PROP-154 (Ф1): выход из архива (без preflight).
+  // Привязки/терминалы/процессы НЕ восстанавливаются (решение владельца).
+  app.post('/:id/unarchive', auth.requireAuth, async (c) => {
+    const id = c.req.param('id');
+    const project = await store.load(id);
+    if (!project) return jsonNotFound(c);
+    const uid = await currentUserId(c);
+    const elevated = (await opts.resolveElevated?.(c)) ?? false;
+    if (!canManage(c, project, uid) && !elevated) return jsonForbidden(c);
+    if (!project.archivedAt) return c.json(serializeProjectSummary(project), 200);
+    project.archivedAt = undefined;
+    project.updatedAt = nowISO();
+    await store.save(project);
+    await opts.onProjectChanged?.(project.id, 'updated');
+    return c.json(serializeProjectSummary(project), 200);
+  });
+
+  // POST /api/v2/projects/:id/favorite — PROP-154 (Ф2): toggle «Избранного» у текущего пользователя.
+  app.post('/:id/favorite', auth.requireAuth, async (c) => {
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Невалидное тело favorite-запроса' } }, 400);
+    }
+    if (typeof body !== 'object' || body === null || Array.isArray(body) || typeof (body as Record<string, unknown>).favorite !== 'boolean') {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Невалидное тело favorite-запроса' } }, 400);
+    }
+    const uid = await currentUserId(c);
+    if (!uid) return jsonForbidden(c);
+    if (!opts.userSettings) return c.json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'Per-user настройки недоступны' } }, 503);
+    const service = new UserSettingsService({ userSettings: opts.userSettings, publishUserEvent: (u, ev, payload) => opts.userSettingsEventBus?.publish(u, ev, payload) });
+    const settings = await service.toggleFavoriteProject(uid, c.req.param('id'), (body as Record<string, unknown>).favorite as boolean);
+    return c.json({ settings }, 200);
   });
 
   app.delete('/:id', auth.requireAuth, async (c) => {

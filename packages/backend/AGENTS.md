@@ -277,6 +277,7 @@ Runbook и каталог метрик — `docs/OBSERVABILITY.md`; конфиг
 | Транспорт EventHub + TransportClient | ADR-024 |
 | LLM Gateway | ADR-036 |
 | Гибрид | ADR-042, `docs/HYBRID.md` |
+| PROP-154 (Ф1/Ф2) | обёртки пробрасывают в core-фабрики `archivePreflight`/`userSettings` (sessions), `archivePreflightProject`/`disableProjectBindings`/`userSettings`/`getCurrentUserId`/`userSettingsEventBus` (projects), guard `allowArchivedWrite` (форк/archive/unarchive + PATCH-ресурс для переноса), `messages.archived` (409 `SESSION_ARCHIVED`/`PROJECT_ARCHIVED`), `deps.userSettings`/`deps.archivePreflight`/`deps.archiveProjectPreflight`/`deps.disableProjectBindings` (`app/deps.ts`) |
 
 ## Удалённый MCP для гибрида (ADR-125)
 

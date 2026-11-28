@@ -184,6 +184,13 @@ export interface Project {
   /** PROP-135 Ф6a: профиль исполнения проекта и потолок разрешённых профилей. */
   executor?: ProjectExecutorSettings;
   statusMessages: StatusMessage[];
+  /**
+   * PROP-154 (Ф1): момент архивации проекта (server-managed, как
+   * `Session.archivedAt` ADR-089). Заданный — проект в архиве: read-only
+   * (guard на фабрике, whitelist — перенос проекта), в списках по умолчанию
+   * скрыт (`includeArchived`), секция «Архив проектов» в дереве.
+   */
+  archivedAt?: string;
   /** Kanban-план проекта (ADR-039). Владеет проектом, а не сессией. */
   plan?: ProjectPlan;
   /** Лог работ проекта (ведётся моделью через project_log_write). */
@@ -312,4 +319,19 @@ export interface ProjectPlan {
   updatedAt: string;
   columns: PlanColumn[];
   items: PlanItem[];
+}
+
+/**
+ * PROP-154 (Ф1): попытка мутации архивного проекта (read-only).
+ *
+ * Единый класс для всех реализаций `ProjectRepository` (file/PG/memory):
+ * `mutate` бросает его до вызова мутатора (шов хранения — защита путей вне
+ * HTTP-guard'а: тулы, будущие контуры). HTTP-фабрика маппит в 409
+ * `PROJECT_ARCHIVED`. Не путать с `SESSION_ARCHIVED` (свой guard у сессий).
+ */
+export class ProjectArchivedError extends Error {
+  constructor(readonly projectId: string) {
+    super(`Project ${projectId} is archived — changes are forbidden`);
+    this.name = 'ProjectArchivedError';
+  }
 }

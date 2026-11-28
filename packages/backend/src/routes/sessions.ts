@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import type { AuthKit } from '../auth/middleware.js';
 import type { SessionManager } from '@itphx/synth-core';
 import type { EventBus } from '@itphx/synth-core';
@@ -53,7 +53,7 @@ import type { AttachmentsConfig, StickyNotesLimits } from '@itphx/synth-shared';
 // Этап 1 roadmap 0.13 (блок 3): сервис «вопрос пользователю» (`ask_user`).
 import type { QuestionService } from '@itphx/synth-core';
 // PROP-141 (Часть D): сервис переноса сессии между проектами (единый шов).
-import type { SessionMoveService } from '@itphx/synth-core';
+import type { ArchiveBlocker, SessionMoveService, UserSettingsRepository } from '@itphx/synth-core';
 // ADR-114: сервис worktree — привязка сессии к worktree.
 import type { WorktreeService } from '@itphx/synth-core';
 // ADR-111/ADR-113: реестр фоновых прогонов — «Стоп» останавливает и детей
@@ -241,6 +241,10 @@ export function createSessionRoutes(
    * между проектами недоступен (`PATCH { project_id }` → 500).
    */
   moveService?: SessionMoveService,
+  /** PROP-154 (Ф1): preflight архивации сессии (таймеры/расписания/процессы/терминалы). */
+  archivePreflight?: (sessionId: string) => Promise<ArchiveBlocker[]>,
+  /** PROP-154 (Ф2): per-user стор (pin сессии — POST /sessions/:id/pin). */
+  userSettings?: UserSettingsRepository,
   /**
    * Журнал security-аудита (`scope:'permission'`): снятие allow-правила сессии
    * в core-фабрике (`PATCH /:id { settings.permission }`) пишет `revoke`.
@@ -364,6 +368,7 @@ export function createSessionRoutes(
     messages: {
       sessionNotFound: (c) => t('errors.notFound.session', undefined, c),
       forbidden: (c) => t('auth.forbidden', undefined, c),
+      archived: (c: Context) => t('errors.archived.session', undefined, c),
     },
     // `/import` и `/import-batch` — статические сегменты (не id сессии).
     skipForId: (id) => id === 'import' || id === 'import-batch',
@@ -371,6 +376,11 @@ export function createSessionRoutes(
     // неё — чтение сессии (человек, открывший чат, отмечает; в т.ч. VIEWER
     // проекта): guard иначе дал бы write по HTTP-методу и 403 у читателя.
     forceReadAccess: (path) => /\/view\/?$/.test(path),
+    // PROP-154 (Ф1): whitelist write в архивную сессию — форк/разархивация + PATCH на сам
+    // ресурс (перенос `PATCH /:id { project_id }`, в т.ч. `null`); PATCH на под-ресурс
+    // архивной (`/:id/view`, ≥5 непустых сегментов) — НЕ whitelist: 409 от guard'а.
+    allowArchivedWrite: (path, method) =>
+      /\/fork\/?$/.test(path) || /\/(archive|unarchive)\/?$/.test(path) || (method === 'PATCH' && !/\/[^/]+\/[^/]+\/[^/]+\/[^/]+\/[^/]+$/.test(path)),
   });
 
   /**
@@ -1064,6 +1074,10 @@ export function createSessionRoutes(
         return resolveVisibleProjectIds(projectStore, { userId, ...(groups ? { groups } : {}) });
       },
       resolveAuthor: async (c) => (await kit.getCurrentUser(c))!.username,
+      // PROP-154 (Ф1): preflight архивации сессии → core-фабрика.
+      ...(archivePreflight ? { archivePreflight } : {}),
+      // PROP-154 (Ф2): per-user стор (pin) — из opts wrapper'а.
+      ...(userSettings ? { userSettings } : {}),
       // ADR-153 §4: роли принципала для `canUseSecret(purpose:'prompt-ref')` —
       // из IdP запроса (в standalone локальный владелец = ADMIN, инвариант 19).
       resolveSecretRoles: (c) => {

@@ -108,6 +108,9 @@ import { buildBlobRefPorts } from './ports/blob-refs.js';
 // PROP-145 (шаг 1b): единый слой секретов (vault) — SQL-порт поверх таблицы
 // `vault_secrets` (миграция 041), шифрование — core-хелперами (ленивый `import()`).
 import { buildVaultSecretPorts } from './ports/vault-secrets.js';
+// PROP-154 (Ф2): per-user настройки UI — SQL-порт поверх таблицы `user_settings`
+// (миграция 049); маппинг строки → `UserSettingsRecord` здесь же.
+import { buildUserSettingsPorts } from './ports/user-settings.js';
 import { buildPluginLockPorts } from './ports/plugin-lock.js';
 import { buildPrincipalPorts } from './ports/principals.js';
 import { buildSessionPorts } from './ports/sessions.js';
@@ -305,5 +308,9 @@ export function buildPostgresStorageContext(opts: BuildPostgresContextOptions): 
     // получить plaintext (подстановка в транспорт). Тот же экземпляр получил
     // `sshKeys` (PROP-145, фаза 5a) — см. `vaultPorts` выше.
     ...vaultPorts,
+    // PROP-154 (Ф2): per-user настройки UI (`user_settings`, миграция 049) —
+    // закреплённые сессии/избранные проекты/сортировка дерева; запись —
+    // только владелец (рут проверяет `resolveUserId`).
+    ...buildUserSettingsPorts(deps),
   };
 }

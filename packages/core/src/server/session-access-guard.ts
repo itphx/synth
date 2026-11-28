@@ -3,6 +3,12 @@
 // `app.use('/:id/*', …)`) до регистрации маршрутов, поэтому покрывает все
 // `:id`-маршруты (включая будущие). Один факт нарушения доступа → один код (403),
 // отсутствие сессии → 404; смешения 403/404 для «чужой/недоступна» нет.
+//
+// PROP-154 (Ф1): тот же guard — точка read-only для архивных сессий: write-метод
+// на архивной сессии → 409 `SESSION_ARCHIVED` (кроме whitelist-путей: форк,
+// разархивация; PATCH переносится — тело различает перенос, проверка в хендлере
+// `PATCH /:id`). Чтение архивных — по праву чтения (списки «Архив» через
+// `includeArchived`). Одна точка, не размазано по хендлерам (инвариант 16).
 import { createMiddleware } from 'hono/factory';
 import type { Context } from 'hono';
 import type { Session } from '@itphx/synth-shared';
@@ -15,6 +21,8 @@ type Middleware = ReturnType<typeof createMiddleware>;
 export interface SessionAccessMessages {
   sessionNotFound: (c: Context) => string;
   forbidden: (c: Context) => string;
+  /** PROP-154 (Ф1): 409 `SESSION_ARCHIVED` — write в архивную сессию вне whitelist. */
+  archived?: (c: Context) => string;
 }
 
 /**
@@ -87,7 +95,7 @@ export function createSessionAccessPredicate(
 export interface SessionAccessGuardOptions {
   /** Имя path-параметра с id сессии (`id` в sessions, `sessionId` в messages/queue). */
   param?: string;
-  /** Загрузка сессии по id (обычно `sessionManager.getSession`). */
+  /** Загрузка сессии по id (обычно `sessionManager.getSessionMeta`). */
   resolveSession: (id: string) => Promise<Session | null>;
   /** Итоговое правило доступа (см. `createSessionAccessPredicate`). */
   isAllowed: SessionAccessPredicate;
@@ -109,13 +117,23 @@ export interface SessionAccessGuardOptions {
    * инвариант «любой клиент снимает цвет у всех» требует отметки от читателя.
    */
   forceReadAccess?: (path: string) => boolean;
+  /**
+   * PROP-154 (Ф1): пути (полный `c.req.path`) + метод, на которых write в
+   * архивную сессию **разрешён** (форк — ребёнок активный, не архивный;
+   * разархивация — снятие самой метки). PATCH `/:id` в whitelist НЕ входит:
+   * перенос (тело `projectId`) различается в хендлере — там же и проверка
+   * «архивная → только перенос» (единственное исключение из «одной точки»,
+   * тело в guard'е не читается).
+   */
+  allowArchivedWrite?: (path: string, method: string) => boolean;
 }
 
 /**
  * Prefix-guard доступа к сессии по path-параметру. Регистрируется ДО маршрутов и
  * вешается вместе с `requireAuth` (`app.use('/:id', auth.requireAuth, guard)`) —
  * иначе guard выполнился бы раньше аутентификации и `resolveUserId` не имел бы
- * пользователя. Возвращает 404 (нет сессии) или 403 (нет доступа) единообразно.
+ * пользователя. Возвращает 404 (нет сессии), 409 (архивная, write вне whitelist)
+ * или 403 (нет доступа) единообразно.
  */
 export function createSessionAccessGuard(opts: SessionAccessGuardOptions): Middleware {
   const param = opts.param ?? 'id';
@@ -129,8 +147,17 @@ export function createSessionAccessGuard(opts: SessionAccessGuardOptions): Middl
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: opts.messages.sessionNotFound(c) } }, 404);
     }
+    // PROP-154 (Ф1): read-only для архивных. Чтение — всем с правом чтения.
+    const method = c.req.method;
+    const archived = !!session.archivedAt;
+    if (archived && accessKindOf(method) === 'write' && !(opts.allowArchivedWrite?.(c.req.path, method))) {
+      return c.json(
+        { error: { code: 'SESSION_ARCHIVED', message: opts.messages.archived?.(c) ?? 'Сессия в архиве — изменения запрещены' } },
+        409,
+      );
+    }
     const userId = await opts.resolveUserId(c);
-    const access = opts.forceReadAccess?.(c.req.path) ? 'read' : accessKindOf(c.req.method);
+    const access = opts.forceReadAccess?.(c.req.path) ? 'read' : accessKindOf(method);
     if (await opts.isAllowed(session, c, userId, access)) {
       await next();
       return;

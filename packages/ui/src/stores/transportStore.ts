@@ -1,7 +1,8 @@
 import { create } from 'zustand'
 import { TransportClient, type WSEvent, type TransportKind } from '@/lib/api/transport'
 import { useChatStore, withServerTime } from './chatStore'
-import { useSessionsStore } from './sessionsStore'
+import { useSessionsStore, withStableMeta, withViewedTurnKey, withPendingApprovals } from './sessionsStore'
+import { useUserSettingsStore } from './userSettingsStore'
 import { useProjectsStore } from './projectsStore'
 import { useGitStore } from './gitStore'
 import { useFilesStore } from './filesStore'
@@ -3897,7 +3898,9 @@ export function createDispatcher(): EventDispatcher {
         const patch = payload as Record<string, unknown>
         useSessionsStore.setState((s) => ({
           sessions: s.sessions.map((sess) =>
-            sess.id === sid ? { ...sess, ...patch } : sess,
+            sess.id === sid
+              ? withStableMeta(sess, withViewedTurnKey(sess, withPendingApprovals(sess, { ...sess, ...patch } as SessionData)))
+              : sess,
           ),
         }))
         if (patch.summarization_pending === false) {
@@ -4150,6 +4153,15 @@ export function createDispatcher(): EventDispatcher {
         useSessionsStore.setState((s) => ({
           sessions: s.sessions.filter((sess) => sess.project_id !== projectId),
         }))
+        break
+      }
+
+      // PROP-154 (Ф2): per-user настройки UI изменились (личный канал пользователя).
+      // Списки «Избранного» и режим сортировки дерева обновляются у всех клиентов
+      // этого пользователя; событие приходит после PUT /user-settings и после
+      // toggle на другом клиенте. Транспорта нет — store перечитывает после toggle.
+      case 'user_settings.updated': {
+        useUserSettingsStore.getState().applyEvent(payload)
         break
       }
 

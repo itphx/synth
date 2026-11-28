@@ -654,6 +654,19 @@ export interface Session {
   expiresAt?: string;
   /** ADR-089: ISO-8601 — время архивации сессии (server-managed). */
   archivedAt?: string;
+  /**
+   * PROP-154 (Ф3): момент отметки «сессия завершена» (server-managed, рут
+   * `POST /sessions/:id/complete`). Видна всем (DTO `completed_at`), в дереве —
+   * зелёная галочка. Снимается руками (тот же рут) и автоматически при
+   * появлении не-`completed` пункта ToDo (шов записи списка todo).
+   */
+  completedAt?: string;
+  /**
+   * PROP-154 (Ф3): id пользователя, поставившего отметку «завершена»
+   * (для баннера «Сессию отметил завершённой <имя>/Вы»). `undefined` — отметки
+   * нет (legacy). Аддитивное поле.
+   */
+  completedBy?: string;
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;

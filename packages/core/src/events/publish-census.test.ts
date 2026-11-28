@@ -606,12 +606,84 @@ const OUT_OF_SCOPE_WRITE_PATHS: readonly SkippedWritePath[] = [
   { file: 'server/routes/projects.ts', key: 'createProjectRoutes POST /:id/worktrees', why: 'контур `worktree.updated` (ADR-114)' },
   { file: 'server/routes/projects.ts', key: 'createProjectRoutes POST /:id/worktrees/prune', why: 'контур `worktree.updated` (ADR-114)' },
   { file: 'server/routes/projects.ts', key: 'createProjectRoutes DELETE /:id/worktrees/:wid', why: 'контур `worktree.updated` (ADR-114)' },
+  // PROP-154 (Ф1): архив/снятие архива проекта — мутация проекта → `project.updated`
+  // (публикация хуком фабрики onProjectChanged после save).
+  { file: 'server/routes/projects.ts', key: 'createProjectRoutes POST /:id/archive', why: 'контур `project.updated` (архивация; публикация хуком onProjectChanged после записи)' },
+  { file: 'server/routes/projects.ts', key: 'createProjectRoutes POST /:id/unarchive', why: 'контур `project.updated` (снятие архива; публикация хуком onProjectChanged после записи)' },
+  // PROP-154 (Ф2): toggle «Избранного» — личный канал `user_settings.updated`
+  // (per-user; не контур project/session и не реестр инстанса).
+  { file: 'server/routes/projects.ts', key: 'createProjectRoutes POST /:id/favorite', why: 'личный канал `user_settings.updated` (per-user toggle «Избранного»; не контур project/session)' },
 
   // Пайплайны: прогоны — своё семейство событий (`pipeline.run.*`,
   // инстансный канал), авторство пайплайна не меняется.
   { file: 'server/routes/pipeline-project-routes.ts', key: 'createPipelineProjectRoutes POST /projects/:id/pipelines/:pid/runs', why: 'прогон → `pipeline.run.*`, не авторство' },
   { file: 'server/routes/pipeline-project-routes.ts', key: 'createPipelineProjectRoutes POST /pipeline-runs/:runId/resume', why: 'прогон → `pipeline.run.*`, не авторство' },
   { file: 'server/routes/pipeline-project-routes.ts', key: 'createPipelineProjectRoutes POST /pipeline-runs/:runId/cancel', why: 'прогон → `pipeline.run.*`, не авторство' },
+
+  // ── Сессии: мутации контура `session.updated` (канал сессии; не реестр инстанса) ──
+  // PROP-154 (Ф1/Ф3): архив/снятие архива и отметка «завершена» публикуют
+  // `session.updated` (сводка) после успешной записи; остальные мутации сессии —
+  // свои события (`session.created`/`renamed`/`moved`/`deleted`/`fork.created`,
+  // `message.*`, `context.*`, `permission.*`, `session.reference.*`).
+  // `POST /:id/pin` — личный канал `user_settings.updated` (per-user закреп),
+  // не контур session.updated; секции user-settings в переписи нет.
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /', why: 'контур `session.updated` (создание сессии; сводка после записи)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes PATCH /:id', why: 'контур `session.updated` (правка метаданных сессии)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes DELETE /:id', why: 'контур `session.deleted` (удаление; не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes PATCH /:id/optimization', why: 'настройки оптимизации сессии (не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/optimization/check', why: 'контур `session.updated` (проверка оптимизации меняет метаданные)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/optimization/cancel-summarization', why: 'контур `session.updated` (отмена суммаризации меняет метаданные)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes PUT /:id/mcp', why: 'проектный MCP-скоуп сессии (состав скоупа; не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/notes', why: 'контур `context.sticky_note_added` (заметка; не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes PATCH /:id/notes/:noteId', why: 'контур `context.sticky_note_updated` (заметка; не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes DELETE /:id/notes/:noteId', why: 'контур `context.sticky_note_deleted` (заметка; не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/prompt', why: 'ход сессии (`message.added`/`steer.dropped`; не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/clear', why: 'контур `session.messages.cleared` (очистка истории; не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/abort', why: 'прерывание хода (без мутации реестра; не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/view', why: 'отметка просмотра (без мутации реестра; не реестр инстанса)' },
+  // PROP-154 (Ф1/Ф3): архив/снятие архива и отметка «завершена» публикуют
+  // `session.updated` (сводка) после успешной записи. Сканер переписи видит
+  // регистрации блока 4779–5530 с тех пор, как stripComments обходит строковые
+  // литералы посимвольно: несбалансированный `/*` внутри литерала `sessions.ts`
+  // больше не глотает блок до ближайшего `*/` (перепись проходила вакуумно).
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/permissions/:approvalId', why: 'ответ на разрешение: контур `permission.replied`/`permission.hold` (не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/background', why: 'detach прогона в фон (без публикации в хендлере; не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/resume-subagent', why: 'возобновление саб-агента (без публикации в хендлере; не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/recovery/retry', why: 'повтор recovery-хода (без публикации в хендлере; не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/summarize', why: 'суммаризация хода (без публикации в хендлере; не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/context/compact', why: 'сжатие контекста (без публикации в хендлере; не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/fork', why: 'контур `session.fork.created` (форк сессии; не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/archive', why: 'контур `session.updated` (архивация; публикация в хендлере после записи)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/unarchive', why: 'контур `session.updated` (снятие архива; публикация в хендлере после записи)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/complete', why: 'контур `session.updated` (отметка «завершена»; публикация в хендлере после записи)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/pin', why: 'личный канал `user_settings.updated` (per-user закреп сессии; не контур session.updated и не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/references', why: 'контур `session.reference.added` (ссылка; не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes DELETE /:id/references/:refSid', why: 'контур `session.reference.removed` (ссылка; не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/messages/merge', why: 'контур `session.messages.merged` (слияние истории; не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/questions/:qid/answer', why: 'ответ на вопрос хода (`message.added`; не реестр инстанса)' },
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/questions/:qid/cancel', why: 'отмена вопроса хода (без мутации реестра; не реестр инстанса)' },
+
+  // ── ToDo тулы: мутации контура `session.updated` (публикация в колбэке сервиса) ──
+  // PROP-154 (Ф3): авто-снятие отметки «завершена» — шов `engine/todo/service.ts`
+  // зовёт хук onCompletedCleared; сама публикация `session.updated` живёт в
+  // колбэке `todoServiceWithHook` здесь (тулы агента) и в `server/routes/session-todos.ts` (HTTP-контур).
+  { file: 'engine/tools/todo.ts', key: 'tool todo_write', why: 'контур `session.updated` (мутация ToDo; публикация в колбэке onCompletedCleared)' },
+  { file: 'engine/tools/todo.ts', key: 'tool todo_list', why: 'только чтение' },
+  { file: 'engine/tools/todo.ts', key: 'tool todo_add', why: 'контур `session.updated` (мутация ToDo; публикация в колбэке onCompletedCleared)' },
+  { file: 'engine/tools/todo.ts', key: 'tool todo_update', why: 'контур `session.updated` (мутация ToDo; публикация в колбэке onCompletedCleared)' },
+  { file: 'engine/tools/todo.ts', key: 'tool todo_delete', why: 'контур `session.updated` (мутация ToDo; публикация в колбэке onCompletedCleared)' },
+  { file: 'engine/tools/todo.ts', key: 'tool todo_reorder', why: 'контур `session.updated` (мутация ToDo; публикация в колбэке onCompletedCleared)' },
+  { file: 'engine/tools/todo.ts', key: 'tool todo_clear', why: 'контур `session.updated` (очистка выполненных; публикация в колбэке onCompletedCleared)' },
+
+  // ── HTTP-контур ToDo: мутации контура `session.updated` (публикация в колбэке фабрики) ──
+  // PROP-154 (Ф3): `createSessionTodoRoutes` передаёт в TodoService колбэк
+  // onCompletedCleared, публикующий `session.updated` (дерево/плашка у всех
+  // клиентов); сами мутации публикуют `todos.updated` в канал сессии.
+  { file: 'server/routes/session-todos.ts', key: 'createSessionTodoRoutes POST /:id/todos', why: 'контур `session.updated` (HTTP-мутация ToDo; публикация в колбэке onCompletedCleared)' },
+  { file: 'server/routes/session-todos.ts', key: 'createSessionTodoRoutes PATCH /:id/todos/:todoId', why: 'контур `session.updated` (HTTP-мутация ToDo; публикация в колбэке onCompletedCleared)' },
+  { file: 'server/routes/session-todos.ts', key: 'createSessionTodoRoutes DELETE /:id/todos/:todoId', why: 'контур `session.updated` (HTTP-мутация ToDo; публикация в колбэке onCompletedCleared)' },
+  { file: 'server/routes/session-todos.ts', key: 'createSessionTodoRoutes PUT /:id/todos/order', why: 'контур `session.updated` (HTTP-мутация ToDo; публикация в колбэке onCompletedCleared)' },
+  { file: 'server/routes/session-todos.ts', key: 'createSessionTodoRoutes POST /:id/todos/clear', why: 'контур `session.updated` (очистка выполненных; публикация в колбэке onCompletedCleared)' },
 
   // Read-only пути, зарегистрированные ToolDefinition'ом (тул есть — записи нет).
   { file: 'engine/tools/instance-agents.ts', key: 'tool synth_agent_list', why: 'только чтение' },
@@ -650,11 +722,55 @@ const fileCache = new Map<string, string>();
  * Без этого шага закомментированная публикация проходила бы проверку: маркер
  * находится в тексте комментария, а не в теле обработчика — ровно та тихая
  * дыра, ради которой тест написан.
+ *
+ * Строковые литералы (одинарные/двойные/бэктик) обходятся посимвольно: "/*" и
+ * "//" внутри строки — не комментарий. Несбалансированный "/*" внутри литерала
+ * (например в server/routes/sessions.ts) раньше глотал блок до ближайшего "*\/"
+ * и прятал регистрации роутов от сканера — перепись проходила вакуумно.
+ * Обратный слэш внутри литерала не закрывает его (экранированная кавычка
+ * остаётся частью строки); переносы строк сохраняются, чтобы номера строк не
+ * съезжали. Вложенные "${" внутри template-literal не разбираются — тело
+ * литерала остаётся как есть (вариант нестрогий, но код не режет).
  */
 function stripComments(text: string): string {
-  return text
-    .replace(/\/\*[\s\S]*?\*\//g, (chunk) => chunk.replace(/[^\n]/g, ''))
-    .replace(/^[ \t]*\/\/.*$/gm, '');
+  const out: string[] = [];
+  const n = text.length;
+  let i = 0;
+  let state: 'code' | 'line' | 'block' | 'single' | 'double' | 'template' = 'code';
+  while (i < n) {
+    const ch = text[i]!;
+    const next = i + 1 < n ? text[i + 1]! : '';
+    switch (state) {
+      case 'code': {
+        if (ch === '/' && next === '/') { out.push('  '); i += 2; state = 'line'; continue; }
+        if (ch === '/' && next === '*') { out.push('  '); i += 2; state = 'block'; continue; }
+        if (ch === "'") { out.push(ch); i += 1; state = 'single'; continue; }
+        if (ch === '"') { out.push(ch); i += 1; state = 'double'; continue; }
+        if (ch === '`') { out.push(ch); i += 1; state = 'template'; continue; }
+        out.push(ch); i += 1; continue;
+      }
+      case 'line': {
+        if (ch === '\n') { out.push(ch); i += 1; state = 'code'; continue; }
+        out.push(' '); i += 1; continue;
+      }
+      case 'block': {
+        if (ch === '*' && next === '/') { out.push('  '); i += 2; state = 'code'; continue; }
+        if (ch === '\n') { out.push(ch); i += 1; continue; }
+        out.push(' '); i += 1; continue;
+      }
+      case 'single':
+      case 'double':
+      case 'template': {
+        out.push(ch);
+        if (ch === '\\') { if (i + 1 < n) out.push(text[i + 1]!); i += 2; continue; }
+        if ((state === 'single' && ch === "'") || (state === 'double' && ch === '"') || (state === 'template' && ch === '`')) {
+          state = 'code';
+        }
+        i += 1; continue;
+      }
+    }
+  }
+  return out.join('');
 }
 
 function readCore(rel: string): string {

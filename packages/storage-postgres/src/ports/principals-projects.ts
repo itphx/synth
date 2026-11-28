@@ -28,9 +28,11 @@ import {
   resolveProjectAccess,
 } from '@itphx/synth-shared';
 import type { ProjectViewer } from '@itphx/synth-shared';
+import { ProjectArchivedError } from '@itphx/synth-shared';
 import type { StorageContext } from '@itphx/synth-core';
 import type { PostgresConnection, PostgresExecutor } from '../pool.js';
 import { jsonbParam, requiredIso, type ProjectEntity } from './principals-shared.js';
+import { toIsoOrUndefined } from './sessions-mapping.js';
 
 type ProjectsPort = StorageContext['projects'];
 
@@ -56,6 +58,8 @@ type ProjectRow = {
   // PROP-133: состояние списка доступа (гранты группам, режим «всем»).
   group_members: Record<string, string> | null;
   everyone_role: string | null;
+  /** PROP-154 (Ф1): момент архивации проекта (NULL — не архивирован). */
+  archived_at: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
 };
@@ -109,6 +113,8 @@ function rowToProject(row: ProjectRow): ProjectEntity {
     log: (row.log ?? undefined) as ProjectEntity['log'],
     createdAt: requiredIso(row.created_at),
     updatedAt: requiredIso(row.updated_at),
+    /** PROP-154 (Ф1): момент архивации (NULL/legacy → undefined — не архивирован). */
+    archivedAt: row.archived_at ? toIsoOrUndefined(row.archived_at) : undefined,
   };
 }
 
@@ -122,11 +128,11 @@ async function writeProject(tx: PostgresExecutor, project: ProjectEntity): Promi
     `INSERT INTO projects (
        id, name, owner_id, description, current_task, invariants, icon, color,
        workspace, plan, log, status_messages, repos, mcp, skills, memory,
-       group_members, everyone_role, created_at, updated_at
+       group_members, everyone_role, archived_at, created_at, updated_at
      ) VALUES (
        $1, $2, $3, $4, $5, $6, $7, $8,
        $9, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb,
-       $17::jsonb, $18, $19, $20
+       $17::jsonb, $18, $19, $20, $21
      )
      ON CONFLICT (id) DO UPDATE SET
        name = EXCLUDED.name,
@@ -146,6 +152,7 @@ async function writeProject(tx: PostgresExecutor, project: ProjectEntity): Promi
        memory = EXCLUDED.memory,
        group_members = EXCLUDED.group_members,
        everyone_role = EXCLUDED.everyone_role,
+       archived_at = EXCLUDED.archived_at,
        updated_at = EXCLUDED.updated_at`,
     [
       project.id,
@@ -167,6 +174,8 @@ async function writeProject(tx: PostgresExecutor, project: ProjectEntity): Promi
       // PROP-133: состояние списка доступа (гранты группам, режим «всем»).
       jsonbParam(project.groupMembers ?? {}),
       project.everyoneRole ?? null,
+      // PROP-154 (Ф1): момент архивации (NULL — не архивирован).
+      project.archivedAt ?? null,
       project.createdAt,
       project.updatedAt,
     ],
@@ -217,6 +226,8 @@ export function createPrincipalProjectsPort(conn: PostgresConnection): ProjectsP
         );
         const row = rows[0];
         if (!row) return null;
+        // PROP-154 (Ф1): архивный проект — read-only (шов хранения).
+        if (row.archived_at !== null && row.archived_at !== undefined) throw new ProjectArchivedError(id);
         const project = rowToProject(row);
         mutator(project);
         await writeProject(tx, project);

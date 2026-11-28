@@ -193,6 +193,16 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   r('POST', '/api/v2/sessions/:id/context/compact', G_SESSION, [404], { body: {} }),
   r('POST', '/api/v2/sessions/:id/clear', G_SESSION, [404], { body: {} }),
   r('POST', '/api/v2/sessions/:id/abort', G_SESSION, [404], { body: {} }),
+  // PROP-154 (Ф1): архив сессии (read-only) — prefix-guard сессии (write-уровень
+  // по методу); чужой/несуществующий id → 404 (сессия не раскрывается).
+  r('POST', '/api/v2/sessions/:id/archive', G_SESSION, [404], { body: {} }),
+  // PROP-154 (Ф1): выход из архива — тот же prefix-guard.
+  r('POST', '/api/v2/sessions/:id/unarchive', G_SESSION, [404], { body: {} }),
+  // PROP-154 (Ф3): отметка «сессия завершена» — тот же prefix-guard.
+  r('POST', '/api/v2/sessions/:id/complete', G_SESSION, [404], { body: {} }),
+  // PROP-154 (Ф2): закреп сессии у текущего пользователя (per-user стор) —
+  // тот же prefix-guard (тело валидируется в обработчике, до него не доходит).
+  r('POST', '/api/v2/sessions/:id/pin', G_SESSION, [404], { body: {} }),
   // `POST /sessions/:id/view` — метка «просмотрено»: доступ — чтение сессии
   // (тот же скоуп, что GET /:id; guard принудительно `read` по пути).
   r('POST', '/api/v2/sessions/:id/view', G_SESSION, [404]),
@@ -267,6 +277,19 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   // (владелец или `ADMIN`; `LEAD`/участники — нет), но ресурс — проектный,
   // поэтому правило реестра — то же (`G_PROJECT`).
   r('POST', '/api/v2/projects/:id/transfer', G_PROJECT, [404], { body: { user_id: 'someone' } }),
+  // PROP-154 (Ф1): архив проекта (read-only) — правило проекта (write-уровень);
+  // несуществующий id → 404 (граница разрешает ресурс до проверки роли).
+  r('POST', '/api/v2/projects/:id/archive', G_PROJECT, [404], { body: {} }),
+  // PROP-154 (Ф1): выход проекта из архива — то же правило проекта.
+  r('POST', '/api/v2/projects/:id/unarchive', G_PROJECT, [404], { body: {} }),
+  // PROP-154 (Ф2): toggle «Избранного» проекта у текущего пользователя (per-user
+  // стор). Проверки существования/права проекта в обработчике НЕТ — до
+  // guard'а доходит только requireAuth; тело `{}` не проходит валидацию
+  // схемы (`favorite:boolean`) → 400 раньше проверки ресурса.
+  r('POST', '/api/v2/projects/:id/favorite', G_AUTH, [400], {
+    body: {},
+    note: 'per-user стор: requireAuth + валидация тела ({} → 400); проверки существования проекта/права в обработчике нет',
+  }),
   r('PATCH', '/api/v2/projects/:id/log/:entryId', G_PROJECT, [404], { body: { text: 'entry' } }),
   r('PATCH', '/api/v2/projects/:id/plan/items/:itemId', G_PROJECT, [404], { body: { title: 'x' } }),
   r('PATCH', '/api/v2/projects/:id/plan/items/:itemId/move', G_PROJECT, [404], { body: { columnId: 'c' } }),

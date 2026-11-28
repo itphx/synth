@@ -38,6 +38,7 @@ import type { EventBus } from '../../events/bus.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
 import { isRemoteRef, toLocalId } from '../../remote/aggregate.js';
 import {
+  SessionArchivedError,
   TodoService,
   TodoLimitExceededError,
   TodoNotFoundError,
@@ -64,9 +65,23 @@ export interface SessionTodoRoutesDeps extends ProjectWorkRoutesAuth {
  */
 export function createSessionTodoRoutes(deps: SessionTodoRoutesDeps): Hono {
   const app = new Hono();
-  const service = new TodoService(deps.sessionManager);
+  const service = new TodoService(deps.sessionManager, {
+    // PROP-154 (Ф3): авто-снятие отметки «завершена» публикует `session.updated`
+    // (дерево/плашка у всех клиентов без перезагрузки; payload минимальный —
+    // стор мержит `completed_at`/`completed_by` из события).
+    onCompletedCleared: (sessionId: string) => {
+      deps.eventBus?.publish(sessionId, 'session.updated', {
+        session_id: sessionId,
+        completed_at: null,
+        completed_by: null,
+      });
+    },
+  });
 
   const serviceError = (c: Context, err: unknown): Response | null => {
+    if (err instanceof SessionArchivedError) {
+      return c.json({ error: { code: 'SESSION_ARCHIVED', message: err.message } }, 409);
+    }
     if (err instanceof TodoNotFoundError) {
       return c.json({ error: { code: 'NOT_FOUND', message: err.message } }, 404);
     }

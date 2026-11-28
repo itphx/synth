@@ -328,6 +328,7 @@ export const SYSTEM_MESSAGES = {
 
   // --- Todo ---
   'todo.save_error': 'Error saving the todo list: {error}',
+  'todo.session_archived': 'The session is archived — changes are forbidden',
   'todo.read_error': 'Error reading the todo list: {error}',
   'todo.list_empty': 'Todo list is empty',
   'todo.list': 'Todo list ({count}):\n{items}',
@@ -366,6 +367,7 @@ export const SYSTEM_MESSAGES = {
   'project.remote_truncated': 'Remote project list is truncated (page cap) — cross-world pagination is unavailable.',
   'project.session_not_found': 'Error: session not found',
   'project.save_error': 'Error saving the project: {error}',
+  'project.archived': 'The project is archived — changes are forbidden',
   'project.workspace_create_error': 'Error creating project workspace: {error}',
   'project.created': 'Project "{name}" created and attached to the session.\n{json}',
   'project.read_error': 'Error: failed to read the project',

@@ -56,6 +56,9 @@ import { MIGRATION_044_SSH_KEY_SECRET_REF } from './044-ssh-key-secret-ref.js';
 import { MIGRATION_045_WEBHOOK_SECRET_REF } from './045-webhook-secret-ref.js';
 import { MIGRATION_046_AUTHORITY_SECRET_CONTEXT } from './046-authority-secret-context.js';
 import { MIGRATION_047_VAULT_SECRET_STATE } from './047-vault-secret-state.js';
+import { MIGRATION_048_PROJECT_ARCHIVED_AT, MIGRATION_048_NAME } from './048-project-archived-at.js';
+import { MIGRATION_049_USER_SETTINGS, MIGRATION_049_NAME } from './049-user-settings.js';
+import { MIGRATION_050_SESSION_COMPLETED_AT, MIGRATION_050_NAME } from './050-session-completed-at.js';
 
 /** Одна версионированная SQL-миграция. */
 export interface PostgresMigration {
@@ -128,6 +131,12 @@ export const MIGRATIONS: readonly PostgresMigration[] = [
   // ADR-151: состояние записи vault — материал может отсутствовать (`pending`)
   // и появляется момент отзыва (`revoked_at`); состояние вычисляется, не хранится.
   { version: 47, id: '047_vault_secret_state', sql: MIGRATION_047_VAULT_SECRET_STATE },
+  // PROP-154 (Ф1): архив проектов — `projects.archived_at` (паритет с `sessions.archived_at`).
+  { version: 48, id: '048_project_archived_at', sql: MIGRATION_048_PROJECT_ARCHIVED_AT },
+  // PROP-154 (Ф2): per-user настройки UI (`user_settings`: pinned/favorite/sort mode).
+  { version: 49, id: '049_user_settings', sql: MIGRATION_049_USER_SETTINGS },
+  // PROP-154 (Ф3): отметка «сессия завершена» (`sessions.completed_at`/`completed_by`).
+  { version: 50, id: '050_session_completed_at', sql: MIGRATION_050_SESSION_COMPLETED_AT },
 ];
 
 /** Последняя (ожидаемая) версия схемы. */

@@ -22,6 +22,7 @@ import { PermissionRequestBar } from './PermissionRequestBar'
 import { QuestionDock } from './QuestionDock'
 import { StickyNotesPanel } from './StickyNotesPanel'
 import { StreamErrorPanel } from './StreamErrorPanel'
+import { CompletedSessionBanner } from './CompletedSessionBanner'
 import { ContextWarningPanel } from './ContextWarningPanel'
 import {
   useContextWindowUsage,
@@ -1027,6 +1028,7 @@ export function ChatTab({ tab }: ChatTabProps) {
             только между фактическими элементами), поэтому пустые отступы не
             рисуются.
           */}
+          <CompletedSessionBanner sessionId={sessionId} />
           {(isSubagent || (!inputExpanded && !!finalError) || showRecoveryBanner) && (
             <div
               data-testid="chat-composer-zone"

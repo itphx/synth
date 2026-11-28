@@ -411,7 +411,7 @@ env SYNTH_DEFAULT_WORKSPACE > config storage.defaultWorkspace > {DATA}/workspace
 Сводка собирается скриптом: `pnpm adr:write` (`node scripts/adr-check.mjs --write`), проверка — `pnpm adr:check`. Полные таблицы и темы — [docs/arch_decisions/README.md](./docs/arch_decisions/README.md); правила и статусы — [docs/ARCH_DECISIONS.md](./docs/ARCH_DECISIONS.md); сроки — [docs/roadmap.md](./docs/roadmap.md).
 
 <!-- ad-index:start -->
-Всего документов: 134 (Решения: 72, Частично: 28, Предложения: 22, Vision: 7, Icebox: 1, Legacy: 4).
+Всего документов: 135 (Решения: 73, Частично: 28, Предложения: 22, Vision: 7, Icebox: 1, Legacy: 4).
 Удалено: 33 (принятые и поглощённые предложения).
 Полные таблицы и темы — [docs/arch_decisions/README.md](./docs/arch_decisions/README.md); правила и статусы — [docs/ARCH_DECISIONS.md](./docs/ARCH_DECISIONS.md).
 <!-- ad-index:end -->
@@ -457,6 +457,7 @@ env SYNTH_DEFAULT_WORKSPACE > config storage.defaultWorkspace > {DATA}/workspace
 | промпт / prompt-cache / MCP в промпте | [ADR-070](./docs/arch_decisions/adr-070-system-prompt-composer.md), [ADR-071](./docs/arch_decisions/adr-071-mcp-servers-prompt.md), [ADR-029](./docs/arch_decisions/adr-029-granular-permissions.md), [ADR-036](./docs/arch_decisions/adr-036-llm-gateway.md) |
 | настройки / settings UI kit / кастомизация / брендинг | [ADR-072](./docs/arch_decisions/adr-072-settings-ui-kit.md), [PROP-083](./docs/arch_decisions/prop-083-instance-customization-branding.md), [packages/ui/AGENTS.md](./packages/ui/AGENTS.md) |
 | мессенджеры / шлюзы | [ADR-087](./docs/arch_decisions/adr-087-gateways.md), [ADR-103](./docs/arch_decisions/adr-103-gateway-core-channel-contract.md) |
+| архив сессий/проектов, «Избранное» per-user, отметка «сессия завершена» (PROP-154 → ADR-154) | [ADR-154](./docs/arch_decisions/adr-154-archive-favorites-completed.md); руты `sessions/{archive,unarchive,complete}`, `sessions/:id/pin`, `projects/{archive,unarchive,favorite}`, `GET/PUT user-settings` (`server/routes/{sessions,projects,user-settings}.ts`), read-only guard (`server/session-access-guard.ts` + prefix-guard проектов), preflight (`sessions/archive-preflight.ts`), per-user стор (`sessions/user-settings-service.ts` + `storage/ports/user-settings-repository.ts`), UI-секции «Избранное»/«Архив» + сортировка дерева (`ui/src/components/panels/left-panel/ProjectsTab.tsx`, `stores/userSettingsStore.ts`) |
 | шедулер / пайплайны / таймеры | [ADR-051](./docs/arch_decisions/adr-051-scheduler-pipelines.md), [ADR-100](./docs/arch_decisions/adr-100-extension-packs-pipelines.md), [ADR-101](./docs/arch_decisions/adr-101-pipeline-engine.md), [ADR-141](./docs/arch_decisions/adr-141-timers-alarms.md), [docs/PIPELINES.md](./docs/PIPELINES.md), [docs/TOOLS.md](./docs/TOOLS.md), [PROP-057](./docs/arch_decisions/prop-057-loop-engine.md) |
 | перенос сессии между проектами | [ADR-142](./docs/arch_decisions/adr-142-session-move-effects.md), [ADR-040](./docs/arch_decisions/adr-040-sessions-without-project.md), [ADR-113](./docs/arch_decisions/adr-113-background-processes.md), [ADR-132](./docs/arch_decisions/adr-132-ui-terminal.md) |
 | таймауты инструментов / длительные операции | [ADR-143](./docs/arch_decisions/adr-143-tool-timeouts.md), [ADR-135](./docs/arch_decisions/adr-135-execution-contour.md), [ADR-126](./docs/arch_decisions/adr-126-input-surface-commands-mentions-snippets.md) |

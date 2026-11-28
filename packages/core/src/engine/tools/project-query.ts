@@ -425,7 +425,7 @@ export const getProjectTool: ToolDefinition = {
       }
     }
 
-    const resolved = await resolveProjectRef(extra.projectStore, ref, viewer);
+    const resolved = await resolveProjectRef(extra.projectStore, ref, viewer, { archivedCheck: false });
 
     if (resolved.status === 'not_found') {
       let remoteOffline = false;

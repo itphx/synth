@@ -127,6 +127,7 @@ import { createBackendProcessAccess } from '../routes/processes.js';
 import { createBackendScheduleAccess } from '../routes/schedules.js';
 import { createBackendProjectAccess } from '../routes/project-access.js';
 import { createSessionRoutes } from '../routes/sessions.js';
+import { createUserSettingsBackendRoutes } from '../routes/user-settings.js';
 import { createMessageRoutes } from '../routes/messages.js';
 import { createQueueRoutes } from '../routes/queue.js';
 import { createProviderRoutes } from '../routes/providers.js';
@@ -236,6 +237,16 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
   // ADR-140 Ф2: хаб подписок — при смене состояния доступа к проекту
   // пересчитываются подписки уже подключённых клиентов (WS/SSE).
   app.route('/api/v2/projects', createProjectRoutes(auth, projectStore, sessionManager, config.workspacesRoot, mcpManager, skillService, settingsStore, mcpRegistryStore, deps.worktreeService, eventBus, executionProfiles, browserProfiles, securityAudit, eventHub, profilesStore, mcpChangedPublisher(eventBus),
+    // PROP-154 (Ф1): preflight архивации проекта (агрегация блокеров по сессиям проекта).
+    deps.archiveProjectPreflight,
+    // PROP-154 (Ф1): отключение привязок проекта при архивации (расписания/будильники/таймеры; флаг).
+    deps.disableProjectBindings,
+    // PROP-154 (Ф2): per-user стор (favorite проекта — POST /projects/:id/favorite).
+    deps.userSettings,
+    // PROP-154 (Ф2): userId запроса (backend — id из AuthKit).
+    async (c) => (await auth.getCurrentUser(c))?.id ?? '',
+    // PROP-154 (Ф2): шина для `user_settings.updated` в личный канал.
+    deps.eventBus,
     // PROP-145 (шаг 2a): включение MCP-записи в проект делает проект
     // потребителем её секрета — проверка швом `canUseSecret` (правило — в core).
     createMcpSecretGuard({
@@ -441,6 +452,10 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     // PROP-141 (Часть D): сервис переноса сессии между проектами (единый шов:
     // блокеры, согласие `move_consent`, порядок эффектов).
     deps.moveService,
+    // PROP-154 (Ф1): preflight архивации сессии (таймеры/расписания/процессы/терминалы).
+    deps.archivePreflight,
+    // PROP-154 (Ф2): per-user стор (pin сессии — POST /sessions/:id/pin).
+    deps.userSettings,
     // Журнал решений по подтверждениям прав (`scope:'permission'`): снятие
     // сессионного allow-правила пишется `action:'revoke'`.
     securityAudit,
@@ -451,6 +466,14 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     deps.storageContext.secrets,
     deps.secretAuthority,
   ));
+
+  // PROP-154 (Ф2): per-user настройки UI (`GET/PUT /api/v2/user-settings`; pin —
+  // `POST /sessions/:id/pin`, favorite — `POST /projects/:id/favorite` в рутах
+  // сессий/проектов). Core-фабрика с резолвером пользователя из AuthKit и i18n.
+  app.route('/api/v2/user-settings', createUserSettingsBackendRoutes(auth, {
+    storageContext: deps.storageContext,
+    eventBus: deps.eventBus,
+  }));
 
   // Messages routes
   app.route('/api/v2/messages', createMessageRoutes(

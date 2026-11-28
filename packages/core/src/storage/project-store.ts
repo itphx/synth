@@ -1,6 +1,7 @@
 import { readFile, writeFile, rename, mkdir, unlink, readdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import type { Project, ProjectViewer } from '@itphx/synth-shared';
+import { ProjectArchivedError } from '@itphx/synth-shared';
 import {
   ProjectRole,
   generateId,
@@ -106,6 +107,10 @@ export class ProjectStore implements ProjectRepository {
     try {
       const project = await this._loadUnlocked(id);
       if (!project) return null;
+      // PROP-154 (Ф1): архивный проект — read-only (шов хранения; HTTP-guard
+      // покрывает роуты, это — тулы/прочие контуры). Перенос — whitelist
+      // (роут, не `mutate`); разархивация пишет через `save` (не `mutate`).
+      if (project.archivedAt !== undefined) throw new ProjectArchivedError(id);
       mutator(project);
       await this._persistUnlocked(project);
       return project;

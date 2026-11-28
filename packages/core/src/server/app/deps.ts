@@ -18,6 +18,7 @@ import { applyExecutionRuntimeSettings, resolvePromptInjection } from '@itphx/sy
 import { serializeMessage, setSummaryRecoveryBudget } from '../serialize.js';
 // PROP-141 (Часть D): сервис переноса сессии между проектами (единый шов).
 import { SessionMoveService } from '../../sessions/move-service.js';
+import { disableProjectBindings, projectArchiveBlockers, sessionArchiveBlockers } from '../../sessions/archive-preflight.js';
 // ADR-092: «Стоп» сессии — единая семантика (`POST /:id/abort` и инстансный тул
 // `synth_session_stop`), поэтому прокладка тулов собирается здесь же.
 import { abortSessionTurn } from '../../sessions/turn-abort.js';
@@ -3264,6 +3265,32 @@ export async function createStandaloneDeps(
     // PROP-136b (слайс 136b-2a): зеркальный чекер команд — возвращается для
     // тестов/UI (провайдер уже передан оркестратору).
     commandPolicyProvider,
+    // PROP-154 (Ф1): preflight архивации (сессия/проект) + отключение привязок
+    // проекта при архивации. Чистая логика в `sessions/archive-preflight.ts`;
+    // здесь только замыкания над портами/сервисом (без зависимостей у модуля).
+    archivePreflight: (sessionId: string) =>
+      sessionArchiveBlockers(sessionId, {
+        countActiveTimers: (id) => storageContext.timers.countActive(id),
+        hasEnabledScheduleFor: (id) => storageContext.schedules.hasEnabledTargetFor(id),
+        countRunningRuns: (id) =>
+          storageContext.backgroundRuns.list({ sessionId: id, status: 'running' }).then((r) => r.length),
+        countLiveTerminals: (id) => Promise.resolve(terminalService.countLiveTerminalsForSession(id)),
+      }),
+    archiveProjectPreflight: (projectId: string) =>
+      projectArchiveBlockers(projectId, {
+        countActiveTimers: (id) => storageContext.timers.countActive(id),
+        hasEnabledScheduleFor: (id) => storageContext.schedules.hasEnabledTargetFor(id),
+        countRunningRuns: (id) =>
+          storageContext.backgroundRuns.list({ sessionId: id, status: 'running' }).then((r) => r.length),
+        countLiveTerminals: (id) => Promise.resolve(terminalService.countLiveTerminalsForSession(id)),
+        listSessions: (filter) => sessionManager.listSessions(filter),
+        listSchedules: () => storageContext.schedules.list(),
+      }),
+    disableProjectBindings: (projectId: string) =>
+      disableProjectBindings(projectId, {
+        listSessions: (filter) => sessionManager.listSessions(filter),
+        listSchedules: () => storageContext.schedules.list(),
+      }, { timers: storageContext.timers, schedules: storageContext.schedules }),
     // ADR-036: порт regex-паттернов детекции секретов (`GET /api/v2/gateway/patterns`).
     gatewayPatternStore: patternStore,
     // ADR-102 (волна 1): порт пред-агрегированных роллапов аналитики — для роутов отчётов.

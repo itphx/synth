@@ -1220,6 +1220,19 @@ export const dict = {
   'leftPanel.activity.terminal': '{count, plural, one {# live terminal} other {# live terminals}}',
   'leftPanel.activity.timer': '{count, plural, one {# active timer} other {# active timers}}',
   'leftPanel.activity.alarm': '{count, plural, one {# active alarm} other {# active alarms}}',
+  // PROP-154 (Ф1/Ф2): «Archive»/«Favorites» tree sections + tree sort mode.
+  'leftPanel.archive': 'Archive',
+  'leftPanel.favorites': 'Favorites',
+  'leftPanel.favorites.projects': 'Projects',
+  'leftPanel.favorites.sessions': 'Sessions',
+  'leftPanel.archiveProject': 'Archive project',
+  'leftPanel.archiveSession': 'Archive session',
+  'leftPanel.unarchive': 'Unarchive',
+  'leftPanel.sortMode': 'Tree sort',
+  'leftPanel.sortMode.added': 'By added',
+  'leftPanel.sortMode.alpha': 'By name',
+  'leftPanel.sortMode.updated': 'By updated',
+  'leftPanel.archiveBadge': 'archive',
 
   'git.repo': 'Repository',
   'git.workspaceRoot': 'Workspace root',
@@ -2189,6 +2202,10 @@ export const dict = {
   'chat.notice.restartResumedText': 'The turn was interrupted by an instance restart and continued automatically',
   'chat.notice.scheduler': 'Scheduler',
   'chat.notice.schedulerNamed': 'Scheduler · {name}',
+  // PROP-154 (Ф3): «session completed» mark — banner above the composer.
+  'chat.completedBanner.you': 'You marked the session completed',
+  'chat.completedBanner.user': 'The session was marked completed by {name}',
+  'chat.completedBanner.clear': 'Clear mark',
   // PROP-141 (Часть B): timer/alarm firing — service block.
   'chat.notice.timer': 'Timer',
   'chat.notice.timerNamed': 'Timer · {name}',

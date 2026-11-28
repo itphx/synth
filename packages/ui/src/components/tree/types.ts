@@ -43,6 +43,8 @@ export interface TreeAction {
   menuItems?: ContextMenuItem[]
   variant?: 'default' | 'primary' | 'destructive'
   alwaysVisible?: boolean
+  /** Дополнительный класс иконки (например, цвет активного состояния «звезда/булавка»). */
+  className?: string
 }
 
 export interface TreeNodeBase {

@@ -155,6 +155,8 @@ export interface ProjectData {
   executor?: ProjectExecutorState | null
   created_at: string
   updated_at: string
+  /** PROP-154 (Ф1): момент архивации (ISO), `null`/отсутствие — проект активен. */
+  archived_at?: string | null
 }
 
 /** Параметры страницы списка проектов (`GET /api/v2/projects`). */
@@ -780,6 +782,29 @@ export const projectsApi = {
     return fetchJSON<ProjectInvariantsResponse>(
       `${BASE_URL}/projects/${encodeURIComponent(projectId)}/invariants`,
       { method: 'PUT', body: JSON.stringify(body) },
+    )
+  },
+
+  /** PROP-154 (Ф1): архив проекта (read-only). `force` — ADMIN/LEAD, пропускает preflight. */
+  async archiveProject(projectId: string, options?: { force?: boolean }): Promise<ProjectData> {
+    return fetchJSON<ProjectData>(`${BASE_URL}/projects/${encodeURIComponent(projectId)}/archive`, {
+      method: 'POST',
+      body: JSON.stringify(options || {}),
+    })
+  },
+
+  /** PROP-154 (Ф1): выход проекта из архива (без preflight). */
+  async unarchiveProject(projectId: string): Promise<ProjectData> {
+    return fetchJSON<ProjectData>(`${BASE_URL}/projects/${encodeURIComponent(projectId)}/unarchive`, {
+      method: 'POST',
+    })
+  },
+
+  /** PROP-154 (Ф2): «избранное» проекта у текущего пользователя (порядок = порядок отображения). */
+  async favoriteProject(projectId: string, favorite: boolean): Promise<{ favorite_projects: string[] }> {
+    return fetchJSON<{ favorite_projects: string[] }>(
+      `${BASE_URL}/projects/${encodeURIComponent(projectId)}/favorite`,
+      { method: 'POST', body: JSON.stringify({ favorite }) },
     )
   },
 }

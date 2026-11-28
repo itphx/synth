@@ -167,6 +167,17 @@ const MATRIX: Row[] = [
   // `{status:'aborting'}`; тяжёлая «после»-фаза уезжает за ответ и доезжает
   // событиями. Прежний `200 {status:'aborted'}` — только `?wait=1`.
   row('sessions', 'POST', '/:id/abort', { status: 202 }),
+  // PROP-154 (Ф1): архив сессии (read-only) — доступ решает владелец|elevated
+  // (ADMIN/LEAD), а не проектное право редактирования: editor/projectOwner → 403.
+  row('sessions', 'POST', '/:id/archive', { status: 200, editor: 403, projectOwner: 403 }),
+  // PROP-154 (Ф1): выход из архива — тот же доступ, что у `/:id/archive`.
+  row('sessions', 'POST', '/:id/unarchive', { status: 200, editor: 403, projectOwner: 403 }),
+  // PROP-154 (Ф3): отметка «сессия завершена» — владелец|ADMIN|LEAD
+  // (тело `{}` → `completed` не задан → снятие отметки → 200).
+  row('sessions', 'POST', '/:id/complete', { status: 200, editor: 403, projectOwner: 403 }),
+  // PROP-154 (Ф2): закреп сессии у текущего пользователя (per-user стор).
+  // Тело без `pinned:boolean` → 400 валидации до проверки права (и до userSettings).
+  row('sessions', 'POST', '/:id/pin', { status: 400 }),
   // Серверная метка «исход просмотрен»: право на неё — чтение сессии (вид
   // доступа принудительно `read` на guard'е), поэтому VIEWER проходит (200),
   // чужой — 403 (как и у GET /:id).

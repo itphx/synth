@@ -239,6 +239,12 @@ export interface SessionData {
   processor_running: boolean | null
   created_at: string
   updated_at: string
+  /** PROP-154 (Ф1): момент архивации (ISO), `null`/отсутствие — сессия активна. */
+  archived_at?: string | null
+  /** PROP-154 (Ф3): момент отметки «сессия завершена» (ISO), `null`/отсутствие — не завершена. */
+  completed_at?: string | null
+  /** PROP-154 (Ф3): id пользователя, поставившего отметку «завершена» (для баннера). */
+  completed_by?: string | null
 }
 
 /**
@@ -499,6 +505,8 @@ export interface SessionListParams {
   limit?: number
   /** Смещение страницы (с 0). */
   offset?: number
+  /** PROP-154 (Ф1): включить архивные сессии (`GET /sessions?include_archived=true`). */
+  include_archived?: boolean
 }
 
 // --- ToDo сессии (PROP-054, волна 1) ---
@@ -551,6 +559,7 @@ export const sessionsApi = {
     }
     if (params?.limit !== undefined) query.set('limit', String(params.limit))
     if (params?.offset !== undefined) query.set('offset', String(params.offset))
+    if (params?.include_archived === true) query.set('include_archived', 'true')
     const qs = query.toString()
     return fetchJSON<SessionListResponse>(`${BASE_URL}/sessions${qs ? `?${qs}` : ''}`)
   },
@@ -655,6 +664,37 @@ export const sessionsApi = {
       method: 'POST',
       body: JSON.stringify(options || {}),
     })
+  },
+
+  /** PROP-154 (Ф1): архив (read-only). `force` — ADMIN/LEAD, пропускает preflight. */
+  async archiveSession(sessionId: string, options?: { force?: boolean }): Promise<SessionData> {
+    return fetchJSON<SessionData>(`${BASE_URL}/sessions/${encodeURIComponent(sessionId)}/archive`, {
+      method: 'POST',
+      body: JSON.stringify(options || {}),
+    })
+  },
+
+  /** PROP-154 (Ф1): выход из архива (без preflight). */
+  async unarchiveSession(sessionId: string): Promise<SessionData> {
+    return fetchJSON<SessionData>(`${BASE_URL}/sessions/${encodeURIComponent(sessionId)}/unarchive`, {
+      method: 'POST',
+    })
+  },
+
+  /** PROP-154 (Ф3): отметка «сессия завершена» (зелёная галочка в дереве у всех). */
+  async completeSession(sessionId: string, completed: boolean): Promise<SessionData> {
+    return fetchJSON<SessionData>(`${BASE_URL}/sessions/${encodeURIComponent(sessionId)}/complete`, {
+      method: 'POST',
+      body: JSON.stringify({ completed }),
+    })
+  },
+
+  /** PROP-154 (Ф2): закреп сессии у текущего пользователя (порядок = порядок отображения). */
+  async pinSession(sessionId: string, pinned: boolean): Promise<{ pinned_sessions: string[] }> {
+    return fetchJSON<{ pinned_sessions: string[] }>(
+      `${BASE_URL}/sessions/${encodeURIComponent(sessionId)}/pin`,
+      { method: 'POST', body: JSON.stringify({ pinned }) },
+    )
   },
 
   async getSessionReferences(sessionId: string): Promise<{ references: Array<{ sessionId: string; label: string; messageRange: [number, number]; autoSummary?: string; createdAt: string }> }> {

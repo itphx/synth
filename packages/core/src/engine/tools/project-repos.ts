@@ -23,7 +23,7 @@ import { isSshUrl } from '../../git/ssh-env.js';
 import { isAborted, abortedResult } from './abort.js';
 import { errorText } from './error-text.js';
 import { msToTimeoutSec } from '../timeout.js';
-import { loadSessionProject } from './project-manage.js';
+import { loadSessionProject , projectArchivedToolResult } from './project-manage.js';
 import { canEditProject } from './project-access.js';
 import type { PrincipalExtra } from './project-resolve.js';
 import { resolveSshEnvById } from './git-ssh.js';
@@ -88,7 +88,8 @@ async function loadProjectContext(ctx: ToolContext, toolName: string): Promise<L
     return { ok: false, error: missingDepsError(toolName) };
   }
 
-  const { session, project } = await loadSessionProject(ctx);
+  const { session, project, projectArchived } = await loadSessionProject(ctx);
+  if (projectArchived) return { ok: false, error: i18nError('project.archived') };
   if (!project) return { ok: false, error: i18nError('project.no_project') };
   if (!canEditProject(session, project, extra.principal?.groups)) return { ok: false, error: i18nError('project.write_forbidden') };
   if (!project.workspace) return { ok: false, error: i18nError('project.workspace_missing') };

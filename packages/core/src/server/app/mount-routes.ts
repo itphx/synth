@@ -33,6 +33,8 @@ import {
   createSnippetRoutes,
   createSkillBundleRoutes, createSessionSkillScopeRoutes, createProjectSkillScopeRoutes,
   createSkillSettingsRoutes, createIdentityRoutes, createContextRoutes,
+  // PROP-154 (Ф2): HTTP-контур per-user настроек UI (`/api/v2/user-settings`).
+  createUserSettingsRoutes,
   // ADR-036/ADR-095: логи сервисов, аудит LLM Gateway, regex-паттерны,
   // файлы контекста и конфигурация групп логирования — общие core-фабрики.
   createLogsRoutes, resolveLogDir,
@@ -298,6 +300,8 @@ export function mountStandaloneRoutes(
       // PROP-141 (Часть D): сервис переноса сессии между проектами
       // (`PATCH /api/v2/sessions/:id { project_id }`) — единый шов.
       ...(deps.moveService ? { moveService: deps.moveService } : {}),
+      // PROP-154 (Ф1): preflight архивации сессии (таймеры/расписания/процессы/терминалы).
+      ...(deps.archivePreflight ? { archivePreflight: deps.archivePreflight } : {}),
       // ADR-107: вкладка «Память» — агрегаты памяти сессии.
       ...(deps.storageContext
         ? {
@@ -354,6 +358,8 @@ export function mountStandaloneRoutes(
       // Instance-wide лимиты заметок сессии (`context.stickyNotes`) — live-резолвер:
       // runtime-настройка админки применяется без рестарта.
       getStickyNoteLimits: () => deps.stickyNotesLimitsSettings.getLimits(),
+      // PROP-154 (Ф2): per-user стор (pin сессии — POST /sessions/:id/pin).
+      ...(deps.storageContext?.userSettings ? { userSettings: deps.storageContext.userSettings } : {}),
       // ADR-089 (standalone): нормализация legacy-владельца (UUID профиля `local`)
       // при чтении — список сессий и доступ по id.
       localOwnerResolver: deps.localOwnerResolver,
@@ -445,6 +451,14 @@ export function mountStandaloneRoutes(
       ...(deps.secretAuthority ? { authority: deps.secretAuthority } : {}),
     }),
     onProjectChanged: publishProjectChange,
+    // PROP-154 (Ф1): preflight архивации проекта (агрегация по сессиям) +
+    // отключение привязок проекта при архивации (таймеры/расписания).
+    ...(deps.archiveProjectPreflight ? { archivePreflightProject: deps.archiveProjectPreflight } : {}),
+    ...(deps.disableProjectBindings ? { disableProjectBindings: deps.disableProjectBindings } : {}),
+    // PROP-154 (Ф2): per-user стор (favorite проекта — POST /projects/:id/favorite).
+    ...(deps.storageContext?.userSettings ? { userSettings: deps.storageContext.userSettings } : {}),
+    getCurrentUserId: async (c) => (await auth.getCurrentUser(c))?.id ?? '',
+    ...(deps.eventBus ? { userSettingsEventBus: deps.eventBus } : {}),
     // ADR-071 §2.4 / ADR-126 §11: сид скоупа нового проекта (снимок дефолтов).
     // PROP-125 §2: к локальным дефолтам добавляются серверные (гибрид) —
     // backend недоступен → только локальные (серверные добавятся при
@@ -1775,6 +1789,16 @@ export function mountStandaloneRoutes(
     // Инвариант 27: идентичности изменились (`identities.updated`, инстансный
     // канал) — панель профиля перечитывает список без перезагрузки страницы.
     onIdentitiesChanged: identitiesChangedPublisher(eventBus),
+  }));
+
+  // PROP-154 (Ф2): per-user настройки UI — закреплённые сессии, избранные
+  // проекты, режим сортировки дерева. Только сам пользователь (запись
+  // адресуется resolveUserId; ADMIN/LEAD сквозного обзора не получают).
+  // Событие `user_settings.updated` — в личный канал пользователя (eventBus).
+  app.route('/api/v2/user-settings', createUserSettingsRoutes(auth, {
+    userSettings: deps.storageContext.userSettings,
+    resolveUserId: () => LOCAL_USER_ID,
+    eventBus: deps.eventBus,
   }));
 
   // ADR-118 §8: возможности инстанса (`GET /api/v2/meta`) — **без

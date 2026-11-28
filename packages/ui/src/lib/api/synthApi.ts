@@ -56,6 +56,7 @@ import { pipelineProjectApi } from './pipeline-project'
 import { pluginsApi } from './plugins'
 import { memoryApi } from './memory'
 import { sessionMemoryApi } from './session-memory'
+import { userSettingsApi } from './user-settings'
 import { questionsApi } from './questions'
 import { processesApi } from './processes'
 import { backgroundSettingsApi } from './backgroundSettings'
@@ -760,4 +761,7 @@ export const synthApi = {
   // PROP-145: секреты vault — имена с префиксом домена (`list`/`get`/`create`
   // в barrel заняты соседними доменами).
   ...secretsApi,
+  // PROP-154 (Ф2): per-user настройки UI (закреплённые сессии/избранные
+  // проекты/режим сортировки дерева) — имена с префиксом домена.
+  ...userSettingsApi,
 }

@@ -92,6 +92,10 @@ export interface SessionRow {
   updated_at: string | Date;
   expires_at: string | Date | null;
   archived_at: string | Date | null;
+  /** PROP-154 (Ф3): момент отметки «сессия завершена» (NULL — отметки нет). */
+  completed_at: string | Date | null;
+  /** PROP-154 (Ф3): id пользователя, поставившего отметку (NULL — отметки нет). */
+  completed_by: string | null;
   input_tokens: string | number;
   output_tokens: string | number;
   total_tokens: string | number;
@@ -614,6 +618,9 @@ export function serializeSession(session: SessionMeta): Record<string, unknown> 
     updated_at: session.updatedAt,
     expires_at: session.expiresAt ?? null,
     archived_at: session.archivedAt ?? null,
+    /** PROP-154 (Ф3): отметка «сессия завершена» (NULL — отметки нет). */
+    completed_at: session.completedAt ?? null,
+    completed_by: session.completedBy ?? null,
     input_tokens: session.inputTokens ?? 0,
     output_tokens: session.outputTokens ?? 0,
     total_tokens: session.totalTokens ?? 0,
@@ -834,6 +841,9 @@ export function deserializeSession(
     updatedAt: toIso(row.updated_at),
     expiresAt: toIsoOrUndefined(row.expires_at),
     archivedAt: toIsoOrUndefined(row.archived_at),
+    /** PROP-154 (Ф3): отметка «сессия завершена» (NULL/legacy → undefined). */
+    completedAt: toIsoOrUndefined(row.completed_at),
+    completedBy: row.completed_by ?? undefined,
     inputTokens: toNumber(row.input_tokens),
     outputTokens: toNumber(row.output_tokens),
     totalTokens: toNumber(row.total_tokens),

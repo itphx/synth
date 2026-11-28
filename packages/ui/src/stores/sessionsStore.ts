@@ -13,6 +13,7 @@ import { confirm } from '@/lib/confirm'
 
 interface SessionsStore {
   sessions: SessionData[]
+  archivedSessions: SessionData[]
   loading: boolean
   error: string | null
   /**
@@ -41,6 +42,14 @@ interface SessionsStore {
   loadSessions: (projectId?: string | null) => Promise<void>
   /** Догрузить следующую страницу списка сессий (кнопка «Показать ещё»). */
   loadMoreSessions: () => Promise<void>
+  /** PROP-154 (Ф1): архив сессий (`GET /sessions?include_archived=true`, первая страница). */
+  loadArchivedSessions: () => Promise<void>
+  /** PROP-154 (Ф1): архив сессии (read-only). `force` — ADMIN/LEAD, пропускает preflight. */
+  archiveSession: (sessionId: string, force?: boolean) => Promise<SessionData | null>
+  /** PROP-154 (Ф1): выход сессии из архива (без preflight). */
+  unarchiveSession: (sessionId: string) => Promise<SessionData | null>
+  /** PROP-154 (Ф3): отметка «сессия завершена» (зелёная галочка в дереве у всех). */
+  completeSession: (sessionId: string, completed: boolean) => Promise<SessionData | null>
   createSession: (data: {
     name?: string
     project_id?: string | null
@@ -99,24 +108,18 @@ async function patchSession(sessionId: string, patch: SessionPatch): Promise<Ses
  * сохраняем, иначе метка «ждёт подтверждения прав» пропала бы вслед за
  * любым точечным обновлением сессии. Поле есть — доверяем ему (даже `0`).
  */
-function withPendingApprovals(prev: SessionData | undefined, next: SessionData): SessionData {
+/** PROP-154: правило счётчика висящих подтверждений (`pending_approvals`) — экспорт для transportStore. */
+export function withPendingApprovals(prev: SessionData | undefined, next: SessionData): SessionData {
   if (!prev || next.pending_approvals !== undefined) return next
   if (prev.pending_approvals === undefined) return next
   return { ...next, pending_approvals: prev.pending_approvals }
 }
 
 /**
- * Серверная метка «исход просмотрен» (`status.viewed_turn_key`) проходит через
- * merge/upsert: DTO с полем (новый сервер) заменяет значение; DTO без поля
- * (старый сервер, частичный payload `session.created`) НЕ затирает ранее
- * пришедшую метку — иначе событие без поля стирает её, и цвет названия
- * возвращается до следующего открытия чата.
- *
- * `null` — значимое значение (сервер явно сказал «не просмотрено»): его
- * сохраняем. `status` целиком отсутствует (частичный payload) — `viewed_turn_key`
- * не трогаем, остальное не меняем (поля `status` не перезаписываем).
+ * Серверная метка «исход просмотрен» (`status.viewed_turn_key`) — экспорт для
+ * transportStore. `null` — значимое значение (сервер явно сказал «не просмотрено»).
  */
-function withViewedTurnKey(prev: SessionData | undefined, next: SessionData): SessionData {
+export function withViewedTurnKey(prev: SessionData | undefined, next: SessionData): SessionData {
   const prevKey = prev?.status?.viewed_turn_key
   if (prevKey === undefined) return next
   if (next.status?.viewed_turn_key !== undefined) return next
@@ -126,17 +129,46 @@ function withViewedTurnKey(prev: SessionData | undefined, next: SessionData): Se
   return { ...next, status: { ...(next.status ?? {}), viewed_turn_key: prevKey } }
 }
 
+/**
+ * PROP-154: `archived_at`/`completed_at`/`completed_by` — серверные метки сессии
+ * (архив / «завершена»). Частичный payload (`session.updated`, точечный ответ
+ * PATCH) их не присылает — отсутствие поля НЕ значит «метки нет»: прежнее
+ * значение сохраняем, иначе событие без поля стирает галочку/бейдж архива.
+ */
+/** PROP-154: сохранение `archived_at`/`completed_at`/`completed_by` при частичном payload. Экспорт для transportStore. */
+export function withStableMeta(prev: SessionData | undefined, next: SessionData): SessionData {
+  if (!prev) return next
+  const prevArchivedAt = prev.archived_at
+  const prevCompletedAt = prev.completed_at
+  const prevCompletedBy = prev.completed_by
+  const nextArchivedAt = next.archived_at
+  const nextCompletedAt = next.completed_at
+  const nextCompletedBy = next.completed_by
+  if (
+    nextArchivedAt !== undefined
+    && nextCompletedAt !== undefined
+    && nextCompletedBy !== undefined
+  ) return next
+  return {
+    ...next,
+    ...(nextArchivedAt === undefined ? { archived_at: prevArchivedAt } : {}),
+    ...(nextCompletedAt === undefined ? { completed_at: prevCompletedAt } : {}),
+    ...(nextCompletedBy === undefined ? { completed_by: prevCompletedBy } : {}),
+  }
+}
+
 /** Обновить запись сессии в сторе по ответу сервера. */
 function applySession(sessionId: string, updated: SessionData): void {
   useSessionsStore.setState((s) => ({
     sessions: s.sessions.map((sess) =>
-      sess.id === sessionId ? withViewedTurnKey(sess, withPendingApprovals(sess, updated)) : sess,
+      sess.id === sessionId ? withStableMeta(sess, withViewedTurnKey(sess, withPendingApprovals(sess, updated))) : sess,
     ),
   }))
 }
 
 export const useSessionsStore = create<SessionsStore>((set, get) => ({
   sessions: [],
+  archivedSessions: [],
   loading: false,
   error: null,
   total: 0,
@@ -194,6 +226,28 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
       // повторная загрузка списка его не дублирует (метка в `notificationStore`
       // снимается, когда ожидание исчезло).
       notifyPendingActionSessions(get().sessions)
+    } catch (e) {
+      set({ error: (e as Error).message, loading: false })
+    }
+  },
+
+  /**
+   * PROP-154 (Ф1): архив сессий — `GET /sessions?include_archived=true` (первая
+   * страница). Список DTO без `pending_approvals` (старый сервер) — прежние
+   * счётчики ожиданий сохраняем (отсутствие поля не значит «ожиданий нет»).
+   */
+  loadArchivedSessions: async () => {
+    set({ loading: true, error: null })
+    try {
+      const page = await synthApi.getSessionsPage({
+        include_archived: true,
+        limit: SESSIONS_PAGE_LIMIT,
+      })
+      const prevById = new Map(get().archivedSessions.map((sess) => [sess.id, sess]))
+      const incoming = (page.sessions ?? []).map((sess) =>
+        withStableMeta(prevById.get(sess.id), withViewedTurnKey(prevById.get(sess.id), withPendingApprovals(prevById.get(sess.id), sess))),
+      )
+      set({ archivedSessions: incoming, loading: false })
     } catch (e) {
       set({ error: (e as Error).message, loading: false })
     }
@@ -333,6 +387,44 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
     }
   },
 
+  /** PROP-154 (Ф1): архив сессии (read-only). `force` — ADMIN/LEAD, пропускает preflight. */
+  archiveSession: async (sessionId, force?) => {
+    try {
+      const updated = await synthApi.archiveSession(sessionId, { force })
+      applySession(sessionId, updated)
+      void get().loadArchivedSessions()
+      return updated
+    } catch (e) {
+      set({ error: (e as Error).message })
+      return null
+    }
+  },
+
+  /** PROP-154 (Ф1): выход сессии из архива (без preflight). */
+  unarchiveSession: async (sessionId) => {
+    try {
+      const updated = await synthApi.unarchiveSession(sessionId)
+      applySession(sessionId, updated)
+      void get().loadArchivedSessions()
+      return updated
+    } catch (e) {
+      set({ error: (e as Error).message })
+      return null
+    }
+  },
+
+  /** PROP-154 (Ф3): отметка «сессия завершена» (зелёная галочка в дереве у всех). */
+  completeSession: async (sessionId, completed) => {
+    try {
+      const updated = await synthApi.completeSession(sessionId, completed)
+      applySession(sessionId, updated)
+      return updated
+    } catch (e) {
+      set({ error: (e as Error).message })
+      return null
+    }
+  },
+
   async deleteSession(sessionId: string) {
     // Гибрид: удаление удалённой сессии выполняется на сервере — подтверждение.
     const session = get().sessions.find((s) => s.id === sessionId)
@@ -394,7 +486,7 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
       if (!exists) return { sessions: [session, ...s.sessions] }
       return {
         sessions: s.sessions.map((ses) =>
-          ses.id === session.id ? withViewedTurnKey(ses, withPendingApprovals(ses, session)) : ses,
+          ses.id === session.id ? withStableMeta(ses, withViewedTurnKey(ses, withPendingApprovals(ses, session))) : ses,
         ),
       }
     }),

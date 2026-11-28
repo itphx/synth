@@ -1192,6 +1192,19 @@ export const dict = {
   'leftPanel.activity.terminal': '{count, plural, one {# живой терминал} few {# живых терминала} many {# живых терминалов}}',
   'leftPanel.activity.timer': '{count, plural, one {# активный таймер} few {# активных таймера} many {# активных таймеров}}',
   'leftPanel.activity.alarm': '{count, plural, one {# активный будильник} few {# активных будильника} many {# активных будильников}}',
+  // PROP-154 (Ф1/Ф2): секции «Архив»/«Избранное» дерева + режим сортировки.
+  'leftPanel.archive': 'Архив',
+  'leftPanel.favorites': 'Избранное',
+  'leftPanel.favorites.projects': 'Проекты',
+  'leftPanel.favorites.sessions': 'Сессии',
+  'leftPanel.archiveProject': 'Архивировать проект',
+  'leftPanel.archiveSession': 'Архивировать сессию',
+  'leftPanel.unarchive': 'Разархивировать',
+  'leftPanel.sortMode': 'Сортировка дерева',
+  'leftPanel.sortMode.added': 'По добавлению',
+  'leftPanel.sortMode.alpha': 'По имени',
+  'leftPanel.sortMode.updated': 'По обновлению',
+  'leftPanel.archiveBadge': 'архив',
 
   'git.repo': 'Репозиторий',
   'git.workspaceRoot': 'Корень workspace',
@@ -2170,6 +2183,10 @@ export const dict = {
   'chat.notice.restartResumedText': 'Ход был прерван рестартом инстанса и продолжен автоматически',
   'chat.notice.scheduler': 'Планировщик',
   'chat.notice.schedulerNamed': 'Планировщик · {name}',
+  // PROP-154 (Ф3): отметка «сессия завершена» — баннер над композером.
+  'chat.completedBanner.you': 'Вы отметили сессию завершённой',
+  'chat.completedBanner.user': 'Сессию отметил завершённой {name}',
+  'chat.completedBanner.clear': 'Снять отметку',
   // PROP-141 (Часть B): срабатывание таймера/будильника — служебный блок.
   'chat.notice.timer': 'Таймер',
   'chat.notice.timerNamed': 'Таймер · {name}',
@@ -4459,6 +4476,7 @@ export const dict = {
   'plan.default_column_done': 'Готово',
 
   // --- Todo ---
+  'todo.session_archived': 'Сессия в архиве — изменения запрещены',
   'todo.save_error': 'Ошибка сохранения списка todo: {error}',
   'todo.read_error': 'Ошибка чтения списка todo: {error}',
   'todo.list_empty': 'Список todo пуст',
@@ -4513,6 +4531,7 @@ export const dict = {
   'project.invariants_saved': 'Инварианты проекта сохранены.',
   'project.invariants_save_error': 'Ошибка сохранения инвариантов: {error}',
   'project.write_forbidden': 'Ошибка: нет прав на изменение проекта (нужна роль владельца или редактора)',
+  'project.archived': 'Проект в архиве — изменения запрещены',
   'project.updated': 'Проект обновлён.',
   'project.updated_ok': 'Проект «{name}» обновлён.',
   'project.invalid_icon': 'Недопустимая иконка «{value}». Допустимые значения: {allowed}.',

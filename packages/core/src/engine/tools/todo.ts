@@ -8,6 +8,7 @@ import { t as sm, i18n as i18nMeta } from '../system-messages.js';
 import { argErrorResult } from './arg-error.js';
 import { embedMultiline } from '../markdown.js';
 import {
+  SessionArchivedError,
   TodoService,
   TodoLimitExceededError,
   TodoNotFoundError,
@@ -45,6 +46,30 @@ const TODO_PRIORITIES = ['high', 'medium', 'low'] as const;
  * `todos: Invalid input`, после чего повторяют тот же вызов.
  */
 const TODO_ITEM_WRAPPER_KEYS = ['item', 'items', 'todos'] as const;
+
+/**
+ * PROP-154 (Ф3): сервис ToDo с хуком авто-снятия отметки «завершена».
+ * Единый шов — `TodoService._mutateTodos`; здесь только публикация
+ * `session.updated` (дерево/плашка у всех клиентов без перезагрузки).
+ */
+/** PROP-154 (Ф1/Ф3): ошибка сервиса ToDo → текст для тула (архив — понятное сообщение). */
+function todoServiceError(err: unknown): string {
+  if (err instanceof SessionArchivedError) return sm('todo.session_archived');
+  return err instanceof Error ? err.message : String(err);
+}
+
+function todoServiceWithHook(extra: TodoToolExtra | undefined): TodoService {
+  return new TodoService(extra!.sessionManager!, {
+    onCompletedCleared: (sessionId: string) => {
+      extra!.eventBus?.publish(sessionId, 'session.updated', {
+        session_id: sessionId,
+        completed_at: null,
+        completed_by: null,
+      });
+    },
+  });
+}
+
 const TODO_IDS_WRAPPER_KEYS = ['item', 'items', 'ids'] as const;
 
 /** Глубина разворачивания обёрток (`{items:{item:…}}`) — защита от зацикливания. */
@@ -313,10 +338,10 @@ export const todoWriteTool: ToolDefinition = {
     const todos = params.todos.map(toTodoItem);
 
     try {
-      await new TodoService(extra!.sessionManager!).replaceAll(todoSessionId, todos);
+      await todoServiceWithHook(extra).replaceAll(todoSessionId, todos);
     } catch (err) {
       return {
-        content: sm('todo.save_error', { error: err instanceof Error ? err.message : String(err) }),
+        content: sm('todo.save_error', { error: todoServiceError(err) }),
         isError: true,
       };
     }
@@ -361,10 +386,10 @@ export const todoListTool: ToolDefinition = {
     try {
       // Ленивая миграция legacy-пунктов без id — внутри доменного сервиса
       // (тот же путь, что у HTTP-роутов `GET /sessions/:id/todos`).
-      todos = await new TodoService(extra!.sessionManager!).list(todoSessionId);
+      todos = await todoServiceWithHook(extra).list(todoSessionId);
     } catch (err) {
       return {
-        content: sm('todo.read_error', { error: err instanceof Error ? err.message : String(err) }),
+        content: sm('todo.read_error', { error: todoServiceError(err) }),
         isError: true,
       };
     }
@@ -419,7 +444,7 @@ export const todoAddTool: ToolDefinition = {
 
     let todos: TodoItem[];
     try {
-      todos = await new TodoService(extra!.sessionManager!).add(
+      todos = await todoServiceWithHook(extra).add(
         todoSessionId,
         inputs.map((one) => ({
           ...(one.id !== undefined ? { id: one.id } : {}),
@@ -431,7 +456,7 @@ export const todoAddTool: ToolDefinition = {
       );
     } catch (err) {
       return {
-        content: sm('todo.save_error', { error: err instanceof Error ? err.message : String(err) }),
+        content: sm('todo.save_error', { error: todoServiceError(err) }),
         isError: true,
       };
     }
@@ -496,7 +521,7 @@ export const todoUpdateTool: ToolDefinition = {
 
     let todos: TodoItem[];
     try {
-      todos = await new TodoService(extra!.sessionManager!).update(todoSessionId, params.id, {
+      todos = await todoServiceWithHook(extra).update(todoSessionId, params.id, {
         ...(params.content !== undefined ? { content: params.content } : {}),
         ...(params.status !== undefined ? { status: params.status } : {}),
         ...(params.priority !== undefined ? { priority: params.priority } : {}),
@@ -514,7 +539,7 @@ export const todoUpdateTool: ToolDefinition = {
         return { content: err.message, isError: true };
       }
       return {
-        content: sm('todo.save_error', { error: err instanceof Error ? err.message : String(err) }),
+        content: sm('todo.save_error', { error: todoServiceError(err) }),
         isError: true,
       };
     }
@@ -569,7 +594,7 @@ export const todoDeleteTool: ToolDefinition = {
     let todos: TodoItem[];
     let removed = 0;
     try {
-      const service = new TodoService(extra!.sessionManager!);
+      const service = todoServiceWithHook(extra);
       const before = await service.list(todoSessionId);
       for (const id of ids) {
         try {
@@ -583,7 +608,7 @@ export const todoDeleteTool: ToolDefinition = {
       if (removed === 0) todos = before;
     } catch (err) {
       return {
-        content: sm('todo.save_error', { error: err instanceof Error ? err.message : String(err) }),
+        content: sm('todo.save_error', { error: todoServiceError(err) }),
         isError: true,
       };
     }
@@ -642,10 +667,10 @@ export const todoReorderTool: ToolDefinition = {
 
     let todos: TodoItem[];
     try {
-      todos = await new TodoService(extra!.sessionManager!).reorder(todoSessionId, ids);
+      todos = await todoServiceWithHook(extra).reorder(todoSessionId, ids);
     } catch (err) {
       return {
-        content: sm('todo.save_error', { error: err instanceof Error ? err.message : String(err) }),
+        content: sm('todo.save_error', { error: todoServiceError(err) }),
         isError: true,
       };
     }
@@ -695,13 +720,13 @@ export const todoClearTool: ToolDefinition = {
     let todos: TodoItem[];
     let removed = 0;
     try {
-      const service = new TodoService(extra!.sessionManager!);
+      const service = todoServiceWithHook(extra);
       const before = await service.list(todoSessionId);
       todos = await service.clear(todoSessionId, statuses);
       removed = before.length - todos.length;
     } catch (err) {
       return {
-        content: sm('todo.save_error', { error: err instanceof Error ? err.message : String(err) }),
+        content: sm('todo.save_error', { error: todoServiceError(err) }),
         isError: true,
       };
     }

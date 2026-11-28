@@ -39,6 +39,16 @@ export interface TodoSessionManager {
   ): Promise<MutateMetaResult<T>>;
 }
 
+/**
+ * PROP-154 (Ф3): колбэк авто-снятия отметки «сессия завершена».
+ *
+ * Вызывается **после** успешной записи, когда отметка `completedAt` была снята
+ * из-за появления не-`completed` пункта (единый шов — `_mutateTodos`). Роуты
+ * и тулы передают публикацию `session.updated` (дерево/плашка у всех
+ * клиентов без перезагрузки). Ошибка колбэка не ломает мутацию (best-effort).
+ */
+export type TodoCompletedClearedHook = (sessionId: string) => void | Promise<void>;
+
 /** Пункт ToDo не найден (HTTP 404). */
 export class TodoNotFoundError extends Error {
   constructor(readonly todoId: string) {
@@ -47,11 +57,27 @@ export class TodoNotFoundError extends Error {
   }
 }
 
+/** PROP-154 (Ф1): сессия в архиве — read-only, правка ToDo запрещена (409 `SESSION_ARCHIVED`). */
+export class SessionArchivedError extends Error {
+  constructor(readonly sessionId: string) {
+    super(`Session ${sessionId} is archived — changes are forbidden`);
+    this.name = 'SessionArchivedError';
+  }
+}
+
 /** Некорректные данные правки (HTTP 400 `VALIDATION_ERROR`). */
 export class TodoValidationError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'TodoValidationError';
+  }
+}
+
+/** PROP-154 (Ф1): сессия в архиве (read-only) — правка ToDo запрещена (HTTP 409 `SESSION_ARCHIVED`). */
+export class TodoArchivedError extends Error {
+  constructor() {
+    super('Session is archived — changes are forbidden');
+    this.name = 'TodoArchivedError';
   }
 }
 
@@ -128,7 +154,10 @@ export function assertTodoContentLimit(content: string): void {
  * Доменный сервис списка задач сессии.
  */
 export class TodoService {
-  constructor(private readonly sessions: TodoSessionManager) {}
+  constructor(
+    private readonly sessions: TodoSessionManager,
+    private readonly opts?: { onCompletedCleared?: TodoCompletedClearedHook },
+  ) {}
 
   /**
    * Точечная мутация `session.todos` (`mutateMeta`: только метаданные).
@@ -137,16 +166,48 @@ export class TodoService {
    * **не** меняется (`touchUpdatedAt:false` — правка ToDo не «оживляет»
    * сессию в списках), история не переписывается. Отсутствие сессии —
    * ошибка, как и прежде (`withLock` бросал).
+   *
+   * PROP-154 (Ф3): единый шов авто-снятия отметки «завершена» — если
+   * `meta.completedAt` задан и после мутации не все пункты `completed`
+   * (пустой список — «нечего завершать», отметка остаётся: снятие только
+   * реальным появлением не-`completed` пункта), отметка снимается тем же
+   * локом и колбэк `onCompletedCleared` зовётся после записи (best-effort).
    */
   private async _mutateTodos<T>(
     sessionId: string,
     mutator: (meta: SessionMeta) => T,
     opts?: MutateMetaOptions<T>,
   ): Promise<T> {
-    const result = await this.sessions.mutateMeta(sessionId, mutator, {
+    let cleared = false;
+    const result = await this.sessions.mutateMeta(sessionId, (meta) => {
+      // PROP-154 (Ф1): архивная сессия — read-only (единый шов правки ToDo,
+      // HTTP и тулы; guard покрывает HTTP, это — путь движка).
+      if (meta.archivedAt !== undefined) throw new SessionArchivedError(sessionId);
+      const value = mutator(meta);
+      // PROP-154 (Ф3): авто-снятие — только метаданные, тем же локом.
+      if (meta.completedAt !== undefined) {
+        const todos = meta.todos ?? [];
+        const allCompleted = todos.length > 0 && todos.every((t) => t.status === 'completed');
+        if (!allCompleted) {
+          meta.completedAt = undefined;
+          meta.completedBy = undefined;
+          cleared = true;
+        }
+      }
+      return value;
+    }, {
       ...opts,
       touchUpdatedAt: false,
     });
+    if (cleared) {
+      try {
+        await this.opts?.onCompletedCleared?.(sessionId);
+      } catch (err) {
+        console.warn(
+          `[todo] событие снятия отметки «завершена» не опубликовано: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
     if (!result.found) throw new Error(`Session ${sessionId} not found`);
     return result.value;
   }

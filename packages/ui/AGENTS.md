@@ -842,6 +842,7 @@
 | Гибридный режим | [ADR-042](../../docs/arch_decisions/adr-042-hybrid-mode.md) |
 | Мобильный UI / PWA | [ADR-044](../../docs/arch_decisions/adr-044-mobile-adaptive-ui-pwa.md) |
 | Общие инварианты, команды, порты | [корневой AGENTS.md](../../AGENTS.md) |
+| PROP-154 (Ф1–Ф3) | секции дерева «Избранное» (первая) / «Архив проектов»+«Архив сессий» (внизу, collapsed) + кнопка режима сортировки дерева (`components/panels/left-panel/ProjectsTab.tsx`, `stores/userSettingsStore.ts`, `lib/sessionTreeSort.ts`), галочка `completed_at` + бейдж «архив» (`SessionTreeItem.tsx`), плашка «сессия завершена» над композером (`components/chat/CompletedSessionBanner.tsx` в `ChatTab.tsx`), API `sessions/{archive,unarchive,complete,pin}`, `projects/{archive,unarchive,favorite}`, `user-settings` (`lib/api/{sessions,projects,user-settings}.ts`), сторы merge `archived_at`/`completed_at`/`completed_by` (`stores/{sessionsStore,projectsStore}.ts`), i18n `leftPanel.*`/`chat.completedBanner.*`/`project.archived` (`lib/i18n/messages/{ru,en}.ts`) |
 
 ## MCP источника и причина (ADR-125)
 

@@ -4170,6 +4170,7 @@ blob-порты и `blob_refs` — ADR-116.
 | Гибрид | ADR-042, ADR-045 |
 | Вложения сообщений (медиа-части, гидратация, лимиты) | ADR-115 |
 | Blob-порты на томе, `blob_refs`, блоб-том | ADR-116 |
+| архив сессий/проектов read-only (PROP-154 → ADR-154) | руты `sessions/{archive,unarchive,complete}`, `sessions/:id/pin`, `projects/{archive,unarchive,favorite}`, `GET/PUT user-settings` (`server/routes/{sessions,projects,user-settings}.ts`), read-only guard (`server/session-access-guard.ts` + prefix-guard проектов в `server/routes/projects.ts`), preflight (`sessions/archive-preflight.ts`), per-user стор (`sessions/user-settings-service.ts` + `storage/ports/user-settings-repository.ts`), шов отметки «завершена» в `engine/todo/service.ts` (авто-снятие через onCompletedCleared), PG-маппинг `archived_at`/`completed_at`/`completed_by` (`storage-postgres/src/ports/{sessions-mapping,sessions}.ts`, миграции 048/049/050) |
 
 ## MCP в локальных сессиях гибрида (ADR-125)
 
