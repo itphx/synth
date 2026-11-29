@@ -16,6 +16,7 @@ export function resetChatStore(): void {
     subagentRetryBySession: {},
     subagentResumingBySession: {},
     finalErrorBySession: {},
+    dismissedDurableErrorBySession: {},
     stickyNotesBySession: {},
     summarizationPendingBySession: {},
     contextUsageBySession: {},

@@ -27,14 +27,19 @@
  *   прокрутки не исчезает.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { act } from 'react'
+import { act, useRef, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import type {
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+} from 'react'
 
 import {
   MobileMenuSheet,
   SHEET_OPEN_QUARANTINE_MS,
   measureSheetGeometry,
   measureTriggerGap,
+  sheetTriggerHandlers,
   useTriggerGap,
 } from './MobileMenuSheet'
 
@@ -899,3 +904,169 @@ function GapProbe({
 }): React.ReactElement {
   return <>{useTriggerGap(open, anchorRef)}</>
 }
+
+/**
+ * «Эхо»-клик опознаётся по **времени создания событий**, а не по настенным часам.
+ *
+ * Дефект на реальном устройстве: JS подвис между `pointerdown` и `click` дольше
+ * окна подавления — и по `Date.now()` пара выглядела «старой»: «эхо» не гасилось,
+ * лист открывался и сразу закрывался двойным `toggle`. Здесь это и проверяется:
+ * часы уводим за окно, а время создания событий оставляем внутри окна.
+ */
+
+/** Окно подавления «эха» — значение продукта (`CLICK_SUPPRESS_MS` не экспортируется). */
+const CLICK_SUPPRESS_MS = 700
+/** «Эхо» внутри окна по времени создания событий: 10 мс вместо реального зазора. */
+const ECHO_STAMP_MS = 10
+
+/**
+ * Событие тапа с заданным временем создания.
+ *
+ * `timeStamp` у `Event` — геттер на прототипе (только для чтения), поэтому значение
+ * ставится собственным свойством: так же выглядят и настоящие события браузера, где
+ * `pointerdown` и `click` одного тапа имеют общий time origin.
+ */
+function eventWithStamp(kind: 'pointerdown' | 'click', timeStamp: number): Event {
+  const event: Event =
+    kind === 'pointerdown'
+      ? new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })
+      : new MouseEvent('click', { bubbles: true })
+  Object.defineProperty(event, 'timeStamp', { value: timeStamp, configurable: true })
+  return event
+}
+
+/**
+ * Мини-селектор на **тех же** обработчиках, что у трёх списков композера
+ * (`sheetTriggerHandlers` + `MobileMenuSheet`): подавление «эха» живёт именно в них,
+ * а не в самой панели, — поэтому проверять надо на живой паре «кнопка + лист».
+ */
+function TriggerHarness(): React.ReactElement {
+  const [open, setOpen] = useState(false)
+  // Ref — на саму кнопку-триггер: `ref` у `<button>` требует
+  // `HTMLButtonElement`, а в проп `anchorRef` он проходит как
+  // `RefObject<HTMLElement | null>` (ковариантность).
+  const anchorRef = useRef<HTMLButtonElement | null>(null)
+  const handlers = sheetTriggerHandlers({
+    open,
+    onOpen: () => setOpen(true),
+    onClose: () => setOpen(false),
+  })
+  return (
+    <>
+      <button ref={anchorRef} type="button" data-testid="harness-trigger" {...handlers}>
+        Модель
+      </button>
+      <MobileMenuSheet open={open} onClose={() => setOpen(false)} anchorRef={anchorRef}>
+        <div data-testid="harness-item">Пункт</div>
+      </MobileMenuSheet>
+    </>
+  )
+}
+
+/** Смонтировать мини-селектор и отдать кнопку-триггер. */
+async function mountHarness(): Promise<HTMLElement> {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  roots.push({ root, container })
+  await act(async () => {
+    root.render(<TriggerHarness />)
+  })
+  return container.querySelector('[data-testid="harness-trigger"]') as HTMLElement
+}
+
+describe('MobileMenuSheet: «эхо»-клик считается по времени создания события', () => {
+  it('подвисание JS между pointerdown и click не мешает подавлению «эха»', async () => {
+    const button = await mountHarness()
+    const wallAtTap = Date.now()
+
+    await act(async () => {
+      button.dispatchEvent(eventWithStamp('pointerdown', 1000))
+    })
+    expect(panel()).not.toBeNull()
+
+    // JS подвис: часы ушли на +900 мс, а время создания событий — нет (один тап).
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(wallAtTap + 900)
+    await act(async () => {
+      button.dispatchEvent(eventWithStamp('click', 1000 + ECHO_STAMP_MS))
+    })
+    clock.mockRestore()
+
+    // «Эхо» подавлено: лист остался открытым (иначе двойной toggle — «моргание»).
+    expect(panel()).not.toBeNull()
+  })
+
+  it('поздний click (оба отсчёта за окном) — новая активация, лист переключается', async () => {
+    const button = await mountHarness()
+    const wallAtTap = Date.now()
+
+    await act(async () => {
+      button.dispatchEvent(eventWithStamp('pointerdown', 1000))
+    })
+    expect(panel()).not.toBeNull()
+
+    // И часы, и время создания событий за окном: это уже не «эхо», а новый тап.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(wallAtTap + CLICK_SUPPRESS_MS + 200)
+    await act(async () => {
+      button.dispatchEvent(eventWithStamp('click', 1000 + CLICK_SUPPRESS_MS + 100))
+    })
+    clock.mockRestore()
+
+    expect(panel()).toBeNull()
+  })
+
+  it('без валидного timeStamp окно считается по настенным часам (фоллбек)', () => {
+    const onOpen = vi.fn()
+    const onClose = vi.fn()
+    const handlers = sheetTriggerHandlers({ open: false, onOpen, onClose })
+    // `timeStamp: 0` — «время неизвестно»: так выглядят синтетические события.
+    const noStamp = { timeStamp: 0 } as unknown as ReactPointerEvent<HTMLElement>
+
+    handlers.onPointerDown(noStamp)
+    expect(onOpen).toHaveBeenCalledTimes(1)
+
+    // Парный click того же тапа: часы в пределах окна — «эхо» подавлено.
+    handlers.onClick(noStamp as unknown as ReactMouseEvent<HTMLElement>)
+    expect(onOpen).toHaveBeenCalledTimes(1)
+    expect(onClose).not.toHaveBeenCalled()
+
+    // Новый тап позже окна: часовой дельты хватает, чтобы уже не подавлять.
+    const base = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(base + CLICK_SUPPRESS_MS + 100)
+    handlers.onPointerDown(noStamp)
+    expect(onOpen).toHaveBeenCalledTimes(2)
+    clock.mockReturnValue(base + 2 * (CLICK_SUPPRESS_MS + 100))
+    handlers.onClick(noStamp as unknown as ReactMouseEvent<HTMLElement>)
+    clock.mockRestore()
+
+    expect(onOpen).toHaveBeenCalledTimes(3)
+
+    // Поля `timeStamp` нет вовсе — тот же фоллбек на часы, часы в пределах окна.
+    const noField = {} as unknown as ReactPointerEvent<HTMLElement>
+    handlers.onPointerDown(noField)
+    expect(onOpen).toHaveBeenCalledTimes(4)
+    handlers.onClick(noField as unknown as ReactMouseEvent<HTMLElement>)
+    expect(onOpen).toHaveBeenCalledTimes(4)
+  })
+
+  it('отрицательная дельта штампа (разные time origin) — тоже «в пределах окна»', async () => {
+    const button = await mountHarness()
+    const wallAtTap = Date.now()
+
+    await act(async () => {
+      button.dispatchEvent(eventWithStamp('pointerdown', 5000))
+    })
+    expect(panel()).not.toBeNull()
+
+    // Часы уже за окном, а штамп click меньше штампа pointerdown: отсчёты
+    // несовместимы (перезагрузка страницы, нестандартное событие) — трактуем это
+    // как «в пределах окна»: двойной toggle хуже пропущенной активации.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(wallAtTap + CLICK_SUPPRESS_MS + 200)
+    await act(async () => {
+      button.dispatchEvent(eventWithStamp('click', 1000))
+    })
+    clock.mockRestore()
+
+    expect(panel()).not.toBeNull()
+  })
+})

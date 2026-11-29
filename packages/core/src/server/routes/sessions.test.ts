@@ -3501,3 +3501,204 @@ describe('POST /api/v2/sessions/:id/view — серверная метка «п�
   });
 });
 
+// ---------------------------------------------------------------------------
+// POST /api/v2/sessions/:id/dismiss-error — снятие плашки финальной ошибки
+// ---------------------------------------------------------------------------
+
+describe('POST /api/v2/sessions/:id/dismiss-error — сквозное снятие плашки ошибки', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-session-dismiss-error-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  const TURN_AT = '2026-01-02T03:04:05.000Z';
+  const TURN_KEY = `error|${TURN_AT}`;
+
+  /** Сессия с исходом последнего хода (durable `status.lastTurn`). */
+  async function sessionWithTurn(
+    sessionManager: SessionManager,
+    userId: string,
+    outcome: 'completed' | 'error' = 'error',
+    at: string = TURN_AT,
+  ): Promise<string> {
+    const session = await sessionManager.createSession({ title: 'S', userId });
+    await sessionManager.mutateMeta(session.id, (meta) => {
+      meta.status.lastTurn = { outcome, reason: 'provider_error', at };
+    });
+    return session.id;
+  }
+
+  it('пишет dismissedErrorTurnKey из status.lastTurn и публикует сводку session.updated', async () => {
+    const { app, sessionManager, eventBus } = createTestApp(tmpDir);
+    const sessionId = await sessionWithTurn(sessionManager, 'local');
+    // История сессии — чтобы проверить, что событие идёт **без** неё.
+    await sessionManager.appendMessage(sessionId, {
+      id: generateId(),
+      role: MessageRole.USER,
+      seq: 0,
+      origin: 'local',
+      parts: [makeTextPart('вопрос')],
+      content: 'вопрос',
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+      author: 'local',
+    });
+    const published: Array<Record<string, unknown>> = [];
+    eventBus.subscribe(sessionId, (e) => {
+      if (e.type === 'session.updated') published.push(e.data as Record<string, unknown>);
+    });
+
+    const res = await app.request(`/api/v2/sessions/${sessionId}/dismiss-error`, { method: 'POST' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ dismissed_turn_key: TURN_KEY });
+
+    const meta = await sessionManager.getSessionMeta(sessionId);
+    expect(meta?.status.dismissedErrorTurnKey).toBe(TURN_KEY);
+    // Метка «просмотрено» не затрагивается — это разные отметки.
+    expect(meta?.status.viewedTurnKey).toBeUndefined();
+
+    // Событие — сводка: поле есть, истории нет (инвариант 27/ADR-148).
+    expect(published).toHaveLength(1);
+    const status = (published[0]!.status ?? {}) as Record<string, unknown>;
+    expect(status.dismissed_error_turn_key).toBe(TURN_KEY);
+    expect((published[0]!.messages as unknown) ?? undefined).toBeUndefined();
+  });
+
+  it('идемпотентно: второй вызов — 200 без второго события', async () => {
+    const { app, sessionManager, eventBus } = createTestApp(tmpDir);
+    const sessionId = await sessionWithTurn(sessionManager, 'local');
+    const published: string[] = [];
+    eventBus.subscribe(sessionId, (e) => {
+      if (e.type === 'session.updated') published.push(e.type);
+    });
+
+    const first = await app.request(`/api/v2/sessions/${sessionId}/dismiss-error`, { method: 'POST' });
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual({ dismissed_turn_key: TURN_KEY });
+    expect(published).toHaveLength(1);
+
+    const second = await app.request(`/api/v2/sessions/${sessionId}/dismiss-error`, { method: 'POST' });
+    expect(second.status).toBe(200);
+    expect(await second.json()).toEqual({ dismissed_turn_key: TURN_KEY });
+    // Повторная запись и событие не делаются: метка не «дёргает» подписчиков.
+    expect(published).toHaveLength(1);
+  });
+
+  it('новый исход после отметки — ключ перезаписывается (плашка снова снимается)', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir);
+    const sessionId = await sessionWithTurn(sessionManager, 'local');
+    await app.request(`/api/v2/sessions/${sessionId}/dismiss-error`, { method: 'POST' });
+
+    // Ход упал заново — другой `at`, значит другой ключ: старую отметку он не
+    // накрывает, плашка показывается снова и снимается новым вызовом.
+    const NEXT_AT = '2026-01-03T09:00:00.000Z';
+    await sessionManager.mutateMeta(sessionId, (meta) => {
+      meta.status.lastTurn = { outcome: 'error', reason: 'provider_error', at: NEXT_AT };
+    });
+
+    const res = await app.request(`/api/v2/sessions/${sessionId}/dismiss-error`, { method: 'POST' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ dismissed_turn_key: `error|${NEXT_AT}` });
+    const meta = await sessionManager.getSessionMeta(sessionId);
+    expect(meta?.status.dismissedErrorTurnKey).toBe(`error|${NEXT_AT}`);
+  });
+
+  it('исхода нет (lastTurn null) — 200 {dismissed_turn_key: null}, метка не пишется', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir);
+    const session = await sessionManager.createSession({ title: 'S', userId: 'local' });
+
+    const res = await app.request(`/api/v2/sessions/${session.id}/dismiss-error`, { method: 'POST' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ dismissed_turn_key: null });
+
+    const meta = await sessionManager.getSessionMeta(session.id);
+    expect(meta?.status.dismissedErrorTurnKey).toBeUndefined();
+  });
+
+  it('404 на несуществующую сессию (не 403)', async () => {
+    const { app } = createTestApp(tmpDir);
+    const res = await app.request(
+      '/api/v2/sessions/00000000-0000-4000-8000-000000000000/dismiss-error',
+      { method: 'POST' },
+    );
+    expect(res.status).toBe(404);
+    const body = (await res.json()) as { error?: { code?: string } };
+    expect(body.error?.code).toBe('NOT_FOUND');
+  });
+
+  it('403 без доступа на чтение (владелец не local — read-право guard’а не проходит)', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir);
+    const sessionId = await sessionWithTurn(sessionManager, 'other-user');
+
+    const res = await app.request(`/api/v2/sessions/${sessionId}/dismiss-error`, { method: 'POST' });
+    expect(res.status).toBe(403);
+  });
+
+  /**
+   * ADR-052: подстановка service-key в контекст запроса (scopes — как выдал
+   * администратор). Интерактивные креды scope-гейт не ограничивает.
+   */
+  function withServiceKey(scopes: string[]): Middleware {
+    return async (c, next) => {
+      c.set('serviceKey' as never, {
+        keyId: 'svk_1',
+        label: 'test',
+        roles: [],
+        scopes,
+      } as never);
+      await next();
+    };
+  }
+
+  // Scope-контракт — «**или**» (`requireScope(required)` → `required.some`):
+  // `sessions:read` (паритет с `/view`) или `sessions:prompt` (совместимость
+  // scoped-ключей: ключ с правом на промпты уже умел писать в сессию и не должен
+  // получать 403 на снятии плашки её же ошибки). RBAC при этом решает граничный
+  // guard (`forceReadAccess` → вид доступа `read`), а не scope'ы.
+  for (const scope of ['sessions:read', 'sessions:prompt']) {
+    it(`service-key со scope ${scope} → 200 (scope-контракт «или»)`, async () => {
+      const { app, sessionManager } = createTestApp(
+        tmpDir, undefined, undefined, undefined, {}, withServiceKey([scope]),
+      );
+      const sessionId = await sessionWithTurn(sessionManager, 'local');
+
+      const res = await app.request(`/api/v2/sessions/${sessionId}/dismiss-error`, { method: 'POST' });
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ dismissed_turn_key: TURN_KEY });
+    });
+  }
+
+  it('service-key без sessions:read и без sessions:prompt → 403 SCOPE_REQUIRED', async () => {
+    const { app, sessionManager } = createTestApp(
+      tmpDir, undefined, undefined, undefined, {}, withServiceKey(['sessions:create']),
+    );
+    const sessionId = await sessionWithTurn(sessionManager, 'local');
+
+    const res = await app.request(`/api/v2/sessions/${sessionId}/dismiss-error`, { method: 'POST' });
+
+    // «Или» не превратилось в «любой scope»: без обоих требуемых — отказ.
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as { error?: { code?: string } };
+    expect(body.error?.code).toBe('SCOPE_REQUIRED');
+  });
+
+  it('сводка GET /sessions/:id отдаёт dismissed_error_turn_key', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir);
+    const sessionId = await sessionWithTurn(sessionManager, 'local');
+    await app.request(`/api/v2/sessions/${sessionId}/dismiss-error`, { method: 'POST' });
+
+    const res = await app.request(`/api/v2/sessions/${sessionId}`, { method: 'GET' });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { status?: { dismissed_error_turn_key?: string | null } };
+    expect(body.status?.dismissed_error_turn_key).toBe(TURN_KEY);
+  });
+});
+

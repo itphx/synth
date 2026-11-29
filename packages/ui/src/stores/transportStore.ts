@@ -1922,6 +1922,23 @@ function isQueueStoppedByServer(source: Record<string, unknown> | null | undefin
   return statusObj?.queue_stopped === true
 }
 
+/**
+ * `status.last_turn.outcome` из патча `session.updated` — `undefined`, если
+ * поля в патче **нет** (частичный патч: реагировать не на что).
+ *
+ * Зачем отдельный разбор: плашка финальной ошибки — клиентское состояние, но
+ * истина об исходе хода — durable (`status.last_turn`, ядро пишет его
+ * финализатором). Догон журнала (ADR-118 §6) приносит старое `stream.error`
+ * уже после того, как ход успешно продолжился, — поэтому плашка обязана
+ * сниматься по серверному исходу, а не жить до перезагрузки страницы.
+ */
+function lastTurnOutcomeOfPatch(patch: Record<string, unknown> | null | undefined): string | undefined {
+  const statusObj = (patch?.status ?? null) as Record<string, unknown> | null
+  const lastTurn = (statusObj?.last_turn ?? null) as Record<string, unknown> | null
+  if (!lastTurn || typeof lastTurn !== 'object') return undefined
+  return asNonEmptyString(lastTurn.outcome)
+}
+
 /** Максимальный номер события по всем сессиям (значение для `since`). */
 function maxEventSeq(): number | undefined {
   let max: number | undefined
@@ -3068,6 +3085,22 @@ export function createDispatcher(): EventDispatcher {
           }
         }
         finishTurn(sid, turnId, status)
+        // Плашка финальной ошибки относится к **последнему** ходу. Эта ветвь
+        // закрывает случай «завершился **другой** (более новый) ход»: ошибка
+        // прошлого хода устарела, плашку снимаем — иначе она пережила бы
+        // следующий ход и висела бы в открытой вкладке.
+        //
+        // Сценарий «Повторить» (resume того же хода) закрывается не здесь, а
+        // дополнительно: продолжение приходит новыми `turn.started`/
+        // `stream.start` (плашка снимается на старте хода) и сводкой
+        // `session.updated` с `status.last_turn.outcome !== 'error'`. Эта ветвь
+        // для него — резерв, если новый `turn_id` окажется иным.
+        {
+          const currentError = useChatStore.getState().finalErrorBySession[sid] ?? null
+          if (currentError?.turnId && currentError.turnId !== turnId) {
+            setFinalStreamError(sid, null)
+          }
+        }
         // Ход завершён — ни один сегмент **этого** хода не может остаться
         // «живым»: закрываем оставшиеся `streaming` (даже если `step.finished`
         // потерялся). Опоздавшее `turn.finished` прошлого хода закрывает
@@ -3649,12 +3682,64 @@ export function createDispatcher(): EventDispatcher {
         const errorType = (payload.error_type as string) || ''
         const rawError = (payload.error as string) || 'Unknown error'
         const canRetry = Boolean(payload.can_retry)
+        // Адресация «Повторить»: id упавшей user-реплики и id хода (аддитивные
+        // поля нового ядра; старое их не присылает — UI обязан жить и без них).
+        // Читаем до всех гейтов: они нужны и решению «чужой ли это терминал».
+        const failedMessageId = asNonEmptyString(payload.message_id)
+          || asNonEmptyString(payload.messageId)
+        const failedTurnId = asNonEmptyString(payload.turn_id)
+          || asNonEmptyString(payload.turnId)
 
         if (canRetry) {
           // Recoverable-ошибка: бэкенд продолжит ретраи. Ход НЕ завершаем,
           // ничего пользователю не показываем — статус ретрая придёт событием
           // stream.retry (отобразится в user-сообщении).
           break
+        }
+
+        // Решение о плашке — **в момент установки**: свежая ошибка текущего
+        // хода или запоздавший догон журнала (ADR-118 §6)?
+        //
+        //  - `liveMatch` — ошибка про ход, который этот клиент прямо сейчас
+        //    стримит: это живой сбой, плашка нужна;
+        //  - `durableOutcome` — серверный исход последнего хода
+        //    (`status.last_turn.outcome`, источник — уже загруженный стор
+        //    сессий). Догон приносит старое `stream.error` **после** успешного
+        //    продолжения хода, и durable-запись об этом знает: «не ошибка» ⇒
+        //    ошибка устарела;
+        //  - `staleReplay` — событие адресовано не текущему ходу клиента и
+        //    durable-исход ошибку не подтверждает ⇒ плашку не ставим. Времена
+        //    для этого не годятся: у догона `at` — всегда «сейчас», то есть
+        //    позже серверной записи (дефект прежней версии).
+        //
+        // Остальные действия события сохраняются при любом решении: закрытие
+        // зависшего хода по тишине, перечитывание истории, тост.
+        const activeTurn = useChatStore.getState().turnBySession[sid]
+        const liveMatch = !!failedTurnId
+          && activeTurn?.status === 'streaming'
+          && activeTurn.turnId === failedTurnId
+        // Чужой **живой** ход: локально идёт другой ход, а ошибка пришла про
+        // завершившийся ранее. Плашку не ставим даже при durable `error` (так
+        // бывает: прошлый ход упал, человек отправил новое сообщение, догон
+        // принёс ошибку прошлого хода — красная плашка поверх идущего ответа
+        // соврала бы).
+        const foreignLiveTurn = !!failedTurnId
+          && !liveMatch
+          && !!activeTurn
+          && activeTurn.status === 'streaming'
+          && !!activeTurn.turnId
+        const durableOutcome = useSessionsStore.getState().sessions
+          .find((item) => item.id === sid)?.status?.last_turn?.outcome
+        const staleReplay = !!failedTurnId && !liveMatch && durableOutcome !== 'error'
+        const skipPlaque = staleReplay || foreignLiveTurn
+        if (skipPlaque) {
+          console.debug(
+            '[TransportStore] stream.error: плашка не ставится —',
+            staleReplay
+              ? `запоздавший догон (durable last_turn.outcome=${String(durableOutcome)})`
+              : 'ошибка чужого хода при живом локальном ходе',
+            { session: sid, errorTurnId: failedTurnId, activeTurnId: activeTurn?.turnId },
+          )
         }
 
         // Ошибка переполнения контекстного окна — показываем дружелюбный текст
@@ -3675,28 +3760,35 @@ export function createDispatcher(): EventDispatcher {
         // Терминал хода — закрываем ход (иначе композер остаётся в режиме
         // «в очередь + Стоп», а следующие сообщения не стартуют напрямую).
         closeTurnOnTerminal(asNonEmptyString(payload.stream_id), 'error')
-        // Адресация «Повторить»: id упавшей user-реплики и id хода (аддитивные
-        // поля нового ядра; старое их не присылает — UI обязан жить и без них).
-        const failedMessageId = asNonEmptyString(payload.message_id)
-          || asNonEmptyString(payload.messageId)
-        const failedTurnId = asNonEmptyString(payload.turn_id)
-          || asNonEmptyString(payload.turnId)
-        setFinalStreamError(sid, {
-          streamId,
-          error: rawError,
-          errorType: errorType || 'unknown',
-          ...(failedMessageId ? { messageId: failedMessageId } : {}),
-          ...(failedTurnId ? { turnId: failedTurnId } : {}),
-        })
+        if (!skipPlaque) {
+          setFinalStreamError(sid, {
+            streamId,
+            error: rawError,
+            errorType: errorType || 'unknown',
+            ...(failedMessageId ? { messageId: failedMessageId } : {}),
+            ...(failedTurnId ? { turnId: failedTurnId } : {}),
+            // `live` — для гейта в `ChatTab`: ошибка текущего хода клиента либо
+            // «вне ходовая» ошибка без `turn_id` показывается всегда, а
+            // поставленная по durable-согласию (локального хода нет, но
+            // `last_turn.outcome === 'error'`) — только пока durable это
+            // подтверждает.
+            live: !failedTurnId || liveMatch,
+          })
+        }
         // Тост остаётся, но действия от человека не требует: цвет названия в
         // дереве даёт durable `status.last_turn` (его рисует дерево, не unread).
-        notifyMessage({
-          text: error,
-          type: 'error',
-          category: 'error',
-          sessionId: sid,
-          requiresAction: false,
-        })
+        // Запоздавшему догону и ошибке чужого хода тост не нужен: это событие о
+        // **прошлом** ходе (при реконнекте он всплывал бы поверх свежей работы),
+        // а сам факт остановки человек видит durable-записью в ленте (ADR-150).
+        if (!skipPlaque) {
+          notifyMessage({
+            text: error,
+            type: 'error',
+            category: 'error',
+            sessionId: sid,
+            requiresAction: false,
+          })
+        }
         // `last_error` упавшей реплики ядро пишет в историю уже после события —
         // без перечитывания стора «Повторить» не находит текущую реплику и
         // целится в более старую с устаревшим `last_error`. Терминальная
@@ -3946,6 +4038,18 @@ export function createDispatcher(): EventDispatcher {
           || (isServerIdleSnapshot(patch) && !isQueueStoppedByServer(patch))
         ) {
           resetQueueStalled(sid)
+        }
+        // Плашка финальной ошибки согласована с **durable-исходом** последнего
+        // хода: серверный снимок говорит «ход закончился не ошибкой» —
+        // клиентское состояние устарело (ход продолжился, «Стоп», лимит,
+        // пустой ответ не воспроизвёлся). Реагируем только на
+        // **присутствующее** поле `status.last_turn`: частичные патчи
+        // (точечные флаги) об исходе хода не высказываются.
+        {
+          const durableOutcome = lastTurnOutcomeOfPatch(patch)
+          if (durableOutcome !== undefined && durableOutcome !== 'error') {
+            setFinalStreamError(sid, null)
+          }
         }
         break
       }

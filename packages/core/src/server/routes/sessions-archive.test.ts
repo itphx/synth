@@ -8,7 +8,11 @@
  *     Теперь разрешён только перенос: тело без ключей, кроме
  *     `projectId`/`project_id`, и хотя бы один из них;
  *  2. whitelist guard'а считал сегменты пути (зависел от монтажного префикса) —
- *     `POST /:id/view` на архивной проходил. Теперь сравнение с концом пути и id;
+ *     `PATCH /:id/<подресурс>` на архивной проходил. Теперь сравнение с концом
+ *     пути (+ метод) и id сессии: `PATCH /:id` — перенос, `PATCH /:id/prompt` — 409;
+ *     и при этом `POST /:id/view`/`POST /:id/dismiss-error` (view-state-метки)
+ *     архивная сессия **разрешает** — иначе цвет названия в дереве у архивной не
+ *     снимался бы никогда;
  *  3. guard отдавал 409 «архивная» ДО проверки доступа: посторонний по коду
  *     отличал «есть и в архиве» от «нет доступа». Порядок: 404 → 403 → 409;
  *  4. `GET /sessions` игнорировал `include_archived` — секция «Архив» в UI
@@ -230,9 +234,36 @@ describe('PROP-154: архив сессии read-only (PATCH, guard, списо�
       expect(meta?.projectId ?? null).toBeNull();
     });
 
-    it('POST /:id/view (под-ресурс PATCH-подобного вида) → 409: whitelist не по числу сегментов', async () => {
+    it('POST /:id/view → 200: view-state-метка пишется и в архивной сессии', async () => {
+      const turnAt = '2026-02-03T04:05:06.000Z';
+      await world.sessionManager.mutateMeta(sessionId, (meta) => {
+        meta.status.lastTurn = { outcome: 'completed', at: turnAt };
+      });
+
       const res = await req(OWNER, `/api/v2/sessions/${sessionId}/view`, { method: 'POST' });
 
+      // Симметрия с `dismiss-error`: `viewedTurnKey` — durable-метка просмотра,
+      // а не правка содержимого замороженной сессии. Раньше путь попадал под
+      // `409` и цвет названия архивной сессии в дереве не снимался никогда.
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ viewed_turn_key: `completed|${turnAt}` });
+      const meta = await world.sessionManager.getSessionMeta(sessionId);
+      expect(meta?.status.viewedTurnKey).toBe(`completed|${turnAt}`);
+      // Содержимое архивной сессии не изменилось — только метка.
+      expect(meta?.title).toBe('Архивная');
+      expect(meta?.archivedAt).toBeTruthy();
+    });
+
+    it('PATCH /:id/<подресурс> → 409: whitelist не по числу сегментов', async () => {
+      const res = await req(OWNER, `/api/v2/sessions/${sessionId}/prompt`, {
+        method: 'PATCH',
+        body: {},
+      });
+
+      // Главное: послабление для view-state-меток **методо-зависимое** — `POST`
+      // на `/:id/view` разрешён, но `PATCH` на под-ресурс (тот же путь по форме)
+      // по-прежнему упирается в read-only. Иначе whitelist открыл бы любой метод
+      // на любом `/:…`-пути.
       expect(res.status).toBe(409);
       expect(((await res.json()) as ErrorBody).error.code).toBe('SESSION_ARCHIVED');
     });
@@ -245,6 +276,27 @@ describe('PROP-154: архив сессии read-only (PATCH, guard, списо�
 
       expect(res.status).toBe(409);
       expect(((await res.json()) as ErrorBody).error.code).toBe('SESSION_ARCHIVED');
+    });
+
+    it('POST /:id/dismiss-error → 200 (метка снятия — view-state, архив не мешает)', async () => {
+      const turnAt = '2026-02-03T04:05:06.000Z';
+      await world.sessionManager.mutateMeta(sessionId, (meta) => {
+        meta.status.lastTurn = { outcome: 'error', reason: 'provider_error', at: turnAt };
+      });
+
+      const res = await req(OWNER, `/api/v2/sessions/${sessionId}/dismiss-error`, { method: 'POST' });
+
+      // Снятие плашки ошибки — такая же durable-метка просмотра, как
+      // `viewedTurnKey` у `/:id/view`, а не изменение содержимого замороженной
+      // сессии: она не пишет историю/имя/проект, поэтому архив read-only её не
+      // запрещает (`allowArchivedWrite`).
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ dismissed_turn_key: `error|${turnAt}` });
+      const meta = await world.sessionManager.getSessionMeta(sessionId);
+      expect(meta?.status.dismissedErrorTurnKey).toBe(`error|${turnAt}`);
+      // Содержимое архивной сессии не изменилось — только метка.
+      expect(meta?.title).toBe('Архивная');
+      expect(meta?.archivedAt).toBeTruthy();
     });
 
     it('POST /:id/fork → не 409 (форк разрешён из архива)', async () => {
@@ -290,7 +342,7 @@ describe('PROP-154: архив сессии read-only (PATCH, guard, списо�
   });
 
   describe('whitelist guard не зависит от монтажного префикса', () => {
-    it('на коротком префиксе `/sessions`: PATCH /:id — можно (перенос), PATCH /:id/view — 409', async () => {
+    it('на коротком префиксе `/sessions`: PATCH /:id и POST /:id/view — можно, PATCH /:id/<подресурс> — 409', async () => {
       const shortDir = await mkdtemp(join(tmpdir(), 'synth-session-archive-short-'));
       try {
         const shortWorld = createTestApp(shortDir, '/sessions');
@@ -312,9 +364,18 @@ describe('PROP-154: архив сессии read-only (PATCH, guard, списо�
         });
         expect(patchResource.status).toBe(200);
 
-        // Главное: под-ресурс на том же префиксе — НЕ whitelist (раньше счёт
-        // сегментов пропускал его, и запрос доходил до маршрутов или 404).
-        const patchSubresource = await shortWorld.app.request(`/sessions/${created.id}/view`, {
+        // View-state-метка разрешена и здесь: whitelist сравнивает конец пути
+        // (не число сегментов), поэтому глубина монтажа на неё не влияет.
+        const postedView = await shortWorld.app.request(`/sessions/${created.id}/view`, {
+          method: 'POST',
+          headers: headersOf(OWNER),
+        });
+        expect(postedView.status).toBe(200);
+
+        // Главное: под-ресурс на том же префиксе под **другим** методом — не
+        // whitelist (раньше счёт сегментов пропускал его, и запрос доходил до
+        // маршрутов или 404; теперь послабление методо-зависимое).
+        const patchSubresource = await shortWorld.app.request(`/sessions/${created.id}/prompt`, {
           method: 'PATCH',
           headers: headersOf(OWNER),
           body: JSON.stringify({}),

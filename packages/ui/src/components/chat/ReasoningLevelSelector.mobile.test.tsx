@@ -52,6 +52,16 @@ const FRAME_RIGHT = 282
 const FRAME_HEIGHT = 28
 /** Зазор под кнопкой внутри композера: 756 − 748 = 8px. */
 const GAP_BELOW = COMPOSER_TOP + COMPOSER_HEIGHT - (FRAME_TOP + FRAME_HEIGHT)
+/**
+ * Время создания `pointerdown` тапа — общая точка отсчёта «эха» внутри теста.
+ *
+ * Продукт подавляет «эхо»-click по `event.timeStamp`, поэтому зазор между
+ * `pointerdown` и `click` задаётся **штампом события**, а не настенными часами:
+ * результат не зависит ни от загрузки машины, ни от пауз в тесте.
+ */
+const TAP_STAMP_MS = 1_000
+/** Зазор «эха» по времени создания событий — фиксированные 50 мс вместо реального. */
+const ECHO_GAP_MS = 50
 
 const originalInnerHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')
 const originalInnerWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth')
@@ -149,14 +159,44 @@ function sheet(): HTMLElement | null {
   return document.body.querySelector('[data-testid="mobile-menu-sheet"]')
 }
 
-/** Тап по кнопке как на устройстве: `pointerdown` (браузер добавит и `click`). */
+/**
+ * Тап как на устройстве: `pointerdown` (браузер добавит и `click`).
+ *
+ * Время создания обоих событий задаётся явно (`dispatchTap`): продукт опознаёт
+ * «эхо» по `event.timeStamp` (`MobileMenuSheet`), а не по `Date.now()` — поэтому
+ * результат не зависит от того, сколько реально прошло между `dispatchEvent`.
+ */
+
+/** Событие с заданным временем создания: `timeStamp` на прототипе — только для чтения. */
+function withStamp<T extends Event>(event: T, timeStamp: number): T {
+  Object.defineProperty(event, 'timeStamp', { value: timeStamp, configurable: true })
+  return event
+}
+
+/** `pointerdown` тапа: его время создания — точка отсчёта «эха» для парного click. */
+function tapDownEvent(point?: { clientX: number; clientY: number }): PointerEvent {
+  return withStamp(
+    new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, ...point }),
+    TAP_STAMP_MS,
+  )
+}
+
+/** Парный `click` того же тапа — на `stampDelta` мс позже по времени создания. */
+function tapClickEvent(stampDelta: number): MouseEvent {
+  return withStamp(new MouseEvent('click', { bubbles: true }), TAP_STAMP_MS + stampDelta)
+}
+
+/** Тап целиком (оба события в одном `act`, как у браузера). */
+async function dispatchTap(element: HTMLElement, stampDelta = 0): Promise<void> {
+  await act(async () => {
+    element.dispatchEvent(tapDownEvent())
+    element.dispatchEvent(tapClickEvent(stampDelta))
+  })
+}
+
+/** Тап по кнопке-триггеру: переключает лист, а «эхо»-click гасится. */
 async function pressTrigger(trigger: HTMLElement): Promise<void> {
-  await act(async () => {
-    trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
-  })
-  await act(async () => {
-    trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-  })
+  await dispatchTap(trigger)
   await flushFrames(1)
 }
 
@@ -205,6 +245,8 @@ afterEach(async () => {
   if (originalInnerHeight) Object.defineProperty(window, 'innerHeight', originalInnerHeight)
   if (originalInnerWidth) Object.defineProperty(window, 'innerWidth', originalInnerWidth)
   vi.unstubAllGlobals()
+  // Снимает спаи, если какой-то кейс фиксировал часы: они не должны пережить кейс.
+  vi.restoreAllMocks()
 })
 
 describe('ReasoningLevelSelector на телефоне: мобильный лист', () => {
@@ -272,14 +314,15 @@ describe('ReasoningLevelSelector на телефоне: мобильный ли�
     expect(sheet()).not.toBeNull()
 
     // pointerdown закрывает, а следом пришедший `click` (тот же тап) — эхо,
-    // его подавляем, иначе список открылся бы заново.
+    // его подавляем, иначе список открылся бы заново. По времени создания событий
+    // он в том же тапе (Δ 50 мс) — «эхо», а не новая активация.
     await act(async () => {
-      button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+      button.dispatchEvent(tapDownEvent())
     })
     expect(sheet()).toBeNull()
 
     await act(async () => {
-      button.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      button.dispatchEvent(tapClickEvent(ECHO_GAP_MS))
     })
     expect(sheet()).toBeNull()
     expect(button.getAttribute('aria-expanded')).toBe('false')
@@ -297,18 +340,14 @@ describe('ReasoningLevelSelector на телефоне: мобильный ли�
     const backdrop = document.body.querySelector('[data-testid="mobile-menu-sheet-backdrop"]') as HTMLElement
     await act(async () => {
       backdrop.dispatchEvent(
-        new PointerEvent('pointerdown', {
-          bubbles: true,
-          cancelable: true,
-          clientX: rect.left + rect.width / 2,
-          clientY: rect.top + rect.height / 2,
-        }),
+        tapDownEvent({ clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 }),
       )
     })
     expect(sheet()).toBeNull()
 
+    // Парный click того же тапа прилетает уже по кнопке — он подавлен.
     await act(async () => {
-      button.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      button.dispatchEvent(tapClickEvent(ECHO_GAP_MS))
     })
     expect(sheet()).toBeNull()
     expect(button.getAttribute('aria-expanded')).toBe('false')
@@ -319,13 +358,13 @@ describe('ReasoningLevelSelector на телефоне: мобильный ли�
 
     // `Enter`/`Space` на кнопке дают click без pointerdown — toggle-фолбэк.
     await act(async () => {
-      button.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      button.dispatchEvent(tapClickEvent(0))
     })
     expect(sheet()).not.toBeNull()
     await flushFrames(1)
 
     await act(async () => {
-      button.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      button.dispatchEvent(tapClickEvent(0))
     })
     expect(sheet()).toBeNull()
   })

@@ -641,6 +641,10 @@ const OUT_OF_SCOPE_WRITE_PATHS: readonly SkippedWritePath[] = [
   { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/clear', why: 'контур `session.messages.cleared` (очистка истории; не реестр инстанса)' },
   { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/abort', why: 'прерывание хода (без мутации реестра; не реестр инстанса)' },
   { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/view', why: 'отметка просмотра (без мутации реестра; не реестр инстанса)' },
+  // Снятие плашки финальной ошибки: пишет `status.dismissedErrorTurnKey` и
+  // публикует `session.updated` **сводкой** (инвариант 27) — контур канала
+  // сессии, состав реестра инстанса не меняется.
+  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/dismiss-error', why: 'контур `session.updated` (снятие плашки ошибки; сводка после записи)' },
   // PROP-154 (Ф1/Ф3): архив/снятие архива и отметка «завершена» публикуют
   // `session.updated` (сводка) после успешной записи. Сканер переписи видит
   // регистрации блока 4779–5530 с тех пор, как stripComments обходит строковые

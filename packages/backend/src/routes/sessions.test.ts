@@ -573,6 +573,56 @@ describe('Session API Routes', () => {
     });
   });
 
+  describe('POST /api/v2/sessions/:id/dismiss-error', () => {
+    it('пишет метку снятия плашки ошибки (view-state, не мутация содержимого)', async () => {
+      const { app, sessionManager } = createTestApp(tmpDir);
+      const session = await sessionManager.createSession({ title: 'Err', userId: 'test-user' });
+      const turnAt = '2026-02-03T04:05:06.000Z';
+      await sessionManager.mutateMeta(session.id, (meta) => {
+        meta.status.lastTurn = { outcome: 'error', reason: 'provider_error', at: turnAt };
+      });
+
+      const res = await app.request(`/api/v2/sessions/${session.id}/dismiss-error`, { method: 'POST' });
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ dismissed_turn_key: `error|${turnAt}` });
+      expect((await sessionManager.getSessionMeta(session.id))?.status.dismissedErrorTurnKey)
+        .toBe(`error|${turnAt}`);
+    });
+
+    it('архивная сессия → 200 (PROP-154: метка просмотра не нарушает read-only)', async () => {
+      const { app, sessionManager } = createTestApp(tmpDir);
+      const session = await sessionManager.createSession({ title: 'Архивная', userId: 'test-user' });
+      const turnAt = '2026-02-03T04:05:06.000Z';
+      await sessionManager.mutateMeta(session.id, (meta) => {
+        meta.status.lastTurn = { outcome: 'error', reason: 'provider_error', at: turnAt };
+        meta.archivedAt = new Date().toISOString();
+      });
+
+      const res = await app.request(`/api/v2/sessions/${session.id}/dismiss-error`, { method: 'POST' });
+
+      // Не 409 `SESSION_ARCHIVED`: путь в `allowArchivedWrite` — метка ничего не
+      // пишет, кроме `status.dismissedErrorTurnKey`.
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ dismissed_turn_key: `error|${turnAt}` });
+      const meta = await sessionManager.getSessionMeta(session.id);
+      expect(meta?.status.dismissedErrorTurnKey).toBe(`error|${turnAt}`);
+      expect(meta?.title).toBe('Архивная');
+      expect(meta?.archivedAt).toBeTruthy();
+    });
+
+    it('доступ — чтение: не-владелец без elevated → 403 (метка не «публичная»)', async () => {
+      const { app, sessionManager } = createTestApp(tmpDir);
+      const session = await sessionManager.createSession({ title: 'Чужая', userId: 'other-user' });
+
+      const res = await app.request(`/api/v2/sessions/${session.id}/dismiss-error`, { method: 'POST' });
+
+      expect(res.status).toBe(403);
+      expect((await sessionManager.getSessionMeta(session.id))?.status.dismissedErrorTurnKey)
+        .toBeUndefined();
+    });
+  });
+
   describe('GET /api/v2/sessions/:id/export', () => {
     it('возвращает полный объект сессии с историей, todos и настройками', async () => {
       const { app, sessionManager } = createTestApp(tmpDir);

@@ -411,8 +411,9 @@
   userId`), не в инстансный: подписка на свой канал есть у клиента (managed `EventHub`, standalone `/ws/events`).
 - **Архив сессии/проекта — read-only: одна HTTP-точка и один шов для тул'ов.** HTTP — prefix-guard
   (`server/session-access-guard.ts`): `write` + `archivedAt` → `409 SESSION_ARCHIVED`, whitelist `allowArchivedWrite`
-  **по форме пути** (окончание `/:id` для `PATCH`-переноса + суффиксы `fork|archive|unarchive`), без арифметики
-  сегментов (она зависела от монтажного префикса); порядок ответов `404` → `403` → `409`. Проект — guard фабрики
+  **по форме пути + методу** (окончание `/:id` для `PATCH`-переноса, суффиксы `fork|archive|unarchive` и
+  view-state-метки `POST` `view`/`dismiss-error` — durable-отметки чтения, а не правка содержимого), без
+  арифметики сегментов (она зависела от монтажного префикса); порядок ответов `404` → `403` → `409`. Проект — guard фабрики
   (`ProjectArchivedError` → `409 PROJECT_ARCHIVED`, остальные ошибки не глотать). Движок — `loadWritableSessionProject`
   (`engine/tools/project-manage.ts`) для **пишущих** тул'ов; **читающие** (`plan_read`/`plan_list`,
   `project_log_read`, `project_invariants_read`, `getProject`) на архивном проекте обязаны работать. ToDo —
@@ -2528,6 +2529,25 @@
   `orchestrator.startSubagentResume`, цикл саб-агента, итог родителю), `deny` (отказ бюджета →
   терминализация + запись причины). Применение плана — boot-контур `server/app/deps.ts` и
   `backend/app/deps.ts`.
+- `sessions/manager.ts` — **`takePendingInFlight` / `takeRetryableFailedTurn`** (два шва resume
+  для `POST /:id/recovery/retry`). Первый забирает из `pendingMessages` сообщение, **уже
+  материализованное** в истории (совпадение по `id` или `metadata.stream_id`), второй — реплику
+  **терминально упавшего** хода: условия `status.lastTurn.outcome === 'error'` + повторяемая
+  причина (`provider_error`/`internal`/`empty`; лимиты и отказы — нет), снимает с реплики
+  `disabled` (иначе `suppressDisabledTurns` вырезал бы весь ход) и отдаёт копию с
+  `metadata.resumed: true`. Копию в `pendingMessages` **не** кладёт: durable-признак идущего хода
+  пишет сам процессор в Phase 1 (`status.blocked`/`blockedOwner`, `currentStream`), а дедупликацию
+  материализации держит `metadata.stream_id` — копия в очереди была бы видна как дубль
+  (`pending_messages`/`pending_count` в DTO и `queue.state`: лишняя строка в `QueuePanel`, +1 к
+  бейджу). Падение в окне между ответом роута и Phase 1 ничего не теряет: `lastTurn.outcome`
+  остаётся `error`, «Повторить» доступен повторно; возобновление после падения процесса берёт
+  реплику из истории (`recoverInterruptedSessions`, fallback по `stream_id`). Дубль
+  материализации предотвращает Phase 1 процессора — она дедуплицирует **только по
+  `metadata.stream_id`**, поэтому реплика без него целью повтора не становится (возвращается
+  `undefined`). Ответ «нечего восстанавливать» (`200 nothing_to_resume`) при неповторяемой причине
+  возможен лишь при **пустой** очереди: ветка `queued` идёт после `retried`. Кнопка «Повторить» в
+  UI ходит сюда, а не в повторную отправку текста: resume сохраняет сделанные шаги и их
+  tool-результаты в контексте модели.
 - `engine/hooks/*` — `HookBus` (ADR-030): ядровая in-process шина хуков
   (`on/off/emit/emitAsync`, priority, `sync`/`async`, `builtin`), отдельная от
   session-`EventBus`. Политика `builtin` (Ф0 ADR-090): регистрация ядра (`builtin: true`)

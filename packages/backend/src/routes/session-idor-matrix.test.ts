@@ -52,7 +52,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -78,6 +78,7 @@ import { createQueueRoutes as createBackendQueueRoutes } from './queue.js';
 import { createSecretsRoutes as createBackendSecretsRoutes } from './secrets.js';
 import { createBackendApp } from '../app.js';
 import type { BackendAppHandle } from '../app.js';
+import { rmDataDir } from '../test-helpers/rm-data-dir.js';
 
 // ---------------------------------------------------------------------------
 // Типы матрицы
@@ -183,6 +184,14 @@ const MATRIX: Row[] = [
   // доступа принудительно `read` на guard'е), поэтому VIEWER проходит (200),
   // чужой — 403 (как и у GET /:id).
   row('sessions', 'POST', '/:id/view', { status: 200, viewer: 200 }),
+  // Серверное снятие плашки финальной ошибки (`status.dismissedErrorTurnKey`):
+  // та же природа, что у `/:id/view` — durable-метка **просмотра**, а не правка
+  // содержимого сессии, поэтому право — чтение: VIEWER проекта снимает плашку у
+  // всех клиентов (200), чужой — 403. Архивная сессия разрешена (PROP-154:
+  // архив read-only касается содержимого, а метка добавлена в
+  // `allowArchivedWrite`). Исхода у фикстурной сессии нет → 200
+  // `{dismissed_turn_key: null}`.
+  row('sessions', 'POST', '/:id/dismiss-error', { status: 200, viewer: 200 }),
   // ADR-111 §detach: перевод идущих блокирующих прогонов в фон — мутация
   // сессии (право изменения содержимого проекта, VIEWER → 403).
   row('sessions', 'POST', '/:id/background'),
@@ -923,7 +932,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await rm(tmpDir, { recursive: true, force: true });
+  await rmDataDir(tmpDir);
 });
 
 // ---------------------------------------------------------------------------
@@ -943,7 +952,7 @@ describe('IDOR: перепись :id-маршрутов (защита от «ф�
       backend?.stopEventJournalPruner();
       backend?.stopWebhookService();
       backend?.stopWebhookDeliveryPruner();
-      await rm(backendDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      await rmDataDir(backendDir);
     }
   });
 
@@ -1056,7 +1065,7 @@ describe('IDOR: shared-проект (`everyone_role=viewer`) — чтение п
   });
 
   afterEach(async () => {
-    await rm(sharedTmpDir, { recursive: true, force: true });
+    await rmDataDir(sharedTmpDir);
   });
 
   it('матрица shared-проекта: ожидаемый код по каждой строке', async () => {
@@ -1974,7 +1983,7 @@ describe('IDOR: vault — перепись маршрутов `/api/v2/secrets*`
       backend?.stopEventJournalPruner();
       backend?.stopWebhookService();
       backend?.stopWebhookDeliveryPruner();
-      await rm(backendDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      await rmDataDir(backendDir);
     }
   });
 

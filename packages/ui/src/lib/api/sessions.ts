@@ -193,6 +193,20 @@ export interface SessionData {
      * (`notificationStore.ackedTurnBySession`). Поле аддитивное.
      */
     viewed_turn_key?: string | null
+    /**
+     * Ключ исхода последнего хода, для которого человек **снял плашку
+     * финальной ошибки** (`POST /sessions/:id/dismiss-error`).
+     *
+     * Не путать с `viewed_turn_key` выше (та гасит цвет названия сессии): это
+     * поле — про плашку `StreamErrorPanel`: «повторять уже нечего», снято
+     * человеком и видно всем клиентам (сквозное снятие). Формат — `"<outcome>|<at>"`
+     * (тот же `turnKey`), сверяется с текущим `last_turn` **на равенство** —
+     * смена исхода автоматически возвращает плашку.
+     *
+     * Отсутствие поля — старый сервер или гибрид: решает локальная отметка
+     * (`chatStore.dismissedDurableErrorBySession`). Поле аддитивное.
+     */
+    dismissed_error_turn_key?: string | null
   }
   /**
    * Статус активности сессии (публичный контракт ядра): `retry` > `busy` > `idle`.
@@ -356,16 +370,26 @@ export interface SubagentResumeBody {
  *
  * - `started` — восстановление запущено (дочерняя сессия саб-агента);
  * - `resumed` — продолжен незавершённый ход основной сессии;
+ * - `retried` — продолжен **терминально упавший** ход основной сессии
+ *   (кнопка «Повторить» в плашке финальной ошибки): тот же ход с точки
+ *   обрыва, без новой реплики и без потери сделанных шагов;
  * - `queued` — запущен процессор очереди;
  * - `nothing_to_resume` — восстанавливать нечего (200).
  */
-export type RecoveryRetryStatus = 'started' | 'resumed' | 'queued' | 'nothing_to_resume'
+export type RecoveryRetryStatus =
+  | 'started'
+  | 'resumed'
+  | 'retried'
+  | 'queued'
+  | 'nothing_to_resume'
 
 /** Ответ `POST /sessions/:id/recovery/retry` (ADR-149). */
 export interface RecoveryRetryResponse {
   status: RecoveryRetryStatus
-  /** Id потока продолженного хода (для `resumed`). */
+  /** Id потока продолженного хода (для `resumed`/`retried`). */
   stream_id?: string | null
+  /** Id реплики продолженного хода (для `retried`). */
+  message_id?: string | null
   /** Id дочерней сессии (для `started` — саб-агент). */
   child_session_id?: string
   /** Id родительской сессии (для `started`). */
@@ -660,6 +684,31 @@ export const sessionsApi = {
     }
   },
 
+  /**
+   * POST /sessions/:id/dismiss-error — серверная метка «плашка финальной
+   * ошибки снята человеком» (`status.dismissedErrorTurnKey`).
+   *
+   * Нужна в единственном сценарии: «Повторить» ответил
+   * `200 {status:'nothing_to_resume'}` — повторять нечего, а `status.last_turn`
+   * сервер не изменил, поэтому событием плашку (проекцию этого исхода) не
+   * снять. Отметка сквозная: на другом устройстве/после перезагрузки плашка уже
+   * не появится, пока исход хода тот же.
+   *
+   * Ответы: 200 `{dismissed_turn_key}` — ключ записан (или уже стоял —
+   * идемпотентно) либо `null` (исхода нет, снимать нечего); 404 — сессии нет,
+   * а также старый сервер без эндпоинта (в гибриде метка нового сервера
+   * пишется у владельца данных — запрос форвардится, а старое удалённое ядро
+   * тоже ответит 404); 403 — нет доступа на **чтение** сессии (метка —
+   * view-state, как `/view`; архивная сессия разрешена).
+   * Ошибку вызывающий глушит: снятие плашки не должно ломать чат.
+   */
+  async dismissSessionError(sessionId: string): Promise<{ dismissed_turn_key: string | null }> {
+    return fetchJSON<{ dismissed_turn_key: string | null }>(
+      `${BASE_URL}/sessions/${encodeURIComponent(sessionId)}/dismiss-error`,
+      { method: 'POST' },
+    )
+  },
+
   async forkSession(sessionId: string, options?: { message_id?: string; message_index?: number; title?: string }): Promise<SessionData> {
     return fetchJSON<SessionData>(`${BASE_URL}/sessions/${encodeURIComponent(sessionId)}/fork`, {
       method: 'POST',
@@ -929,9 +978,11 @@ export const sessionsApi = {
   // ADR-149: ручной повтор восстановления после терминализации хода
   // (`POST /sessions/:id/recovery/retry`).
   //
-  // Ответ: 202 `{status:'started'|'resumed'|'queued'}` — восстановление
-  // запущено; 200 `{status:'nothing_to_resume'}` — восстанавливать нечего;
-  // 409 `LOCKED` — сессия занята (идёт ход).
+  // Ответ: 202 `{status:'started'|'resumed'|'retried'|'queued'}` — восстановление
+  // запущено (`retried` — продолжение терминально упавшего хода: кнопка
+  // «Повторить» в плашке финальной ошибки); 200
+  // `{status:'nothing_to_resume'}` — восстанавливать нечего; 409 `LOCKED` —
+  // сессия занята (идёт ход).
   async recoveryRetry(sessionId: string): Promise<RecoveryRetryResponse> {
     return fetchJSON(`${BASE_URL}/sessions/${encodeURIComponent(sessionId)}/recovery/retry`, {
       method: 'POST',

@@ -22,12 +22,13 @@
  * проверяется именно код ответа границы, а не текст обработчика.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Hono } from 'hono';
 import { createBackendApp } from '../app.js';
 import type { BackendAppHandle } from '../app.js';
+import { rmDataDir } from '../test-helpers/rm-data-dir.js';
 import { PUBLIC_API_V2_PATHS, isPublicApiV2Path } from './public-routes.js';
 
 const ADMIN = 'admin-key-123';
@@ -206,6 +207,11 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   // `POST /sessions/:id/view` — метка «просмотрено»: доступ — чтение сессии
   // (тот же скоуп, что GET /:id; guard принудительно `read` по пути).
   r('POST', '/api/v2/sessions/:id/view', G_SESSION, [404]),
+  // `POST /sessions/:id/dismiss-error` — снятие плашки финальной ошибки
+  // (`status.dismissedErrorTurnKey`): durable-метка **просмотра**, поэтому доступ —
+  // чтение сессии, как у `/view` (guard принудительно `read` по пути). Архивная
+  // сессия разрешена (`allowArchivedWrite`: метка не правит содержимое).
+  r('POST', '/api/v2/sessions/:id/dismiss-error', G_SESSION, [404]),
   r('POST', '/api/v2/sessions/:id/background', G_SESSION, [404], { body: {} }),
   r('POST', '/api/v2/sessions/:id/resume-subagent', G_SESSION, [404], { body: {} }),
   // ADR-149: ручной повтор восстановления — тот же prefix-guard
@@ -634,7 +640,7 @@ describe('API v2: перепись доступа (route access census)', () => 
     backend.stopWebhookService();
     backend.stopWebhookDeliveryPruner();
     backend.stopMetrics();
-    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rmDataDir(dataDir);
   });
 
   const req = (

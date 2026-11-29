@@ -25,7 +25,9 @@ const EXPECTED_API_METHODS = [
   'deleteProject', 'deleteProjectLogEntry', 'deleteProjectPipeline', 'deleteProjectPlanColumn',
   'deleteProjectPlanItem', 'deleteProvider', 'deleteSchedule', 'deleteSecret', 'deleteServiceKey', 'deleteSession',
   'deleteSessionTodo', 'deleteSkill', 'deleteSkillBundle', 'deleteSkillFile', 'deleteSnippet', 'deleteSshKey', 'deleteStickyNote',
-  'deleteTlsMapping', 'deleteToken', 'deleteUser', 'deleteWebhookSubscription', 'disablePlugin', 'downloadFile',
+  'deleteTlsMapping', 'deleteToken', 'deleteUser', 'deleteWebhookSubscription', 'disablePlugin',
+  // Снятие плашки финальной ошибки (durable-метка `dismissed_error_turn_key`).
+  'dismissSessionError', 'downloadFile',
   'drainExecutionPool', 'enablePlugin', 'enqueueMessage', 'expandSnippets', 'favoriteProject', 'fetchGitRepo', 'fetchJSON', 'fetchModels', 'fetchProviderIcon',
   'forkRemoteProject', 'forkSession', 'get', 'getAgentDetail', 'getAgents', 'getAgentsLimits', 'getAllAgents',
   'getAnalyticsActivity', 'getAnalyticsDecision', 'getAnalyticsExport', 'getAnalyticsPrompt',
@@ -86,7 +88,7 @@ const EXPECTED_API_METHODS = [
 ] as const
 
 describe('synthApi contract (ADR-095)', () => {
-  it('набор методов совпадает с зафиксированным (485)', () => {
+  it('набор методов совпадает с зафиксированным (486)', () => {
     expect(Object.keys(synthApi).sort()).toEqual([...EXPECTED_API_METHODS])
   })
 

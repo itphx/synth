@@ -118,6 +118,8 @@ async function patchSession(sessionId: string, patch: SessionPatch): Promise<Ses
  *   подтверждения прав»): поле есть — доверяем (даже `0`);
  * - `status.viewed_turn_key` — серверная метка «исход последнего хода
  *   просмотрен» (`null` — значимое значение: сервер явно сказал «не просмотрено»);
+ * - `status.dismissed_error_turn_key` — серверная метка «плашка ошибки этого
+ *   исхода снята человеком» (та же семантика `undefined`/`null`);
  * - `archived_at`/`completed_at`/`completed_by` — архив (read-only) и отметка
  *   «сессия завершена».
  *
@@ -139,6 +141,14 @@ export function mergeSession(prev: SessionData | undefined, next: SessionData): 
   const prevViewedKey = prev.status?.viewed_turn_key
   if (prevViewedKey !== undefined && next.status?.viewed_turn_key === undefined) {
     merged.status = { ...(next.status ?? {}), viewed_turn_key: prevViewedKey }
+  }
+
+  // Серверная метка «плашка ошибки снята» — та же семантика: без сохранения
+  // частичный payload (`session.updated` от старого ядра, `PATCH`-эхо) вернул бы
+  // плашку финальной ошибки, хотя человек её уже снял.
+  const prevDismissedKey = prev.status?.dismissed_error_turn_key
+  if (prevDismissedKey !== undefined && next.status?.dismissed_error_turn_key === undefined) {
+    merged.status = { ...(merged.status ?? next.status ?? {}), dismissed_error_turn_key: prevDismissedKey }
   }
 
   // Серверные метки архива и отметки «завершена».

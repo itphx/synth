@@ -9,7 +9,8 @@
  *
  * Покрывает: status, prompt, stats, notes* (CRUD), messages/:messageId, clear,
  * resume-subagent, children, tree, fork, references* (CRUD), messages/merge,
- * questions* (список/ответ/отмена).
+ * questions* (список/ответ/отмена), dismiss-error (метка снятия плашки ошибки —
+ * view-state живёт в документе сессии, то есть у владельца данных).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Hono } from 'hono';
@@ -32,7 +33,7 @@ type FakeRemoteMethod =
   | 'getSessionMessage' | 'clearSession' | 'resumeSubagent'
   | 'getSessionChildren' | 'getSessionTree' | 'forkSession'
   | 'getSessionReferences' | 'addSessionReference' | 'removeSessionReference'
-  | 'mergeSessionMessages'
+  | 'mergeSessionMessages' | 'dismissSessionError'
   | 'listSessionQuestions' | 'answerSessionQuestion' | 'cancelSessionQuestion';
 
 type FakeRemote = Record<FakeRemoteMethod, ReturnType<typeof vi.fn>>;
@@ -56,6 +57,7 @@ function createFakeRemote(): FakeRemote {
     addSessionReference: vi.fn(),
     removeSessionReference: vi.fn(),
     mergeSessionMessages: vi.fn(),
+    dismissSessionError: vi.fn(),
     listSessionQuestions: vi.fn(),
     answerSessionQuestion: vi.fn(),
     cancelSessionQuestion: vi.fn(),
@@ -389,6 +391,23 @@ describe('гибрид: панельные :id-маршруты сессии ф�
     expectLocalUntouched();
   });
 
+  // ─────────────── Метка снятия плашки ошибки ───────────────
+
+  it('POST /dismiss-error: метка пишется у владельца данных, ответ как есть', async () => {
+    const remote = createFakeRemote();
+    remote.dismissSessionError.mockResolvedValue({ dismissed_turn_key: 'error|2026-01-02T03:04:05.000Z' });
+    const res = await makeApp(remote).request('/api/v2/sessions/remote:s1/dismiss-error', {
+      method: 'POST',
+      headers: AUTH,
+    });
+    // Не 404 (как было, когда форварда не было): метка — view-state, а живёт она
+    // в документе сессии, то есть на удалённой стороне.
+    expect(res.status).toBe(200);
+    expect(remote.dismissSessionError).toHaveBeenCalledWith('s1');
+    expect(await res.json()).toEqual({ dismissed_turn_key: 'error|2026-01-02T03:04:05.000Z' });
+    expectLocalUntouched();
+  });
+
   // ─────────────── Вопросы пользователю ───────────────
 
   it('GET /questions: query уходит как есть, sessionId получает remote:', async () => {
@@ -463,6 +482,7 @@ describe('гибрид: панельные :id-маршруты сессии ф�
       { method: 'POST', path: '/references' },
       { method: 'DELETE', path: '/references/remote:s2' },
       { method: 'POST', path: '/messages/merge' },
+      { method: 'POST', path: '/dismiss-error' },
       { method: 'GET', path: '/questions' },
       { method: 'POST', path: '/questions/q1/answer' },
       { method: 'POST', path: '/questions/q1/cancel' },

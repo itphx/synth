@@ -402,6 +402,23 @@ export function serializeSession(session: Session, opts?: SerializeSessionOption
        */
       viewed_turn_key: session.status.viewedTurnKey ?? null,
       /**
+       * Ключ исхода последнего хода, для которого человек **снял плашку
+       * финальной ошибки** (`status.dismissedErrorTurnKey`).
+       *
+       * Не путать с меткой цвета названия выше (`viewed_turn_key`): та гасит
+       * жёлтый/зелёный цвет сессии в дереве («исход просмотрен»), а это поле —
+       * приговор **плашке ошибки над композером**: повторять уже нечего
+       * (`recovery/retry` → `200 nothing_to_resume`), поэтому плашку надо снять
+       * у всех клиентов, а не только на том устройстве, где нажали кнопку.
+       *
+       * Формат — `"<outcome>|<at>"` (клиентский `turnKey`): клиент сравнивает
+       * с текущим `last_turn` на равенство, поэтому смена исхода автоматически
+       * возвращает плашку. `null` — отметки нет (legacy-сессия / не снимали).
+       * Пишется `POST /sessions/:id/dismiss-error` (точечная мутация меты),
+       * разносится `session.updated` сводкой; поле аддитивное.
+       */
+      dismissed_error_turn_key: session.status.dismissedErrorTurnKey ?? null,
+      /**
        * ADR-149: durable-счётчик автовосстановления хода (`status.recovery`).
        *
        * `attempts` — сколько раз инстанс сам возобновлял прерванный ход,

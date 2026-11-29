@@ -315,6 +315,25 @@ export interface FinalStreamError {
   messageId?: string
   /** id хода, в котором произошла ошибка (`stream.error.turn_id`) — фоллбек-адресация. */
   turnId?: string
+  /**
+   * Ошибка относится к **текущему** ходу этого клиента (а не пришла догоном
+   * журнала о давно завершившемся ходе).
+   *
+   * `true` — событие несёт `turn_id` живого хода клиента либо не несёт
+   * `turn_id` вовсе (legacy-ядро; «вне ходовые» ошибки — отмена ретрая, сбой
+   * суммаризации, `context.summarization_failed`). `false` — плашка поставлена
+   * по **durable-согласию**: локального хода нет, но серверный исход последнего
+   * хода — ошибка (`status.last_turn.outcome === 'error'`, ход упал на другом
+   * устройстве или в прошлой вкладке).
+   *
+   * Почему не «время прихода события»: у догона журнала (ADR-118 §6) момент
+   * прихода — всегда «сейчас», то есть позже серверной записи `last_turn.at`,
+   * поэтому сравнение времён не отличало запоздавшую ошибку от свежей и
+   * воскрешало плашку после успешного продолжения хода. Идентичность хода —
+   * устойчивый признак: сравнение `turn_id` с локальным живым ходом и
+   * `turn_id`-наличие догона решает без часов клиента.
+   */
+  live?: boolean
 }
 
 /**
@@ -602,6 +621,24 @@ interface ChatStore {
   subagentRetryBySession: Record<string, SubagentRetryState | null>
   subagentResumingBySession: Record<string, SubagentResumeState | null>
   finalErrorBySession: Record<string, FinalStreamError | null>
+  /**
+   * Снятые человеком **durable**-плашки финальной ошибки:
+   * `sessionId → turnKey` (`lib/sessionBadgeState.ts`).
+   *
+   * Durable-плашка (показ из `status.last_turn.outcome === 'error'`, см.
+   * `ChatTab`) — проекция серверного состояния, поэтому снять её локальным
+   * «убрать плашку» нельзя: она вернулась бы следующим рендером. Снимает её
+   * только сам сервер, а он в этом сценарии ничего не меняет — «Повторить»
+   * ответил `200 {status:'nothing_to_resume'}` (повтор невозможен: у реплики нет
+   * `metadata.stream_id`, причина неповторяема). Без отметки кнопка оставалась
+   * бы мёртвой, а плашка — вечной.
+   *
+   * Ключ — `turnKey`, а не время: смена исхода последнего хода (новый
+   * `outcome`/`at`) даёт другой ключ, и плашка снова показывается — «исчезла до
+   * смены исхода», ровно как требует контракт. Сравнение по времени клиента
+   * разъезжалось бы с серверным `at` (часы, кэш ответа).
+   */
+  dismissedDurableErrorBySession: Record<string, string>
   stickyNotesBySession: Record<string, StickyNoteData[]>
   summarizationPendingBySession: Record<string, boolean>
   /**
@@ -687,6 +724,13 @@ interface ChatStore {
   setSubagentRetry: (sessionId: string, retry: SubagentRetryState | null) => void
   setSubagentResuming: (sessionId: string, state: SubagentResumeState | null) => void
   setFinalStreamError: (sessionId: string, error: FinalStreamError | null) => void
+  /**
+   * Снять **durable-плашку** финальной ошибки для текущего исхода последнего
+   * хода (`turnKey`): сервер ответил `nothing_to_resume` — повторять нечего, а
+   * сам `status.last_turn` не изменился. Отметка живёт в памяти клиента и
+   * перестаёт действовать со сменой исхода (другой `turnKey`).
+   */
+  dismissDurableError: (sessionId: string, turnKey: string) => void
   updateLiveSubagentUsage: (sessionId: string, callId: string, data: {
     usage: UsageData
     costUsd?: number
@@ -820,6 +864,7 @@ export const useChatStore = create<ChatStore>((set) => ({
   subagentRetryBySession: {},
   subagentResumingBySession: {},
   finalErrorBySession: {},
+  dismissedDurableErrorBySession: {},
   stickyNotesBySession: {},
   summarizationPendingBySession: {},
   contextUsageBySession: {},
@@ -1080,6 +1125,18 @@ export const useChatStore = create<ChatStore>((set) => ({
       }
       return {
         finalErrorBySession: { ...s.finalErrorBySession, [sessionId]: error },
+      }
+    }),
+
+  dismissDurableError: (sessionId, turnKey) =>
+    set((s) => {
+      // Тот же ключ уже снят — no-op (иначе лишний рендер на повторный клик).
+      if (s.dismissedDurableErrorBySession[sessionId] === turnKey) return s
+      return {
+        dismissedDurableErrorBySession: {
+          ...s.dismissedDurableErrorBySession,
+          [sessionId]: turnKey,
+        },
       }
     }),
 
@@ -1346,6 +1403,10 @@ export const useChatStore = create<ChatStore>((set) => ({
       delete subagentResumingBySession[sessionId]
       const finalErrorBySession = { ...s.finalErrorBySession }
       delete finalErrorBySession[sessionId]
+      // Отметка снятой durable-плашки принадлежит сессии: без очистки ключ
+      // прошлого исхода мог бы «навсегда» скрыть новую ошибку.
+      const dismissedDurableErrorBySession = { ...s.dismissedDurableErrorBySession }
+      delete dismissedDurableErrorBySession[sessionId]
       const liveSubagentUsageBySession = { ...s.liveSubagentUsageBySession }
       delete liveSubagentUsageBySession[sessionId]
       const historyPageBySession = { ...s.historyPageBySession }
@@ -1360,6 +1421,7 @@ export const useChatStore = create<ChatStore>((set) => ({
         subagentRetryBySession,
         subagentResumingBySession,
         finalErrorBySession,
+        dismissedDurableErrorBySession,
         liveSubagentUsageBySession,
         historyPageBySession,
       }

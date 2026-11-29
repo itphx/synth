@@ -875,6 +875,22 @@ export class RemoteBackendClient {
     );
   }
 
+  /**
+   * Серверная метка «плашка финальной ошибки этого исхода снята человеком»
+   * (`POST /:id/dismiss-error`).
+   *
+   * Гибрид: метка живёт в документе сессии, то есть на стороне владельца данных
+   * (`remote:`-сессия), поэтому роут форвардит вызов сюда. Старый удалённый
+   * сервер без эндпоинта ответит 404 — вызывающий трактует это как «метка не
+   * записана» (локальная отметка клиента остаётся фоллбеком).
+   */
+  dismissSessionError(id: string): Promise<unknown> {
+    return this.request<unknown>(
+      'POST',
+      `/api/v2/sessions/${encodeURIComponent(id)}/dismiss-error`,
+    );
+  }
+
   getSessionChildren(id: string): Promise<unknown> {
     return this.request<unknown>('GET', `/api/v2/sessions/${encodeURIComponent(id)}/children`);
   }

@@ -372,18 +372,33 @@ export function createSessionRoutes(
     },
     // `/import` и `/import-batch` — статические сегменты (не id сессии).
     skipForId: (id) => id === 'import' || id === 'import-batch',
-    // `POST /sessions/:id/view` пишет durable-метку «просмотрено», но право на
-    // неё — чтение сессии (человек, открывший чат, отмечает; в т.ч. VIEWER
-    // проекта): guard иначе дал бы write по HTTP-методу и 403 у читателя.
-    forceReadAccess: (path) => /\/view\/?$/.test(path),
-    // PROP-154 (Ф1): whitelist write в архивную сессию — форк/разархивация + PATCH
-    // на сам ресурс (перенос `PATCH /:id { project_id }`). Проверка по форме пути,
-    // а не по числу сегментов (тот вариант зависел от монтажного префикса и
+    // `POST /sessions/:id/view` и `POST /sessions/:id/dismiss-error` пишут
+    // durable-метки **просмотра** (`viewedTurnKey` / `dismissedErrorTurnKey`), но
+    // право на обе — чтение сессии (человек, открывший чат, отмечает; в т.ч.
+    // VIEWER проекта): guard иначе дал бы write по HTTP-методу и 403 у читателя.
+    // Инвариант «любой клиент снимает метку у всех» без этого не выполняется.
+    forceReadAccess: (path) => /\/(view|dismiss-error)\/?$/.test(path),
+    // PROP-154 (Ф1): whitelist write в архивную сессию — форк/разархивация +
+    // PATCH на сам ресурс (перенос `PATCH /:id { project_id }`). Проверка по форме
+    // пути, а не по числу сегментов (тот вариант зависел от монтажного префикса и
     // пропускал PATCH под-ресурсов). `id` передаёт guard — сравнение точное.
+    //
+    // View-state-метки — **методо-зависимо** (`POST`): архивная проверка в guard'е
+    // идёт по HTTP-методу, поэтому `POST /:id/view` без whitelist получал бы `409`
+    // и цвет названия архивной сессии в дереве не снимался бы никогда (у
+    // `dismiss-error` та же природа — durable-метка в `status`, без правки
+    // истории/имени/проекта). `PATCH` на том же пути по-прежнему запрещён.
     allowArchivedWrite: (path, method, id) => {
       const trimmed = path.replace(/\/+$/, '');
+      const m = method.toUpperCase();
+      // view-state-метки (отметка просмотра, снятие плашки ошибки) — архив не
+      // преграда: это не правка замороженного содержимого, а durable-метка чтения.
+      if (m === 'POST' && /\/(view|dismiss-error)$/.test(trimmed)) return true;
       return /\/(fork|archive|unarchive)$/.test(trimmed)
-        || (method.toUpperCase() === 'PATCH' && trimmed.endsWith(`/${id}`));
+        // Пустой путь после обрезки слешей — это корень коллекции (`/sessions`),
+        // а не сам ресурс: whitelist «`PATCH` на сам ресурс» требует непустого
+        // пути (та же форма, что в core, — правила архива не должны расходиться).
+        || (m === 'PATCH' && (trimmed === '' ? false : trimmed.endsWith(`/${id}`)));
     },
   });
 

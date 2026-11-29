@@ -397,4 +397,84 @@ describe('POST /api/v2/sessions/:id/recovery/retry (ADR-149)', () => {
     const body = (await res.json()) as ErrorBody;
     expect(body.error.code).toBe('NOT_FOUND');
   });
+
+  it('терминально упавший ход → 202 retried (resume того же хода, без новой реплики)', async () => {
+    const { app, sessionManager, queueManager } = createTestApp(tmpDir);
+    const session = await sessionManager.createSession({ title: 'S', userId: 'local' });
+    const failed: Message = {
+      id: 'failed-1',
+      role: MessageRole.USER,
+      seq: 1,
+      origin: 'local',
+      parts: [makeTextPart('сделай отчёт')],
+      content: 'сделай отчёт',
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+      metadata: { stream_id: 'stream-failed' },
+    };
+    await sessionManager.addMessage(session.id, failed);
+    // Durable-исход последнего хода — ошибка провайдера (пишет errors.ts).
+    await sessionManager.mutateMeta(session.id, (meta) => {
+      meta.status.lastTurn = {
+        outcome: 'error',
+        reason: 'provider_error',
+        at: nowISO(),
+      };
+    });
+
+    const res = await app.request(`/api/v2/sessions/${session.id}/recovery/retry`, { method: 'POST' });
+
+    expect(res.status).toBe(202);
+    const body = (await res.json()) as {
+      status: string;
+      message_id: string | null;
+      stream_id: string | null;
+    };
+    expect(body.status).toBe('retried');
+    expect(body.message_id).toBe('failed-1');
+    expect(body.stream_id).toBe('stream-failed');
+    expect(queueManager.createProcessor).toHaveBeenCalledTimes(1);
+    const call = queueManager.createProcessor.mock.calls[0]!;
+    expect(call[0]).toBe(session.id);
+    const resume = (call[4] as { resumeMessage?: Message }).resumeMessage;
+    expect(resume?.id).toBe('failed-1');
+    // resume-путь: процессор не эмитит `message_received` повторно.
+    expect(resume?.metadata?.resumed).toBe(true);
+    // История не переписана: реплика одна. Очередь **не выросла**: копии
+    // упавшей реплики в `pendingMessages` нет (иначе `pending_count` и
+    // `QueuePanel` показывали бы материализованную реплику дублем).
+    const fresh = (await sessionManager.getSession(session.id))!;
+    expect(fresh.messages.filter((m) => m.role === MessageRole.USER)).toHaveLength(1);
+    expect(fresh.pendingMessages).toHaveLength(0);
+  });
+
+  it('неповторяемая причина (лимит шагов) → 200 nothing_to_resume', async () => {
+    const { app, sessionManager, queueManager } = createTestApp(tmpDir);
+    const session = await sessionManager.createSession({ title: 'S', userId: 'local' });
+    await sessionManager.addMessage(session.id, {
+      id: 'steps-1',
+      role: MessageRole.USER,
+      seq: 1,
+      origin: 'local',
+      parts: [makeTextPart('иди вперёд')],
+      content: 'иди вперёд',
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+      metadata: { stream_id: 'stream-steps' },
+    } satisfies Message);
+    await sessionManager.mutateMeta(session.id, (meta) => {
+      meta.status.lastTurn = { outcome: 'error', reason: 'steps_limit', at: nowISO() };
+    });
+
+    const res = await app.request(`/api/v2/sessions/${session.id}/recovery/retry`, { method: 'POST' });
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { status: string };
+    expect(body.status).toBe('nothing_to_resume');
+    expect(queueManager.createProcessor).not.toHaveBeenCalled();
+  });
 });

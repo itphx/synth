@@ -2359,6 +2359,7 @@ export const dict = {
   'chat.streamError.retry': 'Повторить',
   'chat.streamError.hybridRelogin': 'Войти в гибрид заново',
   'chat.streamError.retrySent': 'Запрос отправлен повторно',
+  'chat.streamError.nothingToRetry': 'Повторять нечего: ход не найден',
   'chat.streamError.providerDisabled': 'Провайдер отключён — выберите другую модель',
   'chat.streamError.modelDisabled': 'Модель отключена — выберите другую модель',
   'chat.sendBlocked.providerDisabled': 'Провайдер «{provider}» отключён — выберите другую модель',

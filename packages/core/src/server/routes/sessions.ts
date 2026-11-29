@@ -1512,21 +1512,36 @@ export function createSessionRoutes(
     },
     messages: { sessionNotFound: messages.sessionNotFound, forbidden: messages.forbidden, archived: messages.archived },
     skipForId: (id) => hasRemoteGetter && isRemoteRef(id),
-    // `POST /sessions/:id/view` пишет durable-метку «просмотрено», но право на
-    // неё — чтение сессии (человек, открывший чат, отмечает; в т.ч. VIEWER
-    // проекта): guard иначе дал бы write по HTTP-методу и 403 у читателя.
-    forceReadAccess: (path) => /\/view\/?$/.test(path),
+    // `POST /sessions/:id/view` и `POST /sessions/:id/dismiss-error` пишут
+    // durable-метки **просмотра** (`viewedTurnKey` / `dismissedErrorTurnKey`), но
+    // право на обе — чтение сессии (человек, открывший чат, отмечает; в т.ч.
+    // VIEWER проекта): guard иначе дал бы write по HTTP-методу и 403 у читателя.
+    // Инвариант «любой клиент снимает метку у всех» без этого не выполняется:
+    // читатель проекта не смог бы погасить плашку ошибки ни у себя, ни у других.
+    forceReadAccess: (path) => /\/(view|dismiss-error)\/?$/.test(path),
     // PROP-154 (Ф1): whitelist write в архивную сессию — форк (ребёнок активный),
-    // разархивация (снятие самой метки) и `PATCH` на **сам** ресурс (`PATCH /:id` —
-    // перенос `projectId`/`project_id`, в т.ч. `null` = «в проект по умолчанию»;
-    // тело в guard'е не читается — «архивная без projectId» решает хендлер по
-    // набору ключей). Сравнение — с концом пути и id сессии, без арифметики
-    // сегментов: счёт сегментов зависел от монтажного префикса и на `/sessions`
-    // пропускал `PATCH /:id/<подресурс>` (например `/:id/view`).
+    // разархивация (снятие самой метки) и `PATCH` на **сам** ресурс
+    // (`PATCH /:id` — перенос `projectId`/`project_id`, в т.ч. `null` = «в проект
+    // по умолчанию»; тело в guard'е не читается — «архивная без projectId»
+    // решает хендлер по набору ключей). Сравнение — с концом пути и id сессии,
+    // без арифметики сегментов: счёт сегментов зависел от монтажного префикса и
+    // на `/sessions` пропускал `PATCH /:id/<подресурс>` (например `/:id/view`).
+    //
+    // View-state-метки исключены **методо-зависимо** (`POST`, а не «любой метод
+    // на этом пути»): архивная проверка в guard'е идёт по HTTP-методу, поэтому
+    // whitelist обязан различать `POST /:id/view` (отметка просмотра — разрешена)
+    // и, скажем, `PATCH /:id/view` (не разрешена). Без этого у архивной сессии
+    // цвет названия в дереве не снимался бы никогда: `POST /:id/view` упирался в
+    // `409 SESSION_ARCHIVED`, хотя `dismiss-error` пропускался — асимметрия при
+    // том, что обе пишут только durable-метку в `status` (не историю/имя/проект).
     allowArchivedWrite: (path, method, sessionId) => {
       const p = path.replace(/\/+$/, '');
+      const m = method.toUpperCase();
+      // view-state-метки (отметка просмотра, снятие плашки ошибки) — архив не
+      // преграда: это не правка замороженного содержимого, а durable-метка чтения.
+      if (m === 'POST' && /\/(view|dismiss-error)$/.test(p)) return true;
       return /\/(fork|archive|unarchive)$/.test(p)
-        || (method === 'PATCH' && (p === '' ? false : p.endsWith(`/${sessionId}`)));
+        || (m === 'PATCH' && (p === '' ? false : p.endsWith(`/${sessionId}`)));
     },
   });
   if (opts.registerAccessGuard !== false) {
@@ -4807,6 +4822,87 @@ export function createSessionRoutes(
     return c.json({ viewed_turn_key: viewedTurnKey });
   });
 
+  // POST /api/v2/sessions/:id/dismiss-error — серверная метка «плашка ошибки
+  // последнего хода снята человеком» (`status.dismissedErrorTurnKey`).
+  //
+  // Зачем: плашка финальной ошибки — **проекция** серверного `status.lastTurn`
+  // (`outcome: 'error'` + повторяемая причина), поэтому её нельзя «убрать»
+  // локально: она вернулась бы следующим рендером. Снять её может только смена
+  // исхода, а в сценарии `POST /:id/recovery/retry` → `200
+  // {status:'nothing_to_resume'}` сервер исход **не** меняет (повторять нечего:
+  // у реплики нет `metadata.stream_id` либо причина неповторяема). Локальная
+  // отметка клиента (`dismissedDurableErrorBySession`) жила per-browser — на
+  // другом устройстве и после перезагрузки плашка появлялась снова, хотя
+  // человек уже нажал «Повторить» и повторять было нечего.
+  //
+  // Почему ключ исхода, а не время/флаг: `turnKey` (`"<outcome>|<at>"`,
+  // `lastTurnKeyOf`) — идентичность записи. Новый исход последнего хода даёт
+  // другой ключ, поэтому отметка перестаёт действовать **сама**: плашка снова
+  // показывается («исчезла до смены исхода» — ровно нужный контракт). Булев флаг
+  // пришлось бы сбрасывать отдельной точкой (и он терялся бы при рестарте), а
+  // время клиента разъезжается с серверным `at` (часы, кэш ответа).
+  //
+  // Доступ — **чтение** сессии, а не запись: метка «человек снял плашку этого
+  // исхода» — durable view-state, как `viewedTurnKey`, а не изменение
+  // содержимого сессии. Отсюда же следствия:
+  //  - `VIEWER` проекта (читатель) снимает плашку — иначе инвариант «любой
+  //    клиент, открывший чат, гасит плашку у всех» не выполнялся бы;
+  //  - **архивная** сессия разрешена (PROP-154, архив read-only): запрос не
+  //    пишет историю/имя/проект, только метку просмотра — путь добавлен в
+  //    `allowArchivedWrite` (проверка архива в guard'е идёт по HTTP-методу).
+  //
+  // Scope — «**или**»: `sessions:read` (паритет с `/view`: читатель снимает
+  // плашку) **или** `sessions:prompt` (совместимость scoped-ключей: ключ с
+  // правом на промпты уже умел слать сообщения в сессию и не должен получить
+  // `403 SCOPE_REQUIRED` на снятии плашки её же ошибки; `requireScope`
+  // поддерживает «хотя бы один из», `required.some`). RBAC-уровень при этом
+  // решает граничный guard (`forceReadAccess` → вид доступа `read`), а не
+  // scope'ы: ослабления доступа нет.
+  //
+  // Идемпотентно: ключ уже равен — 200 без записи и без события. Исхода нет
+  // (ход ни разу не завершался) — 200 `{dismissed_turn_key: null}`, снимать
+  // нечего. Сессии нет — 404, нет доступа на чтение — 403 (граничный
+  // prefix-guard; вид доступа принудительно `read` — см. `forceReadAccess`).
+  //
+  // Гибрид: метка живёт на стороне владельца данных — `remote:`-сессия
+  // форвардится на её backend (как `recovery/retry`). Старый удалённый сервер
+  // без эндпоинта ответит 404 — клиент трактует это как «метка не записана»
+  // (остаётся локальная отметка `dismissDurableError`); новый пишет метку у
+  // владельца данных, и она видна всем клиентам его мира.
+  //
+  // Старый локальный сервер без эндпоинта отвечает 404 — та же трактовка.
+  app.post('/:id/dismiss-error', auth.requireAuth, scoped('sessions:read', 'sessions:prompt'), async (c) => {
+    const id = c.req.param('id');
+    // Гибрид: запись метки — на стороне владельца данных (форвард).
+    const forwarded = await forwardRemoteSession(
+      c, id, (client, localId) => client.dismissSessionError(localId), undefined, 200,
+    );
+    if (forwarded) return forwarded;
+    const session = await sessionManager.getSessionMeta(id);
+    if (!session) {
+      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
+    }
+    const dismissedTurnKey = lastTurnKeyOf(session.status.lastTurn);
+    // Исхода нет — снимать нечего (и сравнивать не с чем).
+    if (dismissedTurnKey === null) {
+      return c.json({ dismissed_turn_key: null });
+    }
+    if (session.status.dismissedErrorTurnKey === dismissedTurnKey) {
+      // Уже снято этим исходом: ни записи, ни события (идемпотентность).
+      return c.json({ dismissed_turn_key: dismissedTurnKey });
+    }
+    const result = await sessionManager.mutateMeta(id, (meta) => {
+      meta.status.dismissedErrorTurnKey = dismissedTurnKey;
+    }, { touchUpdatedAt: false });
+    if (!result.found) {
+      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
+    }
+    // Сводка без истории (инвариант 27): отметка доезжает до всех клиентов
+    // одним швом `publishSessionSummary`, а не копией ритуала по месту.
+    await publishSessionSummary(eventBus, sessionManager, id, { agentRegistry });
+    return c.json({ dismissed_turn_key: dismissedTurnKey });
+  });
+
   // POST /api/v2/sessions/:id/permissions/:approvalId — ответ на запрос
   // подтверждения **по HTTP** (ADR-029/ADR-106 Ф3).
   //
@@ -5161,7 +5257,8 @@ export function createSessionRoutes(
   // Идемпотентность: сессия занята (идёт ход) → 409 `LOCKED`; восстанавливать
   // нечего → 200 `{status:'nothing_to_resume'}`. Дочерняя сессия саб-агента
   // возобновляется циклом саб-агента (`startSubagentResume`), основная —
-  // продолжением незавершённого in-flight хода или запуском процессора очереди.
+  // продолжением незавершённого in-flight хода, продолжением терминально
+  // упавшего хода (`retried`) или запуском процессора очереди.
   //
   // Доступ — граничный prefix-guard (вид `write` из HTTP-метода); проверок
   // доступа в обработчике нет (инвариант 16).
@@ -5220,6 +5317,21 @@ export function createSessionRoutes(
       return c.json({
         status: 'resumed',
         stream_id: (resume.metadata?.stream_id as string | undefined) ?? null,
+      }, 202);
+    }
+    // Терминально упавший ход: очередь после ошибки вычищена (`_removeProcessed`),
+    // поэтому «повторить провайдерский запрос» нечего — продолжаем **тот же**
+    // ход с точки обрыва (resume той же реплики: шаги и их tool-результаты
+    // остаются в контексте, второй реплики не появляется). Повторная отправка
+    // текста новым сообщением потеряла бы сделанную работу, а отключённая
+    // упавшая реплика погасила бы весь свой ход (`suppressDisabledTurns`).
+    const retried = await sessionManager.takeRetryableFailedTurn(id);
+    if (retried) {
+      queueManager.createProcessor(id, sessionManager, eventBus, processMessage, { resumeMessage: retried });
+      return c.json({
+        status: 'retried',
+        message_id: retried.id ?? null,
+        stream_id: (retried.metadata?.stream_id as string | undefined) ?? null,
       }, 202);
     }
     // Очередь без активного хода — обычный запуск процессора (осознанно

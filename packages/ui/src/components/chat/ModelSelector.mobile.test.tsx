@@ -58,6 +58,24 @@ const TRIGGER_TOP = 740
 const TRIGGER_HEIGHT = 28
 /** Зазор под кнопкой внутри композера: 776 − 768 = 8px. */
 const GAP_BELOW = COMPOSER_TOP + COMPOSER_HEIGHT - (TRIGGER_TOP + TRIGGER_HEIGHT)
+/**
+ * Окно, в котором `click` после нашего `pointerdown` считается «эхом».
+ *
+ * Дублирует продуктовую `CLICK_SUPPRESS_MS` из `MobileMenuSheet`: наружу она не
+ * экспортируется (экспортируется только `SHEET_OPEN_QUARANTINE_MS`), а
+ * продуктовый код не трогаем. Нужна тестам, чтобы явно перешагнуть окно.
+ */
+const CLICK_SUPPRESS_MS = 700
+/**
+ * Время создания `pointerdown` тапа — общая точка отсчёта «эха» внутри теста.
+ *
+ * Продукт подавляет «эхо»-click по `event.timeStamp`, поэтому зазор между
+ * `pointerdown` и `click` задаётся **штампом события**, а не настенными часами:
+ * результат не зависит ни от загрузки машины, ни от пауз в тесте.
+ */
+const TAP_STAMP_MS = 1_000
+/** Зазор «эха» по времени создания событий — фиксированные 50 мс вместо реального. */
+const ECHO_GAP_MS = 50
 
 const PROVIDERS: ProviderInfo[] = [
   { name: 'on', type: 'openai', icon: '', url: '', model: '', enabled: true },
@@ -211,15 +229,44 @@ function panelLow(panel: HTMLElement): number {
   return VIEWPORT_HEIGHT - parseFloat(panel.style.bottom)
 }
 
-/** Тап по кнопке как на устройстве: pointerdown, затем парный click. */
+/**
+ * Тап как на устройстве: `pointerdown`, затем парный `click`.
+ *
+ * Время создания обоих событий задаётся явно: продукт опознаёт «эхо» по
+ * `event.timeStamp` (`MobileMenuSheet`), а не по `Date.now()` — поэтому результат
+ * не зависит от того, сколько реально прошло между двумя `dispatchEvent`.
+ */
+
+/** Событие с заданным временем создания: `timeStamp` на прототипе — только для чтения. */
+function withStamp<T extends Event>(event: T, timeStamp: number): T {
+  Object.defineProperty(event, 'timeStamp', { value: timeStamp, configurable: true })
+  return event
+}
+
+/** `pointerdown` тапа: его время создания — точка отсчёта «эха» для парного click. */
+function tapDownEvent(point?: { clientX: number; clientY: number }): PointerEvent {
+  return withStamp(
+    new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, ...point }),
+    TAP_STAMP_MS,
+  )
+}
+
+/** Парный `click` того же тапа — на `stampDelta` мс позже по времени создания. */
+function tapClickEvent(stampDelta: number): MouseEvent {
+  return withStamp(new MouseEvent('click', { bubbles: true }), TAP_STAMP_MS + stampDelta)
+}
+
+/** Тап целиком (оба события в одном `act`, как у браузера). */
+async function dispatchTap(element: HTMLElement, stampDelta = 0): Promise<void> {
+  await act(async () => {
+    element.dispatchEvent(tapDownEvent())
+    element.dispatchEvent(tapClickEvent(stampDelta))
+  })
+}
+
+/** Тап по кнопке-триггеру: переключает лист, а «эхо»-click гасится. */
 async function pressTrigger(container: HTMLElement): Promise<void> {
-  const button = trigger(container)
-  await act(async () => {
-    button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
-  })
-  await act(async () => {
-    button.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-  })
+  await dispatchTap(trigger(container))
   await flush()
   await flushFrames(1)
 }
@@ -275,6 +322,9 @@ afterEach(async () => {
   Object.defineProperty(window, 'visualViewport', { configurable: true, value: undefined })
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
+  // Снимает `Date.now`-спаи кейса «позднего клика»: зафиксированные часы не должны
+  // пережить свой кейс.
+  vi.restoreAllMocks()
 })
 
 describe('ModelSelector на телефоне: мобильный лист', () => {
@@ -296,8 +346,11 @@ describe('ModelSelector на телефоне: мобильный лист', () 
     expect(scroll).not.toBeNull()
     expect(scroll.className).toContain('overflow-y-auto')
     // Виртуализатор получил именно контейнер панели: строки отрисованы.
-    expect(scroll.textContent).toContain('alpha-model')
-    expect(scroll.textContent).toContain('beta-model')
+    // Строки появляются минимум через два асинхронных шага (пересчёт
+    // виртуализатора в `setTimeout(0)` → коммит), поэтому ждём условие, а не
+    // фиксированное число раундов `flush()`: на нагруженном прогоне их не хватает.
+    await vi.waitFor(() => expect(scroll.textContent).toContain('alpha-model'), { timeout: 2000 })
+    await vi.waitFor(() => expect(scroll.textContent).toContain('beta-model'), { timeout: 2000 })
   })
 
   it('панель растёт вверх от кнопки (зазор как под кнопкой) и на всю ширину композера', async () => {
@@ -360,15 +413,16 @@ describe('ModelSelector на телефоне: мобильный лист', () 
     expect(sheet()).not.toBeNull()
 
     const button = trigger(container)
-    // pointerdown закрывает, следом приходит «эхо»-click того же тапа — он
-    // подавлен, иначе список открылся бы снова (моргание на Android).
+    // pointerdown закрывает, а следом приходит «эхо»-click того же тапа: по времени
+    // создания событий он в том же тапе (Δ 50 мс) — «эхо», а не новая активация.
+    // Иначе список открылся бы снова («моргание» на Android).
     await act(async () => {
-      button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+      button.dispatchEvent(tapDownEvent())
     })
     expect(sheet()).toBeNull()
 
     await act(async () => {
-      button.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      button.dispatchEvent(tapClickEvent(ECHO_GAP_MS))
     })
     expect(sheet()).toBeNull()
     expect(button.getAttribute('aria-expanded')).toBe('false')
@@ -387,19 +441,14 @@ describe('ModelSelector на телефоне: мобильный лист', () 
     const backdrop = document.body.querySelector('[data-testid="mobile-menu-sheet-backdrop"]') as HTMLElement
     await act(async () => {
       backdrop.dispatchEvent(
-        new PointerEvent('pointerdown', {
-          bubbles: true,
-          cancelable: true,
-          clientX: rect.left + rect.width / 2,
-          clientY: rect.top + rect.height / 2,
-        }),
+        tapDownEvent({ clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 }),
       )
     })
     expect(sheet()).toBeNull()
 
     // Парный click того же тапа прилетает уже по кнопке — он подавлен.
     await act(async () => {
-      button.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      button.dispatchEvent(tapClickEvent(ECHO_GAP_MS))
     })
     expect(sheet()).toBeNull()
     expect(button.getAttribute('aria-expanded')).toBe('false')
@@ -410,14 +459,33 @@ describe('ModelSelector на телефоне: мобильный лист', () 
     const button = trigger(container)
 
     await act(async () => {
-      button.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      button.dispatchEvent(tapClickEvent(0))
     })
     expect(sheet()).not.toBeNull()
     await flushFrames(1)
 
     await act(async () => {
-      button.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      button.dispatchEvent(tapClickEvent(0))
     })
+    expect(sheet()).toBeNull()
+
+    // Окно истекло — поздний click уже новая активация, а не «эхо»: иначе
+    // потерянный браузером click съедал бы следующую клавиатурную активацию.
+    // За окном должны быть **оба** отсчёта: и время создания событий, и часы
+    // (подавление срабатывает по любой дельте внутри окна), поэтому часы здесь
+    // всё ещё фиксируются — как страховка второго отсчёта.
+    const wallAtTap = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(wallAtTap)
+    await act(async () => {
+      button.dispatchEvent(tapDownEvent())
+    })
+    expect(sheet()).not.toBeNull()
+
+    clock.mockReturnValue(wallAtTap + CLICK_SUPPRESS_MS + 100)
+    await act(async () => {
+      button.dispatchEvent(tapClickEvent(CLICK_SUPPRESS_MS + 100))
+    })
+    clock.mockRestore()
     expect(sheet()).toBeNull()
   })
 
@@ -431,13 +499,14 @@ describe('ModelSelector на телефоне: мобильный лист', () 
 
     const button = trigger(container)
     await act(async () => {
-      button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+      button.dispatchEvent(tapDownEvent())
     })
     // Клавиатура начинает скрываться ещё до открытия панели.
     expect(document.activeElement).not.toBe(textarea)
 
+    // Парный click того же тапа — «эхо» (Δ 50 мс по времени создания событий).
     await act(async () => {
-      button.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      button.dispatchEvent(tapClickEvent(ECHO_GAP_MS))
     })
     await flush()
     await flushFrames(1)

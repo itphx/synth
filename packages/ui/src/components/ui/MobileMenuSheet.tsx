@@ -57,7 +57,10 @@ import { OverlayScrollbar } from './OverlayScrollbar'
  * - после закрытия панели по backdrop (он лежит **поверх** кнопки) приходит
  *   «эхо»-`click` уже по самой кнопке, и toggle по `click` открывал список
  *   заново — отсюда «моргание». Помечаем такой `click` подавленным, а остальные
- *   (`Enter`/`Space`, скринридер) отрабатываем как toggle-фолбэк.
+ *   (`Enter`/`Space`, скринридер) отрабатываем как toggle-фолбэк;
+ * - «эхо» опознаётся по **времени создания событий** (`event.timeStamp`), а не
+ *   только по настенным часам: иначе подвисание JS между `pointerdown` и `click`
+ *   превращает один тап в два `toggle` (окно — `CLICK_SUPPRESS_MS`).
  *
  * **Карантин открытия** (`SHEET_OPEN_QUARANTINE_MS`). Диагностика на живом
  * стенде (сценарий Android, 412×915): backdrop монтируется **в кадре открытия**
@@ -107,9 +110,21 @@ const FOLLOW_TRIGGER_MS = 600
  */
 const REVEAL_FALLBACK_MS = 500
 /**
- * Окно, в котором `click` считается «эхом» нашего `pointerdown`. Ограничение по
- * времени нужно, чтобы не потерянный браузером `click` (Android при скрытии
- * клавиатуры) не съел следующую клавиатурную активацию (`Enter`/`Space`).
+ * Окно, в котором `click` считается «эхом» нашего тапа.
+ *
+ * Отсчёт идёт по **времени создания событий** (`event.timeStamp` — DOMHighResTimeStamp
+ * от общего time origin у `pointerdown` и `click`), а не только по настенным часам.
+ * Причина: если JS подвис между `pointerdown` и `click` дольше окна (медленное
+ * устройство, длинный кадр, отладчик), по часам пара выглядит «старой» и «эхо» не
+ * гасится — лист открывается и сразу закрывается двойным `toggle`. Время создания
+ * события от подвисания JS не растёт: это момент, когда событие создал браузер.
+ *
+ * Часы (`Date.now`) остаются фоллбеком: у синтетических и нестандартных событий
+ * `timeStamp` может быть `0` или отсутствовать.
+ *
+ * Верхняя граница нужна и сама по себе: потерянный браузером `click` (Android при
+ * скрытии клавиатуры) не должен съесть следующую клавиатурную активацию
+ * (`Enter`/`Space`).
  */
 const CLICK_SUPPRESS_MS = 700
 /**
@@ -152,28 +167,69 @@ export function sheetTriggerOpenProps(open: boolean): {
   }
 }
 
+/** Минимум, который нужен от события тапа: время его создания. */
+interface TapTimeEvent {
+  /** DOMHighResTimeStamp — момент создания события от time origin документа. */
+  timeStamp: number
+}
+
 /**
- * Метка «следующий click по триггеру — эхо уже обработанного pointerdown».
+ * Отметка «следующий click по триггеру — эхо уже обработанного тапа».
  *
  * Состояние модульное, а не в замыкании компонента: `sheetTriggerHandlers` — не
  * хук (его вызывают в условной мобильной ветке селекторов), а закрытие по
  * backdrop вообще происходит вне триггера: метку ставит тот, кто обработал тап,
  * а читает обработчик клика. Одновременно открыт только один лист, поэтому
- * одного флага достаточно.
+ * одной отметки достаточно.
  */
-let suppressedClickAt = 0
-
-/** Пометить следующий click по триггеру как «эхо» обработанного pointerdown. */
-function suppressNextTriggerClick(): void {
-  suppressedClickAt = Date.now()
+interface TapTimeMark {
+  /** Настенные часы в момент обработки тапа — фоллбек, когда `timeStamp` нет. */
+  wall: number
+  /** Время создания того же события (`null` — непригодно: `0`, `NaN`, нет поля). */
+  stamp: number | null
 }
 
-/** Погасить «эхо»-click: `true` — этот клик уже отработан pointerdown-ом. */
-function consumeSuppressedClick(): boolean {
-  if (!suppressedClickAt) return false
-  const fresh = Date.now() - suppressedClickAt < CLICK_SUPPRESS_MS
-  suppressedClickAt = 0
-  return fresh
+let lastTapTime: TapTimeMark | null = null
+
+/**
+ * Время создания события, если по нему можно считать дельту.
+ *
+ * `0` — так помечают «время неизвестно» синтетические события, `NaN` или отсутствие
+ * поля — событие нестандартное; для них остаются настенные часы.
+ */
+function eventTimeStamp(event: TapTimeEvent | null | undefined): number | null {
+  const stamp = event?.timeStamp
+  return typeof stamp === 'number' && Number.isFinite(stamp) && stamp > 0 ? stamp : null
+}
+
+/** Пометить следующий click по триггеру как «эхо» обработанного тапа. */
+function suppressNextTriggerClick(event: TapTimeEvent): void {
+  lastTapTime = { wall: Date.now(), stamp: eventTimeStamp(event) }
+}
+
+/**
+ * Погасить «эхо»-click: `true` — этот клик уже отработан обработчиком тапа.
+ *
+ * Подавляем, если **любая** из доступных дельт меньше окна:
+ * - `wallΔ` = `Date.now() − wall` — часы; единственный отсчёт, когда `timeStamp` нет;
+ * - `stampΔ` = `click.timeStamp − stamp` — время создания событий: от подвисания JS
+ *   не растёт, поэтому «эхо» гасится и на медленном устройстве.
+ *
+ * «Или», а не «и»: цена ложного подавления — пропущенная активация (человек нажал
+ * ещё раз внутри окна), цена пропуска — двойной `toggle`, то есть лист, который
+ * открылся и сразу закрылся; второе и есть устраняемый дефект.
+ *
+ * Отрицательная и нулевая дельта — тоже «в пределах окна»: штампы могли прийти от
+ * разных time origin (перезагрузка страницы, нестандартное событие).
+ */
+function consumeSuppressedClick(event: TapTimeEvent): boolean {
+  const mark = lastTapTime
+  if (!mark) return false
+  lastTapTime = null
+  if (Date.now() - mark.wall < CLICK_SUPPRESS_MS) return true
+  const clickStamp = eventTimeStamp(event)
+  if (mark.stamp === null || clickStamp === null) return false
+  return clickStamp - mark.stamp < CLICK_SUPPRESS_MS
 }
 
 export interface SheetTriggerToggle {
@@ -212,15 +268,16 @@ export function sheetTriggerHandlers({
     else onOpen()
   }
   return {
-    onPointerDown: () => {
+    onPointerDown: (event) => {
       // Клавиатура должна начать скрываться до замера позиции панели.
       blurActiveElement()
-      suppressNextTriggerClick()
+      // Запоминаем время создания **этого** события: парный click опознаётся по нему.
+      suppressNextTriggerClick(event)
       toggle()
     },
-    onClick: () => {
+    onClick: (event) => {
       // Парный клик того же тапа — уже переключились по pointerdown.
-      if (consumeSuppressedClick()) return
+      if (consumeSuppressedClick(event)) return
       toggle()
     },
   }
@@ -719,7 +776,7 @@ export function MobileMenuSheet({
           const anchor = anchorRef.current
           // Тап по прямоугольнику кнопки — это тап по триггеру (закрыть панель),
           // а не «тап мимо»: без пометки парный `click` открыл бы список заново.
-          if (anchor && isPointInsideAnchor(event, anchor)) suppressNextTriggerClick()
+          if (anchor && isPointInsideAnchor(event, anchor)) suppressNextTriggerClick(event)
           onClose()
         }}
       />

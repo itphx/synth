@@ -2376,6 +2376,7 @@ export const dict = {
   'chat.streamError.retry': 'Retry',
   'chat.streamError.hybridRelogin': 'Sign in to hybrid again',
   'chat.streamError.retrySent': 'Request sent again',
+  'chat.streamError.nothingToRetry': 'Nothing to retry: turn not found',
   'chat.streamError.providerDisabled': 'Provider is disabled — choose another model',
   'chat.streamError.modelDisabled': 'Model is disabled — choose another model',
   'chat.sendBlocked.providerDisabled': 'Provider "{provider}" is disabled — choose another model',

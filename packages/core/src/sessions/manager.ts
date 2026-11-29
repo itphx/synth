@@ -20,6 +20,7 @@ import type {
 import type { ProjectRepository } from '../storage/ports/project-repository.js';
 import { isTerminalMessageStatus, nextOrd } from '../storage/message-write.js';
 import { selectMessagePage } from './message-page.js';
+import { isNonTurnServiceUserMessage } from './user-messages.js';
 import {
   findMessageById,
   selectMessagesTail,
@@ -108,6 +109,19 @@ export interface SessionTree {
   session: Session | null;
   children: SessionTree[];
 }
+
+/**
+ * Причины терминальной ошибки хода, при которых «Повторить» имеет смысл
+ * (`takeRetryableFailedTurn`): сбой провайдера, сбой движка, пустой ответ
+ * модели. Лимиты и отказы (`steps_limit`, `context_budget`, `output_limit`,
+ * `denied`, `stopped_by_user`) сюда **не** входят: повтор упрётся в тот же
+ * предел — человек должен менять условия, а не жать кнопку.
+ */
+const RESUMABLE_TURN_ERROR_REASONS: ReadonlySet<string> = new Set([
+  'provider_error',
+  'internal',
+  'empty',
+]);
 
 /**
  * Санитизация нового сообщения перед записью: PostgreSQL не принимает U+0000
@@ -863,6 +877,114 @@ export class SessionManager {
     return {
       ...taken,
       metadata: { ...(taken.metadata ?? {}), resumed: true },
+    };
+  }
+
+  /**
+   * Забрать реплику **терминально упавшего** хода и вернуть её копию для
+   * resume-пути (`metadata.resumed: true`) — основа действия «Повторить» в
+   * плашке финальной ошибки.
+   *
+   * Зачем не повторная отправка реплики: после терминальной ошибки
+   * `QueueProcessor` вычищает очередь (`_removeProcessed`), поэтому
+   * «повторить провайдерский запрос» нечего. Повторная отправка текста новой
+   * репликой — другой ход: история до неё остаётся, но все уже сделанные шаги
+   * (и их tool-результаты) продолжают уходить модели только как «прошлое», а
+   * отключённая упавшая реплика (`handleRetryLastFailed` прежней версии
+   * ставил `disabled`) гасит **весь свой ход** (`suppressDisabledTurns`,
+   * `engine/context/disabled-turns.ts`) — модель теряет шаги и повторяет
+   * побочные эффекты инструментов. Resume того же хода продолжает работу с
+   * точки обрыва: реплика уже материализована в истории, Phase 1 процессора
+   * дедуплицирует её по `metadata.stream_id` (второй реплики не появляется).
+   *
+   * Условия (все обязательны, иначе `undefined` — повторять нечего):
+   *  - durable-исход последнего хода — ошибка (`status.lastTurn.outcome ===
+   *    'error'`);
+   *  - причина повторяема: `provider_error`/`internal`/`empty` (сбой
+   *    провайдера, сбой движка, пустой ответ) либо причина не записана
+   *    (legacy-запись). Лимиты и отказы (`context_budget`, `steps_limit`,
+   *    `output_limit`, `denied`, `stopped_by_user`) — `undefined`: повтор
+   *    упрётся в тот же предел (паритет с таблицей `resumable` в
+   *    `packages/ui/src/lib/stopReason.ts`);
+   *  - в истории есть user-реплика хода: последняя, не являющаяся служебной
+   *    без своего хода (`isNonTurnServiceUserMessage` — запись причины
+   *    остановки ADR-150, вложение тула ADR-115, уведомление о переносе), с
+   *    **непустым `metadata.stream_id`**. Требование жёсткое осознанно: Phase 1
+   *    процессора дедуплицирует материализацию **только** по `stream_id`
+   *    (`processor.ts`), поэтому реплика без него была бы записана в историю
+   *    второй раз — дубль в ленте вместо продолжения хода.
+   *
+   * Что делает, кроме чтения:
+   *  - снимает `disabled` с реплики (иначе resume обработал бы подавленный
+   *    ход — `suppressDisabledTurns` вырезал бы его целиком); правка
+   *    точечная (`mutateMessage`, ADR-144), на длинной сессии не переписывает
+   *    историю.
+   *
+   * В `pendingMessages` копию **не** кладём. Durable-признак идущего хода
+   * пишет сам процессор в Phase 1 (`status.blocked`/`blockedOwner` и
+   * `currentStream`), а дедупликацию материализации держит `metadata.stream_id`
+   * (Phase 1 не запишет реплику второй раз) — очередь для этого не нужна. Зато
+   * копия в очереди была видна как **дубль**: `pending_messages`/`pending_count`
+   * в DTO сессии (`server/serialize.ts`) и `queue.state` показывали уже
+   * материализованную реплику всю длину хода — лишняя строка в `QueuePanel` и
+   * +1 к бейджу. Падение в окне между ответом роута и Phase 1 при этом ничего
+   * не теряет: `status.lastTurn.outcome === 'error'` остаётся, поэтому
+   * «Повторить» доступен повторно (идемпотентно). Возобновление хода после
+   * падения процесса берёт реплику из истории
+   * (`recoverInterruptedSessions`, fallback по `stream_id`), очередь ему не
+   * нужна.
+   *
+   * История в остальном не меняется (шаги, tool-результаты и durable-запись
+   * `execution_stopped` остаются в контексте следующего вызова). Возвращает
+   * копию с `metadata.resumed: true` либо `undefined`, если условий нет;
+   * повторный вызов идемпотентен (условия не меняются, а очередь пуста —
+   * второй ход не запускается).
+   */
+  async takeRetryableFailedTurn(sessionId: string): Promise<Message | undefined> {
+    const snapshot = await this.store.load(sessionId);
+    if (!snapshot) return undefined;
+
+    // Условие (а): последний ход завершился ошибкой (durable `status.lastTurn`).
+    const lastTurn = snapshot.status?.lastTurn;
+    if (!lastTurn || lastTurn.outcome !== 'error') return undefined;
+    // Условие (б): причина повторяема. Пустая/отсутствующая причина — legacy-
+    // запись: считаем повторяемой (исход уже `error`, других данных нет).
+    const reason = typeof lastTurn.reason === 'string' ? lastTurn.reason : '';
+    if (reason !== '' && !RESUMABLE_TURN_ERROR_REASONS.has(reason)) return undefined;
+
+    // Условие (в): последняя реплика хода, не служебная без своего хода, с
+    // `stream_id` (ключ дедупликации материализации в Phase 1 процессора).
+    let target: Message | undefined;
+    for (let index = snapshot.messages.length - 1; index >= 0; index -= 1) {
+      const candidate = snapshot.messages[index]!;
+      if (candidate.role !== MessageRole.USER) continue;
+      if (isNonTurnServiceUserMessage(candidate)) continue;
+      const candidateStream = candidate.metadata?.stream_id;
+      if (typeof candidateStream !== 'string' || candidateStream === '') continue;
+      target = candidate;
+      break;
+    }
+    if (!target) return undefined;
+
+    // Подавленный ход не продолжить: `suppressDisabledTurns` вырезал бы его
+    // целиком. Флаг снимаем до запуска процессора — правка одного сообщения.
+    let enabled = target.disabled !== true;
+    if (!enabled && target.id) {
+      const cleared = await this.mutateMessage(sessionId, target.id, (message) => {
+        if (message.disabled !== true) return false;
+        message.disabled = false;
+        return true;
+      }, { touchUpdatedAt: false });
+      // Сессию/сообщение могли удалить между чтением и записью — resume-путь
+      // вести некуда (копии в очереди нет, поэтому проверка нужна здесь).
+      enabled = cleared.found ? cleared.value === true : false;
+    }
+    if (!enabled) return undefined;
+
+    return {
+      ...target,
+      disabled: false,
+      metadata: { ...(target.metadata ?? {}), resumed: true },
     };
   }
 

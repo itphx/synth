@@ -36,6 +36,7 @@ import type { CenterTab } from '@/stores/useUIStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { useNotificationStore } from '@/stores/notificationStore'
 import { turnKey } from '@/lib/sessionBadgeState'
+import { normalizeStopReason, stopReasonInfo, type StopReason } from '@/lib/stopReason'
 import { useAttachmentsStore, type RestorableAttachment } from '@/stores/attachmentsStore'
 import { toQueuedMessage } from './queueMessages'
 import type { MediaPartData, Part } from '@itphx/synth-shared/types'
@@ -105,6 +106,25 @@ function restoreAttachmentsFromMessage(
 const CHILD_HISTORY_MAX_PAGES = 20
 
 /**
+ * Durable-причина плашки финальной ошибки — из `status.last_turn`.
+ *
+ * `null` — показывать из durable-состояния нечего: исход не ошибка либо
+ * причина **неповторяема** (лимиты `steps_limit`/`context_budget`/`output_limit`,
+ * `denied`, `stopped_by_user`, `restart`, `orphaned`) — кнопка «Повторить» вела бы
+ * к тому же пределу, а сама причина уже видна durable-записью `execution_stopped`
+ * в ленте (ADR-150). Повторяемость берётся из общей таблицы причин
+ * (`lib/stopReason.ts`, поле `resumable`) — она же задаёт серверное правило
+ * `RESUMABLE_TURN_ERROR_REASONS` (`core/src/sessions/manager.ts`).
+ */
+function durableStopReasonOf(
+  lastTurn: { outcome?: string | null; reason?: string | null } | null | undefined,
+): StopReason | null {
+  if (!lastTurn || lastTurn.outcome !== 'error') return null
+  const reason = normalizeStopReason(lastTurn.reason)
+  return stopReasonInfo(reason).resumable ? reason : null
+}
+
+/**
  * Автодогрузка всей истории **дочерней** сессии (ADR-111, ADR-118 §1).
  *
  * У прогона саб-агента шаги живут отдельными сообщениями (каждый шаг несёт свои
@@ -156,6 +176,9 @@ export function ChatTab({ tab }: ChatTabProps) {
   const turnBySession = useChatStore(s => s.turnBySession)
   const retryBySession = useChatStore(s => s.retryBySession)
   const finalErrorBySession = useChatStore(s => s.finalErrorBySession)
+  // Снятие durable-плашки человеком (`turnKey` исхода, для которого повтор
+  // невозможен) — см. `handleRetryLastFailed`.
+  const dismissedDurableErrorBySession = useChatStore(s => s.dismissedDurableErrorBySession)
   const stickyNotesBySession = useChatStore(s => s.stickyNotesBySession)
   const summarizationPendingBySession = useChatStore(s => s.summarizationPendingBySession)
   const debugModalSessionId = useChatStore(s => s.debugModalSessionId)
@@ -179,6 +202,31 @@ export function ChatTab({ tab }: ChatTabProps) {
   // стор сессий: новых запросов нет.
   const currentTurnKey = useSessionsStore((s) =>
     turnKey(s.sessions.find((x) => x.id === sessionId)?.status?.last_turn ?? null),
+  )
+  /**
+   * Durable-исход последнего хода (`status.last_turn` DTO) — согласование
+   * плашки финальной ошибки с серверной истиной.
+   *
+   * Плашка — чисто клиентское состояние, а истина об исходе хода — серверная
+   * (`status.last_turn`, его пишет финализатор ядра). Поэтому показываем её
+   * только когда durable-исход этому не противоречит (см. `showFinalError`
+   * ниже). Источник — уже загруженный стор сессий: новых запросов нет.
+   */
+  const lastTurn = useSessionsStore((s) =>
+    s.sessions.find((x) => x.id === sessionId)?.status?.last_turn ?? null,
+  )
+  /**
+   * Серверная метка «плашка ошибки этого исхода снята человеком»
+   * (`status.dismissed_error_turn_key`, пишет `POST /sessions/:id/dismiss-error`).
+   *
+   * Источник сквозного снятия: локальная отметка
+   * (`dismissedDurableErrorBySession`) живёт per-browser, поэтому на другом
+   * устройстве/после перезагрузки плашка возвращалась, хотя повторять уже нечего.
+   * Сравнивается с текущим `turnKey` **на равенство**: новый исход (другой
+   * `at`/`outcome`) делает метку недействительной сам.
+   */
+  const dismissedErrorTurnKey = useSessionsStore((s) =>
+    s.sessions.find((x) => x.id === sessionId)?.status?.dismissed_error_turn_key ?? null,
   )
   /**
    * ADR-149 (остаток п.1): автовосстановление хода **запрещено бюджетом**
@@ -293,6 +341,34 @@ export function ChatTab({ tab }: ChatTabProps) {
     : sessionOrigin === 'subagent'
   /** Сессии больше нет (удалена/архивирована) — ввод недоступен. */
   const [sessionUnavailable, setSessionUnavailable] = useState(false)
+  /**
+   * Сессия в архиве (PROP-154: архив read-only). Источник — сводка в сторе
+   * сессий (`archived_at` приходит сервером и обновляется событиями
+   * `session.updated`), отдельных запросов не делаем.
+   *
+   * Зачем компоненту: действия плашки ошибки на архивной сессии гарантированно
+   * падают — «Повторить» (`POST /:id/recovery/retry`) отвечает
+   * `409 SESSION_ARCHIVED`. Кнопка, которая всегда даёт 409, — обман, поэтому в
+   * архиве durable-плашки нет вовсе, а живая показывается без действия.
+   * Сама метка снятия (`POST /:id/dismiss-error`) архив не нарушает: это
+   * view-state, такой же, как `viewedTurnKey` у `/:id/view`.
+   */
+  const sessionArchived = useSessionsStore((s) => {
+    const archivedAt = s.sessions.find((sess) => sess.id === sessionId)?.archived_at
+    return typeof archivedAt === 'string' && archivedAt !== ''
+  })
+  /**
+   * Запись сессии **уже есть** в сторе (поиск по id, новых запросов не делаем).
+   *
+   * Нужна как признак «состояние сессии известно»: `sessionArchived` считается
+   * из той же записи, и пока её нет, `archived_at` неизвестен (нет поля и
+   * `null` неразличимы — частичный `session.updated`/`PATCH`-эхо мог дать запись
+   * без сводки). Пока запись не пришла, архивность неизвестна — durable-плашку
+   * не показываем, чтобы в архивной сессии не мигнуть кнопкой, которая даст
+   * `409 SESSION_ARCHIVED`; живая форма от этого не страдает (она описывает
+   * случившееся и не предлагает действий).
+   */
+  const sessionKnownInStore = useSessionsStore((s) => s.sessions.some((sess) => sess.id === sessionId))
   /**
    * Read-only — сессия, в которой ввод невозможен:
    * - дочерняя сессия саб-агента (решение владельца): в неё пишет только
@@ -552,6 +628,67 @@ export function ChatTab({ tab }: ChatTabProps) {
    * причины здесь не дублируется.
    */
   const showRecoveryBanner = !isSubagent && !isReadOnly && recoveryExhausted && !turnRunning
+  /**
+   * Показывать ли плашку финальной ошибки (`StreamErrorPanel`) — **три**
+   * источника, два из них показаны выше (`liveError`/`durableError`).
+   *
+   *  1. **живое событие** (`liveError`): `stream.error` дошёл до этого клиента и
+   *     согласован с durable-истиной (`finalError.live === true` — ход упал прямо
+   *     сейчас, ждать серверную сводку не нужно; либо durable говорит ошибку;
+   *     либо durable-записи нет — legacy-ядро/старая сессия, другого источника
+   *     истины о ходе нет);
+   *  2. **durable-проекция** (`durableError`): событие до клиента **не дошло**
+   *     вовсе (свежая вкладка, другое устройство без догона журнала), но
+   *     серверный исход последнего хода — ошибка с повторяемой причиной. Так
+   *     «Повторить» доступен на любом устройстве, а не только там, где пришло
+   *     событие. Пока ход идёт (`turnRunning`) durable-плашки **нет**: после
+   *     нажатия «Повторить» `status.last_turn` обновится только по финалу, и
+   *     плашка висела бы всё продолжение хода. Снятие человека её гасит, пока
+   *     исход хода не сменился, — двумя источниками: серверной меткой
+   *     `status.dismissed_error_turn_key` (сквозной, видна всем клиентам) и
+   *     локальной `dismissedDurableErrorBySession` (мгновенный фидбек того
+   *     клиента, что нажал, и фоллбек для старого ядра/гибрида, где серверной
+   *     метки нет);
+   *  3. приоритет — у живого события (`liveError`): у него есть текст и
+   *     LLM-тип ошибки, у durable-проекции — только причина (одна плашка за раз).
+   *
+   * **Архивная** сессия (`sessionArchived`): durable-проекции нет вовсе, живая
+   * есть без кнопки «Повторить» — архив read-only (PROP-154), повтор ответил бы
+   * `409 SESSION_ARCHIVED`. Снятие метки при этом разрешено: это view-state.
+   *
+   * Запоздавший догон журнала (старое `stream.error` после успешного
+   * продолжения хода) плашку **не ставит вовсе** — `transportStore` решает это
+   * в момент установки по `turn_id` и `status.last_turn`, а не по времени
+   * прихода: у догона «время прихода» — всегда сейчас, поэтому сравнивать его с
+   * серверной записью бессмысленно.
+   */
+  const durableConfirmsError = !lastTurn || lastTurn.outcome === 'error' || finalError?.live === true
+  /** (A) Живая ошибка этого клиента — как было: текст и тип от события. */
+  const liveError = !!finalError && durableConfirmsError
+  /** Durable-причина плашки (только повторяемые причины, только исход `error`). */
+  const durableStopReason = durableStopReasonOf(lastTurn)
+  /**
+   * (B) Durable-ошибка: исход хода — ошибка с повторяемой причиной, ход **не**
+   * идёт и человек этот исход ещё не снял (серверная метка либо локальная).
+   *
+   * В **архивной** сессии durable-формы нет вовсе (PROP-154: архив read-only):
+   * повтор упёрся бы в `409 SESSION_ARCHIVED`, а сама причина уже видна
+   * durable-записью `execution_stopped` в ленте. Живая ошибка показывается —
+   * она описывает событие, а не предлагает действие.
+   *
+   * Архивность известна только когда запись сессии уже в сторе
+   * (`sessionKnownInStore`): иначе `archived_at` неизвестен, и плашка могла бы
+   * мигнуть в архивной сессии кнопкой, которая гарантированно даст `409`.
+   */
+  const durableErrorDismissed = currentTurnKey !== null
+    && (dismissedErrorTurnKey === currentTurnKey
+      || dismissedDurableErrorBySession[sessionId] === currentTurnKey)
+  const durableError = !!durableStopReason
+    && !turnRunning
+    && !durableErrorDismissed
+    && !sessionArchived
+    && sessionKnownInStore
+  const showFinalError = !inputExpanded && !isSubagent && (liveError || durableError)
 
   const handleFork = useCallback(
     async (msg: MessageData) => {
@@ -603,65 +740,77 @@ export function ChatTab({ tab }: ChatTabProps) {
     }
   }, [sessionId, setStreamRetry, notify, t])
 
-  // B6: повторная отправка user-реплики, упавшей с финальной ошибкой.
-  // Существующий POST /messages/:sid/:idx/retry не re-enqueue (он отключает сообщения
-  // и возвращает текст в input), поэтому композиция из существующих эндпоинтов:
-  // disable «упавшего» сообщения (не дублируем его в контексте) → повторная отправка
-  // его текста через prompt (сообщение встаёт в очередь заново).
+  // «Повторить» после терминальной ошибки хода — **продолжение того же хода**,
+  // а не повторная отправка реплики.
   //
-  // Адресация цели — **реплике упавшего хода**, а не «последней с last_error»:
-  // после `stream.error` история в сторе не перечитывается, и у текущей
-  // реплики `metadata.last_error` обычно ещё нет — поиск по нему повторял бы
-  // давний запрос. Порядок: `message_id` из события → `turn_id` хода →
-  // последняя user-реплика ленты.
+  // Почему серверный resume, а не `enqueueMessage` (прежняя реализация):
+  // после терминальной ошибки ядро вычищает очередь (`_removeProcessed`), так
+  // что «повторить провайдерский запрос» нечего, а повторная отправка текста
+  // новой репликой — другой ход. Хуже того, прежний путь отключал упавшую
+  // реплику (`toggleMessage` → `disabled`), а отключённая user-реплика гасит
+  // **весь свой ход** (`suppressDisabledTurns`,
+  // `core/src/engine/context/disabled-turns.ts`): из контекста модели исчезали
+  // все уже сделанные шаги и их tool-результаты, и агент выполнял работу заново
+  // (повторяя побочные эффекты инструментов). Отсюда репорт владельца: «агент
+  // прерван после 100+ шагов, а повторяется последняя реплика».
+  //
+  // Сервер (`POST /sessions/:id/recovery/retry`) продолжает тот же ход с точки
+  // обрыва: реплика уже в истории, дедупликация по `metadata.stream_id` не даёт
+  // материализовать её повторно, шаги и их результаты остаются в контексте.
+  //
+  // Ответы: 202 (`started`/`resumed`/`retried`/`queued`) — повтор запущен;
+  // 200 `nothing_to_resume` — повторять нечего (плашка устарела: снимаем её
+  // локально и сквозной серверной меткой `POST /:id/dismiss-error`);
+  // 409 `LOCKED` — сессия занята ходом.
   const handleRetryLastFailed = useCallback(async () => {
-    const chat = useChatStore.getState()
-    const msgs = chat.messagesBySession[sessionId] || []
-    const finalError = chat.finalErrorBySession[sessionId] ?? null
-
-    let target: MessageData | undefined
-    const failedId = finalError?.messageId
-    if (failedId) {
-      target = msgs.find((m) => m.id === failedId)
-      if (!target) {
-        // Реплики ещё нет в сторе (лента не перечитана) — точечная загрузка.
-        try {
-          const detail = await synthApi.getSessionMessage(sessionId, failedId)
-          target = detail?.message
-        } catch {
-          // 404/сеть — пробуем адресовать по ходу, затем по последней реплике.
-        }
-      }
-    }
-    if (!target && finalError?.turnId) {
-      target = [...msgs].reverse().find(
-        (m) => m.role === 'user' && m.turn_id === finalError.turnId,
-      )
-    }
-    if (!target) {
-      target = [...msgs].reverse().find((m) => m.role === 'user')
-    }
-    if (!target) {
-      // Цели нет — плашку снимаем, ничего не отправляем.
-      chat.setFinalStreamError(sessionId, null)
-      return
-    }
     try {
-      if (target.disabled === false && target.id) {
-        await synthApi.toggleMessage(sessionId, target.id)
-      }
-      const { selectedModelName, selectedProviderName } = useProvidersStore.getState()
-      await synthApi.enqueueMessage(sessionId, target.content, {
-        agentRole: target.agent_role || undefined,
-        provider: selectedProviderName || target.provider || undefined,
-        model: selectedModelName || target.model || undefined,
-      })
+      const result = await synthApi.recoveryRetry(sessionId)
+      // Плашку снимаем в любом исходе, кроме 409: серверное состояние хода уже
+      // изменилось либо повторять нечего — висящая красная плашка соврёт.
       useChatStore.getState().setFinalStreamError(sessionId, null)
+      if (result?.status === 'nothing_to_resume') {
+        // Durable-плашка событием не снимается: она — проекция серверного
+        // `status.last_turn`, а сервер в этом исходе его не поменял (повторять
+        // нечего). Отмечаем текущий `turnKey` снятым — плашка исчезнет и не
+        // вернётся, пока исход хода тот же; новый исход (другой `turnKey`)
+        // покажет её снова. Если ключа нет (legacy-сессия без исхода) — снимать
+        // нечего: durable-плашки у неё и не было.
+        if (currentTurnKey !== null) {
+          useChatStore.getState().dismissDurableError(sessionId, currentTurnKey)
+          // Та же отметка — на сервер (сквозное снятие): локальная живёт в
+          // памяти этого клиента, поэтому на другом устройстве/после
+          // перезагрузки плашка возвращалась, хотя повторять нечего. Best-effort:
+          // 404 (старое ядро; в гибриде запрос форвардится владельцу данных, а
+          // старое удалённое ядро тоже ответит 404) и 403 (нет чтения сессии) —
+          // норма, локальная отметка уже стоит и гасит плашку здесь.
+          try {
+            await synthApi.dismissSessionError(sessionId)
+          } catch {
+            // Молча: снятие плашки не должно ломать чат и показывать ошибку.
+          }
+        }
+        notify({
+          text: t('chat.streamError.nothingToRetry'),
+          type: 'info',
+          category: 'system',
+          sessionId,
+        })
+        return
+      }
       notify({ text: t('chat.streamError.retrySent'), type: 'info', category: 'message', sessionId })
     } catch (e) {
+      // 409 — сессия занята (ход идёт): не ошибка сети, а состояние — плашку
+      // не трогаем (durable-отметку тоже: исход хода не менялся), повтор
+      // возможен после завершения хода.
+      const status = (e as { status?: number } | null)?.status
+      const code = (e as { code?: string } | null)?.code
+      if (status === 409 || code === 'LOCKED') {
+        notify({ text: t('chat.recovery.locked'), type: 'warning', category: 'system', sessionId })
+        return
+      }
       notify({ text: `${t('chat.error.retryLast')} ${(e as Error).message}`, type: 'error', category: 'error', sessionId })
     }
-  }, [sessionId, notify, t])
+  }, [sessionId, notify, t, currentTurnKey])
 
   // Гибрид: истекла серверная сессия (`remote_auth_expired`) — повтор запроса
   // бессмысленен, нужен повторный вход. `logout()` отключает гибрид и показывает
@@ -1029,17 +1178,29 @@ export function ChatTab({ tab }: ChatTabProps) {
             рисуются.
           */}
           <CompletedSessionBanner sessionId={sessionId} />
-          {(isSubagent || (!inputExpanded && !!finalError) || showRecoveryBanner) && (
+          {(isSubagent || showFinalError || showRecoveryBanner) && (
             <div
               data-testid="chat-composer-zone"
               className="flex shrink-0 flex-col gap-2"
             >
-              {!inputExpanded && !isSubagent && finalError && (
+              {/* Живая ошибка — есть текст и тип от события. В архивной сессии
+                  плашка остаётся, а действие снимается: «Повторить» на архиве
+                  гарантированно ответит `409` (архив read-only, PROP-154). */}
+              {showFinalError && liveError && finalError && (
                 <StreamErrorPanel
                   error={finalError.error}
                   errorType={finalError.errorType}
-                  onRetry={handleRetryLastFailed}
+                  onRetry={sessionArchived ? undefined : handleRetryLastFailed}
                   onHybridLogin={handleHybridLogin}
+                />
+              )}
+
+              {/* Durable-проекция плашки — только когда живой ошибки нет
+                  (приоритет у живого события: у него есть текст и тип). */}
+              {showFinalError && !liveError && durableError && durableStopReason && (
+                <StreamErrorPanel
+                  stopReason={durableStopReason}
+                  onRetry={handleRetryLastFailed}
                 />
               )}
 

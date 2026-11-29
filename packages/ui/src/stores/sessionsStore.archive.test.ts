@@ -104,6 +104,25 @@ describe('mergeSession — частичный DTO не затирает серв
     expect(merged.status?.viewed_turn_key).toBeNull()
   })
 
+  it('сохраняет status.dismissed_error_turn_key (снятие плашки ошибки)', () => {
+    // Метка сквозного снятия плашки: частичный payload без поля не должен
+    // возвращать плашку финальной ошибки тому, кто её уже снял.
+    const prev = session('s1', {
+      status: { blocked: null, dismissed_error_turn_key: 'error|2026-11-03T00:00:05.000Z' },
+    })
+    const merged = mergeSession(prev, session('s1', { name: 'Имя' }))
+
+    expect(merged.status?.dismissed_error_turn_key).toBe('error|2026-11-03T00:00:05.000Z')
+    expect(merged.status?.blocked).toBeNull()
+  })
+
+  it('dismissed_error_turn_key = null из payload — значимое значение (сбрасывает метку)', () => {
+    const prev = session('s1', { status: { blocked: null, dismissed_error_turn_key: 'error|t1' } })
+    const merged = mergeSession(prev, session('s1', { status: { blocked: null, dismissed_error_turn_key: null } }))
+
+    expect(merged.status?.dismissed_error_turn_key).toBeNull()
+  })
+
   it('сохраняет archived_at/completed_at/completed_by', () => {
     const prev = session('s1', {
       archived_at: '2026-02-01T00:00:00.000Z',

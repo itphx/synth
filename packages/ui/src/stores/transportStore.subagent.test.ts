@@ -146,11 +146,17 @@ describe('transportStore dispatcher: stream.error → финальная оши�
     }))
 
     const fe = useChatStore.getState().finalErrorBySession['s1']
-    expect(fe).toEqual({ streamId: 'st1', error: 'provider exploded', errorType: 'server_error' })
+    // `live: true` — событие без `turn_id`: «вне ходовая» ошибка/legacy-ядро,
+    // сомнений в свежести нет (см. `FinalStreamError.live`).
+    expect(fe).toMatchObject({ streamId: 'st1', error: 'provider exploded', errorType: 'server_error' })
+    expect(fe?.live).toBe(true)
     expect(notifyMessage).toHaveBeenCalled()
   })
 
   it('message_id/turn_id (snake_case) сохраняются в finalError', () => {
+    // Живой ход клиента: ошибка адресована именно ему (иначе это догон, и плашка
+    // не ставится — см. `transportStore.final-error.test.ts`).
+    dispatch(makeEvent('turn.started', 's1', { turnId: 't-1', messageId: 'u-1' }))
     dispatch(makeEvent('stream.error', 's1', {
       stream_id: 'st1',
       error: 'boom',
@@ -168,6 +174,7 @@ describe('transportStore dispatcher: stream.error → финальная оши�
 
   it('camelCase-дубли messageId/turnId тоже читаются (fallback через ||)', () => {
     // `asNonEmptyString` возвращает '' (а не null) — fallback обязан быть `||`.
+    dispatch(makeEvent('turn.started', 's1', { turnId: 't-2', messageId: 'u-2' }))
     dispatch(makeEvent('stream.error', 's1', {
       stream_id: 'st2',
       error: 'boom',
