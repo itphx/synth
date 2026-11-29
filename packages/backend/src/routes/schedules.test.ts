@@ -13,7 +13,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { Hono } from 'hono';
 import type { Context, MiddlewareHandler, Next } from 'hono';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -29,6 +29,7 @@ import { createBackendApp } from '../app.js';
 import { createRateLimiter } from '../middleware/rate-limiter.js';
 import { createBackendScheduleAccess } from './schedules.js';
 import type { AuthKit } from '../auth/middleware.js';
+import { rmDataDir } from '../test-helpers/rm-data-dir.js';
 
 function makeUser(id: string, roles: User['roles']): User {
   return {
@@ -95,7 +96,7 @@ describe('Schedules API Routes (ADR-051 срез / ADR-089, core-фабрика)
 
   afterEach(async () => {
     scheduler.stop();
-    await rm(dataDir, { recursive: true, force: true });
+    await rmDataDir(dataDir);
   });
 
   function makeApp(user: User | null) {
@@ -422,7 +423,7 @@ describe('Managed: права на расписания — по проекту 
 
   afterEach(async () => {
     scheduler.stop();
-    await rm(tmpDir, { recursive: true, force: true });
+    await rmDataDir(tmpDir);
   });
 
   const req = (
@@ -602,7 +603,11 @@ describe('Schedules wiring (createBackendApp)', () => {
   let rootDir: string;
 
   afterEach(async () => {
-    await rm(rootDir, { recursive: true, force: true });
+    // Удаление каталога данных — с ретраями (`rmDataDir`): приложение теста
+    // поднимает фоновую работу (`POST /run` стартует настоящий detached-ход,
+    // плюс таймеры и pruner'ы), и её запись может совпасть с уборкой — тогда
+    // кейс падает не по логике, а по гонке с удалением каталога.
+    await rmDataDir(rootDir);
   });
 
   it('scheduler.enabled:false — роуты смонтированы, тикер не стартует', async () => {
@@ -616,6 +621,10 @@ describe('Schedules wiring (createBackendApp)', () => {
       configPath,
     });
     try {
+      // Конфиг прочитан — проверяем до запросов: иначе ошибка чтения
+      // `config.yaml` (EMFILE/права под нагрузкой) тихо превращается в дефолт
+      // `enabled: true`, и кейс падает загадочным `_timer is defined`.
+      expect(handle.config.synth.scheduler.enabled).toBe(false);
       // Роуты смонтированы: GET отвечает пустым списком (requireAuth пройден).
       const list = await handle.app.request('/api/v2/schedules', {
         headers: { Authorization: 'Bearer admin-key-123' },
@@ -672,10 +681,28 @@ describe('Schedules wiring (createBackendApp)', () => {
 
       // Тикер не стартовал: приватный таймер не выставлен.
       expect(Reflect.get(handle.scheduler as object, '_timer')).toBeUndefined();
-      expect(handle.config.synth.scheduler.enabled).toBe(false);
     } finally {
+      // Гасим всё, что тест поднял вместе с приложением: иначе фоновые задачи
+      // (detached-ход от `POST /run`, таймеры, pruner'ы, лидер-лок, вебхуки)
+      // живут после теста, тратят CPU соседних файлов и пишут в уже удалённый
+      // каталог данных — это и делает сборочные кейсы чувствительными к нагрузке.
       handle.stopScheduler();
+      handle.queueManager.stopAll();
+      handle.stopTimerService();
+      void handle.stopLeader();
       handle.stopEphemeralSweeper();
+      handle.stopEventJournalPruner();
+      handle.stopAnalyticsRollupPruner();
+      handle.stopQuestionPruner();
+      handle.stopBackgroundRunPruner();
+      handle.stopProcessLogPruner();
+      handle.stopAttachmentPruner();
+      handle.stopMediaTempPruner();
+      handle.stopTerminalService();
+      handle.stopWebhookService();
+      handle.stopWebhookDeliveryPruner();
+      handle.stopEgressLogPruner();
+      handle.stopMetrics();
     }
   });
 });

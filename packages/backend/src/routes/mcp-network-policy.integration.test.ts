@@ -5,11 +5,12 @@
 // отклонялся бы, несмотря на runtime allow-политику.
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBackendApp } from '../app.js';
 import type { BackendAppHandle } from '../app.js';
+import { rmDataDir } from '../test-helpers/rm-data-dir.js';
 
 describe('runtime MCP network policy применяется на старте (ADR-071 §2.3.1)', () => {
   let tmpDir: string;
@@ -40,7 +41,7 @@ describe('runtime MCP network policy применяется на старте (A
   });
 
   afterAll(async () => {
-    await rm(tmpDir, { recursive: true, force: true });
+    await rmDataDir(tmpDir);
   });
 
   it('GET /settings/mcp-network-policy совпадает с runtime-значением', async () => {

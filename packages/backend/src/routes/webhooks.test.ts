@@ -5,11 +5,12 @@
 // список/журнал/удаление, 404 на неизвестную подписку и мастер-выключатель
 // `webhooks.enabled: false` → 503 на мутации/тест.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBackendApp } from '../app.js';
 import type { BackendAppHandle } from '../app.js';
+import { rmDataDir } from '../test-helpers/rm-data-dir.js';
 
 const ADMIN_KEY = 'admin-key-123';
 const USER_KEY = 'user-key-456';
@@ -48,8 +49,9 @@ describe('ADR-052 (этап II): webhooks на backend (webhooks.enabled: true)'
     backend.stopEventJournalPruner();
     backend.stopWebhookService();
     backend.stopWebhookDeliveryPruner();
-    // maxRetries: фоновая атомарная запись store может пересечься с удалением.
-    await rm(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    // Ретраи — в едином шве `rmDataDir`: фоновая атомарная запись store может
+    // пересечься с удалением каталога.
+    await rmDataDir(rootDir);
   });
 
   /** Запрос к backend-app с опциональным Bearer-токеном. */
@@ -208,7 +210,7 @@ describe('ADR-052 (этап II): webhooks disabled (webhooks.enabled: false)', (
     backend.stopEventJournalPruner();
     backend.stopWebhookService();
     backend.stopWebhookDeliveryPruner();
-    await rm(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rmDataDir(rootDir);
   });
 
   /** Запрос к backend-app с опциональным Bearer-токеном. */

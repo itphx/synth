@@ -26,7 +26,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -44,6 +44,7 @@ import { createBackendProcessAccess } from './processes.js';
 import type { AuthKit } from '../auth/middleware.js';
 import { createBackendApp } from '../app.js';
 import type { BackendAppHandle } from '../app.js';
+import { rmDataDir } from '../test-helpers/rm-data-dir.js';
 
 // ---------------------------------------------------------------------------
 // Акторы и мок-AuthKit
@@ -128,7 +129,7 @@ describe('backend: доступ к реестру фоновых прогоно�
     backend.stopWebhookService();
     backend.stopWebhookDeliveryPruner();
     backend.stopMetrics();
-    await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rmDataDir(tmpDir);
   });
 
   /**

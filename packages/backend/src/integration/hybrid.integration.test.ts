@@ -17,7 +17,7 @@
 //      проверка на backend → forkProjectToLocal в третий каталог.
 
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
-import { mkdtemp, rm, mkdir, writeFile, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
@@ -37,6 +37,7 @@ import { MessageRole } from '@itphx/synth-shared';
 import { syncProjectToRemote, forkProjectToLocal, REMOTE_PREFIX } from '@itphx/synth-core/remote';
 import { createBackendApp } from '../app.js';
 import { closeTestServer } from '../test-helpers/close-server.js';
+import { rmDataDir } from '../test-helpers/rm-data-dir.js';
 import type { BackendAppHandle } from '../app.js';
 
 const LOCAL_API_KEY = 'local-key';
@@ -161,7 +162,7 @@ describe('Гибридный режим: локальный core + реальн�
     await closeServer(core.server).catch(() => {});
     await closeServer(backendServer.server).catch(() => {});
     vi.restoreAllMocks();
-    await rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
+    await rmDataDir(tmpRoot).catch(() => {});
   });
 
   it('1. статус гибрида: enabled + connected + backendUrl', async () => {

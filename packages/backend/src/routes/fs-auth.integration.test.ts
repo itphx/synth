@@ -3,11 +3,12 @@
 // любой USER мог читать и записывать файлы чужого проекта (IDOR). Теперь
 // `authorizeProject` (чтение — canRead, мутации — canEditContent) обязателен.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBackendApp } from '../app.js';
 import type { BackendAppHandle } from '../app.js';
+import { rmDataDir } from '../test-helpers/rm-data-dir.js';
 
 const ADMIN_KEY = 'admin-key-123';
 const USER_KEY = 'user-key-456';
@@ -29,7 +30,7 @@ describe('ADR-089 (P0): авторизация /api/v2/fs (IDOR, backend)', () =
     backend.stopScheduler();
     backend.stopEphemeralSweeper();
     backend.stopEventJournalPruner();
-    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rmDataDir(dataDir);
   });
 
   const req = async (path: string, init: RequestInit = {}, token?: string): Promise<Response> =>

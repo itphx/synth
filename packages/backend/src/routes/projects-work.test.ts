@@ -1,9 +1,10 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBackendApp } from '../app.js';
 import type { BackendAppHandle } from '../app.js';
+import { rmDataDir } from '../test-helpers/rm-data-dir.js';
 
 /**
  * Контур плана/журнала/инвариантов в **реальном** backend-приложении
@@ -20,7 +21,7 @@ describe('Backend: контур плана/журнала (PROP-054)', () => {
     backend?.stopEventJournalPruner();
     backend?.stopWebhookService();
     backend?.stopWebhookDeliveryPruner();
-    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rmDataDir(dataDir);
   });
 
   it('эндпоинты плана и журнала смонтированы и отвечают', async () => {

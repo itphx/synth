@@ -5,13 +5,14 @@
 // доступ ограничен `isSessionVisible` (владелец/участник проекта; ADMIN/LEAD и
 // service-key — сквозной обзор), а недоступная сессия неотличима от несуществующей.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createBackendApp } from '../app.js';
 import { closeTestServer } from '../test-helpers/close-server.js';
+import { rmDataDir } from '../test-helpers/rm-data-dir.js';
 import type { BackendAppHandle } from '../app.js';
 
 const ADMIN_KEY = 'admin-key-123';
@@ -78,7 +79,7 @@ describe('ADR-089 (P0): авторизация WebSocket /ws/events (backend)', 
     for (const ws of sockets) ws.close();
     wss.close();
     await closeTestServer(server);
-    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rmDataDir(dataDir);
   });
 
   const req = async (path: string, init: RequestInit = {}, token?: string): Promise<Response> =>

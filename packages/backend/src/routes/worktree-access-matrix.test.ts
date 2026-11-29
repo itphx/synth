@@ -27,7 +27,7 @@ import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -42,6 +42,7 @@ import { createProjectRoutes } from './projects.js';
 import type { AuthKit } from '../auth/middleware.js';
 import { createBackendApp } from '../app.js';
 import type { BackendAppHandle } from '../app.js';
+import { rmDataDir } from '../test-helpers/rm-data-dir.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -255,7 +256,7 @@ describe('backend: матрица доступа к контуру worktree пр
   });
 
   afterAll(async () => {
-    if (tmpDir) await rm(tmpDir, { recursive: true, force: true });
+    if (tmpDir) await rmDataDir(tmpDir);
   });
 
   // -------------------------------------------------------------------------
@@ -285,7 +286,7 @@ describe('backend: матрица доступа к контуру worktree пр
         backend?.stopProcessLogPruner();
         backend?.stopEgressLogPruner();
         backend?.stopMetrics();
-        await rm(backendDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+        await rmDataDir(backendDir);
       }
     });
 
@@ -416,7 +417,7 @@ describe('backend: контур worktree проекта в смонтирова�
     backend?.stopProcessLogPruner();
     backend?.stopEgressLogPruner();
     backend?.stopMetrics();
-    await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rmDataDir(tmpDir);
   });
 
   const KEYS = {

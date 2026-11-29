@@ -2,11 +2,12 @@
 // owner/LEAD/ADMIN (canManageProjectMcp) и на чтение, и на запись; посторонний USER — 403.
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBackendApp } from '../app.js';
 import type { BackendAppHandle } from '../app.js';
+import { rmDataDir } from '../test-helpers/rm-data-dir.js';
 
 const KEYS = {
   developer: 'user-key-456',
@@ -37,7 +38,7 @@ describe('project skills scope RBAC (ADR-126 §11)', () => {
   });
 
   afterAll(async () => {
-    await rm(tmpDir, { recursive: true, force: true });
+    await rmDataDir(tmpDir);
   });
 
   const put = (user: keyof typeof KEYS, id = projectId) =>

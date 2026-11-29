@@ -1,15 +1,96 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { instructionsConfigSchema } from '@itphx/synth-shared/config';
-import { createStandaloneApp } from './app.js';
+import { createStandaloneApp, type StandaloneConfig } from './app.js';
 import { matchesProxyPrefix } from './proxy.js';
 import { clearRemoteTokenProviders } from '../providers/remote.js';
 
 const BACKEND_URL = 'https://backend.test';
 const API_KEY = 'admin-key';
 const SERVER_USER = { id: 'u-1', username: 'lucky', roles: ['ADMIN', 'USER'] };
+
+/**
+ * Env-переменные, которые приложение читает **напрямую** при сборке
+ * (`server/app.ts`, `server/app/deps.ts`, резолверы TLS/прокси из
+ * `@itphx/synth-shared/config`). Пустая строка для всех них означает «не задано»
+ * (`pickWithSource`/`envValue`), поэтому `stubEnv(..., '')` возвращает дефолты и
+ * прогон перестаёт зависеть от окружения машины: `SYNTH_AUTH_DEBUG`/`SYNTH_API_KEY`
+ * меняют режим аутентификации (`/api/v2/meta`) и ответы 401/200,
+ * `SYNTH_METRICS_ENABLED` — набор middleware и коллекторов, `SYNTH_TLS_*` и
+ * `SYNTH_PROXY_*` — политику egress (невалидный URL прокси в env роняет старт
+ * fail-closed), `HTTP(S)_PROXY`/`ALL_PROXY`/`NO_PROXY` подхватываются как
+ * стандартный env прокси, `SYNTH_HOME` уводит раскладку плагинов из `dataDir`.
+ */
+const STARTUP_ENV_KEYS = [
+  'SYNTH_AUTH_DEBUG',
+  'SYNTH_API_KEY',
+  'SYNTH_METRICS_ENABLED',
+  'SYNTH_RESTART_MODE',
+  'SYNTH_HOME',
+  'SYNTH_STORAGE_BACKEND',
+  'SYNTH_POSTGRES_DSN',
+  'SYNTH_TLS_CA_FILE',
+  'SYNTH_TLS_CA_PEM',
+  'SYNTH_TLS_CERT_FILE',
+  'SYNTH_TLS_KEY_FILE',
+  'SYNTH_TLS_REJECT_UNAUTHORIZED',
+  'SYNTH_PROXY_ENABLED',
+  'SYNTH_PROXY_URL',
+  'SYNTH_PROXY_HTTP_PROXY',
+  'SYNTH_PROXY_HTTPS_PROXY',
+  'SYNTH_PROXY_ALL_PROXY',
+  'SYNTH_PROXY_NO_PROXY',
+  'SYNTH_PROXY_PASSWORD',
+  'HTTP_PROXY',
+  'http_proxy',
+  'HTTPS_PROXY',
+  'https_proxy',
+  'ALL_PROXY',
+  'all_proxy',
+  'NO_PROXY',
+  'no_proxy',
+] as const;
+
+/**
+ * Поднятые приложения. `createStandaloneApp` запускает фоновые задачи
+ * (планировщик, таймеры/будильники, выбор лидера, источник remote-MCP, метрики),
+ * поэтому инстансы нужно гасить: иначе их работа продолжается во время соседних
+ * тестов и делает прогон чувствительным к нагрузке.
+ */
+type AppHandle = Awaited<ReturnType<typeof createStandaloneApp>>;
+const handles: AppHandle[] = [];
+
+/** Остановить приложение (функции хэндла опциональны — вызываем безопасно). */
+async function stopApp(handle: AppHandle): Promise<void> {
+  await handle.disconnectRemote?.().catch(() => {});
+  handle.stopScheduler?.();
+  handle.stopTimerService?.();
+  handle.stopLeader?.();
+  handle.stopRemoteMcpSource?.();
+  handle.stopMetrics?.();
+  await handle.closeStorage?.().catch(() => {});
+}
+
+/**
+ * Собрать standalone-приложение с изолированными путями гибрида.
+ *
+ * `remoteCredentialsPath`/`profilesPath` кладём в `dataDir` теста: иначе
+ * приложение читает и пишет реальный `~/.config/synth` (XDG-дефолт,
+ * `server/app.ts` → `RemoteConnection`, `server/app/hybrid-remote.ts`), и
+ * результат зависит от домашнего каталога прогона и от соседних тестов.
+ * Хэндл регистрируется для остановки в `afterEach`.
+ */
+async function startApp(config: StandaloneConfig): Promise<AppHandle> {
+  const handle = await createStandaloneApp({
+    ...config,
+    remoteCredentialsPath: join(config.dataDir, 'credentials.json'),
+    profilesPath: join(config.dataDir, 'profiles.json'),
+  });
+  handles.push(handle);
+  return handle;
+}
 
 function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -39,7 +120,7 @@ function apiKeyFetchRouter(handler: (url: string, init?: RequestInit) => Respons
 /** Поднять standalone app в гибриде и подключить его по API-ключу (runtime). */
 async function makeHybridApp() {
   const dir = await mkdtemp(join(tmpdir(), 'synth-app-proxy-'));
-  const handle = await createStandaloneApp({
+  const handle = await startApp({
     port: 0,
     dataDir: dir,
     apiKey: 'test-key',
@@ -53,8 +134,36 @@ async function makeHybridApp() {
   return { dir, handle };
 }
 
-afterEach(() => {
+beforeEach(() => {
+  for (const key of STARTUP_ENV_KEYS) vi.stubEnv(key, '');
+});
+
+/**
+ * Запросы, ушедшие наружу **по этому пути** (фильтр по URL).
+ *
+ * Проверять «fetch не вызывался вовсе» (`fetchRouter.mock.calls.length === 0`)
+ * нельзя: `fetch` подменён на уровне процесса (`vi.stubGlobal`), поэтому в счётчик
+ * попадает и чужая фоновая активность — пробы/зеркало подключения, watcher'и,
+ * таймеры соседних тестов. Такая проверка меряет нагрузку прогона, а не наш
+ * запрос; локальность обработки — это «по этому пути наружу не ходили».
+ */
+function forwardedTo(fetchRouter: ReturnType<typeof apiKeyFetchRouter>, pathPrefix: string) {
+  return fetchRouter.mock.calls.filter(([u]) => {
+    try {
+      return new URL(String(u)).pathname.startsWith(pathPrefix);
+    } catch {
+      return false;
+    }
+  });
+}
+
+afterEach(async () => {
+  // Сначала гасим инстансы, затем снимаем подмены (см. `stopApp`).
+  while (handles.length > 0) {
+    await stopApp(handles.pop()!);
+  }
   clearRemoteTokenProviders();
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -189,7 +298,7 @@ describe('createStandaloneApp: прокси серверных роутов (run
 
     const dir = await mkdtemp(join(tmpdir(), 'synth-app-proxy-none-'));
     try {
-      const { app } = await createStandaloneApp({ port: 0, dataDir: dir, apiKey: 'test-key' });
+      const { app } = await startApp({ port: 0, dataDir: dir, apiKey: 'test-key' });
 
       const res = await app.request('/api/v2/audit', {
         headers: { Authorization: 'Bearer test-key' },
@@ -200,7 +309,7 @@ describe('createStandaloneApp: прокси серверных роутов (run
       const body = (await res.json()) as { entries: unknown[]; total: number };
       expect(body.entries).toEqual([]);
       expect(body.total).toBe(0);
-      expect(fetchRouter).not.toHaveBeenCalled();
+      expect(forwardedTo(fetchRouter, '/api/v2/audit')).toHaveLength(0);
     } finally {
       await rm(dir, { recursive: true, force: true }).catch(() => {});
     }
@@ -212,13 +321,13 @@ describe('createStandaloneApp: прокси серверных роутов (run
 
     const dir = await mkdtemp(join(tmpdir(), 'synth-app-proxy-local-providers-'));
     try {
-      const { app } = await createStandaloneApp({ port: 0, dataDir: dir, apiKey: 'test-key' });
+      const { app } = await startApp({ port: 0, dataDir: dir, apiKey: 'test-key' });
 
       const res = await app.request('/api/v2/providers', {
         headers: { Authorization: 'Bearer test-key' },
       });
       expect(res.status).toBe(200);
-      expect(fetchRouter).not.toHaveBeenCalled();
+      expect(forwardedTo(fetchRouter, '/api/v2/providers')).toHaveLength(0);
     } finally {
       await rm(dir, { recursive: true, force: true }).catch(() => {});
     }
@@ -344,14 +453,16 @@ describe('createStandaloneApp: прокси серверных роутов (run
 
     const dir = await mkdtemp(join(tmpdir(), 'synth-app-proxy-local-nested-'));
     try {
-      const { app } = await createStandaloneApp({ port: 0, dataDir: dir, apiKey: 'test-key' });
+      const { app } = await startApp({ port: 0, dataDir: dir, apiKey: 'test-key' });
 
       const res = await app.request('/api/v2/agents/a1/ssh-keys', {
         headers: { Authorization: 'Bearer test-key' },
       });
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual([]);
-      expect(fetchRouter).not.toHaveBeenCalled();
+      // Локальность — это «по этому пути наружу не ходили», а не «fetch молчал
+      // весь тест»: счётчик общий на процесс и включает чужую фоновую активность.
+      expect(forwardedTo(fetchRouter, '/api/v2/agents/a1/ssh-keys')).toHaveLength(0);
     } finally {
       await rm(dir, { recursive: true, force: true }).catch(() => {});
     }
@@ -366,7 +477,7 @@ describe('createStandaloneApp: признак features.users в /api/v2/meta', (
   it('чистый standalone — features.users === false (маршрута /api/v2/users нет)', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'synth-app-meta-standalone-'));
     try {
-      const { app } = await createStandaloneApp({ port: 0, dataDir: dir, apiKey: 'test-key' });
+      const { app } = await startApp({ port: 0, dataDir: dir, apiKey: 'test-key' });
 
       const res = await app.request('/api/v2/meta', {
         headers: { Authorization: 'Bearer test-key' },

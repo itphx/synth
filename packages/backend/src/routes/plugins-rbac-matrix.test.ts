@@ -33,12 +33,13 @@
  * `addons:install` (и роль `USER` у ключа) под этот guard не подходят. Проверяется и негативная, и позитивная сторона.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { createBackendApp } from '../app.js';
 import type { BackendAppHandle } from '../app.js';
+import { rmDataDir } from '../test-helpers/rm-data-dir.js';
 
 const ADMIN = 'admin-key-123';
 const USER = 'user-key-456';
@@ -71,7 +72,7 @@ describe('backend: RBAC-матрица контура плагинов (ADR-090 
 
   afterAll(async () => {
     stopHandle(backend);
-    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rmDataDir(dataDir);
   });
 
   const req = (path: string, init: RequestInit = {}, token?: string): Promise<Response> =>

@@ -5,12 +5,13 @@
 // всегда отвечал 409 (при этом код уже был потреблён). Теперь claim даёт 201 и
 // привязывает идентичность к профилю, найденному по username.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FileProfileStore, IdentityClaimStore } from '@itphx/synth-core';
 import { createBackendApp } from '../app.js';
 import type { BackendAppHandle } from '../app.js';
+import { rmDataDir } from '../test-helpers/rm-data-dir.js';
 
 // Debug-пользователь `developer`: `user.id === user.username === 'developer'`,
 // а id профиля — сгенерированный (≠ 'developer') → точный сценарий бага.
@@ -37,7 +38,7 @@ describe('ADR-089 (claim-flow): идентичности на backend (user.id �
     backend.stopEventJournalPruner();
     backend.stopWebhookService();
     backend.stopWebhookDeliveryPruner();
-    await rm(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rmDataDir(rootDir);
   });
 
   /** Запрос к backend-app с Bearer-токеном. */

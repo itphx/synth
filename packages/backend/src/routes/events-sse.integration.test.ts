@@ -4,11 +4,12 @@
 // `subscribeAll`) — именно этого не хватало Telegram-шлюзу. Обычный USER видит
 // только свои сессии, а scope-гейт `events:watch` не ослабляется.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBackendApp } from '../app.js';
 import type { BackendAppHandle } from '../app.js';
+import { rmDataDir } from '../test-helpers/rm-data-dir.js';
 
 const ADMIN_KEY = 'admin-key-123';
 const USER_KEY = 'user-key-456';
@@ -27,7 +28,7 @@ describe('ADR-052 (этап IV): SSE watch-all для service-key (backend)', ()
     backend.stopEphemeralSweeper();
     backend.stopEventJournalPruner();
     // Фоновая атомарная запись store может пересечься с удалением.
-    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rmDataDir(dataDir);
   });
 
   const req = async (path: string, init: RequestInit = {}, token?: string): Promise<Response> =>

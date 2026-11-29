@@ -4,11 +4,12 @@
 // SCOPE_REQUIRED), проектную проекцию (`allowedProjects` на sessions/bindings/schedules
 // → 403 PROJECT_FORBIDDEN) и scope `llm:chat` на LLM Proxy.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBackendApp } from '../app.js';
 import type { BackendAppHandle } from '../app.js';
+import { rmDataDir } from '../test-helpers/rm-data-dir.js';
 
 const ADMIN_KEY = 'admin-key-123';
 const USER_KEY = 'user-key-456';
@@ -26,8 +27,9 @@ describe('ADR-052 (этап I): service-key на backend', () => {
     backend.stopScheduler();
     backend.stopEphemeralSweeper();
     backend.stopEventJournalPruner();
-    // maxRetries: фоновая атомарная запись store может пересечься с удалением.
-    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    // Ретраи — в едином шве `rmDataDir`: фоновая атомарная запись store может
+    // пересечься с удалением каталога.
+    await rmDataDir(dataDir);
   });
 
   /** Запрос к backend-app с опциональным Bearer-токеном. */

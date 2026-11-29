@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, rm, mkdir } from 'node:fs/promises';
+import { mkdtemp, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ChatOrchestrator, SessionManager, EventBus, FileStore, createToolRegistry } from '@itphx/synth-core';
@@ -7,6 +7,7 @@ import type { ContextBuilder } from '@itphx/synth-core';
 import type { ToolContext, Session } from '@itphx/synth-shared';
 import { ProjectStore } from '@itphx/synth-core';
 import { createBackendApp } from '../app.js';
+import { rmDataDir } from '../test-helpers/rm-data-dir.js';
 
 /**
  * Регрессионный тест: ChatOrchestrator в backend main.ts создаётся с projectStore.
@@ -29,7 +30,7 @@ describe('ChatOrchestrator workspace (backend main.ts сценарий)', () => 
   });
 
   afterEach(async () => {
-    await rm(tmpDir, { recursive: true, force: true });
+    await rmDataDir(tmpDir);
   });
 
   function makeCtxBuilder(): ContextBuilder {

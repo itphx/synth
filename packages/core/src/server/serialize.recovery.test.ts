@@ -129,13 +129,17 @@ describe('serializeSession: status.recovery / recovery_exhausted (ADR-149)', () 
   });
 
   it('бюджет не передан сайтом → recovery отдаётся, exhausted: false (аддитивно)', () => {
+    // Метка времени — **одна** на кейс: два вызова `minutesAgo(1)` расходятся
+    // на миллисекунды, и `toEqual` по ISO-строке падал раз в N прогонов
+    // (флейк по часам, не по логике сериализации).
+    const attemptsAt = minutesAgo(1);
     const dto = serializeSession(
-      makeSession({ status: { recovery: { attempts: 9, attemptsAt: [minutesAgo(1)] } } }),
+      makeSession({ status: { recovery: { attempts: 9, attemptsAt: [attemptsAt] } } }),
     );
 
     expect(dto.status.recovery).toEqual({
       attempts: 9,
-      attempts_at: [minutesAgo(1)],
+      attempts_at: [attemptsAt],
       last_at: null,
     });
     expect(dto.status.recovery_exhausted).toBe(false);

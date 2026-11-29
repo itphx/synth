@@ -14,7 +14,7 @@
  *   провайдером: реальный `provider: http` требует provisioner'а).
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Hono } from 'hono';
@@ -27,6 +27,7 @@ import {
 } from '@itphx/synth-core';
 import { createBackendApp } from '../app.js';
 import type { BackendAppHandle } from '../app.js';
+import { rmDataDir } from '../test-helpers/rm-data-dir.js';
 
 const ADMIN_KEY = 'admin-key-123';
 const USER_KEY = 'user-key-456';
@@ -50,7 +51,7 @@ describe('PROP-135 Ф6b-1: профили и пулы исполнения — R
     backend.stopScheduler();
     backend.stopEphemeralSweeper();
     backend.stopEventJournalPruner();
-    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rmDataDir(dataDir);
   });
 
   const req = (path: string, init: RequestInit = {}, token?: string): Promise<Response> =>
@@ -179,7 +180,7 @@ describe('PROP-135 Ф6b-1: drain/release с провайдером пулов (R
     backend.stopScheduler();
     backend.stopEphemeralSweeper();
     backend.stopEventJournalPruner();
-    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rmDataDir(dataDir);
   });
 
   const req = (path: string, init: RequestInit = {}, token?: string): Promise<Response> =>

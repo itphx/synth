@@ -1,11 +1,12 @@
 // CORS fail-closed (backend): пустой белый список НЕ отражает произвольный
 // origin; явный dev-флаг SYNTH_CORS_ALLOW_ALL — единственный способ открыть CORS.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBackendApp } from './app.js';
 import type { BackendAppHandle } from './app.js';
+import { rmDataDir } from './test-helpers/rm-data-dir.js';
 
 const stopHandle = (b: BackendAppHandle): void => {
   b.stopScheduler();
@@ -52,7 +53,7 @@ describe('backend CORS (fail-closed)', () => {
   afterAll(async () => {
     stopHandle(emptyApp);
     stopHandle(allowedApp);
-    await rm(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rmDataDir(rootDir);
   });
 
   it('пустой allowlist + чужой Origin → CORS-заголовка нет', async () => {
@@ -85,7 +86,7 @@ describe('backend CORS (fail-closed)', () => {
       expect(res.headers.get(ACAO)).toBe('https://anything.example');
     } finally {
       stopHandle(devApp);
-      await rm(devRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      await rmDataDir(devRoot);
     }
   });
 });

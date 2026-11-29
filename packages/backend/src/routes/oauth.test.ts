@@ -7,12 +7,13 @@
  * токеном (`secretEnc`/`refreshEnc`/`access_token`) и самого значения токена.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ExternalCredentialStore, McpRegistryStore } from '@itphx/synth-core';
 import { createBackendApp } from '../app.js';
 import type { BackendAppHandle } from '../app.js';
+import { rmDataDir } from '../test-helpers/rm-data-dir.js';
 
 // Debug-пользователи backend: `user.id === user.username` (ADR-089).
 const USER_KEY = 'user-key-456';   // developer (USER)
@@ -68,7 +69,7 @@ describe('ADR-105 (Ф4): внешние доступы — смонтирова�
     backend.stopEventJournalPruner();
     backend.stopWebhookService();
     backend.stopWebhookDeliveryPruner();
-    await rm(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rmDataDir(rootDir);
   });
 
   const req = async (

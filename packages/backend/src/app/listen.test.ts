@@ -7,13 +7,14 @@
  *  - с валидной debug-кредой клиент получает кадр `connected`.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createBackendApp } from '../app.js';
 import { closeTestServer } from '../test-helpers/close-server.js';
+import { rmDataDir } from '../test-helpers/rm-data-dir.js';
 import type { BackendAppHandle } from '../app.js';
 
 const USER = 'user-key-456';
@@ -44,7 +45,7 @@ describe('createBackendListen: HTTP + WebSocket /ws/events', () => {
     for (const ws of sockets) ws.close();
     wss.close();
     await closeTestServer(server);
-    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rmDataDir(dataDir);
   });
 
   /** Попытка WS-апгрейда: `opened` — стал ли сокет WebSocket; `status` — код отказа. */
