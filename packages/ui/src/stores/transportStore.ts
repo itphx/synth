@@ -3230,6 +3230,18 @@ export function createDispatcher(): EventDispatcher {
             ?.find((m) => m.id === messageId)?.metadata
           patch.metadata = { ...(known ?? {}), ...extraMeta }
         }
+        /**
+         * ADR-118 §2: `ord` шага приходит **событием**, а не мержем истории.
+         *
+         * Шаг живёт в ленте без `ord` с `step.started` до перечитывания
+         * истории, а она перечитывается только на терминале хода (ход идёт
+         * минутами). Пока `ord` шага не было, сообщение, материализованное
+         * внутри хода (вклинивание: `message.delivered` с настоящим `ord`),
+         * вставало выше шагов, записанных раньше него. Ядро сообщает `ord`
+         * сохранённой записи шага в `step.finished` — место шага известно
+         * сразу, без `GET /messages` (его здесь намеренно нет).
+         */
+        if (typeof payload.ord === 'number' && Number.isFinite(payload.ord)) patch.ord = payload.ord
         if (Object.keys(patch).length > 0) updateMessageById(sid, messageId, patch)
         // ADR-118 §5: «финал» шага = **смена статуса**, и она происходит
         // **сразу**, синхронно: индикатор работы гаснет в момент финала шага,

@@ -6910,6 +6910,9 @@ export class ChatOrchestrator {
             stepIndex,
             messageId: stepMessageId,
             status: 'error',
+            // ADR-118 §2: `ord` сохранённой записи шага — место в истории
+            // известно клиенту сразу (`abort` дополняет ссылку номером).
+            ...(draft.ref()?.ord != null ? { ord: draft.ref()!.ord } : {}),
             ...(iterationUsage ? { usage: iterationUsage } : {}),
             provider: providerName,
             ...(chunkModel ? { model: chunkModel } : {}),
@@ -7397,7 +7400,10 @@ export class ChatOrchestrator {
             part: toolCallPart(callId, tc),
           });
         }
-        // ADR-118 §4: шаг закрыт (ответ с вызовами инструментов).
+        // ADR-118 §4/§2: шаг закрыт (ответ с вызовами инструментов). `ord`
+        // сохранённой записи шага идёт в событие — иначе клиент до конца хода
+        // не знает места шага в истории, и материализованное внутри хода
+        // сообщение (вклинивание) встаёт выше шагов, записанных раньше него.
         publishStepFinished(publishChunk, {
           turnId,
           stepIndex,
@@ -7411,6 +7417,7 @@ export class ChatOrchestrator {
             : {}),
           ...(effectiveAgentRole ? { agentRole: effectiveAgentRole } : {}),
           timings: stepTiming.snapshot(),
+          ...(finalizedStepRef?.ord != null ? { ord: finalizedStepRef.ord } : {}),
         });
 
         // Tool calls detected — execute them

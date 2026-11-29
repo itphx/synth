@@ -289,6 +289,34 @@ describe('ADR-118 §4: step.tools.started / step.tools.finished', () => {
     await rm(h.tmpDir, { recursive: true, force: true });
   });
 
+  it('шаг с вызовами: step.finished несёт ord сохранённой записи шага (ADR-118 §2)', async () => {
+    ScriptProvider.script = [
+      {
+        content: 'Шаг 1',
+        toolCalls: [{ id: 'call_a', function: { name: 'echo_a', arguments: '{}' } }],
+      },
+      { content: 'Готово' },
+    ];
+    const h = await makeHarness([makeEchoTool('echo_a')]);
+    const chunks: Array<{ event: string; data: Record<string, unknown> }> = [];
+    await run(h, new AbortController().signal, (event, data) => chunks.push({ event, data }));
+
+    const session = (await h.sessionManager.getSession(h.sessionId))!;
+    const stepMessage = session.messages.find(
+      (m) => m.role === MessageRole.ASSISTANT && (m.toolCalls?.length ?? 0) > 0,
+    );
+    expect(stepMessage?.ord).toBeTypeOf('number');
+
+    // Место шага в истории клиент узнаёт сразу — без перечитывания истории:
+    // иначе вклинивание (у него настоящий `ord`) встаёт выше шагов хода.
+    const stepFinished = withIndex(chunks, 'step.finished').find(
+      (c) => c.data.stepIndex === 0,
+    );
+    expect(stepFinished?.data.ord).toBe(stepMessage?.ord);
+
+    await rm(h.tmpDir, { recursive: true, force: true });
+  });
+
   it('шаг без вызовов: событий step.tools.* нет', async () => {
     ScriptProvider.script = [{ content: 'Просто текст без вызовов' }];
     const h = await makeHarness();

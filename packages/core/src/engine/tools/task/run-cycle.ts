@@ -2010,6 +2010,15 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
       // У цикла сабагента своего `turnId`/`stepIndex` нет: `turnId` = id
       // дочерней сессии, `stepIndex` = номер итерации, `messageId` = id
       // assistant-сообщения шага.
+      //
+      // ADR-118 §2 (`ord` шага): здесь его **нет** и быть не может — запись
+      // шага ребёнка создаётся позже (`appendChildMessage` ниже — отчёт/шаг с
+      // вызовами), а предсказывать `ord` эвристикой нельзя: между шагами в
+      // историю пишутся tool-результаты и вклинивания. Переставлять публикацию
+      // после записи нельзя без потери семантики «вызов LLM завершён» (шаг
+      // закрывается **до** исполнения инструментов). Поэтому у дочерней сессии
+      // место шага определяет страховка компаратора UI: при `ord` только у
+      // одной стороны время сравнивается, если сравнимо.
       if (!llmFailure && !isAborted() && childSessionId && extra.eventBus) {
         const stepPayload: StepFinishedPayload = {
           turnId: childSessionId,

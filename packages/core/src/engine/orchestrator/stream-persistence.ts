@@ -24,6 +24,13 @@ import { withDeterministicPartIds } from './turn-events.js';
 export interface StreamMessageRef {
   id: string;
   seq: number;
+  /**
+   * ADR-118 §2: монотонный `ord` сохранённой записи шага. Нужен вызывающей
+   * стороне, чтобы сообщить место шага событием `step.finished` — клиент иначе
+   * не знает `ord` шага до перечитывания истории, и материализованное внутри
+   * хода сообщение (вклинивание) встаёт выше шагов, записанных раньше него.
+   */
+  ord?: number;
 }
 
 /** Поля сообщения, которые можно заменить в `finalize`. */
@@ -240,6 +247,8 @@ export class StreamMessageDraft {
         this._warnOnce(
           `StreamMessageDraft: финальная запись шага не применена (сообщение не найдено): ${this.messageId()}`,
         );
+      } else {
+        this._ref = withSavedOrd(this._ref, saved);
       }
     } catch (e) {
       this._warnOnce(`StreamMessageDraft: не удалось финализировать сообщение: ${errorText(e)}`);
@@ -317,6 +326,10 @@ export class StreamMessageDraft {
         this._warnOnce(
           `StreamMessageDraft: прерванный стрим не сохранён (сообщение не найдено): ${this.messageId()}`,
         );
+      } else {
+        // ADR-118 §2/§4: прерванный шаг тоже сообщает свой `ord` в
+        // `step.finished` — иначе он до конца хода живёт без ключа порядка.
+        this._ref = withSavedOrd(this._ref, saved);
       }
     } catch (e) {
       this._warnOnce(`StreamMessageDraft: не удалось сохранить прерванный стрим: ${errorText(e)}`);
@@ -346,7 +359,7 @@ export class StreamMessageDraft {
         this._warnOnce('StreamMessageDraft: сессия не найдена, сообщение не сохранено');
         return null;
       }
-      this._ref = { id: saved.id, seq: saved.seq };
+      this._ref = withSavedOrd({ id: saved.id, seq: saved.seq }, saved);
       return this.ref();
     } catch (e) {
       this._warnOnce(`StreamMessageDraft: не удалось сохранить сообщение: ${errorText(e)}`);
@@ -375,7 +388,7 @@ export class StreamMessageDraft {
         this._warnOnce('StreamMessageDraft: сессия не найдена, частичный стрим не сохранён');
         return;
       }
-      this._ref = { id: saved.id, seq: saved.seq };
+      this._ref = withSavedOrd({ id: saved.id, seq: saved.seq }, saved);
       this._persistedContent = content;
       this._persistedReasoning = reasoning;
       this._lastPersistedAt = Date.now();
@@ -506,4 +519,16 @@ export class StreamMessageDraft {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Дополнить ссылку на запись `ord`, который выдал порт хранения.
+ *
+ * `ord` — ключ порядка записи (ADR-118 §2); он нужен вызывающей стороне, чтобы
+ * отдать место шага в `step.finished`. Порт может не вернуть его (legacy-запись,
+ * заглушка в тестах) — тогда ссылка остаётся без `ord`, поведение прежнее.
+ */
+function withSavedOrd(ref: StreamMessageRef | null, saved: Message): StreamMessageRef | null {
+  if (!ref) return ref;
+  return Number.isFinite(saved.ord) ? { ...ref, ord: saved.ord } : ref;
 }

@@ -574,6 +574,10 @@ describe('runProcessFinalize', () => {
         stepIndex: 0,
         messageId: 'msg-step-0',
         status: 'completed',
+        // ADR-118 §2/§4: место шага в истории идёт событием — финальный шаг
+        // тоже сообщает `ord` своей записи (номер берётся из уже загруженной
+        // сессии, без дополнительного чтения истории).
+        ord: 2,
         usage: USAGE,
         provider: 'prov',
         model: 'm',

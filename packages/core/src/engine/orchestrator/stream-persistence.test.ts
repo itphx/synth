@@ -26,18 +26,26 @@ function makeDraft(
     intervalMs?: number;
     minChars?: number;
     warn?: (m: string) => void;
+    /**
+     * `ord`, который выдаёт порт хранения сохранённой записи (ADR-118 §2).
+     * По умолчанию не выдаётся — заглушка без поля, как у legacy-записей.
+     */
+    ord?: number;
     /** Замена `updateMessage`: например, «сообщение не найдено» → `null`. */
     updateMessageImpl?: (sessionId: string, message: Message) => Promise<Message | null>;
   } = {},
 ) {
-  const { updateMessageImpl, ...options } = overrides;
+  const { updateMessageImpl, ord, ...options } = overrides;
+  const withOrd = (message: Message): Message =>
+    (ord === undefined ? message : { ...message, ord });
   const appendMessage = vi.fn(async (_sessionId: string, message: Message) => ({
     ...message,
     id: message.id,
     seq: 7,
+    ...(ord === undefined ? {} : { ord }),
   }));
   const updateMessage = vi.fn(
-    updateMessageImpl ?? (async (_sessionId: string, message: Message) => message),
+    updateMessageImpl ?? (async (_sessionId: string, message: Message) => withOrd(message)),
   );
   const sessionManager = { appendMessage, updateMessage } as unknown as DraftManager;
   const draft = new StreamMessageDraft({
@@ -352,5 +360,64 @@ describe('StreamMessageDraft (шаг 2б)', () => {
     );
 
     await draft.dispose();
+  });
+});
+
+/**
+ * ADR-118 §2/§4: `ord` сохранённой записи шага.
+ *
+ * Место шага в истории должен знать не только сервер: клиент узнаёт его
+ * событием `step.finished` (иначе шаг живёт без ключа порядка до конца хода, и
+ * материализованное внутри хода сообщение — вклинивание — встаёт выше шагов,
+ * записанных раньше него). Поэтому `ref()` черновика обязан нести `ord`,
+ * который выдал порт хранения.
+ */
+describe('StreamMessageDraft: `ord` сохранённой записи шага (ADR-118 §2)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('finalize возвращает ref с ord, равным ord сохранённой записи', async () => {
+    const { draft, appendMessage, updateMessage } = makeDraft({ ord: 724 });
+
+    draft.push('часть ответа', '');
+    await vi.advanceTimersByTimeAsync(0);
+    // Черновик создан записью порта — ord известен уже здесь.
+    expect(draft.ref()).toEqual({ id: appendMessage.mock.calls[0]![1].id, seq: 7, ord: 724 });
+
+    const finalized = await draft.finalize({ content: 'ответ шага', metadata: { stream_id: 'stream1' } });
+
+    expect(updateMessage).toHaveBeenCalledTimes(1);
+    expect(finalized).toEqual({ id: appendMessage.mock.calls[0]![1].id, seq: 7, ord: 724 });
+    // `ord` — из обновлённой (сохранённой) записи, а не выдуманный.
+    expect(finalized?.ord).toBe(724);
+  });
+
+  it('путь `_appendFinal` (шаг только с tool_calls) — ref тоже несёт ord', async () => {
+    const { draft, appendMessage } = makeDraft({ ord: 726 });
+
+    const ref = await draft.finalize({
+      content: '',
+      toolCalls: [{ id: 'call_1', function: { name: 'read_file', arguments: '{}' } }],
+      metadata: { stream_id: 'stream1', tool_chain: true },
+    });
+
+    expect(appendMessage).toHaveBeenCalledTimes(1);
+    expect(ref).toEqual({ id: expect.any(String), seq: 7, ord: 726 });
+  });
+
+  it('порт не вернул ord — ref остаётся без него (поведение прежнее)', async () => {
+    const { draft } = makeDraft();
+
+    draft.push('часть', '');
+    await vi.advanceTimersByTimeAsync(0);
+    const finalized = await draft.finalize({ content: 'ответ', metadata: { stream_id: 'stream1' } });
+
+    expect(finalized).toEqual({ id: expect.any(String), seq: 7 });
+    expect(finalized?.ord).toBeUndefined();
   });
 });

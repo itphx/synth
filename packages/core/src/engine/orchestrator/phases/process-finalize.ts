@@ -922,6 +922,9 @@ export async function runProcessFinalize(
     : [];
   const debugInfo = debugCollector.getDebugInfo();
 
+  // ADR-118 §2: место финального шага в истории — `ord` его же записи.
+  const finalStepOrd = updatedSession?.messages?.find((m) => m.id === savedMessageId)?.ord;
+
   publishStepFinished(publishChunk, {
     turnId,
     stepIndex: finalStepIndex,
@@ -932,6 +935,14 @@ export async function runProcessFinalize(
     // второй пузырь).
     messageId: savedMessageId,
     status: stepStatusFromMessageStatus(messageStatus),
+    /**
+     * ADR-118 §2/§4: `ord` сохранённой записи шага — место в истории известно
+     * клиенту сразу, а не мержем на терминале. Считаем по уже загруженной
+     * сессии (`updatedSession` — она же нужна вложениям), поэтому
+     * дополнительного чтения истории нет (ADR-148). Тот же ключ уходит
+     * в `step.finished` всех остальных шагов (`stream-persistence` → `ord`).
+     */
+    ...(finalStepOrd != null ? { ord: finalStepOrd } : {}),
     // ADR-118 §4: `step.finished` несёт расход **своего шага** (не хода):
     // сумма по шагам = расход хода (метрики Prometheus не меняются).
     usage: finalUsage,
