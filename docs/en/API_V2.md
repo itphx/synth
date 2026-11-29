@@ -8,8 +8,10 @@
 > `force`) and the MCP `envSecrets` block (§5.16, incl. `kv` → all keys and `MCP_SECRET_ENV_CONFLICT`);
 > **перевод по-прежнему отстаёт** — в EN-файле нет блоков про поверхность `&` на приёме промпта
 > (`POST /sessions/:id/prompt`, codes `SECRET_REFERENCE_*`, `metadata.secretRefs`), про эффекты
-> `secret.{copied|reused|renamed}` в `session.moved.effects[]` и про `source:'vault'` для v2-токенов в
-> `GET /sessions/:id/secrets`.
+> `secret.{copied|reused|renamed}` в `session.moved.effects[]`, про `source:'vault'` для v2-токенов в
+> `GET /sessions/:id/secrets`, а также про поле `main_session_count` в сводке проекта (§5.8) —
+> число **основных** (не саб-агентских) активных сессий проекта, считается на сервере и не зависит
+> от пагинации `GET /sessions`.
 
 > ⚠️ RU-версия обновлена 2026-11-27 (предохранитель контекстного окна, ADR-148 этап 5): в EN-файл
 > перенесены строка `POST /api/v2/sessions/:id/context/compact`, блок «context-window guard on

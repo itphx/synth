@@ -1191,6 +1191,7 @@ export const dict = {
   'leftPanel.blocked': 'Blocked',
   'leftPanel.notifications': '{count} notif.',
   'leftPanel.showMore': 'Show {count} more',
+  'leftPanel.showAll': 'Show all ({count})',
   'leftPanel.showFewer': 'Show fewer',
   'leftPanel.loadMoreSessions': 'Show more sessions',
   'leftPanel.loadingMoreSessions': 'Loading…',

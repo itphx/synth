@@ -18,6 +18,15 @@ interface TreeChildrenProps {
   onCollapse?: () => void
   emptyText?: string
   emptyIcon?: IconName
+  /**
+   * Произвольный футер под списком (после `children`, до кнопок пагинации).
+   *
+   * Нужен потребителям со **своей** пагинацией (группа проектов: «Показать
+   * ещё N» + «Показать все (TOTAL)» + «Свернуть»): они рисуют свои кнопки
+   * сами и не передают `maxVisible`/`expanded`/`onShowMore`/`onCollapse`,
+   * поэтому собственные кнопки `TreeChildren` не появляются.
+   */
+  footer?: React.ReactNode
   children: React.ReactNode
   className?: string
 }
@@ -79,6 +88,7 @@ export function TreeChildren({
   onCollapse,
   emptyText,
   emptyIcon = 'folder-3',
+  footer,
   children,
   className,
 }: TreeChildrenProps) {
@@ -120,6 +130,8 @@ export function TreeChildren({
       ) : (
         children
       )}
+
+      {footer}
 
       {truncated && !expanded && hiddenCount > 0 && onShowMore && (
         <button onClick={onShowMore} className={paginationRowClass}>

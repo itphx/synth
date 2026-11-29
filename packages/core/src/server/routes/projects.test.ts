@@ -381,6 +381,47 @@ describe('Project API Routes (opts: RBAC / stats / MCP / managed)', () => {
     expect((await app.request(`/api/v2/projects/${id}/stats`)).status).toBe(404);
   });
 
+  it('GET /projects: main_session_count — только основные не-архивные сессии проекта', async () => {
+    // Лёгкий листинг метаданных: **один** вызов на список проектов. Саб-агентские
+    // и архивные сессии в счёт «основных сессий проекта» не входят — иначе бейдж
+    // проекта в дереве врал бы (он раньше показывал «сколько сессий проекта
+    // попало в первую страницу глобального списка сессий»).
+    const firstId = await seedOwner('Alpha');
+    const secondId = await seedOwner('Beta');
+    const listSessions = vi.fn().mockResolvedValue([
+      { id: 'a1', projectId: firstId, sessionOrigin: 'user' },
+      { id: 'a2', projectId: firstId, sessionOrigin: 'fork' },
+      { id: 'a3', projectId: firstId, sessionOrigin: 'subagent' },
+      { id: 'a4', projectId: firstId, sessionOrigin: 'user', archivedAt: '2026-01-01T00:00:00.000Z' },
+      { id: 'b1', projectId: secondId, sessionOrigin: 'user' },
+      // Сессия без проекта в счётчики проектов не попадает.
+      { id: 'n1', sessionOrigin: 'user' },
+    ]);
+    const app = makeApp({ ...ownerRbac(), sessionManager: { listSessions } });
+
+    const res = await app.request('/api/v2/projects', { headers: header('owner') });
+    expect(res.status).toBe(200);
+    const body = await res.json() as { projects: Array<{ id: string; main_session_count?: number }> };
+    const byId = new Map(body.projects.map((p) => [p.id, p]));
+    // first: два основных активных (a1, a2); саб-агент и архивная — нет.
+    expect(byId.get(firstId)!.main_session_count).toBe(2);
+    expect(byId.get(secondId)!.main_session_count).toBe(1);
+    // Архивные отфильтрованы самим листингом — достаточно одного вызова.
+    expect(listSessions).toHaveBeenCalledTimes(1);
+    expect(listSessions).toHaveBeenCalledWith({});
+  });
+
+  it('sessionManager не задан → main_session_count в сводке проекта нет', async () => {
+    const app = makeApp(ownerRbac());
+    await seedOwner('Plain');
+
+    const res = await app.request('/api/v2/projects', { headers: header('owner') });
+    expect(res.status).toBe(200);
+    const body = await res.json() as { projects: Array<Record<string, unknown>> };
+    expect(body.projects).toHaveLength(1);
+    expect('main_session_count' in body.projects[0]!).toBe(false);
+  });
+
   it('getMcpServers: GET/PUT /:id/mcp, RBAC через canManage, неизвестный сервер → 400', async () => {
     const app = makeApp({ ...ownerRbac(), getMcpServers: () => ['srvA', 'srvB'] });
     const id = await seedOwner('MCP');

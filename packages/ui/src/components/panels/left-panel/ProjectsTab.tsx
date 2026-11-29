@@ -60,6 +60,15 @@ const ACTIVITY_RUNS_REFRESH_MS = 30_000
 const ACTIVITY_TERMINALS_REFRESH_MS = 60_000
 /** Период обновления списка активных таймеров (значки в дереве), мс. */
 const ACTIVITY_TIMERS_REFRESH_MS = 30_000
+/**
+ * Потолок страниц при «Показать все» в группе проекта.
+ *
+ * Защита от зацикливания: `loadMoreSessions` ничего не делает, пока идёт
+ * предыдущая догрузка (или курсор не сдвинулся) — без потолка цикл крутился бы
+ * вечно. 20 страниц по 100 сессий — 2000 сессий, дальше «всё» всё равно
+ * бессмысленно для дерева.
+ */
+const LOAD_ALL_SESSIONS_MAX_PAGES = 20
 
 /**
  * Значки активной фоновой работы в строке сессии.
@@ -213,7 +222,10 @@ export function ProjectsTab() {
   const timersById = useTimersStore((s) => s.byId)
   const isOffline = useHybridStore(selectIsOffline)
   const hybridEnabled = useHybridStore((s) => s.enabled)
-  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
+  // «Показать все (TOTAL)» в группе проекта догружает все страницы списка —
+  // флаг «идёт загрузка» общий для дерева (показывается в самих группах).
+  const [loadingAllSessions, setLoadingAllSessions] = useState(false)
+  const loadingAllSessionsRef = useRef(false)
   const [expandedSessions, setExpandedSessions] = useState<Set<string>>(new Set())
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null)
@@ -374,6 +386,35 @@ export function ProjectsTab() {
       else next.add(sessionId)
       return next
     })
+  }, [])
+
+  /**
+   * «Показать все (TOTAL)» в группе проекта: догрузить **все** оставшиеся
+   * страницы списка сессий (ADR-089).
+   *
+   * Список сессий всегда постраничен (`GET /sessions`, limit 100), и серверное
+   * число основных сессий проекта (`main_session_count`) может быть больше
+   * загруженного. Один такой проход выводит группу из частичного состояния
+   * целиком, без серии кликов по «Показать ещё».
+   *
+   * Защиты: локальный флаг (не запускаем второй проход) + потолок страниц и
+   * проверка сдвига курсора (курсор не сдвинулся — выходим, иначе вечный цикл).
+   */
+  const loadAllSessions = useCallback(async () => {
+    if (loadingAllSessionsRef.current) return
+    loadingAllSessionsRef.current = true
+    setLoadingAllSessions(true)
+    try {
+      for (let page = 0; page < LOAD_ALL_SESSIONS_MAX_PAGES; page += 1) {
+        const before = useSessionsStore.getState().nextOffset
+        if (before === null) break
+        await useSessionsStore.getState().loadMoreSessions()
+        if (useSessionsStore.getState().nextOffset === before) break
+      }
+    } finally {
+      loadingAllSessionsRef.current = false
+      setLoadingAllSessions(false)
+    }
   }, [])
 
   const sortedProjects = useMemo(() => {
@@ -811,8 +852,6 @@ export function ProjectsTab() {
       isCollapsed={group.isCollapsed}
       onToggle={group.onToggle}
       sessions={[]}
-      expandedGroups={expandedGroups}
-      toggleGroupExpand={(k) => setExpandedGroups(prev => { const n = new Set(prev); if (n.has(k)) n.delete(k); else n.add(k); return n })}
       renderSessionNode={renderSessionNode}
       childrenByParentId={childrenByParentId}
       expandedSessions={expandedSessions}
@@ -987,8 +1026,11 @@ export function ProjectsTab() {
         isCollapsed={collapsedProjects.has('__none__')}
         onToggle={() => toggleProjectCollapse('__none__')}
         sessions={sessionsByProject['__none__'] || []}
-        expandedGroups={expandedGroups}
-        toggleGroupExpand={(k) => setExpandedGroups(prev => { const n = new Set(prev); if (n.has(k)) n.delete(k); else n.add(k); return n })}
+        // Группа «Без проекта» — те же страницы списка сессий, что у проектов:
+        // без серверного счёта (бейдж — по загруженным корневым строкам).
+        onLoadMoreSessions={() => loadMoreSessions()}
+        onLoadAllSessions={loadAllSessions}
+        loadingAllSessions={loadingAllSessions}
         renderSessionNode={renderSessionNode}
         childrenByParentId={childrenByParentId}
         expandedSessions={expandedSessions}
@@ -1017,8 +1059,10 @@ export function ProjectsTab() {
             isCollapsed={isCollapsed}
             onToggle={() => toggleProjectCollapse(project.id)}
             sessions={sessionsByProject[project.id] || []}
-            expandedGroups={expandedGroups}
-            toggleGroupExpand={(k) => setExpandedGroups(prev => { const n = new Set(prev); if (n.has(k)) n.delete(k); else n.add(k); return n })}
+            mainCount={project.main_session_count}
+            onLoadMoreSessions={() => loadMoreSessions()}
+            onLoadAllSessions={loadAllSessions}
+            loadingAllSessions={loadingAllSessions}
             renderSessionNode={renderSessionNode}
             childrenByParentId={childrenByParentId}
             expandedSessions={expandedSessions}

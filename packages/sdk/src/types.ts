@@ -305,6 +305,15 @@ export interface SerializedProject {
   status_messages: Array<{ id: string; text: string; type: string; timestamp: string }>;
   created_at: string;
   updated_at: string;
+  /**
+   * Число **основных** (не саб-агентских) активных сессий проекта.
+   *
+   * Считает сервер в сводке списка (`GET /projects`) — значение не зависит от
+   * пагинации списка сессий (`GET /sessions` постраничен). Опционально: у
+   * старых серверов поля нет; у удалённых гибридных записей — как пришло с
+   * удалённой стороны.
+   */
+  main_session_count?: number;
   [key: string]: unknown;
 }
 

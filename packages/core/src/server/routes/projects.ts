@@ -634,9 +634,59 @@ export function createProjectRoutes(
       ? await store.list()
       : await store.list({ userId, ...(groups ? { groups } : {}) });
     const projects = visible(listed);
+    /**
+     * `main_session_count` — число **основных** (не саб-агентских) активных
+     * сессий проекта.
+     *
+     * Зачем на сервере: бейдж проекта в дереве UI считался как «сколько сессий
+     * проекта попало в первую страницу глобального списка `GET /sessions`»
+     * (`limit` 100) — на инстансе с несколькими проектами это число врало
+     * (98 против реальных сессий проекта) и «Показать ещё» обещало больше
+     * строк, чем было загружено. Здесь же счёт не зависит от пагинации списка
+     * сессий.
+     *
+     * Цена — **один** лёгкий листинг на запрос списка проектов:
+     * `listSessions` отдаёт метаданные **без историй** (инвариант «списки
+     * лёгкие», ADR-148/ADR-089), архивные отфильтрованы по умолчанию. Список
+     * проектов запрашивается страницей и не чаще, чем пользователь обновляет
+     * дерево, поэтому лишний проход по метаданным допустим.
+     *
+     * `null` — счётчик не считался (нет `sessionManager` или ошибка листинга):
+     * поле в ответ не добавляется, UI берёт фолбэк из загруженного списка.
+     */
+    const mainSessionCounts = await (async (): Promise<Map<string, number> | null> => {
+      if (!opts.sessionManager || projects.length === 0) return null;
+      try {
+        const sessions = await opts.sessionManager.listSessions({});
+        const counts = new Map<string, number>();
+        for (const s of sessions) {
+          if (s.sessionOrigin === 'subagent') continue;
+          // Архивные `listSessions` отфильтровывает сам (ADR-089), но проверяем
+          // ещё раз: контракт порта — это только `listSessions`, и архивная
+          // запись в счётчике «активных сессий проекта» была бы ложью.
+          if (s.archivedAt) continue;
+          const pid = s.projectId;
+          if (!pid) continue;
+          counts.set(pid, (counts.get(pid) ?? 0) + 1);
+        }
+        return counts;
+      } catch (err) {
+        // Счётчик — украшение сводки: его ошибка не должна валить список.
+        console.warn(
+          `[projects] main_session_count не посчитан: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return null;
+      }
+    })();
+    /** Сводка локального проекта: к DTO приклеивается серверный счёт основных сессий. */
+    const localSummary = (project: Project) => {
+      const dto = serializeProjectSummary(project);
+      if (!mainSessionCounts) return dto;
+      return { ...dto, main_session_count: mainSessionCounts.get(dto.id) ?? 0 };
+    };
     if (!remoteClient) {
       const { page, total, next_offset } = paginate(projects, offset, limit);
-      const localDto = page.map(serializeProjectSummary);
+      const localDto = page.map(localSummary);
       return c.json({ projects: localDto, total, offset, limit, next_offset });
     }
     try {
@@ -657,8 +707,10 @@ export function createProjectRoutes(
       ];
       const sorted = sortHybridList(entries);
       const { page, total, next_offset } = paginate(sorted, offset, limit);
+      // Гибрид: локальные записи считаем локальной картой, удалённые — как
+      // пришло с удалённого сервера (чужой инстанс считает свой счётчик сам).
       const merged = page.map((entry) => (entry.origin === 'local'
-        ? serializeProjectSummary(entry.value as Project)
+        ? localSummary(entry.value as Project)
         : entry.value as Record<string, unknown>));
       // Кап страниц удалённого обхода: список неполон — курсор выдавать нельзя.
       if (remoteAll.truncated) {
@@ -672,7 +724,7 @@ export function createProjectRoutes(
       if (err instanceof RemoteError) {
         console.warn(`[hybrid] удалённый backend недоступен (${err.code}): ${err.message}`);
         const { page, total, next_offset } = paginate(projects, offset, limit);
-        const localDto = page.map(serializeProjectSummary);
+        const localDto = page.map(localSummary);
         return c.json({ projects: localDto, total, offset, limit, next_offset, remote_offline: true });
       }
       throw err;

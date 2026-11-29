@@ -9,8 +9,9 @@ import { SessionTreeItem } from './SessionTreeItem'
 
 /**
  * `left-panel/SessionTreeItem.tsx` (ADR-095) — рекурсивный рендер дерева сессий.
- * Ключевая логика: дочерние сессии рисуются только при `depth < 2` (ограничение
- * вложенности саб-агентов) и только для раскрытых узлов.
+ * Ключевая логика: дочерние сессии рисуются для раскрытых узлов на **любой**
+ * глубине (ограничение `depth < 2` снято: саб-агенты третьего+ уровня терялись),
+ * защита от цикла — набор id предков.
  */
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -99,7 +100,7 @@ describe('SessionTreeItem — рекурсия и ограничение глу�
     expect(sessionIds(container)).toEqual(['session:s1'])
   })
 
-  it('на depth=2 дочерние сессии не рисуются (ограничение вложенности)', async () => {
+  it('глубина вложенности не ограничена: дети рисуются и на depth=2', async () => {
     const container = await mount({
       session: { id: 's1', name: 'One' },
       depth: 2,
@@ -107,7 +108,30 @@ describe('SessionTreeItem — рекурсия и ограничение глу�
       expandedSessions: new Set(['s1']),
     })
 
-    expect(sessionIds(container)).toEqual(['session:s1'])
+    expect(sessionIds(container)).toEqual(['session:s1', 'session:c1'])
+  })
+
+  it('цикл в данных не разворачивается бесконечно (набор предков)', async () => {
+    // a → b → a: второй заход в `a` не раскрывается, рендер завершается.
+    const container = await mount({
+      session: { id: 'a', name: 'A' },
+      depth: 0,
+      childrenByParentId: { a: [{ id: 'b' }], b: [{ id: 'a' }] },
+      expandedSessions: new Set(['a', 'b']),
+    })
+
+    expect(sessionIds(container)).toEqual(['session:a', 'session:b'])
+  })
+
+  it('самоссылка (parent_id === id) не рисуется повторно', async () => {
+    const container = await mount({
+      session: { id: 'a', name: 'A' },
+      depth: 0,
+      childrenByParentId: { a: [{ id: 'a' }] },
+      expandedSessions: new Set(['a']),
+    })
+
+    expect(sessionIds(container)).toEqual(['session:a'])
   })
 
   it('глубина передаётся возрастающей в renderSessionNode', async () => {

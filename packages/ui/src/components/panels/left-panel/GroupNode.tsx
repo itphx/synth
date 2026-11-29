@@ -1,12 +1,13 @@
-import React, { useCallback } from 'react'
+import React, { useCallback, useState } from 'react'
 import { TreeNode, TreeChildren } from '@/components/tree'
 import type { TreeNodeBase, TreeAction, ContextMenuEntry } from '@/components/tree'
 import { OriginBadge } from '@/components/ui/OriginBadge'
 import { ProjectAccessBadge } from '@/components/ui/ProjectAccessBadge'
 import { useProjectsStore } from '@/stores/projectsStore'
+import { cn } from '@/lib/utils'
 import type { EntityOrigin, ProjectVisibility } from '@/lib/api/synthApi'
 import type { useI18n } from '@/lib/i18n'
-import { MAX_VISIBLE_SESSIONS } from './constants'
+import { MAX_VISIBLE_SESSIONS, SESSIONS_SHOW_MORE_CHUNK } from './constants'
 import { SessionTreeItem } from './SessionTreeItem'
 
 /**
@@ -21,18 +22,18 @@ interface GroupSessionLike {
 
 export function GroupNode<T extends GroupSessionLike>({
   id, label, icon, iconColor, isCollapsed, onToggle,
-  sessions, childrenByParentId, expandedGroups, toggleGroupExpand, renderSessionNode,
+  sessions, childrenByParentId, renderSessionNode,
   expandedSessions, toggleSessionExpand,
   projectId, onCreateSession, onDropSession,
   projectActions, projectContextItems, t,
   origin, visibility, offline, isTouch,
   isActive, onClick,
   isRenaming, renameValue, onRenameChange, onRenameCommit, onRenameCancel,
+  mainCount, onLoadMoreSessions, onLoadAllSessions, loadingAllSessions,
 }: {
   id: string; label: string; icon: string; iconColor?: string
   isCollapsed: boolean; onToggle: () => void
   sessions: T[]; childrenByParentId: Record<string, T[]>
-  expandedGroups: Set<string>; toggleGroupExpand: (k: string) => void
   renderSessionNode: (session: T, depth: number, hasChildren: boolean, isExpanded: boolean, onToggle: () => void) => TreeNodeBase
   expandedSessions: Set<string>; toggleSessionExpand: (id: string) => void
   projectId: string | null; onCreateSession: () => void; onDropSession: (sid: string) => void
@@ -51,13 +52,44 @@ export function GroupNode<T extends GroupSessionLike>({
   onRenameChange?: (v: string) => void
   onRenameCommit?: () => void
   onRenameCancel?: () => void
+  /**
+   * Число **основных** (не саб-агентских) активных сессий проекта — с сервера
+   * (`main_session_count` сводки проекта). От него берётся бейдж группы и итог
+   * пагинации; не задан (старый сервер / статические секции) — фолбэк на
+   * загруженные корневые строки.
+   */
+  mainCount?: number
+  /** Догрузить следующую страницу списка сессий (ADR-089). */
+  onLoadMoreSessions?: () => Promise<void> | void
+  /** Догрузить **все** оставшиеся страницы списка сессий («Показать все»). */
+  onLoadAllSessions?: () => Promise<void> | void
+  /** «Показать все» уже догружает страницы — вторая кнопка встаёт в ожидание. */
+  loadingAllSessions?: boolean
 }) {
-  const expandKey = projectId ? `project:${projectId}` : `group:__none__`
-  const isExpanded = expandedGroups.has(expandKey)
   const rootSessions = sessions.filter((s) => s.session_origin !== 'subagent')
-  const visibleSessions = isExpanded ? rootSessions : rootSessions.slice(0, MAX_VISIBLE_SESSIONS)
-  const remaining = rootSessions.length - visibleSessions.length
-  const totalCount = sessions.length
+  // Порция видимых строк — локальное состояние, а не булев флаг «раскрыто»:
+  // «Показать ещё» добавляет +SESSIONS_SHOW_MORE_CHUNK, «Показать все» —
+  // открывает всё, «Свернуть» возвращает к MAX_VISIBLE_SESSIONS.
+  // Саб-агенты в счёт пагинации не входят: они живут под родителями (раскрытие
+  // строки) и не являются самостоятельными строками группы.
+  const [shown, setShown] = useState<number | 'all'>(MAX_VISIBLE_SESSIONS)
+  // Ожидание своей (не «все») порции: промис может тянуть страницу с сервера.
+  const [loadingMore, setLoadingMore] = useState(false)
+  const visibleSessions = shown === 'all' ? rootSessions : rootSessions.slice(0, shown)
+  // Итог — максимум из загруженного и серверного счёта: сервер знает все
+  // основные сессии проекта, клиент — только загруженные страницы.
+  const totalMain = Math.max(rootSessions.length, mainCount ?? 0)
+  const remaining = Math.max(totalMain - visibleSessions.length, 0)
+  const unloaded = Math.max(totalMain - rootSessions.length, 0)
+  const expandedOnce = shown === 'all' || shown > MAX_VISIBLE_SESSIONS
+  const canCollapse = remaining === 0 && visibleSessions.length > MAX_VISIBLE_SESSIONS
+  /**
+   * Вторая кнопка («Показать все») — когда остаток не влезает в одну порцию
+   * **или** на сервере есть ещё незагруженные сессии, **или** человек уже
+   * развернул больше первой порции (тогда «всё сразу» — следующий очевидный шаг).
+   */
+  const canShowAll = remaining > 0 && (remaining > SESSIONS_SHOW_MORE_CHUNK || unloaded > 0 || expandedOnce)
+  const allBusy = loadingAllSessions === true || loadingMore
 
   // ADR-140 Ф2: состав грантов для бейджа доступа — из проекта в сторе
   // (по группам и по пользователям: подпись бейджа зависит от обеих осей).
@@ -84,6 +116,89 @@ export function GroupNode<T extends GroupSessionLike>({
     if (sid) onDropSession(sid)
   }, [onDropSession])
 
+  /**
+   * «Показать ещё N»: добавляет порцию строк.
+   *
+   * Если показанных уже не хватает на порцию (список загружен страницами),
+   * сначала догружаем следующую страницу — иначе кнопка обещала бы строки,
+   * которых на клиенте нет (симптом бага: «Показать ещё 93» добавляла ~16).
+   */
+  const handleShowMore = useCallback(async () => {
+    if (loadingMore) return
+    setLoadingMore(true)
+    try {
+      if (shown !== 'all' && shown + SESSIONS_SHOW_MORE_CHUNK > rootSessions.length) {
+        await onLoadMoreSessions?.()
+      }
+      setShown((prev) => (prev === 'all' ? prev : prev + SESSIONS_SHOW_MORE_CHUNK))
+    } finally {
+      setLoadingMore(false)
+    }
+  }, [loadingMore, onLoadMoreSessions, rootSessions.length, shown])
+
+  /** «Показать все (TOTAL)»: догружаем все страницы списка и раскрываем группу целиком. */
+  const handleShowAll = useCallback(async () => {
+    if (allBusy) return
+    setLoadingMore(true)
+    try {
+      await onLoadAllSessions?.()
+      setShown('all')
+    } finally {
+      setLoadingMore(false)
+    }
+  }, [allBusy, onLoadAllSessions])
+
+  const paginationRowClass =
+    'text-left rounded px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground hover:bg-interactive-hover transition-colors disabled:opacity-60'
+
+  // Своя пагинация группы: `TreeChildren` вызывается **без** maxVisible/
+  // expanded/onShowMore/onCollapse, поэтому его кнопки не рисуются — весь ряд
+  // кнопок живёт в футере (одна строка: основное действие слева, вторичное справа).
+  const footer = remaining > 0 || canCollapse ? (
+    <div className="flex items-center justify-between gap-2">
+      <div className="min-w-0">
+        {remaining > 0 ? (
+          <button
+            type="button"
+            data-testid="group-show-more"
+            onClick={() => void handleShowMore()}
+            disabled={loadingMore}
+            className={paginationRowClass}
+          >
+            {t('leftPanel.showMore', { count: String(Math.min(SESSIONS_SHOW_MORE_CHUNK, remaining)) })}
+          </button>
+        ) : (
+          <button
+            type="button"
+            data-testid="group-show-fewer"
+            onClick={() => setShown(MAX_VISIBLE_SESSIONS)}
+            className={paginationRowClass}
+          >
+            {t('leftPanel.showFewer')}
+          </button>
+        )}
+      </div>
+      {remaining > 0 && canShowAll && (
+        <button
+          type="button"
+          data-testid="group-show-all"
+          onClick={() => void handleShowAll()}
+          disabled={allBusy}
+          className={cn(paginationRowClass, 'shrink-0 opacity-80')}
+        >
+          {loadingAllSessions
+            ? t('leftPanel.loadingMoreSessions')
+            : t('leftPanel.showAll', { count: String(totalMain) })}
+        </button>
+      )}
+    </div>
+  ) : undefined
+
+  // `TreeChildren` рисует пустое состояние по `totalCount === 0`. Пагинацию
+  // ведём мы, поэтому передаём число видимых строк — но не ноль, если остались
+  // незагруженные: иначе футер с загрузкой был бы недостижим.
+  const bodyCount = Math.max(visibleSessions.length, remaining > 0 ? 1 : 0)
+
   const groupNode: TreeNodeBase = {
     id: `group:${id}`,
     label,
@@ -93,7 +208,7 @@ export function GroupNode<T extends GroupSessionLike>({
     isExpanded: !isCollapsed,
     hasChildren: true,
     onToggle,
-    count: totalCount,
+    count: mainCount ?? rootSessions.length,
     badge: (
       <>
         <OriginBadge origin={origin} />
@@ -122,14 +237,9 @@ export function GroupNode<T extends GroupSessionLike>({
       <TreeNode {...groupNode} />
       {!isCollapsed && (
         <TreeChildren
-          totalCount={totalCount}
-          maxVisible={MAX_VISIBLE_SESSIONS}
-          expanded={isExpanded}
-          showMoreLabel={t('leftPanel.showMore', { count: String(remaining) })}
-          collapseLabel={t('leftPanel.showFewer')}
-          onShowMore={remaining > 0 ? () => toggleGroupExpand(expandKey) : undefined}
-          onCollapse={isExpanded ? () => toggleGroupExpand(expandKey) : undefined}
+          totalCount={bodyCount}
           emptyText={t('leftPanel.noSessions')}
+          footer={footer}
         >
           {visibleSessions.map((s) => (
             <SessionTreeItem

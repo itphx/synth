@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { useI18n } from '@/lib/i18n'
 import { Icon } from '@/components/icon/Icon'
 import { TreeNode } from '@/components/tree'
@@ -15,6 +16,9 @@ interface SessionTreeItemLike {
   archived_at?: string | null
 }
 
+/** Пустой набор предков — общий, чтобы не аллоцировать его на каждом узле. */
+const NO_ANCESTORS: ReadonlySet<string> = new Set<string>()
+
 export function SessionTreeItem<T extends SessionTreeItemLike>({
   session,
   depth,
@@ -22,6 +26,7 @@ export function SessionTreeItem<T extends SessionTreeItemLike>({
   renderSessionNode,
   expandedSessions,
   onToggleExpand,
+  ancestorIds,
 }: {
   session: T
   depth: number
@@ -29,9 +34,26 @@ export function SessionTreeItem<T extends SessionTreeItemLike>({
   renderSessionNode: (session: T, depth: number, hasChildren: boolean, isExpanded: boolean, onToggle: () => void) => TreeNodeBase
   expandedSessions: Set<string>
   onToggleExpand: (id: string) => void
+  /**
+   * id текущего узла и всех его предков — страховка от цикла в данных.
+   *
+   * Глубина вложенности саб-агентов **не ограничена** (раньше обрезалась на
+   * `depth < 2`, и саб-агенты третьего уровня терялись вовсе): повторно
+   * встреченный id не разворачивается, иначе битые данные (`a → b → a`) дали бы
+   * бесконечный рендер. Не задан — предков нет (корень списка).
+   */
+  ancestorIds?: ReadonlySet<string>
 }) {
   const { t } = useI18n()
-  const childSessions = depth < 2 ? (childrenByParentId[session.id] || []) : []
+  const ancestors = ancestorIds ?? NO_ANCESTORS
+  // Предки текущего узла = его предки + он сам: так исключаются и циклы, и
+  // самоссылка (`parent_id === id`) в одной проверке.
+  const childAncestors = useMemo(() => {
+    const next = new Set(ancestors)
+    next.add(session.id)
+    return next
+  }, [ancestors, session.id])
+  const childSessions = (childrenByParentId[session.id] || []).filter((c) => !childAncestors.has(c.id))
   const hasChildren = childSessions.length > 0
   const isExpanded = expandedSessions.has(session.id)
   const node = renderSessionNode(session, depth, hasChildren, isExpanded, () => onToggleExpand(session.id))
@@ -80,6 +102,7 @@ export function SessionTreeItem<T extends SessionTreeItemLike>({
               renderSessionNode={renderSessionNode}
               expandedSessions={expandedSessions}
               onToggleExpand={onToggleExpand}
+              ancestorIds={childAncestors}
             />
           ))}
         </div>

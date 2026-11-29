@@ -1157,6 +1157,7 @@ export const dict = {
   'leftPanel.blocked': 'Заблокировано',
   'leftPanel.notifications': '{count} уведом.',
   'leftPanel.showMore': 'Показать ещё {count}',
+  'leftPanel.showAll': 'Показать все ({count})',
   'leftPanel.showFewer': 'Свернуть',
   'leftPanel.loadMoreSessions': 'Показать ещё сессии',
   'leftPanel.loadingMoreSessions': 'Загрузка…',
