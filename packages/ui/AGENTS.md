@@ -842,7 +842,8 @@
 | Гибридный режим | [ADR-042](../../docs/arch_decisions/adr-042-hybrid-mode.md) |
 | Мобильный UI / PWA | [ADR-044](../../docs/arch_decisions/adr-044-mobile-adaptive-ui-pwa.md) |
 | Общие инварианты, команды, порты | [корневой AGENTS.md](../../AGENTS.md) |
-| PROP-154 (Ф1–Ф3) | секции дерева «Избранное» (первая) / «Архив проектов»+«Архив сессий» (внизу, collapsed) + кнопка режима сортировки дерева (`components/panels/left-panel/ProjectsTab.tsx`, `stores/userSettingsStore.ts`, `lib/sessionTreeSort.ts`), галочка `completed_at` + бейдж «архив» (`SessionTreeItem.tsx`), плашка «сессия завершена» над композером (`components/chat/CompletedSessionBanner.tsx` в `ChatTab.tsx`), API `sessions/{archive,unarchive,complete,pin}`, `projects/{archive,unarchive,favorite}`, `user-settings` (`lib/api/{sessions,projects,user-settings}.ts`), сторы merge `archived_at`/`completed_at`/`completed_by` (`stores/{sessionsStore,projectsStore}.ts`), i18n `leftPanel.*`/`chat.completedBanner.*`/`project.archived` (`lib/i18n/messages/{ru,en}.ts`) |
+| PROP-154 (Ф1–Ф3) | секции дерева «Избранное» (первая) / «Архив проектов»+«Архив сессий» (внизу, collapsed) + кнопка режима сортировки дерева (`components/panels/left-panel/ProjectsTab.tsx`, `stores/userSettingsStore.ts`, `lib/sessionTreeSort.ts`), галочка `completed_at` + бейдж «архив» (`SessionTreeItem.tsx`), плашка «сессия завершена» над композером (`components/chat/CompletedSessionBanner.tsx` в `ChatTab.tsx`), API `sessions/{archive,unarchive,complete,pin}`, `projects/{archive,unarchive,favorite}`, `user-settings` (`lib/api/{sessions,projects,user-settings}.ts`), сторы merge `archived_at`/`completed_at`/`completed_by` (`mergeSession` в `stores/sessionsStore.ts`, `mergeProjectSummary` в `stores/projectsStore.ts`), загрузка архива
+  `include_archived` + клиентский фильтр `archived_at` (`loadArchivedSessions`) и раскладка секций в `ProjectsTab`, i18n `leftPanel.*`/`chat.completedBanner.*`/`project.archived` (`lib/i18n/messages/{ru,en}.ts`) |
 
 ## MCP источника и причина (ADR-125)
 
@@ -877,13 +878,24 @@
   `sessionId → count` в `ProjectsTab` больше нет. Любой из двух признаков даёт `approval`.
   Точка статуса несёт текстовую подпись (`aria-label` + `title`, ключи `leftPanel.*`) — цвет
   не единственный сигнал.
+- **Слияние частичных DTO — только `mergeSession` (`stores/sessionsStore.ts`).** `session.updated`, точечные ответы
+  PATCH и `session.created` приходят **срезами**: `mergeSession(prev, next)` сохраняет серверные метки, которых во
+  входящем DTO нет (`pending_approvals`, `status.viewed_turn_key`, `archived_at`, `completed_at`/`completed_by`), а `null`
+  считает авторитетным (явный сброс метки). Три прежних помощника и их вложенная композиция в четырёх местах
+  (`sessionsStore` ×3 + `transportStore`) — не возвращать: новое поле-метка добавляется в один `mergeSession` и
+  покрывается `stores/sessionsStore.archive.test.ts`.
+- **Per-user настройки UI — snake_case и свои руты тоггла.** `stores/userSettingsStore.ts` читает/пишет wire-форму
+  сервера (`pinned_sessions`/`favorite_projects`/`tree_sort_mode`), тоггл идёт `POST /sessions/:id/pin` /
+  `POST /projects/:id/favorite` (ответ `{settings}` применяется целиком), а `PUT /user-settings` остаётся только за
+  режимом сортировки — иначе полная замена списков затирает чужие поля. Событие `user_settings.updated` приходит в
+  личный канал и читается из **вложенного** `payload.settings`.
 - **Счётчик `pending_approvals` — правило «отсутствие поля ≠ «ожиданий нет»».** Запись сессии
   в сторе меняется несколькими способами, и **целиком заменяющие** правки обязаны сохранять
   прежний счётчик, если во входящем DTO поля нет (старый сервер, точечный `GET /sessions/:id`,
   событие без счётчика): `upsertSession` (вызывается из `ChatTab` и `refreshSessionFromApi`),
   `applySession` (переименование/регенерация заголовка), `moveSession`, `setSessionMode`,
-  `updateSessionMeta`, `loadSessions`. Единый помощник — `withPendingApprovals` в
-  `stores/sessionsStore.ts`; **поле есть — доверяем** (даже `0`). Патчи (`session.updated`,
+  `updateSessionMeta`, `loadSessions`. Единый помощник — `mergeSession` в
+  `stores/sessionsStore.ts` (раньше — отдельный `withPendingApprovals`); **поле есть — доверяем** (даже `0`). Патчи (`session.updated`,
   `session.moved`, `todos.updated`) счётчик не трогают — там `{ ...sess, ...patch }`.
 - **Ответ на подтверждение снимает счётчик.** Событие `permission.replied` уменьшает
   `pending_approvals` сессии в `useSessionsStore` на 1 (в минус не уходит): список сессий

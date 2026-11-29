@@ -61,11 +61,12 @@ ADR-097): реализация доменных портов `StorageContext` (`
 (`packages/core/src/storage/contract/postgres.test.ts`, гейт `SYNTH_TEST_POSTGRES_DSN`) против
 живого PostgreSQL 17. Проводка домена — через `storage.backend = postgres`.
 
-**Текущий статус (сводно).** Реализованы: 48 из 48 доменных портов (группы
+**Текущий статус (сводно).** Реализованы **все** доменные порты `StorageContext` (группы
 `ports/*`; включая `analyticsRollups` — ADR-102 и `projectPipelines`/`pipelineRuns` —
 ADR-101, SQL-реализация поверх `pipeline_specs`/`pipeline_versions`/`pipeline_runs`/
 `pipeline_run_events`, `pluginAudit` — ADR-090 и `pluginLock` — PROP-068 §4.4 / ADR-090,
-`blobRefs` — ADR-115/ADR-116). Единственный **не-SQL** порт — `blobs` (файловый по
+`blobRefs` — ADR-115/ADR-116, `userSettings` — ADR-154 Ф2: таблица `user_settings`, миграция 049,
+один UPSERT с `RETURNING`). Единственный **не-SQL** порт — `blobs` (файловый по
 конструкции, ADR-116 §2): байты на томе, в БД только `blob_refs`; `packs`, legacy
 `pipelines`, `skills` и `contextFiles` переведены в SQL (ADR-116, миграции 025–027).
 Лёгкие выборки `@future-backend` (в т.ч. `listLight`/`loadLight` — метаданные
