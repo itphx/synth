@@ -17,6 +17,7 @@ import { describe, it, expect } from 'vitest'
 import type { Part } from '@itphx/synth-shared/types'
 import {
   hasVisibleBoundary,
+  segmentHasContent,
   segmentHasStats,
   segmentIsVisible,
   type SegmentVisibilityInput,
@@ -291,5 +292,67 @@ describe('hasVisibleBoundary: линия только между двумя ви
     })
     expect(hasVisibleBoundary(visible, liveOnly)).toBe(hasVisibleBoundary(visible, fromDto))
     expect(hasVisibleBoundary(visible, liveOnly)).toBe(true)
+  })
+})
+
+/**
+ * Репорт владельца: линия стояла над рядом кнопок.
+ *
+ * `showStats` включается у любого assistant-сегмента, если в сессии где-то есть
+ * usage, поэтому по `segmentIsVisible` «видимыми» становились все пустые шаги:
+ * под карточкой инструмента появлялась линия, а ниже — только ряд действий.
+ * Для разделителя «хром» (статистика, строка-сводка компакта) содержимым не
+ * считается.
+ */
+describe('segmentHasContent: только содержимое шага (без «хрома»)', () => {
+  it('пустой шаг с одним usage (`showStats`) — содержимого нет', () => {
+    const withStats = input({ showStats: true })
+    // Рендер по-прежнему считает сегмент видимым (ранний выход не срабатывает)…
+    expect(segmentIsVisible(withStats)).toBe(true)
+    // …но содержимого шага нет: статистика — «хром», а не шаг.
+    expect(segmentHasContent(withStats)).toBe(false)
+  })
+
+  it('пустой шаг со строкой-сводкой компакта — содержимого нет', () => {
+    const summary = input({ hasServiceToggle: true, serviceKey: 'turn-1', serviceToolCount: 2 })
+    expect(segmentIsVisible(summary)).toBe(true)
+    expect(segmentHasContent(summary)).toBe(false)
+  })
+
+  it('текст, карточка инструмента, размышления — содержимое есть', () => {
+    expect(segmentHasContent(input({ message: msg({ content: 'Шаг второй' }) }))).toBe(true)
+    expect(
+      segmentHasContent(
+        input({ message: msg({ tool_calls: [{ name: 'read_file', id: 'call-1', args: {} }] }) }),
+      ),
+    ).toBe(true)
+    expect(
+      segmentHasContent(
+        input({ message: msg({ parts: [{ id: 'msg:reasoning:0', type: 'reasoning', data: 'думаю' }] }) }),
+      ),
+    ).toBe(true)
+    expect(segmentHasContent(input({ message: msg({ reasoning: 'думаю' }) }))).toBe(true)
+  })
+
+  it('живой пустой шаг (шапка с точками / плейсхолдер) границу держит — не мигает', () => {
+    const live = input({ message: msg({ status: 'streaming' }), showLivePlaceholder: true })
+    const liveHeader = input({ message: msg({ status: 'streaming' }), headerProcessing: true })
+    // Содержимого нет…
+    expect(segmentHasContent(live)).toBe(false)
+    expect(segmentHasContent(liveHeader)).toBe(false)
+    // …но граница с его участием живёт (иначе линия мигала бы в стриме).
+    const withText = input({ message: msg({ content: 'Шаг первый' }) })
+    expect(hasVisibleBoundary(withText, live)).toBe(true)
+    expect(hasVisibleBoundary(withText, liveHeader)).toBe(true)
+  })
+
+  it('пустой шаг с usage не создаёт границу (регрессия: линия над рядом кнопок)', () => {
+    const card = input({ message: msg({ content: 'Шаг первый' }) })
+    const emptyWithStats = input({ showStats: true })
+    expect(hasVisibleBoundary(card, emptyWithStats)).toBe(false)
+    const summary = input({ hasServiceToggle: true, serviceKey: 'turn-1', serviceToolCount: 1 })
+    expect(hasVisibleBoundary(card, summary)).toBe(false)
+    // Два настоящих сегмента — линия есть (контроль, что предикат не «всё запретил»).
+    expect(hasVisibleBoundary(card, card)).toBe(true)
   })
 })

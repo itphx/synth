@@ -7,10 +7,23 @@
 // нечего. Правило владельца: линию рисуем только если **с обеих сторон**
 // границы есть видимое содержимое.
 //
-// Здесь **единственный** экземпляр правила «сегмент что-то рисует»: его
-// использует и ранний выход `ChatMessage` (`segmentHasBody` /
-// `segmentIsVisible`), и проверка границы в `MessageList`
-// (`hasVisibleBoundary`). Контент считается по **эффективным** данным рендера —
+// Правил здесь два, и они отвечают на **разные** вопросы:
+//
+// - `segmentHasBody` / `segmentIsVisible` — «пузырь вообще что-то рисует»
+//   (ранний выход `ChatMessage`): сюда входит и «хром» — ряд статистики
+//   (`showStats`) и строка-сводка компакта. Этим пользуется только рендер.
+// - `segmentHasContent` — «в сегменте есть **содержимое шага**» (текст,
+//   размышления, карточки инструментов, промежуточные тексты, вложения);
+//   статистика и строка-сводка содержимым **не** считаются. Этим пользуется
+//   разделитель (`hasVisibleBoundary`).
+//
+// Почему разделитель считает иначе (репорт владельца): `showStats` включается у
+// **любого** assistant-сегмента, если в сессии где-то есть usage
+// (`MessageList` → `segmentHasStats`). По `segmentIsVisible` пустой хвостовой
+// шаг с одним рядом статистики считался видимым — и под карточкой инструмента
+// висела линия, ниже которой был только ряд кнопок.
+//
+// Контент считается по **эффективным** данным рендера —
 // `buildSegmentContent` (части DTO + живые части шага `partsBySession`), а не по
 // полям `message` из стора: пока шаг живой, контент лежит в live-частях, а
 // `message.parts`/`content` ещё пусты. Предикат по одним DTO-полям говорил
@@ -139,6 +152,52 @@ export function segmentHasBody(input: SegmentVisibilityInput): boolean {
 }
 
 /**
+ * Есть ли у сегмента **содержимое шага** — то, что разделитель обязан отделять?
+ *
+ * Отличие от `segmentHasBody` — ровно в «хроме»: ряд статистики (`showStats`:
+ * usage/токены/длительность) и строка-сводка компакта (`hasServiceSummary`)
+ * содержимым шага **не** считаются. Это осознанно (решение владельца):
+ *
+ * - `showStats` включается у любого assistant-сегмента, если в сессии где-то
+ *   есть usage, — по нему видимыми становились **все** пустые шаги, и линия
+ *   вставала над рядом кнопок «в пустоте»;
+ * - ряд действий (`.message-actions` + pin) видим всегда и привязан к
+ *   последнему завершённому шагу — он тоже «хром»: нормально, что над ним
+ *   идёт следующий шаг.
+ *
+ * Содержимое: текст ответа, размышления (`reasoning` строкой и
+ * `reasoning`-части), карточки инструментов (`tool_use`/`tool_calls`, включая
+ * карточку саб-агента — вызов `task`), промежуточные тексты шагов, вложения.
+ *
+ * Живая шапка с точками (`segmentHasLiveHeader`) — **отдельная** часть правила
+ * границы: пустой шаг, который уже стримится, границу держит (`hasVisibleBoundary`),
+ * иначе линия мигала бы в ходе стрима.
+ */
+export function segmentHasContent(input: SegmentVisibilityInput): boolean {
+  const { message } = input
+  // Не-assistant — свой компонент рендера (пузырь человека, `Notice`): видим.
+  if (message.role !== 'assistant') return true
+  // ADR-126 §14: локальный ответ системной (builtin) команды — `CommandMessage`.
+  if (message.metadata?.command === true) return true
+
+  const content = input.content ?? buildSegmentContent(message, input.liveParts)
+
+  // Текст ответа (`partsView.text` — склейка частей + фоллбек `content`).
+  if (content.partsView.text !== '') return true
+  // Рассуждения строкой (история до ADR-118 дробится на блоки).
+  if (typeof message.reasoning === 'string' && message.reasoning !== '') return true
+  // Карточки вызовов инструментов (`tool_use`, затем `tool_calls` истории).
+  if (content.partsView.toolCalls.length > 0) return true
+  // Блоки рассуждений (`reasoning`-части либо `reasoning_blocks`).
+  if (content.partsView.reasoning.length > 0) return true
+  // Промежуточные тексты прошлых шагов (в финальном сообщении шага).
+  if (content.intermediateTextBlocks.length > 0) return true
+  // Вложения (`MessageAttachments`) — отдельный блок в пузыре.
+  if (input.hasAttachments ?? content.partsView.media.length > 0) return true
+  return false
+}
+
+/**
  * Пустой сегмент рисуется **только шапкой с точками**?
  *
  * Условие ветки раннего выхода `ChatMessage`: пустой живой сегмент (новый шаг до
@@ -163,10 +222,24 @@ export function segmentIsVisible(input: SegmentVisibilityInput): boolean {
 }
 
 /**
+ * Сторона границы «что-то отделяет»: содержимое шага **или** живая шапка.
+ *
+ * `segmentHasBody` сюда осознанно не входит: он считает телом `showStats` и
+ * строку-сводку компакта, из-за чего линия вставала над рядом кнопок (репорт
+ * владельца). Живая шапка остаётся — иначе линия мигала бы во время стрима:
+ * шаг уже идёт, а контента ещё нет.
+ */
+function segmentHoldsBoundary(input: SegmentVisibilityInput): boolean {
+  return segmentHasContent(input) || segmentHasLiveHeader(input)
+}
+
+/**
  * Нужна ли линия-разделитель на границе двух сегментов хода?
  *
- * Только когда **оба** соседа что-то рисуют. Разделитель — шов
- * `data-step-divider` (CSS-правило в `styles/index.css`), поэтому решение
+ * Только когда **оба** соседа несут содержимое шага (или живую шапку). «Хром»
+ * (ряд действий, статистика/usage, строка-сводка компакта) содержимым не
+ * считается: линия над рядом кнопок рисовала пустой хвостовой шаг. Разделитель —
+ * шов `data-step-divider` (CSS-правило в `styles/index.css`), поэтому решение
  * принимается здесь, а разметка остаётся прежней.
  */
 export function hasVisibleBoundary(
@@ -174,5 +247,5 @@ export function hasVisibleBoundary(
   current: SegmentVisibilityInput | undefined,
 ): boolean {
   if (!previous || !current) return false
-  return segmentIsVisible(previous) && segmentIsVisible(current)
+  return segmentHoldsBoundary(previous) && segmentHoldsBoundary(current)
 }

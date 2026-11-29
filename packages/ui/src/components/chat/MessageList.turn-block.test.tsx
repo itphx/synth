@@ -208,10 +208,17 @@ describe('MessageList: ход как один блок (ADR-118 §1)', () => {
     const dividers = Array.from(block.querySelectorAll(':scope > [data-step-divider]'))
     expect(dividers).toHaveLength(2)
 
-    // Разделитель — пустой элемент: сегмент не вложен в него.
+    // Разделитель — обёртка с **симметричными** паддингами (`py-1`), линия —
+    // внутри неё; сегмент не вложен в разделитель, текста в нём нет.
     for (const divider of dividers) {
-      expect(divider.children).toHaveLength(0)
+      expect(divider.children).toHaveLength(1)
       expect(divider.textContent?.trim() ?? '').toBe('')
+      expect((divider as HTMLElement).className.split(' ')).toContain('py-1')
+      const line = divider.children[0] as HTMLElement
+      expect(line.className.split(' ')).toContain('border-t')
+      expect(line.children).toHaveLength(0)
+      // Обёртка — только зазор и линия: ни сегмента, ни подписи внутри.
+      expect(divider.getAttribute('data-message-id')).toBeNull()
     }
 
     // Каждый не последний сегмент стоит непосредственно перед разделителем —
@@ -234,6 +241,10 @@ describe('MessageList: ход как один блок (ADR-118 §1)', () => {
     const segmentSelector =
       "[data-testid='turn-block'] > div:not([data-step-divider]):not(:last-child)"
     const ruleSelector = `${segmentSelector} > div:last-child > *:last-child`
+    // Новое (зазоры детерминированы): отступ снимается и у последнего блока
+    // на глубине пузыря, а у сегмента после разделителя — у первого блока.
+    const deepRuleSelector = `${ruleSelector} > *:last-child`
+    const nextSegmentSelector = "[data-testid='turn-block'] > [data-step-divider] + div"
     for (const id of ['a1', 'a2']) {
       const segment = block.querySelector(`[data-message-id="${id}"]`) as HTMLElement
       expect(segment.matches(segmentSelector)).toBe(true)
@@ -242,6 +253,19 @@ describe('MessageList: ход как один блок (ADR-118 §1)', () => {
       const lastElement = bubble.lastElementChild as HTMLElement
       expect(lastElement).not.toBeNull()
       expect(lastElement.matches(ruleSelector)).toBe(true)
+      if (lastElement.lastElementChild) {
+        expect(lastElement.lastElementChild.matches(deepRuleSelector)).toBe(true)
+      }
+    }
+    // Сегмент сразу после разделителя — цель правила зачистки верхнего отступа.
+    // Цепочка `> div:first-child > :first-child` (обёртка `contents` → первый
+    // блок) должна существовать в DOM, иначе правило в `styles/index.css`
+    // молча не срабатывает и зазор снизу зависел бы от `mt` блока.
+    for (const id of ['a2', 'a3']) {
+      const segment = block.querySelector(`[data-message-id="${id}"]`) as HTMLElement
+      expect(segment.matches(nextSegmentSelector)).toBe(true)
+      expect(segment.previousElementSibling?.hasAttribute('data-step-divider')).toBe(true)
+      expect(segment.querySelector(':scope > div:first-child > :first-child')).not.toBeNull()
     }
     // …а на последнем сегменте правило не матчится.
     const lastSegment = block.querySelector('[data-message-id="a3"]') as HTMLElement
@@ -269,6 +293,55 @@ describe('MessageList: ход как один блок (ADR-118 §1)', () => {
     const block = container.querySelector('[data-testid="turn-block"]') as HTMLElement
     expect(block).not.toBeNull()
     expect(block.querySelectorAll(':scope > [data-step-divider]')).toHaveLength(1)
+  })
+
+  /**
+   * Репорт владельца: разделитель стоял там, где под ним нет содержимого.
+   *
+   * Хвостовой шаг с одним usage (`showStats`) рендерится (ряд действий виден
+   * всегда и привязан к последнему завершённому шагу — это требование владельца)
+   * но содержимого шага в нём нет, поэтому линии на его границе быть не должно.
+   */
+  it('хвостовой шаг с одним usage — линии нет, ряд действий на месте', async () => {
+    const usage = { input_tokens: 120, output_tokens: 30, total_tokens: 150 }
+    const container = await renderList([
+      msg({
+        id: 'a1',
+        index: 1,
+        ord: 10,
+        turn_id: 't1',
+        step_index: 0,
+        content: 'Шаг первый',
+        agent_role: 'fixer',
+        parts: [
+          { id: 'c1', type: 'tool_use', data: { name: 'read_file', args: {}, status: 'done' } },
+        ],
+      }),
+      msg({
+        id: 'a2',
+        index: 2,
+        ord: 11,
+        turn_id: 't1',
+        step_index: 1,
+        content: '',
+        agent_role: 'fixer',
+        usage,
+      }),
+    ])
+    const block = container.querySelector('[data-testid="turn-block"]') as HTMLElement
+    expect(block).not.toBeNull()
+
+    // Статистика есть (шаг рендерится)…
+    expect(block.querySelector('[data-message-id="a2"]')).not.toBeNull()
+    // …но это «хром», а не содержимое шага: линии над рядом кнопок нет.
+    expect(block.querySelectorAll('[data-step-divider]')).toHaveLength(0)
+
+    // Требование владельца: ряд действий не убираем и он привязан к последнему
+    // (пустому) завершённому шагу — над ним может идти следующий шаг.
+    const actions = block.querySelectorAll('.message-actions')
+    expect(actions).toHaveLength(1)
+    const lastSegment = block.querySelector('[data-message-id="a2"]') as HTMLElement
+    expect(lastSegment.contains(actions[0]!)).toBe(true)
   })
 
   /**
