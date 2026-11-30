@@ -3,7 +3,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AuthKit } from '../../auth/local.js';
 import { MemoryMaintenanceAuditRepository } from '../../storage/memory/index.js';
-import { createUpdateRoutes } from './updates.js';
+import { UpdateApplyService, type NpmChildProcess } from '../../maintenance/apply-service.js';
+import { createUpdateRoutes, openApplyStream } from './updates.js';
+import type {
+  UpdateApplyEvent,
+  UpdateApplySnapshot,
+} from '../../maintenance/apply-service.js';
 
 const { checkMock, latestMock, versionsMock } = vi.hoisted(() => ({
   checkMock: vi.fn(),
@@ -326,3 +331,370 @@ describe('POST /api/v2/updates/apply: env npm и диагностика', () => 
     expect(error?.message).not.toContain('security.tls');
   });
 });
+
+/**
+ * ADR-133: установка — **фоновая операция**. Поток SSE — только подписчик:
+ * обрыв соединения (уход из раздела настроек, закрытие вкладки) не убивает
+ * дочерний npm, состояние читается `GET /apply/status`, отмена — явная.
+ */
+describe('фоновая установка: status/cancel/догон (ADR-133)', () => {
+  const applyRequest = (signal?: AbortSignal): Request =>
+    new Request('http://localhost/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+      ...(signal ? { signal } : {}),
+    });
+
+  /** Управляемый «дочерний npm»: тест сам эмитит вывод и закрывает процесс. */
+  function fakeChild(): {
+    child: NpmChildProcess;
+    kill: ReturnType<typeof vi.fn>;
+    stdout: (chunk: string) => void;
+    close: (code: number) => void;
+  } {
+    const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+    let onStdout: ((chunk: Buffer | string) => void) | null = null;
+    const kill = vi.fn(() => true);
+    const child = {
+      stdout: {
+        on: (_event: 'data', cb: (chunk: Buffer | string) => void) => {
+          onStdout = cb;
+          return child.stdout;
+        },
+      },
+      stderr: { on: () => child.stderr },
+      on: (event: string, cb: (...args: unknown[]) => void) => {
+        const list = listeners.get(event) ?? [];
+        list.push(cb);
+        listeners.set(event, list);
+        return child;
+      },
+      kill,
+    };
+    return {
+      child: child as unknown as NpmChildProcess,
+      kill,
+      stdout: (chunk) => onStdout?.(chunk),
+      close: (code) => {
+        for (const cb of listeners.get('close') ?? []) cb(code);
+      },
+    };
+  }
+
+  it('GET /apply/status: idle → running → done (с хвостом вывода)', async () => {
+    latestMock.mockResolvedValue('1.2.3');
+    const { child, stdout, close } = fakeChild();
+    const service = new UpdateApplyService({
+      spawn: () => child,
+      npmVersion: async () => '10.9.0',
+    });
+    const app = createUpdateRoutes(auth, '/tmp/unused', {
+      selfUpdateSupport: () => ({ supported: true }),
+      applyService: service,
+    });
+
+    const idle = await app.request('/apply/status');
+    expect(idle.status).toBe(200);
+    expect(await idle.json()).toEqual({ state: 'idle', lines: [] });
+
+    const stream = await app.request(applyRequest());
+    expect(stream.status).toBe(200);
+    // Клиент не читает поток (ушёл из раздела) — отписываемся.
+    await stream.body?.cancel().catch(() => undefined);
+
+    stdout('added 1 package\n');
+    const running = (await (await app.request('/apply/status')).json()) as Record<string, unknown>;
+    expect(running).toMatchObject({ state: 'running', version: '1.2.3', lines: ['added 1 package'] });
+
+    close(0);
+    await vi.waitFor(async () => {
+      const done = (await (await app.request('/apply/status')).json()) as Record<string, unknown>;
+      expect(done.state).toBe('done');
+    });
+    const done = (await (await app.request('/apply/status')).json()) as Record<string, unknown>;
+    expect(done.restartScheduled).toBe(false);
+  });
+
+  it('повторный POST во время running — догон текущей операции, второй npm не стартует', async () => {
+    latestMock.mockResolvedValue('1.2.3');
+    latestMock.mockClear();
+    const { child, stdout, close } = fakeChild();
+    const service = new UpdateApplyService({
+      spawn: () => child,
+      npmVersion: async () => '10.9.0',
+    });
+    const app = createUpdateRoutes(auth, '/tmp/unused', {
+      selfUpdateSupport: () => ({ supported: true }),
+      applyService: service,
+    });
+
+    const first = await app.request(applyRequest());
+    expect(first.status).toBe(200);
+    await first.body?.cancel().catch(() => undefined);
+
+    stdout('added 1 package\n');
+    stdout('added 2 packages\n');
+
+    const second = await app.request(applyRequest());
+    expect(second.status).toBe(200);
+    // Версия/реестр повторно не запрашиваются: операция уже разрешена.
+    expect(latestMock).toHaveBeenCalledTimes(1);
+
+    close(0);
+    const events = parseEvents(await second.text());
+    expect(events[0]).toMatchObject({
+      type: 'start',
+      version: '1.2.3',
+      channel: 'stable',
+      npmVersion: '10.9.0',
+    });
+    expect(events[0]!.command).toContain('--prefer-online');
+    // Накопленный хвост приходит повторно (догон прогресса).
+    expect(events.slice(1, -1).map((event) => event.data)).toEqual([
+      'added 1 package',
+      'added 2 packages',
+    ]);
+    expect(events.at(-1)).toMatchObject({ type: 'done', version: '1.2.3' });
+  });
+
+  it('POST /apply/cancel: SIGTERM идёт установке; при простое — 200 state:idle', async () => {
+    latestMock.mockResolvedValue('1.2.3');
+    const { child, kill } = fakeChild();
+    const service = new UpdateApplyService({
+      spawn: () => child,
+      npmVersion: async () => '10.9.0',
+    });
+    const app = createUpdateRoutes(auth, '/tmp/unused', {
+      selfUpdateSupport: () => ({ supported: true }),
+      applyService: service,
+    });
+
+    const idle = await app.request('/apply/cancel', { method: 'POST' });
+    expect(idle.status).toBe(200);
+    expect(await idle.json()).toMatchObject({ state: 'idle' });
+    expect(kill).not.toHaveBeenCalled();
+
+    const stream = await app.request(applyRequest());
+    await stream.body?.cancel().catch(() => undefined);
+
+    const cancelled = await app.request('/apply/cancel', { method: 'POST' });
+    expect(cancelled.status).toBe(200);
+    expect(await cancelled.json()).toMatchObject({ state: 'cancelled' });
+    expect(kill).toHaveBeenCalledWith('SIGTERM');
+
+    // Идемпотентность: повторная отмена не шлёт второй SIGTERM.
+    const again = await app.request('/apply/cancel', { method: 'POST' });
+    expect(again.status).toBe(200);
+    expect(await again.json()).toMatchObject({ state: 'cancelled' });
+    expect(kill).toHaveBeenCalledTimes(1);
+  });
+
+  it('обрыв HTTP-запроса не убивает npm: установка доходит до done и пишется в аудит', async () => {
+    latestMock.mockResolvedValue('1.2.3');
+    const audit = new MemoryMaintenanceAuditRepository();
+    const { child, kill, close } = fakeChild();
+    const service = new UpdateApplyService({
+      spawn: () => child,
+      audit,
+      npmVersion: async () => '10.9.0',
+    });
+    const app = createUpdateRoutes(auth, '/tmp/unused', {
+      selfUpdateSupport: () => ({ supported: true }),
+      applyService: service,
+    });
+
+    const abort = new AbortController();
+    const res = await app.request(applyRequest(abort.signal));
+    expect(res.status).toBe(200);
+
+    // Клиент оборвал соединение (ушёл из раздела настроек).
+    abort.abort();
+    await res.body?.cancel().catch(() => undefined);
+    expect(kill).not.toHaveBeenCalled();
+    expect(service.getSnapshot().state).toBe('running');
+
+    close(0);
+    await vi.waitFor(() => expect(service.getSnapshot().state).toBe('done'));
+    await vi.waitFor(async () => {
+      const list = await audit.list();
+      expect(list.map((entry) => entry.op)).toEqual(['update.applied']);
+    });
+    expect(kill).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * D3: **подписка ≠ запуск**. `GET /apply/stream` отдаёт поток текущей/последней
+ * операции и никогда не стартует npm — иначе гонка «снапшот `running`, установка
+ * уже завершилась» приводила бы ко второму `npm install`.
+ */
+describe('GET /api/v2/updates/apply/stream: поток без запуска (ADR-133)', () => {
+  it('при idle установка не запускается (пустой поток, npm не зовётся)', async () => {
+    const npmInstall = vi.fn(async () => 0);
+    latestMock.mockClear();
+    const app = createUpdateRoutes(auth, '/tmp/unused', {
+      selfUpdateSupport: () => ({ supported: true }),
+      npmInstall,
+    });
+
+    const res = await app.request('/apply/stream');
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('text/event-stream');
+    expect(await res.text()).toBe('');
+    expect(npmInstall).not.toHaveBeenCalled();
+    expect(latestMock).not.toHaveBeenCalled();
+  });
+
+  it('при running отдаёт поток текущей операции с догоном и второй npm не стартует', async () => {
+    latestMock.mockResolvedValue('1.2.3');
+    latestMock.mockClear();
+    // Управляемый «дочерний npm»: вывод эмитит тест.
+    const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+    const stdoutHandler: { fn: ((chunk: Buffer | string) => void) | null } = { fn: null };
+    const child = {
+      stdout: {
+        on: (_event: 'data', cb: (chunk: Buffer | string) => void) => {
+          stdoutHandler.fn = cb;
+          return child.stdout;
+        },
+      },
+      stderr: { on: () => child.stderr },
+      on: (event: string, cb: (...args: unknown[]) => void) => {
+        const list = listeners.get(event) ?? [];
+        list.push(cb);
+        listeners.set(event, list);
+        return child;
+      },
+      kill: vi.fn(() => true),
+    } as unknown as NpmChildProcess;
+    const service = new UpdateApplyService({
+      spawn: () => child,
+      npmVersion: async () => '10.9.0',
+    });
+    const app = createUpdateRoutes(auth, '/tmp/unused', {
+      selfUpdateSupport: () => ({ supported: true }),
+      applyService: service,
+    });
+
+    const started = await app.request('/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    await started.body?.cancel().catch(() => undefined);
+    stdoutHandler.fn?.('added 1 package\n');
+    expect(latestMock).toHaveBeenCalledTimes(1);
+
+    const stream = await app.request('/apply/stream');
+    expect(stream.status).toBe(200);
+    for (const cb of listeners.get('close') ?? []) cb(0);
+
+    const events = parseEvents(await stream.text());
+    expect(events[0]).toMatchObject({ type: 'start', version: '1.2.3' });
+    expect(events.slice(1, -1).map((event) => event.data)).toEqual(['added 1 package']);
+    expect(events.at(-1)).toMatchObject({ type: 'done', version: '1.2.3' });
+    // Подписка версию/реестр не запрашивает и установку не запускает.
+    expect(latestMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('readGuard: /apply/stream → 403', async () => {
+    const forbidden = (async (c: { json: (body: unknown, status: 403) => Response }) =>
+      c.json({ error: { code: 'FORBIDDEN' } }, 403)) as never;
+    const app = createUpdateRoutes(auth, '/tmp/unused', {}, { readGuard: forbidden });
+    const res = await app.request('/apply/stream');
+    expect(res.status).toBe(403);
+  });
+});
+
+/**
+ * D4: обрыв записи в SSE (`enqueue` бросил) должен снимать слушателя с сервиса —
+ * иначе подписка висела бы до конца операции, а карточка копила события в
+ * мёртвый поток.
+ */
+describe('openApplyStream: обрыв записи снимает подписку (D4)', () => {
+  it('ошибка записи — слушатель снят, приёмник закрыт', () => {
+    const unsubscribe = vi.fn();
+    let listener: ((event: UpdateApplyEvent) => void) | null = null;
+    const snapshot: UpdateApplySnapshot = {
+      state: 'running',
+      version: '1.2.3',
+      channel: 'stable',
+      registry: 'https://registry.npmjs.org',
+      lines: [],
+    };
+    const service = {
+      getSnapshot: () => snapshot,
+      subscribe: (fn: (event: UpdateApplyEvent) => void) => {
+        listener = fn;
+        return unsubscribe;
+      },
+    };
+
+    let writes = 0;
+    const closeSink = vi.fn();
+    const stop = openApplyStream(service, {
+      write: () => {
+        writes += 1;
+        // Первый кадр (`start` из снапшота) проходит, второй — уже обрыв.
+        if (writes > 1) throw new TypeError('stream closed');
+      },
+      close: closeSink,
+    });
+
+    expect(writes).toBe(1);
+    expect(listener).not.toBeNull();
+    listener!({ type: 'progress', data: 'added 1 package' });
+
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(closeSink).toHaveBeenCalledTimes(1);
+
+    // Закрытие идемпотентно целиком: повторные `stop()` не снимают слушателя
+    // второй раз и **не закрывают приёмник** повторно (D4-residual: раньше
+    // `closeAll()` звал `sink.close()` на каждом вызове — 1 раз при обрыве
+    // записи и ещё по разу на каждый `stop()`).
+    expect(() => stop()).not.toThrow();
+    expect(() => stop()).not.toThrow();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(closeSink).toHaveBeenCalledTimes(1);
+  });
+
+  it('события после закрытия не пишутся в приёмник', () => {
+    const snapshot: UpdateApplySnapshot = {
+      state: 'running',
+      version: '1.2.3',
+      channel: 'stable',
+      registry: 'https://registry.npmjs.org',
+      lines: [],
+    };
+    let listener: ((event: UpdateApplyEvent) => void) | null = null;
+    const service = {
+      getSnapshot: () => snapshot,
+      subscribe: (fn: (event: UpdateApplyEvent) => void) => {
+        listener = fn;
+        return vi.fn();
+      },
+    };
+
+    let writes = 0;
+    const closeSink = vi.fn();
+    const stop = openApplyStream(service, {
+      write: () => {
+        writes += 1;
+        if (writes > 1) throw new TypeError('stream closed');
+      },
+      close: closeSink,
+    });
+
+    // Обрыв на втором кадре: слушатель ещё у сервиса, но поток уже закрыт.
+    listener!({ type: 'progress', data: 'added 1 package' });
+    expect(closeSink).toHaveBeenCalledTimes(1);
+
+    stop();
+    stop();
+    expect(closeSink).toHaveBeenCalledTimes(1);
+    expect(writes).toBe(2);
+  });
+});
+

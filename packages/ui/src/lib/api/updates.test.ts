@@ -125,6 +125,30 @@ describe('updatesApi.applyUpdate (ADR-133)', () => {
   })
 })
 
+describe('updatesApi.subscribeApply — подписка без запуска (D3)', () => {
+  it('идёт в GET /updates/apply/stream и разбирает кадры как поток установки', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      sseResponse([
+        'data: {"type":"start","version":"0.20.0","channel":"stable"}\n\n',
+        'data: {"type":"progress","data":"added 1 package"}\n\n',
+        'data: {"type":"done","version":"0.20.0","restartScheduled":false,"message":"ok"}\n\n',
+      ]),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const events: UpdateApplyEvent[] = []
+    await updatesApi.subscribeApply((event) => events.push(event))
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v2/updates/apply/stream',
+      expect.objectContaining({ method: 'GET', credentials: 'include' }),
+    )
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(init).not.toHaveProperty('body')
+    expect(events.map((event) => event.type)).toEqual(['start', 'progress', 'done'])
+  })
+})
+
 describe('updatesApi.getUpdatesSettings — lastCheck (ADR-133)', () => {
   const LAST_CHECK = {
     checkedAt: '2026-11-11T10:00:00.000Z',

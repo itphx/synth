@@ -10,21 +10,34 @@
 //   перезапуска пода и потерял версию образа).
 //   Если `restart: true` и рестарт поддержан — после `done` запрашивается
 //   graceful restart (exit 75, ADR-092 п. 7).
-import { spawn } from 'node:child_process';
+// - `GET /apply/status` — снапшот идущей/последней установки (с хвостом вывода):
+//   по нему UI восстанавливает прогресс после ухода из раздела.
+// - `GET /apply/stream` — SSE-поток текущей/последней операции **без запуска**
+//   (`readGuard`): подписка ≠ запуск. Догон прогресса идёт этим путём, поэтому
+//   гонка «снапшот ещё `running`, а установка уже завершилась» не может стоить
+//   второго `npm install` (D3).
+// - `POST /apply/cancel` — явная отмена (SIGTERM дочернему npm), идемпотентно.
+//
+// **Установка — фоновая серверная операция** (`UpdateApplyService`): SSE-поток —
+// только подписчик. Обрыв соединения (уход из раздела настроек, закрытие
+// вкладки) установку не прерывает; отмена — исключительно явный `cancel()`.
+// Поэтому `c.req.raw.signal` здесь больше не гасит дочерний процесс.
 import { Hono } from 'hono';
 import type { createMiddleware } from 'hono/factory';
 import { SYNTH_VERSION, type UpdatesConfig } from '@itphx/synth-shared';
 import type { MaintenanceAuditRepository } from '../../storage/ports/maintenance-audit-repository.js';
-import { recordMaintenanceAudit } from '../../maintenance/audit.js';
-import { getSelfUpdateSupport, type SelfUpdateSupport } from '../../maintenance/self-update.js';
 import {
-  buildUpdateInstallArgs,
-  describeNpmFailure,
-  formatNpmCommand,
-  resolveNpmInstallEnvironment,
-  resolveNpmVersion,
-} from '../../maintenance/update.js';
-import { getRestartStatus, requestRestart } from '../restart.js';
+  UpdateApplyService,
+  applyStartEvent,
+  isUpdateApplyFinished,
+  type NpmInstallContext,
+  type NpmInstallOutcome,
+  type UpdateApplyEvent,
+  type UpdateApplySnapshot,
+} from '../../maintenance/apply-service.js';
+import { getSelfUpdateSupport, type SelfUpdateSupport } from '../../maintenance/self-update.js';
+import { buildUpdateInstallArgs, formatNpmCommand } from '../../maintenance/update.js';
+import { getRestartStatus } from '../restart.js';
 import {
   checkForUpdates,
   fetchAvailableVersions,
@@ -36,8 +49,7 @@ import {
   type UpdateChannelChoice,
 } from '../../update-checker.js';
 
-/** Имя пакета CLI. */
-const PACKAGE_NAME = '@itphx/synth';
+export type { NpmInstallContext, NpmInstallOutcome } from '../../maintenance/apply-service.js';
 
 /** Значения `?channel=` (для проверки запроса). */
 const CHANNEL_VALUES: readonly UpdateChannelChoice[] = ['auto', 'stable', 'beta'];
@@ -90,30 +102,163 @@ export interface UpdateRoutesDeps {
   getRestartStatus?: () => { supported: boolean };
   /** Env (тесты). */
   env?: NodeJS.ProcessEnv;
+  /**
+   * Готовый сервис установки (тесты/композиция). По умолчанию фабрика создаёт
+   * свой экземпляр: глобального singleton нет — состояние изолировано по app.
+   */
+  applyService?: UpdateApplyService;
 }
-
-/** Что реально уходит дочернему npm (без секретов: креды прокси — только в `env`). */
-export interface NpmInstallContext {
-  /** argv (`npm install -g … --@itphx:registry=… --prefer-online`). */
-  args: string[];
-  /** Дополнительный env: `NODE_EXTRA_CA_CERTS`, `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`. */
-  env: Record<string, string>;
-}
-
-/** Исход установки (инъекция): код возврата и stderr для диагностики. */
-export interface NpmInstallOutcome {
-  code: number;
-  stderr?: string;
-}
-
-/** Хвост stderr для диагностики (не раздуваем память длинным выводом npm). */
-const STDERR_TAIL_LIMIT = 16_384;
 
 function _parseChannel(raw: string | undefined): UpdateChannelChoice | undefined {
   if (raw === undefined || raw === '') return undefined;
   return (CHANNEL_VALUES as readonly string[]).includes(raw)
     ? (raw as UpdateChannelChoice)
     : undefined;
+}
+
+/** Финальный кадр завершённой операции (догон уже закончившейся установки). */
+function finalEventOf(snapshot: UpdateApplySnapshot): UpdateApplyEvent {
+  if (snapshot.state === 'done') {
+    return {
+      type: 'done',
+      version: snapshot.version ?? '',
+      channel: snapshot.channel ?? 'stable',
+      registry: snapshot.registry ?? '',
+      restartScheduled: snapshot.restartScheduled === true,
+      message: snapshot.message ?? '',
+    };
+  }
+  return {
+    type: 'error',
+    message: snapshot.error ?? snapshot.message ?? 'Установка завершилась без результата',
+  };
+}
+
+/**
+ * Приёмник кадров SSE (структурный контракт). Выделен, чтобы обрыв записи
+ * проверялся тестом: брошенное `write` — сигнал «клиент отключился».
+ */
+export interface ApplyStreamSink {
+  /** Записать кадр (`data: {...}\n\n`). Исключение = обрыв потока. */
+  write: (chunk: string) => void;
+  /** Закрыть поток; на уже закрытом не бросает. */
+  close: () => void;
+}
+
+/**
+ * Подписка на поток установки: снапшот (догон) + live-события сервиса.
+ *
+ * Поток — **только подписчик**: закрытие клиентом отписывает слушателя и **не**
+ * трогает ни сервис, ни дочерний npm. Ошибка записи (`write` бросил, например
+ * закрытый контроллер) снимает подписку и закрывает приёмник (D4): иначе
+ * слушатель оставался бы в сервисе до завершения операции.
+ *
+ * @returns идемпотентная функция закрытия: и отписка, и закрытие приёмника
+ * выполняются **ровно один раз** — повторные вызовы (после финального кадра,
+ * `cancel()` потока, поздний `stop()`) ничего не делают и не бросают.
+ */
+export function openApplyStream(
+  service: Pick<UpdateApplyService, 'subscribe' | 'getSnapshot'>,
+  sink: ApplyStreamSink,
+): () => void {
+  let closed = false;
+  let sinkClosed = false;
+  let replaying = true;
+  let unsubscribe: (() => void) | null = null;
+  const buffered: UpdateApplyEvent[] = [];
+
+  /**
+   * Единый teardown: отписка и закрытие приёмника — каждое **ровно один раз**
+   * (D4). `sinkClosed` — отдельный флаг, а не переиспользование `closed`:
+   * при обрыве записи `closed` поднимается в этом же вызове, и без флага
+   * последующие `stop()` закрывали бы приёмник повторно.
+   */
+  const closeAll = (): void => {
+    if (!closed) {
+      closed = true;
+      unsubscribe?.();
+      unsubscribe = null;
+    }
+    if (sinkClosed) return;
+    sinkClosed = true;
+    try {
+      sink.close();
+    } catch {
+      // Поток уже закрыт клиентом — закрывать нечего.
+    }
+  };
+
+  const write = (event: UpdateApplyEvent): void => {
+    if (closed) return;
+    try {
+      sink.write(`data: ${JSON.stringify(event)}\n\n`);
+    } catch {
+      // Клиент уже отключился: без подписки и без исключений на закрытом потоке.
+      closeAll();
+    }
+  };
+  const deliver = (event: UpdateApplyEvent): void => {
+    write(event);
+    if (event.type === 'done' || event.type === 'error') closeAll();
+  };
+
+  // Подписка раньше снапшота: live-события между ними не теряются, порядок
+  // восстанавливается буфером (снапшот → накопленный хвост → буфер).
+  unsubscribe = service.subscribe((event) => {
+    if (replaying) {
+      buffered.push(event);
+      return;
+    }
+    deliver(event);
+  });
+
+  const snapshot = service.getSnapshot();
+  const startEvent = applyStartEvent(snapshot);
+  if (startEvent) write(startEvent);
+  for (const line of snapshot.lines) write({ type: 'progress', data: line });
+  replaying = false;
+  for (const event of buffered.splice(0)) deliver(event);
+  if (closed) return closeAll;
+
+  if (isUpdateApplyFinished(snapshot.state)) {
+    deliver(finalEventOf(snapshot));
+    return closeAll;
+  }
+  if (snapshot.state === 'idle') {
+    // Установки нет вовсе (или она сброшена) — поток закрываем пустым.
+    closeAll();
+  }
+
+  return closeAll;
+}
+
+/**
+ * SSE-поток установки поверх `ReadableStream`: снапшот (догон) + live-события.
+ * Запуска установки здесь нет — поток только читает состояние сервиса.
+ */
+function createApplyStream(service: UpdateApplyService): Response {
+  let stop: (() => void) | null = null;
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const encoder = new TextEncoder();
+      stop = openApplyStream(service, {
+        write: (chunk) => controller.enqueue(encoder.encode(chunk)),
+        close: () => controller.close(),
+      });
+    },
+    cancel() {
+      // Отписка клиента: слушатель снимается, установка продолжается.
+      stop?.();
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+    },
+  });
 }
 
 export function createUpdateRoutes(
@@ -126,6 +271,16 @@ export function createUpdateRoutes(
   const env = deps.env ?? process.env;
   const readGuard = opts.readGuard ?? auth.requireAuth;
   const writeGuard = opts.writeGuard ?? auth.requireAuth;
+
+  // Установка — фоновая операция, живущая вне SSE-подписчика (per-app сервис).
+  const service = deps.applyService ?? new UpdateApplyService({
+    ...(deps.audit ? { audit: deps.audit } : {}),
+    ...(deps.npmInstall ? { npmInstall: deps.npmInstall } : {}),
+    ...(deps.npmEnvironment ? { npmEnvironment: deps.npmEnvironment } : {}),
+    ...(deps.npmVersion ? { npmVersion: deps.npmVersion } : {}),
+    ...(deps.requestRestart ? { requestRestart: deps.requestRestart } : {}),
+    env,
+  });
 
   app.get('/check', readGuard, async (c) => {
     const channelRaw = c.req.query('channel');
@@ -158,8 +313,28 @@ export function createUpdateRoutes(
     }
   });
 
+  /** Снапшот установки: восстановление состояния UI после ухода из раздела. */
+  app.get('/apply/status', readGuard, (c) => c.json(service.getSnapshot()));
+
+  /**
+   * SSE-поток текущей/последней операции **без запуска** (D3): подписка ≠
+   * запуск. UI догоняет прогресс отсюда, поэтому «снапшот `running`, а установка
+   * уже завершилась» не может привести ко второму `npm install`.
+   */
+  app.get('/apply/stream', readGuard, () => createApplyStream(service));
+
+  /** Явная отмена установки; идемпотентно — при простое вернёт `state:'idle'`. */
+  app.post('/apply/cancel', writeGuard, (c) => c.json(service.cancel()));
+
   app.post('/apply', writeGuard, async (c) => {
-    const signal = c.req.raw.signal;
+    // Догон: установка уже идёт — второй npm не запускаем, отдаём поток текущей
+    // операции (снапшот + накопленный хвост + live-события). Проверки версии и
+    // реестра для повторного подключения не нужны: операция уже разрешена.
+    // Чистая подписка (без риска гонки) — `GET /apply/stream`.
+    if (service.getSnapshot().state === 'running') {
+      return createApplyStream(service);
+    }
+
     const body = (await c.req.json().catch(() => ({}))) as UpdateApplyBody;
 
     if (body.channel !== undefined && body.channel !== 'stable' && body.channel !== 'beta') {
@@ -229,175 +404,23 @@ export function createUpdateRoutes(
     const restartStatus = (deps.getRestartStatus ?? getRestartStatus)();
     const willRestart = body.restart === true && restartStatus.supported;
 
-    // ADR-099: дочерний npm не наследует доверие TLS/прокси процесса — env
-    // собирается из `security.tls` (CA) и маршрута прокси реестра.
-    const resolveNpmEnv = deps.npmEnvironment ?? resolveNpmInstallEnvironment;
-    // Инъекция установки (тесты) — реальный npm не запускается вовсе.
-    const detectNpmVersion = deps.npmVersion ?? (deps.npmInstall ? undefined : resolveNpmVersion);
     // Scoped-ключ, не `--registry`: публичные зависимости должны ставиться
     // из реестра по умолчанию (в Gitea их нет — иначе 404).
     const installArgs = buildUpdateInstallArgs(target, registry, true);
     const installCommand = formatNpmCommand(installArgs);
 
-    const stream = new ReadableStream({
-      start(controller) {
-        const encoder = new TextEncoder();
-        let closed = false;
-        let child: ReturnType<typeof spawn> | null = null;
-        let stderrTail = '';
-
-        const send = (data: Record<string, unknown>) => {
-          try {
-            controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
-          } catch {
-            // disconnected
-          }
-        };
-        const close = () => {
-          if (closed) return;
-          closed = true;
-          try { controller.close(); } catch { /* already closed */ }
-        };
-
-        const finish = async (code: number, stderr = ''): Promise<void> => {
-          if (code === 0) {
-            send({
-              type: 'done',
-              version: target,
-              channel,
-              registry,
-              restartScheduled: willRestart,
-              message: willRestart
-                ? 'Обновление установлено — инстанс перезапускается'
-                : 'Обновление установлено. Перезапустите инстанс вручную.',
-            });
-            close();
-            await recordMaintenanceAudit(deps.audit, {
-              op: 'update.applied',
-              status: 'ok',
-              actor: 'api',
-              details: { from: SYNTH_VERSION, to: target, channel, registry, version: target },
-            });
-            if (willRestart) {
-              try {
-                await (deps.requestRestart ?? requestRestart)();
-              } catch (err) {
-                console.warn(
-                  `[updates] рестарт после обновления не запрошен: ${
-                    err instanceof Error ? err.message : String(err)
-                  }`,
-                );
-              }
-            }
-            return;
-          }
-          // Сырое «код 1» бесполезно: TLS-недоверие/ETARGET объясняем по stderr.
-          const failure = describeNpmFailure({ code, stderr, registry });
-          console.warn(`[updates] установка ${PACKAGE_NAME}@${target} не удалась: ${failure.message}`);
-          send({ type: 'error', message: failure.message });
-          close();
-          await recordMaintenanceAudit(deps.audit, {
-            op: 'update.failed',
-            status: 'failed',
-            actor: 'api',
-            details: { from: SYNTH_VERSION, to: target, channel, registry, version: target },
-            error: failure.message,
-          });
-        };
-
-        const run = async (): Promise<void> => {
-          let npmVersion: string | undefined;
-          if (detectNpmVersion) {
-            try {
-              npmVersion = (await detectNpmVersion()) || undefined;
-            } catch {
-              npmVersion = undefined;
-            }
-          }
-
-          // Диагностика: фактический argv и версия npm (в `~/.npm/_logs` лезть не нужно).
-          send({
-            type: 'start',
-            message: `Установка ${PACKAGE_NAME}@${target} (канал ${channel}, реестр ${registry})...`,
-            version: target,
-            channel,
-            registry,
-            command: installCommand,
-            ...(npmVersion !== undefined ? { npmVersion } : {}),
-          });
-
-          let extraEnv: Record<string, string> = {};
-          try {
-            extraEnv = await resolveNpmEnv(registry);
-          } catch (err) {
-            // Политика доверия не собралась — установка всё равно пробуется;
-            // причина провала всплывёт диагностикой TLS.
-            console.warn(
-              `[updates] env дочернего npm не собран: ${
-                err instanceof Error ? err.message : String(err)
-              }`,
-            );
-          }
-          if (signal.aborted) {
-            close();
-            return;
-          }
-
-          // Тесты: инъектированная установка без spawn.
-          if (deps.npmInstall) {
-            const outcome = await deps.npmInstall(target, registry, {
-              args: installArgs,
-              env: extraEnv,
-            });
-            const code = typeof outcome === 'number' ? outcome : outcome.code;
-            const stderr = typeof outcome === 'number' ? '' : outcome.stderr ?? '';
-            await finish(code, stderr);
-            return;
-          }
-
-          const spawned = spawn('npm', installArgs, {
-            stdio: ['ignore', 'pipe', 'pipe'],
-            env: { ...env, ...extraEnv },
-          });
-          child = spawned;
-
-          spawned.stdout?.on('data', (chunk: Buffer) => {
-            send({ type: 'progress', data: chunk.toString().trim() });
-          });
-          spawned.stderr?.on('data', (chunk: Buffer) => {
-            const text = chunk.toString();
-            stderrTail = (stderrTail + text).slice(-STDERR_TAIL_LIMIT);
-            send({ type: 'stderr', data: text.trim() });
-          });
-
-          spawned.on('close', (code) => {
-            void finish(code ?? 1, stderrTail);
-          });
-
-          spawned.on('error', (err) => {
-            send({ type: 'error', message: err.message });
-            close();
-          });
-        };
-
-        signal.addEventListener('abort', () => {
-          child?.kill('SIGTERM');
-          close();
-        }, { once: true });
-
-        void run().catch((err: unknown) => {
-          send({ type: 'error', message: err instanceof Error ? err.message : String(err) });
-          close();
-        });
-      },
+    // Аудит и рестарт выполняет сервис по завершении npm — независимо от того,
+    // остался ли хоть один подписчик SSE.
+    await service.start({
+      version: target,
+      channel,
+      registry,
+      args: installArgs,
+      command: installCommand,
+      restart: willRestart,
     });
 
-    return new Response(stream, {
-      headers: {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
-      },
-    });
+    return createApplyStream(service);
   });
 
   return app;

@@ -1005,7 +1005,17 @@
   первый тик 30 с, затем интервал; тумблер runtime перечитывается на каждом тике, таймеры живут,
   пока передан порт настроек); `server/routes/updates.ts` — `/api/v2/updates/check|apply`
   (`readGuard`/`writeGuard`, по умолчанию `requireAuth`; managed — ADMIN), SSE-установка и
-  admission-гейт `maintenance/self-update.ts`; `server/routes/settings-updates.ts` —
+  admission-гейт `maintenance/self-update.ts`; установка — **фоновая операция**:
+  `maintenance/apply-service.ts` (`UpdateApplyService`, экземпляр per-app) владеет дочерним npm и
+  состоянием (`idle|running|done|error|cancelled`, хвост `lines`), обрыв SSE её не отменяет (отмена —
+  `POST /apply/cancel`, догон — `GET /apply/stream`, **подписка ≠ запуск**; `POST /apply` при
+  `running` тоже отдаёт поток-догон, но запуском остаётся только он), аудит
+  `update.applied`/`update.failed` и рестарт — по завершении npm независимо от подписчиков;
+  обрыв записи в поток (`openApplyStream`, приёмник `write` бросил) снимает слушателя, а не оставляет
+  его в сервисе; возвращаемое закрытие **идемпотентно целиком** — отписка и `sink.close()`
+  выполняются ровно один раз (флаг `sinkClosed`), повторные вызовы (финальный кадр → `cancel()`
+  потока → поздний `stop()`) ничего не делают;
+  `server/routes/settings-updates.ts` —
   `/api/v2/settings/updates` (runtime-тумблер `check`, `source`/`envLocked`, приоритет env > runtime >
   config > default). CLI `synth service` — `cli/service-commands.ts` (см. ниже, ADR-134).
 - `analytics/*` — ADR-102: аналитика и отчётность инстанса. `recorder.ts` — `AnalyticsRecorder`

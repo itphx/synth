@@ -2,8 +2,9 @@
 //
 // Контракт API v2: `GET /updates/check?channel&force` (ADR-133 §2/§3),
 // `GET/PUT/DELETE /settings/updates` (канал выводится из установленной версии,
-// автопроверка по умолчанию выключена) и `POST /updates/apply` — SSE-поток
-// установки (`start`/`progress`/`stderr`/`done`/`error`).
+// автопроверка по умолчанию выключена), `POST /updates/apply` — SSE-поток
+// установки (`start`/`progress`/`stderr`/`done`/`error`) и `GET
+// /updates/apply/stream` — тот же поток **без запуска** (подписка ≠ запуск).
 //
 // Типы объявлены локально: бизнес-типы живут в core, но тянуть core в
 // браузерный бандл нельзя (см. `packages/ui/AGENTS.md`).
@@ -99,6 +100,65 @@ export interface ApplyUpdateInput {
 
 /** Тип события `done` (для обработчика успеха). */
 export type UpdateDoneEvent = Extract<UpdateApplyEvent, { type: 'done' }>
+
+/** Состояние установки обновления на сервере (фоновая операция, ADR-133). */
+export type UpdateApplyState = 'idle' | 'running' | 'done' | 'error' | 'cancelled'
+
+/**
+ * Снапшот установки (`GET /api/v2/updates/apply/status`).
+ *
+ * Установка живёт на сервере вне SSE-подписчика: уход из раздела не прерывает
+ * её, а состояние и хвост вывода читаются этим снапшотом при возврате.
+ */
+export interface UpdateApplySnapshot {
+  state: UpdateApplyState
+  /** Целевая версия. */
+  version?: string
+  channel?: ResolvedUpdateChannel
+  registry?: string
+  /** Фактический argv дочернего npm (без секретов). */
+  command?: string
+  npmVersion?: string
+  /** Рестарт запрошен (или запросится по завершении). */
+  restartScheduled?: boolean
+  /** Человекочитаемое сообщение (идёт установка / успех / отмена). */
+  message?: string
+  /** Причина ошибки. */
+  error?: string
+  startedAt?: string
+  finishedAt?: string
+  /** Хвост вывода npm (последние строки). */
+  lines: string[]
+}
+
+const APPLY_STATES: readonly UpdateApplyState[] = ['idle', 'running', 'done', 'error', 'cancelled']
+
+const isApplyState = (value: unknown): value is UpdateApplyState =>
+  typeof value === 'string' && (APPLY_STATES as readonly string[]).includes(value)
+
+/** Разбор снапшота установки: битые/отсутствующие поля не ломают карточку. */
+function normalizeApplySnapshot(raw: unknown): UpdateApplySnapshot {
+  const body = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const lines = Array.isArray(body.lines)
+    ? body.lines.filter((line): line is string => typeof line === 'string')
+    : []
+  return {
+    state: isApplyState(body.state) ? body.state : 'idle',
+    ...(typeof body.version === 'string' ? { version: body.version } : {}),
+    ...(body.channel === 'beta' || body.channel === 'stable'
+      ? { channel: body.channel }
+      : {}),
+    ...(typeof body.registry === 'string' ? { registry: body.registry } : {}),
+    ...(typeof body.command === 'string' ? { command: body.command } : {}),
+    ...(typeof body.npmVersion === 'string' ? { npmVersion: body.npmVersion } : {}),
+    ...(body.restartScheduled === true ? { restartScheduled: true } : {}),
+    ...(typeof body.message === 'string' ? { message: body.message } : {}),
+    ...(typeof body.error === 'string' ? { error: body.error } : {}),
+    ...(typeof body.startedAt === 'string' ? { startedAt: body.startedAt } : {}),
+    ...(typeof body.finishedAt === 'string' ? { finishedAt: body.finishedAt } : {}),
+    lines,
+  }
+}
 
 const CHANNELS: readonly UpdateChannel[] = ['auto', 'stable', 'beta']
 const SOURCES: readonly UpdatesSettingsSource[] = ['env', 'runtime', 'config', 'default']
@@ -211,6 +271,60 @@ function drainFrames(buffer: string, onEvent: (event: UpdateApplyEvent) => void)
   }
 }
 
+/**
+ * Чтение SSE-потока установки (общее для запуска и подписки): кадры `data:
+ * {...}` разбираются построчно, `signal` рвёт только чтение.
+ */
+async function readApplyStream(
+  url: string,
+  init: RequestInit,
+  onEvent: (event: UpdateApplyEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await fetch(url, signal ? { ...init, signal } : init)
+  if (!response.ok) throw await toStreamError(response)
+  if (!response.body) {
+    throw Object.assign(new Error('Streaming unavailable'), { status: response.status })
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  const cancelReader = () => {
+    void reader.cancel().catch(() => undefined)
+  }
+  signal?.addEventListener('abort', cancelReader, { once: true })
+  let buffer = ''
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      buffer = drainFrames(buffer, onEvent)
+    }
+    buffer += decoder.decode()
+    const tail = buffer.trim()
+    if (tail) {
+      const event = parseFrame(tail)
+      if (event) onEvent(event)
+    }
+  } finally {
+    signal?.removeEventListener('abort', cancelReader)
+  }
+}
+
+/** Запрос к SSE-потоку установки: `Accept: text/event-stream` (+ JSON-тело запуска). */
+function applyStreamInit(method: 'GET' | 'POST', body?: string): RequestInit {
+  return {
+    method,
+    credentials: 'include',
+    headers:
+      body === undefined
+        ? { Accept: 'text/event-stream' }
+        : { Accept: 'text/event-stream', 'Content-Type': 'application/json' },
+    ...(body === undefined ? {} : { body }),
+  }
+}
+
 export const updatesApi = {
   /** GET /settings/updates — канал, автопроверка и реестры. */
   async getUpdatesSettings(): Promise<UpdatesSettings> {
@@ -261,56 +375,82 @@ export const updatesApi = {
   },
 
   /**
-   * POST /updates/apply — SSE-поток установки. Кадры `data: {...}` читаются
-   * построчно; отмена — через внешний `AbortSignal` (поток и установка на
-   * сервере обрываются по разрыву соединения).
+   * POST /updates/apply — **запуск** установки; ответ — SSE-поток её прогресса.
+   *
+   * Установка — **фоновая операция на сервере**: `signal` отписывает только
+   * поток (уход из раздела, закрытие вкладки), саму установку он не отменяет.
+   * Догон прогресса идёт `GET /updates/apply/stream` (`subscribeApply`) —
+   * подписка не запускает второй npm. Отмена — только явный `cancelApply()`.
    */
   async applyUpdate(
     input: ApplyUpdateInput,
     onEvent: (event: UpdateApplyEvent) => void,
     signal?: AbortSignal,
   ): Promise<void> {
-    const response = await fetch(`${BASE_URL}/updates/apply`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream',
-      },
-      body: JSON.stringify({
-        ...(input.version ? { version: input.version } : {}),
-        ...(input.channel ? { channel: input.channel } : {}),
-        restart: input.restart === true,
-      }),
-      ...(signal ? { signal } : {}),
-    })
-    if (!response.ok) throw await toStreamError(response)
-    if (!response.body) {
-      throw Object.assign(new Error('Streaming unavailable'), { status: response.status })
-    }
+    await readApplyStream(
+      `${BASE_URL}/updates/apply`,
+      applyStreamInit(
+        'POST',
+        JSON.stringify({
+          ...(input.version ? { version: input.version } : {}),
+          ...(input.channel ? { channel: input.channel } : {}),
+          restart: input.restart === true,
+        }),
+      ),
+      onEvent,
+      signal,
+    )
+  },
 
-    const reader = response.body.getReader()
-    const decoder = new TextDecoder()
-    const cancelReader = () => {
-      void reader.cancel().catch(() => undefined)
-    }
-    signal?.addEventListener('abort', cancelReader, { once: true })
-    let buffer = ''
+  /**
+   * GET /updates/apply/stream — SSE-поток текущей/последней операции **без
+   * запуска** (подписка ≠ запуск, D3).
+   *
+   * Догон после ухода из раздела: сервер отдаёт синтетический кадр `start` из
+   * снапшота, накопленный хвост как `progress`, затем live-события; для
+   * завершённой операции — сразу финальный `done`/`error` и закрытие. Второго
+   * `npm install` этот запрос не запускает даже если операция завершилась между
+   * `getApplyStatus()` и подпиской.
+   */
+  async subscribeApply(
+    onEvent: (event: UpdateApplyEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await readApplyStream(
+      `${BASE_URL}/updates/apply/stream`,
+      applyStreamInit('GET'),
+      onEvent,
+      signal,
+    )
+  },
+
+  /**
+   * GET /updates/apply/status — снапшот идущей/последней установки.
+   *
+   * Установка — фоновая серверная операция: этим запросом UI восстанавливает
+   * состояние и хвост вывода после ухода из раздела (и после перезагрузки
+   * вкладки). Отсутствующий эндпоинт (старый сервер) → `null`.
+   */
+  async getApplyStatus(): Promise<UpdateApplySnapshot | null> {
     try {
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        buffer = drainFrames(buffer, onEvent)
-      }
-      buffer += decoder.decode()
-      const tail = buffer.trim()
-      if (tail) {
-        const event = parseFrame(tail)
-        if (event) onEvent(event)
-      }
-    } finally {
-      signal?.removeEventListener('abort', cancelReader)
+      const raw = await fetchJSON<Record<string, unknown>>(`${BASE_URL}/updates/apply/status`)
+      return normalizeApplySnapshot(raw)
+    } catch (err) {
+      // 404 — сервер без фоновой установки: снапшота нет, карточка работает как раньше.
+      if (updateErrorStatus(err) === 404) return null
+      throw err
     }
+  },
+
+  /**
+   * POST /updates/apply/cancel — явная отмена установки (SIGTERM дочернему npm).
+   * Идемпотентно: при простое сервер вернёт `state: 'idle'`.
+   */
+  async cancelApply(): Promise<UpdateApplySnapshot> {
+    const raw = await fetchJSON<Record<string, unknown>>(`${BASE_URL}/updates/apply/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    })
+    return normalizeApplySnapshot(raw)
   },
 }

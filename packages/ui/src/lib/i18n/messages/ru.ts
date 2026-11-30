@@ -3150,8 +3150,12 @@ export const dict = {
   'admin.updates.cancel': 'Отмена',
   'admin.updates.cancelled': 'Установка отменена',
   'admin.updates.doneRestartScheduled': 'Обновление установлено. Инстанс перезапускается…',
+  'admin.updates.doneRestartApplied':
+    'Обновление установлено и применено. Перезагрузите страницу, чтобы загрузить новую версию',
+  'admin.updates.reloadPage': 'Перезагрузить страницу',
   'admin.updates.doneNeedRestart': 'Обновление установлено. Перезапустите инстанс',
   'admin.updates.doneVersion': 'Установленная версия: {version}',
+  'admin.updates.donePrevious': 'Последняя установка: {version}',
   'admin.updates.restartNow': 'Перезапустить',
   'admin.updates.restarting': 'Перезапуск…',
   'admin.updates.restartWaiting': 'Ожидаем запуск инстанса и перезагрузим страницу.',

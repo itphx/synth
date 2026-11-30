@@ -2662,6 +2662,24 @@ export type {
   NpmInstallContext,
   NpmInstallOutcome,
 } from './server/routes/updates.js';
+// ADR-133: установка обновления — фоновая серверная операция (не привязана к SSE).
+export {
+  UpdateApplyService,
+  applyStartEvent,
+  isUpdateApplyFinished,
+  UPDATE_APPLY_MAX_BYTES,
+  UPDATE_APPLY_MAX_LINES,
+} from './maintenance/apply-service.js';
+export type {
+  UpdateApplyEvent,
+  UpdateApplyInput,
+  UpdateApplyListener,
+  UpdateApplyServiceDeps,
+  UpdateApplySnapshot,
+  UpdateApplyState,
+  NpmChildProcess,
+  NpmSpawn,
+} from './maintenance/apply-service.js';
 // ADR-092: авто-миграции при старте (обязательная страховочная копия, лок).
 export { applyStartupMigrations, applyPendingRestore } from './maintenance/startup.js';
 export type {

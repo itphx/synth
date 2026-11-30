@@ -20,11 +20,13 @@ import { dict as enDict } from '@/lib/i18n/messages/en'
 import { synthApi } from '@/lib/api/synthApi'
 import {
   updatesApi,
+  type UpdateApplySnapshot,
   type UpdateCheckResult,
   type UpdateDoneEvent,
   type UpdatesSettings,
 } from '@/lib/api/updates'
 import type { RestartStatus } from '@/lib/api/synthApi'
+import { useUpdatesApplyStore } from '@/stores/updatesApplyStore'
 import { UpdatesCard } from './UpdatesCard'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -136,15 +138,31 @@ async function clickSwitch(container: HTMLElement, wrapperTestId: string): Promi
   await clickElement(sw as HTMLElement)
 }
 
+const IDLE_SNAPSHOT: UpdateApplySnapshot = { state: 'idle', lines: [] }
+
 let getSettings: MockInstance
 let putSettings: MockInstance
 let handleCheckUpdates: MockInstance
 let applyUpdates: MockInstance
+let subscribeApply: MockInstance
+let getApplyStatus: MockInstance
+let cancelApply: MockInstance
 let getRestart: MockInstance
 let getHealth: MockInstance
 
+/** Снять с экрана последнюю отрисованную карточку (уход в другой раздел). */
+async function unmountLastCard(): Promise<void> {
+  const entry = roots.pop()
+  if (!entry) return
+  await act(async () => {
+    entry.root.unmount()
+  })
+  entry.container.remove()
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
+  useUpdatesApplyStore.getState().reset()
   mocks.confirm.mockResolvedValue(true)
   getSettings = vi
     .spyOn(updatesApi, 'getUpdatesSettings')
@@ -168,6 +186,11 @@ beforeEach(() => {
         message: 'installed',
       } satisfies UpdateDoneEvent)
     })
+  getApplyStatus = vi.spyOn(updatesApi, 'getApplyStatus').mockResolvedValue(IDLE_SNAPSHOT)
+  subscribeApply = vi
+    .spyOn(updatesApi, 'subscribeApply')
+    .mockImplementation(async () => undefined)
+  cancelApply = vi.spyOn(updatesApi, 'cancelApply').mockResolvedValue(IDLE_SNAPSHOT)
   getRestart = vi.spyOn(synthApi, 'getRestartStatus').mockResolvedValue(RESTART_SUPPORTED)
   getHealth = vi.spyOn(synthApi, 'getHealth').mockResolvedValue({
     status: 'ok',
@@ -185,6 +208,7 @@ afterEach(async () => {
     })
     entry.container.remove()
   }
+  useUpdatesApplyStore.getState().reset()
   vi.useRealTimers()
   vi.restoreAllMocks()
   document.body.innerHTML = ''
@@ -359,6 +383,47 @@ describe('UpdatesCard (ADR-133)', () => {
     expect(onReload).toHaveBeenCalledTimes(1)
   })
 
+  /**
+   * D5: вкладку перезагрузили во время установки, при возврате `resume()` читает
+   * `/health` — если он уже отдаёт установленную версию, рестарт применён:
+   * оверлея и авто-перезагрузки нет (перезагрузка — по действию пользователя).
+   */
+  it('D5: восстановленный done с применённым рестартом — без оверлея и авто-перезагрузки', async () => {
+    getSettings.mockResolvedValue({ ...SETTINGS, check: true, lastCheck: LAST_CHECK })
+    getApplyStatus.mockResolvedValue({
+      state: 'done',
+      version: '0.20.0',
+      channel: 'stable',
+      restartScheduled: true,
+      message: 'installed',
+      lines: [],
+    })
+    getHealth.mockResolvedValue({
+      status: 'ok',
+      version: '0.20.0',
+      time: '2026-11-11T10:05:00.000Z',
+      startedAt: '2026-11-11T10:05:00.000Z',
+    })
+    const onReload = vi.fn()
+    const container = await renderCard(onReload)
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40))
+    })
+    await flush()
+
+    expect(getHealth).toHaveBeenCalled()
+    expect(byTestId(container, 'updates-restart-overlay')).toBeNull()
+    expect(onReload).not.toHaveBeenCalled()
+    expect(byTestId(container, 'updates-done')?.textContent).toContain(
+      'Update installed and applied',
+    )
+
+    // Перезагрузка доступна как явное действие.
+    await click(container, 'updates-reload-page')
+    expect(onReload).toHaveBeenCalledTimes(1)
+  })
+
   it('перезапуск недоступен — чекбокс рестарта заблокирован с причиной', async () => {
     getRestart.mockResolvedValue(RESTART_DISABLED)
     const container = await renderCard()
@@ -476,6 +541,87 @@ describe('UpdatesCard (ADR-133)', () => {
     expect(byTestId(container, 'updates-apply')).toBeNull()
   })
 
+  it('уход из раздела не прерывает установку; при возврате прогресс на месте', async () => {
+    const signals: AbortSignal[] = []
+    let emit: ((event: Parameters<Parameters<typeof updatesApi.applyUpdate>[1]>[0]) => void) | null =
+      null
+    applyUpdates.mockImplementation((_input, onEvent, signal: AbortSignal) => {
+      signals.push(signal)
+      emit = onEvent as typeof emit
+      onEvent({
+        type: 'start',
+        message: 'Установка @itphx/synth@0.20.0...',
+        version: '0.20.0',
+        channel: 'stable',
+        registry: 'https://registry.npmjs.org',
+        command: 'npm install -g @itphx/synth@0.20.0 --prefer-online',
+      })
+      onEvent({ type: 'progress', data: 'added 1 package' })
+      // Поток не завершается: установка ещё идёт на сервере.
+      return new Promise<void>(() => undefined)
+    })
+
+    const container = await renderCard()
+    await click(container, 'updates-check')
+    await click(container, 'updates-apply')
+    expect(byTestId(container, 'updates-progress')).not.toBeNull()
+
+    // Переход в другой раздел настроек: карточка размонтирована. Подписка
+    // (AbortController стора) принадлежит не карточке — установка не рвётся.
+    await unmountLastCard()
+    expect(signals[0]?.aborted).toBe(false)
+
+    // Установка идёт дальше: события продолжают приходить в стор без карточки.
+    await act(async () => {
+      emit?.({ type: 'progress', data: 'added 2 packages' })
+    })
+    expect(useUpdatesApplyStore.getState().lines).toContain('added 2 packages')
+
+    // Возврат в раздел: снапшот идущей операции восстанавливает прогресс.
+    getApplyStatus.mockResolvedValue({
+      state: 'running',
+      version: '0.20.0',
+      channel: 'stable',
+      registry: 'https://registry.npmjs.org',
+      command: 'npm install -g @itphx/synth@0.20.0 --prefer-online',
+      lines: ['Установка @itphx/synth@0.20.0...', 'added 1 package', 'added 2 packages'],
+    })
+
+    const again = await renderCard()
+    await flush()
+    await flush()
+
+    expect(getApplyStatus).toHaveBeenCalled()
+    // Прогресс на месте, отмена доступна — установка продолжается.
+    expect(byTestId(again, 'updates-log')?.textContent).toContain('added 2 packages')
+    expect(byTestId(again, 'updates-cancel')).not.toBeNull()
+    // Второго npm не запущено: подписка та же, POST был один.
+    expect(applyUpdates).toHaveBeenCalledTimes(1)
+  })
+
+  it('«Отмена» вызывает явный эндпоинт отмены, устанавливая состояние cancelled', async () => {
+    applyUpdates.mockImplementation((_input, onEvent) => {
+      onEvent({ type: 'start', message: 'Установка @itphx/synth@0.20.0...' })
+      return new Promise<void>(() => undefined)
+    })
+    cancelApply.mockResolvedValue({
+      state: 'cancelled',
+      lines: [],
+      message: 'Установка отменена',
+    })
+
+    const container = await renderCard()
+    await click(container, 'updates-check')
+    await click(container, 'updates-apply')
+    expect(byTestId(container, 'updates-cancel')).not.toBeNull()
+
+    await click(container, 'updates-cancel')
+
+    expect(cancelApply).toHaveBeenCalledTimes(1)
+    expect(byTestId(container, 'updates-error')?.textContent).toContain('Installation cancelled')
+    expect(byTestId(container, 'updates-progress')).toBeNull()
+  })
+
   it('пустое поле lastCheck от старого сервера не ломает карточку', async () => {
     const withoutLastCheck = { ...SETTINGS } as Partial<UpdatesSettings>
     delete withoutLastCheck.lastCheck
@@ -485,5 +631,134 @@ describe('UpdatesCard (ADR-133)', () => {
     expect(byTestId(container, 'updates-last-check')).not.toBeNull()
     expect(byTestId(container, 'updates-last-check-time')?.textContent).toBe('Not checked yet')
     expect(byTestId(container, 'updates-current')?.textContent).toContain('Current version')
+  })
+
+  /**
+   * D1: снапшот `done` живёт на сервере до перезапуска процесса, поэтому
+   * блокировка «есть done → кнопка недоступна» навсегда закрывала установку
+   * следующей версии (SYNTH_RESTART_MODE=disabled — дефолт).
+   */
+  it('D1: `done` прошлой версии не блокирует установку новой', async () => {
+    getSettings.mockResolvedValue({
+      ...SETTINGS,
+      check: true,
+      // Доступна 0.21.0, а снапшот помнит установку 0.20.0.
+      lastCheck: { ...LAST_CHECK, latestVersion: '0.21.0' },
+    })
+    getApplyStatus.mockResolvedValue({
+      state: 'done',
+      version: '0.20.0',
+      channel: 'stable',
+      restartScheduled: false,
+      message: 'installed',
+      lines: ['added 1 package'],
+    })
+    const container = await renderCard()
+
+    const apply = byTestId(container, 'updates-apply') as HTMLButtonElement
+    expect(apply).not.toBeNull()
+    expect(apply.hasAttribute('disabled')).toBe(false)
+    // Блок `done` не выдаёт прошлую установку за текущую цель.
+    expect(byTestId(container, 'updates-done')).toBeNull()
+    expect(byTestId(container, 'updates-done-previous')?.textContent).toContain(
+      'Last installation: 0.20.0',
+    )
+    // Восстановленный прогресс не выглядит идущей установкой.
+    expect(byTestId(container, 'updates-progress')).toBeNull()
+
+    await click(container, 'updates-apply')
+    expect(applyUpdates).toHaveBeenCalledTimes(1)
+    expect(applyUpdates.mock.calls[0]![0]).toEqual({
+      version: '0.21.0',
+      channel: 'stable',
+      restart: true,
+    })
+  })
+
+  it('D1: `done` той же версии, что доступна, блокирует повторную установку', async () => {
+    getSettings.mockResolvedValue({ ...SETTINGS, check: true, lastCheck: LAST_CHECK })
+    getApplyStatus.mockResolvedValue({
+      state: 'done',
+      version: '0.20.0',
+      channel: 'stable',
+      restartScheduled: false,
+      message: 'installed',
+      lines: [],
+    })
+    const container = await renderCard()
+
+    const apply = byTestId(container, 'updates-apply') as HTMLButtonElement
+    expect(apply.hasAttribute('disabled')).toBe(true)
+    expect(byTestId(container, 'updates-done')).not.toBeNull()
+    expect(byTestId(container, 'updates-done-previous')).toBeNull()
+  })
+
+  /**
+   * D3: догон идущей установки идёт потоком-**подпиской**
+   * (`GET /updates/apply/stream`), а не повторным `POST /apply` — подписка не
+   * может запустить второй `npm install`.
+   */
+  it('D3: догон идущей установки подписывается на поток, а не на POST /apply', async () => {
+    getApplyStatus.mockResolvedValue({
+      state: 'running',
+      version: '0.20.0',
+      channel: 'stable',
+      registry: 'https://registry.npmjs.org',
+      command: 'npm install -g @itphx/synth@0.20.0 --prefer-online',
+      lines: ['added 1 package'],
+    })
+    subscribeApply.mockImplementation(
+      (onEvent: Parameters<typeof updatesApi.subscribeApply>[0]) => {
+        onEvent({
+          type: 'start',
+          version: '0.20.0',
+          channel: 'stable',
+          registry: 'https://registry.npmjs.org',
+        })
+        onEvent({ type: 'progress', data: 'added 2 packages' })
+        // Установка ещё идёт на сервере — поток не завершается.
+        return new Promise<void>(() => undefined)
+      },
+    )
+
+    const container = await renderCard()
+
+    expect(subscribeApply).toHaveBeenCalledTimes(1)
+    expect(applyUpdates).not.toHaveBeenCalled()
+    expect(byTestId(container, 'updates-log')?.textContent).toContain('added 2 packages')
+    expect(byTestId(container, 'updates-cancel')).not.toBeNull()
+  })
+
+  /**
+   * D2: терминальные `cancelled`/`error` из восстановленного снапшота — это
+   * исторический факт, а не событие «только что»: алерт свежей ошибки не
+   * поднимается (живые события показываются как раньше).
+   */
+  it('D2: отменённый/упавший снапшот не показывает свежую ошибку', async () => {
+    getApplyStatus.mockResolvedValue({
+      state: 'cancelled',
+      version: '0.20.0',
+      channel: 'stable',
+      message: 'Установка отменена',
+      lines: ['added 1 package'],
+    })
+    const container = await renderCard()
+
+    expect(byTestId(container, 'updates-error')).toBeNull()
+    expect(byTestId(container, 'updates-progress')).toBeNull()
+
+    await unmountLastCard()
+
+    getApplyStatus.mockResolvedValue({
+      state: 'error',
+      version: '0.20.0',
+      channel: 'stable',
+      error: 'npm ERR! ETARGET',
+      message: 'npm ERR! ETARGET',
+      lines: ['npm ERR! ETARGET'],
+    })
+    const again = await renderCard()
+    expect(byTestId(again, 'updates-error')).toBeNull()
+    expect(byTestId(again, 'updates-progress')).toBeNull()
   })
 })

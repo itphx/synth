@@ -3133,8 +3133,12 @@ export const dict = {
   'admin.updates.cancel': 'Cancel',
   'admin.updates.cancelled': 'Installation cancelled',
   'admin.updates.doneRestartScheduled': 'Update installed. The instance is restarting…',
+  'admin.updates.doneRestartApplied':
+    'Update installed and applied. Reload the page to load the new version',
+  'admin.updates.reloadPage': 'Reload the page',
   'admin.updates.doneNeedRestart': 'Update installed. Restart the instance',
   'admin.updates.doneVersion': 'Installed version: {version}',
+  'admin.updates.donePrevious': 'Last installation: {version}',
   'admin.updates.restartNow': 'Restart',
   'admin.updates.restarting': 'Restarting…',
   'admin.updates.restartWaiting': 'Waiting for the instance to come up, then the page reloads.',

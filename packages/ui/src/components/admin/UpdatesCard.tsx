@@ -14,24 +14,28 @@ import { SelectContent, SelectItem } from '../ui/select'
 import { FieldTooltip, SelectField, SettingsSection } from '../ui/settings'
 import { synthApi, type RestartStatus } from '@/lib/api/synthApi'
 import {
-  isUpdateUnsupported,
   updateErrorMessage,
   updateErrorStatus,
   updatesApi,
   type ResolvedUpdateChannel,
-  type UpdateApplyEvent,
   type UpdateChannel,
   type UpdateCheckResult,
-  type UpdateDoneEvent,
   type UpdatesSettings,
 } from '@/lib/api/updates'
+import {
+  UPDATE_PROGRESS_MAX_LINES,
+  UPDATE_RESTART_POLL_INTERVAL_MS,
+  UPDATE_RESTART_TIMEOUT_MS,
+  useUpdatesApplyStore,
+  type HealthBaseline,
+} from '@/stores/updatesApplyStore'
 
-/** Интервал опроса `/health` после перезапуска (мс). */
-export const UPDATE_RESTART_POLL_INTERVAL_MS = 1000
-/** Таймаут ожидания нового `(startedAt, version)` (мс). */
-export const UPDATE_RESTART_TIMEOUT_MS = 90_000
-/** Сколько строк прогресса установки хранится в памяти. */
-export const UPDATE_PROGRESS_MAX_LINES = 200
+export {
+  UPDATE_PROGRESS_MAX_LINES,
+  UPDATE_RESTART_POLL_INTERVAL_MS,
+  UPDATE_RESTART_TIMEOUT_MS,
+}
+
 /** Сколько последних строк прогресса видно (остальное — скроллом). */
 export const UPDATE_PROGRESS_VISIBLE_LINES = 12
 
@@ -67,6 +71,11 @@ export interface UpdatesCardProps {
  * (`GET/PUT /settings/updates`), явная проверка (`GET /updates/check?force=1`) и
  * установка (`POST /updates/apply`, SSE) с опциональным перезапуском инстанса.
  *
+ * Установка — **фоновая серверная операция**: состояние и подписка живут в
+ * `updatesApplyStore`, поэтому уход в другой раздел настроек (размонтирование)
+ * установку не прерывает — при возврате `resume()` догоняет прогресс по
+ * `GET /updates/apply/status`. Отмена — явная кнопка (`POST /updates/apply/cancel`).
+ *
  * После установки с рестартом UI ждёт смену пары `(startedAt, version)` в
  * `/health` и перезагружает страницу; без рестарта — предлагает перезапустить
  * инстанс вручную (ADR-092, инвариант 24). Самообновление вне standalone
@@ -101,17 +110,29 @@ export function UpdatesCard({
   const [restartStatus, setRestartStatus] = useState<RestartStatus | null>(null)
 
   const [restartAfter, setRestartAfter] = useState(true)
-  const [updating, setUpdating] = useState(false)
-  const [progress, setProgress] = useState<string[]>([])
-  const [updateError, setUpdateError] = useState<string | null>(null)
-  const [unsupportedReason, setUnsupportedReason] = useState<string | null>(null)
-  const [done, setDone] = useState<UpdateDoneEvent | null>(null)
-  const [restartOverlay, setRestartOverlay] = useState(false)
 
-  const applyAbortRef = useRef<AbortController | null>(null)
-  const restartPollRef = useRef<{ cancelled: boolean } | null>(null)
+  /** Состояние установки — в сторе: размонтирование карточки его не теряет. */
+  const applyState = useUpdatesApplyStore((s) => s.state)
+  const progress = useUpdatesApplyStore((s) => s.lines)
+  const done = useUpdatesApplyStore((s) => s.done)
+  const applyError = useUpdatesApplyStore((s) => s.error)
+  const errorKind = useUpdatesApplyStore((s) => s.errorKind)
+  const unsupportedReason = useUpdatesApplyStore((s) => s.unsupportedReason)
+  const restartOverlay = useUpdatesApplyStore((s) => s.waitingRestart)
+  const restartApplied = useUpdatesApplyStore((s) => s.restartApplied)
+  const startApply = useUpdatesApplyStore((s) => s.startApply)
+  const cancelApply = useUpdatesApplyStore((s) => s.cancelApply)
+  const resumeApply = useUpdatesApplyStore((s) => s.resume)
+  const waitForRestart = useUpdatesApplyStore((s) => s.waitForRestart)
+  const setApplyError = useUpdatesApplyStore((s) => s.setError)
+  const clearApplyError = useUpdatesApplyStore((s) => s.clearError)
+  const setReloadHandler = useUpdatesApplyStore((s) => s.setReloadHandler)
+  const resetApply = useUpdatesApplyStore((s) => s.reset)
+
   /** Таймеры фонового перечитывания карточки после включения автопроверки. */
   const refreshTimersRef = useRef<number[]>([])
+
+  const updating = applyState === 'running'
 
   /**
    * Что можно установить. Явная проверка авторитетнее кэша: если она была, кэш
@@ -185,22 +206,27 @@ export function UpdatesCard({
     void loadRestartStatus()
   }, [loadRestartStatus])
 
-  // Снять опрос при размонтировании (иначе таймеры живут после закрытия настроек).
+  // Перезагрузку после рестарта делает стор (ожидание живёт вне компонента);
+  // карточка лишь сообщает, чем перезагружать страницу.
+  useEffect(() => {
+    setReloadHandler(reloadPage)
+    return () => setReloadHandler(null)
+  }, [reloadPage, setReloadHandler])
+
+  // Догон: снапшот установки + переподписка, если операция ещё идёт. Так прогресс
+  // виден сразу после возврата в раздел (или перезагрузки вкладки).
+  useEffect(() => {
+    void resumeApply({ pollIntervalMs, restartTimeoutMs })
+  }, [pollIntervalMs, restartTimeoutMs, resumeApply])
+
+  // Снять таймеры перечитывания при размонтировании (установку не трогаем:
+  // её подписка и ожидание рестарта живут в сторе).
   useEffect(
     () => () => {
-      applyAbortRef.current?.abort()
-      if (restartPollRef.current) restartPollRef.current.cancelled = true
       for (const id of refreshTimersRef.current) window.clearTimeout(id)
       refreshTimersRef.current = []
     },
     [],
-  )
-
-  const notifyError = useCallback(
-    (text: string) => {
-      notify({ text, type: 'error', category: 'error' })
-    },
-    [notify],
   )
 
   /** Автопроверка: `PUT /settings/updates {check}`, без перезагрузки страницы. */
@@ -236,7 +262,7 @@ export function UpdatesCard({
     if (checking) return
     setChecking(true)
     setCheckError(null)
-    setUnsupportedReason(null)
+    clearApplyError()
     try {
       const result = await updatesApi.checkUpdates({ channel, force: true })
       setCheckResult(result)
@@ -253,74 +279,36 @@ export function UpdatesCard({
     } finally {
       setChecking(false)
     }
-  }, [channel, checking, t])
-
-  /**
-   * Ожидание старта: опрос `/health` до смены пары `(startedAt, version)`.
-   * Пока инстанс лежит, запросы падают — это нормально, продолжаем.
-   */
-  const waitForRestart = useCallback(
-    async (baseline: { startedAt?: string; version?: string }) => {
-      const poll = { cancelled: false }
-      restartPollRef.current = poll
-      const deadline = Date.now() + restartTimeoutMs
-      while (!poll.cancelled && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, pollIntervalMs))
-        if (poll.cancelled) return
-        try {
-          const health = await synthApi.getHealth()
-          const changed =
-            (health.startedAt ?? '') !== (baseline.startedAt ?? '') ||
-            (health.version ?? '') !== (baseline.version ?? '')
-          if (changed) {
-            reloadPage()
-            return
-          }
-        } catch {
-          // Инстанс ещё перезапускается.
-        }
-      }
-      if (poll.cancelled) return
-      restartPollRef.current = null
-      setRestartOverlay(false)
-      setUpdateError(t('admin.updates.restartTimeout'))
-    },
-    [pollIntervalMs, reloadPage, restartTimeoutMs, t],
-  )
+  }, [channel, checking, clearApplyError, t])
 
   /** «Перезапустить» — graceful restart инстанса (exit 75) и ожидание старта. */
   const handleRestartInstance = useCallback(
-    async (baseline?: { startedAt?: string; version?: string }) => {
+    async (baseline?: HealthBaseline) => {
       if (restartStatus?.supported !== true) return
-      setUpdateError(null)
-      setRestartOverlay(true)
+      clearApplyError()
       try {
         const response = await synthApi.restartInstance()
         void waitForRestart(
           baseline ?? { startedAt: response.startedAt, version: done?.version ?? SYNTH_VERSION },
+          { pollIntervalMs, restartTimeoutMs },
         )
       } catch (err) {
-        setRestartOverlay(false)
-        setUpdateError(
-          t('admin.updates.restartError', {
-            error: updateErrorMessage(err, t('common.error')),
-          }),
-        )
+        setApplyError('restart', updateErrorMessage(err, t('common.error')))
       }
     },
-    [done?.version, restartStatus, t, waitForRestart],
+    [
+      clearApplyError,
+      done?.version,
+      pollIntervalMs,
+      restartStatus,
+      restartTimeoutMs,
+      setApplyError,
+      t,
+      waitForRestart,
+    ],
   )
 
-  const pushProgress = useCallback((text: string) => {
-    const lines = text
-      .split(/\r?\n/)
-      .map((line) => line.trimEnd())
-      .filter((line) => line.length > 0)
-    if (lines.length === 0) return
-    setProgress((prev) => [...prev, ...lines].slice(-UPDATE_PROGRESS_MAX_LINES))
-  }, [])
-
-  /** «Обновить»: подтверждение → SSE-поток установки → (опц.) рестарт. */
+  /** «Обновить»: подтверждение → фоновая установка на сервере (+ опц. рестарт). */
   const handleApply = useCallback(async () => {
     if (!pendingUpdate || updating) return
     const version = pendingUpdate.version
@@ -337,109 +325,16 @@ export function UpdatesCard({
     if (!ok) return
 
     const restart = restartAfter && restartStatus?.supported === true
-    let baseline: { startedAt?: string; version?: string } = { version: SYNTH_VERSION }
-    try {
-      baseline = await synthApi.getHealth()
-    } catch {
-      // Без baseline перезагрузка произойдёт на первом же успешном ответе `/health`.
-    }
+    await startApply(
+      { version, channel: targetChannel, restart },
+      { pollIntervalMs, restartTimeoutMs },
+    )
+  }, [pendingUpdate, pollIntervalMs, restartAfter, restartStatus, restartTimeoutMs, startApply, t, updating])
 
-    const outcome: { done?: UpdateDoneEvent; error?: Error } = {}
-    const controller = new AbortController()
-    applyAbortRef.current = controller
-    setUpdateError(null)
-    setUnsupportedReason(null)
-    setDone(null)
-    setProgress([])
-    setUpdating(true)
-
-    const onEvent = (event: UpdateApplyEvent) => {
-      switch (event.type) {
-        case 'start':
-          if (event.message) pushProgress(event.message)
-          // Диагностика: фактическая команда и версия npm (аддитивные поля).
-          if (event.command) {
-            pushProgress(`$ ${event.command}${event.npmVersion ? ` (npm ${event.npmVersion})` : ''}`)
-          }
-          break
-        case 'progress':
-          if (event.data) pushProgress(event.data)
-          else if (event.message) pushProgress(event.message)
-          break
-        case 'stderr':
-          if (event.data) pushProgress(event.data)
-          else if (event.message) pushProgress(event.message)
-          break
-        case 'error':
-          outcome.error = new Error(event.message ?? t('admin.updates.error.applyUnknown'))
-          break
-        case 'done':
-          outcome.done = event
-          break
-      }
-    }
-
-    try {
-      await updatesApi.applyUpdate({ version, channel: targetChannel, restart }, onEvent, controller.signal)
-    } catch (err) {
-      outcome.error = err instanceof Error ? err : new Error(String(err))
-    } finally {
-      applyAbortRef.current = null
-      setUpdating(false)
-    }
-
-    if (controller.signal.aborted) {
-      setUpdateError(t('admin.updates.cancelled'))
-      return
-    }
-
-    if (outcome.error) {
-      const err = outcome.error
-      if (isUpdateUnsupported(err)) {
-        setUnsupportedReason(updateErrorMessage(err, t('admin.updates.unsupportedUnknown')))
-      } else {
-        setUpdateError(
-          t('admin.updates.error.apply', {
-            error: updateErrorMessage(err, t('common.error')),
-          }),
-        )
-        notifyError(
-          t('admin.updates.error.apply', {
-            error: updateErrorMessage(err, t('common.error')),
-          }),
-        )
-      }
-      return
-    }
-
-    const result = outcome.done
-    if (!result) {
-      setUpdateError(t('admin.updates.error.applyUnknown'))
-      return
-    }
-
-    setDone(result)
-    if (result.restartScheduled) {
-      setRestartOverlay(true)
-      void waitForRestart(baseline)
-    } else {
-      notify({ text: t('admin.updates.doneNeedRestart'), type: 'success', category: 'system' })
-    }
-  }, [
-    notify,
-    notifyError,
-    pendingUpdate,
-    pushProgress,
-    restartAfter,
-    restartStatus,
-    t,
-    updating,
-    waitForRestart,
-  ])
-
+  /** «Отмена» — явная отмена на сервере (обрыв SSE установку больше не гасит). */
   const handleCancel = useCallback(() => {
-    applyAbortRef.current?.abort()
-  }, [])
+    void cancelApply()
+  }, [cancelApply])
 
   const installed = installedChannel(SYNTH_VERSION)
   const autoCheck = settings?.check === true
@@ -453,6 +348,78 @@ export function UpdatesCard({
     : restartStatus?.reason
       ? t('admin.updates.restartUnsupported', { reason: restartStatus.reason })
       : t('admin.updates.restartUnavailable')
+
+  /** Текст ошибки установки: стор хранит «сырой» текст, локаль — в карточке. */
+  const updateError =
+    errorKind === 'cancelled'
+      ? t('admin.updates.cancelled')
+      : errorKind === 'restartTimeout'
+        ? t('admin.updates.restartTimeout')
+        : errorKind === 'restart'
+          ? t('admin.updates.restartError', {
+              error: applyError ?? t('common.error'),
+            })
+          : errorKind === 'apply'
+            ? t('admin.updates.error.apply', {
+                error: applyError ?? t('admin.updates.error.applyUnknown'),
+              })
+            : null
+
+  /**
+   * Установка относится к версии, которую ещё не запустил текущий процесс, —
+   * значит нужен перезапуск (сообщение `done` про «установлено»).
+   */
+  const doneNeedsRestart =
+    done !== null && done.version !== undefined && done.version !== SYNTH_VERSION
+
+  /**
+   * Завершённая установка блокирует следующую, только если это **та же**
+   * версия, что сейчас предлагается. Снапшот `done` живёт на сервере до
+   * перезапуска процесса (`reset()` по HTTP недостижим), поэтому блокировка по
+   * самому факту `done` навсегда закрывала кнопку «Обновить» для следующей
+   * версии — вплоть до ручного перезапуска инстанса (D1).
+   */
+  const doneForPending =
+    done !== null && pendingUpdate !== null && done.version === pendingUpdate.version
+
+  /**
+   * Лог установки: пока идёт операция и после живой ошибки (диагностика).
+   * Восстановленный из снапшота терминальный статус лог не показывает — иначе
+   * карточка после входа в раздел выглядела бы как «установка идёт прямо
+   * сейчас» (спиннер + «Установка обновления») для давно завершённой операции.
+   */
+  const showProgress = updating || (progress.length > 0 && errorKind === 'apply')
+
+  /** Кнопка ручного перезапуска (в блоке завершённой установки). */
+  const restartNowButton =
+    restartSupported && !restartOverlay ? (
+      <Button
+        variant="outline-primary"
+        onClick={() => void handleRestartInstance()}
+        data-testid="updates-restart-now"
+      >
+        <Icon name="refresh" className="size-3.5" />
+        {t('admin.updates.restartNow')}
+      </Button>
+    ) : null
+
+  /**
+   * Рестарт уже применён (стор сверил `/health` с версией установки): ждать и
+   * перезапускать нечего — нужна только перезагрузка страницы, и только по
+   * действию пользователя (D5: авто-reload срабатывал до реального рестарта).
+   */
+  const reloadAfterRestart = done !== null && done.restartScheduled === true && restartApplied
+
+  const reloadPageButton = (
+    <Button
+      variant="outline-primary"
+      onClick={() => reloadPage()}
+      data-testid="updates-reload-page"
+    >
+      <Icon name="refresh" className="size-3.5" />
+      {t('admin.updates.reloadPage')}
+    </Button>
+  )
 
   const channelItems = CHANNELS.map((value) => ({
     value,
@@ -484,7 +451,7 @@ export function UpdatesCard({
               variant="primary"
               className="min-h-[var(--control-height)] shrink-0"
               onClick={() => void handleApply()}
-              disabled={updating || done !== null || unsupportedReason !== null}
+              disabled={updating || doneForPending || unsupportedReason !== null}
               data-testid="updates-apply"
             >
               <Icon name="download" className="size-3.5" />
@@ -524,10 +491,8 @@ export function UpdatesCard({
           setChannel(next)
           setCheckResult(null)
           setCheckError(null)
-          setUnsupportedReason(null)
-          setUpdateError(null)
-          setProgress([])
-          setDone(null)
+          clearApplyError()
+          if (!updating) resetApply()
         }}
         triggerTestId="updates-channel"
         items={channelItems}
@@ -721,7 +686,7 @@ export function UpdatesCard({
         </div>
       )}
 
-      {(updating || (progress.length > 0 && !done)) && (
+      {showProgress && (
         <div className="space-y-2 min-w-0" data-testid="updates-progress">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0 text-sm font-medium text-foreground">
@@ -758,16 +723,18 @@ export function UpdatesCard({
         </div>
       )}
 
-      {done && (
+      {done && doneForPending && (
         <div
           role="status"
           className="space-y-2 rounded-lg border border-status-success/40 bg-status-success/10 p-3 min-w-0"
           data-testid="updates-done"
         >
           <div className="text-sm text-status-success break-words">
-            {done.restartScheduled
-              ? t('admin.updates.doneRestartScheduled')
-              : t('admin.updates.doneNeedRestart')}
+            {reloadAfterRestart
+              ? t('admin.updates.doneRestartApplied')
+              : done.restartScheduled
+                ? t('admin.updates.doneRestartScheduled')
+                : t('admin.updates.doneNeedRestart')}
           </div>
           {done.version && (
             <div className="text-xs text-muted-foreground break-words">
@@ -777,16 +744,22 @@ export function UpdatesCard({
           {done.message && (
             <div className="text-xs text-muted-foreground break-words">{done.message}</div>
           )}
-          {restartSupported && !restartOverlay && (
-            <Button
-              variant="outline-primary"
-              onClick={() => void handleRestartInstance()}
-              data-testid="updates-restart-now"
-            >
-              <Icon name="refresh" className="size-3.5" />
-              {t('admin.updates.restartNow')}
-            </Button>
-          )}
+          {reloadAfterRestart ? reloadPageButton : restartNowButton}
+        </div>
+      )}
+
+      {/* Установка относится к другой версии (например снапшот прошлой установки
+          до перезапуска) — не выдаём её за текущую: только «последняя установка». */}
+      {done && !doneForPending && done.version !== undefined && (
+        <div
+          role="status"
+          className="space-y-2 rounded-lg border border-border/60 bg-surface-inset p-3 min-w-0"
+          data-testid="updates-done-previous"
+        >
+          <div className="text-sm text-muted-foreground break-words">
+            {t('admin.updates.donePrevious', { version: done.version })}
+          </div>
+          {doneNeedsRestart && restartNowButton}
         </div>
       )}
 

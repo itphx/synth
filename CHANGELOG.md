@@ -186,6 +186,34 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Fixed
 
+- **An update started from the UI no longer breaks when navigating to another settings section
+  (ADR-133).** Installation state lived in the card's `useState`, and its cleanup called `abort()` on
+  the SSE stream; the server killed the child `npm` on connection abort (`child.kill('SIGTERM')`) —
+  `npm install -g` was cut in the middle. Installation is now a **background server-side operation**
+  (`UpdateApplyService`, one instance per app): the SSE stream is only a subscriber, a connection drop
+  (leaving the section, closing the tab, network loss) does not cancel it, and the
+  `update.applied`/`update.failed` audit plus the restart request run regardless of subscribers. New
+  endpoints: `GET /updates/apply/status` (snapshot + output tail, up to 200 lines) and
+  `POST /updates/apply/cancel` (explicit cancellation, idempotent); a repeated `POST /updates/apply`
+  while an installation is running does not start a second npm but replays the current operation
+  (snapshot + accumulated lines + live events). In the UI the installation state, subscription and
+  restart wait moved to `stores/updatesApplyStore.ts`: the `AbortController` no longer belongs to the
+  card, and progress is caught up from the snapshot when returning to the section. Follow-up fixes in
+  the same change: catch-up uses a separate `GET /updates/apply/stream` (subscribing ≠ launching, so a
+  race between the status snapshot and the subscription can no longer start a second
+  `npm install`); a `done` snapshot no longer blocks installing a **different** version (the block is
+  scoped to `done.version === pendingUpdate.version`, a past install is shown as "last installation");
+  a restored `error`/`cancelled` snapshot is not reported as a fresh error (only live stream events
+  are); and a failed write into the SSE stream unsubscribes the listener instead of leaving it in the
+  service. Remaining catch-up defects: **a premature page reload after catching up an install with a
+  restart** — `resume()` on a restored `done` started waiting with an empty baseline, so the first
+  `/health` response counted as a "pair change" (the tab reloaded before the actual restart, and the
+  wait itself was not re-subscribed afterwards): `resume()` now checks `/health` first (version
+  already equals `done.version` — the restart is applied, no waiting and no auto-reload, the user
+  reloads the page), otherwise it waits for the pair to change relative to the just-read `/health`;
+  the change predicate compares only known baseline fields and requires at least one of them, so a
+  missing baseline is never a change. Also **closing the install SSE sink is now fully idempotent**:
+  `sink.close()` was called on every `stop()` (second time onwards), now exactly once.
 - **Archive/Favorites/completed mark — acceptance defects (ADR-154).** An archived session could be
   renamed and re-configured via `PATCH` carrying `project_id` (now only a project transfer is allowed;
   any other key → `409 SESSION_ARCHIVED`); the archived-write whitelist counted path segments and
