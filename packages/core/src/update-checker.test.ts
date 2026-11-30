@@ -2,9 +2,10 @@
 //
 // Сеть не используется: `egressFetch` подменён моком, `fetchDistTags` принимает
 // `fetchImpl` явно. Каталог данных — временный (`mkdtemp`).
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { SYNTH_VERSION } from '@itphx/synth-shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { fetchMock } = vi.hoisted(() => ({ fetchMock: vi.fn() }));
@@ -18,9 +19,11 @@ import {
   compareVersions,
   fetchDistTags,
   isNewer,
+  markUpdateApplied,
   packageMetadataUrl,
   parseVersion,
   readLastUpdateCheck,
+  recomputeHasUpdate,
   resolveUpdateChannel,
   resolveUpdatesRegistry,
 } from './update-checker.js';
@@ -203,6 +206,89 @@ describe('checkForUpdates: кэш по каналам (ADR-133)', () => {
   });
 });
 
+describe('checkForUpdates: пересчёт закэшированного ответа (ADR-133)', () => {
+  /** Записать кэш по каналам (`_ts` в свежей зоне TTL). */
+  async function seedCache(channels: Record<string, unknown>): Promise<void> {
+    await writeFile(
+      join(dataDir, 'update-check.json'),
+      JSON.stringify({ version: 2, channels }),
+      'utf-8',
+    );
+  }
+
+  /** Запись канала с зафиксированным на момент проверки `hasUpdate`. */
+  const entry = (latestVersion: string, extra: Record<string, unknown> = {}): unknown => ({
+    currentVersion: '0.0.1',
+    latestVersion,
+    channel: 'stable',
+    prerelease: false,
+    registry: 'https://registry.npmjs.org',
+    hasUpdate: true,
+    checkedAt: '2026-11-11T10:00:00.000Z',
+    _ts: Date.now(),
+    ...extra,
+  });
+
+  /**
+   * Баг владельца: `GET /updates/check` без `?force=1` отдавал закэшированную
+   * запись как есть — `hasUpdate:true` при `latestVersion == SYNTH_VERSION`
+   * (версия уже установлена). Пересчёт должен идти тем же швом, что и в
+   * `readLastUpdateCheck`.
+   */
+  it('без force: запись «обновление = установленная версия» отдаётся с hasUpdate:false', async () => {
+    await seedCache({ stable: entry(SYNTH_VERSION) });
+
+    const info = await checkForUpdates(dataDir, { channel: 'stable' });
+
+    expect(info).toMatchObject({
+      currentVersion: SYNTH_VERSION,
+      latestVersion: SYNTH_VERSION,
+      hasUpdate: false,
+      // Факты прошлой проверки не подменяются.
+      checkedAt: '2026-11-11T10:00:00.000Z',
+      channel: 'stable',
+      registry: 'https://registry.npmjs.org',
+    });
+    // Кэш свежий — реестр не опрашивается.
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('без force: реально более новая версия остаётся обновлением', async () => {
+    await seedCache({ stable: entry('99.0.0', { hasUpdate: false }) });
+
+    const info = await checkForUpdates(dataDir, { channel: 'stable' });
+
+    expect(info.hasUpdate).toBe(true);
+    expect(info.latestVersion).toBe('99.0.0');
+    expect(info.currentVersion).toBe(SYNTH_VERSION);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('без force: запись с ошибкой — hasUpdate:false, error сохранён', async () => {
+    await seedCache({ stable: entry('99.0.0', { error: 'ECONNREFUSED' }) });
+
+    const info = await checkForUpdates(dataDir, { channel: 'stable' });
+
+    expect(info.hasUpdate).toBe(false);
+    expect(info.error).toBe('ECONNREFUSED');
+    expect(info.latestVersion).toBe('99.0.0');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('force: кэш игнорируется, ответ берётся из реестра', async () => {
+    // В кэше «обновления нет», в реестре — новая версия: force обязан её увидеть.
+    await seedCache({ stable: entry(SYNTH_VERSION, { hasUpdate: false }) });
+    fetchMock.mockImplementation(async () => jsonResponse(metadata({ latest: '99.0.0' })));
+
+    const info = await checkForUpdates(dataDir, { channel: 'stable', force: true });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(info).toMatchObject({ latestVersion: '99.0.0', hasUpdate: true });
+    expect(info.currentVersion).toBe(SYNTH_VERSION);
+    expect(info.error).toBeUndefined();
+  });
+});
+
 describe('readLastUpdateCheck — последняя проверка без TTL (ADR-133)', () => {
   /** Записать кэш по каналам. */
   async function seedCache(channels: Record<string, unknown>): Promise<void> {
@@ -262,5 +348,211 @@ describe('readLastUpdateCheck — последняя проверка без TTL
       'utf-8',
     );
     expect((await readLastUpdateCheck(dataDir))?.latestVersion).toBe('0.2.0');
+  });
+
+  /**
+   * Баг владельца: после установки карточка показывала «Доступна версия
+   * <текущая>» — `hasUpdate` был зафиксирован на момент проверки. Теперь флаг
+   * пересчитывается **при чтении** относительно установленной версии.
+   */
+  it('пересчёт при чтении: устаревший hasUpdate снимается', async () => {
+    await seedCache({
+      stable: {
+        ...(entry(SYNTH_VERSION, Date.now()) as Record<string, unknown>),
+        currentVersion: '0.0.1',
+        hasUpdate: true,
+      },
+    });
+
+    const info = await readLastUpdateCheck(dataDir);
+    expect(info).toMatchObject({
+      currentVersion: SYNTH_VERSION,
+      latestVersion: SYNTH_VERSION,
+      hasUpdate: false,
+      // Факты прошлой проверки не подменяются.
+      checkedAt: '2026-11-11T10:00:00.000Z',
+      channel: 'stable',
+      prerelease: false,
+      stale: false,
+    });
+  });
+
+  it('пересчёт при чтении: более новая версия остаётся обновлением', async () => {
+    await seedCache({
+      stable: { ...(entry('99.0.0', Date.now()) as Record<string, unknown>), hasUpdate: false },
+    });
+
+    expect((await readLastUpdateCheck(dataDir))?.hasUpdate).toBe(true);
+  });
+
+  it('пересчёт при чтении: запись с ошибкой — hasUpdate:false, error сохранён', async () => {
+    await seedCache({
+      stable: {
+        ...(entry('99.0.0', Date.now()) as Record<string, unknown>),
+        hasUpdate: true,
+        error: 'ECONNREFUSED',
+      },
+    });
+
+    const info = await readLastUpdateCheck(dataDir);
+    expect(info?.hasUpdate).toBe(false);
+    expect(info?.error).toBe('ECONNREFUSED');
+    expect(info?.latestVersion).toBe('99.0.0');
+  });
+});
+
+describe('recomputeHasUpdate — флаг относительно установленной версии', () => {
+  it('равная версия — обновления нет; более новая — есть', () => {
+    expect(recomputeHasUpdate({ latestVersion: SYNTH_VERSION })).toBe(false);
+    expect(recomputeHasUpdate({ latestVersion: '99.0.0' })).toBe(true);
+    expect(recomputeHasUpdate({ latestVersion: '0.0.1' })).toBe(false);
+  });
+
+  it('ошибка проверки и пустая версия — обновления не предлагаем', () => {
+    expect(recomputeHasUpdate({ latestVersion: '99.0.0', error: 'ETIMEDOUT' })).toBe(false);
+    expect(recomputeHasUpdate({ latestVersion: '' })).toBe(false);
+  });
+
+  it('префикс `v` не мешает сравнению', () => {
+    expect(recomputeHasUpdate({ latestVersion: `v${SYNTH_VERSION}` })).toBe(false);
+    expect(recomputeHasUpdate({ latestVersion: 'v99.0.0' })).toBe(true);
+  });
+});
+
+describe('markUpdateApplied — кэш после успешной установки', () => {
+  /** Записать кэш по каналам. */
+  async function seed(channels: Record<string, unknown>): Promise<void> {
+    await writeFile(
+      join(dataDir, 'update-check.json'),
+      JSON.stringify({ version: 2, channels }),
+      'utf-8',
+    );
+  }
+
+  /** Прочитать файл кэша как есть. */
+  async function readCache(): Promise<{ channels: Record<string, Record<string, unknown>> }> {
+    return JSON.parse(await readFile(join(dataDir, 'update-check.json'), 'utf-8')) as {
+      channels: Record<string, Record<string, unknown>>;
+    };
+  }
+
+  const channelEntry = (version: string, ts: number, channel = 'stable'): unknown => ({
+    currentVersion: '0.0.1',
+    latestVersion: version,
+    channel,
+    prerelease: false,
+    registry: 'https://registry.npmjs.org',
+    hasUpdate: true,
+    checkedAt: '2026-11-11T10:00:00.000Z',
+    _ts: ts,
+  });
+
+  it('выставляет currentVersion/latestVersion = установленной и hasUpdate:false', async () => {
+    const ts = Date.now() - 60_000;
+    await seed({ stable: channelEntry('0.99.0', ts) });
+
+    expect(await markUpdateApplied(dataDir, { channel: 'stable', version: SYNTH_VERSION })).toBe(true);
+
+    const file = await readCache();
+    expect(file.channels.stable).toMatchObject({
+      currentVersion: SYNTH_VERSION,
+      latestVersion: SYNTH_VERSION,
+      hasUpdate: false,
+      prerelease: false,
+      // `_ts`/`checkedAt` — факты прошлой проверки: TTL не сдвигается.
+      checkedAt: '2026-11-11T10:00:00.000Z',
+      _ts: ts,
+    });
+    // И чтение сразу после установки обновления не предлагает.
+    expect((await readLastUpdateCheck(dataDir))?.hasUpdate).toBe(false);
+  });
+
+  it('не трогает другие каналы', async () => {
+    await seed({
+      stable: channelEntry('0.99.0', Date.now()),
+      beta: channelEntry('0.99.0-beta.1', Date.now(), 'beta'),
+    });
+
+    await markUpdateApplied(dataDir, { channel: 'beta', version: '0.99.0-beta.1' });
+
+    const file = await readCache();
+    expect(file.channels.beta).toMatchObject({ hasUpdate: false, prerelease: true });
+    expect(file.channels.stable).toMatchObject({
+      currentVersion: '0.0.1',
+      latestVersion: '0.99.0',
+      hasUpdate: true,
+    });
+  });
+
+  it('нет записи канала — no-op, файл не создаётся', async () => {
+    expect(await markUpdateApplied(dataDir, { channel: 'beta', version: '1.0.0' })).toBe(false);
+    await expect(readFile(join(dataDir, 'update-check.json'), 'utf-8')).rejects.toThrow();
+  });
+
+  it('нет записи нужного канала при наличии другой — тоже no-op', async () => {
+    await seed({ stable: channelEntry('0.99.0', Date.now()) });
+    expect(await markUpdateApplied(dataDir, { channel: 'beta', version: '1.0.0-beta.1' })).toBe(false);
+    // Стабильный канал не тронут.
+    expect((await readCache()).channels.stable?.hasUpdate).toBe(true);
+  });
+
+  it('пре-релизная версия выставляет prerelease', async () => {
+    await seed({ beta: channelEntry('0.99.0-beta.1', Date.now(), 'beta') });
+    await markUpdateApplied(dataDir, { channel: 'beta', version: '0.99.0-beta.2' });
+    expect((await readCache()).channels.beta).toMatchObject({
+      latestVersion: '0.99.0-beta.2',
+      prerelease: true,
+    });
+  });
+});
+
+/**
+ * Семантика сравнения пре-релизов (semver.org §11).
+ *
+ * Регрессия: сравнение шло по всей пре-релизной строке целиком, поэтому
+ * `beta.9 > beta.10` — а значит бета-канал мог «не видеть» свежую сборку.
+ */
+describe('compareVersions: semver-порядок пре-релизов', () => {
+  it('пре-релиз ниже релиза той же базы', () => {
+    expect(compareVersions('1.2.3-rc.1', '1.2.3')).toBeLessThan(0);
+    expect(compareVersions('1.2.3', '1.2.3-rc.1')).toBeGreaterThan(0);
+    expect(compareVersions('1.2.3', '1.2.3')).toBe(0);
+  });
+
+  it('числовые идентификаторы сравниваются как числа', () => {
+    expect(compareVersions('1.2.3-beta.9', '1.2.3-beta.10')).toBeLessThan(0);
+    expect(compareVersions('1.2.3-beta.1', '1.2.3-beta.2')).toBeLessThan(0);
+    expect(compareVersions('1.2.3-beta.2', '1.2.3-beta.10')).toBeLessThan(0);
+  });
+
+  it('эталонная таблица semver.org §11', () => {
+    const order = [
+      '1.0.0-alpha',
+      '1.0.0-alpha.1',
+      '1.0.0-alpha.beta',
+      '1.0.0-beta',
+      '1.0.0-beta.2',
+      '1.0.0-beta.11',
+      '1.0.0-rc.1',
+      '1.0.0',
+    ];
+    for (let i = 0; i < order.length - 1; i += 1) {
+      expect(compareVersions(order[i]!, order[i + 1]!), `${order[i]} < ${order[i + 1]}`)
+        .toBeLessThan(0);
+      expect(compareVersions(order[i + 1]!, order[i]!), `${order[i + 1]} > ${order[i]}`)
+        .toBeGreaterThan(0);
+    }
+  });
+
+  it('реальный формат бета-версии Synth: beta.<timestamp>.<sha>', () => {
+    const older = '0.13.11-beta.20261129171851.43fe0eae';
+    const newer = '0.13.11-beta.20261130091606.76b92c22';
+    expect(compareVersions(older, newer)).toBeLessThan(0);
+    expect(compareVersions(newer, older)).toBeGreaterThan(0);
+  });
+
+  it('build-метаданные на приоритет не влияют', () => {
+    expect(compareVersions('1.0.0+build.1', '1.0.0')).toBe(0);
+    expect(compareVersions('1.0.0-rc.1+build.5', '1.0.0-rc.1')).toBe(0);
   });
 });

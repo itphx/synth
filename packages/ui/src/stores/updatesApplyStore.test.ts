@@ -187,7 +187,7 @@ describe('updatesApplyStore (ADR-133)', () => {
     expect(state.errorKind).toBe('cancelled')
   })
 
-  it('resume: снапшот + переподписка, живая подписка не пересоздаётся', async () => {
+  it('resume: снапшот + переподписка; при живой подписке переподключается', async () => {
     statusMock.mockResolvedValue({
       state: 'running',
       version: '0.20.0',
@@ -196,13 +196,14 @@ describe('updatesApplyStore (ADR-133)', () => {
       command: 'npm install -g @itphx/synth@0.20.0 --prefer-online',
       lines: ['added 1 package'],
     })
+    const signals: AbortSignal[] = []
     let release: (() => void) | undefined
-    streamMock.mockImplementation(
-      () =>
-        new Promise<void>((resolve) => {
-          release = resolve
-        }),
-    )
+    streamMock.mockImplementation((_onEvent: unknown, signal: AbortSignal) => {
+      signals.push(signal)
+      return new Promise<void>((resolve) => {
+        release = resolve
+      })
+    })
 
     void useUpdatesApplyStore.getState().resume({})
     await vi.waitFor(() => expect(streamMock).toHaveBeenCalledTimes(1))
@@ -211,10 +212,15 @@ describe('updatesApplyStore (ADR-133)', () => {
     expect(state.state).toBe('running')
     expect(state.lines).toEqual(['added 1 package'])
 
-    // Повторный вход в раздел при живой подписке не плодит второй поток.
+    // Повторный вход в раздел: поток мог умереть тихо (прокси/сеть), поэтому
+    // подписка пересоздаётся, а старый поток гасится (без двух живых потоков).
     void useUpdatesApplyStore.getState().resume({})
     await vi.waitFor(async () => expect(statusMock).toHaveBeenCalledTimes(2))
-    expect(streamMock).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(streamMock).toHaveBeenCalledTimes(2))
+    expect(signals[0]?.aborted).toBe(true)
+    expect(signals[1]?.aborted).toBe(false)
+    // Лог не потерян: снапшот из новой подписки остаётся в сторе.
+    expect(useUpdatesApplyStore.getState().lines).toEqual(['added 1 package'])
 
     release?.()
   })
@@ -304,6 +310,93 @@ describe('updatesApplyStore (ADR-133)', () => {
     expect(applyMock).not.toHaveBeenCalled()
     expect(useUpdatesApplyStore.getState().state).toBe('done')
     expect(useUpdatesApplyStore.getState().done?.version).toBe('0.20.0')
+  })
+
+  /**
+   * Баг владельца: «прогресс пропадает при переходе в другой раздел, после F5
+   * появляется». Раньше `start` в догоне очищал лог (`lines: []`), и если
+   * накопленные строки не доехали, лог оставался пустым до перезагрузки.
+   */
+  describe('догон прогресса: start не очищает лог, snapshot его заменяет', () => {
+    /** Снапшот идущей операции: хвост сервера без клиентской шапки. */
+    const RUNNING_SNAPSHOT: UpdateApplySnapshot = {
+      state: 'running',
+      version: '0.20.0',
+      channel: 'stable',
+      registry: 'https://registry.npmjs.org',
+      command: 'npm install -g @itphx/synth@0.20.0 --prefer-online',
+      lines: ['added 1 package'],
+    }
+
+    it('start из догона не очищает лог и не дублирует шапку', async () => {
+      statusMock.mockResolvedValue(RUNNING_SNAPSHOT)
+      // Догон: только `start` (без снапшота) — лог не должен обнулиться.
+      streamMock.mockImplementation(async (onEvent) => {
+        onEvent({
+          type: 'start',
+          message: 'Установка @itphx/synth@0.20.0...',
+          version: '0.20.0',
+          channel: 'stable',
+          registry: 'https://registry.npmjs.org',
+          command: 'npm install -g @itphx/synth@0.20.0 --prefer-online',
+        })
+      })
+
+      await useUpdatesApplyStore.getState().resume({})
+
+      const state = useUpdatesApplyStore.getState()
+      expect(state.state).toBe('running')
+      // Лог = хвост снапшота сервера; шапка не дописывается (replay не дублирует).
+      expect(state.lines).toEqual(['added 1 package'])
+      expect(state.command).toBe('npm install -g @itphx/synth@0.20.0 --prefer-online')
+    })
+
+    it('snapshot заменяет лог целиком, live-строки идут после', async () => {
+      statusMock.mockResolvedValue({ ...RUNNING_SNAPSHOT, lines: ['added 1 package', 'stale'] })
+      streamMock.mockImplementation(async (onEvent) => {
+        onEvent({ type: 'start', version: '0.20.0', channel: 'stable' })
+        onEvent({
+          type: 'snapshot',
+          lines: ['added 1 package', 'added 2 packages'],
+        })
+        onEvent({ type: 'progress', data: 'added 3 packages' })
+      })
+
+      await useUpdatesApplyStore.getState().resume({})
+
+      expect(useUpdatesApplyStore.getState().lines).toEqual([
+        'added 1 package',
+        'added 2 packages',
+        'added 3 packages',
+      ])
+    })
+
+    it('пустой snapshot очищает лог (операция только началась)', async () => {
+      statusMock.mockResolvedValue(RUNNING_SNAPSHOT)
+      streamMock.mockImplementation(async (onEvent) => {
+        onEvent({ type: 'start', version: '0.20.0', channel: 'stable' })
+        onEvent({ type: 'snapshot', lines: [] })
+      })
+
+      await useUpdatesApplyStore.getState().resume({})
+
+      expect(useUpdatesApplyStore.getState().lines).toEqual([])
+    })
+
+    it('при собственном запуске шапка в лог дописывается', async () => {
+      applyMock.mockImplementation(async (_input, onEvent) => {
+        onEvent(START_EVENT)
+      })
+
+      await useUpdatesApplyStore
+        .getState()
+        .startApply({ version: '0.20.0', channel: 'stable', restart: false })
+
+      expect(useUpdatesApplyStore.getState().lines).toEqual([
+        'Установка @itphx/synth@0.20.0...',
+        '$ npm install -g @itphx/synth@0.20.0 --prefer-online (npm 10.9.0)',
+      ])
+    })
   })
 
   it('установка из этой же вкладки: baseline прочитан до ожидания — поведение прежнее', async () => {

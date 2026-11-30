@@ -244,4 +244,60 @@ describe('UpdateApplyService (ADR-133): установка вне SSE-подпи
     service.reset();
     expect(service.getSnapshot()).toEqual({ state: 'idle', lines: [] });
   });
+
+  /**
+   * Баг владельца: после установки кэш проверки продолжал предлагать ту же
+   * (уже установленную) версию. Теперь успешное завершение npm точечно
+   * отмечает установку в кэше (инъекция — реальный `dataDir` не трогаем).
+   */
+  it('успешная установка отмечается в кэше проверки (markApplied)', async () => {
+    const markApplied = vi.fn(async () => true);
+    const requestRestart = vi.fn(async () => ({ accepted: true }));
+    const service = new UpdateApplyService({
+      npmInstall: async () => 0,
+      npmVersion: async () => undefined,
+      markApplied,
+      requestRestart,
+    });
+
+    await service.start({ ...INPUT, restart: true });
+    await vi.waitFor(() => expect(service.getSnapshot().state).toBe('done'));
+
+    expect(markApplied).toHaveBeenCalledWith({ channel: 'stable', version: '1.2.3' });
+    // Отметка кэша идёт до запроса рестарта — процесс завершится по exit 75.
+    await vi.waitFor(() => expect(requestRestart).toHaveBeenCalledTimes(1));
+    expect(markApplied.mock.invocationCallOrder[0]!).toBeLessThan(
+      requestRestart.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it('провал npm не отмечает установку в кэше', async () => {
+    const markApplied = vi.fn(async () => true);
+    const service = new UpdateApplyService({
+      npmInstall: async () => ({ code: 1, stderr: 'npm error code ETARGET' }),
+      npmVersion: async () => undefined,
+      markApplied,
+    });
+
+    await service.start(INPUT);
+    await vi.waitFor(() => expect(service.getSnapshot().state).toBe('error'));
+
+    expect(markApplied).not.toHaveBeenCalled();
+  });
+
+  it('сбой записи кэша не ломает установку (состояние всё равно done)', async () => {
+    const markApplied = vi.fn(async () => {
+      throw new Error('EACCES');
+    });
+    const service = new UpdateApplyService({
+      npmInstall: async () => 0,
+      npmVersion: async () => undefined,
+      markApplied,
+    });
+
+    await service.start(INPUT);
+    await vi.waitFor(() => expect(markApplied).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(service.getSnapshot().state).toBe('done'));
+    expect(service.getSnapshot().error).toBeUndefined();
+  });
 });

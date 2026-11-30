@@ -109,15 +109,66 @@ export function isNewer(latest: string, current: string): boolean {
   return lPatch > cPatch;
 }
 
-/** Пре-релизная часть версии (`1.2.3-rc.1` → `rc.1`; нет — пустая строка). */
+/** Идентификатор пре-релиза из одних цифр (semver: сравнивается как число). */
+const NUMERIC_IDENTIFIER_RE = /^\d+$/;
+
+/**
+ * Пре-релизная часть версии (`1.2.3-rc.1` → `rc.1`; нет — пустая строка).
+ *
+ * Build-метаданные (`+sha`) в приоритет версии не входят (semver.org §10) —
+ * отрезаются вместе с `+`.
+ */
 function _prereleaseOf(version: string): string {
   const at = version.indexOf('-');
-  return at === -1 ? '' : version.slice(at + 1);
+  if (at === -1) return '';
+  const pre = version.slice(at + 1);
+  const plus = pre.indexOf('+');
+  return plus === -1 ? pre : pre.slice(0, plus);
+}
+
+/**
+ * Сравнение пре-релизов по правилам semver.org §11.
+ *
+ * Идентификаторы (через `.`) сравниваются по одному: числовые (только цифры) —
+ * как числа, alphanumeric — лексикографически (ASCII), числовой **ниже**
+ * alphanumeric. При равенстве общих идентификаторов новее тот, где их больше.
+ *
+ * Регрессия: прежнее сравнение шло по всей строке целиком (`aPre < bPre`), из-за
+ * чего `beta9` считался новее `beta10`, а `beta.9` — новее `beta.10`.
+ */
+function _comparePrerelease(aPre: string, bPre: string): number {
+  if (aPre === bPre) return 0;
+  // Релиз новее любого пре-релиза той же базовой версии.
+  if (aPre === '') return 1;
+  if (bPre === '') return -1;
+
+  const aParts = aPre.split('.');
+  const bParts = bPre.split('.');
+  const common = Math.min(aParts.length, bParts.length);
+  for (let i = 0; i < common; i += 1) {
+    const a = aParts[i] ?? '';
+    const b = bParts[i] ?? '';
+    if (a === b) continue;
+    const aNumeric = NUMERIC_IDENTIFIER_RE.test(a);
+    const bNumeric = NUMERIC_IDENTIFIER_RE.test(b);
+    if (aNumeric && bNumeric) {
+      const diff = Number(a) - Number(b);
+      if (diff !== 0) return diff < 0 ? -1 : 1;
+      continue;
+    }
+    // Числовой идентификатор всегда ниже alphanumeric.
+    if (aNumeric) return -1;
+    if (bNumeric) return 1;
+    return a < b ? -1 : 1;
+  }
+  if (aParts.length === bParts.length) return 0;
+  return aParts.length > bParts.length ? 1 : -1;
 }
 
 /**
  * Сравнение версий (ADR-092, `synth update --to`): `<0` — `a` старше `b`,
- * `0` — равны, `>0` — `a` новее. Пре-релиз (`1.2.3-rc.1`) ниже релиза (`1.2.3`).
+ * `0` — равны, `>0` — `a` новее. Пре-релиз (`1.2.3-rc.1`) ниже релиза (`1.2.3`),
+ * порядок пре-релизов — semver.org §11 (`beta.9 < beta.10`).
  */
 export function compareVersions(a: string, b: string): number {
   const [aMaj, aMin, aPatch] = parseVersion(a);
@@ -127,13 +178,7 @@ export function compareVersions(a: string, b: string): number {
   if (aMin !== bMin) return aMin - bMin;
   if (aPatch !== bPatch) return aPatch - bPatch;
 
-  const aPre = _prereleaseOf(a);
-  const bPre = _prereleaseOf(b);
-  if (aPre === bPre) return 0;
-  // Релиз новее любого пре-релиза той же базовой версии.
-  if (aPre === '') return 1;
-  if (bPre === '') return -1;
-  return aPre < bPre ? -1 : 1;
+  return _comparePrerelease(_prereleaseOf(a), _prereleaseOf(b));
 }
 
 /**
@@ -342,6 +387,50 @@ export interface ReadLastUpdateCheckOptions {
 }
 
 /**
+ * Пересчёт `hasUpdate` **при чтении**: относится ли найденная версия к
+ * установленной **сейчас**, а не к той, что была на момент проверки.
+ *
+ * Запись кэша фиксирует `hasUpdate` один раз (в `_buildInfo`). После установки
+ * (или ручного обновления пакета) кэш оставался «предлагающим» ту же версию,
+ * которая уже стоит: карточка показывала «Доступна версия <текущая>». Поэтому
+ * потребитель читает флаг только отсюда, а `currentVersion` подставляет текущий
+ * `SYNTH_VERSION`.
+ *
+ * `error` в записи сохраняется как факт неудачной проверки, но `hasUpdate` при
+ * нём — `false`: обновление неизвестно, предлагать нечего.
+ */
+export function recomputeHasUpdate(
+  info: Pick<UpdateInfo, 'latestVersion' | 'error'>,
+  currentVersion: string = SYNTH_VERSION,
+): boolean {
+  if (info.error !== undefined && info.error !== '') return false;
+  const latest = (info.latestVersion ?? '').replace(/^v/, '');
+  if (latest === '') return false;
+  return compareVersions(latest, currentVersion) > 0;
+}
+
+/**
+ * Снимок записи кэша, пересчитанный относительно **установленной сейчас**
+ * версии: `currentVersion = SYNTH_VERSION`, `hasUpdate = recomputeHasUpdate(...)`.
+ *
+ * Единый шов пересчёта для всех читателей кэша — `checkForUpdates` (ветка
+ * закэшированного ответа) и `readLastUpdateCheck` (дашборд). Иначе правила
+ * разъезжаются: пересчёт был только при чтении последней проверки, а
+ * `GET /updates/check` без `force` отдавал зафиксированный в записи
+ * `hasUpdate:true` с `latestVersion == SYNTH_VERSION` — ровно та форма, на
+ * которую жаловался владелец. Остальные поля (`checkedAt`, `channel`,
+ * `registry`, `latestVersion`, `prerelease`, `error`) — факты прошлой проверки,
+ * они не подменяются.
+ */
+function _recomputeInfo(info: UpdateInfo, currentVersion: string = SYNTH_VERSION): UpdateInfo {
+  return {
+    ...info,
+    currentVersion,
+    hasUpdate: recomputeHasUpdate(info, currentVersion),
+  };
+}
+
+/**
  * Последняя проверка обновлений из кэша **без учёта TTL** (для дашборда).
  *
  * Файл и формат — те же, что у `checkForUpdates` (`{dataDir}/update-check.json`,
@@ -349,6 +438,11 @@ export interface ReadLastUpdateCheckOptions {
  * явный `channel` → запись этого канала; иначе — канал, эффективный сейчас
  * (`resolveUpdateChannel(SYNTH_VERSION, configured)`), а если такой записи нет —
  * самая свежая по `_ts`. Нет записей — `null`.
+ *
+ * **Пересчёт при чтении:** `currentVersion` — установленная версия
+ * (`SYNTH_VERSION`), `hasUpdate` — `recomputeHasUpdate` от `latestVersion`.
+ * `checkedAt`, `stale`, `channel`, `latestVersion`, `prerelease`, `error` — факты
+ * прошлой проверки, они не подменяются.
  */
 export async function readLastUpdateCheck(
   dataDir: string,
@@ -380,7 +474,49 @@ export async function readLastUpdateCheck(
   if (!entry) return null;
 
   const { _ts: _ignored, ...info } = entry;
-  return { ...info, stale: !_isFresh(entry, intervalHours) };
+  return {
+    ..._recomputeInfo(info, SYNTH_VERSION),
+    stale: !_isFresh(entry, intervalHours),
+  };
+}
+
+/** Параметры отметки «обновление установлено» в кэше проверки. */
+export interface MarkUpdateAppliedOptions {
+  /** Канал, по которому шла установка (другие каналы не трогаются). */
+  channel: UpdateChannel;
+  /** Установленная версия. */
+  version: string;
+}
+
+/**
+ * Точечная отметка успешной установки в кэше проверки (`update-check.json`).
+ *
+ * После `update.applied` кэш должен перестать предлагать установленную версию:
+ * для этого канала выставляются `currentVersion = latestVersion = version`,
+ * `hasUpdate: false` и `prerelease` по версии. `_ts` и `checkedAt` **не
+ * меняются** — это факты прошлой проверки, и установка не должна сдвигать её TTL
+ * (иначе следующая автоматическая проверка отложилась бы на `intervalHours`).
+ *
+ * Другие каналы не трогаются. Записи канала нет — no-op (`false`): недостающую
+ * запись не создаём, чтобы не выдавать установку за результат проверки реестра.
+ */
+export async function markUpdateApplied(
+  dataDir: string,
+  opts: MarkUpdateAppliedOptions,
+): Promise<boolean> {
+  const version = opts.version.replace(/^v/, '');
+  const file = await _readCacheFile(dataDir);
+  const entry = file.channels[opts.channel];
+  if (!entry || typeof entry !== 'object') return false;
+  file.channels[opts.channel] = {
+    ...entry,
+    currentVersion: version,
+    latestVersion: version,
+    prerelease: _prereleaseOf(version) !== '',
+    hasUpdate: false,
+  };
+  await writeFile(join(dataDir, CACHE_FILE), JSON.stringify(file), 'utf-8');
+  return true;
 }
 
 /** Собрать `UpdateInfo` по найденной версии. */
@@ -412,6 +548,9 @@ function _buildInfo(params: {
  * - канал/реестр — из `opts.channel`/`opts.updates` (нет — по установленной
  *   версии и дефолтным реестрам);
  * - кэш по каналам; `force` его игнорирует;
+ * - закэшированный ответ отдаётся **пересчитанным** от установленной сейчас
+ *   версии (`_recomputeInfo`: `currentVersion`, `hasUpdate`; `checkedAt`/канал/
+ *   `latestVersion`/`prerelease`/`error` — факты проверки);
  * - сетевая ошибка: явный режим — `throw` (роут отдаёт 502), фоновый
  *   (`background: true`) — запись с `error` на 1 ч.
  */
@@ -428,7 +567,10 @@ export async function checkForUpdates(
 
   if (!opts.force) {
     const cached = await _readCached(dataDir, channel, intervalHours);
-    if (cached) return cached;
+    // Кэш отдаётся пересчитанным от установленной сейчас версии (тот же шов, что
+    // у `readLastUpdateCheck`): запись фиксирует `hasUpdate` на момент проверки и
+    // после установки продолжала предлагать уже стоящую версию.
+    if (cached) return _recomputeInfo(cached);
   }
 
   const previous = (await _readCacheFile(dataDir)).channels[channel];

@@ -18,6 +18,11 @@
 //   второго `npm install` (D3).
 // - `POST /apply/cancel` — явная отмена (SIGTERM дочернему npm), идемпотентно.
 //
+// Догон отдаёт накопленный хвост **одним** кадром `snapshot` сразу после `start`
+// (`{type:'snapshot', lines}` заменяет лог клиента целиком), а не повтором
+// `progress`: потерянный кадр `progress` оставлял у клиента пустой лог до
+// перезагрузки страницы.
+//
 // **Установка — фоновая серверная операция** (`UpdateApplyService`): SSE-поток —
 // только подписчик. Обрыв соединения (уход из раздела настроек, закрытие
 // вкладки) установку не прерывает; отмена — исключительно явный `cancel()`.
@@ -37,6 +42,7 @@ import {
 } from '../../maintenance/apply-service.js';
 import { getSelfUpdateSupport, type SelfUpdateSupport } from '../../maintenance/self-update.js';
 import { buildUpdateInstallArgs, formatNpmCommand } from '../../maintenance/update.js';
+import { markUpdateApplied } from '../../update-checker.js';
 import { getRestartStatus } from '../restart.js';
 import {
   checkForUpdates,
@@ -107,6 +113,11 @@ export interface UpdateRoutesDeps {
    * свой экземпляр: глобального singleton нет — состояние изолировано по app.
    */
   applyService?: UpdateApplyService;
+  /**
+   * Отметка успешной установки в кэше проверки (`markUpdateApplied`); по
+   * умолчанию — запись в `{dataDir}/update-check.json`.
+   */
+  markApplied?: (input: { channel: UpdateChannel; version: string }) => Promise<unknown>;
 }
 
 function _parseChannel(raw: string | undefined): UpdateChannelChoice | undefined {
@@ -212,10 +223,18 @@ export function openApplyStream(
     deliver(event);
   });
 
+  /**
+   * Снапшот (догон) — **один** кадр: накопленный хвост заменяет лог клиента
+   * целиком (`start` лог больше не очищает — его сбрасывает только явный запуск
+   * в UI). Live-строки (`progress`/`stderr`) идут только новыми — повторного
+   * воспроизведения накопленного вывода здесь нет.
+   */
   const snapshot = service.getSnapshot();
   const startEvent = applyStartEvent(snapshot);
-  if (startEvent) write(startEvent);
-  for (const line of snapshot.lines) write({ type: 'progress', data: line });
+  if (startEvent) {
+    write(startEvent);
+    write({ type: 'snapshot', lines: [...snapshot.lines] });
+  }
   replaying = false;
   for (const event of buffered.splice(0)) deliver(event);
   if (closed) return closeAll;
@@ -279,6 +298,8 @@ export function createUpdateRoutes(
     ...(deps.npmEnvironment ? { npmEnvironment: deps.npmEnvironment } : {}),
     ...(deps.npmVersion ? { npmVersion: deps.npmVersion } : {}),
     ...(deps.requestRestart ? { requestRestart: deps.requestRestart } : {}),
+    // После успешной установки кэш проверки больше не предлагает эту версию.
+    markApplied: deps.markApplied ?? ((input) => markUpdateApplied(dataDir, input)),
     env,
   });
 

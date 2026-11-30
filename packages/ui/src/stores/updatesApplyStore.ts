@@ -14,6 +14,12 @@
 // текущей вкладки. Блокировка кнопки «Обновить» привязана к конкретной версии
 // (`done.version === pendingUpdate.version`), а не к факту «есть done».
 //
+// Прогресс при возврате в раздел: переподписка **всегда** (старый поток мог
+// умереть тихо — прокси, сеть, таймаут — без события и без `abort`), а лог
+// восстанавливается **одним** кадром `snapshot` с накопленным хвостом сервера
+// (он заменяет лог целиком, без дублей с live). Поэтому `start` лог не
+// очищает: сброс делает только `startApply` (`IDLE_PATCH`).
+//
 // Отмена — только явная (`cancelApply()` → `POST /updates/apply/cancel`).
 // Ожидание рестарта инстанса (`waitForRestart`) тоже живёт здесь, чтобы переход
 // по разделам не терял оверлей «перезапускается…».
@@ -101,7 +107,9 @@ export interface UpdatesApplyStore {
   /**
    * Догон после монтирования карточки: снапшот + подписка на `GET
    * /updates/apply/stream`, если установка идёт (подписка не запускает npm).
-   * Уже живая подписка не пересоздаётся (иначе хвост продублировался бы).
+   * Живая подписка **пересоздаётся** (`controller?.abort()` + новый поток):
+   * старый поток мог умереть тихо, и тогда лог замирал; снапшот-кадр нового
+   * потока восстанавливает его целиком, поэтому дублей нет.
    * Восстановленный `done` с `restartScheduled:true` сверяется с `/health`:
    * совпала версия — рестарт применён (`restartApplied`, без перезагрузки),
    * иначе ожидание идёт от только что прочитанной пары (D5).
@@ -349,15 +357,23 @@ export const useUpdatesApplyStore = create<UpdatesApplyStore>((set, get) => {
     await get().waitForRestart(health, opts)
   }
 
-  /** Обработка кадра SSE установки. */
-  const onEvent = (event: UpdateApplyEvent): void => {
+  /**
+   * Обработка кадра SSE установки.
+   *
+   * `own` — кадр **собственного** запуска (`POST /apply` этой вкладкой): только
+   * тогда шапка (сообщение + команда) дописывается в лог. При догоне шапка в лог
+   * не добавляется: лог заменяется кадром `snapshot`, а повторный `start` иначе
+   * дублировал бы её (и заголовок от другой операции).
+   */
+  const onEvent = (event: UpdateApplyEvent, own = false): void => {
     switch (event.type) {
       case 'start':
-        // `start` открывает операцию: хвост начинается заново (повторный вход в
-        // раздел получает тот же кадр + накопленные строки — без дублей).
+        // `start` — только метаданные операции. Лог **не** очищается: сброс
+        // делает только `startApply` при собственном запуске. Иначе догон с
+        // потерянным хвостом (обрыв/переподключение SSE) оставлял пустой лог
+        // до перезагрузки страницы — баг «прогресс пропал при возврате в раздел».
         set({
           state: 'running',
-          lines: [],
           version: event.version ?? null,
           channel: event.channel === 'beta' || event.channel === 'stable' ? event.channel : null,
           command: event.command ?? null,
@@ -367,11 +383,22 @@ export const useUpdatesApplyStore = create<UpdatesApplyStore>((set, get) => {
           done: null,
           unsupportedReason: null,
         })
+        if (!own) break
         if (event.message) pushLines(event.message)
         if (event.command) {
           pushLines(`$ ${event.command}${event.npmVersion ? ` (npm ${event.npmVersion})` : ''}`)
         }
         break
+      case 'snapshot': {
+        // Накопленный хвост сервера заменяет лог целиком (никаких дублей с live:
+        // новые строки приходят только `progress`/`stderr` уже **после** кадра).
+        // Битые данные кадра не должны ломать разбор потока.
+        const lines = Array.isArray(event.lines)
+          ? event.lines.filter((line) => typeof line === 'string')
+          : []
+        set({ lines: [...lines] })
+        break
+      }
       case 'progress':
       case 'stderr': {
         const data = event.data ?? event.message
@@ -400,14 +427,16 @@ export const useUpdatesApplyStore = create<UpdatesApplyStore>((set, get) => {
 
   /**
    * Подписка на поток установки. `body` — параметры **запуска** (`POST /apply`);
-   * для чистого догона используйте `subscribe` ниже.
+   * для чистого догона используйте `attachStream` ниже.
+   *
+   * `own: true` — это собственный запуск: только он дописывает шапку в лог.
    */
   const attach = async (body: ApplyUpdateInput): Promise<void> => {
     controller?.abort()
     const ctl = new AbortController()
     controller = ctl
     try {
-      await updatesApi.applyUpdate(body, (event) => onEvent(event), ctl.signal)
+      await updatesApi.applyUpdate(body, (event) => onEvent(event, true), ctl.signal)
     } catch (err) {
       if (ctl.signal.aborted) return
       handleStreamFailure(err)
@@ -420,13 +449,16 @@ export const useUpdatesApplyStore = create<UpdatesApplyStore>((set, get) => {
    * Переподписка на поток уже идущей операции (`GET /updates/apply/stream`).
    * Ничего не запускает: даже если операция завершилась между снапшотом и
    * подпиской, придёт финальный кадр, а второго `npm install` не будет (D3).
+   *
+   * Текущая подписка всегда гасится: поток мог умереть тихо, и тогда лог
+   * оставался замороженным; новый поток отдаёт `start` + кадр `snapshot`.
    */
   const attachStream = async (): Promise<void> => {
     controller?.abort()
     const ctl = new AbortController()
     controller = ctl
     try {
-      await updatesApi.subscribeApply((event) => onEvent(event), ctl.signal)
+      await updatesApi.subscribeApply((event) => onEvent(event, false), ctl.signal)
     } catch (err) {
       if (ctl.signal.aborted) return
       // Старый сервер без `/apply/stream`: догон недоступен, но состояние из
@@ -459,10 +491,11 @@ export const useUpdatesApplyStore = create<UpdatesApplyStore>((set, get) => {
       const snapshot = await get().refresh()
       if (!snapshot) return
       if (snapshot.state === 'running') {
-        // Уже подписаны (карточка перемонтировалась, поток жив) — не дублируем.
-        if (controller) return
         // Догон: `GET /apply/stream` отдаёт поток текущей операции и ничего не
-        // запускает (D3) — тело с версией/каналом больше не нужно.
+        // запускает (D3). Подписка пересоздаётся **всегда**: прежний поток мог
+        // умереть тихо (прокси/сеть/таймаут) — тогда лог не пополнялся бы, а
+        // переподключение без сервера нельзя отличить от живого потока. Новый
+        // поток присылает `snapshot` с накопленным хвостом — лог восстановится.
         await attachStream()
         return
       }

@@ -52,6 +52,24 @@ export function installedChannel(version: string): ResolvedUpdateChannel {
   return version.includes('-beta.') ? 'beta' : 'stable'
 }
 
+/**
+ * Обновление к установке из данных проверки (явной или кэша автопроверки).
+ *
+ * **Страховка клиента:** версия, равная установленной, установкой не считается —
+ * даже если сервер прислал `hasUpdate: true` (старый сервер, гонка, кэш до
+ * установки). Сервер пересчитывает `lastCheck` при чтении, но карточка не должна
+ * предлагать «обновление» на ту же версию ни при каких данных.
+ */
+function pendingOf(
+  info:
+    | { hasUpdate: boolean; latestVersion: string; channel: ResolvedUpdateChannel }
+    | null,
+): PendingUpdate | null {
+  if (!info || !info.hasUpdate) return null
+  if (!info.latestVersion || info.latestVersion === SYNTH_VERSION) return null
+  return { version: info.latestVersion, channel: info.channel }
+}
+
 const asChannel = (value: string): UpdateChannel =>
   (CHANNELS as readonly string[]).includes(value) ? (value as UpdateChannel) : 'auto'
 
@@ -139,14 +157,15 @@ export function UpdatesCard({
    * не учитывается. Без явной проверки берём данные автопроверки (`lastCheck`) —
    * раньше кнопка «Обновить» зависела только от `checkResult`, поэтому при
    * найденном автопроверкой обновлении её не было.
+   * В обоих случаях версия, равная установленной, установкой не считается
+   * (`pendingOf`) — иначе карточка предлагала «обновление» на текущую версию
+   * (кэш содержал `hasUpdate:true` с момента до установки).
    */
   const lastCheck = settings?.lastCheck ?? null
   const pendingUpdate: PendingUpdate | null = checkResult
-    ? checkResult.hasUpdate && checkResult.latestVersion !== ''
-      ? { version: checkResult.latestVersion, channel: checkResult.channel }
-      : null
-    : lastCheck && lastCheck.hasUpdate && !lastCheck.error && lastCheck.latestVersion !== ''
-      ? { version: lastCheck.latestVersion, channel: lastCheck.channel }
+    ? pendingOf(checkResult)
+    : lastCheck && !lastCheck.error
+      ? pendingOf(lastCheck)
       : null
 
   const loadSettings = useCallback(async () => {
@@ -343,6 +362,13 @@ export function UpdatesCard({
   const restartSupported = restartStatus?.supported === true
   const canCheck = !checking
   const showUpdate = pendingUpdate !== null
+  /**
+   * Оба блока (кэш и явная проверка) показывают статус по тому же правилу, что
+   * и кнопку: версия, равная установленной, — не «доступное обновление» (иначе
+   * карточка писала бы «Доступна версия <текущая>» — баг приёмки беты).
+   */
+  const checkResultUpdate = checkResult !== null && pendingOf(checkResult) !== null
+  const lastCheckUpdate = lastCheck !== null && pendingOf(lastCheck) !== null
   const restartHint = restartSupported
     ? t('admin.updates.restartAfterHint')
     : restartStatus?.reason
@@ -568,7 +594,7 @@ export function UpdatesCard({
                 'text-sm break-words',
                 lastCheck.error
                   ? 'text-destructive'
-                  : lastCheck.hasUpdate
+                  : lastCheckUpdate
                     ? 'text-status-warning'
                     : 'text-status-success',
               )}
@@ -576,7 +602,7 @@ export function UpdatesCard({
             >
               {lastCheck.error
                 ? t('admin.updates.lastCheckError', { error: lastCheck.error })
-                : lastCheck.hasUpdate
+                : lastCheckUpdate
                   ? t('admin.updates.updateAvailable', { version: lastCheck.latestVersion })
                   : t('admin.updates.upToDate')}
             </div>
@@ -618,11 +644,11 @@ export function UpdatesCard({
           <div
             className={cn(
               'text-sm font-medium break-words',
-              checkResult.hasUpdate ? 'text-status-warning' : 'text-status-success',
+              checkResultUpdate ? 'text-status-warning' : 'text-status-success',
             )}
             data-testid="updates-check-summary"
           >
-            {checkResult.hasUpdate
+            {checkResultUpdate
               ? t('admin.updates.updateAvailable', { version: checkResult.latestVersion })
               : t('admin.updates.upToDate')}
           </div>

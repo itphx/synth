@@ -231,6 +231,24 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
   the change predicate compares only known baseline fields and requires at least one of them, so a
   missing baseline is never a change. Also **closing the install SSE sink is now fully idempotent**:
   `sink.close()` was called on every `stop()` (second time onwards), now exactly once.
+- **Updates: the card no longer offers the installed version, progress survives navigation, correct
+  pre-release ordering (ADR-133).** Three beta acceptance defects. (1) `hasUpdate` was frozen at check
+  time, so after an install the card showed “Version <current> is available”:
+  `readLastUpdateCheck()` now **recomputes on read** (`currentVersion = SYNTH_VERSION`,
+  `hasUpdate = compareVersions(latestVersion, SYNTH_VERSION) > 0`, `false` when `error` is present;
+  `checkedAt`/`stale`/`channel`/`latestVersion`/`prerelease` are facts of the check and are not
+  overwritten), and a successful install marks the cache (`markUpdateApplied`: for that channel
+  `currentVersion = latestVersion = <installed>`, `hasUpdate: false`, `_ts`/`checkedAt` untouched, other
+  channels untouched, a missing record is a no-op; a write failure does not break the install). The UI
+  additionally refuses to offer an install when `latestVersion === SYNTH_VERSION` (safety net for an
+  old server/race). (2) The SSE catch-up started with a `start` frame that cleared the client log, so
+  after a reconnect the accumulated lines were lost and the log stayed empty until F5: a
+  `{type:'snapshot', lines}` frame is now sent right after `start` (replaces the whole log, no
+  duplication with live frames), `start` **no longer** clears the lines (only an own launch resets
+  them), and `resume()` **always** reconnects (the previous stream may have died silently).
+  (3) `compareVersions` compared pre-releases lexicographically (`beta.9 > beta.10`): the order now
+  follows semver.org §11 (numeric identifiers as numbers, numeric lower than alphanumeric, a larger
+  set of identifiers is newer; build metadata is ignored).
 - **Archive/Favorites/completed mark — acceptance defects (ADR-154).** An archived session could be
   renamed and re-configured via `PATCH` carrying `project_id` (now only a project transfer is allowed;
   any other key → `409 SESSION_ARCHIVED`); the archived-write whitelist counted path segments and

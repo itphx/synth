@@ -450,11 +450,13 @@ describe('фоновая установка: status/cancel/догон (ADR-133)'
       npmVersion: '10.9.0',
     });
     expect(events[0]!.command).toContain('--prefer-online');
-    // Накопленный хвост приходит повторно (догон прогресса).
-    expect(events.slice(1, -1).map((event) => event.data)).toEqual([
-      'added 1 package',
-      'added 2 packages',
-    ]);
+    // Накопленный хвост приходит **одним** кадром `snapshot` (догон прогресса),
+    // а не повтором `progress` — потерянный кадр оставлял у клиента пустой лог.
+    expect(events[1]).toMatchObject({
+      type: 'snapshot',
+      lines: ['added 1 package', 'added 2 packages'],
+    });
+    expect(events.filter((event) => event.type === 'progress')).toEqual([]);
     expect(events.at(-1)).toMatchObject({ type: 'done', version: '1.2.3' });
   });
 
@@ -593,7 +595,8 @@ describe('GET /api/v2/updates/apply/stream: поток без запуска (AD
 
     const events = parseEvents(await stream.text());
     expect(events[0]).toMatchObject({ type: 'start', version: '1.2.3' });
-    expect(events.slice(1, -1).map((event) => event.data)).toEqual(['added 1 package']);
+    expect(events[1]).toMatchObject({ type: 'snapshot', lines: ['added 1 package'] });
+    expect(events.slice(2, -1)).toEqual([]);
     expect(events.at(-1)).toMatchObject({ type: 'done', version: '1.2.3' });
     // Подписка версию/реестр не запрашивает и установку не запускает.
     expect(latestMock).toHaveBeenCalledTimes(1);
@@ -605,6 +608,130 @@ describe('GET /api/v2/updates/apply/stream: поток без запуска (AD
     const app = createUpdateRoutes(auth, '/tmp/unused', {}, { readGuard: forbidden });
     const res = await app.request('/apply/stream');
     expect(res.status).toBe(403);
+  });
+});
+
+/**
+ * Догон без дублей: накопленный хвост уходит **одним** кадром `snapshot` (а не
+ * повтором `progress`), live-строки — только новыми кадрами.
+ */
+describe('SSE-контракт догона: кадр snapshot (без дублей прогресса)', () => {
+  /** Управляемый «дочерний npm»: тест эмитит вывод и закрывает процесс. */
+  function controllableChild(): {
+    child: NpmChildProcess;
+    stdout: (chunk: string) => void;
+    close: (code: number) => void;
+  } {
+    const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+    let onStdout: ((chunk: Buffer | string) => void) | null = null;
+    const child = {
+      stdout: {
+        on: (_event: 'data', cb: (chunk: Buffer | string) => void) => {
+          onStdout = cb;
+          return child.stdout;
+        },
+      },
+      stderr: { on: () => child.stderr },
+      on: (event: string, cb: (...args: unknown[]) => void) => {
+        const list = listeners.get(event) ?? [];
+        list.push(cb);
+        listeners.set(event, list);
+        return child;
+      },
+      kill: vi.fn(() => true),
+    } as unknown as NpmChildProcess;
+    return {
+      child,
+      stdout: (chunk) => onStdout?.(chunk),
+      close: (code) => {
+        for (const cb of listeners.get('close') ?? []) cb(code);
+      },
+    };
+  }
+
+  const applyPost = (): Request =>
+    new Request('http://localhost/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+
+  it('живая операция: start + один snapshot с хвостом + только новые live-кадры', async () => {
+    latestMock.mockResolvedValue('1.2.3');
+    const { child, stdout, close } = controllableChild();
+    const service = new UpdateApplyService({ spawn: () => child, npmVersion: async () => '10.9.0' });
+    const app = createUpdateRoutes(auth, '/tmp/unused', {
+      selfUpdateSupport: () => ({ supported: true }),
+      applyService: service,
+    });
+
+    const started = await app.request(applyPost());
+    await started.body?.cancel().catch(() => undefined);
+    stdout('added 1 package\n');
+
+    const stream = await app.request('/apply/stream');
+    // Новая строка появляется **после** подписки (live-кадр).
+    stdout('added 2 packages\n');
+    close(0);
+
+    const events = parseEvents(await stream.text());
+    expect(events.map((event) => event.type)).toEqual([
+      'start',
+      'snapshot',
+      'progress',
+      'done',
+    ]);
+    expect(events[1]).toEqual({ type: 'snapshot', lines: ['added 1 package'] });
+    // Накопленная строка пришла только снапшотом — дубля в `progress` нет.
+    expect(events[2]).toEqual({ type: 'progress', data: 'added 2 packages' });
+  });
+
+  it('терминальное состояние: start + snapshot + финальный кадр', async () => {
+    latestMock.mockResolvedValue('1.2.3');
+    const { child, stdout, close } = controllableChild();
+    const service = new UpdateApplyService({ spawn: () => child, npmVersion: async () => '10.9.0' });
+    const app = createUpdateRoutes(auth, '/tmp/unused', {
+      selfUpdateSupport: () => ({ supported: true }),
+      applyService: service,
+    });
+
+    const started = await app.request(applyPost());
+    await started.body?.cancel().catch(() => undefined);
+    stdout('added 1 package\n');
+    close(0);
+    await vi.waitFor(() => expect(service.getSnapshot().state).toBe('done'));
+
+    const events = parseEvents(await (await app.request('/apply/stream')).text());
+    expect(events.map((event) => event.type)).toEqual(['start', 'snapshot', 'done']);
+    expect(events[1]).toEqual({ type: 'snapshot', lines: ['added 1 package'] });
+    expect(events[2]).toMatchObject({ type: 'done', version: '1.2.3' });
+  });
+
+  it('успешная установка отмечается в кэше проверки (markApplied); провал — нет', async () => {
+    latestMock.mockResolvedValue('1.2.3');
+    const markApplied = vi.fn(async () => true);
+    const app = createUpdateRoutes(auth, '/tmp/unused', {
+      selfUpdateSupport: () => ({ supported: true }),
+      npmInstall: async () => 0,
+      markApplied,
+    });
+
+    const ok = await app.request(applyPost());
+    await ok.text();
+    await vi.waitFor(() => expect(markApplied).toHaveBeenCalledTimes(1));
+    expect(markApplied).toHaveBeenCalledWith({ channel: 'stable', version: '1.2.3' });
+
+    // Провал npm кэш не отмечает: установленной версии нет.
+    markApplied.mockClear();
+    const failing = createUpdateRoutes(auth, '/tmp/unused', {
+      selfUpdateSupport: () => ({ supported: true }),
+      npmInstall: async () => 1,
+      markApplied,
+    });
+    const bad = await failing.request(applyPost());
+    await bad.text();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(markApplied).not.toHaveBeenCalled();
   });
 });
 
@@ -637,13 +764,14 @@ describe('openApplyStream: обрыв записи снимает подписк
     const stop = openApplyStream(service, {
       write: () => {
         writes += 1;
-        // Первый кадр (`start` из снапшота) проходит, второй — уже обрыв.
-        if (writes > 1) throw new TypeError('stream closed');
+        // Первые два кадра (`start` + `snapshot` из снапшота) проходят, третий
+        // (live `progress`) — уже обрыв записи.
+        if (writes > 2) throw new TypeError('stream closed');
       },
       close: closeSink,
     });
 
-    expect(writes).toBe(1);
+    expect(writes).toBe(2);
     expect(listener).not.toBeNull();
     listener!({ type: 'progress', data: 'added 1 package' });
 
@@ -682,19 +810,20 @@ describe('openApplyStream: обрыв записи снимает подписк
     const stop = openApplyStream(service, {
       write: () => {
         writes += 1;
-        if (writes > 1) throw new TypeError('stream closed');
+        // `start` + `snapshot` проходят (2 кадра), live `progress` — обрыв.
+        if (writes > 2) throw new TypeError('stream closed');
       },
       close: closeSink,
     });
 
-    // Обрыв на втором кадре: слушатель ещё у сервиса, но поток уже закрыт.
+    // Обрыв на третьем кадре: слушатель ещё у сервиса, но поток уже закрыт.
     listener!({ type: 'progress', data: 'added 1 package' });
     expect(closeSink).toHaveBeenCalledTimes(1);
 
     stop();
     stop();
     expect(closeSink).toHaveBeenCalledTimes(1);
-    expect(writes).toBe(2);
+    expect(writes).toBe(3);
   });
 });
 

@@ -1000,21 +1000,31 @@
   (`createMaintenanceRoutes`).
 - **Обновления (ADR-133).** `update-checker.ts` — каналы (`auto` по `-beta.`, `stable`/`beta`),
   реестры (`stableRegistry` npmjs / `betaRegistry` Gitea — чтение без токена), prerelease-aware
-  `compareVersions`, кэш по каналам `{dataDir}/update-check.json` (успех `intervalHours`, ошибка 1 ч),
-  `force` для явной проверки; `update-scheduler.ts` — фоновая проверка (`check` off по умолчанию;
-  первый тик 30 с, затем интервал; тумблер runtime перечитывается на каждом тике, таймеры живут,
-  пока передан порт настроек); `server/routes/updates.ts` — `/api/v2/updates/check|apply`
+  `compareVersions` (**semver.org §11**: числовые идентификаторы как числа, числовой ниже alphanumeric,
+  большее число идентификаторов новее, build-метаданные не влияют), кэш по каналам
+  `{dataDir}/update-check.json` (успех `intervalHours`, ошибка 1 ч), `force` для явной проверки;
+  `readLastUpdateCheck()` **пересчитывает при чтении** (`recomputeHasUpdate`: `currentVersion =
+  SYNTH_VERSION`, `hasUpdate = compareVersions(latestVersion, SYNTH_VERSION) > 0`, при `error` —
+  `false`; `checkedAt`/`stale`/`channel`/`latestVersion`/`prerelease` — факты проверки, не подменяются),
+  а успешная установка точечно правит кэш — `markUpdateApplied(dataDir, {channel, version})`
+  (`currentVersion = latestVersion = version`, `hasUpdate: false`, `_ts`/`checkedAt` не сдвигаются,
+  другие каналы не трогаются, нет записи — no-op); `update-scheduler.ts` — фоновая проверка (`check` off
+  по умолчанию; первый тик 30 с, затем интервал; тумблер runtime перечитывается на каждом тике, таймеры
+  живут, пока передан порт настроек); `server/routes/updates.ts` — `/api/v2/updates/check|apply`
   (`readGuard`/`writeGuard`, по умолчанию `requireAuth`; managed — ADMIN), SSE-установка и
   admission-гейт `maintenance/self-update.ts`; установка — **фоновая операция**:
   `maintenance/apply-service.ts` (`UpdateApplyService`, экземпляр per-app) владеет дочерним npm и
   состоянием (`idle|running|done|error|cancelled`, хвост `lines`), обрыв SSE её не отменяет (отмена —
   `POST /apply/cancel`, догон — `GET /apply/stream`, **подписка ≠ запуск**; `POST /apply` при
   `running` тоже отдаёт поток-догон, но запуском остаётся только он), аудит
-  `update.applied`/`update.failed` и рестарт — по завершении npm независимо от подписчиков;
-  обрыв записи в поток (`openApplyStream`, приёмник `write` бросил) снимает слушателя, а не оставляет
-  его в сервисе; возвращаемое закрытие **идемпотентно целиком** — отписка и `sink.close()`
-  выполняются ровно один раз (флаг `sinkClosed`), повторные вызовы (финальный кадр → `cancel()`
-  потока → поздний `stop()`) ничего не делают;
+  `update.applied`/`update.failed`, `markUpdateApplied` и рестарт — по завершении npm независимо от
+  подписчиков (отметка кэша — до запроса рестарта, её сбой только `warn`);
+  **догон отдаёт накопленный хвост одним кадром `{type:'snapshot', lines}`** сразу после `start`
+  (заменяет лог клиента целиком; накопленное больше не повторяется `progress`-кадрами — потеря кадра
+  оставляла у клиента пустой лог); обрыв записи в поток (`openApplyStream`, приёмник `write` бросил)
+  снимает слушателя, а не оставляет его в сервисе; возвращаемое закрытие **идемпотентно целиком** —
+  отписка и `sink.close()` выполняются ровно один раз (флаг `sinkClosed`), повторные вызовы (финальный
+  кадр → `cancel()` потока → поздний `stop()`) ничего не делают;
   `server/routes/settings-updates.ts` —
   `/api/v2/settings/updates` (runtime-тумблер `check`, `source`/`envLocked`, приоритет env > runtime >
   config > default). CLI `synth service` — `cli/service-commands.ts` (см. ниже, ADR-134).

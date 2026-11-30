@@ -2627,6 +2627,8 @@ export {
   checkForUpdates,
   checkForUpdatesBackground,
   readLastUpdateCheck,
+  recomputeHasUpdate,
+  markUpdateApplied,
   fetchAvailableVersions,
   fetchDistTags,
   fetchLatestVersion,
@@ -2648,6 +2650,7 @@ export type {
   UpdateChannelChoice,
   LastUpdateCheck,
   ReadLastUpdateCheckOptions,
+  MarkUpdateAppliedOptions,
 } from './update-checker.js';
 export { startUpdateScheduler } from './update-scheduler.js';
 export type { UpdateSchedulerOptions, UpdateSchedulerHandle } from './update-scheduler.js';

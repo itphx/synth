@@ -7,11 +7,12 @@
 //
 // - сервис держит состояние операции (`idle|running|done|error|cancelled`) и
 //   хвост вывода npm (`lines`, ограничен по числу строк и по размеру);
-// - `subscribe` отдаёт live-события (`start`/`progress`/`stderr`/`done`/`error`)
-//   и **никем не владеет**: отписка (обрыв SSE, закрытие вкладки) установку не
-//   трогает, отмена — только явный `cancel()`;
-// - аудит (`update.applied`/`update.failed`) и запрос рестарта выполняются по
-//   завершении пути npm независимо от того, есть ли подписчики.
+// - `subscribe` отдаёт live-события (`start`/`progress`/`stderr`/`snapshot`/
+//   `done`/`error`) и **никем не владеет**: отписка (обрыв SSE, закрытие вкладки)
+//   установку не трогает, отмена — только явный `cancel()`;
+// - аудит (`update.applied`/`update.failed`), отметка кэша проверки
+//   (`markUpdateApplied`) и запрос рестарта выполняются по завершении пути npm
+//   независимо от того, есть ли подписчики.
 //
 // Admission-гейты (self-update, версия, реестр) остаются в роуте: это проверки
 // запроса, а не исполнения. Экземпляр сервиса — **per-app** (создаётся в фабрике
@@ -79,6 +80,15 @@ export type UpdateApplyEvent =
     }
   | { type: 'progress'; data: string }
   | { type: 'stderr'; data: string }
+  /**
+   * Накопленный хвост вывода **одним кадром** (догон подписки).
+   *
+   * Идёт сразу после `start` и **заменяет** лог клиента целиком: раньше догон
+   * повторял хвост отдельными `progress`-кадрами, и потеря любого из них
+   * (обрыв/переподключение SSE) оставляла у клиента пустой лог. Live-вывод
+   * по-прежнему приходит только новыми `progress`/`stderr`.
+   */
+  | { type: 'snapshot'; lines: string[] }
   | {
       type: 'done';
       version: string;
@@ -176,6 +186,13 @@ export interface UpdateApplyServiceDeps {
   env?: NodeJS.ProcessEnv;
   /** Инициатор операции в аудите (по умолчанию `'api'`). */
   actor?: string;
+  /**
+   * Отметка успешной установки в кэше проверки обновлений
+   * (`markUpdateApplied`). Инжектируется фабрикой роутов (у неё есть `dataDir`),
+   * поэтому сервис не знает путей хранения. Ошибка отметки установку **не**
+   * ломает — только `warn`.
+   */
+  markApplied?: (input: { channel: UpdateChannel; version: string }) => Promise<unknown>;
 }
 
 /** Запуск дочернего npm по умолчанию (`spawn`, stdout/stderr — пайпы). */
@@ -424,6 +441,10 @@ export class UpdateApplyService {
         actor: this.deps.actor ?? 'api',
         details: { from: SYNTH_VERSION, to: version, channel, registry, version },
       });
+      // Кэш проверки больше не должен предлагать установленную версию. Делаем
+      // это **до** запроса рестарта (процесс завершится) и не роняем установку
+      // при сбое записи — кэш производный.
+      await this.markApplied(version, channel);
       if (scheduled) {
         try {
           await (this.deps.requestRestart ?? requestRestart)();
@@ -481,6 +502,26 @@ export class UpdateApplyService {
       details: { from: SYNTH_VERSION, to: version, channel, registry, version },
       error: message,
     });
+  }
+
+  /**
+   * Отметка установки в кэше проверки: `currentVersion = latestVersion = version`.
+   *
+   * Сбой записи (нет файла канала, нет прав, диск) — только `warn`: установка
+   * уже состоялась, а кэш — производные данные.
+   */
+  private async markApplied(version: string, channel: UpdateChannel): Promise<void> {
+    const apply = this.deps.markApplied;
+    if (!apply) return;
+    try {
+      await apply({ channel, version });
+    } catch (err) {
+      console.warn(
+        `[updates] кэш проверки не обновлён после установки: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
   }
 
   /** Прогон ещё актуален и не завершён (отмена/новый запуск гасят старые события). */

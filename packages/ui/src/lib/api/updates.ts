@@ -3,7 +3,7 @@
 // Контракт API v2: `GET /updates/check?channel&force` (ADR-133 §2/§3),
 // `GET/PUT/DELETE /settings/updates` (канал выводится из установленной версии,
 // автопроверка по умолчанию выключена), `POST /updates/apply` — SSE-поток
-// установки (`start`/`progress`/`stderr`/`done`/`error`) и `GET
+// установки (`start`/`snapshot`/`progress`/`stderr`/`done`/`error`) и `GET
 // /updates/apply/stream` — тот же поток **без запуска** (подписка ≠ запуск).
 //
 // Типы объявлены локально: бизнес-типы живут в core, но тянуть core в
@@ -86,6 +86,12 @@ export type UpdateApplyEvent =
     }
   | { type: 'progress'; data?: string; message?: string }
   | { type: 'stderr'; data?: string; message?: string }
+  /**
+   * Накопленный хвост вывода **одним** кадром (догон подписки): идёт сразу после
+   * `start` и **заменяет** лог целиком. Дублей с live нет: новые строки приходят
+   * дальше только `progress`/`stderr`.
+   */
+  | { type: 'snapshot'; lines: string[] }
   | { type: 'done'; version?: string; restartScheduled?: boolean; message?: string }
   | { type: 'error'; message?: string }
 
@@ -407,10 +413,10 @@ export const updatesApi = {
    * запуска** (подписка ≠ запуск, D3).
    *
    * Догон после ухода из раздела: сервер отдаёт синтетический кадр `start` из
-   * снапшота, накопленный хвост как `progress`, затем live-события; для
-   * завершённой операции — сразу финальный `done`/`error` и закрытие. Второго
-   * `npm install` этот запрос не запускает даже если операция завершилась между
-   * `getApplyStatus()` и подпиской.
+   * снапшота, затем **один** кадр `snapshot` с накопленным хвостом (заменяет лог
+   * целиком), затем live-события; для завершённой операции — `start` + `snapshot`
+   * + финальный `done`/`error` и закрытие. Второго `npm install` этот запрос не
+   * запускает даже если операция завершилась между `getApplyStatus()` и подпиской.
    */
   async subscribeApply(
     onEvent: (event: UpdateApplyEvent) => void,

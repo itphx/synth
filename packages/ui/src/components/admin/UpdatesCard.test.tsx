@@ -541,6 +541,101 @@ describe('UpdatesCard (ADR-133)', () => {
     expect(byTestId(container, 'updates-apply')).toBeNull()
   })
 
+  /**
+   * Баг владельца: карточка предлагала «обновление» на уже установленную версию
+   * (кэш содержал `hasUpdate:true` с момента до установки). Сервер пересчитывает
+   * флаг при чтении, а здесь — клиентская страховка на случай старого сервера.
+   */
+  it('кэш с latestVersion == SYNTH_VERSION установку не предлагает', async () => {
+    getSettings.mockResolvedValue({
+      ...SETTINGS,
+      check: true,
+      lastCheck: { ...LAST_CHECK, latestVersion: SYNTH_VERSION, hasUpdate: true },
+    })
+    const container = await renderCard()
+
+    expect(byTestId(container, 'updates-apply')).toBeNull()
+    expect(byTestId(container, 'updates-restart-option')).toBeNull()
+    // И статус не выдаёт установленную версию за доступное обновление.
+    expect(byTestId(container, 'updates-last-check-status')?.textContent).toBe(
+      'The latest version is installed',
+    )
+  })
+
+  it('явная проверка на установленную версию установку не предлагает', async () => {
+    handleCheckUpdates.mockResolvedValue({
+      ...CHECK_UPDATE,
+      latestVersion: SYNTH_VERSION,
+      hasUpdate: true,
+    })
+    const container = await renderCard()
+
+    await click(container, 'updates-check')
+
+    expect(byTestId(container, 'updates-apply')).toBeNull()
+    expect(byTestId(container, 'updates-check-summary')?.textContent).toBe(
+      'The latest version is installed',
+    )
+  })
+
+  /**
+   * Баг владельца: «прогресс пропадает при переходе в другой раздел, после F5
+   * появляется». При возврате `resume()` переподписывается, а догон приходит
+   * одним кадром `snapshot` — лог не остаётся пустым.
+   */
+  it('после возврата в раздел лог восстанавливается кадром snapshot', async () => {
+    applyUpdates.mockImplementation((_input, onEvent) => {
+      onEvent({
+        type: 'start',
+        message: 'Установка @itphx/synth@0.20.0...',
+        version: '0.20.0',
+        channel: 'stable',
+        registry: 'https://registry.npmjs.org',
+      })
+      onEvent({ type: 'progress', data: 'added 1 package' })
+      // Установка идёт на сервере: поток не завершается.
+      return new Promise<void>(() => undefined)
+    })
+
+    const container = await renderCard()
+    await click(container, 'updates-check')
+    await click(container, 'updates-apply')
+    expect(byTestId(container, 'updates-progress')).not.toBeNull()
+
+    await unmountLastCard()
+
+    // Возврат: снапшот идущей операции без хвоста + переподписка на поток.
+    getApplyStatus.mockResolvedValue({
+      state: 'running',
+      version: '0.20.0',
+      channel: 'stable',
+      registry: 'https://registry.npmjs.org',
+      command: 'npm install -g @itphx/synth@0.20.0 --prefer-online',
+      lines: [],
+    })
+    subscribeApply.mockImplementation(
+      (onEvent: Parameters<typeof updatesApi.subscribeApply>[0]) => {
+        onEvent({
+          type: 'start',
+          version: '0.20.0',
+          channel: 'stable',
+          registry: 'https://registry.npmjs.org',
+        })
+        onEvent({ type: 'snapshot', lines: ['added 1 package', 'added 2 packages'] })
+        return new Promise<void>(() => undefined)
+      },
+    )
+
+    const again = await renderCard()
+    await flush()
+    await flush()
+
+    // Спиннер и непустой лог: прогресс на месте после возврата в раздел.
+    expect(byTestId(again, 'updates-progress')).not.toBeNull()
+    expect(byTestId(again, 'updates-log')?.textContent).toContain('added 2 packages')
+    expect(byTestId(again, 'updates-cancel')).not.toBeNull()
+  })
+
   it('уход из раздела не прерывает установку; при возврате прогресс на месте', async () => {
     const signals: AbortSignal[] = []
     let emit: ((event: Parameters<Parameters<typeof updatesApi.applyUpdate>[1]>[0]) => void) | null =
