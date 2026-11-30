@@ -5,20 +5,35 @@ import { SessionCreateDialog } from '@/components/panels/SessionCreateDialog'
 import { useSessionsTreeStore } from '@/stores/useSessionsTreeStore'
 import { useProjectsStore } from '@/stores/projectsStore'
 import { useUIStore } from '@/stores/useUIStore'
+import { useUserSettingsStore, type TreeSortMode } from '@/stores/userSettingsStore'
 import { useI18n } from '@/lib/i18n'
 import { useNotification } from '@/hooks/useNotification'
+
+/**
+ * Цикл режимов сортировки дерева: по добавлению → по имени → по обновлению.
+ *
+ * Единственный переключатель — иконка в тулбаре: текстовая кнопка в шапке
+ * панели дублировала его и была убрана вместе с мёртвым `sortMode` стора
+ * дерева (`useSessionsTreeStore`), который никто не читал.
+ */
+const TREE_SORT_MODE_CYCLE: ReadonlyArray<TreeSortMode> = ['added', 'alpha', 'updated'] as const
 
 export const ProjectsTabToolbar: React.FC = () => {
   const { t } = useI18n()
   const { notify } = useNotification()
-  const sortMode = useSessionsTreeStore(s => s.sortMode)
-  const toggleSortMode = useSessionsTreeStore(s => s.toggleSortMode)
+  const treeSortMode = useUserSettingsStore(s => s.treeSortMode)
+  const setTreeSortMode = useUserSettingsStore(s => s.setTreeSortMode)
   const selectionMode = useSessionsTreeStore(s => s.selectionMode)
   const toggleSelectionMode = useSessionsTreeStore(s => s.toggleSelectionMode)
   const projects = useProjectsStore(s => s.projects)
   const collapsedProjects = useUIStore(s => s.collapsedProjects)
 
   const [sessionDialogOpen, setSessionDialogOpen] = useState(false)
+
+  const cycleTreeSortMode = () => {
+    const idx = TREE_SORT_MODE_CYCLE.indexOf(treeSortMode)
+    void setTreeSortMode(TREE_SORT_MODE_CYCLE[(idx + 1) % TREE_SORT_MODE_CYCLE.length]!)
+  }
 
   const handleToggleAll = () => {
     const { projects } = useProjectsStore.getState()
@@ -88,13 +103,10 @@ export const ProjectsTabToolbar: React.FC = () => {
         <Icon name="checkbox-multiple" className="h-4 w-4" />
       </button>
       <button
-        onClick={toggleSortMode}
-        className={`flex h-6 w-6 items-center justify-center rounded transition-colors ${
-          sortMode === 'name'
-            ? 'bg-interactive-hover text-primary'
-            : 'text-muted-foreground hover:bg-interactive-hover hover:text-foreground'
-        }`}
-        title={sortMode === 'date' ? t('leftPanel.sortByName') : t('leftPanel.sortByDate')}
+        onClick={cycleTreeSortMode}
+        className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
+        title={`${t('leftPanel.sortMode')}: ${t(`leftPanel.sortMode.${treeSortMode}`)}`}
+        data-testid="tree-sort-mode"
       >
         <Icon name="expand-up-down" className="h-4 w-4" />
       </button>

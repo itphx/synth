@@ -370,7 +370,10 @@ describe('Project API Routes (opts: RBAC / stats / MCP / managed)', () => {
     // Счётчик сообщений проекта удалён: список сессий всегда лёгкий (без истории),
     // а ложный «0» в ответе вводил бы в заблуждение.
     expect('total_messages' in body).toBe(false);
-    expect(listSessions).toHaveBeenCalledWith({ projectId: id });
+    // Архивные сессии тоже входят в счётчики проекта (архив ≠ удаление): без
+    // `includeArchived` менеджер их скрывает, и статистика архивного проекта
+    // показывала нули при живых сессиях.
+    expect(listSessions).toHaveBeenCalledWith({ projectId: id }, { includeArchived: true });
 
     expect((await app.request('/api/v2/projects/nope/stats')).status).toBe(404);
   });
@@ -406,9 +409,46 @@ describe('Project API Routes (opts: RBAC / stats / MCP / managed)', () => {
     // first: два основных активных (a1, a2); саб-агент и архивная — нет.
     expect(byId.get(firstId)!.main_session_count).toBe(2);
     expect(byId.get(secondId)!.main_session_count).toBe(1);
-    // Архивные отфильтрованы самим листингом — достаточно одного вызова.
+    // Архивные запрашиваются тем же листингом (`includeArchived`): из него берётся
+    // и `archived_session_count` — но `main_session_count` архивные не считает.
     expect(listSessions).toHaveBeenCalledTimes(1);
-    expect(listSessions).toHaveBeenCalledWith({});
+    expect(listSessions).toHaveBeenCalledWith({}, { includeArchived: true });
+  });
+
+  it('GET /projects: archived_session_count — архивные основные сессии отдельным числом', async () => {
+    // ADR-154: UI показывает архивные сессии внутри группы проекта (бейдж
+    // «архив»), поэтому группе нужны оба числа. Считаются одним проходом:
+    // `includeArchived` возвращает архивные, а `archivedAt` делит записи на
+    // `main`/`archived`; саб-агентские не входят ни в одно число (иначе группа
+    // считала бы себя больше, чем её строки).
+    const mixedId = await seedOwner('Gamma');
+    const emptyId = await seedOwner('Empty');
+    const listSessions = vi.fn().mockResolvedValue([
+      { id: 'g1', projectId: mixedId, sessionOrigin: 'user' },
+      { id: 'g2', projectId: mixedId, sessionOrigin: 'fork' },
+      { id: 'g3', projectId: mixedId, sessionOrigin: 'user', archivedAt: '2026-01-01T00:00:00.000Z' },
+      { id: 'g4', projectId: mixedId, sessionOrigin: 'subagent' },
+      { id: 'g5', projectId: mixedId, sessionOrigin: 'subagent', archivedAt: '2026-01-02T00:00:00.000Z' },
+      // Сессия без проекта в счётчики проектов не попадает.
+      { id: 'n1', sessionOrigin: 'user', archivedAt: '2026-01-03T00:00:00.000Z' },
+    ]);
+    const app = makeApp({ ...ownerRbac(), sessionManager: { listSessions } });
+
+    const res = await app.request('/api/v2/projects', { headers: header('owner') });
+    expect(res.status).toBe(200);
+    const body = await res.json() as {
+      projects: Array<{ id: string; main_session_count?: number; archived_session_count?: number }>;
+    };
+    const byId = new Map(body.projects.map((p) => [p.id, p]));
+    // Два активных основных (g1, g2) и одна архивная (g3); саб-агентские — нет.
+    expect(byId.get(mixedId)!.main_session_count).toBe(2);
+    expect(byId.get(mixedId)!.archived_session_count).toBe(1);
+    // Проект без сессий: оба поля присутствуют (карта посчитана) и равны нулю.
+    expect(byId.get(emptyId)!.main_session_count).toBe(0);
+    expect(byId.get(emptyId)!.archived_session_count).toBe(0);
+    // Оба числа — из одного листинга, архивные в нём не отфильтрованы.
+    expect(listSessions).toHaveBeenCalledTimes(1);
+    expect(listSessions).toHaveBeenCalledWith({}, { includeArchived: true });
   });
 
   it('sessionManager не задан → main_session_count в сводке проекта нет', async () => {
@@ -420,6 +460,8 @@ describe('Project API Routes (opts: RBAC / stats / MCP / managed)', () => {
     const body = await res.json() as { projects: Array<Record<string, unknown>> };
     expect(body.projects).toHaveLength(1);
     expect('main_session_count' in body.projects[0]!).toBe(false);
+    // Карты нет — нет и второго числа (поля добавляются только вместе).
+    expect('archived_session_count' in body.projects[0]!).toBe(false);
   });
 
   it('getMcpServers: GET/PUT /:id/mcp, RBAC через canManage, неизвестный сервер → 400', async () => {

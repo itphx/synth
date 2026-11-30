@@ -161,7 +161,8 @@ describe('sessionsStore — пагинация списка', () => {
 
     await useSessionsStore.getState().loadSessions()
 
-    expect(mocks.getSessionsPage).toHaveBeenCalledWith({ project_id: undefined, limit: 100 })
+    // PROP-154: список один — вместе с архивными (`include_archived`), без второго запроса.
+    expect(mocks.getSessionsPage).toHaveBeenCalledWith({ project_id: undefined, include_archived: true, limit: 100 })
     const state = useSessionsStore.getState()
     expect(state.sessions.map((s) => s.id)).toEqual(['s1'])
     expect(state.total).toBe(250)
@@ -179,7 +180,7 @@ describe('sessionsStore — пагинация списка', () => {
 
     await useSessionsStore.getState().loadSessions('p1')
 
-    expect(mocks.getSessionsPage).toHaveBeenCalledWith({ project_id: 'p1', limit: 100 })
+    expect(mocks.getSessionsPage).toHaveBeenCalledWith({ project_id: 'p1', include_archived: true, limit: 100 })
     expect(useSessionsStore.getState().listProjectId).toBe('p1')
   })
 
@@ -202,8 +203,10 @@ describe('sessionsStore — пагинация списка', () => {
     await useSessionsStore.getState().loadSessions()
     await useSessionsStore.getState().loadMoreSessions()
 
+    // Догрузка идёт с тем же флагом архива: курсор посчитан по тому же набору.
     expect(mocks.getSessionsPage).toHaveBeenLastCalledWith({
       project_id: undefined,
+      include_archived: true,
       limit: 100,
       offset: 1,
     })

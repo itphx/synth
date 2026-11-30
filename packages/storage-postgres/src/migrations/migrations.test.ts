@@ -37,6 +37,10 @@ import { MIGRATION_047_VAULT_SECRET_STATE } from './047-vault-secret-state.js';
 import { MIGRATION_048_PROJECT_ARCHIVED_AT, MIGRATION_048_NAME } from './048-project-archived-at.js';
 import { MIGRATION_049_USER_SETTINGS, MIGRATION_049_NAME } from './049-user-settings.js';
 import { MIGRATION_050_SESSION_COMPLETED_AT, MIGRATION_050_NAME } from './050-session-completed-at.js';
+import {
+  MIGRATION_051_SESSION_ARCHIVED_BY_PROJECT,
+  MIGRATION_051_NAME,
+} from './051-session-archived-by-project.js';
 import { MIGRATIONS, latestSchemaVersion } from './index.js';
 
 describe('миграция 023_session_worktree (ADR-114)', () => {
@@ -327,7 +331,7 @@ describe('миграция 035_project_access (список доступа к п
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('035_project_access');
     expect(migration!.sql).toBe(MIGRATION_035_PROJECT_ACCESS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(50);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(51);
   });
 
   it('добавляет колонки group_members и everyone_role идемпотентно', () => {
@@ -361,7 +365,7 @@ describe('миграция 036_message_mentions (@-упоминания, ADR-126
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('036_message_mentions');
     expect(migration!.sql).toBe(MIGRATION_036_MESSAGE_MENTIONS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(50);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(51);
   });
 
   it('добавляет messages.mentions jsonb идемпотентно', () => {
@@ -378,7 +382,7 @@ describe('миграция 037_timers (таймеры и будильники, P
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('037_timers');
     expect(migration!.sql).toBe(MIGRATION_037_TIMERS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(50);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(51);
   });
 
   it('заводит таблицу timers: проект и сессия обязательны, повтор — jsonb', () => {
@@ -408,7 +412,7 @@ describe('миграция 038_schedule_project_id (проект расписа�
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('038_schedule_project_id');
     expect(migration!.sql).toBe(MIGRATION_038_SCHEDULE_PROJECT_ID);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(50);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(51);
   });
 
   it('добавляет колонку project_id идемпотентно + индекс по ней', () => {
@@ -451,7 +455,7 @@ describe('миграция 039_session_context_usage (кэш занятости 
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('039_session_context_usage');
     expect(migration!.sql).toBe(MIGRATION_039_SESSION_CONTEXT_USAGE);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(50);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(51);
   });
 
   it('добавляет колонки кэша идемпотентно и только аддитивно', () => {
@@ -481,7 +485,7 @@ describe('миграция 040_mcp_registry_scope (проектный скоуп
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('040_mcp_registry_scope');
     expect(migration!.sql).toBe(MIGRATION_040_MCP_REGISTRY_SCOPE);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(50);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(51);
   });
 
   it('добавляет nullable-колонку scope_id идемпотентно', () => {
@@ -518,7 +522,7 @@ describe('миграция 041_vault_secrets (единый слой секрет
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('041_vault_secrets');
     expect(migration!.sql).toBe(MIGRATION_041_VAULT_SECRETS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(50);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(51);
   });
 
   it('заводит таблицу vault_secrets со скоупом в ключе', () => {
@@ -573,7 +577,7 @@ describe('миграция 042_vault_secret_description (описание сек
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('042_vault_secret_description');
     expect(migration!.sql).toBe(MIGRATION_042_VAULT_SECRET_DESCRIPTION);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(50);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(51);
   });
 
   it('добавляет nullable-колонку description идемпотентно', () => {
@@ -613,7 +617,7 @@ describe('миграция 043_session_obfuscation_refs (ссылки обфус
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('043_session_obfuscation_refs');
     expect(migration!.sql).toBe(MIGRATION_043_SESSION_OBFUSCATION_REFS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(50);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(51);
   });
 
   it('добавляет колонку obfuscation_refs jsonb идемпотентно', () => {
@@ -649,7 +653,7 @@ describe('миграция 044_ssh_key_secret_ref (материал SSH-ключ
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('044_ssh_key_secret_ref');
     expect(migration!.sql).toBe(MIGRATION_044_SSH_KEY_SECRET_REF);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(50);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(51);
   });
 
   it('добавляет колонку secret_ref jsonb идемпотентно', () => {
@@ -691,7 +695,7 @@ describe('миграция 046_authority_secret_context (контекст сек
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('046_authority_secret_context');
     expect(migration!.sql).toBe(MIGRATION_046_AUTHORITY_SECRET_CONTEXT);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(50);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(51);
   });
 
   it('добавляет колонку secret_context jsonb идемпотентно', () => {
@@ -737,7 +741,7 @@ describe('миграция 047_vault_secret_state (состояние запис
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('047_vault_secret_state');
     expect(migration!.sql).toBe(MIGRATION_047_VAULT_SECRET_STATE);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(50);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(51);
   });
 
   it('снимает NOT NULL с material: запись без значения (`pending`) — легальное состояние', () => {
@@ -846,8 +850,39 @@ describe('миграция 050_session_completed_at (PROP-154 Ф3)', () => {
   });
 });
 
+describe('миграция 051_session_archived_by_project (PROP-154 Ф4)', () => {
+  it('зарегистрирована в реестре под версией 51 и последняя', () => {
+    const migration = MIGRATIONS.find((m) => m.version === 51);
+    expect(migration).toBeDefined();
+    expect(migration!.id).toBe(MIGRATION_051_NAME);
+    expect(migration!.sql).toBe(MIGRATION_051_SESSION_ARCHIVED_BY_PROJECT);
+  });
+
+  it('добавляет колонку archived_by_project идемпотентно (boolean NOT NULL DEFAULT false)', () => {
+    // DEFAULT false = «не каскадная» для всех legacy-строк: чтение даёт `undefined`
+    // (паритет с файловым backend, где поля просто нет).
+    expect(MIGRATION_051_SESSION_ARCHIVED_BY_PROJECT).toContain(
+      'ALTER TABLE sessions ADD COLUMN IF NOT EXISTS archived_by_project boolean NOT NULL DEFAULT false;',
+    );
+    expect(MIGRATION_051_SESSION_ARCHIVED_BY_PROJECT).toContain(
+      'COMMENT ON COLUMN sessions.archived_by_project',
+    );
+  });
+
+  it('идемпотентна и аддитивна (никаких DROP/UPDATE/DELETE)', () => {
+    expect(MIGRATION_051_SESSION_ARCHIVED_BY_PROJECT).not.toMatch(
+      /ALTER TABLE(?! sessions ADD COLUMN IF NOT EXISTS)/,
+    );
+    expect(MIGRATION_051_SESSION_ARCHIVED_BY_PROJECT).not.toMatch(
+      /DROP\s+(COLUMN|TABLE|CONSTRAINT|INDEX)/i,
+    );
+    expect(MIGRATION_051_SESSION_ARCHIVED_BY_PROJECT).not.toMatch(/UPDATE\s+/i);
+    expect(MIGRATION_051_SESSION_ARCHIVED_BY_PROJECT).not.toMatch(/DELETE\s+FROM/i);
+  });
+});
+
 describe('реестр миграций — версии монотонны и последние (PROP-154)', () => {
-  it('latestSchemaVersion — 50 (048/049/050 добавлены последними)', () => {
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(50);
+  it('latestSchemaVersion — 51 (048/049/050/051 добавлены последними)', () => {
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(51);
   });
 });

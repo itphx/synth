@@ -1156,17 +1156,17 @@ export const dict = {
   'leftPanel.activityStopped': 'работа остановилась',
   'leftPanel.blocked': 'Заблокировано',
   'leftPanel.notifications': '{count} уведом.',
-  'leftPanel.showMore': 'Показать ещё {count}',
-  'leftPanel.showAll': 'Показать все ({count})',
   'leftPanel.showFewer': 'Свернуть',
+  // Футер группы проекта: подпись + компактные кнопки («Показать ещё 20»/«все 40»).
+  'leftPanel.showLabel': 'Показать',
+  'leftPanel.showMoreShort': 'ещё {count}',
+  'leftPanel.showAllShort': 'все {count}',
   'leftPanel.loadMoreSessions': 'Показать ещё сессии',
   'leftPanel.loadingMoreSessions': 'Загрузка…',
   'leftPanel.loadMoreProjects': 'Показать ещё проекты',
   'leftPanel.loadingMoreProjects': 'Загрузка…',
   'leftPanel.selectSessions': 'Режим выбора',
   'leftPanel.exitSelection': 'Выйти из режима выбора',
-  'leftPanel.sortByName': 'По имени',
-  'leftPanel.sortByDate': 'По дате',
   'leftPanel.bulkSelectedCount': 'Выбрано: {count}',
   'leftPanel.newProject': 'Создать проект',
   'leftPanel.newSession': 'Создать сессию',
@@ -1196,11 +1196,13 @@ export const dict = {
   // PROP-154 (Ф1/Ф2): секции «Архив»/«Избранное» дерева + режим сортировки.
   'leftPanel.archive': 'Архив',
   'leftPanel.favorites': 'Избранное',
-  'leftPanel.favorites.projects': 'Проекты',
-  'leftPanel.favorites.sessions': 'Сессии',
   'leftPanel.archiveProject': 'Архивировать проект',
   'leftPanel.archiveSession': 'Архивировать сессию',
   'leftPanel.unarchive': 'Разархивировать',
+  // Разархивация — только на уровне проекта: у сессии архивного проекта пункта
+  // «Разархивировать» нет, вместо него эта подсказка (иначе «активная сессия в
+  // замороженном проекте»).
+  'leftPanel.projectArchived': 'Проект в архиве',
   'leftPanel.sortMode': 'Сортировка дерева',
   'leftPanel.sortMode.added': 'По добавлению',
   'leftPanel.sortMode.alpha': 'По имени',
@@ -1209,6 +1211,12 @@ export const dict = {
   // PROP-154 (Ф3): нейтральный тултип галочки «сессия завершена» в дереве
   // (видна всем; кто поставил отметку — плашка в чате).
   'leftPanel.completedBadge': 'Сессия завершена',
+  // Отметка «сессия завершена» из дерева: действие/пункт меню и тексты отказа
+  // (сервер требует закрытый ToDo-список — `409 SESSION_NOT_COMPLETABLE`).
+  'leftPanel.completeSession': 'Завершить',
+  'leftPanel.uncompleteSession': 'Снять отметку «завершена»',
+  'leftPanel.completeSessionBlocked': 'Сессию нельзя завершить: в списке задач есть незакрытые пункты',
+  'leftPanel.completeSessionFailed': 'Не удалось изменить отметку завершения: {error}',
 
   'git.repo': 'Репозиторий',
   'git.workspaceRoot': 'Корень workspace',

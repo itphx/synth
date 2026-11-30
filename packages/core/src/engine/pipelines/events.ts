@@ -64,10 +64,16 @@ export interface PipelineEventPublisherLike {
 
 /**
  * Источник сессий проекта — структурно совместим с `SessionManager`
- * (`listSessions({ projectId })`).
+ * (`listSessions({ projectId }, { includeArchived: true })`).
+ *
+ * Второй параметр объявлен намеренно: без него нельзя попросить архивные
+ * сессии, а канал события — **каждая** сессия проекта (см. `publishPipelineUpdated`).
  */
 export interface PipelineEventSessionSource {
-  listSessions(filter?: { projectId?: string; userId?: string }): Promise<Session[]>;
+  listSessions(
+    filter?: { projectId?: string; userId?: string },
+    options?: { includeArchived?: boolean },
+  ): Promise<Session[]>;
 }
 
 /** Зависимости публикации события пайплайна (не заданы — событие не публикуется). */
@@ -105,7 +111,16 @@ export async function publishPipelineUpdated(
 
   let sessions: Session[];
   try {
-    sessions = await sessionStore.listSessions({ projectId: input.projectId });
+    // `includeArchived: true` — канал события это **каждая** сессия проекта,
+    // включая архивные: список пайплайнов читается и у архивного проекта
+    // (инвариант 37), а состав/версия пайплайна — ресурс проекта, не одной
+    // сессии, поэтому подписчики архивной сессии должны увидеть изменение так
+    // же, как активной (инвариант 27). Без флага менеджер скрывал архивные
+    // сессии из списка по умолчанию, и канал молчал до перезагрузки страницы.
+    sessions = await sessionStore.listSessions(
+      { projectId: input.projectId },
+      { includeArchived: true },
+    );
   } catch (err) {
     console.warn('[pipelines] не удалось прочитать сессии проекта для pipeline.updated:', err);
     return;

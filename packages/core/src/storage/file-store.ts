@@ -204,6 +204,8 @@ interface SerializedSession {
   expires_at?: string;
   /** ADR-089: время архивации сессии. */
   archived_at?: string;
+  /** PROP-154 (Ф4): сессия заархивирована каскадом архивации проекта. */
+  archived_by_project?: boolean;
   /** PROP-154 (Ф3): момент отметки «сессия завершена». */
   completed_at?: string;
   /** PROP-154 (Ф3): id пользователя, поставившего отметку «завершена». */
@@ -536,6 +538,8 @@ function serializeSession(session: Session): SerializedSession {
     updated_at: session.updatedAt,
     expires_at: session.expiresAt,
     archived_at: session.archivedAt,
+    /** PROP-154 (Ф4): маркер каскада — пишется только `true` (паритет с PG-default `false`). */
+    ...(session.archivedByProject === true ? { archived_by_project: true } : {}),
     /** PROP-154 (Ф3): отметка «сессия завершена» (нет значения — ключа нет). */
     ...(session.completedAt !== undefined ? { completed_at: session.completedAt } : {}),
     ...(session.completedBy !== undefined ? { completed_by: session.completedBy } : {}),
@@ -652,6 +656,8 @@ function deserializeSession(data: SerializedSession): Session {
     updatedAt: data.updated_at,
     expiresAt: data.expires_at,
     archivedAt: data.archived_at,
+    /** PROP-154 (Ф4): маркер каскада (legacy-записи без поля — undefined). */
+    ...(data.archived_by_project === true ? { archivedByProject: true } : {}),
     /** PROP-154 (Ф3): отметка «сессия завершена» (legacy-записи без полей — undefined). */
     ...(typeof data.completed_at === 'string' ? { completedAt: data.completed_at } : {}),
     ...(typeof data.completed_by === 'string' ? { completedBy: data.completed_by } : {}),

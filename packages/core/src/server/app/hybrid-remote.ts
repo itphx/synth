@@ -21,6 +21,7 @@ import type { ProjectRepository } from '../../storage/ports/project-repository.j
 import type { SessionManager } from '../../sessions/manager.js';
 import { warning } from '../../logger.js';
 import { seedRemoteMcpProjects } from './remote-mcp-seed.js';
+import { publishProjectUpdated } from '../../engine/project/events.js';
 
 /** Описание одного remote-зеркала серверного провайдера для инъекции в кэши. */
 export interface RemoteProviderSpec {
@@ -353,10 +354,17 @@ export function createHybridRemoteState(
       knownServers: Object.keys(manager.getConfig() ?? {}),
       mutate: (id, mutator) => deps.getProjectStore().mutate(id, mutator),
       onUpdated: async (project) => {
-        const sessions = await deps.getSessionManager().listSessions({ projectId: project.id });
-        for (const s of sessions) {
-          deps.getEventBus().publish(s.id, 'project.updated', { project_id: project.id });
-        }
+        // Один публикатор на все правки проекта (`engine/project/events.ts`):
+        // он уже собирает каналы с `includeArchived: true` — канал события это
+        // каждая сессия проекта, включая архивные (сид идёт по всем проектам,
+        // правится `project.mcp` — подписчики архивной сессии тоже должны
+        // перечитать панель, инвариант 27). Своей копии цикла здесь больше нет:
+        // копия уже разъехалась с общим правилом (теряла архивные).
+        await publishProjectUpdated(
+          { eventBus: deps.getEventBus(), sessionManager: deps.getSessionManager() },
+          project.id,
+          'updated',
+        );
       },
     });
   }

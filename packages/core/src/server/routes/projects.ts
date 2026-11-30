@@ -47,6 +47,12 @@ import type { McpChangedHook } from '../../events/mcp-events.js';
 import type { McpSecretGuard as McpSecretGuardLike } from '../mcp-secret-guard.js';
 import { isWorktreeError, worktreeErrorHttpStatus } from '../../engine/worktree/errors.js';
 import type { ArchiveBlocker } from '../../sessions/archive-preflight.js';
+// PROP-154 (Ф4): каскад архивации — «архив проекта» гасит и его сессии.
+import {
+  archiveProjectSessions,
+  unarchiveProjectSessions,
+} from '../../sessions/project-archive.js';
+import type { ProjectSessionsArchiveDeps } from '../../sessions/project-archive.js';
 import { accessKindOf } from '../session-access-guard.js';
 import { worktreeCreateSchema, worktreePruneSchema } from '@itphx/synth-shared';
 
@@ -82,7 +88,27 @@ const DEFAULT_MESSAGES: ProjectRouteMessages = {
 
 /** Источник сессий проекта для `/stats` (структурно совместим с core/backend SessionManager). */
 export interface ProjectStatsSource {
-  listSessions(filter?: { projectId?: string; userId?: string }): Promise<Session[]>;
+  /**
+   * Лёгкий листинг метаданных. `includeArchived` — для счётчиков сводки проекта
+   * (ADR-154): архивные сессии нужны отдельным числом, а не скрытые менеджером.
+   */
+  listSessions(
+    filter?: { projectId?: string; userId?: string },
+    options?: { includeArchived?: boolean },
+  ): Promise<Session[]>;
+  /**
+   * PROP-154 (Ф4): каскад архивации проекта — сессии гасятся вместе с ним.
+   *
+   * Необязательная возможность: тесты/встраивания, которым нужен только
+   * `listSessions` (счётчики `GET /:id/stats`), остаются валидными. Точка
+   * сборки передаёт целый `SessionManager` — каскад есть всегда.
+   */
+  archiveSession?(
+    sessionId: string,
+    options?: { archivedByProject?: boolean },
+  ): Promise<Session | null>;
+  /** PROP-154 (Ф4): каскад разархивации проекта (только каскадно погашенные). */
+  unarchiveSession?(sessionId: string): Promise<Session | null>;
 }
 
 /**
@@ -290,8 +316,14 @@ export interface ProjectRoutesOptions {
  * - `access` — изменилось **состояние доступа** (`members`/`group_members`/
  *   `everyone_role`): подписки клиентов на сессии проекта надо пересчитать
  *   (ADR-140 Ф2 — доступ применяется к уже подключённым клиентам).
+ * - `archive`/`unarchive` — проект ушёл в архив / вернулся из него. Для
+ *   клиентов это значит, что изменилась архивность **сессий** проекта (каскад:
+ *   `sessions/project-archive.ts`), поэтому они обязаны перечитать списки
+ *   сессий. Per-session событий каскад не шлёт — решение владельца: клиентам
+ *   достаточно `project.updated` (`kind`), иначе архив проекта на сотне сессий
+ *   завалил бы канал сотней кадров.
  */
-export type ProjectChangeKind = 'updated' | 'deleted' | 'access';
+export type ProjectChangeKind = 'updated' | 'deleted' | 'access' | 'archive' | 'unarchive';
 
 /**
  * План проекта (ADR-039): структурированный объект `ProjectPlan`.
@@ -533,6 +565,50 @@ export function createProjectRoutes(
     c.json({ error: { code: 'NOT_FOUND', message: messages.notFound(c) } }, 404);
 
   /**
+   * PROP-154 (Ф4): каскад архивации/разархивации сессий проекта.
+   *
+   * Один шов вместо копии в двух роутах: правило «архив проекта гасит сессии, а
+   * выход из архива поднимает **только** каскадно погашенные» (`archivedByProject`)
+   * не должно расходиться между ними.
+   *
+   * Best-effort по той же причине, что и гашение привязок: проект уже записан,
+   * ошибка каскада (или отсутствие менеджера сессий) не отменяет мутацию — иначе
+   * «полузамороженное» состояние стало бы ещё и недостижимо исправимым. Факт
+   * сбоя виден в логе и в итоговом ответе не отражается (клиенту важен проект).
+   */
+  const cascadeProjectSessions = async (
+    projectId: string,
+    kind: 'archive' | 'unarchive',
+  ): Promise<void> => {
+    const source = opts.sessionManager;
+    if (!source?.archiveSession || !source.unarchiveSession) {
+      // Менеджер сессий не подключён (встраивание без сессий) — каскада нет.
+      console.warn(
+        `[projects] каскад архивации сессий пропущен (${kind} ${projectId}): sessionManager не умеет archiveSession/unarchiveSession`,
+      );
+      return;
+    }
+    try {
+      const result = kind === 'archive'
+        ? await archiveProjectSessions(source as ProjectSessionsArchiveDeps, projectId)
+        : await unarchiveProjectSessions(source as ProjectSessionsArchiveDeps, projectId);
+      if (result.failed.length > 0) {
+        // Частичный успех — не повод откатывать проект: сессии можно погасить
+        // повторным вызовом, а журнал фиксирует, что именно не удалось.
+        console.warn(
+          `[projects] каскад ${kind} сессий проекта ${projectId}: сбоев ${result.failed.length} (${result.failed
+            .map((f) => `${f.id}: ${f.error}`)
+            .join('; ')})`,
+        );
+      }
+    } catch (err) {
+      console.warn(
+        `[projects] каскад ${kind} сессий проекта ${projectId} не удался: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  /**
    * PROP-154 (Ф1): архив проекта — read-only. Prefix-guard на `/:id` и `/:id/*`
    * (регистрируется ДО маршрутов — покрывает и будущие). Whitelist: перенос
    * проекта (`/:id/transfer`) остаётся доступным из архива. Чтение архивных —
@@ -635,8 +711,9 @@ export function createProjectRoutes(
       : await store.list({ userId, ...(groups ? { groups } : {}) });
     const projects = visible(listed);
     /**
+     * Счётчики сессий проекта — двумя числами из **одного** прохода:
      * `main_session_count` — число **основных** (не саб-агентских) активных
-     * сессий проекта.
+     * сессий проекта, `archived_session_count` — число основных **архивных**.
      *
      * Зачем на сервере: бейдж проекта в дереве UI считался как «сколько сессий
      * проекта попало в первую страницу глобального списка `GET /sessions`»
@@ -645,44 +722,59 @@ export function createProjectRoutes(
      * строк, чем было загружено. Здесь же счёт не зависит от пагинации списка
      * сессий.
      *
-     * Цена — **один** лёгкий листинг на запрос списка проектов:
-     * `listSessions` отдаёт метаданные **без историй** (инвариант «списки
-     * лёгкие», ADR-148/ADR-089), архивные отфильтрованы по умолчанию. Список
-     * проектов запрашивается страницей и не чаще, чем пользователь обновляет
-     * дерево, поэтому лишний проход по метаданным допустим.
+     * ADR-154: UI показывает архивные сессии внутри группы проекта (с бейджем
+     * «архив») — группе нужно и второе число, иначе бейдж расходится с числом
+     * строк. Поэтому листинг запрашивается с `includeArchived: true`, а деление
+     * на активные/архивные делает тот же проход (саб-агентские и сессии без
+     * проекта отбрасываются).
      *
-     * `null` — счётчик не считался (нет `sessionManager` или ошибка листинга):
-     * поле в ответ не добавляется, UI берёт фолбэк из загруженного списка.
+     * Цена — тот же **один** лёгкий листинг на запрос списка проектов:
+     * `listSessions` отдаёт метаданные **без историй** (инвариант «списки
+     * лёгкие», ADR-148/ADR-089). Список проектов запрашивается страницей и не
+     * чаще, чем пользователь обновляет дерево, поэтому лишний проход по
+     * метаданным допустим.
+     *
+     * `null` — счётчики не считались (нет `sessionManager` или ошибка листинга):
+     * оба поля в ответ не добавляются, UI берёт фолбэк из загруженного списка.
      */
-    const mainSessionCounts = await (async (): Promise<Map<string, number> | null> => {
+    const sessionCounts = await (async (): Promise<Map<string, { main: number; archived: number }> | null> => {
       if (!opts.sessionManager || projects.length === 0) return null;
       try {
-        const sessions = await opts.sessionManager.listSessions({});
-        const counts = new Map<string, number>();
+        const sessions = await opts.sessionManager.listSessions({}, { includeArchived: true });
+        const counts = new Map<string, { main: number; archived: number }>();
         for (const s of sessions) {
           if (s.sessionOrigin === 'subagent') continue;
-          // Архивные `listSessions` отфильтровывает сам (ADR-089), но проверяем
-          // ещё раз: контракт порта — это только `listSessions`, и архивная
-          // запись в счётчике «активных сессий проекта» была бы ложью.
-          if (s.archivedAt) continue;
           const pid = s.projectId;
           if (!pid) continue;
-          counts.set(pid, (counts.get(pid) ?? 0) + 1);
+          // Один проход на оба счётчика: `archivedAt` делит записи на активные
+          // и архивные (менеджер их больше не отфильтровывает — просили архив).
+          const entry = counts.get(pid) ?? { main: 0, archived: 0 };
+          if (s.archivedAt) entry.archived += 1;
+          else entry.main += 1;
+          counts.set(pid, entry);
         }
         return counts;
       } catch (err) {
-        // Счётчик — украшение сводки: его ошибка не должна валить список.
+        // Счётчики — украшение сводки: их ошибка не должна валить список.
         console.warn(
-          `[projects] main_session_count не посчитан: ${err instanceof Error ? err.message : String(err)}`,
+          `[projects] счётчики сессий проекта не посчитаны: ${err instanceof Error ? err.message : String(err)}`,
         );
         return null;
       }
     })();
-    /** Сводка локального проекта: к DTO приклеивается серверный счёт основных сессий. */
+    /**
+     * Сводка локального проекта: к DTO приклеиваются серверные счётчики основных
+     * сессий (оба — из одной карты, чтобы «активные» и «архивные» не разъезжались).
+     */
     const localSummary = (project: Project) => {
       const dto = serializeProjectSummary(project);
-      if (!mainSessionCounts) return dto;
-      return { ...dto, main_session_count: mainSessionCounts.get(dto.id) ?? 0 };
+      if (!sessionCounts) return dto;
+      const counts = sessionCounts.get(dto.id);
+      return {
+        ...dto,
+        main_session_count: counts?.main ?? 0,
+        archived_session_count: counts?.archived ?? 0,
+      };
     };
     if (!remoteClient) {
       const { page, total, next_offset } = paginate(projects, offset, limit);
@@ -1385,11 +1477,13 @@ export function createProjectRoutes(
     // Порядок важен: **сначала архив** (`store.save` — авторитетная мутация,
     // она должна состояться, даже если гашение привязок упадёт), затем
     // best-effort отключение привязок (решение владельца: не удалять — флаг),
-    // затем уведомление сессий проекта. Обратный порядок оставлял бы проект
-    // вне архива с уже погашенными расписаниями/таймерами, а падение гашения
-    // отменяло бы саму архивацию.
+    // затем каскад архивации сессий, затем уведомление сессий проекта. Обратный
+    // порядок оставлял бы проект вне архива с уже погашенными
+    // расписаниями/таймерами, а падение гашения отменяло бы саму архивацию.
     project.archivedAt = nowISO();
-    project.updatedAt = nowISO();
+    // `project.updatedAt` НЕ присваиваем: архив — служебная метка, а не правка
+    // содержимого. Переставленное время «прыгало» бы в дереве проектов (оно
+    // сортируется по `updatedAt`), хотя проект не менялся — дефект PROP-154 (Ф4).
     await store.save(project);
     if (opts.disableProjectBindings) {
       try {
@@ -1402,8 +1496,16 @@ export function createProjectRoutes(
         );
       }
     }
+    // PROP-154 (Ф4): каскад — архив проекта гасит и его сессии, иначе «архив
+    // проекта» остаётся полузамороженным состоянием (сессии продолжают ходы и
+    // пишут в замороженное дерево). Preflight выше уже проверил, что живых
+    // привязок в сессиях нет, поэтому каскад безопасен.
+    // Сбой каскада (или отсутствие менеджера) **не отменяет** архив: проект уже
+    // в архиве, сессии можно погасить повторным вызовом.
+    await cascadeProjectSessions(id, 'archive');
     // Инвариант 27: мутация видна другому клиенту — `project.updated` в каналы сессий проекта.
-    await opts.onProjectChanged?.(project.id, 'updated');
+    // Вид `archive`: у клиентов поменялась архивность сессий — перечитать списки.
+    await opts.onProjectChanged?.(project.id, 'archive');
     return c.json(serializeProjectSummary(project), 200);
   });
 
@@ -1418,9 +1520,14 @@ export function createProjectRoutes(
     if (!canManage(c, project, uid) && !elevated) return jsonForbidden(c);
     if (!project.archivedAt) return c.json(serializeProjectSummary(project), 200);
     project.archivedAt = undefined;
-    project.updatedAt = nowISO();
+    // `project.updatedAt` не присваиваем — та же причина: служебная метка не
+    // должна переставлять проект в дереве (PROP-154 Ф4).
     await store.save(project);
-    await opts.onProjectChanged?.(project.id, 'updated');
+    // PROP-154 (Ф4): поднимаем **только** каскадно погашенные сессии (маркер
+    // `archivedByProject`): ручной архив сессии — решение человека, выход из
+    // архива проекта его не отменяет.
+    await cascadeProjectSessions(id, 'unarchive');
+    await opts.onProjectChanged?.(project.id, 'unarchive');
     return c.json(serializeProjectSummary(project), 200);
   });
 
@@ -1690,7 +1797,10 @@ export function createProjectRoutes(
       // Счётчик сообщений проекта (`total_messages`) **удалён**: по лёгкому
       // списку histories нет, а считать «0» было бы ложью. Число сообщений
       // одной сессии — в `GET /sessions/:id/stats`.
-      const sessions = await sessionManager.listSessions({ projectId: project.id });
+      // Счётчики проекта — по **всем** его сессиям, включая архивные: токены
+      // архивной сессии — такие же потраченные токены проекта, а не «удалённые».
+      // `total_sessions` — число сессий проекта (архив — не удаление).
+      const sessions = await sessionManager.listSessions({ projectId: project.id }, { includeArchived: true });
       let totalInput = 0;
       let totalOutput = 0;
       let totalTotal = 0;

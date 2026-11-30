@@ -1,13 +1,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
-export type SortMode = 'date' | 'name'
-
 interface SessionsTreeStore {
-  sortMode: SortMode
-  setSortMode: (mode: SortMode) => void
-  toggleSortMode: () => void
-
   selectionMode: boolean
   selectedIds: Set<string>
 
@@ -19,11 +13,6 @@ interface SessionsTreeStore {
 export const useSessionsTreeStore = create<SessionsTreeStore>()(
   persist(
     (set) => ({
-      sortMode: 'date',
-      setSortMode: (mode) => set({ sortMode: mode }),
-      toggleSortMode: () =>
-        set((s) => ({ sortMode: s.sortMode === 'date' ? 'name' : 'date' })),
-
       selectionMode: false,
       selectedIds: new Set<string>(),
 

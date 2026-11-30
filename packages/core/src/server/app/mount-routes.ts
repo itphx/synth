@@ -379,7 +379,15 @@ export function mountStandaloneRoutes(
   // проекта) и `PUT /projects/:id/skills` (скоуп скиллов) — иначе один из них
   // «молчал» бы и панели залипали.
   const publishProjectChange = async (projectId: string, kind: ProjectChangeKind): Promise<void> => {
-    const sessions = await sessionManager.listSessions({ projectId });
+    // `includeArchived: true` — канал события это **каждая** сессия проекта,
+    // включая архивные. Без флага список терял их в двух сценариях:
+    // (1) `archive` — каскад (`sessions/project-archive.ts`) уже погасил сессии,
+    //     поэтому фильтр по умолчанию возвращал пустой список → событие не
+    //     уходило ни в один канал (строки сессий в UI оставались «живыми» до F5);
+    // (2) `unarchive`/`deleted` — сессия, заархивированная вручную, тоже не
+    //     получала событие. Правило одно: мутация проекта видна **всем** его
+    //     сессиям (инвариант 27).
+    const sessions = await sessionManager.listSessions({ projectId }, { includeArchived: true });
     for (const s of sessions) {
       eventBus.publish(s.id, kind === 'deleted' ? 'project.deleted' : 'project.updated', {
         project_id: projectId,
@@ -630,7 +638,13 @@ export function mountStandaloneRoutes(
       // ADR-118 §4: HTTP-мутация workspace — `fs.changed` в канал сессий
       // проекта (тот же payload, что у мутирующих тулов; source аддитивен).
       onFsChanged: async (projectId, change) => {
-        const sessions = await sessionManager.listSessions({ projectId });
+        // `includeArchived: true` — канал события это **каждая** сессия проекта,
+        // включая архивные: файлы проекта **читаются** и у архивного проекта
+        // (инвариант 37), поэтому панель Files и открытые редакторы архивной
+        // сессии тоже должны перечитать дерево (инвариант 27). Без флага
+        // менеджер скрывал архивные сессии из списка по умолчанию — событие до
+        // них не доходило и дерево залипало до перезагрузки страницы.
+        const sessions = await sessionManager.listSessions({ projectId }, { includeArchived: true });
         for (const s of sessions) {
           eventBus.publish(s.id, 'fs.changed', {
             session_id: s.id,

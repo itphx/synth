@@ -92,6 +92,8 @@ export interface SessionRow {
   updated_at: string | Date;
   expires_at: string | Date | null;
   archived_at: string | Date | null;
+  /** PROP-154 (Ф4): сессию погасил каскад архивации проекта (false — ручной архив/активна). */
+  archived_by_project: boolean | null;
   /** PROP-154 (Ф3): момент отметки «сессия завершена» (NULL — отметки нет). */
   completed_at: string | Date | null;
   /** PROP-154 (Ф3): id пользователя, поставившего отметку (NULL — отметки нет). */
@@ -618,6 +620,9 @@ export function serializeSession(session: SessionMeta): Record<string, unknown> 
     updated_at: session.updatedAt,
     expires_at: session.expiresAt ?? null,
     archived_at: session.archivedAt ?? null,
+    // PROP-154 (Ф4): маркер каскадного архива (false и `undefined` — одно и то же:
+    // «не каскадная», паритет с файловым backend, где поля нет вовсе).
+    archived_by_project: session.archivedByProject === true,
     /** PROP-154 (Ф3): отметка «сессия завершена» (NULL — отметки нет). */
     completed_at: session.completedAt ?? null,
     completed_by: session.completedBy ?? null,
@@ -841,6 +846,8 @@ export function deserializeSession(
     updatedAt: toIso(row.updated_at),
     expiresAt: toIsoOrUndefined(row.expires_at),
     archivedAt: toIsoOrUndefined(row.archived_at),
+    /** PROP-154 (Ф4): маркер каскада — `false`/legacy-строка читаются как `undefined`. */
+    ...(row.archived_by_project === true ? { archivedByProject: true } : {}),
     /** PROP-154 (Ф3): отметка «сессия завершена» (NULL/legacy → undefined). */
     completedAt: toIsoOrUndefined(row.completed_at),
     completedBy: row.completed_by ?? undefined,

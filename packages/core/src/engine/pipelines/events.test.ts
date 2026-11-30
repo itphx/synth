@@ -79,14 +79,19 @@ describe('publishPipelineUpdated (ADR-101 авторство × ADR-118)', () =>
     ]);
   });
 
-  it('источник сессий запрашивается по id проекта', async () => {
+  it('источник сессий запрашивается по id проекта, включая архивные', async () => {
     const { eventBus } = makeBus();
     const sessionStore = makeSource([]);
     await publishPipelineUpdated(
       { eventBus, sessionStore },
       { projectId: 'prj-42', pipelineId: 'pl_1', action: 'delete' },
     );
-    expect(sessionStore.listSessions).toHaveBeenCalledWith({ projectId: 'prj-42' });
+    // `includeArchived: true` — канал события это **каждая** сессия проекта:
+    // без флага архивные сессии выпадали и событие до них не доходило.
+    expect(sessionStore.listSessions).toHaveBeenCalledWith(
+      { projectId: 'prj-42' },
+      { includeArchived: true },
+    );
   });
 
   it('проект без сессий — ни одного вызова, без ошибок', async () => {
@@ -199,5 +204,25 @@ describe('publishPipelineUpdated × SessionManager (fan-out по сессиям 
     );
 
     expect(published).toHaveLength(0);
+  });
+
+  /**
+   * Архивная сессия — законный подписчик (инвариант 27): пайплайн читается и у
+   * архивного проекта (инвариант 37). Без `includeArchived: true` менеджер
+   * скрывал её из списка и событие терялось.
+   */
+  it('архивная сессия проекта получает pipeline.updated', async () => {
+    const active = await sessionManager.createSession({ title: 'активная', projectId: 'prj-3' });
+    const archived = await sessionManager.createSession({ title: 'архивная', projectId: 'prj-3' });
+    await sessionManager.archiveSession(archived.id);
+
+    const { eventBus, published } = makeBus();
+    await publishPipelineUpdated(
+      { eventBus, sessionStore: sessionManager },
+      { projectId: 'prj-3', pipelineId: 'pl_9', action: 'publish' },
+    );
+
+    expect(published.map((p) => p.sessionId).sort()).toEqual([active.id, archived.id].sort());
+    expect(published.every((p) => p.type === 'pipeline.updated')).toBe(true);
   });
 });

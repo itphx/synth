@@ -558,16 +558,31 @@ export class SessionManager {
   /**
    * ADR-089: архивирует сессию (идемпотентно). Уже архивированная или
    * отсутствующая — `null`. Успешный архив эмитит `session_end` (ADR-030).
+   *
+   * PROP-154 (Ф4): `updatedAt` **не двигается** (`touchUpdatedAt: false`):
+   * архив — служебная метка, а не изменение содержимого. Иначе запись прыгала
+   * бы наверх дерева сессий ровно в момент, когда её убрали из активных; то же
+   * правило нужно автоархивации по TTL ({@link archiveExpired}) — там сессия
+   * «оживала» бы в списках на каждом проходе сборщика.
+   *
+   * `options.archivedByProject` — сессию гасит каскад архивации проекта
+   * (`sessions/project-archive.ts`): маркер `archivedByProject` позволяет
+   * разархивации проекта поднять только каскадно погашенные сессии, а
+   * заархивированные вручную оставить в архиве.
    */
-  async archiveSession(sessionId: string): Promise<Session | null> {
+  async archiveSession(
+    sessionId: string,
+    options?: { archivedByProject?: boolean },
+  ): Promise<Session | null> {
     const archivedAt = nowISO();
     // Только метаданные: история/child-наборы не читаются и не перезаписываются
     // (параллельная дозапись сообщений не теряется).
     const result = await this.store.mutateMeta(sessionId, (meta) => {
       if (meta.archivedAt) return false;
       meta.archivedAt = archivedAt;
+      if (options?.archivedByProject) meta.archivedByProject = true;
       return true;
-    }, { shouldWrite: (ok) => ok });
+    }, { touchUpdatedAt: false, shouldWrite: (ok) => ok });
     if (!result.found || !result.value) return null;
     // ADR-102: `archived:true` отличает архив от удаления (мера `sessions_archived`).
     this._options.hooks?.emitAsync('session_end', {
@@ -576,6 +591,34 @@ export class SessionManager {
       ...sessionAxes(result.session),
     });
     // Публичный контракт — полная сессия (как и раньше): читаем после записи.
+    return this.store.load(sessionId);
+  }
+
+  /**
+   * PROP-154 (Ф4): снимает архив сессии (идемпотентно). Не архивная — просто
+   * возвращает свежую запись; сессии нет — `null`.
+   *
+   * `archivedByProject` снимается **вместе** с `archivedAt`: маркер описывает
+   * только текущее каскадное состояние, а не историю («эту сессию когда-то
+   * погасил архив проекта» не нужно — иначе следующая разархивация проекта
+   * попыталась бы поднять сессию, которую человек заархивировал вручную уже
+   * после).
+   *
+   * `touchUpdatedAt: false` — по той же причине, что и в {@link archiveSession}:
+   * служебная метка не должна переставлять запись в дереве (`sort` по
+   * `updatedAt`). Снятие архива — это возврат к прежнему состоянию, а не
+   * изменение содержимого сессии.
+   */
+  async unarchiveSession(sessionId: string): Promise<Session | null> {
+    const result = await this.store.mutateMeta(sessionId, (meta) => {
+      // `false` (PostgreSQL, `NOT NULL DEFAULT false`) и `undefined` (файловый
+      // backend, legacy-запись) — одно и то же: «не каскадная».
+      if (!meta.archivedAt && !meta.archivedByProject) return false;
+      meta.archivedAt = undefined;
+      meta.archivedByProject = undefined;
+      return true;
+    }, { touchUpdatedAt: false, shouldWrite: (ok) => ok });
+    if (!result.found) return null;
     return this.store.load(sessionId);
   }
 

@@ -32,10 +32,16 @@ export const WORKTREE_EVENT_MAX_SESSIONS = 200;
 
 /**
  * Источник сессий проекта — структурно совместим с `SessionManager`
- * (`listSessions({ projectId })`).
+ * (`listSessions({ projectId }, { includeArchived: true })`).
+ *
+ * Второй параметр объявлен намеренно: без него нельзя попросить архивные
+ * сессии, а канал события — **каждая** сессия проекта (см. `publishWorktreeUpdated`).
  */
 export interface WorktreeEventSessionSource {
-  listSessions(filter?: { projectId?: string; userId?: string }): Promise<Session[]>;
+  listSessions(
+    filter?: { projectId?: string; userId?: string },
+    options?: { includeArchived?: boolean },
+  ): Promise<Session[]>;
 }
 
 /** Зависимости публикации события worktree. */
@@ -69,7 +75,16 @@ export async function publishWorktreeUpdated(
 ): Promise<void> {
   let sessions: Session[];
   try {
-    sessions = await deps.sessionStore.listSessions({ projectId: input.projectId });
+    // `includeArchived: true` — канал события это **каждая** сессия проекта,
+    // включая архивные: инвентарь worktree читается и у архивного проекта
+    // (инвариант 37), а он — ресурс проекта, не одной сессии (ADR-114 §6),
+    // поэтому подписчики архивной сессии должны увидеть изменение так же, как
+    // активной (инвариант 27). Без флага менеджер скрывал архивные сессии из
+    // списка по умолчанию, и канал молчал до перезагрузки страницы.
+    sessions = await deps.sessionStore.listSessions(
+      { projectId: input.projectId },
+      { includeArchived: true },
+    );
   } catch {
     return;
   }

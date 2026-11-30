@@ -529,7 +529,12 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     }),
     // ADR-118 §4: HTTP-мутация workspace — `fs.changed` в канал сессий проекта.
     onFsChanged: async (projectId, change) => {
-      const sessions = await sessionManager.listSessions({ projectId });
+      // `includeArchived: true` — канал события это **каждая** сессия проекта,
+      // включая архивные: файлы проекта читаются и у архивного проекта
+      // (инвариант 37), поэтому панель Files архивной сессии тоже должна
+      // перечитать дерево (инвариант 27). Без флага сессии, погашенные вручную
+      // или каскадом архива проекта, выпадали из списка каналов.
+      const sessions = await sessionManager.listSessions({ projectId }, { includeArchived: true });
       for (const s of sessions) {
         eventBus.publish(s.id, 'fs.changed', {
           session_id: s.id,
@@ -1708,7 +1713,11 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     // проекта (тот же путь, что у `PUT /projects/:id`) + инстансное
     // `skills.updated` со `scope: 'project'`.
     onProjectChanged: async (projectId: string) => {
-      const sessions = await sessionManager.listSessions({ projectId });
+      // `includeArchived: true` — `project.updated` идёт в канал **каждой**
+      // сессии проекта, включая архивные: проектный скоуп скиллов меняет
+      // эффективные списки и у сессий, погашенных вручную или каскадом архива
+      // проекта (инвариант 27). Без флага архивные сессии выпадали из списка.
+      const sessions = await sessionManager.listSessions({ projectId }, { includeArchived: true });
       for (const s of sessions) {
         eventBus.publish(s.id, 'project.updated', { project_id: projectId, kind: 'updated' });
       }

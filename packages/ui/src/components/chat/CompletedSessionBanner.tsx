@@ -14,7 +14,7 @@ import { cn } from '@/lib/utils'
  */
 export function CompletedSessionBanner({ sessionId }: { sessionId: string }) {
   const { t } = useI18n()
-  const session = useSessionsStore(s => s.sessions.find(x => x.id === sessionId) ?? s.archivedSessions.find(x => x.id === sessionId))
+  const session = useSessionsStore(s => s.sessions.find(x => x.id === sessionId))
   const currentUserId = useAuthStore(s => s.user?.id ?? null)
   const completedAt = session?.completed_at
   if (!completedAt) return null
@@ -25,6 +25,8 @@ export function CompletedSessionBanner({ sessionId }: { sessionId: string }) {
     : t('chat.completedBanner.user', { name: session.completed_by ?? '' })
 
   const clear = () => {
+    // Исход не важен: плашка гаснет сама — запись в сторе обновляется ответом
+    // сервера (при отказе остаётся как есть).
     void useSessionsStore.getState().completeSession(sessionId, false)
   }
 

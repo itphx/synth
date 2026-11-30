@@ -8,10 +8,15 @@
  * worktree_id?, action }`: по `action` UI отличает создание от удаления и
  * привязки, не читая инвентарь.
  */
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Session } from '@itphx/synth-shared';
 import { publishWorktreeUpdated, WORKTREE_EVENT_MAX_SESSIONS } from './events.js';
 import type { WorktreeEventDeps, WorktreeEventSessionSource } from './events.js';
+import { SessionManager } from '../../sessions/manager.js';
+import { FileStore } from '../../storage/file-store.js';
 
 /** Мок шины: видно, что и в какой канал опубликовано. */
 function makeBus() {
@@ -83,11 +88,16 @@ describe('publishWorktreeUpdated (ADR-114 §6)', () => {
     });
   });
 
-  it('источник сессий запрашивается по id проекта', async () => {
+  it('источник сессий запрашивается по id проекта, включая архивные', async () => {
     const { eventBus } = makeBus();
     const sessionStore = makeSource([]);
     await publishWorktreeUpdated({ eventBus, sessionStore }, { projectId: 'prj-42', action: 'pruned' });
-    expect(sessionStore.listSessions).toHaveBeenCalledWith({ projectId: 'prj-42' });
+    // `includeArchived: true` — канал события это **каждая** сессия проекта:
+    // без флага архивные сессии выпадали и событие до них не доходило.
+    expect(sessionStore.listSessions).toHaveBeenCalledWith(
+      { projectId: 'prj-42' },
+      { includeArchived: true },
+    );
   });
 
   it('проект без сессий — ни одного вызова, без ошибок', async () => {
@@ -132,5 +142,43 @@ describe('publishWorktreeUpdated (ADR-114 §6)', () => {
     expect(channels.size).toBe(WORKTREE_EVENT_MAX_SESSIONS);
     // На каждый канал — ровно два события.
     expect(published).toHaveLength(WORKTREE_EVENT_MAX_SESSIONS * 2);
+  });
+});
+
+/**
+ * Проверка на настоящем `SessionManager`: архивная сессия проекта — законный
+ * подписчик инвентаря worktree (инвариант 27; worktree читается и у архивного
+ * проекта — инвариант 37). Без `includeArchived: true` менеджер скрывал её из
+ * списка каналов.
+ */
+describe('publishWorktreeUpdated × SessionManager (архивные сессии проекта)', () => {
+  let tmpDir: string;
+  let sessionManager: SessionManager;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-worktree-events-'));
+    sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  it('активная и архивная сессии проекта получают worktree.updated + fs.changed', async () => {
+    const active = await sessionManager.createSession({ title: 'активная', projectId: 'prj-1' });
+    const archived = await sessionManager.createSession({ title: 'архивная', projectId: 'prj-1' });
+    const foreign = await sessionManager.createSession({ title: 'чужой проект', projectId: 'prj-2' });
+    await sessionManager.archiveSession(archived.id);
+
+    const { eventBus, published } = makeBus();
+    await publishWorktreeUpdated(
+      { eventBus, sessionStore: sessionManager },
+      { projectId: 'prj-1', worktreeId: 'wkt_1', action: 'removed' },
+    );
+
+    const channels = [...new Set(published.map((p) => p.sessionId))].sort();
+    expect(channels).toEqual([active.id, archived.id].sort());
+    expect(published.filter((p) => p.sessionId === archived.id)).toHaveLength(2);
+    expect(published.some((p) => p.sessionId === foreign.id)).toBe(false);
   });
 });

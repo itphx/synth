@@ -13,7 +13,6 @@ import { confirm } from '@/lib/confirm'
 
 interface SessionsStore {
   sessions: SessionData[]
-  archivedSessions: SessionData[]
   loading: boolean
   error: string | null
   /**
@@ -30,12 +29,6 @@ interface SessionsStore {
   nextOffset: number | null
   /** Идёт ли догрузка следующей страницы (`loadMoreSessions`). */
   loadingMore: boolean
-  /**
-   * Идёт ли загрузка списка «Архив» (`loadArchivedSessions`) — **отдельно** от
-   * `loading`: разворачивание секции «Архив» не должно поднимать спиннер всего
-   * дерева (список активных сессий при этом не меняется).
-   */
-  archivedLoading: boolean
   /** Фильтр проекта, под которым загружен список (`null` — без проекта). */
   listProjectId: string | null
   /**
@@ -48,14 +41,18 @@ interface SessionsStore {
   loadSessions: (projectId?: string | null) => Promise<void>
   /** Догрузить следующую страницу списка сессий (кнопка «Показать ещё»). */
   loadMoreSessions: () => Promise<void>
-  /** PROP-154 (Ф1): архив сессий (`GET /sessions?include_archived=true`, первая страница). */
-  loadArchivedSessions: () => Promise<void>
   /** PROP-154 (Ф1): архив сессии (read-only). `force` — ADMIN/LEAD, пропускает preflight. */
   archiveSession: (sessionId: string, force?: boolean) => Promise<SessionData | null>
   /** PROP-154 (Ф1): выход сессии из архива (без preflight). */
   unarchiveSession: (sessionId: string) => Promise<SessionData | null>
-  /** PROP-154 (Ф3): отметка «сессия завершена» (зелёная галочка в дереве у всех). */
-  completeSession: (sessionId: string, completed: boolean) => Promise<SessionData | null>
+  /**
+   * PROP-154 (Ф3): отметка «сессия завершена» (зелёная галочка в дереве у всех).
+   *
+   * Возвращает исход, а не запись: на неполный ToDo-список сервер отвечает
+   * `409 SESSION_NOT_COMPLETABLE`, и вызывающий (дерево) показывает разный
+   * текст тоста для «нельзя завершить» и прочих ошибок.
+   */
+  completeSession: (sessionId: string, completed: boolean) => Promise<CompleteSessionResult>
   createSession: (data: {
     name?: string
     project_id?: string | null
@@ -80,6 +77,14 @@ interface SessionsStore {
   setSessionMode: (sessionId: string, mode: SessionMode) => Promise<SessionData>
   upsertSession: (session: SessionData) => void
   getSessionsByProject: (projectId: string | null) => SessionData[]
+}
+
+/** Исход отметки «сессия завершена»: код ошибки — для выбора текста тоста. */
+export interface CompleteSessionResult {
+  ok: boolean
+  /** Машинный код отказа сервера (например, `SESSION_NOT_COMPLETABLE`). */
+  code?: string
+  error?: string
 }
 
 /** Тело PATCH /sessions/:id, которое использует этот стор. */
@@ -170,13 +175,11 @@ function applySession(sessionId: string, updated: SessionData): void {
 
 export const useSessionsStore = create<SessionsStore>((set, get) => ({
   sessions: [],
-  archivedSessions: [],
   loading: false,
   error: null,
   total: 0,
   nextOffset: null,
   loadingMore: false,
-  archivedLoading: false,
   listProjectId: null,
   stale: false,
 
@@ -184,8 +187,12 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
     set({ loading: true, error: null })
     try {
       // Список сессий пагинирован (ADR-089): грузим **первую** страницу.
+      // `include_archived`: архивные сессии живут в группах своих проектов (с
+      // бейджем «архив»), а не отдельным списком — второго запроса и второго
+      // источника правды больше нет (PROP-154, ревизия секций «Избранное»/«Архив»).
       const page = await synthApi.getSessionsPage({
         project_id: projectId ?? undefined,
+        include_archived: true,
         limit: SESSIONS_PAGE_LIMIT,
       })
       const remoteOffline = page.remote_offline === true
@@ -233,37 +240,15 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
   },
 
   /**
-   * PROP-154 (Ф1): архив сессий — `GET /sessions?include_archived=true` (первая
-   * страница), затем **фильтр на клиенте** до `archived_at != null`: с флагом
-   * сервер отдаёт и активные, а секции «Архив» нужны только архивные (иначе
-   * каждая сессия показывалась бы дважды — в дереве и в архиве).
-   *
-   * Флаг `archivedLoading`, а не общий `loading`: дерево активных сессий в это
-   * время не перерисовывается спиннером.
-   */
-  loadArchivedSessions: async () => {
-    set({ archivedLoading: true, error: null })
-    try {
-      const page = await synthApi.getSessionsPage({
-        include_archived: true,
-        limit: SESSIONS_PAGE_LIMIT,
-      })
-      const prevById = new Map(get().archivedSessions.map((sess) => [sess.id, sess]))
-      const incoming = (page.sessions ?? [])
-        .filter((sess) => sess.archived_at !== undefined && sess.archived_at !== null)
-        .map((sess) => mergeSession(prevById.get(sess.id), sess))
-      set({ archivedSessions: incoming, archivedLoading: false })
-    } catch (e) {
-      set({ error: (e as Error).message, archivedLoading: false })
-    }
-  },
-
-  /**
    * Догрузка следующей страницы списка (кнопка «Показать ещё»).
    *
    * Страница **дописывается** к уже загруженной: разборы проектов, раскрытые
    * группы и выбранная сессия не сбрасываются (список в сторе — единственный
    * источник для дерева).
+   *
+   * `include_archived` — тот же параметр, что у первой страницы: курсор
+   * `next_offset` посчитан по списку с архивными, и без флага следующая
+   * страница пришла бы из другого набора (дубли и пропуски строк).
    */
   loadMoreSessions: async () => {
     const { nextOffset, loadingMore, listProjectId } = get()
@@ -272,6 +257,7 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
     try {
       const page = await synthApi.getSessionsPage({
         project_id: listProjectId ?? undefined,
+        include_archived: true,
         limit: SESSIONS_PAGE_LIMIT,
         offset: nextOffset,
       })
@@ -397,7 +383,6 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
     try {
       const updated = await synthApi.archiveSession(sessionId, { force })
       applySession(sessionId, updated)
-      void get().loadArchivedSessions()
       return updated
     } catch (e) {
       set({ error: (e as Error).message })
@@ -410,7 +395,6 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
     try {
       const updated = await synthApi.unarchiveSession(sessionId)
       applySession(sessionId, updated)
-      void get().loadArchivedSessions()
       return updated
     } catch (e) {
       set({ error: (e as Error).message })
@@ -418,15 +402,22 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
     }
   },
 
-  /** PROP-154 (Ф3): отметка «сессия завершена» (зелёная галочка в дереве у всех). */
+  /**
+   * PROP-154 (Ф3): отметка «сессия завершена» (зелёная галочка в дереве у всех).
+   *
+   * Код/сообщение отказа отдаются вызывающему: `409 SESSION_NOT_COMPLETABLE`
+   * (незакрытые пункты ToDo) — это не «ошибка сети», а объяснимое правило,
+   * и дерево показывает для него отдельный текст.
+   */
   completeSession: async (sessionId, completed) => {
     try {
       const updated = await synthApi.completeSession(sessionId, completed)
       applySession(sessionId, updated)
-      return updated
+      return { ok: true }
     } catch (e) {
-      set({ error: (e as Error).message })
-      return null
+      const error = (e as Error).message
+      set({ error })
+      return { ok: false, code: (e as { code?: string }).code, error }
     }
   },
 

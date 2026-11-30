@@ -33,7 +33,12 @@ export async function publishPlanUpdated(
   const { eventBus, sessionManager } = deps;
   if (!eventBus || !sessionManager || !projectId) return;
   try {
-    const sessions = await sessionManager.listSessions({ projectId });
+    // `includeArchived: true` — канал события это **каждая** сессия проекта,
+    // включая архивные: план читается и у архивного проекта (инвариант 37), а
+    // доска правится и по нему, поэтому подписчики архивной сессии должны узнать
+    // об изменении так же, как активной (инвариант 27). Без флага менеджер
+    // скрывал архивные сессии из списка по умолчанию, и канал молчал.
+    const sessions = await sessionManager.listSessions({ projectId }, { includeArchived: true });
     for (const session of sessions) {
       eventBus.publish(session.id, 'plan.updated', { project_id: projectId, version });
     }

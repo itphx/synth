@@ -30,6 +30,7 @@ export function GroupNode<T extends GroupSessionLike>({
   isActive, onClick,
   isRenaming, renameValue, onRenameChange, onRenameCommit, onRenameCancel,
   mainCount, onLoadMoreSessions, onLoadAllSessions, loadingAllSessions,
+  badge, droppable = true,
 }: {
   id: string; label: string; icon: string; iconColor?: string
   isCollapsed: boolean; onToggle: () => void
@@ -65,6 +66,16 @@ export function GroupNode<T extends GroupSessionLike>({
   onLoadAllSessions?: () => Promise<void> | void
   /** «Показать все» уже догружает страницы — вторая кнопка встаёт в ожидание. */
   loadingAllSessions?: boolean
+  /**
+   * Дополнительный бейдж строки группы (например, «архив» у архивного проекта
+   * в секции «Архив») — рядом с `OriginBadge`/`ProjectAccessBadge`.
+   */
+  badge?: React.ReactNode
+  /**
+   * Принимает ли группа перенос сессии (`false` — секции «Избранное»/«Архив»:
+   * переносить сессию в секцию нельзя, у неё нет проекта).
+   */
+  droppable?: boolean
 }) {
   const rootSessions = sessions.filter((s) => s.session_origin !== 'subagent')
   // Порция видимых строк — локальное состояние, а не булев флаг «раскрыто»:
@@ -153,11 +164,14 @@ export function GroupNode<T extends GroupSessionLike>({
 
   // Своя пагинация группы: `TreeChildren` вызывается **без** maxVisible/
   // expanded/onShowMore/onCollapse, поэтому его кнопки не рисуются — весь ряд
-  // кнопок живёт в футере (одна строка: основное действие слева, вторичное справа).
+  // кнопок живёт в футере. Раскладка (решение владельца): серая подпись
+  // «Показать» и сразу за ней компактные кнопки — без разнесения по краям,
+  // чтобы ряд читался как одна фраза «Показать ещё N / все TOTAL».
   const footer = remaining > 0 || canCollapse ? (
-    <div className="flex items-center justify-between gap-2">
-      <div className="min-w-0">
-        {remaining > 0 ? (
+    <div className="flex items-center gap-2">
+      {remaining > 0 ? (
+        <>
+          <span className="text-xs text-muted-foreground">{t('leftPanel.showLabel')}</span>
           <button
             type="button"
             data-testid="group-show-more"
@@ -165,19 +179,19 @@ export function GroupNode<T extends GroupSessionLike>({
             disabled={loadingMore}
             className={paginationRowClass}
           >
-            {t('leftPanel.showMore', { count: String(Math.min(SESSIONS_SHOW_MORE_CHUNK, remaining)) })}
+            {t('leftPanel.showMoreShort', { count: String(Math.min(SESSIONS_SHOW_MORE_CHUNK, remaining)) })}
           </button>
-        ) : (
-          <button
-            type="button"
-            data-testid="group-show-fewer"
-            onClick={() => setShown(MAX_VISIBLE_SESSIONS)}
-            className={paginationRowClass}
-          >
-            {t('leftPanel.showFewer')}
-          </button>
-        )}
-      </div>
+        </>
+      ) : (
+        <button
+          type="button"
+          data-testid="group-show-fewer"
+          onClick={() => setShown(MAX_VISIBLE_SESSIONS)}
+          className={paginationRowClass}
+        >
+          {t('leftPanel.showFewer')}
+        </button>
+      )}
       {remaining > 0 && canShowAll && (
         <button
           type="button"
@@ -188,7 +202,7 @@ export function GroupNode<T extends GroupSessionLike>({
         >
           {loadingAllSessions
             ? t('leftPanel.loadingMoreSessions')
-            : t('leftPanel.showAll', { count: String(totalMain) })}
+            : t('leftPanel.showAllShort', { count: String(totalMain) })}
         </button>
       )}
     </div>
@@ -217,6 +231,7 @@ export function GroupNode<T extends GroupSessionLike>({
           groupMembers={accessProject?.group_members}
           members={accessProject?.members}
         />
+        {badge}
       </>
     ),
     actions,
@@ -233,7 +248,7 @@ export function GroupNode<T extends GroupSessionLike>({
   }
 
   return (
-    <div onDragOver={handleDragOver} onDrop={handleDrop}>
+    <div onDragOver={droppable ? handleDragOver : undefined} onDrop={droppable ? handleDrop : undefined}>
       <TreeNode {...groupNode} />
       {!isCollapsed && (
         <TreeChildren

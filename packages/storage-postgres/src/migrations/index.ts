@@ -59,6 +59,10 @@ import { MIGRATION_047_VAULT_SECRET_STATE } from './047-vault-secret-state.js';
 import { MIGRATION_048_PROJECT_ARCHIVED_AT, MIGRATION_048_NAME } from './048-project-archived-at.js';
 import { MIGRATION_049_USER_SETTINGS, MIGRATION_049_NAME } from './049-user-settings.js';
 import { MIGRATION_050_SESSION_COMPLETED_AT, MIGRATION_050_NAME } from './050-session-completed-at.js';
+import {
+  MIGRATION_051_SESSION_ARCHIVED_BY_PROJECT,
+  MIGRATION_051_NAME,
+} from './051-session-archived-by-project.js';
 
 /** Одна версионированная SQL-миграция. */
 export interface PostgresMigration {
@@ -137,6 +141,9 @@ export const MIGRATIONS: readonly PostgresMigration[] = [
   { version: 49, id: MIGRATION_049_NAME, sql: MIGRATION_049_USER_SETTINGS },
   // PROP-154 (Ф3): отметка «сессия завершена» (`sessions.completed_at`/`completed_by`).
   { version: 50, id: MIGRATION_050_NAME, sql: MIGRATION_050_SESSION_COMPLETED_AT },
+  // PROP-154 (Ф4): маркер каскадного архива (`sessions.archived_by_project`) —
+  // разархивация проекта поднимает только каскадно погашенные сессии.
+  { version: 51, id: MIGRATION_051_NAME, sql: MIGRATION_051_SESSION_ARCHIVED_BY_PROJECT },
 ];
 
 /** Последняя (ожидаемая) версия схемы. */

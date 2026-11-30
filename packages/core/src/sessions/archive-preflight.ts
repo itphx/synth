@@ -38,8 +38,17 @@ export interface SessionPreflightLookups {
 }
 
 export interface ProjectPreflightLookups extends SessionPreflightLookups {
-  /** Сессии проекта (для агрегации блокеров по сессиям). */
-  listSessions(filter: { projectId?: string }): Promise<Session[]>;
+  /**
+   * Сессии проекта (для агрегации блокеров по сессиям и гашения привязок).
+   *
+   * Второй параметр — `includeArchived`: блокеры считаются по активным сессиям
+   * (их гасит каскад), а привязки гасятся по **всем** сессиям проекта, включая
+   * архивные (иначе расписание с target на архивную сессию осталось бы живым).
+   */
+  listSessions(
+    filter: { projectId?: string },
+    options?: { includeArchived?: boolean },
+  ): Promise<Session[]>;
   /** Все расписания (для агрегации по проекту: enabled + target на сессии проекта). */
   listSchedules(): Promise<Schedule[]>;
 }
@@ -71,7 +80,10 @@ export interface ArchiveLookupDeps {
   /** Живые терминалы сессии (`TerminalService.countLiveTerminalsForSession`, sync). */
   countSessionTerminals: (sessionId: string) => number;
   /** Сессии проекта — нужен проектному варианту (агрегация/гашение привязок). */
-  listSessions?: (filter: { projectId?: string }) => Promise<Session[]>;
+  listSessions?: (
+    filter: { projectId?: string },
+    options?: { includeArchived?: boolean },
+  ) => Promise<Session[]>;
   /** Все расписания — нужен проектному варианту (агрегация по target/проекту). */
   listSchedules?: () => Promise<Schedule[]>;
 }
@@ -162,6 +174,15 @@ export async function projectArchiveBlockers(
   lookups: ProjectPreflightLookups,
 ): Promise<ArchiveBlocker[]> {
   const blockers: ArchiveBlocker[] = [];
+  // Архивные сессии **осознанно** не запрашиваются (и строкой ниже отсеиваются):
+  // каскад архивации проекта гасит только активные (`sessions/project-archive.ts`,
+  // `if (session.archivedAt) continue`), то есть preflight сторожит ровно тот
+  // набор, который операция заморозит. Архивная сессия свой preflight прошла при
+  // собственной архивации (таймеры/расписания/прогоны/терминалы), а новые
+  // привязки в read-only она не заводит — блокировать проект по ней значило бы
+  // отдавать 409 за состояние, которое человек уже согласовал. Остаточные
+  // привязки архивных сессий при этом не теряются: их гасит
+  // `disableProjectBindings` ниже (`includeArchived: true`).
   const sessions = await lookups.listSessions({ projectId });
   for (const session of sessions) {
     if (session.archivedAt) continue;
@@ -184,13 +205,19 @@ export async function projectArchiveBlockers(
  * Возвращает, сколько чего отключено (для журнала/диагностики). Включённые
  * расписания с target на сессии проекта и активные таймеры проекта.
  * При разархивации **не восстанавливаются** — включение руками.
+ *
+ * `includeArchived: true` — канал/набор адресатов здесь это **каждая** сессия
+ * проекта: расписание с target на уже архивную сессию остаётся живым и
+ * продолжает срабатывать в read-only сессию (инвариант 37), если её id не попал
+ * в `sessionIds`. Фильтр по умолчанию скрывал архивные, и привязка оставалась
+ * включённой после архивации проекта.
  */
 export async function disableProjectBindings(
   projectId: string,
   lookups: Pick<ProjectPreflightLookups, 'listSessions' | 'listSchedules'>,
   repos: ProjectBindingRepos,
 ): Promise<{ timers: number; schedules: number }> {
-  const sessions = await lookups.listSessions({ projectId });
+  const sessions = await lookups.listSessions({ projectId }, { includeArchived: true });
   const sessionIds = new Set(sessions.map((s) => s.id));
   let disabledTimers = 0;
   const timers = await repos.timers.list({ projectId, status: 'active' });

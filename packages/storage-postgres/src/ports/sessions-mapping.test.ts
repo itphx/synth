@@ -98,6 +98,7 @@ function makeRow(overrides: Partial<SessionRow> = {}): SessionRow {
     updated_at: '2026-01-01T00:00:00.000Z',
     expires_at: null,
     archived_at: null,
+    archived_by_project: false,
     input_tokens: 0,
     output_tokens: 0,
     total_tokens: 0,
@@ -740,5 +741,50 @@ describe('PG-маппинг сессии: лёгкие проекции loadLigh
     const light = deserializeSessionLight(row);
     expect(light.pendingMessages.map((m) => m.content)).toEqual(['в очереди']);
     expect(light.steerInbox?.map((m) => m.content)).toEqual(['вклинивание']);
+  });
+});
+
+describe('PG-маппинг: маркер каскадного архива (PROP-154, Ф4)', () => {
+  it('колонка `archived_by_project` есть в списке колонок и она не jsonb', () => {
+    expect(SESSION_FIELDS).toContain('archived_by_project');
+    expect(SESSION_JSON_FIELDS.has('archived_by_project')).toBe(false);
+  });
+
+  it('serializeSession: маркер пишется как boolean (нет значения → false)', () => {
+    // Паритет с DDL (`NOT NULL DEFAULT false`): `undefined` и `false` — одно и то же
+    // («не каскадная»), поэтому и в файловом backend поля просто нет.
+    expect(serializeSession(makeSession({ archivedByProject: true })).archived_by_project).toBe(true);
+    expect(serializeSession(makeSession()).archived_by_project).toBe(false);
+    expect(serializeSession(makeSession({ archivedByProject: false })).archived_by_project).toBe(false);
+  });
+
+  it('deserializeSession: `true` → archivedByProject, `false`/NULL/legacy → undefined', () => {
+    const row = serializeSession(makeSession({ archivedByProject: true }));
+    expect(deserializeSession(makeRow({ archived_by_project: true }), emptySessionChildren()).archivedByProject)
+      .toBe(true);
+    // `false` (default колонки), NULL (гипотетическая строка) и отсутствие
+    // значения в legacy-записи читаются одинаково — «не каскадная».
+    expect(deserializeSession(makeRow({ archived_by_project: false }), emptySessionChildren()).archivedByProject)
+      .toBeUndefined();
+    expect(deserializeSession(makeRow({ archived_by_project: null }), emptySessionChildren()).archivedByProject)
+      .toBeUndefined();
+    expect(deserializeSessionLight(makeRow()).archivedByProject).toBeUndefined();
+    // Сериализованная строка реально содержит колонку — она не теряется в INSERT.
+    expect(row.archived_by_project).toBe(true);
+  });
+
+  it('round-trip: write → read возвращает маркер (колонка не теряется в UPDATE)', () => {
+    const row = serializeSession(makeSession({
+      archivedAt: '2026-03-01T00:00:00.000Z',
+      archivedByProject: true,
+    }));
+    const restored = deserializeSession(
+      makeRow({ archived_at: '2026-03-01T00:00:00.000Z', archived_by_project: true }),
+      emptySessionChildren(),
+    );
+
+    expect(Object.keys(row)).toContain('archived_by_project');
+    expect(restored.archivedByProject).toBe(true);
+    expect(restored.archivedAt).toBe('2026-03-01T00:00:00.000Z');
   });
 });

@@ -166,6 +166,8 @@ export const SESSION_FIELDS = [
   'updated_at',
   'expires_at',
   'archived_at',
+  // PROP-154 (Ф4): сессию погасил каскад архивации проекта (миграция 051).
+  'archived_by_project',
   // PROP-154 (Ф3): отметка «сессия завершена» (момент + кто поставил; NULL — отметки нет).
   'completed_at',
   'completed_by',

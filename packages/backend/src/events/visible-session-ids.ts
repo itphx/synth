@@ -52,9 +52,16 @@ export async function listVisibleSessions(
 ): Promise<Session[]> {
   if (!scope.userId) return [];
   const projectIds = await resolveVisibleProjectIds(projectStore, scope);
+  // `includeArchived: true` — подписка собирается **по владельцу**, а не по
+  // активности: архивная сессия — такой же канал, как активная. Без флага
+  // клиент, подключившийся **после** архивации (или каскада архива проекта),
+  // не был подписан на её канал и пропускал адресованные туда события
+  // (`project.updated`, `session.updated`, `message.*`) — дерево оставалось
+  // устаревшим до перезагрузки (инвариант 27; публикаторы — тот же флаг).
   return sessionManager.listSessions(
     projectIds.length > 0
       ? { userId: scope.userId, projectIds }
       : { userId: scope.userId },
+    { includeArchived: true },
   );
 }

@@ -4247,6 +4247,17 @@ export function createDispatcher(): EventDispatcher {
           void useProjectsStore.getState().loadProjects()
           void useSessionsStore.getState().loadSessions()
         }
+        if (kind === 'archive' || kind === 'unarchive') {
+          // PROP-154: архив проекта каскадно меняет `archived_at` у всех его
+          // сессий, но per-session события при каскаде не шлются (решение
+          // владельца — один `project.updated` вместо шторма `session.updated`).
+          // Значит, кроме проекта, изменился и состав списка сессий: без
+          // перечитывания дерево показывало бы живой проект с «замороженными»
+          // строками (или наоборот). Неизвестные `kind` по-прежнему ничего не
+          // трогают — добавление новых видов события списки не ломает.
+          void useProjectsStore.getState().loadProjects()
+          void useSessionsStore.getState().loadSessions()
+        }
         break
       }
 

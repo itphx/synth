@@ -164,3 +164,52 @@ describe('transportStore: project.updated kind=access (ADR-140 Ф2)', () => {
     expect(loadSessionsSpy).not.toHaveBeenCalled()
   })
 })
+
+/**
+ * PROP-154: архив/разархивация проекта каскадно переводит в архив всё его
+ * сессии, но per-session события при каскаде **не** шлются (решение владельца —
+ * один `project.updated` вместо шторма `session.updated`). Значит, состав списка
+ * сессий изменился молча: без перечитывания дерево показывало бы живой проект с
+ * «замороженными» строками либо архивный проект с активными.
+ */
+describe('transportStore: project.updated kind=archive|unarchive (PROP-154)', () => {
+  let loadProjectsSpy: MockInstance<() => Promise<void>>
+  let loadSessionsSpy: MockInstance<() => Promise<void>>
+
+  beforeEach(() => {
+    loadProjectsSpy = vi
+      .spyOn(useProjectsStore.getState(), 'loadProjects')
+      .mockImplementation(async () => {})
+    loadSessionsSpy = vi
+      .spyOn(useSessionsStore.getState(), 'loadSessions')
+      .mockImplementation(async () => {})
+  })
+
+  afterEach(() => {
+    loadProjectsSpy.mockRestore()
+    loadSessionsSpy.mockRestore()
+  })
+
+  it('kind=archive перечитывает список проектов и список сессий', () => {
+    dispatch(makeEvent('project.updated', 's1', { project_id: 'p1', kind: 'archive' }))
+
+    expect(loadProjectsSpy).toHaveBeenCalled()
+    expect(loadSessionsSpy).toHaveBeenCalled()
+  })
+
+  it('kind=unarchive перечитывает список проектов и список сессий', () => {
+    dispatch(makeEvent('project.updated', 's1', { project_id: 'p1', kind: 'unarchive' }))
+
+    expect(loadProjectsSpy).toHaveBeenCalled()
+    expect(loadSessionsSpy).toHaveBeenCalled()
+  })
+
+  it('неизвестный kind обработчик не ломает и списки не трогает', () => {
+    expect(() => {
+      dispatch(makeEvent('project.updated', 's1', { project_id: 'p1', kind: 'brand-new-kind' }))
+    }).not.toThrow()
+
+    expect(loadProjectsSpy).not.toHaveBeenCalled()
+    expect(loadSessionsSpy).not.toHaveBeenCalled()
+  })
+})

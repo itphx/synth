@@ -487,7 +487,12 @@ export const getProjectTool: ToolDefinition = {
 
     let sessionsCount = 0;
     try {
-      const sessions = await extra.sessionManager.listSessions({ projectId: project.id });
+      // Архивные — тоже сессии проекта (архив ≠ удаление): без флага счётчик
+      // показывал для архивного проекта нули, хотя сессии на месте.
+      const sessions = await extra.sessionManager.listSessions(
+        { projectId: project.id },
+        { includeArchived: true },
+      );
       sessionsCount = sessions.length;
     } catch {
       sessionsCount = 0;

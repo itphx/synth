@@ -1190,17 +1190,17 @@ export const dict = {
   'leftPanel.activityStopped': 'activity stopped',
   'leftPanel.blocked': 'Blocked',
   'leftPanel.notifications': '{count} notif.',
-  'leftPanel.showMore': 'Show {count} more',
-  'leftPanel.showAll': 'Show all ({count})',
   'leftPanel.showFewer': 'Show fewer',
+  // Project-group footer: caption + compact buttons (“{count} more”/“all {count}”).
+  'leftPanel.showLabel': 'Show',
+  'leftPanel.showMoreShort': '{count} more',
+  'leftPanel.showAllShort': 'all {count}',
   'leftPanel.loadMoreSessions': 'Show more sessions',
   'leftPanel.loadingMoreSessions': 'Loading…',
   'leftPanel.loadMoreProjects': 'Show more projects',
   'leftPanel.loadingMoreProjects': 'Loading…',
   'leftPanel.selectSessions': 'Select mode',
   'leftPanel.exitSelection': 'Exit selection',
-  'leftPanel.sortByName': 'By name',
-  'leftPanel.sortByDate': 'By date',
   'leftPanel.bulkSelectedCount': 'Selected: {count}',
   'leftPanel.git.placeholder': 'Git — in development',
   'leftPanel.noRepos': 'No repositories',
@@ -1224,11 +1224,13 @@ export const dict = {
   // PROP-154 (Ф1/Ф2): «Archive»/«Favorites» tree sections + tree sort mode.
   'leftPanel.archive': 'Archive',
   'leftPanel.favorites': 'Favorites',
-  'leftPanel.favorites.projects': 'Projects',
-  'leftPanel.favorites.sessions': 'Sessions',
   'leftPanel.archiveProject': 'Archive project',
   'leftPanel.archiveSession': 'Archive session',
   'leftPanel.unarchive': 'Unarchive',
+  // Unarchiving happens at the project level only: a session of an archived
+  // project has no “Unarchive” item, this hint is shown instead (otherwise an
+  // “active session inside a frozen project”).
+  'leftPanel.projectArchived': 'Project is archived',
   'leftPanel.sortMode': 'Tree sort',
   'leftPanel.sortMode.added': 'By added',
   'leftPanel.sortMode.alpha': 'By name',
@@ -1237,6 +1239,12 @@ export const dict = {
   // PROP-154 (Ф3): neutral tooltip of the “session completed” check in the tree
   // (visible to everyone; who marked it — the banner in chat).
   'leftPanel.completedBadge': 'Session completed',
+  // “Session completed” mark from the tree: action/menu item and failure texts
+  // (the server requires a closed ToDo list — `409 SESSION_NOT_COMPLETABLE`).
+  'leftPanel.completeSession': 'Complete',
+  'leftPanel.uncompleteSession': 'Clear “completed” mark',
+  'leftPanel.completeSessionBlocked': 'Cannot complete the session: the task list has open items',
+  'leftPanel.completeSessionFailed': 'Failed to change the completion mark: {error}',
 
   'git.repo': 'Repository',
   'git.workspaceRoot': 'Workspace root',

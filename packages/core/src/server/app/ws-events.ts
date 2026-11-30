@@ -326,7 +326,13 @@ export function attachEventWebSocket(deps: EventWebSocketDeps): WebSocketServer 
             ? [...(await localOwnerResolver.resolveLocalOwnerIds())]
             : undefined;
           // Нужны только id сессий владельца — лёгкая выборка (без истории).
-          const allSessions = await sessionManager.listSessions({ userId: 'local', ownerIds });
+          // `includeArchived: true`: подписка — по владельцу, а не по активности;
+          // иначе клиент, подключившийся после архивации (в т.ч. каскадной),
+          // не получал бы события канала архивной сессии (инвариант 27).
+          const allSessions = await sessionManager.listSessions(
+            { userId: 'local', ownerIds },
+            { includeArchived: true },
+          );
           for (const s of allSessions) {
             subscribe(s.id);
           }

@@ -113,16 +113,11 @@ function loadMoreButton(container: ParentNode): HTMLButtonElement | null {
 /**
  * Ответ `GET /sessions` по параметрам запроса.
  *
- * С панелью грузятся **два** списка: активные сессии и архив
- * (`include_archived=true`) — матчинг по параметрам, а не по порядку вызовов.
+ * Список один — с архивными (`include_archived`), поэтому мок отвечает на любой
+ * вариант параметров, а не различает два списка.
  */
 function mockSessionsPage(active: () => unknown) {
-  vi.mocked(synthApi.getSessionsPage).mockImplementation(async (params) => {
-    if (params?.include_archived === true) {
-      return { sessions: [], total: 0, offset: 0, limit: 100, next_offset: null }
-    }
-    return active() as never
-  })
+  vi.mocked(synthApi.getSessionsPage).mockImplementation(async () => active() as never)
 }
 
 beforeEach(() => {
@@ -186,6 +181,7 @@ describe('ProjectsTab — пагинация списка сессий', () => {
 
     expect(synthApi.getSessionsPage).toHaveBeenLastCalledWith({
       project_id: undefined,
+      include_archived: true,
       limit: 100,
       offset: 1,
     })

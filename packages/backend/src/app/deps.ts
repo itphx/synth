@@ -3033,7 +3033,9 @@ export async function createBackendDeps(
   const archiveLookups = createArchiveLookups(archiveDeps);
   const archiveProjectLookups = createProjectArchiveLookups({
     ...archiveDeps,
-    listSessions: (filter) => sessionManager.listSessions(filter),
+    // Второй параметр пробрасывается как есть: `disableProjectBindings` просит
+    // `includeArchived: true` (привязки гасятся по всем сессиям проекта).
+    listSessions: (filter, options) => sessionManager.listSessions(filter, options),
     listSchedules: () => storageContext.schedules.list(),
   });
 

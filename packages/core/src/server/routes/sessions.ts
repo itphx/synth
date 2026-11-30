@@ -1780,6 +1780,36 @@ export function createSessionRoutes(
   };
 
   /**
+   * PROP-154 (Ф4): проект сессии в архиве → `409 PROJECT_ARCHIVED`.
+   *
+   * Каскад архивации проекта гасит все его сессии, поэтому «активная сессия в
+   * архивном проекте» — состояние, которого быть не должно. Оно возникает двумя
+   * путями: форк (`POST /:id/fork` создал бы активного ребёнка в замороженном
+   * дереве) и разархивация отдельной сессии (подняла бы одну запись из
+   * замороженного проекта). Оба пути закрываются на границе — до мутации.
+   *
+   * Это проверка **состояния**, а не прав: доступ к сессии уже проверил
+   * prefix-guard (инвариант 16), поэтому `canEditProject` здесь не запрашивается
+   * (иначе владелец сессии без прав редактора проекта получал бы 403 вместо
+   * честного 409). `remote:` — проверяет удалённая сторона.
+   */
+  const ensureSessionProjectNotArchived = async (
+    c: Context,
+    session: Session,
+  ): Promise<Response | null> => {
+    if (!session.projectId || !deps.projectStore) return null;
+    if (hasRemoteGetter && isRemoteRef(session.projectId)) return null;
+    // Проект мог исчезнуть (окружение/миграция) — «нет проекта» не архив:
+    // сессия без проекта живёт по общим правилам (ADR-040).
+    const project = await deps.projectStore.load(session.projectId).catch(() => null);
+    if (!project?.archivedAt) return null;
+    return c.json(
+      { error: { code: 'PROJECT_ARCHIVED', message: 'Проект в архиве — изменения запрещены' } },
+      409,
+    );
+  };
+
+  /**
    * F-P1c (security-аудит): `source_session_id` — тоже идентификатор чужого
    * ресурса в **теле** запроса (`POST /:id/messages/merge`,
    * `POST /:id/references`). Prefix-guard проверяет только целевую сессию из
@@ -2436,10 +2466,16 @@ export function createSessionRoutes(
         // ("эхо" текущего `projectId` в теле не должно давать 403 и лишних
         // чтений). Уровень — редактирование целевого проекта (инвариант 21).
         if (projectParam !== session.projectId) {
+          // PROP-154 (Ф4): перенос **в** архивный проект запрещён — иначе
+          // в замороженном проекте появилась бы активная сессия (каскад
+          // архивации гасит все его сессии, а эта попала бы после каскада).
+          // Проверка — по цели: перенос **из** архивного проекта в активный
+          // остаётся разрешённым (whitelist ADR-154).
           const targetProjectDenied = await ensureProjectEditAccess(
             c,
             typeof projectParam === 'string' ? projectParam : undefined,
             await resolveUserId(c),
+            { rejectArchived: true },
           );
           if (targetProjectDenied) return targetProjectDenied;
         }
@@ -5524,6 +5560,15 @@ export function createSessionRoutes(
       (result) => toRemote(result as Record<string, unknown>), 201,
     );
     if (forkedRemote) return forkedRemote;
+    // PROP-154 (Ф4): в архивном проекте форк запрещён — ребёнок родился бы
+    // активным в замороженном дереве (его file/shell/git-тулы писали бы в
+    // архивный workspace). Проверка только для локального пути: `remote:`-ветка
+    // выше — правила удалённого мира его же и проверяют.
+    const forkSource = await sessionManager.getSessionMeta(id);
+    if (forkSource) {
+      const projectArchived = await ensureSessionProjectNotArchived(c, forkSource);
+      if (projectArchived) return projectArchived;
+    }
     const forkOptions: { messageId?: string; messageIndex?: number; title?: string; userId?: string; ownerId?: string } = {
       messageId: body.message_id ?? body.messageId,
       messageIndex: body.message_index ?? body.messageIndex,
@@ -5576,6 +5621,9 @@ export function createSessionRoutes(
   };
 
   // POST /api/v2/sessions/:id/archive — PROP-154 (Ф1): архив (read-only). Владелец/ADMIN/LEAD.
+  // PROP-154 (Ф4): ручной архив — маркер каскада (`archivedByProject`) не ставится:
+  // разархивация проекта не должна поднимать сессию, которую погасил человек.
+  // `updated_at` при этом не двигается (менеджер: `touchUpdatedAt: false`).
   app.post('/:id/archive', auth.requireAuth, async (c) => {
     const id = c.req.param('id');
     const session = await sessionManager.getSessionMeta(id);
@@ -5609,6 +5657,10 @@ export function createSessionRoutes(
   });
 
   // POST /api/v2/sessions/:id/unarchive — PROP-154 (Ф1): выход из архива (без preflight).
+  // PROP-154 (Ф4): сессия архивного проекта не поднимается (`409 PROJECT_ARCHIVED`) —
+  // каскад архивации проекта гасит его сессии целиком, и «одна активная запись в
+  // замороженном проекте» — состояние, которого быть не должно. Сначала выход из
+  // архива проекта, потом сессия.
   app.post('/:id/unarchive', auth.requireAuth, async (c) => {
     const id = c.req.param('id');
     const session = await sessionManager.getSessionMeta(id);
@@ -5617,12 +5669,12 @@ export function createSessionRoutes(
     }
     const denied = await requireSessionManage(c, session);
     if (denied) return denied;
+    const projectArchived = await ensureSessionProjectNotArchived(c, session);
+    if (projectArchived) return projectArchived;
     // Идемпотентно: уже активная сессия остаётся активной (ответ — свежий DTO).
-    await sessionManager.mutateMeta(id, (meta) => {
-      if (!meta.archivedAt) return false;
-      meta.archivedAt = undefined;
-      return true;
-    }, { shouldWrite: (ok) => ok });
+    // Мутация — в менеджере (`touchUpdatedAt: false`: служебная метка не двигает
+    // сессию в дереве; маркер каскада снимается вместе с `archivedAt`).
+    await sessionManager.unarchiveSession(id);
     const meta = await publishSessionSummary(eventBus, sessionManager, id, { agentRegistry }) ?? session;
     return c.json(serializeSession(meta, { agentRegistry, ...SUMMARY_SERIALIZE_OPTS }), 200);
   });
@@ -5650,6 +5702,9 @@ export function createSessionRoutes(
     const denied = await requireSessionManage(c, session);
     if (denied) return denied;
     const uid = await resolveUserId(c);
+    // `touchUpdatedAt: false` — отметка «завершена» служебная: она не должна
+    // переставлять запись в дереве (сортировка по `updatedAt`), иначе снятие
+    // галочки «оживляло» бы давно закрытую сессию наверху списка (PROP-154 Ф4).
     const result = await sessionManager.mutateMeta(id, (meta) => {
       if (completed) {
         const todos = meta.todos ?? [];
@@ -5662,7 +5717,7 @@ export function createSessionRoutes(
         meta.completedBy = undefined;
       }
       return 'OK' as const;
-    }, { shouldWrite: (ok) => ok !== 'NOT_ALL_COMPLETED' });
+    }, { touchUpdatedAt: false, shouldWrite: (ok) => ok !== 'NOT_ALL_COMPLETED' });
     // Сессия исчезла между чтением и мутацией (TOCTOU) — для клиента это 404,
     // а не «не все ToDo выполнены» (409 — только про незакрытые пункты).
     if (!result.found) {

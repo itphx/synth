@@ -1,6 +1,5 @@
 import React, { useRef } from 'react'
 import { useUIStore } from '@/stores/useUIStore'
-import { useUserSettingsStore } from '@/stores/userSettingsStore'
 import { useI18n } from '@/lib/i18n'
 import { Icon } from '@/components/icon/Icon'
 import { useAdaptiveIcons } from '@/hooks/useAdaptiveIcons'
@@ -17,26 +16,15 @@ const LEFT_TABS = [
   { id: 'pipelines' as const, icon: 'links-line' as const, labelKey: 'leftPanel.tab.pipelines' },
 ]
 
-// PROP-154 (Ф2): циклический выбор режима сортировки дерева (added → alpha → updated).
-const SORT_MODE_CYCLE: ReadonlyArray<import('@/stores/userSettingsStore').TreeSortMode> = ['added', 'alpha', 'updated'] as const
-
 // ---- LeftPanel ----
 
 export const LeftPanel: React.FC = () => {
   const { t } = useI18n()
   const leftPanelTab = useUIStore(s => s.leftPanelTab)
   const setLeftPanelTab = useUIStore(s => s.setLeftPanelTab)
-  const treeSortMode = useUserSettingsStore(s => s.treeSortMode)
-  const setTreeSortMode = useUserSettingsStore(s => s.setTreeSortMode)
 
   const containerRef = useRef<HTMLDivElement>(null)
   const iconsOnly = useAdaptiveIcons(containerRef)
-
-  const cycleTreeSortMode = () => {
-    const idx = SORT_MODE_CYCLE.indexOf(treeSortMode)
-    const next = SORT_MODE_CYCLE[(idx + 1) % SORT_MODE_CYCLE.length]
-    void setTreeSortMode(next)
-  }
 
   return (
     <div className="flex h-full flex-col">
@@ -63,18 +51,6 @@ export const LeftPanel: React.FC = () => {
             )
           })}
         </div>
-        {/* PROP-154 (Ф2): режим сортировки дерева — в верхней строке левой панели
-          (рядом с табами, где реально видна в верхней строке). Подпись — текущий
-          режим, тултип — семейство leftPanel.sortMode.*. */}
-        <button
-          type="button"
-          onClick={cycleTreeSortMode}
-          title={`${t('leftPanel.sortMode')}: ${t(`leftPanel.sortMode.${treeSortMode}`)}`}
-          data-testid="tree-sort-mode"
-          className="ml-1.5 shrink-0 rounded-lg border border-sidebar-border px-2 py-1.5 text-xs text-muted-foreground hover:bg-interactive-hover hover:text-foreground transition-colors"
-        >
-          {t(`leftPanel.sortMode.${treeSortMode}`)}
-        </button>
       </div>
       <div className="flex flex-col flex-1 overflow-hidden">
         {leftPanelTab === 'projects' && <ProjectsTab />}

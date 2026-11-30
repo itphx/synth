@@ -313,6 +313,27 @@ describe('F-P1b: PATCH /api/v2/sessions/:id — право на целевой �
     expect(stored?.projectId).toBe(targetProjectId);
   });
 
+  // PROP-154 (Ф4): архивный проект — замороженное дерево, его сессии гасятся
+  // каскадом. Перенос **в** него создал бы активную сессию в замороженном
+  // проекте (проверка идёт по цели; перенос из архивного в активный разрешён).
+  it('перенос в архивный проект → 409 PROJECT_ARCHIVED, сессия осталась в прежнем', async () => {
+    const sessionId = await seedSessionIn('bob', bobProjectId);
+    const archivedProjectId = await seedProject(world, 'Bob archive', 'bob');
+    const project = await projectStore.load(archivedProjectId);
+    expect(project).not.toBeNull();
+    project!.archivedAt = new Date().toISOString();
+    await projectStore.save(project!);
+
+    const res = await patchSession(world, { userId: 'bob', elevated: false }, sessionId, {
+      projectId: archivedProjectId,
+    });
+
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as ErrorBody).error.code).toBe('PROJECT_ARCHIVED');
+    const stored = await world.sessionManager.getSessionMeta(sessionId);
+    expect(stored?.projectId).toBe(bobProjectId);
+  });
+
   it('«эхо» текущего projectId проверку не запускает → 200', async () => {
     const canEditProject = vi.fn().mockReturnValue(false);
     const noRightsWorld = createTestApp(tmpDir, projectStore, { canEditProject });

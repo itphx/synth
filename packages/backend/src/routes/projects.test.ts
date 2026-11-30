@@ -329,7 +329,12 @@ describe('Project API Routes', () => {
       expect(body.total_cache_read_tokens).toBe(10);
       // Счётчик сообщений проекта удалён (список сессий всегда лёгкий).
       expect('total_messages' in body).toBe(false);
-      expect(sessionManager.listSessions).toHaveBeenCalledWith({ projectId: project.id });
+      // Архивные сессии тоже входят в счётчики (архив ≠ удаление) — иначе
+      // статистика архивного проекта показывала нули при живых сессиях.
+      expect(sessionManager.listSessions).toHaveBeenCalledWith(
+        { projectId: project.id },
+        { includeArchived: true },
+      );
     });
   });
 });

@@ -8,9 +8,12 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import type { Schedule, Session } from '@itphx/synth-shared';
+import type { TimerRepository } from '../storage/ports/timer-repository.js';
+import type { ScheduleRepository } from '../storage/ports/schedule-repository.js';
 import {
   createArchiveLookups,
   createProjectArchiveLookups,
+  disableProjectBindings,
   projectArchiveBlockers,
   sessionArchiveBlockers,
 } from './archive-preflight.js';
@@ -81,10 +84,62 @@ describe('createArchiveLookups (PROP-154 Ф1)', () => {
     const blockers = await projectArchiveBlockers('p1', lookups);
 
     // Две активные сессии × 1 активный таймер = один блокер класса с count 2
-    // (архивная сессия не считается — она уже вне оборота).
+    // (архивная сессия не считается — её гасит не этот каскад; обоснование —
+    // в `projectArchiveBlockers`).
     expect(blockers).toEqual([
       { kind: 'timer', count: 2, reason: expect.any(String) },
     ]);
     expect(listSessions).toHaveBeenCalledWith({ projectId: 'p1' });
+  });
+});
+
+/**
+ * `disableProjectBindings` — набор сессий проекта для распознавания привязок.
+ *
+ * Дефект (тот же класс, что у сборки каналов событий): список брался без
+ * `includeArchived`, поэтому расписание с target на **архивную** сессию проекта
+ * не опознавалось как привязка проекта и оставалось включённым после архивации —
+ * оно продолжало срабатывать в read-only сессию (инвариант 37).
+ */
+describe('disableProjectBindings включает архивные сессии проекта', () => {
+  it('гасит расписание с target на архивную сессию и таймеры проекта', async () => {
+    const active = { id: 's1' } as Session;
+    const archived = { id: 's-archived', archivedAt: '2026-01-01T00:00:00.000Z' } as Session;
+    const schedules: Schedule[] = [
+      // Цель — активная сессия проекта.
+      { id: 'sch-active', projectId: 'p1', enabled: true, target: { sessionId: active.id } } as Schedule,
+      // Цель — **архивная** сессия проекта (сессия погашена раньше, расписание
+      // осталось включённым) — именно этот случай терялся без includeArchived.
+      { id: 'sch-archived', projectId: 'p1', enabled: true, target: { sessionId: archived.id } } as Schedule,
+      // Чужой проект — не трогаем.
+      { id: 'sch-foreign', projectId: 'p2', enabled: true, target: { sessionId: 'x' } } as Schedule,
+    ];
+    const listSessions = vi.fn(async () => [active, archived]);
+    const listSchedules = vi.fn(async () => schedules);
+    const lookups = createProjectArchiveLookups({
+      ...makeDeps({ listSessions, listSchedules }).deps,
+      listSessions,
+      listSchedules,
+    });
+
+    const timers = {
+      list: vi.fn(async () => [{ id: 'tmr-1' }]),
+      update: vi.fn(async () => true),
+    } as unknown as TimerRepository;
+    const scheduleRepo = {
+      update: vi.fn(async () => true),
+    } as unknown as ScheduleRepository;
+
+    const result = await disableProjectBindings('p1', lookups, {
+      timers,
+      schedules: scheduleRepo,
+    });
+
+    // Сессии запрошены вместе с архивными — иначе `sch-archived` не опознаётся.
+    expect(listSessions).toHaveBeenCalledWith({ projectId: 'p1' }, { includeArchived: true });
+    expect(result).toEqual({ timers: 1, schedules: 2 });
+    expect(scheduleRepo.update).toHaveBeenCalledTimes(2);
+    expect(scheduleRepo.update).toHaveBeenCalledWith('sch-archived', { enabled: false });
+    expect(scheduleRepo.update).not.toHaveBeenCalledWith('sch-foreign', { enabled: false });
   });
 });

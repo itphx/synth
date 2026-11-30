@@ -99,6 +99,81 @@ describePg('PostgreSQL-драйвер: smoke (подключение, мигра
     expect(everyoneRole?.is_nullable).toBe('YES');
   });
 
+  it('PROP-154: миграция 051 добавляет маркер каскадного архива в sessions', async () => {
+    await runMigrations(conn, { schema });
+    const rows = await conn.query<{ column_name: string; data_type: string; is_nullable: string; column_default: string | null }>(
+      'SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2',
+      [schema, 'sessions'],
+    );
+    const marker = rows.find((r) => r.column_name === 'archived_by_project');
+    expect(marker).toBeDefined();
+    expect(marker?.data_type).toBe('boolean');
+    // NOT NULL DEFAULT false: legacy-строки читаются как «не каскадная»
+    // (паритет с файловым backend, где поля просто нет → `undefined`).
+    expect(marker?.is_nullable).toBe('NO');
+    expect(marker?.column_default).toBe('false');
+  });
+
+  it('PROP-154: маркер каскада пишется и читается через порт сессий', async () => {
+    const ctx = await createPostgresStorage({ dataDir: DATA_DIR, connectionString: DSN, schema });
+    try {
+      const sessionId = `s-${randomUUID()}`;
+      const now = new Date().toISOString();
+      await ctx.sessions.save({
+        id: sessionId,
+        title: 'каскад',
+        sessionOrigin: 'user',
+        messages: [],
+        pendingMessages: [],
+        status: {},
+        settings: {},
+        checkpoints: [],
+        stickyNotes: [],
+        references: [],
+        summarizationPending: false,
+        canSummarize: false,
+        createdAt: now,
+        updatedAt: now,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        inputCost: 0,
+        outputCost: 0,
+        cacheReadCost: 0,
+        cacheWriteCost: 0,
+      } as never);
+
+      // «Не каскадная» — это `undefined`, а не `false` (паритет backend'ов).
+      expect((await ctx.sessions.load(sessionId))?.archivedByProject).toBeUndefined();
+
+      await ctx.sessions.mutateMeta(sessionId, (meta) => {
+        meta.archivedAt = now;
+        meta.archivedByProject = true;
+      }, { touchUpdatedAt: false });
+
+      const archived = await ctx.sessions.load(sessionId);
+      expect(archived?.archivedByProject).toBe(true);
+      expect(archived?.archivedAt).toBeTruthy();
+      // `touchUpdatedAt: false` — служебная метка не двигает время сессии.
+      expect(archived?.updatedAt).toBe(now);
+
+      await ctx.sessions.mutateMeta(sessionId, (meta) => {
+        meta.archivedAt = undefined;
+        meta.archivedByProject = undefined;
+      }, { touchUpdatedAt: false });
+
+      const restored = await ctx.sessions.load(sessionId);
+      expect(restored?.archivedAt).toBeUndefined();
+      expect(restored?.archivedByProject).toBeUndefined();
+    } finally {
+      // Схему удаляет `afterEach` (единая точка изоляции).
+      await ctx.close?.();
+    }
+  });
+
   it('fail-closed: версия схемы в БД новее ожидаемой', async () => {
     await runMigrations(conn, { schema });
     await conn.query('INSERT INTO synth_schema_migrations (version, id) VALUES ($1, $2)', [

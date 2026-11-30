@@ -125,12 +125,9 @@ function project(id: string, mainSessionCount: number): ProjectData {
 /** Все основные сессии проекта по порядку — из них собираются страницы. */
 const allSessions = Array.from({ length: MAIN_TOTAL }, (_, i) => session(`s${i + 1}`))
 
-/** Ответ `GET /sessions` по параметрам запроса (активные и архив — разные списки). */
+/** Ответ `GET /sessions` по параметрам запроса (страницы одного списка с архивными). */
 function mockPagedSessions() {
   vi.mocked(synthApi.getSessionsPage).mockImplementation(async (params) => {
-    if (params?.include_archived === true) {
-      return { sessions: [], total: 0, offset: 0, limit: PAGE_SIZE, next_offset: null }
-    }
     const offset = params?.offset ?? 0
     const page = allSessions.slice(offset, offset + PAGE_SIZE)
     const nextOffset = offset + PAGE_SIZE < allSessions.length ? offset + PAGE_SIZE : null
@@ -246,16 +243,34 @@ describe('ProjectsTab — «Показать все» и серверный сч
     const container = await renderTree()
 
     // Остаток считается по серверному счёту: 21 − 5 = 16 (а не «93» из репорта).
-    expect(button(container, 'Show 16 more')).toBeTruthy()
+    expect(button(container, '16 more')).toBeTruthy()
 
-    await click(button(container, `Show all (${MAIN_TOTAL})`))
+    await click(button(container, `all ${MAIN_TOTAL}`))
 
     // Все страницы догружены (21 сессия = 3 запроса страниц), показаны все.
     expect(useSessionsStore.getState().nextOffset).toBeNull()
     expect(useSessionsStore.getState().sessions).toHaveLength(MAIN_TOTAL)
     expect(sessionRows(container)).toHaveLength(MAIN_TOTAL)
     // Всё показано — остаётся только «Свернуть».
-    expect(button(container, 'Show 16 more')).toBeUndefined()
+    expect(button(container, '16 more')).toBeUndefined()
     expect(button(container, 'Show fewer')).toBeTruthy()
+  })
+
+  it('бейдж группы = активные + архивные основные сессии проекта', async () => {
+    vi.mocked(synthApi.getProjectsPage).mockResolvedValue({
+      projects: [project(PROJECT_ID, MAIN_TOTAL), { ...project('p2', 4), archived_session_count: 2 }],
+      total: 2,
+      offset: 0,
+      limit: 100,
+      next_offset: null,
+    })
+    mockPagedSessions()
+
+    const container = await renderTree()
+
+    // Группа p1 без архивного счётчика — прежний серверный счёт.
+    expect(container.querySelector('[data-tree-node="group:p1"]')!.textContent).toContain(String(MAIN_TOTAL))
+    // Группа p2: 4 активных + 2 архивных — бейдж совпадает с числом строк группы.
+    expect(container.querySelector('[data-tree-node="group:p2"]')!.textContent).toContain('6')
   })
 })

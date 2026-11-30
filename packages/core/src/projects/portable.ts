@@ -933,6 +933,9 @@ async function _importProject(opts: ImportProjectOptions): Promise<ImportProject
     session.canSummarize = false;
     session.expiresAt = undefined;
     session.archivedAt = undefined;
+    // PROP-154 (Ф4): маркер каскадного архива живёт только вместе с `archivedAt`
+    // (импорт всегда активный), а без него был бы мусором в документе.
+    session.archivedByProject = undefined;
     session.userId = ownerId;
     session.ownerId = ownerId;
 

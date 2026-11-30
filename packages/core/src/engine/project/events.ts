@@ -12,7 +12,7 @@ import type { EventBus } from '../../events/bus.js';
 import type { SessionManager } from '../../sessions/manager.js';
 
 /** Что изменилось в проекте (для `project.updated`). */
-export type ProjectUpdateKind = 'log' | 'invariants';
+export type ProjectUpdateKind = 'log' | 'invariants' | 'updated';
 
 /** Зависимости публикации (не заданы — событие не публикуется). */
 export interface ProjectEventDeps {
@@ -34,7 +34,12 @@ export async function publishProjectUpdated(
   const { eventBus, sessionManager } = deps;
   if (!eventBus || !sessionManager || !projectId) return;
   try {
-    const sessions = await sessionManager.listSessions({ projectId });
+    // `includeArchived: true` — событие идёт в канал **каждой** сессии проекта,
+    // включая архивные: архивный проект читаем (инвариант 37), а журнал/инварианты
+    // меняются и у него, поэтому подписчики архивной сессии должны узнать об
+    // изменении так же, как активной (инвариант 27). Без флага менеджер скрывал
+    // архивные сессии из списка по умолчанию, и канал молчал.
+    const sessions = await sessionManager.listSessions({ projectId }, { includeArchived: true });
     for (const session of sessions) {
       eventBus.publish(session.id, 'project.updated', { project_id: projectId, kind });
     }

@@ -150,6 +150,57 @@ describe('TreeNode — ActionButton с menuItems: попап не «убегае
   })
 })
 
+/**
+ * Регресс владельца (мобильное выравнивание): у всегда-видимой кнопки класса
+ * видимости нет, и без базового `inline-flex` `<button>` оставался
+ * `inline-block` — `items-center`/`justify-center` не работали, иконка не
+ * центрировалась (было видно в секции «Избранное» на телефоне).
+ */
+describe('TreeNode — раскладка кнопок действий', () => {
+  it('alwaysVisible: кнопка получает базовый inline-flex и центрирует иконку', async () => {
+    const container = await renderNode([
+      { id: 'pinned', icon: 'pushpin', title: 'Pinned', alwaysVisible: true, onClick: () => {} },
+    ])
+
+    const button = container.querySelector('button[title="Pinned"]') as HTMLButtonElement
+    expect(button).not.toBeNull()
+    // Всегда видима: ни `hidden`, ни меню-режима.
+    expect(button.classList.contains('hidden')).toBe(false)
+    expect(button.classList.contains('inline-flex')).toBe(true)
+    expect(button.classList.contains('items-center')).toBe(true)
+    expect(button.classList.contains('justify-center')).toBe(true)
+  })
+
+  it('hover-действие остаётся скрытым до наведения (hidden перекрывает базовый inline-flex)', async () => {
+    const container = await renderNode([
+      { id: 'hover', icon: 'star', title: 'Hover action', onClick: () => {} },
+    ])
+
+    const button = container.querySelector('button[title="Hover action"]') as HTMLButtonElement
+    expect(button.classList.contains('hidden')).toBe(true)
+    expect(button.classList.contains('group-hover:inline-flex')).toBe(true)
+  })
+
+  it('className действия (цвет звезды/галочки) навешивается на иконку, не на кнопку', async () => {
+    const container = await renderNode([
+      {
+        id: 'favorite',
+        icon: 'star-fill',
+        title: 'Favorites',
+        className: 'text-status-attention',
+        alwaysVisible: true,
+        onClick: () => {},
+      },
+    ])
+
+    const button = container.querySelector('button[title="Favorites"]') as HTMLButtonElement
+    const icon = button.querySelector('svg')!
+    expect(icon.classList.contains('text-status-attention')).toBe(true)
+    // Кнопка остаётся со своими токенами варианта (цвет действия — не её дело).
+    expect(button.classList.contains('text-status-attention')).toBe(false)
+  })
+})
+
 describe('TreeNode — индикатор статуса', () => {
   it('точки статуса нет, когда статус не задан', async () => {
     const container = await renderStatusNode({})

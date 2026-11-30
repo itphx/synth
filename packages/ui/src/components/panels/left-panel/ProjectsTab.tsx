@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useMemo, useEffect } from 'react'
+import type { ReactNode } from 'react'
 import { useUIStore, OTHER_PROJECTS_COLLAPSE_KEY } from '@/stores/useUIStore'
 import { cn } from '@/lib/utils'
 import { useProjectsStore } from '@/stores/projectsStore'
@@ -8,6 +9,7 @@ import { useChatStore } from '@/stores/chatStore'
 import { usePermissionStore } from '@/stores/permissionStore'
 import { useQuestionStore } from '@/stores/questionStore'
 import { useNotificationStore } from '@/stores/notificationStore'
+import { useNotification } from '@/hooks/useNotification'
 import { useHybridStore, selectIsOffline } from '@/stores/hybridStore'
 import { useProcessesStore } from '@/stores/processesStore'
 import { useTerminalsStore } from '@/stores/terminalsStore'
@@ -37,7 +39,6 @@ import { ForkProjectDialog } from '@/components/projects/ForkProjectDialog'
 import { useAutoScroll } from './useAutoScroll'
 import type { ConfirmAction } from './types'
 import { GroupNode } from './GroupNode'
-import { SessionTreeItem } from './SessionTreeItem'
 import { compareTreeItems } from '@/lib/sessionTreeSort'
 import { useUserSettingsStore } from '@/stores/userSettingsStore'
 
@@ -45,11 +46,25 @@ import { useUserSettingsStore } from '@/stores/userSettingsStore'
  * PROP-154 (Ф1): запись архивная?
  *
  * Метка `archived_at` — серверный факт: `null`/отсутствие — сущность активна.
- * Дерево раскладывает записи по секциям по этому признаку (активные — в дерево,
- * архивные — в секцию «Архив»), потому что список с `include_archived` содержит оба вида.
+ * Архивная сессия остаётся в группе своего проекта (с бейджем «архив»), а
+ * архивный проект живёт в секции «Архив» — но дерево проверяет признак само,
+ * второй разбор архива (отдельный список с сервера) больше не нужен.
  */
 function isArchived<T extends { archived_at?: string | null }>(item: T): boolean {
   return typeof item.archived_at === 'string' && item.archived_at !== ''
+}
+
+/**
+ * Итог сессий проекта для бейджа группы: активные + архивные основные.
+ *
+ * Архивные сессии живут теми же строками внутри группы, поэтому бейдж без
+ * архивного счётчика расходился бы с числом видимых строк. Счёт — серверный
+ * (`GET /projects`); старого сервера без поля — `undefined` (фолбэк группы на
+ * загруженный список).
+ */
+function projectSessionTotal(project: ProjectData): number | undefined {
+  if (typeof project.main_session_count !== 'number') return undefined
+  return project.main_session_count + (project.archived_session_count ?? 0)
 }
 
 // ---- Projects tab ----
@@ -153,6 +168,7 @@ function SessionActivityBadge({ activity }: { activity?: SessionActivityCounts }
 
 export function ProjectsTab() {
   const { t } = useI18n()
+  const { notify } = useNotification()
   const projects = useProjectsStore(s => s.projects)
   const loadProjects = useProjectsStore(s => s.loadProjects)
   const loadMoreProjects = useProjectsStore(s => s.loadMoreProjects)
@@ -187,10 +203,8 @@ export function ProjectsTab() {
   const treeSortMode = useUserSettingsStore(s => s.treeSortMode)
   const togglePinnedSession = useUserSettingsStore(s => s.togglePinnedSession)
   const toggleFavoriteProject = useUserSettingsStore(s => s.toggleFavoriteProject)
-  // PROP-154 (Ф1): архив сессий (GET /sessions?include_archived=true) и мутации
-  // архива/«завершена» — read-only действия в контекстном меню дерева.
-  const archivedSessions = useSessionsStore(s => s.archivedSessions)
-  const loadArchivedSessions = useSessionsStore(s => s.loadArchivedSessions)
+  // PROP-154 (Ф1): мутации архива — read-only действия в контекстном меню
+  // дерева; архивный состав приходит тем же списком сессий (`include_archived`).
   const archiveSession = useSessionsStore(s => s.archiveSession)
   const unarchiveSession = useSessionsStore(s => s.unarchiveSession)
   // Per-user настройки («Избранное»/режим сортировки): грузим при маунте панели
@@ -240,6 +254,14 @@ export function ProjectsTab() {
   // PROP-154 (Ф2): «Избранное» развёрнуто по умолчанию, «Архив» — свёрнут.
   const [favoritesCollapsed, setFavoritesCollapsed] = useState(false)
   const [archiveCollapsed, setArchiveCollapsed] = useState(true)
+  /**
+   * Свёрнутость группы проекта внутри секции — ключ `${section}:${project.id}`.
+   *
+   * Своё состояние, а не `collapsedProjects` UI-стора: свёрнутость группы в
+   * дереве и в секции — разные вещи (один и тот же проект виден в двух местах).
+   * По умолчанию «Избранное» раскрыто, «Архив» свёрнут (решение владельца).
+   */
+  const [sectionCollapsed, setSectionCollapsed] = useState<Record<string, boolean>>({})
 
   // Switch to Projects tab when forward mode activates
   useEffect(() => {
@@ -251,19 +273,13 @@ export function ProjectsTab() {
   useEffect(() => { loadProjects(); loadSessions() }, [loadProjects, loadSessions])
 
   /**
-   * PROP-154: «Архив» и «Избранное» грузятся при маунте панели, а не только
-   * по раскрытию секции.
-   *
-   * Архив — отдельный список с сервера (`GET /sessions?include_archived=true`),
-   * поэтому секция была недостижима при пустом сторе (секция рисуется по
-   * непустому списку — а он грузился лишь в `onToggle` уже нарисованной
-   * секции). Per-user настройки — тем же маунтом: булавки/звёзды и режим
-   * сортировки нужны первому же рендеру дерева.
+   * PROP-154: per-user настройки (булавки/звёзды и режим сортировки) грузятся
+   * при маунте панели — они нужны первому же рендеру дерева. Отдельного списка
+   * архива больше нет: архивные сессии приходят вместе с активными.
    */
   useEffect(() => {
-    void loadArchivedSessions()
     void loadUserSettings()
-  }, [loadArchivedSessions, loadUserSettings])
+  }, [loadUserSettings])
 
   /**
    * Фоновая активность: активные прогоны, живые терминалы и активные
@@ -345,18 +361,24 @@ export function ProjectsTab() {
 
   const sessionsByProject = useMemo(() => {
     const map: Record<string, SessionData[]> = {}
-    // PROP-154 (Ф2): единый компаратор для всех списков дерева (Избранное /
-    // активные / архив). Режим — treeSortMode из userSettingsStore; в режиме
-    // `added` закреплённые сессии (pinnedSessions) идут в порядке списка
-    // «Избранного», остальные — по updated_at DESC.
-    const sortFn = (a: SessionData, b: SessionData) => compareTreeItems(treeSortMode, a, b, pinnedSessions)
+    // Закреплённые сессии (`pinnedSessions`) — выше всех остальных и в порядке
+    // списка «Избранного»: закрепление руками задаёт приоритет, который режим
+    // сортировки не отменяет. Остальные — общий компаратор `compareTreeItems`
+    // (режим — `treeSortMode` из userSettingsStore). Архивные сессии — в общей
+    // сортировке: отдельного блока и «в конец» нет — они просто строки группы.
+    const pinnedIndex = (id: string) => {
+      const idx = pinnedSessions.indexOf(id)
+      return idx === -1 ? Number.MAX_SAFE_INTEGER : idx
+    }
+    const sortFn = (a: SessionData, b: SessionData) => {
+      const aPin = pinnedIndex(a.id)
+      const bPin = pinnedIndex(b.id)
+      if (aPin !== bPin) return aPin - bPin
+      return compareTreeItems(treeSortMode, a, b)
+    }
     const seen = new Set<string>()
     map['__none__'] = []
     for (const s of sessions) {
-      // Архивная сессия живёт в своей секции («Архив»), а не в дереве проектов:
-      // после `archiveSession` запись остаётся в сторе с меткой `archived_at` —
-      // без фильтра она показывалась бы дважды.
-      if (isArchived(s)) continue
       if (seen.has(s.id)) continue
       seen.add(s.id)
       const pid = s.project_id || '__none__'
@@ -370,7 +392,6 @@ export function ProjectsTab() {
   const childrenByParentId = useMemo(() => {
     const map: Record<string, SessionData[]> = {}
     for (const s of sessions) {
-      if (isArchived(s)) continue
       if (s.parent_id && s.session_origin === 'subagent') {
         if (!map[s.parent_id]) map[s.parent_id] = []
         map[s.parent_id].push(s)
@@ -540,8 +561,45 @@ export function ProjectsTab() {
     setRenameValue('')
   }
 
-  const renderSessionNode = (session: SessionData, depth: number, hasChildren: boolean, isExpanded: boolean, onToggle: () => void, archived = false, pinAlwaysVisible = false): TreeNodeBase => {
+  /**
+   * Отметка «сессия завершена» (PROP-154 Ф3).
+   *
+   * Завершить можно только сессию с закрытым ToDo-списком: на неполный список
+   * сервер отвечает `409 SESSION_NOT_COMPLETABLE`, и это не «ошибка сети» —
+   * правило объясняется человеку отдельным тостом.
+   */
+  const toggleCompleted = async (session: SessionData, completed: boolean) => {
+    const result = await useSessionsStore.getState().completeSession(session.id, completed)
+    if (result.ok) return
+    notify({
+      text: result.code === 'SESSION_NOT_COMPLETABLE'
+        ? t('leftPanel.completeSessionBlocked')
+        : t('leftPanel.completeSessionFailed', { error: result.error ?? '' }),
+      type: 'error',
+      category: 'error',
+    })
+  }
+
+  /**
+   * PROP-154: id архивных проектов — вход для строк сессий.
+   *
+   * Нужен, чтобы отличить «архивную сессию живого проекта» (разархивировать
+   * можно) от сессии архивного проекта (только вместе с проектом). Набор — из
+   * того же списка `projects`: отдельного запроса и второй копии данных нет.
+   * Сессия без проекта (`project_id: null`) в набор не попадает никогда — у неё
+   * поведение прежнее.
+   */
+  const archivedProjectIds = useMemo(
+    () => new Set(projects.filter(isArchived).map((p) => p.id)),
+    [projects],
+  )
+
+  const renderSessionNode = (session: SessionData, depth: number, hasChildren: boolean, isExpanded: boolean, onToggle: () => void): TreeNodeBase => {
     const isSubagent = session.session_origin === 'subagent'
+    // Архивность и отметка «завершена» — по самой сессии, а не по секции:
+    // одна и та же строка рендерится и в дереве, и в группе секции.
+    const archived = isArchived(session)
+    const completed = typeof session.completed_at === 'string' && session.completed_at !== ''
     const badge = getSessionBadge(session)
     const isForwardSource = forwardMode.active && session.id === forwardMode.sourceSessionId
     const isForwardTarget = forwardMode.active && !isForwardSource
@@ -551,20 +609,53 @@ export function ProjectsTab() {
     const isActive = activeCenterTabId === `chat-${session.id}`
     // PROP-154 (Ф2): булавка «Избранное» в строке — toggle через стор сразу,
     // без подтверждения (оптимистично + PUT на сервер, refetch при ошибке).
+    // Видна всегда — только у закреплённой: у остальных иконка появляется по
+    // hover (или по тапу на мобиле).
     const pinned = pinnedSessions.includes(session.id)
     const pinAction: TreeAction = {
       id: 'toggle-pinned',
       icon: 'pushpin',
       title: t('leftPanel.favorites'),
       className: pinned ? 'text-primary' : undefined,
-      alwaysVisible: pinAlwaysVisible,
+      alwaysVisible: pinned,
       onClick: () => void togglePinnedSession(session.id),
+    }
+    // PROP-154 (Ф3): отметка «сессия завершена» — по hover, как остальные
+    // действия строки. Исключение — уже завершённая сессия: галочка видна всегда
+    // (как булавка «Избранного»), иначе состояние «завершена» читалось бы только
+    // по наведению мыши, а на телефоне — никак. Снятие отметки возвращает
+    // hover-поведение.
+    const completedAction: TreeAction = {
+      id: 'toggle-completed',
+      icon: 'check',
+      title: completed ? t('leftPanel.uncompleteSession') : t('leftPanel.completeSession'),
+      className: completed ? 'text-status-success' : undefined,
+      alwaysVisible: completed,
+      onClick: () => void toggleCompleted(session, !completed),
     }
     // PROP-154 (Ф1): у архивной строки контекстное меню — только «Разархивировать»
     // (других мутаций у архивной сессии нет). Права режет сервер — пункт всегда.
+    //
+    // Исключение — сессия **архивного** проекта: разархивация доступна только на
+    // уровне проекта. Вернуть сессию в работу, пока сам проект заморожен, нельзя —
+    // получилась бы «активная сессия в замороженном проекте» (сервер отвечает
+    // `409 PROJECT_ARCHIVED`). Поэтому вместо действия — неактивная подсказка:
+    // человек видит, почему пункта нет, а не «пропавшую» кнопку.
+    const projectArchived = archived && !!session.project_id && archivedProjectIds.has(session.project_id)
     const archiveItems: ContextMenuEntry[] = archived
-      ? [{ label: t('leftPanel.unarchive'), icon: 'inbox', onClick: () => void unarchiveSession(session.id) }]
-      : [{ label: t('leftPanel.archiveSession'), icon: 'inbox', onClick: () => void archiveSession(session.id) }]
+      ? (projectArchived
+        ? [{ label: t('leftPanel.projectArchived'), icon: 'inbox', disabled: true, onClick: () => {} }]
+        : [{ label: t('leftPanel.unarchive'), icon: 'inbox', onClick: () => void unarchiveSession(session.id) }])
+      : [
+        { label: t('leftPanel.archiveSession'), icon: 'inbox', onClick: () => void archiveSession(session.id) },
+        // Рядом с архивацией — отметка завершения; подпись — по фактическому
+        // состоянию, чтобы пункт не обещал одно и то же дважды.
+        {
+          label: completed ? t('leftPanel.uncompleteSession') : t('leftPanel.completeSession'),
+          icon: 'check',
+          onClick: () => void toggleCompleted(session, !completed),
+        },
+      ]
     return {
       id: `session:${session.id}`,
       label: session.name || session.id,
@@ -615,7 +706,7 @@ export function ProjectsTab() {
         isOfflineRemote && 'opacity-60',
       ),
       title: isOfflineRemote ? t('hybrid.unavailableNode') : undefined,
-      actions: archived ? [] : [pinAction],
+      actions: archived ? [] : [pinAction, completedAction],
       contextItems: archived ? archiveItems : [
         { label: t('leftPanel.rename'), icon: 'pencil-ai', onClick: () => { setRenamingId(session.id); setRenameValue(session.name || session.id) } },
         // Перегенерация авто-названия: сервер генерирует заголовок по диалогу
@@ -682,11 +773,9 @@ export function ProjectsTab() {
   }
 
   // Список проектов и список сессий пагинированы (ADR-089): дерево показывает
-  // первые страницы обоих списков и кнопки «Показать ещё».
-  // PROP-154 (Ф1): архивные сессии приходят отдельным списком — панель не
-  // должна считаться пустой, если активных нет, а архив есть (иначе секция
-  // «Архив» недостижима).
-  const hasItems = projects.length > 0 || sessions.length > 0 || archivedSessions.length > 0
+  // первые страницы обоих списков и кнопки «Показать ещё». Архивные записи
+  // приходят теми же списками (`include_archived`) — отдельных источников нет.
+  const hasItems = projects.length > 0 || sessions.length > 0
 
   // Сервер доступен (гибрид включён и не offline) — доступно создание на сервере.
   const hybridOnline = hybridEnabled && !isOffline
@@ -758,15 +847,16 @@ export function ProjectsTab() {
   // PROP-154 (Ф1/Ф2): строка проекта — контекстное меню (у активного
   // «Архивировать», у архивного только «Разархивировать»; права режет сервер —
   // пункт показываем всегда) + звезда «Избранное» (toggle через стор сразу,
-  // без подтверждения; в «Избранном» звезда всегда видна, в дереве — по hover).
-  const projectRowItems = (project: ProjectData, archived: boolean, starAlwaysVisible = false): { contextItems: ContextMenuEntry[]; actions: TreeAction[] } => {
+  // без подтверждения; у избранного звезда видна всегда, у остальных — по hover).
+  const projectRowItems = (project: ProjectData, archived: boolean): { contextItems: ContextMenuEntry[]; actions: TreeAction[] } => {
     const favorited = favoriteProjects.includes(project.id)
     const starAction: TreeAction = {
       id: 'toggle-favorite',
       icon: favorited ? 'star-fill' : 'star',
       title: t('leftPanel.favorites'),
-      className: favorited ? 'text-primary' : undefined,
-      alwaysVisible: starAlwaysVisible,
+      // Жёлтый — токен `--status-attention` (текстовый), не палитра Tailwind.
+      className: favorited ? 'text-status-attention' : undefined,
+      alwaysVisible: favorited,
       onClick: () => void toggleFavoriteProject(project.id),
     }
     if (archived) {
@@ -807,63 +897,112 @@ export function ProjectsTab() {
     return { contextItems, actions: [starAction] }
   }
 
-  // PROP-154 (Ф2): строки «Избранного» и «Архива» — плоские (без вложенности
-  // саб-агентов и без «+»/DnD): у архивных сессий других мутаций нет, у строк
-  // «Избранного» — звезда/булавка (всегда видна) + меню активного элемента.
+  // Секции «Избранное»/«Архив» — только проекты (решение владельца): сессии
+  // живут внутри групп своих проектов, отдельных плоских списков сессий в
+  // секциях нет. Поэтому секция рисует те же группы (`GroupNode`), что и дерево.
   const favoritesProjects = useMemo(
     () => projects
       .filter((p) => favoriteProjects.includes(p.id) && !isArchived(p))
       .sort((a, b) => compareTreeItems(treeSortMode, a, b, favoriteProjects)),
     [projects, favoriteProjects, treeSortMode],
   )
-  const favoritesSessions = useMemo(
-    () => sessions
-      .filter((s) => pinnedSessions.includes(s.id) && !isArchived(s))
-      .sort((a, b) => compareTreeItems(treeSortMode, a, b, pinnedSessions)),
-    [sessions, pinnedSessions, treeSortMode],
-  )
   const archivedProjects = useMemo(
     () => projects.filter(isArchived).sort((a, b) => compareTreeItems(treeSortMode, a, b)),
     [projects, treeSortMode],
   )
-  const archivedSessionsSorted = useMemo(
-    () => [...archivedSessions].sort((a, b) => compareTreeItems(treeSortMode, a, b)),
-    [archivedSessions, treeSortMode],
-  )
-  const sectionHeaderClass = 'px-2 pt-1 pb-0.5 text-[0.7rem] uppercase tracking-wide text-muted-foreground'
 
   /**
-   * Статическая секция дерева — «Избранное» и «Архив»: группа без своих сессий
-   * (строки рисуются снаружи, плоским списком), без «+» и DnD и без
-   * контекстного меню. Пропсы у обеих секций одинаковые, отличаются только
-   * id/подпись/иконка/свёрнутость — вынесено, чтобы дубль не расходился.
+   * Заголовок секции («Избранное»/«Архив») + её содержимое.
+   *
+   * Заголовок — обычная строка дерева со стрелкой, содержимое — группы проектов.
+   * Не `GroupNode`: у секции нет «своих» сессий, и его `TreeChildren` рисовал бы
+   * заглушку «нет сессий» прямо под заголовком. Счётчик секции — число
+   * проектов, а не сессий.
    */
-  const renderStaticGroup = (group: {
+  const renderSection = (section: {
     id: string
     label: string
     icon: IconName
+    iconColor?: string
     isCollapsed: boolean
     onToggle: () => void
+    count: number
+    children: ReactNode
   }) => (
-    <GroupNode
-      id={group.id}
-      label={group.label}
-      icon={group.icon}
-      isCollapsed={group.isCollapsed}
-      onToggle={group.onToggle}
-      sessions={[]}
-      renderSessionNode={renderSessionNode}
-      childrenByParentId={childrenByParentId}
-      expandedSessions={expandedSessions}
-      toggleSessionExpand={toggleSessionExpand}
-      projectId={null}
-      onCreateSession={() => {}}
-      projectActions={[]}
-      onDropSession={() => {}}
-      isTouch={isTouch}
-      t={t}
-    />
+    <>
+      <TreeNode
+        id={`group:${section.id}`}
+        label={section.label}
+        icon={section.icon}
+        iconColor={section.iconColor}
+        iconSize="md"
+        hasChildren
+        isExpanded={!section.isCollapsed}
+        onToggle={section.onToggle}
+        count={section.count}
+      />
+      {!section.isCollapsed && (
+        <TreeChildren totalCount={section.count}>{section.children}</TreeChildren>
+      )}
+    </>
   )
+
+  /**
+   * Строка проекта внутри секции — раскрываемая группа со своими сессиями.
+   *
+   * От группы дерева отличается тем, что не принимает перенос сессии
+   * (`droppable={false}`: у секции нет проекта, переносить в неё нечего) и
+   * своим состоянием свёрнутости (один и тот же проект виден и в дереве).
+   */
+  const renderSectionProject = (project: ProjectData, section: 'favorites' | 'archive') => {
+    const archived = section === 'archive'
+    const key = `${section}:${project.id}`
+    // «Избранное» — раскрыто, «Архив» — свёрнуто (решение владельца).
+    const isCollapsed = sectionCollapsed[key] ?? archived
+    const { contextItems, actions } = projectRowItems(project, archived)
+    return (
+      <GroupNode
+        key={key}
+        id={key}
+        label={project.name}
+        icon={resolveIconName(project.icon) ?? 'folder-3'}
+        iconColor={resolveIconColor(project.color)}
+        isCollapsed={isCollapsed}
+        onToggle={() => setSectionCollapsed((prev) => ({ ...prev, [key]: !isCollapsed }))}
+        sessions={sessionsByProject[project.id] || []}
+        mainCount={projectSessionTotal(project)}
+        onLoadMoreSessions={() => loadMoreSessions()}
+        onLoadAllSessions={loadAllSessions}
+        loadingAllSessions={loadingAllSessions}
+        renderSessionNode={renderSessionNode}
+        childrenByParentId={childrenByParentId}
+        expandedSessions={expandedSessions}
+        toggleSessionExpand={toggleSessionExpand}
+        projectId={project.id}
+        onCreateSession={() => {}}
+        projectActions={actions}
+        projectContextItems={contextItems}
+        droppable={false}
+        onDropSession={() => {}}
+        isActive={selectedProjectId === project.id}
+        onClick={() => handleProjectClick(project.id)}
+        origin={project.origin}
+        visibility={project.visibility}
+        offline={isOffline}
+        badge={archived ? (
+          <span
+            className="inline-flex items-center rounded border border-sidebar-border bg-surface-subtle px-1 text-[0.6rem] text-muted-foreground"
+            title={t('leftPanel.archive')}
+            data-testid="project-archive-badge"
+          >
+            {t('leftPanel.archiveBadge')}
+          </span>
+        ) : undefined}
+        isTouch={isTouch}
+        t={t}
+      />
+    )
+  }
 
   if (!hasItems) {
     return (
@@ -961,63 +1100,21 @@ export function ProjectsTab() {
         </Dialog>
       )}
 
-      {/* PROP-154 (Ф2): «Избранное» — ПЕРВЫЙ элемент дерева (выше «Без проекта»/проектов). */}
-      {(favoritesProjects.length > 0 || favoritesSessions.length > 0) && (
-        <>
-          {renderStaticGroup({
-            id: 'favorites',
-            label: t('leftPanel.favorites'),
-            icon: 'star',
-            isCollapsed: favoritesCollapsed,
-            onToggle: () => setFavoritesCollapsed(v => !v),
-          })}
-          {!favoritesCollapsed && (
-            <TreeChildren totalCount={favoritesProjects.length + favoritesSessions.length} emptyText={t('leftPanel.noSessions')}>
-              {favoritesProjects.length > 0 && (
-                <>
-                  <div className={sectionHeaderClass}>{t('leftPanel.favorites.projects')}</div>
-                  {favoritesProjects.map((project) => {
-                    const { contextItems, actions } = projectRowItems(project, false, true)
-                    return (
-                      <TreeNode
-                        key={project.id}
-                        id={`project:${project.id}`}
-                        label={project.name}
-                        icon={resolveIconName(project.icon) ?? 'folder-3'}
-                        iconColor={resolveIconColor(project.color)}
-                        depth={1}
-                        isActive={selectedProjectId === project.id}
-                        onClick={() => handleProjectClick(project.id)}
-                        contextItems={contextItems}
-                        actions={actions}
-                        draggable={false}
-                        className={isOffline && project.origin === 'remote' ? 'opacity-60' : undefined}
-                        title={isOffline && project.origin === 'remote' ? t('hybrid.unavailableNode') : undefined}
-                      />
-                    )
-                  })}
-                </>
-              )}
-              {favoritesSessions.length > 0 && (
-                <>
-                  <div className={sectionHeaderClass}>{t('leftPanel.favorites.sessions')}</div>
-                  {favoritesSessions.map((session) => (
-                    <SessionTreeItem
-                      key={session.id}
-                      session={session}
-                      depth={1}
-                      childrenByParentId={childrenByParentId}
-                      renderSessionNode={(s, d, h, e, o) => renderSessionNode(s, d, h, e, o, false, true)}
-                      expandedSessions={expandedSessions}
-                      onToggleExpand={toggleSessionExpand}
-                    />
-                  ))}
-                </>
-              )}
-            </TreeChildren>
-          )}
-        </>
-      )}
+      {/* PROP-154 (Ф2): «Избранное» — первый элемент дерева (выше «Без проекта»/проектов).
+        Секция — ТОЛЬКО избранные проекты: сессии живут в группах своих проектов
+        (закреплённые — первыми строками группы), отдельных списков сессий нет. */}
+      {favoritesProjects.length > 0 &&
+        renderSection({
+          id: 'favorites',
+          label: t('leftPanel.favorites'),
+          icon: 'star',
+          // Жёлтая звезда секции — токен темы, а не палитра Tailwind.
+          iconColor: 'var(--status-attention)',
+          isCollapsed: favoritesCollapsed,
+          onToggle: () => setFavoritesCollapsed(v => !v),
+          count: favoritesProjects.length,
+          children: favoritesProjects.map((project) => renderSectionProject(project, 'favorites')),
+        })}
 
       <GroupNode
         id="__none__"
@@ -1046,7 +1143,7 @@ export function ProjectsTab() {
       {sortedProjects.map((project) => {
         const isCollapsed = collapsedProjects.has(project.id)
         const sessionAction = makeSessionAction(project.id, project.origin)
-        const { contextItems: projectContextItems, actions: starAction } = projectRowItems(project, false, false)
+        const { contextItems: projectContextItems, actions: starAction } = projectRowItems(project, false)
         // В offline remote-проект недоступен — «+» скрываем, создание сессии не предлагаем.
         const projectActions = sessionAction ? [sessionAction, ...starAction] : starAction
         return (
@@ -1059,7 +1156,9 @@ export function ProjectsTab() {
             isCollapsed={isCollapsed}
             onToggle={() => toggleProjectCollapse(project.id)}
             sessions={sessionsByProject[project.id] || []}
-            mainCount={project.main_session_count}
+            // Счёт группы = активные + архивные основные: архивные сессии видны
+            // теми же строками группы, иначе бейдж расходился бы с ними.
+            mainCount={projectSessionTotal(project)}
             onLoadMoreSessions={() => loadMoreSessions()}
             onLoadAllSessions={loadAllSessions}
             loadingAllSessions={loadingAllSessions}
@@ -1127,66 +1226,20 @@ export function ProjectsTab() {
       )}
 
       {/* PROP-154 (Ф1): «Архив» — в самом низу дерева, свёрнут по умолчанию.
-        Подсекции «Проекты» (архив проектов) и «Сессии» (архив сессий): строки с
-        бейджем «архив», у архивных — контекстное меню только «Разархивировать»
-        (права режет сервер — пункт показываем всегда; у архивных сессий других
-        мутаций нет), у активных строк дерева выше — «Архивировать». */}
-      {(archivedProjects.length > 0 || archivedSessionsSorted.length > 0) && (
-        <>
-          {renderStaticGroup({
-            id: 'archive',
-            label: t('leftPanel.archive'),
-            icon: 'inbox',
-            isCollapsed: archiveCollapsed,
-            onToggle: () => setArchiveCollapsed(v => !v),
-          })}
-          {!archiveCollapsed && (
-            <>
-              <TreeChildren totalCount={archivedProjects.length} emptyText={t('leftPanel.noProjects')}>
-                {archivedProjects.length > 0 && (
-                  <>
-                    <div className={sectionHeaderClass}>{t('leftPanel.favorites.projects')}</div>
-                    {archivedProjects.map((project) => {
-                      const { contextItems } = projectRowItems(project, true, false)
-                      return (
-                        <TreeNode
-                          key={project.id}
-                          id={`project:${project.id}`}
-                          label={project.name}
-                          icon={resolveIconName(project.icon) ?? 'folder-3'}
-                          iconColor={resolveIconColor(project.color)}
-                          depth={1}
-                          badge={<span className="inline-flex items-center rounded border border-sidebar-border bg-surface-subtle px-1 text-[0.6rem] text-muted-foreground" title={t('leftPanel.archive')} data-testid="project-archive-badge">{t('leftPanel.archiveBadge')}</span>}
-                          contextItems={contextItems}
-                          draggable={false}
-                        />
-                      )
-                    })}
-                  </>
-                )}
-              </TreeChildren>
-              <TreeChildren totalCount={archivedSessionsSorted.length} emptyText={t('leftPanel.noSessions')}>
-                {archivedSessionsSorted.length > 0 && (
-                  <>
-                    <div className={sectionHeaderClass}>{t('leftPanel.favorites.sessions')}</div>
-                    {archivedSessionsSorted.map((session) => (
-                      <SessionTreeItem
-                        key={session.id}
-                        session={session}
-                        depth={1}
-                        childrenByParentId={childrenByParentId}
-                        renderSessionNode={(s: SessionData, d: number, h: boolean, e: boolean, o: () => void) => renderSessionNode(s, d, h, e, o, true)}
-                        expandedSessions={expandedSessions}
-                        onToggleExpand={toggleSessionExpand}
-                      />
-                    ))}
-                  </>
-                )}
-              </TreeChildren>
-            </>
-          )}
-        </>
-      )}
+        Только архивные проекты — раскрываемыми группами со своими сессиями:
+        у архивных строк контекстное меню только «Разархивировать» (права режет
+        сервер — пункт показываем всегда), а архивные сессии живого проекта
+        видны в его группе с бейджем «архив». */}
+      {archivedProjects.length > 0 &&
+        renderSection({
+          id: 'archive',
+          label: t('leftPanel.archive'),
+          icon: 'inbox',
+          isCollapsed: archiveCollapsed,
+          onToggle: () => setArchiveCollapsed(v => !v),
+          count: archivedProjects.length,
+          children: archivedProjects.map((project) => renderSectionProject(project, 'archive')),
+        })}
     </TreeContainer>
   )
 }

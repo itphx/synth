@@ -1,14 +1,17 @@
 /**
- * PROP-154: слияние частичных DTO сессии (`mergeSession`) и архив сессий.
+ * PROP-154: слияние частичных DTO сессии (`mergeSession`) и работа с архивом.
  *
  * Дефекты ревью, которые здесь закреплены тестами:
  * - правила «отсутствие поля не затирает серверную метку» были размазаны по
  *   четырём местам композицией трёх функций — теперь один шов `mergeSession`
  *   (`pending_approvals`, `status.viewed_turn_key`, `archived_at`, `completed_at`,
  *   `completed_by`);
- * - `loadArchivedSessions` поднимал общий `loading` (спиннер всего дерева) и
- *   не фильтровал ответ: с `include_archived=true` сервер отдаёт и активные,
- *   поэтому архивный список содержал всё подряд.
+ * - отдельного списка архива больше нет: секции «Избранное»/«Архив» — только
+ *   про проекты, а архивные сессии живут строками своих групп, поэтому дерево
+ *   запрашивает `include_archived` тем же списком;
+ * - `completeSession` возвращает исход, а не запись: `409
+ *   SESSION_NOT_COMPLETABLE` (незакрытый ToDo-список) — объяснимое правило,
+ *   и дерево показывает для него свой текст тоста.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import type { SessionData } from '@/lib/api/synthApi'
@@ -39,6 +42,7 @@ const mocks = vi.hoisted(() => ({
   getSessionsPage: vi.fn(),
   archiveSession: vi.fn(),
   unarchiveSession: vi.fn(),
+  completeSession: vi.fn(),
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
@@ -159,105 +163,103 @@ describe('mergeSession — частичный DTO не затирает серв
   })
 })
 
-describe('sessionsStore.loadArchivedSessions — архив сессий', () => {
+describe('sessionsStore.loadSessions — архивные сессии в том же списке', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     useSessionsStore.setState({
       sessions: [],
-      archivedSessions: [],
       loading: false,
-      archivedLoading: false,
       error: null,
+      nextOffset: null,
+      loadingMore: false,
     })
   })
 
-  it('запрашивает include_archived и оставляет только архивные', async () => {
+  it('первая страница запрашивается с include_archived (единый список, без второго запроса)', async () => {
     mocks.getSessionsPage.mockResolvedValue({
-      sessions: [
-        session('active-1'),
-        session('archived-1', { archived_at: '2026-02-01T00:00:00.000Z' }),
-        session('active-2'),
-        session('archived-2', { archived_at: '2026-03-01T00:00:00.000Z' }),
-      ],
-      total: 4,
+      sessions: [session('active-1'), session('archived-1', { archived_at: '2026-02-01T00:00:00.000Z' })],
+      total: 2,
       offset: 0,
       limit: 100,
       next_offset: null,
     })
 
-    await useSessionsStore.getState().loadArchivedSessions()
+    await useSessionsStore.getState().loadSessions()
 
-    expect(mocks.getSessionsPage).toHaveBeenCalledWith({ include_archived: true, limit: 100 })
-    expect(useSessionsStore.getState().archivedSessions.map((s) => s.id)).toEqual([
-      'archived-1',
-      'archived-2',
-    ])
+    expect(mocks.getSessionsPage).toHaveBeenCalledWith({ project_id: undefined, include_archived: true, limit: 100 })
+    // Архивная сессия не отфильтровывается: её раскладывает дерево (в группу проекта).
+    expect(useSessionsStore.getState().sessions.map((s) => s.id)).toEqual(['active-1', 'archived-1'])
+    expect(mocks.getSessionsPage).toHaveBeenCalledTimes(1)
   })
 
-  it('поднимает archivedLoading, а не общий loading', async () => {
-    const stateBefore: boolean[] = []
-    mocks.getSessionsPage.mockImplementation(async () => {
-      const s = useSessionsStore.getState()
-      stateBefore.push(s.loading, s.archivedLoading)
-      return { sessions: [], total: 0, offset: 0, limit: 100, next_offset: null }
+  it('догрузка страницы идёт с тем же флагом (курсор того же набора)', async () => {
+    useSessionsStore.setState({ sessions: [session('s1')], nextOffset: 1 })
+    mocks.getSessionsPage.mockResolvedValue({
+      sessions: [session('s2')],
+      total: 2,
+      offset: 1,
+      limit: 100,
+      next_offset: null,
     })
 
-    await useSessionsStore.getState().loadArchivedSessions()
+    await useSessionsStore.getState().loadMoreSessions()
 
-    // Во время загрузки: общий `loading` не тронут (дерево не мигает спиннером).
-    expect(stateBefore).toEqual([false, true])
-    expect(useSessionsStore.getState().archivedLoading).toBe(false)
-    expect(useSessionsStore.getState().loading).toBe(false)
-  })
-
-  it('ошибка — archivedLoading снят, error заполнен, список не затёрт', async () => {
-    useSessionsStore.setState({
-      archivedSessions: [session('keep', { archived_at: '2026-02-01T00:00:00.000Z' })],
+    expect(mocks.getSessionsPage).toHaveBeenCalledWith({
+      project_id: undefined,
+      include_archived: true,
+      limit: 100,
+      offset: 1,
     })
-    mocks.getSessionsPage.mockRejectedValue(new Error('сеть'))
+  })
+})
 
-    await useSessionsStore.getState().loadArchivedSessions()
-
-    const s = useSessionsStore.getState()
-    expect(s.archivedLoading).toBe(false)
-    expect(s.error).toBe('сеть')
-    expect(s.archivedSessions.map((x) => x.id)).toEqual(['keep'])
+describe('sessionsStore — архив и «завершена» меняют общий список', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useSessionsStore.setState({ sessions: [session('s1')], error: null })
   })
 
-  it('архивация сессии перечитывает список архива', async () => {
+  it('архивация применяет метку к записи в общем списке', async () => {
     mocks.archiveSession.mockResolvedValue(session('s1', { archived_at: '2026-02-01T00:00:00.000Z' }))
-    mocks.getSessionsPage.mockResolvedValue({
-      sessions: [session('s1', { archived_at: '2026-02-01T00:00:00.000Z' })],
-      total: 1,
-      offset: 0,
-      limit: 100,
-      next_offset: null,
-    })
-    useSessionsStore.setState({ sessions: [session('s1')] })
 
     await useSessionsStore.getState().archiveSession('s1')
 
     expect(mocks.archiveSession).toHaveBeenCalledWith('s1', { force: undefined })
-    expect(mocks.getSessionsPage).toHaveBeenCalledWith({ include_archived: true, limit: 100 })
-    expect(useSessionsStore.getState().archivedSessions.map((s) => s.id)).toEqual(['s1'])
+    expect(useSessionsStore.getState().sessions[0]?.archived_at).toBe('2026-02-01T00:00:00.000Z')
+    // Второго запроса списка нет: архивные приходят тем же списком.
+    expect(mocks.getSessionsPage).not.toHaveBeenCalled()
   })
 
-  it('разархивация убирает сессию из списка архива', async () => {
+  it('разархивация снимает метку', async () => {
+    useSessionsStore.setState({ sessions: [session('s1', { archived_at: '2026-02-01T00:00:00.000Z' })] })
     mocks.unarchiveSession.mockResolvedValue(session('s1', { archived_at: null }))
-    mocks.getSessionsPage.mockResolvedValue({
-      sessions: [session('s1', { archived_at: null })],
-      total: 1,
-      offset: 0,
-      limit: 100,
-      next_offset: null,
-    })
-    useSessionsStore.setState({
-      sessions: [session('s1', { archived_at: '2026-02-01T00:00:00.000Z' })],
-      archivedSessions: [session('s1', { archived_at: '2026-02-01T00:00:00.000Z' })],
-    })
 
     await useSessionsStore.getState().unarchiveSession('s1')
 
-    expect(useSessionsStore.getState().archivedSessions).toEqual([])
+    expect(useSessionsStore.getState().sessions[0]?.archived_at).toBeNull()
+  })
+
+  it('completeSession: успех — {ok: true} и отметка в записи', async () => {
+    mocks.completeSession.mockResolvedValue(session('s1', { completed_at: '2026-02-02T00:00:00.000Z', completed_by: 'u1' }))
+
+    const result = await useSessionsStore.getState().completeSession('s1', true)
+
+    expect(result).toEqual({ ok: true })
+    expect(useSessionsStore.getState().sessions[0]?.completed_at).toBe('2026-02-02T00:00:00.000Z')
+  })
+
+  it('completeSession: 409 SESSION_NOT_COMPLETABLE — код отказа наружу, запись не тронута', async () => {
+    // Незакрытый ToDo-список: сервер отказывает кодом, дерево покажет свой тост.
+    mocks.completeSession.mockRejectedValue(
+      Object.assign(new Error('ToDo list is not closed'), { status: 409, code: 'SESSION_NOT_COMPLETABLE' }),
+    )
+
+    const result = await useSessionsStore.getState().completeSession('s1', true)
+
+    expect(result.ok).toBe(false)
+    expect(result.code).toBe('SESSION_NOT_COMPLETABLE')
+    expect(result.error).toBe('ToDo list is not closed')
+    expect(useSessionsStore.getState().sessions[0]?.completed_at).toBeUndefined()
+    expect(useSessionsStore.getState().error).toBe('ToDo list is not closed')
   })
 })

@@ -129,11 +129,21 @@ function ActionButton({ action, alwaysVisible }: { action: TreeAction; alwaysVis
     : menuOpen
       ? 'inline-flex'
       : 'hidden group-hover:inline-flex'
+  // Базовый `inline-flex` обязателен: без него у всегда-видимой кнопки
+  // (`alwaysVisible`, класс видимости пустой) оставался бы дефолтный
+  // `display: inline-block`, и `items-center`/`justify-center` не работали бы —
+  // иконка не центрировалась (дефект был виден в секции «Избранное»).
+  // `hidden` в `visibilityClass` идёт позже и всё равно перекрывает базовый
+  // `inline-flex`; `group-hover:inline-flex` возвращает видимость по наведению.
   const buttonClass = cn(
-    'h-4 w-4 items-center justify-center rounded transition-colors',
+    'inline-flex h-4 w-4 items-center justify-center rounded transition-colors',
     visibilityClass,
     variantClass,
   )
+  // Дополнительный класс действия (цвет звезды/булавки) принадлежит иконке:
+  // кнопка уже несёт свои `text-*` из `variantClass`, и цвет действия в них бы
+  // проиграл по специфичности порядка утилит.
+  const iconClass = cn('h-3.5 w-3.5', action.className)
 
   // Действие с пунктами меню (гибрид: «создать локально / на сервере») — кнопка
   // становится триггером контекстного меню, а не мгновенным действием.
@@ -148,7 +158,7 @@ function ActionButton({ action, alwaysVisible }: { action: TreeAction; alwaysVis
             className={buttonClass}
             title={action.title}
           >
-            <Icon name={action.icon} className="h-3.5 w-3.5" />
+            <Icon name={action.icon} className={iconClass} />
           </button>
         }
         items={action.menuItems}
@@ -163,7 +173,7 @@ function ActionButton({ action, alwaysVisible }: { action: TreeAction; alwaysVis
       className={buttonClass}
       title={action.title}
     >
-      <Icon name={action.icon} className="h-3.5 w-3.5" />
+      <Icon name={action.icon} className={iconClass} />
     </button>
   )
 }
@@ -263,7 +273,6 @@ export function TreeNode({
   const actionButtons = actions?.filter((a) => !a.alwaysVisible) ?? []
   const alwaysVisibleButtons = actions?.filter((a) => a.alwaysVisible) ?? []
   const hasContextMenu = contextItems && contextItems.length > 0
-  const hasHoverActions = actionButtons.length > 0 || hasContextMenu
   const hasSubtitle = !!subtitle
   const [menuOpen, setMenuOpen] = useState(false)
   // Правая группа строки: действия, триггер «⋮» и статусная точка. Раньше точка
@@ -272,7 +281,7 @@ export function TreeNode({
   // к верху и не совпадала по вертикали с кнопками (репорт владельца).
   // Один кластер с `items-center` выравнивает их по центру относительно друг
   // друга, а строка по-прежнему остаётся `items-start` при наличии подписи.
-  const showActionCluster = !selectionMode && !isRenaming && hasHoverActions
+  const showActionCluster = !selectionMode && !isRenaming && (actionButtons.length > 0 || alwaysVisibleButtons.length > 0)
   const showContextMenu = !selectionMode && !isRenaming && hasContextMenu
   const showStatusDot = !!status && !isRenaming
   const showRightCluster = showActionCluster || showContextMenu || showStatusDot

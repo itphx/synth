@@ -281,7 +281,15 @@ export function createProjectRoutes(
         ? {
             sessionManager,
             onProjectChanged: async (projectId: string, kind: ProjectChangeKind) => {
-              const sessions = await sessionManager.listSessions({ projectId });
+              // `includeArchived: true` — канал события это **каждая** сессия
+              // проекта, включая архивные: при `archive` каскад
+              // (`sessions/project-archive.ts`) гасит сессии **до** публикации,
+              // и фильтр по умолчанию давал пустой список → событие не уходило
+              // ни в один канал (строки сессий в UI оставались «живыми» до F5);
+              // при `unarchive`/`deleted` вручную заархивированная сессия тоже
+              // оставалась без события (инвариант 27: мутация проекта видна
+              // всем его сессиям).
+              const sessions = await sessionManager.listSessions({ projectId }, { includeArchived: true });
               for (const s of sessions) {
                 eventBus.publish(s.id, kind === 'deleted' ? 'project.deleted' : 'project.updated', {
                   project_id: projectId,

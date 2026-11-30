@@ -43,6 +43,8 @@ interface HostProps {
   onLoadMoreSessions?: () => Promise<void> | void
   onLoadAllSessions?: () => Promise<void> | void
   loadingAllSessions?: boolean
+  droppable?: boolean
+  badge?: React.ReactNode
   renderSessionNode?: (session: Session, depth: number, hasChildren: boolean, isExpanded: boolean, onToggle: () => void) => TreeNodeBase
 }
 
@@ -65,6 +67,8 @@ function Host({
   onLoadMoreSessions,
   onLoadAllSessions,
   loadingAllSessions,
+  droppable,
+  badge,
   renderSessionNode,
 }: HostProps) {
   const { t } = useI18n()
@@ -92,6 +96,8 @@ function Host({
       onLoadMoreSessions={onLoadMoreSessions}
       onLoadAllSessions={onLoadAllSessions}
       loadingAllSessions={loadingAllSessions}
+      droppable={droppable}
+      badge={badge}
       t={t}
     />
   )
@@ -199,49 +205,61 @@ describe('GroupNode — состав и количество сессий', () =
 })
 
 describe('GroupNode — пагинация видимых сессий', () => {
-  it('первая порция — MAX_VISIBLE_SESSIONS, дальше «Show N more» на остаток', async () => {
+  it('первая порция — MAX_VISIBLE_SESSIONS; в футере подпись «Show» и «2 more» в одном ряду', async () => {
     const container = await mount({ sessions: makeSessions(7) })
 
     expect(sessionIds(container)).toHaveLength(MAX_VISIBLE_SESSIONS)
-    expect(button(container, 'Show 2 more')).toBeTruthy()
+    const more = container.querySelector('[data-testid="group-show-more"]')
+    expect(more?.textContent).toBe('2 more')
+    // Подпись «Show» — просто текст (не кнопка) и живёт в том же ряду с кнопками,
+    // без разнесения по краям.
+    const row = more!.parentElement!
+    expect(row.textContent?.startsWith(enDict['leftPanel.showLabel'] ?? '')).toBe(true)
+    expect(row.textContent).toContain('2 more')
+    // Вторая кнопка («all») появляется только когда остаток не влезает в порцию.
+    expect(row.querySelectorAll('button')).toHaveLength(1)
   })
 
-  it('12 сессий: «Show 7 more» добавляет 7 строк и появляется «Show fewer»', async () => {
+  it('12 сессий: «7 more» добавляет 7 строк и появляется «Show fewer»', async () => {
     const container = await mount({ sessions: makeSessions(12) })
 
     expect(sessionIds(container)).toHaveLength(MAX_VISIBLE_SESSIONS)
-    await click(button(container, 'Show 7 more'))
+    await click(button(container, '7 more'))
 
     expect(sessionIds(container)).toHaveLength(12)
-    expect(button(container, 'Show 7 more')).toBeUndefined()
+    expect(button(container, '7 more')).toBeUndefined()
     expect(button(container, 'Show fewer')).toBeTruthy()
   })
 
-  it('40 сессий: порция +20 строк, затем «Show all (40)», «Show fewer» возвращает к 5', async () => {
+  it('40 сессий: порция +20 строк, затем «all 40», «Show fewer» возвращает к 5', async () => {
     const container = await mount({ sessions: makeSessions(40) })
 
     expect(sessionIds(container)).toHaveLength(MAX_VISIBLE_SESSIONS)
-    expect(button(container, `Show ${SESSIONS_SHOW_MORE_CHUNK} more`)).toBeTruthy()
+    expect(button(container, `${SESSIONS_SHOW_MORE_CHUNK} more`)).toBeTruthy()
 
-    await click(button(container, `Show ${SESSIONS_SHOW_MORE_CHUNK} more`))
+    await click(button(container, `${SESSIONS_SHOW_MORE_CHUNK} more`))
     // 5 + 20 = 25 строк, остаток — вторая кнопка «всё сразу».
     expect(sessionIds(container)).toHaveLength(MAX_VISIBLE_SESSIONS + SESSIONS_SHOW_MORE_CHUNK)
-    expect(button(container, 'Show all (40)')).toBeTruthy()
+    expect(container.querySelector('[data-testid="group-show-all"]')?.textContent).toBe('all 40')
+    // Обе кнопки — в том же ряду, сразу за подписью «Show».
+    const row = container.querySelector('[data-testid="group-show-more"]')!.parentElement!
+    expect(row.querySelectorAll('button')).toHaveLength(2)
+    expect(row.querySelector('[data-testid="group-show-all"]')).not.toBeNull()
 
-    await click(button(container, 'Show all (40)'))
+    await click(button(container, 'all 40'))
     expect(sessionIds(container)).toHaveLength(40)
 
     await click(button(container, 'Show fewer'))
     expect(sessionIds(container)).toHaveLength(MAX_VISIBLE_SESSIONS)
   })
 
-  it('«Show N more» сначала догружает страницу, если порция больше загруженного', async () => {
+  it('«more» сначала догружает страницу, если порция больше загруженного', async () => {
     // Загружено 6 основных сессий, а всего их 30 — порция упирается в загруженное.
     const onLoadMoreSessions = vi.fn(async () => {})
     const container = await mount({ sessions: makeSessions(6), mainCount: 30, onLoadMoreSessions })
 
     // Остаток считается по серверному счёту: 30 − 5 = 25, порция — 20.
-    await click(button(container, `Show ${SESSIONS_SHOW_MORE_CHUNK} more`))
+    await click(button(container, `${SESSIONS_SHOW_MORE_CHUNK} more`))
 
     // Показанных (5) + порция (20) > загруженного (6) — страница догружена.
     expect(onLoadMoreSessions).toHaveBeenCalledTimes(1)
@@ -264,11 +282,11 @@ describe('GroupNode — пагинация видимых сессий', () => {
     // Бейдж — основные сессии (21), а не все 98.
     expect(group.textContent).toContain('21')
     // Кнопка обещает остаток основных сессий (21 − 5 = 16), а не 93.
-    expect(button(container, 'Show 16 more')).toBeTruthy()
-    expect(button(container, 'Show 93 more')).toBeUndefined()
+    expect(button(container, '16 more')).toBeTruthy()
+    expect(button(container, '93 more')).toBeUndefined()
   })
 
-  it('«Show all» догружает страницы и раскрывает группу целиком', async () => {
+  it('«all» догружает страницы и раскрывает группу целиком', async () => {
     const onLoadAllSessions = vi.fn(async () => {})
     const container = await mount({
       sessions: makeSessions(40),
@@ -276,7 +294,7 @@ describe('GroupNode — пагинация видимых сессий', () => {
       loadingAllSessions: false,
     })
 
-    await click(button(container, 'Show all (40)'))
+    await click(button(container, 'all 40'))
     expect(onLoadAllSessions).toHaveBeenCalledTimes(1)
     expect(sessionIds(container)).toHaveLength(40)
   })
@@ -290,8 +308,49 @@ describe('GroupNode — пагинация видимых сессий', () => {
   })
 })
 
-describe('GroupNode — offline-деградация remote-проекта', () => {
-  it('offline + origin=remote → opacity-60 и тултип «unavailable»', async () => {
+describe('GroupNode — прокидка бейджа и запрет переноса (секции)', () => {
+  /** Сбросить drop на обёртке группы: React слушает события на корне рендера. */
+  async function dropOnWrapper(container: HTMLElement): Promise<void> {
+    const wrapper = container.firstElementChild as HTMLElement
+    const event = new Event('drop', { bubbles: true }) as Event & {
+      dataTransfer?: { getData: () => string }
+    }
+    event.dataTransfer = { getData: () => 's9' }
+    await act(async () => {
+      wrapper.dispatchEvent(event)
+    })
+  }
+
+  it('badge из пропа попадает в строку группы (например, «архив»)', async () => {
+    const container = await mount({
+      sessions: [{ id: 's1' }],
+      badge: <span data-testid="project-archive-badge">archive</span>,
+    })
+
+    const group = container.querySelector('[data-tree-node="group:p1"]')!
+    expect(group.querySelector('[data-testid="project-archive-badge"]')).not.toBeNull()
+  })
+
+  it('droppable=false — группа не принимает перенос сессии', async () => {
+    const onDropSession = vi.fn()
+    const container = await mount({ sessions: [{ id: 's1' }], onDropSession, droppable: false })
+
+    await dropOnWrapper(container)
+
+    expect(onDropSession).not.toHaveBeenCalled()
+  })
+
+  it('droppable по умолчанию — перенос сессии принимается', async () => {
+    const onDropSession = vi.fn()
+    const container = await mount({ sessions: [{ id: 's1' }], onDropSession })
+
+    await dropOnWrapper(container)
+
+    expect(onDropSession).toHaveBeenCalledWith('s9')
+  })
+})
+
+describe('GroupNode — offline-деградация remote-проекта', () => {  it('offline + origin=remote → opacity-60 и тултип «unavailable»', async () => {
     const container = await mount({ sessions: [{ id: 's1' }], origin: 'remote', offline: true })
 
     const group = container.querySelector('[data-tree-node="group:p1"]')!
