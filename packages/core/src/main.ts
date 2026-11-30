@@ -5,7 +5,9 @@ import { join, resolve } from 'node:path';
 import { startUpdateScheduler } from './update-scheduler.js';
 import { t as sm } from './engine/system-messages.js';
 import { egressFetch, initTlsTrust } from './security/tls.js';
-import { configureRestart, resolveRestartMode, RESTART_EXIT_CODE } from './server/restart.js';
+import { configureRestart, resolveRestartMode, RESTART_EXIT_CODE, STORAGE_UNAVAILABLE_EXIT_CODE } from './server/restart.js';
+// A1: единая проверка «хранилище недоступно» (общая с managed backend).
+import { isStorageUnavailableError } from './storage/storage-context.js';
 import { resolveExecutionForStartup } from './execution/startup.js';
 import { buildStandaloneOptions } from './server/app/standalone-options.js';
 import { setSynthReady } from './metrics/collectors/ready.js';
@@ -35,6 +37,35 @@ async function initTls(
       `Ошибка инициализации доверия TLS/CA: ${err instanceof Error ? err.message : String(err)}`,
     );
     process.exit(1);
+  }
+}
+
+/**
+ * A1 «Старт без БД»: сборка приложения с внятной диагностикой недоступного
+ * хранилища. `StorageUnavailableError` — **внешняя** причина (БД не поднялась за
+ * бюджет `storage.postgres.startupWaitMs` или конфиг/схема неисправны), а не
+ * баг: печатаем, что делать, и выходим кодом 69 (`STORAGE_UNAVAILABLE_EXIT_CODE`,
+ * `EX_UNAVAILABLE`), чтобы супервизор поднял процесс заново (инвариант 24 —
+ * переинициализация только рестартом процесса).
+ */
+async function withStorageStartupDiagnostics<T>(factory: () => Promise<T>): Promise<T> {
+  try {
+    return await factory();
+  } catch (err) {
+    if (!isStorageUnavailableError(err)) throw err;
+    const message = err instanceof Error ? err.message : String(err);
+    console.error('');
+    console.error(
+      `[storage] ✗ старт остановлен: хранилище недоступно (код ${STORAGE_UNAVAILABLE_EXIT_CODE}, EX_UNAVAILABLE)`,
+    );
+    console.error(`[storage]   причина: ${message}`);
+    console.error('[storage]   что проверить:');
+    console.error('[storage]     synth doctor                      — подключение/креды/схема БД');
+    console.error('[storage]     journalctl --user -u synth -n 50 — журнал сервиса');
+    console.error('[storage]     docker compose ps                — состояние контейнера БД');
+    console.error('[storage]     synth serve --recovery           — аварийный read-only режим диагностики');
+    console.error('[storage]   процесс поднимет супервизор (systemd/docker/scripts/dev.sh).');
+    process.exit(STORAGE_UNAVAILABLE_EXIT_CODE);
   }
 }
 
@@ -221,7 +252,7 @@ program
       options.credentials || synth.remote.credentialsPath || (home ? resolveCredentialsPath(home) : undefined);
     const profilesPath = options.profiles || resolveProfilesPath(home);
 
-    const appHandle = await createStandaloneApp({
+    const appHandle = await withStorageStartupDiagnostics(() => createStandaloneApp({
       // Конфиг-производные опции — общий шов с публичным CLI `synth serve`
       // (`server/app/standalone-options.ts`): хранилище, лимиты, permissions,
       // tools/mcp, skills/commands, плагины, git/attachments и прочие секции.
@@ -238,6 +269,9 @@ program
       dataDir,
       apiKey,
       uiDistPath: uiPath,
+      // A1 «Старт без БД»: явный recovery (флаг) > env `SYNTH_STORAGE_RECOVERY`
+      // (env уже разрешён в `buildStandaloneOptions`); флаг приоритетнее.
+      ...(options.recovery ? { storageRecovery: true } : {}),
       defaultBackendUrl: remoteEnabled ? remoteBackendUrl : undefined,
       defaultToken: remoteEnabled && synth.remote.auth.type === 'api_key'
         ? (synth.remote.auth.apiKey || undefined)
@@ -252,7 +286,7 @@ program
         : undefined,
       remoteCredentialsPath: credentialsPath,
       profilesPath,
-    });
+    }));
     const { server, wss } = appHandle;
 
     // ADR-090 (Ф5б-1): старт-активация установленных плагинов.
@@ -342,6 +376,10 @@ program
       // (таймеры сессий/хранилища, подписка шины, decision/hybrid).
       appHandle.stopMetrics?.();
 
+      // A2 «Живой обрыв связи с БД»: снять пробу восстановления и таймер
+      // рестарта — на штатном shutdown они не должны стрелять повторно.
+      appHandle.stopStorageRuntime?.();
+
       // ADR-052 (этап II): остановить движок webhooks и retention-очистку доставок.
       appHandle.stopWebhookService?.();
       appHandle.stopWebhookDeliveryPruner?.();
@@ -353,7 +391,15 @@ program
       await appHandle.stopTimerService?.();
 
       // ADR-051 (дополнение): остановить цикл выбора лидера и отпустить лок.
-      await appHandle.stopLeader?.();
+      // A2: шаг трогает БД (advisory-лок) — при обрыве связи он бросает, и это
+      // не должно менять запрошенный код выхода (69 при недоступном хранилище).
+      try {
+        await appHandle.stopLeader?.();
+      } catch (err) {
+        console.warn(
+          `[Shutdown] остановка лидера не выполнена (связь с БД?): ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
 
       // ADR-077 (шаг B2): остановить источник MCP-серверов исполнителя.
       appHandle.stopExecutorMcpSource?.();
@@ -395,7 +441,8 @@ program
     // `disabled`); фактический рестарт — graceful shutdown с кодом 75.
     configureRestart({
       mode: resolveRestartMode(process.env, options.restartMode),
-      request: () => gracefulShutdown('API', RESTART_EXIT_CODE),
+      // Код выхода — из запроса: 75 (штатный рестарт из API) или 69 (A2: пропала связь с БД).
+      request: (_restartId, exitCode) => gracefulShutdown('API', exitCode ?? RESTART_EXIT_CODE),
     });
 
     const host = options.host || process.env.SYNTH_HOST || '0.0.0.0';

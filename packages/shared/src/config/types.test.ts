@@ -1,7 +1,31 @@
 import { describe, it, expect } from 'vitest';
-import { authConfigSchema, mcpServerConfigSchema, toolsConfigSchema, mcpNetworkPolicySchema, mcpConfigSchema, skillsConfigSchema, instructionsConfigSchema, instructionSourceConfigSchema, executionConfigSchema, pluginsConfigSchema, pluginsHybridConfigSchema, questionsConfigSchema, backgroundConfigSchema, recoveryConfigSchema, attachmentsConfigSchema, gitConfigSchema, agentsConfigSchema, limitsConfigSchema, llmConfigSchema, contextConfigSchema, storageConfigSchema, commandPolicyConfigSchema, securityConfigSchema, synthConfigSchema } from './types.js';
+import { authConfigSchema, mcpServerConfigSchema, toolsConfigSchema, mcpNetworkPolicySchema, mcpConfigSchema, skillsConfigSchema, instructionsConfigSchema, instructionSourceConfigSchema, executionConfigSchema, pluginsConfigSchema, pluginsHybridConfigSchema, questionsConfigSchema, backgroundConfigSchema, recoveryConfigSchema, attachmentsConfigSchema, gitConfigSchema, agentsConfigSchema, limitsConfigSchema, llmConfigSchema, contextConfigSchema, storageConfigSchema, postgresStorageConfigSchema, commandPolicyConfigSchema, securityConfigSchema, synthConfigSchema } from './types.js';
 import { defaultConfig } from './defaults.js';
 import { DEFAULT_MCP_PRIVATE_CIDRS } from '../types/index.js';
+
+describe('postgresStorageConfigSchema — startupWaitMs (A1 «Старт без БД»)', () => {
+  it('ключ необязателен; `0` (не ждать) — валидное значение', () => {
+    expect(postgresStorageConfigSchema.parse({}).startupWaitMs).toBeUndefined();
+    expect(postgresStorageConfigSchema.parse({ startupWaitMs: 0 }).startupWaitMs).toBe(0);
+    expect(postgresStorageConfigSchema.parse({ startupWaitMs: 60_000 }).startupWaitMs).toBe(60_000);
+    // Потолок — 1 ч (как `MAX_POSTGRES_STARTUP_WAIT_MS`).
+    expect(postgresStorageConfigSchema.safeParse({ startupWaitMs: 3_600_000 }).success).toBe(true);
+    expect(postgresStorageConfigSchema.safeParse({ startupWaitMs: 3_600_001 }).success).toBe(false);
+  });
+
+  it('негативные и нецелые значения — ошибка схемы', () => {
+    expect(postgresStorageConfigSchema.safeParse({ startupWaitMs: -1 }).success).toBe(false);
+    expect(postgresStorageConfigSchema.safeParse({ startupWaitMs: -60_000 }).success).toBe(false);
+    expect(postgresStorageConfigSchema.safeParse({ startupWaitMs: 1.5 }).success).toBe(false);
+    expect(postgresStorageConfigSchema.safeParse({ startupWaitMs: '60000' }).success).toBe(false);
+  });
+
+  it('секция storage прокидывает ключ (config.yaml `storage.postgres.startupWaitMs`)', () => {
+    const parsed = storageConfigSchema.parse({ postgres: { startupWaitMs: 12_000 } });
+    expect(parsed.postgres.startupWaitMs).toBe(12_000);
+    expect(storageConfigSchema.safeParse({ postgres: { startupWaitMs: -5 } }).success).toBe(false);
+  });
+});
 
 describe('storageConfigSchema — лимиты чтения/предпросмотра', () => {
   it('maxPreviewBytes необязателен; в границах 1024…512 МиБ', () => {
@@ -725,6 +749,21 @@ describe('commandPolicyConfigSchema (PROP-136b)', () => {
  * (claim IdP + allowlist имён). Секция опциональна: старые конфиги без неё
  * валидны; пустой allowlist — групп нет (fail-closed).
  */
+describe('authConfigSchema — auth.sessionMaxAgeMinutes (TTL cookie-сессии)', () => {
+  it('дефолт 1440 мин (24 ч)', () => {
+    expect(authConfigSchema.parse({}).sessionMaxAgeMinutes).toBe(1440);
+  });
+
+  it('границы 1 … 525600 (365 суток)', () => {
+    expect(authConfigSchema.parse({ sessionMaxAgeMinutes: 1 }).sessionMaxAgeMinutes).toBe(1);
+    expect(authConfigSchema.parse({ sessionMaxAgeMinutes: 525600 }).sessionMaxAgeMinutes).toBe(525600);
+    expect(authConfigSchema.safeParse({ sessionMaxAgeMinutes: 0 }).success).toBe(false);
+    expect(authConfigSchema.safeParse({ sessionMaxAgeMinutes: -1 }).success).toBe(false);
+    expect(authConfigSchema.safeParse({ sessionMaxAgeMinutes: 525601 }).success).toBe(false);
+    expect(authConfigSchema.safeParse({ sessionMaxAgeMinutes: 1.5 }).success).toBe(false);
+  });
+});
+
 describe('authConfigSchema — auth.oidc.groups (ADR-140)', () => {
   it('без oidc секции групп нет', () => {
     const parsed = authConfigSchema.parse({});

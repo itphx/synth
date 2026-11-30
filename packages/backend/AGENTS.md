@@ -203,7 +203,7 @@ Runbook и каталог метрик — `docs/OBSERVABILITY.md`; конфиг
   `DECLARED_PARAM_ROUTES` (правило доступа + место реализации) в обе стороны; для каждого —
   «чужой USER на несуществующий id» → не `2xx` и не `500` (допустимые коды — в записи реестра,
   `2xx` допустим только с обоснованием `note`).
-- Cookie-сессии — in-memory (`Map`), переживают только процесс; срок — `sessionMaxAgeMinutes`.
+- Cookie-сессии — in-memory (`Map`), переживают только процесс; срок — `sessionMaxAgeMinutes` (runtime-настраиваемый через `GET/PUT/DELETE /api/v2/settings/auth`, живой геттер `getSessionMaxAgeMinutes` в `AuthMiddlewareConfig`, `restartRequired:false`).
 - Логин/логаут/сессия и **профиль** — под `/auth/*`: `/auth/profile`, `/auth/profile/preferences`, `/auth/profile/avatar`.
 - Debug-ключи и `SYNTH_AUTH_DEBUG` описаны в корневом `AGENTS.md` — не дублировать; сами ключи задаёт `buildAuthConfig` в `src/lib/app-config.ts`.
 - `requireAdmin`/`requirePermission` читают `c.get('user')`, поэтому сначала должен отработать глобальный `attachUser`.
@@ -241,7 +241,7 @@ Runbook и каталог метрик — `docs/OBSERVABILITY.md`; конфиг
 ## Конфигурация и i18n
 
 - Единственная точка входа конфига — `loadBackendConfig()` (`src/lib/app-config.ts`) → shared `loadConfig`; возвращает `{ synth, dataDir, workspacesRoot, port, auth }`.
-- `buildAuthConfig` читает `SYNTH_AUTH_DEBUG`, `SYNTH_API_KEY`, `SYNTH_API_KEY_ROLES`, `SYNTH_OIDC_*`, `SYNTH_SESSION_MAX_AGE`, `SYNTH_TEST_*_KEY`; тестовые пользователи — только при debug. Роли API-ключа валидируются (`ADMIN|USER|LEAD|AUDITOR`), неизвестная роль — ошибка конфигурации; дефолт `USER`.
+- `buildAuthConfig` читает `SYNTH_AUTH_DEBUG`, `SYNTH_API_KEY`, `SYNTH_API_KEY_ROLES`, `SYNTH_OIDC_*`, `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` (legacy-алиас `SYNTH_SESSION_MAX_AGE` — минуты, однократный warn; новое имя приоритетнее), `SYNTH_TEST_*_KEY`; тестовые пользователи — только при debug. Роли API-ключа валидируются (`ADMIN|USER|LEAD|AUDITOR`), неизвестная роль — ошибка конфигурации; дефолт `USER`.
 - Bind-host (`src/lib/bind-host.ts`): `SYNTH_HOST` приоритетен; без него вне контейнера — `127.0.0.1`, в контейнере (`/.dockerenv`, `KUBERNETES_SERVICE_HOST`, `SYNTH_IN_CONTAINER`) — `0.0.0.0`.
 - `SYNTH_PROVIDER_*_API_KEY|URL|MODEL|TYPE|NUM_CTX` синхронизируются в `JsonStore` провайдеров/моделей при старте (`syncProvidersFromEnv`). `NUM_CTX` (целое > 0) задаёт `ProviderConfig.numCtx` — размер контекста провайдера (`num_ctx` Ollama); приоритет над `ModelConfig.contextWindow`.
 - `packages/backend/config.yaml` содержит только `mcp.servers`; остальной конфиг ищется каскадно (`findConfigPath`). В dev `dev.sh` задаёт `SYNTH_CONFIG` на этот файл (если он существует), поэтому `mcp.servers` подхватываются; `loadConfig` учитывает `SYNTH_CONFIG` (ADR-023).

@@ -736,7 +736,7 @@ describe('createStandaloneApp: WS /ws/events send_message с remote-рефом (
   });
 });
 
-describe('createStandaloneApp: WS /ws/events аутентификация через cookie v2 (server-identity)', () => {
+describe('createStandaloneApp: WS /ws/events аутентификация через cookie v3 (server-identity)', () => {
   function collect(ws: WebSocket): Array<Record<string, unknown>> {
     const received: Array<Record<string, unknown>> = [];
     ws.on('message', (raw: Buffer) => {
@@ -764,12 +764,14 @@ describe('createStandaloneApp: WS /ws/events аутентификация чер
     return { ws: opened, received };
   }
 
-  async function startServer() {
+  async function startServer(opts: { now?: () => number } = {}) {
     const dir = await mkdtemp(join(tmpdir(), 'synth-app-ws-cookie-'));
     const handle = await createStandaloneApp({
       port: 0,
       dataDir: dir,
       apiKey: 'test-key',
+      // B1: тестовый шов часов — срок cookie-сессии проверяется детерминированно.
+      ...(opts.now ? { now: opts.now } : {}),
     });
     await new Promise<void>((resolve) => handle.server.listen(0, resolve));
     const address = handle.server.address();
@@ -787,10 +789,14 @@ describe('createStandaloneApp: WS /ws/events аутентификация чер
     };
   }
 
-  /** Собрать подписанную server-identity cookie v2 через setServerUserCookie. */
-  function makeServerCookie(apiKey: string, user: ServerUserPayload): string {
+  /** Собрать подписанную server-identity cookie v3 через setServerUserCookie. */
+  function makeServerCookie(
+    apiKey: string,
+    user: ServerUserPayload,
+    now?: () => number,
+  ): string {
     let setCookie = '';
-    const auth = createLocalAuth({ apiKey });
+    const auth = createLocalAuth({ apiKey, ...(now ? { now } : {}) });
     auth.setServerUserCookie({
       req: { header: () => undefined },
       header: (name: string, value: string) => {
@@ -800,7 +806,7 @@ describe('createStandaloneApp: WS /ws/events аутентификация чер
     return setCookie.split(';')[0]!;
   }
 
-  it('server-identity cookie v2 → соединение принимается (connected)', async () => {
+  it('server-identity cookie v3 → соединение принимается (connected)', async () => {
     const app = await startServer();
     const cookie = makeServerCookie('test-key', { id: 'u-1', username: 'lucky', roles: ['USER'] });
 
@@ -845,6 +851,88 @@ describe('createStandaloneApp: WS /ws/events аутентификация чер
       });
       expect(result.status).toBe(401);
     } finally {
+      await app.close();
+    }
+  });
+
+  // B1: долгоживущий канал переаутентифицируется на такте клиента (`ping`)
+  // и закрывается кодом `4401` (UI по нему разлогинивает — B2). `1008` остаётся
+  // несовместимостью модели сообщений и к сессии не относится.
+  it('B1: истёкшая cookie-сессия → сервер закрывает канал кодом 4401', async () => {
+    let nowMs = Date.UTC(2026, 11, 29, 12, 0, 0);
+    const app = await startServer({ now: () => nowMs });
+    const cookie = makeServerCookie(
+      'test-key',
+      { id: 'u-1', username: 'lucky', roles: ['USER'] },
+      () => nowMs,
+    );
+
+    const { ws: wsP, received } = connectCollecting(app.port, { Cookie: cookie });
+    const ws = await wsP;
+
+    try {
+      await vi.waitFor(() => {
+        expect(received.some((m) => m.type === 'connected')).toBe(true);
+      }, { timeout: 5000 });
+
+      const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+        ws.once('close', (code, reason) => resolve({ code, reason: reason.toString() }));
+      });
+
+      // TTL по умолчанию 24 ч: уводим часы за его границу и шлём штатный `ping`.
+      nowMs += 25 * 60 * 60 * 1000;
+      ws.send(JSON.stringify({ type: 'ping' }));
+
+      const { code, reason } = await closed;
+      expect(code).toBe(4401);
+      expect(reason).toBe('session expired');
+    } finally {
+      ws.close();
+      await app.close();
+    }
+  });
+
+  it('B1: send_message после истечения не попадает в очередь (кадр не обрабатывается)', async () => {
+    let nowMs = Date.UTC(2026, 11, 29, 12, 0, 0);
+    const app = await startServer({ now: () => nowMs });
+    const cookie = makeServerCookie(
+      'test-key',
+      { id: 'u-1', username: 'lucky', roles: ['USER'] },
+      () => nowMs,
+    );
+
+    // Сессия создана до истечения (Bearer-ключ — вне срока жизни cookie).
+    const created = await app.handle.app.request('/api/v2/sessions', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test-key', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'ws-expiry' }),
+    });
+    expect(created.status).toBe(201);
+    const sessionId = ((await created.json()) as { id: string }).id;
+
+    const { ws: wsP, received } = connectCollecting(app.port, { Cookie: cookie });
+    const ws = await wsP;
+
+    try {
+      await vi.waitFor(() => {
+        expect(received.some((m) => m.type === 'connected')).toBe(true);
+      }, { timeout: 5000 });
+
+      const closed = new Promise<void>((resolve) => { ws.once('close', () => resolve()); });
+      nowMs += 25 * 60 * 60 * 1000;
+      ws.send(JSON.stringify({ type: 'send_message', session_id: sessionId, content: 'после истечения' }));
+      await closed;
+
+      // Ни ack `queued`, ни записи в очереди/истории: кадр не обрабатывался вовсе.
+      expect(received.some((m) => m.type === 'queued')).toBe(false);
+      const messages = await app.handle.app.request(`/api/v2/sessions/${sessionId}/messages`, {
+        headers: { Authorization: 'Bearer test-key' },
+      });
+      expect(messages.status).toBe(200);
+      const body = (await messages.json()) as { messages?: unknown[] };
+      expect(body.messages ?? []).toHaveLength(0);
+    } finally {
+      ws.close();
       await app.close();
     }
   });

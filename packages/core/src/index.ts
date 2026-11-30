@@ -94,6 +94,8 @@ export {
   // журнал событий для догона и общий гейт модели сообщений транспорта.
   EVENT_JOURNAL_SIZE, MAX_JOURNAL_SESSIONS,
   MESSAGE_MODEL_QUERY_PARAM, MESSAGE_MODEL_UNSUPPORTED_CLOSE_CODE, MESSAGE_MODEL_UNSUPPORTED_REASON,
+  // B1: истёкшая cookie-сессия — код закрытия долгоживущего канала (WS/SSE).
+  SESSION_EXPIRED_CLOSE_CODE, SESSION_EXPIRED_CLOSE_REASON,
   parseMessageModelParam, isSupportedMessageModelParam, parseSinceParam,
 } from './events/bus.js';
 export type { PublishOptions, SubscribeOptions, SubscribeAllOptions } from './events/bus.js';
@@ -1710,6 +1712,8 @@ export {
   createPostgresStorage,
   buildStorageContext,
   StorageBackendUnavailableError,
+  StorageUnavailableError,
+  isStorageUnavailableError,
 } from './storage/storage-context.js';
 export type {
   StorageContext,
@@ -2309,6 +2313,7 @@ export {
   resetRestartForTests,
   resolveRestartMode,
   RESTART_EXIT_CODE,
+  STORAGE_UNAVAILABLE_EXIT_CODE,
 } from './server/restart.js';
 export type {
   ConfigureRestartOptions,
@@ -2316,6 +2321,55 @@ export type {
   RestartRequestOutcome,
   RestartStatus,
 } from './server/restart.js';
+// A2 «Живой обрыв связи с БД»: состояние связи, детект обрыва, событие
+// `storage.state`, проводка (проба восстановления + таймер рестарта) и метрики.
+// Вынесено в корневой индекс (а не в subpath): шов нужен обоим приложениям —
+// standalone и managed backend.
+export {
+  describeStorageError,
+  getStorageRuntimeState,
+  isStorageConnectionError,
+  isStorageDisconnected,
+  markConnected,
+  markDisconnected,
+  resetStorageRuntimeStateForTests,
+  subscribeStorageRuntimeState,
+  toStorageStateEventData,
+  STORAGE_CONNECTION_ERROR_CODE,
+} from './storage/storage-runtime-state.js';
+export type {
+  StorageRuntimeStateListener,
+  StorageRuntimeStateSnapshot,
+} from './storage/storage-runtime-state.js';
+export {
+  attachStorageStateEvents,
+  publishStorageState,
+} from './events/storage-events.js';
+export {
+  createStorageErrorHandler,
+  INTERNAL_ERROR_CODE,
+  INTERNAL_ERROR_MESSAGE,
+  STORAGE_UNAVAILABLE_ERROR_CODE,
+  STORAGE_UNAVAILABLE_MESSAGE,
+} from './server/storage-error-handler.js';
+export type { StorageErrorHandlerOptions } from './server/storage-error-handler.js';
+export {
+  StorageConnectionWatcher,
+  STORAGE_PROBE_INTERVAL_MS,
+} from './server/storage-connection-watcher.js';
+export type {
+  StorageConnectionWatcherDeps,
+  StorageConnectionWatcherOptions,
+  StorageRestartOutcome,
+} from './server/storage-connection-watcher.js';
+export {
+  attachStorageRuntimeWiring,
+  createStorageRestartRequester,
+} from './server/storage-runtime-wiring.js';
+export type {
+  StorageRuntimeWiringHandle,
+  StorageRuntimeWiringOptions,
+} from './server/storage-runtime-wiring.js';
 // ADR-091 (этап 2): HTTP-перенос проекта — скачать экспорт / импортировать архив.
 export { createProjectPortableRoutes } from './server/routes/project-portable.js';
 export type {
@@ -2882,7 +2936,7 @@ export { createSkillBundleRoutes } from './server/routes/skill-bundles.js';
 export type { SkillBundleRoutesDeps, SkillBundleRoutesOptions, SkillBundleRoutesMessages } from './server/routes/skill-bundles.js';
 export { createSessionSkillScopeRoutes, createProjectSkillScopeRoutes, createSkillSettingsRoutes } from './server/routes/skill-scope.js';
 export type { SkillScopeRoutesDeps, SkillScopeRoutesOptions } from './server/routes/skill-scope.js';
-export { RuntimeSettingsStore, mergeLlmGatewayConfig, mergeSecurityConfig, mergeMcpNetworkPolicy, mergeEgressPolicy, mergeEventsConfig, mergeDecisionConfig, mergePluginsConfig, resolveAttachmentsSettings, createLiveAttachmentsSettings, mergeModalityModels, resolveContextWindowPolicy, createLiveContextWindowPolicy, resolveSubagentMaxInputTokens, createLiveSubagentMaxInputTokens, resolveSessionOpsPerMinute, createLiveSessionOpsPerMinute, SESSION_OPS_PER_MINUTE_ENV, resolveBackgroundConfig, createLiveBackgroundSettings, DEFAULT_BACKGROUND_CONFIG, BACKGROUND_SETTINGS_FIELDS, resolveContextDefaults, createLiveContextDefaults, DEFAULT_CONTEXT_DEFAULTS, resolveStickyNotesLimits, createLiveStickyNotesLimits, DEFAULT_STICKY_NOTES_LIMITS, resolveSshMode, createLiveSshMode, SSH_MODE_ENV, SSH_MODE_VALUES, DEFAULT_SSH_MODE, resolveAuditSettings, createLiveAuditSettings, AUDIT_PERMISSION_MODES, DEFAULT_AUDIT_PERMISSION_MODE, DEFAULT_AUDIT_RETENTION_DAYS, AUDIT_RETENTION_DAYS_RANGE, AUDIT_PERMISSION_MODE_ENV, AUDIT_RETENTION_DAYS_ENV, AUDIT_SETTINGS_FIELDS, resolvePermissionRules, createLivePermissionSettings } from './storage/runtime-settings.js';
+export { RuntimeSettingsStore, mergeLlmGatewayConfig, mergeSecurityConfig, mergeMcpNetworkPolicy, mergeEgressPolicy, mergeEventsConfig, mergeDecisionConfig, mergePluginsConfig, resolveAttachmentsSettings, createLiveAttachmentsSettings, mergeModalityModels, resolveContextWindowPolicy, createLiveContextWindowPolicy, resolveSubagentMaxInputTokens, createLiveSubagentMaxInputTokens, resolveSessionOpsPerMinute, createLiveSessionOpsPerMinute, SESSION_OPS_PER_MINUTE_ENV, resolveSessionMaxAge, createLiveSessionMaxAge, SESSION_MAX_AGE_MINUTES_ENV, resolveBackgroundConfig, createLiveBackgroundSettings, DEFAULT_BACKGROUND_CONFIG, BACKGROUND_SETTINGS_FIELDS, resolveContextDefaults, createLiveContextDefaults, DEFAULT_CONTEXT_DEFAULTS, resolveStickyNotesLimits, createLiveStickyNotesLimits, DEFAULT_STICKY_NOTES_LIMITS, resolveSshMode, createLiveSshMode, SSH_MODE_ENV, SSH_MODE_VALUES, DEFAULT_SSH_MODE, resolveAuditSettings, createLiveAuditSettings, AUDIT_PERMISSION_MODES, DEFAULT_AUDIT_PERMISSION_MODE, DEFAULT_AUDIT_RETENTION_DAYS, AUDIT_RETENTION_DAYS_RANGE, AUDIT_PERMISSION_MODE_ENV, AUDIT_RETENTION_DAYS_ENV, AUDIT_SETTINGS_FIELDS, resolvePermissionRules, createLivePermissionSettings } from './storage/runtime-settings.js';
 export type {
   AuditRuntimeSettings,
   AuditPermissionMode,
@@ -2938,11 +2992,11 @@ export type {
   ResolvedSshMode,
   SshModeSource,
 } from './storage/runtime-settings.js';
-export type { LiveSubagentMaxInputTokens, ResolvedSubagentMaxInputTokens, LiveSessionOpsPerMinute, ResolvedSessionOpsPerMinute, SessionOpsPerMinuteSource } from './storage/runtime-settings.js';
+export type { LiveSubagentMaxInputTokens, ResolvedSubagentMaxInputTokens, LiveSessionOpsPerMinute, ResolvedSessionOpsPerMinute, SessionOpsPerMinuteSource, LiveSessionMaxAge, ResolvedSessionMaxAge, SessionMaxAgeSource, AuthRuntimeSettings } from './storage/runtime-settings.js';
 export type { RuntimeSettings, LlmGatewayRuntimeSettings, EventsRuntimeSettings, DecisionRuntimeSettings, MetricsRuntimeSettings, DefaultModelPair, AttachmentsSettings, AttachmentsConfigInput, AttachmentsRuntimeSettings, CompressionRuntimePatch, ThumbnailRuntimePatch, ModalityModelsRuntimePatch, AttachmentsSource, ResolvedAttachmentsSettings, LiveAttachmentsSettings, ContextWindowSource, ResolvedContextWindowPolicy, LiveContextWindowPolicy, ContextDefaultsSource, ResolvedContextDefaults, LiveContextDefaults, StickyNotesLimitsSource, ResolvedStickyNotesLimits, LiveStickyNotesLimits } from './storage/runtime-settings.js';
 export { estimateTokens, calibrateCharsPerToken, RATIO_EWMA_ALPHA } from './engine/context/token-ratio.js';
-export { createLocalAuth } from './auth/local.js';
-export type { AuthKit, LocalAuthConfig } from './auth/local.js';
+export { createLocalAuth, hasSessionCookieHeader } from './auth/local.js';
+export type { AuthKit, LocalAuthConfig, SessionCookiePayloadV3 } from './auth/local.js';
 // Standalone: устойчивый локальный API-ключ ({dataDir}/secrets/api-key).
 export { localApiKeyFilePath, resolveOrCreateLocalApiKey } from './auth/local-key.js';
 export { createSettingsRoutes } from './server/routes/settings.js';
@@ -3387,6 +3441,8 @@ export type {
 } from './server/routes/settings-agents-limits.js';
 // Лимиты операций с сессиями — `/api/v2/settings/limits`.
 export { createRequestLimitsSettingsRoutes } from './server/routes/settings-limits.js';
+// Время жизни cookie-сессии (`auth.sessionMaxAgeMinutes`) — runtime-настройка из админки.
+export { createAuthSessionSettingsRoutes } from './server/routes/settings-auth.js';
 export type {
   RequestLimitsSettingsDeps,
   RequestLimitsSettingsOptions,

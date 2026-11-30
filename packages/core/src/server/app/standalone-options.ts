@@ -17,7 +17,7 @@
 
 import {
   resolveDefaultWorkspace,
-  resolveDegradedMode,
+  resolveDeprecatedDegradedMode,
   resolveMaxPreviewBytes,
   resolveMaxReadBytes,
   resolveMaxUploadBytes,
@@ -26,6 +26,8 @@ import {
   resolveSecretKey,
   resolveStorageBackend,
   resolveStorageFallbackDir,
+  resolveStorageLostConnectionRestartAfterMs,
+  resolveStorageRecovery,
   resolveWorkspaceOutsideRootPolicy,
   resolveWorkspacesRoot,
 } from '@itphx/synth-shared';
@@ -74,7 +76,18 @@ export function buildStandaloneOptions(input: StandaloneOptionsInput): Partial<S
     storageBackend: resolveStorageBackend(synth, env),
     postgresConfig: resolvePostgresConfig(synth, env),
     postgresPassword: resolvePostgresPassword({ dataDir }, env),
-    degradedMode: resolveDegradedMode(synth, env),
+    // A1 «Старт без БД»: явный recovery (флаг) > env `SYNTH_STORAGE_RECOVERY`.
+    storageRecovery: resolveStorageRecovery(env),
+    // A2 «Живой обрыв связи с БД»: порог рестарта после потери связи с БД
+    // (env `SYNTH_STORAGE_LOST_CONNECTION_RESTART_MS` > config.yaml > 120 000 мс;
+    // `0` — не перезапускать). Дефолт живёт в резолвере, не в схеме.
+    storageLostConnectionRestartAfterMs: resolveStorageLostConnectionRestartAfterMs(synth, env),
+    // Устаревший ключ (неявный fallback убран): передаём только явное значение —
+    // сборка хранилища предупредит один раз и проигнорирует его.
+    ...(() => {
+      const degradedMode = resolveDeprecatedDegradedMode(synth, env);
+      return degradedMode ? { degradedMode } : {};
+    })(),
     fallbackDir: resolveStorageFallbackDir(synth, env, home),
     workspacesRoot: resolveWorkspacesRoot(synth, env, home),
     defaultWorkingDir: resolveDefaultWorkspace(synth, env, home),
@@ -85,6 +98,10 @@ export function buildStandaloneOptions(input: StandaloneOptionsInput): Partial<S
     maxReadBytes: resolveMaxReadBytes(synth, env),
     maxPreviewBytes: resolveMaxPreviewBytes(synth, env),
     permissionConfig: synth.permission,
+    // TTL cookie-сессии (`auth.sessionMaxAgeMinutes`): база runtime-настройки
+    // (env `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` уже применён в конфиге
+    // `loadConfig`; runtime из `/api/v2/settings/auth` — поверх).
+    sessionMaxAgeMinutes: synth.auth.sessionMaxAgeMinutes,
     defaultPlanMode: synth.session?.planMode,
     // Секция `session` целиком: planMode + autoTitle (авто-именование).
     sessionConfig: synth.session,

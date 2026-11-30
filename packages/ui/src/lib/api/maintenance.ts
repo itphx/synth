@@ -191,7 +191,42 @@ export interface RestartResponse {
   startedAt: string
 }
 
-/** `doctor`/`status` включают пробу БД и могут отвечать дольше общего 15 с. */
+/**
+ * ADR-098: результат пробы исходного backend'а хранения
+ * (`GET /api/v2/storage/status`). В норме сервер отвечает `{status:'healthy',
+ * degraded:false}` — остальные поля только у деградации.
+ */
+export interface StorageStatusResponse {
+  /** `healthy` — хранилище в норме; `degraded` — аварийный режим. */
+  status: 'healthy' | 'degraded'
+  degraded: boolean
+  /** Фактический backend (`postgres` | `file` | `file-fallback`). */
+  backend?: string
+  /** Режим восстановления: данные исходного backend'а недоступны (только чтение). */
+  recoveryMode?: boolean
+  /** Каталог файлового фоллбека. */
+  fallbackDir?: string
+  /** Причина недоступности хранилища. */
+  reason?: string
+  /** ISO-метка начала текущего состояния. */
+  since?: string
+  /** План возврата к исходному backend'у (у `healthy` отсутствует). */
+  recovery?: {
+    /** Автоматического возврата нет (ADR-098): нужен перезапуск инстанса. */
+    autoRecovery: boolean
+    restartRequired: boolean
+    /** Что делать человеку (текст сервера: БД, `synth doctor`, журнал). */
+    hint?: string
+    /** Проба соединения с исходным backend'ом (latency/ошибка). */
+    connection?: {
+      ok: boolean
+      latencyMs?: number
+      error?: string
+    }
+  }
+}
+
+/** `doctor`/`status`/`storage/status` включают пробу БД и могут отвечать дольше общего 15 с. */
 const LONG_READ_TIMEOUT_MS = 60_000
 
 export const maintenanceApi = {
@@ -213,6 +248,21 @@ export const maintenanceApi = {
   /** GET /maintenance/migrations — состояние схемы данных (ADR-092). */
   async getMigrations(): Promise<MigrationPlan> {
     return fetchJSON<MigrationPlan>(`${BASE_URL}/maintenance/migrations`)
+  },
+
+  // --- ADR-098: диагностика хранилища (A3) ---
+  /**
+   * GET /storage/status — проба **исходного** backend'а хранения.
+   *
+   * В отличие от `/health` (дешёвый снимок) этот эндпоинт реально проверяет
+   * соединение с БД и отдаёт `recovery.connection{ok,latencyMs,error}` + `hint`
+   * («что делать»). Поэтому у него явный длинный дедлайн и его зовут только по
+   * действию человека (кнопка «Проверить соединение»), а не по таймеру.
+   */
+  async getStorageStatus(): Promise<StorageStatusResponse> {
+    return fetchJSON<StorageStatusResponse>(`${BASE_URL}/storage/status`, {
+      timeoutMs: LONG_READ_TIMEOUT_MS,
+    })
   },
 
   /** POST /maintenance/migrations/apply — применить pending-миграции (`{confirm:true}`). */

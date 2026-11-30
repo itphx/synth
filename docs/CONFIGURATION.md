@@ -36,8 +36,11 @@ CLI-флаги > env vars (SYNTH_*) > config.yaml > defaults
 | `SYNTH_POSTGRES_SSLMODE` | ADR-097/ADR-099: TLS-режим соединения с БД: `disable` / `require` / `verify-full` (`verify-ca` — алиас `verify-full`); приоритетнее legacy `ssl` | — |
 | `SYNTH_POSTGRES_POOL_MAX` | ADR-097: максимальный размер пула соединений | `10` |
 | `SYNTH_POSTGRES_PASSWORD` | ADR-097: пароль БД — **только** env или файл `{dataDir}/secrets/postgres-password` (в `config.yaml` не хранится, инвариант 13) | — |
-| `SYNTH_DEGRADED_MODE` | ADR-098: поведение при недоступности БД (`fallback-file`/`halt`) | `fallback-file` |
-| `SYNTH_STORAGE_FALLBACK_DIR` | ADR-098: каталог файлового фоллбека при деградации | `{dataDir}/fallback` |
+| `SYNTH_STORAGE_STARTUP_WAIT_MS` | A1: сколько ждать БД на старте (backoff 500→8000 мс), затем exit 69; `0` — не ждать | `60000` |
+| `SYNTH_DEGRADED_MODE` | ⚠️ **устарел** (A1): неявного файлового fallback больше нет; ключ читается с однократным `warn` и ни на что не влияет. Аварийная диагностика — `synth serve --recovery` | — |
+| `SYNTH_STORAGE_RECOVERY` | A1: явный режим восстановления — read-only на `storage.fallbackDir` (`1` — включён); автоматически не включается | — |
+| `SYNTH_STORAGE_LOST_CONNECTION_RESTART_MS` | A2: через сколько непрерывного отсутствия связи с БД (мс) процесс перезапускается (`exit 69`); `0` — не перезапускать, только баннер | `120000` |
+| `SYNTH_STORAGE_FALLBACK_DIR` | A1/ADR-098: каталог read-only режима восстановления (`--recovery`) | `{dataDir}/fallback` |
 | `SYNTH_WORKSPACES_ROOT` | Корень каталогов workspace проектов (`storage.workspacesRoot`) | `{dataDir}/workspaces` |
 | `SYNTH_DEFAULT_WORKSPACE` | Рабочий каталог по умолчанию (`storage.defaultWorkspace`) | `{dataDir}/workspaces/default` |
 | `SYNTH_WORKSPACE_OUTSIDE_ROOT` | ADR-075: политика абсолютного workspace вне `workspacesRoot` (`confirm`/`deny`) | по режиму (standalone — `confirm`, managed — `deny`) |
@@ -226,6 +229,7 @@ SNAKE_CASE: `autoBind` → `SYNTH_EVENTS_AUTO_BIND`, `ephemeralTtl` →
 | `SYNTH_RECOVERY_CRASH_LOOP_WINDOW_MINUTES` | number | `recovery.crashLoop.windowMinutes` (окно детекта crash-loop) |
 | `SYNTH_RECOVERY_CRASH_LOOP_MAX_RESTARTS` | number | `recovery.crashLoop.maxRestarts` (порог crash-loop в окне) |
 | `SYNTH_LIMITS_SESSION_OPS_PER_MINUTE` | number | `limits.sessionOpsPerMinute` (лимит тяжёлых операций с сессиями — импорт/экспорт/форк/merge — в минуту на креденту; `0` — без ограничения) |
+| `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` | number | `auth.sessionMaxAgeMinutes` (время жизни cookie-сессии, минуты; 1…525600; legacy-имя `SYNTH_SESSION_MAX_AGE` — алиас с однократным warn) |
 | `SYNTH_LLM_MAX_TOKENS` | number | `llm.maxTokens` (лимит вывода по умолчанию; `0` — авто-дефолт ядра) |
 | `SYNTH_CONTEXT_WINDOW_POLICY` | string (`off`/`warn`/`enforce`) | `context.windowPolicy` (политика ограничения контекстного окна; дефолт `warn`) |
 | `SYNTH_SESSION_AUTO_TITLE_ENABLED` | boolean | `session.autoTitle.enabled` (мастер-выключатель авто-именования сессии) |
@@ -447,12 +451,21 @@ storage:
     sslmode: ""                   # ADR-099: disable | require | verify-full (verify-ca — алиас);
                                   # CA/mTLS — из security.tls; SYNTH_POSTGRES_SSLMODE; TLS-параметры в dsn запрещены
     poolMax: 10                   # SYNTH_POSTGRES_POOL_MAX — максимальный размер пула
+    startupWaitMs: 60000          # A1: бюджет ожидания БД на старте (backoff 500→8000 мс),
+                                  # затем exit 69 (супервизор поднимает процесс); 0 — не ждать;
+                                  # SYNTH_STORAGE_POSTGRES_STARTUP_WAIT_MS (короткое имя
+                                  # SYNTH_STORAGE_STARTUP_WAIT_MS — тоже принимается)
     # ПАРОЛЬ здесь НЕ хранится (инвариант 13): env SYNTH_POSTGRES_PASSWORD или файл
     # {dataDir}/secrets/postgres-password.
-  degradedMode: "fallback-file"   # ADR-098: при недоступности БД — fallback-file (файловый фоллбек,
-                                  # строго read-only) | halt (остановить старт); SYNTH_DEGRADED_MODE
-  fallbackDir: ""                 # ADR-098: каталог файлового фоллбека; пусто — {dataDir}/fallback;
-                                  # SYNTH_STORAGE_FALLBACK_DIR
+  # ⚠️ `degradedMode` УСТАРЕЛ (A1 «Старт без БД»): неявного файлового fallback больше нет —
+  # недоступная БД даёт exit 69 и рестарт супервизором. Ключ читается с warn и игнорируется.
+  # degradedMode: "fallback-file"
+  fallbackDir: ""                 # ADR-098/A1: каталог ТОЛЬКО для режима восстановления
+                                  # (`synth serve --recovery` / SYNTH_STORAGE_RECOVERY=1),
+                                  # read-only; пусто — {dataDir}/fallback; SYNTH_STORAGE_FALLBACK_DIR
+  lostConnectionRestartAfterMs: 120000  # A2: связь с БД пропала на живом процессе — через сколько мс
+                                  # перезапустить процесс (exit 69); 0 — не перезапускать;
+                                  # SYNTH_STORAGE_LOST_CONNECTION_RESTART_MS
   workspacesRoot: ""              # если пусто — {dataDir}/workspaces; SYNTH_WORKSPACES_ROOT
   defaultWorkspace: ""            # если пусто — {dataDir}/workspaces/default; SYNTH_DEFAULT_WORKSPACE
   workspaceOutsideRoot: ""        # ADR-075: политика для абсолютного workspace вне workspacesRoot
@@ -506,7 +519,11 @@ ssh:                             # PROP-124: режим работы инста�
 auth:
   debugMode: false                # SYNTH_AUTH_DEBUG
   apiKeyRoles: ["USER"]           # SYNTH_API_KEY_ROLES: роли единого API-ключа (по умолчанию USER, не ADMIN)
-  sessionMaxAgeMinutes: 1440
+  sessionMaxAgeMinutes: 1440      # время жизни cookie-сессии, минут (1…525600); runtime-настраивается из UI:
+                                  # «Безопасность» → «Время жизни сессии» (`/api/v2/settings/auth`);
+                                  # SYNTH_AUTH_SESSION_MAX_AGE_MINUTES (минуты) — legacy managed-имя
+                                  # SYNTH_SESSION_MAX_AGE остаётся алиасом с однократным warn;
+                                  # приоритет env > runtime > config > 1440; применяется к новым логинам
   # oidc: { enabled: false, issuer: "", clientId: "", clientSecret: "", redirectUri: "http://localhost:5002/auth/callback", cliClientId: "synth-cli" }
   # oidc.groups: { claim: "groups", allow: [] }   # ADR-140: группы (claim + allowlist); пустой allowlist — групп нет
 
@@ -860,14 +877,34 @@ runtime-настройки у секции нет — применяется п�
 - **TLS-параметры в DSN запрещены.** Строка подключения `storage.postgres.dsn` не должна нести `sslmode`/`sslrootcert`/`sslcert`/`sslkey`/`ssl`/`sslnegotiation`/`uselibpqcompat`: драйвер `pg` накладывает распарсенный DSN **поверх** явного конфига (`Object.assign({}, config, parse(connectionString))`) и молча перекрывает `ssl`-объект — вплоть до отключения TLS. Обнаружение → ошибка конфигурации: `TLS-параметры в DSN запрещены (обнаружено: …). … задайте их только в storage.postgres.sslmode + security.tls` (`assertNoDsnTlsParams`, `packages/storage-postgres/src/pool.ts`). Проверяются и URL-форма (`?sslmode=…`), и libpq-подобная (`sslmode=…`).
 - **TLS применяется при старте** (live-переключения нет): изменения — в т.ч. сохранённые из UI в `security-tls.json` — вступают в силу после рестарта.
 
-### Деградированный режим при недоступности БД (`storage.degradedMode`, ADR-098)
+### Недоступная БД на старте: ожидание, отказ, режим восстановления (A1, ADR-098)
 
-Если выбран `postgres`, но БД недоступна на старте, поведение задаёт `storage.degradedMode` (env `SYNTH_DEGRADED_MODE` > config > `fallback-file`; резолвер `resolveDegradedMode`):
+Если выбран `postgres`, но БД недоступна на старте (типовой случай — машина перезагрузилась,
+контейнер Postgres поднимается позже сервиса), сервис **ждёт БД**, а затем **честно падает**:
+тихого ухода на файловое хранилище больше **нет** (иначе UI открывался бы на пустом инстансе —
+«сессии исчезли», а любое действие отдавало `503`).
 
-- `fallback-file` (по умолчанию) — сервис поднимается на **файловом фоллбеке** в `storage.fallbackDir` (env `SYNTH_STORAGE_FALLBACK_DIR` > config > `{dataDir}/fallback`; **отдельный** от `dataDir` каталог) в **строгом read-only**: мутации → `503 STORAGE_DEGRADED_READONLY`, не-администраторам — `503 STORAGE_DEGRADED`. `/health` отдаёт `status: 'degraded'` + блок `storage.{backend,fallbackDir,reason,since}`; диагностика — `GET /api/v2/storage/status`.
-- `halt` — старт останавливается с внятной ошибкой (`STORAGE_UNAVAILABLE`).
+1. **Ожидание с backoff.** Повторные попытки подключения: паузы `500 → 1000 → 2000 → 4000 → 8000` мс
+   до исчерпания бюджета `storage.postgres.startupWaitMs` (env
+   `SYNTH_STORAGE_POSTGRES_STARTUP_WAIT_MS`/`SYNTH_STORAGE_STARTUP_WAIT_MS`, дефолт `60000`, `0` — не ждать).
+   Ретраятся только «сетевые» отказы БД (`PostgresConnectionError`, SQLSTATE `08*`/`57P01-03`, ошибка
+   аутентификации сервера `28P01`/`28000`/`42501`); ошибки конфигурации/зависимостей/«схема новее» падают сразу.
+2. **Отказ с кодом 69.** Бюджет исчерпан → `StorageUnavailableError` (`STORAGE_UNAVAILABLE`) и выход с
+   кодом **69** (`EX_UNAVAILABLE`; 75 — штатный рестарт из API, 1 — баг). Процесс поднимает супервизор:
+   `synth service install` (`Restart=on-failure`, `StartLimitIntervalSec=0`, `RestartSec=10`), `dev.sh`
+   (перезапуск на 69 и 75), docker (`restart: unless-stopped` + healthcheck), k8s (CrashLoopBackOff).
+3. **Режим восстановления (явный).** `synth serve --recovery` (env `SYNTH_STORAGE_RECOVERY=1`) поднимает
+   **read-only** инстанс на `storage.fallbackDir`: мутации → `503 STORAGE_DEGRADED_READONLY`, доступ —
+   администраторам, `/health` → `status:'degraded'` + `storage.{degraded,recovery:true,backend:'file-fallback',fallbackDir,reason,since}`,
+   `GET /api/v2/storage/status` пробует исходную БД и подсказывает, что делать. Автоматически этот режим
+   не включается никогда — только руками.
 
-**Fail-closed** (фоллбек **не** применяется независимо от `degradedMode`): ошибка конфигурации/кред (`STORAGE_POSTGRES_CONFIG_INVALID`), отсутствие зависимости (`…DEPENDENCY_MISSING`, нет `pg`), незагружаемый пакет-драйвер (`STORAGE_BACKEND_UNAVAILABLE`), схема БД новее драйвера (`…SCHEMA_TOO_NEW`). Деградация охватывает **отказ БД** (сеть/класс `08`/`57P0x`, auth-ошибка сервера, `…SCHEMA_OUTDATED` — лечится `synth migrate`, прочие runtime-ошибки). Авто-возврата к БД **нет** — только рестарт после восстановления соединения ([ADR-098](./arch_decisions/adr-098-storage-degraded-recovery.md)); процедуры — [MAINTENANCE.md](./MAINTENANCE.md).
+**Диагностика.** Причина старта: одна строка на попытку (`[storage] попытка N/M — …`) и итог в stderr;
+`synth doctor` показывает «старт: попыток N, ожидание X из Y с»; в UI недоступный бэкенд виден как
+«сервер не отвечает / запускается» (экран входа с подсказками), а живой обрыв связи — как баннер.
+
+**Устаревший ключ.** `storage.degradedMode` (`fallback-file`|`halt`) больше не управляет штатным
+поведением: заданный ключ даёт однократный `warn` и игнорируется. Процедуры — [MAINTENANCE.md](./MAINTENANCE.md).
 
 ### Исполнение (топология) (`execution.*`, ADR-135; ADR-077 — legacy)
 
@@ -2725,6 +2762,42 @@ limits:
   — там же живут backend-only `import`/`import-batch`/`export`. В standalone-core настройка
   читается и хранится, но счётчиков нет: маршрутов импорта/экспорта в core-сборке не существует,
   а `fork`/`merge` там не ограничиваются (лимитер передаётся из backend middleware'ом).
+
+### Время жизни сессии (`auth.sessionMaxAgeMinutes`)
+
+Сколько действует cookie-сессия — и в **managed** (`user_session`), и в **standalone**
+(`synth_session`). Раньше TTL был константой сборки (24 ч): в standalone его нельзя было
+изменить вовсе, в managed — только env-переменной `SYNTH_SESSION_MAX_AGE`.
+
+| Поле | Назначение | По умолчанию |
+|------|-----------|--------------|
+| `auth.sessionMaxAgeMinutes` | Время жизни cookie-сессии, **минуты** (целое 1…525600). Настраивается в UI (Настройки → «Безопасность» → «Время жизни сессии») / `GET/PUT/DELETE /api/v2/settings/auth`; приоритет env > runtime > config. Env — `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` | `1440` (24 ч) |
+
+```yaml
+auth:
+  sessionMaxAgeMinutes: 1440   # 1…525600; 0 и отрицательные — ошибка валидации
+```
+
+- **Применяется к новым входам без рестарта.** Cookie выдаётся с текущим TTL на каждый
+  логин: cookie-сеттеры standalone (`auth/local.ts`) и managed (`auth/middleware.ts`)
+  читают живой резолвер `resolveSessionMaxAge`, поэтому `PUT /api/v2/settings/auth`
+  (или `DELETE` — сброс к env/config/default) действует сразу, `restartRequired: false`.
+- **Уже выданные сессии тоже подчиняются новому TTL (B1).** Cookie standalone несёт время
+  выдачи (`{v:3, …, iat}`), а managed хранит `iat` в записи серверной сессии; сервер
+  проверяет `now - iat` против **текущего** TTL. Сокращение TTL истекает ранее выданные
+  сессии сразу (рост TTL их не продлевает — абсолютный `Max-Age` не меняется), а открытые
+  долгоживущие каналы (WS/SSE) закрываются на следующем такте: WS — кодом `4401`, SSE —
+  завершением стрима. Cookie старого формата (v1/v2, без `iat`) не принимаются — после
+  обновления нужен однократный перелогин.
+- **Приоритет:** env `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` > runtime (`settings.json`/PG,
+  UI/API) > `config.yaml` > `1440`. При env-значении runtime заблокирован: `PUT` другого
+  значения → `409 ENV_LOCKED` (с `fields:['sessionMaxAgeMinutes']`), из UI поле недоступно.
+  Невалидное env-значение (не целое в границах) — предупреждение в лог и игнор (fail-soft).
+- **Legacy-имя `SYNTH_SESSION_MAX_AGE`** (минуты, managed-профили) остаётся рабочим
+  алиасом с однократным `warn` в лог; новое имя `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES`
+  приоритетнее (при обоих значениях legacy игнорируется).
+- **Правка аудируется:** `scope:'auth'`, `action:'update'|'reset'`, `before`/`after` —
+  только значение TTL в минутах (не секрет).
 
 ### Авто-заголовок сессии (`session.autoTitle`)
 

@@ -15,6 +15,12 @@ import {
   MIN_PREVIEW_BYTES,
   MAX_PREVIEW_BYTES_LIMIT,
 } from '../types/index.js';
+import {
+  DEFAULT_POSTGRES_STARTUP_WAIT_MS,
+  DEFAULT_STORAGE_LOST_CONNECTION_RESTART_AFTER_MS,
+  MAX_POSTGRES_STARTUP_WAIT_MS,
+  MAX_STORAGE_LOST_CONNECTION_RESTART_AFTER_MS,
+} from './types.js';
 import { defaultConfig } from './defaults.js';
 import { normalizePostgresSslMode, type PostgresSslMode } from './tls.js';
 
@@ -382,7 +388,20 @@ export interface ResolvedPostgresConfig {
   /** Legacy-флаг TLS (когда `sslmode` не задан). */
   ssl?: boolean;
   poolMax?: number;
+  /**
+   * A1 «Старт без БД»: бюджет ожидания БД на старте, мс (`0` — не ждать).
+   * Резолвится (`SYNTH_STORAGE_STARTUP_WAIT_MS`/`SYNTH_STORAGE_POSTGRES_STARTUP_WAIT_MS`
+   * > `storage.postgres.startupWaitMs` > `DEFAULT_POSTGRES_STARTUP_WAIT_MS`).
+   */
+  startupWaitMs?: number;
 }
+
+/** A1 «Старт без БД»: дефолтный бюджет ожидания БД на старте — 60 с (см. `types.ts`). */
+export { DEFAULT_POSTGRES_STARTUP_WAIT_MS, MAX_POSTGRES_STARTUP_WAIT_MS } from './types.js';
+export {
+  DEFAULT_STORAGE_LOST_CONNECTION_RESTART_AFTER_MS,
+  MAX_STORAGE_LOST_CONNECTION_RESTART_AFTER_MS,
+} from './types.js';
 
 /**
  * ADR-097: параметры PostgreSQL-backend. Приоритет (ADR-023): env
@@ -447,7 +466,50 @@ export function resolvePostgresConfig(
   }
   if (sslmode !== undefined) result.sslmode = sslmode;
 
+  // A1 «Старт без БД»: бюджет ожидания БД на старте. Каноническое env-имя по
+  // правилу `env-overrides.ts` — `SYNTH_STORAGE_POSTGRES_STARTUP_WAIT_MS`
+  // (ключ `storage.postgres.startupWaitMs`, применяется в `loadConfig`); здесь
+  // же читается **короткое** имя `SYNTH_STORAGE_STARTUP_WAIT_MS` (решение
+  // владельца 2026-11-29) — оно приоритетнее, как любой env над config.yaml.
+  // `0` — допустимое значение («не ждать»), поэтому не переиспользуем
+  // `resolvePositiveIntEnv` (он отбрасывает `0`).
+  const startupWaitMs = resolveNonNegativeIntEnv(
+    e.SYNTH_STORAGE_STARTUP_WAIT_MS,
+    cfg.startupWaitMs,
+    'SYNTH_STORAGE_STARTUP_WAIT_MS',
+  );
+  result.startupWaitMs = clampStartupWaitMs(startupWaitMs);
+
   return result;
+}
+
+/**
+ * Привести бюджет ожидания БД к допустимому: целое `0…MAX`, иначе дефолт.
+ * Env-значение проверяется здесь ещё и потому, что реестр `ENV_OVERRIDES`
+ * применяется **после** валидации схемы (отрицательное/огромное значение из env
+ * схему бы уже не прошло).
+ */
+function clampStartupWaitMs(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value < 0) {
+    return DEFAULT_POSTGRES_STARTUP_WAIT_MS;
+  }
+  return Math.min(Math.floor(value), MAX_POSTGRES_STARTUP_WAIT_MS);
+}
+
+/** Парсит неотрицательное целое из env; невалидно → warn + фолбэк на config. */
+function resolveNonNegativeIntEnv(
+  rawEnv: string | undefined,
+  cfgValue: number | undefined,
+  envName: string,
+): number | undefined {
+  if (rawEnv !== undefined && rawEnv !== '') {
+    const n = Number(rawEnv);
+    if (Number.isFinite(n) && Number.isInteger(n) && n >= 0) return n;
+    console.warn(
+      `[config] невалидное значение ${envName}="${rawEnv}" (ожидается целое ≥ 0) — игнорируется`,
+    );
+  }
+  return cfgValue;
 }
 
 /** Парсит положительное целое из env; невалидно → warn + фолбэк на config. */
@@ -512,17 +574,20 @@ function isDegradedMode(value: unknown): value is 'fallback-file' | 'halt' {
 }
 
 /**
- * ADR-098 (W5): политика при недоступности выбранного backend —
- * `fallback-file` (default) | `halt`. Читать через этот резолвер.
+ * ADR-098 (W5) → **устарело** (A1 «Старт без БД», решение владельца 2026-11-29):
+ * явно заданное значение политики (`env SYNTH_DEGRADED_MODE` >
+ * `config.storage.degradedMode`), либо `undefined` — «не задано».
  *
- * Приоритет (ADR-023): env `SYNTH_DEGRADED_MODE` > `config.storage.degradedMode` >
- * `fallback-file`. Невалидное env-значение — warn и фолбэк на config (fail-soft,
- * как прочие env-резолверы storage-секции `SYNTH_STORAGE_BACKEND`/`SYNTH_POSTGRES_*`).
+ * Неявный файловый фоллбек из штатного пути убран: при недоступности БД сервис
+ * ждёт её (`storage.postgres.startupWaitMs`) и завершается с кодом 69; read-only
+ * файловый режим включается только явно (`synth serve --recovery`).
+ * Отличие от `resolveDegradedMode` в том, что дефолт **не подставляется** — значит
+ * вызывающий отличает «ключ задан» от «ключа нет» и может один раз предупредить.
  */
-export function resolveDegradedMode(
+export function resolveDeprecatedDegradedMode(
   config: SynthConfig,
   env?: NodeJS.ProcessEnv,
-): 'fallback-file' | 'halt' {
+): 'fallback-file' | 'halt' | undefined {
   const raw = (env ?? process.env).SYNTH_DEGRADED_MODE;
   if (raw !== undefined && raw !== '') {
     if (isDegradedMode(raw)) return raw;
@@ -531,7 +596,85 @@ export function resolveDegradedMode(
         `(ожидается ${DEGRADED_MODES.map((m) => `'${m}'`).join(' | ')}) — игнорируется`,
     );
   }
-  return config.storage.degradedMode ?? 'fallback-file';
+  return config.storage.degradedMode;
+}
+
+/**
+ * ADR-098 (W5) — **legacy**: политика при недоступности backend'а с дефолтом
+ * `fallback-file`. Штатное поведение этим значением больше **не управляется**
+ * (см. `resolveDeprecatedDegradedMode`); функция оставлена для совместимости
+ * потребителей и тестов.
+ */
+export function resolveDegradedMode(
+  config: SynthConfig,
+  env?: NodeJS.ProcessEnv,
+): 'fallback-file' | 'halt' {
+  return resolveDeprecatedDegradedMode(config, env) ?? 'fallback-file';
+}
+
+/**
+ * A1 «Старт без БД»: явный режим восстановления (read-only файловый контекст в
+ * `storage.fallbackDir` + пометка деградации `recovery: true`). Приоритет
+ * (ADR-023): CLI-флаг `synth serve --recovery` (`explicit`) > env
+ * `SYNTH_STORAGE_RECOVERY` (`1`/`true`) > `false`.
+ *
+ * В recovery сервис **никогда** не попадает автоматически: только явным
+ * флагом/env. Мутации в этом режиме блокируются guard'ом (503), доступ — ADMIN.
+ */
+export function resolveStorageRecovery(
+  env?: NodeJS.ProcessEnv,
+  explicit?: boolean,
+): boolean {
+  if (explicit === true) return true;
+  const raw = (env ?? process.env).SYNTH_STORAGE_RECOVERY;
+  if (raw === undefined || raw === '') return false;
+  const value = raw.trim().toLowerCase();
+  if (value === '1' || value === 'true') return true;
+  if (value === '0' || value === 'false') return false;
+  console.warn(
+    `[config] невалидное значение SYNTH_STORAGE_RECOVERY="${raw}" (ожидается 1/true/0/false) — игнорируется`,
+  );
+  return false;
+}
+
+/**
+ * A2 «Живой обрыв связи с БД»: порог «связь не вернулась — перезапускаем
+ * процесс», мс.
+ *
+ * Приоритет (ADR-023): env > `config.storage.lostConnectionRestartAfterMs` >
+ * `DEFAULT_STORAGE_LOST_CONNECTION_RESTART_AFTER_MS` (120 000 мс).
+ *
+ * Имена env: каноническое по решению владельца 2026-11-29 —
+ * `SYNTH_STORAGE_LOST_CONNECTION_RESTART_MS` (короче собранного по общему
+ * правилу `SYNTH_<SECTION>_<KEY>`); вторым принимается `AFTER_MS`-вариант
+ * (`SYNTH_STORAGE_LOST_CONNECTION_RESTART_AFTER_MS`), чтобы правило
+ * `SYNTH_<SECTION>_<KEY>` тоже работало — как у A1
+ * (`SYNTH_STORAGE_STARTUP_WAIT_MS` / `SYNTH_STORAGE_POSTGRES_STARTUP_WAIT_MS`).
+ *
+ * `0` — не перезапускать (валидное значение, не «не задано»). Невалидное
+ * env-значение (не число / отрицательное) — warn + игнор (fail-soft, как
+ * остальные env-резолверы); значение выше потолка обрезается до
+ * `MAX_STORAGE_LOST_CONNECTION_RESTART_AFTER_MS`.
+ */
+export function resolveStorageLostConnectionRestartAfterMs(
+  config: SynthConfig,
+  env?: NodeJS.ProcessEnv,
+): number {
+  const source = env ?? process.env;
+  const raw =
+    source.SYNTH_STORAGE_LOST_CONNECTION_RESTART_MS ||
+    source.SYNTH_STORAGE_LOST_CONNECTION_RESTART_AFTER_MS;
+  if (raw !== undefined && raw !== '') {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 0) return Math.min(Math.floor(n), MAX_STORAGE_LOST_CONNECTION_RESTART_AFTER_MS);
+    console.warn(
+      `[config] невалидное значение SYNTH_STORAGE_LOST_CONNECTION_RESTART_MS="${raw}" ` +
+        '(ожидается неотрицательное число миллисекунд, 0 — не перезапускать) — игнорируется',
+    );
+  }
+  const configured = config.storage.lostConnectionRestartAfterMs;
+  if (configured === undefined) return DEFAULT_STORAGE_LOST_CONNECTION_RESTART_AFTER_MS;
+  return Math.min(Math.max(0, Math.floor(configured)), MAX_STORAGE_LOST_CONNECTION_RESTART_AFTER_MS);
 }
 
 /**

@@ -10,7 +10,7 @@ import type {
   WorkspaceOutsideRootPolicy, WebhooksConfig, SummarizationConfig, Session, Message,
   PluginServerPolicy, BackgroundRunRecord,
 } from '@itphx/synth-shared';
-import { ensureDataDir, mergeModelCompatibility, parsePrincipalId, readTlsRuntimeSettings, SYNTH_VERSION, generateId, makeTextPart, nowISO, MessageRole } from '@itphx/synth-shared';
+import { ensureDataDir, mergeModelCompatibility, parsePrincipalId, readTlsRuntimeSettings, resolveStorageRecovery, SYNTH_VERSION, generateId, makeTextPart, nowISO, MessageRole } from '@itphx/synth-shared';
 import { DEFAULT_TOOL_OUTPUT_MAX_BYTES, DEFAULT_TOOL_OUTPUT_MAX_LINES } from '@itphx/synth-shared/config';
 // ADR-135: применение runtime-каталога профилей исполнения (runtime > config,
 // env/CLI выше — их разрешает `resolveExecutionConfig`, ADR-023).
@@ -328,7 +328,9 @@ export async function createStandaloneStorage(config: StandaloneConfig): Promise
       const runtime = readTlsRuntimeSettings(config.dataDir);
       return runtime ? { tlsRuntime: runtime } : {};
     })(),
-    degradedMode: config.degradedMode ?? 'fallback-file',
+    degradedMode: config.degradedMode,
+    // A1 «Старт без БД»: явный recovery (флаг) > env `SYNTH_STORAGE_RECOVERY`.
+    ...((config.storageRecovery ?? resolveStorageRecovery(process.env)) ? { recovery: true } : {}),
     fallbackDir: config.fallbackDir ?? join(config.dataDir, 'fallback'),
     dedupStore: config.eventsConfig?.dedupStore,
     scheduleCrossProcess: config.schedulerConfig?.crossProcessLocks ?? false,

@@ -3,7 +3,8 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve as resolvePath } from 'node:path';
-import { resolveDataDir, resolvePort, resolveDefaultWorkspace, resolveWorkspacesRoot, resolveWorkspaceOutsideRootPolicy, resolveSecretKey, resolveStorageBackend, resolvePostgresConfig, resolvePostgresPassword, resolveDegradedMode, resolveStorageFallbackDir, resolveIgnoreRules, resolveHome, defaultConfigPath, findConfigPath, resolveProfilesPath, resolveCredentialsPath, resolveMaxUploadBytes, resolveMaxReadBytes, resolveMaxPreviewBytes, ensureFirstRun } from './resolve.js';
+import { resolveDataDir, resolvePort, resolveDefaultWorkspace, resolveWorkspacesRoot, resolveWorkspaceOutsideRootPolicy, resolveSecretKey, resolveStorageBackend, resolvePostgresConfig, resolvePostgresPassword, resolveDegradedMode, resolveStorageRecovery, resolveStorageFallbackDir, resolveIgnoreRules, resolveHome, defaultConfigPath, findConfigPath, resolveProfilesPath, resolveCredentialsPath, resolveMaxUploadBytes, resolveMaxReadBytes, resolveMaxPreviewBytes, ensureFirstRun } from './resolve.js';
+import { ENV_OVERRIDES, envOverrideName } from './env-overrides.js';
 import { defaultConfig } from './defaults.js';
 import type { SynthConfig } from './types.js';
 
@@ -475,6 +476,8 @@ describe('resolvePostgresConfig / resolvePostgresPassword (ADR-097)', () => {
       port: 6432,
       database: 'env-db',
       user: 'env-user',
+      // A1 «Старт без БД»: бюджет ожидания БД резолвится всегда (дефолт 60 с).
+      startupWaitMs: 60_000,
     });
   });
 
@@ -493,6 +496,7 @@ describe('resolvePostgresConfig / resolvePostgresPassword (ADR-097)', () => {
       ssl: true,
       poolMax: 10,
       schema: 'synth',
+      startupWaitMs: 60_000,
     });
   });
 
@@ -505,6 +509,7 @@ describe('resolvePostgresConfig / resolvePostgresPassword (ADR-097)', () => {
     expect(resolvePostgresConfig(c, { SYNTH_POSTGRES_PORT: 'nope', SYNTH_POSTGRES_SSL: 'maybe' })).toEqual({
       port: 5432,
       ssl: true,
+      startupWaitMs: 60_000,
     });
     expect(warn).toHaveBeenCalledTimes(2);
   });
@@ -516,13 +521,21 @@ describe('resolvePostgresConfig / resolvePostgresPassword (ADR-097)', () => {
         ...cfg,
         storage: { ...cfg.storage, postgres: { host: 'h', sslmode: 'verify-full' } },
       };
-      expect(resolvePostgresConfig(c, {})).toEqual({ host: 'h', sslmode: 'verify-full' });
+      expect(resolvePostgresConfig(c, {})).toEqual({
+        host: 'h',
+        sslmode: 'verify-full',
+        startupWaitMs: 60_000,
+      });
 
       const c2: SynthConfig = {
         ...cfg,
         storage: { ...cfg.storage, postgres: { host: 'h', sslmode: 'verify-ca' } },
       };
-      expect(resolvePostgresConfig(c2, {})).toEqual({ host: 'h', sslmode: 'verify-full' });
+      expect(resolvePostgresConfig(c2, {})).toEqual({
+        host: 'h',
+        sslmode: 'verify-full',
+        startupWaitMs: 60_000,
+      });
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('verify-ca'));
     } finally {
       warn.mockRestore();
@@ -539,10 +552,12 @@ describe('resolvePostgresConfig / resolvePostgresPassword (ADR-097)', () => {
       expect(resolvePostgresConfig(c, { SYNTH_POSTGRES_SSLMODE: 'require' })).toEqual({
         host: 'h',
         sslmode: 'require',
+        startupWaitMs: 60_000,
       });
       expect(resolvePostgresConfig(c, { SYNTH_POSTGRES_SSLMODE: 'bogus' })).toEqual({
         host: 'h',
         sslmode: 'disable',
+        startupWaitMs: 60_000,
       });
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('SYNTH_POSTGRES_SSLMODE'));
     } finally {
@@ -576,6 +591,89 @@ describe('resolvePostgresConfig / resolvePostgresPassword (ADR-097)', () => {
   it('пароля нет (ни env, ни файла) → undefined', async () => {
     dir = await mkdtemp(join(tmpdir(), 'synth-pg-'));
     expect(resolvePostgresPassword({ dataDir: dir }, {})).toBeUndefined();
+  });
+});
+
+describe('resolvePostgresConfig: startupWaitMs (A1 «Старт без БД»)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('дефолт — 60 000 мс, когда ключ/env не заданы', () => {
+    expect(resolvePostgresConfig(cfg, {}).startupWaitMs).toBe(60_000);
+  });
+
+  it('config.storage.postgres.startupWaitMs применяется (`0` — не ждать)', () => {
+    const c: SynthConfig = {
+      ...cfg,
+      storage: { ...cfg.storage, postgres: { startupWaitMs: 5_000 } },
+    };
+    expect(resolvePostgresConfig(c, {}).startupWaitMs).toBe(5_000);
+
+    const zero: SynthConfig = {
+      ...cfg,
+      storage: { ...cfg.storage, postgres: { startupWaitMs: 0 } },
+    };
+    expect(resolvePostgresConfig(zero, {}).startupWaitMs).toBe(0);
+  });
+
+  it('env SYNTH_STORAGE_STARTUP_WAIT_MS приоритетнее config', () => {
+    const c: SynthConfig = {
+      ...cfg,
+      storage: { ...cfg.storage, postgres: { startupWaitMs: 5_000 } },
+    };
+    expect(
+      resolvePostgresConfig(c, { SYNTH_STORAGE_STARTUP_WAIT_MS: '15000' }).startupWaitMs,
+    ).toBe(15_000);
+  });
+
+  it('каноническое имя SYNTH_STORAGE_POSTGRES_STARTUP_WAIT_MS — из реестра ENV_OVERRIDES', () => {
+    // Реестр применяется в `loadConfig` (после схемы), поэтому здесь проверяем
+    // имя и тип определения, а значение — уже в конфиге.
+    const def = ENV_OVERRIDES.find(
+      (item) => item.section === 'storage' && item.key === 'postgres.startupWaitMs',
+    );
+    expect(def).toBeDefined();
+    expect(envOverrideName(def!)).toBe('SYNTH_STORAGE_POSTGRES_STARTUP_WAIT_MS');
+    expect(def!.type).toBe('number');
+  });
+
+  it('невалидное env-значение — warn и фолбэк на config', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const c: SynthConfig = {
+      ...cfg,
+      storage: { ...cfg.storage, postgres: { startupWaitMs: 7_000 } },
+    };
+    expect(
+      resolvePostgresConfig(c, { SYNTH_STORAGE_STARTUP_WAIT_MS: '-1' }).startupWaitMs,
+    ).toBe(7_000);
+    expect(warn).toHaveBeenCalled();
+  });
+});
+
+describe('resolveStorageRecovery (A1 «Старт без БД»)', () => {
+  it('по умолчанию выключен', () => {
+    expect(resolveStorageRecovery({})).toBe(false);
+  });
+
+  it('env SYNTH_STORAGE_RECOVERY: 1/true включают, 0/false выключают', () => {
+    expect(resolveStorageRecovery({ SYNTH_STORAGE_RECOVERY: '1' })).toBe(true);
+    expect(resolveStorageRecovery({ SYNTH_STORAGE_RECOVERY: 'true' })).toBe(true);
+    expect(resolveStorageRecovery({ SYNTH_STORAGE_RECOVERY: 'TRUE' })).toBe(true);
+    expect(resolveStorageRecovery({ SYNTH_STORAGE_RECOVERY: '0' })).toBe(false);
+    expect(resolveStorageRecovery({ SYNTH_STORAGE_RECOVERY: 'false' })).toBe(false);
+  });
+
+  it('явный аргумент (CLI-флаг --recovery) приоритетнее env', () => {
+    expect(resolveStorageRecovery({ SYNTH_STORAGE_RECOVERY: '0' }, true)).toBe(true);
+    expect(resolveStorageRecovery({}, false)).toBe(false);
+  });
+
+  it('невалидное значение — warn и false', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(resolveStorageRecovery({ SYNTH_STORAGE_RECOVERY: 'yes' })).toBe(false);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 });
 

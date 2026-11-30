@@ -1,7 +1,10 @@
+import { useState } from 'react'
 import { useAuthStore } from '@/stores/authStore'
 import { useI18n } from '@/lib/i18n'
 import { SynthLogo } from '@/components/ui'
 import { Icon } from '@/components/icon/Icon'
+import { Button } from '@/components/ui/button'
+import { StorageDiagnosticsList } from '@/components/storage/StorageDiagnostics'
 
 /**
  * Экран «Сервер недоступен» вместо формы входа.
@@ -10,11 +13,18 @@ import { Icon } from '@/components/icon/Icon'
  * входа выбрала бы ветку «API ключ» и разлогинила пользователя визуально.
  * Карточка — тот же кит, что у `LoginForm` (концентричные радиусы, ring,
  * лого), поэтому переход между экранами не «прыгает».
+ *
+ * A3: этот экран — единственный, что видит человек, если процесс завершился по
+ * коду 69 (БД недоступна на старте, ADR-098) или упал: REST не отвечает вовсе,
+ * `/health` тоже. Поэтому здесь есть не только «Повторить», но и подсказки
+ * диагностики (журнал, `synth doctor`, `docker compose ps`) — иначе экран
+ * сообщал только «не отвечает» и не давал ни одной зацепки.
  */
 export const UnreachableScreen = () => {
   const { t } = useI18n()
   const retry = useAuthStore((s) => s.retry)
   const isLoading = useAuthStore((s) => s.isLoading)
+  const [showDiagnostics, setShowDiagnostics] = useState(false)
 
   return (
     <div
@@ -48,6 +58,26 @@ export const UnreachableScreen = () => {
         >
           {isLoading ? t('common.loading') : t('auth.unreachable.retry')}
         </button>
+
+        {/* Причина «нет ответа» почти всегда одна из двух: сервер не поднялся
+            (журнал/`synth doctor`) или недоступна БД (процесс выходит с кодом 69). */}
+        <div className="mt-4">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setShowDiagnostics((v) => !v)}
+            aria-expanded={showDiagnostics}
+            data-testid="auth-unreachable-diagnostics-toggle"
+            className="w-full"
+          >
+            {showDiagnostics ? t('storage.diagnostics.hide') : t('storage.diagnostics.action')}
+          </Button>
+          {showDiagnostics && (
+            <div className="mt-3 rounded-lg border border-border/60 p-3" data-testid="auth-unreachable-diagnostics">
+              <StorageDiagnosticsList />
+            </div>
+          )}
+        </div>
       </div>
     </div>
   )

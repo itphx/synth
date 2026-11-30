@@ -180,6 +180,10 @@ const en: Dictionary = {
   'errors.rateLimited.eventKey': 'Event API key rate limit exceeded',
   'errors.rateLimited.identityClaim': 'Too many identity confirmation attempts, try again later',
   'errors.unavailable.eventsDisabled': 'External event ingestion is disabled',
+  // A2 «Живой обрыв связи с БД»: потеря связи у живого инстанса (503).
+  'errors.unavailable.storageLost':
+    'Storage is unavailable: the connection to the database was lost. The instance waits for the connection to recover (checked every 15 s) and restarts if it does not return.',
+  'errors.internal': 'Internal server error',
 
   // Auth
   'auth.unauthorized': 'Authentication required',
@@ -396,6 +400,10 @@ const ru: Dictionary = {
   'errors.rateLimited.eventKey': 'Превышен лимит запросов по API-ключу события',
   'errors.rateLimited.identityClaim': 'Слишком много попыток подтверждения идентичности, повторите позже',
   'errors.unavailable.eventsDisabled': 'Приём внешних событий отключён',
+  // A2 «Живой обрыв связи с БД»: потеря связи у живого инстанса (503).
+  'errors.unavailable.storageLost':
+    'Хранилище недоступно: связь с БД потеряна. Инстанс ждёт восстановления связи (проверка каждые 15 с) и перезапустится, если она не вернётся.',
+  'errors.internal': 'Внутренняя ошибка сервера',
 
   // Auth
   'auth.unauthorized': 'Требуется аутентификация',

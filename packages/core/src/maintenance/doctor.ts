@@ -15,7 +15,10 @@ import { isEncrypted, masterKeyFilePath, readMasterKeyFile } from '../security/c
 import type { VaultSecretRepository } from '../storage/ports/vault-secret-repository.js';
 import type { SSHKeyRepository } from '../storage/ports/ssh-key-repository.js';
 import type { SecurityAuditRepository } from '../storage/ports/security-audit-repository.js';
-import type { StorageBackendKind, StorageHealth } from '../storage/storage-context.js';
+import type { StorageBackendKind, StorageHealth, StorageStartupReport } from '../storage/storage-context.js';
+// A1 «Старт без БД»: отчёт о последнем ожидании БД в этом процессе — попадает в
+// `detail` проверки `db-connection` (сколько попыток было и сколько ждали).
+import { getLastStorageStartupReport } from '../storage/storage-context.js';
 // PROP-145 (фаза 5a): проверка/лечение `ssh-keys-vault` — тот же шов, что у
 // `synth doctor --fix` и стартовой миграции (второй копии правил переноса нет).
 import {
@@ -1231,11 +1234,26 @@ function _skippedCheck(id: string, title: string, detail = 'неприменим
 }
 
 /**
+ * A1 «Старт без БД»: человекочитаемый отрывок об ожидании БД на старте (для
+ * `detail` проверки `db-connection`). `null` — в этом процессе ожидания не было
+ * (например, `synth doctor` собирает хранилище в режиме `skip`, без ожидания) —
+ * тогда отчёт просто не добавляется.
+ */
+function _describeStorageStartup(report: StorageStartupReport | null): string | null {
+  if (!report) return null;
+  const waited = report.waitedMs > 0 ? `${(report.waitedMs / 1000).toFixed(1)} с` : '0 с';
+  if (report.recovery) return 'старт в режиме восстановления (--recovery), БД не используется';
+  const outcome = report.ok ? 'успешно' : 'без соединения';
+  return `старт ${outcome}: попыток ${report.attempts}, ожидание ${waited} из ${Math.round(report.budgetMs / 1000)} с`;
+}
+
+/**
  * Проверка БД: реальное подключение (probe) + задержка. `postgres` — единственный
  * backend с `health()`; ошибка/исключение пробы → `fail`.
  */
 async function _checkDbConnection(getHealth: () => Promise<StorageHealth>): Promise<DoctorCheck> {
   const base: Pick<DoctorCheck, 'id' | 'title'> = { id: 'db-connection', title: 'Подключение к БД' };
+  const startupNote = _describeStorageStartup(getLastStorageStartupReport());
   try {
     const health = await getHealth();
     if (!health.ok) {
@@ -1243,11 +1261,19 @@ async function _checkDbConnection(getHealth: () => Promise<StorageHealth>): Prom
         ...base,
         status: 'fail',
         detail: health.error ? `ошибка: ${health.error}` : 'БД недоступна',
-        hint: 'проверьте storage.postgres (host/port/database), пароль и доступность сервера БД',
+        hint:
+          'проверьте storage.postgres (host/port/database), пароль и доступность сервера БД; ' +
+          'на старте сервис ждёт БД до storage.postgres.startupWaitMs, затем завершается кодом 69 ' +
+          '(аварийная диагностика — synth serve --recovery)',
       };
     }
     const latency = health.latencyMs !== undefined ? `, ${health.latencyMs} мс` : '';
-    return { ...base, status: 'ok', detail: `соединение установлено${latency}` };
+    return {
+      ...base,
+      status: 'ok',
+      detail:
+        `соединение установлено${latency}` + (startupNote ? `; ${startupNote}` : ''),
+    };
   } catch (err) {
     return {
       ...base,

@@ -17,8 +17,13 @@ vi.mock('@/lib/api/profileService', () => ({
   },
 }))
 
+vi.mock('@/hooks/useNotification', () => ({ notifyMessage: vi.fn() }))
+vi.mock('@/lib/i18n/text', () => ({ i18nText: (key: string) => key }))
+
 import { api } from '@/lib/api/client'
 import { profileService } from '@/lib/api/profileService'
+import { notifyMessage } from '@/hooks/useNotification'
+import { __resetSessionPulseForTests, probeSession } from '@/lib/api/sessionPulse'
 import { useAuthStore, __resetAuthRetryForTests } from './authStore'
 
 const INITIAL_STATE = {
@@ -373,5 +378,69 @@ describe('authStore: sessionExpired', () => {
     expect(api.logout).not.toHaveBeenCalled()
     expect(api.getStatus).not.toHaveBeenCalled()
     expect(localStorage.removeItem).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * B2: независимый пульс сессии. Живой WS скрывал истёкшую сессию — плоский
+ * баннер проверял только при обрыве связи. Пульс спрашивает `GET /auth/status`
+ * независимо от транспорта.
+ */
+describe('authStore: пульс сессии (B2)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    __resetAuthRetryForTests()
+    __resetSessionPulseForTests()
+    vi.stubGlobal('localStorage', { removeItem: vi.fn() })
+    useAuthStore.setState({
+      ...INITIAL_STATE,
+      user: { id: 'u1', username: 'dev', email: null, roles: ['USER'] },
+      isAuthenticated: true,
+      isInitialized: true,
+      authPhase: 'authenticated',
+      deployment: 'managed',
+      oidcEnabled: true,
+    })
+  })
+
+  afterEach(() => {
+    __resetSessionPulseForTests()
+    vi.unstubAllGlobals()
+  })
+
+  it('authenticated: false → guest и уведомление', async () => {
+    vi.mocked(api.getStatus).mockResolvedValue({
+      authenticated: false,
+      debug_mode: false,
+      oidc_enabled: true,
+      deployment: 'managed',
+      user: null,
+    })
+
+    await probeSession()
+
+    const s = useAuthStore.getState()
+    expect(s.authPhase).toBe('guest')
+    expect(s.isAuthenticated).toBe(false)
+    expect(s.user).toBeNull()
+    // Возможности сервера сохраняются — форма входа сразу в правильной ветке.
+    expect(s.deployment).toBe('managed')
+    expect(s.oidcEnabled).toBe(true)
+    expect(notifyMessage).toHaveBeenCalledTimes(1)
+    expect(notifyMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'connection.sessionExpired', type: 'error' }),
+    )
+  })
+
+  it('сетевой сбой — состояние не меняется (не разлогинивает)', async () => {
+    vi.mocked(api.getStatus).mockRejectedValue(new TypeError('Failed to fetch'))
+
+    await probeSession()
+
+    const s = useAuthStore.getState()
+    expect(s.authPhase).toBe('authenticated')
+    expect(s.isAuthenticated).toBe(true)
+    expect(s.user?.username).toBe('dev')
+    expect(notifyMessage).not.toHaveBeenCalled()
   })
 })

@@ -22,6 +22,22 @@ export type RestartMode = 'disabled' | 'process' | 'supervisor';
 /** Exit code «временно не могу работать» — стандартный сигнал супервизору. */
 export const RESTART_EXIT_CODE = 75;
 
+/**
+ * Exit code «хранилище недоступно»: старт не смог достучаться до БД после
+ * ожидания (`storage.postgres.startupWaitMs`) и завершился осознанно
+ * (A1 «Старт без БД», решение владельца 2026-11-29).
+ *
+ * `EX_UNAVAILABLE` (sysexits.h) — сервис временно недоступен; процесс поднимает
+ * тот же супервизор, что и после `RESTART_EXIT_CODE`. Отличать важно:
+ * 69 — **БД недоступна** (внешняя причина, ретраить осмысленно),
+ * 75 — **штатный рестарт** из API (`POST /api/v2/maintenance/restart`),
+ * 1 — баг/необработанное исключение (ретрай бессмыслен, нужно вмешательство).
+ *
+ * Супервизоры: systemd-шаблон (`Restart=on-failure` — 69 покрыт), Docker
+ * `restart: unless-stopped`, `scripts/dev.sh` (перезапускает и 75, и 69).
+ */
+export const STORAGE_UNAVAILABLE_EXIT_CODE = 69;
+
 /** Публичный статус рестарта (`GET /api/v2/maintenance/restart`). */
 export interface RestartStatus {
   /** Рестарт доступен (режим не `disabled`). */
@@ -52,7 +68,7 @@ export interface RestartRequestOutcome {
 export interface ConfigureRestartOptions {
   mode: RestartMode;
   /** Фактический graceful shutdown процесса; по умолчанию — `process.exit`. */
-  request?: (restartId: string) => void | Promise<void>;
+  request?: (restartId: string, exitCode: number) => void | Promise<void>;
   /** Пояснение для `GET /restart` (напр., что перезапуск делает супервизор). */
   reason?: string;
   /** Задержка перед вызовом `request` — чтобы HTTP-ответ успел уйти. */
@@ -138,6 +154,12 @@ export function getRestartStatus(): RestartStatus {
  */
 export async function requestRestart(opts: {
   beforeRequest?: (restartId: string, mode: RestartMode) => void | Promise<void>;
+  /**
+   * Код выхода процесса (по умолчанию `RESTART_EXIT_CODE` = 75 — штатный
+   * рестарт из API). A2 передаёт `STORAGE_UNAVAILABLE_EXIT_CODE` (69):
+   * супервизор и оператор должны отличать «БД пропала» от рестарта по кнопке.
+   */
+  exitCode?: number;
 } = {}): Promise<RestartRequestOutcome> {
   const status = getRestartStatus();
   if (!status.supported) {
@@ -170,25 +192,30 @@ export async function requestRestart(opts: {
 
   const delayMs = currentConfig.delayMs ?? DEFAULT_RESTART_DELAY_MS;
   const request = currentConfig.request;
+  // A2: код выхода — часть запроса (69 — недоступное хранилище, 75 — штатный
+  // рестарт): без него супервизор видел бы все причины одинаково.
+  const exitCode = opts.exitCode ?? RESTART_EXIT_CODE;
   const timer = setTimeout(() => {
     if (!request) {
       // Без обработчика выходим как обычно: так рестарт не «зависает».
-      console.warn('[restart] обработчик рестарта не задан — выход с кодом 75');
-      process.exit(RESTART_EXIT_CODE);
+      console.warn(`[restart] обработчик рестарта не задан — выход с кодом ${exitCode}`);
+      process.exit(exitCode);
       return;
     }
     try {
-      void Promise.resolve(request(restartId)).catch((err: unknown) => {
+      void Promise.resolve(request(restartId, exitCode)).catch((err: unknown) => {
         console.error(
           `[restart] ошибка graceful shutdown: ${err instanceof Error ? err.message : String(err)}`,
         );
-        process.exit(RESTART_EXIT_CODE);
+        // Код выхода — из запроса: ошибка в шагах shutdown не должна превращать
+        // «БД недоступна» (69) в «штатный рестарт» (75).
+        process.exit(exitCode);
       });
     } catch (err) {
       console.error(
         `[restart] ошибка graceful shutdown: ${err instanceof Error ? err.message : String(err)}`,
       );
-      process.exit(RESTART_EXIT_CODE);
+      process.exit(exitCode);
     }
   }, delayMs);
   // Таймер не должен удерживать процесс (при штатном рестарте сервер и так жив).

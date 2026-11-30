@@ -18,6 +18,9 @@ import {
 import type { StorageBackendKind } from '../index.js';
 import { resolvePluginServerPolicy } from '../engine/plugins/hybrid-policy.js';
 import { createLocalAuth } from '../auth/local.js';
+// TTL cookie-сессии (`auth.sessionMaxAgeMinutes`) — живое состояние процесса:
+// его читают cookie-сеттеры `createLocalAuth` и роут `/api/v2/settings/auth`.
+import { createLiveSessionMaxAge } from '../storage/runtime-settings.js';
 import { RemoteConnection } from '../remote/connection.js';
 import { createHealthRoutes } from './routes/health.js';
 import { createMetricsRoutes } from './routes/metrics.js';
@@ -43,6 +46,9 @@ import { registerEventsSse } from './app/sse-events.js';
 import { attachEventWebSocket, EventWebSocketSubscriptions } from './app/ws-events.js';
 import { createStandaloneHttpServer } from './app/http-server.js';
 import { createStorageDegradedGuard, createStorageStatusRoutes } from './storage-degraded.js';
+import { createStorageErrorHandler } from './storage-error-handler.js';
+import { getStorageRuntimeState } from '../storage/storage-runtime-state.js';
+import { attachStorageRuntimeWiring } from './storage-runtime-wiring.js';
 import { isPublicApiV2Path } from './app/public-routes.js';
 
 /** Роль ADMIN у пользователя запроса (standalone — единственный владелец `local`). */
@@ -65,10 +71,27 @@ export interface StandaloneConfig {
   postgresConfig?: PostgresStorageConfig;
   /** ADR-097: пароль PostgreSQL (env/файл; не config.yaml — инвариант 13). */
   postgresPassword?: string;
-  /** ADR-098 (задел W5): политика при недоступности backend. */
+  /**
+   * ADR-098 (W5) → **устарело** (A1 «Старт без БД»): неявный `fallback-file` из
+   * штатного пути убран; поле не влияет на поведение и даёт однократный warn.
+   */
   degradedMode?: 'fallback-file' | 'halt';
-  /** ADR-098 (задел W5): каталог файлового фоллбека при деградации. */
+  /** ADR-098 → A1: каталог файлового контекста в режиме восстановления. */
   fallbackDir?: string;
+  /**
+   * A1 «Старт без БД»: явный режим восстановления (`synth serve --recovery` /
+   * env `SYNTH_STORAGE_RECOVERY=1`). Не задан — резолвится из env (ADR-023).
+   */
+  storageRecovery?: boolean;
+  /**
+   * A2 «Живой обрыв связи с БД»: сколько ждать восстановления связи с БД у уже
+   * работающего инстанса, прежде чем перезапустить процесс, мс
+   * (`storage.lostConnectionRestartAfterMs`, `0` — не перезапускать).
+   * Предзаполняется `resolveStorageLostConnectionRestartAfterMs` (env
+   * `SYNTH_STORAGE_LOST_CONNECTION_RESTART_MS` > config.yaml > 120 000).
+   * Не задано — рестарт по таймауту выключен (fail-safe).
+   */
+  storageLostConnectionRestartAfterMs?: number;
   workspacesRoot?: string;
   /** Рабочий каталог по умолчанию для сессий без проекта. Дефолт: {dataDir}/workspaces/default. */
   defaultWorkingDir?: string;
@@ -95,6 +118,21 @@ export interface StandaloneConfig {
   systemPromptsDir?: string;
   /** Глобальная секция permission из config.yaml (ADR-029). */
   permissionConfig?: PermissionConfig;
+  /**
+   * Время жизни cookie-сессии, минут (`auth.sessionMaxAgeMinutes` из config.yaml,
+   * env `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` — предзаполняется
+   * `buildStandaloneOptions`). База runtime-настройки: приоритет env > runtime
+   * (`settings.json`/PG, `/api/v2/settings/auth`) > это значение > 1440.
+   * Не задан — дефолт схемы (1440 мин = 24 ч).
+   */
+  sessionMaxAgeMinutes?: number;
+  /**
+   * Инъекция часов (`epoch ms`) — **тестовый шов** B1 (срок cookie-сессии и
+   * переаутентификация долгоживущих каналов WS/SSE): детерминированные
+   * проверки `now - iat` без ожидания реального времени. В проде не задаётся
+   * (по умолчанию `Date.now`).
+   */
+  now?: () => number;
   /** Строгость цикла Plan→Build по умолчанию из config.yaml (ADR-028). */
   defaultPlanMode?: PlanMode;
   /**
@@ -314,6 +352,11 @@ export async function createStandaloneApp(config: StandaloneConfig) {
     { dataDir: config.dataDir },
   );
   const app = new Hono();
+  // A2 «Живой обрыв связи с БД»: единый обработчик ошибок — потеря связи
+  // отдаётся как `503 STORAGE_UNAVAILABLE` с машинным кодом и переводит
+  // состояние хранилища в `disconnected` (до A2 `onError` не было вовсе, и
+  // отказ БД выглядел как случайные 500 без кода).
+  app.onError(createStorageErrorHandler());
   // ADR-096 (W2.4): единый контекст хранения собирается здесь — реестр
   // service-key (`storage.serviceKeys`) нужен аутентификации до сборки
   // зависимостей; тот же инстанс переиспользует `createStandaloneDeps`.
@@ -336,8 +379,23 @@ export async function createStandaloneApp(config: StandaloneConfig) {
     serviceApiKeyStore,
     config.securityConfig?.bootstrapServiceKeys ?? [],
   );
+  // TTL cookie-сессии (`auth.sessionMaxAgeMinutes`) — живое состояние создаётся
+  // **до** `createLocalAuth` (ему нужен геттер) и переиспользуется роутом
+  // `/api/v2/settings/auth`: приоритет env `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` >
+  // runtime (`settings.json`/PG) > config.yaml > 1440. Runtime читается из
+  // контекста хранения — как `metrics.enabled` выше. Правка из админки
+  // применяется к новым логинам без рестарта.
+  const sessionMaxAge = createLiveSessionMaxAge({
+    config: config.sessionMaxAgeMinutes,
+    runtime: (await storage.settings.getAuth())?.sessionMaxAgeMinutes,
+  });
   const auth = createLocalAuth({
     apiKey: config.apiKey,
+    // TTL cookie-сессии — живой (`auth.sessionMaxAgeMinutes`): приоритет
+    // env > runtime > config > 1440, читается на каждую выдачу cookie.
+    sessionMaxAgeSeconds: () => sessionMaxAge.getSeconds(),
+    // B1: часы процесса (тестовый шов) — от них считаются `iat` и срок сессии.
+    now: config.now,
     // ADR-052: service-key аутентифицирует машину в синтетического пользователя
     // (roles — для RBAC/доступности эндпоинтов); scopes/проектная проекция
     // проверяются отдельно (`requireScope`/`checkServiceProjectProjection`).
@@ -429,6 +487,11 @@ export async function createStandaloneApp(config: StandaloneConfig) {
   // Health — без auth; `/ready` — liveness/readiness-разделение (ADR-094).
   const healthRoutes = createHealthRoutes({
     getStorageDegraded: () => storage.degraded ?? null,
+    // A2: состояние связи с хранилищем (аддитивные поля `storage.state` /
+    // `since` / `lastOkAt`) — тот же снимок, что уходит событием `storage.state`.
+    getStorageRuntimeState: () => getStorageRuntimeState(),
+    // A2: backend хранения — для блока `storage.backend` и в норме (D4 приёмки).
+    getStorageBackend: () => storage.kind,
     getReadiness: () => ({
       ready: initialized,
       storage: storage.degraded ? 'degraded' : 'ok',
@@ -607,10 +670,26 @@ export async function createStandaloneApp(config: StandaloneConfig) {
     stopMetricsCollectors.push(hybridMetrics.stop);
   }
 
+  // A2 «Живой обрыв связи с БД»: единая проводка рантайм-состояния хранилища —
+  // публикация `storage.state` в инстансный канал, метрики состояния связи,
+  // фоновая проба восстановления (тик 15 с) и таймер рестарта
+  // (`storage.lostConnectionRestartAfterMs`, 0 — не перезапускать).
+  // Событие/состояние — общие с managed backend (те же модули): расхождение
+  // правил между приложениями уже давало разное поведение на одном отказе БД.
+  const storageRuntime = attachStorageRuntimeWiring({
+    eventBus: deps.eventBus,
+    ...(metricsEnabled ? { metrics } : {}),
+    health: storage.health ? () => storage.health!() : null,
+    audit: storage.maintenanceAudit,
+    restartAfterMs: config.storageLostConnectionRestartAfterMs ?? 0,
+  });
+
   // Роуты API v2 (порядок монтирования — как раньше, см. mount-routes.ts).
   mountStandaloneRoutes(app, auth, {
     config,
     deps,
+    // TTL cookie-сессии: то же живое состояние, что у `createLocalAuth`.
+    sessionMaxAge,
     // ADR-094: админ-раздел «Наблюдаемость» — running-флаг, реестр, readiness,
     // backend хранения и uptime; readiness читается лениво (композиция ещё идёт).
     metrics: {
@@ -636,7 +715,8 @@ export async function createStandaloneApp(config: StandaloneConfig) {
   });
 
   // Глобальный SSE-хаб (GET /api/v2/events) — после роутов событий.
-  registerEventsSse(app, deps.eventBus);
+  // B1: хаб переаутентифицирует cookie-сессию на keepalive-такте и завершает стрим.
+  registerEventsSse(app, deps.eventBus, { auth });
 
   // 404
   app.notFound((c) => {
@@ -716,6 +796,11 @@ export async function createStandaloneApp(config: StandaloneConfig) {
     },
     /** ADR-094: только фоновые доменные коллекторы (если нужно раздельно). */
     stopMetricsCollectors,
+    /**
+     * A2: остановка проводки состояния связи с хранилищем (проба/таймер рестарта,
+     * подписка на события и метрики) — на graceful shutdown.
+     */
+    stopStorageRuntime: () => storageRuntime.stop(),
     connection,
     connectRemote: hybrid.connectRemote,
     connectRemoteFromSaved: hybrid.connectRemoteFromSaved,

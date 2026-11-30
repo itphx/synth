@@ -47,6 +47,8 @@ import { observabilityApi } from './observability'
 import { attachmentsApi } from './settings-attachments'
 import { agentsLimitsApi } from './agentsLimits'
 import { requestLimitsApi } from './requestLimits'
+// Время жизни cookie-сессии (`auth.sessionMaxAgeMinutes`) — runtime-настройка.
+import { authSessionApi } from './authSession'
 import { sshSettingsApi } from './settings-ssh'
 import { hybridApi } from './hybrid'
 import { instructionsApi } from './instructions'
@@ -348,6 +350,7 @@ export type {
 } from './maintenance'
 export type { AgentsLimitsSettings, AgentsLimitsSource } from './agentsLimits'
 export type { RequestLimitsSettings, RequestLimitsSource } from './requestLimits'
+export type { AuthSessionSettings, AuthSessionSource } from './authSession'
 export type { SshSettings, SshMode, SshModeSource } from './settings-ssh'
 export type {
   InstructionFileStatus,
@@ -676,6 +679,8 @@ export const synthApi = {
   ...agentsLimitsApi,
   // Лимит тяжёлых операций с сессиями: имена домена уникальны (`getRequestLimits` и т.д.).
   ...requestLimitsApi,
+  // Время жизни cookie-сессии: имена домена уникальны (`getAuthSession` и т.д.).
+  ...authSessionApi,
   ...sshSettingsApi,
   ...analyticsApi,
   ...logsApi,

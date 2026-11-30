@@ -3,7 +3,8 @@
  * доступности тулов (`engine/permission/availability.ts`).
  *
  * При недоступности выбранного backend'а (PostgreSQL) сервис поднимается на
- * файловом фоллбеке в строгом read-only (ADR-096). Orchestrator
+ * файловом контексте в строгом read-only — **только** в явном режиме
+ * восстановления (`synth serve --recovery`, A1 «Старт без БД»). Orchestrator
  * вычисляет доступность тулов через `computeToolAvailability`, но не имеет
  * аргумента «состояние хранилища» в пробрасываемой цепочке — поэтому состояние
  * публикуется здесь (единственная точка записи — `createStorageContextAsync`
@@ -16,12 +17,14 @@
 
 /** Состояние доступности хранилища (для оси доступности тулов). */
 export interface StorageAvailabilityState {
-  /** Хранилище недоступно, сервис на файловом фоллбеке (read-only). */
+  /** Хранилище недоступно, сервис на файловом контексте (read-only). */
   degraded: boolean;
-  /** Каталог файлового фоллбека (для подсказки модели/диагностики). */
+  /** Каталог файлового контекста (для подсказки модели/диагностики). */
   fallbackDir?: string;
   /** Человекочитаемая причина недоступности backend'а. */
   reason?: string;
+  /** A1: режим восстановления включён явно (`--recovery`) — read-only диагностика. */
+  recovery?: boolean;
 }
 
 const HEALTHY: StorageAvailabilityState = { degraded: false };
@@ -33,10 +36,15 @@ let state: StorageAvailabilityState = HEALTHY;
  * Вызывается из `createStorageContextAsync` при сборке основного контекста.
  */
 export function setStorageDegradedState(
-  next: { degraded: boolean; fallbackDir?: string; reason?: string } | null,
+  next: { degraded: boolean; fallbackDir?: string; reason?: string; recovery?: boolean } | null,
 ): void {
   state = next && next.degraded
-    ? { degraded: true, fallbackDir: next.fallbackDir, reason: next.reason }
+    ? {
+        degraded: true,
+        fallbackDir: next.fallbackDir,
+        reason: next.reason,
+        ...(next.recovery ? { recovery: true } : {}),
+      }
     : HEALTHY;
 }
 

@@ -17,15 +17,36 @@ export type TransportKind = 'ws' | 'sse' | 'disconnected'
  * Причина обрыва соединения. `network` — сокет закрылся/ошибка, `heartbeat` —
  * не пришло ни одного кадра за watchdog-окно, `restart` — принудительный
  * перезапуск из UI, `manual` — штатное закрытие (выход из аккаунта),
- * `auth` — сервер отклонил соединение (например, `1008`).
+ * `auth` — сервер отклонил соединение (`4401` — истёкшая сессия, `1008` —
+ * несовместимый клиент).
  */
 export type TransportDisconnectReason = 'network' | 'heartbeat' | 'restart' | 'manual' | 'auth'
+
+/**
+ * Код закрытия WS, которым сервер сообщает об **истёкшей сессии** (B1:
+ * серверный срок cookie, в т.ч. `auth.sessionMaxAgeMinutes`). Это не «сеть»:
+ * переподключение не поможет — нужен повторный вход.
+ */
+export const SESSION_EXPIRED_CLOSE_CODE = 4401
+
+/**
+ * Код закрытия WS при несовместимой модели сообщений — как на сервере
+ * (`packages/core/src/events/bus.ts`, `MESSAGE_MODEL_UNSUPPORTED_CLOSE_CODE`).
+ * Тоже `auth`-причина (реконнект бессмыслен), но **не** истёкшая сессия:
+ * разлогинивать пользователя из-за версии клиента нельзя.
+ */
+export const MESSAGE_MODEL_UNSUPPORTED_CLOSE_CODE = 1008
 
 export interface TransportClientCallbacks {
   onEvent: (event: WSEvent) => void
   onConnect?: () => void
-  /** Причина — известные значения `TransportDisconnectReason` (тип `string` для совместимости). */
-  onDisconnect?: (reason: string) => void
+  /**
+   * Причина — известные значения `TransportDisconnectReason` (тип `string` для
+   * совместимости). `code` — код закрытия WS, когда причина `auth`: по нему
+   * вызывающий отличает истёкшую сессию (`4401`) от несовместимого клиента
+   * (`1008`) и не разлогинивает на втором.
+   */
+  onDisconnect?: (reason: string, code?: number) => void
   onTransportSwitch?: (transport: TransportKind) => void
   onBackendReady?: () => void
 }
@@ -299,11 +320,17 @@ export class TransportClient {
         this.clearHandshakeTimer()
         this.stopHeartbeat()
         if (!this.intentionalClose) {
-          // 1008 (policy violation) — сервер отклонил клиент (в т.ч. версия
-          // модели сообщений/аутентификация): отдельная причина, чтобы UI не
-          // считал это обычной сетевой потерей.
-          this.callbacks.onDisconnect?.(e.code === 1008 ? 'auth' : 'network')
-          this.scheduleReconnect()
+          // `4401` — истёкшая сессия, `1008` — сервер отверг клиента (версия
+          // модели сообщений): обе причины отдельные, чтобы UI не считал это
+          // обычной сетевой потерей. Реконнект по ним **не** планируется:
+          // причину он не лечит (сессию обновляет только вход, версию —
+          // перезагрузка страницы), а цикл переподключений бесконечно дёргал
+          // бы сервер и маскировал проблему (см. `stores/transportStore.ts`).
+          const authClose =
+            e.code === SESSION_EXPIRED_CLOSE_CODE || e.code === MESSAGE_MODEL_UNSUPPORTED_CLOSE_CODE
+          if (authClose) this.callbacks.onDisconnect?.('auth', e.code)
+          else this.callbacks.onDisconnect?.('network')
+          if (!authClose) this.scheduleReconnect()
         }
       }
 
@@ -383,6 +410,9 @@ export class TransportClient {
       this.sseSource.onerror = (e) => {
         console.debug('[SSE] Error:', e.type)
         if (!this.intentionalClose) {
+          // Код закрытия у `EventSource` не наблюдаем (нет аналога `onclose`):
+          // `4401` здесь выглядит как обычная ошибка потока. Истёкшую сессию в
+          // SSE-режиме ловит независимый пульс (`lib/api/sessionPulse.ts`).
           this.callbacks.onDisconnect?.('network')
           this.scheduleReconnect()
         }

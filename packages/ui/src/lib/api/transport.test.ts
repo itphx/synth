@@ -9,7 +9,11 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { MESSAGE_MODEL_VERSION } from '@itphx/synth-shared/types'
-import { TransportClient } from './transport'
+import {
+  TransportClient,
+  SESSION_EXPIRED_CLOSE_CODE,
+  MESSAGE_MODEL_UNSUPPORTED_CLOSE_CODE,
+} from './transport'
 
 class FakeWebSocket {
   static readonly CONNECTING = 0
@@ -389,5 +393,74 @@ describe('TransportClient: watchdog, backoff и пробуждение (PWA)', (
     expect(onDisconnect).toHaveBeenLastCalledWith('restart')
     client.disconnect()
     expect(onDisconnect).toHaveBeenLastCalledWith('manual')
+  })
+})
+
+/**
+ * B2: сервер закрывает канал при истёкшей сессии кодом `4401`. Это не «сеть»:
+ * реконнект не поможет, пока пользователь не войдёт заново, а цикл
+ * переподключений только дёргал бы сервер и маскировал причину.
+ */
+describe('TransportClient: истёкшая сессия и отказ клиенту (B2)', () => {
+  it('close 4401 → причина auth с кодом закрытия', () => {
+    const onDisconnect = vi.fn()
+    const client = new TransportClient({ onEvent: vi.fn(), onDisconnect })
+    client.connect('ws')
+
+    FakeWebSocket.last!.onclose?.({
+      code: SESSION_EXPIRED_CLOSE_CODE,
+      reason: 'session expired',
+      wasClean: true,
+    })
+
+    expect(onDisconnect).toHaveBeenCalledWith('auth', SESSION_EXPIRED_CLOSE_CODE)
+  })
+
+  it('после 4401 реконнект не планируется (новый сокет не создаётся)', async () => {
+    vi.useFakeTimers()
+    const client = new TransportClient({ onEvent: vi.fn() })
+    client.connect('ws')
+
+    FakeWebSocket.last!.onclose?.({
+      code: SESSION_EXPIRED_CLOSE_CODE,
+      reason: 'session expired',
+      wasClean: true,
+    })
+
+    // Любой backoff (1..60 с) давно бы сработал — второго сокета быть не должно.
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(FakeWebSocket.instances).toHaveLength(1)
+  })
+
+  it('close 1008 (несовместимая модель сообщений) → причина auth с кодом, без реконнекта', async () => {
+    vi.useFakeTimers()
+    const onDisconnect = vi.fn()
+    const client = new TransportClient({ onEvent: vi.fn(), onDisconnect })
+    client.connect('ws')
+
+    FakeWebSocket.last!.onclose?.({
+      code: MESSAGE_MODEL_UNSUPPORTED_CLOSE_CODE,
+      reason: 'unsupported message model',
+      wasClean: true,
+    })
+
+    expect(onDisconnect).toHaveBeenCalledWith('auth', MESSAGE_MODEL_UNSUPPORTED_CLOSE_CODE)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(FakeWebSocket.instances).toHaveLength(1)
+  })
+
+  it('обычный сетевой обрыв (1006) по-прежнему переподключается', async () => {
+    vi.useFakeTimers()
+    const client = new TransportClient({ onEvent: vi.fn() })
+    client.connect('ws')
+
+    FakeWebSocket.last!.onclose?.({
+      code: 1006,
+      reason: 'abnormal',
+      wasClean: false,
+    })
+
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(FakeWebSocket.instances).toHaveLength(2)
   })
 })

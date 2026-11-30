@@ -1,6 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { BASE_URL, fetchJSON, encodeFilePath } from './base'
 
+vi.mock('@/hooks/useNotification', () => ({ notifyMessage: vi.fn() }))
+
+import { notifyMessage } from '@/hooks/useNotification'
+import { __resetSessionPulseForTests } from './sessionPulse'
+import { useAuthStore } from '@/stores/authStore'
+import { useTransportStore } from '@/stores/transportStore'
+
 /**
  * Контракт общей обёртки API v2 (`lib/api/base.ts`, ADR-095). Это единственная
  * точка формирования заголовков и разбора ошибок для всех доменов — ошибка здесь
@@ -285,5 +292,109 @@ describe('base.encodeFilePath — кодирование пути supporting-ф�
 
   it('вложенные каталоги и юникод', () => {
     expect(encodeFilePath('docs/файл.md')).toBe('docs/%D1%84%D0%B0%D0%B9%D0%BB.md')
+  })
+})
+
+/**
+ * B2: `401` — это истёкшая сессия, а не «обычная ошибка запроса». Без этого
+ * UI продолжал частично работать: живой WS обновлял данные, REST молча падал
+ * `401`, формы входа не было. Тесты закрепляют: разлогин ровно один (дедуп), и
+ * только там, где `401` действительно означает протухшую сессию.
+ */
+describe('base.fetchJSON — 401 как истёкшая сессия (B2)', () => {
+  const realSessionExpired = useAuthStore.getState().sessionExpired
+  const realDisconnect = useTransportStore.getState().disconnect
+  let sessionExpiredSpy: ReturnType<typeof vi.fn>
+  let disconnectSpy: ReturnType<typeof vi.fn>
+
+  function expireSessionMock(): void {
+    // Обёртка над настоящей реализацией: состояние реально сбрасывается (на нём
+    // держится дедуп), но и вызов можно пересчитать.
+    sessionExpiredSpy = vi.fn(realSessionExpired)
+    useAuthStore.setState({ sessionExpired: sessionExpiredSpy as typeof realSessionExpired })
+    disconnectSpy = vi.fn(realDisconnect)
+    useTransportStore.setState({ disconnect: disconnectSpy as typeof realDisconnect })
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    __resetSessionPulseForTests()
+    useAuthStore.setState({
+      user: { id: 'u1', username: 'dev', email: null, roles: ['USER'] },
+      isAuthenticated: true,
+      authPhase: 'authenticated',
+    })
+    expireSessionMock()
+  })
+
+  afterEach(() => {
+    useAuthStore.setState({ sessionExpired: realSessionExpired, authPhase: 'checking' })
+    useTransportStore.setState({ disconnect: realDisconnect })
+    __resetSessionPulseForTests()
+  })
+
+  it('401 от /api/v2/sessions → sessionExpired и disconnect(auth) ровно один раз на N параллельных 401', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ error: { message: 'Unauthorized' } }, 401))
+
+    const results = await Promise.allSettled(
+      Array.from({ length: 5 }, () => fetchJSON('/api/v2/sessions')),
+    )
+
+    // Ошибка по-прежнему пробрасывается вызывающему (статус на месте).
+    expect(results.every((r) => r.status === 'rejected')).toBe(true)
+    expect(sessionExpiredSpy).toHaveBeenCalledTimes(1)
+    expect(disconnectSpy).toHaveBeenCalledTimes(1)
+    expect(disconnectSpy).toHaveBeenCalledWith('auth')
+    expect(notifyMessage).toHaveBeenCalledTimes(1)
+    expect(notifyMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'error', category: 'connection' }),
+    )
+    expect(useAuthStore.getState().authPhase).toBe('guest')
+  })
+
+  it('401 от POST /api/v2/auth/login — ошибка формы, а не истёкшая сессия', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ error: { message: 'Неверный ключ' } }, 401))
+
+    await expect(
+      fetchJSON('/api/v2/auth/login', { method: 'POST', body: '{}' }),
+    ).rejects.toMatchObject({ status: 401, message: 'Неверный ключ' })
+
+    expect(sessionExpiredSpy).not.toHaveBeenCalled()
+    expect(notifyMessage).not.toHaveBeenCalled()
+    expect(useAuthStore.getState().authPhase).toBe('authenticated')
+  })
+
+  it('401 от POST /api/v2/auth/spa-login и /api/v2/auth/logout — не разлогинивает', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ error: { message: 'Invalid API key' } }, 401))
+
+    await expect(
+      fetchJSON('/api/v2/auth/spa-login', { method: 'POST', body: '{}' }),
+    ).rejects.toMatchObject({ status: 401 })
+    await expect(
+      fetchJSON('/api/v2/auth/logout', { method: 'POST' }),
+    ).rejects.toMatchObject({ status: 401 })
+
+    expect(sessionExpiredSpy).not.toHaveBeenCalled()
+  })
+
+  it('401 от публичных путей (/api/v2/health, /api/v2/meta, /api/v2/i18n/…) — не разлогинивает', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ error: { message: 'nope' } }, 401))
+
+    for (const url of ['/api/v2/health', '/api/v2/meta', '/api/v2/i18n/ru']) {
+      await expect(fetchJSON(url)).rejects.toMatchObject({ status: 401 })
+    }
+
+    expect(sessionExpiredSpy).not.toHaveBeenCalled()
+    expect(useAuthStore.getState().authPhase).toBe('authenticated')
+  })
+
+  it('401 у гостя (сессии и не было) — без уведомления и без стора', async () => {
+    useAuthStore.setState({ authPhase: 'guest', isAuthenticated: false, user: null })
+    fetchMock.mockResolvedValue(jsonResponse({ error: { message: 'Unauthorized' } }, 401))
+
+    await expect(fetchJSON('/api/v2/sessions')).rejects.toMatchObject({ status: 401 })
+
+    expect(sessionExpiredSpy).not.toHaveBeenCalled()
+    expect(notifyMessage).not.toHaveBeenCalled()
   })
 })

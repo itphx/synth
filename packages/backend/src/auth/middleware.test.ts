@@ -288,3 +288,156 @@ describe('OIDC bearer — группы пользователя (ADR-140)', () =
     expect(user.groups).toBeUndefined();
   });
 });
+
+// TTL cookie-сессии (`auth.sessionMaxAgeMinutes`): живой геттер, который отдаёт
+// резолвер env > runtime > config > default. Правка из админки применяется к
+// следующим логинам без рестарта.
+describe('TTL сессии: живой геттер getSessionMaxAgeMinutes', () => {
+  const API_KEY = 'ttl-key';
+
+  /** Полный `User` для `createSession` (тип требует обязательных полей). */
+  const sessionUser: User = {
+    id: 'api',
+    username: 'api',
+    roles: [],
+    preferredLanguage: 'ru',
+    createdAt: new Date().toISOString(),
+    teamRole: 'USER',
+    notes: '',
+    interviewCompleted: false,
+  };
+
+  const makeApp = (getter?: () => number): Hono => {
+    const auth = createAuthMiddleware({
+      debugMode: false,
+      sessionMaxAgeMinutes: 60,
+      apiKey: API_KEY,
+      ...(getter ? { getSessionMaxAgeMinutes: getter } : {}),
+    });
+    const app = new Hono();
+    app.use('*', auth.attachUser);
+    app.get('/login', (c) => {
+      const sessionId = auth.createSession(sessionUser);
+      auth.setSessionCookie(c, sessionId);
+      return c.json({ ok: true });
+    });
+    return app;
+  };
+
+  /** `Max-Age` из заголовка `Set-Cookie` (секунды). */
+  const maxAgeOf = (res: Response): number => {
+    const header = res.headers.get('set-cookie') ?? '';
+    const match = header.match(/Max-Age=(\d+)/i);
+    expect(match, `нет Max-Age в "${header}"`).not.toBeNull();
+    return Number(match![1]);
+  };
+
+  it('без геттера — статическое значение конфига', async () => {
+    const res = await makeApp().request('http://localhost/login');
+    expect(maxAgeOf(res)).toBe(3600);
+  });
+
+  it('значение геттера попадает в cookie', async () => {
+    const res = await makeApp(() => 90).request('http://localhost/login');
+    expect(maxAgeOf(res)).toBe(90 * 60);
+  });
+
+  it('изменение геттера применяется к следующему логину', async () => {
+    let ttl = 60;
+    const app = makeApp(() => ttl);
+    expect(maxAgeOf(await app.request('http://localhost/login'))).toBe(3600);
+
+    ttl = 15;
+    expect(maxAgeOf(await app.request('http://localhost/login'))).toBe(900);
+  });
+
+  it('невалидное значение геттера — фоллбек на конфиг (cookie не бессрочная)', async () => {
+    for (const bad of [0, -30, Number.NaN]) {
+      const app = makeApp(() => bad);
+      expect(maxAgeOf(await app.request('http://localhost/login')), `bad=${bad}`).toBe(3600);
+    }
+  });
+});
+
+/**
+ * B1: серверная сессия (`user_session`) хранит `iat` — время выдачи.
+ * Срок проверяется как `now - iat` против **текущего** TTL, поэтому сокращение
+ * `auth.sessionMaxAgeMinutes` действует и на уже созданные сессии
+ * (паритет со standalone, где `iat` лежит в cookie).
+ */
+describe('B1: срок серверной сессии (iat) и сокращение TTL', () => {
+  const sessionUser: User = {
+    id: 'api',
+    username: 'api',
+    roles: [],
+    preferredLanguage: 'ru',
+    createdAt: new Date().toISOString(),
+    teamRole: 'USER',
+    notes: '',
+    interviewCompleted: false,
+  };
+
+  const BASE_MS = Date.UTC(2026, 10, 29, 12, 0, 0);
+
+  /** Приложение с управляемыми часами и живым TTL (минуты). */
+  function makeApp(state: { nowMs: number; ttlMinutes: number }) {
+    const auth = createAuthMiddleware({
+      debugMode: false,
+      sessionMaxAgeMinutes: 60,
+      apiKey: 'b1-key',
+      getSessionMaxAgeMinutes: () => state.ttlMinutes,
+      now: () => state.nowMs,
+    });
+    const app = new Hono();
+    app.use('*', auth.attachUser);
+    app.get('/me', (c) => {
+      const user = c.get('user' as never) as User | undefined;
+      return user ? c.json({ id: user.id }) : c.json({ error: 'unauthorized' }, 401);
+    });
+    return { app, auth };
+  }
+
+  it('сократили TTL → ранее созданная сессия истекла сразу', async () => {
+    const state = { nowMs: BASE_MS, ttlMinutes: 60 };
+    const { app, auth } = makeApp(state);
+    const sessionId = auth.createSession(sessionUser);
+    const call = async (): Promise<Response> => app.request('http://localhost/me', {
+      headers: { Cookie: `user_session=${sessionId}` },
+    });
+
+    expect((await call()).status).toBe(200);
+
+    // Прошло 40 минут — при TTL 60 минут сессия жива.
+    state.nowMs = BASE_MS + 40 * 60_000;
+    expect((await call()).status).toBe(200);
+
+    // Админка сократила TTL до 30 минут — сессия, выданная 40 минут назад, истекла.
+    state.ttlMinutes = 30;
+    expect((await call()).status).toBe(401);
+  });
+
+  it('рост TTL не продлевает уже созданную сессию (абсолютный expiresAt)', async () => {
+    const state = { nowMs: BASE_MS, ttlMinutes: 30 };
+    const { app, auth } = makeApp(state);
+    const sessionId = auth.createSession(sessionUser);
+    const call = async (): Promise<Response> => app.request('http://localhost/me', {
+      headers: { Cookie: `user_session=${sessionId}` },
+    });
+
+    expect((await call()).status).toBe(200);
+    state.nowMs = BASE_MS + 31 * 60_000;
+    state.ttlMinutes = 600;
+    expect((await call()).status).toBe(401);
+  });
+
+  it('истёкшая серверная сессия (expiresAt) → 401', async () => {
+    const state = { nowMs: BASE_MS, ttlMinutes: 60 };
+    const { app, auth } = makeApp(state);
+    const sessionId = auth.createSession(sessionUser);
+    state.nowMs = BASE_MS + 61 * 60_000;
+    const res = await app.request('http://localhost/me', {
+      headers: { Cookie: `user_session=${sessionId}` },
+    });
+    expect(res.status).toBe(401);
+  });
+});

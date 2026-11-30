@@ -5,12 +5,26 @@ import type { Hono } from 'hono';
 import type { EventBus } from '../../index.js';
 import type { BusEvent } from '@itphx/synth-shared';
 import { requireScope } from '../service-scope.js';
+import { hasSessionCookieHeader, type LocalAuthKit } from '../../auth/local.js';
 import {
   MESSAGE_MODEL_QUERY_PARAM,
   MESSAGE_MODEL_UNSUPPORTED_REASON,
   isSupportedMessageModelParam,
   parseSinceParam,
 } from '../../events/bus.js';
+
+/** Такт keepalive и переаутентификации долгоживущего стрима, мс (B1). */
+const DEFAULT_KEEPALIVE_MS = 30_000;
+
+export interface EventsSseDeps {
+  /**
+   * Локальная аутентификация: на каждом keepalive-такте сессия
+   * перепроверяется тем же `getCurrentUser`, который читает **живой** TTL (B1).
+   */
+  auth: LocalAuthKit;
+  /** Такт keepalive/переаутентификации, мс (по умолчанию 30 000). */
+  keepaliveMs?: number;
+}
 
 /**
  * Зарегистрировать SSE-хаб. Подписка — на ВСЕ события шины (`subscribeAll`),
@@ -21,7 +35,7 @@ import {
  * работает догон (`Last-Event-ID` / `?since`); клиент обязан заявить модель
  * сообщений (`messageModel=2`) — иначе поток не устанавливается (fail-closed).
  */
-export function registerEventsSse(app: Hono, eventBus: EventBus): void {
+export function registerEventsSse(app: Hono, eventBus: EventBus, deps: EventsSseDeps): void {
   // Глобальный SSE-хаб
   // ADR-052: `events:watch` — scope service-key для подписки на поток событий.
   app.get('/api/v2/events', requireScope('events:watch'), async (c) => {
@@ -38,6 +52,20 @@ export function registerEventsSse(app: Hono, eventBus: EventBus): void {
     const sinceSeq = parseSinceParam(c.req.header('last-event-id') ?? c.req.query('since'));
 
     const signal = c.req.raw.signal;
+    const keepaliveMs = deps.keepaliveMs ?? DEFAULT_KEEPALIVE_MS;
+    // B1: переаутентификация — только для cookie-сессии (Bearer api-key/
+    // service-key срока не имеет). Заголовки фиксируем сейчас: Hono-контекст
+    // после старта стрима может быть уже недоступен.
+    const cookieHeader = c.req.header('cookie');
+    const sessionBound = hasSessionCookieHeader(cookieHeader);
+    const sessionExpired = (): boolean =>
+      sessionBound
+      && deps.auth.getCurrentUser({
+        req: {
+          header: (name: string): string | undefined =>
+            name.toLowerCase() === 'cookie' ? cookieHeader : undefined,
+        },
+      }) === null;
 
     return new Response(
       new ReadableStream({
@@ -99,12 +127,23 @@ export function registerEventsSse(app: Hono, eventBus: EventBus): void {
           for (const event of pending) write(event);
           pending.length = 0;
 
+          /**
+           * B1: такт переаутентификации. Срок cookie-сессии истёк — стрим
+           * корректно завершается (без попыток «дотянуть»): клиент по разрыву
+           * уходит на перелогин, как и при закрытии WS кодом `4401`.
+           */
+          let finishStream: () => void = () => {};
           const keepalive = setInterval(() => {
+            if (sessionExpired()) {
+              finishStream();
+              return;
+            }
             try { controller.enqueue(encoder.encode(':keepalive\n\n')); } catch { clearInterval(keepalive); }
-          }, 30_000);
+          }, keepaliveMs);
 
           try {
             await new Promise<void>((resolve) => {
+              finishStream = resolve;
               if (signal.aborted) { resolve(); return; }
               signal.addEventListener('abort', () => resolve(), { once: true });
             });

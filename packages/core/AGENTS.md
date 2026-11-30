@@ -568,6 +568,20 @@
   (`messageModel=2 required`), SSE `GET /api/v2/events` отвечает `426 UPGRADE_REQUIRED`; догон —
   `?since=`/`Last-Event-ID`, SSE-кадр несёт `id: <eventSeq>`. Сессионного SSE нет —
   канал наблюдения один (глобальный `GET /api/v2/events`, ADR-118).
+- **Истечение cookie-сессии закрывает долгоживущие каналы (B1).** Cookie standalone
+  `synth_session` — формат **v3** (`{v:3, kind:'local'|'server', user?, iat}`, `iat` — секунды
+  epoch, `auth/local.ts`): `getCurrentUser` проверяет подпись, затем возраст `now - iat`
+  против **текущего** TTL (`LocalAuthConfig.sessionMaxAgeSeconds`, живой геттер runtime-настройки)
+  и отклоняет v1/v2 (однократный `warn` — после обновления нужен перелогин); `iat` из
+  будущего допускается ≤ 60 с (clock skew). Managed `user_session` — серверная, но в записи
+  сессии тоже есть `iat`: сокращение TTL действует и на уже созданные сессии. WS
+  (`server/app/ws-events.ts`, `backend/app/listen.ts`) перепроверяет сессию на каждом входящем
+  кадре (клиент шлёт `ping` раз в 30 с), SSE (`server/app/sse-events.ts`,
+  `backend/app/sse-events.ts`) — на keepalive-такте; истекло → WS
+  `close(SESSION_EXPIRED_CLOSE_CODE = 4401, 'session expired')` (`events/bus.ts`), SSE —
+  `controller.close()`. Истёкший кадр **не** обрабатывается (`send_message`/`permission_reply`
+  не исполняются), подписки снимаются. `1008` остаётся несовместимостью модели сообщений;
+  Bearer-креды (api-key/service-key) срока не имеют и по TTL не закрываются.
 - **Миграция данных** — `storage/migrations.ts` (`migrateMessageStreamV2`, маркер
   `message-stream-v2`, запуск из `storage/instance-meta.ts`): построчно через `updateMessage`,
   идемпотентна, старые ответы разбиваются по итерациям; PostgreSQL — миграция `029`.
@@ -861,6 +875,17 @@
   ответ `{sessionOpsPerMinute, saved, defaults, source, envLocked, restartRequired:false}`,
   409 `CONFLICT` при env-фиксации, 400 `VALIDATION_ERROR` на `-1`/дробное, аудит
   `scope:'limits'`; core — `requireAuth`, managed — ADMIN),
+  `settings-auth` (`/settings/auth` — `createAuthSettingsRoutes`, время жизни сессии
+  `auth.sessionMaxAgeMinutes`; резолвер `resolveSessionMaxAge` (env
+  `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` > runtime `settings.json`/PG > `config.yaml` > `1440`,
+  legacy-алиас `SYNTH_SESSION_MAX_AGE` с однократным warn) + live-состояние
+  `createLiveSessionMaxAge`; `GET/PUT/DELETE`, ответ `{sessionMaxAgeMinutes, saved, defaults,
+  source, envLocked, restartRequired:false}`; целое `1…525600`, `0`/дробное → 400
+  `VALIDATION_ERROR`, env-фиксация → 409 `ENV_LOCKED` + `fields:['sessionMaxAgeMinutes']`,
+  аудит `scope:'auth'` (`update`/`reset`); применяется **к новым логинам и к уже выданным** —
+  cookie-сеттеры `auth/local.ts` и managed `auth/middleware.ts` читают геттер при каждой
+  выдаче, а возраст cookie/серверной сессии проверяется по `iat` против **текущего** TTL
+  (B1: сокращение TTL истекает сессию сразу); core — `requireAuth`, managed — ADMIN),
   `settings-background` (ADR-145: `/settings/background` — `createBackgroundSettingsRoutes`,
   секция `background`: `enabled`/`maxSubagentsPerSession`/`maxProcessesPerSession`/
   `maxRunsPerSession`/`logMaxBytes`/`retentionDays`; `GET/PUT/DELETE`, ответ
@@ -3453,10 +3478,32 @@
   **удерживает соединение в `StorageContext`** — `close?()` закрывает пул, ресурсы освобождает домен;
   **все порты реализованы** (по группам `src/ports/*`: `sessions`/`principals`/`events`/`content`/`audit`/`analytics`/`pipelines`/`plugins`),
   координация — `StorageContext.locks` (`PgMutex`/`PgLeader`, scheduler `leaderElection: postgres`).
-  **Деградированный режим** (ADR-098): недоступность БД → файловый фоллбек строго read-only
-  (`createStorageContextAsync` публикует состояние в `engine/permission/storage-state.ts`), HTTP-guard и
-  `GET /api/v2/storage/status` — `server/storage-degraded.ts`, `/health` → `degraded`; `doctor`/`backup`/
-  `uninstall --purge-db` и перенос `synth storage migrate` учитывают `storage.backend` (`maintenance/*`).
+  **Недоступная БД на старте (A1, ADR-098).** Неявного файлового фоллбека **нет**: сборка ждёт БД
+  с backoff (`500→8000` мс, политика `createStorageWithStartupWait`, бюджет
+  `storage.postgres.startupWaitMs`, env `SYNTH_STORAGE_POSTGRES_STARTUP_WAIT_MS`/короткое
+  `SYNTH_STORAGE_STARTUP_WAIT_MS`, дефолт 60000, `0` — без ожидания), ретраит **только**
+  деградационные классы (сеть/`08*`/`57P01-03`/auth-сервер `28P01`/`28000`/`42501`), а после бюджета
+  бросает `StorageUnavailableError` и процесс завершается кодом **69**
+  (`STORAGE_UNAVAILABLE_EXIT_CODE`, `server/restart.ts`; 75 — штатный рестарт, 1 — баг) — поднимает
+  супервизор (systemd `RestartForceExitStatus=75` + `StartLimitIntervalSec=0`, `dev.sh` на 69/75).
+  Read-only деградация — только явный `synth serve --recovery` / `SYNTH_STORAGE_RECOVERY=1`
+  (`createPostgresRecoveryStorage`: файловый контекст в `storage.fallbackDir`, `degraded.recovery:true`);
+  `storage.degradedMode` — **устарел** (warn + игнор). Состояние публикуется в
+  `engine/permission/storage-state.ts`, HTTP-guard и `GET /api/v2/storage/status` —
+  `server/storage-degraded.ts`, `/health` → `degraded` (+`recovery`); обслуживающие команды
+  (`synth storage migrate` и т.п.) передают `postgresStartupWaitMs: 0` — им нужен быстрый отказ, а не
+  ретраи старта сервиса; `doctor`/`backup`/`uninstall --purge-db` учитывают `storage.backend` (`maintenance/*`).
+  **Живой обрыв связи (A2).** Ошибки «связи» (errno `ECONNREFUSED|ECONNRESET|ETIMEDOUT|EPIPE|ENOTFOUND|…`,
+  SQLSTATE `08*`/`57P01-03`, `STORAGE_POSTGRES_CONNECTION`) переводят инстанс в состояние `disconnected`
+  (`storage/storage-runtime-state.ts`: `markDisconnected`/`markConnected`/`getStorageRuntimeState`,
+  дедуп лога и публикаций, `isStorageConnectionError`, `describeStorageError` без DSN/кредов) — шов единый:
+  `server/storage-error-handler.ts` (`app.onError` в standalone и managed: 503 `STORAGE_UNAVAILABLE`),
+  `pool.on('error')` в драйвере (без слушателя `pg` роняет процесс). Восстановление — фоновая проба 15 с
+  (`server/storage-connection-watcher.ts`); событие `storage.state` — `events/storage-events.ts` (инстансный
+  канал, только на смену состояния); метрики — `metrics/collectors/storage-runtime.ts`. Если связи нет дольше
+  `storage.lostConnectionRestartAfterMs` (дефолт 120 с; `0` — не рестартить) — `requestRestart()`/exit 69
+  (при `SYNTH_RESTART_MODE=disabled` — только лог и состояние). `/health` отдаёт аддитивно
+  `storage.{state,since,lastOkAt}`, по которым UI рисует баннер.
 - `storage/*` — `FileStore`, `JsonStore`, `ProjectStore`, `FileProfileStore`
   (профиль владельца; поле `interviewCompleted` + legacy-backfill из `[ИНТЕРВЬЮ]`; ADR-089 —
   `identities: ExternalIdentity[]` в snake_case (`external_id`/`display_name`/`linked_at`/`linked_by`),
@@ -3942,6 +3989,11 @@
   (`limits.sessionOpsPerMinute`: резолвер `resolveSessionOpsPerMinute` + live-состояние,
   409 `CONFLICT` при env-фиксации, аудит `scope:'limits'`, `restartRequired:false`) —
   рядом с `/settings/agents-limits`, тот же контракт `{…, saved, defaults, source, envLocked}`.
+  `createAuthSettingsRoutes` — `GET/PUT/DELETE /settings/auth`
+  (`auth.sessionMaxAgeMinutes`: резолвер `resolveSessionMaxAge` + live-состояние
+  `createLiveSessionMaxAge`, 409 `ENV_LOCKED` при env-фиксации, 400 на `0`/дробное/вне
+  `1…525600`, аудит `scope:'auth'`, `restartRequired:false`; TTL попадает в `Max-Age`
+  cookie при каждом логине — standalone `synth_session` и managed `user_session`).
 - **Видимость сессий/проектов (ADR-089).** Единый хелпер — `server/session-visibility.ts`
   (`isSessionVisible(session, projectStore, { userId, elevated }, projectCache?)`): `elevated`
   (ADMIN/LEAD) → всё; владелец (`ownerId ?? userId`) → да; нет владельца → да; иначе сессия

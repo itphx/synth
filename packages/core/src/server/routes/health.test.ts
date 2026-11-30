@@ -121,3 +121,48 @@ describe('createHealthRoutes: состояние LLM-шлюза (F4)', () => {
     expect(body.warnings).toBeUndefined();
   })
 })
+
+/**
+ * A2 «Живой обрыв связи с БД»: `/health` и `/api/v2/health` отдают аддитивные
+ * поля состояния связи (`storage.state`/`since`/`lastOkAt`) — по ним UI решает,
+ * показывать ли баннер «связь с БД потеряна».
+ */
+describe('createHealthRoutes: состояние связи с хранилищем (A2)', () => {
+  const disconnected = {
+    state: 'disconnected' as const,
+    reason: 'ECONNRESET',
+    since: '2026-11-30T00:00:00.000Z',
+    lastOkAt: '2026-11-29T23:59:00.000Z',
+  };
+
+  it('/health и /api/v2/health содержат state/since/lastOkAt', async () => {
+    const app = createHealthRoutes({ getStorageRuntimeState: () => disconnected });
+    for (const path of ['/health', '/api/v2/health']) {
+      const body = (await (await app.request(path)).json()) as Record<string, unknown>;
+      expect(body.storage).toMatchObject({
+        state: 'disconnected',
+        since: disconnected.since,
+        lastOkAt: disconnected.lastOkAt,
+      });
+    }
+  });
+
+  it('состояние ok — state:ok и нет since', async () => {
+    const app = createHealthRoutes({
+      getStorageRuntimeState: () => ({ state: 'ok', lastOkAt: disconnected.lastOkAt }),
+    });
+    const body = (await (await app.request('/health')).json()) as Record<string, unknown>;
+    expect(body.storage).toMatchObject({ state: 'ok', lastOkAt: disconnected.lastOkAt });
+    expect((body.storage as Record<string, unknown>).since).toBeUndefined();
+  });
+
+  it('состояние не задано — поля отсутствуют (обратная совместимость)', async () => {
+    const body = (await (await createHealthRoutes().request('/health')).json()) as Record<
+      string,
+      unknown
+    >;
+    const storage = body.storage as Record<string, unknown> | undefined;
+    expect(storage?.state).toBeUndefined();
+    expect(storage?.since).toBeUndefined();
+  });
+})

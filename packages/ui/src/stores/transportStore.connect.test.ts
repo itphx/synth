@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
 // Мок TransportClient: реальную сеть (WebSocket/EventSource) не поднимаем.
 // Каждый экземпляр складывается в instances — по нему проверяем, пересоздавался
@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => {
   interface Callbacks {
     onEvent?: (event: unknown) => void
     onConnect?: () => void
-    onDisconnect?: (reason: string) => void
+    onDisconnect?: (reason: string, code?: number) => void
     onTransportSwitch?: (transport: string) => void
     onBackendReady?: () => void
   }
@@ -39,7 +39,11 @@ const mocks = vi.hoisted(() => {
   return { instances, MockClient }
 })
 
-vi.mock('@/lib/api/transport', () => ({ TransportClient: mocks.MockClient }))
+vi.mock('@/lib/api/transport', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api/transport')>()
+  // Только клиент подменяется; коды закрытия (4401/1008) — настоящие.
+  return { ...actual, TransportClient: mocks.MockClient }
+})
 vi.mock('@/lib/api/synthApi', () => ({
   synthApi: {
     // ADR-118 §8: перед подключением стор спрашивает возможности инстанса.
@@ -62,7 +66,10 @@ vi.mock('@/hooks/useNotification', () => ({ notifyMessage: vi.fn() }))
 
 import { useTransportStore, __resetTransportResyncForTests } from './transportStore'
 import { useChatStore } from './chatStore'
+import { useAuthStore } from './authStore'
 import { synthApi } from '@/lib/api/synthApi'
+import { notifyMessage } from '@/hooks/useNotification'
+import { MESSAGE_MODEL_UNSUPPORTED_CLOSE_CODE, SESSION_EXPIRED_CLOSE_CODE } from '@/lib/api/transport'
 
 beforeEach(() => {
   // Сброс модульного состояния стора (transport/activeKind) между тестами.
@@ -175,6 +182,67 @@ describe('transportStore.connect: восстановление и fallback не 
     expect(mocks.instances).toHaveLength(2)
     await waitConnected(mocks.instances[1]!, 'sse')
     expect(mocks.instances[1]!.connect).toHaveBeenCalledWith('sse')
+  })
+})
+
+/**
+ * B2: канал закрыт сервером. `4401` — сессия истекла (разлогин, без реконнекта
+ * и без фоллбэка WS→SSE), `1008` — несовместимый клиент (разлогинивать нельзя).
+ */
+describe('transportStore: обрыв по auth (4401/1008)', () => {
+  beforeEach(() => {
+    useAuthStore.setState({
+      user: { id: 'u1', username: 'dev', email: null, roles: ['USER'] },
+      isAuthenticated: true,
+      authPhase: 'authenticated',
+    })
+  })
+
+  afterEach(() => {
+    useAuthStore.setState({ authPhase: 'checking', user: null, isAuthenticated: false })
+  })
+
+  it('4401 → гость, транспорт остановлен, второй клиент (SSE-фоллбэк) не создаётся', async () => {
+    const store = useTransportStore.getState()
+    store.setTransportMode('auto')
+    const first = mocks.instances[0]!
+    await waitConnected(first, 'ws')
+
+    first.callbacks.onDisconnect?.('auth', SESSION_EXPIRED_CLOSE_CODE)
+
+    expect(useAuthStore.getState().authPhase).toBe('guest')
+    expect(useAuthStore.getState().isAuthenticated).toBe(false)
+    expect(notifyMessage).toHaveBeenCalledTimes(1)
+    expect(mocks.instances).toHaveLength(1)
+    expect(useTransportStore.getState().connected).toBe(false)
+    expect(useTransportStore.getState().activeTransport).toBe('disconnected')
+  })
+
+  it('1008 (несовместимая модель сообщений) → не разлогинивает, фазы reconnecting, без фоллбэка', async () => {
+    const store = useTransportStore.getState()
+    store.setTransportMode('auto')
+    const first = mocks.instances[0]!
+    await waitConnected(first, 'ws')
+
+    first.callbacks.onDisconnect?.('auth', MESSAGE_MODEL_UNSUPPORTED_CLOSE_CODE)
+
+    expect(useAuthStore.getState().authPhase).toBe('authenticated')
+    expect(notifyMessage).not.toHaveBeenCalled()
+    expect(mocks.instances).toHaveLength(1)
+    expect(useTransportStore.getState().phase).toBe('reconnecting')
+  })
+
+  it('обычный сетевой обрыв по-прежнему даёт фоллбэк WS→SSE', async () => {
+    const store = useTransportStore.getState()
+    store.setTransportMode('auto')
+    const first = mocks.instances[0]!
+    await waitConnected(first, 'ws')
+
+    first.callbacks.onDisconnect?.('network')
+
+    expect(mocks.instances).toHaveLength(2)
+    await waitConnected(mocks.instances[1]!, 'sse')
+    expect(useAuthStore.getState().authPhase).toBe('authenticated')
   })
 })
 

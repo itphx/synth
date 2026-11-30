@@ -71,6 +71,11 @@
    backend недоступен, локальные данные работают). Раз в 15 с, пока баннер виден, — один probe `GET /auth/status`:
    если сервер ответил `authenticated: false`, это **реальное истечение сессии** (тост
    `connection.sessionExpired` + переход в `guest`); сетевая ошибка/таймаут ничего не меняют.
+   **Аддендум (B2, 2026-12-01):** «probe только пока виден баннер» больше не единственный детектор:
+   при живом WS баннер не показывается никогда, и протухшая cookie оставалась незамеченной (события
+   шли, REST отвечал `401`). Теперь сессию проверяет **независимый пульс** — `GET /auth/status`
+   раз в 3 минуты при `authPhase === 'authenticated'` + сразу при `visibilitychange`/`focus`
+   (`lib/api/sessionPulse.ts`); баннерный probe остался как более частый, пока связь потеряна.
 6. **Политика уведомлений: о связи не уведомляем.** Тостов «связь потеряна/восстановлена» и
    модальных confirm больше нет (ключи `connection.lost/offline/reload*` удалены) — состояние связи
    показывается только баннером и индикатором в шапке. `ToastContainer` получил
@@ -94,6 +99,7 @@
 | **5 с** | `lib/api/client.ts` (`logout`) | best-effort выход: ошибка/таймаут глушится, локальный выход уже произошёл |
 | **15 с** | `components/layout/ConnectionStatus.tsx` (`CONNECTION_BANNER_DELAY_MS`) | сколько любая не-`online` фаза должна длиться, прежде чем показать баннер |
 | **15 с** | там же (`CONNECTION_PROBE_INTERVAL_MS`) | период probe сессии, пока баннер виден |
+| **3 мин** | `lib/api/sessionPulse.ts` (`SESSION_PULSE_INTERVAL_MS`) | период **независимого** пульса сессии (не зависит от состояния связи); вне него — мгновенная проверка на `visibilitychange`/`focus` |
 | **30 с** | `lib/api/transport.ts` (`PONG_TIMEOUT_MS`) | нет ни одного кадра → соединение мертво (`heartbeat`) |
 | **10 с** | там же (`HANDSHAKE_TIMEOUT_MS`) | сокет завис в `CONNECTING` дольше → сетевой обрыв и реконнект |
 | **5 с** | там же (`MAX_RECONNECT_DELAY_VISIBLE`) | потолок backoff на экране и с сетью |
@@ -111,6 +117,13 @@
   `resume()` (90 с), по которому транспорт пересоздаётся при возврате вкладки/сети.
 - **Изменение формы входа при реальном истечении сессии.** Реальный `authenticated: false`
   по-прежнему ведёт в `guest` с прежней формой (в т.ч. OIDC-веткой) — это не «связь», а вход.
+- **Разлогин по сетевому сбою.** Пульс сессии и probe истолковывают только явный
+  `authenticated: false`: нет ответа — состояние не меняется (связью занимается `ConnectionStatus`).
+  Исключения `401` (вход/выход/публичные пути/`status`) собраны списом в `lib/api/sessionPulse.ts`,
+  а не разбросаны по вызывающим.
+- **Реконнект после `4401`.** Канал, закрытый из-за истёкшей сессии, **не** переподключается и не
+  уходит в SSE-фоллбэк: причину лечит только повторный вход; переподключение давало вечный цикл и
+  маскировало проблему.
 - **Ретраи HTTP-запросов «вслепую».** Дедлайн обрывает только чтения; повтор — на уровне
   вызывающего или пользователя, без скрытых очередей. Мутации без явного `timeoutMs` не обрываются
   таймером вовсе.
@@ -166,6 +179,7 @@
 | Дедлайны запросов и `isNetworkError` | `packages/ui/src/lib/api/base.ts` (дефолт 15 с — только `GET`/`HEAD`), `client.ts` (`/auth/status` 8 с, `logout` 5 с), `meta.ts`/`health.ts` (5 с), `analytics.ts`/`maintenance.ts` (60 с), `lib/api/errors.ts` |
 | Pong-watchdog, таймаут handshake, backoff с двумя потолками, причины обрыва | `packages/ui/src/lib/api/transport.ts` (`PONG_TIMEOUT_MS`, `HANDSHAKE_TIMEOUT_MS`, `reconnectDelay`, `handleHeartbeatTimeout`) |
 | Баннер (не-`online` фаза, подавление при `versionMismatch`, гибрид), probe сессии, отсутствие confirm | `packages/ui/src/components/layout/ConnectionStatus.tsx` (`CONNECTION_BANNER_DELAY_MS`, `CONNECTION_PROBE_INTERVAL_MS`) |
+| Истечение сессии: обработчик `401` (base/client), идемпотентный разлогин, пульс сессии | `packages/ui/src/lib/api/sessionPulse.ts`, `lib/api/unauthorized.ts` (держатель обработчика — без зависимости `base.ts` от сторов), `lib/api/{base,client,transport}.ts`, `stores/transportStore.ts`, `components/layout/BackendConnection.tsx` |
 | Менеджер транспорта (старт по `authPhase`), HMR-очистка слушателей | `packages/ui/src/components/layout/BackendConnection.tsx`, `stores/{authStore,transportStore}.ts` (`import.meta.hot.dispose`), `App.tsx` |
 | Индикатор транспорта, PWA-обновление (пересчёт при смене `phase`/`authPhase`), тосты | `components/layout/GlobalTransportIndicator.tsx`, `components/layout/PwaUpdatePrompt.tsx`, `App.tsx` (`pauseOnFocusLoss={false}`) |
 | Тесты | `components/layout/ConnectionStatus.test.tsx`, `components/auth/AuthGate.test.tsx`, `stores/authStore.test.ts`, `components/auth/LoginForm.test.tsx`, `stores/transportStore.connect.test.ts`, `lib/api/transport.test.ts`, `lib/api/base.test.ts`, `components/layout/PwaUpdatePrompt.test.tsx` |
@@ -204,3 +218,9 @@
 - 2026-11-05 — после ревью уточнено: дефолтный дедлайн только для `GET`/`HEAD` (мутации не
   обрываются), явные 60 с аналитика/maintenance и 5 с `logout`, handshake 10 с, баннер для любой
   не-`online` фазы (кроме `versionMismatch`, включая гибрид), анти-шторм событийных повторов.
+- 2026-12-01 — аддендум B2 (репорт владельца): истёкшая cookie-сессия при живом WS оставляла UI
+  «частично работающим». Добавлены: единый обработчик `401` в обоих HTTP-фуннелях
+  (`lib/api/base.ts`, `lib/api/client.ts` → `lib/api/unauthorized.ts` → `lib/api/sessionPulse.ts`),
+  независящий от связи пульс сессии, код закрытия `4401` как причина `auth` без реконнекта и
+  SSE-фоллбэка (`lib/api/transport.ts`, `stores/transportStore.ts`). Правило «probe только пока
+  виден баннер» дополнено, не отменено.

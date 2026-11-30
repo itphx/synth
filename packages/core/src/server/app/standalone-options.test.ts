@@ -60,6 +60,8 @@ function filledConfig(): SynthConfig {
     },
     session: { ...defaultConfig.session, planMode: 'strict' },
     permission: { rules: { execute_shell: 'deny' }, askTimeoutMs: 12_345 },
+    // TTL cookie-сессии (`auth.sessionMaxAgeMinutes`) — база runtime-настройки.
+    auth: { ...defaultConfig.auth, sessionMaxAgeMinutes: 120 },
     tools: {
       ...defaultConfig.tools,
       policy: 'available',
@@ -168,6 +170,8 @@ describe('buildStandaloneOptions', () => {
 
     // --- Permissions / режим / сессия ---
     expect(options.permissionConfig?.rules).toEqual({ execute_shell: 'deny' });
+    // --- TTL cookie-сессии (`auth.sessionMaxAgeMinutes`) ---
+    expect(options.sessionMaxAgeMinutes).toBe(120);
     expect(options.defaultPlanMode).toBe('strict');
     expect(options.sessionConfig?.planMode).toBe('strict');
 

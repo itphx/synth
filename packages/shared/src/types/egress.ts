@@ -148,8 +148,11 @@ export interface EgressRequestLogEntry {
  * `recovery` (ADR-149, остаток п.2) — runtime-секция `recovery` (бюджет
  * автовосстановления прерванных ходов: мастер-выключатель, попытки на ход,
  * детект crash-loop): правка и сброс через `/api/v2/settings/recovery`.
+ * `auth` — runtime-секция `auth` (время жизни cookie-сессии
+ * `auth.sessionMaxAgeMinutes`): правка и сброс через `/api/v2/settings/auth`.
+ * Запись содержит только минуты TTL (не секрет), без токенов и ключей.
  */
-export const SECURITY_AUDIT_SCOPES = ['tools', 'webhooks', 'mcp', 'proxy', 'tls', 'attachments', 'context-window', 'context-defaults', 'sticky-notes', 'agents', 'projects', 'limits', 'permission', 'ssh', 'timer', 'session', 'background', 'vault', 'models', 'recovery'] as const;
+export const SECURITY_AUDIT_SCOPES = ['tools', 'webhooks', 'mcp', 'proxy', 'tls', 'attachments', 'context-window', 'context-defaults', 'sticky-notes', 'agents', 'projects', 'limits', 'permission', 'ssh', 'timer', 'session', 'background', 'vault', 'models', 'recovery', 'auth'] as const;
 export type SecurityAuditScope = (typeof SECURITY_AUDIT_SCOPES)[number];
 
 /**

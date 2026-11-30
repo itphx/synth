@@ -84,6 +84,15 @@ interface ChatInputProps {
    * `<input type="file">`.
    */
   showAttachments?: boolean
+  /**
+   * A3: причина блокировки отправки на уровне приложения (недоступное хранилище).
+   *
+   * Пока задана — кнопки «Отправить»/«В очередь» и «Заметка» неактивны, а
+   * причина видна в `title` (текст передаёт вызывающий: у ошибки отправки и у
+   * недоступного хранилища разные объяснения). Черновик при этом не трогаем:
+   * текст остаётся в поле и переживает восстановление.
+   */
+  blockedReason?: string | null
 }
 
 export interface TagPart {
@@ -403,6 +412,7 @@ export function ChatInput({
   expanded,
   onToggleExpand,
   showAttachments = true,
+  blockedReason = null,
 }: ChatInputProps) {  const { t } = useI18n()
   // Есть грубый указатель (тач): Enter на композере = перенос строки;
   // отправка — только кнопкой «Отправить». На устройствах с тачем это также
@@ -1620,6 +1630,10 @@ export function ChatInput({
       // композицию, а не отправляет сообщение.
       if (e.nativeEvent.isComposing) return
 
+      // A3: отправка заблокирована на уровне приложения (недоступное
+      // хранилище) — Enter не отправляет, текст остаётся в поле.
+      if (blockedReason) return
+
       // Touch без физического указателя: Enter = перенос строки, отправка только
       // кнопкой «Отправить» — защита от случайной отправки на телефоне.
       if (isTouch) return
@@ -1807,20 +1821,21 @@ export function ChatInput({
               <div className="flex shrink-0 items-center gap-0.5">
                 <button
                   onClick={handleEnqueue}
-                  disabled={!value.trim() || pendingUpload || failed || sending}
+                  disabled={!value.trim() || pendingUpload || failed || sending || !!blockedReason}
                   aria-busy={sending || undefined}
                   // Блокировка только через `disabled` (неактивная кнопка и спиннер):
                   // курсор не меняем — на телефоне `cursor-not-allowed` не читается
                   // и лишь даёт лишний визуальный шум.
                   className="inline-flex items-center justify-center rounded-lg p-1.5 text-primary hover:bg-primary/10 transition-colors disabled:opacity-30"
                   title={
-                    sending
-                      ? t('chat.input.enqueue')
-                      : failed
-                        ? t('chat.attachments.fixErrors')
-                        : pendingUpload
-                          ? t('chat.attachments.waitUpload')
-                          : t('chat.input.enqueue')
+                    blockedReason
+                      ?? (sending
+                        ? t('chat.input.enqueue')
+                        : failed
+                          ? t('chat.attachments.fixErrors')
+                          : pendingUpload
+                            ? t('chat.attachments.waitUpload')
+                            : t('chat.input.enqueue'))
                   }
                 >
                   {/* «Попытка в полёте»: спиннер вместо иконки — видно, что нажатие
@@ -1843,34 +1858,36 @@ export function ChatInput({
               <div className="flex shrink-0 items-center gap-0.5">
                 <button
                   onClick={handleCreateNote}
-                  disabled={!value.trim() || notesAtLimit}
+                  disabled={!value.trim() || notesAtLimit || !!blockedReason}
                   className="inline-flex items-center justify-center rounded-lg p-1.5 text-status-warning/70 hover:text-status-warning hover:bg-status-warning/10 transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
                   title={
-                    notesAtLimit
-                      ? t('chat.input.createNoteLimit', {
-                          maxCount: stickyNotesLimits.limits.maxCount,
-                        })
-                      : t('chat.input.createNote')
+                    blockedReason
+                      ?? (notesAtLimit
+                        ? t('chat.input.createNoteLimit', {
+                            maxCount: stickyNotesLimits.limits.maxCount,
+                          })
+                        : t('chat.input.createNote'))
                   }
                 >
                   <Icon name="pushpin" className="size-5" />
                 </button>
                 <button
                   onClick={handleSend}
-                  disabled={!value.trim() || pendingUpload || failed || sending}
+                  disabled={!value.trim() || pendingUpload || failed || sending || !!blockedReason}
                   aria-busy={sending || undefined}
                   // Блокировка только через `disabled` (неактивная кнопка и спиннер):
                   // курсор не меняем — на телефоне `cursor-not-allowed` не читается
                   // и лишь даёт лишний визуальный шум.
                   className="inline-flex items-center justify-center rounded-lg p-1.5 text-primary hover:bg-primary/10 transition-colors disabled:opacity-30"
                   title={
-                    sending
-                      ? t('chat.input.send')
-                      : failed
-                        ? t('chat.attachments.fixErrors')
-                        : pendingUpload
-                          ? t('chat.attachments.waitUpload')
-                          : t('chat.input.send')
+                    blockedReason
+                      ?? (sending
+                        ? t('chat.input.send')
+                        : failed
+                          ? t('chat.attachments.fixErrors')
+                          : pendingUpload
+                            ? t('chat.attachments.waitUpload')
+                            : t('chat.input.send'))
                   }
                 >
                   {/* «Попытка в полёте»: индикатор отправки вместо иконки. */}

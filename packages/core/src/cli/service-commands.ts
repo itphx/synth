@@ -264,7 +264,12 @@ export function renderServiceUnit(input: ServiceUnitInput): string {
     `ExecStart=${execStart}`,
     'Restart=on-failure',
     'RestartForceExitStatus=75',
-    'RestartSec=3',
+    // A1 «Старт без БД»: exit 69 (`STORAGE_UNAVAILABLE_EXIT_CODE`) — БД не поднялась
+    // за бюджет ожидания (старт сам ждёт её с backoff), 75 — рестарт из API.
+    // Оба кода — `on-failure`, т.е. юнит поднимается заново; `RestartSec=10` даёт БД
+    // время подняться и не устраивает шторм рестартов.
+    '# exit 69 — БД недоступна (ждали и сдались), 75 — штатный рестарт из API',
+    'RestartSec=10',
     'KillMode=mixed',
     'TimeoutStopSec=30',
     'LimitNOFILE=65536',

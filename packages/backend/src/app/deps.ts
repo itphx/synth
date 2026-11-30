@@ -11,7 +11,8 @@ import type {
 } from '@itphx/synth-shared';
 import {
   ensureDataDir, mergeModelCompatibility, parsePrincipalId, resolveDefaultWorkspace, resolveSecretKey, resolveStorageBackend,
-  resolvePostgresConfig, resolvePostgresPassword, resolveDegradedMode, resolveStorageFallbackDir,
+  resolvePostgresConfig, resolvePostgresPassword, resolveDeprecatedDegradedMode, resolveStorageFallbackDir,
+  resolveStorageRecovery,
   resolveExecutionConfig,
   readTlsRuntimeSettings,
   SYNTH_VERSION,
@@ -310,7 +311,9 @@ export async function createBackendStorage(config: BackendConfig): Promise<Stora
     postgresPassword: resolvePostgresPassword({ dataDir: config.dataDir }, process.env),
     ...(config.synth.security?.tls ? { security: { tls: config.synth.security.tls } } : {}),
     ...(tlsRuntime ? { tlsRuntime } : {}),
-    degradedMode: resolveDegradedMode(config.synth),
+    degradedMode: resolveDeprecatedDegradedMode(config.synth, process.env),
+    // A1 «Старт без БД»: явный recovery из env (у backend своего флага нет).
+    ...(resolveStorageRecovery(process.env) ? { recovery: true } : {}),
     fallbackDir: resolveStorageFallbackDir(config.synth, process.env),
     dedupStore: config.synth.events.dedupStore,
     scheduleCrossProcess: config.synth.scheduler.crossProcessLocks,

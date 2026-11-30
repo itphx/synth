@@ -1,8 +1,30 @@
 # ADR-098: Деградированный режим и восстановление хранилища
 
-> **Статус:** ⚠️ Частично — реализовано: матрица fail-closed/деградация, файловый `fallbackDir`, ADMIN-only + строгий read-only, `/health` → `degraded` + `GET /api/v2/storage/status`, встроенный скилл `synth-storage-recovery`, диагностика (`doctor`); остаток: авто-возврат к БД без рестарта, `/ready` и DB-aware probes ([ADR-094](./adr-094-observability-metrics.md))
+> **Статус:** ❌ **Заменено частично (A1, 2026-11-29)** — неявный `fallback-file` выведен из штатного
+> пути (см. ниже «Изменение политики»); остальное (матрица fail-closed, HTTP-guard, `/api/v2/storage/status`,
+> скилл `synth-storage-recovery`) действует
 > **Дата:** 2026-10-16
 > **Связано:** [ADR-097](./adr-097-storage-provider-class.md), [ADR-096](./adr-096-storage-layer.md), [ADR-091](./adr-091-backup-restore-transfer.md), [ADR-092](./adr-092-instance-lifecycle-maintenance.md), [ADR-094](./adr-094-observability-metrics.md); процедуры — [docs/MAINTENANCE.md](../MAINTENANCE.md), конфиг — [docs/CONFIGURATION.md](../CONFIGURATION.md).
+
+## Изменение политики (A1, 2026-11-29)
+
+Решение владельца (репорт: после перезагрузки машины контейнер Postgres поднимается позже сервиса →
+инстанс стартовал на пустом файловом фоллбеке → «в UI много чего сломано»).
+
+1. **Неявного фоллбека больше нет.** Недоступность БД после бюджета ожидания → `StorageUnavailableError`
+   и **exit code 69** (`EX_UNAVAILABLE`); процесс поднимает супервизор (`synth service install`:
+   `Restart=on-failure`, `StartLimitIntervalSec=0`, `RestartSec=10`; `dev.sh` перезапускает на 69 и 75;
+   docker `restart: unless-stopped` + healthcheck; k8s — CrashLoopBackOff).
+2. **Ожидание с backoff.** Перед отказом — повторные попытки (`500 → 8000` мс) в бюджете
+   `storage.postgres.startupWaitMs` (default 60000, `0` — не ждать; env
+   `SYNTH_STORAGE_POSTGRES_STARTUP_WAIT_MS`). Ретраятся только сетевые классы; fail-closed — сразу.
+3. **Read-only деградация — только явная.** `synth serve --recovery` / `SYNTH_STORAGE_RECOVERY=1`:
+   файловый контекст в `storage.fallbackDir`, `degraded.recovery:true`, guard/503-семантика и
+   `GET /api/v2/storage/status` сохранены. Ключ `storage.degradedMode` — устарел (warn + игнор).
+4. **Авто-возврат остаётся через рестарт** (п. 4 ниже не отменён), но теперь это штатный путь: без БД
+   процесс не живёт, поэтому возврат = успешный старт после появления БД.
+
+Пункты 1–6 ниже описывают прежнюю (частично действующую) механику; читать с учётом этого изменения.
 
 ## Контекст
 

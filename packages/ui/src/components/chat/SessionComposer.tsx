@@ -31,8 +31,11 @@
 import type { ReactNode } from 'react'
 import { DEFAULT_STEER_MODE } from '@itphx/synth-shared/types'
 import type { AgentInfo } from '@/lib/api/synthApi'
+import { useI18n } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
+import { useStorageMutationsBlocked } from '@/stores/storageHealthStore'
 import { ChatInput } from './ChatInput'
+import { ComposerBanner } from './ComposerBanner'
 import { QueuePanel } from './QueuePanel'
 import { SendBlockedPanel } from './SendBlockedPanel'
 import type { SessionComposerController } from './useSessionComposer'
@@ -77,8 +80,16 @@ export function SessionComposer({
   showAttachments = true,
 }: SessionComposerProps) {
   const { pending, queue, sendBlocked } = controller
+  const { t } = useI18n()
   // В развёрнутом виде композерной зоны видно только поле ввода.
   const zoneVisible = !expanded
+
+  // A3: недоступное хранилище — отправка бессмысленна (сервер ответит `503`, а
+  // запись в файловый фоллбек «потеряется»). Правило одно на всё приложение
+  // (`useStorageMutationsBlocked`), здесь — его проявление в композере:
+  // плашка с причиной + неактивные кнопки отправки (`ChatInput.blockedReason`).
+  const storageBlocked = useStorageMutationsBlocked()
+  const storageBlockedText = storageBlocked ? t('storage.blocked.composer') : null
 
   return (
     // Контейнер ритма композерной зоны: единственный источник вертикальных
@@ -92,6 +103,15 @@ export function SessionComposer({
       )}
     >
       {zoneVisible && sendBlocked && <SendBlockedPanel state={sendBlocked} />}
+
+      {zoneVisible && storageBlockedText && (
+        <ComposerBanner
+          variant="error"
+          icon="error-warning"
+          testId="composer-storage-blocked"
+          title={storageBlockedText}
+        />
+      )}
 
       {zoneVisible && banner}
 
@@ -128,6 +148,7 @@ export function SessionComposer({
         expanded={expanded}
         onToggleExpand={onToggleExpand}
         showAttachments={showAttachments}
+        blockedReason={storageBlockedText}
       />
     </div>
   )

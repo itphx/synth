@@ -118,6 +118,10 @@ export async function createPostgresStorage(config: PostgresStorageConfig): Prom
     statementTimeoutMillis: config.statementTimeoutMillis,
     idleInTransactionTimeoutMillis: config.idleInTransactionTimeoutMillis,
     applicationName: config.applicationName,
+    // A2 «Живой обрыв связи с БД»: уведомление потребителя (ядро) об ошибке пула
+    // — простаивающее соединение рвётся, ядро переводит хранилище в
+    // `disconnected` и запускает пробу/таймер рестарта.
+    ...(config.onConnectionError ? { onConnectionError: config.onConnectionError } : {}),
   });
 
   try {

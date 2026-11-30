@@ -125,6 +125,19 @@ export interface PostgresConnectionConfig {
   idleInTransactionTimeoutMillis?: number;
   /** `application_name` (дефолт `synth`). */
   applicationName?: string;
+  /**
+   * A2 «Живой обрыв связи с БД»: обратный вызов на ошибку **пула** (событие
+   * `'error'` у `pg.Pool` — ошибки простаивающих клиентов: сервер упал, сеть
+   * оборвалась, соединение убито `57P01`).
+   *
+   * Зачем: у `pg.Pool` нет обработчика по умолчанию, а ошибка без слушателя —
+   * uncaught error и крэш процесса. Драйвер подписывается всегда (иначе
+   * крэш), а колбэк сообщает **потребителю** (ядру) о потере связи: тот
+   * переводит состояние хранилища в `disconnected`, публикует событие и
+   * запускает пробу восстановления/таймер рестарта. Драйвер «вверх» ничего не
+   * импортирует — шов остаётся односторонним.
+   */
+  onConnectionError?: (err: unknown) => void;
 }
 
 export const DEFAULT_POOL_MAX = 10;
@@ -297,6 +310,8 @@ function wrapExecutor(client: PgQueryable): PostgresExecutor {
 export class PostgresConnection implements PostgresExecutor {
   private readonly _schema: string;
   private readonly _poolConfig: Record<string, unknown>;
+  /** A2: уведомление потребителя о потере связи (см. `PostgresConnectionConfig`). */
+  private readonly _onConnectionError: ((err: unknown) => void) | undefined;
   private _pool: PgPool | null = null;
   /** `end()` уже вызван: пул закрыт, ленивое пересоздание запрещено. */
   private _closed = false;
@@ -304,6 +319,7 @@ export class PostgresConnection implements PostgresExecutor {
   constructor(config: PostgresConnectionConfig) {
     this._schema = assertValidSchema(config.schema ?? DEFAULT_SCHEMA);
     this._poolConfig = buildPoolConfig(config, this._schema);
+    this._onConnectionError = config.onConnectionError;
   }
 
   /** Схема, к которой привязано соединение. */
@@ -322,9 +338,35 @@ export class PostgresConnection implements PostgresExecutor {
     }
     if (!this._pool) {
       const pg = await loadPgModule();
-      this._pool = new pg.Pool(this._poolConfig);
+      const pool = new pg.Pool(this._poolConfig);
+      // A2 «Живой обрыв связи с БД»: `pg.Pool` — EventEmitter, и ошибка
+      // простаивающего клиента (`'error'`, без слушателя) — uncaught error,
+      // то есть крэш процесса. Слушатель ставится **всегда**: даже без
+      // потребителя ошибка остаётся диагностикой в логе.
+      pool.on('error', (err: unknown) => {
+        this._handlePoolError(err);
+      });
+      this._pool = pool;
     }
     return this._pool;
+  }
+
+  /**
+   * Ошибка пула (простаивающее соединение): лог + уведомление потребителя.
+   * Исключения наружу не летят — обработчик события `'error'` самого `pg`
+   * не имеет права бросить.
+   */
+  private _handlePoolError(err: unknown): void {
+    const message = err instanceof Error ? err.message : String(err);
+    const code = (err as { code?: unknown } | null | undefined)?.code;
+    console.warn(
+      `[pg] ошибка соединения пула${typeof code === 'string' ? ` (${code})` : ''}: ${message}`,
+    );
+    try {
+      this._onConnectionError?.(err);
+    } catch {
+      // Потребитель не должен ломать обработку ошибки события.
+    }
   }
 
   async query<T extends QueryResultRow = QueryResultRow>(text: string, params?: unknown[]): Promise<T[]> {

@@ -6,10 +6,62 @@ import { resolveApiKeyRoles } from '../auth/api-key.js';
 const envStr = (key: string, fallback = ''): string => process.env[key] || fallback;
 const envBool = (key: string, fallback = false): boolean =>
   process.env[key] ? process.env[key] === 'true' : fallback;
-const envInt = (key: string, fallback: number): number => {
-  const v = process.env[key];
-  return v ? parseInt(v, 10) : fallback;
-};
+
+/**
+ * Legacy-имя TTL cookie-сессии managed-профилей (минуты).
+ *
+ * До появления runtime-настройки `auth.sessionMaxAgeMinutes` TTL задавался
+ * только этой переменной. Новое имя — `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES`
+ * (декларативный env-реестр `@itphx/synth-shared/config`, применяется в
+ * `loadConfig` к `auth.sessionMaxAgeMinutes`), и оно **приоритетнее**.
+ * Старое имя оставлено рабочим алиасом: убирать его сразу — ломать развёрнутые
+ * managed-инсталляции. Каждое использование пишется в лог один раз (миграция
+ * видна оператору).
+ */
+export const SESSION_MAX_AGE_LEGACY_ENV = 'SYNTH_SESSION_MAX_AGE';
+
+/** Новое env-имя TTL cookie-сессии (минуты). */
+export const SESSION_MAX_AGE_ENV = 'SYNTH_AUTH_SESSION_MAX_AGE_MINUTES';
+
+/** Legacy-warn один раз на процесс (иначе строка повторяется при каждом loadBackendConfig). */
+let legacySessionMaxAgeWarned = false;
+
+/**
+ * Эффективный env-слой TTL cookie-сессии для managed-профиля: новое имя >
+ * legacy-алиас > значение конфига (`config.auth.sessionMaxAgeMinutes`, куда уже
+ * применён новый env и config.yaml).
+ *
+ * Legacy-значение разбирается как целое (минуты) и при невалидном содержимом
+ * игнорируется с warn (fail-soft — как остальные env-слои): старт не падает из-за
+ * опечатки в переменной.
+ */
+function resolveSessionMaxAgeMinutes(configValue: number): number {
+  const legacyRaw = process.env[SESSION_MAX_AGE_LEGACY_ENV];
+  if (legacyRaw === undefined || legacyRaw.trim() === '') return configValue;
+  // Новое имя приоритетнее: legacy молча уступает (но warn остаётся — иначе
+  // оператор не узнает, что переменная больше ни на что не влияет).
+  const hasModern = process.env[SESSION_MAX_AGE_ENV] !== undefined;
+  const parsed = Number(legacyRaw);
+  const valid = Number.isInteger(parsed) && parsed >= 1;
+  if (!valid) {
+    if (!legacySessionMaxAgeWarned) {
+      legacySessionMaxAgeWarned = true;
+      console.warn(
+        `[config] невалидное значение ${SESSION_MAX_AGE_LEGACY_ENV}="${legacyRaw}" (ожидается целое ≥ 1, минуты) — игнорируется`,
+      );
+    }
+    return configValue;
+  }
+  if (!legacySessionMaxAgeWarned) {
+    legacySessionMaxAgeWarned = true;
+    console.warn(
+      hasModern
+        ? `[config] ${SESSION_MAX_AGE_LEGACY_ENV} игнорируется: приоритет у ${SESSION_MAX_AGE_ENV} — уберите legacy-переменную`
+        : `[config] ${SESSION_MAX_AGE_LEGACY_ENV} — устаревшее имя TTL cookie-сессии, используйте ${SESSION_MAX_AGE_ENV}`,
+    );
+  }
+  return hasModern ? configValue : parsed;
+}
 
 /**
  * ADR-140: разобрать CSV-список имён групп (`SYNTH_OIDC_GROUPS_ALLOW`).
@@ -91,7 +143,7 @@ function buildAuthConfig(defaults: SynthConfig['auth']): AuthConfig {
     // `SYNTH_API_KEY_ROLES`), дефолт USER. Неизвестная роль — ошибка загрузки.
     apiKeyRoles: resolveApiKeyRoles(defaults.apiKeyRoles),
     testUsers,
-    sessionMaxAgeMinutes: envInt('SYNTH_SESSION_MAX_AGE', defaults.sessionMaxAgeMinutes),
+    sessionMaxAgeMinutes: resolveSessionMaxAgeMinutes(defaults.sessionMaxAgeMinutes),
     oidc: oidcEnabled
       ? {
           enabled: true,

@@ -41,6 +41,8 @@ import {
   createAgentsLimitsSettingsRoutes,
   // Лимит тяжёлых операций с сессиями (`limits.sessionOpsPerMinute`).
   createRequestLimitsSettingsRoutes,
+  // Время жизни cookie-сессии (`auth.sessionMaxAgeMinutes`) — runtime-настройка.
+  createAuthSessionSettingsRoutes,
   createContextDefaultsSettingsRoutes,
   createStickyNotesSettingsRoutes,
   createSshSettingsRoutes,
@@ -121,7 +123,7 @@ import {
   // ADR-153 §5: распространение переименования секрета на историю сессий.
   createSecretRenameService,
 } from '@itphx/synth-core';
-import type { AuthKit as CoreAuthKit, MetricsReadiness, MetricsRegistry, StorageContext, ExecutionProfileCatalog } from '@itphx/synth-core';
+import type { AuthKit as CoreAuthKit, MetricsReadiness, MetricsRegistry, StorageContext, ExecutionProfileCatalog, LiveSessionMaxAge } from '@itphx/synth-core';
 import { createProjectRoutes, createProjectAccess } from '../routes/projects.js';
 import { createBackendProcessAccess } from '../routes/processes.js';
 import { createBackendScheduleAccess } from '../routes/schedules.js';
@@ -155,6 +157,12 @@ export interface BackendRoutesContext {
   deps: BackendDeps;
   /** ADR-094: live-состояние метрик для админ-раздела «Наблюдаемость». */
   metrics: BackendMetricsContext;
+  /**
+   * TTL cookie-сессии (`auth.sessionMaxAgeMinutes`) — то же живое состояние,
+   * что читает `createAuthMiddleware` (cookie выдаётся с текущим TTL), поэтому
+   * правка из админки (`/api/v2/settings/auth`) применяется без рестарта.
+   */
+  sessionMaxAge?: LiveSessionMaxAge;
 }
 
 /** ADR-094: live-состояние метрик (паритет с core `StandaloneMetricsContext`). */
@@ -1080,6 +1088,25 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       settingsStore,
       config: config.synth.limits.sessionOpsPerMinute,
       live: deps.sessionOpsPerMinuteSettings,
+      securityAudit,
+      env: process.env,
+    },
+    {
+      readGuard: auth.requirePermission('ADMIN'),
+      writeGuard: auth.requirePermission('ADMIN'),
+    },
+  ));
+
+  // Время жизни cookie-сессии (`auth.sessionMaxAgeMinutes`): TTL выдаваемого
+  // cookie — целое 1…525600 мин; применяется к **новым** логинам без рестарта
+  // (живое состояние — у `createAuthMiddleware`). Managed RBAC — ADMIN
+  // (чтение и запись): настройка инстанса, влияющая на безопасность сессий.
+  app.route('/api/v2/settings', createAuthSessionSettingsRoutes(
+    { requireAuth: auth.requireAuth },
+    {
+      settingsStore,
+      config: config.synth.auth.sessionMaxAgeMinutes,
+      live: ctx.sessionMaxAge,
       securityAudit,
       env: process.env,
     },

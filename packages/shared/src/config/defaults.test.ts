@@ -257,10 +257,12 @@ describe('defaultConfig', () => {
     expect(defaultConfig.storage.maxPreviewBytes).toBe(100 * 1024 * 1024);
   });
 
-  it('storage.backend по умолчанию file, postgres пуст, degradedMode fallback-file (ADR-096)', () => {
+  it('storage.backend по умолчанию file, postgres пуст, degradedMode не материализуется (ADR-096, A1)', () => {
     expect(defaultConfig.storage.backend).toBe('file');
     expect(defaultConfig.storage.postgres).toEqual({});
-    expect(defaultConfig.storage.degradedMode).toBe('fallback-file');
+    // A1 «Старт без БД»: неявный fallback убран — ключ устарел и в дефолтах
+    // намеренно отсутствует (`resolveDegradedMode` всё равно даёт 'fallback-file').
+    expect(defaultConfig.storage.degradedMode).toBeUndefined();
     expect(defaultConfig.storage.fallbackDir).toBe('');
   });
 

@@ -10,6 +10,7 @@ import { SessionCreateDialog } from '@/components/panels/SessionCreateDialog'
 import { useI18n } from '@/lib/i18n'
 import { useProjectsStore } from '@/stores/projectsStore'
 import { useAgentsStore } from '@/stores/agentsStore'
+import { useStorageMutationsBlocked } from '@/stores/storageHealthStore'
 
 interface EntitySelectProps {
   label: string
@@ -222,6 +223,9 @@ export function SessionSelect({
   const [loading, setLoading] = useState(false)
   const [reloadToken, setReloadToken] = useState(0)
   const [createOpen, setCreateOpen] = useState(false)
+  // A3: хранилище недоступно — создание сессии не заработает (сервер ответит 503);
+  // причина видна в тултипе, диалог не открывается.
+  const storageBlocked = useStorageMutationsBlocked()
 
   useEffect(() => {
     let cancelled = false
@@ -271,7 +275,8 @@ export function SessionSelect({
               size="sm"
               className="shrink-0"
               onClick={() => setCreateOpen(true)}
-              title={t('leftPanel.newSession')}
+              disabled={storageBlocked}
+              title={storageBlocked ? t('storage.blocked.treeAction') : t('leftPanel.newSession')}
               aria-label={t('leftPanel.newSession')}
               data-testid={testId ? `${testId}-create` : undefined}
             >

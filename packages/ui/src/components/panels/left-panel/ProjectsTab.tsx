@@ -42,6 +42,8 @@ import type { ConfirmAction } from './types'
 import { GroupNode } from './GroupNode'
 import { compareTreeItems } from '@/lib/sessionTreeSort'
 import { useUserSettingsStore } from '@/stores/userSettingsStore'
+// A3: мутации в дереве запрещены при недоступном хранилище.
+import { useStorageMutationsBlocked } from '@/stores/storageHealthStore'
 
 /**
  * PROP-154 (Ф1): запись архивная?
@@ -213,6 +215,19 @@ export function ProjectsTab() {
   const loadUserSettings = useUserSettingsStore(s => s.load)
   const archiveProject = useProjectsStore(s => s.archiveProject)
   const unarchiveProject = useProjectsStore(s => s.unarchiveProject)
+  // A3: недоступное хранилище — мутации в дереве (архив, завершение, избранное,
+  // переименование, удаление, создание сессии) бессмысленны: сервер ответит
+  // `503`, а запись в файловый фоллбек «потеряется» для БД. Пункты меню не прячем
+  // по одному — весь блок мутаций заменяется одним неактивным пунктом с причиной
+  // (тот же приём, что у сессии архивного проекта: человек видит, **почему**
+  // пункта нет, а не «пропавшую» кнопку).
+  const storageBlocked = useStorageMutationsBlocked()
+  const storageBlockedItem: ContextMenuEntry = {
+    label: t('storage.blocked.treeAction'),
+    icon: 'error-warning' as const,
+    disabled: true,
+    onClick: () => {},
+  }
   const turnBySession = useChatStore((s) => s.turnBySession)
   const queueBySession = useChatStore((s) => s.queueBySession)
   // Запросы подтверждения прав (`permission.asked`): ждём действия пользователя.
@@ -709,8 +724,12 @@ export function ProjectsTab() {
         isOfflineRemote && 'opacity-60',
       ),
       title: isOfflineRemote ? t('hybrid.unavailableNode') : undefined,
-      actions: archived ? [] : [pinAction, completedAction],
-      contextItems: archived ? archiveItems : [
+      // A3: при недоступном хранилище действия строки (булавка/галочка) — мутации,
+      // их нет; причина видна в контекстном меню (неактивный пункт).
+      actions: archived || storageBlocked ? [] : [pinAction, completedAction],
+      contextItems: storageBlocked
+        ? [storageBlockedItem]
+        : archived ? archiveItems : [
         { label: t('leftPanel.rename'), icon: 'pencil-ai', onClick: () => { setRenamingId(session.id); setRenameValue(session.name || session.id) } },
         // Перегенерация авто-названия: сервер генерирует заголовок по диалогу
         // и возвращает DTO сессии — заголовок обновляем из ответа.
@@ -839,6 +858,8 @@ export function ProjectsTab() {
   const makeProjectCreateItems = (projectId: string | null, projectOrigin: EntityOrigin | undefined): ContextMenuItem[] => {
     const isRemoteOffline = isOffline && projectOrigin === 'remote'
     if (isRemoteOffline) return []
+    // A3: создание сессии — запись; при недоступном хранилище пункта нет.
+    if (storageBlocked) return []
     const menuItems = makeSessionMenuItems(projectId, projectOrigin)
     if (menuItems.length > 0) return menuItems
     const ownTarget = projectOrigin ?? 'local'
@@ -847,11 +868,15 @@ export function ProjectsTab() {
 
   const noneSessionAction = makeSessionAction(null, undefined)
 
+
   // PROP-154 (Ф1/Ф2): строка проекта — контекстное меню (у активного
   // «Архивировать», у архивного только «Разархивировать»; права режет сервер —
   // пункт показываем всегда) + звезда «Избранное» (toggle через стор сразу,
   // без подтверждения; у избранного звезда видна всегда, у остальных — по hover).
   const projectRowItems = (project: ProjectData, archived: boolean): { contextItems: ContextMenuEntry[]; actions: TreeAction[] } => {
+    // A3: мутации проекта (архив/удаление/переименование/избранное/создание сессии
+    // в нём) — записи; при недоступном хранилище остаётся только причина.
+    if (storageBlocked) return { contextItems: [storageBlockedItem], actions: [] }
     const favorited = favoriteProjects.includes(project.id)
     const starAction: TreeAction = {
       id: 'toggle-favorite',

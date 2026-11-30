@@ -7,6 +7,7 @@ import {
   resetRestartForTests,
   resolveRestartMode,
   RESTART_EXIT_CODE,
+  STORAGE_UNAVAILABLE_EXIT_CODE,
 } from './restart.js';
 
 const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -23,6 +24,16 @@ describe('restart module — graceful restart инстанса', () => {
 
   it('RESTART_EXIT_CODE = 75 (EX_TEMPFAIL)', () => {
     expect(RESTART_EXIT_CODE).toBe(75);
+  });
+
+  // A1 «Старт без БД»: отдельный код выхода для недоступного хранилища —
+  // супервизор (systemd `Restart=on-failure`, `dev.sh`) перезапускает процесс,
+  // а оператор отличает «БД не поднялась» (69) от штатного рестарта из API (75)
+  // и бага (1).
+  it('STORAGE_UNAVAILABLE_EXIT_CODE = 69 (EX_UNAVAILABLE) и не совпадает с 75', () => {
+    expect(STORAGE_UNAVAILABLE_EXIT_CODE).toBe(69);
+    expect(STORAGE_UNAVAILABLE_EXIT_CODE).not.toBe(RESTART_EXIT_CODE);
+    expect(STORAGE_UNAVAILABLE_EXIT_CODE).not.toBe(1);
   });
 
   describe('resolveRestartMode', () => {
@@ -104,7 +115,20 @@ describe('restart module — graceful restart инстанса', () => {
 
       await tick(20);
       expect(request).toHaveBeenCalledOnce();
-      expect(request).toHaveBeenCalledWith(outcome.restartId);
+      // A2/дефект D3: код выхода — часть вызова (по умолчанию 75).
+      expect(request).toHaveBeenCalledWith(outcome.restartId, RESTART_EXIT_CODE);
+    });
+
+    it('process — exitCode из запроса доходит до shutdown (A2: 69 при обрыве БД)', async () => {
+      const request = vi.fn();
+      configureRestart({ mode: 'process', request, delayMs: 0 });
+
+      await requestRestart({ exitCode: STORAGE_UNAVAILABLE_EXIT_CODE });
+      await tick(20);
+
+      expect(request).toHaveBeenCalledOnce();
+      expect(request.mock.calls[0]?.[1]).toBe(STORAGE_UNAVAILABLE_EXIT_CODE);
+      expect(request.mock.calls[0]?.[1]).not.toBe(RESTART_EXIT_CODE);
     });
 
     it('идемпотентность: повторный вызов возвращает тот же restartId, request один', async () => {

@@ -2193,5 +2193,29 @@ export function describeSettingsRepository(
       await repo.clearExecution();
       expect(await repo.getExecution()).toBeUndefined();
     });
+
+    it('auth: set/get/clear TTL cookie-сессии (`auth.sessionMaxAgeMinutes`)', async () => {
+      const { repo } = await make();
+      // Секция не задана — `undefined` (действует env/config/default).
+      expect(await repo.getAuth()).toBeUndefined();
+
+      await repo.setAuth({ sessionMaxAgeMinutes: 60 });
+      expect(await repo.getAuth()).toEqual({ sessionMaxAgeMinutes: 60 });
+
+      // Замена секции целиком: прежнее значение не остаётся.
+      await repo.setAuth({ sessionMaxAgeMinutes: 2880 });
+      expect(await repo.getAuth()).toEqual({ sessionMaxAgeMinutes: 2880 });
+
+      // Соседние секции не затронуты (TTL — не то же самое, что лимит операций).
+      await repo.setSessionOpsPerMinute(5);
+      await repo.setAuth({ sessionMaxAgeMinutes: 120 });
+      expect(await repo.getSessionOpsPerMinute()).toBe(5);
+      expect(await repo.getAuth()).toEqual({ sessionMaxAgeMinutes: 120 });
+
+      await repo.clearAuth();
+      expect(await repo.getAuth()).toBeUndefined();
+      // Сброс TTL не трогает соседнюю секцию.
+      expect(await repo.getSessionOpsPerMinute()).toBe(5);
+    });
   });
 }

@@ -27,10 +27,17 @@
    `~/.config/systemd/user`), `WantedBy=default.target`; `--system` не поддерживается (root-сценарий
    вне модели прав инстанса и вне скилла).
 3. **Юнит (фиксированный шаблон).** `Environment=SYNTH_RESTART_MODE=process`,
-   `Restart=on-failure`, `RestartForceExitStatus=75`, `RestartSec=3`, `KillMode=mixed`,
-   `TimeoutStopSec=30`, `EnvironmentFile=-%h/.config/synth/service.env` (0600, без секретов) и
+   `Restart=on-failure`, `RestartForceExitStatus=75`, `RestartSec=10`, `StartLimitIntervalSec=0`
+   (`KillMode=mixed`, `TimeoutStopSec=30`, `EnvironmentFile=-%h/.config/synth/service.env` (0600, без секретов) и
    маркер `# Managed by synth service install`. Чужой unit без маркера не перезаписывается —
    нужен явный `--force`.
+   > **A1 (2026-11-29): `RestartSec` 3 → 10 и `StartLimitIntervalSec=0`.** Недоступная БД при
+   > старте больше не уводит инстанс в тихий файловый фоллбек: сервис ждёт БД (бюджет
+   > `storage.postgres.startupWaitMs`, дефолт 60 с) и завершается кодом **69**
+   > (`EX_UNAVAILABLE`, отличать от 75 — рестарт из API — и 1 — баг). `Restart=on-failure`
+   > поднимает его снова — это и есть штатный механизм переподключения к поздно стартующей
+   > БД. Без `StartLimitIntervalSec=0` systemd после серии неудачных стартов гасил бы юнит
+   > навсегда; `RestartSec=10` даёт БД время подняться между попытками.
 4. **Параметры установки.** Порт (`--port`, default 4300), адрес прослушивания (`--host`, default
    `127.0.0.1`), каталог (`--home` либо `--data-dir` + `--config`); гибрид — `--connect <url>`
    (+ `--oidc-issuer`/`--oidc-client-id`). Авторизация гибрида — только сохранённые credentials

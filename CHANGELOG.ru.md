@@ -34,6 +34,37 @@
 
 ### Добавлено
 
+- **Живой обрыв связи с БД: детект, состояние, баннер в UI и рестарт через 120 с (A2).**
+  Ошибка соединения с PostgreSQL больше не выглядит «случайным 500»: инстанс переходит в состояние
+  `disconnected` (запросы → `503 STORAGE_UNAVAILABLE`), в `/health` появляются `storage.state/since/lastOkAt`,
+  в инстансный канал публикуется событие `storage.state` (его видят и обычные пользователи — UI показывает
+  баннер и блокирует мутации). Восстановление — фоновая проба раз в 15 с; если связи нет дольше
+  `storage.lostConnectionRestartAfterMs` (дефолт 120 с) — процесс перезапускается кодом 69. Добавлены
+  метрики `synth_storage_state{state}`, `synth_storage_connection_failures_total`,
+  `synth_storage_last_ok_age_seconds` и обработчик `pool.on('error')` (ошибка простаивающего
+  соединения больше не роняет процесс).
+- **Недоступная БД — ожидание, отказ вместо тихого фоллбека, явный режим восстановления (A1).**
+  Неявный `fallback-file` убран: после перезагрузки машины (Postgres поднимается позже сервиса)
+  инстанс больше не открывает UI на пустом каталоге. Теперь сборка хранения ждёт БД с backoff
+  (`500→8000` мс) в бюджете `storage.postgres.startupWaitMs` (`SYNTH_STORAGE_POSTGRES_STARTUP_WAIT_MS`,
+  дефолт 60 с, `0` — без ожидания), а затем падает с кодом **69** — процесс поднимает супервизор
+  (systemd `StartLimitIntervalSec=0`/`RestartSec=10`, `dev.sh` на 69/75, docker `restart: unless-stopped`
+  + healthcheck). Read-only деградация осталась только как **явный** режим восстановления
+  (`synth serve --recovery` / `SYNTH_STORAGE_RECOVERY=1`), ключ `storage.degradedMode` — устарел
+  (warn + игнор). `synth doctor` показывает, сколько старт ждал и сколько было попыток.
+- **Время жизни сессии (`auth.sessionMaxAgeMinutes`) — runtime-настройка, настраивается из UI.**
+  Раньше TTL cookie был константой сборки (24 ч): в standalone его нельзя было изменить вовсе,
+  в managed — только env `SYNTH_SESSION_MAX_AGE`. Теперь ключ `auth.sessionMaxAgeMinutes`
+  (целое `1…525600`, дефолт `1440`) живёт в runtime-секции `auth` (порт настроек: file/PG/memory),
+  редактируется в UI (Настройки → «Безопасность» → «Время жизни сессии») и через
+  `GET/PUT/DELETE /api/v2/settings/auth`; приоритет env `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` >
+  runtime > `config.yaml` > `1440` (legacy `SYNTH_SESSION_MAX_AGE` — алиас с однократным warn).
+  Применяется **сразу — и к новым логинам, и к уже выданным** (`restartRequired:false`):
+  cookie-сеттеры standalone (`synth_session`) и managed (`user_session`) читают живой резолвер
+  при каждой выдаче, а возраст сессии проверяется по `iat` против текущего TTL (B1 — сокращение
+  TTL истекает ранее выданную сессию сразу); env-фиксация
+  другого значения → `409 ENV_LOCKED`, невалидное → `400 VALIDATION_ERROR`, правка аудируется
+  (`scope:'auth'`).
 - **Архив сессий и проектов (read-only), «Избранное» per-user, отметка «сессия завершена» (ADR-154).**
   Новые руты: `POST /api/v2/sessions/:id/{archive,unarchive,complete,pin}`,
   `POST /api/v2/projects/:id/{archive,unarchive,favorite}`, `GET/PUT /api/v2/user-settings` (per-user
@@ -147,6 +178,17 @@
 
 ### Изменено
 
+- **Cookie-сессия — формат v3 с `iat`; долгоживущие каналы закрываются по истечении (B1).**
+  Cookie standalone `synth_session` теперь несёт время выдачи (`{v:3, kind:'local'|'server',
+  user?, iat}`), и сервер проверяет возраст `now - iat` против **текущего** TTL
+  `auth.sessionMaxAgeMinutes` — сокращение TTL в админке истекает и ранее выданные сессии
+  (в managed `user_session` то же: в записи появилось `iat`). Cookie v1/v2 больше **не
+  принимаются** — после обновления инстанса требуется однократный перелогин (в лог — один warn).
+  WS `/ws/events` и SSE `GET /api/v2/events` переаутентифицируют сессию на каждом такте
+  (`ping` клиента / keepalive 30 с) и закрываются при истечении: WS — кодом **`4401`**
+  (`session expired`), SSE — завершением стрима; кадр с истёкшей сессией не обрабатывается
+  (`send_message`/`permission_reply` не исполняются). `1008` остаётся несовместимостью модели
+  сообщений, Bearer-креды (api-key/service-key) по TTL не закрываются.
 - **Правила подтверждений — runtime-only** (см. Добавлено): конфиг инстанса больше не источник правил.
 - **Per-user настройки: wire snake_case** на границе фабрики (`UserSettingsRepository`), событие
   `user_settings.updated` — в личный канал (подписка заведена у клиента и в managed, и в standalone).

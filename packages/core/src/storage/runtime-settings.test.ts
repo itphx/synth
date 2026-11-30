@@ -2,8 +2,8 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { RuntimeSettingsStore, mergeMcpNetworkPolicy, mergeEventsConfig, mergeDecisionConfig, mergePluginsConfig, mergeSecurityConfig, resolveAttachmentsSettings, createLiveAttachmentsSettings, mergeModalityModels, resolveContextWindowPolicy, createLiveContextWindowPolicy, resolveContextDefaults, createLiveContextDefaults, DEFAULT_CONTEXT_DEFAULTS, resolveStickyNotesLimits, createLiveStickyNotesLimits, DEFAULT_STICKY_NOTES_LIMITS, resolveSshMode, createLiveSshMode, SSH_MODE_ENV, resolveSessionOpsPerMinute, createLiveSessionOpsPerMinute, SESSION_OPS_PER_MINUTE_ENV, resolveBackgroundConfig, createLiveBackgroundSettings, DEFAULT_BACKGROUND_CONFIG, readExecutionRuntimeSettings } from './runtime-settings.js';
-import { resolveExecutionMode, DEFAULT_SESSION_OPS_PER_MINUTE } from '@itphx/synth-shared/config';
+import { RuntimeSettingsStore, mergeMcpNetworkPolicy, mergeEventsConfig, mergeDecisionConfig, mergePluginsConfig, mergeSecurityConfig, resolveAttachmentsSettings, createLiveAttachmentsSettings, mergeModalityModels, resolveContextWindowPolicy, createLiveContextWindowPolicy, resolveContextDefaults, createLiveContextDefaults, DEFAULT_CONTEXT_DEFAULTS, resolveStickyNotesLimits, createLiveStickyNotesLimits, DEFAULT_STICKY_NOTES_LIMITS, resolveSshMode, createLiveSshMode, SSH_MODE_ENV, resolveSessionOpsPerMinute, createLiveSessionOpsPerMinute, SESSION_OPS_PER_MINUTE_ENV, resolveSessionMaxAge, createLiveSessionMaxAge, SESSION_MAX_AGE_MINUTES_ENV, resolveBackgroundConfig, createLiveBackgroundSettings, DEFAULT_BACKGROUND_CONFIG, readExecutionRuntimeSettings } from './runtime-settings.js';
+import { resolveExecutionMode, DEFAULT_SESSION_OPS_PER_MINUTE, DEFAULT_SESSION_MAX_AGE_MINUTES } from '@itphx/synth-shared/config';
 import type { SecurityConfig, SynthConfig } from '@itphx/synth-shared/config';
 
 describe('RuntimeSettingsStore.clear* (ADR-072 Ф2)', () => {
@@ -1298,6 +1298,75 @@ describe('resolveSessionOpsPerMinute (limits.sessionOpsPerMinute)', () => {
     expect(live.resolve().source).toBe('default');
     live.setRuntime(30);
     expect(live.resolve()).toEqual({ value: 30, source: 'runtime', envLocked: false });
+    live.setRuntime(undefined);
+    expect(live.resolve().source).toBe('default');
+  });
+});
+
+describe('resolveSessionMaxAge (auth.sessionMaxAgeMinutes)', () => {
+  it('config, равный дефолту → source:"default" (схема префилит дефолт)', () => {
+    expect(resolveSessionMaxAge(DEFAULT_SESSION_MAX_AGE_MINUTES, undefined, {})).toEqual({
+      value: DEFAULT_SESSION_MAX_AGE_MINUTES,
+      source: 'default',
+      envLocked: false,
+    });
+  });
+
+  it('config не задан → source:"default" (1440 мин)', () => {
+    expect(resolveSessionMaxAge(undefined, undefined, {})).toEqual({
+      value: DEFAULT_SESSION_MAX_AGE_MINUTES,
+      source: 'default',
+      envLocked: false,
+    });
+  });
+
+  it('config, отличный от дефолта → source:"config"', () => {
+    expect(resolveSessionMaxAge(60, undefined, {})).toEqual({
+      value: 60,
+      source: 'config',
+      envLocked: false,
+    });
+  });
+
+  it('runtime приоритетнее config; env приоритетнее runtime', () => {
+    expect(resolveSessionMaxAge(60, 120, {})).toEqual({
+      value: 120,
+      source: 'runtime',
+      envLocked: false,
+    });
+    expect(resolveSessionMaxAge(60, 120, { [SESSION_MAX_AGE_MINUTES_ENV]: '30' })).toEqual({
+      value: 30,
+      source: 'env',
+      envLocked: true,
+    });
+  });
+
+  it('env вне границ/мусор — warn + игнор (fail-soft)', () => {
+    for (const raw of ['0', '-5', '1.5', '525601', 'много']) {
+      expect(resolveSessionMaxAge(60, 120, { [SESSION_MAX_AGE_MINUTES_ENV]: raw })).toEqual({
+        value: 120,
+        source: 'runtime',
+        envLocked: false,
+      });
+    }
+    // Пустая строка — «не задано», без перехода на следующий слой.
+    expect(resolveSessionMaxAge(60, 120, { [SESSION_MAX_AGE_MINUTES_ENV]: '' })).toEqual({
+      value: 120,
+      source: 'runtime',
+      envLocked: false,
+    });
+  });
+
+  it('живое состояние: runtime-смена применяется без пересоздания, секунды = минуты × 60', () => {
+    const live = createLiveSessionMaxAge({ config: DEFAULT_SESSION_MAX_AGE_MINUTES, env: {} });
+    expect(live.resolve().source).toBe('default');
+    expect(live.getMinutes()).toBe(DEFAULT_SESSION_MAX_AGE_MINUTES);
+    expect(live.getSeconds()).toBe(DEFAULT_SESSION_MAX_AGE_MINUTES * 60);
+
+    live.setRuntime(90);
+    expect(live.resolve()).toEqual({ value: 90, source: 'runtime', envLocked: false });
+    expect(live.getSeconds()).toBe(5400);
+
     live.setRuntime(undefined);
     expect(live.resolve().source).toBe('default');
   });

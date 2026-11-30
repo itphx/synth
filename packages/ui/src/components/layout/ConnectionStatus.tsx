@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Icon } from '@/components/icon/Icon'
-import { api } from '@/lib/api/client'
+import { probeSession } from '@/lib/api/sessionPulse'
 import { useI18n } from '@/lib/i18n'
-import { notifyMessage } from '@/hooks/useNotification'
 import { useAuthStore } from '@/stores/authStore'
 import { useTransportStore } from '@/stores/transportStore'
 
@@ -24,7 +23,9 @@ export const CONNECTION_PROBE_INTERVAL_MS = 15_000
  *
  * Раз в 15 с (пока баннер висит) — один probe `GET /auth/status`: если сервер
  * ответил и `authenticated === false`, это реальное истечение сессии (перевод в
- * гостя); сетевая ошибка/таймаут ничего не меняют.
+ * гостя); сетевая ошибка/таймаут ничего не меняют. Сама проверка и реакция на
+ * неё живут в `lib/api/sessionPulse.ts` (там же независимый пульс сессии:
+ * живой WS не должен скрывать истёкшую сессию) — здесь только повод.
  *
  * Монтируется вне `AuthGate`, активность — только при `authPhase === 'authenticated'`.
  */
@@ -35,9 +36,6 @@ export function ConnectionStatus() {
   const phaseSince = useTransportStore((s) => s.phaseSince)
   const versionMismatch = useTransportStore((s) => s.versionMismatch)
   const [showBanner, setShowBanner] = useState(false)
-  const tRef = useRef(t)
-  tRef.current = t
-  const probeInFlightRef = useRef(false)
 
   useEffect(() => {
     // Любая не-`online` фаза: залипший первый `connecting` — тоже потеря связи.
@@ -58,35 +56,12 @@ export function ConnectionStatus() {
 
   useEffect(() => {
     if (!showBanner) return
-    let cancelled = false
-    const probe = async () => {
-      if (probeInFlightRef.current) return
-      probeInFlightRef.current = true
-      try {
-        const status = await api.getStatus()
-        if (cancelled) return
-        if (status.authenticated === false) {
-          // Сервер ответил и сессии нет — это не сеть: возвращаем форму входа.
-          notifyMessage({
-            text: tRef.current('connection.sessionExpired'),
-            type: 'error',
-            category: 'connection',
-          })
-          useTransportStore.getState().disconnect()
-          useAuthStore.getState().sessionExpired()
-        }
-      } catch {
-        // Нет ответа — остаёмся в разрыве, никаких уведомлений о связи.
-      } finally {
-        probeInFlightRef.current = false
-      }
-    }
-    void probe()
-    const timer = setInterval(() => void probe(), CONNECTION_PROBE_INTERVAL_MS)
-    return () => {
-      cancelled = true
-      clearInterval(timer)
-    }
+    // Баннер висит — держим сессию под наблюдением. `probeSession` сам решает,
+    // можно ли проверять (только `authenticated`), не даёт параллельных
+    // запросов и сам обрабатывает `authenticated: false`.
+    void probeSession()
+    const timer = setInterval(() => void probeSession(), CONNECTION_PROBE_INTERVAL_MS)
+    return () => clearInterval(timer)
   }, [showBanner])
 
   if (!showBanner) return null

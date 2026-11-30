@@ -90,8 +90,11 @@ CLI flags > env vars (SYNTH_*) > config.yaml > defaults
 | `SYNTH_POSTGRES_SSLMODE` | ADR-097/ADR-099: TLS mode for the DB connection: `disable` / `require` / `verify-full` (`verify-ca` is an alias of `verify-full`); takes precedence over the legacy `ssl` | — |
 | `SYNTH_POSTGRES_POOL_MAX` | ADR-097: maximum connection pool size | `10` |
 | `SYNTH_POSTGRES_PASSWORD` | ADR-097: DB password — **only** via env or the file `{dataDir}/secrets/postgres-password` (never stored in `config.yaml`, invariant 13) | — |
-| `SYNTH_DEGRADED_MODE` | ADR-098: behaviour when the DB is unreachable (`fallback-file`/`halt`) | `fallback-file` |
-| `SYNTH_STORAGE_FALLBACK_DIR` | ADR-098: directory of the file fallback in degraded mode | `{dataDir}/fallback` |
+| `SYNTH_STORAGE_STARTUP_WAIT_MS` | A1: how long to wait for the DB at startup (backoff 500→8000 ms), then exit 69; `0` — do not wait | `60000` |
+| `SYNTH_DEGRADED_MODE` | ⚠️ **deprecated** (A1): the implicit file fallback is gone; the key is read with a one-time `warn` and has no effect. Emergency diagnostics — `synth serve --recovery` | — |
+| `SYNTH_STORAGE_RECOVERY` | A1: explicit recovery mode — read-only on `storage.fallbackDir` (`1` — enabled); never switched on automatically | — |
+| `SYNTH_STORAGE_LOST_CONNECTION_RESTART_MS` | A2: after how many ms of continuous DB-connection loss the process restarts (`exit 69`); `0` — do not restart, banner only | `120000` |
+| `SYNTH_STORAGE_FALLBACK_DIR` | A1/ADR-098: directory of the read-only recovery mode (`--recovery`) | `{dataDir}/fallback` |
 | `SYNTH_WORKSPACES_ROOT` | Root of the project workspace directories (`storage.workspacesRoot`) | `{dataDir}/workspaces` |
 | `SYNTH_DEFAULT_WORKSPACE` | Default working directory (`storage.defaultWorkspace`) | `{dataDir}/workspaces/default` |
 | `SYNTH_WORKSPACE_OUTSIDE_ROOT` | ADR-075: policy for an absolute workspace outside `workspacesRoot` (`confirm`/`deny`) | per mode (standalone — `confirm`, managed — `deny`) |
@@ -283,6 +286,7 @@ on top of `defaults` + `config.yaml` and **below** CLI overrides: `CLI > env > c
 | `SYNTH_AGENTS_SUBAGENT_MAX_INPUT_TOKENS` | number | `agents.subagentMaxInputTokens` (safeguard on the subagent prompt size; `0` — no limit) |
 | `SYNTH_AGENTS_SUBAGENT_DEPTH` | number | `agents.subagentDepth` (subagent nesting depth limit; `0` — no limit) |
 | `SYNTH_LIMITS_SESSION_OPS_PER_MINUTE` | number | `limits.sessionOpsPerMinute` (limit of heavy session operations — import/export/fork/merge — per minute per credential; `0` — no limit) |
+| `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` | number | `auth.sessionMaxAgeMinutes` (cookie session lifetime, minutes; 1…525600; the legacy name `SYNTH_SESSION_MAX_AGE` is an alias with a one-time warn) |
 | `SYNTH_LLM_MAX_TOKENS` | number | `llm.maxTokens` (default output limit; `0` — core default) |
 | `SYNTH_CONTEXT_WINDOW_POLICY` | string (`off`/`warn`/`enforce`) | `context.windowPolicy` (context window limit policy; default `warn`) |
 | `SYNTH_SESSION_AUTO_TITLE_ENABLED` | boolean | `session.autoTitle.enabled` (master switch of the session auto-naming) |
@@ -471,12 +475,21 @@ storage:
     sslmode: ""                   # ADR-099: disable | require | verify-full (verify-ca is an alias);
                                   # CA/mTLS come from security.tls; SYNTH_POSTGRES_SSLMODE; TLS params in dsn are forbidden
     poolMax: 10                   # SYNTH_POSTGRES_POOL_MAX — maximum pool size
+    startupWaitMs: 60000          # A1: DB startup wait budget (backoff 500→8000 ms), then exit 69
+                                  # (the supervisor restarts the process); 0 — do not wait;
+                                  # SYNTH_STORAGE_POSTGRES_STARTUP_WAIT_MS (the short name
+                                  # SYNTH_STORAGE_STARTUP_WAIT_MS is accepted too)
     # The PASSWORD is NOT stored here (invariant 13): env SYNTH_POSTGRES_PASSWORD or the file
     # {dataDir}/secrets/postgres-password.
-  degradedMode: "fallback-file"   # ADR-098: on DB unavailability — fallback-file (file fallback,
-                                  # strict read-only) | halt (stop startup); SYNTH_DEGRADED_MODE
-  fallbackDir: ""                 # ADR-098: file fallback directory; empty — {dataDir}/fallback;
-                                  # SYNTH_STORAGE_FALLBACK_DIR
+  # ⚠️ `degradedMode` is DEPRECATED (A1 “startup without a DB”): the implicit file fallback is gone —
+  # an unreachable DB gives exit 69 and a supervisor restart. The key is read with a warn and ignored.
+  # degradedMode: "fallback-file"
+  fallbackDir: ""                 # ADR-098/A1: the directory of the RECOVERY mode only
+                                  # (`synth serve --recovery` / SYNTH_STORAGE_RECOVERY=1), read-only;
+                                  # empty — {dataDir}/fallback; SYNTH_STORAGE_FALLBACK_DIR
+  lostConnectionRestartAfterMs: 120000  # A2: the DB connection dropped on a live process — after
+                                  # how many ms to restart it (exit 69); 0 — do not restart;
+                                  # SYNTH_STORAGE_LOST_CONNECTION_RESTART_MS
   workspacesRoot: ""              # if empty — {dataDir}/workspaces; SYNTH_WORKSPACES_ROOT
   defaultWorkspace: ""            # if empty — {dataDir}/workspaces/default; SYNTH_DEFAULT_WORKSPACE
   workspaceOutsideRoot: ""        # ADR-075: policy for an absolute workspace outside workspacesRoot
@@ -519,7 +532,11 @@ ssh:                             # PROP-124: instance-wide mode for SSH keys
 auth:
   debugMode: false                # SYNTH_AUTH_DEBUG
   apiKeyRoles: ["USER"]           # SYNTH_API_KEY_ROLES: roles of the single API key (default USER, not ADMIN)
-  sessionMaxAgeMinutes: 1440
+  sessionMaxAgeMinutes: 1440      # cookie session lifetime, minutes (1…525600); runtime-configurable from the UI:
+                                  # «Security» → «Session lifetime» (`/api/v2/settings/auth`);
+                                  # SYNTH_AUTH_SESSION_MAX_AGE_MINUTES (minutes) — the legacy managed name
+                                  # SYNTH_SESSION_MAX_AGE stays as an alias with a one-time warn;
+                                  # priority env > runtime > config > 1440; applies to new logins
   # oidc: { enabled: false, issuer: "", clientId: "", clientSecret: "", redirectUri: "http://localhost:5002/auth/callback", cliClientId: "synth-cli" }
   # oidc.groups: { claim: "groups", allow: [] }   # ADR-140: groups (claim + allowlist); an empty allowlist — no groups
 
@@ -865,14 +882,34 @@ The source of truth for the TLS policy is `storage.postgres.sslmode`; the CA and
 - **TLS parameters in the DSN are forbidden.** The `storage.postgres.dsn` connection string must not carry `sslmode`/`sslrootcert`/`sslcert`/`sslkey`/`ssl`/`sslnegotiation`/`uselibpqcompat`: the `pg` driver lays the parsed DSN **over** the explicit config (`Object.assign({}, config, parse(connectionString))`) and silently overrides the `ssl` object — up to disabling TLS. Detection → a configuration error: `TLS-параметры в DSN запрещены (обнаружено: …). … задайте их только в storage.postgres.sslmode + security.tls` (`assertNoDsnTlsParams`, `packages/storage-postgres/src/pool.ts`). Both the URL form (`?sslmode=…`) and the libpq-like form (`sslmode=…`) are checked.
 - **TLS is applied at startup** (no live switch): changes — including those saved from the UI into `security-tls.json` — take effect after a restart.
 
-### Degraded mode on DB unavailability (`storage.degradedMode`, ADR-098)
+### Unreachable DB at startup: wait, fail, recovery mode (A1, ADR-098)
 
-If `postgres` is selected but the DB is unreachable at startup, the behaviour is set by `storage.degradedMode` (env `SYNTH_DEGRADED_MODE` > config > `fallback-file`; resolver `resolveDegradedMode`):
+If `postgres` is selected but the DB is unreachable at startup (the typical case — the machine rebooted
+and the Postgres container starts later than the service), the service **waits for the DB** and then
+**fails honestly**: there is no more silent switch to file storage (it used to open the UI on an empty
+instance — “sessions disappeared”, with every action answering `503`).
 
-- `fallback-file` (default) — the service starts on a **file fallback** in `storage.fallbackDir` (env `SYNTH_STORAGE_FALLBACK_DIR` > config > `{dataDir}/fallback`; a **separate** directory from `dataDir`) in **strict read-only**: mutations → `503 STORAGE_DEGRADED_READONLY`, non-administrators — `503 STORAGE_DEGRADED`. `/health` returns `status: 'degraded'` + a `storage.{backend,fallbackDir,reason,since}` block; diagnostics — `GET /api/v2/storage/status`.
-- `halt` — startup stops with a clear error (`STORAGE_UNAVAILABLE`).
+1. **Waiting with backoff.** Retries: pauses `500 → 1000 → 2000 → 4000 → 8000` ms until the
+   `storage.postgres.startupWaitMs` budget is exhausted (env
+   `SYNTH_STORAGE_POSTGRES_STARTUP_WAIT_MS`/`SYNTH_STORAGE_STARTUP_WAIT_MS`, default `60000`, `0` — do not wait).
+   Only “network” DB failures are retried (`PostgresConnectionError`, SQLSTATE `08*`/`57P01-03`, a server
+   auth error `28P01`/`28000`/`42501`); configuration/dependency/“schema too new” errors fail immediately.
+2. **Failure with exit code 69.** Budget exhausted → `StorageUnavailableError` (`STORAGE_UNAVAILABLE`) and
+   exit code **69** (`EX_UNAVAILABLE`; 75 — a graceful restart from the API, 1 — a bug). The supervisor
+   brings the process back: `synth service install` (`Restart=on-failure`, `StartLimitIntervalSec=0`,
+   `RestartSec=10`), `dev.sh` (restarts on 69 and 75), docker (`restart: unless-stopped` + healthcheck),
+   k8s (CrashLoopBackOff).
+3. **Recovery mode (explicit).** `synth serve --recovery` (env `SYNTH_STORAGE_RECOVERY=1`) starts a
+   **read-only** instance on `storage.fallbackDir`: mutations → `503 STORAGE_DEGRADED_READONLY`, access —
+   administrators only, `/health` → `status:'degraded'` + `storage.{degraded,recovery:true,backend:'file-fallback',fallbackDir,reason,since}`,
+   `GET /api/v2/storage/status` probes the original DB and suggests what to do. This mode is never entered
+   automatically — only by hand.
 
-**Fail-closed** (the fallback is **not** applied regardless of `degradedMode`): a configuration/credentials error (`STORAGE_POSTGRES_CONFIG_INVALID`), a missing dependency (`…DEPENDENCY_MISSING`, no `pg`), a driver package that cannot be loaded (`STORAGE_BACKEND_UNAVAILABLE`), a DB schema newer than the driver (`…SCHEMA_TOO_NEW`). Degradation covers a **DB failure** (network/class `08`/`57P0x`, a server auth error, `…SCHEMA_OUTDATED` — fixed by `synth migrate`, other runtime errors). There is **no** auto-return to the DB — only a restart after the connection is restored ([ADR-098](../arch_decisions/adr-098-storage-degraded-recovery.md)); procedures — [MAINTENANCE.md](../MAINTENANCE.md).
+**Diagnostics.** Startup reason: one line per attempt (`[storage] попытка N/M — …`) and a final line in
+stderr; `synth doctor` shows “startup: N attempts, waited X of Y s”.
+
+**Deprecated key.** `storage.degradedMode` (`fallback-file`|`halt`) no longer controls the standard
+behaviour: a set key produces a one-time `warn` and is ignored. Procedures — [MAINTENANCE.md](../MAINTENANCE.md).
 
 ### Execution topology (`execution.*`, ADR-135; ADR-077 — legacy)
 
@@ -2671,6 +2708,44 @@ limits:
   `import`/`import-batch`/`export`. In standalone-core the setting is read and stored, but
   there are no counters: the import/export routes do not exist in the core build, and
   `fork`/`merge` are not limited there (the limiter is passed in as backend middleware).
+
+### Session lifetime (`auth.sessionMaxAgeMinutes`)
+
+How long a cookie session lives — both in **managed** (`user_session`) and in **standalone**
+(`synth_session`). Previously the TTL was a build-time constant (24 h): in standalone it could
+not be changed at all, in managed — only through the `SYNTH_SESSION_MAX_AGE` env variable.
+
+| Field | Purpose | Default |
+|-------|---------|---------|
+| `auth.sessionMaxAgeMinutes` | Cookie session lifetime, **minutes** (integer 1…525600). Configurable in the UI (Settings → “Security” → “Session lifetime”) / `GET/PUT/DELETE /api/v2/settings/auth`; priority env > runtime > config. Env — `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` | `1440` (24 h) |
+
+```yaml
+auth:
+  sessionMaxAgeMinutes: 1440   # 1…525600; 0 and negative values are a validation error
+```
+
+- **Applies to new logins without a restart.** The cookie is issued with the current TTL on
+  every login: the cookie setters of standalone (`auth/local.ts`) and managed
+  (`auth/middleware.ts`) read the live `resolveSessionMaxAge` resolver, so
+  `PUT /api/v2/settings/auth` (or `DELETE` — reset to env/config/default) takes effect
+  immediately, `restartRequired: false`.
+- **Already issued sessions obey the new TTL too (B1).** The standalone cookie carries its issue
+  time (`{v:3, …, iat}`) and managed keeps `iat` in the server session record; the server checks
+  `now - iat` against the **current** TTL. Shrinking the TTL expires already issued sessions right
+  away (growing it does not extend them — the absolute `Max-Age` does not change), and open
+  long-lived channels (WS/SSE) are closed on the next tick: WS with code `4401`, SSE by completing
+  the stream. Cookies of the old format (v1/v2, no `iat`) are not accepted — an upgrade requires a
+  one-time re-login.
+- **Priority:** env `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` > runtime (`settings.json`/PG, UI/API)
+  > `config.yaml` > `1440`. With an env value the runtime value is locked: `PUT` of another
+  value answers `409 ENV_LOCKED` (with `fields:['sessionMaxAgeMinutes']`), the UI field is
+  disabled. An invalid env value (not an integer within the bounds) — a log warning and the
+  value is ignored (fail-soft).
+- **Legacy name `SYNTH_SESSION_MAX_AGE`** (minutes, managed profiles) stays a working alias
+  with a one-time `warn` in the log; the new name `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` wins
+  (with both set, the legacy value is ignored).
+- **The change is audited:** `scope:'auth'`, `action:'update'|'reset'`, `before`/`after` —
+  only the TTL value in minutes (not a secret).
 
 ### Session auto-title (`session.autoTitle`)
 

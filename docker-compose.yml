@@ -117,8 +117,11 @@ services:
       # прочитает файл {dataDir}/secrets/postgres-password из тома synth-data
       # (удобно, когда пароль не хочется держать в .env).
       - SYNTH_POSTGRES_PASSWORD=${SYNTH_POSTGRES_PASSWORD:-}
-      # Задел деградации (storage.degradedMode | fallbackDir) env-переменных не
-      # имеет — задаётся в config.yaml (SYNTH_CONFIG или ./config.yaml).
+      # A1 «Старт без БД»: бюджет ожидания БД на старте, мс (пусто — 60000).
+      # Ключ `storage.degradedMode` устарел: неявного файлового fallback больше нет.
+      # Аварийная read-only диагностика — SYNTH_STORAGE_RECOVERY=1 (файловый
+      # каталог `storage.fallbackDir`), выход — перезапуск без этой переменной.
+      - SYNTH_STORAGE_STARTUP_WAIT_MS=${SYNTH_STORAGE_STARTUP_WAIT_MS:-}
       # --- Доверие TLS/CA исходящих соединений (ADR-099, security.tls) ---
       # Пусто → системное доверие Node (поведение не меняется). Значения — пути
       # К ФАЙЛАМ ВНУТРИ контейнера (смонтируйте CA/клиентские сертификаты сами
@@ -148,7 +151,20 @@ services:
       postgres:
         condition: service_healthy
         required: false
+    # A1 «Старт без БД»: недоступная БД → exit 69 (EX_UNAVAILABLE, старт сам ждал
+    # БД до `storage.postgres.startupWaitMs`); policy поднимает контейнер заново,
+    # как и после штатного рестарта из API (exit 75).
     restart: unless-stopped
+    # Healthcheck собственного API (`GET /health` — публичный, без auth): без него
+    # `docker compose ps` показывает `Up` ещё до готовности сервиса.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - wget -qO- http://127.0.0.1:4300/health >/dev/null 2>&1 || exit 1
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
 
   # Опционально: Ollama для локального запуска LLM
   # Чтобы загрузить модель: docker compose exec ollama ollama pull qwen3.8:27b

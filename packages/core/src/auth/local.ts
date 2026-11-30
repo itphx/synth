@@ -4,10 +4,53 @@ import { createMiddleware } from 'hono/factory';
 import { isServiceKeySecret } from '../storage/service-api-key-store.js';
 import type { ServiceKeyCredential } from '../storage/service-api-key-store.js';
 
-// Cookie-сессия standalone: подписанный API-ключ (HMAC-SHA256)
+// Cookie-сессия standalone: JSON-payload v3 с временем выдачи (HMAC-SHA256)
 const SESSION_COOKIE = 'synth_session';
-// 24 часа — как дефолт сессий backend
+
+/**
+ * Версия формата cookie-сессии (B1): `v: 3` — единственная принимаемая.
+ *
+ * v1 (подписанный apiKey) и v2 (`{v:2, …}` без `iat`) **не содержали время
+ * выдачи**, поэтому уже выданная «вечная» сессия не истекала даже после
+ * сокращения `auth.sessionMaxAgeMinutes`. Старые cookie отклоняются — это
+ * осознанный одноразовый перелогин (решение владельца 2026-11-29).
+ */
+const SESSION_COOKIE_VERSION = 3;
+
+/**
+ * Допуск на расхождение часов: `iat` «в будущем» принимается не дальше 60 с.
+ *
+ * Больший сдвиг — не перекос клиентских часов, а подделанное/перекошенное
+ * значение: cookie отклоняется (`getCurrentUser` → `null`). Малый положительный
+ * сдвиг допускается, иначе клиент с чуть убежавшими часами выкидывало бы из
+ * сессии без причины.
+ */
+const CLOCK_SKEW_TOLERANCE_SECONDS = 60;
+
+/**
+ * Дефолт TTL cookie-сессии — 24 часа (как дефолт сессий backend).
+ *
+ * Живое значение приходит из runtime-настройки `auth.sessionMaxAgeMinutes`
+ * (`LocalAuthConfig.sessionMaxAgeSeconds`); константа — фоллбек, когда
+ * настройка не задана (и защита от невалидного значения геттера).
+ */
 const SESSION_MAX_AGE = 60 * 60 * 24;
+
+/**
+ * Однократное предупреждение об отвергнутой cookie старого формата (v1/v2):
+ * после деплоя B1 все браузерные сессии истекают один раз — пользователь
+ * должен войти заново. Повторные запросы в лог не пишем (иначе шум на каждую
+ * вкладку/запрос до перелогина).
+ */
+let legacySessionCookieWarned = false;
+
+function warnLegacySessionCookie(): void {
+  if (legacySessionCookieWarned) return;
+  legacySessionCookieWarned = true;
+  console.warn(
+    '[auth] cookie-сессия старого формата (v1/v2) отклонена — войдите заново',
+  );
+}
 
 function extractBearerToken(h: string | undefined): string | null {
   if (!h) return null;
@@ -17,7 +60,8 @@ function extractBearerToken(h: string | undefined): string | null {
 
 /**
  * Подписанный payload cookie: `base64url(payload).hex(hmacSha256(base64url(payload), secret))`.
- * Используется и для v1 (payload = apiKey), и для v2 (payload = JSON).
+ * Payload — JSON формата v3 (`SessionCookiePayloadV3`) либо, у старых cookie,
+ * apiKey/JSON без `iat` (такие отклоняются).
  */
 function signPayload(payload: string, secret: string): string {
   const p = Buffer.from(payload, 'utf8').toString('base64url');
@@ -42,11 +86,6 @@ function verifySignedPayload(value: string, secret: string): string | null {
   }
 }
 
-/** Формат cookie v1: `base64url(apiKey).hex(hmac)`. */
-function signApiKey(apiKey: string, secret: string): string {
-  return signPayload(apiKey, secret);
-}
-
 /** Достаёт значение cookie из заголовка `Cookie`. */
 function readCookie(cookieHeader: string | undefined, name: string): string | null {
   if (!cookieHeader) return null;
@@ -67,6 +106,23 @@ function buildCookie(value: string, maxAge: number): string {
 export interface LocalAuthConfig {
   apiKey: string;
   /**
+   * Время жизни cookie-сессии в секундах — число или **геттер** (живая
+   * runtime-настройка `auth.sessionMaxAgeMinutes`, читается на каждую выдачу
+   * cookie, поэтому правка из админки применяется без рестарта). Не задан —
+   * 24 ч (`SESSION_MAX_AGE`). Невалидное значение геттера (не число, ≤ 0, NaN)
+   * игнорируется в пользу дефолта — fail-closed: cookie не может стать
+   * бессрочной из-за ошибки настройки.
+   */
+  sessionMaxAgeSeconds?: number | (() => number);
+  /**
+   * Инъекция часов, `epoch ms` (по умолчанию `Date.now`).
+   *
+   * Нужен детерминированным тестам срока жизни cookie-сессии (B1): `now - iat`
+   * против **текущего** TTL проверяется без ожидания реального времени. В проде
+   * не задаётся.
+   */
+  now?: () => number;
+  /**
    * ADR-052 (этап I): резолвер service-key (`synth_svc_…`) → синтетический
    * пользователь + контекст (roles/scopes/allowedProjects). Не задан — приём
    * по service-key недоступен. Интерактивные креды (api-key/cookie) не
@@ -78,7 +134,7 @@ export interface LocalAuthConfig {
 }
 
 /**
- * Серверный пользователь (гибридная личность): хранится в cookie v2
+ * Серверный пользователь (гибридная личность): хранится в cookie v3
  * и возвращается API-роутами /auth. Подмножество User из @itphx/synth-shared.
  */
 export interface ServerUserPayload {
@@ -93,11 +149,56 @@ export interface ServerUserPayload {
   groups?: string[];
 }
 
-/** Формат cookie v2: JSON-объект с kind и данными пользователя. */
-interface SessionCookiePayloadV2 {
-  v: 2;
+/**
+ * Формат cookie-сессии v3 (B1): та же HMAC-подпись, но в payload есть `iat` —
+ * момент выдачи, **секунды** epoch.
+ *
+ * `user` есть только у `kind:'server'` (гибридная личность): локальный
+ * standalone-пользователь — константа `local`.
+ */
+export interface SessionCookiePayloadV3 {
+  v: 3;
   kind: 'server' | 'local';
-  user: ServerUserPayload;
+  user?: ServerUserPayload;
+  /** Время выдачи cookie, секунды epoch. */
+  iat: number;
+}
+
+/**
+ * Разобрать payload подписанной cookie. `null` — старый формат (v1 — не JSON,
+ * v2 — без `iat`), повреждённый JSON или неизвестная версия.
+ */
+function parseSessionPayload(payload: string): SessionCookiePayloadV3 | null {
+  // v1: подписанный apiKey — не JSON. Старый формат не принимается (B1).
+  if (!payload.startsWith('{')) return null;
+  try {
+    const parsed = JSON.parse(payload) as Partial<SessionCookiePayloadV3> & { v?: unknown };
+    if (parsed?.v !== SESSION_COOKIE_VERSION) return null;
+    if (parsed.kind !== 'server' && parsed.kind !== 'local') return null;
+    const iat = parsed.iat;
+    if (typeof iat !== 'number' || !Number.isFinite(iat) || iat <= 0) return null;
+    // `kind:'server'` без личности не имеет смысла (fail-closed).
+    if (parsed.kind === 'server' && !parsed.user?.username) return null;
+    return {
+      v: SESSION_COOKIE_VERSION,
+      kind: parsed.kind,
+      ...(parsed.user ? { user: parsed.user } : {}),
+      iat: Math.floor(iat),
+    };
+  } catch {
+    // повреждённый JSON — cookie отклоняем
+    return null;
+  }
+}
+
+/**
+ * Есть ли в заголовке `Cookie` cookie-сессия standalone (`synth_session`).
+ *
+ * Долгоживущие каналы (WS/SSE) переаутентифицируют **только** cookie-сессию:
+ * Bearer api-key/service-key срока жизни не имеет и закрытию по TTL не подлежит.
+ */
+export function hasSessionCookieHeader(cookieHeader: string | undefined): boolean {
+  return readCookie(cookieHeader, SESSION_COOKIE) !== null;
 }
 
 /** Собрать полного локального User из серверных данных (cookie v2 / авто-логин). */
@@ -130,9 +231,9 @@ export interface AuthKit {
  * `AuthKit` с backend-реализацией (backend передаёт свой AuthKit в core-роуты).
  */
 export interface LocalAuthKit extends AuthKit {
-  /** Установить cookie-сессию (подписанный API-ключ) в ответе. */
+  /** Установить cookie-сессию локального владельца (v3, `kind:'local'`) в ответе. */
   setSessionCookie(c: ContextLike): void;
-  /** Установить cookie с серверной личностью (v2, kind:'server') в ответе. */
+  /** Установить cookie с серверной личностью (v3, `kind:'server'`) в ответе. */
   setServerUserCookie(c: ContextLike, user: ServerUserPayload): void;
   /** Очистить cookie-сессию (истёкший срок). */
   clearSessionCookie(c: ContextLike): void;
@@ -145,6 +246,25 @@ export interface ContextLike {
 }
 
 export function createLocalAuth(config: LocalAuthConfig): LocalAuthKit {
+  /** Часы процесса (инъектируемые — для тестов срока сессии). */
+  const clock = config.now ?? Date.now;
+  /** Текущее время в секундах epoch (единица `iat`). */
+  const nowSeconds = (): number => Math.floor(clock() / 1000);
+
+  /**
+   * TTL cookie в секундах на текущий вызов: живой геттер (runtime-настройка)
+   * или статическое число; невалидное — дефолт 24 ч.
+   */
+  const sessionMaxAge = (): number => {
+    const configured =
+      typeof config.sessionMaxAgeSeconds === 'function'
+        ? config.sessionMaxAgeSeconds()
+        : config.sessionMaxAgeSeconds;
+    return typeof configured === 'number' && Number.isFinite(configured) && configured >= 1
+      ? Math.floor(configured)
+      : SESSION_MAX_AGE;
+  };
+
   const localUser: User = {
     id: 'local',
     username: 'local',
@@ -163,47 +283,54 @@ export function createLocalAuth(config: LocalAuthConfig): LocalAuthKit {
       return localUser;
     }
 
-    // 2. Cookie synth_session
+    // 2. Cookie synth_session (формат v3)
     const cookieValue = readCookie(c.req.header('Cookie'), SESSION_COOKIE);
     if (cookieValue) {
       const payload = verifySignedPayload(cookieValue, config.apiKey);
       if (payload !== null) {
-        // v2: JSON {v:2, kind:'server'|'local', user} — серверная/локальная личность
-        if (payload.startsWith('{')) {
-          try {
-            const parsed = JSON.parse(payload) as SessionCookiePayloadV2;
-            if (parsed?.v === 2 && parsed.user?.username) {
-              if (parsed.kind === 'server') return serverUserToUser(parsed.user);
-              if (parsed.kind === 'local') return localUser;
-            }
-          } catch {
-            // повреждённый JSON — cookie отклоняем
-          }
+        const session = parseSessionPayload(payload);
+        if (!session) {
+          // v1 (подписанный apiKey) / v2 (без `iat`) / повреждённый payload
+          warnLegacySessionCookie();
           return null;
         }
-        // v1: подписанный apiKey (совместимость со старыми cookie)
-        if (payload === config.apiKey) {
-          return localUser;
+
+        // B1: срок жизни — `now - iat` против **текущего** TTL (`Max-Age` при
+        // выдаче не авторитетен). Сократили TTL в админке — уже выданная
+        // cookie истекает сразу: это ожидаемое поведение, а не регресс.
+        const ageSeconds = nowSeconds() - session.iat;
+        if (ageSeconds < -CLOCK_SKEW_TOLERANCE_SECONDS) return null; // `iat` из будущего
+        if (ageSeconds > sessionMaxAge()) return null;
+
+        if (session.kind === 'server') {
+          return serverUserToUser(session.user!);
         }
+        return localUser;
       }
     }
 
     return null;
   };
 
+  /** Собрать payload v3: `iat` проставляется текущими часами в момент выдачи. */
+  const serializeSession = (fields: { kind: 'local' | 'server'; user?: ServerUserPayload }): string =>
+    JSON.stringify({
+      v: SESSION_COOKIE_VERSION,
+      kind: fields.kind,
+      ...(fields.user ? { user: fields.user } : {}),
+      iat: nowSeconds(),
+    } satisfies SessionCookiePayloadV3);
+
   const setSessionCookie = (c: ContextLike): void => {
     if (!c.header) return;
-    c.header('Set-Cookie', buildCookie(signApiKey(config.apiKey, config.apiKey), SESSION_MAX_AGE));
+    const payload = serializeSession({ kind: 'local' });
+    c.header('Set-Cookie', buildCookie(signPayload(payload, config.apiKey), sessionMaxAge()));
   };
 
   const setServerUserCookie = (c: ContextLike, user: ServerUserPayload): void => {
     if (!c.header) return;
-    const payload = JSON.stringify({
-      v: 2,
-      kind: 'server',
-      user,
-    } satisfies SessionCookiePayloadV2);
-    c.header('Set-Cookie', buildCookie(signPayload(payload, config.apiKey), SESSION_MAX_AGE));
+    const payload = serializeSession({ kind: 'server', user });
+    c.header('Set-Cookie', buildCookie(signPayload(payload, config.apiKey), sessionMaxAge()));
   };
 
   const clearSessionCookie = (c: ContextLike): void => {

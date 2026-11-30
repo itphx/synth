@@ -9,6 +9,7 @@ import {
 import { DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_MAX_READ_BYTES, DEFAULT_MAX_PREVIEW_BYTES } from '../types/index.js';
 import { DEFAULT_PROMPT_BLOCK_MAX_CHARS, DEFAULT_LLM_FILTER_TIMEOUT_MS } from '../types/index.js';
 import {
+  DEFAULT_SESSION_MAX_AGE_MINUTES,
   DEFAULT_EXECUTION_BROWSER_MCP_SERVER,
   DEFAULT_EXECUTION_BROWSER_PROFILE,
   DEFAULT_EXECUTION_BROWSER_TIMEOUT_MS,
@@ -30,9 +31,15 @@ export const defaultConfig: SynthConfig = {
     dataDir: '/var/synth/data',
     backend: 'file',
     // ADR-097: параметры PostgreSQL-backend (пусто — драйвер берёт дефолты/env).
+    // A1 «Старт без БД»: бюджет ожидания БД на старте (`postgres.startupWaitMs`)
+    // не материализуется здесь — дефолт 60 с подставляет `resolvePostgresConfig`
+    // (`DEFAULT_POSTGRES_STARTUP_WAIT_MS`), схема допускает отсутствие ключа.
     postgres: {},
-    // ADR-098 (задел W5): при недоступности backend — файловый фоллбек в {dataDir}/fallback.
-    degradedMode: 'fallback-file',
+    // ADR-098 → **устарело** (A1): неявный `fallback-file` из штатного пути убран;
+    // ключ `degradedMode` намеренно НЕ материализуется в дефолтах (схема допускает
+    // его отсутствие) — `resolveDeprecatedDegradedMode` по нему распознаёт
+    // «задано явно» и однократно предупреждает. Read-only файловый режим —
+    // только явный `synth serve --recovery`.
     fallbackDir: '',
     workspacesRoot: '',
     defaultWorkspace: '',
@@ -93,7 +100,7 @@ export const defaultConfig: SynthConfig = {
     // Единый API-ключ выдаёт только базовую роль; ADMIN — явной настройкой
     // (`auth.apiKeyRoles` / `SYNTH_API_KEY_ROLES`).
     apiKeyRoles: [GlobalRole.USER],
-    sessionMaxAgeMinutes: 1440,
+    sessionMaxAgeMinutes: DEFAULT_SESSION_MAX_AGE_MINUTES,
   },
   llm: {
     defaultProvider: '',

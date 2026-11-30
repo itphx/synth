@@ -31,7 +31,7 @@ const EXPECTED_API_METHODS = [
   'drainExecutionPool', 'enablePlugin', 'enqueueMessage', 'expandSnippets', 'favoriteProject', 'fetchGitRepo', 'fetchJSON', 'fetchModels', 'fetchProviderIcon',
   'forkRemoteProject', 'forkSession', 'get', 'getAgentDetail', 'getAgents', 'getAgentsLimits', 'getAllAgents',
   'getAnalyticsActivity', 'getAnalyticsDecision', 'getAnalyticsExport', 'getAnalyticsPrompt',
-  'getAnalyticsSummary', 'getAnalyticsUsage', 'getApplyStatus', 'getAttachmentsSettings', 'getAudit', 'getBackgroundSettings', 'getBlockingLogs', 'getCommandAudit', 'getCommands', 'getCommitDetail', 'getCommitLog', 'getContextFile', 'getContextFiles', 'getDebugConfig', 'getDecisionMetrics',
+  'getAnalyticsSummary', 'getAnalyticsUsage', 'getApplyStatus', 'getAttachmentsSettings', 'getAudit', 'getAuthSession', 'getBackgroundSettings', 'getBlockingLogs', 'getCommandAudit', 'getCommands', 'getCommitDetail', 'getCommitLog', 'getContextFile', 'getContextFiles', 'getDebugConfig', 'getDecisionMetrics',
   'getDecisionSettings', 'getDefaultAgentInfo', 'getDefaultModel', 'getDictionaries', 'getDictionary', 'getDirectory',
   'getDoctor', 'getEgressLog', 'getEgressPolicy', 'getEventBindingKeys', 'getEventJournal', 'getEventRoutes',
   'getEventsSettings', 'getExecutionPools', 'getExecutionProfiles', 'getExecutionSettings', 'getGatewayPatterns', 'getGitDiff', 'getGitStatus', 'getGroupsDirectory', 'getHealth', 'getHybridStatus', 'getInstanceCapabilities',
@@ -49,7 +49,11 @@ const EXPECTED_API_METHODS = [
   'getSessionReferences', 'getSessionSecrets', 'getSessionSkills', 'getSessionSkillsEffective', 'getSessionStats',
   'getSessionTodos', 'getSessions', 'getSessionsPage', 'getSkill', 'getSkillBundle', 'getSkillBundles',
   'getSkillFile', 'getSkillFiles', 'getSkills', 'getSkillsSettings', 'getSshSettings', 'getStatus',
-  'getStickyNotes', 'getTerminal', 'getTerminalForeground', 'getTerminalOutput', 'getTerminalSettings', 'getTimerFirings', 'getTls', 'getToolsDisabledInfo', 'getToolsPolicyInfo', 'getUpdatesSettings', 'getUser', 'getUserSettings', 'getUsers',
+  'getStickyNotes',
+  // A3: проба исходного backend'а хранения (`GET /storage/status`) — диагностика
+  // недоступного хранилища с блокирующего экрана.
+  'getStorageStatus',
+  'getTerminal', 'getTerminalForeground', 'getTerminalOutput', 'getTerminalSettings', 'getTimerFirings', 'getTls', 'getToolsDisabledInfo', 'getToolsPolicyInfo', 'getUpdatesSettings', 'getUser', 'getUserSettings', 'getUsers',
   'getWebhookDeliveries', 'getWebhookSubscription', 'getWebhookSubscriptions', 'getWorkspacePolicy',
   'getWorkspaceRoot', 'getWorkspaceSetting', 'initGitRepo', 'installPlugin', 'instantiatePipelineTemplate',
   'list', 'listAgentSshKeys', 'listAudit', 'listBackups', 'listDirectory', 'listEventBindings', 'listMemoryFacts',
@@ -60,7 +64,7 @@ const EXPECTED_API_METHODS = [
   'rawFileUrl', 'readFile', 'rebuildMemoryIndex', 'recoveryRetry', 'refreshOAuthCredential', 'regenerateWebhookSecret',
   'registerGitRepo', 'releaseExecutionPool', 'reloadSkills', 'removeCa', 'removeDefaultClient', 'removeGitRepo', 'removePlugin',
   'removeProcess', 'removeProfileCa', 'removeProfileClient', 'removeSessionReference', 'removeTimer', 'removeWorktree',
-  'reorderProjectPlanColumns', 'reorderQueue', 'reorderSessionTodos', 'reset', 'resetAgentsLimits', 'resetAttachmentsSettings', 'resetBackgroundSettings', 'resetContextFile', 'resetDecisionMetrics', 'resetDecisionSettings',
+  'reorderProjectPlanColumns', 'reorderQueue', 'reorderSessionTodos', 'reset', 'resetAgentsLimits', 'resetAttachmentsSettings', 'resetAuthSession', 'resetBackgroundSettings', 'resetContextFile', 'resetDecisionMetrics', 'resetDecisionSettings',
   'resetDefaultAgent', 'resetDefaultModel', 'resetDictionary', 'resetEgressPolicy', 'resetEventsSettings',
   'resetExecutionSettings',
   'resetGatewayPatterns', 'resetLlmGatewaySettings', 'resetMcpNetworkPolicy', 'resetMcpPolicy',
@@ -70,7 +74,7 @@ const EXPECTED_API_METHODS = [
   'rollbackPlugin', 'rotateMasterKey', 'rotateSecret', 'runSchedule', 'runSessionScript', 'saveAgent', 'saveContextFile', 'saveDebugConfig', 'saveDictionary',
   'saveEgressPolicy', 'saveExecutionSettings', 'saveGatewayPatterns', 'saveLlmGatewaySettings', 'saveMcpNetworkPolicy', 'saveMcpPolicy',
   'saveMcpToolSettings', 'saveModel', 'savePermissionSettings', 'saveProtectedPaths', 'saveProxy', 'saveSecurityAuditSettings', 'saveSecuritySettings',
-  'saveToolsDisabled', 'saveToolsPolicy', 'scanGitRepos', 'scheduleRestore', 'sendTerminalInput', 'setAgentsLimits', 'setDefaultAgent',
+  'saveToolsDisabled', 'saveToolsPolicy', 'scanGitRepos', 'scheduleRestore', 'sendTerminalInput', 'setAgentsLimits', 'setAuthSession', 'setDefaultAgent',
   'setDefaultClient', 'setDefaultModel', 'setEnabled', 'setMemoryIndexEnabled', 'setProfilePassword',
   'setProxyPassword', 'setRequestLimits', 'setSshMode', 'setToken', 'setWorkspacePolicy', 'setWorkspaceSetting', 'startPipelineRun',
   'status', 'steerQueue', 'stopBlockingRun', 'stopGeneration', 'stopProcess', 'stopTimer', 'subscribeApply', 'summarizeSession', 'testProvider', 'testProxyRoute',
@@ -88,7 +92,7 @@ const EXPECTED_API_METHODS = [
 ] as const
 
 describe('synthApi contract (ADR-095)', () => {
-  it('набор методов совпадает с зафиксированным (489)', () => {
+  it('набор методов совпадает с зафиксированным (493)', () => {
     expect(Object.keys(synthApi).sort()).toEqual([...EXPECTED_API_METHODS])
   })
 

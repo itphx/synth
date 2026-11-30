@@ -1,4 +1,7 @@
 // Инфраструктура API v2 (ADR-095): базовый URL, обёртка fetch, кодирование путей.
+import { reportStorageFailure } from './storageSignal'
+import { handleUnauthorized } from './unauthorized'
+
 export const BASE_URL = '/api/v2'
 
 /**
@@ -76,6 +79,12 @@ export async function fetchJSON<T>(url: string, options?: FetchJSONOptions): Pro
   }
 
   if (!response.ok) {
+    // 401 — сессия истекла (серверный срок cookie): разлогиниваем сразу.
+    // Без этого UI продолжал «частично работать» — живой WS приносил события,
+    // а REST молча падал, и пользователь не понимал, почему ничего не
+    // сохраняется. Правила (исключения, дедуп, уведомление) — в
+    // `lib/api/sessionPulse.ts`, он же регистрирует обработчик.
+    if (response.status === 401) handleUnauthorized(url)
     const error = await response.json().catch(() => ({ detail: 'Request failed' }))
     const msg = error.detail || error.error?.error || error.error?.message || `HTTP ${response.status}`
     // `code` (ADR-075) нужен вызывающему, чтобы отличать 409-подтверждение от прочих 409/403.
@@ -92,6 +101,12 @@ export async function fetchJSON<T>(url: string, options?: FetchJSONOptions): Pro
     // `fields` — список полей, зафиксированных env (`409 ENV_LOCKED`, ADR-023):
     // без него UI не подсветит конкретные контролы.
     const fields = Array.isArray(error.error?.fields) ? error.error.fields : undefined
+    // `503 STORAGE_*` — хранилище недоступно (guard деградированного хранилища,
+    // ADR-098). Это самый ранний сигнал «прямо сейчас ничего не сохранится»:
+    // стор состояния хранилища перепроверит `/health` немедленно, и человек
+    // увидит причину с действиями, а не только «действие не удалось»
+    // (A3; правила — `stores/storageHealthStore.ts`, канал — `./storageSignal`).
+    if (response.status === 503 && typeof code === 'string') reportStorageFailure({ status: 503, code })
     throw Object.assign(new Error(msg), { status: response.status, code, forceRequired, details, fields })
   }
   if (response.status === 204) return undefined as T

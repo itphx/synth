@@ -67,6 +67,13 @@ export const USER_FACING_INSTANCE_EVENTS: ReadonlySet<EventType> = new Set<Event
   // только `{action}`: ни `provider`, ни `externalId` (персональные данные) в нём
   // нет по построению, поэтому тип безопасен для любого клиента.
   'identities.updated',
+  // A2 «Живой обрыв связи с БД»: состояние связи с хранилищем инстанса
+  // (`ok` ↔ `disconnected`). Доставка обычному пользователю нужна по существу:
+  // при обрыве работа UI блокируется (плашка «связь с БД потеряна», запросы
+  // отвечают `503 STORAGE_UNAVAILABLE`) — без события он узнал бы об этом только
+  // из собственных упавших запросов. Payload — `{state, reason?, since?,
+  // lastOkAt?, recovery?}`: ни DSN, ни кредов, ни чужих данных в нём нет.
+  'storage.state',
   'pipeline.run.started',
   'pipeline.run.node_started',
   'pipeline.run.node_finished',

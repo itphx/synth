@@ -306,7 +306,7 @@ project projection, **not** RBAC).
 |---|---|
 | `Authorization: Bearer <apiKey>` | Matches `config.apiKey` → user `local` (role `ADMIN`). |
 | `Authorization: Bearer synth_svc_…` | Service key (ADR-052): the key's synthetic user + `scopes`/`allowedProjects` in the context; revoked/expired/unknown → `401`. |
-| `synth_session` cookie | An HMAC-signed API key (v1) or JSON `{v:2, kind:'local'\|'server', user}` (v2, hybrid identity). |
+| `synth_session` cookie | JSON `{v:3, kind:'local'\|'server', user?, iat}` inside the HMAC signature: `iat` is the issue time (epoch seconds), `user` is the hybrid identity snapshot (`kind:'server'`). The server checks the age `now - iat` against the **current** `auth.sessionMaxAgeMinutes` TTL (a runtime setting, `GET/PUT/DELETE /api/v2/settings/auth`), so shrinking the TTL also expires cookies that were already issued. Cookies v1 (a signed API key) and v2 (no `iat`) are **not accepted** — an instance upgrade requires a one-time re-login. |
 | `requireAuth` | The only global guard; there are no role-based `403`/`ADMIN` checks in standalone (the `requireScope`/`checkServiceProjectProjection` scope gates work only for a service key). The local **session access prefix-guard** (`server/session-access-guard.ts`) is mounted here too: in single-user mode all sessions belong to `local`/have no owner (access granted), a foreign owner → `403`, a missing session → `404`. |
 
 In standalone, `requireAuth` is attached globally to `/api/*` — except for the
@@ -605,6 +605,8 @@ and does not connect on mismatch (**fail-closed** — silent degradation is forb
 enforces the same gate (WS close `1008`, SSE `426`). Legacy `sessions/:id/prompt` returning
 `text/event-stream` and the `send_message` WS frame no longer exist.
 
+**Cookie session expiry closes long-lived channels (B1).** Long-lived channels re-authenticate: on every tick (WS — the client `ping` frame every 30 s; SSE — the 30 s keepalive tick) the server re-checks the cookie session and its age (`now - iat` against the **current** `auth.sessionMaxAgeMinutes` TTL). When the session has expired → WS is closed with code **`4401`** (`session expired`) and the SSE stream is completed gracefully. `4401` is neither a network error nor a client incompatibility: the UI logs out without a reconnect and without the SSE fallback (B2); `1008` remains the message-model gate. Bearer credentials (api-key/service-key) have no lifetime and are not closed by TTL.
+
 ---
 
 ## 4. LLM Proxy
@@ -671,12 +673,29 @@ In core the `ADMIN` column degenerates to `auth` (there are no role checks).
 | Method | Path | RBAC | Purpose |
 |---|---|---|---|
 | GET | `/health` | — | `{status:'healthy', version, build, time, startedAt}` (`startedAt` — the ISO process start timestamp, ADR-092; `build` — the `SYNTH_BUILD_ID` build identifier, empty when unknown — the PWA uses it to refresh a stale shell) |
-| GET | `/api/v2/health` | — | same (+ a `storage` block when degraded) |
+| GET | `/api/v2/health` | — | same (+ a `storage` block in degradation/recovery mode; A1) |
 | GET | `/ready` | — | Readiness (ADR-094): `200` `{status:'ready', storage:'ok'\|'degraded', version, startedAt, time, llmGateway?:'enabled'\|'disabled', warnings?:['llm-gateway-disabled'], checks?}`; `503` `{status:'not_ready', …}` only during start-up/fail-closed. Storage degradation does **not** drop readiness (ADR-098); a disabled LLM gateway is a warning (`llmGateway`/`warnings` in `/health` and `/ready`), the status does not change |
 | GET | `/metrics` | none / bearer token | Prometheus exposition 0.0.4 (ADR-094), **outside** `/api/v2`; `metrics.enabled=false` → `404 NOT_FOUND`, with a token set and no `Authorization: Bearer …` → `401 UNAUTHORIZED`; `Content-Type: text/plain; version=0.0.4; charset=utf-8`, `Cache-Control: no-store` |
 
 The metric catalogue, labels, scrape, alerts and troubleshooting — [OBSERVABILITY.md](../OBSERVABILITY.md) (RU);
 configuration (`metrics.enabled`, token) — [CONFIGURATION.md](./CONFIGURATION.md) §"Observability".
+
+> **`storage` block in degradation/recovery (ADR-098, A1).** In these modes `/health` and `/api/v2/health`
+> return `status:'degraded'` plus an additive block
+> `storage: {degraded:true, recovery?:boolean, backend, fallbackDir, reason, since, restartRequired:true, autoRecovery:false}`;
+> `recovery:true` is the **explicit** recovery mode (`synth serve --recovery` / `SYNTH_STORAGE_RECOVERY=1`):
+> read-only on `storage.fallbackDir`, mutations → `503 STORAGE_DEGRADED_READONLY`, non-administrators →
+> `503 STORAGE_DEGRADED`. `GET /api/v2/storage/status` does not touch the DB when healthy (state only); in
+> degradation/recovery it probes the original backend and returns `recovery.connection{ok,latencyMs,error}` +
+> `hint`. There is no auto-return to the DB: without a DB the process exits with code **69** and the
+> supervisor restarts it; entering degradation requires an explicit flag.
+>
+> **Connection state (A2).** When healthy and on a live drop, `/health` carries additively
+> `storage: {state:'ok'|'disconnected', since?, lastOkAt?, backend}`: a connection error switches the instance to
+> `disconnected` (requests → `503 STORAGE_UNAVAILABLE`), recovery is a 15 s background probe. State changes are
+> published to the **instance** channel as a **`storage.state`** event with payload
+> `{state, reason?, since?, lastOkAt?, recovery?}` (on change only); after
+> `storage.lostConnectionRestartAfterMs` (default 120 s) the process restarts with code 69.
 
 ### 5.2 Hybrid — `core`
 
@@ -2008,6 +2027,9 @@ instance without ADMIN), `404 NOT_FOUND`, `409 CONFLICT` (name taken). Name — 
 | GET | `/api/v2/settings/limits` | ADMIN (managed) / auth (core) | Limit of heavy session operations (`limits.sessionOpsPerMinute`): `{sessionOpsPerMinute:number (0 — no limit), saved:number\|null, defaults:number, source:"env"\|"runtime"\|"config"\|"default", envLocked:boolean, restartRequired:false}`; priority `SYNTH_LIMITS_SESSION_OPS_PER_MINUTE` > runtime (`settings.json`/PG) > `config.yaml` `limits.sessionOpsPerMinute` > `10`. Limits `POST /sessions/import`, `POST /sessions/import-batch`, `GET /sessions/:id/export`, `POST /sessions/:id/fork`, `POST /sessions/:id/merge` (see §5.5) |
 | PUT | `/api/v2/settings/limits` | ADMIN (managed) / auth (core) | `{sessionOpsPerMinute:number}` — an integer ≥ 0 (`0` — no limit; `-1`/fractional → 400 `VALIDATION_ERROR`), a runtime override, **applied immediately** (`restartRequired:false`: the limiters resolve the value on every request); the value comes from env and another one is requested → 409 `CONFLICT`; the response is the same as `GET`; audit `scope:"limits"` |
 | DELETE | `/api/v2/settings/limits` | ADMIN (managed) / auth (core) | Reset the runtime value to env/config/default (same response as `GET`); audit `scope:"limits"` |
+| GET | `/api/v2/settings/auth` | ADMIN (managed) / auth (core) | Cookie session lifetime (`auth.sessionMaxAgeMinutes`): `{sessionMaxAgeMinutes:number, saved:number\|null, defaults:number, source:"env"\|"runtime"\|"config"\|"default", envLocked:boolean, restartRequired:false}`; priority `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` > runtime (`settings.json`/PG) > `config.yaml` `auth.sessionMaxAgeMinutes` > `1440`. The legacy name `SYNTH_SESSION_MAX_AGE` (minutes) is an alias with a one-time warn |
+| PUT | `/api/v2/settings/auth` | ADMIN (managed) / auth (core) | `{sessionMaxAgeMinutes:number}` — an integer `1…525600` (`0`/negative/fractional → 400 `VALIDATION_ERROR`), a runtime override, **applied to new logins immediately** (`restartRequired:false`: the cookie setters read the live resolver on every login); the value comes from env and another one is requested → 409 `ENV_LOCKED` with `fields:["sessionMaxAgeMinutes"]`; the response is the same as `GET`; audit `scope:"auth"`, `action:"update"` |
+| DELETE | `/api/v2/settings/auth` | ADMIN (managed) / auth (core) | Reset the runtime value to env/config/default (same response as `GET`); audit `scope:"auth"`, `action:"reset"` |
 
 > **Address egress policy (ADR-099).** `egress.tools`/`egress.webhooks`/`mcp.networkPolicy` share one
 > format `{mode, list, exceptions}`: `exceptions` are checked first (hostname, `*.suffix`, IP/CIDR),

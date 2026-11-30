@@ -71,6 +71,25 @@ export const serverConfigSchema = z.object({
   allowedOrigins: z.array(z.string()).default([]),
 });
 
+/** A1 «Старт без БД»: дефолтный бюджет ожидания БД на старте (60 с). */
+export const DEFAULT_POSTGRES_STARTUP_WAIT_MS = 60_000;
+
+/** A1 «Старт без БД»: верхняя граница бюджета ожидания (1 ч) — та же, что в схеме. */
+export const MAX_POSTGRES_STARTUP_WAIT_MS = 3_600_000;
+
+/**
+ * A2 «Живой обрыв связи с БД»: сколько ждать восстановления связи прежде чем
+ * перезапустить процесс (2 мин, решение владельца 2026-11-29).
+ *
+ * Пока порог не истёк, UI показывает плашку и блокирует работу; после — процесс
+ * завершается с кодом 69 (`STORAGE_UNAVAILABLE_EXIT_CODE`) и его поднимает
+ * супервизор.
+ */
+export const DEFAULT_STORAGE_LOST_CONNECTION_RESTART_AFTER_MS = 120_000;
+
+/** A2: верхняя граница порога рестарта (24 ч) — та же, что в схеме. */
+export const MAX_STORAGE_LOST_CONNECTION_RESTART_AFTER_MS = 86_400_000;
+
 /**
  * ADR-097: параметры подключения к PostgreSQL (секция `storage.postgres`).
  *
@@ -109,6 +128,29 @@ export const postgresStorageConfigSchema = z.object({
   ssl: z.boolean().optional(),
   /** Максимальный размер пула соединений. */
   poolMax: z.number().int().min(1).optional(),
+  /**
+   * Бюджет ожидания БД на старте, мс (A1 «Старт без БД», решение владельца
+   * 2026-11-29). Пока бюджет не исчерпан, сборка слоя хранения повторяет
+   * попытки подключения с backoff 500 → 1000 → 2000 → 4000 → 8000 мс
+   * (потолок 8 с); исчерпан — сервис завершается с кодом 69
+   * (`STORAGE_UNAVAILABLE_EXIT_CODE`), процесс поднимает супервизор.
+   *
+   * `0` — не ждать (одна попытка). Не задано — дефолт 60 000 мс
+   * (`DEFAULT_POSTGRES_STARTUP_WAIT_MS`, его подставляет `resolvePostgresConfig`).
+   * Читать через `resolvePostgresConfig` (env `SYNTH_STORAGE_STARTUP_WAIT_MS` —
+   * короткое имя по решению владельца — либо каноническое
+   * `SYNTH_STORAGE_POSTGRES_STARTUP_WAIT_MS` из реестра `ENV_OVERRIDES`
+   * для ключа `postgres.startupWaitMs`).
+   *
+   * Необязательное поле (как `poolMax`/`maxUploadBytes`): дефолт живёт в резолвере,
+   * чтобы частичные конфиги/фикстуры без него оставались валидными.
+   */
+  startupWaitMs: z
+    .number()
+    .int()
+    .min(0)
+    .max(MAX_POSTGRES_STARTUP_WAIT_MS)
+    .optional(),
 });
 
 export const storageConfigSchema = z.object({
@@ -128,12 +170,20 @@ export const storageConfigSchema = z.object({
   /** ADR-097: параметры PostgreSQL-backend (используются при `backend: postgres`). */
   postgres: postgresStorageConfigSchema.prefault({}),
   /**
-   * ADR-098 (волна 5): поведение при недоступности выбранного backend —
-   * `fallback-file` (перейти на файловое хранилище в `fallbackDir`, default) |
-   * `halt` (остановить старт). Читать через `resolveDegradedMode`
-   * (приоритет env `SYNTH_DEGRADED_MODE` > это поле > `fallback-file`).
+   * **Устарел** (A1 «Старт без БД», решение владельца 2026-11-29). Неявный
+   * `fallback-file` из штатного пути убран: при недоступности БД сервис ждёт её
+   * (`postgres.startupWaitMs`) и **падает** с кодом 69. Значение этого ключа
+   * штатным поведением не управляет — при явно заданном значении пишется
+   * однократное предупреждение и оно игнорируется. Read-only файловый режим
+   * остался только в явном режиме восстановления (`synth serve --recovery` /
+   * `SYNTH_STORAGE_RECOVERY=1`), где используется `fallbackDir`.
+   *
+   * Оставлено в схеме для обратной совместимости config.yaml; читать через
+   * `resolveDeprecatedDegradedMode` (`resolveDegradedMode` — legacy-обёртка).
+   * Ключ **необязателен** и без дефолта: так `resolveDeprecatedDegradedMode`
+   * отличает «задано явно» от «ключа нет» (предупреждение — только в первом случае).
    */
-  degradedMode: z.enum(['fallback-file', 'halt']).default('fallback-file'),
+  degradedMode: z.enum(['fallback-file', 'halt']).optional(),
   /**
    * ADR-098 (волна 5): каталог файлового фоллбека при деградации.
    * `''` — не задано (эффективно `{dataDir}/fallback`), читать через
@@ -175,6 +225,32 @@ export const storageConfigSchema = z.object({
    * `DEFAULT_MAX_PREVIEW_BYTES` (100 МиБ).
    */
   maxPreviewBytes: z.number().int().min(MIN_PREVIEW_BYTES).max(MAX_PREVIEW_BYTES_LIMIT).optional(),
+  /**
+   * A2 «Живой обрыв связи с БД»: сколько ждать восстановления связи с БД у
+   * **работающего** инстанса, прежде чем перезапустить процесс (решение
+   * владельца 2026-11-29 «баннер + рестарт через N секунд»).
+   *
+   * Пока порог не истёк, инстанс жив: запросы к хранилищу отвечают
+   * `503 STORAGE_UNAVAILABLE`, UI показывает причину и блокирует работу, фоновая
+   * проба (`storage/storage-runtime-state.ts`, тик 15 с) пытается вернуть связь.
+   * Истёк — процесс завершается c кодом 69 (`STORAGE_UNAVAILABLE_EXIT_CODE`,
+   * супервизор поднимает заново: systemd `Restart=on-failure`, Docker
+   * `restart: unless-stopped`, `scripts/dev.sh`).
+   *
+   * `0` — не перезапускать никогда (только плашка в UI и лог). Не задано —
+   * дефолт 120 000 мс (`DEFAULT_STORAGE_LOST_CONNECTION_RESTART_AFTER_MS`),
+   * его подставляет `resolveStorageLostConnectionRestartAfterMs` (env
+   * `SYNTH_STORAGE_LOST_CONNECTION_RESTART_MS`).
+   *
+   * Необязательное поле (как `startupWaitMs`): дефолт живёт в резолвере, чтобы
+   * частичные конфиги/фикстуры без него оставались валидными.
+   */
+  lostConnectionRestartAfterMs: z
+    .number()
+    .int()
+    .min(0)
+    .max(MAX_STORAGE_LOST_CONNECTION_RESTART_AFTER_MS)
+    .optional(),
 });
 
 // --- Исполнение (ADR-077) ---
@@ -374,6 +450,22 @@ export const executionConfigSchema = z.object({
   remote: executionRemoteConfigSchema.prefault({}),
 });
 
+/**
+ * Дефолт времени жизни cookie-сессии (`auth.sessionMaxAgeMinutes`), минут: 24 ч.
+ *
+ * Значение схемы используется и как дефолт резолвера (`resolveSessionMaxAge`):
+ * совпадение с ним трактуется как «не задано» (`source:'default'` в API).
+ */
+export const DEFAULT_SESSION_MAX_AGE_MINUTES = 1440;
+
+/**
+ * Границы `auth.sessionMaxAgeMinutes`: 1 минута … 365 суток.
+ *
+ * Верхняя граница защищает от опечатки (`999999999`) и от бессрочной сессии:
+ * cookie-сессия — не «вечный токен», продление — повторным входом.
+ */
+export const SESSION_MAX_AGE_MINUTES_RANGE = { min: 1, max: 525600 } as const;
+
 export const authConfigSchema = z.object({
   debugMode: z.boolean().default(false),
   apiKey: z.string().optional(),
@@ -393,7 +485,24 @@ export const authConfigSchema = z.object({
       }),
     )
     .optional(),
-  sessionMaxAgeMinutes: z.number().int().min(1).default(1440),
+  /**
+   * Время жизни cookie-сессии, минут.
+   *
+   * Приоритет эффективного значения — **env `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES`
+   * > runtime (`settings.json`/PG, `GET/PUT/DELETE /api/v2/settings/auth`) >
+   * config.yaml > `DEFAULT_SESSION_MAX_AGE_MINUTES`**. Применяется без рестарта:
+   * cookie новых логинов выдаётся с текущим TTL; уже выданные живут по своему
+   * сроку (проверка `iat` против текущего TTL — отдельная задача).
+   *
+   * Legacy-имя managed-профилей `SYNTH_SESSION_MAX_AGE` (минуты) остаётся
+   * рабочим алиасом с однократным `warn` в лог; новое имя приоритетнее.
+   */
+  sessionMaxAgeMinutes: z
+    .number()
+    .int()
+    .min(SESSION_MAX_AGE_MINUTES_RANGE.min)
+    .max(SESSION_MAX_AGE_MINUTES_RANGE.max)
+    .default(DEFAULT_SESSION_MAX_AGE_MINUTES),
   oidc: z
     .object({
       enabled: z.boolean().default(false),

@@ -30,10 +30,44 @@ export type ServiceKeyResolver = (
 /** Конфиг backend-auth: `AuthConfig` + service-key (ADR-052). */
 export interface AuthMiddlewareConfig extends AuthConfig {
   resolveServiceKey?: ServiceKeyResolver;
+  /**
+   * Живой TTL cookie-сессии (минуты): runtime-настройка `auth.sessionMaxAgeMinutes`
+   * — приоритет env `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` > runtime
+   * (`settings.json`/PG) > config.yaml > 1440. Геттер читается на каждую выдачу
+   * cookie и на каждое создание серверной сессии, поэтому правка из админки
+   * (`PUT /api/v2/settings/auth`) применяется без рестарта.
+   *
+   * Не задан — используется статическое `sessionMaxAgeMinutes` из конфига
+   * (поле `AuthConfig`; база остаётся совместимой). Невалидное значение геттера
+   * игнорируется в пользу конфига — fail-closed: cookie не может стать бессрочной.
+   */
+  getSessionMaxAgeMinutes?: () => number;
+  /**
+   * Инъекция часов, `epoch ms` (по умолчанию `Date.now`).
+   *
+   * Тестовый шов B1: срок серверной cookie-сессии (`user_session`) проверяется
+   * как `now - iat` против **текущего** TTL — детерминированно, без ожидания
+   * реального времени. В проде не задаётся.
+   */
+  now?: () => number;
+}
+
+/**
+ * Запись серверной сессии в памяти процесса.
+ *
+ * `expiresAt` — абсолютный срок, зафиксированный при выдаче (`Max-Age` cookie);
+ * `iat` — время выдачи (B1): по нему срок пересчитывается от **текущего** TTL,
+ * поэтому сокращение `auth.sessionMaxAgeMinutes` действует и на уже созданные
+ * сессии (паритет со standalone, где `iat` лежит в самой cookie).
+ */
+interface ServerSession {
+  user: User;
+  expiresAt: number;
+  iat: number;
 }
 
 // In-memory хранилище сессий (для debug mode)
-const sessions = new Map<string, { user: User; expiresAt: number }>();
+const sessions = new Map<string, ServerSession>();
 
 // Очистка истёкших сессий каждые 5 минут
 setInterval(() => {
@@ -52,8 +86,24 @@ function extractBearerToken(h: string | undefined): string | null {
 }
 
 export function createAuthMiddleware(config: AuthMiddlewareConfig) {
+  /** Часы процесса (инъектируемые — для тестов срока сессии, B1). */
+  const now = config.now ?? Date.now;
   // Ленивый OIDC-клиент (мемоизация, безопасно при отсутствии oidc — null)
   const getOidcClient = createLazyOidcClient(config.oidc);
+
+  /**
+   * Эффективный TTL cookie-сессии (минуты) на текущий вызов.
+   *
+   * Источник — живой геттер (`auth.sessionMaxAgeMinutes`: env > runtime >
+   * config.yaml > 1440); без него — статическое значение конфига. Невалидное
+   * значение геттера — фоллбек на конфиг (cookie не должна стать бессрочной).
+   */
+  const sessionMaxAgeMinutes = (): number => {
+    const live = config.getSessionMaxAgeMinutes?.();
+    return typeof live === 'number' && Number.isFinite(live) && live >= 1
+      ? Math.floor(live)
+      : config.sessionMaxAgeMinutes;
+  };
 
   // Cookie сессии — `Secure` по умолчанию; отключается только явным opt-out
   // для локальной http-разработки (`SYNTH_COOKIE_INSECURE=true`).
@@ -91,7 +141,14 @@ export function createAuthMiddleware(config: AuthMiddlewareConfig) {
       : undefined;
     if (sessionId) {
       const session = sessions.get(sessionId);
-      if (session && session.expiresAt > Date.now()) return session.user;
+      if (session) {
+        const ts = now();
+        // B1: срок = и абсолютный `expiresAt` (выданный Max-Age), и возраст от
+        // `iat` против **текущего** TTL: сократили TTL в админке — сессия
+        // истекает сразу, увеличили — она всё равно не продлевается.
+        const ageExceeded = ts - session.iat > sessionMaxAgeMinutes() * 60_000;
+        if (session.expiresAt > ts && !ageExceeded) return session.user;
+      }
     }
 
     // 2. Debug mode — test_users
@@ -248,9 +305,11 @@ export function createAuthMiddleware(config: AuthMiddlewareConfig) {
   // Создать cookie-сессию
   const createSession = (user: User): string => {
     const sessionId = crypto.randomUUID();
+    const issuedAt = now();
     sessions.set(sessionId, {
       user,
-      expiresAt: Date.now() + config.sessionMaxAgeMinutes * 60_000,
+      expiresAt: issuedAt + sessionMaxAgeMinutes() * 60_000,
+      iat: issuedAt,
     });
     return sessionId;
   };
@@ -268,7 +327,7 @@ export function createAuthMiddleware(config: AuthMiddlewareConfig) {
       httpOnly: true,
       secure: cookieSecure,
       sameSite: 'Lax',
-      maxAge: config.sessionMaxAgeMinutes * 60,
+      maxAge: sessionMaxAgeMinutes() * 60,
     });
   };
 
@@ -284,6 +343,17 @@ export function createAuthMiddleware(config: AuthMiddlewareConfig) {
     setSessionCookie,
     deleteSessionCookie,
   };
+}
+
+/**
+ * B1: пришла ли cookie-сессия backend (`user_session`).
+ *
+ * Долгоживущие каналы (WS/SSE) переаутентифицируют **только** её: Bearer
+ * api-key/service-key срока жизни не имеет и закрытию по TTL не подлежит.
+ */
+export function hasSessionCookie(cookieHeader: string | undefined): boolean {
+  if (typeof cookieHeader !== 'string') return false;
+  return new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=`).test(cookieHeader);
 }
 
 export type AuthKit = ReturnType<typeof createAuthMiddleware>;

@@ -18,6 +18,7 @@ import { SessionComposer, type SessionComposerProps } from './SessionComposer'
 import { useSessionComposer } from './useSessionComposer'
 import { useChatStore } from '@/stores/chatStore'
 import { resetChatStore } from '@/stores/testUtils'
+import { useStorageHealthStore } from '@/stores/storageHealthStore'
 import { synthApi } from '@/lib/api/synthApi'
 
 vi.mock('@/lib/api/synthApi', async (importOriginal) => {
@@ -295,6 +296,76 @@ describe('SessionComposer — композер сессии', () => {
     expect(notify).not.toHaveBeenCalledWith(
       expect.objectContaining({ text: expect.stringContaining(enDict['chat.error.sendFailed']) }),
     )
+  })
+})
+
+/**
+ * A3: недоступное хранилище — композер не отправляет.
+ *
+ * Плашка с причиной появляется над полем ввода, кнопка отправки неактивна, а
+ * Enter ничего не делает: отправка либо упала бы с `503`, либо записалась бы в
+ * файловый фоллбек и «потерялась» для БД.
+ */
+describe('SessionComposer — недоступное хранилище (A3)', () => {
+  afterEach(() => {
+    act(() => {
+      useStorageHealthStore.getState().reset()
+    })
+  })
+
+  it('плашка с причиной и неактивная отправка', async () => {
+    act(() => {
+      useStorageHealthStore.setState({ state: 'unavailable', reason: 'ECONNREFUSED' })
+    })
+    const container = await mount()
+
+    const body = container.querySelector('[data-testid="composer-storage-blocked"]')
+    expect(body).toBeTruthy()
+    expect(body!.textContent).toContain(enDict['storage.blocked.composer'])
+
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement
+    await act(async () => {
+      setTextareaValue(textarea, 'не сохранится')
+    })
+    const sendButton = Array.from(container.querySelectorAll('button')).find(
+      (el) => el.getAttribute('title') === enDict['storage.blocked.composer'],
+    ) as HTMLButtonElement | undefined
+    expect(sendButton).toBeTruthy()
+    expect(sendButton!.disabled).toBe(true)
+  })
+
+  it('Enter не отправляет сообщение, а текст остаётся в поле', async () => {
+    act(() => {
+      useStorageHealthStore.setState({ state: 'disconnected', reason: 'connection terminated' })
+    })
+    const container = await mount()
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement
+    await act(async () => {
+      setTextareaValue(textarea, 'черновик')
+    })
+    await act(async () => {
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    await flush(2)
+
+    expect(synthApi.enqueueMessage).not.toHaveBeenCalled()
+    expect(textarea.value).toBe('черновик')
+  })
+
+  it('режим recovery тоже блокирует отправку', async () => {
+    act(() => {
+      useStorageHealthStore.setState({ state: 'recovery', recovery: true })
+    })
+    const container = await mount()
+    expect(container.querySelector('[data-testid="composer-storage-blocked"]')).toBeTruthy()
+  })
+
+  it('в норме плашки нет и отправка работает', async () => {
+    const container = await mount()
+    expect(container.querySelector('[data-testid="composer-storage-blocked"]')).toBeNull()
+
+    await send(container, 'привет')
+    expect(synthApi.enqueueMessage).toHaveBeenCalledTimes(1)
   })
 })
 

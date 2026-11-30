@@ -201,7 +201,10 @@ Probes Helm: liveness — `/health` (или `/ready` с большим `failureT
 |---|---|---|---|
 | `synth_datadir_bytes` | gauge | `kind` | Рекурсивный размер верхнеуровневых каталогов `{dataDir}`; фон, **300 с**. `kind`: `sessions`, `projects`, `providers`, `models`, `agents`, `events`, `webhooks`, `scheduler`, `audit`, `workspaces`, `secrets`, `other` (симлинки не разыменовываются) |
 | `synth_store_records` | gauge | `store` | Записей в сторе через доменные порты: `sessions`, `projects`, `providers`, `models`, `agents`, `webhooks`, `schedules`, `event_bindings`, `event_routes`; фон, **60 с** |
-| `synth_storage_degraded` | gauge | — | `1` — файловый read-only фоллбек (ADR-098), `0` — норма; фон, **60 с** |
+| `synth_storage_degraded` | gauge | — | `1` — инстанс в деградации/recovery (ADR-098, A1), `0` — норма; фон, **60 с** |
+| `synth_storage_state` | gauge | `state` (`ok`/`disconnected`) | Состояние связи с хранилищем (A2): `1` у текущего, `0` у второго; пересчёт на скрейпе |
+| `synth_storage_connection_failures_total` | counter | — | Сколько раз связь с БД рвалась за жизнь процесса (переходы `ok → disconnected`) |
+| `synth_storage_last_ok_age_seconds` | gauge | — | Секунды с последней успешной связи с БД (A2); алерт по росту |
 | `synth_storage_backend_info` | gauge | `backend` (`file`/`postgres`/`memory`) | Информация о backend, значение `1`; фон, **60 с** |
 
 ### Вложения сообщений (ADR-115)
@@ -823,7 +826,9 @@ histogram_quantile(0.95,
 | `synth_pipeline_*` пусто | С момента старта не было прогонов пайплайнов (серии создаются при первом прогоне) — это нормально; детали прогона — в его журнале и в событиях `pipeline.run.*` (ADR-101), в метриках id прогонов нет |
 | `synth_ready=0` | Старт не завершён или fail-closed хранилище; смотрите логи старта, `StorageDegraded`, доступность БД |
 | Растёт `synth_metrics_series_dropped_total` | Нарушен контракт лейблов или предел 2000 серий на метрику; проверьте `synth_metrics_series` и значения (`route`/`store`/`provider`/`model`) |
-| `synth_storage_degraded=1` | Инстанс на файловом read-only фоллбеке (ADR-098): проверьте PostgreSQL (dsn/сеть/права); авто-возврата нет — рестарт после устранения причины; доступ только ADMIN |
+| `synth_storage_degraded=1` | Инстанс в деградации/recovery (ADR-098, A1): проверьте PostgreSQL (dsn/сеть/права); без БД процесс завершается кодом 69 и его поднимает супервизор; read-only диагностика — `synth serve --recovery` |
+| `synth_storage_state{state="disconnected"}==1` | Живой обрыв связи с БД (A2): запросы отдают `503 STORAGE_UNAVAILABLE`, мутации в UI блокированы; через `storage.lostConnectionRestartAfterMs` (120 с) процесс перезапустится (exit 69) |
+| `increase(synth_storage_connection_failures_total[15m]) > 0` | Связь с БД рвётся повторно (A2): проверьте сеть/контейнер Postgres — флапание даёт рестарт-петлю |
 | `synth_datadir_bytes` растёт | Проверьте `kind` (сессии/события/workspaces), retention журнала событий и Job-истории, свободное место PVC |
 | Target `UP`, но серий `synth_*` нет | Скрейп попал в `/metrics` при выключенном экспорте (404) или отфильтрован по пути — см. «Включение» |
 | `MetricsScrapeSlow` | Дорогой рендер: высокая кардинальность или много `route`/`store`; проверьте `synth_metrics_series` |

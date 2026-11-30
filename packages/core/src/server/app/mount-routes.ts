@@ -47,6 +47,8 @@ import {
   createContextWindowSettingsRoutes,
   createAgentsLimitsSettingsRoutes,
   createRequestLimitsSettingsRoutes,
+  // Время жизни cookie-сессии (`auth.sessionMaxAgeMinutes`) — runtime-настройка.
+  createAuthSessionSettingsRoutes,
   createUpdatesSettingsRoutes,
   createTerminalSettingsRoutes,
   createContextDefaultsSettingsRoutes,
@@ -135,7 +137,7 @@ import { syncMcpManagerFromRegistry } from '../../engine/mcp/manager-sync.js';
 import { createMcpSecretGuard } from '../mcp-secret-guard.js';
 import { mergeMcpSeedDefaults } from './remote-mcp-seed.js';
 import { mergeLlmGatewayConfig, mergeSecurityConfig, mergePluginsConfig } from '../../storage/runtime-settings.js';
-import type { DefaultModelPair } from '../../storage/runtime-settings.js';
+import type { DefaultModelPair, LiveSessionMaxAge } from '../../storage/runtime-settings.js';
 import { resolveProjectWorkspace } from '../fs-workspace.js';
 import { LOCAL_USER_ID } from '../local-owner.js';
 import type { StandaloneConfig } from '../app.js';
@@ -178,6 +180,12 @@ export interface StandaloneRoutesContext {
    */
   metrics: StandaloneMetricsContext;
   remote: StandaloneRoutesRemote;
+  /**
+   * TTL cookie-сессии (`auth.sessionMaxAgeMinutes`) — то же живое состояние, что
+   * читает `createLocalAuth` (cookie выдаётся с текущим TTL), поэтому правка из
+   * админки (`/api/v2/settings/auth`) применяется без рестарта.
+   */
+  sessionMaxAge?: LiveSessionMaxAge;
   /**
    * ADR-089: паритет с managed `EventHub.subscribeToSession` — подписка
    * WS-клиентов владельца на сессию. Нужен для materialization-путей `fork`
@@ -1082,6 +1090,20 @@ export function mountStandaloneRoutes(
       settingsStore,
       config: config.limitsConfig?.sessionOpsPerMinute,
       live: deps.sessionOpsPerMinuteSettings,
+      securityAudit,
+      env: process.env,
+    },
+  ));
+
+  // Время жизни cookie-сессии (`auth.sessionMaxAgeMinutes`): TTL выдаваемого
+  // cookie — целое 1…525600 мин; применяется к **новым** логинам без рестарта
+  // (живое состояние — у `createLocalAuth`). Core — `requireAuth`.
+  app.route('/api/v2/settings', createAuthSessionSettingsRoutes(
+    { requireAuth: auth.requireAuth },
+    {
+      settingsStore,
+      config: config.sessionMaxAgeMinutes,
+      live: ctx.sessionMaxAge,
       securityAudit,
       env: process.env,
     },

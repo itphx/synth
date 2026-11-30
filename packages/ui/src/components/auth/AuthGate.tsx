@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { useAuthStore } from '@/stores/authStore'
 import { useI18n } from '@/lib/i18n'
+import { StorageBlockingOverlay } from '@/components/storage/StorageBlockingOverlay'
 import { LoginForm } from './LoginForm'
 import { UnreachableScreen } from './UnreachableScreen'
 
@@ -38,5 +39,14 @@ export const AuthGate = ({ children }: AuthGateProps) => {
     return <LoginForm />
   }
 
-  return <>{children}</>
+  // A3: при недоступном хранилище рабочая область накрывается блокирующим
+  // экраном с причиной и действиями (диагностика/проверка связи/рестарт).
+  // Порядок приоритетов: вход → хранилище → работа; поэтому оверлей живёт
+  // именно здесь (после `guest`/`unreachable`), а не в `App`.
+  return (
+    <>
+      {children}
+      <StorageBlockingOverlay />
+    </>
+  )
 }

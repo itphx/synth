@@ -1131,6 +1131,8 @@ export async function runStorageMigrateCommand(opts: StorageMigrateCommandOption
       env,
       home: opts.home ?? null,
       postgresSchemaMode: 'skip',
+      // A1: обслуживающей команде нужен быстрый отказ, а не ретраи старта сервиса.
+      postgresStartupWaitMs: 0,
     });
     // Цель — строго `--to`: env `SYNTH_STORAGE_BACKEND` для цели игнорируем,
     // иначе он перебил бы явный флаг; схема БД цели применяется (apply).
@@ -1144,12 +1146,15 @@ export async function runStorageMigrateCommand(opts: StorageMigrateCommandOption
       },
       env: targetEnv,
       home: opts.home ?? null,
+      postgresStartupWaitMs: 0,
     });
 
-    // Целевой backend недоступен → сборка ушла в деградированный файловый
-    // фоллбек (`storage.degradedMode='fallback-file'`): `target.kind` не совпадёт
-    // с `--to`. Для обслуживающей команды это недопустимо — перенос молча ушёл бы
-    // в чужой каталог (`fallbackDir`) с отчётом об успехе. Отказываем явно.
+    // A1: неявного фоллбека больше нет, поэтому недоступная цель бросает
+    // `StorageUnavailableError` (в catch — отказ с кодом 1). Ветка ниже
+    // остаётся страховкой для случая, когда сборка всё же вернула другой backend
+    // (например, явный recovery-режим из env): перенос молча ушёл бы в чужой
+    // каталог (`fallbackDir`) с отчётом об успехе — для обслуживающей команды
+    // это недопустимо.
     if (target.kind !== opts.to) {
       throw new Error(
         `целевой backend '${opts.to}' недоступен — хранилище собралось как '${target.kind}' ` +

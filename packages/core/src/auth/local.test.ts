@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { Hono } from 'hono';
+import { createHmac } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,7 +34,26 @@ function extractCookieValue(setCookie: string | undefined): string | null {
   return match?.[1] ?? null;
 }
 
-describe('createLocalAuth (server-личность, cookie v2)', () => {
+/**
+ * Подписать произвольный payload так же, как сервер (для проверки отказа от
+ * cookie старого формата v1/v2).
+ */
+function signRaw(payload: string, secret: string): string {
+  const p = Buffer.from(payload, 'utf8').toString('base64url');
+  return `${p}.${createHmac('sha256', secret).update(p).digest('hex')}`;
+}
+
+/** payload cookie без проверки подписи (base64url(JSON) до первой точки). */
+function decodeCookiePayload(cookieValue: string): Record<string, unknown> | null {
+  try {
+    const raw = cookieValue.split('.')[0]!;
+    return JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+describe('createLocalAuth (server-личность, cookie v3)', () => {
   const SERVER_USER = { id: 'u-1', username: 'lucky', email: 'lucky@itphx.ru', roles: ['ADMIN', 'USER'] };
 
   it('setServerUserCookie → getCurrentUser возвращает серверного юзера с ролями', () => {
@@ -56,10 +76,10 @@ describe('createLocalAuth (server-личность, cookie v2)', () => {
     expect(user?.email).toBe('lucky@itphx.ru');
   });
 
-  it('server-cookie не отдаёт локального юзера, а local-cookie (v1) — локального', () => {
+  it('server-cookie не отдаёт локального юзера, а local-cookie (v3) — локального', () => {
     const auth = createLocalAuth({ apiKey: API_KEY });
 
-    // v2 server cookie
+    // v3 server cookie
     const srv = makeContext();
     auth.setServerUserCookie(srv.c, SERVER_USER);
     const serverCookie = extractCookieValue(srv.headers.get('Set-Cookie'))!;
@@ -67,7 +87,7 @@ describe('createLocalAuth (server-личность, cookie v2)', () => {
     expect(fromServer?.username).toBe('lucky');
     expect(fromServer?.isLocal).toBe(false);
 
-    // v1 local cookie (старый формат — подписанный apiKey)
+    // v3 local cookie (kind:'local')
     const loc = makeContext();
     auth.setSessionCookie(loc.c);
     const localCookie = extractCookieValue(loc.headers.get('Set-Cookie'))!;
@@ -103,7 +123,7 @@ describe('createLocalAuth (server-личность, cookie v2)', () => {
     expect(headers.get('Set-Cookie')).toContain('Max-Age=0');
   });
 
-  // ADR-140 Ф2: снимок групп переживает cookie v2 (payload подписан целиком).
+  // ADR-140 Ф2: снимок групп переживает cookie v3 (payload подписан целиком).
   it('ADR-140 Ф2: server-cookie с группами → группы читаются обратно', () => {
     const auth = createLocalAuth({ apiKey: API_KEY });
     const { c, headers } = makeContext();
@@ -360,5 +380,199 @@ describe('createLocalAuth (service-key, ADR-052)', () => {
     expect((await plainApp.request('http://localhost/api/v2/whoami', {
       headers: { Authorization: `Bearer ${API_KEY}` },
     })).status).toBe(200);
+  });
+});
+
+describe('createLocalAuth (TTL cookie-сессии, auth.sessionMaxAgeMinutes)', () => {
+  /** Достать `Max-Age` из заголовка `Set-Cookie`. */
+  function maxAgeOf(setCookie: string | undefined): number {
+    const match = setCookie?.match(/Max-Age=(\d+)/);
+    expect(match, `нет Max-Age в "${setCookie}"`).not.toBeNull();
+    return Number(match![1]);
+  }
+
+  it('по умолчанию Max-Age = 24 ч (86400 с)', () => {
+    const auth = createLocalAuth({ apiKey: API_KEY });
+    const { c, headers } = makeContext();
+    auth.setSessionCookie(c);
+    expect(maxAgeOf(headers.get('Set-Cookie'))).toBe(86400);
+  });
+
+  it('TTL из геттера попадает в Set-Cookie (обе личности)', () => {
+    const auth = createLocalAuth({ apiKey: API_KEY, sessionMaxAgeSeconds: () => 3600 });
+    const session = makeContext();
+    auth.setSessionCookie(session.c);
+    expect(maxAgeOf(session.headers.get('Set-Cookie'))).toBe(3600);
+
+    const server = makeContext();
+    auth.setServerUserCookie(server.c, { id: 'u-1', username: 'lucky', roles: ['ADMIN'] });
+    expect(maxAgeOf(server.headers.get('Set-Cookie'))).toBe(3600);
+  });
+
+  it('изменение геттера применяется к следующему вызову (живая настройка)', () => {
+    let ttl = 1800;
+    const auth = createLocalAuth({ apiKey: API_KEY, sessionMaxAgeSeconds: () => ttl });
+
+    const first = makeContext();
+    auth.setSessionCookie(first.c);
+    expect(maxAgeOf(first.headers.get('Set-Cookie'))).toBe(1800);
+
+    // Runtime-правка `auth.sessionMaxAgeMinutes` (Admin → 90 мин).
+    ttl = 90 * 60;
+    const second = makeContext();
+    auth.setSessionCookie(second.c);
+    expect(maxAgeOf(second.headers.get('Set-Cookie'))).toBe(5400);
+  });
+
+  it('статическое число TTL тоже принимается', () => {
+    const auth = createLocalAuth({ apiKey: API_KEY, sessionMaxAgeSeconds: 7200 });
+    const { c, headers } = makeContext();
+    auth.setSessionCookie(c);
+    expect(maxAgeOf(headers.get('Set-Cookie'))).toBe(7200);
+  });
+
+  it('невалидный TTL от геттера — фоллбек на 24 ч (cookie не бессрочная)', () => {
+    for (const bad of [0, -60, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const auth = createLocalAuth({ apiKey: API_KEY, sessionMaxAgeSeconds: () => bad });
+      const { c, headers } = makeContext();
+      auth.setSessionCookie(c);
+      expect(maxAgeOf(headers.get('Set-Cookie')), `bad=${bad}`).toBe(86400);
+    }
+  });
+});
+
+/**
+ * B1: cookie-сессия несёт `iat` (секунды epoch), и сервер проверяет возраст
+ * против **текущего** TTL. Уже выданные сессии живут не «вечно»: сократили TTL
+ * — они истекают сразу (решение владельца 2026-11-29); v1/v2 не принимаются.
+ */
+describe('createLocalAuth: cookie v3 (iat) — срок жизни и отказ от старых форматов', () => {
+  const BASE_MS = Date.UTC(2026, 10, 29, 12, 0, 0);
+
+  /** Управляемые часы теста (epoch ms) — без ожидания реального времени. */
+  function makeClock(startMs: number) {
+    let nowMs = startMs;
+    return {
+      now: () => nowMs,
+      advanceSeconds: (seconds: number) => { nowMs += seconds * 1000; },
+    };
+  }
+
+  /** Выдать cookie и вернуть её значение (без атрибутов). */
+  function issue(auth: ReturnType<typeof createLocalAuth>): string {
+    const { c, headers } = makeContext();
+    auth.setSessionCookie(c);
+    return extractCookieValue(headers.get('Set-Cookie'))!;
+  }
+
+  it('v3 roundtrip: payload {v:3, kind:"local", iat} и cookie принимается', () => {
+    const clock = makeClock(BASE_MS);
+    const auth = createLocalAuth({ apiKey: API_KEY, now: clock.now });
+    const cookieValue = issue(auth);
+
+    const payload = decodeCookiePayload(cookieValue)!;
+    expect(payload.v).toBe(3);
+    expect(payload.kind).toBe('local');
+    expect(payload.iat).toBe(Math.floor(BASE_MS / 1000));
+    expect(payload.user).toBeUndefined();
+
+    expect(auth.getCurrentUser(makeContext(`${COOKIE_NAME}=${cookieValue}`).c)?.username).toBe('local');
+  });
+
+  it('server-cookie v3 тоже несёт iat и user (гибридная личность)', () => {
+    const clock = makeClock(BASE_MS);
+    const auth = createLocalAuth({ apiKey: API_KEY, now: clock.now });
+    const { c, headers } = makeContext();
+    auth.setServerUserCookie(c, { id: 'u-1', username: 'lucky', roles: ['ADMIN'] });
+    const cookieValue = extractCookieValue(headers.get('Set-Cookie'))!;
+
+    const payload = decodeCookiePayload(cookieValue)!;
+    expect(payload).toMatchObject({ v: 3, kind: 'server', iat: Math.floor(BASE_MS / 1000) });
+    expect((payload.user as { username?: string }).username).toBe('lucky');
+    expect(auth.getCurrentUser(makeContext(`${COOKIE_NAME}=${cookieValue}`).c)?.username).toBe('lucky');
+  });
+
+  it('истёкший iat (сдвинули часы за TTL) → getCurrentUser null и 401 от requireAuth', async () => {
+    const clock = makeClock(BASE_MS);
+    const auth = createLocalAuth({ apiKey: API_KEY, sessionMaxAgeSeconds: 3600, now: clock.now });
+    const cookieValue = issue(auth);
+    const context = (): ReturnType<typeof makeContext> => makeContext(`${COOKIE_NAME}=${cookieValue}`);
+
+    expect(auth.getCurrentUser(context().c)).not.toBeNull();
+
+    clock.advanceSeconds(3601);
+    expect(auth.getCurrentUser(context().c)).toBeNull();
+
+    const app = new Hono();
+    app.use('*', auth.requireAuth);
+    app.get('/x', (c) => c.json({ ok: true }));
+    const res = await app.request('http://localhost/x', {
+      headers: { Cookie: `${COOKIE_NAME}=${cookieValue}` },
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it('ровно на границе TTL (age == TTL) cookie ещё принимается', () => {
+    const clock = makeClock(BASE_MS);
+    const auth = createLocalAuth({ apiKey: API_KEY, sessionMaxAgeSeconds: 60, now: clock.now });
+    const cookieValue = issue(auth);
+
+    clock.advanceSeconds(60);
+    expect(auth.getCurrentUser(makeContext(`${COOKIE_NAME}=${cookieValue}`).c)).not.toBeNull();
+
+    clock.advanceSeconds(1);
+    expect(auth.getCurrentUser(makeContext(`${COOKIE_NAME}=${cookieValue}`).c)).toBeNull();
+  });
+
+  it('сократили TTL → ранее выданная cookie истекла сразу', () => {
+    let ttl = 24 * 3600;
+    const clock = makeClock(BASE_MS);
+    const auth = createLocalAuth({ apiKey: API_KEY, sessionMaxAgeSeconds: () => ttl, now: clock.now });
+    const cookieValue = issue(auth);
+    const context = (): ReturnType<typeof makeContext> => makeContext(`${COOKIE_NAME}=${cookieValue}`);
+
+    clock.advanceSeconds(40 * 60); // 40 минут
+    expect(auth.getCurrentUser(context().c)).not.toBeNull(); // 24 ч — жива
+
+    // Админка: TTL 30 минут — сессия, выданная 40 минут назад, сразу истекает.
+    ttl = 30 * 60;
+    expect(auth.getCurrentUser(context().c)).toBeNull();
+  });
+
+  it('v1 (подписанный apiKey) отклоняется — формат без срока выдачи', () => {
+    const auth = createLocalAuth({ apiKey: API_KEY });
+    const legacy = signRaw(API_KEY, API_KEY);
+    expect(auth.getCurrentUser(makeContext(`${COOKIE_NAME}=${legacy}`).c)).toBeNull();
+  });
+
+  it('v2 ({v:2, kind, user} без iat) отклоняется', () => {
+    const auth = createLocalAuth({ apiKey: API_KEY });
+    const v2 = signRaw(JSON.stringify({
+      v: 2,
+      kind: 'server',
+      user: { id: 'u-1', username: 'lucky', roles: ['ADMIN'] },
+    }), API_KEY);
+    expect(auth.getCurrentUser(makeContext(`${COOKIE_NAME}=${v2}`).c)).toBeNull();
+  });
+
+  it('v3 без iat (подписан корректно, но поле отсутствует) отклоняется', () => {
+    const auth = createLocalAuth({ apiKey: API_KEY });
+    const noIat = signRaw(JSON.stringify({ v: 3, kind: 'local' }), API_KEY);
+    expect(auth.getCurrentUser(makeContext(`${COOKIE_NAME}=${noIat}`).c)).toBeNull();
+  });
+
+  it('iat в будущем: допуск 60 с, дальше — отказ (clock skew)', () => {
+    // Cookie выдана часами, убежавшими вперёд на 30 с — допустимо.
+    const ahead = createLocalAuth({ apiKey: API_KEY, now: () => BASE_MS + 30_000 });
+    const aheadCookie = issue(ahead);
+
+    // Сервер с «правильными» часами.
+    const verifier = createLocalAuth({ apiKey: API_KEY, now: () => BASE_MS });
+    expect(verifier.getCurrentUser(makeContext(`${COOKIE_NAME}=${aheadCookie}`).c)).not.toBeNull();
+
+    // Сдвиг 120 с — уже не перекос часов: отклоняем.
+    const farAhead = createLocalAuth({ apiKey: API_KEY, now: () => BASE_MS + 120_000 });
+    const farCookie = issue(farAhead);
+    expect(verifier.getCurrentUser(makeContext(`${COOKIE_NAME}=${farCookie}`).c)).toBeNull();
   });
 });

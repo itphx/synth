@@ -38,6 +38,7 @@ import type {
 } from '@itphx/synth-shared';
 import type {
   AuditRuntimeSettings,
+  AuthRuntimeSettings,
   BackgroundRuntimeSettings,
   DecisionRuntimeSettings,
   DefaultModelPair,
@@ -480,6 +481,19 @@ export class MemorySettingsRepository implements SettingsRepository {
 
   async clearSessionOpsPerMinute(): Promise<void> {
     this._clear('sessionOpsPerMinute');
+  }
+
+  /** Runtime-секция `auth` (TTL cookie-сессии, минуты). */
+  async getAuth(): Promise<AuthRuntimeSettings | undefined> {
+    return this._settings.auth ? structuredClone(this._settings.auth) : undefined;
+  }
+
+  async setAuth(auth: AuthRuntimeSettings): Promise<void> {
+    this._patch({ auth: structuredClone(auth) });
+  }
+
+  async clearAuth(): Promise<void> {
+    this._clear('auth');
   }
 
   /** Дефолты оптимизации контекста новых сессий (runtime, админка). */

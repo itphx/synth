@@ -18,6 +18,7 @@ import type {
 } from '@itphx/synth-shared';
 import type {
   AuditRuntimeSettings,
+  AuthRuntimeSettings,
   BackgroundRuntimeSettings,
   DecisionRuntimeSettings,
   DefaultModelPair,
@@ -241,6 +242,20 @@ export interface SettingsRepository {
   getSessionOpsPerMinute(): Promise<number | undefined>;
   setSessionOpsPerMinute(value: number): Promise<void>;
   clearSessionOpsPerMinute(): Promise<void>;
+
+  /**
+   * Runtime-секция `auth` (`auth.sessionMaxAgeMinutes` — TTL cookie-сессии, минуты).
+   *
+   * Применяется **сразу** (`restartRequired: false`): cookie выдаётся с текущим
+   * TTL на каждый логин, а возраст уже выданных сессий проверяется по `iat`
+   * против **текущего** значения (B1: сокращение TTL истекает их сразу, рост не
+   * продлевает). Приоритет
+   * эффективного значения — env `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` > runtime >
+   * config.yaml > 1440.
+   */
+  getAuth(): Promise<AuthRuntimeSettings | undefined>;
+  setAuth(auth: AuthRuntimeSettings): Promise<void>;
+  clearAuth(): Promise<void>;
 
   /**
    * Дефолты оптимизации контекста для **новых** сессий (`context.defaults`).

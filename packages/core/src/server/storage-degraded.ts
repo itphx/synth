@@ -13,6 +13,7 @@ import { Hono } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import type { Context, MiddlewareHandler } from 'hono';
 import type { StorageContext, StorageDegradedInfo } from '../storage/storage-context.js';
+import type { StorageRuntimeStateSnapshot } from '../storage/storage-runtime-state.js';
 
 /** Тип состояния деградации (переэкспорт для потребителей backend). */
 export type { StorageDegradedInfo };
@@ -31,17 +32,53 @@ function pathAllowed(path: string, allowlist: readonly string[] | undefined): bo
 
 /**
  * Поля для `/health`: аддитивно к текущему контракту `{status, version, time}`.
- * В норме — `{status:'healthy'}`; при деградации — `{status:'degraded', storage:{…}}`.
+ * В норме — `{status:'healthy'}`; в деградации — `{status:'degraded', storage:{…}}`.
+ *
+ * A1 «Старт без БД»: деградация бывает только явным режимом восстановления
+ * (`recovery: true`) — тогда `backend: 'file-fallback'` (сервис работает на
+ * файловом контексте, а исходный backend — БД).
+ *
+ * A2 «Живой обрыв связи с БД»: вторым аргументом приходит снимок состояния
+ * связи (`storage/storage-runtime-state.ts`) — тогда в блоке `storage` есть
+ * `state: 'ok'|'disconnected'`, `since`, `lastOkAt`. Поле аддитивное: без
+ * снимка (юнит-тесты, сторонние потребители) ответ прежний.
  */
 export function storageHealthFields(
   degraded: StorageDegradedInfo | null | undefined,
-): { status: 'healthy' } | { status: 'degraded'; storage: Record<string, unknown> } {
-  if (!degraded) return { status: 'healthy' };
+  runtime?: StorageRuntimeStateSnapshot | null,
+  /**
+   * Backend хранения (`file`/`memory`/`postgres`). A2/дефект D4 живой приёмки:
+   * в норме блок `storage` тоже должен нести `backend` — UI показывает его в
+   * диагностике, а документация обещала поле и в норме.
+   */
+  backend?: string,
+): { status: 'healthy' | 'degraded'; storage?: Record<string, unknown> } {
+  // A2: поля состояния связи (наличие `state` — признак нового контракта).
+  const runtimeFields: Record<string, unknown> | undefined = runtime
+    ? {
+        state: runtime.state,
+        ...(runtime.since ? { since: runtime.since } : {}),
+        ...(runtime.lastOkAt ? { lastOkAt: runtime.lastOkAt } : {}),
+      }
+    : undefined;
+
+  if (!degraded) {
+    const fields = {
+      ...(backend ? { backend } : {}),
+      ...(runtimeFields ?? {}),
+    };
+    return Object.keys(fields).length > 0
+      ? { status: 'healthy', storage: fields }
+      : { status: 'healthy' };
+  }
   return {
     status: 'degraded',
     storage: {
       degraded: true,
-      backend: degraded.backend,
+      ...runtimeFields,
+      backend: degraded.recovery ? 'file-fallback' : degraded.backend,
+      // A1: признак явного режима восстановления (read-only диагностика).
+      ...(degraded.recovery ? { recovery: true } : {}),
       fallbackDir: degraded.fallbackDir,
       reason: degraded.reason,
       since: degraded.since,
@@ -145,10 +182,21 @@ export function createStorageStatusRoutes(opts: StorageStatusRoutesOptions): Hon
     }
 
     const probe = degraded.probe ? await degraded.probe() : undefined;
+    // A1 «Старт без БД»: в явном режиме восстановления подсказка — «поднимите БД
+    // и выйдите из recovery», иначе (легаси-форма ADR-098) — «перезапустите сервис».
+    const hint = degraded.recovery
+      ? 'Поднимите БД (сеть/креды/схема — synth doctor; docker compose ps; ' +
+        'journalctl --user -u synth -n 50) и перезапустите сервис без флага --recovery ' +
+        '(env SYNTH_STORAGE_RECOVERY). Сейчас включён режим восстановления (read-only): ' +
+        'данные, записанные в файловом каталоге, в БД не переносятся.'
+      : 'Восстановите соединение с БД (сеть/креды/схема — synth doctor), затем перезапустите сервис. ' +
+        'Данные, созданные в файловом фоллбеке, не переносятся в БД.';
     return c.json({
       status: 'degraded',
       degraded: true,
-      backend: degraded.backend,
+      backend: degraded.recovery ? 'file-fallback' : degraded.backend,
+      // A1: отдельное поле-маркер (`recovery` ниже — это объект с планом возврата).
+      ...(degraded.recovery ? { recoveryMode: true } : {}),
       fallbackDir: degraded.fallbackDir,
       reason: degraded.reason,
       since: degraded.since,
@@ -157,9 +205,7 @@ export function createStorageStatusRoutes(opts: StorageStatusRoutesOptions): Hon
         // живая подмена бэкенда рискованна (split-brain/гонки). Возврат — рестарт.
         autoRecovery: false,
         restartRequired: true,
-        hint:
-          'Восстановите соединение с БД (сеть/креды/схема — synth doctor), затем перезапустите сервис. ' +
-          'Данные, созданные в файловом фоллбеке, не переносятся в БД.',
+        hint,
         connection: probe
           ? { ok: probe.ok, latencyMs: probe.latencyMs, error: probe.error }
           : undefined,

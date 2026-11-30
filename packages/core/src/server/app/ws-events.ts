@@ -11,6 +11,7 @@ import { enqueueUserMessage, enqueueSteerMessage } from '../../index.js';
 import type { EventBus, SessionManager, QueueProcessorManager, ChatOrchestrator } from '../../index.js';
 import type { RemoteConnection } from '../../remote/connection.js';
 import type { LocalAuthKit } from '../../auth/local.js';
+import { hasSessionCookieHeader } from '../../auth/local.js';
 import { isRemoteRef, toLocalId } from '../../remote/aggregate.js';
 import { extractChildSessionId, extractCreatedSession } from '../../events/child-session.js';
 import { parsePermissionPrincipal, type ApprovalRegistry } from '../../engine/permission/approval.js';
@@ -24,6 +25,8 @@ import {
   MESSAGE_MODEL_QUERY_PARAM,
   MESSAGE_MODEL_UNSUPPORTED_CLOSE_CODE,
   MESSAGE_MODEL_UNSUPPORTED_REASON,
+  SESSION_EXPIRED_CLOSE_CODE,
+  SESSION_EXPIRED_CLOSE_REASON,
   isSupportedMessageModelParam,
   parseSinceParam,
 } from '../../events/bus.js';
@@ -207,6 +210,11 @@ export function attachEventWebSocket(deps: EventWebSocketDeps): WebSocketServer 
         return;
       }
 
+      // B1: долгоживущий канал переаутентифицируется на каждом такте (клиент
+      // шлёт `ping` раз в 30 с). Перепроверяем **только** cookie-сессию: Bearer
+      // api-key/service-key срока жизни не имеет и закрытию по TTL не подлежит.
+      const sessionBound = hasSessionCookieHeader(request.headers.cookie);
+
       wss.handleUpgrade(request, socket, head, async (ws: WebSocket) => {
         const clientId = `ws-events-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -377,7 +385,33 @@ export function attachEventWebSocket(deps: EventWebSocketDeps): WebSocketServer 
         for (const event of pending) sendIfNew(event);
         pending.length = 0;
 
+        /**
+         * B1: срок cookie-сессии истёк? Переаутентификация идёт через тот же
+         * `getCurrentUser`, который читает **живой** TTL
+         * (`LocalAuthConfig.sessionMaxAgeSeconds` → `auth.sessionMaxAgeMinutes`):
+         * сокращение TTL в админке действует и на уже открытые каналы.
+         */
+        const sessionExpired = (): boolean =>
+          sessionBound && auth.getCurrentUser(cookieContext) === null;
+
+        /** Закрыть канал кодом `4401` и снять подписки (B1). */
+        const closeExpiredSession = (): void => {
+          // Подписки снимаем сразу (cleanup идемпотентен): события не должны
+          // продолжать течь в сокет, который уже закрывается.
+          cleanup();
+          try {
+            ws.close(SESSION_EXPIRED_CLOSE_CODE, SESSION_EXPIRED_CLOSE_REASON);
+          } catch { /* уже закрыт */ }
+        };
+
         ws.on('message', (raw: Buffer) => {
+          // B1: истёкшая сессия — кадр не обрабатывается вообще: `send_message`/
+          // `permission_reply` не должны попасть в очередь, а `ping` (такт
+          // клиента) закрывает канал.
+          if (sessionExpired()) {
+            closeExpiredSession();
+            return;
+          }
           try {
             const msg = JSON.parse(raw.toString());
             if (msg.type === 'ping') {

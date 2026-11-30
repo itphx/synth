@@ -32,6 +32,38 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Added
 
+- **Live DB connection loss: detection, state, UI banner and a restart in 120 s (A2).**
+  A PostgreSQL connection error no longer looks like a “random 500”: the instance switches to the
+  `disconnected` state (requests → `503 STORAGE_UNAVAILABLE`), `/health` gains `storage.state/since/lastOkAt`,
+  and a `storage.state` event is published to the instance channel (regular users see it too — the UI shows
+  a banner and disables mutations). Recovery is a 15 s background probe; if the connection is gone longer
+  than `storage.lostConnectionRestartAfterMs` (default 120 s), the process restarts with exit code 69.
+  Added the metrics `synth_storage_state{state}`, `synth_storage_connection_failures_total`,
+  `synth_storage_last_ok_age_seconds` and a `pool.on('error')` handler (an idle-connection error no longer
+  crashes the process).
+- **Unreachable DB — wait, fail instead of a silent fallback, explicit recovery mode (A1).**
+  The implicit `fallback-file` is gone: after a machine reboot (Postgres comes up later than the service)
+  the instance no longer opens the UI on an empty directory. Storage assembly now waits for the DB with
+  backoff (`500→8000` ms) within the `storage.postgres.startupWaitMs` budget
+  (`SYNTH_STORAGE_POSTGRES_STARTUP_WAIT_MS`, default 60 s, `0` — no waiting) and then exits with code **69**
+  — the supervisor restarts the process (systemd `StartLimitIntervalSec=0`/`RestartSec=10`, `dev.sh` on
+  69/75, docker `restart: unless-stopped` + healthcheck). Read-only degradation survives only as an
+  **explicit** recovery mode (`synth serve --recovery` / `SYNTH_STORAGE_RECOVERY=1`); the
+  `storage.degradedMode` key is deprecated (warn + ignore). `synth doctor` shows how long startup waited and
+  how many attempts it made.
+- **Session lifetime (`auth.sessionMaxAgeMinutes`) — a runtime setting, editable in the UI.**
+  Previously the cookie TTL was a build-time constant (24 h): it could not be changed in standalone
+  at all, and in managed only via the `SYNTH_SESSION_MAX_AGE` env variable. The key
+  `auth.sessionMaxAgeMinutes` (integer `1…525600`, default `1440`) now lives in the runtime `auth`
+  section (settings port: file/PG/memory), is edited in the UI (Settings → “Security” → “Session
+  lifetime”) and via `GET/PUT/DELETE /api/v2/settings/auth`; priority env
+  `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` > runtime > `config.yaml` > `1440` (legacy
+  `SYNTH_SESSION_MAX_AGE` — an alias with a one-time warn). It applies **immediately — to new logins
+  and to already issued sessions** (`restartRequired:false`): the cookie setters of standalone
+  (`synth_session`) and managed (`user_session`) read the live resolver on every issue, and the
+  session age is checked via `iat` against the current TTL (B1 — shrinking the TTL expires an
+  already issued session right away); env lock of another value → `409
+  ENV_LOCKED`, invalid → `400 VALIDATION_ERROR`, the change is audited (`scope:'auth'`).
 - **Session/project archive (read-only), per-user Favorites, “session completed” mark (ADR-154).**
   New routes: `POST /api/v2/sessions/:id/{archive,unarchive,complete,pin}`,
   `POST /api/v2/projects/:id/{archive,unarchive,favorite}`, `GET/PUT /api/v2/user-settings` (per-user
@@ -151,6 +183,17 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Changed
 
+- **Cookie session is format v3 with `iat`; long-lived channels close on expiry (B1).**
+  The standalone `synth_session` cookie now carries its issue time (`{v:3, kind:'local'|'server',
+  user?, iat}`), and the server checks the age `now - iat` against the **current**
+  `auth.sessionMaxAgeMinutes` TTL — shrinking the TTL in the admin UI also expires sessions that were
+  already issued (the same holds for the managed `user_session`: its record now has `iat`). Cookies
+  v1/v2 are **not accepted** any more — an instance upgrade requires a one-time re-login (one warn in
+  the log). WS `/ws/events` and SSE `GET /api/v2/events` re-authenticate the session on every tick
+  (the client `ping` / the 30 s keepalive) and close on expiry: WS with code **`4401`**
+  (`session expired`), SSE by completing the stream; a frame carrying an expired session is not
+  processed (`send_message`/`permission_reply` are not executed). `1008` remains the message-model
+  incompatibility, Bearer credentials (api-key/service-key) are never closed by TTL.
 - **Confirmation rules — runtime-only** (see Added): the instance config is no longer the source of rules.
 - **Per-user settings: snake_case wire** at the factory boundary (`UserSettingsRepository`), the
   `user_settings.updated` event — to the personal channel (the client subscription is in place in both

@@ -1,4 +1,5 @@
 import { createTimeoutSignal } from './base'
+import { handleUnauthorized } from './unauthorized'
 
 export interface User {
   id: string
@@ -125,6 +126,9 @@ async function fetchJSON<T>(url: string, options: AuthFetchOptions = {}): Promis
     cleanup()
   }
   if (!response.ok) {
+    // 401 в `/auth/*` — та же истёкшая сессия (кроме входа/выхода/пробера
+    // `auth/status`: их `401` означает другое, см. `lib/api/sessionPulse.ts`).
+    if (response.status === 401) handleUnauthorized(url)
     const body = await response.json().catch(() => ({}))
     const payload = body as { error?: { message?: string; code?: string }; detail?: string }
     // Машинный код/статус нужны вызывающему (форма входа различает «сервер

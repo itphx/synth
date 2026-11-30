@@ -122,6 +122,21 @@ export const ENV_OVERRIDES: readonly EnvOverrideDefinition[] = [
   { section: 'agents', key: 'subagentDepth', type: 'number' },
   // limits: лимит тяжёлых операций с сессиями в минуту (0 — без ограничения).
   { section: 'limits', key: 'sessionOpsPerMinute', type: 'number' },
+  // auth: время жизни cookie-сессии, минут (`SYNTH_AUTH_SESSION_MAX_AGE_MINUTES`).
+  // Применяется и в standalone (`auth/local.ts` — через live-резолвер
+  // `resolveSessionMaxAge`), и в managed (backend middleware): cookie новых
+  // логинов выдаётся с текущим TTL без рестарта. Второе имя на тот же ключ —
+  // legacy managed-переменная `SYNTH_SESSION_MAX_AGE` (минуты): в реестр она не
+  // входит (здесь одно имя на ключ), её читает `buildAuthConfig` backend'а и
+  // уступает дорогу новому имени (однократный warn в лог).
+  { section: 'auth', key: 'sessionMaxAgeMinutes', type: 'number' },
+  // storage (A1 «Старт без БД»): бюджет ожидания БД на старте —
+  // `SYNTH_STORAGE_POSTGRES_STARTUP_WAIT_MS` (каноническое имя по правилу
+  // `SYNTH_<SECTION>_<KEY>` для вложенного ключа `postgres.startupWaitMs`).
+  // Короткое имя `SYNTH_STORAGE_STARTUP_WAIT_MS` (решение владельца 2026-11-29)
+  // читает резолвер `resolvePostgresConfig`: `SYNTH_POSTGRES_*`-параметры БД
+  // живут в своём префиксе и в этом реестре не значатся.
+  { section: 'storage', key: 'postgres.startupWaitMs', type: 'number' },
   // attachments (ADR-115): вложения сообщений. Семейства MIME
   // (`SYNTH_ATTACHMENTS_MODALITIES`, csv) — объектный ключ, обрабатывается
   // отдельно (`applyAttachmentsModalitiesEnvOverride`); список префиксов

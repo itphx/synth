@@ -12,6 +12,7 @@ import {
 import type { ScopeGuardFactory } from '@itphx/synth-core';
 import type { BusEvent } from '@itphx/synth-shared';
 import type { AuthKit } from '../auth/middleware.js';
+import { hasSessionCookie } from '../auth/middleware.js';
 import type { EventClient, EventHub } from '../events/hub.js';
 import { groupsOf } from '../lib/project-principal.js';
 
@@ -20,7 +21,15 @@ export interface EventsSseDeps {
   eventHub: EventHub;
   /** ADR-052: `events:watch` — scope-гейт service-key (для интерактивных кред — no-op). */
   scopeGuard: ScopeGuardFactory;
+  /**
+   * Такт keepalive и переаутентификации cookie-сессии (B1), мс.
+   * По умолчанию 30 000; тесты задают малый, чтобы не ждать реального времени.
+   */
+  keepaliveMs?: number;
 }
+
+/** Такт keepalive/переаутентификации по умолчанию, мс. */
+const DEFAULT_KEEPALIVE_MS = 30_000;
 
 /**
  * Зарегистрировать SSE-хаб (`GET /api/v2/events`): подписка на события сессий
@@ -32,12 +41,29 @@ export interface EventsSseDeps {
  */
 export function registerEventsSse(app: Hono, deps: EventsSseDeps): void {
   const { auth, eventHub, scopeGuard } = deps;
+  const keepaliveMs = deps.keepaliveMs ?? DEFAULT_KEEPALIVE_MS;
 
   // Глобальный SSE-хаб для всех сессий пользователя.
   // ADR-052: `events:watch` — scope service-key для подписки на поток событий.
   app.get('/api/v2/events', auth.requireAuth, scopeGuard('events:watch'), async (c) => {
     const user = (await auth.getCurrentUser(c))!;
     const signal = c.req.raw.signal;
+    // B1: переаутентифицируется только cookie-сессия (`user_session`): Bearer
+    // api-key/service-key срока жизни не имеет. Заголовок фиксируем сейчас —
+    // Hono-контекст после старта стрима может быть уже недоступен.
+    const sessionCookieHeader = c.req.header('cookie');
+    const sessionBound = hasSessionCookie(sessionCookieHeader);
+    // `raw.headers` обязателен: Hono-хелпер `getCookie` читает
+    // `c.req.raw.headers.get('Cookie')`, а не `req.header()`.
+    const sessionHeaders = new Headers();
+    if (sessionCookieHeader) sessionHeaders.set('cookie', sessionCookieHeader);
+    const sessionAuthContext = {
+      req: {
+        header: (name: string): string | undefined =>
+          name.toLowerCase() === 'cookie' ? sessionCookieHeader : undefined,
+        raw: { headers: sessionHeaders },
+      },
+    };
 
     // ADR-118 §8: гейт минимальной версии клиента (fail-closed) — без
     // `messageModel=2` поток не открывается (426 Upgrade Required).
@@ -123,18 +149,32 @@ export function registerEventsSse(app: Hono, deps: EventsSseDeps): void {
             for (const event of pending) write(event);
             pending.length = 0;
 
-            // Keepalive: раз в 30 секунд отправляем комментарий для предотвращения разрыва
+            // Keepalive + B1: раз в 30 с — комментарий против разрыва соединения и
+            // переаутентификация cookie-сессии (TTL — живой геттер
+            // `getSessionMaxAgeMinutes`). Срок истёк — стрим корректно
+            // завершается, без попыток «дотянуть».
+            let finishStream: () => void = () => {};
             const keepalive = setInterval(() => {
-              try {
-                controller.enqueue(encoder.encode(':keepalive\n\n'));
-              } catch {
-                clearInterval(keepalive);
-              }
-            }, 30_000);
+              void (async () => {
+                if (
+                  sessionBound
+                  && (await auth.getCurrentUser(sessionAuthContext).catch(() => null)) === null
+                ) {
+                  finishStream();
+                  return;
+                }
+                try {
+                  controller.enqueue(encoder.encode(':keepalive\n\n'));
+                } catch {
+                  clearInterval(keepalive);
+                }
+              })();
+            }, keepaliveMs);
 
             // Keep connection alive until abort or disconnect
             try {
               await new Promise<void>((resolve) => {
+                finishStream = resolve;
                 if (signal.aborted) { resolve(); return; }
                 signal.addEventListener('abort', () => resolve(), { once: true });
               });

@@ -36,6 +36,7 @@ import {
 } from '@/lib/api/permissionSettings'
 import { TooltipProvider } from '../ui/tooltip'
 import { RequestLimitsSettings } from './RequestLimitsSettings'
+import { AuthSessionSettings } from './AuthSessionSettings'
 import { SelectContent, SelectItem } from '../ui/select'
 import {
   DefaultsBadge,
@@ -1675,6 +1676,9 @@ export function SecuritySettings() {
 
       {/* Лимиты тяжёлых операций с сессиями (импорт/экспорт/форк/merge) */}
       <RequestLimitsSettings />
+
+      {/* Время жизни cookie-сессии (`auth.sessionMaxAgeMinutes`) */}
+      <AuthSessionSettings />
     </SettingsPanel>
     </TooltipProvider>
   )

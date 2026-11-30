@@ -41,6 +41,17 @@ function extractCookieValue(setCookie: string | null | undefined): string | null
   return match?.[1] ?? null;
 }
 
+/** Payload cookie без проверки подписи: base64url(JSON) до первой точки. */
+function decodeCookiePayload(cookieValue: string | null): Record<string, unknown> | null {
+  if (!cookieValue) return null;
+  try {
+    const raw = cookieValue.split('.')[0]!;
+    return JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 /** fetch-мок ROPC: oidc-meta → token_endpoint → backend /auth/status. */
 function ropcFetchMock(opts: {
   tokenStatus?: number;
@@ -243,7 +254,7 @@ describe('auth routes (гибридная runtime-личность, RemoteConnec
       expect(body.user.username).toBe('lucky');
       expect(body.user.groups).toEqual(['team-a', 'team-b']);
 
-      // cookie v2 несёт тот же снимок — /auth/me отдаёт группы
+      // cookie v3 несёт тот же снимок — /auth/me отдаёт группы
       const setCookie = res.headers.get('Set-Cookie');
       const me = await app.request('/auth/me', {
         headers: { Cookie: `${COOKIE_NAME}=${extractCookieValue(setCookie)!}` },
@@ -942,6 +953,74 @@ describe('auth routes (гибридная runtime-личность, RemoteConnec
       const del = await app.request('/auth/profile/preferences', { method: 'DELETE' });
       expect(del.status).toBe(200);
       expect(await del.json()).toEqual({ status: 'ok', method: 'DELETE', preferences: { theme: 'dark' } });
+    });
+  });
+
+  // B1: cookie-сессия формата v3 (`iat`) на всех точках выдачи. Сервер сам
+  // считает возраст сессии от **текущего** TTL, поэтому старый формат (v1/v2)
+  // больше не принимается — один разовый перелогин после деплоя.
+  describe('cookie v3 (B1): формат выдачи', () => {
+    it('spa-login → v3 kind:local с iat (секунды epoch)', async () => {
+      const app = makeApp(makeDeps({}, { tmpDir }));
+      const before = Math.floor(Date.now() / 1000);
+
+      const res = await app.request('/auth/spa-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ api_key: API_KEY }),
+      });
+      expect(res.status).toBe(200);
+
+      const payload = decodeCookiePayload(extractCookieValue(res.headers.get('Set-Cookie')));
+      expect(payload).not.toBeNull();
+      expect(payload!.v).toBe(3);
+      expect(payload!.kind).toBe('local');
+      expect(typeof payload!.iat).toBe('number');
+      expect(payload!.iat as number).toBeGreaterThanOrEqual(before);
+      // Локальная личность — константа: `user` в payload не дублируется.
+      expect(payload!.user).toBeUndefined();
+    });
+
+    it('login (ROPC) → v3 kind:server с user и iat', async () => {
+      vi.stubGlobal('fetch', ropcFetchMock());
+      const app = makeApp(makeDeps({ defaultBackendUrl: BACKEND }, { tmpDir }));
+
+      const res = await app.request('/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'lucky', password: 'secret' }),
+      });
+      expect(res.status).toBe(200);
+
+      const payload = decodeCookiePayload(extractCookieValue(res.headers.get('Set-Cookie')));
+      expect(payload).toMatchObject({ v: 3, kind: 'server' });
+      expect((payload!.user as { username?: string }).username).toBe('lucky');
+      expect(typeof payload!.iat).toBe('number');
+    });
+
+    it('device-check после успешного poll → v3 kind:server с iat', async () => {
+      vi.stubGlobal('fetch', deviceFlowFetchMock({ tokenAttemptsPending: 0, interval: 1 }));
+      const app = makeApp(makeDeps({
+        connectRemoteFromSaved: vi.fn().mockResolvedValue(SERVER_USER),
+        defaultBackendUrl: BACKEND,
+      }, { tmpDir }));
+
+      const start = await app.request('/auth/device-start', { method: 'POST' });
+      expect(((await start.json()) as { status: string }).status).toBe('pending');
+
+      let cookie: string | null = null;
+      await vi.waitFor(async () => {
+        const check = await app.request('/auth/device-check', { method: 'POST' });
+        const body = (await check.json()) as { status: string };
+        if (body.status === 'authenticated') {
+          cookie = extractCookieValue(check.headers.get('Set-Cookie'));
+        }
+        expect(body.status).toBe('authenticated');
+      }, { timeout: 5000 });
+
+      const payload = decodeCookiePayload(cookie);
+      expect(payload).toMatchObject({ v: 3, kind: 'server' });
+      expect(typeof payload!.iat).toBe('number');
     });
   });
 });

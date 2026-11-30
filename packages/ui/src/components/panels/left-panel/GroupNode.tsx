@@ -9,6 +9,7 @@ import type { EntityOrigin, ProjectVisibility } from '@/lib/api/synthApi'
 import type { useI18n } from '@/lib/i18n'
 import { MAX_VISIBLE_SESSIONS, SESSIONS_SHOW_MORE_CHUNK } from './constants'
 import { SessionTreeItem } from './SessionTreeItem'
+import { useStorageMutationsBlocked } from '@/stores/storageHealthStore'
 
 /**
  * Минимум полей сессии, который нужен узлу группы: строка дерева и фильтр
@@ -108,9 +109,23 @@ export function GroupNode<T extends GroupSessionLike>({
     projectId ? s.projects.find((p) => p.id === projectId) : undefined,
   )
 
-  const actions = projectActions ?? [
-    { id: 'new-session', icon: 'add' as const, title: t('leftPanel.newSession'), onClick: onCreateSession },
-  ]
+  // A3: хранилище недоступно — мутации блокированы (единое правило стороны UI).
+  const storageBlocked = useStorageMutationsBlocked()
+
+  const actions = projectActions ?? (storageBlocked
+    ? [
+        {
+          id: 'new-session',
+          icon: 'add' as const,
+          // A3: хранилище недоступно — создание сессии не заработает (сервер ответит 503).
+          // Вместо неактивной кнопки без объяснения — тот же `+`, но с причиной в тултипе.
+          title: t('storage.blocked.treeAction'),
+          onClick: () => {},
+        },
+      ]
+    : [
+        { id: 'new-session', icon: 'add' as const, title: t('leftPanel.newSession'), onClick: onCreateSession },
+      ])
 
   // Offline-деградация: remote-проект недоступен — приглушаем и помечаем тултипом.
   const isOfflineNode = offline && origin === 'remote'

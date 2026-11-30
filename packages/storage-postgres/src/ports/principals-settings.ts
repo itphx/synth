@@ -64,6 +64,8 @@ const SECTION_KEYS = [
   'audit',
   // Правила подтверждений по умолчанию (`permission.rules`).
   'permission',
+  // Время жизни cookie-сессии (`auth.sessionMaxAgeMinutes`, минуты).
+  'auth',
 ] as const satisfies readonly (keyof RuntimeSettings)[];
 
 const SECTION_KEY_SET: ReadonlySet<string> = new Set<string>(SECTION_KEYS);
@@ -442,6 +444,16 @@ export function createPrincipalSettingsPort(conn: PostgresConnection): SettingsP
     },
     async clearSessionOpsPerMinute(): Promise<void> {
       await deleteSetting(conn, 'sessionOpsPerMinute');
+    },
+
+    async getAuth(): Promise<RuntimeSettingsValue<'auth'> | undefined> {
+      return readSetting<RuntimeSettingsValue<'auth'>>(conn, 'auth');
+    },
+    async setAuth(auth: RuntimeSettingsValue<'auth'>): Promise<void> {
+      await writeSetting(conn, 'auth', auth);
+    },
+    async clearAuth(): Promise<void> {
+      await deleteSetting(conn, 'auth');
     },
 
     async getContextDefaults(): Promise<RuntimeSettingsValue<'contextDefaults'> | undefined> {

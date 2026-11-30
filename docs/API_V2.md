@@ -157,7 +157,7 @@ service-key, **не** RBAC).
 |---|---|
 | `Authorization: Bearer <apiKey>` | Совпал с `config.apiKey` → пользователь `local` (роль `ADMIN`). |
 | `Authorization: Bearer synth_svc_…` | Service-key (ADR-052): синтетический пользователь ключа + `scopes`/`allowedProjects` в контексте; отозванный/истёкший/неизвестный → `401`. |
-| Cookie `synth_session` | HMAC-подписанный API-ключ (v1) либо JSON `{v:2, kind:'local'\|'server', user}` (v2, гибридная личность). |
+| Cookie `synth_session` | JSON `{v:3, kind:'local'\|'server', user?, iat}` в HMAC-подписи: `iat` — время выдачи (секунды epoch), `user` — снимок гибридной личности (`kind:'server'`). Сервер проверяет возраст `now - iat` против **текущего** TTL `auth.sessionMaxAgeMinutes` (runtime-настройка, `GET/PUT/DELETE /api/v2/settings/auth`), поэтому сокращение TTL действует и на уже выданные cookie. Cookie v1 (подписанный API-ключ) и v2 (без `iat`) **не принимаются** — после обновления инстанса требуется однократный перелогин. |
 | `requireAuth` | Единственный глобальный guard; ролевых `403`/`ADMIN`-проверок в standalone нет (scope-гейты `requireScope`/`checkServiceProjectProjection` работают только для service-key). Локальный **prefix-guard доступа к сессии** (`server/session-access-guard.ts`) навешен и здесь: в single-user все сессии — владельца `local`/без владельца (доступ есть), чужой владелец → `403`, нет сессии → `404`. |
 
 В standalone `requireAuth` навешан глобально на `/api/*` — за вычетом
@@ -264,6 +264,16 @@ SSE `GET /api/v2/events` требует query-параметр **`messageModel=2
 `1008` с причиной `messageModel=2 required`, SSE отвечает `426` `UPGRADE_REQUIRED`
 (тело — обычный формат ошибки). Возможности инстанса отдаёт `GET /api/v2/meta`
 (§5.4); клиент сверяет `messageModel` до подключения (MCP-подобных флагов нет).
+
+**Истечение cookie-сессии — закрытие каналов (B1).** Долгоживущие каналы
+переаутентифицируются: на каждом такте (WS — кадр `ping` клиента раз в 30 с;
+SSE — keepalive-такт 30 с) сервер перепроверяет cookie-сессию и её возраст
+(`now - iat` против **текущего** TTL `auth.sessionMaxAgeMinutes`). Сессия истекла
+→ WS закрывается кодом **`4401`** (`session expired`), SSE-стрим корректно
+завершается (закрытие контроллера). `4401` — не «сеть» и не несовместимость
+клиента: UI разлогинивает без реконнекта и без SSE-фоллбэка (B2); код `1008`
+остаётся гейтом модели сообщений. Bearer-доступ (api-key/service-key) срока
+жизни не имеет и по TTL не закрывается.
 
 Догон после разрыва: `GET /api/v2/events?since=<eventSeq>` либо заголовок
 `Last-Event-ID` (для WS — `?since=`; в гибриде локальный core передаёт
@@ -696,6 +706,22 @@ RBAC-колонка: `—` — без auth, `auth` — любой аутенти
 
 Каталог метрик, лейблы, скрейп, алерты и диагностика — [OBSERVABILITY.md](./OBSERVABILITY.md);
 конфиг (`metrics.enabled`, токен) — [CONFIGURATION.md](./CONFIGURATION.md) §«Наблюдаемость».
+
+> **Блок `storage` в деградации/восстановлении (ADR-098, A1).** `/health` и `/api/v2/health` в этих
+> режимах отдают `status:'degraded'` и аддитивный блок
+> `storage: {degraded:true, recovery?:boolean, backend, fallbackDir, reason, since, restartRequired:true, autoRecovery:false}`;
+> `recovery:true` — **явный** режим восстановления (`synth serve --recovery` / `SYNTH_STORAGE_RECOVERY=1`):
+> read-only на `storage.fallbackDir`, мутации → `503 STORAGE_DEGRADED_READONLY`, не-администраторы → `503 STORAGE_DEGRADED`.
+> `GET /api/v2/storage/status` в норме БД не трогает (только состояние); в деградации/восстановлении пробит
+> исходный backend и отдаёт `recovery.connection{ok,latencyMs,error}` + `hint`. Авто-возврата к БД нет:
+> без БД процесс завершается с кодом **69** и его поднимает супервизор; вход в деградацию — только явным флагом.
+>
+> **Состояние связи (A2).** В норме и при живом обрыве `/health` несёт аддитивно
+> `storage: {state:'ok'|'disconnected', since?, lastOkAt?, backend}`: ошибка соединения переводит инстанс в
+> `disconnected` (запросы → `503 STORAGE_UNAVAILABLE`), восстановление — фоновая проба раз в 15 с. Смена
+> состояния публикуется в **инстансный** канал событием **`storage.state`** с payload
+> `{state, reason?, since?, lastOkAt?, recovery?}` (только на смену состояния); через
+> `storage.lostConnectionRestartAfterMs` (дефолт 120 с) процесс перезапускается с кодом 69.
 
 ### 5.2 Hybrid — `core`
 
@@ -2234,6 +2260,9 @@ instance без ADMIN), `404 NOT_FOUND`, `409 CONFLICT` (имя занято). �
 | GET | `/api/v2/settings/limits` | ADMIN (managed) / auth (core) | Лимит тяжёлых операций с сессиями (`limits.sessionOpsPerMinute`): `{sessionOpsPerMinute:number (0 — без лимита), saved:number\|null, defaults:number, source:"env"\|"runtime"\|"config"\|"default", envLocked:boolean, restartRequired:false}`; приоритет `SYNTH_LIMITS_SESSION_OPS_PER_MINUTE` > runtime (`settings.json`/PG) > `config.yaml` `limits.sessionOpsPerMinute` > `10`. Ограничивает `POST /sessions/import`, `POST /sessions/import-batch`, `GET /sessions/:id/export`, `POST /sessions/:id/fork`, `POST /sessions/:id/merge` (см. §5.5) |
 | PUT | `/api/v2/settings/limits` | ADMIN (managed) / auth (core) | `{sessionOpsPerMinute:number}` — целое ≥ 0 (`0` — без лимита; `-1`/дробное → 400 `VALIDATION_ERROR`), runtime-override, **применяется сразу** (`restartRequired:false`: лимитеры читают резолвер на каждый запрос); значение из env и запрошено другое → 409 `CONFLICT`; ответ как у `GET`; аудит `scope:"limits"` |
 | DELETE | `/api/v2/settings/limits` | ADMIN (managed) / auth (core) | Сброс runtime-значения к env/config/default (ответ как у `GET`); аудит `scope:"limits"` |
+| GET | `/api/v2/settings/auth` | ADMIN (managed) / auth (core) | Время жизни cookie-сессии (`auth.sessionMaxAgeMinutes`): `{sessionMaxAgeMinutes:number, saved:number\|null, defaults:number, source:"env"\|"runtime"\|"config"\|"default", envLocked:boolean, restartRequired:false}`; приоритет `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` > runtime (`settings.json`/PG) > `config.yaml` `auth.sessionMaxAgeMinutes` > `1440`. Legacy-имя `SYNTH_SESSION_MAX_AGE` (минуты) — алиас с однократным warn |
+| PUT | `/api/v2/settings/auth` | ADMIN (managed) / auth (core) | `{sessionMaxAgeMinutes:number}` — целое `1…525600` (`0`/отрицательное/дробное → 400 `VALIDATION_ERROR`), runtime-override, **применяется к новым логинам сразу** (`restartRequired:false`: cookie-сеттеры читают живой резолвер на каждый логин); значение из env и запрошено другое → 409 `ENV_LOCKED` с `fields:["sessionMaxAgeMinutes"]`; ответ как у `GET`; аудит `scope:"auth"`, `action:"update"` |
+| DELETE | `/api/v2/settings/auth` | ADMIN (managed) / auth (core) | Сброс runtime-значения к env/config/default (ответ как у `GET`); аудит `scope:"auth"`, `action:"reset"` |
 | GET | `/api/v2/settings/context-defaults` | ADMIN (managed) / auth (core) | Дефолты оптимизации контекста для **новых** сессий (`context.defaults`): `{defaults:{…}, saved:{…}\|null, defaultsSource:"config"\|"default", source:"runtime"\|"config"\|"default", restartRequired:false}`; приоритет runtime (`settings.json`/PG) > `config.yaml` `context.defaults` > дефолты схемы |
 | PUT | `/api/v2/settings/context-defaults` | ADMIN (managed) / auth (core) | `{defaults: Partial<ContextDefaults>}` — частичный runtime-патч (мёржится поверх config), **применяется сразу** к новым сессиям (`restartRequired:false`); невалидные значения/неизвестные ключи → 400 `VALIDATION_ERROR`; ответ как у `GET`; аудит `scope:"context-defaults"` |
 | DELETE | `/api/v2/settings/context-defaults` | ADMIN (managed) / auth (core) | Сброс runtime-патча к config/default (ответ как у `GET`); аудит `scope:"context-defaults"` |

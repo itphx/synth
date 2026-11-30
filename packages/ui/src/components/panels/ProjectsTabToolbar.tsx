@@ -6,6 +6,7 @@ import { useSessionsTreeStore } from '@/stores/useSessionsTreeStore'
 import { useProjectsStore } from '@/stores/projectsStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { useUserSettingsStore, type TreeSortMode } from '@/stores/userSettingsStore'
+import { useStorageMutationsBlocked } from '@/stores/storageHealthStore'
 import { useI18n } from '@/lib/i18n'
 import { useNotification } from '@/hooks/useNotification'
 
@@ -27,6 +28,10 @@ export const ProjectsTabToolbar: React.FC = () => {
   const toggleSelectionMode = useSessionsTreeStore(s => s.toggleSelectionMode)
   const projects = useProjectsStore(s => s.projects)
   const collapsedProjects = useUIStore(s => s.collapsedProjects)
+  // A3: создание проекта/сессии — запись в хранилище. При недоступном хранилище
+  // кнопки неактивны, причина — в `title` (сервер всё равно ответил бы `503`).
+  const storageBlocked = useStorageMutationsBlocked()
+  const storageBlockedReason = storageBlocked ? t('storage.blocked.tooltip') : undefined
 
   const [sessionDialogOpen, setSessionDialogOpen] = useState(false)
 
@@ -64,8 +69,9 @@ export const ProjectsTabToolbar: React.FC = () => {
       <CreateProjectPopover
         trigger={
           <button
-            className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
-            title={t('leftPanel.newProject')}
+            className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground disabled:opacity-40 disabled:cursor-default"
+            title={storageBlockedReason ?? t('leftPanel.newProject')}
+            disabled={storageBlocked}
           >
             <Icon name="folder-add" className="h-4 w-4" />
           </button>
@@ -82,8 +88,9 @@ export const ProjectsTabToolbar: React.FC = () => {
 
       <button
         onClick={() => setSessionDialogOpen(true)}
-        className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
-        title={t('leftPanel.newSession')}
+        className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground disabled:opacity-40 disabled:cursor-default"
+        title={storageBlockedReason ?? t('leftPanel.newSession')}
+        disabled={storageBlocked}
         data-testid="projects-new-session"
       >
         <Icon name="chat-new" className="h-4 w-4" />

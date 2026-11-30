@@ -3,6 +3,7 @@ import React from 'react'
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
+import { useStorageMutationsBlocked } from '@/stores/storageHealthStore'
 
 export type SettingsActionsAlign = 'end' | 'start' | 'between'
 
@@ -43,6 +44,11 @@ const ALIGN_CLASSES: Record<SettingsActionsAlign, string> = {
  * (`outline-muted`) и неактивна.
  * Cancel — контурная кнопка в цвете своего текста (`outline-muted`),
  * рядом с Reset (`outline-primary`) и Save (`primary`).
+ *
+ * A3: при недоступном хранилище Save неактивен для **всех** разделов сразу —
+ * сохранение — это запись, и она либо упадёт с `503`, либо уйдёт в файловый
+ * фоллбек и «потеряется» для БД. Причина — в `title` кнопки; правило одно на
+ * всё приложение (`useStorageMutationsBlocked`), а не по месту в каждом разделе.
  */
 export function SettingsActions({
   onSave,
@@ -63,6 +69,8 @@ export function SettingsActions({
   className,
 }: SettingsActionsProps) {
   const { t } = useI18n()
+  const storageBlocked = useStorageMutationsBlocked()
+  const storageBlockedReason = storageBlocked ? t('storage.blocked.tooltip') : undefined
 
   if (!onSave && !onCancel && !onReset) {
     return null
@@ -88,7 +96,8 @@ export function SettingsActions({
           size="sm"
           className="shrink-0"
           onClick={onSave}
-          disabled={saveDisabled || saving}
+          disabled={saveDisabled || saving || storageBlocked}
+          title={storageBlockedReason}
           data-testid={saveTestId}
         >
           {saving ? t('common.saving') : saveLabel ?? t('common.save')}

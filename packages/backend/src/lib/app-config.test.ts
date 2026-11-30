@@ -271,3 +271,63 @@ describe('loadBackendConfig — дефолт security.commandPolicy.failMode (PR
     ).rejects.toThrow(/commandPolicy/);
   });
 });
+
+/**
+ * TTL cookie-сессии: новое env-имя `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` (через
+ * общий env-реестр `@itphx/synth-shared/config`) приоритетнее legacy-алиаса
+ * managed-профилей `SYNTH_SESSION_MAX_AGE`; в `config.yaml` — `auth.sessionMaxAgeMinutes`.
+ */
+describe('buildAuthConfig — sessionMaxAgeMinutes (env + legacy-алиас)', () => {
+  let dir: string | null = null;
+
+  afterEach(async () => {
+    if (dir) {
+      await rm(dir, { recursive: true, force: true });
+      dir = null;
+    }
+  });
+
+  async function writeConfig(yaml: string): Promise<string> {
+    dir = await mkdtemp(join(tmpdir(), 'synth-backend-session-ttl-'));
+    const path = join(dir, 'config.yaml');
+    await writeFile(path, yaml, 'utf-8');
+    return path;
+  }
+
+  it('по умолчанию — 1440 мин (24 ч)', async () => {
+    const cfg = await loadBackendConfig({ configPath: CONFIG_PATH });
+    expect(cfg.auth.sessionMaxAgeMinutes).toBe(1440);
+    expect(cfg.synth.auth.sessionMaxAgeMinutes).toBe(1440);
+  });
+
+  it('config.yaml auth.sessionMaxAgeMinutes применяется', async () => {
+    const cfg = await loadBackendConfig({
+      configPath: await writeConfig('auth:\n  sessionMaxAgeMinutes: 60\n'),
+    });
+    expect(cfg.auth.sessionMaxAgeMinutes).toBe(60);
+  });
+
+  it('новое env-имя приоритетнее config.yaml', async () => {
+    vi.stubEnv('SYNTH_AUTH_SESSION_MAX_AGE_MINUTES', '30');
+    const cfg = await loadBackendConfig({
+      configPath: await writeConfig('auth:\n  sessionMaxAgeMinutes: 60\n'),
+    });
+    expect(cfg.auth.sessionMaxAgeMinutes).toBe(30);
+  });
+
+  it('legacy SYNTH_SESSION_MAX_AGE работает, но уступает новому имени', async () => {
+    vi.stubEnv('SYNTH_SESSION_MAX_AGE', '90');
+    let cfg = await loadBackendConfig({ configPath: CONFIG_PATH });
+    expect(cfg.auth.sessionMaxAgeMinutes).toBe(90);
+
+    vi.stubEnv('SYNTH_AUTH_SESSION_MAX_AGE_MINUTES', '15');
+    cfg = await loadBackendConfig({ configPath: CONFIG_PATH });
+    expect(cfg.auth.sessionMaxAgeMinutes).toBe(15);
+  });
+
+  it('невалидный legacy-алиас игнорируется (fail-soft, значение конфига)', async () => {
+    vi.stubEnv('SYNTH_SESSION_MAX_AGE', 'много');
+    const cfg = await loadBackendConfig({ configPath: CONFIG_PATH });
+    expect(cfg.auth.sessionMaxAgeMinutes).toBe(1440);
+  });
+});

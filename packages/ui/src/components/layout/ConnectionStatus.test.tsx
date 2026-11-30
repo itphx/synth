@@ -6,6 +6,10 @@ vi.mock('@/lib/i18n', () => ({
   useI18n: () => ({ t: (key: string) => key }),
 }))
 
+// Уведомление об истёкшей сессии формируется вне React (`lib/api/sessionPulse.ts`)
+// через `i18nText` — в тесте проверяем ключ, а не текст словаря.
+vi.mock('@/lib/i18n/text', () => ({ i18nText: (key: string) => key }))
+
 vi.mock('@/lib/api/client', () => ({
   api: { getStatus: vi.fn() },
 }))

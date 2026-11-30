@@ -135,7 +135,11 @@ describe('renderServiceUnit', () => {
     expect(unit).toContain('EnvironmentFile=-/home/u/.config/synth/service.env');
     expect(unit).toContain('Restart=on-failure');
     expect(unit).toContain('RestartForceExitStatus=75');
-    expect(unit).toContain('RestartSec=3');
+    // A1 «Старт без БД»: серия рестартов не гасит юнит (StartLimitIntervalSec=0),
+    // а пауза даёт БД время подняться (exit 69 — ждали и сдались, 75 — рестарт из API).
+    expect(unit).toContain('StartLimitIntervalSec=0');
+    expect(unit).toContain('RestartSec=10');
+    expect(unit).toContain('exit 69');
     expect(unit).toContain('KillMode=mixed');
     expect(unit).toContain('TimeoutStopSec=30');
     expect(unit).toContain('WantedBy=default.target');
@@ -143,6 +147,19 @@ describe('renderServiceUnit', () => {
       'ExecStart="/usr/bin/node" "/opt/synth/cli.js" serve --home "/home/u" --port "4300" --host "127.0.0.1"',
     );
   });
+
+  it('StartLimitIntervalSec=0 — серия рестартов не гасит юнит (A1)', () => {
+    const unit = renderServiceUnit(unitInput());
+    const lines = unit.split('\n');
+    // Директива в секции [Unit] (иначе systemd её игнорирует).
+    const unitSectionStart = lines.indexOf('[Unit]');
+    const serviceSectionStart = lines.indexOf('[Service]');
+    expect(unitSectionStart).toBeGreaterThanOrEqual(0);
+    expect(serviceSectionStart).toBeGreaterThan(unitSectionStart);
+    const intervalLine = lines.indexOf('StartLimitIntervalSec=0');
+    expect(intervalLine).toBeGreaterThan(unitSectionStart);
+    expect(intervalLine).toBeLessThan(serviceSectionStart);
+   });
 
   it('не содержит секретов', () => {
     const unit = renderServiceUnit(unitInput());

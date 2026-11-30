@@ -22,9 +22,18 @@ import { logger } from 'hono/logger';
 import { createMiddleware } from 'hono/factory';
 import {
   applyBootstrapServiceKeys,
+  // A2 «Живой обрыв связи с БД»: шов детекта обрыва (ошибка запроса → 503
+  // STORAGE_UNAVAILABLE + `disconnected`), состояние связи для `/health`,
+  // единая проводка (событие `storage.state`, метрики, проба, таймер рестарта).
+  attachStorageRuntimeWiring,
   createHealthRoutes,
   createHttpMetricsMiddleware,
   createMetricsRoutes,
+  createStorageErrorHandler,
+  getStorageRuntimeState,
+  // TTL cookie-сессии (`auth.sessionMaxAgeMinutes`) — живое состояние процесса:
+  // его читают `createAuthMiddleware` и роут `/api/v2/settings/auth`.
+  createLiveSessionMaxAge,
   KeyRateLimiter,
   getServiceCredential,
   MetricsRegistry,
@@ -41,6 +50,7 @@ import type {
   WebhookRepository, WebhookService, StorageContext, PluginRuntime, McpManager,
 } from '@itphx/synth-core';
 import { createStorageDegradedGuard, createStorageStatusRoutes } from '@itphx/synth-core/server/storage-degraded.js';
+import { resolveStorageLostConnectionRestartAfterMs } from '@itphx/synth-shared';
 import { loadBackendConfig } from './lib/app-config.js';
 import type { BackendConfig } from './lib/app-config.js';
 import { resolveCorsOrigin } from './lib/cors.js';
@@ -68,6 +78,13 @@ export interface CreateBackendAppOptions {
   port?: number;
   /** Дополнительные env-переменные (например SYNTH_PROVIDER_* для провайдеров). */
   env?: Record<string, string>;
+  /**
+   * Инъекция часов (`epoch ms`) — **тестовый шов** B1 (срок серверной cookie-
+   * сессии и переаутентификация долгоживущих каналов WS/SSE): детерминированные
+   * проверки `now - iat` без ожидания реального времени. В проде не задаётся
+   * (по умолчанию `Date.now`).
+   */
+  now?: () => number;
 }
 
 export interface BackendAppHandle {
@@ -87,6 +104,11 @@ export interface BackendAppHandle {
   metrics: MetricsRegistry;
   /** ADR-094: остановка процессных метрик и фоновых доменных коллекторов на shutdown. */
   stopMetrics: () => void;
+  /**
+   * A2 «Живой обрыв связи с БД»: остановка проводки состояния связи (проба
+   * восстановления, таймер рестарта, подписка на события, метрики состояния).
+   */
+  stopStorageRuntime: () => void;
   // ADR-089: ядро маршрутизации событий и единый funnel создания сессий.
   eventRouter: EventRouter;
   requestSessionService: RequestSessionService;
@@ -203,6 +225,17 @@ export async function createBackendApp(opts: CreateBackendAppOptions = {}): Prom
 
     const app = new Hono();
 
+    // A2 «Живой обрыв связи с БД»: единый обработчик ошибок (тот же, что у
+    // standalone, — правила не должны расходиться): потеря связи → `503
+    // STORAGE_UNAVAILABLE` с машинным кодом и состояние `disconnected`; прочие
+    // ошибки — 500 с кодом `INTERNAL_ERROR` (без голого текста Hono).
+    app.onError(createStorageErrorHandler({
+      messages: {
+        storageUnavailable: (c) => t('errors.unavailable.storageLost', undefined, c),
+        internal: (c) => t('errors.internal', undefined, c),
+      },
+    }));
+
     app.use(logger());
 
     // ADR-096 (W2.4): единый контекст хранения — собирается до `auth`, реестр
@@ -241,6 +274,11 @@ export async function createBackendApp(opts: CreateBackendAppOptions = {}): Prom
     let depsRef: Awaited<ReturnType<typeof createBackendDeps>> | null = null;
     app.route('/', createHealthRoutes({
       getStorageDegraded: () => degradedInfo ?? null,
+      // A2: состояние связи с хранилищем (аддитивные поля `storage.state` /
+      // `since` / `lastOkAt`) — тот же снимок, что уходит событием `storage.state`.
+      getStorageRuntimeState: () => getStorageRuntimeState(),
+      // A2: backend хранения — для блока `storage.backend` и в норме (D4 приёмки).
+      getStorageBackend: () => storage.kind,
       getReadiness: () => ({
         ready: initialized,
         storage: degradedInfo ? 'degraded' : 'ok',
@@ -287,8 +325,23 @@ export async function createBackendApp(opts: CreateBackendAppOptions = {}): Prom
       serviceApiKeyStore,
       backendConfig.synth.security.bootstrapServiceKeys ?? [],
     );
+    // TTL cookie-сессии (`auth.sessionMaxAgeMinutes`) — живое состояние создаётся
+    // до `createAuthMiddleware` (ему нужен геттер) и переиспользуется роутом
+    // `/api/v2/settings/auth` (через контекст монтирования). Runtime читается из
+    // контекста хранения — как `metrics.enabled` выше.
+    const sessionMaxAge = createLiveSessionMaxAge({
+      config: backendConfig.synth.auth.sessionMaxAgeMinutes,
+      runtime: (await storage.settings.getAuth())?.sessionMaxAgeMinutes,
+    });
     const auth = createAuthMiddleware({
       ...backendConfig.auth,
+      // TTL cookie-сессии — живой (`auth.sessionMaxAgeMinutes`): приоритет env
+      // `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` > runtime (`settings.json`/PG) >
+      // config.yaml > 1440; читается на каждую выдачу cookie, поэтому правка из
+      // админки (`PUT /api/v2/settings/auth`) применяется без рестарта.
+      getSessionMaxAgeMinutes: () => sessionMaxAge.getMinutes(),
+      // B1: часы процесса (тестовый шов) — от них считаются `iat` и срок сессии.
+      now: opts.now,
       resolveServiceKey: async (raw) => {
         const resolved = await serviceApiKeyStore.resolveBySecret(raw);
         if (!resolved) return null;
@@ -413,6 +466,8 @@ export async function createBackendApp(opts: CreateBackendAppOptions = {}): Prom
     mountBackendRoutes(app, auth, {
       config: backendConfig,
       deps,
+      // TTL cookie-сессии: то же живое состояние, что у `createAuthMiddleware`.
+      sessionMaxAge,
       // ADR-094: админ-раздел «Наблюдаемость» — running-флаг, реестр,
       // readiness, backend хранения и uptime.
       metrics: {
@@ -427,9 +482,22 @@ export async function createBackendApp(opts: CreateBackendAppOptions = {}): Prom
       },
     });
 
+    // A2 «Живой обрыв связи с БД»: единая проводка рантайм-состояния хранилища —
+    // публикация `storage.state` в инстансный канал, метрики состояния связи,
+    // фоновая проба восстановления (тик 15 с) и таймер рестарта
+    // (`storage.lostConnectionRestartAfterMs`, `0` — не перезапускать).
+    // Порог читается резолвером (env `SYNTH_STORAGE_LOST_CONNECTION_RESTART_MS` >
+    // config.yaml > 120 000 мс) — как в standalone.
+    const storageRuntime = attachStorageRuntimeWiring({
+      eventBus: deps.eventBus,
+      ...(metricsEnabled ? { metrics } : {}),
+      health: storage.health ? () => storage.health!() : null,
+      audit: storage.maintenanceAudit,
+      restartAfterMs: resolveStorageLostConnectionRestartAfterMs(backendConfig.synth, process.env),
+    });
+
     // 404
-    app.notFound((c) => {
-      return c.json({
+    app.notFound((c) => {      return c.json({
         error: {
           code: 'NOT_FOUND',
           message: t('errors.notFound.route', { method: c.req.method, path: c.req.path }, c),
@@ -459,7 +527,6 @@ export async function createBackendApp(opts: CreateBackendAppOptions = {}): Prom
     // Композиция завершена — readiness переключается в ready (ADR-094).
     initialized = true;
     if (metricsEnabled) setSynthReady(metrics, 1);
-
     return {
       app,
       dataDir: deps.dataDir,
@@ -486,6 +553,11 @@ export async function createBackendApp(opts: CreateBackendAppOptions = {}): Prom
           }
         }
       },
+      /**
+       * A2: остановка проводки состояния связи с хранилищем (проба/таймер
+       * рестарта, подписка на события и метрики) — на graceful shutdown.
+       */
+      stopStorageRuntime: () => storageRuntime.stop(),
       // ADR-089: ядро событий (понадобится на этапах 5–6).
       eventRouter: deps.eventRouter,
       requestSessionService: deps.requestSessionService,

@@ -15,6 +15,15 @@ export {
   STORAGE_RECORDS_INTERVAL_MS,
 } from './storage.js';
 export type { StorageMetricsSources } from './storage.js';
+// A2 «Живой обрыв связи с БД»: состояние связи с хранилищем инстанса.
+export {
+  attachStorageRuntimeMetrics,
+  STORAGE_STATE_METRIC,
+  STORAGE_CONNECTION_FAILURES_METRIC,
+  STORAGE_LAST_OK_AGE_METRIC,
+  STORAGE_STATE_VALUES,
+} from './storage-runtime.js';
+export type { StorageRuntimeMetricsOptions } from './storage-runtime.js';
 export {
   createEventMetrics,
   startEventJournalMetrics,

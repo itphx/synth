@@ -2,7 +2,7 @@
 // (включая SSE/долгоживущие стримы) и WebSocket `/ws/events` (ADR-008/009/024/089).
 // Вынесено из `app.ts` (ADR-095, шаг 4b) — «вынос по швам», без изменения поведения.
 import { createServer, IncomingMessage } from 'node:http';
-import { WebSocketServer } from 'ws';
+import { WebSocketServer, type RawData } from 'ws';
 import type { Hono } from 'hono';
 // Node-адаптер core — **общий** контракт standalone и managed (ADR-017/ADR-018:
 // общая логика HTTP живёт в core): `toWebRequest` с сигналом отключения клиента
@@ -14,6 +14,8 @@ import {
   MESSAGE_MODEL_QUERY_PARAM,
   MESSAGE_MODEL_UNSUPPORTED_CLOSE_CODE,
   MESSAGE_MODEL_UNSUPPORTED_REASON,
+  SESSION_EXPIRED_CLOSE_CODE,
+  SESSION_EXPIRED_CLOSE_REASON,
   isSupportedMessageModelParam,
   parseSinceParam,
 } from '@itphx/synth-core';
@@ -21,9 +23,32 @@ import type { EventBus, SessionManager, QueueProcessorManager, ChatOrchestrator,
 import { nowISO, MessageRole, generateStreamId, isSteerMode, DEFAULT_STEER_MODE, MAX_STEER_INJECTIONS_PER_TURN, STEERING_ERROR_CODES, SUBAGENT_INPUT_BLOCKED_CODE, isSubagentChildSession } from '@itphx/synth-shared';
 import type { AuthorityPrincipal, BusEvent } from '@itphx/synth-shared';
 import type { AuthKit } from '../auth/middleware.js';
+import { hasSessionCookie } from '../auth/middleware.js';
 import type { EventClient, EventHub } from '../events/hub.js';
 import { t } from '../lib/i18n.js';
 import { groupsOf } from '../lib/project-principal.js';
+
+/**
+ * Адаптер cookie-сессии для переаутентификации (B1): отдаёт **только** `cookie`.
+ *
+ * Полный `reqAdapter` задел бы service-key/OIDC/API-key ветки
+ * `auth.getCurrentUser` — а у них срока жизни нет и они закрытию по TTL не
+ * подлежат (плюс запись `lastUsedAt` была бы на каждом такте).
+ */
+function sessionCookieAdapter(cookieHeader: string | undefined) {
+  // `raw.headers` нужен Hono-хелперу `getCookie` (`c.req.raw.headers.get('Cookie')`):
+  // без него повторная проверка всегда падала бы и валидный канал закрывался бы.
+  const headers = new Headers();
+  if (cookieHeader) headers.set('cookie', cookieHeader);
+  return {
+    req: {
+      header(name: string): string | undefined {
+        return name.toLowerCase() === 'cookie' ? cookieHeader : undefined;
+      },
+      raw: { headers },
+    },
+  };
+}
 
 /**
  * Адаптер для auth.getCurrentUser из сырого IncomingMessage (WS upgrade).
@@ -149,6 +174,14 @@ export function createBackendListen(deps: BackendListenDeps) {
         const allSessions =
           user.id.startsWith('service:') || auth.hasRole({ get: () => user }, 'ADMIN', 'LEAD');
 
+        // B1: долгоживущий канал переаутентифицируется на такте клиента (`ping`
+        // раз в 30 с): cookie пришла на upgrade, повторный `getCurrentUser`
+        // читает её и **текущий** TTL (`getSessionMaxAgeMinutes`) — сокращение
+        // TTL в админке действует и на уже открытые каналы.
+        const sessionCookieHeader = request.headers.cookie;
+        const sessionBound = hasSessionCookie(sessionCookieHeader);
+        const sessionAuthContext = sessionCookieAdapter(sessionCookieHeader);
+
         wss.handleUpgrade(request, socket, head, (ws) => {
           const clientId = `ws-events-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -261,7 +294,8 @@ export function createBackendListen(deps: BackendListenDeps) {
             return visible ? session : null;
           };
 
-          ws.on('message', (raw) => {
+          /** Обработчик кадра (тело прежнее): после переаутентификации (B1). */
+          const handleFrame = (raw: RawData): void => {
             try {
               const msg = JSON.parse(raw.toString());
               if (msg.type === 'ping') {
@@ -521,6 +555,29 @@ export function createBackendListen(deps: BackendListenDeps) {
             } catch {
               // ignore parse errors
             }
+          };
+
+          /**
+           * B1: перед обработкой кадра — переаутентификация. Истёкшая сессия:
+           * кадр не обрабатывается вообще (`send_message`/`permission_reply` не
+           * должны исполняться), канал закрывается `4401` (подписки снимает
+           * обработчик `close`).
+           */
+          const guardFrame = async (raw: RawData): Promise<void> => {
+            if (
+              sessionBound
+              && (await auth.getCurrentUser(sessionAuthContext).catch(() => null)) === null
+            ) {
+              try {
+                ws.close(SESSION_EXPIRED_CLOSE_CODE, SESSION_EXPIRED_CLOSE_REASON);
+              } catch { /* уже закрыт */ }
+              return;
+            }
+            handleFrame(raw);
+          };
+
+          ws.on('message', (raw) => {
+            void guardFrame(raw);
           });
 
           ws.on('close', () => {

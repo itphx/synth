@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { nowISO, SYNTH_VERSION } from '@itphx/synth-shared';
 import { storageHealthFields, type StorageDegradedInfo } from '../storage-degraded.js';
+import type { StorageRuntimeStateSnapshot } from '../../storage/storage-runtime-state.js';
 import { getProcessStartedAt } from '../restart.js';
 
 /**
@@ -30,6 +31,18 @@ export interface HealthRoutesOptions {
    */
   getStorageDegraded?: () => StorageDegradedInfo | null;
   /**
+   * A2 «Живой обрыв связи с БД»: снимок состояния связи с хранилищем. Задан —
+   * в блоке `storage` появляются аддитивные поля `state`/`since`/`lastOkAt`
+   * (`StorageConnectionState`), на которые опирается UI (плашка «связь с БД
+   * потеряна»). Не задан — ответ прежний (обратная совместимость).
+   */
+  getStorageRuntimeState?: () => StorageRuntimeStateSnapshot | null;
+  /**
+   * A2: backend хранения (`file`/`memory`/`postgres`) — в норме блок `storage`
+   * тоже несёт `backend` (его показывает UI-диагностика; дефект D4 приёмки).
+   */
+  getStorageBackend?: () => string | null;
+  /**
    * ADR-094: readiness (`GET /ready`). Не задано — готовность считается
    * наступившей (`ready:true`), `storage` выводится из `getStorageDegraded`.
    * 503 отдаётся **только** при `ready:false` (старт не завершён/fail-closed).
@@ -57,7 +70,12 @@ export function createHealthRoutes(opts: HealthRoutesOptions = {}): Hono {
   };
 
   const health = () => ({
-    ...storageHealthFields(opts.getStorageDegraded?.() ?? null),
+    ...storageHealthFields(
+      opts.getStorageDegraded?.() ?? null,
+      opts.getStorageRuntimeState?.() ?? null,
+      // A2: backend хранения — в норме блок `storage` тоже его несёт (D4).
+      opts.getStorageBackend?.() ?? undefined,
+    ),
     version: SYNTH_VERSION,
     // Идентификатор сборки (SYNTH_BUILD_ID): commit sha в CI, локально —
     // `git rev-parse --short HEAD` (+`-dirty`). Пусто — неизвестно; PWA

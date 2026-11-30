@@ -4,7 +4,7 @@ import { atomicWrite, AsyncLock } from '@itphx/synth-shared';
 import type { EgressPolicy, EgressPolicyScope, WebhooksEgressPolicy, McpServerToolSettings, LLMGatewayConfig, McpNetworkPolicy, PermissionConfig, PermissionRule, SecurityConfig, ToolsPolicy, ToolsDisabledConfig, SkillsDisabledRequest, WorkspaceOutsideRootPolicy, SynthConfig, DecisionConfig, ProxyConfig, PluginsConfig, AttachmentsConfig, AttachmentFamily, ModalityModelAssignments, ModalityModelRef, ContextWindowPolicy, ContextDefaults, StickyNotesLimits, SshMode, ExecutionRuntimeSettings } from '@itphx/synth-shared';
 import type { BackgroundConfig, RecoveryConfig } from '@itphx/synth-shared/config';
 import { ATTACHMENT_FAMILIES, CONTEXT_WINDOW_POLICIES, DEFAULT_LLM_GATEWAY_RATE_LIMIT, DEFAULT_LLM_FILTER_TIMEOUT_MS, SSH_MODES } from '@itphx/synth-shared';
-import { defaultConfig, parseAttachmentsModalities, parseExecutionRuntimeSettings, DEFAULT_SUBAGENT_MAX_INPUT_TOKENS, DEFAULT_SESSION_OPS_PER_MINUTE, DEFAULT_PROMPT_INJECTION_CONFIG, ENV_OVERRIDES, envOverrideName, parseEnvValue } from '@itphx/synth-shared/config';
+import { defaultConfig, parseAttachmentsModalities, parseExecutionRuntimeSettings, DEFAULT_SUBAGENT_MAX_INPUT_TOKENS, DEFAULT_SESSION_OPS_PER_MINUTE, DEFAULT_SESSION_MAX_AGE_MINUTES, SESSION_MAX_AGE_MINUTES_RANGE, DEFAULT_PROMPT_INJECTION_CONFIG, ENV_OVERRIDES, envOverrideName, parseEnvValue } from '@itphx/synth-shared/config';
 import type { PromptInjectionRuntimePatch } from '@itphx/synth-shared/config';
 import { DEFAULT_ASK_TIMEOUT_MS } from '../engine/permission/derive.js';
 import type { SettingsRepository } from './ports/settings-repository.js';
@@ -618,6 +618,135 @@ export function createLiveSessionOpsPerMinute(params: {
     },
     resolve,
     getValue: () => resolve().value,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Время жизни cookie-сессии (`auth.sessionMaxAgeMinutes`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Runtime-секция `auth` — часть конфига `auth`, управляемая из UI.
+ *
+ * Сейчас в секции одно поле — TTL cookie-сессии (минуты). Секция admin-owned:
+ * меняется только через `GET/PUT/DELETE /api/v2/settings/auth` (ADMIN в
+ * managed, `requireAuth` в standalone).
+ *
+ * Применяется **сразу** (`restartRequired: false`): cookie выдаётся с текущим
+ * TTL на каждый логин. К уже выданным сессиям тот же TTL применяется по
+ * проверке возраста (`iat`) против **текущего** значения — сокращение TTL
+ * истекает их сразу, рост не продлевает (B1).
+ */
+export interface AuthRuntimeSettings {
+  /** Время жизни cookie-сессии, минут (1 … 525600). */
+  sessionMaxAgeMinutes?: number;
+}
+
+/** Источник эффективного значения `auth.sessionMaxAgeMinutes`. */
+export type SessionMaxAgeSource = 'env' | 'runtime' | 'config' | 'default';
+
+/**
+ * Результат резолвинга `auth.sessionMaxAgeMinutes`
+ * (env > runtime > config > default). `value` — в **минутах**.
+ */
+export interface ResolvedSessionMaxAge {
+  value: number;
+  source: SessionMaxAgeSource;
+  /** Значение задано через env: runtime его не перекрывает. */
+  envLocked: boolean;
+}
+
+/** Env-имя TTL cookie-сессии (минуты, ADR-023). */
+export const SESSION_MAX_AGE_MINUTES_ENV = 'SYNTH_AUTH_SESSION_MAX_AGE_MINUTES';
+
+/**
+ * Прочитать TTL из env (целое в границах 1 … 525600).
+ *
+ * Невалидное значение — `warn` + игнор (fail-soft, как у остальных env-слоёв:
+ * опечатка не должна превращать сессию в бессрочную или в нулевую).
+ */
+function readSessionMaxAgeEnv(env: NodeJS.ProcessEnv): number | undefined {
+  const raw = env[SESSION_MAX_AGE_MINUTES_ENV];
+  if (raw === undefined || raw.trim() === '') return undefined;
+  const value = Number(raw);
+  if (
+    Number.isInteger(value) &&
+    value >= SESSION_MAX_AGE_MINUTES_RANGE.min &&
+    value <= SESSION_MAX_AGE_MINUTES_RANGE.max
+  ) {
+    return value;
+  }
+  console.warn(
+    `[config] невалидное значение ${SESSION_MAX_AGE_MINUTES_ENV}="${raw}" ` +
+      `(ожидается целое ${SESSION_MAX_AGE_MINUTES_RANGE.min}…${SESSION_MAX_AGE_MINUTES_RANGE.max}, минуты) — игнорируется`,
+  );
+  return undefined;
+}
+
+/**
+ * Эффективный TTL cookie-сессии (минуты) — приоритет
+ * **env > runtime > config.yaml > default (1440)**.
+ *
+ * **«Задано явно» vs «дефолт».** Схема конфига префилит дефолт
+ * (`authConfigSchema` → 1440), поэтому на чистом инстансе `configValue` уже
+ * равен `DEFAULT_SESSION_MAX_AGE_MINUTES` — хотя в `config.yaml` значения нет.
+ * Чтобы ветка `source:'default'` была достижима (UI-бейдж «по умолчанию»),
+ * значение, равное дефолту, трактуется как «не задано» (тот же приём, что у
+ * `resolveSessionOpsPerMinute`). На `value`/`envLocked` правило не влияет.
+ *
+ * Функция чистая: потребители (cookie-сеттеры standalone/managed) вызывают её
+ * на каждую выдачу cookie, поэтому runtime-правка из админки применяется без
+ * рестарта.
+ */
+export function resolveSessionMaxAge(
+  configValue?: number,
+  runtimeValue?: number,
+  env: NodeJS.ProcessEnv = process.env,
+): ResolvedSessionMaxAge {
+  const envValue = readSessionMaxAgeEnv(env);
+  if (envValue !== undefined) return { value: envValue, source: 'env', envLocked: true };
+  if (runtimeValue !== undefined) return { value: runtimeValue, source: 'runtime', envLocked: false };
+  // Значение конфига, равное дефолту схемы, считается «не заданным» (см. выше).
+  if (configValue !== undefined && configValue !== DEFAULT_SESSION_MAX_AGE_MINUTES) {
+    return { value: configValue, source: 'config', envLocked: false };
+  }
+  return { value: DEFAULT_SESSION_MAX_AGE_MINUTES, source: 'default', envLocked: false };
+}
+
+/**
+ * Живое состояние TTL cookie-сессии: runtime-значение + резолвер.
+ *
+ * Один экземпляр на процесс: его читают cookie-сеттеры аутентификации (standalone
+ * `auth/local.ts`, managed `auth/middleware.ts`) и роут `/api/v2/settings/auth`
+ * (через `setRuntime`).
+ */
+export interface LiveSessionMaxAge {
+  getRuntime(): number | undefined;
+  setRuntime(next: number | undefined): void;
+  resolve(): ResolvedSessionMaxAge;
+  /** Эффективный TTL в минутах. */
+  getMinutes(): number;
+  /** Эффективный TTL в секундах (значение `Max-Age` cookie). */
+  getSeconds(): number;
+}
+
+/** Собрать живое состояние TTL cookie-сессии. */
+export function createLiveSessionMaxAge(params: {
+  config?: number;
+  runtime?: number;
+  env?: NodeJS.ProcessEnv;
+}): LiveSessionMaxAge {
+  let runtime = params.runtime;
+  const env = params.env ?? process.env;
+  const resolve = (): ResolvedSessionMaxAge => resolveSessionMaxAge(params.config, runtime, env);
+  return {
+    getRuntime: () => runtime,
+    setRuntime: (next) => {
+      runtime = next ?? undefined;
+    },
+    resolve,
+    getMinutes: () => resolve().value,
+    getSeconds: () => resolve().value * 60,
   };
 }
 
@@ -1907,6 +2036,16 @@ export interface RuntimeSettings {
    */
   sessionOpsPerMinute?: number;
   /**
+   * Runtime-секция `auth` (TTL cookie-сессии, минуты).
+   *
+   * Применяется **сразу** (`restartRequired: false`) — cookie новых логинов
+   * выдаётся с текущим TTL, а возраст уже выданных проверяется по `iat`
+   * против **текущего** значения (B1: сокращение TTL истекает их сразу).
+   * Приоритет — env `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES`
+   * > runtime > config.yaml > 1440 (резолвер `resolveSessionMaxAge`).
+   */
+  auth?: AuthRuntimeSettings;
+  /**
    * Дефолты оптимизации контекста для **новых** сессий (`context.defaults`).
    * Частичный патч: применяется сразу — менеджер сессий читает резолвер при
    * создании (без рестарта); существующие сессии не меняются.
@@ -3103,6 +3242,28 @@ export class RuntimeSettingsStore implements SettingsRepository {
     await this._update((current) => {
       const next = { ...current };
       delete next.sessionOpsPerMinute;
+      return next;
+    });
+  }
+
+  /**
+   * Runtime-секция `auth` (TTL cookie-сессии, `auth.sessionMaxAgeMinutes`).
+   *
+   * Применяется сразу (cookie новых логинов) — `restartRequired: false`.
+   */
+  async getAuth(): Promise<AuthRuntimeSettings | undefined> {
+    const settings = await this.load();
+    return settings.auth;
+  }
+
+  async setAuth(auth: AuthRuntimeSettings): Promise<void> {
+    await this._update((current) => ({ ...current, auth }));
+  }
+
+  async clearAuth(): Promise<void> {
+    await this._update((current) => {
+      const next = { ...current };
+      delete next.auth;
       return next;
     });
   }

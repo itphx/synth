@@ -14,15 +14,18 @@
 import { join } from 'node:path';
 import type { AgentDefinition, ModelConfig, PostgresSslMode, PostgresStorageConfig, ProviderConfig, SecurityTlsConfig, SynthConfig, TlsRuntimeSettings } from '@itphx/synth-shared';
 import {
+  DEFAULT_POSTGRES_STARTUP_WAIT_MS,
   normalizePostgresSslMode,
   readTlsRuntimeSettings,
-  resolveDegradedMode,
+  resolveDeprecatedDegradedMode,
   resolvePostgresConfig,
   resolvePostgresPassword,
   resolveSecretKey,
   resolveStorageBackend,
   resolveStorageFallbackDir,
+  resolveStorageRecovery,
 } from '@itphx/synth-shared';
+import { STORAGE_UNAVAILABLE_EXIT_CODE } from '../server/restart.js';
 import type {
   AnalyticsRollupRepository,
   AuthorityDecisionJournal,
@@ -157,6 +160,9 @@ import { FileBlobRefRepository } from './file-blob-ref-repository.js';
 import type { LeaderFactoryOptions, Mutex, MutexFactoryOptions } from './mutex.js';
 import type { SchedulerLeader } from '../engine/scheduler/leader.js';
 import { setStorageDegradedState } from '../engine/permission/storage-state.js';
+// A2 «Живой обрыв связи с БД»: единый шов состояния связи (ошибка пула →
+// `disconnected`; восстановление фиксирует фоновая проба).
+import { describeStorageError, markDisconnected } from './storage-runtime-state.js';
 
 // ── In-memory реализации ───────────────────────────────────────────────
 import {
@@ -286,11 +292,17 @@ export interface StorageBackendProbe {
 }
 
 /**
- * ADR-098 (W5): деградированный режим хранилища. Возникает, когда выбранный
- * backend (`postgres`) недоступен на старте, а `storage.degradedMode`
- * `fallback-file`: сервис поднимается на файловом хранилище в `fallbackDir`,
- * **строго read-only** (мутации отклоняются, `503 STORAGE_DEGRADED_READONLY`).
- * Доступ — только администраторам (managed) / единственному владельцу (standalone).
+ * ADR-098 (W5) → A1 «Старт без БД»: деградированный режим хранилища.
+ *
+ * Возникает **только** в явном режиме восстановления (`synth serve --recovery` /
+ * env `SYNTH_STORAGE_RECOVERY=1`, решение владельца 2026-11-29): сервис
+ * поднимается на файловом хранилище в `fallbackDir`, **строго read-only**
+ * (мутации отклоняются, `503 STORAGE_DEGRADED_READONLY`). Доступ — только
+ * администраторам (managed) / единственному владельцу (standalone).
+ *
+ * Штатный путь при недоступности БД так больше **не** работает (неявный
+ * `fallback-file` убран): сборка ждёт БД (`postgres.startupWaitMs`) и падает
+ * `StorageUnavailableError` (exit 69), процесс поднимает супервизор.
  *
  * Авто-возврата к БД нет: `StorageContext` замкнут в deps, живая подмена
  * рискованна. Возврат — рестарт после восстановления соединения; проверка
@@ -301,12 +313,18 @@ export interface StorageDegradedInfo {
   active: true;
   /** Backend, который оказался недоступен. */
   backend: StorageBackendKind;
-  /** Каталог файлового фоллбека, на котором поднят сервис (отдельный от dataDir!). */
+  /** Каталог файлового контекста (отдельный от dataDir!). */
   fallbackDir: string;
-  /** Человекочитаемая причина недоступности backend'а. */
+  /** Человекочитаемая причина недоступности backend'а (`recovery-mode` в recovery). */
   reason: string;
   /** Момент входа в режим (ISO). */
   since: string;
+  /**
+   * A1: режим восстановления включён **явно** (`--recovery`/env). `true` —
+   * read-only файловый контекст для диагностики; `false`/не задано — прежнее
+   * значение ADR-098 (такой контекст штатно больше не собирается).
+   */
+  recovery?: boolean;
   /** Пробное подключение к исходному backend'у (для диагностики возврата). */
   probe?: () => Promise<StorageBackendProbe>;
 }
@@ -548,10 +566,38 @@ export interface StorageContextConfig {
   postgresPassword?: string;
   /** ADR-097: режим работы со схемой БД при сборке (см. `PostgresSchemaMode`). */
   postgresSchemaMode?: PostgresSchemaMode;
-  /** ADR-098 (задел W5): политика при недоступности backend. */
+  /**
+   * ADR-098 (задел W5) — **устарело** (A1 «Старт без БД», решение владельца
+   * 2026-11-29). Неявный `fallback-file` из штатного пути убран: поле
+   * сохранено только для совместимости вызовов и **игнорируется** — при явно
+   * заданном значении (`fallback-file` или `halt`) пишется однократное
+   * предупреждение. При недоступности БД после ожидания
+   * (`postgres.startupWaitMs`) сборка бросает `StorageUnavailableError`.
+   */
   degradedMode?: 'fallback-file' | 'halt';
-  /** ADR-098 (задел W5): каталог файлового фоллбека при деградации. */
+  /**
+   * ADR-098 → A1 «Старт без БД»: каталог файлового контекста в **явном режиме
+   * восстановления** (`recovery: true`). Не задан — `{dataDir}/fallback`
+   * (`resolveStorageFallbackDir`).
+   */
   fallbackDir?: string;
+  /**
+   * A1 «Старт без БД»: **явный** режим восстановления (read-only). Контекст
+   * строится как файловый в `fallbackDir`, состояние помечается деградированным
+   * с признаком `recovery: true` (guard блокирует мутации — 503, `/health` и
+   * `GET /api/v2/storage/status` показывают режим, `probe` проверяет исходную БД).
+   *
+   * Включается только явно (`synth serve --recovery` / env
+   * `SYNTH_STORAGE_RECOVERY=1`) и действует лишь для `kind: 'postgres'` — для
+   * файлового backend'а восстанавливать нечего (предупреждение, без изменений).
+   */
+  recovery?: boolean;
+  /**
+   * A1 «Старт без БД»: инъекция «заснуть на N мс» для прогрева ожидания БД
+   * (`сборка → sleep → повтор`). Продакшн — реальный `setTimeout`; тесты
+   * подменяют функцию и не тратят реальное время.
+   */
+  sleep?: (ms: number) => Promise<void>;
   /**
    * ADR-090: путь к lock-файлу плагинов. По умолчанию —
    * `{dataDir}/plugin/plugins.lock.json`; при home-модели (ADR-079) —
@@ -595,6 +641,21 @@ export class StorageUnavailableError extends Error {
 }
 
 /**
+ * Проверка «хранилище недоступно» по коду/имени ошибки (A1).
+ *
+ * Сравнение по `code`/`name`, а не по `instanceof`: ошибка может прийти из
+ * другого экземпляра модуля (динамический `import()` драйвера), и `instanceof`
+ * тогда ложно не срабатывает. Единая точка — ею пользуются CLI core и
+ * managed backend при маппинге в exit-код 69 (`STORAGE_UNAVAILABLE_EXIT_CODE`).
+ */
+export function isStorageUnavailableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  const name = (err as { name?: unknown }).name;
+  return code === 'STORAGE_UNAVAILABLE' || name === 'StorageUnavailableError';
+}
+
+/**
  * Конфиг, передаваемый драйверу `@itphx/synth-storage-postgres` — форма драйвера
  * (ADR-097): `connectionString` либо `pool.{host, database}`. Резолвер
  * `resolvePostgresConfig` отдаёт «плоскую» форму (`dsn`/`host`/…), поэтому
@@ -634,6 +695,14 @@ export interface PostgresStorageDriverConfig {
   env?: NodeJS.ProcessEnv;
   /** Схема БД (namespace таблиц). */
   schema?: string;
+  /**
+   * A2 «Живой обрыв связи с БД»: шов «ошибка пула → состояние хранилища».
+   * Ядро передаёт сюда `markDisconnected` (драйвер остаётся односторонним:
+   * он не импортирует core, а только вызывает колбэк). Диагностические
+   * контексты (`schemaMode: 'skip'`) его не получают — они не должны влиять
+   * на состояние живого инстанса.
+   */
+  onConnectionError?: (err: unknown) => void;
   /** Пароль БД (инвариант 13: не из config.yaml; env/файл). */
   password?: string;
   /**
@@ -992,6 +1061,17 @@ export async function createPostgresStorage(config: StorageContextConfig): Promi
     ...(config.env ? { env: config.env } : {}),
     ...(config.postgresPassword ? { password: config.postgresPassword } : {}),
     ...(config.postgresSchemaMode ? { schemaMode: config.postgresSchemaMode } : {}),
+    // A2 «Живой обрыв связи с БД»: ошибка простаивающего клиента пула → состояние
+    // хранилища (иначе `pg.Pool` без слушателя `'error'` роняет процесс).
+    // Диагностические контексты (`schemaMode: 'skip'`: doctor, CLI-миграции,
+    // `probe` восстановления) состояние живого инстанса не трогают.
+    ...(config.postgresSchemaMode === 'skip'
+      ? {}
+      : {
+          onConnectionError: (err: unknown) => {
+            markDisconnected(describeStorageError(err));
+          },
+        }),
     // ADR-097: core собирает sync-данные портов (ассеты/реестры) сам и
     // инъектирует их драйверу — тот не обходит `exports`-карту core.
     coreSync: buildPostgresCoreSyncDeps(mod, config),
@@ -1028,7 +1108,7 @@ function buildPostgresCoreSyncDeps(
 
 /**
  * ADR-098 (W5): коды ошибок хранения, при которых файловый фоллбек **запрещён**
- * (fail-closed) — см. матрицу у `createPostgresStorageWithFallback`.
+ * (fail-closed) — см. матрицу у `createPostgresStorageWithStartupWait`.
  */
 const FAIL_CLOSED_STORAGE_CODES: ReadonlySet<string> = new Set([
   'STORAGE_POSTGRES_CONFIG_INVALID',
@@ -1068,102 +1148,431 @@ function isSchemaOutdatedError(err: unknown): boolean {
   return storageErrorCodeOf(err) === SCHEMA_OUTDATED_CODE;
 }
 
+// ── A1 «Старт без БД»: ожидание БД, exit 69, явный recovery ─────────────────
+
 /**
- * ADR-098 (W5): политика при недоступности backend'а (`storage.degradedMode`).
- * `fallback-file` (default) — подняться на файловом фоллбеке в `fallbackDir`
- * (отдельный каталог!), `halt` — остановить старт с внятной ошибкой.
+ * Пауза между попытками подключения к БД на старте (A1 «Старт без БД»).
  *
- * ── Матрица «тип ошибки → поведение» ─────────────────────────────────────────
- *
- * **fail-closed** (старт остановлен, `StorageUnavailableError`, `degradedMode` не
- * применяется): файловый фоллбек запрещён, т.к. он маскировал бы проблему
- * развёртывания пустым хранилищем — администратор видел бы «все данные исчезли»
- * вместо внятной ошибки.
- *
- *   | Тип ошибки (класс / код)                                  | Почему fail-closed |
- *   |-----------------------------------------------------------|--------------------|
- *   | `PostgresStorageConfigError` (`…CONFIG_INVALID`)          | неверный конфиг/креды/схема — опечатка, а не отказ БД |
- *   | `PostgresStorageDependencyError` (`…DEPENDENCY_MISSING`)  | нет модуля `pg` — проблема развёртывания, не отказ БД |
- *   | `StorageBackendUnavailableError` (`…BACKEND_UNAVAILABLE`) | не загрузился пакет-драйвер — то же |
- *   | `PostgresStorageSchemaError` `…SCHEMA_TOO_NEW`            | БД новее драйвера (откат версии) — нельзя молча стартовать на пустом фоллбеке |
- *
- * **деградация** (фоллбек при `fallback-file`, ошибка при `halt`) — это **отказ БД**:
- *
- *   | Тип ошибки (класс / код)                                  | Почему деградация |
- *   |-----------------------------------------------------------|-------------------|
- *   | `PostgresConnectionError` (сеть/класс `08`/`57P0x`)       | БД недоступна по сети — штатный сценарий фоллбека |
- *   | auth-ошибка сервера (`28P01`/`28000`/`42501` → `QueryError`) | сервер ответил «доступ запрещён» — отказ БД, не конфиг |
- *   | `PostgresStorageSchemaError` `…SCHEMA_OUTDATED`           | схема отстаёт — данные в БД есть, лечится `synth migrate` (подсказка в причине) |
- *   | прочие runtime-ошибки (`QueryError`/`LockTimeoutError`)   | сбой выполнения в БД; доступ к read-only диагностике нужнее простоя |
+ * Ряд backoff: 500 → 1000 → 2000 → 4000 → 8000 мс, дальше потолок 8 с. Значения
+ * — ровно те, что в решении владельца 2026-11-29: короткий первый шаг, чтобы
+ * «БД поднялась за секунду» не стоила простоя, и потолок 8 с, чтобы не жечь
+ * бюджет ожидания одним сном.
  */
-async function createPostgresStorageWithFallback(
+export const STORAGE_STARTUP_BACKOFF_MS: readonly number[] = [500, 1_000, 2_000, 4_000, 8_000];
+
+/** Пауза перед попыткой `attempt + 1` (аргумент — номер **упавшей** попытки, с 1). */
+export function storageStartupBackoffMs(failedAttempt: number): number {
+  const index = Math.max(0, failedAttempt - 1);
+  const last = STORAGE_STARTUP_BACKOFF_MS.length - 1;
+  return STORAGE_STARTUP_BACKOFF_MS[Math.min(index, last)]!;
+}
+
+/**
+ * Сколько всего попыток уложится в бюджет `budgetMs` при данном backoff
+ * (`budgetMs = 0` — ровно одна попытка, без ожидания). Значение нужно заранее:
+ * лог пишет «попытка N/M», и M должно быть известно до первой ошибки.
+ */
+export function computeStorageStartupAttempts(budgetMs: number): number {
+  if (!Number.isFinite(budgetMs) || budgetMs <= 0) return 1;
+  let attempts = 1;
+  let waited = 0;
+  for (;;) {
+    const delay = storageStartupBackoffMs(attempts);
+    if (waited + delay > budgetMs) return attempts;
+    waited += delay;
+    attempts += 1;
+  }
+}
+
+/** Бюджет ожидания из конфига: неотрицательное целое, иначе дефолт (60 с). */
+function normalizeStartupWaitMs(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value < 0) {
+    return DEFAULT_POSTGRES_STARTUP_WAIT_MS;
+  }
+  return Math.floor(value);
+}
+
+/** Продакшн-«сон» ожидания БД (тесты инъектируют свой через `config.sleep`).
+ *
+ * Таймер намеренно **не** `unref`-ится (A1, дефект D2 живой приёмки): пока
+ * приложение ещё не собрано, других хэндлов у процесса нет, и `unref` позволял
+ * event loop опустеть посреди ожидания — процесс выходил кодом **0** без
+ * диагностики, а супервизор считал это штатным завершением. */
+function defaultStartupSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+/** Человекочитаемая длительность ожидания: `0 с`, `1.5 с`, `55500` → `55.5 с`. */
+function formatWaitSeconds(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0 с';
+  const seconds = ms / 1000;
+  return `${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)} с`;
+}
+
+/**
+ * A1 «Старт без БД»: отчёт о последнем ожидании БД в этом процессе — для
+ * диагностики (`synth doctor`, проверка `db-connection`): сколько попыток было и
+ * сколько времени старт ждал. Живёт в модуле, как и состояние доступности
+ * хранилища (`engine/permission/storage-state.ts`): одна сборка приложения —
+ * один отчёт; CLI-команда видит отчёт **своего** старта.
+ */
+export interface StorageStartupReport {
+  /** Backend, для которого ждали доступность. */
+  backend: StorageBackendKind;
+  /** Сколько попыток подключения было сделано. */
+  attempts: number;
+  /** Суммарное ожидание между попытками, мс. */
+  waitedMs: number;
+  /** Бюджет ожидания из конфига, мс (`postgres.startupWaitMs`). */
+  budgetMs: number;
+  /** Сборка удалась (БД ответила). */
+  ok: boolean;
+  /** Контекст собран в явном режиме восстановления (read-only). */
+  recovery?: boolean;
+  /** Момент записи отчёта (ISO). */
+  at: string;
+}
+
+let lastStorageStartup: StorageStartupReport | null = null;
+
+/** Последний отчёт об ожидании БД (`null` — ожидания в этом процессе не было). */
+export function getLastStorageStartupReport(): StorageStartupReport | null {
+  return lastStorageStartup;
+}
+
+/** Сброс отчёта (герметичные тесты). */
+export function resetStorageStartupReport(): void {
+  lastStorageStartup = null;
+}
+
+function publishStorageStartupReport(report: Omit<StorageStartupReport, 'at'>): void {
+  lastStorageStartup = { ...report, at: new Date().toISOString() };
+}
+
+/**
+ * Устаревший ключ `storage.degradedMode` (A1: неявный fallback убран). Пишем
+ * **одну** строку на процесс: значение больше не управляет поведением, но
+ * оператор должен узнать, что ключ в config.yaml ничего не делает.
+ */
+let deprecatedDegradedModeWarned = false;
+
+function warnDeprecatedDegradedModeOnce(mode: 'fallback-file' | 'halt' | undefined): void {
+  if (mode === undefined || deprecatedDegradedModeWarned) return;
+  deprecatedDegradedModeWarned = true;
+  console.warn(
+    `[storage] storage.degradedMode='${mode}' устарел и игнорируется: неявный файловый ` +
+      'fallback убран (A1 «Старт без БД»). При недоступности БД сервис ждёт её ' +
+      '`storage.postgres.startupWaitMs` и завершается с кодом 69 (процесс поднимает ' +
+      'супервизор). Для диагностики/выгрузки данных используйте `synth serve --recovery` ' +
+      '(env SYNTH_STORAGE_RECOVERY=1).',
+  );
+}
+
+/** Сброс «предупредили один раз» (герметичные тесты). */
+export function resetDeprecatedDegradedModeWarning(): void {
+  deprecatedDegradedModeWarned = false;
+}
+
+/** SQLSTATE сервера, при которых старт имеет смысл подождать (роль/гранты ещё не созданы). */
+const RETRYABLE_SQLSTATE: ReadonlySet<string> = new Set(['28P01', '28000', '42501']);
+
+/** SQLSTATE деградационного класса: сеть (`08*`) и остановка сервера (`57P01-03`) + auth. */
+function isRetryableSqlState(code: string): boolean {
+  return (
+    code.startsWith('08') ||
+    code === '57P01' ||
+    code === '57P02' ||
+    code === '57P03' ||
+    RETRYABLE_SQLSTATE.has(code)
+  );
+}
+
+/**
+ * Найти SQLSTATE в цепочке `cause` (драйвер мапит сырую ошибку `pg` в доменный
+ * класс и сохраняет оригинал в `cause`) — `28P01`/`42501` приходят именно так:
+ * класс `PostgresQueryError`, а вид отказа виден только в причине.
+ */
+function findSqlState(err: unknown, depth = 0): string | undefined {
+  if (depth > 5 || !err || typeof err !== 'object') return undefined;
+  const code = (err as { code?: unknown }).code;
+  if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) return code;
+  return findSqlState((err as { cause?: unknown }).cause, depth + 1);
+}
+
+/**
+ * A1 «Старт без БД»: ошибка «отказ БД», после которой имеет смысл подождать и
+ * повторить попытку.
+ *
+ * Ретраятся **только** деградационные классы: `PostgresConnectionError`
+ * (сеть/класс `08`/`57P0x`) и auth-ошибки **сервера** (`28P01`/`28000`/`42501` —
+ * роль/гранты могут появиться после инициализации БД). Конфиг/зависимость/
+ * «схема новее» — fail-closed и падают сразу (`isFailClosedStorageError`),
+ * «схема отстаёт»/прочие SQL-ошибки — тоже без повторов (ожидание их не лечит).
+ */
+function isRetryableStorageError(err: unknown): boolean {
+  const code = storageErrorCodeOf(err);
+  if (code === POSTGRES_CONNECTION_CODE) return true;
+  if (code === POSTGRES_QUERY_CODE) {
+    const sqlState = findSqlState(err);
+    return sqlState !== undefined && RETRYABLE_SQLSTATE.has(sqlState);
+  }
+  // Доменный класс без кода (или ошибка другого слоя) — смотрим на SQLSTATE.
+  const sqlState = findSqlState(err);
+  return sqlState !== undefined && isRetryableSqlState(sqlState);
+}
+
+/** Код ошибки драйвера «сбой соединения с БД» (`PostgresConnectionError`). */
+const POSTGRES_CONNECTION_CODE = 'STORAGE_POSTGRES_CONNECTION';
+
+/** Код ошибки драйвера «прочий сбой SQL» (`PostgresQueryError`; сюда попадают auth-SQLSTATE). */
+const POSTGRES_QUERY_CODE = 'STORAGE_POSTGRES_QUERY';
+
+/** Причина деградации в явном режиме восстановления (`/health`, `storage/status`). */
+export const STORAGE_RECOVERY_REASON = 'recovery-mode';
+
+/** Каталог файлового контекста: явный `fallbackDir` → `{dataDir}/fallback`. */
+function resolveFallbackDir(config: StorageContextConfig): string {
+  return config.fallbackDir && config.fallbackDir !== ''
+    ? config.fallbackDir
+    : join(config.dataDir, 'fallback');
+}
+
+/** Опции политики ожидания БД (`createStorageWithStartupWait`). */
+export interface StorageStartupWaitOptions {
+  /** Backend, который собираем (для отчёта/текста ошибки). */
+  backend: StorageBackendKind;
+  /** Бюджет ожидания, мс (`0` — одна попытка). */
+  budgetMs: number;
+  /** Одна попытка сборки (в проде — `createPostgresStorage`). */
+  create: () => Promise<StorageContext>;
+  /** «Заснуть на N мс» (тесты передают свою функцию — без реального времени). */
+  sleep?: (ms: number) => Promise<void>;
+  /** Куда писать диагностику (по умолчанию — `console`). */
+  log?: (line: string, level: 'error' | 'warn' | 'info') => void;
+}
+
+function defaultStartupLog(line: string, level: 'error' | 'warn' | 'info'): void {
+  if (level === 'error') console.error(line);
+  else if (level === 'warn') console.warn(line);
+  else console.log(line);
+}
+
+/**
+ * A1 «Старт без БД»: политика ожидания БД на старте (`createStorageWithStartupWait`).
+ *
+ * ── Матрица «тип ошибки → поведение» (решение владельца 2026-11-29) ───────────
+ *
+ * | Тип ошибки (класс / код)                                      | Поведение |
+ * |---------------------------------------------------------------|-----------|
+ * | `PostgresConnectionError` (`…CONNECTION`; сеть, `08*`, `57P0x`) | ретрай с backoff до бюджета |
+ * | auth-ошибка сервера (`28P01`/`28000`/`42501` → `…QUERY`)       | ретрай с backoff до бюджета |
+ * | `PostgresStorageConfigError` (`…CONFIG_INVALID`)               | fail-closed, **сразу** |
+ * | `PostgresStorageDependencyError` (`…DEPENDENCY_MISSING`)       | fail-closed, **сразу** |
+ * | `StorageBackendUnavailableError` (`…BACKEND_UNAVAILABLE`)      | fail-closed, **сразу** |
+ * | `PostgresStorageSchemaError` `…SCHEMA_TOO_NEW`                 | fail-closed, **сразу** |
+ * | `PostgresStorageSchemaError` `…SCHEMA_OUTDATED`                | без ретрая, подсказка `synth migrate` |
+ * | прочие (`…QUERY`/`…LOCK_TIMEOUT`)                              | без ретрая |
+ *
+ * **Неявного файлового фоллбека здесь больше нет** (A1): после исчерпания
+ * бюджета сборка бросает `StorageUnavailableError` (`STORAGE_UNAVAILABLE`), и
+ * процесс завершается кодом 69 — его поднимает супервизор (systemd `Restart=on-failure`,
+ * Docker `restart: unless-stopped`, `scripts/dev.sh`). Read-only файловый режим
+ * остался **только** явным (`recovery: true` → `createPostgresRecoveryStorage`).
+ *
+ * Политика чиста от способа подключения — принимает `create`, поэтому проверяется
+ * без реальной БД; сумма пауз считается **по backoff'у**, а не по стенным часам,
+ * — тест с фейковым `sleep` проверяет и число попыток, и сумму задержек без
+ * реального ожидания.
+ */
+export async function createStorageWithStartupWait(
+  opts: StorageStartupWaitOptions,
+): Promise<StorageContext> {
+  const budgetMs = normalizeStartupWaitMs(opts.budgetMs);
+  const sleep = opts.sleep ?? defaultStartupSleep;
+  const log = opts.log ?? defaultStartupLog;
+  const maxAttempts = computeStorageStartupAttempts(budgetMs);
+  let attempt = 0;
+  let waitedMs = 0;
+
+  for (;;) {
+    attempt += 1;
+    try {
+      const context = await opts.create();
+      publishStorageStartupReport({
+        backend: opts.backend,
+        attempts: attempt,
+        waitedMs,
+        budgetMs,
+        ok: true,
+      });
+      if (attempt > 1) {
+        log(
+          `[storage] БД доступна с попытки ${attempt} (ожидание ${formatWaitSeconds(waitedMs)})`,
+          'info',
+        );
+      }
+      return context;
+    } catch (err) {
+      const rawReason = err instanceof Error ? err.message : String(err);
+
+      // Fail-closed: конфиг/зависимость/«схема новее» — ожидание бессмысленно.
+      if (isFailClosedStorageError(err)) {
+        publishStorageStartupReport({
+          backend: opts.backend,
+          attempts: attempt,
+          waitedMs,
+          budgetMs,
+          ok: false,
+        });
+        log(
+          '[storage] ✗ fail-closed: конфигурация/зависимость/схема хранилища неисправна — ' +
+            'старт остановлен (ожидание БД не применяется)',
+          'error',
+        );
+        log(`[storage]   причина: ${rawReason}`, 'error');
+        throw new StorageUnavailableError(
+          `Не удалось собрать PostgreSQL-хранилище (storage.backend='postgres'): ` +
+            `ошибка конфигурации/зависимости/схемы — старт остановлен (fail-closed). ` +
+            `Проверьте способ подключения/креды, установите драйвер (\`pg\`) либо выровняйте ` +
+            `схему БД, затем перезапустите. Причина: ${rawReason}`,
+          { cause: err },
+        );
+      }
+
+      const reason = isSchemaOutdatedError(err)
+        ? `${rawReason} — подсказка: примените миграции схемы (synth migrate) и перезапустите сервис.`
+        : rawReason;
+
+      // Не деградационный класс (схема отстаёт, произвольный SQL-сбой) — ждать нечего.
+      if (!isRetryableStorageError(err)) {
+        publishStorageStartupReport({
+          backend: opts.backend,
+          attempts: attempt,
+          waitedMs,
+          budgetMs,
+          ok: false,
+        });
+        log(`[storage] ✗ сборка PostgreSQL-хранилища не удалась: ${reason}`, 'error');
+        throw new StorageUnavailableError(
+          `Не удалось собрать PostgreSQL-хранилище (storage.backend='postgres'): ${reason}. ` +
+            'Ожидание БД не применяется к этому классу ошибок. ' +
+            'Проверьте БД (synth doctor) и перезапустите сервис.',
+          { cause: err },
+        );
+      }
+
+      if (attempt >= maxAttempts) {
+        publishStorageStartupReport({
+          backend: opts.backend,
+          attempts: attempt,
+          waitedMs,
+          budgetMs,
+          ok: false,
+        });
+        log(
+          `[storage] БД недоступна после ${formatWaitSeconds(waitedMs)} ` +
+            `(${attempt} ${pluralAttempts(attempt)}): ${reason}`,
+          'error',
+        );
+        throw new StorageUnavailableError(
+          `PostgreSQL недоступен (storage.backend='postgres'): старт ждал БД ` +
+            `${formatWaitSeconds(budgetMs)} (${attempt} ${pluralAttempts(attempt)}) и ` +
+            `сдался — процесс завершается с кодом ${STORAGE_UNAVAILABLE_EXIT_CODE}. ` +
+            `Проверьте доступность БД/сеть/креды (synth doctor, docker compose ps, ` +
+            `journalctl --user -u synth -n 50), затем перезапустите. Для аварийной ` +
+            `read-only диагностики: synth serve --recovery. Причина: ${reason}`,
+          { cause: err },
+        );
+      }
+
+      const delay = storageStartupBackoffMs(attempt);
+      log(`[storage] попытка ${attempt}/${maxAttempts} — ${reason}`, 'error');
+      log(`[storage]   повтор через ${delay} мс (бюджет ${formatWaitSeconds(budgetMs)})`, 'warn');
+      await sleep(delay);
+      waitedMs += delay;
+    }
+  }
+}
+
+/** Сборка PostgreSQL-хранилища с ожиданием БД (обёртка политики ретраев). */
+async function createPostgresStorageWithStartupWait(
   config: StorageContextConfig,
 ): Promise<StorageContext> {
-  try {
-    return await createPostgresStorage(config);
-  } catch (err) {
-    const rawReason = err instanceof Error ? err.message : String(err);
+  warnDeprecatedDegradedModeOnce(config.degradedMode);
 
-    // Fail-closed: конфиг/зависимость/схема новее — фоллбек не применяется.
-    if (isFailClosedStorageError(err)) {
-      console.error(
-        '[storage] ✗ fail-closed: конфигурация/зависимость/схема хранилища неисправна — ' +
-          'файловый фоллбек запрещён (storage.degradedMode не применяется)',
-      );
-      console.error(`[storage]   причина: ${rawReason}`);
-      throw new StorageUnavailableError(
-        `Не удалось собрать PostgreSQL-хранилище (storage.backend='postgres'): ` +
-          `ошибка конфигурации/зависимости/схемы — старт остановлен (fail-closed), ` +
-          `файловый фоллбек не применяется независимо от storage.degradedMode. ` +
-          `Проверьте способ подключения/креды, установите драйвер (\`pg\`) либо выровняйте ` +
-          `схему БД, затем перезапустите. Причина: ${rawReason}`,
-        { cause: err },
-      );
-    }
-
-    const mode = config.degradedMode ?? 'fallback-file';
-    const reason = isSchemaOutdatedError(err)
-      ? `${rawReason} — подсказка: примените миграции схемы (synth migrate) и перезапустите сервис.`
-      : rawReason;
-
-    if (mode === 'halt') {
-      throw new StorageUnavailableError(
-        `Не удалось подключиться к PostgreSQL (storage.backend='postgres'), ` +
-          `а storage.degradedMode='halt' запрещает файловый фоллбек — старт остановлен. ` +
-          `Проверьте доступность БД/сеть/креды и схему (synth doctor), затем перезапустите. ` +
-          `Причина: ${reason}`,
-        { cause: err },
-      );
-    }
-
-    const fallbackDir =
-      config.fallbackDir && config.fallbackDir !== ''
-        ? config.fallbackDir
-        : join(config.dataDir, 'fallback');
-
-    // Громкое предупреждение (ADR-098 W5): сервис поднимается в аварийном read-only.
-    console.error('[storage] ⚠️  PostgreSQL недоступен — переход в ДЕГРАДИРОВАННЫЙ режим (fallback-file)');
-    console.error(`[storage]   причина: ${reason}`);
-    console.error(`[storage]   файловый фоллбек: ${fallbackDir}`);
-    console.error('[storage]   режим строгого read-only: мутации отклоняются (503 STORAGE_DEGRADED_READONLY);');
-    console.error('[storage]   доступ — только администраторам; для возврата к БД восстановите соединение и перезапустите сервис.');
-
-    // Файловое хранилище в отдельном каталоге-фоллбеке (не dataDir!) — чтобы не
-    // смешивать с реальными данными (split-brain).
-    const fallback = createFileStorage({ ...config, dataDir: fallbackDir });
-    const since = new Date().toISOString();
-    return {
-      ...fallback,
-      degraded: {
-        active: true,
-        backend: 'postgres',
-        fallbackDir,
-        reason,
-        since,
-        probe: () => probePostgresBackend(config),
-      },
-    };
+  if (config.recovery === true) {
+    return createPostgresRecoveryStorage(config);
   }
+
+  return createStorageWithStartupWait({
+    backend: 'postgres',
+    budgetMs: config.postgres?.startupWaitMs ?? DEFAULT_POSTGRES_STARTUP_WAIT_MS,
+    create: () => createPostgresStorage(config),
+    ...(config.sleep ? { sleep: config.sleep } : {}),
+  });
+}
+
+
+/** Склонение слова «попытка» для текста ошибки/лога. */
+function pluralAttempts(count: number): string {
+  const mod100 = count % 100;
+  const mod10 = count % 10;
+  if (mod100 >= 11 && mod100 <= 14) return 'попыток';
+  if (mod10 === 1) return 'попытка';
+  if (mod10 >= 2 && mod10 <= 4) return 'попытки';
+  return 'попыток';
+}
+
+/**
+ * A1 «Старт без БД»: **явный** режим восстановления (`--recovery` /
+ * `SYNTH_STORAGE_RECOVERY=1`). Файловый контекст в `fallbackDir` (отдельный
+ * каталог — не `dataDir`, чтобы не смешивать с реальными данными), состояние
+ * помечено деградированным с `recovery: true`:
+ * - `createStorageDegradedGuard` блокирует мутации (`503 STORAGE_DEGRADED_READONLY`)
+ *   и не-администраторов (`503 STORAGE_DEGRADED`) — семантика ADR-098 сохранена;
+ * - `/health` отдаёт `storage: {degraded:true, recovery:true, backend:'file-fallback', …}`;
+ * - `GET /api/v2/storage/status` пробует исходный PG-конфиг (`probe`) и
+ *   подсказывает «поднимите БД и выйдите из recovery».
+ *
+ * Автоматически этот режим не выбирается никогда: только явный флаг/env.
+ */
+function createPostgresRecoveryStorage(config: StorageContextConfig): StorageContext {
+  const fallbackDir = resolveFallbackDir(config);
+  const budgetMs = normalizeStartupWaitMs(config.postgres?.startupWaitMs);
+  publishStorageStartupReport({
+    backend: 'postgres',
+    attempts: 0,
+    waitedMs: 0,
+    budgetMs,
+    ok: false,
+    recovery: true,
+  });
+
+  console.error('[storage] ══════════════════════════════════════════════════════════════════');
+  console.error('[storage] ⚠️  РЕЖИМ ВОССТАНОВЛЕНИЯ (read-only) — БД не используется');
+  console.error(`[storage]   файловый каталог: ${fallbackDir}`);
+  console.error('[storage]   мутации отклоняются (503 STORAGE_DEGRADED_READONLY), доступ — администраторам');
+  console.error('[storage]   проверка БД: GET /api/v2/storage/status');
+  console.error('[storage]   выход: поднимите БД (synth doctor) и перезапустите без --recovery');
+  console.error('[storage] ══════════════════════════════════════════════════════════════════');
+
+  // Файловое хранилище в отдельном каталоге (не dataDir!) — чтобы не смешивать
+  // с реальными данными (split-brain).
+  const fallback = createFileStorage({ ...config, dataDir: fallbackDir });
+  return {
+    ...fallback,
+    degraded: {
+      active: true,
+      recovery: true,
+      backend: 'postgres',
+      fallbackDir,
+      reason: STORAGE_RECOVERY_REASON,
+      since: new Date().toISOString(),
+      probe: () => probePostgresBackend(config),
+    },
+  };
 }
 
 /** ADR-098 (W5): пробное подключение к исходному postgres-backend'у (диагностика). */
@@ -1186,11 +1595,14 @@ async function probePostgresBackend(config: StorageContextConfig): Promise<Stora
  * существующие синхронные фабрики, `postgres` — динамическая загрузка драйвера.
  * Именно эту функцию должен вызывать домен (composition root).
  *
- * ADR-098 (W5): при недоступности `postgres` применяется `storage.degradedMode`
- * (`fallback-file` → файловый фоллбек в `fallbackDir`, `halt` → ошибка старта).
- * Диагностический режим `postgresSchemaMode: 'skip'` (doctor/CLI-миграции) политику
- * деградации не применяет — ошибка подключения пробрасывается наверх, а
- * runtime-состояние деградации не трогается.
+ * A1 «Старт без БД» (решение владельца 2026-11-29): при недоступности `postgres`
+ * сборка **ждёт** БД (`postgres.startupWaitMs`, backoff 500→8000 мс) и затем
+ * бросает `StorageUnavailableError` (exit 69). Неявного файлового фоллбека здесь
+ * больше нет; `storage.degradedMode` игнорируется (однократный warn).
+ * Read-only файловый контекст — только явный `recovery: true`.
+ * Диагностический режим `postgresSchemaMode: 'skip'` (doctor/CLI-миграции) ожидание
+ * не применяет — ошибка подключения пробрасывается наверх, а runtime-состояние
+ * деградации не трогается.
  *
  * При сборке **основного** контекста публикует состояние деградации в ось
  * доступности тулов (`setStorageDegradedState`).
@@ -1205,6 +1617,13 @@ export async function createStorageContextAsync(
     const runtime = readTlsRuntimeSettings(config.dataDir);
     if (runtime) config = { ...config, tlsRuntime: runtime };
   }
+  if (config.recovery === true && kind !== 'postgres') {
+    // Восстанавливать файловый/memory backend нечего: режим относится к БД.
+    console.warn(
+      `[storage] --recovery/SYNTH_STORAGE_RECOVERY указаны, а storage.backend='${kind}' — ` +
+        'режим восстановления неприменим и игнорируется',
+    );
+  }
   if (kind === 'postgres' && config.postgresSchemaMode === 'skip') {
     // Диагностика (`synth doctor`, управление миграциями): ошибку не маскируем.
     return createPostgresStorage(config);
@@ -1213,13 +1632,18 @@ export async function createStorageContextAsync(
   const context = await createStorageContextWithDegradation(kind, config);
   setStorageDegradedState(
     context.degraded
-      ? { degraded: true, fallbackDir: context.degraded.fallbackDir, reason: context.degraded.reason }
+      ? {
+          degraded: true,
+          fallbackDir: context.degraded.fallbackDir,
+          reason: context.degraded.reason,
+          ...(context.degraded.recovery ? { recovery: true } : {}),
+        }
       : null,
   );
   return context;
 }
 
-/** Сборка контекста по backend'у с применением политики деградации (postgres). */
+/** Сборка контекста по backend'у (postgres — ожидание БД/recovery, A1). */
 async function createStorageContextWithDegradation(
   kind: StorageBackendKind,
   config: StorageContextConfig,
@@ -1230,7 +1654,7 @@ async function createStorageContextWithDegradation(
     case 'file':
       return createFileStorage(config);
     case 'postgres':
-      return createPostgresStorageWithFallback(config);
+      return createPostgresStorageWithStartupWait(config);
     default:
       // Fail-closed: невалидный `storage.backend` не уводится на файловый backend.
       throw new StorageUnavailableError(
@@ -1258,6 +1682,21 @@ export interface BuildStorageContextOptions {
   /** ADR-097: режим работы со схемой БД при сборке (`postgres`). */
   postgresSchemaMode?: PostgresSchemaMode;
   /**
+   * A1: бюджет ожидания БД на старте, мс — переопределяет
+   * `storage.postgres.startupWaitMs`. `0` — не ждать (один попытка).
+   *
+   * Нужен обслуживающим командам (`synth storage migrate`, диагностика): им
+   * важен быстрый отказ, а не ретраи — 60-секундное ожидание там бессмысленно и
+   * ломает интерактивный сценарий.
+   */
+  postgresStartupWaitMs?: number;
+  /**
+   * A1 «Старт без БД»: явный режим восстановления (read-only файловый контекст).
+   * Не задан — резолвится из env `SYNTH_STORAGE_RECOVERY`
+   * (`resolveStorageRecovery`).
+   */
+  recovery?: boolean;
+  /**
    * ADR-090: путь к lock-файлу плагинов (`plugins.lock.json`). Задаёт
    * composition root — при home-модели это `<home>/plugin/plugins.lock.json`
    * (иначе порт смотрел бы в `{dataDir}/plugin/…`, и CLI с `--home` разошёлся
@@ -1268,20 +1707,26 @@ export interface BuildStorageContextOptions {
 
 /**
  * ADR-096: собрать слой хранения из конфига инстанса — resolved backend +
- * параметры PG + пароль (env/файл) + задел деградации. Общий хелпер для мест без
- * `StandaloneConfig` (CLI-команды, `chat.ts`, maintenance), чтобы не дублировать
- * резолвинг. Домен должен предпочитать этот хелпер / `createStorageContextAsync`.
+ * параметры PG + пароль (env/файл) + режим восстановления (A1). Общий хелпер для
+ * мест без `StandaloneConfig` (CLI-команды, `chat.ts`, maintenance), чтобы не
+ * дублировать резолвинг. Домен должен предпочитать этот хелпер / `createStorageContextAsync`.
  */
 export async function buildStorageContext(
   opts: BuildStorageContextOptions,
 ): Promise<StorageContext> {
   const env = opts.env ?? process.env;
   const kind = resolveStorageBackend(opts.config, env);
+  const postgres = resolvePostgresConfig(opts.config, env);
+  // A1: обслуживающие команды задают свой бюджет (`0` — не ждать).
+  const postgresResolved =
+    opts.postgresStartupWaitMs === undefined
+      ? postgres
+      : { ...postgres, startupWaitMs: opts.postgresStartupWaitMs };
   const storage = await createStorageContextAsync(kind, {
     dataDir: opts.dataDir,
     secretKey: opts.secretKey ?? resolveSecretKey(opts.config, env),
     env,
-    postgres: resolvePostgresConfig(opts.config, env),
+    postgres: postgresResolved,
     postgresPassword: resolvePostgresPassword({ dataDir: opts.dataDir }, env),
     // ADR-099: единый источник доверия TLS (CA/mTLS) для `sslmode=verify-full`.
     ...(opts.config.security?.tls ? { security: { tls: opts.config.security.tls } } : {}),
@@ -1291,7 +1736,14 @@ export async function buildStorageContext(
       return runtime ? { tlsRuntime: runtime } : {};
     })(),
     ...(opts.postgresSchemaMode ? { postgresSchemaMode: opts.postgresSchemaMode } : {}),
-    degradedMode: resolveDegradedMode(opts.config),
+    // A1 «Старт без БД»: явный recovery (флаг/аргумент) > env `SYNTH_STORAGE_RECOVERY`.
+    ...((opts.recovery ?? resolveStorageRecovery(env)) ? { recovery: true } : {}),
+    // Устаревший ключ: передаём только если он **явно** задан — внутри сборки он
+    // больше не влияет на поведение, но даёт однократное предупреждение.
+    ...(() => {
+      const mode = resolveDeprecatedDegradedMode(opts.config, env);
+      return mode ? { degradedMode: mode } : {};
+    })(),
     fallbackDir: resolveStorageFallbackDir(opts.config, env, opts.home ?? null),
     dedupStore: opts.dedupStore,
     scheduleCrossProcess: opts.scheduleCrossProcess,

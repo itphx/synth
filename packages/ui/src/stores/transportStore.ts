@@ -1,5 +1,11 @@
 import { create } from 'zustand'
-import { TransportClient, type WSEvent, type TransportKind } from '@/lib/api/transport'
+import {
+  TransportClient,
+  MESSAGE_MODEL_UNSUPPORTED_CLOSE_CODE,
+  type WSEvent,
+  type TransportKind,
+  type TransportDisconnectReason,
+} from '@/lib/api/transport'
 import { useChatStore, withServerTime } from './chatStore'
 import { useSessionsStore, mergeSession } from './sessionsStore'
 import { useUserSettingsStore } from './userSettingsStore'
@@ -62,6 +68,10 @@ import type { Part, PromptAcceptedResponse } from '@itphx/synth-shared/types'
 import { MESSAGE_MODEL_VERSION, supportsMessageModel } from '@itphx/synth-shared/types'
 import { synthApi } from '@/lib/api/synthApi'
 import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
+// A3: инстансное событие `storage.state` — обрыв/восстановление связи с БД.
+// Модуль-держатель без импортов (как `lib/api/unauthorized.ts`), чтобы не
+// замыкать цикл `transportStore → storageHealthStore → transportStore`.
+import { reportStorageStateEvent } from '@/lib/api/storageSignal'
 import type { SessionData } from '@/lib/api/synthApi'
 // Контекст терминала в теле промпта (PROP-132, Ф4б) — отдельное сообщение-контекст.
 import type { TerminalPromptContext } from '@/lib/api/sessions'
@@ -73,6 +83,7 @@ import { claimActionToast } from './notificationStore'
 // сессии запись больше не нужна.
 import { forgetChatScroll } from '@/lib/chatScrollMemory'
 import { i18nText } from '@/lib/i18n/text'
+import { expireSession } from '@/lib/api/sessionPulse'
 import type { QuestionItem, QuestionRecord, SteerMode } from '@itphx/synth-shared/types'
 
 type EventDispatcher = (event: WSEvent) => void
@@ -2333,7 +2344,11 @@ interface TransportState {
   openSessions: Set<string>
 
   connect: (mode: TransportMode, override?: 'ws' | 'sse') => void
-  disconnect: () => void
+  /**
+   * Штатная остановка транспорта. `reason: 'auth'` — истёкшая сессия: флаг
+   * `intentionalClose` у клиента выставлен (реконнекта не будет).
+   */
+  disconnect: (reason?: TransportDisconnectReason) => void
   /**
    * Принудительный перезапуск транспорта в обход guard'а идемпотентности
    * (`connect()` пропускает повтор к тому же транспорту). Нужен, когда
@@ -4691,6 +4706,26 @@ export function createDispatcher(): EventDispatcher {
         })
         break
       }
+
+      // A3: состояние хранилища изменилось (инстансное событие A2).
+      // Payload — `{state, reason?, since?, lastOkAt?, recovery?}`; UI нужен
+      // мгновенный переход (обрыв БД виден сразу, а не через тик опроса).
+      // Обработчик — в `stores/storageHealthStore.ts`, регистрируется он сам.
+      case 'storage.state': {
+        reportStorageStateEvent({
+          state: typeof payload.state === 'string' ? payload.state : undefined,
+          reason: typeof payload.reason === 'string' ? payload.reason : undefined,
+          since: typeof payload.since === 'string' ? payload.since : undefined,
+          lastOkAt:
+            typeof payload.lastOkAt === 'string'
+              ? payload.lastOkAt
+              : typeof payload.last_ok_at === 'string'
+                ? payload.last_ok_at
+                : undefined,
+          recovery: payload.recovery === true,
+        })
+        break
+      }
     }
     } catch (e) {
       console.error('[TransportStore] Dispatcher error:', e, event)
@@ -4862,7 +4897,7 @@ export const useTransportStore = create<TransportState>()((set, get) => ({
         markOnline()
         noteConnected()
       },
-      onDisconnect: (reason) => {
+      onDisconnect: (reason, closeCode) => {
         if (transport !== client) return
         // Обрыв/ручное закрытие: клиент больше не считается «активным» —
         // иначе форс-реконнект (ConnectionStatus) и auto-fallback WS→SSE
@@ -4880,8 +4915,25 @@ export const useTransportStore = create<TransportState>()((set, get) => ({
           setPhaseIfChanged('connecting')
           return
         }
+        if (reason === 'auth') {
+          // Канал закрыт сервером: `4401` — истёкшая сессия, `1008` —
+          // несовместимый клиент. Реконнект и фоллбэк WS→SSE по этим причинам
+          // **не** делаем: они не лечатся переподключением (сессию обновляет
+          // только вход, версию — перезагрузка).
+          if (closeCode === MESSAGE_MODEL_UNSUPPORTED_CLOSE_CODE) {
+            // Не истёкшая сессия: разлогинивать нельзя. Но и «online» показывать
+            // нечего — честная фаза потери связи, баннер даёт «Повторить».
+            setPhaseIfChanged('reconnecting')
+            return
+          }
+          // Идемпотентно: параллельные 401/закрытия дают один разлогин и одно
+          // уведомление (`authPhase` уже `guest` при повторном входе сюда),
+          // а транспорт останавливается через `disconnect('auth')`.
+          expireSession()
+          return
+        }
         if (reason !== 'restart') {
-          // network | heartbeat | auth и прочие обрывы — восстанавливаемся.
+          // network | heartbeat и прочие обрывы — восстанавливаемся.
           setPhaseIfChanged('reconnecting')
         }
 
@@ -4954,8 +5006,8 @@ export const useTransportStore = create<TransportState>()((set, get) => ({
       })
   },
 
-  disconnect: () => {
-    transport?.disconnect('manual')
+  disconnect: (reason: TransportDisconnectReason = 'manual') => {
+    transport?.disconnect(reason)
     transport = null
     transportReady = false
     activeKind = null

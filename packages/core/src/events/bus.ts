@@ -91,6 +91,20 @@ export const MESSAGE_MODEL_UNSUPPORTED_CLOSE_CODE = 1008;
 export const MESSAGE_MODEL_UNSUPPORTED_REASON = 'messageModel=2 required';
 
 /**
+ * B1: код закрытия WS, когда срок cookie-сессии истёк (`auth.sessionMaxAgeMinutes`).
+ *
+ * Долгоживущие каналы (WS/SSE) переаутентифицируются на каждом такте: сервер
+ * перепроверяет возраст сессии (`now - iat`) против **текущего** TTL и закрывает
+ * канал — клиент уходит на перелогин (UI ждёт именно `4401`, B2).
+ * Код специфичен для приложения (4000…4999), `1008` при этом остаётся
+ * несовместимостью модели сообщений.
+ */
+export const SESSION_EXPIRED_CLOSE_CODE = 4401;
+
+/** B1: причина закрытия WS при истёкшей cookie-сессии. */
+export const SESSION_EXPIRED_CLOSE_REASON = 'session expired';
+
+/**
  * ADR-118 §8: разобрать заявленную клиентом модель сообщений.
  * Нечисловое/пустое значение → `null` (считается отсутствующим).
  */

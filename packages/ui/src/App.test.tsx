@@ -49,6 +49,9 @@ vi.mock('./components/layout/BackendConnection', () => ({ BackendConnection: () 
 vi.mock('./components/layout/ConnectionStatus', () => ({ ConnectionStatus: () => null }))
 vi.mock('./components/layout/PwaUpdatePrompt', () => ({ PwaUpdatePrompt: () => null }))
 vi.mock('./components/layout/HybridOfflineBanner', () => ({ HybridOfflineBanner: () => null }))
+// A3: баннеры состояния хранилища читают i18n-контекст (как и `HybridOfflineBanner`
+// выше) — в этом тесте провайдера нет, поэтому зона подменяется заглушкой.
+vi.mock('./components/storage/StorageBanners', () => ({ StorageBanners: () => null }))
 vi.mock('./components/panels/LeftPanel', () => ({ LeftPanel: () => null }))
 vi.mock('./components/panels/RightPanel', () => ({ RightPanel: () => null }))
 vi.mock('./components/panels/ProjectsTabToolbar', () => ({ ProjectsTabToolbar: () => null }))

@@ -1,6 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { api } from './client'
 
+vi.mock('@/hooks/useNotification', () => ({ notifyMessage: vi.fn() }))
+
+import { notifyMessage } from '@/hooks/useNotification'
+import { __resetSessionPulseForTests } from './sessionPulse'
+import { useAuthStore } from '@/stores/authStore'
+
 /**
  * `lib/api/client.ts` — отдельный HTTP-клиент аутентификации (`/auth`, ADR-043).
  * У него свой `fetchJSON` с иным приоритетом полей ошибки (`error.message` → `detail`),
@@ -191,5 +197,73 @@ describe('client.api — разбор ошибок (приоритет error.mes
     fetchMock.mockResolvedValue(jsonResponse({}, 503))
 
     await expect(api.getStatus()).rejects.toThrow('HTTP 503')
+  })
+})
+
+/**
+ * B2: второй HTTP-фуннель (`/auth/*`) обязан реагировать на `401` так же, как
+ * `lib/api/base.ts`, но с своими исключениями — форма входа и пробер `status`.
+ */
+describe('client.fetchJSON — 401 в /auth/* (B2)', () => {
+  const realSessionExpired = useAuthStore.getState().sessionExpired
+  let sessionExpiredSpy: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    __resetSessionPulseForTests()
+    sessionExpiredSpy = vi.fn(realSessionExpired)
+    useAuthStore.setState({
+      user: { id: 'u1', username: 'dev', email: null, roles: ['USER'] },
+      isAuthenticated: true,
+      authPhase: 'authenticated',
+      sessionExpired: sessionExpiredSpy as typeof realSessionExpired,
+    })
+  })
+
+  afterEach(() => {
+    useAuthStore.setState({ sessionExpired: realSessionExpired, authPhase: 'checking' })
+    __resetSessionPulseForTests()
+  })
+
+  it('401 от GET /auth/profile → разлогин (гость) и уведомление', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ error: { message: 'Unauthorized' } }, 401))
+
+    await expect(api.getProfile()).rejects.toMatchObject({ status: 401 })
+
+    expect(sessionExpiredSpy).toHaveBeenCalledTimes(1)
+    expect(useAuthStore.getState().authPhase).toBe('guest')
+    expect(notifyMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('401 от POST /auth/spa-login — ошибка формы, а не истёкшая сессия', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ error: { message: 'Invalid key' } }, 401))
+
+    await expect(api.spaLogin({ api_key: 'bad' })).rejects.toMatchObject({
+      status: 401,
+      message: 'Invalid key',
+    })
+
+    expect(sessionExpiredSpy).not.toHaveBeenCalled()
+    expect(useAuthStore.getState().authPhase).toBe('authenticated')
+  })
+
+  it('401 от POST /auth/login — тоже ошибка формы', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ error: { message: 'Invalid credentials' } }, 401))
+
+    await expect(api.loginWithPassword(undefined, 'u', 'bad')).rejects.toMatchObject({ status: 401 })
+
+    expect(sessionExpiredSpy).not.toHaveBeenCalled()
+  })
+
+  it('401 от GET /auth/status (пробер сессии) — не разлогинивает', async () => {
+    // Истечение пробер сообщает полем `authenticated: false` при HTTP 200;
+    // 401 здесь означал бы поломку сервера, а не «нашу» сессию (разлогин на нём
+    // заставлял бы `reauthenticate()` показать «Сервер недоступен»).
+    fetchMock.mockResolvedValue(jsonResponse({ error: { message: 'nope' } }, 401))
+
+    await expect(api.getStatus()).rejects.toMatchObject({ status: 401 })
+
+    expect(sessionExpiredSpy).not.toHaveBeenCalled()
+    expect(useAuthStore.getState().authPhase).toBe('authenticated')
   })
 })
