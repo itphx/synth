@@ -324,9 +324,10 @@ export interface StorageContext {
   degraded?: StorageDegradedInfo;
   /**
    * ADR-097: освобождение ресурсов backend'а (пул соединений и т.п.).
-   * Опционально: `file`/`memory` его не задают (ресурсов процесса нет), драйвер
-   * БД удерживает соединение в контексте и закрывает его здесь. Домен зовёт
-   * `close()` на graceful shutdown (`synth serve`).
+   * Опционально: `memory` его не задаёт (ресурсов процесса нет), драйвер БД
+   * удерживает соединение в контексте и закрывает его здесь; файловый backend
+   * задаёт `close` ради сброса производного файла-кэша меты сессий (в памяти
+   * ресурсов нет). Домен зовёт `close()` на graceful shutdown (`synth serve`).
    */
   close?(): Promise<void>;
   /**
@@ -704,6 +705,16 @@ export function createFileStorage(config: StorageContextConfig): StorageContext 
   });
   return {
     kind: 'file',
+    /**
+     * Освобождение ресурсов файлового backend'а — это сброс производного
+     * файла-кэша меты сессий (`{dataDir}/cache/session-meta.json`): в памяти
+     * ресурсов нет, но отложенную (дебаунс) запись на graceful shutdown надо
+     * дописать, иначе последние изменения кэша уходят с процессом. Ошибки
+     * записи глотаются внутри `flushMetaCache` (кэш производный).
+     */
+    close: async () => {
+      await sessions.flushMetaCache();
+    },
     sessions,
     projects: new ProjectStore({ dataDir }),
     profiles: new FileProfileStore({ dataDir }),

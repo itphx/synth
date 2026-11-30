@@ -1,7 +1,6 @@
 import { useState, useCallback, useRef, useMemo, useEffect } from 'react'
 import { useUIStore, OTHER_PROJECTS_COLLAPSE_KEY } from '@/stores/useUIStore'
 import { useProjectsStore } from '@/stores/projectsStore'
-import { useSessionsStore } from '@/stores/sessionsStore'
 import { useActiveProject } from '@/hooks/useActiveProject'
 import { useGitStatusPolling } from '@/hooks/useGitStatusPolling'
 import { useGitStore, type GitRepoView } from '@/stores/gitStore'
@@ -30,6 +29,7 @@ import type { CommitInfo, SSHKeyMeta } from '@itphx/synth-shared'
 import { CurrentProjectHeader, ScopeHint, OtherProjectsGroup } from './scope-parts'
 import { useAutoScroll } from './useAutoScroll'
 import { MAX_VISIBLE_COMMITS } from './constants'
+import { useEnsureTreeLists } from '@/hooks/useEnsureTreeLists'
 
 // ---- Git tab ----
 
@@ -106,7 +106,6 @@ export function GitTab() {
   const onlyActiveProject = useUIStore((s) => s.onlyActiveProject)
   const collapsedProjects = useUIStore((s) => s.collapsedProjects)
   const toggleProjectCollapse = useUIStore((s) => s.toggleProjectCollapse)
-  const loadSessions = useSessionsStore((s) => s.loadSessions)
   const { projectId: activeProjectId, source: activeProjectSource } = useActiveProject()
   const [commitShowMore, setCommitShowMore] = useState<Record<string, boolean>>({})
   const [addRepoProjectId, setAddRepoProjectId] = useState<string | null>(null)
@@ -148,7 +147,10 @@ export function GitTab() {
   const cloneAbortRef = useRef<AbortController | null>(null)
   const clonePathInputRef = useRef<HTMLInputElement | null>(null)
 
-  useEffect(() => { loadProjects(); loadSessions() }, [loadProjects, loadSessions])
+  // Списки дерева берём из стора; запрос — только если стор пуст (см.
+  // `useEnsureTreeLists`). Раньше каждая вкладка тянула свою пару запросов на
+  // каждое переключение левой панели.
+  useEnsureTreeLists()
 
   useEffect(() => {
     let cancelled = false

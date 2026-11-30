@@ -186,6 +186,23 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Fixed
 
+- **Standalone on file storage: the project tree no longer hangs (session lists stop parsing history).**
+  `FileStore.listLight`/`loadMeta`/`loadLight`/`loadExtras` read and parsed the full history of **every**
+  session on each metadata read — on a real instance copy (173 sessions, 412 MB of documents, history-free
+  metadata 787 KB) any list cost 4–4.5 s, the `projects`+`sessions` pair 7.7 s each (scans serialize), with
+  the 15 s client GET deadline and no server-side cancellation. Added: a session metadata cache in
+  `FileStore` (freshness key `mtimeNs`+`size`+inode, LRU budget `StorageConfig.metaCacheBytes` = 64 MB,
+  write-through at the single write seam `_writeSession`; `list()` with history untouched, `listLight` with
+  `filter.search` delegates to it), a persistent cache file `{dataDir}/cache/session-meta.json` (~1 s
+  debounce, `flush` on graceful shutdown — removes the cold start; the cache is derived, deleting it is
+  safe) and single-flight + 1 s TTL for `SessionManager` list calls (parallel `projects`+`sessions` = one
+  scan). In the UI the tree lists load once per empty store (`useEnsureTreeLists` — previously every left
+  panel tab issued a request pair on mount), and event-driven refreshes (`project.updated`/`session.moved`)
+  are coalesced with a 200 ms debounce (`scheduleTreeRefresh`). Measurements on the same copy: `sessions`
+  4.05 s → **13–21 ms**, `projects` 4.53 s → **13–20 ms**, parallel pair 7.7 s → **18/20 ms**,
+  `processes?sessionId&include=blocking` 0.68 s → **6 ms**, the **first** request after a restart 4.0–6.1 s →
+  **21–26 ms**. ADR-148: Boundaries rewritten, §“File backend: metadata cache” added.
+
 - **An update started from the UI no longer breaks when navigating to another settings section
   (ADR-133).** Installation state lived in the card's `useState`, and its cleanup called `abort()` on
   the SSE stream; the server killed the child `npm` on connection abort (`child.kill('SIGTERM')`) —

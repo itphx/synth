@@ -1989,6 +1989,43 @@ function scheduleGitRefresh(projectId: string) {
   }, GIT_REFRESH_DEBOUNCE_MS))
 }
 
+/**
+ * Окно коалесинга перечитывания дерева проектов/сессий (список + список).
+ *
+ * События дерева приходят **сериями**: каскадная архивация проекта — десятки
+ * `project.updated` подряд (per-session события при каскаде не шлются,
+ * PROP-154), массовый перенос — пачка `session.moved`, `kind:'access'` — по
+ * каждому изменению состава доступа. Каждое такое событие требует пары
+ * `GET /projects` + `GET /sessions`, то есть N пар подряд.
+ */
+export const TREE_REFRESH_DEBOUNCE_MS = 200
+let treeRefreshTimer: ReturnType<typeof setTimeout> | null = null
+
+/**
+ * Перечитывание дерева (списки проектов и сессий) — **одна** пара запросов на
+ * серию событий.
+ *
+ * Семантика окна, а не «отложенного хвоста»: событие в окне только складывается
+ * в уже запланированное перечитывание и **не** сдвигает таймер, иначе поток
+ * событий чаще окна (`kind:'access'` по кругу участников) откладывал бы запрос
+ * бесконечно. Ошибки глотаем — ровно так же, как делали вызовы на местах: стор
+ * сам пишет `error` и оставляет список прежним.
+ */
+export function scheduleTreeRefresh(): void {
+  if (treeRefreshTimer !== null) return
+  treeRefreshTimer = setTimeout(() => {
+    treeRefreshTimer = null
+    void useProjectsStore.getState().loadProjects().catch(() => {})
+    void useSessionsStore.getState().loadSessions().catch(() => {})
+  }, TREE_REFRESH_DEBOUNCE_MS)
+}
+
+/** Сброс незавершённого окна коалесинга (тесты: fake timers и утечка между ними). */
+export function __resetTreeRefreshForTests(): void {
+  if (treeRefreshTimer !== null) clearTimeout(treeRefreshTimer)
+  treeRefreshTimer = null
+}
+
 /** ADR-070 §2.6: usage live-события (camelCase из ядра) → snake_case стора. */
 function mapUsage(raw: unknown): {
   input_tokens: number
@@ -4066,7 +4103,10 @@ export function createDispatcher(): EventDispatcher {
           ),
         }))
         refreshSessionFromApi(sid)
-        useProjectsStore.getState().loadProjects().catch(() => {})
+        // Список проектов мог измениться (сессия приехала из проекта, которого
+        // нет в сторе), а состав списка сессий — тем более: перечитываем оба
+        // склеенно, одной парой запросов (см. `scheduleTreeRefresh`).
+        scheduleTreeRefresh()
         if (projectId) void useFilesStore.getState().refreshProject(projectId)
         break
       }
@@ -4244,8 +4284,9 @@ export function createDispatcher(): EventDispatcher {
         if (kind === 'access') {
           // ADR-140 Ф2: состав доступа изменился — списки проектов и сессий
           // зависят от него (сессии проекта появляются/исчезают), перечитываем.
-          void useProjectsStore.getState().loadProjects()
-          void useSessionsStore.getState().loadSessions()
+          // Серия таких событий (по участнику/проекту) даёт **одну** пару
+          // запросов — окно `TREE_REFRESH_DEBOUNCE_MS`.
+          scheduleTreeRefresh()
         }
         if (kind === 'archive' || kind === 'unarchive') {
           // PROP-154: архив проекта каскадно меняет `archived_at` у всех его
@@ -4255,8 +4296,9 @@ export function createDispatcher(): EventDispatcher {
           // перечитывания дерево показывало бы живой проект с «замороженными»
           // строками (или наоборот). Неизвестные `kind` по-прежнему ничего не
           // трогают — добавление новых видов события списки не ломает.
-          void useProjectsStore.getState().loadProjects()
-          void useSessionsStore.getState().loadSessions()
+          // Каскад даёт серию событий (проект + его сессии) — перечитываем
+          // одним окном `TREE_REFRESH_DEBOUNCE_MS`, а не N парами запросов.
+          scheduleTreeRefresh()
         }
         break
       }

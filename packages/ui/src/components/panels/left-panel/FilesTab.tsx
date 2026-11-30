@@ -1,7 +1,6 @@
 import React, { useState, useCallback, useRef, useMemo, useEffect } from 'react'
 import { useUIStore, OTHER_PROJECTS_COLLAPSE_KEY } from '@/stores/useUIStore'
 import { useProjectsStore } from '@/stores/projectsStore'
-import { useSessionsStore } from '@/stores/sessionsStore'
 import { useActiveProject } from '@/hooks/useActiveProject'
 import { useFilesStore } from '@/stores/filesStore'
 import { useGitStore } from '@/stores/gitStore'
@@ -25,6 +24,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { CurrentProjectHeader, ScopeHint, OtherProjectsGroup } from './scope-parts'
 import { useAutoScroll } from './useAutoScroll'
+import { useEnsureTreeLists } from '@/hooks/useEnsureTreeLists'
 import type { ConfirmAction } from './types'
 
 // ---- Files tab ----
@@ -39,7 +39,6 @@ export function FilesTab() {
   const { t } = useI18n()
   const { notify } = useNotification()
   const projects = useProjectsStore(s => s.projects)
-  const loadProjects = useProjectsStore(s => s.loadProjects)
   const { isTouch } = useDevice()
   const treesByProject = useFilesStore(s => s.treesByProject)
   const loadFileTree = useFilesStore(s => s.loadFileTree)
@@ -59,7 +58,6 @@ export function FilesTab() {
   const onlyActiveProject = useUIStore((s) => s.onlyActiveProject)
   const collapsedProjects = useUIStore((s) => s.collapsedProjects)
   const toggleProjectCollapse = useUIStore((s) => s.toggleProjectCollapse)
-  const loadSessions = useSessionsStore((s) => s.loadSessions)
   const { projectId: activeProjectId, source: activeProjectSource } = useActiveProject()
   const statusByProject = useGitStore((s) => s.statusByProject)
   const loadGitStatus = useGitStore((s) => s.loadStatus)
@@ -88,7 +86,10 @@ export function FilesTab() {
   const pendingDeleteRef = useRef<Set<string>>(new Set())
   const [dragState, setDragState] = useState<{ projectId: string; path: string } | null>(null)
 
-  useEffect(() => { loadProjects(); loadSessions() }, [loadProjects, loadSessions])
+  // Списки дерева берём из стора; запрос — только если стор пуст (см.
+  // `useEnsureTreeLists`). Раньше каждая вкладка тянула свою пару запросов на
+  // каждое переключение левой панели.
+  useEnsureTreeLists()
 
   const workspacedProjects = useMemo(() => projects.filter((p) => p.workspace), [projects])
 

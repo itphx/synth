@@ -217,8 +217,49 @@ function filterByUserScope(
   );
 }
 
+/**
+ * Время жизни снимка лёгкого списка (`SessionManager._listLight`), мс.
+ *
+ * Снимок — single-flight+TTL: один экран/ход делает несколько листинговых
+ * вызовов подряд (сводка, «Стоп», recovery), и каждый ранее читал мету с диска
+ * заново. 1 с — верхняя граница устаревания; точную инвалидацию дают мутации
+ * менеджера.
+ */
+const LIGHT_SNAPSHOT_TTL_MS = 1000;
+
+/** Фильтр листинговых вызовов менеджера (метаданные, без `search`/`parentId`). */
+export interface SessionListFilter {
+  projectId?: string;
+  userId?: string;
+  projectIds?: string[];
+  ownerIds?: string[];
+}
+
+/**
+ * Стабильный ключ снимка лёгкого списка.
+ *
+ * `includeArchived` в ключ **не** входит: архивные сессии фильтруются уже
+ * после снимка (`listSessions`), иначе одна и та же выборка читалась бы дважды.
+ * Порядок `projectIds`/`ownerIds` не важен — id-списки сортируются.
+ */
+function lightSnapshotKey(filter?: SessionListFilter): string {
+  return JSON.stringify([
+    filter?.projectId ?? null,
+    filter?.userId ?? null,
+    filter?.projectIds ? [...filter.projectIds].sort() : null,
+    filter?.ownerIds ? [...filter.ownerIds].sort() : null,
+  ]);
+}
+
 export class SessionManager {
   private _locks = new Map<string, Promise<void>>();
+  /**
+   * Снимок лёгкого списка (`store.listLight`) — single-flight + короткий TTL
+   * (ADR-148/ADR-096: списки читают мету и дёшевы, но один экран делает
+   * несколько листинговых вызовов подряд). Ключ — `filter` (без
+   * `includeArchived`: архив фильтруется после снимка), `null` — снимка нет.
+   */
+  private _lightSnapshot: { key: string; at: number; promise: Promise<Session[]> } | null = null;
   /** Идентификатор процесса-владельца маркеров хода/блокировки. */
   readonly instanceId: string;
 
@@ -235,6 +276,79 @@ export class SessionManager {
 
   private _setLock(sessionId: string, promise: Promise<void>): void {
     this._locks.set(sessionId, promise);
+  }
+
+  /**
+   * Сброс снимка лёгкого списка. Вызывается из **каждого** шва записи сессии
+   * (см. помощники `_store*` ниже), поэтому в обычной работе снаружи его
+   * дёргать не нужно: потребители (`sessions/todo`, `security/secret-*` и др.)
+   * получают сам `SessionManager`, а не порт, и пишут через его швы.
+   *
+   * Публичный — как страховка на будущее: если появится писатель, который
+   * правит порт сессий в обход менеджера, он обязан позвать этот метод, иначе
+   * список будет отдавать снимок возрастом до `LIGHT_SNAPSHOT_TTL_MS`.
+   */
+  invalidateListSnapshot(): void {
+    this._lightSnapshot = null;
+  }
+
+  // ── Шов записи ────────────────────────────────────────────────────────────
+  // Списки читают метаданные (кэш порта), поэтому «запись → список» обязан
+  // видеть новое состояние сразу, не дожидаясь TTL снимка. Все мутации сессии
+  // идут через эти помощники — так инвалидация не забывается в отдельном пути
+  // (тот же приём, что «единый шов записи» в `FileStore._writeSession`).
+
+  private async _storeSave(session: Session): Promise<void> {
+    await this.store.save(session);
+    this.invalidateListSnapshot();
+  }
+
+  private async _storeDelete(sessionId: string): Promise<void> {
+    await this.store.delete(sessionId);
+    this.invalidateListSnapshot();
+  }
+
+  private async _storeAppendMessage(sessionId: string, message: Message): Promise<Message | null> {
+    const saved = await this.store.appendMessage(sessionId, message);
+    this.invalidateListSnapshot();
+    return saved;
+  }
+
+  private async _storeUpdateMessage(sessionId: string, message: Message): Promise<Message | null> {
+    const saved = await this.store.updateMessage(sessionId, message);
+    this.invalidateListSnapshot();
+    return saved;
+  }
+
+  private async _storeMutateMeta<T>(
+    sessionId: string,
+    mutator: (meta: SessionMeta) => T,
+    opts?: MutateMetaOptions<T>,
+  ): Promise<MutateMetaResult<T>> {
+    const result = await this.store.mutateMeta(sessionId, mutator, opts);
+    this.invalidateListSnapshot();
+    return result;
+  }
+
+  private async _storeMutateHistory<T>(
+    sessionId: string,
+    mutator: (session: Session) => T,
+    opts?: MutateHistoryOptions<T>,
+  ): Promise<MutateHistoryResult<T>> {
+    const result = await this.store.mutateHistory(sessionId, mutator, opts);
+    this.invalidateListSnapshot();
+    return result;
+  }
+
+  private async _storeMutateMessage<T>(
+    sessionId: string,
+    messageId: string,
+    mutator: (message: Message) => T,
+    opts?: MutateMessageOptions,
+  ): Promise<MutateMessageResult<T>> {
+    const result = await this.store.mutateMessage(sessionId, messageId, mutator, opts);
+    this.invalidateListSnapshot();
+    return result;
   }
 
   /**
@@ -381,7 +495,7 @@ export class SessionManager {
     };
     // ADR-071 §2.4 / ADR-126 §11: снапшоты скоупа на момент создания сессии.
     await this._materializeScopeSnapshots(session, data.projectId, data.settings);
-    await this.store.save(session);
+    await this._storeSave(session);
     // ADR-030: `session_start` — неблокирующий эмит после сохранения сессии.
     this._options.hooks?.emitAsync('session_start', {
       sessionId: session.id,
@@ -453,7 +567,7 @@ export class SessionManager {
         }`,
       );
     }
-    await this.store.delete(sessionId);
+    await this._storeDelete(sessionId);
     this._locks.delete(sessionId);
     // PROP-141: каскад удаления сессии — снятие её таймеров/будильников.
     // Единственный шов (инвариант 16): и HTTP DELETE, и удаление временной
@@ -514,10 +628,36 @@ export class SessionManager {
    * Лёгкая выборка (метаданные без истории): «свои/проектные» проекции
    * считаются в памяти — семантика идентична `listForUser`/`listForUserScope`,
    * но без загрузки `messages`/`checkpoints`.
+   *
+   * Снимок (`_lightSnapshot`) слипает одновременные/близкие вызовы: пока он
+   * жив (TTL `LIGHT_SNAPSHOT_TTL_MS`) и ключ совпадает, возвращается тот же
+   * промис. Объекты сессий в снимке считаются **read-only** для листинговых
+   * вызовов, поэтому наружу отдаётся копия массива (её можно сортировать/резать).
+   * Копируется **только массив**, не элементы: потребитель, который мутирует
+   * мету списка (а не только порядок/состав), обязан копировать сам — иначе
+   * изменение утечёт в снимок и в следующие вызовы в пределах TTL.
    */
-  private async _listLight(
-    filter?: { projectId?: string; userId?: string; projectIds?: string[]; ownerIds?: string[] },
-  ): Promise<Session[]> {
+  private async _listLight(filter?: SessionListFilter): Promise<Session[]> {
+    const key = lightSnapshotKey(filter);
+    const snapshot = this._lightSnapshot;
+    if (snapshot && snapshot.key === key && Date.now() - snapshot.at < LIGHT_SNAPSHOT_TTL_MS) {
+      return snapshot.promise.then((list) => [...list]);
+    }
+    // Снимок ставится **до** `await`: параллельные вызовы получают тот же промис
+    // (single-flight — один поход в хранилище вместо N).
+    const promise = this._loadLight(filter);
+    this._lightSnapshot = { key, at: Date.now(), promise };
+    try {
+      return await promise.then((list) => [...list]);
+    } catch (err) {
+      // Ошибку не запоминаем: следующая попытка читает хранилище заново.
+      if (this._lightSnapshot?.promise === promise) this._lightSnapshot = null;
+      throw err;
+    }
+  }
+
+  /** Сама выборка (без снимка) — тело `_listLight`. */
+  private async _loadLight(filter?: SessionListFilter): Promise<Session[]> {
     // ADR-089: `projectIds` — командная видимость (свои + сессии проектов-участий),
     // `userId` — только свои. Оба заданы — `projectIds` приоритетнее (он шире).
     // `ownerIds` — доп. id владельца (standalone: legacy-UUID профиля `local`,
@@ -577,7 +717,7 @@ export class SessionManager {
     const archivedAt = nowISO();
     // Только метаданные: история/child-наборы не читаются и не перезаписываются
     // (параллельная дозапись сообщений не теряется).
-    const result = await this.store.mutateMeta(sessionId, (meta) => {
+    const result = await this._storeMutateMeta(sessionId, (meta) => {
       if (meta.archivedAt) return false;
       meta.archivedAt = archivedAt;
       if (options?.archivedByProject) meta.archivedByProject = true;
@@ -610,7 +750,7 @@ export class SessionManager {
    * изменение содержимого сессии.
    */
   async unarchiveSession(sessionId: string): Promise<Session | null> {
-    const result = await this.store.mutateMeta(sessionId, (meta) => {
+    const result = await this._storeMutateMeta(sessionId, (meta) => {
       // `false` (PostgreSQL, `NOT NULL DEFAULT false`) и `undefined` (файловый
       // backend, legacy-запись) — одно и то же: «не каскадная».
       if (!meta.archivedAt && !meta.archivedByProject) return false;
@@ -649,7 +789,7 @@ export class SessionManager {
    */
   async updateSession(session: Session): Promise<void> {
     session.updatedAt = nowISO();
-    await this.store.save(session);
+    await this._storeSave(session);
   }
 
   /**
@@ -657,7 +797,7 @@ export class SessionManager {
    * ⚠️ Только create/import/replace — см. {@link updateSession}.
    */
   async saveSession(session: Session): Promise<void> {
-    await this.store.save(session);
+    await this._storeSave(session);
   }
 
   /**
@@ -666,7 +806,7 @@ export class SessionManager {
    * не «оживляет» сессию в списках).
    */
   async acquireLock(sessionId: string, processId: string): Promise<boolean> {
-    const result = await this.store.mutateMeta(sessionId, (meta) => {
+    const result = await this._storeMutateMeta(sessionId, (meta) => {
       if (meta.status.blocked) return false;
       meta.status.blocked = processId;
       meta.status.blockedAt = nowISO();
@@ -677,7 +817,7 @@ export class SessionManager {
   }
 
   async releaseLock(sessionId: string, processId: string): Promise<boolean> {
-    const result = await this.store.mutateMeta(sessionId, (meta) => {
+    const result = await this._storeMutateMeta(sessionId, (meta) => {
       if (meta.status.blocked !== processId) return false;
       meta.status.blocked = undefined;
       meta.status.blockedAt = undefined;
@@ -688,7 +828,7 @@ export class SessionManager {
   }
 
   async forceReleaseLock(sessionId: string): Promise<boolean> {
-    const result = await this.store.mutateMeta(sessionId, (meta) => {
+    const result = await this._storeMutateMeta(sessionId, (meta) => {
       meta.status.blocked = undefined;
       meta.status.blockedAt = undefined;
       meta.status.blockedOwner = undefined;
@@ -772,7 +912,7 @@ export class SessionManager {
       // хранилище могло сбоить — пропускаем её, обход продолжается.
       const outcome = await (async () => {
         try {
-          return await this.store.mutateMeta(listed.id, (meta) => {
+          return await this._storeMutateMeta(listed.id, (meta) => {
             // Перепроверяем под локом порта: за время обхода список мог устареть,
             // а ход — смениться (в т.ч. на собственный).
             const staleStream = !!meta.currentStream
@@ -904,7 +1044,7 @@ export class SessionManager {
     });
     if (!alreadyInHistory) return undefined;
 
-    const result = await this.store.mutateMeta(sessionId, (meta) => {
+    const result = await this._storeMutateMeta(sessionId, (meta) => {
       // Очередь могла измениться между чтением и мутацией: снимаем только тот
       // же первый элемент, иначе оставляем очередь как есть (идемпотентность).
       const head = meta.pendingMessages[0];
@@ -1049,7 +1189,7 @@ export class SessionManager {
    */
   async takePendingMessages(sessionId: string, limit = 5): Promise<Message[]> {
     const max = Math.max(0, Math.floor(limit));
-    const result = await this.store.mutateHistory(sessionId, (session) => {
+    const result = await this._storeMutateHistory(sessionId, (session) => {
       const taken = session.pendingMessages.splice(0, max);
       for (const message of taken) {
         const streamId = message.metadata?.stream_id as string | undefined;
@@ -1095,7 +1235,7 @@ export class SessionManager {
   async addMessage(sessionId: string, message: Message): Promise<Session | null> {
     if (!message.id) message.id = generateId();
     sanitizeMessageNullBytes(message);
-    const saved = await this.store.appendMessage(sessionId, message);
+    const saved = await this._storeAppendMessage(sessionId, message);
     if (!saved) throw new Error(`Session ${sessionId} not found`);
     // ADR-102: точка персиста сообщения — инкремент `activity`
     // (`messages_assistant`/`messages_tool`); пользовательские сообщения
@@ -1130,7 +1270,7 @@ export class SessionManager {
    */
   async appendMessage(sessionId: string, message: Message): Promise<Message> {
     sanitizeMessageNullBytes(message);
-    const saved = await this.store.appendMessage(sessionId, message);
+    const saved = await this._storeAppendMessage(sessionId, message);
     if (!saved) throw new Error(`Session ${sessionId} not found`);
 
     // Черновик частичного стрима (`metadata.streaming`) — промежуточный:
@@ -1294,7 +1434,7 @@ export class SessionManager {
     opts?: { recordActivity?: boolean },
   ): Promise<Message | null> {
     sanitizeMessageNullBytes(message);
-    const saved = await this.store.updateMessage(sessionId, message);
+    const saved = await this._storeUpdateMessage(sessionId, message);
     if (!saved) return null;
 
     if (opts?.recordActivity && saved.metadata?.tool_chain !== true) {
@@ -1321,7 +1461,7 @@ export class SessionManager {
     mutator: (meta: SessionMeta) => T,
     opts?: MutateMetaOptions<T>,
   ): Promise<MutateMetaResult<T>> {
-    return this.store.mutateMeta(sessionId, mutator, opts);
+    return this._storeMutateMeta(sessionId, mutator, opts);
   }
 
   /**
@@ -1334,7 +1474,7 @@ export class SessionManager {
     mutator: (session: Session) => T,
     opts?: MutateHistoryOptions<T>,
   ): Promise<MutateHistoryResult<T>> {
-    return this.store.mutateHistory(sessionId, mutator, opts);
+    return this._storeMutateHistory(sessionId, mutator, opts);
   }
 
   /**
@@ -1351,7 +1491,7 @@ export class SessionManager {
     mutator: (message: Message) => T,
     opts?: MutateMessageOptions,
   ): Promise<MutateMessageResult<T>> {
-    return this.store.mutateMessage(sessionId, messageId, mutator, opts);
+    return this._storeMutateMessage(sessionId, messageId, mutator, opts);
   }
 
   /**
@@ -1380,7 +1520,7 @@ export class SessionManager {
   async recoverStreamingMessages(sessionId: string): Promise<number> {
     // Правка истории — только при реальных изменениях (`shouldWrite`): проход
     // идемпотентен и не должен «оживлять» сессию/перезаписывать историю впустую.
-    const result = await this.store.mutateHistory(sessionId, (session) => {
+    const result = await this._storeMutateHistory(sessionId, (session) => {
       let changed = 0;
 
       for (let i = 0; i < session.messages.length; i++) {
@@ -1475,7 +1615,7 @@ export class SessionManager {
   ): Promise<{ changed: number; session: Session | null }> {
     // Правка истории, запись — только при изменениях (`shouldWrite`): ремонт
     // идемпотентен и не перезаписывает историю при чтении впустую.
-    const result = await this.store.mutateHistory(sessionId, (session) => {
+    const result = await this._storeMutateHistory(sessionId, (session) => {
       // Активный шаг (любой owner, в т.ч. чужой) — не наш случай.
       if (session.currentStream) return { changed: 0, skip: true };
 
@@ -1549,7 +1689,7 @@ export class SessionManager {
     sanitizeMessageNullBytes(message);
 
     // Очередь — часть метаданных: атомарная правка без чтения/перезаписи истории.
-    const result = await this.store.mutateMeta(sessionId, (meta) => {
+    const result = await this._storeMutateMeta(sessionId, (meta) => {
       if (meta.pendingMessages.length >= maxPending) return false;
       meta.pendingMessages = [...meta.pendingMessages, message];
       // Новый пользовательский ввод возобновляет осознанно остановленную
@@ -1601,7 +1741,7 @@ export class SessionManager {
     // Без переноса из очереди меняются только метаданные (inbox/статус) —
     // история не читается и не перезаписывается.
     if (!options?.fromPending) {
-      const result = await this.store.mutateMeta(sessionId, (meta) => {
+      const result = await this._storeMutateMeta(sessionId, (meta) => {
         const inbox = meta.steerInbox ?? [];
         if (inbox.length >= maxInjections) {
           return { accepted: false as const, pending: inbox.length, reason: 'limit' as const };
@@ -1620,7 +1760,7 @@ export class SessionManager {
     // Перенос из `pendingMessages` требует удаления user-копии из **истории** —
     // это правка истории: одна атомарная операция (проверка лимита, снятие из
     // очереди, снятие копии из истории, постановка в `steerInbox`).
-    const result = await this.store.mutateHistory(sessionId, (session) => {
+    const result = await this._storeMutateHistory(sessionId, (session) => {
       const inbox = session.steerInbox ?? [];
       if (inbox.length >= maxInjections) {
         return { accepted: false as const, pending: inbox.length, reason: 'limit' as const };
@@ -1667,7 +1807,7 @@ export class SessionManager {
     maxInjections = MAX_STEER_INJECTIONS_PER_TURN,
   ): Promise<{ messages: Message[]; dropped: Message[] }> {
     // Очередь инъекций — метаданные: история не перезаписывается.
-    const result = await this.store.mutateMeta(sessionId, (meta) => {
+    const result = await this._storeMutateMeta(sessionId, (meta) => {
       const inbox = meta.steerInbox ?? [];
       if (inbox.length === 0) return { messages: [] as Message[], dropped: [] as Message[] };
       const limit = Math.max(0, maxInjections);
@@ -1690,7 +1830,7 @@ export class SessionManager {
    * попадают — о снятии сообщает `steer.dropped`.
    */
   async clearSteerInbox(sessionId: string): Promise<Message[]> {
-    const result = await this.store.mutateMeta(sessionId, (meta) => {
+    const result = await this._storeMutateMeta(sessionId, (meta) => {
       const inbox = meta.steerInbox ?? [];
       if (inbox.length === 0) return [] as Message[];
       meta.steerInbox = [];
@@ -1708,7 +1848,7 @@ export class SessionManager {
    * (паритет с прежним `save` после `nowISO()`).
    */
   async createCheckpoint(sessionId: string): Promise<Session | null> {
-    const result = await this.store.mutateHistory(sessionId, (session) => {
+    const result = await this._storeMutateHistory(sessionId, (session) => {
       const checkpoint: Checkpoint = {
         id: generateId(),
         sessionId: session.id,
@@ -1729,7 +1869,7 @@ export class SessionManager {
    * **не** перенумеровывается. `updatedAt` двигается (паритет с прежним `save`).
    */
   async restoreCheckpoint(sessionId: string, checkpointId: string): Promise<Session | null> {
-    const result = await this.store.mutateHistory(sessionId, (session) => {
+    const result = await this._storeMutateHistory(sessionId, (session) => {
       const checkpoint = session.checkpoints.find((c) => c.id === checkpointId);
       if (!checkpoint) throw new Error(`Checkpoint ${checkpointId} not found`);
       session.messages = JSON.parse(JSON.stringify(checkpoint.messages));
@@ -1743,7 +1883,7 @@ export class SessionManager {
    * Публичный контракт — сессия после правки.
    */
   async renameSession(sessionId: string, title: string): Promise<Session | null> {
-    const result = await this.store.mutateMeta(sessionId, (meta) => {
+    const result = await this._storeMutateMeta(sessionId, (meta) => {
       meta.title = title;
     });
     if (!result.found) throw new Error(`Session ${sessionId} not found`);
@@ -1758,7 +1898,7 @@ export class SessionManager {
    * `null` — имя уже задано (или сессии нет).
    */
   async renameSessionIfDefault(sessionId: string, title: string): Promise<Session | null> {
-    const result = await this.store.mutateMeta(sessionId, (meta) => {
+    const result = await this._storeMutateMeta(sessionId, (meta) => {
       if (!isDefaultTitle(meta.title)) return false;
       meta.title = title;
       return true;
@@ -1822,7 +1962,7 @@ export class SessionManager {
 
     // Правка истории и списка ссылок — одна атомарная мутация (свежий документ
     // под локом порта: параллельная дозапись сообщения не теряется).
-    const result = await this.store.mutateHistory(targetSessionId, (target) => {
+    const result = await this._storeMutateHistory(targetSessionId, (target) => {
       if (!target.references) target.references = [];
       const existingIdx = target.references.findIndex((r) => r.sessionId === sourceSessionId);
       if (existingIdx >= 0) {
@@ -1878,7 +2018,7 @@ export class SessionManager {
     // Паритет с прежним `withLock`+`save`: запись/bump `updatedAt` — всегда
     // (даже если ни одно сообщение не найдено), история правится на свежем
     // документе под локом порта — параллельная дозапись не теряется.
-    const result = await this.store.mutateHistory(sessionId, (session) => {
+    const result = await this._storeMutateHistory(sessionId, (session) => {
       const results: Array<{ messageId: string; success: boolean; state?: boolean }> = [];
       // ADR-118 §7: адресация — по `id` сообщения; позиция находится внутри лока.
       // Удаление идёт от конца к началу (splice сдвигает массив), остальные
@@ -1917,7 +2057,7 @@ export class SessionManager {
   }
 
   async removeReference(targetSessionId: string, refSessionId: string): Promise<void> {
-    const result = await this.store.mutateHistory(targetSessionId, (session) => {
+    const result = await this._storeMutateHistory(targetSessionId, (session) => {
       if (session.references) {
         session.references = session.references.filter((r) => r.sessionId !== refSessionId);
       }
@@ -1983,7 +2123,7 @@ export class SessionManager {
 
     // Вставка — одна атомарная мутация истории (свежий документ под локом
     // порта: параллельная дозапись сообщения не теряется).
-    const result = await this.store.mutateHistory(targetSessionId, (target) => {
+    const result = await this._storeMutateHistory(targetSessionId, (target) => {
       let anchorIdx = target.messages.length;
       if (options.anchorMessageId) {
         const found = target.messages.findIndex((m) => m.id === options.anchorMessageId);
@@ -2080,7 +2220,7 @@ export class SessionManager {
 
       forked.pendingMessages = [];
 
-      await this.store.save(forked);
+      await this._storeSave(forked);
       return forked;
     });
   }

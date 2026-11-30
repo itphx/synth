@@ -6,6 +6,7 @@ import { useUIStore, OTHER_PROJECTS_COLLAPSE_KEY } from '@/stores/useUIStore'
 import { useProjectsStore } from '@/stores/projectsStore'
 import { useAuthStore } from '@/stores/authStore'
 import { useActiveProject } from '@/hooks/useActiveProject'
+import { useEnsureProjectsLoaded } from '@/hooks/useEnsureTreeLists'
 import { usePipelinesStore } from '@/stores/pipelinesStore'
 import type { ProjectData } from '@/lib/api/synthApi'
 import { resolveIconName, resolveIconColor } from '@/lib/entityIcon'
@@ -29,7 +30,6 @@ import { CreatePipelineDialog } from '@/components/pipelines/CreatePipelineDialo
 export function PipelinesTab() {
   const { t } = useI18n()
   const projects = useProjectsStore((s) => s.projects)
-  const loadProjects = useProjectsStore((s) => s.loadProjects)
   const user = useAuthStore((s) => s.user)
   // Локальный мир standalone/гибрида однопользовательский — см. `lib/projectAccess.ts`.
   const deployment = useAuthStore((s) => s.deployment)
@@ -49,7 +49,9 @@ export function PipelinesTab() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [createTarget, setCreateTarget] = useState<ProjectData | null>(null)
 
-  useEffect(() => { void loadProjects() }, [loadProjects])
+  // Список проектов берём из стора; запрос — только если стор пуст (сессии этой
+  // вкладке не нужны — см. `useEnsureProjectsLoaded`).
+  useEnsureProjectsLoaded()
 
   const toggleExpanded = useCallback((projectId: string) => {
     setExpanded((prev) => {

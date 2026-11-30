@@ -37,6 +37,7 @@ import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { PublishProjectDialog } from '@/components/projects/PublishProjectDialog'
 import { ForkProjectDialog } from '@/components/projects/ForkProjectDialog'
 import { useAutoScroll } from './useAutoScroll'
+import { useEnsureTreeLists } from '@/hooks/useEnsureTreeLists'
 import type { ConfirmAction } from './types'
 import { GroupNode } from './GroupNode'
 import { compareTreeItems } from '@/lib/sessionTreeSort'
@@ -270,7 +271,9 @@ export function ProjectsTab() {
     }
   }, [forwardMode.active])
 
-  useEffect(() => { loadProjects(); loadSessions() }, [loadProjects, loadSessions])
+  // Списки дерева грузятся один раз на панель, а не на каждое переключение
+  // вкладки (вкладка монтируется заново — см. `useEnsureTreeLists`).
+  useEnsureTreeLists()
 
   /**
    * PROP-154: per-user настройки (булавки/звёзды и режим сортировки) грузятся

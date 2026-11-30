@@ -1,4 +1,4 @@
-import { readFile, writeFile, rename, mkdir, unlink, access, readdir } from 'node:fs/promises';
+import { readFile, writeFile, rename, mkdir, unlink, access, readdir, stat } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import type { Session, SessionMeta, Message, MessageStatus, SessionStatus, SessionSettings, SessionMode, Part, SessionOrigin, SessionReference, SessionWorktree, PromptState, PromptMeta, AuthorityPrincipal, InputMention, ObfuscationSecretRef } from '@itphx/synth-shared';
 import { atomicWrite, safeJsonParse, AsyncLock, generateId, makeTextPart, buildContentFromParts, normalizeIconKey, normalizeColorKey, normalizeSessionParticipantRole, nowISO, stripNullBytesDeep } from '@itphx/synth-shared';
@@ -26,6 +26,96 @@ import {
 
 export interface StorageConfig {
   dataDir: string;
+  /**
+   * Бюджет in-memory кэша **метаданных** сессий (`FileStore._metaCache`),
+   * байты. Дефолт — 64 МиБ.
+   *
+   * Зачем: документ сессии — один JSON-файл с историей внутри, поэтому каждое
+   * чтение меты (`loadMeta`/`loadLight`/`loadExtras`/`listLight`) разбирало
+   * историю всех сессий (на стенде: 173 сессии / 412 МБ → 4.4 с на список при
+   * 787 КБ полезной меты). Кэш живёт **внутри файловой реализации** и не меняет
+   * контракт порта (ADR-096): домен по-прежнему ходит только через
+   * `SessionRepository`.
+   */
+  metaCacheBytes?: number;
+  /**
+   * Путь файла **персистентного** кэша метаданных сессий. Дефолт —
+   * `{dataDir}/cache/session-meta.json`.
+   *
+   * Зачем: in-memory кэш (см. `metaCacheBytes`) убирает повторный разбор
+   * истории, но не холодный старт — сразу после рестарта список снова разбирает
+   * все документы (на стенде 173 сессии / 412 МБ → 4.0 с на первый
+   * `sessions?limit=100`). Файл-кэш отдаёт мету без чтения документов; свежесть
+   * держится тем же ключом `mtimeNs`+`size`, поэтому файл — производный и
+   * недоверенный: устаревшая/битая запись просто перечитывается с диска.
+   *
+   * `''` (пустая строка) — персистентность **отключена** (только память):
+   * нужно тестам и тем, кто не хочет писать в каталог данных.
+   *
+   * Один файл, а не каталог per-session sidecar'ов: кэш производный, писать его
+   * на каждую мутацию не нужно (дебаунс), и он не должен дробить запись сессии
+   * на несколько файлов.
+   */
+  metaCacheFile?: string;
+}
+
+/** Дефолтный бюджет кэша метаданных сессий (64 МиБ). */
+const META_CACHE_DEFAULT_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Версия формата файла-кэша меты. Чужое значение → файл игнорируется целиком
+ * (кэш производный: расхождение формата не ошибка, а холодное чтение).
+ */
+const META_CACHE_FILE_VERSION = 1;
+
+/**
+ * Задержка дебаунса записи файла-кэша, мс. Кэш производный — писать его на
+ * каждую мутацию незачем: серия записей сессии даёт одну запись файла.
+ */
+const META_CACHE_PERSIST_DEBOUNCE_MS = 1000;
+
+/**
+ * Метка свежести файла сессии — ключ инвалидации кэша меты (`mtimeNs`+`size`).
+ * `bigint`: сравнение побайтовое, точность наносекунд важна.
+ *
+ * `ino` в ключ свежести не входит: он нужен только шву записи
+ * (`_writeSession`), чтобы убедиться, что по целевому пути лежит **наш** файл
+ * (`rename` сохраняет inode, чужая запись даёт другой номер).
+ */
+interface SessionFileStat {
+  mtimeNs: bigint;
+  size: bigint;
+  ino: bigint;
+}
+
+/** Запись кэша метаданных сессии: ключ инвалидации — `mtimeNs`+`size` файла. */
+interface MetaCacheEntry {
+  mtimeNs: bigint;
+  size: bigint;
+  /** Мета без истории (`messages`/`checkpoints` пусты) — источник проекций. */
+  meta: Session;
+  /** Учёт бюджета: приблизительный размер записи в байтах. */
+  bytes: number;
+}
+
+/**
+ * Запись файла-кэша меты. `mtimeNs`/`size` — строки: bigint в JSON не
+ * сериализуется (`BigInt.prototype.toJSON` нет), а точность наносекунд важна —
+ * ключ свежести сравнивается побайтово.
+ */
+interface SerializedMetaCacheEntry {
+  id: string;
+  mtimeNs: string;
+  size: string;
+  /** Мета сессии **без истории** (та же форма, что `_stripHistory`). */
+  meta: Session;
+}
+
+/** Формат файла-кэша меты (`{dataDir}/cache/session-meta.json`). */
+interface SerializedMetaCacheFile {
+  version: number;
+  /** Порядок = порядок LRU: старые записи первыми (вытесняются с начала). */
+  entries: SerializedMetaCacheEntry[];
 }
 
 interface SerializedUsage {
@@ -677,7 +767,43 @@ function deserializeSession(data: SerializedSession): Session {
 export class FileStore implements SessionRepository {
   private _sessionLocks = new Map<string, AsyncLock>();
 
-  constructor(private config: StorageConfig) {}
+  /**
+   * In-memory кэш **метаданных** сессий (без истории). Порядок вставки Map —
+   * LRU: обращение к записи переустанавливает её в конец, вытеснение — с начала.
+   *
+   * Инвалидация: (1) write-through в единственном шве записи `_writeSession`
+   * (через него идут `save`/`appendMessage`/`updateMessage`/`mutateMeta`/
+   * `mutateHistory`/`mutateMessage`); (2) сверка `mtimeNs`+`size` файла на каждом
+   * чтении — внешняя правка (другой процесс/стенд) видна сразу; (3) `delete`.
+   */
+  private _metaCache = new Map<string, MetaCacheEntry>();
+  private _metaCacheBytes = 0;
+  private readonly _metaCacheMaxBytes: number;
+
+  /**
+   * Путь файла-кэша меты; `null` — персистентность отключена
+   * (`metaCacheFile: ''`). Файл читается **лениво** (первое обращение к кэшу) и
+   * пишется дебаунсом — см. `_ensureMetaCacheLoaded`/`_scheduleMetaCacheSave`.
+   */
+  private readonly _metaCacheFile: string | null;
+  /** Файл-кэш уже прочитан (успешно или нет) — ленивая загрузка одноразовая. */
+  private _metaCacheLoaded = false;
+  /** Незавершённая ленивая загрузка (single-flight: параллельные чтения ждут её). */
+  private _metaCacheLoadPromise: Promise<void> | null = null;
+  /** Запланированная запись файла-кэша (дебаунс; `null` — не запланирована). */
+  private _metaCacheSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Очередь записей файла-кэша: две записи подряд не должны обгонять друг друга. */
+  private _metaCacheSaveChain: Promise<void> = Promise.resolve();
+
+  constructor(private config: StorageConfig) {
+    this._metaCacheMaxBytes = config.metaCacheBytes ?? META_CACHE_DEFAULT_BYTES;
+    // `undefined` → дефолтный путь в каталоге данных; `''` → только память.
+    this._metaCacheFile = config.metaCacheFile === undefined
+      ? join(config.dataDir, 'cache', 'session-meta.json')
+      : config.metaCacheFile === ''
+        ? null
+        : config.metaCacheFile;
+  }
 
   private _getLock(sessionId: string): AsyncLock {
     if (!this._sessionLocks.has(sessionId)) {
@@ -692,6 +818,290 @@ export class FileStore implements SessionRepository {
 
   private _sessionsDir(): string {
     return join(this.config.dataDir, 'sessions');
+  }
+
+  /**
+   * `stat` **произвольного** файла в наносекундной точности: ключ инвалидации
+   * кэша меты. Нет файла/ошибка — `null`.
+   *
+   * Отдельный помощник нужен `_writeSession`: там `stat` берётся с
+   * **временного** файла до `rename` (см. комментарий на месте).
+   */
+  private async _statPath(path: string): Promise<SessionFileStat | null> {
+    try {
+      const info = await stat(path, { bigint: true });
+      return { mtimeNs: info.mtimeNs, size: info.size, ino: info.ino };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * `stat` файла сессии в наносекундной точности (ключ инвалидации кэша меты).
+   * Нет файла/ошибка — `null`.
+   */
+  private async _statSession(sessionId: string): Promise<SessionFileStat | null> {
+    return this._statPath(this._sessionPath(sessionId));
+  }
+
+  /**
+   * Мета сессии без истории. `pendingMessages`/`steerInbox`/`references`/
+   * `stickyNotes` **сохраняются** — они нужны `loadMeta`/`listLight`/`loadExtras`.
+   */
+  private _stripHistory(session: Session): Session {
+    return { ...session, messages: [], checkpoints: [] };
+  }
+
+  /**
+   * Сброс записи кэша с корректировкой бюджета.
+   *
+   * `schedule: false` — изменение пришло из загрузки файла-кэша (там писать
+   * нечего: это и есть содержимое файла).
+   */
+  private _dropMetaCache(sessionId: string, schedule = true): void {
+    const entry = this._metaCache.get(sessionId);
+    if (!entry) return;
+    this._metaCache.delete(sessionId);
+    this._metaCacheBytes -= entry.bytes;
+    if (schedule) this._scheduleMetaCacheSave();
+  }
+
+  /**
+   * Положить мету в кэш с LRU-вытеснением по бюджету `_metaCacheMaxBytes`.
+   * Одна запись больше бюджета целиком — не кэшируется (иначе вытеснила бы всё).
+   *
+   * `schedule: false` — см. `_dropMetaCache` (загрузка файла-кэша).
+   */
+  private _putMetaCache(
+    sessionId: string,
+    meta: Session,
+    info: { mtimeNs: bigint; size: bigint },
+    schedule = true,
+  ): void {
+    this._dropMetaCache(sessionId, schedule);
+    const bytes = JSON.stringify(meta).length;
+    if (bytes > this._metaCacheMaxBytes) return;
+    this._metaCache.set(sessionId, { mtimeNs: info.mtimeNs, size: info.size, meta, bytes });
+    this._metaCacheBytes += bytes;
+    while (this._metaCacheBytes > this._metaCacheMaxBytes) {
+      const oldest = this._metaCache.keys().next();
+      if (oldest.done) break;
+      this._dropMetaCache(oldest.value, schedule);
+    }
+    if (schedule) this._scheduleMetaCacheSave();
+  }
+
+  /**
+   * Ленивая загрузка файла-кэша меты (первое обращение к кэшу), single-flight.
+   *
+   * Не в конструкторе: `FileStore` создаётся и там, где мета не читается вовсе
+   * (миграции, `doctor`, короткие CLI-операции) — им файл-кэш не нужен.
+   */
+  private async _ensureMetaCacheLoaded(): Promise<void> {
+    if (this._metaCacheLoaded) return;
+    this._metaCacheLoadPromise ??= this._loadMetaCacheFile();
+    await this._metaCacheLoadPromise;
+  }
+
+  /**
+   * Чтение файла-кэша. Отсутствующий/битый/чужой `version` файл → пустой кэш:
+   * файл производный, его отсутствие не ошибка (следующее чтение соберёт его
+   * заново). Ничего не логируем — холодный старт штатен.
+   */
+  private async _loadMetaCacheFile(): Promise<void> {
+    const path = this._metaCacheFile;
+    try {
+      if (path) this._restoreMetaCache(await readFile(path, 'utf-8'));
+    } catch {
+      // Нет файла / нет доступа / не читается — работаем как с пустым кэшем.
+    } finally {
+      this._metaCacheLoaded = true;
+    }
+  }
+
+  /** Разбор содержимого файла-кэша. Мусорная запись пропускается, не роняя разбор. */
+  private _restoreMetaCache(raw: string): void {
+    const parsed = safeJsonParse<SerializedMetaCacheFile | null>(raw, null);
+    if (typeof parsed !== 'object' || parsed === null) return;
+    if (parsed.version !== META_CACHE_FILE_VERSION) return;
+    const entries: unknown = parsed.entries;
+    if (!Array.isArray(entries)) return;
+    for (const item of entries as unknown[]) {
+      if (typeof item !== 'object' || item === null) continue;
+      const record = item as Partial<SerializedMetaCacheEntry>;
+      if (typeof record.id !== 'string' || record.id === '') continue;
+      if (typeof record.meta !== 'object' || record.meta === null) continue;
+      let mtimeNs: bigint;
+      let size: bigint;
+      try {
+        mtimeNs = BigInt(String(record.mtimeNs));
+        size = BigInt(String(record.size));
+      } catch {
+        // Ключ свежести не разбирается — запись бесполезна (мусор в файле).
+        continue;
+      }
+      // Записи файла **не доверяем**: то же `stat`-сравнение на первом чтении
+      // (`_readCachedMeta`) отбросит устаревшую и перечитает документ.
+      // `schedule: false` — файл и есть источник этих записей, писать нечего.
+      this._putMetaCache(record.id, this._normalizeRestoredMeta(record.meta as Session), { mtimeNs, size }, false);
+    }
+  }
+
+  /**
+   * Страховка от чужого/правленого файла: мета в памяти должна быть без истории
+   * и с массивами, которые ожидают проекции (`_projectMeta`, `loadLight`,
+   * `loadExtras`, сортировка списка).
+   */
+  private _normalizeRestoredMeta(meta: Session): Session {
+    const stripped = this._stripHistory(meta);
+    return {
+      ...stripped,
+      messages: [],
+      checkpoints: [],
+      pendingMessages: Array.isArray(meta.pendingMessages) ? meta.pendingMessages : [],
+      references: Array.isArray(meta.references) ? meta.references : [],
+      stickyNotes: Array.isArray(meta.stickyNotes) ? meta.stickyNotes : [],
+      status: meta.status ?? {},
+      settings: meta.settings ?? {},
+    } as Session;
+  }
+
+  /**
+   * Планирование записи файла-кэша (дебаунс ~1 с). Повторные изменения кэша в
+   * пределах окна не сбрасывают таймер: максимум одна запись в секунду, а не
+   * запись на каждую мутацию сессии. Таймер `unref()`-нут — производный кэш не
+   * держит процесс живым.
+   */
+  private _scheduleMetaCacheSave(): void {
+    if (!this._metaCacheFile) return;
+    if (this._metaCacheSaveTimer) return;
+    const timer = setTimeout(() => {
+      this._metaCacheSaveTimer = null;
+      void this._saveMetaCacheFile();
+    }, META_CACHE_PERSIST_DEBOUNCE_MS);
+    timer.unref?.();
+    this._metaCacheSaveTimer = timer;
+  }
+
+  /**
+   * Запись файла-кэша (атомарно: tmp → `rename`). Ошибки записи не ломают
+   * кэш — только предупреждение: файл производный, следующая попытка придёт с
+   * очередной мутацией.
+   *
+   * Автоматическая (дебаунс) запись идёт только если кэш в этом процессе
+   * **читали** (`_metaCacheLoaded`): иначе производный кэш сохранять нечего, а
+   * каталог данных не засоряется (тесты, короткие CLI-операции). Явный
+   * `flushMetaCache()` (`force`) пишет всегда — это осознанный запрос
+   * вызывающего (graceful shutdown/CLI).
+   */
+  private _saveMetaCacheFile(opts: { force?: boolean } = {}): Promise<void> {
+    const path = this._metaCacheFile;
+    if (!path) return Promise.resolve();
+    if (!opts.force && !this._metaCacheLoaded) return Promise.resolve();
+    const run = this._metaCacheSaveChain.then(() => this._writeMetaCacheFile(path));
+    this._metaCacheSaveChain = run.catch(() => {
+      // Цепочка не должна ломаться: следующая запись попробует снова.
+    });
+    return run;
+  }
+
+  private async _writeMetaCacheFile(path: string): Promise<void> {
+    // Каталог данных мог исчезнуть (тесты, `rm -rf`, uninstall): производный
+    // кэш не воскрешает удалённый каталог — писать просто некуда.
+    try {
+      await access(this.config.dataDir);
+    } catch {
+      return;
+    }
+    // Снимок строится внутри очереди: соседние записи не обгоняют друг друга и
+    // последняя пишет актуальное состояние кэша.
+    const entries: SerializedMetaCacheEntry[] = [];
+    for (const [id, entry] of this._metaCache) {
+      entries.push({
+        id,
+        mtimeNs: entry.mtimeNs.toString(),
+        size: entry.size.toString(),
+        meta: entry.meta,
+      });
+    }
+    try {
+      await mkdir(dirname(path), { recursive: true });
+      await atomicWrite(
+        (p, d) => writeFile(p, d, 'utf-8'),
+        (o, n) => rename(o, n),
+        path,
+        JSON.stringify({ version: META_CACHE_FILE_VERSION, entries }),
+      );
+    } catch (err) {
+      console.warn(`[FileStore] Кэш метаданных не сохранён (${path}): ${String(err)}`);
+    }
+  }
+
+  /**
+   * Принудительное сохранение файла-кэша (CLI/тесты/graceful shutdown):
+   * отменяет отложенную запись и пишет кэш сейчас — даже если кэш в этом
+   * процессе ещё не читали (в нём могут быть записи write-through). Ошибки не
+   * пробрасываются — вызов безопасен в любом месте остановки процесса.
+   */
+  async flushMetaCache(): Promise<void> {
+    if (!this._metaCacheFile) return;
+    if (this._metaCacheSaveTimer) {
+      clearTimeout(this._metaCacheSaveTimer);
+      this._metaCacheSaveTimer = null;
+    }
+    await this._saveMetaCacheFile({ force: true });
+  }
+
+  /**
+   * Копия меты для выдачи наружу: вызывающие не должны портить кэш (в том числе
+   * через вложенные массивы/объекты, которые `spread` не копирует).
+   */
+  private _projectMeta(meta: Session): Session {
+    const projected: Session = {
+      ...meta,
+      messages: [],
+      checkpoints: [],
+      pendingMessages: [...(meta.pendingMessages ?? [])],
+      status: { ...meta.status },
+      settings: { ...meta.settings },
+      references: meta.references ? [...meta.references] : [],
+      stickyNotes: meta.stickyNotes ? [...meta.stickyNotes] : [],
+    };
+    if (meta.steerInbox) projected.steerInbox = [...meta.steerInbox];
+    return projected;
+  }
+
+  /**
+   * Метаданные сессии из кэша либо с диска (без истории).
+   *
+   * Свежесть проверяется по `mtimeNs`+`size`: файл — единственный источник
+   * истины, кэш лишь экономит разбор истории. Запись, снятая с диска, кладётся
+   * в кэш тоже **без истории** — иначе кэш занимал бы мегабайты на сессию.
+   */
+  private async _readCachedMeta(sessionId: string): Promise<Session | null> {
+    // Ленивая загрузка файла-кэша (одна на процесс) — до `stat`: записи файла
+    // сверяются с диском тем же ключом, что и in-memory кэш.
+    await this._ensureMetaCacheLoaded();
+    const info = await this._statSession(sessionId);
+    if (!info) {
+      this._dropMetaCache(sessionId);
+      return null;
+    }
+    const cached = this._metaCache.get(sessionId);
+    if (cached && cached.mtimeNs === info.mtimeNs && cached.size === info.size) {
+      // LRU: обращение — в конец очереди вытеснения.
+      this._metaCache.delete(sessionId);
+      this._metaCache.set(sessionId, cached);
+      return this._projectMeta(cached.meta);
+    }
+    const session = await this.load(sessionId);
+    if (!session) {
+      this._dropMetaCache(sessionId);
+      return null;
+    }
+    const meta = this._stripHistory(session);
+    this._putMetaCache(sessionId, meta, info);
+    return this._projectMeta(meta);
   }
 
   async load(sessionId: string): Promise<Session | null> {
@@ -728,13 +1138,75 @@ export class FileStore implements SessionRepository {
     await mkdir(dirname(path), { recursive: true });
     // U+0000 несовместим с PostgreSQL-драйвером; чистим на границе порта,
     // чтобы file/memory/postgres вели себя одинаково (контракт сессий).
-    const data = JSON.stringify(serializeSession(stripNullBytesDeep(session)), null, 2);
+    const sanitized = stripNullBytesDeep(session);
+    const data = JSON.stringify(serializeSession(sanitized), null, 2);
+    // Метка свежести снимается с **временного** файла до `rename`: `rename`
+    // сохраняет inode, поэтому `mtimeNs`+`size` временного файла — это ровно
+    // метка итогового. Почему не `stat` итогового файла после записи: между
+    // своим `rename` и `stat` есть точка `await`, в которую может влезть
+    // **другой писатель** (второй процесс/экземпляр `FileStore` — например
+    // `synth`-команда при работающем инстансе). Тогда кэш получил бы метку
+    // чужого файла вместе со своей метой, ключ свежести выглядел бы «валидным»
+    // и инстанс отдавал бы устаревшую мету до следующего изменения файла.
+    //
+    // Метка приходит из колбэка записи (`atomicWrite`), поэтому читается через
+    // промис: колбэк исполняется до `rename`, значение уже готово к моменту
+    // `await labelReady`.
+    let settleLabel: (label: SessionFileStat | null) => void = () => {};
+    const labelReady = new Promise<SessionFileStat | null>((resolve) => {
+      settleLabel = resolve;
+    });
     await atomicWrite(
-      (p, d) => writeFile(p, d, 'utf-8'),
-      (o, n) => rename(o, n),
+      async (tmpPath, payload) => {
+        await writeFile(tmpPath, payload, 'utf-8');
+        // `stat` временного файла упал → запись на диск всё равно состоялась:
+        // метки нет, значит кэш снимается ниже (ошибку не пробрасываем).
+        settleLabel(await this._statPath(tmpPath));
+      },
+      (oldPath, newPath) => rename(oldPath, newPath),
       path,
       data,
     );
+    // Страховка (один syscall): после `rename` файл уже мог быть перезаписан
+    // чужим писателем.
+    //
+    // Признаки «на диске не наши данные»: размер не совпал с нашими байтами,
+    // `mtimeNs` не совпал с меткой временного файла или сменился inode (чужая
+    // запись — это свой tmp-файл и свой `rename`, значит и свой inode; своя
+    // запись ни одного из трёх расхождений не даёт). Inode нужен потому, что
+    // `mtimeNs` на многих ФС имеет гранулярность ~1 мс: чужая перезапись того
+    // же размера в том же тике иначе прошла бы проверку. `ino === 0n` — ФС
+    // номер не отдаёт, тогда сравниваем только размер и время.
+    const current = await this._statSession(session.id);
+    const ownBytes = BigInt(Buffer.byteLength(data, 'utf-8'));
+    const written = await labelReady;
+    const sameInode =
+      written !== null && current !== null && (written.ino === 0n || current.ino === written.ino);
+    if (
+      !written ||
+      !current ||
+      !sameInode ||
+      current.size !== ownBytes ||
+      current.mtimeNs !== written.mtimeNs
+    ) {
+      // Файла нет / на диске не наши данные / метки нет — запись кэша снимаем:
+      // следующее чтение сверит `stat` и разберёт документ с диска заново.
+      this._dropMetaCache(session.id);
+      return;
+    }
+    // Write-through кэша меты в **единственном шве записи**: свежие данные
+    // берутся из того же объекта, а `mtimeNs`/`size` — из проверенной метки,
+    // чтобы запись оставалась валидной по общему ключу свежести. Глубокая
+    // копия нужна: вызывающий может продолжить менять свой объект (кэш не
+    // должен это видеть).
+    try {
+      this._putMetaCache(session.id, structuredClone(this._stripHistory(sanitized)), written);
+    } catch {
+      // Не-клонируемое содержимое (не JSON-данные): кэш не обновляем, но
+      // старую запись снимаем — следующее чтение сверит файл и разберёт его
+      // заново. Запись на диск уже состоялась — отказ кэша её не ломает.
+      this._dropMetaCache(session.id);
+    }
   }
 
   /**
@@ -910,11 +1382,14 @@ export class FileStore implements SessionRepository {
   /**
    * Метаданные без истории (порт `SessionRepository.loadLight`). Файловая
    * реализация всё равно разбирает JSON, но сообщения не десериализуются.
+   *
+   * Читается через кэш меты (`_readCachedMeta`) — при неизменённом файле история
+   * не разбирается вообще.
    */
   async loadLight(sessionId: string): Promise<Session | null> {
-    const session = await this.load(sessionId);
-    return session
-      ? { ...session, messages: [], pendingMessages: [], steerInbox: [], checkpoints: [] }
+    const meta = await this._readCachedMeta(sessionId);
+    return meta
+      ? { ...meta, messages: [], pendingMessages: [], steerInbox: [], checkpoints: [] }
       : null;
   }
 
@@ -924,14 +1399,13 @@ export class FileStore implements SessionRepository {
    * очередь (`pendingMessages`/`steerInbox`) — как в хранилище.
    *
    * Отличие от `loadLight` — только очередь: она нужна сводке сессии и «Стопу»
-   * (`pending_messages`/`pending_count` в DTO). Файловый backend остаётся
-   * документным (ADR-148 «Границы»): файл читается целиком, экономии нет —
-   * метод существует ради единого контракта порта.
+   * (`pending_messages`/`pending_count` в DTO). История не разбирается: мета
+   * берётся из кэша (`_readCachedMeta`).
    */
   async loadMeta(sessionId: string): Promise<Session | null> {
-    const session = await this.load(sessionId);
-    return session
-      ? { ...session, messages: [], checkpoints: [], references: [], stickyNotes: [] }
+    const meta = await this._readCachedMeta(sessionId);
+    return meta
+      ? { ...meta, messages: [], checkpoints: [], references: [], stickyNotes: [] }
       : null;
   }
 
@@ -939,14 +1413,14 @@ export class FileStore implements SessionRepository {
    * Child-наборы без истории (порт `SessionRepository.loadExtras`, ADR-148 этап 5):
    * `references`/`stickyNotes` — только они и нужны вызывающему.
    *
-   * Файловая реализация остаётся документной (ADR-148 «Границы»): запись
-   * читается целиком, выигрыша нет — метод существует ради единого контракта
-   * порта. `null` — сессии нет (пустые наборы — валидный ответ).
+   * Файловая реализация читает только мету (`_readCachedMeta`, история не
+   * разбирается — ADR-148 этап 5). `null` — сессии нет (пустые наборы —
+   * валидный ответ).
    */
   async loadExtras(sessionId: string): Promise<SessionExtras | null> {
-    const session = await this.load(sessionId);
-    return session
-      ? { references: session.references ?? [], stickyNotes: session.stickyNotes ?? [] }
+    const meta = await this._readCachedMeta(sessionId);
+    return meta
+      ? { references: meta.references ?? [], stickyNotes: meta.stickyNotes ?? [] }
       : null;
   }
 
@@ -1020,13 +1494,16 @@ export class FileStore implements SessionRepository {
     } finally {
       lock.release();
       this._sessionLocks.delete(sessionId);
+      // Кэш меты живёт по файлу: файла нет — записи тоже быть не должно.
+      this._dropMetaCache(sessionId);
     }
   }
 
   /**
    * Общая проверка фильтра списка для `list`/`listLight` — семантика одна,
    * чтобы реализации не расходились. `search` смотрит title и содержимое
-   * сообщений (у `listLight` сессия ещё загружена целиком — до срезания истории).
+   * сообщений: он работает только на полном документе (`list`), `listLight`
+   * такой запрос делегирует ему.
    */
   private _matchesFilter(session: Session, filter?: SessionFilter): boolean {
     if (filter?.projectId && session.projectId !== filter.projectId) return false;
@@ -1075,12 +1552,21 @@ export class FileStore implements SessionRepository {
    * очередью** (`pendingMessages`/`steerInbox` сохранены — она мала, нужна
    * recovery/автозапуску и лежит в самой записи сессии).
    *
-   * Чтение **последовательное**: сессия — один JSON-файл, `JSON.parse` неизбежно
-   * читает историю, но одновременно в памяти только одна запись. `Promise.all`
-   * (как в `list`) держал бы полные истории **всех** сессий сразу — на инстансах
-   * с сотнями сессий это давало пик heap и OOM при автоскане/recovery.
+   * Метаданные читаются через `_readCachedMeta` (кэш + `stat`-сверка), поэтому
+   * при неизменённых файлах история **не разбирается** (на стенде 173 сессии /
+   * 412 МБ — 4.4 с → десятки мс). Чтение остаётся **последовательным**: сессия —
+   * один JSON-файл, и `Promise.all` (как в `list`) держал бы разобранные истории
+   * **всех** сессий сразу — пик heap и OOM на больших инстансах.
+   *
+   * Фильтр `search` ищет по `content` сообщений — в мете истории нет, поэтому
+   * такой запрос делегируется сканирующему `list` (полный документ): поиск не
+   * ломается, платит за него только он.
    */
   async listLight(filter?: SessionFilter): Promise<Session[]> {
+    if (filter?.search) {
+      const found = await this.list({ ...filter });
+      return found.map((session) => ({ ...session, messages: [], checkpoints: [] }));
+    }
     const dir = this._sessionsDir();
     let files: string[];
     try {
@@ -1089,13 +1575,31 @@ export class FileStore implements SessionRepository {
       return [];
     }
 
+    // Ленивая загрузка файла-кэша: мета приходит из него (проверка свежести —
+    // `stat` внутри `_readCachedMeta`), иначе первый список после рестарта
+    // снова разбирал бы историю всех сессий.
+    await this._ensureMetaCacheLoaded();
+
+    // Записи кэша, чьих файлов больше нет, снимаем: сессию мог удалить **другой**
+    // процесс/экземпляр, а на чтении снимается только запрошенный id — иначе
+    // такая запись занимает бюджет до вытеснения и попадает в файл-кэш.
+    // Список файлов уже получен `readdir` выше, поэтому цена — O(размер кэша)
+    // по Map, без I/O (в списки удалённая сессия и так не попадает).
+    const presentIds = new Set<string>();
+    for (const file of files) {
+      if (file.endsWith('.json')) presentIds.add(file.slice(0, -'.json'.length));
+    }
+    for (const id of [...this._metaCache.keys()]) {
+      if (!presentIds.has(id)) this._dropMetaCache(id);
+    }
+
     const sessions: Session[] = [];
     for (const file of files) {
       if (!file.endsWith('.json')) continue;
-      const session = await this.load(file.replace('.json', ''));
+      const session = await this._readCachedMeta(file.replace('.json', ''));
       if (!session) continue;
       if (!this._matchesFilter(session, filter)) continue;
-      sessions.push({ ...session, messages: [], checkpoints: [] });
+      sessions.push(session);
     }
     return sessions.sort(
       (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),

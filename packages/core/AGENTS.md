@@ -3453,6 +3453,27 @@
   legacy без поля → `[]`, методы `findProfileByExternalId`/`linkIdentity`/`unlinkIdentity`),
   `FileStore.listForUserScope(userId, projectIds)` — «свои + сессии моих проектов» (ADR-089;
   `listForUser` — только свои),
+  кэш **метаданных** сессий внутри файловой реализации (`FileStore._metaCache`, бюджет
+  `StorageConfig.metaCacheBytes`, дефолт 64 МиБ, LRU; ключ свежести `mtimeNs`+`size` файла,
+  write-through в едином шве записи `_writeSession` — иначе список разбирал историю всех
+  сессий на каждое чтение; метка свежести снимается `stat`-ом **временного** файла до
+  `rename` + после записи один `stat` целевого файла (размер/`mtimeNs`/inode) — иначе чужой
+  писатель в окне `rename`→`stat` подсунул бы кэшу метку своего файла и инстанс отдавал бы
+  устаревшую мету; мета мимо `FileStore` (внешнее удаление) вычищается из кэша на `listLight`;
+  `listLight` с `search` делегируется полному `list`),
+  **персистентный** файл-кэш той же меты (`StorageConfig.metaCacheFile`, дефолт
+  `{dataDir}/cache/session-meta.json`, `''` — только память; формат
+  `{version:1, entries:[{id, mtimeNs, size, meta}]}` — bigint строками, порядок = LRU;
+  загрузка ленивая и single-flight (`_ensureMetaCacheLoaded`), записи **не** доверяем —
+  та же `stat`-сверка `mtimeNs`+`size` при чтении; запись дебаунсом ~1 с
+  (`_scheduleMetaCacheSave`, `unref`, атомарно tmp→rename, ошибки → `console.warn`;
+  автоматическая запись только если кэш в процессе читали), публичный `flushMetaCache()`
+  пишет принудительно и зовётся из `StorageContext.close` файлового backend'а —
+  то есть на graceful shutdown `synth serve`; убирает холодный старт: стенд
+  173 сессии / 412 МБ, первый `listLight` после рестарта 4.0 с → 41 мс при кэш-файле
+  ~1 МБ; каталог `{dataDir}/cache/` не пересекается с `sessions/` (листинги не видит),
+  `SessionManager` держит снимок лёгкого списка (`_lightSnapshot`: single-flight + TTL 1 с,
+  сброс на любой мутации менеджера через `_store*`-помощники / `invalidateListSnapshot()`),
   `FileMutex` (`file-mutex.ts`, ADR-051/ADR-089: `mkdir`-лок + stale takeover для общего
   `dataDir`; `ScheduleStore.crossProcess` сериализует мутации) — реализация интерфейса
   `Mutex` (`mutex.ts`: `withLock(fn, opts?)`; `ScheduleStore`/лок миграций зависят от

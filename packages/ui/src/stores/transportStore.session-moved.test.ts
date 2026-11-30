@@ -19,7 +19,7 @@ vi.mock('@/hooks/useNotification', () => ({
   notifyMessage: vi.fn(),
 }))
 
-import { createDispatcher } from './transportStore'
+import { createDispatcher, __resetTreeRefreshForTests, TREE_REFRESH_DEBOUNCE_MS } from './transportStore'
 import { useSessionsStore } from './sessionsStore'
 import { useProjectsStore } from './projectsStore'
 import { useFilesStore } from './filesStore'
@@ -38,6 +38,9 @@ describe('transportStore dispatcher: session.moved (ADR-040)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    // Перечитывание списков дерева склеено окном `TREE_REFRESH_DEBOUNCE_MS`.
+    vi.useFakeTimers()
+    __resetTreeRefreshForTests()
     useSessionsStore.setState({ sessions: [{ id: 's1', project_id: 'p0' } as never] })
     loadSpy = vi.spyOn(useProjectsStore.getState(), 'loadProjects').mockImplementation(async () => {})
     refreshSpy = vi.spyOn(useFilesStore.getState(), 'refreshProject').mockImplementation(async () => {})
@@ -45,24 +48,28 @@ describe('transportStore dispatcher: session.moved (ADR-040)', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+    __resetTreeRefreshForTests()
+    vi.useRealTimers()
   })
 
-  it('патчит project_id сессии, перечитывает сессию, проекты и дерево Files', () => {
+  it('патчит project_id сессии, перечитывает сессию, проекты и дерево Files', async () => {
     dispatch(makeEvent('session.moved', 's1', { session_id: 's1', project_id: 'p1' }))
 
     const patched = useSessionsStore.getState().sessions.find((s) => s.id === 's1')
     expect(patched!.project_id).toBe('p1')
     expect(synthApi.getSession).toHaveBeenCalledWith('s1')
-    expect(loadSpy).toHaveBeenCalled()
     expect(refreshSpy).toHaveBeenCalledWith('p1')
+    await vi.advanceTimersByTimeAsync(TREE_REFRESH_DEBOUNCE_MS + 50)
+    expect(loadSpy).toHaveBeenCalledTimes(1)
   })
 
-  it('отвязка от проекта (project_id=null): project_id сброшен, дерево не трогаем', () => {
+  it('отвязка от проекта (project_id=null): project_id сброшен, дерево не трогаем', async () => {
     dispatch(makeEvent('session.moved', 's1', { session_id: 's1', project_id: null }))
 
     const patched = useSessionsStore.getState().sessions.find((s) => s.id === 's1')
     expect(patched!.project_id).toBeNull()
-    expect(loadSpy).toHaveBeenCalled()
     expect(refreshSpy).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(TREE_REFRESH_DEBOUNCE_MS + 50)
+    expect(loadSpy).toHaveBeenCalledTimes(1)
   })
 })
