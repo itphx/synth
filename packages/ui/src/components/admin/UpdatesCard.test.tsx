@@ -140,6 +140,15 @@ async function clickSwitch(container: HTMLElement, wrapperTestId: string): Promi
 
 const IDLE_SNAPSHOT: UpdateApplySnapshot = { state: 'idle', lines: [] }
 
+/**
+ * Шапка лога установки: её формирует **сервер** (в `lines`/кадре `snapshot`),
+ * клиент шапку не реконструирует.
+ */
+const LOG_HEADER = [
+  'Установка @itphx/synth@0.20.0 (канал stable, реестр https://registry.npmjs.org)...',
+  '$ npm install -g @itphx/synth@0.20.0 --@itphx:registry=https://registry.npmjs.org --prefer-online (npm 10.9.0)',
+]
+
 let getSettings: MockInstance
 let putSettings: MockInstance
 let handleCheckUpdates: MockInstance
@@ -176,7 +185,10 @@ beforeEach(() => {
   applyUpdates = vi
     .spyOn(updatesApi, 'applyUpdate')
     .mockImplementation(async (_input, onEvent) => {
-      onEvent({ type: 'start', message: 'npm install -g @itphx/synth@0.20.0' })
+      // Реальный поток: `start` (метаданные) → `snapshot` с логом сервера (шапка)
+      // → live-вывод → `done`.
+      onEvent({ type: 'start', message: LOG_HEADER[0] })
+      onEvent({ type: 'snapshot', lines: [...LOG_HEADER] })
       onEvent({ type: 'progress', data: 'added 1 package' })
       onEvent({ type: 'stderr', data: 'npm warn deprecated' })
       onEvent({
@@ -855,5 +867,71 @@ describe('UpdatesCard (ADR-133)', () => {
     const again = await renderCard()
     expect(byTestId(again, 'updates-error')).toBeNull()
     expect(byTestId(again, 'updates-progress')).toBeNull()
+  })
+
+  /**
+   * Баг владельца: «в логе обновления вообще ничего не отображается». Лог (шапка
+   * + вывод npm) — серверный, и пока установка идёт, он открыт в активном блоке.
+   */
+  it('во время установки лог открыт и начинается шапкой', async () => {
+    applyUpdates.mockImplementation((_input, onEvent) => {
+      onEvent({ type: 'start', message: LOG_HEADER[0] })
+      onEvent({ type: 'snapshot', lines: [...LOG_HEADER] })
+      onEvent({ type: 'progress', data: 'added 1 package' })
+      // Установка идёт на сервере — поток не завершается.
+      return new Promise<void>(() => undefined)
+    })
+
+    const container = await renderCard()
+    await click(container, 'updates-check')
+    await click(container, 'updates-apply')
+
+    expect(byTestId(container, 'updates-progress')).not.toBeNull()
+    // Завершённого лога пока нет — свёрнутого блока тоже.
+    expect(byTestId(container, 'updates-log-details')).toBeNull()
+    const log = byTestId(container, 'updates-log')?.textContent ?? ''
+    expect(log).toContain(LOG_HEADER[0])
+    expect(log).toContain(LOG_HEADER[1])
+    expect(log).toContain('added 1 package')
+  })
+
+  it('после завершения лог свёрнут в details и раскрывается по клику', async () => {
+    const container = await renderCard()
+    await click(container, 'updates-check')
+    await click(container, 'updates-apply')
+
+    // Активного блока (спиннер/отмена) больше нет: установка завершена.
+    expect(byTestId(container, 'updates-progress')).toBeNull()
+    const details = byTestId(container, 'updates-log-details') as HTMLDetailsElement | null
+    expect(details).not.toBeNull()
+    // По умолчанию закрыт: карточка не выглядит как «установка идёт».
+    expect(details!.open).toBe(false)
+    expect(byTestId(container, 'updates-log-summary')?.textContent).toContain('Installation log')
+    // Лог доступен без перезагрузки: шапка и вывод npm внутри.
+    const log = byTestId(container, 'updates-log')?.textContent ?? ''
+    expect(log).toContain(LOG_HEADER[0])
+    expect(log).toContain('added 1 package')
+
+    await clickElement(details!.querySelector('summary') as HTMLElement)
+    expect(details!.open).toBe(true)
+  })
+
+  it('восстановленный терминальный снапшот даёт свёрнутый лог, а не «идёт установка»', async () => {
+    getApplyStatus.mockResolvedValue({
+      state: 'done',
+      version: '0.19.0',
+      channel: 'stable',
+      restartScheduled: false,
+      message: 'installed',
+      lines: [...LOG_HEADER, 'added 1 package'],
+    })
+    const container = await renderCard()
+
+    expect(byTestId(container, 'updates-progress')).toBeNull()
+    expect(byTestId(container, 'updates-cancel')).toBeNull()
+    const details = byTestId(container, 'updates-log-details') as HTMLDetailsElement | null
+    expect(details).not.toBeNull()
+    expect(details!.open).toBe(false)
+    expect(byTestId(container, 'updates-log')?.textContent).toContain('added 1 package')
   })
 })

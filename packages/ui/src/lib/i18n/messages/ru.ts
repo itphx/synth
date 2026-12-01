@@ -3224,6 +3224,7 @@ export const dict = {
   'admin.updates.restartUnsupported': 'Перезапуск недоступен: {reason}',
   'admin.updates.restartUnavailable': 'Перезапуск инстанса недоступен в этом режиме.',
   'admin.updates.progressTitle': 'Установка обновления',
+  'admin.updates.logToggle': 'Лог установки ({count})',
   'admin.updates.cancel': 'Отмена',
   'admin.updates.cancelled': 'Установка отменена',
   'admin.updates.doneRestartScheduled': 'Обновление установлено. Инстанс перезапускается…',

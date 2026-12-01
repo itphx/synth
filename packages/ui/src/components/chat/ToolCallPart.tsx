@@ -326,8 +326,14 @@ export function ToolCallPart({ toolCall, nested, secrets, sessionId, children, p
       ? 'text-muted-foreground/70'
       : ''
 
+  // Собственный вертикальный отступ — только у вложенных вызовов (они живут
+  // внутри карточки родителя, вне контейнера частей шага) и у `plain`-варианта
+  // (тело служебного блока). В частях шага ритм задаёт `[data-parts]`
+  // (`styles/index.css`): раньше здесь стоял `mb-2`, и он складывался с
+  // `margin-bottom` правила ленты у `data-card` (внутренний блок) — зазор
+  // «тул → тул» выходил вдвое больше, чем «размышление → тул».
   return (
-    <div className={nested ? 'mb-1 ml-3' : plain ? 'mb-0' : 'mb-2'}>
+    <div className={nested ? 'mb-1 ml-3' : plain ? 'mb-0' : undefined}>
       <div
         data-card="service"
         data-tool-status={toolCall.status ?? ''}

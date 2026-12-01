@@ -409,12 +409,15 @@ export function UpdatesCard({
     done !== null && pendingUpdate !== null && done.version === pendingUpdate.version
 
   /**
-   * Лог установки: пока идёт операция и после живой ошибки (диагностика).
-   * Восстановленный из снапшота терминальный статус лог не показывает — иначе
-   * карточка после входа в раздел выглядела бы как «установка идёт прямо
-   * сейчас» (спиннер + «Установка обновления») для давно завершённой операции.
+   * Лог установки. Пока идёт операция — активный блок (спиннер, отмена, хвост
+   * вывода). После завершения (`done`/`error`/`cancelled`) лог **не исчезает**, а
+   * сворачивается в `<details>` — диагностика доступна без перезагрузки, но
+   * карточка не выглядит как «установка идёт прямо сейчас» (то же для
+   * восстановленного снапшота терминального состояния).
    */
-  const showProgress = updating || (progress.length > 0 && errorKind === 'apply')
+  const applyFinished = applyState === 'done' || applyState === 'error' || applyState === 'cancelled'
+  const showActiveProgress = updating
+  const showLogDetails = !updating && applyFinished && progress.length > 0
 
   /** Кнопка ручного перезапуска (в блоке завершённой установки). */
   const restartNowButton =
@@ -712,7 +715,7 @@ export function UpdatesCard({
         </div>
       )}
 
-      {showProgress && (
+      {showActiveProgress && (
         <div className="space-y-2 min-w-0" data-testid="updates-progress">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0 text-sm font-medium text-foreground">
@@ -737,6 +740,27 @@ export function UpdatesCard({
             {progress.slice(-UPDATE_PROGRESS_VISIBLE_LINES).join('\n')}
           </pre>
         </div>
+      )}
+
+      {/* Завершённая установка: лог доступен, но свёрнут (по умолчанию закрыт). */}
+      {showLogDetails && (
+        <details
+          className="space-y-2 rounded-lg border border-border/60 bg-surface-inset p-2 min-w-0"
+          data-testid="updates-log-details"
+        >
+          <summary
+            className="cursor-pointer select-none text-xs font-medium text-muted-foreground break-words"
+            data-testid="updates-log-summary"
+          >
+            {t('admin.updates.logToggle', { count: progress.length })}
+          </summary>
+          <pre
+            className="mt-2 max-h-40 overflow-auto rounded-lg border border-border/60 bg-surface-inset p-2 font-mono text-[0.6875rem] leading-relaxed text-muted-foreground whitespace-pre-wrap break-words"
+            data-testid="updates-log"
+          >
+            {progress.slice(-UPDATE_PROGRESS_VISIBLE_LINES).join('\n')}
+          </pre>
+        </details>
       )}
 
       {updateError && (

@@ -16,6 +16,18 @@ const { checkMock, latestMock, versionsMock } = vi.hoisted(() => ({
   versionsMock: vi.fn(),
 }));
 
+/**
+ * Шапка лога установки: её кладёт в `lines` **сервер** (клиент не реконструирует):
+ * сообщение операции и фактический argv дочернего npm.
+ */
+function headerLines(npmVersion = '10.9.0'): string[] {
+  return [
+    'Установка @itphx/synth@1.2.3 (канал stable, реестр https://registry.npmjs.org)...',
+    '$ npm install -g @itphx/synth@1.2.3 --@itphx:registry=https://registry.npmjs.org --prefer-online' +
+      (npmVersion ? ` (npm ${npmVersion})` : ''),
+  ];
+}
+
 vi.mock('../../update-checker.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../update-checker.js')>();
   return {
@@ -405,7 +417,12 @@ describe('фоновая установка: status/cancel/догон (ADR-133)'
 
     stdout('added 1 package\n');
     const running = (await (await app.request('/apply/status')).json()) as Record<string, unknown>;
-    expect(running).toMatchObject({ state: 'running', version: '1.2.3', lines: ['added 1 package'] });
+    // Лог начинается шапкой: она формируется на сервере, а не клиентом.
+    expect(running).toMatchObject({
+      state: 'running',
+      version: '1.2.3',
+      lines: [...headerLines(), 'added 1 package'],
+    });
 
     close(0);
     await vi.waitFor(async () => {
@@ -450,11 +467,11 @@ describe('фоновая установка: status/cancel/догон (ADR-133)'
       npmVersion: '10.9.0',
     });
     expect(events[0]!.command).toContain('--prefer-online');
-    // Накопленный хвост приходит **одним** кадром `snapshot` (догон прогресса),
+    // Накопленный лог приходит **одним** кадром `snapshot` (догон прогресса),
     // а не повтором `progress` — потерянный кадр оставлял у клиента пустой лог.
     expect(events[1]).toMatchObject({
       type: 'snapshot',
-      lines: ['added 1 package', 'added 2 packages'],
+      lines: [...headerLines(), 'added 1 package', 'added 2 packages'],
     });
     expect(events.filter((event) => event.type === 'progress')).toEqual([]);
     expect(events.at(-1)).toMatchObject({ type: 'done', version: '1.2.3' });
@@ -595,7 +612,10 @@ describe('GET /api/v2/updates/apply/stream: поток без запуска (AD
 
     const events = parseEvents(await stream.text());
     expect(events[0]).toMatchObject({ type: 'start', version: '1.2.3' });
-    expect(events[1]).toMatchObject({ type: 'snapshot', lines: ['added 1 package'] });
+    expect(events[1]).toMatchObject({
+      type: 'snapshot',
+      lines: [...headerLines(), 'added 1 package'],
+    });
     expect(events.slice(2, -1)).toEqual([]);
     expect(events.at(-1)).toMatchObject({ type: 'done', version: '1.2.3' });
     // Подписка версию/реестр не запрашивает и установку не запускает.
@@ -681,7 +701,7 @@ describe('SSE-контракт догона: кадр snapshot (без дубл�
       'progress',
       'done',
     ]);
-    expect(events[1]).toEqual({ type: 'snapshot', lines: ['added 1 package'] });
+    expect(events[1]).toEqual({ type: 'snapshot', lines: [...headerLines(), 'added 1 package'] });
     // Накопленная строка пришла только снапшотом — дубля в `progress` нет.
     expect(events[2]).toEqual({ type: 'progress', data: 'added 2 packages' });
   });
@@ -703,8 +723,114 @@ describe('SSE-контракт догона: кадр snapshot (без дубл�
 
     const events = parseEvents(await (await app.request('/apply/stream')).text());
     expect(events.map((event) => event.type)).toEqual(['start', 'snapshot', 'done']);
-    expect(events[1]).toEqual({ type: 'snapshot', lines: ['added 1 package'] });
+    expect(events[1]).toEqual({
+      type: 'snapshot',
+      lines: [...headerLines(), 'added 1 package'],
+    });
     expect(events[2]).toMatchObject({ type: 'done', version: '1.2.3' });
+  });
+
+  /**
+   * Баг владельца: «в логе обновления вообще ничего не отображается». Шапку
+   * собирал клиент из кадра `start`, а первый же (пустой на старте) `snapshot`
+   * стирал лог. Теперь шапка — часть серверного `lines`: первый кадр
+   * собственного запуска уже содержит её.
+   */
+  it('собственный запуск: start + snapshot, первая строка snapshot.lines — шапка', async () => {
+    latestMock.mockResolvedValue('1.2.3');
+    const { child, stdout, close } = controllableChild();
+    const service = new UpdateApplyService({ spawn: () => child, npmVersion: async () => '10.9.0' });
+    const app = createUpdateRoutes(auth, '/tmp/unused', {
+      selfUpdateSupport: () => ({ supported: true }),
+      applyService: service,
+    });
+
+    const res = await app.request(applyPost());
+    // npm ещё ничего не вывел — лог всё равно не пуст: в нём шапка.
+    stdout('added 1 package\n');
+    close(0);
+
+    const events = parseEvents(await res.text());
+    expect(events.map((event) => event.type)).toEqual(['start', 'snapshot', 'progress', 'done']);
+    expect(events[1]).toEqual({ type: 'snapshot', lines: headerLines() });
+    expect(events[2]).toEqual({ type: 'progress', data: 'added 1 package' });
+  });
+
+  /**
+   * O2 (найдено верификацией): шапка писалась только после `await
+   * detectNpmVersion()` (~100 мс), а состояние `running` и `lines: []` ставились
+   * синхронно. Подписка в этом окне (вторая вкладка, возврат в раздел) получала
+   * пустой `snapshot.lines` и оставалась без шапки — тот же симптом «пустой лог».
+   */
+  it('подписка в окне до ответа npm --version: snapshot.lines уже не пуст и начинается шапкой', async () => {
+    latestMock.mockResolvedValue('1.2.3');
+    let release: ((version: string | undefined) => void) | undefined;
+    const { child, close } = controllableChild();
+    const spawnMock = vi.fn(() => child);
+    const service = new UpdateApplyService({
+      spawn: spawnMock,
+      npmVersion: () =>
+        new Promise<string | undefined>((resolve) => {
+          release = resolve;
+        }),
+    });
+    const app = createUpdateRoutes(auth, '/tmp/unused', {
+      selfUpdateSupport: () => ({ supported: true }),
+      applyService: service,
+    });
+
+    // Собственный запуск: тело ответа не читаем — интересно окно до версии npm.
+    const applying = app.request(applyPost());
+    await vi.waitFor(() => expect(service.getSnapshot().state).toBe('running'));
+
+    // Подписка (resume/вторая вкладка) приходит до того, как `npm --version` ответил.
+    const stream = await app.request('/apply/stream');
+    expect(service.getSnapshot().npmVersion).toBeUndefined();
+
+    release?.('10.9.0');
+    await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(1));
+    close(0);
+    await applying;
+
+    const events = parseEvents(await stream.text());
+    const snapshots = events.filter((event) => event.type === 'snapshot');
+    expect(snapshots).toHaveLength(1);
+    const lines = snapshots[0]!.lines as string[];
+    // Регресс O2: лог не пуст — первая строка шапка (без суффикса: версии ещё не было).
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines).toEqual(headerLines(''));
+    // Поля кадра `start` не менялись: версия npm приходит им же, когда ответит диагностика.
+    const starts = events.filter((event) => event.type === 'start');
+    expect(starts[0]).toMatchObject({ command: expect.stringContaining('--prefer-online') });
+    expect(starts.at(-1)).toMatchObject({ npmVersion: '10.9.0' });
+  });
+
+  it('догон после переподключения: шапка ровно один раз (без дублей)', async () => {
+    latestMock.mockResolvedValue('1.2.3');
+    const { child, stdout, close } = controllableChild();
+    const service = new UpdateApplyService({ spawn: () => child, npmVersion: async () => '10.9.0' });
+    const app = createUpdateRoutes(auth, '/tmp/unused', {
+      selfUpdateSupport: () => ({ supported: true }),
+      applyService: service,
+    });
+
+    const started = await app.request(applyPost());
+    await started.body?.cancel().catch(() => undefined);
+    stdout('added 1 package\n');
+
+    // Переподключение (новая вкладка/возврат в раздел): тот же лог с шапкой.
+    const reconnected = await app.request('/apply/stream');
+    close(0);
+
+    const events = parseEvents(await reconnected.text());
+    const snapshots = events.filter((event) => event.type === 'snapshot');
+    expect(snapshots).toHaveLength(1);
+    const lines = snapshots[0]!.lines as string[];
+    expect(lines.slice(0, 2)).toEqual(headerLines());
+    // Шапка не дублируется ни `start`-кадром в логе, ни повтором в снапшоте.
+    expect(lines.filter((line) => line.startsWith('Установка '))).toHaveLength(1);
+    expect(lines.filter((line) => line.startsWith('$ '))).toHaveLength(1);
+    expect(lines).toEqual([...headerLines(), 'added 1 package']);
   });
 
   it('успешная установка отмечается в кэше проверки (markApplied); провал — нет', async () => {

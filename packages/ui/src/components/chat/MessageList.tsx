@@ -24,11 +24,8 @@ import {
 import { useUIStore } from '@/stores/useUIStore'
 import { useBackClose } from '@/hooks/useBackClose'
 import { useI18n } from '@/lib/i18n'
-import {
-  readChatScroll,
-  rememberChatScroll,
-  type ChatScrollState,
-} from '@/lib/chatScrollMemory'
+import { readChatScroll } from '@/lib/chatScrollMemory'
+import { useStickToBottom } from '@/hooks/useStickToBottom'
 
 /**
  * Группа сообщений ленты (ADR-118 §1): **сегменты одного хода** склеиваются в
@@ -136,13 +133,6 @@ interface MessageListProps {
 
 const VIRTUALIZE_THRESHOLD = 30
 const OVERSCAN = 30
-
-/**
- * Расстояние до низа, при котором прокрутка считается «приклеенной» к низу (px).
- * Тот же порог, что был в `handleScroll` — вынесен, чтобы им пользовалось и
- * восстановление позиции.
- */
-const BOTTOM_THRESHOLD = 60
 
 /**
  * Предел кадров, отведённых на восстановление позиции после смены сессии.
@@ -323,34 +313,45 @@ export function MessageList({
   const containerRef = useRef<HTMLDivElement>(null)
   const chatZoneRef = useRef<HTMLDivElement>(null)
   const [btnLeft, setBtnLeft] = useState<number | null>(null)
-  /**
-   * «Приклеен к низу» — флаг **сессии**, а не компонента: вкладки чата не
-   * размонтируются при переключении, и унаследованный от чужой ленты флаг
-   * выключал бы автоскролл вниз после возврата. Стартовое значение — из
-   * памяти сессии, дальше его ведёт восстановление позиции ниже.
-   */
-  const [autoScroll, setAutoScroll] = useState(
-    () => (sessionId ? readChatScroll(sessionId)?.atBottom : null) ?? true,
-  )
-  const [showScrollBtn, setShowScrollBtn] = useState(false)
   const lastClickedRef = useRef<string | null>(null)
-  /**
-   * Последнее наблюдаемое состояние прокрутки — **синхронный** снимок для
-   * памяти сессии: запись в память троттлится кадром, и без снимка
-   * размонтирование/скрытие ленты могло потерять последний сдвиг.
-   */
-  const scrollStateRef = useRef<(ChatScrollState & { sessionId: string }) | null>(null)
-  /** Запланированная запись памяти (троттлинг по кадру). */
-  const memoryFrameRef = useRef<number | null>(null)
   /**
    * Идёт восстановление позиции после монтирования/смены сессии.
    *
    * Пока флаг поднят, автоскролл вниз не вмешивается: пассивный эффект
    * автоскролла может быть выполнен с **устаревшим** `autoScroll` (состояние
    * ещё от предыдущей сессии), и без этого флага он утаскивал бы ленту вниз
-   * поверх восстанавливаемой позиции.
+   * поверх восстанавливаемой позиции. Тот же флаг уважает коррекция высоты
+   * (`useStickToBottom`).
    */
   const restoringRef = useRef(false)
+
+  /**
+   * «Приклеен к низу», кнопка «вниз», затенение краёв и память позиции —
+   * **единый шов** `useStickToBottom`: высоту контента видит `ResizeObserver`,
+   * пороги терпимы к дробным пикселям масштаба UI, состояние пересчитывается
+   * сразу после коррекции (а не только по событию `scroll`).
+   */
+  const {
+    autoScroll,
+    setAutoScroll,
+    showScrollBtn,
+    handleScroll,
+    scrollToBottom,
+    syncScrollState,
+    observeContent,
+  } = useStickToBottom({ scrollRef, sessionId, restoringRef })
+
+  /**
+   * Колбэк-ref контента ленты. Один узел нужен двум потребителям: наблюдение за
+   * высотой (`observeContent`) и расчёт позиции кнопки «вниз» (`btnLeft`).
+   */
+  const zoneRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      chatZoneRef.current = node
+      observeContent(node)
+    },
+    [observeContent],
+  )
 
   /**
    * Развёрнутый ответ агента (ключ `MessageGroup.key`, `null` — свёрнуто).
@@ -437,21 +438,6 @@ export function MessageList({
     ro.observe(zone)
     return () => ro.disconnect()
   }, [])
-
-  /**
-   * ADR-118 §5: живой контент — **части** сообщения (`partsBySession`), а не
-   * отдельный «стрим». Для автоскролла хватает объёма накопленного текста.
-   */
-  const livePartsSize = useChatStore((s) => {
-    if (!sessionId) return 0
-    const byMessage = s.partsBySession[sessionId]
-    if (!byMessage) return 0
-    let size = 0
-    for (const parts of Object.values(byMessage)) {
-      for (const part of Object.values(parts)) size += part.text.length + (part.raw?.length ?? 0)
-    }
-    return size
-  })
 
   /**
    * Карта живых частей сессии (ADR-118 §5) — **один** селектор на список.
@@ -748,90 +734,6 @@ export function MessageList({
     virtualizer.measure()
   }, [chatDensity, chatViewMode, virtualizer])
 
-  const scrollToBottom = useCallback((smooth = true) => {
-    if (!scrollRef.current) return
-    scrollRef.current.scrollTo({
-      top: scrollRef.current.scrollHeight,
-      behavior: smooth ? 'smooth' : 'instant',
-    })
-    setAutoScroll(true)
-    setShowScrollBtn(false)
-  }, [])
-
-  /**
-   * Пересчитать состояние прокрутки по фактическим размерам контейнера:
-   * «приклеен к низу», кнопка «вниз», затенение краёв и — опционально — запись
-   * позиции в память сессии.
-   *
-   * Вынесено из `handleScroll`: ту же логику применяет восстановление позиции
-   * после отрисовки ленты, но без повторной записи в память (значение только что
-   * оттуда).
-   */
-  const syncScrollState = useCallback(
-    (remember = true) => {
-      const el = scrollRef.current
-      if (!el) return
-      const { scrollTop, scrollHeight, clientHeight } = el
-      const atBottom = scrollHeight - scrollTop - clientHeight < BOTTOM_THRESHOLD
-      setAutoScroll(atBottom)
-      setShowScrollBtn(!atBottom && scrollHeight > clientHeight + 100)
-
-      const hasTop = scrollTop > 1
-      const hasBottom = scrollHeight - scrollTop - clientHeight > 1
-      if (hasTop && hasBottom) {
-        el.setAttribute('data-scroll-shadow', 'top-bottom')
-      } else if (hasTop) {
-        el.setAttribute('data-scroll-shadow', 'top')
-      } else if (hasBottom) {
-        el.setAttribute('data-scroll-shadow', 'bottom')
-      } else {
-        el.removeAttribute('data-scroll-shadow')
-      }
-
-      if (!remember || !sessionId) return
-      // Снимок — сразу (его прочтёт размонтирование/скрытие ленты), запись — не
-      // чаще кадра: `scroll` приходит десятками событий в секунду.
-      scrollStateRef.current = { sessionId, atBottom, scrollTop }
-      if (memoryFrameRef.current != null) return
-      memoryFrameRef.current = requestAnimationFrame(() => {
-        memoryFrameRef.current = null
-        const state = scrollStateRef.current
-        if (state) rememberChatScroll(state.sessionId, state)
-      })
-    },
-    [sessionId],
-  )
-
-  const handleScroll = useCallback(() => {
-    syncScrollState(true)
-  }, [syncScrollState])
-
-  /**
-   * Память позиции прокрутки: **на сессию** (`lib/chatScrollMemory`).
-   *
-   * Вкладки чата реконсилируются без размонтирования (`CenterPanel` рендерит
-   * `<ChatTab tab={…}>` без `key`), поэтому при переходе «основная сессия →
-   * дочерняя → обратно» тот же `MessageList` получает новый `sessionId` и
-   * унаследованный `scrollTop` чужой ленты (а вместе с ним — чужой флаг
-   * `autoScroll`, из-за которого не срабатывал автоскролл вниз). Позицию
-   * прошлой сессии фиксируем, новую — восстанавливаем эффектом ниже.
-   */
-  useEffect(() => {
-    const sid = sessionId
-    return () => {
-      if (memoryFrameRef.current != null) {
-        cancelAnimationFrame(memoryFrameRef.current)
-        memoryFrameRef.current = null
-      }
-      const state = scrollStateRef.current
-      // Снимок мог остаться от прошлой сессии — чужой позиции не приписываем.
-      if (sid && state && state.sessionId === sid) {
-        rememberChatScroll(sid, state)
-      }
-      scrollStateRef.current = null
-    }
-  }, [sessionId])
-
   /**
    * Восстановление позиции прокрутки сессии — **после фактической отрисовки**
    * ленты.
@@ -849,11 +751,6 @@ export function MessageList({
    * позицией владеет человек.
    */
   useLayoutEffect(() => {
-    // Недописанная запись прошлой сессии уже в памяти — кадр не нужен.
-    if (memoryFrameRef.current != null) {
-      cancelAnimationFrame(memoryFrameRef.current)
-      memoryFrameRef.current = null
-    }
     const saved = sessionId ? readChatScroll(sessionId) : null
     // Нет памяти о сессии — прежнее поведение: лента открывается внизу.
     setAutoScroll(saved ? saved.atBottom : true)
@@ -878,6 +775,19 @@ export function MessageList({
       }
       observer?.disconnect()
       observer = null
+    }
+
+    /**
+     * Восстановление закончено на реальной высоте: снять флаг и **сразу**
+     * пересчитать состояние по факту (маска краёв, кнопка «вниз», «приклеен»).
+     *
+     * Без этого до первого `scroll`/изменения высоты затенение оставалось от
+     * прошлого состояния ленты — именно так лента «не доходила» до низа и
+     * оставалась с маской снизу.
+     */
+    const finish = () => {
+      stop()
+      syncScrollState(false)
     }
 
     /** Есть ли у ленты реальная высота (пустая/схлопнутая — контент ещё не отрисован). */
@@ -905,7 +815,7 @@ export function MessageList({
       frames += 1
       // Позиция выставлена на реальной и уже установившейся высоте — готово.
       if (stable >= 2 && frames >= 2 && hasContent(el)) {
-        stop()
+        finish()
       }
     }
 
@@ -921,7 +831,7 @@ export function MessageList({
           // закончено, иначе дальше ждём только роста высоты (`ResizeObserver`)
           // и не крутим кадры вхолостую.
           const node = scrollRef.current
-          if (!node || hasContent(node)) stop()
+          if (!node || hasContent(node)) finish()
           raf = null
           return
         }
@@ -953,7 +863,7 @@ export function MessageList({
         scrollToBottom(false)
       })
     }
-  }, [messages, livePartsSize, turn?.status, autoScroll, scrollToBottom, chatDensity, chatViewMode])
+  }, [messages, turn?.status, autoScroll, scrollToBottom, chatDensity, chatViewMode])
 
   /**
    * Пагинация истории: догрузка **старых** сообщений по кнопке над лентой.
@@ -1297,7 +1207,7 @@ export function MessageList({
           onScroll={handleScroll}
         >
           <div
-            ref={chatZoneRef}
+            ref={zoneRef}
             className="chat-column mx-auto w-full"
             data-view-mode={chatViewMode}
             data-density={chatDensity}

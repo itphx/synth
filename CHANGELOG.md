@@ -229,6 +229,27 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Fixed
 
+- **The update installation log is no longer empty: the header is produced by the server, and the log
+  is collapsed once installation finishes (ADR-133).** The header
+  (`Установка @itphx/synth@X (канал …, реестр …)...` and `$ npm install -g … (npm N)`) was assembled by
+  the **client** from the `start` frame while the server `lines` did not contain it; on subscription the
+  server always sends `start` → `snapshot`, and that `snapshot` is empty at start (npm has printed
+  nothing yet — `npm --version` runs before the spawn), so the full `lines` replacement on it wiped the
+  header that had just been added and the log stayed empty. Now the header lives in the server `lines`
+  (`maintenance/apply-service.ts`: `start()` adds it after `detectNpmVersion()`, one shared template —
+  `updateApplyMessage`/`applyHeaderLines`), so it is present in `GET /updates/apply/status`, in the
+  `snapshot` frame and in the reconnect catch-up (exactly once). The client
+  (`stores/updatesApplyStore.ts`) no longer reconstructs it: the `own` parameter and the
+  `pushLines(message)`/`pushLines('$ …')` branch of `case 'start'` are gone — `start` updates metadata
+  only and the log is server-owned. The `start` frame is kept (fields `message`/`command`/`npmVersion`
+  for backward compatibility). In the UI (`components/admin/UpdatesCard.tsx`) the log no longer
+  disappears after the operation finishes (`done`/`error`/`cancelled`): it collapses into
+  `<details data-testid="updates-log-details">` (“Installation log (N)”, i18n
+  `admin.updates.logToggle`), closed by default — diagnostics stay available without a reload while
+  the card does not look like an installation in progress (same for a restored snapshot). Tests:
+  `start` puts the header into `lines` (and without an npm version — without the suffix), the own-run
+  `snapshot` starts with the header, catch-up does not duplicate it, the store regression case
+  «`start` + `snapshot` with the header → the log is not empty» and the collapsed log in the card.
 - **Standalone on file storage: the project tree no longer hangs (session lists stop parsing history).**
   `FileStore.listLight`/`loadMeta`/`loadLight`/`loadExtras` read and parsed the full history of **every**
   session on each metadata read — on a real instance copy (173 sessions, 412 MB of documents, history-free

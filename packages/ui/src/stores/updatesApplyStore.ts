@@ -16,9 +16,11 @@
 //
 // Прогресс при возврате в раздел: переподписка **всегда** (старый поток мог
 // умереть тихо — прокси, сеть, таймаут — без события и без `abort`), а лог
-// восстанавливается **одним** кадром `snapshot` с накопленным хвостом сервера
-// (он заменяет лог целиком, без дублей с live). Поэтому `start` лог не
-// очищает: сброс делает только `startApply` (`IDLE_PATCH`).
+// восстанавливается **одним** кадром `snapshot` с накопленным логом сервера (он
+// заменяет лог целиком, без дублей с live). Лог **полностью серверный**: шапку
+// (сообщение операции + `$ argv npm`) сервер кладёт в те же `lines`, поэтому
+// клиент не реконструирует её ни из `start`, ни при собственном запуске. Поэтому
+// `start` лог и не очищает: сброс делает только `startApply` (`IDLE_PATCH`).
 //
 // Отмена — только явная (`cancelApply()` → `POST /updates/apply/cancel`).
 // Ожидание рестарта инстанса (`waitForRestart`) тоже живёт здесь, чтобы переход
@@ -76,7 +78,10 @@ export type UpdateApplyErrorKind = 'apply' | 'cancelled' | 'restartTimeout' | 'r
 export interface UpdatesApplyStore {
   /** Состояние операции на сервере. */
   state: UpdateApplyState
-  /** Хвост вывода npm (догоняется снапшотом и live-событиями). */
+  /**
+   * Лог установки как его отдаёт сервер (шапка + вывод npm): догоняется кадром
+   * `snapshot` и live-событиями; клиент его не реконструирует.
+   */
   lines: string[]
   version: string | null
   channel: ResolvedUpdateChannel | null
@@ -279,7 +284,7 @@ function isResponseError(err: unknown): boolean {
 }
 
 export const useUpdatesApplyStore = create<UpdatesApplyStore>((set, get) => {
-  /** Добавить строки вывода в хвост (с тем же лимитом, что у сервера). */
+  /** Добавить строки вывода в лог (с тем же лимитом, что у сервера). */
   const pushLines = (raw: string): void => {
     const fresh = raw
       .split(/\r?\n/)
@@ -360,18 +365,18 @@ export const useUpdatesApplyStore = create<UpdatesApplyStore>((set, get) => {
   /**
    * Обработка кадра SSE установки.
    *
-   * `own` — кадр **собственного** запуска (`POST /apply` этой вкладкой): только
-   * тогда шапка (сообщение + команда) дописывается в лог. При догоне шапка в лог
-   * не добавляется: лог заменяется кадром `snapshot`, а повторный `start` иначе
-   * дублировал бы её (и заголовок от другой операции).
+   * Лог установки — **полностью серверный**: шапка (сообщение операции + команда)
+   * уже входит в `lines` снапшота и кадра `snapshot`, поэтому `start` его не
+   * трогает (и не наполняет: клиент ничего не реконструирует). Иначе шапка
+   * пропадала: при собственном запуске `start` дописывал её в лог, а следующий
+   * же `snapshot` (на старте он пуст — npm ещё ничего не вывел) заменял лог
+   * целиком.
    */
-  const onEvent = (event: UpdateApplyEvent, own = false): void => {
+  const onEvent = (event: UpdateApplyEvent): void => {
     switch (event.type) {
       case 'start':
-        // `start` — только метаданные операции. Лог **не** очищается: сброс
-        // делает только `startApply` при собственном запуске. Иначе догон с
-        // потерянным хвостом (обрыв/переподключение SSE) оставлял пустой лог
-        // до перезагрузки страницы — баг «прогресс пропал при возврате в раздел».
+        // `start` — только метаданные операции. Лог **не** очищается и не
+        // дополняется: сброс делает только `startApply` при собственном запуске.
         set({
           state: 'running',
           version: event.version ?? null,
@@ -383,16 +388,11 @@ export const useUpdatesApplyStore = create<UpdatesApplyStore>((set, get) => {
           done: null,
           unsupportedReason: null,
         })
-        if (!own) break
-        if (event.message) pushLines(event.message)
-        if (event.command) {
-          pushLines(`$ ${event.command}${event.npmVersion ? ` (npm ${event.npmVersion})` : ''}`)
-        }
         break
       case 'snapshot': {
-        // Накопленный хвост сервера заменяет лог целиком (никаких дублей с live:
-        // новые строки приходят только `progress`/`stderr` уже **после** кадра).
-        // Битые данные кадра не должны ломать разбор потока.
+        // Лог сервера (шапка + накопленный хвост вывода) заменяет лог целиком
+        // (никаких дублей с live: новые строки приходят только `progress`/`stderr`
+        // уже **после** кадра). Битые данные кадра не должны ломать разбор потока.
         const lines = Array.isArray(event.lines)
           ? event.lines.filter((line) => typeof line === 'string')
           : []
@@ -429,14 +429,15 @@ export const useUpdatesApplyStore = create<UpdatesApplyStore>((set, get) => {
    * Подписка на поток установки. `body` — параметры **запуска** (`POST /apply`);
    * для чистого догона используйте `attachStream` ниже.
    *
-   * `own: true` — это собственный запуск: только он дописывает шапку в лог.
+   * Кадры обрабатываются одинаково: лог — серверный, поэтому «собственный
+   * запуск» в `onEvent` никак не выделяется.
    */
   const attach = async (body: ApplyUpdateInput): Promise<void> => {
     controller?.abort()
     const ctl = new AbortController()
     controller = ctl
     try {
-      await updatesApi.applyUpdate(body, (event) => onEvent(event, true), ctl.signal)
+      await updatesApi.applyUpdate(body, onEvent, ctl.signal)
     } catch (err) {
       if (ctl.signal.aborted) return
       handleStreamFailure(err)
@@ -458,7 +459,7 @@ export const useUpdatesApplyStore = create<UpdatesApplyStore>((set, get) => {
     const ctl = new AbortController()
     controller = ctl
     try {
-      await updatesApi.subscribeApply((event) => onEvent(event, false), ctl.signal)
+      await updatesApi.subscribeApply(onEvent, ctl.signal)
     } catch (err) {
       if (ctl.signal.aborted) return
       // Старый сервер без `/apply/stream`: догон недоступен, но состояние из

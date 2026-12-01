@@ -308,8 +308,11 @@ export function SubagentPart({ subagent }: { subagent: SubagentPartData }) {
       })
     : null
 
+  // Собственного вертикального отступа у карточки нет: в частях шага ритм
+  // задаёт контейнер `[data-parts]` (`styles/index.css`), иначе зазор зависел
+  // бы от типа пары карточек (см. `ToolCallPart`).
   return (
-    <div data-card="service" className="mb-2 rounded-md border border-border bg-muted overflow-hidden">
+    <div data-card="service" className="rounded-md border border-border bg-muted overflow-hidden">
       <div
         role="button"
         tabIndex={0}
@@ -393,37 +396,48 @@ export function SubagentPart({ subagent }: { subagent: SubagentPartData }) {
             </div>
           )}
 
-          {items.map((item, i) => {
-            if (item.type === 'reasoning') {
-              return <ReasoningBlock key={`r${i}`} reasoning={item.data.text} />
-            }
-            if (item.type === 'intermediate_text') {
-              return (
-                <div key={`it${i}`} className="my-2 text-sm">
-                  <MarkdownContent content={item.data.text} />
-                </div>
-              )
-            }
-            if (item.type === 'tool_calls') {
-              return item.calls.map((call, j) => (
-                <ToolCallPart
-                  key={call.id || j}
-                  toolCall={{
-                    name: call.name,
-                    args: call.args,
-                    id: call.id,
-                    callId: call.id,
-                    status: 'done',
-                    result: call.result,
-                    startedAt: call.started_at,
-                    completedAt: call.completed_at,
-                    iteration: call.iteration,
-                  }}
-                />
-              ))
-            }
-            return null
-          })}
+          {/*
+            Шаги ребёнка — тоже «части шага»: единый контейнер `[data-parts]`
+            даёт им тот же ровный ритм, что и карточкам хода (собственные
+            `mb-2`/`my-2` блоков сняты). `space-y-2` тела карточки этот ритм
+            не заменяет: он вешает отступ через `:where()` (нулевая
+            специфичность) и не выравнивает зазор между карточками разных типов.
+          */}
+          {items.length > 0 && (
+            <div data-parts="">
+              {items.map((item, i) => {
+                if (item.type === 'reasoning') {
+                  return <ReasoningBlock key={`r${i}`} reasoning={item.data.text} />
+                }
+                if (item.type === 'intermediate_text') {
+                  return (
+                    <div key={`it${i}`} className="text-sm">
+                      <MarkdownContent content={item.data.text} />
+                    </div>
+                  )
+                }
+                if (item.type === 'tool_calls') {
+                  return item.calls.map((call, j) => (
+                    <ToolCallPart
+                      key={call.id || j}
+                      toolCall={{
+                        name: call.name,
+                        args: call.args,
+                        id: call.id,
+                        callId: call.id,
+                        status: 'done',
+                        result: call.result,
+                        startedAt: call.started_at,
+                        completedAt: call.completed_at,
+                        iteration: call.iteration,
+                      }}
+                    />
+                  ))
+                }
+                return null
+              })}
+            </div>
+          )}
 
           {subagent.response && (
             <div>

@@ -248,12 +248,53 @@ html.device-tablet {
   max-width: 100%;
 }
 
-/* Плоские служебные строки: без фона/рамки/радиуса, без боковых отступов. */
+/* =============================================================
+   Ритм карточек шага (`[data-parts]`, ADR-118 §1).
+
+   Части шага — размышление (`ReasoningBlock`), промежуточный текст,
+   карточки инструментов (`ToolCallPart`) и саб-агента (`SubagentPart`) —
+   рендерятся в контейнере `[data-parts]`, и зазор между ними задаёт
+   **только его `gap`**, а не собственные отступы блоков.
+
+   Первопричина прежней асимметрии: отступ нёс каждый блок сам (`mb-2` у
+   карточек и `my-2` у промежуточного текста), а вдобавок правило ленты ниже
+   перебивало `mb-2` у `[data-card='service']` на `margin-bottom: 0.25rem`.
+   `data-card` стоит на разных уровнях: у `ReasoningBlock`/`SubagentPart` — на
+   самом блоке с `mb-2` (получалось 4px), а у `ToolCallPart` — на **внутреннем**
+   блоке, поэтому к его `mb-2` (8px) добавлялся ещё отступ правила (4px) и
+   «тул → тул» выходило 12px.
+
+   Теперь: контейнер даёт 8px в подробном виде и 4px в ленте для **любой** пары
+   карточек, а собственные `margin-block` детей обнулены. Правила вне `@layer`:
+   утилиты `mb-2`/`my-2` в разметке сняты, но если появятся снова — ритм не
+   сломается (структурные тесты проверяют и то, и другое).
+   ============================================================= */
+
+[data-parts] {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+/* Дети не отступают сами: между ними ровно `gap`, а не `mb`+`gap`. */
+[data-parts] > * {
+  margin-block: 0;
+}
+
+.chat-column[data-view-mode='feed'] [data-parts] {
+  gap: 0.25rem;
+  margin-bottom: 0.25rem;
+}
+
+/* Плоские служебные строки: без фона/рамки/радиуса, без боковых отступов.
+   `margin-bottom` здесь больше нет: ритм переехал в `gap` контейнера
+   `[data-parts]` (иначе у `ToolCallPart` он складывался с `mb-2` внешнего
+   блока — 12px против 4px у соседней пары). */
 .chat-column[data-view-mode='feed'] [data-card='service'] {
   background: transparent;
   border-color: transparent;
   border-radius: 0;
-  margin-bottom: 0.25rem;
 }
 
 .chat-column[data-view-mode='feed'] [data-card='service'] > :first-child {
@@ -1449,8 +1490,7 @@ html.pointer-coarse .markdown-content .md-code-download {
    Зазор вокруг линии даёт **только** обёртка разделителя (`py-1` — по 4px
    сверху и снизу) плюс одинаковые внутренние поля блоков-карточек. Раньше
    отступ задавали `my-1` на самой линии, и он складывался с `mb` последнего
-   блока предыдущего сегмента (`ReasoningBlock`/`ToolCallPart` несут `mb-2`,
-   промежуточные тексты — `my-2`): во flex-колонке отступы не схлопываются, и
+   блока предыдущего сегмента: во flex-колонке отступы не схлопываются, и
    зазор получался разным с двух сторон — над линией больше, чем под ней.
 
    Поэтому обе стороны шва зачищаются структурно (без `:has`):
@@ -1459,10 +1499,15 @@ html.pointer-coarse .markdown-content .md-code-download {
      глубине вложенности (обёртка `display: contents` + пузырь), включая
      обёртку сводки компакта (`div[data-service-content]` — тоже
      `display: contents`, лежит **внутри** пузыря, поэтому к ней ведёт цепочка
-     через пузырь, а не через `div:last-child`);
+     через пузырь, а не через `div:last-child`), и у контейнера частей шага
+     `[data-parts]` — он и есть последний блок сегмента, когда текст шага
+     идёт раньше него или его нет вовсе: свой `margin-bottom` (это ритм
+     карточек **внутри** шага) он не должен добавлять к зазору перед линией;
    - **верхний** отступ следующего за разделителем сегмента — у его первого
-     блока (ряд действий несёт `mt-2`, промежуточный текст — `my-2`, шапка —
-     `-mt-1`; без зачистки зазор снизу зависел бы от типа первого блока).
+     блока (ряд действий несёт `mt-2`, шапка — `-mt-1`; без зачистки зазор
+     снизу зависел бы от типа первого блока). Внутри `[data-parts]` чистить
+     нечего: `[data-parts] > * { margin-block: 0 }` — первый блок частей шага
+     верхнего отступа не имеет по построению.
 
    Разделитель — отдельный элемент-сиблиг сегмента, поэтому правила
    структурные: «прямой потомок блока хода, который не разделитель и не
@@ -1471,12 +1516,12 @@ html.pointer-coarse .markdown-content .md-code-download {
    ============================================================= */
 
 /* Нижний отступ предыдущего сегмента — на всех уровнях DOM: пузырь
-   (`div[data-bubble]`), его последний блок (зачистка `mb-2` у карточки
-   инструмента/блока размышлений и `my-2` у промежуточного текста) и последний
-   блок внутри обёртки сводки компакта. Обёртка `data-service-content` лежит
-   **внутри** пузыря (`display: contents` на селекторы не влияет), поэтому
-   к ней ведёт цепочка через пузырь; вариант селектора без пузыря оставлен
-   как защитный для раскладки, где обёртка — прямой ребёнок сегмента. */
+   (`div[data-bubble]`), его последний блок (текст шага, ряд действий) и
+   последний блок внутри обёртки сводки компакта. Обёртка
+   `data-service-content` лежит **внутри** пузыря (`display: contents` на
+   селекторы не влияет), поэтому к ней ведёт цепочка через пузырь; вариант
+   селектора без пузыря оставлен как защитный для раскладки, где обёртка —
+   прямой ребёнок сегмента. */
 [data-testid='turn-block'] > div:not([data-step-divider]):not(:last-child) > div:last-child > :last-child,
 [data-testid='turn-block'] > div:not([data-step-divider]):not(:last-child) > div:last-child > :last-child > :last-child,
 [data-testid='turn-block'] > div:not([data-step-divider]):not(:last-child) > div:last-child > div[data-service-content] > :last-child,
@@ -1484,8 +1529,19 @@ html.pointer-coarse .markdown-content .md-code-download {
   margin-bottom: 0;
 }
 
+/* Контейнер частей шага как последний блок сегмента перед разделителем: его
+   `margin-bottom` (ритм карточек) снимаем, иначе к зазору перед линией
+   добавились бы лишние 4–8px. Цепочка та же, что выше, но цель — сам
+   `[data-parts]`; `:last-child` обязателен: когда после частей идёт текст
+   шага, отступ как раз нужен. */
+[data-testid='turn-block'] > div:not([data-step-divider]):not(:last-child) > div:last-child > :last-child > [data-parts]:last-child,
+[data-testid='turn-block'] > div:not([data-step-divider]):not(:last-child) > div:last-child > :last-child > div[data-service-content] > [data-parts]:last-child {
+  margin-bottom: 0;
+}
+
 /* Верхний отступ первого блока сегмента сразу после разделителя (в том числе
-   внутри обёртки сводки — `display: contents`). */
+   внутри обёртки сводки — `display: contents`). У контейнера частей шага
+   верхнего отступа нет, у его детей — тоже (`[data-parts] > *`). */
 [data-testid='turn-block'] > [data-step-divider] + div > div:first-child > :first-child,
 [data-testid='turn-block'] > [data-step-divider] + div > div:first-child > :first-child > :first-child,
 [data-testid='turn-block'] > [data-step-divider] + div > div:first-child > :first-child > div[data-service-content] > :first-child {

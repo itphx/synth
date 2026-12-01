@@ -754,8 +754,10 @@ function ChatMessageInner({
             return <ReasoningBlock key={`r${i}`} reasoning={item.data.text} />
           }
           if (item.type === 'intermediate_text') {
+            // Собственного отступа у блока нет: вертикальный ритм частей шага
+            // задаёт контейнер `[data-parts]` (`styles/index.css`).
             return (
-              <div key={`it${i}`} className="my-2 text-sm">
+              <div key={`it${i}`} className="text-sm">
                 <SecretMarkdown content={item.data.text} secrets={secrets} sessionId={sessionId} streaming={isLive} />
               </div>
             )
@@ -774,17 +776,39 @@ function ChatMessageInner({
     : null
 
   /**
-   * Контент частей при наличии сводки оборачиваем в невидимый контейнер
-   * (`display: contents` — раскладка не меняется) ради `aria-controls`.
+   * Контейнер частей шага (`[data-parts]`). Вертикальный ритм карточек —
+   * **только его дело** (числа заданы в `styles/index.css`: 8px в подробном
+   * виде, 4px в ленте).
+   *
+   * Раньше отступ нёс каждый блок сам (`mb-2` у `ReasoningBlock`/
+   * `SubagentPart`/`ToolCallPart`, `my-2` у промежуточного текста), а вдобавок
+   * правило ленты перебивало его у `[data-card='service']`. `data-card` в
+   * `ToolCallPart` стоит на **внутреннем** блоке, поэтому к его собственному
+   * `mb-2` добавлялся ещё `margin-bottom` правила: зазор «тул → тул» (12px)
+   * вдвое превышал зазор «размышление → тул» (4px). Теперь собственные отступы
+   * детей обнулены контейнером, и любая пара карточек шага равноудалена.
+   *
+   * Пустой контейнер не рендерим: его `margin-bottom` сдвинул бы текст шага.
    */
-  const partsContentEl =
-    hasServiceSummary && partsContent
-      ? (
-          <div id={serviceContentId} data-service-content="" className="contents">
-            {partsContent}
-          </div>
-        )
-      : partsContent
+  const hasParts = Array.isArray(partsContent) && partsContent.some(Boolean)
+  const partsNode = hasParts ? <div data-parts="">{partsContent}</div> : null
+
+  /**
+   * Контент частей при наличии сводки оборачиваем в невидимый контейнер
+   * (`display: contents` — раскладка не меняется) ради `aria-controls`;
+   * контейнер частей `[data-parts]` вкладывается **внутрь** него.
+   *
+   * Обёртка рендерится и тогда, когда частей нет вовсе: при свёрнутой сводке
+   * компакта все блоки шага скрыты (`partsNode === null`), но `aria-controls`
+   * у кнопки-сводки должен указывать на существующий элемент.
+   */
+  const partsContentEl = hasServiceSummary
+    ? (
+        <div id={serviceContentId} data-service-content="" className="contents">
+          {partsNode}
+        </div>
+      )
+    : partsNode
 
   /**
    * Тихая строка-сводка скрытых шагов (компактная плотность): «N инструментов ·
@@ -1074,7 +1098,7 @@ function ChatMessageInner({
         onCopy={handleCopy}
         disabled={message.disabled}
       >
-        {withMeta && partsContent}
+        {withMeta && partsNode}
         {displayContent &&
           (isInfo && (message.metadata as Record<string, unknown>)?.type === 'session_reference' ? (
             <SessionReferenceCard

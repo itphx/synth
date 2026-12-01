@@ -30,6 +30,15 @@ const START_EVENT = {
   npmVersion: '10.9.0',
 }
 
+/**
+ * Шапка лога, как её отдаёт сервер в `lines`/кадре `snapshot` (клиент её не
+ * реконструирует): сообщение операции + `$ argv npm`.
+ */
+const HEADER = [
+  'Установка @itphx/synth@0.20.0 (канал stable, реестр https://registry.npmjs.org)...',
+  '$ npm install -g @itphx/synth@0.20.0 --prefer-online (npm 10.9.0)',
+]
+
 let applyMock: MockInstance
 let streamMock: MockInstance
 let statusMock: MockInstance
@@ -63,9 +72,11 @@ afterEach(() => {
 })
 
 describe('updatesApplyStore (ADR-133)', () => {
-  it('startApply: состояние и хвост собираются из событий потока', async () => {
+  it('startApply: состояние и лог собираются из событий потока', async () => {
     applyMock.mockImplementation(async (_input, onEvent) => {
       onEvent(START_EVENT)
+      // Лог серверный: шапка приходит в `lines` кадра `snapshot`.
+      onEvent({ type: 'snapshot', lines: [...HEADER] })
       onEvent({ type: 'progress', data: 'added 1 package' })
       onEvent({ type: 'stderr', data: 'npm warn deprecated' })
       onEvent({
@@ -89,8 +100,7 @@ describe('updatesApplyStore (ADR-133)', () => {
       message: 'installed',
     })
     expect(state.lines).toEqual([
-      'Установка @itphx/synth@0.20.0...',
-      '$ npm install -g @itphx/synth@0.20.0 --prefer-online (npm 10.9.0)',
+      ...HEADER,
       'added 1 package',
       'npm warn deprecated',
     ])
@@ -129,6 +139,7 @@ describe('updatesApplyStore (ADR-133)', () => {
   it('обрыв потока (сеть) при идущей установке не сбрасывает состояние', async () => {
     applyMock.mockImplementation(async (_input, onEvent) => {
       onEvent(START_EVENT)
+      onEvent({ type: 'snapshot', lines: [...HEADER] })
       throw new TypeError('network error')
     })
 
@@ -140,7 +151,8 @@ describe('updatesApplyStore (ADR-133)', () => {
     // Установка идёт на сервере: подписка — не операция.
     expect(state.state).toBe('running')
     expect(state.errorKind).toBeNull()
-    expect(state.lines.length).toBeGreaterThan(0)
+    // Лог сервера (шапка) уже получен — обрыв подписки его не теряет.
+    expect(state.lines).toEqual([...HEADER])
   })
 
   it('409 UPDATE_UNSUPPORTED — причина сохранена, состояние возвращается в idle', async () => {
@@ -318,14 +330,14 @@ describe('updatesApplyStore (ADR-133)', () => {
    * накопленные строки не доехали, лог оставался пустым до перезагрузки.
    */
   describe('догон прогресса: start не очищает лог, snapshot его заменяет', () => {
-    /** Снапшот идущей операции: хвост сервера без клиентской шапки. */
+    /** Снапшот идущей операции: лог сервера вместе с шапкой. */
     const RUNNING_SNAPSHOT: UpdateApplySnapshot = {
       state: 'running',
       version: '0.20.0',
       channel: 'stable',
       registry: 'https://registry.npmjs.org',
       command: 'npm install -g @itphx/synth@0.20.0 --prefer-online',
-      lines: ['added 1 package'],
+      lines: [...HEADER, 'added 1 package'],
     }
 
     it('start из догона не очищает лог и не дублирует шапку', async () => {
@@ -346,18 +358,18 @@ describe('updatesApplyStore (ADR-133)', () => {
 
       const state = useUpdatesApplyStore.getState()
       expect(state.state).toBe('running')
-      // Лог = хвост снапшота сервера; шапка не дописывается (replay не дублирует).
-      expect(state.lines).toEqual(['added 1 package'])
+      // Лог = `lines` сервера (шапка уже в нём); клиент шапку не дописывает.
+      expect(state.lines).toEqual([...HEADER, 'added 1 package'])
       expect(state.command).toBe('npm install -g @itphx/synth@0.20.0 --prefer-online')
     })
 
     it('snapshot заменяет лог целиком, live-строки идут после', async () => {
-      statusMock.mockResolvedValue({ ...RUNNING_SNAPSHOT, lines: ['added 1 package', 'stale'] })
+      statusMock.mockResolvedValue({ ...RUNNING_SNAPSHOT, lines: [...HEADER, 'stale'] })
       streamMock.mockImplementation(async (onEvent) => {
         onEvent({ type: 'start', version: '0.20.0', channel: 'stable' })
         onEvent({
           type: 'snapshot',
-          lines: ['added 1 package', 'added 2 packages'],
+          lines: [...HEADER, 'added 1 package', 'added 2 packages'],
         })
         onEvent({ type: 'progress', data: 'added 3 packages' })
       })
@@ -365,6 +377,7 @@ describe('updatesApplyStore (ADR-133)', () => {
       await useUpdatesApplyStore.getState().resume({})
 
       expect(useUpdatesApplyStore.getState().lines).toEqual([
+        ...HEADER,
         'added 1 package',
         'added 2 packages',
         'added 3 packages',
@@ -383,7 +396,28 @@ describe('updatesApplyStore (ADR-133)', () => {
       expect(useUpdatesApplyStore.getState().lines).toEqual([])
     })
 
-    it('при собственном запуске шапка в лог дописывается', async () => {
+    /**
+     * Баг владельца: «в логе обновления вообще ничего не отображается». Клиент
+     * собирал шапку из кадра `start`, а первый же кадр `snapshot` (на старте он
+     * пуст — npm ещё ничего не вывел) заменял лог целиком. Теперь шапка — часть
+     * серверного `lines`, и после `start` + `snapshot` лог не пуст.
+     */
+    it('собственный запуск: `start` + `snapshot` с шапкой → лог не пуст', async () => {
+      applyMock.mockImplementation(async (_input, onEvent) => {
+        onEvent(START_EVENT)
+        // Клиент больше не реконструирует шапку: сразу после `start` лог пуст.
+        expect(useUpdatesApplyStore.getState().lines).toEqual([])
+        onEvent({ type: 'snapshot', lines: [...HEADER] })
+      })
+
+      await useUpdatesApplyStore
+        .getState()
+        .startApply({ version: '0.20.0', channel: 'stable', restart: false })
+
+      expect(useUpdatesApplyStore.getState().lines).toEqual([...HEADER])
+    })
+
+    it('собственный запуск: `start` без `snapshot` лог не наполняет', async () => {
       applyMock.mockImplementation(async (_input, onEvent) => {
         onEvent(START_EVENT)
       })
@@ -392,10 +426,12 @@ describe('updatesApplyStore (ADR-133)', () => {
         .getState()
         .startApply({ version: '0.20.0', channel: 'stable', restart: false })
 
-      expect(useUpdatesApplyStore.getState().lines).toEqual([
-        'Установка @itphx/synth@0.20.0...',
-        '$ npm install -g @itphx/synth@0.20.0 --prefer-online (npm 10.9.0)',
-      ])
+      const state = useUpdatesApplyStore.getState()
+      // Метаданные из `start` есть, лог — нет (его источник — только `lines`).
+      expect(state.state).toBe('running')
+      expect(state.command).toBe('npm install -g @itphx/synth@0.20.0 --prefer-online')
+      expect(state.npmVersion).toBe('10.9.0')
+      expect(state.lines).toEqual([])
     })
   })
 

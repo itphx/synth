@@ -3205,6 +3205,7 @@ export const dict = {
   'admin.updates.restartUnsupported': 'Restart is unavailable: {reason}',
   'admin.updates.restartUnavailable': 'Restarting the instance is unavailable in this mode.',
   'admin.updates.progressTitle': 'Installing the update',
+  'admin.updates.logToggle': 'Installation log ({count})',
   'admin.updates.cancel': 'Cancel',
   'admin.updates.cancelled': 'Installation cancelled',
   'admin.updates.doneRestartScheduled': 'Update installed. The instance is restarting…',

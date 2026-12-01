@@ -1039,11 +1039,20 @@
   (`readGuard`/`writeGuard`, по умолчанию `requireAuth`; managed — ADMIN), SSE-установка и
   admission-гейт `maintenance/self-update.ts`; установка — **фоновая операция**:
   `maintenance/apply-service.ts` (`UpdateApplyService`, экземпляр per-app) владеет дочерним npm и
-  состоянием (`idle|running|done|error|cancelled`, хвост `lines`), обрыв SSE её не отменяет (отмена —
+  состоянием (`idle|running|done|error|cancelled`, лог `lines`), обрыв SSE её не отменяет (отмена —
   `POST /apply/cancel`, догон — `GET /apply/stream`, **подписка ≠ запуск**; `POST /apply` при
   `running` тоже отдаёт поток-догон, но запуском остаётся только он), аудит
   `update.applied`/`update.failed`, `markUpdateApplied` и рестарт — по завершении npm независимо от
   подписчиков (отметка кэша — до запроса рестарта, её сбой только `warn`);
+  **лог установки формирует сервер — единственный источник истины**: `start()` кладёт в `lines`
+  шапку (сообщение операции + `$ argv npm`) **синхронно** с `running` — до `await detectNpmVersion()`,
+  иначе подписчик в этом окне получал `lines: []` (O2); версию npm вписывает в готовую шапку
+  `withNpmVersion()` под guard `runId` (строку шапки, а не весь массив — накопленный вывод не теряется;
+  вытесненную лимитом шапку не восстанавливает) (`updateApplyMessage`/`applyHeaderLines`/`withNpmVersion`
+  в том же файле), поэтому шапка есть и в `GET /apply/status`, и в кадре `snapshot`,
+  а клиент её **не реконструирует** из `start` (иначе пустой на старте `snapshot` стирал шапку и
+  лог оставался пустым — баг владельца); шапка — обычная часть `lines`, под лимиты попадает и она
+  (при переполнении уходит первой);
   **догон отдаёт накопленный хвост одним кадром `{type:'snapshot', lines}`** сразу после `start`
   (заменяет лог клиента целиком; накопленное больше не повторяется `progress`-кадрами — потеря кадра
   оставляла у клиента пустой лог); обрыв записи в поток (`openApplyStream`, приёмник `write` бросил)

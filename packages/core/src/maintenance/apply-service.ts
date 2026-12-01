@@ -6,7 +6,10 @@
 // `npm install -g` на середине. Теперь исполнение отделено от подписчика:
 //
 // - сервис держит состояние операции (`idle|running|done|error|cancelled`) и
-//   хвост вывода npm (`lines`, ограничен по числу строк и по размеру);
+//   лог установки (`lines`, ограничен по числу строк и по размеру) — **включая
+//   шапку**: сообщение операции и фактический argv дочернего npm кладёт сервер,
+//   а не клиент (единственный источник истины — `lines` в снапшоте и кадре
+//   `snapshot`; клиент шапку не реконструирует);
 // - `subscribe` отдаёт live-события (`start`/`progress`/`stderr`/`snapshot`/
 //   `done`/`error`) и **никем не владеет**: отписка (обрыв SSE, закрытие вкладки)
 //   установку не трогает, отмена — только явный `cancel()`;
@@ -63,7 +66,10 @@ export interface UpdateApplySnapshot {
   error?: string;
   startedAt?: string;
   finishedAt?: string;
-  /** Хвост вывода npm (последние `UPDATE_APPLY_MAX_LINES` строк). */
+  /**
+   * Лог установки: шапка (сообщение операции + `$ argv npm`) и далее вывод npm —
+   * последние `UPDATE_APPLY_MAX_LINES` строк в бюджете `UPDATE_APPLY_MAX_BYTES`.
+   */
   lines: string[];
 }
 
@@ -81,12 +87,13 @@ export type UpdateApplyEvent =
   | { type: 'progress'; data: string }
   | { type: 'stderr'; data: string }
   /**
-   * Накопленный хвост вывода **одним кадром** (догон подписки).
+   * Накопленный лог **одним кадром** (догон подписки).
    *
-   * Идёт сразу после `start` и **заменяет** лог клиента целиком: раньше догон
-   * повторял хвост отдельными `progress`-кадрами, и потеря любого из них
-   * (обрыв/переподключение SSE) оставляла у клиента пустой лог. Live-вывод
-   * по-прежнему приходит только новыми `progress`/`stderr`.
+   * Идёт сразу после `start` и **заменяет** лог клиента целиком (включая шапку:
+   * сервер уже положил её в `lines`): раньше догон повторял хвост отдельными
+   * `progress`-кадрами, и потеря любого из них (обрыв/переподключение SSE)
+   * оставляла у клиента пустой лог. Live-вывод по-прежнему приходит только
+   * новыми `progress`/`stderr`.
    */
   | { type: 'snapshot'; lines: string[] }
   | {
@@ -210,8 +217,65 @@ function lineBytes(line: string): number {
 }
 
 /**
+ * Человекочитаемое сообщение операции установки: первая строка шапки лога и
+ * поле `message` кадра `start`/снапшота (один шаблон, чтобы формулировки не
+ * расходились между запуском и догоном).
+ */
+function updateApplyMessage(
+  version: string,
+  channel: UpdateChannel,
+  registry: string,
+): string {
+  return `Установка ${UPDATE_PACKAGE_NAME}@${version} (канал ${channel}, реестр ${registry})...`;
+}
+
+/**
+ * Шапка лога установки — **первые** строки `lines`:
+ *
+ * 1. сообщение операции («Установка @itphx/synth@X (канал …, реестр …)…»),
+ * 2. фактический argv дочернего npm (`$ npm install -g …`).
+ *
+ * Формирует её **сервер**: раньше эти строки реконструировал клиент из кадра
+ * `start`, и первый же кадр `snapshot` (в момент запуска он был пуст — npm ещё
+ * ничего не вывел) стирал шапку: в логе не оставалось ничего.
+ *
+ * Кладётся **синхронно** с состоянием `running` (без суффикса версии npm):
+ * подписчик, пришедший в окно до ответа `npm --version` (вторая вкладка,
+ * возврат в раздел), иначе получил бы `snapshot{lines: []}` — ровно «пустой лог».
+ * Версию npm дописывает {@link withNpmVersion}, когда диагностика ответит.
+ */
+function applyHeaderLines(message: string, command: string): string[] {
+  return [message, `$ ${command}`];
+}
+
+/**
+ * Дописывает версию npm во **вторую строку шапки** (`$ argv (npm N)`).
+ *
+ * Правится именно строка шапки (индекс 1), а не `lines` целиком: пока шла
+ * диагностика, npm мог успеть вывести свои строки — перезапись массива
+ * потеряла бы их. Если шапку уже вытеснил лимит (`lines[0]` — не наше
+ * сообщение), она не восстанавливается: лог принадлежит выводу npm.
+ */
+function withNpmVersion(
+  lines: readonly string[],
+  message: string,
+  npmVersion?: string,
+): string[] {
+  const next = [...lines];
+  if (npmVersion === undefined) return next;
+  const [first, second, ...rest] = next;
+  if (first !== message || second === undefined || !second.startsWith('$ ')) return next;
+  const suffix = ` (npm ${npmVersion})`;
+  if (second.endsWith(suffix)) return next;
+  return [first, `${second}${suffix}`, ...rest];
+}
+
+/**
  * Синтетическое `start`-событие из снапшота — для догона уже идущей установки
  * (клиент, вернувшийся в раздел, получает тот же кадр `start`, что и первый).
+ *
+ * Кадр остаётся ради обратной совместимости полей (`message`/`command`/
+ * `npmVersion`); лог из него **не** собирается — источник лога только `lines`.
  */
 export function applyStartEvent(snapshot: UpdateApplySnapshot): UpdateApplyEvent | null {
   if (snapshot.version === undefined || snapshot.channel === undefined) return null;
@@ -220,8 +284,7 @@ export function applyStartEvent(snapshot: UpdateApplySnapshot): UpdateApplyEvent
     type: 'start',
     message:
       snapshot.message ??
-      `Установка ${UPDATE_PACKAGE_NAME}@${snapshot.version} ` +
-        `(канал ${snapshot.channel}, реестр ${snapshot.registry})...`,
+      updateApplyMessage(snapshot.version, snapshot.channel, snapshot.registry),
     version: snapshot.version,
     channel: snapshot.channel,
     registry: snapshot.registry,
@@ -263,6 +326,10 @@ export class UpdateApplyService {
     this.runId += 1;
     const runId = this.runId;
 
+    const message = updateApplyMessage(input.version, input.channel, input.registry);
+    // Шапка лога — **синхронно** вместе с состоянием: между постановкой в
+    // `running` и ответом `npm --version` (~100 мс) подписчик успевает прийти
+    // (вторая вкладка, возврат в раздел) и получил бы `snapshot{lines: []}`.
     this.snapshot = {
       state: 'running',
       version: input.version,
@@ -270,18 +337,22 @@ export class UpdateApplyService {
       registry: input.registry,
       command: input.command,
       restartScheduled: input.restart,
-      message:
-        `Установка ${UPDATE_PACKAGE_NAME}@${input.version} ` +
-        `(канал ${input.channel}, реестр ${input.registry})...`,
+      message,
       startedAt: new Date().toISOString(),
-      lines: [],
+      lines: applyHeaderLines(message, input.command),
     };
 
-    // Диагностика до `start`: версия npm попадает в снапшот и в кадр `start`
-    // (в `~/.npm/_logs` лезть не нужно).
+    // Диагностика до `start`: версия npm нужна и в снапшоте, и в кадре `start`, и
+    // в шапке лога (в `~/.npm/_logs` лезть не нужно).
     const npmVersion = await this.detectNpmVersion();
-    if (runId === this.runId && npmVersion !== undefined) {
-      this.snapshot = { ...this.snapshot, npmVersion };
+    if (runId === this.runId) {
+      this.snapshot = {
+        ...this.snapshot,
+        ...(npmVersion !== undefined ? { npmVersion } : {}),
+        // Только суффикс во второй строке шапки: накопленный за диагностику
+        // вывод npm остаётся на месте (перезапись `lines` его бы стёрла).
+        lines: withNpmVersion(this.snapshot.lines, message, npmVersion),
+      };
     }
 
     const startEvent = applyStartEvent(this.snapshot);
@@ -537,6 +608,10 @@ export class UpdateApplyService {
       .filter((line) => line.length > 0);
     if (fresh.length === 0) return;
 
+    // Шапка — обычная часть `lines` и при переполнении уходит **первой**
+    // (осознанно: свежий вывод npm важнее заголовка, а версия/канал/команда
+    // остаются в полях снапшота). Отдельно закреплять её не нужно: 200 строк
+    // вывода npm переполняют лог только на длинной установке.
     let kept = [...this.snapshot.lines, ...fresh];
     if (kept.length > UPDATE_APPLY_MAX_LINES) kept = kept.slice(-UPDATE_APPLY_MAX_LINES);
     // Ограничение по суммарному размеру: режем с начала, свежие строки важнее.
