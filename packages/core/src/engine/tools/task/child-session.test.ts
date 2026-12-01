@@ -178,9 +178,11 @@ describe('createChildSessionLifecycle', () => {
 
     await lifecycle.finalize();
 
-    // Точечная правка метаданных; `updatedAt` сдвинут — паритет с прежним
+    // Точечные правки метаданных (`mutateMeta`): durable-исход хода ребёнка
+    // (`status.lastTurn`, `recordLastTurn` — единственная точка записи исхода) и
+    // снятие `currentStream`. `updatedAt` сдвинут — паритет с прежним
     // `updatedAt = nowISO()` + `updateSession` (полной записи больше нет).
-    expect(manager.calls.mutateMeta).toBe(1);
+    expect(manager.calls.mutateMeta).toBe(2);
     expect(manager.calls.updateSession).toBe(0);
     expect(manager.session.updatedAt).not.toBe('2024-01-01T00:00:00.000Z');
     // ADR-118 §10: `turn.finished` — терминальный статус хода ребёнка
@@ -217,7 +219,8 @@ describe('createChildSessionLifecycle', () => {
 
     await ownLifecycle.finalize('completed');
     expect(ownManager.session.currentStream).toBeUndefined();
-    expect(ownManager.calls.mutateMeta).toBe(1);
+    // Две точечные мутации: исход хода (`lastTurn`) и снятие своего маркера.
+    expect(ownManager.calls.mutateMeta).toBe(2);
 
     // Сессия уже занята другим прогоном (например, переведённым в фон) —
     // маркер чужой, финализация его не снимает.
@@ -283,7 +286,8 @@ describe('createChildSessionLifecycle', () => {
     });
 
     await expect(lifecycle.finalize()).resolves.toBeUndefined();
-    expect(manager.mutateMeta).toHaveBeenCalledTimes(1);
+    // Обе точечные мутации (исход хода и снятие маркера) бросают — обе проглочены.
+    expect(manager.mutateMeta).toHaveBeenCalledTimes(2);
   });
 
   it('addMessage: пишет в дочернюю сессию и публикует message.added/child.message.added', async () => {

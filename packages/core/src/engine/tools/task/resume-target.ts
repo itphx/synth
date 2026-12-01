@@ -11,7 +11,7 @@
  * Поэтому она вынесена сюда и не дублируется (ADR-095: разрез по швам).
  */
 import { MessageRole, generateId, makeTextPart, nowISO } from '@itphx/synth-shared';
-import type { Message, Session } from '@itphx/synth-shared';
+import type { Message, Session, SessionLastTurn } from '@itphx/synth-shared';
 import type { LLMMessage } from '../../../providers/base.js';
 import type { SessionManager } from '../../../sessions/manager.js';
 import type { EventBus } from '../../../events/bus.js';
@@ -44,6 +44,28 @@ export class SubagentResumeError extends Error {
       default: return 400;
     }
   }
+}
+
+/**
+ * Продолжать нечего: у дочерней сессии последний ход **успешно** завершился
+ * (`status.lastTurn.outcome === 'completed'`).
+ *
+ * Почему такой узкий критерий (решение владельца): у успешного хода продолжения
+ * не существует — новый прогон ребёнка это расход токенов и побочные эффекты
+ * без изменения того, что видит человек. Причины `error`/`limit`/`stopped`/
+ * `cancelled` (в т.ч. `restart`/`orphaned`) повтор **не** блокируют: ручное
+ * продолжение там осмысленно.
+ *
+ * Шов один на оба HTTP-пути (`POST /:id/resume-subagent` и ветка ребёнка
+ * `POST /:id/recovery/retry`): правило не должно разъезжаться между роутами.
+ * Вход — только durable-метаданные (`status.lastTurn`), история не читается
+ * (ADR-148). Величину пишет финализация дочерней сессии
+ * (`task/child-session.ts`, `recordLastTurn`).
+ */
+export function subagentHasNothingToResume(
+  lastTurn: SessionLastTurn | null | undefined,
+): boolean {
+  return lastTurn?.outcome === 'completed';
 }
 
 /**

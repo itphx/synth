@@ -2127,6 +2127,52 @@ function backgroundFinishState(
 }
 
 /**
+ * Durable-исход последнего хода **дочерней** сессии из события канала родителя
+ * (`child.sessionupdated`, сводка ребёнка в поле `session`).
+ *
+ * Зачем: карточка `task` в ленте родителя рисует бар «Сабагент остановлен» по
+ * **историческому** `result.metadata` вызова (`isError`/`attempts`) — его никто
+ * не переписывает, поэтому после успешного продолжения прогона бар висел вечно.
+ * Единственный источник истины о том, «всё ещё ошибка или уже нет», — durable
+ * `status.last_turn` ребёнка (его пишет финализация дочерней сессии), и он
+ * приезжает этим событием. Своего канала не заводим (ADR-024/ADR-118).
+ *
+ * Имя события — `child.sessionupdated` (как у публикатора
+ * `task/child-session.ts`); без точек (`child.session.updated`) — на случай
+ * транспорта, нормализующего точки в имени кадра.
+ *
+ * `child.message.added` здесь **не** разбирается осознанно: вывести исход хода
+ * из `execution_stopped` значило бы продублировать в UI маппинг причин ядра
+ * (`lastTurnOutcomeFor`), а сводка приходит на каждую запись ребёнка — то есть
+ * не позже.
+ */
+function applyChildSessionSummary(type: string, payload: Record<string, unknown>): void {
+  if (type !== 'child.sessionupdated' && type !== 'child.session.updated') return
+  const session = payload.session
+  if (!session || typeof session !== 'object') return
+  const rec = session as Record<string, unknown>
+  const childId = typeof rec.id === 'string' && rec.id !== '' ? rec.id : undefined
+  if (!childId) return
+  const status = rec.status && typeof rec.status === 'object'
+    ? rec.status as Record<string, unknown>
+    : undefined
+  const raw = status?.last_turn
+  const lastTurn = raw && typeof raw === 'object'
+    ? (() => {
+        const turn = raw as Record<string, unknown>
+        const outcome = typeof turn.outcome === 'string' ? turn.outcome : ''
+        if (outcome === '') return null
+        return {
+          outcome,
+          ...(typeof turn.reason === 'string' && turn.reason !== '' ? { reason: turn.reason } : {}),
+          ...(typeof turn.at === 'string' && turn.at !== '' ? { at: turn.at } : {}),
+        }
+      })()
+    : null
+  useChatStore.getState().setChildLastTurn(childId, lastTurn)
+}
+
+/**
  * Имя прогона для уведомления: команда (процесс) или описание (саб-агент).
  *
  * Берётся из реестра фоновых прогонов (запись уже применена событием), иначе
@@ -2475,6 +2521,9 @@ export function createDispatcher(): EventDispatcher {
     if (type.startsWith('process.') || type.startsWith('child.')) {
       useProcessesStore.getState().applyEvent(type, payload)
       notifyBackgroundRun(type, payload)
+      // Durable-исход хода ребёнка (`child.sessionupdated`) — карточка
+      // саб-агента в родителе сверяет с ним свою историческую пометку сбоя.
+      applyChildSessionSummary(type, payload)
       // ADR-111 §detach: прогон переехал из блокирующих в фоновые — снимок
       // блокирующих в панели «Процессы» больше не актуален.
       if (type === 'process.detached') refreshBlockingSnapshot()

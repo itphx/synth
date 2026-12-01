@@ -299,6 +299,21 @@ export interface SubagentResumeState {
   streamId: string
 }
 
+/**
+ * Durable-исход последнего хода дочерней сессии (`status.last_turn` сводки
+ * ребёнка из `child.sessionupdated`).
+ *
+ * Форма — та же, что у DTO сессии: `outcome` (`completed`/`error`/`limit`/
+ * `stopped`/`cancelled`), необязательные `reason` (`StopReason`) и `at` (ISO).
+ * Поле `outcome` — строка, а не union: сервер может прислать значение новее
+ * клиента, и это не должно ломать карточку.
+ */
+export interface ChildLastTurn {
+  outcome: string
+  reason?: string
+  at?: string
+}
+
 /** Финальная ошибка стрима (событие stream.error с can_retry: false) — плашка над полем ввода. */
 export interface FinalStreamError {
   streamId: string
@@ -620,6 +635,21 @@ interface ChatStore {
   retryBySession: Record<string, StreamRetry | null>
   subagentRetryBySession: Record<string, SubagentRetryState | null>
   subagentResumingBySession: Record<string, SubagentResumeState | null>
+  /**
+   * Durable-исход последнего хода **дочерней** сессии саб-агента:
+   * `childSessionId → lastTurn`.
+   *
+   * Ключ — id **ребёнка**, а не родителя: карточка `task` в ленте родителя
+   * обязана сверять свою историческую пометку сбоя (`result.metadata.error` в
+   * `metadata.tool_results` — его никто не переписывает) с **текущим**
+   * состоянием ребёнка. Источник — события канала родителя
+   * (`child.sessionupdated` → `status.last_turn` сводки ребёнка) и фоллбек —
+   * запись ребёнка в `useSessionsStore`.
+   *
+   * Нет записи (`undefined`) — durable-исхода не видели (старое ядро,
+   * гибрид без событий); явный `null` — ребёнок прислал сводку без исхода.
+   */
+  childLastTurnBySession: Record<string, ChildLastTurn | null>
   finalErrorBySession: Record<string, FinalStreamError | null>
   /**
    * Снятые человеком **durable**-плашки финальной ошибки:
@@ -723,6 +753,11 @@ interface ChatStore {
   setStreamRetry: (sessionId: string, retry: StreamRetry | null) => void
   setSubagentRetry: (sessionId: string, retry: SubagentRetryState | null) => void
   setSubagentResuming: (sessionId: string, state: SubagentResumeState | null) => void
+  /**
+   * Записать durable-исход последнего хода **ребёнка** (ключ — id ребёнка).
+   * `null` — ребёнок прислал сводку без исхода (ход ни разу не завершался).
+   */
+  setChildLastTurn: (childSessionId: string, lastTurn: ChildLastTurn | null) => void
   setFinalStreamError: (sessionId: string, error: FinalStreamError | null) => void
   /**
    * Снять **durable-плашку** финальной ошибки для текущего исхода последнего
@@ -863,6 +898,7 @@ export const useChatStore = create<ChatStore>((set) => ({
   retryBySession: {},
   subagentRetryBySession: {},
   subagentResumingBySession: {},
+  childLastTurnBySession: {},
   finalErrorBySession: {},
   dismissedDurableErrorBySession: {},
   stickyNotesBySession: {},
@@ -1106,6 +1142,23 @@ export const useChatStore = create<ChatStore>((set) => ({
     set((s) => ({
       subagentResumingBySession: { ...s.subagentResumingBySession, [sessionId]: state },
     })),
+
+  setChildLastTurn: (childSessionId, lastTurn) =>
+    set((s) => {
+      const prev = s.childLastTurnBySession[childSessionId]
+      // То же значение — no-op: сводка `child.sessionupdated` приходит на
+      // каждую запись сообщения ребёнка, лишние рендеры карточке не нужны.
+      if (
+        prev === lastTurn
+        || (prev && lastTurn && prev.outcome === lastTurn.outcome
+          && prev.reason === lastTurn.reason && prev.at === lastTurn.at)
+      ) {
+        return s
+      }
+      return {
+        childLastTurnBySession: { ...s.childLastTurnBySession, [childSessionId]: lastTurn },
+      }
+    }),
 
   setFinalStreamError: (sessionId, error) =>
     set((s) => {
@@ -1401,6 +1454,11 @@ export const useChatStore = create<ChatStore>((set) => ({
       delete subagentRetryBySession[sessionId]
       const subagentResumingBySession = { ...s.subagentResumingBySession }
       delete subagentResumingBySession[sessionId]
+      // Карта исходов ребёнка ключуется **его** id: очистка сессии ребёнка
+      // снимает его запись (очистка родителя записи детей не трогает — они
+      // перезапишутся следующим `child.sessionupdated`).
+      const childLastTurnBySession = { ...s.childLastTurnBySession }
+      delete childLastTurnBySession[sessionId]
       const finalErrorBySession = { ...s.finalErrorBySession }
       delete finalErrorBySession[sessionId]
       // Отметка снятой durable-плашки принадлежит сессии: без очистки ключ
@@ -1420,6 +1478,7 @@ export const useChatStore = create<ChatStore>((set) => ({
         retryBySession,
         subagentRetryBySession,
         subagentResumingBySession,
+        childLastTurnBySession,
         finalErrorBySession,
         dismissedDurableErrorBySession,
         liveSubagentUsageBySession,

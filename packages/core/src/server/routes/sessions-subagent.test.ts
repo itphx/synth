@@ -290,6 +290,55 @@ describe('Служебные пути дочерней сессии — запр
     expect(orchestrator.startSubagentResume).toHaveBeenCalledWith(child);
     expect(queueManager.createProcessor).not.toHaveBeenCalled();
   });
+
+  /**
+   * Продолжать нечего: последний ход ребёнка **успешно** завершён
+   * (`status.lastTurn.outcome === 'completed'`).
+   *
+   * Оба служебных пути отвечают `200 {status:'nothing_to_resume'}` и **не**
+   * запускают прогон: новый прогон ребёнка — это токены и побочные эффекты без
+   * изменения того, что видит человек (бар карточки саб-агента в родителе —
+   * проекция durable-исходов, см. §8.15 MESSAGE_FLOW).
+   */
+  it.each(['resume-subagent', 'recovery/retry'])('%s при завершённом ходе ребёнка → 200 nothing_to_resume', async (path) => {
+    const { app, sessionManager, queueManager, orchestrator } = createTestApp(tmpDir);
+    const { child } = await createChild(sessionManager);
+    await sessionManager.mutateMeta(child, (meta) => {
+      meta.status.lastTurn = { outcome: 'completed', at: nowISO() };
+    });
+
+    const res = await app.request(`/api/v2/sessions/${child}/${path}`, { method: 'POST' });
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { status: string };
+    expect(body.status).toBe('nothing_to_resume');
+    // Дорогой путь (валидация + захват блокировки + прогон) не запускается.
+    expect(orchestrator.startSubagentResume).not.toHaveBeenCalled();
+    expect(queueManager.createProcessor).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Обратная сторона: причины `error`/`limit` продолжение **не** блокируют —
+   * ручной повтор там осмыслен (прежнее поведение).
+   */
+  it.each([
+    ['error', 'provider_error'],
+    ['error', 'steps_limit'],
+    ['limit', undefined],
+  ] as const)('%s/%s → прогон запускается (202 started)', async (outcome, reason) => {
+    const { app, sessionManager, orchestrator } = createTestApp(tmpDir);
+    const { child } = await createChild(sessionManager);
+    await sessionManager.mutateMeta(child, (meta) => {
+      meta.status.lastTurn = { outcome, ...(reason ? { reason } : {}), at: nowISO() };
+    });
+
+    const res = await app.request(`/api/v2/sessions/${child}/resume-subagent`, { method: 'POST' });
+
+    expect(res.status).toBe(202);
+    const body = (await res.json()) as { status: string };
+    expect(body.status).toBe('started');
+    expect(orchestrator.startSubagentResume).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('POST /api/v2/sessions/:id/recovery/retry (ADR-149)', () => {

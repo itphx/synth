@@ -6,6 +6,10 @@
 > `?project_id=none` (сессии без проекта) и аддитивное поле `main_total` страницы `GET /api/v2/sessions`
 > (§5.4) — число **основных** (не саб-агентских) сессий в текущем фильтре, не зависящее от
 > `limit`/`offset` (по нему дерево показывает бейдж группы и подпись «Показать ещё N»); **перевод отстаёт**.
+> Также не перенесено: `POST /sessions/:id/resume-subagent` и ветка ребёнка в
+> `POST /sessions/:id/recovery/retry` отвечают **200** `{status:'nothing_to_resume'}`, когда последний
+> ход дочерней сессии завершился **успешно** (`status.last_turn.outcome === 'completed'`) — прогон не
+> запускается; прочие исходы (`error`/`limit`/`stopped`/`cancelled`) не блокируются.
 
 > ⚠️ RU-версия обновлена 2026-11-28 (секреты: ссылки, виды `text`/`kv`, волны A–C ADR-153): в EN-файл
 > перенесены `text`/`kv` (§5.46, incl. the 64 KiB value limit and server-derived `kindSpec.keys`),

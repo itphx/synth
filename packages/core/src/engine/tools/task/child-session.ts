@@ -17,6 +17,7 @@ import { serializeMessage, serializeSession, SUMMARY_SERIALIZE_OPTS } from '../.
 import { computeCacheHitRate, computeUsageCost } from '../../../providers/usage.js';
 import type { SessionManager } from '../../../sessions/manager.js';
 import type { AssistantMessageStatus } from '../../orchestrator.js';
+import { lastTurnOutcomeFor, recordLastTurn } from '../../orchestrator/last-turn.js';
 import { publishTurnFinished } from '../../orchestrator/turn-events.js';
 import type { TaskExtra } from './types.js';
 
@@ -201,6 +202,20 @@ export function createChildSessionLifecycle(opts: ChildSessionLifecycleOptions):
   const finalize = async (status: TurnStatus = 'completed'): Promise<void> => {
     if (!childSessionId || !extra.sessionManager) return;
     try {
+      // Durable-исход хода ребёнка (`status.lastTurn`, ADR-118 §1) — **раньше**
+      // снятия маркера и публикации: сводка `child.sessionupdated`
+      // (`sessionFromMeta` ниже) должна нести уже новый исход, иначе клиент
+      // видел бы «ход закончился успешно» без него.
+      //
+      // Зачем ребёнку тот же durable-исход, что основной сессии: карточка
+      // саб-агента в родителе — **проекция** этого состояния, а не
+      // исторического `tool_result` вызова `task` (`isError`/`attempts` в
+      // `metadata.tool_results` никто не переписывает). Без записи карточка не
+      // может отличить «сбой был и остался» от «сбой был, прогон продолжился и
+      // завершился успешно». Запись — через единственный шов
+      // `recordLastTurn` (точечная мутация меты, `touchUpdatedAt:false`; ошибка
+      // хранилища ход не роняет).
+      await recordLastTurn(extra.sessionManager, childSessionId, lastTurnOutcomeFor(status));
       // Точечная правка метаданных: `currentStream` снимается только свой
       // (ADR-118 §10), а `updatedAt` двигается всегда — паритет с прежним
       // `updatedAt = nowISO()` + `updateSession`. История не читается и не

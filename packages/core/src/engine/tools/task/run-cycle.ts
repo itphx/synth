@@ -2051,6 +2051,18 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         const errText = attempts > 1
           ? sm(errKey, { ...errParams, attempts: String(attempts) })
           : sm(errKey, errParams);
+        // Повторяемость причины — считается **один раз**: значение уходит и в
+        // durable-запись остановки (ADR-150), и в metadata результата вызова
+        // `task` (`retryable`). Карточка саб-агента в родителе решает по нему,
+        // показывать ли «Продолжить»: тип ошибки (`unknown` — восстановимый)
+        // сам по себе не отвечает на вопрос «повторять ли» (решение — по тексту
+        // ошибки + типу, `isLlmErrorRecoverable`), а UI не должен повторять
+        // эту классификацию у себя.
+        const retryable = isLlmErrorRecoverable(
+          llmFailure.error,
+          String(llmFailure.error),
+          llmFailure.errorType,
+        );
         // ADR-150: durable-запись причины остановки (`provider_error`) —
         // вместо прежнего сообщения `role: 'error'`: причина остановки после
         // reload остаётся в истории ребёнка и доходит до модели в виде
@@ -2060,11 +2072,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         await writeStopRecord({
           reason: 'provider_error',
           errorType: llmFailure.errorType,
-          retryable: isLlmErrorRecoverable(
-            llmFailure.error,
-            String(llmFailure.error),
-            llmFailure.errorType,
-          ),
+          retryable,
           attempts,
           maxRetries: retryMaxAttempts,
           error: String(llmFailure.error),
@@ -2109,6 +2117,11 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             attempts,
             max_retries: retryMaxAttempts,
             error_type: llmFailure.errorType,
+            // Та же величина, что ушла в durable-запись остановки: разрешает ли
+            // ядро повтор этого сбоя. Поле **аддитивное** — старые записи его
+            // не имеют, клиент тогда падает на таблицу `RECOVERABLE_ERROR_TYPES`
+            // (`packages/ui/src/lib/streamErrors.ts`).
+            retryable,
             // ADR-070 §2.6: per-message статистика сабагентов (попап сообщения).
             subagent_usage: subagentUsage,
             subagent_model: subagentModel,

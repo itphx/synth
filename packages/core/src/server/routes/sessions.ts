@@ -104,6 +104,7 @@ import {
 } from '../../engine/input-surface/secret-references.js';
 import { parseInput } from '../../engine/input-surface/parser.js';
 import { canEditProject as canEditProjectContent } from '../../engine/tools/project-access.js';
+import { subagentHasNothingToResume } from '../../engine/tools/task/resume-target.js';
 import type { SecretUseAuthorityGate } from '../../security/can-use-secret.js';
 import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 // P3.2: окно модели и его источник для пересчёта кэша занятости контекста
@@ -5325,6 +5326,24 @@ export function createSessionRoutes(
       202,
     );
     if (forwarded) return forwarded;
+    // Продолжать нечего — новый прогон не запускается (см.
+    // `subagentHasNothingToResume`): последний ход ребёнка **успешно**
+    // завершился. Проверка стоит до валидации resume и захвата блокировки:
+    // гонки она не создаёт (валидация ниже всё равно читает сессию заново), а
+    // лишний прогон ребёнка — это расход токенов и побочные эффекты без
+    // эффекта для человека. Решение — по durable-метаданным (`status.lastTurn`),
+    // история не читается (ADR-148).
+    const resumeChildMeta = await sessionManager.getSessionMeta(id);
+    // Только дочерняя сессия: у основной продолжения резюмом саб-агента нет —
+    // её случай идёт прежним путём (`400 NO_PARENT`), иначе успешный ход
+    // основной сессии отвечал бы `nothing_to_resume` на чужой для неё маршрут.
+    if (
+      resumeChildMeta
+      && isSubagentChildSession(resumeChildMeta)
+      && subagentHasNothingToResume(resumeChildMeta.status?.lastTurn)
+    ) {
+      return c.json({ status: 'nothing_to_resume' }, 200);
+    }
     try {
       const result = await orchestrator.startSubagentResume(id, resumeBody);
       return c.json(result, 202);
@@ -5369,6 +5388,15 @@ export function createSessionRoutes(
           message: messages.recoveryLocked?.(c) ?? 'Сессия занята — повтор восстановления невозможен',
         },
       }, 409);
+    }
+    // Дочерняя сессия саб-агента, у которой продолжать нечего: последний ход
+    // завершился **успешно** (`subagentHasNothingToResume` — тот же шов, что у
+    // `resume-subagent`). Отвечаем до сброса бюджета и запуска прогона: новый
+    // прогон ребёнка — токены и побочные эффекты без эффекта для человека.
+    // Остальные исходы (`error`/`limit`/`stopped`/`cancelled` — в т.ч.
+    // `restart`/`orphaned`, где ручной повтор нужен) идут прежним путём.
+    if (isSubagentChildSession(session) && subagentHasNothingToResume(session.status?.lastTurn)) {
+      return c.json({ status: 'nothing_to_resume' }, 200);
     }
     // Сброс бюджета автовосстановления (ADR-149): состояние «попыток не
     // было» снова достижимо.

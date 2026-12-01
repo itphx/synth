@@ -2093,6 +2093,10 @@ describe('run-cycle — hooks (ADR-030)', () => {
 
     await vi.waitFor(() => expect(completed).toHaveBeenCalledTimes(1));
     expect(completed.mock.calls[0]![0]).toMatchObject({ agentId: child.id, result: 'done' });
+    // Durable-исход хода ребёнка (ADR-118 §1): успешный финал — `completed`.
+    // По нему карточка саб-агента в родителе гасит историческую пометку сбоя.
+    expect((await sessionManager.getSession(child.id))!.status.lastTurn)
+      .toMatchObject({ outcome: 'completed' });
   });
 
   it('фатальная ошибка провайдера: agent_failed + isError-результат', async () => {
@@ -2113,6 +2117,10 @@ describe('run-cycle — hooks (ADR-030)', () => {
     expect(result.metadata!.attempts).toBe(1);
     expect(result.metadata!.error_type).toBe('auth_error');
     expect(result.content).toContain('<status>error</status>');
+    // Ядро решило, что повтор этого сбоя бессмысленен (`auth_error` —
+    // unrecoverable) — то же значение в metadata результата, чтобы карточка
+    // саб-агента в родителе не показывала «Продолжить».
+    expect(result.metadata!.retryable).toBe(false);
 
     const saved = (await sessionManager.getSession(child.id))!;
     // ADR-150: вместо сообщения `role: 'error'` — durable-запись причины
@@ -4439,6 +4447,9 @@ describe('run-cycle — durable-запись причины остановки (
 
     expect(result.isError).toBe(true);
     expect(result.metadata!.attempts).toBe(2);
+    // То же значение, что ушло в durable-запись остановки: карточка саб-агента
+    // в родителе решает по `metadata.retryable`, показывать ли «Продолжить».
+    expect(result.metadata!.retryable).toBe(true);
 
     const saved = (await sessionManager.getSession(child.id))!;
     const stops = stopRecords(saved.messages);
@@ -4449,6 +4460,9 @@ describe('run-cycle — durable-запись причины остановки (
     expect(stops[0]!.metadata!.max_retries).toBe(2);
     expect(stops[0]!.metadata!.retryable).toBe(true);
     expect(stops[0]!.metadata!.stream_id).toBe('st-err');
+    // Durable-исход хода ребёнка (`status.lastTurn`) — по нему карточка в
+    // родителе отличает «сбой был и остался» от «сбой был, прогон продолжился».
+    expect(saved.status.lastTurn).toMatchObject({ outcome: 'error' });
     // Тело конверта — сырой текст провайдера (ADR-036: обфускация — на границе).
     expect(stops[0]!.content).toContain('503 Service Unavailable');
     // Старое сообщение `role: 'error'` больше не создаётся.

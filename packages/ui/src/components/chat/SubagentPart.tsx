@@ -3,6 +3,7 @@ import { Icon } from '../icon/Icon'
 import { useI18n } from '@/lib/i18n'
 import { useUIStore } from '@/stores/useUIStore'
 import { useChatStore } from '@/stores/chatStore'
+import { useSessionsStore } from '@/stores/sessionsStore'
 import { useProcessesStore } from '@/stores/processesStore'
 import { useSubagentRunsStore } from '@/stores/subagentRunsStore'
 import { notifyMessage } from '@/hooks/useNotification'
@@ -32,6 +33,16 @@ export interface SubagentErrorInfo {
   maxRetries?: number
   errorType?: string
   error?: string
+  /**
+   * Ядро разрешает повтор этого сбоя (`result.metadata.retryable`, то же
+   * значение, что ушло в durable-запись остановки).
+   *
+   * Поле аддитивное: старые записи его не имеют — тогда решаем по таблице
+   * `RECOVERABLE_ERROR_TYPES` (`lib/streamErrors.ts`). Считать заново по типу
+   * ошибки нельзя: ядро классифицирует по тексту + типу
+   * (`isLlmErrorRecoverable`), и UI не должен расходиться с ним.
+   */
+  retryable?: boolean
 }
 
 export interface SubagentPartData {
@@ -120,15 +131,74 @@ export function SubagentPart({ subagent }: { subagent: SubagentPartData }) {
     && !!subagent.sessionId
     && resuming.childSessionId === subagent.sessionId
 
+  /**
+   * Durable-исход последнего хода ребёнка — **два** источника, в порядке
+   * точности:
+   *  1. карта из событий канала родителя (`child.sessionupdated`, ключ — id
+   *     ребёнка) — самое свежее, что видел этот клиент;
+   *  2. запись ребёнка в `useSessionsStore` (дети лежат в той же выборке
+   *     сессий) — фоллбек после reload/без live-события;
+   *  3. данных нет вовсе (старое ядро/гибрид без событий) — см. ниже.
+   */
+  const childLastTurnEvent = useChatStore((s) =>
+    (subagent.sessionId ? s.childLastTurnBySession[subagent.sessionId] : undefined),
+  )
+  const childLastTurnSession = useSessionsStore((s) =>
+    (subagent.sessionId
+      ? s.sessions.find((x) => x.id === subagent.sessionId)?.status?.last_turn ?? undefined
+      : undefined),
+  )
+  const childOutcome = childLastTurnEvent?.outcome ?? childLastTurnSession?.outcome
+  /**
+   * Ребёнок всё ещё в ошибке — **по его durable-исходу**, а не по историческому
+   * `result.metadata.error` вызова `task` (его никто не переписывает: после
+   * успешного продолжения прогона поле осталось бы `true`, и бар висел бы
+   * вечно — репорт владельца).
+   *
+   * Исхода нет вовсе (старое ядро/гибрид без `child.sessionupdated`) — считаем
+   * «всё ещё ошибка» (прежнее поведение: другого источника истины нет).
+   */
+  const childStillFailed = childOutcome === undefined ? true : childOutcome === 'error'
+  /**
+   * Ядро разрешает повтор: `retryable` из metadata результата, фоллбек для
+   * старых записей — таблица recoverable-типов.
+   */
+  const retryableOk = subagent.errorInfo?.retryable
+    ?? isRecoverableErrorType(subagent.errorInfo?.errorType)
+
+  /**
+   * Бар карточки — **проекция durable-состояния ребёнка**, а не исторического
+   * `tool_result` вызова `task` (как плашка основной сессии в `ChatTab`, где
+   * показ решает `status.last_turn` сессии):
+   *  - историческая пометка сбоя остаётся в metadata вызова навсегда (факт
+   *    сбоя живёт durable-записью `execution_stopped` в ленте ребёнка) — второй
+   *    раз показывать её в родителе бессмысленно;
+   *  - прогон продолжили и он завершился — бар гаснет (решение владельца);
+   *  - повтор неповторяемой причины не предлагается вовсе: бар без кнопки —
+   *    мёртвая плашка, поэтому его просто нет.
+   */
   const showErrorBar = !resumeActive
     && !!subagent.errorInfo?.isError
     && !!subagent.sessionId
+    && childStillFailed
+    && retryableOk
 
   const handleResume = () => {
-    if (!subagent.sessionId) return
-    synthApi.resumeSubagent(subagent.sessionId).catch((e) => {
-      notifyMessage({ text: `${t('chat.subagent.resumeFailed')}: ${(e as Error).message}`, type: 'error', category: 'error', sessionId: subagent.sessionId })
-    })
+    const childId = subagent.sessionId
+    if (!childId) return
+    synthApi.resumeSubagent(childId)
+      .then((result) => {
+        // `200 {status:'nothing_to_resume'}` — продолжать нечего: последний ход
+        // ребёнка уже завершился успешно. Бар — проекция durable-состояния,
+        // поэтому он гаснет без тоста об ошибке (записать исход здесь дёшево:
+        // сводка `child.sessionupdated` доедет сама).
+        if (result?.status === 'nothing_to_resume') {
+          useChatStore.getState().setChildLastTurn(childId, { outcome: 'completed' })
+        }
+      })
+      .catch((e) => {
+        notifyMessage({ text: `${t('chat.subagent.resumeFailed')}: ${(e as Error).message}`, type: 'error', category: 'error', sessionId: childId })
+      })
   }
 
   const handleStopResume = () => {
@@ -231,7 +301,6 @@ export function SubagentPart({ subagent }: { subagent: SubagentPartData }) {
   // Кнопка «В фон» — только у идущего прогона и только когда известна сессия-владелец.
   const canDetach = subagent.running === true && !!sid && !detached
 
-  const errorRecoverable = isRecoverableErrorType(subagent.errorInfo?.errorType)
   const errorAttemptsLabel = subagent.errorInfo?.attempts != null
     ? t('chat.subagent.errorAttempts', {
         attempts: String(subagent.errorInfo.attempts),
@@ -403,14 +472,12 @@ export function SubagentPart({ subagent }: { subagent: SubagentPartData }) {
               <span className="ml-1 text-[0.625rem] text-muted-foreground">({errorAttemptsLabel})</span>
             )}
           </span>
-          {errorRecoverable && (
-            <button
-              onClick={handleResume}
-              className="shrink-0 rounded px-2 py-0.5 text-[0.6875rem] font-medium bg-destructive/15 text-destructive hover:bg-destructive/25 transition-colors"
-            >
-              {t('chat.subagent.resume')}
-            </button>
-          )}
+          <button
+            onClick={handleResume}
+            className="shrink-0 rounded px-2 py-0.5 text-[0.6875rem] font-medium bg-destructive/15 text-destructive hover:bg-destructive/25 transition-colors"
+          >
+            {t('chat.subagent.resume')}
+          </button>
         </div>
       )}
     </div>

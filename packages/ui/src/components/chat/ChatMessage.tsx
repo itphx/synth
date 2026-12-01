@@ -623,6 +623,10 @@ function ChatMessageInner({
         maxRetries: meta?.max_retries as number | undefined,
         errorType: meta?.error_type as string | undefined,
         error: meta?.error as string | undefined,
+        // Ядро разрешает повтор этого сбоя (то же значение, что ушло в
+        // durable-запись остановки). Поле аддитивное: у старых записей его нет
+        // (`undefined`) — карточка падает на таблицу recoverable-типов.
+        retryable: typeof meta?.retryable === 'boolean' ? meta.retryable : undefined,
       },
       reasoning_blocks:
         (meta?.reasoning_blocks as SubagentPartData['reasoning_blocks'])
