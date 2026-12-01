@@ -21,14 +21,16 @@ interface SessionsStore {
    */
   total: number
   /**
-   * Курсор следующей страницы списка (`offset`); `null` — страница последняя.
+   * Постраничная догрузка **по группам дерева** (ключ — `projectId` или
+   * `'__none__'` для сессий без проекта).
    *
-   * Список сессий **всегда пагинирован** (полный список с историей давал пик
-   * heap), поэтому дерево показывает первую страницу и кнопку «Показать ещё».
+   * Глобальной пагинации дерева больше нет: `GET /sessions?offset=…` без
+   * `project_id` приносил строки **всех** проектов — росла каждая группа, а
+   * текущая получала только попавшее в страницу (у старых проектов сессии
+   * лежат на дальних страницах, и добавить было нечего). Теперь страница
+   * адресная: `GET /sessions?project_id=<id>&limit=…&offset=…`.
    */
-  nextOffset: number | null
-  /** Идёт ли догрузка следующей страницы (`loadMoreSessions`). */
-  loadingMore: boolean
+  scopes: Record<string, SessionScopePage>
   /** Фильтр проекта, под которым загружен список (`null` — без проекта). */
   listProjectId: string | null
   /**
@@ -39,8 +41,11 @@ interface SessionsStore {
   stale: boolean
 
   loadSessions: (projectId?: string | null) => Promise<void>
-  /** Догрузить следующую страницу списка сессий (кнопка «Показать ещё»). */
-  loadMoreSessions: () => Promise<void>
+  /**
+   * Догрузить **следующую страницу своей группы** (проекта или «без проекта»).
+   * `key` — `projectId` либо `'__none__'`.
+   */
+  loadSessionScope: (key: string) => Promise<void>
   /** PROP-154 (Ф1): архив сессии (read-only). `force` — ADMIN/LEAD, пропускает preflight. */
   archiveSession: (sessionId: string, force?: boolean) => Promise<SessionData | null>
   /** PROP-154 (Ф1): выход сессии из архива (без preflight). */
@@ -86,6 +91,30 @@ export interface CompleteSessionResult {
   code?: string
   error?: string
 }
+
+/**
+ * Состояние постраничной догрузки одной группы дерева (проекта/«без проекта»).
+ *
+ * - `nextOffset` — курсор следующей страницы группы (`null` — страниц больше нет);
+ * - `total` — видимых сессий группы по серверу;
+ * - `mainTotal` — **основных** (не саб-агентских) сессий группы (`main_total` из
+ *   страницы): бейдж группы и итог порционной догрузки не зависят от пагинации;
+ * - `loading` — идёт запрос (повторный вход — no-op).
+ */
+export interface SessionScopePage {
+  nextOffset: number | null
+  total: number
+  mainTotal: number | null
+  loading: boolean
+}
+
+/**
+ * Ключ scope для группы «Без проекта».
+ *
+ * На сервер уходит как `project_id=none` — отдельный маркер «сессии без
+ * проекта» (пустой параметр означает «фильтра нет»).
+ */
+export const NO_PROJECT_SCOPE_KEY = '__none__'
 
 /** Тело PATCH /sessions/:id, которое использует этот стор. */
 type SessionPatch = { name?: string; title?: string }
@@ -178,8 +207,7 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
   loading: false,
   error: null,
   total: 0,
-  nextOffset: null,
-  loadingMore: false,
+  scopes: {},
   listProjectId: null,
   stale: false,
 
@@ -206,7 +234,6 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
           return {
             sessions: incoming,
             total: typeof page.total === 'number' ? page.total : incoming.length,
-            nextOffset: typeof page.next_offset === 'number' ? page.next_offset : null,
             listProjectId: projectId ?? null,
             loading: false,
             stale: false,
@@ -222,7 +249,6 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
         return {
           sessions: incoming,
           total: typeof page.total === 'number' ? page.total : incoming.length,
-          nextOffset: typeof page.next_offset === 'number' ? page.next_offset : null,
           listProjectId: projectId ?? null,
           loading: false,
           stale: true,
@@ -240,45 +266,76 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
   },
 
   /**
-   * Догрузка следующей страницы списка (кнопка «Показать ещё»).
+   * Догрузка **следующей страницы своей группы** дерева (проекта или «без проекта»).
    *
-   * Страница **дописывается** к уже загруженной: разборы проектов, раскрытые
-   * группы и выбранная сессия не сбрасываются (список в сторе — единственный
-   * источник для дерева).
+   * Страница адресная (`project_id=<id>` либо `none`): в стор попадают только
+   * строки этой группы, поэтому соседние группы не меняются. Строки
+   * **дописываются** к уже загруженным (без дублей по `id`): дерево, раскрытые
+   * группы и выбранная сессия не сбрасываются. Если страница группы ещё ни разу
+   * не грузилась — начинаем с нуля: уже известные строки придут повторно и
+   * смёржаются по `id`, зато сразу известны `total`/`main_total`/`next_offset`.
    *
-   * `include_archived` — тот же параметр, что у первой страницы: курсор
-   * `next_offset` посчитан по списку с архивными, и без флага следующая
-   * страница пришла бы из другого набора (дубли и пропуски строк).
+   * `include_archived` — тот же параметр, что у первой страницы: серверный
+   * `main_total` группы считается по тому же набору, что и бейдж проекта
+   * (активные + архивные основные), иначе обещание «Показать ещё N» разошлось бы
+   * с числом добавляемых строк.
+   *
+   * Повторный вход во время загрузки — no-op (`loading`).
    */
-  loadMoreSessions: async () => {
-    const { nextOffset, loadingMore, listProjectId } = get()
-    if (loadingMore || nextOffset === null) return
-    set({ loadingMore: true })
+  loadSessionScope: async (key: string) => {
+    if (get().scopes[key]?.loading === true) return
+    const offset = get().scopes[key]?.nextOffset ?? 0
+    set((s) => ({
+      scopes: {
+        ...s.scopes,
+        [key]: {
+          nextOffset: s.scopes[key]?.nextOffset ?? null,
+          total: s.scopes[key]?.total ?? 0,
+          mainTotal: s.scopes[key]?.mainTotal ?? null,
+          loading: true,
+        },
+      },
+    }))
     try {
       const page = await synthApi.getSessionsPage({
-        project_id: listProjectId ?? undefined,
+        project_id: key === NO_PROJECT_SCOPE_KEY ? 'none' : key,
         include_archived: true,
         limit: SESSIONS_PAGE_LIMIT,
-        offset: nextOffset,
+        offset,
       })
       const incoming = page.sessions ?? []
       set((s) => {
-        const seen = new Set(s.sessions.map((sess) => sess.id))
-        const merged = [...s.sessions]
-        for (const sess of incoming) {
-          if (seen.has(sess.id)) continue
-          seen.add(sess.id)
-          merged.push(sess)
-        }
+        // Мёрж по id: серверные метки прежней записи сохраняет `mergeSession`,
+        // а сам объект приоритетнее — если запись пришла, верим ей.
+        const byId = new Map(s.sessions.map((sess) => [sess.id, sess] as const))
+        for (const sess of incoming) byId.set(sess.id, mergeSession(byId.get(sess.id), sess))
         return {
-          sessions: merged,
+          sessions: incoming.length > 0 ? [...byId.values()] : s.sessions,
           total: typeof page.total === 'number' ? page.total : s.total,
-          nextOffset: typeof page.next_offset === 'number' ? page.next_offset : null,
-          loadingMore: false,
+          scopes: {
+            ...s.scopes,
+            [key]: {
+              nextOffset: typeof page.next_offset === 'number' ? page.next_offset : null,
+              total: typeof page.total === 'number' ? page.total : 0,
+              mainTotal: typeof page.main_total === 'number' ? page.main_total : null,
+              loading: false,
+            },
+          },
         }
       })
     } catch (e) {
-      set({ error: (e as Error).message, loadingMore: false })
+      set((s) => ({
+        error: (e as Error).message,
+        scopes: {
+          ...s.scopes,
+          [key]: {
+            nextOffset: s.scopes[key]?.nextOffset ?? null,
+            total: s.scopes[key]?.total ?? 0,
+            mainTotal: s.scopes[key]?.mainTotal ?? null,
+            loading: false,
+          },
+        },
+      }))
     }
   },
 

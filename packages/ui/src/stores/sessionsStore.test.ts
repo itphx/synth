@@ -144,14 +144,12 @@ describe('sessionsStore — пагинация списка', () => {
     useSessionsStore.setState({
       sessions: [],
       total: 0,
-      nextOffset: null,
-      loadingMore: false,
       listProjectId: null,
       error: null,
     })
   })
 
-  it('loadSessions грузит первую страницу (limit=100) и помнит total/nextOffset', async () => {
+  it('loadSessions грузит первую страницу (limit=100) и помнит total', async () => {
     mocks.getSessionsPage.mockResolvedValue({
       sessions: [session('s1', 'Первая')],
       total: 250,
@@ -167,7 +165,6 @@ describe('sessionsStore — пагинация списка', () => {
     const state = useSessionsStore.getState()
     expect(state.sessions.map((s) => s.id)).toEqual(['s1'])
     expect(state.total).toBe(250)
-    expect(state.nextOffset).toBe(100)
   })
 
   it('loadSessions с фильтром проекта передаёт project_id', async () => {
@@ -185,62 +182,95 @@ describe('sessionsStore — пагинация списка', () => {
     expect(useSessionsStore.getState().listProjectId).toBe('p1')
   })
 
-  it('loadMoreSessions дописывает следующую страницу и двигает курсор', async () => {
+  it('loadSessionScope грузит страницу своей группы (project_id) и помнит курсор', async () => {
     mocks.getSessionsPage.mockResolvedValueOnce({
-      sessions: [session('s1', 'Первая')],
+      sessions: [session('p1-s1', 'Первая')],
       total: 3,
+      main_total: 2,
       offset: 0,
       limit: 100,
       next_offset: 1,
     })
     mocks.getSessionsPage.mockResolvedValueOnce({
-      sessions: [session('s2', 'Вторая')],
+      sessions: [session('p1-s2', 'Вторая')],
       total: 3,
-      offset: 1,
-      limit: 100,
-      next_offset: 2,
-    })
-
-    await useSessionsStore.getState().loadSessions()
-    await useSessionsStore.getState().loadMoreSessions()
-
-    // Догрузка идёт с тем же флагом архива: курсор посчитан по тому же набору.
-    expect(mocks.getSessionsPage).toHaveBeenLastCalledWith({
-      project_id: undefined,
-      include_archived: true,
-      limit: 100,
-      offset: 1,
-    })
-    const state = useSessionsStore.getState()
-    expect(state.sessions.map((s) => s.id)).toEqual(['s1', 's2'])
-    expect(state.nextOffset).toBe(2)
-    expect(state.loadingMore).toBe(false)
-  })
-
-  it('loadMoreSessions не дублирует сессии (по id)', async () => {
-    mocks.getSessionsPage.mockResolvedValueOnce({
-      sessions: [session('s1', 'Первая')],
-      total: 2,
-      offset: 0,
-      limit: 100,
-      next_offset: 1,
-    })
-    mocks.getSessionsPage.mockResolvedValueOnce({
-      sessions: [session('s1', 'Первая'), session('s2', 'Вторая')],
-      total: 2,
+      main_total: 2,
       offset: 1,
       limit: 100,
       next_offset: null,
     })
 
-    await useSessionsStore.getState().loadSessions()
-    await useSessionsStore.getState().loadMoreSessions()
+    await useSessionsStore.getState().loadSessionScope('p1')
 
-    expect(useSessionsStore.getState().sessions.map((s) => s.id)).toEqual(['s1', 's2'])
-    expect(useSessionsStore.getState().nextOffset).toBeNull()
+    // Первая страница scope адресна: только этот проект, тот же флаг архива.
+    expect(mocks.getSessionsPage).toHaveBeenLastCalledWith({
+      project_id: 'p1',
+      include_archived: true,
+      limit: 100,
+      offset: 0,
+    })
+    expect(useSessionsStore.getState().scopes['p1']).toEqual({
+      nextOffset: 1,
+      total: 3,
+      mainTotal: 2,
+      loading: false,
+    })
+
+    await useSessionsStore.getState().loadSessionScope('p1')
+
+    expect(mocks.getSessionsPage).toHaveBeenLastCalledWith({
+      project_id: 'p1',
+      include_archived: true,
+      limit: 100,
+      offset: 1,
+    })
+    const state = useSessionsStore.getState()
+    expect(state.sessions.map((s) => s.id)).toEqual(['p1-s1', 'p1-s2'])
+    expect(state.scopes['p1']?.nextOffset).toBeNull()
+    expect(state.scopes['p1']?.loading).toBe(false)
   })
 
-  it('loadMoreSessions без курсора — no-op (запроса нет)', async () => {
+  it('loadSessionScope для группы «Без проекта» уходит как project_id=none', async () => {
+    mocks.getSessionsPage.mockResolvedValue({
+      sessions: [session('n1', 'Без проекта')],
+      total: 1,
+      main_total: 1,
+      offset: 0,
+      limit: 100,
+      next_offset: null,
+    })
+
+    await useSessionsStore.getState().loadSessionScope('__none__')
+
+    expect(mocks.getSessionsPage).toHaveBeenLastCalledWith({
+      project_id: 'none',
+      include_archived: true,
+      limit: 100,
+      offset: 0,
+    })
+    expect(useSessionsStore.getState().scopes['__none__']?.mainTotal).toBe(1)
+  })
+
+  it('loadSessionScope не дублирует сессии (мёрж по id)', async () => {
+    useSessionsStore.setState({ sessions: [session('s1', 'Первая')], total: 2, error: null })
+    mocks.getSessionsPage.mockResolvedValueOnce({
+      sessions: [session('s1', 'Первая (обновлённая)'), session('s2', 'Вторая')],
+      total: 2,
+      main_total: 2,
+      offset: 0,
+      limit: 100,
+      next_offset: null,
+    })
+
+    await useSessionsStore.getState().loadSessionScope('p1')
+
+    const state = useSessionsStore.getState()
+    expect(state.sessions.map((s) => s.id)).toEqual(['s1', 's2'])
+    // Пришедшая запись приоритетнее уже известной (сервер — источник истины).
+    expect(state.sessions[0]?.name).toBe('Первая (обновлённая)')
+  })
+
+  it('main_total не пришёл (старый сервер) — mainTotal = null, счёт по загруженному', async () => {
     mocks.getSessionsPage.mockResolvedValue({
       sessions: [session('s1', 'Первая')],
       total: 1,
@@ -249,31 +279,48 @@ describe('sessionsStore — пагинация списка', () => {
       next_offset: null,
     })
 
-    await useSessionsStore.getState().loadSessions()
-    mocks.getSessionsPage.mockClear()
+    await useSessionsStore.getState().loadSessionScope('p1')
 
-    await useSessionsStore.getState().loadMoreSessions()
+    expect(useSessionsStore.getState().scopes['p1']?.mainTotal).toBeNull()
+  })
 
-    expect(mocks.getSessionsPage).not.toHaveBeenCalled()
+  it('повторный вход во время загрузки — no-op (второго запроса нет)', async () => {
+    let release: (() => void) | undefined
+    mocks.getSessionsPage.mockImplementation(
+      () => new Promise((resolve) => {
+        release = () =>
+          resolve({
+            sessions: [session('s1', 'Первая')],
+            total: 1,
+            main_total: 1,
+            offset: 0,
+            limit: 100,
+            next_offset: null,
+          })
+      }) as never,
+    )
+
+    const first = useSessionsStore.getState().loadSessionScope('p1')
+    // Пока запрос висит — `loading` истинно, повторный вход ничего не делает.
+    expect(useSessionsStore.getState().scopes['p1']?.loading).toBe(true)
+    await useSessionsStore.getState().loadSessionScope('p1')
+    expect(mocks.getSessionsPage).toHaveBeenCalledTimes(1)
+
+    release!()
+    await first
+    expect(useSessionsStore.getState().scopes['p1']?.loading).toBe(false)
   })
 
   it('ошибка догрузки — error в сторе, список не теряется', async () => {
-    mocks.getSessionsPage.mockResolvedValueOnce({
-      sessions: [session('s1', 'Первая')],
-      total: 2,
-      offset: 0,
-      limit: 100,
-      next_offset: 1,
-    })
+    useSessionsStore.setState({ sessions: [session('s1', 'Первая')], total: 2, error: null })
     mocks.getSessionsPage.mockRejectedValueOnce(new Error('сеть'))
 
-    await useSessionsStore.getState().loadSessions()
-    await useSessionsStore.getState().loadMoreSessions()
+    await useSessionsStore.getState().loadSessionScope('p1')
 
     const state = useSessionsStore.getState()
     expect(state.error).toBe('сеть')
     expect(state.sessions.map((s) => s.id)).toEqual(['s1'])
-    expect(state.loadingMore).toBe(false)
+    expect(state.scopes['p1']?.loading).toBe(false)
   })
 })
 
@@ -285,7 +332,7 @@ describe('sessionsStore: offline-деградация гибрида (remote_off
 
   it('remote_offline не затирает ранее загруженный remote-список, stale=true', async () => {
     const remoteSession: SessionData = { ...session('remote:r1', 'Удалённая'), origin: 'remote' }
-    useSessionsStore.setState({ sessions: [remoteSession], total: 1, nextOffset: null, stale: false })
+    useSessionsStore.setState({ sessions: [remoteSession], total: 1, stale: false })
     mocks.getSessionsPage.mockResolvedValue({
       sessions: [],
       total: 0,
@@ -305,7 +352,7 @@ describe('sessionsStore: offline-деградация гибрида (remote_off
   })
 
   it('remote_offline без прежнего списка — принимает локальный мир, stale=true', async () => {
-    useSessionsStore.setState({ sessions: [], total: 0, nextOffset: null, stale: false })
+    useSessionsStore.setState({ sessions: [], total: 0, stale: false })
     mocks.getSessionsPage.mockResolvedValue({
       sessions: [session('s1', 'Локальная')],
       total: 1,
@@ -354,7 +401,7 @@ describe('sessionsStore: счётчик pending_approvals', () => {
   beforeEach(() => {
     mocks.getSessionsPage.mockReset()
     mocks.updateSession.mockReset()
-    useSessionsStore.setState({ sessions: [], total: 0, nextOffset: null, error: null })
+    useSessionsStore.setState({ sessions: [], total: 0, error: null })
   })
 
   it('upsertSession с DTO без pending_approvals сохраняет прежний счётчик', () => {

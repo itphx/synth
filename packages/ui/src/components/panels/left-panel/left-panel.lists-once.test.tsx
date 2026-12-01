@@ -171,7 +171,7 @@ beforeEach(() => {
   mocks.listRepos.mockResolvedValue([])
   // Пустой стор: загрузка должна произойти на первой же вкладке.
   useProjectsStore.setState({ projects: [], total: 0, loading: false, error: null, nextOffset: null })
-  useSessionsStore.setState({ sessions: [], total: 0, loading: false, error: null, nextOffset: null, listProjectId: null })
+  useSessionsStore.setState({ sessions: [], total: 0, loading: false, error: null, listProjectId: null, scopes: {} })
   useUIStore.setState({ collapsedProjects: new Set(), onlyActiveProject: false })
 })
 
@@ -187,12 +187,21 @@ afterEach(async () => {
 })
 
 describe('LeftPanel: списки дерева грузятся один раз', () => {
+  /** Запросы общего списка сессий (без `project_id`). */
+  const listCalls = (): number =>
+    mocks.getSessionsPage.mock.calls.filter((c) => (c[0] as { project_id?: string } | undefined)?.project_id === undefined).length
+  /** Запросы адресной страницы группы «Без проекта» (`project_id=none`). */
+  const noneScopeCalls = (): number =>
+    mocks.getSessionsPage.mock.calls.filter((c) => (c[0] as { project_id?: string } | undefined)?.project_id === 'none').length
+
   it('пустой стор → загрузка на первой вкладке, переключения не перезапрашивают', async () => {
     const container = await renderPanel('projects')
 
     // «Открыл вкладку — вижу данные»: загрузка состоялась, проект в дереве.
+    // Список — один, плюс адресная страница группы «Без проекта» (её серверный счётчик).
     expect(mocks.getProjectsPage).toHaveBeenCalledTimes(1)
-    expect(mocks.getSessionsPage).toHaveBeenCalledTimes(1)
+    expect(listCalls()).toBe(1)
+    expect(noneScopeCalls()).toBe(1)
     expect(container.textContent).toContain('Proj1')
 
     await switchTab('files')
@@ -201,26 +210,43 @@ describe('LeftPanel: списки дерева грузятся один раз'
     await switchTab('projects')
 
     expect(mocks.getProjectsPage).toHaveBeenCalledTimes(1)
-    expect(mocks.getSessionsPage).toHaveBeenCalledTimes(1)
+    expect(listCalls()).toBe(1)
+    expect(noneScopeCalls()).toBe(1)
   })
 
   it('первая вкладка — Files: пустой стор тоже грузится (и ровно один раз)', async () => {
     const container = await renderPanel('files')
 
     expect(mocks.getProjectsPage).toHaveBeenCalledTimes(1)
-    expect(mocks.getSessionsPage).toHaveBeenCalledTimes(1)
+    expect(listCalls()).toBe(1)
+    // Панель стартует на Files: адресная страница «Без проекта» (её рисует
+    // вкладка проектов) ещё не запрашивалась.
+    expect(noneScopeCalls()).toBe(0)
     expect(container.textContent).toContain('Proj1')
 
     await switchTab('projects')
+
+    // Первое открытие вкладки — одна адресная страница для честного бейджа «Без проекта».
+    expect(noneScopeCalls()).toBe(1)
+
     await switchTab('git')
+    await switchTab('projects')
 
     expect(mocks.getProjectsPage).toHaveBeenCalledTimes(1)
-    expect(mocks.getSessionsPage).toHaveBeenCalledTimes(1)
+    expect(listCalls()).toBe(1)
+    expect(noneScopeCalls()).toBe(1)
   })
 
   it('стор уже наполнен → переключения не делают ни одного запроса', async () => {
     useProjectsStore.setState({ projects: [P1], loading: false, error: null })
-    useSessionsStore.setState({ sessions: [S1], loading: false, error: null })
+    // Scope группы «Без проекта» уже загружен (панель открывали раньше) —
+    // адресная страница повторно не запрашивается.
+    useSessionsStore.setState({
+      sessions: [S1],
+      loading: false,
+      error: null,
+      scopes: { __none__: { nextOffset: null, total: 0, mainTotal: 0, loading: false } },
+    })
 
     const container = await renderPanel('files')
 

@@ -207,8 +207,6 @@ function setSessions(list: SessionData[]): void {
   useSessionsStore.setState({
     sessions: list as never,
     total: list.length,
-    nextOffset: null,
-    loadingMore: false,
     listProjectId: null,
   })
 }

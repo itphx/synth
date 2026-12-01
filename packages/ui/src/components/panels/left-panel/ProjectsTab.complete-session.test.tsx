@@ -182,8 +182,6 @@ beforeEach(() => {
   useSessionsStore.setState({
     sessions: [],
     total: 0,
-    nextOffset: null,
-    loadingMore: false,
     listProjectId: null,
     error: null,
   })

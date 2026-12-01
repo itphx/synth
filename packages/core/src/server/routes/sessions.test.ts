@@ -62,6 +62,8 @@ interface SessionListPage {
     [key: string]: unknown;
   }>;
   total: number;
+  /** Число основных (не саб-агентских) сессий в фильтре (аддитивное поле). */
+  main_total?: number;
   offset: number;
   limit: number;
   next_offset: number | null;
@@ -869,6 +871,86 @@ describe('Session API Routes (PATCH mode)', () => {
         outcome: 'completed',
         at: '2026-01-02T03:04:05.000Z',
       });
+    });
+  });
+
+  /**
+   * Адресная догрузка групп дерева (репорт владельца):
+   *
+   * - `?project_id=none` — сессии **без проекта**. Другого способа выразить
+   *   это у `GET /sessions` нет (пустой параметр = «фильтра нет»), а группе
+   *   «Без проекта» нужна своя страница, а не глобальная;
+   * - `main_total` — число основных (не саб-агентских) сессий в фильтре, не
+   *   зависит от `limit`/`offset`: бейдж группы и обещание «Показать ещё N»
+   *   не должны зависеть от пагинации. Раньше остаток считался от глобального
+   *   `nextOffset` и кликал кнопку, добавлявшую 4 строки вместо 11.
+   */
+  describe('GET /api/v2/sessions — project_id=none и main_total', () => {
+    it('project_id=none отдаёт только сессии без проекта (total/sessions)', async () => {
+      const { app, sessionManager, projectStore } = createTestApp(tmpDir);
+      const project = projectStore.create('P', 'local');
+      await sessionManager.createSession({ title: 'NoProject-1', userId: 'local' });
+      await sessionManager.createSession({ title: 'NoProject-2', userId: 'local' });
+      await sessionManager.createSession({ title: 'InProject', userId: 'local', projectId: project.id });
+
+      const body = (await (await app.request('/api/v2/sessions?project_id=none')).json()) as SessionListPage;
+
+      expect(body.sessions).toHaveLength(2);
+      expect(body.total).toBe(2);
+      expect(body.sessions.every((s) => s.project_id === null || s.project_id === undefined)).toBe(true);
+      // `none` — не remote-ref: гибридного отказа `REMOTE_UNAVAILABLE` нет.
+      expect(body.offset).toBe(0);
+    });
+
+    it('project_id=none не мешает фильтру по конкретному проекту', async () => {
+      const { app, sessionManager, projectStore } = createTestApp(tmpDir);
+      const project = projectStore.create('P', 'local');
+      await sessionManager.createSession({ title: 'NoProject', userId: 'local' });
+      await sessionManager.createSession({ title: 'InProject', userId: 'local', projectId: project.id });
+
+      const body = (await (await app.request(`/api/v2/sessions?project_id=${project.id}`)).json()) as SessionListPage;
+
+      expect(body.sessions).toHaveLength(1);
+      expect(body.total).toBe(1);
+      expect(body.sessions[0]!.project_id).toBe(project.id);
+    });
+
+    it('main_total не считает саб-агентские сессии', async () => {
+      const { app, sessionManager } = createTestApp(tmpDir);
+      const parent = await sessionManager.createSession({ title: 'Main', userId: 'local' });
+      await sessionManager.createSession({ title: 'Main-2', userId: 'local' });
+      await sessionManager.createSession({
+        title: 'Child',
+        userId: 'local',
+        parentId: parent.id,
+        sessionOrigin: 'subagent',
+      });
+
+      const body = (await (await app.request('/api/v2/sessions')).json()) as SessionListPage;
+
+      // В странице три записи (саб-агент — тоже сессия), а основных — две.
+      expect(body.total).toBe(3);
+      expect(body.main_total).toBe(2);
+    });
+
+    it('main_total одинаков при limit=1&offset=0 и limit=100 (не зависит от пагинации)', async () => {
+      const { app, sessionManager } = createTestApp(tmpDir);
+      for (let i = 0; i < 5; i += 1) {
+        await sessionManager.createSession({ title: `S${i}`, userId: 'local' });
+      }
+
+      const narrow = (await (await app.request('/api/v2/sessions?limit=1&offset=0')).json()) as SessionListPage;
+      const wide = (await (await app.request('/api/v2/sessions?limit=100')).json()) as SessionListPage;
+      const last = (await (await app.request('/api/v2/sessions?limit=1&offset=4')).json()) as SessionListPage;
+
+      expect(narrow.sessions).toHaveLength(1);
+      expect(wide.sessions).toHaveLength(5);
+      expect(narrow.main_total).toBe(5);
+      expect(wide.main_total).toBe(5);
+      // Последняя страница пустого остатка — тот же счёт.
+      expect(last.main_total).toBe(5);
+      // Архивная (скрытая по умолчанию) в счёт не входит — она не в фильтре.
+      expect(narrow.main_total).toBe(narrow.total);
     });
   });
 

@@ -8,4 +8,12 @@ export const MAX_VISIBLE_SESSIONS = 5
  * «Показать все (TOTAL)», она догружает оставшиеся страницы.
  */
 export const SESSIONS_SHOW_MORE_CHUNK = 20
+/**
+ * Потолок страниц, которые группа догружает за один клик.
+ *
+ * Защита от вечного цикла: догрузка адресная (`loadSessionScope(projectId)`), и
+ * если курсор не двигается, цикл выходит сам; потолок — вторая страховка.
+ * 20 страниц по 100 сессий — 2000 строк, дальше «всё сразу» бессмысленно.
+ */
+export const SESSIONS_SCOPE_MAX_PAGES = 20
 export const MAX_VISIBLE_COMMITS = 10

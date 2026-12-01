@@ -172,8 +172,6 @@ beforeEach(() => {
   useSessionsStore.setState({
     sessions: [session('s1')] as never,
     total: 1,
-    nextOffset: null,
-    loadingMore: false,
     listProjectId: null,
   })
   useProjectsStore.setState({ projects: [], loading: false, error: null })
@@ -263,8 +261,6 @@ describe('ProjectsTab — статус «ждёт подтверждения п�
     useSessionsStore.setState({
       sessions: [sessionWithPending('s1', 1)] as never,
       total: 1,
-      nextOffset: null,
-      loadingMore: false,
       listProjectId: null,
     })
 
@@ -292,8 +288,6 @@ describe('ProjectsTab — статус «ждёт подтверждения п�
     useSessionsStore.setState({
       sessions: [sessionWithPending('s1', 2)] as never,
       total: 1,
-      nextOffset: null,
-      loadingMore: false,
       listProjectId: null,
     })
     useChatStore.setState({
@@ -319,8 +313,6 @@ describe('ProjectsTab — статус «ждёт подтверждения п�
     useSessionsStore.setState({
       sessions: [sessionWithPending('s1', 0)] as never,
       total: 1,
-      nextOffset: null,
-      loadingMore: false,
       listProjectId: null,
     })
 
@@ -343,8 +335,6 @@ describe('ProjectsTab — статус «ждёт подтверждения п�
     useSessionsStore.setState({
       sessions: [sessionWithPending('s1', 1)] as never,
       total: 1,
-      nextOffset: null,
-      loadingMore: false,
       listProjectId: null,
     })
 

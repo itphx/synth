@@ -193,8 +193,6 @@ beforeEach(() => {
   useSessionsStore.setState({
     sessions: [],
     total: 0,
-    nextOffset: null,
-    loadingMore: false,
     listProjectId: null,
   })
   useUIStore.setState({ collapsedProjects: new Set<string>() })
@@ -230,7 +228,7 @@ describe('ProjectsTab — «Показать все» и серверный сч
     expect(sessionRows(container)).toHaveLength(5)
   })
 
-  it('«Показать все» догружает все страницы списка и показывает все основные сессии проекта', async () => {
+  it('«Показать все» догружает страницы проекта и показывает все его основные сессии', async () => {
     vi.mocked(synthApi.getProjectsPage).mockResolvedValue({
       projects: [project(PROJECT_ID, MAIN_TOTAL)],
       total: 1,
@@ -247,8 +245,8 @@ describe('ProjectsTab — «Показать все» и серверный сч
 
     await click(button(container, `all ${MAIN_TOTAL}`))
 
-    // Все страницы догружены (21 сессия = 3 запроса страниц), показаны все.
-    expect(useSessionsStore.getState().nextOffset).toBeNull()
+    // Все страницы проекта догружены (21 сессия = 3 запроса страниц), показаны все.
+    expect(useSessionsStore.getState().scopes[PROJECT_ID]?.nextOffset).toBeNull()
     expect(useSessionsStore.getState().sessions).toHaveLength(MAIN_TOTAL)
     expect(sessionRows(container)).toHaveLength(MAIN_TOTAL)
     // Всё показано — остаётся только «Свернуть».

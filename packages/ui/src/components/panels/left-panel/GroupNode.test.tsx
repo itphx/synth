@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import React from 'react'
+import { create } from 'zustand'
 
 import { I18nProvider, useI18n, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
@@ -40,9 +41,9 @@ interface HostProps {
   offline?: boolean
   isTouch?: boolean
   mainCount?: number
-  onLoadMoreSessions?: () => Promise<void> | void
-  onLoadAllSessions?: () => Promise<void> | void
-  loadingAllSessions?: boolean
+  scopeNextOffset?: number | null
+  scopeLoading?: boolean
+  onLoadScopePage?: () => Promise<void> | void
   droppable?: boolean
   badge?: React.ReactNode
   renderSessionNode?: (session: Session, depth: number, hasChildren: boolean, isExpanded: boolean, onToggle: () => void) => TreeNodeBase
@@ -64,9 +65,9 @@ function Host({
   offline,
   isTouch,
   mainCount,
-  onLoadMoreSessions,
-  onLoadAllSessions,
-  loadingAllSessions,
+  scopeNextOffset,
+  scopeLoading,
+  onLoadScopePage,
   droppable,
   badge,
   renderSessionNode,
@@ -93,9 +94,9 @@ function Host({
       offline={offline}
       isTouch={isTouch}
       mainCount={mainCount}
-      onLoadMoreSessions={onLoadMoreSessions}
-      onLoadAllSessions={onLoadAllSessions}
-      loadingAllSessions={loadingAllSessions}
+      scopeNextOffset={scopeNextOffset}
+      scopeLoading={scopeLoading}
+      onLoadScopePage={onLoadScopePage}
       droppable={droppable}
       badge={badge}
       t={t}
@@ -253,20 +254,6 @@ describe('GroupNode — пагинация видимых сессий', () => {
     expect(sessionIds(container)).toHaveLength(MAX_VISIBLE_SESSIONS)
   })
 
-  it('«more» сначала догружает страницу, если порция больше загруженного', async () => {
-    // Загружено 6 основных сессий, а всего их 30 — порция упирается в загруженное.
-    const onLoadMoreSessions = vi.fn(async () => {})
-    const container = await mount({ sessions: makeSessions(6), mainCount: 30, onLoadMoreSessions })
-
-    // Остаток считается по серверному счёту: 30 − 5 = 25, порция — 20.
-    await click(button(container, `${SESSIONS_SHOW_MORE_CHUNK} more`))
-
-    // Показанных (5) + порция (20) > загруженного (6) — страница догружена.
-    expect(onLoadMoreSessions).toHaveBeenCalledTimes(1)
-    // Новых строк не появилось: страница ещё не пришла (мок ничего не добавляет).
-    expect(sessionIds(container)).toHaveLength(6)
-  })
-
   it('саб-агенты в счёт пагинации не входят (98 сессий, 77 — саб-агенты)', async () => {
     const main = makeSessions(21)
     const children: Session[] = Array.from({ length: 77 }, (_, i) => ({
@@ -286,25 +273,221 @@ describe('GroupNode — пагинация видимых сессий', () => {
     expect(button(container, '93 more')).toBeUndefined()
   })
 
-  it('«all» догружает страницы и раскрывает группу целиком', async () => {
-    const onLoadAllSessions = vi.fn(async () => {})
+  it('пока идёт загрузка страницы группы — «Loading…» и кнопки заблокированы', async () => {
     const container = await mount({
-      sessions: makeSessions(40),
-      onLoadAllSessions,
-      loadingAllSessions: false,
+      sessions: makeSessions(9),
+      mainCount: 16,
+      scopeLoading: true,
+      onLoadScopePage: () => {},
     })
 
-    await click(button(container, 'all 40'))
-    expect(onLoadAllSessions).toHaveBeenCalledTimes(1)
-    expect(sessionIds(container)).toHaveLength(40)
+    const more = button(container, enDict['leftPanel.loadingSessions'])
+    expect(more).toBeTruthy()
+    expect(more!.disabled).toBe(true)
+    const all = container.querySelector('[data-testid="group-show-all"]') as HTMLButtonElement | null
+    expect(all?.disabled).toBe(true)
+  })
+})
+
+/**
+ * Регресс владельца: «Показать ещё 11» добавляла 4 строки и трогала другие
+ * проекты.
+ *
+ * Причина — остаток считался от серверного счёта, а строки брались из
+ * глобальной догрузки `GET /sessions?offset=…` без `project_id` (приносила
+ * сессии всех проектов). Теперь догрузка адресная: у каждой группы свой
+ * `loadSessionScope`, а подпись кнопки равна числу реально добавляемых строк.
+ *
+ * Стенд повторяет поведение реального стора: догрузка обновляет данные
+ * синхронно через zustand (как `sessionsStore`), поэтому компонент видит новые
+ * строки между итерациями своего цикла.
+ */
+describe('GroupNode — адресная догрузка группы (честная подпись)', () => {
+  interface HarnessState {
+    rows: Record<string, Session[]>
+    pages: Record<string, number>
+    nextOffset: Record<string, number | null>
+  }
+
+  const useHarness = create<HarnessState>(() => ({ rows: {}, pages: {}, nextOffset: {} }))
+
+  beforeEach(() => {
+    useHarness.setState({ rows: {}, pages: {}, nextOffset: {} })
   })
 
-  it('пока идёт загрузка «всего», вторая кнопка показывает «Loading…» и заблокирована', async () => {
-    const container = await mount({ sessions: makeSessions(40), loadingAllSessions: true })
+  /** Положить группу в стенд: `pages` — сколько страниц ещё доступно серверу. */
+  function seedGroup(key: string, rows: Session[], pages: number): void {
+    useHarness.setState((s) => ({
+      rows: { ...s.rows, [key]: rows },
+      pages: { ...s.pages, [key]: pages },
+      nextOffset: { ...s.nextOffset, [key]: pages > 0 ? 0 : null },
+    }))
+  }
+  /** Группа, догружающая по `pageSize` строк за страницу (ключ — `groupKey`). */
+  function GrowingGroup({
+    groupKey,
+    id = 'p1',
+    label = 'Proj',
+    mainCount,
+    pageSize,
+    onLoad,
+  }: {
+    groupKey: string
+    id?: string
+    label?: string
+    mainCount?: number
+    pageSize: number
+    onLoad?: () => void
+  }) {
+    const { t } = useI18n()
+    const sessions = useHarness((s) => s.rows[groupKey] ?? [])
+    const nextOffset = useHarness((s) => s.nextOffset[groupKey] ?? null)
+    const load = async () => {
+      onLoad?.()
+      const st = useHarness.getState()
+      const left = st.pages[groupKey] ?? 0
+      if (left <= 0) {
+        useHarness.setState((s) => ({ nextOffset: { ...s.nextOffset, [groupKey]: null } }))
+        return
+      }
+      const current = st.rows[groupKey] ?? []
+      const added: Session[] = Array.from({ length: pageSize }, (_, i) => {
+        const n = `${groupKey}${current.length + i + 1}`
+        return { id: n, name: n }
+      })
+      const merged = [...current, ...added]
+      const rest = left - 1
+      useHarness.setState((s) => ({
+        rows: { ...s.rows, [groupKey]: merged },
+        pages: { ...s.pages, [groupKey]: rest },
+        // Курсор двигается вперёд (как реальный `offset`), пока страницы есть.
+        nextOffset: { ...s.nextOffset, [groupKey]: rest > 0 ? merged.length : null },
+      }))
+    }
+    return (
+      <GroupNode
+        id={id}
+        label={label}
+        icon="folder-3"
+        isCollapsed={false}
+        onToggle={() => {}}
+        sessions={sessions}
+        childrenByParentId={{}}
+        renderSessionNode={(sess: Session, depth: number) => ({
+          id: `session:${sess.id}`,
+          label: sess.name ?? sess.id,
+          depth,
+          icon: 'chat-new',
+        })}
+        expandedSessions={new Set<string>()}
+        toggleSessionExpand={() => {}}
+        projectId={id}
+        onCreateSession={() => {}}
+        onDropSession={() => {}}
+        mainCount={mainCount}
+        scopeNextOffset={nextOffset}
+        onLoadScopePage={load}
+        t={t}
+      />
+    )
+  }
 
-    const all = button(container, enDict['leftPanel.loadingMoreSessions'])
-    expect(all).toBeTruthy()
-    expect(all!.disabled).toBe(true)
+  async function mountHarness(node: React.ReactNode): Promise<HTMLElement> {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    roots.push({ root, container })
+    await act(async () => {
+      root.render(<I18nProvider>{node}</I18nProvider>)
+    })
+    return container
+  }
+
+  it('«Show 11 more» добавляет ровно 11 строк: 9 загружено → 16 показано, подпись исчезает', async () => {
+    // Загружено 9 корневых строк, на сервере основных — 16, доступна одна страница.
+    seedGroup('g', makeSessions(9, 'g'), 1)
+    const onLoad = vi.fn()
+    const container = await mountHarness(
+      <GrowingGroup groupKey="g" mainCount={16} pageSize={7} onLoad={onLoad} />,
+    )
+
+    expect(sessionIds(container)).toHaveLength(MAX_VISIBLE_SESSIONS)
+    // Подпись = остаток (16 − 5 = 11), а не размер порции.
+    expect(button(container, '11 more')).toBeTruthy()
+
+    await click(button(container, '11 more'))
+
+    // Догружена одна страница (7 строк): 5 + 11 = 16 — ровно столько, сколько обещано.
+    expect(onLoad).toHaveBeenCalledTimes(1)
+    expect(sessionIds(container)).toHaveLength(16)
+    expect(button(container, '11 more')).toBeUndefined()
+    expect(button(container, 'Show fewer')).toBeTruthy()
+  })
+
+  it('догрузка не трогает другие группы: их строки и их догрузка не вызываются', async () => {
+    seedGroup('a', makeSessions(9, 'a'), 1)
+    seedGroup('b', makeSessions(9, 'b'), 1)
+    const onLoadA = vi.fn()
+    const onLoadB = vi.fn()
+    const container = await mountHarness(
+      <>
+        <GrowingGroup groupKey="a" id="pa" label="A" mainCount={16} pageSize={7} onLoad={onLoadA} />
+        <GrowingGroup groupKey="b" id="pb" label="B" mainCount={16} pageSize={7} onLoad={onLoadB} />
+      </>,
+    )
+
+    const rowsOf = (prefix: string): number =>
+      container.querySelectorAll(`[data-tree-node^="session:${prefix}"]`).length
+    expect(rowsOf('a')).toBe(MAX_VISIBLE_SESSIONS)
+    expect(rowsOf('b')).toBe(MAX_VISIBLE_SESSIONS)
+
+    // Кликаем «Показать ещё» в группе A — вторая кнопка в документе.
+    const moreButtons = [...container.querySelectorAll<HTMLButtonElement>('[data-testid="group-show-more"]')]
+    expect(moreButtons).toHaveLength(2)
+    await click(moreButtons[0]!)
+
+    expect(onLoadA).toHaveBeenCalledTimes(1)
+    expect(onLoadB).not.toHaveBeenCalled()
+    // Группа A раскрылась до 16, группа B осталась на первой порции.
+    expect(rowsOf('a')).toBe(16)
+    expect(rowsOf('b')).toBe(MAX_VISIBLE_SESSIONS)
+  })
+
+  it('«Show all (TOTAL)» догружает несколько страниц и раскрывает всё', async () => {
+    // 5 загружено, на сервере 23 основные сессии, по 6 строк на страницу → 3 запроса.
+    seedGroup('g', makeSessions(5, 'g'), 3)
+    const onLoad = vi.fn()
+    const container = await mountHarness(
+      <GrowingGroup groupKey="g" mainCount={23} pageSize={6} onLoad={onLoad} />,
+    )
+
+    expect(button(container, '18 more')).toBeTruthy()
+    await click(button(container, 'all 23'))
+
+    expect(onLoad).toHaveBeenCalledTimes(3)
+    expect(sessionIds(container)).toHaveLength(23)
+    expect(button(container, 'Show fewer')).toBeTruthy()
+  })
+
+  it('страницы кончились, а серверный счёт больше загруженного — подпись по загруженному', async () => {
+    // Загружено 9, сервер обещал 16, но страниц больше нет (next_offset === null).
+    seedGroup('g', makeSessions(9, 'g'), 0)
+    const onLoad = vi.fn()
+    const container = await mountHarness(
+      <GrowingGroup groupKey="g" mainCount={16} pageSize={7} onLoad={onLoad} />,
+    )
+
+    // Остаток считается по загруженному: 9 − 5 = 4, а не 11.
+    expect(button(container, '4 more')).toBeTruthy()
+    expect(button(container, '11 more')).toBeUndefined()
+    // «Показать все» не обещает больше, чем есть: остаток влезает в порцию.
+    expect(container.querySelector('[data-testid="group-show-all"]')).toBeNull()
+
+    await click(button(container, '4 more'))
+
+    // Новых страниц нет — подпись совпала с доставкой (4 строки из загруженных).
+    expect(onLoad).not.toHaveBeenCalled()
+    expect(sessionIds(container)).toHaveLength(9)
   })
 })
 

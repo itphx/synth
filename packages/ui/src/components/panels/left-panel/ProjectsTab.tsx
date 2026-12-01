@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { useUIStore, OTHER_PROJECTS_COLLAPSE_KEY } from '@/stores/useUIStore'
 import { cn } from '@/lib/utils'
 import { useProjectsStore } from '@/stores/projectsStore'
-import { useSessionsStore } from '@/stores/sessionsStore'
+import { useSessionsStore, NO_PROJECT_SCOPE_KEY } from '@/stores/sessionsStore'
 import { useSessionsTreeStore } from '@/stores/useSessionsTreeStore'
 import { useChatStore } from '@/stores/chatStore'
 import { usePermissionStore } from '@/stores/permissionStore'
@@ -99,15 +99,6 @@ const ACTIVITY_RUNS_REFRESH_MS = 30_000
 const ACTIVITY_TERMINALS_REFRESH_MS = 60_000
 /** Период обновления списка активных таймеров (значки в дереве), мс. */
 const ACTIVITY_TIMERS_REFRESH_MS = 30_000
-/**
- * Потолок страниц при «Показать все» в группе проекта.
- *
- * Защита от зацикливания: `loadMoreSessions` ничего не делает, пока идёт
- * предыдущая догрузка (или курсор не сдвинулся) — без потолка цикл крутился бы
- * вечно. 20 страниц по 100 сессий — 2000 сессий, дальше «всё» всё равно
- * бессмысленно для дерева.
- */
-const LOAD_ALL_SESSIONS_MAX_PAGES = 20
 
 /**
  * Значки активной фоновой работы в строке сессии.
@@ -201,9 +192,11 @@ export function ProjectsTab() {
   const deleteProject = useProjectsStore(s => s.deleteProject)
   const sessions = useSessionsStore(s => s.sessions)
   const loadSessions = useSessionsStore(s => s.loadSessions)
-  const loadMoreSessions = useSessionsStore(s => s.loadMoreSessions)
-  const nextOffset = useSessionsStore(s => s.nextOffset)
-  const loadingMoreSessions = useSessionsStore(s => s.loadingMore)
+  // Постраничная догрузка **по группам**: глобальной кнопки «Показать ещё сессии»
+  // больше нет — она приносила строки всех проектов, а группа получала только
+  // попавшее в страницу (см. `sessionsStore.loadSessionScope`).
+  const sessionScopes = useSessionsStore(s => s.scopes)
+  const loadSessionScope = useSessionsStore(s => s.loadSessionScope)
   const createSession = useSessionsStore(s => s.createSession)
   const forkSession = useSessionsStore(s => s.forkSession)
   const deleteSession = useSessionsStore(s => s.deleteSession)
@@ -330,10 +323,6 @@ export function ProjectsTab() {
   const timersById = useTimersStore((s) => s.byId)
   const isOffline = useHybridStore(selectIsOffline)
   const hybridEnabled = useHybridStore((s) => s.enabled)
-  // «Показать все (TOTAL)» в группе проекта догружает все страницы списка —
-  // флаг «идёт загрузка» общий для дерева (показывается в самих группах).
-  const [loadingAllSessions, setLoadingAllSessions] = useState(false)
-  const loadingAllSessionsRef = useRef(false)
   const [expandedSessions, setExpandedSessions] = useState<Set<string>>(new Set())
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null)
@@ -376,6 +365,22 @@ export function ProjectsTab() {
   useEffect(() => {
     void loadUserSettings()
   }, [loadUserSettings])
+
+  /**
+   * Группа «Без проекта»: одна адресная страница (`project_id=none`) при маунте
+   * панели.
+   *
+   * Нужна для честного бейджа этой группы: у неё нет сводки проекта, а
+   * глобальная первая страница содержит лишь часть её сессий (`main_total`
+   * страницы). Страница дешёвая, а мёрж идёт по `id` — дублей нет.
+   *
+   * Гоняем **один раз на жизнь стора**: запись scope уже есть — повторного
+   * запроса при перемонтировании панели (переключение вкладок) нет.
+   */
+  useEffect(() => {
+    if (useSessionsStore.getState().scopes[NO_PROJECT_SCOPE_KEY]) return
+    void loadSessionScope(NO_PROJECT_SCOPE_KEY)
+  }, [loadSessionScope])
 
   /**
    * Фоновая активность: активные прогоны, живые терминалы и активные
@@ -503,35 +508,6 @@ export function ProjectsTab() {
       else next.add(sessionId)
       return next
     })
-  }, [])
-
-  /**
-   * «Показать все (TOTAL)» в группе проекта: догрузить **все** оставшиеся
-   * страницы списка сессий (ADR-089).
-   *
-   * Список сессий всегда постраничен (`GET /sessions`, limit 100), и серверное
-   * число основных сессий проекта (`main_session_count`) может быть больше
-   * загруженного. Один такой проход выводит группу из частичного состояния
-   * целиком, без серии кликов по «Показать ещё».
-   *
-   * Защиты: локальный флаг (не запускаем второй проход) + потолок страниц и
-   * проверка сдвига курсора (курсор не сдвинулся — выходим, иначе вечный цикл).
-   */
-  const loadAllSessions = useCallback(async () => {
-    if (loadingAllSessionsRef.current) return
-    loadingAllSessionsRef.current = true
-    setLoadingAllSessions(true)
-    try {
-      for (let page = 0; page < LOAD_ALL_SESSIONS_MAX_PAGES; page += 1) {
-        const before = useSessionsStore.getState().nextOffset
-        if (before === null) break
-        await useSessionsStore.getState().loadMoreSessions()
-        if (useSessionsStore.getState().nextOffset === before) break
-      }
-    } finally {
-      loadingAllSessionsRef.current = false
-      setLoadingAllSessions(false)
-    }
   }, [])
 
   const sortedProjects = useMemo(() => {
@@ -1086,9 +1062,6 @@ export function ProjectsTab() {
         onToggle={() => setSectionCollapsed((prev) => ({ ...prev, [key]: !isCollapsed }))}
         sessions={sessionsByProject[project.id] || []}
         mainCount={projectSessionTotal(project)}
-        onLoadMoreSessions={() => loadMoreSessions()}
-        onLoadAllSessions={loadAllSessions}
-        loadingAllSessions={loadingAllSessions}
         renderSessionNode={renderSessionNode}
         childrenByParentId={childrenByParentId}
         expandedSessions={expandedSessions}
@@ -1298,11 +1271,13 @@ export function ProjectsTab() {
         isCollapsed={collapsedProjects.has('__none__')}
         onToggle={() => toggleProjectCollapse('__none__')}
         sessions={sessionsByProject['__none__'] || []}
-        // Группа «Без проекта» — те же страницы списка сессий, что у проектов:
-        // без серверного счёта (бейдж — по загруженным корневым строкам).
-        onLoadMoreSessions={() => loadMoreSessions()}
-        onLoadAllSessions={loadAllSessions}
-        loadingAllSessions={loadingAllSessions}
+        // Сводки проекта у этой группы нет — счёт основных сессий (бейдж) берётся
+        // из адресной страницы `project_id=none` (`main_total`), а не из глобального
+        // списка, где её строки размазаны по страницам.
+        mainCount={sessionScopes[NO_PROJECT_SCOPE_KEY]?.mainTotal ?? undefined}
+        scopeNextOffset={sessionScopes[NO_PROJECT_SCOPE_KEY]?.nextOffset}
+        scopeLoading={sessionScopes[NO_PROJECT_SCOPE_KEY]?.loading ?? false}
+        onLoadScopePage={() => loadSessionScope(NO_PROJECT_SCOPE_KEY)}
         renderSessionNode={renderSessionNode}
         childrenByParentId={childrenByParentId}
         expandedSessions={expandedSessions}
@@ -1334,9 +1309,11 @@ export function ProjectsTab() {
             // Счёт группы = активные + архивные основные: архивные сессии видны
             // теми же строками группы, иначе бейдж расходился бы с ними.
             mainCount={projectSessionTotal(project)}
-            onLoadMoreSessions={() => loadMoreSessions()}
-            onLoadAllSessions={loadAllSessions}
-            loadingAllSessions={loadingAllSessions}
+            // Догрузка адресная — только этот проект (`GET /sessions?project_id=`),
+            // соседние группы не меняются.
+            scopeNextOffset={sessionScopes[project.id]?.nextOffset}
+            scopeLoading={sessionScopes[project.id]?.loading ?? false}
+            onLoadScopePage={() => loadSessionScope(project.id)}
             renderSessionNode={renderSessionNode}
             childrenByParentId={childrenByParentId}
             expandedSessions={expandedSessions}
@@ -1382,25 +1359,7 @@ export function ProjectsTab() {
       )}
 
       {/*
-        Пагинация списка сессий (ADR-089): первая страница загружена целиком,
-        дальше — по кнопке. Раскрытые проекты и выбранная сессия при этом
-        сохраняются: страница дописывается в стор, а не перезагружается.
-      */}
-      {nextOffset !== null && (
-        <div className="px-2 py-1">
-          <button
-            type="button"
-            data-testid="load-more-sessions"
-            onClick={() => { void loadMoreSessions() }}
-            disabled={loadingMoreSessions}
-            className="w-full text-left rounded px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground hover:bg-interactive-hover transition-colors disabled:opacity-60"
-          >
-            {loadingMoreSessions ? t('leftPanel.loadingMoreSessions') : t('leftPanel.loadMoreSessions')}
-          </button>
-        </div>
-      )}
-
-      {/* PROP-154 (Ф1): «Архив» — в самом низу дерева, свёрнут по умолчанию.
+        PROP-154 (Ф1): «Архив» — в самом низу дерева, свёрнут по умолчанию.
         Только архивные проекты — раскрываемыми группами со своими сессиями:
         у архивных строк контекстное меню только «Разархивировать» (права режет
         сервер — пункт показываем всегда), а архивные сессии живого проекта

@@ -96,7 +96,7 @@ describe('sessionsStore.loadSessions: сводный тост «требуетс
   beforeEach(() => {
     vi.clearAllMocks()
     useUIStore.setState({ centerTabs: [], activeCenterTabId: null })
-    useSessionsStore.setState({ sessions: [], total: 0, nextOffset: null })
+    useSessionsStore.setState({ sessions: [], total: 0 })
     useNotificationStore.setState({
       history: [],
       sessionUnread: {},

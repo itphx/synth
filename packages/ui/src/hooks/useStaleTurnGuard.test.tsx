@@ -56,7 +56,7 @@ beforeEach(() => {
   resetChatStore()
   lastEventAtBySession.clear()
   lastTurnEventAtBySession.clear()
-  useSessionsStore.setState({ sessions: [], total: 0, nextOffset: null })
+  useSessionsStore.setState({ sessions: [], total: 0 })
   apiMocks.getSession.mockResolvedValue({ id: SESSION, activity: { type: 'idle' }, status: { blocked: null } })
 })
 

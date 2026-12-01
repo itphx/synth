@@ -169,6 +169,15 @@ export const DEFAULT_SESSIONS_LIMIT = 100;
 export const MAX_SESSIONS_LIMIT = 500;
 
 /**
+ * Значение `?project_id=`, означающее «сессии **без проекта**».
+ *
+ * Не id проекта и не remote-ref: пустой параметр = «фильтра нет», поэтому
+ * для группы «Без проекта» в дереве нужен отдельный маркер (адресная догрузка
+ * страниц проекта, а не глобальная страница всех проектов).
+ */
+export const NO_PROJECT_FILTER = 'none';
+
+/**
  * Размер страницы истории сообщений по умолчанию и максимум
  * (`GET /api/v2/sessions/:id/messages`).
  */
@@ -1957,14 +1966,31 @@ export function createSessionRoutes(
   /**
    * Локальная фильтрация списка по project_id. remote-ref (`remote:<uuid>`)
    * фильтровать локально нельзя — его обрабатывает remote-ветка/вызывающая сторона.
+   *
+   * `project_id=none` — **сессии без проекта**. Отдельное значение нужно потому, что
+   * у `GET /sessions?project_id=` нет другого способа выразить «без проекта»
+   * (пустой параметр = «фильтра нет»), а дереву сессий нужна **адресная**
+   * догрузка каждой группы, включая «Без проекта»: глобальная страница приносила
+   * строки всех проектов сразу (растут все группы, текущая получает только
+   * попавшее в страницу). `none` — не id проекта, поэтому remote-ref-ветка
+   * (`isRemoteRef`) его не перехватывает и `REMOTE_UNAVAILABLE` не возникает.
    */
-  const filterByProject = (items: Session[], projectId?: string): Session[] =>
-    projectId && !isRemoteRef(projectId) ? items.filter((s) => s.projectId === projectId) : items;
+  const filterByProject = (items: Session[], projectId?: string): Session[] => {
+    if (!projectId) return items;
+    if (projectId === NO_PROJECT_FILTER) return items.filter((s) => !s.projectId);
+    return isRemoteRef(projectId) ? items : items.filter((s) => s.projectId === projectId);
+  };
 
   /**
-   * Страница списка сессий: `{sessions, total, offset, limit, next_offset}`.
+   * Страница списка сессий: `{sessions, total, main_total, offset, limit, next_offset}`.
    *
    * - `total` — число видимых сессий (после фильтра видимости и `project_id`);
+   * - `main_total` — число **основных** (не саб-агентских) сессий в том же
+   *   фильтре, **не зависит** от `limit`/`offset`. Считается на сервере, потому
+   *   что бейдж группы в дереве не должен зависеть от пагинации: клиент знает
+   *   только загруженные страницы, а обещание «Показать ещё N» должно совпадать
+   *   с числом реально добавляемых строк. Счёт — по уже прочитанному набору
+   *   (`visible`/объединённый гибридный), без дополнительных чтений хранилища;
    * - `next_offset` — курсор следующей страницы (`null`, если страница последняя);
    * - `remote_offline` — аддитивный признак offline-деградации гибрида: удалённая
    *   сторона недоступна, в странице только локальный мир (ADR-123).
@@ -1972,6 +1998,7 @@ export function createSessionRoutes(
   const listPage = <T>(
     sessions: T[],
     total: number,
+    mainTotal: number,
     offset: number,
     limit: number,
     nextOffset: number | null,
@@ -1979,6 +2006,7 @@ export function createSessionRoutes(
   ) => ({
     sessions,
     total,
+    main_total: mainTotal,
     offset,
     limit,
     next_offset: nextOffset,
@@ -2034,6 +2062,23 @@ export function createSessionRoutes(
     // Видимость уже применена менеджером; дальше — фильтр проекта.
     const visible = filterByProject(sessions, projectId);
 
+    /**
+     * Число **основных** (не саб-агентских) сессий в наборе — поле `main_total`.
+     *
+     * Считается по уже прочитанному набору (дополнительных чтений хранилища
+     * нет) и не зависит от `limit`/`offset`: дерево берёт из него бейдж группы и
+     * итог порционной догрузки, а размер страницы к этому счёту отношения не имеет.
+     * Саб-агенты в счёт не входят: они живут строками под родителем, а не
+     * самостоятельными строками группы.
+     */
+    const isMainSession = (s: Session): boolean => s.sessionOrigin !== 'subagent';
+    const mainCountOf = (items: Session[]): number => items.filter(isMainSession).length;
+    /** То же по объединённому гибридному набору (локальные сущности + DTO). */
+    const mainCountOfEntries = (entries: HybridListEntry<unknown>[]): number =>
+      entries.filter((entry) => (entry.origin === 'local'
+        ? (entry.value as Session).sessionOrigin !== 'subagent'
+        : (entry.value as Record<string, unknown>).session_origin !== 'subagent')).length;
+
     // ADR-029: число висящих подтверждений по сессиям — **один раз на запрос**
     // (один проход по реестру ожиданий), не на каждую сессию страницы.
     // Нужно дереву сессий: после перезагрузки страницы живой стор клиента
@@ -2051,7 +2096,7 @@ export function createSessionRoutes(
       // Локальный мир: страница нарезается сразу (сериализуем только страницу).
       const { page, total, next_offset: localNextOffset } = paginate(visible, offset, limit);
       const localDto = await serializeLocalPage(page);
-      return c.json(listPage(localDto, total, offset, limit, localNextOffset));
+      return c.json(listPage(localDto, total, mainCountOf(visible), offset, limit, localNextOffset));
     }
 
     const remoteClient = resolveClient();
@@ -2064,7 +2109,7 @@ export function createSessionRoutes(
     if (!remoteClient) {
       const { page, total, next_offset: localNextOffset } = paginate(visible, offset, limit);
       const localDto = await serializeLocalPage(page);
-      return c.json(listPage(localDto, total, offset, limit, localNextOffset));
+      return c.json(listPage(localDto, total, mainCountOf(visible), offset, limit, localNextOffset));
     }
 
     try {
@@ -2072,6 +2117,8 @@ export function createSessionRoutes(
       // (обход страниц), merge сортируется по времени записи, и только потом
       // нарезается страница — иначе порядок «новые сверху» ломался бы на
       // границе миров, а курсор `next_offset` нельзя было бы выдать.
+      // `none` (сессии без проекта) уходит удалённой стороне как есть: это тот
+      // же маркер фильтра, а не id проекта — локального id у него нет.
       const remoteProjectId = projectId && isRemoteRef(projectId) ? toLocalId(projectId) : projectId;
       const remoteAll = await remoteClient.listAllSessions(remoteProjectId);
       // Локальные сессии удалённого проекта не существуют — мир «local» пуст.
@@ -2085,6 +2132,9 @@ export function createSessionRoutes(
       ];
       const sorted = sortHybridList(entries);
       const { page, total, next_offset } = paginate(sorted, offset, limit);
+      // `main_total` — по объединённому (локальные + удалённые) набору: бейдж
+      // группы не должен зависеть от пагинации ни одного из миров.
+      const mainTotal = mainCountOfEntries(sorted);
       // Локальные записи сериализуем только для страницы (история в DTO не идёт).
       // Локальные сессии получают счётчик подтверждений; удалённые — DTO
       // приходит от удалённой стороны (там же считается свой счётчик).
@@ -2099,9 +2149,9 @@ export function createSessionRoutes(
       // Кап страниц удалённого обхода: список неполон — курсор выдавать нельзя.
       if (remoteAll.truncated) {
         console.warn('[hybrid] удалённый список сессий обрезан капом страниц — next_offset не выдаётся');
-        return c.json(listPage(items, total, offset, limit, null));
+        return c.json(listPage(items, total, mainTotal, offset, limit, null));
       }
-      return c.json(listPage(items, total, offset, limit, next_offset));
+      return c.json(listPage(items, total, mainTotal, offset, limit, next_offset));
     } catch (err) {
       // Offline-деградация: сервер недоступен — отдаём локальный мир и
       // отмечаем это аддитивным `remote_offline` (UI не должен выглядеть так,
@@ -2109,11 +2159,11 @@ export function createSessionRoutes(
       if (err instanceof RemoteError) {
         console.warn(`[hybrid] удалённый backend недоступен (${err.code}): ${err.message}`);
         if (projectId && isRemoteRef(projectId)) {
-          return c.json(listPage([], 0, offset, limit, null, { remoteOffline: true }));
+          return c.json(listPage([], 0, 0, offset, limit, null, { remoteOffline: true }));
         }
         const { page, total, next_offset: localNextOffset } = paginate(visible, offset, limit);
         const localDto = await serializeLocalPage(page);
-        return c.json(listPage(localDto, total, offset, limit, localNextOffset, { remoteOffline: true }));
+        return c.json(listPage(localDto, total, mainCountOf(visible), offset, limit, localNextOffset, { remoteOffline: true }));
       }
       throw err;
     }

@@ -124,8 +124,6 @@ beforeEach(() => {
   useSessionsStore.setState({
     sessions: [],
     total: 0,
-    nextOffset: null,
-    loadingMore: false,
     listProjectId: null,
   })
   useUIStore.setState({ collapsedProjects: new Set<string>() })

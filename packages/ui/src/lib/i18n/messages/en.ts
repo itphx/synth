@@ -1217,8 +1217,8 @@ export const dict = {
   'leftPanel.showLabel': 'Show',
   'leftPanel.showMoreShort': '{count} more',
   'leftPanel.showAllShort': 'all {count}',
-  'leftPanel.loadMoreSessions': 'Show more sessions',
-  'leftPanel.loadingMoreSessions': 'Loading…',
+  // Group pagination buttons while a page is loading.
+  'leftPanel.loadingSessions': 'Loading…',
   'leftPanel.loadMoreProjects': 'Show more projects',
   'leftPanel.loadingMoreProjects': 'Loading…',
   'leftPanel.selectSessions': 'Select mode',

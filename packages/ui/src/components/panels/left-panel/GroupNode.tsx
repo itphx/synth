@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react'
+import React, { useCallback, useRef, useState } from 'react'
 import { TreeNode, TreeChildren } from '@/components/tree'
 import type { TreeNodeBase, TreeAction, ContextMenuEntry } from '@/components/tree'
 import { OriginBadge } from '@/components/ui/OriginBadge'
@@ -7,7 +7,7 @@ import { useProjectsStore } from '@/stores/projectsStore'
 import { cn } from '@/lib/utils'
 import type { EntityOrigin, ProjectVisibility } from '@/lib/api/synthApi'
 import type { useI18n } from '@/lib/i18n'
-import { MAX_VISIBLE_SESSIONS, SESSIONS_SHOW_MORE_CHUNK } from './constants'
+import { MAX_VISIBLE_SESSIONS, SESSIONS_SHOW_MORE_CHUNK, SESSIONS_SCOPE_MAX_PAGES } from './constants'
 import { SessionTreeItem } from './SessionTreeItem'
 import { useStorageMutationsBlocked } from '@/stores/storageHealthStore'
 
@@ -30,7 +30,7 @@ export function GroupNode<T extends GroupSessionLike>({
   origin, visibility, offline, isTouch,
   isActive, onClick,
   isRenaming, renameValue, onRenameChange, onRenameCommit, onRenameCancel,
-  mainCount, onLoadMoreSessions, onLoadAllSessions, loadingAllSessions,
+  mainCount, scopeNextOffset, scopeLoading, onLoadScopePage,
   badge, droppable = true,
 }: {
   id: string; label: string; icon: string; iconColor?: string
@@ -56,17 +56,25 @@ export function GroupNode<T extends GroupSessionLike>({
   onRenameCancel?: () => void
   /**
    * Число **основных** (не саб-агентских) активных сессий проекта — с сервера
-   * (`main_session_count` сводки проекта). От него берётся бейдж группы и итог
+   * (`main_session_count` сводки проекта, у группы «Без проекта» — `main_total`
+   * страницы `project_id=none`). От него берётся бейдж группы и итог
    * пагинации; не задан (старый сервер / статические секции) — фолбэк на
    * загруженные корневые строки.
    */
   mainCount?: number
-  /** Догрузить следующую страницу списка сессий (ADR-089). */
-  onLoadMoreSessions?: () => Promise<void> | void
-  /** Догрузить **все** оставшиеся страницы списка сессий («Показать все»). */
-  onLoadAllSessions?: () => Promise<void> | void
-  /** «Показать все» уже догружает страницы — вторая кнопка встаёт в ожидание. */
-  loadingAllSessions?: boolean
+  /**
+   * Курсор следующей страницы **своей** группы (`null` — страниц больше нет,
+   * `undefined` — страница группы ещё не грузилась).
+   *
+   * Догрузка адресная: клик по «Показать ещё» тянет страницы только этого
+   * проекта, а не глобальную `GET /sessions?offset=…` (та приносила строки всех
+   * проектов — росли все группы, а текущая получала только попавшее в страницу).
+   */
+  scopeNextOffset?: number | null
+  /** Идёт загрузка страницы этой группы (подпись кнопок — «Загрузка…», `disabled`). */
+  scopeLoading?: boolean
+  /** Догрузить следующую страницу этой группы (`loadSessionScope(projectId)`). */
+  onLoadScopePage?: () => Promise<void> | void
   /**
    * Дополнительный бейдж строки группы (например, «архив» у архивного проекта
    * в секции «Архив») — рядом с `OriginBadge`/`ProjectAccessBadge`.
@@ -80,28 +88,47 @@ export function GroupNode<T extends GroupSessionLike>({
 }) {
   const rootSessions = sessions.filter((s) => s.session_origin !== 'subagent')
   // Порция видимых строк — локальное состояние, а не булев флаг «раскрыто»:
-  // «Показать ещё» добавляет +SESSIONS_SHOW_MORE_CHUNK, «Показать все» —
-  // открывает всё, «Свернуть» возвращает к MAX_VISIBLE_SESSIONS.
+  // «Показать ещё» добавляет +N (по факту доставки), «Показать все» открывает
+  // всё, «Свернуть» возвращает к MAX_VISIBLE_SESSIONS.
   // Саб-агенты в счёт пагинации не входят: они живут под родителями (раскрытие
   // строки) и не являются самостоятельными строками группы.
   const [shown, setShown] = useState<number | 'all'>(MAX_VISIBLE_SESSIONS)
-  // Ожидание своей (не «все») порции: промис может тянуть страницу с сервера.
-  const [loadingMore, setLoadingMore] = useState(false)
+  // Ожидание своей порции: клик может тянуть страницы своего проекта с сервера.
+  const [loadingOwn, setLoadingOwn] = useState(false)
   const visibleSessions = shown === 'all' ? rootSessions : rootSessions.slice(0, shown)
-  // Итог — максимум из загруженного и серверного счёта: сервер знает все
-  // основные сессии проекта, клиент — только загруженные страницы.
+  // Бейдж — серверный счёт основных сессий (фолбэк — загруженные строки).
   const totalMain = Math.max(rootSessions.length, mainCount ?? 0)
-  const remaining = Math.max(totalMain - visibleSessions.length, 0)
-  const unloaded = Math.max(totalMain - rootSessions.length, 0)
+  /**
+   * Страниц группы больше не будет: либо сервер сказал `next_offset: null`, либо
+   * догрузку нечем сделать (статическая секция без scope). Тогда обещать больше
+   * загруженного нельзя — иначе подпись кнопки расходится с числом добавляемых строк.
+   */
+  const pagesExhausted = scopeNextOffset === null || !onLoadScopePage
+  // Итог для пагинации: либо серверный счёт, либо — если страниц больше нет —
+  // то, что реально загружено.
+  const reachableTotal = pagesExhausted ? rootSessions.length : totalMain
+  const remaining = Math.max(reachableTotal - visibleSessions.length, 0)
+  const unloaded = Math.max(reachableTotal - rootSessions.length, 0)
+  /** Уже загруженные, но скрытые строки — без них можно только дождаться страницы. */
+  const loadedHidden = Math.max(rootSessions.length - visibleSessions.length, 0)
   const expandedOnce = shown === 'all' || shown > MAX_VISIBLE_SESSIONS
   const canCollapse = remaining === 0 && visibleSessions.length > MAX_VISIBLE_SESSIONS
+  /**
+   * Сколько строк добавит клик по «Показать ещё» — ровно то же число стоит в
+   * подписи. Пока есть страницы — порция `SESSIONS_SHOW_MORE_CHUNK` (остаток
+   * меньше — остаток); страниц нет — только загруженные скрытые строки.
+   */
+  const showMoreCount = pagesExhausted
+    ? Math.min(SESSIONS_SHOW_MORE_CHUNK, remaining, loadedHidden)
+    : Math.min(SESSIONS_SHOW_MORE_CHUNK, remaining)
   /**
    * Вторая кнопка («Показать все») — когда остаток не влезает в одну порцию
    * **или** на сервере есть ещё незагруженные сессии, **или** человек уже
    * развернул больше первой порции (тогда «всё сразу» — следующий очевидный шаг).
    */
   const canShowAll = remaining > 0 && (remaining > SESSIONS_SHOW_MORE_CHUNK || unloaded > 0 || expandedOnce)
-  const allBusy = loadingAllSessions === true || loadingMore
+  // Ожидание: своё (догрузка порции) или чужое (та же группа в другой секции).
+  const busy = scopeLoading === true || loadingOwn
 
   // ADR-140 Ф2: состав грантов для бейджа доступа — из проекта в сторе
   // (по группам и по пользователям: подпись бейджа зависит от обеих осей).
@@ -156,36 +183,76 @@ export function GroupNode<T extends GroupSessionLike>({
   )
 
   /**
-   * «Показать ещё N»: добавляет порцию строк.
+   * Свежие значения пропов для циклов догрузки.
    *
-   * Если показанных уже не хватает на порцию (список загружен страницами),
-   * сначала догружаем следующую страницу — иначе кнопка обещала бы строки,
-   * которых на клиенте нет (симптом бага: «Показать ещё 93» добавляла ~16).
+   * Цикл ждёт страницы в `await` — замыкание держало бы старое число строк.
+   * Ссылки обновляются на каждом рендере (новые данные приходят пропом из стора), поэтому
+   * после `await` цикл видит фактически загруженное.
+   */
+  const rootCountRef = useRef(rootSessions.length)
+  rootCountRef.current = rootSessions.length
+  const nextOffsetRef = useRef(scopeNextOffset)
+  nextOffsetRef.current = scopeNextOffset
+
+  /** Потолок итераций догрузки — защита от вечного цикла на кривом курсоре. */
+  const MAX_SCOPE_PAGES = SESSIONS_SCOPE_MAX_PAGES
+
+  /**
+   * Догрузить страницы **своей** группы, пока строк не станет не меньше `target`
+   * (или пока страницы не кончатся). Возвращает число фактически загруженных
+   * корневых строк — по нему считается видимая порция.
+   *
+   * Признак прогресса — **курсор**, а не число строк: первая страница группы может
+   * целиком состоять из уже загруженных глобальной первой страницей строк (они
+   * смержатся по id), но за ней есть ещё страницы. Не сдвинулся курсор — выходим
+   * (защита от вечного цикла).
+   */
+  const loadOwnPages = useCallback(async (target: number): Promise<number> => {
+    if (!onLoadScopePage) return rootCountRef.current
+    for (let page = 0; page < MAX_SCOPE_PAGES; page += 1) {
+      if (rootCountRef.current >= target) break
+      const before = nextOffsetRef.current
+      if (before === null) break
+      await onLoadScopePage()
+      const after = nextOffsetRef.current
+      if (after === null || after === before) break
+    }
+    return rootCountRef.current
+  }, [onLoadScopePage])
+
+  /**
+   * «Показать ещё N»: добавляет ровно N строк (столько же в подписи).
+   *
+   * Сначала догружает страницы своей группы, если загруженного не хватает на
+   * порцию — иначе кнопка обещала бы строки, которых на клиенте нет (симптом
+   * бага: «Показать ещё 11» добавляла 4 строки и трогала другие проекты).
+   * Если догрузить не удалось, подпись на следующем рендере честно уменьшится.
    */
   const handleShowMore = useCallback(async () => {
-    if (loadingMore) return
-    setLoadingMore(true)
+    if (busy) return
+    const chunk = showMoreCount
+    if (chunk <= 0) return
+    setLoadingOwn(true)
     try {
-      if (shown !== 'all' && shown + SESSIONS_SHOW_MORE_CHUNK > rootSessions.length) {
-        await onLoadMoreSessions?.()
-      }
-      setShown((prev) => (prev === 'all' ? prev : prev + SESSIONS_SHOW_MORE_CHUNK))
+      if (shown === 'all') return
+      const loaded = await loadOwnPages(shown + chunk)
+      setShown(Math.min(shown + chunk, Math.max(loaded, shown)))
     } finally {
-      setLoadingMore(false)
+      setLoadingOwn(false)
     }
-  }, [loadingMore, onLoadMoreSessions, rootSessions.length, shown])
+  }, [busy, loadOwnPages, showMoreCount, shown])
 
-  /** «Показать все (TOTAL)»: догружаем все страницы списка и раскрываем группу целиком. */
+  /** «Показать все (TOTAL)»: догружаем все страницы своей группы и раскрываем группу целиком. */
   const handleShowAll = useCallback(async () => {
-    if (allBusy) return
-    setLoadingMore(true)
+    if (busy) return
+    setLoadingOwn(true)
     try {
-      await onLoadAllSessions?.()
+      await loadOwnPages(totalMain)
       setShown('all')
     } finally {
-      setLoadingMore(false)
+      setLoadingOwn(false)
     }
-  }, [allBusy, onLoadAllSessions])
+  }, [busy, loadOwnPages, totalMain])
 
   const paginationRowClass =
     'text-left rounded px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground hover:bg-interactive-hover transition-colors disabled:opacity-60'
@@ -197,17 +264,19 @@ export function GroupNode<T extends GroupSessionLike>({
   // чтобы ряд читался как одна фраза «Показать ещё N / все TOTAL».
   const footer = remaining > 0 || canCollapse ? (
     <div className="flex items-center gap-2">
-      {remaining > 0 ? (
+      {showMoreCount > 0 ? (
         <>
           <span className="text-xs text-muted-foreground">{t('leftPanel.showLabel')}</span>
           <button
             type="button"
             data-testid="group-show-more"
             onClick={() => void handleShowMore()}
-            disabled={loadingMore}
+            disabled={busy}
             className={paginationRowClass}
           >
-            {t('leftPanel.showMoreShort', { count: String(Math.min(SESSIONS_SHOW_MORE_CHUNK, remaining)) })}
+            {busy
+              ? t('leftPanel.loadingSessions')
+              : t('leftPanel.showMoreShort', { count: String(showMoreCount) })}
           </button>
         </>
       ) : (
@@ -220,17 +289,17 @@ export function GroupNode<T extends GroupSessionLike>({
           {t('leftPanel.showFewer')}
         </button>
       )}
-      {remaining > 0 && canShowAll && (
+      {showMoreCount > 0 && canShowAll && (
         <button
           type="button"
           data-testid="group-show-all"
           onClick={() => void handleShowAll()}
-          disabled={allBusy}
+          disabled={busy}
           className={cn(paginationRowClass, 'shrink-0 opacity-80')}
         >
-          {loadingAllSessions
-            ? t('leftPanel.loadingMoreSessions')
-            : t('leftPanel.showAllShort', { count: String(totalMain) })}
+          {busy
+            ? t('leftPanel.loadingSessions')
+            : t('leftPanel.showAllShort', { count: String(reachableTotal) })}
         </button>
       )}
     </div>
@@ -250,7 +319,8 @@ export function GroupNode<T extends GroupSessionLike>({
     isExpanded: !isCollapsed,
     hasChildren: true,
     onToggle,
-    count: mainCount ?? rootSessions.length,
+    // Бейдж группы = итог пагинации (серверный счёт основных сессий).
+    count: totalMain,
     badge: (
       <>
         <OriginBadge origin={origin} />

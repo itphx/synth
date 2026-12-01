@@ -216,8 +216,6 @@ beforeEach(() => {
   useSessionsStore.setState({
     sessions: [],
     total: 0,
-    nextOffset: null,
-    loadingMore: false,
     listProjectId: null,
   })
   useUserSettingsStore.setState({ pinnedSessions: [], favoriteProjects: [], treeSortMode: 'updated' })
@@ -247,7 +245,13 @@ describe('ProjectsTab — единый список сессий с архивн
       include_archived: true,
       limit: 100,
     })
-    expect(vi.mocked(synthApi.getSessionsPage).mock.calls).toHaveLength(1)
+    // Запросов ровно два: общий список и адресная страница группы «Без проекта»
+    // (`project_id=none` — нужна для её серверного счётчика); второго запроса
+    // архива нет ни в одном из них.
+    const calls = vi.mocked(synthApi.getSessionsPage).mock.calls
+    expect(calls).toHaveLength(2)
+    expect(calls.filter((c) => c[0]?.project_id === undefined)).toHaveLength(1)
+    expect(calls.every((c) => c[0]?.include_archived === true)).toBe(true)
   })
 })
 

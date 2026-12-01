@@ -170,8 +170,6 @@ describe('sessionsStore.loadSessions — архивные сессии в том
       sessions: [],
       loading: false,
       error: null,
-      nextOffset: null,
-      loadingMore: false,
     })
   })
 
@@ -192,23 +190,24 @@ describe('sessionsStore.loadSessions — архивные сессии в том
     expect(mocks.getSessionsPage).toHaveBeenCalledTimes(1)
   })
 
-  it('догрузка страницы идёт с тем же флагом (курсор того же набора)', async () => {
-    useSessionsStore.setState({ sessions: [session('s1')], nextOffset: 1 })
+  it('догрузка страницы группы идёт с тем же флагом (курсор того же набора)', async () => {
+    useSessionsStore.setState({ sessions: [session('s1')] })
     mocks.getSessionsPage.mockResolvedValue({
       sessions: [session('s2')],
       total: 2,
-      offset: 1,
+      main_total: 2,
+      offset: 0,
       limit: 100,
       next_offset: null,
     })
 
-    await useSessionsStore.getState().loadMoreSessions()
+    await useSessionsStore.getState().loadSessionScope('p1')
 
     expect(mocks.getSessionsPage).toHaveBeenCalledWith({
-      project_id: undefined,
+      project_id: 'p1',
       include_archived: true,
       limit: 100,
-      offset: 1,
+      offset: 0,
     })
   })
 })

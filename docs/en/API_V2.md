@@ -2,6 +2,11 @@
 
 > 🌐 **English** · [Russian](../API_V2.md)
 
+> ⚠️ RU-версия обновлена 2026-12-01 (адресная пагинация дерева сессий): в EN-файл **не перенесены**
+> `?project_id=none` (сессии без проекта) и аддитивное поле `main_total` страницы `GET /api/v2/sessions`
+> (§5.4) — число **основных** (не саб-агентских) сессий в текущем фильтре, не зависящее от
+> `limit`/`offset` (по нему дерево показывает бейдж группы и подпись «Показать ещё N»); **перевод отстаёт**.
+
 > ⚠️ RU-версия обновлена 2026-11-28 (секреты: ссылки, виды `text`/`kv`, волны A–C ADR-153): в EN-файл
 > перенесены `text`/`kv` (§5.46, incl. the 64 KiB value limit and server-derived `kindSpec.keys`),
 > rename propagation in `PATCH /api/v2/secrets/:id` (`rename.affected`, `409 SECRET_RENAME_TOO_LARGE`,

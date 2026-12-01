@@ -1183,8 +1183,8 @@ export const dict = {
   'leftPanel.showLabel': 'Показать',
   'leftPanel.showMoreShort': 'ещё {count}',
   'leftPanel.showAllShort': 'все {count}',
-  'leftPanel.loadMoreSessions': 'Показать ещё сессии',
-  'leftPanel.loadingMoreSessions': 'Загрузка…',
+  // Подпись кнопок порционной догрузки группы, пока идёт запрос страницы.
+  'leftPanel.loadingSessions': 'Загрузка…',
   'leftPanel.loadMoreProjects': 'Показать ещё проекты',
   'leftPanel.loadingMoreProjects': 'Загрузка…',
   'leftPanel.selectSessions': 'Режим выбора',

@@ -97,7 +97,6 @@ beforeEach(() => {
     total: 0,
     loading: false,
     error: null,
-    nextOffset: null,
     listProjectId: null,
   })
 })
