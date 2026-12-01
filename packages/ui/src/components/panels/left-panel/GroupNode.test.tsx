@@ -348,6 +348,77 @@ describe('GroupNode — прокидка бейджа и запрет перен
 
     expect(onDropSession).toHaveBeenCalledWith('s9')
   })
+
+  describe('подсветка группы при переносе (DnD-отклик)', () => {
+    async function dragOverWrapper(container: HTMLElement): Promise<void> {
+      const wrapper = container.firstElementChild as HTMLElement
+      const event = new Event('dragover', { bubbles: true }) as Event & {
+        dataTransfer?: { dropEffect: string; setData: () => void }
+      }
+      event.dataTransfer = { dropEffect: '', setData: () => {} }
+      await act(async () => {
+        wrapper.dispatchEvent(event)
+      })
+    }
+
+    async function dragLeaveWrapper(container: HTMLElement, relatedInside: boolean): Promise<void> {
+      const wrapper = container.firstElementChild as HTMLElement
+      const child = wrapper.firstElementChild as HTMLElement
+      const event = new Event('dragleave', { bubbles: true }) as Event & {
+        dataTransfer?: { getData: () => string }
+        relatedTarget?: Node | null
+      }
+      event.dataTransfer = { getData: () => '' }
+      event.relatedTarget = relatedInside ? child : null
+      await act(async () => {
+        wrapper.dispatchEvent(event)
+      })
+    }
+
+    it('drag-over добавляет подсветку на обёртку группы', async () => {
+      const container = await mount({ sessions: [{ id: 's1' }] })
+
+      await dragOverWrapper(container)
+
+      const wrapper = container.firstElementChild as HTMLElement
+      expect(wrapper.className).toContain('bg-primary/8')
+    })
+
+    it('переход на дочерний узел не снимает подсветку', async () => {
+      const container = await mount({ sessions: [{ id: 's1' }] })
+
+      await dragOverWrapper(container)
+      await dragLeaveWrapper(container, true)
+
+      const wrapper = container.firstElementChild as HTMLElement
+      expect(wrapper.className).toContain('bg-primary/8')
+    })
+
+    it('уход с группы снимает подсветку, drop тоже', async () => {
+      const onDropSession = vi.fn()
+      const container = await mount({ sessions: [{ id: 's1' }], onDropSession })
+
+      await dragOverWrapper(container)
+      await dragLeaveWrapper(container, false)
+
+      const wrapper = container.firstElementChild as HTMLElement
+      expect(wrapper.className).not.toContain('bg-primary/8')
+
+      await dragOverWrapper(container)
+      await dropOnWrapper(container)
+      expect(wrapper.className).not.toContain('bg-primary/8')
+      expect(onDropSession).toHaveBeenCalledWith('s9')
+    })
+
+    it('droppable=false — подсветки нет', async () => {
+      const container = await mount({ sessions: [{ id: 's1' }], droppable: false })
+
+      await dragOverWrapper(container)
+
+      const wrapper = container.firstElementChild as HTMLElement
+      expect(wrapper.className).not.toContain('bg-primary/8')
+    })
+  })
 })
 
 describe('GroupNode — offline-деградация remote-проекта', () => {  it('offline + origin=remote → opacity-60 и тултип «unavailable»', async () => {

@@ -31,11 +31,12 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
 // Транспорт в тестах не подключён — локальное применение ответа (как при офлайне).
-vi.mock('./transportStore', () => ({ isTransportConnected: () => false }))
+vi.mock('./transportStore', () => ({ isTransportConnected: vi.fn(() => false) }))
 
 import { useSessionsStore } from './sessionsStore'
 import { useHybridStore } from './hybridStore'
 import { useUIStore, type CenterTab } from './useUIStore'
+import { isTransportConnected } from './transportStore'
 
 function session(id: string, name: string | null): SessionData {
   return {
@@ -412,6 +413,64 @@ describe('sessionsStore: счётчик pending_approvals', () => {
     await useSessionsStore.getState().moveSession('s1', 'p2')
 
     expect(useSessionsStore.getState().sessions[0]!.pending_approvals).toBe(1)
+  })
+
+  describe('перенос сессии между проектами (DnD/контекстное меню)', () => {
+    beforeEach(() => {
+      vi.mocked(isTransportConnected).mockReturnValue(false)
+    })
+
+    it('при подключённом транспорте обновляет project_id в сторе сразу (не ждёт session.moved)', async () => {
+      useSessionsStore.setState({ sessions: [session('s1', 'Сессия')], error: null })
+      mocks.updateSession.mockResolvedValue({ ...session('s1', 'Сессия'), project_id: 'p2' })
+      vi.mocked(isTransportConnected).mockReturnValue(true)
+
+      await useSessionsStore.getState().moveSession('s1', 'p2')
+
+      expect(useSessionsStore.getState().sessions[0]!.project_id).toBe('p2')
+      expect(mocks.updateSession).toHaveBeenCalledWith('s1', { project_id: 'p2' })
+    })
+
+    it('передаёт move_consent в тело, когда согласие дано', async () => {
+      useSessionsStore.setState({ sessions: [session('s1', 'Сессия')], error: null })
+      mocks.updateSession.mockResolvedValue({ ...session('s1', 'Сессия'), project_id: 'p2' })
+
+      await useSessionsStore.getState().moveSession('s1', 'p2', {
+        stop_running: true,
+        cancel_automations: true,
+      })
+
+      expect(mocks.updateSession).toHaveBeenCalledWith('s1', {
+        project_id: 'p2',
+        move_consent: { stop_running: true, cancel_automations: true },
+      })
+    })
+
+    it('при 409 откатывает project_id и пробрасывает ошибку (не глотает)', async () => {
+      useSessionsStore.setState({ sessions: [session('s1', 'Сессия')], error: null })
+      const blocker = Object.assign(new Error('У сессии есть живые ресурсы — остановите их и повторите перенос'), {
+        code: 'SESSION_HAS_ATTACHED_STATE',
+        status: 409,
+        details: { processes: { count: 1, items: [{ id: 'r1', kind: 'process' }] } },
+      })
+      mocks.updateSession.mockRejectedValue(blocker)
+
+      await expect(useSessionsStore.getState().moveSession('s1', 'p2')).rejects.toThrow(
+        'У сессии есть живые ресурсы',
+      )
+
+      expect(useSessionsStore.getState().sessions[0]!.project_id).toBeNull()
+      expect(useSessionsStore.getState().error).toBe(blocker.message)
+    })
+
+    it('при сетевой ошибке откатывает project_id и пробрасывает ошибку', async () => {
+      useSessionsStore.setState({ sessions: [{ ...session('s1', 'Сессия'), project_id: 'p1' }], error: null })
+      mocks.updateSession.mockRejectedValue(new Error('сеть недоступна'))
+
+      await expect(useSessionsStore.getState().moveSession('s1', 'p2')).rejects.toThrow('сеть недоступна')
+
+      expect(useSessionsStore.getState().sessions[0]!.project_id).toBe('p1')
+    })
   })
 
   it('loadSessions без счётчика в DTO сохраняет прежнее значение', async () => {

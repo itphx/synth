@@ -60,7 +60,7 @@ interface SessionsStore {
     origin?: EntityOrigin
   }) => Promise<SessionData | null>
   forkSession: (sessionId: string, options?: { message_id?: string; message_index?: number; title?: string }) => Promise<SessionData | null>
-  moveSession: (sessionId: string, projectId: string | null) => Promise<SessionData | null>
+  moveSession: (sessionId: string, projectId: string | null, moveConsent?: { stop_running: boolean; cancel_automations: boolean }) => Promise<SessionData | null>
   renameSession: (sessionId: string, newName: string) => Promise<SessionData | null>
   /**
    * Перегенерировать авто-название сессии: PATCH /sessions/:id { title: '' } —
@@ -321,10 +321,23 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
     }
   },
 
-  moveSession: async (sessionId, projectId) => {
+  moveSession: async (sessionId, projectId, moveConsent) => {
+    // Оптимистичный перенос: дерево обновляется сразу (DnD/контекстное меню),
+    // не дожидаясь события `session.moved` — если событие потерялось или
+    // транспорт подключён (прежний путь обновлял стор только при отключённом
+    // транспорте, и «ничего не происходило»). Откат при ошибке — ниже.
+    const prevProjectId = get().sessions.find((s) => s.id === sessionId)?.project_id ?? null
+    set((s) => ({
+      sessions: s.sessions.map((sess) =>
+        sess.id === sessionId ? { ...sess, project_id: projectId } : sess,
+      ),
+    }))
     try {
-      const updated = await synthApi.updateSession(sessionId, { project_id: projectId })
-      if (!isTransportConnected()) {
+      const updated = await synthApi.updateSession(sessionId, {
+        project_id: projectId,
+        ...(moveConsent ? { move_consent: moveConsent } : {}),
+      })
+      if (updated) {
         set((s) => ({
           sessions: s.sessions.map((sess) =>
             sess.id === sessionId ? mergeSession(sess, updated) : sess,
@@ -333,8 +346,15 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
       }
       return updated
     } catch (e) {
-      set({ error: (e as Error).message })
-      return null
+      // Откат: сессия остаётся в прежнем проекте, а вызывающий показывает
+      // причину (409 с блокерами, 403, …) — молча «ничего не происходит» нет.
+      set((s) => ({
+        sessions: s.sessions.map((sess) =>
+          sess.id === sessionId ? { ...sess, project_id: prevProjectId } : sess,
+        ),
+        error: (e as Error).message,
+      }))
+      throw e
     }
   },
 

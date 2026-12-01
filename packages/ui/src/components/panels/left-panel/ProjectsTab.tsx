@@ -70,6 +70,27 @@ function projectSessionTotal(project: ProjectData): number | undefined {
   return project.main_session_count + (project.archived_session_count ?? 0)
 }
 
+/** Компактная сводка блокеров переноса из 409 `SESSION_HAS_ATTACHED_STATE`. */
+function summarizeAttachedForDialog(details: Record<string, unknown> | null): string {
+  if (!details) return ''
+  const parts: string[] = []
+  if (details.active_turn) parts.push('активный ход')
+  const groups = [
+    ['processes', 'процессы'],
+    ['subagents', 'саб-агенты'],
+    ['terminals', 'терминалы'],
+    ['timers', 'таймеры'],
+    ['alarms', 'будильники'],
+    ['schedules', 'расписания'],
+    ['worktree', 'worktree'],
+  ] as const
+  for (const [key, label] of groups) {
+    const count = (details[key] as { count?: number } | undefined)?.count
+    if (count) parts.push(`${label}: ${count}`)
+  }
+  return parts.length > 0 ? parts.join(', ') : 'нет'
+}
+
 // ---- Projects tab ----
 
 /** Период обновления реестра активных прогонов (значки в дереве), мс. */
@@ -187,6 +208,63 @@ export function ProjectsTab() {
   const forkSession = useSessionsStore(s => s.forkSession)
   const deleteSession = useSessionsStore(s => s.deleteSession)
   const moveSession = useSessionsStore(s => s.moveSession)
+  // Диалог переноса сессии (DnD при 409 и пункт контекстного меню): выбор
+  // проекта-цели + согласие на остановку живых ресурсов при блокерах.
+  const [moveDialog, setMoveDialog] = useState<{
+    sessionId: string
+    sessionName: string
+    currentProjectId: string | null
+    targetProjectId: string | null
+    attached: Record<string, unknown> | null
+  } | null>(null)
+  // Единый путь переноса с видимой обратной связью: тост об успехе, при 409
+  // (живые ресурсы) — диалог с блокерами и согласием, при прочих ошибках — тост
+  // с причиной. Раньше `moveSession` глотал ошибки и при подключённом
+  // транспорте не трогал стор — DnD выглядел как «ничего не происходит».
+  const moveSessionWithFeedback = useCallback(
+    async (sessionId: string, targetProjectId: string | null, consent?: { stop_running: boolean; cancel_automations: boolean }) => {
+      const targetName = targetProjectId
+        ? projects.find((p) => p.id === targetProjectId)?.name ?? targetProjectId
+        : t('leftPanel.noProject')
+      try {
+        await moveSession(sessionId, targetProjectId, consent)
+        notify({
+          text: targetProjectId
+            ? t('projectTab.moveSession.moved', { name: targetName })
+            : t('projectTab.moveSession.detached'),
+          type: 'success',
+          category: 'system',
+          sessionId: sessionId || undefined,
+        })
+        // Счётчики групп/списки могли измениться — перечитываем проекты.
+        await loadProjects()
+        setMoveDialog(null)
+        return true
+      } catch (err) {
+        const code = (err as { code?: unknown }).code
+        if (code === 'SESSION_HAS_ATTACHED_STATE') {
+          // Блокеры: открываем/обновляем диалог — человек решает, останавливать ли.
+          const current = sessions.find((s) => s.id === sessionId)
+          setMoveDialog({
+            sessionId,
+            sessionName: current?.name ?? sessionId,
+            currentProjectId: current?.project_id ?? null,
+            targetProjectId,
+            attached: (err as { details?: Record<string, unknown> }).details ?? null,
+          })
+          return false
+        }
+        notify({
+          text: t('projectTab.moveSession.error', { message: (err as Error).message }),
+          type: 'error',
+          category: 'error',
+          sessionId: sessionId || undefined,
+        })
+        return false
+      }
+    },
+    [moveSession, projects, sessions, loadProjects, notify, t],
+  )
   const { isTouch } = useDevice()
   const collapsedProjects = useUIStore((s) => s.collapsedProjects)
   const toggleProjectCollapse = useUIStore((s) => s.toggleProjectCollapse)
@@ -750,6 +828,15 @@ export function ProjectsTab() {
             openTab({ id: `chat-${result.id}`, type: 'chat', title: result.name || result.id, data: { sessionId: result.id, projectId: result.project_id || undefined } })
           }
         }},
+        { label: t('leftPanel.moveSessionToProject'), icon: 'arrow-left-right', onClick: () => {
+          setMoveDialog({
+            sessionId: session.id,
+            sessionName: session.name || session.id,
+            currentProjectId: session.project_id ?? null,
+            targetProjectId: session.project_id ?? null,
+            attached: null,
+          })
+        }},
         ...archiveItems,
         { label: t('leftPanel.clearSession'), icon: 'close', onClick: () => setConfirm({
           title: t('leftPanel.clearSession'),
@@ -1054,6 +1141,66 @@ export function ProjectsTab() {
         onConfirm={() => { confirm?.onConfirm(); setConfirm(null) }}
       />
 
+      {moveDialog && (
+        <Dialog open onOpenChange={(open) => { if (!open) setMoveDialog(null) }}>
+          <DialogContent className="max-w-sm p-4 gap-3" showCloseButton={true}>
+            <h3 className="text-sm font-semibold">
+              {t('projectTab.moveSession.title', { name: moveDialog.sessionName })}
+            </h3>
+            <p className="text-xs text-muted-foreground">
+              {t('projectTab.moveSession.hint')}
+            </p>
+            {moveDialog.attached && (
+              <div className="rounded-md border border-border/60 bg-surface-inset px-3 py-2 text-xs">
+                <div className="font-medium text-status-caution">{t('projectTab.moveSession.attachedTitle')}</div>
+                <div className="mt-1 text-muted-foreground">{summarizeAttachedForDialog(moveDialog.attached)}</div>
+                <div className="mt-1.5 text-muted-foreground/80">
+                  {t('projectTab.moveSession.attachedHint')}
+                </div>
+              </div>
+            )}
+            <label className="flex flex-col gap-1.5">
+              <span className="text-xs text-muted-foreground">{t('projectTab.moveSession.selectLabel')}</span>
+              <select
+                value={moveDialog.targetProjectId ?? ''}
+                onChange={(e) => setMoveDialog((prev) => prev ? { ...prev, targetProjectId: e.target.value || null } : null)}
+                className="w-full rounded-md bg-input border border-border px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+              >
+                <option value="">{t('projectTab.moveSession.noProject')}</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </select>
+            </label>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setMoveDialog(null)}
+                className="rounded-md border border-border px-3 py-1.5 text-xs text-muted-foreground hover:bg-interactive-hover transition-colors"
+              >
+                {t('projectTab.moveSession.cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={moveDialog.targetProjectId === moveDialog.currentProjectId}
+                onClick={() => {
+                  void moveSessionWithFeedback(
+                    moveDialog.sessionId,
+                    moveDialog.targetProjectId,
+                    moveDialog.attached ? { stop_running: true, cancel_automations: true } : undefined,
+                  )
+                }}
+                className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 transition-opacity disabled:opacity-50"
+              >
+                {moveDialog.attached
+                  ? t('projectTab.moveSession.moveWithConsent')
+                  : t('projectTab.moveSession.move')}
+              </button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+
       {publishTarget && (
         <PublishProjectDialog
           open={!!publishTarget}
@@ -1163,7 +1310,7 @@ export function ProjectsTab() {
         projectId={null}
         onCreateSession={() => void handleCreateSession(null, undefined, 'local')}
         projectActions={noneSessionAction ? [noneSessionAction] : undefined}
-        onDropSession={async (sessionId) => { await moveSession(sessionId, null) }}
+        onDropSession={(sessionId) => void moveSessionWithFeedback(sessionId, null)}
         isTouch={isTouch}
         t={t}
       />
@@ -1202,7 +1349,7 @@ export function ProjectsTab() {
             onClick={() => handleProjectClick(project.id)}
             onCreateSession={() => void handleCreateSession(project.id, project.origin, project.origin ?? 'local')}
             projectActions={projectActions}
-            onDropSession={async (sessionId) => { await moveSession(sessionId, project.id) }}
+            onDropSession={(sessionId) => void moveSessionWithFeedback(sessionId, project.id)}
             projectContextItems={projectContextItems}
             isRenaming={renamingProjectId === project.id}
             renameValue={renamingProjectId === project.id ? renameValue : ''}

@@ -130,17 +130,30 @@ export function GroupNode<T extends GroupSessionLike>({
   // Offline-деградация: remote-проект недоступен — приглушаем и помечаем тултипом.
   const isOfflineNode = offline && origin === 'remote'
 
-  const handleDragOver = useCallback((e: React.DragEvent) => {
-    if (isTouch) return
-    e.preventDefault()
-    e.dataTransfer.dropEffect = 'move'
-  }, [isTouch])
-
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault()
-    const sid = e.dataTransfer.getData('text/plain')
-    if (sid) onDropSession(sid)
-  }, [onDropSession])
+  // DnD: подсветка группы при переносе сессии — видимый отклик «бросок принят».
+  const [dragOver, setDragOver] = useState(false)
+  const handleDragOver = useCallback(
+    (e: React.DragEvent) => {
+      if (isTouch) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'move'
+      setDragOver(true)
+    },
+    [isTouch],
+  )
+  const handleDragLeave = useCallback((e: React.DragEvent) => {
+    // Уход с контейнера целиком (не переход на дочерний узел — тот же div).
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false)
+  }, [])
+  const handleDrop = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault()
+      setDragOver(false)
+      const sid = e.dataTransfer.getData('text/plain')
+      if (sid) onDropSession(sid)
+    },
+    [onDropSession],
+  )
 
   /**
    * «Показать ещё N»: добавляет порцию строк.
@@ -263,7 +276,12 @@ export function GroupNode<T extends GroupSessionLike>({
   }
 
   return (
-    <div onDragOver={droppable ? handleDragOver : undefined} onDrop={droppable ? handleDrop : undefined}>
+    <div
+      onDragOver={droppable ? handleDragOver : undefined}
+      onDragLeave={droppable ? handleDragLeave : undefined}
+      onDrop={droppable ? handleDrop : undefined}
+      className={droppable && dragOver ? 'bg-primary/8 rounded-md' : undefined}
+    >
       <TreeNode {...groupNode} />
       {!isCollapsed && (
         <TreeChildren

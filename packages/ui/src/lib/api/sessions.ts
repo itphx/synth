@@ -643,6 +643,12 @@ export const sessionsApi = {
     icon?: string | null
     color?: string | null
     project_id?: string | null
+    /**
+     * PROP-141 (Часть D): согласие человека на последствия переноса сессии
+     * между проектами (`PATCH /sessions/:id { project_id, move_consent }`).
+     * Только человек — service-key с согласием сервер отклоняет (403).
+     */
+    move_consent?: { stop_running: boolean; cancel_automations: boolean }
     settings?: Record<string, unknown>
   }): Promise<SessionData> {
     return fetchJSON<SessionData>(`${BASE_URL}/sessions/${encodeURIComponent(sessionId)}`, {
