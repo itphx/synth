@@ -21,7 +21,7 @@ import { ContextConfig } from '../context/config.js';
 import { ContextBuilder } from '../context/builder.js';
 import type { ContextOptimizer, ContextOptimizerGatewayHooks } from '../context/optimizer.js';
 import type { Session, Message, LLMGatewayConfig, TokenUsage, Project } from '@itphx/synth-shared';
-import { MessageRole, ProjectRole, nowISO } from '@itphx/synth-shared';
+import { makeMediaPart, MessageRole, ProjectRole, nowISO } from '@itphx/synth-shared';
 import { enqueueUserMessage, QueueProcessorManager, type ProcessMessageFn } from '../../queue/processor.js';
 import { MemoryVaultSecretRepository } from '../../storage/memory/vault-secrets.js';
 
@@ -415,6 +415,37 @@ describe('ChatOrchestrator × LLM Gateway (ADR-036)', () => {
     // Карта обфускации сохранена в сессию (Session.obfuscationMap)
     const updated = await sessionManager.getSession(session.id);
     expect(updated?.obfuscationMap?.['⟦SYNTH_SECRET_1⟧']).toBe('a@b.com');
+  });
+
+  /**
+   * ADR-115 × ADR-036: обфускация текста не должна терять части-вложения.
+   * Раньше `parts` заменялся одной текстовой частью, и картинка, приложенная к
+   * реплике (в т.ч. отправленной «в разрыв»), исчезала из истории — в ленте её
+   * видели только до материализации.
+   */
+  it('обфускация сохраняет части-вложения (картинка не теряется)', async () => {
+    const orch = makeOrchestrator(makeGatewayConfig());
+    const session = await makeSession();
+
+    const imagePart = makeMediaPart('image', {
+      blobPath: 'attachments/aa/bb',
+      sha256: 'a'.repeat(64),
+      mime: 'image/png',
+      name: 'image.png',
+      size: 1234,
+    });
+    const base = makeUserMessage('Мой email a@b.com и картинка [image: image.png]');
+    const withImage: Message = {
+      ...base,
+      parts: [...base.parts, imagePart],
+    };
+
+    const result = await orch.obfuscateUserMessageForHistory(session.id, withImage);
+
+    // Текст обфусцирован, картинка на месте и стоит после текста (порядок ADR-115).
+    expect(result.content).toContain('⟦SYNTH_SECRET_1⟧');
+    expect(result.parts.map((p) => p.type)).toEqual(['text', 'image']);
+    expect(result.parts[1]).toMatchObject({ type: 'image', data: { name: 'image.png' } });
   });
 
   it('obfuscateUserMessageForHistory не меняет сообщение когда gateway выключен', async () => {

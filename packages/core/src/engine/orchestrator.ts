@@ -5441,7 +5441,15 @@ export class ChatOrchestrator {
         if (text.includes(ph)) secrets[ph] = newMap[ph]!;
       }
       if (Object.keys(secrets).length > 0) metadata.secrets = secrets;
-      return { ...message, content: text, parts: [makeTextPart(text)], metadata };
+      // ADR-115: обфускация не должна терять **части-вложения**.
+      //
+      // Раньше `parts` заменялся единственной текстовой частью, и картинка/файл,
+      // приложенные к реплике, исчезали из истории — в ленте их было видно только
+      // до материализации (из staging-состояния композера), а в сохранённом
+      // сообщении оставался голый текст с маркером `[image: …]`. Порядок частей —
+      // как в ADR-115: сначала текст, затем вложения.
+      const mediaParts = message.parts.filter((part) => part.type !== 'text');
+      return { ...message, content: text, parts: [makeTextPart(text), ...mediaParts], metadata };
     } catch (e) {
       warning('ORCHESTRATOR', `Ошибка обфускации user-сообщения: ${e instanceof Error ? e.message : String(e)}`);
       return message;
