@@ -5276,3 +5276,64 @@ describe('run-cycle — обрезанный tool-call (tool.input_incomplete)',
     expect(toolCalls[0]!.result.content).toBe('noop ok');
   });
 });
+
+describe('ADR-155 п. 8: ремонт tool-пар на пути ребёнка', () => {
+  /** assistant с tool_calls — как его отдаёт маппинг истории (`toolUse`). */
+  function assistantCall(id: string, name = 'noop'): LLMMessage {
+    return {
+      id: '', role: 'assistant', content: 'зову тул',
+      toolUse: [{ id, type: 'function', function: { name, arguments: '{}' } }],
+      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      disabled: false, pinned: false, branchId: '',
+    };
+  }
+
+  function toolResult(id: string, content = 'результат'): LLMMessage {
+    return {
+      id: '', role: 'tool', content, toolCallId: id,
+      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      disabled: false, pinned: false, branchId: '',
+    };
+  }
+
+  it('вклинившееся user-сообщение между assistant(toolCalls) и результатом → провайдер получает валидный порядок', async () => {
+    const { provider, snapshots } = scriptedProvider([[{ isFinal: true, content: 'готово' }]]);
+    // Повреждённая история: `user` вклинился до tool-результата (так её когда-то
+    // записал resume-путь в родителя — ADR-155, инцидент mx5wxqhp).
+    const initialMessages: LLMMessage[] = [
+      userMessage('вопрос'),
+      assistantCall('c1'),
+      userMessage('вмешалось'),
+      toolResult('c1'),
+    ];
+
+    const result = await runSubagent(makeConfig({
+      extra: makeExtra({ provider }),
+      initialMessages,
+    }));
+
+    expect(result.isError).toBeFalsy();
+    const first = snapshots[0]!;
+    expect(first.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'user']);
+    expect(first[2]!.toolCallId).toBe('c1');
+    expect(first[2]!.content).toBe('результат');
+    // Вклинившееся сообщение не потеряно — ушло после блока результатов.
+    expect(first[3]!.content).toBe('вмешалось');
+  });
+
+  it('незакрытый вызов получает tombstone-результат, история остаётся протокольной', async () => {
+    const { provider, snapshots } = scriptedProvider([[{ isFinal: true, content: 'готово' }]]);
+    const initialMessages: LLMMessage[] = [userMessage('вопрос'), assistantCall('c9')];
+
+    const result = await runSubagent(makeConfig({
+      extra: makeExtra({ provider }),
+      initialMessages,
+    }));
+
+    expect(result.isError).toBeFalsy();
+    const first = snapshots[0]!;
+    expect(first.map((m) => m.role)).toEqual(['user', 'assistant', 'tool']);
+    expect(first[2]!.toolCallId).toBe('c9');
+    expect(first[2]!.content.toLowerCase()).toContain('lost');
+  });
+});

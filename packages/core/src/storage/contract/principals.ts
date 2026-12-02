@@ -142,6 +142,32 @@ export function describeSessionRepository(
     });
 
     /**
+     * ADR-155 п. 5: durable-связка «tool-вызов `task` → ребёнок» — метаданные
+     * сессии, поэтому обязана переживать `save`/`load` и `mutateMeta` на обоих
+     * backend'ах: по ней после рестарта доигрывается незакрытый вызов.
+     */
+    it('ADR-155: parentCallId сохраняется round-trip; его отсутствие читается как undefined', async () => {
+      const { repo } = await make();
+
+      await repo.save(makeSession({ id: 'call-child', parentCallId: 'call_abc123' }));
+      const loaded = await repo.load('call-child');
+      expect(loaded?.parentCallId).toBe('call_abc123');
+
+      // Точечная мутация метаданных (единственный путь записи, ADR-144) не теряет поле.
+      const mutated = await repo.mutateMeta('call-child', (meta) => {
+        meta.title = 'renamed';
+      });
+      expect(mutated.found).toBe(true);
+      expect((await repo.load('call-child'))?.parentCallId).toBe('call_abc123');
+
+      // Сессия без связки (создана человеком/до ADR-155) — прежнее поведение.
+      await repo.save(makeSession({ id: 'call-absent' }));
+      const without = await repo.load('call-absent');
+      expect(without).not.toBeNull();
+      expect(without!.parentCallId).toBeUndefined();
+    });
+
+    /**
      * PROP-145 (шаг 4a): ссылки обфускации — метаданные сессии, поэтому
      * обязаны переживать `mutateMeta` (единственный путь записи метаданных,
      * ADR-144) на обоих backend'ах одинаково и не смешиваться с legacy-картой.

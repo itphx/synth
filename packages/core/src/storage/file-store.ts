@@ -232,6 +232,12 @@ interface SerializedSession {
   icon?: string;
   color?: string;
   parent_id?: string;
+  /**
+   * ADR-155 п. 5: `tool_call_id` вызова `task`, которым создана дочерняя сессия
+   * (`Session.parentCallId`). В записях, созданных до создания поля, его нет —
+   * чтение даёт `undefined`.
+   */
+  parent_call_id?: string;
   branch_point?: string;
   plan_approved?: boolean;
   mode?: string;
@@ -537,6 +543,9 @@ function serializeSession(session: Session): SerializedSession {
     icon: session.icon,
     color: session.color,
     parent_id: session.parentId,
+    // ADR-155 п. 5: durable-связка «вызов → ребёнок» — не теряется при reload
+    // (без неё после рестарта незакрытый вызов `task` не доиграть).
+    ...(session.parentCallId ? { parent_call_id: session.parentCallId } : {}),
     branch_point: session.branchPoint,
     plan_approved: session.planApproved,
     mode: session.mode,
@@ -655,6 +664,8 @@ function deserializeSession(data: SerializedSession): Session {
     icon: normalizeIconKey(data.icon),
     color: normalizeColorKey(data.color),
     parentId: data.parent_id,
+    // ADR-155 п. 5: id вызова `task`, создавшего ребёнка (legacy-записи без поля → undefined).
+    ...(data.parent_call_id ? { parentCallId: data.parent_call_id } : {}),
     branchPoint: data.branch_point,
     planApproved: data.plan_approved,
     mode: data.mode as Session['mode'],

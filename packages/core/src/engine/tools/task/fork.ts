@@ -87,12 +87,16 @@ async function applyForkedChildMeta(
   fork: Session,
   parent: Session,
   childSettingsPatch: Partial<SessionSettings>,
+  parentCallId?: string,
 ): Promise<void> {
   fork.sessionOrigin = 'subagent';
   fork.userId = parent.userId;
   fork.ownerId = parent.ownerId;
   fork.mode = parent.mode;
   fork.settings = { ...fork.settings, ...childSettingsPatch };
+  // ADR-155 п. 5: для режимов с контекстом ребёнок создан `forkSession` —
+  // durable-связка со своим tool-вызовом ставится той же точечной мутацией.
+  if (parentCallId) fork.parentCallId = parentCallId;
   resetForkRuntimeFlags(fork);
 
   const result = await manager.mutateMeta(fork.id, (meta) => {
@@ -103,6 +107,7 @@ async function applyForkedChildMeta(
     meta.settings = { ...meta.settings, ...childSettingsPatch };
     meta.summarizationPending = false;
     meta.retry = undefined;
+    if (parentCallId) meta.parentCallId = parentCallId;
   });
   if (!result.found) throw new Error(`Session ${fork.id} not found`);
 }
@@ -123,6 +128,20 @@ export async function prepareChildSession(
   // по цепочке `parentId` (`resolveEffectivePermission`), которую ребёнок
   // получает при создании (`forkSession`/`createSession` с `parentId`).
   const derivedPermission = deriveSubagentPermission(extra.permissionConfig);
+
+  /**
+   * ADR-155 п. 5: id собственного tool-вызова `task` в родителе — durable-связка
+   * «вызов ↔ ребёнок» (`Session.parentCallId`).
+   *
+   * Ставится при **создании** ребёнка во всех режимах контекста: без неё после
+   * рестарта нельзя доиграть открытый `assistant(tool_calls)` (какой ребёнок
+   * закрывает какой `tool_call_id` — неизвестно). В resume-путях (`task_id`,
+   * `resume_session_id`) связка не переписывается — там сессия не создаётся.
+   *
+   * `undefined` (тул вызван вне прогона — напр. в тестах/ругом контексте) — связки
+   * нет, прежнее поведение.
+   */
+  const parentCallId = extra.callId?.trim() ? extra.callId : undefined;
 
   /**
    * Переопределения настроек ребёнка, общие для всех режимов контекста.
@@ -171,7 +190,7 @@ export async function prepareChildSession(
           const fork = await extra.sessionManager.forkSession(extra.sessionId, {
             title: sm('session.subtask_title', { description }),
           });
-          await applyForkedChildMeta(extra.sessionManager, fork, parentSession, childSettingsPatch);
+          await applyForkedChildMeta(extra.sessionManager, fork, parentSession, childSettingsPatch, parentCallId);
           state.childSessionId = fork.id;
           state.childMessages = fork.messages;
         } else if (effectiveMode === 'last_n') {
@@ -180,14 +199,14 @@ export async function prepareChildSession(
             messageIndex: startIdx,
             title: sm('session.subtask_title', { description }),
           });
-          await applyForkedChildMeta(extra.sessionManager, fork, parentSession, childSettingsPatch);
+          await applyForkedChildMeta(extra.sessionManager, fork, parentSession, childSettingsPatch, parentCallId);
           state.childSessionId = fork.id;
           state.childMessages = fork.messages;
         } else if (effectiveMode === 'summary') {
           const fork = await extra.sessionManager.forkSession(extra.sessionId, {
             title: sm('session.subtask_title', { description }),
           });
-          await applyForkedChildMeta(extra.sessionManager, fork, parentSession, childSettingsPatch);
+          await applyForkedChildMeta(extra.sessionManager, fork, parentSession, childSettingsPatch, parentCallId);
           state.childSessionId = fork.id;
           state.childMessages = fork.messages;
 
@@ -251,6 +270,9 @@ export async function prepareChildSession(
                   title: sm('session.subtask_title', { description }),
                   projectId: parentSession.projectId,
                   parentId: extra.sessionId,
+                  // ADR-155 п. 5: связка «вызов `task` → ребёнок» — ставится сразу
+                  // созданием (funnel/`createSession`), не отдельной мутацией.
+                  ...(parentCallId ? { parentCallId } : {}),
                   sessionOrigin: 'subagent',
                   settings: childSettings,
                 },
@@ -260,6 +282,7 @@ export async function prepareChildSession(
                 title: sm('session.subtask_title', { description }),
                 projectId: parentSession.projectId,
                 parentId: extra.sessionId,
+                ...(parentCallId ? { parentCallId } : {}),
                 sessionOrigin: 'subagent',
                 settings: childSettings,
               });

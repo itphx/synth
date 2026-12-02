@@ -32,7 +32,8 @@ import {
   messageToLLMMessage,
   resolveSubagentPrompt,
 } from './prompt.js';
-import { publishMessageAdded } from './child-session.js';
+// ADR-155 п. 5: обратный поиск ребёнка по id своего tool-вызова.
+import { findChildSessionByCallId, publishMessageAdded } from './child-session.js';
 import { ToolRegistry } from '../registry.js';
 import { stubContextFiles } from '../../../test-helpers/storage-stubs.js';
 import { LLM_MAX_ATTEMPTS, LLM_RETRY_DELAYS_MS } from '../../llm-error.js';
@@ -3593,5 +3594,116 @@ describe('task/tool.ts — профиль исполнения дочерней 
     expect(result.isError).toBe(true);
     expect(result.content).toContain('no allowed profiles');
     expect(await childCount(parentId)).toBe(0);
+  });
+});
+
+/**
+ * ADR-155 п. 5: durable-связка «tool_call_id ↔ дочерняя сессия».
+ *
+ * Проверяется именно путь **тула** (а не `prepareChildSession`): и блокирующий
+ * прогон, и фоновый создают ребёнка одним и тем же вызовом, но фоновый уходит
+ * в detached-контекст — связка не должна от этого теряться (без неё после
+ * рестарта открытый вызов `task` нечем доиграть).
+ */
+describe('task/tool.ts — durable-связка parent_call_id (ADR-155 п. 5)', () => {
+  let dir: string;
+  let sessionManager: SessionManager;
+  let parent: Session;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'synth-task-parent-call-'));
+    sessionManager = new SessionManager(new FileStore({ dataDir: dir }));
+    parent = await sessionManager.createSession({ title: 'P' });
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  function makeBackgroundService() {
+    const repository = new MemoryBackgroundRunRepository();
+    const eventBus = new EventBus();
+    const service = new BackgroundRunService({
+      repository,
+      eventBus,
+      limits: {
+        maxSubagentsPerSession: 0,
+        maxProcessesPerSession: 0,
+        maxRunsPerSession: 0,
+      },
+      generateId: () => 'id-1',
+      onNotifyParent: () => {},
+    });
+    return { service, eventBus };
+  }
+
+  it('inline: ребёнок создан с parentCallId = id вызова `task`', async () => {
+    const { provider } = makeProvider('ok');
+
+    const result = await taskTool.execute(
+      { description: 'd', prompt: 'go', subagent_type: 'explore' },
+      makeCtx({
+        provider,
+        agentRegistry: makeAgentRegistry(),
+        sessionManager,
+        sessionId: parent.id,
+        callId: 'call_inline_1',
+      }, parent.id),
+    );
+
+    expect(result.isError).toBeFalsy();
+    const child = (await sessionManager.getSession(result.metadata!.child_session_id as string))!;
+    expect(child.parentCallId).toBe('call_inline_1');
+    expect(child.parentId).toBe(parent.id);
+  });
+
+  it('фон: ребёнок создан с parentCallId = id вызова `task` (detached-путь его не теряет)', async () => {
+    const { provider, release } = gatedProvider();
+    const { service } = makeBackgroundService();
+
+    const result = await taskTool.execute(
+      { description: 'd', prompt: 'go', subagent_type: 'explore', background: true },
+      makeCtx({
+        provider,
+        agentRegistry: makeAgentRegistry(),
+        sessionManager,
+        sessionId: parent.id,
+        callId: 'call_background_1',
+        backgroundService: service,
+        backgroundEnabled: true,
+      }, parent.id),
+    );
+
+    expect(result.isError).toBeFalsy();
+    expect(result.metadata!.background_run_id).toBeDefined();
+    const childId = String(result.metadata!.child_session_id);
+    const child = (await sessionManager.getSession(childId))!;
+    expect(child.parentCallId).toBe('call_background_1');
+
+    // Прогон ребёнка идёт в фоне — отпускаем его, чтобы не висеть на гейте.
+    release();
+    await vi.waitFor(async () => {
+      expect((await sessionManager.getSession(childId))!.status.blocked).toBeFalsy();
+    });
+  });
+
+  it('связка читается обратным поиском: findChildSessionByCallId находит этого ребёнка', async () => {
+    const { provider } = makeProvider('ok');
+
+    const result = await taskTool.execute(
+      { description: 'd', prompt: 'go', subagent_type: 'explore' },
+      makeCtx({
+        provider,
+        agentRegistry: makeAgentRegistry(),
+        sessionManager,
+        sessionId: parent.id,
+        callId: 'call_lookup_1',
+      }, parent.id),
+    );
+
+    expect(result.isError).toBeFalsy();
+    const found = await findChildSessionByCallId(sessionManager, parent.id, 'call_lookup_1');
+    expect(found?.id).toBe(result.metadata!.child_session_id);
+    expect(await findChildSessionByCallId(sessionManager, parent.id, 'call_other')).toBeNull();
   });
 });

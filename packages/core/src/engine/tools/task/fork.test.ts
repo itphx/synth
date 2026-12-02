@@ -262,6 +262,82 @@ describe('prepareChildSession — none mode (default)', () => {
   });
 });
 
+describe('prepareChildSession — durable-связка «вызов ↔ ребёнок» (ADR-155 п. 5)', () => {
+  it('none mode: `parentCallId` = id вызова `task` (прямой `createSession`)', async () => {
+    const parent = await makeParent(0);
+    const state: PreparedChildSession = { childMessages: [], parentNotesText: '' };
+
+    await prepareChildSession(state, opts({ sessionManager, sessionId: parent.id, callId: 'call_task_1' }));
+
+    const child = (await sessionManager.getSession(state.childSessionId!))!;
+    expect(child.parentCallId).toBe('call_task_1');
+    // Связка не подменяет родителя: `parentId` — по-прежнему сессия-родитель.
+    expect(child.parentId).toBe(parent.id);
+    // Переживает перечитывание с диска (файловое хранилище).
+    const reloaded = (await store.load(state.childSessionId!))!;
+    expect(reloaded.parentCallId).toBe('call_task_1');
+  });
+
+  it('none mode через funnel: `parentCallId` едет в `SessionRequest` и не теряется', async () => {
+    const parent = await makeParent(0);
+    interface CreateReq {
+      parentId?: string;
+      parentCallId?: string;
+      sessionOrigin?: SessionOrigin;
+      settings?: Partial<SessionSettings>;
+      title?: string;
+      projectId?: string;
+    }
+    const request = vi.fn(async (req: CreateReq, o?: { userId?: string; ownerId?: string }) =>
+      sessionManager.createSession({
+        title: req.title,
+        projectId: req.projectId,
+        parentId: req.parentId,
+        ...(req.parentCallId ? { parentCallId: req.parentCallId } : {}),
+        sessionOrigin: req.sessionOrigin,
+        settings: req.settings,
+        userId: o?.userId,
+        ownerId: o?.ownerId,
+      }));
+    const state: PreparedChildSession = { childMessages: [], parentNotesText: '' };
+
+    await prepareChildSession(state, opts({
+      sessionManager,
+      sessionId: parent.id,
+      callId: 'call_task_funnel',
+      getRequestSessionService: () => ({ request }) as never,
+    }));
+
+    expect(request.mock.calls[0]![0]).toMatchObject({ parentCallId: 'call_task_funnel' });
+    const child = (await sessionManager.getSession(state.childSessionId!))!;
+    expect(child.parentCallId).toBe('call_task_funnel');
+  });
+
+  it('режим с контекстом (inherit): связка ставится и форку', async () => {
+    const parent = await makeParent(2);
+    const state: PreparedChildSession = { childMessages: [], parentNotesText: '' };
+
+    await prepareChildSession(
+      state,
+      opts({ sessionManager, sessionId: parent.id, callId: 'call_task_fork' }, { contextMode: 'inherit' }),
+    );
+
+    const child = (await sessionManager.getSession(state.childSessionId!))!;
+    expect(child.parentCallId).toBe('call_task_fork');
+    expect(child.sessionOrigin).toBe('subagent');
+  });
+
+  it('без `extra.callId` связки нет (прежнее поведение)', async () => {
+    const parent = await makeParent(0);
+    const state: PreparedChildSession = { childMessages: [], parentNotesText: '' };
+
+    await prepareChildSession(state, opts({ sessionManager, sessionId: parent.id }));
+
+    const child = (await sessionManager.getSession(state.childSessionId!))!;
+    expect(child.parentCallId).toBeUndefined();
+  });
+});
+
 describe('prepareChildSession — режимы с контекстом', () => {
   it('inherit: форкает историю, копирует mode/userId/ownerId и не трогает сообщения напрямую', async () => {
     const parent = await makeParent();

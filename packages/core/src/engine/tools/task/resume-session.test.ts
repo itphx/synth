@@ -207,10 +207,10 @@ describe('task({resume_session_id}) — продолжение существу�
     expect(result.metadata?.error_code).toBe('NOT_FOUND');
   });
 
-  it('бюджет восстановления исчерпан → отказ с причиной (без прогона ребёнка)', async () => {
+  it('исчерпанный бюджет не блокирует явную просьбу человека: счётчик сбрасывается, прогон идёт (ADR-155 п. 10)', async () => {
     const { parentId, childId } = await createInterruptedChild();
     await sessionManager.mutateMeta(childId, (meta) => {
-      meta.status.recovery = { attempts: BUDGET.maxAttempts, attemptsAt: [] };
+      meta.status.recovery = { attempts: BUDGET.maxAttempts, attemptsAt: [new Date().toISOString()] };
     });
 
     const result = await taskTool.execute(
@@ -218,12 +218,13 @@ describe('task({resume_session_id}) — продолжение существу�
       makeCtx(parentId),
     );
 
-    expect(result.isError).toBe(true);
-    expect(result.content).toContain('recovery budget');
-    expect(result.metadata?.reason).toBe('attempts');
-    // Прогона не было: маркер resume в истории ребёнка не появился.
+    // Явная просьба человека = сброс бюджета (как у `POST /:id/recovery/retry`):
+    // отказ только если ребёнок занят/чужой, а не из-за исчерпанного счётчика.
+    expect(result.isError).not.toBe(true);
     const child = (await sessionManager.getSession(childId))!;
-    expect(child.messages.some((m) => m.metadata?.resume === true)).toBe(false);
+    expect(child.status.recovery).toBeUndefined();
+    // Прогон состоялся: маркер resume в истории ребёнка появился.
+    expect(child.messages.some((m) => m.metadata?.resume === true)).toBe(true);
   });
 
   it('task_id и resume_session_id вместе → ошибка аргументов тула', async () => {

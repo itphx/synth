@@ -262,6 +262,12 @@ export interface SessionRequest {
   intent: 'explicit' | 'event';
   projectId?: string;
   parentId?: string;
+  /**
+   * ADR-155 п. 5: id `tool_call_id` вызова `task`, которым создаётся дочерняя
+   * сессия (`Session.parentCallId`). Нужен, чтобы funnel не терял durable-связку
+   * «вызов ↔ ребёнок»: по ней после рестарта доигрывается незакрытый вызов.
+   */
+  parentCallId?: string;
   agentTemplate?: string;
   mode?: EventDeliveryMode;
   /** TTL для режима `ephemeral` (напр. `'24h'`). */

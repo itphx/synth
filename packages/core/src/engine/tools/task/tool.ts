@@ -34,7 +34,9 @@ import {
   type SubagentResumeDeps,
   type SubagentResumeResult,
 } from '../task-resume.js';
-import { evaluateRecovery } from '../../../sessions/recovery.js';
+// ADR-149/ADR-155: бюджет автовосстановления — явная просьба человека его
+// сбрасывает тем же хелпером, что ручной `POST /:id/recovery/retry`.
+import { evaluateRecovery, resetRecoveryState } from '../../../sessions/recovery.js';
 import { appendContinuationMessage, appendResumeMarker, resumeInitialMessages } from './resume-target.js';
 import { enqueueSteerMessage, requeueMessages } from '../../../queue/processor.js';
 import { EventBus } from '../../../events/bus.js';
@@ -1522,13 +1524,37 @@ async function resumeExistingChildSession(opts: {
     };
   }
 
-  // ─── 3. Бюджет восстановления (ADR-149) ───────────────────────────
+  // ─── 3. Бюджет восстановления (ADR-149) — явная просьба человека сбрасывает счётчик ─
+  // Семантика (решение владельца, ADR-155): явная просьба человека =
+  // **сброс счётчика**, ровно как у ручного `POST /:id/recovery/retry` — там
+  // бюджет тоже не проверяется, а `resetRecoveryState` вызывается до прогона.
+  // Иначе два ручных пути расходились бы: кнопка «Продолжить» проходила бы, а
+  // тот же человек, попросивший родителя (`task.resume_session_id`), — нет.
+  //
+  // `resetRecoveryState` — тот же хелпер, что у HTTP-роута (второй семантики не
+  // вводим). Фактическое поведение: удаляется поле `status.recovery` целиком,
+  // то есть и счётчик `attempts`, и метки `attemptsAt` — значит сброс чистит и
+  // окно детекта crash-loop. Детект как механизм оставлен как есть (он про
+  // петлю рестартов), просто у явной просьбы человека отсчёт начинается заново.
+  //
   // Мастер-выключатель инстанса (`recovery.autoResume`) здесь **не** учитывается:
-  // он про автоматическое восстановление, а это явная просьба человека
-  // (тот же смысл, что у ручного `POST /:id/recovery/retry`, который сбрасывает
-  // счётчик). Ограничивают только бюджет попыток и detect crash-loop.
+  // он про автоматическое восстановление, а это явная просьба человека.
+  // Проверка `evaluateRecovery` ниже сохранена как **страховка на случай, если
+  // сброс не удался** (ошибка хранилища): состояние осталось прежним, и бюджет
+  // по-прежнему держит линию. После успешного сброса прогон проходит всегда
+  // (`attempts = 0`, меток в окне нет).
+  let recoveryReset = false;
+  try {
+    await resetRecoveryState(sessionManager, childId);
+    recoveryReset = true;
+  } catch {
+    // Сессия могла исчезнуть между валидацией и сбросом — решает проверка ниже.
+  }
   const getBudget = extra.getRecoveryBudget;
-  if (getBudget) {
+  // Проверка нужна только если сброс не удался: `validated.child` прочитан
+  // **до** сброса, его снимок `status.recovery` уже устарел, а спрашивать
+  // хранилище второй раз ради гарантированно пустого состояния незачем.
+  if (getBudget && !recoveryReset) {
     let decision: ReturnType<typeof evaluateRecovery> = { allowed: true };
     try {
       decision = evaluateRecovery(validated.child.status.recovery, { ...getBudget(), autoResume: true });

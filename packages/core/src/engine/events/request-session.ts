@@ -584,6 +584,10 @@ export class RequestSessionService {
       color: req.color,
       projectId: req.projectId,
       parentId: req.parentId,
+      // ADR-155 п. 5: durable-связка «вызов `task` → ребёнок» проходит и через
+      // funnel — иначе в продакшене (funnel включён) `parentCallId` терялся бы
+      // и после рестарта открытый вызов нечем было бы доиграть.
+      ...(req.parentCallId ? { parentCallId: req.parentCallId } : {}),
       sessionOrigin: req.sessionOrigin,
       settings: await this._sessionSettings(agentRole, req.settings),
       userId: opts?.userId,

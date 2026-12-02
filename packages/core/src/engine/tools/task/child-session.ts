@@ -9,6 +9,7 @@ import type {
   Message,
   Session,
   SessionMeta,
+  SessionOrigin,
   TokenUsage,
   TurnStatus,
 } from '@itphx/synth-shared';
@@ -75,6 +76,56 @@ export async function resolveSessionDepth(
     currentId = parentId;
   }
   return depth;
+}
+
+/**
+ * Ссылка на дочернюю сессию, найденную по своему tool-вызову (ADR-155 п. 5).
+ * Только то, что нужно восстановлению хода и диагностике: id, название и
+ * происхождение (`subagent`/`fork`); истории здесь нет.
+ */
+export interface ChildSessionByCallId {
+  id: string;
+  title?: string;
+  sessionOrigin?: SessionOrigin;
+}
+
+/**
+ * Найти дочернюю сессию, созданную конкретным вызовом `task` (ADR-155 п. 5).
+ *
+ * Зачем: после рестарта инстанса открытый `assistant(tool_calls)` доигрывается
+ * результатом **своего** ребёнка. `tool_call_id` живёт только в событиях
+ * прогона, поэтому связка хранится в метаданных ребёнка (`Session.parentCallId`)
+ * и читается здесь. По ней же UI строит бар саб-агента для незакрытого вызова.
+ *
+ * Реализация — широкий листинг детей родителя без истории (`listLight`) и
+ * сравнение `parentCallId`: у одного родителя детей единицы, отдельный запрос
+ * по колонке не нужен и не требует индекса (см. миграцию `052`).
+ *
+ * Путь **диагностический**: ошибка хранилища и отсутствие зависимостей дают
+ * `null`, а не исключение — восстановление хода не должно падать из-за того,
+ * что связку не удалось прочитать (в этом случае ребёнок считается неизвестным,
+ * и вызов закрывается tombstone-результатом — ADR-155 п. 4).
+ */
+export async function findChildSessionByCallId(
+  sessionManager: SessionManager | undefined,
+  parentSessionId: string | undefined,
+  callId: string | undefined,
+): Promise<ChildSessionByCallId | null> {
+  const wantCallId = callId?.trim() ?? '';
+  if (!sessionManager || !parentSessionId || wantCallId === '') return null;
+  try {
+    const children = await sessionManager.getChildren(parentSessionId, { light: true });
+    const found = children.find((child) => child.parentCallId === wantCallId);
+    if (!found) return null;
+    return {
+      id: found.id,
+      ...(found.title ? { title: found.title } : {}),
+      ...(found.sessionOrigin ? { sessionOrigin: found.sessionOrigin } : {}),
+    };
+  } catch {
+    // Диагностический путь: недоступное хранилище = «ребёнок неизвестен».
+    return null;
+  }
 }
 
 export async function publishMessageAdded(

@@ -788,3 +788,37 @@ describe('PG-маппинг: маркер каскадного архива (PRO
     expect(restored.archivedAt).toBe('2026-03-01T00:00:00.000Z');
   });
 });
+
+describe('PG-маппинг: durable-связка «tool-вызов ↔ ребёнок» (ADR-155 п. 5)', () => {
+  it('колонка `parent_call_id` есть в списке колонок и она не jsonb', () => {
+    expect(SESSION_FIELDS).toContain('parent_call_id');
+    expect(SESSION_JSON_FIELDS.has('parent_call_id')).toBe(false);
+  });
+
+  it('serializeSession: id вызова пишется как text (нет значения → NULL)', () => {
+    expect(serializeSession(makeSession({ parentCallId: 'call_abc' })).parent_call_id).toBe('call_abc');
+    expect(serializeSession(makeSession()).parent_call_id).toBeNull();
+  });
+
+  it('deserializeSession: значение → parentCallId, NULL/legacy → undefined', () => {
+    expect(
+      deserializeSession(makeRow({ parent_call_id: 'call_abc' }), emptySessionChildren()).parentCallId,
+    ).toBe('call_abc');
+    expect(deserializeSession(makeRow({ parent_call_id: null }), emptySessionChildren()).parentCallId)
+      .toBeUndefined();
+    // Legacy-строка без колонки читается так же — «связки нет».
+    expect(deserializeSessionLight(makeRow()).parentCallId).toBeUndefined();
+  });
+
+  it('round-trip: write → read возвращает связку (колонка не теряется при записи)', () => {
+    const row = serializeSession(makeSession({ parentId: 'parent-1', parentCallId: 'call_abc' }));
+    expect(Object.keys(row)).toContain('parent_call_id');
+
+    const restored = deserializeSession(
+      makeRow({ parent_id: 'parent-1', parent_call_id: 'call_abc' }),
+      emptySessionChildren(),
+    );
+    expect(restored.parentCallId).toBe('call_abc');
+    expect(restored.parentId).toBe('parent-1'); // родитель — отдельное поле
+  });
+});

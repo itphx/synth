@@ -380,7 +380,7 @@ export class SessionManager {
     return this.store.load(sessionId);
   }
 
-  async createSession(data: { title?: string; icon?: string; color?: string; projectId?: string; parentId?: string; sessionOrigin?: SessionOrigin; settings?: Partial<SessionSettings>; userId?: string; ownerId?: string; expiresAt?: string } = {}): Promise<Session> {
+  async createSession(data: { title?: string; icon?: string; color?: string; projectId?: string; parentId?: string; parentCallId?: string; sessionOrigin?: SessionOrigin; settings?: Partial<SessionSettings>; userId?: string; ownerId?: string; expiresAt?: string } = {}): Promise<Session> {
     const mcpToolSettings = await this._resolveMcpToolSettings(data.settings?.mcpToolSettings);
     // Дефолты инстанса для новых сессий (`context.defaults` + runtime). Явные
     // настройки запроса (`data.settings.*`) всегда приоритетнее.
@@ -392,6 +392,10 @@ export class SessionManager {
       color: data.color,
       sessionOrigin: data.sessionOrigin || 'user',
       parentId: data.parentId,
+      // ADR-155 п. 5: durable-связка «tool-вызов `task` → этот ребёнок». Без
+      // неё после рестарта незакрытый вызов не доиграть (id живёт только в
+      // событиях прогона). Не задан — обычная сессия (связки нет).
+      ...(data.parentCallId ? { parentCallId: data.parentCallId } : {}),
       userId: data.userId || '',
       // ADR-075/D5: владелец сессии нужен для атрибуции при RBAC проектных данных
       // (plan_write). Раньше поле объявлялось, но не проставлялось.

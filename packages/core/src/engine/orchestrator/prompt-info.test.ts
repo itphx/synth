@@ -260,6 +260,61 @@ describe('sessionMessagesToLlm — фильтрация и инвариант to
   });
 });
 
+describe('ADR-155 п. 8: ремонт tool-пар на маппинге истории', () => {
+  /** tool-результат как `Message` истории. */
+  function toolResult(content: string, toolCallId: string): Message {
+    return msg({ role: MessageRole.TOOL, content, toolCallId, agentRole: 'fixer' });
+  }
+
+  it('вклинившийся user между assistant(toolCalls) и результатом → assistant → tool → user', () => {
+    // Реальная форма инцидента ADR-155: авто-возобновление ребёнка записало
+    // user-сообщение в открытый батч родителя.
+    const messages = [
+      msg({ role: MessageRole.USER, content: 'задача', author: 'user' }),
+      assistantWithTool('', 'call_1', 'fixer'),
+      msg({ role: MessageRole.USER, content: 'subagent_resumed_result', author: 'system' }),
+      toolResult('результат', 'call_1'),
+    ];
+
+    const llm = sessionMessagesToLlm(messages, 'fixer', 'user');
+
+    expect(llm.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'user']);
+    expect(llm[1]!.toolUse).toHaveLength(1);
+    expect(llm[2]).toMatchObject({ role: 'tool', toolCallId: 'call_1', content: 'результат' });
+    // Вклинившееся сообщение не потеряно — оно уходит после блока вызова.
+    expect(llm[3]!.content).toContain('subagent_resumed_result');
+  });
+
+  it('незакрытый вызов получает tombstone-результат (пара не остаётся разорванной)', () => {
+    const messages = [
+      msg({ role: MessageRole.USER, content: 'задача', author: 'user' }),
+      assistantWithTool('', 'call_1', 'fixer'),
+      msg({ role: MessageRole.USER, content: 'новое сообщение человека', author: 'user' }),
+    ];
+
+    const llm = sessionMessagesToLlm(messages, 'fixer', 'user');
+
+    expect(llm.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'user']);
+    expect(llm[2]!.toolCallId).toBe('call_1');
+    // Системные тексты ядра в LLM-канал — английские (`tool.result_lost`).
+    expect(llm[2]!.content).toContain('is lost');
+  });
+
+  it('валидная история не меняется (ремонт идемпотентен)', () => {
+    const messages = [
+      msg({ role: MessageRole.USER, content: 'задача', author: 'user' }),
+      assistantWithTool('', 'call_1', 'fixer'),
+      toolResult('результат', 'call_1'),
+      msg({ role: MessageRole.ASSISTANT, content: 'ответ', agentRole: 'fixer' }),
+    ];
+
+    const llm = sessionMessagesToLlm(messages, 'fixer', 'user');
+
+    expect(llm.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant']);
+    expect(llm.map((m) => m.content)).toEqual(['задача', '', 'результат', 'ответ']);
+  });
+});
+
 describe('ADR-126 §2 (addendum): хвост текущего хода — по ссылке, а не по порядку', () => {
   // `ord` выдаётся при материализации (ADR-118 §2): хвост пишется в историю
   // сразу, триггер — когда начнётся ход, поэтому у хвоста `ord` **меньше**.
@@ -490,6 +545,9 @@ describe('buildPromptHistoryInfo — read-only слой истории', () => {
         reasoning: 'мысль',
         toolCalls: [{ id: 'c1', function: { name: 'read_file' } }],
       }),
+      // Пара закрыта результатом: иначе ремонт tool-пар (ADR-155 п. 8) добавит
+      // tombstone и «съест» смысл замера chars.
+      msg({ role: MessageRole.TOOL, content: 'результат', toolCallId: 'c1' }),
     ];
     const session = makeSession(messages, { userId: 'user' });
 
@@ -498,7 +556,8 @@ describe('buildPromptHistoryInfo — read-only слой истории', () => {
       'вопрос'.length
       + 'текст'.length
       + JSON.stringify([{ id: 'c1', function: { name: 'read_file' } }]).length
-      + 'мысль'.length;
+      + 'мысль'.length
+      + 'результат'.length;
 
     expect(info.messages.chars).toBe(expectedChars);
     expect(info.messages.estTokens).toBe(Math.ceil(expectedChars / DEFAULT_CHARS_PER_TOKEN));

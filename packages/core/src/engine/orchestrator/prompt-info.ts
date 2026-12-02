@@ -9,6 +9,7 @@
 import type { Message, PromptHistoryInfo, PromptHistoryStateMessage, PromptMeta, Session } from '@itphx/synth-shared';
 import { MessageRole } from '@itphx/synth-shared';
 import type { LLMMessage } from '../../providers/base.js';
+import { repairToolPairing } from '../../providers/tool-pairing.js';
 import { PLACEHOLDER_PATTERN } from '../gateway/index.js';
 import { wrapStateContent } from '../context/state-messages.js';
 import { suppressDisabledTurns } from '../context/disabled-turns.js';
@@ -282,7 +283,18 @@ export function sessionMessagesToLlm(
     });
   }
 
-  return result;
+  // ADR-155 п. 8: **источник истории** тоже проходит защитный слой ремонта
+  // tool-пар. Пары выше держит маппинг (осиротевший результат → user-текст), но
+  // он бессилен против «вклинившегося» сообщения: порядок `assistant(tool_calls)
+  // → user → tool` он пропускает как есть, а провайдер отвечает `400` на каждом
+  // следующем ходу (инцидент ADR-155). Ремонт здесь нужен потому, что валидность
+  // истории не должна зависеть от обёртки провайдера шлюзом: `wrapWithGateway`/
+  // пул оборачивают не всегда (`orchestrator/routing.ts` возвращает inner как
+  // есть без `gatewayConfig`/метрик), а провайдер ребёнка может прийти и вовсе
+  // без обвязки. Слой идемпотентен (корректная история возвращается тем же
+  // массивом), поэтому двойной прогон — маппинг + шлюз — безопасен; логирует
+  // ремонт только шлюз (здесь молча — эта функция вызывается и диагностикой).
+  return repairToolPairing(result).messages;
 }
 
 /**

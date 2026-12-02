@@ -136,6 +136,8 @@ export const SESSION_FIELDS = [
   'color',
   'session_origin',
   'parent_id',
+  // ADR-155 п. 5: id tool-вызова `task`, создавшего дочернюю сессию (миграция 052).
+  'parent_call_id',
   'branch_point',
   'plan_approved',
   'mode',

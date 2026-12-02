@@ -9,7 +9,7 @@ import { generateId, makeTextPart, MessageRole, nowISO } from '@itphx/synth-shar
 import type { Message, Session, SessionMeta, TokenUsage } from '@itphx/synth-shared';
 import { EventBus } from '../../../events/bus.js';
 import type { SessionManager } from '../../../sessions/manager.js';
-import { createChildSessionLifecycle, publishMessageAdded } from './child-session.js';
+import { createChildSessionLifecycle, findChildSessionByCallId, publishMessageAdded } from './child-session.js';
 import type { TaskExtra } from './types.js';
 
 interface CapturedEvent {
@@ -436,5 +436,60 @@ describe('createChildSessionLifecycle', () => {
     });
     expect(meta.cost_usd).toBeUndefined();
     expect(loader).not.toHaveBeenCalled();
+  });
+});
+
+describe('findChildSessionByCallId — поиск ребёнка по своему tool-вызову (ADR-155 п. 5)', () => {
+  /** Mock-менеджер: `getChildren` отдаёт заданный набор (или бросает). */
+  function managerWithChildren(children: Session[] | Error) {
+    return {
+      getChildren: vi.fn(async () => {
+        if (children instanceof Error) throw children;
+        return children;
+      }),
+    } as unknown as SessionManager;
+  }
+
+  function child(id: string, extra: Partial<Session> = {}): Session {
+    return { ...makeSession(id), sessionOrigin: 'subagent', ...extra } as Session;
+  }
+
+  it('находит нужного среди нескольких детей и отдаёт id/title/origin', async () => {
+    const manager = managerWithChildren([
+      child('c-1', { parentCallId: 'call_1', title: 'первый' }),
+      child('c-2', { parentCallId: 'call_2', title: 'второй' }),
+      child('c-3', { parentCallId: 'call_3' }),
+    ]);
+
+    const found = await findChildSessionByCallId(manager, 'parent-1', 'call_2');
+
+    expect(found).toEqual({ id: 'c-2', title: 'второй', sessionOrigin: 'subagent' });
+    // Листинг — лёгкий (без истории): восстановлению нужны только метаданные.
+    expect((manager.getChildren as unknown as { mock: { calls: unknown[][] } }).mock.calls[0])
+      .toEqual(['parent-1', { light: true }]);
+  });
+
+  it('чужой id / ребёнок без связки → null', async () => {
+    const manager = managerWithChildren([
+      child('c-1', { parentCallId: 'call_1' }),
+      // Ребёнок, созданный до ADR-155: поля нет.
+      child('c-2'),
+    ]);
+
+    expect(await findChildSessionByCallId(manager, 'parent-1', 'call_unknown')).toBeNull();
+  });
+
+  it('ошибка хранилища — null, а не исключение (диагностический путь)', async () => {
+    const manager = managerWithChildren(new Error('storage down'));
+    await expect(findChildSessionByCallId(manager, 'parent-1', 'call_1')).resolves.toBeNull();
+  });
+
+  it('без менеджера/родителя/вызова — null (нет данных для поиска)', async () => {
+    const manager = managerWithChildren([]);
+    expect(await findChildSessionByCallId(undefined, 'parent-1', 'call_1')).toBeNull();
+    expect(await findChildSessionByCallId(manager, '', 'call_1')).toBeNull();
+    expect(await findChildSessionByCallId(manager, 'parent-1', '  ')).toBeNull();
+    // Ни одного вызова хранилища при пустых входах.
+    expect((manager.getChildren as unknown as { mock: { calls: unknown[][] } }).mock.calls).toHaveLength(0);
   });
 });

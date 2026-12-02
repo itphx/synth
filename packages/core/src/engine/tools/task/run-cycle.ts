@@ -74,6 +74,8 @@ import {
 } from '../../output-limit-notice.js';
 import { requeueMessages } from '../../../queue/processor.js';
 import { resetRecoveryState } from '../../../sessions/recovery.js';
+// ADR-155 п. 8: защитный слой tool-пар на отправке (независимость от обёртки шлюзом).
+import { repairToolPairing } from '../../../providers/tool-pairing.js';
 import { renderTodosSection } from '../todo.js';
 // ADR-041 × opencode `tool.input-incomplete`: аргументы tool-call'а, оборванные
 // лимитом вывода, не исполняются — модели возвращается причина с подсказкой.
@@ -466,7 +468,18 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
   );
 
   // ─── LLM-сообщения: только начальные (история/промпт); system — аргумент chatAsync ──
-  const messages: LLMMessage[] = [...initialMessages];
+  // ADR-155 п. 8: история ребёнка тоже проходит защитный слой tool-пар, и это
+  // **единая точка** для всех детских путей (новый прогон `task`, продолжение
+  // `task_id`, HTTP-resume и автовозобновление): все они собирают
+  // `initialMessages` каждый по-своему (`tool.ts` — маппингом истории форка,
+  // `resume-target.ts` — `resumeInitialMessages`), но цикл — общий и это
+  // последнее место, где массив виден целиком перед первым LLM-вызовом.
+  //
+  // Почему не в `resumeInitialMessages`: он не участвует в новом прогоне
+  // (`context_mode: inherit/last_n`), а повреждённая история родителя попадает
+  // именно туда при форке. Почему не в туле: `run-cycle` зовут четыре разных
+  // пути — чинить в каждом значило бы завести четыре шва вместо одного.
+  const messages: LLMMessage[] = repairToolPairing([...initialMessages]).messages;
 
   const cancelToken: CancellationToken = { cancelled: false, cancel: () => { cancelToken.cancelled = true; } };
 

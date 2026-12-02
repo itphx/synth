@@ -46,6 +46,12 @@ export interface SessionRow {
   color: string | null;
   session_origin: string;
   parent_id: string | null;
+  /**
+   * ADR-155 п. 5: `tool_call_id` вызова `task`, которым создана дочерняя сессия
+   * (`Session.parentCallId`, миграция `052`). В записях, созданных до миграции
+   * (и у сессий без связки), `NULL` → поля нет.
+   */
+  parent_call_id?: string | null;
   branch_point: string | null;
   plan_approved: boolean | null;
   mode: string | null;
@@ -558,6 +564,8 @@ export function serializeSession(session: SessionMeta): Record<string, unknown> 
     color: session.color ?? null,
     session_origin: session.sessionOrigin || 'user',
     parent_id: session.parentId ?? null,
+    // ADR-155 п. 5: durable-связка «вызов `task` → ребёнок» (миграция 052).
+    parent_call_id: session.parentCallId ?? null,
     branch_point: session.branchPoint ?? null,
     plan_approved: session.planApproved ?? null,
     mode: session.mode ?? null,
@@ -797,6 +805,8 @@ export function deserializeSession(
     icon: normalizeIconKey(row.icon),
     color: normalizeColorKey(row.color),
     parentId: row.parent_id ?? undefined,
+    // ADR-155 п. 5: id вызова `task`, создавшего ребёнка (NULL/legacy → undefined).
+    ...(row.parent_call_id ? { parentCallId: row.parent_call_id } : {}),
     branchPoint: row.branch_point ?? undefined,
     planApproved: row.plan_approved ?? undefined,
     mode: (row.mode ?? undefined) as Session['mode'],

@@ -63,6 +63,10 @@ import {
   MIGRATION_051_SESSION_ARCHIVED_BY_PROJECT,
   MIGRATION_051_NAME,
 } from './051-session-archived-by-project.js';
+import {
+  MIGRATION_052_SESSION_PARENT_CALL_ID,
+  MIGRATION_052_NAME,
+} from './052-session-parent-call-id.js';
 
 /** Одна версионированная SQL-миграция. */
 export interface PostgresMigration {
@@ -144,6 +148,9 @@ export const MIGRATIONS: readonly PostgresMigration[] = [
   // PROP-154 (Ф4): маркер каскадного архива (`sessions.archived_by_project`) —
   // разархивация проекта поднимает только каскадно погашенные сессии.
   { version: 51, id: MIGRATION_051_NAME, sql: MIGRATION_051_SESSION_ARCHIVED_BY_PROJECT },
+  // ADR-155 п. 5: durable-связка «tool-вызов `task` ↔ дочерняя сессия»
+  // (`sessions.parent_call_id`) — без неё открытый вызов после рестарта не доиграть.
+  { version: 52, id: MIGRATION_052_NAME, sql: MIGRATION_052_SESSION_PARENT_CALL_ID },
 ];
 
 /** Последняя (ожидаемая) версия схемы. */
