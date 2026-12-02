@@ -38,6 +38,24 @@ export const NON_RETRYABLE_ERROR_TYPES = [
 
 export type RecoverableErrorType = (typeof RECOVERABLE_ERROR_TYPES)[number]
 
+/**
+ * Ошибки, которые **само ядро** не ретраит (`isLlmErrorRecoverable` = false), но
+ * где ручной повтор осмыслен: причина устраняется **человеком** (ключ, доступ к
+ * модели, баланс, выбор другой пары), и после правки настроек естественное
+ * действие — «Повторить», а не перенабор реплики.
+ *
+ * Зачем отдельный список: `NON_RETRYABLE_ERROR_TYPES` отвечает на вопрос «повтор
+ * без вмешательства поможет?» (нет), а UI-кнопка — на другой вопрос: «может ли
+ * человек сейчас исправить причину и повторить?» (да). Раньше оба вопроса решались
+ * одним списком, и при живом `auth_error` кнопки не было, а **после перезагрузки**
+ * она появлялась — durable-форма видит `reason: provider_error` и считает его
+ * resumable (репорт владельца: `mx6dpptf-4g-lcwlc39v`, ошибка 403).
+ */
+export const USER_FIXABLE_ERROR_TYPES = [
+  'auth', 'auth_error', 'quota_exceeded',
+  'provider_disabled', 'model_disabled', 'model_not_found', 'provider_not_found',
+] as const
+
 /** true, если по ошибке такого типа имеет смысл показывать кнопку повтора. */
 export function isRecoverableErrorType(errorType: string | null | undefined): boolean {
   if (!errorType) return false
@@ -46,9 +64,21 @@ export function isRecoverableErrorType(errorType: string | null | undefined): bo
 
 /**
  * Действие по финальной ошибке стрима (B6):
- * - 'retry' — recoverable-ошибка: показываем кнопку «Повторить»;
- * - 'info'  — повтор бессмысленен: только текст.
+ * - 'retry' — показываем кнопку «Повторить»;
+ * - 'info'  — только текст.
+ *
+ * `retry` — для восстановимых (транзиентных) ошибок **и** для тех, где повтор
+ * осмыслен после действий человека (`USER_FIXABLE_ERROR_TYPES`): ключ, доступ к
+ * модели, баланс. Это согласует живую форму плашки с durable-проекцией, которая
+ * уже показывает «Повторить» для `provider_error`.
  */
 export function resolveStreamErrorAction(errorType: string | null | undefined): 'retry' | 'info' {
-  return isRecoverableErrorType(errorType) ? 'retry' : 'info'
+  return canRetryAfterFix(errorType) ? 'retry' : 'info'
+}
+
+/** Показывать ли «Повторить»: транзиентная ошибка **или** устранимая человеком. */
+export function canRetryAfterFix(errorType: string | null | undefined): boolean {
+  if (!errorType) return false
+  if (isRecoverableErrorType(errorType)) return true
+  return (USER_FIXABLE_ERROR_TYPES as readonly string[]).includes(errorType)
 }

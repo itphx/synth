@@ -2,7 +2,7 @@ import { Icon, type IconName } from '../icon/Icon'
 import { cn } from '@/lib/utils'
 import { useI18n } from '@/lib/i18n'
 import { useChatStore } from '@/stores/chatStore'
-import { isRecoverableErrorType } from '@/lib/streamErrors'
+import { canRetryAfterFix } from '@/lib/streamErrors'
 import { stopReasonInfo, type StopSeverity } from '@/lib/stopReason'
 import { RecoveryRetryButton, useRecoveryRetry } from './recoveryRetry'
 
@@ -170,7 +170,7 @@ export function SubagentResumeBar({
   // причина и так видна служебным блоком в ленте. Исключение — исчерпанный
   // бюджет автовосстановления (ADR-149): ручной повтор доступен и здесь.
   if (info && !info.resumable && !recoveryExhausted) return null
-  const recoverable = info ? info.resumable : isRecoverableErrorType(lastError.errorType)
+  const recoverable = info ? info.resumable : canRetryAfterFix(lastError.errorType)
   /**
    * Единственное действие плашки — ручной повтор восстановления: причина хода
    * продолжения не даёт (`restart`/`orphaned`/лимиты), но бюджет

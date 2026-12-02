@@ -77,20 +77,32 @@ describe('StreamErrorPanel (B6: плашка финальной ошибки н�
     expect(btn).toBeUndefined()
   })
 
-  it('auth_error → локализованный текст про API-ключ, БЕЗ кнопки «Повторить»', async () => {
-    const container = await renderPanel('auth_error', 'invalid key', () => {})
+  /**
+   * Репорт владельца (`mx6dpptf-4g-lcwlc39v`, 403): при живом `auth_error`
+   * кнопки не было, а после перезагрузки страницы она появлялась (durable-форма
+   * видит `reason: provider_error` и считает его resumable). Причина устраняется
+   * человеком (ключ/пара), поэтому «Повторить» обязана быть сразу.
+   */
+  it('auth_error → локализованный текст про API-ключ + кнопка «Повторить»', async () => {
+    let retried = 0
+    const container = await renderPanel('auth_error', 'invalid key', () => { retried += 1 })
     expect(container.textContent).toContain('Ошибка аутентификации провайдера')
     expect(container.textContent).not.toContain('invalid key')
     const btn = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === 'Повторить',
     )
-    expect(btn).toBeUndefined()
+    expect(btn).toBeDefined()
+    btn!.click()
+    expect(retried).toBe(1)
   })
 
-  it('legacy auth → тот же текст про API-ключ', async () => {
+  it('legacy auth → тот же текст про API-ключ + «Повторить»', async () => {
     const container = await renderPanel('auth', 'invalid key', () => {})
     expect(container.textContent).toContain('Ошибка аутентификации провайдера')
-    expect(container.querySelectorAll('button')).toHaveLength(0)
+    const btn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Повторить',
+    )
+    expect(btn).toBeDefined()
   })
 
   it('remote_auth_expired → текст «сессия истекла» + кнопка входа, без «Повторить» и сырого текста', async () => {

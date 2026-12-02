@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import {
   RECOVERABLE_ERROR_TYPES,
+  USER_FIXABLE_ERROR_TYPES,
+  canRetryAfterFix,
   isRecoverableErrorType,
   resolveStreamErrorAction,
 } from './streamErrors'
@@ -59,11 +61,35 @@ describe('resolveStreamErrorAction (B6: действие по финальной
     expect(resolveStreamErrorAction('unknown')).toBe('retry')
   })
 
-  it('context_length/auth/auth_error/remote_auth_expired → info (только текст)', () => {
+  it('context_length/remote_auth_expired/no_user_query → info (повтор бессмыслен)', () => {
     expect(resolveStreamErrorAction('context_length')).toBe('info')
-    expect(resolveStreamErrorAction('auth')).toBe('info')
-    expect(resolveStreamErrorAction('auth_error')).toBe('info')
     expect(resolveStreamErrorAction('remote_auth_expired')).toBe('info')
+    expect(resolveStreamErrorAction('no_user_query')).toBe('info')
+  })
+
+  /**
+   * Репорт владельца (`mx6dpptf-4g-lcwlc39v`, 403): при **живом** `auth_error`
+   * кнопки «Повторить» не было, а после перезагрузки страницы она появлялась —
+   * durable-форма видит `reason: provider_error` и считает его resumable.
+   * Причины, которые человек устраняет сам (ключ, доступ к модели, баланс),
+   * обязаны давать «Повторить» в обеих формах плашки.
+   */
+  it('auth/auth_error/quota/provider_disabled/model_* → retry (человек правит настройки и повторяет)', () => {
+    // Список — из самого модуля: новое «устранимое человеком» ошибка без
+    // обновления этого теста не пройдёт незамеченной.
+    expect(USER_FIXABLE_ERROR_TYPES).toContain('auth_error')
+    for (const type of USER_FIXABLE_ERROR_TYPES) {
+      expect(resolveStreamErrorAction(type)).toBe('retry')
+      expect(canRetryAfterFix(type)).toBe(true)
+    }
+  })
+
+  it('canRetryAfterFix: транзиентные тоже true, неисправимые — false', () => {
+    expect(canRetryAfterFix('rate_limit')).toBe(true)
+    expect(canRetryAfterFix('unknown')).toBe(true)
+    expect(canRetryAfterFix('context_length')).toBe(false)
+    expect(canRetryAfterFix('no_user_query')).toBe(false)
+    expect(canRetryAfterFix(null)).toBe(false)
   })
 
   it('отсутствие типа → info', () => {
