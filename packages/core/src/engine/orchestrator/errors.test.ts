@@ -25,6 +25,7 @@ import { SessionManager } from '../../sessions/manager.js';
 import {
   ContextLengthExceededError,
   ProviderError,
+  RateLimitError,
   RemoteAuthExpiredError,
 } from '../../providers/exceptions.js';
 import { LLM_MAX_ATTEMPTS } from '../llm-error.js';
@@ -147,6 +148,31 @@ describe('handleLlmFailure', () => {
     });
     expect(recordUsage).not.toHaveBeenCalled();
     expect((await sessionManager.getSession(sessionId))!.messages).toHaveLength(1);
+  });
+
+  it('429 с Retry-After: результат несёт retryAfterMs (мс) для паузы повтора', async () => {
+    const sessionId = await sessionWithUserMessage('stream1');
+
+    // Провайдер положил в `RateLimitError.retryAfter` секунды (`providers/retry-after.ts`);
+    // `QueueProcessor` считает паузу по этому значению (`retryDelayMs`).
+    const result = await handleLlmFailure(
+      sessionId, 'stream1', new RateLimitError(undefined, 30), 1, context(), deps(),
+    );
+
+    expect(result.errorType).toBe('rate_limit');
+    expect(result.canRetry).toBe(true);
+    expect(result.retryAfterMs).toBe(30_000);
+  });
+
+  it('429 без заголовка: поля retryAfterMs в результате нет (пауза — по эскалации)', async () => {
+    const sessionId = await sessionWithUserMessage('stream1');
+
+    const result = await handleLlmFailure(
+      sessionId, 'stream1', new RateLimitError(), 1, context(), deps(),
+    );
+
+    expect(result.errorType).toBe('rate_limit');
+    expect(result).not.toHaveProperty('retryAfterMs');
   });
 
   it('попытки исчерпаны (attempt > LLM_MAX_ATTEMPTS): расход — aux llm-error, сообщения нет', async () => {

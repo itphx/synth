@@ -1424,6 +1424,12 @@ export interface ProcessMessageResult {
   error?: string;
   errorType?: string;
   canRetry?: boolean;
+  /**
+   * `Retry-After` провайдера, мс (`retryAfterMsFromError`). Аддитивное поле: по
+   * нему `QueueProcessor` считает паузу повтора (`retryDelayMs`) — иначе 429
+   * лечился бы жёсткой лестницей и повтор попадал бы в тот же лимит.
+   */
+  retryAfterMs?: number;
 }
 
 /**

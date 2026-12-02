@@ -744,6 +744,9 @@ export class OllamaProvider extends BaseProvider {
       throw new Error(`Ollama bad request: ${detail}`);
     }
     if (statusCode === 429) {
+      // `Retry-After` здесь сознательно не разбирается: маппинг идёт по статусу, а
+      // заголовок на этом уровне не передаётся — паузу даёт эскалация
+      // `retryDelayMs` для `rate_limit` (`engine/llm-error.ts`).
       throw new RateLimitError();
     }
     warning('OLLAMA', `HTTP ${statusCode}: ${detail}`);

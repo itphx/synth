@@ -15,7 +15,7 @@ import type { SessionManager } from '../../sessions/manager.js';
 import type { EventBus } from '../../events/bus.js';
 import { ContextLengthExceededError, RemoteAuthExpiredError } from '../../providers/exceptions.js';
 import { RemoteError } from '../../remote/types.js';
-import { classifyLlmErrorFor, isLlmErrorRecoverable, LLM_MAX_ATTEMPTS } from '../llm-error.js';
+import { classifyLlmErrorFor, isLlmErrorRecoverable, LLM_MAX_ATTEMPTS, retryAfterMsFromError } from '../llm-error.js';
 import { WorktreeDirectoryMissingError } from '../worktree/errors.js';
 import { t as sm, i18n as i18nMeta } from '../system-messages.js';
 import { warning } from '../../logger.js';
@@ -181,7 +181,7 @@ export async function handleLlmFailure(
   attempt: number | undefined,
   ctx: LlmFailureContext | undefined,
   deps: HandleLlmFailureDeps,
-): Promise<{ error?: string; errorType?: string; canRetry?: boolean }> {
+): Promise<{ error?: string; errorType?: string; canRetry?: boolean; retryAfterMs?: number }> {
   const rawError = error instanceof Error ? error.message : String(error);
   const formatted = formatLlmError(error);
   const humanError = formatted.text;
@@ -201,6 +201,10 @@ export async function handleLlmFailure(
         // remote_auth_expired (терминально, нужен повторный вход в гибрид).
         : classifyLlmErrorFor(error));
   const canRetry = worktreeMissing ? false : isLlmErrorRecoverable(error, rawError, errorType);
+  // `Retry-After` провайдера (429): значение уезжает в результат вместе с
+  // ошибкой — `QueueProcessor` считает по нему паузу (`retryDelayMs`) вместо
+  // жёсткой лестницы. Аддитивное поле — существующих потребителей не ломает.
+  const retryAfterMs = retryAfterMsFromError(error);
 
   // Расход неудавшегося вызова пишем один раз — когда повтора уже не будет
   // (unrecoverable / последняя попытка / прямой вызов без QueueProcessor).
@@ -322,5 +326,5 @@ export async function handleLlmFailure(
       : { outcome: 'error', reason: 'provider_error' });
   }
 
-  return { error: humanError, errorType, canRetry };
+  return { error: humanError, errorType, canRetry, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) };
 }

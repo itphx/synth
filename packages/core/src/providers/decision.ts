@@ -141,6 +141,8 @@ export class DecisionProvider extends BaseProvider {
 
   private _handleError(status: number, errorText: string): never {
     if (status === 429) {
+      // `Retry-After` не разбирается: `_handleError` видит только статус и тело.
+      // Паузу повтора даёт эскалация `retryDelayMs` для `rate_limit`.
       throw new RateLimitError();
     }
     if (status === 400 || status === 413) {

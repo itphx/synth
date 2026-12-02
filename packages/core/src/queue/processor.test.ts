@@ -158,8 +158,14 @@ describe('QueueProcessor — очистка состояния при ошибк
       stream_id: streamId,
       attempt: 1,
       max_retries: 3,
-      retry_in: 5000,
     });
+    // Пауза — из единой политики `retryDelayMs` с jitter ±25 %: он разводит
+    // одновременные ретраи нескольких сессий. Лестница для `timeout` — 5000 мс,
+    // поэтому проверяем границы (точное значение без jitter — в
+    // `engine/llm-error.test.ts`, там `jitter: false`).
+    const retryIn = retryEvent.data.retry_in as number;
+    expect(retryIn).toBeGreaterThanOrEqual(3_750);
+    expect(retryIn).toBeLessThanOrEqual(6_250);
 
     // «Повторить сейчас» — прерываем backoff, процессор ретраит немедленно
     processor.retryNow();
@@ -170,6 +176,36 @@ describe('QueueProcessor — очистка состояния при ошибк
     expect(s!.pendingMessages).toHaveLength(0);
     expect(s!.status.blocked).toBeUndefined();
     expect(events.some((e) => e.type === 'stream.error')).toBe(false);
+  });
+
+  it('429 с Retry-After: пауза берётся из retryAfterMs результата, а не из лестницы', async () => {
+    const { sessionId } = await enqueue();
+    const events = collectEvents(eventBus, sessionId);
+    let calls = 0;
+
+    const processor = new QueueProcessor(sessionId, sessionManager, eventBus, async () => {
+      calls += 1;
+      if (calls === 1) {
+        // Провайдер закрыл запрос 429 и попросил подождать: значение приоритетнее
+        // любой лестницы (и не джиттерится — оно точное).
+        return { error: 'Request rate limit exceeded', errorType: 'rate_limit', canRetry: true, retryAfterMs: 12_000 };
+      }
+      return {};
+    });
+
+    const startPromise = processor.start();
+    const retryEvent = await waitForEvent(events, 'stream.retry');
+
+    expect(retryEvent.data).toMatchObject({
+      attempt: 1,
+      max_retries: 3,
+      retry_in: 12_000,
+      error: 'Request rate limit exceeded',
+    });
+
+    processor.retryNow();
+    await startPromise;
+    expect(calls).toBe(2);
   });
 
   it('cancelRetry() снимает pending, разблокирует сессию и публикует финальный stream.error', async () => {

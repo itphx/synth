@@ -5,8 +5,12 @@ import {
   isLlmErrorRecoverable,
   LLM_MAX_ATTEMPTS,
   LLM_RETRY_DELAYS_MS,
+  LLM_RETRY_MAX_DELAY_MS,
+  RATE_LIMIT_RETRY_DELAYS_MS,
+  retryAfterMsFromError,
+  retryDelayMs,
 } from './llm-error.js';
-import { ContextLengthExceededError, RemoteAuthExpiredError } from '../providers/exceptions.js';
+import { ContextLengthExceededError, RateLimitError, RemoteAuthExpiredError } from '../providers/exceptions.js';
 import { RemoteError } from '../remote/types.js';
 import { t as sm } from './system-messages.js';
 
@@ -347,5 +351,120 @@ describe('Политика ретрая — единые константы', ()
 
   it('LLM_RETRY_DELAYS_MS = [5000, 15000, 30000]', () => {
     expect(LLM_RETRY_DELAYS_MS).toEqual([5000, 15000, 30000]);
+  });
+
+  it('эскалация rate_limit — 5 → 15 → 45 → 120 с, потолок 120 с', () => {
+    expect(RATE_LIMIT_RETRY_DELAYS_MS).toEqual([5000, 15000, 45000, 120000]);
+    expect(LLM_RETRY_MAX_DELAY_MS).toBe(120_000);
+  });
+});
+
+/**
+ * Политика пауз повтора (`retryDelayMs`): `Retry-After` провайдера приоритетнее
+ * лестницы, для 429 — нарастающая эскалация, остальное — базовая лестница;
+ * jitter ±25 % разводит одновременные ретраи.
+ */
+describe('retryDelayMs — одна политика пауз', () => {
+  it('Retry-After приоритетнее лестницы и не джиттерится', () => {
+    // Значение провайдера — точное: даже крайние значения `random` его не двигают.
+    const base = { attempt: 1, errorType: 'rate_limit', retryAfterMs: 30_000 };
+    expect(retryDelayMs({ ...base, random: () => 0 })).toBe(30_000);
+    expect(retryDelayMs({ ...base, random: () => 0.5 })).toBe(30_000);
+    expect(retryDelayMs({ ...base, random: () => 0.999 })).toBe(30_000);
+    expect(retryDelayMs({ ...base, jitter: false })).toBe(30_000);
+    // Приоритет — над базовой лестницей и над эскалацией rate_limit.
+    expect(retryDelayMs({ attempt: 3, retryAfterMs: 42_000, jitter: false })).toBe(42_000);
+    expect(retryDelayMs({ attempt: 3, baseDelaysMs: [100, 200], retryAfterMs: 42_000, jitter: false })).toBe(42_000);
+  });
+
+  it('Retry-After обрезается потолком паузы', () => {
+    expect(retryDelayMs({ attempt: 1, retryAfterMs: 10 * 60_000 })).toBe(LLM_RETRY_MAX_DELAY_MS);
+    expect(retryDelayMs({ attempt: 1, retryAfterMs: 10 * 60_000, maxDelayMs: 20_000 })).toBe(20_000);
+  });
+
+  it('мусорный/нулевой Retry-After не используется — работает лестница', () => {
+    expect(retryDelayMs({ attempt: 1, errorType: 'rate_limit', retryAfterMs: 0, jitter: false })).toBe(5_000);
+    expect(retryDelayMs({ attempt: 1, retryAfterMs: -5, jitter: false })).toBe(5_000);
+    expect(retryDelayMs({ attempt: 1, retryAfterMs: Number.NaN, jitter: false })).toBe(5_000);
+  });
+
+  it('rate_limit: эскалация 5 → 15 → 45 → 120 с, последняя пауза повторяется', () => {
+    const ladder = [1, 2, 3, 4, 5, 10].map((attempt) => retryDelayMs({ attempt, errorType: 'rate_limit', jitter: false }));
+    expect(ladder).toEqual([5_000, 15_000, 45_000, 120_000, 120_000, 120_000]);
+  });
+
+  it('rate_limit игнорирует базовую лестницу (429 не лечится жёсткими паузами)', () => {
+    expect(retryDelayMs({ attempt: 1, errorType: 'rate_limit', baseDelaysMs: [10, 20], jitter: false })).toBe(5_000);
+  });
+
+  it('прочие типы — базовая лестница LLM_RETRY_DELAYS_MS, последняя пауза повторяется', () => {
+    const delays = [1, 2, 3, 4].map((attempt) => retryDelayMs({ attempt, errorType: 'timeout', jitter: false }));
+    expect(delays).toEqual([5_000, 15_000, 30_000, 30_000]);
+    // Без errorType — поведение то же (type неизвестен).
+    expect(retryDelayMs({ attempt: 2, jitter: false })).toBe(15_000);
+  });
+
+  it('baseDelaysMs — override из настроек саб-агента (обратная совместимость)', () => {
+    expect(retryDelayMs({ attempt: 1, errorType: 'network_error', baseDelaysMs: [10, 20], jitter: false })).toBe(10);
+    expect(retryDelayMs({ attempt: 5, errorType: 'network_error', baseDelaysMs: [10, 20], jitter: false })).toBe(20);
+  });
+
+  it('cap действует на лестницу', () => {
+    expect(retryDelayMs({ attempt: 3, errorType: 'rate_limit', maxDelayMs: 20_000, jitter: false })).toBe(20_000);
+  });
+
+  it('attempt больше длины лестницы — последняя пауза', () => {
+    expect(retryDelayMs({ attempt: 99, errorType: 'timeout', jitter: false })).toBe(30_000);
+    expect(retryDelayMs({ attempt: 99, errorType: 'rate_limit', jitter: false })).toBe(120_000);
+  });
+
+  it('attempt 0/дробный/NaN сводится к первой попытке', () => {
+    expect(retryDelayMs({ attempt: 0, jitter: false })).toBe(5_000);
+    expect(retryDelayMs({ attempt: -3, jitter: false })).toBe(5_000);
+    expect(retryDelayMs({ attempt: 1.7, jitter: false })).toBe(5_000);
+    expect(retryDelayMs({ attempt: Number.NaN, jitter: false })).toBe(5_000);
+  });
+
+  it('jitter ±25 %: крайние значения random дают точные границы', () => {
+    // 5000 * (1 + (0 - 0.5)/2) = 3750; 5000 * (1 + 0.5/2) = 6250
+    expect(retryDelayMs({ attempt: 1, errorType: 'timeout', random: () => 0 })).toBe(3_750);
+    expect(retryDelayMs({ attempt: 1, errorType: 'timeout', random: () => 1 })).toBe(6_250);
+    expect(retryDelayMs({ attempt: 1, errorType: 'timeout', random: () => 0.5 })).toBe(5_000);
+    expect(retryDelayMs({ attempt: 3, errorType: 'rate_limit', random: () => 0 })).toBe(33_750);
+    expect(retryDelayMs({ attempt: 3, errorType: 'rate_limit', random: () => 1 })).toBe(56_250);
+  });
+
+  it('jitter по умолчанию включён: значение в границах ±25 %', () => {
+    for (let i = 0; i < 50; i++) {
+      const delay = retryDelayMs({ attempt: 1 });
+      expect(delay).toBeGreaterThanOrEqual(3_750);
+      expect(delay).toBeLessThanOrEqual(6_250);
+    }
+  });
+
+  it('jitter не выходит за cap', () => {
+    // 120 000 * 1.25 = 150 000 — обрезается потолком.
+    expect(retryDelayMs({ attempt: 4, errorType: 'rate_limit', random: () => 1 })).toBe(LLM_RETRY_MAX_DELAY_MS);
+    expect(retryDelayMs({ attempt: 1, maxDelayMs: 5_000, random: () => 1 })).toBe(5_000);
+  });
+});
+
+describe('retryAfterMsFromError — значение провайдера из ошибки', () => {
+  it('RateLimitError(…, 30) → 30 000 мс (поле хранит секунды)', () => {
+    expect(retryAfterMsFromError(new RateLimitError(undefined, 30))).toBe(30_000);
+    expect(retryAfterMsFromError(new RateLimitError(undefined, 1.5))).toBe(1_500);
+  });
+
+  it('обычная ошибка и мусор → undefined (без исключений)', () => {
+    expect(retryAfterMsFromError(new Error('429 Too Many Requests'))).toBeUndefined();
+    expect(retryAfterMsFromError(new RateLimitError())).toBeUndefined();
+    expect(retryAfterMsFromError(undefined)).toBeUndefined();
+    expect(retryAfterMsFromError(null)).toBeUndefined();
+    expect(retryAfterMsFromError('429')).toBeUndefined();
+    expect(retryAfterMsFromError(42)).toBeUndefined();
+    expect(retryAfterMsFromError({ retryAfter: '30' })).toBeUndefined();
+    expect(retryAfterMsFromError({ retryAfter: 0 })).toBeUndefined();
+    expect(retryAfterMsFromError({ retryAfter: -1 })).toBeUndefined();
+    expect(retryAfterMsFromError({ retryAfter: Number.POSITIVE_INFINITY })).toBeUndefined();
   });
 });

@@ -4,7 +4,7 @@ import type { SessionManager } from '../sessions/manager.js';
 import { t as sm, i18n as i18nMeta } from '../engine/system-messages.js';
 import type { EventBus } from '../events/bus.js';
 import type { ContextOptimizer } from '../engine/context/optimizer.js';
-import { isLlmErrorRecoverable, LLM_MAX_ATTEMPTS, LLM_RETRY_DELAYS_MS } from '../engine/llm-error.js';
+import { isLlmErrorRecoverable, LLM_MAX_ATTEMPTS, retryDelayMs } from '../engine/llm-error.js';
 // ADR-118 §5 (addendum «живость хода»): heartbeat молчащего хода.
 import { startTurnHeartbeat, TURN_HEARTBEAT_INTERVAL_MS } from '../engine/turn-heartbeat.js';
 import type { AnalyticsRecorder } from '../analytics/recorder.js';
@@ -191,7 +191,7 @@ export type ProcessMessageFn = (
   publishChunk: (event: string, data: Record<string, unknown>) => void,
   /** Номер попытки (1-based) — для решения о терминальности сбоя (ADR-070 §2.6). */
   attempt?: number,
-) => Promise<{ error?: string; errorType?: string; canRetry?: boolean }>;
+) => Promise<{ error?: string; errorType?: string; canRetry?: boolean; retryAfterMs?: number }>;
 
 /**
  * QueueProcessor — фоновый обработчик очереди сообщений для одной сессии.
@@ -858,7 +858,10 @@ export class QueueProcessor {
             // Recoverable — повторить через backoff. Перед паузой публикуем
             // stream.retry, чтобы UI показал «Повторная попытка N/MAX через X сек»
             // вместо вечной крутилки (раньше ретраи были полностью скрыты).
-            const delay = this._calcBackoff(retryCount);
+            // Пауза — из единой политики (`retryDelayMs`): `Retry-After` провайдера
+            // приоритетнее лестницы, `rate_limit` — нарастающая эскалация (429
+            // не лечится жёсткими паузами), остальное — базовая лестница + jitter.
+            const delay = this._calcBackoff(retryCount, result.errorType, result.retryAfterMs);
             // Персистентное состояние ретрая: после reload/restart клиент видит
             // «повтор», а не «пусто» (значение переживает перезагрузку; метаданные).
             await this.sessionManager.mutateMeta(this.sessionId, (s) => {
@@ -1062,11 +1065,13 @@ export class QueueProcessor {
     return isLlmErrorRecoverable(undefined, errorStr, errorType);
   }
 
-  private _calcBackoff(attempt: number): number {
-    // Политика задержек — из общего списка LLM_RETRY_DELAYS_MS (первые 3).
-    // Для 4-й попытки и позже сохраняем прежнее поведение (60с).
-    const delays = [...LLM_RETRY_DELAYS_MS, 60000];
-    return delays[Math.min(attempt - 1, delays.length - 1)]!;
+  private _calcBackoff(attempt: number, errorType?: string, retryAfterMs?: number): number {
+    // Одна политика пауз на весь проект (см. `retryDelayMs`): прежняя жёсткая
+    // лестница `[5s, 15s, 30s]` для 429 гарантированно попадала в тот же лимит.
+    // Попытки за `LLM_MAX_ATTEMPTS` сюда не доходят (ветка терминальна выше),
+    // поэтому бывший «хвост» 60 с больше не нужен — последняя пауза лестницы
+    // повторяется.
+    return retryDelayMs({ attempt, errorType, retryAfterMs });
   }
 
   private _appendToRingBuffer(streamId: string, data: Record<string, unknown>): void {

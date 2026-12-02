@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { OpenAIProvider } from './openai.js';
+import { RateLimitError } from './exceptions.js';
 import type { LLMMessage, SystemPromptPayload } from './base.js';
 import type { LLMChunk } from '@itphx/synth-shared';
 import type { ModelCompatibility } from '@itphx/synth-shared';
@@ -1771,5 +1772,52 @@ describe('OpenAIProvider — устойчивость стрима tool_calls', 
     expect(calls[0]).not.toHaveProperty('index');
     expect(calls[0]!.id).toBe('call_a');
     expect(calls[0]!.function).toEqual({ name: 'read_file', arguments: '{}' });
+  });
+});
+
+/**
+ * 429 с `Retry-After`: значение провайдера доезжает до `RateLimitError.retryAfter`
+ * (в секундах) — по нему `retryDelayMs` считает паузу повтора вместо жёсткой
+ * лестницы `[5s, 15s, 30s]`, которая попадала в тот же лимит.
+ */
+describe('OpenAIProvider — Retry-After на 429', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function rateLimited(headersInit: Record<string, string>): void {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('too many requests', {
+      status: 429,
+      headers: { 'Content-Type': 'text/plain', ...headersInit },
+    })));
+  }
+
+  it('Retry-After: 30 → RateLimitError.retryAfter === 30 (секунды)', async () => {
+    rateLimited({ 'Retry-After': '30' });
+    const provider = new OpenAIProvider(plainParams);
+
+    await expect(provider.chat([makeMessage()])).rejects.toMatchObject({
+      name: 'RateLimitError',
+      retryAfter: 30,
+    });
+  });
+
+  it('без заголовка → retryAfter undefined (паузу даёт эскалация rate_limit)', async () => {
+    rateLimited({});
+    const provider = new OpenAIProvider(plainParams);
+
+    const err = await provider.chat([makeMessage()]).then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(RateLimitError);
+    expect((err as RateLimitError).retryAfter).toBeUndefined();
+  });
+
+  it('Retry-After приходит и в стриминговом пути', async () => {
+    rateLimited({ 'Retry-After': '12' });
+    const provider = new OpenAIProvider(plainParams);
+
+    const err = await provider.chat([makeMessage()], undefined, undefined, true)
+      .then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(RateLimitError);
+    expect((err as RateLimitError).retryAfter).toBe(12);
   });
 });

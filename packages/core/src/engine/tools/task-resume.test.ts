@@ -112,7 +112,12 @@ describe('taskTool retry — recoverable/unrecoverable/abort (B1)', () => {
     expect(retryEvent).toBeDefined();
     expect(retryEvent!.data.attempt).toBe(1);
     expect(retryEvent!.data.max_retries).toBe(3);
-    expect(retryEvent!.data.retry_in).toBe(10);
+    // Базовая лестница саб-агента — 10 мс, но пауза считается общим хелпером с
+    // jitter ±25 % (разводит одновременные ретраи): проверяем границы, а не
+    // точное значение (оно — в `engine/llm-error.test.ts` с `jitter: false`).
+    const retryIn = retryEvent!.data.retry_in as number;
+    expect(retryIn).toBeGreaterThanOrEqual(7);
+    expect(retryIn).toBeLessThanOrEqual(13);
     expect(retryEvent!.data.error_type).toBe('network_error');
     expect(retryEvent!.data.child_session_id).toBe(result.metadata!.child_session_id);
 

@@ -180,7 +180,12 @@ export interface TaskExtra {
   protectedPaths?: ProtectedPathsPolicy;
   /** Тумблер полного отключения защищённых путей (default true). */
   protectedPathsEnabled?: boolean;
-  /** Override retry-параметров саб-агента (по умолчанию 3 попытки, backoff 5/15/30с). */
+  /**
+   * Override retry-параметров саб-агента (по умолчанию 3 попытки, базовая лестница
+   * 5/15/30 с). Паузу считает общий хелпер `retryDelayMs`: `Retry-After`
+   * провайдера приоритетнее лестницы, для `rate_limit` — эскалация 5→15→45→120 с
+   * (`delaysMs` в этом случае базой не работает).
+   */
   retry?: SubagentRetryConfig;
   /** ADR-070: цены моделей для live-стоимости саб-агента (как в оркестраторе). */
   modelPriceLoader?: (model: string) => UsagePricing | null;
@@ -298,6 +303,9 @@ export type ContextMode = 'none' | 'inherit' | 'summary' | 'last_n';
 export interface SubagentRetryConfig {
   /** Максимум попыток (включая первую). */
   maxRetries: number;
-  /** Задержки между попытками, мс (index = попытка - 1). */
+  /**
+   * Базовая лестница задержек, мс (index = попытка - 1). Действует вне `rate_limit`:
+   * для 429 приоритет имеют `Retry-After` провайдера и эскалация `retryDelayMs`.
+   */
   delaysMs: number[];
 }

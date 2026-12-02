@@ -14,7 +14,7 @@ import { EventBus } from '../../../events/bus.js';
 import { buildDenyResult, executeToolDef } from '../tool-execution.js';
 import { errorText } from '../error-text.js';
 import { runToolBatch, type ToolBatchOutcome } from '../tool-batch.js';
-import { classifyLlmErrorFor, isLlmErrorRecoverable, LLM_MAX_ATTEMPTS, LLM_RETRY_DELAYS_MS, MAX_DOOM_LOOP_COUNT } from '../../llm-error.js';
+import { classifyLlmErrorFor, isLlmErrorRecoverable, LLM_MAX_ATTEMPTS, LLM_RETRY_DELAYS_MS, MAX_DOOM_LOOP_COUNT, retryAfterMsFromError, retryDelayMs } from '../../llm-error.js';
 import { computeUsageCost } from '../../../providers/usage.js';
 import type { UsageCost } from '../../../providers/usage.js';
 import { applySubagentRoleDenies } from '../../permission/derive.js';
@@ -1951,7 +1951,16 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             llmFailure = { error: err, errorType, attempts: attempt };
             break;
           }
-          const delay = retryDelaysMs[Math.min(attempt - 1, retryDelaysMs.length - 1)] ?? 0;
+          // Пауза — из единой политики (`retryDelayMs`): `Retry-After` провайдера
+          // приоритетнее лестницы, для `rate_limit` — нарастающая эскалация
+          // (5→15→45→120 с), иначе — базовая лестница (`retryDelaysMs` из настроек
+          // саб-агента, обратная совместимость) с jitter ±25 %.
+          const delay = retryDelayMs({
+            attempt,
+            errorType,
+            retryAfterMs: retryAfterMsFromError(err),
+            baseDelaysMs: retryDelaysMs,
+          });
           publish?.('subagent.retry', {
             stream_id: extra.streamId,
             session_id: extra.sessionId,

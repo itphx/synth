@@ -151,6 +151,93 @@ export const LLM_MAX_ATTEMPTS = 3;
 /** Backoff между попытками, мс (index = попытка - 1). */
 export const LLM_RETRY_DELAYS_MS = [5000, 15000, 30000];
 
+/** Потолок одной паузы между попытками LLM-вызова. */
+export const LLM_RETRY_MAX_DELAY_MS = 120_000;
+/** Эскалация для rate_limit: 5 → 15 → 45 → 120 (с) — 429 требует нарастающих пауз. */
+export const RATE_LIMIT_RETRY_DELAYS_MS = [5_000, 15_000, 45_000, 120_000];
+
+export interface RetryDelayOptions {
+  /** Номер упавшей попытки (1-based). */
+  attempt: number;
+  /** Классификация ошибки (`classifyLlmError`/`classifyLlmErrorFor`). */
+  errorType?: string;
+  /** Значение из заголовка `Retry-After` провайдера, мс — приоритетнее лестницы. */
+  retryAfterMs?: number;
+  /** Базовая лестница (override из настроек саб-агента), по умолчанию `LLM_RETRY_DELAYS_MS`. */
+  baseDelaysMs?: number[];
+  maxDelayMs?: number;
+  /** jitter ±25 % (по умолчанию включён; тесты передают `false`). */
+  jitter?: boolean;
+  random?: () => number;
+}
+
+/**
+ * Пауза перед повторной попыткой LLM-вызова — **единая политика** для
+ * QueueProcessor основной сессии и retry-цикла саб-агента (`task/run-cycle.ts`).
+ *
+ * Приоритет (жалоба из эксплуатации: free-tier провайдер отдаёт 429, а жёсткая
+ * лестница `[5s, 15s, 30s]` возвращала повтор в тот же лимит, и саб-агенты
+ * падали за 3 попытки):
+ *   1. `retryAfterMs` (заголовок `Retry-After`) — пауза ровно как просит
+ *      провайдер, обрезанная потолком. Jitter **не** применяется: значение
+ *      провайдера точное, «размазывать» его нельзя;
+ *   2. `errorType === 'rate_limit'` — нарастающая эскалация
+ *      `RATE_LIMIT_RETRY_DELAYS_MS` (последняя пауза повторяется);
+ *   3. иначе — `baseDelaysMs` (по умолчанию `LLM_RETRY_DELAYS_MS`), последняя
+ *      пауза повторяется.
+ *
+ * Jitter ±25 % (`delay * (1 + (random() - 0.5) / 2)`) разводит одновременные
+ * ретраи нескольких сессий/саб-агентов: без него они бьют в лимит синхронно.
+ * Результат ограничен `[0, maxDelayMs]` и округлён до целых миллисекунд.
+ */
+export function retryDelayMs(opts: RetryDelayOptions): number {
+  const cap = typeof opts.maxDelayMs === 'number' && Number.isFinite(opts.maxDelayMs)
+    ? Math.max(0, opts.maxDelayMs)
+    : LLM_RETRY_MAX_DELAY_MS;
+
+  // 1. Провайдер назвал момент снятия лимита — он точнее любой лестницы.
+  const retryAfterMs = opts.retryAfterMs;
+  if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+    return Math.round(Math.min(retryAfterMs, cap));
+  }
+
+  // 2/3. Лестница пауз: для 429 — эскалация, для остальных — базовая.
+  const ladder = opts.errorType === 'rate_limit'
+    ? RATE_LIMIT_RETRY_DELAYS_MS
+    : (opts.baseDelaysMs && opts.baseDelaysMs.length > 0 ? opts.baseDelaysMs : LLM_RETRY_DELAYS_MS);
+  // `attempt` 1-based; попытки за длиной лестницы получают её последнюю паузу.
+  const index = Math.max(0, Math.min(normalizeAttempt(opts.attempt) - 1, ladder.length - 1));
+  const base = Math.min(Math.max(ladder[index] ?? 0, 0), cap);
+
+  if (opts.jitter === false) return Math.round(base);
+  const random = opts.random ?? Math.random;
+  const jittered = base * (1 + (random() - 0.5) / 2);
+  return Math.round(Math.min(Math.max(jittered, 0), cap));
+}
+
+/** Номер попытки: мусор/дробное/отрицательное значение сводим к 1-based границам. */
+function normalizeAttempt(attempt: number): number {
+  if (!Number.isFinite(attempt)) return 1;
+  return Math.max(1, Math.trunc(attempt));
+}
+
+/**
+ * `Retry-After` из объекта ошибки (секунды → мс): `RateLimitError` (провайдер
+ * кладёт туда значение из заголовка, см. `providers/retry-after.ts`) либо любой
+ * объект с числовым `retryAfter`. Безопасно для `unknown`: мусор и отсутствие
+ * поля дают `undefined`, исключений не бросает.
+ */
+export function retryAfterMsFromError(err: unknown): number | undefined {
+  if (typeof err !== 'object' || err === null) return undefined;
+  try {
+    const seconds = (err as { retryAfter?: unknown }).retryAfter;
+    if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return undefined;
+    return Math.round(seconds * 1000);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Порог одинаковых tool-вызовов подряд (doom loop) — единый для оркестратора
  * (`_processMessage`) и саб-агента (`task.ts`): на N-м повторе повторный вызов

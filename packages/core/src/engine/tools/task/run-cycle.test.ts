@@ -21,7 +21,7 @@ import { z } from 'zod';
 import { MessageRole, generateId, nowISO, makeTextPart, MAX_STEER_INJECTIONS_PER_TURN } from '@itphx/synth-shared';
 import type { ToolContext, ToolDefinition, ToolResult, ToolForLLM, TokenUsage, Message, Session, SessionMeta, LlmFinishReason } from '@itphx/synth-shared';
 import type { BaseProvider, CancellationToken, ChatOptions, LLMMessage, SystemPromptInput } from '../../../providers/base.js';
-import { RemoteAuthExpiredError } from '../../../providers/exceptions.js';
+import { RateLimitError, RemoteAuthExpiredError } from '../../../providers/exceptions.js';
 import { RemoteError } from '../../../remote/types.js';
 import type { AgentRegistry } from '../../agents/registry.js';
 import type { ContextOptimizer } from '../../context/optimizer.js';
@@ -4684,6 +4684,58 @@ describe('run-cycle — durable-запись причины остановки (
 
     expect(result.isError).toBe(true);
     expect(result.content).toContain('<status>error</status>');
+  });
+});
+
+/**
+ * Пауза повтора саб-агента: единая политика `retryDelayMs`.
+ *
+ * Живой инцидент: free-tier провайдер отдаёт 429 и `Retry-After`, а цикл спал
+ * по жёсткой лестнице `[5s, 15s, 30s]` — повтор попадал в тот же лимит, и
+ * саб-агент падал за 3 попытки. Теперь значение провайдера приоритетнее
+ * лестницы (в т.ч. `delaysMs` из настроек саб-агента) и не джиттерится.
+ */
+describe('run-cycle — пауза повтора: Retry-After провайдера (rate_limit)', () => {
+  it('429 с Retry-After: пауза из значения провайдера, а не из delaysMs', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const child = await sessionManager.createSession({ title: 'C', parentId: parent.id, sessionOrigin: 'subagent' });
+    let call = 0;
+    const chatAsync = vi.fn(() => {
+      call += 1;
+      const current = call;
+      return (async function* () {
+        // `retryAfter` хранит секунды: 0.05 с → 50 мс. Значение намеренно
+        // маленькое — оно проверяет приоритет заголовка, а не длительность сна
+        // (полноценные 30 с проверяются в `llm-error.test.ts` на хелпере).
+        if (current === 1) throw new RateLimitError(undefined, 0.05);
+        yield { isFinal: true, content: 'ответ после повтора', model: 'test-model' };
+      })();
+    });
+    const provider = { model: 'test-model', name: 'test-provider', chatAsync } as unknown as BaseProvider;
+    const parentEvents: Array<{ type: string; data: Record<string, unknown> }> = [];
+
+    const result = await runSubagent(makeConfig({
+      extra: makeExtra({
+        provider,
+        sessionManager,
+        sessionId: parent.id,
+        publish: (type: string, data: Record<string, unknown>) => parentEvents.push({ type, data }),
+      }),
+      childSessionId: child.id,
+      parentSessionId: parent.id,
+      // Базовая лестница — нули: любой непустой `retry_in` пришёл из `Retry-After`.
+      retry: { maxRetries: 3, delaysMs: [0, 0, 0] },
+    }));
+
+    expect(result.isError).toBeFalsy();
+    expect(result.content).toContain('ответ после повтора');
+    expect(chatAsync).toHaveBeenCalledTimes(2);
+
+    const retryEvent = parentEvents.find((e) => e.type === 'subagent.retry');
+    expect(retryEvent).toBeDefined();
+    expect(retryEvent!.data.error_type).toBe('rate_limit');
+    // Контракт события не менялся: `retry_in` — уже посчитанная пауза (мс).
+    expect(retryEvent!.data.retry_in).toBe(50);
   });
 });
 

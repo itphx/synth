@@ -21,6 +21,7 @@ import { info, warning } from '../logger.js';
 import type { DebugCollector } from '../debug.js';
 import { ProviderError, ContextLengthExceededError, RateLimitError } from './exceptions.js';
 import { sanitizeProviderErrorBody } from './error-body.js';
+import { parseRetryAfterMs } from './retry-after.js';
 // ADR-099: запросы провайдера — через единый транспорт доверия TLS/CA.
 import { egressFetch } from '../security/tls.js';
 
@@ -350,7 +351,8 @@ export class AnthropicProvider extends BaseProvider {
 
       if (!resp.ok) {
         const errorText = await resp.text();
-        this._handleErrors(resp.status, errorText);
+        // `Retry-After` (429) — пауза повтора по значению провайдера.
+        this._handleErrors(resp.status, errorText, parseRetryAfterMs(resp.headers));
         // Тело ошибки — наружу только очищенным: шлюзы отвечают HTML-страницей,
         // и она попадала бы как есть в историю, `last_error` и плашку UI.
         const detail = sanitizeProviderErrorBody(errorText);
@@ -473,7 +475,8 @@ export class AnthropicProvider extends BaseProvider {
 
       if (!resp.ok) {
         const errorText = await resp.text();
-        this._handleErrors(resp.status, errorText);
+        // `Retry-After` (429) — пауза повтора по значению провайдера.
+        this._handleErrors(resp.status, errorText, parseRetryAfterMs(resp.headers));
         // Тело ошибки — наружу только очищенным: шлюзы отвечают HTML-страницей,
         // и она попадала бы как есть в историю, `last_error` и плашку UI.
         const detail = sanitizeProviderErrorBody(errorText);
@@ -1206,7 +1209,7 @@ export class AnthropicProvider extends BaseProvider {
     };
   }
 
-  private _handleErrors(statusCode: number, errorText: string): void {
+  private _handleErrors(statusCode: number, errorText: string, retryAfterMs?: number): void {
     // Наружу (в историю/UI/конверт остановки) тело уходит только очищенным:
     // разметка HTML-страницы шлюза в контексте модели бесполезна, а `<` из неё
     // мог разорвать XML-конверт `execution_stopped`. Разбор статусов ниже
@@ -1226,7 +1229,10 @@ export class AnthropicProvider extends BaseProvider {
       throw new Error(`Bad request: ${detail}`);
     }
     if (statusCode === 429) {
-      throw new RateLimitError();
+      // Поле хранит **секунды** (контракт `RateLimitError`); из заголовка оно
+      // приходит уже в мс (`parseRetryAfterMs`). Нет заголовка — `undefined`,
+      // паузу даст эскалация `retryDelayMs` для `rate_limit`.
+      throw new RateLimitError(undefined, retryAfterMs ? retryAfterMs / 1000 : undefined);
     }
     warning('ANTHROPIC', `HTTP ${statusCode}: ${detail}`);
   }
