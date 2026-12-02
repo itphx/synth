@@ -1,8 +1,7 @@
 import { Icon, type IconName } from '../icon/Icon'
 import { cn } from '@/lib/utils'
 import { useI18n } from '@/lib/i18n'
-import { useRetryCountdown } from './RetryStatus'
-import { useChatStore, type SubagentRetryState } from '@/stores/chatStore'
+import { useChatStore } from '@/stores/chatStore'
 import { isRecoverableErrorType } from '@/lib/streamErrors'
 import { stopReasonInfo, type StopSeverity } from '@/lib/stopReason'
 import { RecoveryRetryButton, useRecoveryRetry } from './recoveryRetry'
@@ -27,7 +26,12 @@ interface SubagentResumeBarProps {
   sessionId: string
   lastError: SubagentSessionError | null
   onResume: () => void
-  onStop: () => void
+  /**
+   * Оставлено для совместимости с точкой монтирования (`ChatTab` передаёт
+   * abort-обработчик): пока идёт возобновление, плашки нет, поэтому кнопка
+   * «Стоп» здесь больше не рисуется (остановка — обычный «Стоп» сессии).
+   */
+  onStop?: () => void
   /**
    * ADR-149: автовосстановление **запрещено бюджетом**
    * (`status.recovery_exhausted` DTO сессии). При `true` в плашке появляется
@@ -80,8 +84,12 @@ const TONES: Record<StopSeverity, { box: string; text: string; icon: IconName; b
  * возвращать отступы внутрь блока.
  *
  * Приоритеты отображения:
- *  1. Возобновление идёт (`subagent.resume.started`) → «Возобновление…» + «Стоп».
- *  2. Активный retry внутри resume (`subagent.retry`) → «Повторная попытка N/M через Xс».
+ *  1. Возобновление идёт (`subagent.resume.started`) → плашки **нет**: ход
+ *     ребёнка в это время обычный живой прогон (шаги, индикатор работы),
+ *     отдельный статус только путал (решение владельца: «если работа
+ *     возобновилась — никаких дополнительных статусов/плашек»).
+ *  2. Активный retry внутри resume (`subagent.retry`) → тоже без плашки (это
+ *     часть живого прогона, а не состояние после сбоя).
  *  3. Последнее сообщение — durable-запись остановки (ADR-150,
  *     `metadata.type='execution_stopped'`) → плашка **только с действием**:
  *     причина уже показана служебным блоком в ленте, дублировать её текст
@@ -104,44 +112,19 @@ export function SubagentResumeBar({
   sessionId,
   lastError,
   onResume,
-  onStop,
   recoveryExhausted = false,
   onRecoveryStarted,
 }: SubagentResumeBarProps) {
   const { t } = useI18n()
+  // Идёт возобновление — плашки нет вовсе (решение владельца: возобновлённый
+  // прогон — обычный живой ход, отдельный статус только путал). Важно именно
+  // `null`, а не «провалиться ниже»: иначе у прежней ошибки нарисовалась бы
+  // кнопка «Продолжить» для прогона, который уже идёт (ответ — 409 LOCKED).
   const resuming = useChatStore((s) => s.subagentResumingBySession[sessionId] || null)
-  const retry: SubagentRetryState | null = useChatStore((s) => s.subagentRetryBySession[sessionId] || null)
-  const secondsLeft = useRetryCountdown(retry?.retryInMs ?? 5000)
   // Хук вызывается безусловно (правила хуков): запрос уходит только по клику.
   const recovery = useRecoveryRetry(sessionId, onRecoveryStarted)
 
-  if (resuming) {
-    return (
-      <div className="shrink-0 mx-auto w-4/5 rounded-lg border border-purple-500/20 bg-purple-500/5">
-        <div className="flex items-center gap-2 px-3 py-1.5">
-          <Icon name="refresh" className="size-3.5 text-purple-500 shrink-0 animate-spin" />
-          <span className="text-xs text-purple-600 dark:text-purple-400 flex-1">
-            {t('chat.subagent.resuming')}
-            {retry && (
-              <span className="block text-[0.625rem] text-muted-foreground">
-                {t('chat.retry.inProgress', {
-                  current: String(retry.attempt),
-                  max: String(retry.maxRetries),
-                  sec: String(secondsLeft),
-                })}
-              </span>
-            )}
-          </span>
-          <button
-            onClick={onStop}
-            className="shrink-0 rounded px-2 py-0.5 text-[0.6875rem] text-muted-foreground hover:text-foreground hover:bg-interactive-hover transition-colors"
-          >
-            {t('chat.subagent.stop')}
-          </button>
-        </div>
-      </div>
-    )
-  }
+  if (resuming) return null
 
   // Нет причины, но бюджет исчерпан — плашка-действие: без неё человек не
   // узнает, что автовосстановление отказано, и не сможет продолжить работу.

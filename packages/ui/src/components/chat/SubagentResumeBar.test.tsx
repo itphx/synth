@@ -121,23 +121,20 @@ describe('SubagentResumeBar (B8: плашка в дочерней сессии �
     expect(container.textContent).toBe('')
   })
 
-  it('resume.started в дочерней сессии → «Возобновление…» + «Остановить» (abort по sessionId)', async () => {
+  it('resume.started → плашки НЕТ (возобновлённый прогон — обычный живой ход)', async () => {
     useChatStore.setState({
       subagentResumingBySession: {
         child: { childSessionId: 'child', parentSessionId: 'parent', streamId: 'st-r' },
       },
     })
-    let stopped = false
     const container = await renderBar('child', {
       attempts: 3, maxRetries: 3, errorType: 'server_error',
-    }, { onResume: () => {}, onStop: () => { stopped = true } })
-    expect(container.textContent).toContain('Возобновление…')
-    const stop = findBtn(container, 'Остановить')
-    expect(stop).toBeDefined()
-    await act(async () => {
-      stop!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    })
-    expect(stopped).toBe(true)
+    }, { onResume: () => {}, onStop: () => {} })
+    // Решение владельца: «если работа возобновилась — никаких дополнительных
+    // статусов/плашек»; отдельный статус «Возобновление…» не рисуется.
+    expect(container.textContent).not.toContain('Возобновление…')
+    expect(findBtn(container, 'Остановить')).toBeUndefined()
+    expect(findBtn(container, 'Продолжить')).toBeUndefined()
   })
 
   it('resume.finished → плашка ошибки возвращается', async () => {

@@ -127,6 +127,13 @@ export function SubagentPart({ subagent }: { subagent: SubagentPartData }) {
     && (!subagentRetry.callId || subagentRetry.callId === subagent.callId)
   const retrySeconds = useRetryCountdown(subagentRetry?.retryInMs ?? 5000)
 
+  /**
+   * Пока идёт возобновление — карточка **не показывает** отдельного статуса:
+   * это обычный живой прогон ребёнка (шаги, индикатор работы), а плашка
+   * «Возобновление…» только путала и висела всё время длинного resume
+   * (решение владельца). Бар ошибки при этом гасим — причина уже снята
+   * запущенным прогоном.
+   */
   const resumeActive = resuming != null
     && !!subagent.sessionId
     && resuming.childSessionId === subagent.sessionId
@@ -199,11 +206,6 @@ export function SubagentPart({ subagent }: { subagent: SubagentPartData }) {
       .catch((e) => {
         notifyMessage({ text: `${t('chat.subagent.resumeFailed')}: ${(e as Error).message}`, type: 'error', category: 'error', sessionId: childId })
       })
-  }
-
-  const handleStopResume = () => {
-    if (!subagent.sessionId) return
-    synthApi.stopGeneration(subagent.sessionId).catch(() => {})
   }
 
   const handleRetrySteps = () => {
@@ -459,21 +461,6 @@ export function SubagentPart({ subagent }: { subagent: SubagentPartData }) {
               sec: String(retrySeconds),
             })}
           </span>
-        </div>
-      )}
-
-      {resumeActive && (
-        <div className="flex items-center gap-1.5 px-3 py-1.5 border-t border-purple-500/20 bg-purple-500/5">
-          <Icon name="refresh" className="size-3.5 text-purple-500 shrink-0 animate-spin" />
-          <span className="text-xs text-purple-600 dark:text-purple-400 flex-1">
-            {t('chat.subagent.resuming')}
-          </span>
-          <button
-            onClick={handleStopResume}
-            className="rounded px-2 py-0.5 text-[0.6875rem] text-muted-foreground hover:text-foreground hover:bg-interactive-hover transition-colors"
-          >
-            {t('chat.subagent.stop')}
-          </button>
         </div>
       )}
 

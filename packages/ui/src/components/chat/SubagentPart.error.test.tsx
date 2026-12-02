@@ -241,7 +241,7 @@ describe('SubagentPart: плашка ошибки внизу блока (B7)', (
     expect(container.textContent).not.toContain('Продолжить')
   })
 
-  it('resume.started (child_session_id блока) → «Возобновление…» + «Остановить», без кнопки «Продолжить»', async () => {
+  it('resume.started (child_session_id блока) → статусов нет, кнопки «Продолжить» нет', async () => {
     useChatStore.setState({
       subagentResumingBySession: {
         parent: { childSessionId: 'child-1234', parentSessionId: 'parent', streamId: 'st-r' },
@@ -250,8 +250,10 @@ describe('SubagentPart: плашка ошибки внизу блока (B7)', (
     const container = await renderSubagent(makeSubagent({
       errorInfo: { isError: true, attempts: 3, maxRetries: 3, errorType: 'server_error' },
     }), 'parent')
-    expect(container.textContent).toContain('Возобновление…')
-    expect(container.textContent).toContain('Остановить')
+    // Решение владельца: возобновлённый прогон — обычный живой ход, отдельных
+    // плашек/статусов «Возобновление…» в карточке нет.
+    expect(container.textContent).not.toContain('Возобновление…')
+    expect(container.textContent).not.toContain('Остановить')
     const resumeBtn = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent?.trim() === 'Продолжить',
     )
