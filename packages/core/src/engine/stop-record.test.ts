@@ -10,7 +10,10 @@
  *    этом не теряется);
  *  - запись публикуется в шине как `message.added`.
  *  - ADR-155 п. 3: открытые tool-вызовы закрываются **до** записи остановки
- *    (сначала `tool`-tombstone, `execution_stopped` — после него).
+ *    (сначала `tool`-tombstone, `execution_stopped` — после него);
+ *  - дедупликация, закрытие вызовов и запись — **один** проход под локом
+ *    сессии (`mutateHistory`): два параллельных вызова с одним `dedupeKey`
+ *    дают одну запись и один tombstone на вызов.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -319,5 +322,70 @@ describe('appendStopRecord (ADR-150)', () => {
     await appendStopRecord({ sessionManager, eventBus, sessionId, input: { reason: 'restart' }, dedupeKey: 'stream-1' });
 
     expect((await sessionManager.getSession(sessionId))!.messages.length).toBe(after);
+  });
+
+  // ── Гонка read-then-write: дедуп, закрытие вызовов и запись — одна мутация ──
+
+  it('два параллельных вызова с одним dedupeKey дают одну запись', async () => {
+    const sessionId = await makeSession();
+    const input = { reason: 'provider_error' as const };
+
+    const [a, b] = await Promise.all([
+      appendStopRecord({ sessionManager, eventBus, sessionId, input, dedupeKey: 'stream-1' }),
+      appendStopRecord({ sessionManager, eventBus, sessionId, input, dedupeKey: 'stream-1' }),
+    ]);
+
+    // Дедупликация читает свежий снимок под локом: второй проход запись видит.
+    expect([a.appended, b.appended].filter(Boolean)).toHaveLength(1);
+    expect(await stopRecords(sessionId)).toHaveLength(1);
+    expect(events.filter((e) => e.type === 'message.added')).toHaveLength(1);
+  });
+
+  it('два параллельных вызова с открытыми вызовами дают один tombstone на вызов', async () => {
+    const sessionId = await makeSession();
+    await sessionManager.addMessage(sessionId, makeAssistantWithCalls([{ id: 'call_1', name: 'execute_shell' }]));
+    const input = { reason: 'stopped_by_user' as const };
+
+    await Promise.all([
+      appendStopRecord({ sessionManager, eventBus, sessionId, input, dedupeKey: 'stream-1' }),
+      appendStopRecord({ sessionManager, eventBus, sessionId, input, dedupeKey: 'stream-2' }),
+    ]);
+
+    const messages = (await sessionManager.getSession(sessionId))!.messages;
+    // Два разных хода → две записи остановки, но tombstone на вызов ровно один.
+    expect(await stopRecords(sessionId)).toHaveLength(2);
+    expect(messages.filter((m) => m.role === MessageRole.TOOL && m.toolCallId === 'call_1'))
+      .toHaveLength(1);
+  });
+
+  it('закрытие открытых вызовов и запись — один проход (одна мутация истории)', async () => {
+    const sessionId = await makeSession();
+    await sessionManager.addMessage(sessionId, makeAssistantWithCalls([
+      { id: 'call_1', name: 'execute_shell' },
+      { id: 'call_2', name: 'task' },
+    ]));
+    const mutateSpy = vi.spyOn(sessionManager, 'mutateHistory');
+    const appendSpy = vi.spyOn(sessionManager, 'appendMessage');
+
+    const result = await appendStopRecord({
+      sessionManager,
+      eventBus,
+      sessionId,
+      input: { reason: 'provider_error' },
+      dedupeKey: 'stream-1',
+    });
+
+    // Хранилище тронуто ровно один раз: дедуп, tombstone'ы и запись — вместе.
+    expect(mutateSpy).toHaveBeenCalledTimes(1);
+    expect(appendSpy).not.toHaveBeenCalled();
+    // Публикация — по каждой добавленной записи (2 tombstone + остановка)...
+    expect(events.filter((e) => e.type === 'message.added')).toHaveLength(3);
+    // ...и одна сводка сессии (инвариант 27, ADR-148).
+    expect(events.filter((e) => e.type === 'session.updated')).toHaveLength(1);
+    // Возвращённая запись — с выданными портом `seq`/`ord`.
+    expect(result.message?.seq).toBe(4);
+    expect(result.message?.ord).toBe(4);
+    mutateSpy.mockRestore();
+    appendSpy.mockRestore();
   });
 });

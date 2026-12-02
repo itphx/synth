@@ -2578,7 +2578,11 @@
   провайдера, обфускация через `obfuscateUserMessageForHistory`). `stop-record.ts` — общий писатель
   `appendStopRecord` с идемпотентностью по `dedupeKey` (обычно `stream_id` хода; у фоновых —
   `background:<run_id>`): одна запись на терминальный переход, публикует `message.added`
-  (инвариант 27). Точки записи — `orchestrator/errors.ts` + финализация, `task/run-cycle.ts`,
+  (инвариант 27) и сводку `publishSessionSummary`. Дедупликация по `dedupe_key`, закрытие открытых
+  tool-вызовов (`applyTombstones` из `orchestrator/turn-repair.ts`) и запись — **одна атомарная
+  мутация истории** (`mutateHistory`): проверка и запись не разъезжаются, поэтому два параллельных
+  терминальных пути не создают ни двух записей, ни двух tombstone'ов на один `tool_call_id`.
+  Точки записи — `orchestrator/errors.ts` + финализация, `task/run-cycle.ts`,
   `background/service.ts`/`lost-records.ts`. Классификация записи как служебной —
   `sessions/user-messages.ts` (`isServiceUserMessage`/`isNonTurnServiceUserMessage`).
   `engine/background/lost-records.ts` (`writeLostRunRecords`) — запись `restart`/`orphaned` в историю

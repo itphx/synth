@@ -8,6 +8,9 @@
  *  - закрытие — точечная запись `tool` с тем же `toolCallId` + события
  *    `message.added`/`session.updated`;
  *  - закрытие идемпотентно (повтор → `closed: 0`);
+ *  - проверка «вызов ещё открыт» и запись — **одна** мутация истории: два
+ *    параллельных прохода дают один результат на вызов (второй — `skipped`),
+ *    а служебный проход не двигает `updatedAt`;
  *  - `resumeOpenTaskCalls`: итог ребёнка пишется результатом **своего** вызова,
  *    ненайденный ребёнок → `task.repair_child_unknown`, прочие инструменты →
  *    tombstone `tool.result_lost`; порядок записей = порядок `toolCalls`.
@@ -218,6 +221,74 @@ describe('findOpenToolCalls / closeOpenToolCalls на сессии', () => {
     expect((await sessionManager.getSession(sessionId))!.messages.length).toBe(before);
   });
 
+  // ── Гонка read-then-write: проверка «вызов открыт» и запись — одна мутация ──
+
+  it('два параллельных закрытия дают один tombstone (второй проход ничего не пишет)', async () => {
+    const sessionId = await makeOpenSession();
+
+    const [a, b] = await Promise.all([
+      closeOpenToolCalls({ sessionManager, eventBus, sessionId }),
+      closeOpenToolCalls({ sessionManager, eventBus, sessionId }),
+    ]);
+
+    // Один проход дописал tombstone, второй увидел вызов закрытым под локом.
+    expect(a.closed + b.closed).toBe(1);
+    expect(Math.min(a.closed, b.closed)).toBe(0);
+    const tools = (await sessionManager.getSession(sessionId))!.messages
+      .filter((m) => m.role === MessageRole.TOOL);
+    expect(tools).toHaveLength(1);
+    expect(tools[0]!.toolCallId).toBe('call_1');
+    // Второго `message.added` нет: записи не было.
+    expect(events.filter((e) => e.type === 'message.added')).toHaveLength(1);
+  });
+
+  it('вызов, закрытый параллельным путём, пропускается (skipped) без второй записи', async () => {
+    const sessionId = await makeOpenSession();
+    const stamp = '2024-05-05T00:00:00.000Z';
+
+    const result = await closeOpenToolCalls({
+      sessionManager,
+      eventBus,
+      sessionId,
+      resolve: async (call) => {
+        // «Параллельный терминальный путь» закрывает вызов, пока готовился
+        // результат: служебная запись не двигает `updatedAt`.
+        await sessionManager.mutateHistory(sessionId, (session) => {
+          session.messages.push(makeToolResult(call.id, 'закрыто параллельно'));
+        }, { touchUpdatedAt: false });
+        await sessionManager.mutateMeta(sessionId, (meta) => {
+          meta.updatedAt = stamp;
+        }, { touchUpdatedAt: false });
+        return { content: 'не должно попасть в историю' };
+      },
+    });
+
+    // Мутатор увидел свежий снимок: вызов уже закрыт — второго результата нет.
+    expect(result).toEqual({ closed: 0, resolved: 0, tombstoned: 0, skipped: 1 });
+    const tools = (await sessionManager.getSession(sessionId))!.messages
+      .filter((m) => m.role === MessageRole.TOOL);
+    expect(tools).toHaveLength(1);
+    expect(tools[0]!.content).toBe('закрыто параллельно');
+    // `shouldWrite:false` + `touchUpdatedAt:false`: проход не записал ничего.
+    expect((await sessionManager.getSessionMeta(sessionId))!.updatedAt).toBe(stamp);
+    expect(events.filter((e) => e.type === 'message.added')).toHaveLength(0);
+  });
+
+  it('служебный проход не двигает updatedAt (запись в историю при этом есть)', async () => {
+    const sessionId = await makeOpenSession();
+    const stamp = '2024-06-06T00:00:00.000Z';
+    await sessionManager.mutateMeta(sessionId, (meta) => {
+      meta.updatedAt = stamp;
+    }, { touchUpdatedAt: false });
+
+    const result = await closeOpenToolCalls({ sessionManager, eventBus, sessionId });
+
+    expect(result).toEqual({ closed: 1, resolved: 0, tombstoned: 1 });
+    expect((await sessionManager.getSession(sessionId))!.messages
+      .filter((m) => m.role === MessageRole.TOOL)).toHaveLength(1);
+    expect((await sessionManager.getSessionMeta(sessionId))!.updatedAt).toBe(stamp);
+  });
+
   it('резолвер: результат пишется как resolved, null и исключение — tombstone', async () => {
     const sessionId = await makeOpenSession([
       { id: 'call_ok', name: 'task' },
@@ -395,6 +466,49 @@ describe('resumeOpenTaskCalls', () => {
     expect(tools[1]!.content).toBe('<task_result>итог</task_result>');
     expect(tools[1]!.metadata?.child_session_id).toBe(childId);
     expect(tools[2]!.content).toBe(sm('tool.result_lost'));
+  });
+
+  it('параллельные вызовы: один результат на вызов, второй проход пропускает', async () => {
+    const parentId = await makeParent([{ id: 'call_task', name: 'task' }]);
+    const childId = await makeChild(parentId, 'call_task');
+
+    const resumeChild = async () => ({ content: '<task_result>итог</task_result>' });
+    const [a, b] = await Promise.all([
+      resumeOpenTaskCalls({ sessionManager, eventBus, sessionId: parentId, resumeChild }),
+      resumeOpenTaskCalls({ sessionManager, eventBus, sessionId: parentId, resumeChild }),
+    ]);
+
+    // Ровно один результат записан: второй проход увидел вызов закрытым под локом.
+    expect(a.resumed + b.resumed).toBe(1);
+    expect(Math.min(a.resumed, b.resumed)).toBe(0);
+    const tools = (await sessionManager.getSession(parentId))!.messages
+      .filter((m) => m.role === MessageRole.TOOL && m.toolCallId === 'call_task');
+    expect(tools).toHaveLength(1);
+    expect(tools[0]!.metadata?.child_session_id).toBe(childId);
+    expect(events.filter((e) => e.type === 'message.added')).toHaveLength(1);
+  });
+
+  it('вызов, закрытый параллельным путём, не доигрывается: резолвер не вызывается', async () => {
+    const parentId = await makeParent([{ id: 'call_task', name: 'task' }]);
+    await makeChild(parentId, 'call_task');
+    // Параллельный терминальный путь закрыл вызов tombstone'ом до доигрывания.
+    await closeOpenToolCalls({ sessionManager, eventBus, sessionId: parentId });
+
+    let calls = 0;
+    const result = await resumeOpenTaskCalls({
+      sessionManager,
+      eventBus,
+      sessionId: parentId,
+      resumeChild: async () => {
+        calls += 1;
+        return { content: '<task_result>итог</task_result>' };
+      },
+    });
+
+    expect(calls).toBe(0);
+    expect(result).toEqual({ resumed: 0, failed: 0, tombstoned: 0 });
+    expect((await sessionManager.getSession(parentId))!.messages
+      .filter((m) => m.role === MessageRole.TOOL)).toHaveLength(1);
   });
 
   it('идемпотентен: повторного доигрывания нет', async () => {

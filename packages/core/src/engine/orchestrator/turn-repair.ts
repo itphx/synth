@@ -23,10 +23,25 @@
  *    durable-связке `Session.parentCallId` и записать его итог результатом
  *    **своего** вызова (ADR-155 п. 4/5).
  *
- * Запись результата — **точечная** (`sessionManager.appendMessage`, ADR-144) с
- * публикацией `message.added` и `session.updated` (сводка
- * `SUMMARY_SERIALIZE_OPTS` — инвариант 27). Стоп-записей шов не пишет: он сам
- * вызывается из `appendStopRecord`, иначе получилась бы рекурсия.
+ * **Атомарность (бывшая гонка read-then-write).** Проверка «вызов ещё открыт» и
+ * запись результата обязаны быть **одной** операцией: два терминальных пути
+ * одной сессии («Стоп» + ошибка провайдера; boot `lost-records` + отказ по
+ * бюджету; ручное «Продолжить» + фоновый `replayOpenTaskCalls`) иначе оба видят
+ * вызов открытым и пишут **два** `tool`-результата с одним `tool_call_id`.
+ * Поэтому запись идёт одной мутацией истории
+ * (`SessionManager.mutateHistory` — свежий снимок под локом сессии): внутри
+ * мутатора нужные `tool_call_id` определяются **заново** и tombstone'ы
+ * дописываются только тем, у кого результата всё ещё нет. Повторный и
+ * параллельный вызов второго результата не создаёт, а вызовы, закрытые
+ * параллельным путём, считаются пропущенными (`skipped`).
+ *
+ * Долгие операции (резолвер, доигрывание ребёнка) выполняются **до** мутации:
+ * лок сессии на время `resumeChild` держать нельзя — под ним же идёт ход
+ * ребёнка/родителя.
+ *
+ * Стоп-записей шов не пишет: он сам вызывается из `appendStopRecord`, иначе
+ * получилась бы рекурсия. Общая часть с писателем стоп-записи — чистая
+ * {@link applyTombstones} (одна реализация tombstone на два писателя).
  */
 import { MessageRole, generateId, makeTextPart, nowISO, type Message } from '@itphx/synth-shared';
 import type { EventBus } from '../../events/bus.js';
@@ -59,14 +74,23 @@ export type ToolCallResolver = (call: OpenToolCall) => Promise<ToolCallResult | 
  *
  * `closed = resolved + tombstoned` — каждая запись попадает ровно в одну
  * категорию (повторный вызов на уже закрытой истории даёт `closed: 0`).
+ * `skipped` присутствует только когда непусто: это вызовы, закрытые
+ * параллельным путём, пока готовились результаты (`closed` их не считает —
+ * второй результат на тот же `tool_call_id` не пишется).
  */
 export interface CloseOpenToolCallsResult {
   closed: number;
   resolved: number;
   tombstoned: number;
+  skipped?: number;
 }
 
-/** Итог доигрывания `task`-вызовов (ADR-155 п. 4). */
+/**
+ * Итог доигрывания `task`-вызовов (ADR-155 п. 4).
+ *
+ * `skipped` — как у {@link CloseOpenToolCallsResult}: вызов закрыт параллельным
+ * путём до нашей мутации, результат ребёнка писать некуда.
+ */
 export interface ResumeOpenTaskCallsResult {
   /** Итог ребёнка записан результатом вызова. */
   resumed: number;
@@ -74,6 +98,8 @@ export interface ResumeOpenTaskCallsResult {
   failed: number;
   /** Прочие инструменты и `task` без ребёнка — tombstone (`tool.result_lost`). */
   tombstoned: number;
+  /** Вызовы, уже закрытые параллельным путём (результат не дописан). */
+  skipped?: number;
 }
 
 /**
@@ -137,6 +163,9 @@ export function findOpenToolCallsInHistory(messages: readonly Message[]): OpenTo
  * «Продолжить», boot-восстановление), а позицию хвостового блока без чтения не
  * определить. Ошибка хранилища и отсутствие сессии — `[]` + `warning`: решение
  * «нечего закрывать» безопаснее, чем падение вызывающего.
+ *
+ * Функция остаётся **дешёвой предварительной** проверкой (и входом boot-логики):
+ * решение о записи принимается повторно, внутри мутации (см. заголовок модуля).
  */
 export async function findOpenToolCalls(
   sessionManager: SessionManager,
@@ -160,22 +189,18 @@ function errorText(err: unknown): string {
 }
 
 /**
- * Записать `tool`-результат в историю сессии (точечно) и опубликовать события.
+ * `tool`-сообщение результата вызова (чистая сборка: без хранилища и шины).
  *
- * Одна запись = один результат: `role: TOOL`, `toolCallId` вызова,
- * `metadata.type = 'tool_result'` (+ `tool_chain`, как у обычных результатов —
- * служебная запись, а не активность хода). Позиция индекса — из выданного
- * `seq` (`seq` позиционный, `1..n`). Ошибка записи — `false` + `warning`:
- * закрытие вызовов не должно бросать наружу (вызывающий — стоп-запись).
+ * `role: TOOL`, `toolCallId` вызова, `metadata.type = 'tool_result'` (+
+ * `tool_chain`, как у обычных результатов — служебная запись, а не активность
+ * хода). `seq`/`ord` выдаст порт при записи (`seq` позиционный, `1..n`).
  */
-async function appendToolResult(
-  deps: { sessionManager: SessionManager; eventBus?: EventBus },
-  sessionId: string,
+function buildToolResultMessage(
   call: OpenToolCall,
   content: string,
   extraMetadata: Record<string, unknown>,
-): Promise<boolean> {
-  const message: Message = {
+): Message {
+  return {
     id: generateId(),
     role: MessageRole.TOOL,
     seq: 0,
@@ -196,32 +221,149 @@ async function appendToolResult(
       ...extraMetadata,
     },
   };
+}
 
+/** Tombstone-контент потерянного вызова (тот же текст, что на отправке). */
+function tombstoneContent(): string {
+  return sm('tool.result_lost');
+}
+
+/**
+ * Дописать tombstone-результаты вызовам, у которых результата нет.
+ *
+ * **Чистая функция** над массивом истории: дописывает сообщения в `messages` и
+ * возвращает добавленные. Общий шов двух писателей — {@link closeOpenToolCalls}
+ * (путь восстановления) и `appendStopRecord` (терминальная стоп-запись): одна
+ * реализация tombstone вместо двух расходящихся копий.
+ */
+export function applyTombstones(
+  messages: Message[],
+  calls: readonly OpenToolCall[],
+): Message[] {
+  const added: Message[] = [];
+  for (const call of calls) {
+    const message = buildToolResultMessage(call, tombstoneContent(), { repair: 'lost' });
+    messages.push(message);
+    added.push(message);
+  }
+  return added;
+}
+
+/**
+ * Как закрыть один вызов: контент, метаданные и категория итога.
+ *
+ * `kind` — то, что попадёт в статистику результата (`resolved`/`resumed`,
+ * `tombstoned`, `failed`), и он считается **по факту записи**, а не по факту
+ * подготовки: вызов, закрытый параллельным путём, в счётчики не попадает.
+ */
+interface ClosePlan {
+  call: OpenToolCall;
+  content: string;
+  metadata: Record<string, unknown>;
+  kind: 'resolved' | 'tombstoned' | 'failed';
+}
+
+/** Итог записи пачки закрытий: что реально дописано и сколько пропущено. */
+interface ClosePlanOutcome {
+  applied: ClosePlan[];
+  skipped: number;
+}
+
+/** Зависимости записи: история — через менеджер, события — в шину сессии. */
+interface RepairDeps {
+  sessionManager: SessionManager;
+  eventBus?: EventBus;
+}
+
+/**
+ * Опубликовать добавленные записи: `message.added` по каждой (инвариант 27) и
+ * **одну** сводку сессии без истории (`publishSessionSummary`, ADR-148/155 —
+ * `session.updated` руками не собираем). `index` = `seq - 1`: `seq` выдаёт порт
+ * позиционно, `1..n`.
+ *
+ * Сбой публикации не отменяет запись (она уже состоялась) — только `warning`.
+ */
+async function publishAdded(
+  deps: RepairDeps,
+  sessionId: string,
+  added: readonly Message[],
+): Promise<void> {
+  if (!deps.eventBus || added.length === 0) return;
   try {
-    const saved = await deps.sessionManager.appendMessage(sessionId, message);
-    const index = Math.max(0, saved.seq - 1);
-    if (deps.eventBus) {
+    for (const message of added) {
+      const index = Math.max(0, message.seq - 1);
       deps.eventBus.publish(sessionId, 'message.added', {
-        message: serializeMessage(saved, index),
+        message: serializeMessage(message, index),
         index,
       });
-      // Инвариант 27: сводка сессии публикуется единым швом, без истории.
-      await publishSessionSummary(deps.eventBus, deps.sessionManager, sessionId);
     }
-    return true;
+    await publishSessionSummary(deps.eventBus, deps.sessionManager, sessionId);
   } catch (err) {
-    warning(
-      LOG_GROUP,
-      `не удалось записать результат вызова ${call.id} (${call.name || 'unknown'}) `
-        + `в сессию ${sessionId}: ${errorText(err)}`,
-    );
-    return false;
+    warning(LOG_GROUP, `не удалось опубликовать записи сессии ${sessionId}: ${errorText(err)}`);
   }
 }
 
-/** Tombstone-результат потерянного вызова (тот же текст, что на отправке). */
-function tombstoneResult(): ToolCallResult {
-  return { content: sm('tool.result_lost') };
+/**
+ * Записать пачку закрытий **одной** атомарной мутацией истории.
+ *
+ * Внутри мутатора (свежий снимок под локом сессии) заново определяется, у каких
+ * `tool_call_id` результата всё ещё нет: пока готовились результаты (резолвер,
+ * доигрывание ребёнка), параллельный терминальный путь мог закрыть вызов своим
+ * — второй `tool`-результат на тот же `tool_call_id` сломал бы протокол
+ * (инвариант 38). Такие вызовы пропускаются (`skipped`), а не переписываются.
+ *
+ * `touchUpdatedAt:false` — служебный проход не «оживляет» сессию в списках;
+ * `shouldWrite` — запись только если что-то реально дописано (иначе ни история,
+ * ни `updatedAt` не меняются).
+ */
+async function writeClosePlans(
+  deps: RepairDeps,
+  sessionId: string,
+  plans: readonly ClosePlan[],
+): Promise<ClosePlanOutcome> {
+  if (plans.length === 0) return { applied: [], skipped: 0 };
+
+  let added: Message[] = [];
+  let applied: ClosePlan[] = [];
+  try {
+    const result = await deps.sessionManager.mutateHistory(
+      sessionId,
+      (session) => {
+        const open = new Set(findOpenToolCallsInHistory(session.messages).map((call) => call.id));
+        const written = new Set<string>();
+        const addedMessages: Message[] = [];
+        const appliedPlans: ClosePlan[] = [];
+        for (const plan of plans) {
+          // Уже закрыт параллельным путём или дублируется в этой же пачке.
+          if (!open.has(plan.call.id) || written.has(plan.call.id)) continue;
+          const message = buildToolResultMessage(plan.call, plan.content, plan.metadata);
+          session.messages.push(message);
+          addedMessages.push(message);
+          appliedPlans.push(plan);
+          written.add(plan.call.id);
+        }
+        return { added: addedMessages, applied: appliedPlans };
+      },
+      { touchUpdatedAt: false, shouldWrite: (value) => value.added.length > 0 },
+    );
+    if (!result.ok) {
+      warning(
+        LOG_GROUP,
+        `история ${sessionId} не изменена (${result.reason}) — закрытие вызовов пропущено`,
+      );
+      // Сбой записи — не «пропуск из-за параллельного пути»: `skipped` про него
+      // не врёт, диагностика ушла в `warning`.
+      return { applied: [], skipped: 0 };
+    }
+    added = result.value.added;
+    applied = result.value.applied;
+  } catch (err) {
+    warning(LOG_GROUP, `не удалось закрыть открытые вызовы сессии ${sessionId}: ${errorText(err)}`);
+    return { applied: [], skipped: 0 };
+  }
+
+  await publishAdded(deps, sessionId, added);
+  return { applied, skipped: plans.length - applied.length };
 }
 
 /**
@@ -233,6 +375,8 @@ function tombstoneResult(): ToolCallResult {
  * `resolve` вернул результат — пишем его (`resolved`), вернул `null` или бросил
  * — tombstone (`tombstoned`). Без `resolve` все вызовы закрываются tombstone'ом
  * — это режим стоп-записи: ход терминален, доигрывать нечего (ADR-155 п. 3).
+ *
+ * Пустой предварительный список — сразу `{closed: 0}`, без записи истории.
  */
 export async function closeOpenToolCalls(deps: {
   sessionManager: SessionManager;
@@ -241,9 +385,9 @@ export async function closeOpenToolCalls(deps: {
   resolve?: ToolCallResolver;
 }): Promise<CloseOpenToolCallsResult> {
   const open = await findOpenToolCalls(deps.sessionManager, deps.sessionId);
-  let resolved = 0;
-  let tombstoned = 0;
+  if (open.length === 0) return { closed: 0, resolved: 0, tombstoned: 0 };
 
+  const plans: ClosePlan[] = [];
   for (const call of open) {
     let result: ToolCallResult | null = null;
     if (deps.resolve) {
@@ -258,20 +402,28 @@ export async function closeOpenToolCalls(deps: {
         result = null;
       }
     }
-    const written = result ?? tombstoneResult();
-    const ok = await appendToolResult(
-      deps,
-      deps.sessionId,
+    plans.push({
       call,
-      written.content,
-      { ...(written.metadata ?? {}), repair: result ? 'repaired' : 'lost' },
-    );
-    if (!ok) continue;
-    if (result) resolved += 1;
+      content: result ? result.content : tombstoneContent(),
+      metadata: { ...(result?.metadata ?? {}), repair: result ? 'repaired' : 'lost' },
+      kind: result ? 'resolved' : 'tombstoned',
+    });
+  }
+
+  const outcome = await writeClosePlans(deps, deps.sessionId, plans);
+  let resolved = 0;
+  let tombstoned = 0;
+  for (const plan of outcome.applied) {
+    if (plan.kind === 'resolved') resolved += 1;
     else tombstoned += 1;
   }
 
-  return { closed: resolved + tombstoned, resolved, tombstoned };
+  return {
+    closed: resolved + tombstoned,
+    resolved,
+    tombstoned,
+    ...(outcome.skipped > 0 ? { skipped: outcome.skipped } : {}),
+  };
 }
 
 /** Конверт ошибки `task`-вызова: разрыв закрывается, но ребёнок не доигран. */
@@ -289,19 +441,26 @@ function taskErrorEnvelope(reason: string, childSessionId?: string): string {
 /**
  * Доиграть открытые `task`-вызовы (ADR-155 п. 4/5).
  *
- * Для каждого открытого вызова:
+ * **Две фазы.** (а) Вне лока: `findOpenToolCalls` + `findChildSessionByCallId` +
+ * `resumeChild()` — доигрывание ребёнка долгое, лок сессии на это время держать
+ * нельзя (под ним идёт ход). Результаты собираются в пачку планов. (б) Одна
+ * мутация истории: по каждому **всё ещё открытому** вызову дописывается
+ * результат; закрытый параллельным путём вызов пропускается (`skipped`) —
+ * второго `tool`-результата на тот же `tool_call_id` не появляется.
+ *
+ * Итог каждого вызова:
  *  - `task` с найденным ребёнком (`findChildSessionByCallId` по
  *    `Session.parentCallId`) → `resumeChild(childId)`; вернул результат —
  *    пишем его `content` (конверт `<task_result>` приходит от вызывающего: он
  *    оборачивает итог `runSubagentResume`) с `metadata.resumed: true`; вернул
  *    `null` или бросил — error-конверт `task.resume_failed` и
- *    `metadata.resume_failed: true`;
+ *    `metadata.resume_failed: true` (сбой резолвера не теряется: пишется
+ *    error-конверт, а не tombstone);
  *  - `task` без ребёнка → error-конверт `task.repair_child_unknown`;
  *  - любой другой инструмент → tombstone `tool.result_lost`: результат
  *    неизвестен, модель переспросит сама.
  *
- * Порядок записей — порядок `toolCalls` исходного `assistant`. Функция
- * идемпотентна: закрытые вызовы в следующий раз не находятся.
+ * Порядок записей — порядок `toolCalls` исходного `assistant`.
  */
 export async function resumeOpenTaskCalls(deps: {
   sessionManager: SessionManager;
@@ -311,29 +470,29 @@ export async function resumeOpenTaskCalls(deps: {
   resumeChild: (childSessionId: string) => Promise<ToolCallResult | null>;
 }): Promise<ResumeOpenTaskCallsResult> {
   const open = await findOpenToolCalls(deps.sessionManager, deps.sessionId);
-  let resumed = 0;
-  let failed = 0;
-  let tombstoned = 0;
+  if (open.length === 0) return { resumed: 0, failed: 0, tombstoned: 0 };
 
+  // Фаза (а): долгие операции — вне лока сессии.
+  const plans: ClosePlan[] = [];
   for (const call of open) {
     if (call.name !== 'task') {
-      const ok = await appendToolResult(deps, deps.sessionId, call, tombstoneResult().content, {
-        repair: 'lost',
+      plans.push({
+        call,
+        content: tombstoneContent(),
+        metadata: { repair: 'lost' },
+        kind: 'tombstoned',
       });
-      if (ok) tombstoned += 1;
       continue;
     }
 
     const child = await findChildSessionByCallId(deps.sessionManager, deps.sessionId, call.id);
     if (!child) {
-      const ok = await appendToolResult(
-        deps,
-        deps.sessionId,
+      plans.push({
         call,
-        taskErrorEnvelope(sm('task.repair_child_unknown', { id: call.id })),
-        { repair: 'child_unknown' },
-      );
-      if (ok) failed += 1;
+        content: taskErrorEnvelope(sm('task.repair_child_unknown', { id: call.id })),
+        metadata: { repair: 'child_unknown' },
+        kind: 'failed',
+      });
       continue;
     }
 
@@ -352,25 +511,43 @@ export async function resumeOpenTaskCalls(deps: {
         type: 'resume',
         error: resumeError !== '' ? resumeError : 'resume unavailable',
       });
-      const ok = await appendToolResult(
-        deps,
-        deps.sessionId,
+      plans.push({
         call,
-        taskErrorEnvelope(reason, child.id),
-        { child_session_id: child.id, resume_failed: true, repair: 'resume_failed' },
-      );
-      if (ok) failed += 1;
+        content: taskErrorEnvelope(reason, child.id),
+        metadata: { child_session_id: child.id, resume_failed: true, repair: 'resume_failed' },
+        kind: 'failed',
+      });
       continue;
     }
 
-    const ok = await appendToolResult(deps, deps.sessionId, call, result.content, {
-      child_session_id: child.id,
-      resumed: true,
-      repair: 'resumed',
-      ...(result.metadata ?? {}),
+    plans.push({
+      call,
+      content: result.content,
+      metadata: {
+        child_session_id: child.id,
+        resumed: true,
+        repair: 'resumed',
+        ...(result.metadata ?? {}),
+      },
+      kind: 'resolved',
     });
-    if (ok) resumed += 1;
   }
 
-  return { resumed, failed, tombstoned };
+  // Фаза (б): одна мутация истории — с повторной проверкой «вызов ещё открыт».
+  const outcome = await writeClosePlans(deps, deps.sessionId, plans);
+  let resumed = 0;
+  let failed = 0;
+  let tombstoned = 0;
+  for (const plan of outcome.applied) {
+    if (plan.kind === 'resolved') resumed += 1;
+    else if (plan.kind === 'failed') failed += 1;
+    else tombstoned += 1;
+  }
+
+  return {
+    resumed,
+    failed,
+    tombstoned,
+    ...(outcome.skipped > 0 ? { skipped: outcome.skipped } : {}),
+  };
 }

@@ -1104,6 +1104,36 @@ export function describeSessionRepository(
       expect(loaded!.messages.map((m) => m.seq)).toEqual([1, 2, 3, 4]);
     });
 
+    it('mutateHistory: дописанное сообщение получает seq/ord в том же объекте; touchUpdatedAt:false время не двигает', async () => {
+      const { repo } = await make();
+      await repo.save(makeSession({
+        id: 'history-append',
+        updatedAt: '2024-01-01T00:00:00.000Z',
+        messages: [{ ...makeMessage('first'), id: 'first', seq: 1, ord: 5 }],
+      }));
+
+      const added = { ...makeMessage('закрытие вызова'), id: 'appended', seq: 0 };
+      delete (added as { ord?: number }).ord;
+
+      // Мутатор возвращает **тот же** объект сообщения: порт выдаёт `seq`/`ord`
+      // на месте, поэтому пишущий слой берёт индекс для `message.added` из
+      // результата мутации, не перечитывая историю (ADR-148/155).
+      const result = await repo.mutateHistory('history-append', (session) => {
+        session.messages.push(added);
+        return added;
+      }, { touchUpdatedAt: false });
+      expect(result).toEqual({ ok: true, value: added });
+      expect(added.seq).toBe(2);
+      expect(added.ord).toBe(6);
+
+      const loaded = await repo.load('history-append');
+      expect(loaded!.messages.map((m) => m.id)).toEqual(['first', 'appended']);
+      expect(loaded!.messages.map((m) => m.seq)).toEqual([1, 2]);
+      expect(loaded!.messages.map((m) => m.ord)).toEqual([5, 6]);
+      // Служебная запись: время сессии не сдвинулось.
+      expect(loaded!.updatedAt).toBe('2024-01-01T00:00:00.000Z');
+    });
+
     it('ADR-148: мутация одной записи не переписывает остальные (id/seq/ord/createdAt/контент соседей те же)', async () => {
       const { repo } = await make();
       const created = '2024-03-03T00:00:00.000Z';

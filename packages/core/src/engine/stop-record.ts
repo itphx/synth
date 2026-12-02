@@ -15,21 +15,33 @@
  * пишет warning — остановка уже состоялась, а её фиксация — best-effort.
  *
  * ADR-155 п. 3: **все** стоп-записи идут только после закрытия открытых
- * tool-вызовов (`closeOpenToolCalls`): ход терминален, но батч
- * `assistant(tool_calls)` без результатов остался бы разорванным, и любая
- * запись встала бы ровно в этот разрыв (плюс следующий ход получил бы `400`).
- * Точка одна — этот писатель, поэтому ею покрыты все вызывающие
- * (`process-finalize`, `orchestrator/errors.ts`, `orchestrator.ts`,
+ * tool-вызовов (`applyTombstones` из `orchestrator/turn-repair.ts`): ход
+ * терминален, но батч `assistant(tool_calls)` без результатов остался бы
+ * разорванным, и любая запись встала бы ровно в этот разрыв (плюс следующий ход
+ * получил бы `400`). Точка одна — этот писатель, поэтому ею покрыты все
+ * вызывающие (`process-finalize`, `orchestrator/errors.ts`, `orchestrator.ts`,
  * `run-cycle.ts`, `background/lost-records.ts`, отказ по бюджету в `deps.ts`).
+ *
+ * **Одна атомарная мутация.** Прежде было три обращения к хранилищу (проверка
+ * дедупликации → закрытие вызовов → запись), и между проверкой и записью жила
+ * гонка: два терминальных пути одной сессии («Стоп» + ошибка провайдера, boot
+ * `lost-records` + отказ по бюджету) создавали две одинаковые записи и два
+ * tombstone'а на один `tool_call_id`. Теперь дедупликация, закрытие открытых
+ * вызовов и запись выполняются **внутри одного мутатора** `mutateHistory`:
+ * свежий снимок истории читается под локом сессии, поэтому второй проход видит
+ * уже записанный `dedupe_key` и/или уже закрытые вызовы.
  */
-import type { Message } from '@itphx/synth-shared';
+import { stripNullBytesDeep, type Message } from '@itphx/synth-shared';
 import type { SessionManager } from '../sessions/manager.js';
 import type { EventBus } from '../events/bus.js';
+import { publishSessionSummary } from '../sessions/session-events.js';
 import { serializeMessage } from '../server/serialize.js';
 import { warning } from '../logger.js';
 import { STOP_MESSAGE_TYPE, buildStopRecord } from './stop-reason.js';
 import type { StopRecordInput } from './stop-reason.js';
-import { closeOpenToolCalls } from './orchestrator/turn-repair.js';
+import { applyTombstones, findOpenToolCallsInHistory } from './orchestrator/turn-repair.js';
+
+const LOG_GROUP = 'STOP_RECORD';
 
 /** Вход общего писателя записи причины остановки. */
 export interface AppendStopRecordOptions {
@@ -62,10 +74,23 @@ export interface AppendStopRecordOptions {
 }
 
 /**
- * Есть ли в истории сессии запись остановки с указанным ключом дедупликации.
+ * Есть ли в истории запись остановки с указанным ключом дедупликации.
  *
  * Ищется служебное сообщение остановки (`metadata.type === 'execution_stopped'`)
- * с совпадающим `metadata.dedupe_key`.
+ * с совпадающим `metadata.dedupe_key`. Чистая проверка по снимку истории — её
+ * использует и мутатор записи (под локом), и внешние читатели ниже.
+ */
+function hasStopRecordInHistory(messages: readonly Message[], dedupeKey: string): boolean {
+  return messages.some(
+    (m) => m.metadata?.type === STOP_MESSAGE_TYPE && m.metadata?.dedupe_key === dedupeKey,
+  );
+}
+
+/**
+ * Есть ли в истории сессии запись остановки с указанным ключом дедупликации.
+ *
+ * Чтение, а не запись: решение о записи принимается в мутаторе
+ * (`appendStopRecord`) по свежему снимку, эта функция — для диагностики/тестов.
  */
 export async function hasStopRecord(
   sessionManager: SessionManager,
@@ -74,56 +99,18 @@ export async function hasStopRecord(
 ): Promise<boolean> {
   const session = await sessionManager.getSession(sessionId);
   if (!session) return false;
-  return session.messages.some(
-    (m) => m.metadata?.type === STOP_MESSAGE_TYPE && m.metadata?.dedupe_key === dedupeKey,
-  );
+  return hasStopRecordInHistory(session.messages, dedupeKey);
 }
 
 /**
- * Записать причину остановки в историю сессии (идемпотентно).
+ * Собрать запись остановки: `buildStopRecord` → доп. метаданные → `dedupe_key` →
+ * обфускация тела (маркер и ключ дедупликации обфускация терять не должна).
  *
- * Порядок: проверка дедупликации → сборка записи (`buildStopRecord`) →
- * слияние доп. метаданных (`opts.metadata`) → `dedupe_key` → обфускация тела →
- * точечная дозапись в историю → публикация `message.added`.
- *
- * Возвращает `appended: false`, если запись с тем же ключом уже есть —
- * повторный терминальный статус того же хода второй записи не добавляет.
- * Сессии нет — исключение (`appendMessage`, паритет с прежним `addMessage`):
- * все вызывающие оборачивают запись в `try`, фиксация причины остановки —
- * best-effort и ход не ломает.
+ * Выполняется **до** мутации: внутри мутатора остаётся только чистая работа со
+ * снимком истории (обфускация — асинхронная и может ходить в LLM-шлюз).
  */
-export async function appendStopRecord(
-  opts: AppendStopRecordOptions,
-): Promise<{ appended: boolean; message?: Message }> {
-  const { sessionManager, eventBus, sessionId, input, dedupeKey, metadata, obfuscate } = opts;
-
-  if (dedupeKey && (await hasStopRecord(sessionManager, sessionId, dedupeKey))) {
-    return { appended: false };
-  }
-
-  // ADR-155 п. 3: перед записью — закрыть открытые tool-вызовы tombstone'ами.
-  // Без резолвера: ход терминален, доигрывать нечего (доигрывание —
-  // `resumeOpenTaskCalls` в пути восстановления). Рекурсии нет: `turn-repair`
-  // стоп-записей не пишет, а `findOpenToolCalls` после закрытия даёт пустой
-  // список, поэтому повторный вызов `appendStopRecord` лишних записей не делает.
-  try {
-    const repair = await closeOpenToolCalls({ sessionManager, eventBus, sessionId });
-    if (repair.closed > 0) {
-      warning(
-        'STOP_RECORD',
-        `перед записью причины остановки закрыто открытых tool-вызовов: ${repair.closed} `
-          + `(сессия ${sessionId}, tombstone: ${repair.tombstoned})`,
-      );
-    }
-  } catch (err) {
-    // Закрытие вызовов — страховка протокола, а не условие записи причины:
-    // сбой ремонта не должен отменять фиксацию остановки.
-    warning(
-      'STOP_RECORD',
-      `не удалось закрыть открытые tool-вызовы сессии ${sessionId}: `
-        + `${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
+async function buildRecord(opts: AppendStopRecordOptions): Promise<Message> {
+  const { input, dedupeKey, metadata, obfuscate } = opts;
 
   let message = buildStopRecord(input);
   // Дополнительные поля записи — после сборки и до `dedupe_key`
@@ -138,26 +125,106 @@ export async function appendStopRecord(
   if (obfuscate) {
     // Метаданные записи (маркер `execution_stopped`, ключ дедупликации) —
     // служебные: обфускация тела их терять не должна.
-    const metadata = message.metadata;
+    const recordMetadata = message.metadata;
     const obfuscated = await obfuscate(message);
     message = {
       ...obfuscated,
-      metadata: { ...metadata, ...(obfuscated.metadata ?? {}) },
+      metadata: { ...recordMetadata, ...(obfuscated.metadata ?? {}) },
     };
   }
 
-  // ADR-148 (этап 1): точечная дозапись — полная история для позиции записи не
-  // нужна: порт возвращает сохранённое сообщение с выданными `seq`/`ord`
-  // (`seq` позиционный, `1..n`), поэтому индекс — `seq - 1`.
-  const persisted = await sessionManager.appendMessage(sessionId, message);
-  const index = Math.max(0, persisted.seq - 1);
+  // NUL-санитайзинг доменного слоя (паритет с `appendMessage`): U+0000 не
+  // совместим с PostgreSQL, а тело конверта приходит из текста провайдера.
+  return stripNullBytesDeep(message);
+}
 
-  if (eventBus) {
-    eventBus.publish(sessionId, 'message.added', {
-      message: serializeMessage(persisted, index),
-      index,
-    });
+/**
+ * Записать причину остановки в историю сессии (идемпотентно).
+ *
+ * **Один** проход под локом сессии (`mutateHistory`): (1) проверка дедупликации
+ * по свежему снимку → есть такая запись, значит `appended: false` без записи;
+ * (2) закрытие открытых `tool_call_id` tombstone'ами (общий шов
+ * `applyTombstones` — та же логика, что у `closeOpenToolCalls`);
+ * (3) дописывание самой записи остановки. Порядок в истории — tombstone'ы
+ * **перед** записью (ADR-155 п. 3).
+ *
+ * `seq`/`ord` выдаёт порт; `touchUpdatedAt` — как прежде (`appendMessage` двигал
+ * `updatedAt`): остановка хода — событие сессии, а не служебная метка.
+ *
+ * Возвращает `appended: false`, если запись с тем же ключом уже есть —
+ * повторный терминальный статус того же хода второй записи не добавляет.
+ * Сессии нет — исключение (паритет с прежним `appendMessage`): все вызывающие
+ * оборачивают запись в `try`, фиксация причины остановки — best-effort и ход не
+ * ломает.
+ */
+export async function appendStopRecord(
+  opts: AppendStopRecordOptions,
+): Promise<{ appended: boolean; message?: Message }> {
+  const { sessionManager, eventBus, sessionId, dedupeKey } = opts;
+
+  // Сборка и обфускация тела — до мутации (долгая операция, лок не держим).
+  const record = await buildRecord(opts);
+
+  const mutation = await sessionManager.mutateHistory(
+    sessionId,
+    (session) => {
+      // (1) Дедупликация по **свежему** снимку под локом: параллельный
+      // терминальный путь мог записать ту же причину, пока мы собирали запись.
+      if (dedupeKey && hasStopRecordInHistory(session.messages, dedupeKey)) {
+        return { appended: false, added: [] as Message[] };
+      }
+
+      const added: Message[] = [];
+      // (2) Сначала закрыть открытые tool-вызовы (ADR-155 п. 3): запись
+      // остановки не имеет права встать в разрыв батча `assistant(tool_calls)`.
+      added.push(...applyTombstones(session.messages, findOpenToolCallsInHistory(session.messages)));
+      // (3) Затем — сама причина остановки.
+      session.messages.push(record);
+      added.push(record);
+      return { appended: true, added };
+    },
+    // Нет чего писать (дедупликация) — ни история, ни `updatedAt` не меняются.
+    { shouldWrite: (value) => value.appended },
+  );
+
+  if (!mutation.ok) {
+    // Паритет с `appendMessage`: исчезновение сессии — ошибка, а не тихий no-op.
+    throw new Error(`Session ${sessionId} not found (${mutation.reason})`);
   }
 
-  return { appended: true, message: persisted };
+  const { appended, added } = mutation.value;
+  if (!appended) return { appended: false };
+
+  const repaired = added.length - 1;
+  if (repaired > 0) {
+    warning(
+      LOG_GROUP,
+      `перед записью причины остановки закрыто открытых tool-вызовов: ${repaired} `
+        + `(сессия ${sessionId})`,
+    );
+  }
+
+  // Публикация — после успешной записи: `message.added` по каждой добавленной
+  // записи и одна сводка сессии без истории (инвариант 27, ADR-148/155).
+  if (eventBus) {
+    try {
+      for (const message of added) {
+        const index = Math.max(0, message.seq - 1);
+        eventBus.publish(sessionId, 'message.added', {
+          message: serializeMessage(message, index),
+          index,
+        });
+      }
+      await publishSessionSummary(eventBus, sessionManager, sessionId);
+    } catch (err) {
+      // Запись состоялась — сбой публикации не отменяет её и ход не ломает.
+      warning(LOG_GROUP, `не удалось опубликовать записи сессии ${sessionId}: ${errorText(err)}`);
+    }
+  }
+
+  return { appended: true, message: record };
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }

@@ -15,7 +15,8 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { BackgroundRunRecord, Message } from '@itphx/synth-shared';
+import type { BackgroundRunRecord, Message, Session } from '@itphx/synth-shared';
+import type { MutateHistoryOptions } from '../../storage/ports/index.js';
 import { FileStore } from '../../storage/file-store.js';
 import { SessionManager } from '../../sessions/manager.js';
 import { EventBus } from '../../events/bus.js';
@@ -199,16 +200,22 @@ describe('appendLostRunRecords (ADR-150)', () => {
     const session = await sessionManager.createSession({ title: 'Owner' });
     const inner = sessionManager;
     let failed = false;
-    // Мок: первая запись падает на дозаписи в историю.
-    // ADR-148 (этап 1): запись причины — точечная (`appendMessage`).
+    // Мок: первая запись падает на записи в историю.
+    // ADR-155: дедуп, закрытие открытых вызовов и запись причины — **одна**
+    // мутация истории (`mutateHistory`), а не точечный `appendMessage`.
     const failing = {
       getSession: (id: string) => inner.getSession(id),
-      appendMessage: (id: string, message: Message) => {
+      getSessionMeta: (id: string) => inner.getSessionMeta(id),
+      mutateHistory: (
+        id: string,
+        mutator: (session: Session) => unknown,
+        opts?: MutateHistoryOptions<unknown>,
+      ) => {
         if (!failed) {
           failed = true;
           throw new Error('store unavailable');
         }
-        return inner.appendMessage(id, message);
+        return inner.mutateHistory(id, mutator, opts);
       },
     } as unknown as SessionManager;
 
@@ -234,7 +241,7 @@ describe('appendLostRunRecords (ADR-150)', () => {
       getSession: async () => {
         throw new Error('store unavailable');
       },
-      appendMessage: async () => {
+      mutateHistory: async () => {
         throw new Error('store unavailable');
       },
     } as unknown as SessionManager;
