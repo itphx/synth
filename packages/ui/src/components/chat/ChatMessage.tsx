@@ -12,7 +12,8 @@ import { RetryStatus } from './RetryStatus'
 import { CommandMessage } from './CommandMessage'
 import { Notice, type NoticeVariant } from './Notice'
 import { sessionMovedEffectLines, sessionMovedEffects } from './session-moved-notice'
-import { MessageAttachments, hasMediaParts } from './attachments/MessageAttachments'
+import { MessageAttachments, hasMediaParts, mediaPartsOf } from './attachments/MessageAttachments'
+import { attachmentContentUrl, attachmentThumbnailUrl } from '@/lib/api/attachments'
 import {
   backgroundNoticeName,
   backgroundNoticeRelayedFrom,
@@ -669,6 +670,32 @@ function ChatMessageInner({
   // ассистент может вернуть картинку/файл через тул).
   const messageParts = message.parts ?? []
   const hasAttachments = hasMediaParts(messageParts)
+
+  /**
+   * Подсказки для подсветки плейсхолдеров вложений в тексте реплики
+   * (`[image: photo.png]`): плейсхолдер остаётся текстом, но выделяется только
+   * когда вложение действительно прикреплено и его байты отдаются.
+   *
+   * Адреса — те же, что у превью в `MessageAttachments` (миниатюра → оригинал):
+   * проверка доступности попадает в кэш браузера и ничего лишнего не грузит.
+   * Мемоизация обязательна: массив входит в зависимости эффекта подсветки.
+   */
+  const mediaPlaceholders = useMemo(() => {
+    if (!isUser || !sessionId) return undefined
+    const hints = mediaPartsOf(messageParts)
+      .filter((part) => !!part.data.name)
+      .map((part) => ({
+        type: part.type,
+        name: part.data.name as string,
+        ...(part.type === 'image'
+          ? {
+              probeUrl: attachmentThumbnailUrl(sessionId, part.id),
+              fallbackUrl: attachmentContentUrl(sessionId, part.id),
+            }
+          : {}),
+      }))
+    return hints.length > 0 ? hints : undefined
+  }, [isUser, sessionId, messageParts])
 
   /**
    * Входы предиката видимости сегмента (`lib/segmentContent`) — **те же данные,
@@ -1684,6 +1711,7 @@ function ChatMessageInner({
                 sessionId={sessionId}
                 agents={agents}
                 mode={userMessageMarkdown}
+                mediaPlaceholders={mediaPlaceholders}
               />
             ) : isInfo && (message.metadata as Record<string, unknown>)?.type === 'session_reference' ? (
               <SessionReferenceCard

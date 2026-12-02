@@ -1263,6 +1263,17 @@ html.pointer-coarse .markdown-content .md-code-download {
   font-weight: 500;
 }
 
+/* Плейсхолдер вложения в тексте реплики (`[image: photo.png]`, ADR-115).
+   Из текста он не убирается (факт вложения не должен «испаряться»), но
+   подсвечивается только когда вложение реально прикреплено и его байты
+   отдаются (`MarkdownContent`: `mediaPlaceholders`). Недоступное вложение
+   остаётся обычным текстом — не обещаем то, чего не открыть. */
+.markdown-content .md-media-placeholder {
+  color: var(--primary);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
 /* Формулы (KaTeX). Разметку даёт marked (`.md-math` + `data-math`:
    `block`/`inline`), сам KaTeX рисуется лениво (`lib/markdown/math.ts`).
    До рендера внутри элемента лежит исходник TeX — он выглядит как обычный

@@ -166,6 +166,46 @@ describe('transportStore.sendMessage: контракт 202 (ADR-118 §3)', () =>
     expect(msgs[0]).toMatchObject({ id: 'm-new', ord: 1, content: 'привет' })
   })
 
+  it('вне хода: реплика вставляется по снимку из 202 — окончательный вид сразу', async () => {
+    // ADR-118 §3: сервер отдаёт снимок принятого сообщения — раскрытые сниппеты,
+    // части-вложения, метаданные. Лента не должна ждать перечитывания истории.
+    mocks.api.enqueueMessage.mockResolvedValue({
+      messageId: 'm-snap',
+      mode: 'queue',
+      position: null,
+      message: {
+        id: 'm-snap',
+        role: 'user',
+        author: 'local',
+        content: 'проверь ТЕЛО СНИППЕТА [image: photo.png]',
+        parts: [
+          { id: 'text-1', type: 'text', data: 'проверь ТЕЛО СНИППЕТА' },
+          {
+            id: 'part-1',
+            type: 'image',
+            data: { blobPath: 'attachments/ab/hash', sha256: 'hash', mime: 'image/png', size: 12, name: 'photo.png' },
+          },
+        ],
+        metadata: { stream_id: 'm-snap', snippetExpansions: ['foo'] },
+        created_at: '2026-10-30T00:00:09Z',
+      },
+    })
+
+    await useTransportStore.getState().sendMessage('s1', 'проверь #foo [image: photo.png]')
+
+    const msg = useChatStore.getState().messagesBySession['s1']![0]!
+    // Текст — раскрытый (а не набранный), части-вложения на месте.
+    expect(msg.content).toBe('проверь ТЕЛО СНИППЕТА [image: photo.png]')
+    expect(msg.parts).toHaveLength(2)
+    expect(msg.parts?.[1]).toMatchObject({ id: 'part-1', type: 'image' })
+    expect(msg.metadata).toMatchObject({ snippetExpansions: ['foo'] })
+    // Время — серверное (снимок), а не клиентское.
+    expect(msg.time_origin).toBe('server')
+    expect(msg.created_at).toBe('2026-10-30T00:00:09Z')
+    // Вклиниванием обычная реплика не является.
+    expect(msg.steerPending).toBeUndefined()
+  })
+
   it('режим steer → строка очереди не создаётся', async () => {
     startTurn()
     mocks.api.enqueueMessage.mockResolvedValue({ messageId: 'm-steer', mode: 'steer', position: null })

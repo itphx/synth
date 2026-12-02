@@ -1403,17 +1403,22 @@ function reconcileQueueFromApi(sid: string): Promise<void> {
 }
 
 /**
- * ADR-118 §4: снимок сообщения (`message.enqueued`) → запись ленты.
+ * ADR-118 §4: снимок сообщения (`message.enqueued` / поле `message` ответа `202`)
+ * → запись ленты.
  *
  * `ord` не выдан (сообщение ещё не материализовано в истории) — состояние
  * «вклинивается в ход» показывает поле `steerPending` (в разметку оно не
  * попадает: реплика рисуется обычным пузырём). Поля — те же, что у DTO
  * сообщения (id/role/author/content/parts/metadata/время).
+ *
+ * `steerPending` — только для вклинивания (`delivery: 'steer'`): обычная
+ * реплика, вставленная по снимку из ответа `202`, вклиниванием не является.
  */
-function steerPendingMessageFromSnapshot(
+function messageFromSnapshot(
   messageId: string,
   snapshot: Record<string, unknown>,
   index: number,
+  opts?: { steerPending?: boolean },
 ): MessageData {
   const content = typeof snapshot.content === 'string' ? snapshot.content : ''
   const parts = Array.isArray(snapshot.parts) ? (snapshot.parts as Part[]) : undefined
@@ -1445,10 +1450,10 @@ function steerPendingMessageFromSnapshot(
     pinned: false,
     hidden: false,
     created_at: createdAt,
-    // Снимок вклинивания приходит с сервера (`serializeEnqueuedMessage`) — время
-    // серверное, сравнивать его с клиентским нельзя.
+    // Снимок приходит с сервера (`serializeEnqueuedMessage`) — время серверное,
+    // сравнивать его с клиентским нельзя.
     time_origin: 'server',
-    steerPending: true,
+    ...(opts?.steerPending ? { steerPending: true } : {}),
   }
 }
 
@@ -3077,7 +3082,7 @@ export function createDispatcher(): EventDispatcher {
           .map((m) => m.index)
           .filter((i): i is number => typeof i === 'number' && Number.isFinite(i))
         const index = indexes.length > 0 ? Math.max(...indexes) + 1 : 0
-        const message = steerPendingMessageFromSnapshot(messageId, snapshot, index)
+        const message = messageFromSnapshot(messageId, snapshot, index, { steerPending: true })
         // Материализованное сообщение (у него `ord`) вклинивающимся быть не
         // может: позднее событие маркер ожидания не возвращает.
         if (existing?.ord != null) message.steerPending = false
@@ -5145,26 +5150,47 @@ export const useTransportStore = create<TransportState>()((set, get) => ({
         : null
     const msgs = chat.messagesBySession[sessionId] || []
     const nextIndex = msgs.length > 0 ? Math.max(...msgs.map((m) => m.index)) + 1 : 0
-    chat.upsertMessage(sessionId, {
-      index: nextIndex,
-      id: accepted.messageId,
-      role: 'user',
-      content: text,
-      ord: null,
-      turn_id: null,
-      status: 'completed',
-      agent_role: agentRole ?? null,
-      provider: provider ?? null,
-      model: model ?? null,
-      disabled: false,
-      pinned: false,
-      hidden: false,
-      ...(steerMeta ? { metadata: steerMeta } : {}),
-      created_at: new Date().toISOString(),
-      // Оптимистичная вставка: время клиентское — серверное придёт с
-      // `message.delivered`/снимком истории.
-      time_origin: 'client',
-    })
+    // ADR-118 §3: сервер отдаёт снимок принятого сообщения (`message`) — реплика
+    // сразу рисуется в окончательном виде: раскрытые `#`-сниппеты (ADR-126 §4),
+    // разметка раскрытого текста, части-вложения с серверными id (ADR-115),
+    // метаданные (`snippetExpansions`/`secretRefs`/…). Без снимка (старое ядро,
+    // режимы `steer`/`interrupt`) — прежний путь: текст как набран, а окончательный
+    // вид приходит с `message.delivered`/снимком истории.
+    const snapshot = accepted.message
+    const fromSnapshot = snapshot
+      ? messageFromSnapshot(accepted.messageId, snapshot, nextIndex)
+      : null
+    chat.upsertMessage(sessionId, fromSnapshot
+      ? {
+          ...fromSnapshot,
+          status: 'completed',
+          agent_role: agentRole ?? null,
+          provider: provider ?? null,
+          model: model ?? null,
+          ...(steerMeta
+            ? { metadata: { ...(fromSnapshot.metadata ?? {}), ...steerMeta } }
+            : {}),
+        }
+      : {
+          index: nextIndex,
+          id: accepted.messageId,
+          role: 'user',
+          content: text,
+          ord: null,
+          turn_id: null,
+          status: 'completed',
+          agent_role: agentRole ?? null,
+          provider: provider ?? null,
+          model: model ?? null,
+          disabled: false,
+          pinned: false,
+          hidden: false,
+          ...(steerMeta ? { metadata: steerMeta } : {}),
+          created_at: new Date().toISOString(),
+          // Оптимистичная вставка: время клиентское — серверное придёт с
+          // `message.delivered`/снимком истории.
+          time_origin: 'client',
+        })
     return accepted
   },
 

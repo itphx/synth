@@ -12,6 +12,7 @@ import {
 } from '@itphx/synth-shared';
 import type { Message, QueueStatePayload, Session } from '@itphx/synth-shared';
 import { enqueueSteerMessage, publishQueueState, reorderPendingMessages } from '../../queue/processor.js';
+import { serializeEnqueuedMessage } from '../serialize.js';
 import { isRemoteRef, toLocalId, remoteErrorToHttp } from '../../remote/aggregate.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
 import { createSessionAccessGuard, createSessionAccessPredicate } from '../session-access-guard.js';
@@ -260,6 +261,15 @@ export function createQueueRoutes(
       : undefined;
 
     let texts: string[] = [];
+    /**
+     * ADR-118 §3 (аддитивно): возвращённые сообщения — снимки с частями.
+     *
+     * `texts` несут только текст, а вложения живут в `parts` (ADR-115): без
+     * снимка возврат в поле ввода терял картинки/файлы — человек видел текст
+     * с маркером `[image: …]`, но без самого вложения. Снимок — та же форма,
+     * что у `message.enqueued` (без `ord`: записи в истории ещё нет).
+     */
+    let returnedMessages: Message[] = [];
     let remainingCount = 0;
     /** Найден ли элемент по `id` внутри мутации (гонка: исчез между чтениями). */
     let idRemoved = false;
@@ -277,6 +287,7 @@ export function createQueueRoutes(
         if (!msg) return;
         idRemoved = true;
         texts = [msg.content];
+        returnedMessages = [msg];
         const sid = msg.metadata?.stream_id as string | undefined;
         removedStreamIds = sid ? [sid] : [];
         s.pendingMessages = s.pendingMessages.filter((m) => m.id !== targetId);
@@ -284,11 +295,13 @@ export function createQueueRoutes(
         const msg = s.pendingMessages[index];
         if (!msg) return;
         texts = [msg.content];
+        returnedMessages = [msg];
         const sid = msg.metadata?.stream_id as string | undefined;
         removedStreamIds = sid ? [sid] : [];
         s.pendingMessages = s.pendingMessages.filter((_, i) => i !== index);
       } else {
         texts = s.pendingMessages.map((m) => m.content);
+        returnedMessages = s.pendingMessages.slice();
         removedStreamIds = s.pendingMessages
           .map((m) => m.metadata?.stream_id as string | undefined)
           .filter((id): id is string => !!id);
@@ -349,7 +362,16 @@ export function createQueueRoutes(
       eventBus.publish(sessionId, 'message.deleted', { message_id: messageId });
     }
 
-    return c.json({ texts });
+    return c.json({
+      texts,
+      // Аддитивно: снимки возвращённых сообщений (части-вложения, метаданные) —
+      // по ним клиент восстанавливает чипы вложений в композере. Значения
+      // секретов вычищены (ADR-036): возврат в поле ввода их не раскрывает —
+      // при повторной отправке придёт свежий снимок с нужным правом.
+      ...(returnedMessages.length > 0
+        ? { messages: returnedMessages.map((m) => serializeEnqueuedMessage(m)) }
+        : {}),
+    });
   });
 
   // POST /:sessionId/reorder — переупорядочить обычную очередь (DnD в UI).

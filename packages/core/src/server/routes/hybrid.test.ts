@@ -194,6 +194,8 @@ interface PromptAcceptedBody {
   messageId: string;
   mode: string;
   position: number | null;
+  /** ADR-118 §3 (аддитивно): снимок принятого сообщения от удалённой стороны. */
+  message?: Record<string, unknown>;
 }
 
 /** Страница сообщений: `session_id` переписан в `remote:`-форму. */
@@ -421,6 +423,38 @@ describe('Hybrid routes: агрегация миров (remoteClient)', () => {
       const body = (await res.json()) as PromptAcceptedBody;
       expect(body).toEqual({ messageId: 'rm-1', mode: 'queue', position: null });
       expect(remote.promptSession).toHaveBeenCalledWith('rs-1', { content: 'привет' }, expect.anything());
+    });
+
+    it('удалённая сторона прислала снимок `message` → локальный 202 несёт его же', async () => {
+      // ADR-118 §3 (аддитивно): снимок принятого сообщения пробрасывается как
+      // есть — политику раскрытия секретов применила сторона-владелец данных,
+      // локальный core поля не пересобирает и не валидирует.
+      const snapshot = {
+        id: 'rm-2',
+        role: 'user',
+        author: 'local',
+        content: 'проверь ТЕЛО СНИППЕТА',
+        parts: [{ id: 'p-1', type: 'text', data: 'проверь ТЕЛО СНИППЕТА' }],
+        metadata: { snippetExpansions: [{ name: 'foo' }] },
+        created_at: '2026-01-01T00:00:00.000Z',
+      };
+      const remote = createFakeRemoteClient({
+        promptSession: vi.fn().mockResolvedValue(
+          new Response(
+            JSON.stringify({ messageId: 'rm-2', mode: 'queue', position: null, message: snapshot }),
+            { status: 202, headers: { 'Content-Type': 'application/json' } },
+          ),
+        ),
+      });
+      const { app } = createTestApp(remote, tmpDir);
+      const res = await app.request('/api/v2/sessions/remote:rs-1/prompt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: 'привет' }),
+      });
+      expect(res.status).toBe(202);
+      const body = (await res.json()) as PromptAcceptedBody;
+      expect(body.message).toEqual(snapshot);
     });
 
     it('локальный id — обычный локальный промпт (не remoteClient)', async () => {

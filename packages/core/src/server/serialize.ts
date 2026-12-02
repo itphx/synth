@@ -598,15 +598,26 @@ export function serializeMessage(msg: Message, index: number, opts?: SerializeMe
  * событие уходит в канал сессии, а обфускация текста уже выполнена при
  * постановке (`enqueueUserMessage`) — реального секрета в снимке быть не
  * должно.
+ *
+ * Тот же снимок уходит в ответе `202` на приём сообщения (ADR-118 §3,
+ * аддитивное поле `message`): клиент вставляет реплику сразу в окончательном
+ * виде — раскрытые сниппеты, части-вложения, метаданные. Там адресат —
+ * отправитель запроса, поэтому значения секретов решает вызывающий
+ * (`redactSecrets: false` — читателю с правом раскрытия, как в `GET /messages`).
  */
-export function serializeEnqueuedMessage(msg: Message): EnqueuedMessageSnapshot {
+export function serializeEnqueuedMessage(
+  msg: Message,
+  opts?: { redactSecrets?: boolean },
+): EnqueuedMessageSnapshot {
   return {
     id: msg.id,
     role: msg.role,
     ...(msg.author ? { author: msg.author } : {}),
     content: msg.content,
     parts: msg.parts.map((p) => ({ id: p.id, type: p.type, data: p.data })),
-    metadata: redactSecretValues(msg.metadata) ?? null,
+    metadata: (opts?.redactSecrets === false
+      ? msg.metadata || null
+      : redactSecretValues(msg.metadata) ?? null),
     created_at: msg.createdAt,
   };
 }

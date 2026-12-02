@@ -13,6 +13,7 @@ import { useI18n } from '@/lib/i18n'
 import { STATE_LABEL_KEYS, resolveSecretState } from '@/lib/vault/secretState'
 import { SECRETS_INSTANCE_KEY, useSecretsStore } from '@/stores/secretsStore'
 import { MarkdownContent, MENTION_TOKEN_REGEX } from './MarkdownContent'
+import type { MediaPlaceholderHint } from './MarkdownContent'
 
 /**
  * Плейсхолдер секрета LLM Gateway (ADR-036): ⟦SYNTH_SECRET_N⟧.
@@ -634,6 +635,12 @@ interface SecretUserMarkdownProps {
   agents?: AgentInfo[]
   /** `markdown` — разметка (по умолчанию), `plain` — текст как набран. */
   mode: 'markdown' | 'plain'
+  /**
+   * Вложения сообщения — для подсветки их плейсхолдеров в тексте
+   * (`[image: photo.png]`): подсвечивается только реально прикреплённое и
+   * доступное вложение (см. `MarkdownContent`).
+   */
+  mediaPlaceholders?: MediaPlaceholderHint[]
 }
 
 /**
@@ -660,6 +667,7 @@ export function SecretUserMarkdown({
   sessionId,
   agents = [],
   mode,
+  mediaPlaceholders,
 }: SecretUserMarkdownProps) {
   const { t } = useI18n()
   const hiddenText = t('gateway.secret.hidden')
@@ -700,6 +708,7 @@ export function SecretUserMarkdown({
         escapeRawHtml
         highlightMentions
         agents={agents}
+        mediaPlaceholders={mediaPlaceholders}
       />
     </div>
   )

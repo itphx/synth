@@ -1,5 +1,6 @@
 // queue: домен API v2 (ADR-095) — объект `queueApi` и его DTO.
 
+import type { EnqueuedMessageSnapshot } from '@itphx/synth-shared/types'
 import { BASE_URL, fetchJSON } from './base'
 
 /**
@@ -47,7 +48,17 @@ export const queueApi = {
     })
   },
 
-  async returnQueue(sessionId: string, target?: QueueTarget): Promise<{ texts: string[] }> {
+  /**
+   * Вернуть сообщение (или всю очередь) в поле ввода.
+   *
+   * `texts` — тексты возвращённых сообщений (прежний контракт). Аддитивно
+   * `messages` — снимки с частями (ADR-118 §3): по ним композер восстанавливает
+   * чипы вложений (ADR-115) — без снимка возврат терял картинки/файлы.
+   */
+  async returnQueue(
+    sessionId: string,
+    target?: QueueTarget,
+  ): Promise<{ texts: string[]; messages?: EnqueuedMessageSnapshot[] }> {
     const base = `${BASE_URL}/queue/${encodeURIComponent(sessionId)}/return`
     return fetchJSON(`${base}${targetQuery(target)}`, {
       method: 'POST',

@@ -11,6 +11,7 @@ import { enqueueUserMessage, enqueueSteerMessage, DEFAULT_AGENT_ID, SubagentResu
 import {
   serializeSession,
   serializeMessage,
+  serializeEnqueuedMessage,
   redactSessionSecretValues,
   SUMMARY_SERIALIZE_OPTS,
 } from '../serialize.js';
@@ -555,6 +556,17 @@ export interface SessionRouteMessages {
   parentNotFound: (c: Context) => string;
 }
 
+/**
+ * Минимум сессии, нужный для решения о раскрытии значений секретов
+ * (`ownerId`/`userId`).
+ *
+ * Полный документ не требуется: приём сообщения работает на метаданных
+ * (ADR-148), а политика раскрытия смотрит только владельца. Тип — общий для
+ * `resolveCanRevealSecrets` и опции `canRevealSecrets`, чтобы правило не
+ * расходилось между чтением сессии и ответом `202` на приём сообщения.
+ */
+export type SessionSecretsSubject = Pick<Session, 'ownerId' | 'userId'>;
+
 export interface SessionRoutesOptions {
   /** PROP-154 (Ф1): preflight архивации сессии — живые привязки (таймеры/расписания/процессы/терминалы). Пустой массив — можно архивировать. */
   archivePreflight?: (sessionId: string) => Promise<ArchiveBlocker[]>;
@@ -681,7 +693,7 @@ export interface SessionRoutesOptions {
    * ниже (ADR-151, аудит F-4). Остальным читателям (участник проекта, `LEAD`
    * без владения, `AUDITOR`) значения вычищаются.
    */
-  canRevealSecrets?: (c: Context, session: Session) => boolean | Promise<boolean>;
+  canRevealSecrets?: (c: Context, session: SessionSecretsSubject) => boolean | Promise<boolean>;
   /**
    * ADR-151 (аудит F-4): роль аудита инстанса (`AUDITOR`) у пользователя запроса.
    *
@@ -1860,7 +1872,7 @@ export function createSessionRoutes(
    */
   const resolveCanRevealSecrets = async (
     c: Context,
-    session: Session,
+    session: SessionSecretsSubject,
     userId?: string,
   ): Promise<boolean> => {
     const owner = session.ownerId ?? session.userId;
@@ -3842,6 +3854,16 @@ export function createSessionRoutes(
             messageId: typeof payload.messageId === 'string' ? payload.messageId : requestedMessageId,
             mode: payload.mode === 'steer' || payload.mode === 'interrupt' ? payload.mode : mode,
             position: typeof payload.position === 'number' ? payload.position : null,
+            // ADR-118 §3 (аддитивно): снимок принятого сообщения пробрасывается
+            // **как есть** — это тот же снимок, что отдала сторона-владелец
+            // данных, и политику раскрытия секретов она уже применила (своим
+            // `resolveCanRevealSecrets`). Полей не валидируем: снимок — данные,
+            // а не контракт, который локальная сторона вправе пересобирать.
+            // Старая удалённая сторона поля не присылает — клиент деградирует
+            // на «текст как набран».
+            ...(payload.message && typeof payload.message === 'object'
+              ? { message: payload.message }
+              : {}),
           }, 202);
         }
         // Ответ удалённого сервера 4xx (напр. `400 PROVIDER_DISABLED`/
@@ -4566,6 +4588,10 @@ export function createSessionRoutes(
     // `sessionManager` напрямую.
 
     if (content) {
+      // ADR-118 §3 (аддитивно): принятое сообщение — для снимка в ответе `202`.
+      // Колбэк отдаёт объект **после** обфускации (ADR-036): реальных значений
+      // секретов в нём нет, а раскрытые сниппеты и части-вложения — есть.
+      let acceptedMessage: Message | undefined;
       const result = await enqueueUserMessage(
         sessionManager, eventBus, sessionId, message, queueManager, processMessage,
         (sid, msg) => orchestrator.obfuscateUserMessageForHistory(sid, msg),
@@ -4573,6 +4599,7 @@ export function createSessionRoutes(
           ...(turnPrincipal ? { principal: turnPrincipal } : {}),
           messageId: acceptedMessageId,
           ...(senderUserId ? { recipient: senderUserId } : {}),
+          onAccepted: (accepted) => { acceptedMessage = accepted; },
         },
       );
 
@@ -4602,10 +4629,22 @@ export function createSessionRoutes(
       // `text/event-stream` больше не возвращается: контракт приёма и контракт
       // наблюдения разведены (наблюдение за ходом — по шине событий, ADR-024).
       // Отмена соединения клиентом больше не рвёт наблюдение за ходом.
+      //
+      // Аддитивное поле `message` — снимок принятого сообщения (ADR-118 §3):
+      // клиент вставляет реплику сразу в окончательном виде (раскрытые
+      // сниппеты, части-вложения, метаданные), а не ждёт перечитывания истории
+      // в конце хода. Значения секретов — по тому же правилу, что у
+      // `GET /:id/messages` (решает `resolveCanRevealSecrets`).
+      const canReveal = acceptedMessage
+        ? await resolveCanRevealSecrets(c, session)
+        : false;
       return c.json({
         messageId: acceptedMessageId,
         mode: 'queue',
         position: result.pendingMessages.length,
+        ...(acceptedMessage
+          ? { message: serializeEnqueuedMessage(acceptedMessage, { redactSecrets: !canReveal }) }
+          : {}),
       }, 202);
     }
 

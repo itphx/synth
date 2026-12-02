@@ -871,10 +871,13 @@ export const sessionsApi = {
 
     // ADR-118 §3: контракт приёма — `202 {messageId, mode, position}`.
     // Старый сервер (ответ без этих полей) — принимаем как `queue` с известным id.
+    // Аддитивное поле `message` (снимок принятого сообщения) пробрасываем как
+    // есть: по нему лента рисует реплику сразу в окончательном виде.
     return {
       messageId: payload?.messageId || body.messageId as string,
       mode: payload?.mode || (options?.mode && options.mode !== 'queue' ? options.mode : 'queue'),
       position: typeof payload?.position === 'number' ? payload.position : null,
+      ...(payload?.message ? { message: payload.message } : {}),
     }
   },
 

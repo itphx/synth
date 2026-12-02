@@ -10,8 +10,9 @@
 // разметка — это остаётся у вызывающего (`ChatTab`).
 
 import { useCallback, useEffect, useState } from 'react'
-import type { SteerMode } from '@itphx/synth-shared/types'
+import type { Part, SteerMode } from '@itphx/synth-shared/types'
 import { useI18n } from '@/lib/i18n'
+import { restoreAttachmentsFromMessage } from '@/lib/attachments/restore'
 import { useNotification } from '@/hooks/useNotification'
 import { composerGlobalDefaults, composerSessionSettings, resolveComposerSelection, useComposerSelection } from '@/lib/composerSelection'
 import { useChatStore, type MessageData, type QueuedMessage, type QueueState } from '@/stores/chatStore'
@@ -299,8 +300,13 @@ export function useSessionComposer(sessionId: string): SessionComposerController
   const handleReturnQueue = useCallback(async () => {
     try {
       const resp = await synthApi.returnQueue(sessionId)
-      const data = resp as { texts?: string[] }
+      const data = resp as { texts?: string[]; messages?: Array<{ parts?: Part[] }> }
       if (data?.texts && data.texts.length > 0) {
+        // ADR-115: вложения возвращаются в композер вместе с текстом — снимки
+        // возвращённых сообщений несут `parts` (без них терялись картинки/файлы).
+        for (const message of data.messages ?? []) {
+          restoreAttachmentsFromMessage(sessionId, message.parts)
+        }
         useChatStore.getState().setRetryInput(sessionId, data.texts.join('\n\n'))
         useChatStore.getState().setPendingMessages(sessionId, [])
         useChatStore.getState().clearQueueState(sessionId)
@@ -323,8 +329,12 @@ export function useSessionComposer(sessionId: string): SessionComposerController
     }
     try {
       const resp = await synthApi.returnQueue(sessionId, { id: queued.id })
-      const data = resp as { texts?: string[] }
+      const data = resp as { texts?: string[]; messages?: Array<{ parts?: Part[] }> }
       if (data?.texts && data.texts.length > 0) {
+        // ADR-115: вложения возвращаются в композер вместе с текстом.
+        for (const message of data.messages ?? []) {
+          restoreAttachmentsFromMessage(sessionId, message.parts)
+        }
         useChatStore.getState().setRetryInput(sessionId, data.texts[0])
         const cur = useChatStore.getState().pendingBySession[sessionId] || []
         useChatStore.getState().setPendingMessages(sessionId, cur.filter((_, i) => i !== uiIndex))

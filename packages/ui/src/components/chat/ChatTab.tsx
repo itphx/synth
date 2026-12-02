@@ -9,7 +9,6 @@ import { applyHistoryPage, restoreLiveTurnFromSession } from '@/stores/transport
 import { synthApi, type AgentInfo, type StickyNoteData } from '@/lib/api/synthApi'
 import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
 import { restorePendingPermissions, restorePendingQuestions } from '@/lib/pendingRestore'
-import { attachmentThumbnailUrl } from '@/lib/api/attachments'
 import { useNotification } from '@/hooks/useNotification'
 import { confirm } from '@/lib/confirm'
 import { copyMessageText } from '@/lib/messageCopy'
@@ -37,9 +36,8 @@ import { useUIStore } from '@/stores/useUIStore'
 import { useNotificationStore } from '@/stores/notificationStore'
 import { turnKey } from '@/lib/sessionBadgeState'
 import { normalizeStopReason, stopReasonInfo, type StopReason } from '@/lib/stopReason'
-import { useAttachmentsStore, type RestorableAttachment } from '@/stores/attachmentsStore'
 import { toQueuedMessage } from './queueMessages'
-import type { MediaPartData, Part } from '@itphx/synth-shared/types'
+import { restoreAttachmentsFromMessage } from '@/lib/attachments/restore'
 
 interface ChatTabProps {
   tab: CenterTab
@@ -54,48 +52,6 @@ const EMPTY_SELECTED_IDS: Set<string> = new Set()
 // `toQueuedMessage` живёт в отдельном модуле (общий с контроллером композера),
 // но прежний импорт из `ChatTab` остаётся рабочим.
 export { toQueuedMessage }
-
-/**
- * ADR-115: восстановить вложения сообщения в композер («Повторить»).
- *
- * У медиа-части есть `blobPath` (серверный id вложения) и метаданные; исходного
- * `File` в истории нет, поэтому элементы сразу `ready`. Для изображений
- * `previewUrl` — **миниатюра** (`?variant=thumb`, ADR-115): превью 64×64 в
- * композере не должно тянуть полноразмерный оригинал (локального object URL
- * уже не существует). Нет миниатюры — `AttachedFilesList` один раз подставит
- * оригинал.
- */
-function restoreAttachmentsFromMessage(
-  sessionId: string,
-  parts: Part[] | null | undefined,
-): void {
-  if (!parts || parts.length === 0) return
-  const items: RestorableAttachment[] = []
-  for (const part of parts) {
-    if (
-      part.type !== 'image' &&
-      part.type !== 'audio' &&
-      part.type !== 'video' &&
-      part.type !== 'file'
-    ) {
-      continue
-    }
-    const data = part.data as MediaPartData | undefined
-    if (!data || typeof data.blobPath !== 'string' || data.blobPath === '') continue
-    const mimeType = typeof data.mime === 'string' && data.mime !== '' ? data.mime : 'application/octet-stream'
-    items.push({
-      blobPath: data.blobPath,
-      mimeType,
-      size: typeof data.size === 'number' ? data.size : 0,
-      name: data.name,
-      partId: part.id,
-      previewUrl: mimeType.toLowerCase().startsWith('image/')
-        ? attachmentThumbnailUrl(sessionId, part.id)
-        : undefined,
-    })
-  }
-  if (items.length > 0) useAttachmentsStore.getState().restore(sessionId, items)
-}
 
 /**
  * Предел автодогрузки истории дочерней сессии (страниц по 200 сообщений).

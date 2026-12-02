@@ -235,7 +235,8 @@ describe('POST /api/v2/queue/:sessionId/steer', () => {
     })
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ texts: ['второе'] });
+    // Аддитивно `messages` — снимки возвращённых сообщений (ADR-118 §3).
+    expect(await res.json()).toMatchObject({ texts: ['второе'] });
     const session = (await sessionManager.getSession(sessionId))!;
     expect(session.pendingMessages.map((m) => m.id)).toEqual([first.id]);
   });

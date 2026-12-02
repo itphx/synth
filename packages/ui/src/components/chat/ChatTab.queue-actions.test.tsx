@@ -11,6 +11,7 @@ import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { ChatTab } from './ChatTab'
 import { useChatStore } from '@/stores/chatStore'
+import { useAttachmentsStore } from '@/stores/attachmentsStore'
 import { resetChatStore } from '@/stores/testUtils'
 import { synthApi, type AgentInfo } from '@/lib/api/synthApi'
 import type { CenterTab } from '@/stores/useUIStore'
@@ -82,6 +83,7 @@ beforeAll(() => {
 beforeEach(() => {
   vi.clearAllMocks()
   resetChatStore()
+  useAttachmentsStore.setState({ bySession: {} })
   vi.mocked(synthApi.getSessionMessages).mockResolvedValue({ messages: [], session_id: SESSION } as never)
   vi.mocked(synthApi.getAgents).mockResolvedValue({ agents: [] as AgentInfo[], default_agent: 'assistant' })
   vi.mocked(synthApi.getSession).mockResolvedValue({
@@ -189,6 +191,52 @@ describe('ChatTab — строка очереди без id', () => {
 
     expect(synthApi.returnQueue).toHaveBeenCalledWith(SESSION, { id: 'msg-1' })
     expect(synthApi.steerQueue).not.toHaveBeenCalled()
+  })
+
+  it('«Вернуть в поле ввода»: восстанавливает вложения в композер (ADR-115)', async () => {
+    // Снимок возвращённого сообщения несёт `parts` — без него текст с маркером
+    // `[image: …]` возвращался, а самого вложения в композере не было.
+    vi.mocked(synthApi.returnQueue).mockResolvedValue({
+      texts: ['смотри [image: photo.png]'],
+      messages: [{
+        id: 'msg-1',
+        role: 'user',
+        content: 'смотри [image: photo.png]',
+        parts: [
+          { id: 'text-1', type: 'text', data: 'смотри' },
+          {
+            id: 'part-1',
+            type: 'image',
+            data: {
+              blobPath: 'attachments/ab/hash',
+              sha256: 'hash',
+              mime: 'image/png',
+              size: 12,
+              name: 'photo.png',
+            },
+          },
+        ],
+        created_at: '2026-01-01T00:00:00.000Z',
+      }],
+    } as never)
+
+    const container = await mountWithPending('msg-1')
+    const button = container.querySelector('[data-testid="queue-return-0"]') as HTMLButtonElement | null
+    expect(button).toBeTruthy()
+    await act(async () => {
+      button!.click()
+    })
+    await flush()
+
+    const restored = useAttachmentsStore.getState().bySession[SESSION] ?? []
+    expect(restored).toHaveLength(1)
+    expect(restored[0]).toMatchObject({
+      blobPath: 'attachments/ab/hash',
+      partId: 'attachments/ab/hash',
+      upload: 'ready',
+      name: 'photo.png',
+    })
+    expect(restored[0]!.previewUrl).toBe('/api/v2/sessions/s1/attachments/part-1?variant=thumb')
   })
 
   it('«В разрыв»: строка с id → steerQueue({id})', async () => {

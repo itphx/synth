@@ -50,13 +50,26 @@ function createMockQueueManager(opts?: { running?: boolean }) {
   };
 }
 
-function createMockOrchestrator() {
+function createMockOrchestrator(opts?: { secrets?: Record<string, string> }) {
   const processMessage = vi.fn().mockResolvedValue({});
   return {
     createProcessMessage: () => processMessage,
     cancel: vi.fn(),
     interrupt: vi.fn().mockReturnValue(true),
-    obfuscateUserMessageForHistory: vi.fn(async (_sid: string, message: unknown) => message),
+    /**
+     * ADR-036: обфускация подменяет реальные значения секретов плейсхолдерами.
+     * Мок по умолчанию возвращает сообщение как есть; `secrets` — карта
+     * `{ '⟦SYNTH_SECRET_1⟧': 'реальное-значение' }`, которую «применила»
+     * обфускация (нужна для проверки политики раскрытия в ответе `202`).
+     */
+    obfuscateUserMessageForHistory: vi.fn(async (_sid: string, message: unknown) => {
+      if (!opts?.secrets) return message;
+      const msg = message as { metadata?: Record<string, unknown> };
+      return {
+        ...(message as Record<string, unknown>),
+        metadata: { ...(msg.metadata ?? {}), secrets: opts.secrets },
+      };
+    }),
     getPromptInfo: vi.fn().mockResolvedValue({
       manifest: { totalChars: 10, estTokens: 3, stablePrefixChars: 5, entries: [] },
       history: {
@@ -77,7 +90,15 @@ function createMockOrchestrator() {
 
 function createTestApp(
   tmpDir: string,
-  opts?: { running?: boolean; userId?: string; realQueue?: boolean },
+  opts?: {
+    running?: boolean;
+    userId?: string;
+    realQueue?: boolean;
+    /** Доступ к сессии разрешён любому пользователю (проверяется политика, не доступ). */
+    allowAnyAccess?: boolean;
+    /** Карта обфускации, которую «применяет» мок обфускации (ADR-036). */
+    obfuscateSecrets?: Record<string, string>;
+  },
 ) {
   const app = new Hono();
   const fileStore = new FileStore({ dataDir: tmpDir });
@@ -87,7 +108,7 @@ function createTestApp(
   const queueManager = opts?.realQueue
     ? new RealQueueProcessorManager()
     : createMockQueueManager(opts);
-  const orchestrator = createMockOrchestrator();
+  const orchestrator = createMockOrchestrator({ secrets: opts?.obfuscateSecrets });
 
   const sessionRoutes = createSessionRoutes(
     createMockAuth(),
@@ -102,6 +123,9 @@ function createTestApp(
     {
       // Отправитель запроса — адресат адресного события `message.accepted`.
       ...(opts?.userId ? { resolveUserId: () => opts.userId as string } : {}),
+      // Доступ к сессии — не предмет проверки: политику раскрытия секретов
+      // проверяем у читателя, у которого доступ **есть**.
+      ...(opts?.allowAnyAccess ? { canAccess: () => true } : {}),
     },
   );
 
@@ -110,7 +134,20 @@ function createTestApp(
 }
 
 /** Тело ответа приёма (ADR-118 §3). */
-type AcceptedBody = { messageId: string; mode: string; position: number | null };
+type AcceptedBody = {
+  messageId: string;
+  mode: string;
+  position: number | null;
+  /** Аддитивно: снимок принятого сообщения (окончательный вид реплики). */
+  message?: {
+    id: string;
+    role: string;
+    content: string;
+    parts?: Array<{ id: string; type: string; data: unknown }>;
+    metadata?: Record<string, unknown> | null;
+    created_at: string;
+  };
+};
 
 describe('POST /api/v2/sessions/:id/prompt — контракт приёма (ADR-118 §3)', () => {
   let tmpDir: string;
@@ -146,6 +183,70 @@ describe('POST /api/v2/sessions/:id/prompt — контракт приёма (AD
 
     const fresh = (await sessionManager.getSession(session.id))!;
     expect(fresh.pendingMessages).toHaveLength(1);
+  });
+
+  it('202 несёт снимок принятого сообщения (окончательный вид реплики)', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir);
+    const session = await sessionManager.createSession({ title: 'P', userId: 'local' });
+
+    const res = await app.request(`/api/v2/sessions/${session.id}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: 'привет' }),
+    });
+    expect(res.status).toBe(202);
+    const body = (await res.json()) as AcceptedBody;
+
+    // ADR-118 §3 (аддитивно): клиент вставляет реплику сразу в окончательном
+    // виде — по снимку, а не по набранному тексту.
+    expect(body.message?.id).toBe(body.messageId);
+    expect(body.message?.role).toBe('user');
+    expect(body.message?.content).toBe('привет');
+    expect(body.message?.parts?.[0]).toMatchObject({ type: 'text', data: 'привет' });
+    expect(typeof body.message?.created_at).toBe('string');
+  });
+
+  it('снимок 202: значения секретов — только владельцу, не-владельцу пустые (fail-closed)', async () => {
+    // ADR-036 × ADR-118 §3: снимок принятого сообщения отдаётся по тому же
+    // правилу, что `GET /:id/messages` — реальные значения секретов видит
+    // только владелец сессии. Не-владелец получает ключи-плейсхолдеры с
+    // **пустыми** значениями, даже когда доступ к сессии у него есть.
+    const secrets = { '⟦SYNTH_SECRET_1⟧': 'реальное-значение' };
+    const cleared = { '⟦SYNTH_SECRET_1⟧': '' };
+
+    // Сессия принадлежит `owner-1`; доступ разрешён обоим (проверяем политику
+    // раскрытия, а не доступ).
+    const ownerApp = createTestApp(tmpDir, {
+      userId: 'owner-1',
+      allowAnyAccess: true,
+      obfuscateSecrets: secrets,
+    });
+    const session = await ownerApp.sessionManager.createSession({ title: 'P', userId: 'owner-1' });
+
+    const ownerRes = await ownerApp.app.request(`/api/v2/sessions/${session.id}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: 'привет' }),
+    });
+    expect(ownerRes.status).toBe(202);
+    const ownerBody = (await ownerRes.json()) as AcceptedBody;
+    expect(ownerBody.message?.metadata?.secrets).toEqual(secrets);
+
+    // Тот же инстанс данных, другой пользователь запроса.
+    const otherApp = createTestApp(tmpDir, {
+      userId: 'other-2',
+      allowAnyAccess: true,
+      obfuscateSecrets: secrets,
+    });
+    const otherRes = await otherApp.app.request(`/api/v2/sessions/${session.id}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: 'привет' }),
+    });
+    expect(otherRes.status).toBe(202);
+    const otherBody = (await otherRes.json()) as AcceptedBody;
+    // Ключ-плейсхолдер остаётся (клиент знает, что секрет есть), значение — нет.
+    expect(otherBody.message?.metadata?.secrets).toEqual(cleared);
   });
 
   it('ответ приходит сразу, даже когда ход активен (не ждёт финала хода)', async () => {

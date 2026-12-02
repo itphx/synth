@@ -51,6 +51,66 @@ interface MarkdownContentProps {
    * не пересобирать весь markdown на каждой дельте. Финальный текст парсится полностью.
    */
   streaming?: boolean
+  /**
+   * Вложения сообщения — для подсветки их плейсхолдеров в тексте (`[image: name]`).
+   *
+   * Плейсхолдер из текста **не убирается** (ADR-115: факт вложения не должен
+   * «испаряться» в строковых производных), но подсвечивается только когда
+   * вложение действительно прикреплено и доступно: `probeUrl` — адрес миниатюры
+   * (для изображений), `fallbackUrl` — оригинал. Оба не ответили — плейсхолдер
+   * остаётся обычным текстом.
+   */
+  mediaPlaceholders?: MediaPlaceholderHint[]
+}
+
+/**
+ * Вложение, чей плейсхолдер может встретиться в тексте сообщения.
+ *
+ * `type`/`name` — ровно те, что в плейсхолдере (`[image: photo.png]`);
+ * `probeUrl`/`fallbackUrl` — проверка доступности байтов (миниатюра → оригинал).
+ */
+export interface MediaPlaceholderHint {
+  type: string
+  name: string
+  probeUrl?: string
+  fallbackUrl?: string
+}
+
+/** Плейсхолдер медиа-части в тексте: `[image: name]` / `[file]` (ADR-115). */
+const MEDIA_PLACEHOLDER_REGEX = /\[(image|audio|video|file)(?:: ([^\]\n]+))?\]/g
+
+/** Класс подсвеченного плейсхолдера (стиль — `styles/index.css`). */
+export const MEDIA_PLACEHOLDER_CLASS = 'md-media-placeholder'
+
+/**
+ * Проверка доступности байтов вложения: миниатюра → оригинал.
+ *
+ * Оба адреса не ответили — подсветка снимается (плейсхолдер остаётся обычным
+ * текстом): «прикреплено» и «открывается» — одно состояние для человека.
+ * Проверка идёт тем же URL, что и превью в `MessageAttachments`, поэтому обычно
+ * попадает в кэш браузера и ничего не грузит.
+ */
+function probeMediaAvailability(span: HTMLElement, hint: MediaPlaceholderHint): void {
+  const probe = hint.probeUrl
+  if (!probe) return
+  if (typeof Image === 'undefined') return
+  const clear = (): void => {
+    if (!span.isConnected) return
+    span.replaceWith(document.createTextNode(span.textContent ?? ''))
+  }
+  const tryFallback = (): void => {
+    const fallback = hint.fallbackUrl
+    if (!fallback || fallback === probe) {
+      clear()
+      return
+    }
+    const image = new Image()
+    image.onerror = clear
+    image.src = fallback
+  }
+  const image = new Image()
+  image.onerror = tryFallback
+  image.src = probe
 }
 
 /** Длиннее — номера строк отключаем (DOM не раздуваем, счётчик не нужен). */
@@ -275,6 +335,7 @@ export function MarkdownContent({
   highlightMentions = false,
   resolveAsset,
   streaming = false,
+  mediaPlaceholders,
 }: MarkdownContentProps) {
   // Во время стрима показываем отложенный текст: React успевает пропускать
   // промежуточные дельты, парсится не каждый чанк. Финал (`streaming: false`) — полный.
@@ -531,6 +592,75 @@ export function MarkdownContent({
       parent.replaceChild(fragment, node)
     }
   }, [html, highlightMentions, agents])
+
+  /**
+   * Подсветка плейсхолдеров вложений (`[image: photo.png]`, ADR-115).
+   *
+   * Плейсхолдер остаётся в тексте (факт вложения не должен «испаряться»), но
+   * подсвечивается только когда вложение **действительно прикреплено и
+   * доступно**: часть есть в сообщении, а байты отдаются (миниатюра, иначе
+   * оригинал). Нет части или байты не пришли — плейсхолдер остаётся обычным
+   * текстом (не обещаем то, чего не открыть).
+   *
+   * Пост-проход по DOM — как у `@`-упоминаний: состояние зависит от данных
+   * сообщения, а не от текста, и меняется без смены разметки.
+   *
+   * Инварианты:
+   *  - код и ссылки не трогаем (`pre`/`code`/`a`);
+   *  - повторный прогон идемпотентен (в `.md-media-placeholder` не заходим);
+   *  - текст не меняется: оборачиваем текстовый узел, а не переписываем блок.
+   */
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container || !mediaPlaceholders || mediaPlaceholders.length === 0) return
+    const byKey = new Map(mediaPlaceholders.map((hint) => [`${hint.type}:${hint.name}`, hint]))
+
+    // Узлы собираем заранее: во время обхода DOM меняется (текстовый узел
+    // заменяется фрагментом), и «живой» walker по изменённому дереву врёт.
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT)
+    const nodes: Text[] = []
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      nodes.push(node as Text)
+    }
+
+    for (const node of nodes) {
+      const parent = node.parentElement
+      if (!parent) continue
+      if (parent.closest('pre, code, a, script, style')) continue
+      if (parent.closest(`.${MEDIA_PLACEHOLDER_CLASS}`)) continue
+      const text = node.data
+      if (!text.includes('[')) continue
+
+      MEDIA_PLACEHOLDER_REGEX.lastIndex = 0
+      const hits: Array<{ hint: MediaPlaceholderHint; index: number; length: number }> = []
+      let match: RegExpExecArray | null
+      while ((match = MEDIA_PLACEHOLDER_REGEX.exec(text)) !== null) {
+        const hint = byKey.get(`${match[1]}:${match[2] ?? ''}`)
+        if (!hint) continue
+        hits.push({ hint, index: match.index, length: match[0].length })
+      }
+      if (hits.length === 0) continue
+
+      const fragment = document.createDocumentFragment()
+      let lastIndex = 0
+      for (const hit of hits) {
+        if (hit.index > lastIndex) {
+          fragment.appendChild(document.createTextNode(text.slice(lastIndex, hit.index)))
+        }
+        const span = document.createElement('span')
+        span.className = MEDIA_PLACEHOLDER_CLASS
+        span.setAttribute('data-media-placeholder', hit.hint.type)
+        span.textContent = text.slice(hit.index, hit.index + hit.length)
+        fragment.appendChild(span)
+        lastIndex = hit.index + hit.length
+        probeMediaAvailability(span, hit.hint)
+      }
+      if (lastIndex < text.length) {
+        fragment.appendChild(document.createTextNode(text.slice(lastIndex)))
+      }
+      parent.replaceChild(fragment, node)
+    }
+  }, [html, mediaPlaceholders])
 
   // Делегирование клика: кнопки копирования и скачивания живут в HTML из marked,
   // не в React-дереве.

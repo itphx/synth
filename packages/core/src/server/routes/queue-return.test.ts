@@ -16,7 +16,7 @@ import { FileStore } from '../../storage/file-store.js';
 import { EventBus } from '../../events/bus.js';
 import type { QueueProcessorManager, ChatOrchestrator } from '../../index.js';
 import type { AuthKit } from '../../auth/local.js';
-import { generateId, makeTextPart, MessageRole, nowISO } from '@itphx/synth-shared';
+import { generateId, makeMediaPart, makeTextPart, MessageRole, nowISO } from '@itphx/synth-shared';
 import type { BusEvent, Message } from '@itphx/synth-shared';
 
 function createMockAuth(): AuthKit {
@@ -113,6 +113,48 @@ describe('POST /api/v2/queue/:sessionId/return — message.deleted', () => {
 
     // Счётчики очереди тоже обновлены.
     expect(events.some((e) => e.type === 'queue.state')).toBe(true);
+  });
+
+  it('ответ несёт снимки возвращённых сообщений — с частями-вложениями (ADR-115)', async () => {
+    // Без снимка возврат в поле ввода терял вложения: текст с маркером
+    // `[image: …]` возвращался, а самого вложения в композере не было.
+    const stream = generateId();
+    const media = makeMediaPart('image', {
+      blobPath: 'attachments/ab/hash',
+      sha256: 'hash',
+      mime: 'image/png',
+      size: 12,
+      name: 'photo.png',
+    });
+    const queued: Message = {
+      ...makeUserMessage('смотри [image: photo.png]', stream),
+      parts: [makeTextPart('смотри'), media],
+    };
+    await sessionManager.mutateMeta(sessionId, (meta) => {
+      meta.pendingMessages = [{ ...queued, id: 'p-1' }];
+    });
+
+    const res = await app.request(`/api/v2/queue/${sessionId}/return`, { method: 'POST' });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      texts: string[];
+      messages?: Array<{
+        id: string;
+        content: string;
+        parts?: Array<{ id: string; type: string; data: unknown }>;
+      }>;
+    };
+
+    // Текст с маркером вложения (маркер — производная от частей, ADR-115).
+    expect(body.texts).toHaveLength(1);
+    expect(body.texts[0]).toContain('[image: photo.png]');
+    expect(body.messages).toHaveLength(1);
+    expect(body.messages?.[0]?.id).toBe('p-1');
+    expect(body.messages?.[0]?.parts?.map((p) => p.type)).toEqual(['text', 'image']);
+    expect(body.messages?.[0]?.parts?.[1]?.data).toMatchObject({
+      blobPath: 'attachments/ab/hash',
+      name: 'photo.png',
+    });
   });
 
   it('сообщение активного стрима из истории не удаляется и события не получает', async () => {

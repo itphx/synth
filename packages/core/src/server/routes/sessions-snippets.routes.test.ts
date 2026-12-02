@@ -159,6 +159,38 @@ describe('POST /api/v2/sessions/:id/prompt — раскрытие сниппет
     expect(result.metadata?.snippetExpansions).toEqual(['foo']);
   });
 
+  it('ответ 202 несёт снимок принятого сообщения — уже с раскрытым текстом', async () => {
+    const { app, sessionManager, snippetService } = createTestApp();
+    await snippetService.create({ name: 'foo', body: 'ТЕЛО СНИППЕТА', scope: 'instance' });
+    const session = await sessionManager.createSession({ title: 'P', userId: 'local' });
+
+    const res = await app.request(`/api/v2/sessions/${session.id}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: 'проверь #foo' }),
+    });
+    expect(res.status).toBe(202);
+    const body = (await res.json()) as {
+      messageId: string;
+      message?: {
+        id: string;
+        role: string;
+        content: string;
+        parts?: Array<{ type: string; data: unknown }>;
+      };
+    };
+
+    // ADR-118 §3: снимок — тот же id, что в контракте приёма, и **уже раскрытый**
+    // текст: лента рисует реплику сразу в окончательном виде, а не «как набрано».
+    expect(body.message?.id).toBe(body.messageId);
+    expect(body.message?.role).toBe('user');
+    expect(body.message?.content).toBe('проверь ТЕЛО СНИППЕТА');
+    expect(body.message?.parts?.[0]).toMatchObject({
+      type: 'text',
+      data: 'проверь ТЕЛО СНИППЕТА',
+    });
+  });
+
   it('code-блок не раскрывается: `#foo` внутри fence остаётся текстом', async () => {
     const { app, sessionManager, snippetService } = createTestApp();
     await snippetService.create({ name: 'foo', body: 'ТЕЛО СНИППЕТА', scope: 'instance' });
