@@ -27,6 +27,14 @@ interface SubagentResumeBarProps {
   lastError: SubagentSessionError | null
   onResume: () => void
   /**
+   * ADR-155: продолжение инициирует **родитель** (`task.resume_session_id`) —
+   * результат ребёнка живёт в его собственном `tool_call`-е, а не отдельным
+   * сообщением в истории родителя. Задан — кнопка просит родителя продолжить
+   * (подпись `chat.subagent.askParent`); не задан (legacy-сессия без `parent_id`)
+   * — прежний служебный resume прогона.
+   */
+  onAskParent?: () => void
+  /**
    * Оставлено для совместимости с точкой монтирования (`ChatTab` передаёт
    * abort-обработчик): пока идёт возобновление, плашки нет, поэтому кнопка
    * «Стоп» здесь больше не рисуется (остановка — обычный «Стоп» сессии).
@@ -107,11 +115,17 @@ const TONES: Record<StopSeverity, { box: string; text: string; icon: IconName; b
  * «Повторить восстановление» (ручной сброс бюджета + запуск восстановления).
  * Это не дубль «Продолжить»: «Продолжить» — служебный resume прогона, а
  * повтор доступен и там, где `resumable` выключен (`restart`/`orphaned`).
+ *
+ * ADR-155: у дочерней сессии с известным родителем кнопка продолжения — **не**
+ * служебный resume (его результат родителю некуда доставить), а «Попросить
+ * родителя продолжить» (`onAskParent` → промпт в родителя, родитель вызывает
+ * `task({resume_session_id})`; итог приходит tool-результатом своего вызова).
  */
 export function SubagentResumeBar({
   sessionId,
   lastError,
   onResume,
+  onAskParent,
   recoveryExhausted = false,
   onRecoveryStarted,
 }: SubagentResumeBarProps) {
@@ -198,13 +212,14 @@ export function SubagentResumeBar({
         {info && !recoveryOnly && !attemptsLabel && <span className="flex-1" />}
         {recoverable && (
           <button
-            onClick={onResume}
+            onClick={onAskParent ?? onResume}
             className={cn(
               'shrink-0 rounded px-2 py-0.5 text-[0.6875rem] font-medium transition-colors',
               tone.button,
             )}
+            {...(onAskParent ? { 'data-testid': 'subagent-ask-parent' } : {})}
           >
-            {t('chat.subagent.resume')}
+            {onAskParent ? t('chat.subagent.askParent') : t('chat.subagent.resume')}
           </button>
         )}
         {recoveryExhausted && (

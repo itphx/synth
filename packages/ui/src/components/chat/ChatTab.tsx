@@ -274,6 +274,14 @@ export function ChatTab({ tab }: ChatTabProps) {
 
   const [sessionOrigin, setSessionOrigin] = useState<string | null>(null)
   /**
+   * ADR-155: родитель дочерней сессии — адресат кнопки «Попросить родителя
+   * продолжить» (промпт в родителя → он вызывает `task({resume_session_id})`).
+   * `null` — связки нет (legacy/корневая сессия) — работает прямой resume.
+   */
+  const [parentSessionId, setParentSessionId] = useState<string | null>(null)
+  /** Агент дочерней сессии — подпись в промпте родителю (ADR-155). */
+  const [childAgentRole, setChildAgentRole] = useState<string | null>(null)
+  /**
    * Источник истины о происхождении — **стор сессий**, а не локальное
    * состояние: список сессий уже несёт `session_origin`, он обновляется
    * синхронно и не зависит от того, дошла ли до конца загрузка детали.
@@ -412,6 +420,15 @@ export function ChatTab({ tab }: ChatTabProps) {
           }
           const sessData = session as unknown as Record<string, unknown>
           setSessionOrigin((sessData.session_origin as string) || null)
+          // ADR-155: продолжение дочерней сессии инициирует родитель — id нужен
+          // кнопке «Попросить родителя продолжить» (промпт в родителя).
+          setParentSessionId(
+            typeof sessData.parent_id === 'string' && sessData.parent_id !== '' ? sessData.parent_id : null,
+          )
+          const childSettings = session?.settings as Record<string, unknown> | undefined
+          setChildAgentRole(
+            typeof childSettings?.agentRole === 'string' ? childSettings.agentRole : null,
+          )
           const pendingMsgs = sessData.pending_messages as MessageData[] | undefined
           const hasActiveStream = sessData.current_stream != null || isStreaming
           if (pendingMsgs && pendingMsgs.length > 0) {
@@ -788,6 +805,39 @@ export function ChatTab({ tab }: ChatTabProps) {
       notify({ text: `${t('chat.subagent.resumeFailed')}: ${(e as Error).message}`, type: 'error', category: 'error', sessionId })
     }
   }, [sessionId, notify, t])
+
+  /**
+   * ADR-155: продолжение дочерней сессии инициирует **родитель**.
+   *
+   * Служебный resume ребёнка отдаёт итог вызывающему, а у отдельной кнопки
+   * вызывающего нет — результат просто некому доставить (именно это раньше
+   * писалось в историю родителя и рвало пары tool-вызовов). Поэтому кнопка
+   * просит родителя: отправляет ему сообщение, родитель вызывает
+   * `task({resume_session_id})` и получает итог обычным tool-результатом.
+   * Связки нет (legacy-сессия без `parent_id`) — прежний прямой resume.
+   */
+  const handleAskParentToContinue = useCallback(async () => {
+    if (!parentSessionId) {
+      void handleResumeSubagent()
+      return
+    }
+    const reason = lastSessionError?.stopReason
+      ?? lastSessionError?.errorType
+      ?? t('chat.subagent.errorStopped')
+    try {
+      await synthApi.enqueueMessage(
+        parentSessionId,
+        t('chat.subagent.askParentPrompt', {
+          id: sessionId,
+          agent: childAgentRole ?? '—',
+          reason,
+        }),
+      )
+      notify({ text: t('chat.subagent.askParentSent'), type: 'info', category: 'system', sessionId })
+    } catch (e) {
+      notify({ text: `${t('chat.subagent.askParentFailed')}: ${(e as Error).message}`, type: 'error', category: 'error', sessionId })
+    }
+  }, [parentSessionId, sessionId, childAgentRole, lastSessionError, handleResumeSubagent, notify, t])
 
   const handleStopSubagentResume = useCallback(async () => {
     try {
@@ -1193,6 +1243,7 @@ export function ChatTab({ tab }: ChatTabProps) {
                   sessionId={sessionId}
                   lastError={lastSessionError}
                   onResume={handleResumeSubagent}
+                  {...(parentSessionId ? { onAskParent: () => void handleAskParentToContinue() } : {})}
                   onStop={handleStopSubagentResume}
                   recoveryExhausted={recoveryExhausted}
                   onRecoveryStarted={() => void reloadSessionState()}

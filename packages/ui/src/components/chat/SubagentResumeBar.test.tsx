@@ -328,3 +328,62 @@ describe('SubagentResumeBar — ADR-149: повтор восстановлени
     expect(recoveryButton(container)).toBeDefined()
   })
 })
+
+/**
+ * ADR-155: у дочерней сессии с известным родителем кнопка продолжения — не
+ * служебный resume (его результат родителю некуда доставить), а «Попросить
+ * родителя продолжить»: промпт уходит в родителя, а родитель вызывает
+ * `task({resume_session_id})` и получает итог своим tool-результатом.
+ */
+describe('SubagentResumeBar — ADR-155 «попросить родителя продолжить»', () => {
+  beforeAll(() => {
+    useI18nStore.setState({ locale: 'ru', dictionary: ruDict, loadingLocale: null })
+  })
+
+  async function renderBarWithAsk(
+    lastError: SubagentSessionError | null,
+    handlers: { onResume: () => void; onAskParent: () => void },
+  ): Promise<HTMLElement> {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    roots.push({ root, container })
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <SubagentResumeBar
+            sessionId="child"
+            lastError={lastError}
+            onResume={handlers.onResume}
+            onAskParent={handlers.onAskParent}
+          />
+        </I18nProvider>,
+      )
+    })
+    return container
+  }
+
+  it('подпись «Попросить родителя продолжить», клик зовёт onAskParent (не onResume)', async () => {
+    let resumed = 0
+    let asked = 0
+    const container = await renderBarWithAsk(
+      { attempts: 3, maxRetries: 3, errorType: 'network_error' },
+      { onResume: () => { resumed += 1 }, onAskParent: () => { asked += 1 } },
+    )
+
+    const btn = findBtn(container, 'Попросить родителя продолжить')
+    expect(btn).toBeDefined()
+    expect(findBtn(container, 'Продолжить')).toBeUndefined()
+
+    await act(async () => { btn!.click() })
+    expect(asked).toBe(1)
+    expect(resumed).toBe(0)
+  })
+
+  it('без onAskParent — прежняя кнопка «Продолжить» (legacy-сессия без родителя)', async () => {
+    const container = await renderBar('child', {
+      attempts: 3, maxRetries: 3, errorType: 'network_error',
+    }, { onResume: () => {}, onStop: () => {} })
+    expect(findBtn(container, 'Продолжить')).toBeDefined()
+  })
+})

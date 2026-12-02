@@ -2416,6 +2416,12 @@ export const dict = {
   'chat.subagent.errorStopped': 'Subagent stopped: provider error',
   'chat.subagent.errorAttempts': 'attempts: {attempts}/{max}',
   'chat.subagent.resume': 'Resume',
+  // ADR-155: the parent initiates the continuation (`task.resume_session_id`) — the
+  // child result lives in the parent's own tool call, not in a separate parent message.
+  'chat.subagent.askParent': 'Ask the parent to continue',
+  'chat.subagent.askParentSent': 'Request sent to the parent session',
+  'chat.subagent.askParentFailed': 'Failed to send the request to the parent',
+  'chat.subagent.askParentPrompt': 'Continue child session {id} (agent {agent}): it stopped ({reason}). Call `task` with `resume_session_id: "{id}"` and take the result.',
   'chat.subagent.resuming': 'Resuming…',
   'chat.subagent.stop': 'Stop',
   'chat.subagent.resumeFailed': 'Failed to resume subagent',

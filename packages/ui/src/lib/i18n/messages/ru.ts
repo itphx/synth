@@ -2397,6 +2397,12 @@ export const dict = {
   'chat.subagent.errorStopped': 'Сабагент остановлен: ошибка провайдера',
   'chat.subagent.errorAttempts': 'попыток: {attempts}/{max}',
   'chat.subagent.resume': 'Продолжить',
+  // ADR-155: продолжение инициирует родитель (`task.resume_session_id`) — результат
+  // ребёнка живёт в его собственном вызове, а не отдельным сообщением в родителе.
+  'chat.subagent.askParent': 'Попросить родителя продолжить',
+  'chat.subagent.askParentSent': 'Запрос отправлен родительской сессии',
+  'chat.subagent.askParentFailed': 'Не удалось отправить запрос родителю',
+  'chat.subagent.askParentPrompt': 'Продолжи дочернюю сессию {id} (агент {agent}): она остановилась ({reason}). Вызови `task` с `resume_session_id: "{id}"` и прими результат.',
   'chat.subagent.resuming': 'Возобновление…',
   'chat.subagent.stop': 'Остановить',
   'chat.subagent.resumeFailed': 'Не удалось возобновить сабагента',
