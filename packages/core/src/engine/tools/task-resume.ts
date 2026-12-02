@@ -21,7 +21,7 @@
  * поэтому повторный resume и abort через POST /sessions/:id/abort работают.
  */
 import type { Message, Session, RouterConfig, PermissionConfig, SecurityConfig, EventType, WorkspaceOutsideRootPolicy, ProfileStore } from '@itphx/synth-shared';
-import { MessageRole, nowISO, generateId, makeTextPart } from '@itphx/synth-shared';
+import { MessageRole, nowISO, generateId, makeTextPart, compactText, readableTaskResult } from '@itphx/synth-shared';
 import type { BaseProvider } from '../../providers/base.js';
 import type { SessionManager } from '../../sessions/manager.js';
 import type { EventBus } from '../../events/bus.js';
@@ -459,17 +459,29 @@ export async function runSubagentResume(
     let i18nParams: Record<string, string>;
     const summaryOrEmpty = summary || sm('task.empty_response');
     if (status === 'completed') {
+      // `content` — полный отчёт ребёнка: он уходит **модели** (родителю нужен
+      // результат для приёмки), контракт контекста не меняем.
       content = sm('task.resume_result', { type: agentRole, summary: summaryOrEmpty });
       i18nKey = 'task.resume_result';
-      i18nParams = { type: agentRole, summary: summaryOrEmpty };
+      // Человекочитаемая ветка (`metadata.i18n`, её рисует UI) — **выжимка**, а
+      // не весь отчёт: полный текст уже есть в сессии ребёнка, второй экземпляр
+      // в ленте родителя читается как «сообщение сабагента прилетело в мой
+      // чат» (репорт владельца). Полный текст — по ссылке на сессию ребёнка
+      // (`metadata.child_session_id`).
+      i18nParams = { type: agentRole, summary: compactText(summaryOrEmpty) };
     } else if (status === 'aborted') {
       content = sm('task.resume_aborted', { type: agentRole });
       i18nKey = 'task.resume_aborted';
       i18nParams = { type: agentRole };
     } else {
+      // `content` — машинно-полный конверт `<task_result>`: он уходит модели,
+      // контракт контекста не меняем. Человекочитаемая ветка (`metadata.i18n`,
+      // её рисует UI) получает только фразу причины — без XML-конверта
+      // (`readableTaskResult` вырезает машинные блоки; для обычного текста
+      // возвращает его как есть, пустой остаток = причины нет).
       content = sm('task.resume_failed', { type: agentRole, error: result.content });
       i18nKey = 'task.resume_failed';
-      i18nParams = { type: agentRole, error: result.content };
+      i18nParams = { type: agentRole, error: readableTaskResult(result.content) };
     }
 
     const parentMsg: Message = {

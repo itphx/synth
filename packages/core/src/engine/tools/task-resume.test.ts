@@ -447,6 +447,14 @@ describe('resume дочерней сессии саб-агента (B2)', () => 
     expect(resumeResultMsg!.metadata!.child_session_id).toBe(child);
     expect(resumeResultMsg!.metadata!.resume_status).toBe('completed');
     expect(resumeResultMsg!.content).toContain('RESUMED OK');
+    // Человекочитаемая ветка (`metadata.i18n.params.summary`, её рисует UI) —
+    // **выжимка** отчёта: полный текст уже в сессии ребёнка, дублировать его
+    // в ленте родителя нельзя (репорт владельца).
+    const i18nSummary = (resumeResultMsg!.metadata!.i18n as { params?: { summary?: string } })
+      .params?.summary;
+    expect(i18nSummary).toBeDefined();
+    expect(i18nSummary).not.toContain('\n');
+    expect(i18nSummary!.length).toBeLessThanOrEqual(401);
 
     // События: resume.started/finished у ребёнка, message.added/session.updated у родителя
     const newEvents = events.slice(eventsBefore);
@@ -599,6 +607,14 @@ describe('resume дочерней сессии саб-агента (B2)', () => 
     expect(resumeResultMsg).toBeDefined();
     expect(resumeResultMsg.metadata!.resume_status).toBe('failed');
     expect((resumeResultMsg.metadata!.i18n as { key?: string }).key).toBe('task.resume_failed');
+    // Человекочитаемая ветка (`metadata.i18n.params.error`, её рисует UI) —
+    // только фраза причины, без машинного конверта `<task_result>`.
+    const i18nError = (resumeResultMsg.metadata!.i18n as { params?: { error?: string } }).params?.error;
+    expect(i18nError).toBeDefined();
+    expect(i18nError).not.toContain('<task_result>');
+    expect(i18nError).toContain('empty subagent response');
+    // `content` остаётся машинно-полным: конверт уходит модели.
+    expect(resumeResultMsg.content).toContain('<task_result>');
     expect(resumeResultMsg.content).toContain('failed');
     expect(resumeResultMsg.content).toContain('empty subagent response');
     expect(resumeResultMsg.content).not.toContain('completed');

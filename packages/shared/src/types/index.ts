@@ -5,6 +5,9 @@
 // --- Доменные модули ---
 // Common enums + сообщения/части (MessageRole, Message, Part, …)
 export * from './message.js';
+// Служебные user-сообщения: единая классификация для ядра и UI
+// (`SERVICE_USER_MESSAGE_TYPES`, `isServiceUserMessage`, `readableTaskResult`)
+export * from './service-messages.js';
 // Сессии, режимы, todo, настройки, статистика сессии
 export * from './session.js';
 // Промпт: состояние/манифест/история (ADR-070/071)

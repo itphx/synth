@@ -3,15 +3,26 @@
  *
  * В историю попадают не только реплики пользователя: steer-инъекции (ADR-104),
  * уведомления фоновых прогонов (ADR-111/ADR-113), сообщения шедулера (ADR-051),
- * срабатывания таймеров (PROP-141) и синтетические/локальные (`ephemeral`)
- * сообщения тоже имеют `role: 'user'`.
+ * срабатывания таймеров (PROP-141), результат возобновления саб-агента
+ * (ADR-149), инструкции продолжения после лимита вывода (ADR-041) и
+ * синтетические/локальные (`ephemeral`) сообщения тоже имеют `role: 'user'`.
  * Для потребителей, которым нужен именно **диалог** (авто-тайтл, подсчёт
  * реплик в финализации хода), служебные сообщения не должны считаться второй
  * репликой пользователя — иначе, например, steer-инъекция, персистящаяся на
  * границе шага, блокировала авто-заголовок.
+ *
+ * **Список служебных типов живёт в `@itphx/synth-shared`**
+ * (`types/service-messages.ts`: `SERVICE_USER_MESSAGE_TYPES` /
+ * `isServiceUserMessage`), потому что он нужен и ядру, и UI: ядро считает по
+ * нему диалог, UI — рисует служебную запись системным блоком, а не пузырём
+ * человека. Копия списка в двух местах уже разъезжалась (тип, добавленный в
+ * ядре, но не в UI, показывался пользователю как его собственная реплика с
+ * машинным текстом движка). Новый тип служебной записи добавляется **только**
+ * в shared.
  */
-import { MessageRole, STEER_METADATA_KEY } from '@itphx/synth-shared';
+import { MessageRole } from '@itphx/synth-shared';
 import type { Message } from '@itphx/synth-shared';
+import { isServiceUserMessage as isServiceUserMessageShared } from '@itphx/synth-shared';
 
 /** Поля сообщения, нужные для классификации (структурно совместимо с `Message`). */
 export type ClassifiableUserMessage = Pick<Message, 'author' | 'ephemeral' | 'metadata'>;
@@ -20,51 +31,32 @@ export type ClassifiableUserMessage = Pick<Message, 'author' | 'ephemeral' | 'me
  * Служебное user-сообщение: не является репликой пользователя в диалоге.
  *
  * Признаки (любой): `ephemeral` (локальный ответ `/`-команды), `synthetic`
- * (системные state-сообщения), steer-инъекция (`metadata.steer`), уведомление
- * фонового прогона (`metadata.type === 'background_run_result'`), сообщение
- * шедулера (`metadata.scheduler` / `schedule_id` / `author === 'Scheduler'`),
- * вложение тула (`metadata.source === 'tool-attachment'` — медиа-реплика
- * текущего хода, см. `_injectToolAttachments`), срабатывание таймера
- * (`metadata.type === 'timer_fired'` — PROP-141, Часть B), уведомление о
- * переносе сессии (`metadata.type === 'session_moved'` — PROP-141, Часть D).
+ * (системные state-сообщения), steer-инъекция (`metadata.steer`), тип из
+ * `SERVICE_USER_MESSAGE_TYPES` (фоновый прогон, таймер, перенос сессии,
+ * причина остановки хода, диагностика пустого ответа, инструкция продолжения
+ * после лимита вывода, результат возобновления саб-агента, сообщение-
+ * продолжение), сообщение шедулера (`metadata.scheduler` / `schedule_id` /
+ * `author === 'Scheduler'`), вложение тула (`metadata.source ===
+ * 'tool-attachment'`).
+ *
+ * Реализация — единый предикат shared (см. шапку файла).
  */
 export function isServiceUserMessage(message: ClassifiableUserMessage): boolean {
-  if (message.ephemeral) return true;
-  const meta = message.metadata;
-  if (meta?.synthetic) return true;
-  if (meta?.[STEER_METADATA_KEY] === true) return true;
-  if (meta?.type === 'background_run_result') return true;
-  if (meta?.scheduler === true) return true;
-  if (meta?.schedule_id !== undefined) return true;
-  if (meta?.source === 'tool-attachment') return true;
-  // PROP-141: срабатывание таймера/будильника — служебное сообщение системы,
-  // а не реплика человека (авто-тайтл, границы хода, статистика автора).
-  if (meta?.type === 'timer_fired') return true;
-  // PROP-141 (Часть D): уведомление о переносе сессии между проектами —
-  // служебное сообщение системы, а не реплика человека.
-  if (meta?.type === 'session_moved') return true;
-  // ADR-150: durable-запись причины остановки хода — служебное сообщение
-  // системы (автор `System`), а не реплика человека: авто-тайтл, счётчики
-  // диалога и интервью её не считают.
-  if (meta?.type === 'execution_stopped') return true;
-  // ADR-041 × task: диагностическое сообщение повторного пустого ответа
-  // саб-агента — служебное (автор `System`), а не реплика человека.
-  if (meta?.type === 'empty_response_notice') return true;
-  // ADR-041 × continuation: инструкция продолжить после обрезки лимитом
-  // вывода — тоже служебная (не открывает ход и не считается репликой).
-  if (meta?.type === 'output_limit_notice') return true;
-  if (message.author === 'Scheduler') return true;
-  return false;
+  return isServiceUserMessageShared(message);
 }
 
 /**
  * Служебное user-сообщение, **не открывающее свой ход**: приходит в историю
  * внутри чужого хода (вложение тула, ADR-115) или вовсе без хода
  * (уведомление о переносе сессии, PROP-141 — ход не запускается; запись
- * причины остановки хода, ADR-150 — свой ход уже закрыт).
+ * причины остановки хода, ADR-150 — свой ход уже закрыт; результат
+ * возобновления саб-агента, ADR-149 — запись итога, ход не открывает).
  *
  * Такое сообщение не сдвигает границу хода (`engine/context/disabled-turns.ts`)
  * и не становится границей автора в статистике (`sessions/stats.ts`).
+ *
+ * `resume_notice` (ADR-149) сюда **не** входит: это сообщение-продолжение,
+ * которое ставится в очередь и открывает ход.
  */
 export function isNonTurnServiceUserMessage(message: ClassifiableUserMessage): boolean {
   if (!isServiceUserMessage(message)) return false;
@@ -77,7 +69,10 @@ export function isNonTurnServiceUserMessage(message: ClassifiableUserMessage): b
     || meta?.type === 'empty_response_notice'
     // Инструкция продолжения после обрезки лимитом вывода — внутри хода
     // (и основной сессии, и саб-агента): своего хода не открывает.
-    || meta?.type === 'output_limit_notice';
+    || meta?.type === 'output_limit_notice'
+    // ADR-149: итог возобновления саб-агента дописывается в родителя после
+    // завершения прогона — это запись результата, а не реплика, открывающая ход.
+    || meta?.type === 'subagent_resumed_result';
 }
 
 /** Реплика пользователя диалога: `role: 'user'` и не служебное сообщение. */

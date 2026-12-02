@@ -202,3 +202,59 @@ describe('Классификация user-сообщений: перенос с�
     expect(isUserDialogueMessage(message)).toBe(true);
   });
 });
+
+/**
+ * ADR-149: записи возобновления саб-агента тоже имеют `role: 'user'`.
+ *
+ *  • `subagent_resumed_result` — **запись результата** возобновления (успех/
+ *    провал/остановка): служебная и своего хода не открывает (как
+ *    `execution_stopped` — ход уже закрыт);
+ *  • `resume_notice` — сообщение-продолжение, которое ставится в очередь и
+ *    **открывает** ход: служебное, но не `isNonTurnServiceUserMessage`.
+ *
+ * Раньше обоих типов не было в локальном списке ядра, и такие записи
+ * считались репликой пользователя (авто-тайтл, границы хода, статистика).
+ */
+describe('Классификация user-сообщений: возобновление саб-агента (ADR-149)', () => {
+  it('subagent_resumed_result — служебное сообщение, свой ход не открывает', () => {
+    const message = makeMessage({
+      role: MessageRole.USER,
+      author: 'Subagent',
+      metadata: {
+        type: 'subagent_resumed_result',
+        child_session_id: 'ses_child',
+        resume_status: 'failed',
+      },
+    });
+
+    expect(isServiceUserMessage(message)).toBe(true);
+    expect(isNonTurnServiceUserMessage(message)).toBe(true);
+    expect(isUserDialogueMessage(message)).toBe(false);
+  });
+
+  it('resume_notice — служебное сообщение, но ход открывает', () => {
+    const message = makeMessage({
+      role: MessageRole.USER,
+      author: 'System',
+      metadata: { type: 'resume_notice' },
+    });
+
+    expect(isServiceUserMessage(message)).toBe(true);
+    // Сообщение-продолжение ставится в очередь и открывает ход.
+    expect(isNonTurnServiceUserMessage(message)).toBe(false);
+    expect(isUserDialogueMessage(message)).toBe(false);
+  });
+
+  it('контроль: обычная реплика (author local + stream_id) — не служебная', () => {
+    const message = makeMessage({
+      role: MessageRole.USER,
+      author: 'local',
+      content: 'посчитай до трёх',
+      metadata: { stream_id: 'st-1' },
+    });
+
+    expect(isServiceUserMessage(message)).toBe(false);
+    expect(isNonTurnServiceUserMessage(message)).toBe(false);
+    expect(isUserDialogueMessage(message)).toBe(true);
+  });
+});
