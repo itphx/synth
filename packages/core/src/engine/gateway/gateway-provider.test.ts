@@ -874,4 +874,110 @@ describe('GatewayProvider (ADR-036)', () => {
       expect(getRefs()).toEqual({ '⟦SYNTH_SECRET_1⟧': AUTO_REF });
     });
   });
+
+  // ─── ADR-155: защитный слой непарных tool-пар ─────────────────────
+  // Ремонт идёт в начале `chat`/`chatAsync`, **до** ветвления по `enabled`.
+  // Регресс: resume саб-агента писал `user`-сообщения между
+  // `assistant(tool_calls)` и его результатами — DeepSeek отвечал
+  // `400 invalid_request_error` на каждом следующем ходе сессии.
+  describe('ADR-155: repair непарных tool-пар', () => {
+    /** assistant с tool_use (ids в порядке вызовов). */
+    function assistantWithCalls(callIds: string[]): LLMMessage {
+      return {
+        id: 'a1',
+        role: 'assistant',
+        content: '',
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        disabled: false,
+        pinned: false,
+        branchId: 'b1',
+        toolUse: callIds.map((id) => ({ id, type: 'function', function: { name: 'task', arguments: '{}' } })),
+      };
+    }
+
+    function toolResult(callId: string): LLMMessage {
+      return {
+        id: `t-${callId}`,
+        role: 'tool',
+        toolCallId: callId,
+        content: `result ${callId}`,
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        disabled: false,
+        pinned: false,
+        branchId: 'b1',
+      };
+    }
+
+    /** Сломанная история ровно как в подтверждённом дефекте. */
+    function brokenHistory(): LLMMessage[] {
+      return [
+        makeMessage('запусти три задачи'),
+        assistantWithCalls(['c1', 'c2', 'c3']),
+        makeMessage('итог возобновления 1'),
+        makeMessage('итог возобновления 2'),
+        makeMessage('итог возобновления 3'),
+        toolResult('c1'),
+        toolResult('c2'),
+        toolResult('c3'),
+      ];
+    }
+
+    const REPAIRED_ORDER = [
+      'user:запусти три задачи',
+      'assistant:c1,c2,c3',
+      'tool:c1',
+      'tool:c2',
+      'tool:c3',
+      'user:итог возобновления 1',
+      'user:итог возобновления 2',
+      'user:итог возобновления 3',
+    ];
+
+    /** Порядок сообщений в том виде, в каком их получил inner-провайдер. */
+    function capturedOrder(): string[] {
+      return (MockCaptureProvider.capturedMessages ?? []).map((m) =>
+        m.role === 'tool'
+          ? `tool:${m.toolCallId}`
+          : m.role === 'assistant' && m.toolUse
+            ? `assistant:${m.toolUse.map((c) => String(c.id)).join(',')}`
+            : `${m.role}:${m.content}`);
+    }
+
+    it('enabled=true: inner получает починенный порядок assistant → tool ×3 → user ×3', async () => {
+      const { gw } = makeGateway();
+
+      await gw.chat(brokenHistory());
+
+      expect(capturedOrder()).toEqual(REPAIRED_ORDER);
+    });
+
+    it('enabled=false: слой работает и при выключенном шлюзе', async () => {
+      const { gw } = makeGateway({ config: { enabled: false } });
+
+      await gw.chat(brokenHistory());
+
+      expect(capturedOrder()).toEqual(REPAIRED_ORDER);
+    });
+
+    it('chatAsync: стрим получает починенный порядок', async () => {
+      const { gw } = makeGateway();
+
+      await drain(gw.chatAsync(brokenHistory()));
+
+      expect(capturedOrder()).toEqual(REPAIRED_ORDER);
+    });
+
+    it('корректная история не меняется: inner видит те же сообщения', async () => {
+      const { gw } = makeGateway();
+      const valid: LLMMessage[] = [
+        makeMessage('привет'),
+        assistantWithCalls(['c1']),
+        toolResult('c1'),
+      ];
+
+      await gw.chat(valid);
+
+      expect(MockCaptureProvider.capturedMessages).toEqual(valid);
+    });
+  });
 });

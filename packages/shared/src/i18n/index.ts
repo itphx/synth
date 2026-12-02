@@ -83,6 +83,8 @@ export const ENGINE_MESSAGE_KEYS = [
   'task.background_disabled',
   'task.resume_foreign_child',
   'task.resume_child_busy',
+  // ADR-155: `task({resume_session_id})` — бюджет восстановления исчерпан.
+  'task.resume_budget_exhausted',
   // ADR-149–§2: доставка сообщения идущему сабагенту и продолжение с
   // новыми указаниями.
   'task.agent_switch_unsupported',
@@ -101,6 +103,9 @@ export const ENGINE_MESSAGE_KEYS = [
   // лимитом вывода (`finish_reason: length`) — вызов не исполняется, модели
   // возвращается причина с подсказкой разбить payload на меньшие вызовы.
   'tool.input_incomplete',
+  // ADR-155: защитный слой на отправке в провайдера — потерянный результат
+  // вызова заменяется синтетическим `tool`-результатом (пара не рвётся).
+  'tool.result_lost',
   'tool.empty_output',
   'tool.output_truncated',
   // Общий предел вывода инструментов: результат усечён по строкам/байтам.
@@ -893,6 +898,7 @@ export const ENGINE_MESSAGE_PARAMS: Record<EngineMessageKey, readonly string[]> 
   'task.background_disabled': [],
   'task.resume_foreign_child': ["id"],
   'task.resume_child_busy': ["id"],
+  'task.resume_budget_exhausted': ["id","reason"],
   'task.agent_switch_unsupported': ["current","requested"],
   'task.continuation_prompt_required': [],
   'task.delivery_rejected': ["reason"],
@@ -904,6 +910,7 @@ export const ENGINE_MESSAGE_PARAMS: Record<EngineMessageKey, readonly string[]> 
   'tool.doom_loop': ["tool","count"],
   'tool.disabled_by_step_limit': ["tool","limit"],
   'tool.input_incomplete': ["tool"],
+  'tool.result_lost': [],
   'tool.empty_output': [],
   'tool.output_truncated': [],
   'tool.output_bounded': ["shown","total"],

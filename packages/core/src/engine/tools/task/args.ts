@@ -5,7 +5,8 @@
  *
  * ADR-149–§2: `prompt`/`subagent_type` обязательны только для **новой**
  * задачи. При `task_id` (продолжение ребёнка / доставка сообщения идущему
- * сабагенту) они необязательны. Условие проверяет `superRefine` — ошибка
+ * сабагенту) и при `resume_session_id` (возобновление существующей дочерней
+ * сессии, ADR-155) они необязательны. Условие проверяет `superRefine` — ошибка
  * уходит штатным `argErrorResult` (issue на конкретное поле), а не падением
  * в `execute`.
  */
@@ -26,6 +27,15 @@ export const taskParametersSchema = z.object({
     + '(the subagent type cannot be switched by continuing a session)',
   ),
   task_id: z.string().optional().describe('ID for resuming an existing subagent session'),
+  resume_session_id: z.string().optional().describe(
+    'Continue an EXISTING child session of this session (for example one that failed or was '
+    + 'stopped) instead of creating a new one: its history is kept and the run goes through the '
+    + 'resume path. A human may ask you to continue a specific child session — pass its id here. '
+    + 'No new session is created and nothing is written into this session\'s history: the result '
+    + 'comes back as a normal task tool result (with <resumed>1</resumed>). '
+    + 'prompt is optional and becomes the new instruction for that child. '
+    + 'Cannot be combined with task_id',
+  ),
   delivery: z.enum(['steer', 'queue']).optional().describe(
     'How to deliver the message to a subagent that is already running in the background: '
     + 'steer (default) — inject at the next step boundary; queue — deliver after the current run and continue once',
@@ -67,21 +77,32 @@ export const taskParametersSchema = z.object({
       + 'The list is visible to the child as a durable todos state message.',
     ),
 }).superRefine((value, ctx) => {
-  // Без `task_id` — это новая задача: промпт и тип агента обязательны.
-  // Ошибка — issue на конкретное поле (штатный `tool.args_error`).
-  if (value.task_id) return;
+  // ADR-155: `resume_session_id` и `task_id` — два разных пути продолжения
+  // (resume-путь и синхронное продолжение в текущем ходе); вместе не имеют
+  // смысла, и выбор между ними был бы неочевидным — отказываем явно.
+  if (value.task_id && value.resume_session_id) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['resume_session_id'],
+      message: 'resume_session_id and task_id are mutually exclusive: '
+        + 'task_id continues a child synchronously in this turn, resume_session_id resumes an existing child through the resume path',
+    });
+  }
+  // Без `task_id`/`resume_session_id` — это новая задача: промпт и тип агента
+  // обязательны. Ошибка — issue на конкретное поле (штатный `tool.args_error`).
+  if (value.task_id || value.resume_session_id) return;
   if (value.prompt === undefined) {
     ctx.addIssue({
       code: 'custom',
       path: ['prompt'],
-      message: 'prompt is required for a new task (omit it only when continuing an existing subagent with task_id)',
+      message: 'prompt is required for a new task (omit it only when continuing an existing subagent with task_id or resume_session_id)',
     });
   }
   if (value.subagent_type === undefined) {
     ctx.addIssue({
       code: 'custom',
       path: ['subagent_type'],
-      message: 'subagent_type is required for a new task (omit it only when continuing an existing subagent with task_id)',
+      message: 'subagent_type is required for a new task (omit it only when continuing an existing subagent with task_id or resume_session_id)',
     });
   }
 });

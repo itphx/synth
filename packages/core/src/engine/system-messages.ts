@@ -163,6 +163,10 @@ export const SYSTEM_MESSAGES = {
     'Session {id} is not a subagent session of the current session — it cannot be continued from here',
   'task.resume_child_busy':
     'Session {id} is busy or already running — it cannot be continued right now',
+  // ADR-155: явная просьба продолжить ребёнка (`task.resume_session_id`) упирается
+  // в бюджет восстановления (ADR-149: попытки на ход / crash-loop).
+  'task.resume_budget_exhausted':
+    'The recovery budget of session {id} is exhausted ({reason}) — its recovery attempts are used up; start a new task or reset the budget explicitly',
   // ADR-149–§2: доставка сообщения идущему сабагенту и продолжение с
   // новыми указаниями.
   'task.agent_switch_unsupported':
@@ -192,6 +196,12 @@ export const SYSTEM_MESSAGES = {
   // аргументов по пустому объекту и пыталась повторять тот же вызов.
   'tool.input_incomplete':
     'Error: the arguments of tool "{tool}" were cut off by the output token limit (stop reason: length) — the call was not executed. The payload does not fit in one call: split it into smaller calls and retry with complete arguments.',
+  // ADR-155: защитный слой на отправке в провайдера (repair непарных tool-пар).
+  // Пара `assistant(tool_calls)` ↔ `tool` обязательна для провайдера, поэтому
+  // потерянный результат вызова (ход/прогон был прерван, история починена)
+  // заменяется этим текстом — модель продолжает без него, а запрос не падает.
+  'tool.result_lost':
+    'The result of this tool call is lost: the turn or run was interrupted and the result was never recorded. Continue without it — do not repeat the call unless its result is still required.',
   'tool.empty_output': '(empty output)',
   'tool.output_truncated': '\n... (output truncated)',
   // Общий предел вывода инструментов (`tools.outputMaxLines`/

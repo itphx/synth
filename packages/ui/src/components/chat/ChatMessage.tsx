@@ -305,6 +305,9 @@ function ChatMessageInner({
     : undefined
   // ADR-149: результат возобновления саб-агента (`engine/tools/task-resume.ts`),
   // автор `Subagent`, `resume_status: completed|failed|aborted`.
+  // legacy: ядро больше не пишет такие записи (ADR-155) — resume возвращает
+  // итог вызывающему, а не в историю родителя. Ветка рендера остаётся для
+  // уже сохранённых исторических записей.
   const isSubagentResumed = serviceType === 'subagent_resumed_result'
   // ADR-149: служебное сообщение-продолжение после «Стопа»/падения
   // (`engine/tools/instance-sessions.ts`), автор `System`.

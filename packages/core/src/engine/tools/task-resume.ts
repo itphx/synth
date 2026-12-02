@@ -20,8 +20,7 @@
  * (acquireLock + currentStream) выполняет оркестратор (startSubagentResume),
  * поэтому повторный resume и abort через POST /sessions/:id/abort работают.
  */
-import type { Message, Session, RouterConfig, PermissionConfig, SecurityConfig, EventType, WorkspaceOutsideRootPolicy, ProfileStore } from '@itphx/synth-shared';
-import { MessageRole, nowISO, generateId, makeTextPart, compactText, readableTaskResult } from '@itphx/synth-shared';
+import type { Session, RouterConfig, PermissionConfig, SecurityConfig, EventType, WorkspaceOutsideRootPolicy, ProfileStore } from '@itphx/synth-shared';
 import type { BaseProvider } from '../../providers/base.js';
 import type { DoomLoopMode } from '../llm-error.js';
 import type { SessionManager } from '../../sessions/manager.js';
@@ -34,13 +33,13 @@ import type { ContextOptimizer } from '../context/optimizer.js';
 import type { ShellPolicy } from '../security/shell-guard.js';
 import type { ProtectedPathsPolicy } from '../security/protected-paths.js';
 import type { UsagePricing } from '../../providers/usage.js';
-import { serializeMessage, serializeSession, SUMMARY_SERIALIZE_OPTS } from '../../server/serialize.js';
+import { debug, info } from '../../logger.js';
 import { formatSkillsCatalogBlock } from '../skills/catalog.js';
 import type { RuntimeDeps } from './runtime-deps.js';
 import type { ProjectStoreLike } from '../../storage/project-store.js';
 import type { SSHKeyRepository } from '../../storage/ports/ssh-key-repository.js';
 import type { GitService } from '../../git/git-service.js';
-import { t as sm, i18n as i18nMeta } from '../system-messages.js';
+import { t as sm } from '../system-messages.js';
 import {
   resolveSubagentPrompt, runSubagentWithQueueDrain,
   buildSubagentUnavailableToolsSection,
@@ -457,7 +456,7 @@ export async function runSubagentResume(
       retry,
     });
 
-    // ─── 4. Итог — в родительскую сессию ───────────────────────────
+    // ─── 4. Итог — вызывающему, в историю родителя НЕ пишем (ADR-155) ─
     const status: SubagentResumeResult['status'] = result.isError
       ? 'failed'
       : (result.metadata?.stopped_by === 'user' ? 'aborted' : 'completed');
@@ -465,66 +464,25 @@ export async function runSubagentResume(
       ? result.metadata.final_content as string
       : (status === 'completed' ? result.content : '');
 
-    let content: string;
-    let i18nKey: 'task.resume_result' | 'task.resume_aborted' | 'task.resume_failed';
-    let i18nParams: Record<string, string>;
-    const summaryOrEmpty = summary || sm('task.empty_response');
-    if (status === 'completed') {
-      // `content` — полный отчёт ребёнка: он уходит **модели** (родителю нужен
-      // результат для приёмки), контракт контекста не меняем.
-      content = sm('task.resume_result', { type: agentRole, summary: summaryOrEmpty });
-      i18nKey = 'task.resume_result';
-      // Человекочитаемая ветка (`metadata.i18n`, её рисует UI) — **выжимка**, а
-      // не весь отчёт: полный текст уже есть в сессии ребёнка, второй экземпляр
-      // в ленте родителя читается как «сообщение сабагента прилетело в мой
-      // чат» (репорт владельца). Полный текст — по ссылке на сессию ребёнка
-      // (`metadata.child_session_id`).
-      i18nParams = { type: agentRole, summary: compactText(summaryOrEmpty) };
-    } else if (status === 'aborted') {
-      content = sm('task.resume_aborted', { type: agentRole });
-      i18nKey = 'task.resume_aborted';
-      i18nParams = { type: agentRole };
-    } else {
-      // `content` — машинно-полный конверт `<task_result>`: он уходит модели,
-      // контракт контекста не меняем. Человекочитаемая ветка (`metadata.i18n`,
-      // её рисует UI) получает только фразу причины — без XML-конверта
-      // (`readableTaskResult` вырезает машинные блоки; для обычного текста
-      // возвращает его как есть, пустой остаток = причины нет).
-      content = sm('task.resume_failed', { type: agentRole, error: result.content });
-      i18nKey = 'task.resume_failed';
-      i18nParams = { type: agentRole, error: readableTaskResult(result.content) };
-    }
-
-    const parentMsg: Message = {
-      id: generateId(),
-      // Роль USER (не INFO): результат resume должен быть **виден модели** —
-      // INFO-сообщения в LLM-контекст не попадают.
-      role: MessageRole.USER,
-      seq: 0,
-      origin: 'local',
-      parts: [makeTextPart(content)],
-      content,
-      createdAt: nowISO(),
-      disabled: false,
-      pinned: false,
-      hidden: false,
-      author: 'Subagent',
-      metadata: {
-        type: 'subagent_resumed_result',
+    // Итог возвращается результатом тула (inline-путь) либо ответом порта/HTTP;
+    // запись в родителя запрещена: resume идёт внутри хода родителя, а
+    // `user`-сообщение между `assistant(tool_calls)` и `tool`-результатами
+    // ломает контракт провайдера (`400` на каждом следующем ходе).
+    // Наблюдаемость — события `subagent.resume.*`, строка в лог (всегда, без
+    // содержимого: только id/статус/размер) и debug-запись (расширенный набор
+    // полей; видна, когда группа логов `SUBAGENT` выставлена в DEBUG).
+    info(
+      'SUBAGENT',
+      `resume ${child.id} → parent ${parent.id}: status=${status}, summary_chars=${summary.length}, stream=${streamId}`,
+    );
+    if (parent.settings.debugEnabled || child.settings.debugEnabled) {
+      debug('SUBAGENT', JSON.stringify({
         child_session_id: child.id,
-        resume_status: status,
+        parent_session_id: parent.id,
+        status,
+        summary_chars: summary.length,
         stream_id: streamId,
-        i18n: i18nMeta(i18nKey, i18nParams),
-      },
-    };
-    const updatedParent = await deps.sessionManager.addMessage(parent.id, parentMsg);
-    if (updatedParent) {
-      const idx = updatedParent.messages.length - 1;
-      deps.eventBus.publish(parent.id, 'message.added', {
-        message: serializeMessage(updatedParent.messages[idx]!, idx),
-        index: idx,
-      });
-      deps.eventBus.publish(parent.id, 'session.updated', serializeSession(updatedParent, SUMMARY_SERIALIZE_OPTS));
+      }));
     }
 
     resumeEvent('subagent.resume.finished', {
@@ -543,39 +501,22 @@ export async function runSubagentResume(
     };
   } catch (err) {
     if (err instanceof SubagentResumeError) {
-      // Ожидаемая ошибка (агент/провайдер недоступны) — фиксируем в родителе
-      const content = sm('task.resume_failed', { type: 'resume', error: err.message });
-      const parentMsg: Message = {
-        id: generateId(),
-        // Как и в успешном пути — USER-роль: ошибка resume тоже видна модели.
-        role: MessageRole.USER,
-        seq: 0,
-        origin: 'local',
-        parts: [makeTextPart(content)],
-        content,
-        createdAt: nowISO(),
-        disabled: false,
-        pinned: false,
-        hidden: false,
-        author: 'Subagent',
-        metadata: {
-          type: 'subagent_resumed_result',
+      // Ожидаемая ошибка (агент/провайдер недоступны): в историю родителя ничего
+      // не пишем (ADR-155 — иначе рвётся пара `assistant(tool_calls)` ↔ `tool`);
+      // диагностика — строка в лог, debug-запись и события `subagent.resume.*`/`stream.error`.
+      info(
+        'SUBAGENT',
+        `resume ${child.id} → parent ${parent.id}: status=failed, code=${err.code}, stream=${streamId}`,
+      );
+      if (parent.settings.debugEnabled || child.settings.debugEnabled) {
+        debug('SUBAGENT', JSON.stringify({
           child_session_id: child.id,
-          resume_status: 'failed',
+          parent_session_id: parent.id,
+          status: 'failed',
+          summary_chars: 0,
           error_code: err.code,
           stream_id: streamId,
-          i18n: i18nMeta('task.resume_failed', { type: 'resume', error: err.message }),
-        },
-      };
-      // ADR-148 (этап 1): точечная дозапись — позиция записи = выданный портом
-      // `seq`; читать всю историю родителя для `message.added` не нужно.
-      const appended = await deps.sessionManager.appendMessage(parent.id, parentMsg).catch(() => null);
-      if (appended) {
-        const idx = Math.max(0, appended.seq - 1);
-        deps.eventBus.publish(parent.id, 'message.added', {
-          message: serializeMessage(appended, idx),
-          index: idx,
-        });
+        }));
       }
       deps.eventBus.publish(child.id, 'stream.error', {
         stream_id: streamId,

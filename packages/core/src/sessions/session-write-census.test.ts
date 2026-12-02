@@ -251,8 +251,6 @@ const ALLOWED_ADD_MESSAGE: Readonly<Record<string, string>> = {
     'инъекция вложения тула: нужен индекс `message.added` и `session.updated` с очередью хода',
   'packages/core/src/engine/orchestrator/commands.ts':
     'ответ слэш-команды: поиск индекса user-сообщения по id в полной истории',
-  'packages/core/src/engine/tools/task-resume.ts':
-    'continue-сообщение родителю: payload `session.updated` с очередью',
   'packages/core/src/sessions/move-service.ts':
     'перенос сессии: `session.updated` с очередью + состояние после переноса',
   'packages/core/src/server/app/deps.ts':

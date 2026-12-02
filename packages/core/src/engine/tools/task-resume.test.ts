@@ -407,8 +407,10 @@ describe('resume дочерней сессии саб-агента (B2)', () => 
     }, { timeout: 5000 });
   });
 
-  it('happy path: маркер resume в истории ребёнка, итог — в родителе, события опубликованы, лок снят', async () => {
+  it('happy path: маркер resume в истории ребёнка, события опубликованы, лок снят, в родителя НЕ пишем', async () => {
     const { parent, child } = await createInterruptedChild();
+    // ADR-155: история родителя до resume — эталон «ничего не дописалось».
+    const parentBefore = (await sessionManager.getSession(parent))!.messages.length;
     const eventsBefore = events.length;
 
     const started = await orchestrator.startSubagentResume(child);
@@ -437,41 +439,26 @@ describe('resume дочерней сессии саб-агента (B2)', () => 
     // Финальный ответ саб-агента сохранён в дочерней сессии
     expect(c.messages.some((m) => m.role === MessageRole.ASSISTANT && m.content === 'RESUMED OK')).toBe(true);
 
-    // Итог в родительской сессии: USER + metadata (записывается до очистки).
-    //
-    // Роль USER (не INFO) — намеренно: результат resume должен быть **виден
-    // модели** родителя (INFO-сообщения в LLM-контекст не попадают).
+    // ADR-155: в историю родителя resume не пишет **ничего**. Запись `user`
+    // между `assistant(tool_calls)` и `tool`-результатами рвёт пару, и провайдер
+    // отвечал `400 invalid_request_error` на каждом следующем ходе сессии
+    // (подтверждённый дефект `mx5wxqhp-1-wxc6abuu`). Итог — только у
+    // вызывающего (результатом тула/портом) и в событиях.
     const p = (await sessionManager.getSession(parent))!;
-    const resumeResultMsg = p.messages.find((m) => m.metadata?.type === 'subagent_resumed_result');
-    expect(resumeResultMsg).toBeDefined();
-    expect(resumeResultMsg!.role).toBe(MessageRole.USER);
-    // Сообщение видно модели: не скрыто и не эфемерно.
-    expect(resumeResultMsg!.hidden).not.toBe(true);
-    expect(resumeResultMsg!.ephemeral).toBeUndefined();
-    expect(resumeResultMsg!.author).toBe('Subagent');
-    expect(resumeResultMsg!.metadata!.child_session_id).toBe(child);
-    expect(resumeResultMsg!.metadata!.resume_status).toBe('completed');
-    expect(resumeResultMsg!.content).toContain('RESUMED OK');
-    // Человекочитаемая ветка (`metadata.i18n.params.summary`, её рисует UI) —
-    // **выжимка** отчёта: полный текст уже в сессии ребёнка, дублировать его
-    // в ленте родителя нельзя (репорт владельца).
-    const i18nSummary = (resumeResultMsg!.metadata!.i18n as { params?: { summary?: string } })
-      .params?.summary;
-    expect(i18nSummary).toBeDefined();
-    expect(i18nSummary).not.toContain('\n');
-    expect(i18nSummary!.length).toBeLessThanOrEqual(401);
+    expect(p.messages.length).toBe(parentBefore);
+    expect(p.messages.some((m) => m.metadata?.type === 'subagent_resumed_result')).toBe(false);
 
-    // События: resume.started/finished у ребёнка, message.added/session.updated у родителя
+    // События: resume.started/finished у ребёнка и родителя.
     const newEvents = events.slice(eventsBefore);
     expect(newEvents.some((e) => e.sessionId === child && e.type === 'subagent.resume.started')).toBe(true);
-    expect(newEvents.some((e) => e.sessionId === parent && e.type === 'message.added')).toBe(true);
-    expect(newEvents.some((e) => e.sessionId === parent && e.type === 'session.updated')).toBe(true);
-    // `session.updated` родителя — сводка: история в payload не выкладывается
-    // (её везут `message.added`), сессия родителя может быть очень длинной.
-    const parentUpdated = newEvents.find((e) => e.sessionId === parent && e.type === 'session.updated')!;
-    expect((parentUpdated.data as Record<string, unknown>).messages).toBeUndefined();
-    expect((parentUpdated.data as Record<string, unknown>).id).toBe(parent);
     expect(newEvents.some((e) => e.sessionId === child && e.type === 'subagent.resume.finished')).toBe(true);
+    const finished = newEvents.find((e) => e.sessionId === parent && e.type === 'subagent.resume.finished');
+    expect(finished).toBeDefined();
+    expect(finished!.data.status).toBe('completed');
+    expect(finished!.data.child_session_id).toBe(child);
+    // Запись итога в историю родителя больше не публикуется (ADR-155).
+    expect(newEvents.some((e) => e.sessionId === parent && e.type === 'message.added')).toBe(false);
+    expect(newEvents.some((e) => e.sessionId === parent && e.type === 'session.updated')).toBe(false);
 
     // fs.changed у родителя: resume-саб-агент мог писать файлы/git/shell —
     // UI должен обновить дерево/редакторы/Git (как после свежего task).
@@ -488,8 +475,10 @@ describe('resume дочерней сессии саб-агента (B2)', () => 
     expect(c.currentStream).toBeUndefined();
   });
 
-  it('abort resume (orchestrator.cancel по stream_id): статус aborted, итог в родителе — resume_aborted', async () => {
+  it('abort resume (orchestrator.cancel по stream_id): статус aborted, в родителя НЕ пишем', async () => {
     const { parent, child } = await createInterruptedChild('mockslow');
+    // ADR-155: история родителя после resume не меняется.
+    const parentBefore = (await sessionManager.getSession(parent))!.messages.length;
 
     const started = await orchestrator.startSubagentResume(child);
     // Даём стриму начаться (маркер resume записан → message.added у ребёнка),
@@ -499,16 +488,18 @@ describe('resume дочерней сессии саб-агента (B2)', () => 
     }, { timeout: 5000 });
     orchestrator.cancel(started.stream_id);
 
-    await vi.waitFor(async () => {
-      const p = await sessionManager.getSession(parent);
-      expect(p!.messages.some((m) => m.metadata?.type === 'subagent_resumed_result')).toBe(true);
+    // Исход виден по событию `subagent.resume.finished` (раньше — по записи в родителя).
+    await vi.waitFor(() => {
+      const finished = events.find((e) =>
+        e.sessionId === child && e.type === 'subagent.resume.finished' && e.data.status === 'aborted');
+      expect(finished).toBeDefined();
     }, { timeout: 5000 });
 
     const p = (await sessionManager.getSession(parent))!;
-    const resumeResultMsg = p.messages.find((m) => m.metadata?.type === 'subagent_resumed_result')!;
-    expect(resumeResultMsg.metadata!.resume_status).toBe('aborted');
-    // Очистка currentStream/блокировки выполняется в .finally() после записи
-    // итога в родителя — ждём её по наблюдаемому признаку (не читаем синхронно:
+    expect(p.messages.length).toBe(parentBefore);
+    expect(p.messages.some((m) => m.metadata?.type === 'subagent_resumed_result')).toBe(false);
+    // Очистка currentStream/блокировки выполняется в .finally() после публикации
+    // итога — ждём её по наблюдаемому признаку (не читаем синхронно:
     // гонка под нагрузкой).
     await vi.waitFor(async () => {
       const s = await sessionManager.getSession(child);
@@ -520,8 +511,10 @@ describe('resume дочерней сессии саб-агента (B2)', () => 
     expect(s.currentStream).toBeUndefined();
   });
 
-  it('runSubagentResume напрямую: провайдер недоступен → failed, ошибка записана в родителя', async () => {
+  it('runSubagentResume напрямую: провайдер недоступен → failed, в родителя НЕ пишем', async () => {
     const { parent, child } = await createInterruptedChild();
+    // ADR-155: история родителя до resume — эталон «ничего не дописалось».
+    const parentBefore = (await sessionManager.getSession(parent))!.messages.length;
     // Сессия с несуществующим провайдером: getProvider вернёт null
     const result = await runSubagentResume(
       {
@@ -536,9 +529,11 @@ describe('resume дочерней сессии саб-агента (B2)', () => 
 
     expect(result.status).toBe('failed');
     expect(result.error).toContain('Provider is not configured');
+    // ADR-155: в историю родителя ошибка resume больше не пишется — только
+    // возвращается вызывающему (и уходит событием `subagent.resume.finished`).
     const p = (await sessionManager.getSession(parent))!;
-    const resumeResultMsg = p.messages.find((m) => m.metadata?.type === 'subagent_resumed_result')!;
-    expect(resumeResultMsg.metadata!.resume_status).toBe('failed');
+    expect(p.messages.some((m) => m.metadata?.type === 'subagent_resumed_result')).toBe(false);
+    expect(p.messages.length).toBe(parentBefore);
   });
 
   // ADR-041 × ADR-150: пустой финал саб-агента — не успех (раньше он молча
@@ -605,24 +600,12 @@ describe('resume дочерней сессии саб-агента (B2)', () => 
     expect(resumed.error).toContain('empty subagent response');
     expect(resumed.summary).toBeUndefined();
 
-    // Итог в родителе — failed-класс (`task.resume_failed`), а не `completed`
-    // с плейсхолдером: причина видна и модели, и человеку.
+    // ADR-155: итог в родителя НЕ пишется — он возвращается вызывающему
+    // (`resumed.status`/`error`), а в историю родителя не попадает ничего.
+    // Раньше здесь лежала запись `subagent_resumed_result` с конвертом
+    // `<task_result>`, и история родителя становилась невалидной для провайдера.
     const p = (await sessionManager.getSession(parent.id))!;
-    const resumeResultMsg = p.messages.find((m) => m.metadata?.type === 'subagent_resumed_result')!;
-    expect(resumeResultMsg).toBeDefined();
-    expect(resumeResultMsg.metadata!.resume_status).toBe('failed');
-    expect((resumeResultMsg.metadata!.i18n as { key?: string }).key).toBe('task.resume_failed');
-    // Человекочитаемая ветка (`metadata.i18n.params.error`, её рисует UI) —
-    // только фраза причины, без машинного конверта `<task_result>`.
-    const i18nError = (resumeResultMsg.metadata!.i18n as { params?: { error?: string } }).params?.error;
-    expect(i18nError).toBeDefined();
-    expect(i18nError).not.toContain('<task_result>');
-    expect(i18nError).toContain('empty subagent response');
-    // `content` остаётся машинно-полным: конверт уходит модели.
-    expect(resumeResultMsg.content).toContain('<task_result>');
-    expect(resumeResultMsg.content).toContain('failed');
-    expect(resumeResultMsg.content).toContain('empty subagent response');
-    expect(resumeResultMsg.content).not.toContain('completed');
+    expect(p.messages.some((m) => m.metadata?.type === 'subagent_resumed_result')).toBe(false);
 
     // Durable-причина остановки появилась и у resume-прогона (свой stream_id).
     const childAfterResume = (await sessionManager.getSession(childId))!;
@@ -1196,18 +1179,24 @@ describe('resume дочерней сессии саб-агента (B2)', () => 
 
   it('ADR-149: пара без провайдера не блокирует запуск (валидация пары не дублируется)', async () => {
     const { parent, child } = await createInterruptedChild();
+    const parentBefore = (await sessionManager.getSession(parent))!.messages.length;
     await orchestrator.startSubagentResume(child, { provider: 'no-such-provider' });
+    // ADR-155: исход виден по событию — записи в историю родителя больше нет.
     await vi.waitFor(async () => {
-      const p = await sessionManager.getSession(parent);
-      expect(p!.messages.some((m) => m.metadata?.type === 'subagent_resumed_result')).toBe(true);
+      const s = await sessionManager.getSession(child);
+      expect(s!.currentStream).toBeUndefined();
+      expect(s!.status.blocked).toBeFalsy();
     }, { timeout: 5000 });
     const c = (await sessionManager.getSession(child))!;
     // Пара записана в настройки ребёнка; невалидный провайдер дал обычный
     // failed-путь (NO_PROVIDER), а не отказ на границе.
     expect(c.settings.provider).toBe('no-such-provider');
+    const failed = events.find((e) =>
+      e.sessionId === child && e.type === 'subagent.resume.finished' && e.data.status === 'failed');
+    expect(failed).toBeDefined();
     const p = (await sessionManager.getSession(parent))!;
-    const result = p.messages.find((m) => m.metadata?.type === 'subagent_resumed_result')!;
-    expect(result.metadata!.resume_status).toBe('failed');
+    expect(p.messages.length).toBe(parentBefore);
+    expect(p.messages.some((m) => m.metadata?.type === 'subagent_resumed_result')).toBe(false);
   });
 
   // ─── ADR-149: resume дренирует очередь ребёнка ───

@@ -22,6 +22,7 @@ import {
 } from '@itphx/synth-shared';
 
 import { BaseProvider, resolveSystemPromptText, type DetailedModelInfo, type LLMMessage, type SystemPromptInput, type CancellationToken, type ChatOptions } from '../../providers/base.js';
+import { repairToolPairing } from '../../providers/tool-pairing.js';
 import { ProviderError, RateLimitError } from '../../providers/exceptions.js';
 import type { DebugCollector } from '../../debug.js';
 import { warning } from '../../logger.js';
@@ -259,6 +260,39 @@ export class GatewayProvider extends BaseProvider {
     ) as this;
   }
 
+  /**
+   * ADR-155: защитный слой непарных tool-пар — **на отправке в провайдера**.
+   *
+   * Стоит в самом начале `chat`/`chatAsync`, **до** ветвления по
+   * `config.enabled`: провайдер (DeepSeek и прочие OpenAI-совместимые) требует,
+   * чтобы каждое `assistant(tool_calls)` сразу сопровождалось `tool`-результатом
+   * на каждый `tool_call_id`. Разорванная пара — `400 invalid_request_error` на
+   * **каждом** следующем ходе сессии. Слой лечит и уже сломанные истории в
+   * данных (подтверждённый случай: resume саб-агента писал `user`-сообщения
+   * между `assistant(tool_calls ×3)` и его результатами).
+   *
+   * Turn-контекста здесь нет — в лог уходят только счётчики ремонта.
+   */
+  private _repairToolPairing(messages: LLMMessage[]): LLMMessage[] {
+    try {
+      const { messages: repaired, repair } = repairToolPairing(messages);
+      if (!repair.repaired) return messages;
+      warning(
+        'GATEWAY',
+        'непарные tool-пары в истории починены: '
+        + `синтетических результатов ${repair.synthetic}, `
+        + `отброшено результатов ${repair.droppedToolResults}, `
+        + `переставлено посторонних ${repair.movedInterleaved}`,
+      );
+      return repaired;
+    } catch (e) {
+      // Ремонт — вспомогательный слой: его сбой не должен ломать вызов
+      // (история уйдёт как есть, прежнее поведение).
+      warning('GATEWAY', `не удалось починить tool-пары: ${this._errorMessage(e)}`);
+      return messages;
+    }
+  }
+
   async chat(
     messages: LLMMessage[],
     systemPrompt?: SystemPromptInput,
@@ -270,6 +304,9 @@ export class GatewayProvider extends BaseProvider {
     const startedAt = performance.now();
     let outcome: LlmCallOutcome = 'ok';
     let usage: TokenUsage | undefined;
+
+    // ADR-155: до ветвления по `enabled` — слой работает и при выключенном шлюзе.
+    messages = this._repairToolPairing(messages);
 
     try {
       if (!this._config.enabled) {
@@ -333,6 +370,9 @@ export class GatewayProvider extends BaseProvider {
     const startedAt = performance.now();
     let outcome: LlmCallOutcome = 'ok';
     let usage: TokenUsage | undefined;
+
+    // ADR-155: до ветвления по `enabled` — слой работает и при выключенном шлюзе.
+    messages = this._repairToolPairing(messages);
 
     try {
       if (!this._config.enabled) {

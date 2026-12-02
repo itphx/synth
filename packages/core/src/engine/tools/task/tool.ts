@@ -27,7 +27,14 @@ import { buildSubagentUnavailableToolsSection, buildTodoFinalizeSection, message
 import { runSubagentWithQueueDrain, type SubagentRunConfig } from './run-cycle.js';
 import { runDetachableSubagent } from './detachable.js';
 import { isRetryableSubagentFailure, maybeAutoResumeSubagent } from './auto-resume.js';
-import type { SubagentResumeDeps } from '../task-resume.js';
+import {
+  SubagentResumeError,
+  runSubagentResume,
+  validateSubagentResume,
+  type SubagentResumeDeps,
+  type SubagentResumeResult,
+} from '../task-resume.js';
+import { evaluateRecovery } from '../../../sessions/recovery.js';
 import { appendContinuationMessage, appendResumeMarker, resumeInitialMessages } from './resume-target.js';
 import { enqueueSteerMessage, requeueMessages } from '../../../queue/processor.js';
 import { EventBus } from '../../../events/bus.js';
@@ -46,6 +53,7 @@ export const taskTool: ToolDefinition = {
     + 'subagent_type is taken from the agent registry — any agent whose mode includes "subagent" (for example general, explore, fixer, tester, researcher, security-auditor, devops, admin; '
     + 'general has full tool access, explore is read-only code exploration). An unknown type returns the list of available types. '
     + 'Use for tasks that require multiple tool calls. '
+    + 'A human may ask you to continue an existing (for example failed) child session — pass its id as resume_session_id instead of creating a new task. '
     + 'Set skip_context_files=true to omit project instruction files (AGENTS.md) from the subagent prompt. '
     + 'IMPORTANT: You must NOT ask the user to use the task tool — use it yourself proactively.',
   parameters: taskParametersSchema,
@@ -63,6 +71,17 @@ export const taskTool: ToolDefinition = {
         content: sm('task.deps_unavailable'),
         isError: true,
       };
+    }
+
+    // ─── Возобновление существующей дочерней сессии (`resume_session_id`) ───
+    // ADR-155: человек может попросить продолжить конкретную (например, упавшую)
+    // дочернюю сессию — просит об этом **родителя**, а не отдельную кнопку.
+    // Новая сессия не создаётся, в историю родителя ничего не пишется: итог
+    // возвращается обычным результатом тула (парным `tool`-сообщением).
+    // Проверка стоит до резолва агента/лимита глубины: у resume-пути свои
+    // валидации (`validateSubagentResume` — существует/есть родитель/не занята).
+    if (params.resume_session_id) {
+      return await resumeExistingChildSession({ params, extra, ctx });
     }
 
     // ─── Агент нового ребёнка ─────────────────────────────────────
@@ -1431,6 +1450,219 @@ async function continueChildSession(opts: {
   // (сообщение, доставленное занятому ребёнку с `delivery: 'queue'`, лежит в
   // `pendingMessages`; после прогона ребёнок делает ровно один проход).
   return runSubagentWithQueueDrain(runConfig);
+}
+
+/**
+ * Возобновление **существующей** дочерней сессии по просьбе человека
+ * (`task({resume_session_id})`, ADR-155).
+ *
+ * Зачем: продолжить конкретную (например, упавшую) дочернюю сессию человек
+ * просит **родителя**, а не жмёт отдельную кнопку; новая сессия при этом не
+ * создаётся, история ребёнка сохраняется.
+ *
+ * Путь ровно тот же, что у «Продолжить» и у авто-возобновления (ADR-149):
+ * `validateSubagentResume` → бюджет (`evaluateRecovery`) → `runSubagentResume`
+ * с депами `createSubagentResumeDeps`. Отличие одно и принципиальное
+ * (ADR-155): итог возвращается **результатом тула** — в историю родителя
+ * ничего не пишется (запись `user`-сообщения между `assistant(tool_calls)` и
+ * `tool`-результатами ломала контракт провайдера).
+ */
+async function resumeExistingChildSession(opts: {
+  params: TaskParams;
+  extra: TaskExtra;
+  ctx: ToolContext;
+}): Promise<ToolResult> {
+  const { params, extra, ctx } = opts;
+  const childId = (params.resume_session_id ?? '').trim();
+  if (childId === '') {
+    return argErrorResult('task', 'resume_session_id: must be a non-empty session id');
+  }
+  const sessionManager = extra.sessionManager;
+  if (!sessionManager) {
+    return { content: sm('task.deps_unavailable'), isError: true };
+  }
+  const deps = createSubagentResumeDeps(extra, ctx);
+  if (!deps) {
+    return { content: sm('task.deps_unavailable'), isError: true };
+  }
+
+  // ─── 1. Валидация: существует, есть родитель, не занята (LOCKED) ──
+  // Ошибки ожидаемые — уходят аргумент-ошибкой тула с понятным текстом
+  // (`err.message` уже локализован ключами `task.resume_*`).
+  let validated: Awaited<ReturnType<typeof validateSubagentResume>>;
+  try {
+    validated = await validateSubagentResume(deps, childId);
+  } catch (err) {
+    if (err instanceof SubagentResumeError) {
+      return {
+        content: err.message,
+        isError: true,
+        metadata: {
+          child_session_id: childId,
+          error_code: err.code,
+          i18n: i18nMeta(RESUME_ERROR_KEYS[err.code], resumeErrorParams(childId)),
+        },
+      };
+    }
+    return { content: String(err), isError: true, metadata: { child_session_id: childId } };
+  }
+
+  // ─── 2. Только **свой** ребёнок: чужую сессию продолжать нельзя ───
+  const parentSessionId = extra.sessionId || ctx.sessionId;
+  if (validated.child.parentId !== parentSessionId) {
+    const i18nParams = { id: childId };
+    return {
+      content: sm('task.resume_foreign_child', i18nParams),
+      isError: true,
+      metadata: {
+        child_session_id: childId,
+        parent_session_id: parentSessionId,
+        i18n: i18nMeta('task.resume_foreign_child', i18nParams),
+      },
+    };
+  }
+
+  // ─── 3. Бюджет восстановления (ADR-149) ───────────────────────────
+  // Мастер-выключатель инстанса (`recovery.autoResume`) здесь **не** учитывается:
+  // он про автоматическое восстановление, а это явная просьба человека
+  // (тот же смысл, что у ручного `POST /:id/recovery/retry`, который сбрасывает
+  // счётчик). Ограничивают только бюджет попыток и detect crash-loop.
+  const getBudget = extra.getRecoveryBudget;
+  if (getBudget) {
+    let decision: ReturnType<typeof evaluateRecovery> = { allowed: true };
+    try {
+      decision = evaluateRecovery(validated.child.status.recovery, { ...getBudget(), autoResume: true });
+    } catch {
+      // Резолвер бюджета сломан — не блокируем явную просьбу человека.
+      decision = { allowed: true };
+    }
+    if (!decision.allowed) {
+      const i18nParams = { id: childId, reason: decision.reason };
+      return {
+        content: sm('task.resume_budget_exhausted', i18nParams),
+        isError: true,
+        metadata: {
+          child_session_id: childId,
+          reason: decision.reason,
+          i18n: i18nMeta('task.resume_budget_exhausted', i18nParams),
+        },
+      };
+    }
+  }
+
+  // ─── 4. Блокировка ребёнка: защита от параллельного resume ────────
+  // Валидация проверяет занятость, но между проверкой и прогоном есть окно
+  // (два вызова `task` в одном сообщении модели): лока берётся та же, что у
+  // «Продолжить» (`orchestrator.startSubagentResume`).
+  const streamId = generateStreamId();
+  const processId = `resume:${streamId}`;
+  const acquired = await sessionManager.acquireLock(childId, processId);
+  if (!acquired) {
+    const i18nParams = { id: childId };
+    return {
+      content: sm('task.resume_locked', i18nParams),
+      isError: true,
+      metadata: {
+        child_session_id: childId,
+        error_code: 'LOCKED',
+        i18n: i18nMeta('task.resume_locked', i18nParams),
+      },
+    };
+  }
+
+  // ─── 5. Прогон resume-путём (как «Продолжить», но без записи в родителя) ─
+  const continuation = typeof params.prompt === 'string' && params.prompt.trim() !== ''
+    ? params.prompt
+    : undefined;
+  let resumed: SubagentResumeResult;
+  try {
+    resumed = await runSubagentResume(deps, {
+      child: validated.child,
+      parent: validated.parent,
+      streamId,
+      abortSignal: ctx.abortSignal ?? new AbortController().signal,
+      ...(extra.retry ? { retry: extra.retry } : {}),
+      // ADR-149: текст — новые указания ребёнку (обычное user-сообщение в его
+      // истории); без текста — служебный маркер resume.
+      ...(continuation !== undefined ? { prompt: continuation } : {}),
+    });
+  } catch (err) {
+    return {
+      content: `resume failed: ${err instanceof Error ? err.message : String(err)}`,
+      isError: true,
+      metadata: { child_session_id: childId },
+    };
+  } finally {
+    await sessionManager.releaseLock(childId, processId).catch(() => false);
+  }
+
+  return resumeSessionToolResult({ resumed, params, childId, parentSessionId });
+}
+
+/**
+ * Итог `task({resume_session_id})` — обычный конверт `task_result`.
+ *
+ * `summary`/`error` — как у resume (`SubagentResumeResult`), плюс аддитивная
+ * метка `<resumed>1</resumed>`: модель и UI видят, что нового прогона не
+ * создавали, а продолжили существующую дочернюю сессию.
+ */
+function resumeSessionToolResult(opts: {
+  resumed: SubagentResumeResult;
+  params: TaskParams;
+  childId: string;
+  parentSessionId: string;
+}): ToolResult {
+  const { resumed, params, childId, parentSessionId } = opts;
+  const description = params.description || '';
+  const summary = resumed.status === 'completed' && resumed.summary && resumed.summary.trim() !== ''
+    ? resumed.summary
+    : (resumed.status === 'completed' ? sm('task.empty_response') : '');
+  const error = resumed.status === 'failed' ? (resumed.error ?? '') : '';
+
+  const lines = [
+    '<task_result>',
+    `<summary>${description}</summary>`,
+    `<child_session_id>${childId}</child_session_id>`,
+    // Аддитивная метка: существующая дочерняя сессия продолжена, новая не создавалась.
+    '<resumed>1</resumed>',
+  ];
+  if (resumed.status === 'aborted') lines.push('<status>stopped_by_user</status>');
+  if (resumed.status === 'failed') lines.push('<status>error</status>');
+  if (summary !== '') lines.push('', summary);
+  if (error !== '') lines.push('', error);
+  lines.push('</task_result>');
+
+  return {
+    content: lines.join('\n'),
+    isError: resumed.status === 'failed',
+    metadata: {
+      child_session_id: childId,
+      parent_session_id: parentSessionId,
+      description,
+      resumed: true,
+      resume_status: resumed.status,
+      ...(summary !== '' ? { final_content: summary } : {}),
+      ...(error !== '' ? { error } : {}),
+      ...(resumed.status === 'aborted' ? { stopped_by: 'user' } : {}),
+    },
+  };
+}
+
+/** Ключ i18n для кода ошибки валидации resume (`loadResumeChild`/родитель). */
+const RESUME_ERROR_KEYS = {
+  NOT_FOUND: 'task.resume_session_not_found',
+  NO_PARENT: 'task.resume_no_parent',
+  PARENT_NOT_FOUND: 'task.resume_parent_not_found',
+  LOCKED: 'task.resume_locked',
+  // Валидация этих кодов не даёт (они из прогона `runSubagentResume`), но
+  // таблица должна покрывать весь union — поведение на будущее.
+  AGENT_NOT_FOUND: 'task.resume_agent_not_found',
+  NO_PROVIDER: 'task.resume_provider_unavailable',
+} as const satisfies Record<SubagentResumeError['code'], string>;
+
+/** Параметры i18n для ошибки валидации resume: у ключей валидации — только `{id}`. */
+function resumeErrorParams(childId: string): Record<string, string> {
+  return { id: childId };
 }
 
 /**
