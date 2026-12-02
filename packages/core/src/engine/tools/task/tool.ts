@@ -26,6 +26,8 @@ import { toTodoItem } from '../todo.js';
 import { buildSubagentUnavailableToolsSection, buildTodoFinalizeSection, messageToLLMMessage, resolveSubagentPrompt } from './prompt.js';
 import { runSubagentWithQueueDrain, type SubagentRunConfig } from './run-cycle.js';
 import { runDetachableSubagent } from './detachable.js';
+import { isRetryableSubagentFailure, maybeAutoResumeSubagent } from './auto-resume.js';
+import type { SubagentResumeDeps } from '../task-resume.js';
 import { appendContinuationMessage, appendResumeMarker, resumeInitialMessages } from './resume-target.js';
 import { enqueueSteerMessage, requeueMessages } from '../../../queue/processor.js';
 import { EventBus } from '../../../events/bus.js';
@@ -526,7 +528,23 @@ export const taskTool: ToolDefinition = {
     // ADR-149: цикл — с дренажем очереди ребёнка (`delivery: 'queue'`):
     // после успешного прогона доставленное сообщение уходит в историю и
     // ребёнок делает ровно один проход продолжения.
-    return runDetachableSubagent({ params, runConfig, extra, ctx, run: runSubagentWithQueueDrain });
+    const result = await runDetachableSubagent({ params, runConfig, extra, ctx, run: runSubagentWithQueueDrain });
+
+    // ─── ADR-149 (авто): возобновление после исчерпания ретраев ────────
+    // Провал с восстановимой причиной — **одна** автоматическая попытка
+    // возобновления через общий путь (`runSubagentResume`) под бюджетом
+    // boot-recovery (тот же `resolvedRecoveryBudget`, что у автовосстановления
+    // после рестарта). Резолвера бюджета нет (или `autoResume: false`) —
+    // прежнее поведение: ошибка родителю + «Продолжить» у человека.
+    return maybeAutoResumeSubagent({
+      result,
+      description: params.description ?? '',
+      subagentType,
+      extra,
+      resumeDeps: createSubagentResumeDeps(extra, ctx),
+      ...(extra.retry ? { retry: extra.retry } : {}),
+      ...(ctx.abortSignal ? { abortSignal: ctx.abortSignal } : {}),
+    });
   },
 };
 
@@ -1773,11 +1791,49 @@ async function startBackgroundSubagent(opts: {
     abortSignal: backgroundAbort.signal,
   };
 
+  // Снять маркер активности дочерней сессии (только **свой** `streamId`, ADR-118
+  // §10). Идемпотентно: вызывается и перед авто-возобновлением (resume требует
+  // свободного ребёнка — `validateSubagentResume` считает занятого `LOCKED`),
+  // и в финальном шаге)
+  const clearChildStreamMarker = async (): Promise<void> => {
+    try {
+      await sessionManager.mutateMeta(childSessionId, (meta) => {
+        if (meta.currentStream && meta.currentStream.streamId !== streamId) return false;
+        const changed = meta.currentStream !== undefined;
+        meta.currentStream = undefined;
+        return changed;
+      }, { touchUpdatedAt: false, shouldWrite: (changed) => changed });
+    } catch {
+      // сессия могла быть удалена — маркер всё равно не нужен
+    }
+  };
+
   // ADR-149: detached-прогон — тоже с дренажем очереди ребёнка: после
   // успешного фонового прогона доставленное сообщение уходит в историю и
   // ребёнок делает ровно один проход продолжения.
   void runSubagentWithQueueDrain({ ...runConfig, extra: detachedExtra, ctx: detachedCtx })
-    .then(async (result) => {
+    .then(async (runResult) => {
+      // ADR-149 (авто): фоновый прогон, упавший по retryable-причине, тоже
+      // возобновляется — но **не блокируя вызывающего**: тул уже вернул ответ
+      // сразу, а итог записи реестра (`background_run_result`) — уже итог
+      // возобновления. Маркер снимается заранее (см. `clearChildStreamMarker`),
+      // lock остаётся за нами — ручной resume снаружи получит `LOCKED`, пока идёт
+      // авто-прогон.
+      let result = runResult;
+      if (isRetryableSubagentFailure(runResult)) {
+        await clearChildStreamMarker();
+        result = await maybeAutoResumeSubagent({
+          result: runResult,
+          description: params.description ?? '',
+          // Роль ребёнка — уже резолвленная (`runConfig`), не сырой аргумент тула.
+          subagentType: runConfig.subagentType,
+          extra: detachedExtra,
+          resumeDeps: createSubagentResumeDeps(detachedExtra, detachedCtx),
+          ...(detachedExtra.retry ? { retry: detachedExtra.retry } : {}),
+          // Отмена фонового прогона (реестр/«Стоп» ребёнка) прерывает и resume.
+          abortSignal: backgroundAbort.signal,
+        });
+      }
       const stoppedByUser = result.metadata?.stopped_by === 'user';
       // Лимит шагов агента: `run-cycle` кладёт `step_limit_reached` в metadata
       // результата `task` (и при отчёте, и при пустом отчёте). Это не ошибка и
@@ -1816,20 +1872,7 @@ async function startBackgroundSubagent(opts: {
     })
     .finally(async () => {
       extra.unregisterCancelToken?.(streamId);
-      try {
-        // Снимаем только свой маркер (ADR-118 §10): прогон в этой сессии мог
-        // уже начать новый ход с другим `streamId`. Условие — внутри мутатора
-        // (решение по свежему документу), запись — только при реальном
-        // изменении; `touchUpdatedAt:false` — маркер служебный.
-        await sessionManager.mutateMeta(childSessionId, (meta) => {
-          if (meta.currentStream && meta.currentStream.streamId !== streamId) return false;
-          const changed = meta.currentStream !== undefined;
-          meta.currentStream = undefined;
-          return changed;
-        }, { touchUpdatedAt: false, shouldWrite: (changed) => changed });
-      } catch {
-        // сессия могла быть удалена
-      }
+      await clearChildStreamMarker();
       try {
         await sessionManager.releaseLock(childSessionId, processId);
       } catch {
@@ -1847,4 +1890,106 @@ async function startBackgroundSubagent(opts: {
       i18n: i18nMeta('background.started.subagent', { id: childSessionId }),
     },
   };
+}
+
+/**
+ * Зависимости resume-пути (`runSubagentResume`) для **авто**возобновления
+ * саб-агента (ADR-149): собираются из тех же данных, что у текущего прогона
+ * `task`, — чтобы авто-продолжение шло тем же кодом, что ручное «Продолжить»
+ * (`orchestrator.startSubagentResume` → `_subagentResumeDeps`).
+ *
+ * `null` — возобновление недоступно (нет менеджера сессий): вызывающий
+ * остаётся на прежнем поведении (ошибка родителю + «Продолжить» у человека).
+ */
+function createSubagentResumeDeps(extra: TaskExtra, ctx: ToolContext): SubagentResumeDeps | null {
+  const sessionManager = extra.sessionManager;
+  if (!sessionManager) return null;
+  // Workspace-гейт resumed-прогона — снимок на момент вызова (как у текущего
+  // прогона родителя): отдельного резолва по проекту ребёнка в туле нет.
+  const workspaceReady = extra.workspaceReady;
+  return {
+    sessionManager,
+    // Шины может не быть (вызов вне оркестратора) — события resume просто
+    // никому не уйдут, запись в историю от неё не зависит.
+    eventBus: extra.eventBus ?? new EventBus(),
+    agentRegistry: extra.agentRegistry,
+    toolRegistry: extra.toolRegistry,
+    contextConfig: extra.contextConfig,
+    contextOptimizer: extra.contextOptimizer,
+    saveSummary: extra.saveSummary,
+    routerConfig: extra.routerConfig,
+    securityConfig: extra.securityConfig,
+    permissionConfig: extra.permissionConfig,
+    subagentMaxInputTokens: extra.subagentMaxInputTokens,
+    runtimeDeps: extra.runtimeDeps,
+    mcpServers: extra.mcpServers,
+    shellPolicy: extra.shellPolicy ?? null,
+    protectedPaths: extra.protectedPaths ?? null,
+    protectedPathsEnabled: extra.protectedPathsEnabled,
+    modelPriceLoader: extra.modelPriceLoader,
+    analytics: extra.analytics,
+    loadTokenRatio: extra.loadTokenRatio,
+    skillRuntime: extra.skillRuntime,
+    skillScope: extra.skillScope,
+    projectStore: extra.projectStore,
+    profilesStore: extra.profilesStore,
+    workspacesRoot: extra.workspacesRoot,
+    sshKeyStore: extra.sshKeyStore,
+    gitService: extra.gitService,
+    gitLocalTimeoutMs: extra.gitLocalTimeoutMs,
+    gitNetworkTimeoutMs: extra.gitNetworkTimeoutMs,
+    workspaceManaged: extra.workspaceManaged,
+    getWorkspaceOutsideRootPolicy: extra.getWorkspaceOutsideRootPolicy,
+    // Проектные инструкции уже резолвлены оркестратором для этого хода —
+    // повторного резолва в ребёнке нет (ADR-069 §7).
+    ...(extra.projectInstructions
+      ? { getProjectInstructions: async () => extra.projectInstructions }
+      : {}),
+    // Пара прогона — из настроек ребёнка (туда записана фактическая пара
+    // создания), sampling агента — `overrides`; пул роутера, затем реестр
+    // инстанса — тот же резервный путь, что у продолжения по `task_id`.
+    getProvider: (child, overrides) => resolveResumeChildProvider(extra, child, overrides),
+    // Дочерняя сессия идёт в том же рабочем каталоге, что и родитель
+    // (ADR-114: worktree наследуется).
+    getWorkingDir: async () => ctx.workingDir,
+    ...(workspaceReady !== undefined
+      ? { getWorkspaceReady: async () => workspaceReady }
+      : {}),
+  };
+}
+
+/**
+ * Провайдер resumed-саб-агента: пара из настроек ребёнка → провайдер родителя
+ * (если пара совпала) → пул роутера → реестр инстанса.
+ *
+ * `null` — собрать не удалось (`runSubagentResume` вернёт обычный failed-путь
+ * с `task.resume_provider_unavailable`).
+ */
+function resolveResumeChildProvider(
+  extra: TaskExtra,
+  child: Session,
+  overrides?: { topP?: number; topK?: number },
+): BaseProvider | null {
+  const providerName = child.settings.provider || extra.provider.name;
+  const modelName = child.settings.model || extra.provider.model || '';
+  const temperature = child.settings.temperature;
+  if (providerName === extra.provider.name && (!modelName || modelName === extra.provider.model)) {
+    return withAgentSampling(extra.provider, temperature, overrides?.topP, overrides?.topK);
+  }
+  const decision = {
+    providerName,
+    modelName,
+    reason: 'subagent auto-resume',
+    strategy: 'default',
+  };
+  const pooled = getPoolProvider(extra.modelRouter, decision, temperature, overrides?.topP, overrides?.topK);
+  if (pooled) return pooled;
+  const fromRegistry = resolveProviderFromRegistry(extra, providerName, modelName, {
+    temperature,
+    topP: overrides?.topP,
+    topK: overrides?.topK,
+    reasoningLevel: child.settings.reasoningLevel,
+    maxTokens: child.settings.maxTokens,
+  });
+  return fromRegistry.provider;
 }

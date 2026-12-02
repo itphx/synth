@@ -129,6 +129,15 @@ export interface StopRecordInput {
    * «пустого» ответа без разбора `usage` шага.
    */
   reasoningTokens?: number;
+  /**
+   * Защита от зацикливания остановила прогон (**hard**-режим,
+   * `llm.doomLoop.mode`).
+   *
+   * Только `metadata.doom_loop` записи (`{ tool, count }`): конверт
+   * `execution_stopped` не меняется — для модели причина `internal` уже названа,
+   * а инструмент/счётчик — диагностика для человека и аналитики.
+   */
+  doomLoop?: { tool: string; count: number };
 }
 
 /** Экранирование значения XML-атрибута (`&`, `<`, `>`, `"`). */
@@ -245,6 +254,9 @@ export function buildStopRecord(input: StopRecordInput): Message {
   // размышления) — продолжений не было, причина та же (`output_limit`).
   if (input.reasoningOnly !== undefined) metadata.reasoning_only = input.reasoningOnly;
   if (input.reasoningTokens !== undefined) metadata.reasoning_tokens = input.reasoningTokens;
+  // ADR-150 × doom-loop (hard): инструмент и счётчик повторов — только metadata
+  // (диагностика); в конверт поле не идёт, для модели причина уже объявлена.
+  if (input.doomLoop !== undefined) metadata.doom_loop = input.doomLoop;
   if (input.provider !== undefined) metadata.provider = input.provider;
   if (input.model !== undefined) metadata.model = input.model;
   if (input.agentRole !== undefined) metadata.agent_role = input.agentRole;

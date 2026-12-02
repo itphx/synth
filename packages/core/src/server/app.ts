@@ -155,6 +155,16 @@ export interface StandaloneConfig {
   /** ADR-070 §2.2: политика prompt-cache из config.yaml llm.cache (auto | none). */
   llmCachePolicy?: 'auto' | 'none';
   /**
+   * Режим защиты от зацикливания (`llm.doomLoop.mode`, config.yaml/env
+   * `SYNTH_LLM_DOOM_LOOP_MODE`): `soft` (дефолт) — прогон продолжается после
+   * сообщения `tool.doom_loop`, `hard` — останавливается с причиной `internal`
+   * (пользователь продолжает «Продолжить»/resume).
+   *
+   * Runtime-настройки у ключа нет (осознанное ограничение): применяется при
+   * старте инстанса.
+   */
+  llmDoomLoopMode?: 'soft' | 'hard';
+  /**
    * `llm.maxTokens` — лимит вывода по умолчанию для новых сессий и моделей без
    * `maxOutputTokens` (0 — авто-дефолт ядра).
    */

@@ -11,6 +11,8 @@ import { randomUUID } from 'node:crypto';
 import { resolvePath } from './tools/path-utils.js';
 import { mkdir, stat } from 'node:fs/promises';
 import type { SessionManager } from '../sessions/manager.js';
+// ADR-149: бюджет автовозобновления (резолвер передаётся в `TaskExtra` тула `task`).
+import type { RecoveryBudgetConfig } from '../sessions/recovery.js';
 import type { EventBus } from '../events/bus.js';
 import { DebugCollector } from '../debug.js';
 
@@ -107,7 +109,7 @@ import type { SSHKeyRepository } from '../storage/ports/ssh-key-repository.js';
 import { createSshSecretsResolver } from './ssh/access.js';
 import type { ProjectStoreLike } from '../storage/project-store.js';
 import { GitService } from '../git/git-service.js';
-import { MAX_DOOM_LOOP_COUNT } from './llm-error.js';
+import { DEFAULT_DOOM_LOOP_MODE, DoomLoopStopError, MAX_DOOM_LOOP_COUNT, type DoomLoopMode } from './llm-error.js';
 // Финальный шаг по лимиту шагов (общая механика opencode с циклом саб-агента):
 // инструкция «только текст» — assistant-сообщением в запрос.
 import { buildMaxStepsPrompt, maxStepsAssistantMessage } from './llm/max-steps.js';
@@ -1383,6 +1385,23 @@ export interface OrchestratorOptions {
    */
   subagentDepth?: number;
   /**
+   * ADR-149: резолвер бюджета автовозобновления (`recovery.*`, env/runtime/
+   * `config.yaml` — собирает `server/app/deps.ts`, `resolveRecoveryBudgetFrom`).
+   *
+   * Передаётся в `TaskExtra` тула `task` (`getRecoveryBudget`): провал
+   * саб-агента по восстановимой причине делает **одну** авто-попытку
+   * возобновления под этим бюджетом. Не задан — авто-возобновление выключено
+   * (fail-open: ошибка родителю + «Продолжить» у человека).
+   */
+  getRecoveryBudget?: () => RecoveryBudgetConfig;
+  /**
+   * Режим защиты от зацикливания (`llm.doomLoop.mode`, `config.yaml`/env
+   * `SYNTH_LLM_DOOM_LOOP_MODE`): `soft` (дефолт) — прежнее поведение, `hard` —
+   * терминальная остановка хода с причиной `internal` и возможностью
+   * продолжить («Продолжить»/resume). Runtime-настройки у ключа нет.
+   */
+  doomLoopMode?: DoomLoopMode;
+  /**
    * PROP-097 (блок 5b): сервис фоновых шелл-процессов.
    *
    * Не задан — тул `execute_shell` с `background: true` отказывает
@@ -1798,6 +1817,22 @@ export class ChatOrchestrator {
   private readonly _getSubagentMaxInputTokens?: () => number;
   /** Лимит глубины вложенности саб-агентов (0 — без ограничения). */
   private readonly _subagentDepth: number;
+  /**
+   * ADR-149: резолвер бюджета автовозобновления хода — **тот же** источник, что у
+   * boot-recovery (собирает `server/app/deps.ts`, `resolveRecoveryBudgetFrom`).
+   *
+   * Пробрасывается в `TaskExtra` тула `task`: провал саб-агента с retryable-
+   * причиной делает одну авто-попытку возобновления. Не задан (managed-backend
+   * без проводки) — авто-возобновление выключено (fail-open на прежнее
+   * поведение).
+   */
+  private readonly _getRecoveryBudget?: () => RecoveryBudgetConfig;
+  /**
+   * Режим защиты от зацикливания (`llm.doomLoop.mode`): `soft` — сообщение
+   * `tool.doom_loop` и продолжение хода, `hard` — терминальная остановка
+   * (`reason: 'internal'`, «Продолжить» у человека).
+   */
+  private readonly _doomLoopMode: DoomLoopMode;
   /**
    * PROP-097 (блок 5b): сервис фоновых шелл-процессов (null — не задан:
    * режим `background: true` у `execute_shell` недоступен).
@@ -2411,6 +2446,8 @@ export class ChatOrchestrator {
     this._subagentMaxInputTokens = options.subagentMaxInputTokens ?? DEFAULT_SUBAGENT_MAX_INPUT_TOKENS;
     this._getSubagentMaxInputTokens = options.getSubagentMaxInputTokens;
     this._subagentDepth = options.subagentDepth ?? DEFAULT_SUBAGENT_DEPTH;
+    this._getRecoveryBudget = options.getRecoveryBudget;
+    this._doomLoopMode = options.doomLoopMode ?? DEFAULT_DOOM_LOOP_MODE;
     // PROP-097 (блок 5b): сервис фоновых шелл-процессов.
     this._processService = options.processService ?? null;
     // ADR-126 §5: сервис реестра скриптов проекта (`!`-запуск).
@@ -6347,6 +6384,13 @@ export class ChatOrchestrator {
       // (оттуда — в `stream.done.attachments`). Живёт ровно один ход.
       const outboundParts: Part[] = [];
       const doomLoopTracker: Map<string, number> = new Map();
+      /**
+       * Doom-loop в `hard`-режиме (`llm.doomLoop.mode`): инструмент и счётчик
+       * повторов, на котором исчерпан порог. Заполняется в фазе подготовки
+       * вызова, терминальный исход — после фиксации шага (парный tool-результат
+       * к вызову уже записан — контракт провайдера не рвётся).
+       */
+      let doomHardStop: { tool: string; count: number } | undefined;
       let finalContent = '';
       let allReasoning: ReasoningBlock[] = [];
       /**
@@ -7990,6 +8034,10 @@ export class ChatOrchestrator {
             if (doomCount >= MAX_DOOM_LOOP_COUNT) {
               warning('ORCHESTRATOR', `Doom loop detected: ${toolName} called ${doomCount} times with same args`);
               const doomParams = { tool: toolName, count: String(doomCount) };
+              // Hard-режим: ход завершается после фиксации этого вызова (ниже по
+              // циклу) — `short-circuit`-результат пишется в историю как обычно,
+              // чтобы пара assistant(tool_calls) → tool не порвалась.
+              if (this._doomLoopMode === 'hard') doomHardStop = { tool: toolName, count: doomCount };
               const doomResult = {
                 content: sm('tool.doom_loop', doomParams),
                 isError: true,
@@ -8355,6 +8403,12 @@ export class ChatOrchestrator {
                   subagentMaxInputTokens: this._getSubagentMaxInputTokens?.() ?? this._subagentMaxInputTokens,
                   // Лимит глубины вложенности саб-агентов (`agents.subagentDepth`).
                   subagentDepth: this._subagentDepth,
+                  // ADR-149 (авто): бюджет автовозобновления саб-агента — тот же,
+                  // что у boot-recovery; без него авто-возобновление выключено.
+                  ...(this._getRecoveryBudget ? { getRecoveryBudget: this._getRecoveryBudget } : {}),
+                  // Режим doom-loop (`llm.doomLoop.mode`) — цикл саб-агента
+                  // останавливается в `hard` так же, как основная сессия.
+                  doomLoopMode: this._doomLoopMode,
                   // ADR-111 §detach: реестр активных (блокирующих) прогонов —
                   // `task` регистрирует в нём хэндл, `POST /sessions/:id/background`
                   // переводит прогон в фон.
@@ -9346,6 +9400,15 @@ export class ChatOrchestrator {
           });
         }
 
+        // ─── Doom-loop в hard-режиме: ход останавливается ──────────────
+        // Мягкий режим ограничился парным `tool.doom_loop`-результатом (выше) и
+        // продолжил цикл. Жёсткий — терминальный исход: ошибка уходит в
+        // штатную обработку (`reason: 'internal'`, `metadata.doom_loop`),
+        // человек продолжает ход кнопкой «Продолжить»/resume.
+        if (doomHardStop) {
+          throw new DoomLoopStopError(doomHardStop.tool, doomHardStop.count);
+        }
+
         // Шаг-лимит: вызовы не исполнялись — ход завершается сразу после
         // парных tool-результатов. Текст ответа модели (если был) становится
         // отчётом; пустой — `session.steps_limit` (см. process-finalize).
@@ -9493,6 +9556,10 @@ export class ChatOrchestrator {
         model: session.settings.model,
         providerName: session.settings.provider,
         agentRole: effectiveAgentRole,
+        // Doom-loop (hard): причина исхода — `internal` (не ошибка провайдера):
+        // `handleLlmFailure` пишет durable-запись с `reason: 'internal'` и
+        // `metadata.doom_loop`, авторетраи выключает (“Продолжить” — за человеком).
+        ...(e instanceof DoomLoopStopError ? { errorType: 'internal' } : {}),
       });
     } finally {
       this._streamSessions.delete(streamId);
@@ -9840,6 +9907,9 @@ export class ChatOrchestrator {
       getWorkingDir: (child) => this._resolveWorkingDir(child),
       // ADR-075: workspace-гейт resumed-саб-агента — по проекту дочерней сессии.
       getWorkspaceReady: async (child) => (await this._resolveProjectWorkspace(child)) !== null,
+      // Режим doom-loop (`llm.doomLoop.mode`): resumed-прогон ведёт себя так же,
+      // как обычный — в `hard` он тоже останавливается с причиной `internal`.
+      doomLoopMode: this._doomLoopMode,
     };
   }
 

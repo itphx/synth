@@ -14,7 +14,7 @@ import { EventBus } from '../../../events/bus.js';
 import { buildDenyResult, executeToolDef } from '../tool-execution.js';
 import { errorText } from '../error-text.js';
 import { runToolBatch, type ToolBatchOutcome } from '../tool-batch.js';
-import { classifyLlmErrorFor, isLlmErrorRecoverable, LLM_MAX_ATTEMPTS, LLM_RETRY_DELAYS_MS, MAX_DOOM_LOOP_COUNT, retryAfterMsFromError, retryDelayMs } from '../../llm-error.js';
+import { classifyLlmErrorFor, DEFAULT_DOOM_LOOP_MODE, doomLoopStopText, isLlmErrorRecoverable, LLM_MAX_ATTEMPTS, LLM_RETRY_DELAYS_MS, MAX_DOOM_LOOP_COUNT, retryAfterMsFromError, retryDelayMs, type DoomLoopMode } from '../../llm-error.js';
 import { computeUsageCost } from '../../../providers/usage.js';
 import type { UsageCost } from '../../../providers/usage.js';
 import { applySubagentRoleDenies } from '../../permission/derive.js';
@@ -183,7 +183,7 @@ export interface SubagentRunConfig {
 }
 
 /** Пауза backoff порциями с проверкой отмены. Возвращает true, если отмена. */
-async function sleepAbortable(ms: number, isAborted: () => boolean): Promise<boolean> {
+export async function sleepAbortable(ms: number, isAborted: () => boolean): Promise<boolean> {
   const SLICE_MS = 200;
   let waited = 0;
   while (waited < ms) {
@@ -997,6 +997,19 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
      */
     let childCompactions = 0;
     const doomTracker = new Map<string, number>();
+    /**
+     * Режим защиты от зацикливания (`llm.doomLoop.mode`). `soft` — прежнее
+     * поведение (сообщение `tool.doom_loop`, прогон продолжается); `hard` —
+     * прогон останавливается причиной `internal` (пользователь продолжает
+     * «Продолжить»/resume).
+     */
+    const doomMode: DoomLoopMode = extra.doomLoopMode ?? DEFAULT_DOOM_LOOP_MODE;
+    /**
+     * Hard-остановка по doom-loop: инструмент и счётчик повторов. Заполняется в
+     * фазе подготовки вызова, терминальный исход — после фиксации шага (парный
+     * tool-результат к вызову уже записан — контракт провайдера не рвётся).
+     */
+    let doomHardStop: { tool: string; count: number } | undefined;
     let subagentReasoning = '';
     let subagentDenied = false;
     /**
@@ -2072,6 +2085,11 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           String(llmFailure.error),
           llmFailure.errorType,
         );
+        // `Retry-After` провайдера (429) — аддитивное поле результата: авто-
+        // возобновление после исчерпания ретраев (`task/auto-resume.ts`) считает
+        // паузу по той же политике (`retryDelayMs`), что и retry-цикл выше, и
+        // не может восстановить значение из одного текста ошибки.
+        const retryAfterMs = retryAfterMsFromError(llmFailure.error);
         // ADR-150: durable-запись причины остановки (`provider_error`) —
         // вместо прежнего сообщения `role: 'error'`: причина остановки после
         // reload остаётся в истории ребёнка и доходит до модели в виде
@@ -2131,6 +2149,8 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             // не имеют, клиент тогда падает на таблицу `RECOVERABLE_ERROR_TYPES`
             // (`packages/ui/src/lib/streamErrors.ts`).
             retryable,
+            // Пауза провайдера (`Retry-After`), если он её назвал — аддитивно.
+            ...(retryAfterMs !== undefined ? { retry_after_ms: retryAfterMs } : {}),
             // ADR-070 §2.6: per-message статистика сабагентов (попап сообщения).
             subagent_usage: subagentUsage,
             subagent_model: subagentModel,
@@ -2902,6 +2922,10 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         doomTracker.set(doomKey, doomCount);
 
         if (doomCount >= MAX_DOOM_LOOP_COUNT) {
+          // Hard-режим: прогон завершается после фиксации этого вызова (ниже).
+          // Счётчик/инструмент нужны и для durable-записи (`metadata.doom_loop`),
+          // и для конверта `task_result` родителю.
+          if (doomMode === 'hard') doomHardStop = { tool: toolName, count: doomCount };
           return {
             kind: 'doom',
             tcId,
@@ -3463,6 +3487,60 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
       // отмена, ошибка провайдера) записи не делает: массив пуст.
       if (stepToolResults.length > 0) {
         await persistChildStepToolResults(stepMessageId, stepToolResults);
+      }
+
+      // ─── Doom-loop в hard-режиме: прогон останавливается ─────────────
+      // Мягкий режим ограничился парным `tool.doom_loop`-результатом (выше) и
+      // продолжает цикл. Жёсткий — терминальный исход: парный tool-результат
+      // уже записан (контракт провайдера не рвётся), а причина остановки —
+      // `internal` (она `resumable` в таблице причин: человек/родитель
+      // продолжает «Продолжить»/resume). `metadata.doom_loop` — диагностика.
+      if (doomHardStop) {
+        const doomText = doomLoopStopText(doomHardStop.count);
+        await writeStopRecord({ reason: 'internal', error: doomText, retryable: true, doomLoop: doomHardStop });
+        await dropChildSteerInjections('turn_ended');
+        await commitChildUsage();
+        await finalizeChildSession('error');
+        if (extra.hooks && childSessionId) {
+          extra.hooks.emitAsync('agent_failed', {
+            agentId: childSessionId,
+            error: doomText,
+          });
+        }
+        const doomTodos = await readChildTodos(extra.sessionManager, childSessionId);
+        const doomTodosSection = renderTodosSection(doomTodos);
+        return {
+          content: [
+            '<task_result>',
+            `<summary>${description}</summary>`,
+            '<status>error</status>',
+            ...(childSessionId ? [`<child_session_id>${childSessionId}</child_session_id>`] : []),
+            ...(doomTodosSection ? [doomTodosSection] : []),
+            doomText,
+            '</task_result>',
+          ].join('\n'),
+          isError: true,
+          metadata: {
+            subagent_type: subagentType,
+            description,
+            context_mode: contextMode,
+            steps: iteration,
+            child_session_id: childSessionId,
+            error: true,
+            error_type: 'internal',
+            // Причина остановки — та же, что у durable-записи (`writeStopRecord`).
+            stop_reason: 'internal',
+            // Повтор осмыслен (ребёнок продолжается resume-путём), но
+            // автоматического ретрая нет: следующий прогон начинает счётчик
+            // doom-loop заново — это отдельный ход.
+            retryable: true,
+            doom_loop: { ...doomHardStop },
+            subagent_usage: subagentUsage,
+            subagent_model: subagentModel,
+            tool_calls: allSubagentToolCalls.length > 0 ? allSubagentToolCalls : undefined,
+            ...todoMetadata(doomTodos),
+          },
+        };
       }
 
       // Шаг-лимит: вызовы не исполнялись — цикл завершаем отчётом (механика

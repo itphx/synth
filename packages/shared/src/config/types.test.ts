@@ -97,6 +97,22 @@ describe('llmConfigSchema — лимит вывода по умолчанию', 
   });
 });
 
+/**
+ * Защита от зацикливания (`llm.doomLoop.mode`): дефолт — мягкий режим
+ * (поведение до настройки), `hard` — терминальная остановка хода.
+ */
+describe('llmConfigSchema — режим doom-loop', () => {
+  it('дефолт soft (поведение не меняется без явной настройки)', () => {
+    expect(llmConfigSchema.parse({}).doomLoop.mode).toBe('soft');
+    expect(synthConfigSchema.parse({}).llm.doomLoop.mode).toBe('soft');
+  });
+
+  it('hard принимается, неизвестный режим — ошибка схемы (fail-closed)', () => {
+    expect(llmConfigSchema.parse({ doomLoop: { mode: 'hard' } }).doomLoop.mode).toBe('hard');
+    expect(llmConfigSchema.safeParse({ doomLoop: { mode: 'medium' } }).success).toBe(false);
+  });
+});
+
 describe('mcpServerConfigSchema (ADR-071 §2.2)', () => {
   it('принимает optional description', () => {
     const parsed = mcpServerConfigSchema.parse({

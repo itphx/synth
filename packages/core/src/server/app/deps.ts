@@ -2418,6 +2418,17 @@ export async function createStandaloneDeps(
     // Лимит глубины вложенности саб-агентов (`agents.subagentDepth`): при
     // превышении тул `task` отказывает до создания дочерней сессии.
     subagentDepth: config.agentsConfig?.subagentDepth,
+    // ADR-149 (авто): бюджет автовозобновления саб-агента — **тот же** резолвер,
+    // что у boot-recovery ниже (`resolveRecoveryBudgetFrom`: env > runtime >
+    // config > дефолт): провал ребёнка по восстановимой причине делает одну
+    // авто-попытку возобновления под этим бюджетом. Если резолвер не передан
+    // (другой хост), авто-возобновление выключено (fail-open).
+    getRecoveryBudget: () => recoveryBudget,
+    // Защита от зацикливания (`llm.doomLoop.mode`): `soft` (дефолт) — прежнее
+    // поведение, `hard` — остановка хода с причиной `internal` (resumable).
+    // Runtime-настройки у ключа нет (осознанное ограничение) — только
+    // `config.yaml`/env `SYNTH_LLM_DOOM_LOOP_MODE`, применяется при старте.
+    doomLoopMode: config.llmDoomLoopMode,
     // ADR-101/ADR-051: late-bound рантайм автоматизации для встроенных тулов
     // (`pipeline_*`/`schedule_*`) — движок пайплайнов и шедулер создаются ниже,
     // поэтому геттер отдаёт актуальный снимок в момент хода.

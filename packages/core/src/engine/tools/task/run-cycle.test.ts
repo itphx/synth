@@ -247,6 +247,60 @@ describe('run-cycle — единая политика retry и doom-loop (кон
   });
 });
 
+describe('run-cycle — режим doom-loop (`llm.doomLoop.mode`)', () => {
+  /** Один и тот же вызов одного и того же инструмента с одинаковыми аргументами. */
+  const loopScript = (): Chunk[][] => [
+    [toolCallChunk('noop', { a: 1 }, 'c1')],
+    [toolCallChunk('noop', { a: 1 }, 'c2')],
+    [toolCallChunk('noop', { a: 1 }, 'c3')],
+    [{ isFinal: true, content: 'готово' }],
+  ];
+
+  it('soft (дефолт): сообщение tool.doom_loop, прогон продолжается и завершается успехом', async () => {
+    const { provider } = scriptedProvider(loopScript());
+    const { registry, counters } = makeRegistry({ noop: () => ({ content: 'ok' }) });
+
+    const result = await runSubagent(makeConfig({
+      extra: makeExtra({ provider, toolRegistry: registry, doomLoopMode: 'soft' }),
+    }));
+
+    expect(result.isError).toBeFalsy();
+    // Третий одинаковый вызов **не** исполняется (защита сработала),
+    // но прогон жив и доходит до финального ответа.
+    expect(counters.noop).toBe(MAX_DOOM_LOOP_COUNT - 1);
+    expect(result.content).toContain('готово');
+  });
+
+  it('hard: прогон останавливается с stop_reason internal и metadata.doom_loop', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const child = await sessionManager.createSession({
+      title: 'C', parentId: parent.id, sessionOrigin: 'subagent',
+    });
+    const { provider } = scriptedProvider(loopScript());
+    const { registry } = makeRegistry({ noop: () => ({ content: 'ok' }) });
+
+    const result = await runSubagent(makeConfig({
+      extra: makeExtra({
+        provider, toolRegistry: registry, doomLoopMode: 'hard',
+        sessionManager, sessionId: parent.id,
+      }),
+      childSessionId: child.id,
+      parentSessionId: parent.id,
+    }));
+
+    expect(result.isError).toBe(true);
+    expect(result.content).toContain('<status>error</status>');
+    expect(result.metadata!.stop_reason).toBe('internal');
+    expect(result.metadata!.doom_loop).toMatchObject({ tool: 'noop', count: MAX_DOOM_LOOP_COUNT });
+    // Durable-запись причины остановки — в истории ребёнка.
+    const stored = (await sessionManager.getSession(child.id))!;
+    const record = stopRecords(stored.messages).at(-1);
+    expect(record).toBeDefined();
+    expect((record!.metadata as Record<string, unknown>).reason).toBe('internal');
+    expect((record!.metadata as Record<string, unknown>).retryable).toBe(true);
+  });
+});
+
 describe('run-cycle — успешное завершение без дочерней сессии', () => {
   it('финальный ответ без tool calls: результат и metadata', async () => {
     const { provider, calls } = scriptedProvider([[{ isFinal: true, content: 'final answer', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 }, model: 'test-model' }]]);

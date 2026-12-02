@@ -32,6 +32,10 @@ import type { GitService } from '../../../git/git-service.js';
 import type { QuestionService } from '../../question/service.js';
 // Этап 1 roadmap 0.13 (блок 4): единый реестр фоновых прогонов (PROP-096).
 import type { BackgroundRunService } from '../../background/service.js';
+// ADR-149: бюджет автовосстановления (тот же резолвер, что у boot-recovery).
+import type { RecoveryBudgetConfig } from '../../../sessions/recovery.js';
+// Doom-loop: мягкий/жёсткий режим защиты от зацикливания (`llm.doomLoop.mode`).
+import type { DoomLoopMode } from '../../llm-error.js';
 // ADR-111 §detach: реестр активных (блокирующих) прогонов сессии.
 import type { ActiveRunRegistry } from '../../background/active-runs.js';
 import type { CancellationToken } from '../../../providers/base.js';
@@ -187,6 +191,26 @@ export interface TaskExtra {
    * (`delaysMs` в этом случае базой не работает).
    */
   retry?: SubagentRetryConfig;
+  /**
+   * Бюджет автовозобновления (ADR-149) — **тот же** источник, что у boot-recovery:
+   * резолвер собирает композиционный корень (`server/app/deps.ts`,
+   * `resolveRecoveryBudgetFrom`: env > runtime > config > дефолт).
+   *
+   * Задан — провал саб-агента с retryable-причиной после исчерпания ретраев
+   * делает **одну** автоматическую попытку возобновления через общий путь
+   * `runSubagentResume` (под бюджетом: `evaluateRecovery` + `recordRecoveryAttempt`).
+   * **Не задан — авто-возобновление выключено** (fail-open на прежнее поведение:
+   * ошибка родителю + кнопка «Продолжить» у человека).
+   */
+  getRecoveryBudget?: () => RecoveryBudgetConfig;
+  /**
+   * Режим защиты от зацикливания (`llm.doomLoop.mode`, config.yaml/env).
+   *
+   * Читается циклом саб-агента (`task/run-cycle.ts`): `soft` — сообщение
+   * `tool.doom_loop` и продолжение прогона, `hard` — терминальная остановка с
+   * причиной `internal`. Не задан — дефолт `soft` (`DEFAULT_DOOM_LOOP_MODE`).
+   */
+  doomLoopMode?: DoomLoopMode;
   /** ADR-070: цены моделей для live-стоимости саб-агента (как в оркестраторе). */
   modelPriceLoader?: (model: string) => UsagePricing | null;
   /** ADR-102: роллап аналитики для aux-вызовов под дочерней сессией (fork summary). */
@@ -308,4 +332,13 @@ export interface SubagentRetryConfig {
    * для 429 приоритет имеют `Retry-After` провайдера и эскалация `retryDelayMs`.
    */
   delaysMs: number[];
+  /**
+   * Автовозобновление саб-агента после исчерпания ретраев (`true` по умолчанию).
+   *
+   * `false` — выключить одну автоматическую попытку возобновления (ошибка уходит
+   * родителю как раньше, продолжает человек кнопкой «Продолжить»). Само
+   * автовозобновление работает только когда задан резолвер бюджета
+   * (`TaskExtra.getRecoveryBudget`).
+   */
+  autoResume?: boolean;
 }

@@ -540,6 +540,25 @@ export const llmConfigSchema = z.object({
   maxTokens: z.number().int().min(0).max(200000).default(32768),
   /** ADR-070 §2.2: политика prompt-cache — auto (ставить маркеры) | none (отключить). */
   cache: z.enum(['auto', 'none']).default('auto'),
+  /**
+   * Защита от зацикливания одинаковых вызовов инструмента (`MAX_DOOM_LOOP_COUNT`).
+   *
+   * `soft` (дефолт) — повторный вызов не исполняется, в историю уходит сообщение
+   * `tool.doom_loop`, прогон продолжается (историческое поведение). `hard` —
+   * прогон **останавливается** с причиной `internal` (она `resumable` в таблице
+   * причин остановки: пользователь продолжает кнопкой «Продолжить»/resume).
+   *
+   * Runtime-настройки у ключа намеренно **нет** (осознанное ограничение): режим
+   * меняет поведение цикла хода в двух местах (`engine/orchestrator.ts` и
+   * `engine/tools/task/run-cycle.ts`) и применяется только через `config.yaml`
+   * или env `SYNTH_LLM_DOOM_LOOP_MODE` — со следующим стартом инстанса
+   * (инвариант 24).
+   */
+  doomLoop: z
+    .object({
+      mode: z.enum(['soft', 'hard']).default('soft'),
+    })
+    .prefault({}),
 });
 
 export const coreConfigSchema = z.object({

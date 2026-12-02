@@ -112,6 +112,9 @@ export function buildStandaloneOptions(input: StandaloneOptionsInput): Partial<S
     secretKey: resolveSecretKey(synth, env),
     gatewayConfig: synth.llmGateway,
     llmCachePolicy: synth.llm.cache,
+    // Защита от зацикливания (`llm.doomLoop.mode`): soft (прежнее поведение) |
+    // hard (остановка хода с resumable-причиной `internal`).
+    llmDoomLoopMode: synth.llm.doomLoop.mode,
     // Лимит вывода по умолчанию (`llm.maxTokens`) — резолв `max_tokens` вызова.
     llmMaxTokens: synth.llm.maxTokens,
     // ADR-089: дефолтные provider/model инстанса — для сессий из внешних событий

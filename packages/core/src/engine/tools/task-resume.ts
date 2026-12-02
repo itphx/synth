@@ -23,6 +23,7 @@
 import type { Message, Session, RouterConfig, PermissionConfig, SecurityConfig, EventType, WorkspaceOutsideRootPolicy, ProfileStore } from '@itphx/synth-shared';
 import { MessageRole, nowISO, generateId, makeTextPart, compactText, readableTaskResult } from '@itphx/synth-shared';
 import type { BaseProvider } from '../../providers/base.js';
+import type { DoomLoopMode } from '../llm-error.js';
 import type { SessionManager } from '../../sessions/manager.js';
 import type { EventBus } from '../../events/bus.js';
 import type { AgentRegistry } from '../agents/registry.js';
@@ -132,6 +133,14 @@ export interface SubagentResumeDeps {
   gitNetworkTimeoutMs?: number;
   workspaceManaged?: boolean;
   getWorkspaceOutsideRootPolicy?: () => WorkspaceOutsideRootPolicy | Promise<WorkspaceOutsideRootPolicy>;
+  /**
+   * Режим защиты от зацикливания (`llm.doomLoop.mode`, config.yaml/env).
+   *
+   * Resumed-прогон ведёт себя так же, как обычный: `hard` — терминальная
+   * остановка с причиной `internal`. Не задан — дефолт `soft`
+   * (`DEFAULT_DOOM_LOOP_MODE`).
+   */
+  doomLoopMode?: DoomLoopMode;
   /**
    * ADR-069 §7: уже резолвленные проектные инструкции resumed-саб-агента
    * (резолвит оркестратор; в ребёнке повторного резолва нет).
@@ -406,6 +415,8 @@ export async function runSubagentResume(
       gitNetworkTimeoutMs: deps.gitNetworkTimeoutMs,
       workspaceManaged: deps.workspaceManaged,
       getWorkspaceOutsideRootPolicy: deps.getWorkspaceOutsideRootPolicy,
+      // Doom-loop: resume-цикл читает тот же режим, что и обычный прогон.
+      doomLoopMode: deps.doomLoopMode,
       retry,
     };
 

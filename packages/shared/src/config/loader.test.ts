@@ -314,7 +314,6 @@ describe('loadConfig — llmGateway.enabled, единый дефолт (ADR-147)
     });
     expect(cfg.llmGateway.enabled).toBe(false);
   });
-
   it('CLI-overrides с enabled: false — шлюз выключен', async () => {
     const cfg = await loadConfig({
       configPath: await writeConfig('{}\n'),
@@ -359,5 +358,60 @@ describe('loadConfig — security.commandPolicy (PROP-136b)', () => {
     await expect(loadConfig({ configPath: '/nonexistent/synth-config.yaml' })).rejects.toThrow(
       /SYNTH_COMMAND_POLICY_PROVIDER/,
     );
+  });
+});
+
+/**
+ * `llm.doomLoop.mode` — режим защиты от зацикливания одинаковых вызовов.
+ * Runtime-настройки у ключа нет (осознанное ограничение): только `config.yaml`
+ * и env `SYNTH_LLM_DOOM_LOOP_MODE`.
+ */
+describe('loadConfig — llm.doomLoop.mode', () => {
+  let dir: string | null = null;
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    if (dir) {
+      await rm(dir, { recursive: true, force: true });
+      dir = null;
+    }
+  });
+
+  async function writeConfig(yaml: string): Promise<string> {
+    dir = await mkdtemp(join(tmpdir(), 'synth-config-doomloop-'));
+    const path = join(dir, 'config.yaml');
+    await writeFile(path, yaml, 'utf-8');
+    return path;
+  }
+
+  it('без явной настройки — soft (прежнее поведение)', async () => {
+    const cfg = await loadConfig({ configPath: await writeConfig('{}\n'), env: {} });
+    expect(cfg.llm.doomLoop.mode).toBe('soft');
+  });
+
+  it('config.yaml: llm.doomLoop.mode=hard', async () => {
+    const cfg = await loadConfig({
+      configPath: await writeConfig('llm:\n  doomLoop:\n    mode: hard\n'),
+      env: {},
+    });
+    expect(cfg.llm.doomLoop.mode).toBe('hard');
+    // Соседние ключи секции не теряются при частичном config.yaml.
+    expect(cfg.llm.maxTokens).toBe(defaultConfig.llm.maxTokens);
+    expect(cfg.llm.cache).toBe(defaultConfig.llm.cache);
+  });
+
+  it('env SYNTH_LLM_DOOM_LOOP_MODE=hard приоритетнее config.yaml', async () => {
+    const cfg = await loadConfig({
+      configPath: await writeConfig('llm:\n  doomLoop:\n    mode: soft\n'),
+      env: { SYNTH_LLM_DOOM_LOOP_MODE: 'hard' },
+    });
+    expect(cfg.llm.doomLoop.mode).toBe('hard');
+  });
+
+  it('неизвестное значение env — ошибка загрузки (fail-closed)', async () => {
+    await expect(loadConfig({
+      configPath: await writeConfig('{}\n'),
+      env: { SYNTH_LLM_DOOM_LOOP_MODE: 'medium' },
+    })).rejects.toThrow(/doomLoop/);
   });
 });

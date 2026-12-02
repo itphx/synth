@@ -109,6 +109,8 @@ export const defaultConfig: SynthConfig = {
     timeout: 60,
     maxTokens: 32768,
     cache: 'auto',
+    // Защита от зацикливания одинаковых вызовов: мягкая (прежнее поведение).
+    doomLoop: { mode: 'soft' },
   },
   core: {
     port: 4300,

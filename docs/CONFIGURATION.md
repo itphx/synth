@@ -231,6 +231,7 @@ SNAKE_CASE: `autoBind` → `SYNTH_EVENTS_AUTO_BIND`, `ephemeralTtl` →
 | `SYNTH_LIMITS_SESSION_OPS_PER_MINUTE` | number | `limits.sessionOpsPerMinute` (лимит тяжёлых операций с сессиями — импорт/экспорт/форк/merge — в минуту на креденту; `0` — без ограничения) |
 | `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` | number | `auth.sessionMaxAgeMinutes` (время жизни cookie-сессии, минуты; 1…525600; legacy-имя `SYNTH_SESSION_MAX_AGE` — алиас с однократным warn) |
 | `SYNTH_LLM_MAX_TOKENS` | number | `llm.maxTokens` (лимит вывода по умолчанию; `0` — авто-дефолт ядра) |
+| `SYNTH_LLM_DOOM_LOOP_MODE` | string (`soft`/`hard`) | `llm.doomLoop.mode` (реакция на повтор одного и того же вызова инструмента: `soft` — дефолт, сообщение `tool.doom_loop` и прогон продолжается; `hard` — терминальная остановка с причиной `internal`, продолжить может человек — «Продолжить»/resume; применяется при старте) |
 | `SYNTH_CONTEXT_WINDOW_POLICY` | string (`off`/`warn`/`enforce`) | `context.windowPolicy` (политика ограничения контекстного окна; дефолт `warn`) |
 | `SYNTH_SESSION_AUTO_TITLE_ENABLED` | boolean | `session.autoTitle.enabled` (мастер-выключатель авто-именования сессии) |
 | `SYNTH_SESSION_AUTO_TITLE_DEFER_ON_CHATTER` | boolean | `session.autoTitle.deferOnChatter` (откладывать имя, если первая реплика — приветствие/смолток) |
@@ -539,6 +540,11 @@ llm:
                                   # (адаптивный outputLimit: headroom 1 %, минимум 1024, потолок 256000)
   cache: "auto"                   # ADR-070: политика prompt-cache — auto (маркеры/ключ) | none (отключить);
                                   # применяется в провайдерах (Anthropic cache_control, OpenAI prompt_cache_key)
+  doomLoop:
+    mode: "soft"                  # SYNTH_LLM_DOOM_LOOP_MODE: реакция на doom-loop (N одинаковых вызовов
+                                  # инструмента подряд, N=3): soft — сообщение tool.doom_loop, прогон
+                                  # продолжается (дефолт, прежнее поведение); hard — остановка хода
+                                  # (stop_reason internal, retryable) с возможностью продолжить
 
 core:
   port: 4300

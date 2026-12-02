@@ -15,7 +15,7 @@ import type { SessionManager } from '../../sessions/manager.js';
 import type { EventBus } from '../../events/bus.js';
 import { ContextLengthExceededError, RemoteAuthExpiredError } from '../../providers/exceptions.js';
 import { RemoteError } from '../../remote/types.js';
-import { classifyLlmErrorFor, isLlmErrorRecoverable, LLM_MAX_ATTEMPTS, retryAfterMsFromError } from '../llm-error.js';
+import { classifyLlmErrorFor, DoomLoopStopError, isLlmErrorRecoverable, LLM_MAX_ATTEMPTS, retryAfterMsFromError } from '../llm-error.js';
 import { WorktreeDirectoryMissingError } from '../worktree/errors.js';
 import { t as sm, i18n as i18nMeta } from '../system-messages.js';
 import { warning } from '../../logger.js';
@@ -201,15 +201,22 @@ export async function handleLlmFailure(
         // remote_auth_expired (терминально, нужен повторный вход в гибрид).
         : classifyLlmErrorFor(error));
   const canRetry = worktreeMissing ? false : isLlmErrorRecoverable(error, rawError, errorType);
+  // Doom-loop (hard, `llm.doomLoop.mode`): ход остановлен защитой от
+  // зацикливания. Автоматический ретрай бессмысленен (повтор того же запроса
+  // снова упрётся в порог), а повтор **человеком** осмыслен — поэтому в
+  // durable-записи `retryable: true` (причина `internal` в таблице UI —
+  // `resumable`), а `canRetry: false` не даёт `QueueProcessor` тратить попытки.
+  const doomLoop = error instanceof DoomLoopStopError;
   // `Retry-After` провайдера (429): значение уезжает в результат вместе с
   // ошибкой — `QueueProcessor` считает по нему паузу (`retryDelayMs`) вместо
   // жёсткой лестницы. Аддитивное поле — существующих потребителей не ломает.
   const retryAfterMs = retryAfterMsFromError(error);
+  const effectiveCanRetry = doomLoop ? false : canRetry;
 
   // Расход неудавшегося вызова пишем один раз — когда повтора уже не будет
   // (unrecoverable / последняя попытка / прямой вызов без QueueProcessor).
   // Иначе на каждый recoverable-ретрай счётчики/аналитика получали бы дубль.
-  const isTerminal = !canRetry || attempt === undefined || attempt > LLM_MAX_ATTEMPTS;
+  const isTerminal = !effectiveCanRetry || attempt === undefined || attempt > LLM_MAX_ATTEMPTS;
 
   if (isTerminal && ctx && deps.recordUsage) {
     try {
@@ -276,10 +283,11 @@ export async function handleLlmFailure(
   // же хода второй записи не добавляет. Ошибка записи не ломает обработку
   // ошибки (остановка уже состоялась — фиксация best-effort).
   if (isTerminal) {
-    // Причина остановки: ответ, остававшийся обрезанным лимитом вывода (после
-    // shorten-повтора сжатия), — это `output_limit`, а не сбой провайдера: ход
-    // остановлен бюджетом вывода, и UI локализует подпись по `reason`. Прочие
-    // причины — прежнее поведение (`provider_error`).
+    // Причина остановки: doom-loop (`hard`) — `internal` (повтор осмыслен для
+    // человека, но не автоматически); ответ, остававшийся обрезанным лимитом
+    // вывода (после shorten-повтора сжатия), — это `output_limit`, а не сбой
+    // провайдера: ход остановлен бюджетом вывода, и UI локализует подпись по
+    // `reason`. Прочие причины — прежнее поведение (`provider_error`).
     const outputLimit = errorType === 'output_limit';
     try {
       const turnId = freshSession?.currentStream?.turnId;
@@ -288,9 +296,11 @@ export async function handleLlmFailure(
         ...(deps.eventBus ? { eventBus: deps.eventBus } : {}),
         sessionId,
         input: {
-          reason: outputLimit ? 'output_limit' : 'provider_error',
+          reason: doomLoop ? 'internal' : outputLimit ? 'output_limit' : 'provider_error',
           errorType,
-          retryable: canRetry,
+          // Doom-loop: повтор осмысленен для человека («Продолжить»), но не
+          // автоматически — см. `doomLoop` выше.
+          retryable: doomLoop ? true : canRetry,
           attempts: attempt,
           maxRetries: LLM_MAX_ATTEMPTS,
           // Тело конверта — сырой текст провайдера (ADR-036: обфускация).
@@ -300,6 +310,10 @@ export async function handleLlmFailure(
           agentRole: ctx?.agentRole,
           turnId,
           streamId,
+          // Аддитивно: инструмент/счётчик повторов (только metadata записи).
+          ...(doomLoop
+            ? { doomLoop: { tool: (error as DoomLoopStopError).tool, count: (error as DoomLoopStopError).count } }
+            : {}),
           // Аддитивно: ход с отключёнными авторетраями (override контекста).
           ...(retrySuppressed ? { retrySuppressed: true } : {}),
         },
@@ -323,8 +337,10 @@ export async function handleLlmFailure(
     // метаданных; ошибка записи не ломает обработку ошибки.
     await recordLastTurn(deps.sessionManager, sessionId, outputLimit
       ? { outcome: 'limit', reason: 'output_limit' }
-      : { outcome: 'error', reason: 'provider_error' });
+      : doomLoop
+        ? { outcome: 'error', reason: 'internal' }
+        : { outcome: 'error', reason: 'provider_error' });
   }
 
-  return { error: humanError, errorType, canRetry, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) };
+  return { error: humanError, errorType, canRetry: effectiveCanRetry, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) };
 }

@@ -2106,6 +2106,13 @@ export async function createBackendDeps(
     contextWindowPolicy: () => contextWindowSettings.getPolicy(),
     // Бюджет промпта саб-агента — live-геттер (runtime-настройка из UI).
     getSubagentMaxInputTokens: () => subagentMaxInputTokensSettings.getValue(),
+    // ADR-149: бюджет автовосстановления — тот же, что у boot-плана
+    // (`recoveryBudget` выше): авто-возобновление упавшего саб-агента и
+    // crash-loop считаются по одной политике в обоих профилях (standalone/managed).
+    getRecoveryBudget: () => recoveryBudget,
+    // Режим doom-loop (soft — прежнее поведение, hard — остановка с
+    // возможностью продолжить): config.yaml/env, применяется при старте.
+    doomLoopMode: config.synth.llm.doomLoop?.mode,
     // ADR-115: каталог моделей инстанса для агента (тул `list_models`):
     // тот же `modelStore`, что у `GET /api/v2/models` (каталог провайдеров +
     // ручные override), поэтому модальности совпадают с UI.

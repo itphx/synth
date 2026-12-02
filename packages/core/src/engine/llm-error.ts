@@ -246,6 +246,54 @@ export function retryAfterMsFromError(err: unknown): number | undefined {
 export const MAX_DOOM_LOOP_COUNT = 3;
 
 /**
+ * Режим защиты от зацикливания (`llm.doomLoop.mode`, config.yaml/env —
+ * `SYNTH_LLM_DOOM_LOOP_MODE`).
+ *
+ * - `soft` (дефолт) — повторный вызов не исполняется, в историю уходит
+ *   сообщение `tool.doom_loop`, прогон продолжается (историческое поведение);
+ * - `hard` — прогон **останавливается** с причиной `internal` (она `resumable` в
+ *   таблице причин остановки: пользователь продолжает «Продолжить»/resume).
+ *
+ * Значение читается в двух точках — `engine/orchestrator.ts` (основная сессия) и
+ * `engine/tools/task/run-cycle.ts` (цикл саб-агента) — и приходит туда из
+ * композиционного корня (`server/app/deps.ts`: `config.llm.doomLoop.mode`).
+ */
+export type DoomLoopMode = 'soft' | 'hard';
+
+/** Дефолтный режим doom-loop: `soft` — поведение без явной настройки не меняется. */
+export const DEFAULT_DOOM_LOOP_MODE: DoomLoopMode = 'soft';
+
+/**
+ * Текст терминальной остановки по doom-loop (машинный, без локализации): он
+ * уходит и в durable-запись причины остановки (`reason: 'internal'`), и в
+ * `task_result` родителю — одна и та же формулировка в обоих местах.
+ */
+export function doomLoopStopText(count: number): string {
+  return `doom loop: ${count} одинаковых вызовов подряд`;
+}
+
+/**
+ * Терминальная остановка прогона защитой от зацикливания (**hard**-режим).
+ *
+ * Бросается из цикла хода в точке, где мягкий режим ограничился бы
+ * `tool.doom_loop`-сообщением: парный tool-результат к этому моменту уже
+ * записан (контракт провайдера «на каждый `tool_call` — `tool`-результат» не
+ * рвётся), а ход завершается штатной обработкой ошибки:
+ * `reason: 'internal'` + `metadata.doom_loop`, кнопка «Продолжить» у человека.
+ */
+export class DoomLoopStopError extends Error {
+  constructor(
+    /** Имя инструмента, чей повтор исчерпал порог. */
+    readonly tool: string,
+    /** Сколько раз подряд вызван один и тот же инструмент с теми же аргументами. */
+    readonly count: number,
+  ) {
+    super(doomLoopStopText(count));
+    this.name = 'DoomLoopStopError';
+  }
+}
+
+/**
  * Восполняемая ли ошибка провайдера (можно ретраить): network/timeout/
  * rate_limit/server_error — да; auth/model_not_found/context_length/
  * quota_exceeded — нет. Приоритеты:

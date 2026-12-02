@@ -35,6 +35,10 @@ export interface EnvOverrideDefinition {
 export const ENV_OVERRIDES: readonly EnvOverrideDefinition[] = [
   // llm: лимит вывода по умолчанию (0 — авто-дефолт ядра).
   { section: 'llm', key: 'maxTokens', type: 'number' },
+  // llm.doomLoop: режим защиты от зацикливания (`soft`|`hard`) —
+  // `SYNTH_LLM_DOOM_LOOP_MODE`. Только config/env: runtime-настройки у ключа нет
+  // (осознанное ограничение, см. `llmConfigSchema`).
+  { section: 'llm', key: 'doomLoop.mode', type: 'string' },
   // llmGateway (ADR-036): мастер-выключатель шлюза. ADR-147: дефолт единый для
   // всех профилей — включён; env перебивает и его, и config.yaml, но ниже
   // runtime-тумблера из UI (`settings.json`).
