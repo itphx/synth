@@ -2274,6 +2274,27 @@ export const dict = {
   'chat.notice.toolAttachmentAnonymous': 'Agent · attachment',
   // A subagent error in its history — centered system message (ADR-111).
   'chat.notice.subagentError': 'Subagent error · {name}',
+  // ADR-149: subagent resume result — service block.
+  // The label is assembled from parts: "Subagent · <name> · <state>".
+  'chat.notice.subagentResumed': 'Subagent',
+  // The full report of a resumed subagent lives in its session — the parent
+  // feed shows only an excerpt plus a link.
+  'chat.notice.openChildSession': 'Open session',
+  'chat.notice.resumeState.completed': 'completed',
+  'chat.notice.resumeState.failed': 'failed',
+  'chat.notice.resumeState.aborted': 'stopped',
+  // ADR-149: service continuation message after "Stop"/crash.
+  'chat.notice.resumeNotice': 'Work resumed',
+  // ADR-041 × continuation: instruction to continue after the output limit.
+  'chat.notice.outputLimitNotice': 'Continued after output limit',
+  // ADR-041 × task: repeated empty subagent response diagnostics.
+  'chat.notice.emptyResponseNotice': 'Empty model response — retry',
+  // ADR-101 §9: pipeline result — service block.
+  'chat.notice.pipelineResult': 'Pipeline · {id} · completed',
+  'chat.notice.pipelineResultAnonymous': 'Pipeline · completed',
+  // Generic fallback for a core service record without its own render branch
+  // (`SERVICE_USER_MESSAGE_TYPES`): a new type never becomes a user bubble.
+  'chat.notice.serviceMessage': 'System message',
   // ADR-089: external event without a sender name — neutral author label.
   'chat.author.external': 'External sender',
   // ADR-111/ADR-113: уведомление о завершении фонового прогона.

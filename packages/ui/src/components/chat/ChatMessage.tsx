@@ -1,5 +1,5 @@
 import { cn } from '@/lib/utils'
-import { Fragment, memo, useId } from 'react'
+import { Fragment, memo, useId, type ReactNode } from 'react'
 import { MarkdownContent } from './MarkdownContent'
 import { SecretMarkdown, SecretUserMarkdown } from './SecretPlaceholder'
 import { MessageHeader } from './MessageHeader'
@@ -37,7 +37,8 @@ import { synthApi } from '@/lib/api/synthApi'
 import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
 import { applyHistoryPage } from '@/stores/transportStore'
 import { useCallback, useMemo, useState } from 'react'
-import { Icon } from '@/components/icon/Icon'
+import { Icon, type IconName } from '@/components/icon/Icon'
+import { SERVICE_USER_MESSAGE_TYPES, readableTaskResult } from '@itphx/synth-shared/types'
 
 /**
  * ADR-150: тело конверта остановки — сырой текст провайдера.
@@ -58,6 +59,27 @@ function extractExecutionStoppedBody(content: string): string | null {
   if (close === -1 || close <= tagEnd) return null
   const body = content.slice(tagEnd + 1, close).replace(/^\r?\n/, '').trim()
   return body.length > 0 ? body : null
+}
+
+/**
+ * Тело служебной записи без машинного конверта `<task_result>`.
+ *
+ * `readableTaskResult` (`@itphx/synth-shared/types`) вырезает машинные блоки,
+ * **когда конверт — весь текст**. В реальной записи ядра (`task-resume.ts`)
+ * конверт вклеен в человеческую фразу:
+ * `Resumed subagent "fixer" failed: <task_result>…</task_result>` — поэтому
+ * конверт вырезаем по месту, а остаток отдаём общему хелперу (он оставляет
+ * человеческую причину провала). Обычный текст возвращается как есть.
+ */
+function serviceBodyText(content: string): string {
+  const text = typeof content === 'string' ? content : ''
+  const start = text.indexOf('<task_result')
+  if (start === -1) return readableTaskResult(text)
+  const closeTag = '</task_result>'
+  const end = text.indexOf(closeTag, start)
+  const envelope = end === -1 ? text.slice(start) : text.slice(start, end + closeTag.length)
+  const rest = `${text.slice(0, start)} ${end === -1 ? '' : text.slice(end + closeTag.length)}`
+  return `${rest} ${readableTaskResult(envelope)}`.replace(/\s+/g, ' ').trim()
 }
 
 /**
@@ -269,6 +291,35 @@ function ChatMessageInner({
     && (message.metadata?.type === 'execution_stopped' || stopEnvelope)
   // Вид автоматизации: будильник (`alarm`) — своя иконка, таймер — часы.
   const isTimerAlarm = isTimerFired && message.metadata?.timer_kind === 'alarm'
+  /**
+   * `metadata.type` служебной записи ядра (`role:'user'`, но не реплика
+   * человека). Классификация — **общая** с ядром
+   * (`SERVICE_USER_MESSAGE_TYPES`, `@itphx/synth-shared/types`): раньше список
+   * маркеров жил здесь копией и разъезжался с ядром — тип, добавленный в ядре,
+   * но не в UI, рисовался правым пузырём человека с машинным текстом движка
+   * (репорт владельца: `subagent_resumed_result` с сырым конвертом
+   * `<task_result>` в пузыре).
+   */
+  const serviceType = isUser && typeof message.metadata?.type === 'string'
+    ? message.metadata.type
+    : undefined
+  // ADR-149: результат возобновления саб-агента (`engine/tools/task-resume.ts`),
+  // автор `Subagent`, `resume_status: completed|failed|aborted`.
+  const isSubagentResumed = serviceType === 'subagent_resumed_result'
+  // ADR-149: служебное сообщение-продолжение после «Стопа»/падения
+  // (`engine/tools/instance-sessions.ts`), автор `System`.
+  const isResumeNotice = serviceType === 'resume_notice'
+  // ADR-041 × continuation: инструкция модели продолжить после лимита вывода.
+  const isOutputLimitNotice = serviceType === 'output_limit_notice'
+  // ADR-041 × task: диагностика повторного пустого ответа саб-агента.
+  const isEmptyResponseNotice = serviceType === 'empty_response_notice'
+  // ADR-101 §9: результат пайплайна — `role:'user'`, `author:'Pipeline'`,
+  // `metadata.pipeline = { runId, pipelineId, version }` (без `type`).
+  const pipelineMeta = isUser && message.metadata?.pipeline
+    && typeof message.metadata.pipeline === 'object'
+    ? message.metadata.pipeline as { pipelineId?: unknown }
+    : undefined
+  const isPipelineResult = !!pipelineMeta
   // ADR-104: инъекция во время активного хода (`metadata.steer`) — **без
   // маркера**: реплика, вклинившаяся в ход, рисуется обычным пузырём.
   // Режим `interrupt` (`metadata.interrupt === true`) — маркером «прерывание
@@ -324,6 +375,20 @@ function ChatMessageInner({
   // Как показывать сообщения пользователя: markdown-разметка или текст (настройка).
   const userMessageMarkdown = useUIStore((s) => s.userMessageMarkdown)
   const activeTab = useUIStore((s) => s.centerTabs.find((t) => t.id === s.activeCenterTabId))
+  /**
+   * Открыть сессию ребёнка во вкладке чата (действие служебного блока
+   * результата возобновления): полный отчёт живёт там, в ленте родителя —
+   * только выжимка.
+   */
+  const openChatTab = useCallback((id: string, title?: string) => {
+    if (!id) return
+    useUIStore.getState().openTab({
+      id: `chat-${id}`,
+      type: 'chat',
+      title: title || id.slice(0, 8),
+      data: { sessionId: id },
+    })
+  }, [])
   // Сессия — из пропа (MessageList/ChatTab), фоллбек — активная вкладка:
   // от неё зависят URL вложений и подсветка плейсхолдеров секретов.
   const sessionId = sessionIdProp || (activeTab?.data?.sessionId as string) || undefined
@@ -856,6 +921,92 @@ function ChatMessageInner({
       {serviceExpanded ? t('chat.compact.hide') : serviceSummaryLabel}
     </button>
   ) : null
+
+  /**
+   * Служебная запись ядра (`role:'user'`, но не реплика человека) — единый
+   * центрированный блок `Notice`: шапка (`metaOnly`), тело, полный набор
+   * действий и чекбокс режима выделения — как у соседних служебных веток
+   * (фон/планировщик/таймер/перенос).
+   *
+   * Локальный помощник, а не копия в каждой ветке: веток стало шесть (ADR-149,
+   * ADR-041, результат пайплайна и общий фоллбек по
+   * `SERVICE_USER_MESSAGE_TYPES`), и копия «чекбокс + Notice + MessageActions»
+   * разошлась бы при первой же правке.
+   */
+  const serviceNoticeEl = (opts: {
+    variant: NoticeVariant
+    icon?: IconName
+    label: string
+    testId: string
+    body?: ReactNode
+    /**
+     * Дополнительное действие в футере (перед `MessageActions`): у результата
+     * возобновления — «Открыть сессию» ребёнка, где лежит полный отчёт.
+     */
+    extraActions?: ReactNode
+  }) => {
+    const actionsEl = (opts.extraActions || actionsVisible) ? (
+      <>
+        {opts.extraActions}
+        {actionsVisible && (
+          <MessageActions
+            embedded
+            showCopy={false}
+            messageId={message.id}
+            role={message.role}
+            disabled={message.disabled}
+            pinned={message.pinned}
+            canRetry={canRetry}
+            hasDebug={hasDebug}
+            debugActive={debugActive}
+            readOnly={readOnly}
+            hasStats={showStats}
+            statsContent={<MessageStats message={statsSourceMessage ?? message} />}
+            onCopy={handleCopy}
+            onToggle={handleToggle}
+            onPin={handlePin}
+            onDelete={handleDelete}
+            onRetry={handleRetry}
+            onDebug={handleDebug}
+            onFork={handleFork}
+          />
+        )}
+      </>
+    ) : undefined
+    const el = (
+      <Notice
+        variant={opts.variant}
+        icon={opts.icon}
+        label={opts.label}
+        ariaLabel={opts.label}
+        testId={opts.testId}
+        meta={<MessageHeader message={message} metaOnly />}
+        actions={actionsEl}
+        onCopy={handleCopy}
+        disabled={message.disabled}
+      >
+        {opts.body}
+      </Notice>
+    )
+
+    if (!selectionMode) return el
+    return (
+      <div className="flex items-start">
+        <div className="flex items-center self-stretch pr-1">
+          <input
+            type="checkbox"
+            checked={isSelected}
+            onChange={(e) => {
+              const ev = e.nativeEvent as MouseEvent
+              handleToggleSelect(ev.shiftKey ?? false)
+            }}
+            className="size-4 rounded border-border cursor-pointer accent-primary"
+          />
+        </div>
+        <div className="min-w-0 flex-1">{el}</div>
+      </div>
+    )
+  }
 
   // ADR-150: durable-запись о причине остановки хода — центрированный
   // служебный блок (как сообщение планировщика и завершение фонового прогона):
@@ -1595,6 +1746,143 @@ function ChatMessageInner({
         <div className="min-w-0 flex-1">{movedEl}</div>
       </div>
     )
+  }
+
+  // ADR-149: результат возобновления саб-агента (`task-resume.ts`) — служебная
+  // запись, а не реплика человека. Подпись «Саб-агент · <имя> · <состояние>»,
+  // тело — человеческая причина без машинного конверта `<task_result>`
+  // (исторические записи хранят его целиком — репорт владельца).
+  if (isSubagentResumed) {
+    const meta = message.metadata ?? {}
+    const role = typeof meta.agent_role === 'string' ? meta.agent_role : ''
+    const name = role || (typeof message.author === 'string' ? message.author : '')
+    const status = typeof meta.resume_status === 'string' ? meta.resume_status : ''
+    const stateLabel = status === 'completed'
+      ? t('chat.notice.resumeState.completed')
+      : status === 'aborted'
+        ? t('chat.notice.resumeState.aborted')
+        : status === 'failed'
+          ? t('chat.notice.resumeState.failed')
+          : ''
+    const label = [t('chat.notice.subagentResumed'), name, stateLabel]
+      .filter(Boolean)
+      .join(' · ')
+    /**
+     * Тело — **выжимка** отчёта ребёнка, без машинной фразы движка.
+     *
+     * Ядро кладёт в `metadata.i18n.params.summary` компактный текст
+     * (`compactText`, первый абзац), а в `content` — тот же текст внутри
+     * английского шаблона `Resumed subagent "…" completed. Result:` (он нужен
+     * модели). Для человека шаблон лишний, а полный отчёт ребёнка дублировать
+     * в ленте родителя нельзя — он живёт в его сессии (репорт владельца).
+     * Исторические записи без выжимки — через `serviceBodyText`.
+     */
+    const i18nParams = (i18nMeta as { params?: Record<string, string> } | undefined)?.params
+    const excerpt = typeof i18nParams?.summary === 'string' ? i18nParams.summary.trim() : ''
+    const body = excerpt || serviceBodyText(resolveI18nText(i18nMeta, displayContent))
+    const childSessionId = typeof meta.child_session_id === 'string' ? meta.child_session_id : ''
+
+    return serviceNoticeEl({
+      variant: 'process',
+      icon: 'robot-2',
+      label,
+      testId: 'service-subagent-resumed',
+      body: body
+        ? <SecretMarkdown content={body} secrets={secrets} sessionId={sessionId} />
+        : undefined,
+      extraActions: childSessionId ? (
+        <button
+          type="button"
+          onClick={() => openChatTab(childSessionId, name)}
+          className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[0.6875rem] font-medium text-status-info transition-colors hover:bg-status-info/10"
+        >
+          <Icon name="external-link" className="size-3" />
+          {t('chat.notice.openChildSession')}
+        </button>
+      ) : undefined,
+    })
+  }
+
+  // ADR-149: служебное сообщение-продолжение после «Стопа»/падения
+  // (`instance-sessions.ts`, автор `System`) — нейтральный системный блок.
+  if (isResumeNotice) {
+    return serviceNoticeEl({
+      variant: 'info',
+      label: t('chat.notice.resumeNotice'),
+      testId: 'service-resume-notice',
+      body: displayContent
+        ? <SecretMarkdown content={displayContent} secrets={secrets} sessionId={sessionId} />
+        : undefined,
+    })
+  }
+
+  // ADR-041 × continuation: инструкция модели продолжить ответ, срезанный
+  // лимитом вывода, — янтарный блок (это не сбой, а ограничение).
+  if (isOutputLimitNotice) {
+    return serviceNoticeEl({
+      variant: 'warning',
+      label: t('chat.notice.outputLimitNotice'),
+      testId: 'service-output-limit',
+      body: displayContent
+        ? <SecretMarkdown content={displayContent} secrets={secrets} sessionId={sessionId} />
+        : undefined,
+    })
+  }
+
+  // ADR-041 × task: диагностика повторного пустого ответа саб-агента — янтарный
+  // блок (повтор уже идёт, это пояснение причины).
+  if (isEmptyResponseNotice) {
+    return serviceNoticeEl({
+      variant: 'warning',
+      label: t('chat.notice.emptyResponseNotice'),
+      testId: 'service-empty-response',
+      body: displayContent
+        ? <SecretMarkdown content={displayContent} secrets={secrets} sessionId={sessionId} />
+        : undefined,
+    })
+  }
+
+  // ADR-101 §9: результат пайплайна (`author:'Pipeline'`, `metadata.pipeline`) —
+  // служебный блок: автор записи не текущий пользователь.
+  if (isPipelineResult) {
+    const pipelineId = typeof pipelineMeta?.pipelineId === 'string' ? pipelineMeta.pipelineId : ''
+    const label = pipelineId
+      ? t('chat.notice.pipelineResult', { id: pipelineId })
+      : t('chat.notice.pipelineResultAnonymous')
+
+    return serviceNoticeEl({
+      variant: 'process',
+      label,
+      testId: 'service-pipeline-result',
+      body: displayContent
+        ? <SecretMarkdown content={displayContent} secrets={secrets} sessionId={sessionId} />
+        : undefined,
+    })
+  }
+
+  /**
+   * Общий фоллбек служебных записей ядра.
+   *
+   * Тип из `SERVICE_USER_MESSAGE_TYPES`, для которого выше нет своей ветки
+   * рендера, — нейтральный системный блок, а **не** пузырь человека. Это и есть
+   * защита от расхождения: новый тип служебной записи в ядре UI получает
+   * автоматически (список — единый источник истины в shared).
+   *
+   * Ветки steer/ephemeral/synthetic сюда осознанно **не** попадают: они тоже
+   * служебные по `isServiceUserMessage`, но UI обязан рисовать их пузырями
+   * (ADR-104/ADR-126 §14) — поэтому условие только по списку типов.
+   */
+  if (isUser && serviceType !== undefined && SERVICE_USER_MESSAGE_TYPES.has(serviceType)) {
+    const body = serviceBodyText(resolveI18nText(i18nMeta, displayContent))
+
+    return serviceNoticeEl({
+      variant: 'info',
+      label: t('chat.notice.serviceMessage'),
+      testId: 'service-message',
+      body: body
+        ? <SecretMarkdown content={body} secrets={secrets} sessionId={sessionId} />
+        : undefined,
+    })
   }
 
   /**
