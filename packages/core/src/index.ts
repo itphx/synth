@@ -2812,6 +2812,30 @@ export type {
   SessionRepositoryLike,
   ToolPairSummary,
 } from './maintenance/tool-pairs.js';
+// ADR-155 п. 9: чистка «серединных» разрывов tool-пар — понижение роли до `INFO`
+// и tombstone в хвост, без перестановок и без изменения `ord`.
+export {
+  addToolPairRepairStats,
+  emptyToolPairRepairStats,
+  repairMessagesToolPairs,
+} from './maintenance/tool-pairs.js';
+export type {
+  ToolPairRepairMark,
+  ToolPairRepairResult,
+  ToolPairRepairStats,
+} from './maintenance/tool-pairs.js';
+// ADR-155 п. 9: сервис ремонта (`synth doctor --fix`,
+// `POST /api/v2/maintenance/tool-pairs/repair`) — по сессиям, одной мутацией.
+export {
+  countDemoted,
+  repairToolPairs,
+  TOOL_PAIR_REPAIR_MAX_SESSIONS,
+} from './maintenance/tool-pairs-repair.js';
+export type {
+  RepairToolPairsOptions,
+  ToolPairRepairReport,
+  ToolPairRepairSessionReport,
+} from './maintenance/tool-pairs-repair.js';
 // PROP-145 (фаза 4b): обслуживание авто-секретов обфускации — TTL-чистка
 // (`synth doctor`, `vault-auto-capture`). Значения не читаются и не возвращаются.
 export {

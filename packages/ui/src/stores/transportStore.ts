@@ -3543,6 +3543,15 @@ export function createDispatcher(): EventDispatcher {
         const patch: Partial<MessageData> = {}
         if (typeof payload.pinned === 'boolean') patch.pinned = payload.pinned
         if (typeof payload.disabled === 'boolean') patch.disabled = payload.disabled
+        // ADR-155: обслуживание может менять роль (понижение до `info` при
+        // ремонте tool-пар) — событие несёт полный DTO, лента обновляется без
+        // перечитывания истории.
+        const full = payload.message as MessageData | undefined
+        if (full && typeof full === 'object' && full.id) {
+          if (typeof full.role === 'string') patch.role = full.role
+          if (typeof full.content === 'string') patch.content = full.content
+          if (full.metadata && typeof full.metadata === 'object') patch.metadata = full.metadata
+        }
         if (Object.keys(patch).length === 0) break
         updateMessageById(sid, messageId, patch)
         break

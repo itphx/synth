@@ -4,12 +4,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Hono } from 'hono';
 import type { Context, MiddlewareHandler, Next } from 'hono';
-import type { MaintenanceAuditEntry } from '@itphx/synth-shared';
+import type { MaintenanceAuditEntry, Message } from '@itphx/synth-shared';
+import { MessageRole, generateId, makeTextPart, nowISO } from '@itphx/synth-shared';
 import { createMaintenanceRoutes } from './maintenance.js';
-import type { MaintenanceRoutesOptions } from './maintenance.js';
+import type { MaintenanceRoutesDeps, MaintenanceRoutesOptions } from './maintenance.js';
 import { configureRestart, resetRestartForTests } from '../restart.js';
 import { MemoryMaintenanceAuditRepository } from '../../storage/memory/audit.js';
 import type { MaintenanceAuditRepository } from '../../storage/ports/index.js';
+import { FileStore } from '../../storage/file-store.js';
+import { SessionManager } from '../../sessions/manager.js';
+import { createSessionRepositoryHistorySource } from '../../maintenance/tool-pairs.js';
 
 /** Mock-auth: requireAuth пропускает запрос (для проверки самих роутов). */
 const passAuth = {
@@ -738,6 +742,202 @@ describe('Maintenance API Routes (ADR-091/ADR-092)', () => {
       const listRes = await app.request('/api/v2/maintenance/backups');
       const list = (await listRes.json()) as { backups: Array<{ storageBackend?: string }> };
       expect(list.backups[0]!.storageBackend).toBe('postgres');
+    });
+  });
+
+  // ADR-155 п. 9: чистка «серединных» разрывов tool-пар.
+  // `dry_run` по умолчанию `true` (безобидный вызов не пишет), запись — только
+  // явным `dry_run: false`; порядок сообщений и `ord` не меняются.
+  describe('TOOL-PAIRS — чистка разрывов tool-пар (ADR-155 п. 9)', () => {
+    /** History-контракт: свежий менеджер сессий на файловом хранилище в tmpDir. */
+    const sessionFixture = async () => {
+      const store = new FileStore({ dataDir: tmpDir });
+      const manager = new SessionManager(store);
+      return { store, manager };
+    };
+
+    /** Приложение с зависимостями ремонта (в остальном — дефолты). */
+    const repairApp = (
+      deps: Partial<MaintenanceRoutesDeps>,
+      opts: MaintenanceRoutesOptions = {},
+      auth = passAuth,
+    ): Hono => {
+      const app = new Hono();
+      app.route(
+        '/api/v2/maintenance',
+        createMaintenanceRoutes(auth, { dataDir: tmpDir, ...deps }, opts),
+      );
+      return app;
+    };
+
+    const userText = (content: string, metadata?: Record<string, unknown>): Message => ({
+      id: generateId(),
+      role: MessageRole.USER,
+      seq: 0,
+      origin: 'local',
+      parts: [makeTextPart(content)],
+      content,
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+      ...(metadata ? { metadata } : {}),
+    });
+
+    const assistantWithCalls = (...ids: string[]): Message => ({
+      id: generateId(),
+      role: MessageRole.ASSISTANT,
+      seq: 0,
+      origin: 'local',
+      parts: [],
+      content: '',
+      toolCalls: ids.map((id) => ({ id, type: 'function', function: { name: 'task', arguments: '{}' } })),
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+    });
+
+    const toolResult = (callId: string): Message => ({
+      id: generateId(),
+      role: MessageRole.TOOL,
+      seq: 0,
+      origin: 'local',
+      parts: [makeTextPart('ok')],
+      content: 'ok',
+      toolCallId: callId,
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+    });
+
+    /** Сессия с разрывом: служебная запись вклинилась в открытый батч. */
+    const brokenSession = async (manager: SessionManager): Promise<string> => {
+      const session = await manager.createSession({ title: 'инцидент' });
+      await manager.addMessage(session.id, userText('go'));
+      await manager.addMessage(session.id, assistantWithCalls('call_00'));
+      await manager.addMessage(
+        session.id,
+        userText('<task_result>…</task_result>', { type: 'subagent_resumed_result' }),
+      );
+      await manager.addMessage(session.id, toolResult('call_00'));
+      return session.id;
+    };
+
+    it('без менеджера сессий/источника истории → 503 SERVICE_UNAVAILABLE', async () => {
+      const res = await postJson(makeApp(), '/api/v2/maintenance/tool-pairs/repair', {});
+      expect(res.status).toBe(503);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe(
+        'SERVICE_UNAVAILABLE',
+      );
+    });
+
+    it('dry_run по умолчанию true: ничего не пишет, applied:false', async () => {
+      const { store, manager } = await sessionFixture();
+      const sessionId = await brokenSession(manager);
+      const before = (await manager.getSession(sessionId))!;
+      const app = repairApp({
+        sessionManager: manager,
+        sessionHistory: createSessionRepositoryHistorySource(store),
+      });
+
+      const res = await postJson(app, '/api/v2/maintenance/tool-pairs/repair', {});
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        applied: boolean;
+        repaired: number;
+        checked: number;
+        stats: { demotedInterleaved: number };
+      };
+      expect(body.applied).toBe(false);
+      expect(body.repaired).toBe(1);
+      expect(body.checked).toBe(1);
+      expect(body.stats.demotedInterleaved).toBe(1);
+
+      // История не тронута: роль записи прежняя.
+      const after = (await manager.getSession(sessionId))!;
+      expect(after.messages).toEqual(before.messages);
+    });
+
+    it('dry_run:false пишет и отвечает applied:true; аудит tool_pairs.repaired', async () => {
+      const { store, manager } = await sessionFixture();
+      const sessionId = await brokenSession(manager);
+      const audit = new MemoryMaintenanceAuditRepository();
+      const app = repairApp({
+        sessionManager: manager,
+        sessionHistory: createSessionRepositoryHistorySource(store),
+        audit,
+      });
+
+      const res = await postJson(app, '/api/v2/maintenance/tool-pairs/repair', { dry_run: false });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { applied: boolean; repaired: number };
+      expect(body.applied).toBe(true);
+      expect(body.repaired).toBe(1);
+
+      const after = (await manager.getSession(sessionId))!;
+      expect(after.messages[2]!.role).toBe(MessageRole.INFO);
+      expect(after.messages[2]!.metadata?.repair).toBe('interleaved');
+
+      const entries = await audit.list({ limit: 10 });
+      expect(entries.map((entry) => entry.op)).toContain('tool_pairs.repaired');
+    });
+
+    it('dry_run не пишет аудит (безобидный отчёт не засоряет журнал)', async () => {
+      const { store, manager } = await sessionFixture();
+      await brokenSession(manager);
+      const audit = new MemoryMaintenanceAuditRepository();
+      const app = repairApp({
+        sessionManager: manager,
+        sessionHistory: createSessionRepositoryHistorySource(store),
+        audit,
+      });
+
+      await postJson(app, '/api/v2/maintenance/tool-pairs/repair', { dry_run: true });
+      expect(await audit.list({ limit: 10 })).toHaveLength(0);
+    });
+
+    it('session_ids ограничивает обход, limit валидируется', async () => {
+      const { store, manager } = await sessionFixture();
+      const first = await brokenSession(manager);
+      await brokenSession(manager);
+      const app = repairApp({
+        sessionManager: manager,
+        sessionHistory: createSessionRepositoryHistorySource(store),
+      });
+
+      const scoped = await postJson(app, '/api/v2/maintenance/tool-pairs/repair', {
+        session_ids: [first],
+        limit: 1,
+      });
+      expect(scoped.status).toBe(200);
+      const body = (await scoped.json()) as { checked: number; sessions: Array<{ sessionId: string }> };
+      expect(body.checked).toBe(1);
+      expect(body.sessions[0]!.sessionId).toBe(first);
+
+      const tooBig = await postJson(app, '/api/v2/maintenance/tool-pairs/repair', { limit: 10_000 });
+      expect(tooBig.status).toBe(400);
+      const badLimit = await postJson(app, '/api/v2/maintenance/tool-pairs/repair', { limit: 'x' });
+      expect(badLimit.status).toBe(400);
+      const badIds = await postJson(app, '/api/v2/maintenance/tool-pairs/repair', { session_ids: [] });
+      expect(badIds.status).toBe(400);
+    });
+
+    it('RBAC: мутация идёт через writeGuard (паритет с POST /backups)', async () => {
+      const { store, manager } = await sessionFixture();
+      await brokenSession(manager);
+      const denied = repairApp(
+        {
+          sessionManager: manager,
+          sessionHistory: createSessionRepositoryHistorySource(store),
+        },
+        {},
+        denyAuth,
+      );
+
+      const res = await postJson(denied, '/api/v2/maintenance/tool-pairs/repair', { dry_run: false });
+      expect(res.status).toBe(401);
     });
   });
 });

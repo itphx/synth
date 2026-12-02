@@ -17,7 +17,9 @@ import type { VaultSecretRepository } from '../storage/ports/vault-secret-reposi
 import type { StorageHealth } from '../storage/storage-context.js';
 import { VaultSecretStore } from '../storage/vault-secret-store.js';
 import { renderDoctorResult, runDoctor, runDoctorCommand, type DoctorCheck } from './doctor.js';
-import { inspectToolPairs, type SessionHistorySource } from './tool-pairs.js';
+import { createSessionRepositoryHistorySource, inspectToolPairs, type SessionHistorySource } from './tool-pairs.js';
+import { FileStore } from '../storage/file-store.js';
+import { SessionManager } from '../sessions/manager.js';
 
 /** Валидный материал мастер-ключа (32 байта base64). */
 const VALID_KEY = Buffer.alloc(32, 7).toString('base64');
@@ -1591,5 +1593,58 @@ describe('runDoctor — пары tool-вызовов (ADR-155 п. 9)', () => {
     const result = await runDoctor({ dataDir: tmpDir });
     const check = byId(result.checks, 'tool-pairs');
     expect(check?.status).toBe('skipped');
+  });
+
+  // ADR-155 п. 9: лечение разрывов — `synth doctor --fix` (порядок и `ord` не меняются).
+  it('--fix лечит «серединный» разрыв и печатает счётчики; --dry-run только отчёт', async () => {
+    const store = new FileStore({ dataDir: tmpDir });
+    const manager = new SessionManager(store);
+    const session = await manager.createSession({ title: 'инцидент' });
+    await manager.addMessage(session.id, userText('go'));
+    await manager.addMessage(session.id, assistantWithCalls('call_00'));
+    // Служебная запись вклинилась в открытый батч (форма инцидента `mx5wxqhp`).
+    await manager.addMessage(session.id, {
+      ...userText('<task_result>…</task_result>'),
+      metadata: { type: 'subagent_resumed_result' },
+    });
+    await manager.addMessage(session.id, toolResult('call_00'));
+    const history = createSessionRepositoryHistorySource(store);
+
+    // До лечения проверка — fail (разрыв посреди истории).
+    const before = await runDoctor({ dataDir: tmpDir, sessionHistory: history });
+    expect(byId(before.checks, 'tool-pairs')?.status).toBe('fail');
+
+    const dryLines: string[] = [];
+    await runDoctorCommand({
+      dataDir: tmpDir,
+      sessionHistory: history,
+      sessionManager: manager,
+      fix: true,
+      dryRun: true,
+      log: (line) => dryLines.push(line),
+    });
+    expect(dryLines.join('\n')).toContain('Пары tool-вызовов: сессий к починке 1 из 1');
+    expect(dryLines.join('\n')).toContain('запись не выполнялась (--dry-run)');
+    // dry-run ничего не записал: разрыв на месте.
+    const stillBroken = (await manager.getSession(session.id))!;
+    expect(stillBroken.messages[2]!.role).toBe(MessageRole.USER);
+
+    const lines: string[] = [];
+    const code = await runDoctorCommand({
+      dataDir: tmpDir,
+      sessionHistory: history,
+      sessionManager: manager,
+      fix: true,
+      log: (line) => lines.push(line),
+    });
+    expect(code).toBe(0);
+    expect(lines.join('\n')).toContain('Пары tool-вызовов: сессий починено 1 из 1');
+
+    const repaired = (await manager.getSession(session.id))!;
+    expect(repaired.messages[2]!.role).toBe(MessageRole.INFO);
+    expect(repaired.messages[2]!.metadata?.repair).toBe('interleaved');
+    // После лечения проверка зелёная.
+    const after = await runDoctor({ dataDir: tmpDir, sessionHistory: history });
+    expect(byId(after.checks, 'tool-pairs')?.status).toBe('ok');
   });
 });

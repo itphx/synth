@@ -35,11 +35,15 @@ import type {
 import { checkInstanceCompatibility, InstanceDataTooNewError } from '../../storage/instance-meta.js';
 import { createStorageContextAsync } from '../../storage/storage-context.js';
 import { SessionManager } from '../../sessions/manager.js';
+import type { EventBus } from '../../events/bus.js';
 import { createBackup } from '../../maintenance/backup.js';
 import { recordMaintenanceAudit } from '../../maintenance/audit.js';
 import { runDoctor } from '../../maintenance/doctor.js';
 // ADR-155 п. 9: проверке `tool-pairs` нужен источник истории сессий.
-import type { SessionHistorySource } from '../../maintenance/tool-pairs.js';
+import { TOOL_PAIRS_MAX_SESSIONS, type SessionHistorySource } from '../../maintenance/tool-pairs.js';
+// ADR-155 п. 9: чистка «серединных» разрывов tool-пар — та же сервисная логика,
+// что у `synth doctor --fix` (второй реализации правил нет).
+import { countDemoted, repairToolPairs } from '../../maintenance/tool-pairs-repair.js';
 import { getRestartStatus, requestRestart } from '../restart.js';
 import { applyStartupMigrations } from '../../maintenance/startup.js';
 import {
@@ -115,6 +119,17 @@ export interface MaintenanceRoutesDeps {
    * Не задан — проверка `skipped` (диагностировать историю нечем).
    */
   sessionHistory?: SessionHistorySource;
+  /**
+   * ADR-155 п. 9: менеджер сессий — чистка «серединных» разрывов tool-пар
+   * (`POST /tool-pairs/repair`): чтение истории и запись результата одной мутацией.
+   * Не задан (например, деградированное хранилище) — маршрут отдаёт 503.
+   */
+  sessionManager?: SessionManager;
+  /**
+   * ADR-155 п. 9: шина сессий — `message.updated`/`message.added`/
+   * `session.updated` после ремонта (инвариант 27). Не задана — без событий.
+   */
+  eventBus?: EventBus;
 }
 
 /** Локализуемые сообщения: backend передаёт t(), core — русские литералы. */
@@ -132,6 +147,10 @@ export interface MaintenanceRouteMessages {
   encryptedRestore: (c: Context) => string;
   /** Restart: режим `disabled` — рестарт с этого инстанса недоступен. */
   restartUnsupported: (c: Context) => string;
+  /** ADR-155 п. 9: чистка tool-пар недоступна (нет менеджера сессий/источника). */
+  toolPairRepairUnavailable: (c: Context) => string;
+  /** ADR-155 п. 9: некорректный `limit` чистки tool-пар. */
+  invalidToolPairLimit: (c: Context) => string;
 }
 
 export interface MaintenanceRoutesOptions {
@@ -159,6 +178,9 @@ const DEFAULT_MESSAGES: MaintenanceRouteMessages = {
   encryptedRestore: () => ENCRYPTED_RESTORE_PROBLEM,
   restartUnsupported: () =>
     'Рестарт недоступен: инстанс запущен без супервизора (SYNTH_RESTART_MODE=disabled)',
+  toolPairRepairUnavailable: () =>
+    'Чистка tool-пар недоступна: нет менеджера сессий или источника истории в этом режиме',
+  invalidToolPairLimit: () => `Некорректное значение limit (целое 1..${TOOL_PAIRS_MAX_SESSIONS})`,
 };
 
 /** Дефолтный и максимальный размер страницы аудит-журнала (`GET /audit`). */
@@ -186,6 +208,7 @@ const MAINTENANCE_AUDIT_OPS = [
   'export.created',
   'import.applied',
   'restart.requested',
+  'tool_pairs.repaired',
 ] as const satisfies readonly MaintenanceAuditOp[];
 
 /** Каталог архивов инстанса (`{dataDir}/backups/`). */
@@ -255,6 +278,7 @@ function _toBackupInfo(
  * | `POST /migrations/apply` | применить миграции (`{confirm:true}`) | write |
  * | `GET /backups` | список архивов | read |
  * | `POST /backups` | создать архив (`{withSecrets?, withWorkspace?, live?}`) | write |
+ * | `POST /tool-pairs/repair` | чистка tool-пар в историях (`{dry_run?, limit?, session_ids?}`, дефолт `dry_run:true`) | write |
  * | `GET /backups/:name/download` | скачать архив | read |
  * | `DELETE /backups/:name` | удалить архив | write |
  * | `POST /restore/validate` | проверить архив (multipart `file` или `{archive}`) | write |
@@ -476,6 +500,82 @@ export function createMaintenanceRoutes(
     const removed = await deleteBackup(dataDir, name, { audit: deps.audit, actor: userId(c) });
     if (!removed) return notFound(c);
     return c.body(null, 204);
+  });
+
+  // POST /api/v2/maintenance/tool-pairs/repair — чистка «серединных» разрывов
+  // tool-пар в историях сессий (ADR-155 п. 9).
+  //
+  // `dry_run` по умолчанию **`true`**: безобидный вызов не пишет ничего и лишь
+  // отдаёт отчёт; запись — только при явном `dry_run: false`. Порядок сообщений и
+  // `ord` не меняются: понижение роли до `INFO` (вне LLM-истории) и tombstone в
+  // хвост (обоснование — шапка `maintenance/tool-pairs.ts`).
+  app.post('/tool-pairs/repair', writeGuard, async (c) => {
+    if (!deps.sessionManager || !deps.sessionHistory) {
+      return c.json(
+        { error: { code: 'SERVICE_UNAVAILABLE', message: messages.toolPairRepairUnavailable(c) } },
+        503,
+      );
+    }
+
+    const body = (await c.req.json().catch(() => ({}))) as {
+      dry_run?: unknown;
+      limit?: unknown;
+      session_ids?: unknown;
+    };
+
+    let limit: number | undefined;
+    if (body.limit !== undefined) {
+      const parsed = Number(body.limit);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > TOOL_PAIRS_MAX_SESSIONS) {
+        return c.json(
+          { error: { code: 'VALIDATION_ERROR', message: messages.invalidToolPairLimit(c) } },
+          400,
+        );
+      }
+      limit = parsed;
+    }
+
+    let sessionIds: string[] | undefined;
+    if (body.session_ids !== undefined) {
+      const raw = body.session_ids;
+      if (!Array.isArray(raw) || raw.length === 0) return invalidBody(c);
+      const ids = raw.map((id) => (typeof id === 'string' ? id.trim() : ''));
+      if (ids.some((id) => id === '')) return invalidBody(c);
+      sessionIds = ids;
+    }
+
+    // `dry_run` безобиден, поэтому дефолт — отчёт; запись — только явным `false`.
+    const dryRun = body.dry_run !== false;
+    const report = await repairToolPairs({
+      sessionManager: deps.sessionManager,
+      ...(deps.eventBus ? { eventBus: deps.eventBus } : {}),
+      sessionHistory: deps.sessionHistory,
+      ...(sessionIds ? { sessionIds } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+      dryRun,
+    });
+
+    // Аудит — только фактическая запись: dry-run ничего не меняет, журнал им
+    // засорять незачем (счётчики dry-run видны в ответе).
+    if (!dryRun && report.repaired > 0) {
+      await recordMaintenanceAudit(deps.audit, {
+        op: 'tool_pairs.repaired',
+        status: 'ok',
+        ...(userId(c) !== undefined ? { actor: userId(c) } : {}),
+        details: {
+          checked: report.checked,
+          repaired: report.repaired,
+          skipped: report.skipped,
+          failed: report.failed,
+          demoted: countDemoted(report.stats),
+          appended: report.stats.appendedTombstones,
+          unfixable: report.stats.unfixable,
+          truncated: report.truncated,
+        },
+      });
+    }
+
+    return c.json({ ...report, applied: !dryRun && report.repaired > 0 }, 200);
   });
 
   // POST /api/v2/maintenance/restore/validate — проверка архива.

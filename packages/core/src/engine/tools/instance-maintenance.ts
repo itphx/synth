@@ -160,6 +160,7 @@ const MAINTENANCE_AUDIT_OPS = [
   'export.created',
   'import.applied',
   'restart.requested',
+  'tool_pairs.repaired',
 ] as const satisfies readonly MaintenanceAuditOp[];
 
 function getExtra(ctx: ToolContext): InstanceMaintenanceExtra {

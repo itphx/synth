@@ -27,7 +27,13 @@ export type MaintenanceAuditOp =
   | 'uninstall.purge'
   | 'export.created'
   | 'import.applied'
-  | 'restart.requested';
+  | 'restart.requested'
+  /**
+   * ADR-155 п. 9: чистка «серединных» разрывов tool-пар в историях сессий
+   * (`synth doctor --fix`, `POST /api/v2/maintenance/tool-pairs/repair`).
+   * Пишется только когда ремонт **выполнялся** (не в `dry_run`).
+   */
+  | 'tool_pairs.repaired';
 
 /** ADR-092: итог операции обслуживания. */
 export type MaintenanceAuditStatus = 'ok' | 'failed' | 'scheduled';

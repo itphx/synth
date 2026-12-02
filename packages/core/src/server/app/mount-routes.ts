@@ -780,6 +780,10 @@ export function mountStandaloneRoutes(
             sshKeys: deps.storageContext.sshKeys,
             // ADR-155 п. 9: непарные tool-пары в истории — через порт сессий.
             sessionHistory: createSessionRepositoryHistorySource(deps.storageContext.sessions),
+            // ADR-155 п. 9: чистка tool-пар (`POST /tool-pairs/repair`) — тот же
+            // менеджер сессий и шина, что у остальных мутаций истории.
+            sessionManager,
+            eventBus,
           }),
       ...(withPostgresContext
         ? {

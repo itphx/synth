@@ -1448,6 +1448,10 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
             sshKeys: deps.storageContext.sshKeys,
             // ADR-155 п. 9: непарные tool-пары в истории — через порт сессий.
             sessionHistory: createSessionRepositoryHistorySource(deps.storageContext.sessions),
+            // ADR-155 п. 9: чистка tool-пар (`POST /tool-pairs/repair`) — тот же
+            // менеджер сессий и шина, что у остальных мутаций истории.
+            sessionManager,
+            eventBus,
           }),
       ...(withPostgresContext
         ? {
@@ -1482,6 +1486,8 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
         invalidAuditOp: (c) => t('errors.validation.invalidAuditOp', undefined, c),
         encryptedRestore: (c) => t('errors.validation.encryptedRestoreUnsupported', undefined, c),
         restartUnsupported: (c) => t('errors.unavailable.restartUnsupported', undefined, c),
+        toolPairRepairUnavailable: (c) => t('errors.unavailable.toolPairRepairUnavailable', undefined, c),
+        invalidToolPairLimit: (c) => t('errors.validation.invalidToolPairLimit', undefined, c),
       },
     },
   ));

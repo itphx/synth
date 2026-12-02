@@ -2950,6 +2950,7 @@ Admin-API обслуживания инстанса: health (`synth doctor`), в
 | POST | `/api/v2/maintenance/backups` | оба | ADMIN / auth | Снять архив: `{withSecrets?, withWorkspace?, live?}` (по умолчанию все `false`; `live` — нетранзакционный срез с работающего сервиса) → 200 `MaintenanceBackupInfo`; архив пишется в `{dataDir}/backups/` (исключён из самих архивов) |
 | GET | `/api/v2/maintenance/backups/:name/download` | оба | ADMIN / auth | Скачать архив (стриминг): `Content-Type: application/gzip`, `Content-Disposition: attachment`, `Content-Length`; небезопасное имя → 400; нет файла → 404 |
 | DELETE | `/api/v2/maintenance/backups/:name` | оба | ADMIN / auth | Удалить архив → 204; небезопасное имя → 400; нет файла → 404 |
+| POST | `/api/v2/maintenance/tool-pairs/repair` | оба | ADMIN / auth | Чистка «серединных» разрывов tool-пар в историях (ADR-155 п. 9): `{dry_run?, limit?, session_ids?}`; **`dry_run` по умолчанию `true`** (только отчёт), запись — только явным `dry_run: false`; `limit` — целое 1..500 (иначе 400); `session_ids` — приоритетнее обхода по источнику истории; → 200 `ToolPairRepairReport` + `applied: boolean` (`true` — изменения записаны); нет менеджера сессий/источника → 503 `SERVICE_UNAVAILABLE`; аудит `tool_pairs.repaired` — только при фактической записи |
 | POST | `/api/v2/maintenance/restore/validate` | оба | ADMIN / auth | Проверить архив восстановления: JSON `{archive}` (имя из `backups/`) **или** multipart `file` (загрузка в `backups/uploads/`); → 200 `{ok, problem?, manifest?}` (+ `staged` для загрузки); превышение лимита загрузки → 413 `PAYLOAD_TOO_LARGE`; невалидное тело/имя → 400; нет архива → 404 |
 | GET | `/api/v2/maintenance/restore` | оба | ADMIN / auth | Отложенный запрос на восстановление `{pending}` (`PendingRestoreRequest \| null`) |
 | POST | `/api/v2/maintenance/restore` | оба | ADMIN / auth | Спланировать восстановление: `{archive, confirm: true, safetyCopy?}` (`confirm` обязателен; `safetyCopy` по умолчанию `true`) → 201 `{pending, appliesOnNextStart: true}`; архив не прошёл проверку → 400 `VALIDATION_ERROR`; нет архива → 404 |
@@ -2965,6 +2966,19 @@ Admin-API обслуживания инстанса: health (`synth doctor`), в
 (для `.enc`: sidecar-метаданные есть и валидны). **`PendingRestoreRequest`:** `archive` (абсолютный путь только
 внутри `{dataDir}/backups/`), `requestedBy?`, `requestedAt`, `safetyCopy`.
 
+**Чистка tool-пар (ADR-155 п. 9).** `POST /tool-pairs/repair` лечит истории, где пары
+`assistant(tool_calls)` ↔ `tool` разорваны, **не меняя порядок сообщений и не перенумеровывая
+`ord`**: служебная запись внутри открытого батча, осиротевший `tool` и дубликат результата
+понижаются до `role: INFO` (`metadata.repair: 'interleaved'|'orphaned'|'duplicate'`), недостающий
+результат **хвостового** блока дописывается tombstone'ом в конец (`repair: 'lost'`). `role: INFO` не
+уходит в LLM-контекст, поэтому протокол чинится без потери данных. `ToolPairRepairReport`:
+`{checked, repaired, skipped, failed, stats:{demotedInterleaved, demotedOrphans, demotedDuplicates,
+appendedTombstones, unfixable}, sessions:[{sessionId, changed, dryRun, stats, error?}], truncated}`;
+`unfixable` — настоящая реплика человека внутри батча или разрыв не в хвосте (лечится только на
+отправке — `repairToolPairing`). Запись — одна мутация истории на сессию, `updatedAt` не двигается;
+события — `message.updated`/`message.added`/`session.updated`. Правила и runbook —
+[MAINTENANCE.md](./MAINTENANCE.md) §«Проверка и диагностика».
+
 **Зашифрованные архивы (ADR-091).** Архив, снятый CLI-командой `synth backup --encrypt`, — это
 контейнер `<archive>.tar.gz.enc` (+ плейнтекст-sidecar `<archive>.tar.gz.enc.meta.json` со сводкой
 без путей и хешей). Такие архивы видны в `GET /backups` (`encrypted: true`; при отсутствии или
@@ -2978,7 +2992,7 @@ Admin-API обслуживания инстанса: health (`synth doctor`), в
 жизненного цикла: `id` (`ma_<uuid>`), `ts` (ISO-8601), `op` (`backup.created`/`backup.failed`/
 `backup.deleted`/`restore.scheduled`/`restore.cancelled`/`restore.applied`/`restore.failed`/`migrate.applied`/
 `migrate.failed`/`update.applied`/`rollback.applied`/`update.failed`/`restart.requested`/`uninstall.purge`/
-`export.created`/`import.applied`), `status` (`ok`/`failed`/`scheduled`), `actor?` (инициатор:
+`export.created`/`import.applied`/`tool_pairs.repaired`), `status` (`ok`/`failed`/`scheduled`), `actor?` (инициатор:
 `userId` при API/UI, `cli` при командной строке, `startup` при применении на старте), `version?`
 (`SYNTH_VERSION`), `details?` (поля зависят от `op`), `error?` (при `status: failed`). Записи
 пишутся best-effort из самих операций (`recordMaintenanceAudit`) и отдаются через доменный порт

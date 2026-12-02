@@ -156,6 +156,9 @@ const en: Dictionary = {
     'The archive is encrypted — decryption is available only via the CLI (synth restore <archive.enc>); the key is not available to the server.',
   'errors.unavailable.restartUnsupported':
     'Restart is unavailable: the instance runs without a supervisor (SYNTH_RESTART_MODE=disabled).',
+  'errors.unavailable.toolPairRepairUnavailable':
+    'Tool-pair cleanup is unavailable: no session manager or history source in this mode',
+  'errors.validation.invalidToolPairLimit': 'Invalid tool-pair cleanup limit (an integer 1..500)',
 
   // ADR-091 (этап 2): перенос проекта (экспорт/импорт)
   'errors.validation.projectImportBody': 'Invalid project import request (multipart archive file is required)',
@@ -376,6 +379,9 @@ const ru: Dictionary = {
     'Архив зашифрован — расшифровка доступна только через CLI (synth restore <archive.enc>); ключ серверу недоступен.',
   'errors.unavailable.restartUnsupported':
     'Рестарт недоступен: инстанс запущен без супервизора (SYNTH_RESTART_MODE=disabled).',
+  'errors.unavailable.toolPairRepairUnavailable':
+    'Чистка tool-пар недоступна: нет менеджера сессий или источника истории в этом режиме',
+  'errors.validation.invalidToolPairLimit': 'Некорректное значение limit чистки tool-пар (целое 1..500)',
 
   // ADR-091 (этап 2): перенос проекта (экспорт/импорт)
   'errors.validation.projectImportBody': 'Некорректный запрос импорта проекта (нужен multipart-файл архива)',

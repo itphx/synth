@@ -32,6 +32,20 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Added
 
+- **Cleanup of mid-history tool-pair gaps without reordering — `synth doctor --fix` and
+  `POST /api/v2/maintenance/tool-pairs/repair` (ADR-155 item 9).** Session history is a protocol: an
+  `assistant(tool_calls)` must be followed by its `tool` results, otherwise the provider answers `400` on
+  every next turn (the `mx5wxqhp` incident: a `subagent_resumed_result` service record slipped into an open
+  batch). Such data is now repaired **in place, without reordering and without renumbering `ord`**: a
+  service record inside the batch, an orphaned `tool` and a duplicate result are demoted to `role: INFO`
+  (`metadata.repair: 'interleaved'|'orphaned'|'duplicate'`; `INFO` is excluded from the LLM history, so the
+  protocol is fixed without data loss — content stays in the feed), and a missing result of the **tail**
+  block is appended as a tombstone at the end (`repair: 'lost'`, the same shape as `turn-repair`). The write
+  is one atomic history mutation per session, it does not bump `updatedAt`, and it publishes
+  `message.updated`/`message.added`/`session.updated`; the HTTP route runs in `dry_run` by default (a write
+  needs `dry_run: false`), audit — `tool_pairs.repaired`. A real human reply inside the batch and a gap that
+  is not in the tail stay unfixable (they are covered by `repairToolPairing` at send time). The `tool-pairs`
+  check now knows that `INFO`/hidden/disabled records never reach the model — after the cleanup it is green.
 - **`task.resume_session_id` — continue a specific child session on the human's request; a durable
   `parent_call_id` link (ADR-155).** A separate “Continue” button on a child session whose result the parent
   is not waiting for makes no sense: the parent initiates the continuation — `task({resume_session_id})`

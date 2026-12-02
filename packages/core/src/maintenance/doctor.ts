@@ -52,6 +52,10 @@ import type { WebhookRepository, WebhookSecretPlacement } from '../storage/ports
 import type { McpRegistryRepository } from '../storage/ports/mcp-registry-repository.js';
 // ADR-155 п. 9: непарные tool-пары в истории сессий (история как протокол).
 import { inspectToolPairs, type SessionHistorySource } from './tool-pairs.js';
+// ADR-155 п. 9: лечение разрывов — `synth doctor --fix` (понижение роли и
+// tombstone в хвост, без перестановок; порядок и `ord` не меняются).
+import { countDemoted, repairToolPairs } from './tool-pairs-repair.js';
+import type { SessionManager } from '../sessions/manager.js';
 // PROP-145 (шаг 3a): единый эвристический шов «в `config.env` лежит секрет» —
 // тот же, что у миграции `POST /api/v2/mcp/registry/migrate-env`.
 import { findPlaintextMcpEnvKeys } from './mcp-plaintext-env.js';
@@ -187,6 +191,12 @@ export interface DoctorCommandOptions extends DoctorOptions {
    * legacy-материал (по умолчанию остаётся резервом до проверки человеком).
    */
   purgeLegacy?: boolean;
+  /**
+   * ADR-155 п. 9: менеджер сессий — запись результата чистки tool-пар
+   * (`repairToolPairs`). Не задан (нематериализуемый backend в этом режиме) —
+   * шаг чистки пропускается, проверка `tool-pairs` остаётся диагностикой.
+   */
+  sessionManager?: SessionManager;
 }
 
 /** Имя пробного файла проверки доступа на запись. */
@@ -799,9 +809,54 @@ async function _fixWebhooksVault(
   }
 }
 
+/**
+ * ADR-155 п. 9: лечение проверки `tool-pairs` (`synth doctor --fix`).
+ *
+ * Чистит «серединные» разрывы tool-пар в историях: служебные записи внутри
+ * открытого батча и осиротевшие/дублирующие `tool`-результаты понижаются до
+ * `role: INFO` (вне LLM-истории, но в ленте остаются), недостающим результатам
+ * хвостового блока дописывается tombstone. **Порядок и `ord` не меняются** —
+ * ремонт правит роль/тип и дописывает в конец (обоснование — шапка
+ * `maintenance/tool-pairs.ts`).
+ *
+ * Идёт **до** прогона проверок: отчёт после лечения показывает фактическое
+ * состояние (`tool-pairs` → `ok`/`warn`). Идемпотентно; `--dry-run` печатает
+ * только план. Сбой шага не роняет doctor — одна строка в лог, диагностика ниже
+ * покажет состояние.
+ */
+async function _fixToolPairs(opts: DoctorCommandOptions, log: (msg: string) => void): Promise<void> {
+  const { sessionManager, sessionHistory } = opts;
+  if (!sessionManager || !sessionHistory) {
+    // Нематериализуемый backend/нет источника списка — чистить нечего и нечем.
+    return;
+  }
+
+  const dryRun = opts.dryRun === true;
+  try {
+    const report = await repairToolPairs({ sessionManager, sessionHistory, dryRun });
+    const head = dryRun ? 'к починке' : 'починено';
+    const notes: string[] = [];
+    notes.push(`понижено записей: ${countDemoted(report.stats)}`);
+    notes.push(`дописано tombstone: ${report.stats.appendedTombstones}`);
+    // Нефиксируемое честно остаётся в отчёте: такие истории лечит отправка.
+    if (report.stats.unfixable > 0) notes.push(`нефиксируемо: ${report.stats.unfixable}`);
+    if (report.failed > 0) notes.push(`ошибок: ${report.failed}`);
+    if (report.truncated) notes.push('список сессий обрезан бюджетом');
+    log(`Пары tool-вызовов: сессий ${head} ${report.repaired} из ${report.checked} (${notes.join(', ')})`);
+    if (dryRun && report.repaired > 0) {
+      log('Пары tool-вызовов: запись не выполнялась (--dry-run)');
+    }
+  } catch (err) {
+    log(
+      `Пары tool-вызовов: чистка не выполнена (${
+        err instanceof Error ? err.message : String(err)
+      }) — synth doctor покажет состояние`,
+    );
+  }
+}
+
 /** Файл подписок файлового backend'а (для отчёта о legacy-раскладке). */
 const WEBHOOKS_FILE = 'webhooks/subscriptions.json';
-
 /**
  * Legacy-факты подписок для инвентаря секретов (только признак, без значений).
  *
@@ -1559,10 +1614,11 @@ export function renderDoctorResult(result: DoctorResult, opts?: { json?: boolean
 /**
  * Тело CLI-команды `synth doctor` (ADR-091): прогон проверок и вывод.
  *
- * С `--fix` (PROP-145, фазы 5a/5b) **до** прогона выполняется перенос материала
- * SSH-ключей и signing-секретов подписок webhooks в vault: doctor остаётся
- * диагностикой, а лечение — явный флаг, и отчёт после него показывает фактическое
- * состояние (`ssh-keys-vault`/`webhooks-vault` → `ok`).
+ * С `--fix` **до** прогона выполняется лечение: перенос материала SSH-ключей и
+ * signing-секретов подписок webhooks в vault (PROP-145, фазы 5a/5b) и чистка
+ * «серединных» разрывов tool-пар в историях сессий (ADR-155 п. 9). Doctor остаётся
+ * диагностикой, лечение — явный флаг, и отчёт после него показывает фактическое
+ * состояние (проверки → `ok`). `--dry-run` печатает только план.
  *
  * @returns код выхода процесса (1 — есть `fail`, иначе 0).
  */
@@ -1571,6 +1627,7 @@ export async function runDoctorCommand(opts: DoctorCommandOptions): Promise<numb
   if (opts.fix === true) {
     await _fixSshKeysVault({ ...opts, purgeLegacy: opts.purgeLegacy === true }, log);
     await _fixWebhooksVault({ ...opts, purgeLegacy: opts.purgeLegacy === true }, log);
+    await _fixToolPairs(opts, log);
   }
   const result = await runDoctor(opts);
   log(renderDoctorResult(result, { json: opts.json }));

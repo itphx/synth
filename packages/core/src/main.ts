@@ -1686,15 +1686,23 @@ program
     // ADR-155 п. 9: проверка `tool-pairs` читает историю через порт сессий
     // (тот же инстанс, что у `vault-auto-capture`: метаданные + история).
     let sessionHistory: import('./maintenance/tool-pairs.js').SessionHistorySource | undefined;
+    // ADR-155 п. 9: `--fix` пишет результат чистки tool-пар — нужен менеджер
+    // сессий над тем же портом (точечная мутация истории, ADR-096/ADR-144).
+    let sessionRepository: import('./storage/ports/session-repository.js').SessionRepository | undefined;
     if (storage) {
       sessions = storage.sessions;
       sessionHistory = createSessionRepositoryHistorySource(storage.sessions);
+      sessionRepository = storage.sessions;
     } else if (backend === 'file') {
       const { FileStore } = await import('./storage/file-store.js');
       const fileStore = new FileStore({ dataDir });
       sessions = fileStore;
       sessionHistory = createSessionRepositoryHistorySource(fileStore);
+      sessionRepository = fileStore;
     }
+    const sessionManager = sessionRepository
+      ? new (await import('./sessions/manager.js')).SessionManager(sessionRepository)
+      : undefined;
 
     // PROP-145 (фаза 5b): проверка `webhooks-vault` и `--fix` идут через порт
     // подписок; `file` — стор создаётся напрямую (конструктор без ввода-вывода),
@@ -1732,6 +1740,8 @@ program
         ...(mcpRegistry ? { mcpRegistry } : {}),
         ...(sessions ? { sessions } : {}),
         ...(sessionHistory ? { sessionHistory } : {}),
+        // ADR-155 п. 9: `--fix` — чистка «серединных» разрывов tool-пар.
+        ...(sessionManager ? { sessionManager } : {}),
         ...(securityAudit ? { securityAudit } : {}),
         ...(synth.security.obfuscation ? { obfuscationConfig: synth.security.obfuscation } : {}),
       });
