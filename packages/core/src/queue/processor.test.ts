@@ -14,6 +14,7 @@ import { FileStore } from '../storage/file-store.js';
 import { EventBus } from '../events/bus.js';
 import { sessionMessagesToLlm } from '../engine/orchestrator/prompt-info.js';
 import { dropSteerInjections } from '../engine/steering/apply.js';
+import { LLM_MAX_ATTEMPTS } from '../engine/llm-error.js';
 import { generateId, MessageRole, nowISO, makeTextPart, makeMediaPart } from '@itphx/synth-shared';
 import type { Message } from '@itphx/synth-shared';
 import type { BusEvent } from '@itphx/synth-shared';
@@ -2065,6 +2066,44 @@ describe('QueueProcessor — терминальная ошибка: очеред
 
     const stored = (await sessionManager.getSession(session.id))!;
     expect(stored.pendingMessages).toHaveLength(0);
+    expect(stored.status.queueStopped).toBeUndefined();
+  });
+
+  it('recoverable-ошибка исчерпывает ровно LLM_MAX_ATTEMPTS попыток (паритет с саб-агентом)', async () => {
+    const session = await sessionManager.createSession({ title: 'retry-exhausted' });
+    await sessionManager.addPendingMessage(session.id, makeMessage());
+    const events = collectEvents(eventBus, session.id);
+    // Провайдер всегда отвечает recoverable-ошибкой: считаем фактические вызовы.
+    let calls = 0;
+    const processor = new QueueProcessor(session.id, sessionManager, eventBus, async () => {
+      calls += 1;
+      return { error: 'timeout', errorType: 'timeout', canRetry: true };
+    });
+    /** Дождаться N-го события `stream.retry` (пауза backoff идёт после него). */
+    const waitRetries = async (count: number): Promise<void> => {
+      const started = Date.now();
+      while (events.filter((e) => e.type === 'stream.retry').length < count) {
+        if (Date.now() - started > 5000) throw new Error('timeout waiting stream.retry');
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+    const running = processor.start();
+    // Все попытки, кроме последней, — ретраи; каждую паузу ускоряем `retryNow`.
+    await waitRetries(1);
+    processor.retryNow();
+    await waitRetries(2);
+    processor.retryNow();
+    await running;
+
+    // `LLM_MAX_ATTEMPTS` — всего попыток (1 + ретраи), как у саб-агента
+    // (`attempt >= maxRetries`): основная сессия больше не делает четвёртую.
+    expect(calls).toBe(LLM_MAX_ATTEMPTS);
+    // Исчерпание — терминально: `stream.error` без предложения повтора.
+    const terminal = events.find((e) => e.type === 'stream.error');
+    expect(terminal).toBeDefined();
+    expect((terminal!.data as Record<string, unknown>).can_retry).toBe(false);
+    // Очередь пуста — маркер `queueStopped` не ставится (ставить нечего).
+    const stored = (await sessionManager.getSession(session.id))!;
     expect(stored.status.queueStopped).toBeUndefined();
   });
 

@@ -773,9 +773,13 @@ export class QueueProcessor {
           // а расход/шум растут. В durable-записи причины (`errors.ts`) ставится
           // `retry_suppressed: true`, по нему UI не показывает «Повторить».
           const contextOverride = message.metadata?.context_override === true;
+          // `LLM_MAX_ATTEMPTS` — **всего** попыток вызова (1 начальная +
+          // ретраи). `retryCount` уже инкрементирован выше, поэтому сравнение
+          // нестрогое: иначе основная сессия делала 4 попытки (attempts=4 в
+          // durable stop-reason) при 3 у саб-агента (`attempt >= maxRetries`).
           const retriesExhausted = contextOverride
             ? retryCount >= 1
-            : retryCount > LLM_MAX_ATTEMPTS;
+            : retryCount >= LLM_MAX_ATTEMPTS;
 
           if (!isRecoverable || retriesExhausted) {
             // Unrecoverable или исчерпаны попытки — удалить из очереди
