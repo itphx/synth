@@ -1094,163 +1094,194 @@ export async function createStandaloneDeps(
     console.warn(`[sessions] восстановление ${sessionId} запрещено бюджетом (${reason})`);
   };
   if (!storageDegraded) {
-    const bootRecovery = setTimeout(() => {
-      void sessionManager.recoverInterruptedSessions()
-        .then(async (recovered) => {
-          for (const r of recovered) {
-            eventBus.publish(r.sessionId, 'turn.finished', {
-              turn_id: r.turnId,
-              turnId: r.turnId,
-              stream_id: r.streamId,
-              status: 'stopped',
-            });
-            eventBus.publish(r.sessionId, 'session.updated', { session_id: r.sessionId });
-            // ADR-149: план восстановления — вид сессии (основная/дочерняя)
-            // и бюджет попыток/crash-loop. Одна сессия не должна ломать boot.
+    /**
+     * ADR-149: восстановление прерванных ходов — **сразу** после старта, а не
+     * через фиксированную минуту.
+     *
+     * Прежний `setTimeout(60_000)` давал окно, в которое crash-loop (3 рестарта
+     * за 10 минут) успевал «съесть» восстановление: маркер снимался, а ход не
+     * возобновлялся. Теперь первый прогон — через `BOOT_RECOVERY_FIRST_DELAY_MS`,
+     * при сбое порта хранилища — повтор с backoff (сбой не теряет
+     * восстановление молча).
+     */
+    const BOOT_RECOVERY_FIRST_DELAY_MS = 2_000;
+    const BOOT_RECOVERY_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000];
+
+    const runBootRecovery = async (): Promise<boolean> => {
+      // Отдельный try: только сбой самого чтения «прерванных» стоит повторять
+      // (хранилище ещё не поднялось). Ошибки по отдельным сессиям ниже —
+      // best-effort и повтора всей процедуры не требуют.
+      let recovered: Awaited<ReturnType<typeof sessionManager.recoverInterruptedSessions>>;
+      try {
+        recovered = await sessionManager.recoverInterruptedSessions();
+      } catch (err) {
+        console.warn(
+          `[sessions] восстановление прерванных ходов: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return false;
+      }
+      for (const r of recovered) {
+        eventBus.publish(r.sessionId, 'turn.finished', {
+          turn_id: r.turnId,
+          turnId: r.turnId,
+          stream_id: r.streamId,
+          status: 'stopped',
+        });
+        eventBus.publish(r.sessionId, 'session.updated', { session_id: r.sessionId });
+        // ADR-149: план восстановления — вид сессии (основная/дочерняя)
+        // и бюджет попыток/crash-loop. Одна сессия не должна ломать boot.
+        try {
+          const session = await sessionManager.getSession(r.sessionId);
+          const plan = planBootRecovery({
+            sessions: [
+              {
+                id: r.sessionId,
+                ...(session?.parentId ? { parentId: session.parentId } : {}),
+                ...(session?.sessionOrigin ? { sessionOrigin: session.sessionOrigin } : {}),
+                ...(session?.status.recovery ? { recovery: session.status.recovery } : {}),
+              },
+            ],
+            config: recoveryBudget,
+          })[0];
+          if (!plan) continue;
+          if (plan.action === 'deny') {
+            // Бюджет исчерпан: ход терминализируется, след — в истории.
+            await recordRecoveryDenied(
+              r.sessionId,
+              plan.reason,
+              `recovery:${r.turnId ?? r.sessionId}`,
+            );
+            continue;
+          }
+          if (plan.action === 'resume-child') {
+            // Дочерняя сессия (саб-агент): её цикл ведёт родитель — процессор
+            // очереди не создаём (у ребёнка нет своей очереди), возобновляем
+            // через цикл саб-агента (ADR-149).
+            await recordRecoveryAttempt(sessionManager, r.sessionId);
             try {
-              const session = await sessionManager.getSession(r.sessionId);
-              const plan = planBootRecovery({
-                sessions: [
-                  {
-                    id: r.sessionId,
-                    ...(session?.parentId ? { parentId: session.parentId } : {}),
-                    ...(session?.sessionOrigin ? { sessionOrigin: session.sessionOrigin } : {}),
-                    ...(session?.status.recovery ? { recovery: session.status.recovery } : {}),
-                  },
-                ],
-                config: recoveryBudget,
-              })[0];
-              if (!plan) continue;
-              if (plan.action === 'deny') {
-                // Бюджет исчерпан: ход терминализируется, след — в истории.
-                await recordRecoveryDenied(
-                  r.sessionId,
-                  plan.reason,
-                  `recovery:${r.turnId ?? r.sessionId}`,
-                );
-                continue;
-              }
-              if (plan.action === 'resume-child') {
-                // Дочерняя сессия (саб-агент): её цикл ведёт родитель — процессор
-                // очереди не создаём (у ребёнка нет своей очереди), возобновляем
-                // через цикл саб-агента (ADR-149).
-                await recordRecoveryAttempt(sessionManager, r.sessionId);
-                try {
-                  await orchestrator.startSubagentResume(r.sessionId);
-                  await addRestartResumedNotice(r.sessionId, r.streamId);
-                } catch (err) {
-                  console.warn(
-                    `[sessions] возобновление дочерней сессии не выполнено: ${err instanceof Error ? err.message : String(err)}`,
-                  );
-                }
-                continue;
-              }
-              // Основная сессия — прежнее поведение автопродолжения.
-              if (!r.resumeMessage) continue;
-              await recordRecoveryAttempt(sessionManager, r.sessionId);
-              // Автопродолжение: info-блок в истории (в LLM-контекст не попадает —
-              // роль INFO исключена из промпта) и resume-сообщение процессору.
+              await orchestrator.startSubagentResume(r.sessionId);
               await addRestartResumedNotice(r.sessionId, r.streamId);
-              queueManager.createProcessor(r.sessionId, sessionManager, eventBus, processMessage, {
-                resumeMessage: r.resumeMessage,
-              });
             } catch (err) {
               console.warn(
-                `[sessions] восстановление сессии не выполнено: ${err instanceof Error ? err.message : String(err)}`,
+                `[sessions] возобновление дочерней сессии не выполнено: ${err instanceof Error ? err.message : String(err)}`,
               );
             }
+            continue;
           }
-          if (recovered.length) {
-            console.log(`[sessions] сняты маркеры прерванных ходов: ${recovered.length}`);
-          }
-          // Автозапуск очередей, переживших рестарт: pending без активного хода
-          // и без осознанной остановки (`queueStopped`). Сессии саб-агентов не
-          // продолжаем — решение за родителем. `light`-список не подходит:
-          // он очищает `pendingMessages`.
+          // Основная сессия — прежнее поведение автопродолжения.
+          if (!r.resumeMessage) continue;
+          await recordRecoveryAttempt(sessionManager, r.sessionId);
+          // Автопродолжение: info-блок в истории (в LLM-контекст не попадает —
+          // роль INFO исключена из промпта) и resume-сообщение процессору.
+          await addRestartResumedNotice(r.sessionId, r.streamId);
+          queueManager.createProcessor(r.sessionId, sessionManager, eventBus, processMessage, {
+            resumeMessage: r.resumeMessage,
+          });
+        } catch (err) {
+          console.warn(
+            `[sessions] восстановление сессии не выполнено: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+      if (recovered.length) {
+        console.log(`[sessions] сняты маркеры прерванных ходов: ${recovered.length}`);
+      }
+      // Автозапуск очередей, переживших рестарт: pending без активного хода
+      // и без осознанной остановки (`queueStopped`). Сессии саб-агентов не
+      // продолжаем — решение за родителем. `light`-список не подходит:
+      // он очищает `pendingMessages`.
+      try {
+        // Список сессий — всегда лёгкий (без истории `messages`/`checkpoints`):
+        // полный список сессий с историями давал пик heap и OOM на инстансах
+        // с сотнями сессий. Очередь (`pendingMessages`) в лёгкой выборке
+        // сохраняется.
+        const sessions = await sessionManager.listSessions(undefined, {
+          includeArchived: false,
+        });
+        let queueCandidates = 0;
+        let inFlightResumed = 0;
+        for (const s of sessions) {
+          if (s.archivedAt || s.sessionOrigin === 'subagent') continue;
+          if (s.currentStream || s.status.blocked) continue;
+          if (s.pendingMessages.length === 0) continue;
+          queueCandidates += 1;
           try {
-            // Список сессий — всегда лёгкий (без истории `messages`/`checkpoints`):
-            // полный список сессий с историями давал пик heap и OOM на инстансах
-            // с сотнями сессий. Очередь (`pendingMessages`) в лёгкой выборке
-            // сохраняется.
-            const sessions = await sessionManager.listSessions(undefined, {
-              includeArchived: false,
-            });
-            let queueCandidates = 0;
-            let inFlightResumed = 0;
-            for (const s of sessions) {
-              if (s.archivedAt || s.sessionOrigin === 'subagent') continue;
-              if (s.currentStream || s.status.blocked) continue;
-              if (s.pendingMessages.length === 0) continue;
-              queueCandidates += 1;
-              try {
-                // ADR-149: бюджет автовосстановления — до любых действий
-                // (в т.ч. `queue.stalled`): при отказе очередь не трогаем, след
-                // в истории оставляем.
-                const plan = planBootRecovery({
-                  sessions: [
-                    {
-                      id: s.id,
-                      ...(s.parentId ? { parentId: s.parentId } : {}),
-                      ...(s.sessionOrigin ? { sessionOrigin: s.sessionOrigin } : {}),
-                      ...(s.status.recovery ? { recovery: s.status.recovery } : {}),
-                    },
-                  ],
-                  config: recoveryBudget,
-                })[0];
-                if (plan?.action === 'deny') {
-                  await recordRecoveryDenied(s.id, plan.reason, `recovery:queue:${s.id}`);
-                  continue;
-                }
-                if (s.status.queueStopped) {
-                  eventBus.publish(s.id, 'queue.stalled', {
-                    pending_count: s.pendingMessages.length,
-                  });
-                  continue;
-                }
-                // Маркеры мог снять прошлый recovery, а сообщение осталось и в
-                // истории, и в очереди. Это прерванный in-flight ход: продолжаем
-                // его как resume (info-блок + метка `resumed`), а не как новую
-                // очередь — иначе сообщение материализуется в историю повторно.
-                const resume = await sessionManager.takePendingInFlight(s.id);
-                if (resume) {
-                  inFlightResumed += 1;
-                  await recordRecoveryAttempt(sessionManager, s.id);
-                  await addRestartResumedNotice(
-                    s.id,
-                    resume.metadata?.stream_id as string | undefined,
-                  );
-                  queueManager.createProcessor(s.id, sessionManager, eventBus, processMessage, {
-                    resumeMessage: resume,
-                  });
-                  continue;
-                }
-                await recordRecoveryAttempt(sessionManager, s.id);
-                queueManager.createProcessor(s.id, sessionManager, eventBus, processMessage);
-              } catch (err) {
-                console.warn(
-                  `[sessions] автозапуск очереди не выполнен: ${err instanceof Error ? err.message : String(err)}`,
-                );
-              }
+            // ADR-149: бюджет автовосстановления — до любых действий
+            // (в т.ч. `queue.stalled`): при отказе очередь не трогаем, след
+            // в истории оставляем.
+            const plan = planBootRecovery({
+              sessions: [
+                {
+                  id: s.id,
+                  ...(s.parentId ? { parentId: s.parentId } : {}),
+                  ...(s.sessionOrigin ? { sessionOrigin: s.sessionOrigin } : {}),
+                  ...(s.status.recovery ? { recovery: s.status.recovery } : {}),
+                },
+              ],
+              config: recoveryBudget,
+            })[0];
+            if (plan?.action === 'deny') {
+              await recordRecoveryDenied(s.id, plan.reason, `recovery:queue:${s.id}`);
+              continue;
             }
-            if (queueCandidates > 0) {
-              // Только счётчики: ни id, ни содержимого сессий/сообщений.
-              console.log(
-                `[sessions] автозапуск очередей: кандидатов ${queueCandidates}, in-flight продолжено ${inFlightResumed}`,
+            if (s.status.queueStopped) {
+              eventBus.publish(s.id, 'queue.stalled', {
+                pending_count: s.pendingMessages.length,
+              });
+              continue;
+            }
+            // Маркеры мог снять прошлый recovery, а сообщение осталось и в
+            // истории, и в очереди. Это прерванный in-flight ход: продолжаем
+            // его как resume (info-блок + метка `resumed`), а не как новую
+            // очередь — иначе сообщение материализуется в историю повторно.
+            const resume = await sessionManager.takePendingInFlight(s.id);
+            if (resume) {
+              inFlightResumed += 1;
+              await recordRecoveryAttempt(sessionManager, s.id);
+              await addRestartResumedNotice(
+                s.id,
+                resume.metadata?.stream_id as string | undefined,
               );
+              queueManager.createProcessor(s.id, sessionManager, eventBus, processMessage, {
+                resumeMessage: resume,
+              });
+              continue;
             }
+            await recordRecoveryAttempt(sessionManager, s.id);
+            queueManager.createProcessor(s.id, sessionManager, eventBus, processMessage);
           } catch (err) {
             console.warn(
-              `[sessions] автозапуск очередей после рестарта: ${err instanceof Error ? err.message : String(err)}`,
+              `[sessions] автозапуск очереди не выполнен: ${err instanceof Error ? err.message : String(err)}`,
             );
           }
-        })
-        .catch((err) => {
-          console.warn(
-            `[sessions] восстановление прерванных ходов: ${err instanceof Error ? err.message : String(err)}`,
+        }
+        if (queueCandidates > 0) {
+          // Только счётчики: ни id, ни содержимого сессий/сообщений.
+          console.log(
+            `[sessions] автозапуск очередей: кандидатов ${queueCandidates}, in-flight продолжено ${inFlightResumed}`,
           );
+        }
+      } catch (err) {
+        console.warn(
+          `[sessions] автозапуск очередей после рестарта: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      return true;
+    };
+
+    const scheduleBootRecovery = (delayMs: number, retry: number): void => {
+      const timer = setTimeout(() => {
+        void runBootRecovery().then((ok) => {
+          if (ok) return;
+          const next = BOOT_RECOVERY_RETRY_DELAYS_MS[
+            Math.min(retry, BOOT_RECOVERY_RETRY_DELAYS_MS.length - 1)
+          ]!;
+          scheduleBootRecovery(next, retry + 1);
         });
-    }, 60_000);
-    bootRecovery.unref?.();
+      }, delayMs);
+      timer.unref?.();
+    };
+    scheduleBootRecovery(BOOT_RECOVERY_FIRST_DELAY_MS, 0);
   }
   // Retention-очистка терминальных записей реестра (сразу + каждые 6 ч).
   const stopBackgroundRunPruner = storageDegraded
