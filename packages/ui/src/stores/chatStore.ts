@@ -74,6 +74,16 @@ export interface MessageData {
    * (`queue`/`steer`/`interrupt`), здесь — состояние «ждёт применения».
    */
   steerPending?: boolean
+  /**
+   * ADR-118 §4: состояние элемента **очереди** (`pending_messages`), приходит с
+   * сервера: `starting` — взят в работу текущим ходом, `queued` — ждёт
+   * следующего хода. У сообщений истории поля нет.
+   *
+   * Панель очереди показывает строки по этому полю, а не по позиции в массиве:
+   * in-flight сообщения может не быть в `pending_messages` (восстановлено после
+   * рестарта), а перестановка очереди ставит его куда угодно.
+   */
+  queue_status?: 'starting' | 'queued'
   origin?: string
   source_msg_id?: string | null
   /** ADR-115: части сообщения; медиа — `image`/`audio`/`video`/`file` с `MediaPartData`. */
@@ -632,6 +642,15 @@ interface ChatStore {
   streamFinishTickBySession: Record<string, number>
   queueBySession: Record<string, QueueState>
   pendingBySession: Record<string, QueuedMessage[]>
+  /**
+   * ADR-118 §4: id элемента очереди, взятого в работу текущим ходом
+   * (`queue_status: 'starting'`), либо `null`.
+   *
+   * Нужен DnD-перестановке: сервер сверяет присланный список с **полным**
+   * `pendingMessages`, поэтому элемент «в работе» идёт первым, а переставляются
+   * только ожидающие строки.
+   */
+  startingBySession: Record<string, string | null>
   retryBySession: Record<string, StreamRetry | null>
   subagentRetryBySession: Record<string, SubagentRetryState | null>
   subagentResumingBySession: Record<string, SubagentResumeState | null>
@@ -782,6 +801,15 @@ interface ChatStore {
   dropDetachedToolCalls: (sessionId: string, callIds?: string[]) => void
 
   setPendingMessages: (sessionId: string, pending: QueuedMessage[]) => void
+  /**
+   * ADR-118 §4: состав панели очереди из DTO сессии — строки **и** id элемента
+   * «в работе» (`queue_status: 'starting'`).
+   *
+   * Один экшен на все точки загрузки: правило «какой элемент взят в работу»
+   * приходит с сервера, а не выводится из позиции в массиве (позиционная
+   * эвристика теряла реальную строку очереди).
+   */
+  setQueueRows: (sessionId: string, rows: QueuedMessage[], startingId: string | null) => void
   setQueueStalled: (sessionId: string, pendingCount: number) => void
   clearQueueState: (sessionId: string) => void
   resetQueueStalled: (sessionId: string) => void
@@ -895,6 +923,7 @@ export const useChatStore = create<ChatStore>((set) => ({
   streamFinishTickBySession: {},
   queueBySession: {},
   pendingBySession: {},
+  startingBySession: {},
   retryBySession: {},
   subagentRetryBySession: {},
   subagentResumingBySession: {},
@@ -1291,6 +1320,12 @@ export const useChatStore = create<ChatStore>((set) => ({
       pendingBySession: { ...s.pendingBySession, [sessionId]: pending },
     })),
 
+  setQueueRows: (sessionId, rows, startingId) =>
+    set((s) => ({
+      pendingBySession: { ...s.pendingBySession, [sessionId]: rows },
+      startingBySession: { ...s.startingBySession, [sessionId]: startingId },
+    })),
+
   setQueueStalled: (sessionId, pendingCount) =>
     set((s) => ({
       queueBySession: {
@@ -1305,7 +1340,9 @@ export const useChatStore = create<ChatStore>((set) => ({
       delete queueBySession[sessionId]
       const pendingBySession = { ...s.pendingBySession }
       delete pendingBySession[sessionId]
-      return { queueBySession, pendingBySession }
+      const startingBySession = { ...s.startingBySession }
+      delete startingBySession[sessionId]
+      return { queueBySession, pendingBySession, startingBySession }
     }),
 
   resetQueueStalled: (sessionId) =>
@@ -1448,6 +1485,8 @@ export const useChatStore = create<ChatStore>((set) => ({
       delete queueBySession[sessionId]
       const pendingBySession = { ...s.pendingBySession }
       delete pendingBySession[sessionId]
+      const startingBySession = { ...s.startingBySession }
+      delete startingBySession[sessionId]
       const retryBySession = { ...s.retryBySession }
       delete retryBySession[sessionId]
       const subagentRetryBySession = { ...s.subagentRetryBySession }

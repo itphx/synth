@@ -229,6 +229,18 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Fixed
 
+- **Message queue: the panel no longer loses a row, and the queue stalls after a provider error.**
+  A queue row was identified **by position** in `pending_messages` ("the first element is the current
+  turn's message"), but the core does not hold that invariant: an in-flight message restored after a
+  restart is processed first even though it is not in the queue, and reordering the queue puts it
+  anywhere. As a result the UI dropped a real row — with a single message the panel disappeared
+  entirely and the message "went nowhere". The element state now travels in the DTO explicitly
+  (`pending_messages[].queue_status`: `starting`/`queued`), the UI only filters by it, and DnD sends
+  the full id list (previously an active turn always produced `409 QUEUE_CHANGED`). Second: after a
+  terminal turn error (`stream.error`, `can_retry:false`) the processor did `continue` and auto-started
+  the next queue element — the message was materialized into history and surfaced in the feed without a
+  human decision. The queue now stalls (`status.queueStopped` + `queue.stalled`), like "Stop": the
+  human continues (`POST /queue/:id/resume` or a new message).
 - **The update installation log is no longer empty: the header is produced by the server, and the log
   is collapsed once installation finishes (ADR-133).** The header
   (`Установка @itphx/synth@X (канал …, реестр …)...` and `$ npm install -g … (npm N)`) was assembled by

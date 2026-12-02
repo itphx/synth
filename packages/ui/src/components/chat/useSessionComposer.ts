@@ -24,6 +24,7 @@ import { isContextWindowExceededError } from '@/lib/api/errors'
 import { stickyNoteErrorKey, useStickyNotesLimits } from '@/lib/api/stickyNotesLimits'
 import { sendBlockedFromError, type SendBlockedState } from './SendBlockedPanel'
 import { toQueuedMessage } from './queueMessages'
+import { splitQueueRows } from '@/lib/queueRows'
 
 /** Стабильная пустая очередь: иначе каждый рендер создаёт новый массив. */
 const EMPTY_PENDING: QueuedMessage[] = []
@@ -263,15 +264,15 @@ export function useSessionComposer(sessionId: string): SessionComposerController
         useChatStore.getState().clearQueueState(sessionId)
         return
       }
-      const hasActiveStream = data.current_stream != null
-        || useChatStore.getState().turnBySession[sessionId]?.status === 'streaming'
-      const displayMsgs = hasActiveStream ? pendingMsgs.slice(1) : pendingMsgs
-      if (displayMsgs.length === 0) {
+      // ADR-118 §4: «в работе» — по `queue_status` с сервера, а не по позиции
+      // (in-flight может отсутствовать в очереди или стоять не первым).
+      const { rows, starting } = splitQueueRows(pendingMsgs)
+      if (rows.length === 0) {
         useChatStore.getState().clearQueueState(sessionId)
         return
       }
-      useChatStore.getState().setPendingMessages(sessionId, displayMsgs.map(toQueuedMessage))
-      useChatStore.getState().updateQueueCount(sessionId, displayMsgs.length)
+      useChatStore.getState().setQueueRows(sessionId, rows.map(toQueuedMessage), starting?.id ?? null)
+      useChatStore.getState().updateQueueCount(sessionId, rows.length)
     } catch {
       // Сеть/сервер недоступны — оставляем UI как есть, ошибку показал вызывающий.
     }
@@ -404,8 +405,14 @@ export function useSessionComposer(sessionId: string): SessionComposerController
   const handleReorderQueue = useCallback(async (ids: string[]) => {
     if (ids.length === 0) return
     useChatStore.getState().reorderPending(sessionId, ids)
+    // ADR-118 §4: сервер сверяет список с **полным** `pendingMessages`, поэтому
+    // элемент «в работе» (`starting`) идёт первым, а переставляются только
+    // ожидающие строки. Без него любой реордер при активном ходе — 409
+    // `QUEUE_CHANGED`.
+    const startingId = useChatStore.getState().startingBySession[sessionId] ?? null
+    const fullOrder = startingId ? [startingId, ...ids] : ids
     try {
-      await synthApi.reorderQueue(sessionId, ids)
+      await synthApi.reorderQueue(sessionId, fullOrder)
     } catch (err) {
       if (isQueueChangedError(err)) {
         notify({ text: t('chat.queue.changed'), type: 'info', category: 'queue', sessionId })

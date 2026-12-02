@@ -20,6 +20,7 @@ vi.mock('@/hooks/useNotification', () => ({
 import { createDispatcher } from './transportStore'
 import { useChatStore } from './chatStore'
 import { resetChatStore } from './testUtils'
+import { synthApi } from '@/lib/api/synthApi'
 import type { WSEvent } from '@/lib/api/transport'
 
 const dispatch = createDispatcher()
@@ -123,5 +124,67 @@ describe('transportStore: queue.state → счётчики очереди (ADR-1
     const pending = useChatStore.getState().pendingBySession['s1'] ?? []
     expect(pending).toHaveLength(1)
     expect(pending[0]).toMatchObject({ id: 'm1', status: 'queued' })
+  })
+})
+
+/**
+ * ADR-118 §4: состав панели очереди — по `queue_status` с сервера, а не по
+ * позиции в массиве.
+ *
+ * Регрессия (репорт владельца, сессия mx4ymk92): `pending.slice(1)` отбрасывал
+ * **реальную** строку, когда in-flight сообщения не было в `pending_messages`
+ * (восстановлено после рестарта) или оно стояло не первым (перестановка
+ * очереди). При единственном сообщении панель исчезала целиком.
+ */
+describe('transportStore: состав панели очереди — по queue_status (ADR-118 §4)', () => {
+  function mockSession(pending: Array<Record<string, unknown>>): void {
+    vi.mocked(synthApi.getSession).mockResolvedValue({
+      id: 's1',
+      messages: [],
+      pending_messages: pending,
+      pending_count: pending.length,
+    } as never)
+  }
+
+  it('in-flight элемент не показывается, остальные — показываются', async () => {
+    mockSession([
+      { id: 'm1', content: 'в работе', queue_status: 'starting' },
+      { id: 'm2', content: 'ждёт', queue_status: 'queued' },
+    ])
+
+    dispatch(makeEvent('queue.state', 's1', { pendingCount: 2, steerCount: 0 }))
+
+    await vi.waitFor(() => {
+      const pending = useChatStore.getState().pendingBySession['s1'] ?? []
+      expect(pending.map((p) => p.id)).toEqual(['m2'])
+    })
+    expect(useChatStore.getState().startingBySession['s1']).toBe('m1')
+  })
+
+  it('in-flight нет в очереди — показываются все строки (позиционный срез терял первую)', async () => {
+    mockSession([{ id: 'm2', content: 'ждёт', queue_status: 'queued' }])
+
+    dispatch(makeEvent('queue.state', 's1', { pendingCount: 1, steerCount: 0 }))
+
+    await vi.waitFor(() => {
+      const pending = useChatStore.getState().pendingBySession['s1'] ?? []
+      expect(pending.map((p) => p.id)).toEqual(['m2'])
+    })
+    expect(useChatStore.getState().startingBySession['s1']).toBeNull()
+  })
+
+  it('очередь переставлена: in-flight не первый — показываются остальные', async () => {
+    mockSession([
+      { id: 'm2', content: 'ждёт', queue_status: 'queued' },
+      { id: 'm1', content: 'в работе', queue_status: 'starting' },
+    ])
+
+    dispatch(makeEvent('queue.state', 's1', { pendingCount: 2, steerCount: 0 }))
+
+    await vi.waitFor(() => {
+      const pending = useChatStore.getState().pendingBySession['s1'] ?? []
+      expect(pending.map((p) => p.id)).toEqual(['m2'])
+    })
+    expect(useChatStore.getState().startingBySession['s1']).toBe('m1')
   })
 })

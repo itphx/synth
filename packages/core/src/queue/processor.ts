@@ -13,6 +13,9 @@ import { sessionAxes } from '../analytics/recorder.js';
 // сериализация, что у списка сообщений, но без `ord` (записи в истории ещё
 // нет) и без реальных значений секретов (ADR-036).
 import { serializeEnqueuedMessage, serializeSession, SUMMARY_SERIALIZE_OPTS } from '../server/serialize.js';
+// ADR-118 §4: состояние элемента очереди — общий хелпер (тот же, что в DTO
+// сессии): правило «какой элемент в работе» не дублируется.
+import { pendingQueueStatuses, queueItemId } from './queue-status.js';
 
 const MAX_PENDING = 5;
 
@@ -55,16 +58,21 @@ export type QueueCountsSource = Pick<
  * `starting` (его id совпадает с `currentStream.streamId`), остальные —
  * `queued`. Идентификатор элемента — id потока сообщения (`metadata.stream_id`):
  * по нему клиент связывает элемент очереди с живым ходом.
+ *
+ * Состояния считает общий хелпер `pendingQueueStatuses` (тот же, что отдаёт
+ * `pending_messages[].queue_status` в DTO сессии) — правило одно на сервер и
+ * клиент, иначе UI снова начнёт угадывать «сообщение текущего хода» по позиции.
  */
 export function queueCounts(session: QueueCountsSource | null | undefined): QueueStatePayload {
   const pending = session?.pendingMessages ?? [];
-  const startingId = session?.currentStream?.streamId;
+  const statuses = pendingQueueStatuses(session);
   const items: QueueItemState[] = pending.map((m) => {
-    const id = (m.metadata?.stream_id as string | undefined) || m.id;
-    return { id, status: startingId && id === startingId ? 'starting' : 'queued' };
+    const id = queueItemId(m);
+    return { id, status: statuses.get(id) ?? 'queued' };
   });
   // Живой стрим без сообщения в очереди (например, после перезагрузки) —
   // элемент всё равно в очереди, но уже «в работе».
+  const startingId = session?.currentStream?.streamId;
   if (startingId && !items.some((item) => item.id === startingId)) {
     items.unshift({ id: startingId, status: 'starting' });
   }
@@ -194,6 +202,14 @@ export class QueueProcessor {
   private _cancelled = false;
   /** Запрос «Стоп» от абонента (abort-роут/`requestStop`): останавливаем цикл. */
   private _stopRequested = false;
+  /**
+   * `queue.stalled` уже опубликован терминальной веткой (ошибка хода).
+   *
+   * Финальная проверка после цикла публикует тот же сигнал для осиротевшей
+   * очереди; без флага после ошибки уходили бы **два** одинаковых события
+   * (UI дважды мигал бы панелью «Обработка остановлена»).
+   */
+  private _queueStalledPublished = false;
   private _retryDelays: RetryDelays = {};
   private _ringBuffer: Map<string, Record<string, unknown>[]> = new Map();
   private _activeController: AbortController | null = null;
@@ -226,6 +242,10 @@ export class QueueProcessor {
     this._running = true;
     this._cancelled = false;
     this._stopRequested = false;
+    // Новый прогон — новый цикл: признак «queue.stalled уже опубликован»
+    // относится к текущему прогону (иначе повторный старт того же экземпляра
+    // молчал бы об осиротевшей очереди).
+    this._queueStalledPublished = false;
 
     try {
       await this._run();
@@ -763,6 +783,15 @@ export class QueueProcessor {
             // `turn_id` хода. `turnId` снимаем ДО очистки `currentStream`.
             // Снятие маркеров/очереди — метаданные; `last_error` — точечно на
             // user-сообщение (история не перезаписывается).
+            //
+            // Решение владельца: после терминальной ошибки очередь **встаёт**
+            // (как «Стоп»: очередь сохраняется, автозапуска нет, продолжает
+            // человек). Раньше цикл делал `continue` и следующий элемент
+            // стартовал сам — сообщение материализовалось в историю и всплывало
+            // в ленте без решения человека. Флаг ставится в **той же** мутации,
+            // что снимает упавшее сообщение: иначе падение процесса между
+            // операциями оставило бы очередь без маркера и после рестарта она
+            // автозапустилась бы.
             const failed = await this.sessionManager.mutateMeta(this.sessionId, (s) => {
               const turnId = s.currentStream?.turnId;
               this._removeProcessed(s, message);
@@ -772,7 +801,12 @@ export class QueueProcessor {
               s.currentStream = undefined;
               // Терминальная ошибка — повторов не будет: состояние ретрая снимается.
               s.retry = undefined;
-              return { turnId, counts: queueCounts(s) };
+              const stalled = s.pendingMessages.length > 0;
+              if (stalled) {
+                s.status.queueStopped = true;
+                s.status.queueStoppedAt = nowISO();
+              }
+              return { turnId, counts: queueCounts(s), stalled };
             });
             const failedTurnId = failed.found ? failed.value.turnId : undefined;
             if (failed.found) {
@@ -805,9 +839,21 @@ export class QueueProcessor {
             // отрисовалась бы как «остановлено».
             if (failed.found) await this._publishSessionSummary();
 
+            // Очередь осталась — явный сигнал UI: «Обработка остановлена» +
+            // «Продолжить» (тот же контракт, что у «Стопа» и осиротевшей
+            // очереди). Возобновление — `POST /queue/:id/resume` либо новая
+            // постановка сообщения (`addPendingMessage` снимает `queueStopped`).
+            if (failed.found && failed.value.stalled) {
+              this._queueStalledPublished = true;
+              this.eventBus.publish(this.sessionId, 'queue.stalled', {
+                pending_count: failed.value.counts.pendingCount,
+              });
+            }
+
             this._resumeMessage = undefined;
             delete this._retryDelays[streamId];
-            continue;
+            // Автозапуска нет: выходим из цикла, а не берём следующий элемент.
+            break;
           } else {
             // Recoverable — повторить через backoff. Перед паузой публикуем
             // stream.retry, чтобы UI показал «Повторная попытка N/MAX через X сек»
@@ -877,6 +923,10 @@ export class QueueProcessor {
         // Мутация прочистила сессию — после терминального `stream.error`
         // публикуем сводку (порядок важен, см. ветку терминальной ошибки).
         let sessionCleared = false;
+        // Очередь осталась после снятия упавшего сообщения — она встаёт
+        // (решение владельца: автозапуска после терминальной ошибки нет).
+        let stalled = false;
+        let stalledCount = 0;
         try {
           const failed = await this.sessionManager.mutateMeta(this.sessionId, (s) => {
             const turnId = s.currentStream?.turnId;
@@ -887,12 +937,21 @@ export class QueueProcessor {
             s.currentStream = undefined;
             // Полная очистка — состояние ретрая тоже.
             s.retry = undefined;
-            return { turnId, counts: queueCounts(s) };
+            // Маркер осознанной остановки — в той же мутации, что снимает
+            // упавшее сообщение (иначе рестарт процесса автозапустил бы очередь).
+            const queueLeft = s.pendingMessages.length > 0;
+            if (queueLeft) {
+              s.status.queueStopped = true;
+              s.status.queueStoppedAt = nowISO();
+            }
+            return { turnId, counts: queueCounts(s), stalled: queueLeft };
           });
           failedTurnId = failed.found ? failed.value.turnId : undefined;
           if (failed.found) {
             // ADR-118 §4: сообщение извлечено из очереди — состояние очереди.
             publishQueueState(this.eventBus, this.sessionId, failed.value.counts);
+            stalled = failed.value.stalled;
+            stalledCount = failed.value.counts.pendingCount;
           }
           sessionCleared = failed.found;
           // `last_error` — точечно (косметика: нет сообщения — пропускаем).
@@ -919,6 +978,14 @@ export class QueueProcessor {
         // без неё `activity` остался бы `busy`, и точка висела бы до
         // перечитывания списка.
         if (sessionCleared) await this._publishSessionSummary();
+        // Очередь осталась — она встаёт: сигнал UI «Обработка остановлена» +
+        // «Продолжить» (тот же контракт, что у «Стопа» и терминальной ошибки).
+        if (stalled) {
+          this._queueStalledPublished = true;
+          this.eventBus.publish(this.sessionId, 'queue.stalled', {
+            pending_count: stalledCount,
+          });
+        }
         this._resumeMessage = undefined;
         delete this._retryDelays[streamId];
         break;
@@ -951,19 +1018,25 @@ export class QueueProcessor {
         // Очередь осиротела (процессор завершился, работа осталась) — это
         // осознанная остановка: после рестарта не автозапускаем. Маркер —
         // метаданные: правка атомарная, история не перезаписывается.
-        try {
-          await this.sessionManager.mutateMeta(this.sessionId, (meta) => {
-            if (meta.pendingMessages.length === 0) return false;
-            meta.status.queueStopped = true;
-            meta.status.queueStoppedAt = nowISO();
-            return true;
-          }, { shouldWrite: (changed) => changed });
-        } catch {
-          // состояние не записалось — баннер всё равно опубликуем
+        //
+        // Терминальная ошибка хода уже сделала то же самое (и опубликовала
+        // `queue.stalled`) — второй раз не сигналим, но `question.asked` про
+        // следующий элемент очереди остаётся нужным.
+        if (!this._queueStalledPublished) {
+          try {
+            await this.sessionManager.mutateMeta(this.sessionId, (meta) => {
+              if (meta.pendingMessages.length === 0) return false;
+              meta.status.queueStopped = true;
+              meta.status.queueStoppedAt = nowISO();
+              return true;
+            }, { shouldWrite: (changed) => changed });
+          } catch {
+            // состояние не записалось — баннер всё равно опубликуем
+          }
+          this.eventBus.publish(this.sessionId, 'queue.stalled', {
+            pending_count: session.pendingMessages.length,
+          });
         }
-        this.eventBus.publish(this.sessionId, 'queue.stalled', {
-          pending_count: session.pendingMessages.length,
-        });
 
         const nextMsg = session.pendingMessages[0];
         if (nextMsg) {

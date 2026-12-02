@@ -419,7 +419,8 @@ stateDiagram-v2
   `turn.finished` `cancelled`; в истории — сообщение шага с `status: 'cancelled'` и частичным
   текстом (сохраняется всегда, даже пустым).
 - **Ошибка.** Recoverable — `Session.retry` + `stream.retry`, ход не завершается; терминальная —
-  `stream.error` (`can_retry: false`), извлечение из очереди, `turn.finished` `error`.
+  `stream.error` (`can_retry: false`), извлечение из очереди, `turn.finished` `error`, **очередь
+  встаёт** (`status.queueStopped` + `queue.stalled`) — автозапуска нет (см. §6.5).
 - **Шаг-лимит** (`AgentDefinition.maxSteps`): последний шаг идёт как обычный, но с
   `tool_choice: 'none'` и синтетической инструкцией «только текст»; запись шага затем
   **дополняется** финализацией (`keepContent: true`), `metadata.step_limit_reached = true`,
@@ -657,8 +658,13 @@ foreground-инструмент исполняется до 10 минут (`TIME
    (событие `stream.retry` после reload уже не придёт).
 8. Признаки активного хода: `current_stream`, `status.blocked`, `activity.type: 'busy'|'retry'`;
    `idle`/отсутствие `activity` активным ходом не считается.
-9. Очередь: `pending_messages` → строки очереди; если есть активный стрим, **первый** элемент
-   (он же `starting`) не показывается — он уже в ленте.
+9. Очередь: `pending_messages` → строки очереди. Элемент «в работе» определяется **полем**
+   `queue_status` (`starting` — взят в работу текущим ходом, `queued` — ждёт) и в панели не
+   показывается: он уже в ленте. Позиция в массиве для этого **не годится**: восстановленное
+   после рестарта in-flight сообщение обрабатывается первым, хотя его **нет** в `pending_messages`
+   (`QueueProcessor._resumeMessage`), а перестановка очереди (`reorderPendingMessages`) ставит его
+   куда угодно. Позиционный срез терял реальную строку — при единственном сообщении панель
+   исчезала целиком.
 10. **Дочерняя сессия** (`session_origin: 'subagent'`): сохранённый `currentStream` ребёнка несёт
    `turnId = <childSessionId>` (так его пишет `run-cycle`, а при detach — `detachable.ts`), и
    `activity` ребёнка = `busy`; `contentStarted` считается по истории, как у основной. Восстановление
@@ -726,6 +732,13 @@ assistant-сообщение хода**, `seedInFlightToolParts` сеет live-�
   `POST /queue/:sessionId/resume` (или новой отправкой сообщения). Вклинивания, возвращённые из
   `steerInbox` (ход отменён до границы шага), становятся обычными строками очереди и ждут
   пользователя.
+- **Терминальная ошибка хода очередь не запускает.** `stream.error` (`can_retry: false`) снимает
+  упавшее сообщение из очереди (оно уже в истории с `last_error`), ставит `status.queueStopped` и
+  публикует `queue.stalled` — семантика та же, что у «Стопа»: очередь сохраняется целиком,
+  автозапуска нет, продолжает человек (`POST /queue/:sessionId/resume` либо новое сообщение —
+  `addPendingMessage` снимает `queueStopped`). Иначе следующее сообщение материализовалось бы в
+  историю и всплыло в ленте без решения человека, а при лежащем провайдере каждое сообщение
+  сжигало бы полный цикл ретраев. Recoverable-ошибка (`stream.retry`) очередь **не** останавливает.
 
 ### 6.6 Точечная догрузка `message.delivered`
 

@@ -1967,3 +1967,87 @@ describe('enqueueUserMessage — смена пары модель/провайд
     expect(stored.contextWindow).toBe(100_000);
   });
 });
+
+/**
+ * Решение владельца (2026-12-01): после терминальной ошибки хода очередь
+ * **встаёт** — как «Стоп». Автозапуска нет: иначе следующее сообщение
+ * материализуется в историю и всплывает в ленте без решения человека.
+ */
+describe('QueueProcessor — терминальная ошибка: очередь встаёт', () => {
+  let sessionManager: SessionManager;
+  let eventBus: EventBus;
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-qstall-'));
+    sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+    eventBus = new EventBus();
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('второй элемент не стартует: queueStopped + ровно один queue.stalled', async () => {
+    const session = await sessionManager.createSession({ title: 'stall' });
+    const first = makeMessage();
+    const second = makeMessage();
+    second.content = 'второе';
+    second.parts = [makeTextPart('второе')];
+    await sessionManager.addPendingMessage(session.id, first);
+    await sessionManager.addPendingMessage(session.id, second);
+    const events = collectEvents(eventBus, session.id);
+
+    const processed: string[] = [];
+    const processor = new QueueProcessor(session.id, sessionManager, eventBus, async (_s, message) => {
+      processed.push(message.content);
+      return { error: 'fetch failed', errorType: 'network_error', canRetry: false };
+    });
+    await processor.start();
+
+    // Автозапуска нет: обработан только первый элемент.
+    expect(processed).toEqual(['Привет']);
+    const stored = (await sessionManager.getSession(session.id))!;
+    expect(stored.pendingMessages.map((m) => m.content)).toEqual(['второе']);
+    expect(stored.status.queueStopped).toBe(true);
+    expect(stored.status.queueStoppedAt).toBeTruthy();
+    expect(stored.currentStream).toBeUndefined();
+    expect(events.some((e) => e.type === 'stream.error')).toBe(true);
+    // Сигнал UI — ровно один (иначе панель мигает дважды).
+    expect(events.filter((e) => e.type === 'queue.stalled')).toHaveLength(1);
+  });
+
+  it('очередь пуста — маркер остановки не ставится', async () => {
+    const session = await sessionManager.createSession({ title: 'stall-empty' });
+    await sessionManager.addPendingMessage(session.id, makeMessage());
+    const processor = new QueueProcessor(session.id, sessionManager, eventBus, async () => ({
+      error: 'fetch failed',
+      errorType: 'network_error',
+      canRetry: false,
+    }));
+    await processor.start();
+
+    const stored = (await sessionManager.getSession(session.id))!;
+    expect(stored.pendingMessages).toHaveLength(0);
+    expect(stored.status.queueStopped).toBeUndefined();
+  });
+
+  it('recoverable-ошибка очередь не останавливает', async () => {
+    const session = await sessionManager.createSession({ title: 'retry' });
+    await sessionManager.addPendingMessage(session.id, makeMessage());
+    const events = collectEvents(eventBus, session.id);
+    let calls = 0;
+    const processor = new QueueProcessor(session.id, sessionManager, eventBus, async () => {
+      calls += 1;
+      return calls === 1 ? { error: 'timeout', errorType: 'timeout', canRetry: true } : {};
+    });
+    const running = processor.start();
+    await waitForEvent(events, 'stream.retry');
+    processor.retryNow();
+    await running;
+
+    const stored = (await sessionManager.getSession(session.id))!;
+    expect(stored.status.queueStopped).toBeUndefined();
+    expect(events.some((e) => e.type === 'queue.stalled')).toBe(false);
+  });
+});

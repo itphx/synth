@@ -89,6 +89,27 @@ export type MessageAcceptedPayload = {
 export type QueueItemState = { id: string; status: 'queued' | 'starting' };
 
 /**
+ * ADR-118 §4: состояние элемента очереди в DTO сессии — аддитивное поле
+ * `pending_messages[].queue_status`.
+ *
+ * `starting` — сообщение **взято в работу** (его `metadata.stream_id` совпадает
+ * с `current_stream.stream_id`), `queued` — ждёт следующего хода.
+ *
+ * Зачем в DTO: клиент показывает строки панели очереди **по этому полю**, а не
+ * по позиции в массиве. Позиционная эвристика («первый элемент — сообщение
+ * текущего хода») неверна: восстановленное после рестарта in-flight сообщение
+ * обрабатывается первым, хотя его нет в `pendingMessages`
+ * (`QueueProcessor._resumeMessage`), а перестановка очереди
+ * (`reorderPendingMessages`) ставит его куда угодно. При эвристике UI отбрасывал
+ * **реальную** строку очереди.
+ *
+ * Поле есть только у очереди (`pending_messages`), у истории (`messages`) его
+ * нет. Клиент без поля работает как прежде — показывает все элементы очереди
+ * (строка не теряется).
+ */
+export type PendingQueueStatus = 'starting' | 'queued';
+
+/**
  * ADR-118 §4: payload события `queue.state` (канал сессии).
  * Несёт **только счётчики** — ни текста, ни автора (устранение утечки
  * `message.queued`).

@@ -12,6 +12,7 @@ export function resetChatStore(): void {
     streamFinishTickBySession: {},
     queueBySession: {},
     pendingBySession: {},
+    startingBySession: {},
     retryBySession: {},
     subagentRetryBySession: {},
     subagentResumingBySession: {},

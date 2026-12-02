@@ -175,6 +175,21 @@ describe('ChatTab — DnD-переупорядочивание очереди', 
     expect(pending.map((m) => m.id)).toEqual(['b', 'c', 'a'])
   })
 
+  it('элемент «в работе» уходит первым: сервер сверяет полный pendingMessages', async () => {
+    vi.mocked(synthApi.reorderQueue).mockResolvedValue(undefined as never)
+    const container = await mountWithQueue()
+    // Ход идёт: in-flight элемент есть в очереди, но в панели не показан
+    // (`queue_status: 'starting'`). Без него сервер всегда отвечал бы 409.
+    useChatStore.setState({ startingBySession: { [SESSION]: 'start-1' } })
+
+    await drag(row(container, 0), 'dragstart')
+    await drag(row(container, 2), 'dragover')
+    await drag(row(container, 2), 'drop')
+    await flush()
+
+    expect(synthApi.reorderQueue).toHaveBeenCalledWith(SESSION, ['start-1', 'b', 'c', 'a'])
+  })
+
   it('409 QUEUE_CHANGED → тост «очередь изменилась» и перечитывание очереди', async () => {
     vi.mocked(synthApi.reorderQueue).mockRejectedValue(
       Object.assign(new Error('queue changed'), { status: 409, code: 'QUEUE_CHANGED' }),

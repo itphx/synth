@@ -7,6 +7,7 @@ import {
   type TransportDisconnectReason,
 } from '@/lib/api/transport'
 import { useChatStore, withServerTime } from './chatStore'
+import { splitQueueRows } from '@/lib/queueRows'
 import { useSessionsStore, mergeSession } from './sessionsStore'
 import { useUserSettingsStore } from './userSettingsStore'
 import { useProjectsStore } from './projectsStore'
@@ -1359,10 +1360,12 @@ function appendDeltaBlock<T extends { text: string; iteration: number }>(
 /**
  * Сверка очереди с сервером после неподтверждённой отправки (`confirmed:false`).
  * Сообщение не теряется: строка очереди остаётся, а состав/счётчик уточняются
- * по `GET /sessions/:id` (та же семантика, что у первичной загрузки: при живом
- * ходе первый pending-элемент — сообщение текущего хода, в списке его нет;
- * хода нет — показывается вся очередь, в т.ч. вклинивание, вернувшееся в неё
- * после «Стопа»).
+ * по `GET /sessions/:id`.
+ *
+ * Состав панели — по `queue_status` с сервера (ADR-118 §4), а не по позиции:
+ * in-flight сообщения может не быть в `pending_messages` (восстановлено после
+ * рестарта) или оно может стоять не первым (перестановка очереди). Позиционный
+ * срез терял реальную строку — при единственном сообщении панель исчезала.
  *
  * Возвращает промис: терминал хода ждёт его, чтобы снять из ленты вклинивания
  * уже **после** обновления состава очереди (см. `finishTurnAndRefreshQueue`).
@@ -1378,15 +1381,14 @@ function reconcileQueueFromApi(sid: string): Promise<void> {
         chat.clearQueueState(sid)
         return
       }
-      const active = data.current_stream != null || isTurnActive(sid)
-      const display = active ? pending.slice(1) : pending
+      const { rows, starting } = splitQueueRows(pending)
       // Статусы строк (`queue.state.items`) переживают сверку: `queue.state`
       // мог прийти раньше ответа API.
       const statusById = new Map<string, QueueItemStatus>()
       for (const row of chat.pendingBySession[sid] || []) {
         if (row.id && row.status) statusById.set(row.id, row.status)
       }
-      chat.setPendingMessages(sid, display.map((pm) => {
+      chat.setQueueRows(sid, rows.map((pm) => {
         const id = typeof pm.id === 'string' ? pm.id : ''
         const status = id ? statusById.get(id) : undefined
         return {
@@ -1395,8 +1397,8 @@ function reconcileQueueFromApi(sid: string): Promise<void> {
           agentRole: (pm.agent_role as string | undefined) ?? null,
           ...(status ? { status } : {}),
         }
-      }))
-      if (display.length > 0) chat.updateQueueCount(sid, display.length)
+      }), typeof starting?.id === 'string' ? starting.id : null)
+      if (rows.length > 0) chat.updateQueueCount(sid, rows.length)
       else chat.clearQueueState(sid)
     })
     .catch(() => {})

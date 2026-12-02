@@ -4,6 +4,9 @@ import { DEFAULT_CONTEXT_WINDOW, deriveProjectVisibility } from '@itphx/synth-sh
 import { isModeApplicable } from '../engine/agents/mode.js';
 import { getLiveStreamSnapshot } from '../engine/live-stream-snapshot.js';
 import { evaluateRecovery, type RecoveryBudgetConfig } from '../sessions/recovery.js';
+// ADR-118 §4: состояние элемента очереди (`pending_messages[].queue_status`) —
+// общий хелпер с `queueCounts`; модуль не зависит от `server/` (цикла нет).
+import { pendingQueueStatuses, queueItemId } from '../queue/queue-status.js';
 import {
   computeContextUsage,
   type ContextUsage,
@@ -256,6 +259,15 @@ export function serializeSession(session: Session, opts?: SerializeSessionOption
   const agentId = session.settings.agentRole;
   const agent = agentId && opts?.agentRegistry ? opts.agentRegistry.get(agentId) : undefined;
   const messageOpts: SerializeMessageOptions = { redactSecrets: opts?.redactSecrets === true };
+  /**
+   * ADR-118 §4: состояния элементов очереди (`starting`/`queued`) — общий хелпер
+   * с `queueCounts` (`queue/queue-status.ts`). Клиент показывает строки панели
+   * очереди по этому полю, а не по позиции в массиве: in-flight сообщение может
+   * отсутствовать в `pendingMessages` (восстановлено после рестарта) или стоять
+   * не первым (перестановка очереди) — позиционная эвристика теряла реальную
+   * строку.
+   */
+  const queueStatuses = pendingQueueStatuses(session);
   return {
     id: session.id,
     origin: 'local' as const,
@@ -302,7 +314,15 @@ export function serializeSession(session: Session, opts?: SerializeSessionOption
     ...(opts?.includeMessages === false
       ? {}
       : { messages: session.messages.map((m, i) => serializeMessage(m, i, messageOpts)) }),
-    pending_messages: session.pendingMessages.map((m, i) => serializeMessage(m, i, messageOpts)),
+    /**
+     * Очередь сессии. `queue_status` — аддитивное поле **только у очереди**
+     * (у истории его нет): `starting` — сообщение взято в работу, `queued` —
+     * ждёт следующего хода. Клиент без поля показывает все элементы очереди.
+     */
+    pending_messages: session.pendingMessages.map((m, i) => ({
+      ...serializeMessage(m, i, messageOpts),
+      queue_status: queueStatuses.get(queueItemId(m)) ?? 'queued',
+    })),
     pending_count: session.pendingMessages.length,
     current_stream: session.currentStream
       ? {

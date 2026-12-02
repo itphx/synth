@@ -37,6 +37,7 @@ import { useNotificationStore } from '@/stores/notificationStore'
 import { turnKey } from '@/lib/sessionBadgeState'
 import { normalizeStopReason, stopReasonInfo, type StopReason } from '@/lib/stopReason'
 import { toQueuedMessage } from './queueMessages'
+import { splitQueueRows } from '@/lib/queueRows'
 import { restoreAttachmentsFromMessage } from '@/lib/attachments/restore'
 
 interface ChatTabProps {
@@ -142,7 +143,7 @@ export function ChatTab({ tab }: ChatTabProps) {
   const updateMessageById = useChatStore(s => s.updateMessageById)
   const resetQueueStalled = useChatStore(s => s.resetQueueStalled)
   const updateQueueCount = useChatStore(s => s.updateQueueCount)
-  const setPendingMessages = useChatStore(s => s.setPendingMessages)
+  const setQueueRows = useChatStore(s => s.setQueueRows)
   const setStickyNotes = useChatStore(s => s.setStickyNotes)
   const setSummarizationPending = useChatStore(s => s.setSummarizationPending)
   const openDebugModal = useChatStore(s => s.openDebugModal)
@@ -414,10 +415,13 @@ export function ChatTab({ tab }: ChatTabProps) {
           const pendingMsgs = sessData.pending_messages as MessageData[] | undefined
           const hasActiveStream = sessData.current_stream != null || isStreaming
           if (pendingMsgs && pendingMsgs.length > 0) {
-            const displayMsgs = hasActiveStream ? pendingMsgs.slice(1) : pendingMsgs
-            if (displayMsgs.length > 0) {
-              setPendingMessages(sessionId, displayMsgs.map(toQueuedMessage))
-              updateQueueCount(sessionId, displayMsgs.length)
+            // ADR-118 §4: строки панели — по `queue_status` с сервера, а не по
+            // позиции в массиве (in-flight может отсутствовать в очереди или
+            // стоять не первым — позиционный срез терял реальную строку).
+            const { rows, starting } = splitQueueRows(pendingMsgs)
+            if (rows.length > 0) {
+              setQueueRows(sessionId, rows.map(toQueuedMessage), starting?.id ?? null)
+              updateQueueCount(sessionId, rows.length)
             }
           }
           if (session.sticky_notes) {

@@ -126,6 +126,54 @@ describe('serializeSession — includeMessages/includePromptStates (список
   });
 });
 
+describe('serializeSession — pending_messages[].queue_status (ADR-118 §4)', () => {
+  it('элемент «в работе» помечен starting, остальные — queued', () => {
+    const out = serializeSession(session({
+      pendingMessages: [
+        message({ role: MessageRole.USER, content: 'в работе', metadata: { stream_id: 'stream-1' } }),
+        message({ role: MessageRole.USER, content: 'ждёт', metadata: { stream_id: 'stream-2' } }),
+      ],
+      currentStream: {
+        streamId: 'stream-1',
+        message: 'в работе',
+        startedAt: nowISO(),
+        cancelled: false,
+        turnId: 'turn-1',
+      },
+    })) as Record<string, unknown>;
+    const pending = out.pending_messages as Array<Record<string, unknown>>;
+    expect(pending.map((m) => m.queue_status)).toEqual(['starting', 'queued']);
+  });
+
+  it('in-flight нет в очереди (восстановлено после рестарта) — все элементы queued', () => {
+    const out = serializeSession(session({
+      pendingMessages: [
+        message({ role: MessageRole.USER, content: 'ждёт', metadata: { stream_id: 'stream-2' } }),
+      ],
+      currentStream: {
+        streamId: 'stream-9',
+        message: 'восстановленный ход',
+        startedAt: nowISO(),
+        cancelled: false,
+        turnId: 'turn-1',
+      },
+    })) as Record<string, unknown>;
+    const pending = out.pending_messages as Array<Record<string, unknown>>;
+    // Позиционная эвристика клиента отбрасывала этот элемент как «сообщение хода».
+    expect(pending.map((m) => m.queue_status)).toEqual(['queued']);
+  });
+
+  it('у истории поля нет — только у очереди', () => {
+    const out = serializeSession(session({
+      messages: [message({ content: 'history' })],
+      pendingMessages: [message({ role: MessageRole.USER, content: 'queued' })],
+    })) as Record<string, unknown>;
+    const history = out.messages as Array<Record<string, unknown>>;
+    expect('queue_status' in history[0]!).toBe(false);
+    expect((out.pending_messages as Array<Record<string, unknown>>)[0]!.queue_status).toBe('queued');
+  });
+});
+
 describe('serializeSession — activity (idle | busy | retry)', () => {
   it('сессия без хода → idle', () => {
     const out = serializeSession(session()) as Record<string, unknown>;
