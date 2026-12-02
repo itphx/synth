@@ -217,6 +217,33 @@ describe('handleLlmFailure', () => {
   });
 
   /**
+   * ADR-150 × ADR-155: **последняя** попытка (`attempt === LLM_MAX_ATTEMPTS`) —
+   * уже терминальна. Регресс `mx6acwg8-5p4-y0qbntx7`: при сравнении `>` третья
+   * попытка считалась не-терминальной → `execution_stopped` не писался, а
+   * процессор ход всё равно закрывал — «тихая остановка» без следа в истории.
+   */
+  it('recoverable-ошибка на последней попытке (attempt === LLM_MAX_ATTEMPTS) терминальна и пишет запись', async () => {
+    const sessionId = await sessionWithUserMessage('stream1');
+
+    const result = await handleLlmFailure(
+      sessionId, 'stream1', new RateLimitError('Request rate limit exceeded'), LLM_MAX_ATTEMPTS,
+      context({ model: 'm', providerName: 'p' }),
+      deps(),
+    );
+
+    expect(result.canRetry).toBe(true);
+    expect(recordUsage).toHaveBeenCalledTimes(1);
+    const messages = (await sessionManager.getSession(sessionId))!.messages;
+    expect(messages.filter((m) => m.role === MessageRole.ASSISTANT)).toHaveLength(0);
+    const stopRecord = messages.find((m) => m.metadata?.type === STOP_MESSAGE_TYPE)!;
+    expect(stopRecord.metadata?.reason).toBe('provider_error');
+    expect(stopRecord.metadata?.error_type).toBe('rate_limit');
+    expect(stopRecord.metadata?.attempts).toBe(LLM_MAX_ATTEMPTS);
+    // Причина восстановимая — человеку «Продолжить» доступно.
+    expect(stopRecord.metadata?.retryable).toBe(true);
+  });
+
+  /**
    * Ход, принятый вопреки превышению контекстного окна (`allowOverContext`):
    * авторетраи для него отключены (`QueueProcessor`), и durable-запись причины
    * несёт `retry_suppressed` — по нему UI не предлагает «Повторить».

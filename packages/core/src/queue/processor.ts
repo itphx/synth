@@ -13,6 +13,8 @@ import { sessionAxes } from '../analytics/recorder.js';
 // сериализация, что у списка сообщений, но без `ord` (записи в истории ещё
 // нет) и без реальных значений секретов (ADR-036).
 import { serializeEnqueuedMessage, serializeSession, SUMMARY_SERIALIZE_OPTS } from '../server/serialize.js';
+import { appendStopRecord, hasStopRecord } from '../engine/stop-record.js';
+import { warning } from '../logger.js';
 // ADR-118 §4: состояние элемента очереди — общий хелпер (тот же, что в DTO
 // сессии): правило «какой элемент в работе» не дублируется.
 import { pendingQueueStatuses, queueItemId } from './queue-status.js';
@@ -825,6 +827,43 @@ export class QueueProcessor {
               await this.sessionManager.mutateMessage(this.sessionId, errorMessageId, (target) => {
                 target.metadata = { ...(target.metadata ?? {}), last_error: result.error };
               });
+            }
+
+            // ADR-150/ADR-155: **страховка** durable-следа терминальной остановки.
+            //
+            // Штатно запись пишет оркестратор (`errors.ts`, `isTerminal`), но
+            // счётчики попыток у двух слоёв разные (процессор считает попытки
+            // хода, оркестратор — полученный `attempt`): рассинхрон оставлял ход
+            // без следа — ни `execution_stopped` в истории, ни assistant-ошибки
+            // (её терминальная ошибка основной сессии по решению владельца не
+            // создаёт) → после перезагрузки «обработка была, ничего нет»
+            // (репорт: `mx6acwg8-5p4-y0qbntx7`). Дедуп по `streamId` делает
+            // запись идемпотентной: есть запись от оркестратора — второй не будет.
+            try {
+              const already = await hasStopRecord(this.sessionManager, this.sessionId, streamId);
+              if (!already) {
+                await appendStopRecord({
+                  sessionManager: this.sessionManager,
+                  eventBus: this.eventBus,
+                  sessionId: this.sessionId,
+                  input: {
+                    reason: 'provider_error',
+                    errorType: result.errorType || 'unknown',
+                    retryable: false,
+                    attempts: retryCount,
+                    maxRetries: LLM_MAX_ATTEMPTS,
+                    error: result.error,
+                    ...(failedTurnId ? { turnId: failedTurnId } : {}),
+                    streamId,
+                  },
+                  dedupeKey: streamId,
+                });
+              }
+            } catch (err) {
+              warning(
+                'QUEUE',
+                `Не удалось записать причину остановки: ${err instanceof Error ? err.message : String(err)}`,
+              );
             }
 
             this.eventBus.publish(this.sessionId, 'stream.error', {

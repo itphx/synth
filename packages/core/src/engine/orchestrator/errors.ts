@@ -216,7 +216,16 @@ export async function handleLlmFailure(
   // Расход неудавшегося вызова пишем один раз — когда повтора уже не будет
   // (unrecoverable / последняя попытка / прямой вызов без QueueProcessor).
   // Иначе на каждый recoverable-ретрай счётчики/аналитика получали бы дубль.
-  const isTerminal = !effectiveCanRetry || attempt === undefined || attempt > LLM_MAX_ATTEMPTS;
+  //
+  // `attempt` — **всего** попыток хода (её передаёт `QueueProcessor`, счётчик
+  // инкрементирован до вызова), поэтому сравнение нестрогое: ровно как у
+  // процессора (`retryCount >= LLM_MAX_ATTEMPTS`) и у саб-агента
+  // (`attempt >= maxRetries`). При `>` третья (последняя) попытка считалась
+  // не-терминальной: durable-запись `execution_stopped` не писалась, а
+  // процессор ход всё равно закрывал — «тихая остановка» без следа в истории
+  // и без видимой ошибки после перезагрузки (репорт владельца: сессия
+  // `mx6acwg8-5p4-y0qbntx7`, rate-limit исчерпан на третьей попытке).
+  const isTerminal = !effectiveCanRetry || attempt === undefined || attempt >= LLM_MAX_ATTEMPTS;
 
   if (isTerminal && ctx && deps.recordUsage) {
     try {

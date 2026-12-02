@@ -33,6 +33,8 @@ import { FileStore } from '../storage/file-store.js';
 import { EventBus } from '../events/bus.js';
 import { sessionMessagesToLlm } from '../engine/orchestrator/prompt-info.js';
 import { recordLastTurn } from '../engine/orchestrator/last-turn.js';
+import { STOP_MESSAGE_TYPE } from '../engine/stop-reason.js';
+import { appendStopRecord } from '../engine/stop-record.js';
 import { suppressDisabledTurns } from '../engine/context/disabled-turns.js';
 import type { BusEvent, Message, Session } from '@itphx/synth-shared';
 import { MessageRole, generateId, makeTextPart, nowISO } from '@itphx/synth-shared';
@@ -252,6 +254,17 @@ describe('«Повторить»: resume терминально упавшего
     expect(fresh.status.blocked).toBeUndefined();
     // Durable-исход — ошибка (плашку «Повторить» показывать можно).
     expect(fresh.status.lastTurn).toMatchObject({ outcome: 'error', reason: 'provider_error' });
+    // ADR-150 × ADR-155: терминальная остановка оставляет durable-след в истории
+    // (страховка процессора — иначе «тихая остановка»: после перезагрузки нет
+    // ни ошибки, ни следа в ленте).
+    const stopRecords = fresh.messages.filter((m) => m.metadata?.type === STOP_MESSAGE_TYPE);
+    expect(stopRecords).toHaveLength(1);
+    expect(stopRecords[0]!.metadata).toMatchObject({
+      reason: 'provider_error',
+      error_type: 'provider_error',
+      stream_id: 'stream-1',
+      dedupe_key: 'stream-1',
+    });
     // Событие адресует повтор к упавшей реплике.
     const errorEvent = events.find((e) => e.type === 'stream.error')!;
     expect(errorEvent.data).toMatchObject({
@@ -269,6 +282,46 @@ describe('«Повторить»: resume терминально упавшего
     expect(final.pendingMessages).toHaveLength(0);
     expect(final.messages.filter((m) => m.role === MessageRole.USER && m.id === userMessage.id))
       .toHaveLength(1);
+  });
+
+  /**
+   * ADR-150 × ADR-155: запись остановки могла уже быть написана оркестратором
+   * (`errors.ts`) — страховка процессора не должна давать дубль (`dedupeKey`).
+   */
+  it('страховочная запись остановки идемпотентна: дубля нет, если запись уже есть', async () => {
+    const { sessionId, userMessage } = await createFailedTurn();
+    await appendStopRecord({
+      sessionManager,
+      eventBus,
+      sessionId,
+      input: { reason: 'provider_error', errorType: 'rate_limit', attempts: 3, streamId: 'stream-1' },
+      dedupeKey: 'stream-1',
+    });
+    const before = (await sessionManager.getSession(sessionId))!.messages
+      .filter((m) => m.metadata?.type === STOP_MESSAGE_TYPE);
+    expect(before).toHaveLength(1);
+
+    const retried = await sessionManager.takeRetryableFailedTurn(sessionId);
+    const processor = new QueueProcessor(
+      sessionId,
+      sessionManager,
+      eventBus,
+      async () => ({ error: 'provider exploded', errorType: 'rate_limit', canRetry: false }),
+      undefined,
+      undefined,
+      retried,
+    );
+    await processor.start();
+
+    const after = (await sessionManager.getSession(sessionId))!.messages
+      .filter((m) => m.metadata?.type === STOP_MESSAGE_TYPE);
+    expect(after).toHaveLength(1);
+    // Реплика та же, история не переписана.
+    expect(after[0]!.id).toBe(before[0]!.id);
+    expect(
+      (await sessionManager.getSession(sessionId))!.messages
+        .filter((m) => m.role === MessageRole.USER && m.id === userMessage.id),
+    ).toHaveLength(1);
   });
 
   it('регрессия прежней реализации: disabled-реплика гасит шаги, снятие флага их возвращает', async () => {
