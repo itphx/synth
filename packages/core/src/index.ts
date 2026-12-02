@@ -47,11 +47,32 @@ export type {
 export {
   planBootRecovery,
   isChildSession,
+  isReplayedByParent,
   resolveRecoveryBudget,
   resolveRecoveryBudgetFrom,
   DEFAULT_RECOVERY_BUDGET,
 } from './sessions/recovery-boot.js';
 export type { BootRecoveryPlan, BootRecoverySession } from './sessions/recovery-boot.js';
+// ADR-155 п. 6: применение плана boot-восстановления (дерево от корня) — один
+// шов на оба boot-контура (core `server/app/deps.ts`, backend `app/deps.ts`).
+export {
+  applyBootRecoveryPlan,
+  buildBootRecoveryInput,
+} from './sessions/recovery-boot-apply.js';
+export type {
+  BootRecoveryApplyDeps,
+  BootRecoveryApplyParams,
+  ReplayOpenTaskCallsResult,
+} from './sessions/recovery-boot-apply.js';
+// ADR-155 п. 3/4: шов доигрывания/закрытия открытых tool-вызовов.
+export { closeOpenToolCalls, findOpenToolCalls, resumeOpenTaskCalls } from './engine/orchestrator/turn-repair.js';
+export type {
+  CloseOpenToolCallsResult,
+  OpenToolCall,
+  ResumeOpenTaskCallsResult,
+  ToolCallResult,
+  ToolCallResolver,
+} from './engine/orchestrator/turn-repair.js';
 // ADR-092: «Стоп» хода сессии — единая семантика (`POST /:id/abort` и тул
 // `synth_session_stop`): HTTP-роут и точка сборки backend'а используют один шов.
 export { abortSessionTurn } from './sessions/turn-abort.js';

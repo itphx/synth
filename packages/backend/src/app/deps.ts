@@ -237,6 +237,9 @@ import {
   recordRecoveryAttempt,
   planBootRecovery,
   resolveRecoveryBudgetFrom,
+  // ADR-155 п. 6: применение плана — дерево от корня (общий шов с core).
+  applyBootRecoveryPlan,
+  buildBootRecoveryInput,
   // ADR-149: тот же бюджет — для сводок в событиях `session.updated`.
   setSummaryRecoveryBudget,
   // ADR-150: durable-запись причины остановки хода (след отказа по бюджету).
@@ -251,6 +254,7 @@ import {
   disableProjectBindings,
 } from '@itphx/synth-core';
 import type { ArchiveLookupDeps } from '@itphx/synth-core';
+import type { BootRecoveryPlan } from '@itphx/synth-core';
 import type {
   DecisionAgentCandidate,
   EventsRuntimeSettings,
@@ -979,7 +983,27 @@ export async function createBackendDeps(
     const bootRecovery = setTimeout(() => {
       void sessionManager.recoverInterruptedSessions()
         .then(async (recovered) => {
-          for (const r of recovered) {
+          // ADR-155 п. 6: решения принимаются **до** применения (иначе доигрывание
+          // вызова родителем сделало бы ребёнка из этого же набора «сиротой»
+          // уже после успешного resume). ADR-148: решения нужны только
+          // `parentId`/`sessionOrigin`/`parentCallId`/`status.recovery`.
+          let bootPlans: BootRecoveryPlan[] = [];
+          try {
+            bootPlans = planBootRecovery({
+              sessions: await Promise.all(recovered.map((r) => buildBootRecoveryInput({
+                sessionManager,
+                sessionId: r.sessionId,
+                warn: (message) => console.warn(message),
+              }))),
+              config: recoveryBudget,
+            });
+          } catch (err) {
+            console.warn(
+              `[sessions] план восстановления не собран: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+          for (let index = 0; index < recovered.length; index += 1) {
+            const r = recovered[index]!;
             eventBus.publish(r.sessionId, 'turn.finished', {
               turn_id: r.turnId,
               turnId: r.turnId,
@@ -987,56 +1011,30 @@ export async function createBackendDeps(
               status: 'stopped',
             });
             eventBus.publish(r.sessionId, 'session.updated', { session_id: r.sessionId });
-            // ADR-149: план восстановления — вид сессии (основная/дочерняя)
-            // и бюджет попыток/crash-loop. Одна сессия не должна ломать boot.
-            // ADR-148: плану нужны только `parentId`/`sessionOrigin`/
-            // `status.recovery` — метаданные без истории.
+            // Одна сессия не должна ломать boot.
             try {
-              const session = await sessionManager.getSessionMeta(r.sessionId);
-              const plan = planBootRecovery({
-                sessions: [
-                  {
-                    id: r.sessionId,
-                    ...(session?.parentId ? { parentId: session.parentId } : {}),
-                    ...(session?.sessionOrigin ? { sessionOrigin: session.sessionOrigin } : {}),
-                    ...(session?.status.recovery ? { recovery: session.status.recovery } : {}),
-                  },
-                ],
-                config: recoveryBudget,
-              })[0];
+              const plan = bootPlans[index];
               if (!plan) continue;
-              if (plan.action === 'deny') {
-                // Бюджет исчерпан: ход терминализируется, след — в истории.
-                await recordRecoveryDenied(
-                  r.sessionId,
-                  plan.reason,
-                  `recovery:${r.turnId ?? r.sessionId}`,
-                );
-                continue;
-              }
-              if (plan.action === 'resume-child') {
-                // Дочерняя сессия (саб-агент): её цикл ведёт родитель — процессор
-                // очереди не создаём (у ребёнка нет своей очереди), возобновляем
-                // через цикл саб-агента (ADR-149).
-                await recordRecoveryAttempt(sessionManager, r.sessionId);
-                try {
-                  await orchestrator.startSubagentResume(r.sessionId);
-                  await addRestartResumedNotice(r.sessionId, r.streamId);
-                } catch (err) {
-                  console.warn(
-                    `[sessions] возобновление дочерней сессии не выполнено: ${err instanceof Error ? err.message : String(err)}`,
-                  );
-                }
-                continue;
-              }
-              // Основная сессия — прежнее поведение автопродолжения.
-              if (!r.resumeMessage) continue;
-              await recordRecoveryAttempt(sessionManager, r.sessionId);
-              // Автопродолжение: info-блок в истории (в LLM-контекст не попадает —
-              // роль INFO исключена из промпта) и resume-сообщение процессору.
-              await addRestartResumedNotice(r.sessionId, r.streamId);
-              queueManager.createProcessor(r.sessionId, sessionManager, eventBus, processMessage, {
-                resumeMessage: r.resumeMessage,
+              await applyBootRecoveryPlan({
+                sessionId: r.sessionId,
+                plan,
+                ...(r.resumeMessage ? { resumeMessage: r.resumeMessage } : {}),
+                ...(r.streamId ? { streamId: r.streamId } : {}),
+                ...(r.turnId ? { turnId: r.turnId } : {}),
+                deps: {
+                  sessionManager,
+                  eventBus,
+                  // ADR-155 п. 4: дерево от корня — дети доигрываются вызовами.
+                  replayOpenTaskCalls: (sessionId) => orchestrator.replayOpenTaskCalls(sessionId),
+                  addRestartResumedNotice,
+                  resumeMain: (sessionId, resumeMessage) => {
+                    queueManager.createProcessor(sessionId, sessionManager, eventBus, processMessage, {
+                      resumeMessage,
+                    });
+                  },
+                  recordRecoveryDenied,
+                  warn: (message) => console.warn(message),
+                },
               });
             } catch (err) {
               console.warn(
@@ -1084,6 +1082,9 @@ export async function createBackendDeps(
                   await recordRecoveryDenied(s.id, plan.reason, `recovery:queue:${s.id}`);
                   continue;
                 }
+                // ADR-155 п. 6: самостоятельно продолжается только **корень**
+                // (паритет с core-контуром: ребёнка доигрывает родитель).
+                if (plan?.action !== 'resume-main') continue;
                 if (s.status.queueStopped) {
                   eventBus.publish(s.id, 'queue.stalled', {
                     pending_count: s.pendingMessages.length,

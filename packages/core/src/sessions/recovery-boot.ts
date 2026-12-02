@@ -1,16 +1,22 @@
 /**
- * ADR-149: планировщик автовосстановления прерванных ходов при старте
- * инстанса (boot).
+ * ADR-149/ADR-155 п. 6: планировщик автовосстановления прерванных ходов при
+ * старте инстанса (boot).
  *
- * Модуль — **чистый**: решение принимается по входным данным (список сессий +
+ * Модуль — **чистый**: решение принимается по входным данным (сессии +
  * бюджет), без доступа к хранилищу, шине и оркестратору. Boot-контур
- * (`server/app/deps.ts` в core и backend) применяет план:
+ * (`server/app/deps.ts` в core и `backend/app/deps.ts`) применяет план
+ * (`recovery-boot-apply.ts`):
  *
- * - `resume-main` — основная сессия: обычный процессор очереди с
- *   resume-сообщением (прежнее поведение автозапуска);
- * - `resume-child` — дочерняя сессия (саб-агент): цикл саб-агента
- *   (`orchestrator.startSubagentResume`), **не** процессор очереди — у ребёнка
- *   нет своей очереди, а его цикл ведёт родитель;
+ * - `resume-main` — основная (корневая) сессия: **сначала** доигрывание
+ *   открытых `task`-вызовов (`orchestrator.replayOpenTaskCalls`), затем —
+ *   обычный процессор очереди с resume-сообщением;
+ * - `replay-by-parent` — дочерняя сессия, чей вызов у родителя ещё **открыт**:
+ *   сама не запускается — её доиграет родитель (дерево от корня, ADR-155 п. 6);
+ * - `repair-only` — «сиротская» дочерняя сессия (вызов родителя уже закрыт или
+ *   `parentCallId` неизвестен): открытые вызовы закрываются tombstone'ами, в
+ *   историю пишется остановка (`restart`), но прогон **не** запускается —
+ *   результат родителю уже не нужен, а продолжение инициирует человек
+ *   (`task.resume_session_id`);
  * - `deny` — отказ по бюджету (попытки на ход / crash-loop / выключенное
  *   автовосстановление): ход терминализируется, след остаётся в истории
  *   (`engine/stop-record.ts`).
@@ -29,13 +35,17 @@ import { resolveRecoverySettings } from '../storage/runtime-settings.js';
 /**
  * План восстановления одной сессии при старте инстанса.
  *
- * - `resume-main` — возобновить обычным процессором очереди;
- * - `resume-child` — возобновить циклом саб-агента;
+ * - `resume-main` — возобновить: доиграть детей и продолжить обычным
+ *   процессором очереди;
+ * - `replay-by-parent` — дочерняя, её открытый вызов доиграет родитель;
+ * - `repair-only` — дочерняя-сирота: закрыть вызовы и записать остановку, но
+ *   не запускать;
  * - `deny` — не возобновлять (бюджет исчерпан), причина — в `reason`.
  */
 export type BootRecoveryPlan =
   | { action: 'resume-main'; sessionId: string }
-  | { action: 'resume-child'; sessionId: string }
+  | { action: 'replay-by-parent'; sessionId: string }
+  | { action: 'repair-only'; sessionId: string }
   | { action: 'deny'; sessionId: string; reason: RecoveryDenyReason };
 
 /** Сессия во входе планировщика (только поля, нужные для решения). */
@@ -46,6 +56,24 @@ export interface BootRecoverySession {
   parentId?: string;
   /** Происхождение сессии (`subagent` — дочерняя сессия саб-агента). */
   sessionOrigin?: string;
+  /**
+   * Durable-связка «вызов родителя ↔ ребёнок» (ADR-155 п. 5): id `task`-вызова,
+   * которым родитель создал эту сессию. Без неё после рестарта невозможно
+   * сопоставить открытый `tool_call_id` с ребёнком.
+   */
+  parentCallId?: string;
+  /**
+   * Открытые (оставшиеся без результата) tool-вызовы в хвосте истории
+   * **родителя** — факты о другой сессии, которые планировщик сам не прочитает
+   * (он чистый).
+   *
+   * Почему список id, а не готовый флаг `parentCallOpen`: решение «доиграет ли
+   * родитель этого ребёнка» — правило классификации, и оно должно проверяться
+   * там же, где остальные правила (юнит-тест без хранилища, единый порядок
+   * приоритетов). Готовый флаг перенёс бы правило в boot-контур, и две копии
+   * неминуемо разъехались бы.
+   */
+  parentOpenCalls?: string[];
   /** Durable-счётчик автовосстановления (`status.recovery`). */
   recovery?: SessionRecoveryState;
 }
@@ -66,14 +94,34 @@ export function isChildSession(session: {
 }
 
 /**
+ * Доиграет ли открытый вызов ребёнка родитель (ADR-155 п. 6).
+ *
+ * Признак один: `parentCallId` ребёнка входит в **открытые** вызовы родителя.
+ * Вызова нет (legacy-сессия до durable-связки), он уже закрыт результатом или
+ * родитель нечитаем — родителю результат не нужен: ребёнок — «сирота».
+ */
+export function isReplayedByParent(session: {
+  parentCallId?: string;
+  parentOpenCalls?: string[];
+}): boolean {
+  const callId = session.parentCallId?.trim();
+  if (!callId) return false;
+  return (session.parentOpenCalls ?? []).includes(callId);
+}
+
+/**
  * План восстановления для списка сессий.
  *
- * Правила:
- * 1. дочерняя сессия (`parentId`/`sessionOrigin === 'subagent'`) → план
- *    `resume-child`, иначе → `resume-main`;
- * 2. бюджет проверяется **одинаково** для обоих видов (`evaluateRecovery`):
- *    при отказе план `deny` с причиной (`disabled`/`attempts`/`crash_loop`);
- * 3. порядок планов совпадает с порядком сессий во входе.
+ * Правила (приоритет сверху вниз):
+ * 1. бюджет проверяется **одинаково** для всех видов (`evaluateRecovery`): при
+ *    отказе план `deny` с причиной (`disabled`/`attempts`/`crash_loop`) — до
+ *    любой классификации; иначе исчерпанный бюджет одного ребёнка не мешал бы
+ *    поднимать остальных;
+ * 2. корень (`parentId`/`sessionOrigin !== 'subagent'`) → `resume-main`;
+ * 3. ребёнок, чей `parentCallId` открыт у родителя → `replay-by-parent` (сам не
+ *    запускается: его доиграет родитель);
+ * 4. остальные дети (вызов закрыт / связка неизвестна) → `repair-only`;
+ * 5. порядок планов совпадает с порядком сессий во входе.
  *
  * `now` — текущее время (окно crash-loop считается по нему); не задано —
  * системное время.
@@ -89,10 +137,13 @@ export function planBootRecovery(input: {
     if (!decision.allowed) {
       return { action: 'deny', sessionId: session.id, reason: decision.reason };
     }
-    if (isChildSession(session)) {
-      return { action: 'resume-child', sessionId: session.id };
+    if (!isChildSession(session)) {
+      return { action: 'resume-main', sessionId: session.id };
     }
-    return { action: 'resume-main', sessionId: session.id };
+    if (isReplayedByParent(session)) {
+      return { action: 'replay-by-parent', sessionId: session.id };
+    }
+    return { action: 'repair-only', sessionId: session.id };
   });
 }
 

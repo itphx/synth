@@ -72,6 +72,8 @@ function createMockOrchestrator() {
       parent_session_id: 'parent-1',
       stream_id: 'stream-1',
     }),
+    // ADR-155 п. 4/6: доигрывание открытых `task`-вызовов при ручном повторе.
+    replayOpenTaskCalls: vi.fn().mockResolvedValue({ resumed: 0, failed: 0, tombstoned: 0 }),
   };
 }
 
@@ -500,8 +502,7 @@ describe('POST /api/v2/sessions/:id/recovery/retry (ADR-149)', () => {
   });
 
   it('неповторяемая причина (лимит шагов) → 200 nothing_to_resume', async () => {
-    const { app, sessionManager, queueManager } = createTestApp(tmpDir);
-    const session = await sessionManager.createSession({ title: 'S', userId: 'local' });
+    const { app, sessionManager, queueManager } = createTestApp(tmpDir);    const session = await sessionManager.createSession({ title: 'S', userId: 'local' });
     await sessionManager.addMessage(session.id, {
       id: 'steps-1',
       role: MessageRole.USER,
@@ -525,5 +526,50 @@ describe('POST /api/v2/sessions/:id/recovery/retry (ADR-149)', () => {
     const body = (await res.json()) as { status: string };
     expect(body.status).toBe('nothing_to_resume');
     expect(queueManager.createProcessor).not.toHaveBeenCalled();
+  });
+
+  it('основная сессия: перед продолжением доигрываются открытые task-вызовы (ADR-155)', async () => {
+    const { app, sessionManager, orchestrator } = createTestApp(tmpDir);
+    const session = await sessionManager.createSession({ title: 'S', userId: 'local' });
+    orchestrator.replayOpenTaskCalls.mockResolvedValueOnce({ resumed: 1, failed: 0, tombstoned: 0 });
+
+    const res = await app.request(`/api/v2/sessions/${session.id}/recovery/retry`, { method: 'POST' });
+
+    expect(res.status).toBe(200);
+    expect(orchestrator.replayOpenTaskCalls).toHaveBeenCalledWith(session.id);
+  });
+
+  it('основная сессия: сбой доигрывания не ломает повтор (202 всё равно)', async () => {
+    const { app, sessionManager, queueManager, orchestrator } = createTestApp(tmpDir);
+    const session = await sessionManager.createSession({ title: 'S', userId: 'local' });
+    await sessionManager.addPendingMessage(session.id, {
+      id: generateId(),
+      role: MessageRole.USER,
+      seq: 1,
+      origin: 'local',
+      parts: [makeTextPart('в очереди')],
+      content: 'в очереди',
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+    }, 5);
+    orchestrator.replayOpenTaskCalls.mockRejectedValueOnce(new Error('resume упал'));
+
+    const res = await app.request(`/api/v2/sessions/${session.id}/recovery/retry`, { method: 'POST' });
+
+    expect(res.status).toBe(202);
+    expect(queueManager.createProcessor).toHaveBeenCalledTimes(1);
+  });
+
+  it('дочерняя сессия: доигрывание не вызывается (ручное продолжение ребёнка — прежняя ветка)', async () => {
+    const { app, sessionManager, orchestrator } = createTestApp(tmpDir);
+    const { child } = await createChild(sessionManager);
+
+    const res = await app.request(`/api/v2/sessions/${child}/recovery/retry`, { method: 'POST' });
+
+    expect(res.status).toBe(202);
+    expect(orchestrator.startSubagentResume).toHaveBeenCalledWith(child);
+    expect(orchestrator.replayOpenTaskCalls).not.toHaveBeenCalled();
   });
 });

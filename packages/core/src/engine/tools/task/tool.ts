@@ -38,6 +38,7 @@ import {
 // сбрасывает тем же хелпером, что ручной `POST /:id/recovery/retry`.
 import { evaluateRecovery, resetRecoveryState } from '../../../sessions/recovery.js';
 import { appendContinuationMessage, appendResumeMarker, resumeInitialMessages } from './resume-target.js';
+import { buildResumeEnvelope } from './resume-envelope.js';
 import { enqueueSteerMessage, requeueMessages } from '../../../queue/processor.js';
 import { EventBus } from '../../../events/bus.js';
 import { taskParametersSchema, type TaskParams } from './args.js';
@@ -1628,9 +1629,9 @@ async function resumeExistingChildSession(opts: {
 /**
  * Итог `task({resume_session_id})` — обычный конверт `task_result`.
  *
- * `summary`/`error` — как у resume (`SubagentResumeResult`), плюс аддитивная
- * метка `<resumed>1</resumed>`: модель и UI видят, что нового прогона не
- * создавали, а продолжили существующую дочернюю сессию.
+ * Сборка конверта — общий хелпер `buildResumeEnvelope` (ADR-155 п. 4): тот же
+ * формат пишет доигрывание открытых `task`-вызовов при восстановлении. Здесь
+ * добавляется только адрес родителя (у доигрывания он — сама сессия вызова).
  */
 function resumeSessionToolResult(opts: {
   resumed: SubagentResumeResult;
@@ -1639,37 +1640,19 @@ function resumeSessionToolResult(opts: {
   parentSessionId: string;
 }): ToolResult {
   const { resumed, params, childId, parentSessionId } = opts;
-  const description = params.description || '';
-  const summary = resumed.status === 'completed' && resumed.summary && resumed.summary.trim() !== ''
-    ? resumed.summary
-    : (resumed.status === 'completed' ? sm('task.empty_response') : '');
-  const error = resumed.status === 'failed' ? (resumed.error ?? '') : '';
-
-  const lines = [
-    '<task_result>',
-    `<summary>${description}</summary>`,
-    `<child_session_id>${childId}</child_session_id>`,
-    // Аддитивная метка: существующая дочерняя сессия продолжена, новая не создавалась.
-    '<resumed>1</resumed>',
-  ];
-  if (resumed.status === 'aborted') lines.push('<status>stopped_by_user</status>');
-  if (resumed.status === 'failed') lines.push('<status>error</status>');
-  if (summary !== '') lines.push('', summary);
-  if (error !== '') lines.push('', error);
-  lines.push('</task_result>');
-
+  const envelope = buildResumeEnvelope({
+    description: params.description || '',
+    childSessionId: childId,
+    resumed,
+  });
   return {
-    content: lines.join('\n'),
-    isError: resumed.status === 'failed',
+    content: envelope.content,
+    isError: envelope.isError,
     metadata: {
-      child_session_id: childId,
+      ...envelope.metadata,
+      // Адрес родителя: у доигрывания им служит сама сессия вызова, здесь он
+      // известен явно.
       parent_session_id: parentSessionId,
-      description,
-      resumed: true,
-      resume_status: resumed.status,
-      ...(summary !== '' ? { final_content: summary } : {}),
-      ...(error !== '' ? { error } : {}),
-      ...(resumed.status === 'aborted' ? { stopped_by: 'user' } : {}),
     },
   };
 }

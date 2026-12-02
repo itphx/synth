@@ -29,10 +29,11 @@
    ошибка `task.agent_switch_unsupported` (тихое игнорирование недопустимо).
 4. **Автовосстановление — под бюджетом.** Секция `recovery` (`autoResume`, `maxAttempts`,
    `crashLoop.windowMinutes|maxRestarts`) → чистый планировщик `planBootRecovery` даёт на каждую
-   прерванную сессию `resume-main` | `resume-child` | `deny`. Счётчик живёт в `status.recovery`
-   сессии (durable). Дочерняя сессия возобновляется **циклом саб-агента**
-   (`orchestrator.startSubagentResume`), а не процессором очереди — своей очереди у ребёнка нет.
-   Отказ по бюджету терминализирует ход и оставляет след в истории (ADR-150).
+   прерванную сессию `resume-main` | `replay-by-parent` | `repair-only` | `deny` (дерево от корня,
+   ADR-155 п. 6 — аддендум ниже). Счётчик живёт в `status.recovery` сессии (durable). Дочерняя
+   сессия сама не запускается: её открытый `task`-вызов доигрывает родитель
+   (`orchestrator.replayOpenTaskCalls`); своей очереди у ребёнка нет. Отказ по бюджету
+   терминализирует ход и оставляет след в истории (ADR-150).
 5. **Ручной повтор** — `POST /api/v2/sessions/:id/recovery/retry`: сбрасывает бюджет и запускает
    восстановление заново (ребёнок — resume-путём саб-агента, основная — продолжением in-flight хода
    либо запуском процессора очереди). Права — как у прочих `:id`-маршрутов (граничный prefix-guard).
@@ -49,8 +50,10 @@
 - доставка и продолжение: `engine/tools/task/{args,tool}.ts` (`delivery`, `background` при `task_id`,
   смена пары, `resume-target.ts`), дренаж очереди ребёнка — `engine/tools/task/run-cycle.ts`;
 - бюджет и boot-план: `sessions/recovery.ts` (`evaluateRecovery`, `resetRecoveryState`),
-  `sessions/recovery-boot.ts` (`planBootRecovery`), проводка — `server/app/deps.ts` и
-  `backend/app/deps.ts` (снятие маркеров, `resume-child`, отказ по бюджету, автозапуск очередей);
+  `sessions/recovery-boot.ts` (`planBootRecovery` — дерево: `resume-main`/`replay-by-parent`/
+  `repair-only`/`deny`), `sessions/recovery-boot-apply.ts` (`buildBootRecoveryInput` +
+  `applyBootRecoveryPlan`), проводка — `server/app/deps.ts` и `backend/app/deps.ts` (снятие маркеров,
+  доигрывание открытых `task`-вызовов, отказ по бюджету, автозапуск очередей);
 - конфиг: `recovery.*` в `shared/config/types.ts` + `defaults.ts`, env `SYNTH_RECOVERY_*`
   (`docs/CONFIGURATION.md` §«Восстановление после рестарта»);
 - потерянные фоновые прогоны: `engine/background/lost-records.ts` (`reason: 'restart'`, дедуп

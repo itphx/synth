@@ -5401,7 +5401,8 @@ export function createSessionRoutes(
   // Идемпотентность: сессия занята (идёт ход) → 409 `LOCKED`; восстанавливать
   // нечего → 200 `{status:'nothing_to_resume'}`. Дочерняя сессия саб-агента
   // возобновляется циклом саб-агента (`startSubagentResume`), основная —
-  // продолжением незавершённого in-flight хода, продолжением терминально
+  // доигрыванием открытых `task`-вызовов (ADR-155 п. 4/6), затем продолжением
+  // незавершённого in-flight хода, продолжением терминально
   // упавшего хода (`retried`) или запуском процессора очереди.
   //
   // Доступ — граничный prefix-guard (вид `write` из HTTP-метода); проверок
@@ -5461,6 +5462,26 @@ export function createSessionRoutes(
         }
         return c.json({ error: { code: 'INTERNAL_ERROR', message: String(err) } }, 500);
       }
+    }
+    // ADR-155 п. 4/6: ручное «Продолжить» основной сессии — тоже **доигрывание**
+    // открытых `task`-вызовов: итог ребёнка пишется результатом своего вызова
+    // (а не отдельной записью в родителя — от неё ломался протокол). Идемпотентно:
+    // закрытые вызовы в следующий раз не находятся, поэтому вызов безопасен на
+    // любом исходе повтора. Сбой доигрывания продолжение не отменяет.
+    try {
+      const replayed = await orchestrator.replayOpenTaskCalls(id);
+      if (replayed.resumed + replayed.failed + replayed.tombstoned > 0) {
+        warning(
+          'SESSIONS',
+          `recovery/retry ${id}: доиграно вызовов — resumed ${replayed.resumed}, `
+            + `failed ${replayed.failed}, tombstone ${replayed.tombstoned}`,
+        );
+      }
+    } catch (err) {
+      warning(
+        'SESSIONS',
+        `recovery/retry ${id}: доигрывание открытых вызовов не выполнено: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
     // Основная сессия: незавершённый in-flight ход (сообщение уже в истории) —
     // продолжаем его как resume, иначе сообщение материализуется повторно.

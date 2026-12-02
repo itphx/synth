@@ -1,6 +1,6 @@
 # ADR-155: Целостность истории как протокол — пары tool-вызовов, единственный канал доставки, восстановление как доигрывание
 
-> **Статус:** ⚠️ Частично (реализовано: защитный слой `repairToolPairing`, снятие записи в родителя из resume-пути, `task.resume_session_id`; в работе: durable `parent_call_id`, шов `turn-repair`, дерево boot-восстановления, миграция остальных писателей на notifier)
+> **Статус:** ⚠️ Частично (реализовано: защитный слой `repairToolPairing`, снятие записи в родителя из resume-пути, `task.resume_session_id`, durable `parent_call_id`, шов `turn-repair`, дерево boot-восстановления и доигрывание открытых `task`-вызовов; в работе: миграция остальных писателей на notifier — `pipelines/exits`, `move-service`)
 > **Дата:** 2026-12-02
 > **Источник:** инцидент в сессии `mx5wxqhp-1-wxc6abuu` (прод, 2026-12-02) — сессия перестала отвечать после правок авто-возобновления саб-агентов (`6576bdd4`, ADR-149)
 > **Связано:** [ADR-149](./adr-149-subagent-control-auto-recovery.md) (автовосстановление прогонов), [ADR-104](./adr-104-mid-turn-steering.md) (steering, граница шага), [ADR-111](./adr-111-background-subagent-sessions.md) / [ADR-113](./adr-113-background-processes.md) (фоновые прогоны и процессы), [ADR-118](./adr-118-message-stream-v2.md) (поток сообщений), [ADR-150](./adr-150-stop-reason-history.md) (durable-причина остановки), [ADR-096](./adr-096-storage-layer.md) / [ADR-144](./adr-144-atomic-session-writes.md) (точечные мутации), [ADR-041](./adr-041-llm-error-taxonomy.md) (таксономия ошибок LLM)
@@ -104,8 +104,12 @@
   `appendMessage` в родителя), `engine/tools/task/auto-resume.ts`;
 - ручное продолжение конкретной сессии: `task.resume_session_id` (`engine/tools/task/tool.ts`);
 - durable-связка и доигрывание: `engine/tools/task/child-session.ts` (запись `parent_call_id`),
-  шов `turn-repair` (закрытие открытых вызовов), `sessions/recovery-boot.ts`
-  (`planBootRecovery` — дерево), `server/app/deps.ts` и `backend/app/deps.ts` (применение плана);
+  шов `turn-repair` (`findOpenToolCalls`/`closeOpenToolCalls`/`resumeOpenTaskCalls`), конверт итога —
+  `engine/tools/task/resume-envelope.ts` (один формат на тул `task` и на доигрывание),
+  `orchestrator.replayOpenTaskCalls` (итог ребёнка = `tool`-результат с тем же `tool_call_id`),
+  `sessions/recovery-boot.ts` (`planBootRecovery`: `resume-main`/`replay-by-parent`/`repair-only`/`deny`)
+  + `sessions/recovery-boot-apply.ts` (применение плана — общий шов `server/app/deps.ts` и
+  `backend/app/deps.ts`), ручное «Продолжить» — `POST /sessions/:id/recovery/retry`;
 - канал доставки: `engine/background/notify-parent.ts` (без fallback-записи),
   `engine/pipelines/exits.ts`, `sessions/move-service.ts`;
 - диагностика: `synth doctor` (непарные tool-пары).

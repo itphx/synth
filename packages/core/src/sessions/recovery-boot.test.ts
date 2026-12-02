@@ -1,11 +1,13 @@
 /**
- * ADR-149: планировщик автовосстановления при старте инстанса.
+ * ADR-149/ADR-155 п. 6: планировщик автовосстановления при старте инстанса.
  *
  * Контракты:
- *  - основная сессия → `resume-main`, дочерняя (`parentId`/`subagent`) →
- *    `resume-child`;
+ *  - корень (нет `parentId`/`sessionOrigin === 'subagent'`) → `resume-main`;
+ *  - ребёнок, чей `parentCallId` открыт у родителя (`parentOpenCalls`) →
+ *    `replay-by-parent` (сам не запускается);
+ *  - ребёнок-сирота (вызов закрыт / связка неизвестна) → `repair-only`;
  *  - отказ по бюджету → `deny` с причиной (`disabled`/`attempts`/
- *    `crash_loop`), приоритет — `attempts` перед `crash_loop`;
+ *    `crash_loop`), приоритет выше любой классификации;
  *  - порядок планов совпадает с порядком сессий во входе;
  *  - бюджет собирается из секции `recovery` конфига, при её отсутствии —
  *    дефолты.
@@ -16,6 +18,7 @@ import type { RecoveryBudgetConfig } from './recovery.js';
 import {
   planBootRecovery,
   isChildSession,
+  isReplayedByParent,
   resolveRecoveryBudget,
   DEFAULT_RECOVERY_BUDGET,
 } from './recovery-boot.js';
@@ -34,8 +37,8 @@ function minutesAgo(minutes: number): string {
   return new Date(NOW.getTime() - minutes * 60_000).toISOString();
 }
 
-describe('planBootRecovery: вид возобновления (ADR-149)', () => {
-  it('основная сессия → resume-main', () => {
+describe('planBootRecovery: вид возобновления (ADR-149/ADR-155 п. 6)', () => {
+  it('корень (нет parentId) → resume-main', () => {
     const plans = planBootRecovery({
       sessions: [{ id: 's1' }],
       config: BASE_CFG,
@@ -44,35 +47,88 @@ describe('planBootRecovery: вид возобновления (ADR-149)', () => 
     expect(plans).toEqual([{ action: 'resume-main', sessionId: 's1' }]);
   });
 
-  it('дочерняя сессия (parentId) → resume-child', () => {
+  it('корень с явным user-origin → resume-main', () => {
     const plans = planBootRecovery({
-      sessions: [{ id: 'c1', parentId: 's1' }],
+      sessions: [{ id: 's1', sessionOrigin: 'user' }],
       config: BASE_CFG,
       now: NOW,
     });
-    expect(plans).toEqual([{ action: 'resume-child', sessionId: 'c1' }]);
+    expect(plans).toEqual([{ action: 'resume-main', sessionId: 's1' }]);
   });
 
-  it('дочерняя сессия (sessionOrigin=subagent) → resume-child', () => {
+  it('ребёнок с открытым вызовом родителя → replay-by-parent', () => {
     const plans = planBootRecovery({
-      sessions: [{ id: 'c2', sessionOrigin: 'subagent' }],
+      sessions: [{
+        id: 'c1',
+        parentId: 's1',
+        sessionOrigin: 'subagent',
+        parentCallId: 'call_1',
+        parentOpenCalls: ['call_0', 'call_1'],
+      }],
       config: BASE_CFG,
       now: NOW,
     });
-    expect(plans).toEqual([{ action: 'resume-child', sessionId: 'c2' }]);
+    expect(plans).toEqual([{ action: 'replay-by-parent', sessionId: 'c1' }]);
   });
 
-  it('порядок планов совпадает с порядком сессий во входе', () => {
+  it('ребёнок, чей вызов родителя уже закрыт → repair-only', () => {
     const plans = planBootRecovery({
-      sessions: [{ id: 'a' }, { id: 'b', parentId: 'a' }, { id: 'c' }],
+      sessions: [{
+        id: 'c1',
+        parentId: 's1',
+        sessionOrigin: 'subagent',
+        parentCallId: 'call_1',
+        parentOpenCalls: ['call_0'],
+      }],
+      config: BASE_CFG,
+      now: NOW,
+    });
+    expect(plans).toEqual([{ action: 'repair-only', sessionId: 'c1' }]);
+  });
+
+  it('ребёнок без durable-связки (`parentCallId` неизвестен) → repair-only', () => {
+    const plans = planBootRecovery({
+      sessions: [{ id: 'c2', sessionOrigin: 'subagent', parentOpenCalls: ['call_1'] }],
+      config: BASE_CFG,
+      now: NOW,
+    });
+    expect(plans).toEqual([{ action: 'repair-only', sessionId: 'c2' }]);
+  });
+
+  it('смешанный набор в одном плане: корень, доигрывание родителем, сирота, deny', () => {
+    const exhausted: SessionRecoveryState = { attempts: 3, attemptsAt: [minutesAgo(1)] };
+    const plans = planBootRecovery({
+      sessions: [
+        { id: 'root' },
+        { id: 'child-replay', parentId: 'root', parentCallId: 'call_a', parentOpenCalls: ['call_a'] },
+        { id: 'child-orphan', parentId: 'root', parentCallId: 'call_b', parentOpenCalls: [] },
+        { id: 'root-denied', recovery: exhausted },
+      ],
       config: BASE_CFG,
       now: NOW,
     });
     expect(plans.map((p) => [p.action, p.sessionId])).toEqual([
-      ['resume-main', 'a'],
-      ['resume-child', 'b'],
-      ['resume-main', 'c'],
+      ['resume-main', 'root'],
+      ['replay-by-parent', 'child-replay'],
+      ['repair-only', 'child-orphan'],
+      ['deny', 'root-denied'],
     ]);
+  });
+
+  it('deny приоритетнее классификации: ребёнок с открытым вызовом, но исчерпан бюджет → deny', () => {
+    const exhausted: SessionRecoveryState = { attempts: 3, attemptsAt: [minutesAgo(1)] };
+    const plans = planBootRecovery({
+      sessions: [{
+        id: 'c1',
+        parentId: 's1',
+        parentCallId: 'call_1',
+        parentOpenCalls: ['call_1'],
+        recovery: exhausted,
+      }],
+      config: BASE_CFG,
+      now: NOW,
+    });
+    expect(plans).toEqual([{ action: 'deny', sessionId: 'c1', reason: 'attempts' }]);
   });
 
   it('isChildSession: оба признака дочерней сессии', () => {
@@ -80,6 +136,14 @@ describe('planBootRecovery: вид возобновления (ADR-149)', () => 
     expect(isChildSession({ sessionOrigin: 'user' })).toBe(false);
     expect(isChildSession({ parentId: 'p' })).toBe(true);
     expect(isChildSession({ sessionOrigin: 'subagent' })).toBe(true);
+  });
+
+  it('isReplayedByParent: только точное совпадение с открытым вызовом', () => {
+    expect(isReplayedByParent({ parentCallId: 'call_1', parentOpenCalls: ['call_1'] })).toBe(true);
+    expect(isReplayedByParent({ parentCallId: 'call_2', parentOpenCalls: ['call_1'] })).toBe(false);
+    expect(isReplayedByParent({ parentCallId: 'call_1' })).toBe(false);
+    expect(isReplayedByParent({ parentOpenCalls: ['call_1'] })).toBe(false);
+    expect(isReplayedByParent({ parentCallId: '   ', parentOpenCalls: ['   '] })).toBe(false);
   });
 });
 

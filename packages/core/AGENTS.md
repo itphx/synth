@@ -2579,15 +2579,20 @@
   `engine/background/lost-records.ts` (`writeLostRunRecords`) — запись `restart`/`orphaned` в историю
   сессии-владельца по результату `recoverOnStart` (дедуп по `background:<run_id>`; потери прогона
   видит и модель, и UI, а не только реестр).
-- `sessions/recovery.ts`, `sessions/recovery-boot.ts` — ADR-149: **бюджет автовосстановления**
-  прерванных ходов. `recovery.ts` — `evaluateRecovery` (порядок: `autoResume=false` → `disabled`,
+- `sessions/recovery.ts`, `sessions/recovery-boot.ts`, `sessions/recovery-boot-apply.ts` — ADR-149: **бюджет
+  автовосстановления** прерванных ходов. `recovery.ts` — `evaluateRecovery` (порядок: `autoResume=false` → `disabled`,
   `attempts >= maxAttempts` → `attempts`, метки в окне ≥ `maxRestarts` → `crash_loop`),
   durable-состояние — `session.status.recovery` (попытки помечаются/сбрасываются точечной мутацией
-  `mutateMeta`, ADR-144). `recovery-boot.ts` — **чистый** планировщик `planBootRecovery`:
-  `resume-main` (основная — процессор очереди + resume-сообщение), `resume-child` (дочерняя —
-  `orchestrator.startSubagentResume`, цикл саб-агента, итог родителю), `deny` (отказ бюджета →
-  терминализация + запись причины). Применение плана — boot-контур `server/app/deps.ts` и
-  `backend/app/deps.ts`.
+  `mutateMeta`, ADR-144). `recovery-boot.ts` — **чистый** планировщик `planBootRecovery` (дерево от корня,
+  ADR-155 п. 6): `resume-main` (корень — **сначала** доигрывание открытых `task`-вызовов, затем процессор
+  очереди с resume-сообщением), `replay-by-parent` (ребёнок, чей `parentCallId` открыт у родителя — сам не
+  запускается), `repair-only` (ребёнок-сирота: закрытие вызовов + стоп-запись `restart`, без прогона),
+  `deny` (отказ бюджета → терминализация + запись причины). Вход — `BootRecoverySession` с `parentCallId`
+  и `parentOpenCalls` (список id, а не флаг: классификация остаётся в чистой функции). Применение —
+  `recovery-boot-apply.ts` (`buildBootRecoveryInput` + `applyBootRecoveryPlan`) — один шов на оба boot-контура
+  (`server/app/deps.ts` и `backend/app/deps.ts`). Доигрывание — `orchestrator.replayOpenTaskCalls`
+  (итог ребёнка пишется `tool`-результатом того же `tool_call_id`, конверт — `engine/tools/task/resume-envelope.ts`);
+  ручное «Продолжить» основной сессии (`POST /:id/recovery/retry`) идёт тем же путём.
 - `sessions/manager.ts` — **`takePendingInFlight` / `takeRetryableFailedTurn`** (два шва resume
   для `POST /:id/recovery/retry`). Первый забирает из `pendingMessages` сообщение, **уже
   материализованное** в истории (совпадение по `id` или `metadata.stream_id`), второй — реплику
