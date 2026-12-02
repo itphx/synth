@@ -85,6 +85,9 @@ export const ENGINE_MESSAGE_KEYS = [
   'task.resume_child_busy',
   // ADR-155: `task({resume_session_id})` — бюджет восстановления исчерпан.
   'task.resume_budget_exhausted',
+  // ADR-155 п. 4: доигрывание открытого вызова `task` — ребёнок по
+  // `parent_call_id` не найден (связки нет или сессия удалена).
+  'task.repair_child_unknown',
   // ADR-149–§2: доставка сообщения идущему сабагенту и продолжение с
   // новыми указаниями.
   'task.agent_switch_unsupported',
@@ -899,6 +902,7 @@ export const ENGINE_MESSAGE_PARAMS: Record<EngineMessageKey, readonly string[]> 
   'task.resume_foreign_child': ["id"],
   'task.resume_child_busy': ["id"],
   'task.resume_budget_exhausted': ["id","reason"],
+  'task.repair_child_unknown': ["id"],
   'task.agent_switch_unsupported': ["current","requested"],
   'task.continuation_prompt_required': [],
   'task.delivery_rejected': ["reason"],

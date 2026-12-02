@@ -1908,6 +1908,36 @@ overflow) или mid-turn на границе шага (§5.3, ADR-128). Его 
 `engine/orchestrator/max-output.ts` (`resolveMaxOutputTokens`),
 `packages/ui/src/stores/transportStore.ts` (`discardLiveMessage`, тост по `reason`).
 
+### 8.30 Внешняя запись в историю — только канал доставки (ADR-155)
+
+Любая запись, которую порождает **не** сам ход (уведомление фонового прогона/процесса, результат
+дочерней сессии, контекст-сообщение, выход пайплайна, служебная запись о переносе), попадает в
+историю одним из двух путей — и только ими:
+
+| Состояние сессии | Путь | Что происходит |
+|---|---|---|
+| ход идёт | `steerInbox` (`enqueueSteerMessage`) | применяется на границе шага (`applySteerInjections`), персистится оркестратором |
+| хода нет | `pendingMessages` (`enqueueUserMessage`) | процессор персистит сообщение и запускает автоход |
+
+1. **Прямая дозапись в историю в обход этих путей запрещена** (в т.ч. «fallback, чтобы не
+   потерять»): ставшее причиной инцидента `mx5wxqhp` сообщение `subagent_resumed_result` попало в
+   историю родителя между `assistant(tool_calls)` и `tool`-результатами, что дало терминальный `400`
+   провайдера на каждом следующем ходе. Прежний fallback в `engine/background/notify-parent.ts`
+   удалён: потеря уведомления логируется.
+2. **Служебные durable-записи** (`execution_stopped`, потеря прогона, отказ по бюджету) в
+   очередь/steer не идут (они не должны поднимать ход), но пишутся **только после закрытия**
+   открытых tool-вызовов (`engine/orchestrator/turn-repair.ts`).
+3. **Восстановление хода = доигрывание незакрытых вызовов**: `task`-вызов с известным ребёнком
+   (`Session.parentCallId`) закрывается его результатом (ребёнок возобновляется), прочие вызовы —
+   tombstone-результатом; затем ход продолжается. Авто-возобновление саб-агента в историю родителя
+   не пишет (итог — результат тула/запись реестра, факт — лог и debug).
+4. Защитный слой `repairToolPairing` (`providers/tool-pairing.ts`) стоит на отправке
+   (`GatewayProvider`) и в маппинге истории (`sessionMessagesToLlm`) — он чинит уже сохранённые
+   повреждённые истории и не заменяет инвариант.
+
+Код: `engine/orchestrator/turn-repair.ts`, `providers/tool-pairing.ts`,
+`engine/background/notify-parent.ts`, `engine/stop-record.ts`, `engine/tools/task-resume.ts`.
+
 ## 9. Расширение и изменение
 
 ### 9.1 Новый тип части
@@ -2043,3 +2073,4 @@ overflow) или mid-turn на границе шага (§5.3, ADR-128). Его 
   [ADR-092: Миграции и обслуживание](./arch_decisions/adr-092-instance-lifecycle-maintenance.md),
   [MAINTENANCE.md](./MAINTENANCE.md)
 - [ADR-005: JSON-хранилище и атомарная запись](./arch_decisions/adr-005-json-storage.md)
+- [ADR-155: Целостность истории как протокол](./arch_decisions/adr-155-history-protocol-integrity.md)

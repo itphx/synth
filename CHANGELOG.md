@@ -32,6 +32,15 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Added
 
+- **`task.resume_session_id` — continue a specific child session on the human's request; a durable
+  `parent_call_id` link (ADR-155).** A separate “Continue” button on a child session whose result the parent
+  is not waiting for makes no sense: the parent initiates the continuation — `task({resume_session_id})`
+  validates the child (exists, belongs to this session, not busy, recovery budget), resumes it and returns
+  the outcome as a **tool result** (`<resumed>1</resumed>`), creating no new session and writing nothing into
+  the parent history. An explicit human request resets the child turn's recovery attempt counter (parity with
+  `POST /:id/recovery/retry`). The link “`tool_call_id` of the `task` call ↔ child session” is now durable
+  (`Session.parentCallId`; file storage and PostgreSQL — migration `052`): without it an open call cannot be
+  replayed after a restart (which child closes which `tool_call_id`).
 - **Live DB connection loss: detection, state, UI banner and a restart in 120 s (A2).**
   A PostgreSQL connection error no longer looks like a “random 500”: the instance switches to the
   `disconnected` state (requests → `503 STORAGE_UNAVAILABLE`), `/health` gains `storage.state/since/lastOkAt`,
@@ -229,6 +238,20 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Fixed
 
+- **A session history no longer breaks on a write that lands at the wrong moment: the tool-pair protocol is
+  enforced on send and at the source (ADR-155).** Incident `mx5wxqhp-1-wxc6abuu`: three parallel `task`
+  calls in a single `assistant` message failed with a retryable error, and inline auto-resume wrote three
+  `user` messages (`subagent_resumed_result`) into the parent history **before** the tool results — the order
+  became `assistant(tool_calls ×3) → user ×3 → tool ×3`, and DeepSeek answered
+  `400 invalid_request_error: "An assistant message with 'tool_calls' must be followed by tool messages…"`
+  on every subsequent turn (history is rebuilt from storage each turn). Now: (1) `repairToolPairing` runs on
+  every send — results are moved right after their `assistant`, interleaved messages go after the block,
+  missing results become a tombstone (this also heals **already stored** broken histories); the same layer
+  is applied in the history mapping (`sessionMessagesToLlm`) and on the child path (`run-cycle`), so validity
+  does not depend on the gateway wrapper; (2) resume no longer **writes** to the parent history — the outcome
+  returns to the caller (tool result / run registry), the fact goes to the log and the debug record;
+  (3) service records (`execution_stopped`, lost run, recovery-budget denial) are written only **after**
+  open tool calls are closed; (4) `synth doctor` detects unpaired tool pairs.
 - **Message queue: the panel no longer loses a row, and the queue stalls after a provider error.**
   A queue row was identified **by position** in `pending_messages` ("the first element is the current
   turn's message"), but the core does not hold that invariant: an in-flight message restored after a

@@ -9,19 +9,60 @@
  *  - обфускация тела вызывается и её результат сохраняется (маркер записи при
  *    этом не теряется);
  *  - запись публикуется в шине как `message.added`.
+ *  - ADR-155 п. 3: открытые tool-вызовы закрываются **до** записи остановки
+ *    (сначала `tool`-tombstone, `execution_stopped` — после него).
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MessageRole } from '@itphx/synth-shared';
-import type { BusEvent, Message } from '@itphx/synth-shared';
+import { MessageRole, generateId, makeTextPart, nowISO, type BusEvent, type Message } from '@itphx/synth-shared';
 import { FileStore } from '../storage/file-store.js';
 import { SessionManager } from '../sessions/manager.js';
 import { EventBus } from '../events/bus.js';
 import { STOP_MESSAGE_TYPE } from './stop-reason.js';
 import { appendStopRecord, hasStopRecord } from './stop-record.js';
+import { findOpenToolCalls } from './orchestrator/turn-repair.js';
+import { t as sm } from './system-messages.js';
+
+/** assistant-сообщение с вызовами инструментов (формат провайдера). */
+function makeAssistantWithCalls(calls: Array<{ id: string; name: string }>): Message {
+  return {
+    id: generateId(),
+    role: MessageRole.ASSISTANT,
+    seq: 0,
+    origin: 'local',
+    parts: [makeTextPart('батч')],
+    content: 'батч',
+    toolCalls: calls.map((call) => ({
+      id: call.id,
+      type: 'function',
+      function: { name: call.name, arguments: '{}' },
+    })),
+    createdAt: nowISO(),
+    disabled: false,
+    pinned: false,
+    hidden: false,
+  };
+}
+
+/** `tool`-результат вызова. */
+function makeToolResult(toolCallId: string, content: string): Message {
+  return {
+    id: generateId(),
+    role: MessageRole.TOOL,
+    seq: 0,
+    origin: 'local',
+    parts: [makeTextPart(content)],
+    content,
+    toolCallId,
+    createdAt: nowISO(),
+    disabled: false,
+    pinned: false,
+    hidden: false,
+  };
+}
 
 describe('appendStopRecord (ADR-150)', () => {
   let tmpDir: string;
@@ -212,5 +253,71 @@ describe('appendStopRecord (ADR-150)', () => {
     expect(records[0]!.metadata?.background_run_id).toBe('bgr_2');
     expect(records[0]!.metadata?.dedupe_key).toBe('background:bgr_2');
     expect(records[0]!.metadata?.type).toBe(STOP_MESSAGE_TYPE);
+  });
+
+  // ── ADR-155 п. 3: открытые tool-вызовы закрываются ДО записи остановки ──
+
+  it('сначала tool-tombstone, затем execution_stopped (порядок в массиве сообщений)', async () => {
+    const sessionId = await makeSession();
+    await sessionManager.addMessage(sessionId, makeAssistantWithCalls([
+      { id: 'call_1', name: 'execute_shell' },
+      { id: 'call_2', name: 'task' },
+    ]));
+
+    await appendStopRecord({
+      sessionManager,
+      eventBus,
+      sessionId,
+      input: { reason: 'provider_error', errorType: 'rate_limit', retryable: false, attempts: 3 },
+      dedupeKey: 'stream-1',
+    });
+
+    const messages = (await sessionManager.getSession(sessionId))!.messages;
+    const toolIndexes = messages
+      .map((m, i) => ({ m, i }))
+      .filter(({ m }) => m.role === MessageRole.TOOL);
+    const stopIndex = messages.findIndex((m) => m.metadata?.type === STOP_MESSAGE_TYPE);
+
+    // Оба вызова закрыты tombstone'ами — в порядке toolCalls.
+    expect(toolIndexes.map(({ m }) => m.toolCallId)).toEqual(['call_1', 'call_2']);
+    for (const { m } of toolIndexes) expect(m.content).toBe(sm('tool.result_lost'));
+    // ... и все они стоят строго ПЕРЕД записью остановки.
+    expect(stopIndex).toBeGreaterThan(toolIndexes[toolIndexes.length - 1]!.i);
+    // После ремонта открытых вызовов в истории нет.
+    expect(await findOpenToolCalls(sessionManager, sessionId)).toEqual([]);
+    // Служебные tombstone-записи не считаются репликами/активностью хода.
+    expect(toolIndexes[0]!.m.metadata?.tool_chain).toBe(true);
+  });
+
+  it('закрытая пара — прежнее поведение: лишних записей нет', async () => {
+    const sessionId = await makeSession();
+    await sessionManager.addMessage(sessionId, makeAssistantWithCalls([{ id: 'call_1', name: 'execute_shell' }]));
+    await sessionManager.addMessage(sessionId, makeToolResult('call_1', 'готово'));
+
+    await appendStopRecord({
+      sessionManager,
+      eventBus,
+      sessionId,
+      input: { reason: 'provider_error' },
+      dedupeKey: 'stream-1',
+    });
+
+    const messages = (await sessionManager.getSession(sessionId))!.messages;
+    // assistant + tool (были) + запись остановки (одна) — ничего сверх.
+    expect(messages).toHaveLength(3);
+    expect(messages.filter((m) => m.role === MessageRole.TOOL)).toHaveLength(1);
+    expect(await stopRecords(sessionId)).toHaveLength(1);
+  });
+
+  it('повтор с тем же dedupeKey после ремонта дополнительных записей не делает', async () => {
+    const sessionId = await makeSession();
+    await sessionManager.addMessage(sessionId, makeAssistantWithCalls([{ id: 'call_1', name: 'execute_shell' }]));
+
+    await appendStopRecord({ sessionManager, eventBus, sessionId, input: { reason: 'restart' }, dedupeKey: 'stream-1' });
+    const after = (await sessionManager.getSession(sessionId))!.messages.length;
+
+    await appendStopRecord({ sessionManager, eventBus, sessionId, input: { reason: 'restart' }, dedupeKey: 'stream-1' });
+
+    expect((await sessionManager.getSession(sessionId))!.messages.length).toBe(after);
   });
 });

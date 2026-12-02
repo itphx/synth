@@ -167,6 +167,12 @@ export const SYSTEM_MESSAGES = {
   // в бюджет восстановления (ADR-149: попытки на ход / crash-loop).
   'task.resume_budget_exhausted':
     'The recovery budget of session {id} is exhausted ({reason}) — its recovery attempts are used up; start a new task or reset the budget explicitly',
+  // ADR-155 п. 4: доигрывание открытого вызова `task` — ребёнок по durable-связке
+  // (`Session.parentCallId`) не найден. Вызов закрывается error-конвертом
+  // `<task_result status="error" resumable="true">`: модель знает, что отчёт
+  // недоступен, и решает сама — повторить задачу или продолжать без неё.
+  'task.repair_child_unknown':
+    'The child session of this task call (call id: {id}) was not found — it was not created, was deleted, or lost its parent link. The subagent report is unavailable; repeat the task if its result is still required.',
   // ADR-149–§2: доставка сообщения идущему сабагенту и продолжение с
   // новыми указаниями.
   'task.agent_switch_unsupported':

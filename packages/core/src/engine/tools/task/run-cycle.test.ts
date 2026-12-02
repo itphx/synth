@@ -51,6 +51,7 @@ import {
   type SubagentRunConfig,
 } from './run-cycle.js';
 import { t as sm } from '../../system-messages.js';
+import { findOpenToolCallsInHistory } from '../../orchestrator/turn-repair.js';
 import { MAX_OUTPUT_LIMIT_CONTINUATIONS, MAX_OUTPUT_LIMIT_STREAK } from '../../output-limit-notice.js';
 // ADR-118 §5 (addendum «живость хода»): такты heartbeat'ов — из одного места.
 import { TOOL_PROGRESS_INTERVAL_MS, TURN_HEARTBEAT_INTERVAL_MS } from '../../turn-heartbeat.js';
@@ -2188,6 +2189,49 @@ describe('run-cycle — hooks (ADR-030)', () => {
 
     await vi.waitFor(() => expect(failed).toHaveBeenCalledTimes(1));
     expect(failed.mock.calls[0]![0]).toMatchObject({ agentId: child.id });
+  });
+
+  it('терминальный провал ребёнка: висячий tool-вызов закрывается ДО записи остановки (ADR-155)', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const child = await sessionManager.createSession({ title: 'C', parentId: parent.id, sessionOrigin: 'subagent' });
+    // Разрыв, оставшийся от прошлого прогона/рестарта: assistant(tool_calls)
+    // без результатов (в живом цикле его даёт обрыв между записью шага и
+    // записью результатов батча).
+    await sessionManager.addMessage(child.id, {
+      id: generateId(),
+      role: MessageRole.ASSISTANT,
+      seq: 0,
+      origin: 'local',
+      parts: [makeTextPart('батч')],
+      content: 'батч',
+      toolCalls: [{ id: 'c_prev', function: { name: 'noop', arguments: '{}' } }],
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+    });
+    const provider = throwingProvider(new Error('401 Unauthorized: invalid api key'));
+
+    const result = await runSubagent(makeConfig({
+      extra: makeExtra({ provider, sessionManager, sessionId: parent.id }),
+      childSessionId: child.id,
+      parentSessionId: parent.id,
+    }));
+
+    expect(result.isError).toBe(true);
+    const saved = (await sessionManager.getSession(child.id))!;
+    // Запись остановки на месте...
+    expect(stopRecords(saved.messages)).toHaveLength(1);
+    const stopIndex = saved.messages.findIndex((m) => m.metadata?.type === 'execution_stopped');
+    // ...и висячий вызов закрыт **до** неё: сначала `tool`-tombstone, затем запись.
+    const tombstoneIndex = saved.messages.findIndex(
+      (m) => m.role === MessageRole.TOOL && m.toolCallId === 'c_prev',
+    );
+    expect(tombstoneIndex).toBeGreaterThanOrEqual(0);
+    expect(tombstoneIndex).toBeLessThan(stopIndex);
+    expect(saved.messages[tombstoneIndex]!.content).toBe(sm('tool.result_lost'));
+    // История ребёнка протокольно валидна: висячих вызовов нет.
+    expect(findOpenToolCallsInHistory(saved.messages)).toEqual([]);
   });
 
   it('RemoteAuthExpiredError с русским текстом не ретраится (error_type из classify)', async () => {

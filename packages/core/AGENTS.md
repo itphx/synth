@@ -65,7 +65,12 @@
   `assistant` + `toolUse`, `tool`-результаты идут парными по `toolCallId`.
   Осиротевших `tool`-сообщений (без предшествующего `tool_calls`) в выдаче быть не
   должно: это ломает OpenAI-совместимые API и Anthropic (`tool_result` требует
-  парный `tool_use`). Атрибуцию ставит **код, а не модель** (префикс — часть
+  парный `tool_use`). Симметричное правило — **ADR-155**: `assistant(tool_calls)`
+  обязан идти сразу за своими `tool`-результатами; поэтому маппинг в конце
+  прогоняет `repairToolPairing` (`providers/tool-pairing.ts`) — та же защита
+  стоит на отправке (`GatewayProvider`) и на пути ребёнка (`run-cycle`), а
+  внешние записи попадают в историю только через `steerInbox`/`pendingMessages`
+  (инвариант 38). Атрибуцию ставит **код, а не модель** (префикс — часть
   контракта истории), поэтому правило «не добавляй `[agentRole]:` к своим
   ответам» живёт в блоке `participants`
   (`prompts/system/PARTICIPANTS_NOTICE.{ru,en}.md`, `{ROLE_NAME}` подставляет

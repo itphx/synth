@@ -13,13 +13,23 @@
  *
  * Ошибка записи **не должна** ломать ход: вызывающая сторона ловит её и
  * пишет warning — остановка уже состоялась, а её фиксация — best-effort.
+ *
+ * ADR-155 п. 3: **все** стоп-записи идут только после закрытия открытых
+ * tool-вызовов (`closeOpenToolCalls`): ход терминален, но батч
+ * `assistant(tool_calls)` без результатов остался бы разорванным, и любая
+ * запись встала бы ровно в этот разрыв (плюс следующий ход получил бы `400`).
+ * Точка одна — этот писатель, поэтому ею покрыты все вызывающие
+ * (`process-finalize`, `orchestrator/errors.ts`, `orchestrator.ts`,
+ * `run-cycle.ts`, `background/lost-records.ts`, отказ по бюджету в `deps.ts`).
  */
 import type { Message } from '@itphx/synth-shared';
 import type { SessionManager } from '../sessions/manager.js';
 import type { EventBus } from '../events/bus.js';
 import { serializeMessage } from '../server/serialize.js';
+import { warning } from '../logger.js';
 import { STOP_MESSAGE_TYPE, buildStopRecord } from './stop-reason.js';
 import type { StopRecordInput } from './stop-reason.js';
+import { closeOpenToolCalls } from './orchestrator/turn-repair.js';
 
 /** Вход общего писателя записи причины остановки. */
 export interface AppendStopRecordOptions {
@@ -89,6 +99,30 @@ export async function appendStopRecord(
 
   if (dedupeKey && (await hasStopRecord(sessionManager, sessionId, dedupeKey))) {
     return { appended: false };
+  }
+
+  // ADR-155 п. 3: перед записью — закрыть открытые tool-вызовы tombstone'ами.
+  // Без резолвера: ход терминален, доигрывать нечего (доигрывание —
+  // `resumeOpenTaskCalls` в пути восстановления). Рекурсии нет: `turn-repair`
+  // стоп-записей не пишет, а `findOpenToolCalls` после закрытия даёт пустой
+  // список, поэтому повторный вызов `appendStopRecord` лишних записей не делает.
+  try {
+    const repair = await closeOpenToolCalls({ sessionManager, eventBus, sessionId });
+    if (repair.closed > 0) {
+      warning(
+        'STOP_RECORD',
+        `перед записью причины остановки закрыто открытых tool-вызовов: ${repair.closed} `
+          + `(сессия ${sessionId}, tombstone: ${repair.tombstoned})`,
+      );
+    }
+  } catch (err) {
+    // Закрытие вызовов — страховка протокола, а не условие записи причины:
+    // сбой ремонта не должен отменять фиксацию остановки.
+    warning(
+      'STOP_RECORD',
+      `не удалось закрыть открытые tool-вызовы сессии ${sessionId}: `
+        + `${err instanceof Error ? err.message : String(err)}`,
+    );
   }
 
   let message = buildStopRecord(input);
