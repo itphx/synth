@@ -13,6 +13,7 @@ import type { ContextFileRepository } from '../../../storage/ports/context-file-
 import { renderUnavailableTools, wrapStateContent, type UnavailableTool } from '../../context/state-messages.js';
 import { isWorkspaceDependentTool } from '../../permission/availability.js';
 import { reasoningBlocksOfMessage, toLlmReasoningBlocks } from '../../reasoning-blocks.js';
+import { messageMediaRefs } from '../../attachments/media-refs.js';
 import { resolveAgentRoleAlias } from '../../agents/index.js';
 import { isRuntimeDepAvailable, RUNTIME_DEP_BINARY, TOOL_RUNTIME_DEP, type RuntimeDeps } from '../runtime-deps.js';
 
@@ -146,6 +147,12 @@ export function messageToLLMMessage(
     ? msg.metadata.type
     : undefined;
 
+  // ADR-115: ссылки на вложения реплики ребёнка: байты доставит шов
+  // `prepareRequestMessages` перед `chatAsync` (в цикле саб-агента —
+  // `extra.prepareRequestMedia`). Медиа assistant — исходящее, не отправляется;
+  // у state-сообщений (`role: system` → synthetic user) медиа тоже нет.
+  const mediaRefs = stateType === undefined ? messageMediaRefs(msg) : [];
+
   return {
     id: msg.id,
     role: stateType !== undefined ? 'user' : (roleMap[msg.role] || 'user'),
@@ -173,6 +180,7 @@ export function messageToLLMMessage(
       && !isForeignModelMessage(msg, currentPair)
       ? toLlmReasoningBlocks(reasoningBlocksOfMessage(msg))
       : undefined,
+    ...(mediaRefs.length > 0 ? { mediaRefs } : {}),
   };
 }
 

@@ -33,7 +33,8 @@
 - мотивация решения и альтернативы — [ADR-118](./arch_decisions/adr-118-message-stream-v2.md);
 - транспорт (WS/SSE, `TransportClient`, `EventHub`) — [ADR-008](./arch_decisions/adr-008-websocket-events.md),
   [ADR-024](./arch_decisions/adr-024-eventhub-transport.md), [API_V2.md](./API_V2.md) §3;
-- вложения и их гидратация — [ADR-115](./arch_decisions/adr-115-multimodal-input.md);
+- вложения: доставка медиа в запрос — один шов (`prepareRequestMessages`), см.
+  [ADR-115](./arch_decisions/adr-115-multimodal-input.md) §аддендум 2026-12-02;
 - фоновые прогоны — [ADR-111](./arch_decisions/adr-111-background-subagent-sessions.md),
   [ADR-113](./arch_decisions/adr-113-background-processes.md).
 
@@ -1732,8 +1733,14 @@ sequenceDiagram
    `MAX_ATTACHMENT_BASE64_BYTES` (отбрасываются самые старые).
 5. Модель сессии не меняется никогда; расход aux-вызова виден в аналитике отдельно; `stripMetadata`
    (EXIF/IPTC/XMP) срезается только при отправке — в blob лежит оригинал.
+6. **Ссылки — на сообщении, байты — в шве.** Маппинг истории кладёт ссылки в `LLMMessage.mediaRefs`
+   (только реплики `user`), поэтому инъекция в разрыв (steering, ADR-104) и любая пересборка
+   контекста посреди хода (recovery по overflow, mid-turn compression, дочерняя сессия) несут медиа
+   автоматически, а байты подставляет `prepareRequestMessages` непосредственно перед вызовом
+   провайдера (повторный вызов идемпотентен). Гидратация по индексу сообщений как способ доставки
+   запрещена — гейт `engine/attachments/provider-call-census.test.ts` (инвариант 39 в `AGENTS.md`).
 
-Код: `engine/attachments/{hydrate,derive,materialize}.ts`,
+Код: `engine/attachments/{media-refs,prepare,hydrate,derive,materialize}.ts`,
 `packages/ui/src/components/chat/attachments`.
 
 ### 8.30 Пустой ответ и doom loop

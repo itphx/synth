@@ -5,11 +5,10 @@
 import { describe, it, expect, vi } from 'vitest';
 import { MessageRole, type MediaPartData, type Message, type Part } from '@itphx/synth-shared';
 import type { LLMMessage } from '../../providers/base.js';
-import {
-  hydrateMessageAttachments,
-  MAX_ATTACHMENT_BASE64_BYTES,
-  type HydrateDeps,
-} from './hydrate.js';
+import { MAX_ATTACHMENT_BASE64_BYTES, type HydrateDeps, type HydrateOptions } from './hydrate.js';
+import { prepareRequestMessages } from './prepare.js';
+import { messageMediaRefs } from './media-refs.js';
+import { sessionMessagesToLlm } from '../orchestrator/prompt-info.js';
 
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
 const PDF_BYTES = Buffer.from('%PDF-1.7\n');
@@ -114,12 +113,37 @@ function makeDeps(
   };
 }
 
-describe('hydrateMessageAttachments (ADR-115)', () => {
+/**
+ * Прогон шва доставки так, как его видит ход: ссылки на вложения уже лежат в
+ * LLM-сообщениях (`mediaRefs` — их ставит маппинг истории
+ * `sessionMessagesToLlm`), а `source` — история, из которой они собраны.
+ * Соответствие сообщения истории — по позиции (в проде его обеспечивает сам
+ * маппинг); здесь это лишь тестовая обвязка, кода доставки не касается.
+ */
+async function hydrate(
+  messages: LLMMessage[],
+  source: readonly Message[],
+  deps: HydrateDeps,
+  options: HydrateOptions = {},
+): Promise<LLMMessage[]> {
+  let changed = false;
+  const withRefs = messages.map((message, index) => {
+    const src = source[index];
+    if (!src) return message;
+    const refs = messageMediaRefs(src);
+    if (refs.length === 0) return message;
+    changed = true;
+    return { ...message, mediaRefs: refs };
+  });
+  return prepareRequestMessages(changed ? withRefs : messages, deps, options);
+}
+
+describe('prepareRequestMessages (ADR-115)', () => {
   it('читает байты вложения через порт и заполняет attachments', async () => {
     const deps = makeDeps({ 'attachments/aa/image': PNG_BYTES });
     const source = [sourceMessage({ parts: [mediaPart('image', { blobPath: 'attachments/aa/image' })] })];
 
-    const result = await hydrateMessageAttachments(
+    const result = await hydrate(
       [llmMessage()],
       source,
       deps,
@@ -140,7 +164,7 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
       sourceMessage({ parts: [mediaPart('image', { blobPath: 'attachments/aa/jpeg' })] }),
     ];
 
-    const result = await hydrateMessageAttachments([llmMessage()], source, deps, {
+    const result = await hydrate([llmMessage()], source, deps, {
       modalities: ['image'],
     });
 
@@ -154,7 +178,8 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
     expect(await deps.read('attachments/aa/jpeg')).toEqual(raw);
   });
 
-  it('сопоставляет сообщения по индексу с учётом фильтра sessionMessagesToLlm (disabled)', async () => {    const deps = makeDeps({
+  it('вложения отключённого сообщения не доставляются (фильтр маппинга истории)', async () => {
+    const deps = makeDeps({
       'attachments/aa/skip': PNG_BYTES,
       'attachments/aa/image': PNG_BYTES,
     });
@@ -170,10 +195,12 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
       }),
     ];
 
-    const result = await hydrateMessageAttachments([llmMessage()], source, deps, {
-      modalities: ['image'],
-    });
+    // Ссылки ставит маппинг истории: выключенное сообщение в контекст не
+    // попадает вовсе, значит и его вложение не читается.
+    const messages = sessionMessagesToLlm(source);
+    const result = await prepareRequestMessages(messages, deps, { modalities: ['image'] });
 
+    expect(result).toHaveLength(1);
     expect(result[0]!.attachments?.[0]?.base64).toBe(PNG_BYTES.toString('base64'));
     expect(deps.reads).toEqual(['attachments/aa/image']);
   });
@@ -184,12 +211,12 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
       sourceMessage({ parts: [mediaPart('file', { blobPath: 'attachments/aa/pdf', mime: 'application/pdf' })] }),
     ];
 
-    const withoutPdf = await hydrateMessageAttachments([llmMessage()], source, deps, {
+    const withoutPdf = await hydrate([llmMessage()], source, deps, {
       modalities: ['text', 'image'],
     });
     expect(withoutPdf[0]!.attachments).toBeUndefined();
 
-    const withPdf = await hydrateMessageAttachments([llmMessage()], source, deps, {
+    const withPdf = await hydrate([llmMessage()], source, deps, {
       modalities: ['text', 'pdf'],
     });
     expect(withPdf[0]!.attachments?.[0]).toEqual({
@@ -208,7 +235,7 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
     // Модальности модели неизвестны (каталог провайдера их не сообщил):
     // вложение отправляется как есть — ошибку непринятого типа вернёт
     // провайдер, тихой потери вложения быть не должно.
-    const result = await hydrateMessageAttachments([llmMessage()], source, deps);
+    const result = await hydrate([llmMessage()], source, deps);
 
     expect(result[0]!.attachments?.[0]).toEqual({
       mime: 'application/pdf',
@@ -223,7 +250,7 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
     const deps = makeDeps({ 'attachments/aa/image': PNG_BYTES });
     const source = [sourceMessage({ parts: [mediaPart('image', { blobPath: 'attachments/aa/image' })] })];
 
-    const result = await hydrateMessageAttachments([llmMessage()], source, deps, { modalities: [] });
+    const result = await hydrate([llmMessage()], source, deps, { modalities: [] });
 
     expect(result[0]!.attachments?.[0]?.base64).toBe(PNG_BYTES.toString('base64'));
     expect(result[0]!.debug?.attachmentsDropped).toBeUndefined();
@@ -235,7 +262,7 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
       sourceMessage({ parts: [mediaPart('image', { blobPath: 'attachments/aa/missing' })] }),
     ];
 
-    const result = await hydrateMessageAttachments([llmMessage()], source, deps, {
+    const result = await hydrate([llmMessage()], source, deps, {
       modalities: ['image'],
     });
 
@@ -262,7 +289,7 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
     ];
     const base64Length = PNG_BYTES.toString('base64').length;
 
-    const result = await hydrateMessageAttachments(
+    const result = await hydrate(
       [llmMessage({ id: 'm-old' }), llmMessage({ id: 'm-new' })],
       source,
       deps,
@@ -294,7 +321,7 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
     const base64Length = PNG_BYTES.toString('base64').length;
     const refs: Array<{ name?: string; reason: string }> = [];
 
-    const result = await hydrateMessageAttachments(
+    const result = await hydrate(
       [llmMessage()],
       source,
       deps,
@@ -321,7 +348,7 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
     const source = [sourceMessage({ parts: [mediaPart('image', { blobPath: 'attachments/aa/image' })] })];
     const logs: string[] = [];
 
-    const result = await hydrateMessageAttachments([llmMessage()], source, deps, {
+    const result = await hydrate([llmMessage()], source, deps, {
       modalities: ['text'],
       log: (message) => logs.push(message),
     });
@@ -355,7 +382,7 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
     const sourceBefore = JSON.stringify(source);
     const template = '[ATTACHMENTS NOT DELIVERED]\n{items}';
 
-    const result = await hydrateMessageAttachments([llmMessage({ content: text })], source, deps, {
+    const result = await hydrate([llmMessage({ content: text })], source, deps, {
       modalities: ['text'],
       noticeTemplate: template,
     });
@@ -388,7 +415,7 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
       }),
     ];
 
-    const withoutTemplate = await hydrateMessageAttachments([llmMessage()], source, deps, {
+    const withoutTemplate = await hydrate([llmMessage()], source, deps, {
       modalities: ['text'],
     });
     expect(withoutTemplate[0]!.content).toBe(
@@ -396,7 +423,7 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
     );
 
     // Пустой шаблон — то же поведение, что и отсутствующий.
-    const emptyTemplate = await hydrateMessageAttachments([llmMessage()], source, deps, {
+    const emptyTemplate = await hydrate([llmMessage()], source, deps, {
       modalities: ['text'],
       noticeTemplate: '   ',
     });
@@ -418,7 +445,7 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
     ];
     const refs: Array<{ name?: string; mime: string; blobPath: string; reason: string }> = [];
 
-    const result = await hydrateMessageAttachments([llmMessage()], source, deps, {
+    const result = await hydrate([llmMessage()], source, deps, {
       modalities: ['text'],
       noticeTemplate: '{items}',
       materialize: async (ref) => {
@@ -449,7 +476,7 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
       }),
     ];
 
-    const result = await hydrateMessageAttachments([llmMessage()], source, deps, {
+    const result = await hydrate([llmMessage()], source, deps, {
       modalities: ['text'],
       materialize: async () => null,
     });
@@ -475,7 +502,7 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
     ];
     const logs: string[] = [];
 
-    const result = await hydrateMessageAttachments([llmMessage()], source, deps, {
+    const result = await hydrate([llmMessage()], source, deps, {
       modalities: ['text'],
       noticeTemplate: '{items}',
       materialize: async () => {
@@ -508,7 +535,7 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
     const template = '[ATTACHMENTS NOT DELIVERED]\n{items}';
     const options = { modalities: ['text' as const], noticeTemplate: template };
 
-    const result = await hydrateMessageAttachments([llmMessage()], source, deps, options);
+    const result = await hydrate([llmMessage()], source, deps, options);
 
     expect(result[0]!.content).toBe(
       'вопрос\n\n[ATTACHMENTS NOT DELIVERED]'
@@ -520,7 +547,7 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
     expect(result[0]!.content.split('[ATTACHMENTS NOT DELIVERED]')).toHaveLength(2);
 
     // Порядок пометок не зависит от повторного прогона.
-    const again = await hydrateMessageAttachments([llmMessage()], source, deps, options);
+    const again = await hydrate([llmMessage()], source, deps, options);
     expect(again[0]!.content).toBe(result[0]!.content);
   });
 
@@ -528,7 +555,7 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
     const deps = makeDeps({});
     const messages = [llmMessage()];
 
-    const result = await hydrateMessageAttachments(messages, [sourceMessage()], deps, {
+    const result = await hydrate(messages, [sourceMessage()], deps, {
       modalities: ['text'],
     });
 
@@ -542,7 +569,7 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
     const messagesBefore = JSON.stringify(messages);
     const sourceBefore = JSON.stringify(source);
 
-    const result = await hydrateMessageAttachments(messages, source, deps, { modalities: ['image'] });
+    const result = await hydrate(messages, source, deps, { modalities: ['image'] });
 
     expect(result).not.toBe(messages);
     expect(result[0]).not.toBe(messages[0]);
@@ -555,7 +582,7 @@ describe('hydrateMessageAttachments (ADR-115)', () => {
  * ADR-115 §«Модели обработки по модальностям»: derive в гидратации —
  * native → aux-текст → отброс.
  */
-describe('hydrateMessageAttachments: derive (ADR-115)', () => {
+describe('prepareRequestMessages: derive (ADR-115)', () => {
   function imageSource(): Message[] {
     return [
       sourceMessage({
@@ -599,7 +626,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
     const deps = makeDeps({ 'attachments/aa/image': PNG_BYTES });
     const derive = vi.fn(async () => 'Схема зала и подписи');
 
-    const result = await hydrateMessageAttachments([llmMessage()], imageSource(), deps, {
+    const result = await hydrate([llmMessage()], imageSource(), deps, {
       modalities: ['text'],
       derive,
     });
@@ -624,7 +651,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
     const derive = vi.fn(async () => null);
     const refs: Array<{ reason: string }> = [];
 
-    const result = await hydrateMessageAttachments([llmMessage()], imageSource(), deps, {
+    const result = await hydrate([llmMessage()], imageSource(), deps, {
       modalities: ['text'],
       derive,
       noticeTemplate: '{items}',
@@ -650,7 +677,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
     const deps = makeDeps({ 'attachments/aa/image': PNG_BYTES });
     const logs: string[] = [];
 
-    const result = await hydrateMessageAttachments([llmMessage()], imageSource(), deps, {
+    const result = await hydrate([llmMessage()], imageSource(), deps, {
       modalities: ['text'],
       derive: async () => {
         throw new Error('aux down');
@@ -667,7 +694,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
     const deps = makeDeps({ 'attachments/aa/image': PNG_BYTES });
     const derive = vi.fn(async () => 'не должно вызываться');
 
-    const result = await hydrateMessageAttachments([llmMessage()], imageSource(), deps, {
+    const result = await hydrate([llmMessage()], imageSource(), deps, {
       modalities: ['text', 'image'],
       derive,
     });
@@ -681,7 +708,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
     const deps = makeDeps({ 'attachments/aa/voice.ogg': Buffer.from('OggS') });
     const derive = vi.fn(async () => 'транскрипт голосового');
 
-    const result = await hydrateMessageAttachments([llmMessage()], audioSource(), deps, {
+    const result = await hydrate([llmMessage()], audioSource(), deps, {
       modalities: ['text', 'audio'],
       derive,
     });
@@ -706,7 +733,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
     // Модальность `audio` в каталоге есть, но протокол не умеет ogg
     // (Anthropic-совместимый): без aux вложение должно стать «недоставленным»,
     // а не пропасть у провайдера.
-    const result = await hydrateMessageAttachments([llmMessage()], audioSource(), deps, {
+    const result = await hydrate([llmMessage()], audioSource(), deps, {
       modalities: ['text', 'audio'],
       canDeliverNative: () => false,
       derive,
@@ -723,7 +750,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
     const deps = makeDeps({ 'attachments/aa/clip.mp4': Buffer.from('ftyp') });
     const derive = vi.fn(async () => 'На кадрах: двор и две машины');
 
-    const result = await hydrateMessageAttachments([llmMessage()], videoSource(), deps, {
+    const result = await hydrate([llmMessage()], videoSource(), deps, {
       modalities: ['text', 'video'],
       canDeliverNative: () => false,
       derive,
@@ -739,7 +766,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
     const deps = makeDeps({ 'attachments/aa/clip.mp4': Buffer.from('ftyp') });
     const derive = vi.fn(async () => 'не должен вызываться');
 
-    const result = await hydrateMessageAttachments([llmMessage()], videoSource(), deps, {
+    const result = await hydrate([llmMessage()], videoSource(), deps, {
       modalities: ['text', 'video'],
       canDeliverNative: () => true,
       derive,
@@ -764,7 +791,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
 
     // Модель принимает video, но не audio: аудио уходит aux-модели (derive),
     // а не упаковывается в MP4 — видео-модальность не даёт звука.
-    const result = await hydrateMessageAttachments([llmMessage()], audioSource(), deps, {
+    const result = await hydrate([llmMessage()], audioSource(), deps, {
       modalities: ['text', 'video'],
       canDeliverNative: (mime) => mime === 'video/mp4',
       derive,
@@ -781,7 +808,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
     const derive = vi.fn(async () => 'не должен вызываться');
     const deriveVideoAudio = vi.fn(async () => 'на записи: «привет, это тест»');
 
-    const result = await hydrateMessageAttachments([llmMessage()], videoSource(), deps, {
+    const result = await hydrate([llmMessage()], videoSource(), deps, {
       modalities: ['text', 'video'],
       canDeliverNative: () => true,
       derive,
@@ -814,7 +841,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
     const deriveVideoAudio = vi.fn(async () => 'не должен вызываться');
 
     // Модель принимает audio — транскрипт не нужен.
-    const withAudio = await hydrateMessageAttachments([llmMessage()], videoSource(), deps, {
+    const withAudio = await hydrate([llmMessage()], videoSource(), deps, {
       modalities: ['text', 'video', 'audio'],
       canDeliverNative: () => true,
       derive,
@@ -825,7 +852,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
     expect(deriveVideoAudio).not.toHaveBeenCalled();
 
     // Модель без audio, а aux-модель аудио не назначена — без транскрипта.
-    const withoutAux = await hydrateMessageAttachments([llmMessage()], videoSource(), deps, {
+    const withoutAux = await hydrate([llmMessage()], videoSource(), deps, {
       modalities: ['text', 'video'],
       canDeliverNative: () => true,
       derive,
@@ -839,7 +866,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
   it('video без aux-модели → отброс modality, без тихой потери', async () => {
     const deps = makeDeps({ 'attachments/aa/clip.mp4': Buffer.from('ftyp') });
 
-    const result = await hydrateMessageAttachments([llmMessage()], videoSource(), deps, {
+    const result = await hydrate([llmMessage()], videoSource(), deps, {
       modalities: ['text', 'video'],
       canDeliverNative: () => false,
       noticeTemplate: '{items}',
@@ -856,7 +883,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
   it('audio-формат не поддержан транспортом, derive нет → отброс modality', async () => {
     const deps = makeDeps({ 'attachments/aa/voice.ogg': Buffer.from('OggS') });
 
-    const result = await hydrateMessageAttachments([llmMessage()], audioSource(), deps, {
+    const result = await hydrate([llmMessage()], audioSource(), deps, {
       modalities: ['text', 'audio'],
       canDeliverNative: () => false,
       noticeTemplate: '{items}',
@@ -873,7 +900,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
   it('audio wav поддержан транспортом, derive null → нативно', async () => {
     const deps = makeDeps({ 'attachments/aa/voice.wav': Buffer.from('RIFF0000') });
 
-    const result = await hydrateMessageAttachments(
+    const result = await hydrate(
       [llmMessage()],
       audioSource('audio/wav', 'voice.wav'),
       deps,
@@ -896,7 +923,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
     // Каталог провайдера модальностей не сообщил (`modalities` не задан), но
     // aux-модель семейства назначена: провайдер может молча выкинуть тип —
     // вместо байтов в диалог идёт текст.
-    const result = await hydrateMessageAttachments([llmMessage()], imageSource(), deps, { derive });
+    const result = await hydrate([llmMessage()], imageSource(), deps, { derive });
 
     expect(derive).toHaveBeenCalledTimes(1);
     expect(derive).toHaveBeenCalledWith({
@@ -916,7 +943,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
   it('модальности неизвестны + derive → whitespace-текст: нативно (успех — только непустой)', async () => {
     const deps = makeDeps({ 'attachments/aa/image': PNG_BYTES });
 
-    const result = await hydrateMessageAttachments([llmMessage()], imageSource(), deps, {
+    const result = await hydrate([llmMessage()], imageSource(), deps, {
       derive: async () => '   \n',
     });
 
@@ -929,7 +956,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
     const derive = vi.fn(async () => null);
     const refs: string[] = [];
 
-    const result = await hydrateMessageAttachments([llmMessage()], imageSource(), deps, {
+    const result = await hydrate([llmMessage()], imageSource(), deps, {
       derive,
       noticeTemplate: '{items}',
       materialize: async (ref) => {
@@ -954,7 +981,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
     const deps = makeDeps({ 'attachments/aa/image': PNG_BYTES });
     const logs: string[] = [];
 
-    const result = await hydrateMessageAttachments([llmMessage()], imageSource(), deps, {
+    const result = await hydrate([llmMessage()], imageSource(), deps, {
       derive: async () => {
         throw new Error('aux down');
       },
@@ -970,7 +997,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
   it('модальности неизвестны + derive не задан → нативно (derive не вызывается)', async () => {
     const deps = makeDeps({ 'attachments/aa/image': PNG_BYTES });
 
-    const result = await hydrateMessageAttachments([llmMessage()], imageSource(), deps, {
+    const result = await hydrate([llmMessage()], imageSource(), deps, {
       modalities: [],
     });
 
@@ -990,7 +1017,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
     ];
     const template = 'model={model}; modalities={modalities}\n{items}';
 
-    const withModel = await hydrateMessageAttachments([llmMessage()], source, deps, {
+    const withModel = await hydrate([llmMessage()], source, deps, {
       modalities: ['text'],
       noticeTemplate: template,
       modelLabel: 'itphx/text-small',
@@ -999,7 +1026,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
     expect(withModel[0]!.content).toContain('model=itphx/text-small; modalities=text');
     expect(withModel[0]!.content).toContain('- док.pdf (application/pdf) — modality');
 
-    const withoutModel = await hydrateMessageAttachments([llmMessage()], source, deps, {
+    const withoutModel = await hydrate([llmMessage()], source, deps, {
       modalities: ['text'],
       noticeTemplate: template,
     });
@@ -1020,7 +1047,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
       }),
     ];
 
-    const result = await hydrateMessageAttachments([llmMessage()], source, deps, {
+    const result = await hydrate([llmMessage()], source, deps, {
       modalities: ['text'],
       noticeTemplate: '{items}',
       derive: async (input) => (input.family === 'image' ? 'описание фото' : null),
@@ -1040,7 +1067,7 @@ describe('hydrateMessageAttachments: derive (ADR-115)', () => {
  * assistant-сообщении — исходящее (шлюзы/UI через `stream.done.attachments`),
  * провайдеру не отправляется.
  */
-describe('hydrateMessageAttachments: только реплики пользователя', () => {
+describe('prepareRequestMessages: только реплики пользователя', () => {
   /** Assistant-сообщение с медиа-частью (исходящее вложение). */
   function assistantImageSource(): Message[] {
     return [
@@ -1057,7 +1084,7 @@ describe('hydrateMessageAttachments: только реплики пользов�
     const derive = vi.fn(async () => 'не должно вызываться');
     const messages = [llmMessage({ role: 'assistant' })];
 
-    const result = await hydrateMessageAttachments(messages, assistantImageSource(), deps, {
+    const result = await hydrate(messages, assistantImageSource(), deps, {
       // Модальность не принята — при обходе роли это вызвало бы derive.
       modalities: ['text'],
       derive,
@@ -1080,7 +1107,7 @@ describe('hydrateMessageAttachments: только реплики пользов�
     const userSource = [sourceMessage({ parts: [mediaPart('image', { blobPath: 'attachments/aa/image', name: 'plan.png' })] })];
 
     // Модальность не принята → текст aux-модели вместо байтов.
-    const derived = await hydrateMessageAttachments([llmMessage()], userSource, deps, {
+    const derived = await hydrate([llmMessage()], userSource, deps, {
       modalities: ['text'],
       derive: async () => 'Схема зала',
     });
@@ -1088,7 +1115,7 @@ describe('hydrateMessageAttachments: только реплики пользов�
     expect(derived[0]!.debug?.attachmentsDerived).toBe(1);
 
     // Модальность принята → байты вложения.
-    const native = await hydrateMessageAttachments([llmMessage()], userSource, deps, {
+    const native = await hydrate([llmMessage()], userSource, deps, {
       modalities: ['text', 'image'],
     });
     expect(native[0]!.attachments?.[0]?.base64).toBe(PNG_BYTES.toString('base64'));
@@ -1111,7 +1138,7 @@ describe('hydrateMessageAttachments: только реплики пользов�
     ];
     const base64Length = PNG_BYTES.toString('base64').length;
 
-    const result = await hydrateMessageAttachments(
+    const result = await hydrate(
       [llmMessage({ id: 'm-u1' }), llmMessage({ id: 'm-a1', role: 'assistant' }), llmMessage({ id: 'm-u2' })],
       source,
       deps,
@@ -1132,7 +1159,7 @@ describe('hydrateMessageAttachments: только реплики пользов�
   });
 });
 
-describe('hydrateMessageAttachments: сжатие на отправке (ADR-115)', () => {
+describe('prepareRequestMessages: сжатие на отправке (ADR-115)', () => {
   const COMPRESSED = Buffer.from('compressed-jpeg-bytes');
 
   function imageSource(): Message[] {
@@ -1155,7 +1182,7 @@ describe('hydrateMessageAttachments: сжатие на отправке (ADR-115
       name: 'plan.jpg',
     }));
 
-    const result = await hydrateMessageAttachments([llmMessage()], imageSource(), deps, {
+    const result = await hydrate([llmMessage()], imageSource(), deps, {
       modalities: ['image'],
       compress,
     });
@@ -1188,7 +1215,7 @@ describe('hydrateMessageAttachments: сжатие на отправке (ADR-115
       }),
     ];
 
-    await hydrateMessageAttachments([llmMessage()], source, deps, {
+    await hydrate([llmMessage()], source, deps, {
       modalities: ['video'],
       compress,
     });
@@ -1206,7 +1233,7 @@ describe('hydrateMessageAttachments: сжатие на отправке (ADR-115
     const deps = makeDeps({ 'attachments/aa/image': PNG_BYTES });
     const compress = vi.fn(async () => null);
 
-    const result = await hydrateMessageAttachments([llmMessage()], imageSource(), deps, {
+    const result = await hydrate([llmMessage()], imageSource(), deps, {
       modalities: ['image'],
       compress,
     });
@@ -1224,7 +1251,7 @@ describe('hydrateMessageAttachments: сжатие на отправке (ADR-115
     const deps = makeDeps({ 'attachments/aa/image': PNG_BYTES });
     const logs: string[] = [];
 
-    const result = await hydrateMessageAttachments([llmMessage()], imageSource(), deps, {
+    const result = await hydrate([llmMessage()], imageSource(), deps, {
       modalities: ['image'],
       compress: async () => {
         throw new Error('ffmpeg down');
@@ -1246,7 +1273,7 @@ describe('hydrateMessageAttachments: сжатие на отправке (ADR-115
       }),
     ];
 
-    await hydrateMessageAttachments([llmMessage()], source, deps, {
+    await hydrate([llmMessage()], source, deps, {
       modalities: ['pdf'],
       compress,
     });
@@ -1265,7 +1292,7 @@ describe('hydrateMessageAttachments: сжатие на отправке (ADR-115
       }),
     ];
 
-    await hydrateMessageAttachments([llmMessage({ role: 'assistant' })], source, deps, {
+    await hydrate([llmMessage({ role: 'assistant' })], source, deps, {
       modalities: ['image'],
       compress,
     });
@@ -1279,7 +1306,7 @@ describe('hydrateMessageAttachments: сжатие на отправке (ADR-115
     const compress = vi.fn(async () => null);
     const derive = vi.fn(async () => 'описание');
 
-    await hydrateMessageAttachments([llmMessage()], imageSource(), deps, {
+    await hydrate([llmMessage()], imageSource(), deps, {
       modalities: ['text'],
       derive,
       compress,
@@ -1295,7 +1322,7 @@ describe('hydrateMessageAttachments: сжатие на отправке (ADR-115
  * (фаза C). Читаются только выбранные вложения; порядок выдачи —
  * хронологический, а отбор идёт от самых новых к старым.
  */
-describe('hydrateMessageAttachments: бюджет base64 без чтения всей истории', () => {
+describe('prepareRequestMessages: бюджет base64 без чтения всей истории', () => {
   /** Оценка base64 по размеру: `ceil(size/3)*4` (как в гидратации). */
   function estimate(size: number): number {
     return Math.ceil(size / 3) * 4;
@@ -1313,7 +1340,7 @@ describe('hydrateMessageAttachments: бюджет base64 без чтения в�
       sourceMessage({ id: 'new', parts: [mediaPart('image', { blobPath: 'attachments/aa/new' })] }),
     ];
 
-    const result = await hydrateMessageAttachments(
+    const result = await hydrate(
       [llmMessage({ id: 'm-old1' }), llmMessage({ id: 'm-old2' }), llmMessage({ id: 'm-new' })],
       source,
       deps,
@@ -1346,7 +1373,7 @@ describe('hydrateMessageAttachments: бюджет base64 без чтения в�
       sourceMessage({ id: 'tiny', parts: [mediaPart('image', { blobPath: 'attachments/aa/tiny' })] }),
     ];
 
-    const result = await hydrateMessageAttachments(
+    const result = await hydrate(
       [llmMessage({ id: 'm-huge' }), llmMessage({ id: 'm-tiny' })],
       source,
       deps,
@@ -1383,7 +1410,7 @@ describe('hydrateMessageAttachments: бюджет base64 без чтения в�
       name: 'clip.mp4',
     }));
 
-    const result = await hydrateMessageAttachments([llmMessage()], source, deps, {
+    const result = await hydrate([llmMessage()], source, deps, {
       modalities: ['video'],
       compress,
       maxTotalBase64Bytes: estimate(compressed.length),
@@ -1410,7 +1437,7 @@ describe('hydrateMessageAttachments: бюджет base64 без чтения в�
     ];
     const one = estimate(PNG_BYTES.length);
 
-    const exact = await hydrateMessageAttachments(
+    const exact = await hydrate(
       [llmMessage({ id: 'm-old' }), llmMessage({ id: 'm-new' })],
       source,
       deps,
@@ -1424,7 +1451,7 @@ describe('hydrateMessageAttachments: бюджет base64 без чтения в�
       'attachments/aa/old': PNG_BYTES,
       'attachments/aa/new': PNG_BYTES,
     });
-    const tight = await hydrateMessageAttachments(
+    const tight = await hydrate(
       [llmMessage({ id: 'm-old' }), llmMessage({ id: 'm-new' })],
       source,
       depsTight,
@@ -1456,7 +1483,7 @@ describe('hydrateMessageAttachments: бюджет base64 без чтения в�
       sourceMessage({ parts: [mediaPart('image', { blobPath: 'attachments/aa/third', name: 'third.png' })] }),
     ];
 
-    const result = await hydrateMessageAttachments([llmMessage(), llmMessage()], source, deps, {
+    const result = await hydrate([llmMessage(), llmMessage()], source, deps, {
       modalities: ['image'],
       maxTotalBase64Bytes: estimate(first.length) + estimate(second.length) + estimate(third.length),
     });

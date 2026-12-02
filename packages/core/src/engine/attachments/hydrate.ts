@@ -6,9 +6,15 @@
  * base64, поэтому прямо перед сборкой запроса ссылки превращаются в
  * `LLMAttachment[]` (`mime` + `name?` + `base64`).
  *
+ * Ссылки приносит сам LLMMessage (`mediaRefs`, заполняется маппингом истории —
+ * `attachments/media-refs.ts`): сопоставления LLM-сообщений с историей по
+ * индексу больше нет. Единственная точка входа запроса —
+ * `attachments/prepare.ts#prepareRequestMessages` (бюджет на весь запрос,
+ * идемпотентность); этот модуль — её исполнительная часть.
+ *
  * Правила:
- *  - сообщения сопоставляются с исходной историей **по индексу** (порядок
- *    тот же, что отфильтровал `sessionMessagesToLlm`);
+ *  - обрабатываются только сообщения с непустым `mediaRefs` (сообщения без
+ *    ссылок и сообщения, у которых уже есть `attachments`, не трогаются);
  *  - вложения собираются **только** из реплик пользователя (`MessageRole.USER`):
  *    медиа в assistant-сообщении — исходящее (для шлюзов/UI через
  *    `stream.done.attachments`), в контекст провайдера оно не идёт — часть
@@ -69,14 +75,13 @@ import {
   MessageRole,
   type AttachmentFamily,
   type AttachmentModality,
-  type MediaPartData,
-  type Message,
 } from '@itphx/synth-shared';
 import type { BlobStore } from '../../storage/ports/blob-store.js';
 import {
   attachmentModalityOf,
   type LLMAttachment,
   type LLMMessage,
+  type LlmMediaRef,
 } from '../../providers/base.js';
 import { AttachmentService } from './service.js';
 import { stripMetadata } from './strip-metadata.js';
@@ -206,9 +211,6 @@ export interface HydrateOptions {
   materialize?: (ref: DroppedAttachmentRef) => Promise<string | null>;
 }
 
-/** Медиа-типы частей сообщения (только они несут вложение). */
-const MEDIA_PART_TYPES: ReadonlySet<string> = new Set(['image', 'audio', 'video', 'file']);
-
 /** Вложение, отброшенное при гидратации (пометка в `debug`). */
 interface DroppedAttachment {
   mime: string;
@@ -303,43 +305,6 @@ function derivedBlocks(entries: readonly DerivedEntry[]): string {
     .join('');
 }
 
-/** Ссылка на вложение в истории сообщения. */
-interface MediaPartRef {
-  blobPath: string;
-  mime: string;
-  name?: string;
-}
-
-/**
- * Сообщения, которые `sessionMessagesToLlm` отдаёт модели (зеркало его
- * фильтра): по одному `LLMMessage` на каждое такое сообщение.
- */
-function includedSourceMessages(source: readonly Message[]): Message[] {
-  return source.filter((message) => {
-    if (message.disabled || message.hidden) return false;
-    if (message.role === MessageRole.INFO) return false;
-    if (message.role === MessageRole.ASSISTANT && message.metadata?.status === 'error') return false;
-    return true;
-  });
-}
-
-/** Ссылки на вложения в частях сообщения (в порядке частей). */
-function mediaPartRefs(message: Message): MediaPartRef[] {
-  const parts = message.parts ?? [];
-  const refs: MediaPartRef[] = [];
-  for (const part of parts) {
-    if (!MEDIA_PART_TYPES.has(part.type)) continue;
-    const data = part.data as Partial<MediaPartData> | undefined;
-    if (!data || typeof data.blobPath !== 'string' || typeof data.mime !== 'string') continue;
-    refs.push({
-      blobPath: data.blobPath,
-      mime: data.mime,
-      ...(typeof data.name === 'string' && data.name ? { name: data.name } : {}),
-    });
-  }
-  return refs;
-}
-
 /**
  * Модальность вложения, пересылаемая байтами: `text` (его содержимое уже в
  * `content`) и неизвестные типы не отправляются и «отброшенными» не считаются.
@@ -390,20 +355,26 @@ async function readStreamToBuffer(stream: Readable): Promise<Buffer> {
 }
 
 /**
- * Гидратация вложений в истории запроса.
+ * Гидратация вложений по ссылкам самих LLM-сообщений (`mediaRefs`).
  *
- * @param messages уже собранные LLM-сообщения (`sessionMessagesToLlm`)
- * @param source   сообщения сессии в том же порядке (до маппинга)
+ * Исполнительная часть шва подготовки запроса: превращает ссылки в байты,
+ * применяет модальностный/транспортный фильтр, aux-обработку, сжатие, бюджет
+ * base64 и блок «вложения не доставлены». Бюджет здесь — на переданный набор
+ * сообщений; общий бюджет запроса (с учётом уже подготовленных вложений)
+ * считает `prepareRequestMessages` и передаёт сюда остаток.
+ *
+ * `mediaRefs` не снимаются (это делает шов — он же отвечает за
+ * идемпотентность), вход не мутируется: возвращаются новые объекты.
+ *
+ * @param messages LLM-сообщения, у части из которых заполнены `mediaRefs`
  * @param deps     порты чтения blob-объектов
- * @param options  модальности модели и предел объёма
+ * @param options  модальности модели, aux-обработка и предел объёма
  */
-export async function hydrateMessageAttachments(
+export async function hydrateMediaRefs(
   messages: LLMMessage[],
-  source: readonly Message[],
   deps: HydrateDeps,
   options: HydrateOptions = {},
 ): Promise<LLMMessage[]> {
-  const included = includedSourceMessages(source);
   const maxTotal = options.maxTotalBase64Bytes ?? MAX_ATTACHMENT_BASE64_BYTES;
   // Модальности неизвестны (не заданы или пусты) — фильтра нет: вложение,
   // которое модель не примет, отклонит провайдер (ошибка видна пользователю).
@@ -500,16 +471,18 @@ export async function hydrateMessageAttachments(
     }
   };
 
-  const limit = Math.min(messages.length, included.length);
-  for (let index = 0; index < limit; index++) {
-    const current = included[index]!;
+  for (let index = 0; index < messages.length; index++) {
+    const current = messages[index]!;
     // Вложения — только из реплик пользователя: медиа в assistant-сообщении
     // исходящее (для шлюзов/UI через `stream.done.attachments`), в контекст
     // провайдера не идёт — часть провайдеров (OpenAI) вложения ассистента
     // отвергает. Пропускаем роль целиком: ни байтов, ни `derive`, ни пометки
     // «не доставлено», ни записи в `debug`, ни учёта в лимите объёма.
     if (current.role !== MessageRole.USER) continue;
-    const refs = mediaPartRefs(current);
+    // Байты уже доставлены (повторный вызов шва в том же ходе): blob не
+    // перечитываем и второй блок-пометка не дописываем.
+    if (current.attachments && current.attachments.length > 0) continue;
+    const refs: LlmMediaRef[] = current.mediaRefs ?? [];
     if (refs.length === 0) continue;
 
     for (const ref of refs) {

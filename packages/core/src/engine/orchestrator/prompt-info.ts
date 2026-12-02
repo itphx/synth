@@ -18,6 +18,7 @@ import { estimateMediaTokens } from '../context/media-tokens.js';
 import type { InjectionPolicy } from '../security/prompt-injection.js';
 import { resolveAgentRoleAlias } from '../agents/index.js';
 import { reasoningBlocksOfMessage } from '../reasoning-blocks.js';
+import { messageMediaRefs } from '../attachments/media-refs.js';
 
 /**
  * Роль для сравнения «своё/чужое»: алиас прежнего набора (`pm` → `leader`)
@@ -143,6 +144,11 @@ function isReasoningForeignModel(message: Message, current?: CurrentModelPair): 
  * `currentPair` — пара `provider`+`model` текущего запроса (ADR-117): thinking
  * сообщения, порождённого другой парой (у агента сменили модель), не
  * прокидывается — остальной контент и tool-chain не меняются.
+ *
+ * ADR-115: вложения реплик пользователя едут **ссылками** (`mediaRefs`):
+ * байты читает единственный шов перед вызовом провайдера
+ * (`attachments/prepare.ts`), поэтому любая пересборка контекста посреди хода
+ * (steering, recovery, mid-turn compression) получает медиа автоматически.
  */
 export function sessionMessagesToLlm(
   messages: Message[],
@@ -256,6 +262,11 @@ export function sessionMessagesToLlm(
     // только тогда thinking возвращается модели (ADR-117).
     const reasoningAllowed = isOwnAssistant && !isReasoningForeignModel(msg, currentPair);
 
+    // ADR-115: ссылки на вложения реплики пользователя — байты доставит шов
+    // `prepareRequestMessages` непосредственно перед вызовом провайдера.
+    // Медиа assistant не отправляем вовсе (исходящее, см. `media-refs.ts`).
+    const mediaRefs = messageMediaRefs(msg);
+
     result.push({
       id: '',
       role: llmRole,
@@ -280,6 +291,7 @@ export function sessionMessagesToLlm(
       reasoningSignature: reasoningAllowed ? msg.reasoningSignature : undefined,
       reasoningRedacted: reasoningAllowed ? msg.reasoningRedacted : undefined,
       agentRole: msg.agentRole,
+      ...(mediaRefs.length > 0 ? { mediaRefs } : {}),
     });
   }
 

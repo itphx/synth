@@ -200,8 +200,8 @@
     (`legacyDefinitionToPipelineSpec`): шаги `agent` → узлы `agent`, шаги `loop` **не
     конвертируются** (409 `PIPELINE_TEMPLATE_UNSUPPORTED` со списком проблем), `waitsFor` не
     переносится; провенанс `installedBy` сохраняется. Миграции данных нет;
-  - **контракт** — [docs/API_V2.md](../../API_V2.md) §5.35, устройство и правила конвертации —
-    [docs/PIPELINES.md](../../PIPELINES.md) §2.11.1 и §2.15.
+  - **контракт** — [docs/API_V2.md](../API_V2.md) §5.35, устройство и правила конвертации —
+    [docs/PIPELINES.md](../PIPELINES.md) §2.11.1 и §2.15.
 - **Сделано (Э7):** UI движка пайплайнов:
   - **вкладка «Пайплайны» левой панели** (`packages/ui/src/components/panels/left-panel/PipelinesTab.tsx`,
     `leftPanel.tab.pipelines`) — дерево «проект → пайплайн» с проектным скоупом (закреплённый блок
@@ -234,10 +234,11 @@
   порта `blob_refs` — fail-closed (400). Принятые ссылки ложатся под `trigger.payload.attachments` и
   регистрируются в `blob_refs` (`ownerKind: 'pipeline-run'`). Исполнитель `agent` прикладывает их
   (плюс ссылки маппинга и blob-артефакты `prev.artifacts`) к первому сообщению шага через **тот же**
-  путь, что у сессий (`hydrateMessageAttachments`: очистка метаданных, фильтр модальностей, лимит
-  base64, пометка «не доставлено»); text-only модель шага получает текст aux-модели (`derive`, только
-  через `GatewayProvider`). Устройство — [docs/PIPELINES.md](../PIPELINES.md) §2.10.3, контракт —
-  [docs/API_V2.md](../../API_V2.md) §5.35. Остаток — форма вложения в UI запуска.
+  путь, что у сессий (`hydrateStepAttachments` → `prepareRequestMessages` → `hydrateMediaRefs`:
+  очистка метаданных, фильтр модальностей, лимит base64, пометка «не доставлено»); text-only модель
+  шага получает текст aux-модели (`derive`, только через `GatewayProvider`). Устройство —
+  [docs/PIPELINES.md](../PIPELINES.md) §2.10.3, контракт —
+  [docs/API_V2.md](../API_V2.md) §5.35. Остаток — форма вложения в UI запуска.
 - **Этапы Э0–Э7 закрыты** (2026-10-21): контракты, порты хранения, движок, виды шагов,
   наблюдаемость и выходы, HTTP-контур с правами, UI с визуальным редактором. Остаток — за
   §«Открытые вопросы» (rollback/exit-стратегия, мониторинг-дашборд,
@@ -270,7 +271,7 @@
 
 - Нужен ли отдельный тул `pipeline_run` (запуск пайплайна из сессии, триггер `kind: 'tool'`) или
   ограничиться API и событиями? В коде такого тула **нет**; триггер `kind: 'tool'` доступен через API
-  (`POST /api/v2/projects/:id/pipelines/:pid/runs` — [API_V2.md](../../API_V2.md) §5.35), решение
+  (`POST /api/v2/projects/:id/pipelines/:pid/runs` — [API_V2.md](../API_V2.md) §5.35), решение
   (добавлять тул или оставить API) — открыто.
 
   > **Обновлено 2026-11-04:** на момент обновления тулы пайплайнов **есть** — `pipeline_run`,
@@ -341,7 +342,7 @@
   старта (fail-closed без сервиса вложений/`blob_refs`), ссылки регистрируются в `blob_refs`
   владельцем `pipeline-run`; в шаг они попадают из входа прогона (`trigger.payload.attachments`),
   маппинга (`ctx.input`) и blob-артефактов предыдущего шага (`prev.artifacts`). Гидратация —
-  `hydrateStepAttachments` поверх `hydrateMessageAttachments` (ADR-115): очистка метаданных,
+  `hydrateStepAttachments` поверх общего шва `prepareRequestMessages` (ADR-115): очистка метаданных,
   модальности модели шага, лимит base64, пометка «не доставлено»; для text-only модели —
   `derive` aux-моделью через `GatewayProvider` (ADR-036). Формы вложения в UI запуска нет (остаток).
 

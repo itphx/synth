@@ -39,6 +39,7 @@ import type { DoomLoopMode } from '../../llm-error.js';
 // ADR-111 §detach: реестр активных (блокирующих) прогонов сессии.
 import type { ActiveRunRegistry } from '../../background/active-runs.js';
 import type { CancellationToken } from '../../../providers/base.js';
+import type { PrepareRequestMedia } from '../../attachments/prepare.js';
 import type { PermissionAuditSink } from '../../permission/permission-audit.js';
 import type { TodoInputItem } from '../todo.js';
 
@@ -115,6 +116,16 @@ export interface TaskExtra {
    */
   wrapProviderWithGateway?: (provider: BaseProvider) => BaseProvider;
   contextConfig?: ContextFileRepository;
+  /**
+   * ADR-115: единственный шов доставки медиа перед вызовом провайдера.
+   *
+   * Цикл саб-агента собирает запрос сам (`requestMessages`), но правила
+   * доставки (модальности модели, aux-модели семейств, сжатие, материализация
+   * отброшенного) живут в одном месте — у того, кто знает настройки вложений
+   * инстанса (оркестратор). Не задан — медиа не доставляется (текстовые
+   * сообщения ведут себя как раньше).
+   */
+  prepareRequestMedia?: PrepareRequestMedia;
   /**
    * ADR-135/PROP-135: вид среды исполнения (`inline` / `remote-instance` /
    * `remote-project`). Саб-агент получает тот же системный блок

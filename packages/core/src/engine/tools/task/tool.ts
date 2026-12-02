@@ -2156,6 +2156,8 @@ function createSubagentResumeDeps(extra: TaskExtra, ctx: ToolContext): SubagentR
     agentRegistry: extra.agentRegistry,
     toolRegistry: extra.toolRegistry,
     contextConfig: extra.contextConfig,
+    // ADR-115: доставка медиа resumed-прогона — тот же шов, что у `task`.
+    prepareRequestMedia: extra.prepareRequestMedia,
     contextOptimizer: extra.contextOptimizer,
     saveSummary: extra.saveSummary,
     routerConfig: extra.routerConfig,

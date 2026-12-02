@@ -332,28 +332,6 @@ export interface ProcessSetupDeps {
   loadTokenRatio: (model: string | undefined) => Promise<number | undefined>;
   registerCancelToken: (streamId: string, token: CancellationToken) => void;
   /**
-   * ADR-115: гидратация вложений сообщений (blob → base64 + фильтр
-   * модальностей модели) перед отправкой провайдеру.
-   *
-   * Не задана — вложения не отправляются (текстовый путь прежний); LLM-вызов
-   * от этого не меняется для сообщений без вложений.
-   */
-  hydrateAttachments?: (
-    messages: LLMMessage[],
-    source: Message[],
-    target: {
-      providerName: string;
-      modelId: string;
-      /** Язык сессии — для шаблона блока «вложения не доставлены» (ADR-115). */
-      language: string;
-      /**
-       * Рабочий каталог сессии для материализации отброшенных вложений;
-       * пустая строка — workspace не готов, файлы не сохраняются.
-       */
-      workingDir: string;
-    },
-  ) => Promise<LLMMessage[]>;
-  /**
    * ADR-107: телеметрия блоков памяти, ушедших в промпт хода (метрики
    * `synth_memory_context_*`).
    *
@@ -739,27 +717,12 @@ export async function runProcessSetup(
     model: provider.model || modelName || session.settings.model || '',
   }, { trigger: args.message });
 
-  // ADR-115: вложения — гидратация ссылок blob → base64 и фильтр модальностей
-  // модели непосредственно перед отправкой. Ошибка чтения отдельного объекта
-  // не должна ронять ход: функция возвращает сообщения без этого вложения
-  // (плейсхолдер `[image: …]` уже в тексте).
-  if (deps.hydrateAttachments && baseLlmMessages.length > 0) {
-    try {
-      baseLlmMessages = await deps.hydrateAttachments(baseLlmMessages, messagesForLlm, {
-        providerName,
-        modelId: provider.model || modelName || session.settings.model || '',
-        language,
-        // Материализация отброшенных вложений — только при готовом workspace:
-        // адрес файла модели даём лишь тогда, когда его можно создать.
-        workingDir: workspaceReady ? workingDir : '',
-      });
-    } catch (err) {
-      warning(
-        'ATTACHMENTS',
-        `Не удалось подготовить вложения: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
+  // ADR-115: вложения едут **ссылками** (`LLMMessage.mediaRefs`): байты
+  // доставляет единственный шов перед вызовом провайдера
+  // (`ChatOrchestrator._prepareRequestMedia` → `prepareRequestMessages`) — на
+  // каждом шаге хода, а не однократно в подготовке. Поэтому отброшенное
+  // вложение, пришедшее инъекцией steering или восстановленное из истории
+  // посреди хода, тоже доставляется (и материализуется в workspace).
 
   // Чекпоинт — в начало запроса: первое сообщение должно быть `user`
   // (Anthropic). Последний элемент не меняется — `baseLlmMessages.length - 1`

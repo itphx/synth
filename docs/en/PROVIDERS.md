@@ -147,8 +147,9 @@ The source is the provider catalog (`architecture.input_modalities`/`architectur
 rejected by the provider itself (silent attachment loss is forbidden). There is no modality
 reference table in the core.
 
-Modalities feed hydration: if the model accepts the modality, the attachment goes natively; if not, an
-aux model of the family (`attachments.modalityModels`) or a drop with materialization into the
+Modalities feed the request-preparation seam (`prepareRequestMessages` → `hydrateMediaRefs`): if the
+model accepts the modality, the attachment goes natively; if not, an aux model of the family
+(`attachments.modalityModels`) or a drop with materialization into the
 workspace (ADR-115). Adapters encode only what they physically can, and "can" is **compatibility-layer
 data** (§4.1): `compatibility.supportsNativeVideo` (the `video_url` block) and
 `compatibility.nativeAudioFormats` (the `input_audio`/`audio` blocks; containers `wav`/`mp3`/`ogg`).

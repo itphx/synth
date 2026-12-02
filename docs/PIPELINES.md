@@ -453,7 +453,8 @@ workspace проекта не ломает скачивание, а недост
 
 > **Реализовано:** `packages/core/src/engine/pipelines/attachments.ts`
 > (`validatePipelineAttachments`/`collectStepAttachmentRefs`/`hydrateStepAttachments`/
-> `createPipelineAttachmentDerive`), проводка — `engine/pipelines/engine.ts` (контекст шага),
+> `createPipelineAttachmentDerive`) поверх общего шва `prepareRequestMessages`
+> (`packages/core/src/engine/attachments/prepare.ts`), проводка — `engine/pipelines/engine.ts` (контекст шага),
 > `executors/agent-step.ts` (первое сообщение шага), `server/routes/pipeline-project-routes.ts`
 > (тело запуска), `server/app/deps.ts` / `backend/app/deps.ts` (инфраструктура).
 
@@ -493,10 +494,12 @@ staging-загрузкой (`POST /api/v2/attachments`). Контур — тол
    ADR-116); путь `prev.artifacts` доступен и маппингу.
 
 Исполнитель вида `agent` прикладывает их к **первому (единственному) user-сообщению** шага через
-`hydrateStepAttachments` — **тот же** путь, что у сессий (`hydrateMessageAttachments`, ADR-115):
-base64 с **очисткой метаданных** на границе отправки (JPEG — без `APP1`/`APP2`, PNG — без
-`eXIf`/`tEXt`/`iTXt`/`zTXt`; в blob остаётся оригинал), фильтр модальностей модели шага (из конфига
-модели инстанса), лимит суммарного base64 (`MAX_ATTACHMENT_BASE64_BYTES`, 20 МиБ) и блок-пометка
+`hydrateStepAttachments` — **тот же** шов, что у сессий (`prepareRequestMessages` →
+`hydrateMediaRefs`, ADR-115): ссылки едут в `LLMMessage.mediaRefs`, байты подставляет шов перед
+вызовом провайдера. Поэтому автоматически работают: base64 с **очисткой метаданных** на границе
+отправки (JPEG — без `APP1`/`APP2`, PNG — без `eXIf`/`tEXt`/`iTXt`/`zTXt`; в blob остаётся
+оригинал), фильтр модальностей модели шага (из конфига модели инстанса), лимит суммарного base64
+(`MAX_ATTACHMENT_BASE64_BYTES`, 20 МиБ) и блок-пометка
 «вложения не доставлены» в тексте шага (`prompts/system/ATTACHMENTS_DROPPED.{ru,en}.md`).
 
 **Text-only модель шага — `derive`.** Если модальность вложения не входит в модальности модели

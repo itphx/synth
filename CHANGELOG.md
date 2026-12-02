@@ -252,6 +252,11 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Fixed
 
+- **fix(core): attachments from an interrupting message (steer/interrupt), after overflow recovery,
+  after mid-turn compression and in sub-agent child sessions reach the model again.**
+  Media delivery moved to the "references on the mapping (`LLMMessage.mediaRefs`) + single seam
+  `prepareRequestMessages` right before the provider call" scheme; the former index-based hydration in
+  turn setup is gone, and a provider-call census gate was added. ADR-115, addendum 2026-12-02.
 - **Silent stop after retries were exhausted: the last attempt is terminal again (ADR-150).**
   Owner report: “processing clearly ran, then everything stopped, no errors at all”. Cause: the two
   layers disagreed on attempt counting — `errors.ts` treated a turn as terminal only on the 4th

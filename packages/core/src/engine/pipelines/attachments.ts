@@ -20,7 +20,8 @@
  *    (`trigger.payload.attachments`), значения маппинга шага (`ctx.input`) и
  *    артефакты предыдущего шага с `kind: 'blob'` (ADR-116).
  * 3. **Гидратация для agent-шага** (`hydrateStepAttachments`) — **тот же**
- *    путь, что у сессий: `hydrateMessageAttachments` (ADR-115). Поэтому
+ *    шов, что у сессий: `prepareRequestMessages` (`hydrateMediaRefs`, ADR-115).
+ *    Поэтому
  *    автоматически работают очистка метаданных (`stripMetadata`), лимит
  *    суммарного base64 (`MAX_ATTACHMENT_BASE64_BYTES`), фильтр модальностей
  *    модели шага, обработка aux-моделью (`derive`) и блок-пометка
@@ -66,10 +67,8 @@ import type { BlobStore } from '../../storage/ports/blob-store.js';
 import type { ExecutionPort } from '../../execution/ports/index.js';
 import type { BlobRefRepository } from '../../storage/ports/blob-ref-repository.js';
 import { deriveModalityText } from '../attachments/derive.js';
-import {
-  hydrateMessageAttachments,
-  type HydrateDeps,
-} from '../attachments/hydrate.js';
+import { type HydrateDeps } from '../attachments/hydrate.js';
+import { prepareRequestMessages } from '../attachments/prepare.js';
 import { isAttachmentPath, partTypeOf, type AttachmentService } from '../attachments/service.js';
 import { stripMetadata } from '../attachments/strip-metadata.js';
 import { isPipelineArtifactPath } from './artifacts.js';
@@ -340,10 +339,10 @@ export interface StepAttachmentHydrationOptions {
 /**
  * Приложить вложения к сообщению шага (ADR-115, единый путь с сессиями).
  *
- * Строит синтетическое user-сообщение с медиа-частями по ссылкам и прогоняет
- * его через `hydrateMessageAttachments`: base64 (с очисткой метаданных),
- * фильтр модальностей, derive, лимит объёма и блок-пометка о не доставленных
- * вложениях — всё то же, что у сессий.
+ * Строит LLM-сообщение с медиа-ссылками (`mediaRefs`) по ссылкам и прогоняет
+ * его через единственный шов доставки (`prepareRequestMessages`): base64 (с
+ * очисткой метаданных), фильтр модальностей, derive, лимит объёма и
+ * блок-пометка о не доставленных вложениях — всё то же, что у сессий.
  *
  * Без инфраструктуры чтения (`runtime.service`/`runtime.artifacts`) ссылки не
  * читаются: в текст шага добавляется техническая строка-пометка (модель должна
@@ -417,7 +416,17 @@ export async function hydrateStepAttachments(params: {
     return [{ ...base, content: source.content }];
   }
 
-  const hydrated = await hydrateMessageAttachments([{ ...base, content: source.content }], [source], reader, {
+  const hydrated = await prepareRequestMessages([{
+    ...base,
+    content: source.content,
+    // ADR-115: медиа шага — ссылками; байты достанет единственный шов
+    // (`prepareRequestMessages`), тот же, что у сессий.
+    mediaRefs: byteRefs.map((ref) => ({
+      blobPath: ref.blobPath,
+      mime: ref.mime,
+      ...(ref.name ? { name: ref.name } : {}),
+    })),
+  }], reader, {
     ...(options.modalities && options.modalities.length > 0
       ? { modalities: options.modalities }
       : {}),

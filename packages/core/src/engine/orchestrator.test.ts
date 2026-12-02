@@ -10,6 +10,8 @@ import { ProjectStore } from '../storage/project-store.js';
 import { SSHKeyStore } from '../storage/ssh-key-store.js';
 import { MemoryBlobStore } from '../storage/memory/content.js';
 import type { HydrateDeps } from './attachments/hydrate.js';
+import type { MediaPrepareTarget } from './attachments/prepare.js';
+import { sessionMessagesToLlm } from './orchestrator/prompt-info.js';
 import { EventBus } from '../events/bus.js';
 import { ProviderFactory, BaseProvider, resolveSystemPromptText } from '../providers/base.js';
 import { GatewayProvider } from './gateway/gateway-provider.js';
@@ -304,20 +306,22 @@ describe('ChatOrchestrator: attachments.workspaceFallback (ADR-115)', () => {
     });
   }
 
-  /** Вызвать гидратацию хода (шов `_processSetupDeps`) и вернуть LLM-сообщение. */
+  /** Вызвать шов доставки медиа (`_prepareRequestMedia`) и вернуть LLM-сообщение. */
   async function hydrate(orch: ChatOrchestrator): Promise<LLMMessage> {
-    const deps = (orch as unknown as {
-      _processSetupDeps(): {
-        hydrateAttachments?: (
+    const call = (messages: LLMMessage[], target: MediaPrepareTarget) => (
+      orch as unknown as {
+        _prepareRequestMedia(
           messages: LLMMessage[],
-          source: Message[],
-          target: { providerName: string; modelId: string; language: string; workingDir: string },
-        ) => Promise<LLMMessage[]>;
-      };
-    })._processSetupDeps();
-    expect(deps.hydrateAttachments).toBeTypeOf('function');
-    const { messages, source } = makeInput();
-    const result = await deps.hydrateAttachments!(messages, source, {
+          session: undefined,
+          target: MediaPrepareTarget,
+        ): Promise<LLMMessage[]>;
+      }
+    )._prepareRequestMedia(messages, undefined, target);
+
+    const { source } = makeInput();
+    // Ссылки на вложения ставит маппинг истории — как в реальном ходе.
+    const messages = sessionMessagesToLlm(source);
+    const result = await call(messages, {
       providerName: 'test',
       modelId: 'text-only',
       language: 'en',
@@ -2008,18 +2012,20 @@ describe('ChatOrchestrator: derive модальностей (ADR-115)', () => {
   }
 
   async function hydrate(orch: ChatOrchestrator): Promise<LLMMessage> {
-    const deps = (orch as unknown as {
-      _processSetupDeps(): {
-        hydrateAttachments?: (
+    const call = (messages: LLMMessage[], target: MediaPrepareTarget) => (
+      orch as unknown as {
+        _prepareRequestMedia(
           messages: LLMMessage[],
-          source: Message[],
-          target: { providerName: string; modelId: string; language: string; workingDir: string },
-        ) => Promise<LLMMessage[]>;
-      };
-    })._processSetupDeps();
-    expect(deps.hydrateAttachments).toBeTypeOf('function');
-    const { messages, source } = makeInput();
-    const result = await deps.hydrateAttachments!(messages, source, {
+          session: undefined,
+          target: MediaPrepareTarget,
+        ): Promise<LLMMessage[]>;
+      }
+    )._prepareRequestMedia(messages, undefined, target);
+
+    const { source } = makeInput();
+    // Ссылки на вложения ставит маппинг истории — как в реальном ходе.
+    const messages = sessionMessagesToLlm(source);
+    const result = await call(messages, {
       providerName: 'test',
       modelId: 'text-only',
       language: 'en',

@@ -235,6 +235,30 @@ export interface LLMAttachment {
   base64: string;
 }
 
+/**
+ * ADR-115: **ссылка** на вложение сообщения (без байтов).
+ *
+ * Маппинг истории (`sessionMessagesToLlm`, `messageToLLMMessage`) кладёт сюда
+ * адреса blob-объектов: байты в контексте запроса не нужны вплоть до вызова
+ * провайдера, а сам маппинг — не место чтения хранилища. Байты появляются
+ * ровно на единственном шве подготовки запроса
+ * (`attachments/prepare.ts#prepareRequestMessages`), который заполняет
+ * `LLMMessage.attachments` и снимает `mediaRefs`.
+ *
+ * Правила — как у ссылок в частях сообщения (`part.data.blobPath`): только
+ * `blobPath`+`mime`, имя необязательно; часть без валидного пути/типа
+ * пропускается. Заполняется **только** для реплик пользователя: медиа в
+ * assistant — исходящее (ADR-115), провайдеру оно не идёт.
+ */
+export interface LlmMediaRef {
+  /** Путь объекта в blob-хранилище (`attachments/…`). */
+  blobPath: string;
+  /** MIME-тип вложения. */
+  mime: string;
+  /** Имя файла (необязательно — для подписи у провайдера). */
+  name?: string;
+}
+
 export interface LLMMessage {
   id: string;
   role: string;
@@ -245,6 +269,13 @@ export interface LLMMessage {
    * ведут себя как раньше.
    */
   attachments?: LLMAttachment[];
+  /**
+   * ADR-115: ссылки на вложения сообщения на этапе маппинга (до подготовки
+   * запроса). Непустое поле — сообщение ждёт доставки медиа: шов
+   * `prepareRequestMessages` заполнит `attachments` и очистит `mediaRefs`.
+   * Заполняется только у реплик пользователя (правила — `LlmMediaRef`).
+   */
+  mediaRefs?: LlmMediaRef[];
   usage: TokenUsage;
   debug?: Record<string, unknown>;
   model?: string;

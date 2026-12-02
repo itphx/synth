@@ -216,6 +216,18 @@ export interface ProcessFinalizeDeps {
     outputChars: number,
   ) => { usage: TokenUsage; estimated: boolean };
   computeMessageCost: (model: string | undefined, usage: TokenUsage | undefined) => UsageCost | null;
+  /**
+   * ADR-115: единственный шов доставки медиа перед вызовом провайдера.
+   *
+   * Нужен ветке fallback-эскалации: она отправляет **текущий контекст** хода
+   * (уже подготовленный циклом, но шов гарантирует правило: любой вызов
+   * провайдера с диалоговым контекстом идёт через него). Не задан —
+   * контекст уходит как есть.
+   */
+  prepareRequestMedia?: (
+    messages: LLMMessage[],
+    target: { providerName: string; modelId: string },
+  ) => Promise<LLMMessage[]>;
   saveAssistantMessage: SaveAssistantMessageFn;
   /**
    * ADR-118 §1: точечная запись `metadata.tool_results` в сообщение шага
@@ -696,11 +708,20 @@ export async function runProcessFinalize(
         if (fbProvider) {
           // Перевызываем LLM с fallback-моделью (без стриминга в UI)
           try {
-            const fbMessages = [
+            const filtered = [
               ...currentMessages.filter(
                 (m) => m.role !== 'assistant' || m.toolUse === undefined || m.toolUse.length === 0,
               ),
             ];
+            // ADR-115: контекст отправляется тому же провайдеру диалога —
+            // медиа проходит единственный шов (он идемпотентен: подготовленные
+            // сообщения остаются как есть).
+            const fbMessages = deps.prepareRequestMedia
+              ? await deps.prepareRequestMedia(filtered, {
+                  providerName: fallbackProvider,
+                  modelId: fallbackModel,
+                })
+              : filtered;
             const fbStartedAt = Date.now();
             const fbResponse = await fbProvider.chat(fbMessages, finalSystemPrompt, undefined, false);
             escalatedStepDurationMs = Math.max(0, Date.now() - fbStartedAt);

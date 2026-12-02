@@ -22,6 +22,7 @@
  */
 import type { Session, RouterConfig, PermissionConfig, SecurityConfig, EventType, WorkspaceOutsideRootPolicy, ProfileStore } from '@itphx/synth-shared';
 import type { BaseProvider } from '../../providers/base.js';
+import type { PrepareRequestMedia } from '../attachments/prepare.js';
 import type { DoomLoopMode } from '../llm-error.js';
 import type { SessionManager } from '../../sessions/manager.js';
 import type { EventBus } from '../../events/bus.js';
@@ -76,6 +77,12 @@ export interface SubagentResumeDeps {
   agentRegistry: AgentRegistry;
   toolRegistry?: ToolRegistry;
   contextConfig?: ContextFileRepository;
+  /**
+   * ADR-115: единственный шов доставки медиа перед вызовом провайдера —
+   * resumed-прогон дочерней сессии зовёт его сам (своя модель/язык/каталог),
+   * правила доставки берёт из этого шва (см. `TaskExtra.prepareRequestMedia`).
+   */
+  prepareRequestMedia?: PrepareRequestMedia;
   contextOptimizer?: ContextOptimizer;
   /**
    * ADR-119: сохранение резюме при авто-компактификации дочерней сессии
@@ -372,6 +379,8 @@ export async function runSubagentResume(
       // ADR-119: шов сохранения резюме при сжатии ребёнка (граница шага).
       saveSummary: deps.saveSummary,
       parentSessionSettings: child.settings,
+      // ADR-115: доставка медиа resumed-прогона — тем же швом, что у `task`.
+      prepareRequestMedia: deps.prepareRequestMedia,
       routerConfig: deps.routerConfig,
       contextConfig: deps.contextConfig,
       // События resume — в EventBus дочерней сессии (родительского стрима нет)

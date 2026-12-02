@@ -218,7 +218,8 @@
   (`{dataDir}/blobs`, content-addressed `attachments/<sha2>/<sha256>`), в сообщении — ссылка
   (`MediaPartData`); **единственная точка записи байтов** — `AttachmentService.upload`
   (MIME по сигнатуре, лимиты `attachments.*`, allowlist, запрет SVG). Оригинал хранится как
-  есть, `stripMetadata` применяется **только на границе отправки провайдеру** (гидратация/aux-вызов).
+  есть, `stripMetadata` применяется **только на границе отправки провайдеру** (шов
+  `prepareRequestMessages` → `hydrateMediaRefs`, aux-вызов).
   Второй политики лимитов/MIME не заводить: тулы, события и пайплайны ходят сюда же.
   Учёт ссылок — порт `BlobRefRepository` (`blob_refs`; `ownerKind`
   `message`|`pipeline-run`|`skill`|`process`), GC — `startAttachmentPruner`: сироты (нет ссылок
@@ -1272,7 +1273,10 @@
   (`resolveProjectWorkspace`, ADR-075) и детект бинарных файлов (`isTextFile`).
 - `engine/attachments/*` — ADR-115: вложения сообщений (сервис, MIME, приватность, GC,
   материализация, обработка aux-моделью, потоковая/chunked-загрузка `uploads.ts`,
-  миниатюры `thumbnails.ts`, сжатие `compress.ts`). Устройство и правила — §«Вложения (ADR-115)» ниже.
+  миниатюры `thumbnails.ts`, сжатие `compress.ts`). Доставка медиа в запрос — три модуля:
+  `media-refs.ts` (ссылки на маппинге, `LLMMessage.mediaRefs`), `prepare.ts` (единственный шов
+  `prepareRequestMessages` перед вызовом провайдера) и `hydrate.ts` (`hydrateMediaRefs` — ссылки →
+  байты); гейт — `provider-call-census.test.ts`. Устройство и правила — §«Вложения (ADR-115)» ниже.
 - `engine/media/runner.ts` — единственный путь запуска `ffmpeg` (inline `spawn` / remote через
   `ExecutionPort.execute` с `requires: ['ffmpeg']`); типизированные исходы, каталог
   `{workspacesRoot}/.synth-media` в `finally`.
@@ -2280,7 +2284,9 @@
   **на границе шага** (`run-cycle.ts`): перед каждым LLM-вызовом вычитывается `steerInbox`
   **сессии-ребёнка** (`sessionManager.takeSteerMessages`), сообщение персистится в истории
   ребёнка как `user`-реплика с `metadata.steer`, попадает в LLM-контекст текущего хода
-  (`messageToLLMMessage`) и публикуется в канал ребёнка (`message.added` + `message.injected`);
+  (`messageToLLMMessage`; вложение едет ссылкой в `mediaRefs`, байты подставит шов
+  `prepareRequestMessages` — медиа из steer-реплики доходит до модели) и публикуется в канал
+  ребёнка (`message.added` + `message.injected`);
   превышение лимита — `steer.dropped` в канале ребёнка (ход не падает). `interrupt` для
   ребёнка прогон **не** прерывает (на границе шага генерации нет) — применяется как обычная
   инъекция. Общая точка применения инъекций для основной сессии и ребёнка —
@@ -3013,9 +3019,10 @@
   `maxFilesPerMessage`/`maxBytesPerFile`/`maxBytesPerSession`; без сервиса/порта — fail-closed);
   `collectStepAttachmentRefs` собирает ссылки шага из входа, значений маппинга (`ctx.input`, корни
   путей — `prev.output.*`/`prev.artifacts`/`trigger.payload.*`/`vars.*`) и артефактов
-  предыдущего шага с `kind: 'blob'`, а `hydrateStepAttachments` гидрирует их **тем же**
-  путём, что сессии (`hydrateMessageAttachments`: `stripMetadata`, лимит base64, фильтр
-  модальностей, `derive`). Материализации отброшенного в workspace у шага **нет** — модель
+  предыдущего шага с `kind: 'blob'`, а `hydrateStepAttachments` кладёт их ссылками в `mediaRefs`
+  и гидрирует **тем же** швом, что сессии (`prepareRequestMessages` → `hydrateMediaRefs`:
+  `stripMetadata`, лимит base64, фильтр модальностей, `derive`). Материализации отброшенного
+  в workspace у шага **нет** — модель
   видит только причину; ссылки прогона регистрируются в `blob_refs`
   (`ownerKind: 'pipeline-run'`). Точки расширения: `StepExecutor` (по виду узла), `PipelineExitHandler`,
   зависимости `PipelineEngineDeps` (`projectStore`/`toolRegistry`/`mcpManager`/
@@ -4129,8 +4136,9 @@ blob-порты и `blob_refs` — ADR-116.
   `MEDIA_FFMPEG_TIMEOUT_MS` 60 c, stdout 32 МиБ / output 64 МиБ. После **жёсткого kill** `finally`
   не выполняется — оставшиеся каталоги `.synth-media/*` убирает `startMediaTempPruner`
   (`engine/media/pruner.ts`, TTL 1 ч, интервал 6 ч, каталог не создаётся).
-- **Гидратация (`hydrate.ts`) — граница отправки.** Ссылки → `LLMAttachment[]` только из
-  реплик **user** (медиа в assistant — исходящее, провайдеру не идёт и в лимит не попадает);
+- **Гидратация (`hydrate.ts` → `hydrateMediaRefs`) — граница отправки.** Ссылки `mediaRefs` →
+  `LLMAttachment[]` только из реплик **user** (медиа в assistant — исходящее, провайдеру не идёт
+  и в лимит не попадает);
   порядок исходов: **native** (модальность модели известна и принимается, формат аудио
   поддержан провайдером) → **derive** (назначена aux-модель семейства — в диалог идёт текст) →
   **drop** (`reason: modality|limit|unavailable`). Для **аудио** при заданной
@@ -4161,6 +4169,17 @@ blob-порты и `blob_refs` — ADR-116.
   Отброшенное видно модели блоком `[ATTACHMENTS NOT DELIVERED]`
   (`prompts/system/ATTACHMENTS_DROPPED.{ru,en}.md`, `{model}`/`{modalities}`) — сохранённая
   история не меняется.
+- **Доставка — ссылки на маппинге + единственный шов (`media-refs.ts`, `prepare.ts`).** Ссылки на
+  вложения кладутся на маппинге (`LLMMessage.mediaRefs`, только реплики `user` —
+  `sessionMessagesToLlm` в `orchestrator/prompt-info.ts`, `messageToLLMMessage` в
+  `tools/task/prompt.ts`; правила — `media-refs.ts`), байты (`attachments`) появляются **только** в
+  `prepareRequestMessages` (`prepare.ts`) перед вызовом провайдера. Любая пересборка контекста
+  посреди хода (steering, recovery после overflow, mid-turn compression, дочерняя сессия) получает
+  медиа автоматически; индексное сопоставление LLM-сообщений с историей как способ доставки
+  запрещено (класс дефекта: инъекция в разрыв приходит после сборки контекста). Шов идемпотентен
+  (`mediaRefs` снимаются, blob повторно не читается, блок-пометка не дублируется), бюджет base64
+  считается на весь запрос минус уже доставленное. Гейт —
+  `engine/attachments/provider-call-census.test.ts` (инвариант 39 корневого `AGENTS.md`).
 - **Материализация (`materialize.ts`).** Отброшенное вложение кладётся в
   `<workspace>/attachments/<name>` (имя санитайзится, публикация атомарная без перезаписи,
   дедуп по содержимому, иначе суффикс `-2`, `-3`), модели сообщается путь; нет workspace/прав —

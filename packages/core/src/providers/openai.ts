@@ -763,7 +763,7 @@ export class OpenAIProvider extends BaseProvider {
    * Фильтра по справочнику модальностей здесь **нет** (ADR-115): провайдер
    * кодирует всё, что ему передали, и пропускает только типы, которые
    * физически не умеет кодировать. Модальности фильтруются выше — гидратация
-   * (`hydrateMessageAttachments` + `ModelConfig.modalities`/`resolveModelModalities`);
+   * (`hydrateMediaRefs` шва `prepareRequestMessages` + `ModelConfig.modalities`/`resolveModelModalities`);
    * второй фильтр по неполному справочнику отбрасывал валидные вложения
    * (например, vision-модель каталога, которой в справочнике нет).
    */

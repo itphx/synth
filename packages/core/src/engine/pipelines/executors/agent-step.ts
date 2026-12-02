@@ -49,7 +49,7 @@
  * вход прогона (`trigger.payload.attachments`), ссылки из маппинга (`ctx.input`)
  * и blob-артефакты предыдущего шага (`prev.artifacts` с `kind: 'blob'`). Сбор —
  * `collectStepAttachmentRefs`, гидратация — `hydrateStepAttachments` (**тот же**
- * путь, что у сессий: `hydrateMessageAttachments`): очистка метаданных на
+ * путь, что у сессий: `prepareRequestMessages` → `hydrateMediaRefs`): очистка метаданных на
  * границе отправки, фильтр модальностей модели шага, derive для text-only
  * модели, лимит суммарного base64 (`MAX_ATTACHMENT_BASE64_BYTES`) и блок-пометка
  * «вложения не доставлены» в тексте шага. Нет инфраструктуры чтения — в тексте
@@ -748,7 +748,7 @@ async function prepareAgentStep(
  * Вложения входа прогона (`trigger.payload.attachments`), ссылки из маппинга
  * (`ctx.input`) и blob-артефакты предыдущего шага прикладываются к **первому**
  * (единственному) user-сообщению шага через общий путь сессий —
- * `hydrateStepAttachments` (`hydrateMessageAttachments`): base64 с очисткой
+ * `hydrateStepAttachments` (`prepareRequestMessages` → `hydrateMediaRefs`): base64 с очисткой
  * метаданных, фильтр модальностей модели шага, derive для text-only модели,
  * лимит объёма и блок-пометка о не доставленных вложениях в тексте.
  *

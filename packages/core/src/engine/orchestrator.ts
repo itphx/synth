@@ -117,8 +117,15 @@ import { DEFAULT_DOOM_LOOP_MODE, DoomLoopStopError, MAX_DOOM_LOOP_COUNT, type Do
 import { buildMaxStepsPrompt, maxStepsAssistantMessage } from './llm/max-steps.js';
 import { WorktreeDirectoryMissingError } from './worktree/errors.js';
 import type { WorktreeService } from './worktree/service.js';
-// ADR-115: гидратация вложений сообщений (blob → base64) перед LLM-вызовом.
-import { createHydrateDeps, hydrateMessageAttachments, type DroppedAttachmentRef, type HydrateDeps, type HydrateOptions } from './attachments/hydrate.js';
+// ADR-115: ссылки на вложения → байты: единственный шов перед вызовом провайдера.
+import { createHydrateDeps, type DroppedAttachmentRef, type HydrateDeps, type HydrateOptions } from './attachments/hydrate.js';
+import {
+  hasPendingMedia,
+  prepareRequestMessages,
+  type MediaPrepareTarget,
+  type PrepareRequestMedia,
+  type PrepareRequestOptions,
+} from './attachments/prepare.js';
 import { deriveModalityText, deriveVideoAudioText, type DeriveDeps } from './attachments/derive.js';
 import { AttachmentCompressor, resolveCompressTarget, type AttachmentCompressTarget } from './attachments/compress.js';
 import { createMediaRunner } from './media/runner.js';
@@ -2417,7 +2424,7 @@ export class ChatOrchestrator {
     this._resolveModelEnabled = options.resolveModelEnabled ?? null;
     this._defaultMaxOutputTokens = options.defaultMaxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
     // ADR-115: live-конфиг вложений — проверяется на каждый ход в
-    // `_processSetupDeps().hydrateAttachments` (без рестарта).
+    // `_prepareRequestMedia` (шов доставки вложений) без рестарта.
     if (options.attachmentsConfig) this._attachmentsConfig = options.attachmentsConfig;
     // Политика контекстного окна — live-геттер (читается перед каждым LLM-вызовом).
     if (options.contextWindowPolicy) this._contextWindowPolicy = options.contextWindowPolicy;
@@ -4152,9 +4159,10 @@ export class ChatOrchestrator {
    *    `session.updated`) — чат UI видит вложение сразу;
    *  - учитывается в `blob_refs` (`ownerKind: 'message'`) — иначе GC счёл бы
    *    объект сиротой (best-effort);
-   *  - маппится в LLM-сообщение и **точечно** гидратируется теми же
-   *    настройками, что и история (`modalities`/`derive`/`materialize`/язык),
-   *    затем дописывается в `currentMessages` **после** tool-результатов.
+   *  - маппится в LLM-сообщение со ссылками на вложения (`mediaRefs`) и
+   *    дописывается в `currentMessages` **после** tool-результатов. Байты
+   *    доставит шов подготовки следующего шага (`_prepareRequestMedia`) — тот
+   *    же, что и для остальной истории: правила доставки в одном месте.
    *
    * Порядок обязателен: assistant(tool_use) → tool(tool_result) → user(media).
    * Anthropic собирает все tool_result итерации в одно user-сообщение, поэтому
@@ -4228,10 +4236,6 @@ export class ChatOrchestrator {
     }
     if (picked.length === 0) return;
 
-    // Гидратация — тот же шов, что у истории (`_processSetupDeps`): модальности
-    // модели хода, aux-модели семейств, материализация в workspace, язык.
-    const hydrate = this._processSetupDeps(args.session).hydrateAttachments;
-
     for (const item of picked) {
       const { ref } = item;
       try {
@@ -4290,25 +4294,12 @@ export class ChatOrchestrator {
           provider: args.providerName,
           model: args.modelId,
         });
-        let hydrated = llm;
-        if (hydrate) {
-          try {
-            hydrated = await hydrate(llm, [message], {
-              providerName: args.providerName,
-              modelId: args.modelId,
-              language: args.language,
-              workingDir: args.workspaceReady ? args.workingDir : '',
-            });
-          } catch (err) {
-            // Без гидратации модель увидит хотя бы плейсхолдер — ход не падает.
-            warning(
-              'ATTACHMENTS',
-              `не удалось подготовить вложение тула ${ref.blobPath}: `
-              + `${err instanceof Error ? err.message : String(err)}`,
-            );
-          }
-        }
-        args.currentMessages.push(...hydrated);
+        // ADR-115: вложения — ссылками (`mediaRefs`); байты доставит шов
+        // подготовки запроса на следующем шаге (`_prepareRequestMedia`) — с теми
+        // же настройками (модальности/derive/сжатие/материализация), что и
+        // остальная история. Гидратации по месту больше нет: иначе правила
+        // доставки в двух точках расходились бы.
+        args.currentMessages.push(...llm);
       } catch (err) {
         // Инъекция вложения — вспомогательный шаг: текст результата тула у
         // модели уже есть, поэтому ошибка не отменяет ход.
@@ -4973,8 +4964,12 @@ export class ChatOrchestrator {
     }
   }
 
-  /** ADR-095 (шаг 6b-1): зависимости вынесенной подготовки запроса `_processMessage`. */
-  private _processSetupDeps(session?: Session): ProcessSetupDeps {
+  /**
+   * ADR-095 (шаг 6b-1): зависимости вынесенной подготовки запроса
+   * `_processMessage`. Аргумент оставлен для совместимости вызова (подготовка
+   * больше не гидратирует вложения — это делает шов `_prepareRequestMedia`).
+   */
+  private _processSetupDeps(_session?: Session): ProcessSetupDeps {
     return {
       routeProvider: (session, message, reasoningLevel, debugCollector, overrides) =>
         this._routeProvider(session, message, reasoningLevel, debugCollector, overrides),
@@ -5012,109 +5007,157 @@ export class ChatOrchestrator {
       registerCancelToken: (streamId, token) => {
         this._cancellationTokens.set(streamId, token);
       },
-      // ADR-115: вложения — blob → base64 с фильтром модальностей модели хода.
-      // Источник модальностей — только конфиг модели (каталог провайдера /
-      // ручной override); справочника нет. Модальности неизвестны — фильтра
-      // нет, вложение уходит провайдеру как есть (его ошибку увидит
-      // пользователь — тихая потеря вложения недопустима).
-      // Отброшенное вложение не теряется: копия кладётся в
-      // `<workspace>/attachments/`, путь сообщается модели блоком
-      // `[ATTACHMENTS NOT DELIVERED]` (шаблон — prompts/system, язык сессии).
-      // Резервный путь в workspace — под runtime-настройкой
-      // `attachments.workspaceFallback` (читается на каждый ход, live):
-      // `false` — файл не сохраняем, в блоке остаётся только причина.
-      hydrateAttachments: (messages, source, target) => {
-        const workspaceFallback = this._attachmentsConfig?.().workspaceFallback !== false;
-        const modalities = this._resolveModalities?.(target.providerName, target.modelId);
-        // ADR-115: модальность не принята — сначала aux-модель семейства, и
-        // только затем прежний путь (отброс + материализация). Не настроено —
-        // `undefined` (derive не вызывается).
-        const derive = this._buildAttachmentDerive(session, target.language);
-        // ADR-115 × ADR-117: транспортные возможности провайдера (контейнеры
-        // аудио/видео) — **данные** слоя совместимости, а не host-проверка.
-        // Модальность в каталоге может включать `audio`/`video`, но протокол не
-        // умеет конкретный контейнер (ogg у Anthropic, видео у официального
-        // OpenAI) — тогда вложение идёт через aux или помечается недоставленным,
-        // а не теряется молча.
-        //
-        // Резолв — тот же, что у провайдера хода: явное значение модели →
-        // явное значение провайдера → эвристика (тип протокола/хост) → дефолт.
-        const providerConfig = this._providerLoader(target.providerName);
-        const compatibility = providerConfig
-          ? resolveProviderCompatibility({
-              type: providerConfig.type,
-              name: providerConfig.name,
-              url: providerConfig.baseUrl,
-              model: target.modelId,
-              compatibility: this._resolveModelCompatibility?.(
-                target.providerName,
-                target.modelId,
-              ) ?? providerConfig.compatibility,
-            })
-          : undefined;
-        const nativeAudioFormats = new Set(compatibility?.nativeAudioFormats ?? []);
-        const canDeliverNative = providerConfig && compatibility
-          ? (mime: string) => {
-              const format = nativeAudioFormatForMime(mime);
-              if (format) return nativeAudioFormats.has(format);
-              return mime.toLowerCase().startsWith('video/')
-                && compatibility.supportsNativeVideo;
-            }
-          : undefined;
-        // ADR-115: транскрипт аудиодорожки видео — `video`-модальность
-        // доставляет только кадры, звук модели не доходит. Для модели с
-        // `video`, но без `audio`, дорожка уходит aux-модели аудио, текст
-        // дописывается рядом с видео. Нет aux — прежнее поведение.
-        const deriveVideoAudio = this._buildVideoAudioDerive(session, target.language);
-        // ADR-115: сжатие вложения перед отправкой — только нативный путь
-        // (image всегда; video — если транспорт принимает видеофайл; audio —
-        // если принимает целевой контейнер). Выключено — не создаём.
-        const compress = this._buildAttachmentCompress(
-          session,
-          resolveCompressTarget(
-            compatibility ?? { nativeAudioFormats: [], supportsNativeVideo: false },
-          ),
-        );
-        return hydrateMessageAttachments(messages, source, this._getAttachmentHydrateDeps(), {
-          modalities,
-          ...(canDeliverNative ? { canDeliverNative } : {}),
-          noticeTemplate: this._attachmentsDroppedTemplate(target.language),
-          // Модель сессии и её модальности — для блока «не доставлено»: модель
-          // видит, чего не хватает, и может предложить другую (тул `list_models`).
-          modelLabel: `${target.providerName}/${target.modelId}`,
-          ...(modalities && modalities.length > 0 ? { modelModalities: modalities } : {}),
-          ...(derive ? { derive } : {}),
-          ...(deriveVideoAudio ? { deriveVideoAudio } : {}),
-          ...(compress ? { compress } : {}),
-          // Пустой `workingDir` (workspace не готов) — материализация вернёт null:
-          // путь модели не сообщается.
-          ...(workspaceFallback
-            ? {
-                materialize: (ref: DroppedAttachmentRef) => materializeAttachment({
-                  read: (blobPath) => this._getAttachmentHydrateDeps().read(blobPath),
-                  blobPath: ref.blobPath,
-                  name: ref.name,
-                  mime: ref.mime,
-                  workingDir: target.workingDir,
-                }),
-              }
-            : {}),
-          log: (message) => warning('ATTACHMENTS', message),
-        });
-      },
       // ADR-107: телеметрия блоков памяти в промпте хода.
       ...(this._onMemoryContext ? { onMemoryContext: this._onMemoryContext } : {}),
     };
   }
 
+  /**
+   * ADR-115: опции доставки медиа для конкретного запроса хода.
+   *
+   * Здесь собраны все входы гидратации: модальности модели и её модальности для
+   * блока «не доставлено», модальность/транспортный фильтр, aux-модели
+   * (`derive`/`deriveVideoAudio`), сжатие и материализация отброшенного в
+   * workspace. Вызывается из **единственного шва** (`_prepareRequestMedia`) —
+   * и основным циклом, и циклом саб-агента (через `prepareRequestMedia` в
+   * `ToolContext.extra`). Дублировать эти правила в цикле недопустимо: иначе
+   * режимы доставки разъедутся.
+   */
+  private _buildMediaPrepareOptions(
+    session: Session | undefined,
+    target: MediaPrepareTarget,
+  ): PrepareRequestOptions {
+    const workspaceFallback = this._attachmentsConfig?.().workspaceFallback !== false;
+    const modalities = this._resolveModalities?.(target.providerName, target.modelId);
+    // ADR-115: модальность не принята — сначала aux-модель семейства, и
+    // только затем прежний путь (отброс + материализация). Не настроено —
+    // `undefined` (derive не вызывается).
+    const derive = this._buildAttachmentDerive(session, target.language);
+    // ADR-115 × ADR-117: транспортные возможности провайдера (контейнеры
+    // аудио/видео) — **данные** слоя совместимости, а не host-проверка.
+    // Модальность в каталоге может включать `audio`/`video`, но протокол не
+    // умеет конкретный контейнер (ogg у Anthropic, видео у официального
+    // OpenAI) — тогда вложение идёт через aux или помечается недоставленным,
+    // а не теряется молча.
+    //
+    // Резолв — тот же, что у провайдера хода: явное значение модели →
+    // явное значение провайдера → эвристика (тип протокола/хост) → дефолт.
+    const providerConfig = this._providerLoader(target.providerName);
+    const compatibility = providerConfig
+      ? resolveProviderCompatibility({
+          type: providerConfig.type,
+          name: providerConfig.name,
+          url: providerConfig.baseUrl,
+          model: target.modelId,
+          compatibility: this._resolveModelCompatibility?.(
+            target.providerName,
+            target.modelId,
+          ) ?? providerConfig.compatibility,
+        })
+      : undefined;
+    const nativeAudioFormats = new Set(compatibility?.nativeAudioFormats ?? []);
+    const canDeliverNative = providerConfig && compatibility
+      ? (mime: string) => {
+          const format = nativeAudioFormatForMime(mime);
+          if (format) return nativeAudioFormats.has(format);
+          return mime.toLowerCase().startsWith('video/')
+            && compatibility.supportsNativeVideo;
+        }
+      : undefined;
+    // ADR-115: транскрипт аудиодорожки видео — `video`-модальность
+    // доставляет только кадры, звук модели не доходит. Для модели с
+    // `video`, но без `audio`, дорожка уходит aux-модели аудио, текст
+    // дописывается рядом с видео. Нет aux — прежнее поведение.
+    const deriveVideoAudio = this._buildVideoAudioDerive(session, target.language);
+    // ADR-115: сжатие вложения перед отправкой — только нативный путь
+    // (image всегда; video — если транспорт принимает видеофайл; audio —
+    // если принимает целевой контейнер). Выключено — не создаём.
+    const compress = this._buildAttachmentCompress(
+      session,
+      resolveCompressTarget(
+        compatibility ?? { nativeAudioFormats: [], supportsNativeVideo: false },
+      ),
+    );
+    return {
+      modalities,
+      ...(canDeliverNative ? { canDeliverNative } : {}),
+      noticeTemplate: this._attachmentsDroppedTemplate(target.language),
+      // Модель сессии и её модальности — для блока «не доставлено»: модель
+      // видит, чего не хватает, и может предложить другую (тул `list_models`).
+      modelLabel: `${target.providerName}/${target.modelId}`,
+      ...(modalities && modalities.length > 0 ? { modelModalities: modalities } : {}),
+      ...(derive ? { derive } : {}),
+      ...(deriveVideoAudio ? { deriveVideoAudio } : {}),
+      ...(compress ? { compress } : {}),
+      // Пустой `workingDir` (workspace не готов) — материализация вернёт null:
+      // путь модели не сообщается.
+      ...(workspaceFallback
+        ? {
+            materialize: (ref: DroppedAttachmentRef) => materializeAttachment({
+              read: (blobPath) => this._getAttachmentHydrateDeps().read(blobPath),
+              blobPath: ref.blobPath,
+              name: ref.name,
+              mime: ref.mime,
+              workingDir: target.workingDir,
+            }),
+          }
+        : {}),
+      log: (message) => warning('ATTACHMENTS', message),
+    };
+  }
+
+  /**
+   * ADR-115: единственный шов доставки медиа перед вызовом провайдера.
+   *
+   * Ошибка подготовки не роняет ход: сообщения уходят без новых байтов
+   * (плейсхолдеры `[image: …]` в тексте уже есть), в лог — предупреждение.
+   * Повторный вызов в следующей итерации бесплатен (идемпотентность шва).
+   */
+  private async _prepareRequestMedia(
+    messages: LLMMessage[],
+    session: Session | undefined,
+    target: MediaPrepareTarget,
+  ): Promise<LLMMessage[]> {
+    // Быстрый путь: готовить нечего — не строим зависимости шва (сервис
+    // вложений, лоадер провайдера, derive/сжатие). Иначе каждый шаг любого
+    // хода платил бы за это, хотя медиа в запросе нет вовсе.
+    if (!hasPendingMedia(messages)) return messages;
+    try {
+      return await prepareRequestMessages(
+        messages,
+        this._getAttachmentHydrateDeps(),
+        this._buildMediaPrepareOptions(session, target),
+      );
+    } catch (err) {
+      warning(
+        'ATTACHMENTS',
+        `Не удалось подготовить вложения запроса: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return messages;
+    }
+  }
+
   /** ADR-095 (шаг 6b-1): зависимости вынесенного эпилога `_processMessage`. */
-  private _processFinalizeDeps(): ProcessFinalizeDeps {
+  private _processFinalizeDeps(media: {
+    session: Session;
+    language: string;
+    workingDir: string;
+    workspaceReady: boolean;
+  }): ProcessFinalizeDeps {
     return {
       sessionManager: this._sessionManager,
       eventBus: this._eventBus,
       router: this._router,
       agentRegistry: this._agentRegistry,
       optimizer: this._optimizer,
+      // ADR-115: fallback-эскалация отправляет текущий контекст — медиа проходит
+      // тот же шов, что у цикла (правила доставки в одном месте).
+      prepareRequestMedia: (messages, target) => this._prepareRequestMedia(messages, media.session, {
+        providerName: target.providerName,
+        modelId: target.modelId,
+        language: media.language,
+        workingDir: media.workspaceReady ? media.workingDir : '',
+      }),
       resolveMessageModel: (chunkModel, finalModel, provider, session) =>
         this._resolveMessageModel(chunkModel, finalModel, provider, session),
       estimateUsage: (usage, promptChars, outputChars) =>
@@ -6547,6 +6590,10 @@ export class ChatOrchestrator {
         currentMessages, finalSystemPrompt, tools as Record<string, unknown>[] | undefined,
       );
 
+      // ADR-115: id модели хода для шва доставки медиа (`_prepareRequestMedia`) —
+      // тот же приоритет, что у провайдера хода: модель провайдера → имя модели
+      // маршрута → настройка сессии.
+      const stepModelId = provider.model || modelName || session.settings.model || '';
       // Предупреждение о заполненности контекстного окна (fire-and-forget, не блокирует вызов)
       this._publishContextLimitWarning(session.id, modelName, messagesForLlm);
 
@@ -6671,6 +6718,26 @@ export class ChatOrchestrator {
         if (stepLimitStep) {
           stepLimitStepDone = true;
           stepLimitExecuted = true;
+        }
+        // ADR-115: **единственный шов** доставки медиа — прямо перед вызовом
+        // провайдера, после всех перестроек контекста этого шага (steering,
+        // mid-turn compression, recovery после overflow, медиа тулов). Сообщения
+        // с `mediaRefs` (инъекция, пересобранный контекст, история) получают
+        // байты; уже подготовленные не трогаются — префикс запроса остаётся
+        // стабильным для кэша провайдера и повторных шагов.
+        {
+          const prepared = await this._prepareRequestMedia([...currentMessages], session, {
+            providerName,
+            modelId: stepModelId,
+            language,
+            // Материализация отброшенного — только при готовом workspace:
+            // адрес файла модели даём лишь тогда, когда его можно создать.
+            workingDir: workspaceReady ? workingDir : '',
+          });
+          if (prepared !== currentMessages) {
+            currentMessages.length = 0;
+            currentMessages.push(...prepared);
+          }
         }
         const stepMessages: LLMMessage[] = stepLimitStep
           ? [
@@ -8477,6 +8544,11 @@ export class ChatOrchestrator {
                   // user-сообщения (очередь + автоход) и учёт ссылок на blob.
                   attachmentService: this._getAttachmentService(),
                   attachmentsConfig: this._attachmentsConfig ?? undefined,
+                  // ADR-115: единственный шов доставки медиа перед вызовом
+                  // провайдера — цикл саб-агента зовёт его сам (своя модель,
+                  // свой язык и рабочий каталог), правила доставки — здесь.
+                  prepareRequestMedia: ((messages, target) =>
+                    this._prepareRequestMedia(messages, session, target)) satisfies PrepareRequestMedia,
                   // ADR-115: модальности **текущей** модели хода — тул
                   // `attach_workspace_file` не доставляет заведомо отбрасываемое
                   // вложение (иначе модель повторяла привязку и уходила в цикл).
@@ -9572,7 +9644,12 @@ export class ChatOrchestrator {
           // ADR-115 (outbound): медиа-части ответа (`send_attachment`).
           outboundParts,
         },
-        this._processFinalizeDeps(),
+        this._processFinalizeDeps({
+          session,
+          language,
+          workingDir,
+          workspaceReady,
+        }),
       );
     } catch (e) {
       const errMsg = String(e);
@@ -10059,6 +10136,10 @@ export class ChatOrchestrator {
       analytics: this._analytics ?? undefined,
       // ADR-071: калиброванный chars-per-token resumed-саб-агента.
       loadTokenRatio: (model) => this._loadTokenRatio(model),
+      // ADR-115: единственный шов доставки медиа — resumed-прогон ребёнка
+      // собирает свой запрос сам (своя модель/язык/каталог), правила доставки
+      // (aux-модели, сжатие, материализация) берёт здесь.
+      prepareRequestMedia: (messages, target) => this._prepareRequestMedia(messages, undefined, target),
       // ADR-126 §5: каталог скиллов resumed-саб-агенту + тул `skill`.
       skillRuntime: this._skillRuntime ?? undefined,
       // ADR-075/ADR-076: проектные зависимости resumed-саб-агента — те же, что у

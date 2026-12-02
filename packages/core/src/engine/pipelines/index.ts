@@ -117,7 +117,7 @@ export type {
 } from './run-control.js';
 // ADR-115 × ADR-101: вложения прогона — проверка ссылок до старта, сбор ссылок
 // шага (вход прогона, маппинг, blob-артефакты) и гидратация через общий путь
-// сессий (`hydrateMessageAttachments`); обработка text-only через derive.
+// сессий (`prepareRequestMessages` → `hydrateMediaRefs`); обработка text-only через derive.
 export {
   collectStepAttachmentRefs,
   createPipelineAttachmentDerive,

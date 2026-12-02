@@ -896,7 +896,7 @@ export class AnthropicProvider extends BaseProvider {
    * Фильтра по справочнику модальностей здесь **нет** (ADR-115): провайдер
    * кодирует всё, что ему передали, и пропускает только типы, которых
    * физически не умеет. Модальности фильтруются выше — гидратация
-   * (`hydrateMessageAttachments` + `ModelConfig.modalities`/`resolveModelModalities`);
+   * (`hydrateMediaRefs` шва `prepareRequestMessages` + `ModelConfig.modalities`/`resolveModelModalities`);
    * второй фильтр по неполному справочнику отбрасывал валидные вложения
    * (например, `minimax/minimax-m3.1-flash` в каталоге RouterAI — vision-модель,
    * которой в справочнике нет).

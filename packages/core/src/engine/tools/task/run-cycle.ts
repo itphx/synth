@@ -1621,20 +1621,6 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         publishChildEvent,
         { turnId: childSessionId ?? '', stepIndex: iteration, messageId: stepMessageId },
       );
-      // Инструкция «только текст» — assistant-сообщением в запрос, не в историю.
-      const requestMessages = stepLimitStep
-        ? [
-          ...messages,
-          maxStepsAssistantMessage(
-            buildMaxStepsPrompt(
-              extra.contextConfig,
-              extra.parentSessionSettings?.language ?? 'ru',
-              effectiveMaxSteps,
-            ),
-          ),
-        ]
-        : messages;
-
       // ADR-104: инъекции в дочернюю сессию применяются на границе шага —
       // ДО формирования запроса к LLM, поэтому сообщение попадает в текущую
       // итерацию. Результаты инструментов предыдущей итерации уже в
@@ -1716,6 +1702,41 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           break;
         }
       }
+
+      // ─── ADR-115: единственный шов доставки медиа (перед вызовом LLM) ──
+      // Цикл ребёнка собирает запрос сам, но правила доставки (модальности
+      // модели, aux-модели семейств, сжатие, материализация отброшенного)
+      // живут в одном месте — их даёт шов оркестратора. Подготовка идёт после
+      // инъекций steering и сжатия — значит и вплетённое сообщение, и
+      // пересобранный контекст несут медиа в том же шаге. Идемпотентно:
+      // уже подготовленные сообщения (`attachments` без `mediaRefs`) повторно
+      // не читаются, префикс запроса остаётся стабильным.
+      if (extra.prepareRequestMedia) {
+        const prepared = await extra.prepareRequestMedia(messages, {
+          providerName: effectiveProvider.name ?? '',
+          modelId: effectiveProvider.model ?? routingDecisionInfo?.modelName ?? '',
+          language: extra.language ?? 'ru',
+          workingDir: ctx.workingDir,
+        });
+        if (prepared !== messages) {
+          messages.length = 0;
+          messages.push(...prepared);
+        }
+      }
+
+      // Инструкция «только текст» — assistant-сообщением в запрос, не в историю.
+      const requestMessages = stepLimitStep
+        ? [
+          ...messages,
+          maxStepsAssistantMessage(
+            buildMaxStepsPrompt(
+              extra.contextConfig,
+              extra.parentSessionSettings?.language ?? 'ru',
+              effectiveMaxSteps,
+            ),
+          ),
+        ]
+        : messages;
 
       let accumulatedContent = '';
       let toolCalls: Record<string, unknown>[] | undefined = [];
