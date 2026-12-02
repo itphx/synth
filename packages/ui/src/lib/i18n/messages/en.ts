@@ -2449,6 +2449,18 @@ export const dict = {
   'chat.streamError.nothingToRetry': 'Nothing to retry: turn not found',
   'chat.streamError.providerDisabled': 'Provider is disabled — choose another model',
   'chat.streamError.modelDisabled': 'Model is disabled — choose another model',
+  // 403 ≠ bad key (ADR-041 addendum): the provider denied access to the model
+  // (tariff, region, temporary ban) — retry makes sense, access must be checked.
+  'chat.streamError.accessDenied':
+    'Provider denied access to the model (403). Check the access/tariff or choose another model',
+  // Dead ends: a retry is pointless and there is no meaningful action — hint only.
+  'chat.streamError.noUserQueryHint': 'Write a new message',
+  'chat.streamError.validationHint':
+    'This looks like a request error — check the attachments/size of the message',
+  // Dead-end buttons instead of "Retry".
+  'chat.streamError.compactAction': 'Compact context',
+  'chat.streamError.outputLimitAction': 'Adjust output limit',
+  'chat.streamError.compactDone': 'Context compacted: {tokens} tokens',
   'chat.sendBlocked.providerDisabled': 'Provider "{provider}" is disabled — choose another model',
   'chat.sendBlocked.modelDisabled': 'Model {provider}/{model} is disabled — choose another model',
 

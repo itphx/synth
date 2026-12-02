@@ -97,3 +97,47 @@ describe('resolveStreamErrorAction (B6: действие по финальной
     expect(resolveStreamErrorAction(null)).toBe('info')
   })
 })
+
+/**
+ * Аддендум ADR-041 (2026-12-02): `403` — не неверный ключ.
+ *
+ * У агрегаторов и free-tier 403 означает «нет доступа к конкретной модели /
+ * регион / временный бан»; ядро ретраит его (`isLlmErrorRecoverable`), поэтому
+ * UI обязан давать ту же возможность.
+ */
+describe('access_denied (403 ≠ плохой ключ)', () => {
+  it('входит в recoverable-список', () => {
+    expect(RECOVERABLE_ERROR_TYPES).toContain('access_denied')
+    expect(isRecoverableErrorType('access_denied')).toBe(true)
+  })
+
+  it('даёт «Повторить» (canRetryAfterFix и resolveStreamErrorAction)', () => {
+    expect(canRetryAfterFix('access_denied')).toBe(true)
+    expect(resolveStreamErrorAction('access_denied')).toBe('retry')
+  })
+
+  it('auth_error остаётся отдельным типом: 401/ключ — тоже с кнопкой, но другими средствами', () => {
+    // `auth_error` не recoverable (ядро его не ретраит), но устраним человеком.
+    expect(isRecoverableErrorType('auth_error')).toBe(false)
+    expect(canRetryAfterFix('auth_error')).toBe(true)
+    // Списки не пересекаются: тип принадлежит либо ядру, либо человеку.
+    expect(RECOVERABLE_ERROR_TYPES).not.toContain('auth_error')
+    expect(USER_FIXABLE_ERROR_TYPES).not.toContain('access_denied')
+  })
+})
+
+/**
+ * `resume_failed` — провал resume: причина обычно временный сбой провайдера,
+ * повторная попытка возобновления осмысленна (ядро само такой тип не ретраит).
+ */
+describe('resume_failed (перепроба resume)', () => {
+  it('входит в USER_FIXABLE, но не в recoverable', () => {
+    expect(USER_FIXABLE_ERROR_TYPES).toContain('resume_failed')
+    expect(isRecoverableErrorType('resume_failed')).toBe(false)
+  })
+
+  it('даёт «Повторить»', () => {
+    expect(canRetryAfterFix('resume_failed')).toBe(true)
+    expect(resolveStreamErrorAction('resume_failed')).toBe('retry')
+  })
+})

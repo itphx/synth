@@ -252,6 +252,47 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Fixed
 
+- **Silent stop after retries were exhausted: the last attempt is terminal again (ADR-150).**
+  Owner report: “processing clearly ran, then everything stopped, no errors at all”. Cause: the two
+  layers disagreed on attempt counting — `errors.ts` treated a turn as terminal only on the 4th
+  attempt (`attempt > LLM_MAX_ATTEMPTS`), while `QueueProcessor` closed it on the 3rd
+  (`retryCount >= …`), so no durable `execution_stopped` record was written and after a reload
+  nothing remained (the main session intentionally creates no assistant error message). The
+  comparison is now in parity; additionally the processor's terminal branch has a **safety net**:
+  `appendStopRecord` with `dedupeKey = streamId` (idempotent via dedupe) — no future mismatch can
+  produce a silent stop.
+- **A provider 403 is not a “bad key”: new `access_denied` type, retry is meaningful.**
+  The classifier matched `403` in the auth branch (`auth_error`, terminal), although for aggregators
+  and free-tier models 403 means “no access to this model / region / temporary ban”. Now
+  `403`/`forbidden`/`permission denied` → `access_denied` — **retryable**: the core retries it with
+  the standard ladder (like `rate_limit`), while `401`/`invalid api key`/`unauthorized` stay the
+  terminal `auth_error`. The banner has its own text (“model access denied — check access/tariff or
+  pick another model”).
+- **The “Retry” button appears immediately, without a reload.** The live and durable banner forms
+  answered the same question differently: the live one (`stream.error`) hid the button for
+  `auth_error`, the durable one (`status.last_turn.reason = provider_error`) showed it — hence
+  “reload the page and it appears”. Added a “fixable by the human” list (`auth`, `auth_error`,
+  `quota_exceeded`, `provider_disabled`, `model_disabled`, `model_not_found`,
+  `provider_not_found`, `resume_failed`): retry is available in both forms (and for child sessions —
+  “Ask the parent to continue”).
+- **The error banner offers a meaningful action instead of “Retry” on dead ends.** `context_length`
+  → “Compact context” (`POST /context/compact`), `output_limit` → “Adjust output limit” (right
+  panel → Params), `no_user_query` → “send a new message” hint, `validation` → a hint about the
+  request/size; these types no longer get a retry button (a retry would repeat the same failure).
+- **Attachments are no longer lost by obfuscation (ADR-115 × ADR-036).** Owner report: an image
+  attached to a message sent “in the gap” (steer) is visible in the feed but disappears — it is not
+  in the stored message. `obfuscateUserMessageForHistory` replaced **all** `parts` with a single text
+  part when secrets were found. Now the text is substituted while media parts are preserved (ADR-115
+  order: text first, then attachments); it affected the regular queue too, not only steer.
+- **Chat feed: the answer no longer falls apart into blocks and the auto-retry banner is back.**
+  The visual block boundary is now a human message, not `turn_id`: on a retry the engine opens a new
+  turn, so each run became a separate block with its own header and actions row. Also: “Retry N/M ·
+  Retry now/Cancel” renders in the block footer in all three states (under the reply → under the
+  placeholder header → at the block bottom) and exactly once; the placeholder header inherits
+  agent/model (no more “three dots only”); attempts inside a block get a divider (“Attempt N/M ·
+  retry” / “New attempt”); the “Work restored after restart” notice no longer floats as the last
+  feed row — it is an inline line inside its block.
+
 - **A session history no longer breaks on a write that lands at the wrong moment: the tool-pair protocol is
   enforced on send and at the source (ADR-155).** Incident `mx5wxqhp-1-wxc6abuu`: three parallel `task`
   calls in a single `assistant` message failed with a retryable error, and inline auto-resume wrote three

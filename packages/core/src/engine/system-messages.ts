@@ -525,6 +525,10 @@ export const SYSTEM_MESSAGES = {
   'router.escalation': 'Escalated to {provider}/{model}: {reason}',
   'router.context_length_exceeded': 'Context window exceeded',
   'router.rate_limit_exceeded': 'Request rate limit exceeded',
+  // 403 (аддендум ADR-041, 2026-12-02): провайдер закрыл доступ к **модели**
+  // (тариф/регион/временный бан) — это не неверный ключ, повтор осмыслен.
+  'router.access_denied':
+    'Provider denied access (403): check the model access/tariff or choose another model',
   // Квота/биллинг провайдера (ADR-150): повтор не помогает — лимит
   // тарифа исчерпан, нужен другой план/ключ.
   'router.quota_exceeded': 'Provider quota exceeded (billing/plan limit)',

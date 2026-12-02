@@ -104,6 +104,7 @@ export function resolveAssistantStatus(
     case 'router.timeout':
     case 'router.network_error':
     case 'router.rate_limit_exceeded':
+    case 'router.access_denied': // 403 (аддендум ADR-041): отказ в доступе к модели — ошибка шага
     case 'router.context_length_exceeded':
     case 'router.no_user_query':
       return 'error';

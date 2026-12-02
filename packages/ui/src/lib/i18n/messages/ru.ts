@@ -2433,6 +2433,18 @@ export const dict = {
   'chat.streamError.nothingToRetry': 'Повторять нечего: ход не найден',
   'chat.streamError.providerDisabled': 'Провайдер отключён — выберите другую модель',
   'chat.streamError.modelDisabled': 'Модель отключена — выберите другую модель',
+  // 403 ≠ плохой ключ (аддендум ADR-041): доступ к модели закрыт провайдером
+  // (тариф, регион, временный бан) — повтор осмыслен, но проверить надо доступ.
+  'chat.streamError.accessDenied':
+    'Провайдер закрыл доступ к модели (403). Проверьте доступ/тариф или выберите другую модель',
+  // Тупики: повтор бессмыслен, действия по смыслу нет — только подсказка.
+  'chat.streamError.noUserQueryHint': 'Напишите новое сообщение',
+  'chat.streamError.validationHint':
+    'Похоже на ошибку в запросе — проверьте вложения/размер сообщения',
+  // Кнопки тупиков вместо «Повторить».
+  'chat.streamError.compactAction': 'Сжать контекст',
+  'chat.streamError.outputLimitAction': 'Настроить лимит вывода',
+  'chat.streamError.compactDone': 'Контекст сжат: {tokens} токенов',
   'chat.sendBlocked.providerDisabled': 'Провайдер «{provider}» отключён — выберите другую модель',
   'chat.sendBlocked.modelDisabled': 'Модель {provider}/{model} отключена — выберите другую модель',
 
@@ -4785,6 +4797,8 @@ export const dict = {
   'router.escalation': 'Эскалация на {provider}/{model}: {reason}',
   'router.context_length_exceeded': 'Превышено окно контекста',
   'router.rate_limit_exceeded': 'Превышен лимит частоты запросов',
+  'router.access_denied':
+    'Провайдер закрыл доступ к модели (403): проверьте доступ/тариф или выберите другую модель',
   'router.no_user_query':
     'Модель не смогла обработать цепочку вызова инструментов (потерян исходный запрос пользователя). Попробуйте ещё раз, уменьшите число инструментов или увеличьте контекст модели.',
   'router.remote_auth_expired':

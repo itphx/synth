@@ -111,6 +111,9 @@ export function errorTypeI18n(
     case 'timeout': return i18nMeta('router.timeout');
     case 'network_error': return i18nMeta('router.network_error');
     case 'rate_limit': return i18nMeta('router.rate_limit_exceeded');
+    // 403 (аддендум ADR-041): доступ к модели закрыт провайдером — повтор
+    // осмыслен, но человеку нужно проверить доступ/тариф или сменить модель.
+    case 'access_denied': return i18nMeta('router.access_denied');
     // ADR-150: квота/биллинг провайдера — повтор не помогает.
     case 'quota_exceeded': return i18nMeta('router.quota_exceeded');
     case 'context_length': return i18nMeta('router.context_length_exceeded');

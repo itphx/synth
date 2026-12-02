@@ -76,6 +76,9 @@ describe('formatLlmError / errorTypeI18n (ADR-041)', () => {
     expect(errorTypeI18n('timeout')).toEqual({ key: 'router.timeout' });
     expect(errorTypeI18n('network_error')).toEqual({ key: 'router.network_error' });
     expect(errorTypeI18n('rate_limit')).toEqual({ key: 'router.rate_limit_exceeded' });
+    // Аддендум ADR-041 (2026-12-02): 403 — не ошибка ключа, а отказ в доступе
+    // к модели; у ключа свой текст («проверьте доступ или смените модель»).
+    expect(errorTypeI18n('access_denied')).toEqual({ key: 'router.access_denied' });
     // R10: обрезка лимитом вывода (в т.ч. ответа сжатия) — своя i18n-мета,
     // а не общий текст провайдера.
     expect(errorTypeI18n('output_limit')).toEqual({ key: 'router.output_limit' });

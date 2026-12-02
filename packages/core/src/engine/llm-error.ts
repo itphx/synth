@@ -5,10 +5,15 @@
  * retry-цикл саб-агента (task.ts / task-resume.ts) использовал ту же
  * таксономию, что и QueueProcessor основной сессии:
  *   recoverable   — network_error, timeout, rate_limit, server_error,
- *                   empty_completion, unknown
+ *                   empty_completion, access_denied, unknown
  *   unrecoverable — auth_error, remote_auth_expired, model_not_found,
  *                   context_length, provider_not_found, no_user_query,
  *                   quota_exceeded, output_limit
+ *
+ * `access_denied` (HTTP 403) отделён от `auth_error` (аддендум ADR-041,
+ * 2026-12-02): у агрегаторов и free-tier 403 — «нет доступа к конкретной
+ * модели / регион / временный бан», а не неверный ключ, поэтому повтор
+ * (в т.ч. автоматический) осмыслен.
  *
  * Серверные сбои шлюза/CDN (`502`, `503`, `504`, `bad gateway`,
  * `gateway timeout`) — все `server_error`: отказ на стороне апстрима, повтор
@@ -65,7 +70,32 @@ export function classifyLlmError(errMsg: string): string {
   // 502/503 — апстрим недоступен/перегружен: тот же серверный сбой шлюза.
   if (lower.includes('502') || lower.includes('503') || lower.includes('bad gateway')) return 'server_error';
   if (lower.includes('context length') || lower.includes('too long')) return 'context_length';
-  if (lower.includes('401') || lower.includes('403') || lower.includes('auth')) return 'auth_error';
+  // 403 ≠ плохой ключ (аддендум ADR-041, 2026-12-02): `403 Forbidden` у
+  // агрегаторов/free-tier означает закрытый доступ к **модели** (тариф, регион,
+  // временный бан), а не неверный ключ — повтор осмыслен. Проверка стоит ДО
+  // auth-ветки: иначе подстрока `403` уводила ошибку в терминальный
+  // `auth_error`, и ход умирал без единой попытки.
+  if (
+    /\b403\b/.test(lower)
+    || lower.includes('forbidden')
+    || lower.includes('access denied')
+    || lower.includes('permission denied')
+  ) {
+    return 'access_denied';
+  }
+  // Auth-ветка — только ключ/сессия провайдера: терминально (повтор даст тот же
+  // отказ, пока человек не поправит ключ). `401` — по границе слова (как `504`),
+  // подстрока `auth` остаётся для legacy-текстов.
+  if (
+    /\b401\b/.test(lower)
+    || lower.includes('invalid api key')
+    || lower.includes('incorrect api key')
+    || lower.includes('unauthorized')
+    || lower.includes('authentication')
+    || lower.includes('auth')
+  ) {
+    return 'auth_error';
+  }
   if (lower.includes('model') && (lower.includes('not found') || lower.includes('invalid'))) return 'model_not_found';
   // Провайдер-шлюз (LiteLLM-совместимый) отдаёт HTTP 400 с телом
   // `{"detail":"Internal Server Error (request_id: …)"}` — это отказ СЕРВЕРНОЙ
@@ -303,7 +333,10 @@ export class DoomLoopStopError extends Error {
  *      400 с телом «Internal Server Error») семантически важнее подстрочной
  *      проверки — префикс «Bad request: » от провайдер-слоя гасил бы ретрай.
  *   4. Тело с «internal server error» без переданного типа — тоже серверный сбой.
- *   5. Иначе — по подстрокам UNRECOVERABLE_PATTERNS в
+ *   5. `errorType === 'access_denied'` (403) либо текст с признаками 403 без
+ *      маркеров ключа — ВОССТАНОВИМА (отказ в доступе к модели транзиентен,
+ *      см. аддендум ADR-041 2026-12-02).
+ *   6. Иначе — по подстрокам UNRECOVERABLE_PATTERNS в
  *      `errMsg ?? error.message ?? String(error)`.
  */
 export function isLlmErrorRecoverable(error: unknown, errMsg?: string, errorType?: string): boolean {
@@ -319,8 +352,30 @@ export function isLlmErrorRecoverable(error: unknown, errMsg?: string, errorType
   // смысл), явное правило до подстрочных проверок: в тексте диагностики могут
   // оказаться любые служебные слова.
   if (errorType === 'empty_completion') return true;
+  // 403 (`access_denied`) — не терминальный отказ ключа, а закрытый доступ к
+  // модели/региону: ядро ретраит его с бэкоффом (как транзиентный сбой).
+  // Явная проверка — защита от подстрочных паттернов: тело 403-ответа может
+  // содержать `bad request`/`unauthorized`, и они срезали бы повтор.
+  if (errorType === 'access_denied') return true;
   const raw = errMsg ?? (error instanceof Error ? error.message : String(error));
   const lower = raw.toLowerCase();
+  // Текстовый путь без переданного типа: тот же вывод по признакам 403 — но
+  // только если текст не несёт маркеров именно КЛЮЧА (`auth_error` не
+  // ослабляем). Приоритет тот же, что в `classifyLlmError`: 403 раньше auth.
+  if (
+    (
+      /\b403\b/.test(lower)
+      || lower.includes('forbidden')
+      || lower.includes('access denied')
+      || lower.includes('permission denied')
+    )
+    && !/\b401\b/.test(lower)
+    && !lower.includes('unauthorized')
+    && !lower.includes('invalid api key')
+    && !lower.includes('incorrect api key')
+  ) {
+    return true;
+  }
   // Серверный сбой (5xx либо 400 с телом «Internal Server Error») — ВОССТАНОВИМО,
   // и семантический тип здесь важнее тупой проверки подстрок. Иначе префикс
   // «Bad request: », который провайдер-слой добавляет ЛЮБОМУ 400

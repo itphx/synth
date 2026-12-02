@@ -63,6 +63,53 @@ describe('classifyLlmError — единая таксономия типов', ()
     expect(classifyLlmError('неизвестное')).toBe('unknown');
   });
 
+  /**
+   * Аддендум ADR-041 (2026-12-02): `403` — не неверный ключ.
+   *
+   * У агрегаторов и free-tier 403 означает «нет доступа к конкретной модели /
+   * регион / временный бан» — повтор (в тч автоматический) осмыслен. Раньше
+   * подстрока `403` уводила ошибку в терминальный `auth_error`, и ход умирал без
+   * единой попытки.
+   */
+  it('403 Forbidden → access_denied (не auth_error)', () => {
+    expect(classifyLlmError('OpenAI API error 403: 403 Forbidden')).toBe('access_denied');
+    expect(classifyLlmError('403 Forbidden')).toBe('access_denied');
+    expect(classifyLlmError('Forbidden')).toBe('access_denied');
+    expect(classifyLlmError('permission denied')).toBe('access_denied');
+    expect(classifyLlmError('Access denied for this model')).toBe('access_denied');
+    // Главное утверждение регресса: это **не** `auth_error`.
+    expect(classifyLlmError('OpenAI API error 403: 403 Forbidden')).not.toBe('auth_error');
+  });
+
+  it('401/ключ остаются auth_error (403 отделён, auth не ослаблен)', () => {
+    expect(classifyLlmError('401 Unauthorized')).toBe('auth_error');
+    expect(classifyLlmError('invalid api key')).toBe('auth_error');
+    expect(classifyLlmError('Incorrect API key provided')).toBe('auth_error');
+    expect(classifyLlmError('Unauthorized')).toBe('auth_error');
+    expect(classifyLlmError('HTTP 401')).toBe('auth_error');
+    // Legacy-текст гибрида (ДО i18n-ключа `router.remote_auth_expired`).
+    expect(classifyLlmError(sm('router.remote_auth_expired'))).toBe('auth_error');
+  });
+
+  it('access_denied восстановим (ядро ретраит), auth_error — нет', () => {
+    const forbidden = 'OpenAI API error 403: 403 Forbidden';
+    const type = classifyLlmError(forbidden);
+    expect(type).toBe('access_denied');
+    expect(isLlmErrorRecoverable(new Error(forbidden), forbidden, type)).toBe(true);
+    // Тип решает и без текста (защита от паттернов `bad request`/`unauthorized`
+    // в теле 403-ответа).
+    expect(isLlmErrorRecoverable(new Error('argle bargle'), 'argle bargle', 'access_denied')).toBe(true);
+    // Текстовый путь без типа: признаки 403 тоже восстановимы.
+    expect(isLlmErrorRecoverable(new Error('403 Forbidden: bad request'))).toBe(true);
+    expect(isLlmErrorRecoverable(new Error('permission denied'))).toBe(true);
+    expect(isLlmErrorRecoverable(new Error('permission denied: bad request'))).toBe(true);
+    // Ключ — по-прежнему терминален (в тч когда 403 упоминается рядом).
+    expect(isLlmErrorRecoverable(new Error('401 Unauthorized'))).toBe(false);
+    expect(isLlmErrorRecoverable(new Error('invalid api key'))).toBe(false);
+    expect(isLlmErrorRecoverable(new Error('403 on 401 Unauthorized'))).toBe(false);
+    expect(isLlmErrorRecoverable(new Error('x'), 'x', 'auth_error')).toBe(false);
+  });
+
   it('распознаёт потерю исходного запроса в tool-цепочке (no_user_query)', () => {
     expect(
       classifyLlmError('Bad request: {"detail":"no user query found in messages"}'),
@@ -291,7 +338,7 @@ describe('isLlmErrorRecoverable — приоритет errorType', () => {
   );
 
   // recoverable-типы в errorType → true (текст не содержит паттернов).
-  it.each(['timeout', 'network_error', 'rate_limit', 'server_error', 'unknown'])(
+  it.each(['timeout', 'network_error', 'rate_limit', 'server_error', 'unknown', 'access_denied'])(
     'errorType=%s → true',
     (type) => {
       expect(isLlmErrorRecoverable(new Error('argle bargle'), 'argle bargle', type)).toBe(true);

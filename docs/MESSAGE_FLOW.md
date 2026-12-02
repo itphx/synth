@@ -1249,9 +1249,13 @@ sequenceDiagram
    бейджем «Прервано».
 5. UI, плашка над композером: `StreamErrorPanel` с локализованным текстом (`context_length` —
    «контекстное окно превышено», `auth_error`/legacy `auth` — «ошибка авторизации»,
-   `provider_disabled`/`model_disabled` — соответствующая подсказка, иначе общий + сырой текст в
-   подсказке); кнопка «Повторить» показывается только для recoverable-типов
-   (`network`/`network_error`/`timeout`/`rate_limit`/`server_error`). Для `remote_auth_expired`
+   `access_denied` (403) — «провайдер закрыл доступ к модели», `provider_disabled`/`model_disabled` —
+   соответствующая подсказка, иначе общий + сырой текст в подсказке); действие — **по смыслу
+   типа**: «Повторить» для recoverable (`network`/`network_error`/`timeout`/`rate_limit`/
+   `server_error`/`access_denied`) и устранимых человеком типов (`auth_error` и пр.),
+   «Сжать контекст» для `context_length`, «Настроить лимит вывода» для `output_limit`,
+   подсказка без кнопок для `no_user_query`/`validation` (тупики «Повторить» не получают).
+   Для `remote_auth_expired`
    (истёкшая серверная сессия гибрида) — заголовок `router.remote_auth_expired` и действие
    «Войти в гибрид заново» (`logout()`), без «Повторить» и сырого текста.
    Тост открытой сессии (`notifyMessage` в `transportStore`) сохраняется.

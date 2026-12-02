@@ -62,6 +62,7 @@ describe('resolveAssistantStatus / isAssistantMessageStatus', () => {
       ['router.timeout', 'error'],
       ['router.network_error', 'error'],
       ['router.rate_limit_exceeded', 'error'],
+      ['router.access_denied', 'error'],
       ['router.context_length_exceeded', 'error'],
       ['router.no_user_query', 'error'],
       ['router.escalation', 'completed'],

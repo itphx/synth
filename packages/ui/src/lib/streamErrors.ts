@@ -14,6 +14,11 @@
  */
 export const RECOVERABLE_ERROR_TYPES = [
   'network', 'network_error', 'timeout', 'rate_limit', 'server_error',
+  // `access_denied` (HTTP 403, аддендум ADR-041 2026-12-02): провайдер закрыл
+  // доступ к **модели** (тариф/регион/временный бан), а не отверг ключ — это
+  // не терминальный `auth_error`. Ядро (`isLlmErrorRecoverable`) ретраит такой
+  // тип само, поэтому UI обязан давать ту же возможность.
+  'access_denied',
   // `unknown` — согласовано с политикой ретраев ядра: `isLlmErrorRecoverable`
   // (`packages/core/src/engine/llm-error.ts`) считает неклассифицированную
   // ошибку восстановимой и ядро уже тратит на неё попытки (LLM_MAX_ATTEMPTS).
@@ -24,11 +29,17 @@ export const RECOVERABLE_ERROR_TYPES = [
 ] as const
 
 /**
- * Ошибки, при которых повторная отправка бессмысленна (кнопка не показывается).
- * `remote_auth_expired` — истёкшая сессия гибрида: нужен повторный вход, а не
- * повтор запроса.
+ * Ошибки, при которых повторная отправка без вмешательства человека
+ * бессмысленна (`isRecoverableErrorType` = false). `remote_auth_expired` —
+ * истёкшая сессия гибрида: нужен повторный вход, а не повтор запроса.
  *
- * `unknown` сюда **не входит**: он recoverable (см. `RECOVERABLE_ERROR_TYPES`).
+ * Список **не** решает судьбу кнопки в одиночку: UI-путь — `canRetryAfterFix`
+ * / `resolveStreamErrorAction`, где `USER_FIXABLE_ERROR_TYPES` даёт «Повторить»
+ * тем же типам (`auth_error` и пр.) Поэтому часть типов здесь и там одновременно
+ * — это два разных вопроса (ядро/человек), а не противоречие.
+ *
+ * `unknown` и `access_denied` сюда **не входят**: они recoverable
+ * (см. `RECOVERABLE_ERROR_TYPES`).
  */
 export const NON_RETRYABLE_ERROR_TYPES = [
   'context_length', 'auth', 'auth_error', 'remote_auth_expired',
@@ -54,6 +65,11 @@ export type RecoverableErrorType = (typeof RECOVERABLE_ERROR_TYPES)[number]
 export const USER_FIXABLE_ERROR_TYPES = [
   'auth', 'auth_error', 'quota_exceeded',
   'provider_disabled', 'model_disabled', 'model_not_found', 'provider_not_found',
+  // `resume_failed` — провал resume (фоллбек-путь, см. `StopReason`): причина —
+  // обычно временный сбой провайдера/сети, и повторная попытка возобновления
+  // после него осмысленна (кнопка ведёт к новой попытке, а не к тому же
+  // пределу, как у лимитов).
+  'resume_failed',
 ] as const
 
 /** true, если по ошибке такого типа имеет смысл показывать кнопку повтора. */

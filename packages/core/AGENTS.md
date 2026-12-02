@@ -317,6 +317,14 @@
   (`LLM_MAX_ATTEMPTS`/`LLM_RETRY_DELAYS_MS`) — сабагент публикует `subagent.retry`,
   основная сессия — `stream.retry` (+ персистентный `session.retry`, переживает
   reload).
+  **403 ≠ неверный ключ (аддендум ADR-041, 2026-12-02).** Признаки `403`/
+  `forbidden`/`access denied`/`permission denied` классифицируются как
+  `access_denied` **до** auth-ветки (ключ `router.access_denied`) и **восстановимы**
+  (`isLlmErrorRecoverable` = true — явная проверка, чтобы тело 403-ответа с
+  `bad request`/`unauthorized` не гасило ретрай): у агрегаторов/free-tier это
+  закрытый доступ к модели/регион, а не ключ. `auth_error` — только `401`
+  (по границе слова), `invalid`/`incorrect api key`, `unauthorized`,
+  `authentication`, legacy `auth` — терминален, как раньше.
 - События сессии — локальный `EventBus`; UI слушает через EventHub/TransportClient
   (`/ws/events`) с SSE-фоллбеком (ADR-008/009/024).
 - **Приём и наблюдение разведены (ADR-118).** `POST /api/v2/sessions/:id/prompt` **только

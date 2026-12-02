@@ -346,6 +346,8 @@ export function ChatTab({ tab }: ChatTabProps) {
 
   const agentsRef = useRef<AgentInfo[]>([])
   const forkingRef = useRef(false)
+  /** Индикатор «сжатие уже идёт»: второй клик по «Сжать контекст» — no-op. */
+  const compactingRef = useRef(false)
 
   useEffect(() => {
     let cancelled = false
@@ -796,6 +798,76 @@ export function ChatTab({ tab }: ChatTabProps) {
     void useAuthStore.getState().logout()
   }, [])
 
+  /**
+   * Тупик `context_length`: смысловое действие — **сжать контекст**.
+   *
+   * Повтор того же запроса упёрся бы в то же окно модели, а компактизация
+   * освобождает место. Тот же вызов и та же обработка ответа, что у кнопки
+   * «Компактизация» в диалоге подтверждения отправки (`ChatInput`): `after_tokens`
+   * сразу обновляет индикатор заполнения окна, иначе он держит старый счётчик
+   * до следующего хода. Плашку ошибки не снимаем — она гаснет сама после
+   * успешного повтора хода (или снятия человеком).
+   */
+  const handleCompactContext = useCallback(async () => {
+    if (compactingRef.current) return
+    compactingRef.current = true
+    try {
+      const result = await synthApi.compactContext(sessionId)
+      if (result.compressed === false) {
+        // Сжимать нечего (короткая история) — плашка остаётся, человек выберет
+        // другое действие (другая модель/новая сессия).
+        notify({
+          text: t('chat.context.compactionNothing'),
+          type: 'info',
+          category: 'message',
+          sessionId,
+        })
+        return
+      }
+      if (typeof result.after_tokens === 'number') {
+        useChatStore.getState().setContextUsage(sessionId, {
+          tokens: result.after_tokens,
+          limit: contextUsage.windowTokens,
+          estimated: contextUsage.isEstimated,
+        })
+        notify({
+          text: t('chat.streamError.compactDone', { tokens: result.after_tokens }),
+          type: 'success',
+          category: 'message',
+          sessionId,
+        })
+        return
+      }
+      notify({
+        text: t('chat.context.compactionDone'),
+        type: 'success',
+        category: 'message',
+        sessionId,
+      })
+    } catch {
+      // Причину по коду не различаем: текст сервера пользователю не показываем.
+      notify({
+        text: t('chat.context.compactionFailed'),
+        type: 'error',
+        category: 'error',
+        sessionId,
+      })
+    } finally {
+      compactingRef.current = false
+    }
+  }, [sessionId, contextUsage.windowTokens, contextUsage.isEstimated, notify, t])
+
+  /**
+   * Тупик `output_limit`: повтор не вырастит `max_tokens`, а человек может
+   * поднять лимит вывода — открываем правую панель на вкладке «Параметры»
+   * (`SessionSettingsTab`, поле `maxTokens`).
+   */
+  const handleOpenOutputSettings = useCallback(() => {
+    const ui = useUIStore.getState()
+    ui.setRightPanelOpen(true)
+    ui.setRightPanelTab('params')
+  }, [])
+
   // B8: возобновление дочерней сессии (плашка в дочерней сессии)
   const handleResumeSubagent = useCallback(async () => {
     try {
@@ -1202,6 +1274,10 @@ export function ChatTab({ tab }: ChatTabProps) {
                   errorType={finalError.errorType}
                   onRetry={sessionArchived ? undefined : handleRetryLastFailed}
                   onHybridLogin={handleHybridLogin}
+                  // Действия тупиков: сжатие контекста и лимит вывода — правка
+                  // сессии, в архиве недоступны (read-only, PROP-154).
+                  onCompact={sessionArchived ? undefined : () => void handleCompactContext()}
+                  onOpenOutputSettings={sessionArchived ? undefined : handleOpenOutputSettings}
                 />
               )}
 
