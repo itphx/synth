@@ -16,11 +16,12 @@ function msg(partial: Partial<MessageData>): MessageData {
 }
 
 /**
- * ADR-118 §1: группировка ленты по ходу (`turn_id`).
+ * ADR-118 §1 + репорт владельца: группировка ленты в визуальные блоки.
  *
- * Единица рендера — группа-ход: сегменты одного хода склеиваются (заголовок
- * агента/модели — только у первого), вставленная user-реплика разделяет
- * сегменты; порядок — по `ord` (тай-брейк по `id`).
+ * Единица рендера — блок: сегменты цепи ответа склеиваются (заголовок
+ * агента/модели — только у первого). Граница блока — **реплика человека**
+ * (а не `turn_id`): автоповтор/продолжение после сбоя дают новый ход, но
+ * остаются тем же ответом. Порядок — по `ord` (тай-брейк по `id`).
  */
 describe('groupMessagesByTurn', () => {
   it('склеивает сегменты одного хода в одну группу', () => {
@@ -37,13 +38,14 @@ describe('groupMessagesByTurn', () => {
 
   it('сортирует сообщения по ord, а не по порядку массива', () => {
     const groups = groupMessagesByTurn([
-      msg({ id: 'b', index: 2, ord: 20, turn_id: 't2' }),
+      msg({ id: 'b', index: 3, ord: 20, turn_id: 't2' }),
       msg({ id: 'a', index: 1, ord: 15, turn_id: 't1' }),
-      msg({ id: 'c', index: 3, ord: 21, turn_id: 't2' }),
+      msg({ id: 'u', index: 2, ord: 16, role: 'user', turn_id: 't2', content: 'дальше' }),
+      msg({ id: 'c', index: 4, ord: 21, turn_id: 't2' }),
     ])
 
-    expect(groups.map((g) => g.turnId)).toEqual(['t1', 't2'])
-    expect(groups[1]!.messages.map((m) => m.id)).toEqual(['b', 'c'])
+    expect(groups.map((g) => g.turnId)).toEqual(['t1', 't2', 't2'])
+    expect(groups[2]!.messages.map((m) => m.id)).toEqual(['b', 'c'])
   })
 
   it('при равном ord — тай-брейк по id', () => {
@@ -69,6 +71,66 @@ describe('groupMessagesByTurn', () => {
     expect(groups.map((g) => g.messages[0]!.id)).toEqual(['a1', 'u1', 'a2'])
   })
 
+  it('цепь не склеивается через уведомление о фоне (role user — разделитель)', () => {
+    // Регресс-барьер: служебные записи приходят с `role:'user'` и остаются
+    // разделителями для любого вида (человек, фон, таймер, планировщик).
+    const groups = groupMessagesByTurn([
+      msg({ id: 'a1', index: 1, ord: 10, turn_id: 't1' }),
+      msg({
+        id: 'n1',
+        index: 2,
+        ord: 11,
+        role: 'user',
+        turn_id: null,
+        content: 'Фоновый процесс завершён',
+        metadata: { type: 'background_run_result' },
+      }),
+      msg({ id: 'a2', index: 3, ord: 12, turn_id: 't2' }),
+    ])
+
+    expect(groups).toHaveLength(3)
+    expect(groups.map((g) => g.messages.map((m) => m.id))).toEqual([['a1'], ['n1'], ['a2']])
+  })
+
+  it('restart_resumed приклеивается к предыдущему блоку (часть E)', () => {
+    // Ядро пишет запись в **хвост** истории: без склейки она висела последней
+    // строкой ленты вместо своего хода.
+    const groups = groupMessagesByTurn([
+      msg({ id: 'a1', index: 1, ord: 10, turn_id: 't1' }),
+      msg({
+        id: 'r1',
+        index: 2,
+        ord: 11,
+        role: 'info',
+        turn_id: null,
+        content: 'Ход прерван рестартом и продолжен',
+        metadata: { type: 'restart_resumed' },
+      }),
+      msg({ id: 'a2', index: 3, ord: 12, turn_id: 't2' }),
+    ])
+
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.messages.map((m) => m.id)).toEqual(['a1', 'r1', 'a2'])
+    expect(groups[0]!.turnIds).toEqual(['t1', 't2'])
+  })
+
+  it('restart_resumed без предыдущего блока — своя группа', () => {
+    const groups = groupMessagesByTurn([
+      msg({
+        id: 'r1',
+        index: 1,
+        ord: 10,
+        role: 'info',
+        turn_id: null,
+        content: 'Ход прерван рестартом',
+        metadata: { type: 'restart_resumed' },
+      }),
+    ])
+
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.messages.map((m) => m.id)).toEqual(['r1'])
+  })
+
   it('сообщения без turn_id не склеиваются', () => {
     const groups = groupMessagesByTurn([
       msg({ id: 'm1', index: 0, ord: 1, role: 'user' }),
@@ -79,14 +141,35 @@ describe('groupMessagesByTurn', () => {
     expect(groups.every((g) => g.turnId === null)).toBe(true)
   })
 
-  it('разные ходы — разные группы', () => {
+  it('разные ходы через реплику человека — разные блоки', () => {
+    const groups = groupMessagesByTurn([
+      msg({ id: 'a1', index: 1, ord: 10, turn_id: 't1' }),
+      msg({ id: 'u1', index: 2, ord: 11, role: 'user', turn_id: 't2', content: 'дальше' }),
+      msg({ id: 'a2', index: 3, ord: 12, turn_id: 't2' }),
+    ])
+
+    expect(groups).toHaveLength(3)
+    expect(groups.map((g) => g.turnId)).toEqual(['t1', 't2', 't2'])
+  })
+
+  /**
+   * Смена правила группировки (репорт владельца).
+   *
+   * Раньше соседние сегменты склеивались только при **равном** `turn_id`
+   * поэтому каждый автоповтор (движок открывает новый ход) начинал новый блок:
+   * своя шапка (агент·модель·время) и свой ряд действий, ответ «разваливался»   * Теперь граница блока — реплика человека: цепь ответа склеивается через
+   * смену `turn_id`, а все ходы цепи видны в `turnIds`.
+   */
+  it('ретрай (новый turn_id без реплики) — одна группа-цепь', () => {
     const groups = groupMessagesByTurn([
       msg({ id: 'a1', index: 1, ord: 10, turn_id: 't1' }),
       msg({ id: 'a2', index: 2, ord: 11, turn_id: 't2' }),
     ])
 
-    expect(groups).toHaveLength(2)
-    expect(groups.map((g) => g.turnId)).toEqual(['t1', 't2'])
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.turnIds).toEqual(['t1', 't2'])
+    // `turnId` остаётся первым ходом группы (для «чей заголовок/время»).
+    expect(groups[0]!.turnId).toBe('t1')
   })
 
   it('уведомление о фоновом процессе не уезжает под ответ агента', () => {

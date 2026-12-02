@@ -2566,6 +2566,10 @@ export const dict = {
   'chat.retry.inProgress': 'Retry {current}/{max} in {sec}s…',
   'chat.retry.now': 'Retry now',
   'chat.retry.cancel': 'Cancel',
+  // Attempt boundary inside the answer block (retry / continuation after a failure).
+  'chat.attempt.retry': 'Attempt {current}/{max} · retry',
+  'chat.attempt.continued': 'Continuation after a failure',
+  'chat.attempt.new': 'New attempt',
   'chat.error.retryNow': 'Failed to retry now',
   'chat.error.cancelRetry': 'Failed to cancel retry',
   'chat.error.loadSession': 'Failed to load session',

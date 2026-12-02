@@ -147,12 +147,27 @@ describe('MessageList: группировка по ходу (ADR-118 §1)', () =
     expect(groups.map((g) => g.turnId)).toEqual(['t1', 't1', 't1'])
   })
 
-  it('разные turn_id — разные группы', () => {
+  /**
+   * Смена правила группировки (репорт владельца): соседние сегменты цепи
+   * склеиваются через смену `turn_id` — ретрай больше не добавляет шапку.
+   * Прежнее ожидание (`['t1', 't2']`) закрепляло дефект «ответ разваливается».
+   */
+  it('разные turn_id без реплики — одна группа (цепь ответа)', () => {
     const groups = groupMessagesByTurn([
       msg({ id: 'a1', index: 1, ord: 1, turn_id: 't1' }),
       msg({ id: 'a2', index: 2, ord: 2, turn_id: 't2' }),
     ])
-    expect(groups.map((g) => g.turnId)).toEqual(['t1', 't2'])
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.turnIds).toEqual(['t1', 't2'])
+  })
+
+  it('два хода через реплику человека — две группы', () => {
+    const groups = groupMessagesByTurn([
+      msg({ id: 'a1', index: 1, ord: 1, turn_id: 't1' }),
+      msg({ id: 'u1', index: 2, ord: 2, role: 'user', turn_id: 't2', content: 'дальше' }),
+      msg({ id: 'a2', index: 3, ord: 3, turn_id: 't2' }),
+    ])
+    expect(groups.map((g) => g.turnId)).toEqual(['t1', 't2', 't2'])
   })
 })
 

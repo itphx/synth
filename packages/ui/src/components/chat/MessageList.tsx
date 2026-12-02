@@ -28,15 +28,29 @@ import { readChatScroll } from '@/lib/chatScrollMemory'
 import { useStickToBottom } from '@/hooks/useStickToBottom'
 
 /**
- * Группа сообщений ленты (ADR-118 §1): **сегменты одного хода** склеиваются в
- * одну группу — заголовок (агент/модель) рисуется только у первого сегмента,
- * между сегментами нет вертикального зазора.
+ * Группа сообщений ленты (ADR-118 §1): **сегменты одного визуального блока**
+ * склеиваются в одну группу — заголовок (агент/модель) рисуется только у
+ * первого сегмента, между сегментами нет вертикального зазора.
+ *
+ * Граница блока — **реплика человека**, а не `turn_id` (репорт владельца):
+ * автоповтор и продолжение после сбоя открывают **новый** ход, и по прежнему
+ * правилу («склеиваем только при равном `turn_id`») каждый ретрай разваливал
+ * один ответ на отдельные блоки — своя шапка (агент·модель·время) и свой ряд
+ * действий у каждого прогона.
  */
 export interface MessageGroup {
   /** Стабильный ключ группы (для React/виртуализатора). */
   key: string
-  /** Ход группы; `null` — сообщение вне хода (user/системное). */
+  /** **Первый** ход группы; `null` — сообщение вне хода (user/системное). */
   turnId: string | null
+  /**
+   * **Все** ходы группы, по порядку появления (без повторов).
+   *
+   * Цепь ответа пересекает границу хода: ретрай/продолжение после сбоя
+   * начинают новый `turn_id`, оставаясь тем же ответом. Счётчики сводки
+   * скрытых шагов агрегируются по этому списку (`serviceCountsByGroup`).
+   */
+  turnIds: string[]
   messages: MessageData[]
 }
 
@@ -47,16 +61,47 @@ export interface ServiceCounts {
 }
 
 /**
- * Сгруппировать сообщения по ходу (`turn_id`).
+ * Служебная запись о продолжении хода после рестарта инстанса
+ * (`metadata.type === 'restart_resumed'`, role `info`).
+ *
+ * Ядро пишет её в **хвост** истории (`appendMessage`), поэтому в одиночку она
+ * вставала последней строкой ленты и висела там, пока ход не начинал писать.
+ * Правильное место — строка внутри блока **своего** хода (часть E репорта).
+ */
+export function isRestartResumedNotice(msg: MessageData): boolean {
+  return msg.role === 'info' && msg.metadata?.type === 'restart_resumed'
+}
+
+/**
+ * Сообщение — **сегмент цепи ответа**?
+ *
+ * Цепь — соседние не-user сообщения одного визуального блока: сегменты ответа
+ * агента и служебная строка хода (`restart_resumed`). Реплика с
+ * `role: 'user'` любого вида (человек, уведомление фона, таймер, планировщик)
+ * — граница цепи, через неё блоки не склеиваются (осознанный регресс-барьер).
+ * Локальный ответ системной команды (`metadata.command === true`) — свой
+ * компонент (`CommandMessage`), в цепь не входит.
+ */
+function isChainSegment(msg: MessageData): boolean {
+  if (isRestartResumedNotice(msg)) return true
+  if (msg.metadata?.command === true) return false
+  return msg.role === 'assistant'
+}
+
+/**
+ * Сгруппировать сообщения в визуальные блоки ленты.
  *
  * - порядок — по `ord` (`sortMessagesByOrd`): при равном `ord` — тай-брейк по
  *   `id`; если `ord` есть только у одной стороны — незаписанная идёт после,
  *   когда её время клиентское (или его нет), иначе — по серверному
  *   `created_at` (позиционный `index` с `ord` не смешивается);
- * - соседние сообщения склеиваются, только если у них **один** `turn_id` и ни
- *   одно из них не user-реплика;
- * - вставленное user-сообщение (вмешательство, ADR-104) **разделяет** сегменты
- *   хода: оно само — отдельная группа и не склеивается с соседями своего хода.
+ * - граница блока — **реплика с `role: 'user'`** (человек, уведомление фона,
+ *   таймер, планировщик) и локальный ответ системной команды; соседние
+ *   сегменты цепи склеиваются **независимо от `turn_id`** — ретрай и
+ *   продолжение после сбоя дают новый ход, но остаются тем же ответом
+ *   (репорт владельца: каждый ретрай добавлял шапку и ряд действий);
+ * - сообщения без `turn_id` (legacy-история, где ход ещё не писался) друг с
+ *   другом не склеиваются — как и раньше.
  */
 export function groupMessagesByTurn(messages: MessageData[]): MessageGroup[] {
   const groups: MessageGroup[] = []
@@ -65,22 +110,24 @@ export function groupMessagesByTurn(messages: MessageData[]): MessageGroup[] {
   for (const msg of sortMessagesByOrd(messages)) {
     const turnId = msg.turn_id ?? null
     const prev = current?.messages[current.messages.length - 1]
-    const joinsTurn =
+    // Цепь: оба соседа — сегменты ответа, и хотя бы у одного есть ход.
+    const joinsChain =
       current !== null &&
-      turnId !== null &&
-      current.turnId === turnId &&
       prev !== undefined &&
-      prev.role !== 'user' &&
-      msg.role !== 'user'
+      isChainSegment(prev) &&
+      isChainSegment(msg) &&
+      (turnId !== null || (prev.turn_id ?? null) !== null)
 
-    if (joinsTurn && current) {
+    if (joinsChain && current) {
       current.messages.push(msg)
+      if (turnId !== null && !current.turnIds.includes(turnId)) current.turnIds.push(turnId)
       continue
     }
 
     current = {
       key: `${turnId ? `turn:${turnId}` : 'msg'}:${msg.id ?? msg.index}`,
       turnId,
+      turnIds: turnId ? [turnId] : [],
       messages: [msg],
     }
     groups.push(current)
@@ -167,6 +214,9 @@ const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT'])
 
 /** Сегмент, который обычно рисует собственный пузырь (assistant без системной команды). */
 function isBubbleSegment(msg: MessageData): boolean {
+  // Служебная строка `restart_resumed` — тоже сегмент блока (часть E репорта):
+  // внутри группы она рендерится компактной строкой, а не отдельным `Notice`.
+  if (isRestartResumedNotice(msg)) return true
   return msg.role === 'assistant' && msg.metadata?.command !== true
 }
 
@@ -218,32 +268,53 @@ function isHumanReply(msg: MessageData): boolean {
 }
 
 /**
- * Последняя **человеческая** user-реплика хода — **единый** якорь для плашек
- * у реплики: «обработка» (`pendingById`) и автоповтор (`retryById`).
+ * Последняя **человеческая** user-реплика **перед цепью ответа** активного
+ * хода — **единый** якорь для плашек у реплики: «обработка» (`pendingById`) и
+ * автоповтор (`retryById`).
  *
- * Правила вынесены в один хелпер, чтобы плашки не разъехались:
- * - реплики текущего хода (`turn_id` хода) приоритетны: уведомления о фоне и
- *   служебные блоки приходят как `role: 'user'` без своего `turn_id` и этому
- *   ходу не принадлежат (если у хода есть своя реплика — выбираем среди
- *   реплик с `turn_id`, иначе среди всех человеческих);
- * - последняя реплика с чужим `turn_id` — не якорь (`null`);
- * - возвращаем `null`, если подходящей реплики нет;
+ * Равенства `turn_id` осознанно **нет** (репорт владельца): автоповтор
+ * открывает **новый** ход, а реплика остаётся с прежним `turn_id` — прежняя
+ * проверка возвращала `null`, и плашка «Повтор N/M» исчезала совсем. Смысл
+ * якоря — «реплика, с которой начался этот ответ», а не совпадение id.
+ *
+ * - цепи ответа ещё нет (ошибка провайдера до первого сегмента) — якорь
+ *   последняя человеческая реплика;
+ * - иначе — последняя человеческая реплика **до** первого сегмента активного
+ *   хода (уведомления фона и прочие служебные `role:'user'` не в счёт);
+ * - реплики **после** цепи не берём: они относятся к следующему запросу;
  * - ADR-118 §7: адресация — по `id` сообщения (индекс нестабилен).
  */
-function lastHumanReplyOfTurn(
+function lastHumanReplyBeforeTurn(
   messages: MessageData[],
   turn: ActiveTurn | null | undefined,
 ): MessageData | null {
-  const humanReplies = messages.filter((m) => m.role === 'user' && isHumanReply(m))
+  const lastHumanReply = (): MessageData | null => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i]!
+      if (m.role === 'user' && isHumanReply(m)) return m
+    }
+    return null
+  }
   const turnId = turn?.turnId
-  const hasOwnReply = !!turnId && humanReplies.some((m) => m.turn_id === turnId)
-  const candidates = hasOwnReply
-    ? humanReplies.filter((m) => m.turn_id != null)
-    : humanReplies
-  const lastUser = candidates[candidates.length - 1]
-  if (!lastUser) return null
-  if (turnId && lastUser.turn_id && lastUser.turn_id !== turnId) return null
-  return lastUser
+  const messageId = turn?.messageId
+  if (!turnId && !messageId) return lastHumanReply()
+  // Начало цепи ответа — первый assistant-сегмент активного хода (пустой живой
+  // сегмент шага — тоже сегмент, он в ленте есть).
+  let chainStart = -1
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]!
+    if (m.role !== 'assistant') continue
+    if ((!!turnId && m.turn_id === turnId) || (!!messageId && m.id === messageId)) {
+      chainStart = i
+      break
+    }
+  }
+  if (chainStart < 0) return lastHumanReply()
+  for (let i = chainStart - 1; i >= 0; i--) {
+    const m = messages[i]!
+    if (m.role === 'user' && isHumanReply(m)) return m
+  }
+  return null
 }
 
 /**
@@ -478,8 +549,13 @@ export function MessageList({
     ),
     [messages, isSubagent],
   )
-  /** Группы-ходы (ADR-118 §1) — единица рендера и виртуализации. */
-  const groups = useMemo(() => groupMessagesByTurn(visibleMessages), [visibleMessages])
+  /**
+   * Лента в порядке ленты (`ord`): и группировка, и якоря плашек ищут соседей
+   * по **видимому** порядку, а не по порядку массива из стора.
+   */
+  const sortedMessages = useMemo(() => sortMessagesByOrd(visibleMessages), [visibleMessages])
+  /** Группы-блоки (ADR-118 §1) — единица рендера и виртуализации. */
+  const groups = useMemo(() => groupMessagesByTurn(sortedMessages), [sortedMessages])
 
   /**
    * Развёрнутая группа. Если её больше нет в ленте (новый ход, очистка) —
@@ -551,14 +627,14 @@ export function MessageList({
   }, [expandedGroup, closeExpanded])
 
   /**
-   * Счётчики «скрытых» шагов по `turn_id` (не по группе: фоновое уведомление
-   * делит ход на две группы). Источник — части сообщения (`tool_use`,
-   * `reasoning`); фоллбек — DTO-поля `tool_calls`/`reasoning_blocks` (старые
-   * сообщения без частей).
+   * Счётчики скрытых шагов **группы** — сумма по всем ходам цепи
+   * (`group.turnIds`): ретрай/продолжение после сбоя дают новый `turn_id`, а
+   * строка-сводка у блока одна. Источник — части сообщения (`tool_use`,
+   * `reasoning`); фоллбек — DTO-поля `tool_calls`/`reasoning_blocks`.
    */
-  const serviceCountsByTurn = useMemo(() => {
-    const map = new Map<string, ServiceCounts>()
-    for (const msg of visibleMessages) {
+  const serviceCountsByGroup = useMemo(() => {
+    const byTurn = new Map<string, ServiceCounts>()
+    for (const msg of sortedMessages) {
       if (!msg.turn_id) continue
       const parts = Array.isArray(msg.parts) ? msg.parts : []
       let tools = 0
@@ -572,49 +648,63 @@ export function MessageList({
         reasoning = msg.reasoning_blocks?.length ?? (msg.reasoning ? 1 : 0)
       }
       if (tools === 0 && reasoning === 0) continue
-      const acc = map.get(msg.turn_id) ?? { tools: 0, reasoning: 0 }
+      const acc = byTurn.get(msg.turn_id) ?? { tools: 0, reasoning: 0 }
       acc.tools += tools
       acc.reasoning += reasoning
-      map.set(msg.turn_id, acc)
+      byTurn.set(msg.turn_id, acc)
     }
-    return map
-  }, [visibleMessages])
-
-  /**
-   * Последний assistant-сегмент каждого хода: `turnId → id` последнего
-   * assistant-сообщения его **последней** группы (группа после `Notice` тоже
-   * учитывается — она идёт позже, значит её сегмент и будет последним).
-   *
-   * Плашка автоповтора (`RetryStatus`) живёт внизу этого сегмента **после**
-   * начала контента хода; пока контента нет, assistant-сегмента-якоря в ленте
-   * не существует и плашка идёт к реплике (`retryById`).
-   */
-  const lastTurnSegmentId = useMemo(() => {
-    const map = new Map<string, string>()
+    const byGroup = new Map<string, ServiceCounts>()
     for (const group of groups) {
-      if (!group.turnId) continue
-      for (const msg of group.messages) {
-        if (msg.role !== 'assistant' || !msg.id) continue
-        map.set(group.turnId, msg.id)
+      let tools = 0
+      let reasoning = 0
+      for (const turnId of group.turnIds) {
+        const counts = byTurn.get(turnId)
+        if (!counts) continue
+        tools += counts.tools
+        reasoning += counts.reasoning
       }
+      if (tools === 0 && reasoning === 0) continue
+      byGroup.set(group.key, { tools, reasoning })
     }
-    return map
-  }, [groups])
+    return byGroup
+  }, [sortedMessages, groups])
 
   /**
-   * Последняя **assistant**-группа каждого хода (`turnId → key`) — визуальный
-   * блок, чья шапка (первый сегмент) несёт точки «идёт», пока ход активен.
-   * Группы без assistant-сегментов (уведомления) не в счёт: у них своя шапка.
+   * Блок, в котором живёт **активный ход** (последний по ленте) — его шапка
+   * несёт точки «идёт» (`headerProcessing`).
+   *
+   * Смысл — «блок», а не «ход»: цепь может содержать несколько ходов
+   * (ретраи), и точки должны стоять в шапке того блока, где ход виден.
    */
-  const lastTurnGroupKey = useMemo(() => {
-    const map = new Map<string, string>()
+  const activeTurnBlockKey = useMemo(() => {
+    const turnId = turn?.turnId
+    if (!turnId) return null
+    let key: string | null = null
     for (const group of groups) {
-      if (!group.turnId) continue
-      if (!group.messages.some((msg) => msg.role === 'assistant')) continue
-      map.set(group.turnId, group.key)
+      if (group.turnIds.includes(turnId)) key = group.key
     }
-    return map
-  }, [groups])
+    return key
+  }, [groups, turn?.turnId])
+
+  /**
+   * Сегмент-якорь плашки автоповтора **после** начала контента (часть B
+   * репорта): нижний сегмент блока активного хода.
+   *
+   * Прежний якорь требовал `assistant`-сегмент **с `id`**, а после ретрая новым
+   * последним сегментом становится **пустой** живой сегмент нового хода — его
+   * надо рисовать (хотя бы с плашкой). Приоритет — последний `assistant`-сегмент
+   * блока (в нём живёт тело и ряд действий), фоллбек — последний сегмент.
+   */
+  const retryAnchorKey = useMemo(() => {
+    if (!activeTurnBlockKey) return null
+    const group = groups.find((g) => g.key === activeTurnBlockKey)
+    if (!group || group.messages.length === 0) return null
+    for (let i = group.messages.length - 1; i >= 0; i--) {
+      const msg = group.messages[i]!
+      if (msg.role === 'assistant') return messageKeyOf(msg)
+    }
+    return messageKeyOf(group.messages[group.messages.length - 1]!)
+  }, [groups, activeTurnBlockKey])
 
   /**
    * ADR-118 §5: контент хода уже начался? — **единый предикат**
@@ -630,8 +720,8 @@ export function MessageList({
    * в ленте, контента ещё нет» точки горели бы и у реплики, и в шапке ответа.
    */
   const turnContentStarted = useMemo(
-    () => turnHasContent(visibleMessages, turn),
-    [visibleMessages, turn],
+    () => turnHasContent(sortedMessages, turn),
+    [sortedMessages, turn],
   )
 
   /**
@@ -646,22 +736,24 @@ export function MessageList({
    */
   const pendingById = useMemo(() => {
     const map = new Map<string, PendingStreamStatus>()
-    if (turnAnswerPresent(visibleMessages, turn)) return map
+    if (turnAnswerPresent(sortedMessages, turn)) return map
     const status = computePendingStatus(turn)
     if (!status) return map
-    const lastUser = lastHumanReplyOfTurn(visibleMessages, turn)
+    const lastUser = lastHumanReplyBeforeTurn(sortedMessages, turn)
     if (!lastUser) return map
     map.set(messageKeyOf(lastUser), status)
     return map
-  }, [visibleMessages, turn])
+  }, [sortedMessages, turn])
 
   /**
-   * Автоповтор до первого чанка хода: якорь плашки «Повтор N/M» — последняя
-   * **человеческая** user-реплика активного хода. Пока контента хода нет
-   * (`turnContentStarted`), assistant-сегмента-якоря в ленте не существует
-   * (ошибка провайдера прилетела до первого чанка) — плашка жила бы «в воздухе».
-   * Как только контент начался, якорь возвращается на последний assistant-сегмент
-   * (ниже, `segmentRetry`); этот мемо в этот момент пустеет — двойного показа нет.
+   * Автоповтор до первого чанка активного хода: якорь плашки «Повтор N/M» —
+   * последняя **человеческая** реплика **перед цепью** ответа (равенства
+   * `turn_id` не требуем: ретрай открывает новый ход, реплика остаётся с
+   * прежним — прежняя проверка обнуляла якорь, и плашка пропадала совсем).
+   *
+   * Как только контент хода начался, якорь переезжает на нижний сегмент блока
+   * (`retryAnchorKey`, ниже `segmentRetry`); этот мемо в этот момент пустеет —
+   * двойного показа нет.
    *
    * ADR-118 §7: адресация — по `id` сообщения (индекс нестабилен).
    */
@@ -670,11 +762,11 @@ export function MessageList({
     if (turnContentStarted) return map
     if (!turn || turn.status !== 'streaming') return map
     if (!retry || !turn.streamId || retry.streamId !== turn.streamId) return map
-    const lastUser = lastHumanReplyOfTurn(visibleMessages, turn)
+    const lastUser = lastHumanReplyBeforeTurn(sortedMessages, turn)
     if (!lastUser) return map
     map.set(messageKeyOf(lastUser), retry)
     return map
-  }, [visibleMessages, turn, turnContentStarted, retry])
+  }, [sortedMessages, turn, turnContentStarted, retry])
 
   /**
    * `toolsRunning` — идёт вызов инструмента шага (`step.tools.started`):
@@ -686,17 +778,16 @@ export function MessageList({
   /**
    * Дебаг-цель каждого хода: последнее assistant-сообщение этого `turn_id` с
    * непустым `debug_data` (пишется только в **финальное** сообщение хода).
-   * Кнопка «Отладка» видна у любого сегмента хода — включая первую группу,
-   * если ход разорван уведомлением (вторая группа с тем же `turn_id`).
+   * Кнопка «Отладка» видна у любого сегмента хода — ключ — конкретный
+   * `msg.turn_id`, поэтому цепь из нескольких ходов (ретраи) не теряет цель.
    */
   const debugTargetByTurn = useMemo(() => {
     const map = new Map<string, MessageData>()
     for (const group of groups) {
-      if (!group.turnId) continue
       for (const msg of group.messages) {
-        if (msg.role !== 'assistant') continue
+        if (msg.role !== 'assistant' || !msg.turn_id) continue
         if (!msg.debug_data || Object.keys(msg.debug_data).length === 0) continue
-        map.set(group.turnId, msg)
+        map.set(msg.turn_id, msg)
       }
     }
     return map
@@ -921,6 +1012,46 @@ export function MessageList({
   }, [onToggleSelect, onSelectRange])
 
   /**
+   * Фоллбек шапки для сегмента без `agent_role`/`model` (часть C репорта):
+   * значения из ближайшего предыдущего сегмента группы, иначе — из состояния
+   * хода (`turn`). Живая шапка-заглушка перестаёт быть «только три точки»: у неё
+   * всегда есть агент и модель.
+   */
+  const resolveHeaderFallback = (
+    group: MessageGroup,
+    index: number,
+  ): { agentRole?: string; model?: string } | undefined => {
+    const out: { agentRole?: string; model?: string } = {}
+    for (let i = index - 1; i >= 0 && (!out.agentRole || !out.model); i--) {
+      const m = group.messages[i]!
+      if (!out.agentRole && m.agent_role) out.agentRole = m.agent_role
+      if (!out.model && m.model) out.model = m.model
+    }
+    if (!out.agentRole && turn?.agentRole) out.agentRole = turn.agentRole
+    if (!out.model && turn?.model) out.model = turn.model
+    return out.agentRole || out.model ? out : undefined
+  }
+
+  /**
+   * Стабильная идентичность фоллбека по значению.
+   *
+   * `React.memo(ChatMessage)` сравнивает пропсы поверхностно: новый объект
+   * фоллбека на каждый рендер списка сбрасывал бы memo у всех сегментов.
+   */
+  const headerFallbackCacheRef = useRef(new Map<string, { agentRole?: string; model?: string }>())
+  const cachedHeaderFallback = (
+    key: string,
+    value: { agentRole?: string; model?: string } | undefined,
+  ): { agentRole?: string; model?: string } | undefined => {
+    if (!value) return undefined
+    const cache = headerFallbackCacheRef.current
+    const prev = cache.get(key)
+    if (prev && prev.agentRole === value.agentRole && prev.model === value.model) return prev
+    cache.set(key, value)
+    return value
+  }
+
+  /**
    * Данные одного сегмента: пропсы рендера + входы предиката видимости.
    *
    * Считаются **один раз** на сегмент и используются дважды: в `ChatMessage` и в
@@ -934,32 +1065,43 @@ export function MessageList({
     group: MessageGroup,
     msg: MessageData,
     first: boolean,
-    opts?: { bare?: boolean; last?: boolean; expanded?: boolean },
+    opts?: {
+      bare?: boolean
+      last?: boolean
+      expanded?: boolean
+      /** Фоллбек шапки (агент/модель) — считает `renderGroup`. */
+      headerFallback?: { agentRole?: string; model?: string }
+      /** Служебная строка `restart_resumed` внутри блока (а не отдельный `Notice`). */
+      noticeInline?: boolean
+    },
   ): { props: ComponentProps<typeof ChatMessage>; visibility: SegmentVisibilityInput } => {
     const bare = opts?.bare === true
     const last = opts?.last === true
+    const headerFallback = opts?.headerFallback
     // Развёрнутый ответ (панель `message-expanded-pane`): пузырь на всю ширину.
     const expanded = opts?.expanded === true
     // Одна шапка на визуальный блок: у первого сегмента группы. Точки «идёт» —
-    // в шапке **последнего блока активного хода**, независимо от того, какой
-    // сегмент сейчас стримится (шаг может быть уже `completed` — идут инструменты).
+    // в шапке **блока активного хода**, независимо от того, какой сегмент сейчас
+    // стримится (шаг может быть уже `completed` — идут инструменты).
     const isHeaderSegment =
       first &&
       !!turn &&
       turn.status === 'streaming' &&
-      group.turnId != null &&
-      group.turnId === turn.turnId &&
-      lastTurnGroupKey.get(group.turnId) === group.key
-    // Автоповтор — внизу **последнего** сегмента активного хода.
-    const isLastTurnSegment =
+      activeTurnBlockKey != null &&
+      group.key === activeTurnBlockKey
+    // Автоповтор — внизу **нижнего сегмента** блока активного хода (часть B
+    // репорта: прежний якорь требовал `assistant`-сегмент с `id` в **том же**
+    // `turn_id` — после ретрая им оказывался новый пустой ход, и плашка
+    // пропадала). Гейт по `turnContentStarted` сохраняет взаимоисключение с
+    // `retryById` (у реплики): плашка ровно одна.
+    const isRetryAnchorSegment =
       !!turn &&
       turn.status === 'streaming' &&
-      group.turnId != null &&
-      group.turnId === turn.turnId &&
-      msg.role === 'assistant' &&
-      msg.id != null &&
-      lastTurnSegmentId.get(group.turnId) === msg.id
-    const segmentRetry = isLastTurnSegment && retry && turn?.streamId && retry.streamId === turn.streamId
+      turnContentStarted &&
+      activeTurnBlockKey != null &&
+      group.key === activeTurnBlockKey &&
+      retryAnchorKey === messageKeyOf(msg)
+    const segmentRetry = isRetryAnchorSegment && retry && turn?.streamId && retry.streamId === turn.streamId
       ? retry
       : null
     const shownRetry = segmentRetry ?? (msg.role === 'user' ? retryById.get(messageKeyOf(msg)) ?? null : null)
@@ -974,21 +1116,24 @@ export function MessageList({
      * последнего assistant-сегмента (там же ряд действий) — строка стоит ровно
      * перед `MessageActions`.
      */
-    const isPastTurn = group.turnId != null && group.turnId !== turn?.turnId
+    const isPastTurn =
+      group.turnIds.length > 0 &&
+      (turn?.turnId == null || !group.turnIds.includes(turn.turnId))
     const groupHasError = group.messages.some((m) => m.status === 'error')
     const groupHasAssistant = group.messages.some((m) => m.role === 'assistant')
     const serviceActive =
       chatDensity === 'compact' && isPastTurn && !groupHasError && groupHasAssistant
     const serviceRevealed = revealedServiceSet.has(group.key)
     const serviceCollapsed = serviceActive && !serviceRevealed
-    const serviceCounts = group.turnId ? serviceCountsByTurn.get(group.turnId) : undefined
+    const serviceCounts = serviceCountsByGroup.get(group.key)
     let summaryOwnerKey: string | undefined
     for (const m of group.messages) {
       if (m.role === 'assistant') summaryOwnerKey = messageKeyOf(m)
     }
     // Сводка — у последнего assistant-сегмента **своего** блока; счётчики при
-    // этом общие на ход (`turn_id`), поэтому у хода, разорванного уведомлением,
-    // обе группы показывают суммарные числа.
+    // этом общие на блок (`group.turnIds`), поэтому у хода, разорванного
+    // уведомлением, обе группы показывают суммарные числа, а цепь из
+    // нескольких ходов (ретраи) — один счётчик.
     const ownsSummary = serviceActive && summaryOwnerKey === messageKeyOf(msg)
     /**
      * Пропсы сегмента — **только вычисления без JSX**: тот же объект уходит и в
@@ -1033,9 +1178,17 @@ export function MessageList({
       onCancelRetry,
       /**
        * ADR-118 §1: дебаг-цель хода (финальное сообщение с `debug_data`).
+       * Смысл «ход» — конкретный `msg.turn_id` (цепь может нести несколько
+       * ходов: свои `debug_data` у каждого прогона).
        * `undefined` — цель совпадает с самим сообщением (одиночные сообщения).
        */
-      debugTarget: group.turnId ? debugTargetByTurn.get(group.turnId) : undefined,
+      debugTarget: (() => {
+        const turnId = msg.turn_id ?? group.turnId
+        return turnId ? debugTargetByTurn.get(turnId) : undefined
+      })(),
+      // Фоллбек шапки: агент/модель из предыдущего сегмента блока, иначе из
+      // состояния хода (пустой живой сегмент без своих полей).
+      headerFallback,
       // Разворот ответа агента: ключ — группа (ход), ссылки стабильны между
       // рендерами (см. `toggleGroupExpanded`). `expanded` — только в панели.
       expandKey: group.key,
@@ -1050,6 +1203,9 @@ export function MessageList({
       serviceKey: ownsSummary ? group.key : undefined,
       serviceExpanded: serviceRevealed,
       onToggleService: serviceActive ? toggleServiceExpanded : undefined,
+      // Служебная строка хода (`restart_resumed`) — только внутри блока с
+      // другими сегментами: одиночное сообщение рисуется как раньше (`Notice`).
+      noticeInline: opts?.noticeInline === true,
     }
     /**
      * Входы предиката видимости — из **тех же** значений, что ушли в рендер, плюс
@@ -1074,7 +1230,36 @@ export function MessageList({
   }
 
   /**
-   * Одна группа-ход: либо контейнер-пузырь с `bare`-сегментами, либо как раньше.
+   * Подпись разделителя **попыток** внутри блока (часть D репорта).
+   *
+   * Разделитель — исторический факт («здесь сменился прогон»), а не живое
+   * состояние: секунд и кнопок у него нет — это работа плашки автоповтора
+   * (`RetryStatus`), поэтому дубля нет. Если для **этого** прогона активен
+   * автоповтор — пишем номер попытки, иначе нейтрально (сбой → «продолжение
+   * после сбоя», прочее → «новая попытка»).
+   */
+  const attemptLabel = (prevMsg: MessageData, msg: MessageData): string => {
+    const liveRetryRun =
+      !!retry &&
+      !!turn?.streamId &&
+      retry.streamId === turn.streamId &&
+      !!turn.turnId &&
+      msg.turn_id === turn.turnId
+    if (liveRetryRun && retry) {
+      return t('chat.attempt.retry', {
+        current: String(retry.attempt),
+        max: String(retry.maxRetries),
+      })
+    }
+    const prevFailed =
+      prevMsg.status === 'error' ||
+      prevMsg.metadata?.interrupted === true ||
+      prevMsg.metadata?.status === 'interrupted'
+    return prevFailed ? t('chat.attempt.continued') : t('chat.attempt.new')
+  }
+
+  /**
+   * Одна группа-блок: либо контейнер-пузырь с `bare`-сегментами, либо как раньше.
    *
    * `pane` — рендер внутри развёрнутой панели: та же разметка сегментов, но без
    * обёртки виртуализатора (`data-index`/`measureElement`), ответ развёрнут, а
@@ -1091,7 +1276,9 @@ export function MessageList({
      */
     const groupHasError = group.messages.some((m) => m.status === 'error')
     const groupHasAssistant = group.messages.some((m) => m.role === 'assistant')
-    const isPastTurn = group.turnId != null && group.turnId !== turn?.turnId
+    const isPastTurn =
+      group.turnIds.length > 0 &&
+      (turn?.turnId == null || !group.turnIds.includes(turn.turnId))
     const compactCollapsed =
       chatDensity === 'compact' &&
       isPastTurn &&
@@ -1107,6 +1294,10 @@ export function MessageList({
         bare: turnBlock,
         last: i === group.messages.length - 1,
         expanded: pane,
+        headerFallback: cachedHeaderFallback(messageKeyOf(msg), resolveHeaderFallback(group, i)),
+        // Служебная строка хода — только внутри блока (одиночное сообщение
+        // рисуется как раньше, отдельным `Notice`).
+        noticeInline: turnBlock && isRestartResumedNotice(msg),
       }),
     )
     const segments = group.messages.map((msg, i) => {
@@ -1117,18 +1308,30 @@ export function MessageList({
           {...view.props}
         />
       )
+      const prevMsg = i > 0 ? group.messages[i - 1] : undefined
+      /**
+       * D: граница **прогонов** внутри блока — там, где меняется `turn_id`
+       * (ретрай или продолжение после сбоя). Разделитель — исторический факт,
+       * живую плашку автоповтора (`RetryStatus`) он не дублирует: текст без
+       * кнопок и без счётчика секунд.
+       */
+      const attemptBoundary =
+        !!prevMsg &&
+        prevMsg.turn_id != null &&
+        msg.turn_id != null &&
+        prevMsg.turn_id !== msg.turn_id
       // Первый сегмент разделителя не имеет; при свёрнутой сводке компакта
-      // разделители скрыты вместе с содержимым шагов (возвращаются после
-      // раскрытия — `revealedServiceGroups`).
-      if (!turnBlock || i === 0 || compactCollapsed) return segment
-      // Линия — только между двумя сегментами с **содержимым шага**: пустой шаг
-      // (в том числе шаг с одним рядом статистики — это «хром», а не содержимое)
-      // разделять нечего. Сами сегменты рендерятся все: у последнего — ряд
-      // действий и pin.
-      // Видимость считается по тем же данным, что у рендера (пропсы + живые
-      // части шага), — иначе линии зависели бы от того, пришёл контент в DTO
-      // или живёт только в `partsBySession`.
-      if (!hasVisibleBoundary(views[i - 1]!.visibility, views[i]!.visibility)) return segment
+      // разделители **шагов** скрыты вместе с содержимым шагов (возвращаются
+      // после раскрытия — `revealedServiceGroups`). Разделитель попыток
+      // остаётся даже в свёрнутой сводке — он часть самой сводки.
+      const showStepDivider =
+        turnBlock &&
+        i > 0 &&
+        !compactCollapsed &&
+        !attemptBoundary &&
+        !isRestartResumedNotice(msg) &&
+        hasVisibleBoundary(views[i - 1]!.visibility, views[i]!.visibility)
+      if (!showStepDivider && !attemptBoundary) return segment
       // Между шагами — тонкий разделитель, без отдельных карточек. Это
       // **отдельный элемент** (сиблиг сегмента), а не обёртка сегмента: так DOM
       // хода однороден, а `data-step-divider` — прямой ребёнок `turn-block`
@@ -1142,9 +1345,26 @@ export function MessageList({
       // (`styles/index.css`) — зазоры детерминированы, без удачи на соседях.
       return (
         <Fragment key={`divider:${msg.id ?? msg.index}`}>
-          <div data-step-divider className="w-full py-1">
-            <div className="border-t border-border/30" />
-          </div>
+          {showStepDivider && (
+            <div data-step-divider className="w-full py-1">
+              <div className="border-t border-border/30" />
+            </div>
+          )}
+          {attemptBoundary && (
+            <div
+              data-attempt-divider
+              data-testid="attempt-divider"
+              className={chatDensity === 'compact' ? 'w-full py-0.5' : 'w-full py-1'}
+            >
+              <div className="flex w-full items-center gap-2">
+                <div className="h-px flex-1 bg-border/30" />
+                <span className="whitespace-nowrap text-[11px] leading-4 text-muted-foreground/70">
+                  {attemptLabel(prevMsg!, msg)}
+                </span>
+                <div className="h-px flex-1 bg-border/30" />
+              </div>
+            </div>
+          )}
           {segment}
         </Fragment>
       )

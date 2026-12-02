@@ -475,17 +475,38 @@ describe('MessageList: ход как один блок (ADR-118 §1)', () => {
     expect(container.querySelectorAll('.bg-card')).toHaveLength(1) // только блок хода
   })
 
-  it('два разных turn_id — два блока, каждый со своими действиями', async () => {
+  /**
+   * Смена правила группировки (репорт владельца): граница блока — реплика
+   * человека, а не `turn_id`. Прежнее ожидание («два разных `turn_id` — два
+   * блока») закрепляло дефект: каждый автоповтор разваливал ответ на два
+   * блока со своей шапкой и своим рядом действий.
+   */
+  it('разные turn_id без реплики между ними — один блок (цепь ответа)', async () => {
     const container = await renderList([
       msg({ id: 'a1', index: 1, ord: 10, turn_id: 't1', content: 'Ход 1' }),
       msg({ id: 'a2', index: 2, ord: 11, turn_id: 't2', content: 'Ход 2' }),
     ])
 
+    expect(container.querySelectorAll('[data-testid="turn-block"]')).toHaveLength(1)
+    expect(container.querySelectorAll('[data-message-id]')).toHaveLength(2)
+    expect(container.querySelectorAll('.bg-card')).toHaveLength(1)
+    // Один ряд действий на блок — у последнего сегмента.
+    expect(container.querySelectorAll('.message-actions')).toHaveLength(1)
+  })
+
+  it('два хода через реплику человека — два блока, каждый со своими действиями', async () => {
+    const container = await renderList([
+      msg({ id: 'a1', index: 1, ord: 10, turn_id: 't1', content: 'Ход 1' }),
+      msg({ id: 'u2', index: 2, ord: 11, role: 'user', turn_id: 't2', content: 'дальше' }),
+      msg({ id: 'a2', index: 3, ord: 12, turn_id: 't2', content: 'Ход 2' }),
+    ])
+
+    // Одиночные сегменты — без контейнера-блока (`turn-block`), каждый со своими
+    // действиями.
     expect(container.querySelectorAll('[data-testid="turn-block"]')).toHaveLength(0)
-    const segments = container.querySelectorAll('[data-message-id]')
-    expect(segments).toHaveLength(2)
+    expect(container.querySelectorAll('[data-message-id]')).toHaveLength(3)
     expect(container.querySelectorAll('.bg-card')).toHaveLength(2)
-    expect(container.querySelectorAll('.message-actions')).toHaveLength(2)
+    expect(container.querySelectorAll('.message-actions')).toHaveLength(3)
   })
 
   it('служебное сообщение в группе не склеивается в блок-пузырь', async () => {

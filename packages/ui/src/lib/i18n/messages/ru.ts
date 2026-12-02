@@ -2550,6 +2550,10 @@ export const dict = {
   'chat.retry.inProgress': 'Повторная попытка {current}/{max} через {sec} с…',
   'chat.retry.now': 'Повторить сейчас',
   'chat.retry.cancel': 'Отменить',
+  // Разделитель попыток внутри блока ответа (повтор/продолжение после сбоя).
+  'chat.attempt.retry': 'Попытка {current}/{max} · повтор',
+  'chat.attempt.continued': 'Продолжение после сбоя',
+  'chat.attempt.new': 'Новая попытка',
   'chat.error.retryNow': 'Не удалось выполнить повторную попытку',
   'chat.error.cancelRetry': 'Не удалось отменить повторные попытки',
   'chat.stream.error': 'Ошибка',

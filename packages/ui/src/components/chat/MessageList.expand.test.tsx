@@ -172,9 +172,13 @@ function threeStepsSameTurn(): MessageData[] {
 
 /** Два разных хода — по одной assistant-реплике. */
 function twoTurns(): MessageData[] {
+  // Два **разных** хода разделены репликой человека: соседние сегменты ответа
+  // без реплики с разными `turn_id` — это одна цепь (ретрай/продолжение после
+  // сбоя), то есть один блок и одна кнопка разворота (репорт владельца).
   return [
     msg({ id: 'a1', index: 1, ord: 10, turn_id: 't1', content: 'Ход 1', agent_role: 'fixer' }),
-    msg({ id: 'b1', index: 2, ord: 11, turn_id: 't2', content: 'Ход 2', agent_role: 'fixer' }),
+    msg({ id: 'u2', index: 2, ord: 11, role: 'user', turn_id: 't2', content: 'Дальше' }),
+    msg({ id: 'b1', index: 3, ord: 12, turn_id: 't2', content: 'Ход 2', agent_role: 'fixer' }),
   ]
 }
 

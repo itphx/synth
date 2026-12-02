@@ -497,7 +497,7 @@ stateDiagram-v2
 | Диспетчер | `packages/ui/src/stores/transportStore.ts` | Разбор кадров в сторы; `restoreLiveTurnFromSession`/`restoreLiveTurnFromHistory`; точечная догрузка |
 | Сторы | `packages/ui/src/stores/chatStore.ts` | `messagesBySession`, `partsBySession`, `turnBySession`, `retryBySession`, `pendingBySession`, `queueBySession` |
 | Сведение частей | `packages/ui/src/lib/messageParts.ts` | `buildPartsView`, `resolveLiveParts`, `turnHasContent` |
-| Список | `packages/ui/src/components/chat/MessageList.tsx` | Группировка по `turn_id`, `turn-block`, последний сегмент хода (точки в шапке, retry), точки у реплики |
+| Список | `packages/ui/src/components/chat/MessageList.tsx` | Группировка в **визуальный блок-цепь** (граница — реплика `user`; внутри цепи попытки с разными `turn_id`), разделитель попыток, якоря индикатора и `RetryStatus` |
 | Сообщение | `packages/ui/src/components/chat/ChatMessage.tsx` | Сегмент: шапка с точками, части, live-статистика, «В фон», `RetryStatus` |
 | Очередь | `packages/ui/src/components/chat/QueuePanel.tsx` | Строки очереди, статусы `queued|starting`, steer, DnD |
 | Экран сессии | `packages/ui/src/components/chat/ChatTab.tsx` | Загрузка истории, восстановление хода, рефреш очереди, мутации по `id` |
@@ -522,7 +522,7 @@ sequenceDiagram
   D->>CS: step.tools.started → toolsRunning true
   D->>CS: queue.state → счётчики и items
   CS-->>ML: messagesBySession, turnBySession, retryBySession
-  ML->>ML: группировка по turn_id, turnHasContent, последний сегмент хода
+  ML->>ML: группировка в блок-цепь, turnHasContent, последний сегмент блока
   ML->>CM: сегмент с частями и статусом
   CM-->>E: текст, карточки, индикатор
   CS-->>QP: pendingBySession и queueBySession
@@ -549,10 +549,20 @@ stateDiagram-v2
 
 | Состояние | Что рисуется | Условие |
 |---|---|---|
-| `ReplyBadge` | `processing-indicator` в шапке последней **человеческой** user-реплики | `turn.status === 'streaming'` и `!turnHasContent(...)`; последняя реплика хода — по `turn_id` (общий хелпер `lastHumanReplyOfTurn`). У той же реплики — плашка автоповтора (`retryById`), пока контента хода нет |
-| `HeaderDots` | `processing-indicator` в шапке **последнего визуального блока активного хода** (у первого сегмента группы, вместо времени) | `turn.status === 'streaming'`, `group.turnId === turn.turnId`, группа — последняя assistant-группа этого `turn_id` (шаг может быть уже `completed` — идут инструменты/пауза) |
-| `HeaderRetry` | `RetryStatus` («Повтор N/M», таймер, «Повторить сейчас»/«Отменить») **внизу ответа** последнего сегмента хода | `retry.streamId === turn.streamId` и сегмент — последний; **если контента хода ещё нет** (ошибка провайдера до первого чанка — assistant-сегмента-якоря в ленте не существует) плашка идёт к последней человеческой user-реплике хода (`retryById`, тот же хелпер `lastHumanReplyOfTurn`), иначе она висела бы «в воздухе» без кнопок. Якоря взаимоисключающие: `retryById` пуст, как только `turnHasContent(...)` = true |
+| `ReplyBadge` | `processing-indicator` в шапке последней **человеческой** user-реплики | `turn.status === 'streaming'` и `!turnHasContent(...)`; якорь — реплика **перед цепью** активного блока (`lastHumanReplyOfTurn`; равенство `turn_id` не требуется — на ретрае движок открывает новый `turn_id`, а реплика остаётся с прежним). У той же реплики — плашка автоповтора (`retryById`), пока контента хода нет |
+| `HeaderDots` | `processing-indicator` в шапке **первого сегмента активного блока** (вместо времени) | `turn.status === 'streaming'` и `group.turnIds` содержит `turn.turnId` (блок — цепь попыток; шаг может быть уже `completed` — идут инструменты/пауза). Шапка без агента/модели не рисуется: недостающие `agent_role`/`model` наследуются у предыдущего сегмента блока, иначе из состояния хода (`headerFallback`) |
+| `HeaderRetry` | `RetryStatus` («Повтор N/M», таймер, «Повторить сейчас»/«Отменить») — **в футере блока**: под последней репликой (пока контента хода нет) либо внизу последнего сегмента блока | `retry.streamId === turn.streamId`. Якорь «до контента» — последняя человеческая реплика перед цепью (`retryById`); «после контента» — нижний сегмент активного блока, **включая пустую шапку-заглушку** (`segmentRetry`, рисуется и в ветке `!segmentHasBody`). Якоря взаимоисключающие (по `turnContentStarted`) — плашка рисуется ровно одна |
 | `Idle` | ничего | ход не `streaming` |
+
+**Визуальный блок — цепь ответа, а не ход.** Граница блока — сообщение `role: 'user'`
+(человек, уведомление фона, таймер, планировщик) и ответ системной команды; соседние сегменты
+цепи склеиваются **независимо от `turn_id`** (у группы `turnIds: string[]`, `turnId` — первый).
+Поэтому автоповтор и продолжение после рестарта не «разваливают» ответ на блоки с отдельными
+шапками. Внутри блока, там где `turn_id` меняется, рисуется разделитель попыток
+(`data-testid="attempt-divider"`): «Попытка N/M · повтор» для живого автоповтора, иначе
+«Новая попытка» / «Продолжение после сбоя». Строка `restart_resumed` (`role: INFO`) приклеивается
+к **предыдущему** блоку и рисуется компактной строкой внутри него (отдельным `Notice` — только
+если предыдущего блока нет).
 
 **Единый предикат «контент хода был»** — `turnHasContent(messages, turn, fallback?)`: флаг
 `turn.contentStarted` **или** непустой контент assistant-сообщения этого хода. Его используют

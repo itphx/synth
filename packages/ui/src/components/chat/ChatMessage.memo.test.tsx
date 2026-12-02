@@ -196,10 +196,14 @@ describe('ChatMessage: React.memo через MessageList', () => {
     const first = withContentProbe(
       baseMessage({ id: 'a1', index: 1, ord: 1, role: 'assistant', turn_id: 't1', content: 'Первый ответ' }),
     )
+    // Граница визуального блока — реплика человека, а не `turn_id` (репорт
+    // владельца: цепь ответа склеивается и через смену хода). Два ответа без
+    // реплики между ними — один блок с одной кнопкой разворота.
+    const user = baseMessage({ id: 'u1', index: 2, ord: 2, role: 'user', turn_id: 't2', content: 'Ещё' })
     const second = withContentProbe(
-      baseMessage({ id: 'a2', index: 2, ord: 2, role: 'assistant', turn_id: 't2', content: 'Второй ответ' }),
+      baseMessage({ id: 'a2', index: 3, ord: 3, role: 'assistant', turn_id: 't2', content: 'Второй ответ' }),
     )
-    const container = await renderHarness([first.message, second.message])
+    const container = await renderHarness([first.message, user, second.message])
 
     const buttons = Array.from(
       container.querySelectorAll('[data-testid="message-expand"]'),

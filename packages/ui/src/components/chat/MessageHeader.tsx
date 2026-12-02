@@ -45,6 +45,14 @@ interface MessageHeaderProps {
   expanded?: boolean
   /** Тумблер разворота ответа (стабильная ссылка из `ChatMessage`). */
   onToggleExpand?: () => void
+  /**
+   * Фоллбек агента, если у сообщения его нет (пустой живой сегмент шага, где
+   * поля шага ещё не пришли). Считает `MessageList` — из предыдущего сегмента
+   * блока, иначе из состояния хода.
+   */
+  agentRoleFallback?: string
+  /** Фоллбек модели — аналогично `agentRoleFallback`. */
+  modelFallback?: string
 }
 
 /**
@@ -79,7 +87,7 @@ function resolveAuthor(message: MessageData, externalFallback: string): string {
   return author
 }
 
-function MessageHeaderInner({ message, isSubagent, onOriginClick, processing, badges, metaOnly, expanded, onToggleExpand }: MessageHeaderProps) {
+function MessageHeaderInner({ message, isSubagent, onOriginClick, processing, badges, metaOnly, expanded, onToggleExpand, agentRoleFallback, modelFallback }: MessageHeaderProps) {
   const { t } = useI18n()
   const time = message.timestamp || message.created_at
   const formatted = time
@@ -88,12 +96,19 @@ function MessageHeaderInner({ message, isSubagent, onOriginClick, processing, ba
 
   const isUser = message.role === 'user'
   const isSummary = message.role === 'summary'
+  /**
+   * Эффективные агент/модель шапки: собственные поля сообщения, иначе фоллбек
+   * (часть C репорта). Без этого живая шапка-заглушка оставалась «только три
+   * точки» — без агента и модели.
+   */
+  const agentRole = message.agent_role || agentRoleFallback
+  const model = message.model || modelFallback
 
   const agents = useAgentsStore((s) => s.agents)
   const providers = useProvidersStore((s) => s.providers)
 
-  const agentInfo = message.agent_role
-    ? agents.find((a) => a.id === message.agent_role)
+  const agentInfo = agentRole
+    ? agents.find((a) => a.id === agentRole)
     : undefined
   const agentColor = resolveColor(agentInfo?.color ?? null)
 
@@ -115,7 +130,7 @@ function MessageHeaderInner({ message, isSubagent, onOriginClick, processing, ba
   //   assistant → agentBadge
   //   summary   → summary badge
   const showUserBadge = isSubagent ? (isInherited && isUser) : isUser
-  const showAgentBadge = !isSummary && !!message.agent_role && (
+  const showAgentBadge = !isSummary && !!agentRole && (
     isSubagent
       ? (isInherited ? !isUser : true)     // сабагент: inherited-ассистент или любое local
       : !isUser                              // основная сессия: не-user → agentBadge
@@ -127,12 +142,12 @@ function MessageHeaderInner({ message, isSubagent, onOriginClick, processing, ba
         style={agentColor ? { color: agentColor } : undefined}
       >
         <Icon name={agentInfo.icon || 'user-smile'} className="size-3" />
-        <span>{agentInfo.display_name || message.agent_role}</span>
+        <span>{agentInfo.display_name || agentRole}</span>
       </span>
     ) : (
       <span className="inline-flex items-center gap-1 rounded-sm py-0.5 text-primary">
         <Icon name="user-smile" className="size-3" />
-        <span>{message.agent_role}</span>
+        <span>{agentRole}</span>
       </span>
     )
   )
@@ -144,10 +159,10 @@ function MessageHeaderInner({ message, isSubagent, onOriginClick, processing, ba
     </span>
   )
 
-  const modelBadge = !isUser && message.model && (
+  const modelBadge = !isUser && model && (
     <span className="inline-flex items-center gap-0.5 rounded-sm px-1.5 py-0.5">
       <ProviderIcon icon={providerIcon} baseUrl={providerUrl} size={12} className="shrink-0" />
-      <span>{message.model}</span>
+      <span>{model}</span>
     </span>
   )
 

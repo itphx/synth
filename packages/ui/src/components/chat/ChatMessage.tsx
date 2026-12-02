@@ -204,6 +204,20 @@ interface ChatMessageProps {
   serviceExpanded?: boolean
   /** Тумблер сводки (стабильная ссылка из `MessageList`). */
   onToggleService?: (key: string) => void
+  /**
+   * Фоллбек шапки (часть C репорта): агент/модель из предыдущего сегмента блока,
+   * иначе из состояния хода. Нужен пустому живому сегменту — его шапка без
+   * фоллбека оставалась «только три точки без агента и модели».
+   */
+  headerFallback?: { agentRole?: string; model?: string }
+  /**
+   * Часть E репорта: служебная запись `restart_resumed` рисуется **компактной
+   * строкой внутри блока своего хода**, а не отдельным `Notice` в хвосте ленты
+   * (ядро пишет её в конец истории — она висела последней строкой чата).
+   * Флаг ставит `MessageList`: `true` только когда у записи есть блок с другими
+   * сегментами; одиночное сообщение рисуется как раньше.
+   */
+  noticeInline?: boolean
 }
 
 export interface PendingStreamStatus {
@@ -246,6 +260,8 @@ function ChatMessageInner({
   serviceKey,
   serviceExpanded = false,
   onToggleService,
+  headerFallback,
+  noticeInline = false,
 }: ChatMessageProps) {
   const isUser = message.role === 'user'
   const isAssistant = message.role === 'assistant'
@@ -1159,24 +1175,38 @@ function ChatMessageInner({
   // по эффективным данным рендера (части DTO + живые части шага).
   if (!segmentHasBody(visibilityInput)) {
     // Пустой сегмент: рендерится **только шапка с точками** — когда это
-    // шапка последнего блока активного хода (`headerProcessing`, точки
-    // «идёт» в шапке вместо времени) либо живой плейсхолдер шага
-    // (`showLivePlaceholder`). Не-шапочный пустой сегмент — `null` (шапку
-    // блока уже несёт первый сегмент, дублировать точки нельзя). Закрывает
-    // окно «точек нет нигде»: пузырь ответа хода уже в ленте, контента ещё
-    // нет — точки у реплики погашены (`turnAnswerPresent`), шапка ответа
-    // обязана их показать.
-    if (!segmentIsVisible(visibilityInput) || !isAssistant) return null
+    // шапка блока активного хода (`headerProcessing`, точки «идёт» в шапке
+    // вместо времени) либо живой плейсхолдер шага (`showLivePlaceholder`).
+    // Не-шапочный пустой сегмент — `null` (шапку блока уже несёт первый
+    // сегмент, дублировать точки нельзя). Закрывает окно «точек нет нигде»:
+    // пузырь ответа хода уже в ленте, контента ещё нет — точки у реплики
+    // погашены (`turnAnswerPresent`), шапка ответа обязана их показать.
+    //
+    // Исключение — **плашка автоповтора** (часть B репорта): после ретрая
+    // нижним сегментом блока становится новый **пустой** ход, и плашка
+    // «Повтор N/M» жила бы «в воздухе» (якорь — этот сегмент, а он ранний
+    // выход). Сегмент с плашкой рендерится даже без шапки.
+    if (!isAssistant) return null
+    const liveHeaderVisible = segmentIsVisible(visibilityInput)
+    const retryEl = showRetry && retry
+      ? <RetryStatus retry={retry} onRetryNow={onRetryNow} onCancelRetry={onCancelRetry} />
+      : null
+    if (!liveHeaderVisible && !retryEl) return null
     return (
       <div className={containerClass} data-message-id={message.id} data-role={message.role}>
         <div className={bubbleClass} data-bubble="">
-          <MessageHeader
-            message={message}
-            isSubagent={isSubagent}
-            onOriginClick={handleOriginClick}
-            processing={headerProcessing}
-            badges={messageBadges}
-          />
+          {liveHeaderVisible && (
+            <MessageHeader
+              message={message}
+              isSubagent={isSubagent}
+              onOriginClick={handleOriginClick}
+              processing={headerProcessing}
+              badges={messageBadges}
+              agentRoleFallback={headerFallback?.agentRole}
+              modelFallback={headerFallback?.model}
+            />
+          )}
+          {retryEl}
         </div>
       </div>
     )
@@ -1192,6 +1222,68 @@ function ChatMessageInner({
         : isInfo
           ? 'info'
           : null
+
+  /**
+   * E репорта: `restart_resumed` **внутри блока** своего хода — компактная
+   * строка, а не карточка `Notice`.
+   *
+   * Ядро пишет эту запись в хвост истории (`appendMessage`), поэтому раньше она
+   * вставала после сегментов прерванного хода и висела последней строкой
+   * ленты. Группировка теперь приклеивает её к блоку хода, а место в блоке —
+   * перед разделителем/рядом действий. Одиночная запись (`noticeInline`
+   * выключен) рисуется как раньше — отдельным `Notice`.
+   */
+  if (
+    noticeInline &&
+    isInfo &&
+    (message.metadata as Record<string, unknown> | undefined)?.type === 'restart_resumed'
+  ) {
+    const inlineText = resolveI18nText(i18nMeta, displayContent)
+    return (
+      <div
+        className={containerClass}
+        data-message-id={message.id}
+        data-role={message.role}
+        data-testid="restart-resumed-inline"
+      >
+        <div className={bubbleClass} data-bubble="">
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-1.5 text-[0.6875rem] text-muted-foreground/70">
+            <Icon name="information" className="size-3 shrink-0" />
+            <span>{t('chat.notice.restartResumed')}</span>
+            {inlineText && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{inlineText}</span>
+              </>
+            )}
+          </div>
+          {actionsVisible && (
+            <MessageActions
+              embedded
+              showCopy={false}
+              messageId={message.id}
+              role={message.role}
+              disabled={message.disabled}
+              pinned={message.pinned}
+              canRetry={canRetry}
+              hasDebug={hasDebug}
+              debugActive={debugActive}
+              readOnly={readOnly}
+              hasStats={showStats}
+              statsContent={<MessageStats message={statsSourceMessage ?? message} />}
+              onCopy={handleCopy}
+              onToggle={handleToggle}
+              onPin={handlePin}
+              onDelete={handleDelete}
+              onRetry={handleRetry}
+              onDebug={handleDebug}
+              onFork={handleFork}
+            />
+          )}
+        </div>
+      </div>
+    )
+  }
 
   if (noticeVariant) {
     // Автопродолжение после рестарта: отдельная подпись вместо общего «Инфо»;
@@ -1907,6 +1999,11 @@ function ChatMessageInner({
       // в шапке, сразу после бейджа модели.
       badges={messageBadges}
       expanded={expanded}
+      // Часть C репорта: у сегмента без своих `agent_role`/`model` — значения
+      // предыдущего сегмента блока (иначе из состояния хода): шапка никогда не
+      // остаётся «только точки».
+      agentRoleFallback={headerFallback?.agentRole}
+      modelFallback={headerFallback?.model}
       // Кнопка «Развернуть» — только у ответа агента; в user-шапку,
       // metaOnly-шапки (Notice/фон/планировщик) и пустой live-сегмент
       // пропс не передаётся.
