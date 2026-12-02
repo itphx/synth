@@ -507,6 +507,10 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       reason: reason ?? 'message',
       eventBus,
     }),
+    // Журнал `scope:'queue'`: возврат в поле ввода, очистка очереди и перенос
+    // «в разрыв» (инвариант 27/34 — мутация очереди без парной записи в журнале
+    // — дефект). Аудита нет (деградированное хранилище) — graceful skip.
+    securityAudit,
   ));
 
   // FS routes (ADR-075): core-фабрика, managed поверх workspace проекта.

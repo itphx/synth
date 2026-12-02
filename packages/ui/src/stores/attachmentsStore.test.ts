@@ -237,6 +237,50 @@ describe('attachmentsStore: восстановление из истории', (
     expect(list[0]!.id).toBe(existingId)
   })
 
+  /**
+   * Решение владельца 2026-12-02: при возврате пачки сообщений из очереди
+   * (и по «Повторить») вложения восстанавливаются **без потолка** — иначе
+   * лимит на весь черновик молча съедал часть картинок/файлов. Проверка
+   * лимита перенесена на отправку (композер).
+   */
+  it('restore с limit: null не режет черновик по лимиту сообщения', () => {
+    useAttachmentsStore.setState({
+      limits: { ...DEFAULT_ATTACHMENT_LIMITS, maxFilesPerMessage: 2 },
+    })
+    const restored = Array.from({ length: 4 }, (_, i) => ({
+      blobPath: `attachments/ab/${i}`,
+      mimeType: 'image/png',
+      size: 1,
+      partId: `p${i}`,
+    }))
+
+    useAttachmentsStore.getState().restore(SESSION, restored, { limit: null })
+
+    expect(items().map((item) => item.blobPath)).toEqual([
+      'attachments/ab/0',
+      'attachments/ab/1',
+      'attachments/ab/2',
+      'attachments/ab/3',
+    ])
+    expect(items().every((item) => item.upload === 'ready')).toBe(true)
+  })
+
+  it('restore без опции потолок соблюдает (поведение по умолчанию)', () => {
+    useAttachmentsStore.setState({
+      limits: { ...DEFAULT_ATTACHMENT_LIMITS, maxFilesPerMessage: 2 },
+    })
+    const restored = Array.from({ length: 4 }, (_, i) => ({
+      blobPath: `attachments/ab/${i}`,
+      mimeType: 'image/png',
+      size: 1,
+      partId: `p${i}`,
+    }))
+
+    useAttachmentsStore.getState().restore(SESSION, restored)
+
+    expect(items()).toHaveLength(2)
+  })
+
   it('retry без исходного File ничего не делает', async () => {
     useAttachmentsStore.getState().restore(SESSION, [
       { blobPath: 'attachments/ab/one', mimeType: 'text/plain', size: 1, partId: 'p' },

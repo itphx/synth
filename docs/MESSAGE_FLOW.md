@@ -706,6 +706,17 @@ assistant-сообщение хода**, `seedInFlightToolParts` сеет live-�
 - «В разрыв» (`queue-steer-<i>`) — только при активном ходе; ответы 409 `NO_ACTIVE_TURN` /
   `CONFLICT`, 429 `STEER_LIMIT_EXCEEDED` обрабатываются рефрешем очереди; применённое сообщение
   приходит `message.delivered`.
+- **Возврат в поле ввода берёт только ждущие (аддендум 2026-12-02).** `POST /queue/:sessionId/return`
+  без параметров возвращает только `queued`; сообщение **in-flight** (`starting`: его `stream_id` =
+  живой `current_stream`) не возвращается — по `?id=` такой запрос даёт **`409 MESSAGE_RUNNING`**
+  (на реплику уже отвечают). Возвращать нечего — `200 {texts: [], messages: []}` и **no-op**:
+  `blocked`/`currentStream`/`retry` не снимаются, процессор не останавливается, событий нет (маркеры
+  снимаются только когда хода нет: нет живого стрима и `queueManager.isRunning() === false`).
+  Захват сообщения при старте хода **атомарный** (`claimPending`): проверка «элемент ещё в очереди»
+  и запись `blocked`/`currentStream` — одна мутация, поэтому возврат в момент старта не даёт
+  «призрачного хода». События очереди (`queue.returned`/`queue.cleared`/`queue.steered`, канал
+  сессии, без текста) **аддитивны** прежнему `queue.state`: счётчики остаются счётчиками, факт
+  мутации несут новые типы.
 
 **Очередь и лента — разные вещи.** Разделение по `delivery` события `message.enqueued`:
 
@@ -828,6 +839,9 @@ assistant-сообщение хода**, `seedInFlightToolParts` сеет live-�
 | `message.accepted` | адресно | `messageId`, `mode` (`queue`/`steer`/`interrupt`), `position` | Приём сообщения в очередь/инъекцию (только `role: user`) | `queue` — строка очереди по id; `steer`/`interrupt` — сверка очереди с сервером |
 | `message.enqueued` | адресно | `messageId`, `delivery` (`queue`/`steer`), `position`, `message` — **снимок** сообщения (`id`/`role`/`author?`/`content`/`parts?`/`metadata?`/`created_at`; **без `ord`**, уже обфусцирован) | Постановка сообщения в очередь/очередь вмешательств (ровно один раз на сообщение; при отказе постановки события нет) | `delivery: 'steer'` — вклинивание в ленте сразу, обычной репликой без пометок (дедуп по `id`); `message.delivered` затем примиряет его (`ord`/`turn_id`). `delivery: 'queue'` — только панель очереди, в ленте не показывается |
 | `queue.state` | канал сессии | `pendingCount`, `steerCount`, `items?` (`{id, status}`) | Постановка/извлечение, старт хода, отмена, reorder, возврат сообщений | Счётчики и статусы элементов; панель очереди |
+| `queue.returned` | канал сессии | `count`, `ids` (id **элементов очереди**), `mode` (`all`/`id`) — без текста и вложений | `POST /queue/:sessionId/return` — сообщения извлечены из очереди и вернулись в поле ввода | Факт возврата (счётчики — из `queue.state`); текст в событие не едет (он в HTTP-ответе) |
+| `queue.cleared` | канал сессии | `count` — без текста | `POST /queue/:sessionId/clear` — очередь очищена | Факт очистки; строки панели сверяются по `queue.state` |
+| `queue.steered` | канал сессии | `id` — без текста | `POST /queue/:sessionId/steer` — сообщение перенесено «в разрыв» (`steerInbox`) | Факт переноса; снимок реплики — в адресном `message.enqueued` |
 | `message.delivered` | канал сессии | `messageId`, `ord`, `role`, `author?`, `principal?`, `turnId?` (ход сообщения — аддитивно) | Материализация записи в истории (в т. ч. применённая инъекция) | Известное сообщение обновляется (`ord`/`role`/автор/`turn_id`), пометка «в очереди» снимается; иначе точечная догрузка |
 | `message.deleted` | канал сессии | `message_id` | Удаление сообщения из истории (`DELETE /messages/:sessionId/:messageId`, batch `action: 'delete'`, возврат сообщений из очереди `POST /queue/:sessionId/return`) — одно событие на реально удалённое сообщение (404 и remote-ветка — без события) | Клиенты убирают сообщение из ленты и live-части по `id` |
 | `message.updated` | канал сессии | `message_id`, `pinned?`, `disabled?` | Состояние сообщения изменилось: pin/toggle, batch, retry (сообщения от точки повтора отключаются) | Патч `pinned`/`disabled` по `id` (live-части не трогаются) |

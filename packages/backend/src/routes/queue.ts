@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { AuthKit } from '../auth/middleware.js';
-import type { SessionManager, QueueProcessorManager, ChatOrchestrator, EventBus, ProjectRepository } from '@itphx/synth-core';
+import type { SessionManager, QueueProcessorManager, ChatOrchestrator, EventBus, ProjectRepository, SecurityAuditRepository } from '@itphx/synth-core';
 import { createQueueRoutes as createCoreQueueRoutes } from '@itphx/synth-core';
 import type { QueueRoutesOptions } from '@itphx/synth-core';
 import type { Session, Message } from '@itphx/synth-shared';
@@ -26,6 +26,12 @@ export function createQueueRoutes(
    * очереди (`/queue/:sessionId/steer`) — тот же шов, что у prompt-роута.
    */
   autoDetachOnSteer?: QueueRoutesOptions['autoDetachOnSteer'],
+  /**
+   * Журнал безопасности (`scope:'queue'`) — возврат в поле ввода, очистка
+   * очереди, перенос «в разрыв» (инвариант 27/34: мутация без парной записи в
+   * журнале — дефект). Не задан — фабрика пишет без аудита (graceful skip).
+   */
+  securityAudit?: SecurityAuditRepository,
 ): Hono {
   const app = new Hono();
   const { canReadProject, canEditProjectContent } = createProjectAccess(kit);
@@ -45,6 +51,9 @@ export function createQueueRoutes(
       messages: {
         sessionNotFound: (c) => t('errors.notFound.session', undefined, c),
         messageNotFoundIndex: (c) => t('errors.notFound.messageIndex', undefined, c),
+        // Id-режим `return?id=`: сообщения с таким id нет — отдельный текст
+        // (прежний «по индексу» вводил в заблуждение).
+        messageNotFoundId: (c) => t('errors.notFound.message', undefined, c),
         forbidden: (c) => t('auth.forbidden', undefined, c),
         // Пользовательский ввод в дочернюю сессию саб-агента запрещён
         // (403 `SUBAGENT_INPUT_BLOCKED`).
@@ -74,6 +83,7 @@ export function createQueueRoutes(
       },
       ...(obfuscate ? { obfuscate } : {}),
       ...(autoDetachOnSteer ? { autoDetachOnSteer } : {}),
+      ...(securityAudit ? { securityAudit } : {}),
     },
   ));
 

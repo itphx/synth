@@ -81,8 +81,19 @@ interface AttachmentsState {
   /**
    * Восстановить готовые вложения из истории сообщения («Повторить»): у них
    * нет исходного `File`, но есть серверный `blobPath` (он же `partId`).
+   *
+   * `options.limit` — потолок числа вложений **черновика**: не задан — лимит
+   * инстанса (`maxFilesPerMessage`), `null` — без потолка. Без потолка идут
+   * пути «вернуть несколько сообщений из очереди» и «Повторить»: при возврате
+   * пачки сообщений лимит на весь черновик резал вложения молча (часть
+   * картинок/файлов не попадала в поле ввода). Проверка лимита перенесена на
+   * **отправку** (решение владельца 2026-12-02).
    */
-  restore: (sessionId: string, items: RestorableAttachment[]) => void
+  restore: (
+    sessionId: string,
+    items: RestorableAttachment[],
+    options?: { limit?: number | null },
+  ) => void
   /** id успешно загруженных вложений — тело запроса отправки сообщения. */
   readyPartIds: (sessionId: string) => string[]
   /** Есть незавершённые загрузки — отправку блокируем. */
@@ -440,9 +451,12 @@ export const useAttachmentsStore = create<AttachmentsState>()((set, get) => {
       await upload(sessionId, id)
     },
 
-    restore(sessionId, items) {
+    restore(sessionId, items, options) {
       if (items.length === 0) return
-      const maxFiles = get().limits.maxFilesPerMessage
+      // `limit: null` — без потолка (возврат пачки сообщений из очереди,
+      // «Повторить»); не задан — прежний лимит инстанса на одно сообщение.
+      const maxFiles =
+        options?.limit === undefined ? get().limits.maxFilesPerMessage : options.limit
       set((state) => {
         const list = state.bySession[sessionId] ?? []
         const next = list.slice()
@@ -452,7 +466,7 @@ export const useAttachmentsStore = create<AttachmentsState>()((set, get) => {
           next.map((item) => item.blobPath).filter((path): path is string => !!path),
         )
         for (const item of items) {
-          if (next.length >= maxFiles) break
+          if (maxFiles !== null && next.length >= maxFiles) break
           if (seen.has(item.blobPath)) continue
           seen.add(item.blobPath)
           next.push({

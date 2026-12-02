@@ -105,6 +105,33 @@ export const queueApi = {
 export const QUEUE_CHANGED_CODE = 'QUEUE_CHANGED'
 
 /**
+ * Код отказа `409`: сообщение уже выполняется в текущем ходе (`MESSAGE_RUNNING`).
+ *
+ * Элемент очереди взят в работу — вернуть/удалить/вклинить его нельзя. Код
+ * различаем **по `code`**, а не по статусу: 409 у очереди означает и
+ * `NO_ACTIVE_TURN`, и `QUEUE_CHANGED`, и лимиты — общий текст «ошибка очереди»
+ * не подсказывает человеку, что произошло.
+ */
+export const MESSAGE_RUNNING_CODE = 'MESSAGE_RUNNING'
+
+/** Ошибка «сообщение уже выполняется в текущем ходе» (`409 MESSAGE_RUNNING`). */
+export function isMessageRunningError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false
+  return (err as { code?: unknown }).code === MESSAGE_RUNNING_CODE
+}
+
+/**
+ * Ошибка «элемента очереди с таким id больше нет» (`404`).
+ *
+ * Строка устарела (её вернули/применили в другом клиенте): локальный список
+ * недостоверен, вызывающий перечитывает состав очереди.
+ */
+export function isQueueItemNotFoundError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false
+  return (err as { status?: unknown }).status === 404
+}
+
+/**
  * Ошибка «очередь изменилась»: сервер уже переставил/изменил очередь, запрос
  * `reorder` применять не к чему — вызывающий перечитывает состав очереди
  * (`GET /sessions/:id`) вместо локального переупорядочивания.

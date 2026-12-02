@@ -1,8 +1,23 @@
 /**
- * `POST /api/v2/queue/:sessionId/return` — возврат сообщений из очереди в поле
- * ввода. Возвращённые user-сообщения удаляются из истории (иначе дубль при
- * повторной отправке) — другие клиенты должны убрать их по `id`
- * (`message.deleted`, ADR-118 §4/§7).
+ * `POST /api/v2/queue/:sessionId/{return,clear,steer}` — мутации очереди
+ * сообщений (ADR-118 §4, инвариант 27).
+ *
+ * Контракт возврата в поле ввода:
+ *  - **без параметров** возвращаются только ждущие элементы (`queued`);
+ *    сообщение, взятое в работу (`starting`), остаётся в очереди — иначе панель
+ *    (она показывает лишь `queued`) и поле ввода расходятся, а человек получает
+ *    реплику, на которую уже идёт ответ;
+ *  - `?id=` по сообщению в работе → `409 MESSAGE_RUNNING`; по несуществующему →
+ *    `404` с отдельным текстом (не «по индексу»: индекса в запросе нет);
+ *  - возвращать нечего — `200 {texts: [], messages: []}`, состояние сессии
+ *    (`blocked`/`currentStream`/`retry`) **не** меняется, процессор не
+ *    останавливается;
+ *  - снятие маркеров хода и `queueManager.stop` — только когда хода нет.
+ *
+ * Синхронизация и следы: после реальной мутации публикуются `queue.returned`
+ * / `queue.cleared` / `queue.steered` (плюс существующие `queue.state` и
+ * `message.deleted`), в журнал безопасности пишется запись `scope:'queue'`
+ * (`action: 'return' | 'clear' | 'steer'`) — без текста сообщений и вложений.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Hono } from 'hono';
@@ -16,8 +31,16 @@ import { FileStore } from '../../storage/file-store.js';
 import { EventBus } from '../../events/bus.js';
 import type { QueueProcessorManager, ChatOrchestrator } from '../../index.js';
 import type { AuthKit } from '../../auth/local.js';
-import { generateId, makeMediaPart, makeTextPart, MessageRole, nowISO } from '@itphx/synth-shared';
-import type { BusEvent, Message } from '@itphx/synth-shared';
+import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
+import {
+  generateId,
+  makeMediaPart,
+  makeTextPart,
+  MessageRole,
+  nowISO,
+  QUEUE_ERROR_CODES,
+} from '@itphx/synth-shared';
+import type { BusEvent, Message, SecurityAuditEntry } from '@itphx/synth-shared';
 
 function createMockAuth(): AuthKit {
   return {
@@ -26,15 +49,32 @@ function createMockAuth(): AuthKit {
   } as unknown as AuthKit;
 }
 
-function createMockQueueManager() {
+function createMockQueueManager(opts?: { running?: boolean }) {
   return {
-    isRunning: vi.fn().mockReturnValue(false),
+    isRunning: vi.fn().mockReturnValue(opts?.running ?? false),
     stop: vi.fn(),
     createProcessor: vi.fn(),
     stopAll: vi.fn(),
     getRingBuffer: vi.fn(),
     setContextOptimizer: vi.fn(),
     requestStop: vi.fn().mockReturnValue(false),
+  };
+}
+
+/** Аудит в памяти: записи читаются для проверки scope/action/after. */
+function createAudit(): SecurityAuditRepository & { entries: SecurityAuditEntry[] } {
+  const entries: SecurityAuditEntry[] = [];
+  return {
+    entries,
+    append: async (entry) => {
+      entries.push(entry);
+    },
+    list: async () => [...entries].reverse(),
+    clear: async () => {
+      const count = entries.length;
+      entries.length = 0;
+      return count;
+    },
   };
 }
 
@@ -53,6 +93,16 @@ function makeUserMessage(content: string, streamId: string): Message {
     author: 'local',
     metadata: { stream_id: streamId },
   };
+}
+
+interface Harness {
+  app: Hono;
+  sessionManager: SessionManager;
+  eventBus: EventBus;
+  queueManager: ReturnType<typeof createMockQueueManager>;
+  audit: ReturnType<typeof createAudit>;
+  sessionId: string;
+  events: BusEvent[];
 }
 
 describe('POST /api/v2/queue/:sessionId/return — message.deleted', () => {
@@ -180,5 +230,328 @@ describe('POST /api/v2/queue/:sessionId/return — message.deleted', () => {
 
     const remaining = await sessionManager.getSession(sessionId);
     expect(remaining!.messages.map((m) => m.id)).toEqual([activeMsg.id]);
+  });
+});
+
+describe('POST /api/v2/queue/:sessionId/return — in-flight, пустая очередь, события, аудит', () => {
+  let tmpDir: string;
+  let harness: Harness;
+
+  const buildApp = async (opts?: { running?: boolean; withAudit?: boolean }): Promise<Harness> => {
+    const sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+    const eventBus = new EventBus();
+    const queueManager = createMockQueueManager({ running: opts?.running ?? false });
+    const audit = createAudit();
+    const app = new Hono();
+    app.route('/api/v2/queue', createQueueRoutes(
+      createMockAuth(),
+      sessionManager,
+      queueManager as unknown as QueueProcessorManager,
+      eventBus,
+      (async () => ({})) as unknown as ReturnType<ChatOrchestrator['createProcessMessage']>,
+      undefined,
+      opts?.withAudit ? { securityAudit: audit } : undefined,
+    ));
+    const session = await sessionManager.createSession({ title: 'Q', userId: 'local' });
+    const events: BusEvent[] = [];
+    eventBus.subscribe(session.id, (e) => { events.push(e); }, { userId: 'local' });
+    return { app, sessionManager, eventBus, queueManager, audit, sessionId: session.id, events };
+  };
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-queue-return-mut-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  /** Живой ход: не отменённый стрим + маркеры блокировки на сообщении A. */
+  async function seedRunningTurn(
+    h: Harness,
+    contentA = 'в работе',
+    contentB = 'ждёт',
+  ): Promise<{ inFlight: Message; queued: Message }> {
+    const streamA = generateId();
+    const streamB = generateId();
+    const inFlight = makeUserMessage(contentA, streamA);
+    const queued = makeUserMessage(contentB, streamB);
+    await h.sessionManager.addMessage(h.sessionId, inFlight);
+    await h.sessionManager.addMessage(h.sessionId, queued);
+    await h.sessionManager.mutateMeta(h.sessionId, (meta) => {
+      meta.status.blocked = h.sessionId;
+      meta.status.blockedAt = nowISO();
+      meta.status.blockedOwner = 'owner-test';
+      meta.currentStream = {
+        streamId: streamA,
+        message: contentA,
+        startedAt: nowISO(),
+        cancelled: false,
+      } as never;
+      // In-flight сообщение живёт в очереди весь ход (ADR-118 §4): его элемент —
+      // `starting` (совпадает с `currentStream.streamId`).
+      meta.pendingMessages = [inFlight, queued];
+    });
+    return { inFlight, queued };
+  }
+
+  it('«вернуть всё» исключает in-flight и не снимает blocked/currentStream', async () => {
+    harness = await buildApp({ running: true });
+    const { inFlight, queued } = await seedRunningTurn(harness);
+
+    const res = await harness.app.request(`/api/v2/queue/${harness.sessionId}/return`, {
+      method: 'POST',
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { texts: string[]; messages?: Message[] };
+    // Вернулось только ждущее сообщение — реплика, на которую уже отвечают,
+    // в поле ввода не попадает.
+    expect(body.texts).toEqual([queued.content]);
+    expect(body.messages?.map((m) => m.id)).toEqual([queued.id]);
+
+    const saved = (await harness.sessionManager.getSession(harness.sessionId))!;
+    // In-flight сообщение осталось в очереди (ход идёт).
+    expect(saved.pendingMessages.map((m) => m.id)).toEqual([inFlight.id]);
+    // Маркеры живого хода не тронуты.
+    expect(saved.status.blocked).toBe(harness.sessionId);
+    expect(saved.status.blockedOwner).toBe('owner-test');
+    expect(saved.currentStream?.streamId).toBe(
+      inFlight.metadata!.stream_id as string,
+    );
+    // Процессор живой ход не останавливаем (очередь не пуста и ход идёт).
+    expect(harness.queueManager.stop).not.toHaveBeenCalled();
+
+    // История: user-копия in-flight реплики цела, копия возвращённой — снята.
+    const streamA = inFlight.metadata!.stream_id as string;
+    const streamB = queued.metadata!.stream_id as string;
+    const streams = saved.messages
+      .filter((m) => m.role === MessageRole.USER)
+      .map((m) => m.metadata?.stream_id);
+    expect(streams).toContain(streamA);
+    expect(streams).not.toContain(streamB);
+  });
+
+  it('?id= по сообщению в работе → 409 MESSAGE_RUNNING, очередь и история целы', async () => {
+    harness = await buildApp({ running: true });
+    const { inFlight } = await seedRunningTurn(harness);
+
+    const res = await harness.app.request(
+      `/api/v2/queue/${harness.sessionId}/return?id=${inFlight.id}`,
+      { method: 'POST' },
+    );
+
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe(QUEUE_ERROR_CODES.messageRunning);
+    // Тот же смысл, что у 409 в `/steer`.
+    expect(body.error.message).toBe('Сообщение уже выполняется');
+
+    const saved = (await harness.sessionManager.getSession(harness.sessionId))!;
+    expect(saved.pendingMessages.map((m) => m.id)).toContain(inFlight.id);
+    expect(
+      saved.messages.some((m) => m.metadata?.stream_id === inFlight.metadata!.stream_id),
+    ).toBe(true);
+  });
+
+  it('404 в id-режиме — отдельный текст (не «по индексу»)', async () => {
+    harness = await buildApp();
+
+    const byId = await harness.app.request(
+      `/api/v2/queue/${harness.sessionId}/return?id=msg-missing`,
+      { method: 'POST' },
+    );
+    expect(byId.status).toBe(404);
+    expect(((await byId.json()) as { error: { message: string } }).error.message)
+      .toBe('Сообщение не найдено');
+
+    // Legacy-индекс сохраняет свой текст: режимы различаются.
+    const byIndex = await harness.app.request(
+      `/api/v2/queue/${harness.sessionId}/return?index=0`,
+      { method: 'POST' },
+    );
+    expect(byIndex.status).toBe(404);
+    expect(((await byIndex.json()) as { error: { message: string } }).error.message)
+      .toBe('Сообщение не найдено по индексу');
+  });
+
+  it('пустая очередь: состояние не меняется, процессор не останавливается, событий нет', async () => {
+    harness = await buildApp({ withAudit: true });
+    // Зависшая сессия: blocked/currentStream стоят, очередь пуста — прежде
+    // «ничего не возвращающий» вызов снимал маркеры и звал stop.
+    await harness.sessionManager.mutateMeta(harness.sessionId, (meta) => {
+      meta.status.blocked = harness.sessionId;
+      meta.status.blockedAt = nowISO();
+      meta.status.blockedOwner = 'owner-test';
+      meta.currentStream = {
+        streamId: 'stream-active',
+        message: 'в работе',
+        startedAt: nowISO(),
+        cancelled: false,
+      } as never;
+      meta.retry = {
+        streamId: 'stream-active',
+        attempt: 1,
+        maxRetries: 3,
+        retryAt: nowISO(),
+      } as never;
+    });
+
+    const res = await harness.app.request(`/api/v2/queue/${harness.sessionId}/return`, {
+      method: 'POST',
+    });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ texts: [], messages: [] });
+
+    const saved = (await harness.sessionManager.getSession(harness.sessionId))!;
+    expect(saved.status.blocked).toBe(harness.sessionId);
+    expect(saved.status.blockedOwner).toBe('owner-test');
+    expect(saved.currentStream?.streamId).toBe('stream-active');
+    expect(saved.retry?.streamId).toBe('stream-active');
+    expect(harness.queueManager.stop).not.toHaveBeenCalled();
+
+    // Мутации не было — нет ни событий мутации, ни записи в журнале.
+    expect(harness.events.some((e) => e.type === 'queue.returned')).toBe(false);
+    expect(harness.audit.entries).toHaveLength(0);
+  });
+
+  it('очередь пуста и хода нет: маркеры снимаются, процессор останавливается', async () => {
+    // Контроль обратного: пустой вызов при отсутствии живого хода ничего не
+    // возвращает, но и не «сбрасывает» сессию — состояния уже нет.
+    harness = await buildApp();
+    const queuedStream = generateId();
+    await harness.sessionManager.mutateMeta(harness.sessionId, (meta) => {
+      meta.status.blocked = harness.sessionId;
+      meta.pendingMessages = [{ ...makeUserMessage('ждёт', queuedStream), id: 'p-1' }];
+    });
+
+    const res = await harness.app.request(`/api/v2/queue/${harness.sessionId}/return`, {
+      method: 'POST',
+    });
+    expect(res.status).toBe(200);
+
+    const saved = (await harness.sessionManager.getSession(harness.sessionId))!;
+    expect(saved.pendingMessages).toHaveLength(0);
+    // Хода нет — маркеры сняты, очередь пуста → процессор останавливаем.
+    expect(saved.status.blocked).toBeUndefined();
+    expect(saved.currentStream).toBeUndefined();
+    expect(harness.queueManager.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('события queue.returned/queue.cleared/queue.steered несут ожидаемый payload', async () => {
+    harness = await buildApp({ running: true });
+    const { inFlight, queued } = await seedRunningTurn(harness);
+
+    const returned = await harness.app.request(`/api/v2/queue/${harness.sessionId}/return`, {
+      method: 'POST',
+    });
+    expect(returned.status).toBe(200);
+
+    const returnEvent = harness.events.find((e) => e.type === 'queue.returned');
+    expect(returnEvent).toBeDefined();
+    expect(returnEvent!.data).toEqual({ count: 1, ids: [queued.id], mode: 'all' });
+
+    // Адресация по id — режим `id`.
+    const byId = await harness.app.request(
+      `/api/v2/queue/${harness.sessionId}/return?id=${inFlight.id}`,
+      { method: 'POST' },
+    );
+    // In-flight вернуть нельзя — 409 (события мутации нет).
+    expect(byId.status).toBe(409);
+    const single = await harness.app.request(
+      `/api/v2/queue/${harness.sessionId}/return?id=${queued.id}`,
+      { method: 'POST' },
+    );
+    // Сообщение уже возвращено первым вызовом — 404, событий тоже нет.
+    expect(single.status).toBe(404);
+    expect(harness.events.filter((e) => e.type === 'queue.returned')).toHaveLength(1);
+
+    // `/steer`: ход жив (стрим in-flight не отменён), в очереди — новое сообщение.
+    await harness.sessionManager.mutateMeta(harness.sessionId, (meta) => {
+      meta.pendingMessages = [{ ...makeUserMessage('в разрыв', generateId()), id: 'p-steer' }];
+    });
+    const steered = await harness.app.request(`/api/v2/queue/${harness.sessionId}/steer`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'p-steer' }),
+    });
+    expect(steered.status).toBe(202);
+    const steerEvent = harness.events.find((e) => e.type === 'queue.steered');
+    expect(steerEvent).toBeDefined();
+    expect(steerEvent!.data).toEqual({ id: 'p-steer' });
+
+    // `/clear`: счётчик снятых элементов.
+    await harness.sessionManager.mutateMeta(harness.sessionId, (meta) => {
+      meta.pendingMessages = [
+        { ...makeUserMessage('a', generateId()), id: 'p-a' },
+        { ...makeUserMessage('b', generateId()), id: 'p-b' },
+      ];
+    });
+    const cleared = await harness.app.request(`/api/v2/queue/${harness.sessionId}/clear`, {
+      method: 'POST',
+    });
+    expect(cleared.status).toBe(200);
+    const clearEvent = harness.events.find((e) => e.type === 'queue.cleared');
+    expect(clearEvent).toBeDefined();
+    expect(clearEvent!.data).toEqual({ count: 2 });
+  });
+
+  it('аудит scope:queue — action/after по операциям, без текста сообщений', async () => {
+    harness = await buildApp({ running: true, withAudit: true });
+    const { queued } = await seedRunningTurn(harness, 'секретная реплика в работе', 'секретная реплика в очереди');
+
+    const returned = await harness.app.request(`/api/v2/queue/${harness.sessionId}/return`, {
+      method: 'POST',
+    });
+    expect(returned.status).toBe(200);
+
+    await harness.sessionManager.mutateMeta(harness.sessionId, (meta) => {
+      meta.pendingMessages = [
+        { ...makeUserMessage('на инъекцию', generateId()), id: 'p-steer' },
+      ];
+    });
+    const steered = await harness.app.request(`/api/v2/queue/${harness.sessionId}/steer`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'p-steer' }),
+    });
+    expect(steered.status).toBe(202);
+
+    await harness.sessionManager.mutateMeta(harness.sessionId, (meta) => {
+      meta.pendingMessages = [{ ...makeUserMessage('очистка', generateId()), id: 'p-clear' }];
+    });
+    const cleared = await harness.app.request(`/api/v2/queue/${harness.sessionId}/clear`, {
+      method: 'POST',
+    });
+    expect(cleared.status).toBe(200);
+
+    const entries = harness.audit.entries;
+    expect(entries.map((e) => e.action)).toEqual(['return', 'steer', 'clear']);
+    for (const entry of entries) {
+      expect(entry.scope).toBe('queue');
+      expect(entry.source).toBe('runtime');
+      expect(entry.before).toBeNull();
+      // Субъект — `resolveUserId` фабрики (в core-test — 'local').
+      expect(entry.actor).toBe('local');
+    }
+
+    expect(entries[0]!.after).toEqual({
+      sessionId: harness.sessionId,
+      mode: 'all',
+      ids: [queued.id],
+      count: 1,
+    });
+    expect(entries[1]!.after).toEqual({
+      sessionId: harness.sessionId,
+      id: 'p-steer',
+      mode: 'id',
+    });
+    expect(entries[2]!.after).toEqual({ sessionId: harness.sessionId, count: 1 });
+
+    // Ни текста сообщений, ни вложений в журнал не попадает.
+    const serialized = JSON.stringify(entries);
+    expect(serialized).not.toContain('секретная реплика');
+    expect(serialized).not.toContain('на инъекцию');
+    expect(serialized).not.toContain('очистка');
   });
 });

@@ -828,9 +828,15 @@ interface ChatStore {
    * заменяется (дедуп оптимистичной и серверной записи), иначе добавляется.
    */
   upsertPendingMessage: (sessionId: string, msg: QueuedMessage) => void
-  /** Снять оптимистичную строку по id (реальная ошибка отправки). */
+  /**
+   * Снять строку очереди по id — **единственный** способ снятия.
+   *
+   * Позиционное снятие (`removeFirstPending`) удалено: позиция в списке
+   * недостоверна (очередь переставляется DnD, элемент «в работе» может стоять
+   * не первым или отсутствовать), поэтому «снять первую строку» удаляло
+   * **чужую** реплику (дефект D7/D8).
+   */
   removePendingById: (sessionId: string, id: string) => void
-  removeFirstPending: (sessionId: string) => void
   /**
    * Переупорядочивание очереди по списку серверных `id` (DnD-перетаскивание):
    * элементы идут в порядке `ids`, отсутствующие (в т.ч. без `id`) — в конце
@@ -855,6 +861,14 @@ interface ChatStore {
 
   retryInputBySession: Record<string, string>
   setRetryInput: (sessionId: string, text: string) => void
+  /**
+   * **Добавить** текст к ожидающему ввода (возврат из очереди).
+   *
+   * Замена (`setRetryInput`) опасна для серии возвратов: два возврата до
+   * применения эффекта композера перезаписывали бы друг друга — первый текст
+   * терялся. Очередь возвратов копится в сторе, композер применяет её целиком.
+   */
+  appendRetryInput: (sessionId: string, text: string) => void
   clearRetryInput: (sessionId: string) => void
 
   toggleSelectionMode: (sessionId: string) => void
@@ -1439,13 +1453,6 @@ export const useChatStore = create<ChatStore>((set) => ({
       return { pendingBySession: { ...s.pendingBySession, [sessionId]: pending } }
     }),
 
-  removeFirstPending: (sessionId) =>
-    set((s) => {
-      const pending = [...(s.pendingBySession[sessionId] || [])]
-      pending.shift()
-      return { pendingBySession: { ...s.pendingBySession, [sessionId]: pending } }
-    }),
-
   reorderPending: (sessionId, ids) =>
     set((s) => {
       const current = s.pendingBySession[sessionId]
@@ -1577,6 +1584,16 @@ export const useChatStore = create<ChatStore>((set) => ({
     set((s) => ({
       retryInputBySession: { ...s.retryInputBySession, [sessionId]: text },
     })),
+
+  appendRetryInput: (sessionId, text) =>
+    set((s) => {
+      if (!text) return s
+      const current = s.retryInputBySession[sessionId] ?? ''
+      const next = current ? `${current}\n\n${text}` : text
+      return {
+        retryInputBySession: { ...s.retryInputBySession, [sessionId]: next },
+      }
+    }),
 
   clearRetryInput: (sessionId) =>
     set((s) => {

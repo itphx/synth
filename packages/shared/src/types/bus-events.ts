@@ -3,6 +3,9 @@ import type { WorktreeUpdateAction } from './worktree.js';
 import type {
   MessageAcceptedPayload,
   QueueStatePayload,
+  QueueReturnedPayload,
+  QueueClearedPayload,
+  QueueSteeredPayload,
   MessageDeliveredPayload,
   MessageEnqueuedPayload,
   TurnStartedPayload,
@@ -49,6 +52,17 @@ export type EventType =
   // события и их замена».
   | 'message.accepted'
   | 'queue.state'
+  // Мутации очереди сообщений (`POST /queue/:sessionId/{return,clear,steer}`):
+  // `queue.returned` — сообщения вернулись в поле ввода (`{count, ids, mode}`);
+  // `queue.cleared` — очередь очищена (`{count}`); `queue.steered` — сообщение
+  // перенесено «в разрыв» хода (`{id}`). Канал сессии, без текста сообщений.
+  // Зачем отдельные события при наличии `queue.state`: счётчики говорят «стало
+  // меньше», но не отвечают **что именно** произошло — панель очереди и
+  // композер другого клиента реагируют по-разному (вернуть в поле ввода ↔
+  // очистить ↔ перенести во вмешательства).
+  | 'queue.returned'
+  | 'queue.cleared'
+  | 'queue.steered'
   | 'message.delivered'
   // ADR-118 §4 (аддитивно): сообщение поставлено в очередь/очередь
   // вмешательств и ждёт материализации. Адресное событие со **снимком**
@@ -414,6 +428,15 @@ export type MessageAcceptedEventData = MessageAcceptedPayload;
 
 /** Payload события `queue.state` (ADR-118 §4) — только счётчики. */
 export type QueueStateEventData = QueueStatePayload;
+
+/** Payload события `queue.returned` — сообщения вернулись в поле ввода. */
+export type QueueReturnedEventData = QueueReturnedPayload;
+
+/** Payload события `queue.cleared` — очередь очищена. */
+export type QueueClearedEventData = QueueClearedPayload;
+
+/** Payload события `queue.steered` — сообщение перенесено «в разрыв» хода. */
+export type QueueSteeredEventData = QueueSteeredPayload;
 
 /** Payload события `message.delivered` (ADR-118 §4) — материализация в истории. */
 export type MessageDeliveredEventData = MessageDeliveredPayload;

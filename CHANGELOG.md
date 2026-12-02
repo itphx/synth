@@ -252,6 +252,14 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Fixed
 
+- **fix(queue): returning to the input and claiming a queued message.** "Return all" no longer
+  returns the message that is already running (with an id — `409 MESSAGE_RUNNING`), an empty return
+  does not reset the turn state and does not stop the processor; claiming a message at turn start is
+  now atomic (`claimPending`) — a message returned right at start no longer produces a "ghost turn".
+  Returning to the input accumulates point returns (texts pile up), attachments are restored without
+  a cap and the limit is checked on send. Queue mutations publish `queue.returned|cleared|steered`
+  and are written to the audit (`scope:'queue'`: `return|clear|steer`). Mid-turn injections still
+  cannot be returned — only "Stop". ADR-118/ADR-104, addenda 2026-12-02.
 - **fix(core): attachments from an interrupting message (steer/interrupt), after overflow recovery,
   after mid-turn compression and in sub-agent child sessions reach the model again.**
   Media delivery moved to the "references on the mapping (`LLMMessage.mediaRefs`) + single seam

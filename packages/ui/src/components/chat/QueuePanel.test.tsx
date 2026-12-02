@@ -17,9 +17,9 @@ interface Handlers {
   onResume: ReturnType<typeof vi.fn<() => void>>
   onClear: ReturnType<typeof vi.fn<() => void>>
   onReturnAll: ReturnType<typeof vi.fn<() => void>>
-  onReturnMsg: ReturnType<typeof vi.fn<(uiIndex: number) => void>>
-  onSteerMsg: ReturnType<typeof vi.fn<(uiIndex: number) => void>>
-  onRemoveMsg: ReturnType<typeof vi.fn<(uiIndex: number) => void>>
+  onReturnMsg: ReturnType<typeof vi.fn<(id: string) => void>>
+  onSteerMsg: ReturnType<typeof vi.fn<(id: string) => void>>
+  onRemoveMsg: ReturnType<typeof vi.fn<(id: string) => void>>
 }
 
 function makeHandlers(): Handlers {
@@ -27,16 +27,15 @@ function makeHandlers(): Handlers {
     onResume: vi.fn<() => void>(),
     onClear: vi.fn<() => void>(),
     onReturnAll: vi.fn<() => void>(),
-    onReturnMsg: vi.fn<(uiIndex: number) => void>(),
-    onSteerMsg: vi.fn<(uiIndex: number) => void>(),
-    onRemoveMsg: vi.fn<(uiIndex: number) => void>(),
+    onReturnMsg: vi.fn<(id: string) => void>(),
+    onSteerMsg: vi.fn<(id: string) => void>(),
+    onRemoveMsg: vi.fn<(id: string) => void>(),
   }
 }
 
 interface RenderOptions {
   pending?: QueuedMessage[]
   isStalled?: boolean
-  pendingCount?: number
   canSteer?: boolean
   canResume?: boolean
   locale?: 'en' | 'ru'
@@ -46,11 +45,10 @@ interface RenderOptions {
 async function renderPanel(options: RenderOptions = {}): Promise<HTMLElement> {
   const {
     pending = [
-      { content: 'первая строка\nвторая строка', attachmentCount: 2 },
-      { content: 'второе сообщение', agentRole: 'fixer' },
+      { id: 'm1', content: 'первая строка\nвторая строка', attachmentCount: 2 },
+      { id: 'm2', content: 'второе сообщение', agentRole: 'fixer' },
     ],
     isStalled = false,
-    pendingCount = pending.length,
     canSteer = true,
     canResume = false,
     locale = 'en',
@@ -74,7 +72,6 @@ async function renderPanel(options: RenderOptions = {}): Promise<HTMLElement> {
         <QueuePanel
           pending={pending}
           isStalled={isStalled}
-          pendingCount={pendingCount}
           canSteer={canSteer}
           canResume={canResume}
           onResume={handlers.onResume}
@@ -155,8 +152,31 @@ describe('QueuePanel — строки очереди', () => {
     expect(container.querySelector('[data-testid="queue-status-0"]')!.textContent).toBe('Запускается')
     expect(container.querySelector('[data-testid="queue-status-1"]')!.textContent).toBe('В очереди')
     expect(container.querySelector('[data-testid="queue-status-2"]')).toBeNull()
-    // Действия строки не ломаются статусом.
-    expect(container.querySelector('[data-testid="queue-remove-0"]')).not.toBeNull()
+  })
+
+  /**
+   * Строка «в работе» (`starting`) — уже не очередь: вернуть/удалить/вклинить её
+   * нельзя (сервер ответит `409 MESSAGE_RUNNING`), поэтому действий у неё нет.
+   * В счётчик заголовка такие строки тоже не входят.
+   */
+  it('у строки starting нет действий, и она не входит в счётчик', async () => {
+    const container = await renderPanel({
+      isStalled: true,
+      pending: [
+        { id: 'm1', content: 'запускается', status: 'starting' },
+        { id: 'm2', content: 'ждёт' },
+      ],
+    })
+
+    expect(container.querySelector('[data-testid="queue-status-0"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="queue-steer-0"]')).toBeNull()
+    expect(container.querySelector('[data-testid="queue-return-0"]')).toBeNull()
+    expect(container.querySelector('[data-testid="queue-remove-0"]')).toBeNull()
+    // Вторая строка — обычная: действия на месте.
+    expect(container.querySelector('[data-testid="queue-remove-1"]')).not.toBeNull()
+    // Счётчик — по реально ожидающим строкам (in-flight не считается).
+    expect(container.querySelector('[data-testid="queue-header-count"]')!.textContent)
+      .toBe('Processing stopped: 1 messages')
   })
 })
 
@@ -176,7 +196,11 @@ describe('QueuePanel — действия строки', () => {
     expect(container.querySelector('[data-testid="queue-steer-1"]')).not.toBeNull()
   })
 
-  it('клики вызывают обработчики с индексом строки', async () => {
+  /**
+   * Адресация строки — только серверный `id`: позиция в панели недостоверна
+   * (очередь переставляется DnD, элемент «в работе» может стоять не первым).
+   */
+  it('клики вызывают обработчики с id строки, а не с индексом', async () => {
     const handlers = makeHandlers()
     const container = await renderPanel({ handlers })
     await click(container.querySelector('[data-testid="queue-header-toggle"]'))
@@ -185,9 +209,23 @@ describe('QueuePanel — действия строки', () => {
     await click(container.querySelector('[data-testid="queue-return-1"]'))
     await click(container.querySelector('[data-testid="queue-remove-1"]'))
 
-    expect(handlers.onSteerMsg).toHaveBeenCalledWith(1)
-    expect(handlers.onReturnMsg).toHaveBeenCalledWith(1)
-    expect(handlers.onRemoveMsg).toHaveBeenCalledWith(1)
+    expect(handlers.onSteerMsg).toHaveBeenCalledWith('m2')
+    expect(handlers.onReturnMsg).toHaveBeenCalledWith('m2')
+    expect(handlers.onRemoveMsg).toHaveBeenCalledWith('m2')
+  })
+
+  it('порядок строк не меняет адресацию: id берётся из строки', async () => {
+    const handlers = makeHandlers()
+    // Сервер отдал элементы в другом порядке: первый в панели — `b`.
+    const container = await renderPanel({
+      pending: [{ id: 'b', content: 'второе' }, { id: 'a', content: 'первое' }],
+      handlers,
+    })
+    await click(container.querySelector('[data-testid="queue-header-toggle"]'))
+
+    await click(container.querySelector('[data-testid="queue-remove-0"]'))
+
+    expect(handlers.onRemoveMsg).toHaveBeenCalledWith('b')
   })
 
   it('неподтверждённая строка (`sending`) показывает спиннер и не даёт действий очереди', async () => {
@@ -240,7 +278,7 @@ describe('QueuePanel — заголовок и сворачивание', () => 
 
   it('при остановленной очереди список раскрыт и есть «Продолжить»', async () => {
     const handlers = makeHandlers()
-    const container = await renderPanel({ isStalled: true, pendingCount: 2, handlers })
+    const container = await renderPanel({ isStalled: true, handlers })
 
     expect(container.querySelector('[data-testid="queue-item-0"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="queue-header-count"]')!.textContent)
@@ -265,7 +303,7 @@ describe('QueuePanel — заголовок и сворачивание', () => 
   })
 
   it('пустая очередь вне остановки ничего не рендерит', async () => {
-    const container = await renderPanel({ pending: [], pendingCount: 0 })
+    const container = await renderPanel({ pending: [] })
     expect(container.textContent).toBe('')
   })
 })

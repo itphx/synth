@@ -981,6 +981,29 @@ export function ChatInput({
   }
 
   /**
+   * Лимит вложений проверяется **на отправке**, а не при восстановлении.
+   *
+   * Возврат пачки сообщений из очереди («Вернуть в поле ввода») и «Повторить»
+   * восстанавливают вложения **без потолка** (решение владельца 2026-12-02): при
+   * лимите на черновик часть чипов молча терялась. Поэтому единственная
+   * проверка — здесь: черновик длиннее `attachments.maxFilesPerMessage` не
+   * отправляется, человек видит причину и убирает лишние чипы. Серверная
+   * валидация (`400`) остаётся страховкой.
+   */
+  const overAttachmentLimit = useCallback((): boolean => {
+    const count = useAttachmentsStore.getState().bySession[sessionId]?.length ?? 0
+    const max = useAttachmentsStore.getState().limits.maxFilesPerMessage
+    if (count <= max) return false
+    notifyMessage({
+      text: t('chat.attachments.error.overLimit', { count, max }),
+      type: 'error',
+      category: 'error',
+      sessionId,
+    })
+    return true
+  }, [sessionId, t])
+
+  /**
    * ADR-115: отправка текста (с тегами или без) вместе с вложениями.
    *
    * Вложения уходят только с первой частью: один и тот же `partId` не должен
@@ -992,9 +1015,13 @@ export function ChatInput({
    *
    * `allowOverContext` — отправка поверх переполненного контекста (человек
    * подтвердил её в диалоге): флаг доходит до тела `POST /prompt`.
+   *
+   * Возвращает `false`, если отправка не состоялась (превышен лимит вложений):
+   * вызывающий не должен убирать черновик.
    */
   const sendWithAttachments = useCallback(
-    async (text: string, parts: TagPart[] | null, allowOverContext = false) => {
+    async (text: string, parts: TagPart[] | null, allowOverContext = false): Promise<boolean> => {
+      if (overAttachmentLimit()) return false
       const readyIds = useAttachmentsStore.getState().readyPartIds(sessionId)
       const attachmentIds = readyIds.length > 0 ? readyIds : undefined
       // Поле уходит только при подтверждённой отправке — тело запроса прежнее.
@@ -1005,7 +1032,7 @@ export function ChatInput({
           streamId: attemptIdFor(text),
           ...overContext,
         })
-        return
+        return true
       }
       for (let index = 0; index < parts.length; index += 1) {
         const part = parts[index]!
@@ -1017,8 +1044,9 @@ export function ChatInput({
           { streamId: attemptIdFor(`${index}:${part.text}`), ...overContext },
         )
       }
+      return true
     },
-    [onSend, effectiveMode, sessionId, attemptIdFor],
+    [onSend, effectiveMode, sessionId, attemptIdFor, overAttachmentLimit],
   )
 
   /**
@@ -1306,7 +1334,9 @@ export function ChatInput({
       }
 
       try {
-        await sendWithAttachments(text, parts)
+        const sent = await sendWithAttachments(text, parts)
+        // Отправки не было (превышен лимит вложений) — черновик и текст остаются.
+        if (!sent) return
       } catch (err) {
         // 409 `CONTEXT_WINDOW_EXCEEDED` (окно кончилось между замером и ходом) —
         // тот же диалог вместо «ошибки провайдера»; текст ошибки не показываем.
@@ -1409,7 +1439,9 @@ export function ChatInput({
     busyRef.current = true
     setSending(true)
     try {
-      await sendWithAttachments(pending.text, pending.parts, true)
+      const sent = await sendWithAttachments(pending.text, pending.parts, true)
+      // Лимит вложений: диалог закрыт, сообщение не ушло, черновик цел.
+      if (!sent) return
     } catch (err) {
       // Повторный 409 (контекст всё ещё не влезает) — снова диалог; прочие
       // ошибки показал вызывающий код, черновик не трогаем.
@@ -1459,7 +1491,10 @@ export function ChatInput({
       // (`effectiveMode`; в UI — `queue`, то есть «в очередь»). Вмешательство в
       // ход (`steer`) композер не выставляет — это возможность API.
       try {
-        await sendWithAttachments(text, parts)
+        const sent = await sendWithAttachments(text, parts)
+        // Отправки не было (превышен лимит вложений) — очередь её не получила,
+        // черновик и текст остаются в композере.
+        if (!sent) return
       } catch (err) {
         // 409 переполнения контекста и здесь даёт диалог, а не общий тост.
         if (isContextWindowExceededError(err)) {

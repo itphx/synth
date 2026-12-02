@@ -1073,6 +1073,16 @@ describe('QueueProcessor — «Стоп» сохраняет очередь це
     stopped.requestStop();
     await stopRun;
 
+    // «Стоп» при непустой очереди ставит `status.queueStopped`: автозапуска нет,
+    // продолжает человек. Снимает маркер **явное продолжение** — роут
+    // `POST /queue/:sessionId/resume` (и новый пользовательский ввод) — поэтому
+    // тест делает то же, что делает роут (проверка захвата `claimPending`
+    // отказывает без этого шага: очередь осознанно остановлена).
+    await sessionManager.mutateMeta(session.id, (meta) => {
+      meta.status.queueStopped = undefined;
+      meta.status.queueStoppedAt = undefined;
+    });
+
     // «Возобновление» — новый процессор той же сессии (его поднимает
     // `POST /queue/:sessionId/resume` или новая постановка сообщения).
     const processed: string[] = [];
@@ -2124,5 +2134,97 @@ describe('QueueProcessor — терминальная ошибка: очеред
     const stored = (await sessionManager.getSession(session.id))!;
     expect(stored.status.queueStopped).toBeUndefined();
     expect(events.some((e) => e.type === 'queue.stalled')).toBe(false);
+  });
+});
+
+/**
+ * Атомарный захват сообщения (D2 репорта владельца 2026-12-02).
+ *
+ * Между выбором сообщения (`pendingMessages[0]` в снимке итерации) и записью
+ * маркеров хода был зазор: `POST /queue/:sessionId/return` (или `/clear`) успевал
+ * снять реплику из очереди и из истории, но ход всё равно стартовал —
+ * «призрачный ход». Теперь захват (`claimPending`) проверяет наличие элемента
+ * **под тем же локом порта**, что и запись маркеров: нет элемента — нет хода.
+ */
+describe('QueueProcessor — атомарный захват (claimPending)', () => {
+  let sessionManager: SessionManager;
+  let eventBus: EventBus;
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-qclaim-'));
+    sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+    eventBus = new EventBus();
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('«/return» между выбором сообщения и Phase 1 → ход не стартует', async () => {
+    const session = await sessionManager.createSession({ title: 'claim-return' });
+    const message = makeMessage();
+    await sessionManager.addPendingMessage(session.id, message);
+    const events = collectEvents(eventBus, session.id);
+
+    // `/return` в окне: сообщение снимают из очереди ровно после того, как
+    // процессор его выбрал (первый шаг итерации — `recoverStreamingMessages`).
+    const originalRecover = sessionManager.recoverStreamingMessages.bind(sessionManager);
+    const recover = vi.spyOn(sessionManager, 'recoverStreamingMessages')
+      .mockImplementation(async (sid: string) => {
+        await sessionManager.mutateMeta(sid, (meta) => {
+          meta.pendingMessages = [];
+        });
+        return originalRecover(sid);
+      });
+
+    const processed: string[] = [];
+    const processor = new QueueProcessor(session.id, sessionManager, eventBus, async (_s, m) => {
+      processed.push(m.id);
+      return {};
+    });
+    try {
+      await processor.start();
+    } finally {
+      recover.mockRestore();
+    }
+
+    // Хода нет: провайдер не вызывался, `stream.start` не публиковался,
+    // в историю ничего не материализовалось, маркеров хода нет.
+    expect(processed).toEqual([]);
+    expect(events.some((e) => e.type === 'stream.start')).toBe(false);
+    expect(events.some((e) => e.type === 'message.delivered')).toBe(false);
+    const saved = (await sessionManager.getSession(session.id))!;
+    expect(saved.messages).toHaveLength(0);
+    expect(saved.pendingMessages).toHaveLength(0);
+    expect(saved.currentStream).toBeUndefined();
+    expect(saved.status.blocked).toBeUndefined();
+  });
+
+  it('queueStopped → не захватываем: ход не стартует, очередь сохранена', async () => {
+    const session = await sessionManager.createSession({ title: 'claim-stopped' });
+    const message = makeMessage();
+    await sessionManager.addPendingMessage(session.id, message);
+    // Осознанная остановка (как после «Стопа»/терминальной ошибки): автозапуска
+    // нет, продолжает человек (`POST /queue/:sessionId/resume`).
+    await sessionManager.mutateMeta(session.id, (meta) => {
+      meta.status.queueStopped = true;
+      meta.status.queueStoppedAt = nowISO();
+    });
+    const events = collectEvents(eventBus, session.id);
+
+    const processed: string[] = [];
+    const processor = new QueueProcessor(session.id, sessionManager, eventBus, async (_s, m) => {
+      processed.push(m.id);
+      return {};
+    });
+    await processor.start();
+
+    expect(processed).toEqual([]);
+    expect(events.some((e) => e.type === 'stream.start')).toBe(false);
+    const saved = (await sessionManager.getSession(session.id))!;
+    // Очередь не тронута — сообщение ждёт явного продолжения.
+    expect(saved.pendingMessages.map((m) => m.id)).toEqual([message.id]);
+    expect(saved.currentStream).toBeUndefined();
   });
 });

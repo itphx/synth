@@ -713,6 +713,10 @@ export function mountStandaloneRoutes(
         reason: reason ?? 'message',
         eventBus,
       }),
+      // Журнал `scope:'queue'`: возврат в поле ввода, очистка очереди и перенос
+      // «в разрыв» (инвариант 27 — мутации очереди видны другим клиентам).
+      // Аудита нет — фабрика пропускает запись (graceful skip).
+      ...(securityAudit ? { securityAudit } : {}),
     },
   ));
 

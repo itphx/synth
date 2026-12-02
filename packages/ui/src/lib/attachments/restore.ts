@@ -23,10 +23,15 @@ const MEDIA_PART_TYPES = new Set(['image', 'audio', 'video', 'file'])
  * оригинал.
  *
  * Пустой/отсутствующий список частей — no-op (сообщение без вложений).
+ *
+ * `options.limit` — потолок черновика: `null` — без потолка (возврат пачки
+ * сообщений из очереди и «Повторить»: лимит проверяется на отправке, иначе
+ * часть вложений терялась бы при восстановлении молча).
  */
 export function restoreAttachmentsFromMessage(
   sessionId: string,
   parts: Part[] | null | undefined,
+  options?: { limit?: number | null },
 ): void {
   if (!parts || parts.length === 0) return
   const items: RestorableAttachment[] = []
@@ -46,5 +51,5 @@ export function restoreAttachmentsFromMessage(
         : undefined,
     })
   }
-  if (items.length > 0) useAttachmentsStore.getState().restore(sessionId, items)
+  if (items.length > 0) useAttachmentsStore.getState().restore(sessionId, items, options)
 }

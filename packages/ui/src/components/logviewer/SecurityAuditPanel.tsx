@@ -9,7 +9,7 @@ import { Icon } from '../icon/Icon'
 import { Button } from '../ui/button'
 
 const LIMIT_OPTIONS = [50, 100, 200, 500]
-const SCOPES: SecurityAuditScope[] = ['tools', 'webhooks', 'mcp', 'permission']
+const SCOPES: SecurityAuditScope[] = ['tools', 'webhooks', 'mcp', 'permission', 'queue']
 
 /** Единый стиль select в logviewer (как в AuditLogPanel). */
 const CONTROL_CLASS =
@@ -23,6 +23,10 @@ const ACTION_BADGE: Record<string, string> = {
   // Решение по подтверждению прав (`scope:'permission'`): разрешено/отказано.
   allow: 'bg-status-success/15 text-status-success',
   deny: 'bg-destructive/15 text-destructive',
+  // Мутации очереди сообщений (`scope:'queue'`): возврат/очистка/вмешательство.
+  return: 'bg-status-warning/15 text-status-warning',
+  clear: 'bg-destructive/15 text-destructive',
+  steer: 'bg-status-info/15 text-status-info',
 }
 
 /**
@@ -33,6 +37,10 @@ const ACTION_BADGE: Record<string, string> = {
 const ACTION_LABEL_KEY: Record<string, string> = {
   allow: 'logs.security.action.allow',
   deny: 'logs.security.action.deny',
+  // Мутации очереди сообщений (`scope:'queue'`).
+  return: 'logs.security.action.return',
+  clear: 'logs.security.action.clear',
+  steer: 'logs.security.action.steer',
 }
 
 /**

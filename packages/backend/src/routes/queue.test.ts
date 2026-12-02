@@ -173,16 +173,25 @@ describe('Queue API Routes', () => {
       const res = await app.request(`/api/v2/queue/${session.id}/return`, { method: 'POST' });
       expect(res.status).toBe(200);
       const body = (await res.json()) as QueueReturnBody;
-      expect(body.texts).toEqual(['активное', 'в очереди']);
+      // Изменено (репорт владельца 2026-12-02): «вернуть всё» возвращает только
+      // `queued`. Сообщение в работе (`starting`, его `stream_id` совпадает с
+      // `currentStream`) остаётся в очереди — панель показывает только `queued`,
+      // и возврат in-flight давал человеку в поле ввода реплику, на которую уже
+      // идёт ответ. Прежнее ожидание `['активное', 'в очереди']` фиксировало
+      // именно это ошибочное поведение.
+      expect(body.texts).toEqual(['в очереди']);
 
       const s = await sessionManager.getSession(session.id);
-      expect(s!.pendingMessages).toHaveLength(0);
-      // Активный стрим остаётся в истории, queued — удаляется
+      // In-flight элемент не снят, ждущий — снят.
+      expect(s!.pendingMessages.map((m) => m.id)).toEqual([active.id]);
+      // Активный стрим остаётся в истории, queued — удаляется.
       expect(s!.messages.filter((m) => m.role === MessageRole.USER && m.content === 'активное')).toHaveLength(1);
       expect(s!.messages.filter((m) => m.role === MessageRole.USER && m.content === 'в очереди')).toHaveLength(0);
+      // Маркеры живого хода не тронуты.
+      expect(s!.currentStream?.streamId).toBe(activeStreamId);
     });
 
-    it('при зависшей сессии (currentStream.cancelled=true) возвращает все тексты, удаляет сообщения и разблокирует', async () => {
+    it('зависшая сессия (currentStream.cancelled=true): «вернуть всё» in-flight не трогает, ?id= возвращает и разблокирует', async () => {
       const { app, sessionManager } = createTestApp(tmpDir);
       const session = await sessionManager.createSession({ title: 'Stalled', userId: 'test-user' });
       const msg = makeMessage('зависшее');
@@ -202,10 +211,26 @@ describe('Queue API Routes', () => {
         };
       });
 
-      const res = await app.request(`/api/v2/queue/${session.id}/return`, { method: 'POST' });
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as QueueReturnBody;
-      expect(body.texts).toEqual(['зависшее']);
+      // Изменено (репорт владельца 2026-12-02): «вернуть всё» считает элемент
+      // `starting` (его `stream_id` — `currentStream.streamId`; состояние
+      // отдаёт общий `pendingQueueStatuses`) и его не возвращает. Прежнее
+      // ожидание фиксировало возврат in-flight — ровно дефект D1.
+      const bulk = await app.request(`/api/v2/queue/${session.id}/return`, { method: 'POST' });
+      expect(bulk.status).toBe(200);
+      expect(((await bulk.json()) as QueueReturnBody).texts).toEqual([]);
+      const stuck = await sessionManager.getSession(session.id);
+      expect(stuck!.pendingMessages).toHaveLength(1);
+      expect(stuck!.status.blocked).toBe(session.id);
+      expect(stuck!.currentStream?.cancelled).toBe(true);
+
+      // Адресация по id — рабочая дорога для зависшей сессии: отменённый стрим
+      // не считается живым ходом, поэтому сообщение возвращается, маркеры
+      // снимаются (хода нет), история чистится.
+      const single = await app.request(`/api/v2/queue/${session.id}/return?id=${msg.id}`, {
+        method: 'POST',
+      });
+      expect(single.status).toBe(200);
+      expect(((await single.json()) as QueueReturnBody).texts).toEqual(['зависшее']);
 
       const s = await sessionManager.getSession(session.id);
       expect(s!.pendingMessages).toHaveLength(0);

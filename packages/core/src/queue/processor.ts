@@ -1,4 +1,4 @@
-import type { AuthorityPrincipal, Message, PromptMode, QueueItemState, QueueStatePayload, Session } from '@itphx/synth-shared';
+import type { AuthorityPrincipal, Message, PromptMode, QueueItemState, QueueStatePayload, Session, SessionMeta } from '@itphx/synth-shared';
 import { nowISO, generateStreamId, generateId, MessageRole, MAX_STEER_INJECTIONS_PER_TURN, STEER_METADATA_KEY, STEER_INTERRUPT_METADATA_KEY, STEERING_ERROR_CODES } from '@itphx/synth-shared';
 import type { SessionManager } from '../sessions/manager.js';
 import { t as sm, i18n as i18nMeta } from '../engine/system-messages.js';
@@ -194,6 +194,105 @@ export type ProcessMessageFn = (
   /** Номер попытки (1-based) — для решения о терминальности сбоя (ADR-070 §2.6). */
   attempt?: number,
 ) => Promise<{ error?: string; errorType?: string; canRetry?: boolean; retryAfterMs?: number }>;
+
+/**
+ * Итог атомарного захвата сообщения процессором ({@link claimPending}).
+ *
+ * `claimed: false` — ход **не** начинается: очередь осознанно остановлена
+ * (`queue_stopped`), элемента больше нет в очереди (`not_found`: его вернули в
+ * поле ввода/очистили очередь между выбором и захватом) либо сессии уже нет
+ * (`session_missing`).
+ */
+export type ClaimPendingOutcome =
+  | {
+    claimed: true;
+    /** Состояние очереди после захвата — для `queue.state` (элемент `starting`). */
+    counts: QueueStatePayload;
+    /** Снимок метаданных после мутации (аналитика/оси). */
+    session: SessionMeta;
+  }
+  | { claimed: false; reason: 'queue_stopped' | 'not_found' | 'session_missing' };
+
+/**
+ * **Атомарный** захват сообщения процессором — одна мутация метаданных.
+ *
+ * Зачем отдельная функция (репорт владельца, D2): `_run` читал сессию, брал
+ * `pendingMessages[0]` и только **потом** ставил `blocked`/`currentStream`.
+ * В этот зазор попадал `POST /queue/:sessionId/return` (или `/clear`): он
+ * успевал снять сообщение из очереди и удалить его user-копию из истории, а
+ * ход всё равно стартовал — «призрачный ход» (ответ на реплику, которой в
+ * сессии уже нет). Теперь наличие элемента проверяется **под тем же локом
+ * порта**, что и запись маркеров: одна операция — либо элемент ещё в очереди и
+ * ход захвачен, либо захвата нет и цикл завершается без `stream.start`.
+ *
+ * Сообщение **остаётся** в `pendingMessages` на весь ход (ADR-118 §4: строка
+ * очереди живёт до завершения хода — на этом держатся `pendingCount` и
+ * `pending_messages[].queue_status = 'starting'`); захват — это маркеры хода, а
+ * не снятие из очереди.
+ *
+ * Исключение — восстановленное in-flight сообщение (`metadata.resumed: true`):
+ * recovery снял его из очереди **сам** (ход пережил рестарт), поэтому такой
+ * элемент законно отсутствует в `pendingMessages` и его отсутствие не означает
+ * «вернули в поле ввода».
+ *
+ * Маркеры `blocked`/`blockedAt`/`blockedOwner`/`currentStream` ставятся в той же
+ * мутации, что и проверка; `retry` снимается (первая попытка — сессия «busy», а
+ * не «retry»). `status.queueStopped` — **отказ**: осознанную остановку снимает
+ * только человек (`/queue/:sessionId/resume`) или новый пользовательский ввод.
+ */
+export async function claimPending(
+  sessionManager: SessionManager,
+  sessionId: string,
+  message: Message,
+  /**
+   * Id потока хода, уже вычисленный вызывающим (`message.metadata.stream_id`
+   * либо сгенерированный). Передаётся явно: маркеры `currentStream` и события
+   * хода обязаны говорить об **одном** потоке.
+   */
+  streamId: string,
+): Promise<ClaimPendingOutcome> {
+  type Outcome =
+    | { claimed: false; reason: 'queue_stopped' | 'not_found' }
+    | { claimed: true; counts: QueueStatePayload };
+
+  const result = await sessionManager.mutateMeta<Outcome>(sessionId, (meta) => {
+    // Очередь осознанно остановлена («Стоп»/терминальная ошибка/осиротевшая
+    // очередь — `queue.stalled`) —
+    // автозапуска нет: ход продолжит человек (`POST /queue/:id/resume`).
+    if (meta.status.queueStopped === true) return { claimed: false, reason: 'queue_stopped' };
+
+    // Элемент должен быть ещё в очереди: его мог снять `/return` (вернуть в
+    // поле ввода), `/clear` (очистка) или `/steer` (перенос «в разрыв»).
+    const inQueue = message.id
+      ? meta.pendingMessages.some((m) => m.id === message.id)
+      : false;
+    if (!inQueue && message.metadata?.resumed !== true) {
+      return { claimed: false, reason: 'not_found' };
+    }
+
+    meta.status.blocked = sessionId;
+    meta.status.blockedAt = nowISO();
+    // Владелец маркеров — этот процесс: после рестарта recovery по нему
+    // отличает живой ход от маркера убитого процесса.
+    meta.status.blockedOwner = sessionManager.instanceId;
+    meta.currentStream = {
+      streamId,
+      message: message.content,
+      agentRole: message.agentRole,
+      startedAt: nowISO(),
+      cancelled: false,
+      owner: sessionManager.instanceId,
+    };
+    // Сообщение взято в работу — состояние ретрая (его не было: это первая
+    // попытка) снимается: сессия теперь «busy», а не «retry».
+    meta.retry = undefined;
+    return { claimed: true, counts: queueCounts(meta) };
+  }, { shouldWrite: (outcome) => outcome.claimed });
+
+  if (!result.found) return { claimed: false, reason: 'session_missing' };
+  if (!result.value.claimed) return result.value;
+  return { claimed: true, counts: result.value.counts, session: result.session };
+}
 
 /**
  * QueueProcessor — фоновый обработчик очереди сообщений для одной сессии.
@@ -582,7 +681,8 @@ export class QueueProcessor {
       const isRetry = streamId in this._retryDelays;
 
       if (!isRetry) {
-        // Phase 1 — блокировка и материализация сообщения (первый запуск).
+        // Phase 1 — атомарный захват сообщения (блокировка + маркеры хода) и
+        // материализация в историю (первый запуск).
         const isSystemMessage = message.role === MessageRole.SYSTEM;
         // Дедупликация — по снимку сессии, полученному в начале итерации:
         // если сообщение с тем же `stream_id` уже в истории (resume зависшей
@@ -591,30 +691,26 @@ export class QueueProcessor {
           (m) => m.role === MessageRole.USER && m.metadata?.stream_id === streamId,
         );
 
-        // Маркеры хода — метаданные (история не перезаписывается). Порядок
-        // безопасен при падении между операциями: сообщение ещё лежит в
-        // `pendingMessages`, поэтому recovery его подхватит, а Phase 1 следующего
-        // запуска дедуплицирует материализацию по `stream_id`.
-        const phase = await this.sessionManager.mutateMeta(this.sessionId, (s) => {
-          s.status.blocked = this.sessionId;
-          s.status.blockedAt = nowISO();
-          // Владелец маркеров — этот процесс: после рестарта recovery по нему
-          // отличает живой ход от маркера убитого процесса.
-          s.status.blockedOwner = this.sessionManager.instanceId;
-          s.currentStream = {
-            streamId,
-            message: message.content,
-            agentRole: message.agentRole,
-            startedAt: nowISO(),
-            cancelled: false,
-            owner: this.sessionManager.instanceId,
-          };
-          // Сообщение взято в работу — состояние ретрая (его не было: это первая
-          // попытка) снимается: сессия теперь «busy», а не «retry».
-          s.retry = undefined;
-          return queueCounts(s);
-        });
-        if (!phase.found) break;
+        // Захват — **одна** мутация метаданных (проверка «элемент ещё в очереди»
+        // и запись маркеров под тем же локом порта): между выбором сообщения
+        // выше и записью маркеров был зазор, в который попадал `/return` —
+        // сообщение уходило из очереди и из истории, а ход всё равно стартовал
+        // («призрачный ход», D2).
+        const claim = await claimPending(
+          this.sessionManager, this.sessionId, message, streamId,
+        );
+        if (!claim.claimed) {
+          // Ход НЕ стартует: элемент вернули в поле ввода/очистили очередь
+          // (claimPending не нашёл его в `pendingMessages`), очередь осознанно
+          // остановлена (`queueStopped`) или сессии уже нет. Выходим без
+          // `stream.start` и без материализации в историю; оставшуюся очередь
+          // разберёт финальная проверка цикла.
+          warning(
+            'QUEUE',
+            `захват сообщения ${message.id} не состоялся (${claim.reason}) — ход не стартует (${this.sessionId})`,
+          );
+          break;
+        }
 
         // Материализация в историю — точечная дозапись (`ord` выдаёт порт).
         if (!isSystemMessage && !alreadyInHistory) {
@@ -642,7 +738,7 @@ export class QueueProcessor {
             ...(delivered.turnId ? { turnId: delivered.turnId } : {}),
           });
           // ADR-102: точка персиста пользовательского сообщения (ось `user`).
-          void this.analytics?.recordActivity('messages_user', sessionAxes(phase.session));
+          void this.analytics?.recordActivity('messages_user', sessionAxes(claim.session));
         }
 
         this.eventBus.publish(this.sessionId, 'stream.start', {
@@ -660,7 +756,7 @@ export class QueueProcessor {
         // ADR-118 §4: элемент очереди взят в работу — состояние очереди уходит
         // с новым `starting` (иначе клиент до следующего `queue.state` видел бы
         // элемент как `queued`, хотя ход уже идёт).
-        publishQueueState(this.eventBus, this.sessionId, phase.value);
+        publishQueueState(this.eventBus, this.sessionId, claim.counts);
       } else {
         // Повторная попытка: обновляем startedAt у currentStream (метаданные).
         const retried = await this.sessionManager.mutateMeta(this.sessionId, (s) => {

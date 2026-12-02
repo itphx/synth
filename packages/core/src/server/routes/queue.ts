@@ -4,14 +4,28 @@ import type { createMiddleware } from 'hono/factory';
 import type { SessionManager, QueueProcessorManager, ChatOrchestrator, EventBus } from '../../index.js';
 import {
   generateStreamId,
+  generateId,
+  nowISO,
   MessageRole,
   MAX_STEER_INJECTIONS_PER_TURN,
+  QUEUE_ERROR_CODES,
   STEERING_ERROR_CODES,
   SUBAGENT_INPUT_BLOCKED_CODE,
   isSubagentChildSession,
 } from '@itphx/synth-shared';
-import type { Message, QueueStatePayload, Session } from '@itphx/synth-shared';
+import type {
+  Message,
+  QueueReturnMode,
+  QueueStatePayload,
+  SecurityAuditAction,
+  SecurityAuditEntry,
+  Session,
+} from '@itphx/synth-shared';
+import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
 import { enqueueSteerMessage, publishQueueState, reorderPendingMessages } from '../../queue/processor.js';
+// ADR-118 §4: «сообщение взято в работу» — общее правило с DTO сессии
+// (`pending_messages[].queue_status`) и `queue.state`.
+import { pendingQueueStatuses, queueItemId } from '../../queue/queue-status.js';
 import { serializeEnqueuedMessage } from '../serialize.js';
 import { isRemoteRef, toLocalId, remoteErrorToHttp } from '../../remote/aggregate.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
@@ -33,6 +47,13 @@ export interface QueueRoutesAuth {
 export interface QueueRouteMessages {
   sessionNotFound: (c: Context) => string;
   messageNotFoundIndex: (c: Context) => string;
+  /**
+   * `POST /:sessionId/return?id=` — сообщения с таким id в очереди нет.
+   *
+   * Отдельный текст (а не «по индексу»): в id-режиме индекса в запросе нет, и
+   * прежний текст вводил человека в заблуждение.
+   */
+  messageNotFoundId: (c: Context) => string;
   forbidden: (c: Context) => string;
   /** `POST /:sessionId/steer` — активного хода нет (409 NO_ACTIVE_TURN). */
   noActiveTurn: (c: Context) => string;
@@ -97,6 +118,16 @@ export interface QueueRoutesOptions {
     enabled?: boolean;
     reason?: ActiveRunDetachReason;
   }) => Promise<unknown>;
+  /**
+   * Журнал безопасности (`scope:'queue'`): возврат в поле ввода (`return`),
+   * очистка очереди (`clear`) и перенос «в разрыв» (`steer`).
+   *
+   * Не задан (точки сборки без аудита, lightweight-стенды) — аудит
+   * **пропускается** (graceful skip), мутация и события выполняются как
+   * обычно. Ошибка записи журнала не ломает запрос (best-effort, как в
+   * `projects`/`providers`): мутация уже состоялась.
+   */
+  securityAudit?: SecurityAuditRepository;
 }
 
 const LOCAL_USER_ID = 'local';
@@ -104,6 +135,7 @@ const LOCAL_USER_ID = 'local';
 const DEFAULT_MESSAGES: QueueRouteMessages = {
   sessionNotFound: () => 'Сессия не найдена',
   messageNotFoundIndex: () => 'Сообщение не найдено по индексу',
+  messageNotFoundId: () => 'Сообщение не найдено',
   forbidden: () => 'Доступ к сессии запрещён',
   noActiveTurn: () => 'Активного хода нет — отправьте сообщение обычной очередью',
   messageAlreadyRunning: () => 'Сообщение уже выполняется',
@@ -158,6 +190,46 @@ export function createQueueRoutes(
     localOwnerResolver: opts?.localOwnerResolver,
   });
 
+  /**
+   * Запись в журнал безопасности (`scope:'queue'`, best-effort).
+   *
+   * Скоуп и форма записи — те же, что в `projects`/`providers`:
+   * `SecurityAuditEntry` с `source:'runtime'`. В `after` попадают только id
+   * элементов очереди, режим и счётчики: **текста сообщений и вложений нет**
+   * (журнал — не хранилище пользовательского ввода).
+   *
+   * Аудит не задан (`opts.securityAudit` нет) — тихий пропуск: мутация и
+   * события уже выполнены, отказ журнала не должен ломать ответ (ошибка записи
+   * — предупреждение в лог).
+   */
+  const recordQueueAudit = async (
+    c: Context,
+    action: SecurityAuditAction,
+    after: Record<string, unknown>,
+  ): Promise<void> => {
+    const sink = opts?.securityAudit;
+    if (!sink) return;
+    try {
+      const entry: SecurityAuditEntry = {
+        id: `sa_${generateId()}`,
+        ts: nowISO(),
+        actor: (await resolveUserId(c)) || LOCAL_USER_ID,
+        scope: 'queue',
+        action,
+        source: 'runtime',
+        before: null,
+        after,
+        version: 1,
+      };
+      await sink.append(entry);
+    } catch (err) {
+      warning(
+        'QUEUE',
+        `аудит очереди (${action}) не записан: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
   // Авторизация очереди — инвариант на префиксе `/:sessionId`: guard до маршрутов
   // + `requireAuth` в цепочке. Remote-ref пропускается (ADR-042).
   // ADR-148 этап 2: guard'у нужны только `ownerId`/`userId`/`projectId` — метаданные
@@ -193,8 +265,11 @@ export function createQueueRoutes(
       }
     }
     let counts: QueueStatePayload = { pendingCount: 0, steerCount: 0 };
+    /** Сколько элементов очереди снято (payload `queue.cleared` и аудит). */
+    let clearedCount = 0;
     // Очередь — метаданные: правка атомарная, история не перезаписывается.
     const cleared = await sessionManager.mutateMeta(sessionId, (meta) => {
+      clearedCount = meta.pendingMessages.length;
       meta.pendingMessages = [];
       return { pendingCount: 0, steerCount: meta.steerInbox?.length ?? 0 };
     });
@@ -205,6 +280,11 @@ export function createQueueRoutes(
     queueManager.stop(sessionId);
     // ADR-118 §4: очередь сброшена — состояние очереди (счётчики, без текста).
     publishQueueState(eventBus, sessionId, counts);
+    // Инвариант 27: мутация очереди видна другим клиентам — событие в канал
+    // сессии (счётчики `queue.state` говорят «стало меньше», но не **что**
+    // произошло: очистка и возврат в поле ввода для клиента — разные действия).
+    eventBus.publish(sessionId, 'queue.cleared', { count: clearedCount });
+    await recordQueueAudit(c, 'clear', { sessionId, count: clearedCount });
     return c.json({ cleared: true });
   });
 
@@ -248,7 +328,10 @@ export function createQueueRoutes(
     }
 
     if (targetId !== undefined && !session.pendingMessages.some((m) => m.id === targetId)) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.messageNotFoundIndex(c) } }, 404);
+      // Адресация по `?id=`: сообщения нет — 404 с **отдельным** текстом (в этом
+      // режиме индекса в запросе нет, прежний текст «по индексу» вводил в
+      // заблуждение).
+      return c.json({ error: { code: 'NOT_FOUND', message: messages.messageNotFoundId(c) } }, 404);
     }
     if (targetId === undefined && index !== undefined && !isNaN(index) && !session.pendingMessages[index]) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.messageNotFoundIndex(c) } }, 404);
@@ -259,6 +342,20 @@ export function createQueueRoutes(
     const activeStreamId = session.currentStream && !session.currentStream.cancelled
       ? session.currentStream.streamId
       : undefined;
+
+    // Сообщение взято в работу (`starting`, его `stream_id` совпадает с живым
+    // стримом): его ход уже идёт — вернуть его в поле ввода нельзя, иначе
+    // человек получил бы реплику, на которую уже отвечают (тот же смысл, что у
+    // 409 в `/steer`).
+    if (targetId !== undefined) {
+      const targeted = session.pendingMessages.find((m) => m.id === targetId);
+      if (targeted && activeStreamId && queueItemId(targeted) === activeStreamId) {
+        return c.json(
+          { error: { code: QUEUE_ERROR_CODES.messageRunning, message: messages.messageAlreadyRunning(c) } },
+          409,
+        );
+      }
+    }
 
     let texts: string[] = [];
     /**
@@ -277,36 +374,71 @@ export function createQueueRoutes(
     const removedMessageIds: string[] = [];
     /** ADR-118 §4: счётчики очереди после извлечения сообщений. */
     let counts: QueueStatePayload = { pendingCount: 0, steerCount: 0 };
+    /**
+     * Сколько сообщений реально вернулось в поле ввода.
+     *
+     * `0` — мутации не было: возвращать нечего (всё взято в работу) либо
+     * элемент исчез между чтениями. Такой вызов **ничего не меняет** (ни
+     * `blocked`/`currentStream`/`retry`, ни процессор) и событий не публикует.
+     */
+    let returnedCount = 0;
+    /** id возвращённых элементов очереди — payload `queue.returned`. */
+    let returnedIds: string[] = [];
+    /**
+     * Сообщение стало in-flight между чтением и мутацией (его взял процессор):
+     * снимать его из очереди нельзя — отвечаем тем же 409, что и в предпроверке.
+     */
+    let runningConflict = false;
 
     // Возврат снимает user-копии из истории — это правка **истории**:
     // одна атомарная операция (чтение свежего документа внутри лока порта).
     const returned = await sessionManager.mutateHistory(sessionId, (s) => {
-      let removedStreamIds: string[] = [];
+      // Свежие маркеры: между чтением метаданных и этой мутацией ход мог
+      // начаться — тогда его реплика уже в работе.
+      const liveStreamId = s.currentStream && !s.currentStream.cancelled
+        ? s.currentStream.streamId
+        : undefined;
+      let picked: Message[];
       if (targetId !== undefined) {
         const msg = s.pendingMessages.find((m) => m.id === targetId);
         if (!msg) return;
+        if (liveStreamId && queueItemId(msg) === liveStreamId) {
+          runningConflict = true;
+          return;
+        }
         idRemoved = true;
-        texts = [msg.content];
-        returnedMessages = [msg];
-        const sid = msg.metadata?.stream_id as string | undefined;
-        removedStreamIds = sid ? [sid] : [];
-        s.pendingMessages = s.pendingMessages.filter((m) => m.id !== targetId);
+        picked = [msg];
       } else if (index !== undefined && !isNaN(index)) {
         const msg = s.pendingMessages[index];
         if (!msg) return;
-        texts = [msg.content];
-        returnedMessages = [msg];
-        const sid = msg.metadata?.stream_id as string | undefined;
-        removedStreamIds = sid ? [sid] : [];
-        s.pendingMessages = s.pendingMessages.filter((_, i) => i !== index);
+        picked = [msg];
       } else {
-        texts = s.pendingMessages.map((m) => m.content);
-        returnedMessages = s.pendingMessages.slice();
-        removedStreamIds = s.pendingMessages
-          .map((m) => m.metadata?.stream_id as string | undefined)
-          .filter((id): id is string => !!id);
-        s.pendingMessages = [];
+        // «Вернуть всё» — только ждущие (`queued`). Сообщение, взятое в работу
+        // (`starting`), остаётся в очереди: панель показывает только `queued`, и
+        // возврат in-flight раздваивал бы состояние — человек получал в поле
+        // ввода реплику, на которую уже отвечают (её ход идёт), а история такой
+        // реплики не чистится (активный стрим не трогаем).
+        const statuses = pendingQueueStatuses(s);
+        picked = s.pendingMessages.filter(
+          (m) => (statuses.get(queueItemId(m)) ?? 'queued') === 'queued',
+        );
       }
+      if (picked.length === 0) {
+        // Возвращать нечего — состояние сессии не меняем (запись не выполнится,
+        // см. `shouldWrite` ниже).
+        remainingCount = s.pendingMessages.length;
+        return;
+      }
+
+      const pickedIds = new Set(picked.map((m) => m.id));
+      texts = picked.map((m) => m.content);
+      returnedMessages = picked.slice();
+      returnedIds = picked.map((m) => m.id);
+      returnedCount = picked.length;
+      const removedStreamIds = picked
+        .map((m) => m.metadata?.stream_id as string | undefined)
+        .filter((id): id is string => !!id);
+      s.pendingMessages = s.pendingMessages.filter((m) => !pickedIds.has(m.id));
       remainingCount = s.pendingMessages.length;
 
       // Удаляем возвращённые user-сообщения из истории по stream_id, чтобы при
@@ -317,7 +449,7 @@ export function createQueueRoutes(
           if (m.role !== MessageRole.USER) return true;
           const sid = m.metadata?.stream_id as string | undefined;
           if (!sid) return true;
-          if (sid === activeStreamId) return true;
+          if (sid === liveStreamId) return true;
           if (!removedSet.has(sid)) return true;
           removedMessageIds.push(m.id);
           return false;
@@ -326,7 +458,11 @@ export function createQueueRoutes(
 
       // Разблокируем сессию: снимаем blocked и currentStream (иначе return
       // оставит сессию в «зависшем» состоянии с pending=0, но blocked).
-      if (remainingCount === 0) {
+      //
+      // **Только когда хода нет**: живой стрим (не отменённый) или живой
+      // процессор очереди означают, что работа идёт — «сброс» сессии снял бы
+      // маркеры у чужого хода, и сессия выглядела бы свободной при идущем ответе.
+      if (remainingCount === 0 && !liveStreamId && !queueManager.isRunning(sessionId)) {
         s.status.blocked = undefined;
         s.status.blockedAt = undefined;
         s.status.blockedOwner = undefined;
@@ -338,19 +474,41 @@ export function createQueueRoutes(
         pendingCount: s.pendingMessages.length,
         steerCount: s.steerInbox?.length ?? 0,
       };
+    }, {
+      // Возвращать нечего / элемент исчез — мутация не пишется: безобидный
+      // вызов не должен оживлять сессию в списках и перезаписывать документ.
+      shouldWrite: () => returnedCount > 0,
     });
 
     if (!returned.ok) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
 
+    // Сообщение взял процессор между предпроверкой и мутацией — тот же 409.
+    if (runningConflict) {
+      return c.json(
+        { error: { code: QUEUE_ERROR_CODES.messageRunning, message: messages.messageAlreadyRunning(c) } },
+        409,
+      );
+    }
+
     // Элемент исчез между чтением и записью (параллельный `/return`/`/steer`) —
     // честный 404, а не «успех с пустым texts».
     if (targetId !== undefined && !idRemoved) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.messageNotFoundIndex(c) } }, 404);
+      return c.json({ error: { code: 'NOT_FOUND', message: messages.messageNotFoundId(c) } }, 404);
     }
 
-    if (remainingCount === 0 && !activeStreamId) {
+    // Возвращать нечего (в очереди остались только сообщения в работе, либо
+    // очередь пуста): **ничего не снимаем** и процессор не останавливаем.
+    // Раньше этот случай снимал `blocked`/`currentStream`/`retry` и звал
+    // `queueManager.stop` даже при живом ходе — сессия «сбрасывалась».
+    if (returnedCount === 0) {
+      return c.json({ texts: [], messages: [] });
+    }
+
+    // Остановка процессора — только при пустой очереди **и** отсутствии живого
+    // хода (`activeStreamId` — не отменённый стрим; `isRunning` — цикл процессора).
+    if (remainingCount === 0 && !activeStreamId && !queueManager.isRunning(sessionId)) {
       queueManager.stop(sessionId);
     }
 
@@ -361,6 +519,26 @@ export function createQueueRoutes(
     for (const messageId of removedMessageIds) {
       eventBus.publish(sessionId, 'message.deleted', { message_id: messageId });
     }
+    // Инвариант 27: мутация очереди видна другим клиентам — событие в канал
+    // сессии с **точными** id (счётчики `queue.state` не говорят, что именно
+    // вернулось). Текста в payload нет: он уже ушёл вызывающему в ответе.
+    // Устаревший `?index=` (один элемент) отдаётся режимом `id`: тип `mode` не
+    // расширяем — индекс в запросе остаётся heritage-путём.
+    const mode: QueueReturnMode = targetId === undefined && (index === undefined || isNaN(index))
+      ? 'all'
+      : 'id';
+    eventBus.publish(sessionId, 'queue.returned', {
+      count: returnedCount,
+      ids: returnedIds,
+      mode,
+    });
+    // Журнал (`scope:'queue'`): без текста сообщений и вложений.
+    await recordQueueAudit(c, 'return', {
+      sessionId,
+      mode,
+      ids: returnedIds,
+      count: returnedCount,
+    });
 
     return c.json({
       texts,
@@ -570,6 +748,14 @@ export function createQueueRoutes(
     const updated = await sessionManager.getSessionMeta(sessionId);
     // ADR-118 §4: состояние очереди (счётчики, без текста и автора) уже
     // опубликовано `enqueueSteerMessage` — после атомарного переноса.
+    // Инвариант 27: сама мутация очереди — событие в канал сессии с точным id
+    // (текста нет: снимок уже ушёл адресным `message.enqueued`).
+    eventBus.publish(sessionId, 'queue.steered', { id: message.id });
+    await recordQueueAudit(c, 'steer', {
+      sessionId,
+      id: message.id,
+      mode: targetId !== undefined ? 'id' : 'index',
+    });
     return c.json({ steered: true, pending_count: updated?.pendingMessages.length ?? 0 }, 202);
   });
 

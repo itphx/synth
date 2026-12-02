@@ -51,7 +51,6 @@ async function renderPanel(options: RenderOptions = {}): Promise<HTMLElement> {
         <QueuePanel
           pending={pending}
           isStalled={false}
-          pendingCount={pending.length}
           canSteer={false}
           onResume={() => {}}
           onClear={() => {}}

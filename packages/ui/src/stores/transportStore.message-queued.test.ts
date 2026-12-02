@@ -188,3 +188,80 @@ describe('transportStore: состав панели очереди — по queu
     expect(useChatStore.getState().startingBySession['s1']).toBe('m1')
   })
 })
+
+/**
+ * D7/D8: строка очереди снимается **по id**, а не по позиции.
+ *
+ * Id элемента очереди — `stream_id` сообщения (`metadata.stream_id`); у принятой
+ * реплики id сообщения и `stream_id` — одна и та же строка (ADR-118 §3), поэтому
+ * `stream.start` адресует строку точно. Позиционное снятие (`removeFirstPending`)
+ * удаляло **чужую** реплику: in-flight может отсутствовать в списке (восстановлен
+ * после рестарта) или стоять не первым (перестановка очереди), а стрим
+ * суммаризации к очереди пользователя не относится вовсе.
+ */
+describe('transportStore: stream.start снимает строку очереди по id (D7/D8)', () => {
+  function rows(): Array<string | undefined> {
+    return (useChatStore.getState().pendingBySession['s1'] ?? []).map((row) => row.id)
+  }
+
+  function seed(ids: string[]): void {
+    useChatStore.getState().setPendingMessages('s1', ids.map((id) => ({ id, content: `текст ${id}` })))
+    useChatStore.getState().updateQueueCount('s1', ids.length)
+  }
+
+  it('снимается строка своего stream_id, а не первая в списке', () => {
+    seed(['m1', 'm2'])
+
+    // Порядок взятия в работу не совпадает с порядком в панели (перестановка).
+    dispatch(makeEvent('stream.start', 's1', { stream_id: 'm2' }))
+
+    expect(rows()).toEqual(['m1'])
+    expect(useChatStore.getState().queueBySession['s1']?.pendingCount).toBe(1)
+  })
+
+  it('чужой stream_id (суммаризация) очередь пользователя не трогает', () => {
+    seed(['m1'])
+
+    dispatch(makeEvent('stream.start', 's1', {
+      stream_id: 'summary-1',
+      metadata: { type: 'summary' },
+    }))
+
+    expect(rows()).toEqual(['m1'])
+    expect(useChatStore.getState().queueBySession['s1']?.pendingCount).toBe(1)
+  })
+
+  it('повторный stream.start не снимает вторую строку (счётчик не «уезжает»)', () => {
+    seed(['m1', 'm2'])
+
+    dispatch(makeEvent('stream.start', 's1', { stream_id: 'm1' }))
+    dispatch(makeEvent('stream.start', 's1', { stream_id: 'm1' }))
+
+    expect(rows()).toEqual(['m2'])
+    expect(useChatStore.getState().queueBySession['s1']?.pendingCount).toBe(1)
+  })
+
+  it('снятие последней строки закрывает состояние очереди', () => {
+    seed(['m1'])
+
+    dispatch(makeEvent('stream.start', 's1', { stream_id: 'm1' }))
+
+    expect(useChatStore.getState().pendingBySession['s1']).toBeUndefined()
+    expect(useChatStore.getState().queueBySession['s1']).toBeUndefined()
+  })
+
+  it('начало хода снимает «очередь стоит» (isStalled)', () => {
+    useChatStore.getState().setPendingMessages('s1', [
+      { id: 'm1', content: 'первое' },
+      { id: 'm2', content: 'второе' },
+    ])
+    useChatStore.getState().setQueueStalled('s1', 2)
+
+    dispatch(makeEvent('stream.start', 's1', { stream_id: 'm1' }))
+
+    expect(useChatStore.getState().queueBySession['s1']).toMatchObject({
+      pendingCount: 1,
+      isStalled: false,
+    })
+  })
+})

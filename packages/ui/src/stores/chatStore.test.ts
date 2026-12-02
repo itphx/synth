@@ -767,3 +767,34 @@ describe('chatStore: liveSubagentUsageBySession (ADR-070 §2.6)', () => {
     expect(useChatStore.getState().liveSubagentUsageBySession['parent']).toBeUndefined()
   })
 })
+
+describe('retryInput: возврат из очереди копится, а не перезаписывается', () => {
+  it('appendRetryInput добавляет текст пустой строкой между возвратами', () => {
+    const store = useChatStore.getState()
+    store.appendRetryInput('s1', 'первое сообщение')
+    expect(useChatStore.getState().retryInputBySession['s1']).toBe('первое сообщение')
+
+    // Два возврата подряд (даже до применения эффекта композера) — оба текста
+    // на месте: иначе первый терялся бы при замене одним значением.
+    store.appendRetryInput('s1', 'второе сообщение')
+    expect(useChatStore.getState().retryInputBySession['s1']).toBe(
+      'первое сообщение\n\nвторое сообщение',
+    )
+
+    // Пустой возврат не добавляет лишних переводов строки.
+    store.appendRetryInput('s1', '')
+    expect(useChatStore.getState().retryInputBySession['s1']).toBe(
+      'первое сообщение\n\nвторое сообщение',
+    )
+
+    store.clearRetryInput('s1')
+    expect(useChatStore.getState().retryInputBySession['s1']).toBeUndefined()
+  })
+
+  it('setRetryInput по-прежнему заменяет (путь «Повторить»)', () => {
+    const store = useChatStore.getState()
+    store.setRetryInput('s1', 'старое')
+    store.setRetryInput('s1', 'новое')
+    expect(useChatStore.getState().retryInputBySession['s1']).toBe('новое')
+  })
+})

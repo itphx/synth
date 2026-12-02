@@ -1405,6 +1405,33 @@ function reconcileQueueFromApi(sid: string): Promise<void> {
 }
 
 /**
+ * ADR-118 §4: снять строку очереди **по id** (единственный способ снятия).
+ *
+ * Id элемента очереди — `stream_id` сообщения (`metadata.stream_id`; у принятой
+ * реплики id сообщения и `stream_id` — одна и та же строка, ADR-118 §3), поэтому
+ * событие `stream.start` позволяет адресовать строку точно. Позиционное снятие
+ * (`removeFirstPending`) удаляло чужую реплику: элемент «в работе» может
+ * отсутствовать в списке (восстановлен после рестарта) или стоять не первым
+ * (перестановка очереди, DnD), а стрим суммаризации к очереди пользователя не
+ * относится вовсе.
+ *
+ * Нет такой строки — no-op: `queue.state`, пришедший следом, уточнит счётчики.
+ */
+function dropQueueRowById(sid: string, id: string): void {
+  if (!id) return
+  const chat = useChatStore.getState()
+  const rows = chat.pendingBySession[sid]
+  if (!rows || rows.length === 0) return
+  if (!rows.some((row) => row.id === id)) return
+  chat.removePendingById(sid, id)
+  // Счётчик — по числу оставшихся строк: арифметика «минус один» на пустом
+  // месте даёт «−1 в очереди» при чужом/повторном событии.
+  const remaining = useChatStore.getState().pendingBySession[sid]?.length ?? 0
+  if (remaining === 0) chat.clearQueueState(sid)
+  else if (useChatStore.getState().queueBySession[sid]) chat.updateQueueCount(sid, remaining)
+}
+
+/**
  * ADR-118 §4: снимок сообщения (`message.enqueued` / поле `message` ответа `202`)
  * → запись ленты.
  *
@@ -2806,7 +2833,6 @@ export function createDispatcher(): EventDispatcher {
       setQueueItems,
       patchPartData,
       upsertPendingMessage,
-      removeFirstPending,
       setSubagentRetry,
       setSubagentResuming,
       setFinalStreamError,
@@ -3593,7 +3619,6 @@ export function createDispatcher(): EventDispatcher {
       case 'stream_start':
       case 'stream.start': {
         const agentRole = (payload.agent_role as string) || null
-        const metadata = payload.metadata as Record<string, unknown> | undefined
         const streamId = (payload.stream_id as string) || ''
         // ADR-118 §1: ход начинается; его границы — `turnId`/`streamId`.
         const turnId = (payload.turnId as string) || streamId
@@ -3628,32 +3653,16 @@ export function createDispatcher(): EventDispatcher {
         // Новый стрим — плашка финальной ошибки больше не актуальна
         setFinalStreamError(sid, null)
 
-        const qs = useChatStore.getState().queueBySession[sid]
-        if (qs && qs.pendingCount > 0) {
-          removeFirstPending(sid)
-          if (metadata?.type === 'summary') {
-            // Суммаризация — системное сообщение, счётчик user-сообщений не
-            // декрементируем; только сбрасываем stalled.
-            useChatStore.setState((s) => ({
-              queueBySession: {
-                ...s.queueBySession,
-                [sid]: { ...qs, isStalled: false },
-              },
-            }))
-          } else {
-            const nextCount = qs.pendingCount - 1
-            if (nextCount <= 0) {
-              useChatStore.getState().clearQueueState(sid)
-            } else {
-              useChatStore.setState((s) => ({
-                queueBySession: {
-                  ...s.queueBySession,
-                  [sid]: { ...qs, pendingCount: nextCount, isStalled: false },
-                },
-              }))
-            }
-          }
-        }
+        // ADR-118 §4: строка очереди, взятая в работу, снимается **по id**:
+        // id элемента очереди — `stream_id` сообщения (`metadata.stream_id`,
+        // у принятой реплики совпадает с id сообщения). Позиционное снятие
+        // удаляло чужую строку: in-flight может отсутствовать в очереди
+        // (восстановление после рестарта) или стоять не первым (перестановка),
+        // а стрим суммаризации к очереди пользователя не относится.
+        dropQueueRowById(sid, streamId)
+        // Ход начался — очередь больше не «стоит» (`queue.stalled` снимается
+        // стартом обработки; серверный снимок потом уточнит счётчики).
+        if (useChatStore.getState().queueBySession[sid]) resetQueueStalled(sid)
         break
       }
 

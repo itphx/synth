@@ -1045,7 +1045,9 @@ export function ChatTab({ tab }: ChatTabProps) {
         // ADR-115: вложения возвращаются в композер вместе с текстом (маркеры
         // уже в `content` — повторной вставки не будет). `restore` — до
         // `setRetryInput`, чтобы к моменту появления текста чипы уже были.
-        restoreAttachmentsFromMessage(sessionId, msg.parts)
+        // Потолка у черновика нет (решение владельца 2026-12-02): лимит
+        // проверяется на отправке, иначе часть вложений терялась бы молча.
+        restoreAttachmentsFromMessage(sessionId, msg.parts, { limit: null })
         setRetryInput(sessionId, result.content)
         notify({ text: t('chat.message.retrying'), type: 'info', category: 'message', sessionId })
       } catch {

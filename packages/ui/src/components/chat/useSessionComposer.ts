@@ -19,7 +19,7 @@ import { useChatStore, type MessageData, type QueuedMessage, type QueueState } f
 import { useTransportStore } from '@/stores/transportStore'
 import { synthApi } from '@/lib/api/synthApi'
 import type { TerminalPromptContext } from '@/lib/api/sessions'
-import { isQueueChangedError } from '@/lib/api/queue'
+import { isQueueChangedError, isMessageRunningError, isQueueItemNotFoundError } from '@/lib/api/queue'
 import { isContextWindowExceededError } from '@/lib/api/errors'
 import { stickyNoteErrorKey, useStickyNotesLimits } from '@/lib/api/stickyNotesLimits'
 import { sendBlockedFromError, type SendBlockedState } from './SendBlockedPanel'
@@ -28,6 +28,19 @@ import { splitQueueRows } from '@/lib/queueRows'
 
 /** Стабильная пустая очередь: иначе каждый рендер создаёт новый массив. */
 const EMPTY_PENDING: QueuedMessage[] = []
+
+/**
+ * Текст тоста для отказа действия над очередью.
+ *
+ * Три разных смысла не должны выглядеть одинаково: «сообщение уже выполняется
+ * в текущем ходе» (`409 MESSAGE_RUNNING`), «сообщения больше нет в очереди»
+ * (`404` — устаревшая строка) и прочие отказы (общий текст действия).
+ */
+function queueActionErrorKey(err: unknown, fallback: string): string {
+  if (isMessageRunningError(err)) return 'chat.error.queueMessageRunning'
+  if (isQueueItemNotFoundError(err)) return 'chat.error.queueItemNotFound'
+  return fallback
+}
 
 /**
  * Необязательные параметры отправки — единый объект в конце сигнатуры
@@ -92,12 +105,16 @@ export interface SessionComposerController {
   handleClearQueue: () => Promise<void>
   /** «Вернуть в редактор» — все сообщения очереди. */
   handleReturnQueue: () => Promise<void>
-  /** «Вернуть в редактор» — одно сообщение очереди (по индексу в панели). */
-  handleReturnMsg: (uiIndex: number) => Promise<void>
-  /** «В разрыв» — отправить сообщение очереди в текущий ход. */
-  handleSteerMsg: (uiIndex: number) => Promise<void>
-  /** «Удалить» — снять сообщение очереди (текст выбрасывается). */
-  handleRemoveMsg: (uiIndex: number) => Promise<void>
+  /**
+   * «Вернуть в редактор» — одно сообщение очереди, **по серверному id строки**
+   * (позиция в панели недостоверна: очередь переставляется, элемент «в работе»
+   * может отсутствовать). Пустой id — строка ещё не подтверждена сервером.
+   */
+  handleReturnMsg: (id: string) => Promise<void>
+  /** «В разрыв» — отправить сообщение очереди (по id) в текущий ход. */
+  handleSteerMsg: (id: string) => Promise<void>
+  /** «Удалить» — снять сообщение очереди (по id); текст выбрасывается. */
+  handleRemoveMsg: (id: string) => Promise<void>
   /** DnD-переупорядочивание очереди (серверные id в желаемом порядке). */
   handleReorderQueue: (ids: string[]) => Promise<void>
 }
@@ -298,6 +315,24 @@ export function useSessionComposer(sessionId: string): SessionComposerController
     }
   }, [sessionId, notify, t])
 
+  /**
+   * Локальное снятие строки очереди **по id** (единственный способ).
+   *
+   * Счётчик — по числу оставшихся строк, а не «минус один»: снятие по позиции
+   * удаляло чужую реплику, а арифметика на пустом месте давала «−1 в очереди»
+   * при повторном/чужом событии.
+   */
+  const dropPendingById = useCallback((id: string) => {
+    const store = useChatStore.getState()
+    const rows = store.pendingBySession[sessionId] ?? []
+    if (!rows.some((row) => row.id === id)) return
+    store.removePendingById(sessionId, id)
+    const remaining = useChatStore.getState().pendingBySession[sessionId]?.length ?? 0
+    if (!useChatStore.getState().queueBySession[sessionId]) return
+    if (remaining === 0) store.clearQueueState(sessionId)
+    else store.updateQueueCount(sessionId, remaining)
+  }, [sessionId])
+
   const handleReturnQueue = useCallback(async () => {
     try {
       const resp = await synthApi.returnQueue(sessionId)
@@ -305,94 +340,95 @@ export function useSessionComposer(sessionId: string): SessionComposerController
       if (data?.texts && data.texts.length > 0) {
         // ADR-115: вложения возвращаются в композер вместе с текстом — снимки
         // возвращённых сообщений несут `parts` (без них терялись картинки/файлы).
+        // Потолка при восстановлении нет (решение владельца 2026-12-02): лимит
+        // проверяется на отправке, иначе при возврате пачки сообщений часть
+        // вложений молча выпадала.
         for (const message of data.messages ?? []) {
-          restoreAttachmentsFromMessage(sessionId, message.parts)
+          restoreAttachmentsFromMessage(sessionId, message.parts, { limit: null })
         }
-        useChatStore.getState().setRetryInput(sessionId, data.texts.join('\n\n'))
+        // Серия возвратов копится в сторе: два быстрых возврата не должны
+        // перезаписать друг друга (эффект композера применяет текст целиком).
+        useChatStore.getState().appendRetryInput(sessionId, data.texts.join('\n\n'))
         useChatStore.getState().setPendingMessages(sessionId, [])
         useChatStore.getState().clearQueueState(sessionId)
         notify({ text: t('chat.queue.returned'), type: 'success', category: 'queue', sessionId })
       } else {
+        // Сервер ничего не вернул — локальную очередь **не трогаем**: она
+        // достоверна, а «успех» с очисткой оставил бы человека без сообщений
+        // (ни в очереди, ни в поле ввода).
         notify({ text: t('chat.queue.empty'), type: 'info', category: 'queue', sessionId })
       }
-    } catch {
-      notify({ text: t('chat.error.returnQueue'), type: 'error', category: 'queue', sessionId })
+    } catch (err) {
+      notify({
+        text: t(queueActionErrorKey(err, 'chat.error.returnQueue')),
+        type: 'error',
+        category: 'queue',
+        sessionId,
+      })
     }
   }, [sessionId, notify, t])
 
-  const handleReturnMsg = useCallback(async (uiIndex: number) => {
-    const queued = pending[uiIndex]
-    // Адресация — только по серверному id: индекс мог сдвинуться (стрим/очередь).
-    if (!queued?.id) {
+  const handleReturnMsg = useCallback(async (id: string) => {
+    // Адресация — только по серверному id: индекс мог сдвинуться (стрим/очередь,
+    // перестановка DnD), поэтому позиция не годится.
+    if (!id) {
       notify({ text: t('chat.error.returnQueue'), type: 'error', category: 'queue', sessionId })
       void refreshQueueFromApi()
       return
     }
     try {
-      const resp = await synthApi.returnQueue(sessionId, { id: queued.id })
+      const resp = await synthApi.returnQueue(sessionId, { id })
       const data = resp as { texts?: string[]; messages?: Array<{ parts?: Part[] }> }
       if (data?.texts && data.texts.length > 0) {
-        // ADR-115: вложения возвращаются в композер вместе с текстом.
+        // ADR-115: вложения возвращаются в композер вместе с текстом — без
+        // потолка черновика (лимит проверяется на отправке).
         for (const message of data.messages ?? []) {
-          restoreAttachmentsFromMessage(sessionId, message.parts)
+          restoreAttachmentsFromMessage(sessionId, message.parts, { limit: null })
         }
-        useChatStore.getState().setRetryInput(sessionId, data.texts[0])
-        const cur = useChatStore.getState().pendingBySession[sessionId] || []
-        useChatStore.getState().setPendingMessages(sessionId, cur.filter((_, i) => i !== uiIndex))
-        const qs = useChatStore.getState().queueBySession[sessionId]
-        if (qs && qs.pendingCount > 0) {
-          if (qs.pendingCount <= 1) {
-            useChatStore.getState().clearQueueState(sessionId)
-          } else {
-            useChatStore.getState().updateQueueCount(sessionId, qs.pendingCount - 1)
-          }
-        }
+        useChatStore.getState().appendRetryInput(sessionId, data.texts[0] ?? '')
+        dropPendingById(id)
         notify({ text: t('chat.queue.returned'), type: 'success', category: 'queue', sessionId })
       } else {
+        // Ничего не вернулось — строку не снимаем и очередь не чистим.
         notify({ text: t('chat.queue.empty'), type: 'info', category: 'queue', sessionId })
       }
-    } catch {
-      notify({ text: t('chat.error.returnQueue'), type: 'error', category: 'queue', sessionId })
+    } catch (err) {
+      notify({
+        text: t(queueActionErrorKey(err, 'chat.error.returnQueue')),
+        type: 'error',
+        category: 'queue',
+        sessionId,
+      })
+      // Строки на сервере уже нет / она в работе — локальный список разошёлся
+      // с сервером: перечитываем состав очереди.
+      if (isQueueItemNotFoundError(err) || isMessageRunningError(err)) void refreshQueueFromApi()
     }
-  }, [sessionId, notify, t, pending, refreshQueueFromApi])
-
-  /**
-   * Локальное снятие элемента очереди после успешного действия (steer/удаление):
-   * та же арифметика, что у возврата в редактор (`handleReturnMsg`).
-   */
-  const dropPendingAt = useCallback((uiIndex: number) => {
-    const store = useChatStore.getState()
-    const cur = store.pendingBySession[sessionId] || []
-    store.setPendingMessages(sessionId, cur.filter((_, i) => i !== uiIndex))
-    const qs = store.queueBySession[sessionId]
-    if (qs && qs.pendingCount > 0) {
-      if (qs.pendingCount <= 1) {
-        store.clearQueueState(sessionId)
-      } else {
-        store.updateQueueCount(sessionId, qs.pendingCount - 1)
-      }
-    }
-  }, [sessionId])
+  }, [sessionId, notify, t, dropPendingById, refreshQueueFromApi])
 
   /** «В разрыв»: принудительный steer сообщения из очереди в текущий ход (ADR-104). */
-  const handleSteerMsg = useCallback(async (uiIndex: number) => {
-    const queued = pending[uiIndex]
-    if (!queued?.id) {
+  const handleSteerMsg = useCallback(async (id: string) => {
+    if (!id) {
       notify({ text: t('chat.error.steerQueue'), type: 'error', category: 'queue', sessionId })
       void refreshQueueFromApi()
       return
     }
     try {
-      await synthApi.steerQueue(sessionId, { id: queued.id })
-      dropPendingAt(uiIndex)
+      await synthApi.steerQueue(sessionId, { id })
+      dropPendingById(id)
       notify({ text: t('chat.queue.steered'), type: 'success', category: 'queue', sessionId })
-    } catch {
-      // 409 `NO_ACTIVE_TURN`/`CONFLICT` / 429 лимит инъекций / 404: локально
-      // ничего не меняем и перечитываем очередь целиком — иначе UI разойдётся.
-      notify({ text: t('chat.error.steerQueue'), type: 'error', category: 'queue', sessionId })
+    } catch (err) {
+      // 409 `NO_ACTIVE_TURN`/`MESSAGE_RUNNING`/`CONFLICT` / 429 лимит инъекций /
+      // 404: локально ничего не меняем и перечитываем очередь целиком — иначе
+      // UI разойдётся с сервером.
+      notify({
+        text: t(queueActionErrorKey(err, 'chat.error.steerQueue')),
+        type: 'error',
+        category: 'queue',
+        sessionId,
+      })
       void refreshQueueFromApi()
     }
-  }, [sessionId, dropPendingAt, refreshQueueFromApi, notify, t, pending])
+  }, [sessionId, dropPendingById, refreshQueueFromApi, notify, t])
 
   /**
    * DnD-переупорядочивание очереди: локально применяем порядок сразу
@@ -424,25 +460,30 @@ export function useSessionComposer(sessionId: string): SessionComposerController
   }, [sessionId, refreshQueueFromApi, notify, t])
 
   /** «Удалить»: сообщение снимается с сервера, возвращённый текст выбрасывается. */
-  const handleRemoveMsg = useCallback(async (uiIndex: number) => {
-    const queued = pending[uiIndex]
-    if (!queued?.id) {
+  const handleRemoveMsg = useCallback(async (id: string) => {
+    if (!id) {
       notify({ text: t('chat.error.returnQueue'), type: 'error', category: 'queue', sessionId })
       void refreshQueueFromApi()
       return
     }
     try {
-      const resp = await synthApi.returnQueue(sessionId, { id: queued.id })
+      const resp = await synthApi.returnQueue(sessionId, { id })
       const data = resp as { texts?: string[] }
       if (data?.texts && data.texts.length > 0) {
-        dropPendingAt(uiIndex)
+        dropPendingById(id)
       } else {
         notify({ text: t('chat.queue.empty'), type: 'info', category: 'queue', sessionId })
       }
-    } catch {
-      notify({ text: t('chat.error.returnQueue'), type: 'error', category: 'queue', sessionId })
+    } catch (err) {
+      notify({
+        text: t(queueActionErrorKey(err, 'chat.error.returnQueue')),
+        type: 'error',
+        category: 'queue',
+        sessionId,
+      })
+      if (isQueueItemNotFoundError(err) || isMessageRunningError(err)) void refreshQueueFromApi()
     }
-  }, [sessionId, dropPendingAt, refreshQueueFromApi, notify, t, pending])
+  }, [sessionId, dropPendingById, refreshQueueFromApi, notify, t])
 
   return {
     sessionId,

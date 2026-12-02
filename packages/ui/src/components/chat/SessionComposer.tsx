@@ -119,7 +119,6 @@ export function SessionComposer({
         <QueuePanel
           pending={pending}
           isStalled={queue?.isStalled ?? false}
-          pendingCount={queue?.pendingCount ?? 0}
           canSteer={isStreaming}
           // «Стоп» оставляет очередь в покое (автозапуска нет) — продолжить
           // обработку можно кнопкой в панели очереди.

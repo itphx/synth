@@ -8,7 +8,6 @@ import { cn } from '@/lib/utils'
 interface QueuePanelProps {
   pending: QueuedMessage[]
   isStalled: boolean
-  pendingCount: number
   /** Ход активен — можно отправить сообщение из очереди в разрыв (steer). */
   canSteer: boolean
   /**
@@ -19,9 +18,10 @@ interface QueuePanelProps {
   onResume: () => void
   onClear: () => void
   onReturnAll: () => void
-  onReturnMsg: (uiIndex: number) => void
-  onSteerMsg: (uiIndex: number) => void
-  onRemoveMsg: (uiIndex: number) => void
+  /** Действие строки адресуется **серверным id**, а не позицией в панели. */
+  onReturnMsg: (id: string) => void
+  onSteerMsg: (id: string) => void
+  onRemoveMsg: (id: string) => void
   /**
    * Новый порядок очереди (DnD): список серверных `id` в желаемом порядке.
    * Не задан — перетаскивание выключено.
@@ -43,7 +43,6 @@ function firstLineOf(content: string): string {
 export function QueuePanel({
   pending,
   isStalled,
-  pendingCount,
   canSteer,
   canResume = false,
   onResume,
@@ -63,6 +62,15 @@ export function QueuePanel({
   const [overIndex, setOverIndex] = useState<number | null>(null)
 
   if (pending.length === 0 && !isStalled) return null
+
+  /**
+   * «Ждут обработки»: строки `starting` (взятые в работу текущим ходом) в
+   * счётчик **не входят** — они уже обрабатываются, а не стоят в очереди.
+   * Счётчик берётся по фактическим строкам, а не по серверному `pendingCount`:
+   * тот может включать in-flight элемент, и баннер «Обработка остановлена: N»
+   * завышал число.
+   */
+  const waitingCount = pending.filter((msg) => msg.status !== 'starting').length
 
   /**
    * Перетаскивание доступно только на точном указателе (на тач — как в
@@ -144,8 +152,8 @@ export function QueuePanel({
             data-testid="queue-header-count"
           >
             {isStalled
-              ? t('chat.queue.stalled', { count: String(pendingCount) })
-              : t('chat.queue.pending', { count: String(pending.length) })}
+              ? t('chat.queue.stalled', { count: String(waitingCount) })
+              : t('chat.queue.pending', { count: String(waitingCount) })}
           </span>
         </button>
         <div className="flex shrink-0 items-center gap-1">
@@ -187,6 +195,12 @@ export function QueuePanel({
           {pending.map((msg, i) => {
             const attachmentCount = msg.attachmentCount ?? 0
             const preview = firstLineOf(msg.content)
+            // Строка «в работе» (`starting`) — не действующая: вернуть, удалить
+            // или вклинить её нельзя (сервер ответит 409), поэтому действий у
+            // неё нет. То же правило — у неподтверждённой строки: нужен
+            // серверный id.
+            const rowActions = !msg.sending && msg.status !== 'starting'
+            const rowId = msg.id ?? ''
             return (
               <div
                 key={msg.id ?? `q-${i}`}
@@ -253,11 +267,11 @@ export function QueuePanel({
                     >
                       <Icon name="loader-2" className="size-3.5 animate-spin" />
                     </span>
-                  ) : (
+                  ) : rowActions ? (
                     <>
                   {canSteer && (
                     <button
-                      onClick={() => onSteerMsg(i)}
+                      onClick={() => onSteerMsg(rowId)}
                       data-testid={`queue-steer-${i}`}
                       title={t('chat.queue.steer')}
                       aria-label={t('chat.queue.steer')}
@@ -267,7 +281,7 @@ export function QueuePanel({
                     </button>
                   )}
                   <button
-                    onClick={() => onReturnMsg(i)}
+                    onClick={() => onReturnMsg(rowId)}
                     data-testid={`queue-return-${i}`}
                     title={t('chat.queue.return')}
                     aria-label={t('chat.queue.return')}
@@ -276,7 +290,7 @@ export function QueuePanel({
                     <Icon name="edit-2" className="size-3.5" />
                   </button>
                   <button
-                    onClick={() => onRemoveMsg(i)}
+                    onClick={() => onRemoveMsg(rowId)}
                     data-testid={`queue-remove-${i}`}
                     title={t('chat.queue.remove')}
                     aria-label={t('chat.queue.remove')}
@@ -285,7 +299,7 @@ export function QueuePanel({
                     <Icon name="close" className="size-4" />
                   </button>
                     </>
-                  )}
+                  ) : null}
                 </div>
               </div>
             )

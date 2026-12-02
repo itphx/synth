@@ -509,3 +509,88 @@ describe('ChatInput — вложения (ADR-115)', () => {
     expect(modelModalityWarnings()).toEqual([])
   })
 })
+
+/**
+ * Решение владельца 2026-12-02: при возврате пачки сообщений из очереди все
+ * вложения попадают в черновик **без потолка**, поэтому единственная проверка
+ * числа файлов — на отправке. Иначе сервер отвечал бы `400`, а человек не
+ * понимал бы, что чипы надо убрать.
+ */
+describe('ChatInput — лимит вложений проверяется на отправке', () => {
+  /** Готовые вложения в черновике (как после «Вернуть в поле ввода»). */
+  function seedReadyAttachments(count: number): void {
+    const items = Array.from({ length: count }, (_, i) => ({
+      blobPath: `attachments/ab/${i}`,
+      mimeType: 'text/plain',
+      size: 5,
+      name: `file-${i}.txt`,
+      partId: `attachments/ab/${i}`,
+    }))
+    act(() => {
+      useAttachmentsStore.getState().restore(SESSION, items, { limit: null })
+    })
+  }
+
+  /** Лимит ставим после монтирования: композер при старте тянет серверные лимиты. */
+  function setMessageLimit(maxFilesPerMessage: number): void {
+    act(() => {
+      useAttachmentsStore.setState({
+        limits: { ...useAttachmentsStore.getState().limits, maxFilesPerMessage },
+      })
+    })
+  }
+
+  it('превышение лимита блокирует отправку и объясняет причину', async () => {
+    const container = await renderInput()
+    setMessageLimit(2)
+    seedReadyAttachments(3)
+    await flush()
+
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement
+    setTextareaValue(textarea, 'привет')
+    await pressEnter(textarea)
+
+    expect(mocks.onSend).not.toHaveBeenCalled()
+    expect(mocks.notifyMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: enDict['chat.attachments.error.overLimit']
+          .replace('{count}', '3')
+          .replace('{max}', '2'),
+        type: 'error',
+      }),
+    )
+    // Черновик не потерян: текст и чипы остаются.
+    expect(useAttachmentsStore.getState().bySession[SESSION]).toHaveLength(3)
+    expect(textarea.value).toBe('привет')
+  })
+
+  it('удаление чипа до лимита разблокирует отправку', async () => {
+    const container = await renderInput()
+    setMessageLimit(2)
+    seedReadyAttachments(3)
+    await flush()
+
+    // Убираем один чип (кнопка удаления в списке вложений).
+    const removeButton = container.querySelector(
+      '[aria-label="Remove “file-0.txt”"]',
+    ) as HTMLElement | null
+    expect(removeButton).toBeTruthy()
+    await act(async () => {
+      removeButton!.click()
+    })
+    await flush()
+
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement
+    setTextareaValue(textarea, 'привет')
+    await pressEnter(textarea)
+
+    expect(mocks.onSend).toHaveBeenCalledTimes(1)
+    expect(mocks.onSend).toHaveBeenCalledWith(
+      'привет',
+      undefined,
+      undefined,
+      ['attachments/ab/1', 'attachments/ab/2'],
+      expect.objectContaining({ streamId: expect.any(String) }),
+    )
+  })
+})

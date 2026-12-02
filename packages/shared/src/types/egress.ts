@@ -151,8 +151,13 @@ export interface EgressRequestLogEntry {
  * `auth` — runtime-секция `auth` (время жизни cookie-сессии
  * `auth.sessionMaxAgeMinutes`): правка и сброс через `/api/v2/settings/auth`.
  * Запись содержит только минуты TTL (не секрет), без токенов и ключей.
+ * `queue` — мутации очереди сообщений сессии из HTTP-контура
+ * (`POST /api/v2/queue/:sessionId/{return,clear,steer}`): возврат в поле ввода,
+ * очистка очереди и перенос сообщения «в разрыв» (ADR-104). В записи — только
+ * id элементов, режим и счётчики: **текста сообщений и вложений нет**
+ * (очередь — пользовательский ввод, а не политика).
  */
-export const SECURITY_AUDIT_SCOPES = ['tools', 'webhooks', 'mcp', 'proxy', 'tls', 'attachments', 'context-window', 'context-defaults', 'sticky-notes', 'agents', 'projects', 'limits', 'permission', 'ssh', 'timer', 'session', 'background', 'vault', 'models', 'recovery', 'auth'] as const;
+export const SECURITY_AUDIT_SCOPES = ['tools', 'webhooks', 'mcp', 'proxy', 'tls', 'attachments', 'context-window', 'context-defaults', 'sticky-notes', 'agents', 'projects', 'limits', 'permission', 'ssh', 'timer', 'session', 'background', 'vault', 'models', 'recovery', 'auth', 'queue'] as const;
 export type SecurityAuditScope = (typeof SECURITY_AUDIT_SCOPES)[number];
 
 /**
@@ -175,8 +180,18 @@ export type SecurityAuditScope = (typeof SECURITY_AUDIT_SCOPES)[number];
  *   новое значение (`POST /secrets/:id/rotate`) либо перешифровка всех записей
  *   новым мастер-ключом (`POST /secrets/rotate-master-key`). В записи — только
  *   имя/вид/скоуп (для мастер-ключа — счётчики `rotated`/`skipped`).
+ * - `return` — **возврат сообщения(й) из очереди в поле ввода**
+ *   (`scope:'queue'`, `POST /queue/:sessionId/return`): сообщение снимается из
+ *   `pendingMessages`, его user-копия — из истории, клиенты получают
+ *   `queuereturned`. В записи — `sessionId`, `mode` (`all`|`id`), `ids`,
+ *   `count`; текста нет;
+ * - `clear` — **очистка очереди** (`scope:'queue'`, `POST /queue/:sessionId/clear`):
+ *   `after: { sessionId, count }`;
+ * - `steer` — **перенос сообщения «в разрыв» хода** (`scope:'queue'`,
+ *   `POST /queue/:sessionId/steer`, ADR-104): сообщение уходит из обычной
+ *   очереди в `steerInbox`; `after: { sessionId, id, mode }`.
  */
-export const SECURITY_AUDIT_ACTIONS = ['update', 'reset', 'grant', 'revoke', 'create', 'remove', 'fire', 'move', 'allow', 'deny', 'use', 'rotate'] as const;
+export const SECURITY_AUDIT_ACTIONS = ['update', 'reset', 'grant', 'revoke', 'create', 'remove', 'fire', 'move', 'allow', 'deny', 'use', 'rotate', 'return', 'clear', 'steer'] as const;
 export type SecurityAuditAction = (typeof SECURITY_AUDIT_ACTIONS)[number];
 
 /**
