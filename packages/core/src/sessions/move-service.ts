@@ -28,11 +28,13 @@
 import type { Message, Schedule, Session, Timer } from '@itphx/synth-shared';
 import { generateId, makeTextPart, MessageRole, nowISO } from '@itphx/synth-shared';
 import type { SessionManager } from './manager.js';
+import { publishSessionSummary } from './session-events.js';
+import { serializeMessage } from '../server/serialize.js';
 import type { EventBus } from '../events/bus.js';
 import type { SecretTransferService } from './secret-transfer.js';
 import { SecretTransferError } from './secret-transfer.js';
 import type { SecretTransferPermissions } from './secret-transfer.js';
-import { serializeMessage, serializeSession, SUMMARY_SERIALIZE_OPTS } from '../server/serialize.js';
+import { warning as logWarning } from '../logger.js';
 import type { BackgroundRunRepository } from '../storage/ports/background-run-repository.js';
 import type { TimerRepository } from '../storage/ports/timer-repository.js';
 import type { SecurityAuditRepository } from '../storage/ports/security-audit-repository.js';
@@ -40,6 +42,9 @@ import type { BackgroundRunService } from '../engine/background/service.js';
 import type { ProcessService } from '../engine/processes/service.js';
 import type { TerminalService } from '../engine/terminal/service.js';
 import type { TimerService } from '../engine/timers/service.js';
+
+/** Лог-группа переноса (доставка служебной записи, ADR-155 п. 2). */
+const LOG_GROUP = 'SESSION_MOVE';
 
 /**
  * Согласие человека на последствия переноса. Флаги явные: «согласиться на
@@ -206,7 +211,14 @@ export interface SessionMoveServiceDeps {
   scheduleStore?: SessionMoveScheduleStore;
   /** Идёт ли ход в сессии (блокер, который согласие не снимает). */
   isTurnActive?: (sessionId: string) => Promise<boolean>;
-  /** Шина событий: публикация `session.moved` с `effects[]`. */
+  /**
+   * Шина событий: `session.moved` (с `effects[]`), `message.added` служебной
+   * записи о переносе и сводка `session.updated` (инвариант 27).
+   *
+   * Запись о переносе — осознанное исключение ADR-155: пишется напрямую
+   * (ход гарантированно завершён — `isTurnActive` → 409), поэтому очередь +
+   * автостарт не нужны и вредны (фантомный ход на «сессия перенесена»).
+   */
   eventBus?: EventBus;
   /** Аудит (best-effort): `scope:'session'`, `action:'move'`. */
   audit?: SecurityAuditRepository;
@@ -278,6 +290,51 @@ export function buildSessionMovedEnvelope(
     ...lines,
     '</session_moved>',
   ].join('\n');
+}
+
+/**
+ * Сообщение-уведомление о переносе (PROP-141, Часть D) — вход канала доставки.
+ *
+ * Конверт — {@link buildSessionMovedEnvelope}; `metadata.type === 'session_moved'`
+ * помечает запись служебной (`sessions/user-messages.ts`), поэтому авто-тайтл,
+ * статистика автора и границы хода её не считают репликой человека.
+ */
+function buildSessionMovedMessage(
+  prevProjectId: string | undefined,
+  targetProjectId: string | undefined,
+  moved: string[],
+  effects: SessionMoveEffect[],
+): Message {
+  const content = buildSessionMovedEnvelope(prevProjectId, targetProjectId, effects);
+  return {
+    id: generateId(),
+    // ADR-155: служебная запись о переносе — **user** (модель должна видеть, что
+    // сессия сменила проект), но пишется **напрямую** — осознанное исключение:
+    //
+    //  • перенос требует завершённого хода (`isTurnActive` → 409), то есть в момент
+    //    записи открытого батча быть не должно; если он остался от упавшего хода,
+    //    пару закроет `turn-repair`/`repairToolPairing` (ADR-155 п. 3, 8);
+    //  • канал доставки тут вреден: сессия простаивает → очередь + автостарт дали бы
+    //    фантомный ход на «сессия перенесена» (лишний расход и шум), а `role: INFO`
+    //    решил бы это ценой потери контекста у модели.
+    role: MessageRole.USER,
+    seq: 0,
+    origin: 'local',
+    parts: [makeTextPart(content)],
+    content,
+    author: 'Session',
+    createdAt: nowISO(),
+    disabled: false,
+    pinned: false,
+    hidden: false,
+    metadata: {
+      type: 'session_moved',
+      from_project_id: prevProjectId ?? null,
+      to_project_id: targetProjectId ?? null,
+      effects: effects.map((effect) => ({ ...effect })),
+      moved_sessions: [...moved],
+    },
+  };
 }
 
 /**
@@ -356,8 +413,8 @@ export class SessionMoveService {
     // 6. Переатрибуция завершённых записей (фоновые прогоны).
     await this._reattributeRuns(moved, prevProjectId, targetProjectId, effects);
 
-    // 7. Служебное уведомление о переносе — в корневой сессии (ход не
-    // запускается: сообщение пишется прямо в историю).
+    // 7. Служебное уведомление о переносе — в корневой сессии (канал доставки:
+    //    очередь/steer, ADR-155 п. 2).
     await this._notifySessionMoved(session.id, prevProjectId, targetProjectId, moved, effects);
 
     // 8. Событие (по одному на перенесённую сессию) + аудит.
@@ -832,10 +889,17 @@ export class SessionMoveService {
   /**
    * Служебное сообщение о переносе — в **корневой** сессии (PROP-141, Часть D).
    *
-   * Ход **не запускается**: сообщение пишется прямо в историю (тем же
-   * путём, что фоллбек нотификатора фоновых прогонов) и публикуется
-   * `message.added`/`session.updated`. В дочерние сессии поддерева сообщение
-   * не пишется — уведомление одно, в корне.
+   * Доставка — только каналом (ADR-155 п. 2): тот же `notify`, что у
+   * уведомления фонового прогона (очередь/steer + автоход). Перенос требует
+   * завершённого хода (`isTurnActive` — блокер 409), поэтому фактически это
+   * обычное сообщение очереди; историю пишет процессор, `message.added`
+   * публикует он же — двойной копии нет.
+   *
+   * Канал не подключён — `warning` в лог и **никакой** записи в историю:
+   * прямая дозапись в обход канала запрещена (`mx5wxqhp`: такая запись встаёт
+   * в открытый батч `assistant(tool_calls)` и ломает протокол).
+   *
+   * В дочерние сессии поддерева сообщение не пишется — уведомление одно, в корне.
    *
    * Автор — системный `Session`; `metadata.type === 'session_moved'` — общий
    * признак служебности (`sessions/user-messages.ts`), поэтому сообщение не
@@ -848,39 +912,28 @@ export class SessionMoveService {
     moved: string[],
     effects: SessionMoveEffect[],
   ): Promise<void> {
-    const content = buildSessionMovedEnvelope(prevProjectId, targetProjectId, effects);
-    const message: Message = {
-      id: generateId(),
-      role: MessageRole.USER,
-      seq: 0,
-      origin: 'local',
-      parts: [makeTextPart(content)],
-      content,
-      author: 'Session',
-      createdAt: nowISO(),
-      disabled: false,
-      pinned: false,
-      hidden: false,
-      metadata: {
-        type: 'session_moved',
-        from_project_id: prevProjectId ?? null,
-        to_project_id: targetProjectId ?? null,
-        effects: effects.map((effect) => ({ ...effect })),
-        moved_sessions: [...moved],
-      },
-    };
+    const message = buildSessionMovedMessage(prevProjectId, targetProjectId, moved, effects);
+    let saved: Message;
     try {
-      const updated = await this._deps.sessionManager.addMessage(rootSessionId, message);
-      if (!updated) return;
-      const index = updated.messages.length - 1;
-      this._deps.eventBus?.publish(rootSessionId, 'message.added', {
-        message: serializeMessage(updated.messages[index]!, index),
-        index,
-      });
-      this._deps.eventBus?.publish(rootSessionId, 'session.updated', serializeSession(updated, SUMMARY_SERIALIZE_OPTS));
+      // Точечная дозапись (ADR-144). Запись — INFO: в LLM-контекст не идёт.
+      saved = await this._deps.sessionManager.appendMessage(rootSessionId, message);
     } catch (err) {
       // Перенос уже выполнен — сбой записи уведомления его не отменяет.
-      console.warn(`[session-move] уведомление о переносе не записано: ${errorMessage(err)}`);
+      logWarning(
+        LOG_GROUP,
+        `уведомление о переносе не записано: session_id=${rootSessionId} type=session_moved — ${errorMessage(err)}`,
+      );
+      return;
+    }
+    // Инвариант 27: мутация, видимая другому клиенту, уходит в шину.
+    // Сводка — только через `publishSessionSummary` (ADR-148/ADR-155 п. 2).
+    const index = Math.max(0, saved.seq - 1);
+    this._deps.eventBus?.publish(rootSessionId, 'message.added', {
+      message: serializeMessage(saved, index),
+      index,
+    });
+    if (this._deps.eventBus) {
+      await publishSessionSummary(this._deps.eventBus, this._deps.sessionManager, rootSessionId);
     }
   }
 

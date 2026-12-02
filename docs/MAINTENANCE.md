@@ -56,12 +56,23 @@ home), [ADR-076](./arch_decisions/adr-076-git-repo-registry-ssh.md) (масте�
 2. **Коды выхода:** `0` — все проверки без `fail`; `1` — есть хотя бы одна `fail`.
 3. **Что считать fail:** `data-dir` (нет доступа на запись), `schema` (`too-new` — данные новее версии
    пакета), `master-key` (есть зашифрованные SSH-ключи, но мастер-ключ отсутствует/битый),
-   `data-integrity` (битый JSON сессий/проектов). `warn` — повод разобраться, но не блокер: `schema`
+   `data-integrity` (битый JSON сессий/проектов), `tool-pairs` (разрыв пары tool-вызовов **посреди**
+   истории — данные так не лечатся, см. ниже). `warn` — повод разобраться, но не блокер: `schema`
    (`pending` → `synth migrate`), `secrets-permissions` (не `0700`/`0600`), `locks` (возможен стухший лок),
    `providers` (нет провайдера/модели), `ssh-keys-vault`/`webhooks-vault` (материал ключей подписей
    ещё не в vault — лечение `synth doctor --fix`), `secrets-inventory` (в `{dataDir}/secrets` есть
    секреты, которые должны переехать в vault — перечень имён в `detail`), `vault-secrets`,
-   `mcp-plaintext-env`, `provider-plaintext-key`. При `storage.backend=postgres` файловые проверки
+   `mcp-plaintext-env`, `provider-plaintext-key`, `tool-pairs` (в истории сессий есть незакрытые
+   tool-вызовы в хвосте — вылечится автоматически: `turn-repair` закроет их при следующем
+   терминальном переходе/восстановлении хода, ADR-155). `tool-pairs` со **разрывом посреди
+   истории** (результат не сразу за вызовом, осиротевший `tool`, два результата на один вызов) —
+   уже `fail`: данные так не лечатся, отправку защищает `repairToolPairing`, а чистка самой
+   истории — отдельная работа. Проверка читает историю через порт сессий и работает с бюджетом
+   (до 500 сессий и до 2000 сообщений на сессию; превышение — в `detail`, не `fail`). Из-за этого
+   она включена **только в полный прогон** (`synth doctor`, `GET /api/v2/maintenance/doctor`), а в
+   сводке (`GET /api/v2/maintenance/status`, тум `synth_maintenance_status`) имеет статус `skipped`:
+   сводку дёргают часто (админ-панель, агент), читать ради неё историю инстанса несоразмерно. При
+   `storage.backend=postgres` файловые проверки
    данных помечаются `skipped` («неприменимо (backend=postgres)»), а вместо них идут
    `db-connection`/`db-schema` (реальная проба БД + версия схемы драйвера); ошибка пробы → `fail` (см.
    «PostgreSQL как backend хранения»).

@@ -1018,6 +1018,11 @@
   admin-API/UI (список/создание бэкапов, отложенное восстановление
   `scheduleRestore`/`getPendingRestore`/`cancelPendingRestore`, сводный статус; запросы —
   `{dataDir}/maintenance/`), `backup.ts`/`restore.ts` (архив/снятие), `doctor.ts` (`synth doctor`),
+  `tool-pairs.ts` (ADR-155 п. 9 — проверка `tool-pairs`: `analyzeToolPairs` — чистая функция разбора
+  пар `assistant(tool_calls)` ↔ `tool` (хвостовые разрывы → `warn`, разрывы посреди истории → `fail`),
+  `inspectToolPairs` — проверка с бюджетом 500 сессий / 2000 сообщений на сессию,
+  `createSessionRepositoryHistorySource` — адаптер «порт сессий → источник истории»; файлы в обход
+  порта не читаются),
   `update.ts` (`synth update` — проверка/обновление/**откат** по каналам ADR-133: `--check`,
   `--channel auto|stable|beta`, `--registry <url>`, `--to <точная версия из реестра канала>`; аудит
   `update.checked`/`update.applied`/`rollback.applied`/`update.failed`), `self-update.ts`

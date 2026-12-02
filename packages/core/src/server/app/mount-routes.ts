@@ -127,6 +127,8 @@ import { createProjectTransferRoutes } from '../routes/project-transfer.js';
 import type { ProjectChangeKind } from '../routes/projects.js';
 import { createUpdateRoutes } from '../routes/updates.js';
 import { resolveNpmInstallEnvironment } from '../../maintenance/update.js';
+// ADR-155 п. 9: проверка `tool-pairs` читает историю через порт сессий.
+import { createSessionRepositoryHistorySource } from '../../maintenance/tool-pairs.js';
 import { ProjectInstructionsResolver, createInstructionsInfoResolver } from '../../engine/context/instructions.js';
 import { autoDetachOnSteer } from '../../engine/background/auto-detach.js';
 import { executeToolDef } from '../../engine/tools/tool-execution.js';
@@ -773,7 +775,12 @@ export function mountStandaloneRoutes(
       // хранилища (на деградированном — не передаются: проверки `skipped`).
       ...(deps.storageContext.degraded !== undefined
         ? {}
-        : { secrets: deps.storageContext.secrets, sshKeys: deps.storageContext.sshKeys }),
+        : {
+            secrets: deps.storageContext.secrets,
+            sshKeys: deps.storageContext.sshKeys,
+            // ADR-155 п. 9: непарные tool-пары в истории — через порт сессий.
+            sessionHistory: createSessionRepositoryHistorySource(deps.storageContext.sessions),
+          }),
       ...(withPostgresContext
         ? {
             dbHealth: () =>

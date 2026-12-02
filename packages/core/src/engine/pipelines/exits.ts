@@ -18,6 +18,9 @@
  *
  * - **владелец сессии** — владелец проекта (ADR-089): сессия, созданная
  *   выходом пайплайна, принадлежит проекту, а не «машине»;
+ * - **доставка результата — только каналом доставки** (ADR-155 п. 2):
+ *   результат шага уходит в сессию через `notify` (очередь/steer), прямой
+ *   записи в историю нет; не задан — `warning` в лог, без записи в обход;
  * - **containment файла** (ADR-075): путь относительный, итоговый путь внутри
  *   workspace проекта; абсолютный путь и выход за пределы — отказ;
  * - **санитизация** (инвариант 13): наружу уходит только очищенный результат
@@ -73,13 +76,14 @@ export interface PipelineExitSessionManagerLike {
   }): Promise<Session>;
   /** Чтение сессии. */
   getSession(sessionId: string): Promise<Session | null>;
-  /**
-   * Добавление сообщения в историю сессии (точечная дозапись, ADR-148).
-   * Возвращает сохранённое сообщение (с выданными `seq`/`ord`); сессии нет —
-   * исключение (контракт `SessionManager.appendMessage`).
-   */
-  appendMessage(sessionId: string, message: Message): Promise<Message>;
 }
+
+/**
+ * Канал доставки записи в сессию (ADR-155 п. 2) — тот же, что у уведомления
+ * фонового прогона (`createBackgroundParentNotifier`): активный ход — `steer`,
+ * иначе очередь сообщений + автоход. Прямой записи в историю нет.
+ */
+export type PipelineExitNotifyFn = (sessionId: string, message: Message) => Promise<void>;
 
 /** Минимальный контракт шины для выхода `session` (публикация `session.created`). */
 export interface PipelineExitEventBusLike {
@@ -102,6 +106,14 @@ export interface PipelineExitIngressLike {
 export interface PipelineExitDeps {
   /** Менеджер сессий (выход `session`). */
   sessionManager?: PipelineExitSessionManagerLike | null;
+  /**
+   * Канал доставки результата шага в сессию (ADR-155 п. 2). Точка сборки
+   * передаёт тот же нотификатор, что у фоновых прогонов
+   * (`createBackgroundParentNotifier`): ход идёт — `steerInbox`, иначе очередь
+   * + автоход. **Не задан** — выход пишет `warning` и результат **не** доставляет
+   * (прямой записи в историю в обход канала нет — ADR-155 «что запрещено»).
+   */
+  notify?: PipelineExitNotifyFn | null;
   /** Порт проектов (владелец сессии и workspace, ADR-014/ADR-075). */
   projectStore?: PipelineProjectStoreLike | null;
   /** Шина событий (публикация `session.created`, ADR-089). */
@@ -173,8 +185,10 @@ export function createPipelineExitHandler(deps: PipelineExitDeps = {}): Pipeline
  *   `exit.session.agent`, модель — дефолты инстанца;
  * - **продолжение**: `exit.session.sessionId` — результат добавляется в
  *   существующую сессию (владелец не меняется);
- * - результат шага кладётся сообщением пользователя (`author: 'Pipeline'`),
- *   чтобы агент продолжил работу с результатом.
+ * - результат шага доставляется сообщением пользователя (`author: 'Pipeline'`)
+ *   через канал доставки (ADR-155 п. 2), чтобы агент продолжил работу с
+ *   результатом: при активном ходе — инъекция на границе шага, иначе очередь
+ *   сообщений + автоход.
  */
 async function handleSessionExit(
   ctx: PipelineExitContext,
@@ -229,8 +243,18 @@ async function handleSessionExit(
   }
 
   const message = buildResultMessage(ctx);
-  // ADR-148 (этап 1): точечная дозапись — история сессии не читается.
-  await manager.appendMessage(sessionId, message);
+  const notify = deps.notify;
+  if (!notify) {
+    // ADR-155 п. 2: прямой записи в историю в обход канала доставки нет —
+    // потеря результата фиксируется в логе (без содержимого).
+    logger.warning(
+      LOG_GROUP,
+      `прогон ${ctx.runId}: результат шага не доставлен в сессию «${sessionId}» — `
+        + 'канал доставки не подключён (прямой записи в историю нет, ADR-155)',
+    );
+    return;
+  }
+  await notify(sessionId, message);
   logger.info(LOG_GROUP, `прогон ${ctx.runId}: результат передан в сессию «${sessionId}»`);
 }
 

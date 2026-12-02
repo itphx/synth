@@ -24,7 +24,7 @@ import { createPipelineExitHandler } from './exits.js';
 import { PipelineEngine } from './engine.js';
 import type { PipelineExitContext, StepExecutor } from './types.js';
 
-/** Мок менеджера сессий: фиксирует создание сессии и добавленные сообщения. */
+/** Мок менеджера сессий: фиксирует создание сессии и отклоняет прямую дозапись. */
 function sessionManagerMock() {
   const created: Array<Record<string, unknown>> = [];
   const messages: Array<{ sessionId: string; message: Message }> = [];
@@ -57,12 +57,20 @@ function sessionManagerMock() {
         return session;
       },
       getSession: async () => session,
-      // ADR-148 (этап 1): выход пишет результат точечной дозаписью
-      // (`appendMessage`) и получает сохранённое сообщение, а не сессию.
-      appendMessage: async (sessionId: string, message: Message) => {
-        messages.push({ sessionId, message });
-        return message;
-      },
+    },
+  };
+}
+
+/**
+ * Мок канала доставки (ADR-155 п. 2): результат шага уходит в очередь/steer,
+ * а не в историю — фиксируем вызовы так же, как это делал бы нотификатор.
+ */
+function notifyMock() {
+  const delivered: Array<{ sessionId: string; message: Message }> = [];
+  return {
+    delivered,
+    notify: async (sessionId: string, message: Message) => {
+      delivered.push({ sessionId, message });
     },
   };
 }
@@ -97,6 +105,7 @@ function exitContext(
 describe('выход session', () => {
   it('создаёт сессию в проекте, владелец — владелец проекта, результат шага — сообщение', async () => {
     const sm = sessionManagerMock();
+    const sink = notifyMock();
     const published: Array<{ sessionId: string; type: string; data: Record<string, unknown> }> = [];
     const materialized: Session[] = [];
 
@@ -106,6 +115,8 @@ describe('выход session', () => {
       eventBus: {
         publish: (sessionId, type, data) => published.push({ sessionId, type, data: data ?? {} }),
       },
+      // ADR-155 п. 2: результат шага — канал доставки (очередь/steer).
+      notify: sink.notify,
       resolveLlmDefaults: async () => ({ provider: 'itphx', model: 'model-1' }),
     });
 
@@ -129,19 +140,22 @@ describe('выход session', () => {
     expect(published).toHaveLength(1);
     expect(published[0]!.type).toBe('session.created');
     expect(published[0]!.sessionId).toBe('sess-1');
-    // Результат шага стал сообщением сессии.
-    expect(sm.messages).toHaveLength(1);
-    expect(sm.messages[0]!.sessionId).toBe('sess-1');
-    expect(sm.messages[0]!.message.author).toBe('Pipeline');
-    expect(sm.messages[0]!.message.content).toContain('готово');
+    // Результат шага ушёл в канал доставки — и **не** прямой записью в историю.
+    expect(sm.messages).toHaveLength(0);
+    expect(sink.delivered).toHaveLength(1);
+    expect(sink.delivered[0]!.sessionId).toBe('sess-1');
+    expect(sink.delivered[0]!.message.author).toBe('Pipeline');
+    expect(sink.delivered[0]!.message.content).toContain('готово');
     expect(materialized).toHaveLength(0);
   });
 
   it('продолжает существующую сессию (владелец не меняется)', async () => {
     const sm = sessionManagerMock();
+    const sink = notifyMock();
     const handler = createPipelineExitHandler({
       sessionManager: sm.manager,
       projectStore: projectStoreMock({ ownerId: 'owner-1' }),
+      notify: sink.notify,
     });
 
     await handler.handle(
@@ -149,16 +163,32 @@ describe('выход session', () => {
     );
 
     expect(sm.created).toHaveLength(0);
-    expect(sm.messages).toHaveLength(1);
-    expect(sm.messages[0]!.sessionId).toBe('sess-existing');
+    expect(sink.delivered).toHaveLength(1);
+    expect(sink.delivered[0]!.sessionId).toBe('sess-existing');
+    expect(sm.messages).toHaveLength(0);
+  });
+
+  it('без канала доставки — результат не пишется в историю напрямую', async () => {
+    const sm = sessionManagerMock();
+    const handler = createPipelineExitHandler({
+      sessionManager: sm.manager,
+      projectStore: projectStoreMock({ ownerId: 'owner-1' }),
+    });
+
+    await handler.handle(exitContext({ kind: 'session', session: { sessionId: 'sess-existing' } }));
+
+    // ADR-155 п. 2: прямой дозаписи в историю в обход канала нет — только лог.
+    expect(sm.messages).toHaveLength(0);
   });
 
   it('уведомляет хаб о материализованной сессии', async () => {
     const sm = sessionManagerMock();
+    const sink = notifyMock();
     const materialized: Session[] = [];
     const handler = createPipelineExitHandler({
       sessionManager: sm.manager,
       projectStore: projectStoreMock({ ownerId: 'owner-1' }),
+      notify: sink.notify,
       onSessionMaterialized: (session) => {
         materialized.push(session);
       },

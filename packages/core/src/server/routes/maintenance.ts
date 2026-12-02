@@ -38,6 +38,8 @@ import { SessionManager } from '../../sessions/manager.js';
 import { createBackup } from '../../maintenance/backup.js';
 import { recordMaintenanceAudit } from '../../maintenance/audit.js';
 import { runDoctor } from '../../maintenance/doctor.js';
+// ADR-155 п. 9: проверке `tool-pairs` нужен источник истории сессий.
+import type { SessionHistorySource } from '../../maintenance/tool-pairs.js';
 import { getRestartStatus, requestRestart } from '../restart.js';
 import { applyStartupMigrations } from '../../maintenance/startup.js';
 import {
@@ -108,6 +110,11 @@ export interface MaintenanceRoutesDeps {
    * записи». Не задан (в т.ч. на деградированном хранилище) — проверка `skipped`.
    */
   sshKeys?: SSHKeyRepository;
+  /**
+   * ADR-155 п. 9: источник истории сессий — проверка `tool-pairs` в `doctor`.
+   * Не задан — проверка `skipped` (диагностировать историю нечем).
+   */
+  sessionHistory?: SessionHistorySource;
 }
 
 /** Локализуемые сообщения: backend передаёт t(), core — русские литералы. */
@@ -309,6 +316,9 @@ export function createMaintenanceRoutes(
       env: deps.env,
       storageBackend: deps.storageBackend,
       dbHealth: deps.dbHealth,
+      // ADR-155 п. 9: проверка `tool-pairs` (до 500 историй) — только в `/doctor`:
+      // сводка статуса дёргается часто (админ-панель, агент), читать ради неё
+      // историю инстанса несоразмерно. В сводке проверка будет `skipped`.
     });
     return c.json(deps.version ? { ...status, version: deps.version } : status);
   });
@@ -324,6 +334,8 @@ export function createMaintenanceRoutes(
       // PROP-145 (фаза 5a): проверки vault/SSH-ключей — через порты хранилища.
       secrets: deps.secrets,
       sshKeys: deps.sshKeys,
+      // ADR-155 п. 9: непарные tool-пары — история через порт сессий.
+      ...(deps.sessionHistory ? { sessionHistory: deps.sessionHistory } : {}),
     });
     return c.json(result);
   });

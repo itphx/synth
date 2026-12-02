@@ -178,6 +178,7 @@ export type {
   PipelineExitDeps,
   PipelineExitEventBusLike,
   PipelineExitIngressLike,
+  PipelineExitNotifyFn,
   PipelineExitSessionManagerLike,
 } from './exits.js';
 export type {

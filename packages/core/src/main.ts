@@ -1603,6 +1603,8 @@ program
     const dataDir = resolve(options.dataDir || resolveDataDir(synth, undefined, home));
 
     const { runDoctorCommand } = await import('./maintenance/doctor.js');
+    // ADR-155 п. 9: источник истории для проверки `tool-pairs` — через порт сессий.
+    const { createSessionRepositoryHistorySource } = await import('./maintenance/tool-pairs.js');
     const backend = resolveStorageBackend(synth, process.env);
     // ADR-097: при backend=postgres — read-only проба БД (контекст в режиме
     // `skip`, миграции не применяются); ошибка сборки → fail `db-connection`.
@@ -1681,11 +1683,17 @@ program
     // ссылки из сессий (`Session.obfuscationRefs`) — источник — лёгкий список
     // метаданных (история не читается). `postgres` — порт контекста, `file` — стор.
     let sessions: import('./security/vault-refs.js').SessionSecretRefSource | undefined;
+    // ADR-155 п. 9: проверка `tool-pairs` читает историю через порт сессий
+    // (тот же инстанс, что у `vault-auto-capture`: метаданные + история).
+    let sessionHistory: import('./maintenance/tool-pairs.js').SessionHistorySource | undefined;
     if (storage) {
       sessions = storage.sessions;
+      sessionHistory = createSessionRepositoryHistorySource(storage.sessions);
     } else if (backend === 'file') {
       const { FileStore } = await import('./storage/file-store.js');
-      sessions = new FileStore({ dataDir });
+      const fileStore = new FileStore({ dataDir });
+      sessions = fileStore;
+      sessionHistory = createSessionRepositoryHistorySource(fileStore);
     }
 
     // PROP-145 (фаза 5b): проверка `webhooks-vault` и `--fix` идут через порт
@@ -1723,6 +1731,7 @@ program
         ...(webhooks ? { webhooks } : {}),
         ...(mcpRegistry ? { mcpRegistry } : {}),
         ...(sessions ? { sessions } : {}),
+        ...(sessionHistory ? { sessionHistory } : {}),
         ...(securityAudit ? { securityAudit } : {}),
         ...(synth.security.obfuscation ? { obfuscationConfig: synth.security.obfuscation } : {}),
       });

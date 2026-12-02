@@ -5,19 +5,25 @@
  * `backend/app/deps.ts` — оба контура собирают **один и тот же** нотификатор
  * (паритет core↔backend).
  *
- * Инвариант: **ровно одно** попадание уведомления в историю сессии.
- * Раньше колбэк писал сообщение в историю (`sessionManager.addMessage`) **и**
- * ставил его в очередь (`enqueueUserMessage`) — процессор очереди добавлял то
- * же сообщение в историю второй раз и публиковал второе `message.added`
- * (в чате — две копии уведомления и два автохода).
+ * Инвариант (ADR-155 п. 2): внешняя запись попадает в историю **только** через
+ * канал доставки — очередь инъекций (`steerInbox`) либо очередь сообщений
+ * (`pendingMessages`). Прямая дозапись в историю запрещена. Раньше колбэк
+ * писал сообщение в историю (`sessionManager.addMessage`) **и** ставил его в
+ * очередь (`enqueueUserMessage`) — процессор очереди добавлял то же сообщение
+ * второй раз и публиковал второе `message.added` (в чате две копии и два
+ * автохода).
  *
- * Теперь путь зависит от состояния хода (ADR-111/ADR-113): при активном ходе
+ * Путь зависит от состояния хода (ADR-111/ADR-113): при активном ходе
  * уведомление идёт в очередь инъекций и персистится оркестратором на границе
  * шага; при завершённом — в `pendingMessages`, и процессор добавляет его в
  * историю и публикует `message.added`. В каждом пути копия ровно одна.
- * Fallback (`addMessage` + `message.added`/`session.updated`) — только когда не
- * удалась ни инъекция, ни постановка (сессия исчезла/исчерпан лимит pending),
- * чтобы уведомление не потерялось.
+ *
+ * Fallback-запись в историю **удалена** (ADR-155 п. 2): ставшее причиной
+ * инцидента `mx5wxqhp` сообщение `subagent_resumed_result` попало в историю
+ * между `assistant(tool_calls)` и его `tool`-результатами, и провайдер отвечал
+ * терминальным `400` на каждом следующем ходе. Если ни инъекция, ни очередь не
+ * приняли запись (сессия исчезла / исчерпан лимит pending), потеря фиксируется
+ * `warning`-логом с `session_id` и видом записи — без содержимого.
  */
 import type { Message } from '@itphx/synth-shared';
 import { MAX_STEER_INJECTIONS_PER_TURN, STEER_METADATA_KEY } from '@itphx/synth-shared';
@@ -29,13 +35,22 @@ import {
   type ProcessMessageFn,
   type QueueProcessorManager,
 } from '../../queue/processor.js';
-import { serializeMessage, serializeSession, SUMMARY_SERIALIZE_OPTS } from '../../server/serialize.js';
+import { warning } from '../../logger.js';
+
+/** Лог-группа нотификатора (доставка внешних записей, ADR-155 п. 2). */
+const LOG_GROUP = 'NOTIFY';
+
+/** Вид записи для лога — `metadata.type` (содержимое не печатается). */
+function recordType(message: Message): string {
+  const type = message.metadata?.type;
+  return typeof type === 'string' && type !== '' ? type : 'message';
+}
 
 /** Зависимости нотификатора уведомления родителя. */
 export interface BackgroundParentNotifierDeps {
-  /** Менеджер сессий (запись в историю/очередь). */
+  /** Менеджер сессий: очередь сообщений и `steerInbox` (историю пишут они). */
   sessionManager: SessionManager;
-  /** Шина событий сессии (ADR-009) — публикация `message.added`/`session.updated`. */
+  /** Шина событий сессии (ADR-009) — события канала доставки. */
   eventBus: EventBus;
   /** Менеджер процессоров очереди — автозапуск обработки поставленного сообщения. */
   processorManager: QueueProcessorManager;
@@ -66,9 +81,9 @@ export interface BackgroundParentNotifierDeps {
  *     персистит его — ровно одна копия в истории);
  *   • хода нет (или исчерпан лимит инъекций) — обычная очередь + автоход
  *     (`enqueueUserMessage`: процессор персистит сообщение — тоже одна копия).
- * Fallback (`addMessage`) — только если не удалась ни инъекция, ни постановка
- * в очередь (сессия исчезла / исчерпан лимит pending), чтобы уведомление не
- * потерялось.
+ * Оба пути — канал доставки (ADR-155 п. 2). Прямой записи в историю нет: если
+ * не приняли ни инъекция, ни очередь (сессия исчезла / исчерпан лимит pending),
+ * потеря логируется `warning`-ом, а не пишется в обход канала.
  *
  * Причина ровно одной копии в каждом пути: историю пишет **или** оркестратор
  * (steer), **или** процессор очереди (queue), но не оба.
@@ -107,15 +122,14 @@ export function createBackgroundParentNotifier(
     );
     if (queued) return;
 
-    // 3. Fallback: сессия исчезла или исчерпан лимит pending — пишем уведомление
-    // в историю напрямую, чтобы оно не потерялось.
-    const updated = await deps.sessionManager.addMessage(sessionId, message);
-    if (!updated) return;
-    const idx = updated.messages.length - 1;
-    deps.eventBus.publish(sessionId, 'message.added', {
-      message: serializeMessage(updated.messages[idx]!, idx),
-      index: idx,
-    });
-    deps.eventBus.publish(sessionId, 'session.updated', serializeSession(updated, SUMMARY_SERIALIZE_OPTS));
+    // 3. Ни инъекция, ни очередь не приняли запись (сессия исчезла / исчерпан
+    // лимит pending). В историю напрямую **не пишем** (ADR-155 п. 2): такая
+    // запись вклинивается в открытый батч `assistant(tool_calls)` и ломает
+    // историю как протокол. Потеря фиксируется в логе — без содержимого.
+    warning(
+      LOG_GROUP,
+      `уведомление не доставлено: session_id=${sessionId} type=${recordType(message)} — `
+        + 'не приняли ни steerInbox, ни очередь сообщений (прямой записи в историю нет, ADR-155)',
+    );
   };
 }

@@ -13,6 +13,7 @@ import { checkInstanceCompatibility } from '../storage/instance-meta.js';
 import type { MaintenanceAuditRepository } from '../storage/ports/maintenance-audit-repository.js';
 import type { StorageBackendKind, StorageHealth } from '../storage/storage-context.js';
 import { runDoctor } from './doctor.js';
+import type { SessionHistorySource } from './tool-pairs.js';
 import { recordMaintenanceAudit } from './audit.js';
 import { encryptedMetaPath, readEncryptedMeta } from './backup-crypto.js';
 import {
@@ -529,6 +530,8 @@ export async function getMaintenanceStatus(opts: {
   storageBackend?: StorageBackendKind;
   /** ADR-097: read-only проба БД (postgres) для `doctor`. */
   dbHealth?: () => Promise<StorageHealth>;
+  /** ADR-155 п. 9: история сессий для сводки `doctor` (проверка `tool-pairs`). */
+  sessionHistory?: SessionHistorySource;
 }): Promise<MaintenanceStatus> {
   const dataDir = resolve(opts.dataDir);
   const compatibility = await checkInstanceCompatibility(dataDir);
@@ -541,6 +544,7 @@ export async function getMaintenanceStatus(opts: {
       env: opts.env,
       storageBackend: opts.storageBackend,
       dbHealth: opts.dbHealth,
+      ...(opts.sessionHistory ? { sessionHistory: opts.sessionHistory } : {}),
     }),
   ]);
 

@@ -245,14 +245,10 @@ describe('ADR-144: census полных записей сессии', () => {
  *    сообщения по `id`, счётчики, ответ роута).
  */
 const ALLOWED_ADD_MESSAGE: Readonly<Record<string, string>> = {
-  'packages/core/src/engine/background/notify-parent.ts':
-    'fallback уведомления родителю: payload `session.updated` с очередью родителя',
   'packages/core/src/engine/orchestrator.ts':
     'инъекция вложения тула: нужен индекс `message.added` и `session.updated` с очередью хода',
   'packages/core/src/engine/orchestrator/commands.ts':
     'ответ слэш-команды: поиск индекса user-сообщения по id в полной истории',
-  'packages/core/src/sessions/move-service.ts':
-    'перенос сессии: `session.updated` с очередью + состояние после переноса',
   'packages/core/src/server/app/deps.ts':
     'info-блок восстановления при boot: индекс записи из длины истории',
   'packages/backend/src/app/deps.ts':

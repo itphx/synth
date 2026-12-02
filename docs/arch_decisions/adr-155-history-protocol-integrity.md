@@ -1,6 +1,6 @@
 # ADR-155: Целостность истории как протокол — пары tool-вызовов, единственный канал доставки, восстановление как доигрывание
 
-> **Статус:** ⚠️ Частично (реализовано: защитный слой `repairToolPairing`, снятие записи в родителя из resume-пути, `task.resume_session_id`, durable `parent_call_id`, шов `turn-repair`, дерево boot-восстановления и доигрывание открытых `task`-вызовов; в работе: миграция остальных писателей на notifier — `pipelines/exits`, `move-service`)
+> **Статус:** ✅ Реализовано (защитный слой `repairToolPairing`, снятие записи в родителя из resume-пути, `task.resume_session_id`, durable `parent_call_id`, шов `turn-repair`, дерево boot-восстановления и доигрывание открытых `task`-вызовов, миграция всех внешних писателей на канал доставки — `pipelines/exits`, `sessions/move-service`, фон — и проверка `tool-pairs` в `synth doctor`)
 > **Дата:** 2026-12-02
 > **Источник:** инцидент в сессии `mx5wxqhp-1-wxc6abuu` (прод, 2026-12-02) — сессия перестала отвечать после правок авто-возобновления саб-агентов (`6576bdd4`, ADR-149)
 > **Связано:** [ADR-149](./adr-149-subagent-control-auto-recovery.md) (автовосстановление прогонов), [ADR-104](./adr-104-mid-turn-steering.md) (steering, граница шага), [ADR-111](./adr-111-background-subagent-sessions.md) / [ADR-113](./adr-113-background-processes.md) (фоновые прогоны и процессы), [ADR-118](./adr-118-message-stream-v2.md) (поток сообщений), [ADR-150](./adr-150-stop-reason-history.md) (durable-причина остановки), [ADR-096](./adr-096-storage-layer.md) / [ADR-144](./adr-144-atomic-session-writes.md) (точечные мутации), [ADR-041](./adr-041-llm-error-taxonomy.md) (таксономия ошибок LLM)
@@ -74,7 +74,9 @@
    гарантирует валидность запроса при любом будущем писателе. Порядок ремонта: tool-результаты
    поднимаются сразу за своим `assistant`, вклинившиеся сообщения уходят после блока, отсутствующие
    результаты заменяются tombstone, осиротевшие `tool` отбрасываются.
-9. **Наблюдаемость.** `synth doctor` проверяет непарные tool-пары в историях сессий; ремонт в
+9. **Наблюдаемость.** `synth doctor` проверяет непарные tool-пары в историях сессий
+   (проверка `tool-pairs`: хвостовые разрывы — `warn`, разрывы посреди истории — `fail`; бюджет —
+   500 сессий / 2000 сообщений, ошибки чтения отдельной сессии — `warn` в `detail`); ремонт в
    `GatewayProvider` пишет `warning` с counts; авто-возобновление и ручной resume — строка в лог
    (id/статус/размер, без содержимого) и debug-запись при `debugEnabled`.
 10. **Явная просьба человека сбрасывает бюджет попыток хода ребёнка** (`task.resume_session_id`,
@@ -111,5 +113,14 @@
   + `sessions/recovery-boot-apply.ts` (применение плана — общий шов `server/app/deps.ts` и
   `backend/app/deps.ts`), ручное «Продолжить» — `POST /sessions/:id/recovery/retry`;
 - канал доставки: `engine/background/notify-parent.ts` (без fallback-записи),
-  `engine/pipelines/exits.ts`, `sessions/move-service.ts`;
-- диагностика: `synth doctor` (непарные tool-пары).
+  `engine/pipelines/exits.ts` (`notify` в `PipelineExitDeps`: результат шага идёт в очередь/steer,
+  а не в историю; не задан — `warning`, без записи),
+  `sessions/move-service.ts` (`session_moved` — **осознанное исключение из п. 2, а не следование ему**:
+  запись модели видна (`role: user`) и пишется напрямую, потому что перенос требует завершённого хода
+  (`isTurnActive` → `409`), а очередь + автостарт дали бы фантомный ход на «сессия перенесена»;
+  оставшийся от упавшего хода батч в этом случае закрывают `turn-repair`/`repairToolPairing`);
+- диагностика: `synth doctor`, проверка `tool-pairs` (`maintenance/tool-pairs.ts`: `analyzeToolPairs`,
+  `inspectToolPairs`, `createSessionRepositoryHistorySource`) — хвостовые разрывы → `warn`
+  («вылечится автоматически»), разрывы посреди истории → `fail` с перечнем до 5 сессий. Проверка
+  читает историю (до 500 сессий / 2000 сообщений) и поэтому включена только в полный `/doctor`,
+  а в сводке `/status` имеет статус `skipped`.

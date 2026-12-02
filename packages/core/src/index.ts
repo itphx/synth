@@ -2798,6 +2798,20 @@ export type {
   DoctorCommandOptions,
   VaultSecretsInspection,
 } from './maintenance/doctor.js';
+// ADR-155 п. 9: непарные tool-пары в истории — проверка `synth doctor`
+// `tool-pairs`. Источник истории собирается из порта сессий (ADR-096).
+export {
+  analyzeToolPairs,
+  createSessionRepositoryHistorySource,
+  inspectToolPairs,
+  TOOL_PAIRS_MAX_MESSAGES,
+  TOOL_PAIRS_MAX_SESSIONS,
+} from './maintenance/tool-pairs.js';
+export type {
+  SessionHistorySource,
+  SessionRepositoryLike,
+  ToolPairSummary,
+} from './maintenance/tool-pairs.js';
 // PROP-145 (фаза 4b): обслуживание авто-секретов обфускации — TTL-чистка
 // (`synth doctor`, `vault-auto-capture`). Значения не читаются и не возвращаются.
 export {
@@ -3239,6 +3253,7 @@ export type {
   PipelineExitEventBusLike,
   PipelineExitHandler,
   PipelineExitIngressLike,
+  PipelineExitNotifyFn,
   PipelineExitResult,
   PipelineExitSessionManagerLike,
   PipelineGate,

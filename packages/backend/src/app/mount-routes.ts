@@ -122,6 +122,8 @@ import {
   createMcpSecretGuard,
   // ADR-153 §5: распространение переименования секрета на историю сессий.
   createSecretRenameService,
+  // ADR-155 п. 9: проверка `tool-pairs` в `doctor` читает историю через порт сессий.
+  createSessionRepositoryHistorySource,
 } from '@itphx/synth-core';
 import type { AuthKit as CoreAuthKit, MetricsReadiness, MetricsRegistry, StorageContext, ExecutionProfileCatalog, LiveSessionMaxAge } from '@itphx/synth-core';
 import { createProjectRoutes, createProjectAccess } from '../routes/projects.js';
@@ -1441,7 +1443,12 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       // хранилища (на деградированном — не передаются: проверки `skipped`).
       ...(deps.storageContext.degraded !== undefined
         ? {}
-        : { secrets: deps.storageContext.secrets, sshKeys: deps.storageContext.sshKeys }),
+        : {
+            secrets: deps.storageContext.secrets,
+            sshKeys: deps.storageContext.sshKeys,
+            // ADR-155 п. 9: непарные tool-пары в истории — через порт сессий.
+            sessionHistory: createSessionRepositoryHistorySource(deps.storageContext.sessions),
+          }),
       ...(withPostgresContext
         ? {
             dbHealth: () =>

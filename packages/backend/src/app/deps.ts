@@ -252,6 +252,8 @@ import {
   sessionArchiveBlockers,
   projectArchiveBlockers,
   disableProjectBindings,
+  // ADR-155 п. 9: проверка `tool-pairs` в doctor — история через порт сессий.
+  createSessionRepositoryHistorySource,
 } from '@itphx/synth-core';
 import type { ArchiveLookupDeps } from '@itphx/synth-core';
 import type { BootRecoveryPlan } from '@itphx/synth-core';
@@ -1973,6 +1975,8 @@ export async function createBackendDeps(
       ...(storageContext.schemaMigrations
         ? { schemaMigrations: (o?: { dryRun?: boolean }) => storageContext.schemaMigrations!(o) }
         : {}),
+      // ADR-155 п. 9: проверка `tool-pairs` — история через порт сессий.
+      ...(storageDegraded ? {} : { sessionHistory: createSessionRepositoryHistorySource(storageContext.sessions) }),
     },
     // ADR-092: сессии инстанса из чата (`synth_sessions_active`,
     // `synth_session_stop`, `synth_session_resume`). «Стоп» — тот же шов, что у
@@ -2668,6 +2672,10 @@ export async function createBackendDeps(
         projectStore,
         eventBus,
         ingress: eventIngress,
+        // ADR-155 п. 2: результат шага — только каналом доставки (тот же
+        // нотификатор, что у фоновых прогонов): ход идёт — steer, иначе
+        // очередь + автоход. Прямой записи в историю нет.
+        notify: notifyBackgroundParent,
         // ADR-116: выход `file` дополнительно кладёт байты в blob-порт —
         // артефакт прогона переживает очистку workspace.
         artifacts: pipelineArtifacts,
@@ -2954,6 +2962,8 @@ export async function createBackendDeps(
         scheduleStore,
         isTurnActive: isBackgroundTurnActive,
         eventBus,
+        // ADR-155: служебная запись `session_moved` — INFO-сообщение в корне
+        // (видна человеку, не идёт в LLM-контекст и не поднимает ход).
         ...(securityAudit ? { audit: securityAudit } : {}),
         // ADR-153 §6: использованные проектные секреты переезжают в целевой
         // проект (эффекты `secret.{copied|reused|renamed}` в `effects[]`).

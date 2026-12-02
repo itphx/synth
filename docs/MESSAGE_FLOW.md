@@ -1934,9 +1934,16 @@ overflow) или mid-turn на границе шага (§5.3, ADR-128). Его 
 4. Защитный слой `repairToolPairing` (`providers/tool-pairing.ts`) стоит на отправке
    (`GatewayProvider`) и в маппинге истории (`sessionMessagesToLlm`) — он чинит уже сохранённые
    повреждённые истории и не заменяет инвариант.
+5. Каналом ходят **все** внешние писатели: уведомление фонового прогона/процесса
+   (`createBackgroundParentNotifier`), результат выхода пайплайна `session` (`notify` в
+   `PipelineExitDeps`), служебная запись о переносе `session_moved` (`notify` в
+   `SessionMoveServiceDeps`). Канал не подключён — `warning` в лог и **никакой** записи в историю
+   (потеря логируется, а не обходится). Диагностика накопленных дефектов — проверка `tool-pairs`
+   в `synth doctor` (хвостовые разрывы — `warn`, разрывы посреди истории — `fail`).
 
 Код: `engine/orchestrator/turn-repair.ts`, `providers/tool-pairing.ts`,
-`engine/background/notify-parent.ts`, `engine/stop-record.ts`, `engine/tools/task-resume.ts`.
+`engine/background/notify-parent.ts`, `engine/stop-record.ts`, `engine/tools/task-resume.ts`,
+`engine/pipelines/exits.ts`, `sessions/move-service.ts`, `maintenance/tool-pairs.ts`.
 
 ## 9. Расширение и изменение
 

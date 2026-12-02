@@ -61,6 +61,7 @@ import { createBackup, formatBackupStamp } from '../../maintenance/backup.js';
 import { resolveBackupKey } from '../../maintenance/backup-crypto.js';
 import { recordMaintenanceAudit } from '../../maintenance/audit.js';
 import { runDoctor } from '../../maintenance/doctor.js';
+import type { SessionHistorySource } from '../../maintenance/tool-pairs.js';
 import {
   cancelPendingRestore,
   getMaintenanceStatus,
@@ -116,6 +117,11 @@ export interface MaintenanceToolsDeps {
    * записи». Не задан (в т.ч. в деградации) — проверка `ssh-keys-vault` `skipped`.
    */
   sshKeys?: SSHKeyRepository;
+  /**
+   * ADR-155 п. 9: история сессий для проверки `tool-pairs` в
+   * `synth_maintenance_doctor` (только через порт сессий). Не задан — `skipped`.
+   */
+  sessionHistory?: SessionHistorySource;
 }
 
 /** Поля `extra`, которые читают тулы обслуживания. */
@@ -283,6 +289,10 @@ export const synthMaintenanceStatusTool: ToolDefinition = {
         ...(deps.env !== undefined ? { env: deps.env } : {}),
         ...(deps.storageBackend !== undefined ? { storageBackend: deps.storageBackend } : {}),
         ...(deps.dbHealth !== undefined ? { dbHealth: deps.dbHealth } : {}),
+        // ADR-155 п. 9: проверка `tool-pairs` читает истории сессий (до 500),
+        // поэтому она есть **только** в полном `doctor`, а не в сводке статуса:
+        // сводка дёргается в админ-панели и агентом часто — читать ради неё
+        // историю инстанса несоразмерно (в сводке проверка будет `skipped`).
       });
     } catch (err) {
       return fail('maintenance.read_failed', { op: this.name, error: errorText(err) });
@@ -329,6 +339,8 @@ export const synthMaintenanceDoctorTool: ToolDefinition = {
         // PROP-145 (фаза 5a): проверки vault/SSH-ключей — через порты хранилища.
         ...(deps.secrets !== undefined ? { secrets: deps.secrets } : {}),
         ...(deps.sshKeys !== undefined ? { sshKeys: deps.sshKeys } : {}),
+        // ADR-155 п. 9: непарные tool-пары — история через порт сессий.
+        ...(deps.sessionHistory !== undefined ? { sessionHistory: deps.sessionHistory } : {}),
       });
     } catch (err) {
       return fail('maintenance.read_failed', { op: this.name, error: errorText(err) });

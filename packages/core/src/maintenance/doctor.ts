@@ -50,6 +50,8 @@ import {
 import { INSTANCE_SECRET_SCOPE_REF } from '../security/instance-secrets.js';
 import type { WebhookRepository, WebhookSecretPlacement } from '../storage/ports/webhook-repository.js';
 import type { McpRegistryRepository } from '../storage/ports/mcp-registry-repository.js';
+// ADR-155 п. 9: непарные tool-пары в истории сессий (история как протокол).
+import { inspectToolPairs, type SessionHistorySource } from './tool-pairs.js';
 // PROP-145 (шаг 3a): единый эвристический шов «в `config.env` лежит секрет» —
 // тот же, что у миграции `POST /api/v2/mcp/registry/migrate-env`.
 import { findPlaintextMcpEnvKeys } from './mcp-plaintext-env.js';
@@ -158,6 +160,13 @@ export interface DoctorOptions {
    * проверки `webhooks-vault` и `secrets-inventory` показываются как `skipped`.
    */
   webhooks?: WebhookRepository;
+  /**
+   * ADR-155 п. 9: источник истории сессий для проверки `tool-pairs` (непарные
+   * `tool`-пары — история как протокол). Собирается из порта сессий
+   * (`createSessionRepositoryHistorySource`), файлы в обход порта не читаются.
+   * Не задан — проверка `skipped` (диагностировать историю нечем).
+   */
+  sessionHistory?: SessionHistorySource;
 }
 
 /** Опции CLI-команды `synth doctor` (ADR-091). */
@@ -1418,6 +1427,13 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
         title: 'Целостность данных',
         run: async () => _skippedCheck('data-integrity', 'Целостность данных'),
       },
+      // ADR-155 п. 9: непарные tool-пары в истории (история — протокол) —
+      // проверка не зависит от backend'а хранения (идёт через порт сессий).
+      {
+        id: 'tool-pairs',
+        title: 'Пары tool-вызовов в истории',
+        run: () => inspectToolPairs(opts.sessionHistory),
+      },
       {
         id: 'providers',
         title: 'Провайдеры и модели',
@@ -1481,6 +1497,12 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
         id: 'data-integrity',
         title: 'Целостность данных',
         run: () => _checkDataIntegrity(opts.dataDir),
+      },
+      // ADR-155 п. 9: непарные tool-пары в истории (история — протокол).
+      {
+        id: 'tool-pairs',
+        title: 'Пары tool-вызовов в истории',
+        run: () => inspectToolPairs(opts.sessionHistory),
       },
       { id: 'providers', title: 'Провайдеры и модели', run: () => _checkProviders(opts.dataDir) },
       { id: 'locks', title: 'Файловые локи', run: () => _checkLocks(opts.dataDir) },

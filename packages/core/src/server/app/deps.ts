@@ -239,6 +239,8 @@ import {
 import { ApprovalRegistry } from '../../engine/permission/approval.js';
 import { createPermissionAuditSink, recordPermissionAudit } from '../../engine/permission/permission-audit.js';
 import { applyStartupMigrations, applyPendingRestore } from '../../maintenance/startup.js';
+// ADR-155 п. 9: проверка `tool-pairs` — история через порт сессий (ADR-096).
+import { createSessionRepositoryHistorySource } from '../../maintenance/tool-pairs.js';
 // PROP-145 (фаза 5a): идемпотентный перенос материала SSH-ключей в vault
 // (best-effort при старте: поведение ключей не меняется).
 import { applyStartupSshKeysMigration } from '../../security/ssh-keys-migrate.js';
@@ -2152,7 +2154,14 @@ export async function createStandaloneDeps(
       // PROP-145 (фаза 5a): проверки `vault-secrets`/`ssh-keys-vault` в doctor идут
       // через порты хранилища (в деградации не передаются — проверки честно `skipped`,
       // писать в фоллбек-каталог нельзя, ADR-098).
-      ...(storageDegraded ? {} : { secrets: storageContext.secrets, sshKeys: storageContext.sshKeys }),
+      ...(storageDegraded
+        ? {}
+        : {
+            secrets: storageContext.secrets,
+            sshKeys: storageContext.sshKeys,
+            // ADR-155 п. 9: проверка `tool-pairs` — история через порт сессий.
+            sessionHistory: createSessionRepositoryHistorySource(storageContext.sessions),
+          }),
       ...(storageContext.health
         ? { dbHealth: () => storageContext.health!() }
         : {}),
@@ -2892,6 +2901,10 @@ export async function createStandaloneDeps(
         projectStore,
         eventBus,
         ingress: eventIngress,
+        // ADR-155 п. 2: результат шага — только каналом доставки (тот же
+        // нотификатор, что у фоновых прогонов): ход идёт — steer, иначе
+        // очередь + автоход. Прямой записи в историю нет.
+        notify: notifyBackgroundParent,
         // ADR-116: выход `file` дополнительно кладёт байты в blob-порт.
         artifacts: pipelineArtifacts,
         workspacesRoot: pipelineWorkspacesRoot,
@@ -3183,6 +3196,8 @@ export async function createStandaloneDeps(
         scheduleStore,
         isTurnActive: isBackgroundTurnActive,
         eventBus,
+        // ADR-155: служебная запись `session_moved` — INFO-сообщение в корне
+        // (видна человеку, не идёт в LLM-контекст и не поднимает ход).
         ...(securityAudit ? { audit: securityAudit } : {}),
         // ADR-153 §6: использованные проектные секреты переезжают в целевой
         // проект (эффекты `secret.{copied|reused|renamed}` в `effects[]`).

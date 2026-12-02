@@ -61,11 +61,9 @@ const SOURCE_EXT = /\.(?:ts|tsx|mts|cts)$/;
  */
 const KNOWN_PUBLISHERS: readonly string[] = [
   'packages/backend/src/routes/sessions.ts',
-  'packages/core/src/engine/background/notify-parent.ts',
   'packages/core/src/engine/orchestrator.ts',
   'packages/core/src/queue/processor.ts',
   'packages/core/src/server/routes/sessions.ts',
-  'packages/core/src/sessions/move-service.ts',
   // Единая публикация сводки (`publishSessionSummary`): один сайт на все
   // контуры, которым нужен `session.updated` документом (архив/отметка
   // «завершена», ToDo-хук, очередь). Появился при разборе PROP-154 вместо

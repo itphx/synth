@@ -3,7 +3,8 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { VAULT_AUTO_CAPTURE_CREATED_BY } from '@itphx/synth-shared';
+import { VAULT_AUTO_CAPTURE_CREATED_BY, generateId, makeTextPart, MessageRole, nowISO } from '@itphx/synth-shared';
+import type { Message } from '@itphx/synth-shared';
 import { SCHEMA_VERSION } from '../storage/instance-meta.js';
 import { MemorySecurityAuditRepository } from '../storage/memory/security-audit.js';
 import { MemorySSHKeyRepository } from '../storage/memory/content.js';
@@ -16,6 +17,7 @@ import type { VaultSecretRepository } from '../storage/ports/vault-secret-reposi
 import type { StorageHealth } from '../storage/storage-context.js';
 import { VaultSecretStore } from '../storage/vault-secret-store.js';
 import { renderDoctorResult, runDoctor, runDoctorCommand, type DoctorCheck } from './doctor.js';
+import { inspectToolPairs, type SessionHistorySource } from './tool-pairs.js';
 
 /** Валидный материал мастер-ключа (32 байта base64). */
 const VALID_KEY = Buffer.alloc(32, 7).toString('base64');
@@ -371,8 +373,9 @@ describe('runDoctor — backend=postgres (ADR-097)', () => {
     // + `secrets-inventory` (нет каталога secrets/порта секретов — PROP-145 фаза 5c)
     // + `vault-auto-capture` (нет портов vault/реестра MCP — PROP-145 фаза 4b)
     // + `mcp-plaintext-env` (реестр в БД — PROP-145 шаг 3a)
-    // + `provider-plaintext-key` (документы в БД — PROP-145 шаг 3b).
-    expect(text).toContain('skipped: 12');
+    // + `provider-plaintext-key` (документы в БД — PROP-145 шаг 3b)
+    // + `tool-pairs` (нет источника истории сессий — ADR-155 п. 9).
+    expect(text).toContain('skipped: 13');
   });
 });
 
@@ -1423,5 +1426,170 @@ describe('runDoctor — secrets-inventory (PROP-145 фаза 5c)', () => {
     const check = byId(result.checks, 'secrets-inventory');
     expect(check?.status).toBe('skipped');
     expect(check?.detail).toContain('не удалось прочитать vault');
+  });
+});
+
+// ADR-155 п. 9: проверка `tool-pairs` — непарные tool-пары в истории.
+// Категории разные по смыслу: хвостовой разрыв лечится `turn-repair`, разрыв
+// посреди истории — только `repairToolPairing` на отправке.
+describe('runDoctor — пары tool-вызовов (ADR-155 п. 9)', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-doctor-tool-pairs-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function byId(checks: DoctorCheck[], id: string): DoctorCheck | undefined {
+    return checks.find((c) => c.id === id);
+  }
+
+  /** `assistant`-сообщение с вызовами инструментов. */
+  function assistantWithCalls(...ids: string[]): Message {
+    return {
+      id: generateId(),
+      role: MessageRole.ASSISTANT,
+      seq: 0,
+      origin: 'local',
+      parts: [],
+      content: '',
+      toolCalls: ids.map((id) => ({ id, type: 'function', function: { name: 'task', arguments: '{}' } })),
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+    };
+  }
+
+  /** `tool`-результат вызова. */
+  function toolResult(callId: string): Message {
+    return {
+      id: generateId(),
+      role: MessageRole.TOOL,
+      seq: 0,
+      origin: 'local',
+      parts: [makeTextPart('ok')],
+      content: 'ok',
+      toolCallId: callId,
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+    };
+  }
+
+  /** `user`-сообщение (посторонняя запись в истории). */
+  function userText(text: string): Message {
+    return {
+      id: generateId(),
+      role: MessageRole.USER,
+      seq: 0,
+      origin: 'local',
+      parts: [makeTextPart(text)],
+      content: text,
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+    };
+  }
+
+  /** Источник истории на фейковых историях сессий. */
+  function historySource(sessions: Record<string, Message[]>): SessionHistorySource {
+    return {
+      listSessionIds: async () => Object.keys(sessions),
+      loadMessages: async (sessionId: string) => sessions[sessionId] ?? [],
+    };
+  }
+
+  it('чистая история → ok', async () => {
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      sessionHistory: historySource({
+        s1: [userText('привет'), assistantWithCalls('c1'), toolResult('c1')],
+        s2: [userText('без вызовов')],
+      }),
+    });
+
+    const check = byId(result.checks, 'tool-pairs');
+    expect(check?.status).toBe('ok');
+    expect(check?.detail).toContain('сессий: 2');
+  });
+
+  it('хвостовой разрыв (нет результата) → warn: вылечится автоматически', async () => {
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      sessionHistory: historySource({
+        s1: [userText('go'), assistantWithCalls('c1', 'c2'), toolResult('c1')],
+      }),
+    });
+
+    const check = byId(result.checks, 'tool-pairs');
+    expect(check?.status).toBe('warn');
+    expect(check?.detail).toContain('незакрытых вызовов в хвосте: 1');
+    expect(check?.hint).toContain('turn-repair');
+    // warn не ломает общий итог: fail нет.
+    expect(result.ok).toBe(true);
+  });
+
+  it('разрыв посреди истории (результат не сразу за вызовом) → fail', async () => {
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      sessionHistory: historySource({
+        s1: [userText('go'), assistantWithCalls('c1'), userText('вклинившееся'), toolResult('c1'), userText('дальше')],
+      }),
+    });
+
+    const check = byId(result.checks, 'tool-pairs');
+    expect(check?.status).toBe('fail');
+    expect(check?.detail).toContain('разрыв пары посреди истории: сессий 1');
+    expect(check?.detail).toContain('s1');
+    expect(check?.hint).toContain('repairToolPairing');
+    expect(result.ok).toBe(false);
+  });
+
+  it('осиротевший tool-результат → fail', async () => {
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      sessionHistory: historySource({ s1: [userText('go'), toolResult('чужой')] }),
+    });
+
+    const check = byId(result.checks, 'tool-pairs');
+    expect(check?.status).toBe('fail');
+  });
+
+  it('бюджет: проверено N из M сессий, статус не fail из-за бюджета', async () => {
+    const source = historySource({
+      s1: [userText('a')],
+      s2: [userText('b')],
+      s3: [userText('c')],
+    });
+    const check = await inspectToolPairs(source, { maxSessions: 2 });
+
+    expect(check.status).toBe('ok');
+    expect(check.detail).toContain('проверено 2 из 3 сессий');
+  });
+
+  it('ошибка чтения одной сессии → не fail, факт в detail', async () => {
+    const source: SessionHistorySource = {
+      listSessionIds: async () => ['bad', 'good'],
+      loadMessages: async (sessionId: string) => {
+        if (sessionId === 'bad') throw new Error('повреждённый документ');
+        return [userText('ok')];
+      },
+    };
+    const check = await inspectToolPairs(source);
+
+    expect(check.status).toBe('ok');
+    expect(check.detail).toContain('не прочитано: 1');
+  });
+
+  it('без источника истории → skipped (не fail)', async () => {
+    const result = await runDoctor({ dataDir: tmpDir });
+    const check = byId(result.checks, 'tool-pairs');
+    expect(check?.status).toBe('skipped');
   });
 });

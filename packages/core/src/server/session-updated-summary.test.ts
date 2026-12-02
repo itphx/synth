@@ -14,7 +14,9 @@
  *     путь: 14 с на сессии в 3829 сообщений);
  *   • `dropTerminalContextFromHistory` — откат контекста терминала при отказе
  *     очереди (публикует `message.deleted` + `session.updated`);
- *   • `notify-parent` — fallback-уведомление родителя фонового прогона.
+ *   • `notify-parent` — уведомление родителя фонового прогона: с ADR-155 п. 2
+ *     прямой записи в историю нет, поэтому `session.updated` этим путём не
+ *     публикуется вовсе (закреплено тестом).
  *
  * Ассерт один и тот же: в payload **нет** ключа `messages` (история — только
  * `GET /sessions/:id/messages`), при этом сводка содержательна: `pending_messages`,
@@ -197,23 +199,23 @@ describe('session.updated — сводка без истории (живые п�
     expect(events).toHaveLength(0);
   });
 
-  it('notify-parent (fallback в историю): session.updated без `messages`', async () => {
+  it('notify-parent: прямой записи в историю нет — ни message.added, ни session.updated', async () => {
     const { sessionManager, eventBus } = createTestApp(tmpDir);
     const session = await sessionManager.createSession({ title: 'parent', userId: 'local' });
     await sessionManager.appendMessage(session.id, makeMessage('раньше'));
     const events = captureEvents(eventBus);
 
-    // Fallback достижим, когда и инъекция, и постановка в очередь не удались:
-    // сессия для очереди «исчезла», а запись в историю проходит.
+    // Оба канала доставки недоступны (сессия «исчезла» для очереди, инъекция
+    // не принята): раньше здесь срабатывал fallback-запись в историю.
+    // ADR-155 п. 2: прямой дозаписи нет — уведомление теряется с `warning`-логом.
     const addPendingMessage = vi.fn(async () => null);
     const enqueueSteerMessage = vi.fn(async () => ({ accepted: false, pending: 0 }));
+    const addMessage = vi.fn();
     const manager = {
       addPendingMessage,
       enqueueSteerMessage,
       getSession: vi.fn(async () => session),
-      addMessage: vi.fn(async (_id: string, message: Message) => {
-        return sessionManager.addMessage(session.id, message);
-      }),
+      addMessage,
     };
     const notify = createBackgroundParentNotifier({
       sessionManager: manager as unknown as SessionManager,
@@ -225,12 +227,11 @@ describe('session.updated — сводка без истории (живые п�
     await notify(session.id, makeMessage('уведомление о фоновом прогоне'));
 
     const types = events.map((e) => e.type);
-    expect(types).toContain('message.added');
-    expect(types).toContain('session.updated');
-    const payload = singleSessionUpdated(events, session.id);
-    expect(payload.messages).toBeUndefined();
-    // Уведомление при этом записано — fallback не «потерял» сообщение.
+    expect(types).not.toContain('message.added');
+    expect(types).not.toContain('session.updated');
+    // История не тронута: сообщение не записано в обход канала доставки.
+    expect(addMessage).not.toHaveBeenCalled();
     const reloaded: Session | null = await sessionManager.getSession(session.id);
-    expect(reloaded?.messages.some((m) => m.content === 'уведомление о фоновом прогоне')).toBe(true);
+    expect(reloaded?.messages.some((m) => m.content === 'уведомление о фоновом прогоне')).toBe(false);
   });
 });

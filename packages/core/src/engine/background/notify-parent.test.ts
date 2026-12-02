@@ -10,10 +10,9 @@
  * Проверяется:
  *   • успех: сообщение уходит в очередь ровно один раз, `addMessage` НЕ
  *     вызывается (историю пополнит процессор);
- *   • отказ постановки (лимит pending) — fallback: `addMessage` + публикация
- *     `message.added`/`session.updated`;
- *   • отказ постановки и отказ записи — уведомление молча теряется (без
- *     публикаций);
+ *   • отказ постановки (лимит pending) — прямой записи в историю нет
+ *     (ADR-155 п. 2: fallback удалён, потеря уходит в `warning`-лог);
+ *   • отказ обоих каналов (инъекция и очередь) — тоже без записи и без публикаций;
  *   • сквозной сценарий с настоящими `SessionManager`/`QueueProcessorManager`:
  *     после обработки сообщение в истории ровно одно.
  */
@@ -187,7 +186,7 @@ describe('createBackgroundParentNotifier — один путь (очередь)'
     expect(enqueued!.recipient).toBe('local');
   });
 
-  it('отказ постановки (лимит pending) → fallback: addMessage + message.added/session.updated', async () => {
+  it('отказ постановки (сессия исчезла / лимит pending) → в историю напрямую не пишем', async () => {
     const { manager, addPendingMessage, addMessage } = mockSessionManager({ pendingResult: null });
     const eventBus = new EventBus();
     const events: Array<{ type: string; data: Record<string, unknown> }> = [];
@@ -199,27 +198,22 @@ describe('createBackgroundParentNotifier — один путь (очередь)'
       processMessage: (async () => ({})) as unknown as ProcessMessageFn,
     });
 
-    await notify('session-1', buildNotification());
+    await expect(notify('session-1', buildNotification())).resolves.toBeUndefined();
 
     expect(addPendingMessage).toHaveBeenCalledTimes(1);
-    expect(addMessage).toHaveBeenCalledTimes(1);
+    // ADR-155 п. 2: fallback-записи в историю нет — ни `addMessage`, ни
+    // `message.added`/`session.updated`. Потеря ушла в `warning`-лог.
+    expect(addMessage).not.toHaveBeenCalled();
     const types = events.map((e) => e.type);
-    expect(types).toContain('message.added');
-    expect(types).toContain('session.updated');
-    // `session.updated` — сводка: история в payload не выкладывается
-    // (`SUMMARY_SERIALIZE_OPTS`), иначе fallback-уведомление выкладывало бы в
-    // канал всю историю родителя.
-    const updated = events.find((e) => e.type === 'session.updated')!;
-    expect(updated.data.messages).toBeUndefined();
-    expect(updated.data.id).toBe(baseSession.id);
-    // Fallback-путь не ставит сообщение в очередь повторно.
+    expect(types).not.toContain('message.added');
+    expect(types).not.toContain('session.updated');
     expect(types).not.toContain('message.accepted');
   });
 
-  it('отказ постановки и отказ записи → уведомление молча теряется (без публикаций)', async () => {
-    const { manager, addMessage } = mockSessionManager({
+  it('отказ постановки и отказ инъекции → уведомление не пишется в историю (без публикаций)', async () => {
+    const { manager, addMessage, enqueueSteerMessage } = mockSessionManager({
       pendingResult: null,
-      addMessageResult: null,
+      steerResult: { accepted: false, pending: 0 },
     });
     const eventBus = new EventBus();
     const events: Array<{ type: string }> = [];
@@ -229,12 +223,15 @@ describe('createBackgroundParentNotifier — один путь (очередь)'
       eventBus,
       processorManager: { createProcessor: vi.fn() } as unknown as QueueProcessorManager,
       processMessage: (async () => ({})) as unknown as ProcessMessageFn,
+      isTurnActive: async () => true,
     });
 
     await expect(notify('session-1', buildNotification())).resolves.toBeUndefined();
 
-    expect(addMessage).toHaveBeenCalledTimes(1);
-    expect(events).toHaveLength(0);
+    // Оба канала отказали — прямой записи в историю нет (ADR-155 п. 2).
+    expect(enqueueSteerMessage).toHaveBeenCalledTimes(1);
+    expect(addMessage).not.toHaveBeenCalled();
+    expect(events.map((e) => e.type)).not.toContain('message.added');
   });
 
   it('активный ход: уведомление уходит в steerInbox, очередь и автоход не трогаются', async () => {
@@ -371,10 +368,10 @@ describe('createBackgroundParentNotifier — сквозной сценарий (
     expect(added.filter((e) => e.type === 'message.added')).toHaveLength(0);
   });
 
-  it('переполненная очередь pending → fallback: уведомление попадает в историю один раз', async () => {
+  it('переполненная очередь pending → в историю напрямую не пишется (ADR-155 п. 2)', async () => {
     const session = await sessionManager.createSession({ title: 'parent' });
     // Заполняем очередь pending до предела (MAX_PENDING = 5) — постановка
-    // уведомления не пройдёт, сработает fallback.
+    // уведомления не пройдёт; fallback-записи в историю больше нет.
     for (let i = 0; i < 5; i++) {
       await sessionManager.addPendingMessage(session.id, buildNotification());
     }
@@ -389,9 +386,9 @@ describe('createBackgroundParentNotifier — сквозной сценарий (
     await notify(session.id, buildNotification());
 
     const loaded = await sessionManager.getSession(session.id);
-    const notifications = (loaded?.messages ?? []).filter(
-      (m) => m.metadata?.type === 'background_run_result',
-    );
-    expect(notifications).toHaveLength(1);
+    // Ни история, ни очередь: отказ по лимиту pending — это потеря, а не
+    // повод писать в обход канала (потеря зафиксирована `warning`-логом).
+    expect(loaded?.messages ?? []).toHaveLength(0);
+    expect(loaded?.pendingMessages ?? []).toHaveLength(5);
   });
 });

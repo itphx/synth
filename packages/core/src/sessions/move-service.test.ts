@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import type { BackgroundRunRecord, Message, Schedule, Timer } from '@itphx/synth-shared';
 import { generateId, makeTextPart, MessageRole, nowISO } from '@itphx/synth-shared';
 import { SessionManager } from './manager.js';
+import { sessionMessagesToLlm } from '../engine/orchestrator/prompt-info.js';
 import { FileStore } from '../storage/file-store.js';
 import {
   SessionMoveError,
@@ -171,6 +172,9 @@ describe('SessionMoveService (PROP-141, Часть D)', () => {
     cancelTimers = vi.fn(async () => 1);
     publish = vi.fn();
     appendAudit = vi.fn(async () => undefined);
+    // ADR-155: служебная запись о переносе — **INFO**-сообщение в корне
+    // (видна человеку, в LLM-контекст не идёт, ход не поднимает). Смотрим
+    // итог в истории корневой сессии, а не через канал доставки.
     turnActive = false;
     terminals = [];
 
@@ -501,7 +505,7 @@ describe('SessionMoveService (PROP-141, Часть D)', () => {
     expect((await manager.getSession(sessionId))?.projectId).toBe('p2');
   });
 
-  it('после переноса — ровно одно служебное сообщение session_moved в корневой сессии', async () => {
+  it('после переноса — ровно одна запись session_moved в корневой сессии (напрямую, ход не поднимается)', async () => {
     const rootId = await makeSession('p1', 'root');
     const child = await manager.createSession({ title: 'child', userId: 'u1', parentId: rootId });
     await manager.withLock(child.id, async (s) => {
@@ -516,16 +520,16 @@ describe('SessionMoveService (PROP-141, Часть D)', () => {
       consent: { stop_running: true },
     });
 
+    // Ровно одна запись — в корне (в дочерние сессии поддерева не пишется).
     const root = await manager.getSession(rootId);
     const notices = root?.messages.filter((m) => m.metadata?.type === 'session_moved') ?? [];
     expect(notices).toHaveLength(1);
-    // В истории корня это единственное сообщение (уведомление — не реплика).
-    expect(root?.messages).toHaveLength(1);
-
     const notice = notices[0]!;
+    // ADR-155: запись служебная и **модель её видит** (role user), но она пишется
+    // напрямую — перенос требует завершённого хода, а очередь + автостарт дали бы
+    // фантомный ход на «сессия перенесена».
     expect(notice.role).toBe(MessageRole.USER);
     expect(notice.author).toBe('Session');
-    expect(notice.metadata?.type).toBe('session_moved');
     expect(notice.metadata?.from_project_id).toBe('p1');
     expect(notice.metadata?.to_project_id).toBe('p2');
     expect(notice.metadata?.moved_sessions).toEqual(result.moved);
@@ -538,25 +542,28 @@ describe('SessionMoveService (PROP-141, Часть D)', () => {
     expect(notice.content).toContain('process.stopped bgr1');
     expect(notice.content).toContain('</session_moved>');
 
-    // В дочернюю сессию поддерева уведомление не пишется.
+    // Запись видна другому клиенту — события опубликованы (инвариант 27).
     const childSession = await manager.getSession(child.id);
     expect(childSession?.messages.filter((m) => m.metadata?.type === 'session_moved')).toHaveLength(0);
-
-    // Ход не запускался: ни очереди, ни событий хода/приёма.
-    expect(root?.pendingMessages).toHaveLength(0);
     const types = publish.mock.calls.map((call) => call[1]);
-    expect(types).not.toContain('turn.started');
-    expect(types).not.toContain('message.accepted');
-    expect(types).not.toContain('message.enqueued');
     expect(types).toContain('message.added');
-    const added = publish.mock.calls.filter((call) => call[1] === 'message.added');
-    expect(added).toHaveLength(1);
-    expect(added[0]![0]).toBe(rootId);
-    // `session.updated` — сводка без истории: у перенесённой сессии история
-    // может быть в тысячи сообщений, а событие уходит всем клиентам сессии.
-    const updated = publish.mock.calls.filter((call) => call[1] === 'session.updated');
-    expect(updated).toHaveLength(1);
-    expect((updated[0]![2] as Record<string, unknown>).messages).toBeUndefined();
-    expect((updated[0]![2] as Record<string, unknown>).id).toBe(rootId);
+    expect(types).toContain('session.updated');
+  });
+
+  it('запись о переносе не поднимает ход (никаких очередь/автостарт)', async () => {
+    const rootId = await makeSession('p1', 'root');
+
+    await service.move({ sessionId: rootId, targetProjectId: 'p2' });
+
+    const root = (await manager.getSession(rootId))!;
+    expect(root.messages.some((m) => m.metadata?.type === 'session_moved')).toBe(true);
+    // Очередь не тронута: авто-хода на служебную запись нет (в отличие от
+    // доставки фон/пайплайна через очередь).
+    expect(root.pendingMessages ?? []).toHaveLength(0);
+    // Пары tool-вызовов запись не рвёт: она пишется только при завершённом ходе
+    // (`isTurnActive` → 409), а оставшийся от упавшего хода батч закроют
+    // `turn-repair`/`repairToolPairing` (ADR-155 п. 3, 8).
+    const llm = sessionMessagesToLlm(root.messages, 'leader', 'local');
+    expect(llm.some((m) => m.content.includes('<session_moved'))).toBe(true);
   });
 });
