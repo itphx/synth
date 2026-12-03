@@ -83,6 +83,9 @@ import {
   // PROP-097 (блок 5b): сервис фоновых шелл-процессов + retention логов.
   ProcessService,
   startProcessLogPruner,
+  // PROP-097 × ADR-150: добивание осиротевших фоновых процессов по pid
+  // (реестр пометил прогон `orphaned`, но сам процесс остался жить в ОС).
+  killOrphanProcesses,
   // ADR-126 §5: сервис реестра скриптов проекта (`!`-запуск).
   ScriptService,
   // ADR-115: GC осиротевших вложений сообщений (blob-хранилище + `blob_refs`).
@@ -1004,6 +1007,24 @@ export async function createStandaloneDeps(
       } catch (err) {
         console.warn(
           `[background] записи о прерванных прогонах не добавлены: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    // PROP-097 × ADR-150: реестр пометил прогоны `orphaned`, но **сами процессы**
+    // остались жить в ОС (PID не убивался) — они держат порты и пишут в лог.
+    // Гасим по pid с проверкой идентичности (SIGTERM → пауза → SIGKILL);
+    // чужой/переиспользованный PID не трогаем. Best-effort: ошибка не роняет старт.
+    if (recovered.length) {
+      try {
+        const killed = await killOrphanProcesses(recovered);
+        if (killed.killed > 0 || killed.failed > 0) {
+          console.log(
+            `[background] осиротевшие процессы: погашено ${killed.killed}, пропущено ${killed.skipped}, ошибок ${killed.failed}`,
+          );
+        }
+      } catch (err) {
+        console.warn(
+          `[background] добивание осиротевших процессов не выполнено: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
     }

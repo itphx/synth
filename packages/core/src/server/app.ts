@@ -787,6 +787,14 @@ export async function createStandaloneApp(config: StandaloneConfig) {
     server,
     wss,
     port,
+    // Graceful shutdown (`main.ts`): остановка приёма и активных ходов требует
+    // тех же экземпляров, что уже собраны в `deps` — новых инстансов не создаём.
+    // `queueManager.stopAll()` → `orchestrator.cancelAll()` → ожидание снятия
+    // маркера `currentStream` (`sessionManager.getSessionMeta`) → закрытие
+    // истории залипших (`recoverStreamingMessages`).
+    queueManager: deps.queueManager,
+    orchestrator: deps.orchestrator,
+    sessionManager: deps.sessionManager,
     // ADR-094: реестр метрик, backend хранения и состояние деградации —
     // для диагностики/тестов и будущих доменных коллекторов.
     metrics,

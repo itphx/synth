@@ -9767,6 +9767,48 @@ export class ChatOrchestrator {
   }
 
   /**
+   * Отменить **все** активные ходы (graceful shutdown).
+   *
+   * Семантика — та же, что у `cancel(streamId)`: сигнал отмены токена + снятие
+   * открытых вопросов сессии. Возвращает число отменённых стримов; повторный
+   * вызов — `0` (токены снимаются самими ходами в `finally`). Не бросает:
+   * сбой отмены одного хода не должен оставить остальные живыми.
+   *
+   * `reason` — только для журнала (у `cancel` причины нет: отмена одна).
+   */
+  cancelAll(reason?: string): number {
+    const streamIds = [...this._cancellationTokens.keys()];
+    let cancelled = 0;
+    for (const streamId of streamIds) {
+      try {
+        this.cancel(streamId);
+        cancelled++;
+      } catch (err) {
+        warning(
+          'ORCHESTRATOR',
+          `отмена хода ${streamId} не выполнена: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    if (cancelled > 0) {
+      info('ORCHESTRATOR', `отменено активных ходов: ${cancelled}${reason ? ` (${reason})` : ''}`);
+    }
+    return cancelled;
+  }
+
+  /**
+   * Сессии с активными ходами (для graceful shutdown: после `cancelAll` нужно
+   * дождаться снятия маркера `currentStream` и закрыть историю залипших).
+   *
+   * Источник — карта «ход → сессия»: она заполняется в начале хода и
+   * очищается в `finally`, поэтому покрывает и ходы, до регистрации токена
+   * которых дело не дошло.
+   */
+  activeSessionIds(): string[] {
+    return [...new Set(this._streamSessions.values())];
+  }
+
+  /**
    * Регистрация внешнего cancel-токена (resume саб-агента): позволяет отменить
    * фоновый прогон обычным путём — orchestrator.cancel(streamId) из
    * POST /sessions/:id/abort (токен ищется в общей карте по streamId).
@@ -9944,6 +9986,10 @@ export class ChatOrchestrator {
       },
     };
     this.registerCancelToken(streamId, cancelToken);
+    // «Ход → сессия»: resume-прогон тоже ход ребёнка — без записи `cancelAll`
+    // не знал бы его сессию, а маркер `currentStream` остался бы после
+    // остановки инстанса (снимается в `finish`).
+    this._streamSessions.set(streamId, childSessionId);
 
     let finished = false;
     const finish = async (): Promise<void> => {
@@ -9960,6 +10006,7 @@ export class ChatOrchestrator {
         tool: 'task_resume',
       });
       this.unregisterCancelToken(streamId);
+      this._streamSessions.delete(streamId);
       try {
         // Снимаем только свой маркер (ADR-118 §10): в сессии мог уже
         // начаться новый ход с другим `streamId`. Условие — внутри мутатора

@@ -579,6 +579,11 @@ export {
   PROCESS_LOG_FLUSH_BYTES,
   PROCESS_LOG_FLUSH_INTERVAL_MS,
   PROCESS_LOG_TAIL_LIMIT,
+  // Осиротевшие фоновые процессы: boot-контур гасит их по pid (SIGTERM → SIGKILL).
+  // Публично: managed-backend собирает тот же boot-контур (паритет core↔backend).
+  killOrphanProcesses,
+  ORPHAN_KILL_GRACE_MS,
+  ORPHAN_START_TOLERANCE_MS,
 } from './engine/processes/index.js';
 export type {
   ProcessLogPrunerOptions,
@@ -590,6 +595,8 @@ export type {
   ProcessServiceOptions,
   ProcessSpawnInput,
   ProcessSpawnResult,
+  OrphanKillDeps,
+  OrphanKillResult,
 } from './engine/processes/index.js';
 // ADR-115: вложения сообщений — сервис (MIME по сигнатуре, лимиты, вычищение
 // метаданных, content-addressed адресация) и GC осиротевших объектов. Публично:

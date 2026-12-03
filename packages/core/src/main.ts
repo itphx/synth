@@ -6,6 +6,16 @@ import { startUpdateScheduler } from './update-scheduler.js';
 import { t as sm } from './engine/system-messages.js';
 import { egressFetch, initTlsTrust } from './security/tls.js';
 import { configureRestart, resolveRestartMode, RESTART_EXIT_CODE, STORAGE_UNAVAILABLE_EXIT_CODE } from './server/restart.js';
+// Graceful shutdown: дренаж HTTP/WS, ожидание остановки ходов и общий дедлайн
+// (тестируемые примитивы — `server/shutdown.ts`; сам `main.ts` — CLI).
+import {
+  closeServers,
+  runShutdownSteps,
+  waitForStreamsStop,
+  resolveShutdownTimeoutMs,
+  DEFAULT_CLOSE_TIMEOUT_MS,
+  DEFAULT_STREAM_STOP_TIMEOUT_MS,
+} from './server/shutdown.js';
 // A1: единая проверка «хранилище недоступно» (общая с managed backend).
 import { isStorageUnavailableError } from './storage/storage-context.js';
 import { resolveExecutionForStartup } from './execution/startup.js';
@@ -18,6 +28,15 @@ import { createMcpCommand } from './cli/mcp-commands.js';
 import { createServiceCommand } from './cli/service-commands.js';
 
 const program = new Command();
+
+/**
+ * Предел одного рискованного await на shutdown (лидер/плагины/хранилище), мс.
+ *
+ * Эти шаги трогают БД (advisory-лок), рантайм плагинов и пул соединений — при
+ * обрыве связи они могут висеть. Таймаут шага не меняет запрошенный код
+ * выхода: последовательность идёт дальше, процесс выходит штатно.
+ */
+const SHUTDOWN_STEP_TIMEOUT_MS = 2_000;
 
 /**
  * ADR-099: применить единое доверие TLS/CA перед исходящими запросами команды.
@@ -329,15 +348,53 @@ program
 
     let shuttingDown = false;
 
-    async function gracefulShutdown(signal: string, exitCode = 0): Promise<void> {
-      if (shuttingDown) return;
-      shuttingDown = true;
-      console.log(`\n[Shutdown] Получен сигнал ${signal}, завершаю...`);
+    /**
+     * Остановить приём и активные ходы.
+     *
+     * Порядок важен: сначала процессоры очереди (новые сообщения больше не
+     * берутся в работу), затем отмена активных ходов, затем ожидание снятия
+     * маркера `currentStream`. У залипших сессий история закрывается сразу
+     * (`recoverStreamingMessages`) — иначе UI видел бы «идущий ход» до первого
+     * хода после рестарта, а незакрытый батч `assistant(tool_calls)` ждал бы
+     * `turn-repair` следующего хода.
+     */
+    async function stopTurns(): Promise<void> {
+      appHandle.queueManager.stopAll();
+      const cancelled = appHandle.orchestrator.cancelAll('shutdown');
+      const affected = appHandle.orchestrator.activeSessionIds();
+      if (cancelled > 0 || affected.length > 0) {
+        console.log(
+          `[Shutdown] отменено ходов: ${cancelled}, сессий с активным ходом: ${affected.length}`,
+        );
+      }
+      if (affected.length === 0) return;
 
-      // Гибрид: закрыть SSE-стрим к удалённому backend, отменить реконнект.
-      await appHandle.disconnectRemote?.().catch(() => {});
-      appHandle.remoteEventBridge?.stop();
+      const sessionManager = appHandle.sessionManager;
+      const stuck = await waitForStreamsStop(affected, {
+        getMeta: (sessionId) => sessionManager.getSessionMeta(sessionId),
+      });
+      if (stuck.length === 0) return;
 
+      console.warn(
+        `[Shutdown] ходы не завершились за ${DEFAULT_STREAM_STOP_TIMEOUT_MS} мс: ${stuck.length} — закрываю историю`,
+      );
+      for (const sessionId of stuck) {
+        try {
+          await sessionManager.recoverStreamingMessages(sessionId);
+        } catch (err) {
+          console.warn(
+            `[Shutdown] восстановление истории ${sessionId} не выполнено: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    }
+
+    /**
+     * Остановить фоновые сервисы инстанса (pruner'ы, метрики, планировщик,
+     * таймеры, источники MCP). Шаги быстрые и не трогают сеть — отдельного
+     * таймаута нет, риск зависания держит общий дедлайн shutdown.
+     */
+    async function stopServices(): Promise<void> {
       // ADR-089: остановить авто-архивацию ephemeral-сессий.
       appHandle.stopEphemeralSweeper?.();
 
@@ -390,46 +447,89 @@ program
       // PROP-141 (Часть B): остановить движок таймеров/будильников.
       await appHandle.stopTimerService?.();
 
-      // ADR-051 (дополнение): остановить цикл выбора лидера и отпустить лок.
-      // A2: шаг трогает БД (advisory-лок) — при обрыве связи он бросает, и это
-      // не должно менять запрошенный код выхода (69 при недоступном хранилище).
-      try {
-        await appHandle.stopLeader?.();
-      } catch (err) {
-        console.warn(
-          `[Shutdown] остановка лидера не выполнена (связь с БД?): ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-
       // ADR-077 (шаг B2): остановить источник MCP-серверов исполнителя.
       appHandle.stopExecutorMcpSource?.();
 
       // PROP-125 §2: остановить источник серверных MCP-серверов гибрида.
       appHandle.stopRemoteMcpSource?.();
+    }
 
-      // ADR-090 (Ф5б-1): снять вклады плагинов (обратный порядок) — до
-      // закрытия хранилища; ошибка деактивации не мешает остановке.
-      if (appHandle.pluginRuntime) {
-        try {
-          await appHandle.pluginRuntime.dispose();
-        } catch {
-          // Деактивация плагинов не должна ломать shutdown.
-        }
+    async function gracefulShutdown(signal: string, exitCode = 0): Promise<void> {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      console.log(`\n[Shutdown] Получен сигнал ${signal}, завершаю...`);
+
+      // Общий дедлайн (`SYNTH_SHUTDOWN_TIMEOUT_MS`, default 10 с): по истечении
+      // оставшиеся шаги пропускаются с предупреждением, а процесс всё равно
+      // выходит с **запрошенным** кодом (75 — рестарт, 69 — нет БД).
+      const result = await runShutdownSteps([
+        {
+          // Гибрид: закрыть SSE-стрим к удалённому backend, отменить реконнект.
+          name: 'remote',
+          run: async () => {
+            await appHandle.disconnectRemote?.().catch(() => {});
+            appHandle.remoteEventBridge?.stop();
+          },
+        },
+        // Приём и ходы — до дренажа HTTP: иначе сервер ждал бы соединения,
+        // которые держат незавершённые стримы.
+        { name: 'turns', run: stopTurns },
+        { name: 'services', run: stopServices },
+        {
+          // ADR-051 (дополнение): остановить цикл выбора лидера и отпустить лок.
+          // A2: шаг трогает БД (advisory-лок) — при обрыве связи он бросает, и это
+          // не должно менять запрошенный код выхода (69 при недоступном хранилище).
+          name: 'leader',
+          timeoutMs: SHUTDOWN_STEP_TIMEOUT_MS,
+          run: async () => {
+            try {
+              await appHandle.stopLeader?.();
+            } catch (err) {
+              console.warn(
+                `[Shutdown] остановка лидера не выполнена (связь с БД?): ${err instanceof Error ? err.message : String(err)}`,
+              );
+            }
+          },
+        },
+        {
+          // ADR-090 (Ф5б-1): снять вклады плагинов (обратный порядок) — до
+          // закрытия хранилища; ошибка деактивации не мешает остановке.
+          name: 'plugins',
+          timeoutMs: SHUTDOWN_STEP_TIMEOUT_MS,
+          run: async () => {
+            if (!appHandle.pluginRuntime) return;
+            try {
+              await appHandle.pluginRuntime.dispose();
+            } catch {
+              // Деактивация плагинов не должна ломать shutdown.
+            }
+          },
+        },
+        {
+          // ADR-097: закрыть backend хранения (пул соединений PG); `file`/`memory`
+          // ресурсов не держат — вызов no-op (см. `StorageContext.close?`).
+          name: 'storage',
+          timeoutMs: SHUTDOWN_STEP_TIMEOUT_MS,
+          run: async () => {
+            if (!appHandle.closeStorage) return;
+            await appHandle.closeStorage().catch(() => {});
+          },
+        },
+        {
+          // Дренаж HTTP/WS — последним и только после остановки ходов:
+          // `process.exit` ниже обрывает всё, что ещё не завершилось.
+          name: 'http',
+          run: () => closeServers(server, wss, { timeoutMs: DEFAULT_CLOSE_TIMEOUT_MS }),
+        },
+      ], { timeoutMs: resolveShutdownTimeoutMs(process.env) });
+
+      if (result.failed.length > 0 || result.timedOut.length > 0) {
+        console.warn(
+          `[Shutdown] завершено с потерями: ошибки [${result.failed.join(', ')}], таймауты [${result.timedOut.join(', ')}]`,
+        );
+      } else {
+        console.log('[Shutdown] Завершено.');
       }
-
-      // ADR-097: закрыть backend хранения (пул соединений PG); `file`/`memory`
-      // ресурсов не держат — вызов no-op (см. `StorageContext.close?`).
-      if (appHandle.closeStorage) {
-        await appHandle.closeStorage().catch(() => {});
-      }
-
-      server.close((err: Error | undefined) => {
-        if (err) console.error('[Shutdown] Server close error:', err);
-      });
-
-      wss.close((err: Error | undefined) => {
-        if (err) console.error('[Shutdown] WSS close error:', err);
-      });
 
       process.exit(exitCode);
     }

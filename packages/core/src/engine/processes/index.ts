@@ -8,6 +8,18 @@
 export { ProcessService } from './service.js';
 export { startProcessLogPruner } from './prune.js';
 export type { ProcessLogPrunerOptions } from './prune.js';
+// Осиротевшие фоновые процессы: реестр помечает прогон `orphaned`, но сам
+// процесс продолжает жить в ОС — boot-контур гасит его по pid (SIGTERM → SIGKILL).
+export {
+  killOrphanProcesses,
+  // Фабрика проверки идентичности PID (шов для тестов: `/proc` есть только на Linux).
+  createDefaultIsOurs,
+  ORPHAN_KILL_GRACE_MS,
+  ORPHAN_START_TOLERANCE_MS,
+  type OrphanKillDeps,
+  type OrphanKillResult,
+  type ProcReader,
+} from './orphans.js';
 export {
   BackgroundUnsupportedError,
   ProcessError,
