@@ -1010,6 +1010,9 @@ export class QueueProcessor {
                 maxRetries: LLM_MAX_ATTEMPTS,
                 retryAt: new Date(Date.now() + delay).toISOString(),
                 ...(result.error ? { error: result.error } : {}),
+                // ADR-041 × durable: причина переживает перезагрузку — плашка,
+                // восстановленная из `activity.retry`, тоже знает тип ошибки.
+                ...(result.errorType ? { errorType: result.errorType } : {}),
               };
             });
             // `error_type` — аддитивное поле (как в `stream.error` ниже):

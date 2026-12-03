@@ -2191,7 +2191,8 @@ export const dict = {
   // --- Steering: interrupting the running turn (ADR-104) ---
   // No "intervened in turn" marker anymore: a joined reply is rendered as a
   // plain bubble (ADR-118 §4).
-  'chat.steer.interruptMarker': 'Step interrupted',
+  'chat.steer.interruptMarker': 'Turn interrupted',
+  'chat.messageStats.interruptedHint': 'Step interrupted: generation stopped before completion',
 
   // Markdown в ответах: заголовок блока кода, кнопки копирования и скачивания.
   'markdown.code.copy': 'Copy',
@@ -2588,24 +2589,12 @@ export const dict = {
   'chat.retry.detailsType': 'Error type: {type}',
   'chat.retry.detailsError': 'Provider response: {error}',
   'chat.retry.detailsInterval': 'Retry interval: {sec} s',
-  // Provider error reasons used by the retry banner (`retryReasonKey`,
-  // `lib/streamErrors`). In ru.ts these are engine keys (they live in the
-  // «Router / провайдеры» section and the UI renders them through
-  // `useResolveI18n`); the en locale normally does not duplicate engine keys
-  // (it degrades to the core text), but the retry banner draws the reason from
-  // the UI dictionary via `t()` — without these templates an English user would
-  // see the raw key. Texts mirror `packages/core/src/engine/system-messages.ts`.
-  'router.timeout': 'Timeout or connection drop to the LLM provider',
-  'router.network_error': 'Failed to connect to the LLM provider (network error)',
-  'router.context_length_exceeded': 'Context window exceeded',
-  'router.rate_limit_exceeded': 'Request rate limit exceeded',
-  'router.access_denied':
-    'Provider denied access (403): check the model access/tariff or choose another model',
-  'router.quota_exceeded': 'Provider quota exceeded (billing/plan limit)',
-  'router.remote_auth_expired':
-    'The server session has expired — sign in to hybrid mode again (authentication required)',
-  'router.output_limit':
-    'The response was cut off by the output token limit (max_tokens exhausted) — repeating the same request will not help',
+  // Причина в плашке автоповтора берётся по ключу `retryReasonKey`, но
+  // движковые ключи (`router.*`) en-словарь НЕ дублирует (конвенция:
+  // `messages/engine-keys.test.ts` — en деградирует на content ядра). В плашке
+  // content нет, поэтому `RetryStatus` делает явный фоллбек на сырой текст
+  // ошибки провайдера (`retry.error`, уже обфусцированный ядром) — так EN видит
+  // осмысленный английский текст, а не сам ключ.
   // Attempt divider inside the answer block: one label only — no "N/M"
   // ("Attempt N/M · retry" and "Continuation after a failure" are removed).
   'chat.attempt.new': 'New attempt',

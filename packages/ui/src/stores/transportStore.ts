@@ -1229,12 +1229,16 @@ export function restoreLiveTurnFromSession(sessionId: string, session: unknown):
     const attempt = typeof activity?.attempt === 'number' ? activity.attempt : 1
     const maxRetries = typeof activity?.maxRetries === 'number' ? activity.maxRetries : 3
     const error = asNonEmptyString(activity?.error)
+    // ADR-041 × durable: тип ошибки переживает reload — плашка показывает
+    // локализованную причину, а не только сырой текст.
+    const errorType = asNonEmptyString(activity?.errorType)
     useChatStore.getState().setStreamRetry(sessionId, {
       streamId: activityStreamId || streamId,
       attempt,
       maxRetries,
       retryInMs: Number.isFinite(retryAtMs) ? Math.max(0, retryAtMs - Date.now()) : 0,
       ...(error ? { error } : {}),
+      ...(errorType ? { errorType } : {}),
     })
   }
 

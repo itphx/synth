@@ -20,6 +20,7 @@ import React from 'react'
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
+import { dict as ruDict } from '@/lib/i18n/messages/ru'
 import { RetryStatus } from './RetryStatus'
 import type { StreamRetry } from '@/stores/chatStore'
 
@@ -60,15 +61,44 @@ afterEach(async () => {
 const BASE: StreamRetry = { streamId: 's-1', attempt: 2, maxRetries: 3, retryInMs: 5000 }
 
 describe('RetryStatus: причина и детали', () => {
-  it('в строке — счётчик и локализованная причина по errorType', async () => {
-    const container = await renderRetry({ ...BASE, errorType: 'rate_limit' })
+  it('в строке — счётчик и локализованная причина по errorType (ru)', async () => {
+    // Причина берётся из ключа `retryReasonKey`; движковые `router.*` живут в
+    // ru-словаре UI (в en их намеренно нет — см. следующий кейс).
+    useI18nStore.setState({ locale: 'ru', dictionary: ruDict, loadingLocale: null })
+    try {
+      const container = await renderRetry({ ...BASE, errorType: 'rate_limit' })
 
-    const row = container.querySelector('[data-testid="retry-status"]') as HTMLElement
-    expect(row.textContent).toContain('Retry 2/3 in')
+      const row = container.querySelector('[data-testid="retry-status"]') as HTMLElement
+      expect(row.textContent).toContain('Повторная попытка 2/3')
+      const reason = container.querySelector('[data-testid="retry-reason"]') as HTMLElement
+      expect(reason).not.toBeNull()
+      expect(reason.textContent).toContain('Превышен лимит частоты запросов')
+    } finally {
+      useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
+    }
+  })
+
+  /**
+   * en-словарь не дублирует движковые ключи (конвенция `engine-keys.test.ts`):
+   * `t()` вернёт сам ключ, и показывать его пользователю нельзя. Фоллбек —
+   * сырой текст ошибки провайдера (ядро уже обфусцировало), а если текста нет —
+   * идентификатор типа.
+   */
+  it('en без перевода — фоллбек на сырой текст провайдера, не ключ', async () => {
+    const container = await renderRetry({
+      ...BASE,
+      errorType: 'rate_limit',
+      error: 'rate limit exceeded (provider)',
+    })
     const reason = container.querySelector('[data-testid="retry-reason"]') as HTMLElement
-    expect(reason).not.toBeNull()
-    // `router.rate_limit_exceeded` — существующий ключ, не копия маппинга.
-    expect(reason.textContent).toContain('Request rate limit exceeded')
+    expect(reason.textContent).toContain('rate limit exceeded (provider)')
+    expect(reason.textContent).not.toContain('router.')
+  })
+
+  it('en без перевода и без текста ошибки — идентификатор типа, не ключ', async () => {
+    const container = await renderRetry({ ...BASE, errorType: 'network_error' })
+    const reason = container.querySelector('[data-testid="retry-reason"]') as HTMLElement
+    expect(reason.textContent).toBe('network_error')
   })
 
   it('детали — свёрнутый <details> с типом, сырым ответом провайдера и интервалом', async () => {

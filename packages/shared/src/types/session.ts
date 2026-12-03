@@ -494,6 +494,12 @@ export interface SessionRetryState {
   retryAt: string;
   /** Текст последней ошибки (может содержать детали провайдера). */
   error?: string;
+  /**
+   * ADR-041: классификация ошибки (`classifyLlmError`) — по ней плашка
+   * автоповтора показывает **локализованную причину**, а не только сырой текст.
+   * Аддитивное поле: у записей до его появления отсутствует (UI берёт `error`).
+   */
+  errorType?: string;
 }
 
 export interface Branch {

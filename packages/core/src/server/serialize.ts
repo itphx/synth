@@ -377,6 +377,9 @@ export function serializeSession(session: Session, opts?: SerializeSessionOption
           maxRetries: session.retry.maxRetries,
           retryAt: session.retry.retryAt,
           ...(session.retry.error ? { error: session.retry.error } : {}),
+          // ADR-041 × durable: тип ошибки — для локализованной причины в плашке
+          // автоповтора после перезагрузки (аддитивно).
+          ...(session.retry.errorType ? { errorType: session.retry.errorType } : {}),
           streamId: session.retry.streamId,
         }
       : (session.currentStream || session.status.blocked)

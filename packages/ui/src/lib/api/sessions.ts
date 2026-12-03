@@ -215,7 +215,7 @@ export interface SessionData {
    * - `busy` — идёт ход (`current_stream`) либо сессия заблокирована;
    * - `retry` — LLM-вызов упал с восстанавливаемой ошибкой, процессор ждёт
    *   backoff (у ядра в этом варианте есть ещё `attempt`/`maxRetries`/
-   *   `retryAt`/`error`; UI читает только `type`).
+   *   `retryAt`/`error`/`errorType`).
    *
    * Поле аддитивное: отсутствие — старый бэкенд, клиент считает «не busy».
    */
@@ -225,6 +225,13 @@ export interface SessionData {
     turnId?: string | null
     /** Идентификатор живого потока (`busy`/`retry`), иначе `null`. */
     streamId?: string | null
+    /** `retry`: номер и предел попыток, момент следующей, текст и тип ошибки. */
+    attempt?: number
+    maxRetries?: number
+    retryAt?: string
+    error?: string
+    /** ADR-041: классификация ошибки — по ней плашка показывает локализованную причину. */
+    errorType?: string
   }
   settings: Record<string, unknown>
   sticky_notes: StickyNoteData[]

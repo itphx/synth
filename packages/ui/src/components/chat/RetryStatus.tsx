@@ -52,10 +52,20 @@ export function RetryStatus({
 }) {
   const { t } = useI18n()
   const secondsLeft = useRetryCountdown(retry.retryInMs)
-  // Причина — по типу ошибки из кадра `stream.retry`. Нет типа (старое ядро,
-  // восстановление из durable `activity.retry`) — причины не выдумываем:
-  // строка остаётся со счётчиком, подробности доступны в деталях.
-  const reason = retry.errorType ? t(retryReasonKey(retry.errorType)) : null
+  /**
+   * Причина — по типу ошибки из кадра `stream.retry` (или из durable
+   * `activity.retry`).
+   *
+   * `t()` возвращает **сам ключ**, если перевода нет: en-словарь намеренно не
+   * дублирует движковые ключи (`router.*` живут в `core/system-messages.ts`,
+   * в en UI они деградируют на `content`). В плашке `content` нет — поэтому
+   * фоллбек явный: сырой текст ошибки провайдера (ядро его уже обфусцировало).
+   * Так EN-пользователь видит английский текст провайдера, а не `router.xxx`.
+   */
+  const reasonKey = retry.errorType ? retryReasonKey(retry.errorType) : null
+  const translated = reasonKey ? t(reasonKey) : null
+  const localizedReason = translated && translated !== reasonKey ? translated : null
+  const reason = localizedReason ?? (retry.errorType ? retry.errorType : null) ?? null
   const intervalSec = Math.max(1, Math.ceil(retry.retryInMs / 1000))
 
   return (
@@ -72,11 +82,11 @@ export function RetryStatus({
             sec: String(secondsLeft),
           })}
         </span>
-        {reason && (
-          <span data-testid="retry-reason" className="min-w-0 text-xs text-muted-foreground">
-            {reason}
-          </span>
-        )}
+          {reason && (
+            <span data-testid="retry-reason" className="min-w-0 text-xs text-muted-foreground">
+              {localizedReason ?? retry.error ?? reason}
+            </span>
+          )}
         <div className="ml-auto flex items-center gap-1">
           <button
             onClick={onRetryNow}
@@ -111,12 +121,13 @@ export function RetryStatus({
         <div className="mt-1 space-y-0.5 text-[0.6875rem] text-muted-foreground">
           {reason && (
             <div data-testid="retry-details-type">
-              {t('chat.retry.detailsType', { type: reason })}
+              {t('chat.retry.detailsType', { type: localizedReason ?? retry.error ?? retry.errorType ?? '' })}
             </div>
           )}
-          {retry.error && (
+          {retry.error && retry.error !== localizedReason && (
             // Сырой ответ провайдера: `break-words` — иначе длинный JSON
-            // распирает плашку по ширине ленты.
+            // распирает плашку по ширине ленты. Не дублируем его, если он уже
+            // показан как причина (когда перевода нет — см. `localizedReason`).
             <div data-testid="retry-details-error" className="break-words">
               {t('chat.retry.detailsError', { error: retry.error })}
             </div>

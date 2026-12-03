@@ -30,6 +30,9 @@ import type { MessageData } from '@/stores/chatStore'
 
 const INTERRUPTED = 'Шаг прерван'
 const INTERRUPT_MARKER = 'Прерывание хода'
+// Тултип бейджа шага — свой ключ (`chat.messageStats.interruptedHint`): он про
+// прерванную генерацию шага, а не про вмешательство в ход у реплики.
+const INTERRUPTED_HINT = 'Шаг прерван: генерация оборвалась до завершения'
 
 /** Минимальный MessageData-каркас. */
 function makeMessage(partial: Partial<MessageData>): MessageData {
@@ -111,7 +114,7 @@ describe('ChatMessage: маркеры сообщения в шапке отве�
     const badge = header.querySelector('[data-testid="message-interrupted-badge"]') as HTMLElement
     expect(badge).not.toBeNull()
     expect(badge.textContent).toContain(INTERRUPTED)
-    expect(badge.getAttribute('title')).toBe(INTERRUPT_MARKER)
+    expect(badge.getAttribute('title')).toBe(INTERRUPTED_HINT)
     // Бейдж — прямой потомок шапки (стоит в одном ряду с бейджами агента/модели).
     expect(badge.parentElement).toBe(header)
     // Оформление — компактный бейдж того же размера, что и остальные маркеры.

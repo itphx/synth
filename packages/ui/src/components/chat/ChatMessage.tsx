@@ -511,7 +511,7 @@ function ChatMessageInner({
     <span
       data-testid="message-interrupted-badge"
       className={cn(MESSAGE_BADGE_CLASS, 'bg-status-warning/15 text-status-warning')}
-      title={t('chat.steer.interruptMarker')}
+      title={t('chat.messageStats.interruptedHint')}
     >
       <Icon name="stop" className="size-3" />
       {t('chat.messageStats.interrupted')}
