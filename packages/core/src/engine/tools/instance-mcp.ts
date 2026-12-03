@@ -438,6 +438,7 @@ export const synthMcpAddTool: ToolDefinition = {
     + 'Secrets in config (env/headers) are never returned.',
   parameters: addSchema,
   capabilities: [ToolCapability.INSTANCE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -565,6 +566,7 @@ export const synthMcpUpdateTool: ToolDefinition = {
     + 'credential auth, network policy for user HTTP/SSE). Secrets are never returned.',
   parameters: updateSchema,
   capabilities: [ToolCapability.INSTANCE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -665,6 +667,7 @@ export const synthMcpRemoveTool: ToolDefinition = {
     + 'Disconnects the server first, then removes the registry record and syncs the manager.',
   parameters: removeSchema,
   capabilities: [ToolCapability.INSTANCE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -718,6 +721,7 @@ export const synthMcpEnableTool: ToolDefinition = {
     + 'Returns the effective scope for this session.',
   parameters: enableSchema,
   capabilities: [ToolCapability.INSTANCE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -918,6 +922,7 @@ export const synthMcpReconnectTool: ToolDefinition = {
     + 'Returns status and tool names; on failure the reason is returned as text.',
   parameters: reconnectSchema,
   capabilities: [ToolCapability.INSTANCE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);

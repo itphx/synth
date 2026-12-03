@@ -415,6 +415,7 @@ export const gitStatusTool: ToolDefinition = {
     timeout: gitTimeoutSchema,
   }),
   capabilities: [ToolCapability.GIT_READ],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — git-команда не стартует (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -469,6 +470,7 @@ export const gitDiffTool: ToolDefinition = {
     timeout: gitTimeoutSchema,
   }),
   capabilities: [ToolCapability.GIT_READ],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — git-команда не стартует (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -534,6 +536,7 @@ export const gitLogTool: ToolDefinition = {
     timeout: gitTimeoutSchema,
   }),
   capabilities: [ToolCapability.GIT_READ],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — git-команда не стартует (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -590,6 +593,7 @@ export const gitCommitTool: ToolDefinition = {
     timeout: gitTimeoutSchema,
   }),
   capabilities: [ToolCapability.GIT_WRITE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — git-команда не стартует (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -647,6 +651,7 @@ export const gitPushTool: ToolDefinition = {
     timeout: gitTimeoutSchema,
   }),
   capabilities: [ToolCapability.GIT_WRITE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — git-команда не стартует (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -735,6 +740,7 @@ export const gitPullTool: ToolDefinition = {
     timeout: gitTimeoutSchema,
   }),
   capabilities: [ToolCapability.GIT_WRITE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — git-команда не стартует (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -820,6 +826,7 @@ export const gitCheckoutTool: ToolDefinition = {
     timeout: gitTimeoutSchema,
   }),
   capabilities: [ToolCapability.GIT_WRITE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — git-команда не стартует (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -883,6 +890,7 @@ export const gitBranchListTool: ToolDefinition = {
     timeout: gitTimeoutSchema,
   }),
   capabilities: [ToolCapability.GIT_READ],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — git-команда не стартует (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -959,6 +967,7 @@ export const gitShowTool: ToolDefinition = {
     timeout: gitTimeoutSchema,
   }),
   capabilities: [ToolCapability.GIT_READ],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — git-команда не стартует (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -1027,6 +1036,7 @@ export const gitBlameTool: ToolDefinition = {
     timeout: gitTimeoutSchema,
   }),
   capabilities: [ToolCapability.GIT_READ],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — git-команда не стартует (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -1095,6 +1105,7 @@ export const gitStashTool: ToolDefinition = {
     timeout: gitTimeoutSchema,
   }),
   capabilities: [ToolCapability.GIT_WRITE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — git-команда не стартует (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

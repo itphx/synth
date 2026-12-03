@@ -18,7 +18,9 @@
  *
  *  - {@link findOpenToolCalls} — что именно осталось незакрытым в хвосте;
  *  - {@link closeOpenToolCalls} — закрыть их: либо результатом резолвера
- *    (доигрывание), либо tombstone-текстом `tool.result_lost`;
+ *    (доигрывание), либо tombstone-текстом по стратегии восстановления тула
+ *    (`ToolDefinition.recovery`, ADR-155 аддендум: `tombstone` → «проверь
+ *    состояние», `replay`/неизвестный → `tool.result_lost`);
  *  - {@link resumeOpenTaskCalls} — специализация для `task`: найти ребёнка по
  *    durable-связке `Session.parentCallId` и записать его итог результатом
  *    **своего** вызова (ADR-155 п. 4/5).
@@ -51,6 +53,13 @@ import { serializeMessage } from '../../server/serialize.js';
 import { warning } from '../../logger.js';
 import { t as sm } from '../system-messages.js';
 import { findChildSessionByCallId } from '../tools/task/child-session.js';
+// ADR-155 (аддендум): стратегия восстановления объявлена у каждого встроенного
+// тула (`ToolDefinition.recovery`), каталог наполняет `tools/index.ts`.
+// Импорт — из **листового** модуля `tools/recovery.ts`, а не из агрегатора
+// `tools/index.ts`: этот файл достижим из `task/tool.ts` → `run-cycle.ts` →
+// `stop-record.ts`, и импорт агрегатора замкнул бы цикл, оставляя `undefined`
+// в `ALL_BUILTIN_TOOLS` при входе в граф со стороны `task/tool`.
+import { builtinToolRecovery } from '../tools/recovery.js';
 
 const LOG_GROUP = 'TURN_REPAIR';
 
@@ -96,7 +105,7 @@ export interface ResumeOpenTaskCallsResult {
   resumed: number;
   /** Ребёнок найден, но доиграть не удалось — записан error-конверт. */
   failed: number;
-  /** Прочие инструменты и `task` без ребёнка — tombstone (`tool.result_lost`). */
+  /** Прочие инструменты — tombstone по стратегии восстановления тула. */
   tombstoned: number;
   /** Вызовы, уже закрытые параллельным путём (результат не дописан). */
   skipped?: number;
@@ -223,9 +232,47 @@ function buildToolResultMessage(
   };
 }
 
+/**
+ * Тулы с доменным резолвером (ADR-155 п. 4/5): открытый вызов закрывает
+ * резолвер (`task` — ребёнок по `Session.parentCallId`, `question` — запись
+ * вопроса), а tombstone здесь — только страховка на случай недоступного
+ * резолвера. Поэтому текст прежний (`tool.result_lost`): «проверь побочные
+ * эффекты» к ним не относится — их состояние durable и доигрывается.
+ *
+ * Список фиксирован: расширять его — значит добавлять резолвер, а не править
+ * текст. Гейт — `engine/tools/recovery-census.test.ts`.
+ */
+const RESOLVER_TOOLS: ReadonlySet<string> = new Set(['task', 'question']);
+
 /** Tombstone-контент потерянного вызова (тот же текст, что на отправке). */
 function tombstoneContent(): string {
   return sm('tool.result_lost');
+}
+
+/**
+ * Контент и метаданные tombstone-результата по стратегии восстановления тула.
+ *
+ * - `tombstone` (побочные эффекты) — новый текст `tool.result_unknown_side_effects`:
+ *   неизвестно, успел ли вызов выполниться, повтор опасен → сначала проверка
+ *   состояния. Метаданные несут `recovery: 'tombstone'` (видно, почему текст такой);
+ * - `replay` — переисполнение безопасно, но в этом слайсе его ещё нет: результат
+ *   потерян, пишется прежний `tool.result_lost` + `recovery: 'replay'` (следующему
+ *   шагу есть за что зацепиться);
+ * - тул вне реестра встроенных (MCP/плагин/неизвестный) и тулы с резолвером —
+ *   прежний `tool.result_lost` без `recovery` (fail-safe, поведение не меняется).
+ */
+function tombstoneFor(call: OpenToolCall): { content: string; metadata: Record<string, unknown> } {
+  const recovery = RESOLVER_TOOLS.has(call.name) ? undefined : builtinToolRecovery(call.name);
+  if (recovery === 'tombstone') {
+    return {
+      content: sm('tool.result_unknown_side_effects'),
+      metadata: { repair: 'lost', recovery: 'tombstone' },
+    };
+  }
+  return {
+    content: tombstoneContent(),
+    metadata: { repair: 'lost', ...(recovery ? { recovery } : {}) },
+  };
 }
 
 /**
@@ -242,7 +289,8 @@ export function applyTombstones(
 ): Message[] {
   const added: Message[] = [];
   for (const call of calls) {
-    const message = buildToolResultMessage(call, tombstoneContent(), { repair: 'lost' });
+    const { content, metadata } = tombstoneFor(call);
+    const message = buildToolResultMessage(call, content, metadata);
     messages.push(message);
     added.push(message);
   }
@@ -402,12 +450,16 @@ export async function closeOpenToolCalls(deps: {
         result = null;
       }
     }
-    plans.push({
-      call,
-      content: result ? result.content : tombstoneContent(),
-      metadata: { ...(result?.metadata ?? {}), repair: result ? 'repaired' : 'lost' },
-      kind: result ? 'resolved' : 'tombstoned',
-    });
+    plans.push(
+      result
+        ? {
+            call,
+            content: result.content,
+            metadata: { ...(result.metadata ?? {}), repair: 'repaired' },
+            kind: 'resolved',
+          }
+        : { call, ...tombstoneFor(call), kind: 'tombstoned' },
+    );
   }
 
   const outcome = await writeClosePlans(deps, deps.sessionId, plans);
@@ -457,8 +509,9 @@ function taskErrorEnvelope(reason: string, childSessionId?: string): string {
  *    `metadata.resume_failed: true` (сбой резолвера не теряется: пишется
  *    error-конверт, а не tombstone);
  *  - `task` без ребёнка → error-конверт `task.repair_child_unknown`;
- *  - любой другой инструмент → tombstone `tool.result_lost`: результат
- *    неизвестен, модель переспросит сама.
+ *  - любой другой инструмент → tombstone по стратегии восстановления тула
+ *    (`tombstoneFor`): для тулов с побочными эффектами — «проверь состояние»,
+ *    для read-only и неизвестных — `tool.result_lost`.
  *
  * Порядок записей — порядок `toolCalls` исходного `assistant`.
  */
@@ -476,12 +529,7 @@ export async function resumeOpenTaskCalls(deps: {
   const plans: ClosePlan[] = [];
   for (const call of open) {
     if (call.name !== 'task') {
-      plans.push({
-        call,
-        content: tombstoneContent(),
-        metadata: { repair: 'lost' },
-        kind: 'tombstoned',
-      });
+      plans.push({ call, ...tombstoneFor(call), kind: 'tombstoned' });
       continue;
     }
 

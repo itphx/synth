@@ -103,6 +103,7 @@ export const planEnterTool: ToolDefinition = {
     + 'Work with the project plan via plan_read/plan_write. Finish via plan_exit to switch back to act mode.',
   parameters: z.object({}).describe('No parameters required'),
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'tombstone',
   async execute(_args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -132,6 +133,7 @@ export const planExitTool: ToolDefinition = {
     + 'The plan itself lives in the project (managed via plan_write) and is not passed as an argument here.',
   parameters: z.object({}).describe('No parameters required'),
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'tombstone',
   async execute(_args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -176,6 +178,7 @@ export const planReadTool: ToolDefinition = {
     + 'The plan is bound to the project — if the session has no project, the plan is unavailable.',
   parameters: z.object({}),
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'replay',
   async execute(_args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -196,6 +199,7 @@ export const planListTool: ToolDefinition = {
     + '(the full ProjectPlan). The plan is bound to the project.',
   parameters: z.object({}),
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'replay',
   async execute(_args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -363,6 +367,7 @@ export const planWriteTool: ToolDefinition = {
     + 'use plan_read for the full plan as markdown. The plan is bound to the project.',
   parameters: planWriteSchema,
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

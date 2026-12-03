@@ -143,6 +143,7 @@ export const writeFileTool: ToolDefinition = {
       .describe('Secret file mode (mode 0600): false disables the automatic rule for secret references, true forces it'),
   }),
   capabilities: [ToolCapability.FILE_WRITE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -270,6 +271,7 @@ export const editFileTool: ToolDefinition = {
       .describe('Secret file mode (mode 0600): false disables the automatic rule for secret references, true forces it'),
   }),
   capabilities: [ToolCapability.FILE_WRITE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -467,6 +469,7 @@ export const createDirectoryTool: ToolDefinition = {
     path: z.string().describe('Path to the directory to create (absolute or relative to the working directory)'),
   }),
   capabilities: [ToolCapability.FILE_WRITE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -507,6 +510,7 @@ export const deleteFileTool: ToolDefinition = {
     file_path: z.string().describe('Path to the file to delete (absolute or relative to the working directory)'),
   }),
   capabilities: [ToolCapability.FILE_WRITE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

@@ -61,6 +61,7 @@ export const taskTool: ToolDefinition = {
     + 'IMPORTANT: You must NOT ask the user to use the task tool — use it yourself proactively.',
   parameters: taskParametersSchema,
   capabilities: [ToolCapability.TASK],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     const parsed = this.parameters.safeParse(args);
     if (!parsed.success) {

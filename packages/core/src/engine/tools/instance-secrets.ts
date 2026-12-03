@@ -487,6 +487,7 @@ export const synthSecretListTool: ToolDefinition = {
     + 'Use synth_secret_refs to see who consumes a record.',
   parameters: listSchema,
   capabilities: [ToolCapability.SECRETS],
+  recovery: 'replay',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -557,6 +558,7 @@ export const synthSecretGetTool: ToolDefinition = {
     + 'never returned and there is no reveal: use synth_secret_refs to see the consumers of the record.',
   parameters: getSchema,
   capabilities: [ToolCapability.SECRETS],
+  recovery: 'replay',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -606,6 +608,7 @@ export const synthSecretRefsTool: ToolDefinition = {
     + 'would allow deleting a live secret).',
   parameters: refsSchema,
   capabilities: [ToolCapability.SECRETS],
+  recovery: 'replay',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -713,6 +716,7 @@ export const synthSecretCreateTool: ToolDefinition = {
     + 'every mutation is journaled in the security audit (scope "vault") without the value.',
   parameters: createSchema,
   capabilities: [ToolCapability.SECRETS],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -812,6 +816,7 @@ export const synthSecretUpdateTool: ToolDefinition = {
     + 'only; the mutation is journaled (scope "vault") without the value.',
   parameters: updateSchema,
   capabilities: [ToolCapability.SECRETS],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -946,6 +951,7 @@ export const synthSecretRotateTool: ToolDefinition = {
     + 'without the value.',
   parameters: rotateSchema,
   capabilities: [ToolCapability.SECRETS],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -1020,6 +1026,7 @@ export const synthSecretRevokeTool: ToolDefinition = {
     + 'is journaled (scope "vault", action revoke) without the value.',
   parameters: revokeSchema,
   capabilities: [ToolCapability.SECRETS],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -1085,6 +1092,7 @@ export const synthSecretRestoreTool: ToolDefinition = {
     + 'metadata only; the mutation is journaled (scope "vault", action update, reason restore).',
   parameters: restoreSchema,
   capabilities: [ToolCapability.SECRETS],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -1154,6 +1162,7 @@ export const synthSecretDeleteTool: ToolDefinition = {
     + '"no refs" would delete a live secret). The mutation is journaled (scope "vault") without the value.',
   parameters: deleteSchema,
   capabilities: [ToolCapability.SECRETS],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);

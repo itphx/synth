@@ -561,6 +561,7 @@ export const timerTool: ToolDefinition = {
     + 'update (delay/comment/name), stop (no more firings, record stays), delete (remove the record).',
   parameters: timerToolSchema,
   capabilities: [ToolCapability.SCHEDULE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
 
@@ -726,6 +727,7 @@ export const alarmTool: ToolDefinition = {
     + 'stop (no more firings, record stays), delete (remove the record).',
   parameters: alarmToolSchema,
   capabilities: [ToolCapability.SCHEDULE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
 

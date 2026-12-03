@@ -130,6 +130,7 @@ export const sshKeysListTool: ToolDefinition = {
     + 'to a specific agent. If the list is empty, the user has to add a key in Settings → SSH keys.',
   parameters: sshKeysListSchema,
   capabilities: [ToolCapability.GIT_READ],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — стор не читаем (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

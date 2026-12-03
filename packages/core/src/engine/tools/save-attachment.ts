@@ -331,6 +331,7 @@ export const saveAttachmentTool: ToolDefinition = {
       ),
   }),
   capabilities: [ToolCapability.FILE_WRITE],
+  recovery: 'tombstone',
   async execute(args, ctx: ToolContext): Promise<ToolResult> {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

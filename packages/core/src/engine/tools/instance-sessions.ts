@@ -286,6 +286,7 @@ export const synthSessionsActiveTool: ToolDefinition = {
     + 'false to see only working sessions. Use it before restarting or stopping work on the instance.',
   parameters: sessionsActiveSchema,
   capabilities: [ToolCapability.SESSIONS],
+  recovery: 'replay',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -390,6 +391,7 @@ export const synthSessionStopTool: ToolDefinition = {
     + 'not an error: the answer reports stopped:false, was_running:false.',
   parameters: sessionStopSchema,
   capabilities: [ToolCapability.SESSIONS],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -472,6 +474,7 @@ export const synthSessionResumeTool: ToolDefinition = {
     + 'instance ADMIN. An instance restart does not resume anything by itself — this tool is the explicit step.',
   parameters: sessionResumeSchema,
   capabilities: [ToolCapability.SESSIONS],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);

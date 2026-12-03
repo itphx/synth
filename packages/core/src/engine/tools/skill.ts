@@ -31,6 +31,7 @@ export const skillTool: ToolDefinition = {
     file_path: z.string().optional().describe('Relative path of a supporting file inside the skill directory'),
   }),
   capabilities: [ToolCapability.FILE_READ],
+  recovery: 'replay',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);

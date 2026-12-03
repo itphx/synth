@@ -256,6 +256,7 @@ export const synthInfoTool: ToolDefinition = {
     + 'a warning code is returned.',
   parameters: z.object({}),
   capabilities: [ToolCapability.INSTANCE],
+  recovery: 'replay',
   async execute(_args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const extra = getExtra(ctx);
@@ -368,6 +369,7 @@ export const synthMcpListTool: ToolDefinition = {
     + 'values are never returned.',
   parameters: z.object({}),
   capabilities: [ToolCapability.INSTANCE],
+  recovery: 'replay',
   async execute(_args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const extra = getExtra(ctx);
@@ -530,6 +532,7 @@ export const synthMcpTestTool: ToolDefinition = {
     + 'is not configured, lists available names from the registry.',
   parameters: synthMcpTestSchema,
   capabilities: [ToolCapability.INSTANCE],
+  recovery: 'replay',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);

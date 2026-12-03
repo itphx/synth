@@ -521,6 +521,7 @@ export const synthSessionInspectTool: ToolDefinition = {
     + 'synth_session_history with include_text for text).',
   parameters: sessionInspectSchema,
   capabilities: [ToolCapability.DIAGNOSTICS],
+  recovery: 'replay',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -600,6 +601,7 @@ export const synthPermissionJournalTool: ToolDefinition = {
     + 'are included.',
   parameters: permissionJournalSchema,
   capabilities: [ToolCapability.DIAGNOSTICS],
+  recovery: 'replay',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -694,6 +696,7 @@ export const synthSessionPendingTool: ToolDefinition = {
     + 'arguments are not included: no command lines or secrets.',
   parameters: sessionPendingSchema,
   capabilities: [ToolCapability.DIAGNOSTICS],
+  recovery: 'replay',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -838,6 +841,7 @@ export const synthSessionHistoryTool: ToolDefinition = {
     + 'or an AUDITOR.',
   parameters: sessionHistorySchema,
   capabilities: [ToolCapability.DIAGNOSTICS],
+  recovery: 'replay',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);

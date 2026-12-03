@@ -13,7 +13,15 @@
  *    а служебный проход не двигает `updatedAt`;
  *  - `resumeOpenTaskCalls`: итог ребёнка пишется результатом **своего** вызова,
  *    ненайденный ребёнок → `task.repair_child_unknown`, прочие инструменты →
- *    tombstone `tool.result_lost`; порядок записей = порядок `toolCalls`.
+ *    tombstone по стратегии восстановления тула; порядок записей = порядок
+ *    `toolCalls`.
+ *
+ * ADR-155 (аддендум): текст tombstone зависит от `ToolDefinition.recovery`:
+ *  - `tombstone` (побочные эффекты) → `tool.result_unknown_side_effects`
+ *    («вызов мог выполниться, проверь состояние») + `metadata.recovery`;
+ *  - `replay` (read-only) и **неизвестный** тул → прежний `tool.result_lost`;
+ *  - `task`/`question` — доменные резолверы, tombstone у них только страховка,
+ *    поэтому текст тоже прежний.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -24,6 +32,11 @@ import { FileStore } from '../../storage/file-store.js';
 import { SessionManager } from '../../sessions/manager.js';
 import { EventBus } from '../../events/bus.js';
 import { t as sm } from '../system-messages.js';
+// ADR-155 (аддендум): шов берёт стратегию восстановления из каталога встроенных
+// тулов, а каталог наполняет `tools/index.ts` на композиционном корне (в движке —
+// при создании реестра). Тест грузит его явно: иначе `execute_shell` выглядел бы
+// «неизвестным тулом» и проверка нового текста проходила бы по неверной причине.
+import '../tools/index.js';
 import {
   closeOpenToolCalls,
   findOpenToolCalls,
@@ -195,7 +208,10 @@ describe('findOpenToolCalls / closeOpenToolCalls на сессии', () => {
     const session = (await sessionManager.getSession(sessionId))!;
     const tool = session.messages.find((m) => m.role === MessageRole.TOOL)!;
     expect(tool.toolCallId).toBe('call_1');
-    expect(tool.content).toBe(sm('tool.result_lost'));
+    // `execute_shell` — побочные эффекты (`recovery: 'tombstone'`): повтор опасен,
+    // поэтому текст не «результат потерян», а «вызов мог выполниться».
+    expect(tool.content).toBe(sm('tool.result_unknown_side_effects'));
+    expect(tool.metadata?.recovery).toBe('tombstone');
     expect(tool.metadata?.type).toBe('tool_result');
     expect(tool.metadata?.tool_name).toBe('execute_shell');
     // Ремонт больше нечего закрывать.
@@ -462,10 +478,52 @@ describe('resumeOpenTaskCalls', () => {
     const parent = (await sessionManager.getSession(parentId))!;
     const tools = parent.messages.filter((m) => m.role === MessageRole.TOOL);
     expect(tools.map((m) => m.toolCallId)).toEqual(['call_shell', 'call_task', 'call_read']);
-    expect(tools[0]!.content).toBe(sm('tool.result_lost'));
+    // `execute_shell` — побочные эффекты: «проверь состояние» (повтор опасен).
+    expect(tools[0]!.content).toBe(sm('tool.result_unknown_side_effects'));
+    expect(tools[0]!.metadata?.recovery).toBe('tombstone');
     expect(tools[1]!.content).toBe('<task_result>итог</task_result>');
     expect(tools[1]!.metadata?.child_session_id).toBe(childId);
+    // `read_file` — read-only (`recovery: 'replay'`): прежний текст «результат потерян».
     expect(tools[2]!.content).toBe(sm('tool.result_lost'));
+    expect(tools[2]!.metadata?.recovery).toBe('replay');
+  });
+
+  /**
+   * ADR-155 (аддендум): два текста tombstone различаются **по стратегии тула**, а
+   * не по пути восстановления. Кейс фиксирует границу: побочные эффекты →
+   * «проверь состояние», read-only → «результат потерян», неизвестный тул
+   * (MCP/плагин/удалённый) → прежний текст (fail-safe).
+   */
+  it('текст tombstone выбирается по recovery: tombstone / replay / неизвестный', async () => {
+    const parentId = await makeParent([
+      { id: 'call_shell', name: 'execute_shell' },
+      { id: 'call_read', name: 'read_file' },
+      { id: 'call_unknown', name: 'mcp_unknown_tool' },
+    ]);
+
+    const result = await resumeOpenTaskCalls({
+      sessionManager,
+      eventBus,
+      sessionId: parentId,
+      resumeChild: async () => ({ content: 'не должно вызываться' }),
+    });
+
+    expect(result).toEqual({ resumed: 0, failed: 0, tombstoned: 3 });
+    const tools = (await sessionManager.getSession(parentId))!.messages
+      .filter((m) => m.role === MessageRole.TOOL);
+    expect(tools.map((m) => m.toolCallId)).toEqual(['call_shell', 'call_read', 'call_unknown']);
+
+    // Побочные эффекты: повтор опасен — сначала проверка состояния.
+    expect(tools[0]!.content).toBe(sm('tool.result_unknown_side_effects'));
+    expect(tools[0]!.metadata?.recovery).toBe('tombstone');
+    // Read-only: переисполнение безопасно, но в этом слайсе его ещё нет.
+    expect(tools[1]!.content).toBe(sm('tool.result_lost'));
+    expect(tools[1]!.metadata?.recovery).toBe('replay');
+    // Не из каталога встроенных: поведение до аддендума, без `recovery`.
+    expect(tools[2]!.content).toBe(sm('tool.result_lost'));
+    expect(tools[2]!.metadata?.recovery).toBeUndefined();
+    // Общий маркер ремонта у всех трёх — прежний.
+    for (const tool of tools) expect(tool.metadata?.repair).toBe('lost');
   });
 
   it('параллельные вызовы: один результат на вызов, второй проход пропускает', async () => {

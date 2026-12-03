@@ -277,6 +277,7 @@ export const synthMaintenanceStatusTool: ToolDefinition = {
     + 'and synth_backup_list for the archives.',
   parameters: z.object({}),
   capabilities: [ToolCapability.INSTANCE],
+  recovery: 'replay',
   async execute(_args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const deps = maintenanceDeps(ctx, this.name);
@@ -324,6 +325,7 @@ export const synthMaintenanceDoctorTool: ToolDefinition = {
     + 'each check has id, title, status (ok|warn|fail|skipped), detail and hint.',
   parameters: z.object({}),
   capabilities: [ToolCapability.INSTANCE],
+  recovery: 'replay',
   async execute(_args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const deps = maintenanceDeps(ctx, this.name);
@@ -388,6 +390,7 @@ export const synthBackupListTool: ToolDefinition = {
     + 'are not read; a broken or foreign file is skipped instead of failing the list.',
   parameters: backupListSchema,
   capabilities: [ToolCapability.INSTANCE],
+  recovery: 'replay',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -449,6 +452,7 @@ export const synthBackupCreateTool: ToolDefinition = {
     + 'Restoring is a separate offline step: synth_restore_request.',
   parameters: backupCreateSchema,
   capabilities: [ToolCapability.INSTANCE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -554,6 +558,7 @@ export const synthRestoreRequestTool: ToolDefinition = {
     + 'be restored this way — only via the CLI, the key is not available to the server. Requires confirm: true.',
   parameters: restoreRequestSchema,
   capabilities: [ToolCapability.INSTANCE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -623,6 +628,7 @@ export const synthRestoreCancelTool: ToolDefinition = {
     + 'The data directory itself is not touched (restore is an offline operation).',
   parameters: z.object({}),
   capabilities: [ToolCapability.INSTANCE],
+  recovery: 'tombstone',
   async execute(_args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const denied = requireAdmin(ctx);
@@ -670,6 +676,7 @@ export const synthRestartRequestTool: ToolDefinition = {
     + 'reported as maintenance.restart_unsupported. Requires confirm: true.',
   parameters: restartSchema,
   capabilities: [ToolCapability.INSTANCE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -750,6 +757,7 @@ export const synthMaintenanceAuditTool: ToolDefinition = {
     + 'an empty list is returned.',
   parameters: auditSchema,
   capabilities: [ToolCapability.INSTANCE],
+  recovery: 'replay',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);

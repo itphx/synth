@@ -320,6 +320,7 @@ export const projectCreateTool: ToolDefinition = {
     + 'use project_workspace_set (or the UI) for that. The response reports the workspace relative to the root.',
   parameters: projectCreateSchema,
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -502,6 +503,7 @@ export const projectAttachTool: ToolDefinition = {
     + 'project_workspace_set is called (the response reports the warning).',
   parameters: projectAttachSchema,
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -733,6 +735,7 @@ export const projectUpdateTool: ToolDefinition = {
     + 'Only the provided fields are changed. Requires write access to the project.',
   parameters: projectUpdateSchema,
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -821,6 +824,7 @@ export const projectWorkspaceSetTool: ToolDefinition = {
     + 'workspace path relative to the managed root. Requires write access to the project.',
   parameters: projectWorkspaceSetSchema,
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -924,6 +928,7 @@ export const projectLogWriteTool: ToolDefinition = {
     + '(limit 16 KiB). Requires the session to be attached to a project.',
   parameters: projectLogWriteSchema,
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -1002,6 +1007,7 @@ export const projectLogUpdateTool: ToolDefinition = {
     + 'Requires the session to be attached to a project.',
   parameters: projectLogUpdateSchema,
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -1075,6 +1081,7 @@ export const projectLogDeleteTool: ToolDefinition = {
     + 'Requires the session to be attached to a project.',
   parameters: projectLogDeleteSchema,
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -1134,6 +1141,7 @@ export const projectLogReadTool: ToolDefinition = {
     + 'Requires the session to be attached to a project.',
   parameters: z.object({}),
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'replay',
   async execute(_args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -1173,6 +1181,7 @@ export const projectInvariantsReadTool: ToolDefinition = {
     + 'working on the project. Requires the session to be attached to a project.',
   parameters: z.object({}),
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'replay',
   async execute(_args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -1215,6 +1224,7 @@ export const projectInvariantsWriteTool: ToolDefinition = {
     + 'Requires the session to be attached to a project.',
   parameters: projectInvariantsWriteSchema,
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

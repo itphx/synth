@@ -202,6 +202,7 @@ export const gitWorktreeListTool: ToolDefinition = {
     + 'attached session and whether the directory still exists. Read-only.',
   parameters: z.object({}).strict(),
   capabilities: [ToolCapability.GIT_READ],
+  recovery: 'replay',
   async execute(_params: unknown, ctx: ToolContext): Promise<ToolResult> {
     const loaded = await loadWorktreeContext(ctx);
     if (!loaded.ok) return loaded.error;
@@ -236,6 +237,7 @@ export const gitWorktreeCreateTool: ToolDefinition = {
     + 'PATCH /api/v2/sessions/:id { "worktreeId": "<id>" } or in the UI.',
   parameters: worktreeCreateParamsSchema,
   capabilities: [ToolCapability.GIT_WRITE],
+  recovery: 'tombstone',
   async execute(params: unknown, ctx: ToolContext): Promise<ToolResult> {
     const parsed = worktreeCreateParamsSchema.safeParse(params ?? {});
     if (!parsed.success) return argErrorResult('git_worktree_create', parsed.error.issues);
@@ -285,6 +287,7 @@ export const gitWorktreeRemoveTool: ToolDefinition = {
     + 'and refuses to remove one attached to a live session.',
   parameters: worktreeRemoveParamsSchema,
   capabilities: [ToolCapability.GIT_WRITE],
+  recovery: 'tombstone',
   async execute(params: unknown, ctx: ToolContext): Promise<ToolResult> {
     const parsed = worktreeRemoveParamsSchema.safeParse(params ?? {});
     if (!parsed.success) return argErrorResult('git_worktree_remove', parsed.error.issues);
@@ -366,6 +369,7 @@ export const gitWorktreePruneTool: ToolDefinition = {
     + 'no longer exists and run "git worktree prune" to clean git metadata. Live worktrees are not touched.',
   parameters: worktreePruneParamsSchema,
   capabilities: [ToolCapability.GIT_WRITE],
+  recovery: 'tombstone',
   async execute(params: unknown, ctx: ToolContext): Promise<ToolResult> {
     const parsed = worktreePruneParamsSchema.safeParse(params ?? {});
     if (!parsed.success) return argErrorResult('git_worktree_prune', parsed.error.issues);

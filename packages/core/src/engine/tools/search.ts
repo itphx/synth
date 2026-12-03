@@ -181,6 +181,7 @@ export const grepFilesTool: ToolDefinition = {
       .describe(`Maximum number of matching lines to return (default: ${DEFAULT_SEARCH_LIMIT}, max: ${MAX_SEARCH_LIMIT})`),
   }),
   capabilities: [ToolCapability.SEARCH],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — поиск не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

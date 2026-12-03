@@ -208,6 +208,11 @@ export const SYSTEM_MESSAGES = {
   // заменяется этим текстом — модель продолжает без него, а запрос не падает.
   'tool.result_lost':
     'The result of this tool call is lost: the turn or run was interrupted and the result was never recorded. Continue without it — do not repeat the call unless its result is still required.',
+  // ADR-155 (аддендум): вызов тула с побочными эффектами (`recovery: 'tombstone'`)
+  // остался открытым — неизвестно, успел ли он выполниться. Повтор опасен
+  // (двойная запись/коммит/отправка), поэтому модель сначала проверяет состояние.
+  'tool.result_unknown_side_effects':
+    'The call may have been executed: its result is unknown. Check the state (git status, file contents) before repeating it.',
   'tool.empty_output': '(empty output)',
   'tool.output_truncated': '\n... (output truncated)',
   // Общий предел вывода инструментов (`tools.outputMaxLines`/

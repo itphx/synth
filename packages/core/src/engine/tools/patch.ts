@@ -236,6 +236,7 @@ export const patchTool: ToolDefinition = {
       .describe('Secret file mode (mode 0600) for the whole call: false disables the automatic rule for secret references, true forces it'),
   }),
   capabilities: [ToolCapability.FILE_WRITE],
+  recovery: 'tombstone',
   async execute(args, ctx): Promise<ToolResult> {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

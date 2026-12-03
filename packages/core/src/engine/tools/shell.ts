@@ -100,6 +100,7 @@ export const executeShellTool: ToolDefinition = {
       { message: TIMEOUT_FG_LIMIT_MESSAGE, path: ['timeout'] },
     ),
   capabilities: [ToolCapability.SHELL],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — команда не стартует (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

@@ -94,6 +94,7 @@ export const questionTool: ToolDefinition = {
     + 'Set the top-level "timeout" (not inside a question object) only if the user explicitly wants the question to expire; it is not recommended.',
   parameters: questionToolSchema,
   capabilities: [ToolCapability.QUESTION],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts).
     if (isAborted(ctx)) return abortedResult(this.name);

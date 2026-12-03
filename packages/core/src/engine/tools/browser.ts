@@ -438,6 +438,7 @@ export const browserNavigateTool: ToolDefinition = {
     + 'before deciding what to do next.',
   parameters: navigateSchema,
   capabilities: [ToolCapability.WEB],
+  recovery: 'tombstone',
   async execute(args, ctx): Promise<ToolResult> {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = navigateSchema.safeParse(args);
@@ -464,6 +465,7 @@ export const browserSnapshotTool: ToolDefinition = {
     + 'The browser keeps its state between calls.',
   parameters: emptySchema,
   capabilities: [ToolCapability.WEB],
+  recovery: 'replay',
   async execute(_args, ctx): Promise<ToolResult> {
     if (isAborted(ctx)) return abortedResult(this.name);
     return callBrowserTool(ctx, this.name, 'browser_snapshot', {});
@@ -479,6 +481,7 @@ export const browserClickTool: ToolDefinition = {
     + 'the result of the click.',
   parameters: clickSchema,
   capabilities: [ToolCapability.WEB],
+  recovery: 'tombstone',
   async execute(args, ctx): Promise<ToolResult> {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = clickSchema.safeParse(args);
@@ -501,6 +504,7 @@ export const browserTypeTool: ToolDefinition = {
     + 'Call browser_snapshot again to verify the result.',
   parameters: typeSchema,
   capabilities: [ToolCapability.WEB],
+  recovery: 'tombstone',
   async execute(args, ctx): Promise<ToolResult> {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = typeSchema.safeParse(args);
@@ -524,6 +528,7 @@ export const browserPressTool: ToolDefinition = {
     + 'focus. Call browser_snapshot to see the result.',
   parameters: pressSchema,
   capabilities: [ToolCapability.WEB],
+  recovery: 'tombstone',
   async execute(args, ctx): Promise<ToolResult> {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = pressSchema.safeParse(args);
@@ -543,6 +548,7 @@ export const browserWaitTool: ToolDefinition = {
     + 'Call browser_snapshot to see the page after the wait.',
   parameters: waitSchema,
   capabilities: [ToolCapability.WEB],
+  recovery: 'replay',
   async execute(args, ctx): Promise<ToolResult> {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = waitSchema.safeParse(args);
@@ -572,6 +578,7 @@ export const browserScreenshotTool: ToolDefinition = {
     + 'pass disk paths.',
   parameters: screenshotSchema,
   capabilities: [ToolCapability.WEB],
+  recovery: 'replay',
   async execute(args, ctx): Promise<ToolResult> {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = screenshotSchema.safeParse(args);
@@ -603,6 +610,7 @@ export const browserCloseTool: ToolDefinition = {
     + 'Call it when the browser is no longer needed; the next browser call starts a fresh page.',
   parameters: emptySchema,
   capabilities: [ToolCapability.WEB],
+  recovery: 'tombstone',
   async execute(_args, ctx): Promise<ToolResult> {
     if (isAborted(ctx)) return abortedResult(this.name);
     return callBrowserTool(ctx, this.name, 'browser_close', {});

@@ -142,6 +142,7 @@ export const sandboxExecTool: ToolDefinition = {
     + 'execution inline (no pool provider).',
   parameters: sandboxExecSchema,
   capabilities: [ToolCapability.SHELL],
+  recovery: 'tombstone',
   async execute(args, ctx): Promise<ToolResult> {
     // «Стоп» пришёл до запуска — ни одна команда не стартует (tools/abort.ts).
     if (isAborted(ctx)) return abortedResult(this.name);

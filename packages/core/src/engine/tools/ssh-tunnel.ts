@@ -305,6 +305,7 @@ export const sshTunnelTool: ToolDefinition = {
     + 'immediately and stays up until it is stopped with process_stop.',
   parameters: sshTunnelSchema,
   capabilities: [ToolCapability.SSH],
+  recovery: 'tombstone',
   async execute(args, ctx: ToolContext): Promise<ToolResult> {
     // «Стоп» пришёл до запуска — туннель не начинаем (см. tools/abort.ts).
     if (isAborted(ctx)) return abortedResult(this.name);

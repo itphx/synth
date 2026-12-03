@@ -249,6 +249,7 @@ export const sshExecTool: ToolDefinition = {
     + 'notification with the result arrives automatically — do not poll for the status.',
   parameters: sshExecSchema,
   capabilities: [ToolCapability.SSH],
+  recovery: 'tombstone',
   async execute(args, ctx: ToolContext): Promise<ToolResult> {
     // «Стоп» пришёл до запуска — команду не начинаем (см. tools/abort.ts).
     if (isAborted(ctx)) return abortedResult(this.name);

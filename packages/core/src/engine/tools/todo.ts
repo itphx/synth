@@ -320,6 +320,7 @@ export const todoWriteTool: ToolDefinition = {
     todos: z.array(todoWriteItemSchema).describe('Full list of todo items to store'),
   }),
   capabilities: [ToolCapability.RUNTIME, ToolCapability.TODO],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -372,6 +373,7 @@ export const todoListTool: ToolDefinition = {
     + 'Items without an id (legacy data) get a generated id, which is persisted (one-time lazy migration).',
   parameters: z.object({}),
   capabilities: [ToolCapability.RUNTIME, ToolCapability.TODO],
+  recovery: 'replay',
   async execute(_args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -424,6 +426,7 @@ export const todoAddTool: ToolDefinition = {
   // Терпимость к `{todos:{item:[…]}}`/`{todos:{items:…}}` от слабых моделей.
   normalizeArgs: (args) => normalizeTodoArgs(args, 'todos', TODO_ITEM_WRAPPER_KEYS),
   capabilities: [ToolCapability.RUNTIME, ToolCapability.TODO],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -498,6 +501,7 @@ export const todoUpdateTool: ToolDefinition = {
     planItemId: z.string().optional().describe('Reference to a project plan item'),
   }),
   capabilities: [ToolCapability.RUNTIME, ToolCapability.TODO],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -574,6 +578,7 @@ export const todoDeleteTool: ToolDefinition = {
   // Терпимость к `{ids:{item:'…'}}`/`{ids:{ids:[…]}}` от слабых моделей.
   normalizeArgs: (args) => normalizeTodoArgs(args, 'ids', TODO_IDS_WRAPPER_KEYS),
   capabilities: [ToolCapability.RUNTIME, ToolCapability.TODO],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -650,6 +655,7 @@ export const todoReorderTool: ToolDefinition = {
     ids: z.array(z.string()).describe('Item ids in the desired order'),
   }),
   capabilities: [ToolCapability.RUNTIME, ToolCapability.TODO],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -702,6 +708,7 @@ export const todoClearTool: ToolDefinition = {
       .describe('Statuses to remove (default: completed, cancelled)'),
   }),
   capabilities: [ToolCapability.RUNTIME, ToolCapability.TODO],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

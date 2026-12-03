@@ -196,6 +196,7 @@ export const pipelineRunTool: ToolDefinition = {
     + 'Requires write access to the project.',
   parameters: pipelineRunSchema,
   capabilities: [ToolCapability.PIPELINE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -273,6 +274,7 @@ export const pipelineRunStatusTool: ToolDefinition = {
     + 'the execution journal (the last events). A run of another project is reported as foreign.',
   parameters: pipelineRunStatusSchemaParams,
   capabilities: [ToolCapability.PIPELINE],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -342,6 +344,7 @@ export const pipelineRunListTool: ToolDefinition = {
     + 'pipeline id and status. A pipeline of another project is reported as not found.',
   parameters: pipelineRunListSchema,
   capabilities: [ToolCapability.PIPELINE],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -414,6 +417,7 @@ export const pipelineRunResumeTool: ToolDefinition = {
     + 'A run in another status is rejected. Requires write access to the project.',
   parameters: pipelineRunResumeSchema,
   capabilities: [ToolCapability.PIPELINE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -481,6 +485,7 @@ export const pipelineRunCancelTool: ToolDefinition = {
     + 'A finished run cannot be cancelled. Requires write access to the project.',
   parameters: pipelineRunCancelSchema,
   capabilities: [ToolCapability.PIPELINE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

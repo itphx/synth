@@ -297,7 +297,10 @@ describe('orchestrator.replayOpenTaskCalls (ADR-155 п. 4/6)', () => {
     const tools = (await sessionManager.getSession(parent.id))!.messages
       .filter((m) => m.role === MessageRole.TOOL);
     expect(tools.map((m) => m.toolCallId)).toEqual(['call_shell', 'call_task']);
-    expect(tools[0]!.content).toBe(sm('tool.result_lost'));
+    // ADR-155 (аддендум): `execute_shell` — побочные эффекты (`recovery: 'tombstone'`),
+    // поэтому текст не «результат потерян», а «вызов мог выполниться».
+    expect(tools[0]!.content).toBe(sm('tool.result_unknown_side_effects'));
+    expect(tools[0]!.metadata?.recovery).toBe('tombstone');
   });
 
   it('без sessionManager — no-op без падения', async () => {

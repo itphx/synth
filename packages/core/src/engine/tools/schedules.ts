@@ -233,6 +233,7 @@ export const scheduleListTool: ToolDefinition = {
     + 'the status of the last run. Schedules of other users and projects are not shown.',
   parameters: scheduleListSchema,
   capabilities: [ToolCapability.SCHEDULE],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -292,6 +293,7 @@ export const scheduleGetTool: ToolDefinition = {
     + 'run. A schedule of another user or project is reported as not found.',
   parameters: scheduleGetSchema,
   capabilities: [ToolCapability.SCHEDULE],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -361,6 +363,7 @@ export const scheduleSaveTool: ToolDefinition = {
     + 'project-scoped targets.',
   parameters: scheduleSaveSchema,
   capabilities: [ToolCapability.SCHEDULE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -498,6 +501,7 @@ export const scheduleDeleteTool: ToolDefinition = {
     + 'Requires ownership of the schedule or write access to its project.',
   parameters: scheduleDeleteSchema,
   capabilities: [ToolCapability.SCHEDULE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -548,6 +552,7 @@ export const scheduleRunTool: ToolDefinition = {
     + 'Requires ownership of the schedule or write access to its project.',
   parameters: scheduleRunSchema,
   capabilities: [ToolCapability.SCHEDULE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -613,6 +618,7 @@ export const scheduleJobsTool: ToolDefinition = {
     + 'the session are shown.',
   parameters: scheduleJobsSchema,
   capabilities: [ToolCapability.SCHEDULE],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

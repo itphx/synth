@@ -282,6 +282,7 @@ export const listProjectsTool: ToolDefinition = {
     + '`limit`/`offset` pagination. Use it to find a project id or name before project_attach.',
   parameters: listProjectsSchema,
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'replay',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -388,6 +389,7 @@ export const getProjectTool: ToolDefinition = {
     + 'retry with the id.',
   parameters: getProjectSchema,
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'replay',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);

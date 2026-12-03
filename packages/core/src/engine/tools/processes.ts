@@ -197,6 +197,7 @@ export const processListTool: ToolDefinition = {
     + 'a notification with the result arrives automatically. For a background subagent its history is available via read_session_reference.',
   parameters: processListSchema,
   capabilities: [ToolCapability.PROCESS],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -293,6 +294,7 @@ export const processLogsTool: ToolDefinition = {
     + 'per-stream log file.',
   parameters: processLogsSchema,
   capabilities: [ToolCapability.PROCESS],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -454,6 +456,7 @@ export const processStopTool: ToolDefinition = {
     + 'Only running runs can be stopped; events process.stopped/process.exited are published by the service.',
   parameters: processRefSchema,
   capabilities: [ToolCapability.PROCESS],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -496,6 +499,7 @@ export const processDeleteTool: ToolDefinition = {
     + 'a running run must be stopped first with process_stop. The registry scope is the current session and its child sessions.',
   parameters: processRefSchema,
   capabilities: [ToolCapability.PROCESS],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

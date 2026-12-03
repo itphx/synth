@@ -28,6 +28,11 @@ import { STOP_MESSAGE_TYPE } from './stop-reason.js';
 import { appendStopRecord, hasStopRecord } from './stop-record.js';
 import { findOpenToolCalls } from './orchestrator/turn-repair.js';
 import { t as sm } from './system-messages.js';
+// ADR-155 (аддендум): текст tombstone зависит от `ToolDefinition.recovery`, а
+// каталог стратегий наполняет `tools/index.ts` на композиционном корне (в движке —
+// при создании реестра). Тест грузит его явно: иначе `execute_shell` выглядел бы
+// «неизвестным тулом» и проверка нового текста проходила бы по неверной причине.
+import './tools/index.js';
 
 /** assistant-сообщение с вызовами инструментов (формат провайдера). */
 function makeAssistantWithCalls(calls: Array<{ id: string; name: string }>): Message {
@@ -283,7 +288,13 @@ describe('appendStopRecord (ADR-150)', () => {
 
     // Оба вызова закрыты tombstone'ами — в порядке toolCalls.
     expect(toolIndexes.map(({ m }) => m.toolCallId)).toEqual(['call_1', 'call_2']);
-    for (const { m } of toolIndexes) expect(m.content).toBe(sm('tool.result_lost'));
+    // Текст — по стратегии восстановления тула (ADR-155 аддендум):
+    // `execute_shell` с побочными эффектами → «проверь состояние»;
+    // `task` — доменный резолвер, tombstone у него только страховка → прежний текст.
+    expect(toolIndexes[0]!.m.content).toBe(sm('tool.result_unknown_side_effects'));
+    expect(toolIndexes[0]!.m.metadata?.recovery).toBe('tombstone');
+    expect(toolIndexes[1]!.m.content).toBe(sm('tool.result_lost'));
+    expect(toolIndexes[1]!.m.metadata?.recovery).toBeUndefined();
     // ... и все они стоят строго ПЕРЕД записью остановки.
     expect(stopIndex).toBeGreaterThan(toolIndexes[toolIndexes.length - 1]!.i);
     // После ремонта открытых вызовов в истории нет.

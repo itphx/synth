@@ -105,6 +105,9 @@ import {
   synthSecretCreateTool,
   synthSecretUpdateTool,
   synthSecretRotateTool,
+  // ADR-151: отзыв и возврат в строй — отдельные тулы (значение не перевыпускается).
+  synthSecretRevokeTool,
+  synthSecretRestoreTool,
   synthSecretDeleteTool,
 } from './instance-secrets.js';
 export type { InstanceSecretsExtra } from './instance-secrets.js';
@@ -195,8 +198,12 @@ import { sshTunnelTool } from './ssh-tunnel.js';
 import { scriptListTool, scriptRunTool } from './scripts.js';
 // PROP-141 (этап 6): таймеры и будильники — автоматизации, которые будят агента.
 import { timerTool, alarmTool } from './timers.js';
+// ADR-155 (аддендум): каталог стратегий восстановления — листовой модуль (без
+// импорта тулов), чтобы шов `turn-repair` не замыкал цикл импортов.
+import { registerBuiltinToolRecovery } from './recovery.js';
 
 export { ToolRegistry } from './registry.js';
+export { builtinToolRecovery, type ToolRecovery } from './recovery.js';
 export { zodToJsonSchema } from './json-schema.js';
 
 export const ALL_BUILTIN_TOOLS: ToolDefinition[] = [
@@ -298,6 +305,10 @@ export const ALL_BUILTIN_TOOLS: ToolDefinition[] = [
   synthSecretCreateTool,
   synthSecretUpdateTool,
   synthSecretRotateTool,
+  // ADR-151: отзыв/возврат в строй — были объявлены, но не зарегистрированы
+  // (агент их не видел); гейт — `recovery-census.test.ts`.
+  synthSecretRevokeTool,
+  synthSecretRestoreTool,
   synthSecretDeleteTool,
   taskTool,
   skillTool,
@@ -381,6 +392,13 @@ export const ALL_BUILTIN_TOOLS: ToolDefinition[] = [
   timerTool,
   alarmTool,
 ];
+
+// ADR-155 (аддендум): каталог стратегий восстановления наполняется здесь — на
+// композиционном корне, до первого хода. Живёт он в листовом модуле
+// (`./recovery.ts`), потому что шов восстановления хода (`turn-repair.ts`)
+// достижим из `task/tool.ts` → `run-cycle.ts` → `stop-record.ts`: импорт этого
+// агрегатора оттуда замкнул бы цикл и дал бы `undefined` в `ALL_BUILTIN_TOOLS`.
+registerBuiltinToolRecovery(ALL_BUILTIN_TOOLS);
 
 export function createToolRegistry(): ToolRegistry {
   const registry = new ToolRegistry();

@@ -475,6 +475,7 @@ export const terminalListTool: ToolDefinition = {
     + 'own only marks the ones bound to the current session.',
   parameters: terminalListSchema,
   capabilities: [ToolCapability.TERMINAL],
+  recovery: 'replay',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
 
@@ -583,6 +584,7 @@ export const terminalOpenTool: ToolDefinition = {
     + 'Use terminal_write to send input and terminal_read to read the output.',
   parameters: terminalOpenSchema,
   capabilities: [ToolCapability.TERMINAL],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
 
@@ -679,6 +681,7 @@ export const terminalReadTool: ToolDefinition = {
     + 'The output is not returned until the command has produced it.',
   parameters: terminalReadSchema,
   capabilities: [ToolCapability.TERMINAL],
+  recovery: 'replay',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
 
@@ -860,6 +863,7 @@ export const terminalSnapshotTool: ToolDefinition = {
     + '(the last screen is shown).',
   parameters: terminalSnapshotSchema,
   capabilities: [ToolCapability.TERMINAL],
+  recovery: 'replay',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
 
@@ -982,6 +986,7 @@ export const terminalWriteTool: ToolDefinition = {
     + 'The terminal output becomes visible via terminal_read (and the current screen via terminal_snapshot).',
   parameters: terminalWriteSchema,
   capabilities: [ToolCapability.TERMINAL],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
 
@@ -1071,6 +1076,7 @@ export const terminalCloseTool: ToolDefinition = {
     + 'from the registry. Use it when the terminal is no longer needed.',
   parameters: terminalCloseSchema,
   capabilities: [ToolCapability.TERMINAL],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
 
@@ -1149,6 +1155,7 @@ export const terminalSignalTool: ToolDefinition = {
     + 'expressible through a terminal.',
   parameters: terminalSignalSchema,
   capabilities: [ToolCapability.TERMINAL],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
 
@@ -1399,6 +1406,7 @@ export const terminalRunTool: ToolDefinition = {
     + 'reported back.',
   parameters: terminalRunSchema,
   capabilities: [ToolCapability.TERMINAL],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
 

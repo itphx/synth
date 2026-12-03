@@ -135,6 +135,7 @@ export const listModelsTool: ToolDefinition = {
       .describe('Maximum number of models to show (1..50, default 20)'),
   }),
   capabilities: [ToolCapability.MODELS],
+  recovery: 'replay',
   async execute(args, ctx: ToolContext): Promise<ToolResult> {
     // «Стоп» пришёл до запуска — каталог не читаем (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

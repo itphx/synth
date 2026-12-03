@@ -109,6 +109,9 @@ export const ENGINE_MESSAGE_KEYS = [
   // ADR-155: защитный слой на отправке в провайдера — потерянный результат
   // вызова заменяется синтетическим `tool`-результатом (пара не рвётся).
   'tool.result_lost',
+  // ADR-155 (аддендум): открытый вызов тула с побочными эффектами
+  // (`recovery: 'tombstone'`) — неизвестно, выполнился ли он; повтор опасен.
+  'tool.result_unknown_side_effects',
   'tool.empty_output',
   'tool.output_truncated',
   // Общий предел вывода инструментов: результат усечён по строкам/байтам.
@@ -916,6 +919,7 @@ export const ENGINE_MESSAGE_PARAMS: Record<EngineMessageKey, readonly string[]> 
   'tool.disabled_by_step_limit': ["tool","limit"],
   'tool.input_incomplete': ["tool"],
   'tool.result_lost': [],
+  'tool.result_unknown_side_effects': [],
   'tool.empty_output': [],
   'tool.output_truncated': [],
   'tool.output_bounded': ["shown","total"],

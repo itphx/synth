@@ -137,6 +137,7 @@ export const sendAttachmentTool: ToolDefinition = {
       .describe('File name to show to the recipient (defaults to the file basename)'),
   }),
   capabilities: [ToolCapability.FILE_READ],
+  recovery: 'tombstone',
   async execute(args, ctx: ToolContext): Promise<ToolResult> {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

@@ -19,6 +19,7 @@ export const classifyConversationTool: ToolDefinition = {
     'Классифицирует текущий разговор по категории. Вызови когда определил(а) характер задачи: ' +
     'coding (написание/изменение кода), research (анализ/исследование/объяснение), chat (общий разговор/вопрос).',
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'replay',
   parameters: classifyConversationSchema,
   execute: async (
     params: unknown,

@@ -250,6 +250,7 @@ export const listSessionsTool: ToolDefinition = {
     + 'substring) filters, `limit`/`offset` pagination.',
   parameters: listSessionsSchema,
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'replay',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -640,6 +641,7 @@ export const getSessionInfoTool: ToolDefinition = {
     + 'returned.',
   parameters: z.object({}),
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'replay',
   async execute(_args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const extra = getExtra(ctx);
@@ -719,6 +721,7 @@ export const sessionRenameTool: ToolDefinition = {
     + '`session.renamed` and `session.updated` so other clients update the name.',
   parameters: sessionRenameSchema,
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);

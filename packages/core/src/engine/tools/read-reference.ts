@@ -16,6 +16,7 @@ export const readSessionReferenceTool: ToolDefinition = {
   description: 'Читает содержимое referenced-сессии (сессии, на которую есть ссылка). Используй когда видишь в контексте блок session_reference.',
   parameters: paramsSchema,
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'replay',
   async execute(params, ctx: ToolContext): Promise<ToolResult> {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

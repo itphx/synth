@@ -899,6 +899,7 @@ export const webFetchTool: ToolDefinition = {
       ),
   }),
   capabilities: [ToolCapability.WEB],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — fetch не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -1070,6 +1071,7 @@ export const webSearchTool: ToolDefinition = {
       .describe('Maximum number of results (default: 10)'),
   }),
   capabilities: [ToolCapability.WEB],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — поиск не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

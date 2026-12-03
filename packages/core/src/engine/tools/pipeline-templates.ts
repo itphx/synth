@@ -43,6 +43,7 @@ export const pipelineTemplatesTool: ToolDefinition = {
     + 'Templates are instance resources — no project is needed.',
   parameters: pipelineTemplatesSchema,
   capabilities: [ToolCapability.PIPELINE],
+  recovery: 'replay',
   async execute(_args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -94,6 +95,7 @@ export const pipelineInstantiateTool: ToolDefinition = {
     + 'instead of a copy. Requires write access to the project.',
   parameters: pipelineInstantiateSchema,
   capabilities: [ToolCapability.PIPELINE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

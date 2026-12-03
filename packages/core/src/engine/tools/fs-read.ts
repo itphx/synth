@@ -140,6 +140,7 @@ export const readFileTool: ToolDefinition = {
     limit: z.number().int().min(1).optional().describe(`Maximum number of lines or directory entries to read (defaults to and capped at ${MAX_READ_LINES})`),
   }),
   capabilities: [ToolCapability.FILE_READ],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -396,6 +397,7 @@ export const listDirectoryTool: ToolDefinition = {
       .describe(`Maximum number of directory entries to list (defaults to and capped at ${MAX_READ_LINES})`),
   }),
   capabilities: [ToolCapability.FILE_READ],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -481,6 +483,7 @@ export const globTool: ToolDefinition = {
       .describe(`Maximum number of matching files to return (default: ${DEFAULT_GLOB_LIMIT}, max: ${MAX_GLOB_LIMIT})`),
   }),
   capabilities: [ToolCapability.FILE_READ, ToolCapability.SEARCH],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

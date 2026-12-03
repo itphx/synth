@@ -378,6 +378,7 @@ export const synthAgentListTool: ToolDefinition = {
     + 'Use synth_agent_get for one agent (and its role file).',
   parameters: z.object({}),
   capabilities: [ToolCapability.AGENTS],
+  recovery: 'replay',
   async execute(_args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const extra = getExtra(ctx);
@@ -418,6 +419,7 @@ export const synthAgentGetTool: ToolDefinition = {
     + 'reported as merged (is_overridden: true).',
   parameters: getSchema,
   capabilities: [ToolCapability.AGENTS],
+  recovery: 'replay',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -509,6 +511,7 @@ export const synthAgentSaveTool: ToolDefinition = {
     + 'agent.invalid_role_file), never thrown. Requires ADMIN (in standalone the local owner is admin).',
   parameters: saveSchema,
   capabilities: [ToolCapability.AGENTS],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -557,6 +560,7 @@ export const synthAgentDeleteTool: ToolDefinition = {
     + '(status "deleted").',
   parameters: deleteSchema,
   capabilities: [ToolCapability.AGENTS],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -624,6 +628,7 @@ export const synthAgentEnableTool: ToolDefinition = {
     + 'A builtin agent gets a stored override with the new flag; a custom agent record is updated in place.',
   parameters: enableSchema,
   capabilities: [ToolCapability.AGENTS],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);
@@ -818,6 +823,7 @@ export const synthAgentImportTool: ToolDefinition = {
     + 'With dry_run: true nothing is written — the resulting definition and warnings are returned.',
   parameters: importSchema,
   capabilities: [ToolCapability.AGENTS],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     if (isAborted(ctx)) return abortedResult(this.name);
     const parsed = this.parameters.safeParse(args);

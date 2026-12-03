@@ -229,6 +229,7 @@ export const projectRepoCloneTool: ToolDefinition = {
     + 'Requires write access to the project. SSH URLs need an sshKeyId.',
   parameters: repoCloneSchema,
   capabilities: [ToolCapability.GIT_WRITE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -329,6 +330,7 @@ export const projectRepoInitTool: ToolDefinition = {
     + 'Requires write access to the project.',
   parameters: repoInitSchema,
   capabilities: [ToolCapability.GIT_WRITE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -383,6 +385,7 @@ export const projectRepoAddTool: ToolDefinition = {
     + 'Does not perform network operations. Requires write access to the project.',
   parameters: repoAddSchema,
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -432,6 +435,7 @@ export const projectRepoFetchTool: ToolDefinition = {
     + 'Requires write access to the project.',
   parameters: repoFetchSchema,
   capabilities: [ToolCapability.GIT_WRITE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -517,6 +521,7 @@ export const projectRepoRemoveTool: ToolDefinition = {
     + 'Requires write access to the project.',
   parameters: repoRemoveSchema,
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

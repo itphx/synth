@@ -48,6 +48,7 @@ export const profileUpdateTool: ToolDefinition = {
     + 'Only the provided fields are changed. Returns the list of updated fields.',
   parameters: profileUpdateSchema,
   capabilities: [ToolCapability.USER],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

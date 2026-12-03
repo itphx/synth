@@ -129,6 +129,7 @@ export const scriptListTool: ToolDefinition = {
     + 'and whether the script is available to run. Scripts denied by the permission rules are not shown.',
   parameters: scriptListSchema,
   capabilities: [ToolCapability.SHELL],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -200,6 +201,7 @@ export const scriptRunTool: ToolDefinition = {
     + 'The run is asynchronous: read its log with process_logs and stop it with process_stop.',
   parameters: scriptRunSchema,
   capabilities: [ToolCapability.SHELL],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

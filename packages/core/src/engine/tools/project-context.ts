@@ -206,6 +206,7 @@ export const getProjectInfoTool: ToolDefinition = {
     'Get information about the current project of the session: name, path, id, and git repository if present.',
   parameters: z.object({}),
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'replay',
   async execute(_args, ctx) {
     // «Стоп» пришёл до запуска — не начинаем выполнение (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -256,6 +257,7 @@ export const listReposTool: ToolDefinition = {
     + 'otherwise scans the working directory for git repositories.',
   parameters: z.object({}),
   capabilities: [ToolCapability.RUNTIME],
+  recovery: 'replay',
   async execute(_args, ctx) {
     // «Стоп» пришёл до запуска — не начинаем выполнение (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);

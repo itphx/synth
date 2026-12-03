@@ -121,6 +121,7 @@ export const pipelineListTool: ToolDefinition = {
     + 'Pipelines belong to the project of the session; the project cannot be chosen by argument.',
   parameters: pipelineListSchema,
   capabilities: [ToolCapability.PIPELINE],
+  recovery: 'replay',
   async execute(_args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -172,6 +173,7 @@ export const pipelineGetTool: ToolDefinition = {
     + 'A pipeline of another project is reported as not found.',
   parameters: pipelineGetSchema,
   capabilities: [ToolCapability.PIPELINE],
+  recovery: 'replay',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -267,6 +269,7 @@ export const pipelineSaveTool: ToolDefinition = {
     + 'Requires write access to the project.',
   parameters: pipelineSaveSchema,
   capabilities: [ToolCapability.PIPELINE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -352,6 +355,7 @@ export const pipelinePublishTool: ToolDefinition = {
     + 'Requires write access to the project.',
   parameters: pipelinePublishSchema,
   capabilities: [ToolCapability.PIPELINE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
@@ -420,6 +424,7 @@ export const pipelineDeleteTool: ToolDefinition = {
     + 'Requires write access to the project.',
   parameters: pipelineDeleteSchema,
   capabilities: [ToolCapability.PIPELINE],
+  recovery: 'tombstone',
   async execute(args, ctx) {
     // «Стоп» пришёл до запуска — операция не выполняется (см. tools/abort.ts)
     if (isAborted(ctx)) return abortedResult(this.name);
