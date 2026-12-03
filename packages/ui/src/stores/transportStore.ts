@@ -3147,6 +3147,10 @@ export function createDispatcher(): EventDispatcher {
       case 'message.delivered': {
         const messageId = (payload.messageId as string) || ''
         if (!messageId) break
+        // Сообщение материализовано в истории — байты вложения теперь доступны
+        // на раздаче. Превью, провалившие запрос до этого момента (`404` из
+        // очереди), перезапрашивают их по смене ревизии доставки.
+        useChatStore.getState().bumpDeliveryRevision(sid)
         const ord = typeof payload.ord === 'number' ? payload.ord : null
         const role = (payload.role as string) || undefined
         const author = (payload.author as string) || undefined

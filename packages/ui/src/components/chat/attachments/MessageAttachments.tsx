@@ -1,11 +1,12 @@
 // Вложения отправленного сообщения (ADR-115): миниатюры, плееры и чипы файлов.
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { MediaPartData, Part } from '@itphx/synth-shared/types'
 import { Icon } from '@/components/icon/Icon'
 import { useI18n } from '@/lib/i18n'
 import { formatFileSize } from '@/lib/attachments/file-size'
 import { attachmentContentUrl, attachmentThumbnailUrl } from '@/lib/api/attachments'
+import { useChatStore } from '@/stores/chatStore'
 import { attachmentFileIcon } from './AttachedFilesList'
 import { AttachmentGallery, type AttachmentGalleryImage } from './AttachmentGallery'
 
@@ -54,11 +55,43 @@ export function hasMediaParts(parts: Part[] | null | undefined): boolean {
 }
 
 /**
+ * Задержки повторов миниатюры (мс), по одному на попытку.
+ *
+ * Первый повтор — почти сразу: чаще всего `404` на миниатюру означает не
+ * «миниатюры нет», а гонку «сообщение принято, но ещё не материализовано в
+ * историю» (оно лежит в очереди сессии, а `appendMessage` делает процессор).
+ * Второй — с большим зазором: материализация ждёт Phase 1/границы шага.
+ * После исчерпания — фоллбек на оригинал (прежнее поведение).
+ */
+const THUMB_RETRY_DELAYS_MS = [400, 1200] as const
+
+/** Состояние превью: фоллбек на оригинал, номер попытки, терминальная ошибка. */
+interface ThumbState {
+  /** Миниатюры нет — показываем оригинал. */
+  original: boolean
+  /** Сколько повторов миниатюры уже сделано. */
+  attempt: number
+  /** Не отдался и оригинал — картинка остаётся битой (без цикла). */
+  failed: boolean
+  /** Счётчик перезапросов: меняет `key` у `<img>` (тот же URL, новый запрос). */
+  nonce: number
+}
+
+const INITIAL_THUMB_STATE: ThumbState = { original: false, attempt: 0, failed: false, nonce: 0 }
+
+/**
  * Превью изображения в сетке (ADR-115): серверная миниатюра (`?variant=thumb`).
  *
  * Миниатюры нет (не применима/ещё не сгенерирована) — сервер отвечает `404`;
- * тогда **однократно** подставляем оригинал, чтобы превью не осталось битым.
- * Повторной подмены нет: ошибка оригинала уже не обрабатывается (нет цикла).
+ * тогда до **двух** повторов с коротким backoff (`THUMB_RETRY_DELAYS_MS`), затем
+ * однократный фоллбек на оригинал, затем — битая картинка без цикла.
+ *
+ * Оживление после материализации: сообщение, принятое в очередь, ещё не в
+ * истории, поэтому раздача части отвечает `404`. Когда оно записывается
+ * (`message.delivered` → `bumpDeliveryRevision`), превью, находившееся в
+ * ошибке/фоллбеке, сбрасывается и перезапрашивается — без перезагрузки
+ * страницы. Успешная миниатюра ревизию игнорирует (иначе лишний трафик и
+ * мигание).
  */
 function AttachmentThumbImage({
   sessionId,
@@ -69,17 +102,60 @@ function AttachmentThumbImage({
   partId: string
   alt: string
 }) {
-  const [original, setOriginal] = useState(false)
+  const revision = useChatStore((s) => s.deliveryRevisionBySession[sessionId] ?? 0)
+  const [state, setState] = useState<ThumbState>(INITIAL_THUMB_STATE)
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastRevision = useRef(revision)
+
+  // Таймер повтора не должен пережить размонтирование (иначе setState после
+  // unmount и висящий таймер на каждую картинку).
+  useEffect(
+    () => () => {
+      if (retryTimer.current) clearTimeout(retryTimer.current)
+    },
+    [],
+  )
+
+  useEffect(() => {
+    if (revision === lastRevision.current) return
+    lastRevision.current = revision
+    // Сбрасываем только провалившееся превью: успешное не перезапрашиваем.
+    setState((prev) =>
+      prev.original || prev.failed ? { ...INITIAL_THUMB_STATE, nonce: prev.nonce + 1 } : prev,
+    )
+  }, [revision])
+
+  const handleError = () => {
+    if (state.failed) return
+    if (state.original) {
+      // Оригинал тоже не отдался — прежнее поведение: битая картинка, без цикла.
+      setState((prev) => ({ ...prev, failed: true }))
+      return
+    }
+    const delay = THUMB_RETRY_DELAYS_MS[state.attempt]
+    if (delay === undefined) {
+      // Повторы исчерпаны — миниатюры нет, подставляем оригинал.
+      setState((prev) => ({ ...prev, original: true, attempt: 0, nonce: prev.nonce + 1 }))
+      return
+    }
+    retryTimer.current = setTimeout(() => {
+      retryTimer.current = null
+      setState((prev) => ({ ...prev, attempt: prev.attempt + 1, nonce: prev.nonce + 1 }))
+    }, delay)
+  }
+
   return (
     <img
+      // Смена `key` — перезапрос того же URL (новый элемент, новый запрос).
+      key={state.nonce}
       src={
-        original
+        state.original
           ? attachmentContentUrl(sessionId, partId)
           : attachmentThumbnailUrl(sessionId, partId)
       }
       alt={alt}
       loading="lazy"
-      onError={original ? undefined : () => setOriginal(true)}
+      onError={handleError}
       className="size-full object-cover"
     />
   )
@@ -91,9 +167,10 @@ function AttachmentThumbImage({
  * и ссылкой «открыть». Байты отдаёт `GET /sessions/:id/attachments/:partId`.
  *
  * Превью в ленте — **серверная миниатюра** (`?variant=thumb`, ADR-115): оригинал
- * 92-МБ видео не скачивается ради квадратика. Нет миниатюры (`404`) — однократный
- * фоллбек на оригинал (картинки); у видео `poster` при отсутствии миниатюры просто
- * не показывается, а сам файл не грузится до Play (`preload="none"`).
+ * 92-МБ видео не скачивается ради квадратика. Нет миниатюры (`404`) — до двух
+ * повторов с коротким backoff, затем фоллбек на оригинал (картинки); у видео
+ * `poster` при отсутствии миниатюры просто не показывается, а сам файл не
+ * грузится до Play (`preload="none"`).
  *
  * Пустой список частей не оставляет в разметке ничего (`null`).
  */

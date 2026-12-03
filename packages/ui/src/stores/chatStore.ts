@@ -649,6 +649,17 @@ interface ChatStore {
   /** ADR-118 §1: активный ход сессии (границы группировки в ленте). */
   turnBySession: Record<string, ActiveTurn | null>
   streamFinishTickBySession: Record<string, number>
+  /**
+   * Ревизия **доставки** сообщений сессии: `sessionId → счётчик`.
+   *
+   * Инкрементируется на `message.delivered` (сообщение материализовано в
+   * истории) и служит сигналом «байты вложения теперь доступны»: до записи в
+   * историю сервер отвечал на раздачу части `404` (сообщение лежало в очереди),
+   * и превью в ленте оставалось битым до перезагрузки. Компоненты, у которых
+   * запрос байтов уже провалился, по смене ревизии перезапрашивают; успешные
+   * превью ревизию игнорируют (иначе — лишний трафик и мигание).
+   */
+  deliveryRevisionBySession: Record<string, number>
   queueBySession: Record<string, QueueState>
   pendingBySession: Record<string, QueuedMessage[]>
   /**
@@ -779,6 +790,11 @@ interface ChatStore {
   patchTurn: (sessionId: string, patch: Partial<ActiveTurn>) => void
 
   setStreamRetry: (sessionId: string, retry: StreamRetry | null) => void
+  /**
+   * Отметить доставку сообщения в историю сессии (инкремент ревизии доставки):
+   * превью вложений, провалившие запрос байтов, перезапрашивают их.
+   */
+  bumpDeliveryRevision: (sessionId: string) => void
   setSubagentRetry: (sessionId: string, retry: SubagentRetryState | null) => void
   setSubagentResuming: (sessionId: string, state: SubagentResumeState | null) => void
   /**
@@ -944,6 +960,7 @@ export const useChatStore = create<ChatStore>((set) => ({
   partsBySession: {},
   turnBySession: {},
   streamFinishTickBySession: {},
+  deliveryRevisionBySession: {},
   queueBySession: {},
   pendingBySession: {},
   startingBySession: {},
@@ -1185,6 +1202,14 @@ export const useChatStore = create<ChatStore>((set) => ({
     set((s) => ({
       retryBySession: { ...s.retryBySession, [sessionId]: retry },
     })),
+  bumpDeliveryRevision: (sessionId) =>
+    set((s) => ({
+      deliveryRevisionBySession: {
+        ...s.deliveryRevisionBySession,
+        [sessionId]: (s.deliveryRevisionBySession[sessionId] ?? 0) + 1,
+      },
+    })),
+
   setSubagentRetry: (sessionId, retry) =>
     set((s) => ({
       subagentRetryBySession: { ...s.subagentRetryBySession, [sessionId]: retry },
@@ -1524,6 +1549,10 @@ export const useChatStore = create<ChatStore>((set) => ({
       delete liveSubagentUsageBySession[sessionId]
       const historyPageBySession = { ...s.historyPageBySession }
       delete historyPageBySession[sessionId]
+      // Ревизия доставки принадлежит сессии: без очистки счётчик прошлой
+      // сессии с тем же id «оживил» бы превью при первом же рендере.
+      const deliveryRevisionBySession = { ...s.deliveryRevisionBySession }
+      delete deliveryRevisionBySession[sessionId]
       return {
         messagesBySession,
         partsBySession,
@@ -1538,6 +1567,7 @@ export const useChatStore = create<ChatStore>((set) => ({
         dismissedDurableErrorBySession,
         liveSubagentUsageBySession,
         historyPageBySession,
+        deliveryRevisionBySession,
       }
     }),
 

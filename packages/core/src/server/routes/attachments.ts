@@ -13,7 +13,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { Readable } from 'node:stream';
-import type { AttachmentsConfig, Message, Part } from '@itphx/synth-shared';
+import type { AttachmentsConfig, Message, Part, Session } from '@itphx/synth-shared';
 import type { SessionManager } from '../../index.js';
 import { getAttachmentMetricsHook } from '../../metrics/collectors/attachments.js';
 import { AttachmentError, partTypeOf } from '../../engine/attachments/service.js';
@@ -160,8 +160,10 @@ export function createAttachmentRoutes(
   app.get('/:id/attachments/:partId', async (c) => {
     // ADR-148 этап 4: для «сессии нет» достаточно метаданных без истории
     // (`getSessionMeta`), а часть ищется в **хвосте** истории (`findMediaPart`).
+    // Метаданные читаются один раз: они же — источник очередей для поиска части.
     const sessionId = c.req.param('id');
-    if (!(await sessionManager.getSessionMeta(sessionId))) {
+    const sessionMeta = await sessionManager.getSessionMeta(sessionId);
+    if (!sessionMeta) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
     const partId = c.req.param('partId');
@@ -170,9 +172,16 @@ export function createAttachmentRoutes(
     const metrics = getAttachmentMetricsHook();
     const notFound = () => {
       metrics?.onDownload({ outcome: 'not_found' });
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.attachmentNotFound(c) } }, 404);
+      // Отсутствие части **не кэшируется**: сообщение могло быть принято, но ещё
+      // не материализовано в историю (оно лежит в очереди), а браузер запомнил
+      // бы `404` и не перезапросил превью после доставки (ADR-115).
+      return c.json(
+        { error: { code: 'NOT_FOUND', message: messages.attachmentNotFound(c) } },
+        404,
+        { 'Cache-Control': 'no-store' },
+      );
     };
-    const media = await findMediaPart(sessionManager, sessionId, partId);
+    const media = await findMediaPart(sessionManager, sessionMeta, partId);
     if (!media) return notFound();
 
     const blobPath = (media.data as { blobPath?: unknown }).blobPath;
@@ -833,20 +842,33 @@ export function uploadSessionErrorResponse(
  * n`). Часть, которая старше хвоста (пользователь прокрутил ленту в глубь),
  * ищется прежним полным чтением — но только если хвост **заполнен целиком**
  * (значит, в истории есть записи старше него).
+ *
+ * Очереди сессии (`pendingMessages`/`steerInbox`) — **тоже источник** части
+ * (ADR-115): приём сообщения не пишет историю, он кладёт его в очередь
+ * (`enqueueUserMessage`/`enqueueSteerMessage`), а `appendMessage` делает
+ * процессор (Phase 1 / граница шага). Пока материализации не было, поиск
+ * только по истории давал `404` — и превью свежей реплики оставалось битым.
+ * Очереди живут в **метаданных** сессии, поэтому их чтение бесплатно: снимок
+ * меты роут уже прочитал (проверка существования сессии).
  */
 async function findMediaPart(
   sessionManager: SessionManager,
-  sessionId: string,
+  session: Session,
   partId: string,
 ): Promise<Part | undefined> {
-  const tail = await sessionManager.getMessagesTail(sessionId, MEDIA_PART_TAIL);
+  const tail = await sessionManager.getMessagesTail(session.id, MEDIA_PART_TAIL);
   if (!tail) return undefined;
   const fromTail = pickMediaPart(tail, partId);
   if (fromTail) return fromTail;
+  // Сообщение принято, но ещё не материализовано — часть лежит в очереди.
+  const fromPending = pickMediaPart(session.pendingMessages ?? [], partId);
+  if (fromPending) return fromPending;
+  const fromSteer = pickMediaPart(session.steerInbox ?? [], partId);
+  if (fromSteer) return fromSteer;
   // Хвост короче запрошенного — история кончилась, части в ней нет.
   if (tail.length < MEDIA_PART_TAIL) return undefined;
-  const session = await sessionManager.getSession(sessionId);
-  return session ? pickMediaPart(session.messages, partId) : undefined;
+  const full = await sessionManager.getSession(session.id);
+  return full ? pickMediaPart(full.messages, partId) : undefined;
 }
 
 /** Медиа-часть с данным id в наборе сообщений (порядок — как в истории). */

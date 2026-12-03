@@ -744,6 +744,123 @@ describe('HTTP: вложения сообщений (ADR-115)', () => {
     });
   });
 
+  // ADR-115: сообщение принято, но ещё не материализовано в историю — часть
+  // лежит в очереди сессии (`pendingMessages`/`steerInbox`). Раздача обязана её
+  // находить: иначе превью свежей реплики — `404` до Phase 1/границы шага.
+  describe('GET /:id/attachments/:partId — часть ещё в очереди (ADR-115)', () => {
+    /** Сообщение с медиа-частью (в историю не пишется — только в очередь). */
+    function queuedMessage(partId: string, uploaded: {
+      blobPath: string; sha256: string; mime: string; size: number;
+    }): Message {
+      return {
+        id: 'msg-queued',
+        role: 'user',
+        seq: 1,
+        origin: 'local',
+        parts: [
+          { id: 'text-q', type: 'text', data: 'смотри' },
+          {
+            id: partId,
+            type: 'image',
+            data: {
+              blobPath: uploaded.blobPath,
+              sha256: uploaded.sha256,
+              mime: uploaded.mime,
+              size: uploaded.size,
+              name: 'photo.png',
+            },
+          },
+        ],
+        content: 'смотри [image: photo.png]',
+        createdAt: new Date().toISOString(),
+        disabled: false,
+        pinned: false,
+        hidden: false,
+      } as Message;
+    }
+
+    /** Загрузить вложение и положить сообщение в очередь (история пуста). */
+    async function seedQueuedPart(
+      app: Hono,
+      sessionManager: SessionManager,
+      queue: 'pending' | 'steer',
+    ): Promise<{ session: Session; partId: string; bytes: Buffer }> {
+      const bytes = pngBytes(9);
+      const session = await sessionManager.createSession({ title: 'S', userId: 'local' });
+      const uploaded = (await (await upload(app, session.id, bytes)).json()) as {
+        blobPath: string; sha256: string; mime: string; size: number;
+      };
+      const partId = 'part-queued';
+      const message = queuedMessage(partId, uploaded);
+      await sessionManager.mutateMeta(session.id, (meta) => {
+        if (queue === 'pending') meta.pendingMessages.push(message);
+        else (meta.steerInbox ??= []).push(message);
+      });
+      return { session, partId, bytes };
+    }
+
+    it('200: часть только в pendingMessages — байты отдаются', async () => {
+      const { app, sessionManager } = createHarness();
+      const { session, partId, bytes } = await seedQueuedPart(app, sessionManager, 'pending');
+
+      const res = await app.request(`/api/v2/sessions/${session.id}/attachments/${partId}`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toBe('image/png');
+      expect(Buffer.from(await res.arrayBuffer()).equals(bytes)).toBe(true);
+    });
+
+    it('200: часть только в steerInbox — байты отдаются', async () => {
+      const { app, sessionManager } = createHarness();
+      const { session, partId, bytes } = await seedQueuedPart(app, sessionManager, 'steer');
+
+      const res = await app.request(`/api/v2/sessions/${session.id}/attachments/${partId}`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toBe('image/png');
+      expect(Buffer.from(await res.arrayBuffer()).equals(bytes)).toBe(true);
+    });
+
+    it('404: части нет ни в истории, ни в очередях — Cache-Control: no-store', async () => {
+      const { app, sessionManager } = createHarness();
+      const { session } = await seedQueuedPart(app, sessionManager, 'pending');
+
+      for (const suffix of ['', '?variant=thumb']) {
+        const res = await app.request(
+          `/api/v2/sessions/${session.id}/attachments/nope${suffix}`,
+        );
+        expect(res.status).toBe(404);
+        // Отсутствие части не кэшируется: после материализации сообщения
+        // браузер обязан перезапросить превью.
+        expect(res.headers.get('cache-control')).toBe('no-store');
+      }
+    });
+
+    it('200: успешный ответ не помечен no-store (кэш остаётся)', async () => {
+      const { app, sessionManager } = createHarness();
+      const { session, partId } = await seedQueuedPart(app, sessionManager, 'pending');
+
+      const res = await app.request(`/api/v2/sessions/${session.id}/attachments/${partId}`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).not.toContain('no-store');
+      expect(res.headers.get('cache-control')).toContain('private');
+    });
+
+    it('регресс: часть из истории по-прежнему находится', async () => {
+      const { app, sessionManager } = createHarness();
+      const bytes = pngBytes(10);
+      const session = await sessionManager.createSession({ title: 'S', userId: 'local' });
+      const uploaded = (await (await upload(app, session.id, bytes)).json()) as {
+        blobPath: string; sha256: string; mime: string; size: number;
+      };
+      await sessionManager.appendMessage(session.id, queuedMessage('part-history', uploaded));
+
+      const res = await app.request(
+        `/api/v2/sessions/${session.id}/attachments/part-history`,
+      );
+      expect(res.status).toBe(200);
+      expect(Buffer.from(await res.arrayBuffer()).equals(bytes)).toBe(true);
+    });
+  });
+
   // ADR-094: инкременты метрик вложений — загрузка (успех/ошибка) и раздача.
   describe('метрики вложений (ADR-094)', () => {
     it('upload ok → synth_attachment_uploads_total{outcome="ok",kind="image"}', async () => {

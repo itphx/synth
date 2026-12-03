@@ -798,3 +798,29 @@ describe('retryInput: возврат из очереди копится, а не
     expect(useChatStore.getState().retryInputBySession['s1']).toBe('новое')
   })
 })
+
+describe('deliveryRevision: сигнал «сообщение материализовано в историю»', () => {
+  it('bumpDeliveryRevision инкрементирует счётчик только своей сессии', () => {
+    const store = useChatStore.getState()
+    expect(useChatStore.getState().deliveryRevisionBySession['s1']).toBeUndefined()
+
+    store.bumpDeliveryRevision('s1')
+    expect(useChatStore.getState().deliveryRevisionBySession['s1']).toBe(1)
+
+    store.bumpDeliveryRevision('s1')
+    expect(useChatStore.getState().deliveryRevisionBySession['s1']).toBe(2)
+
+    // Другая сессия не затронута (превью чужой ленты не перезапрашиваются).
+    expect(useChatStore.getState().deliveryRevisionBySession['s2']).toBeUndefined()
+    store.bumpDeliveryRevision('s2')
+    expect(useChatStore.getState().deliveryRevisionBySession['s2']).toBe(1)
+    expect(useChatStore.getState().deliveryRevisionBySession['s1']).toBe(2)
+  })
+
+  it('clearSession снимает ревизию сессии', () => {
+    const store = useChatStore.getState()
+    store.bumpDeliveryRevision('s1')
+    store.clearSession('s1')
+    expect(useChatStore.getState().deliveryRevisionBySession['s1']).toBeUndefined()
+  })
+})

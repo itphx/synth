@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import React from 'react'
@@ -6,11 +6,15 @@ import type { MediaPartData, Part } from '@itphx/synth-shared/types'
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
+import { useChatStore } from '@/stores/chatStore'
+import { resetChatStore } from '@/stores/testUtils'
 import { MessageAttachments, hasMediaParts, mediaPartsOf } from './MessageAttachments'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const SESSION = 's1'
+const THUMB_URL = '/api/v2/sessions/s1/attachments/p1?variant=thumb'
+const ORIGINAL_URL = '/api/v2/sessions/s1/attachments/p1'
 const roots: Array<{ root: Root; container: HTMLElement }> = []
 
 function mediaPart(
@@ -28,7 +32,7 @@ function mediaPart(
   return { id, type, data: base }
 }
 
-async function renderAttachments(parts: Part[]): Promise<HTMLElement> {
+async function renderAttachments(parts: Part[], sessionId = SESSION): Promise<HTMLElement> {
   useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -37,13 +41,36 @@ async function renderAttachments(parts: Part[]): Promise<HTMLElement> {
   await act(async () => {
     root.render(
       <I18nProvider>
-        <MessageAttachments sessionId={SESSION} parts={parts} />
+        <MessageAttachments sessionId={sessionId} parts={parts} />
       </I18nProvider>,
     )
   })
   await act(async () => {})
   return container
 }
+
+/** Текущий `<img>` миниатюры в сетке. */
+function thumbOf(container: HTMLElement): HTMLImageElement {
+  return container.querySelector('[data-testid="message-attachment-image"] img') as HTMLImageElement
+}
+
+/** Ошибка загрузки картинки (jsdom сам байты не грузит — событие шлём руками). */
+async function failImage(img: HTMLImageElement): Promise<void> {
+  await act(async () => {
+    img.dispatchEvent(new Event('error'))
+  })
+}
+
+/** Прокрутить таймеры повтора внутри `act` (setState из таймера — в скоупе act). */
+async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    vi.advanceTimersByTime(ms)
+  })
+}
+
+beforeEach(() => {
+  resetChatStore()
+})
 
 afterEach(async () => {
   while (roots.length > 0) {
@@ -54,6 +81,7 @@ afterEach(async () => {
     container.remove()
   }
   document.body.innerHTML = ''
+  vi.useRealTimers()
 })
 
 describe('MessageAttachments: вложения отправленного сообщения', () => {
@@ -73,27 +101,102 @@ describe('MessageAttachments: вложения отправленного соо
     expect(grid.className).toContain('grid-cols-4')
   })
 
-  it('нет миниатюры (404) — однократный фоллбек на оригинал без цикла', async () => {
+  it('нет миниатюры (404) — два повтора, затем фоллбек на оригинал без цикла', async () => {
+    const container = await renderAttachments([
+      mediaPart('p1', 'image', { mime: 'image/png', name: 'shot.png' }),
+    ])
+    vi.useFakeTimers()
+
+    const first = thumbOf(container)
+    expect(first.getAttribute('src')).toBe(THUMB_URL)
+
+    // 1-я ошибка — не фоллбек, а повтор через 400 мс (гонка материализации).
+    await failImage(first)
+    expect(thumbOf(container).getAttribute('src')).toBe(THUMB_URL)
+    await advance(400)
+    const second = thumbOf(container)
+    // Элемент пересоздан (`key`) — значит, браузер запросит байты заново.
+    expect(second).not.toBe(first)
+    expect(second.getAttribute('src')).toBe(THUMB_URL)
+
+    // 2-я ошибка — второй повтор через 1200 мс.
+    await failImage(second)
+    await advance(1200)
+    const third = thumbOf(container)
+    expect(third).not.toBe(second)
+    expect(third.getAttribute('src')).toBe(THUMB_URL)
+
+    // 3-я ошибка — повторы исчерпаны, подставляем оригинал.
+    await failImage(third)
+    const fallback = thumbOf(container)
+    expect(fallback.getAttribute('src')).toBe(ORIGINAL_URL)
+
+    // Ошибка оригинала уже не обрабатывается: src остаётся оригиналом (нет цикла).
+    await failImage(fallback)
+    expect(thumbOf(container).getAttribute('src')).toBe(ORIGINAL_URL)
+  })
+
+  it('успешная миниатюра не перезапрашивается на bumpDeliveryRevision', async () => {
     const container = await renderAttachments([
       mediaPart('p1', 'image', { mime: 'image/png', name: 'shot.png' }),
     ])
 
-    const img = container.querySelector('[data-testid="message-attachment-image"] img') as HTMLImageElement
-    expect(img.getAttribute('src')).toBe('/api/v2/sessions/s1/attachments/p1?variant=thumb')
+    const before = thumbOf(container)
+    expect(before.getAttribute('src')).toBe(THUMB_URL)
 
     await act(async () => {
-      img.dispatchEvent(new Event('error'))
+      useChatStore.getState().bumpDeliveryRevision(SESSION)
     })
 
-    const fallback = container.querySelector('[data-testid="message-attachment-image"] img') as HTMLImageElement
-    expect(fallback.getAttribute('src')).toBe('/api/v2/sessions/s1/attachments/p1')
+    // Тот же DOM-элемент: перезапроса (и мигания) нет.
+    expect(thumbOf(container)).toBe(before)
+    expect(thumbOf(container).getAttribute('src')).toBe(THUMB_URL)
+  })
 
-    // Повторная ошибка уже не обрабатывается: src остаётся оригиналом (нет зацикливания).
+  it('bumpDeliveryRevision оживляет превью, провалившее запрос байтов', async () => {
+    const container = await renderAttachments([
+      mediaPart('p1', 'image', { mime: 'image/png', name: 'shot.png' }),
+    ])
+    vi.useFakeTimers()
+
+    // Доводим превью до фоллбека на оригинал: миниатюры «нет» (сообщение ещё
+    // не материализовано в историю).
+    await failImage(thumbOf(container))
+    await advance(400)
+    await failImage(thumbOf(container))
+    await advance(1200)
+    await failImage(thumbOf(container))
+    const broken = thumbOf(container)
+    expect(broken.getAttribute('src')).toBe(ORIGINAL_URL)
+
+    // Сообщение записалось в историю — превью перезапрашивается само.
     await act(async () => {
-      fallback.dispatchEvent(new Event('error'))
+      useChatStore.getState().bumpDeliveryRevision(SESSION)
     })
-    const after = container.querySelector('[data-testid="message-attachment-image"] img') as HTMLImageElement
-    expect(after.getAttribute('src')).toBe('/api/v2/sessions/s1/attachments/p1')
+    const revived = thumbOf(container)
+    expect(revived).not.toBe(broken)
+    expect(revived.getAttribute('src')).toBe(THUMB_URL)
+  })
+
+  it('bumpDeliveryRevision чужой сессии не трогает превью', async () => {
+    const container = await renderAttachments([
+      mediaPart('p1', 'image', { mime: 'image/png', name: 'shot.png' }),
+    ])
+    vi.useFakeTimers()
+
+    await failImage(thumbOf(container))
+    await advance(400)
+    await failImage(thumbOf(container))
+    await advance(1200)
+    await failImage(thumbOf(container))
+    const broken = thumbOf(container)
+    expect(broken.getAttribute('src')).toBe(ORIGINAL_URL)
+
+    await act(async () => {
+      useChatStore.getState().bumpDeliveryRevision('other-session')
+    })
+    expect(thumbOf(container)).toBe(broken)
+    expect(thumbOf(container).getAttribute('src')).toBe(ORIGINAL_URL)
   })
 
   it('аудио — плеер с именем файла', async () => {

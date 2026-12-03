@@ -270,6 +270,12 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Fixed
 
+- **fix(attachments): an attachment preview no longer stays broken because of a materialization race.**
+  Accepting a message does not write history — it sits in the queue (`pendingMessages`/`steerInbox`),
+  so part delivery answered `404` until the processor persisted the message. `findMediaPart` now also
+  looks in the queues (metadata), the `404` response carries `Cache-Control: no-store`, and the UI
+  retries the thumbnail up to two times with backoff and re-requests a failed preview on
+  `message.delivered` (delivery revision in `chatStore`). ADR-115.
 - **fix(queue): returning to the input and claiming a queued message.** "Return all" no longer
   returns the message that is already running (with an id — `409 MESSAGE_RUNNING`), an empty return
   does not reset the turn state and does not stop the processor; claiming a message at turn start is
