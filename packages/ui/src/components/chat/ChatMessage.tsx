@@ -30,6 +30,7 @@ import type { MessageData, LiveToolCall, ReasoningBlockData, IntermediateTextBlo
 import { buildSegmentContent } from '@/lib/messageParts'
 import { segmentHasBody, segmentIsVisible, segmentHasStats } from '@/lib/segmentContent'
 import { buildUsageSegments } from '@/lib/statsSegments'
+import { isExcludedFromContext } from './messageVisibility'
 import { normalizeStopReason, stopReasonInfo, type StopSeverity } from '@/lib/stopReason'
 import { moveSessionToBackground } from '@/lib/backgroundDetach'
 import { StatsPopoverButton } from './StatsPopoverButton'
@@ -95,7 +96,7 @@ const STOP_NOTICE_VARIANT: Record<StopSeverity, NoticeVariant> = {
 
 /**
  * Общий размер компактных маркеров сообщения («Шаг не отправлен модели»,
- * «Прервано»): один вид у всех — бейджи в шапке или строкой над пузырём
+ * «Шаг прерван»): один вид у всех — бейджи в шапке или строкой над пузырём
  * (фоллбек). Цвета различаются только токенами темы.
  */
 const MESSAGE_BADGE_CLASS =
@@ -353,7 +354,7 @@ function ChatMessageInner({
   // (решение владельца 2026-11-06): ядро не создаёт assistant-сообщение, а
   // legacy-записи скрывает `isLlmFailureMessage` (`MessageList`). Поэтому
   // `status: 'error'` у частичного ответа после сбоя («Стоп»/прерывание,
-  // `metadata.interrupted === true`) — это именно ответ с бейджем «Прервано»,
+  // `metadata.interrupted === true`) — это именно ответ с бейджем «Шаг прерван»,
   // а не ошибка: условие по статусу здесь больше не нужно.
   const isInterrupted = isAssistant && (
     message.metadata?.status === 'interrupted'
@@ -364,14 +365,14 @@ function ChatMessageInner({
    * маркер ставит ядро: `MESSAGE_REPAIRED_METADATA_KEY` =
    * `ORPHAN_TOOL_CALLS_REPAIRED` в `@itphx/synth-shared/types`, ADR-144): шаг с
    * вызовами без результатов **исключён из контекста** (`disabled`), но **не
-   * прерывался** — пользователь видел его полностью. Это не «Прервано» и не
+   * прерывался** — пользователь видел его полностью. Это не «Шаг прерван» и не
    * ошибка, а нейтральное пояснение, почему шаг помечен выключенным; история при
    * этом сохранена. Маркер сравниваем строкой — как соседние маркеры
    * `metadata` (`interrupted`, `background_run_result`, …) в этом компоненте.
    *
    * Приоритет при обоих маркерах — реальное прерывание (`isInterrupted`):
-   * «Прервано» описывает то, что видел человек, а починка — техническая причина
-   * исключения из контекста. Подменять «Прервано» технической пометкой нельзя.
+   * «Шаг прерван» описывает то, что видел человек, а починка — техническая причина
+   * исключения из контекста. Подменять «Шаг прерван» технической пометкой нельзя.
    */
   const isRepaired = isAssistant
     && message.metadata?.repaired === 'orphan_tool_calls'
@@ -418,6 +419,19 @@ function ChatMessageInner({
   const debugActive =
     !!sessionId && debugModalSessionId === sessionId && !!message.id && debugModalMessageId === message.id
 
+  /**
+   * Шаг исключён из LLM-контекста (`disabled` либо `assistant` + `status:
+   * 'error'`) — именно его зачёркиваем и приглушаем: правило владельца
+   * «зачёркнуто = не уходит модели» (предикат — `isExcludedFromContext`,
+   * комментарий с обоснованием там же).
+   *
+   * Считается **до** классов пузыря: от того же флага зависят место шапки,
+   * сам класс `opacity-50 line-through` и атрибут
+   * `data-excluded-from-context`, по которому зачёркиваются потомки-карточки
+   * (в flex-контейнер `text-decoration` не проходит).
+   */
+  const excludedFromContext = isExcludedFromContext(message)
+
   const containerClass = cn(
     'flex group',
     bare ? 'w-full min-w-0 px-0' : 'px-4',
@@ -443,7 +457,7 @@ function ChatMessageInner({
           isUser && 'bg-primary/10 text-foreground rounded-br-sm',
           isAssistant && 'bg-card border border-border/50 text-foreground rounded-bl-sm',
         ),
-    message.disabled && 'opacity-50 line-through',
+    excludedFromContext && 'opacity-50 line-through',
     message.pinned && 'ring-1 ring-primary/30',
   )
 
@@ -471,7 +485,7 @@ function ChatMessageInner({
 
   /**
    * Компактные маркеры сообщения: «Шаг не отправлен модели» (`isRepaired`) и
-   * «Прервано» (`isInterrupted`).
+   * «Шаг прерван» (`isInterrupted`).
    *
    * Решение владельца: они живут **в шапке ответа** — справа от имени агента и
    * модели (`MessageHeader.badges`), а не отдельной строкой над пузырём. Один
@@ -1988,6 +2002,11 @@ function ChatMessageInner({
    * хотя он именно этот шаг и объясняет. Поэтому у `disabled`-сообщения шапка
    * (вместе с маркерами) выносится **над** пузырём; у обычного — остаётся
    * внутри, где всегда и была.
+   *
+   * То же правило — для **любого** шага, исключённого из контекста
+   * (`excludedFromContext`: `disabled` либо `assistant` + `status: 'error'`):
+   * шапка (вместе с маркерами «Шаг прерван»/«Шаг не отправлен модели») должна
+   * читаться, а не быть зачёркнутой вместе с содержимым.
    */
   const assistantHeaderEl = isAssistant && showHeader ? (
     <MessageHeader
@@ -1995,7 +2014,7 @@ function ChatMessageInner({
       isSubagent={isSubagent}
       onOriginClick={handleOriginClick}
       processing={headerProcessing}
-      // Маркеры сообщения («Шаг не отправлен модели» / «Прервано») —
+      // Маркеры сообщения («Шаг не отправлен модели» / «Шаг прерван») —
       // в шапке, сразу после бейджа модели.
       badges={messageBadges}
       expanded={expanded}
@@ -2010,10 +2029,10 @@ function ChatMessageInner({
       onToggleExpand={onToggleExpand ? handleToggleExpand : undefined}
     />
   ) : null
-  // Шапка вне пузыря — только у выключенного шага (чтобы не попасть под
+  // Шапка вне пузыря — у шага, исключённого из контекста (чтобы не попасть под
   // `opacity-50 line-through`). Обёртка даёт тот же горизонтальный отступ, что
   // у пузыря, и не даёт шапке прилипнуть к левому краю ленты.
-  const headerAboveBubble = !!assistantHeaderEl && message.disabled === true
+  const headerAboveBubble = !!assistantHeaderEl && excludedFromContext
 
   return (
     <div className={containerClass} data-message-id={message.id} data-role={message.role}>
@@ -2056,7 +2075,17 @@ function ChatMessageInner({
           <div className="w-full min-w-0 px-1">{assistantHeaderEl}</div>
         )}
 
-        <div className={bubbleClass} data-bubble="">
+        {/*
+          `data-excluded-from-context` — шов для зачёркивания **потомков**:
+          `text-decoration` с пузыря не проходит в flex/grid-контейнеры карточек
+          инструментов (`ToolCallPart`/`ReasoningBlock`), а они тоже не уходят
+          модели. Правило — в `styles/index.css` (`[data-excluded-from-context] *`).
+        */}
+        <div
+          className={bubbleClass}
+          data-bubble=""
+          {...(excludedFromContext ? { 'data-excluded-from-context': 'true' } : {})}
+        >
           {/*
             ADR-104: маркер **прерывания** хода (`metadata.interrupt`) — оставлен.
             Маркера «вмешательство в ход» (`metadata.steer`) больше нет: реплика,

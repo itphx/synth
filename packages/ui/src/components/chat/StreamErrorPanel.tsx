@@ -158,10 +158,16 @@ export function StreamErrorPanel({
     && errorType !== 'provider_disabled'
     && errorType !== 'model_disabled'
 
+  // Кнопка действия — одной строкой с заголовком: фиксированная высота (`h-6`)
+  // и `self-center` не дают ей «прыгать» вниз, когда заголовок/сырой ответ
+  // провайдера переносятся на две-три строки (`items-center` у `ComposerBanner`
+  // выравнивает по центру блока, `shrink-0` запрещает сжатие). Высота совпадает
+  // с ритмом кнопок остальных баннеров (`py-0.5` + `text-[0.6875rem]`), но
+  // задана явно — иначе высота зависела бы от переноса текста.
   const actionButton = (onClick: () => void, label: string) => (
     <button
       onClick={onClick}
-      className="shrink-0 rounded px-2 py-0.5 text-[0.6875rem] font-medium bg-destructive/15 text-destructive hover:bg-destructive/25 transition-colors"
+      className="inline-flex h-6 shrink-0 self-center items-center justify-center rounded px-2 py-0.5 text-[0.6875rem] font-medium leading-none whitespace-nowrap bg-destructive/15 text-destructive transition-colors hover:bg-destructive/25"
     >
       {label}
     </button>

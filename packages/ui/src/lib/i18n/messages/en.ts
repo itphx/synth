@@ -2191,7 +2191,7 @@ export const dict = {
   // --- Steering: interrupting the running turn (ADR-104) ---
   // No "intervened in turn" marker anymore: a joined reply is rendered as a
   // plain bubble (ADR-118 §4).
-  'chat.steer.interruptMarker': 'Turn interrupted',
+  'chat.steer.interruptMarker': 'Step interrupted',
 
   // Markdown в ответах: заголовок блока кода, кнопки копирования и скачивания.
   'markdown.code.copy': 'Copy',
@@ -2365,7 +2365,7 @@ export const dict = {
   'chat.message.collapse': 'Collapse',
   // The step was excluded from the context **not** because it was interrupted,
   // but because the core repaired a broken tool-call chain (`metadata.repaired`):
-  // the calls were left without results. Neutral label, not "Interrupted"/error.
+  // the calls were left without results. Neutral label, not "Step interrupted"/error.
   'chat.messageRepaired': 'Step was not sent to the model',
   'chat.messageRepairedHint':
     "The step's tool calls had no results, so the step was excluded from the context; history is preserved",
@@ -2374,7 +2374,7 @@ export const dict = {
   'chat.messageStats.stopped': 'Stopped',
   'chat.messageStats.error': 'Error',
   'chat.messageStats.limit': 'Iteration limit',
-  'chat.messageStats.interrupted': 'Interrupted',
+  'chat.messageStats.interrupted': 'Step interrupted',
   'chat.messageStats.cache': '{pct} cache',
   'chat.messageStats.in': 'in',
   'chat.messageStats.out': 'out',
@@ -2581,9 +2581,33 @@ export const dict = {
   'chat.retry.inProgress': 'Retry {current}/{max} in {sec}s…',
   'chat.retry.now': 'Retry now',
   'chat.retry.cancel': 'Cancel',
-  // Attempt boundary inside the answer block (retry / continuation after a failure).
-  'chat.attempt.retry': 'Attempt {current}/{max} · retry',
-  'chat.attempt.continued': 'Continuation after a failure',
+  // Retry banner details (collapsed <details>): error type in words, the raw
+  // provider answer and the backoff interval. The row itself keeps the counter
+  // and the reason only.
+  'chat.retry.details': 'Details',
+  'chat.retry.detailsType': 'Error type: {type}',
+  'chat.retry.detailsError': 'Provider response: {error}',
+  'chat.retry.detailsInterval': 'Retry interval: {sec} s',
+  // Provider error reasons used by the retry banner (`retryReasonKey`,
+  // `lib/streamErrors`). In ru.ts these are engine keys (they live in the
+  // «Router / провайдеры» section and the UI renders them through
+  // `useResolveI18n`); the en locale normally does not duplicate engine keys
+  // (it degrades to the core text), but the retry banner draws the reason from
+  // the UI dictionary via `t()` — without these templates an English user would
+  // see the raw key. Texts mirror `packages/core/src/engine/system-messages.ts`.
+  'router.timeout': 'Timeout or connection drop to the LLM provider',
+  'router.network_error': 'Failed to connect to the LLM provider (network error)',
+  'router.context_length_exceeded': 'Context window exceeded',
+  'router.rate_limit_exceeded': 'Request rate limit exceeded',
+  'router.access_denied':
+    'Provider denied access (403): check the model access/tariff or choose another model',
+  'router.quota_exceeded': 'Provider quota exceeded (billing/plan limit)',
+  'router.remote_auth_expired':
+    'The server session has expired — sign in to hybrid mode again (authentication required)',
+  'router.output_limit':
+    'The response was cut off by the output token limit (max_tokens exhausted) — repeating the same request will not help',
+  // Attempt divider inside the answer block: one label only — no "N/M"
+  // ("Attempt N/M · retry" and "Continuation after a failure" are removed).
   'chat.attempt.new': 'New attempt',
   'chat.error.retryNow': 'Failed to retry now',
   'chat.error.cancelRetry': 'Failed to cancel retry',

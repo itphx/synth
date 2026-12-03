@@ -67,6 +67,31 @@ describe('transportStore dispatcher: рассуждения частями (ADR-
     expect(useChatStore.getState().partsBySession['s1']?.['m1']?.['msg:text:0']).toBeUndefined()
   })
 
+  /**
+   * Причина автоповтора: тип ошибки из кадра `stream.retry` (`error_type`,
+   * аддитивное поле ядра) — плашка в ленте берёт по нему локализованный текст
+   * (`retryReasonKey`). Старые ядра поля не шлют — тогда типа просто нет.
+   */
+  it('stream.retry несёт error_type — плашка покажет причину', () => {
+    dispatch(makeEvent('stream.retry', 's1', {
+      stream_id: 't1', attempt: 1, retry_in: 2000, max_retries: 3,
+      error: 'timeout', error_type: 'timeout',
+    }))
+    expect(useChatStore.getState().retryBySession['s1']).toMatchObject({
+      streamId: 't1',
+      attempt: 1,
+      errorType: 'timeout',
+      error: 'timeout',
+    })
+  })
+
+  it('stream.retry без error_type — типа нет, причина не выдумывается', () => {
+    dispatch(makeEvent('stream.retry', 's1', { stream_id: 't1', attempt: 1, retry_in: 2000, max_retries: 3 }))
+    const retry = useChatStore.getState().retryBySession['s1']
+    expect(retry).not.toBeNull()
+    expect(retry!.errorType).toBeUndefined()
+  })
+
   it('part.delta снимает надпись о повторе (стрим реально пошёл)', () => {
     dispatch(makeEvent('turn.started', 's1', { turnId: 't1', messageId: 'm-user' }))
     dispatch(makeEvent('stream.retry', 's1', { stream_id: 't1', attempt: 2, retry_in: 1000, max_retries: 3 }))

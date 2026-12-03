@@ -3931,6 +3931,10 @@ export function createDispatcher(): EventDispatcher {
         const retryInMs = (payload.retry_in as number) || 5000
         const attempt = (payload.attempt as number) || 1
         const maxRetries = (payload.max_retries as number) || 3
+        // `error_type` — аддитивное поле кадра (ядро классифицирует ошибку):
+        // плашка показыва��т по нему локализованную причину. Старые ядра поля
+        // не шлют — тогда плашка остаётся со счётчиком и сырым текстом в деталях.
+        const errorType = asNonEmptyString(payload.error_type)
 
         setStreamRetry(sid, {
           streamId,
@@ -3938,6 +3942,7 @@ export function createDispatcher(): EventDispatcher {
           maxRetries,
           retryInMs,
           error: payload.error as string | undefined,
+          ...(errorType ? { errorType } : {}),
         })
         break
       }

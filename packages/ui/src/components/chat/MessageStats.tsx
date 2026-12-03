@@ -73,7 +73,7 @@ interface MessageStatsProps {
  * `Сабагенты: 2 · 12.3k вх · 1.1k исх [· ~ 0.0003 $]`.
  *
  * Префикс-сегмент отражает состояние ответа: cancelled/stopped → «Остановлено»,
- * error → «Ошибка», limit → «Лимит итераций», interrupted → «Прервано»
+ * error → «Ошибка», limit → «Лимит итераций», interrupted → «Шаг прерван»
  * (ADR-104 `interrupt`); completed — без префикса.
  * Сегменты показываются только при наличии данных; если данных нет — null.
  * Кэш: `cache_read_tokens / input_tokens` (0 при input = 0).

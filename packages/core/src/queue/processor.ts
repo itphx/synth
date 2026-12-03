@@ -1012,12 +1012,18 @@ export class QueueProcessor {
                 ...(result.error ? { error: result.error } : {}),
               };
             });
+            // `error_type` — аддитивное поле (как в `stream.error` ниже):
+            // плашка автоповтора в ленте показывает **причину** локализованно
+            // именно по нему, а сырой `error` уходит в свёрнутые детали.
+            // Без классификации — `'unknown'`: так же поступает `stream.error`,
+            // и UI не остаётся с пустой причиной.
             this.eventBus.publish(this.sessionId, 'stream.retry', {
               stream_id: streamId,
               attempt: retryCount,
               max_retries: LLM_MAX_ATTEMPTS,
               retry_in: delay,
               error: result.error,
+              error_type: result.errorType || 'unknown',
             });
             await this._sleepBackoff(delay);
             continue; // не удаляем из очереди, пробуем снова

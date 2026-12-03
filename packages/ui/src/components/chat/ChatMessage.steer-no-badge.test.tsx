@@ -6,7 +6,7 @@
  *   • нет и прежнего маркера «вмешательство в ход» (`metadata.steer`).
  *
  * Остаются: маркер **прерывания** хода (`metadata.interrupt`) и бейдж
- * «Прервано» (`metadata.status === 'interrupted'`).
+ * «Шаг прерван» (`metadata.status === 'interrupted'`).
  */
 import { describe, it, expect, beforeAll, afterEach } from 'vitest'
 import { act } from 'react'
@@ -127,7 +127,7 @@ describe('ChatMessage: вклинивание в ход — без помето�
     expect(container.textContent).toContain('Прерывание хода')
   })
 
-  it('бейдж «Прервано» остался', async () => {
+  it('бейдж «Шаг прерван» остался', async () => {
     const container = await renderChat(
       makeMessage({
         role: 'assistant',
@@ -136,6 +136,6 @@ describe('ChatMessage: вклинивание в ход — без помето�
       }),
     )
 
-    expect(container.textContent).toContain('Прервано')
+    expect(container.textContent).toContain('Шаг прерван')
   })
 })

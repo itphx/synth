@@ -1233,30 +1233,12 @@ export function MessageList({
    * Подпись разделителя **попыток** внутри блока (часть D репорта).
    *
    * Разделитель — исторический факт («здесь сменился прогон»), а не живое
-   * состояние: секунд и кнопок у него нет — это работа плашки автоповтора
-   * (`RetryStatus`), поэтому дубля нет. Если для **этого** прогона активен
-   * автоповтор — пишем номер попытки, иначе нейтрально (сбой → «продолжение
-   * после сбоя», прочее → «новая попытка»).
+   * состояние: номеров попыток, секунд и кнопок у него нет — это работа плашки
+   * автоповтора (`RetryStatus`), поэтому дубля тоже нет. Подпись всегда одна:
+   * «Новая попытка» — и после активного автоповтора, и после сбоя (решение
+   * владельца: тонкий разделитель без «N/M» и без подробностей).
    */
-  const attemptLabel = (prevMsg: MessageData, msg: MessageData): string => {
-    const liveRetryRun =
-      !!retry &&
-      !!turn?.streamId &&
-      retry.streamId === turn.streamId &&
-      !!turn.turnId &&
-      msg.turn_id === turn.turnId
-    if (liveRetryRun && retry) {
-      return t('chat.attempt.retry', {
-        current: String(retry.attempt),
-        max: String(retry.maxRetries),
-      })
-    }
-    const prevFailed =
-      prevMsg.status === 'error' ||
-      prevMsg.metadata?.interrupted === true ||
-      prevMsg.metadata?.status === 'interrupted'
-    return prevFailed ? t('chat.attempt.continued') : t('chat.attempt.new')
-  }
+  const attemptLabel = (): string => t('chat.attempt.new')
 
   /**
    * Одна группа-блок: либо контейнер-пузырь с `bare`-сегментами, либо как раньше.
@@ -1359,7 +1341,7 @@ export function MessageList({
               <div className="flex w-full items-center gap-2">
                 <div className="h-px flex-1 bg-border/30" />
                 <span className="whitespace-nowrap text-[11px] leading-4 text-muted-foreground/70">
-                  {attemptLabel(prevMsg!, msg)}
+                  {attemptLabel()}
                 </span>
                 <div className="h-px flex-1 bg-border/30" />
               </div>

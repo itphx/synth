@@ -55,7 +55,7 @@ const NON_ERROR_FALLBACK_KEYS = new Set([
  * записи прежней версии. В ленте их быть не должно:
  *  - только `role: 'assistant'`;
  *  - `metadata.interrupted === true` — это **частичный ответ** после
- *    «Стопа»/прерывания, а не ошибка (бейдж «Прервано»);
+ *    «Стопа»/прерывания, а не ошибка (бейдж «Шаг прерван»);
  *  - терминальный статус ошибки: `status: 'error'` либо legacy
  *    `status == null && metadata.status === 'error'`;
  *  - fallback-ответы с содержательным текстом (`session.output_limit`,
@@ -109,4 +109,32 @@ export function isVisibleMessage(
     if (m.status !== 'streaming') return false
   }
   return true
+}
+
+/**
+ * Шаг **исключён из LLM-контекста** — и поэтому зачёркнут в ленте (правило
+ * владельца: зачёркиваем ровно то, что не уходит модели).
+ *
+ * Два источника исключения:
+ *  1. `disabled` — общий флаг ядра «шаг не отправляется модели» (починка
+ *     разорванной цепочки вызовов `metadata.repaired`, soft-delete и пр.);
+ *  2. `assistant` + `metadata.status === 'error'` — шаг завершился ошибкой:
+ *     ядро такой шаг в контекст не кладёт (`toLlmMessages` пропускает
+ *     ошибочные шаги), в ленте он остаётся ради истории.
+ *
+ * Важное исключение — **прерывание генерации** (`metadata.interrupted` без
+ * `status === 'error'`): ход продолжился, часть ответа остаётся в контексте,
+ * поэтому зачёркивания нет — только бейдж «Шаг прерван».
+ *
+ * Зачёркивание и приглушение применяются к содержимому шага **целиком**,
+ * включая карточки инструментов: они тоже не идут модели. Так как
+ * `text-decoration` не проходит в flex/grid-контейнеры карточек, кроме утилит
+ * на пузыре ставится атрибут `data-excluded-from-context` — по нему
+ * `styles/index.css` зачёркивает всех потомков.
+ */
+export function isExcludedFromContext(
+  m: Pick<MessageData, 'role' | 'disabled' | 'metadata'>,
+): boolean {
+  if (m.disabled === true) return true
+  return m.role === 'assistant' && m.metadata?.status === 'error'
 }

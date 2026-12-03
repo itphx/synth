@@ -1,13 +1,13 @@
 /**
  * Пояснительные маркеры сообщения в **шапке** ответа (решение владельца).
  *
- * Маркеры «Прервано» (`isInterrupted`) и «Шаг не отправлен модели»
+ * Маркеры «Шаг прерван» (`isInterrupted`) и «Шаг не отправлен модели»
  * (`isRepaired`) раньше рисовались отдельной строкой над пузырём. Теперь они —
  * компактные бейджи в шапке ответа, справа от имени агента и модели: порядок
  * `автор/агент → модель → маркеры → качество → (правое) время`.
  *
  * Проверяем:
- *   • «Прервано» — бейдж в шапке, сразу после бейджа модели, до времени;
+ *   • «Шаг прерван» — бейдж в шапке, сразу после бейджа модели, до времени;
  *   • отдельной строки над пузырём больше нет (бейдж ровно один, текст — один);
  *   • шапки нет (`showHeader === false`) → маркер остаётся над пузырём (фоллбек);
  *   • `metaOnly`-шапка (Notice: сводка/отладка/служебные блоки) маркеры **не**
@@ -28,7 +28,7 @@ import type { MessageData } from '@/stores/chatStore'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const INTERRUPTED = 'Прервано'
+const INTERRUPTED = 'Шаг прерван'
 const INTERRUPT_MARKER = 'Прерывание хода'
 
 /** Минимальный MessageData-каркас. */
@@ -88,7 +88,7 @@ afterEach(async () => {
   }
 })
 
-/** Ответ агента с маркером «Прервано». */
+/** Ответ агента с маркером «Шаг прерван». */
 function interruptedMessage(): MessageData {
   return makeMessage({
     content: 'частичный ответ',
@@ -103,7 +103,7 @@ describe('ChatMessage: маркеры сообщения в шапке отве�
     useI18nStore.setState({ locale: 'ru', dictionary: ruDict, loadingLocale: null })
   })
 
-  it('«Прервано» — бейдж в шапке сразу после бейджа модели', async () => {
+  it('«Шаг прерван» — бейдж в шапке сразу после бейджа модели', async () => {
     const container = await renderChat(interruptedMessage())
 
     const header = container.querySelector('[data-testid="message-header"]') as HTMLElement
@@ -135,10 +135,10 @@ describe('ChatMessage: маркеры сообщения в шапке отве�
     expect(badges).toHaveLength(1)
     // Маркер — внутри пузыря (в шапке), а не отдельной строкой перед ним.
     expect(badges[0].closest('[data-bubble]')).not.toBeNull()
-    expect((container.textContent?.match(/Прервано/g) ?? []).length).toBe(1)
+    expect((container.textContent?.match(/Шаг прерван/g) ?? []).length).toBe(1)
   })
 
-  it('шапки нет (showHeader === false) → «Прервано» остаётся над пузырём', async () => {
+  it('шапки нет (showHeader === false) → «Шаг прерван» остаётся над пузырём', async () => {
     const container = await renderChat(interruptedMessage(), { showHeader: false })
 
     const badge = container.querySelector('[data-testid="message-interrupted-badge"]')

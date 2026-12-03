@@ -8,7 +8,7 @@
  *  - fallback-ответы ядра с содержательным текстом (`session.output_limit`,
  *    `session.empty_response`) — у них `metadata.status: 'error'`, но это не ошибка;
  *  - частичный ответ после «Стопа»/прерывания (`metadata.interrupted`) — обычный
- *    ответ с бейджем «Прервано».
+ *    ответ с бейджем «Шаг прерван».
  */
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { act } from 'react'
@@ -178,7 +178,7 @@ describe('MessageList: ошибка основной сессии', () => {
     expect(container.querySelector('[role="group"]')).toBeNull()
   })
 
-  it('частичный ответ (metadata.interrupted) виден с бейджем «Прервано»', async () => {
+  it('частичный ответ (metadata.interrupted) виден с бейджем «Шаг прерван»', async () => {
     const container = await renderList([
       msg({
         id: 'p1',
@@ -193,6 +193,6 @@ describe('MessageList: ошибка основной сессии', () => {
 
     expect(container.querySelector('[data-message-id="p1"]')).not.toBeNull()
     expect(container.textContent).toContain('частичный ответ')
-    expect(container.textContent).toContain('Прервано')
+    expect(container.textContent).toContain('Шаг прерван')
   })
 })

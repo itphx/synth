@@ -32,6 +32,24 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Added
 
+- **Strikethrough for a step excluded from the LLM context; the `Step interrupted` badge.** The feed
+  now shows exactly what the model receives: the content of a step that is not sent (`disabled` —
+  including a repaired broken tool-call chain — or an assistant answer with
+  `metadata.status === 'error'`) is struck through and dimmed as a whole, tool cards included
+  (`text-decoration` does not cross into flex/grid containers, so the rule
+  `[data-excluded-from-context] *` in `styles/index.css` does the work and `isExcludedFromContext`
+  decides). An interrupted generation (`interrupted` without `error`) stays in the context and gets
+  only the `Step interrupted` badge (`chat.messageStats.interrupted`, answer header); the badge used
+  to say `Interrupted`.
+- **The retry banner shows the reason and a thin attempt divider.** The `stream.retry` frame now
+  carries the additive `error_type` (`errorType || 'unknown'`), so the banner row holds the counter
+  and the **localised reason** (shared `retryReasonKey` mapping over `chat.streamError.*`/`router.*`),
+  while the error type in words, the raw provider answer and the backoff interval live in a collapsed
+  native `<details>` (`data-testid="retry-details"`, `chat.retry.details*`, ru/en). The attempt
+  divider inside an answer block is always the same single label — `New attempt` (`chat.attempt.new`;
+  `Attempt N/M · retry` and `Continuation after a failure` are removed with their keys). The `Retry`
+  button of the composer banner is aligned on one line with the text (fixed height + `self-center`)
+  and no longer jumps down when a long title wraps.
 - **Cleanup of mid-history tool-pair gaps without reordering — `synth doctor --fix` and
   `POST /api/v2/maintenance/tool-pairs/repair` (ADR-155 item 9).** Session history is a protocol: an
   `assistant(tool_calls)` must be followed by its `tool` results, otherwise the provider answers `400` on

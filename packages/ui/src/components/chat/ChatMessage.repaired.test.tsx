@@ -4,19 +4,19 @@
  * Ядро ставит `metadata.repaired === 'orphan_tool_calls'` и `disabled: true`
  * на assistant-шаг, у которого вызовы инструментов остались без результатов:
  * шаг **исключён из контекста**, но пользователь видел его целиком — это не
- * «Прервано» и не ошибка. UI показывает нейтральную подпись «Шаг не отправлен
+ * «Шаг прерван» и не ошибка. UI показывает нейтральную подпись «Шаг не отправлен
  * модели» с подсказкой-причиной.
  *
  * Проверяем:
- *   • `repaired` + `disabled` → подпись есть, «Прервано» — нет;
+ *   • `repaired` + `disabled` → подпись есть, «Шаг прерван» — нет;
  *   • подпись стоит **в шапке** ответа (решение владельца: справа от агента и
  *     модели, а не отдельной строкой над пузырём), текст и `title` — прежние;
  *   • у `disabled`-шага шапка вынесена над пузырём (`opacity-50 line-through`
  *     не гасит подпись, которая объясняет именно этот шаг);
  *   • шапки нет (`showHeader === false`, второй+ сегмент блока хода) → подпись
  *     остаётся над пузырём (фоллбек без потери информации);
- *   • реальное прерывание (`interrupted`) → «Прервано» остаётся, подписи нет;
- *   • оба маркера → приоритет у реального прерывания («Прервано»);
+ *   • реальное прерывание (`interrupted`) → «Шаг прерван» остаётся, подписи нет;
+ *   • оба маркера → приоритет у реального прерывания («Шаг прерван»);
  *   • `disabled` без маркеров → подписи нет (и текста «Шаг не отправлен модели»).
  */
 import { describe, it, expect, beforeAll, afterEach } from 'vitest'
@@ -32,7 +32,7 @@ import type { MessageData } from '@/stores/chatStore'
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const REPAIRED = 'Шаг не отправлен модели'
-const INTERRUPTED = 'Прервано'
+const INTERRUPTED = 'Шаг прерван'
 
 /** Минимальный MessageData-каркас. */
 function makeMessage(partial: Partial<MessageData>): MessageData {
@@ -101,7 +101,7 @@ describe('ChatMessage: шаг, исключённый починкой цепо�
     useI18nStore.setState({ locale: 'ru', dictionary: ruDict, loadingLocale: null })
   })
 
-  it('repaired + disabled → подпись в шапке, «Прервано» нет', async () => {
+  it('repaired + disabled → подпись в шапке, «Шаг прерван» нет', async () => {
     const container = await renderChat(
       makeMessage({
         content: 'шаг с вызовами инструментов',
@@ -169,7 +169,7 @@ describe('ChatMessage: шаг, исключённый починкой цепо�
     expect(badge?.getAttribute('title')).toContain('остались без результатов')
   })
 
-  it('реальное прерывание → «Прервано» остаётся, подписи о починке нет', async () => {
+  it('реальное прерывание → «Шаг прерван» остаётся, подписи о починке нет', async () => {
     const container = await renderChat(
       makeMessage({
         content: 'частичный ответ',

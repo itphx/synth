@@ -159,6 +159,9 @@ describe('QueueProcessor — очистка состояния при ошибк
       stream_id: streamId,
       attempt: 1,
       max_retries: 3,
+      // Причина повтора уходит в кадр: плашка в ленте показывает её
+      // локализованно (`chat.retry.*`), не разбирая сырой текст провайдера.
+      error_type: 'timeout',
     });
     // Пауза — из единой политики `retryDelayMs` с jitter ±25 %: он разводит
     // одновременные ретраи нескольких сессий. Лестница для `timeout` — 5000 мс,
@@ -202,6 +205,8 @@ describe('QueueProcessor — очистка состояния при ошибк
       max_retries: 3,
       retry_in: 12_000,
       error: 'Request rate limit exceeded',
+      // Тип доезжает до UI и при `Retry-After`: причина плашки — из него.
+      error_type: 'rate_limit',
     });
 
     processor.retryNow();

@@ -381,7 +381,7 @@ describe('C: шапка-заглушка наследует агента и мо
 })
 
 describe('D: разделитель попыток внутри цепи', () => {
-  it('смена turn_id в блоке — строка «Попытка N/M · повтор» (активный автоповтор)', async () => {
+  it('смена turn_id в блоке — всегда один текст «Новая попытка», без номеров', async () => {
     const container = await renderList(
       [USER_REPLY, FIRST_RUN, RETRY_LIVE],
       { turnId: 't2', messageId: 'a-2', streamId: 's-1', status: 'streaming', contentStarted: true },
@@ -390,13 +390,15 @@ describe('D: разделитель попыток внутри цепи', () =>
 
     const dividers = container.querySelectorAll('[data-testid="attempt-divider"]')
     expect(dividers).toHaveLength(1)
-    expect(dividers[0]!.textContent).toContain('Attempt 2/3 · retry')
-    // Разделитель — исторический факт: кнопок и секунд у него нет.
+    expect(dividers[0]!.textContent).toBe('New attempt')
+    // Разделитель — исторический факт: ни счётчика попыток, ни секунд, ни
+    // кнопок у него нет (это работа плашки автоповтора).
     expect(dividers[0]!.querySelector('button')).toBeNull()
+    expect(dividers[0]!.textContent).not.toContain('2/3')
     expect(dividers[0]!.textContent).not.toContain('in')
   })
 
-  it('без живого автоповтора — нейтральная подпись про сбой', async () => {
+  it('после сбоя — тот же текст (варианта «Продолжение после сбоя» больше нет)', async () => {
     const failed = msg({
       id: 'a-1',
       index: 1,
@@ -424,7 +426,7 @@ describe('D: разделитель попыток внутри цепи', () =>
 
     const dividers = container.querySelectorAll('[data-testid="attempt-divider"]')
     expect(dividers).toHaveLength(1)
-    expect(dividers[0]!.textContent).toContain('Continuation after a failure')
+    expect(dividers[0]!.textContent).toBe('New attempt')
   })
 
   it('разделитель один: у группы с одним turn_id его нет', async () => {

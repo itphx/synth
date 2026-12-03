@@ -98,3 +98,54 @@ export function canRetryAfterFix(errorType: string | null | undefined): boolean 
   if (isRecoverableErrorType(errorType)) return true
   return (USER_FIXABLE_ERROR_TYPES as readonly string[]).includes(errorType)
 }
+
+/**
+ * Ключ локализованной **причины** по типу ошибки — единый маппинг для плашки
+ * автоповтора (`RetryStatus`, строка и детали) и баннера (`StreamErrorPanel`).
+ *
+ * Зачем отдельная функция: причина нужна в двух местах плашки (в строке и в
+ * свёрнутом блоке деталей), а копия `switch`/`?:`-цепочки в компонентах
+ * разъехалась бы с `StreamErrorPanel` при первом же новом типе ошибки.
+ *
+ * Приоритет — существующие ключи (`chat.streamError.*` — тексты плашки,
+ * `router.*` — классификация LLM-ошибок ядра); выдумывать новые причины для
+ * типов без своего текста нельзя — там честный `chat.streamError.generic`
+ * («ошибка провайдера»). Ключи с параметрами (`{provider}`/`{model}`) сюда
+ * **не** попадают: у ретрая под рукой нет ни провайдера, ни модели — вместо
+ * «Провайдер  не найден» показываем общий текст.
+ */
+export function retryReasonKey(errorType: string | null | undefined): string {
+  switch (errorType) {
+    case 'rate_limit':
+      return 'router.rate_limit_exceeded'
+    case 'timeout':
+      return 'router.timeout'
+    case 'network':
+    case 'network_error':
+      return 'router.network_error'
+    case 'auth':
+    case 'auth_error':
+      return 'chat.streamError.authFailed'
+    case 'access_denied':
+      return 'router.access_denied'
+    case 'quota_exceeded':
+      return 'router.quota_exceeded'
+    case 'context_length':
+      return 'router.context_length_exceeded'
+    case 'output_limit':
+      return 'router.output_limit'
+    case 'provider_disabled':
+      return 'chat.streamError.providerDisabled'
+    case 'model_disabled':
+      return 'chat.streamError.modelDisabled'
+    case 'remote_auth_expired':
+      return 'router.remote_auth_expired'
+    case 'validation':
+      return 'chat.streamError.validationHint'
+    // `server_error`, `unknown`, legacy-значения и пустой тип: транзиентный сбой
+    // без собственного текста — общий заголовок ошибки провайдера (тот же, что
+    // у баннера в durable-форме).
+    default:
+      return 'chat.streamError.generic'
+  }
+}

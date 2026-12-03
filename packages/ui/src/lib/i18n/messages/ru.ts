@@ -2348,7 +2348,7 @@ export const dict = {
   'chat.message.collapse': 'Свернуть',
   // Шаг исключён из контекста **не** потому, что прерван, а потому что ядро
   // починило разорванную цепочку вызовов инструментов (`metadata.repaired`):
-  // вызовы остались без результатов. Нейтральная подпись, не «Прервано»/ошибка.
+  // вызовы остались без результатов. Нейтральная подпись, не «Шаг прерван»/ошибка.
   'chat.messageRepaired': 'Шаг не отправлен модели',
   'chat.messageRepairedHint':
     'Вызовы инструментов шага остались без результатов — шаг исключён из контекста, история сохранена',
@@ -2357,7 +2357,7 @@ export const dict = {
   'chat.messageStats.stopped': 'Остановлено',
   'chat.messageStats.error': 'Ошибка',
   'chat.messageStats.limit': 'Лимит итераций',
-  'chat.messageStats.interrupted': 'Прервано',
+  'chat.messageStats.interrupted': 'Шаг прерван',
   'chat.messageStats.cache': '{pct} кэш',
   'chat.messageStats.in': 'вх',
   'chat.messageStats.out': 'исх',
@@ -2565,9 +2565,15 @@ export const dict = {
   'chat.retry.inProgress': 'Повторная попытка {current}/{max} через {sec} с…',
   'chat.retry.now': 'Повторить сейчас',
   'chat.retry.cancel': 'Отменить',
-  // Разделитель попыток внутри блока ответа (повтор/продолжение после сбоя).
-  'chat.attempt.retry': 'Попытка {current}/{max} · повтор',
-  'chat.attempt.continued': 'Продолжение после сбоя',
+  // Детали плашки автоповтора (свёрнутый <details>): тип ошибки словами,
+  // сырой ответ провайдера и интервал паузы. В строке плашки — только
+  // счётчик и причина, поэтому технические подробности живут здесь.
+  'chat.retry.details': 'Детали',
+  'chat.retry.detailsType': 'Тип ошибки: {type}',
+  'chat.retry.detailsError': 'Ответ провайдера: {error}',
+  'chat.retry.detailsInterval': 'Интервал повтора: {sec} с',
+  // Разделитель попыток внутри блока ответа: всегда один текст — без «N/M»
+  // (варианты «Попытка N/M · повтор» и «Продолжение после сбоя» убраны).
   'chat.attempt.new': 'Новая попытка',
   'chat.error.retryNow': 'Не удалось выполнить повторную попытку',
   'chat.error.cancelRetry': 'Не удалось отменить повторные попытки',

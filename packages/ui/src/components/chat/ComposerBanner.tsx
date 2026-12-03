@@ -52,6 +52,11 @@ const VARIANT_CLASSES = {
  *
  * Сворачиваемый блок нужен для длинных советов: заголовок остаётся видимым,
  * подробности не занимают место постоянно.
+ *
+ * Кнопка действия (`action`) всегда одной строкой с заголовком: слот
+ * `shrink-0 self-center` центрируется по высоте блока (`items-center` выше) и не
+ * сжимается, когда текст переносится на несколько строк. Раньше слот был без
+ * `self-center` и кнопка смещалась вниз у многострочных ошибок (репорт владельца).
  */
 export function ComposerBanner({
   variant,
@@ -77,7 +82,7 @@ export function ComposerBanner({
           <div>{title}</div>
           {children}
         </div>
-        {action && <div className="shrink-0">{action}</div>}
+        {action && <div className="flex shrink-0 self-center items-center">{action}</div>}
       </div>
       {details && (
         <div className="px-3 pb-1.5">
