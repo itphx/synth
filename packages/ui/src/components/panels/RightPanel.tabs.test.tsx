@@ -40,6 +40,9 @@ const mocks = vi.hoisted(() => ({
   getOptimization: vi.fn(),
   getSchedules: vi.fn(),
   listTimers: vi.fn(),
+  // Вкладка «Секреты» (дефолт после миграции старого id) ходит в два маршрута.
+  listSecrets: vi.fn(),
+  getSessionSecrets: vi.fn(),
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
@@ -104,6 +107,15 @@ beforeEach(() => {
     limit: 50,
     next_offset: null,
   })
+  // Вкладка «Секреты»: списки скоупов и карта обфускации сессии.
+  mocks.listSecrets.mockResolvedValue({
+    secrets: [],
+    total: 0,
+    offset: 0,
+    limit: 100,
+    next_offset: null,
+  })
+  mocks.getSessionSecrets.mockResolvedValue({ sessionId: 's1', placeholders: [], secrets: {} })
   useUIStore.setState({
     rightPanelTab: 'context',
     activeCenterTabId: 'tab-1',
@@ -154,23 +166,32 @@ describe('RightPanel — порядок вкладок (ADR-071)', () => {
   })
 
   it('сетка вкладок: 4 в первом ряду, остальные — во втором', () => {
-    // 9 вкладок без «Обфускации» (она только для ADMIN/AUDITOR).
+    // 9 вкладок: «Обфускации» больше нет — карта обфускации живёт блоком во
+    // вкладке «Секреты».
     expect(RIGHT_TABS.slice(0, 4).length).toBe(4)
     expect(RIGHT_TABS.slice(4).length).toBe(5)
   })
 
-  it('вкладка «Секреты» видна всем ролям (PROP-145), обфускация — только ADMIN/AUDITOR', async () => {
-    // Обычный пользователь: «Секреты» есть, «Обфускации» нет.
+  it('вкладка «Секреты» видна всем ролям, отдельной «Обфускации» нет', async () => {
+    // Обычный пользователь: «Секреты» есть, отдельной вкладки обфускации нет.
     useAuthStore.setState({ user: { id: 'u1', username: 'user', roles: ['USER'] } as never })
     let container = await renderRightPanel()
     expect(container.querySelector('[data-tab-id="secrets"]')).not.toBeNull()
     expect(container.querySelector('[data-tab-id="obfuscation"]')).toBeNull()
 
-    // ADMIN видит обе — разные задачи: vault-записи и карта обфускации (ADR-036).
+    // ADMIN тоже не видит отдельной вкладки: карта обфускации — блок «Секретов».
     useAuthStore.setState({ user: { id: 'u1', username: 'admin', roles: ['ADMIN'] } as never })
     container = await renderRightPanel()
     expect(container.querySelector('[data-tab-id="secrets"]')).not.toBeNull()
-    expect(container.querySelector('[data-tab-id="obfuscation"]')).not.toBeNull()
+    expect(container.querySelector('[data-tab-id="obfuscation"]')).toBeNull()
+  })
+
+  it('сохранённый rightPanelTab: obfuscation нормализуется в secrets', async () => {
+    // У пользователей в localStorage остался id удалённой вкладки.
+    useUIStore.setState({ rightPanelTab: 'obfuscation' })
+    await renderRightPanel()
+
+    expect(useUIStore.getState().rightPanelTab).toBe('secrets')
   })
 
   it('дефолтная вкладка правой панели — «Контекст»', () => {
@@ -221,7 +242,7 @@ describe('RightPanel — выделенный проект (сессии нет)
     useUIStore.setState({ selectedProjectId: 'p1' })
     const container = await renderRightPanel()
 
-    for (const id of ['params', 'context', 'stats', 'memory', 'references', 'obfuscation']) {
+    for (const id of ['params', 'context', 'stats', 'memory', 'references']) {
       const button = tabButton(container, id)
       expect(button, `вкладка ${id}`).toBeTruthy()
       expect(button.disabled, `вкладка ${id} должна быть недоступна`).toBe(true)

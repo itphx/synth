@@ -1,19 +1,17 @@
 import React, { lazy, Suspense, useEffect, useRef } from 'react'
 import { useUIStore } from '@/stores/useUIStore'
-import { useAuthStore } from '@/stores/authStore'
 import { useI18n } from '@/lib/i18n'
 import { Icon } from '@/components/icon/Icon'
 import { useAdaptiveIcons } from '@/hooks/useAdaptiveIcons'
 import { ContextTab } from './ContextTab'
 import { ReferencesTab } from './ReferencesTab'
-import { ObfuscationTab } from './ObfuscationTab'
 import { PanelTab } from './PanelTab'
 
 /**
  * Тяжёлые вкладки правой панели грузятся лениво (`import()`): их код не входит
  * в entry-чанк и подтягивается при первом открытии вкладки (кэш отдаёт чанк
  * мгновенно при повторных переключениях). Лёгкие вкладки (контекст по умолчанию,
- * ссылки, словарь обфускации) остаются синхронными.
+ * ссылки) остаются синхронными.
  */
 const StatsTab = lazy(() => import('./StatsTab').then((m) => ({ default: m.StatsTab })))
 const MemoryTab = lazy(() => import('./MemoryTab').then((m) => ({ default: m.MemoryTab })))
@@ -25,8 +23,9 @@ const AutomationTab = lazy(
   () => import('./automation/AutomationTab').then((m) => ({ default: m.AutomationTab })),
 )
 const ProcessesTab = lazy(() => import('./ProcessesTab').then((m) => ({ default: m.ProcessesTab })))
-// PROP-145: секреты проекта (vault) — отдельный ленивый чанк: код vault
-// (`components/vault/*`, валидация значения) не входит в entry правой панели.
+// PROP-145: секреты (vault + карта обфускации сессии) — отдельный ленивый чанк:
+// код vault (`components/vault/*`, валидация значения) не входит в entry правой
+// панели.
 const SecretsTab = lazy(() => import('./SecretsTab').then((m) => ({ default: m.SecretsTab })))
 
 /** Заглушка на время загрузки ленивой вкладки — спиннер в сетке панели. */
@@ -52,7 +51,7 @@ export const RIGHT_TABS = [
   { id: 'automation', icon: 'calendar-schedule' as const, labelKey: 'rightPanel.tab.automation' },
   // PROP-096/097: единый реестр фоновых процессов и фоновых саб-агентов.
   { id: 'processes', icon: 'terminal-box' as const, labelKey: 'rightPanel.tab.processes' },
-  // PROP-145: секреты проекта текущего контекста (vault, write-only значения).
+  // PROP-145: секреты — три блока (сессия, проект, инстанс), значения write-only.
   { id: 'secrets', icon: 'shield-keyhole' as const, labelKey: 'rightPanel.tab.secrets' },
 ] as const
 
@@ -63,14 +62,7 @@ export const RIGHT_TABS = [
  * остаются в списке, но становятся недоступны («Нужна сессия»). Проектные
  * вкладки («Проект», «Автоматизация», «Процессы») доступны всегда.
  */
-const SESSION_SCOPED_TABS = new Set<string>([
-  'params',
-  'context',
-  'stats',
-  'memory',
-  'references',
-  'obfuscation',
-])
+const SESSION_SCOPED_TABS = new Set<string>(['params', 'context', 'stats', 'memory', 'references'])
 
 export const RightPanel: React.FC = () => {
   const { t } = useI18n()
@@ -79,32 +71,21 @@ export const RightPanel: React.FC = () => {
   const centerTabs = useUIStore(s => s.centerTabs)
   const activeCenterTabId = useUIStore(s => s.activeCenterTabId)
   const selectedProjectId = useUIStore(s => s.selectedProjectId)
-  const user = useAuthStore((s) => s.user)
   const activeTab = centerTabs.find((t) => t.id === activeCenterTabId)
   const sessionId = activeTab?.data?.sessionId
 
-  // Вкладка «Словарь обфускации» (ADR-036) — только для ADMIN/AUDITOR.
-  const canViewObfuscation = !!user?.roles?.some((r) => r === 'ADMIN' || r === 'AUDITOR')
-  const tabs = canViewObfuscation
-    ? [
-        ...RIGHT_TABS,
-        {
-          id: 'obfuscation',
-          icon: 'shield-keyhole' as const,
-          labelKey: 'rightPanel.tabobfuscation',
-        },
-      ]
-    : RIGHT_TABS
+  const tabs = RIGHT_TABS
 
   // Режим выделенного проекта: сессии нет — сессионные вкладки недоступны.
   const projectScope = !!selectedProjectId
 
-  // Нормализация: если вкладка обфускации недоступна (роль без прав) — сбрасываем на дефолтную
+  // Миграция сохранённого состояния: у пользователей в localStorage остался id
+  // удалённой вкладки «Обфускация» — карта обфускации теперь блок вкладки «Секреты».
   useEffect(() => {
-    if (rightPanelTab === 'obfuscation' && !canViewObfuscation) {
-      setRightPanelTab('context')
+    if (rightPanelTab === 'obfuscation') {
+      setRightPanelTab('secrets')
     }
-  }, [rightPanelTab, canViewObfuscation, setRightPanelTab])
+  }, [rightPanelTab, setRightPanelTab])
 
   // Нормализация: активная сессионная вкладка в режиме выделенного проекта
   // недоступна — переключаем на проектную.
@@ -166,16 +147,6 @@ export const RightPanel: React.FC = () => {
           {rightPanelTab === 'context' && <ContextTab />}
           {rightPanelTab === 'references' && sessionId && <ReferencesTab sessionId={sessionId} />}
           {rightPanelTab === 'references' && !sessionId && (
-            <PanelTab>
-              <div className="flex items-center justify-center h-full text-muted-foreground text-sm">
-                {t('reference.empty')}
-              </div>
-            </PanelTab>
-          )}
-          {rightPanelTab === 'obfuscation' && canViewObfuscation && sessionId && (
-            <ObfuscationTab sessionId={sessionId} />
-          )}
-          {rightPanelTab === 'obfuscation' && canViewObfuscation && !sessionId && (
             <PanelTab>
               <div className="flex items-center justify-center h-full text-muted-foreground text-sm">
                 {t('reference.empty')}

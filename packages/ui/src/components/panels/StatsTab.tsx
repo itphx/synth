@@ -19,6 +19,7 @@ import {
 } from '@/hooks/useContextWindowUsage'
 import type { ProjectStats, PromptInfoResponse, SessionMcpEffectiveResponse, SessionSkillsResponse, EffectiveSkillEntry } from '@/lib/api/synthApi'
 import type { PromptToolDetail, McpServerEffective } from '@itphx/synth-shared'
+import { PanelSection } from './PanelSection'
 import { PanelTab } from './PanelTab'
 
 /**
@@ -536,7 +537,7 @@ export const StatsTab: React.FC = () => {
   return (
     <PanelTab>
       {hasLastMsgUsage && (
-        <Section title={t('rightPanel.stats.lastAnswer')}>
+        <PanelSection title={t('rightPanel.stats.lastAnswer')}>
           {(isTurnActive || !!streamingMessage) && (liveSegments.length > 0 || displayModel) && (
             <div
               data-testid="stats-live"
@@ -622,7 +623,7 @@ export const StatsTab: React.FC = () => {
               </div>
             </div>
           )}
-        </Section>
+        </PanelSection>
       )}
 
       {!hasLastMsgUsage && (
@@ -631,7 +632,7 @@ export const StatsTab: React.FC = () => {
         </div>
       )}
 
-      <Section title={t('rightPanel.stats.session')}>
+      <PanelSection title={t('rightPanel.stats.session')}>
         <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
           <StatCell icon="arrow-down" color={METRIC_COLORS.input} label={t('rightPanel.stats.inputTokens')} value={fmt(sessionInput)} />
           <StatCell icon="arrow-up" color={METRIC_COLORS.output} label={t('rightPanel.stats.outputTokens')} value={fmt(sessionOutput)} />
@@ -681,9 +682,9 @@ export const StatsTab: React.FC = () => {
             </div>
           )}
         </div>
-      </Section>
+      </PanelSection>
 
-      <Section title={t('rightPanel.stats.promptComposition')}>
+      <PanelSection title={t('rightPanel.stats.promptComposition')}>
         {promptInfo ? (
           <>
             <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
@@ -754,11 +755,11 @@ export const StatsTab: React.FC = () => {
             {t('rightPanel.stats.noData')}
           </div>
         )}
-      </Section>
+      </PanelSection>
 
       {/* ADR-071 §2.6: встроенные инструменты — имя/capability/доступность/токены/источник.
           Свёрнуты по умолчанию (как «Состав промпта»); admin-disabled не показываем. */}
-      <Section title={t('rightPanel.stats.builtinTools')}>
+      <PanelSection title={t('rightPanel.stats.builtinTools')}>
         {toolsDetail.length > 0 ? (
           visibleTools.length > 0 ? (
             <>
@@ -807,12 +808,12 @@ export const StatsTab: React.FC = () => {
         ) : (
           <div className="text-xs text-muted-foreground italic">{t('rightPanel.stats.noData')}</div>
         )}
-      </Section>
+      </PanelSection>
 
       {/* ADR-071 §2.6: MCP — сервер/уровень/статус/доступность/тулы/токены/автор.
           Показываются все серверы, включая отключённые (disabled + причина).
           Свёрнуто по умолчанию; при раскрытии — агрегат по серверу и строки тулов. */}
-      <Section title={t('rightPanel.stats.mcpServers')}>
+      <PanelSection title={t('rightPanel.stats.mcpServers')}>
         {mcpServers.length > 0 ? (
           <>
             <ExpandToggle expanded={mcpExpanded} onToggle={() => setMcpExpanded((v) => !v)} />
@@ -897,11 +898,11 @@ export const StatsTab: React.FC = () => {
         ) : (
           <div className="text-xs text-muted-foreground italic">{t('rightPanel.stats.noData')}</div>
         )}
-      </Section>
+      </PanelSection>
 
       {/* ADR-126 §11/§9.3: скиллы — имя/scope-уровень/доступность/включение/
           причина/trust/вклад в каталог/источник. Включая отключённые (disabled + причина). */}
-      <Section title={t('rightPanel.stats.skills')}>
+      <PanelSection title={t('rightPanel.stats.skills')}>
         {skillsList.length > 0 ? (
           <>
             <ExpandToggle expanded={skillsExpanded} onToggle={() => setSkillsExpanded((v) => !v)} />
@@ -965,10 +966,10 @@ export const StatsTab: React.FC = () => {
         ) : (
           <div className="text-xs text-muted-foreground italic">{t('rightPanel.stats.noData')}</div>
         )}
-      </Section>
+      </PanelSection>
 
       {/* ADR-126 §12/§9.3: счётчики вызовов команд и скиллов из событий. */}
-      <Section title={t('rightPanel.stats.commands')}>
+      <PanelSection title={t('rightPanel.stats.commands')}>
         {hasInvocations ? (
           <>
             <ExpandToggle expanded={commandsExpanded} onToggle={() => setCommandsExpanded((v) => !v)} />
@@ -1024,10 +1025,10 @@ export const StatsTab: React.FC = () => {
         ) : (
           <div className="text-xs text-muted-foreground italic">{t('rightPanel.stats.noInvocations')}</div>
         )}
-      </Section>
+      </PanelSection>
 
       {promptInfo && (
-        <Section title={t('rightPanel.stats.history')}>
+        <PanelSection title={t('rightPanel.stats.history')}>
           <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
             <StatCell
               icon="chat-new"
@@ -1095,11 +1096,11 @@ export const StatsTab: React.FC = () => {
               </div>
             </div>
           )}
-        </Section>
+        </PanelSection>
       )}
 
       {(hasLiveStream || hasLiveSubagents || (sessionStats && sessionStats.agents.length > 0)) && (
-        <Section title={t('rightPanel.stats.agentsStats')}>
+        <PanelSection title={t('rightPanel.stats.agentsStats')}>
           {sessionStats && sessionStats.agents.length > 0 && (
           <div className="overflow-x-auto">
             <table className="w-full text-[0.6875rem]">
@@ -1187,11 +1188,11 @@ export const StatsTab: React.FC = () => {
               )}
             </div>
           )}
-        </Section>
+        </PanelSection>
       )}
 
       {sessionStats && sessionStats.users.length > 0 && (
-        <Section title={t('rightPanel.stats.usersStats')}>
+        <PanelSection title={t('rightPanel.stats.usersStats')}>
           <div className="overflow-x-auto">
             <table className="w-full text-[0.6875rem]">
               <thead>
@@ -1228,10 +1229,10 @@ export const StatsTab: React.FC = () => {
               </tbody>
             </table>
           </div>
-        </Section>
+        </PanelSection>
       )}
 
-      <Section title={t('rightPanel.stats.project')}>
+      <PanelSection title={t('rightPanel.stats.project')}>
         {projectStats ? (
           <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
             <StatCell icon="arrow-down" color={METRIC_COLORS.input} label={t('rightPanel.stats.inputTokens')} value={fmt(projectStats.total_input_tokens)} />
@@ -1247,7 +1248,7 @@ export const StatsTab: React.FC = () => {
             {t('rightPanel.stats.noProject')}
           </div>
         )}
-      </Section>
+      </PanelSection>
     </PanelTab>
   )
 }
@@ -1259,17 +1260,6 @@ function StatCell({ icon, color, label, value }: { icon: string; color: string; 
       <Icon name={icon} className="size-3 shrink-0" style={{ color }} />
       <span className="whitespace-pre-line text-muted-foreground">{label}</span>
       <span className="ml-auto whitespace-pre-line text-right tabular-nums text-foreground">{value}</span>
-    </div>
-  )
-}
-
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div className="rounded-lg border border-border bg-card p-3">
-      <h4 className="mb-2 text-xs font-medium text-muted-foreground uppercase tracking-wide">
-        {title}
-      </h4>
-      <div className="space-y-2">{children}</div>
     </div>
   )
 }

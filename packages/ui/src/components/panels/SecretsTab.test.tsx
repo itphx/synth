@@ -26,6 +26,8 @@ vi.hoisted(() => {
 
 const mocks = vi.hoisted(() => ({
   listSecrets: vi.fn(),
+  // Блок «Секреты сессии» ходит в свой маршрут — без него вкладка падает.
+  getSessionSecrets: vi.fn(),
   getSecret: vi.fn(),
   createSecret: vi.fn(),
   patchSecret: vi.fn(),
@@ -215,6 +217,7 @@ beforeEach(() => {
   mocks.listSecrets.mockImplementation(async (ref: { projectId: string | null }) =>
     page(server.projects[ref.projectId ?? ''] ?? []),
   )
+  mocks.getSessionSecrets.mockResolvedValue({ sessionId: 's1', placeholders: [], secrets: {} })
   mocks.getSecretRefs.mockResolvedValue([])
   mocks.createSecret.mockImplementation(async (input: SecretCreateInput) => {
     server.created += 1
@@ -243,12 +246,14 @@ afterEach(async () => {
 })
 
 /**
- * PROP-145: вкладка «Секреты» правой панели — секреты проекта контекста.
+ * PROP-145: вкладка «Секреты» правой панели — три блока «Сессия → Проект →
+ * Инстанс».
  *
- * Проверяется контракт вкладки: скоуп — проект сессии (без выбора проекта),
- * создание уходит `scope: 'project'` с `project_id`, форма инлайн (модальных
- * окон нет), мутации — только при праве редактирования проекта, значение
- * write-only (в DOM попадает только маска).
+ * Проверяется контракт вкладки: скоуп проекта — проект сессии (без выбора
+ * проекта), создание уходит `scope: 'project'` с `project_id`, форма инлайн
+ * (модальных окон нет), мутации — только при праве редактирования проекта,
+ * значение write-only (в DOM попадает только маска). Блок инстанса рисуется и
+ * читается только у ролей с правом чтения инстанс-скоупа.
  */
 describe('SecretsTab — секреты проекта (PROP-145)', () => {
   it('показывает секреты проекта сессии с подписью проекта', async () => {
@@ -383,6 +388,56 @@ describe('SecretsTab — секреты проекта (PROP-145)', () => {
     await clickTestId('secrets-panel-filters-reset', container)
     expect(container.querySelector('[data-testid="secrets-panel-proj-token"]')).toBeTruthy()
     expect(container.querySelector('[data-testid="secrets-panel-proj-pem"]')).toBeTruthy()
+  })
+
+  it('ADMIN видит три блока: сессия, проект, инстанс', async () => {
+    setUser(['ADMIN'])
+    const container = await renderTab('p1')
+
+    expect(container.querySelector('[data-testid="secrets-panel-session"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-panel-project"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-panel-instance"]')).toBeTruthy()
+    // Инстанс-скоуп действительно читается (ADMIN — сквозная роль vault).
+    expect(mocks.listSecrets).toHaveBeenCalledWith({ scope: 'instance', projectId: null })
+  })
+
+  it('USER не видит блок инстанса, и инстанс-скоуп не читается', async () => {
+    setUser(['USER'])
+    const container = await renderTab('p1')
+
+    expect(container.querySelector('[data-testid="secrets-panel-session"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-panel-instance"]')).toBeNull()
+    const scopes = mocks.listSecrets.mock.calls.map(
+      (call) => (call[0] as { scope: string }).scope,
+    )
+    expect(scopes).not.toContain('instance')
+  })
+
+  it('блок сессии показывает плейсхолдеры из ответа', async () => {
+    mocks.getSessionSecrets.mockResolvedValue({
+      sessionId: 's1',
+      placeholders: [{ placeholder: '⟦SYNTH_SECRET_1⟧', source: 'legacy' }],
+      secrets: { '⟦SYNTH_SECRET_1⟧': '•••' },
+    })
+    const container = await renderTab('p1')
+
+    const row = container.querySelector('[data-testid="secrets-session-row"]')
+    expect(row).toBeTruthy()
+    expect(row!.getAttribute('data-placeholder')).toBe('⟦SYNTH_SECRET_1⟧')
+    expect(row!.textContent).toContain('•••')
+  })
+
+  it('сессия без проекта: блок проекта — подсказка, блок сессии работает', async () => {
+    mocks.getSessionSecrets.mockResolvedValue({
+      sessionId: 's1',
+      placeholders: [{ placeholder: '⟦SYNTH_SECRET_7⟧', source: 'legacy' }],
+      secrets: {},
+    })
+    const container = await renderTab(null)
+
+    expect(container.querySelector('[data-testid="secrets-panel-no-project"]')).toBeTruthy()
+    // У блока сессии своя сессия — отсутствие проекта ему не мешает.
+    expect(container.querySelector('[data-testid="secrets-session-row"]')).toBeTruthy()
   })
 
   it('фильтр по виду без совпадений — отдельный текст, а не «секретов нет»', async () => {

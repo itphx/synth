@@ -1,13 +1,41 @@
-// PanelSection: общие примитивы секций панели «Процессы».
+// PanelSection: общие примитивы секций правой панели.
 //
 // Вкладка «Процессы» — три среза (терминалы, фоновые процессы, саб-агенты),
 // и у каждого своя шапка (заголовок + счётчик) и пустой блок. Шапка терминалов
 // рисуется в `TerminalsSection`, остальные — в `ProcessesTab`, поэтому формат
 // задан здесь: иначе секции разъедутся по вёрстке.
+//
+// `PanelSection` — карточка-секция (заголовок + содержимое в рамке). Тот же вид,
+// что был у локальной `Section` в «Статистике»; вынесен сюда, чтобы карточки
+// «Статистики» и «Секретов» не расходились по отступам и типографике.
 
 import type { ReactNode } from 'react'
 
 import { Icon, type IconName } from '@/components/icon/Icon'
+
+export interface PanelSectionProps {
+  title: string
+  children: ReactNode
+  /** Основа `data-testid` карточки. */
+  testId?: string
+  /** `data-testid` заголовка (нужен потребителям, которые ищут заголовок). */
+  titleTestId?: string
+}
+
+/** Карточка-секция: заголовок и содержимое в рамке (статичная, без сворачивания). */
+export function PanelSection({ title, children, testId, titleTestId }: PanelSectionProps) {
+  return (
+    <div className="rounded-lg border border-border bg-card p-3" data-testid={testId}>
+      <h4
+        className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground"
+        data-testid={titleTestId}
+      >
+        {title}
+      </h4>
+      <div className="space-y-2">{children}</div>
+    </div>
+  )
+}
 
 export interface PanelSectionHeaderProps {
   /** Заголовок секции («Терминалы», «Фоновые процессы», «Саб-агенты»). */
