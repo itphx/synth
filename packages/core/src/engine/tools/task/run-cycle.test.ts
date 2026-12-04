@@ -2292,6 +2292,85 @@ describe('run-cycle — hooks (ADR-030)', () => {
     expect(findOpenToolCallsInHistory(saved.messages)).toEqual([]);
   });
 
+  /**
+   * Долг A2 (ADR-155, аддендум B1): дозакрытый результат виден **в первом**
+   * LLM-запросе.
+   *
+   * `initialMessages` собирают вызывающие (`task/tool.ts`, `task/resume-target.ts`)
+   * **до** входа в цикл — и именно они уходят в первый запрос. Прежний шов
+   * закрывал открытые вызовы ребёнка уже после этого, и в первом запросе
+   * оставался только `assistant(tool_calls)` без результата: `repairToolPairing`
+   * подставлял синтетический `tool.result_lost`, то есть модель видела «результат
+   * потерян» вместо настоящего результата (например, прочитанного файла).
+   */
+  it('дозакрытый результат открытого вызова виден в первом LLM-запросе (долг A2)', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const child = await sessionManager.createSession({
+      title: 'C', parentId: parent.id, sessionOrigin: 'subagent',
+    });
+    // История ребёнка: разрыв от прошлого прогона — `assistant(tool_calls)` без результата.
+    await sessionManager.addMessage(child.id, {
+      id: generateId(),
+      role: MessageRole.ASSISTANT,
+      seq: 0,
+      origin: 'local',
+      parts: [makeTextPart('читаю')],
+      content: 'читаю',
+      toolCalls: [{
+        id: 'c_open',
+        type: 'function',
+        function: { name: 'read_file', arguments: JSON.stringify({ path: 'a.txt' }) },
+      }],
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+    });
+    const { provider, snapshots } = scriptedProvider([[{ isFinal: true, content: 'готово' }]]);
+    const { registry } = makeRegistry({ read_file: () => ({ content: 'READ_OK' }) });
+
+    // `initialMessages` — **как их отдаёт тул**: история ребёнка уже смаплена,
+    // открытый вызов уже там, результата у него ещё нет.
+    const initialMessages: LLMMessage[] = [
+      userMessage('прочитай a.txt'),
+      {
+        id: '',
+        role: 'assistant',
+        content: 'читаю',
+        toolUse: [{
+          id: 'c_open',
+          type: 'function',
+          function: { name: 'read_file', arguments: JSON.stringify({ path: 'a.txt' }) },
+        }],
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        disabled: false, pinned: false, branchId: '',
+      },
+    ];
+
+    const result = await runSubagent(makeConfig({
+      extra: makeExtra({
+        provider,
+        toolRegistry: registry,
+        sessionManager,
+        sessionId: parent.id,
+        // Права ребёнка: разрешаем переисполнение явно.
+        permissionConfig: { rules: { read_file: 'allow' }, askTimeoutMs: 1000 },
+      }),
+      childSessionId: child.id,
+      parentSessionId: parent.id,
+      initialMessages,
+    }));
+
+    expect(result.isError).toBeFalsy();
+    // Первый (и единственный) запрос к провайдеру: пара восстановлена **настоящим**
+    // результатом, а не синтетическим tombstone'ом.
+    const first = snapshots[0]!;
+    expect(first.map((m) => m.role)).toEqual(['user', 'assistant', 'tool']);
+    expect(first[2]!.toolCallId).toBe('c_open');
+    expect(first[2]!.content).toBe('READ_OK');
+    expect(first[2]!.content.toLowerCase()).not.toContain('lost');
+  });
+
   it('RemoteAuthExpiredError с русским текстом не ретраится (error_type из classify)', async () => {
     const parent = await sessionManager.createSession({ title: 'P' });
     const child = await sessionManager.createSession({ title: 'C', parentId: parent.id, sessionOrigin: 'subagent' });

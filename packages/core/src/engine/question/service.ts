@@ -8,8 +8,9 @@
  * а не «по каналу».
  *
  * Ожидание ответа живёт в памяти процесса (`Map<id, waiter>`): переживание
- * рестарта невозможно, поэтому при старте все `pending`-вопросы снимаются с
- * причиной `interrupted` (`recoverOnStart`).
+ * рестарта невозможно, поэтому при старте вопросы **возобновляемых** сессий
+ * сохраняются и перевзводятся (`recoverOnStart({ keepSessionIds })` +
+ * `rearmPending`), а остальные снимаются с причиной `interrupted`.
  *
  * События публикуются в **канал сессии** (`EventBus.publish(sessionId, …)`):
  * `user_question.asked` / `user_question.answered` / `user_question.cancelled`
@@ -52,6 +53,16 @@ export interface QuestionServiceOptions {
 interface QuestionWaiter {
   record: QuestionRecord;
   resolve: (outcome: QuestionOutcome) => void;
+  /**
+   * Обещание исхода ожидания.
+   *
+   * Хранится в самом ожидании, чтобы повторная постановка того же вопроса в
+   * ожидание (`rearmPending` — например, boot перевзвёл вопрос, а начало хода
+   * перевзвело его ещё раз) вернула **то же** обещание, а не второй waiter на
+   * один `id`: второй перезаписал бы первый в `_waiters`, и первый никогда не
+   * разрешился бы (висящий ход).
+   */
+  outcome: Promise<QuestionOutcome>;
   timer?: ReturnType<typeof setTimeout>;
   signal?: AbortSignal;
   onAbort?: () => void;
@@ -80,7 +91,9 @@ export const MAX_FREE_ANSWER_LENGTH = 1000;
  *    **свободный ответ (любая непустая строка) валиден тоже** — ограничение
  *    только длина и непустота;
  * 3. **Ожидание — в памяти**: ответ, пришедший после рестарта процесса,
- *    закрывает запись, но уже не разблокирует ход (вопрос снят при старте).
+ *    закрывает запись, но уже не разблокирует прежний ход. Возобновляемую
+ *    сессию спасает перевзвод ожидания (`rearmPending`): ход ждёт ответа
+ *    дальше и получает его результатом тула.
  */
 export class QuestionService {
   private readonly _repository: QuestionRepository;
@@ -140,40 +153,55 @@ export class QuestionService {
 
     await this._repository.save(record);
 
-    const outcome = new Promise<QuestionOutcome>((resolve) => {
-      const waiter: QuestionWaiter = { record, resolve };
-      this._waiters.set(id, waiter);
-      // Таймаут: `unref` — процесс не держим.
-      if (timeoutMs > 0) {
-        const timer = setTimeout(() => {
-          void this._cancelInternal(id, 'timeout').catch((err: unknown) => {
-            this._logger.warn?.(
-              `[QuestionService] не удалось снять вопрос ${id} по таймауту: ${String(err)}`,
-            );
-          });
-        }, timeoutMs);
-        timer.unref?.();
-        waiter.timer = timer;
-      }
-      // Отмена хода (AbortSignal) — вопрос снимается с ожидания.
-      const signal = input.signal;
-      if (signal) {
-        const onAbort = (): void => {
-          void this._cancelInternal(id, 'aborted').catch((err: unknown) => {
-            this._logger.warn?.(
-              `[QuestionService] не удалось снять вопрос ${id} при отмене хода: ${String(err)}`,
-            );
-          });
-        };
-        waiter.signal = signal;
-        waiter.onAbort = onAbort;
-        if (signal.aborted) onAbort();
-        else signal.addEventListener('abort', onAbort, { once: true });
-      }
-    });
-
+    const waiter = this._createWaiter(record, timeoutMs, input.signal);
     this._publishAsked(record);
-    return outcome;
+    return waiter.outcome;
+  }
+
+  /**
+   * Перевзвести ожидание по durable-записи (после рестарта).
+   *
+   * Ожидание ответа живёт в памяти процесса и рестарт не переживает: запись
+   * остаётся `pending`, а разбудить ход нечем. Boot-контур
+   * (`recoverOnStart({ keepSessionIds })`) сохраняет записи возобновляемых
+   * сессий, а этот метод **перевзводит** ожидание — создаёт waiter заново и
+   * публикует `user_question.asked` повторно (id тот же, UI идемпотентен),
+   * чтобы вопрос снова появился в доке и человек мог ответить.
+   *
+   * Правила:
+   *  - записи нет либо она уже закрыта → `null` (перевзводить нечего);
+   *  - ожидание уже перевзведено → отдаётся **то же** обещание (boot и начало
+   *    хода могут перевзвести один вопрос — второго waiter быть не должно);
+   *  - `expiresAt` в прошлом → вопрос сразу снимается с причиной `timeout`, а
+   *    наружу отдаётся готовый исход (решение владельца: истёкший таймаут =
+   *    снять и продолжить, а не ждать вечно);
+   *  - новая запись не создаётся и `createdAt` не меняется — перевзвод не
+   *    является повтором вопроса.
+   */
+  async rearmPending(
+    questionId: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<QuestionOutcome | null> {
+    const record = await this._repository.get(questionId);
+    if (!record || record.status !== 'pending') return null;
+
+    // Ожидание уже перевзведено (boot → начало хода либо наоборот): отдаём
+    // существующее — иначе второй waiter перезаписал бы первый в `_waiters`.
+    const existing = this._waiters.get(questionId);
+    if (existing) return existing.outcome;
+
+    const now = Date.parse(this._now());
+    const expiresAt = record.expiresAt ? Date.parse(record.expiresAt) : undefined;
+    const hasExpiry = expiresAt !== undefined && Number.isFinite(expiresAt);
+    if (hasExpiry && expiresAt <= now) {
+      return this._cancelExpired(questionId);
+    }
+
+    const remainingMs = hasExpiry ? Math.max(0, expiresAt - now) : 0;
+    const waiter = this._createWaiter(record, remainingMs, opts?.signal);
+    // Повторная публикация — UI идемпотентен по `question_id`.
+    this._publishAsked(record);
+    return waiter.outcome;
   }
 
   /**
@@ -277,17 +305,35 @@ export class QuestionService {
   }
 
   /**
-   * Восстановление при старте: все `pending`-вопросы снимаются с причиной
-   * `interrupted` — ожидание в памяти не пережило рестарт, поэтому оставить
-   * вопрос «висящим» нельзя. Идемпотентно (повторный вызов ничего не делает).
+   * Снять «осиротевшие» вопросы при старте.
+   *
+   * Вызывается boot-контуром **после** планирования восстановления: вопрос
+   * снимается только если его сессия не будет возобновлена (архив/удалена/
+   * сирота/отказ по бюджету) — иначе ожидание перевзводится и человек отвечает.
+   *
+   * `keepSessionIds` не задан — прежнее поведение (снять всё): так вызывают
+   * пути, где планирования восстановления нет либо оно не собралось.
+   * Идемпотентно: второй прогон снимает только то, что осталось открытым.
    */
-  async recoverOnStart(): Promise<number> {
+  async recoverOnStart(
+    opts?: { keepSessionIds?: Iterable<string> },
+  ): Promise<{ cancelled: number; kept: number }> {
     const pending = await this._repository.list({ status: 'pending', limit: RECOVER_LIMIT });
-    let recovered = 0;
+    // Набор может быть любым итерируемым (`Set`, массив, генератор) —
+    // материализуем один раз, чтобы проверка не зависела от одноразовости.
+    const keep = opts?.keepSessionIds ? new Set(opts.keepSessionIds) : undefined;
+    let cancelled = 0;
+    let kept = 0;
     for (const record of pending) {
+      if (keep?.has(record.sessionId)) {
+        // Сессия будет возобновлена — запись оставляем `pending`, ожидание
+        // перевзведёт boot (`rearmPending`) или начало хода (резолвер).
+        kept += 1;
+        continue;
+      }
       try {
         await this.cancel(record.id, 'interrupted');
-        recovered += 1;
+        cancelled += 1;
       } catch (err) {
         if (err instanceof QuestionAlreadySettledError) continue;
         this._logger.warn?.(
@@ -295,7 +341,7 @@ export class QuestionService {
         );
       }
     }
-    return recovered;
+    return { cancelled, kept };
   }
 
   /**
@@ -308,6 +354,84 @@ export class QuestionService {
       waiter.resolve({ status: 'cancelled', question: waiter.record, reason: 'disposed' });
     }
     this._waiters.clear();
+  }
+
+  /**
+   * Создать ожидание ответа и зарегистрировать его в `_waiters`.
+   *
+   * Общее место `ask` и `rearmPending`: одна механика ожидания (обещание,
+   * таймаут, отмена хода) на два пути постановки — иначе перевзведённый
+   * вопрос не снимался бы по таймауту/«Стопу».
+   *
+   * `timeoutMs > 0` — ставится таймаут и `unref` (процесс не держим);
+   * `signal` — отмена хода снимает вопрос.
+   */
+  private _createWaiter(
+    record: QuestionRecord,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): QuestionWaiter {
+    const id = record.id;
+    let settle!: (outcome: QuestionOutcome) => void;
+    const outcome = new Promise<QuestionOutcome>((resolve) => {
+      settle = resolve;
+    });
+    const waiter: QuestionWaiter = { record, resolve: settle, outcome };
+    this._waiters.set(id, waiter);
+    // Таймаут: `unref` — процесс не держим.
+    if (timeoutMs > 0) {
+      const timer = setTimeout(() => {
+        void this._cancelInternal(id, 'timeout').catch((err: unknown) => {
+          this._logger.warn?.(
+            `[QuestionService] не удалось снять вопрос ${id} по таймауту: ${String(err)}`,
+          );
+        });
+      }, timeoutMs);
+      timer.unref?.();
+      waiter.timer = timer;
+    }
+    // Отмена хода (AbortSignal) — вопрос снимается с ожидания.
+    if (signal) {
+      const onAbort = (): void => {
+        void this._cancelInternal(id, 'aborted').catch((err: unknown) => {
+          this._logger.warn?.(
+            `[QuestionService] не удалось снять вопрос ${id} при отмене хода: ${String(err)}`,
+          );
+        });
+      };
+      waiter.signal = signal;
+      waiter.onAbort = onAbort;
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+    return waiter;
+  }
+
+  /**
+   * Снять вопрос с истёкшим сроком ожидания и отдать готовый исход.
+   *
+   * Гонка с параллельным ответом/отменой не роняет вызов: запись перечитывается
+   * и её фактический статус становится исходом (`null` — записи уже нет).
+   */
+  private async _cancelExpired(questionId: string): Promise<QuestionOutcome | null> {
+    try {
+      const cancelled = await this.cancel(questionId, 'timeout');
+      return { status: 'cancelled', question: cancelled, reason: 'timeout' };
+    } catch (err) {
+      if (err instanceof QuestionNotFoundError) return null;
+      if (err instanceof QuestionAlreadySettledError) {
+        const fresh = await this._repository.get(questionId);
+        if (!fresh) return null;
+        if (fresh.status === 'answered') {
+          return { status: 'answered', question: fresh, answers: fresh.answers ?? [] };
+        }
+        if (fresh.status === 'cancelled') {
+          return { status: 'cancelled', question: fresh, reason: fresh.cancelReason ?? 'cancelled' };
+        }
+        return null;
+      }
+      throw err;
+    }
   }
 
   /** Запись вопроса по id; ошибка — если вопроса нет или он уже закрыт. */

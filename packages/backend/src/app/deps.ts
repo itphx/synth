@@ -110,6 +110,10 @@ import {
   // Этап 1 roadmap 0.13 (блок 3): сервис вопросов пользователю + retention.
   QuestionService,
   startQuestionPruner,
+  // ADR-155 (аддендум B1): boot-восстановление вопросов (снять «осиротевшие»,
+  // перевзвести ожидание возобновляемых сессий) и шов «ответ → продолжение хода».
+  recoverQuestionsOnBoot,
+  createQuestionAnswerContinuation,
   // Этап 1 roadmap 0.13 (блок 4): реестр фоновых прогонов + retention.
   BackgroundRunService,
   startBackgroundRunPruner,
@@ -729,17 +733,10 @@ export async function createBackendDeps(
         timeoutMs: config.synth.questions.timeoutMs,
       });
   // Старт: открытые вопросы прошлого процесса не пережили рестарт (ожидание
-  // в памяти) — снимаем их с причиной `interrupted`. Best-effort: ошибка не
-  // роняет старт.
-  if (questionService) {
-    try {
-      await questionService.recoverOnStart();
-    } catch (err) {
-      console.warn(
-        `[questions] восстановление открытых вопросов не удалось: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
+  // в памяти) — их судьбу решает **boot-восстановление** (ADR-155, аддендум B1):
+  // вопросы возобновляемых сессий снимать нельзя — иначе агент продолжит работу
+  // без ответа человека. Поэтому `recoverOnStart` вызывается не здесь, а вместе
+  // с boot-планом (ниже), с `keepSessionIds`.
   // Retention-очистка терминальных записей вопросов (сразу + каждые 6 ч).
   const stopQuestionPruner = storageDegraded
     ? () => {}
@@ -1025,6 +1022,28 @@ export async function createBackendDeps(
               `[sessions] план восстановления не собран: ${err instanceof Error ? err.message : String(err)}`,
             );
           }
+          // ADR-155 (аддендум B1): вопросы — **после** планирования. Вопросы
+          // возобновляемых сессий остаются `pending` (ожидание перевзводится),
+          // прочие снимаются с `interrupted` (прежнее поведение). Плана нет —
+          // набор пуст, то есть ровно прежнее «снять всё».
+          if (questionService) {
+            try {
+              const questions = await recoverQuestionsOnBoot({
+                questionService,
+                plans: bootPlans,
+                warn: (message) => console.warn(message),
+              });
+              if (questions.cancelled > 0 || questions.rearmed > 0) {
+                console.info(
+                  `[questions] восстановление вопросов: снято ${questions.cancelled}, оставлено ${questions.kept}, перевзведено ${questions.rearmed}`,
+                );
+              }
+            } catch (err) {
+              console.warn(
+                `[questions] восстановление открытых вопросов не удалось: ${err instanceof Error ? err.message : String(err)}`,
+              );
+            }
+          }
           for (let index = 0; index < recovered.length; index += 1) {
             const r = recovered[index]!;
             eventBus.publish(r.sessionId, 'turn.finished', {
@@ -1155,6 +1174,18 @@ export async function createBackendDeps(
           console.warn(
             `[sessions] восстановление прерванных ходов: ${err instanceof Error ? err.message : String(err)}`,
           );
+          // Планирование недоступно (сбой чтения прерванных ходов) — прежнее
+          // поведение: открытые вопросы снимаются целиком. В core-контуре этот
+          // случай закрыт повтором (`runBootRecovery`), здесь повтора нет, и
+          // оставлять вопросы `pending` без хода нельзя (агент их не увидит).
+          if (!questionService) return;
+          void questionService.recoverOnStart().catch((recoverErr: unknown) => {
+            console.warn(
+              `[questions] восстановление открытых вопросов не удалось: ${
+                recoverErr instanceof Error ? recoverErr.message : String(recoverErr)
+              }`,
+            );
+          });
         });
     }, 60_000);
     bootRecovery.unref?.();
@@ -2387,6 +2418,29 @@ export async function createBackendDeps(
 
   const processMessage = orchestrator.createProcessMessage();
 
+  /**
+   * ADR-155 (аддендум B1): «ответ на вопрос → продолжение хода» — паритет с
+   * core-контуром: если хода нет, а вызов `question` в истории открыт, ответ
+   * человека надо довести до модели — служебной репликой штатного funnel'а
+   * очереди (`enqueueUserMessage`: очередь + автостарт процессора).
+   */
+  const resumeAfterQuestion = questionService
+    ? createQuestionAnswerContinuation({
+        sessionManager,
+        isTurnRunning: (sessionId) => queueManager.isRunning(sessionId),
+        enqueueContinuation: async (sessionId, message) => Boolean(await enqueueUserMessage(
+          sessionManager,
+          eventBus,
+          sessionId,
+          message,
+          queueManager,
+          processMessage,
+          // ADR-036: обфускация user-сообщения до записи в историю.
+          (sid, msg) => orchestrator.obfuscateUserMessageForHistory(sid, msg),
+        )),
+      })
+    : undefined;
+
   // ADR-089: ядро маршрутизации внешних событий и единый funnel создания сессий.
   // Funnel подключён к `POST /sessions` и тулу `task` (Этап 5); приём внешних
   // событий — на следующих этапах. Сторы bindings/ключей/журнала/правил/claim,
@@ -3195,6 +3249,8 @@ export async function createBackendDeps(
     // Этап 1 roadmap 0.13 (блок 3): сервис вопросов пользователю (+ pruner).
     questionService,
     stopQuestionPruner,
+    // ADR-155 (аддендум B1): ответ на вопрос поднимает ход, если его никто не ждёт.
+    ...(resumeAfterQuestion ? { resumeAfterQuestion } : {}),
     // Этап 1 roadmap 0.13 (блок 4): реестр фоновых прогонов (+ pruner).
     backgroundService,
     stopBackgroundRunPruner,

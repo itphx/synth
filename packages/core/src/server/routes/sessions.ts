@@ -335,6 +335,17 @@ export interface SessionRoutesDeps {
    */
   questionService?: QuestionService;
   /**
+   * ADR-155 (аддендум B1): продолжение хода после ответа на вопрос.
+   *
+   * Ответ на вопрос будёт ход только тогда, когда его кто-то ждёт (waiter
+   * резолвера в начале хода). После рестарта возможна ситуация «человек
+   * ответил, а процессора у сессии нет» — тогда вызов `question` остаётся
+   * открытым, и ответ не дойдёт до модели. Шов проверяет это и поднимает ход
+   * штатным funnel'ом очереди (`createQuestionAnswerContinuation` в
+   * `engine/question/answer-continuation.ts`). Не задан — поведение прежнее.
+   */
+  resumeAfterQuestion?: (sessionId: string) => Promise<boolean>;
+  /**
    * Единый реестр фоновых прогонов (ADR-111/ADR-113).
    *
    * «Стоп» (`POST /:id/abort`) его **не** использует: прерывается только
@@ -6172,6 +6183,21 @@ export function createSessionRoutes(
     try {
       const answeredBy = await resolveUserId(c);
       const question = await questionService.answer(questionId, parsed.data.answers, answeredBy);
+      // ADR-155 (аддендум B1): ответ сам ход не поднимает — его ждёт только живой
+      // waiter. После рестарта ожидание могло быть перевзведено без хода (или не
+      // перевзведено вовсе): если процессора нет и вызов `question` в истории
+      // всё ещё открыт, поднимаем ход штатным funnel'ом очереди — иначе агент
+      // никогда не узнает ответ. Сбой шва не превращает принятый ответ в 500.
+      if (deps.resumeAfterQuestion) {
+        try {
+          await deps.resumeAfterQuestion(sessionId);
+        } catch (err) {
+          warning(
+            'ROUTES',
+            `продолжение хода после ответа на вопрос ${questionId} не запущено: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
       return c.json({ question });
     } catch (err) {
       if (err instanceof QuestionAlreadySettledError) {

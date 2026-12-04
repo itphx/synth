@@ -618,6 +618,9 @@ export const ENGINE_MESSAGE_KEYS = [
   'question.cancelled',
   'question.timeout',
   'question.deps_unavailable',
+  // ADR-155 (аддендум B1): служебная реплика-продолжение после ответа на вопрос,
+  // дождавшийся рестарта (ход не идёт — будим его штатным funnel очереди).
+  'question.answer.notice',
   // ADR-111/ADR-113: запуск фоновой работы (процесс/саб-агент). Правило
   // поведения («не опрашивай статус») — в системном блоке `background`.
   'background.started.process',
@@ -1406,6 +1409,7 @@ export const ENGINE_MESSAGE_PARAMS: Record<EngineMessageKey, readonly string[]> 
   'question.cancelled': ["reason"],
   'question.timeout': [],
   'question.deps_unavailable': [],
+  'question.answer.notice': [],
   'background.started.process': ["id","log"],
   'background.started.subagent': ["id"],
   'background.detached.process': ["id","log"],

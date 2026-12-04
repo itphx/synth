@@ -22,6 +22,9 @@ import { FileStore } from '../../storage/file-store.js';
 import { SessionManager } from '../../sessions/manager.js';
 import { EventBus } from '../../events/bus.js';
 import { t as sm } from '../system-messages.js';
+import { MemoryQuestionRepository } from '../../storage/memory/questions.js';
+import { QuestionService } from '../question/service.js';
+import type { QuestionItem } from '@itphx/synth-shared';
 // Каталог стратегий восстановления наполняет `tools/index.ts` на композиционном
 // корне: без него `read_file` выглядел бы «тулом вне каталога» и проверки шли бы
 // по неверной причине.
@@ -31,6 +34,7 @@ import {
   repairOpenCallsBeforeTurn,
   type RepairToolCall,
 } from './turn-repair-replay.js';
+import { createQuestionResolver } from './turn-repair-resolvers.js';
 
 /** assistant-сообщение с набором вызовов (формат провайдера: `{id, function}`). */
 function makeAssistant(
@@ -350,5 +354,125 @@ describe('repairOpenCallsBeforeTurn (переисполнение в начал�
 
     expect(result).toEqual({ resolved: 0, replayed: 0, tombstoned: 0, failed: 0 });
     expect(executed).toBe(0);
+  });
+});
+
+/**
+ * ADR-155 (аддендум B1): `question` закрывается **резолвером**, а не tombstone.
+ *
+ * После рестарта запись вопроса durable и может быть уже `answered` — тогда
+ * результат берётся из записи (ждать нечего), а не подменяется tombstone'ом.
+ * Без резолвера такой вызов получил бы `tool.result_unknown_side_effects`,
+ * и модель продолжила бы работу без ответа человека.
+ */
+describe('repairOpenCallsBeforeTurn: резолвер `question`', () => {
+  let tmpDir: string;
+  let sessionManager: SessionManager;
+  let eventBus: EventBus;
+  let questionService: QuestionService;
+  let repository: MemoryQuestionRepository;
+
+  const QUESTIONS: QuestionItem[] = [
+    {
+      question: 'Какой вариант?',
+      header: 'Выбор',
+      options: [
+        { value: 'a', label: 'A' },
+        { value: 'b', label: 'B' },
+      ],
+    },
+  ];
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-repair-question-'));
+    sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+    eventBus = new EventBus();
+    repository = new MemoryQuestionRepository();
+    questionService = new QuestionService({ repository, eventBus, timeoutMs: 0 });
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('answered-запись закрывает вызов результатом question.answered (не tombstone)', async () => {
+    const session = await sessionManager.createSession({ title: 'Вопрос' });
+    await sessionManager.addMessage(session.id, makeUser('сделай'));
+    await sessionManager.addMessage(
+      session.id,
+      makeAssistant('спрашиваю', [{ id: 'call_q', name: 'question' }]),
+    );
+    await repository.save({
+      id: 'qst_1',
+      sessionId: session.id,
+      toolCallId: 'call_q',
+      questions: QUESTIONS,
+      status: 'answered',
+      answers: [['b']],
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+
+    const resolver = createQuestionResolver({
+      questionService,
+      findQuestionByCallId: async (sessionId, toolCallId) =>
+        (await repository.list({ sessionId })).find((r) => r.toolCallId === toolCallId) ?? null,
+    });
+    let executed = 0;
+
+    const result = await repairOpenCallsBeforeTurn({
+      sessionId: session.id,
+      sessionManager,
+      eventBus,
+      resolve: async (call, ctx) =>
+        (call.name === 'question' ? resolver(call, ctx) : null),
+      execute: async () => {
+        executed += 1;
+        return { content: 'не должно попасть в историю' };
+      },
+    });
+
+    // Вызов закрыт **резолвером**, а не tombstone и не переисполнением.
+    expect(result).toEqual({ resolved: 1, replayed: 0, tombstoned: 0, failed: 0 });
+    expect(executed).toBe(0);
+    const sessionAfter = (await sessionManager.getSession(session.id))!;
+    const tool = sessionAfter.messages.find((m) => m.role === MessageRole.TOOL)!;
+    expect(tool.toolCallId).toBe('call_q');
+    expect(tool.content).toBe(sm('question.answered', { answers: '"Какой вариант?"="b"' }));
+    expect(tool.metadata?.repair).toBe('resumed');
+    expect(tool.metadata?.question_id).toBe('qst_1');
+    expect(tool.metadata?.answers).toEqual([['b']]);
+    // История протокольно валидна: открытых вызовов не осталось.
+    expect(findOpenToolCallsInHistory(sessionAfter.messages)).toEqual([]);
+  });
+
+  it('записи вопроса нет → вызов закрывается tombstone (стратегия тула)', async () => {
+    const session = await sessionManager.createSession({ title: 'Без записи' });
+    await sessionManager.addMessage(session.id, makeUser('сделай'));
+    await sessionManager.addMessage(
+      session.id,
+      makeAssistant('спрашиваю', [{ id: 'call_q', name: 'question' }]),
+    );
+
+    const resolver = createQuestionResolver({
+      questionService,
+      findQuestionByCallId: async () => null,
+    });
+
+    const result = await repairOpenCallsBeforeTurn({
+      sessionId: session.id,
+      sessionManager,
+      eventBus,
+      resolve: async (call, ctx) => resolver(call, ctx),
+      execute: async () => null,
+    });
+
+    expect(result).toEqual({ resolved: 0, replayed: 0, tombstoned: 1, failed: 0 });
+    const tool = (await sessionManager.getSession(session.id))!.messages
+      .find((m) => m.role === MessageRole.TOOL)!;
+    // `question` — тул с резолвером: tombstone-текст прежний (`tool.result_lost`),
+    // без `recovery` — резолвер не нашёл записи, состояние вызова durable-неизвестно.
+    expect(tool.content).toBe(sm('tool.result_lost'));
+    expect(tool.metadata?.recovery).toBeUndefined();
   });
 });

@@ -475,6 +475,8 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     // в `POST /:id/prompt` (адрес + ссылка в `obfuscationRefs`, без значения).
     deps.storageContext.secrets,
     deps.secretAuthority,
+    // ADR-155 (аддендум B1): ответ на вопрос поднимает ход, если его никто не ждёт.
+    deps.resumeAfterQuestion,
   ));
 
   // PROP-154 (Ф2): per-user настройки UI (`GET/PUT /api/v2/user-settings`; pin —

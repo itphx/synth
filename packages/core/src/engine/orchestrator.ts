@@ -141,6 +141,10 @@ import { resumeOpenTaskCalls, type ToolCallResult } from './orchestrator/turn-re
 // ADR-155 (аддендум): закрытие открытых вызовов в начале хода с переисполнением
 // (`recovery: 'replay'`) — вынесенный шов (`orchestrator/turn-repair-replay.ts`).
 import { repairOpenCallsBeforeTurn, type RepairOpenCallsResult, type RepairToolCall } from './orchestrator/turn-repair-replay.js';
+// ADR-155 (аддендум B1): доменные резолверы открытых вызовов (`question` —
+// durable-запись вопроса). Задача — доиграть по состоянию, а не вписать
+// tombstone в разрыв истории.
+import { createQuestionResolver } from './orchestrator/turn-repair-resolvers.js';
 import { buildDenyResult, executeToolDef } from './tools/tool-execution.js';
 // PROP-127 (этап T2): параллельное исполнение батча вызовов инструментов.
 import { runToolBatch, type ToolBatchOutcome } from './tools/tool-batch.js';
@@ -297,6 +301,17 @@ const CONTEXT_LIMIT_WARNING_PERCENT = 90;
  * вызов как команду, а не как текст.
  */
 const SCRIPT_COMMAND_PREFIX = '!';
+
+/**
+ * ADR-155 (аддендум B1): предел выборки вопросов сессии при поиске записи по
+ * `toolCallId`.
+ *
+ * Порт `QuestionRepository` не умеет выборку по `toolCallId`, поэтому резолвер
+ * `question` берёт список сессии и ищет в нём. Потолок — максимум порта (1000);
+ * вопросы терминальны и вычищаются retention-очисткой, поэтому реальное число
+ * записей на сессию на порядки меньше.
+ */
+const QUESTION_LOOKUP_LIMIT = 1000;
 
 /**
  * ADR-126 §5: ключи локального ответа по `!`-скрипту.
@@ -5484,6 +5499,30 @@ export class ChatOrchestrator {
       .map((decision) => decision.name);
     const activeMcpSet = new Set(activeMcpServers);
 
+    /**
+     * Резолвер `question`: закрывает вызов по durable-записи вопроса
+     * (ADR-155, аддендум B1).
+     *
+     * Запись ищется по `toolCallId` среди вопросов сессии (свежие первыми): порт
+     * не умеет выборку по `toolCallId`, а предел выборки (1000) с запасом
+     * покрывает реальное число вопросов одной сессии (они терминальны и
+     * вычищаются retention-очисткой).
+     *
+     * Остальные имена — `null`: решение за стратегией восстановления тула.
+     */
+    const questionService = this._questionService;
+    const questionResolver = createQuestionResolver({
+      ...(questionService ? { questionService } : {}),
+      findQuestionByCallId: async (sessionId, toolCallId) => {
+        if (!questionService) return null;
+        const records = await questionService.list({
+          sessionId,
+          limit: QUESTION_LOOKUP_LIMIT,
+        });
+        return records.find((record) => record.toolCallId === toolCallId) ?? null;
+      },
+    });
+
     try {
       return await repairOpenCallsBeforeTurn({
         sessionId: session.id,
@@ -5563,8 +5602,12 @@ export class ChatOrchestrator {
           const result = await executeToolDef(toolDef, call.args, context, call.name);
           return { content: result.content, ...(result.metadata ? { metadata: result.metadata } : {}) };
         },
-        // Доменные резолверы (`task`/`question`) приходят в B1/B2.
-        resolve: undefined,
+        // ADR-155 (аддендум B1): доменные резолверы. `question` — запись
+        // вопроса durable: ход **ждёт** ответа (ожидание перевзводится
+        // `rearmPending`), а не пишет tombstone. Остальные имена — `null`,
+        // решает стратегия `recovery` (`task` доигрывается в boot/`run-cycle`).
+        ...(this._questionService ? { resolve: questionResolver } : {}),
+        abortSignal: toolAbortController.signal,
       });
     } finally {
       turn.signal.removeEventListener('abort', onAbort);

@@ -301,6 +301,9 @@ export function mountStandaloneRoutes(
       ...(browserProfiles ? { browserProfileCatalog: browserProfiles } : {}),
       // Этап 1 roadmap 0.13 (блок 3): вопросы пользователю (`ask_user`).
       ...(deps.questionService ? { questionService: deps.questionService } : {}),
+      // ADR-155 (аддендум B1): ответ на вопрос поднимает ход, если его никто
+      // не ждёт (сессия дождалась ответа после рестарта).
+      ...(deps.resumeAfterQuestion ? { resumeAfterQuestion: deps.resumeAfterQuestion } : {}),
       // ADR-111 §detach: «Стоп» останавливает и живые дочерние прогоны
       // (фоновые саб-агенты и их процессы) — решение 2026-10-28.
       ...(deps.backgroundService ? { backgroundService: deps.backgroundService } : {}),

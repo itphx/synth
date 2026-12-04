@@ -484,7 +484,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
   // (`context_mode: inherit/last_n`), а повреждённая история родителя попадает
   // именно туда при форке. Почему не в туле: `run-cycle` зовут четыре разных
   // пути — чинить в каждом значило бы завести четыре шва вместо одного.
-  const messages: LLMMessage[] = repairToolPairing([...initialMessages]).messages;
+  let messages: LLMMessage[] = repairToolPairing([...initialMessages]).messages;
 
   const cancelToken: CancellationToken = { cancelled: false, cancel: () => { cancelToken.cancelled = true; } };
 
@@ -705,12 +705,16 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
    */
   let childUserMessageId: string | undefined;
   /**
-   * Есть ли в истории ребёнка открытые tool-вызовы (хвостовой
-   * `assistant(toolCalls)` без результатов). Считается по уже прочитанной
-   * истории — отдельного чтения на каждом прогоне не нужно; решение о записи
-   * шов принимает сам (повторно, под локом сессии).
+   * Открытые tool-вызовы в истории ребёнка (хвостовой `assistant(toolCalls)` без
+   * результатов). Считаются по уже прочитанной истории — отдельного чтения на
+   * каждом прогоне не нужно; решение о записи шов принимает сам (повторно, под
+   * локом сессии).
+   *
+   * Хранятся **id** (а не флаг): ниже по ним из `messages` выкидываются
+   * синтетические плейсхолдеры `repairToolPairing` и подставляются настоящие
+   * результаты ремонта (долг A2).
    */
-  let childHasOpenCalls = false;
+  let childOpenCallIds: string[] = [];
   if (childSessionId && extra.sessionManager) {
     try {
       const child = await extra.sessionManager.getSession(childSessionId);
@@ -721,7 +725,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         childMcpToolSettings = child.settings.mcpToolSettings;
         childSessionSettings = child.settings;
         childUserMessageId = child.messages.find((m) => m.role === MessageRole.USER)?.id;
-        childHasOpenCalls = findOpenToolCallsInHistory(child.messages).length > 0;
+        childOpenCallIds = findOpenToolCallsInHistory(child.messages).map((call) => call.id);
       }
     } catch {
       // не фатально — остаёмся в act/auto
@@ -769,7 +773,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
   // тулов — пропуск (поведение прежнее; запрос всё равно валиден — его выправит
   // `repairToolPairing` выше). Открытых вызовов нет — шаг ничего не делает и не
   // читает историю повторно.
-  if (childSessionId && childHasOpenCalls && extra.sessionManager && extra.toolRegistry) {
+  if (childSessionId && childOpenCallIds.length > 0 && extra.sessionManager && extra.toolRegistry) {
     // Контекст исполнения — тот же, что у вызовов ребёнка (копия `ctx` с сессией
     // ребёнка и его правилами прав); переисполняются только read-only тулы.
     const repairContext: ToolContext = {
@@ -824,6 +828,27 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           'SUBAGENT',
           `закрыто открытых вызовов ребёнка ${childSessionId}: ${closed} (replay ${repaired.replayed}, tombstone ${repaired.tombstoned + repaired.failed})`,
         );
+        // Долг A2 (ADR-155, аддендум B1): `initialMessages` собраны **до** этого
+        // шва, а `repairToolPairing` выше уже подставил для открытых вызовов
+        // синтетические `tool.result_lost` — в первый LLM-запрос ушёл бы
+        // плейсхолдер вместо настоящего результата. Поэтому пересобираем
+        // массив: выкидываем записи по id только что закрытых вызовов (у них
+        // реального результата быть не могло — именно поэтому вызов и был
+        // открыт) и добавляем результаты из свежей истории ребёнка. Повторный
+        // `repairToolPairing` ставит их сразу после своего `assistant(toolCalls)`;
+        // записи, которые в контексте не нужны (режим без истории ребёнка),
+        // он же отбрасывает как осиротевшие.
+        const closedIds = new Set(childOpenCallIds);
+        const withoutPlaceholders = messages.filter(
+          (m) => !(m.role === 'tool' && m.toolCallId && closedIds.has(m.toolCallId)),
+        );
+        const fresh = await extra.sessionManager.getSession(childSessionId);
+        if (fresh) {
+          const real = fresh.messages
+            .filter((m) => m.role === MessageRole.TOOL && m.toolCallId && closedIds.has(m.toolCallId))
+            .map((m) => messageToLLMMessage(m));
+          messages = repairToolPairing([...withoutPlaceholders, ...real]).messages;
+        }
       }
     } catch (err) {
       // Восстановление хода не должно ломать прогон: запрос всё равно валиден

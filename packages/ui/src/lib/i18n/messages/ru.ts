@@ -2270,6 +2270,13 @@ export const dict = {
   'chat.notice.resumeState.completed': 'завершён',
   'chat.notice.resumeState.failed': 'ошибка',
   'chat.notice.resumeState.aborted': 'остановлен',
+  // ADR-155 (аддендум): ответ на вопрос получен после восстановления —
+  // служебная реплика, поднимающая ход.
+  'chat.notice.questionAnswerNotice': 'Ответ на вопрос получен',
+  // Тело блока — человеческий текст; машинный конверт (`questionanswer.notice`)
+  // уходит модели и в ленте не показывается.
+  'chat.notice.questionAnswerNoticeBody':
+    'Пользователь ответил на вопрос — продолжаю работу с учётом ответов.',
   // ADR-149: служебное сообщение-продолжение после «Стопа»/падения.
   'chat.notice.resumeNotice': 'Продолжение работы',
   // ADR-041 × continuation: инструкция продолжить после лимита вывода.
@@ -5131,6 +5138,8 @@ export const dict = {
   'question.cancelled': 'Пользователь отменил вопрос: {reason}',
   'question.timeout': 'Вопрос истёк по таймауту',
   'question.deps_unavailable': 'Механизм вопросов недоступен в этой сборке',
+  'question.answer.notice':
+    '[ОТВЕТ НА ВОПРОС] Пользователь ответил на вопрос выше. Продолжай работу с учётом этих ответов; не задавай тот же вопрос заново.',
   'background.started.process':
     'Команда запущена в фоне (processId: {id}). Вывод: {log}. Уведомление придёт автоматически.',
   'background.started.subagent':

@@ -14,7 +14,7 @@ import {
   QuestionInvalidAnswerError,
   QuestionNotFoundError,
 } from './types.js';
-import type { QuestionItem } from '@itphx/synth-shared';
+import type { QuestionItem, QuestionRecord } from '@itphx/synth-shared';
 
 const QUESTIONS: QuestionItem[] = [
   {
@@ -297,12 +297,154 @@ describe('QuestionService — постановка вопроса и ожида�
     });
 
     const recovered = await service.recoverOnStart();
-    expect(recovered).toBe(1);
+    expect(recovered).toEqual({ cancelled: 1, kept: 0 });
     const record = await repository.get('qst_old');
     expect(record?.status).toBe('cancelled');
     expect(record?.cancelReason).toBe('interrupted');
     // Повторный вызов — ничего не делает.
-    expect(await service.recoverOnStart()).toBe(0);
+    expect(await service.recoverOnStart()).toEqual({ cancelled: 0, kept: 0 });
+  });
+
+  it('recoverOnStart с keepSessionIds снимает только чужие вопросы', async () => {
+    const { repository, service } = createService();
+    await repository.save({
+      id: 'qst_keep',
+      sessionId: 'kept-session',
+      toolCallId: 'call_keep',
+      questions: QUESTIONS,
+      status: 'pending',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+    await repository.save({
+      id: 'qst_drop',
+      sessionId: 'orphan-session',
+      questions: QUESTIONS,
+      status: 'pending',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+
+    const result = await service.recoverOnStart({ keepSessionIds: ['kept-session'] });
+
+    expect(result).toEqual({ cancelled: 1, kept: 1 });
+    // Возобновляемая сессия: запись остаётся открытой — человек ещё ответит.
+    const kept = await repository.get('qst_keep');
+    expect(kept?.status).toBe('pending');
+    expect(kept?.cancelReason).toBeUndefined();
+    // Невозобновляемая — прежнее поведение.
+    const dropped = await repository.get('qst_drop');
+    expect(dropped?.status).toBe('cancelled');
+    expect(dropped?.cancelReason).toBe('interrupted');
+  });
+});
+
+describe('QuestionService — перевзвод ожидания после рестарта', () => {
+  /** Запись, оставшаяся от процесса, который умер во время ожидания ответа. */
+  async function savePending(
+    repository: MemoryQuestionRepository,
+    overrides: Partial<QuestionRecord> = {},
+  ): Promise<void> {
+    await repository.save({
+      id: 'qst_rearm',
+      sessionId: 's1',
+      toolCallId: 'call_1',
+      questions: QUESTIONS,
+      status: 'pending',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      ...overrides,
+    });
+  }
+
+  it('pending → повторное user_question.asked и исход по answer()', async () => {
+    const { repository, eventBus, service } = createService();
+    const events: Array<{ type: string; data: Record<string, unknown> }> = [];
+    eventBus.subscribe('s1', (e) => events.push({ type: e.type, data: e.data }));
+    await savePending(repository);
+
+    const outcomePromise = service.rearmPending('qst_rearm');
+    await Promise.resolve();
+
+    // Событие ушло повторно, id тот же (UX идемпотентен).
+    const asked = events.filter((e) => e.type === 'user_question.asked');
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.data.question_id).toBe('qst_rearm');
+    // Запись не пересоздавалась и `createdAt` не двигался.
+    const record = (await repository.get('qst_rearm'))!;
+    expect(record.createdAt).toBe('2026-01-01T00:00:00.000Z');
+    expect(record.status).toBe('pending');
+
+    await service.answer('qst_rearm', [['a']]);
+    const outcome = await outcomePromise;
+    expect(outcome?.status).toBe('answered');
+    if (outcome?.status === 'answered') expect(outcome.answers).toEqual([['a']]);
+  });
+
+  it('повторный rearmPending не заводит второе ожидание (одно на вопрос)', async () => {
+    const { repository, eventBus, service } = createService();
+    const events: string[] = [];
+    eventBus.subscribe('s1', (e) => events.push(e.type));
+    await savePending(repository);
+
+    const first = service.rearmPending('qst_rearm');
+    // Даём первому вызову зарегистрировать ожидание (чтение порта — асинхронное).
+    await Promise.resolve();
+    await Promise.resolve();
+    const second = service.rearmPending('qst_rearm');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Второго ожидания нет: повторного `user_question.asked` не было.
+    expect(events.filter((type) => type === 'user_question.asked')).toHaveLength(1);
+
+    await service.answer('qst_rearm', [['a']]);
+    const outcomes = await Promise.all([first, second]);
+    // Оба вызова получили исход — первый waiter не потерян.
+    for (const outcome of outcomes) {
+      expect(outcome?.status).toBe('answered');
+      if (outcome?.status === 'answered') expect(outcome.answers).toEqual([['a']]);
+    }
+  });
+
+  it('истёкший expiresAt → сразу cancelled timeout', async () => {
+    const { repository, service } = createService();
+    await savePending(repository, { expiresAt: '2020-01-01T00:00:00.000Z' });
+
+    const outcome = await service.rearmPending('qst_rearm');
+
+    expect(outcome?.status).toBe('cancelled');
+    if (outcome?.status === 'cancelled') expect(outcome.reason).toBe('timeout');
+    const record = (await repository.get('qst_rearm'))!;
+    expect(record.status).toBe('cancelled');
+    expect(record.cancelReason).toBe('timeout');
+  });
+
+  it('answered/cancelled записи и отсутствующая → null', async () => {
+    const { repository, service } = createService();
+    await savePending(repository, { id: 'qst_answered', status: 'answered', answers: [['a']] });
+    await savePending(repository, {
+      id: 'qst_cancelled',
+      status: 'cancelled',
+      cancelReason: 'user',
+    });
+
+    expect(await service.rearmPending('qst_answered')).toBeNull();
+    expect(await service.rearmPending('qst_cancelled')).toBeNull();
+    expect(await service.rearmPending('qst_missing')).toBeNull();
+  });
+
+  it('AbortSignal снимает перевзведённое ожидание (aborted)', async () => {
+    const { repository, service } = createService();
+    await savePending(repository);
+    const controller = new AbortController();
+
+    const outcomePromise = service.rearmPending('qst_rearm', { signal: controller.signal });
+    controller.abort();
+    const outcome = await outcomePromise;
+
+    expect(outcome?.status).toBe('cancelled');
+    if (outcome?.status === 'cancelled') expect(outcome.reason).toBe('aborted');
   });
 });
 

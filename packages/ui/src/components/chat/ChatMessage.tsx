@@ -1912,6 +1912,25 @@ function ChatMessageInner({
     })
   }
 
+  // ADR-155 (аддендум): ответ на вопрос получен после восстановления —
+  // служебная реплика, которая поднимает ход. Тело — **человеческий** текст
+  // (свой ключ), а не машинный конверт `questionanswer.notice`: тот уходит
+  // модели и содержит `[ОТВЕТ НА ВОПРОС]`, в ленте это лишний шум.
+  if (serviceType === 'question_answer_notice') {
+    return serviceNoticeEl({
+      variant: 'info',
+      label: t('chat.notice.questionAnswerNotice'),
+      testId: 'service-question-answer-notice',
+      body: (
+        <SecretMarkdown
+          content={t('chat.notice.questionAnswerNoticeBody')}
+          secrets={secrets}
+          sessionId={sessionId}
+        />
+      ),
+    })
+  }
+
   // ADR-149: служебное сообщение-продолжение после «Стопа»/падения
   // (`instance-sessions.ts`, автор `System`) — нейтральный системный блок.
   if (isResumeNotice) {

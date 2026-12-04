@@ -2289,6 +2289,9 @@ export const dict = {
   'chat.notice.resumeState.aborted': 'stopped',
   // ADR-149: service continuation message after "Stop"/crash.
   'chat.notice.resumeNotice': 'Work resumed',
+  'chat.notice.questionAnswerNotice': 'Answer received',
+  'chat.notice.questionAnswerNoticeBody':
+    'The user answered the question — continuing with those answers.',
   // ADR-041 × continuation: instruction to continue after the output limit.
   'chat.notice.outputLimitNotice': 'Continued after output limit',
   // ADR-041 × task: repeated empty subagent response diagnostics.
@@ -4326,6 +4329,8 @@ export const dict = {
   'question.cancelled': 'The user cancelled the question: {reason}',
   'question.timeout': 'The question expired by timeout',
   'question.deps_unavailable': 'The question mechanism is unavailable in this build',
+  'question.answer.notice':
+    '[QUESTION ANSWERED] The user has answered the question above. Continue the work using those answers; do not ask the same question again.',
   'background.started.process':
     'Command started in the background (processId: {id}). Output: {log}. You will be notified automatically.',
   'background.started.subagent':

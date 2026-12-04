@@ -212,6 +212,26 @@ const FIXTURES: Record<string, Fixture> = {
     body: 'Работа продолжена после остановки',
     testId: 'service-resume-notice',
   },
+  // ADR-155 (аддендум): ответ на вопрос получен после восстановления —
+  // служебная реплика, поднимающая ход, а не слова человека. Тело блока —
+  // человеческий текст (`chat.notice.questionAnswerNoticeBody`), а не
+  // машинный конверт `questionanswer.notice` (тот уходит модели).
+  question_answer_notice: {
+    author: 'System',
+    content:
+      '[ОТВЕТ НА ВОПРОС] Пользователь ответил на вопрос выше. Продолжай работу с учётом этих ответов.',
+    metadata: {
+      type: 'question_answer_notice',
+      stream_id: 's1',
+      i18n: {
+        key: 'question.answer.notice',
+        params: {},
+      },
+    },
+    label: 'Ответ на вопрос получен',
+    body: 'Пользователь ответил на вопрос — продолжаю работу с учётом ответов.',
+    testId: 'service-question-answer-notice',
+  },
 }
 
 describe('ChatMessage: служебные записи ядра — табличный гейт', () => {

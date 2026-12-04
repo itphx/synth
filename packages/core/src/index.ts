@@ -515,6 +515,8 @@ export {
   QuestionNotFoundError,
   QuestionAlreadySettledError,
   QuestionInvalidAnswerError,
+  recoverQuestionsOnBoot,
+  createQuestionAnswerContinuation,
 } from './engine/question/index.js';
 export type {
   QuestionServiceOptions,
@@ -525,6 +527,8 @@ export type {
   QuestionListFilter,
   QuestionErrorCode,
   QuestionInvalidAnswerReason,
+  QuestionBootRecoveryResult,
+  QuestionAnswerContinuationDeps,
 } from './engine/question/index.js';
 // Этап 1 roadmap 0.13 (блок 4): единый реестр фоновых прогонов (PROP-096 —
 // фоновые саб-агенты, PROP-097 — фоновые шелл-процессы): сервис реестра,

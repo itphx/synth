@@ -244,6 +244,22 @@ function buildToolResultMessage(
  */
 const RESOLVER_TOOLS: ReadonlySet<string> = new Set(['task', 'question']);
 
+/**
+ * Тулы, чей открытый вызов закрывает **резолвер в начале хода**, а не boot.
+ *
+ * `question`: запись вопроса durable (порт `QuestionRepository`), а ожидание
+ * ответа живёт в памяти процесса и рестарт не переживает. Boot-доигрывание
+ * (`resumeOpenTaskCalls`) такой вызов **не** закрывает: tombstone победил бы
+ * резолвер (`createQuestionResolver` в `turn-repair-resolvers.ts`), и агент
+ * продолжил бы работу без ответа человека. Вместо этого вызов остаётся
+ * открытым — его закроет резолвер в начале хода (ожидание перевзводится, ход
+ * ждёт ответа), а если ход так и не стартует — ближайший следующий ход.
+ *
+ * Tombstone остаётся страховкой: резолвер вернул `null` (записи нет, сервис
+ * недоступен) — вызов закрывается по стратегии тула.
+ */
+const TURN_RESOLVER_TOOLS: ReadonlySet<string> = new Set(['question']);
+
 /** Tombstone-контент потерянного вызова (тот же текст, что на отправке). */
 function tombstoneContent(): string {
   return sm('tool.result_lost');
@@ -520,6 +536,9 @@ function taskErrorEnvelope(reason: string, childSessionId?: string): string {
  *    `metadata.resume_failed: true` (сбой резолвера не теряется: пишется
  *    error-конверт, а не tombstone);
  *  - `task` без ребёнка → error-конверт `task.repair_child_unknown`;
+ *  - `question` (и будущие тулы с резолвером в начале хода) — вызов **не
+ *    трогаем**: его закроет `repairOpenCallsBeforeTurn` резолвером
+ *    (`TURN_RESOLVER_TOOLS`);
  *  - любой другой инструмент → tombstone по стратегии восстановления тула
  *    (`tombstoneFor`): для тулов с побочными эффектами — «проверь состояние»,
  *    для read-only и неизвестных — `tool.result_lost`.
@@ -539,6 +558,9 @@ export async function resumeOpenTaskCalls(deps: {
   // Фаза (а): долгие операции — вне лока сессии.
   const plans: ClosePlan[] = [];
   for (const call of open) {
+    // Доменный резолвер в начале хода (`question`) — boot его не закрывает:
+    // ожидание перевзводится, и человек успевает ответить (см. `TURN_RESOLVER_TOOLS`).
+    if (TURN_RESOLVER_TOOLS.has(call.name)) continue;
     if (call.name !== 'task') {
       plans.push({ call, ...tombstoneFor(call), kind: 'tombstoned' });
       continue;

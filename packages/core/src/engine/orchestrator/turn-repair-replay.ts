@@ -73,6 +73,18 @@ export interface RepairToolCall extends OpenToolCall {
   args: Record<string, unknown>;
 }
 
+/**
+ * Контекст вызова доменного резолвера: сессия и сигнал отмены хода.
+ *
+ * Сигнал нужен резолверам, которые **ждут** внешнего события (`question`
+ * перевзводит ожидание ответа): «Стоп» должен снять и это ожидание, иначе
+ * переисполнение не отреагирует на прерывание хода.
+ */
+export interface RepairResolveContext {
+  sessionId: string;
+  abortSignal?: AbortSignal;
+}
+
 /** Зависимости закрытия открытых вызовов в начале хода. */
 export interface RepairOpenCallsDeps {
   /** Сессия, чьи открытые вызовы закрываем (своя у родителя и у ребёнка). */
@@ -93,7 +105,12 @@ export interface RepairOpenCallsDeps {
    * Доменные резолверы (`task`, `question`, подтверждения). `null` — у
    * резолвера нет ответа для этого имени (тогда решает стратегия `recovery`).
    */
-  resolve?: (call: RepairToolCall) => Promise<ToolCallResult | null>;
+  resolve?: (
+    call: RepairToolCall,
+    ctx: RepairResolveContext,
+  ) => Promise<ToolCallResult | null>;
+  /** Сигнал отмены хода — передаётся резолверам (`RepairResolveContext`). */
+  abortSignal?: AbortSignal;
 }
 
 /** Итог закрытия открытых вызовов в начале хода. */
@@ -200,7 +217,10 @@ export async function repairOpenCallsBeforeTurn(
     if (deps.resolve) {
       let resolved: ToolCallResult | null = null;
       try {
-        resolved = await deps.resolve(rich);
+        resolved = await deps.resolve(rich, {
+          sessionId: deps.sessionId,
+          ...(deps.abortSignal ? { abortSignal: deps.abortSignal } : {}),
+        });
       } catch (err) {
         // Сбой резолвера не оставляет вызов открытым — дальше по стратегии.
         warning(
@@ -213,7 +233,12 @@ export async function repairOpenCallsBeforeTurn(
         plans.push({
           call,
           content: resolved.content,
-          metadata: { ...(resolved.metadata ?? {}), repair: 'resolved' },
+          // Маркер резолвера важнее общего: `resumed`/`cancelled` объясняют, как
+          // вызов закрылся без переисполнения (tombstone — признак сбоя).
+          metadata: {
+            ...(resolved.metadata ?? {}),
+            repair: typeof resolved.metadata?.repair === 'string' ? resolved.metadata.repair : 'resolved',
+          },
           kind: 'resolved',
         });
         continue;

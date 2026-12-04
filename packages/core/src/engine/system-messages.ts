@@ -897,6 +897,11 @@ export const SYSTEM_MESSAGES = {
   'question.cancelled': 'The user cancelled the question: {reason}',
   'question.timeout': 'The question expired by timeout',
   'question.deps_unavailable': 'The question mechanism is unavailable in this build',
+  // ADR-155 (аддендум B1): служебная реплика-продолжение после ответа на вопрос,
+  // дождавшийся рестарта инстанса: результат вопроса уже в истории (резолвер
+  // начала хода), а ход надо поднять — очередь получила это сообщение.
+  'question.answer.notice':
+    '[QUESTION ANSWERED] The user has answered the question above. Continue the work using those answers; do not ask the same question again.',
   // Фоновая работа (ADR-111): короткий факт запуска. Правило поведения
   // («не опрашивай статус, уведомление придёт само, продолжай») живёт в
   // системном блоке `background` (prompts/system/BACKGROUND.{lang}.md), а не

@@ -489,6 +489,34 @@ describe('resumeOpenTaskCalls', () => {
   });
 
   /**
+   * ADR-155 (аддендум B1): `question` boot **не** закрывает.
+   *
+   * Запись вопроса durable, а ожидание ответа — в памяти и рестарт не
+   * переживает. Tombstone в boot победил бы резолвер начала хода, и агент
+   * продолжил бы работу без ответа человека. Поэтому вызов остаётся открытым —
+   * его закроет `repairOpenCallsBeforeTurn` (создав ожидание заново).
+   */
+  it('question-вызов остаётся открытым (его закроет резолвер в начале хода)', async () => {
+    const parentId = await makeParent([
+      { id: 'call_q', name: 'question' },
+      { id: 'call_shell', name: 'execute_shell' },
+    ]);
+
+    const result = await resumeOpenTaskCalls({
+      sessionManager,
+      eventBus,
+      sessionId: parentId,
+      resumeChild: async () => ({ content: 'не должно вызываться' }),
+    });
+
+    // Закрыт только не-резолверный вызов.
+    expect(result).toEqual({ resumed: 0, failed: 0, tombstoned: 1 });
+    expect(await findOpenToolCalls(sessionManager, parentId)).toEqual([
+      { id: 'call_q', name: 'question' },
+    ]);
+  });
+
+  /**
    * ADR-155 (аддендум): два текста tombstone различаются **по стратегии тула**, а
    * не по пути восстановления. Кейс фиксирует границу: побочные эффекты →
    * «проверь состояние», read-only → «результат потерян», неизвестный тул
