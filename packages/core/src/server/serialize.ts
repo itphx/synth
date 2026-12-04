@@ -6,7 +6,7 @@ import { getLiveStreamSnapshot } from '../engine/live-stream-snapshot.js';
 import { evaluateRecovery, type RecoveryBudgetConfig } from '../sessions/recovery.js';
 // ADR-118 §4: состояние элемента очереди (`pending_messages[].queue_status`) —
 // общий хелпер с `queueCounts`; модуль не зависит от `server/` (цикла нет).
-import { pendingQueueStatuses, queueItemId } from '../queue/queue-status.js';
+import { pendingQueueStatuses, queueStreamId } from '../queue/queue-status.js';
 import {
   computeContextUsage,
   type ContextUsage,
@@ -321,7 +321,7 @@ export function serializeSession(session: Session, opts?: SerializeSessionOption
      */
     pending_messages: session.pendingMessages.map((m, i) => ({
       ...serializeMessage(m, i, messageOpts),
-      queue_status: queueStatuses.get(queueItemId(m)) ?? 'queued',
+      queue_status: queueStatuses.get(queueStreamId(m)) ?? 'queued',
     })),
     pending_count: session.pendingMessages.length,
     current_stream: session.currentStream

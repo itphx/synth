@@ -25,7 +25,7 @@ import type { SecurityAuditRepository } from '../../storage/ports/security-audit
 import { enqueueSteerMessage, publishQueueState, reorderPendingMessages } from '../../queue/processor.js';
 // ADR-118 §4: «сообщение взято в работу» — общее правило с DTO сессии
 // (`pending_messages[].queue_status`) и `queue.state`.
-import { pendingQueueStatuses, queueItemId } from '../../queue/queue-status.js';
+import { pendingQueueStatuses, queueStreamId } from '../../queue/queue-status.js';
 import { serializeEnqueuedMessage } from '../serialize.js';
 import { isRemoteRef, toLocalId, remoteErrorToHttp } from '../../remote/aggregate.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
@@ -349,7 +349,7 @@ export function createQueueRoutes(
     // 409 в `/steer`).
     if (targetId !== undefined) {
       const targeted = session.pendingMessages.find((m) => m.id === targetId);
-      if (targeted && activeStreamId && queueItemId(targeted) === activeStreamId) {
+      if (targeted && activeStreamId && queueStreamId(targeted) === activeStreamId) {
         return c.json(
           { error: { code: QUEUE_ERROR_CODES.messageRunning, message: messages.messageAlreadyRunning(c) } },
           409,
@@ -402,7 +402,7 @@ export function createQueueRoutes(
       if (targetId !== undefined) {
         const msg = s.pendingMessages.find((m) => m.id === targetId);
         if (!msg) return;
-        if (liveStreamId && queueItemId(msg) === liveStreamId) {
+        if (liveStreamId && queueStreamId(msg) === liveStreamId) {
           runningConflict = true;
           return;
         }
@@ -420,7 +420,7 @@ export function createQueueRoutes(
         // реплики не чистится (активный стрим не трогаем).
         const statuses = pendingQueueStatuses(s);
         picked = s.pendingMessages.filter(
-          (m) => (statuses.get(queueItemId(m)) ?? 'queued') === 'queued',
+          (m) => (statuses.get(queueStreamId(m)) ?? 'queued') === 'queued',
         );
       }
       if (picked.length === 0) {

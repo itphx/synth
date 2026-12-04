@@ -6,10 +6,12 @@ import {
   QueueProcessor,
   enqueueUserMessage,
   enqueueSteerMessage,
+  queueCounts,
   requeueMessages,
   reorderPendingMessages,
 } from './processor.js';
 import { SessionManager } from '../sessions/manager.js';
+import { serializeSession } from '../server/serialize.js';
 import { FileStore } from '../storage/file-store.js';
 import { EventBus } from '../events/bus.js';
 import { sessionMessagesToLlm } from '../engine/orchestrator/prompt-info.js';
@@ -418,9 +420,11 @@ describe('QueueProcessor — queue.state: состояния элементов 
       else await new Promise((r) => setTimeout(r, 5));
     }
 
+    // Два идентификатора: `id` — элемент очереди (`Message.id`), `streamId` —
+    // поток (`metadata.stream_id`). `id` строки панели клиента — `Message.id`.
     expect(items).toEqual([
-      { id: first.metadata!.stream_id as string, status: 'starting' },
-      { id: second.metadata!.stream_id as string, status: 'queued' },
+      { id: first.id, streamId: first.metadata!.stream_id, status: 'starting' },
+      { id: second.id, streamId: second.metadata!.stream_id, status: 'queued' },
     ]);
     // Ни текста, ни автора в элементах очереди нет (устранение утечки).
     expect(JSON.stringify(items)).not.toContain('Привет');
@@ -440,6 +444,55 @@ describe('QueueProcessor — queue.state: состояния элементов 
     const finalState = events.filter((e) => e.type === 'queue.state').pop()!;
     expect(finalState.data.items).toEqual([]);
     expect(finalState.data.pendingCount).toBe(0);
+  });
+
+  /**
+   * Регрессия (репорт владельца): у служебных сообщений (отчёт фонового
+   * саб-агента, `buildSubagentNotification`) `id` выдаётся свой, а
+   * `metadata.stream_id` проставляет `enqueueUserMessage`/`requeueMessages`
+   * через `generateStreamId()` — идентификаторы **разные**. Пока `queue.state.items[].id`
+   * был `stream_id`, клиент (строки панели хранятся по `Message.id` из
+   * `pending_messages[].id`) не находил строку: статус `starting` не применялся,
+   * и уже выполняемое сообщение висело в панели как «В очереди».
+   */
+  it('служебное сообщение (id ≠ stream_id): id элемента — Message.id, поток — streamId, DTO согласован', async () => {
+    const session = await sessionManager.createSession({ title: 'Notify' });
+    const notification = makeMessage();
+    const streamId = notification.metadata!.stream_id as string;
+    // Предусловие кейса: id и stream_id действительно разные.
+    expect(streamId).not.toBe(notification.id);
+    await sessionManager.addPendingMessage(session.id, notification);
+
+    // Хода нет — элемент просто ждёт; id всё равно — `Message.id`.
+    const idle = queueCounts((await sessionManager.getSession(session.id))!);
+    expect(idle.items).toEqual([{ id: notification.id, streamId, status: 'queued' }]);
+
+    // Ход взял этот поток в работу (уведомление доставлено вклиниванием).
+    await sessionManager.mutateMeta(session.id, (meta) => {
+      meta.currentStream = {
+        streamId,
+        message: '',
+        startedAt: nowISO(),
+        cancelled: false,
+      };
+    });
+
+    const live = (await sessionManager.getSession(session.id))!;
+    const counts = queueCounts(live);
+    // Синтетического дубля нет (элемент опознан по `streamId`), id — сообщения.
+    expect(counts.items).toEqual([{ id: notification.id, streamId, status: 'starting' }]);
+    // Ни текста, ни автора (устранение утечки).
+    expect(JSON.stringify(counts.items)).not.toContain('Привет');
+
+    // DTO сессии согласован с событием: `queue_status` считается тем же правилом.
+    const dto = serializeSession(live) as unknown as {
+      pending_messages: Array<{ id: string; queue_status: string }>;
+    };
+    expect(dto.pending_messages).toHaveLength(1);
+    expect(dto.pending_messages[0]).toMatchObject({
+      id: notification.id,
+      queue_status: 'starting',
+    });
   });
 });
 
@@ -1551,12 +1604,17 @@ describe('QueueProcessor — точечная персистентность (э
     expect(delivered.data.ord).toBe(observed!.ord);
 
     // `queue.state`: элемент взят в работу (`starting`), затем очередь пуста.
+    // Взятый в работу элемент находится по `streamId` (поток), при этом его
+    // `id` — идентификатор очереди (`Message.id`).
     const states = events
       .filter((e) => e.type === 'queue.state')
-      .map((e) => e.data as { pendingCount: number; items: Array<{ id: string; status: string }> });
+      .map((e) => e.data as {
+        pendingCount: number;
+        items: Array<{ id: string; streamId?: string; status: string }>;
+      });
     expect(states.some(
       (state) => state.pendingCount === 1
-        && state.items.some((item) => item.id === streamId && item.status === 'starting'),
+        && state.items.some((item) => item.streamId === streamId && item.status === 'starting'),
     )).toBe(true);
     expect(states.at(-1)!.pendingCount).toBe(0);
 
@@ -1706,9 +1764,15 @@ describe('QueueProcessor — точечная персистентность (э
     expect(stored.pendingMessages).toHaveLength(3);
 
     const state = events.filter((e) => e.type === 'queue.state').at(-1)!;
-    const payload = state.data as { pendingCount: number; items: Array<{ id: string }> };
+    const payload = state.data as {
+      pendingCount: number;
+      items: Array<{ id: string; streamId?: string }>;
+    };
     expect(payload.pendingCount).toBe(3);
-    expect(payload.items.map((item) => item.id)).toEqual([
+    // `id` элемента очереди — `Message.id` (по нему UI находит строку панели),
+    // порядок — серверный.
+    expect(payload.items.map((item) => item.id)).toEqual([third.id, first.id, second.id]);
+    expect(payload.items.map((item) => item.streamId)).toEqual([
       third.metadata!.stream_id,
       first.metadata!.stream_id,
       second.metadata!.stream_id,

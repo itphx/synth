@@ -63,7 +63,7 @@ import { useEventsStore } from './eventsStore'
 import { useIdentitiesStore } from './identitiesStore'
 import { useExecutionProfilesStore } from './executionProfilesStore'
 import type { TransportMode } from './useUIStore'
-import type { MessageData, CostBreakdown, ResponseStatus, ReasoningBlockData, IntermediateTextBlockData, MessageStatus, ActiveTurn, QueueItemStatus } from './chatStore'
+import type { MessageData, CostBreakdown, ResponseStatus, ReasoningBlockData, IntermediateTextBlockData, MessageStatus, ActiveTurn, QueueItemStatus, QueueStateItem } from './chatStore'
 import { normalizeLiveToolPart, partText, toLivePart, turnHasContent } from '@/lib/messageParts'
 import type { Part, PromptAcceptedResponse } from '@itphx/synth-shared/types'
 import { MESSAGE_MODEL_VERSION, supportsMessageModel } from '@itphx/synth-shared/types'
@@ -702,6 +702,12 @@ export function mergeServerMessages(
  */
 async function resyncAfterReconnect(): Promise<void> {
   if (useTransportStore.getState().versionMismatch) return
+  // Антишторм-подпись `queue.state.items` относится к прежнему соединению: пока
+  // связи не было, кадры `queue.state` потеряны, и набор мог измениться молча
+  // (другой клиент переставил/вернул сообщения). Без сброса первый же кадр с
+  // прежним набором не запустил бы сверку состава — и строка снова залипла бы
+  // в «В очереди» (тот же дефект, ради которого подпись существует).
+  reconciledQueueItems.clear()
   await useSessionsStore.getState().loadSessions()
   if (useTransportStore.getState().versionMismatch) return
 
@@ -919,10 +925,16 @@ function asNonEmptyString(value: unknown): string {
  * ADR-118 §4: `queue.state.items` — статусы элементов очереди без текста/автора.
  * Валидируем defensive: только объекты с непустым `id`, статус — из набора
  * (`queued`|`starting`), остальные элементы отбрасываются.
+ *
+ * `id` — идентификатор **элемента очереди** (`Message.id`, как
+ * `pending_messages[].id`), единственный ключ строки панели. Аддитивное
+ * `streamId` (идентификатор потока) здесь **не читается**: строку панели оно не
+ * адресует, а у старого ядра его нет вовсе (`streamId` не присылается, в `id`
+ * лежит `stream_id`) — «восстановить совместимость» этим ключом нечем.
  */
-function extractQueueItems(raw: unknown): Array<{ id: string; status?: QueueItemStatus }> {
+function extractQueueItems(raw: unknown): QueueStateItem[] {
   if (!Array.isArray(raw)) return []
-  const items: Array<{ id: string; status?: QueueItemStatus }> = []
+  const items: QueueStateItem[] = []
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object') continue
     const item = entry as Record<string, unknown>
@@ -1372,18 +1384,21 @@ function appendDeltaBlock<T extends { text: string; iteration: number }>(
  * срез терял реальную строку — при единственном сообщении панель исчезала.
  *
  * Возвращает промис: терминал хода ждёт его, чтобы снять из ленты вклинивания
- * уже **после** обновления состава очереди (см. `finishTurnAndRefreshQueue`).
+ * уже **после** обновления состава очереди (см. `finishTurnAndRefreshQueue`), а
+ * антишторм сверки (`requestQueueReconcile`) — чтобы отличить успех от неудачи:
+ * `true` — состав обновлён, `false` — запрос не удался (`pending_messages` в DTO
+ * нет — тоже неудача: уточнять состав нечем).
  */
-function reconcileQueueFromApi(sid: string): Promise<void> {
+function reconcileQueueFromApi(sid: string): Promise<boolean> {
   return synthApi.getSession(sid)
     .then((session) => {
       const data = session as unknown as Record<string, unknown>
       const pending = data.pending_messages as Array<Record<string, unknown>> | undefined
-      if (!pending) return
+      if (!pending) return false
       const chat = useChatStore.getState()
       if (pending.length === 0) {
         chat.clearQueueState(sid)
-        return
+        return true
       }
       const { rows, starting } = splitQueueRows(pending)
       // Статусы строк (`queue.state.items`) переживают сверку: `queue.state`
@@ -1404,20 +1419,26 @@ function reconcileQueueFromApi(sid: string): Promise<void> {
       }), typeof starting?.id === 'string' ? starting.id : null)
       if (rows.length > 0) chat.updateQueueCount(sid, rows.length)
       else chat.clearQueueState(sid)
+      return true
     })
-    .catch(() => {})
+    .catch(() => false)
 }
 
 /**
  * ADR-118 §4: снять строку очереди **по id** (единственный способ снятия).
  *
- * Id элемента очереди — `stream_id` сообщения (`metadata.stream_id`; у принятой
- * реплики id сообщения и `stream_id` — одна и та же строка, ADR-118 §3), поэтому
- * событие `stream.start` позволяет адресовать строку точно. Позиционное снятие
- * (`removeFirstPending`) удаляло чужую реплику: элемент «в работе» может
- * отсутствовать в списке (восстановлен после рестарта) или стоять не первым
- * (перестановка очереди, DnD), а стрим суммаризации к очереди пользователя не
- * относится вовсе.
+ * Строки панели адресуются `Message.id` (`pending_messages[].id`). Событие
+ * `stream.start` называет **поток** (`stream_id`), и у реплики, принятой по
+ * HTTP, id сообщения и `stream_id` — одна и та же строка (ADR-118 §3), поэтому
+ * снятие срабатывает. У служебных сообщений (`background_run_result`) эти
+ * идентификаторы разные — строку такого сообщения `stream.start` не снимет;
+ * её снимает сверка состава по `queue.state`/`queue_status` (известное
+ * следствие двух идентификаторов, отдельного дефекта здесь нет).
+ *
+ * Позиционное снятие (`removeFirstPending`) удаляло чужую реплику: элемент
+ * «в работе» может отсутствовать в списке (восстановлен после рестарта) или
+ * стоять не первым (перестановка очереди, DnD), а стрим суммаризации к очереди
+ * пользователя не относится вовсе.
  *
  * Нет такой строки — no-op: `queue.state`, пришедший следом, уточнит счётчики.
  */
@@ -1579,6 +1600,92 @@ function queueCountsChanged(sid: string, pendingCount: number, steerCount: numbe
   const prev = useChatStore.getState().queueBySession[sid]?.serverCounts
   if (!prev) return true
   return prev.pendingCount !== pendingCount || prev.steerCount !== steerCount
+}
+
+/**
+ * Подпись набора `queue.state.items` — состав id элементов.
+ *
+ * Нужна как антишторм для сверки состава: серверный набор может не сходиться с
+ * локальными строками **устойчиво** (например, синтетический элемент «живой
+ * стрим без сообщения в очереди»: его `id` — это `stream_id`, строки панели с
+ * таким id нет). Без подписи каждый `queue.state` тянул бы `GET /sessions/:id`.
+ *
+ * Подпись — именно по `id` (и только по нему): состав панели адресуется этими
+ * id, а `streamId` строку не адресует и в сверке не участвует.
+ */
+function queueItemsSignature(items: QueueStateItem[]): string {
+  return items.map((item) => item.id).join('|')
+}
+
+/**
+ * Подпись набора, по которому состав панели уже **успешно** перечитан (по сессиям).
+ *
+ * Пишется только по ответу API (см. `requestQueueReconcile`): ошибка запроса
+ * подпись не фиксирует.
+ */
+const reconciledQueueItems = new Map<string, string>()
+
+/**
+ * Подпись набора, сверка которого сейчас **в полёте** (антишторм).
+ *
+ * Пока `GET /sessions/:id` не ответил, повторный кадр с тем же набором (догон
+ * после реконнекта, дубль события) второй запрос не запускает.
+ */
+const pendingQueueReconcile = new Map<string, string>()
+
+/**
+ * Состав панели очереди не сходится с серверным набором элементов.
+ *
+ * Почему это отдельная проверка: `pendingCount` считает и in-flight элемент,
+ * поэтому переход `queued → starting` (сообщение взято в работу) счётчики
+ * **не меняет** — по одним счётчикам состав не перечитывался, и уже
+ * выполняемое сообщение висело в панели с меткой «В очереди» весь ход
+ * (репорт владельца: отчёт фонового саб-агента + его же строка в очереди).
+ *
+ * Сверяем **наборы id**: элемент «в работе» может отсутствовать в
+ * `pending_messages` (восстановлено после рестарта) — тогда он приходит
+ * отдельным `starting`-элементом (`id` = `streamId`, строки панели у него нет),
+ * а локально живёт в `startingBySession`.
+ * Пустой/отсутствующий `items` ничего не уточняет — расхождения нет.
+ */
+function queueItemsMismatch(sid: string, items: QueueStateItem[]): boolean {
+  if (items.length === 0) return false
+  const chat = useChatStore.getState()
+  const local = new Set<string>()
+  for (const row of chat.pendingBySession[sid] ?? []) {
+    if (row.id) local.add(row.id)
+  }
+  const starting = chat.startingBySession[sid]
+  if (starting) local.add(starting)
+  for (const item of items) {
+    if (!local.has(item.id)) return true
+    local.delete(item.id)
+  }
+  // Локальные строки, которых сервер не знает (лишние) — тоже расхождение:
+  // например, строка осталась от прошлого хода и её давно сняли.
+  return local.size > 0
+}
+
+/**
+ * Сверка состава панели по серверному набору id — с антиштормом по подписи.
+ *
+ * Подпись фиксируется **только по успешному** ответу. Иначе один неудачный
+ * `GET /sessions/:id` (реконнект, 502, отмена) навсегда пометил бы набор
+ * сверенным (ошибку `reconcileQueueFromApi` глушит), и ровно наш дефект —
+ * переход `queued → starting`, который счётчики не меняет, — вернулся бы и
+ * висел до следующего изменения состава.
+ *
+ * Защита от шторма — не «запомнили навсегда», а флаг в полёте
+ * (`pendingQueueReconcile`): пока запрос идёт, повторный кадр с той же подписью
+ * его не дублирует. После ошибки подпись не запоминается — следующий кадр
+ * с тем же набором сверку повторит.
+ */
+function requestQueueReconcile(sid: string, signature: string): void {
+  pendingQueueReconcile.set(sid, signature)
+  void reconcileQueueFromApi(sid).then((ok) => {
+    if (ok) reconciledQueueItems.set(sid, signature)
+    if (pendingQueueReconcile.get(sid) === signature) pendingQueueReconcile.delete(sid)
+  })
 }
 
 /**
@@ -3124,20 +3231,30 @@ export function createDispatcher(): EventDispatcher {
       }
 
       // ADR-118 §4: `queue.state` — состояние очереди: счётчики и, аддитивно,
-      // статусы элементов (`items: [{id, status}]`; без текста и автора).
+      // статусы элементов (`items: [{id, streamId?, status}]`; без текста и автора).
       case 'queue.state': {
         const pendingCount = (payload.pendingCount as number) || 0
         const steerCount = (payload.steerCount as number) || 0
+        // `items` — аддитивное поле: `id` — `Message.id` (как в
+        // `pending_messages[].id`) и единственный адрес строки панели;
+        // `streamId` (поток) строку не адресует и в сверке не участвует.
+        const items = extractQueueItems(payload.items)
         // Сравнение счётчиков — **до** записи новых: `setQueueCounts` обновляет
         // и серверные значения (`serverCounts`), с которыми сравниваем.
         const changed = queueCountsChanged(sid, pendingCount, steerCount)
+        // Состав панели сверяем не только по счётчикам: переход `queued →
+        // starting` их не меняет, а расхождение наборов id — меняет панель.
+        const itemsKey = queueItemsSignature(items)
+        const refill = changed
+          || (queueItemsMismatch(sid, items)
+            && reconciledQueueItems.get(sid) !== itemsKey
+            && pendingQueueReconcile.get(sid) !== itemsKey)
         setQueueCounts(sid, pendingCount, steerCount)
-        setQueueItems(sid, extractQueueItems(payload.items))
+        setQueueItems(sid, items)
         // Состав панели очереди берётся только из API (тексты и авторы там).
-        // Изменились счётчики — изменился и состав: перечитываем очередь.
-        if (changed) {
-          reconcileQueueFromApi(sid)
-        }
+        // `queue.state` сам `queue.state` не публикует: цикла нет. Подпись
+        // набора фиксируется **по успешному** ответу — внутри `requestQueueReconcile`.
+        if (refill) requestQueueReconcile(sid, itemsKey)
         break
       }
 
@@ -3661,12 +3778,15 @@ export function createDispatcher(): EventDispatcher {
         // Новый стрим — плашка финальной ошибки больше не актуальна
         setFinalStreamError(sid, null)
 
-        // ADR-118 §4: строка очереди, взятая в работу, снимается **по id**:
-        // id элемента очереди — `stream_id` сообщения (`metadata.stream_id`,
-        // у принятой реплики совпадает с id сообщения). Позиционное снятие
-        // удаляло чужую строку: in-flight может отсутствовать в очереди
-        // (восстановление после рестарта) или стоять не первым (перестановка),
-        // а стрим суммаризации к очереди пользователя не относится.
+        // ADR-118 §4: строку очереди, взятую в работу, снимаем по `id` строки
+        // панели (`Message.id`). `stream.start` называет **поток**, и у реплики,
+        // принятой по HTTP, `stream_id` совпадает с id сообщения — поэтому
+        // снятие срабатывает; у служебных сообщений (`background_run_result`)
+        // идентификаторы разные, такую строку снимает сверка состава
+        // (`queue.state` → `reconcileQueueFromApi`), а не это событие.
+        // Позиционное снятие удаляло чужую строку: in-flight может отсутствовать
+        // в очереди (восстановление после рестарта) или стоять не первым
+        // (перестановка), а стрим суммаризации к очереди пользователя не относится.
         dropQueueRowById(sid, streamId)
         // Ход начался — очередь больше не «стоит» (`queue.stalled` снимается
         // стартом обработки; серверный снимок потом уточнит счётчики).
@@ -4485,6 +4605,11 @@ export function createDispatcher(): EventDispatcher {
         // удалённой сессии не совпадёт ни с одной живой, но карта
         // персистится — забываем запись.
         useNotificationStore.getState().clearSessionAcked(deletedId)
+        // Антишторм-подпись `queue.state.items` (см. `reconciledQueueItems`) —
+        // служебная карта на сессию: у удалённой сессии она уже никогда не
+        // понадобится, а жить эта карта может долго (клиент открыт сутками).
+        reconciledQueueItems.delete(deletedId)
+        pendingQueueReconcile.delete(deletedId)
         break
       }
 

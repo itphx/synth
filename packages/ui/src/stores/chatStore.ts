@@ -402,6 +402,26 @@ export interface QueueState {
 /** Статус элемента очереди из `queue.state` (ADR-118 §4). */
 export type QueueItemStatus = 'queued' | 'starting'
 
+/**
+ * Элемент `queue.state.items` (ADR-118 §4) в том виде, в каком его применяет стор.
+ *
+ * `id` — идентификатор **элемента очереди** (`Message.id`, как
+ * `pending_messages[].id`), и он же — идентификатор строки панели очереди:
+ * второго ключа сопоставления нет (и не может быть).
+ *
+ * Аддитивное поле `streamId` (`metadata.stream_id`) стору не нужно: строка
+ * панели никогда не адресуется потоком, поэтому восстанавливать «совместимость»
+ * по нему нечем — старое ядро `streamId` не присылает вовсе, а в `id` у него
+ * лежал `stream_id`, который со строкой панели не совпадает. Без совпадения по
+ * `id` строка просто остаётся в прежнем статусе (`queued`, если он не менялся),
+ * а состав уточняет сверка с DTO (`reconcileQueueFromApi` →
+ * `pending_messages[].queue_status`).
+ */
+export interface QueueStateItem {
+  id: string
+  status?: QueueItemStatus
+}
+
 export interface QueuedMessage {
   /** Серверный id pending-сообщения (`pending_messages[].id`) — адресация по id. */
   id?: string
@@ -842,11 +862,21 @@ interface ChatStore {
   /** ADR-118 §4: счётчики очереди из события `queue.state`. */
   setQueueCounts: (sessionId: string, pendingCount: number, steerCount: number) => void
   /**
-   * ADR-118 §4: статусы элементов очереди из `queue.state.items` (по id).
-   * Строки, которых нет в списке, считаются `queued` (тексты и авторы —
-   * только из API, событие их не несёт).
+   * ADR-118 §4: статусы элементов очереди из `queue.state.items`.
+   *
+   * Строка ищется **только** по `id` (= `Message.id`, как `pending_messages[].id`):
+   * это единственный идентификатор строки панели, поэтому у служебных сообщений
+   * (`background_run_result`, где `id` ≠ `stream_id`) статус `starting` находит
+   * свою строку — раньше адресом был `stream_id` и панель держала выполняемое
+   * сообщение как «В очереди».
+   *
+   * Строка, которой нет в `items`, статус сохраняет: **понижать `starting` до
+   * `queued` нельзя** — в момент claim сообщение уходит из `pendingMessages`, а
+   * синтетический элемент приходит с `id` = `streamId` (строки с таким id нет),
+   * и понижение мигало бы «В очереди» на кадр. Состав панели снимает сверка
+   * набора id (`reconcileQueueFromApi`), а не понижение статуса.
    */
-  setQueueItems: (sessionId: string, items: Array<{ id: string; status?: QueueItemStatus }>) => void
+  setQueueItems: (sessionId: string, items: QueueStateItem[]) => void
   addPendingMessage: (sessionId: string, msg: QueuedMessage) => void
   /**
    * Подтверждение строки очереди серверным событием: строка с тем же `id`
@@ -1451,7 +1481,10 @@ export const useChatStore = create<ChatStore>((set) => ({
       }
       let changed = false
       const pending = current.map((msg) => {
-        const status: QueueItemStatus = (msg.id ? statusById.get(msg.id) : undefined) ?? 'queued'
+        const found = msg.id ? statusById.get(msg.id) : undefined
+        // Строки нет в `items` — статус не трогаем (см. doc `setQueueItems`):
+        // понижение `starting → queued` мигало бы «В очереди» на кадр claim'а.
+        const status: QueueItemStatus = found ?? msg.status ?? 'queued'
         if (msg.status === status) return msg
         changed = true
         return { ...msg, status }

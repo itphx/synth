@@ -17,7 +17,7 @@ import { appendStopRecord, hasStopRecord } from '../engine/stop-record.js';
 import { warning } from '../logger.js';
 // ADR-118 §4: состояние элемента очереди — общий хелпер (тот же, что в DTO
 // сессии): правило «какой элемент в работе» не дублируется.
-import { pendingQueueStatuses, queueItemId } from './queue-status.js';
+import { pendingQueueStatuses, queueStreamId } from './queue-status.js';
 
 const MAX_PENDING = 5;
 
@@ -57,9 +57,16 @@ export type QueueCountsSource = Pick<
  * Счётчики очереди сессии: обычная очередь + очередь вмешательств.
  *
  * `items` — элементы очереди с состоянием: обрабатываемое сообщение —
- * `starting` (его id совпадает с `currentStream.streamId`), остальные —
- * `queued`. Идентификатор элемента — id потока сообщения (`metadata.stream_id`):
- * по нему клиент связывает элемент очереди с живым ходом.
+ * `starting` (его `streamId` совпадает с `currentStream.streamId`), остальные —
+ * `queued`.
+ *
+ * Идентификаторов у элемента **два** (`QueueItemState`): `id` — идентификатор
+ * элемента очереди (`Message.id`, тот же, что в `pending_messages[].id` и
+ * `queuereturned.ids`), по нему клиент находит строку панели; `streamId` —
+ * идентификатор потока (`metadata.stream_id`), по нему элемент связывается с
+ * живым ходом. Раньше `id` был `stream_id`, и у служебных сообщений (отчёт
+ * фонового саб-агента: `id` свой, `stream_id` из `generateStreamId()`) статус
+ * не находил строку панели — сообщение висело «В очереди» весь ход.
  *
  * Состояния считает общий хелпер `pendingQueueStatuses` (тот же, что отдаёт
  * `pending_messages[].queue_status` в DTO сессии) — правило одно на сервер и
@@ -69,14 +76,15 @@ export function queueCounts(session: QueueCountsSource | null | undefined): Queu
   const pending = session?.pendingMessages ?? [];
   const statuses = pendingQueueStatuses(session);
   const items: QueueItemState[] = pending.map((m) => {
-    const id = queueItemId(m);
-    return { id, status: statuses.get(id) ?? 'queued' };
+    const streamId = queueStreamId(m);
+    return { id: m.id, streamId, status: statuses.get(streamId) ?? 'queued' };
   });
   // Живой стрим без сообщения в очереди (например, после перезагрузки) —
-  // элемент всё равно в очереди, но уже «в работе».
+  // элемент всё равно в очереди, но уже «в работе». Id сообщения здесь
+  // неизвестен: отдаём stream_id в обоих полях — клиент увидит `starting`.
   const startingId = session?.currentStream?.streamId;
-  if (startingId && !items.some((item) => item.id === startingId)) {
-    items.unshift({ id: startingId, status: 'starting' });
+  if (startingId && !items.some((item) => item.streamId === startingId)) {
+    items.unshift({ id: startingId, streamId: startingId, status: 'starting' });
   }
   return {
     pendingCount: pending.length,

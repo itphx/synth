@@ -121,9 +121,15 @@ describe('POST /api/v2/queue/:sessionId/reorder', () => {
 
     const state = events.filter((e) => e.type === 'queue.state').at(-1);
     expect(state).toBeTruthy();
-    const payload = state!.data as { pendingCount: number; items: Array<{ id: string }> };
+    const payload = state!.data as {
+      pendingCount: number;
+      items: Array<{ id: string; streamId?: string }>;
+    };
     expect(payload.pendingCount).toBe(3);
-    expect(payload.items.map((item) => item.id)).toEqual([
+    // `id` элемента очереди — `Message.id` (по нему UI находит строку панели),
+    // идентификатор потока — отдельным полем `streamId` (ADR-118 §4).
+    expect(payload.items.map((item) => item.id)).toEqual([third!.id, first!.id, second!.id]);
+    expect(payload.items.map((item) => item.streamId)).toEqual([
       third!.metadata!.stream_id,
       first!.metadata!.stream_id,
       second!.metadata!.stream_id,
