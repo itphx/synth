@@ -47,6 +47,10 @@ import type {
 } from '../../../execution/ports/index.js';
 import { LLM_MAX_ATTEMPTS, LLM_RETRY_DELAYS_MS, MAX_DOOM_LOOP_COUNT } from '../../llm-error.js';
 import { stubContextFiles } from '../../../test-helpers/storage-stubs.js';
+import type {
+  PendingApprovalRecord,
+  PendingApprovalRepository,
+} from '../../../storage/ports/pending-approval-repository.js';
 import { isServiceUserMessage } from '../../../sessions/user-messages.js';
 import {
   runSubagent,
@@ -1713,6 +1717,68 @@ describe('run-cycle — permission-слой саб-агента (ADR-029)', () =
 
     expect(counters.noop).toBe(1);
     expect(result.content).toContain('done');
+  });
+
+  /**
+   * Миграция 056: durable-запись ask'а саб-агента несёт `callSessionId` — сессию,
+   * **в чьей истории** лежит вызов.
+   *
+   * Ожидание адресовано сессии родителя (`sessionId` — там карточку видит
+   * человек), а `assistant(tool_calls)` пишется в историю ребёнка. Без этого поля
+   * ответ на восстановленное подтверждение искал открытый вызов обходом дерева
+   * сессий. Значение берётся **явно** из `childSessionId` прогона: угадывать его
+   * по дереву нельзя.
+   */
+  it('ask ребёнка: durable-запись ожидания хранит callSessionId = id ребёнка', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const child = await sessionManager.createSession({
+      title: 'C',
+      parentId: parent.id,
+      sessionOrigin: 'subagent',
+    });
+    const bus = new EventBus();
+    bus.subscribe(parent.id, (e) => {
+      if (e.type === 'permission.asked') {
+        bus.publish(parent.id, 'permission.replied', {
+          approval_id: (e.data as Record<string, unknown>).approval_id,
+          action: 'allow',
+          once: true,
+        });
+      }
+    });
+    // Запись перехватывается на входе порта: она снимается ответом (`finish`),
+    // поэтому проверять нужно сам факт сохранения, а не остаток в сторе.
+    const saved: PendingApprovalRecord[] = [];
+    const repository: PendingApprovalRepository = {
+      save: async (record) => { saved.push(record); },
+      delete: async () => {},
+      list: async () => [],
+      clear: async () => 0,
+    };
+    const { provider } = scriptedProvider([
+      [toolCallChunk('noop', {}, 'call_1')],
+      [{ isFinal: true, content: 'done' }],
+    ]);
+    const { registry, counters } = makeRegistry({ noop: () => ({ content: 'ok' }) });
+
+    await runSubagent(makeConfig({
+      extra: makeExtra({
+        provider, eventBus: bus, sessionManager, sessionId: parent.id, toolRegistry: registry,
+        permissionConfig: { rules: { noop: 'ask' }, askTimeoutMs: 1000 },
+        pendingApprovalRepository: repository,
+      }),
+      childSessionId: child.id,
+      parentSessionId: parent.id,
+    }));
+
+    expect(counters.noop).toBe(1);
+    const record = saved.find((item) => item.approvalId === 'approval_call_1');
+    expect(record).toBeDefined();
+    // Область ожидания — родитель (туда уходит `permission.asked`), владелец
+    // истории — ребёнок: именно это различие и делает проверку вызова точечной.
+    expect(record?.sessionId).toBe(parent.id);
+    expect(record?.callId).toBe('call_1');
+    expect(record?.callSessionId).toBe(child.id);
   });
 
   it('ask denied пользователем: тул не исполняется, но цикл продолжается (модель получает tool_result)', async () => {

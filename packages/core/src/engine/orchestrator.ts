@@ -95,6 +95,7 @@ import { PermissionEvaluator, extractPaths, isPlanRestricted, resolveScriptRule,
 import { computeToolAvailability } from './permission/availability.js';
 import {
   PermissionApprovalManager,
+  toRestoredPendingApproval,
   type ApprovalRegistry,
   type ApprovalRequest,
   type ApprovalWaiter,
@@ -153,12 +154,16 @@ import {
 import { repairOpenCallsBeforeTurn, type RepairOpenCallsResult, type RepairToolCall } from './orchestrator/turn-repair-replay.js';
 // ADR-155 (аддендум B1/B2): доменные резолверы открытых вызовов (`question` —
 // durable-запись вопроса, `approval` — durable-ожидание подтверждения). Задача —
-// доиграть по состоянию, а не вписать tombstone в разрыв истории.
-import {
-  createApprovalResolver,
-  createQuestionResolver,
-} from './orchestrator/turn-repair-resolvers.js';
-import type { RepairOpenCallsDeps } from './orchestrator/turn-repair-replay.js';
+// доиграть по состоянию, а не вписать tombstone в разрыв истории. Сборка —
+// **единая фабрика** (`turn-repair-resolvers.ts`): её же использует прогон
+// саб-агента, иначе резолверы ребёнка разошлись бы с родительскими.
+import { createTurnRepairResolvers } from './orchestrator/turn-repair-resolvers.js';
+// ADR-155 (аддендум B2): единый исполнитель восстановленного вызова
+// (гейт прав → исполнение → фильтр контента) — общий у родителя и ребёнка.
+import { createTurnRepairToolRunner } from './tools/repair-tool-runner.js';
+// ADR-155 (аддендум B2) × ADR-029: тип входа шва «Разрешить в сессии» для
+// восстановленного ожидания — его получает прогон саб-агента через `extra`.
+import type { GrantRestoredSessionAllowInput } from './tools/task/types.js';
 import { buildDenyResult, executeToolDef } from './tools/tool-execution.js';
 // PROP-127 (этап T2): параллельное исполнение батча вызовов инструментов.
 import { runToolBatch, type ToolBatchOutcome } from './tools/tool-batch.js';
@@ -315,17 +320,6 @@ const CONTEXT_LIMIT_WARNING_PERCENT = 90;
  * вызов как команду, а не как текст.
  */
 const SCRIPT_COMMAND_PREFIX = '!';
-
-/**
- * ADR-155 (аддендум B1): предел выборки вопросов сессии при поиске записи по
- * `toolCallId`.
- *
- * Порт `QuestionRepository` не умеет выборку по `toolCallId`, поэтому резолвер
- * `question` берёт список сессии и ищет в нём. Потолок — максимум порта (1000);
- * вопросы терминальны и вычищаются retention-очисткой, поэтому реальное число
- * записей на сессию на порядки меньше.
- */
-const QUESTION_LOOKUP_LIMIT = 1000;
 
 /**
  * ADR-126 §5: ключи локального ответа по `!`-скрипту.
@@ -752,6 +746,19 @@ export type { MemoryContextEntry } from './orchestrator/phases/process-setup.js'
  * trigger (решение permission-слоя); восстановленная после рестарта — снимок
  * trigger'а из хранилища ожиданий, а у старых записей его нет → гранта нет.
  */
+/**
+ * Предел обхода дерева сессий при поиске открытого вызова под восстановленное
+ * ожидание подтверждения (ADR-155, аддендум B2).
+ *
+ * **Только legacy-путь** (записи ожиданий без `callSessionId`, опубликованные до
+ * миграции 056): у новых записей владелец истории известен, и обход не нужен.
+ *
+ * Глубина вложенности саб-агентов ограничена отдельно (`agents.subagentDepth`),
+ * здесь — предохранитель от зацикливания на повреждённых данных (`parentId` на
+ * себя); реальные деревья на порядки мельче.
+ */
+const MAX_SESSION_TREE_WALK_DEPTH = 8;
+
 export type PermissionGrantTrigger = {
   /** Параметры подстановки виновника (`{ path }`/`{ code }`/`{ command }`). */
   params?: Record<string, string>;
@@ -1754,6 +1761,16 @@ export class ChatOrchestrator {
   private readonly _commandPolicy: CommandPolicyProvider | null;
   private readonly _approvalManager: PermissionApprovalManager;
   /**
+   * ADR-029/ADR-155 (аддендум B2): **отдельное хранилище** ожиданий
+   * подтверждения — то же, что получает менеджер ожиданий оркестратора.
+   *
+   * Прокидывается в прогон саб-агента (`ToolContext.extra`): ask'ы ребёнка
+   * публикуются в сессию родителя, и без хранилища их durable-копии не
+   * существовало бы — после рестарта ожидание ребёнка нечем перевзвести, и
+   * открытый вызов закрывался бы tombstone'ом вместо доигрывания.
+   */
+  private readonly _pendingApprovalRepository: PendingApprovalRepository | null;
+  /**
    * Журнал решений по подтверждениям прав (`scope:'permission'`): шов
    * исполнения (`createPermissionAuditSink`). Не задан — журнала нет.
    */
@@ -2534,6 +2551,11 @@ export class ChatOrchestrator {
         ? { onDecision: (event) => options.permissionAudit!.decision(event) }
         : {}),
     });
+    // ADR-155 (аддендум B2): то же хранилище ожиданий уходит в прогон
+    // саб-агента — durable-копия ожидания ребёнка иначе не пишется вовсе
+    // (ask ребёнка публикуется в сессию родителя, а хранилища у его менеджера
+    // не было: после рестарта перевзводить было нечего).
+    this._pendingApprovalRepository = options.pendingApprovalRepository ?? null;
     this._defaultPlanMode = options.defaultPlanMode ?? 'auto';
     // Авто-именование сессии: конфиг секции `session.autoTitle` (дефолты схемы).
     this._autoTitle = options.autoTitle ?? autoTitleConfigSchema.parse({});
@@ -3049,6 +3071,88 @@ export class ChatOrchestrator {
   }
 
   /**
+   * Открыт ли вызов durable-ожидания подтверждения (ADR-155, аддендум B2).
+   *
+   * Источник истины — **запись ожидания**: в ней есть `callId` (какой вызов
+   * ждёт) и `callSessionId` (в чьей истории он записан, миграция 056). Поэтому
+   * проверка точечная: одна сессия — та, что записана в ожидании, — и разбор её
+   * незакрытых вызовов. `getSessionMeta` здесь не годится: открытость вызова
+   * определяется историей, а не метаданными.
+   *
+   * Свою сессию повторно не читаем: вызывающий уже передал её загруженной.
+   *
+   * Legacy-записи (без `callSessionId`, опубликованы до миграции 056) уходят в
+   * прежний путь — обход дерева сессий (см. `isOpenCallInSessionTree`). Это
+   * **явный fallback для старых записей**, а не тихая альтернатива: новые
+   * ожидания всегда пишут владельца истории, и дерево для них не обходится.
+   */
+  private async isOpenCallForApproval(
+    session: Session,
+    record: PendingApprovalRecord,
+  ): Promise<boolean> {
+    // Вызывается только с заданным `callId` (иначе ожидание доигрывать нечем).
+    const callId = record.callId;
+    if (!callId) return false;
+    const callSessionId = record.callSessionId?.trim() ?? '';
+    if (callSessionId === '') {
+      // LEGACY (до миграции 056): владельца истории в записи нет — ищем обходом
+      // дерева. После миграции путь обслуживает только старые записи.
+      return this.isOpenCallInSessionTree(session, callId);
+    }
+    if (callSessionId === session.id) return this.isOpenToolCall(session, callId);
+    let owner: Session | null;
+    try {
+      owner = await this._sessionManager.getSession(callSessionId);
+    } catch {
+      // Недоступная сессия не может «подтвердить» открытость вызова (fail-closed:
+      // запись снимается, история не остаётся с разрывом).
+      return false;
+    }
+    return owner ? this.isOpenToolCall(owner, callId) : false;
+  }
+
+  /**
+   * Открыт ли вызов в сессии **или у её потомков** (ADR-155, аддендум B2 ×
+   * ADR-029).
+   *
+   * **Legacy-путь (до миграции 056):** у записей ожиданий, опубликованных до
+   * появления `callSessionId`, неизвестно, в чьей истории лежит вызов. Тогда его
+   * ищут обходом дерева: ask саб-агента публикуется в сессию **родителя** (туда
+   * же уходит `permission.asked`, и туда человек отвечает), а сам открытый вызов
+   * лежит в истории ребёнка. Новые записи несут `callSessionId` и проверяются
+   * точечно (`isOpenCallForApproval`) — дерево для них не обходится.
+   *
+   * Обход ограничен по глубине и идёт по метаданным (`getChildren` +
+   * `getSession` только для проверяемых детей). Ошибка чтения = «не открыт».
+   */
+  private async isOpenCallInSessionTree(session: Session, callId: string): Promise<boolean> {
+    if (this.isOpenToolCall(session, callId)) return true;
+    let level: string[] = [session.id];
+    for (let depth = 0; depth < MAX_SESSION_TREE_WALK_DEPTH && level.length > 0; depth += 1) {
+      const children: string[] = [];
+      for (const id of level) {
+        try {
+          for (const child of await this._sessionManager.getChildren(id, { light: true })) {
+            children.push(child.id);
+          }
+        } catch {
+          // Недоступный узел дерева — просто не проверяем его ветку.
+        }
+      }
+      for (const id of children) {
+        try {
+          const loaded = await this._sessionManager.getSession(id);
+          if (loaded && this.isOpenToolCall(loaded, callId)) return true;
+        } catch {
+          // Недоступная сессия не может «подтвердить» открытость вызова.
+        }
+      }
+      level = children;
+    }
+    return false;
+  }
+
+  /**
    * ADR-029: снять **восстановленное** ожидание подтверждения.
    *
    * Вызывается HTTP-роутом при ответе на восстановленное ожидание **без**
@@ -3084,12 +3188,24 @@ export class ChatOrchestrator {
    *   прежнее поведение (грант в сессии + снятие) решает вызывающий;
    * - `not_replayable` — связка есть, но вызова в истории уже нет: исполнить
    *   нечего, ответить человеку надо честно.
+   *
+   * `opts.once === false` («Разрешить в сессии») пишется в запись: грант выдаст
+   * резолвер начала хода **после** исполнения — тем же швом, что живой путь
+   * (`grantSessionToolAllow`). Намерение durable, иначе перевзведённое ожидание
+   * исполняло инструмент, но правило не писало, и следующий такой же вызов
+   * спрашивал заново (ADR-155, аддендум B2).
+   *
+   * Решение journal-ится здесь же (`scope:'permission'`, инвариант 34):
+   * восстановленное ожидание не проходит через `finish` живого waiter'а, поэтому
+   * без этой записи ответ человека исчезал бы из журнала решений. Актор —
+   * **запросивший** (`decidedBy`), а не владелец сессии: журнал атрибутирует
+   * действие тому, кто ответил.
    */
   async answerRestoredApproval(
     session: Session,
     approvalId: string,
     decision: 'allow' | 'deny',
-    opts: { decidedBy?: string } = {},
+    opts: { decidedBy?: string; once?: boolean } = {},
   ): Promise<RestoredApprovalOutcome> {
     const record = this._approvalManager.getRestored(approvalId);
     if (!record) return { kind: 'not_replayable' };
@@ -3100,7 +3216,14 @@ export class ChatOrchestrator {
 
     // Вызов уже закрыт (терминальный путь, другой процесс): решение исполнять
     // не на чем — запись снимаем, чтобы карточка и счётчик не висели вечно.
-    if (!this.isOpenToolCall(session, record.callId)) {
+    //
+    // Смотрим не только «свою» сессию: ask саб-агента публикуется в сессию
+    // **родителя** (там его видит человек), значит карточка адресует ответ
+    // родительской сессии, а сам открытый вызов лежит в истории ребёнка
+    // (ADR-155, аддендум B2 × ADR-029). Где именно — сказано в самой записи
+    // (`callSessionId`, миграция 056): проверка точечная, по одной сессии.
+    // Обход дерева остался только legacy-путём для записей без этого поля.
+    if (!(await this.isOpenCallForApproval(session, record))) {
       await this._approvalManager.removeRestored(approvalId);
       return { kind: 'not_replayable' };
     }
@@ -3108,13 +3231,59 @@ export class ChatOrchestrator {
     const result = await this._approvalManager.recordPendingDecision(approvalId, decision, {
       sessionId: session.id,
       ...(opts.decidedBy ? { decidedBy: opts.decidedBy } : {}),
+      ...(opts.once !== undefined ? { once: opts.once } : {}),
     });
     // Сохранить не удалось (хранилище отказало) — отвечать «принято» нельзя:
     // после рестарта решение бы исчезло, а вызов закрылся бы tombstone'ом.
     if (!result) return { kind: 'not_recorded' };
+
+    // Журнал решений: запись делается по **зафиксированному** решению (`result.record`),
+    // поэтому повторный ответ (`already_decided`) её не дублирует.
+    if (result.applied) this._auditRestoredApprovalDecision(result.record);
+
     return result.applied
       ? { kind: 'deferred', record: result.record }
       : { kind: 'already_decided', record: result.record };
+  }
+
+  /**
+   * Записать решение по восстановленному ожиданию в журнал решений
+   * (`scope:'permission'`, инвариант 34).
+   *
+   * Данные записи — из durable-записи ожидания (`PendingApprovalRecord`):
+   * тул, «виновник» (`trigger`), выбранный режим (`once`), замаскированная
+   * команда (`audit-redact.ts` — маскирование внутри снимка). Аргументы вызова
+   * в журнал не попадают.
+   *
+   * Актор — **запросивший** (`decidedBy`): ответ мог дать ADMIN/LEAD или
+   * участник проекта, и журнал должен атрибутировать решение ему, а не
+   * владельцу сессии (дефолт шва).
+   *
+   * Fire-and-forget: ошибка журнала не ломает ответ (как у остальных решений).
+   */
+  private _auditRestoredApprovalDecision(record: PendingApprovalRecord): void {
+    const auditor = this._permissionAudit;
+    if (!auditor) return;
+    try {
+      const pending = toRestoredPendingApproval(record);
+      auditor.decision({
+        sessionId: record.sessionId,
+        request: pending.request,
+        decision: {
+          approved: record.decision === 'allow',
+          ...(record.decision ? { action: record.decision } : {}),
+          ...(record.once !== undefined ? { once: record.once } : {}),
+        },
+        ...(record.decidedBy ? { actor: record.decidedBy } : {}),
+      });
+    } catch (err) {
+      warning(
+        'PERMISSION',
+        `Аудит решения по восстановленному подтверждению ${record.approvalId} не записан: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
   }
 
   /**
@@ -3188,6 +3357,43 @@ export class ChatOrchestrator {
       ...session,
       settings: { ...session.settings, permission: granted },
     });
+  }
+
+  /**
+   * ADR-155 (аддендум B2): «Разрешить в сессии» для **восстановленного**
+   * ожидания — по durable-записи, а не по снимку в памяти.
+   *
+   * Вызывается резолвером начала хода **после** исполнения подтверждённого
+   * вызова (порядок «исполнение → грант → снятие записи»): человек ответил
+   * `once: false`, и его намерение выдать правило доводится до правил сессии тем
+   * же швом, что живой путь (`grantSessionToolAllow`) — иначе перевзведённое
+   * ожидание исполняло инструмент, но правило не писало, и следующий такой же
+   * вызов спрашивал заново.
+   *
+   * `trigger` — структурный «виновник» из снимка ожидания (`record.trigger`):
+   * только `params`/`askKind`, ровно как у legacy-ветки HTTP-ответа. `paths`
+   * (внешние пути проверки) не durable; для `external` шов берёт путь из
+   * `params.path`, поэтому грант остаётся тем же, что показали человеку. Для
+   * `execute_shell` без trigger'а грант **не выдаётся** — fail-closed внутри шва
+   * (паттерн «на всю команду» шире одобренного, ADR-029).
+   */
+  private async _grantRestoredSessionAllow(
+    session: Session,
+    record: PendingApprovalRecord,
+  ): Promise<void> {
+    const trigger: PermissionGrantTrigger | undefined = record.trigger?.askKind
+      || record.trigger?.params
+      ? {
+        ...(record.trigger.params ? { params: record.trigger.params } : {}),
+        ...(record.trigger.askKind ? { askKind: record.trigger.askKind } : {}),
+      }
+      : undefined;
+    await this.grantSessionToolAllow(
+      session,
+      record.toolName,
+      record.arguments ?? {},
+      trigger,
+    );
   }
 
   /**
@@ -5497,6 +5703,23 @@ export class ChatOrchestrator {
         // ожиданий саб-агента (`onDecision`) и его permission-слою
         // (`rule`, режим `all`). Не задан — журнала у ребёнка нет.
         permissionAudit: this._permissionAudit ?? undefined,
+        // ADR-029/ADR-155 (аддендум B2): хранилище ожиданий подтверждения —
+        // менеджер ожиданий саб-агента пишет туда durable-копию ask'а (ask
+        // публикуется в сессию родителя, поэтому и запись живёт в её скоупе).
+        // Без него ожидание ребёнка не переживает рестарт: резолверу начала
+        // хода нечего перевзводить, и открытый вызов закрывался бы tombstone'ом.
+        pendingApprovalRepository: this._pendingApprovalRepository ?? undefined,
+        // ADR-155 (аддендум B2) × ADR-029: «Разрешить в сессии» для
+        // восстановленного ожидания — **тот же** шов, что у основного хода
+        // (`grantSessionToolAllow`: пути, shell-паттерны по `trigger`,
+        // fail-closed для `execute_shell` без виновника). Саб-агент передаёт
+        // сессию ребёнка — правило пишется туда (и наследуется родителем через
+        // `parentId` там же, внутри шва).
+        grantRestoredSessionAllow: async (input: GrantRestoredSessionAllowInput) => {
+          const target = await this._sessionManager.getSession(input.sessionId);
+          if (!target) throw new Error(`Session ${input.sessionId} not found`);
+          await this._grantRestoredSessionAllow(target, input.record);
+        },
         // ADR-070 §2.9.1: доступность внешних программ (git/rg/sh) —
         // в permission-слой саб-агента (enforce `dependency`) и его
         // `[НЕДОСТУПНЫЕ ТУЛЫ]`.
@@ -5613,30 +5836,6 @@ export class ChatOrchestrator {
     const activeMcpSet = new Set(activeMcpServers);
 
     /**
-     * Резолвер `question`: закрывает вызов по durable-записи вопроса
-     * (ADR-155, аддендум B1).
-     *
-     * Запись ищется по `toolCallId` среди вопросов сессии (свежие первыми): порт
-     * не умеет выборку по `toolCallId`, а предел выборки (1000) с запасом
-     * покрывает реальное число вопросов одной сессии (они терминальны и
-     * вычищаются retention-очисткой).
-     *
-     * Остальные имена — `null`: решение за стратегией восстановления тула.
-     */
-    const questionService = this._questionService;
-    const questionResolver = createQuestionResolver({
-      ...(questionService ? { questionService } : {}),
-      findQuestionByCallId: async (sessionId, toolCallId) => {
-        if (!questionService) return null;
-        const records = await questionService.list({
-          sessionId,
-          limit: QUESTION_LOOKUP_LIMIT,
-        });
-        return records.find((record) => record.toolCallId === toolCallId) ?? null;
-      },
-    });
-
-    /**
      * Оценка прав вызова — **тот же вход** проверки, что у вызова шага.
      *
      * Один вход на два потребителя (переисполнение `recovery: 'replay'` и
@@ -5673,64 +5872,22 @@ export class ChatOrchestrator {
     });
 
     /**
-     * Исполнение вызова после решения человека — общий путь и для
-     * `recovery: 'replay'` (`mode: 'replay'`), и для подтверждённого после
-     * рестарта вызова (`mode: 'approved'`, ADR-155 аддендум B2).
+     * Исполнение вызова при восстановлении хода — **тот же шов**, что у
+     * ребёнка (`createTurnRepairToolRunner`, ADR-155 аддендум B2).
      *
-     * Отличие режимов ровно в том, что делать с решением permission-слоя:
-     * переисполнение требует строгого `allow` (`ask` в начале хода подтверждать
-     * некому — `null`, решает стратегия), а подтверждённый вызов исполняется и
-     * при `ask` (решение человека уже есть — повторного вопроса нет). `deny` в
-     * обоих случаях исполнения не даёт: при подтверждении человеческий ответ
-     * пишется в историю как **результат отказа** (инструмент точно не
-     * исполнялся), при переисполнении — `null` (стратегия тула).
+     * Внутри одна цепочка «реестр → MCP-скоуп → переоценка прав → `ToolContext`
+     * хода → исполнение → фильтр контента (ADR-146)». Различия циклов передаются
+     * данными (`getToolDef`/`evaluate`/`buildContext`/`filter`), а не второй
+     * копией правил: копия уже расходилась бы в правах и в IPI-обёртке.
      */
-    const runTool = async (
-      call: RepairToolCall,
-      mode: 'replay' | 'approved',
-    ): Promise<ToolCallResult | null> => {
-      const toolDef = this._toolRegistry?.get(call.name);
-      if (!toolDef) return null;
-      if (
-        toolDef.source === 'mcp'
-        && (toolDef.mcpServer == null || !activeMcpSet.has(toolDef.mcpServer))
-      ) {
-        return null;
-      }
-
-      // ADR-025/ADR-029 (инвариант 5): права перепроверяются **перед**
-      // исполнением. Подтверждение выдавалось при прежнем состоянии правил, а
-      // пока висел ask могли появиться `deny` (правило сессии,
-      // `mcpToolSettings`, `toolsDisabled`), включиться режим `plan` или
-      // пропасть workspace. `allow`/`ask` — исполняем (решение человека уже есть,
-      // повторного вопроса нет), `deny` — **не исполняем** и пишем результат
-      // отказа, а не tombstone: инструмент точно не исполнялся, и это правда.
-      const decision = evaluateCall(call, toolDef);
-      if (decision.action === 'deny') {
-        // Переисполнение — не наше дело: вызов закроет стратегия тула.
-        if (mode === 'replay') return null;
-        const deny = buildDenyResult({
-          reason: decision.reason,
-          matchedRule: decision.matchedRule,
-          messageId: decision.messageId,
-          params: decision.params as Record<string, string> | undefined,
-        });
-        return {
-          content: deny.content,
-          metadata: {
-            ...(deny.metadata ?? {}),
-            is_error: true,
-            // Отказ после ask'а — отдельный маркер: видно, что дело не в
-            // переисполнении и не в потере результата.
-            repair: 'denied_after_ask',
-          },
-        };
-      }
-      // Переисполнение допустимо только при строгом `allow`; подтверждённому
-      // вызову `ask` не мешает — человек уже ответил.
-      if (mode === 'replay' && decision.action !== 'allow') return null;
-
-      const context = this._buildToolContext({
+    const runTool = createTurnRepairToolRunner({
+      getToolDef: (name) => this._toolRegistry?.get(name),
+      // ADR-071 §2.1: MCP-тул вне активного набора сессии недоступен и при
+      // переисполнении — тот же per-session скоуп, что у цикла шага.
+      isAvailable: (toolDef) => toolDef.source !== 'mcp'
+        || (toolDef.mcpServer != null && activeMcpSet.has(toolDef.mcpServer)),
+      evaluate: evaluateCall,
+      buildContext: (call) => this._buildToolContext({
         session,
         message: turn.message,
         streamId: turn.streamId,
@@ -5763,56 +5920,40 @@ export class ChatOrchestrator {
         planMode: turn.planMode,
         planApproved: turn.planApproved,
         toolAbortController,
-      });
-      const result = await executeToolDef(toolDef, call.args, context, call.name);
-
-      // ADR-146: результат инструмента проходит **единый** слой фильтрации
-      // контента — тот же, что у цикла шага. Резолвер подтверждения исполняет
-      // ЛЮБОЙ тул (`execute_shell`, `web_fetch`, MCP), его вывод — недоверенный,
-      // и без обёртки/экранирования маркеров он попадал бы в контекст модели
-      // голым (в отличие от replay, ограниченного read-only тулами).
-      if (!this._securityConfig.promptInjection.enabled) {
-        return { content: result.content, ...(result.metadata ? { metadata: result.metadata } : {}) };
-      }
-      const filtered = applyToolContentFilter({
-        toolName: call.name,
-        toolDef,
-        args: call.args,
-        content: result.content,
-        isError: result.isError === true,
-        metadata: result.metadata,
+      }),
+      filter: {
+        // ADR-146: результат инструмента проходит **единый** слой фильтрации
+        // контента — тот же, что у цикла шага. Резолвер подтверждения исполняет
+        // ЛЮБОЙ тул (`execute_shell`, `web_fetch`, MCP), его вывод — недоверенный.
+        promptInjection: this._securityConfig.promptInjection,
+        ...(this._dictionaryStore ? { dictionaryStore: this._dictionaryStore } : {}),
+        language: session.settings.language || 'ru',
         workingDir: turn.workingDir,
         ...(turn.allowedRoots ? { allowedRoots: turn.allowedRoots } : {}),
-        config: this._securityConfig.promptInjection,
-        dictionaryStore: this._dictionaryStore,
-        language: session.settings.language || 'ru',
-      });
-      return {
-        content: filtered.content,
-        ...(filtered.metadata ? { metadata: filtered.metadata } : {}),
-      };
-    };
+      },
+    });
 
     /**
      * Разрешение вызова доигрыванием (ADR-155, аддендум B2): `question` — запись
      * вопроса, `approval` — ожидание подтверждения (вызов ждёт ответа/исполняется
-     * после `approved`). Порядок важен: `question` гейтится записью вопроса,
-     * `approval` — записью ожидания; они не пересекаются, но оба возвращают
-     * `null` при отсутствии записи — тогда решает стратегия `recovery`.
+     * после `approved`). Сборка — **единая фабрика**: ровно её же использует
+     * прогон саб-агента, поэтому `send_attachment`, порядок «вопрос →
+     * подтверждение» и поиск записи по `tool_call_id` у циклов не расходятся.
      */
-    const approvalResolver = createApprovalResolver({
+    const resolveCall = createTurnRepairResolvers({
+      ...(this._questionService ? { questionService: this._questionService } : {}),
       approvals: {
         listByCallId: (sessionId) => this._approvalManager.listByCallId(sessionId),
         rearmPending: (record, opts) => this._approvalManager.rearmPending(record, opts),
         removePending: (approvalId) => this._approvalManager.removeRestored(approvalId),
       },
       executeApprovedCall: (call) => runTool(call, 'approved'),
+      // ADR-155 (аддендум B2): ответ «Разрешить в сессии» (`once: false`)
+      // доводится до правила в сессии тем же швом, что живой путь. Иначе
+      // перевзведённое ожидание исполняло инструмент, но правило не писало, и
+      // следующий такой же вызов спрашивал заново.
+      grantSessionAllow: (record) => this._grantRestoredSessionAllow(session, record),
     });
-    const resolveCall: RepairOpenCallsDeps['resolve'] = async (call, ctx) => {
-      const byQuestion = await questionResolver(call, ctx);
-      if (byQuestion) return byQuestion;
-      return approvalResolver(call, ctx);
-    };
 
     try {
       return await repairOpenCallsBeforeTurn({
@@ -9128,6 +9269,11 @@ export class ChatOrchestrator {
             approvalRequest = {
               approvalId: `approval_${tcId}`,
               callId: tcId,
+              // Миграция 056: вызов этого запроса лежит в истории хода — в сессии,
+              // которую обрабатывает оркестратор. Значение пишется в запись
+              // ожидания durable, чтобы ответ на восстановленное подтверждение
+              // проверял открытость вызова **точечно**, а не обходом дерева.
+              callSessionId: session.id,
               toolName,
               arguments: toolArgs,
               reason: this._securityMessage(permissionDecision, 'en')
@@ -10715,6 +10861,16 @@ export class ChatOrchestrator {
       eventBus: this._eventBus,
       agentRegistry: this._agentRegistry ?? ({ get: () => undefined } as unknown as AgentRegistry),
       toolRegistry: this._toolRegistry ?? undefined,
+      // ADR-155 (аддендум B1/B2): восстановление открытых вызовов resumed-ребёнка
+      // идёт теми же резолверами — вопрос по durable-записи, подтверждение по
+      // durable-ожиданию (хранилище то же, что у менеджера ожиданий).
+      questionService: this._questionService ?? undefined,
+      pendingApprovalRepository: this._pendingApprovalRepository ?? undefined,
+      grantRestoredSessionAllow: async (input: GrantRestoredSessionAllowInput) => {
+        const target = await this._sessionManager.getSession(input.sessionId);
+        if (!target) throw new Error(`Session ${input.sessionId} not found`);
+        await this._grantRestoredSessionAllow(target, input.record);
+      },
       contextConfig: this._contextConfig ?? undefined,
       contextOptimizer: this._optimizer ?? undefined,
       // ADR-119: авто-компактификация дочерней сессии в resume-прогоне —

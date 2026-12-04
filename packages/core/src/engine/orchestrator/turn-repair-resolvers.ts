@@ -30,8 +30,10 @@
  * разрыв истории не останется, а ход не упадёт).
  *
  * Модуль расширяемый: в B2 сюда добавлен резолвер `approval` (ожидание
- * подтверждения) с той же формой — `create<X>Resolver(deps)` и одна точка
- * подключения в `orchestrator._repairOpenCalls`.
+ * подтверждения) с той же формой — `create<X>Resolver(deps)`. Одна точка
+ * подключения — единая фабрика {@link createTurnRepairResolvers} (ниже): её
+ * зовут **оба** цикла (основной ход и прогон саб-агента), поэтому порядок
+ * «вопрос → подтверждение» и поиск записи по `tool_call_id` не расходятся.
  *
  * ## Почему deny-результат собирает `tools/deny-result.ts`
  *
@@ -42,14 +44,36 @@
  * (своя копия уже привела бы к расхождению текста/метаданных отказа).
  */
 import type { QuestionRecord } from '@itphx/synth-shared';
-import type { ApprovalDecision } from '../permission/approval.js';
+import { warning } from '../../logger.js';
+import { isApprovalForCallSession, type ApprovalDecision } from '../permission/approval.js';
 import type { PendingApprovalRecord } from '../../storage/ports/pending-approval-repository.js';
 import { t as sm, i18n as i18nMeta, type SystemMessageKey } from '../system-messages.js';
-import type { QuestionOutcome } from '../question/types.js';
+import type { QuestionListFilter, QuestionOutcome } from '../question/types.js';
 import { formatAnswers } from '../tools/question.js';
 import { buildDenyResult } from '../tools/deny-result.js';
 import type { ToolCallResult } from './turn-repair.js';
-import type { RepairToolCall } from './turn-repair-replay.js';
+import type { RepairResolveContext, RepairToolCall } from './turn-repair-replay.js';
+
+/**
+ * Предел выборки вопросов при поиске записи по `tool_call_id`.
+ *
+ * Порт не умеет выборку по `toolCallId`, поэтому запись ищется среди свежих
+ * вопросов сессии; предел (1000) с запасом покрывает реальное число вопросов
+ * одной сессии — они терминальны и вычищаются retention-очисткой.
+ */
+export const QUESTION_LOOKUP_LIMIT = 1000;
+
+/**
+ * Срез сервиса вопросов, которым пользуется резолвер (ADR-155, аддендум B1).
+ *
+ * Нужны ровно две вещи: прочитать записи сессии (поиск по `tool_call_id` — порт
+ * такой выборки не умеет) и перевзвести ожидание. Вопросов резолвер не создаёт
+ * и не отвечает за них.
+ */
+export interface QuestionResolverSource {
+  list(filter?: QuestionListFilter): Promise<QuestionRecord[]>;
+  rearmPending(id: string, opts?: { signal?: AbortSignal }): Promise<QuestionOutcome | null>;
+}
 
 /**
  * Зависимости резолвера `question`.
@@ -71,10 +95,7 @@ export interface QuestionResolverDeps {
 }
 
 /** Контекст вызова резолвера: сессия и сигнал отмены хода («Стоп»). */
-export interface ResolverContext {
-  sessionId: string;
-  abortSignal?: AbortSignal;
-}
+export type ResolverContext = RepairResolveContext;
 
 /** Форма резолвера: результат закрывает вызов, `null` — решает стратегия тула. */
 export type ToolCallResolverFn = (
@@ -223,6 +244,17 @@ export interface ApprovalResolverDeps {
    * `null` — исполнить нечем (тула нет в реестре, MCP вне активного набора).
    */
   executeApprovedCall?: (call: RepairToolCall) => Promise<ToolCallResult | null>;
+  /**
+   * «Разрешить в сессии» после восстановления (ADR-155, аддендум B2): выдать
+   * сессионный allow-грант — **тот же шов**, что у живого пути
+   * (`grantSessionToolAllow`), с `trigger` из снимка ожидания.
+   *
+   * Вызывается только когда человек ответил `once: false` (`record.once`) и
+   * вызов исполнен. Для `execute_shell` без `trigger` грант не выдаётся
+   * (fail-closed внутри шва: паттерн «на всю команду» шире одобренного).
+   * Идемпотентен: повторная выдача добавляет те же ключи правил.
+   */
+  grantSessionAllow?: (record: PendingApprovalRecord) => Promise<void>;
 }
 
 /**
@@ -297,7 +329,9 @@ function denyReason(decision: ApprovalDecision): string {
  *    появился `deny`, возвращается результат отказа исполнения **как есть**
  *    (`repair:'denied_after_ask'`, маркер гейта, а не «доиграно»); иначе вызов
  *    закрывается обычным `tool`-результатом с тем же `tool_call_id`
- *    (`metadata.repair: 'resumed'`);
+ *    (`metadata.repair: 'resumed'`). Ответ человека `once: false` («Разрешить в
+ *    сессии») доводится до правила в сессии (`grantSessionAllow`) — тем же швом,
+ *    что живой путь: иначе намерение терялось бы вместе с памятью процесса;
  *  - `denied`/`timeout`/`cancelled` → `tool`-результат-отказ с причиной
  *    (`is_error: true`; маркер `denied` или `approval_expired`), исполнения нет;
  *  - тул не доигрывается после рестарта (`RESUME_UNSUPPORTED_TOOLS`) → честный
@@ -315,12 +349,19 @@ function denyReason(decision: ApprovalDecision): string {
  *    поэтому нужен tombstone-текст стратегии («проверь состояние»), а не
  *    «не исполнено».
  *
- * ## Идемпотентность
+ * ## Идемпотентность и порядок
  *
- * Запись ожидания снимается **до** исполнения (`removePending`): повторный
- * repair (ручное «Продолжить» после сбоя записи) ожидания уже не найдёт и
- * инструмент второй раз не исполнит. Штатный повтор вообще не доходит до
- * резолвера — вызов к тому моменту закрыт в истории (`writeClosePlans`).
+ * Порядок исхода «одобрено»: **исполнение → грант «в сессии» → снятие записи**
+ * (ADR-155, аддендум B2). Запись снимается последней, а не до исполнения:
+ * `once: false` — durable-намерение человека, и снятие вперёд теряло бы его при
+ * сбое записи правила. Цена порядка — узкое окно: сбой процесса между
+ * исполнением и снятием оставит запись с `decision: 'allow'`, и повторный repair
+ * исполнил бы вызов снова. Поэтому все **неуспешные** ветки (отказ, «исполнить
+ * нечем», брошенное исполнение) снимают запись сразу же: доигрывать по ним
+ * нечего, а брошенное исполнение нельзя повторять — состояние побочных эффектов
+ * неизвестно. Штатный повтор вообще не доходит до резолвера — вызов к тому
+ * моменту закрыт в истории (`writeClosePlans`), а грант правила идемпотентен
+ * (те же ключи правил).
  */
 export function createApprovalResolver(deps: ApprovalResolverDeps): ToolCallResolverFn {
   /**
@@ -354,6 +395,14 @@ export function createApprovalResolver(deps: ApprovalResolverDeps): ToolCallReso
     }
     if (!record) return null;
 
+    // `tool_call_id` не глобально уникален в дереве сессий, а карта ожиданий для
+    // ребёнка собирается из **двух** скоупов (`approvalsForChild`: своя сессия +
+    // сессия-публикатор). Без проверки владельца истории чужое ожидание с тем же
+    // id закрыло бы не свой вызов — человек ответил бы на вопрос, которого этот
+    // вызов не задавал. Запись принимается, только если её `callSessionId`
+    // совпадает с восстанавливаемой сессией (или не задан — legacy до миграции 056).
+    if (!isApprovalForCallSession(record, ctx.sessionId)) return null;
+
     // Доигрывать нечем по природе тула: спрашивать подтверждение, которое
     // нельзя исполнить, — обман человека, поэтому запись снимаем и говорим
     // правду («повтори вызов»).
@@ -379,16 +428,19 @@ export function createApprovalResolver(deps: ApprovalResolverDeps): ToolCallReso
     // стратегия тула: доигрывать не по чему, решения в durable-состоянии нет.
     if (!decision) return null;
 
-    // Ожидание решено — durable-запись больше не нужна ни при каком исходе.
-    // До исполнения: сбой на исполнении не должен оставить ожидание, по
-    // которому повторный repair исполнил бы инструмент второй раз.
-    try {
-      await approvals.removePending?.(record.approvalId);
-    } catch {
-      // Идемпотентно: запись уже могла быть снята реестром (`finish`).
-    }
+    // Ожидание решено — durable-запись больше не нужна при любом исходе.
+    // Снимается **в конце** (см. порядок ниже), но исходы без исполнения
+    // (отказ, исполнить нечем) снимают её сразу: доигрывать по ним нечего.
+    const removeRecord = async (): Promise<void> => {
+      try {
+        await approvals.removePending?.(record.approvalId);
+      } catch {
+        // Идемпотентно: запись уже могла быть снята реестром (`finish`).
+      }
+    };
 
     if (!decision.approved) {
+      await removeRecord();
       return approvalDenyResult(
         record,
         denyReason(decision),
@@ -398,17 +450,30 @@ export function createApprovalResolver(deps: ApprovalResolverDeps): ToolCallReso
 
     const executor = deps.executeApprovedCall;
     if (!executor) {
+      await removeRecord();
       return grantedNotExecuted(call, record, 'executor_unavailable');
     }
     let executed: ToolCallResult | null = null;
     try {
       executed = await executor(call);
-    } catch {
+    } catch (err) {
       // Исполнение бросило — неизвестно, успело ли что-то произойти: решение
-      // за стратегией тула (`tombstone` для побочных эффектов).
+      // за стратегией тула (`tombstone` для побочных эффектов). Запись снимаем:
+      // иначе повторный repair исполнил бы инструмент **второй раз** по уже
+      // зафиксированному `decision: 'allow'`.
+      await removeRecord();
+      warning(
+        'TURN_REPAIR',
+        `исполнение подтверждённого вызова ${call.id} (${call.name || 'unknown'}) завершилось ошибкой: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
       return null;
     }
-    if (!executed) return grantedNotExecuted(call, record, 'tool_unavailable');
+    if (!executed) {
+      await removeRecord();
+      return grantedNotExecuted(call, record, 'tool_unavailable');
+    }
 
     // Перепроверка прав перед исполнением отказала (`deny`, появившийся, пока
     // висел ask): гейт инструмент **не исполнил**, и маркер исхода принадлежит
@@ -417,6 +482,32 @@ export function createApprovalResolver(deps: ApprovalResolverDeps): ToolCallReso
     // исполнено» вместо «правила изменились, не исполнялось».
     const refusedByPermission =
       (executed.metadata?.permission as { action?: string } | undefined)?.action === 'deny';
+
+    // «Разрешить в сессии» (ADR-155, аддендум B2): человек ответил `once: false`
+    // — правило инструмента пишется в сессию, чтобы следующий такой же вызов не
+    // спрашивал заново. Шов тот же, что у живого пути (`grantSessionToolAllow`),
+    // trigger — из снимка ожидания (для `execute_shell` без него грант не
+    // выдаётся: fail-closed). Отказ перепроверки прав грант не порождает:
+    // правила изменились в другую сторону, и писать `allow` поверх `deny` нельзя.
+    if (record.once === false && !refusedByPermission) {
+      try {
+        await deps.grantSessionAllow?.(record);
+      } catch (err) {
+        // Грант — следствие исполнения, а не его условие: сбой записи правила
+        // не отменяет уже выполненный вызов (вопрос зададут в следующий раз).
+        warning(
+          'TURN_REPAIR',
+          `сессионный грант по подтверждению ${record.approvalId} не записан: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
+
+    // Снятие записи — **последним** (порядок «исполнение → грант → снятие»):
+    // пока запись жива, намерение человека (`once: false`) и связка с вызовом
+    // durable. Снятие до гранта теряло бы намерение при сбое записи правила.
+    await removeRecord();
 
     return {
       content: executed.content,
@@ -456,5 +547,88 @@ function grantedNotExecuted(
       reason,
       i18n: i18nMeta(key, { tool: call.name }),
     },
+  };
+}
+
+// --- Единая сборка резолверов (основной ход и прогон саб-агента) ---
+
+/**
+ * Зависимости единой фабрики резолверов.
+ *
+ * Все поля — **инъекция цикла**, а не второй экземпляр правил: у основной сессии
+ * и у ребёнка свои сервис вопросов, менеджер ожиданий, реестр тулов и грант, но
+ * порядок и правила (`question` → `approval`) одни.
+ */
+export interface TurnRepairResolversDeps {
+  /**
+   * Сервис вопросов сессии. Не задан — резолвер `question` не работает
+   * (открытый вызов закроется по стратегии восстановления тула).
+   */
+  questionService?: QuestionResolverSource;
+  /** Источник durable-ожиданий подтверждения. Не задан — резолвер `approval` молчит. */
+  approvals?: ApprovalResolverSource;
+  /** Исполнение подтверждённого вызова (права перепроверяет исполнитель). */
+  executeApprovedCall?: ApprovalResolverDeps['executeApprovedCall'];
+  /** «Разрешить в сессии» после восстановления (ADR-029, `once:false`). */
+  grantSessionAllow?: ApprovalResolverDeps['grantSessionAllow'];
+}
+
+/**
+ * Создать **единственную** цепочку доменных резолверов открытого вызова:
+ * `question` → `approval`.
+ *
+ * ## Почему фабрика, а не сборка по месту
+ *
+ * Резолверы зовут два цикла — основной ход (`orchestrator._repairOpenCalls`) и
+ * прогон саб-агента (`tools/task/run-cycle.ts`, в том числе ребёнок, поднятый
+ * boot-восстановлением). Сборка по месту уже дала расхождение: у ребёнка
+ * резолверы не подключались вовсе, и подтверждение/вопрос, висевшие в дочерней
+ * сессии, закрывались tombstone'ом вместо доигрывания (класс дефекта, закрытый
+ * для родителя — ADR-155). Гейт «второй сборки нет» —
+ * `engine/orchestrator/turn-repair-resolvers-census.test.ts`.
+ *
+ * ## Порядок и что он значит
+ *
+ *  - `question` гейтится **записью вопроса** по `tool_call_id` (durable), при
+ *    `pending` ожидание перевзводится — ход встаёт и ждёт ответа;
+ *  - `approval` гейтится **записью ожидания подтверждения** по тому же
+ *    `tool_call_id`: `approved` → исполнение ровно один раз, `denied` → отказ.
+ *
+ * Оба возвращают `null`, если записи нет — тогда решает стратегия
+ * восстановления тула (`replay`/`tombstone`); ветки не пересекаются, поэтому
+ * порядок влияет только на «кто первым прочитает свою таблицу».
+ * `RESUME_UNSUPPORTED_TOOLS` (`send_attachment`) действует одинаково в обоих
+ * циклах — он внутри резолвера `approval`.
+ */
+export function createTurnRepairResolvers(
+  deps: TurnRepairResolversDeps,
+): ToolCallResolverFn {
+  // Поиск записи вопроса по `tool_call_id` — один и тот же у обоих циклов
+  // (включая предел выборки): раньше он был в оркестраторе, и у ребёнка
+  // пришлось бы написать его второй раз.
+  const findQuestionByCallId = async (
+    sessionId: string,
+    toolCallId: string,
+  ): Promise<QuestionRecord | null> => {
+    const service = deps.questionService;
+    if (!service) return null;
+    const records = await service.list({ sessionId, limit: QUESTION_LOOKUP_LIMIT });
+    return records.find((record) => record.toolCallId === toolCallId) ?? null;
+  };
+
+  const questionResolver = createQuestionResolver({
+    ...(deps.questionService ? { questionService: deps.questionService } : {}),
+    findQuestionByCallId,
+  });
+  const approvalResolver = createApprovalResolver({
+    ...(deps.approvals ? { approvals: deps.approvals } : {}),
+    ...(deps.executeApprovedCall ? { executeApprovedCall: deps.executeApprovedCall } : {}),
+    ...(deps.grantSessionAllow ? { grantSessionAllow: deps.grantSessionAllow } : {}),
+  });
+
+  return async (call, ctx) => {
+    const byQuestion = await questionResolver(call, ctx);
+    if (byQuestion) return byQuestion;
+    return approvalResolver(call, ctx);
   };
 }

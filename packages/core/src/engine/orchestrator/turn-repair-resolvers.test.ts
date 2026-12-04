@@ -10,7 +10,7 @@
  *
  * ADR-155 (аддендум B2): резолвер `approval` — ниже, в своём describe.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { EventBus } from '../../events/bus.js';
 import { MemoryPendingApprovalRepository } from '../../storage/memory/pending-approvals.js';
 import { MemoryQuestionRepository } from '../../storage/memory/questions.js';
@@ -23,6 +23,8 @@ import type { RepairToolCall } from './turn-repair-replay.js';
 import {
   createApprovalResolver,
   createQuestionResolver,
+  createTurnRepairResolvers,
+  QUESTION_LOOKUP_LIMIT,
   type ApprovalResolverSource,
 } from './turn-repair-resolvers.js';
 
@@ -507,6 +509,47 @@ describe('createApprovalResolver (ADR-155, аддендум B2)', () => {
   });
 
   /**
+   * Миграция 056: `tool_call_id` **не глобально уникален** в дереве сессий.
+   *
+   * Карта ожиданий для ребёнка собирается из двух скоупов
+   * (`approvalsForChild`: своя сессия + сессия-публикатор), а `approval_id`
+   * строится от id вызова — значит один и тот же `call_shell` может встретиться в
+   * двух сессиях. Запись принимается только если её `callSessionId` совпадает с
+   * восстанавливаемой сессией: иначе чужое ожидание закрыло бы не свой вызов, и
+   * человек ответил бы на вопрос, которого этот вызов не задавал.
+   */
+  it('коллизия tool_call_id: чужое ожидание не отдаётся другой сессии', async () => {
+    const { manager, repository, source } = await makeManager({ callSessionId: 'child_a' });
+    const foreign = (await manager.listByCallId('s1')).get('call_shell')!;
+    // Источник как у `approvalsForChild`: карта приходит независимо от того, чью
+    // историю восстанавливаем (объединение скоупов), поэтому коллизия реальна.
+    const merged: ApprovalResolverSource = {
+      listByCallId: async () => new Map([['call_shell', foreign]]),
+      rearmPending: (record, opts) => source.rearmPending(record, opts),
+      removePending: (approvalId) => source.removePending?.(approvalId) ?? Promise.resolve(),
+    };
+    const executed: string[] = [];
+    const executeApprovedCall = async (call: RepairToolCall) => {
+      executed.push(call.id);
+      return { content: 'исполнено' };
+    };
+
+    // Чужая сессия: тот же id вызова, но ожидание принадлежит истории `child_a`.
+    const otherSession = createApprovalResolver({ approvals: merged, executeApprovedCall });
+    expect(await otherSession(shellCall, { sessionId: 'child_b' })).toBeNull();
+    // Решение чужака не зафиксировано и запись не снята: ожидание ждёт своего хода.
+    expect(executed).toEqual([]);
+    expect((await repository.list('s1'))[0]?.decision).toBeUndefined();
+
+    // Своя сессия — резолвер запись видит и доигрывает вызов.
+    const ownSession = createApprovalResolver({ approvals: merged, executeApprovedCall });
+    await manager.recordPendingDecision('approval_call_shell', 'allow', { sessionId: 's1' });
+    const result = await ownSession(shellCall, { sessionId: 'child_a' });
+    expect(executed).toEqual(['call_shell']);
+    expect(result?.metadata?.approval).toBe('granted');
+  });
+
+  /**
    * ADR-155 (аддендум B2): **durable-решение** до начала хода.
    *
    * Главный сценарий аддендума: после рестарта карточка на экране, человек
@@ -559,6 +602,85 @@ describe('createApprovalResolver (ADR-155, аддендум B2)', () => {
     });
     expect(await nextPass(shellCall, { sessionId: 's1' })).toBeNull();
     expect(executions).toBe(1);
+  });
+
+  /**
+   * ADR-155 (аддендум B2): «Разрешить в сессии» (`once: false`) доводится до
+   * правила в сессии **после** исполнения — тем же швом, что живой путь.
+   *
+   * Без этого перевзведённое ожидание исполняло инструмент, но правило не
+   * писалось: следующий такой же вызов спрашивал заново, хотя человек уже
+   * ответил «в сессии».
+   */
+  it('once:false → сессионный грант выдаётся после исполнения (порядок и идемпотентность)', async () => {
+    const { manager, repository } = await makeManager();
+    const source: ApprovalResolverSource = {
+      listByCallId: (sessionId) => manager.listByCallId(sessionId),
+      rearmPending: (record, opts) => manager.rearmPending(record, opts),
+      removePending: (approvalId) => manager.removeRestored(approvalId),
+    };
+    // Ответ человека до старта хода — «Разрешить в сессии».
+    await manager.recordPendingDecision('approval_call_shell', 'allow', {
+      sessionId: 's1',
+      decidedBy: 'user-1',
+      once: false,
+    });
+
+    const order: string[] = [];
+    const granted: string[] = [];
+    let executions = 0;
+    const resolver = createApprovalResolver({
+      approvals: source,
+      executeApprovedCall: async () => {
+        executions += 1;
+        order.push('execute');
+        // К моменту исполнения запись ещё жива — намерение человека durable.
+        expect(await repository.list('s1')).toHaveLength(1);
+        return { content: 'исполнено' };
+      },
+      grantSessionAllow: async (record) => {
+        order.push('grant');
+        granted.push(record.approvalId);
+        // Грант получает именно `once: false` из записи (а не «нет поля»).
+        expect(record.once).toBe(false);
+        expect(record.decision).toBe('allow');
+        expect(record.decidedBy).toBe('user-1');
+      },
+    });
+
+    const result = await resolver(shellCall, { sessionId: 's1' });
+
+    expect(result?.content).toBe('исполнено');
+    expect(executions).toBe(1);
+    expect(granted).toEqual(['approval_call_shell']);
+    // Порядок «исполнение → грант»: правило пишется за исполненное действие.
+    expect(order).toEqual(['execute', 'grant']);
+    // Запись снимается последней — после гранта.
+    expect(await repository.list('s1')).toEqual([]);
+  });
+
+  it('once:true и «нет поля» → сессионный грант не выдаётся (прежнее поведение)', async () => {
+    const { manager } = await makeManager();
+    const source: ApprovalResolverSource = {
+      listByCallId: (sessionId) => manager.listByCallId(sessionId),
+      rearmPending: (record, opts) => manager.rearmPending(record, opts),
+      removePending: (approvalId) => manager.removeRestored(approvalId),
+    };
+    await manager.recordPendingDecision('approval_call_shell', 'allow', {
+      sessionId: 's1',
+      once: true,
+    });
+    const granted: string[] = [];
+    const resolver = createApprovalResolver({
+      approvals: source,
+      executeApprovedCall: async () => ({ content: 'исполнено' }),
+      grantSessionAllow: async (record) => {
+        granted.push(record.approvalId);
+      },
+    });
+
+    expect((await resolver(shellCall, { sessionId: 's1' }))?.content).toBe('исполнено');
+    expect(granted).toEqual([]);
   });
 
   it('решение уже зафиксировано (deny) → отказ с причиной, без исполнения', async () => {
@@ -656,5 +778,148 @@ describe('createApprovalResolver (ADR-155, аддендум B2)', () => {
     expect(result?.metadata?.repair).toBe('not_executed');
     expect(result?.metadata?.reason).toBe('not_resumable');
     expect(await repository.list('s1')).toEqual([]);
+  });
+});
+
+describe('createTurnRepairResolvers — единая фабрика (родитель и ребёнок)', () => {
+  /** Запись вопроса по `tool_call_id` вызова. */
+  async function savePendingQuestion(
+    repository: MemoryQuestionRepository,
+    overrides: Partial<QuestionRecord> = {},
+  ): Promise<void> {
+    await repository.save({
+      id: 'qst_1',
+      sessionId: 's1',
+      toolCallId: 'call_q',
+      questions: QUESTIONS,
+      status: 'pending',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      ...overrides,
+    });
+  }
+
+  it('порядок цепочки: `question` выигрывает у `approval` при совпадении id', async () => {
+    const { repository: questions, service } = createService();
+    await savePendingQuestion(questions, { status: 'answered', answers: [['a']] });
+
+    const bus = new EventBus();
+    const approvals = new MemoryPendingApprovalRepository();
+    const manager = new PermissionApprovalManager(bus, { repository: approvals });
+    await approvals.save({
+      approvalId: 'approval_call_q',
+      sessionId: 's1',
+      callId: 'call_q',
+      toolName: 'question',
+      arguments: {},
+      reason: 'question → ask',
+      askedAt: new Date().toISOString(),
+      timeoutMs: 0,
+      decision: 'allow',
+    });
+
+    let executions = 0;
+    const resolve = createTurnRepairResolvers({
+      questionService: service,
+      approvals: {
+        listByCallId: (sessionId) => manager.listByCallId(sessionId),
+        rearmPending: (record, opts) => manager.rearmPending(record, opts),
+        removePending: (approvalId) => manager.removeRestored(approvalId),
+      },
+      executeApprovedCall: async () => {
+        executions += 1;
+        return { content: 'не должно исполняться' };
+      },
+    });
+
+    const result = await resolve(questionCall('call_q'), { sessionId: 's1' });
+
+    // Ответ из durable-записи вопроса; подтверждение даже не рассматривалось.
+    expect(result?.metadata?.question_id).toBe('qst_1');
+    expect(executions).toBe(0);
+  });
+
+  it('записи вопроса нет → резолвит `approval` (цепочка доходит до второй ступени)', async () => {
+    const { service } = createService();
+    const bus = new EventBus();
+    const approvals = new MemoryPendingApprovalRepository();
+    const manager = new PermissionApprovalManager(bus, { repository: approvals });
+    await approvals.save({
+      approvalId: 'approval_call_x',
+      sessionId: 's1',
+      callId: 'call_x',
+      toolName: 'execute_shell',
+      arguments: { command: 'rm -rf /srv/data' },
+      reason: 'shell.* → ask',
+      askedAt: new Date().toISOString(),
+      timeoutMs: 0,
+      decision: 'allow',
+    });
+
+    const executed: string[] = [];
+    const resolve = createTurnRepairResolvers({
+      questionService: service,
+      approvals: {
+        listByCallId: (sessionId) => manager.listByCallId(sessionId),
+        rearmPending: (record, opts) => manager.rearmPending(record, opts),
+        removePending: (approvalId) => manager.removeRestored(approvalId),
+      },
+      executeApprovedCall: async (call) => {
+        executed.push(call.id);
+        return { content: 'исполнено' };
+      },
+    });
+
+    const result = await resolve(
+      { id: 'call_x', name: 'execute_shell', args: { command: 'rm -rf /srv/data' } },
+      { sessionId: 's1' },
+    );
+
+    expect(executed).toEqual(['call_x']);
+    expect(result?.content).toBe('исполнено');
+    expect(result?.metadata?.repair).toBe('resumed');
+  });
+
+  it('ни вопроса, ни ожидания → null (решает стратегия восстановления тула)', async () => {
+    const { service } = createService();
+    const bus = new EventBus();
+    const manager = new PermissionApprovalManager(bus, {
+      repository: new MemoryPendingApprovalRepository(),
+    });
+    const resolve = createTurnRepairResolvers({
+      questionService: service,
+      approvals: {
+        listByCallId: (sessionId) => manager.listByCallId(sessionId),
+        rearmPending: (record, opts) => manager.rearmPending(record, opts),
+        removePending: (approvalId) => manager.removeRestored(approvalId),
+      },
+      executeApprovedCall: async () => ({ content: 'не должно вызываться' }),
+    });
+
+    expect(await resolve(questionCall('call_none'), { sessionId: 's1' })).toBeNull();
+    expect(await resolve({ id: 'call_none', name: 'read_file', args: {} }, { sessionId: 's1' })).toBeNull();
+  });
+
+  it('поиск записи вопроса — по `tool_call_id` с общим пределом выборки', async () => {
+    const { repository, service } = createService();
+    await savePendingQuestion(repository, {
+      sessionId: 'sess-42',
+      status: 'answered',
+      answers: [['b']],
+    });
+    const list = vi.fn((filter?: { sessionId?: string; limit?: number }) => service.list(filter));
+    const resolve = createTurnRepairResolvers({
+      questionService: {
+        list,
+        rearmPending: (id, opts) => service.rearmPending(id, opts),
+      },
+    });
+
+    const result = await resolve(questionCall('call_q'), { sessionId: 'sess-42' });
+
+    expect(result?.metadata?.question_id).toBe('qst_1');
+    // Предел — из шва (`QUESTION_LOOKUP_LIMIT`), а не «на глаз» у вызывающего:
+    // иначе у ребёнка и родителя он разъехался бы.
+    expect(list).toHaveBeenCalledWith({ sessionId: 'sess-42', limit: QUESTION_LOOKUP_LIMIT });
   });
 });

@@ -32,6 +32,7 @@ import { segmentHasBody, segmentIsVisible, segmentHasStats } from '@/lib/segment
 import { buildUsageSegments } from '@/lib/statsSegments'
 import { isExcludedFromContext } from './messageVisibility'
 import { normalizeStopReason, stopReasonInfo, type StopSeverity } from '@/lib/stopReason'
+import { isSupersededStopRecord } from '@/lib/stopRecord'
 import { moveSessionToBackground } from '@/lib/backgroundDetach'
 import { StatsPopoverButton } from './StatsPopoverButton'
 import { synthApi } from '@/lib/api/synthApi'
@@ -1084,9 +1085,13 @@ function ChatMessageInner({
      * aborted» — два взаимоисключающих утверждения в одной ленте.
      *
      * Метку ставит ядро (`engine/stop-record.ts` →
-     * `markLastStopRecordSuperseded`) в шве авто-возобновления.
+     * `markLastStopRecordSuperseded`) в шве авто-возобновления
+     * (`sessions/restart-resume.ts`), а читается она **только** через
+     * `lib/stopRecord.ts`: то же правило решает, показывать ли плашку
+     * «Продолжить» (`ChatTab.lastSessionError`) — две копии сравнения
+     * расходились бы.
      */
-    const superseded = stopMeta?.superseded_by_resume === true
+    const superseded = isSupersededStopRecord(message)
     const reasonLabel = t(
       stepsLimitNoReport
         ? 'chat.notice.stopReason.stepsLimitNoReport'

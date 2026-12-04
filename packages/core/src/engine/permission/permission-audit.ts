@@ -14,12 +14,19 @@
  * Два входа:
  * - `createPermissionAuditSink(...)` — шов исполнения: его вызывает
  *   `PermissionApprovalManager` (при каждом разрешении ожидания) и циклы, где
- *   решение вычисляется по правилам (оркестратор, цикл саб-агента, пайплайн);
+ *   решение вычисляется по правилам (оркестратор, цикл саб-агента, пайплайн).
+ *   Тот же шов пишет решение по **восстановленному** ожиданию
+ *   (`answerRestoredApproval`): у него нет живого waiter'а, поэтому `finish` —
+ *   а значит и обычная запись — не срабатывает;
  * - `recordPermissionAudit(...)` — общий хелпер прямой записи для мутаций
  *   правил (`revoke` снятого и `allow` выданного сессионного allow-правила
  *   через `PATCH /sessions/:id`, в следующем срезе — `update` правил инстанса).
  *
  * Инварианты:
+ * - актор записи — **запросивший** (инвариант 34): решение по восстановленному
+ *   после рестарта ожиданию приходит из HTTP-ответа, и вызывающий передаёт
+ *   аутентифицированного отвечающего (`PermissionDecisionAuditEvent.actor`);
+ *   без него актор — владелец/принципал сессии (дефолт шва);
  * - запись **не содержит значений, похожих на креды**: только метаданные
  *   решения (тул, правило, вид ask'а, каталоги/паттерны гранта; для
  *   `execute_shell` — команда, но с маскированием: `curl -H "Authorization:
@@ -102,6 +109,17 @@ export interface PermissionDecisionAuditEvent {
    * в запросе подтверждения). Не перекрывают вычисленные.
    */
   extra?: Pick<PermissionDecisionAuditSnapshot, 'askPaths'>;
+  /**
+   * Актор решения — **запросивший**, если он известен вызывающему
+   * (`PendingApprovalRecord.decidedBy`).
+   *
+   * Зачем: у восстановленного после рестарта ожидания живого waiter'а нет, и
+   * решение приходит из HTTP-ответа — вызывающий знает аутентифицированного
+   * отвечающего. Дефолт шва (`actorOf(sessionId)` → владелец сессии) ответил бы
+   * «владелец разрешил» даже когда разрешил ADMIN/LEAD/участник проекта;
+   * инвариант 34 требует атрибуции по **запросившему**.
+   */
+  actor?: string;
 }
 
 /** Событие автоматического решения по правилу (режим `all`). */
@@ -290,11 +308,19 @@ export function createPermissionAuditSink(deps: PermissionAuditDeps): Permission
     }
   };
 
-  const write = (sessionId: string, build: (actor: string) => AuditRecordInput): void => {
+  /**
+   * Запись в журнал: актор — владелец/принципал сессии, а если вызывающий знает
+   * **запросившего** (ответ на восстановленное ожидание) — он и есть актор.
+   */
+  const write = (
+    sessionId: string,
+    build: (actor: string) => AuditRecordInput,
+    requester?: string,
+  ): void => {
     if (!deps.repository) return;
     track(
       (async () => {
-        const actor = await resolveActor(sessionId);
+        const actor = requester ?? (await resolveActor(sessionId));
         await recordPermissionAudit({ repository: deps.repository, warn }, build(actor));
       })(),
     );
@@ -308,7 +334,7 @@ export function createPermissionAuditSink(deps: PermissionAuditDeps): Permission
       // же режим журналирования, что у решений циклов (`all`).
       if (after.outcome === 'rule' && mode() !== 'all') return;
       const action = decisionAction(event.decision);
-      write(after.sessionId, (actor) => ({ action, actor, before: null, after }));
+      write(after.sessionId, (actor) => ({ action, actor, before: null, after }), event.actor);
     },
 
     rule: (event) => {

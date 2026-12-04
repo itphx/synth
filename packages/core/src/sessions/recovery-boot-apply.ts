@@ -5,15 +5,15 @@
  * Почему отдельный модуль: раньше блок применения был скопирован в двух точках
  * сборки, и семантика расходилась (одна точка читала сессию целиком, другая —
  * метаданные). Теперь планировщик (`recovery-boot.ts`) — чистая функция,
- * применение — этот модуль, а boot-контуры передают только колбэки своего
- * окружения (очередь, info-блок, отказ по бюджету). Заодно применение стало
- * покрываемым юнит-тестом без подъёма приложения.
+ * применение — этот модуль, а boot-контуры передают только зависимости своего
+ * окружения (очередь, доигрывание вызовов, отказ по бюджету). Заодно
+ * применение стало покрываемым юнит-тестом без подъёма приложения.
  *
  * Дерево от корня (ADR-155 п. 6):
  *  - `resume-main` — сначала `replayOpenTaskCalls` (дети оживают как завершение
- *    **своих** вызовов у родителя), затем прежний путь продолжения хода;
- *    последняя запись остановки этого хода помечается `superseded_by_resume`
- *    (ход продолжен — это больше не финальная ошибка, ADR-150);
+ *    **своих** вызовов у родителя), затем продолжение хода через общий шов
+ *    авто-возобновления (`restart-resume.ts`: info-блок `restart_resumed`,
+ *    метка `superseded_by_resume` на записи остановки, запуск прогона);
  *  - `replay-by-parent` — ничего не делаем: ребёнка доиграет родитель;
  *  - `repair-only` — закрыть открытые вызовы ребёнка tombstone'ами и записать
  *    остановку (`restart`), прогон **не** запускать;
@@ -26,10 +26,10 @@
  */
 import type { Message, Session } from '@itphx/synth-shared';
 import type { EventBus } from '../events/bus.js';
-import { appendStopRecord, markLastStopRecordSuperseded } from '../engine/stop-record.js';
+import { appendStopRecord } from '../engine/stop-record.js';
 import { closeOpenToolCalls, findOpenToolCalls } from '../engine/orchestrator/turn-repair.js';
 import type { SessionManager } from './manager.js';
-import { recordRecoveryAttempt } from './recovery.js';
+import { resumeInterruptedTurn } from './restart-resume.js';
 import type { BootRecoveryPlan, BootRecoverySession } from './recovery-boot.js';
 
 /**
@@ -52,9 +52,13 @@ export interface BootRecoveryApplyDeps {
   eventBus?: EventBus;
   /** Доигрывание открытых `task`-вызовов — `orchestrator.replayOpenTaskCalls`. */
   replayOpenTaskCalls: (sessionId: string) => Promise<ReplayOpenTaskCallsResult>;
-  /** Info-блок «ход продолжен после рестарта» (роль INFO, в контекст не идёт). */
-  addRestartResumedNotice: (sessionId: string, streamId: string | undefined) => Promise<void>;
-  /** Продолжение основной сессии — процессор очереди с resume-сообщением. */
+  /**
+   * Продолжение основной сессии — процессор очереди с resume-сообщением.
+   *
+   * Info-блок `restart_resumed`, пометка остановки и фиксация попытки бюджета
+   * больше не передаются колбэками: они живут в общем шве
+   * (`sessions/restart-resume.ts`) и одинаковы во всех контурах.
+   */
   resumeMain: (sessionId: string, resumeMessage: Message) => void;
   /** След отказа по бюджету: `orphaned`, дедуп по `dedupeKey` (ADR-150). */
   recordRecoveryDenied: (sessionId: string, reason: string, dedupeKey: string) => Promise<void>;
@@ -205,26 +209,17 @@ export async function applyBootRecoveryPlan(params: BootRecoveryApplyParams): Pr
   // вызовы уже закрыты, история валидна.
   if (!params.resumeMessage) return;
 
-  await recordRecoveryAttempt(deps.sessionManager, sessionId);
-  // Автопродолжение: info-блок в истории (в LLM-контекст не попадает —
-  // роль INFO исключена из промпта) и resume-сообщение процессору.
-  await deps.addRestartResumedNotice(sessionId, params.streamId);
-  // Ход продолжен автоматически — прежняя запись остановки перестаёт быть
-  // финальной ошибкой: в ленте рядом с «Работа восстановлена после рестарта»
-  // висела красная карточка «Остановлено: ошибка провайдера» (сам факт
-  // остановки остаётся durable, ADR-150). Best-effort: пометка не должна
-  // отменять уже принятое решение о продолжении хода.
-  try {
-    await markLastStopRecordSuperseded({
-      sessionManager: deps.sessionManager,
-      ...(deps.eventBus ? { eventBus: deps.eventBus } : {}),
-      sessionId,
-      ...(params.turnId ? { turnId: params.turnId } : {}),
-      ...(params.streamId ? { streamId: params.streamId } : {}),
-      resumedMessageId: params.resumeMessage.id,
-    });
-  } catch (err) {
-    warn(`[sessions] ${sessionId}: пометка продолженной остановки не поставлена: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  deps.resumeMain(sessionId, params.resumeMessage);
+  // Автопродолжение — общий шов (ADR-149 × ADR-150): попытка бюджета,
+  // info-блок `restart_resumed`, метка `superseded_by_resume`, запуск прогона.
+  // Копий этих трёх действий по контурам больше нет (см. `restart-resume.ts`).
+  await resumeInterruptedTurn({
+    sessionManager: deps.sessionManager,
+    ...(deps.eventBus ? { eventBus: deps.eventBus } : {}),
+    sessionId,
+    resumeMessage: params.resumeMessage,
+    ...(params.turnId ? { turnId: params.turnId } : {}),
+    ...(params.streamId ? { streamId: params.streamId } : {}),
+    resumeMain: deps.resumeMain,
+    warn,
+  });
 }

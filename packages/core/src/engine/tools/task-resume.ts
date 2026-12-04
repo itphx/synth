@@ -76,6 +76,22 @@ export interface SubagentResumeDeps {
   eventBus: EventBus;
   agentRegistry: AgentRegistry;
   toolRegistry?: ToolRegistry;
+  /**
+   * ADR-155 (аддендум B1): сервис вопросов — резолвер `question` при
+   * восстановлении открытых вызовов ребёнка. Без него висевший в дочерней
+   * сессии вопрос закрывался бы tombstone'ом.
+   */
+  questionService?: TaskExtra['questionService'];
+  /**
+   * ADR-155 (аддендум B2): хранилище ожиданий подтверждения — durable-копия
+   * ask'а ребёнка переживает рестарт, и резолвер начала хода её находит.
+   */
+  pendingApprovalRepository?: TaskExtra['pendingApprovalRepository'];
+  /**
+   * ADR-155 (аддендум B2) × ADR-029: шов «Разрешить в сессии» для
+   * восстановленного ожидания (правила гранта живут в оркестраторе).
+   */
+  grantRestoredSessionAllow?: TaskExtra['grantRestoredSessionAllow'];
   contextConfig?: ContextFileRepository;
   /**
    * ADR-115: единственный шов доставки медиа перед вызовом провайдера —
@@ -373,6 +389,12 @@ export async function runSubagentResume(
       provider,
       agentRegistry: deps.agentRegistry,
       toolRegistry: deps.toolRegistry,
+      // ADR-155 (аддендум B1/B2): резолверы восстановления хода у resumed-ребёнка
+      // те же, что у обычного прогона — вопрос по durable-записи и подтверждение
+      // по durable-ожиданию (иначе висевший вызов закрылся бы tombstone'ом).
+      questionService: deps.questionService,
+      pendingApprovalRepository: deps.pendingApprovalRepository,
+      grantRestoredSessionAllow: deps.grantRestoredSessionAllow,
       sessionManager: deps.sessionManager,
       eventBus: deps.eventBus,
       contextOptimizer: deps.contextOptimizer,

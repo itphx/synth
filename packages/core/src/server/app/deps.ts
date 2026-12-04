@@ -10,12 +10,12 @@ import type {
   WorkspaceOutsideRootPolicy, WebhooksConfig, SummarizationConfig, Session, Message,
   PluginServerPolicy, BackgroundRunRecord,
 } from '@itphx/synth-shared';
-import { ensureDataDir, mergeModelCompatibility, parsePrincipalId, readTlsRuntimeSettings, resolveStorageRecovery, SYNTH_VERSION, generateId, makeTextPart, nowISO, MessageRole } from '@itphx/synth-shared';
+import { ensureDataDir, mergeModelCompatibility, parsePrincipalId, readTlsRuntimeSettings, resolveStorageRecovery, SYNTH_VERSION } from '@itphx/synth-shared';
 import { DEFAULT_TOOL_OUTPUT_MAX_BYTES, DEFAULT_TOOL_OUTPUT_MAX_LINES } from '@itphx/synth-shared/config';
 // ADR-135: применение runtime-каталога профилей исполнения (runtime > config,
 // env/CLI выше — их разрешает `resolveExecutionConfig`, ADR-023).
 import { applyExecutionRuntimeSettings, resolvePromptInjection } from '@itphx/synth-shared/config';
-import { serializeMessage, setSummaryRecoveryBudget } from '../serialize.js';
+import { setSummaryRecoveryBudget } from '../serialize.js';
 // PROP-141 (Часть D): сервис переноса сессии между проектами (единый шов).
 import { SessionMoveService } from '../../sessions/move-service.js';
 import {
@@ -35,11 +35,6 @@ import { materializeInheritedPolicyForChildren } from '../../sessions/parent-pol
 import type { InstanceRuntimeMeta } from '../../engine/instance/meta.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
 
-/**
- * Fallback-текст info-блока автопродолжения после рестарта: content — en-текст
- * по контракту ADR-041 (LLM-контекст), UI локализует по `metadata.i18n`.
- */
-const RESTART_RESUMED_TEXT = 'The turn was interrupted by an instance restart and continued automatically';
 import {
   SessionManager, EventBus, QueueProcessorManager,
   ContextBuilder, ContextOptimizer, ChatOrchestrator,
@@ -84,8 +79,9 @@ import {
   type BootRecoveryPlan,
   // ADR-150: durable-запись причины остановки хода (след отказа по бюджету).
   appendStopRecord,
-  // ADR-150 × ADR-149: пометка «остановка продолжена автоматически» (рестарт).
-  markLastStopRecordSuperseded,
+  // ADR-149 × ADR-150: единый шов авто-возобновления прерванного хода
+  // (info-блок `restart_resumed` + метка `superseded_by_resume`) — общий с backend.
+  resumeInterruptedTurn,
   // PROP-097 (блок 5b): сервис фоновых шелл-процессов + retention логов.
   ProcessService,
   startProcessLogPruner,
@@ -1028,50 +1024,6 @@ export async function createStandaloneDeps(
       }
     }
   }
-  /**
-   * Info-блок «ход продолжен после рестарта»: пишется в историю (роль INFO — в
-   * LLM-контекст не попадает) и публикуется `message.added`. Дубль для того же
-   * `stream_id` не пишется: recovery и автоскан очередей могут указывать на одно
-   * и то же сообщение.
-   */
-  const addRestartResumedNotice = async (
-    sessionId: string,
-    streamId: string | undefined,
-  ): Promise<void> => {
-    const session = await sessionManager.getSession(sessionId);
-    const alreadyNotified = session?.messages.some(
-      (m) => m.metadata?.type === 'restart_resumed'
-        && (m.metadata?.stream_id as string | undefined) === streamId,
-    );
-    if (alreadyNotified) return;
-    const info: Message = {
-      id: generateId(),
-      role: MessageRole.INFO,
-      seq: 0,
-      origin: 'local',
-      parts: [makeTextPart(RESTART_RESUMED_TEXT)],
-      content: RESTART_RESUMED_TEXT,
-      createdAt: nowISO(),
-      disabled: false,
-      pinned: false,
-      hidden: false,
-      metadata: {
-        type: 'restart_resumed',
-        ...(streamId ? { stream_id: streamId } : {}),
-        i18n: { key: 'chat.notice.restartResumedText' },
-      },
-    };
-    let index = 0;
-    try {
-      const updated = await sessionManager.addMessage(sessionId, info);
-      if (updated) index = Math.max(0, updated.messages.length - 1);
-    } catch (err) {
-      console.warn(
-        `[sessions] info-блок восстановления не записан: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    eventBus.publish(sessionId, 'message.added', serializeMessage(info, index));
-  };
   // Session-маркеры хода/блокировки переживают рестарт: процесс, убитый при
   // rolling update, не успевает снять `currentStream`/`status.blocked`, а
   // процессор очереди такую сессию считает занятой и не стартует — UI вечно
@@ -1212,7 +1164,6 @@ export async function createStandaloneDeps(
               eventBus,
               // ADR-155 п. 4: дерево от корня — дети доигрываются вызовами.
               replayOpenTaskCalls: (sessionId) => orchestrator.replayOpenTaskCalls(sessionId),
-              addRestartResumedNotice,
               resumeMain: (sessionId, resumeMessage) => {
                 queueManager.createProcessor(sessionId, sessionManager, eventBus, processMessage, {
                   resumeMessage,
@@ -1287,32 +1238,21 @@ export async function createStandaloneDeps(
             const resume = await sessionManager.takePendingInFlight(s.id);
             if (resume) {
               inFlightResumed += 1;
-              await recordRecoveryAttempt(sessionManager, s.id);
-              await addRestartResumedNotice(
-                s.id,
-                resume.metadata?.stream_id as string | undefined,
-              );
-              // Ход продолжен автоматически — прежняя запись остановки перестаёт
-              // быть финальной ошибкой (ADR-150 × ADR-149): в ленте рядом с
-              // «Работа восстановлена после рестарта» не должно быть красной
-              // карточки «Остановлено: ошибка провайдера». Best-effort.
-              try {
-                await markLastStopRecordSuperseded({
-                  sessionManager,
-                  eventBus,
-                  sessionId: s.id,
-                  ...(resume.metadata?.stream_id
-                    ? { streamId: resume.metadata.stream_id as string }
-                    : {}),
-                  resumedMessageId: resume.id,
-                });
-              } catch (err) {
-                console.warn(
-                  `[sessions] пометка продолженной остановки не поставлена: ${err instanceof Error ? err.message : String(err)}`,
-                );
-              }
-              queueManager.createProcessor(s.id, sessionManager, eventBus, processMessage, {
+              // Ход продолжается тем же швом, что и boot-план (`resume-main`):
+              // попытка бюджета, info-блок `restart_resumed`, метка
+              // `superseded_by_resume` на прежней остановке, запуск прогона.
+              // Копии этих действий в контуре больше нет (ADR-149 × ADR-150).
+              await resumeInterruptedTurn({
+                sessionManager,
+                eventBus,
+                sessionId: s.id,
                 resumeMessage: resume,
+                resumeMain: (sessionId, resumeMessage) => {
+                  queueManager.createProcessor(sessionId, sessionManager, eventBus, processMessage, {
+                    resumeMessage,
+                  });
+                },
+                warn: (message) => console.warn(message),
               });
               continue;
             }

@@ -3,6 +3,7 @@ import { EventBus } from '../../events/bus.js';
 import {
   PermissionApprovalManager,
   approvalTimeoutRemainingMs,
+  isApprovalForCallSession,
   isApprovalTimedOut,
   toPendingApprovalRecord,
   toRestoredPendingApproval,
@@ -646,8 +647,11 @@ describe('PermissionApprovalManager — хранилище ожиданий', ()
     const pending = manager.listPending('s1');
     expect(pending).toHaveLength(1);
     expect(pending[0]!.restored).toBe(true);
-    // Таймера после рестарта нет — запрос живёт до ответа.
-    expect(pending[0]!.held).toBe(true);
+    // `held` — **из записи** (ADR-155, аддендум B2): паузы не было, значит и
+    // признака паузы нет. Прежняя константа `true` («после рестарта таймера
+    // нет») врала: перевзвод взводил таймер по остатку срока, и UI показывал
+    // остановленный таймер у обычного ожидания.
+    expect(pending[0]!.held).toBe(false);
     expect(pending[0]!.request.toolName).toBe('execute_shell');
 
     // Счётчик DTO учитывает восстановленное ожидание.
@@ -920,7 +924,7 @@ describe('PermissionApprovalManager — durable callId и перевзвод (AD
     expect(await manager.recordPendingDecision('approval_unknown', 'allow')).toBeNull();
   });
 
-  it('holdRestored: пауза записывается durable (timeoutMs → 0)', async () => {
+  it('holdRestored: пауза записывается durable (held + timeoutMs → 0)', async () => {
     const bus = new EventBus();
     const repository = new MemoryPendingApprovalRepository();
     await repository.save(toPendingApprovalRecord({
@@ -934,8 +938,13 @@ describe('PermissionApprovalManager — durable callId и перевзвод (AD
 
     const held = await manager.holdRestored('approval_call_1', { sessionId: 's1' });
     expect(held?.timeoutMs).toBe(0);
+    expect(held?.held).toBe(true);
     await vi.waitFor(async () => {
-      expect((await repository.list('s1'))[0]?.timeoutMs).toBe(0);
+      const [stored] = await repository.list('s1');
+      expect(stored?.timeoutMs).toBe(0);
+      // Флаг — не вывод из «timeout 0»: `askTimeoutMs: 0` даёт тот же timeout,
+      // но паузы не было (ADR-155, аддендум B2).
+      expect(stored?.held).toBe(true);
     }, { timeout: 2000 });
 
     const record = (await manager.listByCallId('s1')).get('call_1')!;
@@ -948,6 +957,122 @@ describe('PermissionApprovalManager — durable callId и перевзвод (AD
       action: 'deny',
     });
     await expect(decision).resolves.toMatchObject({ approved: false, action: 'deny' });
+  });
+
+  /**
+   * ADR-155 (аддендум B2): «Остановить таймер» переживает рестарт инстанса.
+   *
+   * Пауза жила только в памяти процесса: после рестарта перевзвод считал
+   * **остаток** срока от `askedAt` и снимал остановленный человеком вопрос
+   * отказом по таймауту. Теперь пауза — поля записи (`held` + `timeoutMs: 0`),
+   * и `rearmPending` по ней таймер не взводит.
+   */
+  it('held: пауза durable — перевзвод после рестарта не взводит таймер', async () => {
+    const repository = new MemoryPendingApprovalRepository();
+    // Ожидание «до рестарта»: срок вот-вот истечёт (50 мс от 1000 мс назад) —
+    // если бы перевзвод поставил таймер, оно снялось бы мгновенно.
+    await repository.save(toPendingApprovalRecord({
+      ...pending,
+      timeoutMs: 50,
+      askedAt: new Date(Date.now() - 1000).toISOString(),
+    }, 's1'));
+    const before = new PermissionApprovalManager(new EventBus(), { repository });
+    await before.restoreFromRepository();
+    expect((await before.holdRestored('approval_call_1', { sessionId: 's1' }))?.held).toBe(true);
+
+    // «Рестарт»: новый менеджер поверх того же хранилища — пауза на месте.
+    const bus = new EventBus();
+    const after = new PermissionApprovalManager(bus, { repository });
+    expect(await after.restoreFromRepository()).toBe(1);
+    // DTO восстановленного ожидания отдаёт `held` из записи, а не константу.
+    const restored = after.listPending('s1')[0]!;
+    expect(restored.restored).toBe(true);
+    expect(restored.held).toBe(true);
+
+    const decision = after.rearmPending(after.getRestored('approval_call_1')!);
+    // Пауза больше любого остатка: даже спустя «истёкшее» время ожидание живо.
+    await new Promise((r) => setTimeout(r, 120));
+    expect(after.listPending('s1')).toHaveLength(1);
+
+    // Решение принимает человек — и только тогда ожидание закрывается.
+    bus.publish('s1', 'permission.replied', {
+      approval_id: 'approval_call_1',
+      session_id: 's1',
+      action: 'allow',
+    });
+    await expect(decision).resolves.toMatchObject({ approved: true });
+  });
+
+  /**
+   * ADR-155 (аддендум B2): пауза у **legacy**-записи (до появления флага).
+   *
+   * До `held` единственным следом «Остановить таймер» был `timeoutMs: 0` —
+   * поэтому такая запись обязана читаться как пауза, иначе UI показал бы отсчёт
+   * у остановленного вопроса, а `rearmPending` посчитал бы остаток срока.
+   */
+  it('legacy-запись без флага: пауза распознаётся по timeoutMs: 0', async () => {
+    const repository = new MemoryPendingApprovalRepository();
+    await repository.save({
+      approvalId: 'approval_legacy_hold',
+      sessionId: 's1',
+      toolName: 'execute_shell',
+      arguments: { command: 'ls' },
+      reason: '',
+      askedAt: new Date(Date.now() - 60_000).toISOString(),
+      // До флага пауза писалась только так.
+      timeoutMs: 0,
+    });
+    const bus = new EventBus();
+    const manager = new PermissionApprovalManager(bus, { repository });
+    await manager.restoreFromRepository();
+
+    const restored = manager.listPending('s1')[0]!;
+    expect(restored.held).toBe(true);
+    // Таймер не взводится и срок не считается (иначе вопрос снялся бы сразу).
+    const decision = manager.rearmPending(manager.getRestored('approval_legacy_hold')!);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(manager.listPending('s1')).toHaveLength(1);
+    bus.publish('s1', 'permission.replied', {
+      approval_id: 'approval_legacy_hold',
+      session_id: 's1',
+      action: 'allow',
+    });
+    await expect(decision).resolves.toMatchObject({ approved: true });
+  });
+
+  /**
+   * ADR-155 (аддендум B2): «Разрешить в сессии» (`once: false`) — durable.
+   *
+   * Грант правила выдаёт резолвер начала хода уже после исполнения, поэтому
+   * намерение человека обязано переживать рестарт вместе с решением.
+   */
+  it('recordPendingDecision: «Разрешить в сессии» (once:false) фиксируется durable', async () => {
+    const repository = new MemoryPendingApprovalRepository();
+    await repository.save(toPendingApprovalRecord({ ...pending }, 's1'));
+    await repository.save(toPendingApprovalRecord({
+      ...pending,
+      request: { ...pending.request, approvalId: 'approval_call_once', callId: 'call_once' },
+    }, 's1'));
+    const manager = new PermissionApprovalManager(new EventBus(), { repository });
+    await manager.restoreFromRepository();
+
+    const saved = await manager.recordPendingDecision('approval_call_1', 'allow', {
+      sessionId: 's1',
+      decidedBy: 'user-1',
+      once: false,
+    });
+    expect(saved?.record.once).toBe(false);
+    await vi.waitFor(async () => {
+      const records = await repository.list('s1');
+      expect(records.find((r) => r.approvalId === 'approval_call_1')?.once).toBe(false);
+    }, { timeout: 2000 });
+
+    // Ответ без выбора «в сессии» (`once` не задан) поля не пишет — правило не
+    // выдаётся (прежнее поведение «разрешить один раз»).
+    const onceOnly = await manager.recordPendingDecision('approval_call_once', 'allow', {
+      sessionId: 's1',
+    });
+    expect(onceOnly?.record.once).toBeUndefined();
   });
 
   it('rearmPending legacy-записи не закрепляет синтетическую связку и askedAt', async () => {
@@ -985,5 +1110,128 @@ describe('PermissionApprovalManager — durable callId и перевзвод (AD
       action: 'deny',
     });
     await expect(decision).resolves.toMatchObject({ approved: false, action: 'deny' });
+  });
+});
+/**
+ * Миграция 056: `callSessionId` — сессия, **в чьей истории** лежит вызов.
+ *
+ * `callId` говорит, какой вызов ждёт подтверждения, но не где он записан: у
+ * ask'а саб-агента ожидание адресовано сессии родителя (`sessionId`), а
+ * `assistant(tool_calls)` лежит в истории ребёнка. Поле пишется durable, иначе
+ * ответ на восстановленное подтверждение искал бы открытый вызов обходом дерева
+ * сессий (дорого, хрупко, ложно на недоступной ветке).
+ */
+describe('PermissionApprovalManager — callSessionId (миграция 056)', () => {
+  const pending: Parameters<typeof toPendingApprovalRecord>[0] = {
+    sessionId: 'parent',
+    request: {
+      approvalId: 'approval_call_1',
+      callId: 'call_1',
+      callSessionId: 'child',
+      toolName: 'execute_shell',
+      arguments: { command: 'ls -la' },
+      reason: 'shell.* → ask',
+    },
+    timeoutMs: 5000,
+    askedAt: '2026-01-01T00:00:00.000Z',
+    held: false,
+  };
+
+  it('пишется в durable-запись и читается обратно', () => {
+    const record = toPendingApprovalRecord(pending, 'parent');
+    expect(record.callSessionId).toBe('child');
+    // Область ожидания (кому адресован ask) и владелец истории — разные поля.
+    expect(record.sessionId).toBe('parent');
+    expect(toRestoredPendingApproval(record).request.callSessionId).toBe('child');
+  });
+
+  it('legacy-запись без callSessionId читается без поля (прежний путь)', () => {
+    const legacy = toPendingApprovalRecord(pending, 'parent');
+    delete (legacy as { callSessionId?: string }).callSessionId;
+    expect(toRestoredPendingApproval(legacy).request.callSessionId).toBeUndefined();
+  });
+
+  it('публикация ожидания пишет владельца истории, и он переживает «рестарт»', async () => {
+    const bus = new EventBus();
+    const repository = new MemoryPendingApprovalRepository();
+    // Подписчик «UI» — иначе ожидание закрылось бы как `noSubscribers`.
+    bus.subscribe('parent', () => {});
+    const manager = new PermissionApprovalManager(bus, { repository });
+    const waiter = manager.prepareWaiter('parent', pending.request, 0);
+    manager.publishWaiters([waiter]);
+
+    // Durable-копия (отдельный стор): поле в ней, а не только в памяти процесса.
+    const [stored] = await repository.list('parent');
+    expect(stored?.callSessionId).toBe('child');
+
+    // «Рестарт»: новый менеджер поверх того же стора видит того же владельца.
+    const restarted = new PermissionApprovalManager(new EventBus(), { repository });
+    await restarted.restoreFromRepository();
+    expect(restarted.getRestored('approval_call_1')?.callSessionId).toBe('child');
+
+    waiter.resolve({ approved: false, action: 'deny' });
+  });
+
+  it('перевзвод не теряет callSessionId и не выдумывает его legacy-записи', async () => {
+    const bus = new EventBus();
+    const repository = new MemoryPendingApprovalRepository();
+    await repository.save({
+      approvalId: 'approval_call_child',
+      sessionId: 'parent',
+      callId: 'call_child',
+      callSessionId: 'child',
+      toolName: 'execute_shell',
+      arguments: {},
+      reason: '',
+      askedAt: new Date().toISOString(),
+      timeoutMs: 0,
+    });
+    // Legacy: записи до миграции 056 поля не имеют — синтетического значения быть не должно.
+    await repository.save({
+      approvalId: 'approval_call_parent',
+      sessionId: 'parent',
+      callId: 'call_parent',
+      toolName: 'execute_shell',
+      arguments: {},
+      reason: '',
+      askedAt: new Date().toISOString(),
+      timeoutMs: 0,
+    });
+    const manager = new PermissionApprovalManager(bus, { repository });
+    await manager.restoreFromRepository();
+
+    const byCall = await manager.listByCallId('parent');
+    // Перевзвод — тот же шов, что у восстановления: запись переписывается, но
+    // владелец истории остаётся прежним (его знает только durable-запись).
+    const childWaiter = manager.rearmPending(byCall.get('call_child')!);
+    const legacyWaiter = manager.rearmPending(byCall.get('call_parent')!);
+
+    const records = await repository.list('parent');
+    expect(records.find((r) => r.approvalId === 'approval_call_child')?.callSessionId)
+      .toBe('child');
+    expect(records.find((r) => r.approvalId === 'approval_call_parent')?.callSessionId)
+      .toBeUndefined();
+
+    // Отвечаем «allow»: отказ по одному ожиданию гасит каскадом соседнее
+    // (PROP-127), а здесь важно, что перевзведённые ожидания живы и разрешаются.
+    bus.publish('parent', 'permission.replied', {
+      approval_id: 'approval_call_child',
+      session_id: 'parent',
+      action: 'allow',
+    });
+    bus.publish('parent', 'permission.replied', {
+      approval_id: 'approval_call_parent',
+      session_id: 'parent',
+      action: 'allow',
+    });
+    await Promise.all([childWaiter, legacyWaiter]);
+  });
+
+  it('isApprovalForCallSession: своя сессия — да, чужая — нет, legacy — да', () => {
+    expect(isApprovalForCallSession({ callSessionId: 'child' }, 'child')).toBe(true);
+    expect(isApprovalForCallSession({ callSessionId: 'child' }, 'other')).toBe(false);
+    // Legacy (поля нет) — принимаем: иначе записи до миграции перестали бы доигрываться.
+    expect(isApprovalForCallSession({}, 'other')).toBe(true);
+    expect(isApprovalForCallSession({ callSessionId: '  ' }, 'other')).toBe(true);
   });
 });

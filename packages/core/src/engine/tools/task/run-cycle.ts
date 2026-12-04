@@ -67,6 +67,13 @@ import { hasVisibleStepContent } from '../../orchestrator/persistence.js';
 // tombstone); в boot переисполнение блокировало бы старт инстанса.
 import { repairOpenCallsBeforeTurn, type RepairToolCall } from '../../orchestrator/turn-repair-replay.js';
 import { findOpenToolCallsInHistory } from '../../orchestrator/turn-repair.js';
+// ADR-155 (аддендум B2): доменные резолверы (`question` → `approval`) и
+// исполнитель восстановленного вызова — **те же швы**, что у основного хода
+// (`orchestrator._repairOpenCalls`): иначе подтверждение/вопрос ребёнка после
+// рестарта закрывались бы tombstone'ом (класс дефекта, закрытый для родителя).
+import { createTurnRepairResolvers } from '../../orchestrator/turn-repair-resolvers.js';
+import { createTurnRepairToolRunner } from '../repair-tool-runner.js';
+import type { PendingApprovalRecord } from '../../../storage/ports/pending-approval-repository.js';
 import type { AssistantMessageStatus } from '../../orchestrator/persistence.js';
 import { appendStopRecord } from '../../stop-record.js';
 import type { StopRecordInput } from '../../stop-reason.js';
@@ -682,6 +689,14 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
   // видит пользователь основной сессии, approval_id связывает ответ.
   const childEvaluator = new PermissionEvaluator(derivedPermission);
   const childApprovalManager = new PermissionApprovalManager(extra.eventBus ?? new EventBus(), {
+    // ADR-029/ADR-155 (аддендум B2): durable-копия ожидания ребёнка — в то же
+    // хранилище, что у оркестратора. ask саб-агента публикуется в сессию
+    // **родителя**, поэтому и запись живёт в её скоупе; без хранилища ожидание
+    // не переживало рестарт, и восстановление хода у ребёнка закрывало вызов
+    // tombstone'ом вместо доигрывания.
+    ...(extra.pendingApprovalRepository
+      ? { repository: extra.pendingApprovalRepository }
+      : {}),
     // Журнал решений по подтверждениям (`scope:'permission'`): тот же шов, что
     // у оркестратора, — все исходы ожидания ребёнка (ответ/таймаут/каскад/
     // отмена/переоценка грантом) уезжают в журнал инстанса. Запись идёт в
@@ -775,7 +790,9 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
   // читает историю повторно.
   if (childSessionId && childOpenCallIds.length > 0 && extra.sessionManager && extra.toolRegistry) {
     // Контекст исполнения — тот же, что у вызовов ребёнка (копия `ctx` с сессией
-    // ребёнка и его правилами прав); переисполняются только read-only тулы.
+    // ребёнка и его правилами прав): им же идёт и подтверждённый после рестарта
+    // вызов — для него это **первое** исполнение (пока висел ask, инструмент не
+    // исполнялся), а переисполнение по стратегии ограничено read-only тулами.
     const repairContext: ToolContext = {
       ...ctx,
       sessionId: childSessionId,
@@ -786,47 +803,139 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         executionBrowserProfile: childBrowserProfile,
       },
     };
+    /**
+     * Исполнение вызова при восстановлении — **общий шов** с основным ходом
+     * (`createTurnRepairToolRunner`, ADR-155 аддендум B2).
+     *
+     * Внутри одна цепочка «реестр прогона → MCP-скоуп → переоценка прав →
+     * `ToolContext` → исполнение → фильтр контента (ADR-146)»: ребёнок
+     * получает ту же проверку, что и родитель, а не её пересказ. Отличия —
+     * только данные: реестр тулов ребёнка, его `PermissionEvaluator`
+     * (`derivedPermission`), его контекст вызова и его IPI-конфиг.
+     */
+    const runRepairTool = createTurnRepairToolRunner({
+      getToolDef: (name) => extra.toolRegistry?.get(name),
+      // ADR-071 §2.1: MCP-тул вне активного скоупа родителя недоступен и при
+      // восстановлении — ребёнок наследует MCP-набор родителя (`extra.mcpServers`),
+      // и исполнять то, чего в этом наборе нет, нельзя.
+      isAvailable: (toolDef) => toolDef.source !== 'mcp'
+        || (toolDef.mcpServer != null && (extra.mcpServers ?? []).includes(toolDef.mcpServer)),
+      // Права ребёнка: те же входы проверки, что у обычного вызова в цикле
+      // (ADR-029) — включая ролевые ограничения и режим дочерней сессии.
+      evaluate: (call, toolDef) => childEvaluator.check({
+        toolName: call.name,
+        params: call.args,
+        workingDir: ctx.workingDir,
+        ...(ctx.allowedRoots && ctx.allowedRoots.length > 0
+          ? { allowedRoots: ctx.allowedRoots }
+          : {}),
+        capabilities: toolDef.capabilities,
+        agentCapabilities: subagentDef?.capabilities,
+        sessionMode: childSessionMode,
+        planMode: childPlanMode,
+        planApproved: childPlanApproved,
+        mcpToolSettings: childMcpToolSettings,
+        shellPolicy: extra.shellPolicy,
+        protectedPaths: extra.protectedPaths,
+        protectedPathsEnabled: extra.protectedPathsEnabled,
+        runtimeDeps: extra.runtimeDeps,
+        workspaceReady: extra.workspaceReady,
+      }),
+      buildContext: () => repairContext,
+      filter: {
+        // ADR-146: результат проходит единый слой фильтрации контента — тот же
+        // конфиг, что у цикла шага ребёнка (`filterSubagentToolResult`).
+        ...(extra.securityConfig?.promptInjection
+          ? { promptInjection: extra.securityConfig.promptInjection }
+          : {}),
+        ...(extra.dictionaryStore ? { dictionaryStore: extra.dictionaryStore } : {}),
+        language: extra.language ?? 'ru',
+        workingDir: ctx.workingDir,
+        ...(ctx.allowedRoots && ctx.allowedRoots.length > 0
+          ? { allowedRoots: ctx.allowedRoots }
+          : {}),
+      },
+    });
+
+    /**
+     * Ожидания подтверждений ребёнка для восстановления (ADR-155, аддендум B2).
+     *
+     * ask саб-агента публикуется в сессию **родителя**
+     * (`prepareWaiter(extra.sessionId)`): там его видит человек, там же лежит
+     * durable-запись ожидания. Поэтому карту собираем из двух скоупов — своя
+     * сессия (если ожидание когда-нибудь станет принадлежать ребёнку) и
+     * сессия-публикатор; при совпадении `tool_call_id` приоритет у своей записи.
+     *
+     * Две карты означают и риск коллизии: `approval_id` строится от id вызова, и
+     * один и тот же `tool_call_id` может встретиться в другой сессии. Поэтому
+     * **владение проверяет резолвер** (`createApprovalResolver` →
+     * `isApprovalForCallSession`): запись принимается, только если её
+     * `callSessionId` (миграция 056) совпадает с восстанавливаемой сессией либо не
+     * задан (legacy). Фильтр стоит там, а не здесь, потому что там же известна
+     * сессия, чью историю восстанавливают, — и он один для обоих циклов.
+     */
+    const approvalsForChild = async (
+      sessionId: string,
+    ): Promise<Map<string, PendingApprovalRecord>> => {
+      const own = await childApprovalManager.listByCallId(sessionId);
+      const publisher = extra.sessionId;
+      if (!publisher || publisher === sessionId) return own;
+      const merged = new Map(await childApprovalManager.listByCallId(publisher));
+      for (const [callId, record] of own) merged.set(callId, record);
+      return merged;
+    };
+
+    /**
+     * Доменные резолверы — **единая фабрика** с основным ходом
+     * (`createTurnRepairResolvers`): `question` → `approval`.
+     *
+     * До этого ребёнок передавал только стратегию тула (`replay`/`tombstone`), и
+     * висевшие в дочерней сессии вопрос/подтверждение закрывались tombstone'ом
+     * вместо доигрывания — тот же класс дефекта, что был закрыт для родителя
+     * (ADR-155).
+     */
+    const resolveRepairCall = createTurnRepairResolvers({
+      ...(extra.questionService ? { questionService: extra.questionService } : {}),
+      approvals: {
+        listByCallId: (sessionId) => approvalsForChild(sessionId),
+        rearmPending: (record, opts) => childApprovalManager.rearmPending(record, opts),
+        removePending: (approvalId) => childApprovalManager.removeRestored(approvalId),
+      },
+      executeApprovedCall: (call) => runRepairTool(call, 'approved'),
+      // «Разрешить в сессии» (`once: false`) после рестарта — в сессию
+      // **ребёнка**, швом родителя (`grantSessionToolAllow`: пути тула,
+      // shell-паттерны по `trigger`, fail-closed для `execute_shell` без
+      // виновника). Прогон вне оркестратора (тест/плагин) шва не получает:
+      // правило не пишется, а уже исполненный вызов это не отменяет — как при
+      // сбое записи правила у родителя.
+      grantSessionAllow: async (record) => {
+        const grant = extra.grantRestoredSessionAllow;
+        if (!grant) return;
+        await grant({ sessionId: childSessionId, record });
+      },
+    });
+
     try {
       const repaired = await repairOpenCallsBeforeTurn({
         sessionId: childSessionId,
         sessionManager: extra.sessionManager,
         ...(extra.eventBus ? { eventBus: extra.eventBus } : {}),
-        execute: async (call: RepairToolCall) => {
-          const toolDef = extra.toolRegistry?.get(call.name);
-          if (!toolDef) return null;
-          // Права ребёнка: те же входы проверки, что у обычного вызова в цикле.
-          const decision = childEvaluator.check({
-            toolName: call.name,
-            params: call.args,
-            workingDir: ctx.workingDir,
-            ...(ctx.allowedRoots && ctx.allowedRoots.length > 0
-              ? { allowedRoots: ctx.allowedRoots }
-              : {}),
-            capabilities: toolDef.capabilities,
-            agentCapabilities: subagentDef?.capabilities,
-            sessionMode: childSessionMode,
-            planMode: childPlanMode,
-            planApproved: childPlanApproved,
-            mcpToolSettings: childMcpToolSettings,
-            shellPolicy: extra.shellPolicy,
-            protectedPaths: extra.protectedPaths,
-            protectedPathsEnabled: extra.protectedPathsEnabled,
-            runtimeDeps: extra.runtimeDeps,
-            workspaceReady: extra.workspaceReady,
-          });
-          // `deny`/`ask` — не переисполняем (подтверждение до старта шага
-          // подтверждать некому): вызов закроется tombstone'ом.
-          if (decision.action !== 'allow') return null;
-          const result = await executeToolDef(toolDef, call.args, repairContext, call.name);
-          return { content: result.content, ...(result.metadata ? { metadata: result.metadata } : {}) };
-        },
+        // (1) стратегия восстановления тула (`recovery: 'replay'`) — тот же
+        // исполнитель, что у подтверждённого вызова.
+        execute: (call: RepairToolCall) => runRepairTool(call, 'replay'),
+        // (2) доменные резолверы: `question` (durable-запись, ожидание
+        // перевзводится) и `approval` (решение человека durable → исполнение
+        // ровно один раз). «Стоп» родителя прерывает и ожидание — сигнал хода
+        // передаём резолверам.
+        resolve: resolveRepairCall,
+        ...(ctx.abortSignal ? { abortSignal: ctx.abortSignal } : {}),
       });
       const closed = repaired.resolved + repaired.replayed + repaired.tombstoned + repaired.failed;
       if (closed > 0) {
         // Без содержимого — только счётчики.
         info(
           'SUBAGENT',
-          `закрыто открытых вызовов ребёнка ${childSessionId}: ${closed} (replay ${repaired.replayed}, tombstone ${repaired.tombstoned + repaired.failed})`,
+          `закрыто открытых вызовов ребёнка ${childSessionId}: ${closed} (резолвер ${repaired.resolved}, replay ${repaired.replayed}, tombstone ${repaired.tombstoned + repaired.failed})`,
         );
         // Долг A2 (ADR-155, аддендум B1): `initialMessages` собраны **до** этого
         // шва, а `repairToolPairing` выше уже подставил для открытых вызовов
@@ -3226,6 +3335,14 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           const approval: ApprovalRequest = {
             approvalId: `approval_${tcId}`,
             callId: tcId,
+            // Миграция 056: вызов лежит в истории **ребёнка** (`childSessionId`),
+            // хотя ask публикуется в сессию родителя (см. `prepareWaiter` ниже).
+            // Значение передаётся явно — здесь владелец истории известен; без него
+            // ответ на восстановленное подтверждение искал бы открытый вызов
+            // обходом дерева сессий. Прогон без дочерней сессии (`context_mode:
+            // none`) историю не пишет вовсе — тогда поля нет, и запись остаётся
+            // legacy-формой (доигрывать такой вызов всё равно неоткуда).
+            ...(childSessionId ? { callSessionId: childSessionId } : {}),
             toolName,
             arguments: toolArgs,
             reason: approvalAskReason,

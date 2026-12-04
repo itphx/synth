@@ -3942,6 +3942,22 @@ describe('Session API Routes (permissions, восстановленное ожи
     ]);
   });
 
+  it('once: false из тела доезжает до решения (durable «Разрешить в сессии»)', async () => {
+    // Без проброса `once` намерение «в сессии» терялось: перевзведённое ожидание
+    // исполняло инструмент, но правило не писалось, и следующий вызов спрашивал
+    // заново (ADR-155, аддендум B2).
+    const sessionId = 'session-x';
+    const world = makeApp({ kind: 'deferred', record: restoredRecord(sessionId, { decision: 'allow' }) });
+    await reply(world, { action: 'allow', once: false });
+
+    expect(world.answerRestoredApproval).toHaveBeenCalledWith(
+      expect.objectContaining({ id: expect.any(String) }),
+      'ap-restored',
+      'allow',
+      expect.objectContaining({ once: false }),
+    );
+  });
+
   it('already_decided: первое решение в силе, ответ 200 без флага deferred', async () => {
     // Повторный ответ (двойной клик, два открытых клиента): решение «allow» уже
     // записано, второй ответ «deny» его не переписывает.

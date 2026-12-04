@@ -15,11 +15,17 @@ import type {
  * - «редкая» запись (без необязательных полей) читается без потерь;
  * - `callId` (ADR-155 B2) — durable-связка с tool-вызовом: сохраняется и
  *   необязательна (legacy-записи читаются);
+ * - `callSessionId` (миграция 056) — сессия, в чьей истории лежит вызов:
+ *   сохраняется (иначе ответ на восстановленное подтверждение снова обходил бы
+ *   дерево сессий) и необязательна (legacy-записи читаются);
  * - `action`/`target` (ADR-106 Ф3 × ADR-155 B2) — привязка Authority-слоя
  *   переживает запись/чтение во всех backend'ах (JSON-формат цели одинаков);
  * - `decision`/`decidedAt`/`decidedBy` (ADR-155 B2) — **durable-решение
  *   человека** по восстановленному ожиданию переживает рестарт инстанса
  *   (исполнение/отказ делает резолвер начала хода, а не HTTP-ответ);
+ * - `held`/`once` (ADR-155 B2) — durable-пауза таймера и durable-намерение
+ *   «Разрешить в сессии»: перевзвод после рестарта не взводит снятый таймер и
+ *   выдаёт правило после исполнения;
  * - запись ожидания **не зависит** от документа сессии (отдельный стор).
  */
 export function describePendingApprovalRepository(
@@ -173,6 +179,46 @@ export function describePendingApprovalRepository(
     });
 
     /**
+     * `callSessionId` — **где** лежит вызов этого ожидания (миграция 056).
+     *
+     * `callId` говорит, *какой* вызов ждёт подтверждения, но не говорит, в чьей
+     * истории он записан. У ожидания ребёнка ask публикуется в сессию родителя
+     * (`sessionId`), а сам `assistant(tool_calls)` лежит в истории ребёнка —
+     * поэтому ответ на восстановленное подтверждение без этого поля обходил
+     * дерево сессий. Проверяем оба требования контракта: значение переживает
+     * запись/чтение (durable) и legacy-запись без поля остаётся валидной.
+     */
+    it('callSessionId (сессия истории вызова) сохраняется; legacy-запись без него читается', async () => {
+      const { repo } = await make();
+      await repo.save(record('ap-child-call', {
+        sessionId: 'parent',
+        callId: 'call_1',
+        callSessionId: 'child',
+      }));
+      // Legacy: запись, опубликованная до миграции 056 (поля ещё не было).
+      await repo.save(record('ap-legacy-session', { sessionId: 'parent', callId: 'call_2' }));
+
+      const records = await repo.list('parent');
+      const childCall = records.find((r) => r.approvalId === 'ap-child-call');
+      // Область ожидания (`sessionId`) и владелец истории (`callSessionId`) —
+      // разные вещи: у ожидания ребёнка они различаются.
+      expect(childCall?.sessionId).toBe('parent');
+      expect(childCall?.callSessionId).toBe('child');
+      expect(childCall?.callId).toBe('call_1');
+
+      const legacy = records.find((r) => r.approvalId === 'ap-legacy-session');
+      expect(legacy).toBeDefined();
+      expect(legacy?.callSessionId).toBeUndefined();
+
+      // Перезапись — полная: снятое поле не должно уцелеть (иначе ответ искал бы
+      // вызов в чужой истории по устаревшей связке).
+      await repo.save(record('ap-child-call', { sessionId: 'parent', callId: 'call_1' }));
+      const rewritten = (await repo.list('parent'))
+        .find((r) => r.approvalId === 'ap-child-call');
+      expect(rewritten?.callSessionId).toBeUndefined();
+    });
+
+    /**
      * ADR-106 Ф3 × ADR-155 (аддендум B2): `action`/`target` — привязка
      * «действие × цель» Authority-слоя.
      *
@@ -257,6 +303,53 @@ export function describePendingApprovalRepository(
       const flipped = (await repo.list('s1')).find((r) => r.approvalId === 'ap-decided');
       expect(flipped?.decision).toBe('deny');
       expect(flipped?.decidedBy).toBeUndefined();
+    });
+
+    /**
+     * ADR-155 (аддендум B2): durable-пауза и durable-намерение «в сессии».
+     *
+     * `held` — человек нажал «Остановить таймер»: таймер перевзведённого после
+     * рестарта ожидания не ставится (остаток срока не считается). `once: false` —
+     * «Разрешить в сессии»: грант выдаёт резолвер начала хода после исполнения.
+     * Оба поля живут в записи, а не в памяти процесса — иначе рестарт возвращал
+     * бы снятый таймер и терял бы намерение выдать правило.
+     */
+    it('held/once (durable-пауза и «разрешить в сессии») сохраняются; legacy-запись читается без них', async () => {
+      const { repo } = await make();
+      await repo.save(record('ap-held', { held: true, timeoutMs: 0 }));
+      await repo.save(record('ap-session-grant', {
+        callId: 'call_1',
+        decision: 'allow',
+        decidedAt: '2026-01-01T00:05:00.000Z',
+        decidedBy: 'user-1',
+        once: false,
+      }));
+      // Legacy: запись, опубликованная до появления полей.
+      await repo.save(record('ap-plain'));
+
+      const records = await repo.list('s1');
+      const held = records.find((r) => r.approvalId === 'ap-held');
+      expect(held?.held).toBe(true);
+      expect(held?.timeoutMs).toBe(0);
+      expect(held?.once).toBeUndefined();
+
+      const grant = records.find((r) => r.approvalId === 'ap-session-grant');
+      expect(grant?.decision).toBe('allow');
+      // Именно `false`, а не «нет поля»: по нему резолвер решает выдать грант.
+      expect(grant?.once).toBe(false);
+
+      const plain = records.find((r) => r.approvalId === 'ap-plain');
+      expect(plain).toBeDefined();
+      expect(plain?.held).toBeUndefined();
+      expect(plain?.once).toBeUndefined();
+
+      // Перезапись — полная: снятое намерение не должно уцелеть (иначе грант
+      // выдавался бы по правилу, которое человек больше не подтверждал).
+      await repo.save(record('ap-session-grant'));
+      await repo.save(record('ap-held'));
+      const rewritten = await repo.list('s1');
+      expect(rewritten.find((r) => r.approvalId === 'ap-session-grant')?.once).toBeUndefined();
+      expect(rewritten.find((r) => r.approvalId === 'ap-held')?.held).toBeUndefined();
     });
   });
 }

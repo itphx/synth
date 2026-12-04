@@ -26,6 +26,18 @@ const MAX_PUBLISHED_APPROVAL_IDS = 500;
 export interface ApprovalRequest {
   approvalId: string;
   callId: string;
+  /**
+   * Сессия, **в чьей истории** лежит `callId` этого запроса.
+   *
+   * У запроса основного хода это сессия хода; у ask'а саб-агента — сессия
+   * **ребёнка**, хотя публикуется запрос в сессию родителя (там его видит
+   * человек). Значение передаётся **явно** из места, где владелец истории
+   * известен (`orchestrator` знает сессию хода, `run-cycle` — `childSessionId`),
+   * и пишется durable (миграция 056): иначе ответ на восстановленное
+   * подтверждение искал открытый вызов обходом дерева сессий — дорого, хрупко и
+   * с ложными «вызов не открыт» на недоступной ветке.
+   */
+  callSessionId?: string;
   toolName: string;
   arguments: Record<string, unknown>;
   reason: string;
@@ -170,6 +182,11 @@ export interface PendingApproval {
    * true — пользователь нажал «Остановить таймер» (`permission.hold`):
    * авто-отклонение снято, запрос живёт до ответа. Восстановленная карточка
    * не должна ставить свой таймер.
+   *
+   * Пауза **durable** (ADR-155, аддендум B2): у восстановленного ожидания
+   * значение берётся из записи (`PendingApprovalRecord.held`), а не выводится из
+   * «после рестарта таймера нет» — иначе перевзвод снова взводил бы таймер по
+   * остатку срока, и остановленный человеком вопрос снимался бы отказом.
    */
   held: boolean;
   /**
@@ -265,11 +282,17 @@ export function toPendingApprovalRecord(
     arguments: request.arguments ?? {},
     reason: request.reason ?? '',
     ...(request.callId ? { callId: request.callId } : {}),
+    // Миграция 056: **где** лежит вызов — durable, иначе ответ на восстановленное
+    // ожидание ребёнка обходил бы дерево сессий в поисках открытого `tool_call`.
+    ...(request.callSessionId ? { callSessionId: request.callSessionId } : {}),
     ...(request.trigger ? { trigger: request.trigger } : {}),
     // ADR-106 Ф3: привязка «действие × цель» — без неё перевзведённое ожидание
     // не восстановит привязку, и в enforced-режиме ответ человека получил бы 403.
     ...(request.action !== undefined ? { action: request.action } : {}),
     ...(request.target !== undefined ? { target: request.target } : {}),
+    // ADR-155 (аддендум B2): пауза таймера durable. Пишется только когда она
+    // есть: у обычного ожидания поля нет (запись остаётся совместимой).
+    ...(pending.held ? { held: true } : {}),
     askedAt: pending.askedAt,
     timeoutMs: pending.timeoutMs,
     ...(request.turnId ? { turnId: request.turnId } : {}),
@@ -278,11 +301,31 @@ export function toPendingApprovalRecord(
 }
 
 /**
+ * Признак паузы таймера у **записи** ожидания (ADR-155, аддендум B2).
+ *
+ * Источник истины — durable-поле `held`. У записей, опубликованных до его
+ * появления (legacy), пауза оставила единственный след — `timeoutMs: 0`
+ * (авто-отклонение выключено): до флага это был единственный способ остановить
+ * таймер, поэтому такой записи признак паузы возвращаем — иначе UI снова
+ * показывал бы отсчёт у вопроса, который человек остановил (и `rearmPending`
+ * считал бы остаток срока, которого нет).
+ */
+function heldOf(record: { held?: boolean; timeoutMs?: number }): boolean {
+  return record.held ?? (record.timeoutMs ?? 0) <= 0;
+}
+
+/**
  * Запись хранилища ожиданий → снимок ожидания (`PendingApproval`).
  *
  * Обратное преобразование для **восстановления после рестарта**: живого
- * waiter'а нет, поэтому снимок помечается `restored: true`, а таймер не
- * восстанавливается (`held: true` — запрос живёт до ответа).
+ * waiter'а нет, поэтому снимок помечается `restored: true`.
+ *
+ * `held` берётся **из записи** (ADR-155, аддендум B2): пауза таймера durable, и
+ * карточка в `GET /:id/permissions` показывает ровно то, что записано. Раньше
+ * здесь стояла константа `true` («у восстановленного таймера нет»), из-за чего
+ * UI не отличал снятую человеком паузу от обычного ожидания с остановленным
+ * таймером, а сам признак ничего не гарантировал: `rearmPending` взводил таймер
+ * по остатку срока, потому что паузы в записи не было.
  */
 export function toRestoredPendingApproval(record: PendingApprovalRecord): PendingApproval {
   return {
@@ -294,6 +337,9 @@ export function toRestoredPendingApproval(record: PendingApprovalRecord): Pendin
       // от id вызова, но доиграть по такой подстановке нельзя и не нужно:
       // резолвер ищет именно `callId`).
       callId: record.callId ?? record.approvalId,
+      // Миграция 056: сессия истории вызова переносится в снимок, чтобы перевзвод
+      // (`rearmPending` → `_publishWaiter`) не потерял владельца истории.
+      ...(record.callSessionId ? { callSessionId: record.callSessionId } : {}),
       toolName: record.toolName,
       arguments: record.arguments ?? {},
       reason: record.reason ?? '',
@@ -306,7 +352,7 @@ export function toRestoredPendingApproval(record: PendingApprovalRecord): Pendin
     },
     timeoutMs: record.timeoutMs ?? 0,
     askedAt: record.askedAt,
-    held: true,
+    held: heldOf(record),
     restored: true,
   };
 }
@@ -411,6 +457,28 @@ export function parsePermissionPrincipal(value: unknown): AuthorityPrincipal | u
    * журналируется — решения по запросу не было.
    */
   onDecision?: (event: PermissionDecisionAuditEvent) => void;
+}
+
+/**
+ * Относится ли durable-ожидание к истории указанной сессии (миграция 056).
+ *
+ * Поиск ожидания идёт по `tool_call_id`, а он **не глобально уникален в дереве**:
+ * `approval_id` строится от id вызова (`approval_<callId>`), поэтому две сессии
+ * могут дать один и тот же `callId`. Карта ожиданий для восстановления ребёнка
+ * собирается из двух скоупов (своя сессия + сессия-публикатор, `approvalsForChild`),
+ * так что чужое ожидание с тем же id могло бы закрыть не свой вызов — и человек
+ * ответил бы на вопрос, которого этот вызов не задавал.
+ *
+ * Правило: запись годится, только если `callSessionId` **совпадает** с искомой
+ * сессией; поле не задано — legacy-запись до миграции 056, её принимаем (иначе
+ * подтверждения, опубликованные до миграции, перестали бы доигрываться вовсе).
+ */
+export function isApprovalForCallSession(
+  record: { callSessionId?: string },
+  sessionId: string,
+): boolean {
+  const callSessionId = record.callSessionId?.trim() ?? '';
+  return callSessionId === '' || callSessionId === sessionId;
 }
 
 /**
@@ -746,6 +814,12 @@ export class PermissionApprovalManager {
    * не снимает запись: он пишет `decision`/`decidedAt`/`decidedBy`, а исполнение
    * (или отказ) делает резолвер начала хода — исполнение ровно один раз.
    *
+   * `once: false` («Разрешить в сессии») пишется в запись (`once`): намерение
+   * выдать правило переживает рестарт вместе с решением — грант выдаёт резолвер
+   * **после** исполнения, тем же швом, что живой путь. Без этого поля
+   * перевзведённое ожидание исполняло инструмент, но правило не писало, и
+   * следующий такой же вызов спрашивал заново.
+   *
    * Первое решение в силе: повторный ответ (двойной клик, два открытых клиента)
    * не переписывает уже зафиксированное решение — иначе клиент, опоздавший с
    * ответом «deny», отменил бы уже выполненный/разрешённый вызов.
@@ -756,7 +830,7 @@ export class PermissionApprovalManager {
   async recordPendingDecision(
     approvalId: string,
     decision: 'allow' | 'deny',
-    opts: { sessionId?: string; decidedBy?: string } = {},
+    opts: { sessionId?: string; decidedBy?: string; once?: boolean } = {},
   ): Promise<{ record: PendingApprovalRecord; applied: boolean } | null> {
     const existing = await this._loadRestoredRecord(approvalId, opts.sessionId);
     if (!existing) return null;
@@ -767,6 +841,9 @@ export class PermissionApprovalManager {
       decision,
       decidedAt: new Date().toISOString(),
       ...(opts.decidedBy ? { decidedBy: opts.decidedBy } : {}),
+      // Намерение «в сессии» vs «один раз» пишется как есть (`false` — значимое
+      // значение, «поля нет» — старый клиент без выбора: правило не пишется).
+      ...(opts.once !== undefined ? { once: opts.once } : {}),
     };
     if (!(await this._persistRestoredRecord(updated))) return null;
     return { record: updated, applied: true };
@@ -777,9 +854,15 @@ export class PermissionApprovalManager {
    *
    * У живого ожидания `permission.hold` снимает таймер в памяти. У
    * восстановленного таймера нет — он **вычисляется** при перевзводе из
-   * `askedAt` + `timeoutMs`. Поэтому пауза записывается durable: `timeoutMs: 0`
-   * («без авто-отклонения») — иначе `hold` был бы пустым обещанием: перевзвод на
-   * ближайшем ходе снял бы ожидание отказом по истёкшему сроку.
+   * `askedAt` + `timeoutMs`. Поэтому пауза записывается durable: `held: true` и
+   * `timeoutMs: 0` («без авто-отклонения») — иначе `hold` был бы пустым
+   * обещанием: перевзвод на ближайшем ходе снял бы ожидание отказом по истёкшему
+   * сроку. Флаг `held` — то, что видит UI (`GET /:id/permissions`) и что читает
+   * `rearmPending`, решая не ставить таймер.
+   *
+   * Тот же шов обслуживает **живое** ожидание (у него есть durable-копия, а
+   * таймер живёт в памяти): после рестарта пауза обязана переживать потерю
+   * процесса.
    *
    * `null` — записи нет или пауза не сохранилась.
    */
@@ -789,9 +872,9 @@ export class PermissionApprovalManager {
   ): Promise<PendingApprovalRecord | null> {
     const existing = await this._loadRestoredRecord(approvalId, opts.sessionId);
     if (!existing) return null;
-    // Уже без таймаута — писать нечего (идемпотентно).
-    if ((existing.timeoutMs ?? 0) <= 0) return existing;
-    const updated: PendingApprovalRecord = { ...existing, timeoutMs: 0 };
+    // Уже на паузе — писать нечего (идемпотентно).
+    if (existing.held === true && (existing.timeoutMs ?? 0) <= 0) return existing;
+    const updated: PendingApprovalRecord = { ...existing, held: true, timeoutMs: 0 };
     if (!(await this._persistRestoredRecord(updated))) return null;
     return updated;
   }
@@ -816,6 +899,12 @@ export class PermissionApprovalManager {
    * перевзвод не продлевает подтверждение. Срок истёк пока инстанса лежал —
    * ожидание снимается, решение — отказ по таймауту (как у реестра).
    *
+   * **Пауза `held`** (ADR-155, аддендум B2) — таймер не ставится вовсе и остаток
+   * срока не считается: человек остановил таймер до рестарта, и перевзвод не
+   * должен снимать ожидание отказом по сроку. Пауза durable (`held` + `timeoutMs: 0`),
+   * а не «таймера в памяти нет» — иначе остановленный вопрос умирал бы при
+   * первом же ходе после рестарта.
+   *
    * `signal` — отмена хода («Стоп»): снимает и перевзведённое ожидание, иначе
    * прерывание хода не остановило бы доигрывание.
    *
@@ -836,7 +925,9 @@ export class PermissionApprovalManager {
     if (fresh.decision === 'allow') return { approved: true, action: 'allow' };
     if (fresh.decision === 'deny') return { approved: false, action: 'deny' };
 
-    if (isApprovalTimedOut(fresh)) {
+    // Пауза: таймер не взводим и остаток не считаем — ожидание живёт до ответа.
+    const held = heldOf(fresh);
+    if (!held && isApprovalTimedOut(fresh)) {
       // Срок вышел, пока инстанс был выключен: реестр снял бы такое ожидание
       // отказом по таймауту — повторяем его исход и убираем запись.
       await this.removeRestored(approvalId);
@@ -851,7 +942,7 @@ export class PermissionApprovalManager {
     const waiter = this._createWaiter(
       fresh.sessionId,
       request,
-      approvalTimeoutRemainingMs(fresh),
+      held ? 0 : approvalTimeoutRemainingMs(fresh),
       opts?.signal,
     );
     // Публикация — до возврата решения: ответ мгновенного подписчика не должен
@@ -1079,6 +1170,10 @@ export class PermissionApprovalManager {
           // живёт до ответа (метка `held` уезжает в DTO восстановления).
           const pending = this._pending.get(request.approvalId);
           if (pending) pending.held = true;
+          // Пауза durable (ADR-155, аддендум B2): у ожидания есть копия в
+          // хранилище, и без записи рестарт вернул бы таймер — остановленный
+          // человеком вопрос снимался бы отказом по остатку срока.
+          void this.holdRestored(request.approvalId, { sessionId });
         }
         return;
       }
@@ -1152,7 +1247,9 @@ export class PermissionApprovalManager {
       // Перевзвод не сбрасывает исходный момент публикации: от него считается
       // остаток срока и по нему видна реальная давность вопроса.
       askedAt: restored?.askedAt ?? new Date().toISOString(),
-      held: restored ? (restored.timeoutMs ?? 0) <= 0 : false,
+      // Пауза — из durable-записи (ADR-155, аддендум B2), а не «после рестарта
+      // таймера нет»: карточка в UI показывает ровно то, что произошло.
+      held: restored ? heldOf(restored) : false,
     };
     this._pending.set(request.approvalId, pending);
     this._rememberPublished(request.approvalId);
@@ -1286,6 +1383,11 @@ export class PermissionApprovalManager {
       record.askedAt = restored.askedAt;
       if (restored.callId) record.callId = restored.callId;
       else delete record.callId;
+      // Миграция 056: владелец истории перевзводом не меняется — иначе повторная
+      // публикация после рестарта теряла бы `callSessionId` (legacy-запись не
+      // должна получить синтетическое значение).
+      if (restored.callSessionId) record.callSessionId = restored.callSessionId;
+      else delete record.callSessionId;
     }
     try {
       const result = repository.save(record);

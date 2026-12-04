@@ -34,6 +34,10 @@ import type { ContextBuilder } from './context/builder.js';
 import type { PermissionConfig, ToolDefinition, Message, SessionMode } from '@itphx/synth-shared';
 import { MemoryPendingApprovalRepository } from '../storage/memory/pending-approvals.js';
 import type { PendingApprovalRepository } from '../storage/ports/pending-approval-repository.js';
+import type {
+  PermissionAuditSink,
+  PermissionDecisionAuditEvent,
+} from './permission/permission-audit.js';
 import { generateId, MessageRole, nowISO, makeTextPart, ToolCapability } from '@itphx/synth-shared';
 
 function makeCtxBuilder(): ContextBuilder {
@@ -150,6 +154,8 @@ async function makeHarness(
     sessionMode?: SessionMode;
     /** Секция `security` оркестратора (напр. выключенный content-filter, ADR-146). */
     securityConfig?: OrchestratorOptions['securityConfig'];
+    /** Шов журнала решений (`scope:'permission'`) — проверка атрибуции (инвариант 34). */
+    permissionAudit?: OrchestratorOptions['permissionAudit'];
   } = {},
 ): Promise<Harness> {
   const tmpDir = opts.dataDir ?? (await mkdtemp(join(tmpdir(), 'synth-pending-ask-')));
@@ -172,6 +178,7 @@ async function makeHarness(
     contextConfig: new ContextConfig({ userDataDir: join(tmpdir(), 'context') }),
     pendingApprovalRepository: repository,
     ...(opts.securityConfig ? { securityConfig: opts.securityConfig } : {}),
+    ...(opts.permissionAudit ? { permissionAudit: opts.permissionAudit } : {}),
   });
   // `sessionId` задан — «процесс №2» работает с той же сессией (рестарт
   // инстанса не меняет id сессии).
@@ -260,6 +267,11 @@ describe('ADR-029: ожидание подтверждения живёт в о�
     expect(record!.toolName).toBe('gated');
     expect(record!.askedAt).toBeTruthy();
     expect(record!.timeoutMs).toBe(5000);
+    // Миграция 056: владелец истории вызова пишется durable. У вызова основного
+    // хода это сессия хода — по ней ответ на восстановленное подтверждение
+    // проверит открытость вызова точечно.
+    expect(record!.callId).toBe('call_a');
+    expect(record!.callSessionId).toBe(h.sessionId);
 
     // Ответ — ожидание снимается и из хранилища.
     h.eventBus.publish(h.sessionId, 'permission.replied', {
@@ -381,6 +393,8 @@ describe('ADR-029: восстановленное ожидание после р
     secondRules?: Record<string, string>;
     sessionMode?: 'plan' | 'act';
     securityConfig?: OrchestratorOptions['securityConfig'];
+    /** Шов журнала решений «процесса №2» (атрибуция решения, инвариант 34). */
+    permissionAudit?: OrchestratorOptions['permissionAudit'];
   } = {}): Promise<{
     first: Harness;
     second: Harness;
@@ -424,6 +438,7 @@ describe('ADR-029: восстановленное ожидание после р
         repository,
         ...(opts.sessionMode ? { sessionMode: opts.sessionMode } : {}),
         ...(opts.securityConfig ? { securityConfig: opts.securityConfig } : {}),
+        ...(opts.permissionAudit ? { permissionAudit: opts.permissionAudit } : {}),
       },
     );
     expect(await second.orchestrator.restorePendingApprovals()).toBe(1);
@@ -717,9 +732,121 @@ describe('ADR-029: восстановленное ожидание после р
       second.sessionId,
       'approval_call_a',
     )).toBe(true);
-    expect((await scenario.repository.list(second.sessionId))[0]?.timeoutMs).toBe(0);
+    const [held] = await scenario.repository.list(second.sessionId);
+    expect(held?.timeoutMs).toBe(0);
+    // Флаг паузы — durable: именно по нему `rearmPending` решает не взводить
+    // таймер (одного `timeoutMs: 0` не хватает — он же у «таймаут выключен»).
+    expect(held?.held).toBe(true);
     // Пауза не решение: ответ всё ещё ждётся.
     expect(second.orchestrator.listPendingApprovals(second.sessionId)).toHaveLength(1);
+
+    await scenario.finish();
+  });
+
+  /**
+   * ADR-155 (аддендум B2): «Остановить таймер» **живого** ожидания тоже durable.
+   *
+   * У живого waiter'а таймер снимается в памяти, но копия ожидания лежит в
+   * хранилище — и без записи пауза умирала бы вместе с процессом: после рестарта
+   * перевзвод взводил таймер по остатку срока, и остановленный человеком вопрос
+   * снимался отказом.
+   */
+  it('hold живого ожидания пишется durable (переживает рестарт)', async () => {
+    PendingScriptProvider.script = [
+      { content: 'Шаг 1: вызов с подтверждением', toolCalls: [{ id: 'call_a', name: 'gated' }] },
+      { content: 'Готово' },
+    ];
+    const h = await makeHarness(
+      { rules: { gated: 'ask' }, askTimeoutMs: 5000 } as unknown as PermissionConfig,
+      [gatedTool('gated')],
+    );
+    h.eventBus.subscribe(h.sessionId, () => {});
+
+    const ac = new AbortController();
+    const runPromise = run(h, ac.signal);
+    await vi.waitFor(async () => {
+      expect((await pendingRecords(h)).length).toBe(1);
+    });
+    expect((await h.repository.list(h.sessionId))[0]?.held).toBeUndefined();
+
+    // «Остановить таймер» — тот же кадр, что публикует роут.
+    h.eventBus.publish(h.sessionId, 'permission.hold', {
+      approval_id: 'approval_call_a',
+      session_id: h.sessionId,
+    });
+
+    await vi.waitFor(async () => {
+      const [record] = await h.repository.list(h.sessionId);
+      expect(record?.held).toBe(true);
+      expect(record?.timeoutMs).toBe(0);
+    });
+    // Ожидание живо и ждёт ответа (пауза — не решение).
+    expect(h.orchestrator.listPendingApprovals(h.sessionId)).toHaveLength(1);
+
+    h.eventBus.publish(h.sessionId, 'permission.replied', {
+      approval_id: 'approval_call_a',
+      session_id: h.sessionId,
+      action: 'allow',
+      once: true,
+    });
+    await runPromise;
+
+    await rm(h.tmpDir, { recursive: true, force: true });
+  });
+
+  /**
+   * ADR-155 (аддендум B2) × инвариант 34: ответ «Разрешить в сессии» после
+   * рестарта доводится до **правила в сессии**, а решение попадает в журнал
+   * (`scope:'permission'`) с актором-**запросившим**.
+   *
+   * Раньше перевзведённое ожидание исполняло инструмент, но правило не писало —
+   * следующий такой же вызов спрашивал заново, хотя человек уже ответил «в
+   * сессии». И решения по восстановленному ожиданию в журнале не было вовсе:
+   * у него нет живого waiter'а, а значит и обычной записи `finish`.
+   */
+  it('«Разрешить в сессии» после рестарта: правило записано, журнал с актором-запросившим', async () => {
+    const audited: PermissionDecisionAuditEvent[] = [];
+    const audit: PermissionAuditSink = {
+      decision: (event) => {
+        audited.push(event);
+      },
+      rule: () => {},
+      flush: async () => {},
+    };
+    const scenario = await restartScenario({ permissionAudit: audit });
+    const { second, session, repository } = scenario;
+
+    const outcome = await second.orchestrator.answerRestoredApproval(
+      session!,
+      'approval_call_a',
+      'allow',
+      { decidedBy: 'user-7', once: false },
+    );
+    expect(outcome.kind).toBe('deferred');
+
+    // Намерение «в сессии» durable: правило выдаст резолвер после исполнения.
+    expect((await repository.list(second.sessionId))[0]?.once).toBe(false);
+    // Журнал: актор — запросивший (а не владелец сессии по умолчанию), режим
+    // ответа записан, аргументов вызова в записи нет.
+    expect(audited).toHaveLength(1);
+    expect(audited[0]!.actor).toBe('user-7');
+    expect(audited[0]!.decision.approved).toBe(true);
+    expect(audited[0]!.decision.once).toBe(false);
+    expect(audited[0]!.request.arguments).toEqual({});
+
+    second.eventBus.subscribe(second.sessionId, () => {});
+    await run(second, new AbortController().signal);
+
+    const after = (await second.sessionManager.getSession(second.sessionId))!;
+    // Правило записано после исполнения — правило за исполненное действие.
+    expect(after.settings.permission?.rules?.gated).toBe('allow');
+    const tool = after.messages.find(
+      (m) => m.role === MessageRole.TOOL && m.toolCallId === 'call_a',
+    );
+    expect(tool?.metadata?.approval).toBe('granted');
+    // Запись снята последней — повторный repair правило не дублирует (грант
+    // идемпотентен по ключам правил) и инструмент не исполняет.
+    expect(await repository.list(second.sessionId)).toEqual([]);
 
     await scenario.finish();
   });
@@ -852,6 +979,167 @@ describe('ADR-029: восстановленное ожидание после р
     // Неизвестный id вообще — `undefined`.
     expect(h.orchestrator.resolvePendingApproval(session, 'approval_unknown')).toBeUndefined();
     expect(await pendingRecords(h)).toEqual([]);
+
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  /**
+   * ADR-155 (аддендум B2) × ADR-029: ответ на восстановленное ожидание,
+   * чей вызов остался **у ребёнка**.
+   *
+   * ask саб-агента публикуется в сессию родителя (`prepareWaiter(extra.sessionId)`),
+   * поэтому карточка адресует ответ родительской сессии — а сам открытый
+   * `tool_call` лежит в истории дочерней. Запись ожидания несёт `callSessionId`
+   * (миграция 056), поэтому открытость вызова проверяется **точечно**: одна
+   * сессия из записи, без обхода дерева (раньше это был `getChildren` + `getSession`
+   * по каждому ребёнку — дорого, хрупко и с ложными «не открыт» на недоступной ветке).
+   */
+  it('ответ на восстановленное ожидание ребёнка: вызов ищется точечно по callSessionId', async () => {
+    const repository = new MemoryPendingApprovalRepository();
+    const tmpDir = await mkdtemp(join(tmpdir(), 'synth-pending-child-'));
+    const h = await makeHarness(
+      { rules: { gated: 'ask' }, askTimeoutMs: 0 } as unknown as PermissionConfig,
+      [gatedTool('gated')],
+      { dataDir: tmpDir, repository },
+    );
+    h.eventBus.subscribe(h.sessionId, () => {});
+
+    const child = await h.sessionManager.createSession({
+      title: 'C',
+      parentId: h.sessionId,
+      sessionOrigin: 'subagent',
+    });
+    // Соседняя ветка дерева: её история не содержит вызова — обход дерева читал бы
+    // её впустую (и именно такие чтения проверяем счётчиком ниже).
+    const sibling = await h.sessionManager.createSession({
+      title: 'S',
+      parentId: h.sessionId,
+      sessionOrigin: 'subagent',
+    });
+    // Разрыв от прошлого прогона ребёнка: `assistant(tool_calls)` без результата.
+    await h.sessionManager.addMessage(child.id, {
+      id: generateId(),
+      role: MessageRole.ASSISTANT,
+      seq: 0,
+      origin: 'local',
+      parts: [makeTextPart('готовлю изменение')],
+      content: 'готовлю изменение',
+      toolCalls: [{ id: 'call_child', type: 'function', function: { name: 'gated', arguments: '{}' } }],
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+    });
+    // Durable-ожидание ask'а ребёнка: скоуп — сессия, куда он опубликован,
+    // `callSessionId` — сессия, в чьей истории лежит вызов (миграция 056).
+    await repository.save({
+      approvalId: 'approval_call_child',
+      sessionId: h.sessionId,
+      callId: 'call_child',
+      callSessionId: child.id,
+      toolName: 'gated',
+      arguments: {},
+      reason: 'gated → ask',
+      askedAt: nowISO(),
+      timeoutMs: 0,
+    });
+    expect(await h.orchestrator.restorePendingApprovals()).toBe(1);
+
+    // Счётчики чтений: точечная проверка не имеет права обходить дерево.
+    const getChildren = vi.spyOn(h.sessionManager, 'getChildren');
+    const getSession = vi.spyOn(h.sessionManager, 'getSession');
+
+    const parentSession = (await h.sessionManager.getSession(h.sessionId))!;
+    getSession.mockClear();
+    const outcome = await h.orchestrator.answerRestoredApproval(
+      parentSession,
+      'approval_call_child',
+      'allow',
+      { decidedBy: 'user-1' },
+    );
+
+    // Решение зафиксировано (исполнит ближайший прогон ребёнка), запись жива.
+    expect(outcome.kind).toBe('deferred');
+    const [record] = await repository.list(h.sessionId);
+    expect(record?.decision).toBe('allow');
+    expect(record?.callId).toBe('call_child');
+    expect(record?.callSessionId).toBe(child.id);
+
+    // Обхода дерева нет: список детей не запрашивался вовсе, а история читалась
+    // ровно у сессии из записи (не у соседней ветки и не у родителя).
+    expect(getChildren).not.toHaveBeenCalled();
+    const readIds = getSession.mock.calls.map(([id]) => id);
+    expect(readIds).toEqual([child.id]);
+    expect(readIds).not.toContain(sibling.id);
+
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  /**
+   * LEGACY (до миграции 056): запись ожидания **без** `callSessionId`.
+   *
+   * Владельца истории в записи нет, поэтому остаётся прежний путь — обход дерева
+   * сессий. Это явный fallback для старых записей, а не тихая альтернатива: новые
+   * ожидания всегда пишут `callSessionId` (см. тест выше) и дерево не обходят.
+   */
+  it('legacy-запись без callSessionId: вызов ищется обходом дерева (прежний путь)', async () => {
+    const repository = new MemoryPendingApprovalRepository();
+    const tmpDir = await mkdtemp(join(tmpdir(), 'synth-pending-legacy-tree-'));
+    const h = await makeHarness(
+      { rules: { gated: 'ask' }, askTimeoutMs: 0 } as unknown as PermissionConfig,
+      [gatedTool('gated')],
+      { dataDir: tmpDir, repository },
+    );
+    h.eventBus.subscribe(h.sessionId, () => {});
+
+    const child = await h.sessionManager.createSession({
+      title: 'C',
+      parentId: h.sessionId,
+      sessionOrigin: 'subagent',
+    });
+    await h.sessionManager.addMessage(child.id, {
+      id: generateId(),
+      role: MessageRole.ASSISTANT,
+      seq: 0,
+      origin: 'local',
+      parts: [makeTextPart('готовлю изменение')],
+      content: 'готовлю изменение',
+      toolCalls: [{ id: 'call_legacy', type: 'function', function: { name: 'gated', arguments: '{}' } }],
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+    });
+    // Запись, опубликованная до миграции 056: поля `callSessionId` ещё не было.
+    await repository.save({
+      approvalId: 'approval_call_legacy',
+      sessionId: h.sessionId,
+      callId: 'call_legacy',
+      toolName: 'gated',
+      arguments: {},
+      reason: 'gated → ask',
+      askedAt: nowISO(),
+      timeoutMs: 0,
+    });
+    expect(await h.orchestrator.restorePendingApprovals()).toBe(1);
+
+    const getChildren = vi.spyOn(h.sessionManager, 'getChildren');
+    const parentSession = (await h.sessionManager.getSession(h.sessionId))!;
+    const outcome = await h.orchestrator.answerRestoredApproval(
+      parentSession,
+      'approval_call_legacy',
+      'allow',
+      { decidedBy: 'user-1' },
+    );
+
+    // Fallback действительно сработал: дерево обошли и нашли открытый вызов в
+    // истории ребёнка — ответ зафиксирован, а не объявлен `not_replayable`.
+    expect(outcome.kind).toBe('deferred');
+    expect(getChildren).toHaveBeenCalled();
+    const [record] = await repository.list(h.sessionId);
+    expect(record?.decision).toBe('allow');
+    // Поля по-прежнему нет: синтетического значения legacy-записи не выдумываем.
+    expect(record?.callSessionId).toBeUndefined();
 
     await rm(tmpDir, { recursive: true, force: true });
   });

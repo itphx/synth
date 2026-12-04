@@ -16,7 +16,6 @@ import {
   resolveExecutionConfig,
   readTlsRuntimeSettings,
   SYNTH_VERSION,
-  generateId, makeTextPart, nowISO, MessageRole,
 } from '@itphx/synth-shared';
 // ADR-135: применение runtime-каталога профилей исполнения (runtime > config;
 // env/CLI выше — их разрешает `resolveExecutionConfig`, ADR-023).
@@ -239,7 +238,6 @@ import {
   createInlinePluginLoader,
   createRemotePluginLoader,
   resolvePluginLayout,
-  serializeMessage,
   // ADR-149: бюджет автовосстановления + планировщик boot-восстановления.
   recordRecoveryAttempt,
   planBootRecovery,
@@ -251,8 +249,9 @@ import {
   setSummaryRecoveryBudget,
   // ADR-150: durable-запись причины остановки хода (след отказа по бюджету).
   appendStopRecord,
-  // ADR-150 × ADR-149: пометка «остановка продолжена автоматически» (рестарт).
-  markLastStopRecordSuperseded,
+  // ADR-149 × ADR-150: единый шов авто-возобновления прерванного хода
+  // (info-блок `restart_resumed` + метка `superseded_by_resume`) — общий с core.
+  resumeInterruptedTurn,
   // ADR-153 §6: перенос использованных проектных секретов при смене проекта сессии.
   createSecretTransferService,
   // PROP-154 (Ф1): preflight архивации (сессия/проект) + отключение привязок проекта.
@@ -281,12 +280,6 @@ import type {
 import type { BackendConfig } from '../lib/app-config.js';
 import { EventHub } from '../events/hub.js';
 import { seedDebugTestUsers } from './bootstrap.js';
-
-/**
- * Fallback-текст info-блока автопродолжения после рестарта: content — en-текст
- * по контракту ADR-041 (LLM-контекст), UI локализует по `metadata.i18n`.
- */
-const RESTART_RESUMED_TEXT = 'The turn was interrupted by an instance restart and continued automatically';
 
 /**
  * ADR-096 (W2.4): единая точка сборки слоя хранения backend — `app.ts` строит
@@ -911,50 +904,6 @@ export async function createBackendDeps(
       }
     }
   }
-  /**
-   * Info-блок «ход продолжен после рестарта»: пишется в историю (роль INFO — в
-   * LLM-контекст не попадает) и публикуется `message.added`. Дубль для того же
-   * `stream_id` не пишется: recovery и автоскан очередей могут указывать на одно
-   * и то же сообщение.
-   */
-  const addRestartResumedNotice = async (
-    sessionId: string,
-    streamId: string | undefined,
-  ): Promise<void> => {
-    const session = await sessionManager.getSession(sessionId);
-    const alreadyNotified = session?.messages.some(
-      (m) => m.metadata?.type === 'restart_resumed'
-        && (m.metadata?.stream_id as string | undefined) === streamId,
-    );
-    if (alreadyNotified) return;
-    const info: Message = {
-      id: generateId(),
-      role: MessageRole.INFO,
-      seq: 0,
-      origin: 'local',
-      parts: [makeTextPart(RESTART_RESUMED_TEXT)],
-      content: RESTART_RESUMED_TEXT,
-      createdAt: nowISO(),
-      disabled: false,
-      pinned: false,
-      hidden: false,
-      metadata: {
-        type: 'restart_resumed',
-        ...(streamId ? { stream_id: streamId } : {}),
-        i18n: { key: 'chat.notice.restartResumedText' },
-      },
-    };
-    let index = 0;
-    try {
-      const updated = await sessionManager.addMessage(sessionId, info);
-      if (updated) index = Math.max(0, updated.messages.length - 1);
-    } catch (err) {
-      console.warn(
-        `[sessions] info-блок восстановления не записан: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    eventBus.publish(sessionId, 'message.added', serializeMessage(info, index));
-  };
   // Session-маркеры хода/блокировки переживают рестарт: процесс, убитый при
   // rolling update, не успевает снять `currentStream`/`status.blocked`, а
   // процессор очереди такую сессию считает занятой и не стартует — UI вечно
@@ -1070,7 +1019,6 @@ export async function createBackendDeps(
                   eventBus,
                   // ADR-155 п. 4: дерево от корня — дети доигрываются вызовами.
                   replayOpenTaskCalls: (sessionId) => orchestrator.replayOpenTaskCalls(sessionId),
-                  addRestartResumedNotice,
                   resumeMain: (sessionId, resumeMessage) => {
                     queueManager.createProcessor(sessionId, sessionManager, eventBus, processMessage, {
                       resumeMessage,
@@ -1142,32 +1090,21 @@ export async function createBackendDeps(
                 const resume = await sessionManager.takePendingInFlight(s.id);
                 if (resume) {
                   inFlightResumed += 1;
-                  await recordRecoveryAttempt(sessionManager, s.id);
-                  await addRestartResumedNotice(
-                    s.id,
-                    resume.metadata?.stream_id as string | undefined,
-                  );
-                  // Ход продолжен автоматически — прежняя запись остановки
-                  // перестаёт быть финальной ошибкой (ADR-150 × ADR-149):
-                  // красная карточка рядом с «Работа восстановлена после
-                  // рестарта» противоречила бы сама себе. Best-effort.
-                  try {
-                    await markLastStopRecordSuperseded({
-                      sessionManager,
-                      eventBus,
-                      sessionId: s.id,
-                      ...(resume.metadata?.stream_id
-                        ? { streamId: resume.metadata.stream_id as string }
-                        : {}),
-                      resumedMessageId: resume.id,
-                    });
-                  } catch (err) {
-                    console.warn(
-                      `[sessions] пометка продолженной остановки не поставлена: ${err instanceof Error ? err.message : String(err)}`,
-                    );
-                  }
-                  queueManager.createProcessor(s.id, sessionManager, eventBus, processMessage, {
+                  // Ход продолжается тем же швом, что и boot-план (`resume-main`):
+                  // попытка бюджета, info-блок `restart_resumed`, метка
+                  // `superseded_by_resume` на прежней остановке, запуск прогона
+                  // (единый шов в core, копий в контурах нет).
+                  await resumeInterruptedTurn({
+                    sessionManager,
+                    eventBus,
+                    sessionId: s.id,
                     resumeMessage: resume,
+                    resumeMain: (sessionId, resumeMessage) => {
+                      queueManager.createProcessor(sessionId, sessionManager, eventBus, processMessage, {
+                        resumeMessage,
+                      });
+                    },
+                    warn: (message) => console.warn(message),
                   });
                   continue;
                 }

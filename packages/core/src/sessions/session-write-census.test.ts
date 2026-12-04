@@ -249,10 +249,6 @@ const ALLOWED_ADD_MESSAGE: Readonly<Record<string, string>> = {
     'инъекция вложения тула: нужен индекс `message.added` и `session.updated` с очередью хода',
   'packages/core/src/engine/orchestrator/commands.ts':
     'ответ слэш-команды: поиск индекса user-сообщения по id в полной истории',
-  'packages/core/src/server/app/deps.ts':
-    'info-блок восстановления при boot: индекс записи из длины истории',
-  'packages/backend/src/app/deps.ts':
-    'info-блок восстановления при boot (managed): индекс из длины истории',
 };
 
 /** Правило детекта `addMessage` (вызов метода, а не упоминание). */

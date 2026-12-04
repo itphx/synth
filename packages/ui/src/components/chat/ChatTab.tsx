@@ -36,6 +36,7 @@ import { useUIStore } from '@/stores/useUIStore'
 import { useNotificationStore } from '@/stores/notificationStore'
 import { turnKey } from '@/lib/sessionBadgeState'
 import { normalizeStopReason, stopReasonInfo, type StopReason } from '@/lib/stopReason'
+import { isStopRecord, isSupersededStopRecord } from '@/lib/stopRecord'
 import { toQueuedMessage } from './queueMessages'
 import { splitQueueRows } from '@/lib/queueRows'
 import { restoreAttachmentsFromMessage } from '@/lib/attachments/restore'
@@ -242,14 +243,21 @@ export function ChatTab({ tab }: ChatTabProps) {
    * Два источника:
    *  1. Последнее сообщение — ошибка (`role='error'` / `metadata.error`) —
    *     прежний контракт (ядро писало ошибку сообщением).
-   *  2. Последнее сообщение — durable-запись остановки (ADR-150,
-   *     `metadata.type='execution_stopped'`): причина — в `metadata.reason`,
-   *     тип ошибки провайдера — в `metadata.error_type`.
+   *  2. Последнее сообщение — durable-запись остановки (ADR-150): причина — в
+   *     `metadata.reason`, тип ошибки провайдера — в `metadata.error_type`.
+   *
+   * **Помеченная остановка ошибкой не является** (`isSupersededStopRecord`,
+   * правило — в `lib/stopRecord.ts`): ход продолжен автоматически после
+   * рестарта (ADR-149), кнопки «Продолжить» и плашки нет вовсе — иначе поверх
+   * уже идущего хода висело бы действие, которое сервер отклонил бы `409`.
+   * Проверка нужна именно здесь: держать её только в рендере ленты (где
+   * `restart_resumed` идёт последним) — совпадение, а не контракт.
    */
   const lastSessionError = useMemo<SubagentSessionError | null>(() => {
     const last = messages[messages.length - 1]
     if (!last) return null
-    if (last.metadata?.type === 'execution_stopped') {
+    if (isStopRecord(last)) {
+      if (isSupersededStopRecord(last)) return null
       return {
         stopReason: typeof last.metadata?.reason === 'string' ? last.metadata.reason : '',
         attempts: last.metadata?.attempts as number | undefined,

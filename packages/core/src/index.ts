@@ -64,6 +64,13 @@ export type {
   BootRecoveryApplyParams,
   ReplayOpenTaskCallsResult,
 } from './sessions/recovery-boot-apply.js';
+// ADR-149 × ADR-150: единый шов авто-возобновления прерванного хода (info-блок
+// `restart_resumed` + метка `superseded_by_resume` на записи остановки) — оба
+// boot-контура (core `server/app/deps.ts`, backend `app/deps.ts`) зовут его,
+// копий по месту больше нет. Наружу — одно действие: сборка связки
+// (`appendRestartResumedNotice` — её идемпотентная часть, нужна только внутри).
+export { resumeInterruptedTurn } from './sessions/restart-resume.js';
+export type { ResumeInterruptedTurnParams } from './sessions/restart-resume.js';
 // ADR-155 п. 3/4: шов доигрывания/закрытия открытых tool-вызовов.
 export { closeOpenToolCalls, findOpenToolCalls, resumeOpenTaskCalls } from './engine/orchestrator/turn-repair.js';
 export type {

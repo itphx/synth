@@ -2156,6 +2156,12 @@ function createSubagentResumeDeps(extra: TaskExtra, ctx: ToolContext): SubagentR
     eventBus: extra.eventBus ?? new EventBus(),
     agentRegistry: extra.agentRegistry,
     toolRegistry: extra.toolRegistry,
+    // ADR-155 (аддендум B1/B2): resumed-прогон восстанавливает открытые вызовы
+    // теми же резолверами — сервис вопросов, хранилище ожиданий и шов гранта
+    // берутся из родительского контекста.
+    questionService: extra.questionService,
+    pendingApprovalRepository: extra.pendingApprovalRepository,
+    grantRestoredSessionAllow: extra.grantRestoredSessionAllow,
     contextConfig: extra.contextConfig,
     // ADR-115: доставка медиа resumed-прогона — тот же шов, что у `task`.
     prepareRequestMedia: extra.prepareRequestMedia,

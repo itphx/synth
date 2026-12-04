@@ -25,6 +25,7 @@ import { STOP_MESSAGE_TYPE } from '../engine/stop-reason.js';
 import { appendStopRecord } from '../engine/stop-record.js';
 import { findOpenToolCalls } from '../engine/orchestrator/turn-repair.js';
 import { applyBootRecoveryPlan, buildBootRecoveryInput } from './recovery-boot-apply.js';
+import { RESTART_RESUMED_TYPE } from './restart-resume.js';
 
 /** assistant-сообщение с вызовами (формат провайдера: `{id, function}`). */
 function makeAssistant(calls: Array<{ id: string; name: string }>): Message {
@@ -188,12 +189,17 @@ describe('applyBootRecoveryPlan', () => {
         sessionManager,
         eventBus,
         replayOpenTaskCalls,
-        addRestartResumedNotice: vi.fn(async () => { calls.push('notice'); }),
         resumeMain: vi.fn((_sessionId: string, _message: Message) => { calls.push('resume'); }),
         recordRecoveryDenied: vi.fn(async () => { calls.push('denied'); }),
         warn: vi.fn(),
       },
     };
+  }
+
+  /** Info-блоки `restart_resumed` в истории (шов пишет их сам, колбэка больше нет). */
+  async function restartNotices(sessionId: string): Promise<Message[]> {
+    const session = await sessionManager.getSession(sessionId);
+    return (session?.messages ?? []).filter((m) => m.metadata?.type === RESTART_RESUMED_TYPE);
   }
 
   it('resume-main: сначала доигрывание вызовов, затем info-блок и процессор', async () => {
@@ -210,10 +216,13 @@ describe('applyBootRecoveryPlan', () => {
       deps,
     });
 
-    expect(calls).toEqual(['replay', 'notice', 'resume']);
+    expect(calls).toEqual(['replay', 'resume']);
     expect(deps.replayOpenTaskCalls).toHaveBeenCalledWith(session.id);
-    expect(deps.addRestartResumedNotice).toHaveBeenCalledWith(session.id, 'stream-1');
     expect(deps.resumeMain).toHaveBeenCalledWith(session.id, resumeMessage);
+    // Info-блок пишет общий шов (своей копии у контура нет) — и он в истории.
+    const notices = await restartNotices(session.id);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.metadata?.stream_id).toBe('stream-1');
     // Попытка автовосстановления основной сессии зафиксирована (бюджет ADR-149).
     const meta = await sessionManager.getSessionMeta(session.id);
     expect(meta?.status.recovery?.attempts).toBe(1);
@@ -230,8 +239,8 @@ describe('applyBootRecoveryPlan', () => {
     });
 
     expect(deps.replayOpenTaskCalls).toHaveBeenCalledOnce();
-    expect(deps.addRestartResumedNotice).not.toHaveBeenCalled();
     expect(deps.resumeMain).not.toHaveBeenCalled();
+    expect(await restartNotices(session.id)).toEqual([]);
   });
 
   /**
@@ -271,7 +280,8 @@ describe('applyBootRecoveryPlan', () => {
     expect(marked?.metadata?.reason).toBe('provider_error');
     const firstResumedAt = marked?.metadata?.resumed_at;
 
-    // Повторное восстановление (двойной boot) метку не двигает.
+    // Повторное восстановление (двойной boot) метку не двигает и второй
+    // info-блок не пишет (идемпотентность общего шва).
     await applyBootRecoveryPlan({
       sessionId: session.id,
       plan,
@@ -284,6 +294,7 @@ describe('applyBootRecoveryPlan', () => {
       .find((m) => m.id === stop.message!.id);
     expect(again?.metadata?.resumed_at).toBe(firstResumedAt);
     expect(again?.metadata?.resumed_message_id).toBe(resumeMessage.id);
+    expect(await restartNotices(session.id)).toHaveLength(1);
   });
 
   it('resume-main: сбой доигрывания не отменяет продолжение хода', async () => {
@@ -317,7 +328,7 @@ describe('applyBootRecoveryPlan', () => {
 
     expect(deps.replayOpenTaskCalls).not.toHaveBeenCalled();
     expect(deps.resumeMain).not.toHaveBeenCalled();
-    expect(deps.addRestartResumedNotice).not.toHaveBeenCalled();
+    expect(await restartNotices(session.id)).toEqual([]);
     expect((await sessionManager.getSession(session.id))!.messages.length).toBe(before);
   });
 

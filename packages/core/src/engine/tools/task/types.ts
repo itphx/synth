@@ -41,6 +41,8 @@ import type { ActiveRunRegistry } from '../../background/active-runs.js';
 import type { CancellationToken } from '../../../providers/base.js';
 import type { PrepareRequestMedia } from '../../attachments/prepare.js';
 import type { PermissionAuditSink } from '../../permission/permission-audit.js';
+// ADR-029/ADR-155 (аддендум B2): durable-ожидания подтверждения прав.
+import type { PendingApprovalRecord, PendingApprovalRepository } from '../../../storage/ports/pending-approval-repository.js';
 import type { TodoInputItem } from '../todo.js';
 
 /**
@@ -52,6 +54,31 @@ import type { TodoInputItem } from '../todo.js';
  * Сериализуется в `session.todos` ребёнка как есть.
  */
 export type TaskTodoSeed = TodoInputItem;
+
+/**
+ * Вход шва «Разрешить в сессии» для **восстановленного** ожидания
+ * (ADR-155, аддендум B2).
+ *
+ * `sessionId` — сессия, в чьих правилах пишется грант (у саб-агента — сессия
+ * **ребёнка**: правило покрывает его будущие вызовы, а наследование вверх по
+ * `parentId` доводит его и родителю внутри самого шва).
+ * `record` — durable-запись ожидания: из неё берутся тул, аргументы и `trigger`
+ * (структурный «виновник» ask'а — без него shell-грант не выдаётся).
+ */
+export interface GrantRestoredSessionAllowInput {
+  sessionId: string;
+  record: PendingApprovalRecord;
+}
+
+/**
+ * Шов гранта «Разрешить в сессии» после восстановления хода.
+ *
+ * Реализация — в оркестраторе (`grantSessionToolAllow`), ребёнок получает его
+ * через `TaskExtra`: копия правил гранта в цикле саб-агента недопустима.
+ */
+export type GrantRestoredSessionAllow = (
+  input: GrantRestoredSessionAllowInput,
+) => Promise<void>;
 
 export interface TaskExtra {
   provider: BaseProvider;
@@ -153,6 +180,33 @@ export interface TaskExtra {
    * (журнала у саб-агента нет).
    */
   permissionAudit?: PermissionAuditSink;
+  /**
+   * ADR-029/ADR-155 (аддендум B2): хранилище ожиданий подтверждения — то же,
+   * что у менеджера ожиданий оркестратора.
+   *
+   * Зачем саб-агенту: ask ребёнка публикуется в **сессию родителя** (там его
+   * видит человек), и durable-копия ожидания должна попасть в то же хранилище.
+   * Без него ожидание ребёнка не переживает рестарт: резолвер начала хода не
+   * находит запись, и открытый вызов закрывается tombstone'ом вместо
+   * доигрывания (для родителя этот класс дефекта закрыт — ADR-155 B2).
+   *
+   * Не задан — ожидания ребёнка живут только в памяти прогона (прежнее
+   * поведение, восстановление после рестарта недоступно).
+   */
+  pendingApprovalRepository?: PendingApprovalRepository;
+  /**
+   * ADR-155 (аддендум B2) × ADR-029: «Разрешить в сессии» для **восстановленного**
+   * ожидания (`once: false`) — шов оркестратора (`grantSessionToolAllow`:
+   * пути тула, shell-паттерны по `trigger`, fail-closed для `execute_shell`
+   * без виновника).
+   *
+   * Почему инъекция, а не своя реализация в ребёнке: правила гранта (включая
+   * fail-closed для shell) живут в одном месте; копия в цикле саб-агента уже
+   * расходилась бы с живым путём и с восстановлением у родителя.
+   *
+   * Не задан — грант не выдаётся (прогон вне оркестратора: тесты, плагины).
+   */
+  grantRestoredSessionAllow?: GrantRestoredSessionAllow;
   /**
    * Предохранитель по объёму промпта саб-агента (`agents.subagentMaxInputTokens`):
    * при превышении оценка бюджета завершает прогон детерминированным отчётом.

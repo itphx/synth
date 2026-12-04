@@ -222,10 +222,11 @@ function toPendingPermissionDto(pending: PendingApproval): Record<string, unknow
     ...(request.commands ? { commands: request.commands } : {}),
     ...(request.saveDirectories ? { saveDirectories: request.saveDirectories } : {}),
     ...(request.trigger ? { trigger: request.trigger } : {}),
-    // ADR-029: ожидание, восстановленное после рестарта инстанса: отвечающего
-    // waiter'а уже нет, поэтому ответ применяется как **грант в сессии**, а не
-    // будит прежний вызов. Таймера после рестарта нет (`held: true`) — запрос
-    // живёт до ответа.
+    // ADR-029: ожидание, восстановленное после рестарта инстанса: живого
+    // waiter'а нет, но связка durable (`call_id`) — ответ фиксирует решение, а
+    // исполняет его шов восстановления хода. `held` — **из записи** (durable
+    // пауза «Остановить таймер»), для legacy-записей — след паузы по
+    // `timeoutMs: 0`; константы здесь быть не должно.
     ...(pending.restored ? { restored: true } : {}),
   };
 }
@@ -5161,8 +5162,13 @@ export function createSessionRoutes(
       } catch {
         decidedBy = undefined;
       }
+      const once = typeof body?.once === 'boolean' ? body.once : undefined;
       const outcome = await orchestrator.answerRestoredApproval(session, approvalId, decision, {
         ...(decidedBy ? { decidedBy } : {}),
+        // ADR-155 (аддендум B2): режим ответа — тоже durable-намерение. `once: false`
+        // («Разрешить в сессии») после восстановления даёт грант **после** исполнения;
+        // без проброса из тела запроса намерение терялось и правило не писалось.
+        ...(once !== undefined ? { once } : {}),
       });
 
       // Legacy-запись (без `callId`, опубликована до B2): связки «ожидание ↔

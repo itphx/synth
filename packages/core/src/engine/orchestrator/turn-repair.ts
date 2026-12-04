@@ -52,7 +52,7 @@ import { publishSessionSummary } from '../../sessions/session-events.js';
 import { serializeMessage } from '../../server/serialize.js';
 import { warning } from '../../logger.js';
 import { t as sm, i18n as i18nMeta } from '../system-messages.js';
-import { isApprovalTimedOut } from '../permission/approval.js';
+import { isApprovalForCallSession, isApprovalTimedOut } from '../permission/approval.js';
 import type { PendingApprovalRecord } from '../../storage/ports/pending-approval-repository.js';
 import { findChildSessionByCallId } from '../tools/task/child-session.js';
 // ADR-155 (аддендум): стратегия восстановления объявлена у каждого встроенного
@@ -607,7 +607,15 @@ export async function resumeOpenTaskCalls(deps: {
     // Подтверждение прав (ADR-155, аддендум B2): человеку ещё не ответили или
     // ответ пришёл, но вызов не доигран — закрывать нельзя, иначе подтверждение
     // теряется вместе с возможным исполнением.
-    const pendingApproval = approvals?.get(call.id) ?? null;
+    //
+    // Миграция 056: ожидание принимается только своим по истории — `callId` не
+    // уникален в дереве, а карта может содержать запись чужой сессии (ask
+    // ребёнка живёт в скоупе родителя). Иначе boot не закрыл бы свой вызов,
+    // приняв чужое ожидание за его подтверждение.
+    const candidate = approvals?.get(call.id);
+    const pendingApproval = candidate && isApprovalForCallSession(candidate, deps.sessionId)
+      ? candidate
+      : null;
     if (pendingApproval) {
       // Решение человека **уже зафиксировано** (`decision`) — его исполняет
       // резолвер начала хода, а не boot (исполнение — не дело старта инстанса).

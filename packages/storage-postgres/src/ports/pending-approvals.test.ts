@@ -331,4 +331,152 @@ describe('PgPendingApprovalRepository — привязка B2 (ADR-155)', () => 
     expect(loaded?.callId).toBe('call_1');
     expect(loaded?.target).toBeUndefined();
   });
+
+  /**
+   * ADR-155 (аддендум B2): durable-пауза и durable-намерение «в сессии».
+   *
+   * `held` держит снятый человеком таймер (перевзвод не взводит его заново), а
+   * `once: false` — «Разрешить в сессии»: грант правила выдаёт резолвер начала
+   * хода. Оба поля обязаны пережить `save → list` — иначе рестарт возвращал бы
+   * таймер и терял правило, одобренное человеком.
+   */
+  it('held/once переживают запись и чтение (включая значимое `once: false`)', async () => {
+    const { connection, calls } = makeConnection();
+    const repo = new PgPendingApprovalRepository(makeDeps(connection));
+
+    const held = record('ap-held', { held: true, timeoutMs: 0 });
+    const sessionGrant = record('ap-grant', {
+      callId: 'call_1',
+      decision: 'allow',
+      decidedAt: '2026-01-01T00:05:00.000Z',
+      decidedBy: 'user-1',
+      once: false,
+    });
+    await repo.save(held);
+    await repo.save(sessionGrant);
+
+    // Колонки в INSERT есть — иначе значения молча ушли бы в никуда.
+    const columns = parseInsert(calls[0]!.text)!.map((column) => column.name);
+    expect(columns).toContain('once');
+    expect(columns).toContain('held');
+
+    const loaded = await repo.list('s1');
+    expect(loaded.find((r) => r.approvalId === 'ap-held')).toEqual(held);
+    // `false` обязан доехать: проверка на truthy потеряла бы «Разрешить в сессии».
+    expect(loaded.find((r) => r.approvalId === 'ap-grant')?.once).toBe(false);
+
+    // Перезапись — полная: незаданные поля обнуляют колонки.
+    await repo.save(record('ap-grant'));
+    const overwrite = calls.filter((call) => call.text.startsWith('INSERT')).at(-1)!.text;
+    expect(overwrite).toMatch(/once\s+= EXCLUDED\.once/);
+    expect(overwrite).toMatch(/held\s+= EXCLUDED\.held/);
+    expect((await repo.list('s1')).find((r) => r.approvalId === 'ap-grant')?.once).toBeUndefined();
+  });
+
+  it('legacy-строка без колонок held/once читается без полей', async () => {
+    const { connection, rows } = makeConnection();
+    const repo = new PgPendingApprovalRepository(makeDeps(connection));
+
+    // Строка, записанная до миграции 055: колонок ещё не было (`undefined` от
+    // подставного соединения — тот же эффект, что `NULL` у живого `pg`).
+    rows.set('ap-legacy-no-flags', {
+      approval_id: 'ap-legacy-no-flags',
+      session_id: 's1',
+      tool_name: 'execute_shell',
+      arguments: { command: 'ls' },
+      reason: '',
+      trigger: null,
+      call_id: 'call_1',
+      asked_at: '2026-01-01T00:00:00.000Z',
+      timeout_ms: 0,
+      turn_id: null,
+      principal: null,
+    });
+
+    const [loaded] = await repo.list('s1');
+    expect(loaded?.held).toBeUndefined();
+    expect(loaded?.once).toBeUndefined();
+  });
+});
+
+/**
+ * Миграция 056: `call_session_id` — сессия, **в чьей истории** лежит вызов.
+ *
+ * `call_id` (миграция 053) отвечает только за «какой вызов ждёт подтверждения», а
+ * у ask'а саб-агента вызов лежит в истории ребёнка, хотя ожидание адресовано
+ * сессии родителя. Без колонки ответ на восстановленное подтверждение искал
+ * открытый вызов обходом дерева сессий — дорого и хрупко. Проверяем полный
+ * round-trip `save → list` (без маппинга колонки поле терялось бы) и legacy-строку.
+ */
+describe('PgPendingApprovalRepository — call_session_id (миграция 056)', () => {
+  it('call_session_id переживает запись и чтение (round-trip, отдельно от session_id)', async () => {
+    const { connection, calls, rows } = makeConnection();
+    const repo = new PgPendingApprovalRepository(makeDeps(connection));
+
+    const childAsk = record('ap-child', {
+      sessionId: 'parent',
+      callId: 'call_1',
+      callSessionId: 'child',
+    });
+    await repo.save(childAsk);
+
+    // Колонка есть в INSERT и несёт значение; `session_id` (область ожидания) и
+    // `call_session_id` (владелец истории) — разные колонки, их нельзя путать.
+    const columns = parseInsert(calls[0]!.text)!;
+    const callSessionColumn = columns.find((column) => column.name === 'call_session_id');
+    expect(callSessionColumn).toBeDefined();
+    expect(calls[0]!.params?.[callSessionColumn!.paramIndex]).toBe('child');
+    expect(rows.get('ap-child')?.session_id).toBe('parent');
+    expect(rows.get('ap-child')?.call_session_id).toBe('child');
+
+    // Обратное чтение: без маппинга колонки поле пропало бы из записи.
+    expect(await repo.list('parent')).toEqual([childAsk]);
+  });
+
+  it('перезапись без call_session_id обнуляет колонку (upsert — полная перезапись)', async () => {
+    const { connection, calls } = makeConnection();
+    const repo = new PgPendingApprovalRepository(makeDeps(connection));
+
+    await repo.save(record('ap-child', { sessionId: 'parent', callId: 'call_1', callSessionId: 'child' }));
+    await repo.save(record('ap-child', { sessionId: 'parent', callId: 'call_1' }));
+
+    // Оставленное старое значение заставило бы искать вызов в чужой истории.
+    expect(calls[1]!.text).toMatch(/call_session_id\s+= EXCLUDED\.call_session_id/);
+    const [loaded] = await repo.list('parent');
+    expect(loaded?.callSessionId).toBeUndefined();
+  });
+
+  it('legacy-строка без колонки call_session_id читается без поля', async () => {
+    const { connection, rows } = makeConnection();
+    const repo = new PgPendingApprovalRepository(makeDeps(connection));
+
+    // Запись, опубликованная до миграции 056: колонки ещё не было.
+    rows.set('ap-legacy-056', {
+      approval_id: 'ap-legacy-056',
+      session_id: 'parent',
+      owner_id: null,
+      tool_name: 'execute_shell',
+      arguments: { command: 'ls' },
+      reason: '',
+      trigger: null,
+      call_id: 'call_1',
+      call_session_id: null,
+      action: null,
+      target: null,
+      decision: null,
+      decided_at: null,
+      decided_by: null,
+      once: null,
+      held: null,
+      asked_at: '2026-01-01T00:00:00.000Z',
+      timeout_ms: 0,
+      turn_id: null,
+      principal: null,
+    });
+
+    const [loaded] = await repo.list('parent');
+    expect(loaded?.callId).toBe('call_1');
+    // Поля нет — для такой записи действует прежний путь (обход дерева сессий).
+    expect(loaded?.callSessionId).toBeUndefined();
+  });
 });

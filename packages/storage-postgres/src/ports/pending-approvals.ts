@@ -1,10 +1,12 @@
 /**
  * PG-реализация порта **ожиданий подтверждения прав** (ADR-029, ADR-097).
  *
- * Таблица `pending_approvals` (миграции 034/053/054): состав ожидания (тул,
- * аргументы, причина, «виновник»), связка с вызовом (`call_id`), привязка
- * Authority-слоя (`action`/`target` — ADR-106 Ф3 × ADR-155 B2), durable-решение
- * человека (`decision`/`decided_at`/`decided_by` — ADR-155 B2) и метаданные
+ * Таблица `pending_approvals` (миграции 034/053/054/055/056): состав ожидания
+ * (тул, аргументы, причина, «виновник»), связка с вызовом (`call_id`) и
+ * владелец её истории (`call_session_id`), привязка Authority-слоя
+ * (`action`/`target` — ADR-106 Ф3 × ADR-155 B2), durable-решение
+ * человека (`decision`/`decided_at`/`decided_by` — ADR-155 B2), его режим
+ * (`once` — «Разрешить в сессии») и пауза таймера (`held`), а также метаданные
  * (сессия, владелец, момент публикации, таймаут, ход, принципал). Выборка — по
  * сессии.
  *
@@ -47,11 +49,14 @@ type PendingApprovalRow = {
   reason: string;
   trigger: unknown;
   call_id: string | null;
+  call_session_id: string | null;
   action: string | null;
   target: unknown;
   decision: string | null;
   decided_at: Date | string | null;
   decided_by: string | null;
+  once: boolean | null;
+  held: boolean | null;
   asked_at: Date | string;
   timeout_ms: number;
   turn_id: string | null;
@@ -82,6 +87,9 @@ function toRecord(row: PendingApprovalRow): PendingApprovalRecord {
     reason: row.reason ?? '',
     ...(trigger ? { trigger } : {}),
     ...(row.call_id ? { callId: row.call_id } : {}),
+    // Миграция 056: сессия, в чьей истории лежит вызов. Без маппинга ответ на
+    // восстановленное подтверждение снова искал бы вызов обходом дерева сессий.
+    ...(row.call_session_id ? { callSessionId: row.call_session_id } : {}),
     // Проверка именно на `null`: значение из колонки — факт записи, и терять его
     // на пустой строке нельзя — файловая реализация хранит поле как есть, а
     // расхождение форматов между backend’ами недопустимо (пустой `action` не
@@ -96,6 +104,12 @@ function toRecord(row: PendingApprovalRow): PendingApprovalRecord {
       : {}),
     ...(row.decided_at ? { decidedAt: toIsoRequired(row.decided_at) } : {}),
     ...(row.decided_by ? { decidedBy: row.decided_by } : {}),
+    // ADR-155 (B2): `once` — значимое значение `false` («Разрешить в сессии»),
+    // поэтому проверка именно на `null`: потеря `false` вернула бы поведение
+    // «правило не пишется». `held` — durable-пауза таймера, пишется только тогда,
+    // когда она есть.
+    ...(row.once === null || row.once === undefined ? {} : { once: row.once }),
+    ...(row.held === null || row.held === undefined ? {} : { held: row.held }),
     askedAt: toIsoRequired(row.asked_at),
     timeoutMs: row.timeout_ms ?? 0,
     ...(row.turn_id ? { turnId: row.turn_id } : {}),
@@ -111,12 +125,15 @@ export class PgPendingApprovalRepository implements PendingApprovalRepository {
     await this._deps.connection.query(
       // `action`/`target` — парно с `call_id`: обе привязки одного ожидания
       // (вызов и пара «действие × цель»), порознь они бесполезны.
+      // `call_session_id` — в конце списка: группу колонок привязки
+      // (`call_id`/`action`/`target`) не разрываем — их порядок и соседство
+      // закреплены тестом порта как контракт.
       `INSERT INTO pending_approvals
          (approval_id, session_id, owner_id, tool_name, arguments, reason, trigger,
-          call_id, action, target, decision, decided_at, decided_by,
-          asked_at, timeout_ms, turn_id, principal)
+          call_id, action, target, decision, decided_at, decided_by, once, held,
+          asked_at, timeout_ms, turn_id, principal, call_session_id)
        VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7::jsonb, $8, $9, $10::jsonb,
-               $11, $12::timestamptz, $13, $14::timestamptz, $15, $16, $17)
+               $11, $12::timestamptz, $13, $14, $15, $16::timestamptz, $17, $18, $19, $20)
        ON CONFLICT (approval_id) DO UPDATE SET
          session_id = EXCLUDED.session_id,
          owner_id   = EXCLUDED.owner_id,
@@ -130,10 +147,13 @@ export class PgPendingApprovalRepository implements PendingApprovalRepository {
          decision   = EXCLUDED.decision,
          decided_at = EXCLUDED.decided_at,
          decided_by = EXCLUDED.decided_by,
+         once       = EXCLUDED.once,
+         held       = EXCLUDED.held,
          asked_at   = EXCLUDED.asked_at,
          timeout_ms = EXCLUDED.timeout_ms,
          turn_id    = EXCLUDED.turn_id,
-         principal  = EXCLUDED.principal`,
+         principal  = EXCLUDED.principal,
+         call_session_id = EXCLUDED.call_session_id`,
       [
         record.approvalId,
         record.sessionId,
@@ -148,10 +168,17 @@ export class PgPendingApprovalRepository implements PendingApprovalRepository {
         record.decision ?? null,
         record.decidedAt ?? null,
         record.decidedBy ?? null,
+        // `null` — поле не задано (legacy/«не выбирал»). `once: false` значимо и
+        // обязано доехать до резолвера; `held: false` — просто «паузы нет».
+        record.once ?? null,
+        record.held ?? null,
         record.askedAt,
         record.timeoutMs ?? 0,
         record.turnId ?? null,
         record.principal ?? null,
+        // Миграция 056: владелец истории вызова. `null` — legacy-запись или прогон
+        // без дочерней сессии (тогда историю писать некуда).
+        record.callSessionId ?? null,
       ],
     );
   }

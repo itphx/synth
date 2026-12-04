@@ -75,6 +75,14 @@ import {
   MIGRATION_054_PENDING_APPROVAL_DECISION,
   MIGRATION_054_NAME,
 } from './054-pending-approval-decision.js';
+import {
+  MIGRATION_055_PENDING_APPROVAL_HELD_ONCE,
+  MIGRATION_055_NAME,
+} from './055-pending-approval-held-once.js';
+import {
+  MIGRATION_056_PENDING_APPROVAL_CALL_SESSION,
+  MIGRATION_056_NAME,
+} from './056-pending-approval-call-session.js';
 
 /** Одна версионированная SQL-миграция. */
 export interface PostgresMigration {
@@ -167,6 +175,14 @@ export const MIGRATIONS: readonly PostgresMigration[] = [
   // ожиданию (`pending_approvals.decision/decided_at/decided_by`) — ответ на
   // восстановленное ожидание фиксируется, а не превращается в грант в сессии.
   { version: 54, id: MIGRATION_054_NAME, sql: MIGRATION_054_PENDING_APPROVAL_DECISION },
+  // ADR-155 (аддендум B2): durable-пауза таймера и durable-намерение
+  // «Разрешить в сессии» (`pending_approvals.held/once`) — без них рестарт
+  // возвращал снятый таймер и терял правило, одобренное человеком.
+  { version: 55, id: MIGRATION_055_NAME, sql: MIGRATION_055_PENDING_APPROVAL_HELD_ONCE },
+  // ADR-155 (аддендум B2): владелец истории открытого вызова
+  // (`pending_approvals.call_session_id`) — без него ответ на восстановленное
+  // подтверждение ребёнка обходил дерево сессий и терялся на недоступной ветке.
+  { version: 56, id: MIGRATION_056_NAME, sql: MIGRATION_056_PENDING_APPROVAL_CALL_SESSION },
 ];
 
 /** Последняя (ожидаемая) версия схемы. */
