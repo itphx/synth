@@ -32,6 +32,14 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Added
 
+- **Permission approvals survive an instance restart (ADR-155, addendum B2).** A pending confirmation is
+  durable: the expectation ↔ `tool_call` binding (`call_id`, `action`, `target`, migrations 053/054), and the
+  human answer is a **durable decision** (`decision`) rather than a session grant: the replay seam of the next
+  turn executes the tool **exactly once** with the original `tool_call_id`; `deny` writes a refusal result and
+  `hold` is a durable pause. Before execution the decision is re-checked by the permission layer (a `deny` that
+  appeared after the ask → `denied_after_ask`) and the result passes the tool content filter (ADR-146);
+  `send_attachment` is not replayed after a restart. Previously an answer given before the turn started turned
+  into a grant, the record was removed and the approved call was closed by a tombstone — the tool never ran.
 - **Strikethrough for a step excluded from the LLM context; the `Step interrupted` badge.** The feed
   now shows exactly what the model receives: the content of a step that is not sent (`disabled` —
   including a repaired broken tool-call chain — or an assistant answer with
@@ -270,6 +278,13 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Fixed
 
+- **Queue panel: the message being executed no longer sits there as “queued”.** A queue element had two
+  identities: `queue.state.items[].id` carried the `stream_id`, while a panel row is addressed by `Message.id`;
+  they match only for a replay accepted over HTTP, so for service messages (a background subagent report) the
+  `starting` status could not find its row and it stayed “waiting” for the whole turn. Now the element `id` is
+  always `Message.id`, the stream travels in an additive `streamId`, the panel composition is reconciled by the
+  set of ids (the signature is recorded only on a successful response, storm protection is an in-flight flag),
+  and `starting` is not demoted to `queued`. `queueItemId` was renamed to `queueStreamId`.
 - **fix(attachments): an attachment preview no longer stays broken because of a materialization race.**
   Accepting a message does not write history — it sits in the queue (`pendingMessages`/`steerInbox`),
   so part delivery answered `404` until the processor persisted the message. `findMediaPart` now also
