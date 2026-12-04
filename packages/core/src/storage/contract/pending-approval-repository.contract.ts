@@ -13,6 +13,13 @@ import type {
  * - `delete` — идемпотентно (удаление отсутствующей записи — не ошибка);
  * - `clear` — число снятых записей, чужие сессии не трогаются;
  * - «редкая» запись (без необязательных полей) читается без потерь;
+ * - `callId` (ADR-155 B2) — durable-связка с tool-вызовом: сохраняется и
+ *   необязательна (legacy-записи читаются);
+ * - `action`/`target` (ADR-106 Ф3 × ADR-155 B2) — привязка Authority-слоя
+ *   переживает запись/чтение во всех backend'ах (JSON-формат цели одинаков);
+ * - `decision`/`decidedAt`/`decidedBy` (ADR-155 B2) — **durable-решение
+ *   человека** по восстановленному ожиданию переживает рестарт инстанса
+ *   (исполнение/отказ делает резолвер начала хода, а не HTTP-ответ);
  * - запись ожидания **не зависит** от документа сессии (отдельный стор).
  */
 export function describePendingApprovalRepository(
@@ -107,6 +114,10 @@ export function describePendingApprovalRepository(
       expect(loaded?.trigger).toBeUndefined();
       expect(loaded?.turnId).toBeUndefined();
       expect(loaded?.principal).toBeUndefined();
+      // Legacy-запись (до B2): ни связки с вызовом, ни привязки Authority-слоя.
+      expect(loaded?.callId).toBeUndefined();
+      expect(loaded?.action).toBeUndefined();
+      expect(loaded?.target).toBeUndefined();
     });
 
     it('структурная причина ask\'а («виновник») сохраняется', async () => {
@@ -133,6 +144,119 @@ export function describePendingApprovalRepository(
       expect(loaded?.turnId).toBe('turn-1');
       expect(loaded?.principal).toBe('user-1');
       expect(loaded?.ownerId).toBe('user-1');
+    });
+
+    /**
+     * ADR-155 (аддендум B2): `callId` — durable-связка с tool-вызовом.
+     *
+     * Без неё после рестарта открытый вызов нельзя доиграть: запись ожидания
+     * есть, а к какому вызову она относится — неизвестно. Поле необязательное:
+     * записи до B2 (legacy) должны читаться без него и не превращаться в мусор.
+     */
+    it('callId (durable-связка с вызовом) сохраняется; legacy-запись без него читается', async () => {
+      const { repo } = await make();
+      await repo.save(record('ap-with-call', { callId: 'call_1' }));
+      // Legacy: запись, опубликованная до появления поля.
+      await repo.save(record('ap-legacy'));
+
+      const withCall = (await repo.list('s1')).find((r) => r.approvalId === 'ap-with-call');
+      expect(withCall?.callId).toBe('call_1');
+
+      const legacy = (await repo.list('s1')).find((r) => r.approvalId === 'ap-legacy');
+      expect(legacy).toBeDefined();
+      expect(legacy?.callId).toBeUndefined();
+
+      // Перезапись без `callId` — тоже полная (upsert не оставляет старую связку).
+      await repo.save(record('ap-with-call'));
+      const rewritten = (await repo.list('s1')).find((r) => r.approvalId === 'ap-with-call');
+      expect(rewritten?.callId).toBeUndefined();
+    });
+
+    /**
+     * ADR-106 Ф3 × ADR-155 (аддендум B2): `action`/`target` — привязка
+     * «действие × цель» Authority-слоя.
+     *
+     * В enforced-режиме ответ принимает только носитель покрывающего гранта
+     * (`ApprovalRegistry.claim` по привязке), поэтому перевзведённое после
+     * рестарта ожидание без этих полей давало бы человеку 403 на корректный
+     * ответ. Пара необязательна: у непривязанных запросов и legacy-записей её
+     * нет, и такая запись читается без полей.
+     */
+    it('action/target (привязка Authority-слоя) сохраняются; legacy-запись читается без них', async () => {
+      const { repo } = await make();
+      await repo.save(record('ap-bound', {
+        callId: 'call_1',
+        action: 'write',
+        target: { kind: 'path', ref: 'src/app.ts', scope: 'proj-1' },
+      }));
+      // Legacy: запись, опубликованная до появления полей (и до B2 вообще).
+      await repo.save(record('ap-unbound'));
+
+      const records = await repo.list('s1');
+      const bound = records.find((r) => r.approvalId === 'ap-bound');
+      expect(bound?.callId).toBe('call_1');
+      expect(bound?.action).toBe('write');
+      // Цель читается целиком (включая необязательную область) — форма
+      // совпадает с той, что пишется в запись (`AuthorityTarget`).
+      expect(bound?.target).toEqual({ kind: 'path', ref: 'src/app.ts', scope: 'proj-1' });
+
+      const unbound = records.find((r) => r.approvalId === 'ap-unbound');
+      expect(unbound).toBeDefined();
+      expect(unbound?.action).toBeUndefined();
+      expect(unbound?.target).toBeUndefined();
+
+      // Перезапись без привязки обнуляет её целиком (upsert — полная перезапись):
+      // остаточная старая связка восстановила бы грант, которого уже нет.
+      await repo.save(record('ap-bound'));
+      const rewritten = (await repo.list('s1')).find((r) => r.approvalId === 'ap-bound');
+      expect(rewritten?.action).toBeUndefined();
+      expect(rewritten?.target).toBeUndefined();
+      expect(rewritten?.callId).toBeUndefined();
+    });
+
+    /**
+     * ADR-155 (аддендум B2): durable-решение человека.
+     *
+     * Ответ на восстановленное после рестарта ожидание фиксируется в записи
+     * (а не превращается в грант в сессии) и **должен пережить следующий
+     * рестарт**: иначе решение человека снова терялось бы вместе с памятью
+     * процесса. До ответа решения нет — поле отсутствует.
+     */
+    it('decision/decidedAt/decidedBy (durable-решение) сохраняются; без ответа их нет', async () => {
+      const { repo } = await make();
+      await repo.save(record('ap-undecided', { callId: 'call_1' }));
+      await repo.save(record('ap-decided', {
+        callId: 'call_2',
+        decision: 'allow',
+        decidedAt: '2026-01-01T00:05:00.000Z',
+        decidedBy: 'user-1',
+      }));
+
+      const records = await repo.list('s1');
+      const undecided = records.find((r) => r.approvalId === 'ap-undecided');
+      expect(undecided).toBeDefined();
+      expect(undecided?.decision).toBeUndefined();
+      expect(undecided?.decidedAt).toBeUndefined();
+      expect(undecided?.decidedBy).toBeUndefined();
+
+      const decided = records.find((r) => r.approvalId === 'ap-decided');
+      expect(decided?.decision).toBe('allow');
+      // Момент — ISO-8601 в обе стороны (у PG это timestamptz).
+      expect(Date.parse(decided?.decidedAt ?? '')).toBe(
+        Date.parse('2026-01-01T00:05:00.000Z'),
+      );
+      expect(decided?.decidedBy).toBe('user-1');
+
+      // Перезапись — полная: отказ после одобрения не оставляет следов «allow»
+      // (какое решение в силе, решает менеджер, а не смесь полей в записи).
+      await repo.save(record('ap-decided', {
+        callId: 'call_2',
+        decision: 'deny',
+        decidedAt: '2026-01-01T00:06:00.000Z',
+      }));
+      const flipped = (await repo.list('s1')).find((r) => r.approvalId === 'ap-decided');
+      expect(flipped?.decision).toBe('deny');
+      expect(flipped?.decidedBy).toBeUndefined();
     });
   });
 }

@@ -45,6 +45,14 @@ import {
   MIGRATION_052_SESSION_PARENT_CALL_ID,
   MIGRATION_052_NAME,
 } from './052-session-parent-call-id.js';
+import {
+  MIGRATION_053_PENDING_APPROVAL_CALL_ID,
+  MIGRATION_053_NAME,
+} from './053-pending-approval-call-id.js';
+import {
+  MIGRATION_054_PENDING_APPROVAL_DECISION,
+  MIGRATION_054_NAME,
+} from './054-pending-approval-decision.js';
 import { MIGRATIONS, latestSchemaVersion } from './index.js';
 
 describe('миграция 023_session_worktree (ADR-114)', () => {
@@ -335,7 +343,7 @@ describe('миграция 035_project_access (список доступа к п
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('035_project_access');
     expect(migration!.sql).toBe(MIGRATION_035_PROJECT_ACCESS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(52);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(54);
   });
 
   it('добавляет колонки group_members и everyone_role идемпотентно', () => {
@@ -369,7 +377,7 @@ describe('миграция 036_message_mentions (@-упоминания, ADR-126
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('036_message_mentions');
     expect(migration!.sql).toBe(MIGRATION_036_MESSAGE_MENTIONS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(52);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(54);
   });
 
   it('добавляет messages.mentions jsonb идемпотентно', () => {
@@ -386,7 +394,7 @@ describe('миграция 037_timers (таймеры и будильники, P
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('037_timers');
     expect(migration!.sql).toBe(MIGRATION_037_TIMERS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(52);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(54);
   });
 
   it('заводит таблицу timers: проект и сессия обязательны, повтор — jsonb', () => {
@@ -416,7 +424,7 @@ describe('миграция 038_schedule_project_id (проект расписа�
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('038_schedule_project_id');
     expect(migration!.sql).toBe(MIGRATION_038_SCHEDULE_PROJECT_ID);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(52);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(54);
   });
 
   it('добавляет колонку project_id идемпотентно + индекс по ней', () => {
@@ -459,7 +467,7 @@ describe('миграция 039_session_context_usage (кэш занятости 
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('039_session_context_usage');
     expect(migration!.sql).toBe(MIGRATION_039_SESSION_CONTEXT_USAGE);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(52);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(54);
   });
 
   it('добавляет колонки кэша идемпотентно и только аддитивно', () => {
@@ -489,7 +497,7 @@ describe('миграция 040_mcp_registry_scope (проектный скоуп
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('040_mcp_registry_scope');
     expect(migration!.sql).toBe(MIGRATION_040_MCP_REGISTRY_SCOPE);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(52);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(54);
   });
 
   it('добавляет nullable-колонку scope_id идемпотентно', () => {
@@ -526,7 +534,7 @@ describe('миграция 041_vault_secrets (единый слой секрет
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('041_vault_secrets');
     expect(migration!.sql).toBe(MIGRATION_041_VAULT_SECRETS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(52);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(54);
   });
 
   it('заводит таблицу vault_secrets со скоупом в ключе', () => {
@@ -581,7 +589,7 @@ describe('миграция 042_vault_secret_description (описание сек
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('042_vault_secret_description');
     expect(migration!.sql).toBe(MIGRATION_042_VAULT_SECRET_DESCRIPTION);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(52);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(54);
   });
 
   it('добавляет nullable-колонку description идемпотентно', () => {
@@ -621,7 +629,7 @@ describe('миграция 043_session_obfuscation_refs (ссылки обфус
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('043_session_obfuscation_refs');
     expect(migration!.sql).toBe(MIGRATION_043_SESSION_OBFUSCATION_REFS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(52);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(54);
   });
 
   it('добавляет колонку obfuscation_refs jsonb идемпотентно', () => {
@@ -657,7 +665,7 @@ describe('миграция 044_ssh_key_secret_ref (материал SSH-ключ
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('044_ssh_key_secret_ref');
     expect(migration!.sql).toBe(MIGRATION_044_SSH_KEY_SECRET_REF);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(52);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(54);
   });
 
   it('добавляет колонку secret_ref jsonb идемпотентно', () => {
@@ -699,7 +707,7 @@ describe('миграция 046_authority_secret_context (контекст сек
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('046_authority_secret_context');
     expect(migration!.sql).toBe(MIGRATION_046_AUTHORITY_SECRET_CONTEXT);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(52);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(54);
   });
 
   it('добавляет колонку secret_context jsonb идемпотентно', () => {
@@ -745,7 +753,7 @@ describe('миграция 047_vault_secret_state (состояние запис
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('047_vault_secret_state');
     expect(migration!.sql).toBe(MIGRATION_047_VAULT_SECRET_STATE);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(52);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(54);
   });
 
   it('снимает NOT NULL с material: запись без значения (`pending`) — легальное состояние', () => {
@@ -886,21 +894,20 @@ describe('миграция 051_session_archived_by_project (PROP-154 Ф4)', () =
 });
 
 describe('реестр миграций — версии монотонны и последние', () => {
-  it('latestSchemaVersion — 52 (ADR-155 добавил 052 последней)', () => {
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(52);
+  it('latestSchemaVersion — 54 (ADR-155 B2 добавил 054 последней)', () => {
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(54);
   });
 });
-
 describe('миграция 052_session_parent_call_id (ADR-155 п. 5)', () => {
-  it('зарегистрирована в реестре под версией 52 и последняя', () => {
+  it('зарегистрирована в реестре под версией 52', () => {
     const migration = MIGRATIONS.find((m) => m.version === 52);
     expect(migration).toBeDefined();
     expect(migration!.id).toBe(MIGRATION_052_NAME);
     expect(migration!.id).toBe('052_session_parent_call_id');
     expect(migration!.sql).toBe(MIGRATION_052_SESSION_PARENT_CALL_ID);
-    // Версия — максимальная: реестр применяется по возрастанию, «потерянная»
-    // версия в середине оставила бы колонку непримененной на живых инстансах.
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(migration!.version);
+    // 052 больше не последняя (ADR-155 B2 добавил 053) — проверяем лишь то, что
+    // версия на месте и не выше ожидаемой схемы.
+    expect(migration!.version).toBeLessThanOrEqual(latestSchemaVersion(MIGRATIONS));
   });
 
   it('добавляет nullable-колонку parent_call_id идемпотентно', () => {
@@ -922,5 +929,115 @@ describe('миграция 052_session_parent_call_id (ADR-155 п. 5)', () => {
     );
     expect(MIGRATION_052_SESSION_PARENT_CALL_ID).not.toMatch(/UPDATE\s+/i);
     expect(MIGRATION_052_SESSION_PARENT_CALL_ID).not.toMatch(/DELETE\s+FROM/i);
+  });
+});
+
+describe('миграция 053_pending_approval_call_id (ADR-155, аддендум B2)', () => {
+  it('зарегистрирована в реестре под версией 53', () => {
+    const migration = MIGRATIONS.find((m) => m.version === 53);
+    expect(migration).toBeDefined();
+    expect(migration!.id).toBe(MIGRATION_053_NAME);
+    expect(migration!.id).toBe('053_pending_approval_call_id');
+    expect(migration!.sql).toBe(MIGRATION_053_PENDING_APPROVAL_CALL_ID);
+    // 053 больше не последняя (ADR-155 B2 добавил 054) — проверяем лишь то, что
+    // версия на месте и не выше ожидаемой схемы.
+    expect(migration!.version).toBeLessThanOrEqual(latestSchemaVersion(MIGRATIONS));
+  });
+
+  it('добавляет nullable-колонку call_id идемпотентно', () => {
+    // Nullable: у записей до B2 (legacy) связки с вызовом нет — такой открытый
+    // вызов закрывается по стратегии восстановления тула.
+    expect(MIGRATION_053_PENDING_APPROVAL_CALL_ID).toContain(
+      'ALTER TABLE pending_approvals ADD COLUMN IF NOT EXISTS call_id text;',
+    );
+    expect(MIGRATION_053_PENDING_APPROVAL_CALL_ID).toContain(
+      'COMMENT ON COLUMN pending_approvals.call_id',
+    );
+  });
+
+  it('добавляет колонки привязки Authority-слоя action/target (ADR-106 Ф3)', () => {
+    // Без них перевзведённое после рестарта ожидание не восстановит пару
+    // «действие × цель»: `ApprovalRegistry.claim` не найдёт ожидание и ответ
+    // носителя покрывающего гранта будет отклонён как unknown_approval.
+    expect(MIGRATION_053_PENDING_APPROVAL_CALL_ID).toContain(
+      'ALTER TABLE pending_approvals ADD COLUMN IF NOT EXISTS action text;',
+    );
+    // `target` — jsonb: цель Authority-слоя это структура `{kind, ref, scope?}`,
+    // тот же формат, что у файловой реализации (запись целиком в JSON).
+    expect(MIGRATION_053_PENDING_APPROVAL_CALL_ID).toContain(
+      'ALTER TABLE pending_approvals ADD COLUMN IF NOT EXISTS target jsonb;',
+    );
+    // Обе nullable: пишутся только у привязанных запросов; legacy-строки
+    // остаются валидными (колонка без NOT NULL/DEFAULT).
+    expect(MIGRATION_053_PENDING_APPROVAL_CALL_ID).not.toMatch(/ADD COLUMN[^;]*NOT NULL/i);
+    expect(MIGRATION_053_PENDING_APPROVAL_CALL_ID).toContain(
+      'COMMENT ON COLUMN pending_approvals.action',
+    );
+    expect(MIGRATION_053_PENDING_APPROVAL_CALL_ID).toContain(
+      'COMMENT ON COLUMN pending_approvals.target',
+    );
+  });
+
+  it('меняет только таблицу ожиданий и аддитивна (никаких DROP/UPDATE/DELETE)', () => {
+    expect(MIGRATION_053_PENDING_APPROVAL_CALL_ID).not.toMatch(
+      /ALTER TABLE(?! pending_approvals ADD COLUMN IF NOT EXISTS)/,
+    );
+    expect(MIGRATION_053_PENDING_APPROVAL_CALL_ID).not.toMatch(
+      /DROP\s+(COLUMN|TABLE|CONSTRAINT|INDEX)/i,
+    );
+    expect(MIGRATION_053_PENDING_APPROVAL_CALL_ID).not.toMatch(/UPDATE\s+/i);
+    expect(MIGRATION_053_PENDING_APPROVAL_CALL_ID).not.toMatch(/DELETE\s+FROM/i);
+  });
+});
+
+describe('миграция 054_pending_approval_decision (ADR-155, аддендум B2)', () => {
+  it('зарегистрирована в реестре под версией 54 и последняя', () => {
+    const migration = MIGRATIONS.find((m) => m.version === 54);
+    expect(migration).toBeDefined();
+    expect(migration!.id).toBe(MIGRATION_054_NAME);
+    expect(migration!.id).toBe('054_pending_approval_decision');
+    expect(migration!.sql).toBe(MIGRATION_054_PENDING_APPROVAL_DECISION);
+    // Версия — максимальная: реестр применяется по возрастанию, «потерянная»
+    // версия в середине оставила бы колонки непримененными на живых инстансах.
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(migration!.version);
+  });
+
+  it('добавляет nullable-колонки decision/decided_at/decided_by идемпотентно', () => {
+    // Все три nullable: у записей до B2 и у ожиданий, которые ещё ждут ответа,
+    // решения нет — строка обязана оставаться валидной (без NOT NULL/DEFAULT).
+    expect(MIGRATION_054_PENDING_APPROVAL_DECISION).toContain(
+      'ALTER TABLE pending_approvals ADD COLUMN IF NOT EXISTS decision text;',
+    );
+    expect(MIGRATION_054_PENDING_APPROVAL_DECISION).toContain(
+      'ALTER TABLE pending_approvals ADD COLUMN IF NOT EXISTS decided_at timestamptz;',
+    );
+    expect(MIGRATION_054_PENDING_APPROVAL_DECISION).toContain(
+      'ALTER TABLE pending_approvals ADD COLUMN IF NOT EXISTS decided_by text;',
+    );
+    expect(MIGRATION_054_PENDING_APPROVAL_DECISION).not.toMatch(/ADD COLUMN[^;]*NOT NULL/i);
+    expect(MIGRATION_054_PENDING_APPROVAL_DECISION).not.toMatch(/ADD COLUMN[^;]*DEFAULT/i);
+  });
+
+  it('описывает колонки COMMENT-ами (диагностика без чтения кода)', () => {
+    expect(MIGRATION_054_PENDING_APPROVAL_DECISION).toContain(
+      'COMMENT ON COLUMN pending_approvals.decision',
+    );
+    expect(MIGRATION_054_PENDING_APPROVAL_DECISION).toContain(
+      'COMMENT ON COLUMN pending_approvals.decided_at',
+    );
+    expect(MIGRATION_054_PENDING_APPROVAL_DECISION).toContain(
+      'COMMENT ON COLUMN pending_approvals.decided_by',
+    );
+  });
+
+  it('меняет только таблицу ожиданий и аддитивна (никаких DROP/UPDATE/DELETE)', () => {
+    expect(MIGRATION_054_PENDING_APPROVAL_DECISION).not.toMatch(
+      /ALTER TABLE(?! pending_approvals ADD COLUMN IF NOT EXISTS)/,
+    );
+    expect(MIGRATION_054_PENDING_APPROVAL_DECISION).not.toMatch(
+      /DROP\s+(COLUMN|TABLE|CONSTRAINT|INDEX)/i,
+    );
+    expect(MIGRATION_054_PENDING_APPROVAL_DECISION).not.toMatch(/UPDATE\s+/i);
+    expect(MIGRATION_054_PENDING_APPROVAL_DECISION).not.toMatch(/DELETE\s+FROM/i);
   });
 });

@@ -1,9 +1,17 @@
 /**
  * PG-реализация порта **ожиданий подтверждения прав** (ADR-029, ADR-097).
  *
- * Таблица `pending_approvals` (миграция 035): состав ожидания (тул, аргументы,
- * причина, «виновник») и метаданные (сессия, владелец, момент публикации,
- * таймаут, ход, принципал). Выборка — по сессии.
+ * Таблица `pending_approvals` (миграции 034/053/054): состав ожидания (тул,
+ * аргументы, причина, «виновник»), связка с вызовом (`call_id`), привязка
+ * Authority-слоя (`action`/`target` — ADR-106 Ф3 × ADR-155 B2), durable-решение
+ * человека (`decision`/`decided_at`/`decided_by` — ADR-155 B2) и метаданные
+ * (сессия, владелец, момент публикации, таймаут, ход, принципал). Выборка — по
+ * сессии.
+ *
+ * Привязка пишется **всегда, когда она есть**: перевзведённое после рестарта
+ * ожидание без `action`/`target` не восстановит пару «действие × цель», и ответ
+ * носителя покрывающего гранта отклонялся бы как `unknown_approval` (в
+ * enforced-режиме ответ принимает только `ApprovalRegistry.claim` по привязке).
  *
  * Почему отдельная таблица, а не поле документа сессии: `sessions` пишется
  * полной перезаменой (`save`), а результаты параллельных тулов — точечно
@@ -21,6 +29,7 @@ import type {
   PendingApprovalRepository,
   StorageContext,
 } from '@itphx/synth-core';
+import type { AuthorityTarget } from '@itphx/synth-shared';
 import { jsonbParam } from '../json-param.js';
 import type { PortDeps } from './deps.js';
 import { toIsoRequired } from './events-core.js';
@@ -37,6 +46,12 @@ type PendingApprovalRow = {
   arguments: unknown;
   reason: string;
   trigger: unknown;
+  call_id: string | null;
+  action: string | null;
+  target: unknown;
+  decision: string | null;
+  decided_at: Date | string | null;
+  decided_by: string | null;
   asked_at: Date | string;
   timeout_ms: number;
   turn_id: string | null;
@@ -48,6 +63,14 @@ function toRecord(row: PendingApprovalRow): PendingApprovalRecord {
   const trigger = row.trigger && typeof row.trigger === 'object' && !Array.isArray(row.trigger)
     ? (row.trigger as PendingApprovalRecord['trigger'])
     : undefined;
+  // `target` — jsonb (формат тот же, что у `arguments`/`trigger`): драйвер `pg`
+  // отдаёт его разобранным объектом, поэтому запись читается один-в-один с
+  // файловой реализацией (там запись — обычный JSON). Скаляр в колонке привязку
+  // не образует: без пары «действие × цель» ответ идёт прежним путём (грант в
+  // сессии), а чтение списка ожиданий не падает.
+  const target = row.target && typeof row.target === 'object' && !Array.isArray(row.target)
+    ? (row.target as AuthorityTarget)
+    : undefined;
   return {
     approvalId: row.approval_id,
     sessionId: row.session_id,
@@ -58,6 +81,21 @@ function toRecord(row: PendingApprovalRow): PendingApprovalRecord {
       : {},
     reason: row.reason ?? '',
     ...(trigger ? { trigger } : {}),
+    ...(row.call_id ? { callId: row.call_id } : {}),
+    // Проверка именно на `null`: значение из колонки — факт записи, и терять его
+    // на пустой строке нельзя — файловая реализация хранит поле как есть, а
+    // расхождение форматов между backend’ами недопустимо (пустой `action` не
+    // валиден по схеме, но это дело валидации, а не порта).
+    ...(row.action !== null && row.action !== undefined ? { action: row.action } : {}),
+    ...(target ? { target } : {}),
+    // ADR-155 (B2): durable-решение человека. Словарь значений узкий (`allow`|
+    // `deny`); невалидное/чужое значение трактуем как «решения нет» — иначе
+    // битая строка заставила бы резолвер исполнять/отказывать по мусору.
+    ...(row.decision === 'allow' || row.decision === 'deny'
+      ? { decision: row.decision }
+      : {}),
+    ...(row.decided_at ? { decidedAt: toIsoRequired(row.decided_at) } : {}),
+    ...(row.decided_by ? { decidedBy: row.decided_by } : {}),
     askedAt: toIsoRequired(row.asked_at),
     timeoutMs: row.timeout_ms ?? 0,
     ...(row.turn_id ? { turnId: row.turn_id } : {}),
@@ -71,10 +109,14 @@ export class PgPendingApprovalRepository implements PendingApprovalRepository {
 
   async save(record: PendingApprovalRecord): Promise<void> {
     await this._deps.connection.query(
+      // `action`/`target` — парно с `call_id`: обе привязки одного ожидания
+      // (вызов и пара «действие × цель»), порознь они бесполезны.
       `INSERT INTO pending_approvals
          (approval_id, session_id, owner_id, tool_name, arguments, reason, trigger,
+          call_id, action, target, decision, decided_at, decided_by,
           asked_at, timeout_ms, turn_id, principal)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7::jsonb, $8::timestamptz, $9, $10, $11)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7::jsonb, $8, $9, $10::jsonb,
+               $11, $12::timestamptz, $13, $14::timestamptz, $15, $16, $17)
        ON CONFLICT (approval_id) DO UPDATE SET
          session_id = EXCLUDED.session_id,
          owner_id   = EXCLUDED.owner_id,
@@ -82,6 +124,12 @@ export class PgPendingApprovalRepository implements PendingApprovalRepository {
          arguments  = EXCLUDED.arguments,
          reason     = EXCLUDED.reason,
          trigger    = EXCLUDED.trigger,
+         call_id    = EXCLUDED.call_id,
+         action     = EXCLUDED.action,
+         target     = EXCLUDED.target,
+         decision   = EXCLUDED.decision,
+         decided_at = EXCLUDED.decided_at,
+         decided_by = EXCLUDED.decided_by,
          asked_at   = EXCLUDED.asked_at,
          timeout_ms = EXCLUDED.timeout_ms,
          turn_id    = EXCLUDED.turn_id,
@@ -94,6 +142,12 @@ export class PgPendingApprovalRepository implements PendingApprovalRepository {
         jsonbParam(record.arguments ?? {}),
         record.reason ?? '',
         record.trigger ? jsonbParam(record.trigger) : null,
+        record.callId ?? null,
+        record.action ?? null,
+        record.target ? jsonbParam(record.target) : null,
+        record.decision ?? null,
+        record.decidedAt ?? null,
+        record.decidedBy ?? null,
         record.askedAt,
         record.timeoutMs ?? 0,
         record.turnId ?? null,

@@ -339,6 +339,15 @@ export const ENGINE_MESSAGE_KEYS = [
   'permission.ask_cancelled',
   'permission.ask_no_subscribers',
   'permission.ask_denied',
+  // ADR-155 (аддендум B2): исходы доигрывания подтверждения после рестарта —
+  // срок вышел пока инстанс лежал (инструмент не исполнялся) и «подтверждение
+  // выдано, но исполнить нечем» (текст честно просит вызвать тул повторно).
+  'permission.repair_expired',
+  'permission.repair_granted_not_executed',
+  // Тул, который после рестарта не доигрывается по природе (отправка вложения
+  // живёт в коллекторе исходящих частей хода, которого больше нет) — честный
+  // отказ «повтори вызов» вместо ложного «отправлено».
+  'permission.repair_not_resumable',
   'permission.authority_denied_unknown',
   'permission.authority_denied_explicit',
   'permission.authority_denied_no_grant',
@@ -1137,6 +1146,9 @@ export const ENGINE_MESSAGE_PARAMS: Record<EngineMessageKey, readonly string[]> 
   'permission.ask_cancelled': [],
   'permission.ask_no_subscribers': [],
   'permission.ask_denied': [],
+  'permission.repair_expired': [],
+  'permission.repair_granted_not_executed': ["tool"],
+  'permission.repair_not_resumable': ["tool"],
   'permission.authority_denied_unknown': ["action"],
   'permission.authority_denied_explicit': ["action"],
   'permission.authority_denied_no_grant': ["action"],

@@ -484,6 +484,21 @@ export const SYSTEM_MESSAGES = {
   'permission.ask_cancelled': 'cancelled by user',
   'permission.ask_no_subscribers': 'no connected user to approve',
   'permission.ask_denied': 'denied by the user',
+  // ADR-155 (аддендум B2): доигрывание подтверждения после рестарта.
+  // `expired` — срок ожидания вышел пока инстанс лежал: гейт прав исполнение
+  // не пропустил, значит инструмент не исполнялся (повтор безопасен).
+  'permission.repair_expired':
+    'The approval request expired while the instance was restarting — the tool was not executed. Ask again if the action is still needed.',
+  // Подтверждение выдано (решение в durable-записи), но исполнить вызов
+  // после рестарта нечем (тула нет в реестре, исполнение недоступно) — честный
+  // текст вместо ложного «вызов выполнился» или «результат потерян».
+  'permission.repair_granted_not_executed':
+    'Approval for the tool "{tool}" was granted, but the tool was not executed after the instance restart — call it again.',
+  // Тул после рестарта не доигрывается **по природе** (ADR-155 B2): отправка
+  // вложения живёт в коллекторе исходящих частей того хода, которого уже нет.
+  // Поэтому подтверждение даже не запрашивается — тул просит вызвать его снова.
+  'permission.repair_not_resumable':
+    'The tool "{tool}" cannot be resumed after the instance restart (its result cannot be delivered) — call it again.',
   'permission.authority_denied_unknown':
     'Action "{action}" is not covered by the authority layer (unknown action or target) — denied',
   'permission.authority_denied_explicit': 'Action "{action}" is forbidden by the authority policy — denied',

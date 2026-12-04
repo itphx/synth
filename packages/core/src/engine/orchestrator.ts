@@ -102,7 +102,10 @@ import {
   type PendingApprovalResolution,
 } from './permission/approval.js';
 import type { PermissionAuditSink } from './permission/permission-audit.js';
-import type { PendingApprovalRepository } from '../storage/ports/pending-approval-repository.js';
+import type {
+  PendingApprovalRecord,
+  PendingApprovalRepository,
+} from '../storage/ports/pending-approval-repository.js';
 import { buildPermissionPreview } from './permission/preview.js';
 import { emptyPermissionConfig } from './permission/derive.js';
 import { resolveEffectivePermission } from './permission/effective.js';
@@ -137,14 +140,25 @@ import { runSubagentResume, validateSubagentResume, SubagentResumeError, type Su
 // ADR-155 п. 4: конверт `<task_result>` продолжения ребёнка — один на все пути.
 import { buildResumeEnvelope, buildResumeFailureEnvelope } from './tools/task/resume-envelope.js';
 // ADR-155 п. 4/6: доигрывание открытых `task`-вызовов (шов `turn-repair`).
-import { resumeOpenTaskCalls, type ToolCallResult } from './orchestrator/turn-repair.js';
+// `findOpenToolCallsInHistory` — тот же чистый поиск открытых вызовов, что у шва:
+// им проверяется, есть ли исполнять что-то после ответа на восстановленное
+// ожидание подтверждения (ADR-155, аддендум B2).
+import {
+  findOpenToolCallsInHistory,
+  resumeOpenTaskCalls,
+  type ToolCallResult,
+} from './orchestrator/turn-repair.js';
 // ADR-155 (аддендум): закрытие открытых вызовов в начале хода с переисполнением
 // (`recovery: 'replay'`) — вынесенный шов (`orchestrator/turn-repair-replay.ts`).
 import { repairOpenCallsBeforeTurn, type RepairOpenCallsResult, type RepairToolCall } from './orchestrator/turn-repair-replay.js';
-// ADR-155 (аддендум B1): доменные резолверы открытых вызовов (`question` —
-// durable-запись вопроса). Задача — доиграть по состоянию, а не вписать
-// tombstone в разрыв истории.
-import { createQuestionResolver } from './orchestrator/turn-repair-resolvers.js';
+// ADR-155 (аддендум B1/B2): доменные резолверы открытых вызовов (`question` —
+// durable-запись вопроса, `approval` — durable-ожидание подтверждения). Задача —
+// доиграть по состоянию, а не вписать tombstone в разрыв истории.
+import {
+  createApprovalResolver,
+  createQuestionResolver,
+} from './orchestrator/turn-repair-resolvers.js';
+import type { RepairOpenCallsDeps } from './orchestrator/turn-repair-replay.js';
 import { buildDenyResult, executeToolDef } from './tools/tool-execution.js';
 // PROP-127 (этап T2): параллельное исполнение батча вызовов инструментов.
 import { runToolBatch, type ToolBatchOutcome } from './tools/tool-batch.js';
@@ -1617,6 +1631,21 @@ export interface RepairOpenCallsTurnInput extends Omit<
   authorityTurn: AuthorityTurnContext;
 }
 
+/**
+ * Исход ответа на **восстановленное** ожидание подтверждения
+ * (ADR-155, аддендум B2).
+ *
+ * Решение человека становится durable и исполняется резолвером начала хода;
+ * вызывающий (HTTP-роут) по исходу решает, что ответить клиенту и нужно ли
+ * применять прежнюю семантику гранта.
+ */
+export type RestoredApprovalOutcome =
+  | { kind: 'deferred'; record: PendingApprovalRecord }
+  | { kind: 'already_decided'; record: PendingApprovalRecord }
+  | { kind: 'legacy'; record: PendingApprovalRecord }
+  | { kind: 'not_replayable' }
+  | { kind: 'not_recorded' };
+
 export class ChatOrchestrator {
   private readonly _sessionManager: SessionManager;
   private readonly _eventBus: EventBus;
@@ -2985,8 +3014,9 @@ export class ChatOrchestrator {
    *   (ответ/таймаут/отмена): повторный ответ обязан быть отказом
    *   (`already_consumed`), грантом он быть не может;
    * - `restored` — ожидание **восстановлено после рестарта инстанса**
-   *   (снимок из хранилища ожиданий, живого waiter'а нет): ответ применяется
-   *   как грант в сессии.
+   *   (снимок из хранилища ожиданий, живого waiter'а нет). Ответ **фиксируется
+   *   durable** (`record.decision`) и исполняется на ближайшем ходе
+   *   (ADR-155 аддендум B2); `decided` говорит, зафиксировано ли решение уже.
    *
    * `undefined` — такого ожидания у сессии нет.
    */
@@ -3001,19 +3031,102 @@ export class ChatOrchestrator {
     if (this._approvalManager.isPublished(approvalId)) return { kind: 'settled' };
     // Восстановленное ожидание — снимок из хранилища ожиданий (ADR-029).
     const restored = this._approvalManager.getRestored(approvalId);
-    if (restored && restored.sessionId === session.id) return { kind: 'restored', record: restored };
+    if (restored && restored.sessionId === session.id) {
+      return { kind: 'restored', record: restored, decided: restored.decision !== undefined };
+    }
     return undefined;
+  }
+
+  /**
+   * Есть ли вызов в **открытом** хвосте истории сессии (ADR-155, аддендум B2).
+   *
+   * Нужно роуту ответа на восстановленное ожидание: если открытого вызова
+   * нет (его закрыл другой терминальный путь), исполнить решение нечего —
+   * и запись незачем оставлять «до следующего хода».
+   */
+  isOpenToolCall(session: Session, callId: string): boolean {
+    return findOpenToolCallsInHistory(session.messages).some((call) => call.id === callId);
   }
 
   /**
    * ADR-029: снять **восстановленное** ожидание подтверждения.
    *
-   * Вызывается HTTP-роутом при ответе на восстановленное ожидание (живого
-   * waiter'а нет — путь `finish` менеджера не срабатывает). Снимает запись и
-   * в реестре, и в **хранилище ожиданий**. Идемпотентно.
+   * Вызывается HTTP-роутом при ответе на восстановленное ожидание **без**
+   * применимого решения (legacy-запись, вызов уже закрыт) и резолвером начала
+   * хода после исполнения. Снимает запись и в реестре, и в **хранилище
+   * ожиданий**. Идемпотентно.
    */
   async clearPendingApproval(sessionId: string, approvalId: string): Promise<void> {
     await this._approvalManager.removeRestored(approvalId);
+  }
+
+  /**
+   * ADR-155 (аддендум B2): ответ на **восстановленное** ожидание.
+   *
+   * Решение человека становится **durable** (`record.decision`) и исполняется
+   * резолвером начала хода (`_repairOpenCalls`) — исполнение ровно один раз и
+   * с исходным `tool_call_id`. Гранта в сессии здесь **нет**: грант покрывает
+   * любые будущие вызовы инструмента, а человек одобрил конкретный вызов —
+   * раньше из-за этого открытый вызов закрывался tombstone'ом, а одобренный
+   * инструмент не исполнялся вовсе (исход зависел от того, успел ли человек
+   * ответить до старта хода).
+   *
+   * Почему не запускаем ход сами: ход — это запрос модели, его инициирует
+   * человек или очередь (ADR-155 п. 2 — единственный канал доставки), а
+   * «автоход» на ответ в карточке был бы фантомным прогоном без запроса. Пока
+   * хода нет, запись и открытый вызов ждут: ближайший ход (`process-setup`)
+   * исполнит решение, а UI уже убрал карточку по `permission.replied`.
+   *
+   * Исходы:
+   * - `deferred` — решение зафиксировано, исполнит ближайший ход;
+   * - `already_decided` — решение уже было (двойной клик/два клиента): первое в силе;
+   * - `legacy` — запись **без** `callId` (опубликована до B2): доигрывать нечего →
+   *   прежнее поведение (грант в сессии + снятие) решает вызывающий;
+   * - `not_replayable` — связка есть, но вызова в истории уже нет: исполнить
+   *   нечего, ответить человеку надо честно.
+   */
+  async answerRestoredApproval(
+    session: Session,
+    approvalId: string,
+    decision: 'allow' | 'deny',
+    opts: { decidedBy?: string } = {},
+  ): Promise<RestoredApprovalOutcome> {
+    const record = this._approvalManager.getRestored(approvalId);
+    if (!record) return { kind: 'not_replayable' };
+
+    // Legacy-запись (до B2): связки «ожидание ↔ вызов» нет — доигрывать
+    // нечего, поэтому остаётся прежняя семантика (грант в сессии).
+    if (!record.callId) return { kind: 'legacy', record };
+
+    // Вызов уже закрыт (терминальный путь, другой процесс): решение исполнять
+    // не на чем — запись снимаем, чтобы карточка и счётчик не висели вечно.
+    if (!this.isOpenToolCall(session, record.callId)) {
+      await this._approvalManager.removeRestored(approvalId);
+      return { kind: 'not_replayable' };
+    }
+
+    const result = await this._approvalManager.recordPendingDecision(approvalId, decision, {
+      sessionId: session.id,
+      ...(opts.decidedBy ? { decidedBy: opts.decidedBy } : {}),
+    });
+    // Сохранить не удалось (хранилище отказало) — отвечать «принято» нельзя:
+    // после рестарта решение бы исчезло, а вызов закрылся бы tombstone'ом.
+    if (!result) return { kind: 'not_recorded' };
+    return result.applied
+      ? { kind: 'deferred', record: result.record }
+      : { kind: 'already_decided', record: result.record };
+  }
+
+  /**
+   * ADR-155 (аддендум B2): «остановить таймер» для восстановленного ожидания.
+   *
+   * У живого ожидания пауза снимает таймер в памяти, а у восстановленного
+   * таймера нет — он вычисляется при перевзводе из `askedAt` + `timeoutMs`.
+   * Поэтому пауза пишется durable (`timeoutMs: 0`), иначе `hold` был бы пустым
+   * обещанием: ближайший ход снял бы ожидание отказом по истёкшему сроку.
+   */
+  async holdPendingApproval(sessionId: string, approvalId: string): Promise<boolean> {
+    return (await this._approvalManager.holdRestored(approvalId, { sessionId })) !== null;
   }
 
   /**
@@ -5523,90 +5636,201 @@ export class ChatOrchestrator {
       },
     });
 
+    /**
+     * Оценка прав вызова — **тот же вход** проверки, что у вызова шага.
+     *
+     * Один вход на два потребителя (переисполнение `recovery: 'replay'` и
+     * исполнение подтверждённого вызова): второй сборки быть не должно — иначе
+     * пути расходятся в правах (`ADR-025/ADR-029`).
+     */
+    const evaluateCall = (
+      call: RepairToolCall,
+      toolDef: ToolDefinition,
+    ): PermissionDecision => turn.permissionEvaluator.check({
+      toolName: call.name,
+      params: call.args,
+      workingDir: turn.workingDir,
+      ...(turn.allowedRoots ? { allowedRoots: turn.allowedRoots } : {}),
+      capabilities: toolDef.capabilities,
+      authorityContext: {
+        sessionId: session.id,
+        principal: turn.turnPrincipal,
+        ...(turn.effectiveAgentRole ? { agentId: turn.effectiveAgentRole } : {}),
+        turnId: turn.streamId,
+        turnContext: turn.authorityTurn,
+      },
+      toolSource: toolDef.source,
+      agentCapabilities: turn.agentDef?.capabilities,
+      sessionMode: turn.sessionMode,
+      planMode: turn.planMode,
+      planApproved: turn.planApproved,
+      mcpToolSettings: session.settings.mcpToolSettings,
+      shellPolicy: this._getProtectedPaths() ?? undefined,
+      protectedPaths: this._getProtectedPaths() ?? undefined,
+      protectedPathsEnabled: this._getProtectedPathsEnabled(),
+      runtimeDeps: this._runtimeDeps,
+      workspaceReady: turn.workspaceReady,
+    });
+
+    /**
+     * Исполнение вызова после решения человека — общий путь и для
+     * `recovery: 'replay'` (`mode: 'replay'`), и для подтверждённого после
+     * рестарта вызова (`mode: 'approved'`, ADR-155 аддендум B2).
+     *
+     * Отличие режимов ровно в том, что делать с решением permission-слоя:
+     * переисполнение требует строгого `allow` (`ask` в начале хода подтверждать
+     * некому — `null`, решает стратегия), а подтверждённый вызов исполняется и
+     * при `ask` (решение человека уже есть — повторного вопроса нет). `deny` в
+     * обоих случаях исполнения не даёт: при подтверждении человеческий ответ
+     * пишется в историю как **результат отказа** (инструмент точно не
+     * исполнялся), при переисполнении — `null` (стратегия тула).
+     */
+    const runTool = async (
+      call: RepairToolCall,
+      mode: 'replay' | 'approved',
+    ): Promise<ToolCallResult | null> => {
+      const toolDef = this._toolRegistry?.get(call.name);
+      if (!toolDef) return null;
+      if (
+        toolDef.source === 'mcp'
+        && (toolDef.mcpServer == null || !activeMcpSet.has(toolDef.mcpServer))
+      ) {
+        return null;
+      }
+
+      // ADR-025/ADR-029 (инвариант 5): права перепроверяются **перед**
+      // исполнением. Подтверждение выдавалось при прежнем состоянии правил, а
+      // пока висел ask могли появиться `deny` (правило сессии,
+      // `mcpToolSettings`, `toolsDisabled`), включиться режим `plan` или
+      // пропасть workspace. `allow`/`ask` — исполняем (решение человека уже есть,
+      // повторного вопроса нет), `deny` — **не исполняем** и пишем результат
+      // отказа, а не tombstone: инструмент точно не исполнялся, и это правда.
+      const decision = evaluateCall(call, toolDef);
+      if (decision.action === 'deny') {
+        // Переисполнение — не наше дело: вызов закроет стратегия тула.
+        if (mode === 'replay') return null;
+        const deny = buildDenyResult({
+          reason: decision.reason,
+          matchedRule: decision.matchedRule,
+          messageId: decision.messageId,
+          params: decision.params as Record<string, string> | undefined,
+        });
+        return {
+          content: deny.content,
+          metadata: {
+            ...(deny.metadata ?? {}),
+            is_error: true,
+            // Отказ после ask'а — отдельный маркер: видно, что дело не в
+            // переисполнении и не в потере результата.
+            repair: 'denied_after_ask',
+          },
+        };
+      }
+      // Переисполнение допустимо только при строгом `allow`; подтверждённому
+      // вызову `ask` не мешает — человек уже ответил.
+      if (mode === 'replay' && decision.action !== 'allow') return null;
+
+      const context = this._buildToolContext({
+        session,
+        message: turn.message,
+        streamId: turn.streamId,
+        projectForState: turn.projectForState,
+        workingDir: turn.workingDir,
+        ...(turn.allowedRoots ? { allowedRoots: turn.allowedRoots } : {}),
+        ...(turn.sessionWorktree ? { sessionWorktree: turn.sessionWorktree } : {}),
+        provider: turn.provider,
+        providerName: turn.providerName,
+        modelName: turn.modelName,
+        toolPrincipal: turn.toolPrincipal,
+        effectiveAgentRole: turn.effectiveAgentRole,
+        activeMcpServers,
+        executionProfileResolution: turn.executionProfileResolution,
+        browserProfileResolution: turn.browserProfileResolution,
+        workspaceReady: turn.workspaceReady,
+        publishChunk: turn.publishChunk,
+        // id вызова — тот же, что в истории: вложенность событий и
+        // `extra.callId` у саб-агента остаются привязанными к нему.
+        tcId: call.id,
+        permissionRef: { config: turn.permissionConfig },
+        // Коллектор исходящих частей (вложения ответа) принадлежит **ходу**,
+        // которого после рестарта нет. Поэтому тулы, которым он нужен
+        // (`send_attachment`), в доигрывании не участвуют вовсе — резолвер
+        // подтверждения отвечает «повтори вызов» (`RESUME_UNSUPPORTED_TOOLS`),
+        // а не отправляет половину. Для остальных тулов коллектор не нужен,
+        // и пустой массив — точное значение, а не заглушка.
+        outboundParts: [],
+        sessionMode: turn.sessionMode,
+        planMode: turn.planMode,
+        planApproved: turn.planApproved,
+        toolAbortController,
+      });
+      const result = await executeToolDef(toolDef, call.args, context, call.name);
+
+      // ADR-146: результат инструмента проходит **единый** слой фильтрации
+      // контента — тот же, что у цикла шага. Резолвер подтверждения исполняет
+      // ЛЮБОЙ тул (`execute_shell`, `web_fetch`, MCP), его вывод — недоверенный,
+      // и без обёртки/экранирования маркеров он попадал бы в контекст модели
+      // голым (в отличие от replay, ограниченного read-only тулами).
+      if (!this._securityConfig.promptInjection.enabled) {
+        return { content: result.content, ...(result.metadata ? { metadata: result.metadata } : {}) };
+      }
+      const filtered = applyToolContentFilter({
+        toolName: call.name,
+        toolDef,
+        args: call.args,
+        content: result.content,
+        isError: result.isError === true,
+        metadata: result.metadata,
+        workingDir: turn.workingDir,
+        ...(turn.allowedRoots ? { allowedRoots: turn.allowedRoots } : {}),
+        config: this._securityConfig.promptInjection,
+        dictionaryStore: this._dictionaryStore,
+        language: session.settings.language || 'ru',
+      });
+      return {
+        content: filtered.content,
+        ...(filtered.metadata ? { metadata: filtered.metadata } : {}),
+      };
+    };
+
+    /**
+     * Разрешение вызова доигрыванием (ADR-155, аддендум B2): `question` — запись
+     * вопроса, `approval` — ожидание подтверждения (вызов ждёт ответа/исполняется
+     * после `approved`). Порядок важен: `question` гейтится записью вопроса,
+     * `approval` — записью ожидания; они не пересекаются, но оба возвращают
+     * `null` при отсутствии записи — тогда решает стратегия `recovery`.
+     */
+    const approvalResolver = createApprovalResolver({
+      approvals: {
+        listByCallId: (sessionId) => this._approvalManager.listByCallId(sessionId),
+        rearmPending: (record, opts) => this._approvalManager.rearmPending(record, opts),
+        removePending: (approvalId) => this._approvalManager.removeRestored(approvalId),
+      },
+      executeApprovedCall: (call) => runTool(call, 'approved'),
+    });
+    const resolveCall: RepairOpenCallsDeps['resolve'] = async (call, ctx) => {
+      const byQuestion = await questionResolver(call, ctx);
+      if (byQuestion) return byQuestion;
+      return approvalResolver(call, ctx);
+    };
+
     try {
       return await repairOpenCallsBeforeTurn({
         sessionId: session.id,
         sessionManager: this._sessionManager,
         eventBus: this._eventBus,
-        execute: async (call: RepairToolCall): Promise<ToolCallResult | null> => {
-          const toolDef = this._toolRegistry?.get(call.name);
-          if (!toolDef) return null;
-          if (
-            toolDef.source === 'mcp'
-            && (toolDef.mcpServer == null || !activeMcpSet.has(toolDef.mcpServer))
-          ) {
-            return null;
-          }
-          // ADR-029/ADR-025: тот же permission-слой, что у вызова шага. Вход
-          // проверки — тот же, что в цикле: без него правила (пути, режим,
-          // capability, worktree) дали бы другое решение.
-          const decision = turn.permissionEvaluator.check({
-            toolName: call.name,
-            params: call.args,
-            workingDir: turn.workingDir,
-            ...(turn.allowedRoots ? { allowedRoots: turn.allowedRoots } : {}),
-            capabilities: toolDef.capabilities,
-            authorityContext: {
-              sessionId: session.id,
-              principal: turn.turnPrincipal,
-              ...(turn.effectiveAgentRole ? { agentId: turn.effectiveAgentRole } : {}),
-              turnId: turn.streamId,
-              turnContext: turn.authorityTurn,
-            },
-            toolSource: toolDef.source,
-            agentCapabilities: turn.agentDef?.capabilities,
-            sessionMode: turn.sessionMode,
-            planMode: turn.planMode,
-            planApproved: turn.planApproved,
-            mcpToolSettings: session.settings.mcpToolSettings,
-            shellPolicy: this._getProtectedPaths() ?? undefined,
-            protectedPaths: this._getProtectedPaths() ?? undefined,
-            protectedPathsEnabled: this._getProtectedPathsEnabled(),
-            runtimeDeps: this._runtimeDeps,
-            workspaceReady: turn.workspaceReady,
-          });
-          // `deny`/`ask` — переисполнять нельзя (подтверждение в начале хода
-          // подтверждать некому); вызов закроется tombstone'ом.
-          if (decision.action !== 'allow') return null;
-
-          const context = this._buildToolContext({
-            session,
-            message: turn.message,
-            streamId: turn.streamId,
-            projectForState: turn.projectForState,
-            workingDir: turn.workingDir,
-            ...(turn.allowedRoots ? { allowedRoots: turn.allowedRoots } : {}),
-            ...(turn.sessionWorktree ? { sessionWorktree: turn.sessionWorktree } : {}),
-            provider: turn.provider,
-            providerName: turn.providerName,
-            modelName: turn.modelName,
-            toolPrincipal: turn.toolPrincipal,
-            effectiveAgentRole: turn.effectiveAgentRole,
-            activeMcpServers,
-            executionProfileResolution: turn.executionProfileResolution,
-            browserProfileResolution: turn.browserProfileResolution,
-            workspaceReady: turn.workspaceReady,
-            publishChunk: turn.publishChunk,
-            // id вызова — тот же, что в истории: вложенность событий и
-            // `extra.callId` у саб-агента остаются привязанными к нему.
-            tcId: call.id,
-            permissionRef: { config: turn.permissionConfig },
-            // Медиа-части ответа: переисполняются read-only тулы, отправка
-            // вложений (`send_attachment`) не replay — коллектор пустой.
-            outboundParts: [],
-            sessionMode: turn.sessionMode,
-            planMode: turn.planMode,
-            planApproved: turn.planApproved,
-            toolAbortController,
-          });
-          const result = await executeToolDef(toolDef, call.args, context, call.name);
-          return { content: result.content, ...(result.metadata ? { metadata: result.metadata } : {}) };
-        },
-        // ADR-155 (аддендум B1): доменные резолверы. `question` — запись
+        // ADR-029/ADR-025: тот же permission-слой, что у вызова шага (внутри
+        // `runTool`: вход проверки один на оба пути — переисполнение и
+        // исполнение подтверждённого вызова, ADR-155 B2).
+        execute: (call: RepairToolCall) => runTool(call, 'replay'),
+        // ADR-155 (аддендум B1/B2): доменные резолверы. `question` — запись
         // вопроса durable: ход **ждёт** ответа (ожидание перевзводится
-        // `rearmPending`), а не пишет tombstone. Остальные имена — `null`,
-        // решает стратегия `recovery` (`task` доигрывается в boot/`run-cycle`).
-        ...(this._questionService ? { resolve: questionResolver } : {}),
+        // `rearmPending`), а не пишет tombstone. `approval` — durable-ожидание
+        // подтверждения: `approved` → исполнение ровно один раз (`executeApprovedCall`
+        // = `runTool`, гейт повторно не спрашивается), `denied` → отказ с причиной,
+        // не решено → ждём. Остальные имена — `null`, решает стратегия `recovery`
+        // (`task` доигрывается в boot/`run-cycle`).
+        resolve: resolveCall,
         abortSignal: toolAbortController.signal,
       });
     } finally {
@@ -10372,6 +10596,7 @@ export class ChatOrchestrator {
     resumed: number;
     failed: number;
     tombstoned: number;
+    expired?: number;
   }> {
     if (!this._sessionManager) return { resumed: 0, failed: 0, tombstoned: 0 };
     // Уже идёт (boot и ручной повтор одновременно) — второй проход записал бы
@@ -10387,6 +10612,13 @@ export class ChatOrchestrator {
         eventBus: this._eventBus,
         sessionId,
         resumeChild: (childSessionId) => this._replayChildResume(sessionId, childSessionId),
+        // ADR-155 (аддендум B2): вызов с durable-ожиданием подтверждения boot не
+        // закрывает — его закроет резолвер начала хода (`approved` → исполнение,
+        // `denied` → отказ, не решено → ждёт). Истёкшее ожидание — отказ, а не
+        // tombstone: гейт до исполнения означает, что инструмент не исполнялся.
+        // Записи читаются **одной картой** на проход (а не поиском на каждый вызов).
+        loadPendingApprovals: () => this._approvalManager.listByCallId(sessionId),
+        dropPendingApproval: (approvalId) => this._approvalManager.removeRestored(approvalId),
       });
     } finally {
       this._replayInFlight.delete(sessionId);

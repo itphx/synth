@@ -4,6 +4,11 @@
  * Вынесены из оркестратора и саб-агента (`task.ts`), чтобы одинаковые блоки
  * `safeParse → execute → catch` и deny-`toolResult` не дублировались и вели
  * себя единообразно.
+ *
+ * Сама сборка deny-результата живёт в **листовом** `tools/deny-result.ts`
+ * (здесь — реэкспорт): её использует и шов восстановления хода
+ * (`orchestrator/turn-repair-resolvers.ts`), которому этот модуль недоступен по
+ * графу импортов (цикл через `task/tool` → `run-cycle` → `stop-record`).
  */
 
 import type { ToolContext, ToolDefinition, ToolResult } from '@itphx/synth-shared';
@@ -18,69 +23,11 @@ import { argErrorResult } from './arg-error.js';
 import { errorText } from './error-text.js';
 import { boundToolOutput, type ToolOutputLimits } from './output-bound.js';
 
-/** Структурный источник локализованных security-сообщений (ContextConfig). */
-export interface SecurityMessageSource {
-  getSecurityMessage(
-    messageId: string,
-    language?: string,
-    params?: Record<string, string>,
-  ): string | null;
-}
+// Единственная реализация deny-результата — в листовом модуле (`tools/deny-result.ts`):
+// её переиспользует шов восстановления хода, которому этот модуль недостижим.
+export { buildDenyResult } from './deny-result.js';
+export type { BuildDenyResultParams, SecurityMessageSource } from './deny-result.js';
 
-export interface BuildDenyResultParams {
-  /** Причина отказа (для `metadata.permission.reason`). */
-  reason: string;
-  /** Сработавшее permission-правило. */
-  matchedRule?: string;
-  /** id security-сообщения (для локализации и i18n-ключа). */
-  messageId?: string;
-  /** Параметры подстановки security-сообщения. */
-  params?: Record<string, string>;
-  /** Явный текст результата; если не задан — security-сообщение/`Permission denied: <reason>`. */
-  content?: string;
-  /** Источник локализованных security-сообщений (ContextConfig). */
-  contextConfig?: SecurityMessageSource | null;
-  /** Язык security-сообщения (по умолчанию `en` — как было в task.ts). */
-  language?: string;
-  /** Суффикс к тексту (например, причина отказа ask: ` (${why})`). */
-  contentSuffix?: string;
-  /** Эмитить i18n `tool.permission_denied_default`, если `messageId` нет (по умолчанию true). */
-  defaultI18n?: boolean;
-}
-
-/**
- * Формирует deny-`toolResult`: текст (явный/локализованный/fallback), i18n-ключ
- * и блок `permission` в metadata. Единая точка для оркестратора и task.ts.
- */
-export function buildDenyResult(p: BuildDenyResultParams): ToolResult {
-  let content = p.content;
-  if (content == null) {
-    const localized = p.messageId && p.contextConfig
-      ? p.contextConfig.getSecurityMessage(p.messageId, p.language ?? 'en', p.params)
-      : null;
-    content = localized ?? `Permission denied: ${p.reason}`;
-  }
-  if (p.contentSuffix) content = `${content}${p.contentSuffix}`;
-
-  const i18n = p.messageId
-    ? i18nMeta(`security.${p.messageId.replaceAll('-', '_')}`, p.params)
-    : (p.defaultI18n ?? true
-      ? i18nMeta('tool.permission_denied_default')
-      : undefined);
-
-  return {
-    content,
-    isError: true,
-    metadata: {
-      ...(i18n ? { i18n } : {}),
-      permission: {
-        action: 'deny',
-        reason: p.reason,
-        matched_rule: p.matchedRule,
-      },
-    },
-  };
-}
 
 /**
  * Capability, требующие runtime (PROP-138 Ф1, слайс 138c).

@@ -546,8 +546,9 @@
   `SessionPendingApproval`; появляется при публикации `permission.asked`, снимается при
   ответе/таймауте/отмене хода/каскадном отказе; после рестарта инстанса живой реестр
   ожиданий пуст, а этот список — источник восстановления: `GET /:id/permissions` отдаёт
-  такие ожидания с `restored: true`, а ответ на них применяется как грант в сессии —
-  подробности в разделе «engine/permission/*»).
+  такие ожидания с `restored: true`, а ответ на них фиксируется **durable-решением** и
+  исполняется резолвером начала хода (ADR-155, аддендум B2) — подробности в разделе
+  «engine/permission/*»).
 - **Шина** (`events/bus.ts`): адресная доставка по `BusEvent.recipient` (подписчик с чужим
   `recipient` событие не получает; широковещание — только для гибридного моста), **глобальный**
   монотонный `eventSeq` (сквозной по всем сессионным каналам инстанса — точка догона одна на
@@ -889,7 +890,7 @@
   60 с, ключ — `Authorization`, 429 `RATE_LIMITED` + `Retry-After`) навешен в managed backend
   (`packages/backend/src/routes/sessions.ts`, import/import-batch/export/fork/merge); в
   standalone-core маршрутов импорта/экспорта нет, счётчиков не заводится.
-- `server/routes/*` — `health`, `hybrid`, `auth`, `sessions` (`GET /:id/memory` — агрегаты памяти сессии для вкладки «Память», ADR-107; `GET/PATCH /:id/optimization*` (ADR-119) + `POST /:id/optimization/check|cancel-summarization` — вкладка «Контекст», настройки читает движок на core, поэтому маршруты обязаны жить в общей фабрике (в гибриде `remote:` форвардится клиентом); `GET/PUT /:id/mcp` — MCP-скоуп сессии (backend регистрирует свою, более строгую версию раньше); `GET /:id/secrets` — карта обфускации по праву раскрытия (`resolveCanRevealSecrets`); `GET /:id/permissions` — ожидающие ответа подтверждения сессии (ADR-029; восстановление полосы подтверждения после перезагрузки страницы; источник — seam `ChatOrchestrator.listPendingApprovals` → `PermissionApprovalManager.listPending`, состояние в памяти процесса; **плюс** восстановленные после рестарта инстанса ожидания из **хранилища ожиданий** (`storage/ports/pending-approval-repository.ts`; файл `{dataDir}/pending-approvals.json`, in-memory, PostgreSQL — таблица `pending_approvals`, миграция 034) — с признаком `restored: true` и `held: true` (таймера после рестарта нет); в гибриде `remote:` форвардится клиентом); **счётчик подтверждений в DTO сессии** — поле `pending_approvals` (ADR-029; `serializeSession` c опцией `pendingApprovals`; список сессий и `GET /:id` — источник seam `ChatOrchestrator.listPendingApprovalCounts` → `PermissionApprovalManager.listPendingCounts`; считается один раз на запрос; значение — из реестра ожиданий (живые + восстановленные)); `POST /:id/permissions/:approvalId` — ответ на подтверждение; для **восстановленного** ожидания (`resolvePendingApproval → restored`) ответ применяется как грант в сессии (`allow`), снимает ожидание (`deny`), а `hold` даёт `400` (обход `ApprovalRegistry.claim` — привязки к восстановленному id нет); `POST /:id/background` — detach блокирующих прогонов, ADR-111; вложенные маршруты `attachments.ts` — `POST /:id/attachments` / `GET /:id/attachments/:partId`), `messages`, `projects` (`memory` — политика памяти проекта),
+- `server/routes/*` — `health`, `hybrid`, `auth`, `sessions` (`GET /:id/memory` — агрегаты памяти сессии для вкладки «Память», ADR-107; `GET/PATCH /:id/optimization*` (ADR-119) + `POST /:id/optimization/check|cancel-summarization` — вкладка «Контекст», настройки читает движок на core, поэтому маршруты обязаны жить в общей фабрике (в гибриде `remote:` форвардится клиентом); `GET/PUT /:id/mcp` — MCP-скоуп сессии (backend регистрирует свою, более строгую версию раньше); `GET /:id/secrets` — карта обфускации по праву раскрытия (`resolveCanRevealSecrets`); `GET /:id/permissions` — ожидающие ответа подтверждения сессии (ADR-029; восстановление полосы подтверждения после перезагрузки страницы; источник — seam `ChatOrchestrator.listPendingApprovals` → `PermissionApprovalManager.listPending`, состояние в памяти процесса; **плюс** восстановленные после рестарта инстанса ожидания из **хранилища ожиданий** (`storage/ports/pending-approval-repository.ts`; файл `{dataDir}/pending-approvals.json`, in-memory, PostgreSQL — таблица `pending_approvals`, миграции 034/053/054) — с признаком `restored: true` и `held: true` (таймера после рестарта нет); в гибриде `remote:` форвардится клиентом); **счётчик подтверждений в DTO сессии** — поле `pending_approvals` (ADR-029; `serializeSession` c опцией `pendingApprovals`; список сессий и `GET /:id` — источник seam `ChatOrchestrator.listPendingApprovalCounts` → `PermissionApprovalManager.listPendingCounts`; считается один раз на запрос; значение — из реестра ожиданий (живые + восстановленные)); `POST /:id/permissions/:approvalId` — ответ на подтверждение; для **восстановленного** ожидания (`resolvePendingApproval → restored`) ответ фиксирует durable-решение (`allow`/`deny`) и **не** выдаёт грант в сессии (ADR-155 аддендум B2 — исполняет резолвер начала хода; `deferred`/`already_decided` → `200`, `legacy` → прежний путь гранта, `not_replayable` → `409 APPROVAL_NOT_REPLAYABLE`, `not_recorded` → `500 APPROVAL_NOT_RECORDED`), а `hold` → `200` с durable-паузой `timeoutMs:0` (обход `ApprovalRegistry.claim` — привязки к восстановленному id нет); `POST /:id/background` — detach блокирующих прогонов, ADR-111; вложенные маршруты `attachments.ts` — `POST /:id/attachments` / `GET /:id/attachments/:partId`), `messages`, `projects` (`memory` — политика памяти проекта),
   `project-transfer` (publish/fork-local + `GET /:id/publish/progress` — прогресс публикации;
   реестр `remote/transfer-progress.ts`, in-memory, ключ `userId:projectId`, TTL 10 мин),
   `project-portable`, `providers`, `models`, `agents`, `fs`, `queue`, `updates`,
@@ -1713,10 +1714,13 @@
   **Живой реестр — в памяти процесса** (`PermissionApprovalManager._pending`):
   после рестарта инстанса он пуст. **Персистентная копия ожидания — в отдельном
   порте слоя хранения** `storage/ports/pending-approval-repository.ts`
-  (`PendingApprovalRecord`: `approvalId`/`sessionId`/`ownerId?`/`toolName`/`arguments`/
+  (`PendingApprovalRecord`: `approvalId`/`sessionId`/`ownerId?`/`toolName`/
+  `callId?`/`action?`/`target?`/`decision?`/`decidedAt?`/`decidedBy?`/`arguments`/
   `reason`/`trigger?`/`askedAt`/`timeoutMs`/`turnId?`/`principal?`; реализации —
   файловая `{dataDir}/pending-approvals.json`, in-memory и PostgreSQL — таблица
-  `pending_approvals`, миграция `034`; контрактный suite обязателен). Отдельная
+  `pending_approvals`, миграции `034` (+ `053_pending_approval_call_id`:
+  `call_id`/`action`/`target`, `054_pending_approval_decision`:
+  `decision`/`decided_at`/`decided_by`); контрактный suite обязателен). Отдельная
   таблица, а не поле документа сессии: документ сессии пишется полной заменой
   (`save`), а результаты параллельных тулов — точечно (`appendMessage`, ADR-118 §4) →
   запись ожидания в тот же документ затирала бы точечные записи (гонка lost
@@ -1730,13 +1734,32 @@
   **Вид ожидания** — `ChatOrchestrator.resolvePendingApproval(session, approvalId)`:
   `live` (реестр в памяти) / `settled` (опубликовано этим процессом и уже закрыто —
   повторный ответ обязан быть отказом, а не грантом) / `restored` (снимок из хранилища
-  ожиданий, живого waiter'а нет) / `undefined`. **Ответ на восстановленное ожидание**
-  (`POST /api/v2/sessions/:id/permissions/:approvalId`): живого waiter'а нет — прежний
-  вызов разбудить нечем, поэтому `allow` применяется как **грант в сессии**
-  (`grantSessionToolAllow` → allow-правило в `session.settings.permission.rules`),
-  `deny` — просто снимает ожидание, `hold` — `400` (таймера, который останавливать,
-  не существует). Ветка ответа **обходит `ApprovalRegistry.claim`** — привязки к
-  восстановленному id нет (реестр Authority живёт в памяти процесса), доступ к
+  ожиданий, живого waiter'а нет; `decided` — решение уже зафиксировано) / `undefined`.
+  **Ответ на восстановленное ожидание** (`POST /api/v2/sessions/:id/permissions/:approvalId`
+  → `ChatOrchestrator.answerRestoredApproval`): живого waiter'а нет, поэтому ответ
+  фиксирует **durable-решение** (`record.decision`, ADR-155 аддендум B2) и **не снимает**
+  запись и **не выдаёт** сессионного гранта: грант покрыл бы любые будущие вызовы
+  инструмента, а человек одобрил конкретный. Решение исполняет резолвер начала хода
+  (`createApprovalResolver`): `approved` → исполнение ровно один раз
+  (`runTool(call,'approved')` + исходный `tool_call_id`, маркер `repair:'resumed'`), запись
+  снимается **до** исполнения (повторный repair инструмент второй раз не исполнит).
+  Исходы ответа: `deferred`/`already_decided` (`200`, первое решение в силе),
+  `legacy` (запись без `callId` — прежнее поведение: грант в сессии + снятие),
+  `not_replayable` (открытого вызова уже нет → `409 APPROVAL_NOT_REPLAYABLE`),
+  `not_recorded` (решение не сохранилось → `500 APPROVAL_NOT_RECORDED`). `hold` для
+  восстановленного ожидания пишется **durable** (`timeoutMs:0`, таймера в памяти нет —
+  он вычисляется при перевзводе из `askedAt`+`timeoutMs`; пауза — не решение).
+  **Что перепроверяется перед исполнением:** permission-слой считается заново
+  (`evaluateCall`: `deny`, появившийся пока висел ask → результат-отказ
+  `repair:'denied_after_ask'`, а не исполнение и не tombstone), а результат проходит
+  **единый фильтр контента** (ADR-146, `applyToolContentFilter`) — резолвер исполняет
+  любой тул, значит вывод недоверенный (`replay` ограничен read-only тулами, здесь
+  ограничения нет). Тулы, чей результат доставить нечем (`RESUME_UNSUPPORTED_TOOLS` —
+  `send_attachment`: коллектор исходящих частей принадлежал умершему ходу), не
+  доигрываются: отказ `permission.repair_not_resumable` и снятие записи. Ветка ответа
+  **обходит `ApprovalRegistry.claim`** — привязки к восстановленному id нет (реестр
+  Authority живёт в памяти процесса); `action`/`target` в записи нужны, чтобы
+  перевзведённое ожидание восстановило привязку (ADR-106 Ф3), доступ к
   сессии решает граничный prefix-guard (`server/session-access-guard.ts`, вид `write`
   по HTTP-методу); `engine/security/*` — injection/shell/protected paths
   (`shell-guard.ts` — минимальные явные правила: protected paths/external/префиксы
@@ -2623,6 +2646,16 @@
   Исполнение идёт **обычным путём** (`orchestrator._buildToolContext` + permission-слой хода) — второй
   сборки `ToolContext` быть не должно; переисполняются только read-only тулы (`recovery: 'replay'`,
   гейт — `engine/tools/recovery-census.test.ts`).
+  `turn-repair-resolvers.ts` — **доменные резолверы** (ADR-155, аддендум B1/B2): `createQuestionResolver`
+  (запись вопроса: `answered` → результат из записи, `pending` → перевзвод `rearmPending`,
+  `cancelled` → причина) и `createApprovalResolver` (ожидание подтверждения: перевзвод по durable-записи
+  и решение человека; `approved` → исполнение **ровно один раз** с исходным `tool_call_id`,
+  `denied`/`timeout`/`cancelled` → результат-отказ, `RESUME_UNSUPPORTED_TOOLS` (`send_attachment`) —
+  «повтори вызов»). Boot-гейт — `resumeOpenTaskCalls({loadPendingApprovals})`: вызов с durable-записью
+  ожидания boot **не закрывает** (записи с `decision` — тоже), истёкшее ожидание закрывает
+  `approval_expired`; **boot ожидание не перевзводит** — перевзвод требует живого хода (`abortSignal` +
+  подписки сессии), иначе `permission.asked` ушёл бы в 0 подписок и реестр снял бы запись как
+  `noSubscribers`.
 - `engine/stop-reason.ts`, `engine/stop-record.ts` — ADR-150: **durable причина остановки хода**.
   `stop-reason.ts` — нормализатор (`StopReason = provider_error|steps_limit|context_budget|
   stopped_by_user|denied|empty|internal|restart|orphaned`; `empty` — пустой финал), `buildStopRecord` — служебное `user`-сообщение
@@ -3752,7 +3785,7 @@
   (`sessions/stats.ts`) оно не становится.
 - `sessions/stats.ts` — `computeSessionStats` (ADR-070): usage сообщений + рекурсивный usage
   саб-агентов (tool `task`), агрегаты по агентам/пользователям — для `GET /api/v2/sessions/:id/stats`.
-- `queue/processor.ts` — `QueueProcessor`/`QueueProcessorManager`; надёжный «Стоп» — `requestStop()` (in-memory запрос: будит backoff, абортит активный LLM-вызов) + `_shouldStop`/`_handleStopRequest` (проверка in-memory запроса и персистентного `status.cancelRequested` на границах цикла; **«Стоп» останавливает только активный ход — очередь (`pendingMessages`) сохраняется целиком**, решение владельца 2026-11-01: снимаются `blocked`/`cancelRequested`/`currentStream`/`retry`, публикуется `queue.state` (счётчики по фактической очереди) и `stream.cancelled` ровно один раз; автозапуска обработки нет — продолжение через `POST /queue/:sessionId/resume` или новую постановку сообщения). Публикация приёма: `message.accepted` (адресное, без текста) и `message.enqueued` (**адресное — только отправителю/владельцу сессии; владельца нет — не публикуется**, со снимком сообщения — снимок уже обфусцирован, `ord` нет; `enqueueUserMessage` → `delivery:'queue'`, `enqueueSteerMessage` → `delivery:'steer'`; при отказе постановки события нет). **Перенос из очереди в очередь инъекций (`fromPending`) — атомарный**: под одним локом сессии проверяется лимит, сообщение снимается из `pendingMessages` и его user-копия из истории (по `metadata.stream_id`, кроме активного стрима) — и только потом публикуется `message.enqueued` (иначе клиент увидел бы реплику в `pending_messages` и удалил её из ленты как «вернувшуюся в очередь»); отказ по лимиту → `reason:'limit'` (429, очередь не тронута), сообщения нет в очереди → `reason:'not_found'` (404, повторный steer того же id). **Терминальная ошибка хода (`stream.error`, `can_retry:false`) — та же семантика, что у «Стопа»**: упавшее сообщение снимается из очереди (оно уже в истории с `last_error`), в той же мутации ставится `status.queueStopped`/`queueStoppedAt`, публикуется `queue.stalled` (ровно один раз — флаг `_queueStalledPublished`), цикл выходит (`break`) — автозапуска нет; recoverable-ошибка (`stream.retry`) очередь **не** останавливает. Состояние элемента очереди — единый хелпер `queue/queue-status.ts` (`pendingQueueStatuses`/`queueItemId`): он же питает `queue.state.items` и аддитивное поле DTO `pending_messages[].queue_status` (`starting`/`queued`), по которому клиент строит панель очереди — позиционная эвристика «первый элемент — сообщение хода» неверна (`_resumeMessage` обрабатывается первым, хотя его нет в `pendingMessages`; `reorderPendingMessages` ставит его куда угодно). **Старт хода — только через `claimPending`** (аддендум ADR-118 2026-12-02): проверка «элемент ещё в очереди» и запись `blocked`/`currentStream` — одна мутация под локом порта, поэтому возврат сообщения в момент старта больше не даёт «призрачного хода» (нет захвата — нет `stream.start` и материализации; `metadata.resumed: true` — исключение recovery).
+- `queue/processor.ts` — `QueueProcessor`/`QueueProcessorManager`; надёжный «Стоп» — `requestStop()` (in-memory запрос: будит backoff, абортит активный LLM-вызов) + `_shouldStop`/`_handleStopRequest` (проверка in-memory запроса и персистентного `status.cancelRequested` на границах цикла; **«Стоп» останавливает только активный ход — очередь (`pendingMessages`) сохраняется целиком**, решение владельца 2026-11-01: снимаются `blocked`/`cancelRequested`/`currentStream`/`retry`, публикуется `queue.state` (счётчики по фактической очереди) и `stream.cancelled` ровно один раз; автозапуска обработки нет — продолжение через `POST /queue/:sessionId/resume` или новую постановку сообщения). Публикация приёма: `message.accepted` (адресное, без текста) и `message.enqueued` (**адресное — только отправителю/владельцу сессии; владельца нет — не публикуется**, со снимком сообщения — снимок уже обфусцирован, `ord` нет; `enqueueUserMessage` → `delivery:'queue'`, `enqueueSteerMessage` → `delivery:'steer'`; при отказе постановки события нет). **Перенос из очереди в очередь инъекций (`fromPending`) — атомарный**: под одним локом сессии проверяется лимит, сообщение снимается из `pendingMessages` и его user-копия из истории (по `metadata.stream_id`, кроме активного стрима) — и только потом публикуется `message.enqueued` (иначе клиент увидел бы реплику в `pending_messages` и удалил её из ленты как «вернувшуюся в очередь»); отказ по лимиту → `reason:'limit'` (429, очередь не тронута), сообщения нет в очереди → `reason:'not_found'` (404, повторный steer того же id). **Терминальная ошибка хода (`stream.error`, `can_retry:false`) — та же семантика, что у «Стопа»**: упавшее сообщение снимается из очереди (оно уже в истории с `last_error`), в той же мутации ставится `status.queueStopped`/`queueStoppedAt`, публикуется `queue.stalled` (ровно один раз — флаг `_queueStalledPublished`), цикл выходит (`break`) — автозапуска нет; recoverable-ошибка (`stream.retry`) очередь **не** останавливает. Состояние элемента очереди — единый хелпер `queue/queue-status.ts` (`pendingQueueStatuses`/`queueStreamId` — **идентификатор потока**, не элемента: элемент адресуется `Message.id`): он же питает `queue.state.items` (там `id` = `Message.id`, поток — отдельным аддитивным `streamId`; синтетический `starting`-элемент «живой стрим без сообщения в очереди» отдаётся с `id == streamId`) и аддитивное поле DTO `pending_messages[].queue_status` (`starting`/`queued`), по которому клиент строит панель очереди — позиционная эвристика «первый элемент — сообщение хода» неверна (`_resumeMessage` обрабатывается первым, хотя его нет в `pendingMessages`; `reorderPendingMessages` ставит его куда угодно). **Старт хода — только через `claimPending`** (аддендум ADR-118 2026-12-02): проверка «элемент ещё в очереди» и запись `blocked`/`currentStream` — одна мутация под локом порта, поэтому возврат сообщения в момент старта больше не даёт «призрачного хода» (нет захвата — нет `stream.start` и материализации; `metadata.resumed: true` — исключение recovery).
 - `remote/*` — клиент, сессии, credentials, device-flow, transfer, aggregate, event-bridge.
   **Журнал проекта в гибриде (ADR-130):** журнал вынесен из детали проекта, поэтому
   `remote/client.ts#getProjectLog(id, {limit, offset})` — единственный способ прочитать

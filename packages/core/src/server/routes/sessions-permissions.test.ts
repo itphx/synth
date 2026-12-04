@@ -389,13 +389,20 @@ describe('HTTP: счётчик подтверждений в DTO сессии (A
  * инстанса).
  *
  * Живой реестр ожиданий живёт в памяти процесса: после рестарта он пуст, а
- * ожидание остаётся в документе сессии (`Session.pendingApprovals`). Снимок
- * `GET /:id/permissions` отдаёт его с признаком `restored: true`, а ответ
- * применяется как **грант в сессии** (живого waiter'а нет — разбудить
- * прежний вызов нечем).
+ * ожидание остаётся в **хранилище ожиданий**. Снимок `GET /:id/permissions`
+ * отдаёт его с признаком `restored: true`.
  *
- * Здесь — **настоящий** оркестратор (не мок): проверяем связку
- * `resolvePendingApproval` → `grantSessionToolAllow` → `clearPendingApproval`
+ * Исход ответа зависит от того, есть ли у записи связка с вызовом
+ * (`callId`, ADR-155 аддендум B2):
+ * - запись **без** `callId` (legacy) — прежнее поведение: `allow` применяется
+ *   как грант в сессии (живого waiter'а нет — разбудить прежний вызов нечем),
+ *   запись снимается;
+ * - запись **с** `callId` — ответ фиксируется как durable-решение и исполняется
+ *   резолвером начала хода (покрыто `engine/orchestrator-pending-approvals.test.ts`
+ *   и `sessions.test.ts`).
+ *
+ * Здесь записи — legacy (без `callId`), поэтому блок проверяет прежний путь:
+ * связку `resolvePendingApproval` → `grantSessionToolAllow` → `clearPendingApproval`
  * и HTTP-контракт ответа.
  */
 describe('HTTP: восстановленное ожидание подтверждения (после рестарта, ADR-029)', () => {
@@ -558,20 +565,25 @@ describe('HTTP: восстановленное ожидание подтверж
     expect(after.settings.permission?.rules?.gated_tool).toBeUndefined();
   });
 
-  it('«Остановить таймер» (hold) на восстановленном ожидании — 400', async () => {
+  it('«Остановить таймер» (hold) на восстановленном ожидании — пауза durable (200)', async () => {
     const world = createRealApp(tmpDir);
     const session = await world.sessionManager.createSession({ title: 'S', userId: 'local' });
-    await seedRestored(world, session.id, 'ap-restored');
+    // Запись с таймаутом: без durable-паузы ближайший ход снял бы её по сроку.
+    await seedRestored(world, session.id, 'ap-restored', { timeoutMs: 60_000 });
 
     const res = await world.app.request(`/api/v2/sessions/${session.id}/permissions/ap-restored`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'hold' }),
     });
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: 'ok', action: 'hold', restored: true });
 
-    // Ожидание осталось на месте — отказ не снимает вопрос.
-    expect(await world.repository.list('s1')).toEqual([]);
+    // Пауза записана в хранилище (`timeoutMs: 0`), а не только в памяти:
+    // у восстановленного ожидания таймера в процессе нет — он вычисляется
+    // при перевзводе из `askedAt` + `timeoutMs`.
+    expect((await world.repository.list())[0]?.timeoutMs).toBe(0);
+    // Пауза — не ответ: ожидание на месте, вопрос всё ещё ждёт ответа.
     expect((await world.repository.list()).length).toBe(1);
   });
 

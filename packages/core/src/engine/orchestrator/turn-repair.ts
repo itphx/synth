@@ -51,7 +51,9 @@ import type { SessionManager } from '../../sessions/manager.js';
 import { publishSessionSummary } from '../../sessions/session-events.js';
 import { serializeMessage } from '../../server/serialize.js';
 import { warning } from '../../logger.js';
-import { t as sm } from '../system-messages.js';
+import { t as sm, i18n as i18nMeta } from '../system-messages.js';
+import { isApprovalTimedOut } from '../permission/approval.js';
+import type { PendingApprovalRecord } from '../../storage/ports/pending-approval-repository.js';
 import { findChildSessionByCallId } from '../tools/task/child-session.js';
 // ADR-155 (аддендум): стратегия восстановления объявлена у каждого встроенного
 // тула (`ToolDefinition.recovery`), каталог наполняет `tools/index.ts`.
@@ -107,6 +109,11 @@ export interface ResumeOpenTaskCallsResult {
   failed: number;
   /** Прочие инструменты — tombstone по стратегии восстановления тула. */
   tombstoned: number;
+  /**
+   * Подтверждение истекло, пока инстанс был выключен — вызов закрыт отказом
+   * (`permission.repair_expired`), инструмент не исполнялся (ADR-155, аддендум B2).
+   */
+  expired?: number;
   /** Вызовы, уже закрытые параллельным путём (результат не дописан). */
   skipped?: number;
 }
@@ -257,6 +264,12 @@ const RESOLVER_TOOLS: ReadonlySet<string> = new Set(['task', 'question']);
  *
  * Tombstone остаётся страховкой: резолвер вернул `null` (записи нет, сервис
  * недоступен) — вызов закрывается по стратегии тула.
+ *
+ * Список — **только по имени тула**. Подтверждения прав (ADR-155, аддендум B2)
+ * в него не входят: их гейт — **наличие durable-записи ожидания** у конкретного
+ * вызова (`findPendingApproval`), потому что подтверждение может запросить любой
+ * инструмент (`execute_shell`, `write_file`, `task`, MCP), и список имён был бы
+ * неполным по определению.
  */
 const TURN_RESOLVER_TOOLS: ReadonlySet<string> = new Set(['question']);
 
@@ -325,13 +338,14 @@ export interface ClosePlan {
   content: string;
   metadata: Record<string, unknown>;
   /**
-   * Категория итога: доменный резолвер, переисполнение (`replayed`), tombstone.
+   * Категория итога: доменный резолвер, переисполнение (`replayed`), tombstone,
+   * отказ по истёкшему подтверждению (`expired`).
    *
    * `replayed` добавляет доигрывание открытых вызовов в начале хода
    * (`turn-repair-replay.ts`): запись та же, отличается только счётчик и
    * метаданные результата.
    */
-  kind: 'resolved' | 'replayed' | 'tombstoned' | 'failed';
+  kind: 'resolved' | 'replayed' | 'tombstoned' | 'failed' | 'expired';
 }
 
 /** Итог записи пачки закрытий: что реально дописано и сколько пропущено. */
@@ -539,6 +553,11 @@ function taskErrorEnvelope(reason: string, childSessionId?: string): string {
  *  - `question` (и будущие тулы с резолвером в начале хода) — вызов **не
  *    трогаем**: его закроет `repairOpenCallsBeforeTurn` резолвером
  *    (`TURN_RESOLVER_TOOLS`);
+ *  - вызов с **durable-ожиданием подтверждения** (`findPendingApproval`) — тоже
+ *    **не трогаем**: гейт прав стоит до исполнения, значит человек ещё
+ *    подтверждение не выдал/не отказал, а tombstone убил бы и вопрос, и
+ *    возможное исполнение (ADR-155, аддендум B2). Истёкшее ожидание — отказ,
+ *    а не tombstone: инструмент точно не исполнялся;
  *  - любой другой инструмент → tombstone по стратегии восстановления тула
  *    (`tombstoneFor`): для тулов с побочными эффектами — «проверь состояние»,
  *    для read-only и неизвестных — `tool.result_lost`.
@@ -551,9 +570,32 @@ export async function resumeOpenTaskCalls(deps: {
   sessionId: string;
   /** Возобновление ребёнка (внедряется вызывающим). `null` — недоступно. */
   resumeChild: (childSessionId: string) => Promise<ToolCallResult | null>;
+  /**
+   * Ожидания подтверждений сессии, индексированные по `tool_call_id`
+   * (ADR-155, аддендум B2) — **одно чтение хранилища на проход**.
+   *
+   * Гейт по **наличию durable-записи**, а не по имени тула (`TURN_RESOLVER_TOOLS`):
+   * подтверждения запрашивает почти любой инструмент (`execute_shell`, `write_file`,
+   * `task`, MCP), и список имён был бы неполным по определению. Записи нет
+   * (legacy без `callId`/ожидание уже снято) — вызов закрывается по стратегии тула.
+   *
+   * Boot ожидание **не перевзводит** (в отличие от `question`): перевзвод — это
+   * ожидание ответа человека, а старт инстанса ждать не должен (UI может быть
+   * ещё не подключён, и `permission.asked` ушёл бы в 0 подписок — реестр снял бы
+   * такое ожидание как `noSubscribers` и уничтожил бы durable-запись). Поэтому
+   * перевзвод живёт в резолвере начала хода: там уже есть живой `abortSignal`
+   * («Стоп» снимает ожидание) и подписки сессии.
+   */
+  loadPendingApprovals?: () => Promise<ReadonlyMap<string, PendingApprovalRecord>>;
+  /** Снять истёкшее ожидание (durable-запись); ошибка не ломает boot. */
+  dropPendingApproval?: (approvalId: string) => Promise<void>;
 }): Promise<ResumeOpenTaskCallsResult> {
   const open = await findOpenToolCalls(deps.sessionManager, deps.sessionId);
   if (open.length === 0) return { resumed: 0, failed: 0, tombstoned: 0 };
+
+  // Одна карта ожиданий на проход (а не поиск на каждый вызов): boot читает
+  // хранилище один раз — раньше это было N полных `list(sessionId)`.
+  const approvals = await loadPendingApprovalsSafely(deps);
 
   // Фаза (а): долгие операции — вне лока сессии.
   const plans: ClosePlan[] = [];
@@ -561,6 +603,33 @@ export async function resumeOpenTaskCalls(deps: {
     // Доменный резолвер в начале хода (`question`) — boot его не закрывает:
     // ожидание перевзводится, и человек успевает ответить (см. `TURN_RESOLVER_TOOLS`).
     if (TURN_RESOLVER_TOOLS.has(call.name)) continue;
+
+    // Подтверждение прав (ADR-155, аддендум B2): человеку ещё не ответили или
+    // ответ пришёл, но вызов не доигран — закрывать нельзя, иначе подтверждение
+    // теряется вместе с возможным исполнением.
+    const pendingApproval = approvals?.get(call.id) ?? null;
+    if (pendingApproval) {
+      // Решение человека **уже зафиксировано** (`decision`) — его исполняет
+      // резолвер начала хода, а не boot (исполнение — не дело старта инстанса).
+      // Срок здесь не важен: ответ пришёл раньше дедлайна или после — решение
+      // важнее таймера.
+      if (pendingApproval.decision) continue;
+      if (!isApprovalTimedOut(pendingApproval)) continue;
+      await dropPendingApprovalSafely(deps, pendingApproval.approvalId);
+      plans.push({
+        call,
+        content: sm('permission.repair_expired'),
+        metadata: {
+          approval_id: pendingApproval.approvalId,
+          is_error: true,
+          repair: 'approval_expired',
+          i18n: i18nMeta('permission.repair_expired'),
+        },
+        kind: 'expired',
+      });
+      continue;
+    }
+
     if (call.name !== 'task') {
       plans.push({ call, ...tombstoneFor(call), kind: 'tombstoned' });
       continue;
@@ -619,9 +688,11 @@ export async function resumeOpenTaskCalls(deps: {
   let resumed = 0;
   let failed = 0;
   let tombstoned = 0;
+  let expired = 0;
   for (const plan of outcome.applied) {
     if (plan.kind === 'resolved') resumed += 1;
     else if (plan.kind === 'failed') failed += 1;
+    else if (plan.kind === 'expired') expired += 1;
     else tombstoned += 1;
   }
 
@@ -629,6 +700,44 @@ export async function resumeOpenTaskCalls(deps: {
     resumed,
     failed,
     tombstoned,
+    ...(expired > 0 ? { expired } : {}),
     ...(outcome.skipped > 0 ? { skipped: outcome.skipped } : {}),
   };
+}
+
+/**
+ * Ожидания подтверждений сессии — сбой чтения не должен ломать boot.
+ *
+ * Ошибка трактуется как «ожиданий нет»: вызовы закроются стратегией тула, а не
+ * останутся открытыми навсегда (без результата история сломана сильнее).
+ */
+async function loadPendingApprovalsSafely(deps: {
+  loadPendingApprovals?: () => Promise<ReadonlyMap<string, PendingApprovalRecord>>;
+}): Promise<ReadonlyMap<string, PendingApprovalRecord> | null> {
+  if (!deps.loadPendingApprovals) return null;
+  try {
+    return await deps.loadPendingApprovals();
+  } catch (err) {
+    warning(
+      LOG_GROUP,
+      `не удалось прочитать ожидания подтверждений сессии: ${errorText(err)}`,
+    );
+    return null;
+  }
+}
+
+/** Снять истёкшее ожидание — best-effort: его удалит и следующий restore-цикл. */
+async function dropPendingApprovalSafely(
+  deps: { dropPendingApproval?: (approvalId: string) => Promise<void> },
+  approvalId: string,
+): Promise<void> {
+  if (!deps.dropPendingApproval) return;
+  try {
+    await deps.dropPendingApproval(approvalId);
+  } catch (err) {
+    warning(
+      LOG_GROUP,
+      `не удалось снять истёкшее ожидание подтверждения ${approvalId}: ${errorText(err)}`,
+    );
+  }
 }

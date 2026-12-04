@@ -67,6 +67,14 @@ import {
   MIGRATION_052_SESSION_PARENT_CALL_ID,
   MIGRATION_052_NAME,
 } from './052-session-parent-call-id.js';
+import {
+  MIGRATION_053_PENDING_APPROVAL_CALL_ID,
+  MIGRATION_053_NAME,
+} from './053-pending-approval-call-id.js';
+import {
+  MIGRATION_054_PENDING_APPROVAL_DECISION,
+  MIGRATION_054_NAME,
+} from './054-pending-approval-decision.js';
 
 /** Одна версионированная SQL-миграция. */
 export interface PostgresMigration {
@@ -151,6 +159,14 @@ export const MIGRATIONS: readonly PostgresMigration[] = [
   // ADR-155 п. 5: durable-связка «tool-вызов `task` ↔ дочерняя сессия»
   // (`sessions.parent_call_id`) — без неё открытый вызов после рестарта не доиграть.
   { version: 52, id: MIGRATION_052_NAME, sql: MIGRATION_052_SESSION_PARENT_CALL_ID },
+  // ADR-155 (аддендум B2): durable-связка «ожидание подтверждения ↔ вызов»
+  // (`pending_approvals.call_id`) — без неё подтверждённый вызов после рестарта
+  // закрывался tombstone'ом, а инструмент не исполнялся.
+  { version: 53, id: MIGRATION_053_NAME, sql: MIGRATION_053_PENDING_APPROVAL_CALL_ID },
+  // ADR-155 (аддендум B2): durable-решение человека по восстановленному
+  // ожиданию (`pending_approvals.decision/decided_at/decided_by`) — ответ на
+  // восстановленное ожидание фиксируется, а не превращается в грант в сессии.
+  { version: 54, id: MIGRATION_054_NAME, sql: MIGRATION_054_PENDING_APPROVAL_DECISION },
 ];
 
 /** Последняя (ожидаемая) версия схемы. */

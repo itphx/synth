@@ -38,6 +38,7 @@ import type {
 import { ChatOrchestrator } from '../../engine/orchestrator.js';
 import type { ContextBuilder } from '../../engine/context/builder.js';
 import type { MutateMetaOptions, SessionMeta } from '../../storage/ports/session-repository.js';
+import type { PendingApprovalRecord } from '../../storage/ports/pending-approval-repository.js';
 import type { PromptDiagnostics } from '../../engine/orchestrator.js';
 import { recordLastTurn } from '../../engine/orchestrator/last-turn.js';
 
@@ -3784,3 +3785,241 @@ describe('POST /api/v2/sessions/:id/dismiss-error — сквозное снят�
   });
 });
 
+/**
+ * ADR-155 (аддендум B2): `POST /api/v2/sessions/:id/permissions/:approvalId` для
+ * **восстановленного** после рестарта ожидания.
+ *
+ * Ответ больше не превращается в грант в сессии: он фиксирует durable-решение
+ * (`record.decision`), а исполняет его резолвер начала хода. Поэтому роут обязан
+ * честно отобразить исход резолвера в HTTP: `deferred`/`already_decided` — `200`,
+ * `legacy` — прежнее поведение (грант + снятие, запись опубликована до B2),
+ * `not_replayable` — `409` (исполнить решение не на чем), `not_recorded` —
+ * `500` («принято» отвечать нельзя: решение не сохранилось).
+ *
+ * Оркестратор — мок: проверяется **маппинг исхода в ответ роута**, а поведение
+ * самого резолвера покрыто `engine/orchestrator-pending-approvals.test.ts`.
+ */
+describe('Session API Routes (permissions, восстановленное ожидание — ADR-155 B2)', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-session-restored-answer-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  /** Запись ожидания, которая осталась от «умершего» процесса (снимок B2). */
+  function restoredRecord(
+    sessionId: string,
+    overrides: Partial<PendingApprovalRecord> = {},
+  ): PendingApprovalRecord {
+    return {
+      approvalId: 'ap-restored',
+      sessionId,
+      toolName: 'gated_tool',
+      callId: 'call_a',
+      arguments: {},
+      reason: 'правило gated_tool → ask',
+      askedAt: nowISO(),
+      timeoutMs: 0,
+      ...overrides,
+    };
+  }
+
+  type RestoredOutcome =
+    | { kind: 'deferred'; record: PendingApprovalRecord }
+    | { kind: 'already_decided'; record: PendingApprovalRecord }
+    | { kind: 'legacy'; record: PendingApprovalRecord }
+    | { kind: 'not_replayable' }
+    | { kind: 'not_recorded' };
+
+  /**
+   * Приложение с мок-оркестратором: `resolvePendingApproval` говорит
+   * «восстановленное», `answerRestoredApproval` отдаёт заданный исход.
+   */
+  function makeApp(outcome: RestoredOutcome, opts: { held?: boolean } = {}) {
+    const sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+    const eventBus = new EventBus();
+    const answerRestoredApproval = vi.fn().mockResolvedValue(outcome);
+    const holdPendingApproval = vi.fn().mockResolvedValue(opts.held ?? true);
+    const grantSessionToolAllow = vi.fn().mockResolvedValue({});
+    const clearPendingApproval = vi.fn().mockResolvedValue(undefined);
+    const orchestrator = {
+      createProcessMessage: () => vi.fn().mockResolvedValue({}),
+      cancel: vi.fn(),
+      // Восстановленное ожидание: живого waiter'а нет.
+      resolvePendingApproval: (session: Session, approvalId: string) =>
+        approvalId === 'ap-restored'
+          ? {
+              kind: 'restored',
+              record: {
+                approvalId: 'ap-restored',
+                sessionId: session.id,
+                toolName: 'gated_tool',
+                callId: 'call_a',
+                askedAt: nowISO(),
+                timeoutMs: 0,
+                held: true,
+              },
+              decided: false,
+            }
+          : undefined,
+      answerRestoredApproval,
+      holdPendingApproval,
+      grantSessionToolAllow,
+      clearPendingApproval,
+    };
+    const app = new Hono();
+    app.route('/api/v2/sessions', createSessionRoutes(
+      createMockAuth(),
+      {
+        sessionManager,
+        eventBus,
+        queueManager: createMockQueueManager() as unknown as SessionRoutesDeps['queueManager'],
+        processMessage: orchestrator.createProcessMessage(),
+        // Фейк: у мока реализованы лишь методы, которые дёргает роут.
+        orchestrator: orchestrator as unknown as SessionRoutesDeps['orchestrator'],
+      },
+    ));
+    return {
+      app,
+      sessionManager,
+      eventBus,
+      answerRestoredApproval,
+      holdPendingApproval,
+      grantSessionToolAllow,
+      clearPendingApproval,
+    };
+  }
+
+  async function reply(
+    world: { app: Hono; sessionManager: SessionManager; eventBus: EventBus },
+    body: Record<string, unknown>,
+  ): Promise<{ status: number; json: Record<string, unknown>; events: Array<Record<string, unknown>> }> {
+    const session = await world.sessionManager.createSession({ title: 'S', userId: 'local' });
+    const events: Array<Record<string, unknown>> = [];
+    world.eventBus.subscribe(session.id, (event) => {
+      if (String(event.type).startsWith('permission.')) {
+        events.push({ type: event.type, ...(event.data as Record<string, unknown>) });
+      }
+    });
+    const res = await world.app.request(`/api/v2/sessions/${session.id}/permissions/ap-restored`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, json: (await res.json()) as Record<string, unknown>, events };
+  }
+
+  it('deferred: решение записано, ответ 200, гранта в сессии нет', async () => {
+    const sessionId = 'session-x';
+    const world = makeApp({ kind: 'deferred', record: restoredRecord(sessionId, { decision: 'allow' }) });
+    const result = await reply(world, { action: 'allow' });
+
+    expect(result.status).toBe(200);
+    expect(result.json).toEqual({ status: 'ok', action: 'allow', deferred: true });
+    // Решение durable: роут его только фиксирует (исполнит ближайший ход).
+    expect(world.answerRestoredApproval).toHaveBeenCalledWith(
+      expect.objectContaining({ id: expect.any(String) }),
+      'ap-restored',
+      'allow',
+      expect.anything(),
+    );
+    // Гранта в сессии нет — иначе он покрыл бы любые будущие вызовы инструмента.
+    expect(world.grantSessionToolAllow).not.toHaveBeenCalled();
+    // Карточка снимается у всех клиентов тем же сигналом, что у живой ветки.
+    expect(result.events).toEqual([
+      expect.objectContaining({
+        type: 'permission.replied',
+        approval_id: 'ap-restored',
+        approved: true,
+        action: 'allow',
+        restored: true,
+        deferred: true,
+      }),
+    ]);
+  });
+
+  it('already_decided: первое решение в силе, ответ 200 без флага deferred', async () => {
+    // Повторный ответ (двойной клик, два открытых клиента): решение «allow» уже
+    // записано, второй ответ «deny» его не переписывает.
+    const world = makeApp({
+      kind: 'already_decided',
+      record: restoredRecord('session-y', { decision: 'allow' }),
+    });
+    const result = await reply(world, { action: 'deny' });
+
+    expect(result.status).toBe(200);
+    expect(result.json).toEqual({ status: 'ok', action: 'allow', deferred: false });
+    expect(result.events).toEqual([
+      expect.objectContaining({ approved: true, action: 'allow', already_decided: true }),
+    ]);
+  });
+
+  it('legacy: запись без callId — прежнее поведение (грант + снятие)', async () => {
+    const world = makeApp({ kind: 'legacy', record: restoredRecord('session-z') });
+    const result = await reply(world, { action: 'allow' });
+
+    expect(result.status).toBe(200);
+    expect(result.json).toEqual({ status: 'ok', action: 'allow' });
+    // Связки «ожидание ↔ вызов» нет: доигрывать нечего, поэтому разблокируем
+    // повторный вызов грантом и снимаем ожидание.
+    expect(world.grantSessionToolAllow).toHaveBeenCalledWith(
+      expect.objectContaining({ id: expect.any(String) }),
+      'gated_tool',
+      {},
+      undefined,
+    );
+    expect(world.clearPendingApproval).toHaveBeenCalledWith(expect.any(String), 'ap-restored');
+    expect(result.events).toEqual([
+      expect.objectContaining({ type: 'permission.replied', restored: true, legacy: true }),
+    ]);
+  });
+
+  it('not_replayable: открытого вызова нет → 409 APPROVAL_NOT_REPLAYABLE', async () => {
+    const world = makeApp({ kind: 'not_replayable' });
+    const result = await reply(world, { action: 'allow' });
+
+    expect(result.status).toBe(409);
+    expect((result.json.error as { code: string }).code).toBe('APPROVAL_NOT_REPLAYABLE');
+    // Честный отказ, а не тихое «принято»: решение исполнить не на чем.
+    expect(result.events).toEqual([
+      expect.objectContaining({ approved: false, reason: 'not_replayable' }),
+    ]);
+  });
+
+  it('not_recorded: решение не сохранилось → 500 APPROVAL_NOT_RECORDED', async () => {
+    const world = makeApp({ kind: 'not_recorded' });
+    const result = await reply(world, { action: 'allow' });
+
+    // Отвечать «принято» нельзя: после рестарта решение бы исчезло, а вызов
+    // закрылся бы tombstone'ом.
+    expect(result.status).toBe(500);
+    expect((result.json.error as { code: string }).code).toBe('APPROVAL_NOT_RECORDED');
+    expect(world.grantSessionToolAllow).not.toHaveBeenCalled();
+  });
+
+  it('hold: пауза восстановленного ожидания — 200 и событие permission.hold', async () => {
+    const world = makeApp({ kind: 'deferred', record: restoredRecord('session-h') });
+    const result = await reply(world, { action: 'hold' });
+
+    expect(result.status).toBe(200);
+    expect(result.json).toEqual({ status: 'ok', action: 'hold', restored: true });
+    // Пауза durable: у восстановленного ожидания таймера в памяти нет.
+    expect(world.holdPendingApproval).toHaveBeenCalledWith(expect.any(String), 'ap-restored');
+    expect(world.answerRestoredApproval).not.toHaveBeenCalled();
+    expect(result.events).toEqual([
+      expect.objectContaining({ type: 'permission.hold', approval_id: 'ap-restored' }),
+    ]);
+  });
+
+  it('hold на исчезнувшем ожидании — 404 (пауза не подтверждена)', async () => {
+    const world = makeApp({ kind: 'deferred', record: restoredRecord('session-h') }, { held: false });
+    const result = await reply(world, { action: 'hold' });
+
+    expect(result.status).toBe(404);
+    expect((result.json.error as { code: string }).code).toBe('NOT_FOUND');
+  });
+});

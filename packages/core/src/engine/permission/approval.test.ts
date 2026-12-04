@@ -1,6 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { EventBus } from '../../events/bus.js';
-import { PermissionApprovalManager } from './approval.js';
+import {
+  PermissionApprovalManager,
+  approvalTimeoutRemainingMs,
+  isApprovalTimedOut,
+  toPendingApprovalRecord,
+  toRestoredPendingApproval,
+} from './approval.js';
 import type { ApprovalRequest } from './approval.js';
 import { MemoryPendingApprovalRepository } from '../../storage/memory/pending-approvals.js';
 
@@ -666,5 +672,318 @@ describe('PermissionApprovalManager — хранилище ожиданий', ()
 
     expect(manager.listPending('s1')).toHaveLength(0);
     expect(await repository.list()).toEqual([]);
+  });
+});
+
+/**
+ * ADR-155 (аддендум B2): подтверждение прав — resume-исход после рестарта.
+ *
+ * Чтобы доиграть открытый вызов, реестру нужны две вещи: **durable-связка**
+ * `callId` (иначе неизвестно, к какому вызову относится запись) и **перевзвод**
+ * ожидания (после рестарта живого waiter'а нет — ответ из UI некому разбудить).
+ */
+describe('PermissionApprovalManager — durable callId и перевзвод (ADR-155 B2)', () => {
+  const pending: Parameters<typeof toPendingApprovalRecord>[0] = {
+    sessionId: 's1',
+    request: {
+      approvalId: 'approval_call_1',
+      callId: 'call_1',
+      toolName: 'execute_shell',
+      arguments: { command: 'ls -la' },
+      reason: 'shell.* → ask',
+      trigger: { messageId: 'ask-command', askKind: 'dynamic' },
+    },
+    timeoutMs: 5000,
+    askedAt: '2026-01-01T00:00:00.000Z',
+    held: false,
+  };
+
+  it('callId пишется в durable-запись и читается обратно', () => {
+    const record = toPendingApprovalRecord(pending, 's1');
+    expect(record.callId).toBe('call_1');
+    // Обратное преобразование берёт связку из записи, а не из `approvalId`.
+    expect(toRestoredPendingApproval(record).request.callId).toBe('call_1');
+  });
+
+  it('legacy-запись без callId читается (подстановка approvalId, не падение)', () => {
+    const legacy = { ...toPendingApprovalRecord(pending, 's1') };
+    delete (legacy as { callId?: string }).callId;
+    expect(toRestoredPendingApproval(legacy).request.callId).toBe('approval_call_1');
+  });
+
+  it('остаток срока считается от askedAt (перевзвод не продлевает ожидание)', () => {
+    const askedAt = new Date(Date.now() - 3000).toISOString();
+    const remaining = approvalTimeoutRemainingMs({ askedAt, timeoutMs: 5000 });
+    expect(remaining).toBeGreaterThan(1000);
+    expect(remaining).toBeLessThanOrEqual(2000);
+    expect(isApprovalTimedOut({ askedAt, timeoutMs: 5000 })).toBe(false);
+    // Без таймаута — не истекает никогда (`0` ≠ «истёк»).
+    expect(approvalTimeoutRemainingMs({ askedAt, timeoutMs: 0 })).toBe(0);
+    expect(isApprovalTimedOut({ askedAt, timeoutMs: 0 })).toBe(false);
+    // Срок вышел.
+    expect(isApprovalTimedOut({
+      askedAt: new Date(Date.now() - 10_000).toISOString(),
+      timeoutMs: 5000,
+    })).toBe(true);
+  });
+
+  it('listByCallId: карта вызовов за одно чтение, legacy без связки не попадает', async () => {
+    const bus = new EventBus();
+    const repository = new MemoryPendingApprovalRepository();
+    await repository.save(toPendingApprovalRecord({
+      ...pending,
+      askedAt: new Date().toISOString(),
+    }, 's1'));
+    const manager = new PermissionApprovalManager(bus, { repository });
+    await manager.restoreFromRepository();
+
+    const map = await manager.listByCallId('s1');
+    expect(map.get('call_1')?.approvalId).toBe('approval_call_1');
+    // Чужой вызов и чужая сессия — карта пустая.
+    expect(map.has('call_other')).toBe(false);
+    expect((await manager.listByCallId('s2')).size).toBe(0);
+    // Legacy без `callId` не сопоставляется (нечего доигрывать).
+    await repository.save({
+      approvalId: 'approval_legacy',
+      sessionId: 's1',
+      toolName: 'execute_shell',
+      arguments: {},
+      reason: '',
+      askedAt: new Date().toISOString(),
+      timeoutMs: 0,
+    });
+    const withLegacy = await manager.listByCallId('s1');
+    expect(withLegacy.size).toBe(1);
+    expect([...withLegacy.values()].map((record) => record.approvalId)).toEqual([
+      'approval_call_1',
+    ]);
+  });
+
+  it('listByCallId: снятое ожидание не возвращается из снимка памяти', async () => {
+    const bus = new EventBus();
+    const repository = new MemoryPendingApprovalRepository();
+    await repository.save(toPendingApprovalRecord(pending, 's1'));
+    const manager = new PermissionApprovalManager(bus, { repository });
+    await manager.restoreFromRepository();
+    // Запись сняли после восстановления (ответ пришёл/таймаут): снимок `_restored`
+    // устарел, и ожидание воскресать не должно (истина — в хранилище).
+    await repository.delete('approval_call_1');
+
+    expect((await manager.listByCallId('s1')).size).toBe(0);
+  });
+
+  it('listByCallId: одно чтение хранилища на проход (а не на каждый вызов)', async () => {
+    const bus = new EventBus();
+    const repository = new MemoryPendingApprovalRepository();
+    await repository.save(toPendingApprovalRecord(pending, 's1'));
+    const manager = new PermissionApprovalManager(bus, { repository });
+    await manager.restoreFromRepository();
+    const list = vi.spyOn(repository, 'list');
+
+    const map = await manager.listByCallId('s1');
+    expect(map.size).toBe(1);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('rearmPending: ожидание перевзводится, ответ из UI его разрешает', async () => {
+    const bus = new EventBus();
+    const repository = new MemoryPendingApprovalRepository();
+    // Свежая публикация: срок ещё не истёк (иначе перевзвод сразу дал бы отказ).
+    await repository.save(toPendingApprovalRecord({
+      ...pending,
+      askedAt: new Date().toISOString(),
+    }, 's1'));
+    const manager = new PermissionApprovalManager(bus, { repository });
+    await manager.restoreFromRepository();
+    const asked: Array<Record<string, unknown>> = [];
+    bus.subscribe('s1', (event) => {
+      if (event.type === 'permission.asked') asked.push(event.data as Record<string, unknown>);
+    });
+
+    const record = (await manager.listByCallId('s1')).get('call_1')!;
+    const decision = manager.rearmPending(record);
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Карточка подтверждения ушла в UI повторно (с durable-связкой с вызовом).
+    expect(asked.at(-1)?.approval_id).toBe('approval_call_1');
+    expect(asked.at(-1)?.call_id).toBe('call_1');
+    // Живое ожидание заменило снимок — в списке одна карточка, не две.
+    expect(manager.listPending('s1')).toHaveLength(1);
+    expect(manager.listPending('s1')[0]!.restored).toBeUndefined();
+
+    bus.publish('s1', 'permission.replied', {
+      approval_id: 'approval_call_1',
+      session_id: 's1',
+      action: 'allow',
+      once: true,
+    });
+
+    await expect(decision).resolves.toMatchObject({ approved: true });
+    // Решённое ожидание снято и из списка, и из хранилища.
+    expect(manager.listPending('s1')).toHaveLength(0);
+    await vi.waitFor(async () => {
+      expect(await repository.list('s1')).toEqual([]);
+    }, { timeout: 2000 });
+  });
+
+  it('rearmPending: истёкшее ожидание снимается отказом по таймауту', async () => {
+    const bus = new EventBus();
+    const repository = new MemoryPendingApprovalRepository();
+    await repository.save(toPendingApprovalRecord({
+      ...pending,
+      timeoutMs: 1000,
+      askedAt: new Date(Date.now() - 60_000).toISOString(),
+    }, 's1'));
+    const manager = new PermissionApprovalManager(bus, { repository });
+    await manager.restoreFromRepository();
+
+    const record = (await manager.listByCallId('s1')).get('call_1')!;
+    await expect(manager.rearmPending(record)).resolves.toMatchObject({
+      approved: false,
+      timeout: true,
+    });
+    expect(manager.listPending('s1')).toHaveLength(0);
+    expect(await repository.list('s1')).toEqual([]);
+  });
+
+  /**
+   * ADR-155 (аддендум B2): ответ на восстановленное ожидание — **durable-решение**.
+   *
+   * Главный дефект, который это закрывает: HTTP-ответ превращал allow в грант в
+   * сессии и снимал запись. Открытый `tool_call` после этого оставался без
+   * результата, а инструмент не исполнялся вовсе. Теперь решение живёт в записи,
+   * пока его не исполнит резолвер начала хода — и перевзвод уже **не спрашивает
+   * повторно**, а сразу отдаёт зафиксированное решение.
+   */
+  it('recordPendingDecision: решение durable, перевзвод отдаёт его без второго ask', async () => {
+    const bus = new EventBus();
+    const repository = new MemoryPendingApprovalRepository();
+    await repository.save(toPendingApprovalRecord({
+      ...pending,
+      askedAt: new Date().toISOString(),
+    }, 's1'));
+    const manager = new PermissionApprovalManager(bus, { repository });
+    await manager.restoreFromRepository();
+    const asked: Array<Record<string, unknown>> = [];
+    bus.subscribe('s1', (event) => {
+      if (event.type === 'permission.asked') asked.push(event.data as Record<string, unknown>);
+    });
+
+    const before = (await manager.listByCallId('s1')).get('call_1')!;
+    const saved = await manager.recordPendingDecision('approval_call_1', 'allow', {
+      sessionId: 's1',
+      decidedBy: 'user-1',
+    });
+
+    expect(saved?.applied).toBe(true);
+    expect(saved?.record.decision).toBe('allow');
+    expect(saved?.record.decidedBy).toBe('user-1');
+    expect(saved?.record.decidedAt).toBeTruthy();
+    // Исходный момент публикации не переписан — по нему видна давность вопроса.
+    expect(saved?.record.askedAt).toBe(before.askedAt);
+    // Запись осталась в хранилище: её снимает исполнение, а не ответ.
+    expect(await repository.list('s1')).toHaveLength(1);
+    // Решённое ожидание не висит в списке «ждут ответа» и не считается в DTO.
+    expect(manager.listPending('s1')).toHaveLength(0);
+    expect(manager.listPendingCounts().get('s1')).toBeUndefined();
+
+    // Перевзвод отдаёт решение сразу — без повторного `permission.asked`.
+    await expect(manager.rearmPending(before)).resolves.toMatchObject({
+      approved: true,
+      action: 'allow',
+    });
+    expect(asked).toHaveLength(0);
+  });
+
+  it('recordPendingDecision: первое решение в силе (повторный ответ не переписывает)', async () => {
+    const bus = new EventBus();
+    const repository = new MemoryPendingApprovalRepository();
+    await repository.save(toPendingApprovalRecord(pending, 's1'));
+    const manager = new PermissionApprovalManager(bus, { repository });
+    await manager.restoreFromRepository();
+    const record = (await manager.listByCallId('s1')).get('call_1')!;
+
+    const first = await manager.recordPendingDecision('approval_call_1', 'allow', { sessionId: 's1' });
+    const second = await manager.recordPendingDecision('approval_call_1', 'deny', { sessionId: 's1' });
+
+    expect(first?.applied).toBe(true);
+    expect(second?.applied).toBe(false);
+    expect(second?.record.decision).toBe('allow');
+    await expect(manager.rearmPending(record)).resolves.toMatchObject({ approved: true });
+  });
+
+  it('recordPendingDecision: решения нет — записи тоже нет (null)', async () => {
+    const bus = new EventBus();
+    const repository = new MemoryPendingApprovalRepository();
+    const manager = new PermissionApprovalManager(bus, { repository });
+    await manager.restoreFromRepository();
+    expect(await manager.recordPendingDecision('approval_unknown', 'allow')).toBeNull();
+  });
+
+  it('holdRestored: пауза записывается durable (timeoutMs → 0)', async () => {
+    const bus = new EventBus();
+    const repository = new MemoryPendingApprovalRepository();
+    await repository.save(toPendingApprovalRecord({
+      ...pending,
+      timeoutMs: 1000,
+      // Срок уже почти вышел — без паузы перевзвод сразу дал бы отказ по таймауту.
+      askedAt: new Date(Date.now() - 900).toISOString(),
+    }, 's1'));
+    const manager = new PermissionApprovalManager(bus, { repository });
+    await manager.restoreFromRepository();
+
+    const held = await manager.holdRestored('approval_call_1', { sessionId: 's1' });
+    expect(held?.timeoutMs).toBe(0);
+    await vi.waitFor(async () => {
+      expect((await repository.list('s1'))[0]?.timeoutMs).toBe(0);
+    }, { timeout: 2000 });
+
+    const record = (await manager.listByCallId('s1')).get('call_1')!;
+    // Таймер не поставлен: решение снимает только человек (или «Стоп» хода).
+    const decision = manager.rearmPending(record);
+    await new Promise((r) => setTimeout(r, 20));
+    bus.publish('s1', 'permission.replied', {
+      approval_id: 'approval_call_1',
+      session_id: 's1',
+      action: 'deny',
+    });
+    await expect(decision).resolves.toMatchObject({ approved: false, action: 'deny' });
+  });
+
+  it('rearmPending legacy-записи не закрепляет синтетическую связку и askedAt', async () => {
+    const bus = new EventBus();
+    const repository = new MemoryPendingApprovalRepository();
+    // Legacy: запись опубликована до B2 — `callId` нет, `askedAt` в прошлом.
+    const askedAt = new Date(Date.now() - 1000).toISOString();
+    await repository.save({
+      approvalId: 'approval_legacy',
+      sessionId: 's1',
+      toolName: 'execute_shell',
+      arguments: { command: 'ls' },
+      reason: '',
+      askedAt,
+      timeoutMs: 0,
+    });
+    const manager = new PermissionApprovalManager(bus, { repository });
+    await manager.restoreFromRepository();
+
+    const record = manager.getRestored('approval_legacy')!;
+    const decision = manager.rearmPending(record);
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Пока перевзведённое ожидание ждёт ответа, durable-запись не переписана
+    // прошлым: синтетический `callId` (`= approvalId`) не закреплён, исходная
+    // метка «когда спросили» сохранена.
+    const [stored] = await repository.list('s1');
+    expect(stored?.approvalId).toBe('approval_legacy');
+    expect(stored?.callId).toBeUndefined();
+    expect(stored?.askedAt).toBe(askedAt);
+
+    bus.publish('s1', 'permission.replied', {
+      approval_id: 'approval_legacy',
+      session_id: 's1',
+      action: 'deny',
+    });
+    await expect(decision).resolves.toMatchObject({ approved: false, action: 'deny' });
   });
 });

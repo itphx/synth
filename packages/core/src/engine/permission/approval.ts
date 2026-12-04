@@ -174,7 +174,9 @@ export interface PendingApproval {
   held: boolean;
   /**
    * true — ожидание **восстановлено после рестарта инстанса**: живого
-   * waiter'а нет, ответ применяется как грант в сессии.
+   * waiter'а нет, поэтому ответ **фиксируется в записи** (`decision`) и
+   * исполняется резолвером начала хода, а не будит прежний вызов
+   * (ADR-155, аддендум B2).
    */
   restored?: boolean;
 }
@@ -186,12 +188,14 @@ export interface PendingApproval {
  * - `settled` — запрос был опубликован этим процессом и уже закрыт
  *   (повторный ответ — отказ, а не грант);
  * - `restored` — ожидание восстановлено после рестарта инстанса (снимок из
- *   **отдельного хранилища ожиданий**; живого waiter'а нет).
+ *   **отдельного хранилища ожиданий**; живого waiter'а нет). `decided` —
+ *   решение человека уже зафиксировано durable (ADR-155 аддендум B2): ответ
+ *   применяется не как грант, а как решение для доигрывания вызова.
  */
 export type PendingApprovalResolution =
   | { kind: 'live'; pending: PendingApproval }
   | { kind: 'settled' }
-  | { kind: 'restored'; record: PendingApprovalRecord };
+  | { kind: 'restored'; record: PendingApprovalRecord; decided: boolean };
 
 /**
  * Внутреннее состояние ожидания (не часть публичного контракта).
@@ -233,11 +237,16 @@ function isUserDenyReply(data: Record<string, unknown>): boolean {
 
 /**
  * Снимок ожидания (`PendingApproval`) → запись **отдельного хранилища
- * ожиданий** (`PendingApprovalRecord`).
+ * ожиданий** (`PendingApprovalRepository`).
  *
- * Отбрасываются поля, которые живут только в памяти процесса (`callId`,
- * превью, shell-паттерны) — в хранилище нужны только «что спросили» (тул,
- * аргументы, причина, «виновник») и метаданные ожидания.
+ * Отбрасываются поля, которые живут только в памяти процесса (превью, shell-паттерны)
+ * — в хранилище нужны «что спросили» (тул, аргументы, причина, «виновник»),
+ * метаданные ожидания и связка с вызовом (`callId`).
+ *
+ * `callId` пишется **durable** (ADR-155, аддендум B2): гейт прав стоит до
+ * исполнения инструмента, и после рестарта единственный способ доиграть вызов
+ * (исполнить ровно один раз или отказать) — найти ожидание по этому id. До B2
+ * связка жила только в памяти и терялась вместе с waiter'ом.
  *
  * Почему отдельный стор, а не поле документа сессии: документ сессии пишется
  * полной перезаменой (`save`), а результаты параллельных тулов — точечно
@@ -255,7 +264,12 @@ export function toPendingApprovalRecord(
     toolName: request.toolName,
     arguments: request.arguments ?? {},
     reason: request.reason ?? '',
+    ...(request.callId ? { callId: request.callId } : {}),
     ...(request.trigger ? { trigger: request.trigger } : {}),
+    // ADR-106 Ф3: привязка «действие × цель» — без неё перевзведённое ожидание
+    // не восстановит привязку, и в enforced-режиме ответ человека получил бы 403.
+    ...(request.action !== undefined ? { action: request.action } : {}),
+    ...(request.target !== undefined ? { target: request.target } : {}),
     askedAt: pending.askedAt,
     timeoutMs: pending.timeoutMs,
     ...(request.turnId ? { turnId: request.turnId } : {}),
@@ -275,14 +289,20 @@ export function toRestoredPendingApproval(record: PendingApprovalRecord): Pendin
     sessionId: record.sessionId,
     request: {
       approvalId: record.approvalId,
-      // `callId` живёт только в памяти процесса — у восстановленного ожидания
-      // его нет (событие `permission.asked` уже прошло).
-      callId: record.approvalId,
+      // ADR-155 (аддендум B2): связка с вызовом durable. У записей до B2 поля
+      // нет — подставляем `approvalId` (прежнее поведение: id ожидания строится
+      // от id вызова, но доиграть по такой подстановке нельзя и не нужно:
+      // резолвер ищет именно `callId`).
+      callId: record.callId ?? record.approvalId,
       toolName: record.toolName,
       arguments: record.arguments ?? {},
       reason: record.reason ?? '',
       ...(record.trigger ? { trigger: record.trigger } : {}),
       ...(record.turnId ? { turnId: record.turnId } : {}),
+      // ADR-106 Ф3: привязка восстанавливается — иначе `ApprovalRegistry.claim`
+      // не найдёт ожидание (ответ носителя гранта отклонился бы как unknown).
+      ...(record.action !== undefined ? { action: record.action } : {}),
+      ...(record.target !== undefined ? { target: record.target } : {}),
     },
     timeoutMs: record.timeoutMs ?? 0,
     askedAt: record.askedAt,
@@ -393,6 +413,43 @@ export function parsePermissionPrincipal(value: unknown): AuthorityPrincipal | u
   onDecision?: (event: PermissionDecisionAuditEvent) => void;
 }
 
+/**
+ * Остаток срока ожидания подтверждения (мс) от момента публикации запроса.
+ *
+ * Точка отсчёта — `askedAt` **durable**-записи, поэтому перевзвод после
+ * рестарта (ADR-155, аддендум B2) видит остаток срока, а не начинает его заново.
+ *
+ * `timeoutMs <= 0` — таймаута нет (ожидание живёт до ответа), отличимо от
+ * «срок истёк» (`0` при заданном `timeoutMs`).
+ */
+export function approvalTimeoutRemainingMs(
+  record: { askedAt: string; timeoutMs?: number },
+  now = Date.now(),
+): number {
+  const timeoutMs = record.timeoutMs ?? 0;
+  if (timeoutMs <= 0) return 0;
+  const askedAt = Date.parse(record.askedAt);
+  // Битый `askedAt` (legacy/ручная правка) — считаем запрос свежим: снять живого
+  // подтверждения человека за опечатку в дате нельзя.
+  if (!Number.isFinite(askedAt)) return timeoutMs;
+  return Math.max(0, timeoutMs - Math.max(0, now - askedAt));
+}
+
+/**
+ * Истёк ли срок ожидания подтверждения (ADR-155, аддендум B2).
+ *
+ * Ответ «истёк» значит: реестр сам снял бы такое ожидание отказом по таймауту
+ * (`finish({ approved: false, timeout: true })`). Boot и резолвер применяют то же
+ * правило, чтобы не ждать вечно запрос, чей срок вышел пока инстанс был выключен.
+ */
+export function isApprovalTimedOut(
+  record: { askedAt: string; timeoutMs?: number },
+  now = Date.now(),
+): boolean {
+  const timeoutMs = record.timeoutMs ?? 0;
+  return timeoutMs > 0 && approvalTimeoutRemainingMs(record, now) <= 0;
+}
+
 export class PermissionApprovalManager {
   /**
    * Реестр ожидающих ответа запросов подтверждения (ADR-029).
@@ -413,10 +470,16 @@ export class PermissionApprovalManager {
    * Ожидания, **восстановленные после рестарта инстанса** (ADR-029).
    *
    * Ключ — `approvalId`, значение — запись хранилища ожиданий
-   * (`PendingApprovalRecord`). Живого waiter'а нет: ответ на такое
-   * ожидание применяется как **грант в сессии**, а не будит прежний вызов.
+   * (`PendingApprovalRecord`). Живого waiter'а нет — ответ будить некого.
    *
-   * Наполняется один раз при старте (`restoreFromRepository`).
+   * Поэтому ответ на восстановленное ожидание **фиксируется в записи**
+   * (`decision`/`decidedAt`/`decidedBy`, ADR-155 аддендум B2), а исполнение
+   * делает резолвер начала хода (`rearmPending` отдаёт решение сразу, не
+   * публикуя второй ask). Грант в сессии выдаётся только у legacy-записей —
+   * там связки с вызовом нет и доигрывать нечего.
+   *
+   * Наполняется при старте (`restoreFromRepository`) и обновляется каждой
+   * мутацией восстановленной записи (`recordPendingDecision`/`holdRestored`).
    */
   private readonly _restored = new Map<string, PendingApprovalRecord>();
 
@@ -552,6 +615,10 @@ export class PermissionApprovalManager {
       // Живое ожидание с тем же id важнее снимка (восстановление могло
       // прочитать запись, которую уже опубликовал этот процесс).
       if (this._pending.has(record.approvalId)) continue;
+      // Решение человека уже зафиксировано (`decision`) — ожидание ждёт **не
+      // ответа, а исполнения** на ближайшем ходе: карточка ответа не нужна
+      // (`permission.replied` уже ушёл, а ответить повторно нечего).
+      if (record.decision) continue;
       out.push(toRestoredPendingApproval(record));
     }
     return out;
@@ -579,8 +646,10 @@ export class PermissionApprovalManager {
   /**
    * Запись **восстановленного** ожидания (по `approvalId`) — если оно есть.
    *
-   * Источник для ответа на восстановленное ожидание: `allow` применяется как
-   * грант в сессии (живого waiter'а нет), `deny` — просто снимает ожидание.
+   * Источник для ответа на восстановленное ожидание: решение человека
+   * фиксируется в записи (`recordPendingDecision`) и исполняется резолвером
+   * начала хода; снимок может нести уже зафиксированное решение (`decision`)
+   * или быть legacy-записью без связки с вызовом (`callId`).
    */
   getRestored(approvalId: string): PendingApprovalRecord | undefined {
     return this._restored.get(approvalId);
@@ -623,10 +692,181 @@ export class PermissionApprovalManager {
   }
 
   /**
+   * Ожидания подтверждений сессии, индексированные по `tool_call_id` вызова
+   * (ADR-155, аддендум B2).
+   *
+   * Одна запись → **один** `list(sessionId)` на проход: раньше был `findByCallId`
+   * на каждый открытый вызов (из двух мест — резолвера начала хода и boot), что
+   * давало N полных чтений хранилища на проход.
+   *
+   * Источник истины — **хранилище ожиданий** (durable-запись), а не снимок в
+   * памяти: резолвер начала хода может работать в процессе, где
+   * `restoreFromRepository` ещё не выполнялся, а снимок `_restored` — состояние
+   * **на момент старта**: запись могла быть снята или решена уже после него.
+   * Снимок используется только как fail-safe, когда хранилища нет вовсе или его
+   * чтение не удалось.
+   *
+   * В карту попадают только записи с `callId`: у legacy-записей связки нет —
+   * доигрывать нечего (вызов закроется по стратегии восстановления тула).
+   */
+  async listByCallId(sessionId: string): Promise<Map<string, PendingApprovalRecord>> {
+    const out = new Map<string, PendingApprovalRecord>();
+    let records: PendingApprovalRecord[] | null = null;
+    const repository = this._options.repository;
+    if (repository) {
+      try {
+        // Хранилище ответило — оно и есть истина: снимок не подмешиваем.
+        records = await repository.list(sessionId);
+      } catch (err) {
+        warning(
+          'PERMISSION',
+          `Не удалось прочитать ожидания подтверждения сессии ${sessionId}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
+    if (!records) records = [...this._restored.values()];
+    for (const record of records) {
+      if (record.sessionId !== sessionId) continue;
+      const callId = record.callId?.trim() ?? '';
+      if (callId === '') continue;
+      out.set(callId, record);
+    }
+    return out;
+  }
+
+  /**
+   * Зафиксировать **решение человека** по восстановленному ожиданию
+   * (ADR-155, аддендум B2).
+   *
+   * Зачем durable: после рестарта инстанса живого waiter'а нет — ответ не будит
+   * прежний вызов. Поэтому ответ **не превращается в грант в сессии** (грант
+   * покрыл бы любые будущие вызовы инструмента, а человек одобрил конкретный) и
+   * не снимает запись: он пишет `decision`/`decidedAt`/`decidedBy`, а исполнение
+   * (или отказ) делает резолвер начала хода — исполнение ровно один раз.
+   *
+   * Первое решение в силе: повторный ответ (двойной клик, два открытых клиента)
+   * не переписывает уже зафиксированное решение — иначе клиент, опоздавший с
+   * ответом «deny», отменил бы уже выполненный/разрешённый вызов.
+   *
+   * `null` — записи нет (уже снята/не существует) или решение не удалось
+   * сохранить (тогда ответ нельзя считать принятым: он бы потерялся).
+   */
+  async recordPendingDecision(
+    approvalId: string,
+    decision: 'allow' | 'deny',
+    opts: { sessionId?: string; decidedBy?: string } = {},
+  ): Promise<{ record: PendingApprovalRecord; applied: boolean } | null> {
+    const existing = await this._loadRestoredRecord(approvalId, opts.sessionId);
+    if (!existing) return null;
+    if (existing.decision) return { record: existing, applied: false };
+
+    const updated: PendingApprovalRecord = {
+      ...existing,
+      decision,
+      decidedAt: new Date().toISOString(),
+      ...(opts.decidedBy ? { decidedBy: opts.decidedBy } : {}),
+    };
+    if (!(await this._persistRestoredRecord(updated))) return null;
+    return { record: updated, applied: true };
+  }
+
+  /**
+   * «Остановить таймер» для восстановленного ожидания (ADR-155, аддендум B2).
+   *
+   * У живого ожидания `permission.hold` снимает таймер в памяти. У
+   * восстановленного таймера нет — он **вычисляется** при перевзводе из
+   * `askedAt` + `timeoutMs`. Поэтому пауза записывается durable: `timeoutMs: 0`
+   * («без авто-отклонения») — иначе `hold` был бы пустым обещанием: перевзвод на
+   * ближайшем ходе снял бы ожидание отказом по истёкшему сроку.
+   *
+   * `null` — записи нет или пауза не сохранилась.
+   */
+  async holdRestored(
+    approvalId: string,
+    opts: { sessionId?: string } = {},
+  ): Promise<PendingApprovalRecord | null> {
+    const existing = await this._loadRestoredRecord(approvalId, opts.sessionId);
+    if (!existing) return null;
+    // Уже без таймаута — писать нечего (идемпотентно).
+    if ((existing.timeoutMs ?? 0) <= 0) return existing;
+    const updated: PendingApprovalRecord = { ...existing, timeoutMs: 0 };
+    if (!(await this._persistRestoredRecord(updated))) return null;
+    return updated;
+  }
+
+  /**
+   * **Перевзвести** восстановленное ожидание (ADR-155, аддендум B2).
+   *
+   * После рестарта инстанса живого waiter'а нет, и ответ человека (или
+   * резолвер начала хода) нечем разбудить. Перевзвод регистрирует waiter заново
+   * и **переопубликовывает** `permission.asked`: карточка подтверждения снова
+   * уходит в UI, и ответ из него (`permission.replied` / `permission.hold` / HTTP
+   * `POST /:id/permissions/:approvalId`) разрешает именно это ожидание — ход
+   * встаёт и ждёт, как будто рестарта не было.
+   *
+   * **Решение уже зафиксировано** (`decision`) — второго ask'а нет: возвращается
+   * само решение, и резолвер сразу исполняет/отказывает. Это главный случай
+   * аддендума: после рестарта карточка на экране, человек отвечает **до** старта
+   * хода — повторный вопрос был бы издевательством, а потеря ответа дала бы
+   * tombstone вместо исполнения.
+   *
+   * Срок — **остаток** от `askedAt` durable-записи (`approvalTimeoutRemainingMs`):
+   * перевзвод не продлевает подтверждение. Срок истёк пока инстанса лежал —
+   * ожидание снимается, решение — отказ по таймауту (как у реестра).
+   *
+   * `signal` — отмена хода («Стоп»): снимает и перевзведённое ожидание, иначе
+   * прерывание хода не остановило бы доигрывание.
+   *
+   * Возвращает решение по запросу; `null` — перевзвести нечего (запись успели
+   * снять/ответить).
+   */
+  async rearmPending(
+    record: PendingApprovalRecord,
+    opts?: { signal?: AbortSignal },
+  ): Promise<ApprovalDecision | null> {
+    const approvalId = record.approvalId;
+    if (!approvalId) return null;
+
+    // Свежий снимок лучше прочитанного в начале прохода: ответ человека мог
+    // прийти **между** чтением записи и перевзводом (карточка уже на экране) —
+    // тогда второй ask не нужен, а решение уже есть.
+    const fresh = this._restored.get(approvalId) ?? record;
+    if (fresh.decision === 'allow') return { approved: true, action: 'allow' };
+    if (fresh.decision === 'deny') return { approved: false, action: 'deny' };
+
+    if (isApprovalTimedOut(fresh)) {
+      // Срок вышел, пока инстанс был выключен: реестр снял бы такое ожидание
+      // отказом по таймауту — повторяем его исход и убираем запись.
+      await this.removeRestored(approvalId);
+      return { approved: false, timeout: true };
+    }
+
+    // Снимок восстановления больше не нужен: появляется живое ожидание
+    // (иначе `listPending` показал бы две карточки на один запрос).
+    this._restored.delete(approvalId);
+
+    const { request } = toRestoredPendingApproval(fresh);
+    const waiter = this._createWaiter(
+      fresh.sessionId,
+      request,
+      approvalTimeoutRemainingMs(fresh),
+      opts?.signal,
+    );
+    // Публикация — до возврата решения: ответ мгновенного подписчика не должен
+    // потеряться (та же гарантия, что у `waitForDecision`). `fresh` — база
+    // durable-записи: перевзвод не переписывает исходные `askedAt`/`callId`.
+    this._publishWaiter(waiter, fresh);
+    return waiter.decision;
+  }
+
+  /**
    * Снять **восстановленное** ожидание: убрать из реестра и из хранилища.
    *
    * Вызывается HTTP-роутом при ответе на восстановленное ожидание (живого
-   * waiter'а нет — путь `finish` не срабатывает). Идемпотентно.
+   * waiter'а нет — путь `finish` не срабатывает) и резолвером начала хода после
+   * доигрывания вызова (ADR-155, аддендум B2). Идемпотентно.
    */
   async removeRestored(approvalId: string): Promise<void> {
     this._restored.delete(approvalId);
@@ -656,6 +896,9 @@ export class PermissionApprovalManager {
    *
    * Учитываются и **восстановленные** ожидания (после рестарта инстанса) —
    * иначе счётчик DTO обнулился бы, а вопрос пользователю висел бы.
+   *
+   * Ожидание с зафиксированным решением (`decision`) не считается: оно ждёт не
+   * ответа, а исполнения на ближайшем ходе (ADR-155, аддендум B2).
    */
   listPendingCounts(): Map<string, number> {
     const counts = new Map<string, number>();
@@ -664,9 +907,65 @@ export class PermissionApprovalManager {
     }
     for (const record of this._restored.values()) {
       if (this._pending.has(record.approvalId)) continue;
+      if (record.decision) continue;
       counts.set(record.sessionId, (counts.get(record.sessionId) ?? 0) + 1);
     }
     return counts;
+  }
+
+  /**
+   * Запись восстановленного ожидания — снимок старта, иначе — из хранилища
+   * (ADR-155, аддендум B2).
+   *
+   * Хранилище спрашивается только если снимка нет: ответ на восстановленное
+   * ожидание приходит из того же процесса, где снимок уже есть, а лишнее чтение
+   * на каждую мутацию не нужно.
+   */
+  private async _loadRestoredRecord(
+    approvalId: string,
+    sessionId?: string,
+  ): Promise<PendingApprovalRecord | undefined> {
+    const snapshot = this._restored.get(approvalId);
+    if (snapshot) return snapshot;
+    const repository = this._options.repository;
+    if (!repository || !sessionId) return undefined;
+    try {
+      const records = await repository.list(sessionId);
+      return records.find((record) => record.approvalId === approvalId);
+    } catch (err) {
+      warning(
+        'PERMISSION',
+        `Не удалось прочитать ожидание подтверждения ${approvalId}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return undefined;
+    }
+  }
+
+  /**
+   * Сохранить мутацию восстановленной записи (durable) и обновить снимок.
+   *
+   * Ошибка записи — `false`: решение/пауза без durable-следа не должно
+   * выдаваться за принятое (после рестарта оно бы просто исчезло).
+   */
+  private async _persistRestoredRecord(record: PendingApprovalRecord): Promise<boolean> {
+    const repository = this._options.repository;
+    if (repository) {
+      try {
+        await repository.save(record);
+      } catch (err) {
+        warning(
+          'PERMISSION',
+          `Не удалось сохранить ожидание подтверждения ${record.approvalId}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        return false;
+      }
+    }
+    this._restored.set(record.approvalId, record);
+    return true;
   }
 
   /** Ожидание, закрытое сразу (без публикации запроса). */
@@ -714,6 +1013,10 @@ export class PermissionApprovalManager {
       // Запрос больше не ожидает ответа — в списке pending его быть не должно
       // (ответ/таймаут/отмена хода/каскадный отказ — любой путь через `finish`).
       this._pending.delete(request.approvalId);
+      // Восстановленный снимок того же ожидания (если был) тоже: иначе карточка
+      // воскресла бы из `_restored` после того, как ответ уже получен
+      // (перевзвод ADR-155 B2 держит и живое ожидание, и снимок).
+      this._restored.delete(request.approvalId);
       // Персистентная копия (отдельное хранилище ожиданий) снимается тем же
       // путём — иначе после рестарта инстанса ожидание «воскреснет».
       this._deleteFromRepository(request.approvalId);
@@ -815,8 +1118,15 @@ export class PermissionApprovalManager {
     return waiter;
   }
 
-  /** Опубликовать запрос подтверждения (`permission.asked`) и включить таймер. */
-  private _publishWaiter(waiter: InternalWaiter): void {
+  /**
+   * Опубликовать запрос подтверждения (`permission.asked`) и включить таймер.
+   *
+   * `restored` — база durable-записи при **перевзводе** (ADR-155, аддендум B2):
+   * публикация не должна переписывать то, что говорит о прошлом — исходную
+   * метку «когда спросили» и `callId` (у legacy-записи его нет и появляться не
+   * должен: синтетическая связка `approvalId` стала бы постоянной).
+   */
+  private _publishWaiter(waiter: InternalWaiter, restored?: PendingApprovalRecord): void {
     if (waiter.state.settled || waiter.state.published) return;
     waiter.state.published = true;
     const { request, timeoutMs, sessionId } = waiter;
@@ -839,8 +1149,10 @@ export class PermissionApprovalManager {
       sessionId,
       request,
       timeoutMs,
-      askedAt: new Date().toISOString(),
-      held: false,
+      // Перевзвод не сбрасывает исходный момент публикации: от него считается
+      // остаток срока и по нему видна реальная давность вопроса.
+      askedAt: restored?.askedAt ?? new Date().toISOString(),
+      held: restored ? (restored.timeoutMs ?? 0) <= 0 : false,
     };
     this._pending.set(request.approvalId, pending);
     this._rememberPublished(request.approvalId);
@@ -848,7 +1160,7 @@ export class PermissionApprovalManager {
     // Персистентная копия ожидания — в **отдельном хранилище ожиданий**:
     // живой реестр живёт в памяти процесса и после рестарта инстанса пуст
     // (ADR-029). Документ сессии не трогаем (гонка lost update, ADR-118 §4).
-    this._saveToRepository(pending, sessionId);
+    this._saveToRepository(pending, sessionId, restored);
 
     this._eventBus.publish(sessionId, 'permission.asked', {
       approval_id: request.approvalId,
@@ -956,11 +1268,25 @@ export class PermissionApprovalManager {
    * Best-effort: ошибка записи **не ломает ход** — ожидание просто не
    * переживёт рестарт (как было до ADR-029). Ошибка — в лог (группа
    * `PERMISSION`), без содержимого аргументов тула.
+   *
+   * `restored` — база durable-записи при перевзводе (ADR-155, аддендум B2):
+   * исходные `askedAt` и `callId` сохраняются как были — иначе перевзвод
+   * сдвигал бы метку «когда спросили» и закреплял бы синтетическую связку
+   * legacy-записи (`callId = approvalId`).
    */
-  private _saveToRepository(pending: PendingApproval, sessionId: string): void {
+  private _saveToRepository(
+    pending: PendingApproval,
+    sessionId: string,
+    restored?: PendingApprovalRecord,
+  ): void {
     const repository = this._options.repository;
     if (!repository) return;
     const record = toPendingApprovalRecord(pending, sessionId);
+    if (restored) {
+      record.askedAt = restored.askedAt;
+      if (restored.callId) record.callId = restored.callId;
+      else delete record.callId;
+    }
     try {
       const result = repository.save(record);
       if (result && typeof result.catch === 'function') {

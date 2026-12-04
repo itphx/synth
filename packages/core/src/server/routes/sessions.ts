@@ -511,6 +511,16 @@ export interface SessionRouteMessages {
   permissionInvalid: (c: Context) => string;
   /** Отказ реестра подтверждений (403 `APPROVAL_DENIED`): ответ не принят. */
   permissionDenied: (c: Context, reason: string) => string;
+  /**
+   * ADR-155 (аддендум B2): ответ на восстановленное ожидание некуда применить —
+   * открытого вызова в истории уже нет (409 `APPROVAL_NOT_REPLAYABLE`).
+   */
+  permissionNotReplayable?: (c: Context) => string;
+  /**
+   * ADR-155 (аддендум B2): решение не удалось сохранить durable (500
+   * `APPROVAL_NOT_RECORDED`) — отвечать «принято» нельзя.
+   */
+  permissionNotRecorded?: (c: Context) => string;
   /** Заметки с таким id в сессии нет (404 `NOT_FOUND`). */
   noteNotFound: (c: Context) => string;
   /** Лимит заметок сессии исчерпан (409 `LIMIT_EXCEEDED`), `max` — предел инстанса. */
@@ -765,6 +775,10 @@ const DEFAULT_MESSAGES: SessionRouteMessages = {
   detachUnsupported: () => 'Перевод идущего прогона в фон в этой сборке не поддерживается',
   permissionInvalid: () => 'Невалидный ответ на подтверждение: ожидается action = allow | deny | hold',
   permissionDenied: (_c: Context, reason: string) => `Подтверждение не принято: ${reason}`,
+  permissionNotReplayable: () =>
+    'Подтверждение некуда применить: вызов уже закрыт — повторите действие в новом сообщении',
+  permissionNotRecorded: () =>
+    'Решение не сохранено (хранилище ожиданий недоступно) — повторите ответ',
   noteNotFound: () => 'Заметка не найдена',
   noteLimitReached: (_c: Context, max: number) => `Достигнут лимит заметок сессии (макс. ${max})`,
   noteTooLong: (_c: Context, max: number) => `Текст заметки слишком длинный (макс. ${max} символов)`,
@@ -5110,53 +5124,128 @@ export function createSessionRoutes(
     // ожиданий**, а не из документа сессии).
     const resolution = orchestrator.resolvePendingApproval?.(session, approvalId);
 
-    // Восстановленное ожидание: живого waiter'а нет (процесс, который его
-    // ждал, умер) — разбудить прежний вызов нечем. Поэтому ответ применяется
-    // как **грант в сессии** (тот же механизм, что «Разрешить в сессии»):
-    // продолженный ход, задавший тот же вопрос, будет одобрен без нового
-    // вопроса. «Запретить» — просто снимает ожидание.
+    // Восстановленное ожидание (ADR-155, аддендум B2): живого waiter'а нет
+    // (процесс, который его ждал, умер). Ответ **фиксирует durable-решение**
+    // (`record.decision`) и не снимает запись: исполнение (или отказ) делает
+    // резолвер начала хода — с исходным `tool_call_id`, ровно один раз.
+    //
+    // Почему не грант в сессии, как было раньше: грант покрывает любые будущие
+    // вызовы инструмента, а человек одобрил конкретный; при этом запись
+    // снималась и открытый `tool_call` закрывался tombstone'ом — одобренный
+    // инструмент не исполнялся вовсе. Исход зависел от того, успел ли человек
+    // ответить до старта хода.
     if (resolution?.kind === 'restored') {
-      // «Остановить таймер» здесь бессмысленно: таймера нет (процесс, который
-      // его поставил, умер) — останавливать нечего.
+      // «Остановить таймер» теперь осмыслен: запись живёт, а её срок считается
+      // при перевзводе из `askedAt` + `timeoutMs`. Пауза пишется durable
+      // (`timeoutMs: 0`), иначе ближайший ход снял бы ожидание по истёкшему сроку.
       if (action === 'hold') {
-        return c.json(
-          { error: { code: 'VALIDATION_ERROR', message: messages.permissionInvalid(c) } },
-          400,
-        );
+        const held = await orchestrator.holdPendingApproval?.(id, approvalId);
+        if (!held) {
+          return c.json(
+            { error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } },
+            404,
+          );
+        }
+        eventBus.publish(id, 'permission.hold', { approval_id: approvalId, session_id: id });
+        return c.json({ status: 'ok', action: 'hold', restored: true });
       }
-      const approved = action === 'allow';
-      if (approved) {
-        // ADR-029: грант восстановленного ожидания считается по **той же**
-        // схеме, что и живая ветка («Разрешить в сессии»): структурная причина
-        // ask'а («виновник») берётся из снимка ожидания (`record.trigger`) —
-        // только `params`/`askKind`, без служебных полей.
-        //
-        // У старых записей (снимок без trigger'а) виновник неизвестен → для
-        // `execute_shell` грант **не выдаётся** (fail-closed в оркестраторе:
-        // паттерн «на всю команду» шире одобренного — для `rm -rf /srv/data`
-        // это вечный `rm *`). Одобрение снимает вопрос, правило в сессию не
-        // пишется. Для не-shell тулов поведение прежнее (грант по путям).
-        const record = resolution.record;
-        const trigger = record.trigger
-          ? { params: record.trigger.params, askKind: record.trigger.askKind }
-          : undefined;
-        await orchestrator.grantSessionToolAllow(
-          session,
-          record.toolName,
-          record.arguments ?? {},
-          trigger,
-        );
+
+      const decision = action === 'allow' ? 'allow' : 'deny';
+      // Атрибуция решения: отвечающий — **аутентифицированный** принципал
+      // (клиенту не доверяем). Сбой резолва не должен ломать ответ — атрибуция
+      // необязательна.
+      let decidedBy: string | undefined;
+      try {
+        const responder = await (opts.resolvePermissionResponder ?? defaultPermissionResponder)(c);
+        decidedBy = responder?.id;
+      } catch {
+        decidedBy = undefined;
       }
-      // Снятие ожидания (реестр + хранилище ожиданий; счётчик DTO → 0).
-      await orchestrator.clearPendingApproval?.(id, approvalId);
+      const outcome = await orchestrator.answerRestoredApproval(session, approvalId, decision, {
+        ...(decidedBy ? { decidedBy } : {}),
+      });
+
+      // Legacy-запись (без `callId`, опубликована до B2): связки «ожидание ↔
+      // вызов» нет — доигрывать нечего. Остаётся прежнее поведение: `allow`
+      // применяется как **грант в сессии** (единственный способ разблокировать
+      // повторный вызов), `deny` просто снимает ожидание.
+      if (outcome.kind === 'legacy') {
+        if (decision === 'allow') {
+          // ADR-029: грант считается по **той же** схеме, что у живой ветки
+          // («Разрешить в сессии»): структурная причина ask'а («виновник») берётся
+          // из снимка ожидания (`record.trigger`) — только `params`/`askKind`.
+          //
+          // У старых записей (снимок без trigger'а) виновник неизвестен → для
+          // `execute_shell` грант **не выдаётся** (fail-closed в оркестраторе:
+          // паттерн «на всю команду» шире одобренного — для `rm -rf /srv/data`
+          // это вечный `rm *`). Одобрение снимает вопрос, правило в сессию не
+          // пишется. Для не-shell тулов поведение прежнее (грант по путям).
+          const record = outcome.record;
+          const trigger = record.trigger
+            ? { params: record.trigger.params, askKind: record.trigger.askKind }
+            : undefined;
+          await orchestrator.grantSessionToolAllow(
+            session,
+            record.toolName,
+            record.arguments ?? {},
+            trigger,
+          );
+        }
+        await orchestrator.clearPendingApproval?.(id, approvalId);
+        eventBus.publish(id, 'permission.replied', {
+          approval_id: approvalId,
+          session_id: id,
+          approved: decision === 'allow',
+          action,
+          restored: true,
+          legacy: true,
+        });
+        return c.json({ status: 'ok', action });
+      }
+
+      if (outcome.kind === 'not_replayable') {
+        // Связка есть, но открытого вызова в истории уже нет — исполнить
+        // решение не на чем. Честный отказ, а не тихое «принято».
+        eventBus.publish(id, 'permission.replied', {
+          approval_id: approvalId,
+          session_id: id,
+          approved: false,
+          action: 'deny',
+          restored: true,
+          reason: 'not_replayable',
+        });
+        return c.json({
+          error: {
+            code: 'APPROVAL_NOT_REPLAYABLE',
+            message: (messages.permissionNotReplayable ?? DEFAULT_MESSAGES.permissionNotReplayable!)(c),
+          },
+        }, 409);
+      }
+
+      if (outcome.kind === 'not_recorded') {
+        // Решение не сохранилось — «принято» отвечать нельзя: после рестарта
+        // оно бы исчезло, а вызов закрылся бы tombstone'ом.
+        return c.json({
+          error: {
+            code: 'APPROVAL_NOT_RECORDED',
+            message: (messages.permissionNotRecorded ?? DEFAULT_MESSAGES.permissionNotRecorded!)(c),
+          },
+        }, 500);
+      }
+
+      // `deferred` — решение durable, исполнит ближайший ход; `already_decided` —
+      // первое решение в силе (двойной клик/два клиента). Карточка снимается у
+      // всех клиентов: `permission.replied` — тот же сигнал, что у живой ветки.
+      const stored = outcome.record.decision ?? decision;
       eventBus.publish(id, 'permission.replied', {
         approval_id: approvalId,
         session_id: id,
-        approved,
-        action,
+        approved: stored === 'allow',
+        action: stored,
         restored: true,
+        ...(outcome.kind === 'deferred' ? { deferred: true } : { already_decided: true }),
       });
-      return c.json({ status: 'ok', action });
+      return c.json({ status: 'ok', action: stored, deferred: outcome.kind === 'deferred' });
     }
 
     // «Остановить таймер»: авто-отклонение по таймауту снимается, запрос ждёт

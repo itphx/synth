@@ -31,6 +31,7 @@ import { MessageRole, generateId, makeTextPart, nowISO, type BusEvent, type Mess
 import { FileStore } from '../../storage/file-store.js';
 import { SessionManager } from '../../sessions/manager.js';
 import { EventBus } from '../../events/bus.js';
+import type { PendingApprovalRecord } from '../../storage/ports/pending-approval-repository.js';
 import { t as sm } from '../system-messages.js';
 // ADR-155 (аддендум): шов берёт стратегию восстановления из каталога встроенных
 // тулов, а каталог наполняет `tools/index.ts` на композиционном корне (в движке —
@@ -611,5 +612,166 @@ describe('resumeOpenTaskCalls', () => {
 
     expect(calls).toBe(1);
     expect(second).toEqual({ resumed: 0, failed: 0, tombstoned: 0 });
+  });
+
+  // ── ADR-155 (аддендум B2): подтверждение прав как resume-исход ──
+
+  /**
+   * Durable-ожидание подтверждения для вызова.
+   *
+   * Гейт — **наличие записи с `callId`**, а не имя тула (`TURN_RESOLVER_TOOLS`):
+   * подтверждение может запросить любой инструмент (`execute_shell`, `write_file`,
+   * `task`, MCP), и список имён был бы неполным по определению.
+   */
+  function approvalRecord(
+    callId: string | undefined,
+    overrides: Partial<PendingApprovalRecord> = {},
+  ): PendingApprovalRecord {
+    return {
+      approvalId: `approval_${callId ?? 'legacy'}`,
+      sessionId: 'ignored',
+      toolName: 'execute_shell',
+      arguments: { command: 'ls' },
+      reason: 'shell.* → ask',
+      askedAt: new Date().toISOString(),
+      timeoutMs: 5000,
+      ...(callId ? { callId } : {}),
+      ...overrides,
+    };
+  }
+
+  it('вызов с durable-ожиданием остаётся открытым (его закроет резолвер начала хода)', async () => {
+    const parentId = await makeParent([
+      { id: 'call_shell', name: 'execute_shell' },
+      { id: 'call_read', name: 'read_file' },
+    ]);
+    const records = new Map<string, PendingApprovalRecord>([
+      ['call_shell', approvalRecord('call_shell')],
+    ]);
+
+    const result = await resumeOpenTaskCalls({
+      sessionManager,
+      eventBus,
+      sessionId: parentId,
+      resumeChild: async () => ({ content: 'не должно вызываться' }),
+      loadPendingApprovals: async () => records,
+      dropPendingApproval: async (approvalId) => {
+        for (const [key, record] of records) {
+          if (record.approvalId === approvalId) records.delete(key);
+        }
+      },
+    });
+
+    // Закрыт только вызов без ожидания (`read_file` — read-only, `tool.result_lost`).
+    expect(result).toEqual({ resumed: 0, failed: 0, tombstoned: 1 });
+    expect(await findOpenToolCalls(sessionManager, parentId)).toEqual([
+      { id: 'call_shell', name: 'execute_shell' },
+    ]);
+    // Запись ожидания не тронута: решение ещё не выдано.
+    expect(records.size).toBe(1);
+  });
+
+  it('legacy-ожидание без callId → tombstone по стратегии тула', async () => {
+    const parentId = await makeParent([{ id: 'call_shell', name: 'execute_shell' }]);
+
+    const result = await resumeOpenTaskCalls({
+      sessionManager,
+      eventBus,
+      sessionId: parentId,
+      resumeChild: async () => null,
+      // Ровно то же правило, что у оркестратора: карта ключуется по `callId`,
+      // а у legacy-записи (опубликована до ADR-155 B2) связки нет — её в карте
+      // нет, и доигрывать нечего.
+      loadPendingApprovals: async () => new Map<string, PendingApprovalRecord>(),
+    });
+
+    expect(result).toEqual({ resumed: 0, failed: 0, tombstoned: 1 });
+    expect(await findOpenToolCalls(sessionManager, parentId)).toEqual([]);
+    const tool = (await sessionManager.getSession(parentId))!.messages
+      .find((m) => m.role === MessageRole.TOOL)!;
+    // Побочные эффекты: неизвестно, исполнялся ли вызов — «проверь состояние».
+    expect(tool.content).toBe(sm('tool.result_unknown_side_effects'));
+  });
+
+  it('истёкшее ожидание → отказ (инструмент не исполнялся), запись снимается', async () => {
+    const parentId = await makeParent([{ id: 'call_shell', name: 'execute_shell' }]);
+    const expired = approvalRecord('call_shell', {
+      timeoutMs: 1000,
+      askedAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const dropped: string[] = [];
+
+    const result = await resumeOpenTaskCalls({
+      sessionManager,
+      eventBus,
+      sessionId: parentId,
+      resumeChild: async () => null,
+      loadPendingApprovals: async () =>
+        new Map<string, PendingApprovalRecord>([['call_shell', expired]]),
+      dropPendingApproval: async (approvalId) => {
+        dropped.push(approvalId);
+      },
+    });
+
+    expect(result).toEqual({ resumed: 0, failed: 0, tombstoned: 0, expired: 1 });
+    expect(dropped).toEqual(['approval_call_shell']);
+    expect(await findOpenToolCalls(sessionManager, parentId)).toEqual([]);
+    const tool = (await sessionManager.getSession(parentId))!.messages
+      .find((m) => m.role === MessageRole.TOOL)!;
+    expect(tool.content).toBe(sm('permission.repair_expired'));
+    expect(tool.metadata?.repair).toBe('approval_expired');
+    expect(tool.metadata?.is_error).toBe(true);
+  });
+
+  it('сбой чтения ожидания не ломает boot: вызов закрывается стратегией', async () => {
+    const parentId = await makeParent([{ id: 'call_shell', name: 'execute_shell' }]);
+
+    const result = await resumeOpenTaskCalls({
+      sessionManager,
+      eventBus,
+      sessionId: parentId,
+      resumeChild: async () => null,
+      loadPendingApprovals: async () => {
+        throw new Error('порт недоступен');
+      },
+    });
+
+    expect(result).toEqual({ resumed: 0, failed: 0, tombstoned: 1 });
+    expect(await findOpenToolCalls(sessionManager, parentId)).toEqual([]);
+  });
+
+  /**
+   * ADR-155 (аддендум B2): решение человека уже зафиксировано — boot его
+   * **не трогает** (даже если срок истёк): исполнять решение — дело резолвера
+   * начала хода, а не старта инстанса. Без этого правила ответ, пришедший позже
+   * дедлайна, превратился бы в tombstone.
+   */
+  it('вызов с зафиксированным решением остаётся открытым даже при истёкшем сроке', async () => {
+    const parentId = await makeParent([{ id: 'call_shell', name: 'execute_shell' }]);
+    const decided = approvalRecord('call_shell', {
+      timeoutMs: 1000,
+      askedAt: new Date(Date.now() - 60_000).toISOString(),
+      decision: 'allow',
+      decidedAt: new Date().toISOString(),
+    });
+    let dropped = 0;
+
+    const result = await resumeOpenTaskCalls({
+      sessionManager,
+      eventBus,
+      sessionId: parentId,
+      resumeChild: async () => null,
+      loadPendingApprovals: async () =>
+        new Map<string, PendingApprovalRecord>([['call_shell', decided]]),
+      dropPendingApproval: async () => {
+        dropped += 1;
+      },
+    });
+
+    expect(result).toEqual({ resumed: 0, failed: 0, tombstoned: 0 });
+    expect(dropped).toBe(0);
+    expect(await findOpenToolCalls(sessionManager, parentId)).toEqual([
+      { id: 'call_shell', name: 'execute_shell' },
+    ]);
   });
 });

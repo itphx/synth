@@ -4780,6 +4780,12 @@ export const dict = {
   'permission.ask_cancelled': 'отменено пользователем',
   'permission.ask_no_subscribers': 'нет подключённого пользователя для подтверждения',
   'permission.ask_denied': 'отклонено пользователем',
+  'permission.repair_expired':
+    'срок подтверждения истёк за время перезапуска инстанса — инструмент не исполнялся',
+  'permission.repair_granted_not_executed':
+    'подтверждение для инструмента «{tool}» выдано, но после перезапуска инстанса он не был исполнен — вызовите его повторно',
+  'permission.repair_not_resumable':
+    'инструмент «{tool}» не восстанавливается после перезапуска инстанса (его результат нечем доставить) — вызовите его повторно',
   'permission.authority_denied_unknown': 'Действие «{action}» не покрыто слоем полномочий (неизвестное действие или цель) — отказано',
   'permission.authority_denied_explicit': 'Действие «{action}» запрещено политикой полномочий — отказано',
   'permission.authority_denied_no_grant': 'Нет полномочия на действие «{action}» — отказано',
