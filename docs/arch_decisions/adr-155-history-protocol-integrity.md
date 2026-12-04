@@ -119,13 +119,14 @@ Boot-восстановление вопросов (`engine/question/boot-recove
 
 ### B2. Подтверждение прав (`approval`)
 
-**Что стало durable** (`PendingApprovalRecord`, миграции `053_pending_approval_call_id`
-и `054_pending_approval_decision`):
+**Что стало durable** (`PendingApprovalRecord`, миграции `053_pending_approval_call_id`,
+`054_pending_approval_decision`, `055_pending_approval_held_once`, `056_pending_approval_call_session`):
 
 | Поле | Зачем durable |
 |---|---|
 | `callId` | Связка «ожидание ↔ `tool_call_id`». Гейт прав стоит **до** исполнения инструмента, поэтому незакрытый вызов после рестарта можно безопасно доиграть — но только если известен вызов, к которому относится запись. До неё связка жила в памяти процесса (`ApprovalRequest.callId`) и умирала вместе с waiter'ом. |
 | `action`/`target` | Привязка Authority-слоя (ADR-106 Ф3). В `enforced` ответ принимает только носитель покрывающего гранта — `ApprovalRegistry.claim` ищет пару «действие × цель». Перевзведённое ожидание без этих полей заводило бы реестр без привязки, и корректный ответ человека получал бы `403 unknown_approval`. Пишется только у привязанных запросов. |
+| `callSessionId` | **В чьей истории** лежит `tool_call`. У ask'а саб-агента карточка публикуется в канал родителя (`sessionId` записи — родитель), а `assistant(tool_calls)` — в истории ребёнка. Без поля открытость вызова при ответе проверялась **обходом дерева** сессий (до 8 уровней, `getSession` на каждого ребёнка) — дорого и хрупко, а `tool_call_id` в дереве не уникален: чужое ожидание могло закрыть не свой вызов. Теперь проверка точечная (`isOpenCallForApproval`), а совпадение владельца обязательно (`isApprovalForCallSession`). Legacy-запись без поля — прежний путь, явно помеченный. |
 | `decision`/`decidedAt`/`decidedBy` | **Решение человека**. `allow`/`deny` + момент фиксации + атрибуция отвечающего (id принципала, без секретов). Не задано — ожидание ещё ждёт ответа. |
 
 Все поля nullable: записи, опубликованные до B2 (legacy), остаются валидными.
@@ -191,20 +192,53 @@ durable-запись (`resumeOpenTaskCalls`: записи с `decision` — то
 начала хода), а истёкшее ожидание закрывает `approval_expired`. Перевзвод живёт в резолвере
 начала хода — там уже есть живой `abortSignal` хода и подписки сессии.
 
-**Что не воспроизводится после рестарта.**
+**`held` и `once` — durable (аддендум 2026-12-05).** Первоначально они были записаны как «не
+воспроизводятся»; это оказалось неверным решением — оба состояния меняют то, что человек
+одобрил, и потеря их после рестарта меняет смысл решения.
 
-- **`held`** как отдельное состояние не переживает рестарт: у восстановленного ожидания
-  таймера нет вовсе (он вычисляется из `askedAt`+`timeoutMs`), поэтому в DTO оно и так
-  `held: true`. Единственное, что нужно сохранить, — сама пауза (`timeoutMs:0`), и она
-  пишется durable при `hold`.
-- **«Разрешить в сессии» (`once:false`)** после рестарта не поддерживается осознанно: durable
-  решение покрывает **один** вызов (`callId`), а сессионный грант расширил бы права на все
-  будущие вызовы инструмента — ровно то, от чего уходит B2. Кому нужен грант — повторит
-  вызов и ответит «Разрешить в сессии» на живом ask'е.
+- **`held`** («Остановить таймер») — поле записи ожидания (`held`, миграция 055): перевзвод
+  (`rearmPending`) при `held` таймер **не взводит** и остаток срока не считает. В DTO
+  `GET /:id/permissions` `held` берётся **из записи** (для legacy-записей — след паузы по
+  `timeoutMs: 0`), константы для restored больше нет.
+- **«Разрешить в сессии» (`once:false`)** — тоже поле записи (`once`): намерение переживает
+  рестарт, и резолвер начала хода после исполнения инструмента выдаёт сессионный грант **тем же
+  швом**, что живой путь (`grantSessionToolAllow`, `trigger` из снимка ожидания; для
+  `execute_shell` без `trigger` — не выдаёт, fail-closed). Порядок исхода «одобрено»:
+  исполнение → грант → снятие записи; намерение остаётся durable до момента записи правила.
+  Выдача гранта журналируется (`scope:'permission'`) с актором-**запросившим** (инвариант 34).
 - **Тулы, чей результат доставить нечем** (`RESUME_UNSUPPORTED_TOOLS`, сейчас
   `send_attachment`): отправка вложения живёт в коллекторе исходящих частей **того** хода,
   которого после рестарта нет. Подтверждение даже не запрашивается — `tool`-результат
   «повтори вызов» (`permission.repair_not_resumable`), запись ожидания снимается.
+
+### Восстановление хода — один шов на родителя и саб-агента (аддендум 2026-12-05)
+
+Резолверы доигрывания сначала жили **внутри** `_repairOpenCalls` оркестратора, поэтому дочерний прогон
+(`engine/tools/task/run-cycle.ts`) закрывал открытые вызовы стратегией тула: вопрос `question` терялся,
+подтверждение `approval` не исполнялось вовсе. Сборка была не только второй копией — у ребёнка ещё и не
+было durable-источника ожиданий (`PermissionApprovalManager` создавался без порта), а ответ на ask ребёнка
+объявлялся `not_replayable`, потому что открытость вызова проверялась только в адресованной сессии.
+
+1. **Единая фабрика резолверов** — `createTurnRepairResolvers` (`engine/orchestrator/turn-repair-resolvers.ts`):
+   цепочка `question` → `approval`, поиск записи по `tool_call_id`, лимит чтения вопросов. Второй сборки в
+   оркестраторе нет (гейт — `engine/orchestrator/turn-repair-resolvers-census.test.ts`: фабрику обязаны
+   подключать **оба** цикла).
+2. **Единый исполнитель восстановленного вызова** — `createTurnRepairToolRunner`
+   (`engine/tools/repair-tool-runner.ts`): реестр → MCP-скоуп → **переоценка permission-слоя** → `ToolContext`
+   → исполнение → **фильтрация контента** (ADR-146). У ребёнка больше нет урезанной копии «гейт прав →
+   исполнение» без content-filter.
+3. **Durable-источник у ребёнка:** порт ожиданий прокидывается в прогон саб-агента
+   (`TaskExtra.pendingApprovalRepository` → `SubagentResumeDeps`), иначе перевзводить после рестарта нечего.
+   ask ребёнка публикуется и хранится в скоупе сессии-публикатора (родителя), поэтому источники ожиданий
+   ребёнка объединяют свою карту и карту публикатора (приоритет — своя).
+4. **Грант «Разрешить в сессии»** (`once: false`) у ребёнка выдаётся **швом родителя** с сессией ребёнка
+   (`grantRestoredSessionAllow` в `SubagentResumeDeps`); правила гранта (включая fail-closed для
+   `execute_shell` без `trigger`) не дублируются.
+5. **Boot-восстановление** идёт деревом от корня → `runSubagentResume` → `runSubagent`, то есть через тот же
+   шов: поднятый из boot ребёнок получает те же резолверы и тот же исполнитель.
+
+Побочный эффект — выравнивание, не регресс: replay-результат ребёнка теперь проходит content-filter, а
+MCP-скоуп ребёнка проверяется при восстановлении.
 
 ## Что теперь запрещено
 
@@ -264,8 +298,9 @@ durable-запись (`resumeOpenTaskCalls`: записи с `decision` — то
   durable-связка и решение —
   `engine/permission/approval.ts` (`listByCallId`/`recordPendingDecision`/`holdRestored`/
   `rearmPending`), `storage/ports/pending-approval-repository.ts`
-  (`callId`/`action`/`target`/`decision`/`decidedAt`/`decidedBy`), миграции
-  `053_pending_approval_call_id` / `054_pending_approval_decision`; boot-гейт —
+  (`callId`/`callSessionId`/`action`/`target`/`decision`/`decidedAt`/`decidedBy`/`held`/`once`),
+  миграции `053_pending_approval_call_id` / `054_pending_approval_decision` /
+  `055_pending_approval_held_once` / `056_pending_approval_call_session`; boot-гейт —
   `engine/orchestrator/turn-repair.ts` (`loadPendingApprovals`: запись с `decision` boot не трогает);
   роут — `server/routes/sessions.ts` (`answerRestoredApproval`/`holdPendingApproval`,
   `409 APPROVAL_NOT_REPLAYABLE`, `500 APPROVAL_NOT_RECORDED`); ключи

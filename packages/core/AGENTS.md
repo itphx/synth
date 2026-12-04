@@ -1715,12 +1715,19 @@
   после рестарта инстанса он пуст. **Персистентная копия ожидания — в отдельном
   порте слоя хранения** `storage/ports/pending-approval-repository.ts`
   (`PendingApprovalRecord`: `approvalId`/`sessionId`/`ownerId?`/`toolName`/
-  `callId?`/`action?`/`target?`/`decision?`/`decidedAt?`/`decidedBy?`/`arguments`/
+  `callId?`/`callSessionId?`/`action?`/`target?`/`decision?`/`decidedAt?`/`decidedBy?`/`held?`/`once?`/`arguments`/
   `reason`/`trigger?`/`askedAt`/`timeoutMs`/`turnId?`/`principal?`; реализации —
   файловая `{dataDir}/pending-approvals.json`, in-memory и PostgreSQL — таблица
   `pending_approvals`, миграции `034` (+ `053_pending_approval_call_id`:
   `call_id`/`action`/`target`, `054_pending_approval_decision`:
-  `decision`/`decided_at`/`decided_by`); контрактный suite обязателен). Отдельная
+  `decision`/`decided_at`/`decided_by`, `055_pending_approval_held_once`:
+  `held`/`once`, `056_pending_approval_call_session`: `call_session_id`); контрактный suite обязателен). `callSessionId` — **в чьей истории** лежит `tool_call` (у ask'а саб-агента это сессия ребёнка,
+  хотя карточка публикуется в канал родителя): ответ на восстановленное ожидание проверяет открытость
+  вызова **точечно** (`isOpenCallForApproval`, один `getSession`), обход дерева остался явным
+  legacy-fallback'ом для записей без поля; коллизия `tool_call_id` в дереве закрыта предикатом
+  `isApprovalForCallSession` в резолвере и boot-гейте. `held` — durable-пауза «Остановить таймер» (перевзвод
+  таймер не взводит), `once: false` — durable-намерение «Разрешить в сессии»: резолвер начала хода
+  после исполнения выдаёт грант тем же швом, что живой путь (ADR-155, аддендум). Отдельная
   таблица, а не поле документа сессии: документ сессии пишется полной заменой
   (`save`), а результаты параллельных тулов — точечно (`appendMessage`, ADR-118 §4) →
   запись ожидания в тот же документ затирала бы точечные записи (гонка lost
@@ -2675,6 +2682,21 @@
   `engine/background/lost-records.ts` (`writeLostRunRecords`) — запись `restart`/`orphaned` в историю
   сессии-владельца по результату `recoverOnStart` (дедуп по `background:<run_id>`; потери прогона
   видит и модель, и UI, а не только реестр).
+- `engine/orchestrator/turn-repair-resolvers.ts` + `engine/tools/repair-tool-runner.ts` — **единый шов
+  восстановления открытого вызова** для родителя и саб-агента: `createTurnRepairResolvers` (цепочка
+  `question` → `approval`, поиск по `tool_call_id`) и `createTurnRepairToolRunner` (реестр → MCP-скоуп →
+  переоценка permission-слоя → исполнение → content-filter, ADR-146). Второй сборки в оркестраторе нет:
+  гейт — перепись `turn-repair-resolvers-census.test.ts` (фабрику подключают оба цикла — оркестратор и
+  `engine/tools/task/run-cycle.ts`); durable-порт ожиданий идёт в прогон ребёнка через `TaskExtra`.
+- `sessions/restart-resume.ts` — **единый шов авто-возобновления** (ADR-149, аддендум 2026-12-05):
+  `resumeInterruptedTurn({sessionManager, eventBus?, sessionId, resumeMessage, turnId?, streamId?,
+  resumeMain})` — попытка бюджета (`recordRecoveryAttempt`) → info-блок `restart_resumed`
+  (идемпотентно, точечный `appendMessage`, событие `message.added` только после записи) →
+  `markLastStopRecordSuperseded` (точечная пометка `superseded_by_resume`, идемпотентно) → запуск
+  (`resumeMain`). **Копий в boot-контурах быть не должно** — оба (`server/app/deps.ts`,
+  `backend/app/deps.ts`) зовут только шов; гейт — перепись
+  `packages/backend/src/app/restart-resume-census.test.ts`. Решение «продолжать ли» остаётся у
+  контура (план `resume-main` / найденная in-flight реплика) — шов делает исполнение одинаковым.
 - `sessions/recovery.ts`, `sessions/recovery-boot.ts`, `sessions/recovery-boot-apply.ts` — ADR-149: **бюджет
   автовосстановления** прерванных ходов. `recovery.ts` — `evaluateRecovery` (порядок: `autoResume=false` → `disabled`,
   `attempts >= maxAttempts` → `attempts`, метки в окне ≥ `maxRestarts` → `crash_loop`),

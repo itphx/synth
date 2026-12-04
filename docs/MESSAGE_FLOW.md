@@ -276,9 +276,13 @@ reload/restart клиент видит «повтор», а не пустоту.
 **Что делает клиент.** Статусы применяются **по `id`** (`chatStore.setQueueItems`): строка,
 которой в `items` нет, статус **не понижает** (`starting` не становится `queued` — в момент claim
 сообщение уходит из `pendingMessages`, а синтетический элемент приходит с `id` = `streamId`;
-понижение мигало бы «В очереди» на кадр). Снятие и уточнение строк — дело сверки состава
-(`reconcileQueueFromApi` → `GET /sessions/:id` → `pending_messages[].queue_status`), а не догадки
-по событию.
+понижение мигало бы «В очереди» на кадр). Снятие строки, взятой в работу, делает **событие** `stream.start` по адресу: сначала
+`messageId` (аддитивное поле payload — `Message.id` элемента), затем `stream_id`; строка панели
+хранит свой `streamId` (из DTO `pending_messages[].metadata.stream_id`, уточняется
+`queue.state.items[].streamId`). Сверка состава — **уточнение состава**, а не способ снятия.
+Состав и тексты строк уточняет сверка состава
+(`reconcileQueueFromApi` → `GET /sessions/:id` → `pending_messages[]`, статусы —
+`queue_status`), но снятие in-flight строки от неё не зависит: его делает событие.
 
 **Состав панели перечитывается** не только при изменении счётчиков (`queueCountsChanged`):
 переход `queued → starting` счётчиков **не меняет** (`pendingCount` считает и in-flight элемент),
@@ -1642,11 +1646,23 @@ sequenceDiagram
     продолжено после рестарта», `variant: 'info'`), без тела конверта (текст провайдера — уже
     история, а не текущая ошибка) и без тултипа о попытках/повторе; плашку финальной ошибки
     (`finalError`) этот маркер не воскрешает.
+    Связка «попытка бюджета + info-блок + метка» собрана в **единый шов**
+    `sessions/restart-resume.ts` (`resumeInterruptedTurn`): оба boot-контура
+    (`core/src/server/app/deps.ts`, `backend/src/app/deps.ts`) зовут только его, копий нет
+    (гейт — `packages/backend/src/app/restart-resume-census.test.ts`). Правило «помеченная
+    остановка — не ошибка» живёт в `packages/ui/src/lib/stopRecord.ts` (`isSupersededStopRecord`) и
+    применяется и к ленте (`ChatMessage`), и к плашке «Продолжить» (`ChatTab.lastSessionError`):
+    иначе кнопка продолжения висела бы поверх идущего хода (`409 LOCKED`).
+
+Восстановление вызова — **один шов** на родителя и саб-агента: резолверы
+(`createTurnRepairResolvers`) и исполнитель (`createTurnRepairToolRunner`: реестр → MCP-скоуп →
+переоценка прав → content-filter) общие; дочерний прогон подключает их же, durable-порт ожиданий
+прокидывается в его `extra`, а грант «Разрешить в сессии» выдаёт шов родителя с сессией ребёнка.
 
 Код: `packages/core/src/engine/stop-reason.ts`, `engine/stop-record.ts`,
 `engine/background/lost-records.ts`, `engine/context/context-fit.ts` (правило блокировки окна),
-`engine/orchestrator.ts` (старт хода и шаг цикла), `sessions/recovery-boot-apply.ts` (пометка в
-шуе авто-возобновления), `sessions/user-messages.ts`,
+`engine/orchestrator.ts` (старт хода и шаг цикла), `sessions/restart-resume.ts` (единый шов авто-возобновления: бюджет + info-блок + пометка +
+запуск), `sessions/recovery-boot-apply.ts` (решение `resume-main`), `sessions/user-messages.ts`,
 `packages/ui/src/components/chat/ChatMessage.tsx`.### 8.17 Отказ в доступе к инструменту (permission deny)
 
 1. `PermissionEvaluator` вернул `deny`: ролевой (`matchedRule: 'role.unavailable'`), отказ

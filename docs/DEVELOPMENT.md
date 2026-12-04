@@ -178,6 +178,35 @@ kill -TERM -<pgid>          # pgid — группа процесса dev.sh
   рассмотрите `storage.degradedMode: halt` (см. [MAINTENANCE.md](./MAINTENANCE.md) §«Деградированный
   режим»).
 
+### Прогон контрактных тестов против живой БД
+
+Контрактный suite слоя хранения (`packages/core/src/storage/contract/*`) и PG-интеграция
+(`packages/storage-postgres/src/postgres.integration.test.ts`) включаются только при заданном
+`SYNTH_TEST_POSTGRES_DSN` — без него они пропускаются (`skipped`), и правка порта проверяется
+только типом/моком. Порядок:
+
+```bash
+# 1. Куда именно опубликован контейнер: при занятом 5432 compose публикует на другом
+#    адресе (`SYNTH_POSTGRES_PUBLISH`), и DSN на 127.0.0.1:5432 уйдёт в ЧУЖОЙ сервер.
+docker port synth-postgres
+
+# 2. Отдельная база под тесты — dev-базу не трогать (тесты создают/удаляют схемы).
+docker exec synth-postgres psql -U synth -d postgres -c 'CREATE DATABASE synth_contract_test'
+
+# 3. DSN: пароль берётся из секрета контейнера/файла и в документацию не попадает.
+PW=$(docker exec synth-postgres sh -c 'cat /run/secrets/postgres_password' | tr -d '\r\n')
+export SYNTH_TEST_POSTGRES_DSN="postgres://synth:${PW}@127.0.0.2:5432/synth_contract_test"
+
+cd packages/storage-postgres && npx vitest run
+# интеграционный файл — ПОСЛЕДОВАТЕЛЬНО: схемные миграции создают расширения
+# (`CREATE EXTENSION`), а они глобальны для базы — параллельные схемы ловят
+# `duplicate key value violates unique constraint "pg_extension_name_index"`.
+npx vitest run src/postgres.integration.test.ts --no-file-parallelism
+```
+
+Признак «DSN ушёл не туда» — `password authentication failed` при рабочем `psql` внутри
+контейнера: адрес публикации отличается от `127.0.0.1`.
+
 ## standalone.sh
 
 Запуск Synth «как у конечного пользователя» — `synth/scripts/standalone.sh`:

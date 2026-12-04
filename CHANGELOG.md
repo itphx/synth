@@ -299,6 +299,39 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
   always `Message.id`, the stream travels in an additive `streamId`, the panel composition is reconciled by the
   set of ids (the signature is recorded only on a successful response, storm protection is an in-flight flag),
   and `starting` is not demoted to `queued`. `queueItemId` was renamed to `queueStreamId`.
+- **A queue panel row is removed by the `stream.start` event, by address.** `streamId` is no longer a
+  “for the future” field but the row's second address: the `stream.start` payload gained an additive
+  `messageId` (the `Message.id` of the element taken into work), and the panel row keeps its own `streamId`
+  (from the DTO `pending_messages[].metadata.stream_id`, refined by `queue.state.items[].streamId`). Removal
+  goes first by `messageId`, then by `stream_id`; composition reconciliation no longer removes rows, it only
+  refines composition and texts. For service messages (`id ≠ stream_id`, background subagent reports) this
+  closes the “removed by the wrong mechanism” gap; rows without `streamId` (old core) are removed by `id`.
+- **The “stop the timer” pause and “allow in session” survive a restart (ADR-155, addendum).** Both states
+  lived in memory only: after a restart a re-armed expectation got its timer back from the remaining
+  deadline, and an answer with `once: false` executed the tool but wrote no session rule — the next identical
+  call asked again. They are durable now (`held`/`once` in the expectation record, migration 055): re-arming
+  with `held` sets no timer, `held` in the DTO comes from the record (legacy — inferred from `timeoutMs: 0`),
+  and after `allow` with `once: false` the resolver issues the session grant **after** execution through the
+  same seam as the live path (for `execute_shell` without `trigger` — no grant, fail-closed); the grant is
+  journaled with the requesting actor.
+- **A subagent turn is repaired through the same seam as its parent.** The replay resolvers lived inside
+  the orchestrator, so a child run closed open calls with the tool's strategy: a `question` was lost and an
+  `approval` never executed. Now the resolver factory (`createTurnRepairResolvers`) and the replay tool runner
+  (`createTurnRepairToolRunner`: registry → MCP scope → permission re-check → content filter, ADR-146) are
+  shared by the orchestrator and `run-cycle`, and the durable expectation port is wired into the subagent run
+  (otherwise there is nothing to re-arm after a restart). An answer to a child's ask is no longer reported as
+  “not replayable”, and the “allow in session” grant is issued by the parent seam with the child session.
+  A second assembly outside the factory fails the `turn-repair-resolvers-census.test.ts` census. The
+  expectation record now also stores `callSessionId` — the session whose history holds the call (migration
+  056): answering a restored approval checks the call's openness **directly**, without walking the session
+  tree, and owner match is mandatory (otherwise a same-named `tool_call_id` in another session would close
+  the wrong call).
+- **Restart auto-resume is a single seam.** The budget, the `restart_resumed` info block, the
+  `superseded_by_resume` mark and the turn start lived in three copies per boot contour and silently
+  diverged (only one marked the record). Everything now lives in `sessions/restart-resume.ts`
+  (`resumeInterruptedTurn`); both contours (`core` and `backend`) call only it, and a copy outside the seam
+  fails the census test `backend/src/app/restart-resume-census.test.ts`. The rule “a marked stop is not an
+  error” moved to `ui/src/lib/stopRecord.ts` and applies to both the feed and the “Continue” bar.
 - **fix(attachments): an attachment preview no longer stays broken because of a materialization race.**
   Accepting a message does not write history — it sits in the queue (`pendingMessages`/`steerInbox`),
   so part delivery answered `404` until the processor persisted the message. `findMediaPart` now also
