@@ -12,6 +12,8 @@
  * Дерево от корня (ADR-155 п. 6):
  *  - `resume-main` — сначала `replayOpenTaskCalls` (дети оживают как завершение
  *    **своих** вызовов у родителя), затем прежний путь продолжения хода;
+ *    последняя запись остановки этого хода помечается `superseded_by_resume`
+ *    (ход продолжен — это больше не финальная ошибка, ADR-150);
  *  - `replay-by-parent` — ничего не делаем: ребёнка доиграет родитель;
  *  - `repair-only` — закрыть открытые вызовы ребёнка tombstone'ами и записать
  *    остановку (`restart`), прогон **не** запускать;
@@ -24,7 +26,7 @@
  */
 import type { Message, Session } from '@itphx/synth-shared';
 import type { EventBus } from '../events/bus.js';
-import { appendStopRecord } from '../engine/stop-record.js';
+import { appendStopRecord, markLastStopRecordSuperseded } from '../engine/stop-record.js';
 import { closeOpenToolCalls, findOpenToolCalls } from '../engine/orchestrator/turn-repair.js';
 import type { SessionManager } from './manager.js';
 import { recordRecoveryAttempt } from './recovery.js';
@@ -207,5 +209,22 @@ export async function applyBootRecoveryPlan(params: BootRecoveryApplyParams): Pr
   // Автопродолжение: info-блок в истории (в LLM-контекст не попадает —
   // роль INFO исключена из промпта) и resume-сообщение процессору.
   await deps.addRestartResumedNotice(sessionId, params.streamId);
+  // Ход продолжен автоматически — прежняя запись остановки перестаёт быть
+  // финальной ошибкой: в ленте рядом с «Работа восстановлена после рестарта»
+  // висела красная карточка «Остановлено: ошибка провайдера» (сам факт
+  // остановки остаётся durable, ADR-150). Best-effort: пометка не должна
+  // отменять уже принятое решение о продолжении хода.
+  try {
+    await markLastStopRecordSuperseded({
+      sessionManager: deps.sessionManager,
+      ...(deps.eventBus ? { eventBus: deps.eventBus } : {}),
+      sessionId,
+      ...(params.turnId ? { turnId: params.turnId } : {}),
+      ...(params.streamId ? { streamId: params.streamId } : {}),
+      resumedMessageId: params.resumeMessage.id,
+    });
+  } catch (err) {
+    warn(`[sessions] ${sessionId}: пометка продолженной остановки не поставлена: ${err instanceof Error ? err.message : String(err)}`);
+  }
   deps.resumeMain(sessionId, params.resumeMessage);
 }

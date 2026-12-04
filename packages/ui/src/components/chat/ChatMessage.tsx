@@ -1053,6 +1053,12 @@ function ChatMessageInner({
   // (`Notice` → `meta`) рядом с временем. Взять её из `MessageHeader` нельзя:
   // у служебной записи `role: 'user'`, а бейдж модели там для user-сообщений
   // не рисуется (ADR-150); пустое значение не выводится.
+  //
+  // `metadata.superseded_by_resume` — ход **продолжен автоматически** после
+  // рестарта: блок рисуется компактной строкой-информацией (`variant: 'info'`),
+  // без тела конверта (текст провайдера — уже история, а не текущая ошибка) и
+  // без тултипа о попытках/повторе. Это не отмена durable-факта: остановка
+  // была, но она не финальная — ход идёт дальше.
   if (isExecutionStopped) {
     const stopMeta = message.metadata ?? undefined
     // Причина: из `metadata.reason`, иначе — из атрибута конверта (фоллбек
@@ -1070,6 +1076,17 @@ function ChatMessageInner({
       ? stopMeta.report_delivered
       : undefined
     const stepsLimitNoReport = normalized === 'steps_limit' && reportDelivered !== true
+    /**
+     * Ход **продолжен автоматически** после рестарта (ADR-150 × ADR-149):
+     * запись остановки остаётся durable-фактом, но финальной ошибкой уже не
+     * является. Раньше рядом с «Работа восстановлена после рестарта» висела
+     * красная карточка «Остановлено: ошибка провайдера / This operation was
+     * aborted» — два взаимоисключающих утверждения в одной ленте.
+     *
+     * Метку ставит ядро (`engine/stop-record.ts` →
+     * `markLastStopRecordSuperseded`) в шве авто-возобновления.
+     */
+    const superseded = stopMeta?.superseded_by_resume === true
     const reasonLabel = t(
       stepsLimitNoReport
         ? 'chat.notice.stopReason.stepsLimitNoReport'
@@ -1084,7 +1101,9 @@ function ChatMessageInner({
         : severity === 'neutral'
           ? 'chat.notice.executionStoppedInterrupted'
           : 'chat.notice.executionStopped'
-    const label = t(labelTemplate, { reason: reasonLabel })
+    const label = superseded
+      ? t('chat.notice.executionStoppedSuperseded', { reason: reasonLabel })
+      : t(labelTemplate, { reason: reasonLabel })
     const attempts = typeof stopMeta?.attempts === 'number' ? stopMeta.attempts : undefined
     const retryable = typeof stopMeta?.retryable === 'boolean' ? stopMeta.retryable : undefined
     const tooltip = t('chat.notice.executionStoppedMeta', {
@@ -1096,7 +1115,9 @@ function ChatMessageInner({
             ? t('chat.notice.no')
             : '-',
     })
-    const body = stopInfo.showProviderBody ? extractExecutionStoppedBody(displayContent) : null
+    const body = superseded
+      ? null
+      : stopInfo.showProviderBody ? extractExecutionStoppedBody(displayContent) : null
     /** Модель хода из метаданных записи (`metadata.model`) — в правой части блока. */
     const stopModel = typeof stopMeta?.model === 'string' ? stopMeta.model : ''
 
@@ -1116,8 +1137,8 @@ function ChatMessageInner({
 
     const stoppedEl = (
       <Notice
-        variant={STOP_NOTICE_VARIANT[severity]}
-        label={<span title={tooltip}>{label}</span>}
+        variant={superseded ? 'info' : STOP_NOTICE_VARIANT[severity]}
+        label={<span title={superseded ? undefined : tooltip}>{label}</span>}
         ariaLabel={label}
         meta={
           <span className="inline-flex items-center gap-1.5">

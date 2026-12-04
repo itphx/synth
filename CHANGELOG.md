@@ -278,6 +278,20 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Fixed
 
+- **A turn resumed after a restart is visible again, and a superseded stop is no longer a red card.**
+  Live-turn boundaries come from `turn.started`/`step.started`, but the event journal lives in process memory:
+  after an instance restart those frames never arrive again, so the resumed turn streamed into the void — no
+  answer block, no step header, no activity indicator, and every delta was silently dropped
+  (`ensureLiveMessage` → `undefined`). The live turn is now restored from the DTO snapshot in three places:
+  `session.updated` carrying a “turn is running” snapshot (`current_stream` / `activity: busy|retry` / non-empty
+  `status.blocked`) when there is no local turn, the reconnect of the active chat tab (`GET /sessions/:id` after
+  re-reading history), and self-healing of a lost delta — a single request throttled to 4 s per session
+  (`LIVE_RESTORE_THROTTLE_MS`, the map is cleared on `turn.finished` and `session.deleted`); the delta itself is
+  not applied (accumulated text comes in the `current_stream.live` snapshot). The normal flow makes no extra
+  requests. On the auto-resume seam (ADR-149) the core marks the last stop record of that turn with
+  `metadata.superseded_by_resume` (+ `resumed_message_id`/`resumed_at`, a point mutation, idempotent), and the UI
+  renders it as compact information “Stopped: <reason> · resumed after restart” instead of a red final-error
+  card; the durable stop fact (ADR-150) is preserved.
 - **Queue panel: the message being executed no longer sits there as “queued”.** A queue element had two
   identities: `queue.state.items[].id` carried the `stream_id`, while a panel row is addressed by `Message.id`;
   they match only for a replay accepted over HTTP, so for service messages (a background subagent report) the

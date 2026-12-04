@@ -251,6 +251,8 @@ import {
   setSummaryRecoveryBudget,
   // ADR-150: durable-запись причины остановки хода (след отказа по бюджету).
   appendStopRecord,
+  // ADR-150 × ADR-149: пометка «остановка продолжена автоматически» (рестарт).
+  markLastStopRecordSuperseded,
   // ADR-153 §6: перенос использованных проектных секретов при смене проекта сессии.
   createSecretTransferService,
   // PROP-154 (Ф1): preflight архивации (сессия/проект) + отключение привязок проекта.
@@ -1145,6 +1147,25 @@ export async function createBackendDeps(
                     s.id,
                     resume.metadata?.stream_id as string | undefined,
                   );
+                  // Ход продолжен автоматически — прежняя запись остановки
+                  // перестаёт быть финальной ошибкой (ADR-150 × ADR-149):
+                  // красная карточка рядом с «Работа восстановлена после
+                  // рестарта» противоречила бы сама себе. Best-effort.
+                  try {
+                    await markLastStopRecordSuperseded({
+                      sessionManager,
+                      eventBus,
+                      sessionId: s.id,
+                      ...(resume.metadata?.stream_id
+                        ? { streamId: resume.metadata.stream_id as string }
+                        : {}),
+                      resumedMessageId: resume.id,
+                    });
+                  } catch (err) {
+                    console.warn(
+                      `[sessions] пометка продолженной остановки не поставлена: ${err instanceof Error ? err.message : String(err)}`,
+                    );
+                  }
                   queueManager.createProcessor(s.id, sessionManager, eventBus, processMessage, {
                     resumeMessage: resume,
                   });

@@ -22,6 +22,11 @@
  * вызывающие (`process-finalize`, `orchestrator/errors.ts`, `orchestrator.ts`,
  * `run-cycle.ts`, `background/lost-records.ts`, отказ по бюджету в `deps.ts`).
  *
+ * Второй писатель этого модуля — {@link markLastStopRecordSuperseded}: пометка
+ * «эта остановка продолжена автоматически» (рестарт инстанса, ADR-149).
+ * Он **не** создаёт записей и не переписывает историю — только точечная правка
+ * метаданных уже существующей записи.
+ *
  * **Одна атомарная мутация.** Прежде было три обращения к хранилищу (проверка
  * дедупликации → закрытие вызовов → запись), и между проверкой и записью жила
  * гонка: два терминальных пути одной сессии («Стоп» + ошибка провайдера, boot
@@ -31,7 +36,7 @@
  * свежий снимок истории читается под локом сессии, поэтому второй проход видит
  * уже записанный `dedupe_key` и/или уже закрытые вызовы.
  */
-import { stripNullBytesDeep, type Message } from '@itphx/synth-shared';
+import { nowISO, stripNullBytesDeep, type Message } from '@itphx/synth-shared';
 import type { SessionManager } from '../sessions/manager.js';
 import type { EventBus } from '../events/bus.js';
 import { publishSessionSummary } from '../sessions/session-events.js';
@@ -227,4 +232,133 @@ export async function appendStopRecord(
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/** Вход пометки «остановка продолжена». */
+export interface MarkStopRecordSupersededOptions {
+  /** Менеджер сессий — точечная правка сообщения (ADR-096/ADR-144). */
+  sessionManager: SessionManager;
+  /** Шина сессии — публикация `message.updated` (инвариант 27). Не задана — без события. */
+  eventBus?: EventBus;
+  /** Сессия, в истории которой лежит запись остановки. */
+  sessionId: string;
+  /** Id хода прерванной остановки — точный критерий выбора записи. */
+  turnId?: string;
+  /** Id потока прерванной остановки — точный критерий выбора записи. */
+  streamId?: string;
+  /** Id сообщения, которым ход продолжился (resume-реплика/очередь). */
+  resumedMessageId?: string;
+  /** Метка времени (тесты); по умолчанию — `nowISO()`. */
+  resumedAt?: string;
+}
+
+/**
+ * Найти запись остановки, которую продолжение хода делает неактуальной.
+ *
+ * Приоритет — **точное** совпадение с ходом (`turn_id`/`stream_id` записи,
+ * `buildStopRecord` пишет их, когда ядро их знает): после нескольких остановок
+ * в истории продолжение относится к своей. Совпадения нет — берём **последнюю**
+ * запись остановки: продолжение идёт сразу после прерванного хода, и именно она
+ * — самый свежий durable-факт об остановке.
+ *
+ * Возвращается и признак «уже помечена»: повторное восстановление (двойной boot,
+ * повторный `recoverInterruptedSessions`) не должно переписывать метку.
+ */
+function findStopRecordToSupersede(
+  messages: readonly Message[],
+  match: { turnId?: string; streamId?: string },
+): { id: string; superseded: boolean } | null {
+  let fallback: { id: string; superseded: boolean } | null = null;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    if (message.metadata?.type !== STOP_MESSAGE_TYPE) continue;
+    const metaTurnId = typeof message.metadata.turn_id === 'string' ? message.metadata.turn_id : undefined;
+    const metaStreamId = typeof message.metadata.stream_id === 'string' ? message.metadata.stream_id : undefined;
+    const candidate = { id: message.id, superseded: message.metadata.superseded_by_resume === true };
+    if (
+      (match.turnId && (metaTurnId === match.turnId || message.turnId === match.turnId))
+      || (match.streamId && metaStreamId === match.streamId)
+    ) {
+      return candidate;
+    }
+    if (!fallback) fallback = candidate;
+  }
+  return fallback;
+}
+
+/**
+ * Пометить **последнюю** запись остановки хода как продолжённую автоматически
+ * (репорт: после рестарта ход продолжен, а в ленте рядом с «Работа
+ * восстановлена после рестарта» висела красная карточка «Остановлено: ошибка
+ * провайдера»).
+ *
+ * Запись остановки остаётся durable-фактом (ADR-150): ход действительно был
+ * прерван, и модель/аналитика это видят. Меняется только **статус факта** —
+ * `metadata.superseded_by_resume: true` (+ `resumed_message_id`/`resumed_at`),
+ * по нему UI рисует строку компактной информацией, а не финальной ошибкой.
+ *
+ * Запись — **точечная мутация** сообщения (`mutateMessage`): история не
+ * перезаписывается целиком (ADR-144). `touchUpdatedAt: false` — пометка
+ * служебная и не должна «оживлять» сессию в списках (ADR-154).
+ *
+ * Идемпотентно: уже помеченная запись не переписывается (повторное
+ * восстановление не сдвигает `resumed_at`), вторая запись остановки тоже не
+ * трогается — метка ставится **одной** (последней) записи хода.
+ *
+ * Возвращает `true`, если метка реально поставлена.
+ */
+export async function markLastStopRecordSuperseded(
+  opts: MarkStopRecordSupersededOptions,
+): Promise<boolean> {
+  const { sessionManager, eventBus, sessionId } = opts;
+
+  // Поиск — под локом сессии и **без** записи (`shouldWrite: false`): нужен
+  // свежий снимок истории, но не полная перезапись документа.
+  const lookup = await sessionManager.mutateHistory(
+    sessionId,
+    (session) => findStopRecordToSupersede(session.messages, {
+      ...(opts.turnId ? { turnId: opts.turnId } : {}),
+      ...(opts.streamId ? { streamId: opts.streamId } : {}),
+    }),
+    { shouldWrite: () => false },
+  );
+  if (!lookup.ok) return false;
+  const target = lookup.value;
+  if (!target || target.superseded) return false;
+
+  const mutation = await sessionManager.mutateMessage(
+    sessionId,
+    target.id,
+    (message) => {
+      // Повторная проверка под локом: параллельный boot мог успеть поставить метку.
+      if (message.metadata?.superseded_by_resume === true) return { changed: false };
+      message.metadata = {
+        ...(message.metadata ?? {}),
+        superseded_by_resume: true,
+        ...(opts.resumedMessageId ? { resumed_message_id: opts.resumedMessageId } : {}),
+        resumed_at: opts.resumedAt ?? nowISO(),
+      };
+      return { changed: true };
+    },
+    { touchUpdatedAt: false },
+  );
+  if (!mutation.found || !mutation.value.changed) return false;
+
+  // Мутация видима другому клиенту — событие обязательно (инвариант 27):
+  // без него открытая вкладка продолжает рисовать красную карточку.
+  if (eventBus) {
+    try {
+      const index = Math.max(0, mutation.message.seq - 1);
+      eventBus.publish(sessionId, 'message.updated', {
+        message_id: mutation.message.id,
+        message: serializeMessage(mutation.message, index),
+        index,
+      });
+    } catch (err) {
+      // Запись состоялась — сбой публикации её не отменяет.
+      warning(LOG_GROUP, `не удалось опубликовать пометку остановки (${sessionId}): ${errorText(err)}`);
+    }
+  }
+
+  return true;
 }

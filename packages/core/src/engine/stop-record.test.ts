@@ -25,7 +25,7 @@ import { FileStore } from '../storage/file-store.js';
 import { SessionManager } from '../sessions/manager.js';
 import { EventBus } from '../events/bus.js';
 import { STOP_MESSAGE_TYPE } from './stop-reason.js';
-import { appendStopRecord, hasStopRecord } from './stop-record.js';
+import { appendStopRecord, hasStopRecord, markLastStopRecordSuperseded } from './stop-record.js';
 import { findOpenToolCalls } from './orchestrator/turn-repair.js';
 import { t as sm } from './system-messages.js';
 // ADR-155 (аддендум): текст tombstone зависит от `ToolDefinition.recovery`, а
@@ -398,5 +398,211 @@ describe('appendStopRecord (ADR-150)', () => {
     expect(result.message?.ord).toBe(4);
     mutateSpy.mockRestore();
     appendSpy.mockRestore();
+  });
+});
+
+/**
+ * ADR-150 × ADR-149 (репорт): ход **продолжен автоматически** после рестарта —
+ * прежняя запись остановки перестаёт быть финальной ошибкой
+ * (`metadata.superseded_by_resume`). Сам факт остановки остаётся durable.
+ */
+describe('markLastStopRecordSuperseded (ADR-150 × ADR-149)', () => {
+  let tmpDir: string;
+  let sessionManager: SessionManager;
+  let eventBus: EventBus;
+  let events: BusEvent[];
+  let unsubscribe: () => void;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-stop-supersede-'));
+    sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+    eventBus = new EventBus();
+    events = [];
+    unsubscribe = eventBus.subscribeAll((e) => events.push(e));
+  });
+
+  afterEach(async () => {
+    unsubscribe();
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  async function makeStoppedSession(streamId = 'stream-1'): Promise<{ sessionId: string; stopId: string }> {
+    const session = await sessionManager.createSession({ title: 'Resume' });
+    await sessionManager.addMessage(session.id, {
+      id: generateId(),
+      role: MessageRole.USER,
+      seq: 0,
+      origin: 'local',
+      parts: [makeTextPart('продолжай')],
+      content: 'продолжай',
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+    });
+    const record = await appendStopRecord({
+      sessionManager,
+      eventBus,
+      sessionId: session.id,
+      input: { reason: 'provider_error', errorType: 'unknown', streamId, turnId: 'turn-1' },
+      dedupeKey: streamId,
+    });
+    return { sessionId: session.id, stopId: record.message!.id };
+  }
+
+  async function stopMessageOf(sessionId: string, id: string): Promise<Message | undefined> {
+    const session = await sessionManager.getSession(sessionId);
+    return session?.messages.find((m) => m.id === id);
+  }
+
+  it('помечает последнюю запись остановки: маркер и ссылка на резум-сообщение', async () => {
+    const { sessionId, stopId } = await makeStoppedSession();
+
+    const marked = await markLastStopRecordSuperseded({
+      sessionManager,
+      eventBus,
+      sessionId,
+      streamId: 'stream-1',
+      turnId: 'turn-1',
+      resumedMessageId: 'm-resume',
+      resumedAt: '2026-11-30T10:00:00Z',
+    });
+
+    expect(marked).toBe(true);
+    const record = await stopMessageOf(sessionId, stopId);
+    expect(record?.metadata?.superseded_by_resume).toBe(true);
+    expect(record?.metadata?.resumed_message_id).toBe('m-resume');
+    expect(record?.metadata?.resumed_at).toBe('2026-11-30T10:00:00Z');
+    // Durable-факт остановки сохранён: маркер записи и причина на месте.
+    expect(record?.metadata?.type).toBe(STOP_MESSAGE_TYPE);
+    expect(record?.metadata?.reason).toBe('provider_error');
+    expect(record?.content).toContain('<execution_stopped');
+  });
+
+  it('история не перезаписывается: прежние записи и их порядок те же', async () => {
+    const { sessionId, stopId } = await makeStoppedSession();
+    const before = (await sessionManager.getSession(sessionId))!.messages.map((m) => m.id);
+
+    await markLastStopRecordSuperseded({
+      sessionManager,
+      eventBus,
+      sessionId,
+      streamId: 'stream-1',
+    });
+
+    const after = (await sessionManager.getSession(sessionId))!.messages.map((m) => m.id);
+    expect(after).toEqual(before);
+    expect(after).toContain(stopId);
+  });
+
+  it('идемпотентно: повтор не переписывает метку', async () => {
+    const { sessionId, stopId } = await makeStoppedSession();
+
+    const first = await markLastStopRecordSuperseded({
+      sessionManager,
+      eventBus,
+      sessionId,
+      streamId: 'stream-1',
+      resumedMessageId: 'm-first',
+      resumedAt: '2026-11-30T10:00:00Z',
+    });
+    const second = await markLastStopRecordSuperseded({
+      sessionManager,
+      eventBus,
+      sessionId,
+      streamId: 'stream-1',
+      resumedMessageId: 'm-second',
+      resumedAt: '2026-11-30T11:00:00Z',
+    });
+
+    expect(first).toBe(true);
+    expect(second).toBe(false);
+    const record = await stopMessageOf(sessionId, stopId);
+    // Метка осталась от первого восстановления (время/сообщение не сдвинулись).
+    expect(record?.metadata?.resumed_message_id).toBe('m-first');
+    expect(record?.metadata?.resumed_at).toBe('2026-11-30T10:00:00Z');
+  });
+
+  it('без записи остановки — false и никаких событий', async () => {
+    const session = await sessionManager.createSession({ title: 'Чистая' });
+    const marked = await markLastStopRecordSuperseded({
+      sessionManager,
+      eventBus,
+      sessionId: session.id,
+    });
+
+    expect(marked).toBe(false);
+    expect(events.filter((e) => e.type === 'message.updated')).toHaveLength(0);
+  });
+
+  it('помечает запись **своего** хода, а не более свежую чужую', async () => {
+    // Две остановки: сначала хода `turn-old` (поток `stream-old`), затем
+    // `turn-new`. Продолжается старый ход — метка должна лечь на его запись.
+    const session = await sessionManager.createSession({ title: 'Два хода' });
+    const old = await appendStopRecord({
+      sessionManager,
+      eventBus,
+      sessionId: session.id,
+      input: { reason: 'provider_error', streamId: 'stream-old', turnId: 'turn-old' },
+      dedupeKey: 'stream-old',
+    });
+    const fresh = await appendStopRecord({
+      sessionManager,
+      eventBus,
+      sessionId: session.id,
+      input: { reason: 'restart', streamId: 'stream-new', turnId: 'turn-new' },
+      dedupeKey: 'stream-new',
+    });
+
+    await markLastStopRecordSuperseded({
+      sessionManager,
+      eventBus,
+      sessionId: session.id,
+      streamId: 'stream-old',
+      turnId: 'turn-old',
+    });
+
+    expect((await stopMessageOf(session.id, old.message!.id))?.metadata?.superseded_by_resume)
+      .toBe(true);
+    expect((await stopMessageOf(session.id, fresh.message!.id))?.metadata?.superseded_by_resume)
+      .toBeUndefined();
+  });
+
+  it('без точного совпадения берётся последняя запись остановки', async () => {
+    const { sessionId, stopId } = await makeStoppedSession();
+
+    // Связка хода неизвестна (старое ядро не писало `stream_id`/`turn_id` в
+    // запись) — продолжаем последнюю остановку, другой кандидат не нужен.
+    const marked = await markLastStopRecordSuperseded({
+      sessionManager,
+      eventBus,
+      sessionId,
+      streamId: 'stream-unknown',
+    });
+
+    expect(marked).toBe(true);
+    expect((await stopMessageOf(sessionId, stopId))?.metadata?.superseded_by_resume).toBe(true);
+  });
+
+  it('публикует message.updated с полным DTO записи', async () => {
+    const { sessionId, stopId } = await makeStoppedSession();
+
+    await markLastStopRecordSuperseded({
+      sessionManager,
+      eventBus,
+      sessionId,
+      streamId: 'stream-1',
+      resumedMessageId: 'm-resume',
+    });
+
+    const updated = events.filter((e) => e.type === 'message.updated');
+    expect(updated).toHaveLength(1);
+    const payload = updated[0]!.data as {
+      message_id?: string;
+      message?: { id?: string; metadata?: Record<string, unknown> };
+    };
+    expect(payload.message_id).toBe(stopId);
+    // UI обновляет запись без перечитывания истории — метка должна быть в DTO.
+    expect(payload.message?.metadata?.superseded_by_resume).toBe(true);
   });
 });

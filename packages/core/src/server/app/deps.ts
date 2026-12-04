@@ -84,6 +84,8 @@ import {
   type BootRecoveryPlan,
   // ADR-150: durable-запись причины остановки хода (след отказа по бюджету).
   appendStopRecord,
+  // ADR-150 × ADR-149: пометка «остановка продолжена автоматически» (рестарт).
+  markLastStopRecordSuperseded,
   // PROP-097 (блок 5b): сервис фоновых шелл-процессов + retention логов.
   ProcessService,
   startProcessLogPruner,
@@ -1290,6 +1292,25 @@ export async function createStandaloneDeps(
                 s.id,
                 resume.metadata?.stream_id as string | undefined,
               );
+              // Ход продолжен автоматически — прежняя запись остановки перестаёт
+              // быть финальной ошибкой (ADR-150 × ADR-149): в ленте рядом с
+              // «Работа восстановлена после рестарта» не должно быть красной
+              // карточки «Остановлено: ошибка провайдера». Best-effort.
+              try {
+                await markLastStopRecordSuperseded({
+                  sessionManager,
+                  eventBus,
+                  sessionId: s.id,
+                  ...(resume.metadata?.stream_id
+                    ? { streamId: resume.metadata.stream_id as string }
+                    : {}),
+                  resumedMessageId: resume.id,
+                });
+              } catch (err) {
+                console.warn(
+                  `[sessions] пометка продолженной остановки не поставлена: ${err instanceof Error ? err.message : String(err)}`,
+                );
+              }
               queueManager.createProcessor(s.id, sessionManager, eventBus, processMessage, {
                 resumeMessage: resume,
               });

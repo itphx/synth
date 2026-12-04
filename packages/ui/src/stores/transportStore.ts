@@ -699,8 +699,11 @@ export function mergeServerMessages(
  *    (`mergeServerMessages` убирает удалённые сообщения).
  *
  * Ошибки глушим: ресинк — уточнение, а не источник правды о ходе.
+ *
+ * Экспортируется для юнит-теста реконнекта (`resyncAfterReconnect` дёргается
+ * только из `noteConnected`, поднять полноценный сокет в тесте нельзя).
  */
-async function resyncAfterReconnect(): Promise<void> {
+export async function resyncAfterReconnect(): Promise<void> {
   if (useTransportStore.getState().versionMismatch) return
   // Антишторм-подпись `queue.state.items` относится к прежнему соединению: пока
   // связи не было, кадры `queue.state` потеряны, и набор мог измениться молча
@@ -733,12 +736,72 @@ async function resyncAfterReconnect(): Promise<void> {
   // После реконнекта серверные признаки хода — источник истины: если маркеры
   // остались от убитого процесса, `restoreLiveTurnFromSession` закроет
   // зависший ход (иначе UI вечно показывал бы активность).
+  //
+  // Обратное тоже верно — и это отдельный класс дефекта (репорт): журнал
+  // событий живёт в памяти процесса и рестарт его **не переживает**,
+  // `turn.started`/`step.started` повторно не приходят, а ход на сервере
+  // продолжается. Без снимка DTO клиент не открывает ни ход, ни шаг, и все
+  // дельты молча отбрасываются (`ensureLiveMessage` → `undefined`). Поэтому
+  // снимок читается **всегда** для активной chat-вкладки, а не только на
+  // открытии вкладки (`ChatTab` → `restoreLiveTurnFromSession`).
   try {
     const session = await synthApi.getSession(activeSessionId)
     restoreLiveTurnFromSession(activeSessionId, session)
   } catch {
     // данные сессии недоступны — живое состояние не трогаем
   }
+}
+
+/**
+ * Окно троттлинга самолечения потерянного кадра (мс).
+ *
+ * Дельта без живого сообщения — сигнал «этот клиент не знает о ходе» (журнал
+ * событий не пережил рестарт, кадр `turn.started` потерян). Лечится снимком
+ * сессии, но запрос на **каждую** дельту был бы штормом (стрим — десятки кадров
+ * в секунду), поэтому не чаще одного запроса на сессию в это окно.
+ */
+export const LIVE_RESTORE_THROTTLE_MS = 4000
+
+/**
+ * Метка последнего запроса самолечения живого хода по сессии.
+ *
+ * Чистится на терминале хода (`turn.finished`) и при удалении сессии: иначе
+ * после паузы короче окна новое восстановление молча не запросилось бы.
+ */
+const liveRestoreRequestedAt = new Map<string, number>()
+
+/** Сброс меток троттла (тесты: карта живёт в модуле между наборами). */
+export function __resetLiveRestoreThrottleForTests(): void {
+  liveRestoreRequestedAt.clear()
+}
+
+/**
+ * ADR-118 §5: самолечение **потерянного кадра** живого хода.
+ *
+ * Признак: пришла дельта части (`part.delta`/`part.updated`), а живого
+ * сообщения в сторе нет — `ensureLiveMessage` вернул `undefined`. Две причины:
+ *  - ход локально идёт, а сообщение уже финальное (поздняя дельта) — это
+ *    нормальный хвост шага, восстановление не нужно → выходим по `isTurnActive`;
+ *  - локального хода нет вовсе, а сервер стримит (после рестарта инстанса
+ *    `turn.started` не пришёл) — здесь нужен снимок `GET /sessions/:id`.
+ *
+ * Саму дельту **не применяем**: в снимке `current_stream.live` приходит
+ * накопленный текст, и склейка с дельтой дала бы дубль.
+ */
+function requestLiveTurnRestore(sid: string): void {
+  // Обычный поток (ход известен) запросов не делает: живое сообщение не
+  // создалось по другой причине — восстановление ему не поможет.
+  if (isTurnActive(sid)) return
+  const now = Date.now()
+  const last = liveRestoreRequestedAt.get(sid) ?? 0
+  if (now - last < LIVE_RESTORE_THROTTLE_MS) return
+  liveRestoreRequestedAt.set(sid, now)
+  synthApi.getSession(sid)
+    .then((session) => restoreLiveTurnFromSession(sid, session))
+    .catch(() => {
+      // Сеть/сервер недоступны — следующая дельта попробует снова (окно уже
+      // прошло бы), живое состояние не трогаем.
+    })
 }
 
 /**
@@ -2051,6 +2114,28 @@ function isServerIdleSnapshot(source: Record<string, unknown> | null | undefined
   const statusObj = (source?.status ?? null) as Record<string, unknown> | null
   const blocked = statusObj ? statusObj.blocked : undefined
   return !blocked
+}
+
+/**
+ * ADR-118 §5: серверный снимок говорит «ход **идёт**».
+ *
+ * Обратный полюс {@link isServerIdleSnapshot}: `current_stream` (стрим открыт),
+ * `activity.type` `busy`/`retry` (ход/автоповтор) или непустой `status.blocked`
+ * (ход ждёт подтверждения). Нужен, чтобы после рестарта инстанса восстановить
+ * живой ход по `session.updated`: журнал событий в памяти процесса пуст, и
+ * кадры `turn.started`/`step.started` этот клиент уже не получит.
+ *
+ * Отсутствие полей — **не** сигнал (патч может быть частичным: точечные флаги
+ * `name`/`summarization_pending` о ходе не высказываются).
+ */
+function serverSaysTurnRunning(source: Record<string, unknown> | null | undefined): boolean {
+  if (!source) return false
+  if ((source.current_stream ?? null) != null) return true
+  const activity = (source.activity ?? null) as Record<string, unknown> | null
+  const activityType = asNonEmptyString(activity?.type)
+  if (activityType === 'busy' || activityType === 'retry') return true
+  const statusObj = (source.status ?? null) as Record<string, unknown> | null
+  return Boolean(statusObj ? statusObj.blocked : undefined)
 }
 
 /**
@@ -3375,6 +3460,10 @@ export function createDispatcher(): EventDispatcher {
         // очереди перечитываем (ADR-118 §4): применённые уже пришли с
         // `message.delivered` (маркер снят), неприменённые вернулись в очередь.
         finishTurnAndRefreshQueue(sid)
+        // Ход завершён — троттл самолечения потерянного кадра больше не нужен:
+        // следующий ход (новый стрим) должен получить право на свой снимок, а не
+        // молчать в остатке прежнего окна.
+        liveRestoreRequestedAt.delete(sid)
         // Ход мог изменить файлы (правки агента, git-операции) — статус
         // рабочего дерева перечитываем принудительно, минуя клиентский TTL.
         {
@@ -3562,8 +3651,13 @@ export function createDispatcher(): EventDispatcher {
         const partId = (payload.partId as string) || ''
         if (!messageId || !partId) break
         // Сообщения нет (опоздавшая дельта прошлого хода) или оно финальное —
-        // дельта мусорна: игнорируем (ADR-118 §5).
-        if (!ensureLiveMessage(messageId)) break
+        // дельта мусорна: игнорируем (ADR-118 §5). Если же локального хода нет
+        // вовсе, а сервер стримит (журнал событий не пережил рестарт) — лечим
+        // потерянный кадр снимком сессии (с троттлингом, без применения дельты).
+        if (!ensureLiveMessage(messageId)) {
+          requestLiveTurnRestore(sid)
+          break
+        }
         // Части идут — статус ретрая и плашка финальной ошибки прошлой попытки
         // больше не актуальны (как у прежнего `stream.chunk`).
         if (useChatStore.getState().retryBySession[sid]) setStreamRetry(sid, null)
@@ -3587,8 +3681,12 @@ export function createDispatcher(): EventDispatcher {
         const partId = (payload.partId as string) || ''
         const part = payload.part as { id?: string; type?: string; data?: unknown } | undefined
         if (!messageId || !partId) break
-        // Как и для дельты: финальное сообщение не воскрешаем.
-        if (!ensureLiveMessage(messageId)) break
+        // Как и для дельты: финальное сообщение не воскрешаем; живого хода
+        // локально нет — потерянный кадр лечится снимком сессии (троттлинг).
+        if (!ensureLiveMessage(messageId)) {
+          requestLiveTurnRestore(sid)
+          break
+        }
         // Часть обновлена — контент хода начался (как и для дельты).
         markTurnContentStarted(sid)
         upsertPart(sid, messageId, partId, {
@@ -4281,6 +4379,18 @@ export function createDispatcher(): EventDispatcher {
         // `session.updated` без `activity` (большинство публикаций — точечные
         // флаги) ничего не закрывает: решает `activity`.
         closeTurnIfServerIdle(sid, patch)
+        // ADR-118 §5 (репорт): **снимок говорит «ход идёт»** — обратный случай.
+        // Патч `session.updated` — полная сводка сессии (в ней `current_stream`
+        // со снимком `live`, `activity`, `status.blocked`). Журнал событий живёт
+        // в памяти процесса: после рестарта `turn.started`/`step.started` не
+        // приходят повторно, и продолженный ход стримит «в пустоту» — ни блока
+        // ответа, ни шапки шага, а дельты отбрасываются (`ensureLiveMessage` →
+        // `undefined`, локального хода нет). Локального хода нет — восстанавливаем
+        // его по снимку; идущий ход не перетираем (функция идемпотентна).
+        if (serverSaysTurnRunning(patch)) {
+          const local = useChatStore.getState().turnBySession[sid]
+          if (!local || local.status !== 'streaming') restoreLiveTurnFromSession(sid, patch)
+        }
         // Сервер авторитетнее клиентского «очередь стоит» (ADR-118 §1).
         // Клиентский флаг `queueBySession[sid].isStalled` ставится событиями
         // (`queue.stalled`/`questionasked`) и снимается только отдельными
@@ -4610,6 +4720,9 @@ export function createDispatcher(): EventDispatcher {
         // понадобится, а жить эта карта может долго (клиент открыт сутками).
         reconciledQueueItems.delete(deletedId)
         pendingQueueReconcile.delete(deletedId)
+        // Карта троттла самолечения живого хода — служебная так же: у удалённой
+        // сессии она уже никогда не понадобится.
+        liveRestoreRequestedAt.delete(deletedId)
         break
       }
 

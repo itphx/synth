@@ -2233,6 +2233,7 @@ export const dict = {
   'chat.notice.executionStoppedLimited': 'Finished with a limitation: {reason}',
   'chat.notice.executionStoppedInterrupted': 'Interrupted: {reason}',
   'chat.notice.executionStoppedMeta': 'attempts: {attempts} · retryable: {retryable}',
+  'chat.notice.executionStoppedSuperseded': 'Stopped: {reason} · resumed after restart',
   'chat.notice.yes': 'yes',
   'chat.notice.no': 'no',
   'chat.notice.stopReason.provider_error': 'provider error',

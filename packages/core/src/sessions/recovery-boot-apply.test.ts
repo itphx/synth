@@ -22,6 +22,7 @@ import { FileStore } from '../storage/file-store.js';
 import { SessionManager } from './manager.js';
 import { EventBus } from '../events/bus.js';
 import { STOP_MESSAGE_TYPE } from '../engine/stop-reason.js';
+import { appendStopRecord } from '../engine/stop-record.js';
 import { findOpenToolCalls } from '../engine/orchestrator/turn-repair.js';
 import { applyBootRecoveryPlan, buildBootRecoveryInput } from './recovery-boot-apply.js';
 
@@ -231,6 +232,58 @@ describe('applyBootRecoveryPlan', () => {
     expect(deps.replayOpenTaskCalls).toHaveBeenCalledOnce();
     expect(deps.addRestartResumedNotice).not.toHaveBeenCalled();
     expect(deps.resumeMain).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Репорт: ход продолжен автоматически, а в ленте рядом с «Работа
+   * восстановлена после рестарта» висела красная карточка «Остановлено: ошибка
+   * провайдера». Запись остановки остаётся durable-фактом, но получает метку
+   * `superseded_by_resume` — UI рисует её компактной строкой.
+   */
+  it('resume-main: запись остановки помечается продолжённой (идемпотентно)', async () => {
+    const session = await sessionManager.createSession({ title: 'Root' });
+    const stop = await appendStopRecord({
+      sessionManager,
+      eventBus,
+      sessionId: session.id,
+      input: { reason: 'provider_error', streamId: 'stream-1', turnId: 'turn-1' },
+      dedupeKey: 'stream-1',
+    });
+    const { deps } = makeDeps();
+    const resumeMessage = makeUser('продолжай');
+    const plan = { action: 'resume-main' as const, sessionId: session.id };
+
+    await applyBootRecoveryPlan({
+      sessionId: session.id,
+      plan,
+      resumeMessage,
+      streamId: 'stream-1',
+      turnId: 'turn-1',
+      deps,
+    });
+
+    const marked = (await sessionManager.getSession(session.id))!.messages
+      .find((m) => m.id === stop.message!.id);
+    expect(marked?.metadata?.superseded_by_resume).toBe(true);
+    expect(marked?.metadata?.resumed_message_id).toBe(resumeMessage.id);
+    // Durable-факт остановки не потерян.
+    expect(marked?.metadata?.type).toBe(STOP_MESSAGE_TYPE);
+    expect(marked?.metadata?.reason).toBe('provider_error');
+    const firstResumedAt = marked?.metadata?.resumed_at;
+
+    // Повторное восстановление (двойной boot) метку не двигает.
+    await applyBootRecoveryPlan({
+      sessionId: session.id,
+      plan,
+      resumeMessage: makeUser('продолжай ещё'),
+      streamId: 'stream-1',
+      turnId: 'turn-1',
+      deps,
+    });
+    const again = (await sessionManager.getSession(session.id))!.messages
+      .find((m) => m.id === stop.message!.id);
+    expect(again?.metadata?.resumed_at).toBe(firstResumedAt);
+    expect(again?.metadata?.resumed_message_id).toBe(resumeMessage.id);
   });
 
   it('resume-main: сбой доигрывания не отменяет продолжение хода', async () => {

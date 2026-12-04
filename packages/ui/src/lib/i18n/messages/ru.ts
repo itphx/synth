@@ -2212,6 +2212,9 @@ export const dict = {
   'chat.notice.executionStoppedLimited': 'Завершено с ограничением: {reason}',
   'chat.notice.executionStoppedInterrupted': 'Прервано: {reason}',
   'chat.notice.executionStoppedMeta': 'попыток: {attempts} · повтор возможен: {retryable}',
+  // ADR-150 × ADR-149: остановка **продолжена автоматически** (рестарт
+  // инстанса) — компактная информация, а не финальная ошибка.
+  'chat.notice.executionStoppedSuperseded': 'Остановлено: {reason} · продолжено после рестарта',
   'chat.notice.yes': 'да',
   'chat.notice.no': 'нет',
   'chat.notice.stopReason.provider_error': 'ошибка провайдера',

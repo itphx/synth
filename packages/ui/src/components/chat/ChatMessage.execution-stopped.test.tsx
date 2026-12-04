@@ -278,4 +278,66 @@ describe('ADR-150: сообщение execution_stopped', () => {
     expect(text).toContain('Остановлено: внутренняя ошибка')
     expect(text).not.toContain('boom')
   })
+
+  /**
+   * ADR-150 × ADR-149 (репорт): ход **продолжен автоматически** после рестарта.
+   * Метка `metadata.superseded_by_resume` ставится ядром
+   * (`markLastStopRecordSuperseded`); блок перестаёт быть финальной ошибкой —
+   * рядом с «Работа восстановлена после рестарта» красная карточка
+   * противоречила бы сама себе.
+   */
+  it('superseded_by_resume: компактная информация вместо красной карточки, тела нет', async () => {
+    const container = await renderChat(
+      stopMessage({
+        content:
+          '<execution_stopped reason="provider_error" error_type="unknown" retryable="false">\n'
+          + 'This operation was aborted\n'
+          + '</execution_stopped>',
+        author: 'System',
+        metadata: {
+          type: 'execution_stopped',
+          reason: 'provider_error',
+          error_type: 'unknown',
+          retryable: false,
+          attempts: 3,
+          model: 'qwen3:8b',
+          superseded_by_resume: true,
+          resumed_message_id: 'm-resume',
+          resumed_at: '2026-11-30T10:00:00Z',
+        },
+      }),
+    )
+
+    const text = container.textContent ?? ''
+    // Подпись говорит о продолжении — это не финальная ошибка.
+    expect(text).toContain('Остановлено: ошибка провайдера · продолжено после рестарта')
+    // Тело провайдера — история, а не текущая ошибка: не выводится.
+    expect(text).not.toContain('This operation was aborted')
+    // Тон — нейтральный info-блок (`variant: 'info'`), не красный.
+    expect(boxClass(container)).toContain('bg-surface-inset')
+    expect(boxClass(container)).not.toContain('bg-destructive')
+    // Тултип о попытках/повторе к продолженной остановке не относится.
+    const titles = Array.from(container.querySelectorAll('[title]'))
+      .map((el) => el.getAttribute('title') ?? '')
+      .join(' ')
+    expect(titles).not.toContain('попыток:')
+  })
+
+  it('без метки superseded_by_resume блок остаётся красной карточкой ошибки', async () => {
+    const container = await renderChat(
+      stopMessage({
+        content:
+          '<execution_stopped reason="provider_error" error_type="unknown">\n'
+          + 'This operation was aborted\n'
+          + '</execution_stopped>',
+        author: 'System',
+        metadata: { type: 'execution_stopped', reason: 'provider_error', error_type: 'unknown' },
+      }),
+    )
+    const text = container.textContent ?? ''
+    expect(text).toContain('Остановлено: ошибка провайдера')
+    expect(text).not.toContain('продолжено после рестарта')
+    expect(text).toContain('This operation was aborted')
+    expect(boxClass(container)).toContain('bg-destructive/10')
+  })
 })

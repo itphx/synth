@@ -432,8 +432,8 @@ export { STOP_MESSAGE_TYPE, renderStopEnvelope, buildStopRecord } from './engine
 export type { StopReason, StopRecordInput } from './engine/stop-reason.js';
 // ADR-150: общий писатель durable-записи причины остановки (идемпотентно,
 // с обфускацией тела и публикацией `message.added`).
-export { appendStopRecord, hasStopRecord } from './engine/stop-record.js';
-export type { AppendStopRecordOptions } from './engine/stop-record.js';
+export { appendStopRecord, hasStopRecord, markLastStopRecordSuperseded } from './engine/stop-record.js';
+export type { AppendStopRecordOptions, MarkStopRecordSupersededOptions } from './engine/stop-record.js';
 export { runSubagentResume, validateSubagentResume, SubagentResumeError } from './engine/tools/task-resume.js';
 export type { SubagentResumeDeps, SubagentResumeOptions, SubagentResumeResult, SubagentResumeErrorCode } from './engine/tools/task-resume.js';
 export { SUBAGENT_MAX_ATTEMPTS, SUBAGENT_RETRY_DELAYS_MS } from './engine/tools/task.js';
