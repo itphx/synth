@@ -12,6 +12,32 @@ import {
 const BACKEND_URL = process.env.VITE_BACKEND_URL || "http://localhost:5000"
 const PORT = parseInt(process.env.VITE_PORT || "5002", 10)
 
+/** Корень исходников `@itphx/synth-shared` — для dev-режима (см. `devSharedAlias`). */
+const SHARED_SRC = path.resolve(import.meta.dirname, "../shared/src")
+
+/**
+ * В dev UI резолвит `@itphx/synth-shared` из **исходников**, а не из `dist`.
+ *
+ * Почему: `scripts/dev.sh` перед стартом backend'а пересобирает пакеты, а
+ * сборка `core`/`shared` начинается с `rm -rf dist`. Пока идёт такая сборка (и
+ * после неё, если она упала), Vite не может разрешить импорты вида
+ * `@itphx/synth-shared/types` — приложение показывает overlay «Failed to
+ * resolve import» (наблюдалось при параллельной работе), а UI фактически
+ * зависит от артефакта сборки, хотя ему нужен только код.
+ *
+ * В сборке (`command === "build"`) алиаса **нет**: прод берёт опубликованный
+ * `dist` пакета (как и раньше), поэтому бандл и бюджет чанков не меняются.
+ * Подпути (`types`/`config`/`i18n`/`schemas`/`utils`) — каталоги с `index.ts`,
+ * `version` — файл `src/version.ts`; оба случая разрешаются штатно.
+ */
+function devSharedAlias(command: "build" | "serve"): Array<{ find: RegExp; replacement: string }> {
+  if (command !== "serve") return []
+  return [
+    { find: /^@itphx\/synth-shared$/, replacement: path.resolve(SHARED_SRC, "index.ts") },
+    { find: /^@itphx\/synth-shared\/(.+)$/, replacement: `${SHARED_SRC}/$1` },
+  ]
+}
+
 /**
  * Идентификатор сборки (commit sha в CI; локально — git short sha, возможно с
  * `-dirty`). Пусто — неизвестен: PWA фоллбечится на сравнение semver.
@@ -188,14 +214,17 @@ function serviceWorkerVersionPlugin(): Plugin {
   }
 }
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   plugins: [react(), tailwindcss(), serviceWorkerVersionPlugin()],
   define: {
     // Сборка без SYNTH_BUILD_ID даёт пустую строку: PWA сравнивает semver.
     __SYNTH_BUILD_ID__: JSON.stringify(BUILD_ID),
   },
   resolve: {
-    alias: [{ find: "@", replacement: path.resolve(import.meta.dirname, "src") }],
+    alias: [
+      { find: "@", replacement: path.resolve(import.meta.dirname, "src") },
+      ...devSharedAlias(command),
+    ],
   },
   server: {
     host: process.env.VITE_HOST || "0.0.0.0",
@@ -238,4 +267,4 @@ export default defineConfig({
     // сборке. Новые аномалии ловит бюджет: чанк без бюджета > 500 kB — ошибка.
     chunkSizeWarningLimit: 2200,
   },
-})
+}))
