@@ -15,7 +15,7 @@
 // приводила к залипанию: объект менялся по ссылке только вместе с сессией,
 // а сообщение без `usage` оставляло прежний процент.
 
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { DEFAULT_CONTEXT_WINDOW } from '@itphx/synth-shared/types'
 
 import { useNotification } from '@/hooks/useNotification'
@@ -402,23 +402,65 @@ function writeWarningFlag(key: string): void {
 /**
  * Тост «контекст заполняется» при переходе через порог 80%.
  *
- * Один раз на сессию и порог: ключ в `sessionStorage` + модульный набор.
- * Политика `off` выключает предупреждение целиком; порог `enforce` не меняет
- * текста (сервер ужесточает ход сам).
+ * Срабатывает **на переходе** (<80 → ≥80), а не на «уже полный при первом
+ * наблюдении»: серверная оценка `context_usage` может доехать пересчётом
+ * (рефреш сессии, перезагрузка каталога по `models.updated` — например, сразу
+ * после сохранения параметров провайдера) для сессии, которая была полной ещё
+ * до того, как хук её увидел. Тост в этот момент — шум, а не предупреждение
+ * о росте (репорт: тост «Контекст заполнен на 100%» при правке таймаута
+ * ollama относился к фоновой вкладке, а не к редактируемой сессии).
+ *
+ * - Фоновые вкладки не тостят (`active: false`): у неактивной сессии свой
+ *   баннер в шапке/вкладке, глобальный тост без названия сессии сбивает с толку.
+ * - Порог 80% один на сессию (ключ в sessionStorage + модульный набор), но
+ *   разоружается при падении ниже порога: после компактизации предупреждение
+ *   может сработать на следующем реальном росте.
+ * - Политика `off` выключает предупреждение целиком; порог `enforce` не меняет
+ *   текста (сервер ужесточает ход сам).
  */
-export function useContextWindowWarning(sessionId: string | undefined, percent: number): void {
+export function useContextWindowWarning(
+  sessionId: string | undefined,
+  percent: number,
+  active?: boolean,
+): void {
   const { notify } = useNotification()
   const { t } = useI18n()
   const policy = useContextWindowPolicy()
+  const prevPercentRef = useRef<number | null>(null)
 
   useEffect(() => {
-    if (!sessionId || policy === 'off' || percent < CONTEXT_WARN_PERCENT) return
+    if (!sessionId || policy === 'off') return
     const key = warningKey(sessionId, CONTEXT_WARN_PERCENT)
+    // Ниже порога — разоружаем: после компактизации повторный рост снова
+    // предупреждает (ключ в sessionStorage тоже снимаем). Наблюдение
+    // сохраняем (prev = процент ниже порога), чтобы следующий рендер ≥80
+    // был настоящим переходом, а не «первым наблюдением».
+    if (percent < CONTEXT_WARN_PERCENT) {
+      prevPercentRef.current = percent
+      try {
+        window.sessionStorage.removeItem(key)
+      } catch {
+        // storage недоступен — модульный набор переживёт.
+      }
+      warnedKeys.delete(key)
+      return
+    }
+    // Первый прогон: фиксируем наблюдение без тоста (сессия могла быть
+    // полной задолго до этого рендера — переход уже произошёл, предупреждать
+    // не о чем).
+    const prev = prevPercentRef.current
+    prevPercentRef.current = percent
+    if (prev === null || prev >= CONTEXT_WARN_PERCENT) return
+    // Неактивная вкладка: тост только для сессии, в которой пользователь
+    // сейчас работает (иначе любая фоновая вкладка с полным контекстом
+    // выстреливает глобальный тост при любом пересчёте — например, после
+    // сохранения параметров провайдера).
+    if (active === false) return
     if (warnedKeys.has(key) || readWarningFlag(key)) return
     warnedKeys.add(key)
     writeWarningFlag(key)
     notify({ text: t('chat.context.warning80', { percent }), type: 'warning', category: 'queue' })
-  }, [sessionId, percent, policy, notify, t])
+  }, [sessionId, percent, policy, active, notify, t])
 }
 
 /** Сброс дедупликации тостов — только для тестов. */

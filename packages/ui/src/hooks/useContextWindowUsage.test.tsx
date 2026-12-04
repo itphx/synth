@@ -61,9 +61,9 @@ function Probe({ sessionId }: { sessionId?: string }) {
   return null
 }
 
-function WarningProbe({ sessionId, percent }: { sessionId?: string; percent: number }) {
+function WarningProbe({ sessionId, percent, active }: { sessionId?: string; percent: number; active?: boolean }) {
   warnPercent = percent
-  useContextWindowWarning(sessionId, percent)
+  useContextWindowWarning(sessionId, percent, active)
   return null
 }
 
@@ -507,10 +507,153 @@ describe('useContextWindowWarning — тост на 80%', () => {
     expect(mocks.notify).not.toHaveBeenCalled()
   })
 
-  it('показывает тост на 80% и не дублирует на повторном рендере/росте процента', async () => {
+  it('показывает тост на переходе <80 → ≥80, а не на «уже полном» первом наблюдении', async () => {
     const { root } = await render(<WarningProbe sessionId="s1" percent={80} />)
+    // Первый рендер сразу на 80 — перехода не было (сессия была полной до
+    // того, как хук её увидел): тоста нет (репорт: тост после сохранения
+    // параметров провайдера — оценка доехала пересчётом к уже полной сессии).
+    expect(mocks.notify).not.toHaveBeenCalled()
+
+    // Ниже порога — разоружаем, затем реальный переход: тост один.
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <WarningProbe sessionId="s1" percent={70} />
+        </I18nProvider>,
+      )
+    })
+    await act(async () => {})
+    expect(mocks.notify).not.toHaveBeenCalled()
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <WarningProbe sessionId="s1" percent={80} />
+        </I18nProvider>,
+      )
+    })
+    await act(async () => {})
     expect(mocks.notify).toHaveBeenCalledTimes(1)
     expect(mocks.notify.mock.calls[0]![0]).toMatchObject({ type: 'warning', category: 'queue' })
+
+    // Повторный рендер/рост процента — не дублирует (edge: prev ≥ 80).
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <WarningProbe sessionId="s1" percent={95} />
+        </I18nProvider>,
+      )
+    })
+    await act(async () => {})
+    expect(mocks.notify).toHaveBeenCalledTimes(1)
+    expect(warnPercent).toBe(95)
+  })
+
+  it('пересчёт без изменения процента (событие каталога после сохранения провайдера) не тостит', async () => {
+    const { root } = await render(<WarningProbe sessionId="s1" percent={70} />)
+    expect(mocks.notify).not.toHaveBeenCalled()
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <WarningProbe sessionId="s1" percent={85} />
+        </I18nProvider>,
+      )
+    })
+    await act(async () => {})
+    expect(mocks.notify).toHaveBeenCalledTimes(1)
+
+    // Имитация каскада events: хук пересчитывается с тем же процентом
+    // (рендер с теми же пропсами — эффект перезапускается, prev остаётся 85).
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <WarningProbe sessionId="s1" percent={85} />
+        </I18nProvider>,
+      )
+    })
+    await act(async () => {})
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <WarningProbe sessionId="s1" percent={85} />
+        </I18nProvider>,
+      )
+    })
+    await act(async () => {})
+    expect(mocks.notify).toHaveBeenCalledTimes(1)
+  })
+
+  it('неактивная вкладка не тостит даже на переходе (фоновая сессия)', async () => {
+    const { root } = await render(<WarningProbe sessionId="s1" percent={70} active={false} />)
+    expect(mocks.notify).not.toHaveBeenCalled()
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <WarningProbe sessionId="s1" percent={90} active={false} />
+        </I18nProvider>,
+      )
+    })
+    await act(async () => {})
+    expect(mocks.notify).not.toHaveBeenCalled()
+
+    // Переход произошёл в фоне; активация вкладки без нового перехода — тоста нет.
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <WarningProbe sessionId="s1" percent={90} active />
+        </I18nProvider>,
+      )
+    })
+    await act(async () => {})
+    expect(mocks.notify).not.toHaveBeenCalled()
+  })
+
+  it('после падения ниже порога предупреждение снова вооружается (компактизация → рост)', async () => {
+    const { root } = await render(<WarningProbe sessionId="s1" percent={70} />)
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <WarningProbe sessionId="s1" percent={85} />
+        </I18nProvider>,
+      )
+    })
+    await act(async () => {})
+    expect(mocks.notify).toHaveBeenCalledTimes(1)
+
+    // Компактизация: процент упал ниже 80 — ключ снят.
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <WarningProbe sessionId="s1" percent={40} />
+        </I18nProvider>,
+      )
+    })
+    await act(async () => {})
+    expect(mocks.notify).toHaveBeenCalledTimes(1)
+
+    // Следующий реальный переход — снова тост.
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <WarningProbe sessionId="s1" percent={88} />
+        </I18nProvider>,
+      )
+    })
+    await act(async () => {})
+    expect(mocks.notify).toHaveBeenCalledTimes(2)
+  })
+
+  it('отдельный ключ на сессию', async () => {
+    useSessionsStore.setState({
+      sessions: [
+        { id: 's1', name: 'S', project_id: 'p1', settings: { model: 'mm' } },
+        { id: 's2', name: 'S2', project_id: 'p1', settings: { model: 'mm' } },
+      ],
+    } as never)
+    // Один экземпляр хука на всю последовательность (edge-trigger: переход
+    // должен наблюдаться в одном экземпляре, не между разными рендерами).
+    const { root } = await render(<WarningProbe sessionId="s1" percent={70} />)
+    expect(mocks.notify).not.toHaveBeenCalled()
 
     await act(async () => {
       root.render(
@@ -525,23 +668,11 @@ describe('useContextWindowWarning — тост на 80%', () => {
     await act(async () => {
       root.render(
         <I18nProvider>
-          <WarningProbe sessionId="s1" percent={95} />
+          <WarningProbe sessionId="s2" percent={70} />
         </I18nProvider>,
       )
     })
     await act(async () => {})
-    expect(mocks.notify).toHaveBeenCalledTimes(1)
-    expect(warnPercent).toBe(95)
-  })
-
-  it('отдельный ключ на сессию', async () => {
-    useSessionsStore.setState({
-      sessions: [
-        { id: 's1', name: 'S', project_id: 'p1', settings: { model: 'mm' } },
-        { id: 's2', name: 'S2', project_id: 'p1', settings: { model: 'mm' } },
-      ],
-    } as never)
-    const { root } = await render(<WarningProbe sessionId="s1" percent={80} />)
     expect(mocks.notify).toHaveBeenCalledTimes(1)
 
     await act(async () => {
