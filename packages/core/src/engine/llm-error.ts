@@ -178,8 +178,25 @@ const UNRECOVERABLE_PATTERNS = [
  * (QueueProcessor/оркестратор) и саб-агента (task.ts).
  */
 export const LLM_MAX_ATTEMPTS = 3;
+/** Нижняя граница числа попыток ретрая (0 — без ретраев, терминально с первого сбоя). */
+export const LLM_MAX_ATTEMPTS_MIN = 0;
+/** Верхняя граница числа попыток ретрая (потолок опечатки: 10). */
+export const LLM_MAX_ATTEMPTS_MAX = 10;
 /** Backoff между попытками, мс (index = попытка - 1). */
 export const LLM_RETRY_DELAYS_MS = [5000, 15000, 30000];
+
+/**
+ * Кламп числа попыток ретрая в 0..10 (пакет «индивидуальные параметры
+ * провайдера»). Не целое/не конечное → дефолт `LLM_MAX_ATTEMPTS` (3): границы
+ * отсекает API на записи провайдера (`parseRetryInput`), здесь — страховка
+ * рантайма (конфиг/запись могли быть правлены мимо API). 0 — валидное значение
+ * «без ретраев» (терминальный отказ с первого сбоя), а не «минимум одна
+ * попытка»: `Math.max(1, …)` в циклах саб-агента заменён на этот кламп.
+ */
+export function clampMaxAttempts(value: number): number {
+  if (!Number.isFinite(value) || !Number.isInteger(value)) return LLM_MAX_ATTEMPTS;
+  return Math.max(LLM_MAX_ATTEMPTS_MIN, Math.min(LLM_MAX_ATTEMPTS_MAX, value));
+}
 
 /** Потолок одной паузы между попытками LLM-вызова. */
 export const LLM_RETRY_MAX_DELAY_MS = 120_000;

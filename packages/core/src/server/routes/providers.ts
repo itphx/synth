@@ -63,6 +63,13 @@ export interface ProviderRouteMessages {
   connectionError: (c: Context) => string;
   /** `num_ctx`/`numCtx` задан, но не целое > 0. */
   numCtxInvalid: (c: Context) => string;
+  /** `timeout` задан, но не целое 1..3600 (сек). */
+  timeoutInvalid: (c: Context) => string;
+  /**
+   * `retry` задан, но не объект с ключами только `maxAttempts` (int 0..10) /
+   * `delaysMs` (массив int 0..120000) — неизвестный ключ или неверный тип.
+   */
+  retryInvalid: (c: Context) => string;
   /** Фавикон домена не найден (в т.ч. адрес заблокирован egress-политикой). */
   faviconNotFound: (c: Context) => string;
   /** Ошибка загрузки фавикона. */
@@ -105,6 +112,71 @@ function parseNumCtx(raw: unknown): { ok: true; defined: boolean; value?: number
   const num = typeof raw === 'number' ? raw : Number(raw);
   if (!Number.isInteger(num) || num <= 0) return { ok: false };
   return { ok: true, defined: true, value: num };
+}
+
+/**
+ * Разбор `timeout` (таймаут LLM-запроса, сек): `undefined` — не задано
+ * (сохранить existing); `null`/`''` — явно не менять (PATCH) / дефолт 120
+ * (POST); целое 1..3600 — принять; иное — ошибка (`ok: false`). Границы —
+ * тот же диапазон, что у схемы `llm.timeout` (1..3600), чтобы UI и запись
+ * каталога не расходились с конфигом инстанса.
+ */
+function parseTimeout(raw: unknown): { ok: true; defined: boolean; value?: number } | { ok: false } {
+  if (raw === undefined) return { ok: true, defined: false };
+  if (raw === null || raw === '') return { ok: true, defined: false };
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isInteger(num) || num < 1 || num > 3600) return { ok: false };
+  return { ok: true, defined: true, value: num };
+}
+
+/**
+ * Разбор `retry` (индивидуальная политика ретраев провайдера, пакет
+ * «индивидуальные параметры провайдера»):
+ *
+ * - `undefined` — поле не передано (сохранить existing);
+ * - `null` — явно не менять (PATCH) / не пишется (POST);
+ * - объект — **замена** значения целиком; ключи ТОЛЬКО `maxAttempts` (целое
+ *   0..10; 0 — без ретраев) и `delaysMs` (массив целых 0..120000, пустой
+ *   массив — «дефолтная лестница»); неизвестный ключ/неверный тип → 400,
+ *   чтобы опечатка (`maxAttempt`) не терялась молча (как строгий режим
+ *   `compatibility`);
+ * - иное — ошибка.
+ */
+function parseRetryInput(
+  raw: unknown,
+): { ok: true; defined: boolean; value?: { maxAttempts?: number; delaysMs?: number[] } } | { ok: false } {
+  if (raw === undefined) return { ok: true, defined: false };
+  if (raw === null) return { ok: true, defined: false };
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { ok: false };
+  const input = raw as Record<string, unknown>;
+  const allowed = ['maxAttempts', 'delaysMs'] as const;
+  for (const key of Object.keys(input)) {
+    if (!(allowed as readonly string[]).includes(key)) return { ok: false };
+  }
+  let maxAttempts: number | undefined;
+  if ('maxAttempts' in input) {
+    const value = input.maxAttempts;
+    const num = typeof value === 'number' ? value : Number(value);
+    if (!Number.isInteger(num) || num < 0 || num > 10) return { ok: false };
+    maxAttempts = num;
+  }
+  let delaysMs: number[] | undefined;
+  if ('delaysMs' in input) {
+    const value = input.delaysMs;
+    if (!Array.isArray(value)) return { ok: false };
+    const parsed: number[] = [];
+    for (const item of value) {
+      const num = typeof item === 'number' ? item : Number(item);
+      if (!Number.isInteger(num) || num < 0 || num > 120_000) return { ok: false };
+      parsed.push(num);
+    }
+    // Пустой массив — «дефолтная лестница»: поле не пишется (как отсутствие).
+    delaysMs = parsed.length > 0 ? parsed : undefined;
+  }
+  const value: { maxAttempts?: number; delaysMs?: number[] } = {};
+  if (maxAttempts !== undefined) value.maxAttempts = maxAttempts;
+  if (delaysMs !== undefined) value.delaysMs = delaysMs;
+  return { ok: true, defined: true, value: Object.keys(value).length > 0 ? value : undefined };
 }
 
 /** Абсолютный http(s)-URL (обязательное требование к baseUrl провайдера). */
@@ -200,6 +272,8 @@ const DEFAULT_MESSAGES: ProviderRouteMessages = {
   urlInvalid: () => 'URL обязателен и должен быть абсолютным http(s)',
   connectionError: () => 'Ошибка подключения',
   numCtxInvalid: () => 'num_ctx должен быть целым числом > 0',
+  timeoutInvalid: () => 'timeout должен быть целым числом 1..3600 (сек)',
+  retryInvalid: () => 'retry должен быть объектом с ключами maxAttempts (целое 0..10) и delaysMs (массив целых 0..120000)',
   faviconNotFound: () => 'Favicon не найден',
   faviconFetchError: () => 'Ошибка получения favicon',
 };
@@ -581,6 +655,10 @@ export function createProviderRoutes(
         is_default: pair?.provider === p.name,
         currency: p.currency,
         num_ctx: p.numCtx,
+        // Пакет «индивидуальные параметры провайдера»: наружу — фактические
+        // значения (форма инициализируется из них; пусто — дефолт UI).
+        timeout: p.timeout,
+        retry: p.retry,
         ...(p.compatibility ? { compatibility: p.compatibility } : {}),
         ...renderIcon(p.icon, p.baseUrl),
       })),
@@ -620,6 +698,14 @@ export function createProviderRoutes(
     if (!parsedNumCtx.ok) {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.numCtxInvalid(c) } }, 400);
     }
+    const parsedTimeout = parseTimeout(body.timeout);
+    if (!parsedTimeout.ok) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.timeoutInvalid(c) } }, 400);
+    }
+    const parsedRetry = parseRetryInput(body.retry);
+    if (!parsedRetry.ok) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.retryInvalid(c) } }, 400);
+    }
     // Совместимость протокола: объект — **замена** целиком (UI присылает полный
     // объект из черновика), `null`/пустой объект — сброс, поле отсутствует —
     // без изменений (при upsert сохраняется прежнее значение); неизвестные
@@ -638,13 +724,24 @@ export function createProviderRoutes(
       ...(apiKeyInput.legacyApiKey !== undefined ? { apiKey: apiKeyInput.legacyApiKey } : {}),
       ...(apiKeyInput.apiKeyRef ? { apiKeyRef: apiKeyInput.apiKeyRef } : {}),
       defaultModel: typeof defaultModel === 'string' ? defaultModel : undefined,
-      timeout: body.timeout ?? existing?.timeout ?? 120,
+      // Пакет «индивидуальные параметры провайдера»: `timeout` — целое 1..3600
+      // (сек); не задано — сохраняется прежнее (upsert) / дефолт 120 (POST).
+      timeout: parsedTimeout.defined ? parsedTimeout.value : existing?.timeout,
       enabled: body.enabled ?? existing?.enabled ?? true,
       icon: body.icon !== undefined ? body.icon : (existing?.icon ?? ''),
       currency: resolvedCurrency.currency,
       numCtx: parsedNumCtx.defined ? parsedNumCtx.value : existing?.numCtx,
+      // `retry` — замена целиком (как `compatibility`): `null`/отсутствие —
+      // без изменений; пустой объект — сброс в «дефолт» (поле не пишется).
+      ...(parsedRetry.defined
+        ? { retry: parsedRetry.value }
+        : existing?.retry
+          ? { retry: existing.retry }
+          : {}),
       ...(parsedCompatibility.value ? { compatibility: parsedCompatibility.value } : {}),
     };
+    // POST без явного timeout — дефолт 120 (прежнее поведение формы).
+    if (provider.timeout === undefined) provider.timeout = 120;
     await store.save(name, provider);
     providerCache.set(name, provider);
     // Кэш ключей движка: новый секрет/ссылка должны начать действовать без
@@ -667,8 +764,13 @@ export function createProviderRoutes(
   });
 
   // PATCH /:name — частичное обновление (те же алиасы полей и валидация URL).
-  app.patch('/:name', writeGuard, async (c) => {
-    const name = c.req.param('name');
+  // PATCH и PUT — один обработчик: «сохранить запись провайдера» (форма присылает
+  // полный объект; отсутствующее поле = «не менять» — семантика PATCH; PUT
+  // зарегистрирован как алиас для полноты: UI-клиент `updateProvider` исторически
+  // шлёт PUT, и правка провайдера через UI не должна падать «Маршрут не найден»).
+  const saveProvider = async (c: Context) => {
+    // Маршрут `/:name` всегда даёт имя (runtime); тип `param()` — `string | undefined`.
+    const name = c.req.param('name') ?? '';
     const existing = await store.load(name);
     if (!existing) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.providerNotFound(c) } }, 404);
@@ -694,6 +796,14 @@ export function createProviderRoutes(
     if (!parsedNumCtx.ok) {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.numCtxInvalid(c) } }, 400);
     }
+    const parsedTimeout = parseTimeout(body.timeout);
+    if (!parsedTimeout.ok) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.timeoutInvalid(c) } }, 400);
+    }
+    const parsedRetry = parseRetryInput(body.retry);
+    if (!parsedRetry.ok) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.retryInvalid(c) } }, 400);
+    }
     // Совместимость: объект — замена целиком, `null`/пустой объект — сброс,
     // поле не передано — без изменений.
     const parsedCompatibility = parseModelCompatibilityInput(body.compatibility, existing.compatibility);
@@ -707,11 +817,20 @@ export function createProviderRoutes(
       ...(apiKeyInput.legacyApiKey !== undefined ? { apiKey: apiKeyInput.legacyApiKey } : { apiKey: undefined }),
       ...(apiKeyInput.apiKeyRef ? { apiKeyRef: apiKeyInput.apiKeyRef } : { apiKeyRef: undefined }),
       defaultModel: typeof defaultModel === 'string' ? defaultModel : undefined,
-      timeout: body.timeout ?? existing.timeout,
+      // Пакет «индивидуальные параметры провайдера»: `timeout` — целое 1..3600
+      // (сек); не задано — сохраняется прежнее (PATCH не трогает поле).
+      timeout: parsedTimeout.defined ? parsedTimeout.value : existing.timeout,
       enabled: body.enabled ?? existing.enabled,
       icon: body.icon !== undefined ? body.icon : existing.icon,
       currency: resolvedCurrency.currency,
       numCtx: parsedNumCtx.defined ? parsedNumCtx.value : existing.numCtx,
+      // `retry` — замена целиком: `null`/отсутствие — без изменений; пустой
+      // объект — сброс в «дефолт» (поле не пишется).
+      ...(parsedRetry.defined
+        ? { retry: parsedRetry.value }
+        : existing.retry
+          ? { retry: existing.retry }
+          : {}),
       ...(parsedCompatibility.value ? { compatibility: parsedCompatibility.value } : { compatibility: undefined }),
     };
     await store.save(name, provider);
@@ -729,7 +848,10 @@ export function createProviderRoutes(
     );
     onModelsChanged?.({ provider: name, action: 'provider' });
     return c.json(await serializeProvider(provider), 200);
-  });
+  };
+
+  app.patch('/:name', writeGuard, saveProvider);
+  app.put('/:name', writeGuard, saveProvider);
 
   app.delete('/:name', writeGuard, async (c) => {
     const name = c.req.param('name');

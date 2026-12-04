@@ -152,7 +152,7 @@ describe('ChatOrchestrator — ошибка LLM-стрима (провайдер
 
   async function run(
     providerType = 'mockfail',
-    opts: { attempt?: number; debug?: boolean } = {},
+    opts: { attempt?: number; debug?: boolean; seedRetryPolicy?: number; llmMaxRetries?: number } = {},
   ): Promise<{
     result: Awaited<ReturnType<ReturnType<ChatOrchestrator['createProcessMessage']>>>;
     chunks: Array<{ event: string; data: Record<string, unknown> }>;
@@ -167,6 +167,8 @@ describe('ChatOrchestrator — ошибка LLM-стрима (провайдер
         return { name, type: providerType, baseUrl: '', apiKey: '', defaultModel: 'm' } as unknown as import('@itphx/synth-shared').ProviderConfig;
       },
       defaultWorkingDir: tmpDir,
+      // Пакет «индивидуальные параметры провайдера»: глобальный дефолт попыток хода.
+      ...(opts.llmMaxRetries !== undefined ? { llmMaxRetries: opts.llmMaxRetries } : {}),
       // Цены модели 'm' — чтобы проверить cost_usd у сообщения об ошибке.
       modelPriceLoader: (model: string) =>
         model === 'm' ? { inputPrice: 1, outputPrice: 2 } : null,
@@ -182,6 +184,17 @@ describe('ChatOrchestrator — ошибка LLM-стрима (провайдер
         debugEnabled: opts.debug ?? false,
       },
     });
+    // Пакет «индивидуальные параметры провайдера»: durable-поле сессии
+    // `retryPolicy.maxAttempts` (правка мимо API — mutateMeta — как после
+    // прошлого хода) → глобальный `llm.maxRetries` → `LLM_MAX_ATTEMPTS`.
+    if (opts.seedRetryPolicy !== undefined) {
+      const seedMaxAttempts = opts.seedRetryPolicy;
+      await sessionManager.mutateMeta(session.id, (m) => {
+        m.retryPolicy = { maxAttempts: seedMaxAttempts };
+      });
+      const check = await sessionManager.getSessionMeta(session.id);
+      expect(check?.retryPolicy?.maxAttempts).toBe(seedMaxAttempts);
+    }
     const msg = makeMessage();
     await sessionManager.addMessage(session.id, msg);
     const fresh = (await sessionManager.getSession(session.id))!;
@@ -363,4 +376,62 @@ describe('ChatOrchestrator — ошибка LLM-стрима (провайдер
     expect(llm.some((m) => m.content.includes('not found'))).toBe(false);
     expect(llm.some((m) => m.content === 'обычный ответ')).toBe(true);
   });
+
+describe('ChatOrchestrator — эффективный предел попыток (пакет «индивидуальные параметры провайдера»)', () => {
+  /** recoverable-сбой (timeout) с пределом попыток из durable-поля/глобального дефолта. */
+  async function runRetryPolicy(opts: { seedRetryPolicy?: number; llmMaxRetries?: number; attempt?: number } = {}) {
+    return run('mockfail', { ...opts });
+  }
+
+  function stopRecords(messages: Message[]): Array<{ metadata: Record<string, unknown> }> {
+    return messages.filter((m) => m.metadata?.type === 'execution_stopped') as Array<{ metadata: Record<string, unknown> }>;
+  }
+
+  it('durable retryPolicy.maxAttempts (5, правка мимо API) побеждает глобальный llmMaxRetries (4)', async () => {
+    // Сбой №4 при пределе 5 — терминальной записи нет (исчерпание не достигнуто),
+    // но durable-след остановки (когда пишется) несёт max_retries из поля сессии.
+    const r4 = await runRetryPolicy({ seedRetryPolicy: 5, llmMaxRetries: 4, attempt: 4 });
+    const stops4 = stopRecords((await sessionManager.getSession(r4.sessionId))!.messages);
+    // recoverable-сбой с attempt 4 < 5 — не терминально: записи остановки нет (повтор возможен).
+    expect(stops4).toHaveLength(0);
+    // Сбой №5 при пределе 5 — терминально: запись с max_retries 5 (durable, не глобальные 4).
+    const r5 = await runRetryPolicy({ seedRetryPolicy: 5, llmMaxRetries: 4, attempt: 5 });
+    const stops5 = stopRecords((await sessionManager.getSession(r5.sessionId))!.messages);
+    expect(stops5).toHaveLength(1);
+    expect(stops5[0]!.metadata.max_retries).toBe(5);
+  });
+
+  it('без durable: глобальный llmMaxRetries (4) решает, не константа 3', async () => {
+    const r4 = await runRetryPolicy({ llmMaxRetries: 4, attempt: 4 });
+    const stops4 = stopRecords((await sessionManager.getSession(r4.sessionId))!.messages);
+    expect(stops4).toHaveLength(1);
+    expect(stops4[0]!.metadata.max_retries).toBe(4);
+
+    const r3 = await runRetryPolicy({ llmMaxRetries: 4, attempt: 3 });
+    const stops3 = stopRecords((await sessionManager.getSession(r3.sessionId))!.messages);
+    // 3 < 4 — исчерпание не достигнуто, записи остановки нет.
+    expect(stops3).toHaveLength(0);
+  });
+
+  it('0 — терминальный отказ с первого сбоя (recoverable timeout не ретраится)', async () => {
+    const r = await runRetryPolicy({ seedRetryPolicy: 0, attempt: 1 });
+    const stops = stopRecords((await sessionManager.getSession(r.sessionId))!.messages);
+    expect(stops).toHaveLength(1);
+    expect(stops[0]!.metadata.max_retries).toBe(0);
+    // retryable в записи — по восстанавливаемости ошибки (timeout восстановим) —
+    // предел 0 решает исчерпание, а не таблицу RECOVERABLE_ERROR_TYPES.
+    expect(stops[0]!.metadata.retryable).toBe(true);
+  });
+
+  it('ни durable, ни глобального → LLM_MAX_ATTEMPTS (3)', async () => {
+    const r3 = await runRetryPolicy({ attempt: 3 });
+    const stops3 = stopRecords((await sessionManager.getSession(r3.sessionId))!.messages);
+    expect(stops3).toHaveLength(1);
+    expect(stops3[0]!.metadata.max_retries).toBe(3);
+
+    const r2 = await runRetryPolicy({ attempt: 2 });
+    const stops2 = stopRecords((await sessionManager.getSession(r2.sessionId))!.messages);
+    expect(stops2).toHaveLength(0);
+  });
+});
 });

@@ -835,6 +835,22 @@ export async function createStandaloneDeps(
   // ADR-102: процессор очереди персистит пользовательские сообщения — его
   // точка записи инкрементирует `activity.messages_user`.
   queueManager.setAnalytics(analytics);
+  // Пакет «индивидуальные параметры провайдера»: эффективное число попыток
+  // хода — запись провайдера сессии (`retry.maxAttempts`) → глобальный
+  // `llm.maxRetries` → `LLM_MAX_ATTEMPTS` (0 — без ретраев). Каталог читается
+  // на каждый ход (правка записи применяется со следующего хода без рестарта).
+  queueManager.setMaxAttemptsResolver(
+    async (providerName) => {
+      if (!providerName) return undefined;
+      try {
+        const record = await providerStore.load(providerName);
+        return record?.retry?.maxAttempts;
+      } catch {
+        return undefined;
+      }
+    },
+    config.llmMaxRetries,
+  );
 
   // Этап 1 roadmap 0.13 (блок 3): сервис «вопрос пользователю» (`ask_user`).
   //
@@ -2136,6 +2152,10 @@ export async function createStandaloneDeps(
     contextOptimizer,
     modelPriceLoader,
     dataDir,
+    // Пакет «индивидуальные параметры провайдера»: глобальный дефолт числа
+    // попыток хода (`llm.maxRetries`) — реальный дефолт, когда у записи
+    // провайдера нет `retry.maxAttempts`.
+    ...(config.llmMaxRetries !== undefined ? { llmMaxRetries: config.llmMaxRetries } : {}),
     toolRegistry,
     agentRegistry,
     // Реестр агентов как порт хранения — тулы `synth_agent_*` (тот же store,

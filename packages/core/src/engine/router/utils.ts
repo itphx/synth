@@ -31,5 +31,8 @@ export function toCoreProviderConfig(
     reasoningLevel,
     ...(Object.keys(merged).length > 0 ? { compatibility: merged } : {}),
     numCtx: shared.numCtx,
+    // Индивидуальная политика ретраев провайдера (пакет «индивидуальные
+    // параметры провайдера»): запись каталога → провайдер → цикл хода.
+    ...(shared.retry ? { retry: shared.retry } : {}),
   };
 }

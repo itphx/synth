@@ -101,6 +101,25 @@ describe('llmConfigSchema — лимит вывода по умолчанию', 
  * Защита от зацикливания (`llm.doomLoop.mode`): дефолт — мягкий режим
  * (поведение до настройки), `hard` — терминальная остановка хода.
  */
+describe('llmConfigSchema — maxRetries (пакет «индивидуальные параметры провайдера»)', () => {
+  it('дефолт 3 (не менялся)', () => {
+    expect(llmConfigSchema.parse({}).maxRetries).toBe(3);
+    expect(synthConfigSchema.parse({}).llm.maxRetries).toBe(3);
+  });
+
+  it('0 — валидно («без ретраев»), 10 — верхняя граница', () => {
+    expect(llmConfigSchema.parse({ maxRetries: 0 }).maxRetries).toBe(0);
+    expect(llmConfigSchema.parse({ maxRetries: 10 }).maxRetries).toBe(10);
+  });
+
+  it('отвергает -1/11/не-целое (zod-ошибка, fail-closed)', () => {
+    expect(llmConfigSchema.safeParse({ maxRetries: -1 }).success).toBe(false);
+    expect(llmConfigSchema.safeParse({ maxRetries: 11 }).success).toBe(false);
+    expect(llmConfigSchema.safeParse({ maxRetries: 1.5 }).success).toBe(false);
+    expect(llmConfigSchema.safeParse({ maxRetries: '3' }).success).toBe(false);
+  });
+});
+
 describe('llmConfigSchema — режим doom-loop', () => {
   it('дефолт soft (поведение не меняется без явной настройки)', () => {
     expect(llmConfigSchema.parse({}).doomLoop.mode).toBe('soft');

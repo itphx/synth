@@ -117,6 +117,10 @@ export function buildStandaloneOptions(input: StandaloneOptionsInput): Partial<S
     llmDoomLoopMode: synth.llm.doomLoop.mode,
     // Лимит вывода по умолчанию (`llm.maxTokens`) — резолв `max_tokens` вызова.
     llmMaxTokens: synth.llm.maxTokens,
+    // Пакет «индивидуальные параметры провайдера»: глобальный дефолт числа
+    // попыток хода (`llm.maxRetries`) — реальный дефолт, когда у записи
+    // провайдера нет `retry.maxAttempts`.
+    llmMaxRetries: synth.llm.maxRetries,
     // ADR-089: дефолтные provider/model инстанса — для сессий из внешних событий
     // (materialize ephemeral/bind), когда явная модель не задана.
     llmDefaults: { provider: synth.llm.defaultProvider, model: synth.llm.defaultModel },

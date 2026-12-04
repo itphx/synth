@@ -686,6 +686,17 @@ export interface Session {
    * Поле аддитивное: его отсутствие = «ретрая нет».
    */
   retry?: SessionRetryState;
+  /**
+   * Пакет «индивидуальные параметры провайдера»: эффективное число попыток
+   * ретрая хода (`retry.maxAttempts` записи провайдера сессии → глобальный
+   * `llm.maxRetries` → `LLM_MAX_ATTEMPTS`), записанное **на старте хода**
+   * (`QueueProcessor.claimPending`, аддитивное durable-поле). Переживает
+   * reload процесса; из него `max_retries` stop-reason/события `stream.retry`
+   * берут значение (а не из голой константы 3). Отсутствие — прежнее
+   * поведение: рантайм добирает значение из записи провайдера/глобального
+   * дефолта при каждом ходе.
+   */
+  retryPolicy?: { maxAttempts: number };
   summarizationPending: boolean;
   canSummarize: boolean;
   createdAt: string;

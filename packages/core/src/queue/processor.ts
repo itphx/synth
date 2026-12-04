@@ -4,7 +4,7 @@ import type { SessionManager } from '../sessions/manager.js';
 import { t as sm, i18n as i18nMeta } from '../engine/system-messages.js';
 import type { EventBus } from '../events/bus.js';
 import type { ContextOptimizer } from '../engine/context/optimizer.js';
-import { isLlmErrorRecoverable, LLM_MAX_ATTEMPTS, retryDelayMs } from '../engine/llm-error.js';
+import { isLlmErrorRecoverable, clampMaxAttempts, LLM_MAX_ATTEMPTS, retryDelayMs } from '../engine/llm-error.js';
 // ADR-118 §5 (addendum «живость хода»): heartbeat молчащего хода.
 import { startTurnHeartbeat, TURN_HEARTBEAT_INTERVAL_MS } from '../engine/turn-heartbeat.js';
 import type { AnalyticsRecorder } from '../analytics/recorder.js';
@@ -258,6 +258,15 @@ export async function claimPending(
    * хода обязаны говорить об **одном** потоке.
    */
   streamId: string,
+  /**
+   * Пакет «индивидуальные параметры провайдера»: эффективное число попыток
+   * ретрая хода пишется в метаданные сессии **на старте хода** (аддитивное
+   * durable-поле `retryPolicy.maxAttempts`) — переживает reload и попадает в
+   * `max_retries` stop-reason/события `stream.retry`. Не задано — не пишется
+   * (прежнее поведение; значение доберётся из записи провайдера/глобального
+   * дефолта в рантайме).
+   */
+  opts?: { retryPolicy?: { maxAttempts: number } },
 ): Promise<ClaimPendingOutcome> {
   type Outcome =
     | { claimed: false; reason: 'queue_stopped' | 'not_found' }
@@ -294,6 +303,12 @@ export async function claimPending(
     // Сообщение взято в работу — состояние ретрая (его не было: это первая
     // попытка) снимается: сессия теперь «busy», а не «retry».
     meta.retry = undefined;
+    // Пакет «индивидуальные параметры провайдера»: предел попыток хода пишется
+    // в метаданные на старте хода (durable: переживает reload, попадает в
+    // `max_retries` stop-reason и в `stream.retry`). Аддитивное поле — у
+    // сессий, созданных до пакета, его нет (рантайм добирает из записи
+    // провайдера/глобального дефолта).
+    if (opts?.retryPolicy) meta.retryPolicy = { maxAttempts: opts.retryPolicy.maxAttempts };
     return { claimed: true, counts: queueCounts(meta) };
   }, { shouldWrite: (outcome) => outcome.claimed });
 
@@ -324,6 +339,14 @@ export class QueueProcessor {
   private _activeController: AbortController | null = null;
   private _backoffTimer: ReturnType<typeof setTimeout> | null = null;
   private _backoffResolver: (() => void) | null = null;
+  /**
+   * Источник эффективного числа попыток ретрая для хода (пакет «индивидуальные
+   * параметры провайдера»): запись провайдера сессии (`retry.maxAttempts`) →
+   * глобальный `llm.maxRetries` → `LLM_MAX_ATTEMPTS`. Кламп 0..10 — в
+   * `_turnMaxAttempts`; 0 — без ретраев (терминальный отказ с первого сбоя).
+   */
+  private _resolveMaxAttempts?: (providerName: string | undefined) => Promise<number | undefined>;
+  private _globalMaxRetries?: number;
 
   constructor(
     private sessionId: string,
@@ -339,7 +362,18 @@ export class QueueProcessor {
      * ошибки/«Стопа»; при recoverable-ретрае сохраняется.
      */
     private _resumeMessage?: Message,
-  ) {}
+    /**
+     * Пакет «индивидуальные параметры провайдера»: резолвер числа попыток хода
+     * по имени провайдера сессии (запись каталога `retry.maxAttempts`).
+     * Не задан — глобальный дефолт (`_globalMaxRetries` → `LLM_MAX_ATTEMPTS`).
+     */
+    resolveMaxAttempts?: (providerName: string | undefined) => Promise<number | undefined>,
+    /** Глобальный дефолт ретраев (`llm.maxRetries` из конфига инстанса). */
+    globalMaxRetries?: number,
+  ) {
+    this._resolveMaxAttempts = resolveMaxAttempts;
+    this._globalMaxRetries = globalMaxRetries;
+  }
 
   get isRunning(): boolean {
     return this._running;
@@ -685,6 +719,15 @@ export class QueueProcessor {
       const message = this._resumeMessage ?? session.pendingMessages[0]!;
       const streamId = message.metadata?.stream_id as string || generateStreamId();
 
+      // Пакет «индивидуальные параметры провайдера»: эффективное число попыток
+      // хода — запись провайдера сессии (`retry.maxAttempts`) → глобальный
+      // `llm.maxRetries` → `LLM_MAX_ATTEMPTS` (0 — без ретраев). Дорогое чтение
+      // каталога — только когда durable-поле `retryPolicy` ещё не записано
+      // (первый ход после рестарта/правки записи); после захвата хода значение
+      // лежит в метаданных сессии и переживает reload. Кламп 0..10 — страховка
+      // от правки мимо API (границы отсекает `parseRetryInput` на записи).
+      const turnMaxAttempts = await this._resolveTurnMaxAttempts(session);
+
       // Проверяем, не повторная ли это попытка
       const isRetry = streamId in this._retryDelays;
 
@@ -706,6 +749,7 @@ export class QueueProcessor {
         // («призрачный ход», D2).
         const claim = await claimPending(
           this.sessionManager, this.sessionId, message, streamId,
+          { retryPolicy: { maxAttempts: turnMaxAttempts } },
         );
         if (!claim.claimed) {
           // Ход НЕ стартует: элемент вернули в поле ввода/очистили очередь
@@ -889,13 +933,15 @@ export class QueueProcessor {
           // а расход/шум растут. В durable-записи причины (`errors.ts`) ставится
           // `retry_suppressed: true`, по нему UI не показывает «Повторить».
           const contextOverride = message.metadata?.context_override === true;
-          // `LLM_MAX_ATTEMPTS` — **всего** попыток вызова (1 начальная +
-          // ретраи). `retryCount` уже инкрементирован выше, поэтому сравнение
-          // нестрогое: иначе основная сессия делала 4 попытки (attempts=4 в
-          // durable stop-reason) при 3 у саб-агента (`attempt >= maxRetries`).
+          // Эффективный предел попыток хода (пакет «индивидуальные параметры
+          // провайдера»): запись провайдера сессии (`retry.maxAttempts`) →
+          // глобальный `llm.maxRetries` → `LLM_MAX_ATTEMPTS`. `turnMaxAttempts`
+          // уже инкрементирован выше, поэтому сравнение нестрогое: иначе
+          // основная сессия делала бы 4 попытки (attempts=4 в durable
+          // stop-reason) при 3 у саб-агента (`attempt >= maxRetries`).
           const retriesExhausted = contextOverride
             ? retryCount >= 1
-            : retryCount >= LLM_MAX_ATTEMPTS;
+            : retryCount >= turnMaxAttempts;
 
           if (!isRecoverable || retriesExhausted) {
             // Unrecoverable или исчерпаны попытки — удалить из очереди
@@ -965,7 +1011,12 @@ export class QueueProcessor {
                     errorType: result.errorType || 'unknown',
                     retryable: false,
                     attempts: retryCount,
-                    maxRetries: LLM_MAX_ATTEMPTS,
+                    // Эффективный предел (пакет «индивидуальные параметры
+                    // провайдера»): durable `max_retries` совпадает с тем, что
+                    // реально решало исчерпание (`turnMaxAttempts`), а не с
+                    // голой константой — иначе после reload след остановки
+                    // врал бы про 3 при записи провайдера на 5.
+                    maxRetries: turnMaxAttempts,
                     error: result.error,
                     ...(failedTurnId ? { turnId: failedTurnId } : {}),
                     streamId,
@@ -1025,7 +1076,10 @@ export class QueueProcessor {
               s.retry = {
                 streamId,
                 attempt: retryCount,
-                maxRetries: LLM_MAX_ATTEMPTS,
+                // Эффективный предел хода (запись провайдера → глобальный
+                // `llm.maxRetries` → `LLM_MAX_ATTEMPTS`) — durable-плашка
+                // «повтор N/M» показывает M из политики, а не константу 3.
+                maxRetries: turnMaxAttempts,
                 retryAt: new Date(Date.now() + delay).toISOString(),
                 ...(result.error ? { error: result.error } : {}),
                 // ADR-041 × durable: причина переживает перезагрузку — плашка,
@@ -1041,7 +1095,8 @@ export class QueueProcessor {
             this.eventBus.publish(this.sessionId, 'stream.retry', {
               stream_id: streamId,
               attempt: retryCount,
-              max_retries: LLM_MAX_ATTEMPTS,
+              // Тот же эффективный предел, что решает исчерпание выше.
+              max_retries: turnMaxAttempts,
               retry_in: delay,
               error: result.error,
               error_type: result.errorType || 'unknown',
@@ -1231,6 +1286,30 @@ export class QueueProcessor {
     return isLlmErrorRecoverable(undefined, errorStr, errorType);
   }
 
+  /**
+   * Эффективное число попыток ретрая хода (пакет «индивидуальные параметры
+   * провайдера»): durable-поле сессии `retryPolicy.maxAttempts` (записано на
+   * старте хода, переживает reload) → запись провайдера сессии
+   * (`retry.maxAttempts`) → глобальный `llm.maxRetries` → `LLM_MAX_ATTEMPTS`.
+   * Кламп 0..10 — страховка рантайма от правки мимо API (границы валидирует
+   * `parseRetryInput` на записи провайдера); 0 — без ретраев (терминальный
+   * отказ с первого сбоя, `stream.retry` не публикуется).
+   */
+  private async _resolveTurnMaxAttempts(session: Session | null | undefined): Promise<number> {
+    const durable = session?.retryPolicy?.maxAttempts;
+    if (durable !== undefined) return clampMaxAttempts(durable);
+    const providerName = session?.settings?.provider;
+    if (providerName && this._resolveMaxAttempts) {
+      try {
+        const fromProvider = await this._resolveMaxAttempts(providerName);
+        if (fromProvider !== undefined) return clampMaxAttempts(fromProvider);
+      } catch {
+        // Каталог недоступен (деградация) — фоллбэк на глобальный дефолт.
+      }
+    }
+    return clampMaxAttempts(this._globalMaxRetries ?? LLM_MAX_ATTEMPTS);
+  }
+
   private _calcBackoff(attempt: number, errorType?: string, retryAfterMs?: number): number {
     // Одна политика пауз на весь проект (см. `retryDelayMs`): прежняя жёсткая
     // лестница `[5s, 15s, 30s]` для 429 гарантированно попадала в тот же лимит.
@@ -1262,6 +1341,13 @@ export class QueueProcessorManager {
   private _contextOptimizer?: ContextOptimizer;
   /** ADR-102: сборщик аналитики — прокидывается в создаваемые процессоры. */
   private _analytics?: AnalyticsRecorder;
+  /**
+   * Пакет «индивидуальные параметры провайдера»: резолвер эффективного числа
+   * попыток хода по имени провайдера сессии (запись каталога `retry.maxAttempts`).
+   */
+  private _resolveMaxAttempts?: (providerName: string | undefined) => Promise<number | undefined>;
+  /** Глобальный дефолт ретраев (`llm.maxRetries`) — реальный дефолт хода. */
+  private _globalMaxRetries?: number;
 
   setContextOptimizer(optimizer: ContextOptimizer): void {
     this._contextOptimizer = optimizer;
@@ -1270,6 +1356,20 @@ export class QueueProcessorManager {
   /** ADR-102: включить запись `activity` из точек персиста сообщений. */
   setAnalytics(analytics: AnalyticsRecorder | undefined): void {
     this._analytics = analytics;
+  }
+
+  /**
+   * Пакет «индивидуальные параметры провайдера»: источник эффективного числа
+   * попыток хода — запись провайдера сессии (`retry.maxAttempts`) → глобальный
+   * `llm.maxRetries` → `LLM_MAX_ATTEMPTS`. Резолвер читает каталог провайдеров
+   * (точка сборки знает стор; процессор — нет). Не задан — прежнее поведение.
+   */
+  setMaxAttemptsResolver(
+    resolve: (providerName: string | undefined) => Promise<number | undefined>,
+    globalMaxRetries?: number,
+  ): void {
+    this._resolveMaxAttempts = resolve;
+    this._globalMaxRetries = globalMaxRetries;
   }
 
   createProcessor(
@@ -1290,6 +1390,8 @@ export class QueueProcessorManager {
       this._contextOptimizer,
       this._analytics,
       opts?.resumeMessage,
+      this._resolveMaxAttempts,
+      this._globalMaxRetries,
     );
     this._processors.set(sessionId, processor);
 

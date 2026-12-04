@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   QueueProcessor,
+  claimPending,
   enqueueUserMessage,
   enqueueSteerMessage,
   queueCounts,
@@ -18,8 +19,7 @@ import { sessionMessagesToLlm } from '../engine/orchestrator/prompt-info.js';
 import { dropSteerInjections } from '../engine/steering/apply.js';
 import { LLM_MAX_ATTEMPTS } from '../engine/llm-error.js';
 import { generateId, MessageRole, nowISO, makeTextPart, makeMediaPart } from '@itphx/synth-shared';
-import type { Message } from '@itphx/synth-shared';
-import type { BusEvent } from '@itphx/synth-shared';
+import type { BusEvent, Message, Session } from '@itphx/synth-shared';
 
 function makeMessage(): Message {
   return {
@@ -2304,5 +2304,211 @@ describe('QueueProcessor — атомарный захват (claimPending)', ()
     // Очередь не тронута — сообщение ждёт явного продолжения.
     expect(saved.pendingMessages.map((m) => m.id)).toEqual([message.id]);
     expect(saved.currentStream).toBeUndefined();
+  });
+});
+
+describe('QueueProcessor — предел попыток хода (пакет «индивидуальные параметры провайдера»)', () => {
+  let sessionManager: SessionManager;
+  let eventBus: EventBus;
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-qretry-policy-'));
+    sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+    eventBus = new EventBus();
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  /** Приватный резолвер — тестируем через публичный след: значение, которое
+   *  процессор передаст в claimPending (durable retryPolicy в мете после
+   *  захвата), и кламп 0..10. Доступ к приватному методу — без правки кода
+   *  (TS-private в рантайме открыт); поведение самого цикла — отдельными
+   *  тестами ниже (терминальный путь при 0, durable-приоритет через мету). */
+  function resolveTurnMaxAttempts(
+    processor: QueueProcessor,
+    session: Session | null | undefined,
+  ): Promise<number> {
+    return (processor as unknown as { _resolveTurnMaxAttempts: (s: Session | null | undefined) => Promise<number> })
+      ._resolveTurnMaxAttempts(session);
+  }
+
+  function fakeSession(over: Partial<Session> = {}): Session {
+    return {
+      id: 's',
+      settings: { provider: 'ollama', model: 'm' },
+      ...over,
+    } as unknown as Session;
+  }
+
+  it('запись провайдера (5) побеждает глобальный дефолт (4)', async () => {
+    const processor = new QueueProcessor('s', {} as unknown as SessionManager, eventBus, async () => ({}), undefined, undefined, undefined, async (name) => (name === 'ollama' ? 5 : undefined), 4);
+    await expect(resolveTurnMaxAttempts(processor, fakeSession())).resolves.toBe(5);
+  });
+
+  it('durable retryPolicy.maxAttempts (7) побеждает запись провайдера (5) — приоритет поля сессии', async () => {
+    const processor = new QueueProcessor('s', {} as unknown as SessionManager, eventBus, async () => ({}), undefined, undefined, undefined, async () => 5, 4);
+    await expect(resolveTurnMaxAttempts(processor, fakeSession({ retryPolicy: { maxAttempts: 7 } }))).resolves.toBe(7);
+  });
+
+  it('пустая запись провайдера + globalMaxRetries 5 → 5 (без durable)', async () => {
+    const processor = new QueueProcessor('s', {} as unknown as SessionManager, eventBus, async () => ({}), undefined, undefined, undefined, async () => undefined, 5);
+    await expect(resolveTurnMaxAttempts(processor, fakeSession())).resolves.toBe(5);
+  });
+
+  it('кламп рантайма: 999 → 10 (потолок), -3 → 0; не целое/не конечное → 3', async () => {
+    const processor = new QueueProcessor('s', {} as unknown as SessionManager, eventBus, async () => ({}), undefined, undefined, undefined, async () => 999, undefined);
+    await expect(resolveTurnMaxAttempts(processor, fakeSession())).resolves.toBe(10);
+
+    const negative = new QueueProcessor('s', {} as unknown as SessionManager, eventBus, async () => ({}), undefined, undefined, undefined, async () => -3, undefined);
+    await expect(resolveTurnMaxAttempts(negative, fakeSession())).resolves.toBe(0);
+
+    const garbage = new QueueProcessor('s', {} as unknown as SessionManager, eventBus, async () => ({}), undefined, undefined, undefined, async () => (NaN as unknown as number), undefined);
+    await expect(resolveTurnMaxAttempts(garbage, fakeSession())).resolves.toBe(LLM_MAX_ATTEMPTS);
+  });
+
+  it('0 — валидное значение «без ретраев» (не превращается в 1 и не падает на дефолт 3)', async () => {
+    const processor = new QueueProcessor('s', {} as unknown as SessionManager, eventBus, async () => ({}), undefined, undefined, undefined, async () => 0, undefined);
+    await expect(resolveTurnMaxAttempts(processor, fakeSession())).resolves.toBe(0);
+
+    const durableZero = new QueueProcessor('s', {} as unknown as SessionManager, eventBus, async () => ({}), undefined, undefined, undefined, async () => undefined, undefined);
+    await expect(resolveTurnMaxAttempts(durableZero, fakeSession({ retryPolicy: { maxAttempts: 0 } }))).resolves.toBe(0);
+  });
+
+  it('claimPending пишет durable retryPolicy.maxAttempts в мету сессии (публичный след резолвера)', async () => {
+    const session = await sessionManager.createSession({ title: 'claim-retry-policy' });
+    const message: Message = {
+      id: generateId(),
+      role: MessageRole.USER,
+      seq: 0,
+      origin: 'local',
+      parts: [makeTextPart('Привет')],
+      content: 'Привет',
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+      author: 'user',
+      metadata: { stream_id: generateId() },
+    };
+    await sessionManager.addPendingMessage(session.id, message);
+
+    const claim = await claimPending(sessionManager, session.id, message, message.metadata!.stream_id as string, {
+      retryPolicy: { maxAttempts: 5 },
+    });
+    expect(claim.claimed).toBe(true);
+
+    const meta = await sessionManager.getSessionMeta(session.id);
+    expect(meta?.retryPolicy).toEqual({ maxAttempts: 5 });
+
+    // 0 доходит до записи как 0 (не «минимум одна попытка»).
+    const message2: Message = { ...message, id: generateId(), metadata: { stream_id: generateId() } };
+    await sessionManager.addPendingMessage(session.id, message2);
+    const claim2 = await claimPending(sessionManager, session.id, message2, message2.metadata!.stream_id as string, {
+      retryPolicy: { maxAttempts: 0 },
+    });
+    expect(claim2.claimed).toBe(true);
+    const meta2 = await sessionManager.getSessionMeta(session.id);
+    expect(meta2?.retryPolicy?.maxAttempts).toBe(0);
+  });
+
+  it('поведение: durable 7 в мете (правка мимо API) доходит до claimPending, запись провайдера (5) не перечитывается', async () => {
+    const session = await sessionManager.createSession({
+      title: 'durable-beats-provider',
+      settings: { provider: 'ollama', model: 'm' },
+    });
+    // Правка мимо API: durable-поле уже лежит в мете (как после прошлого хода).
+    await sessionManager.mutateMeta(session.id, (m) => {
+      m.retryPolicy = { maxAttempts: 7 };
+    });
+    const message: Message = {
+      id: generateId(),
+      role: MessageRole.USER,
+      seq: 0,
+      origin: 'local',
+      parts: [makeTextPart('Привет')],
+      content: 'Привет',
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+      author: 'user',
+      metadata: { stream_id: generateId() },
+    };
+    await sessionManager.addPendingMessage(session.id, message);
+
+    let releasedFn: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => { releasedFn = resolve; });
+    const processor = new QueueProcessor(session.id, sessionManager, eventBus, async () => {
+      await gate;
+      return {};
+    }, undefined, undefined, undefined, async () => 5, 4);
+
+    const startPromise = processor.start();
+    // Ждём, пока процессор захватит сообщение (мета получит значение хода).
+    const started = Date.now();
+    let written: number | undefined;
+    while (Date.now() - started < 2000 && written === undefined) {
+      const meta = await sessionManager.getSessionMeta(session.id);
+      written = meta?.retryPolicy?.maxAttempts;
+      if (written === undefined) await new Promise((r) => setTimeout(r, 10));
+    }
+    releasedFn?.();
+    await startPromise;
+
+    expect(written).toBe(7);
+  });
+
+  it('поведение: maxAttempts 0 — терминальный отказ с первого сбоя (нет stream.retry, max_retries 0)', async () => {
+    const session = await sessionManager.createSession({
+      title: 'zero-attempts',
+      settings: { provider: 'ollama', model: 'm' },
+    });
+    await sessionManager.mutateMeta(session.id, (m) => {
+      m.retryPolicy = { maxAttempts: 0 };
+    });
+    const message: Message = {
+      id: generateId(),
+      role: MessageRole.USER,
+      seq: 0,
+      origin: 'local',
+      parts: [makeTextPart('Привет')],
+      content: 'Привет',
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+      author: 'user',
+      metadata: { stream_id: generateId() },
+    };
+    await sessionManager.addPendingMessage(session.id, message);
+    const events = collectEvents(eventBus, session.id);
+
+    const processor = new QueueProcessor(session.id, sessionManager, eventBus, async () => ({
+      error: 'timeout',
+      errorType: 'timeout',
+      canRetry: true,
+    }));
+    await processor.start();
+
+    // stream.retry не публикуется: повторов нет (0 — без ретраев).
+    expect(events.some((e) => e.type === 'stream.retry')).toBe(false);
+    // stream.error — терминальный исход.
+    expect(events.some((e) => e.type === 'stream.error')).toBe(true);
+
+    const fresh = await sessionManager.getSession(session.id);
+    // Состояние ретрая снято (терминально).
+    expect(fresh?.retry).toBeUndefined();
+    // Durable-след остановки: предел — 0 (то, что реально решало исчерпание),
+    // причина невосстановима в смысле «повтор не будет».
+    const stops = fresh!.messages.filter((m) => m.metadata?.type === 'execution_stopped');
+    expect(stops).toHaveLength(1);
+    expect(stops[0]!.metadata?.max_retries).toBe(0);
+    expect(stops[0]!.metadata?.retryable).toBe(false);
+    // durable-поле в мете — 0 (записано на старте хода).
+    const meta = await sessionManager.getSessionMeta(session.id);
+    expect(meta?.retryPolicy?.maxAttempts).toBe(0);
   });
 });

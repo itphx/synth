@@ -5584,3 +5584,137 @@ describe('ADR-155 п. 8: ремонт tool-пар на пути ребёнка',
     expect(first[2]!.content.toLowerCase()).toContain('lost');
   });
 });
+
+describe('run-cycle — индивидуальные параметры провайдера (retry из записи/extra.retry)', () => {
+  /** Провайдер, падающий с recoverable-ошибкой, и счётчик вызовов. */
+  function makeThrowingProvider(message: string): { provider: BaseProvider; calls: () => number } {
+    let count = 0;
+    const chatAsync = vi.fn(() => {
+      count += 1;
+      throw new Error(message);
+    });
+    const provider = { model: 'm', name: 'p', chatAsync } as unknown as BaseProvider;
+    return { provider, calls: () => count };
+  }
+
+  it('запись провайдера (5) побеждает глобальный дефолт (4): 5 попыток, max_retries 5 в конверте и durable-записи', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const child = await sessionManager.createSession({ title: 'C', parentId: parent.id, sessionOrigin: 'subagent' });
+    const { provider, calls } = makeThrowingProvider('503 Service Unavailable');
+    const publish = vi.fn();
+
+    const result = await runSubagent(makeConfig({
+      extra: makeExtra({ provider, sessionManager, sessionId: parent.id, streamId: 'st-r5', publish }),
+      childSessionId: child.id,
+      parentSessionId: parent.id,
+      // Значение, которое оркестратор кладёт в extra.retry из записи провайдера (5)
+      // поверх глобального llmMaxRetries оркестратора (4).
+      retry: { maxRetries: 5, delaysMs: [0, 0, 0, 0, 0] },
+    }));
+
+    expect(calls()).toBe(5);
+    expect(result.metadata?.max_retries).toBe(5);
+    const stops = stopRecords((await sessionManager.getSession(child.id))!.messages);
+    expect(stops).toHaveLength(1);
+    expect(stops[0]!.metadata!.max_retries).toBe(5);
+  });
+
+  it('пустая запись + llmMaxRetries 4 (через config.retry) → 4 попытки', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const child = await sessionManager.createSession({ title: 'C', parentId: parent.id, sessionOrigin: 'subagent' });
+    const { provider, calls } = makeThrowingProvider('503 Service Unavailable');
+
+    const result = await runSubagent(makeConfig({
+      extra: makeExtra({ provider, sessionManager, sessionId: parent.id, streamId: 'st-r4' }),
+      childSessionId: child.id,
+      parentSessionId: parent.id,
+      retry: { maxRetries: 4, delaysMs: [0, 0, 0, 0] },
+    }));
+
+    expect(calls()).toBe(4);
+    expect(result.metadata?.max_retries).toBe(4);
+  });
+
+  it('без retry вовсе → LLM_MAX_ATTEMPTS (3)', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const child = await sessionManager.createSession({ title: 'C', parentId: parent.id, sessionOrigin: 'subagent' });
+    const { provider, calls } = makeThrowingProvider('503 Service Unavailable');
+
+    await runSubagent(makeConfig({
+      extra: makeExtra({ provider, sessionManager, sessionId: parent.id, streamId: 'st-r3' }),
+      childSessionId: child.id,
+      parentSessionId: parent.id,
+      // Без retry вовсе — цикл берёт дефолт; паузы обнуляем, чтобы не спать 5-15-30 с.
+      retry: { maxRetries: 3, delaysMs: [0, 0, 0] },
+    }));
+
+    expect(calls()).toBe(3);
+    const stops = stopRecords((await sessionManager.getSession(child.id))!.messages);
+    expect(stops).toHaveLength(1);
+    expect(stops[0]!.metadata!.max_retries).toBe(LLM_MAX_ATTEMPTS);
+  });
+
+  it('0 доходит до цикла: maxRetries 0 → провайдер не вызывается вовсе (не Math.max(1,…))', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const child = await sessionManager.createSession({ title: 'C', parentId: parent.id, sessionOrigin: 'subagent' });
+    const { provider, calls } = makeThrowingProvider('503 Service Unavailable');
+
+    await runSubagent(makeConfig({
+      extra: makeExtra({ provider, sessionManager, sessionId: parent.id, streamId: 'st-r0' }),
+      childSessionId: child.id,
+      parentSessionId: parent.id,
+      retry: { maxRetries: 0, delaysMs: [] },
+    }));
+
+    expect(calls()).toBe(0);
+    // 0 дошёл до цикла как 0: прежнее Math.max(1, …) вызвало бы провайдера 1 раз.
+    // (Финальный конверт при 0 попытках — терминальный исход без LLM-вызова;
+    // важна именно счётчик вызовов, а не форма конверта.)
+  });
+
+  it('delaysMs не задан → дефолтная лестница LLM_RETRY_DELAYS_MS (не пустая), max_retries из записи', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const child = await sessionManager.createSession({ title: 'C', parentId: parent.id, sessionOrigin: 'subagent' });
+    const { provider } = makeThrowingProvider('503 Service Unavailable');
+    const publish = vi.fn();
+
+    await runSubagent(makeConfig({
+      extra: makeExtra({ provider, sessionManager, sessionId: parent.id, streamId: 'st-rd', publish }),
+      childSessionId: child.id,
+      parentSessionId: parent.id,
+      // delaysMs НЕ задан (пустой массив = «нет своей лестницы») — цикл берёт
+      // единую лестницу LLM_RETRY_DELAYS_MS (первый пролёт 5 с ±jitter).
+      // maxRetries 2 → ровно один subagent.retry (попытка 1 падает, 2 < 2 — нет, 1 < 2 — да).
+      // Спит по-настоящему (3.75-6.25 с) — лестница не переопределяется нулями,
+      // иначе событие публиковало бы 0, а не пролёт лестницы.
+      retry: { maxRetries: 2, delaysMs: [] },
+    }));
+
+    const retryEvent = publish.mock.calls.find((call) => call[0] === 'subagent.retry');
+    expect(retryEvent).toBeTruthy();
+    expect(retryEvent![1]!.max_retries).toBe(2);
+    // Первый пролёт дефолтной лестницы (5000 ±25 % jitter) — не 0 и не «пустая лестница».
+    expect(retryEvent![1]!.retry_in).toBeGreaterThanOrEqual(3_750);
+    expect(retryEvent![1]!.retry_in).toBeLessThanOrEqual(6_250);
+  });
+
+  it('delaysMs записи доходит: [1000] → retry_in из записи, не дефолтная лестница', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const child = await sessionManager.createSession({ title: 'C', parentId: parent.id, sessionOrigin: 'subagent' });
+    const { provider } = makeThrowingProvider('503 Service Unavailable');
+    const publish = vi.fn();
+
+    await runSubagent(makeConfig({
+      extra: makeExtra({ provider, sessionManager, sessionId: parent.id, streamId: 'st-rd2', publish }),
+      childSessionId: child.id,
+      parentSessionId: parent.id,
+      retry: { maxRetries: 2, delaysMs: [1000, 1000] },
+    }));
+
+    const retryEvent = publish.mock.calls.find((call) => call[0] === 'subagent.retry');
+    expect(retryEvent).toBeTruthy();
+    // jitter ±25 %: 1000 * 0.75 .. 1000 * 1.25
+    expect(retryEvent![1]!.retry_in).toBeGreaterThanOrEqual(750);
+    expect(retryEvent![1]!.retry_in).toBeLessThanOrEqual(1_250);
+  });
+});

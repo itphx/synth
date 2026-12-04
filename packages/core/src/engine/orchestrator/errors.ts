@@ -15,7 +15,7 @@ import type { SessionManager } from '../../sessions/manager.js';
 import type { EventBus } from '../../events/bus.js';
 import { ContextLengthExceededError, RemoteAuthExpiredError } from '../../providers/exceptions.js';
 import { RemoteError } from '../../remote/types.js';
-import { classifyLlmErrorFor, DoomLoopStopError, isLlmErrorRecoverable, LLM_MAX_ATTEMPTS, retryAfterMsFromError } from '../llm-error.js';
+import { classifyLlmErrorFor, DoomLoopStopError, isLlmErrorRecoverable, LLM_MAX_ATTEMPTS, clampMaxAttempts, retryAfterMsFromError } from '../llm-error.js';
 import { WorktreeDirectoryMissingError } from '../worktree/errors.js';
 import { t as sm, i18n as i18nMeta } from '../system-messages.js';
 import { warning } from '../../logger.js';
@@ -148,6 +148,13 @@ export interface HandleLlmFailureDeps {
   eventBus?: EventBus;
   /** Обфускация тела записи (ADR-036): текст провайдера может нести секреты. */
   obfuscate?: (sessionId: string, message: Message) => Promise<Message>;
+  /**
+   * Пакет «индивидуальные параметры провайдера»: глобальный дефолт числа
+   * попыток (`llm.maxRetries`). Не задан — `LLM_MAX_ATTEMPTS`; эффективное
+   * значение хода (`retryPolicy.maxAttempts` из метаданных сессии, записанное
+   * процессором на старте хода) приоритетнее — берётся из свежего снимка.
+   */
+  globalMaxRetries?: number;
 }
 
 /**
@@ -215,6 +222,17 @@ export async function handleLlmFailure(
   // жёсткой лестницы. Аддитивное поле — существующих потребителей не ломает.
   const retryAfterMs = retryAfterMsFromError(error);
   const effectiveCanRetry = doomLoop ? false : canRetry;
+  // Пакет «индивидуальные параметры провайдера»: предел попыток хода —
+  // durable-поле сессии `retryPolicy.maxAttempts` (записано процессором на
+  // старте хода, переживает reload) → глобальный `llm.maxRetries` →
+  // `LLM_MAX_ATTEMPTS`. Тот же источник, что у `QueueProcessor` (там
+  // `turnMaxAttempts` решает исчерпание) — расход/запись не расходятся.
+  // Читается из меты сессии (не из свежего снимка ниже): значение пишется
+  // на старте хода и доступно до загрузки полного снимка.
+  const effectiveMaxAttempts = clampMaxAttempts(
+    (await deps.sessionManager.getSessionMeta(sessionId))?.retryPolicy?.maxAttempts
+      ?? deps.globalMaxRetries ?? LLM_MAX_ATTEMPTS,
+  );
 
   // Расход неудавшегося вызова пишем один раз — когда повтора уже не будет
   // (unrecoverable / последняя попытка / прямой вызов без QueueProcessor).
@@ -222,13 +240,13 @@ export async function handleLlmFailure(
   //
   // `attempt` — **всего** попыток хода (её передаёт `QueueProcessor`, счётчик
   // инкрементирован до вызова), поэтому сравнение нестрогое: ровно как у
-  // процессора (`retryCount >= LLM_MAX_ATTEMPTS`) и у саб-агента
+  // процессора (`retryCount >= turnMaxAttempts`) и у саб-агента
   // (`attempt >= maxRetries`). При `>` третья (последняя) попытка считалась
   // не-терминальной: durable-запись `execution_stopped` не писалась, а
   // процессор ход всё равно закрывал — «тихая остановка» без следа в истории
   // и без видимой ошибки после перезагрузки (репорт владельца: сессия
   // `mx6acwg8-5p4-y0qbntx7`, rate-limit исчерпан на третьей попытке).
-  const isTerminal = !effectiveCanRetry || attempt === undefined || attempt >= LLM_MAX_ATTEMPTS;
+  const isTerminal = !effectiveCanRetry || attempt === undefined || attempt >= effectiveMaxAttempts;
 
   if (isTerminal && ctx && deps.recordUsage) {
     try {
@@ -314,7 +332,10 @@ export async function handleLlmFailure(
           // автоматически — см. `doomLoop` выше.
           retryable: doomLoop ? true : canRetry,
           attempts: attempt,
-          maxRetries: LLM_MAX_ATTEMPTS,
+          // Эффективный предел хода (durable-поле сессии → глобальный
+          // `llm.maxRetries` → `LLM_MAX_ATTEMPTS`) — тот же, что решал
+          // исчерпание выше; голая константа врала бы после reload.
+          maxRetries: effectiveMaxAttempts,
           // Тело конверта — сырой текст провайдера (ADR-036: обфускация).
           error: rawError || humanError,
           provider: ctx?.providerName,

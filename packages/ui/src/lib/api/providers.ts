@@ -18,6 +18,17 @@ export interface ProviderInfo {
    * — все поля «авто». Тип — `lib/api/compatibility` (общий с моделями).
    */
   compatibility?: ModelCompatibility | null
+  /** Пакет «индивидуальные параметры провайдера»: таймаут LLM-запроса, сек (1..3600). */
+  timeout?: number
+  /** Размер контекстного окна провайдера (`num_ctx` Ollama). Не задан — «не задано». */
+  num_ctx?: number
+  /**
+   * Индивидуальная политика ретраев провайдера: `maxAttempts` (0..10) —
+   * всего попыток LLM-вызова (0 — без ретраев), перекрывает глобальный
+   * `llm.maxRetries`; `delaysMs` — лестница пауз (пусто — единая политика).
+   * `undefined` — дефолт (глобальный `llm.maxRetries` → 3).
+   */
+  retry?: { maxAttempts?: number }
 }
 
 /** Результат `POST /providers/fetch-icon` (admin). */
@@ -57,7 +68,7 @@ export const providersApi = {
 
   async updateProvider(name: string, data: Record<string, unknown>): Promise<ProviderInfo> {
     return fetchJSON<ProviderInfo>(`${BASE_URL}/providers/${encodeURIComponent(name)}`, {
-      method: 'PUT',
+      method: 'PATCH',
       body: JSON.stringify(data),
     })
   },

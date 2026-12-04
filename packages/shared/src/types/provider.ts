@@ -622,6 +622,22 @@ export interface ProviderConfig {
   apiKeyRef?: ProviderApiKeyRef;
   defaultModel?: string;
   timeout?: number;
+  /**
+   * Индивидуальная политика ретраев провайдера (решение владельца 2026-12-03,
+   * пакет «индивидуальные параметры провайдера»): перекрывает глобальный
+   * `llm.maxRetries` только количеством попыток — лестница пауз
+   * (`LLM_RETRY_DELAYS_MS`) и эскалация `rate_limit` остаются единой политикой.
+   *
+   * - `maxAttempts` — всего попыток LLM-вызова, 0..10 (0 — без ретраев,
+   *   терминальный отказ с первого сбоя); не задано — глобальный дефолт;
+   * - `delaysMs` — лестница пауз между попытками (пусто — единая политика).
+   *
+   * Пустое значение (`undefined`) — «дефолт»; запись с `maxAttempts: 3`
+   * равнозначна отсутствию записи. Границы (0..10, целое) валидирует API
+   * (`parseRetryInput` в `server/routes/providers.ts`), рантайм клампит
+   * (`clampMaxAttempts` в `engine/llm-error.ts`).
+   */
+  retry?: { maxAttempts?: number; delaysMs?: number[] };
   enabled?: boolean;
   icon?: string;
   /** Валюта по умолчанию для моделей провайдера. Отсутствует → USD. */

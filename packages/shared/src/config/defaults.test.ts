@@ -148,6 +148,10 @@ describe('defaultConfig', () => {
     expect(defaultConfig.llm.defaultModel).toBe('');
   });
 
+  it('llm.maxRetries по умолчанию 3 (границы 0..10 — в схеме, пакет «индивидуальные параметры провайдера»)', () => {
+    expect(defaultConfig.llm.maxRetries).toBe(3);
+  });
+
   it('llm.cache по умолчанию auto (ADR-070)', () => {
     expect(defaultConfig.llm.cache).toBe('auto');
   });

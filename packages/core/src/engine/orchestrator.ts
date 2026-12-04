@@ -115,7 +115,7 @@ import type { SSHKeyRepository } from '../storage/ports/ssh-key-repository.js';
 import { createSshSecretsResolver } from './ssh/access.js';
 import type { ProjectStoreLike } from '../storage/project-store.js';
 import { GitService } from '../git/git-service.js';
-import { DEFAULT_DOOM_LOOP_MODE, DoomLoopStopError, MAX_DOOM_LOOP_COUNT, type DoomLoopMode } from './llm-error.js';
+import { DEFAULT_DOOM_LOOP_MODE, DoomLoopStopError, MAX_DOOM_LOOP_COUNT, LLM_MAX_ATTEMPTS, LLM_RETRY_DELAYS_MS, clampMaxAttempts, type DoomLoopMode } from './llm-error.js';
 // Финальный шаг по лимиту шагов (общая механика opencode с циклом саб-агента):
 // инструкция «только текст» — assistant-сообщением в запрос.
 import { buildMaxStepsPrompt, maxStepsAssistantMessage } from './llm/max-steps.js';
@@ -822,6 +822,12 @@ export interface OrchestratorOptions {
   contextConfig?: ContextFileRepository;
   modelPriceLoader?: (modelName: string) => ModelPricing | null;
   dataDir?: string;
+  /**
+   * Пакет «индивидуальные параметры провайдера»: глобальный дефолт числа
+   * попыток хода (`llm.maxRetries` из конфига инстанса, env `SYNTH_LLM_MAX_RETRIES`).
+   * Не задан — `LLM_MAX_ATTEMPTS` (прежнее поведение).
+   */
+  llmMaxRetries?: number;
   toolRegistry?: ToolRegistry;
   agentRegistry?: AgentRegistry;
   /**
@@ -2014,6 +2020,12 @@ export class ChatOrchestrator {
    */
   private readonly _doomLoopMode: DoomLoopMode;
   /**
+   * Пакет «индивидуальные параметры провайдера»: глобальный дефолт числа
+   * попыток хода (`llm.maxRetries` из конфига инстанса) — реальный дефолт,
+   * когда у записи провайдера нет `retry.maxAttempts`. Не задан — константа.
+   */
+  private readonly _llmMaxRetries?: number;
+  /**
    * PROP-097 (блок 5b): сервис фоновых шелл-процессов (null — не задан:
    * режим `background: true` у `execute_shell` недоступен).
    */
@@ -2633,6 +2645,7 @@ export class ChatOrchestrator {
     this._subagentDepth = options.subagentDepth ?? DEFAULT_SUBAGENT_DEPTH;
     this._getRecoveryBudget = options.getRecoveryBudget;
     this._doomLoopMode = options.doomLoopMode ?? DEFAULT_DOOM_LOOP_MODE;
+    this._llmMaxRetries = options.llmMaxRetries;
     // PROP-097 (блок 5b): сервис фоновых шелл-процессов.
     this._processService = options.processService ?? null;
     // ADR-126 §5: сервис реестра скриптов проекта (`!`-запуск).
@@ -5453,6 +5466,19 @@ export class ChatOrchestrator {
         : {}),
       extra: {
         provider,
+        // Пакет «индивидуальные параметры провайдера»: саб-агент получает
+        // эффективное число попыток хода (durable-поле сессии, записанное
+        // процессором на старте хода → запись провайдера → глобальный
+        // `llm.maxRetries` → `LLM_MAX_ATTEMPTS`); лестница пауз — единая
+        // (`LLM_RETRY_DELAYS_MS`), `delaysMs` записи — когда задан явно.
+        // Канал `extra.retry` существовал (config.retry ?? extra.retry в
+        // run-cycle), но никто его не заполнял — теперь заполнен.
+        retry: {
+          maxRetries: clampMaxAttempts(
+            session.retryPolicy?.maxAttempts ?? provider?.retry?.maxAttempts ?? this._llmMaxRetries ?? LLM_MAX_ATTEMPTS,
+          ),
+          delaysMs: provider?.retry?.delaysMs ?? LLM_RETRY_DELAYS_MS,
+        },
         agentRegistry: this._agentRegistry,
         // Реестр агентов как порт хранения: тулы `synth_agent_*` читают и
         // пишут те же записи, что HTTP-роуты (`createAgentRoutes`).
@@ -11805,6 +11831,7 @@ export class ChatOrchestrator {
           obfuscate: (sid: string, message: Message) => this.obfuscateUserMessageForHistory(sid, message),
         }
         : {}),
+      ...(this._llmMaxRetries !== undefined ? { globalMaxRetries: this._llmMaxRetries } : {}),
     });
   }
 

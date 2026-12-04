@@ -14,7 +14,7 @@ import { EventBus } from '../../../events/bus.js';
 import { buildDenyResult, executeToolDef } from '../tool-execution.js';
 import { errorText } from '../error-text.js';
 import { runToolBatch, type ToolBatchOutcome } from '../tool-batch.js';
-import { classifyLlmErrorFor, DEFAULT_DOOM_LOOP_MODE, doomLoopStopText, isLlmErrorRecoverable, LLM_MAX_ATTEMPTS, LLM_RETRY_DELAYS_MS, MAX_DOOM_LOOP_COUNT, retryAfterMsFromError, retryDelayMs, type DoomLoopMode } from '../../llm-error.js';
+import { classifyLlmErrorFor, DEFAULT_DOOM_LOOP_MODE, doomLoopStopText, isLlmErrorRecoverable, LLM_MAX_ATTEMPTS, LLM_RETRY_DELAYS_MS, MAX_DOOM_LOOP_COUNT, clampMaxAttempts, retryAfterMsFromError, retryDelayMs, type DoomLoopMode } from '../../llm-error.js';
 import { computeUsageCost } from '../../../providers/usage.js';
 import type { UsageCost } from '../../../providers/usage.js';
 import { applySubagentRoleDenies } from '../../permission/derive.js';
@@ -467,10 +467,16 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
     : maxSteps;
 
   // ─── Retry-параметры (аналог QueueProcessor: 3 попытки, backoff 5/15/30с) ──
+  // Пакет «индивидуальные параметры провайдера»: канал `config.retry`/`extra.retry`
+  // заполняется оркестратором эффективным пределом (durable-поле сессии → запись
+  // провайдера → глобальный `llm.maxRetries` → `LLM_MAX_ATTEMPTS`); лестница пауз
+  // — единая (`LLM_RETRY_DELAYS_MS`), `delaysMs` записи — когда задан явно.
+  // Кламп 0..10: 0 — без ретраев (терминальный отказ с первого сбоя), как у
+  // основной сессии; прежнее `Math.max(1, …)` запрещало 0.
   const retryCfg = config.retry ?? extra.retry
     ?? { maxRetries: LLM_MAX_ATTEMPTS, delaysMs: LLM_RETRY_DELAYS_MS };
-  const retryMaxAttempts = Math.max(1, retryCfg.maxRetries);
-  const retryDelaysMs = retryCfg.delaysMs.length > 0 ? retryCfg.delaysMs : LLM_RETRY_DELAYS_MS;
+  const retryMaxAttempts = clampMaxAttempts(retryCfg.maxRetries ?? LLM_MAX_ATTEMPTS);
+  const retryDelaysMs = retryCfg.delaysMs && retryCfg.delaysMs.length > 0 ? retryCfg.delaysMs : LLM_RETRY_DELAYS_MS;
 
   // ─── Permissions дочерней сессии (ADR-029): живое наследование по цепочке `parentId` ──
   // Правила родителя не копируются в ребёнка: они читаются сейчас по цепочке,

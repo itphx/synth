@@ -287,6 +287,8 @@ interface SerializedSession {
    * В записях, созданных до появления поля, его нет — чтение даёт `undefined`.
    */
   retry?: Record<string, unknown>;
+  /** Пакет «индивидуальные параметры провайдера»: durable-поле `Session.retryPolicy` (число попыток хода, записанное процессором на старте хода). В записях до пакета поля нет — `undefined`. */
+  retry_policy?: { max_attempts: number };
   summarization_pending: boolean;
   can_summarize: boolean;
   input_cost: number;
@@ -626,6 +628,13 @@ function serializeSession(session: Session): SerializedSession {
           ...(session.retry.error ? { error: session.retry.error } : {}),
         }
       : undefined,
+    // Пакет «индивидуальные параметры провайдера»: durable-предел попыток хода
+    // (`retryPolicy.maxAttempts`) — переживает reload/restart вместе с состоянием ретрая.
+    ...(session.retryPolicy ? { retry_policy: { max_attempts: session.retryPolicy.maxAttempts } } : {}),
+    // Пакет «индивидуальные параметры провайдера»: durable-предел попыток хода
+    // (`retryPolicy.maxAttempts`, пишется процессором на старте хода) — переживает
+    // reload/restart; без маппинга поле молча терялось при перечитывании сессии.
+    ...(session.retryPolicy ? { retry_policy: { max_attempts: session.retryPolicy.maxAttempts } } : {}),
     summarization_pending: session.summarizationPending,
     can_summarize: session.canSummarize,
     input_cost: session.inputCost,
@@ -746,6 +755,11 @@ function deserializeSession(data: SerializedSession): Session {
           ...(data.retry.error ? { error: data.retry.error as string } : {}),
         }
       : undefined,
+    // Пакет «индивидуальные параметры провайдера»: durable-предел попыток хода
+    // (legacy-записи без поля → undefined; переживает reload).
+    ...(data.retry_policy && typeof data.retry_policy === 'object'
+      ? { retryPolicy: { maxAttempts: (data.retry_policy as { max_attempts?: unknown }).max_attempts as number } }
+      : {}),
     summarizationPending: data.summarization_pending ?? false,
     canSummarize: data.can_summarize ?? false,
     inputCost: data.input_cost ?? 0,

@@ -188,6 +188,38 @@ describe('routes/providers (core): алиасы полей и валидация
     });
     expect(missing.status).toBe(404);
   });
+
+  it('PUT /:name — правка провайдера через UI-клиент (updateProvider шлёт PUT), а не «Маршрут не найден»', async () => {
+    await stores.providerStore.save('ollama', {
+      name: 'ollama', type: 'ollama', baseUrl: 'http://omn.itphx.loc:11434', timeout: 120, enabled: true,
+    });
+
+    // UI-форма правки существующего провайдера: полный объект, timeout 600.
+    const ok = await stores.app.request('/ollama', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'ollama', type: 'ollama', base_url: 'http://omn.itphx.loc:11434', timeout: 600, enabled: true }),
+    });
+    expect(ok.status).toBe(200);
+    expect((await stores.providerStore.load('ollama'))?.timeout).toBe(600);
+
+    // Неизвестный провайдер → 404 (PUT не создаёт, в отличие от POST-upsert).
+    const missing = await stores.app.request('/missing', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'missing', type: 'ollama', base_url: 'http://x' }),
+    });
+    expect(missing.status).toBe(404);
+
+    // Валидация на PUT та же, что на PATCH/PATCH: timeout 0 → 400, запись не тронута.
+    const bad = await stores.app.request('/ollama', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'ollama', type: 'ollama', base_url: 'http://omn.itphx.loc:11434', timeout: 0 }),
+    });
+    expect(bad.status).toBe(400);
+    expect((await stores.providerStore.load('ollama'))?.timeout).toBe(600);
+  });
 });
 
 describe('routes/providers (core): num_ctx / numCtx', () => {
@@ -863,5 +895,194 @@ describe('routes/providers (core): F-6 — ни префикса, ни суфф�
       expect(body.apiKey, label).not.toContain(SUFFIX);
       expect(text, label).not.toContain(KEY);
     }
+  });
+});
+
+function patchJSON(body: unknown): RequestInit {
+  return {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  };
+}
+
+async function seedProvider(
+  stores: Awaited<ReturnType<typeof makeApp>>,
+  name: string,
+  extra: Record<string, unknown> = {},
+): Promise<void> {
+  await stores.providerStore.save(name, {
+    name,
+    type: 'openai',
+    baseUrl: 'https://api.example.com/v1',
+    enabled: true,
+    ...extra,
+  } as unknown as import('@itphx/synth-shared').ProviderConfig);
+  const loaded = await stores.providerStore.load(name);
+  if (loaded) stores.providerCache.set(name, loaded);
+}
+
+describe('routes/providers (core): timeout/retry — индивидуальные параметры провайдера', () => {
+  let tmpDir: string;
+  let stores: Awaited<ReturnType<typeof makeApp>>;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-core-providers-retry-'));
+    stores = await makeApp(tmpDir);
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('POST с timeout 90 и retry {maxAttempts: 2} → 201, в записи 90/2, в ответе и списке поля видны', async () => {
+    const res = await stores.app.request('/', postJSON({
+      name: 'ollama',
+      type: 'ollama',
+      base_url: 'http://localhost:11434',
+      timeout: 90,
+      retry: { maxAttempts: 2 },
+    }));
+    expect(res.status).toBe(201);
+
+    const saved = await stores.providerStore.load('ollama');
+    expect(saved?.timeout).toBe(90);
+    expect(saved?.retry).toEqual({ maxAttempts: 2 });
+
+    const body = await res.json() as { timeout?: unknown; retry?: unknown };
+    expect(body.timeout).toBe(90);
+    expect(body.retry).toEqual({ maxAttempts: 2 });
+
+    const list = await (await stores.app.request('/')).json() as {
+      providers: Array<{ name: string; timeout?: unknown; retry?: unknown; num_ctx?: unknown }>;
+    };
+    const item = list.providers.find((p) => p.name === 'ollama')!;
+    expect(typeof item.timeout).toBe('number');
+    expect(item.retry).toEqual({ maxAttempts: 2 });
+    expect(item.num_ctx).toBeUndefined();
+  });
+
+  it('POST без timeout/retry → 201, timeout дефолт 120, retry не пишется', async () => {
+    const res = await stores.app.request('/', postJSON({
+      name: 'p', type: 'openai', base_url: 'https://api.example.com/v1',
+    }));
+    expect(res.status).toBe(201);
+    const saved = await stores.providerStore.load('p');
+    expect(saved?.timeout).toBe(120);
+    expect(saved?.retry).toBeUndefined();
+  });
+
+  it('POST retry: null → 201, retry не пишется (не плодит запись)', async () => {
+    const res = await stores.app.request('/', postJSON({
+      name: 'p2', type: 'openai', base_url: 'https://api.example.com/v1', retry: null,
+    }));
+    expect(res.status).toBe(201);
+    expect((await stores.providerStore.load('p2'))?.retry).toBeUndefined();
+  });
+
+  it('POST retry: {maxAttempts: 0} → 201 (0 — без ретраев, валидно)', async () => {
+    const res = await stores.app.request('/', postJSON({
+      name: 'p0', type: 'openai', base_url: 'https://api.example.com/v1', retry: { maxAttempts: 0 },
+    }));
+    expect(res.status).toBe(201);
+    expect((await stores.providerStore.load('p0'))?.retry).toEqual({ maxAttempts: 0 });
+  });
+
+  it('POST retry: {delaysMs: []} → 201 (пусто = дефолтная лестница, поле не пишется)', async () => {
+    const res = await stores.app.request('/', postJSON({
+      name: 'p3', type: 'openai', base_url: 'https://api.example.com/v1', retry: { delaysMs: [] },
+    }));
+    expect(res.status).toBe(201);
+    expect((await stores.providerStore.load('p3'))?.retry).toBeUndefined();
+  });
+
+  it('PATCH {timeout: 600} → 200, в записи 600', async () => {
+    await seedProvider(stores, 'p', { timeout: 300 });
+    const res = await stores.app.request('/p', patchJSON({ timeout: 600 }));
+    expect(res.status).toBe(200);
+    expect((await stores.providerStore.load('p'))?.timeout).toBe(600);
+  });
+
+  it('PATCH невалидный timeout → 400 VALIDATION_ERROR с непустым сообщением, запись не тронута', async () => {
+    await seedProvider(stores, 'p', { timeout: 600 });
+    for (const bad of [0, 3601, -5, 'abc', 1.5]) {
+      const res = await stores.app.request('/p', patchJSON({ timeout: bad }));
+      expect(res.status, `timeout=${String(bad)}`).toBe(400);
+      const body = await res.json() as { error: { code: string; message: unknown } };
+      expect(body.error.code).toBe('VALIDATION_ERROR');
+      expect(String(body.error.message)).not.toBe('');
+      expect((await stores.providerStore.load('p'))?.timeout).toBe(600);
+    }
+  });
+
+  it('PATCH {timeout: null} → 200, прежнее значение не тронуто (не «очистить»)', async () => {
+    await seedProvider(stores, 'p', { timeout: 600 });
+    const res = await stores.app.request('/p', patchJSON({ timeout: null }));
+    expect(res.status).toBe(200);
+    expect((await stores.providerStore.load('p'))?.timeout).toBe(600);
+  });
+
+  it('PATCH без timeout (только enabled) не затирает timeout — регрессия формы', async () => {
+    await seedProvider(stores, 'p', { timeout: 600 });
+    const res = await stores.app.request('/p', patchJSON({ enabled: true }));
+    expect(res.status).toBe(200);
+    expect((await stores.providerStore.load('p'))?.timeout).toBe(600);
+  });
+
+  it('PATCH {retry: {maxAttempts: 5}} → 200, замена целиком (прежний maxAttempts 2 не наследуется)', async () => {
+    await seedProvider(stores, 'p', { retry: { maxAttempts: 2 } as unknown });
+    const res = await stores.app.request('/p', patchJSON({ retry: { maxAttempts: 5 } }));
+    expect(res.status).toBe(200);
+    expect((await stores.providerStore.load('p'))?.retry).toEqual({ maxAttempts: 5 });
+  });
+
+  it('PATCH невалидный retry → 400, запись не тронута', async () => {
+    await seedProvider(stores, 'p', { retry: { maxAttempts: 2 } as unknown });
+    const bad: unknown[] = [
+      { maxAttempts: 11 }, { maxAttempts: -1 }, { maxAttempts: 1.5 }, { foo: 1 },
+      { delaysMs: [5000, 'x'] }, { delaysMs: [130_000] }, 'nope', [1, 2],
+    ];
+    for (const value of bad) {
+      const res = await stores.app.request('/p', patchJSON({ retry: value }));
+      expect(res.status, `retry=${JSON.stringify(value)}`).toBe(400);
+      const body = await res.json() as { error: { code: string; message: unknown } };
+      expect(body.error.code).toBe('VALIDATION_ERROR');
+      expect(String(body.error.message)).not.toBe('');
+      expect((await stores.providerStore.load('p'))?.retry).toEqual({ maxAttempts: 2 });
+    }
+  });
+
+  it('PATCH {retry: {maxAttempts: 0}} → 200 (0 валиден), PATCH {retry: {delaysMs: []}} → 200 (пусто = дефолт)', async () => {
+    await seedProvider(stores, 'p', { retry: { maxAttempts: 2 } as unknown });
+    const zero = await stores.app.request('/p', patchJSON({ retry: { maxAttempts: 0 } }));
+    expect(zero.status).toBe(200);
+    expect((await stores.providerStore.load('p'))?.retry).toEqual({ maxAttempts: 0 });
+
+    const empty = await stores.app.request('/p', patchJSON({ retry: { delaysMs: [] } }));
+    expect(empty.status).toBe(200);
+    expect((await stores.providerStore.load('p'))?.retry).toBeUndefined();
+  });
+
+  it('PATCH {retry: null} → 200, прежний retry не тронут', async () => {
+    await seedProvider(stores, 'p', { retry: { maxAttempts: 4 } as unknown });
+    const res = await stores.app.request('/p', patchJSON({ retry: null }));
+    expect(res.status).toBe(200);
+    expect((await stores.providerStore.load('p'))?.retry).toEqual({ maxAttempts: 4 });
+  });
+
+  it('GET-список отдаёт timeout (число|undefined), retry (объект|undefined), num_ctx', async () => {
+    await seedProvider(stores, 'a', { timeout: 600, retry: { maxAttempts: 5 } as unknown, numCtx: 131072 });
+    await seedProvider(stores, 'b', { timeout: undefined, retry: undefined, numCtx: undefined });
+    const list = await (await stores.app.request('/')).json() as {
+      providers: Array<{ name: string; timeout?: unknown; retry?: unknown; num_ctx?: unknown }>;
+    };
+    const a = list.providers.find((p) => p.name === 'a')!;
+    expect(typeof a.timeout).toBe('number');
+    expect(a.retry).toEqual({ maxAttempts: 5 });
+    expect(typeof a.num_ctx).toBe('number');
+    const b = list.providers.find((p) => p.name === 'b')!;
+    expect(b.timeout).toBeUndefined();
+    expect(b.retry).toBeUndefined();
+    expect(b.num_ctx).toBeUndefined();
   });
 });

@@ -170,6 +170,12 @@ export interface StandaloneConfig {
    */
   llmMaxTokens?: number;
   /**
+   * `llm.maxRetries` — глобальный дефолт числа попыток хода (пакет
+   * «индивидуальные параметры провайдера»); запись провайдера
+   * (`retry.maxAttempts`) перекрывает. 0 — без ретраев.
+   */
+  llmMaxRetries?: number;
+  /**
    * ADR-089: дефолтные `provider`/`model` инстанса (`llm.defaultProvider`/
    * `llm.defaultModel`) — применяются к сессиям, материализуемым funnel'ом
    * (`RequestSessionService`: `ephemeral`/`bind`), когда явная модель не задана.

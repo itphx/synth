@@ -1,9 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import {
+  clampMaxAttempts,
   classifyLlmError,
   classifyLlmErrorFor,
   isLlmErrorRecoverable,
   LLM_MAX_ATTEMPTS,
+  LLM_MAX_ATTEMPTS_MAX,
+  LLM_MAX_ATTEMPTS_MIN,
   LLM_RETRY_DELAYS_MS,
   LLM_RETRY_MAX_DELAY_MS,
   RATE_LIMIT_RETRY_DELAYS_MS,
@@ -388,6 +391,29 @@ describe('isLlmErrorRecoverable — обрезка ответа сжатия (ou
   it('отличается от validation: причина — бюджет вывода, а не формат', () => {
     expect(isLlmErrorRecoverable(new Error(msg), msg, 'output_limit')).toBe(false);
     expect(isLlmErrorRecoverable(new Error(msg), msg, 'validation')).toBe(false);
+  });
+});
+
+describe('clampMaxAttempts (пакет «индивидуальные параметры провайдера»)', () => {
+  it('границы 0..10: 0 — валиден («без ретраев»), 10 — потолок', () => {
+    expect(clampMaxAttempts(0)).toBe(0);
+    expect(clampMaxAttempts(LLM_MAX_ATTEMPTS_MIN)).toBe(0);
+    expect(clampMaxAttempts(LLM_MAX_ATTEMPTS_MAX)).toBe(10);
+    expect(clampMaxAttempts(10)).toBe(10);
+  });
+
+  it('клампит опечатки мимо API: 999 → 10, -3 → 0 (не «минимум одна попытка»)', () => {
+    expect(clampMaxAttempts(999)).toBe(10);
+    expect(clampMaxAttempts(-3)).toBe(0);
+    expect(clampMaxAttempts(-1)).toBe(0);
+    expect(clampMaxAttempts(11)).toBe(10);
+  });
+
+  it('не целое/не конечное → дефолт LLM_MAX_ATTEMPTS (3), не 0 и не 1', () => {
+    expect(clampMaxAttempts(1.5)).toBe(LLM_MAX_ATTEMPTS);
+    expect(clampMaxAttempts(Number.NaN)).toBe(LLM_MAX_ATTEMPTS);
+    expect(clampMaxAttempts(Number.POSITIVE_INFINITY)).toBe(LLM_MAX_ATTEMPTS);
+    expect(clampMaxAttempts('3' as unknown as number)).toBe(LLM_MAX_ATTEMPTS);
   });
 });
 

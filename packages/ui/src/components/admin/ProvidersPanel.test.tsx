@@ -755,3 +755,142 @@ describe('ProvidersPanel: провайдер по умолчанию отклю�
     expect(host.querySelector('[data-testid="providers-default-disabled-warning"]')).toBeNull()
   })
 })
+
+describe('ProvidersPanel: timeout/retry/num_ctx — индивидуальные параметры провайдера', () => {
+  const baseProvider: ProviderInfo = {
+    name: 'itphx',
+    type: 'openai',
+    icon: '',
+    url: 'https://api.example.com/v1',
+    model: 'model',
+    enabled: true,
+  };
+
+  function mockProviders(providers: ProviderInfo[]) {
+    vi.mocked(synthApi.getProviders).mockResolvedValueOnce({
+      providers,
+      default_provider: providers[0]?.name ?? '',
+    });
+  }
+
+  async function openAdd(host: HTMLElement) {
+    await act(async () => {
+      findButton(host, 'admin.providers.add').click();
+    });
+  }
+
+  async function openEdit(host: HTMLElement) {
+    await act(async () => {
+      findButtonByLabel(host, 'admin.providers.edit').click();
+    });
+  }
+
+  async function save(host: HTMLElement) {
+    const saveButton = host.querySelector('[data-testid="provider-save"]') as HTMLButtonElement | null;
+    expect(saveButton).toBeTruthy();
+    await act(async () => {
+      saveButton!.click();
+    });
+    await act(async () => {});
+  }
+
+  function createdBody(): Record<string, unknown> {
+    const call = vi.mocked(synthApi.createProvider).mock.calls.at(-1);
+    expect(call).toBeTruthy();
+    return call![0] as Record<string, unknown>;
+  }
+
+  function updatedBody(): Record<string, unknown> {
+    const call = vi.mocked(synthApi.updateProvider).mock.calls.at(-1);
+    expect(call).toBeTruthy();
+    return call![1] as Record<string, unknown>;
+  }
+
+  /** Поле по тексту лейбла (i18n замокан: t(key) → key). */
+  function inputByLabel(host: HTMLElement, label: string): HTMLInputElement {
+    const labelEl = Array.from(host.querySelectorAll('label')).find((l) => (l.textContent ?? '').trim() === label);
+    expect(labelEl).toBeTruthy();
+    const input = labelEl!.parentElement!.querySelector('input') as HTMLInputElement | null;
+    expect(input).toBeTruthy();
+    return input!;
+  }
+
+  it('handleEdit предзаполняет форму фактическими значениями (600/5/131072), не дефолтами 120/3/пусто — регрессия затирания', async () => {
+    mockProviders([{ ...baseProvider, timeout: 600, retry: { maxAttempts: 5 }, num_ctx: 131072 }]);
+    const host = await renderPanel();
+    await openEdit(host);
+
+    expect(inputByLabel(host, 'admin.providers.timeout').value).toBe('600');
+    const retriesTrigger = host.querySelector('[aria-label="admin.providers.retries"]') as HTMLElement | null;
+    expect(retriesTrigger).toBeTruthy();
+    expect(retriesTrigger!.textContent).toContain('5');
+    expect(retriesTrigger!.textContent).not.toContain('3 (admin.providers.retriesDefault)');
+    const numCtxInput = host.querySelector('input[placeholder="admin.providers.numCtxPlaceholder"]') as HTMLInputElement | null;
+    expect(numCtxInput).toBeTruthy();
+    expect(numCtxInput!.value).toBe('131072');
+  });
+
+  it('handleEdit без правок: сохранение не затирает timeout/retry (форма шлёт фактические 600/5)', async () => {
+    mockProviders([{ ...baseProvider, timeout: 600, retry: { maxAttempts: 5 }, num_ctx: 131072 }]);
+    const host = await renderPanel();
+    await openEdit(host);
+    await save(host);
+
+    const body = updatedBody();
+    expect(body.timeout).toBe(600);
+    expect(body.retry).toEqual({ maxAttempts: 5 });
+    expect(body.num_ctx).toBe(131072);
+  });
+
+  it('создание: timeout дефолт 120, retry не шлётся (retries 3 — дефолт), num_ctx не шлётся', async () => {
+    mockProviders([]);
+    const host = await renderPanel();
+    await openAdd(host);
+    await setInputValue(host.querySelector('input[placeholder="https://api.example.com/v1"]') as HTMLInputElement, 'https://api.example.com/v1');
+    const nameLabel = Array.from(host.querySelectorAll('label')).find((l) => (l.textContent ?? '').trim() === 'admin.providers.name')!;
+    await setInputValue(nameLabel.parentElement!.querySelector('input') as HTMLInputElement, 'new-provider');
+    await save(host);
+
+    const body = createdBody();
+    expect(body.timeout).toBe(120);
+    expect('retry' in body).toBe(false);
+    expect('num_ctx' in body).toBe(false);
+  });
+
+  it('UI-валидация: timeout 1..3600 step 1; retries — 11 опций 0..10, у 3 подпись «по умолчанию»; num_ctx placeholder про «не задано»', async () => {
+    mockProviders([baseProvider]);
+    const host = await renderPanel();
+    await openEdit(host);
+
+    const timeoutInput = inputByLabel(host, 'admin.providers.timeout');
+    expect(timeoutInput.type).toBe('number');
+    expect(Number(timeoutInput.min)).toBe(1);
+    expect(Number(timeoutInput.max)).toBe(3600);
+    expect(Number(timeoutInput.step)).toBe(1);
+
+    const retriesTrigger = host.querySelector('[aria-label="admin.providers.retries"]') as HTMLElement | null;
+    expect(retriesTrigger).toBeTruthy();
+    await act(async () => {
+      retriesTrigger!.click();
+    });
+    const options = Array.from(document.body.querySelectorAll('[role="option"]')) as HTMLElement[];
+    expect(options).toHaveLength(11);
+    const texts = options.map((o) => o.textContent ?? '');
+    // Опции 0..10 (у «3» подпись «по умолчанию» — текст длиннее одного символа).
+    for (let i = 0; i <= 10; i++) {
+      expect(texts.some((t) => t.trim().startsWith(String(i)))).toBe(true);
+    }
+    const third = options.find((o) => (o.textContent ?? '').trim().startsWith('3'))!;
+    expect(third.textContent).toContain('admin.providers.retriesDefault');
+    // У прочих опций подписи «по умолчанию» нет.
+    for (const o of options) {
+      if ((o.textContent ?? '').trim() !== '3 (admin.providers.retriesDefault)') {
+        expect(o.textContent).not.toContain('admin.providers.retriesDefault');
+      }
+    }
+
+    const numCtxInput = host.querySelector('input[placeholder="admin.providers.numCtxPlaceholder"]') as HTMLInputElement | null;
+    expect(numCtxInput).toBeTruthy();
+    expect(numCtxInput!.type).toBe('number');
+  });
+});

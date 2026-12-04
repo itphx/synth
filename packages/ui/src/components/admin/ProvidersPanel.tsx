@@ -58,9 +58,21 @@ export const ProvidersPanel = () => {
   const [loading, setLoading] = useState(true)
   const [showForm, setShowForm] = useState(false)
   const [editName, setEditName] = useState('')
-  const [form, setForm] = useState({
+  const [form, setForm] = useState<{
+    name: string;
+    type: string;
+    base_url: string;
+    api_key: string;
+    default_model: string;
+    timeout: number;
+    retries: number;
+    num_ctx: string;
+    enabled: boolean;
+    icon: string;
+    currency: string;
+  }>({
     name: '', type: 'generic', base_url: '', api_key: '', default_model: '', timeout: 120,
-    enabled: true, icon: '', currency: 'USD',
+    retries: 3, num_ctx: '', enabled: true, icon: '', currency: 'USD',
   })
   const [error, setError] = useState('')
   // Слой совместимости: черновик контролов + признак «у сущности уже сохранены
@@ -112,7 +124,7 @@ export const ProvidersPanel = () => {
     if (p) {
       const heavy = isOversizedIcon(p.icon)
       setEditName(p.name)
-      setForm({ name: p.name, type: p.type, base_url: p.url, api_key: '', default_model: p.model, timeout: 120, enabled: p.enabled !== false, icon: p.icon || '', currency: p.currency || 'USD' })
+      setForm({ name: p.name, type: p.type, base_url: p.url, api_key: '', default_model: p.model, timeout: p.timeout ?? 120, retries: p.retry?.maxAttempts ?? 3, num_ctx: p.num_ctx === undefined ? '' : String(p.num_ctx), enabled: p.enabled !== false, icon: p.icon || '', currency: p.currency || 'USD' })
       setCompatibility(draftFromCompatibility(p.compatibility))
       setHadCompatibility(isCompatibilitySaved(p.compatibility))
       setIconUncompressed(false)
@@ -123,7 +135,7 @@ export const ProvidersPanel = () => {
       }
     } else {
       setEditName('')
-      setForm({ name: '', type: 'openai', base_url: '', api_key: '', default_model: '', timeout: 120, enabled: true, icon: '', currency: 'USD' })
+      setForm({ name: '', type: 'openai', base_url: '', api_key: '', default_model: '', timeout: 120, retries: 3, num_ctx: '', enabled: true, icon: '', currency: 'USD' })
       setCompatibility(emptyCompatibilityDraft())
       setHadCompatibility(false)
       setIconUncompressed(false)
@@ -140,13 +152,23 @@ export const ProvidersPanel = () => {
     if (!form.name.trim()) { setError(t('common.nameRequired')); return }
     try {
       const compatibilityPayload = buildCompatibilityPayload(compatibility, hadCompatibility)
+      // Пакет «индивидуальные параметры провайдера»: timeout — целое 1..3600
+      // (сек; пусто → не задано, API валидирует границы), num_ctx — только
+      // когда задан (пусто = «не задано»), retry — только когда число попыток
+      // отличается от дефолта 3 (создание без изменений не плодит запись;
+      // при редактировании форма всегда показывает фактическое значение, так
+      // что сохранение не затирает timeout и не сбрасывает retry).
+      const timeout = Number(form.timeout)
+      const numCtx = form.num_ctx === '' ? undefined : Number(form.num_ctx)
       const body: Record<string, unknown> = {
         name: form.name.trim(),
         type: form.type,
         base_url: form.base_url,
         api_key: form.api_key || undefined,
         default_model: form.default_model,
-        timeout: form.timeout,
+        ...(timeout !== undefined ? { timeout } : {}),
+        ...(form.retries !== 3 ? { retry: { maxAttempts: form.retries } } : {}),
+        ...(numCtx !== undefined ? { num_ctx: numCtx } : {}),
         enabled: form.enabled,
         icon: form.icon,
         currency: form.currency,
@@ -154,7 +176,7 @@ export const ProvidersPanel = () => {
         // настроек — не отправляем вовсе, при полной очистке — явный `null`.
         ...(compatibilityPayload !== undefined ? { compatibility: compatibilityPayload } : {}),
       }
-      await synthApi.createProvider(body)
+      await (editName ? synthApi.updateProvider(editName, body) : synthApi.createProvider(body))
       setShowForm(false)
       await load()
     } catch (err) {
@@ -318,6 +340,39 @@ export const ProvidersPanel = () => {
               tooltip={t('admin.providers.defaultModelHint')}
               value={form.default_model}
               onChange={(e) => setForm({ ...form, default_model: e.target.value })}
+            />
+            <TextField
+              label={t('admin.providers.timeout')}
+              tooltip={t('settings.help.providers.timeout')}
+              type="number"
+              min={1}
+              max={3600}
+              step={1}
+              value={form.timeout}
+              onChange={(e) => setForm({ ...form, timeout: Number(e.target.value) || 0 })}
+            />
+            <SelectField
+              label={t('admin.providers.retries')}
+              tooltip={t('settings.help.providers.retries')}
+              value={String(form.retries)}
+              onValueChange={(value) => setForm({ ...form, retries: Number(value) })}
+              ariaLabel={t('admin.providers.retries')}
+            >
+              <SelectContent>
+                {Array.from({ length: 11 }, (_, i) => (
+                  <SelectItem key={i} value={String(i)}>{i === 3 ? `${i} (${t('admin.providers.retriesDefault')})` : i}</SelectItem>
+                ))}
+              </SelectContent>
+            </SelectField>
+            <TextField
+              label={t('admin.providers.numCtx')}
+              tooltip={t('settings.help.providers.numCtx')}
+              type="number"
+              min={1}
+              step={1}
+              value={form.num_ctx}
+              onChange={(e) => setForm({ ...form, num_ctx: e.target.value })}
+              placeholder={t('admin.providers.numCtxPlaceholder')}
             />
             <SelectField
               label={t('admin.providers.currency')}

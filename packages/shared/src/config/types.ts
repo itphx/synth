@@ -530,7 +530,15 @@ export const authConfigSchema = z.object({
 export const llmConfigSchema = z.object({
   defaultProvider: z.string().default(''),
   defaultModel: z.string().default(''),
-  maxRetries: z.number().int().min(0).default(3),
+  /**
+   * Реальный дефолт ретраев провайдера (пакет «индивидуальные параметры
+   * провайдера»): пробрасывается в процессор очереди (`QueueProcessor`,
+   * `_resolveTurnMaxAttempts`) и в саб-агента (канал `extra.retry` оркестратора)
+   * как дефолт, когда у записи провайдера нет `retry.maxAttempts`. Дефолт 3
+   * не меняется (тест `defaults.test.ts`); границы 0..10 клампит рантайм
+   * (`clampMaxAttempts`), API записи провайдера валидирует 0..10 на входе.
+   */
+  maxRetries: z.number().int().min(0).max(10).default(3),
   timeout: z.number().int().min(1).default(60),
   /**
    * Лимит вывода по умолчанию для новых сессий/моделей без `maxOutputTokens`

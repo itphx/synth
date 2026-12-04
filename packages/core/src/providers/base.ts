@@ -414,6 +414,13 @@ export interface ProviderConfig {
   topK?: number;
   reasoningLevel?: ReasoningLevel;
   /**
+   * Индивидуальная политика ретраев провайдера (пакет «индивидуальные
+   * параметры провайдера»): `maxAttempts` (0..10) перекрывает глобальный
+   * `llm.maxRetries` количеством попыток; `delaysMs` — лестницу пауз (пусто —
+   * единая политика `LLM_RETRY_DELAYS_MS`). `undefined` — дефолт.
+   */
+  retry?: { maxAttempts?: number; delaysMs?: number[] };
+  /**
    * Особенности протокола провайдера/модели (общий контракт с UI —
    * `ModelCompatibility`): поле reasoning, лимит вывода, `stream_options`,
    * `tool_choice`. Сюда приходит уже слитый provider.compatibility +
@@ -604,6 +611,12 @@ export abstract class BaseProvider {
   requiresReasoning?: boolean;
   maxTokens?: number;
   numCtx?: number;
+  /**
+   * Индивидуальная политика ретраев провайдера (запись каталога; пусто —
+   * глобальный `llm.maxRetries`). Клампится 0..10 в рантайме
+   * (`clampMaxAttempts`); 0 — без ретраев (терминальный отказ с первого сбоя).
+   */
+  retry?: { maxAttempts?: number; delaysMs?: number[] };
 
   constructor(params: {
     url: string;
@@ -620,6 +633,7 @@ export abstract class BaseProvider {
     requiresReasoning?: boolean;
     maxTokens?: number;
     numCtx?: number;
+    retry?: { maxAttempts?: number; delaysMs?: number[] };
   }) {
     this.url = params.url;
     this.apiKey = params.apiKey;
@@ -635,6 +649,7 @@ export abstract class BaseProvider {
     this.requiresReasoning = params.requiresReasoning;
     this.maxTokens = params.maxTokens;
     this.numCtx = params.numCtx;
+    this.retry = params.retry;
   }
 
   /**
@@ -788,6 +803,7 @@ export class ProviderFactory {
       requiresReasoning: config.requiresReasoning,
       maxTokens: config.maxTokens,
       numCtx: config.numCtx,
+      retry: config.retry,
     });
   }
 
