@@ -428,6 +428,15 @@ describe('QueueProcessor — queue.state: состояния элементов 
     ]);
     // Ни текста, ни автора в элементах очереди нет (устранение утечки).
     expect(JSON.stringify(items)).not.toContain('Привет');
+    // `stream.start` несёт **оба** адреса взятого в работу элемента:
+    // `messageId` (`Message.id`) и `stream_id` (поток). Клиент снимает строку
+    // панели по адресу и на их совпадение не полагается — у служебных
+    // сообщений (`background_run_result`, `requeue` steer-остатка) они разные.
+    const streamStart = events.find((e) => e.type === 'stream.start');
+    expect(streamStart?.data).toMatchObject({
+      messageId: first.id,
+      stream_id: first.metadata!.stream_id,
+    });
     // Маркеры хода/блокировки несут владельца-процесс: по нему recovery после
     // рестарта отличает живой ход от маркера убитого процесса.
     const live = await sessionManager.getSession(session.id);

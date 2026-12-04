@@ -398,37 +398,115 @@ describe('transportStore: состав панели очереди — по queu
 })
 
 /**
- * D7/D8: строка очереди снимается **по id**, а не по позиции.
+ * D7/D8 + ADR-118 §4: строка очереди снимается **по адресу**, а не по позиции.
  *
- * Id элемента очереди — `stream_id` сообщения (`metadata.stream_id`); у принятой
- * реплики id сообщения и `stream_id` — одна и та же строка (ADR-118 §3), поэтому
- * `stream.start` адресует строку точно. Позиционное снятие (`removeFirstPending`)
- * удаляло **чужую** реплику: in-flight может отсутствовать в списке (восстановлен
- * после рестарта) или стоять не первым (перестановка очереди), а стрим
- * суммаризации к очереди пользователя не относится вовсе.
+ * Адресов у строки два, и они не предполагаются равными:
+ * - `Message.id` (`pending_messages[].id`) — точный адрес строки панели, его
+ *   событие `stream.start` несёт как `messageId`;
+ * - поток сообщения (`metadata.stream_id`) — его событие несёт как `stream_id`,
+ *   а строка хранит своим `streamId`.
+ *
+ * Совпадение адресов — случайность реплики, принятой по HTTP (клиент присылает
+ * `streamId: messageId`, ADR-118 §3). У служебных сообщений
+ * (`background_run_result` — отчёт фонового саб-агента, `requeue` steer-остатка)
+ * `stream_id` выдаёт `enqueueUserMessage`/`requeueMessages` через
+ * `generateStreamId()`, и снятие по `id` такую строку не находило: она висела
+ * «В очереди» весь ход, пока её не снимала сверка состава.
+ *
+ * Позиционное снятие (`removeFirstPending`) удаляло **чужую** реплику: in-flight
+ * может отсутствовать в списке (восстановлен после рестарта) или стоять не
+ * первым (перестановка очереди), а стрим суммаризации к очереди пользователя не
+ * относится вовсе.
  */
-describe('transportStore: stream.start снимает строку очереди по id (D7/D8)', () => {
+describe('transportStore: stream.start снимает строку очереди по адресу (D7/D8)', () => {
+  interface SeedRow {
+    id: string
+    /** `metadata.stream_id` строки (нет — метаданных нет, как у старого ядра). */
+    streamId?: string
+  }
+
   function rows(): Array<string | undefined> {
     return (useChatStore.getState().pendingBySession['s1'] ?? []).map((row) => row.id)
   }
 
-  function seed(ids: string[]): void {
-    useChatStore.getState().setPendingMessages('s1', ids.map((id) => ({ id, content: `текст ${id}` })))
-    useChatStore.getState().updateQueueCount('s1', ids.length)
+  function count(): number | undefined {
+    return useChatStore.getState().queueBySession['s1']?.pendingCount
   }
 
-  it('снимается строка своего stream_id, а не первая в списке', () => {
-    seed(['m1', 'm2'])
+  function seed(items: SeedRow[]): void {
+    useChatStore.getState().setPendingMessages('s1', items.map(({ id, streamId }) => ({
+      id,
+      ...(streamId ? { streamId } : {}),
+      content: `текст ${id}`,
+    })))
+    useChatStore.getState().updateQueueCount('s1', items.length)
+  }
+
+  it('служебное сообщение (id ≠ streamId): снимается по потоку, соседние строки живы', () => {
+    seed([
+      { id: 'msg-notify', streamId: 'stream-42' },
+      { id: 'm2', streamId: 'stream-2' },
+    ])
+
+    // `messageId` в событии не совпал (другой id), совпал `stream_id` —
+    // строку находит второй адрес.
+    dispatch(makeEvent('stream.start', 's1', {
+      messageId: 'msg-other',
+      stream_id: 'stream-42',
+    }))
+
+    expect(rows()).toEqual(['m2'])
+    expect(count()).toBe(1)
+  })
+
+  it('служебное сообщение: поток в событии и есть его адрес (ядро без messageId)', () => {
+    seed([
+      { id: 'msg-notify', streamId: 'stream-42' },
+      { id: 'm2', streamId: 'stream-2' },
+    ])
+
+    // Старое ядро `messageId` не присылает вовсе — снимаем по потоку строки.
+    dispatch(makeEvent('stream.start', 's1', { stream_id: 'stream-42' }))
+
+    expect(rows()).toEqual(['m2'])
+    expect(count()).toBe(1)
+  })
+
+  it('обычная HTTP-реплика (id == streamId) снимается как раньше', () => {
+    seed([
+      { id: 'm1', streamId: 'm1' },
+      { id: 'm2', streamId: 'm2' },
+    ])
 
     // Порядок взятия в работу не совпадает с порядком в панели (перестановка).
-    dispatch(makeEvent('stream.start', 's1', { stream_id: 'm2' }))
+    dispatch(makeEvent('stream.start', 's1', { messageId: 'm2', stream_id: 'm2' }))
 
     expect(rows()).toEqual(['m1'])
-    expect(useChatStore.getState().queueBySession['s1']?.pendingCount).toBe(1)
+    expect(count()).toBe(1)
+  })
+
+  it('поток строки неизвестен (старое ядро): поведение прежнее, по потоку никого не снимаем', () => {
+    seed([{ id: 'm1' }, { id: 'm2' }])
+
+    // Строки без `streamId` второй адрес не даёт: `stream_id` = 'm2' ни с чем
+    // не совпадает — случайное снятие по «похожему» id невозможно.
+    dispatch(makeEvent('stream.start', 's1', { stream_id: 'm2' }))
+
+    expect(rows()).toEqual(['m1', 'm2'])
+    expect(count()).toBe(2)
+  })
+
+  it('поток строки неизвестен, но id в событии есть: снятие по id работает', () => {
+    seed([{ id: 'm1' }, { id: 'm2' }])
+
+    dispatch(makeEvent('stream.start', 's1', { messageId: 'm2', stream_id: 'stream-9' }))
+
+    expect(rows()).toEqual(['m1'])
+    expect(count()).toBe(1)
   })
 
   it('чужой stream_id (суммаризация) очередь пользователя не трогает', () => {
-    seed(['m1'])
+    seed([{ id: 'm1', streamId: 'm1' }])
 
     dispatch(makeEvent('stream.start', 's1', {
       stream_id: 'summary-1',
@@ -436,40 +514,128 @@ describe('transportStore: stream.start снимает строку очеред�
     }))
 
     expect(rows()).toEqual(['m1'])
-    expect(useChatStore.getState().queueBySession['s1']?.pendingCount).toBe(1)
+    expect(count()).toBe(1)
   })
 
   it('повторный stream.start не снимает вторую строку (счётчик не «уезжает»)', () => {
-    seed(['m1', 'm2'])
+    seed([
+      { id: 'm1', streamId: 'stream-1' },
+      { id: 'm2', streamId: 'stream-2' },
+    ])
 
-    dispatch(makeEvent('stream.start', 's1', { stream_id: 'm1' }))
-    dispatch(makeEvent('stream.start', 's1', { stream_id: 'm1' }))
+    dispatch(makeEvent('stream.start', 's1', { messageId: 'm1', stream_id: 'stream-1' }))
+    dispatch(makeEvent('stream.start', 's1', { messageId: 'm1', stream_id: 'stream-1' }))
 
     expect(rows()).toEqual(['m2'])
-    expect(useChatStore.getState().queueBySession['s1']?.pendingCount).toBe(1)
+    expect(count()).toBe(1)
   })
 
   it('снятие последней строки закрывает состояние очереди', () => {
-    seed(['m1'])
+    seed([{ id: 'm1', streamId: 'stream-1' }])
 
-    dispatch(makeEvent('stream.start', 's1', { stream_id: 'm1' }))
+    dispatch(makeEvent('stream.start', 's1', { messageId: 'm1', stream_id: 'stream-1' }))
 
     expect(useChatStore.getState().pendingBySession['s1']).toBeUndefined()
     expect(useChatStore.getState().queueBySession['s1']).toBeUndefined()
   })
 
+  it('счётчик равен числу оставшихся строк и не уходит в минус на чужом событии', () => {
+    seed([
+      { id: 'm1', streamId: 'stream-1' },
+      { id: 'm2', streamId: 'stream-2' },
+      { id: 'm3', streamId: 'stream-3' },
+    ])
+
+    // Ни один адрес не совпал — счётчик не двигается (арифметика «минус один»
+    // дала бы «−1 в очереди»).
+    dispatch(makeEvent('stream.start', 's1', { stream_id: 'stream-unknown' }))
+    expect(count()).toBe(3)
+
+    dispatch(makeEvent('stream.start', 's1', { messageId: 'm2', stream_id: 'stream-2' }))
+    expect(rows()).toEqual(['m1', 'm3'])
+    expect(count()).toBe(2)
+  })
+
   it('начало хода снимает «очередь стоит» (isStalled)', () => {
-    useChatStore.getState().setPendingMessages('s1', [
-      { id: 'm1', content: 'первое' },
-      { id: 'm2', content: 'второе' },
+    seed([
+      { id: 'm1', streamId: 'stream-1' },
+      { id: 'm2', streamId: 'stream-2' },
     ])
     useChatStore.getState().setQueueStalled('s1', 2)
 
-    dispatch(makeEvent('stream.start', 's1', { stream_id: 'm1' }))
+    dispatch(makeEvent('stream.start', 's1', { messageId: 'm1', stream_id: 'stream-1' }))
 
     expect(useChatStore.getState().queueBySession['s1']).toMatchObject({
       pendingCount: 1,
       isStalled: false,
     })
+  })
+
+  it('поток строки уточняется событием queue.state (DTO ещё не пришёл)', () => {
+    seed([{ id: 'm1' }, { id: 'm2' }])
+
+    // `queue.state.items[].streamId` — уточнение адреса: ответ API с
+    // `metadata.stream_id` ещё в пути.
+    dispatch(makeEvent('queue.state', 's1', {
+      pendingCount: 2,
+      steerCount: 0,
+      items: [
+        { id: 'm1', streamId: 'stream-1', status: 'queued' },
+        { id: 'm2', streamId: 'stream-7', status: 'queued' },
+      ],
+    }))
+
+    const pending = useChatStore.getState().pendingBySession['s1'] ?? []
+    expect(pending.map((p) => p.streamId)).toEqual(['stream-1', 'stream-7'])
+
+    // Теперь снятие идёт по уточнённому адресу.
+    dispatch(makeEvent('stream.start', 's1', { stream_id: 'stream-7' }))
+    expect(rows()).toEqual(['m1'])
+  })
+
+  it('поток строки берётся из DTO (pending_messages[].metadata.stream_id)', async () => {
+    vi.mocked(synthApi.getSession).mockResolvedValue({
+      id: 's1',
+      messages: [],
+      pending_messages: [{
+        id: 'msg-notify',
+        content: 'отчёт саб-агента',
+        queue_status: 'queued',
+        metadata: { stream_id: 'stream-42' },
+      }],
+      pending_count: 1,
+    } as never)
+
+    // Сверка состава (счётчики изменились) — состав и адреса строк из API.
+    dispatch(makeEvent('queue.state', 's1', { pendingCount: 1, steerCount: 0 }))
+
+    await vi.waitFor(() => {
+      const pending = useChatStore.getState().pendingBySession['s1'] ?? []
+      expect(pending.map((p) => p.streamId)).toEqual(['stream-42'])
+    })
+
+    // `stream.start` называет поток — строка служебного сообщения снимается им.
+    dispatch(makeEvent('stream.start', 's1', { messageId: 'msg-notify', stream_id: 'stream-42' }))
+    expect(useChatStore.getState().pendingBySession['s1']).toBeUndefined()
+  })
+
+  it('замена состава не оставляет «фантомных» потоков от прежних строк', async () => {
+    seed([{ id: 'm1', streamId: 'stream-1' }])
+
+    vi.mocked(synthApi.getSession).mockResolvedValue({
+      id: 's1',
+      messages: [],
+      // Другое сообщение без метаданных: чужой поток (stream-1) ему не достаётся.
+      pending_messages: [{ id: 'm9', content: 'новое', queue_status: 'queued' }],
+      pending_count: 1,
+    } as never)
+
+    dispatch(makeEvent('queue.state', 's1', { pendingCount: 1, steerCount: 0 }))
+
+    await vi.waitFor(() => {
+      const pending = useChatStore.getState().pendingBySession['s1'] ?? []
+      expect(pending.map((p) => p.id)).toEqual(['m9'])
+    })
+    expect(useChatStore.getState().pendingBySession['s1']?.[0]?.streamId).toBeUndefined()
   })
 })

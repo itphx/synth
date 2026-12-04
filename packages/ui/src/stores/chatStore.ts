@@ -406,25 +406,43 @@ export type QueueItemStatus = 'queued' | 'starting'
  * Элемент `queue.state.items` (ADR-118 §4) в том виде, в каком его применяет стор.
  *
  * `id` — идентификатор **элемента очереди** (`Message.id`, как
- * `pending_messages[].id`), и он же — идентификатор строки панели очереди:
- * второго ключа сопоставления нет (и не может быть).
+ * `pending_messages[].id`), и он же — идентификатор строки панели очереди.
  *
- * Аддитивное поле `streamId` (`metadata.stream_id`) стору не нужно: строка
- * панели никогда не адресуется потоком, поэтому восстанавливать «совместимость»
- * по нему нечем — старое ядро `streamId` не присылает вовсе, а в `id` у него
- * лежал `stream_id`, который со строкой панели не совпадает. Без совпадения по
- * `id` строка просто остаётся в прежнем статусе (`queued`, если он не менялся),
- * а состав уточняет сверка с DTO (`reconcileQueueFromApi` →
- * `pending_messages[].queue_status`).
+ * `streamId` (`metadata.stream_id`) — **второй адрес** той же строки: по нему
+ * её снимает `stream.start` (событие называет поток, а не элемент очереди), и
+ * в сторе он нужен как уточнение адреса — событие `queue.state` может обогнать
+ * ответ API, из которого поток строки берётся (`pending_messages[].metadata`).
+ * Старое ядро поля не присылает вовсе (`streamId` нет, а в `id` лежит
+ * `stream_id`) — тогда у строки остаётся тот адрес, что уже известен.
  */
 export interface QueueStateItem {
   id: string
+  /** Поток строки (`metadata.stream_id`) — второй адрес снятия, см. выше. */
+  streamId?: string
   status?: QueueItemStatus
 }
 
 export interface QueuedMessage {
   /** Серверный id pending-сообщения (`pending_messages[].id`) — адресация по id. */
   id?: string
+  /**
+   * ADR-118 §4: поток этого сообщения (`metadata.stream_id`).
+   *
+   * Строку панели снимает `stream.start` — событие называет **поток**, поэтому
+   * строке нужен свой `stream_id`: адресов два (`id` элемента и поток), и
+   * `dropQueueRowById` пробует оба. Совпадение `id` и `streamId` — случайность
+   * реплики, принятой по HTTP (клиент присылает `streamId: messageId`); у
+   * служебных сообщений (`background_run_result` — отчёт фонового саб-агента,
+   * `requeue` steer-остатка) `stream_id` выдаёт
+   * `enqueueUserMessage`/`requeueMessages` через `generateStreamId()`, и без
+   * этого поля строку не снять событием вовсе (оставалось ждать сверки состава,
+   * а переход `queued → starting` счётчики не меняет).
+   *
+   * Заполняется из DTO (`pending_messages[].metadata.stream_id`) и уточняется
+   * событием (`queue.state.items[].streamId`). Пусто — старое ядро/нет данных:
+   * снятие идёт по `id`, как прежде.
+   */
+  streamId?: string
   content: string
   agentRole?: string | null
   /** ADR-115: число вложений сообщения (для строки очереди); нет данных — 0. */
@@ -862,19 +880,27 @@ interface ChatStore {
   /** ADR-118 §4: счётчики очереди из события `queue.state`. */
   setQueueCounts: (sessionId: string, pendingCount: number, steerCount: number) => void
   /**
-   * ADR-118 §4: статусы элементов очереди из `queue.state.items`.
+   * ADR-118 §4: статусы элементов очереди из `queue.state.items` **и** уточнение
+   * их второго адреса (`streamId`).
    *
    * Строка ищется **только** по `id` (= `Message.id`, как `pending_messages[].id`):
-   * это единственный идентификатор строки панели, поэтому у служебных сообщений
+   * это идентификатор строки панели, поэтому у служебных сообщений
    * (`background_run_result`, где `id` ≠ `stream_id`) статус `starting` находит
    * свою строку — раньше адресом был `stream_id` и панель держала выполняемое
    * сообщение как «В очереди».
    *
+   * `streamId` здесь — **уточнение**, а не поиск: событие `queue.state` может
+   * прийти раньше ответа API, из которого поток строки известен
+   * (`pending_messages[].metadata.stream_id`). Известное значение не
+   * перезаписывается: у одного `Message.id` поток не меняется.
+   *
    * Строка, которой нет в `items`, статус сохраняет: **понижать `starting` до
    * `queued` нельзя** — в момент claim сообщение уходит из `pendingMessages`, а
    * синтетический элемент приходит с `id` = `streamId` (строки с таким id нет),
-   * и понижение мигало бы «В очереди» на кадр. Состав панели снимает сверка
-   * набора id (`reconcileQueueFromApi`), а не понижение статуса.
+   * и понижение мигало бы «В очереди» на кадр. Строку, взятую в работу,
+   * снимает событие её начала (`stream.start` → `dropQueueRowById`: по `id` либо
+   * по `streamId`), а сверка состава (`reconcileQueueFromApi`) уточняет состав,
+   * а не служит способом снятия.
    */
   setQueueItems: (sessionId: string, items: QueueStateItem[]) => void
   addPendingMessage: (sessionId: string, msg: QueuedMessage) => void
@@ -884,7 +910,11 @@ interface ChatStore {
    */
   upsertPendingMessage: (sessionId: string, msg: QueuedMessage) => void
   /**
-   * Снять строку очереди по id — **единственный** способ снятия.
+   * Снять строку очереди по id — способ снятия по **точному** адресу
+   * (`Message.id`): так снимает композер (возврат строки в поле ввода) и
+   * `dropQueueRowById`, когда совпал `id`. Снятие по второму адресу (`streamId`,
+   * `dropQueueRowById`) идёт заменой состава — строк у одного элемента две не
+   * бывает.
    *
    * Позиционное снятие (`removeFirstPending`) удалено: позиция в списке
    * недостоверна (очередь переставляется DnD, элемент «в работе» может стоять
@@ -1473,21 +1503,24 @@ export const useChatStore = create<ChatStore>((set) => ({
     set((s) => {
       const current = s.pendingBySession[sessionId]
       if (!current || current.length === 0) return s
-      const statusById = new Map<string, QueueItemStatus>()
+      const byId = new Map<string, QueueStateItem>()
       for (const item of items) {
         const id = typeof item?.id === 'string' ? item.id : ''
         if (!id) continue
-        statusById.set(id, item.status === 'starting' ? 'starting' : 'queued')
+        byId.set(id, item)
       }
       let changed = false
       const pending = current.map((msg) => {
-        const found = msg.id ? statusById.get(msg.id) : undefined
+        const found = msg.id ? byId.get(msg.id) : undefined
         // Строки нет в `items` — статус не трогаем (см. doc `setQueueItems`):
         // понижение `starting → queued` мигало бы «В очереди» на кадр claim'а.
-        const status: QueueItemStatus = found ?? msg.status ?? 'queued'
-        if (msg.status === status) return msg
+        const status: QueueItemStatus = (found?.status ?? msg.status) ?? 'queued'
+        // `streamId` — уточнение адреса строки (событие может обогнать DTO).
+        // Известное не перезаписываем: у одного `Message.id` поток не меняется.
+        const streamId = msg.streamId || found?.streamId || undefined
+        if (msg.status === status && (msg.streamId || undefined) === streamId) return msg
         changed = true
-        return { ...msg, status }
+        return streamId ? { ...msg, status, streamId } : { ...msg, status }
       })
       if (!changed) return s
       return { pendingBySession: { ...s.pendingBySession, [sessionId]: pending } }

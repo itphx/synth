@@ -751,6 +751,16 @@ export class QueueProcessor {
 
         this.eventBus.publish(this.sessionId, 'stream.start', {
           stream_id: streamId,
+          // ADR-118 §4 (аддитивно): сообщение очереди, взятое в работу —
+          // `Message.id`. Клиент держит строку панели по этому id и снимает её
+          // адресом, **не полагаясь** на совпадение с `stream_id`: у реплики,
+          // принятой по HTTP, они совпадают (клиент присылает
+          // `streamId: messageId`), а у служебных сообщений
+          // (`background_run_result` — отчёт фонового саб-агента, `requeue`
+          // steer-остатка) `stream_id` выдаёт `enqueueUserMessage`/
+          // `requeueMessages` через `generateStreamId()`, и строка висела
+          // «В очереди» весь ход до сверки состава.
+          messageId: message.id,
           agent_role: isSystemMessage
             ? (message.metadata?.type === 'debug_system_message' ? 'debug' : 'summary')
             : message.agentRole,
