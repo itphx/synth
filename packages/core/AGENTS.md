@@ -2608,6 +2608,21 @@
   **цикл саб-агента**, а не провайдерный retry-путь (`SUBAGENT_EMPTY_RESPONSE_MAX_ATTEMPTS`,
   служебное сообщение `empty_response_notice` перед повтором, шаг агента не расходуется);
   пустой финал — не успех: ребёнку статус `error`, родителю `<status>error</status>` + `isError`.
+- `engine/orchestrator/turn-repair.ts`, `engine/orchestrator/turn-repair-replay.ts` — ADR-155 (аддендум):
+  **закрытие открытых tool-вызовов**. `turn-repair.ts` — протокол и запись: `findOpenToolCalls`
+  (хвостовой `assistant(tool_calls)` без результатов), `closeOpenToolCalls` (`resolve` → tombstone),
+  `resumeOpenTaskCalls` (доигрывание ребёнка по `Session.parentCallId`), `applyTombstones` (общий писатель
+  со стоп-записью), `tombstoneFor` (текст по `ToolDefinition.recovery`: `tombstone` →
+  `tool.result_unknown_side_effects`, `replay`/неизвестный → `tool.result_lost`) и `writeClosePlans`
+  (**одна** атомарная мутация истории с повторной проверкой «вызов ещё открыт»).
+  `turn-repair-replay.ts` — `repairOpenCallsBeforeTurn`: резолвер → переисполнение (`recovery: 'replay'`,
+  `metadata.repair: 'replayed'`) → tombstone; ошибка исполнения — tombstone + `failed` (ход не ломается).
+  Место вызова — **начало хода**, не boot (в boot replay заблокировал бы старт инстанса: `web_fetch` до 30 с,
+  `ssh_exec` до 120 с): `orchestrator/phases/process-setup.ts` (шаг `repairOpenCalls`, до state-сообщений и
+  оптимизатора — сборка идёт по перечитанной истории) и `task/run-cycle.ts` (своя сессия ребёнка).
+  Исполнение идёт **обычным путём** (`orchestrator._buildToolContext` + permission-слой хода) — второй
+  сборки `ToolContext` быть не должно; переисполняются только read-only тулы (`recovery: 'replay'`,
+  гейт — `engine/tools/recovery-census.test.ts`).
 - `engine/stop-reason.ts`, `engine/stop-record.ts` — ADR-150: **durable причина остановки хода**.
   `stop-reason.ts` — нормализатор (`StopReason = provider_error|steps_limit|context_budget|
   stopped_by_user|denied|empty|internal|restart|orphaned`; `empty` — пустой финал), `buildStopRecord` — служебное `user`-сообщение

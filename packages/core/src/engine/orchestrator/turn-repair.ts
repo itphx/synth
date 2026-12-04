@@ -261,7 +261,7 @@ function tombstoneContent(): string {
  * - тул вне реестра встроенных (MCP/плагин/неизвестный) и тулы с резолвером —
  *   прежний `tool.result_lost` без `recovery` (fail-safe, поведение не меняется).
  */
-function tombstoneFor(call: OpenToolCall): { content: string; metadata: Record<string, unknown> } {
+export function tombstoneFor(call: OpenToolCall): { content: string; metadata: Record<string, unknown> } {
   const recovery = RESOLVER_TOOLS.has(call.name) ? undefined : builtinToolRecovery(call.name);
   if (recovery === 'tombstone') {
     return {
@@ -304,15 +304,22 @@ export function applyTombstones(
  * `tombstoned`, `failed`), и он считается **по факту записи**, а не по факту
  * подготовки: вызов, закрытый параллельным путём, в счётчики не попадает.
  */
-interface ClosePlan {
+export interface ClosePlan {
   call: OpenToolCall;
   content: string;
   metadata: Record<string, unknown>;
-  kind: 'resolved' | 'tombstoned' | 'failed';
+  /**
+   * Категория итога: доменный резолвер, переисполнение (`replayed`), tombstone.
+   *
+   * `replayed` добавляет доигрывание открытых вызовов в начале хода
+   * (`turn-repair-replay.ts`): запись та же, отличается только счётчик и
+   * метаданные результата.
+   */
+  kind: 'resolved' | 'replayed' | 'tombstoned' | 'failed';
 }
 
 /** Итог записи пачки закрытий: что реально дописано и сколько пропущено. */
-interface ClosePlanOutcome {
+export interface ClosePlanOutcome {
   applied: ClosePlan[];
   skipped: number;
 }
@@ -363,8 +370,12 @@ async function publishAdded(
  * `touchUpdatedAt:false` — служебный проход не «оживляет» сессию в списках;
  * `shouldWrite` — запись только если что-то реально дописано (иначе ни история,
  * ни `updatedAt` не меняются).
+ *
+ * Экспортирован как **единственная** реализация атомарной записи закрытий: её
+ * переиспользует доигрывание в начале хода (`turn-repair-replay.ts`), а не
+ * копирует проверку «вызов ещё открыт» вместе с публикацией событий.
  */
-async function writeClosePlans(
+export async function writeClosePlans(
   deps: RepairDeps,
   sessionId: string,
   plans: readonly ClosePlan[],

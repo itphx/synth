@@ -73,6 +73,14 @@ export type {
   ToolCallResult,
   ToolCallResolver,
 } from './engine/orchestrator/turn-repair.js';
+// ADR-155 (аддендум): закрытие открытых вызовов в начале хода с переисполнением
+// (`recovery: 'replay'`) — резолвер → replay → tombstone.
+export { repairOpenCallsBeforeTurn } from './engine/orchestrator/turn-repair-replay.js';
+export type {
+  RepairOpenCallsDeps,
+  RepairOpenCallsResult,
+  RepairToolCall,
+} from './engine/orchestrator/turn-repair-replay.js';
 // ADR-092: «Стоп» хода сессии — единая семантика (`POST /:id/abort` и тул
 // `synth_session_stop`): HTTP-роут и точка сборки backend'а используют один шов.
 export { abortSessionTurn } from './sessions/turn-abort.js';

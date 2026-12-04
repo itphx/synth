@@ -138,6 +138,9 @@ import { runSubagentResume, validateSubagentResume, SubagentResumeError, type Su
 import { buildResumeEnvelope, buildResumeFailureEnvelope } from './tools/task/resume-envelope.js';
 // ADR-155 п. 4/6: доигрывание открытых `task`-вызовов (шов `turn-repair`).
 import { resumeOpenTaskCalls, type ToolCallResult } from './orchestrator/turn-repair.js';
+// ADR-155 (аддендум): закрытие открытых вызовов в начале хода с переисполнением
+// (`recovery: 'replay'`) — вынесенный шов (`orchestrator/turn-repair-replay.ts`).
+import { repairOpenCallsBeforeTurn, type RepairOpenCallsResult, type RepairToolCall } from './orchestrator/turn-repair-replay.js';
 import { buildDenyResult, executeToolDef } from './tools/tool-execution.js';
 // PROP-127 (этап T2): параллельное исполнение батча вызовов инструментов.
 import { runToolBatch, type ToolBatchOutcome } from './tools/tool-batch.js';
@@ -170,7 +173,7 @@ import { InlineExecutionPort } from '../execution/inline-execution-port.js';
 import type { ExecutionPort } from '../execution/ports/index.js';
 import type { ExecutionRouter } from '../execution/router.js';
 import { browserProfileCatalog, executionProfileCatalog } from '../execution/router.js';
-import { resolveBrowserProfile, resolveExecutionProfile, type ExecutionProfileCatalog } from '../execution/profile-binding.js';
+import { resolveBrowserProfile, resolveExecutionProfile, type ExecutionProfileCatalog, type ExecutionProfileResolution } from '../execution/profile-binding.js';
 import { applyToolContentFilter } from './security/tool-content.js';
 import type { InjectionPolicy } from './security/prompt-injection.js';
 import { loadProtectedPaths } from './security/protected-paths.js';
@@ -268,7 +271,7 @@ import { handleDebugSystemMessage as handleDebugSystemMessageFn, type DebugSyste
 import { handleSummarization as handleSummarizationFn, type SummarizationDeps } from './orchestrator/summarization.js';
 import { runProcessEarly, type ProcessEarlyDeps, type ProcessCommandArgs } from './orchestrator/phases/process-early.js';
 import { runProcessFinalize, type ProcessFinalizeDeps } from './orchestrator/phases/process-finalize.js';
-import { runProcessSetup, withoutMemoryPluginTools, type ProcessSetupDeps, type MemoryContextEntry } from './orchestrator/phases/process-setup.js';
+import { runProcessSetup, withoutMemoryPluginTools, type ProcessSetupDeps, type MemoryContextEntry, type RepairTurnProvider } from './orchestrator/phases/process-setup.js';
 import type { AnalyticsRecorder } from '../analytics/recorder.js';
 import { toCoreProviderConfig } from './router/index.js';
 
@@ -1517,6 +1520,88 @@ export interface PromptDiagnostics {  manifest: PromptManifest;
  * ChatOrchestrator — единый оркестратор обработки чат-сообщений.
  * Предоставляет processMessage callback для QueueProcessor.
  */
+/**
+ * Входы сборки `ToolContext` вызова тула (`_buildToolContext`).
+ *
+ * Все значения известны на момент подготовки вызова: провайдер хода выбран,
+ * принципал/режим зафиксированы на сообщении, рабочий каталог и профили
+ * контура исполнения разрешены один раз на ход (PROP-135).
+ */
+export interface ToolContextInput {
+  session: Session;
+  message: Message;
+  streamId: string;
+  projectForState: Project | null;
+  workingDir: string;
+  allowedRoots?: string[];
+  sessionWorktree?: SessionWorktree;
+  provider: BaseProvider;
+  providerName: string;
+  modelName: string;
+  /** Идентичность хода для тулов проектов/сессий (владелец + роли + группы). */
+  toolPrincipal: { userId: string; roles: string[]; groups: string[] };
+  effectiveAgentRole: string | undefined;
+  /** ADR-069 §7: уже резолвленные проектные инструкции (в `extra`). */
+  projectInstructions?: { content: string };
+  /** ADR-071 §2.1: MCP-серверы эффективного набора сессии (саб-агент наследует). */
+  activeMcpServers: readonly string[];
+  /** PROP-135 Ф6a: эффективный профиль исполнения хода. */
+  executionProfileResolution: ExecutionProfileResolution;
+  /** PROP-135 (браузерный контур): эффективный браузерный профиль хода. */
+  browserProfileResolution: ExecutionProfileResolution;
+  workspaceReady: boolean;
+  /** Публикация событий хода (`publishChunk` вызывающего). */
+  publishChunk: (event: string, data: Record<string, unknown>) => void;
+  /** ID собственного tool-вызова (вложенность вызовов саб-агента). */
+  tcId: string;
+  /** Снимок прав вызова (PROP-127 T5, по ссылке). */
+  permissionRef: { config: PermissionConfig };
+  /** Коллектор медиа-частей ответа хода (ADR-115 outbound). */
+  outboundParts: Part[];
+  sessionMode: SessionMode;
+  planMode: PlanMode;
+  planApproved: boolean;
+  /**
+   * Сигнал отмены инструментов хода («Стоп» прерывает и исполняющийся тул).
+   * В цикле шага — свой контроллер хода, у переисполнения — контроллер,
+   * привязанный к сигналу хода.
+   */
+  toolAbortController: AbortController;
+}
+
+/**
+ * Входы переисполнения открытых tool-вызовов в начале хода (`_repairOpenCalls`).
+ *
+ * Это всё, что нужно обычному вызову тула, кроме полей самого вызова:
+ * `ToolContext` собирается тем же `_buildToolContext`, поэтому переисполнение
+ * идёт в том же контексте, что и исходная попытка (рабочий каталог, worktree,
+ * профили контура исполнения, принципал).
+ */
+export interface RepairOpenCallsTurnInput extends Omit<
+  ToolContextInput,
+  | 'provider'
+  | 'providerName'
+  | 'modelName'
+  | 'tcId'
+  | 'projectInstructions'
+  | 'permissionRef'
+  | 'outboundParts'
+  | 'activeMcpServers'
+  | 'toolAbortController'
+> {
+  /** Сигнал хода: «Стоп» прерывает и переисполнение. */
+  signal: AbortSignal;
+  /** Permission-слой хода — тот же, что у вызовов шага. */
+  permissionEvaluator: PermissionEvaluator;
+  /** Эффективный конфиг прав хода (сессия → инстанс). */
+  permissionConfig: PermissionConfig;
+  agentDef: AgentDefinition | undefined;
+  /** ADR-106 Ф4: принципал хода — для `authorityContext` проверки. */
+  turnPrincipal: AuthorityPrincipal;
+  /** ADR-106 Ф4 (шаг B2): потолок хода — считается один раз на ход. */
+  authorityTurn: AuthorityTurnContext;
+}
+
 export class ChatOrchestrator {
   private readonly _sessionManager: SessionManager;
   private readonly _eventBus: EventBus;
@@ -4964,12 +5049,534 @@ export class ChatOrchestrator {
     }
   }
 
+/**
+ * ADR-095/ADR-090/PROP-135: **единственная** сборка `ToolContext` вызова тула.
+ *
+ * Вынесена из цикла шага без изменения поведения (тот же объект, тот же порядок
+ * полей): контекст собирается на каждый вызов (PROP-127) и живёт только в нём.
+ * Входы — то, что известно на момент подготовки вызова (провайдер хода,
+ * принципал, снимок прав, рабочий каталог/worktree, профили контура исполнения).
+ *
+ * Переиспользуется доигрыванием открытых вызовов в начале хода
+ * (`_repairOpenCallsDeps`): переисполнение обязано идти в том же контексте, что
+ * и обычный вызов тула, иначе результат отличался бы от исходного (вторая копия
+ * сборки разъехалась бы с этой на первом же новом поле `extra`).
+ */
+  private _buildToolContext(params: ToolContextInput): ToolContext {
+    const {
+      session,
+      message,
+      streamId,
+      projectForState,
+      workingDir,
+      allowedRoots,
+      sessionWorktree,
+      provider,
+      providerName,
+      modelName,
+      toolPrincipal,
+      effectiveAgentRole,
+      projectInstructions,
+      activeMcpServers,
+      executionProfileResolution,
+      browserProfileResolution,
+      workspaceReady,
+      publishChunk,
+      tcId,
+      permissionRef,
+      outboundParts,
+      sessionMode,
+      planMode,
+      planApproved,
+      toolAbortController,
+    } = params;
+    return {
+      sessionId: session.id,
+      messageId: (message.metadata?.stream_id as string) || streamId,
+      // Проект сессии — метаданные хода: плагинный тул (память)
+      // ограничивает себя данными проекта (ADR-107).
+      ...(session.projectId ? { projectId: session.projectId } : {}),
+      // Живой сигнал отмены: абортится как по /abort (cancel()),
+      // так и по cancelRetry (внешний signal). Без этого тулы
+      // (task/сабагент) не узнают о «Стоп» до своего завершения.
+      abortSignal: toolAbortController.signal,
+      agentRole: effectiveAgentRole,
+      workingDir,
+      // ADR-114: perimeter сессии — containment по рабочему каталогу
+      // worktree **и** корню проекта; относительные пути — от worktree.
+      ...(allowedRoots ? { allowedRoots } : {}),
+      // ADR-114: привязка к worktree — containment от каталога
+      // worktree (git-тулы: `repo_path` только `.`) и поиск записи
+      // реестра `project.repos` по `worktreeRepoPath` (каталог
+      // worktree лежит вне `project.workspace`).
+      ...(sessionWorktree
+        ? {
+          worktreeId: sessionWorktree.worktreeId,
+          // Репозиторий worktree относительно `project.workspace`;
+          // `.` — репозиторий в корне workspace.
+          worktreeRepoPath: sessionWorktree.repoPath ?? '.',
+        }
+        : {}),
+      extra: {
+        provider,
+        agentRegistry: this._agentRegistry,
+        // Реестр агентов как порт хранения: тулы `synth_agent_*` читают и
+        // пишут те же записи, что HTTP-роуты (`createAgentRoutes`).
+        agentStore: this._agentStore ?? undefined,
+        // ADR-091/ADR-092: обслуживание инстанса (`synth_maintenance_*`,
+        // `synth_backup_*`, `synth_restore_*`, `synth_restart_request`) —
+        // каталог данных, аудит-журнал и backend хранения из точки сборки.
+        maintenance: this._maintenance ?? undefined,
+        // ADR-092: сессии инстанса (`synth_sessions_active`,
+        // `synth_session_stop`, `synth_session_resume`) — прокладка на
+        // точки сборки (тот же шов «Стоп», что у HTTP-роута).
+        sessionControl: this._sessionControl ?? undefined,
+        // Диагностика сессии (только чтение): порты журнала решений и
+        // ожиданий подтверждения + база правил инстанса. В деградированном
+        // режиме порты не передаются (fail-closed).
+        diagnostics: this._diagnostics ?? undefined,
+        sessionManager: this._sessionManager,
+        // ADR-089: funnel создания дочерней сессии (late-bound, если подключён).
+        getRequestSessionService: this._getRequestSessionService ?? undefined,
+        // ADR-101/ADR-051: рантайм пайплайнов/расписаний (late-bound).
+        automation: this._getAutomationRuntime?.() ?? undefined,
+        projectStore: this._projectStore ?? undefined,
+        // Онбординг: тул `profile_update` сохраняет ответы интервью.
+        profilesStore: this._profilesStore ?? undefined,
+        // Проекты/сессии: принципал хода и elevated-признак для
+        // видимости (чужие проекты не показываются, ADMIN/LEAD видят всё).
+        principal: toolPrincipal,
+        isElevatedPrincipal: toolPrincipal.roles.some(
+          (role) => role.toUpperCase() === 'ADMIN' || role.toUpperCase() === 'LEAD',
+        ),
+        workspacesRoot: this._workspacesRoot,
+        // ADR-075/ADR-076: тулы управления проектом (workspace, репозитории).
+        gitService: this._gitService,
+        // ADR-076: таймауты git-тулов по классу операции (локальные
+        // изменяющие / сетевые). Не заданы — дефолт тула.
+        ...(this._gitLocalTimeoutMs !== undefined
+          ? { gitLocalTimeoutMs: this._gitLocalTimeoutMs }
+          : {}),
+        ...(this._gitNetworkTimeoutMs !== undefined
+          ? { gitNetworkTimeoutMs: this._gitNetworkTimeoutMs }
+          : {}),
+        // Общий предел вывода тулов (`tools.outputMaxLines`/
+        // `tools.outputMaxBytes`) — применяется в `executeToolDef`.
+        ...(this._toolOutputLimits !== undefined
+          ? { toolOutputLimits: this._toolOutputLimits }
+          : {}),
+        workspaceManaged: this._workspaceManaged,
+        getWorkspaceOutsideRootPolicy: this._getWorkspaceOutsideRootPolicy ?? undefined,
+        // ADR-076 §T6: сетевые git-тулы резолвят SSH-ключ по реестру проекта.
+        sshKeyStore: this._sshKeyStore ?? undefined,
+        // PROP-124 §2: секреты вызова для `execute_shell` (режим
+        // `ssh-агента`): ключи роли агента уходят в вызов **значением**
+        // (эфемерный `ssh-agent` у точки исполнения). Политика —
+        // здесь (режим инстанса, роль агента, plan-режим); тул только
+        // спрашивает список ключей. В plan-режиме ключ не выдаётся.
+        sshSecrets: createSshSecretsResolver({
+          ...(this._sshKeyStore ? { store: this._sshKeyStore } : {}),
+          getMode: () => this._getSshMode?.() ?? 'tools',
+          // Роль — геттер: читается в момент вызова (ACL ключа —
+          // `agentIds`, привязка к роли **исполняющего** вызов).
+          agentRole: () => effectiveAgentRole,
+          isPlan: () => isPlanRestricted(sessionMode, planMode, planApproved),
+        }),
+        // Сборка резолвера для **другой** роли: сабагент исполняет
+        // вызовы от своего лица, ключ родителя ему не принадлежит
+        // (`engine/tools/task/run-cycle.ts`).
+        sshSecretsFor: (opts: { agentRole?: string; isPlan?: boolean }) =>
+          createSshSecretsResolver({
+            ...(this._sshKeyStore ? { store: this._sshKeyStore } : {}),
+            getMode: () => this._getSshMode?.() ?? 'tools',
+            agentRole: () => opts.agentRole,
+            isPlan: () => opts.isPlan === true,
+          }),
+        eventBus: this._eventBus,
+        // ADR-030: шина хуков — `task`/`task-resume` эмитят
+        // agent_spawned/agent_completed/agent_failed в саб-агенте.
+        hooks: this._hooks ?? undefined,
+        contextOptimizer: this._optimizer ?? undefined,
+        // ADR-119: авто-компактификация дочерней сессии саб-агента
+        // (граница шага) — резюме сохраняется тем же швом, что у
+        // основного цикла (usage/счётчики сессии ребёнка).
+        saveSummary: createCompressionSummarySaver(this._saveAssistantMessage.bind(this)),
+        // ADR-126 §5: тул `skill` получает рантайм через ToolContext.extra
+        // (в ToolContext нет dataDir); саб-агенты — тот же объект.
+        skillRuntime: this._skillRuntime ?? undefined,
+        // Этап 1 roadmap 0.13 (блок 3): сервис вопросов пользователю —
+        // тул `question` задаёт вопрос и ждёт ответа.
+        questionService: this._questionService ?? undefined,
+        // Этап 1 roadmap 0.13 (блок 4): реестр фоновых прогонов —
+        // тул `task` с `background: true` регистрирует фонового
+        // саб-агента и возвращает управление сразу.
+        backgroundService: this._backgroundService ?? undefined,
+        // Живой геттер: контекст собирается на **каждый** вызов
+        // инструмента, поэтому тумблер `background.enabled` из
+        // админки действует без рестарта (снимок — fallback).
+        backgroundEnabled: this._getBackgroundEnabled
+          ? this._getBackgroundEnabled()
+          : this._backgroundEnabled,
+        // Предохранитель по объёму промпта саб-агента (не окно модели).
+        subagentMaxInputTokens: this._getSubagentMaxInputTokens?.() ?? this._subagentMaxInputTokens,
+        // Лимит глубины вложенности саб-агентов (`agents.subagentDepth`).
+        subagentDepth: this._subagentDepth,
+        // ADR-149 (авто): бюджет автовозобновления саб-агента — тот же,
+        // что у boot-recovery; без него авто-возобновление выключено.
+        ...(this._getRecoveryBudget ? { getRecoveryBudget: this._getRecoveryBudget } : {}),
+        // Режим doom-loop (`llm.doomLoop.mode`) — цикл саб-агента
+        // останавливается в `hard` так же, как основная сессия.
+        doomLoopMode: this._doomLoopMode,
+        // ADR-111 §detach: реестр активных (блокирующих) прогонов —
+        // `task` регистрирует в нём хэндл, `POST /sessions/:id/background`
+        // переводит прогон в фон.
+        activeRuns: this.activeRuns,
+        // PROP-097 (блок 5b): сервис фоновых шелл-процессов —
+        // тул `execute_shell` с `background: true` запускает команду
+        // в фоне и возвращает управление сразу.
+        processService: this._processService ?? undefined,
+        // ADR-126 §5: сервис реестра скриптов проекта — тулы
+        // `script_list`/`script_run` (`!`-запуск).
+        scriptService: this._scriptService ?? undefined,
+        // ADR-136: журнал исполнений — запись `script.run`
+        // (только метаданные) из тула `script_run`.
+        commandAudit: this._commandAudit ?? undefined,
+        // ADR-126 §5: правила прав сессии — deny-скрипты скрываются
+        // из списка (резолвер тот же, что у permission-слоя).
+        // Снимок по ссылке — см. `get permissionConfig()` выше.
+        // PROP-132 (Ф5): сервис интерактивных терминалов — тулы
+        // `terminal_list`/`terminal_open`/`terminal_read`/
+        // `terminal_write`/`terminal_close`.
+        terminalService: this._terminalService ?? undefined,
+        // PROP-141 (Часть D): сервис переноса сессии между проектами
+        // (единый шов для `project_attach`/`project_create`).
+        moveService: this._getMoveService?.() ?? undefined,
+        // PROP-141 (этап 6): движок таймеров/будильников и порт
+        // реестра — тулы `timer`/`alarm` (создание/правка/отмена/список).
+        timerService: this._getTimerService?.() ?? undefined,
+        timers: this._timerRepository ?? undefined,
+        // ADR-115: привязка файла из workspace к диалогу — сервис
+        // вложений, live-конфиг (ранние проверки), доставка
+        // user-сообщения (очередь + автоход) и учёт ссылок на blob.
+        attachmentService: this._getAttachmentService(),
+        attachmentsConfig: this._attachmentsConfig ?? undefined,
+        // ADR-115: единственный шов доставки медиа перед вызовом
+        // провайдера — цикл саб-агента зовёт его сам (своя модель,
+        // свой язык и рабочий каталог), правила доставки — здесь.
+        prepareRequestMedia: ((messages, target) =>
+          this._prepareRequestMedia(messages, session, target)) satisfies PrepareRequestMedia,
+        // ADR-115: модальности **текущей** модели хода — тул
+        // `attach_workspace_file` не доставляет заведомо отбрасываемое
+        // вложение (иначе модель повторяла привязку и уходила в цикл).
+        // Источник тот же, что у гидратации; `undefined` — модальности
+        // неизвестны (фильтра нет).
+        modelModalities: this._resolveModalities?.(
+          providerName,
+          provider.model || modelName || session.settings.model || '',
+        ),
+        // ADR-115 (outbound): коллектор медиа-частей ответа хода —
+        // тул `send_attachment` кладёт часть, финализация добавляет её
+        // к финальному сообщению. Не отправка сразу: при отмене/ошибке
+        // хода ничего не уходит (объект остаётся в blob до GC).
+        outboundAttachments: {
+          add: (part: Part) => {
+            outboundParts.push(part);
+          },
+        },
+        // ADR-115: каталог моделей инстанса — тул `list_models`
+        // (модальности, текущая пара, назначения aux-моделей) и
+        // валидация явной пары `task({provider, model})` (TaskExtra).
+        listModels: this._listModels ?? undefined,
+        blobRefs: this._blobRefs ?? undefined,
+        // ADR-114: сервис worktree — тулы `git_worktree_*`.
+        worktreeService: this._worktreeService ?? undefined,
+        // Регистрация cancel-токена фонового прогона: `POST
+        // /sessions/<child>/abort` останавливает фонового ребёнка
+        // через общую карту токенов оркестратора (по streamId).
+        registerCancelToken: (id: string, token: CancellationToken) => {
+          this.registerCancelToken(id, token);
+        },
+        unregisterCancelToken: (id: string) => {
+          this.unregisterCancelToken(id);
+        },
+        // ADR-126 §11: scope-гейты скиллов (система/проект/сессия).
+        skillScope: this._skillScopeFor(session, projectForState),
+        // ADR-069 §7: уже резолвленные проектные инструкции — в extra,
+        // чтобы `task`/`task-resume` не резолвили их повторно в ребёнке.
+        projectInstructions: projectInstructions?.content,
+        callerAgentRole: effectiveAgentRole,
+        parentSessionSettings: session.settings,
+        // ADR-071 §2.1: саб-агент наследует MCP-скоуп родителя.
+        mcpServers: activeMcpServers,
+        // Workstream A1: read-only тулы инстанса/MCP — реестр, статусы,
+        // эффективный scope и сетевая политика (без секретов).
+        mcpManager: this._mcpManager ?? undefined,
+        getRemoteClient: this._getRemoteClient ?? undefined,
+        mcpRegistry: this._mcpRegistry ?? undefined,
+        vaultSecrets: this._vaultSecrets ?? undefined,
+        // ADR-151: тулы `synth_secret_*` — источники обратного индекса
+        // ссылок и журнал безопасности (`scope:'vault'`).
+        ...(this._secretRefs ? { secretRefs: this._secretRefs } : {}),
+        ...(this._securityAudit ? { securityAudit: this._securityAudit } : {}),
+        // PROP-145 (фаза 5d): сужающий слой Authority — тот же шов
+        // `canUseSecret`, что у HTTP-границы и кэша значений.
+        secretAuthority: this._secretAuthority ?? undefined,
+        // PROP-145 (шаг 4a): кэш значений vault — тулы восстанавливают
+        // плейсхолдеры-ссылки в точках потребления; без кэша — только
+        // прямое чтение порта (адаптер-резолвер в `tools/obfuscation`).
+        secretValues: this._secretValues ?? undefined,
+        getMcpNetworkPolicy: this._getMcpNetworkPolicy ?? undefined,
+        instanceMeta: this._instanceMeta ?? undefined,
+        resolveMcpServers: () => this.resolveMcpServers(session),
+        resolveMcpServersFor: (target: Session) => this.resolveMcpServers(target),
+        modelRouter: this._router ?? undefined,
+        routerConfig: this._routerConfig ?? undefined,
+        // Резервный резолв явной пары `task({provider, model})`: пул
+        // роутера спрашивается первым, а при `null` провайдер
+        // собирается напрямую из реестра (`providerLoader`). Без этого
+        // при выключенном роутере любая не-родительская пара с
+        // работающей моделью отвергалась как «провайдер не настроен».
+        providerLoader: this._providerLoader,
+        resolveModelCompatibility: this._resolveModelCompatibility ?? undefined,
+        // Инвариант 3: провайдер, собранный в обход пула, всё равно
+        // идёт через `GatewayProvider` (та же пул-обвязка, без сессии).
+        wrapProviderWithGateway: (provider: BaseProvider) => this.wrapProviderWithGateway(provider),
+        contextConfig: this._contextConfig ?? undefined,
+        // ADR-135/PROP-135: среда исполнения — саб-агент получает тот же
+        // блок `[СРЕДА ИСПОЛНЕНИЯ]`, что и основная сессия.
+        environmentKind: this._environmentKind,
+        securityConfig: this._securityConfig,
+        // IPI: словарь детекции — цикл саб-агента применяет тот же слой
+        // фильтрации контента, что и основной ход.
+        dictionaryStore: this._dictionaryStore,
+        language: session.settings.language || 'ru',
+        publish: (type: string, data: Record<string, unknown>) =>
+          publishChunk(type as never, data),
+        streamId,
+        sessionId: session.id,
+        // ID собственного tool-вызова — для вложенности вызовов
+        // саб-агента под блоком `task` в родительском стриме.
+        callId: tcId,
+        toolRegistry: this._toolRegistry,
+        // Права вызова — снимок на момент подготовки вызова: грант
+        // «Разрешить в сессии» из вызова N+1 не должен попасть в
+        // контекст вызова N (как в последовательном цикле).
+        // PROP-127 (этап T5): значение читается из снимка по ссылке —
+        // грант обновляет снимок у вызовов, идущих после него.
+        get permissionConfig() { return permissionRef.config; },
+        // Журнал решений по правам (`scope:'permission'`) — тот же шов,
+        // что у основного цикла: тул `task` отдаёт его менеджеру
+        // ожиданий саб-агента (`onDecision`) и его permission-слою
+        // (`rule`, режим `all`). Не задан — журнала у ребёнка нет.
+        permissionAudit: this._permissionAudit ?? undefined,
+        // ADR-070 §2.9.1: доступность внешних программ (git/rg/sh) —
+        // в permission-слой саб-агента (enforce `dependency`) и его
+        // `[НЕДОСТУПНЫЕ ТУЛЫ]`.
+        runtimeDeps: this._runtimeDeps,
+        // ADR-077: порт исполнения команд — тулы (shell/rg/git)
+        // ходят в него вместо прямого `execFile`.
+        // PROP-135 Ф4a: порт выбирает роутер по профилю сессии
+        // (`session.settings.executorProfile`); без роутера —
+        // instance-порт.
+        // PROP-135 Ф4b-1: при `provider: http` роутер строит ключ
+        // пула по области (`projectId`/`sessionId`) — без них пул
+        // не адресуем (фоллбэк решает роутер).
+        executionPort: this._executionRouter.portFor({
+          // PROP-135 Ф6a: профиль вычислен по binding'у хода
+          // (сессия → агент → проект → дефолт), а не сырой
+          // `session.settings.executorProfile`; allowlist проверен,
+          // пустое значение — роутер возьмёт профиль по умолчанию.
+          profile: executionProfileResolution.profile || undefined,
+          projectId: session.projectId,
+          sessionId: session.id,
+          // PROP-135 Ф4b-2b-2a: per-project монтирование PVC — пул
+          // получает только каталог проекта (или каталог worktree,
+          // если сессия к нему привязана). Рабочий каталог вне
+          // `workspacesRoot` (standalone с ручным выбором) даёт
+          // `undefined` → provisioner монтирует том целиком.
+          workspaceSubPath: resolveWorkspaceSubPath(
+            this._workspacesRoot,
+            workingDir,
+          ),
+        }),
+        // PROP-135 слайс 5a: роутер портов — тулам, которые выбирают
+        // порт **по своему классу пула**, а не по профилю сессии
+        // (`sandbox_exec` → класс `sandbox`). Без роутера такой тул
+        // отказывает понятной ошибкой, а не уходит в inline.
+        executionRouter: this._executionRouter,
+        // PROP-135 Ф6a: эффективный профиль исполнения хода (exec) —
+        // его показывают тулы, читающие среду исполнения сессии
+        // (`get_session_info`). Пусто — профилей нет (потолки
+        // отклонили всех кандидатов).
+        executionProfile: executionProfileResolution.profile || undefined,
+        // PROP-135 (браузерный контур): эффективный браузерный
+        // профиль хода — его прокидывает тул `browser_*` в
+        // `portFor({class:'browser'})`. Не задан — роутер берёт
+        // `execution.remote.browserProfile` (прежнее поведение).
+        executionBrowserProfile: browserProfileResolution.profile || undefined,
+        // Каталог браузерных профилей — саб-агент проверяет профиль
+        // по нему до создания дочерней сессии (как `task` для exec).
+        ...(this._browserProfileCatalog
+          ? { executionBrowserProfileCatalog: this._browserProfileCatalog }
+          : {}),
+        // PROP-135 Ф6a: каталог профилей — тул `task` проверяет явный
+        // `executor_profile` до создания дочерней сессии (существование
+        // в `execution.remote.profiles`; allowlist проекта/агента — там же).
+        ...(this._executionProfileCatalog
+          ? { executionProfileCatalog: this._executionProfileCatalog }
+          : {}),
+        // Тот же subPath, что у порта сессии: песочный пул монтируется
+        // в тот же каталог проекта/worktree (класс пула в ключ входит,
+        // subPath — нет).
+        executionWorkspaceSubPath: resolveWorkspaceSubPath(
+          this._workspacesRoot,
+          workingDir,
+        ),
+        // ADR-075: гейт `workspace` наследуется саб-агентом —
+        // его permission-слой не даёт обойти отсутствие рабочего каталога.
+        workspaceReady,
+        shellPolicy: this._getProtectedPaths() ?? undefined,
+        protectedPaths: this._getProtectedPaths() ?? undefined,
+        protectedPathsEnabled: this._getProtectedPathsEnabled(),
+        // ADR-070: live-стоимость саб-агента тем же загрузчиком цен.
+        modelPriceLoader: this._modelPriceLoader ?? undefined,
+        // ADR-071: калиброванный chars-per-token модели — бюджет
+        // промпта саб-агента оценивается тем же ratio, что у родителя.
+        loadTokenRatio: (model: string | undefined) => this._loadTokenRatio(model),
+        // ADR-102: aux-расход fork-summary — в аналитику дочерней сессии.
+        analytics: this._analytics ?? undefined,
+      },
+    };
+  }
+
+  /**
+   * ADR-155 (аддендум): закрыть открытые tool-вызовы в начале хода — доменный
+   * резолвер → переисполнение (`recovery: 'replay'`) → tombstone.
+   *
+   * Место выбрано осознанно: в boot переисполнение заблокировало бы старт
+   * инстанса (`web_fetch` до 30 с, `ssh_exec` до 120 с), а здесь уже есть
+   * таймауты инструментов и живой сигнал хода («Стоп» прерывает и replay).
+   *
+   * Исполнение — **обычный путь тула**: определение из реестра, тот же
+   * permission-слой (действие, отличное от `allow`, переисполнять не даёт:
+   * `ask` в начале хода подтверждать некому — вызов закрывается tombstone'ом) и
+   * тот же `ToolContext` (`_buildToolContext`) с контроллером отмены, привязанным
+   * к сигналу хода. Переисполняются только read-only инструменты, поэтому журнал
+   * исполнений команд и внешний чекер здесь не применяются (депт: события
+   * вызова `tool_call.started/result` для replay не публикуются — это служебная
+   * запись восстановления, а не шаг хода).
+   */
+  private async _repairOpenCalls(
+    turn: RepairOpenCallsTurnInput & RepairTurnProvider,
+  ): Promise<RepairOpenCallsResult> {
+    const session = turn.session;
+    // Свой контроллер на проход: `executeToolDef` и тулы видят `abortSignal`,
+    // а «Стоп»/истечение хода абортят его через сигнал хода.
+    const toolAbortController = new AbortController();
+    const onAbort = (): void => toolAbortController.abort();
+    if (turn.signal.aborted) onAbort();
+    else turn.signal.addEventListener('abort', onAbort, { once: true });
+
+    // ADR-071 §2.1: MCP-тул вне активного набора сессии недоступен и при
+    // переисполнении — тот же per-session скоуп, что у цикла шага.
+    const activeMcpServers = this._resolveMcpDecisions(session, turn.projectForState)
+      .filter((decision) => decision.enabled)
+      .map((decision) => decision.name);
+    const activeMcpSet = new Set(activeMcpServers);
+
+    try {
+      return await repairOpenCallsBeforeTurn({
+        sessionId: session.id,
+        sessionManager: this._sessionManager,
+        eventBus: this._eventBus,
+        execute: async (call: RepairToolCall): Promise<ToolCallResult | null> => {
+          const toolDef = this._toolRegistry?.get(call.name);
+          if (!toolDef) return null;
+          if (
+            toolDef.source === 'mcp'
+            && (toolDef.mcpServer == null || !activeMcpSet.has(toolDef.mcpServer))
+          ) {
+            return null;
+          }
+          // ADR-029/ADR-025: тот же permission-слой, что у вызова шага. Вход
+          // проверки — тот же, что в цикле: без него правила (пути, режим,
+          // capability, worktree) дали бы другое решение.
+          const decision = turn.permissionEvaluator.check({
+            toolName: call.name,
+            params: call.args,
+            workingDir: turn.workingDir,
+            ...(turn.allowedRoots ? { allowedRoots: turn.allowedRoots } : {}),
+            capabilities: toolDef.capabilities,
+            authorityContext: {
+              sessionId: session.id,
+              principal: turn.turnPrincipal,
+              ...(turn.effectiveAgentRole ? { agentId: turn.effectiveAgentRole } : {}),
+              turnId: turn.streamId,
+              turnContext: turn.authorityTurn,
+            },
+            toolSource: toolDef.source,
+            agentCapabilities: turn.agentDef?.capabilities,
+            sessionMode: turn.sessionMode,
+            planMode: turn.planMode,
+            planApproved: turn.planApproved,
+            mcpToolSettings: session.settings.mcpToolSettings,
+            shellPolicy: this._getProtectedPaths() ?? undefined,
+            protectedPaths: this._getProtectedPaths() ?? undefined,
+            protectedPathsEnabled: this._getProtectedPathsEnabled(),
+            runtimeDeps: this._runtimeDeps,
+            workspaceReady: turn.workspaceReady,
+          });
+          // `deny`/`ask` — переисполнять нельзя (подтверждение в начале хода
+          // подтверждать некому); вызов закроется tombstone'ом.
+          if (decision.action !== 'allow') return null;
+
+          const context = this._buildToolContext({
+            session,
+            message: turn.message,
+            streamId: turn.streamId,
+            projectForState: turn.projectForState,
+            workingDir: turn.workingDir,
+            ...(turn.allowedRoots ? { allowedRoots: turn.allowedRoots } : {}),
+            ...(turn.sessionWorktree ? { sessionWorktree: turn.sessionWorktree } : {}),
+            provider: turn.provider,
+            providerName: turn.providerName,
+            modelName: turn.modelName,
+            toolPrincipal: turn.toolPrincipal,
+            effectiveAgentRole: turn.effectiveAgentRole,
+            activeMcpServers,
+            executionProfileResolution: turn.executionProfileResolution,
+            browserProfileResolution: turn.browserProfileResolution,
+            workspaceReady: turn.workspaceReady,
+            publishChunk: turn.publishChunk,
+            // id вызова — тот же, что в истории: вложенность событий и
+            // `extra.callId` у саб-агента остаются привязанными к нему.
+            tcId: call.id,
+            permissionRef: { config: turn.permissionConfig },
+            // Медиа-части ответа: переисполняются read-only тулы, отправка
+            // вложений (`send_attachment`) не replay — коллектор пустой.
+            outboundParts: [],
+            sessionMode: turn.sessionMode,
+            planMode: turn.planMode,
+            planApproved: turn.planApproved,
+            toolAbortController,
+          });
+          const result = await executeToolDef(toolDef, call.args, context, call.name);
+          return { content: result.content, ...(result.metadata ? { metadata: result.metadata } : {}) };
+        },
+        // Доменные резолверы (`task`/`question`) приходят в B1/B2.
+        resolve: undefined,
+      });
+    } finally {
+      turn.signal.removeEventListener('abort', onAbort);
+    }
+  }
+
   /**
    * ADR-095 (шаг 6b-1): зависимости вынесенной подготовки запроса
    * `_processMessage`. Аргумент оставлен для совместимости вызова (подготовка
    * больше не гидратирует вложения — это делает шов `_prepareRequestMedia`).
    */
-  private _processSetupDeps(_session?: Session): ProcessSetupDeps {
+  private _processSetupDeps(repairTurn?: RepairOpenCallsTurnInput): ProcessSetupDeps {
     return {
       routeProvider: (session, message, reasoningLevel, debugCollector, overrides) =>
         this._routeProvider(session, message, reasoningLevel, debugCollector, overrides),
@@ -5009,6 +5616,15 @@ export class ChatOrchestrator {
       },
       // ADR-107: телеметрия блоков памяти в промпте хода.
       ...(this._onMemoryContext ? { onMemoryContext: this._onMemoryContext } : {}),
+      // ADR-155 (аддендум): закрытие открытых вызовов в начале хода. Ход даёт
+      // контекст исполнения, шаг подготовки — выбранного провайдера: без
+      // реестра тулов переисполнять нечем (шаг не подключается).
+      ...(repairTurn && this._toolRegistry
+        ? {
+          repairOpenCalls: (turn: RepairTurnProvider) =>
+            this._repairOpenCalls({ ...repairTurn, ...turn }),
+        }
+        : {}),
     };
   }
 
@@ -6306,7 +6922,18 @@ export class ChatOrchestrator {
         session, message, signal, streamStartedAt, debugCollector, streamId,
         projectForState, workingDir, projectRoot, workspaceReady, agentDef, effectiveAgentRole,
         effectiveReasoningLevel, sessionMode, planMode, planApproved, author, attempt,
-      }, this._processSetupDeps(session));
+      }, this._processSetupDeps({
+        // ADR-155 (аддендум): контекст хода для закрытия открытых вызовов в
+        // начале хода — те же значения, что у цикла шага (провайдер добавит
+        // сама подготовка после выбора маршрута).
+        session, message, signal, streamId, projectForState, workingDir,
+        ...(allowedRoots ? { allowedRoots } : {}),
+        ...(sessionWorktree ? { sessionWorktree } : {}),
+        toolPrincipal, effectiveAgentRole, executionProfileResolution, browserProfileResolution,
+        workspaceReady, publishChunk, sessionMode, planMode, planApproved,
+        permissionEvaluator, permissionConfig: effectivePermissionConfig,
+        agentDef, turnPrincipal, authorityTurn,
+      }));
       if (setup.failed) return setup.result;
 
       // ADR-118 §1/§10: реплика, с которой ход начался, получает `turnId` — по
@@ -8374,363 +9001,14 @@ export class ChatOrchestrator {
             let builtContext: ToolContext | undefined;
             let contextError: unknown;
             try {
-              builtContext = {
-                sessionId: session.id,
-                messageId: (message.metadata?.stream_id as string) || streamId,
-                // Проект сессии — метаданные хода: плагинный тул (память)
-                // ограничивает себя данными проекта (ADR-107).
-                ...(session.projectId ? { projectId: session.projectId } : {}),
-                // Живой сигнал отмены: абортится как по /abort (cancel()),
-                // так и по cancelRetry (внешний signal). Без этого тулы
-                // (task/сабагент) не узнают о «Стоп» до своего завершения.
-                abortSignal: toolAbortController.signal,
-                agentRole: effectiveAgentRole,
-                workingDir,
-                // ADR-114: perimeter сессии — containment по рабочему каталогу
-                // worktree **и** корню проекта; относительные пути — от worktree.
-                ...(allowedRoots ? { allowedRoots } : {}),
-                // ADR-114: привязка к worktree — containment от каталога
-                // worktree (git-тулы: `repo_path` только `.`) и поиск записи
-                // реестра `project.repos` по `worktreeRepoPath` (каталог
-                // worktree лежит вне `project.workspace`).
-                ...(sessionWorktree
-                  ? {
-                    worktreeId: sessionWorktree.worktreeId,
-                    // Репозиторий worktree относительно `project.workspace`;
-                    // `.` — репозиторий в корне workspace.
-                    worktreeRepoPath: sessionWorktree.repoPath ?? '.',
-                  }
-                  : {}),
-                extra: {
-                  provider,
-                  agentRegistry: this._agentRegistry,
-                  // Реестр агентов как порт хранения: тулы `synth_agent_*` читают и
-                  // пишут те же записи, что HTTP-роуты (`createAgentRoutes`).
-                  agentStore: this._agentStore ?? undefined,
-                  // ADR-091/ADR-092: обслуживание инстанса (`synth_maintenance_*`,
-                  // `synth_backup_*`, `synth_restore_*`, `synth_restart_request`) —
-                  // каталог данных, аудит-журнал и backend хранения из точки сборки.
-                  maintenance: this._maintenance ?? undefined,
-                  // ADR-092: сессии инстанса (`synth_sessions_active`,
-                  // `synth_session_stop`, `synth_session_resume`) — прокладка на
-                  // точки сборки (тот же шов «Стоп», что у HTTP-роута).
-                  sessionControl: this._sessionControl ?? undefined,
-                  // Диагностика сессии (только чтение): порты журнала решений и
-                  // ожиданий подтверждения + база правил инстанса. В деградированном
-                  // режиме порты не передаются (fail-closed).
-                  diagnostics: this._diagnostics ?? undefined,
-                  sessionManager: this._sessionManager,
-                  // ADR-089: funnel создания дочерней сессии (late-bound, если подключён).
-                  getRequestSessionService: this._getRequestSessionService ?? undefined,
-                  // ADR-101/ADR-051: рантайм пайплайнов/расписаний (late-bound).
-                  automation: this._getAutomationRuntime?.() ?? undefined,
-                  projectStore: this._projectStore ?? undefined,
-                  // Онбординг: тул `profile_update` сохраняет ответы интервью.
-                  profilesStore: this._profilesStore ?? undefined,
-                  // Проекты/сессии: принципал хода и elevated-признак для
-                  // видимости (чужие проекты не показываются, ADMIN/LEAD видят всё).
-                  principal: toolPrincipal,
-                  isElevatedPrincipal: toolPrincipal.roles.some(
-                    (role) => role.toUpperCase() === 'ADMIN' || role.toUpperCase() === 'LEAD',
-                  ),
-                  workspacesRoot: this._workspacesRoot,
-                  // ADR-075/ADR-076: тулы управления проектом (workspace, репозитории).
-                  gitService: this._gitService,
-                  // ADR-076: таймауты git-тулов по классу операции (локальные
-                  // изменяющие / сетевые). Не заданы — дефолт тула.
-                  ...(this._gitLocalTimeoutMs !== undefined
-                    ? { gitLocalTimeoutMs: this._gitLocalTimeoutMs }
-                    : {}),
-                  ...(this._gitNetworkTimeoutMs !== undefined
-                    ? { gitNetworkTimeoutMs: this._gitNetworkTimeoutMs }
-                    : {}),
-                  // Общий предел вывода тулов (`tools.outputMaxLines`/
-                  // `tools.outputMaxBytes`) — применяется в `executeToolDef`.
-                  ...(this._toolOutputLimits !== undefined
-                    ? { toolOutputLimits: this._toolOutputLimits }
-                    : {}),
-                  workspaceManaged: this._workspaceManaged,
-                  getWorkspaceOutsideRootPolicy: this._getWorkspaceOutsideRootPolicy ?? undefined,
-                  // ADR-076 §T6: сетевые git-тулы резолвят SSH-ключ по реестру проекта.
-                  sshKeyStore: this._sshKeyStore ?? undefined,
-                  // PROP-124 §2: секреты вызова для `execute_shell` (режим
-                  // `ssh-агента`): ключи роли агента уходят в вызов **значением**
-                  // (эфемерный `ssh-agent` у точки исполнения). Политика —
-                  // здесь (режим инстанса, роль агента, plan-режим); тул только
-                  // спрашивает список ключей. В plan-режиме ключ не выдаётся.
-                  sshSecrets: createSshSecretsResolver({
-                    ...(this._sshKeyStore ? { store: this._sshKeyStore } : {}),
-                    getMode: () => this._getSshMode?.() ?? 'tools',
-                    // Роль — геттер: читается в момент вызова (ACL ключа —
-                    // `agentIds`, привязка к роли **исполняющего** вызов).
-                    agentRole: () => effectiveAgentRole,
-                    isPlan: () => isPlanRestricted(sessionMode, planMode, planApproved),
-                  }),
-                  // Сборка резолвера для **другой** роли: сабагент исполняет
-                  // вызовы от своего лица, ключ родителя ему не принадлежит
-                  // (`engine/tools/task/run-cycle.ts`).
-                  sshSecretsFor: (opts: { agentRole?: string; isPlan?: boolean }) =>
-                    createSshSecretsResolver({
-                      ...(this._sshKeyStore ? { store: this._sshKeyStore } : {}),
-                      getMode: () => this._getSshMode?.() ?? 'tools',
-                      agentRole: () => opts.agentRole,
-                      isPlan: () => opts.isPlan === true,
-                    }),
-                  eventBus: this._eventBus,
-                  // ADR-030: шина хуков — `task`/`task-resume` эмитят
-                  // agent_spawned/agent_completed/agent_failed в саб-агенте.
-                  hooks: this._hooks ?? undefined,
-                  contextOptimizer: this._optimizer ?? undefined,
-                  // ADR-119: авто-компактификация дочерней сессии саб-агента
-                  // (граница шага) — резюме сохраняется тем же швом, что у
-                  // основного цикла (usage/счётчики сессии ребёнка).
-                  saveSummary: createCompressionSummarySaver(this._saveAssistantMessage.bind(this)),
-                  // ADR-126 §5: тул `skill` получает рантайм через ToolContext.extra
-                  // (в ToolContext нет dataDir); саб-агенты — тот же объект.
-                  skillRuntime: this._skillRuntime ?? undefined,
-                  // Этап 1 roadmap 0.13 (блок 3): сервис вопросов пользователю —
-                  // тул `question` задаёт вопрос и ждёт ответа.
-                  questionService: this._questionService ?? undefined,
-                  // Этап 1 roadmap 0.13 (блок 4): реестр фоновых прогонов —
-                  // тул `task` с `background: true` регистрирует фонового
-                  // саб-агента и возвращает управление сразу.
-                  backgroundService: this._backgroundService ?? undefined,
-                  // Живой геттер: контекст собирается на **каждый** вызов
-                  // инструмента, поэтому тумблер `background.enabled` из
-                  // админки действует без рестарта (снимок — fallback).
-                  backgroundEnabled: this._getBackgroundEnabled
-                    ? this._getBackgroundEnabled()
-                    : this._backgroundEnabled,
-                  // Предохранитель по объёму промпта саб-агента (не окно модели).
-                  subagentMaxInputTokens: this._getSubagentMaxInputTokens?.() ?? this._subagentMaxInputTokens,
-                  // Лимит глубины вложенности саб-агентов (`agents.subagentDepth`).
-                  subagentDepth: this._subagentDepth,
-                  // ADR-149 (авто): бюджет автовозобновления саб-агента — тот же,
-                  // что у boot-recovery; без него авто-возобновление выключено.
-                  ...(this._getRecoveryBudget ? { getRecoveryBudget: this._getRecoveryBudget } : {}),
-                  // Режим doom-loop (`llm.doomLoop.mode`) — цикл саб-агента
-                  // останавливается в `hard` так же, как основная сессия.
-                  doomLoopMode: this._doomLoopMode,
-                  // ADR-111 §detach: реестр активных (блокирующих) прогонов —
-                  // `task` регистрирует в нём хэндл, `POST /sessions/:id/background`
-                  // переводит прогон в фон.
-                  activeRuns: this.activeRuns,
-                  // PROP-097 (блок 5b): сервис фоновых шелл-процессов —
-                  // тул `execute_shell` с `background: true` запускает команду
-                  // в фоне и возвращает управление сразу.
-                  processService: this._processService ?? undefined,
-                  // ADR-126 §5: сервис реестра скриптов проекта — тулы
-                  // `script_list`/`script_run` (`!`-запуск).
-                  scriptService: this._scriptService ?? undefined,
-                  // ADR-136: журнал исполнений — запись `script.run`
-                  // (только метаданные) из тула `script_run`.
-                  commandAudit: this._commandAudit ?? undefined,
-                  // ADR-126 §5: правила прав сессии — deny-скрипты скрываются
-                  // из списка (резолвер тот же, что у permission-слоя).
-                  // Снимок по ссылке — см. `get permissionConfig()` выше.
-                  // PROP-132 (Ф5): сервис интерактивных терминалов — тулы
-                  // `terminal_list`/`terminal_open`/`terminal_read`/
-                  // `terminal_write`/`terminal_close`.
-                  terminalService: this._terminalService ?? undefined,
-                  // PROP-141 (Часть D): сервис переноса сессии между проектами
-                  // (единый шов для `project_attach`/`project_create`).
-                  moveService: this._getMoveService?.() ?? undefined,
-                  // PROP-141 (этап 6): движок таймеров/будильников и порт
-                  // реестра — тулы `timer`/`alarm` (создание/правка/отмена/список).
-                  timerService: this._getTimerService?.() ?? undefined,
-                  timers: this._timerRepository ?? undefined,
-                  // ADR-115: привязка файла из workspace к диалогу — сервис
-                  // вложений, live-конфиг (ранние проверки), доставка
-                  // user-сообщения (очередь + автоход) и учёт ссылок на blob.
-                  attachmentService: this._getAttachmentService(),
-                  attachmentsConfig: this._attachmentsConfig ?? undefined,
-                  // ADR-115: единственный шов доставки медиа перед вызовом
-                  // провайдера — цикл саб-агента зовёт его сам (своя модель,
-                  // свой язык и рабочий каталог), правила доставки — здесь.
-                  prepareRequestMedia: ((messages, target) =>
-                    this._prepareRequestMedia(messages, session, target)) satisfies PrepareRequestMedia,
-                  // ADR-115: модальности **текущей** модели хода — тул
-                  // `attach_workspace_file` не доставляет заведомо отбрасываемое
-                  // вложение (иначе модель повторяла привязку и уходила в цикл).
-                  // Источник тот же, что у гидратации; `undefined` — модальности
-                  // неизвестны (фильтра нет).
-                  modelModalities: this._resolveModalities?.(
-                    providerName,
-                    provider.model || modelName || session.settings.model || '',
-                  ),
-                  // ADR-115 (outbound): коллектор медиа-частей ответа хода —
-                  // тул `send_attachment` кладёт часть, финализация добавляет её
-                  // к финальному сообщению. Не отправка сразу: при отмене/ошибке
-                  // хода ничего не уходит (объект остаётся в blob до GC).
-                  outboundAttachments: {
-                    add: (part: Part) => {
-                      outboundParts.push(part);
-                    },
-                  },
-                  // ADR-115: каталог моделей инстанса — тул `list_models`
-                  // (модальности, текущая пара, назначения aux-моделей) и
-                  // валидация явной пары `task({provider, model})` (TaskExtra).
-                  listModels: this._listModels ?? undefined,
-                  blobRefs: this._blobRefs ?? undefined,
-                  // ADR-114: сервис worktree — тулы `git_worktree_*`.
-                  worktreeService: this._worktreeService ?? undefined,
-                  // Регистрация cancel-токена фонового прогона: `POST
-                  // /sessions/<child>/abort` останавливает фонового ребёнка
-                  // через общую карту токенов оркестратора (по streamId).
-                  registerCancelToken: (id: string, token: CancellationToken) => {
-                    this.registerCancelToken(id, token);
-                  },
-                  unregisterCancelToken: (id: string) => {
-                    this.unregisterCancelToken(id);
-                  },
-                  // ADR-126 §11: scope-гейты скиллов (система/проект/сессия).
-                  skillScope: this._skillScopeFor(session, projectForState),
-                  // ADR-069 §7: уже резолвленные проектные инструкции — в extra,
-                  // чтобы `task`/`task-resume` не резолвили их повторно в ребёнке.
-                  projectInstructions: projectInstructions?.content,
-                  callerAgentRole: effectiveAgentRole,
-                  parentSessionSettings: session.settings,
-                  // ADR-071 §2.1: саб-агент наследует MCP-скоуп родителя.
-                  mcpServers: activeMcpServers,
-                  // Workstream A1: read-only тулы инстанса/MCP — реестр, статусы,
-                  // эффективный scope и сетевая политика (без секретов).
-                  mcpManager: this._mcpManager ?? undefined,
-                  getRemoteClient: this._getRemoteClient ?? undefined,
-                  mcpRegistry: this._mcpRegistry ?? undefined,
-                  vaultSecrets: this._vaultSecrets ?? undefined,
-                  // ADR-151: тулы `synth_secret_*` — источники обратного индекса
-                  // ссылок и журнал безопасности (`scope:'vault'`).
-                  ...(this._secretRefs ? { secretRefs: this._secretRefs } : {}),
-                  ...(this._securityAudit ? { securityAudit: this._securityAudit } : {}),
-                  // PROP-145 (фаза 5d): сужающий слой Authority — тот же шов
-                  // `canUseSecret`, что у HTTP-границы и кэша значений.
-                  secretAuthority: this._secretAuthority ?? undefined,
-                  // PROP-145 (шаг 4a): кэш значений vault — тулы восстанавливают
-                  // плейсхолдеры-ссылки в точках потребления; без кэша — только
-                  // прямое чтение порта (адаптер-резолвер в `tools/obfuscation`).
-                  secretValues: this._secretValues ?? undefined,
-                  getMcpNetworkPolicy: this._getMcpNetworkPolicy ?? undefined,
-                  instanceMeta: this._instanceMeta ?? undefined,
-                  resolveMcpServers: () => this.resolveMcpServers(session),
-                  resolveMcpServersFor: (target: Session) => this.resolveMcpServers(target),
-                  modelRouter: this._router ?? undefined,
-                  routerConfig: this._routerConfig ?? undefined,
-                  // Резервный резолв явной пары `task({provider, model})`: пул
-                  // роутера спрашивается первым, а при `null` провайдер
-                  // собирается напрямую из реестра (`providerLoader`). Без этого
-                  // при выключенном роутере любая не-родительская пара с
-                  // работающей моделью отвергалась как «провайдер не настроен».
-                  providerLoader: this._providerLoader,
-                  resolveModelCompatibility: this._resolveModelCompatibility ?? undefined,
-                  // Инвариант 3: провайдер, собранный в обход пула, всё равно
-                  // идёт через `GatewayProvider` (та же пул-обвязка, без сессии).
-                  wrapProviderWithGateway: (provider: BaseProvider) => this.wrapProviderWithGateway(provider),
-                  contextConfig: this._contextConfig ?? undefined,
-                  // ADR-135/PROP-135: среда исполнения — саб-агент получает тот же
-                  // блок `[СРЕДА ИСПОЛНЕНИЯ]`, что и основная сессия.
-                  environmentKind: this._environmentKind,
-                  securityConfig: this._securityConfig,
-                  // IPI: словарь детекции — цикл саб-агента применяет тот же слой
-                  // фильтрации контента, что и основной ход.
-                  dictionaryStore: this._dictionaryStore,
-                  language: session.settings.language || 'ru',
-                  publish: (type: string, data: Record<string, unknown>) =>
-                    publishChunk(type as never, data),
-                  streamId,
-                  sessionId: session.id,
-                  // ID собственного tool-вызова — для вложенности вызовов
-                  // саб-агента под блоком `task` в родительском стриме.
-                  callId: tcId,
-                  toolRegistry: this._toolRegistry,
-                  // Права вызова — снимок на момент подготовки вызова: грант
-                  // «Разрешить в сессии» из вызова N+1 не должен попасть в
-                  // контекст вызова N (как в последовательном цикле).
-                  // PROP-127 (этап T5): значение читается из снимка по ссылке —
-                  // грант обновляет снимок у вызовов, идущих после него.
-                  get permissionConfig() { return permissionRef.config; },
-                  // Журнал решений по правам (`scope:'permission'`) — тот же шов,
-                  // что у основного цикла: тул `task` отдаёт его менеджеру
-                  // ожиданий саб-агента (`onDecision`) и его permission-слою
-                  // (`rule`, режим `all`). Не задан — журнала у ребёнка нет.
-                  permissionAudit: this._permissionAudit ?? undefined,
-                  // ADR-070 §2.9.1: доступность внешних программ (git/rg/sh) —
-                  // в permission-слой саб-агента (enforce `dependency`) и его
-                  // `[НЕДОСТУПНЫЕ ТУЛЫ]`.
-                  runtimeDeps: this._runtimeDeps,
-                  // ADR-077: порт исполнения команд — тулы (shell/rg/git)
-                  // ходят в него вместо прямого `execFile`.
-                  // PROP-135 Ф4a: порт выбирает роутер по профилю сессии
-                  // (`session.settings.executorProfile`); без роутера —
-                  // instance-порт.
-                  // PROP-135 Ф4b-1: при `provider: http` роутер строит ключ
-                  // пула по области (`projectId`/`sessionId`) — без них пул
-                  // не адресуем (фоллбэк решает роутер).
-                  executionPort: this._executionRouter.portFor({
-                    // PROP-135 Ф6a: профиль вычислен по binding'у хода
-                    // (сессия → агент → проект → дефолт), а не сырой
-                    // `session.settings.executorProfile`; allowlist проверен,
-                    // пустое значение — роутер возьмёт профиль по умолчанию.
-                    profile: executionProfileResolution.profile || undefined,
-                    projectId: session.projectId,
-                    sessionId: session.id,
-                    // PROP-135 Ф4b-2b-2a: per-project монтирование PVC — пул
-                    // получает только каталог проекта (или каталог worktree,
-                    // если сессия к нему привязана). Рабочий каталог вне
-                    // `workspacesRoot` (standalone с ручным выбором) даёт
-                    // `undefined` → provisioner монтирует том целиком.
-                    workspaceSubPath: resolveWorkspaceSubPath(
-                      this._workspacesRoot,
-                      workingDir,
-                    ),
-                  }),
-                  // PROP-135 слайс 5a: роутер портов — тулам, которые выбирают
-                  // порт **по своему классу пула**, а не по профилю сессии
-                  // (`sandbox_exec` → класс `sandbox`). Без роутера такой тул
-                  // отказывает понятной ошибкой, а не уходит в inline.
-                  executionRouter: this._executionRouter,
-                  // PROP-135 Ф6a: эффективный профиль исполнения хода (exec) —
-                  // его показывают тулы, читающие среду исполнения сессии
-                  // (`get_session_info`). Пусто — профилей нет (потолки
-                  // отклонили всех кандидатов).
-                  executionProfile: executionProfileResolution.profile || undefined,
-                  // PROP-135 (браузерный контур): эффективный браузерный
-                  // профиль хода — его прокидывает тул `browser_*` в
-                  // `portFor({class:'browser'})`. Не задан — роутер берёт
-                  // `execution.remote.browserProfile` (прежнее поведение).
-                  executionBrowserProfile: browserProfileResolution.profile || undefined,
-                  // Каталог браузерных профилей — саб-агент проверяет профиль
-                  // по нему до создания дочерней сессии (как `task` для exec).
-                  ...(this._browserProfileCatalog
-                    ? { executionBrowserProfileCatalog: this._browserProfileCatalog }
-                    : {}),
-                  // PROP-135 Ф6a: каталог профилей — тул `task` проверяет явный
-                  // `executor_profile` до создания дочерней сессии (существование
-                  // в `execution.remote.profiles`; allowlist проекта/агента — там же).
-                  ...(this._executionProfileCatalog
-                    ? { executionProfileCatalog: this._executionProfileCatalog }
-                    : {}),
-                  // Тот же subPath, что у порта сессии: песочный пул монтируется
-                  // в тот же каталог проекта/worktree (класс пула в ключ входит,
-                  // subPath — нет).
-                  executionWorkspaceSubPath: resolveWorkspaceSubPath(
-                    this._workspacesRoot,
-                    workingDir,
-                  ),
-                  // ADR-075: гейт `workspace` наследуется саб-агентом —
-                  // его permission-слой не даёт обойти отсутствие рабочего каталога.
-                  workspaceReady,
-                  shellPolicy: this._getProtectedPaths() ?? undefined,
-                  protectedPaths: this._getProtectedPaths() ?? undefined,
-                  protectedPathsEnabled: this._getProtectedPathsEnabled(),
-                  // ADR-070: live-стоимость саб-агента тем же загрузчиком цен.
-                  modelPriceLoader: this._modelPriceLoader ?? undefined,
-                  // ADR-071: калиброванный chars-per-token модели — бюджет
-                  // промпта саб-агента оценивается тем же ratio, что у родителя.
-                  loadTokenRatio: (model: string | undefined) => this._loadTokenRatio(model),
-                  // ADR-102: aux-расход fork-summary — в аналитику дочерней сессии.
-                  analytics: this._analytics ?? undefined,
-                },
-              };
+              builtContext = this._buildToolContext({
+                session, message, streamId, projectForState, workingDir, allowedRoots,
+                sessionWorktree, provider, providerName, modelName, toolPrincipal,
+                effectiveAgentRole, projectInstructions, activeMcpServers,
+                executionProfileResolution, browserProfileResolution, workspaceReady,
+                publishChunk, tcId, permissionRef, outboundParts, sessionMode, planMode,
+                planApproved, toolAbortController,
+              });
             } catch (err) {
               contextError = err;
             }

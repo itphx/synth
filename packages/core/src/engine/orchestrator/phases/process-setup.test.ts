@@ -35,6 +35,12 @@ import type { McpScopeDecision } from '../../mcp/scope.js';
 import { DEFAULT_CHARS_PER_TOKEN } from '../../context/token-ratio.js';
 import { t as sm } from '../../system-messages.js';
 import { runProcessSetup, type ProcessSetupArgs, type ProcessSetupDeps } from './process-setup.js';
+// ADR-155 (аддендум): шаг закрытия открытых вызовов в начале хода. Тесты гоняют
+// настоящий шов (`repairOpenCallsBeforeTurn`) и каталог стратегий восстановления
+// (`../tools/index.js`), иначе проверялся бы только факт вызова колбэка.
+import '../../tools/index.js';
+import { repairOpenCallsBeforeTurn } from '../turn-repair-replay.js';
+import { findOpenToolCallsInHistory } from '../turn-repair.js';
 
 class SetupProvider extends BaseProvider {
   async chat(): Promise<LLMResponse> {
@@ -842,6 +848,91 @@ describe('runProcessSetup', () => {
       expect.anything(), expect.anything(), undefined, expect.anything(),
       { temperature: 0 },
     );
+  });
+
+  // ── ADR-155 (аддендум): открытые вызовы закрываются в начале хода ──────────
+
+  /** История с разрывом: `assistant(tool_calls)` без результатов. */
+  async function addOpenCall(sessionId: string, callId = 'call_open'): Promise<void> {
+    await sessionManager.addMessage(sessionId, {
+      id: generateId(),
+      role: MessageRole.ASSISTANT,
+      seq: 0,
+      origin: 'local',
+      parts: [makeTextPart('думаю')],
+      content: 'думаю',
+      toolCalls: [{
+        id: callId,
+        type: 'function',
+        function: { name: 'read_file', arguments: JSON.stringify({ path: 'a.txt' }) },
+      }],
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+    });
+  }
+
+  it('шаг закрытия открытых вызовов не вызывается, когда закрывать нечего', async () => {
+    const { id, message } = await makeSession();
+    const repairOpenCalls = vi.fn(async () => ({ resolved: 0, replayed: 0, tombstoned: 0, failed: 0 }));
+    const deps = makeDeps({ repairOpenCalls: repairOpenCalls as never });
+
+    const outcome = await runProcessSetup(await makeArgs(id, message), deps);
+
+    expect(outcome.failed).toBe(false);
+    expect(repairOpenCalls).not.toHaveBeenCalled();
+  });
+
+  it('без зависимости repairOpenCalls поведение прежнее (шаг пропущен)', async () => {
+    const { id, message } = await makeSession();
+    await addOpenCall(id);
+    const deps = makeDeps();
+
+    const outcome = await runProcessSetup(await makeArgs(id, message), deps);
+
+    expect(outcome.failed).toBe(false);
+    if (outcome.failed) return;
+    // Разрыв как был: шага нет — историю никто не закрыл.
+    const stored = (await sessionManager.getSession(id))!;
+    expect(findOpenToolCallsInHistory(stored.messages)).toHaveLength(1);
+    // В запросе разрыв закрыт только защитным слоем (`repairToolPairing`):
+    // синтетический «результат потерян», переисполнения не было.
+    const toolMessages = outcome.state.baseLlmMessages.filter((m) => m.role === 'tool');
+    expect(toolMessages).toHaveLength(1);
+    expect(toolMessages[0]!.content).toBe(sm('tool.result_lost'));
+  });
+
+  it('после шага сборка идёт по перечитанной истории: результат replay виден в LLM-сообщениях', async () => {
+    const { id, message } = await makeSession();
+    await addOpenCall(id, 'call_open');
+    const repairOpenCalls = vi.fn(async () => {
+      // Настоящий шов: переисполнение read_file (recovery: 'replay').
+      return repairOpenCallsBeforeTurn({
+        sessionId: id,
+        sessionManager,
+        eventBus,
+        execute: async (call) => ({ content: `REPLAYED:${call.args.path as string}` }),
+      });
+    });
+    const deps = makeDeps({ repairOpenCalls: repairOpenCalls as never });
+
+    const outcome = await runProcessSetup(await makeArgs(id, message), deps);
+
+    expect(outcome.failed).toBe(false);
+    if (outcome.failed) return;
+    expect(repairOpenCalls).toHaveBeenCalledTimes(1);
+    // Провайдер хода передан шагу — переисполнение идёт тем же контуром.
+    const turn = (repairOpenCalls.mock.calls[0] as unknown as Array<{ providerName: string }>)[0]!;
+    expect(turn.providerName).toBe('setup-provider');
+
+    // Ход собрался по **перечитанной** истории: закрывающий результат в запросе.
+    const toolMessages = outcome.state.baseLlmMessages.filter((m) => m.role === 'tool');
+    expect(toolMessages).toHaveLength(1);
+    expect(toolMessages[0]!.content).toBe('REPLAYED:a.txt');
+    expect(outcome.state.messagesForLlm.some((m) => m.toolCallId === 'call_open')).toBe(true);
+    // Разрыв закрыт и в хранилище.
+    expect(findOpenToolCallsInHistory((await sessionManager.getSession(id))!.messages)).toEqual([]);
   });
 
   it('agentDef без переопределений → пустой overrides (прежнее поведение)', async () => {

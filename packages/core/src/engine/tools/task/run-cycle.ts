@@ -62,6 +62,11 @@ import {
 } from '../../turn-heartbeat.js';
 import { makeReasoningParts, toLlmReasoningBlocks, type ReasoningBlockLike } from '../../reasoning-blocks.js';
 import { hasVisibleStepContent } from '../../orchestrator/persistence.js';
+// ADR-155 (аддендум): у ребёнка тоже могут остаться открытые tool-вызовы после
+// падения — закрываем их перед первым вызовом провайдера (резолвер → replay →
+// tombstone); в boot переисполнение блокировало бы старт инстанса.
+import { repairOpenCallsBeforeTurn, type RepairToolCall } from '../../orchestrator/turn-repair-replay.js';
+import { findOpenToolCallsInHistory } from '../../orchestrator/turn-repair.js';
 import type { AssistantMessageStatus } from '../../orchestrator/persistence.js';
 import { appendStopRecord } from '../../stop-record.js';
 import type { StopRecordInput } from '../../stop-reason.js';
@@ -699,6 +704,13 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
    * реплика, которой ход ребёнка начат; fallback — id самой сессии).
    */
   let childUserMessageId: string | undefined;
+  /**
+   * Есть ли в истории ребёнка открытые tool-вызовы (хвостовой
+   * `assistant(toolCalls)` без результатов). Считается по уже прочитанной
+   * истории — отдельного чтения на каждом прогоне не нужно; решение о записи
+   * шов принимает сам (повторно, под локом сессии).
+   */
+  let childHasOpenCalls = false;
   if (childSessionId && extra.sessionManager) {
     try {
       const child = await extra.sessionManager.getSession(childSessionId);
@@ -709,6 +721,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         childMcpToolSettings = child.settings.mcpToolSettings;
         childSessionSettings = child.settings;
         childUserMessageId = child.messages.find((m) => m.role === MessageRole.USER)?.id;
+        childHasOpenCalls = findOpenToolCallsInHistory(child.messages).length > 0;
       }
     } catch {
       // не фатально — остаёмся в act/auto
@@ -741,6 +754,85 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
     });
     if (resolution.warning) warning('SUBAGENT', resolution.warning);
     childBrowserProfile = resolution.profile || undefined;
+  }
+
+  // ─── ADR-155 (аддендум): открытые вызовы ребёнка — закрыть до первого LLM-вызова ───
+  //
+  // У ребёнка остаётся тот же разрыв, что у основной сессии (падение прогона
+  // оставило `assistant(toolCalls)` без результатов): дальше каждый шаг получал бы
+  // `400 invalid_request_error`. Boot-восстановление его не закрывает (там запрещён
+  // replay — старт инстанса заблокировался бы медленными тулами), а цикл
+  // саб-агента — самое раннее место, где есть регистр тулов, permission-слой
+  // ребёнка и живой сигнал отмены родителя.
+  //
+  // Шаг опционален: нет дочерней сессии (`context_mode: none`) или регистра
+  // тулов — пропуск (поведение прежнее; запрос всё равно валиден — его выправит
+  // `repairToolPairing` выше). Открытых вызовов нет — шаг ничего не делает и не
+  // читает историю повторно.
+  if (childSessionId && childHasOpenCalls && extra.sessionManager && extra.toolRegistry) {
+    // Контекст исполнения — тот же, что у вызовов ребёнка (копия `ctx` с сессией
+    // ребёнка и его правилами прав); переисполняются только read-only тулы.
+    const repairContext: ToolContext = {
+      ...ctx,
+      sessionId: childSessionId,
+      extra: {
+        ...(ctx.extra as unknown as Record<string, unknown>),
+        permissionConfig: derivedPermission,
+        todoSessionId: childSessionId,
+        executionBrowserProfile: childBrowserProfile,
+      },
+    };
+    try {
+      const repaired = await repairOpenCallsBeforeTurn({
+        sessionId: childSessionId,
+        sessionManager: extra.sessionManager,
+        ...(extra.eventBus ? { eventBus: extra.eventBus } : {}),
+        execute: async (call: RepairToolCall) => {
+          const toolDef = extra.toolRegistry?.get(call.name);
+          if (!toolDef) return null;
+          // Права ребёнка: те же входы проверки, что у обычного вызова в цикле.
+          const decision = childEvaluator.check({
+            toolName: call.name,
+            params: call.args,
+            workingDir: ctx.workingDir,
+            ...(ctx.allowedRoots && ctx.allowedRoots.length > 0
+              ? { allowedRoots: ctx.allowedRoots }
+              : {}),
+            capabilities: toolDef.capabilities,
+            agentCapabilities: subagentDef?.capabilities,
+            sessionMode: childSessionMode,
+            planMode: childPlanMode,
+            planApproved: childPlanApproved,
+            mcpToolSettings: childMcpToolSettings,
+            shellPolicy: extra.shellPolicy,
+            protectedPaths: extra.protectedPaths,
+            protectedPathsEnabled: extra.protectedPathsEnabled,
+            runtimeDeps: extra.runtimeDeps,
+            workspaceReady: extra.workspaceReady,
+          });
+          // `deny`/`ask` — не переисполняем (подтверждение до старта шага
+          // подтверждать некому): вызов закроется tombstone'ом.
+          if (decision.action !== 'allow') return null;
+          const result = await executeToolDef(toolDef, call.args, repairContext, call.name);
+          return { content: result.content, ...(result.metadata ? { metadata: result.metadata } : {}) };
+        },
+      });
+      const closed = repaired.resolved + repaired.replayed + repaired.tombstoned + repaired.failed;
+      if (closed > 0) {
+        // Без содержимого — только счётчики.
+        info(
+          'SUBAGENT',
+          `закрыто открытых вызовов ребёнка ${childSessionId}: ${closed} (replay ${repaired.replayed}, tombstone ${repaired.tombstoned + repaired.failed})`,
+        );
+      }
+    } catch (err) {
+      // Восстановление хода не должно ломать прогон: запрос всё равно валиден
+      // (`repairToolPairing`), а ошибка видна в журнале.
+      warning(
+        'SUBAGENT',
+        `закрытие открытых вызовов ребёнка не удалось: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   // ADR-070 §2.9: список тулов саб-агента постоянен (без режимной фильтрации).

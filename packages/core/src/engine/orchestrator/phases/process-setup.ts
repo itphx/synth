@@ -51,7 +51,12 @@ import { sessionMessagesToLlm, resolveTurnQuery } from '../prompt-info.js';
 import { resolveHistoryNormalization } from '../history-normalize.js';
 import { DEFAULT_CHARS_PER_TOKEN } from '../../context/token-ratio.js';
 import { t as sm } from '../../system-messages.js';
-import { warning } from '../../../logger.js';
+import { info, warning } from '../../../logger.js';
+// ADR-155 (аддендум): открытые tool-вызовы закрываются **в начале хода** —
+// здесь уже есть таймауты инструментов, живой `abortSignal` и permission-слой
+// (в boot переисполнение заблокировало бы старт инстанса).
+import { findOpenToolCallsInHistory } from '../turn-repair.js';
+import type { RepairOpenCallsResult } from '../turn-repair-replay.js';
 
 /** Результат фаз `_processMessage` (структурно = `ProcessMessageResult`). */
 export interface ProcessSetupResult {
@@ -338,6 +343,23 @@ export interface ProcessSetupDeps {
    * Не задана — телеметрия не ведётся; ошибка колбэка не влияет на ход.
    */
   onMemoryContext?: (entries: readonly MemoryContextEntry[]) => void;
+  /**
+   * ADR-155 (аддендум): закрыть открытые tool-вызовы **до** сборки запроса
+   * (резолвер → переисполнение `replay` → tombstone).
+   *
+   * Шаг не задан (моки/шаги вне оркестратора) — пропуск: прежнее поведение.
+   * Вызывается только когда в хвосте истории есть открытые вызовы, и получает
+   * провайдера хода (к моменту шага он уже выбран): переисполнение идёт тем же
+   * контуром, что обычный вызов тула.
+   */
+  repairOpenCalls?: (turn: RepairTurnProvider) => Promise<RepairOpenCallsResult>;
+}
+
+/** Провайдер хода для шага закрытия открытых вызовов. */
+export interface RepairTurnProvider {
+  provider: BaseProvider;
+  providerName: string;
+  modelName: string;
 }
 
 /**
@@ -428,6 +450,49 @@ export async function runProcessSetup(
     stream_enabled: session.settings.streamEnabled,
     context_optimization: session.settings.contextOptimization,
   });
+
+  // ADR-155 (аддендум): закрытие открытых tool-вызовов **здесь**, потому что:
+  //  - провайдер хода уже выбран (переисполнение идёт тем же контуром тулов);
+  //  - `applyStateMessageSync` и оптимизатор ниже работают с `session.messages`
+  //    — шаг вставлен ДО них, чтобы сборка запроса шла по закрытому хвосту;
+  //  - отмена/таймауты инструментов и permission-слой уже доступны.
+  // Незакрытый хвост `assistant(tool_calls)` иначе ушёл бы провайдеру как 400
+  // (`invalid_request_error`) либо `repairToolPairing` переписал бы его на
+  // отправке уже после готовой сборки контекста.
+  if (deps.repairOpenCalls) {
+    // Дешёвая проверка по локальному снимку: обычный ход ничего не платит за
+    // I/O. Решение о записи шов принимает сам — повторно, под локом сессии.
+    if (findOpenToolCallsInHistory(session.messages).length > 0) {
+      let repair: RepairOpenCallsResult | undefined;
+      try {
+        repair = await deps.repairOpenCalls({ provider, providerName, modelName });
+      } catch (err) {
+        // Восстановление хода не должно валить ход: без закрытия запрос уйдёт
+        // с разрывом, и провайдер ответит ошибкой — это видно и так.
+        warning(
+          'ORCHESTRATOR',
+          `закрытие открытых вызовов не удалось: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        repair = undefined;
+      }
+      const closed = repair
+        ? repair.resolved + repair.replayed + repair.tombstoned + repair.failed
+        : 0;
+      if (repair && closed > 0) {
+        // Без содержимого — только счётчики (в истории могут быть секреты).
+        info(
+          'ORCHESTRATOR',
+          `закрыто открытых вызовов: ${closed} (replay ${repair.replayed}, tombstone ${repair.tombstoned + repair.failed})`,
+        );
+        // Перечитываем сессию: иначе состояние/промпт/оптимизатор соберутся
+        // по старой истории и закрывающие результаты не попадут в LLM-сообщения.
+        // Запись — локальный снимок «в целом» (`Object.assign`): тот же объект
+        // передал вызывающий, поэтому и цикл шага дальше видит закрытый хвост.
+        const refreshed = await deps.sessionManager.getSession(session.id);
+        if (refreshed) Object.assign(session, refreshed);
+      }
+    }
+  }
 
   // ADR-070 §2.8: синхронизируем режим/план/todo durable state-сообщениями
   // истории (до сборки LLM-сообщений). Идемпотентно — при неизменном

@@ -30,6 +30,11 @@ import { FileStore } from '../../../storage/file-store.js';
 import { SessionManager } from '../../../sessions/manager.js';
 import { EventBus } from '../../../events/bus.js';
 import { HookBus } from '../../hooks/hook-bus.js';
+// ADR-155 (аддендум): каталог стратегий восстановления (`ToolDefinition.recovery`)
+// наполняется агрегатором встроенных тулов — на композиционном корне это делает
+// создание реестра; в тесте грузим явно, иначе `read_file` выглядел бы «тулом вне
+// каталога» и переисполнение шло бы по tombstone-ветке.
+import '../index.js';
 import { ToolRegistry } from '../registry.js';
 import { todoWriteTool } from '../todo.js';
 import { executeShellTool } from '../shell.js';
@@ -2231,6 +2236,59 @@ describe('run-cycle — hooks (ADR-030)', () => {
     expect(tombstoneIndex).toBeLessThan(stopIndex);
     expect(saved.messages[tombstoneIndex]!.content).toBe(sm('tool.result_lost'));
     // История ребёнка протокольно валидна: висячих вызовов нет.
+    expect(findOpenToolCallsInHistory(saved.messages)).toEqual([]);
+  });
+
+  it('открытые вызовы ребёнка закрываются переисполнением до первого шага (ADR-155 аддендум)', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const child = await sessionManager.createSession({
+      title: 'C', parentId: parent.id, sessionOrigin: 'subagent',
+    });
+    // Разрыв от прошлого прогона/рестарта: `assistant(tool_calls)` без результата.
+    // `read_file` объявлен как `recovery: 'replay'` — переисполнение безопасно.
+    await sessionManager.addMessage(child.id, {
+      id: generateId(),
+      role: MessageRole.ASSISTANT,
+      seq: 0,
+      origin: 'local',
+      parts: [makeTextPart('читаю')],
+      content: 'читаю',
+      toolCalls: [{
+        id: 'c_open',
+        type: 'function',
+        function: { name: 'read_file', arguments: JSON.stringify({ path: 'a.txt' }) },
+      }],
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+    });
+    const { provider } = scriptedProvider([[{ isFinal: true, content: 'готово' }]]);
+    const { registry, counters } = makeRegistry({ read_file: () => ({ content: 'READ_OK' }) });
+
+    const result = await runSubagent(makeConfig({
+      extra: makeExtra({
+        provider,
+        toolRegistry: registry,
+        sessionManager,
+        sessionId: parent.id,
+        // Права ребёнка: разрешаем переисполнение явно.
+        permissionConfig: { rules: { read_file: 'allow' }, askTimeoutMs: 1000 },
+      }),
+      childSessionId: child.id,
+      parentSessionId: parent.id,
+    }));
+
+    expect(result.isError).toBeFalsy();
+    // Переисполнение состоялось ровно один раз (аргументы — из истории вызова).
+    expect(counters.read_file).toBe(1);
+    const saved = (await sessionManager.getSession(child.id))!;
+    const tool = saved.messages.find((m) => m.role === MessageRole.TOOL && m.toolCallId === 'c_open');
+    expect(tool).toBeDefined();
+    expect(tool!.content).toBe('READ_OK');
+    expect(tool!.metadata?.repair).toBe('replayed');
+    expect(tool!.metadata?.recovery).toBe('replay');
+    // Протокол ребёнка валиден: открытых вызовов не осталось.
     expect(findOpenToolCallsInHistory(saved.messages)).toEqual([]);
   });
 
