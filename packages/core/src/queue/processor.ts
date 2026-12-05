@@ -38,8 +38,9 @@ export function publishQueueState(
   eventBus.publish(sessionId, 'queue.state', {
     pendingCount: Math.max(0, state.pendingCount),
     steerCount: Math.max(0, state.steerCount),
-    // Элементы очереди — аддитивное поле (клиент без него работает как прежде).
-    ...(state.items ? { items: state.items } : {}),
+    // Состав очереди — обязателен (см. `QueueStatePayload.items`): по нему
+    // клиент применяет панель без запроса к DTO.
+    items: state.items,
   });
 }
 
@@ -84,7 +85,7 @@ export function queueCounts(session: QueueCountsSource | null | undefined): Queu
   // неизвестен: отдаём stream_id в обоих полях — клиент увидит `starting`.
   const startingId = session?.currentStream?.streamId;
   if (startingId && !items.some((item) => item.streamId === startingId)) {
-    items.unshift({ id: startingId, streamId: startingId, status: 'starting' });
+    items.unshift({ id: startingId, streamId: startingId, status: 'starting', synthetic: true });
   }
   return {
     pendingCount: pending.length,

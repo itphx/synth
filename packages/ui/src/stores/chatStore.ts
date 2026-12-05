@@ -432,6 +432,11 @@ export interface QueueStateItem {
   /** Поток строки (`metadata.stream_id`) — второй адрес снятия, см. выше. */
   streamId?: string
   status?: QueueItemStatus
+  /**
+   * Синтетический элемент состава: живой стрим без сообщения в очереди.
+   * Строки панели у него нет — при применении состава пропускается.
+   */
+  synthetic?: true
 }
 
 export interface QueuedMessage {
@@ -914,7 +919,15 @@ interface ChatStore {
    * по `streamId`), а сверка состава (`reconcileQueueFromApi`) уточняет состав,
    * а не служит способом снятия.
    */
-  setQueueItems: (sessionId: string, items: QueueStateItem[]) => void
+  /**
+   * Применить **состав** очереди из события `queue.state` (ADR-118 §4).
+   *
+   * Возвращает `true`, если состав изменился (строка добавлена или снята) —
+   * вызывающий по этому признаку один раз перечитывает DTO за текстами.
+   * Смена статуса (`queued → starting`) составом не считается: она
+   * применяется локально, без запроса.
+   */
+  setQueueItems: (sessionId: string, items: QueueStateItem[]) => boolean
   addPendingMessage: (sessionId: string, msg: QueuedMessage) => void
   /**
    * Подтверждение строки очереди серверным событием: строка с тем же `id`
@@ -1511,32 +1524,66 @@ export const useChatStore = create<ChatStore>((set) => ({
       }
     }),
 
-  setQueueItems: (sessionId, items) =>
+  setQueueItems: (sessionId, items) => {
+    /**
+     * Состав изменился (строка добавлена/снята) — вызывающий перечитает DTO за
+     * текстами. Смена статуса составом не считается.
+     */
+    let compositionChanged = false
     set((s) => {
-      const current = s.pendingBySession[sessionId]
-      if (!current || current.length === 0) return s
+      const current = s.pendingBySession[sessionId] ?? []
       const byId = new Map<string, QueueStateItem>()
       for (const item of items) {
         const id = typeof item?.id === 'string' ? item.id : ''
         if (!id) continue
         byId.set(id, item)
       }
+      // 1. Существующие строки: статус и (если ещё не знали) `streamId`.
+      //    Строки, которой нет в `items`, статус **не понижаем** — понижение
+      //    `starting → queued` мигало бы «В очереди» на кадр claim'а; снимает
+      //    строку состав (шаг 2).
       let changed = false
-      const pending = current.map((msg) => {
+      const kept: QueuedMessage[] = []
+      for (const msg of current) {
         const found = msg.id ? byId.get(msg.id) : undefined
-        // Строки нет в `items` — статус не трогаем (см. doc `setQueueItems`):
-        // понижение `starting → queued` мигало бы «В очереди» на кадр claim'а.
+        if (msg.id && !found && !msg.sending) {
+          // Строки нет в серверном составе — её сняли (обработали/вернули/
+          // очистили). Оптимистичную (`sending`) не трогаем: сервер её ещё не
+          // подтвердил, кадр мог обогнать приём.
+          compositionChanged = true
+          continue
+        }
         const status: QueueItemStatus = (found?.status ?? msg.status) ?? 'queued'
-        // `streamId` — уточнение адреса строки (событие может обогнать DTO).
-        // Известное не перезаписываем: у одного `Message.id` поток не меняется.
         const streamId = msg.streamId || found?.streamId || undefined
-        if (msg.status === status && (msg.streamId || undefined) === streamId) return msg
+        if (msg.status === status && (msg.streamId || undefined) === streamId) {
+          kept.push(msg)
+          continue
+        }
         changed = true
-        return streamId ? { ...msg, status, streamId } : { ...msg, status }
-      })
-      if (!changed) return s
-      return { pendingBySession: { ...s.pendingBySession, [sessionId]: pending } }
-    }),
+        kept.push(streamId ? { ...msg, status, streamId } : { ...msg, status })
+      }
+      // 2. Новые элементы состава: строка-заглушка без текста (текст придёт из
+      //    DTO после перечитывания). Синтетический элемент (`synthetic`) —
+      //    живой стрим без сообщения в очереди: строки панели у него нет.
+      const known = new Set(kept.map((msg) => msg.id).filter(Boolean) as string[])
+      for (const item of items) {
+        if (item.synthetic) continue
+        const id = typeof item?.id === 'string' ? item.id : ''
+        if (!id || known.has(id)) continue
+        compositionChanged = true
+        kept.push({
+          id,
+          content: '',
+          agentRole: null,
+          status: item.status === 'starting' ? 'starting' : 'queued',
+          ...(item.streamId ? { streamId: item.streamId } : {}),
+        })
+      }
+      if (!changed && !compositionChanged) return s
+      return { pendingBySession: { ...s.pendingBySession, [sessionId]: kept } }
+    })
+    return compositionChanged
+  },
 
   addPendingMessage: (sessionId, msg) =>
     set((s) => {

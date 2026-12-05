@@ -77,11 +77,12 @@ describe('message.enqueued: очередь в ленте не показывае
     dispatch(makeEvent('queue.state', 's1', {
       pendingCount: 1,
       steerCount: 0,
-      items: [{ id: 'st-1', status: 'queued' }],
+      items: [{ id: 'm-q', streamId: 'st-1', status: 'queued' }],
     }))
 
-    const pending = useChatStore.getState().pendingBySession['s1']
-    expect(pending).toBeUndefined()
+    // Строка очереди живёт в панели (не в ленте), счётчик — из события.
+    const pending = useChatStore.getState().pendingBySession['s1'] ?? []
+    expect(pending.map((m) => m.id)).toEqual(['m-q'])
     expect(useChatStore.getState().queueBySession['s1']).toMatchObject({ pendingCount: 1 })
   })
 })
@@ -186,7 +187,11 @@ describe('message.enqueued: вклинивание живёт в ленте до
       messages: [],
       pending_messages: [{ id: 'm-steer', role: 'user', content: 'вмешательство' }],
     } as never)
-    dispatch(makeEvent('queue.state', 's1', { pendingCount: 1, steerCount: 1 }))
+    dispatch(makeEvent('queue.state', 's1', {
+      pendingCount: 1,
+      steerCount: 1,
+      items: [{ id: 'm-steer', status: 'queued' }],
+    }))
 
     await vi.waitFor(() => {
       expect(getSession.mock.calls.length).toBeGreaterThan(0)
@@ -201,11 +206,17 @@ describe('message.enqueued: вклинивание живёт в ленте до
       pending_messages: [{ id: 'm-q', role: 'user', content: 'в очереди' }],
     } as never)
 
-    dispatch(makeEvent('queue.state', 's1', { pendingCount: 1, steerCount: 0 }))
+    dispatch(makeEvent('queue.state', 's1', {
+      pendingCount: 1,
+      steerCount: 0,
+      items: [{ id: 'm-q', status: 'queued' }],
+    }))
 
     await vi.waitFor(() => {
       const pending = useChatStore.getState().pendingBySession['s1'] ?? []
       expect(pending.map((m) => m.id)).toEqual(['m-q'])
+      // Текст строки — из DTO (в событии его нет по контракту).
+      expect(pending[0]?.content).toBe('в очереди')
     })
   })
 

@@ -103,48 +103,39 @@ describe('transportStore: queue.state → счётчики очереди (ADR-1
     expect(pending[1]).toMatchObject({ id: 'm2', status: 'queued' })
   })
 
-  it('без items статусы строк не понижаются: состав уточняет DTO, а не догадка', () => {
-    // Старое ядро `items` не присылает вовсе, новый `starting` строки — не
-    // повод перекрашивать её в «В очереди»: понижение — это шум на кадр
-    // (мини-версия дефекта). Снятие/раскраска — дело сверки состава.
-    useChatStore.getState().setPendingMessages('s1', [
-      { id: 'm1', content: 'первое', status: 'starting' },
-      { id: 'm2', content: 'второе' },
-    ])
-    // Серверные счётчики уже известны клиенту — сам по себе этот кадр счётчики не меняет.
-    useChatStore.getState().setQueueCounts('s1', 2, 0)
 
-    dispatch(makeEvent('queue.state', 's1', { pendingCount: 2, steerCount: 0 }))
-
-    const pending = useChatStore.getState().pendingBySession['s1'] ?? []
-    expect(pending.map((p) => p.id)).toEqual(['m1', 'm2'])
-    expect(pending[0]?.status).toBe('starting')
-    expect(pending[1]?.status).toBe('queued')
-    expect(vi.mocked(synthApi.getSession)).not.toHaveBeenCalled()
-  })
-
-  it('мусор в items отбрасывается: строки не заводятся и не перекрашиваются', () => {
+  it('мусор в items отбрасывается: строки не заводятся', () => {
     useChatStore.getState().setPendingMessages('s1', [
       { id: 'm1', content: 'первое' },
       { id: 'm2', content: 'второе' },
     ])
 
-    dispatch(makeEvent('queue.state', 's1', { pendingCount: 2, steerCount: 0, items: [{}, null, 'm9'] }))
+    // Состав — источник истины: мусорные записи не заводят строк, а строки,
+    // которых в составе нет, снимаются (их обработали/вернули/очистили).
+    dispatch(makeEvent('queue.state', 's1', { pendingCount: 0, steerCount: 0, items: [{}, null, 'm9'] }))
 
     const pending = useChatStore.getState().pendingBySession['s1'] ?? []
-    expect(pending.map((p) => p.id)).toEqual(['m1', 'm2'])
-    expect(pending[0]?.status).toBe('queued')
-    expect(pending[1]?.status).toBe('queued')
+    expect(pending).toHaveLength(0)
   })
 
-  it('неизвестный id не заводит строку (тексты — только из API)', () => {
+  it('неизвестный id заводит строку-заглушку (текст придёт из DTO)', () => {
+    // Состав приходит событием: строка, о которой этот клиент не знал (её
+    // добавил другой клиент), появляется сразу — без текста, он придёт из DTO
+    // по факту изменения состава.
     useChatStore.getState().setPendingMessages('s1', [{ id: 'm1', content: 'первое' }])
 
-    dispatch(makeEvent('queue.state', 's1', { items: [{ id: 'm-unknown', status: 'starting' }] }))
+    dispatch(makeEvent('queue.state', 's1', {
+      pendingCount: 2,
+      steerCount: 0,
+      items: [
+        { id: 'm1', streamId: 'm1', status: 'queued' },
+        { id: 'm-unknown', streamId: 'stream-9', status: 'queued' },
+      ],
+    }))
 
     const pending = useChatStore.getState().pendingBySession['s1'] ?? []
-    expect(pending).toHaveLength(1)
-    expect(pending[0]).toMatchObject({ id: 'm1', status: 'queued' })
+    expect(pending.map((p) => p.id)).toEqual(['m1', 'm-unknown'])
+    expect(pending[1]).toMatchObject({ id: 'm-unknown', streamId: 'stream-9', content: '' })
   })
 
   /**
@@ -175,10 +166,11 @@ describe('transportStore: queue.state → счётчики очереди (ADR-1
     expect(pending[0]).toMatchObject({ id: 'msg-notify', status: 'starting' })
   })
 
-  it('claim сообщения не понижает строку: `starting` без совпадения остаётся `starting`', () => {
+  it('claim сообщения: строка снимается составом, а не понижается до queued', () => {
     // В момент claim сообщение уходит из `pendingMessages`, а синтетический
-    // элемент приходит с `id` = `streamId` — строки с таким id нет. Понижение
-    // `starting → queued` мигало бы «В очереди» на каждый такой кадр.
+    // элемент приходит с `id` = `streamId` и `synthetic: true` — строки с таким
+    // id нет. Строка снимается (её нет в составе), а не перекрашивается в
+    // «В очереди» — прежнее понижение мигало на каждый такой кадр.
     useChatStore.getState().setPendingMessages('s1', [
       { id: 'msg-notify', content: 'отчёт саб-агента', status: 'starting' },
     ])
@@ -187,11 +179,11 @@ describe('transportStore: queue.state → счётчики очереди (ADR-1
     dispatch(makeEvent('queue.state', 's1', {
       pendingCount: 1,
       steerCount: 0,
-      items: [{ id: 'stream-42', streamId: 'stream-42', status: 'starting' }],
+      items: [{ id: 'stream-42', streamId: 'stream-42', status: 'starting', synthetic: true }],
     }))
 
     const pending = useChatStore.getState().pendingBySession['s1'] ?? []
-    expect(pending[0]).toMatchObject({ id: 'msg-notify', status: 'starting' })
+    expect(pending).toHaveLength(0)
   })
 
   it('синтетический starting (id = streamId, строки нет) не трогает и не снимает чужие строки', async () => {
@@ -209,130 +201,21 @@ describe('transportStore: queue.state → счётчики очереди (ADR-1
       pendingCount: 2,
       steerCount: 0,
       items: [
-        { id: 'stream-live', streamId: 'stream-live', status: 'starting' },
+        // Синтетический элемент — живой стрим без сообщения в очереди.
+        { id: 'stream-live', streamId: 'stream-live', status: 'starting', synthetic: true },
         { id: 'm2', streamId: 'stream-2', status: 'queued' },
       ],
     }))
 
     // Строка `m2` ни перекрашена, ни снята: синтетический элемент адресует
-    // поток, а не строку панели.
+    // поток, а не строку панели, и фантомной строки не заводит.
     const pending = useChatStore.getState().pendingBySession[sid] ?? []
     expect(pending.map((p) => p.id)).toEqual(['m2'])
     expect(pending[0]).toMatchObject({ id: 'm2', status: 'queued' })
-    // Состав при этом сверяется (локально «в работе» никого нет) и остаётся тем же.
-    await vi.waitFor(() => {
-      expect(vi.mocked(synthApi.getSession)).toHaveBeenCalledTimes(1)
-    })
-    expect(useChatStore.getState().pendingBySession[sid]?.map((p) => p.id)).toEqual(['m2'])
-    expect(useChatStore.getState().startingBySession[sid]).toBeNull()
+    // Состав не изменился — запрос за текстами не нужен.
+    expect(vi.mocked(synthApi.getSession)).not.toHaveBeenCalled()
   })
 
-  /**
-   * Защита от залипания состава: переход `queued → starting` счётчики **не**
-   * меняет (`pendingCount` считает и in-flight элемент), поэтому состав панели
-   * перечитывается ещё и при расхождении наборов id. Повторный `queue.state` с
-   * тем же набором второй запрос не запускает — иначе получился бы шторм
-   * `GET /sessions/:id` на каждом событии.
-   */
-  it('расхождение набора id перечитывает состав; повтор того же набора — без запроса', async () => {
-    function mockSession(pending: Array<Record<string, unknown>>): void {
-      vi.mocked(synthApi.getSession).mockResolvedValue({
-        id: 's1',
-        messages: [],
-        pending_messages: pending,
-        pending_count: pending.length,
-      } as never)
-    }
-    mockSession([{ id: 'm2', content: 'ждёт', queue_status: 'queued' }])
-    useChatStore.getState().setPendingMessages('s1', [{ id: 'm2', content: 'ждёт' }])
-    useChatStore.getState().updateQueueCount('s1', 1)
-    // Серверные счётчики уже известны клиенту — значит сам по себе этот
-    // `queue.state` счётчики не меняет (как при взятии сообщения в работу).
-    useChatStore.getState().setQueueCounts('s1', 2, 0)
-
-    const items = [
-      { id: 'stream-live', streamId: 'stream-live', status: 'starting' },
-      { id: 'm2', streamId: 's2', status: 'queued' },
-    ]
-
-    dispatch(makeEvent('queue.state', 's1', { pendingCount: 2, steerCount: 0, items }))
-    await vi.waitFor(() => {
-      expect(vi.mocked(synthApi.getSession)).toHaveBeenCalledTimes(1)
-    })
-
-    // Тот же набор повторно (догон/дубль события) — новых запросов нет.
-    dispatch(makeEvent('queue.state', 's1', { pendingCount: 2, steerCount: 0, items }))
-    await Promise.resolve()
-    expect(vi.mocked(synthApi.getSession)).toHaveBeenCalledTimes(1)
-  })
-
-  /**
-   * Антишторм — не «запомнили набор навсегда», а флаг в полёте + подпись по
-   * **успешному** ответу: один неудачный `GET /sessions/:id` (реконнект, 502,
-   * отмена) глушится в `reconcileQueueFromApi`, и если бы подпись писалась до
-   * запроса, набор навсегда остался бы «сверенным» — дефект (`queued →
-   * starting`, счётчики не меняются) вернулся бы и висел до следующего
-   * изменения состава.
-   */
-  it('ошибка сверки не запоминает набор: следующий кадр с тем же набором запрашивает снова', async () => {
-    const sid = 's-reconcile-error'
-    vi.mocked(synthApi.getSession)
-      .mockRejectedValueOnce(new Error('502 Bad Gateway'))
-      .mockResolvedValue({
-        id: sid,
-        messages: [],
-        pending_messages: [{ id: 'm1', content: 'ждёт', queue_status: 'queued' }],
-      } as never)
-    useChatStore.getState().setPendingMessages(sid, [{ id: 'm1', content: 'ждёт' }])
-    useChatStore.getState().updateQueueCount(sid, 1)
-    useChatStore.getState().setQueueCounts(sid, 2, 0)
-
-    const items = [
-      { id: 'stream-live', streamId: 'stream-live', status: 'starting' },
-      { id: 'm1', streamId: 'stream-1', status: 'queued' },
-    ]
-
-    dispatch(makeEvent('queue.state', sid, { pendingCount: 2, steerCount: 0, items }))
-    await vi.waitFor(() => {
-      expect(vi.mocked(synthApi.getSession)).toHaveBeenCalledTimes(1)
-    })
-    // Даём цепочке `.catch(() => false) → then(снять флаг)` доиграть макротакт.
-    await new Promise((resolve) => setTimeout(resolve, 0))
-
-    dispatch(makeEvent('queue.state', sid, { pendingCount: 2, steerCount: 0, items }))
-    await vi.waitFor(() => {
-      expect(vi.mocked(synthApi.getSession)).toHaveBeenCalledTimes(2)
-    })
-  })
-
-  it('успешная сверка запоминает набор: повторный кадр с ним запроса не делает', async () => {
-    const sid = 's-reconcile-ok'
-    vi.mocked(synthApi.getSession).mockResolvedValue({
-      id: sid,
-      messages: [],
-      pending_messages: [{ id: 'm1', content: 'ждёт', queue_status: 'queued' }],
-    } as never)
-    useChatStore.getState().setPendingMessages(sid, [{ id: 'm1', content: 'ждёт' }])
-    useChatStore.getState().updateQueueCount(sid, 1)
-    useChatStore.getState().setQueueCounts(sid, 2, 0)
-
-    // Набор **устойчиво** не сходится (синтетический `starting` — id = streamId,
-    // строки панели у него нет) — только подпись не даёт шторму `GET /sessions/:id`.
-    const items = [
-      { id: 'stream-live', streamId: 'stream-live', status: 'starting' },
-      { id: 'm1', streamId: 'stream-1', status: 'queued' },
-    ]
-
-    dispatch(makeEvent('queue.state', sid, { pendingCount: 2, steerCount: 0, items }))
-    await vi.waitFor(() => {
-      expect(vi.mocked(synthApi.getSession)).toHaveBeenCalledTimes(1)
-    })
-    await new Promise((resolve) => setTimeout(resolve, 0))
-
-    dispatch(makeEvent('queue.state', sid, { pendingCount: 2, steerCount: 0, items }))
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(vi.mocked(synthApi.getSession)).toHaveBeenCalledTimes(1)
-  })
 })
 
 /**
@@ -360,7 +243,16 @@ describe('transportStore: состав панели очереди — по queu
       { id: 'm2', content: 'ждёт', queue_status: 'queued' },
     ])
 
-    dispatch(makeEvent('queue.state', 's1', { pendingCount: 2, steerCount: 0 }))
+    // Состав приходит **событием** (обязательное `items`): in-flight элемент —
+    // `starting`, остальные — `queued`.
+    dispatch(makeEvent('queue.state', 's1', {
+      pendingCount: 2,
+      steerCount: 0,
+      items: [
+        { id: 'm1', streamId: 'm1', status: 'starting' },
+        { id: 'm2', streamId: 'm2', status: 'queued' },
+      ],
+    }))
 
     await vi.waitFor(() => {
       const pending = useChatStore.getState().pendingBySession['s1'] ?? []
@@ -372,7 +264,11 @@ describe('transportStore: состав панели очереди — по queu
   it('in-flight нет в очереди — показываются все строки (позиционный срез терял первую)', async () => {
     mockSession([{ id: 'm2', content: 'ждёт', queue_status: 'queued' }])
 
-    dispatch(makeEvent('queue.state', 's1', { pendingCount: 1, steerCount: 0 }))
+    dispatch(makeEvent('queue.state', 's1', {
+      pendingCount: 1,
+      steerCount: 0,
+      items: [{ id: 'm2', streamId: 'm2', status: 'queued' }],
+    }))
 
     await vi.waitFor(() => {
       const pending = useChatStore.getState().pendingBySession['s1'] ?? []
@@ -387,7 +283,14 @@ describe('transportStore: состав панели очереди — по queu
       { id: 'm1', content: 'в работе', queue_status: 'starting' },
     ])
 
-    dispatch(makeEvent('queue.state', 's1', { pendingCount: 2, steerCount: 0 }))
+    dispatch(makeEvent('queue.state', 's1', {
+      pendingCount: 2,
+      steerCount: 0,
+      items: [
+        { id: 'm2', streamId: 'm2', status: 'queued' },
+        { id: 'm1', streamId: 'm1', status: 'starting' },
+      ],
+    }))
 
     await vi.waitFor(() => {
       const pending = useChatStore.getState().pendingBySession['s1'] ?? []
@@ -606,8 +509,14 @@ describe('transportStore: stream.start снимает строку очеред�
       pending_count: 1,
     } as never)
 
-    // Сверка состава (счётчики изменились) — состав и адреса строк из API.
-    dispatch(makeEvent('queue.state', 's1', { pendingCount: 1, steerCount: 0 }))
+    // Состав приходит событием (строка новая → изменение состава), а адрес
+    // потока (`metadata.stream_id`) — из DTO, который перечитывается по факту
+    // изменения состава.
+    dispatch(makeEvent('queue.state', 's1', {
+      pendingCount: 1,
+      steerCount: 0,
+      items: [{ id: 'msg-notify', status: 'queued' }],
+    }))
 
     await vi.waitFor(() => {
       const pending = useChatStore.getState().pendingBySession['s1'] ?? []

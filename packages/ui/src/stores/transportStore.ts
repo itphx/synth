@@ -108,7 +108,7 @@ function refreshSessionFromApi(sid: string) {
       const usage = sess.context_usage
       if (usage) useChatStore.getState().setContextUsage(sid, usage)
     })
-    .catch(() => {})
+    .catch(() => false)
 }
 
 /**
@@ -705,12 +705,6 @@ export function mergeServerMessages(
  */
 export async function resyncAfterReconnect(): Promise<void> {
   if (useTransportStore.getState().versionMismatch) return
-  // Антишторм-подпись `queue.state.items` относится к прежнему соединению: пока
-  // связи не было, кадры `queue.state` потеряны, и набор мог измениться молча
-  // (другой клиент переставил/вернул сообщения). Без сброса первый же кадр с
-  // прежним набором не запустил бы сверку состава — и строка снова залипла бы
-  // в «В очереди» (тот же дефект, ради которого подпись существует).
-  reconciledQueueItems.clear()
   await useSessionsStore.getState().loadSessions()
   if (useTransportStore.getState().versionMismatch) return
 
@@ -1027,6 +1021,9 @@ function extractQueueItems(raw: unknown): QueueStateItem[] {
       id,
       ...(streamId ? { streamId } : {}),
       ...(status ? { status } : {}),
+      // Синтетический элемент (живой стрим без сообщения в очереди) — не строка
+      // панели: помечаем, чтобы `setQueueItems` его пропустил.
+      ...(item.synthetic === true ? { synthetic: true as const } : {}),
     })
   }
   return items
@@ -1478,8 +1475,15 @@ function appendDeltaBlock<T extends { text: string; iteration: number }>(
  * `true` — состав обновлён, `false` — запрос не удался (`pending_messages` в DTO
  * нет — тоже неудача: уточнять состав нечем).
  */
+/** Запросы за текстами строк очереди в полёте (single-flight по сессии). */
+const queueReconcileInflight = new Map<string, Promise<boolean>>()
+
 function reconcileQueueFromApi(sid: string): Promise<boolean> {
-  return synthApi.getSession(sid)
+  // Single-flight: пока запрос за текстами идёт, повторный кадр `queue.state`
+  // (догон после реконнекта, дубль события) второй не запускает — шторма нет.
+  const inflight = queueReconcileInflight.get(sid)
+  if (inflight) return inflight
+  const request = synthApi.getSession(sid)
     .then((session) => {
       const data = session as unknown as Record<string, unknown>
       const pending = data.pending_messages as Array<Record<string, unknown>> | undefined
@@ -1521,6 +1525,11 @@ function reconcileQueueFromApi(sid: string): Promise<boolean> {
       return true
     })
     .catch(() => false)
+    .finally(() => {
+      if (queueReconcileInflight.get(sid) === request) queueReconcileInflight.delete(sid)
+    })
+  queueReconcileInflight.set(sid, request)
+  return request
 }
 
 /**
@@ -1699,108 +1708,6 @@ function extractDroppedMessageIds(payload: Record<string, unknown>): string[] {
     for (const item of raw) push(item)
   }
   return ids
-}
-
-/**
- * Изменились ли серверные счётчики очереди сессии (с последнего `queue.state`).
- *
- * Счётчики сервера включают сообщение текущего хода, а счётчик в сторе
- * (`pendingCount`) считает только показанные строки панели — сравнивать их
- * между собой нельзя, поэтому серверные значения лежат отдельно
- * (`QueueState.serverCounts`).
- */
-function queueCountsChanged(sid: string, pendingCount: number, steerCount: number): boolean {
-  const prev = useChatStore.getState().queueBySession[sid]?.serverCounts
-  if (!prev) return true
-  return prev.pendingCount !== pendingCount || prev.steerCount !== steerCount
-}
-
-/**
- * Подпись набора `queue.state.items` — состав id элементов.
- *
- * Нужна как антишторм для сверки состава: серверный набор может не сходиться с
- * локальными строками **устойчиво** (например, синтетический элемент «живой
- * стрим без сообщения в очереди»: его `id` — это `stream_id`, строки панели с
- * таким id нет). Без подписи каждый `queue.state` тянул бы `GET /sessions/:id`.
- *
- * Подпись — по `id` и только по нему: **состав** панели задаётся серверными
- * `Message.id` (`pending_messages[].id`), а `streamId` — второй адрес той же
- * строки (`stream.start`), и он в состав ничего не добавляет: сервер вернул
- * `streamId` без `id` — это уточнение адреса, а не новый элемент.
- */
-function queueItemsSignature(items: QueueStateItem[]): string {
-  return items.map((item) => item.id).join('|')
-}
-
-/**
- * Подпись набора, по которому состав панели уже **успешно** перечитан (по сессиям).
- *
- * Пишется только по ответу API (см. `requestQueueReconcile`): ошибка запроса
- * подпись не фиксирует.
- */
-const reconciledQueueItems = new Map<string, string>()
-
-/**
- * Подпись набора, сверка которого сейчас **в полёте** (антишторм).
- *
- * Пока `GET /sessions/:id` не ответил, повторный кадр с тем же набором (догон
- * после реконнекта, дубль события) второй запрос не запускает.
- */
-const pendingQueueReconcile = new Map<string, string>()
-
-/**
- * Состав панели очереди не сходится с серверным набором элементов.
- *
- * Почему это отдельная проверка: `pendingCount` считает и in-flight элемент,
- * поэтому переход `queued → starting` (сообщение взято в работу) счётчики
- * **не меняет** — по одним счётчикам состав не перечитывался, и уже
- * выполняемое сообщение висело в панели с меткой «В очереди» весь ход
- * (репорт владельца: отчёт фонового саб-агента + его же строка в очереди).
- *
- * Сверяем **наборы id**: элемент «в работе» может отсутствовать в
- * `pending_messages` (восстановлено после рестарта) — тогда он приходит
- * отдельным `starting`-элементом (`id` = `streamId`, строки панели у него нет),
- * а локально живёт в `startingBySession`.
- * Пустой/отсутствующий `items` ничего не уточняет — расхождения нет.
- */
-function queueItemsMismatch(sid: string, items: QueueStateItem[]): boolean {
-  if (items.length === 0) return false
-  const chat = useChatStore.getState()
-  const local = new Set<string>()
-  for (const row of chat.pendingBySession[sid] ?? []) {
-    if (row.id) local.add(row.id)
-  }
-  const starting = chat.startingBySession[sid]
-  if (starting) local.add(starting)
-  for (const item of items) {
-    if (!local.has(item.id)) return true
-    local.delete(item.id)
-  }
-  // Локальные строки, которых сервер не знает (лишние) — тоже расхождение:
-  // например, строка осталась от прошлого хода и её давно сняли.
-  return local.size > 0
-}
-
-/**
- * Сверка состава панели по серверному набору id — с антиштормом по подписи.
- *
- * Подпись фиксируется **только по успешному** ответу. Иначе один неудачный
- * `GET /sessions/:id` (реконнект, 502, отмена) навсегда пометил бы набор
- * сверенным (ошибку `reconcileQueueFromApi` глушит), и ровно наш дефект —
- * переход `queued → starting`, который счётчики не меняет, — вернулся бы и
- * висел до следующего изменения состава.
- *
- * Защита от шторма — не «запомнили навсегда», а флаг в полёте
- * (`pendingQueueReconcile`): пока запрос идёт, повторный кадр с той же подписью
- * его не дублирует. После ошибки подпись не запоминается — следующий кадр
- * с тем же набором сверку повторит.
- */
-function requestQueueReconcile(sid: string, signature: string): void {
-  pendingQueueReconcile.set(sid, signature)
-  void reconcileQueueFromApi(sid).then((ok) => {
-    if (ok) reconciledQueueItems.set(sid, signature)
-    if (pendingQueueReconcile.get(sid) === signature) pendingQueueReconcile.delete(sid)
-  })
 }
 
 /**
@@ -3372,27 +3279,18 @@ export function createDispatcher(): EventDispatcher {
       case 'queue.state': {
         const pendingCount = (payload.pendingCount as number) || 0
         const steerCount = (payload.steerCount as number) || 0
-        // `items` — аддитивное поле: `id` — `Message.id` (как в
-        // `pending_messages[].id`) и ключ **состава** панели; `streamId` — второй
-        // адрес той же строки (её снимает `stream.start`), в сверке состава он
-        // не участвует (см. `queueItemsSignature`).
+        // `items` — **обязательное** поле кадра: состав очереди (`id` элемента —
+        // `Message.id`, `streamId` — поток, `synthetic` — живой стрим без
+        // сообщения). Клиент применяет состав сам (добавить/убрать/сменить
+        // статус), поэтому переход `queued → starting` больше не требует сверки
+        // по DTO: счётчики его не меняют, а состав приходит событием.
         const items = extractQueueItems(payload.items)
-        // Сравнение счётчиков — **до** записи новых: `setQueueCounts` обновляет
-        // и серверные значения (`serverCounts`), с которыми сравниваем.
-        const changed = queueCountsChanged(sid, pendingCount, steerCount)
-        // Состав панели сверяем не только по счётчикам: переход `queued →
-        // starting` их не меняет, а расхождение наборов id — меняет панель.
-        const itemsKey = queueItemsSignature(items)
-        const refill = changed
-          || (queueItemsMismatch(sid, items)
-            && reconciledQueueItems.get(sid) !== itemsKey
-            && pendingQueueReconcile.get(sid) !== itemsKey)
         setQueueCounts(sid, pendingCount, steerCount)
-        setQueueItems(sid, items)
-        // Состав панели очереди берётся только из API (тексты и авторы там).
-        // `queue.state` сам `queue.state` не публикует: цикла нет. Подпись
-        // набора фиксируется **по успешному** ответу — внутри `requestQueueReconcile`.
-        if (refill) requestQueueReconcile(sid, itemsKey)
+        const compositionChanged = setQueueItems(sid, items)
+        // DTO нужен только за **текстами** новых строк (в событии их нет по
+        // контракту — утечка). Один запрос на изменение состава; single-flight
+        // внутри `reconcileQueueFromApi` не даёт шторма на повторных кадрах.
+        if (compositionChanged) reconcileQueueFromApi(sid)
         break
       }
 
@@ -4790,11 +4688,9 @@ export function createDispatcher(): EventDispatcher {
         // удалённой сессии не совпадёт ни с одной живой, но карта
         // персистится — забываем запись.
         useNotificationStore.getState().clearSessionAcked(deletedId)
-        // Антишторм-подпись `queue.state.items` (см. `reconciledQueueItems`) —
-        // служебная карта на сессию: у удалённой сессии она уже никогда не
-        // понадобится, а жить эта карта может долго (клиент открыт сутками).
-        reconciledQueueItems.delete(deletedId)
-        pendingQueueReconcile.delete(deletedId)
+        // Запрос за текстами строк очереди в полёте — служебная карта на
+        // сессию: у удалённой она уже никогда не понадобится.
+        queueReconcileInflight.delete(deletedId)
         // Карта троттла самолечения живого хода — служебная так же: у удалённой
         // сессии она уже никогда не понадобится.
         liveRestoreRequestedAt.delete(deletedId)

@@ -415,7 +415,7 @@ export function createMessageRoutes(
     for (const affectedId of retried.affectedIds) {
       eventBus?.publish(sessionId, 'message.updated', { message_id: affectedId, disabled: true });
     }
-    if (eventBus) publishQueueState(eventBus, sessionId, { pendingCount: 0, steerCount: 0 });
+    if (eventBus) publishQueueState(eventBus, sessionId, { pendingCount: 0, steerCount: 0, items: [] });
 
     await onMessagesChanged?.(sessionId, c);
 

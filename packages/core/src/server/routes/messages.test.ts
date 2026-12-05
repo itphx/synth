@@ -368,7 +368,7 @@ describe('Messages API — адресация мутаций по id (ADR-118 §
     expect(calls).toEqual([
       { sid: sessionId, type: 'message.updated', data: { message_id: ids[1], disabled: true } },
       { sid: sessionId, type: 'message.updated', data: { message_id: ids[2], disabled: true } },
-      { sid: sessionId, type: 'queue.state', data: { pendingCount: 0, steerCount: 0 } },
+      { sid: sessionId, type: 'queue.state', data: { pendingCount: 0, steerCount: 0, items: [] } },
     ]);
 
     eventBus.publish.mockClear();

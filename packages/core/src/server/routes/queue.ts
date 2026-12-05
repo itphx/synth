@@ -265,14 +265,14 @@ export function createQueueRoutes(
         throw err;
       }
     }
-    let counts: QueueStatePayload = { pendingCount: 0, steerCount: 0 };
+    let counts: QueueStatePayload = { pendingCount: 0, steerCount: 0, items: [] };
     /** Сколько элементов очереди снято (payload `queue.cleared` и аудит). */
     let clearedCount = 0;
     // Очередь — метаданные: правка атомарная, история не перезаписывается.
     const cleared = await sessionManager.mutateMeta(sessionId, (meta) => {
       clearedCount = meta.pendingMessages.length;
       meta.pendingMessages = [];
-      return { pendingCount: 0, steerCount: meta.steerInbox?.length ?? 0 };
+      return queueCounts(meta);
     });
     if (!cleared.found) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
@@ -374,7 +374,7 @@ export function createQueueRoutes(
     /** ADR-118 §4: id user-сообщений истории, реально удалённых возвратом в поле. */
     const removedMessageIds: string[] = [];
     /** ADR-118 §4: счётчики очереди после извлечения сообщений. */
-    let counts: QueueStatePayload = { pendingCount: 0, steerCount: 0 };
+    let counts: QueueStatePayload = { pendingCount: 0, steerCount: 0, items: [] };
     /**
      * Сколько сообщений реально вернулось в поле ввода.
      *
@@ -471,10 +471,7 @@ export function createQueueRoutes(
         // Очередь сброшена — состояние ретрая (повтор) тоже неактуально.
         s.retry = undefined;
       }
-      counts = {
-        pendingCount: s.pendingMessages.length,
-        steerCount: s.steerInbox?.length ?? 0,
-      };
+      counts = queueCounts(s);
     }, {
       // Возвращать нечего / элемент исчез — мутация не пишется: безобидный
       // вызов не должен оживлять сессию в списках и перезаписывать документ.

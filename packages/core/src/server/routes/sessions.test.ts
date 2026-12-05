@@ -2245,7 +2245,7 @@ describe('POST /api/v2/sessions/:id/clear — события синхрониз�
 
     expect(events).toEqual([
       { type: 'session.messages.cleared', data: { session_id: session.id } },
-      { type: 'queue.state', data: { pendingCount: 0, steerCount: 0 } },
+      { type: 'queue.state', data: { pendingCount: 0, steerCount: 0, items: [] } },
     ]);
   });
 
@@ -3363,7 +3363,7 @@ describe('очистка истории и откат контекста — т�
 
     expect(events).toEqual([
       { type: 'session.messages.cleared', data: { session_id: session.id } },
-      { type: 'queue.state', data: { pendingCount: 0, steerCount: 0 } },
+      { type: 'queue.state', data: { pendingCount: 0, steerCount: 0, items: [] } },
     ]);
   });
 

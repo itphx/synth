@@ -4848,7 +4848,7 @@ export function createSessionRoutes(
     // ADR-118 §4: история очищена (кроме закреплённых) — другие клиенты
     // перечитывают ленту; очередь сброшена (`pendingMessages = []`).
     eventBus.publish(id, 'session.messages.cleared', { session_id: id });
-    publishQueueState(eventBus, id, { pendingCount: 0, steerCount: 0 });
+    publishQueueState(eventBus, id, { pendingCount: 0, steerCount: 0, items: [] });
     // ADR-119: `context_usage` — занятость контекста «прямо сейчас».
     return c.json(
       serializeSession(session, {
