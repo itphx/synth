@@ -188,7 +188,6 @@ async function renderList(
           <MessageList
             messages={list}
             turn={null}
-            retry={null}
             sessionId={sid}
             onCopy={() => {}}
             onToggle={() => {}}

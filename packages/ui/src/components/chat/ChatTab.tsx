@@ -132,7 +132,6 @@ export function ChatTab({ tab }: ChatTabProps) {
   const activeCenterTabId = useUIStore((s) => s.activeCenterTabId)
   const messagesBySession = useChatStore(s => s.messagesBySession)
   const turnBySession = useChatStore(s => s.turnBySession)
-  const retryBySession = useChatStore(s => s.retryBySession)
   const finalErrorBySession = useChatStore(s => s.finalErrorBySession)
   // Снятие durable-плашки человеком (`turnKey` исхода, для которого повтор
   // невозможен) — см. `handleRetryLastFailed`.
@@ -150,7 +149,6 @@ export function ChatTab({ tab }: ChatTabProps) {
   const openDebugModal = useChatStore(s => s.openDebugModal)
   const closeDebugModal = useChatStore(s => s.closeDebugModal)
   const setRetryInput = useChatStore(s => s.setRetryInput)
-  const setStreamRetry = useChatStore(s => s.setStreamRetry)
 
   const sessionId = tab.data.sessionId || tab.id
   // Проект сессии — для плавающей кнопки «Терминал» (терминал живёт в проекте).
@@ -217,7 +215,6 @@ export function ChatTab({ tab }: ChatTabProps) {
   useContextWindowWarning(sessionId, contextUsage.percent, activeCenterTabId === `chat-${sessionId}`)
   const messages = messagesBySession[sessionId] || EMPTY_MESSAGES
   const stickyNotes = stickyNotesBySession[sessionId] || EMPTY_STICKY
-  const streamRetry = retryBySession[sessionId]
   const summarizationPending = summarizationPendingBySession[sessionId] || false
   const finalError = finalErrorBySession[sessionId] || null
   // ADR-118 §1: единственный источник «идёт ход» — активный ход (`turnBySession`).
@@ -706,26 +703,6 @@ export function ChatTab({ tab }: ChatTabProps) {
     },
     [sessionId, notify, t]
   )
-
-  const handleRetryNow = useCallback(async () => {
-    try {
-      await synthApi.retryQueueNow(sessionId)
-      // Стрим снова «работает»: статус ретрая снимем по следующему
-      // событию ретрая (если снова упадёт) или по финалу хода.
-      setStreamRetry(sessionId, null)
-    } catch {
-      notify({ text: t('chat.error.retryNow'), type: 'error', category: 'error', sessionId })
-    }
-  }, [sessionId, streamRetry, setStreamRetry, notify, t])
-
-  const handleCancelRetry = useCallback(async () => {
-    try {
-      await synthApi.cancelQueueRetry(sessionId)
-      setStreamRetry(sessionId, null)
-    } catch {
-      notify({ text: t('chat.error.cancelRetry'), type: 'error', category: 'error', sessionId })
-    }
-  }, [sessionId, setStreamRetry, notify, t])
 
   // «Повторить» после терминальной ошибки хода — **продолжение того же хода**,
   // а не повторная отправка реплики.
@@ -1253,9 +1230,6 @@ export function ChatTab({ tab }: ChatTabProps) {
               selectedIds={selectedIds}
               onToggleSelect={handleToggleSelect}
               onSelectRange={handleSelectRange}
-              retry={streamRetry}
-              onRetryNow={handleRetryNow}
-              onCancelRetry={handleCancelRetry}
               hasOlder={historyPage?.hasMore === true}
               onLoadOlder={handleLoadOlder}
             />

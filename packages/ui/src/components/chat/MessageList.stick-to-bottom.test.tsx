@@ -167,7 +167,6 @@ async function renderList(messages: MessageData[]): Promise<HTMLElement> {
         <MessageList
           messages={messages}
           turn={null}
-          retry={null}
           sessionId="s-stick"
           onCopy={() => {}}
           onToggle={() => {}}

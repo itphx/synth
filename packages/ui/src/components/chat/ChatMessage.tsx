@@ -8,7 +8,6 @@ import { MessageStats, hasMessageStats } from './MessageStats'
 import { ReasoningBlock } from './ReasoningBlock'
 import { ToolCallPart } from './ToolCallPart'
 import { SubagentPart, type SubagentPartData } from './SubagentPart'
-import { RetryStatus } from './RetryStatus'
 import { CommandMessage } from './CommandMessage'
 import { Notice, type NoticeVariant } from './Notice'
 import { sessionMovedEffectLines, sessionMovedEffects } from './session-moved-notice'
@@ -26,7 +25,7 @@ import { useUIStore } from '@/stores/useUIStore'
 import { useChatStore } from '@/stores/chatStore'
 import { useAgentsStore } from '@/stores/agentsStore'
 import { useI18n, useResolveI18n } from '@/lib/i18n'
-import type { MessageData, LiveToolCall, ReasoningBlockData, IntermediateTextBlockData, StreamRetry } from '@/stores/chatStore'
+import type { MessageData, LiveToolCall, ReasoningBlockData, IntermediateTextBlockData } from '@/stores/chatStore'
 import { buildSegmentContent } from '@/lib/messageParts'
 import { segmentHasBody, segmentIsVisible, segmentHasStats } from '@/lib/segmentContent'
 import { buildUsageSegments } from '@/lib/statsSegments'
@@ -164,17 +163,6 @@ interface ChatMessageProps {
   /** Показывать ряд действий сообщения (в блоке хода — только у последнего). */
   showActions?: boolean
   /**
-   * Активный автоповтор хода (`RetryStatus`): у assistant — внизу ответа
-   * последнего сегмента хода; у user — под репликой, пока контент хода ещё не
-   * начался (ошибка провайдера до первого чанка: assistant-сегмента-якоря в
-   * ленте ещё нет).
-   */
-  retry?: StreamRetry | null
-  /** Рисовать ли плашку автоповтора у **этого** сообщения (якорь выбирает `MessageList`). */
-  showRetry?: boolean
-  onRetryNow?: () => void
-  onCancelRetry?: () => void
-  /**
    * ADR-118 §5: пустой живой сегмент (новый шаг до первого токена) рисуется
    * **только заголовком с точками** — без тела. Если сегмент не первый в
    * группе (`showHeader === false`), не рендерится: шапка блока уже несёт точки.
@@ -247,10 +235,6 @@ function ChatMessageInner({
   bare = false,
   showActions = true,
   headerProcessing = false,
-  retry,
-  showRetry = false,
-  onRetryNow,
-  onCancelRetry,
   showLivePlaceholder = false,
   debugTarget,
   expandKey,
@@ -1228,10 +1212,7 @@ function ChatMessageInner({
     // выход). Сегмент с плашкой рендерится даже без шапки.
     if (!isAssistant) return null
     const liveHeaderVisible = segmentIsVisible(visibilityInput)
-    const retryEl = showRetry && retry
-      ? <RetryStatus retry={retry} onRetryNow={onRetryNow} onCancelRetry={onCancelRetry} />
-      : null
-    if (!liveHeaderVisible && !retryEl) return null
+    if (!liveHeaderVisible) return null
     return (
       <div className={containerClass} data-message-id={message.id} data-role={message.role}>
         <div className={bubbleClass} data-bubble="">
@@ -1246,7 +1227,6 @@ function ChatMessageInner({
               modelFallback={headerFallback?.model}
             />
           )}
-          {retryEl}
         </div>
       </div>
     )
@@ -2193,16 +2173,7 @@ function ChatMessageInner({
             )
           )}
 
-          {/*
-            Автоповтор хода: у assistant — внизу ответа последнего сегмента
-            хода; у user — под репликой, пока контент хода не начался (якорь
-            выбирает `MessageList`: `segmentRetry` / `retryById`).
-          */}
           {serviceSummaryEl}
-
-          {showRetry && retry && (
-            <RetryStatus retry={retry} onRetryNow={onRetryNow} onCancelRetry={onCancelRetry} />
-          )}
 
           {/*
             ADR-118 §1/§5: live-статистика и «В фон» (ADR-111 §detach) — в

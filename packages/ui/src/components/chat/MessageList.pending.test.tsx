@@ -63,7 +63,7 @@ vi.hoisted(() => {
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { MessageList } from './MessageList'
-import type { ActiveTurn, MessageData, StreamRetry } from '@/stores/chatStore'
+import type { ActiveTurn, MessageData } from '@/stores/chatStore'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -101,7 +101,6 @@ const roots: Array<{ root: Root; container: HTMLElement }> = []
 async function renderList(
   messages: MessageData[],
   turn?: ActiveTurn | null,
-  retry?: StreamRetry | null,
 ): Promise<HTMLElement> {
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -113,7 +112,6 @@ async function renderList(
         <MessageList
           messages={messages}
           turn={turn ?? null}
-          retry={retry ?? null}
           onCopy={() => {}}
           onToggle={() => {}}
           onPin={() => {}}
@@ -212,7 +210,11 @@ describe('MessageList: индикатор «идёт» у реплики пол�
     expect(segment.querySelector('.markdown-content')).toBeNull()
   })
 
-  it('автоповтор до первого чанка — плашка «Повтор N/M» у реплики с кнопками', async () => {
+  it('автоповтор в ленте не рисуется — индикатор переехал в баннер над композером', async () => {
+    // Решение владельца 2026-12-05: плашка в ленте зависела от якоря и терялась
+    // при повторах, поэтому автоповтор показывает `RetryBanner` над полем ввода
+    // (его тесты — `RetryBanner.test.tsx`). В ленте остаются только точки
+    // «обработка» у реплики.
     const container = await renderList(
       [USER_REPLY],
       {
@@ -221,16 +223,12 @@ describe('MessageList: индикатор «идёт» у реплики пол�
         status: 'streaming',
         contentStarted: false,
       },
-      { streamId: 'stream-1', attempt: 1, maxRetries: 3, retryInMs: 5000 },
     )
 
     const reply = container.querySelector('[data-message-id="u-1"]') as HTMLElement
-    // Точки «обработка» у реплики остаются (ход жив, контента нет).
     expect(reply.querySelector('[data-testid="processing-indicator"]')).not.toBeNull()
-    // Автоповтор до первого чанка якорится к реплике: индикация + кнопки.
-    expect(reply.textContent).toContain('Retry 1/3 in')
-    expect(reply.querySelector('button[title="Retry now"]')).not.toBeNull()
-    expect(reply.querySelector('button[title="Cancel"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="retry-status"]')).toBeNull()
+    expect(container.textContent).not.toContain('Retry 1/3 in')
   })
 
   it('автоповтор чужого стрима у реплики не рисуется (только точки)', async () => {
@@ -242,7 +240,6 @@ describe('MessageList: индикатор «идёт» у реплики пол�
         status: 'streaming',
         contentStarted: false,
       },
-      { streamId: 'stream-2', attempt: 1, maxRetries: 3, retryInMs: 5000 },
     )
 
     const reply = container.querySelector('[data-message-id="u-1"]') as HTMLElement

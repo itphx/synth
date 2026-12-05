@@ -57,7 +57,7 @@ vi.hoisted(() => {
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { MessageList } from './MessageList'
-import type { ActiveTurn, MessageData, StreamRetry } from '@/stores/chatStore'
+import type { ActiveTurn, MessageData } from '@/stores/chatStore'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -105,14 +105,11 @@ const RETRY_LIVE = msg({
   parts: [],
 })
 
-const RETRY: StreamRetry = { streamId: 's-1', attempt: 2, maxRetries: 3, retryInMs: 5000 }
-
 const roots: Array<{ root: Root; container: HTMLElement }> = []
 
 async function renderList(
   messages: MessageData[],
   turn?: ActiveTurn | null,
-  retry?: StreamRetry | null,
 ): Promise<HTMLElement> {
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -124,7 +121,6 @@ async function renderList(
         <MessageList
           messages={messages}
           turn={turn ?? null}
-          retry={retry ?? null}
           onCopy={() => {}}
           onToggle={() => {}}
           onPin={() => {}}
@@ -139,9 +135,6 @@ async function renderList(
   return container
 }
 
-function retryPlates(container: HTMLElement): Element[] {
-  return Array.from(container.querySelectorAll('[data-testid="retry-status"]'))
-}
 
 beforeEach(() => {
   useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
@@ -244,93 +237,6 @@ describe('A: цепь ответа склеивается через смену 
   })
 })
 
-describe('B: плашка автоповтора — три состояния и ровно одна', () => {
-  it('до контента: плашка под репликой человека (даже если ход ретрая новый)', async () => {
-    const container = await renderList(
-      [USER_REPLY, RETRY_LIVE],
-      { turnId: 't2', messageId: 'a-2', streamId: 's-1', status: 'streaming', contentStarted: false },
-      RETRY,
-    )
-
-    expect(retryPlates(container)).toHaveLength(1)
-    const reply = container.querySelector('[data-message-id="u-1"]') as HTMLElement
-    expect(reply.contains(retryPlates(container)[0]!)).toBe(true)
-    expect(reply.textContent).toContain('Retry 2/3 in')
-    expect(reply.querySelector('button[title="Retry now"]')).not.toBeNull()
-    expect(reply.querySelector('button[title="Cancel"]')).not.toBeNull()
-  })
-
-  it('пустая шапка: плашка под шапкой пустого сегмента, шапка с агентом и моделью', async () => {
-    // Первый прогон упал до первого чанка — своего assistant-сегмента он не
-    // оставил, поэтому блок состоит из одного (пустого) сегмента ретрая, и
-    // именно он — шапка блока.
-    const container = await renderList(
-      [USER_REPLY, RETRY_LIVE],
-      {
-        turnId: 't2',
-        messageId: 'a-2',
-        streamId: 's-1',
-        status: 'streaming',
-        contentStarted: true,
-        agentRole: 'fixer',
-        model: 'model-x',
-      },
-      RETRY,
-    )
-
-    expect(retryPlates(container)).toHaveLength(1)
-    const empty = container.querySelector('[data-message-id="a-2"]') as HTMLElement
-    expect(empty).not.toBeNull()
-    expect(empty.contains(retryPlates(container)[0]!)).toBe(true)
-    // Тела нет — шапка с точками, а под ней — плашка.
-    expect(empty.querySelector('.markdown-content')).toBeNull()
-    const dots = empty.querySelector('[data-testid="processing-indicator"]')
-    expect(dots).not.toBeNull()
-    expect((dots!.compareDocumentPosition(retryPlates(container)[0]!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true)
-    expect(empty.textContent).toContain('fixer')
-    expect(empty.textContent).toContain('model-x')
-  })
-
-  it('после контента: плашка внизу блока, над рядом действий и после текста', async () => {
-    const liveWithText = msg({
-      id: 'a-2',
-      index: 2,
-      ord: 3,
-      role: 'assistant',
-      turn_id: 't2',
-      step_index: 0,
-      status: 'streaming',
-      content: 'Ответ второго прогона',
-    })
-    const container = await renderList(
-      [USER_REPLY, FIRST_RUN, liveWithText],
-      { turnId: 't2', messageId: 'a-2', streamId: 's-1', status: 'streaming', contentStarted: true },
-      RETRY,
-    )
-
-    expect(retryPlates(container)).toHaveLength(1)
-    const plate = retryPlates(container)[0]!
-    const segment = container.querySelector('[data-message-id="a-2"]') as HTMLElement
-    expect(segment.contains(plate)).toBe(true)
-
-    const text = segment.querySelector('.markdown-content') as HTMLElement
-    const actions = segment.querySelector('.message-actions') as HTMLElement
-    expect(text).not.toBeNull()
-    // Текст → плашка → ряд действий.
-    expect((text.compareDocumentPosition(plate) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true)
-    expect((plate.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true)
-  })
-
-  it('плашка чужого стрима не рисуется', async () => {
-    const container = await renderList(
-      [USER_REPLY, FIRST_RUN, RETRY_LIVE],
-      { turnId: 't2', messageId: 'a-2', streamId: 's-2', status: 'streaming', contentStarted: true },
-      RETRY,
-    )
-
-    expect(retryPlates(container)).toHaveLength(0)
-  })
-})
 
 describe('C: шапка-заглушка наследует агента и модель', () => {
   it('пустой сегмент без своих полей — агент и модель из состояния хода', async () => {
@@ -385,7 +291,6 @@ describe('D: разделитель попыток внутри цепи', () =>
     const container = await renderList(
       [USER_REPLY, FIRST_RUN, RETRY_LIVE],
       { turnId: 't2', messageId: 'a-2', streamId: 's-1', status: 'streaming', contentStarted: true },
-      RETRY,
     )
 
     const dividers = container.querySelectorAll('[data-testid="attempt-divider"]')

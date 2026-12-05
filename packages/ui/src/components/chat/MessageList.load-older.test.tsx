@@ -84,7 +84,6 @@ async function renderList(
         <MessageList
           messages={props.messages ?? [msg({})]}
           turn={null}
-          retry={null}
           onCopy={() => {}}
           onToggle={() => {}}
           onPin={() => {}}

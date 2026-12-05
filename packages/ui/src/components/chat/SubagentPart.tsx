@@ -12,7 +12,7 @@ import { moveSessionToBackground } from '@/lib/backgroundDetach'
 import { MarkdownContent } from './MarkdownContent'
 import { ReasoningBlock } from './ReasoningBlock'
 import { ToolCallPart } from './ToolCallPart'
-import { useRetryCountdown } from './RetryStatus'
+import { useRetryCountdown } from '@/lib/retryCountdown'
 import { isRecoverableErrorType } from '@/lib/streamErrors'
 import type { ReasoningBlockData, IntermediateTextBlockData } from '@/stores/chatStore'
 

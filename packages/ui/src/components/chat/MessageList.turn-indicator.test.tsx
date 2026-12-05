@@ -42,7 +42,7 @@ vi.hoisted(() => {
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { MessageList } from './MessageList'
-import type { ActiveTurn, MessageData, StreamRetry } from '@/stores/chatStore'
+import type { ActiveTurn, MessageData } from '@/stores/chatStore'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -81,7 +81,6 @@ const roots: Array<{ root: Root; container: HTMLElement }> = []
 async function renderList(
   messages: MessageData[],
   turn?: ActiveTurn | null,
-  retry?: StreamRetry | null,
 ): Promise<HTMLElement> {
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -93,7 +92,6 @@ async function renderList(
         <MessageList
           messages={messages}
           turn={turn ?? null}
-          retry={retry ?? null}
           onCopy={() => {}}
           onToggle={() => {}}
           onPin={() => {}}
@@ -178,122 +176,3 @@ describe('MessageList: строки активности хода больше �
   })
 })
 
-describe('MessageList: автоповтор внизу последнего сегмента', () => {
-  it('retry активного хода — плашка внизу ответа, не у реплики', async () => {
-    const container = await renderList(
-      [USER_REPLY, ANSWER],
-      { turnId: 't1', streamId: 's-1', status: 'streaming', contentStarted: true },
-      { streamId: 's-1', attempt: 2, maxRetries: 3, retryInMs: 5000 },
-    )
-
-    const segment = container.querySelector('[data-message-id="a-1"]') as HTMLElement
-    expect(segment.textContent).toContain('Retry 2/3 in')
-    expect(segment.querySelector('button[title="Retry now"]')).not.toBeNull()
-    expect(segment.querySelector('button[title="Cancel"]')).not.toBeNull()
-
-    // У реплики пользователя плашки нет.
-    const reply = container.querySelector('[data-message-id="u-1"]') as HTMLElement
-    expect(reply.textContent).not.toContain('Retry 2/3 in')
-    expect(reply.querySelector('button[title="Retry now"]')).toBeNull()
-  })
-
-  it('retry другого стрима не показывается', async () => {
-    const container = await renderList(
-      [USER_REPLY, ANSWER],
-      { turnId: 't1', streamId: 's-1', status: 'streaming', contentStarted: true },
-      { streamId: 's-2', attempt: 1, maxRetries: 3, retryInMs: 5000 },
-    )
-
-    expect(container.textContent).not.toContain('Retry 1/3 in')
-  })
-
-  it('плашка повтора стоит после контента ответа', async () => {
-    const container = await renderList(
-      [USER_REPLY, ANSWER],
-      { turnId: 't1', streamId: 's-1', status: 'streaming', contentStarted: true },
-      { streamId: 's-1', attempt: 1, maxRetries: 3, retryInMs: 5000 },
-    )
-
-    const segment = container.querySelector('[data-message-id="a-1"]') as HTMLElement
-    const text = segment.querySelector('.markdown-content') as HTMLElement
-    const plate = Array.from(segment.querySelectorAll('span')).find((el) =>
-      el.textContent?.includes('Retry 1/3 in'),
-    ) as HTMLElement | undefined
-    expect(text).not.toBeNull()
-    expect(plate).toBeDefined()
-    expect(
-      (text.compareDocumentPosition(plate!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
-    ).toBe(true)
-  })
-
-  it('до первого чанка хода (нет assistant-сегмента) плашка повтора — у user-реплики', async () => {
-    const container = await renderList(
-      [USER_REPLY],
-      { turnId: 't1', streamId: 's-1', status: 'streaming', contentStarted: false },
-      { streamId: 's-1', attempt: 2, maxRetries: 3, retryInMs: 5000 },
-    )
-
-    const reply = container.querySelector('[data-message-id="u-1"]') as HTMLElement
-    expect(reply.textContent).toContain('Retry 2/3 in')
-    expect(reply.querySelector('button[title="Retry now"]')).not.toBeNull()
-    expect(reply.querySelector('button[title="Cancel"]')).not.toBeNull()
-    expect(reply.querySelector('[data-testid="retry-status"]')).not.toBeNull()
-  })
-
-  it('до первого чанка, но retry чужого стрима — плашки нет нигде', async () => {
-    const container = await renderList(
-      [USER_REPLY],
-      { turnId: 't1', streamId: 's-1', status: 'streaming', contentStarted: false },
-      { streamId: 's-2', attempt: 1, maxRetries: 3, retryInMs: 5000 },
-    )
-
-    expect(container.textContent).not.toContain('Retry 1/3 in')
-  })
-
-  it('контент начался — якорь возвращается на assistant-сегмент, у реплики плашки нет', async () => {
-    const container = await renderList(
-      [USER_REPLY, ANSWER],
-      { turnId: 't1', streamId: 's-1', status: 'streaming', contentStarted: true },
-      { streamId: 's-1', attempt: 2, maxRetries: 3, retryInMs: 5000 },
-    )
-
-    const segment = container.querySelector('[data-message-id="a-1"]') as HTMLElement
-    expect(segment.textContent).toContain('Retry 2/3 in')
-    // Внизу сегмента — прежнее оформление плашки (та же, что была до правки).
-    expect(segment.querySelector('[data-testid="retry-status"]')).not.toBeNull()
-    const reply = container.querySelector('[data-message-id="u-1"]') as HTMLElement
-    expect(reply.textContent).not.toContain('Retry 2/3 in')
-  })
-
-  it('пустой live-сегмент до первого чанка не дублирует плашку — она одна, у реплики', async () => {
-    const emptyLive = msg({
-      id: 'a-empty',
-      index: 1,
-      ord: 2,
-      role: 'assistant',
-      turn_id: 't1',
-      step_index: 0,
-      status: 'streaming',
-      content: '',
-      parts: [],
-    })
-    const container = await renderList(
-      [USER_REPLY, emptyLive],
-      {
-        turnId: 't1',
-        messageId: 'a-empty',
-        streamId: 's-1',
-        status: 'streaming',
-        contentStarted: false,
-        toolsRunning: true,
-      },
-      { streamId: 's-1', attempt: 2, maxRetries: 3, retryInMs: 5000 },
-    )
-
-    // Якоря взаимоисключающие (`segmentRetry` / `retryById`): ровно одна плашка.
-    const plates = container.textContent?.match(/Retry \d+\/\d+ in/g) ?? []
-    expect(plates).toHaveLength(1)
-    const reply = container.querySelector('[data-message-id="u-1"]') as HTMLElement
-    expect(reply.textContent).toContain('Retry 2/3 in')
-  })
-})

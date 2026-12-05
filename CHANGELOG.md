@@ -320,6 +320,13 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
   and after `allow` with `once: false` the resolver issues the session grant **after** execution through the
   same seam as the live path (for `execute_shell` without `trigger` — no grant, fail-closed); the grant is
   journaled with the requesting actor.
+- **Auto-retry is shown as a yellow banner above the composer instead of a plaque in the feed.** The plaque
+  lived “its own life”: its anchor depended on whether content had arrived (the reply before the first chunk,
+  the bottom of the last segment after), and on retries the anchor was lost entirely — every attempt opens a
+  new turn, so once the answer draft appeared the plaque vanished. The indicator is now single and not tied to
+  the feed: `RetryBanner` above the composer (one line: counter/“Retry in progress…” + “Retry now”/“Cancel”,
+  reason and details under “Details”). The anchoring logic in `MessageList`
+  (`retryById`/`segmentRetry`/`retryAnchorKey`) is removed — no dead code left.
 - **The auto-retry plaque is a single line with the reason under “Details”; the answer header appears at once
   on retries.** The reason inside the plaque row stretched it to two or three lines and pushed the buttons away —
   the row is now exactly one line (icon, counter, buttons), while the reason, error type, raw provider response

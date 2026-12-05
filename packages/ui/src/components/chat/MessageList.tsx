@@ -8,7 +8,6 @@ import { cn } from '@/lib/utils'
 import { isLlmFailureMessage, isVisibleMessage } from './messageVisibility'
 import { hasMediaParts } from './attachments/MessageAttachments'
 import { hasMessageStats } from './MessageStats'
-import { turnHasContent } from '@/lib/messageParts'
 import {
   hasVisibleBoundary,
   segmentHasStats,
@@ -19,7 +18,6 @@ import {
   useChatStore,
   type ActiveTurn,
   type MessageData,
-  type StreamRetry,
 } from '@/stores/chatStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { useBackClose } from '@/hooks/useBackClose'
@@ -164,10 +162,6 @@ interface MessageListProps {
   selectedIds?: Set<string>
   onToggleSelect?: (messageId: string, shiftKey: boolean) => void
   onSelectRange?: (fromMessageId: string, toMessageId: string) => void
-  /** Статус повторной попытки (stream.retry) — показываем вместо «крутилки» */
-  retry?: StreamRetry | null
-  onRetryNow?: () => void
-  onCancelRetry?: () => void
   /**
    * Есть ли сообщения **старше** загруженной страницы истории (пагинация
    * `GET /sessions/:id/messages`). Пока флаг снят — над лентой рисуется кнопка
@@ -270,7 +264,7 @@ function isHumanReply(msg: MessageData): boolean {
 /**
  * Последняя **человеческая** user-реплика **перед цепью ответа** активного
  * хода — **единый** якорь для плашек у реплики: «обработка» (`pendingById`) и
- * автоповтор (`retryById`).
+ * автоповтор — теперь баннер над композером (`RetryBanner`), не в ленте.
  *
  * Равенства `turn_id` осознанно **нет** (репорт владельца): автоповтор
  * открывает **новый** ход, а реплика остаётся с прежним `turn_id` — прежняя
@@ -372,9 +366,6 @@ export function MessageList({
   selectedIds,
   onToggleSelect,
   onSelectRange,
-  retry,
-  onRetryNow,
-  onCancelRetry,
   hasOlder,
   onLoadOlder,
   projectId,
@@ -687,44 +678,6 @@ export function MessageList({
   }, [groups, turn?.turnId])
 
   /**
-   * Сегмент-якорь плашки автоповтора **после** начала контента (часть B
-   * репорта): нижний сегмент блока активного хода.
-   *
-   * Прежний якорь требовал `assistant`-сегмент **с `id`**, а после ретрая новым
-   * последним сегментом становится **пустой** живой сегмент нового хода — его
-   * надо рисовать (хотя бы с плашкой). Приоритет — последний `assistant`-сегмент
-   * блока (в нём живёт тело и ряд действий), фоллбек — последний сегмент.
-   */
-  const retryAnchorKey = useMemo(() => {
-    if (!activeTurnBlockKey) return null
-    const group = groups.find((g) => g.key === activeTurnBlockKey)
-    if (!group || group.messages.length === 0) return null
-    for (let i = group.messages.length - 1; i >= 0; i--) {
-      const msg = group.messages[i]!
-      if (msg.role === 'assistant') return messageKeyOf(msg)
-    }
-    return messageKeyOf(group.messages[group.messages.length - 1]!)
-  }, [groups, activeTurnBlockKey])
-
-  /**
-   * ADR-118 §5: контент хода уже начался? — **единый предикат**
-   * (`turnHasContent`): флаг `contentStarted` хода либо непустой контент
-   * assistant-сообщения хода (для восстановленного после перезагрузки хода).
-   *
-   * Предикат остаётся для якоря автоповтора (`retryById`, ниже) и
-   * восстановления хода: плашка «Повтор N/M» живёт у реплики, пока контент
-   * хода не начался (assistant-сегмента-якоря в ленте ещё нет). Гейт точек
-   * «обработка» у реплики — НЕ этот предикат, а `turnAnswerPresent` (пузырь
-   * ответа хода в видимой ленте): точки у реплики гаснут, как только пузырь
-   * появился, не дожидаясь первой части ответа — иначе в окне «пузырь уже
-   * в ленте, контента ещё нет» точки горели бы и у реплики, и в шапке ответа.
-   */
-  const turnContentStarted = useMemo(
-    () => turnHasContent(sortedMessages, turn),
-    [sortedMessages, turn],
-  )
-
-  /**
    * Статус «обработка» — только у последней **человеческой** user-реплики и
    * только пока в видимой ленте нет пузыря ответа хода (assistant-сообщение
    * с `turn_id` хода; пустой живой сегмент шага до первого токена — тоже
@@ -744,29 +697,6 @@ export function MessageList({
     map.set(messageKeyOf(lastUser), status)
     return map
   }, [sortedMessages, turn])
-
-  /**
-   * Автоповтор до первого чанка активного хода: якорь плашки «Повтор N/M» —
-   * последняя **человеческая** реплика **перед цепью** ответа (равенства
-   * `turn_id` не требуем: ретрай открывает новый ход, реплика остаётся с
-   * прежним — прежняя проверка обнуляла якорь, и плашка пропадала совсем).
-   *
-   * Как только контент хода начался, якорь переезжает на нижний сегмент блока
-   * (`retryAnchorKey`, ниже `segmentRetry`); этот мемо в этот момент пустеет —
-   * двойного показа нет.
-   *
-   * ADR-118 §7: адресация — по `id` сообщения (индекс нестабилен).
-   */
-  const retryById = useMemo(() => {
-    const map = new Map<string, StreamRetry>()
-    if (turnContentStarted) return map
-    if (!turn || turn.status !== 'streaming') return map
-    if (!retry || !turn.streamId || retry.streamId !== turn.streamId) return map
-    const lastUser = lastHumanReplyBeforeTurn(sortedMessages, turn)
-    if (!lastUser) return map
-    map.set(messageKeyOf(lastUser), retry)
-    return map
-  }, [sortedMessages, turn, turnContentStarted, retry])
 
   /**
    * `toolsRunning` — идёт вызов инструмента шага (`step.tools.started`):
@@ -1089,22 +1019,6 @@ export function MessageList({
       turn.status === 'streaming' &&
       activeTurnBlockKey != null &&
       group.key === activeTurnBlockKey
-    // Автоповтор — внизу **нижнего сегмента** блока активного хода (часть B
-    // репорта: прежний якорь требовал `assistant`-сегмент с `id` в **том же**
-    // `turn_id` — после ретрая им оказывался новый пустой ход, и плашка
-    // пропадала). Гейт по `turnContentStarted` сохраняет взаимоисключение с
-    // `retryById` (у реплики): плашка ровно одна.
-    const isRetryAnchorSegment =
-      !!turn &&
-      turn.status === 'streaming' &&
-      turnContentStarted &&
-      activeTurnBlockKey != null &&
-      group.key === activeTurnBlockKey &&
-      retryAnchorKey === messageKeyOf(msg)
-    const segmentRetry = isRetryAnchorSegment && retry && turn?.streamId && retry.streamId === turn.streamId
-      ? retry
-      : null
-    const shownRetry = segmentRetry ?? (msg.role === 'user' ? retryById.get(messageKeyOf(msg)) ?? null : null)
     // ADR-118 §10: у контейнера хода pin пинит весь ход — у первого сегмента
     // (прежнее поведение) и у последнего в едином блоке (там ряд действий).
     const pinTurn = pinTurnHandlers?.get(group.key)
@@ -1169,13 +1083,6 @@ export function MessageList({
       // точками; до начала контента хода индикатор живёт у реплики.
       showLivePlaceholder:
         msg.status === 'streaming' && (turn?.contentStarted === true || toolsRunning),
-      // Автоповтор — внизу последнего сегмента активного хода; пока контента
-      // хода нет (ошибка провайдера до первого чанка) — у последней
-      // user-реплики хода (якорь `retryById`), иначе плашка висела бы в воздухе.
-      retry: shownRetry,
-      showRetry: shownRetry != null,
-      onRetryNow,
-      onCancelRetry,
       /**
        * ADR-118 §1: дебаг-цель хода (финальное сообщение с `debug_data`).
        * Смысл «ход» — конкретный `msg.turn_id` (цепь может нести несколько

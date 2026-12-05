@@ -37,6 +37,7 @@ import { useStorageMutationsBlocked } from '@/stores/storageHealthStore'
 import { ChatInput } from './ChatInput'
 import { ComposerBanner } from './ComposerBanner'
 import { QueuePanel } from './QueuePanel'
+import { RetryBanner } from './RetryBanner'
 import { SendBlockedPanel } from './SendBlockedPanel'
 import type { SessionComposerController } from './useSessionComposer'
 
@@ -79,7 +80,7 @@ export function SessionComposer({
   children,
   showAttachments = true,
 }: SessionComposerProps) {
-  const { pending, queue, sendBlocked } = controller
+  const { pending, queue, sendBlocked, sessionId } = controller
   const { t } = useI18n()
   // В развёрнутом виде композерной зоны видно только поле ввода.
   const zoneVisible = !expanded
@@ -114,6 +115,10 @@ export function SessionComposer({
       )}
 
       {zoneVisible && banner}
+
+      {/* Автоповтор хода — жёлтый баннер над композером (решение владельца):
+          плашка в ленте зависела от якоря и терялась при повторах. */}
+      {zoneVisible && <RetryBanner sessionId={sessionId} />}
 
       {zoneVisible && showQueue && (
         <QueuePanel
