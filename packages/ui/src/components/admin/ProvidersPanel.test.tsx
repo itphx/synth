@@ -384,10 +384,16 @@ describe('ProvidersPanel: валюта провайдера', () => {
     await act(async () => {})
   }
 
-  function savedCurrency(): unknown {
+  function createdCurrency(): unknown {
     const call = vi.mocked(synthApi.createProvider).mock.calls.at(-1)
     expect(call).toBeTruthy()
     return (call![0] as { currency?: unknown }).currency
+  }
+
+  function updatedCurrency(): unknown {
+    const call = vi.mocked(synthApi.updateProvider).mock.calls.at(-1)
+    expect(call).toBeTruthy()
+    return (call![1] as { currency?: unknown }).currency
   }
 
   it('создание отправляет currency: USD по умолчанию, валюту не трогаем', async () => {
@@ -399,7 +405,7 @@ describe('ProvidersPanel: валюта провайдера', () => {
     await setInputValue(findInputByLabel(host, 'admin.providers.name'), 'new-provider')
     await save(host)
 
-    expect(savedCurrency()).toBe('USD')
+    expect(createdCurrency()).toBe('USD')
   })
 
   it('выбор RUB сохраняется в тело POST /providers', async () => {
@@ -420,7 +426,7 @@ describe('ProvidersPanel: валюта провайдера', () => {
     await act(async () => {})
     await save(host)
 
-    expect(savedCurrency()).toBe('RUB')
+    expect(updatedCurrency()).toBe('RUB')
   })
 
   it('в списке нет опции «Не задано» (currencyNone), USD помечен как по умолчанию', async () => {
@@ -453,7 +459,7 @@ describe('ProvidersPanel: валюта провайдера', () => {
     })
     await save(host)
 
-    expect(savedCurrency()).toBe('RUB')
+    expect(updatedCurrency()).toBe('RUB')
   })
 
   it('редактирование без валюты предзаполняет USD', async () => {
@@ -464,7 +470,7 @@ describe('ProvidersPanel: валюта провайдера', () => {
     })
     await save(host)
 
-    expect(savedCurrency()).toBe('USD')
+    expect(updatedCurrency()).toBe('USD')
   })
 })
 
@@ -547,10 +553,16 @@ describe('ProvidersPanel: расширенные параметры (совме�
     await act(async () => {})
   }
 
-  function savedBody(): Record<string, unknown> {
+  function createdBody(): Record<string, unknown> {
     const call = vi.mocked(synthApi.createProvider).mock.calls.at(-1)
     expect(call).toBeTruthy()
     return call![0] as Record<string, unknown>
+  }
+
+  function updatedBody(): Record<string, unknown> {
+    const call = vi.mocked(synthApi.updateProvider).mock.calls.at(-1)
+    expect(call).toBeTruthy()
+    return call![1] as Record<string, unknown>
   }
 
   it('у новой сущности блок свёрнут, у сохранённой совместимости — раскрыт', async () => {
@@ -584,7 +596,7 @@ describe('ProvidersPanel: расширенные параметры (совме�
     ).toContain('admin.compatibility.no')
 
     await save(host)
-    expect(savedBody().compatibility).toEqual({ reasoningField: 'reasoning', requireReasoning: false })
+    expect(updatedBody().compatibility).toEqual({ reasoningField: 'reasoning', requireReasoning: false })
   })
 
   it('tri-state: «Нет» уходит явным false, «Авто» — поле отсутствует', async () => {
@@ -604,7 +616,7 @@ describe('ProvidersPanel: расширенные параметры (совме�
     await pickOption(host, 'compatibility-require-reasoning', 'admin.compatibility.no')
     await save(host)
 
-    expect(savedBody().compatibility).toEqual({ requireReasoning: false })
+    expect(createdBody().compatibility).toEqual({ requireReasoning: false })
   })
 
   it('всё «авто» у новой сущности → поле compatibility не отправляется', async () => {
@@ -617,7 +629,7 @@ describe('ProvidersPanel: расширенные параметры (совме�
     await setInputValue(nameLabel.parentElement!.querySelector('input') as HTMLInputElement, 'new-provider')
     await save(host)
 
-    expect('compatibility' in savedBody()).toBe(false)
+    expect('compatibility' in createdBody()).toBe(false)
   })
 
   it('очистка всех полей у существующей сущности отправляет compatibility: null', async () => {
@@ -628,8 +640,8 @@ describe('ProvidersPanel: расширенные параметры (совме�
     await pickOption(host, 'compatibility-require-reasoning', 'admin.compatibility.auto')
     await save(host)
 
-    expect('compatibility' in savedBody()).toBe(true)
-    expect(savedBody().compatibility).toBeNull()
+    expect('compatibility' in updatedBody()).toBe(true)
+    expect(updatedBody().compatibility).toBeNull()
   })
 
   it('произвольное имя поля рассуждений сохраняется через «своё значение»', async () => {
@@ -643,7 +655,7 @@ describe('ProvidersPanel: расширенные параметры (совме�
     expect(custom!.value).toBe('reasoning_details')
 
     await save(host)
-    expect(savedBody().compatibility).toEqual({ reasoningField: 'reasoning_details' })
+    expect(updatedBody().compatibility).toEqual({ reasoningField: 'reasoning_details' })
   })
 
   it('контролы нативных видео/аудио есть в блоке расширенных параметров', async () => {
@@ -667,7 +679,7 @@ describe('ProvidersPanel: расширенные параметры (совме�
     await pickOption(host, 'compatibility-supports-native-video', 'admin.compatibility.no')
     await save(host)
 
-    expect(savedBody().compatibility).toEqual({ supportsNativeVideo: false })
+    expect(updatedBody().compatibility).toEqual({ supportsNativeVideo: false })
   })
 
   it('явный список нативных форматов аудио уходит массивом', async () => {
@@ -684,7 +696,7 @@ describe('ProvidersPanel: расширенные параметры (совме�
     })
     await save(host)
 
-    expect(savedBody().compatibility).toEqual({ nativeAudioFormats: ['wav'] })
+    expect(updatedBody().compatibility).toEqual({ nativeAudioFormats: ['wav'] })
   })
 
   it('«не принимает нативно» уходит пустым списком, а не «авто»', async () => {
@@ -696,7 +708,7 @@ describe('ProvidersPanel: расширенные параметры (совме�
     await pickOption(host, 'compatibility-native-audio-formats', 'admin.compatibility.nativeAudioNone')
     await save(host)
 
-    expect(savedBody().compatibility).toEqual({ nativeAudioFormats: [] })
+    expect(updatedBody().compatibility).toEqual({ nativeAudioFormats: [] })
   })
 
   it('сохранённые нативные параметры раскрываются в контролах', async () => {
@@ -716,7 +728,7 @@ describe('ProvidersPanel: расширенные параметры (совме�
     expect(chip.getAttribute('aria-pressed')).toBe('true')
 
     await save(host)
-    expect(savedBody().compatibility).toEqual({
+    expect(updatedBody().compatibility).toEqual({
       supportsNativeVideo: false,
       nativeAudioFormats: ['wav'],
     })
