@@ -23,6 +23,7 @@ import type {
 } from '@itphx/synth-shared';
 import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
 import { enqueueSteerMessage, publishQueueState, reorderPendingMessages } from '../../queue/processor.js';
+import { publishSessionSummary } from '../../sessions/session-events.js';
 // ADR-118 §4: «сообщение взято в работу» — общее правило с DTO сессии
 // (`pending_messages[].queue_status`) и `queue.state`.
 import { pendingQueueStatuses, queueStreamId } from '../../queue/queue-status.js';
@@ -787,6 +788,11 @@ export function createQueueRoutes(
         meta.status.queueStopped = undefined;
         meta.status.queueStoppedAt = undefined;
       });
+      // Инвариант 27: `queue_stopped` виден в дереве (тон/точка сессии) — мутация
+      // обязана опубликовать сводку. Без неё клиент держал старый
+      // `queue_stopped: true` и красил сессию «требуется действие» уже после
+      // возобновления (репорт владельца).
+      await publishSessionSummary(eventBus, sessionManager, sessionId);
       return c.json({ resumed: true, pending_count: 0 });
     }
 
@@ -802,6 +808,11 @@ export function createQueueRoutes(
       if (!p.metadata) p.metadata = {};
       if (!p.metadata.stream_id) p.metadata.stream_id = generateStreamId();
     });
+
+    // Инвариант 27: маркер остановки снят — сводка уходит клиентам (дерево
+    // перестаёт красить сессию «требуется действие» сразу, а не после
+    // перечитывания списка).
+    await publishSessionSummary(eventBus, sessionManager, sessionId);
 
     await sessionManager.forceReleaseLock(sessionId);
 

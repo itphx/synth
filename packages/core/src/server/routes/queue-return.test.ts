@@ -555,3 +555,75 @@ describe('POST /api/v2/queue/:sessionId/return — in-flight, пустая оч�
     expect(serialized).not.toContain('очистка');
   });
 });
+
+/**
+ * `POST /api/v2/queue/:sessionId/resume` — возобновление остановленной очереди.
+ *
+ * Инвариант 27: `status.queue_stopped` виден в дереве (тон/точка сессии), поэтому
+ * снятие маркера обязано публиковать **сводку** `session.updated`. Без неё клиент
+ * держал старый `queue_stopped: true` и красил сессию «требуется действие» уже
+ * после возобновления (репорт владельца: работа идёт, а сессия оранжевая).
+ */
+describe('POST /api/v2/queue/:sessionId/resume — сводка после снятия маркера', () => {
+  let tmpDir: string;
+  let sessionManager: SessionManager;
+  let eventBus: EventBus;
+  let app: Hono;
+  let sessionId: string;
+  let events: BusEvent[];
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-queue-resume-'));
+    sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+    eventBus = new EventBus();
+    events = [];
+    app = new Hono();
+    app.route('/api/v2/queue', createQueueRoutes(
+      createMockAuth(),
+      sessionManager,
+      createMockQueueManager() as unknown as QueueProcessorManager,
+      eventBus,
+      (async () => ({})) as unknown as ReturnType<ChatOrchestrator['createProcessMessage']>,
+    ));
+    const session = await sessionManager.createSession({ title: 'Q' });
+    sessionId = session.id;
+    eventBus.subscribe(sessionId, (e) => { events.push(e); });
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('очередь непустая и остановлена → маркер снят, опубликована сводка session.updated', async () => {
+    await sessionManager.addPendingMessage(sessionId, makeUserMessage('в очереди', generateId()));
+    await sessionManager.mutateMeta(sessionId, (meta) => {
+      meta.status.queueStopped = true;
+      meta.status.queueStoppedAt = nowISO();
+    });
+
+    const res = await app.request(`/api/v2/queue/${sessionId}/resume`, { method: 'POST' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ resumed: true, pending_count: 1 });
+
+    const after = await sessionManager.getSessionMeta(sessionId);
+    expect(after?.status.queueStopped).toBeUndefined();
+
+    // Сводка ушла клиентам — дерево перестаёт красить сессию сразу.
+    const summary = events.find((e) => e.type === 'session.updated');
+    expect(summary).toBeDefined();
+    expect((summary!.data as { status?: { queue_stopped?: boolean } }).status?.queue_stopped)
+      .toBe(false);
+  });
+
+  it('очередь пуста → маркер тоже снимается, сводка публикуется', async () => {
+    await sessionManager.mutateMeta(sessionId, (meta) => {
+      meta.status.queueStopped = true;
+      meta.status.queueStoppedAt = nowISO();
+    });
+
+    const res = await app.request(`/api/v2/queue/${sessionId}/resume`, { method: 'POST' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ resumed: true, pending_count: 0 });
+    expect(events.some((e) => e.type === 'session.updated')).toBe(true);
+  });
+});
