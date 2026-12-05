@@ -1393,6 +1393,7 @@ project read or edit right). Sources — `packages/core/src/server/routes/projec
 | POST | `/api/v2/providers` | both | ADMIN / auth | Create/update |
 | GET | `/api/v2/providers/:name` | both | ADMIN / auth | One (apiKey masked) |
 | PATCH | `/api/v2/providers/:name` | both | ADMIN / auth | Partial update (`num_ctx`, `compatibility`, …) |
+| PUT | `/api/v2/providers/:name` | both | ADMIN / auth | PATCH alias — the same handler (partial update/save; a missing field means "leave unchanged") |
 | DELETE | `/api/v2/providers/:name` | both | ADMIN / auth | Delete |
 | POST | `/api/v2/providers/:name/test` | both | ADMIN / auth | Connection test |
 | POST | `/api/v2/providers/fetch-icon` | both | ADMIN / auth | Domain favicon (a raw data URL); the UI stores the icon already compressed (a small PNG data URL) |

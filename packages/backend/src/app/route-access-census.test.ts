@@ -339,6 +339,7 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   r('GET', '/api/v2/providers/:name', G_ADMIN, [403]),
   r('POST', '/api/v2/providers/:name/test', G_ADMIN, [403], { body: {} }),
   r('PATCH', '/api/v2/providers/:name', G_ADMIN, [403], { body: {} }),
+  r('PUT', '/api/v2/providers/:name', G_ADMIN, [403], { body: {} }),
   r('DELETE', '/api/v2/providers/:name', G_ADMIN, [403]),
   r('DELETE', '/api/v2/models/:id', G_ADMIN, [403]),
   r('GET', '/api/v2/context/files/:name', G_ADMIN_CONTEXT_FILES, [403]),

@@ -1607,6 +1607,7 @@ sha256, небезопасный путь в архиве, небезопасн�
 | POST | `/api/v2/providers` | оба | ADMIN / auth | Создать/обновить |
 | GET | `/api/v2/providers/:name` | оба | ADMIN / auth | Один (apiKey маскирован) |
 | PATCH | `/api/v2/providers/:name` | оба | ADMIN / auth | Частичное обновление (в т.ч. `num_ctx`, `compatibility`) |
+| PUT | `/api/v2/providers/:name` | оба | ADMIN / auth | Алиас PATCH — тот же обработчик (частичное обновление/сохранение записи; отсутствующее поле = «не менять») |
 | DELETE | `/api/v2/providers/:name` | оба | ADMIN / auth | Удалить |
 | POST | `/api/v2/providers/:name/test` | оба | ADMIN / auth | Тест подключения |
 | POST | `/api/v2/providers/fetch-icon` | оба | ADMIN / auth | Favicon домена (сырой data-URL); UI сохраняет иконку уже сжатой (маленький PNG data-URL) |

@@ -372,6 +372,9 @@ const WRITE_PATHS: readonly WritePath[] = [
   // ── Провайдеры/модели: `models.updated` (инстансный канал) ──────────────
   { file: 'server/routes/providers.ts', key: 'createProviderRoutes POST /', resource: 'models' },
   { file: 'server/routes/providers.ts', key: 'createProviderRoutes PATCH /:name', resource: 'models' },
+  // PUT — совместимость: тот же хендлер `saveProvider`, что у PATCH (частичное
+  // обновление записи; публикация — внутри `saveProvider`).
+  { file: 'server/routes/providers.ts', key: 'createProviderRoutes PUT /:name', resource: 'models' },
   { file: 'server/routes/providers.ts', key: 'createProviderRoutes DELETE /:name', resource: 'models' },
   // PROP-145 (шаг 3b): перенос legacy plaintext-ключей в vault меняет документы
   // провайдеров (появляется `apiKeyRef`) → `models.updated` (админка «Модели»
@@ -804,6 +807,95 @@ interface Segment {
   readonly line: number;
 }
 
+/**
+ * Парная закрывающая скобка вида `close` для открывающей вида `open` на `start`.
+ * Строковые литералы обходятся посимвольно, чтобы скобка внутри строки не
+ * сбивала счёт; `-1` — сбалансировать не удалось (тело не прикладывается).
+ */
+function balancedClose(text: string, start: number, open: string, close: string): number {
+  let depth = 0;
+  let state: 'code' | 'single' | 'double' | 'template' = 'code';
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (state !== 'code') {
+      if (ch === '\\') { i += 1; continue; }
+      if ((state === 'single' && ch === "'") || (state === 'double' && ch === '"') || (state === 'template' && ch === '`')) {
+        state = 'code';
+      }
+      continue;
+    }
+    if (ch === "'") { state = 'single'; continue; }
+    if (ch === '"') { state = 'double'; continue; }
+    if (ch === '`') { state = 'template'; continue; }
+    if (ch === open) { depth += 1; continue; }
+    if (ch === close) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/** Разбить аргументы вызова по запятым верхнего уровня (скобки/строки не режут). */
+function splitTopLevel(text: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  let state: 'code' | 'single' | 'double' | 'template' = 'code';
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (state !== 'code') {
+      if (ch === '\\') { i += 1; continue; }
+      if ((state === 'single' && ch === "'") || (state === 'double' && ch === '"') || (state === 'template' && ch === '`')) {
+        state = 'code';
+      }
+      continue;
+    }
+    if (ch === "'") { state = 'single'; continue; }
+    if (ch === '"') { state = 'double'; continue; }
+    if (ch === '`') { state = 'template'; continue; }
+    if (ch === '(' || ch === '[' || ch === '{') { depth += 1; continue; }
+    if (ch === ')' || ch === ']' || ch === '}') { depth -= 1; continue; }
+    if (ch === ',' && depth === 0) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+/**
+ * Обработчик маршрута, если это простой идентификатор (`saveProvider`), иначе
+ * `null` (инлайн-стрелка `async (c) => { … }` или любое выражение).
+ */
+function routeHandlerName(segment: string): string | null {
+  const open = segment.indexOf('(');
+  if (open === -1) return null;
+  const close = balancedClose(segment, open, '(', ')');
+  if (close === -1) return null;
+  const last = splitTopLevel(segment.slice(open + 1, close)).pop()?.trim();
+  return last && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(last) ? last : null;
+}
+
+/**
+ * Тело хендлера, объявленного в этом же файле: стрелочная функция
+ * (`const <name> = …`) либо объявление `function <name>(…`. Берётся от первой
+ * `{` после объявления до парной закрывающей (сбалансированный счёт). `null` —
+ * идентификатор импортирован/не найден, либо тело не удалось сбалансировать.
+ */
+function declaredHandlerBody(text: string, name: string): string | null {
+  const constMatch = new RegExp(`\\bconst\\s+${name}\\s*=`).exec(text);
+  const fnMatch = new RegExp(`\\bfunction\\s+${name}\\s*\\(`).exec(text);
+  const declIndex = constMatch ? constMatch.index : (fnMatch ? fnMatch.index : -1);
+  if (declIndex === -1) return null;
+  const open = text.indexOf('{', declIndex);
+  if (open === -1) return null;
+  const close = balancedClose(text, open, '{', '}');
+  if (close === -1) return null;
+  return text.slice(open, close + 1);
+}
+
 /** Все write-обработчики файла (по регистрациям `app.<write>`). */
 function routeSegments(file: string): Segment[] {
   const text = readCore(file);
@@ -830,9 +922,22 @@ function routeSegments(file: string): Segment[] {
     const mark = marks[i]!;
     if (!WRITE_METHODS.has(mark.method)) continue;
     const end = i + 1 < marks.length ? marks[i + 1]!.index : text.length;
+    let segmentText = text.slice(mark.index, end);
+    // write-путь, повешенный на общий хендлер (`app.patch` и `app.put` делят
+    // `saveProvider`), режется на одну строку: вызов публикации лежит в теле
+    // хендлера выше, и проверка «публикует событие» проходила бы такой путь
+    // молча — ровно так и был пропущен `PUT /:name` у провайдеров. Поэтому,
+    // если последний аргумент — идентификатор, объявленный в этом же файле,
+    // прикладываем тело хендлера к тексту сегмента; импортированный — нет
+    // (поведение как раньше, ничего не подменяем).
+    const handler = routeHandlerName(segmentText);
+    if (handler) {
+      const body = declaredHandlerBody(text, handler);
+      if (body) segmentText += body;
+    }
     result.push({
       key: `${factoryAt(mark.index)} ${mark.method.toUpperCase()} ${mark.path}`,
-      text: text.slice(mark.index, end),
+      text: segmentText,
       line: lineOf(text, mark.index),
     });
   }
