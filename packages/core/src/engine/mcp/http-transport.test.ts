@@ -19,9 +19,8 @@ import type { AddressInfo } from 'node:net';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { Server as McpProtocolServer } from '@modelcontextprotocol/sdk/server/index.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { NodeStreamableHTTPServerTransport } from '@modelcontextprotocol/node';
+import { Server as McpProtocolServer } from '@modelcontextprotocol/server';
 import * as undici from 'undici';
 import { McpClient } from './client.js';
 import { applyGlobalTlsTrust, _resetTlsTrustForTests } from '../../security/tls.js';
@@ -29,7 +28,13 @@ import { closeTestServer } from '../../test-helpers/close-server.js';
 
 // Публичный сертификат фикстуры (самоподписанный, «TEST ONLY») — нужен, чтобы
 // включить dispatcher доверия процесса (как на инстансе с настроенным TLS/прокси).
-const FIX_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'security', '__fixtures__');
+const FIX_DIR = join(
+  dirname(fileURLToPath(import.meta.url)),
+  '..',
+  '..',
+  'security',
+  '__fixtures__',
+);
 const CERT_PEM = readFileSync(join(FIX_DIR, 'tls-test-selfsigned.pem'), 'utf-8');
 
 describe('McpClient: Streamable HTTP через egress-транспорт (ADR-099/ADR-071)', () => {
@@ -43,7 +48,7 @@ describe('McpClient: Streamable HTTP через egress-транспорт (ADR-0
     const createMcp = (): McpProtocolServer => {
       const mcp = new McpProtocolServer({ name: 'test-http-mcp', version: '1.0.0' });
       mcp.registerCapabilities({ tools: {} });
-      mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
+      mcp.setRequestHandler('tools/list', async () => ({
         tools: [{ name: 'echo', description: 'Эхо', inputSchema: { type: 'object' } }],
       }));
       return mcp;
@@ -55,7 +60,7 @@ describe('McpClient: Streamable HTTP через egress-транспорт (ADR-0
         return;
       }
       const mcp = createMcp();
-      const transport = new StreamableHTTPServerTransport({
+      const transport = new NodeStreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableJsonResponse: true,
       });

@@ -9,7 +9,7 @@
  *
  * ## Клиент — тот же SDK и тот же паттерн, что в core
  *
- * Используется официальный `@modelcontextprotocol/sdk` (`Client` +
+ * Используется официальный SDK v2 (`@modelcontextprotocol/client`: `Client` +
  * `StdioClientTransport`) — тот же, что в `packages/core/src/engine/mcp/client.ts`.
  * Свой MCP-клиент не пишется: иначе handshake и разбор результатов разойдутся
  * с core. Лимиты — **как в core**:
@@ -46,8 +46,8 @@
  *   иначе токены утекли бы в окружение агентских команд.
  */
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { Client } from '@modelcontextprotocol/client';
 import { SYNTH_VERSION } from '@itphx/synth-shared';
 
 /** Таймаут подключения к MCP-серверу, мс (как в core — 60 c). */
@@ -286,11 +286,7 @@ export class ExecutorMcpHost {
    */
   async listTools(): Promise<McpToolInfo[]> {
     const entries = [...this._entries.values()];
-    await Promise.all(
-      entries.map((entry) =>
-        this._ensureConnected(entry).catch(() => undefined),
-      ),
-    );
+    await Promise.all(entries.map((entry) => this._ensureConnected(entry).catch(() => undefined)));
     const tools: McpToolInfo[] = [];
     for (const entry of entries) {
       if (entry.state !== 'up') continue;
@@ -344,11 +340,7 @@ export class ExecutorMcpHost {
 
     try {
       const result = await withTimeout(
-        client.callTool(
-          { name: tool, arguments: args },
-          undefined,
-          { timeout: this._toolTimeoutMs },
-        ),
+        client.callTool({ name: tool, arguments: args }, { timeout: this._toolTimeoutMs }),
         this._toolTimeoutMs,
         `Таймаут вызова инструмента "${tool}" (${this._toolTimeoutMs} мс)`,
       );
@@ -530,11 +522,7 @@ export class ExecutorMcpHost {
 }
 
 /** Промис с таймаутом (таймер не держит процесс живым). */
-async function withTimeout<T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-  message: string,
-): Promise<T> {
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([
@@ -579,7 +567,10 @@ function decodeBase64Strict(data: string): Buffer | null {
 /** Имя файла из `uri` ресурса (последний сегмент пути). */
 function resourceNameFromUri(uri: unknown): string | undefined {
   if (typeof uri !== 'string' || uri.length === 0) return undefined;
-  const segment = uri.split(/[\\/]/).filter((part) => part.length > 0).pop();
+  const segment = uri
+    .split(/[\\/]/)
+    .filter((part) => part.length > 0)
+    .pop();
   if (!segment) return undefined;
   try {
     const decoded = decodeURIComponent(segment).trim();

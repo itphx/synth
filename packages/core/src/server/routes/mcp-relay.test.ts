@@ -1,8 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { Hono } from 'hono';
 import type { Context, MiddlewareHandler, Next } from 'hono';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { SYNTH_VERSION, type McpRegistryEntry } from '@itphx/synth-shared';
 import type { McpManager } from '../../engine/mcp/index.js';
 import type { McpToolResult } from '../../engine/mcp/index.js';
@@ -148,11 +147,13 @@ describe('createRelayServer (PROP-125: MCP-сервер релея)', () => {
 
   it('tools/call возвращает текст и image-блок для вложения', async () => {
     const manager = createMockManager({
-      callServerTool: vi.fn(async (): Promise<McpToolResult> => ({
-        content: 'снимок экрана',
-        isError: false,
-        attachments: [{ mime: 'image/png', name: 'shot.png', base64: 'AAAA' }],
-      })),
+      callServerTool: vi.fn(
+        async (): Promise<McpToolResult> => ({
+          content: 'снимок экрана',
+          isError: false,
+          attachments: [{ mime: 'image/png', name: 'shot.png', base64: 'AAAA' }],
+        }),
+      ),
     });
     const { client } = await connectRelay(manager);
 
@@ -166,10 +167,12 @@ describe('createRelayServer (PROP-125: MCP-сервер релея)', () => {
 
   it('tools/call ошибки → isError в ответе', async () => {
     const manager = createMockManager({
-      callServerTool: vi.fn(async (): Promise<McpToolResult> => ({
-        content: 'инструмент упал',
-        isError: true,
-      })),
+      callServerTool: vi.fn(
+        async (): Promise<McpToolResult> => ({
+          content: 'инструмент упал',
+          isError: true,
+        }),
+      ),
     });
     const { client } = await connectRelay(manager);
 
@@ -248,7 +251,7 @@ describe('createMcpRelayRoutes (PROP-125: HTTP-контур релея)', () => 
       body: initializeBody,
     });
     expect(res.status).toBe(404);
-    const body = await res.json() as { error: { code: string } };
+    const body = (await res.json()) as { error: { code: string } };
     expect(body.error.code).toBe('MCP_RELAY_SERVER_NOT_FOUND');
   });
 
@@ -263,7 +266,7 @@ describe('createMcpRelayRoutes (PROP-125: HTTP-контур релея)', () => 
       body: initializeBody,
     });
     expect(res.status).toBe(409);
-    const body = await res.json() as { error: { code: string } };
+    const body = (await res.json()) as { error: { code: string } };
     expect(body.error.code).toBe('MCP_SERVER_DISABLED');
   });
 
@@ -275,13 +278,15 @@ describe('createMcpRelayRoutes (PROP-125: HTTP-контур релея)', () => 
       body: initializeBody,
     });
     expect(res.status).toBe(503);
-    const body = await res.json() as { error: { code: string } };
+    const body = (await res.json()) as { error: { code: string } };
     expect(body.error.code).toBe('MCP_REMOTE_UNAVAILABLE');
   });
 
   it('ошибка подключения к серверу → 502 MCP_REMOTE_SERVER_DOWN', async () => {
     const manager = createMockManager({
-      connectServer: vi.fn(async () => { throw new Error('connect failed'); }),
+      connectServer: vi.fn(async () => {
+        throw new Error('connect failed');
+      }),
     });
     const app = createTestApp({ manager, entry: makeEntry() });
     const res = await app.request('/api/v2/mcp/relay/srv', {
@@ -290,7 +295,7 @@ describe('createMcpRelayRoutes (PROP-125: HTTP-контур релея)', () => 
       body: initializeBody,
     });
     expect(res.status).toBe(502);
-    const body = await res.json() as { error: { code: string; message: string } };
+    const body = (await res.json()) as { error: { code: string; message: string } };
     expect(body.error.code).toBe('MCP_REMOTE_SERVER_DOWN');
     expect(body.error.message).toBe('connect failed');
   });
@@ -299,7 +304,7 @@ describe('createMcpRelayRoutes (PROP-125: HTTP-контур релея)', () => 
     const app = createTestApp({ manager: createMockManager(), entry: makeEntry() });
     const res = await app.request('/api/v2/mcp/relay/srv');
     expect(res.status).toBe(405);
-    const body = await res.json() as { error: { code: string; message: string } };
+    const body = (await res.json()) as { error: { code: string; message: string } };
     expect(body.error.code).toBe('MCP_RELAY_SESSIONLESS');
     expect(body.error.message).toBe('Relay работает без сессий (stateless)');
   });
@@ -308,7 +313,7 @@ describe('createMcpRelayRoutes (PROP-125: HTTP-контур релея)', () => 
     const app = createTestApp({ manager: createMockManager(), entry: makeEntry() });
     const res = await app.request('/api/v2/mcp/relay/srv', { method: 'DELETE' });
     expect(res.status).toBe(405);
-    const body = await res.json() as { error: { code: string } };
+    const body = (await res.json()) as { error: { code: string } };
     expect(body.error.code).toBe('MCP_RELAY_SESSIONLESS');
   });
 
@@ -321,7 +326,7 @@ describe('createMcpRelayRoutes (PROP-125: HTTP-контур релея)', () => 
       body: initializeBody,
     });
     expect(res.status).toBe(200);
-    const body = await res.json() as {
+    const body = (await res.json()) as {
       jsonrpc: string;
       id: number;
       result: { serverInfo: { name: string; version: string }; instructions?: string };
@@ -335,10 +340,12 @@ describe('createMcpRelayRoutes (PROP-125: HTTP-контур релея)', () => 
 
   it('POST tools/call через relay → результат вызова upstream-сервера', async () => {
     const manager = createMockManager({
-      callServerTool: vi.fn(async (): Promise<McpToolResult> => ({
-        content: 'ответ инструмента',
-        isError: false,
-      })),
+      callServerTool: vi.fn(
+        async (): Promise<McpToolResult> => ({
+          content: 'ответ инструмента',
+          isError: false,
+        }),
+      ),
     });
     const app = createTestApp({ manager, entry: makeEntry() });
     const res = await app.request('/api/v2/mcp/relay/srv', {
@@ -352,7 +359,7 @@ describe('createMcpRelayRoutes (PROP-125: HTTP-контур релея)', () => 
       }),
     });
     expect(res.status).toBe(200);
-    const body = await res.json() as {
+    const body = (await res.json()) as {
       id: number;
       result: { content: Array<{ type: string; text?: string }>; isError?: boolean };
     };

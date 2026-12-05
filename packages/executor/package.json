@@ -28,7 +28,7 @@
   },
   "dependencies": {
     "@itphx/synth-shared": "workspace:*",
-    "@modelcontextprotocol/sdk": "^1.32.1",
+    "@modelcontextprotocol/client": "^2.4.0",
     "hono": "^4.13.19",
     "zod": "^4.6.7"
   },
@@ -37,6 +37,7 @@
   },
   "devDependencies": {
     "@itphx/synth-core": "workspace:*",
+    "@modelcontextprotocol/server": "^2.4.0",
     "@types/node": "^22.0.0",
     "typescript": "^5.8.0"
   },

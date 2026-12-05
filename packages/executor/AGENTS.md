@@ -510,8 +510,8 @@ MCP-вызова на текст и нетекстовые блоки и отд�
 
 ### MCP-хостинг (ADR-077, шаг B1)
 
-Исполнитель **поднимает MCP-серверы у себя** (stdio, `@modelcontextprotocol/sdk`
-+ `StdioClientTransport` — тот же клиент, что в core) и отдаёт их инструменты и
+Исполнитель **поднимает MCP-серверы у себя** (stdio, `@modelcontextprotocol/client`
+(SDK v2) + `StdioClientTransport` — тот же клиент, что в core) и отдаёт их инструменты и
 вызовы по HTTP. Зачем: в split-топологии control plane тонкий (в образе
 `synth-backend` нет Chromium и tier-4 серверов), а браузерные/SCM-инструменты
 живут в toolchain'е исполнителя.
@@ -551,9 +551,9 @@ MCP-вызова на текст и нетекстовые блоки и отд�
     `core`/`dev`/`devops` его нет.
   - Версия браузера в образе — Google Chrome for Testing 155.x (ревизия
     `chromium-1247`), путь `chrome-linux64` (не `chrome-linux`).
-- **Зависимости пакета:** `@modelcontextprotocol/sdk` и `zod` — **те же версии,
-  что в core** (`^1.32.1` / `^3.24.0`): иначе handshake и разбор результатов
-  разойдутся. Своего MCP-клиента пакет не пишет.
+- **Зависимости пакета:** `@modelcontextprotocol/client` (SDK v2, `^2.4.0`) —
+  **та же версия, что в core**; `zod` — общая для монорепо версия. Иначе
+  handshake и разбор результатов разойдутся. Своего MCP-клиента пакет не пишет.
 
 ### Состав toolchain'а исполнителя
 

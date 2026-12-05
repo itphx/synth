@@ -1,13 +1,7 @@
 import { Hono } from 'hono';
 import type { Context, MiddlewareHandler } from 'hono';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-  type ContentBlock,
-  type Tool,
-} from '@modelcontextprotocol/sdk/types.js';
+import { Server, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
+import type { ContentBlock, Tool } from '@modelcontextprotocol/server';
 import { SYNTH_VERSION, type McpRegistryEntry } from '@itphx/synth-shared';
 import type { McpManager } from '../../engine/mcp/manager.js';
 import type { McpToolResult } from '../../engine/mcp/client.js';
@@ -138,7 +132,7 @@ export function createRelayServer(mcpManager: McpManager, name: string): Server 
     },
   );
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
+  server.setRequestHandler('tools/list', async () => {
     await mcpManager.connectServer(name);
     const tools = mcpManager.getServerTools(name) ?? [];
     return {
@@ -152,7 +146,7 @@ export function createRelayServer(mcpManager: McpManager, name: string): Server 
     };
   });
 
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  server.setRequestHandler('tools/call', async (request) => {
     const params = request.params as {
       name: string;
       arguments?: Record<string, unknown>;
@@ -188,7 +182,10 @@ export function createMcpRelayRoutes(auth: McpRelayRoutesAuth, opts: McpRelayRou
 
   // Guard не задан (core/standalone) — пропускаем запрос как есть.
   const authorize: MiddlewareHandler =
-    opts.authorize ?? (async (_c: Context, next) => { await next(); });
+    opts.authorize ??
+    (async (_c: Context, next) => {
+      await next();
+    });
 
   const sessionless = async (c: Context): Promise<Response> =>
     c.json(

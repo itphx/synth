@@ -1,7 +1,6 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import type { Transport } from '@modelcontextprotocol/client';
 import type { McpServerConfig } from '@itphx/synth-shared';
 import {
   SYNTH_VERSION,
@@ -189,7 +188,10 @@ function decodeBase64Strict(data: string): Buffer | null {
 /** Имя файла из `uri` ресурса (последний сегмент пути); иначе — нет имени. */
 function resourceNameFromUri(uri: unknown): string | undefined {
   if (typeof uri !== 'string' || uri.length === 0) return undefined;
-  const segment = uri.split(/[\\/]/).filter((part) => part.length > 0).pop();
+  const segment = uri
+    .split(/[\\/]/)
+    .filter((part) => part.length > 0)
+    .pop();
   if (!segment) return undefined;
   try {
     const decoded = decodeURIComponent(segment).trim();
@@ -232,9 +234,7 @@ export function collectMcpContent(
       return;
     }
     if (total + bytes.length > maxTotal) {
-      log(
-        `вложение ${mime} пропущено: суммарный объём вложений превысил предел ${maxTotal} Б`,
-      );
+      log(`вложение ${mime} пропущено: суммарный объём вложений превысил предел ${maxTotal} Б`);
       return;
     }
     total += bytes.length;
@@ -305,10 +305,12 @@ export function mcpAttachmentsOnlyText(count: number): string {
  */
 export function isSessionExpiredError(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
-  return /session not found/i.test(message)
-    || /server not initialized/i.test(message)
-    || /session.*(expired|unknown|invalid)/i.test(message)
-    || /\b404\b.*session/i.test(message);
+  return (
+    /session not found/i.test(message) ||
+    /server not initialized/i.test(message) ||
+    /session.*(expired|unknown|invalid)/i.test(message) ||
+    /\b404\b.*session/i.test(message)
+  );
 }
 
 export class McpClient {
@@ -384,7 +386,10 @@ export class McpClient {
       this._instructions = this._client?.getInstructions();
 
       const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`Таймаут подключения к MCP-серверу "${this._name}"`)), connectTimeout),
+        setTimeout(
+          () => reject(new Error(`Таймаут подключения к MCP-серверу "${this._name}"`)),
+          connectTimeout,
+        ),
       );
 
       const toolsPromise = this._loadTools();
@@ -429,7 +434,10 @@ export class McpClient {
     }
 
     const timeoutPromise = new Promise<McpToolResult>((_, reject) =>
-      setTimeout(() => reject(new Error(`Таймаут вызова инструмента "${name}" (${this._toolTimeout}ms)`)), this._toolTimeout),
+      setTimeout(
+        () => reject(new Error(`Таймаут вызова инструмента "${name}" (${this._toolTimeout}ms)`)),
+        this._toolTimeout,
+      ),
     );
 
     const callPromise = (async (): Promise<McpToolResult> => {
@@ -463,7 +471,9 @@ export class McpClient {
           ? mcpAttachmentsOnlyText(parts.attachments.length)
           : 'Инструмент выполнен (пустой результат)');
       if (content.length > MAX_TOOL_RESULT_CHARS) {
-        content = content.slice(0, MAX_TOOL_RESULT_CHARS) + `\n\n...(усечено, полный размер: ${content.length} символов)`;
+        content =
+          content.slice(0, MAX_TOOL_RESULT_CHARS) +
+          `\n\n...(усечено, полный размер: ${content.length} символов)`;
       }
 
       return {
@@ -551,10 +561,7 @@ export class McpClient {
       env: { ...(this._config.env ?? {}), ...secretEnv, ...managedEnv },
     });
 
-    const client = new Client(
-      { name: 'synth-core', version: SYNTH_VERSION },
-      { capabilities: {} },
-    );
+    const client = new Client({ name: 'synth-core', version: SYNTH_VERSION }, { capabilities: {} });
 
     await client.connect(transport);
     this._client = client;
@@ -694,10 +701,7 @@ export class McpClient {
       ...(hasHeaders ? { requestInit: { headers: transportHeaders } } : {}),
     });
 
-    const client = new Client(
-      { name: 'synth-core', version: SYNTH_VERSION },
-      { capabilities: {} },
-    );
+    const client = new Client({ name: 'synth-core', version: SYNTH_VERSION }, { capabilities: {} });
 
     await client.connect(transport);
     this._client = client;
@@ -715,7 +719,10 @@ export class McpClient {
         inputSchema: tool.inputSchema as Record<string, unknown>,
       }));
     } catch (err) {
-      warning(`MCP`, `Не удалось загрузить инструменты сервера "${this._name}": ${err instanceof Error ? err.message : String(err)}`);
+      warning(
+        `MCP`,
+        `Не удалось загрузить инструменты сервера "${this._name}": ${err instanceof Error ? err.message : String(err)}`,
+      );
       return [];
     }
   }

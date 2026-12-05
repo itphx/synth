@@ -15,12 +15,25 @@ type MockContentBlock = {
 };
 
 const mockConnect = vi.fn<() => Promise<void>>();
-const mockListTools = vi.fn<() => Promise<{ tools: Array<{ name: string; description?: string; inputSchema: Record<string, unknown> }> }>>();
-const mockCallTool = vi.fn<(params: Record<string, unknown>) => Promise<{ content: MockContentBlock[]; isError: boolean }>>();
+const mockListTools =
+  vi.fn<
+    () => Promise<{
+      tools: Array<{ name: string; description?: string; inputSchema: Record<string, unknown> }>;
+    }>
+  >();
+const mockCallTool =
+  vi.fn<
+    (params: Record<string, unknown>) => Promise<{ content: MockContentBlock[]; isError: boolean }>
+  >();
 const mockClose = vi.fn<() => Promise<void>>();
 let mockInstructions: string | undefined;
 
-vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
+const mockStreamableCtor = vi.fn();
+
+// V2-SDK объединил клиентские подпути в один пакет `@modelcontextprotocol/client`:
+// `Client` и `StreamableHTTPClientTransport` мокаются **одним** `vi.mock`
+// (два мока одного модуля затирали бы друг друга).
+vi.mock('@modelcontextprotocol/client', () => ({
   Client: class {
     connect = mockConnect;
     listTools = mockListTools;
@@ -30,22 +43,18 @@ vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
       return mockInstructions;
     }
   },
-}));
-
-const mockStdioCtor = vi.fn();
-vi.mock('@modelcontextprotocol/sdk/client/stdio.js', () => ({
-  StdioClientTransport: class {
+  StreamableHTTPClientTransport: class {
     constructor(...args: unknown[]) {
-      mockStdioCtor(...args);
+      mockStreamableCtor(...args);
     }
   },
 }));
 
-const mockStreamableCtor = vi.fn();
-vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', () => ({
-  StreamableHTTPClientTransport: class {
+const mockStdioCtor = vi.fn();
+vi.mock('@modelcontextprotocol/client/stdio', () => ({
+  StdioClientTransport: class {
     constructor(...args: unknown[]) {
-      mockStreamableCtor(...args);
+      mockStdioCtor(...args);
     }
   },
 }));
@@ -203,8 +212,13 @@ describe('McpClient (stdio)', () => {
   it('истёкшая MCP-сессия: reconnect и один повтор вызова', async () => {
     await client.connect();
     mockCallTool
-      .mockRejectedValueOnce(new Error('Streamable HTTP error: Error POSTing to endpoint: Session not found'))
-      .mockResolvedValueOnce({ content: [{ type: 'text', text: 'ok after reconnect' }], isError: false });
+      .mockRejectedValueOnce(
+        new Error('Streamable HTTP error: Error POSTing to endpoint: Session not found'),
+      )
+      .mockResolvedValueOnce({
+        content: [{ type: 'text', text: 'ok after reconnect' }],
+        isError: false,
+      });
 
     const result = await client.callTool('search', { q: 'test' });
     expect(result.isError).toBe(false);
@@ -585,9 +599,7 @@ describe('McpClient: вложения MCP-результата (ADR-115)', () =>
 
     const result = await client.callTool('read_resource', {});
 
-    expect(result.attachments).toEqual([
-      { mime: 'image/png', base64: PNG_B64, name: 'photo.png' },
-    ]);
+    expect(result.attachments).toEqual([{ mime: 'image/png', base64: PNG_B64, name: 'photo.png' }]);
     expect(result.content).toBe('Инструмент вернул 1 вложений (текста нет)');
   });
 
@@ -595,7 +607,10 @@ describe('McpClient: вложения MCP-результата (ADR-115)', () =>
     client = await connectClient();
     mockCallTool.mockResolvedValueOnce({
       content: [
-        { type: 'resource', resource: { uri: 'file:///tmp/readme.md', mimeType: 'text/markdown', text: '# readme' } },
+        {
+          type: 'resource',
+          resource: { uri: 'file:///tmp/readme.md', mimeType: 'text/markdown', text: '# readme' },
+        },
       ],
       isError: false,
     });
@@ -661,7 +676,10 @@ describe('McpClient: PROP-145 секрет vault в транспорте', () =>
   });
 
   /** Параметры транспорта, переданные SDK. */
-  function transportOptions(): { fetch?: unknown; requestInit?: { headers?: Record<string, string> } } {
+  function transportOptions(): {
+    fetch?: unknown;
+    requestInit?: { headers?: Record<string, string> };
+  } {
     return mockStreamableCtor.mock.calls[0]![1] as {
       fetch?: unknown;
       requestInit?: { headers?: Record<string, string> };
@@ -690,7 +708,9 @@ describe('McpClient: PROP-145 секрет vault в транспорте', () =>
     const source = makeSource();
     const client = new McpClient(
       'secret-srv',
-      makeSseConfig({ auth: { kind: 'secret', secretId: ' sec_1 ', scope: 'project', projectId: 'p1' } }),
+      makeSseConfig({
+        auth: { kind: 'secret', secretId: ' sec_1 ', scope: 'project', projectId: 'p1' },
+      }),
       { secretSource: source, recordScope: { scope: 'project', projectId: 'p1' } },
     );
 
@@ -707,9 +727,13 @@ describe('McpClient: PROP-145 секрет vault в транспорте', () =>
 
   it('скоуп записи по умолчанию — instance (коннектор вне реестра)', async () => {
     const source = makeSource();
-    const client = new McpClient('secret-srv', makeSseConfig({ auth: { kind: 'secret', secretId: 'sec_1' } }), {
-      secretSource: source,
-    });
+    const client = new McpClient(
+      'secret-srv',
+      makeSseConfig({ auth: { kind: 'secret', secretId: 'sec_1' } }),
+      {
+        secretSource: source,
+      },
+    );
 
     await client.connect();
     await client.disconnect();
@@ -737,9 +761,14 @@ describe('McpClient: PROP-145 секрет vault в транспорте', () =>
   });
 
   it('без источника секретов коннектор не подключается (явная ошибка, без значения)', async () => {
-    const client = new McpClient('secret-srv', makeSseConfig({ auth: { kind: 'secret', secretId: 'sec_1' } }));
+    const client = new McpClient(
+      'secret-srv',
+      makeSseConfig({ auth: { kind: 'secret', secretId: 'sec_1' } }),
+    );
 
-    await expect(client.connect()).rejects.toThrow(/секрет "sec_1" задан, но источник секретов недоступен/);
+    await expect(client.connect()).rejects.toThrow(
+      /секрет "sec_1" задан, но источник секретов недоступен/,
+    );
     expect(client.isConnected).toBe(false);
     // Транспорт даже не создавался: подключение не начиналось без авторизации.
     expect(mockStreamableCtor).not.toHaveBeenCalled();
@@ -764,9 +793,13 @@ describe('McpClient: PROP-145 секрет vault в транспорте', () =>
       );
     };
     const source: McpSecretSource = { resolveHeaders: vi.fn(deny), resolveValue: vi.fn(deny) };
-    const client = new McpClient('secret-srv', makeSseConfig({ auth: { kind: 'secret', secretId: 'sec_1' } }), {
-      secretSource: source,
-    });
+    const client = new McpClient(
+      'secret-srv',
+      makeSseConfig({ auth: { kind: 'secret', secretId: 'sec_1' } }),
+      {
+        secretSource: source,
+      },
+    );
 
     await expect(client.connect()).rejects.toThrow(/принадлежит проекту/);
     expect(client.isConnected).toBe(false);
@@ -779,7 +812,9 @@ describe('McpClient: PROP-145 секрет vault в транспорте', () =>
       makeSseConfig({ auth: { kind: 'credential', credentialId: 'extc_1' } }),
     );
 
-    await expect(client.connect()).rejects.toThrow(/доступ "extc_1" задан, но источник токена недоступен/);
+    await expect(client.connect()).rejects.toThrow(
+      /доступ "extc_1" задан, но источник токена недоступен/,
+    );
   });
 
   it('ADR-105: ветка credential по-прежнему подставляет токен через fetch, а не заголовком', async () => {
@@ -883,11 +918,15 @@ describe('McpClient: PROP-145 envSecrets (env из vault)', () => {
     const values: Record<string, string> = { A_TOKEN: 'value-a', B_TOKEN: 'value-b' };
     const source: McpSecretSource = {
       resolveHeaders: vi.fn(async () => ({})),
-      resolveValue: vi.fn(async (req: McpSecretValueRequest) => ({ [req.envKey]: values[req.envKey]! })),
+      resolveValue: vi.fn(async (req: McpSecretValueRequest) => ({
+        [req.envKey]: values[req.envKey]!,
+      })),
     };
     const client = new McpClient(
       'env-srv',
-      makeStdioConfig({ envSecrets: { A_TOKEN: { secretId: 'sec_a' }, B_TOKEN: { secretId: 'sec_b' } } }),
+      makeStdioConfig({
+        envSecrets: { A_TOKEN: { secretId: 'sec_a' }, B_TOKEN: { secretId: 'sec_b' } },
+      }),
       { secretSource: source },
     );
 
@@ -947,7 +986,9 @@ describe('McpClient: PROP-145 envSecrets (env из vault)', () => {
       makeStdioConfig({ envSecrets: { GITEA_TOKEN: { secretId: 'sec_1' } } }),
     );
 
-    await expect(client.connect()).rejects.toThrow(/envSecrets задан, но источник секретов недоступен/);
+    await expect(client.connect()).rejects.toThrow(
+      /envSecrets задан, но источник секретов недоступен/,
+    );
     expect(client.isConnected).toBe(false);
     expect(mockStdioCtor).not.toHaveBeenCalled();
   });
@@ -1055,7 +1096,8 @@ describe('McpClient: PROP-145 envSecrets (env из vault)', () => {
     const source: McpSecretSource = {
       resolveHeaders: vi.fn(async () => ({})),
       resolveValue: vi.fn(async (req: McpSecretValueRequest) =>
-        req.secretId === 'sec_a' ? { SHARED: 'value-a' } : { SHARED: 'value-b' }),
+        req.secretId === 'sec_a' ? { SHARED: 'value-a' } : { SHARED: 'value-b' },
+      ),
     };
     const client = new McpClient(
       'env-srv',

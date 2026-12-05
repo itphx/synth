@@ -15,9 +15,8 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { createServer } from 'node:http';
 import type { Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { Server as McpProtocolServer } from '@modelcontextprotocol/sdk/server/index.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { NodeStreamableHTTPServerTransport } from '@modelcontextprotocol/node';
+import { Server as McpProtocolServer } from '@modelcontextprotocol/server';
 import { McpClient } from './client.js';
 import {
   McpCredentialError,
@@ -213,7 +212,7 @@ describe('ADR-105 Ф3: токен доступа в MCP-транспорте', (
       const createMcp = (): McpProtocolServer => {
         const mcp = new McpProtocolServer({ name: 'test-http-mcp', version: '1.0.0' });
         mcp.registerCapabilities({ tools: {} });
-        mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
+        mcp.setRequestHandler('tools/list', async () => ({
           tools: [{ name: 'echo', description: 'Эхо', inputSchema: { type: 'object' } }],
         }));
         return mcp;
@@ -223,7 +222,9 @@ describe('ADR-105 Ф3: токен доступа в MCP-транспорте', (
         const auth = req.headers.authorization;
         seenAuth.push(auth);
         if (auth !== `Bearer ${acceptToken}`) {
-          res.writeHead(401, { 'content-type': 'application/json' }).end('{"error":"invalid_token"}');
+          res
+            .writeHead(401, { 'content-type': 'application/json' })
+            .end('{"error":"invalid_token"}');
           return;
         }
         if (req.method !== 'POST') {
@@ -231,7 +232,7 @@ describe('ADR-105 Ф3: токен доступа в MCP-транспорте', (
           return;
         }
         const mcp = createMcp();
-        const transport = new StreamableHTTPServerTransport({
+        const transport = new NodeStreamableHTTPServerTransport({
           sessionIdGenerator: undefined,
           enableJsonResponse: true,
         });

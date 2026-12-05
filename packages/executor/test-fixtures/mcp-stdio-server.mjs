@@ -3,9 +3,9 @@
  * Тестовый MCP-сервер (stdio) для юнит-тестов пакета `@itphx/synth-executor`.
  *
  * Настоящий MCP-сервер на том же SDK, что и в production-коде: тесты
- * проверяют **реальный** handshake (`initialize` → `tools/list` → `tools/call`),
- * а не мок. Внешние пакеты не тянутся — используется уже подключённый
- * `@modelcontextprotocol/sdk`.
+ * проверяют **реальный** handshake (согласование протокола → `tools/list` →
+ * `tools/call`), а не мок. Внешние пакеты не тянутся — используется уже
+ * подключённый `@modelcontextprotocol/server` (v2).
  *
  * Режимы (`--mode=`):
  *
@@ -31,9 +31,8 @@
  * Запуск: `node test-fixtures/mcp-stdio-server.mjs [--mode=normal]`
  */
 
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { Server } from '@modelcontextprotocol/server';
+import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { writeFileSync } from 'node:fs';
 
 /**
@@ -68,7 +67,8 @@ if (mode === 'hang') {
     { capabilities: { tools: {} } },
   );
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+  // V2 SDK: схемы запросов заменены строковыми литералами методов.
+  server.setRequestHandler('tools/list', async () => ({
     tools: [
       {
         name: 'echo',
@@ -130,7 +130,7 @@ if (mode === 'hang') {
     ],
   }));
 
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  server.setRequestHandler('tools/call', async (request) => {
     const name = request.params.name;
     const args = request.params.arguments ?? {};
     switch (name) {
@@ -193,7 +193,11 @@ if (mode === 'hang') {
           content: [
             {
               type: 'resource',
-              resource: { uri: 'file:///tmp/readme.md', mimeType: 'text/markdown', text: '# readme' },
+              resource: {
+                uri: 'file:///tmp/readme.md',
+                mimeType: 'text/markdown',
+                text: '# readme',
+              },
             },
           ],
         };
