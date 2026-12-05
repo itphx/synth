@@ -320,6 +320,13 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
   and after `allow` with `once: false` the resolver issues the session grant **after** execution through the
   same seam as the live path (for `execute_shell` without `trigger` — no grant, fail-closed); the grant is
   journaled with the requesting actor.
+- **The auto-retry plaque is a single line with the reason under “Details”; the answer header appears at once
+  on retries.** The reason inside the plaque row stretched it to two or three lines and pushed the buttons away —
+  the row is now exactly one line (icon, counter, buttons), while the reason, error type, raw provider response
+  and interval live in a collapsed `<details>`. Separately, retried answers showed their header late (sometimes
+  without the agent name, sometimes without the model) — `turn.started` now carries additive
+  `agentRole`/`provider`/`model`, because `stream.start` is published only on the first attempt while every retry
+  opens a new turn.
 - **The subagent retry plaque no longer sticks, and its counter no longer lies.** The “Retry N/M in X s”
   plaque stayed for the whole long run: it was cleared only by `tool_call.result` of the same call (i.e. when
   the `task` tool itself returned), while a successful retry inside the run cleared nothing. The counter was a

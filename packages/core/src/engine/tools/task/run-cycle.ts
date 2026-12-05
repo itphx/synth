@@ -1197,10 +1197,21 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
   }
   // Начало хода ребёнка: UI открывает живой ход (границы — `turnId`), а его
   // `messageId` — реплика, которой ход начат (fallback — id сессии).
+  // Агент/провайдер/модель — аддитивно (как у основного хода): у вкладки
+  // ребёнка `stream.start` нет вовсе, и без этих полей шапка ответа ждала бы
+  // первого assistant-сообщения.
   if (childSessionId) {
     publishTurnStarted(
       publishChildEvent,
-      { turnId: childSessionId, messageId: childUserMessageId ?? childSessionId },
+      {
+        turnId: childSessionId,
+        messageId: childUserMessageId ?? childSessionId,
+        agentRole: subagentType,
+        ...(effectiveProvider.name ? { provider: effectiveProvider.name } : {}),
+        ...(effectiveProvider.model || routingDecisionInfo?.modelName
+          ? { model: effectiveProvider.model || routingDecisionInfo?.modelName }
+          : {}),
+      },
     );
   }
 

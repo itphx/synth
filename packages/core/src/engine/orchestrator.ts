@@ -7467,7 +7467,16 @@ export class ChatOrchestrator {
       // Обновление одно на ход (до `turn.started`), уже размеченное не трогаем.
       await this._markTurnUserMessage(session.id, message, turnId);
       // ADR-118 §4: ход начался (реплика пользователя — id её сообщения).
-      publishTurnStarted(publishChunk, { turnId, messageId: message.id });
+      // Агент/провайдер/модель — аддитивно: `stream.start` несёт их только на
+      // первой попытке, а повтор открывает **новый** ход — без этих полей
+      // шапка ответа-повтора пуста до первого assistant-сообщения.
+      publishTurnStarted(publishChunk, {
+        turnId,
+        messageId: message.id,
+        ...(effectiveAgentRole ? { agentRole: effectiveAgentRole } : {}),
+        ...(setup.state.providerName ? { provider: setup.state.providerName } : {}),
+        ...(setup.state.modelName ? { model: setup.state.modelName } : {}),
+      });
       turnStarted = true;
       const {
         provider, providerName, modelName, routingDecision, language,

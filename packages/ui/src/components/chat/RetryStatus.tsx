@@ -55,8 +55,8 @@ export function useRetryCountdown(retryAt: number | undefined, retryInMs: number
 }
 
 /**
- * Плашка автоповтора: счётчик попыток + **причина** в строке, свёрнутые детали
- * (`<details>`) и кнопки-иконки «Повторить сейчас» / «Отменить».
+ * Плашка автоповтора: **одна** строка (счётчик + кнопки) и свёрнутые детали
+ * (`<details>`) с причиной и техникой.
  *
  * Место плашки — по матрице показа (docs/MESSAGE_FLOW.md §6.2): запрос не ушёл
  * провайдеру — в реплике, ответ уже начался — внизу блока ответа. Выбор якоря
@@ -64,14 +64,16 @@ export function useRetryCountdown(retryAt: number | undefined, retryInMs: number
  * зависит.
  *
  * Что где:
- *   • строка — счётчик (`chat.retry.inProgress`) и локализованная причина по
- *     `errorType` (`retryReasonKey` — общий маппинг, не копия);
+ *   • строка (`data-testid="retry-row"`) — **ровно одна**: иконка, счётчик
+ *     (`chat.retry.inProgress`/`chat.retry.inFlight`) и кнопки справа;
  *   • детали (`data-testid="retry-details"`, нативный `<details>` со стрелкой
- *     как в `ProcessesTab`/`DebugModal`) — тип ошибки, **сырой** ответ
+ *     как в `ProcessesTab`/`DebugModal`) — причина по `errorType`
+ *     (`retryReasonKey` — общий маппинг, не копия), тип ошибки, **сырой** ответ
  *     провайдера (`retry.error`; обфускацию делает ядро) и интервал повтора.
  *
- * Сырой текст провайдера живёт **только** в деталях: в строке он занимал бы
- * всю ширину ленты и дублировал причину техническим шумом.
+ * Причина живёт **только** в деталях (репорт владельца): в строке она
+ * распирала плашку на две-три строки — кнопки уезжали, а счётчик терялся в
+ * тексте ошибки. Сырой ответ провайдера — там же и по той же причине.
  */
 export function RetryStatus({
   retry,
@@ -99,7 +101,15 @@ export function RetryStatus({
   const reasonKey = retry.errorType ? retryReasonKey(retry.errorType) : null
   const translated = reasonKey ? t(reasonKey) : null
   const localizedReason = translated && translated !== reasonKey ? translated : null
-  const reason = localizedReason ?? (retry.errorType ? retry.errorType : null) ?? null
+  /**
+   * Причина одной строкой: перевод по типу, иначе сырой ответ провайдера,
+   * иначе идентификатор типа. `null` — причины нет вовсе (старое ядро).
+   *
+   * Это же значение — база сравнения для строки «Ответ провайдера»: если
+   * причина уже показана сырым текстом (перевода нет), дублировать её второй
+   * строкой незачем.
+   */
+  const reasonText = localizedReason ?? retry.error ?? retry.errorType ?? null
   const intervalSec = Math.max(1, Math.ceil(retry.retryInMs / 1000))
 
   return (
@@ -107,9 +117,14 @@ export function RetryStatus({
       data-testid="retry-status"
       className={cn('mt-2 border-t border-status-warning/20 pt-1.5', className)}
     >
-      <div className="flex flex-wrap items-center gap-2">
+      {/*
+        Строка плашки — **ровно одна**: `flex` без `flex-wrap`, счётчик
+        усекается (`truncate`), кнопки не сжимаются (`shrink-0`). Причина сюда
+        не попадает — она в деталях ниже.
+      */}
+      <div data-testid="retry-row" className="flex items-center gap-2">
         <Icon name="refresh" className="size-3.5 shrink-0 text-status-warning" />
-        <span className="text-xs text-status-warning">
+        <span className="min-w-0 truncate text-xs text-status-warning">
           {/* Дедлайн прошёл, а нового кадра нет — повтор уже идёт: «через 0 с»
               было бы враньём (и висело бы вечно). Без `retryAt` (старое ядро)
               — прежний текст со счётчиком. */}
@@ -121,12 +136,7 @@ export function RetryStatus({
                 sec: String(secondsLeft),
               })}
         </span>
-          {reason && (
-            <span data-testid="retry-reason" className="min-w-0 text-xs text-muted-foreground">
-              {localizedReason ?? retry.error ?? reason}
-            </span>
-          )}
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           <button
             onClick={onRetryNow}
             title={t('chat.retry.now')}
@@ -158,15 +168,24 @@ export function RetryStatus({
           {t('chat.retry.details')}
         </summary>
         <div className="mt-1 space-y-0.5 text-[0.6875rem] text-muted-foreground">
-          {reason && (
-            <div data-testid="retry-details-type">
-              {t('chat.retry.detailsType', { type: localizedReason ?? retry.error ?? retry.errorType ?? '' })}
+          {/* Причина — первой строкой деталей (перенос из строки плашки). */}
+          {reasonText && (
+            <div data-testid="retry-reason" className="break-words">
+              {reasonText}
             </div>
           )}
-          {retry.error && retry.error !== localizedReason && (
+          {retry.errorType && (
+            // Идентификатор типа, а не причина: причина уже строкой выше, и
+            // дублировать её в «Типе ошибки» значило бы показать одно и то же
+            // дважды подряд.
+            <div data-testid="retry-details-type">
+              {t('chat.retry.detailsType', { type: retry.errorType })}
+            </div>
+          )}
+          {retry.error && retry.error !== reasonText && (
             // Сырой ответ провайдера: `break-words` — иначе длинный JSON
             // распирает плашку по ширине ленты. Не дублируем его, если он уже
-            // показан как причина (когда перевода нет — см. `localizedReason`).
+            // показан как причина (когда перевода нет — см. `reasonText`).
             <div data-testid="retry-details-error" className="break-words">
               {t('chat.retry.detailsError', { error: retry.error })}
             </div>

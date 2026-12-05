@@ -3475,7 +3475,15 @@ describe('run-cycle — живой ход дочерней сессии (ADR-118
     expect(types.indexOf('turn.finished')).toBeGreaterThan(types.indexOf('step.finished'));
 
     const started = childEvents.find((e) => e.type === 'turn.started')!;
-    expect(started.data).toEqual({ turnId: child.id, messageId: 'child-user-1' });
+    // Агент/провайдер/модель — аддитивные поля (шапка ответа ребёнка не ждёт
+    // `stream.start`: у вкладки ребёнка его нет вовсе).
+    expect(started.data).toEqual({
+      turnId: child.id,
+      messageId: 'child-user-1',
+      agentRole: 'explore',
+      provider: 'test-provider',
+      model: 'test-model',
+    });
     const step = childEvents.find((e) => e.type === 'step.started')!;
     expect(step.data).toEqual({ turnId: child.id, stepIndex: 0, messageId: expect.any(String) });
     // Дельта текста — адресована сообщению шага и части `msg:text:0`.

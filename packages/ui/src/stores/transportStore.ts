@@ -3434,6 +3434,16 @@ export function createDispatcher(): EventDispatcher {
       case 'turn.started': {
         const turnId = (payload.turnId as string) || ''
         if (!turnId) break
+        /**
+         * Агент/провайдер/модель хода — аддитивные поля кадра (старое ядро их
+         * не шлёт). `stream.start` приходит **только на первой попытке**, а
+         * каждая повторная открывает новый ход: без этих полей шапка
+         * ответа-повтора оставалась пустой до первого assistant-сообщения
+         * (репорт владельца). Пустое значение известное не перетирает.
+         */
+        const startedAgentRole = asNonEmptyString(payload.agentRole)
+        const startedProvider = asNonEmptyString(payload.provider)
+        const startedModel = asNonEmptyString(payload.model)
         const active = useChatStore.getState().turnBySession[sid]
         if (active && active.status === 'streaming') {
           // Ход уже открыт (`stream.start` приходит раньше): **не заменяем** его —
@@ -3441,12 +3451,21 @@ export function createDispatcher(): EventDispatcher {
           // сопоставляется статус автоповтора (`stream.retry`).
           // `messageId` из payload — id **реплики пользователя**, а не живого
           // сообщения шага (оно придёт в `step.started`).
-          patchTurn(sid, { turnId, status: 'streaming' })
+          patchTurn(sid, {
+            turnId,
+            status: 'streaming',
+            ...(startedAgentRole ? { agentRole: startedAgentRole } : {}),
+            ...(startedProvider ? { provider: startedProvider } : {}),
+            ...(startedModel ? { model: startedModel } : {}),
+          })
         } else {
           startTurn(sid, {
             turnId,
             status: 'streaming',
             contentStarted: false,
+            ...(startedAgentRole ? { agentRole: startedAgentRole } : {}),
+            ...(startedProvider ? { provider: startedProvider } : {}),
+            ...(startedModel ? { model: startedModel } : {}),
           })
         }
         // Новый ход — снимаем следы прошлого: статус ретрая и плашку финальной
