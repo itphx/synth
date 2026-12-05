@@ -72,7 +72,6 @@ import { t as sm, i18n as i18nMeta } from '../../engine/system-messages.js';
 import { publishQueueState, queueCounts } from '../../queue/processor.js';
 // ADR-149: бюджет автовосстановления прерванных ходов (сброс — ручной
 // повтор через `POST /:id/recovery/retry`).
-import { resetRecoveryState } from '../../sessions/recovery.js';
 import { continueWork } from '../../sessions/continue-work.js';
 import type { RecoveryBudgetConfig } from '../../sessions/recovery.js';
 import type { MemoryFactRepository } from '../../storage/ports/memory-fact-repository.js';
@@ -106,7 +105,6 @@ import {
 } from '../../engine/input-surface/secret-references.js';
 import { parseInput } from '../../engine/input-surface/parser.js';
 import { canEditProject as canEditProjectContent } from '../../engine/tools/project-access.js';
-import { subagentHasNothingToResume } from '../../engine/tools/task/resume-target.js';
 import type { SecretUseAuthorityGate } from '../../security/can-use-secret.js';
 import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 // P3.2: окно модели и его источник для пересчёта кэша занятости контекста
@@ -5473,26 +5471,52 @@ export function createSessionRoutes(
     );
     if (forwarded) return forwarded;
     // Продолжать нечего — новый прогон не запускается (см.
-    // `subagentHasNothingToResume`): последний ход ребёнка **успешно**
-    // завершился. Проверка стоит до валидации resume и захвата блокировки:
-    // гонки она не создаёт (валидация ниже всё равно читает сессию заново), а
-    // лишний прогон ребёнка — это расход токенов и побочные эффекты без
-    // эффекта для человека. Решение — по durable-метаданным (`status.lastTurn`),
-    // история не читается (ADR-148).
+    // `subagentHasNothingToResume` — правило живёт в шве `continueWork`):
+    // последний ход ребёнка **успешно** завершился.
+    //
+    // Этот роут — **внутренний адаптер транспорта** к тому же шву «Продолжить»
+    // (`sessions/continue-work.ts`), что баннер очереди и «Повторить»: у него
+    // две особенности, которых нет у основных входов, — необязательные указания
+    // ребёнку (`prompt`/`model`/`provider`) и «только дочерняя сессия»
+    // (у основной нет продолжения резюмом саб-агента — `400 NO_PARENT`).
+    // Своих правил продолжения здесь нет — иначе они разъезжались бы с
+    // кнопками (репорт владельца: две кнопки, два разных последствия).
     const resumeChildMeta = await sessionManager.getSessionMeta(id);
-    // Только дочерняя сессия: у основной продолжения резюмом саб-агента нет —
-    // её случай идёт прежним путём (`400 NO_PARENT`), иначе успешный ход
-    // основной сессии отвечал бы `nothing_to_resume` на чужой для неё маршрут.
-    if (
-      resumeChildMeta
-      && isSubagentChildSession(resumeChildMeta)
-      && subagentHasNothingToResume(resumeChildMeta.status?.lastTurn)
-    ) {
-      return c.json({ status: 'nothing_to_resume' }, 200);
+    if (!resumeChildMeta) {
+      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
     try {
-      const result = await orchestrator.startSubagentResume(id, resumeBody);
-      return c.json(result, 202);
+      // Не ребёнок — валидатор самого пути (`startSubagentResume`) откажет с
+      // `NO_PARENT`/`NOT_FOUND` (прежние коды ответа не меняются).
+      if (!isSubagentChildSession(resumeChildMeta)) {
+        const result = await orchestrator.startSubagentResume(id, resumeBody);
+        return c.json(result, 202);
+      }
+      const outcome = await continueWork(
+        {
+          sessionManager,
+          queueManager,
+          eventBus,
+          processMessage,
+          // Тело (указания ребёнку) передаётся только когда оно есть: пустой
+          // объект неотличим от «никаких указаний», а лишний аргумент
+          // раздувает контракт вызова.
+          startSubagentResume: (childId, body) => (body
+            ? orchestrator.startSubagentResume(childId, body)
+            : orchestrator.startSubagentResume(childId)),
+          replayOpenTaskCalls: (sessionId) => orchestrator.replayOpenTaskCalls(sessionId),
+        },
+        id,
+        { intent: 'continue', continuation: resumeBody },
+      );
+      if (outcome.status === 'child_started') {
+        return c.json({
+          status: 'started',
+          child_session_id: outcome.childSessionId,
+          stream_id: outcome.streamId,
+        }, 202);
+      }
+      return c.json({ status: 'nothing_to_resume' }, 200);
     } catch (err) {
       if (err instanceof SubagentResumeError) {
         return c.json({ error: { code: err.code, message: err.message } }, err.httpStatus as 400 | 404 | 409);
@@ -5502,15 +5526,18 @@ export function createSessionRoutes(
   });
 
   // POST /api/v2/sessions/:id/recovery/retry — ручной повтор восстановления
-  // после терминализации (ADR-149): сбрасывает бюджет попыток и
-  // запускает восстановление заново.
+  // после терминализации (ADR-149).
+  //
+  // **Адаптер транспорта** к единому шву восстановления
+  // (`sessions/continue-work.ts`, `intent:'retry'`): сброс бюджета попыток,
+  // доигрывание открытых `task`-вызовов (ADR-155 п. 4/6), затем продолжение —
+  // дочерняя сессия циклом саб-агента (`child_started`), основная — in-flight
+  // ходом (`resumed`), упавшим ходом (`retried`) или очередью. Правила живут
+  // в шве: у «Повторить» и «Продолжить» одна копия, иначе кнопки расходятся.
   //
   // Идемпотентность: сессия занята (идёт ход) → 409 `LOCKED`; восстанавливать
-  // нечего → 200 `{status:'nothing_to_resume'}`. Дочерняя сессия саб-агента
-  // возобновляется циклом саб-агента (`startSubagentResume`), основная —
-  // доигрыванием открытых `task`-вызовов (ADR-155 п. 4/6), затем продолжением
-  // незавершённого in-flight хода, продолжением терминально
-  // упавшего хода (`retried`) или запуском процессора очереди.
+  // нечего → 200 `{status:'nothing_to_resume'}`. Занятость проверяется здесь:
+  // у «Повторить» сброс бюджета ждал бы конца хода, в отличие от «Продолжить».
   //
   // Доступ — граничный prefix-guard (вид `write` из HTTP-метода); проверок
   // доступа в обработчике нет (инвариант 16).
@@ -5536,70 +5563,39 @@ export function createSessionRoutes(
         },
       }, 409);
     }
-    // Дочерняя сессия саб-агента, у которой продолжать нечего: последний ход
-    // завершился **успешно** (`subagentHasNothingToResume` — тот же шов, что у
-    // `resume-subagent`). Отвечаем до сброса бюджета и запуска прогона: новый
-    // прогон ребёнка — токены и побочные эффекты без эффекта для человека.
-    // Остальные исходы (`error`/`limit`/`stopped`/`cancelled` — в т.ч.
-    // `restart`/`orphaned`, где ручной повтор нужен) идут прежним путём.
-    if (isSubagentChildSession(session) && subagentHasNothingToResume(session.status?.lastTurn)) {
-      return c.json({ status: 'nothing_to_resume' }, 200);
-    }
-    // Сброс бюджета автовосстановления (ADR-149): состояние «попыток не
-    // было» снова достижимо.
+    let outcome: Awaited<ReturnType<typeof continueWork>>;
     try {
-      await resetRecoveryState(sessionManager, id);
-    } catch {
-      // Сессия могла исчезнуть между чтением и сбросом — решение ниже по
-      // фактическому состоянию (ошибка не должна ронять ручной повтор).
+      outcome = await continueWork(
+        {
+          sessionManager,
+          queueManager,
+          eventBus,
+          processMessage,
+          // Тело (указания ребёнку) передаётся только когда оно есть: пустой
+          // объект неотличим от «никаких указаний», а лишний аргумент
+          // раздувает контракт вызова.
+          startSubagentResume: (childId, body) => (body
+            ? orchestrator.startSubagentResume(childId, body)
+            : orchestrator.startSubagentResume(childId)),
+          replayOpenTaskCalls: (sessionId) => orchestrator.replayOpenTaskCalls(sessionId),
+        },
+        id,
+        { intent: 'retry' },
+      );
+    } catch (err) {
+      // Дочерняя сессия: валидация/запуск прогона — `startSubagentResume`.
+      if (err instanceof SubagentResumeError) {
+        return c.json({ error: { code: err.code, message: err.message } }, err.httpStatus as 400 | 404 | 409);
+      }
+      return c.json({ error: { code: 'INTERNAL_ERROR', message: String(err) } }, 500);
     }
-    // Дочерняя сессия саб-агента — продолжение ведёт цикл саб-агента.
-    // Тот же предикат, что у запрета ввода (одно правило на все точки).
-    if (isSubagentChildSession(session)) {
-      try {
-        const started = await orchestrator.startSubagentResume(id);
+    switch (outcome.status) {
+      case 'child_started':
         return c.json({
           status: 'started',
-          child_session_id: started.child_session_id,
-          stream_id: started.stream_id,
+          child_session_id: outcome.childSessionId,
+          stream_id: outcome.streamId,
         }, 202);
-      } catch (err) {
-        if (err instanceof SubagentResumeError) {
-          return c.json({ error: { code: err.code, message: err.message } }, err.httpStatus as 400 | 404 | 409);
-        }
-        return c.json({ error: { code: 'INTERNAL_ERROR', message: String(err) } }, 500);
-      }
-    }
-    // ADR-155 п. 4/6: ручное «Продолжить» основной сессии — тоже **доигрывание**
-    // открытых `task`-вызовов: итог ребёнка пишется результатом своего вызова
-    // (а не отдельной записью в родителя — от неё ломался протокол). Идемпотентно:
-    // закрытые вызовы в следующий раз не находятся, поэтому вызов безопасен на
-    // любом исходе повтора. Сбой доигрывания продолжение не отменяет.
-    try {
-      const replayed = await orchestrator.replayOpenTaskCalls(id);
-      if (replayed.resumed + replayed.failed + replayed.tombstoned > 0) {
-        warning(
-          'SESSIONS',
-          `recovery/retry ${id}: доиграно вызовов — resumed ${replayed.resumed}, `
-            + `failed ${replayed.failed}, tombstone ${replayed.tombstoned}`,
-        );
-      }
-    } catch (err) {
-      warning(
-        'SESSIONS',
-        `recovery/retry ${id}: доигрывание открытых вызовов не выполнено: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    // Продолжение работы — **единый шов** с «Продолжить» в баннере очереди
-    // (`sessions/continue-work.ts`): снять остановку очереди → in-flight ход →
-    // упавший ход → очередь. Пока ветки жили здесь, «Повторить» продолжал
-    // упавший ход, но не снимал маркер остановки — жёлтый баннер продолжал
-    // висеть с «Продолжить» (репорт владельца).
-    const outcome = await continueWork(
-      { sessionManager, queueManager, eventBus, processMessage },
-      id,
-    );
-    switch (outcome.status) {
       case 'resumed':
         return c.json({ status: 'resumed', stream_id: outcome.streamId }, 202);
       case 'retried':

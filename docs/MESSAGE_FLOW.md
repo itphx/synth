@@ -1403,7 +1403,10 @@ sequenceDiagram
    «Войти в гибрид заново» (`logout()`), без «Повторить» и сырого текста.
    Тост открытой сессии (`notifyMessage` в `transportStore`) сохраняется.
 6. **«Повторить» = resume того же хода, а не повторная отправка реплики.** Кнопка делает
-   **один** серверный вызов `POST /api/v2/sessions/:id/recovery/retry` (§5.4, `API_V2.md`):
+   **один** серверный вызов `POST /api/v2/sessions/:id/recovery/retry` (§5.4, `API_V2.md`) —
+   это **тонкий адаптер** единого шва `sessions/continue-work.ts` (`intent:'retry'`; «Продолжить»
+   из баннера очереди — тот же шов с `intent:'continue'`, а «Продолжить» дочерней сессии — §8.15),
+   своих правил продолжения в роуте нет:
    - ядро читает durable-исход последнего хода (`status.lastTurn`) и, если это ошибка с
      повторяемой причиной (`provider_error`/`internal`/`empty`), берёт **ту же** user-реплику
      (`SessionManager.takeRetryableFailedTurn`: снимает с неё `disabled`, если он был) и запускает
@@ -1528,7 +1531,11 @@ sequenceDiagram
    **красный** системный блок (`Notice` variant `error`, «Остановлено: <причина> · <модель>») —
    и полосой `SubagentResumeBar` («Продолжить»), а не основной плашкой `StreamErrorPanel`.
    Запись сохраняется после resume; «Продолжить» работает и от неё, и от legacy-сообщения
-   `role:'error'`.
+   `role:'error'`. «Продолжить» дочерней сессии — **тот же шов** `sessions/continue-work.ts`
+   (`intent:'continue'`), что у баннера очереди основной сессии и у «Повторить» (`intent:'retry'`,
+   §8.14): прогон ребёнка возобновляется исходом `child_started` (`POST /:id/resume-subagent` → 202
+   `{status:'started', child_session_id, stream_id}`), а последний ход ребёнка успешен —
+   `200 {status:'nothing_to_resume'}` без нового прогона.
 3. Родителю: `task_result` с `<status>error</status>` и `isError: true` — для модели родителя это
    обычный `tool_result`, ход **продолжается** (другой инструмент или текстовый ответ). В
    `metadata` результата — `error`, `attempts`, `max_retries`, `error_type`, `steps`,

@@ -17,6 +17,11 @@ interface QueueReturnBody {
 /** Тело ответа `POST /api/v2/queue/:sessionId/resume`. */
 interface QueueResumeBody {
   resumed: boolean;
+  /**
+   * Исход единого шва восстановления (`sessions/continue-work.ts`):
+   * `resumed` | `retried` | `queued` | `child_started` | `nothing_to_resume`.
+   */
+  status: string;
   pending_count: number;
 }
 
@@ -266,11 +271,18 @@ describe('Queue API Routes', () => {
       expect(res.status).toBe(200);
       const body = (await res.json()) as QueueResumeBody;
       expect(body.resumed).toBe(true);
-      expect(body.pending_count).toBe(1);
+      // Сообщение уже в истории — это in-flight ход: шов берёт его в продолжение
+      // (`takePendingInFlight`) и оно **уходит из очереди**, поэтому счётчик
+      // очереди — 0, а не 1 (это длина `pendingMessages`, а не «сколько взяли в работу»).
+      expect(body.status).toBe('resumed');
+      expect(body.pending_count).toBe(0);
 
-      // stream_id не перегенерирован
+      // `stream_id` не перегенерирован: user-копия хода в истории держит прежний,
+      // иначе Phase 1 нового процессора материализовала бы реплику второй раз.
       const s = await sessionManager.getSession(session.id);
-      expect(s!.pendingMessages[0]!.metadata?.stream_id).toBe(streamId);
+      const userCopy = s!.messages.find((m) => m.id === msg.id);
+      expect(userCopy!.metadata?.stream_id).toBe(streamId);
+      expect(s!.pendingMessages).toHaveLength(0);
       // Сообщение заново не принималось — подтверждения приёма нет.
       expect(events.filter((e) => e.type === 'message.accepted')).toHaveLength(0);
     });
@@ -299,14 +311,17 @@ describe('Queue API Routes', () => {
       expect(s!.pendingMessages[0]!.metadata?.stream_id).toBe(streamId);
     });
 
-    it('возвращает pending_count 0 для пустой очереди', async () => {
+    it('пустая очередь → resumed:false, pending_count 0 (продолжать нечего)', async () => {
       const { app, sessionManager } = createTestApp(tmpDir);
       const session = await sessionManager.createSession({ title: 'Resume', userId: 'test-user' });
 
       const res = await app.request(`/api/v2/queue/${session.id}/resume`, { method: 'POST' });
       expect(res.status).toBe(200);
       const body = (await res.json()) as QueueResumeBody;
-      expect(body.resumed).toBe(true);
+      // Ни in-flight хода, ни упавшего хода, ни очереди — шов отвечает
+      // `nothing_to_resume` (раньше роут отвечал `resumed:true` без работы).
+      expect(body.resumed).toBe(false);
+      expect(body.status).toBe('nothing_to_resume');
       expect(body.pending_count).toBe(0);
     });
   });

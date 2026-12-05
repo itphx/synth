@@ -32,6 +32,13 @@ export function createQueueRoutes(
    * журнале — дефект). Не задан — фабрика пишет без аудита (graceful skip).
    */
   securityAudit?: SecurityAuditRepository,
+  /**
+   * Внутренние входы восстановления (`sessions/continue-work.ts`):
+   * `POST /queue/:id/resume` — «Продолжить», тот же шов, что «Повторить»
+   * (`POST /sessions/:id/recovery/retry`) и «Продолжить» дочерней сессии
+   * (`POST /sessions/:id/resume-subagent`).
+   */
+  workResume?: QueueRoutesOptions['workResume'],
 ): Hono {
   const app = new Hono();
   const { canReadProject, canEditProjectContent } = createProjectAccess(kit);
@@ -84,6 +91,7 @@ export function createQueueRoutes(
       ...(obfuscate ? { obfuscate } : {}),
       ...(autoDetachOnSteer ? { autoDetachOnSteer } : {}),
       ...(securityAudit ? { securityAudit } : {}),
+      ...(workResume ? { workResume } : {}),
     },
   ));
 

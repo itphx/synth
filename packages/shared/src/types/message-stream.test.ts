@@ -84,10 +84,24 @@ describe('ADR-118: payload’ы событий assignable к Record<string, unkn
     expect(asRecord.position).toBeNull();
   });
 
-  it('payload очереди несёт только счётчики', () => {
-    const queue: QueueStatePayload = { pendingCount: 2, steerCount: 1 };
+  it('payload очереди: счётчики + состав, без текста и автора', () => {
+    // Состав (`items`) — обязательное поле (решение владельца 2026-12-05): клиент
+    // применяет состав из события, а тексты берёт из DTO только при его
+    // изменении (антишторм-карты удалены). Элемент несёт адрес и состояние.
+    const queue: QueueStatePayload = {
+      pendingCount: 2,
+      steerCount: 1,
+      items: [{ id: 'm1', streamId: 's1', status: 'queued' }],
+    };
     const asRecord: Record<string, unknown> = queue;
-    expect(asRecord).toEqual({ pendingCount: 2, steerCount: 1 });
+    expect(asRecord).toEqual({
+      pendingCount: 2,
+      steerCount: 1,
+      items: [{ id: 'm1', streamId: 's1', status: 'queued' }],
+    });
+    // Ни текста, ни автора в событии нет (ADR-118 §4): это не хранилище ввода.
+    expect(asRecord.content).toBeUndefined();
+    expect(asRecord.author).toBeUndefined();
   });
 
   it('payload доставки: messageId/ord/role/author', () => {

@@ -720,6 +720,18 @@ export function mountStandaloneRoutes(
       // «в разрыв» (инвариант 27 — мутации очереди видны другим клиентам).
       // Аудита нет — фабрика пропускает запись (graceful skip).
       ...(securityAudit ? { securityAudit } : {}),
+      // Внутренние входы восстановления (`sessions/continue-work.ts`):
+      // `POST /queue/:id/resume` — «Продолжить», тот же шов, что «Повторить».
+      // Задаются здесь, а не в роуте: оркестратор живёт в точке сборки.
+      workResume: {
+        // Тело (указания ребёнку) передаётся только когда оно есть: пустой
+        // объект неотличим от «никаких указаний», а лишний аргумент
+        // раздувает контракт вызова.
+        startSubagentResume: (sessionId, body) => (body
+          ? orchestrator.startSubagentResume(sessionId, body)
+          : orchestrator.startSubagentResume(sessionId)),
+        replayOpenTaskCalls: (sessionId) => orchestrator.replayOpenTaskCalls(sessionId),
+      },
     },
   ));
 

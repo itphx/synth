@@ -91,6 +91,7 @@ describe('taskTool retry — recoverable/unrecoverable/abort (B1)', () => {
     };
     const events: Array<{ type: string; data: Record<string, unknown> }> = [];
 
+    const startedAtMs = Date.now();
     const result = await taskTool.execute(
       { description: 'flaky', prompt: 'hello', subagent_type: 'explore' },
       makeCtx({
@@ -113,11 +114,19 @@ describe('taskTool retry — recoverable/unrecoverable/abort (B1)', () => {
     expect(retryEvent!.data.attempt).toBe(1);
     expect(retryEvent!.data.max_retries).toBe(3);
     // Базовая лестница саб-агента — 10 мс, но пауза считается общим хелпером с
-    // jitter ±25 % (разводит одновременные ретраи): проверяем границы, а не
-    // точное значение (оно — в `engine/llm-error.test.ts` с `jitter: false`).
-    const retryIn = retryEvent!.data.retry_in as number;
-    expect(retryIn).toBeGreaterThanOrEqual(7);
-    expect(retryIn).toBeLessThanOrEqual(13);
+    // jitter ±25 % (разводит одновременные ретраи): проверяем границы остатка,
+    // а не точное значение (оно — в `engine/llm-error.test.ts` с `jitter: false`).
+    //
+    // Единственный источник времени повтора — момент `retry_at` (дедлайн), а не
+    // длительность `retry_in` (удалена 2026-12-05): клиент считает остаток от
+    // дедлайна и после перемонтирования продолжает с реального остатка.
+    // Дедлайн на момент проверки уже прошёл (повтор выполнился), поэтому
+    // сверяем его с окном самого вызова, а не с «сейчас».
+    const retryAtMs = Date.parse(retryEvent!.data.retry_at as string);
+    expect(Number.isNaN(retryAtMs)).toBe(false);
+    expect(retryAtMs).toBeGreaterThanOrEqual(startedAtMs);
+    expect(retryAtMs).toBeLessThanOrEqual(Date.now());
+    expect(retryEvent!.data.retry_in).toBeUndefined();
     expect(retryEvent!.data.error_type).toBe('network_error');
     expect(retryEvent!.data.child_session_id).toBe(result.metadata!.child_session_id);
 

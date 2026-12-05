@@ -24,6 +24,7 @@ import type {
 import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
 import { enqueueSteerMessage, publishQueueState, queueCounts, reorderPendingMessages } from '../../queue/processor.js';
 import { continueWork } from '../../sessions/continue-work.js';
+import type { ContinueWorkDeps } from '../../sessions/continue-work.js';
 // ADR-118 §4: «сообщение взято в работу» — общее правило с DTO сессии
 // (`pending_messages[].queue_status`) и `queue.state`.
 import { pendingQueueStatuses, queueStreamId } from '../../queue/queue-status.js';
@@ -129,6 +130,16 @@ export interface QueueRoutesOptions {
    * `projects`/`providers`): мутация уже состоялась.
    */
   securityAudit?: SecurityAuditRepository;
+  /**
+   * Внутренние входы восстановления (`sessions/continue-work.ts`):
+   * `POST /:sessionId/resume` — «Продолжить», тот же шов, что «Повторить»
+   * (`POST /sessions/:id/recovery/retry`) и «Продолжить» дочерней сессии
+   * (`POST /sessions/:id/resume-subagent`).
+   *
+   * Задаются точкой сборки (там есть оркестратор); не заданы — продолжение
+   * ограничено основной сессией (lightweight-стенды, тесты фабрики).
+   */
+  workResume?: Pick<ContinueWorkDeps, 'startSubagentResume' | 'replayOpenTaskCalls'>;
 }
 
 const LOCAL_USER_ID = 'local';
@@ -780,25 +791,30 @@ export function createQueueRoutes(
 
     // «Продолжить» — **тот же шов**, что «Повторить» в баннере ошибки
     // (`sessions/continue-work.ts`): снять остановку → in-flight ход → упавший
-    // ход → очередь. Пока здесь была своя ветка, кнопки давали разные
-    // последствия: «Продолжить» запускал очередь, оставляя упавший ход без
-    // ответа, а «Повторить» продолжал ход, но не снимал маркер остановки
-    // (жёлтый баннер продолжал висеть) — репорт владельца.
+    // ход → очередь; для дочерней сессии — возобновление прогона ребёнка.
+    // Правила живут в шве, здесь только транспорт.
     //
-    // `stream_id` первого pending-сообщения используется существующий (не
+    // Лок снимается только у **основной** сессии: «Продолжить» — путь
+    // «расшевелить застрявшую сессию», проверки занятости там нет. У дочерней
+    // лок держит сама `startSubagentResume` (захват → `currentStream` → снятие);
+    // снятие чужого лока перед ней открыло бы второму нажатию дорогу к
+    // параллельному прогону того же ребёнка (409 LOCKED вместо дубля).
+    //
+    // `stream_id` первого pending-сообщения берётся существующий (не
     // генерируется новый): иначе Phase 1 нового процессора повторно запушит
     // сообщение в историю.
-    const first = session.pendingMessages[0];
-    if (first && !first.metadata?.stream_id) {
-      await sessionManager.mutateMeta(sessionId, (meta) => {
-        const p = meta.pendingMessages[0];
-        if (!p) return;
-        if (!p.metadata) p.metadata = {};
-        if (!p.metadata.stream_id) p.metadata.stream_id = generateStreamId();
-      });
+    if (!isSubagentChildSession(session)) {
+      const first = session.pendingMessages[0];
+      if (first && !first.metadata?.stream_id) {
+        await sessionManager.mutateMeta(sessionId, (meta) => {
+          const p = meta.pendingMessages[0];
+          if (!p) return;
+          if (!p.metadata) p.metadata = {};
+          if (!p.metadata.stream_id) p.metadata.stream_id = generateStreamId();
+        });
+      }
+      await sessionManager.forceReleaseLock(sessionId);
     }
-
-    await sessionManager.forceReleaseLock(sessionId);
 
     const outcome = await continueWork(
       {
@@ -806,8 +822,10 @@ export function createQueueRoutes(
         queueManager,
         eventBus,
         processMessage: processMessage as never,
+        ...opts?.workResume,
       },
       sessionId,
+      { intent: 'continue' },
     );
 
     // ADR-118 §4: состояние очереди — счётчики и состав (`items`), без текста и
@@ -821,6 +839,10 @@ export function createQueueRoutes(
       resumed: outcome.status !== 'nothing_to_resume',
       status: outcome.status,
       pending_count: fresh?.pendingMessages.length ?? 0,
+      // Дочерняя сессия: клиенту нужен id ребёнка и поток возобновлённого прогона.
+      ...(outcome.status === 'child_started'
+        ? { child_session_id: outcome.childSessionId, stream_id: outcome.streamId }
+        : {}),
     });
   });
 

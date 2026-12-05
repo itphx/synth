@@ -513,6 +513,18 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     // «в разрыв» (инвариант 27/34 — мутация очереди без парной записи в журнале
     // — дефект). Аудита нет (деградированное хранилище) — graceful skip.
     securityAudit,
+    // Внутренние входы восстановления (`sessions/continue-work.ts`):
+    // `POST /queue/:id/resume` — «Продолжить», тот же шов, что «Повторить».
+    // Задаются здесь, а не в роуте: оркестратор живёт в точке сборки.
+    {
+      // Тело (указания ребёнку) передаётся только когда оно есть: пустой
+      // объект неотличим от «никаких указаний», а лишний аргумент
+      // раздувает контракт вызова.
+      startSubagentResume: (sessionId, body) => (body
+        ? orchestrator.startSubagentResume(sessionId, body)
+        : orchestrator.startSubagentResume(sessionId)),
+      replayOpenTaskCalls: (sessionId) => orchestrator.replayOpenTaskCalls(sessionId),
+    },
   ));
 
   // FS routes (ADR-075): core-фабрика, managed поверх workspace проекта.

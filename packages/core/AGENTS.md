@@ -2730,6 +2730,15 @@
   возможен лишь при **пустой** очереди: ветка `queued` идёт после `retried`. Кнопка «Повторить» в
   UI ходит сюда, а не в повторную отправку текста: resume сохраняет сделанные шаги и их
   tool-результаты в контексте модели.
+- `sessions/continue-work.ts` — **единый шов ручного продолжения** (ADR-149, аддендум 2026-12-05):
+  `continueWork(deps, sessionId, {intent: 'continue'|'retry', continuation?})` — правила продолжения
+  живут здесь (дочерняя сессия → `child_started`, основная → `resumed`/`retried`/`queued`/
+  `nothing_to_resume`). Роуты `POST /queue/:id/resume` (`intent:'continue'`, проверки занятости нет;
+  лок и `stream_id` первого pending-сообщения — **только у основной сессии**, у дочерней лок держит
+  `startSubagentResume`), `POST /sessions/:id/recovery/retry` (`intent:'retry'`, 409 `LOCKED` при ходе) и
+  `POST /sessions/:id/resume-subagent` (`intent:'continue'`, только ребёнок) — **тонкие адаптеры**,
+  копий правил в роутах нет; `task({resume_session_id})` — внутренний путь того же класса
+  (`validateSubagentResume` → `resetRecoveryState` → `runSubagentResume`).
 - `engine/hooks/*` — `HookBus` (ADR-030): ядровая in-process шина хуков
   (`on/off/emit/emitAsync`, priority, `sync`/`async`, `builtin`), отдельная от
   session-`EventBus`. Политика `builtin` (Ф0 ADR-090): регистрация ядра (`builtin: true`)
