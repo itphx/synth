@@ -217,6 +217,17 @@ export function ChatTab({ tab }: ChatTabProps) {
   const stickyNotes = stickyNotesBySession[sessionId] || EMPTY_STICKY
   const summarizationPending = summarizationPendingBySession[sessionId] || false
   const finalError = finalErrorBySession[sessionId] || null
+  /**
+   * Идёт цикл автоповтора (`stream.retry` → backoff → новая попытка).
+   *
+   * Пока он идёт, ошибка **уже обрабатывается**: красная плашка «Остановлено»
+   * с «Повторить» не должна висеть рядом с жёлтым баннером повтора. В окне
+   * backoff ход ещё не открыт (`turn.finished` прошлого хода уже пришёл, а
+   * `turn.started` новой попытки — ещё нет), поэтому `turnRunning` ложно
+   * говорил «ход не идёт», и durable-плашка показывалась (репорт владельца:
+   * «нажал Повторить, идёт 3/5, а баннер с кнопкой на месте»).
+   */
+  const retryActive = useChatStore((s) => s.retryBySession[sessionId] != null)
   // ADR-118 §1: единственный источник «идёт ход» — активный ход (`turnBySession`).
   const activeTurn = turnBySession[sessionId] ?? null
   const isStreaming = activeTurn?.status === 'streaming'
@@ -652,7 +663,7 @@ export function ChatTab({ tab }: ChatTabProps) {
    */
   const durableConfirmsError = !lastTurn || lastTurn.outcome === 'error' || finalError?.live === true
   /** (A) Живая ошибка этого клиента — как было: текст и тип от события. */
-  const liveError = !!finalError && durableConfirmsError
+  const liveError = !!finalError && durableConfirmsError && !retryActive
   /** Durable-причина плашки (только повторяемые причины, только исход `error`). */
   const durableStopReason = durableStopReasonOf(lastTurn)
   /**
@@ -673,6 +684,7 @@ export function ChatTab({ tab }: ChatTabProps) {
       || dismissedDurableErrorBySession[sessionId] === currentTurnKey)
   const durableError = !!durableStopReason
     && !turnRunning
+    && !retryActive
     && !durableErrorDismissed
     && !sessionArchived
     && sessionKnownInStore
@@ -731,11 +743,13 @@ export function ChatTab({ tab }: ChatTabProps) {
   // локально и сквозной серверной меткой `POST /:id/dismiss-error`);
   // 409 `LOCKED` — сессия занята ходом.
   const handleRetryLastFailed = useCallback(async () => {
+    // Плашку снимаем **сразу** при нажатии (оптимистично): запрос идёт секунды,
+    // и до ответа человек видел «кнопка не нажалась» — жал повторно и получал
+    // «сессия занята» (репорт владельца). При 409 ниже плашку вернёт серверная
+    // сводка/событие, если ход действительно идёт.
+    useChatStore.getState().setFinalStreamError(sessionId, null)
     try {
       const result = await synthApi.recoveryRetry(sessionId)
-      // Плашку снимаем в любом исходе, кроме 409: серверное состояние хода уже
-      // изменилось либо повторять нечего — висящая красная плашка соврёт.
-      useChatStore.getState().setFinalStreamError(sessionId, null)
       if (result?.status === 'nothing_to_resume') {
         // Durable-плашка событием не снимается: она — проекция серверного
         // `status.last_turn`, а сервер в этом исходе его не поменял (повторять

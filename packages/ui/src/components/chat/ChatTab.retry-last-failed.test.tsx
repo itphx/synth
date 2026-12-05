@@ -275,7 +275,11 @@ describe('ChatTab — «Повторить» продолживает тот ж�
     }))
   })
 
-  it('409 LOCKED → тост «сессия занята», плашка остаётся', async () => {
+  it('409 LOCKED → тост «сессия занята», плашка снята оптимистично', async () => {
+    // Плашка снимается **сразу** при нажатии (иначе человек видел «кнопка не
+    // нажалась» и жал повторно). 409 означает «ход уже идёт» — работа идёт,
+    // красная плашка «Остановлено» соврала бы; вернуть её может только новый
+    // терминальный исход (событие/сводка).
     vi.mocked(synthApi.recoveryRetry).mockRejectedValue(
       Object.assign(new Error('locked'), { status: 409, code: 'LOCKED' }),
     )
@@ -286,7 +290,7 @@ describe('ChatTab — «Повторить» продолживает тот ж�
 
     await clickRetry(container)
 
-    expect(useChatStore.getState().finalErrorBySession[SESSION]).not.toBeNull()
+    expect(useChatStore.getState().finalErrorBySession[SESSION]).toBeNull()
     expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({
       text: 'Session is busy — try again after the turn finishes',
     }))
@@ -342,5 +346,40 @@ describe('ChatTab — плашка согласована с durable-исход�
     )
 
     expect(container.querySelector('[data-testid="stream-error-panel"]')).not.toBeNull()
+  })
+})
+
+/**
+ * Пока идёт цикл автоповтора, красная плашка «Остановлено» не показывается.
+ *
+ * Репорт владельца: нажал «Повторить», идёт 3/5, а баннер с кнопкой на месте.
+ * В окне backoff ход ещё не открыт (`turn.finished` прошлого хода пришёл,
+ * `turn.started` новой попытки — нет), поэтому `turnRunning` ложно говорил
+ * «ход не идёт», и durable-плашка (проекция `status.last_turn`) показывалась
+ * рядом с жёлтым баннером повтора.
+ */
+describe('ChatTab — плашка ошибки и активный автоповтор', () => {
+  it('идёт повтор → durable-плашки нет (ошибка уже обрабатывается)', async () => {
+    const container = await mountWith(
+      [userMsg('u-new', 1, 'текущий вопрос')],
+      null,
+      {
+        // Серверный исход последнего хода — ошибка (durable-проекция плашки).
+        status: { last_turn: { outcome: 'error', at: '2026-12-05T08:00:00.000Z' } },
+      },
+    )
+    // До повтора плашка есть.
+    expect(container.querySelector('[data-testid="stream-error-panel"]')).not.toBeNull()
+
+    act(() => {
+      useChatStore.getState().setStreamRetry(SESSION, {
+        attempt: 3,
+        maxRetries: 5,
+        retryInMs: 5000,
+        retryAt: Date.now() + 5000,
+      })
+    })
+
+    expect(container.querySelector('[data-testid="stream-error-panel"]')).toBeNull()
   })
 })
