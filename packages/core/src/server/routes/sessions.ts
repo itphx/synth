@@ -5614,9 +5614,17 @@ export function createSessionRoutes(
         stream_id: (retried.metadata?.stream_id as string | undefined) ?? null,
       }, 202);
     }
-    // Очередь без активного хода — обычный запуск процессора (осознанно
-    // остановленная очередь `queueStopped` не трогаем).
-    if (session.pendingMessages.length > 0 && !session.status?.queueStopped) {
+    // Очередь без активного хода — запуск процессора. Маркер осознанной
+    // остановки (`queueStopped`) здесь **снимается**: «Повторить» — явное
+    // действие человека, а маркер ставится автоматикой (терминальная ошибка,
+    // «Стоп»), чтобы очередь не поднялась сама. Прежняя проверка
+    // `!queueStopped` оставляла кнопку мёртвой ровно в том случае, ради
+    // которого её нажимают: после ошибки с непустой очередью (репорт владельца).
+    if (session.pendingMessages.length > 0) {
+      await sessionManager.mutateMeta(id, (meta) => {
+        meta.status.queueStopped = undefined;
+        meta.status.queueStoppedAt = undefined;
+      }, { touchUpdatedAt: false });
       queueManager.createProcessor(id, sessionManager, eventBus, processMessage);
       return c.json({ status: 'queued' }, 202);
     }

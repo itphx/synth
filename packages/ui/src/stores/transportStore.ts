@@ -1331,7 +1331,6 @@ export function restoreLiveTurnFromSession(sessionId: string, session: unknown):
     // локализованную причину, а не только сырой текст.
     const errorType = asNonEmptyString(activity?.errorType)
     useChatStore.getState().setStreamRetry(sessionId, {
-      streamId: activityStreamId || streamId,
       attempt,
       maxRetries,
       retryInMs: Number.isFinite(retryAtMs) ? Math.max(0, retryAtMs - Date.now()) : 0,
@@ -4226,7 +4225,6 @@ export function createDispatcher(): EventDispatcher {
 
       case 'stream_retry':
       case 'stream.retry': {
-        const streamId = payload.stream_id as string
         const retryInMs = (payload.retry_in as number) || 5000
         const attempt = (payload.attempt as number) || 1
         const maxRetries = (payload.max_retries as number) || 3
@@ -4240,7 +4238,6 @@ export function createDispatcher(): EventDispatcher {
         const retryAt = parseRetryAt(payload.retry_at)
 
         setStreamRetry(sid, {
-          streamId,
           attempt,
           maxRetries,
           retryInMs,
@@ -4971,13 +4968,10 @@ export function createDispatcher(): EventDispatcher {
         const retryAt = parseRetryAt(payload.retry_at)
         setSubagentRetry(sid, {
           callId: (payload.parent_call_id as string) || undefined,
-          childSessionId: (payload.child_session_id as string) || undefined,
           attempt: (payload.attempt as number) || 1,
           maxRetries: (payload.max_retries as number) || 3,
           retryInMs: (payload.retry_in as number) || 5000,
           ...(retryAt != null ? { retryAt } : {}),
-          errorType: payload.error_type as string | undefined,
-          error: payload.error as string | undefined,
         })
         break
       }

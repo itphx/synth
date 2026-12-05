@@ -261,9 +261,17 @@ describe('ChatTab — ритм композерной зоны', () => {
   })
 
   it('ошибка + очередь: панель очереди в ритме композера, ошибка — в своём', async () => {
+    // Состав очереди приходит из DTO сессии (`pending_messages`) — ChatTab
+    // применяет его всегда, в том числе пустой (иначе в панели залипала старая
+    // строка). Поэтому очередь задаём в снимке, а не только в сторе.
+    vi.mocked(synthApi.getSession).mockResolvedValue({
+      id: SESSION,
+      settings: {},
+      session_origin: null,
+      pending_messages: [{ id: 'q1', content: 'в очереди', queue_status: 'queued' }],
+      sticky_notes: [],
+    } as never)
     act(() => {
-      useChatStore.getState().setPendingMessages(SESSION, [{ id: 'q1', content: 'в очереди' }])
-      useChatStore.getState().updateQueueCount(SESSION, 1)
       useChatStore.getState().setFinalStreamError(SESSION, {
         streamId: 'stream-1',
         error: 'boom',

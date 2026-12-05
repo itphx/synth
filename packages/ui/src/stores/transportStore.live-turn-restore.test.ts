@@ -213,7 +213,6 @@ describe('transportStore: живой ход по признакам из GET /se
     })
 
     expect(useChatStore.getState().retryBySession[SESSION]).toMatchObject({
-      streamId: 'stream-8',
       attempt: 2,
       maxRetries: 5,
       error: 'rate limit',
@@ -239,7 +238,6 @@ describe('transportStore: живой ход по признакам из GET /se
     })
 
     expect(useChatStore.getState().retryBySession[SESSION]).toMatchObject({
-      streamId: 'stream-9',
       attempt: 1,
       maxRetries: 3,
       retryInMs: 0,

@@ -281,7 +281,6 @@ export interface LiveSubagentSessionUsage {
 
 /** Статус повторной попытки (событие stream.retry): «Повторная попытка N/MAX через X сек». */
 export interface StreamRetry {
-  streamId: string
   attempt: number
   maxRetries: number
   /** Задержка backoff в миллисекундах */
@@ -311,7 +310,6 @@ export interface StreamRetry {
 export interface SubagentRetryState {
   /** call_id тула `task` в родительской сессии (parent_call_id); в дочерней сессии при resume отсутствует. */
   callId?: string
-  childSessionId?: string
   attempt: number
   maxRetries: number
   /** Задержка backoff в миллисекундах */
@@ -323,8 +321,6 @@ export interface SubagentRetryState {
    * Нет поля — старое ядро, поведение прежнее (от `retryInMs`).
    */
   retryAt?: number
-  errorType?: string
-  error?: string
 }
 
 /** Активное возобновление дочерней сессии (событие subagent.resume.started). */

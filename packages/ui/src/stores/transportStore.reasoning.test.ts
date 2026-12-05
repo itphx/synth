@@ -78,7 +78,6 @@ describe('transportStore dispatcher: рассуждения частями (ADR-
       error: 'timeout', error_type: 'timeout',
     }))
     expect(useChatStore.getState().retryBySession['s1']).toMatchObject({
-      streamId: 't1',
       attempt: 1,
       errorType: 'timeout',
       error: 'timeout',
@@ -95,7 +94,7 @@ describe('transportStore dispatcher: рассуждения частями (ADR-
   it('part.delta снимает надпись о повторе (стрим реально пошёл)', () => {
     dispatch(makeEvent('turn.started', 's1', { turnId: 't1', messageId: 'm-user' }))
     dispatch(makeEvent('stream.retry', 's1', { stream_id: 't1', attempt: 2, retry_in: 1000, max_retries: 3 }))
-    expect(useChatStore.getState().retryBySession['s1']).toMatchObject({ streamId: 't1', attempt: 2 })
+    expect(useChatStore.getState().retryBySession['s1']).toMatchObject({ attempt: 2 })
 
     dispatch(makeEvent('step.started', 's1', { turnId: 't1', stepIndex: 0, messageId: 'm1' }))
     dispatch(makeEvent('part.delta', 's1', { messageId: 'm1', partId: 'msg:text:0', field: 'text', delta: 'дальше' }))

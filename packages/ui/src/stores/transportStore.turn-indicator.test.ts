@@ -68,7 +68,10 @@ describe('transportStore: начало хода не ломает границы
     expect(assistantMessages()).toHaveLength(0)
   })
 
-  it('stream.retry сопоставляется с ходом по сохранённому streamId', () => {
+  it('stream.retry кладёт состояние повтора (адресация — по сессии, не по streamId)', () => {
+    // Плашка автоповтора переехала в баннер над композером (`RetryBanner`):
+    // состояние живёт по сессии, `streamId` в нём больше не нужен (поле
+    // удалено как мёртвое — якорь в ленте, который его читал, тоже удалён).
     dispatch(event('stream.start', { stream_id: 'stream-1' }))
     dispatch(event('turn.started', { turnId: 'turn-1', messageId: 'u-1' }))
     dispatch(event('stream.retry', {
@@ -79,11 +82,10 @@ describe('transportStore: начало хода не ломает границы
     }))
 
     expect(useChatStore.getState().retryBySession['s1']).toMatchObject({
-      streamId: 'stream-1',
       attempt: 1,
       maxRetries: 3,
     })
-    // Ровно этот `streamId` и нужен UI, чтобы показать «повтор» у реплики.
+    // Границы хода по-прежнему несут `streamId` (он нужен восстановлению хода).
     expect(turn()?.streamId).toBe('stream-1')
   })
 

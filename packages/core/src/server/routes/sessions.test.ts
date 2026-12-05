@@ -226,7 +226,7 @@ function createTestApp(
 
   if (beforeRoutes) app.use('*', beforeRoutes);
   app.route('/api/v2/sessions', sessionRoutes);
-  return { app, sessionManager, projectStore, eventBus };
+  return { app, sessionManager, projectStore, eventBus, queueManager };
 }
 
 describe('Session API Routes (PATCH mode)', () => {
@@ -4037,5 +4037,58 @@ describe('Session API Routes (permissions, восстановленное ожи
 
     expect(result.status).toBe(404);
     expect((result.json.error as { code: string }).code).toBe('NOT_FOUND');
+  });
+});
+
+/**
+ * `POST /:id/recovery/retry` при непустой **остановленной** очереди.
+ *
+ * Репорт владельца: после терминальной ошибки с непустой очередью кнопка
+ * «Повторить» не работала — маркер `queueStopped` (его ставит автоматика, чтобы
+ * очередь не поднялась сама) отсекал ветку запуска процессора, и роут отвечал
+ * `nothing_to_resume`. «Повторить» — явное действие человека, поэтому маркер
+ * снимается, а очередь продолжает обработку.
+ */
+describe('POST /api/v2/sessions/:id/recovery/retry — непустая остановленная очередь', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-retry-queue-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('очередь непустая и остановлена → 202 queued, маркер снят, процессор запущен', async () => {
+    const { app, sessionManager, queueManager } = createTestApp(tmpDir);
+    const session = await sessionManager.createSession({ title: 'S', userId: 'local' });
+    const queued: Message = {
+      id: generateId(),
+      role: MessageRole.USER,
+      seq: 0,
+      origin: 'local',
+      parts: [makeTextPart('в очереди')],
+      content: 'в очереди',
+      createdAt: nowISO(),
+      disabled: false,
+      pinned: false,
+      hidden: false,
+      metadata: { stream_id: generateId() },
+    };
+    await sessionManager.addPendingMessage(session.id, queued);
+    // Терминальная ошибка с непустой очередью ставит маркер остановки.
+    await sessionManager.mutateMeta(session.id, (meta) => {
+      meta.status.queueStopped = true;
+      meta.status.queueStoppedAt = nowISO();
+    });
+
+    const res = await app.request(`/api/v2/sessions/${session.id}/recovery/retry`, { method: 'POST' });
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ status: 'queued' });
+    // Маркер снят — очередь снова живая (иначе следующий кадр снова «стоит»).
+    const after = await sessionManager.getSessionMeta(session.id);
+    expect(after?.status.queueStopped).toBeUndefined();
+    expect(queueManager.createProcessor).toHaveBeenCalled();
   });
 });

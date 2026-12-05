@@ -438,15 +438,19 @@ export function ChatTab({ tab }: ChatTabProps) {
           )
           const pendingMsgs = sessData.pending_messages as MessageData[] | undefined
           const hasActiveStream = sessData.current_stream != null || isStreaming
-          if (pendingMsgs && pendingMsgs.length > 0) {
+          if (pendingMsgs) {
             // ADR-118 §4: строки панели — по `queue_status` с сервера, а не по
             // позиции в массиве (in-flight может отсутствовать в очереди или
             // стоять не первым — позиционный срез терял реальную строку).
+            //
+            // Состав применяется **всегда**, в том числе пустой: если в очереди
+            // остался только in-flight элемент (`starting`), `rows` пуст — и
+            // прежняя проверка `rows.length > 0` оставляла в панели **старую**
+            // строку. Владелец видел уже обработанное сообщение «в очереди»
+            // (репорт: сообщение в ленте и одновременно в панели).
             const { rows, starting } = splitQueueRows(pendingMsgs)
-            if (rows.length > 0) {
-              setQueueRows(sessionId, rows.map(toQueuedMessage), starting?.id ?? null)
-              updateQueueCount(sessionId, rows.length)
-            }
+            setQueueRows(sessionId, rows.map(toQueuedMessage), starting?.id ?? null)
+            updateQueueCount(sessionId, rows.length)
           }
           if (session.sticky_notes) {
             setStickyNotes(sessionId, session.sticky_notes)

@@ -48,11 +48,9 @@ describe('transportStore dispatcher: subagent.retry (B5)', () => {
     const st = useChatStore.getState().subagentRetryBySession['parent']
     expect(st).not.toBeNull()
     expect(st!.callId).toBe('call-1')
-    expect(st!.childSessionId).toBe('child')
     expect(st!.attempt).toBe(2)
     expect(st!.maxRetries).toBe(3)
     expect(st!.retryInMs).toBe(15000)
-    expect(st!.errorType).toBe('rate_limit')
   })
 
   it('событие в дочерней сессии при resume (без parent_call_id) → callId undefined', () => {
@@ -69,7 +67,6 @@ describe('transportStore dispatcher: subagent.retry (B5)', () => {
     const st = useChatStore.getState().subagentRetryBySession['child']
     expect(st).not.toBeNull()
     expect(st!.callId).toBeUndefined()
-    expect(st!.childSessionId).toBe('child')
   })
 
   it('tool_call.result для того же callId снимает статус ретрая', () => {
