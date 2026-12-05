@@ -9,7 +9,9 @@ import { useEffect, useState } from 'react'
  * а не начинает его с полной паузы — прежняя версия считала от `retryInMs` и
  * при каждом монтировании показывала «через 5 с» заново (репорт владельца).
  *
- * `retryAt` нет (старое ядро) — прежнее поведение от `retryInMs`.
+ * Единственный источник — `retryAt` (дедлайн): длительность `retry_in` из
+ * контракта удалена (решение владельца 2026-12-05 — никаких fallback'ов),
+ * поэтому «нет дедлайна» = «нет повтора».
  *
  * `expired` — дедлайн прошёл: повтор уже идёт, точного остатка не знаем,
  * показывать «через 0 с» было бы враньём.
@@ -19,16 +21,16 @@ export interface RetryCountdown {
   expired: boolean
 }
 
-export function useRetryCountdown(retryAt: number | undefined, retryInMs: number): RetryCountdown {
+export function useRetryCountdown(retryAt: number | undefined): RetryCountdown {
   const [msLeft, setMsLeft] = useState(() =>
-    retryAt != null ? Math.max(0, retryAt - Date.now()) : Math.max(0, retryInMs),
+    retryAt != null ? Math.max(0, retryAt - Date.now()) : 0,
   )
 
   useEffect(() => {
     // Остаток считается заново от текущего времени (а не убыванием счётчика):
     // так перемонтирование и смена дедлайна дают правдивое значение.
     const tick = (): number =>
-      retryAt != null ? Math.max(0, retryAt - Date.now()) : Math.max(0, retryInMs)
+      retryAt != null ? Math.max(0, retryAt - Date.now()) : 0
     // Пересчёт сразу при монтировании/смене дедлайна: значение из стора могло
     // устареть, пока блок был размонтирован.
     setMsLeft(tick())
@@ -40,7 +42,7 @@ export function useRetryCountdown(retryAt: number | undefined, retryInMs: number
       })
     }, 1000)
     return () => clearInterval(timer)
-  }, [retryAt, retryInMs])
+  }, [retryAt])
 
   return {
     secondsLeft: Math.ceil(msLeft / 1000),

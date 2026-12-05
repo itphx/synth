@@ -1330,7 +1330,6 @@ export function restoreLiveTurnFromSession(sessionId: string, session: unknown):
     useChatStore.getState().setStreamRetry(sessionId, {
       attempt,
       maxRetries,
-      retryInMs: Number.isFinite(retryAtMs) ? Math.max(0, retryAtMs - Date.now()) : 0,
       // Дедлайн — тот же, из которого посчитан `retryInMs`: плашка считает
       // остаток от него, поэтому после reload отсчёт правдивый (а не с полной
       // паузы, как было бы от одного `retryInMs`).
@@ -4123,7 +4122,6 @@ export function createDispatcher(): EventDispatcher {
 
       case 'stream_retry':
       case 'stream.retry': {
-        const retryInMs = (payload.retry_in as number) || 5000
         const attempt = (payload.attempt as number) || 1
         const maxRetries = (payload.max_retries as number) || 3
         // `error_type` — аддитивное поле кадра (ядро классифицирует ошибку):
@@ -4138,7 +4136,6 @@ export function createDispatcher(): EventDispatcher {
         setStreamRetry(sid, {
           attempt,
           maxRetries,
-          retryInMs,
           ...(retryAt != null ? { retryAt } : {}),
           error: payload.error as string | undefined,
           ...(errorType ? { errorType } : {}),
@@ -4866,7 +4863,6 @@ export function createDispatcher(): EventDispatcher {
           callId: (payload.parent_call_id as string) || undefined,
           attempt: (payload.attempt as number) || 1,
           maxRetries: (payload.max_retries as number) || 3,
-          retryInMs: (payload.retry_in as number) || 5000,
           ...(retryAt != null ? { retryAt } : {}),
         })
         break

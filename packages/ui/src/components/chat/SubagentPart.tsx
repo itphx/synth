@@ -125,7 +125,7 @@ export function SubagentPart({ subagent }: { subagent: SubagentPartData }) {
   const retryVisible = subagent.live === true
     && subagentRetry != null
     && (!subagentRetry.callId || subagentRetry.callId === subagent.callId)
-  const retryCountdown = useRetryCountdown(subagentRetry?.retryAt, subagentRetry?.retryInMs ?? 5000)
+  const retryCountdown = useRetryCountdown(subagentRetry?.retryAt)
 
   /**
    * Пока идёт возобновление — карточка **не показывает** отдельного статуса:

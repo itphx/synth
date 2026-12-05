@@ -26,7 +26,7 @@ export function RetryBanner({ sessionId }: { sessionId: string }) {
   const { notify } = useNotification()
   const retry = useChatStore((s) => s.retryBySession[sessionId] || null)
   const setStreamRetry = useChatStore((s) => s.setStreamRetry)
-  const { secondsLeft, expired } = useRetryCountdown(retry?.retryAt, retry?.retryInMs ?? 0)
+  const { secondsLeft, expired } = useRetryCountdown(retry?.retryAt)
 
   const handleRetryNow = useCallback(async () => {
     try {
@@ -58,9 +58,12 @@ export function RetryBanner({ sessionId }: { sessionId: string }) {
   const translated = reasonKey ? t(reasonKey) : null
   const localizedReason = translated && translated !== reasonKey ? translated : null
   const reasonText = localizedReason ?? retry.error ?? retry.errorType ?? null
-  const intervalSec = Math.max(1, Math.ceil(retry.retryInMs / 1000))
+  /** Показывать ли «Детали»: без причины и типа там нечего показывать. */
+  const hasDetails = reasonText != null || !!retry.errorType
 
-  const title = expired
+  // Дедлайн неизвестен (`retryAt` нет) — «повтор идёт»: длительность удалена
+  // из контракта, выдумывать число нельзя.
+  const title = expired || retry.retryAt == null
     ? t('chat.retry.inFlight')
     : t('chat.retry.inProgress', {
         current: String(retry.attempt),
@@ -93,29 +96,28 @@ export function RetryBanner({ sessionId }: { sessionId: string }) {
         </div>
       )}
       detailsInline
-      details={{
-        summary: t('chat.retry.details'),
-        content: (
-          <div className="space-y-0.5 text-[0.6875rem] text-muted-foreground">
-            {reasonText && (
-              <div data-testid="retry-reason" className="break-words">{reasonText}</div>
-            )}
-            {retry.errorType && (
-              <div data-testid="retry-details-type">
-                {t('chat.retry.detailsType', { type: retry.errorType })}
-              </div>
-            )}
-            {retry.error && retry.error !== reasonText && (
-              <div data-testid="retry-details-error" className="break-words">
-                {t('chat.retry.detailsError', { error: retry.error })}
-              </div>
-            )}
-            <div data-testid="retry-details-interval">
-              {t('chat.retry.detailsInterval', { sec: String(intervalSec) })}
+      {...(hasDetails ? {
+        details: {
+          summary: t('chat.retry.details'),
+          content: (
+            <div className="space-y-0.5 text-[0.6875rem] text-muted-foreground">
+              {reasonText && (
+                <div data-testid="retry-reason" className="break-words">{reasonText}</div>
+              )}
+              {retry.errorType && (
+                <div data-testid="retry-details-type">
+                  {t('chat.retry.detailsType', { type: retry.errorType })}
+                </div>
+              )}
+              {retry.error && retry.error !== reasonText && (
+                <div data-testid="retry-details-error" className="break-words">
+                  {t('chat.retry.detailsError', { error: retry.error })}
+                </div>
+              )}
             </div>
-          </div>
-        ),
-      }}
+          ),
+        },
+      } : {})}
     />
   )
 }

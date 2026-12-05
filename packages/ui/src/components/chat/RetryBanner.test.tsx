@@ -65,7 +65,11 @@ afterEach(async () => {
   useChatStore.setState({ retryBySession: {} })
 })
 
-const BASE: StreamRetry = { streamId: 's-1', attempt: 2, maxRetries: 3, retryInMs: 5000 }
+/**
+ * Базовое состояние повтора: **с дедлайном** — только из него считается
+ * остаток (длительность `retry_in` удалена из контракта).
+ */
+const BASE: StreamRetry = { attempt: 2, maxRetries: 3, retryAt: Date.now() + 5000 }
 
 /** Строка баннера — та, что несёт счётчик и кнопки (причины в ней быть не должно). */
 function rowOf(container: HTMLElement): HTMLElement {
@@ -136,7 +140,7 @@ describe('RetryBanner: одна строка, причина в деталях',
     }
   })
 
-  it('детали: тип ошибки, сырой ответ и интервал', async () => {
+  it('детали: тип ошибки и сырой ответ (интервала нет — он выводился из retry_in)', async () => {
     const container = await renderRetry({
       ...BASE,
       errorType: 'rate_limit',
@@ -150,8 +154,9 @@ describe('RetryBanner: одна строка, причина в деталях',
       .toContain('rate_limit')
     // Сырой ответ не дублируется: он уже показан причиной.
     expect(container.querySelector('[data-testid="retry-details-error"]')).toBeNull()
-    expect(container.querySelector('[data-testid="retry-details-interval"]')?.textContent)
-      .toContain('5 s')
+    // Интервала в деталях нет: длительность `retry_in` удалена из контракта,
+    // единственный источник времени — дедлайн (`retryAt`).
+    expect(container.querySelector('[data-testid="retry-details-interval"]')).toBeNull()
   })
 
   it('ru: сырой ответ провайдера — отдельной строкой деталей (причина — перевод)', async () => {
@@ -188,20 +193,21 @@ describe('RetryBanner: одна строка, причина в деталях',
     expect(row.textContent).not.toContain('Retry in progress')
   })
 
-  it('без retryAt (старое ядро) → прежний отсчёт от retryInMs', async () => {
-    const container = await renderRetry({ ...BASE })
+  it('без retryAt (старое ядро) → «Retry in progress», без выдуманного числа', async () => {
+    // Длительность `retry_in` удалена из контракта: неизвестный дедлайн — это
+    // «повтор идёт», а не «через N с» из воздуха.
+    const container = await renderRetry({ attempt: 2, maxRetries: 3 })
     const row = rowOf(container)
-    expect(row.textContent).toContain('Retry 2/3')
-    // en-шаблон: «Retry 2/3 in 5s…» — число берётся из retryInMs.
-    expect(row.textContent).toContain('5s')
+    expect(row.textContent).toContain('Retry in progress')
+    expect(row.textContent).not.toContain('in 0 s')
   })
 
-  it('без errorType причины и типа нет — детали остаются с интервалом', async () => {
+  it('без errorType причины и типа нет — «Деталей» нет вовсе', async () => {
+    // Показывать в деталях нечего (причина/тип/интервал отсутствуют) — блок не
+    // рендерится, строка остаётся одной.
     const container = await renderRetry({ ...BASE })
-    await openDetails(container)
+    expect(container.querySelector('[data-testid="retry-banner-details"]')).toBeNull()
     expect(container.querySelector('[data-testid="retry-reason"]')).toBeNull()
-    expect(container.querySelector('[data-testid="retry-details-type"]')).toBeNull()
-    expect(container.querySelector('[data-testid="retry-details-interval"]')?.textContent)
-      .toContain('5 s')
+    expect(rowOf(container).textContent).toContain('Retry 2/3')
   })
 })

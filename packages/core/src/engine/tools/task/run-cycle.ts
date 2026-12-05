@@ -2258,7 +2258,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             parent_call_id: extra.callId,
             attempt,
             max_retries: retryMaxAttempts,
-            retry_in: delay,
+
             // Аддитивное поле (как `retry_at` в `stream.retry`): **момент**
             // следующей попытки, а не её длительность. UI считает остаток от
             // дедлайна, поэтому после перемонтирования (переключение вкладки)

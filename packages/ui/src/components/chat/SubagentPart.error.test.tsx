@@ -263,7 +263,7 @@ describe('SubagentPart: плашка ошибки внизу блока (B7)', (
   it('subagent.retry (тот же callId, live-блок) → «Повторная попытка 2/3»', async () => {
     useChatStore.setState({
       subagentRetryBySession: {
-        parent: { callId: 'call-1', attempt: 2, maxRetries: 3, retryInMs: 15000 },
+        parent: { callId: 'call-1', attempt: 2, maxRetries: 3 },
       },
     })
     const container = await renderSubagent(makeSubagent({
@@ -281,7 +281,6 @@ describe('SubagentPart: плашка ошибки внизу блока (B7)', (
           callId: 'call-1',
           attempt: 1,
           maxRetries: 3,
-          retryInMs: 5000,
           retryAt: Date.now() - 1000,
         },
       },
@@ -298,7 +297,6 @@ describe('SubagentPart: плашка ошибки внизу блока (B7)', (
           callId: 'call-1',
           attempt: 2,
           maxRetries: 3,
-          retryInMs: 5000,
           retryAt: Date.now() + 4000,
         },
       },
@@ -311,7 +309,7 @@ describe('SubagentPart: плашка ошибки внизу блока (B7)', (
   it('subagent.retry другого callId не показывается в этом блоке', async () => {
     useChatStore.setState({
       subagentRetryBySession: {
-        parent: { callId: 'call-other', attempt: 2, maxRetries: 3, retryInMs: 15000 },
+        parent: { callId: 'call-other', attempt: 2, maxRetries: 3 },
       },
     })
     const container = await renderSubagent(makeSubagent({ live: true }), 'parent')
@@ -321,7 +319,7 @@ describe('SubagentPart: плашка ошибки внизу блока (B7)', (
   it('retry-статус не показывается в историческом (не live) блоке', async () => {
     useChatStore.setState({
       subagentRetryBySession: {
-        parent: { callId: 'call-1', attempt: 2, maxRetries: 3, retryInMs: 15000 },
+        parent: { callId: 'call-1', attempt: 2, maxRetries: 3 },
       },
     })
     const container = await renderSubagent(makeSubagent({ live: false }), 'parent')

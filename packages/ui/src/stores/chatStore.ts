@@ -283,8 +283,6 @@ export interface LiveSubagentSessionUsage {
 export interface StreamRetry {
   attempt: number
   maxRetries: number
-  /** Задержка backoff в миллисекундах */
-  retryInMs: number
   /**
    * Момент следующей попытки (epoch ms) — аддитивное `retry_at` кадра
    * `stream.retry` (или `activity.retry.retryAt` при восстановлении из durable).
@@ -312,8 +310,6 @@ export interface SubagentRetryState {
   callId?: string
   attempt: number
   maxRetries: number
-  /** Задержка backoff в миллисекундах */
-  retryInMs: number
   /**
    * Момент следующей попытки (epoch ms) — аддитивное `retry_at` кадра
    * `subagent.retry`. Считается от дедлайна (см. `StreamRetry.retryAt`):

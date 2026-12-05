@@ -156,6 +156,8 @@ describe('QueueProcessor — очистка состояния при ошибк
 
     const startPromise = processor.start();
     const retryEvent = await waitForEvent(events, 'stream.retry');
+    /** Момент публикации кадра: от него считается пауза по дедлайну. */
+    const publishedAt = Date.now();
 
     expect(retryEvent.data).toMatchObject({
       stream_id: streamId,
@@ -169,9 +171,12 @@ describe('QueueProcessor — очистка состояния при ошибк
     // одновременные ретраи нескольких сессий. Лестница для `timeout` — 5000 мс,
     // поэтому проверяем границы (точное значение без jitter — в
     // `engine/llm-error.test.ts`, там `jitter: false`).
-    const retryIn = retryEvent.data.retry_in as number;
-    expect(retryIn).toBeGreaterThanOrEqual(3_750);
-    expect(retryIn).toBeLessThanOrEqual(6_250);
+    // Длительности в кадре больше нет — пауза видна по дедлайну (`retry_at`)
+    // относительно момента публикации кадра.
+    expect(retryEvent.data.retry_in).toBeUndefined();
+    const retryDelay = Date.parse(retryEvent.data.retry_at as string) - publishedAt;
+    expect(retryDelay).toBeGreaterThanOrEqual(3_500);
+    expect(retryDelay).toBeLessThanOrEqual(6_500);
 
     // «Повторить сейчас» — прерываем backoff, процессор ретраит немедленно
     processor.retryNow();
@@ -206,16 +211,17 @@ describe('QueueProcessor — очистка состояния при ошибк
     expect(retryEvent.data).toMatchObject({
       attempt: 1,
       max_retries: 3,
-      retry_in: 12_000,
       error: 'Request rate limit exceeded',
       // Тип доезжает до UI и при `Retry-After`: причина плашки — из него.
       error_type: 'rate_limit',
     });
+    // Длительность удалена из контракта: единственный источник времени —
+    // `retry_at` (дедлайн следующей попытки).
+    expect(retryEvent.data.retry_in).toBeUndefined();
 
-    // `retry_at` — аддитивное поле: **момент** следующей попытки, согласованный
-    // с `retry_in`. Кадр собран между `startedAt` и текущим моментом, поэтому
-    // дедлайн обязан лежать в этом коридоре — так проверяется и то, что поле
-    // не считается заново от другого значения.
+    // Кадр собран между `startedAt` и текущим моментом, поэтому дедлайн обязан
+    // лежать в этом коридоре — так проверяется и то, что поле не считается
+    // заново от другого значения.
     const retryAtMs = Date.parse(retryEvent.data.retry_at as string);
     expect(Number.isFinite(retryAtMs)).toBe(true);
     expect(retryAtMs).toBeGreaterThanOrEqual(startedAt + 12_000);

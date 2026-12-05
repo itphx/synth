@@ -50,7 +50,6 @@ describe('transportStore dispatcher: subagent.retry (B5)', () => {
     expect(st!.callId).toBe('call-1')
     expect(st!.attempt).toBe(2)
     expect(st!.maxRetries).toBe(3)
-    expect(st!.retryInMs).toBe(15000)
   })
 
   it('событие в дочерней сессии при resume (без parent_call_id) → callId undefined', () => {
@@ -314,7 +313,6 @@ describe('transportStore dispatcher: дедлайн повтора саб-аге
     const st = useChatStore.getState().subagentRetryBySession['parent']
     expect(st).not.toBeNull()
     expect(st?.retryAt).toBeUndefined()
-    expect(st?.retryInMs).toBe(5000)
   })
 
   it('прогресс ПОСЛЕ дедлайна → плашка снята (повтор удался)', () => {

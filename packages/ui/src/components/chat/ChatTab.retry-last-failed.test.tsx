@@ -377,7 +377,6 @@ describe('ChatTab — плашка ошибки и активный автопо
       useChatStore.getState().setStreamRetry(SESSION, {
         attempt: 3,
         maxRetries: 5,
-        retryInMs: 5000,
         retryAt: Date.now() + 5000,
       })
     })

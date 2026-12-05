@@ -5044,11 +5044,9 @@ describe('run-cycle — пауза повтора: Retry-After провайде�
     const retryEvent = parentEvents.find((e) => e.type === 'subagent.retry');
     expect(retryEvent).toBeDefined();
     expect(retryEvent!.data.error_type).toBe('rate_limit');
-    // Контракт события не менялся: `retry_in` — уже посчитанная пауза (мс).
-    expect(retryEvent!.data.retry_in).toBe(50);
-    // `retry_at` — аддитивное поле: **момент** следующей попытки, согласованный
-    // с `retry_in`. Кадр собран между `startedAt` и текущим моментом, поэтому
-    // дедлайн обязан лежать в этом коридоре (UI считает остаток от него).
+    // Единственный источник времени в кадре — `retry_at` (дедлайн): длительность
+    // `retry_in` удалена из контракта (решение владельца 2026-12-05).
+    expect(retryEvent!.data.retry_in).toBeUndefined();
     const retryAtMs = Date.parse(retryEvent!.data.retry_at as string);
     expect(Number.isFinite(retryAtMs)).toBe(true);
     expect(retryAtMs).toBeGreaterThanOrEqual(startedAt + 50);
@@ -5692,7 +5690,11 @@ describe('run-cycle — индивидуальные параметры пров
     const parent = await sessionManager.createSession({ title: 'P' });
     const child = await sessionManager.createSession({ title: 'C', parentId: parent.id, sessionOrigin: 'subagent' });
     const { provider } = makeThrowingProvider('503 Service Unavailable');
-    const publish = vi.fn();
+    /** Публикации с моментом вызова: пауза повтора считается от него. */
+    const published: Array<{ type: string; data: Record<string, unknown>; at: number }> = [];
+    const publish = vi.fn((type: string, data: Record<string, unknown>) => {
+      published.push({ type, data, at: Date.now() });
+    });
 
     await runSubagent(makeConfig({
       extra: makeExtra({ provider, sessionManager, sessionId: parent.id, streamId: 'st-rd', publish }),
@@ -5706,12 +5708,16 @@ describe('run-cycle — индивидуальные параметры пров
       retry: { maxRetries: 2, delaysMs: [] },
     }));
 
-    const retryEvent = publish.mock.calls.find((call) => call[0] === 'subagent.retry');
-    expect(retryEvent).toBeTruthy();
-    expect(retryEvent![1]!.max_retries).toBe(2);
-    // Первый пролёт дефолтной лестницы (5000 ±25 % jitter) — не 0 и не «пустая лестница».
-    expect(retryEvent![1]!.retry_in).toBeGreaterThanOrEqual(3_750);
-    expect(retryEvent![1]!.retry_in).toBeLessThanOrEqual(6_250);
+    const retryCall = published.find((e) => e.type === 'subagent.retry');
+    expect(retryCall).toBeTruthy();
+    expect(retryCall!.data.max_retries).toBe(2);
+    // Первый пролёт дефолтной лестницы (5000 ±25 % jitter) — виден по дедлайну:
+    // `retry_at - момент публикации` попадает в коридор, а длительности в кадре
+    // больше нет (удалена из контракта).
+    expect(retryCall!.data.retry_in).toBeUndefined();
+    const delayMs = Date.parse(retryCall!.data.retry_at as string) - retryCall!.at;
+    expect(delayMs).toBeGreaterThanOrEqual(3_500);
+    expect(delayMs).toBeLessThanOrEqual(6_500);
   });
 
   it('delaysMs записи доходит: [1000] → retry_in из записи, не дефолтная лестница', async () => {
@@ -5729,8 +5735,11 @@ describe('run-cycle — индивидуальные параметры пров
 
     const retryEvent = publish.mock.calls.find((call) => call[0] === 'subagent.retry');
     expect(retryEvent).toBeTruthy();
-    // jitter ±25 %: 1000 * 0.75 .. 1000 * 1.25
-    expect(retryEvent![1]!.retry_in).toBeGreaterThanOrEqual(750);
-    expect(retryEvent![1]!.retry_in).toBeLessThanOrEqual(1_250);
+    // jitter ±25 %: 1000 * 0.75 .. 1000 * 1.25 — по дедлайну (`retry_at`).
+    expect(retryEvent![1]!.retry_in).toBeUndefined();
+    const deadline = Date.parse(retryEvent![1]!.retry_at as string);
+    const delayMs = deadline - Date.now();
+    expect(delayMs).toBeGreaterThanOrEqual(-250);
+    expect(delayMs).toBeLessThanOrEqual(1_400);
   });
 });
