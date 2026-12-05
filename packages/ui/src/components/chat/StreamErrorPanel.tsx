@@ -186,6 +186,33 @@ export function StreamErrorPanel({
     action = actionButton(onHybridLogin, t('chat.streamError.hybridRelogin'))
   }
 
+  /**
+   * Подробности — в свёрнутом блоке «Детали» (как у баннера автоповтора).
+   *
+   * Почему не строкой под заголовком (репорт владельца): заголовок уже называет
+   * причину человеческим текстом («Провайдер закрыл доступ к модели (403)…»), а
+   * сырой ответ провайдера под ним читался как **дубль** той же причины и
+   * растягивал плашку на две строки. Техническая деталь нужна, но не постоянно.
+   */
+  const detailsContent = (
+    <div className="space-y-0.5 text-[0.6875rem] text-muted-foreground">
+      {showRawError && error && (
+        <div data-testid="stream-error-raw" className="break-words">{error}</div>
+      )}
+      {errorType && (
+        <div data-testid="stream-error-type">
+          {t('chat.retry.detailsType', { type: errorType })}
+        </div>
+      )}
+      {durable && stopReason && (
+        <div data-testid="stream-error-reason">
+          {t('chat.retry.detailsType', { type: stopReason })}
+        </div>
+      )}
+    </div>
+  )
+  const hasDetails = (showRawError && !!error) || !!errorType || (durable && !!stopReason)
+
   return (
     <ComposerBanner
       variant="error"
@@ -193,12 +220,10 @@ export function StreamErrorPanel({
       testId="stream-error-panel"
       title={text}
       action={action}
-    >
-      {showRawError && error && (
-        <span className="block truncate text-[0.625rem] text-muted-foreground" title={error}>
-          {error}
-        </span>
-      )}
-    </ComposerBanner>
+      detailsInline
+      {...(hasDetails
+        ? { details: { summary: t('chat.retry.details'), content: detailsContent } }
+        : {})}
+    />
   )
 }

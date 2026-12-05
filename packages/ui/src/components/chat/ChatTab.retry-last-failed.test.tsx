@@ -185,7 +185,7 @@ afterEach(async () => {
 /** Смонтировать вкладку с готовой лентой и плашкой финальной ошибки. */
 async function mountWith(
   messages: MessageData[],
-  error: FinalStreamError,
+  error: FinalStreamError | null,
   opts: { status?: Record<string, unknown> } = {},
 ): Promise<HTMLElement> {
   vi.mocked(synthApi.getSessionMessages).mockResolvedValue({
@@ -213,9 +213,11 @@ async function mountWith(
     setSessionSummary(opts.status)
     await flush()
   }
-  await act(async () => {
-    useChatStore.getState().setFinalStreamError(SESSION, error)
-  })
+  if (error) {
+    await act(async () => {
+      useChatStore.getState().setFinalStreamError(SESSION, error)
+    })
+  }
   await flush()
   return container
 }

@@ -51,8 +51,16 @@ function findButton(container: HTMLElement, label: string): HTMLButtonElement | 
   ) as HTMLButtonElement | undefined
 }
 
+/**
+ * Подписи **действий** плашки (без переключателя «Детали»).
+ *
+ * «Детали» — служебный тумблер технических подробностей, а не действие по
+ * смыслу ошибки: тесты про «кнопок нет» проверяют именно действия.
+ */
 function buttonLabels(container: HTMLElement): string[] {
-  return Array.from(container.querySelectorAll('button')).map((b) => b.textContent?.trim() ?? '')
+  return Array.from(container.querySelectorAll('button'))
+    .filter((b) => b.getAttribute('data-testid') !== 'stream-error-panel-details')
+    .map((b) => b.textContent?.trim() ?? '')
 }
 
 async function click(button: HTMLButtonElement): Promise<void> {
@@ -71,6 +79,15 @@ afterEach(async () => {
   }
 })
 
+/** Раскрыть свёрнутый блок «Детали» (технические подробности живут там). */
+async function openDetails(container: HTMLElement): Promise<void> {
+  const toggle = container.querySelector('[data-testid="stream-error-panel-details"]') as HTMLButtonElement | null
+  expect(toggle).not.toBeNull()
+  await act(async () => {
+    toggle!.click()
+  })
+}
+
 describe('StreamErrorPanel (B6: плашка финальной ошибки над полем ввода)', () => {
   beforeAll(() => {
     useI18nStore.setState({ locale: 'ru', dictionary: ruDict, loadingLocale: null })
@@ -84,6 +101,10 @@ describe('StreamErrorPanel (B6: плашка финальной ошибки н�
       onRetry: () => { retried += 1 },
     })
     expect(container.textContent).toContain('Обработка остановлена: ошибка провайдера')
+    // Сырой ответ провайдера — техническая деталь: в строке его нет (иначе он
+    // читался как дубль причины), он в свёрнутых «Деталях».
+    expect(container.textContent).not.toContain('Provider exploded')
+    await openDetails(container)
     expect(container.textContent).toContain('Provider exploded')
     const btn = findButton(container, 'Повторить')
     expect(btn).toBeDefined()
@@ -170,7 +191,10 @@ describe('StreamErrorPanel (B6: плашка финальной ошибки н�
       onRetry: () => { retried += 1 },
     })
     expect(container.textContent).toContain('Провайдер закрыл доступ к модели (403)')
-    // Сырой текст провайдера — техническая деталь, как у generic.
+    // Сырой текст провайдера — техническая деталь в «Деталях», не в строке:
+    // под заголовком он читался как дубль той же причины (репорт владельца).
+    expect(container.textContent).not.toContain('403 Forbidden')
+    await openDetails(container)
     expect(container.textContent).toContain('403 Forbidden')
     // Это НЕ текст про ключ.
     expect(container.textContent).not.toContain('Ошибка аутентификации провайдера')

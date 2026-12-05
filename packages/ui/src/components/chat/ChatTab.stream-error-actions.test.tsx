@@ -286,7 +286,9 @@ describe('ChatTab — действие плашки по смыслу типа �
     const container = await mountWithError(finalError('no_user_query', 'no user query found in messages'))
     const panel = container.querySelector<HTMLElement>('[data-testid="stream-error-panel"]')
     expect(panel).not.toBeNull()
-    expect(panel!.querySelectorAll('button')).toHaveLength(0)
+    // Действий нет; переключатель «Детали» — не действие.
+    expect(Array.from(panel!.querySelectorAll('button'))
+      .filter((b) => b.getAttribute('data-testid') !== 'stream-error-panel-details')).toHaveLength(0)
     expect(panel!.textContent).toContain('Write a new message')
   })
 

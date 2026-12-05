@@ -228,6 +228,21 @@ function panel(container: HTMLElement): HTMLElement | null {
   return container.querySelector<HTMLElement>('[data-testid="stream-error-panel"]')
 }
 
+/** Раскрыть «Детали» плашки (сырой текст провайдера живёт там). */
+async function openDetails(el: HTMLElement): Promise<void> {
+  const toggle = el.querySelector('[data-testid="stream-error-panel-details"]') as HTMLButtonElement | null
+  expect(toggle).not.toBeNull()
+  await act(async () => {
+    toggle!.click()
+  })
+}
+
+/** Кнопки-действия плашки (без переключателя «Детали»). */
+function actionButtons(el: HTMLElement): HTMLButtonElement[] {
+  return Array.from(el.querySelectorAll('button'))
+    .filter((b) => b.getAttribute('data-testid') !== 'stream-error-panel-details')
+}
+
 function retryButton(container: HTMLElement): HTMLButtonElement | undefined {
   const el = panel(container)
   if (!el) return undefined
@@ -399,6 +414,8 @@ describe('ChatTab — плашка из durable-состояния (без со�
     // Одна плашка, и она живая: у живой ошибки видно сырой текст провайдера,
     // у durable-проекции его нет вовсе.
     expect(container.querySelectorAll('[data-testid="stream-error-panel"]')).toHaveLength(1)
+    // Сырой текст провайдера — в «Деталях» (в строке он дублировал причину).
+    await openDetails(panel(container)!)
     expect(panel(container)!.textContent).toContain('boom')
     expect(panel(container)!.textContent).toContain(enDict['chat.streamError.generic'])
   })
@@ -413,8 +430,9 @@ describe('ChatTab — плашка из durable-состояния (без со�
     expect(el).not.toBeNull()
     expect(el!.textContent).toContain(enDict['chat.streamError.generic'])
     expect(el!.textContent).not.toContain(enDict['chat.streamError.hybridRelogin'])
-    // Ровно одна кнопка — «Повторить» (`internal` — повторяемая причина).
-    expect(el!.querySelectorAll('button')).toHaveLength(1)
+    // Ровно одно действие — «Повторить» (`internal` — повторяемая причина);
+    // переключатель «Детали» действием не считается.
+    expect(actionButtons(el!)).toHaveLength(1)
   })
 })
 
@@ -449,11 +467,12 @@ describe('ChatTab — архивная сессия: плашка без дей�
 
     const el = panel(container)
     expect(el).not.toBeNull()
-    // Текст ошибки виден — событие было, и оно о случившемся.
+    // Текст ошибки виден (в «Деталях») — событие было, и оно о случившемся.
+    await openDetails(el!)
     expect(el!.textContent).toContain('boom')
     // Действия нет: `POST /:id/recovery/retry` на архиве ответил бы 409.
     expect(retryButton(container)).toBeUndefined()
-    expect(el!.querySelectorAll('button')).toHaveLength(0)
+    expect(actionButtons(el!)).toHaveLength(0)
   })
 
   it('не архивная + живая ошибка → прежнее поведение (кнопка есть)', async () => {
