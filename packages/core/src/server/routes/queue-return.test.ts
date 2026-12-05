@@ -603,7 +603,11 @@ describe('POST /api/v2/queue/:sessionId/resume — сводка после сн�
 
     const res = await app.request(`/api/v2/queue/${sessionId}/resume`, { method: 'POST' });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ resumed: true, pending_count: 1 });
+    expect(await res.json()).toEqual({
+      resumed: true,
+      status: 'queued',
+      pending_count: 1,
+    });
 
     const after = await sessionManager.getSessionMeta(sessionId);
     expect(after?.status.queueStopped).toBeUndefined();
@@ -623,7 +627,13 @@ describe('POST /api/v2/queue/:sessionId/resume — сводка после сн�
 
     const res = await app.request(`/api/v2/queue/${sessionId}/resume`, { method: 'POST' });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ resumed: true, pending_count: 0 });
+    // Продолжать нечего (`nothing_to_resume`), но маркер снят — это и есть
+    // действие кнопки; `resumed` честно говорит, что работа не запускалась.
+    expect(await res.json()).toEqual({
+      resumed: false,
+      status: 'nothing_to_resume',
+      pending_count: 0,
+    });
     expect(events.some((e) => e.type === 'session.updated')).toBe(true);
   });
 });

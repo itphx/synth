@@ -73,6 +73,7 @@ import { publishQueueState, queueCounts } from '../../queue/processor.js';
 // ADR-149: бюджет автовосстановления прерванных ходов (сброс — ручной
 // повтор через `POST /:id/recovery/retry`).
 import { resetRecoveryState } from '../../sessions/recovery.js';
+import { continueWork } from '../../sessions/continue-work.js';
 import type { RecoveryBudgetConfig } from '../../sessions/recovery.js';
 import type { MemoryFactRepository } from '../../storage/ports/memory-fact-repository.js';
 import type { MemoryIndexRepository } from '../../storage/ports/memory-index-repository.js';
@@ -5589,46 +5590,29 @@ export function createSessionRoutes(
         `recovery/retry ${id}: доигрывание открытых вызовов не выполнено: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    // Основная сессия: незавершённый in-flight ход (сообщение уже в истории) —
-    // продолжаем его как resume, иначе сообщение материализуется повторно.
-    const resume = await sessionManager.takePendingInFlight(id);
-    if (resume) {
-      queueManager.createProcessor(id, sessionManager, eventBus, processMessage, { resumeMessage: resume });
-      return c.json({
-        status: 'resumed',
-        stream_id: (resume.metadata?.stream_id as string | undefined) ?? null,
-      }, 202);
+    // Продолжение работы — **единый шов** с «Продолжить» в баннере очереди
+    // (`sessions/continue-work.ts`): снять остановку очереди → in-flight ход →
+    // упавший ход → очередь. Пока ветки жили здесь, «Повторить» продолжал
+    // упавший ход, но не снимал маркер остановки — жёлтый баннер продолжал
+    // висеть с «Продолжить» (репорт владельца).
+    const outcome = await continueWork(
+      { sessionManager, queueManager, eventBus, processMessage },
+      id,
+    );
+    switch (outcome.status) {
+      case 'resumed':
+        return c.json({ status: 'resumed', stream_id: outcome.streamId }, 202);
+      case 'retried':
+        return c.json({
+          status: 'retried',
+          message_id: outcome.messageId,
+          stream_id: outcome.streamId,
+        }, 202);
+      case 'queued':
+        return c.json({ status: 'queued' }, 202);
+      default:
+        return c.json({ status: 'nothing_to_resume' }, 200);
     }
-    // Терминально упавший ход: очередь после ошибки вычищена (`_removeProcessed`),
-    // поэтому «повторить провайдерский запрос» нечего — продолжаем **тот же**
-    // ход с точки обрыва (resume той же реплики: шаги и их tool-результаты
-    // остаются в контексте, второй реплики не появляется). Повторная отправка
-    // текста новым сообщением потеряла бы сделанную работу, а отключённая
-    // упавшая реплика погасила бы весь свой ход (`suppressDisabledTurns`).
-    const retried = await sessionManager.takeRetryableFailedTurn(id);
-    if (retried) {
-      queueManager.createProcessor(id, sessionManager, eventBus, processMessage, { resumeMessage: retried });
-      return c.json({
-        status: 'retried',
-        message_id: retried.id ?? null,
-        stream_id: (retried.metadata?.stream_id as string | undefined) ?? null,
-      }, 202);
-    }
-    // Очередь без активного хода — запуск процессора. Маркер осознанной
-    // остановки (`queueStopped`) здесь **снимается**: «Повторить» — явное
-    // действие человека, а маркер ставится автоматикой (терминальная ошибка,
-    // «Стоп»), чтобы очередь не поднялась сама. Прежняя проверка
-    // `!queueStopped` оставляла кнопку мёртвой ровно в том случае, ради
-    // которого её нажимают: после ошибки с непустой очередью (репорт владельца).
-    if (session.pendingMessages.length > 0) {
-      await sessionManager.mutateMeta(id, (meta) => {
-        meta.status.queueStopped = undefined;
-        meta.status.queueStoppedAt = undefined;
-      }, { touchUpdatedAt: false });
-      queueManager.createProcessor(id, sessionManager, eventBus, processMessage);
-      return c.json({ status: 'queued' }, 202);
-    }
-    return c.json({ status: 'nothing_to_resume' }, 200);
   });
 
   app.post('/:id/summarize', auth.requireAuth, async (c) => {

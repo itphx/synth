@@ -22,8 +22,8 @@ import type {
   Session,
 } from '@itphx/synth-shared';
 import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
-import { enqueueSteerMessage, publishQueueState, reorderPendingMessages } from '../../queue/processor.js';
-import { publishSessionSummary } from '../../sessions/session-events.js';
+import { enqueueSteerMessage, publishQueueState, queueCounts, reorderPendingMessages } from '../../queue/processor.js';
+import { continueWork } from '../../sessions/continue-work.js';
 // ADR-118 §4: «сообщение взято в работу» — общее правило с DTO сессии
 // (`pending_messages[].queue_status`) и `queue.state`.
 import { pendingQueueStatuses, queueStreamId } from '../../queue/queue-status.js';
@@ -781,55 +781,50 @@ export function createQueueRoutes(
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
 
-    if (session.pendingMessages.length === 0) {
-      // Явное «Продолжить» снимает осознанную остановку даже при пустой
-      // очереди (маркер не должен переживать действие пользователя).
+    // «Продолжить» — **тот же шов**, что «Повторить» в баннере ошибки
+    // (`sessions/continue-work.ts`): снять остановку → in-flight ход → упавший
+    // ход → очередь. Пока здесь была своя ветка, кнопки давали разные
+    // последствия: «Продолжить» запускал очередь, оставляя упавший ход без
+    // ответа, а «Повторить» продолжал ход, но не снимал маркер остановки
+    // (жёлтый баннер продолжал висеть) — репорт владельца.
+    //
+    // `stream_id` первого pending-сообщения используется существующий (не
+    // генерируется новый): иначе Phase 1 нового процессора повторно запушит
+    // сообщение в историю.
+    const first = session.pendingMessages[0];
+    if (first && !first.metadata?.stream_id) {
       await sessionManager.mutateMeta(sessionId, (meta) => {
-        meta.status.queueStopped = undefined;
-        meta.status.queueStoppedAt = undefined;
+        const p = meta.pendingMessages[0];
+        if (!p) return;
+        if (!p.metadata) p.metadata = {};
+        if (!p.metadata.stream_id) p.metadata.stream_id = generateStreamId();
       });
-      // Инвариант 27: `queue_stopped` виден в дереве (тон/точка сессии) — мутация
-      // обязана опубликовать сводку. Без неё клиент держал старый
-      // `queue_stopped: true` и красил сессию «требуется действие» уже после
-      // возобновления (репорт владельца).
-      await publishSessionSummary(eventBus, sessionManager, sessionId);
-      return c.json({ resumed: true, pending_count: 0 });
     }
-
-    await sessionManager.mutateMeta(sessionId, (meta) => {
-      // Пользователь возобновил обработку — снимаем маркер остановки.
-      meta.status.queueStopped = undefined;
-      meta.status.queueStoppedAt = undefined;
-      // Используем существующий stream_id первого pending-сообщения, НЕ
-      // генерируем новый — иначе Phase 1 нового процессора повторно запушит
-      // сообщение в историю. Если stream_id отсутствует — генерируем один раз.
-      const p = meta.pendingMessages[0];
-      if (!p) return;
-      if (!p.metadata) p.metadata = {};
-      if (!p.metadata.stream_id) p.metadata.stream_id = generateStreamId();
-    });
-
-    // Инвариант 27: маркер остановки снят — сводка уходит клиентам (дерево
-    // перестаёт красить сессию «требуется действие» сразу, а не после
-    // перечитывания списка).
-    await publishSessionSummary(eventBus, sessionManager, sessionId);
 
     await sessionManager.forceReleaseLock(sessionId);
 
-    // ADR-118 §4: очередь снова обрабатывается — состояние очереди (счётчики,
-    // без текста и автора). Прежний `message.queued` удалён без dual-emit:
-    // сообщение не принято заново (его приём уже подтверждён), а о его
-    // материализации сообщает `message.delivered` из процессора очереди.
-    publishQueueState(eventBus, sessionId, {
-      pendingCount: session.pendingMessages.length,
-      steerCount: session.steerInbox?.length ?? 0,
-    });
-
-    queueManager.createProcessor(
-      sessionId, sessionManager, eventBus, processMessage as never,
+    const outcome = await continueWork(
+      {
+        sessionManager,
+        queueManager,
+        eventBus,
+        processMessage: processMessage as never,
+      },
+      sessionId,
     );
 
-    return c.json({ resumed: true, pending_count: session.pendingMessages.length });
+    // ADR-118 §4: состояние очереди — счётчики и состав (`items`), без текста и
+    // автора. Прежний `message.queued` удалён без dual-emit: сообщение не
+    // принято заново (его приём уже подтверждён), а о материализации сообщает
+    // `message.delivered` из процессора очереди.
+    const fresh = await sessionManager.getSessionMeta(sessionId);
+    if (fresh) publishQueueState(eventBus, sessionId, queueCounts(fresh));
+
+    return c.json({
+      resumed: outcome.status !== 'nothing_to_resume',
+      status: outcome.status,
+      pending_count: fresh?.pendingMessages.length ?? 0,
+    });
   });
 
   // POST /:sessionId/retry-now — немедленный повтор при backoff (без ожидания паузы)
