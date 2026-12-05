@@ -301,27 +301,15 @@ export function toPendingApprovalRecord(
 }
 
 /**
- * Признак паузы таймера у **записи** ожидания (ADR-155, аддендум B2).
- *
- * Источник истины — durable-поле `held`. У записей, опубликованных до его
- * появления (legacy), пауза оставила единственный след — `timeoutMs: 0`
- * (авто-отклонение выключено): до флага это был единственный способ остановить
- * таймер, поэтому такой записи признак паузы возвращаем — иначе UI снова
- * показывал бы отсчёт у вопроса, который человек остановил (и `rearmPending`
- * считал бы остаток срока, которого нет).
- */
-function heldOf(record: { held?: boolean; timeoutMs?: number }): boolean {
-  return record.held ?? (record.timeoutMs ?? 0) <= 0;
-}
-
-/**
  * Запись хранилища ожиданий → снимок ожидания (`PendingApproval`).
  *
  * Обратное преобразование для **восстановления после рестарта**: живого
  * waiter'а нет, поэтому снимок помечается `restored: true`.
  *
- * `held` берётся **из записи** (ADR-155, аддендум B2): пауза таймера durable, и
- * карточка в `GET /:id/permissions` показывает ровно то, что записано. Раньше
+ * `held` берётся **строго из записи** (ADR-155, аддендум B2): пауза таймера
+ * durable, и карточка в `GET /:id/permissions` показывает ровно то, что
+ * записано. Legacy-вывод «пауза по `timeoutMs: 0`» удалён (решение владельца
+ * 2026-12-05 — никаких fallback'ов): запись без флага — без паузы. Раньше
  * здесь стояла константа `true` («у восстановленного таймера нет»), из-за чего
  * UI не отличал снятую человеком паузу от обычного ожидания с остановленным
  * таймером, а сам признак ничего не гарантировал: `rearmPending` взводил таймер
@@ -352,7 +340,7 @@ export function toRestoredPendingApproval(record: PendingApprovalRecord): Pendin
     },
     timeoutMs: record.timeoutMs ?? 0,
     askedAt: record.askedAt,
-    held: heldOf(record),
+    held: record.held === true,
     restored: true,
   };
 }
@@ -926,7 +914,7 @@ export class PermissionApprovalManager {
     if (fresh.decision === 'deny') return { approved: false, action: 'deny' };
 
     // Пауза: таймер не взводим и остаток не считаем — ожидание живёт до ответа.
-    const held = heldOf(fresh);
+    const held = fresh.held === true;
     if (!held && isApprovalTimedOut(fresh)) {
       // Срок вышел, пока инстанс был выключен: реестр снял бы такое ожидание
       // отказом по таймауту — повторяем его исход и убираем запись.
@@ -1249,7 +1237,7 @@ export class PermissionApprovalManager {
       askedAt: restored?.askedAt ?? new Date().toISOString(),
       // Пауза — из durable-записи (ADR-155, аддендум B2), а не «после рестарта
       // таймера нет»: карточка в UI показывает ровно то, что произошло.
-      held: restored ? heldOf(restored) : false,
+      held: restored?.held === true,
     };
     this._pending.set(request.approvalId, pending);
     this._rememberPublished(request.approvalId);

@@ -757,7 +757,6 @@ export type { MemoryContextEntry } from './orchestrator/phases/process-setup.js'
  * здесь — предохранитель от зацикливания на повреждённых данных (`parentId` на
  * себя); реальные деревья на порядки мельче.
  */
-const MAX_SESSION_TREE_WALK_DEPTH = 8;
 
 export type PermissionGrantTrigger = {
   /** Параметры подстановки виновника (`{ path }`/`{ code }`/`{ command }`). */
@@ -3094,10 +3093,11 @@ export class ChatOrchestrator {
    *
    * Свою сессию повторно не читаем: вызывающий уже передал её загруженной.
    *
-   * Legacy-записи (без `callSessionId`, опубликованы до миграции 056) уходят в
-   * прежний путь — обход дерева сессий (см. `isOpenCallInSessionTree`). Это
-   * **явный fallback для старых записей**, а не тихая альтернатива: новые
-   * ожидания всегда пишут владельца истории, и дерево для них не обходится.
+   * Запись без `callSessionId` (до миграции 056) считается **непроверяемой**:
+   * обход дерева удалён (решение владельца 2026-12-05 — никаких legacy-fallback'ов).
+   * Такое ожидание снимается резолвером как «исполнять нечем» — это честнее, чем
+   * угадывать владельца истории по дереву (дорого, хрупко и могло закрыть не
+   * свой вызов при совпадении `tool_call_id`).
    */
   private async isOpenCallForApproval(
     session: Session,
@@ -3107,11 +3107,8 @@ export class ChatOrchestrator {
     const callId = record.callId;
     if (!callId) return false;
     const callSessionId = record.callSessionId?.trim() ?? '';
-    if (callSessionId === '') {
-      // LEGACY (до миграции 056): владельца истории в записи нет — ищем обходом
-      // дерева. После миграции путь обслуживает только старые записи.
-      return this.isOpenCallInSessionTree(session, callId);
-    }
+    // Владельца истории нет (запись до миграции 056) — проверить нечем.
+    if (callSessionId === '') return false;
     if (callSessionId === session.id) return this.isOpenToolCall(session, callId);
     let owner: Session | null;
     try {
@@ -3122,47 +3119,6 @@ export class ChatOrchestrator {
       return false;
     }
     return owner ? this.isOpenToolCall(owner, callId) : false;
-  }
-
-  /**
-   * Открыт ли вызов в сессии **или у её потомков** (ADR-155, аддендум B2 ×
-   * ADR-029).
-   *
-   * **Legacy-путь (до миграции 056):** у записей ожиданий, опубликованных до
-   * появления `callSessionId`, неизвестно, в чьей истории лежит вызов. Тогда его
-   * ищут обходом дерева: ask саб-агента публикуется в сессию **родителя** (туда
-   * же уходит `permission.asked`, и туда человек отвечает), а сам открытый вызов
-   * лежит в истории ребёнка. Новые записи несут `callSessionId` и проверяются
-   * точечно (`isOpenCallForApproval`) — дерево для них не обходится.
-   *
-   * Обход ограничен по глубине и идёт по метаданным (`getChildren` +
-   * `getSession` только для проверяемых детей). Ошибка чтения = «не открыт».
-   */
-  private async isOpenCallInSessionTree(session: Session, callId: string): Promise<boolean> {
-    if (this.isOpenToolCall(session, callId)) return true;
-    let level: string[] = [session.id];
-    for (let depth = 0; depth < MAX_SESSION_TREE_WALK_DEPTH && level.length > 0; depth += 1) {
-      const children: string[] = [];
-      for (const id of level) {
-        try {
-          for (const child of await this._sessionManager.getChildren(id, { light: true })) {
-            children.push(child.id);
-          }
-        } catch {
-          // Недоступный узел дерева — просто не проверяем его ветку.
-        }
-      }
-      for (const id of children) {
-        try {
-          const loaded = await this._sessionManager.getSession(id);
-          if (loaded && this.isOpenToolCall(loaded, callId)) return true;
-        } catch {
-          // Недоступная сессия не может «подтвердить» открытость вызова.
-        }
-      }
-      level = children;
-    }
-    return false;
   }
 
   /**

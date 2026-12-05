@@ -1082,7 +1082,12 @@ describe('ADR-029: восстановленное ожидание после р
    * сессий. Это явный fallback для старых записей, а не тихая альтернатива: новые
    * ожидания всегда пишут `callSessionId` (см. тест выше) и дерево не обходят.
    */
-  it('legacy-запись без callSessionId: вызов ищется обходом дерева (прежний путь)', async () => {
+  it('legacy-запись без callSessionId: обхода дерева нет — ответ честно not_replayable', async () => {
+    // Решение владельца 2026-12-05: никаких legacy-fallback'ов. Запись без
+    // владельца истории (до миграции 056) проверить нечем — обход дерева удалён
+    // (он был дорогим, хрупким и мог закрыть не свой вызов при совпадении
+    // `tool_call_id`). Ответ на такое ожидание — `not_replayable`, запись
+    // снимается, а не «принято».
     const repository = new MemoryPendingApprovalRepository();
     const tmpDir = await mkdtemp(join(tmpdir(), 'synth-pending-legacy-tree-'));
     const h = await makeHarness(
@@ -1132,14 +1137,9 @@ describe('ADR-029: восстановленное ожидание после р
       { decidedBy: 'user-1' },
     );
 
-    // Fallback действительно сработал: дерево обошли и нашли открытый вызов в
-    // истории ребёнка — ответ зафиксирован, а не объявлен `not_replayable`.
-    expect(outcome.kind).toBe('deferred');
-    expect(getChildren).toHaveBeenCalled();
-    const [record] = await repository.list(h.sessionId);
-    expect(record?.decision).toBe('allow');
-    // Поля по-прежнему нет: синтетического значения legacy-записи не выдумываем.
-    expect(record?.callSessionId).toBeUndefined();
+    // Дерево не обходится вовсе: владельца истории в записи нет.
+    expect(getChildren).not.toHaveBeenCalled();
+    expect(outcome.kind).toBe('not_replayable');
 
     await rm(tmpDir, { recursive: true, force: true });
   });

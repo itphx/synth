@@ -499,9 +499,9 @@ describe('HTTP: восстановленное ожидание подтверж
     expect(body.permissions).toHaveLength(1);
     expect(body.permissions[0]!.approval_id).toBe('ap-restored');
     expect(body.permissions[0]!.restored).toBe(true);
-    // Таймера после рестарта нет (процесс, который его ставил, умер) —
-    // карточка живёт до ответа.
-    expect(body.permissions[0]!.held).toBe(true);
+    // `held` — строго из durable-записи (legacy-вывод по `timeoutMs: 0` удалён):
+    // у сида флага паузы нет, значит и паузы нет.
+    expect(body.permissions[0]!.held).toBe(false);
   });
 
   it('счётчик pending_approvals учитывает восстановленное ожидание', async () => {

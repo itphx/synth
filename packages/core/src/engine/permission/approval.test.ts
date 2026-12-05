@@ -1010,7 +1010,10 @@ describe('PermissionApprovalManager — durable callId и перевзвод (AD
    * поэтому такая запись обязана читаться как пауза, иначе UI показал бы отсчёт
    * у остановленного вопроса, а `rearmPending` посчитал бы остаток срока.
    */
-  it('legacy-запись без флага: пауза распознаётся по timeoutMs: 0', async () => {
+  it('legacy-запись без флага: паузы нет (fallback по timeoutMs: 0 удалён)', async () => {
+    // Решение владельца 2026-12-05: никаких legacy-fallback'ов. `held` — только
+    // из durable-поля; запись без флага считается «без паузы», даже если у неё
+    // `timeoutMs: 0` (это могло быть и «таймаут не настроен»).
     const repository = new MemoryPendingApprovalRepository();
     await repository.save({
       approvalId: 'approval_legacy_hold',
@@ -1019,25 +1022,13 @@ describe('PermissionApprovalManager — durable callId и перевзвод (AD
       arguments: { command: 'ls' },
       reason: '',
       askedAt: new Date(Date.now() - 60_000).toISOString(),
-      // До флага пауза писалась только так.
       timeoutMs: 0,
     });
-    const bus = new EventBus();
-    const manager = new PermissionApprovalManager(bus, { repository });
+    const manager = new PermissionApprovalManager(new EventBus(), { repository });
     await manager.restoreFromRepository();
 
     const restored = manager.listPending('s1')[0]!;
-    expect(restored.held).toBe(true);
-    // Таймер не взводится и срок не считается (иначе вопрос снялся бы сразу).
-    const decision = manager.rearmPending(manager.getRestored('approval_legacy_hold')!);
-    await new Promise((r) => setTimeout(r, 20));
-    expect(manager.listPending('s1')).toHaveLength(1);
-    bus.publish('s1', 'permission.replied', {
-      approval_id: 'approval_legacy_hold',
-      session_id: 's1',
-      action: 'allow',
-    });
-    await expect(decision).resolves.toMatchObject({ approved: true });
+    expect(restored.held).toBe(false);
   });
 
   /**
