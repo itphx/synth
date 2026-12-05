@@ -5,19 +5,53 @@ import { retryReasonKey } from '@/lib/streamErrors'
 import { cn } from '@/lib/utils'
 import type { StreamRetry } from '@/stores/chatStore'
 
-/** Обратный отсчёт до повторной попытки (сбрасывается при новом stream.retry). */
-export function useRetryCountdown(retryInMs: number): number {
-  const [secondsLeft, setSecondsLeft] = useState(Math.max(1, Math.ceil(retryInMs / 1000)))
+/**
+ * Обратный отсчёт до повторной попытки.
+ *
+ * Считается **от дедлайна** (`retryAt`, epoch ms), а не от длительности: остаток
+ * = `retryAt - Date.now()`, тик раз в секунду. Поэтому перемонтирование
+ * (переключение вкладки и обратно) продолжает отсчёт с реального остатка, а не
+ * начинает его заново с полной паузы — именно это давало вечное «5→0» в блоке
+ * `task` (репорт владельца).
+ *
+ * `retryAt` нет (старое ядро) — прежнее поведение от `retryInMs`: старт с полной
+ * паузы и убывание до нуля. `expired` в этом режиме всегда `false`: без
+ * дедлайна нельзя сказать, идёт ли повтор, и подменять текст было бы догадкой.
+ */
+export interface RetryCountdown {
+  /** Секунд до попытки (0 — дедлайн прошёл или отсчёт дошёл до нуля). */
+  secondsLeft: number
+  /** Дедлайн прошёл, а повтора всё нет — плашка показывает «Повтор выполняется…». */
+  expired: boolean
+}
+
+export function useRetryCountdown(retryAt: number | undefined, retryInMs: number): RetryCountdown {
+  const [msLeft, setMsLeft] = useState(() =>
+    retryAt != null ? Math.max(0, retryAt - Date.now()) : Math.max(0, retryInMs),
+  )
 
   useEffect(() => {
-    setSecondsLeft(Math.max(1, Math.ceil(retryInMs / 1000)))
+    // Остаток считается заново от текущего времени (а не убыванием счётчика):
+    // так перемонтирование и смена дедлайна дают правдивое значение.
+    const tick = (): number =>
+      retryAt != null ? Math.max(0, retryAt - Date.now()) : Math.max(0, retryInMs)
+    // Пересчёт сразу при монтировании/смене дедлайна: значение из стора могло
+    // устареть, пока блок был размонтирован.
+    setMsLeft(tick())
     const timer = setInterval(() => {
-      setSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0))
+      setMsLeft((prev) => {
+        // Без дедлайна (старое ядро) — прежнее убывание от длительности.
+        if (retryAt == null) return prev > 0 ? Math.max(0, prev - 1000) : 0
+        return tick()
+      })
     }, 1000)
     return () => clearInterval(timer)
-  }, [retryInMs])
+  }, [retryAt, retryInMs])
 
-  return secondsLeft
+  return {
+    secondsLeft: Math.ceil(msLeft / 1000),
+    expired: retryAt != null && msLeft <= 0,
+  }
 }
 
 /**
@@ -51,7 +85,7 @@ export function RetryStatus({
   className?: string
 }) {
   const { t } = useI18n()
-  const secondsLeft = useRetryCountdown(retry.retryInMs)
+  const { secondsLeft, expired } = useRetryCountdown(retry.retryAt, retry.retryInMs)
   /**
    * Причина — по типу ошибки из кадра `stream.retry` (или из durable
    * `activity.retry`).
@@ -76,11 +110,16 @@ export function RetryStatus({
       <div className="flex flex-wrap items-center gap-2">
         <Icon name="refresh" className="size-3.5 shrink-0 text-status-warning" />
         <span className="text-xs text-status-warning">
-          {t('chat.retry.inProgress', {
-            current: String(retry.attempt),
-            max: String(retry.maxRetries),
-            sec: String(secondsLeft),
-          })}
+          {/* Дедлайн прошёл, а нового кадра нет — повтор уже идёт: «через 0 с»
+              было бы враньём (и висело бы вечно). Без `retryAt` (старое ядро)
+              — прежний текст со счётчиком. */}
+          {expired
+            ? t('chat.retry.inFlight')
+            : t('chat.retry.inProgress', {
+                current: String(retry.attempt),
+                max: String(retry.maxRetries),
+                sec: String(secondsLeft),
+              })}
         </span>
           {reason && (
             <span data-testid="retry-reason" className="min-w-0 text-xs text-muted-foreground">

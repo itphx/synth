@@ -121,8 +121,9 @@ sequenceDiagram
   Note over O,P: на границе шага — проверка сжатия контекста (ADR-128):<br/>после результатов инструментов, до steer-инъекций;<br/>сжатие не считается шагом
 
   alt recoverable ошибка провайдера
-    Q->>B: stream.retry attempt, max_retries, retry_in, error
-    B-->>L: плашка «Повтор N/M»: у реплики (пока контента хода нет), иначе внизу последнего сегмента
+    Q->>B: stream.retry attempt, max_retries, retry_in, retry_at, error
+    B-->>L: плашка «Повтор N/M через X с»: у реплики (пока контента хода нет), иначе внизу последнего сегмента
+    Note over B,L: остаток считается от дедлайна retry_at (перемонтирование продолжает отсчёт);<br/>дедлайн прошёл — «Повтор выполняется…» без числа
     Q->>Q: backoff и новая попытка
   else терминальная ошибка
     Q->>B: stream.error can_retry false
@@ -522,6 +523,12 @@ stateDiagram-v2
     `part.delta`/`part.updated`/`step.finished`/`turn.finished` **в канал ребёнка**. Отличия:
     `step.tools.*` у ребёнка нет (карточки вызовов идут `part.updated`, результаты — с сообщением
     шага), а `subagent.progress`/`subagent.retry`/`tool_call.*` идут в канал **родителя** (парт
+
+**Плашка повтора саб-агента** (`subagent.retry` → `subagentRetryBySession`) живёт в блоке `task`
+и снимается **прогрессом** ребёнка (`subagent.progress` с тем же `parent_call_id`), но только
+после дедлайна `retry_at`: прогресс раньше дедлайна — хвост предыдущей попытки. Отдельного
+«resolved»-события нет; прежнее снятие только по `tool_call.result` держало плашку весь длинный
+прогон (репорт владельца). Дедлайн прошёл, прогресса нет — текст «Повтор выполняется…» без числа.
     `task` по `parent_call_id`).
 
 ## 6. UI-декомпозиция

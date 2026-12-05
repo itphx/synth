@@ -199,6 +199,7 @@ describe('QueueProcessor — очистка состояния при ошибк
       return {};
     });
 
+    const startedAt = Date.now();
     const startPromise = processor.start();
     const retryEvent = await waitForEvent(events, 'stream.retry');
 
@@ -210,6 +211,20 @@ describe('QueueProcessor — очистка состояния при ошибк
       // Тип доезжает до UI и при `Retry-After`: причина плашки — из него.
       error_type: 'rate_limit',
     });
+
+    // `retry_at` — аддитивное поле: **момент** следующей попытки, согласованный
+    // с `retry_in`. Кадр собран между `startedAt` и текущим моментом, поэтому
+    // дедлайн обязан лежать в этом коридоре — так проверяется и то, что поле
+    // не считается заново от другого значения.
+    const retryAtMs = Date.parse(retryEvent.data.retry_at as string);
+    expect(Number.isFinite(retryAtMs)).toBe(true);
+    expect(retryAtMs).toBeGreaterThanOrEqual(startedAt + 12_000);
+    expect(retryAtMs).toBeLessThanOrEqual(Date.now() + 12_000);
+
+    // Durable-состояние и кадр несут **один** дедлайн: иначе отсчёт до и после
+    // reload расходился бы.
+    const meta = await sessionManager.getSession(sessionId);
+    expect(meta!.retry?.retryAt).toBe(retryEvent.data.retry_at);
 
     processor.retryNow();
     await startPromise;

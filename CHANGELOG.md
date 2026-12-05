@@ -232,6 +232,12 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Changed
 
+- **MCP SDK v1 → v2 migration.** The `@modelcontextprotocol/sdk` (`^1.32.1`)
+  dependency is fully replaced by the v2 packages:
+  `@modelcontextprotocol/client`/`@modelcontextprotocol/server` (`^2.4.0`) in core
+  and executor. Protocol 2026-07-28: no protocol-level sessions and no
+  `Mcp-Session-Id`; version/capabilities are passed per-request via `_meta`; the
+  relay (`/api/v2/mcp/relay/:name`) and MCP client (stdio/HTTP) behaviour is kept.
 - **Cookie session is format v3 with `iat`; long-lived channels close on expiry (B1).**
   The standalone `synth_session` cookie now carries its issue time (`{v:3, kind:'local'|'server',
   user?, iat}`), and the server checks the age `now - iat` against the **current**
@@ -314,6 +320,15 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
   and after `allow` with `once: false` the resolver issues the session grant **after** execution through the
   same seam as the live path (for `execute_shell` without `trigger` — no grant, fail-closed); the grant is
   journaled with the requesting actor.
+- **The subagent retry plaque no longer sticks, and its counter no longer lies.** The “Retry N/M in X s”
+  plaque stayed for the whole long run: it was cleared only by `tool_call.result` of the same call (i.e. when
+  the `task` tool itself returned), while a successful retry inside the run cleared nothing. The counter was a
+  pure animation from a duration: it reached 0 and froze, and switching tabs restarted it from 5. The core now
+  sends an additive `retry_at` (the moment of the next attempt) in `stream.retry` and `subagent.retry`, the UI
+  counts down **from the deadline** (a remount continues the countdown), and the subagent plaque is cleared by
+  the child's progress (`subagent.progress` with the same `parent_call_id`) — but only after the deadline,
+  otherwise it is the tail of the previous attempt. Deadline passed with no progress — “Retry in progress…”
+  without a number.
 - **A subagent turn is repaired through the same seam as its parent.** The replay resolvers lived inside
   the orchestrator, so a child run closed open calls with the tool's strategy: a `question` was lost and an
   `approval` never executed. Now the resolver factory (`createTurnRepairResolvers`) and the replay tool runner

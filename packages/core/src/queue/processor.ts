@@ -1070,6 +1070,11 @@ export class QueueProcessor {
             // приоритетнее лестницы, `rate_limit` — нарастающая эскалация (429
             // не лечится жёсткими паузами), остальное — базовая лестница + jitter.
             const delay = this._calcBackoff(retryCount, result.errorType, result.retryAfterMs);
+            // Момент следующей попытки — **один** на durable-состояние и на кадр
+            // события: UI считает остаток от дедлайна (`retry_at`), поэтому
+            // расхождение между записью и кадром дало бы разный отсчёт до и
+            // после reload. Считаем здесь, а не в двух местах.
+            const retryAt = new Date(Date.now() + delay).toISOString();
             // Персистентное состояние ретрая: после reload/restart клиент видит
             // «повтор», а не «пусто» (значение переживает перезагрузку; метаданные).
             await this.sessionManager.mutateMeta(this.sessionId, (s) => {
@@ -1080,7 +1085,7 @@ export class QueueProcessor {
                 // `llm.maxRetries` → `LLM_MAX_ATTEMPTS`) — durable-плашка
                 // «повтор N/M» показывает M из политики, а не константу 3.
                 maxRetries: turnMaxAttempts,
-                retryAt: new Date(Date.now() + delay).toISOString(),
+                retryAt,
                 ...(result.error ? { error: result.error } : {}),
                 // ADR-041 × durable: причина переживает перезагрузку — плашка,
                 // восстановленная из `activity.retry`, тоже знает тип ошибки.
@@ -1098,6 +1103,11 @@ export class QueueProcessor {
               // Тот же эффективный предел, что решает исчерпание выше.
               max_retries: turnMaxAttempts,
               retry_in: delay,
+              // Аддитивное поле: **момент** следующей попытки (то же значение,
+              // что ушло в durable `retryAt`). По нему плашка считает остаток
+              // от дедлайна — перемонтирование (переключение вкладки) продолжает
+              // отсчёт, а не начинает его заново с `retry_in`.
+              retry_at: retryAt,
               error: result.error,
               error_type: result.errorType || 'unknown',
             });

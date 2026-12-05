@@ -5015,6 +5015,7 @@ describe('run-cycle — пауза повтора: Retry-After провайде�
     const provider = { model: 'test-model', name: 'test-provider', chatAsync } as unknown as BaseProvider;
     const parentEvents: Array<{ type: string; data: Record<string, unknown> }> = [];
 
+    const startedAt = Date.now();
     const result = await runSubagent(makeConfig({
       extra: makeExtra({
         provider,
@@ -5037,6 +5038,13 @@ describe('run-cycle — пауза повтора: Retry-After провайде�
     expect(retryEvent!.data.error_type).toBe('rate_limit');
     // Контракт события не менялся: `retry_in` — уже посчитанная пауза (мс).
     expect(retryEvent!.data.retry_in).toBe(50);
+    // `retry_at` — аддитивное поле: **момент** следующей попытки, согласованный
+    // с `retry_in`. Кадр собран между `startedAt` и текущим моментом, поэтому
+    // дедлайн обязан лежать в этом коридоре (UI считает остаток от него).
+    const retryAtMs = Date.parse(retryEvent!.data.retry_at as string);
+    expect(Number.isFinite(retryAtMs)).toBe(true);
+    expect(retryAtMs).toBeGreaterThanOrEqual(startedAt + 50);
+    expect(retryAtMs).toBeLessThanOrEqual(Date.now() + 50);
   });
 });
 

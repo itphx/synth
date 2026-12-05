@@ -286,6 +286,15 @@ export interface StreamRetry {
   maxRetries: number
   /** Задержка backoff в миллисекундах */
   retryInMs: number
+  /**
+   * Момент следующей попытки (epoch ms) — аддитивное `retry_at` кадра
+   * `stream.retry` (или `activity.retry.retryAt` при восстановлении из durable).
+   *
+   * Плашка считает остаток **от дедлайна**, а не от `retryInMs`: иначе при
+   * перемонтировании (переключение вкладки) отсчёт начинался бы заново с
+   * полной паузы. Нет поля — старое ядро, поведение прежнее (от `retryInMs`).
+   */
+  retryAt?: number
   error?: string
   /**
    * Тип ошибки из кадра `stream.retry` (`error_type`, аддитивное поле ядра) —
@@ -307,6 +316,13 @@ export interface SubagentRetryState {
   maxRetries: number
   /** Задержка backoff в миллисекундах */
   retryInMs: number
+  /**
+   * Момент следующей попытки (epoch ms) — аддитивное `retry_at` кадра
+   * `subagent.retry`. Считается от дедлайна (см. `StreamRetry.retryAt`):
+   * перемонтирование блока продолжает отсчёт, а не начинает с полной паузы.
+   * Нет поля — старое ядро, поведение прежнее (от `retryInMs`).
+   */
+  retryAt?: number
   errorType?: string
   error?: string
 }

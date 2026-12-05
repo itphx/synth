@@ -125,7 +125,7 @@ export function SubagentPart({ subagent }: { subagent: SubagentPartData }) {
   const retryVisible = subagent.live === true
     && subagentRetry != null
     && (!subagentRetry.callId || subagentRetry.callId === subagent.callId)
-  const retrySeconds = useRetryCountdown(subagentRetry?.retryInMs ?? 5000)
+  const retryCountdown = useRetryCountdown(subagentRetry?.retryAt, subagentRetry?.retryInMs ?? 5000)
 
   /**
    * Пока идёт возобновление — карточка **не показывает** отдельного статуса:
@@ -455,11 +455,16 @@ export function SubagentPart({ subagent }: { subagent: SubagentPartData }) {
         <div className="flex items-center gap-1.5 px-3 py-1.5 border-t border-status-warning/20 bg-status-warning/5">
           <Icon name="refresh" className="size-3.5 text-status-warning shrink-0" />
           <span className="text-xs text-status-warning">
-            {t('chat.retry.inProgress', {
-              current: String(subagentRetry?.attempt ?? 1),
-              max: String(subagentRetry?.maxRetries ?? 3),
-              sec: String(retrySeconds),
-            })}
+            {/* Дедлайн прошёл, а прогресса нет — повтор уже идёт: «через 0 с»
+                было бы враньём (и висело бы вечно). Без `retryAt` (старое ядро)
+                — прежний текст со счётчиком. */}
+            {retryCountdown.expired
+              ? t('chat.retry.inFlight')
+              : t('chat.retry.inProgress', {
+                  current: String(subagentRetry?.attempt ?? 1),
+                  max: String(subagentRetry?.maxRetries ?? 3),
+                  sec: String(retryCountdown.secondsLeft),
+                })}
           </span>
         </div>
       )}

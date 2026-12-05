@@ -272,6 +272,44 @@ describe('SubagentPart: плашка ошибки внизу блока (B7)', (
     expect(container.textContent).toContain('Повторная попытка 2/3')
   })
 
+  it('дедлайн повтора прошёл → «Повтор выполняется…» без числа (не «через 0 с»)', async () => {
+    // Репорт: счётчик доходил до 0 и застывал — плашка врала «через 0 с» вечно.
+    // Дедлайн в прошлом означает «повтор уже идёт», точного остатка не знаем.
+    useChatStore.setState({
+      subagentRetryBySession: {
+        parent: {
+          callId: 'call-1',
+          childSessionId: 'child-1234',
+          attempt: 1,
+          maxRetries: 3,
+          retryInMs: 5000,
+          retryAt: Date.now() - 1000,
+        },
+      },
+    })
+    const container = await renderSubagent(makeSubagent({ live: true }), 'parent')
+    expect(container.textContent).toContain('Повтор выполняется')
+    expect(container.textContent).not.toContain('через 0 с')
+  })
+
+  it('дедлайн в будущем → счётчик показывает остаток от дедлайна', async () => {
+    useChatStore.setState({
+      subagentRetryBySession: {
+        parent: {
+          callId: 'call-1',
+          childSessionId: 'child-1234',
+          attempt: 2,
+          maxRetries: 3,
+          retryInMs: 5000,
+          retryAt: Date.now() + 4000,
+        },
+      },
+    })
+    const container = await renderSubagent(makeSubagent({ live: true }), 'parent')
+    expect(container.textContent).toContain('Повторная попытка 2/3')
+    expect(container.textContent).not.toContain('Повтор выполняется')
+  })
+
   it('subagent.retry другого callId не показывается в этом блоке', async () => {
     useChatStore.setState({
       subagentRetryBySession: {

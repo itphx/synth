@@ -2248,6 +2248,13 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             attempt,
             max_retries: retryMaxAttempts,
             retry_in: delay,
+            // Аддитивное поле (как `retry_at` в `stream.retry`): **момент**
+            // следующей попытки, а не её длительность. UI считает остаток от
+            // дедлайна, поэтому после перемонтирования (переключение вкладки)
+            // отсчёт продолжается с реального остатка, а не начинается заново
+            // с `retry_in` — иначе плашка «Повтор N/M через 5 с» вечно считала
+            // 5→0 и не гасла (репорт владельца).
+            retry_at: new Date(Date.now() + delay).toISOString(),
             error_type: errorType,
             error: rawError,
           });

@@ -2584,6 +2584,10 @@ export const dict = {
   'chat.error.rateLimit': 'Rate limit exceeded. Pause {sec}s...',
   'chat.error.retryCount': 'Attempt {current}/{max}',
   'chat.retry.inProgress': 'Retry {current}/{max} in {sec}s…',
+  // The retry deadline has passed and no new frame arrived: the retry is
+  // already running, but the exact remainder is unknown — no number (otherwise
+  // "in 0s" would hang forever).
+  'chat.retry.inFlight': 'Retry in progress…',
   'chat.retry.now': 'Retry now',
   'chat.retry.cancel': 'Cancel',
   // Retry banner details (collapsed <details>): error type in words, the raw

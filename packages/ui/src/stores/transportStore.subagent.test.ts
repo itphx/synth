@@ -277,3 +277,66 @@ describe('transportStore dispatcher: session.created origin (гибрид)', () 
     expect(created?.origin).toBe('remote')
   })
 })
+
+describe('transportStore dispatcher: дедлайн повтора саб-агента (репорт)', () => {
+  /** `subagent.retry` с дедлайном `retry_at` (аддитивное поле кадра). */
+  function retryEvent(retryAtIso: string | undefined, callId = 'call-1'): WSEvent {
+    return makeEvent('subagent.retry', 'parent', {
+      stream_id: 'st1',
+      session_id: 'parent',
+      child_session_id: 'child',
+      parent_call_id: callId,
+      attempt: 1,
+      max_retries: 3,
+      retry_in: 5000,
+      ...(retryAtIso ? { retry_at: retryAtIso } : {}),
+      error_type: 'rate_limit',
+    })
+  }
+
+  /** Прогресс ребёнка — первый признак того, что повтор удался. */
+  function progressEvent(callId = 'call-1'): WSEvent {
+    return makeEvent('subagent.progress', 'parent', {
+      stream_id: 'st1',
+      session_id: 'parent',
+      parent_call_id: callId,
+      content_delta: 'x',
+      iteration: 1,
+    })
+  }
+
+  it('retry_at разбирается в retryAt (дедлайн, а не длительность)', () => {
+    const at = new Date(Date.now() + 5000).toISOString()
+    dispatch(retryEvent(at))
+    const st = useChatStore.getState().subagentRetryBySession['parent']
+    expect(st?.retryAt).toBe(Date.parse(at))
+  })
+
+  it('старое ядро без retry_at → retryAt нет, состояние всё равно выставлено', () => {
+    dispatch(retryEvent(undefined))
+    const st = useChatStore.getState().subagentRetryBySession['parent']
+    expect(st).not.toBeNull()
+    expect(st?.retryAt).toBeUndefined()
+    expect(st?.retryInMs).toBe(5000)
+  })
+
+  it('прогресс ПОСЛЕ дедлайна → плашка снята (повтор удался)', () => {
+    dispatch(retryEvent(new Date(Date.now() - 1000).toISOString()))
+    expect(useChatStore.getState().subagentRetryBySession['parent']).not.toBeNull()
+
+    dispatch(progressEvent())
+    expect(useChatStore.getState().subagentRetryBySession['parent']).toBeNull()
+  })
+
+  it('прогресс ДО дедлайна → плашка остаётся (это хвост прошлой попытки)', () => {
+    dispatch(retryEvent(new Date(Date.now() + 60_000).toISOString()))
+    dispatch(progressEvent())
+    expect(useChatStore.getState().subagentRetryBySession['parent']).not.toBeNull()
+  })
+
+  it('прогресс другого вызова не снимает чужую плашку', () => {
+    dispatch(retryEvent(new Date(Date.now() - 1000).toISOString(), 'call-1'))
+    dispatch(progressEvent('call-2'))
+    expect(useChatStore.getState().subagentRetryBySession['parent']).not.toBeNull()
+  })
+})

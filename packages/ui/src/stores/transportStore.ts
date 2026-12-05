@@ -985,6 +985,22 @@ function asNonEmptyString(value: unknown): string {
 }
 
 /**
+ * Момент следующей попытки из аддитивного `retry_at` (ISO) — epoch ms.
+ *
+ * `undefined` — поля нет (старое ядро) или значение не разбирается: плашка
+ * тогда считает от `retryInMs`, как раньше. Отдельный хелпер, потому что
+ * значение читают три места (`stream.retry`, `subagent.retry`, durable
+ * `activity.retry`) — разъехавшийся разбор дал бы разный отсчёт до и после
+ * reload.
+ */
+function parseRetryAt(value: unknown): number | undefined {
+  const iso = asNonEmptyString(value)
+  if (!iso) return undefined
+  const ms = Date.parse(iso)
+  return Number.isFinite(ms) ? ms : undefined
+}
+
+/**
  * ADR-118 §4: `queue.state.items` — статусы элементов очереди без текста/автора.
  * Валидируем defensive: только объекты с непустым `id`, статус — из набора
  * (`queued`|`starting`), остальные элементы отбрасываются.
@@ -1319,6 +1335,10 @@ export function restoreLiveTurnFromSession(sessionId: string, session: unknown):
       attempt,
       maxRetries,
       retryInMs: Number.isFinite(retryAtMs) ? Math.max(0, retryAtMs - Date.now()) : 0,
+      // Дедлайн — тот же, из которого посчитан `retryInMs`: плашка считает
+      // остаток от него, поэтому после reload отсчёт правдивый (а не с полной
+      // паузы, как было бы от одного `retryInMs`).
+      ...(Number.isFinite(retryAtMs) ? { retryAt: retryAtMs } : {}),
       ...(error ? { error } : {}),
       ...(errorType ? { errorType } : {}),
     })
@@ -4195,12 +4215,17 @@ export function createDispatcher(): EventDispatcher {
         // плашка показыва��т по нему локализованную причину. Старые ядра поля
         // не шлют — тогда плашка остаётся со счётчиком и сырым текстом в деталях.
         const errorType = asNonEmptyString(payload.error_type)
+        // `retry_at` — аддитивное поле кадра (момент следующей попытки):
+        // плашка считает остаток от дедлайна, а не от длительности. Старые
+        // ядра поля не шлют — тогда работает прежний отсчёт от `retryInMs`.
+        const retryAt = parseRetryAt(payload.retry_at)
 
         setStreamRetry(sid, {
           streamId,
           attempt,
           maxRetries,
           retryInMs,
+          ...(retryAt != null ? { retryAt } : {}),
           error: payload.error as string | undefined,
           ...(errorType ? { errorType } : {}),
         })
@@ -4850,6 +4875,23 @@ export function createDispatcher(): EventDispatcher {
         // накапливаются в live-блоке.
         const parentCallId = (payload.parent_call_id as string) || ''
         if (!parentCallId) break
+        // Повтор разрешился: ребёнок снова стримит. Отдельного «resolved»-события
+        // нет — первый признак успешной попытки это именно прогресс (дельты/
+        // usage), а снимался статус раньше только по `tool_call.result` того же
+        // `call_id` (то есть когда сам тул `task` вернулся) — на длинном прогоне
+        // ребёнка плашка висела весь ход (репорт владельца).
+        //
+        // Гасим **только после дедлайна**: прогресс, пришедший раньше `retryAt`,
+        // — хвост предыдущей попытки (троттлинг дельт), и снятие по нему
+        // соврало бы «повтор прошёл», пока он ещё не начинался. Без `retryAt`
+        // (старое ядро) дедлайна нет — прогресс остаётся единственным
+        // признаком, иначе плашка висела бы вечно.
+        const pendingRetry = useChatStore.getState().subagentRetryBySession[sid]
+        if (pendingRetry && pendingRetry.callId && pendingRetry.callId === parentCallId) {
+          if (pendingRetry.retryAt == null || Date.now() >= pendingRetry.retryAt) {
+            setSubagentRetry(sid, null)
+          }
+        }
         // ADR-070 §2.6: live-вклад саб-агента (для строки статистики в блоке
         // `task` и секции StatsTab) — учитывается независимо от того, есть ли
         // уже живое сообщение хода (usage-кадр может прийти первым).
@@ -4905,12 +4947,16 @@ export function createDispatcher(): EventDispatcher {
         // саб-агента «Повторная попытка N/M через Xс». Привязка к блоку — по
         // parent_call_id (call_id тула task в родителе); в дочерней сессии при
         // resume parent_call_id отсутствует — состояние на уровне сессии.
+        // `retry_at` — аддитивное поле (момент следующей попытки). Без него
+        // (старое ядро) плашка считает от `retryInMs`, как раньше.
+        const retryAt = parseRetryAt(payload.retry_at)
         setSubagentRetry(sid, {
           callId: (payload.parent_call_id as string) || undefined,
           childSessionId: (payload.child_session_id as string) || undefined,
           attempt: (payload.attempt as number) || 1,
           maxRetries: (payload.max_retries as number) || 3,
           retryInMs: (payload.retry_in as number) || 5000,
+          ...(retryAt != null ? { retryAt } : {}),
           errorType: payload.error_type as string | undefined,
           error: payload.error as string | undefined,
         })
