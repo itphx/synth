@@ -19,6 +19,16 @@ export interface ComposerBannerProps {
   children?: ReactNode
   /** Сворачиваемый блок («Что делать») — по умолчанию свёрнут. */
   details?: ComposerBannerDetails
+  /**
+   * Переключатель «Детали» — **в строке заголовка**, справа (перед `action`),
+   * а не отдельной строкой под ней.
+   *
+   * Зачем: у баннера автоповтора заголовок короткий («Повтор выполняется…»), и
+   * отдельная строка под ним делала плашку двухстрочной при пустом месте справа
+   * (репорт владельца). Раскрытое содержимое всё равно уходит вниз — в строку
+   * оно не помещается.
+   */
+  detailsInline?: boolean
   /** Действие справа в шапке (например, кнопка «Повторить»). */
   action?: ReactNode
   testId?: string
@@ -64,11 +74,25 @@ export function ComposerBanner({
   title,
   children,
   details,
+  detailsInline = false,
   action,
   testId,
 }: ComposerBannerProps) {
   const [detailsOpen, setDetailsOpen] = useState(false)
   const styles = VARIANT_CLASSES[variant]
+  /** Переключатель «Детали»: в строке (`detailsInline`) или отдельной строкой. */
+  const detailsToggle = details ? (
+    <button
+      type="button"
+      aria-expanded={detailsOpen}
+      onClick={() => setDetailsOpen((v) => !v)}
+      data-testid={testId ? `${testId}-details` : undefined}
+      className="flex items-center gap-1.5 text-[0.6875rem] text-muted-foreground transition-colors hover:text-foreground"
+    >
+      <Icon name={detailsOpen ? 'arrow-down-s' : 'arrow-right-s'} className="size-3.5" />
+      <span>{details.summary}</span>
+    </button>
+  ) : null
 
   return (
     <div
@@ -82,24 +106,16 @@ export function ComposerBanner({
           <div>{title}</div>
           {children}
         </div>
+        {details && detailsInline && (
+          <div className="flex shrink-0 self-center items-center">{detailsToggle}</div>
+        )}
         {action && <div className="flex shrink-0 self-center items-center">{action}</div>}
       </div>
-      {details && (
-        <div className="px-3 pb-1.5">
-          <button
-            type="button"
-            aria-expanded={detailsOpen}
-            onClick={() => setDetailsOpen((v) => !v)}
-            data-testid={testId ? `${testId}-details` : undefined}
-            className="flex items-center gap-1.5 text-[0.6875rem] text-muted-foreground transition-colors hover:text-foreground"
-          >
-            <Icon name={detailsOpen ? 'arrow-down-s' : 'arrow-right-s'} className="size-3.5" />
-            <span>{details.summary}</span>
-          </button>
-          {detailsOpen && (
-            <div className="pt-1 text-[0.6875rem] text-muted-foreground">{details.content}</div>
-          )}
-        </div>
+      {details && !detailsInline && (
+        <div className="px-3 pb-1.5">{detailsToggle}</div>
+      )}
+      {details && detailsOpen && (
+        <div className="px-3 pb-1.5 text-[0.6875rem] text-muted-foreground">{details.content}</div>
       )}
     </div>
   )

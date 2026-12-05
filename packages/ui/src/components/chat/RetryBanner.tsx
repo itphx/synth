@@ -92,6 +92,7 @@ export function RetryBanner({ sessionId }: { sessionId: string }) {
           </button>
         </div>
       )}
+      detailsInline
       details={{
         summary: t('chat.retry.details'),
         content: (
