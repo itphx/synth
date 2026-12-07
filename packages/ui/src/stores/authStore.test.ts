@@ -38,6 +38,8 @@ const INITIAL_STATE = {
   deployment: null,
   oidcEnabled: false,
   debugMode: false,
+  lastStatusFailure: null,
+  lastStatusSuccessAt: null,
 }
 
 describe('authStore: loginWithPassword (лёгкий runtime-вход)', () => {
@@ -278,6 +280,124 @@ describe('authStore: reauthenticate (только /auth/status, без 401-шу�
     expect(api.getStatus).toHaveBeenCalledTimes(3)
     await vi.advanceTimersByTimeAsync(1)
     expect(api.getStatus).toHaveBeenCalledTimes(4)
+  })
+})
+
+/**
+ * A (ADR-123, аддендум 2026-12-07): отказ `GET /auth/status` надо различать.
+ * Сервер **ответил** `401`/`403` — сессии нет, это штатный путь «покажи форму
+ * входа». Ответа не было (сеть/таймаут/5xx) — «сервер недоступен», форма входа
+ * не показывается (сеть ≠ гость).
+ */
+describe('authStore: классификация отказа /auth/status (A)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    __resetAuthRetryForTests()
+    vi.stubGlobal('localStorage', { removeItem: vi.fn() })
+    useAuthStore.setState(INITIAL_STATE)
+  })
+
+  afterEach(() => {
+    __resetAuthRetryForTests()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('401 → guest (сессии нет), без тоста и без backoff-таймера', async () => {
+    vi.mocked(api.getStatus).mockRejectedValue(
+      Object.assign(new Error('Unauthorized'), { status: 401, code: 'UNAUTHORIZED' }),
+    )
+
+    await useAuthStore.getState().reauthenticate()
+
+    const s = useAuthStore.getState()
+    expect(s.authPhase).toBe('guest')
+    expect(s.user).toBeNull()
+    expect(s.isAuthenticated).toBe(false)
+    expect(s.isInitialized).toBe(true)
+    expect(s.isLoading).toBe(false)
+    // Причина сохранена для диагностики на экране «Сервер недоступен».
+    expect(s.lastStatusFailure).toMatchObject({ status: 401, code: 'UNAUTHORIZED' })
+    expect(typeof s.lastStatusFailure?.at).toBe('string')
+    // Человек и так увидит форму входа — тост не нужен.
+    expect(notifyMessage).not.toHaveBeenCalled()
+  })
+
+  it('403 → guest (доступ запрещён — тоже не «сервер недоступен»)', async () => {
+    vi.mocked(api.getStatus).mockRejectedValue(
+      Object.assign(new Error('Forbidden'), { status: 403, code: 'FORBIDDEN' }),
+    )
+
+    await useAuthStore.getState().reauthenticate()
+
+    const s = useAuthStore.getState()
+    expect(s.authPhase).toBe('guest')
+    expect(s.isAuthenticated).toBe(false)
+    expect(s.lastStatusFailure).toMatchObject({ status: 403, code: 'FORBIDDEN' })
+  })
+
+  it('500 → unreachable (5xx — это недоступность, а не гость)', async () => {
+    vi.mocked(api.getStatus).mockRejectedValue(
+      Object.assign(new Error('HTTP 500'), { status: 500 }),
+    )
+
+    await useAuthStore.getState().reauthenticate()
+
+    const s = useAuthStore.getState()
+    expect(s.authPhase).toBe('unreachable')
+    expect(s.isAuthenticated).toBe(false)
+    expect(s.lastStatusFailure).toMatchObject({ status: 500 })
+  })
+
+  it('TypeError Failed to fetch → unreachable (сеть ≠ гость)', async () => {
+    vi.mocked(api.getStatus).mockRejectedValue(new TypeError('Failed to fetch'))
+
+    await useAuthStore.getState().reauthenticate()
+
+    const s = useAuthStore.getState()
+    expect(s.authPhase).toBe('unreachable')
+    // У сетевой ошибки нет HTTP-статуса — только время отказа.
+    expect(s.lastStatusFailure?.status).toBeUndefined()
+    expect(typeof s.lastStatusFailure?.at).toBe('string')
+  })
+
+  it('успешный ответ обновляет lastStatusSuccessAt', async () => {
+    vi.mocked(api.getStatus).mockResolvedValue({
+      authenticated: true,
+      debug_mode: false,
+      oidc_enabled: false,
+      deployment: 'managed',
+      user: { id: 'u1', username: 'dev', email: null, roles: ['USER'] },
+    })
+
+    await useAuthStore.getState().reauthenticate()
+
+    expect(useAuthStore.getState().lastStatusSuccessAt).toEqual(expect.any(String))
+  })
+
+  it('forceGuest из unreachable → guest, возможности сервера сохранены', () => {
+    useAuthStore.setState({
+      ...INITIAL_STATE,
+      authPhase: 'unreachable',
+      isInitialized: true,
+      deployment: 'managed',
+      oidcEnabled: true,
+      debugMode: true,
+      lastStatusFailure: { status: 500, at: new Date().toISOString() },
+    })
+
+    useAuthStore.getState().forceGuest()
+
+    const s = useAuthStore.getState()
+    expect(s.authPhase).toBe('guest')
+    expect(s.user).toBeNull()
+    expect(s.profile).toBeNull()
+    expect(s.isAuthenticated).toBe(false)
+    expect(s.isLoading).toBe(false)
+    // deployment/oidcEnabled/debugMode описывают сервер, а не сессию.
+    expect(s.deployment).toBe('managed')
+    expect(s.oidcEnabled).toBe(true)
+    expect(s.debugMode).toBe(true)
   })
 })
 

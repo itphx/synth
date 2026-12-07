@@ -38,6 +38,16 @@ import { useTransportStore } from '@/stores/transportStore'
 export const SESSION_PULSE_INTERVAL_MS = 180_000
 
 /**
+ * Период повтора после **ошибки** проба — **30 секунд**.
+ *
+ * Ошибка (сеть/таймаут/5xx) не говорит, что сессия жива: сервер мог подняться
+ * через полминуты, а человек всё это время работает «в пустоту». Ждать штатные
+ * 3 минуты после сбоя — слишком долго; частый повтор при живом сервере не нужен,
+ * поэтому интервал зависит от результата предыдущей проверки.
+ */
+export const SESSION_PULSE_RETRY_MS = 30_000
+
+/**
  * Пути, для которых `401` — **не** истёкшая сессия. Проверка именно по списку
  * (а не «на глаз» по коду ответа в каждом вызывающем).
  */
@@ -81,11 +91,17 @@ export function isUnauthorizedExempt(url: string): boolean {
  * и закрытие канала `4401` дают одно уведомление и один сброс. `sessionExpired()`
  * безопасен для повторных вызовов и не ходит в сеть.
  *
+ * Срабатывает и из `unreachable`: пока висит экран «Сервер недоступен», `401` от
+ * любого другого запроса или закрытие канала `4401` — **доказательство** мёртвой
+ * сессии, а не догадка. Без этого экран «недоступен» был тупиком: сервер уже
+ * отвечает, а формы входа нет (ADR-123, аддендум 2026-12-07). `checking`/`guest`
+ * остаются no-op — там сбрасывать нечего.
+ *
  * @returns `true`, если сессия действительно была сброшена этим вызовом.
  */
 export function expireSession(): boolean {
   const auth = useAuthStore.getState()
-  if (auth.authPhase !== 'authenticated') return false
+  if (auth.authPhase !== 'authenticated' && auth.authPhase !== 'unreachable') return false
 
   notifyMessage({
     text: i18nText('connection.sessionExpired'),
@@ -111,7 +127,7 @@ export function handleUnauthorized(url: string): void {
 }
 
 /** Единая проверка в полёте: параллельные вызовы не дают потока запросов. */
-let probeInFlight: Promise<void> | null = null
+let probeInFlight: Promise<boolean> | null = null
 
 /**
  * Одна проверка `GET /auth/status`.
@@ -122,17 +138,23 @@ let probeInFlight: Promise<void> | null = null
  *   недоступен» выкидывал бы на форму входа с потерей контекста.
  * - Не `authenticated` — не проверяем вовсе (гостю/на `unreachable` нечего
  *   сбрасывать, а `checking` ещё не знает, есть ли сессия).
+ *
+ * @returns `true`, если ответ сервера получен (любой — в т.ч. `authenticated:
+ *   false`), `false` — если ответа не было (сеть/таймаут/5xx). Результат
+ *   выбирает интервал следующего тика пульса (180 с / 30 с).
  */
-export function probeSession(): Promise<void> {
+export function probeSession(): Promise<boolean> {
   if (probeInFlight) return probeInFlight
-  if (useAuthStore.getState().authPhase !== 'authenticated') return Promise.resolve()
+  if (useAuthStore.getState().authPhase !== 'authenticated') return Promise.resolve(false)
 
   probeInFlight = (async () => {
     try {
       const status = await api.getStatus()
       if (status.authenticated === false) expireSession()
+      return true
     } catch {
-      // Нет ответа (сеть/таймаут) — состояние не меняем.
+      // Нет ответа (сеть/таймаут/5xx) — состояние не меняем.
+      return false
     } finally {
       probeInFlight = null
     }
@@ -155,15 +177,19 @@ function clearPulseTimer(): void {
 /**
  * Самопланирующийся `setTimeout` (а не `setInterval`): следующий тик считается
  * после завершения проверки, поэтому медленный ответ не наслаивает запросы.
+ *
+ * Интервал зависит от результата: ответ получен — штатные 3 минуты, ошибка —
+ * 30 секунд (сервер мог подняться, а человек всё ещё работает «в пустоту»).
  */
-function scheduleNextPulse(): void {
+function scheduleNextPulse(delayMs: number = SESSION_PULSE_INTERVAL_MS): void {
   clearPulseTimer()
   pulseTimer = setTimeout(() => {
     pulseTimer = null
-    void probeSession().finally(() => {
-      if (pulseActive) scheduleNextPulse()
+    // `probeSession` не бросает: результат — только «был ответ / не было».
+    void probeSession().then((answered) => {
+      if (pulseActive) scheduleNextPulse(answered ? SESSION_PULSE_INTERVAL_MS : SESSION_PULSE_RETRY_MS)
     })
-  }, SESSION_PULSE_INTERVAL_MS)
+  }, delayMs)
 }
 
 function onPulseVisibilityChange(): void {

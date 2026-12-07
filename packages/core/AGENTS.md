@@ -591,8 +591,12 @@
   будущего допускается ≤ 60 с (clock skew). Managed `user_session` — серверная, но в записи
   сессии тоже есть `iat`: сокращение TTL действует и на уже созданные сессии. WS
   (`server/app/ws-events.ts`, `backend/app/listen.ts`) перепроверяет сессию на каждом входящем
-  кадре (клиент шлёт `ping` раз в 30 с), SSE (`server/app/sse-events.ts`,
-  `backend/app/sse-events.ts`) — на keepalive-такте; истекло → WS
+  кадре (клиент шлёт `ping` раз в 30 с) **и по таймеру** (`REAUTH_INTERVAL_MS` = 60 с,
+  `ws-events.ts`; параметр `reauthIntervalMs` — для тестов): проверки «на кадре» недостаточно —
+  при живом потоке событий (активный ход, фоновая работа) входящих кадров нет вовсе, и `4401`
+  не приходил никогда (инцидент 2026-12-07: cookie истекла, UI не разлогинило). Таймер снимается
+  в `cleanup()` и `unref()`-нут; SSE (`server/app/sse-events.ts`,
+  `backend/app/sse-events.ts`) — на keepalive-такте (30 с, не зависит от трафика); истекло → WS
   `close(SESSION_EXPIRED_CLOSE_CODE = 4401, 'session expired')` (`events/bus.ts`), SSE —
   `controller.close()`. Истёкший кадр **не** обрабатывается (`send_message`/`permission_reply`
   не исполняются), подписки снимаются. `1008` остаётся несовместимостью модели сообщений;

@@ -284,6 +284,18 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Fixed
 
+- **An expired session no longer looks like “Server unreachable”.** A failed `GET /auth/status` is now
+  classified by whether the server answered: `401`/`403` — the server answered and there is no session →
+  the sign-in form (`guest`, no toast), while network/timeout/5xx still give the “Server unreachable”
+  screen (`unreachable`; the ADR-123 rule “network ≠ guest” is not relaxed, it is complemented by the
+  converse “guest ≠ network”). Previously any failure produced `unreachable`, and `expireSession()`
+  worked only from `authenticated` — so on the “unreachable” screen every `401` was a no-op and no
+  sign-out ever happened. The screen now has “Sign in again” (`forceGuest`) and the facts of the last
+  check (time of the last successful response, failure code) instead of the connection-banner text
+  “Restoring connection…”; the session pulse retries 30 s after an error (previously only 180 s).
+  Server side: the `/ws/events` WS channel re-authenticates the cookie **on a timer as well**
+  (`REAUTH_INTERVAL_MS` = 60 s), not only on an incoming frame — with a live event stream (an active
+  turn, background work) no `ping` is sent and `4401` never arrived.
 - **A turn resumed after a restart is visible again, and a superseded stop is no longer a red card.**
   Live-turn boundaries come from `turn.started`/`step.started`, but the event journal lives in process memory:
   after an instance restart those frames never arrive again, so the resumed turn streamed into the void — no

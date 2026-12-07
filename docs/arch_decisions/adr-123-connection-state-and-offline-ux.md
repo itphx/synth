@@ -180,6 +180,7 @@
 | Pong-watchdog, таймаут handshake, backoff с двумя потолками, причины обрыва | `packages/ui/src/lib/api/transport.ts` (`PONG_TIMEOUT_MS`, `HANDSHAKE_TIMEOUT_MS`, `reconnectDelay`, `handleHeartbeatTimeout`) |
 | Баннер (не-`online` фаза, подавление при `versionMismatch`, гибрид), probe сессии, отсутствие confirm | `packages/ui/src/components/layout/ConnectionStatus.tsx` (`CONNECTION_BANNER_DELAY_MS`, `CONNECTION_PROBE_INTERVAL_MS`) |
 | Истечение сессии: обработчик `401` (base/client), идемпотентный разлогин, пульс сессии | `packages/ui/src/lib/api/sessionPulse.ts`, `lib/api/unauthorized.ts` (держатель обработчика — без зависимости `base.ts` от сторов), `lib/api/{base,client,transport}.ts`, `stores/transportStore.ts`, `components/layout/BackendConnection.tsx` |
+| Классификация отказа `/auth/status` (`401`/`403` → `guest`), факты последней проверки, `forceGuest` | `packages/ui/src/lib/api/authFailure.ts` (без импортов — разрыв цикла `sessionPulse → authStore`), `stores/authStore.ts` (`lastStatusFailure`/`lastStatusSuccessAt`), `components/auth/UnreachableScreen.tsx` |
 | Менеджер транспорта (старт по `authPhase`), HMR-очистка слушателей | `packages/ui/src/components/layout/BackendConnection.tsx`, `stores/{authStore,transportStore}.ts` (`import.meta.hot.dispose`), `App.tsx` |
 | Индикатор транспорта, PWA-обновление (пересчёт при смене `phase`/`authPhase`), тосты | `components/layout/GlobalTransportIndicator.tsx`, `components/layout/PwaUpdatePrompt.tsx`, `App.tsx` (`pauseOnFocusLoss={false}`) |
 | Тесты | `components/layout/ConnectionStatus.test.tsx`, `components/auth/AuthGate.test.tsx`, `stores/authStore.test.ts`, `components/auth/LoginForm.test.tsx`, `stores/transportStore.connect.test.ts`, `lib/api/transport.test.ts`, `lib/api/base.test.ts`, `components/layout/PwaUpdatePrompt.test.tsx` |
@@ -211,6 +212,99 @@
   и его отсутствие), UI — `stores/{hybridStore,sessionsStore,authStore}.test.ts`,
   `components/layout/HybridOfflineBanner.test.tsx`, `components/auth/LoginForm.test.tsx`.
 
+## Аддендум (2026-12-07): истёкшая сессия ≠ недоступный сервер
+
+Инцидент владельца (локальный инстанс): cookie-сессия истекла, но UI не разлогинил, а после
+обновления страницы вместо формы входа показал экран «Сервер недоступен» (`UnreachableScreen`).
+Причина — три дефекта в состоянии входа, все они про **смешение двух разных смыслов отказа**:
+«сервер ответил, что сессии нет» и «ответа не было вовсе». Правило «сеть ≠ гость» (выше) не
+отменяется — оно дополняется обратным: **гость ≠ сеть**.
+
+### A. Классификация отказа `GET /auth/status`
+
+Отказ проверки входа делится на два класса по факту ответа сервера, а не по типу исключения:
+
+| Отказ | Класс | Состояние гейта |
+|---|---|---|
+| `401` (cookie истекла/отсутствует), `403` (сессия есть, но не годится для инстанса) | сервер **ответил** — сессии нет | `guest`: `user: null`, `isAuthenticated: false`, `isInitialized: true`, `isLoading: false`; backoff снят; **без тоста** (человек и так увидит форму входа) |
+| сеть (`TypeError: Failed to fetch`), таймаут, `5xx`, не-JSON | ответа **не было** | `unreachable` + backoff-повтор (`scheduleAuthRetry`), известные возможности сервера (`deployment`/`oidcEnabled`/`debugMode`) сохраняются |
+
+- Классификатор — `packages/ui/src/lib/api/authFailure.ts` (`isAuthFailure(err)`:
+  `status === 401 || status === 403`). Модуль **без импортов** намеренно: его тянет
+  `stores/authStore.ts`, а импорт `sessionPulse` оттуда дал бы цикл
+  `sessionPulse → authStore → sessionPulse`.
+- `status`/`code` прикладывает к брошенной ошибке HTTP-фуннель (`lib/api/client.ts`), поэтому
+  классификация не требует разбора текста ошибки.
+- Стор хранит **факты** последней проверки — аддитивные поля `lastStatusFailure:
+  { status?: number; code?: string; at: string } | null` и `lastStatusSuccessAt: string | null`
+  (обновляется при успешном `getStatus`). Существующие потребители их не читают и не ломаются;
+  нужны они экрану B.
+
+### A2. Разлогин из состояния `unreachable`
+
+`expireSession()` (`lib/api/sessionPulse.ts`) срабатывает из `authenticated` **и** из
+`unreachable`: `401` от любого другого запроса или закрытие канала `4401` — это
+**доказательство** мёртвой сессии, а не догадка о сети. `checking`/`guest` — no-op
+(идемпотентность сохранена: первый вызов переводит гейт в `guest`, параллельные `401` и `4401`
+дают одно уведомление и один сброс). Без этого экран «недоступен» был тупиком: сервер уже
+отвечает, а формы входа нет.
+
+### B. Экран «Сервер недоступен» (`UnreachableScreen`)
+
+- В карточке — **причина**, а не текст баннера связи: ключ `auth.unreachable.hint`
+  («Сервер не ответил на проверку входа. Если сессия истекла — войдите заново.») вместо
+  `connection.banner.message` («Восстанавливаем соединение…»).
+- Кнопка **«Войти заново»** (`auth.unreachable.relogin`, вторичная, под «Повторить») —
+  новый экшен стора `forceGuest()`: сброс `user`/`profile`/`isAuthenticated`, `authPhase: 'guest'`,
+  `resetRetry()`; возможности сервера (`deployment`/`oidcEnabled`/`debugMode`) **сохраняются** —
+  они описывают сервер, а не сессию, и форма входа сразу покажет верную ветку полей. Транспорт
+  гасит `BackendConnection` по смене фазы. Это выход из тупика, когда сервер отвечает, но сессия
+  мертва.
+- Диагностическая строка — только из имеющихся фактов: `auth.unreachable.lastContact`
+  («Последний успешный ответ: {time}», время в часовом поясе браузера) и
+  `auth.unreachable.lastFailure` («Последний отказ: {detail}», `HTTP <status> · <code>`).
+  Нет данных — строки нет (пустая строка «Последний отказ:» была бы шумом).
+- Блок «Диагностика» (`StorageDiagnosticsList`, A3) не тронут.
+- Ключи — в обоих словарях (`lib/i18n/messages/{ru,en}.ts`).
+
+### C. Пульс сессии: интервал зависит от результата проверки
+
+`probeSession()` возвращает `Promise<boolean>`: `true` — ответ сервера получен (любой, в т.ч.
+`authenticated: false`), `false` — ответа не было (сеть/таймаут/5xx). Самопланирующийся
+`setTimeout` выбирает следующий тик по результату: ответ → `SESSION_PULSE_INTERVAL_MS` (180 с),
+ошибка → `SESSION_PULSE_RETRY_MS` (30 с). Смысл: ошибка не говорит, что сессия жива — сервер мог
+подняться через полминуты, а человек всё это время работает «в пустоту»; частый опрос живого
+сервера при этом не нужен. Параллельных запросов по-прежнему нет (`probeInFlight`), существующий
+вызов `void probeSession()` в `ConnectionStatus.tsx` совместим (результат игнорируется).
+
+### B1 (серверная часть): таймерная переаутентификация открытых каналов
+
+Реализовано в `packages/core/src/server/app/ws-events.ts` (`REAUTH_INTERVAL_MS` = 60 с, параметр
+`reauthIntervalMs` — для тестов); SSE-хаб (`sse-events.ts`) уже проверял сессию на
+keepalive-такте (30 с, не зависит от трафика). Контракт, на который рассчитывает клиент:
+
+- Переаутентификация «на входящем кадре» недостаточна: клиент шлёт `ping` только при простое
+  ≥ 25 с (`HEARTBEAT_INTERVAL`), а при живом потоке событий (активный ход, фоновая работа) кадров
+  нет вовсе — канал не проверялся бы никогда.
+- Поэтому сервер проверяет cookie-сессию **по таймеру** (такт ~60 с, `unref()`, снимается в
+  `cleanup()` вместе с соединением) и при истёкшем `iat` закрывает канал кодом **`4401`**
+  (`SESSION_EXPIRED_CLOSE_CODE`). Для SSE — тот же смысл: сервер завершает поток, клиент
+  трактует это как причину `auth` без реконнекта и без фоллбэка WS→SSE.
+- Клиент к этому готов: `lib/api/transport.ts` (`SESSION_EXPIRED_CLOSE_CODE`),
+  `stores/transportStore.ts` (причина `auth` — штатная остановка, не реконнект),
+  `expireSession()` (разлогин, в т.ч. из `unreachable`).
+- Инвариант: **любой** признак мёртвой сессии (таймерный `4401`, `401` от REST, `authenticated:
+  false` от пульса) ведёт в одно состояние — `guest` с формой входа, без тостов о связи.
+
+### Тесты аддендума
+
+`stores/authStore.test.ts` (классификация `401`/`403`/`500`/`TypeError`, `forceGuest`,
+`lastStatusSuccessAt`), `lib/api/sessionPulse.test.ts` (разлогин из `unreachable` и
+идемпотентность, `probeSession(): boolean`, интервал 30 с после ошибки / 180 с после ответа),
+`components/auth/AuthGate.test.tsx` (`401`/`403` → форма входа, `500` → `unreachable`),
+`components/auth/UnreachableScreen.test.tsx` (причина вместо текста баннера, «Войти заново» →
+`guest`, диагностическая строка), серверные — `server/app/ws-events.test.ts`.
+
 ## История
 
 - 2026-11-05 — решение зафиксировано (инцидент офлайн-UX в PWA: форма входа, «залипшая» модалка,
@@ -224,3 +318,10 @@
   независящий от связи пульс сессии, код закрытия `4401` как причина `auth` без реконнекта и
   SSE-фоллбэка (`lib/api/transport.ts`, `stores/transportStore.ts`). Правило «probe только пока
   виден баннер» дополнено, не отменено.
+- 2026-12-07 — аддендум «истёкшая сессия ≠ недоступный сервер» (инцидент владельца: истёкшая
+  cookie → экран «Сервер недоступен» вместо формы входа). `401`/`403` от `/auth/status` → `guest`
+  (классификатор `lib/api/authFailure.ts`), `expireSession()` работает и из `unreachable`,
+  на `UnreachableScreen` — честная причина, «Войти заново» (`forceGuest`) и факты последней
+  проверки, пульс после ошибки — 30 с (`SESSION_PULSE_RETRY_MS`). Серверная часть (таймерная
+  переаутентификация WS с закрытием `4401`, `REAUTH_INTERVAL_MS` = 60 с) — реализована в том же
+  проходе; SSE проверял сессию на keepalive-такте и раньше.

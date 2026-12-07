@@ -40,6 +40,8 @@ function resetAuth(): void {
     deployment: null,
     oidcEnabled: false,
     debugMode: false,
+    lastStatusFailure: null,
+    lastStatusSuccessAt: null,
   })
 }
 
@@ -143,5 +145,47 @@ describe('AuthGate: сеть недоступна ≠ гость', () => {
     host = await renderGate()
     expect(host.querySelector('form')).toBeTruthy()
     expect(host.querySelector('[data-testid="app-content"]')).toBeNull()
+  })
+
+  /**
+   * A (ADR-123, аддендум 2026-12-07): инцидент владельца — cookie истекла,
+   * `/auth/status` ответил `401`, а UI показал «Сервер недоступен» вместо формы
+   * входа. `401`/`403` — ответ сервера «сессии нет», а не сетевой сбой.
+   */
+  it('401 от /auth/status → форма входа, а не экран «Сервер недоступен»', async () => {
+    vi.mocked(api.getStatus).mockRejectedValue(
+      Object.assign(new Error('Unauthorized'), { status: 401, code: 'UNAUTHORIZED' }),
+    )
+
+    const host = await renderGate()
+
+    expect(host.querySelector('[data-testid="auth-unreachable"]')).toBeNull()
+    expect(host.querySelector('#synth-login-apikey')).toBeTruthy()
+    expect(host.querySelector('[data-testid="app-content"]')).toBeNull()
+    expect(useAuthStore.getState().authPhase).toBe('guest')
+  })
+
+  it('403 от /auth/status → тоже форма входа', async () => {
+    vi.mocked(api.getStatus).mockRejectedValue(
+      Object.assign(new Error('Forbidden'), { status: 403, code: 'FORBIDDEN' }),
+    )
+
+    const host = await renderGate()
+
+    expect(host.querySelector('[data-testid="auth-unreachable"]')).toBeNull()
+    expect(host.querySelector('#synth-login-apikey')).toBeTruthy()
+    expect(useAuthStore.getState().authPhase).toBe('guest')
+  })
+
+  it('500 от /auth/status → по-прежнему экран «Сервер недоступен» (сеть ≠ гость)', async () => {
+    vi.mocked(api.getStatus).mockRejectedValue(
+      Object.assign(new Error('HTTP 500'), { status: 500 }),
+    )
+
+    const host = await renderGate()
+
+    expect(host.querySelector('[data-testid="auth-unreachable"]')).toBeTruthy()
+    expect(host.querySelector('#synth-login-apikey')).toBeNull()
+    expect(useAuthStore.getState().authPhase).toBe('unreachable')
   })
 })

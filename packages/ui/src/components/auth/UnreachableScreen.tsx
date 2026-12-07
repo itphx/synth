@@ -19,12 +19,40 @@ import { StorageDiagnosticsList } from '@/components/storage/StorageDiagnostics'
  * `/health` тоже. Поэтому здесь есть не только «Повторить», но и подсказки
  * диагностики (журнал, `synth doctor`, `docker compose ps`) — иначе экран
  * сообщал только «не отвечает» и не давал ни одной зацепки.
+ *
+ * Аддендум ADR-123 (2026-12-07): «недоступен» — не всегда правда. Сервер мог
+ * отвечать, а мёртвой была только сессия (`401`/`403` от `/auth/status` теперь
+ * ведут в `guest` сразу, но экран мог остаться от прошлой попытки). Поэтому
+ * здесь есть «Войти заново» (`forceGuest`) — выход из тупика без перезагрузки
+ * страницы, и факты последней проверки (когда был ответ, чем закончился отказ).
  */
+
+/** Время последнего успешного ответа — в часовом поясе браузера. */
+function formatContactTime(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  return date.toLocaleTimeString()
+}
+
 export const UnreachableScreen = () => {
   const { t } = useI18n()
   const retry = useAuthStore((s) => s.retry)
+  const forceGuest = useAuthStore((s) => s.forceGuest)
   const isLoading = useAuthStore((s) => s.isLoading)
+  const lastStatusFailure = useAuthStore((s) => s.lastStatusFailure)
+  const lastStatusSuccessAt = useAuthStore((s) => s.lastStatusSuccessAt)
   const [showDiagnostics, setShowDiagnostics] = useState(false)
+
+  // Диагностика — только факты, которые есть: без данных строк не показываем.
+  const lastContact = lastStatusSuccessAt ? formatContactTime(lastStatusSuccessAt) : null
+  const failureDetail = lastStatusFailure
+    ? [
+        lastStatusFailure.status !== undefined ? `HTTP ${lastStatusFailure.status}` : null,
+        lastStatusFailure.code ?? null,
+      ]
+        .filter((part): part is string => Boolean(part))
+        .join(' · ')
+    : ''
 
   return (
     <div
@@ -47,7 +75,9 @@ export const UnreachableScreen = () => {
 
         <div className="flex items-center gap-2 p-3 rounded-lg bg-status-warning/10 text-status-warning text-sm">
           <Icon name="error-warning" className="size-4 shrink-0" />
-          <span className="min-w-0 break-words">{t('connection.banner.message')}</span>
+          {/* Причина, а не текст баннера связи: «Восстанавливаем соединение…»
+              здесь читалось как обещание, хотя экран — про отказ проверки входа. */}
+          <span className="min-w-0 break-words">{t('auth.unreachable.hint')}</span>
         </div>
 
         <button
@@ -58,6 +88,33 @@ export const UnreachableScreen = () => {
         >
           {isLoading ? t('common.loading') : t('auth.unreachable.retry')}
         </button>
+
+        {/* Выход из тупика: сервер отвечает, но сессия мертва — экран «недоступен»
+            держал бы человека без формы входа (ADR-123, аддендум 2026-12-07). */}
+        <Button
+          variant="outline"
+          onClick={() => forceGuest()}
+          disabled={isLoading}
+          data-testid="auth-unreachable-relogin"
+          className="mt-2 w-full"
+        >
+          {t('auth.unreachable.relogin')}
+        </Button>
+
+        {(lastContact || failureDetail) && (
+          <div className="mt-3 space-y-1 text-xs text-muted-foreground" data-testid="auth-unreachable-facts">
+            {lastContact && (
+              <p data-testid="auth-unreachable-last-contact">
+                {t('auth.unreachable.lastContact', { time: lastContact })}
+              </p>
+            )}
+            {failureDetail && (
+              <p data-testid="auth-unreachable-last-failure">
+                {t('auth.unreachable.lastFailure', { detail: failureDetail })}
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Причина «нет ответа» почти всегда одна из двух: сервер не поднялся
             (журнал/`synth doctor`) или недоступна БД (процесс выходит с кодом 69). */}

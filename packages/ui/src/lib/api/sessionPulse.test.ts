@@ -17,6 +17,7 @@ import { useAuthStore } from '@/stores/authStore'
 import { useTransportStore } from '@/stores/transportStore'
 import {
   SESSION_PULSE_INTERVAL_MS,
+  SESSION_PULSE_RETRY_MS,
   __resetSessionPulseForTests,
   expireSession,
   handleUnauthorized,
@@ -103,11 +104,39 @@ describe('sessionPulse: expireSession — идемпотентный разло�
     expect(disconnectSpy).not.toHaveBeenCalled()
   })
 
-  it('unreachable (сеть) — не истёкшая сессия: не разлогиниваем', () => {
+  /**
+   * A2 (ADR-123, аддендум 2026-12-07): пока висел экран «Сервер недоступен»,
+   * `401` из остальных запросов и закрытие канала `4401` были no-op — разлогина
+   * не было, и экран становился тупиком. `unreachable` — это догадка о сети;
+   * `401` — доказательство мёртвой сессии, поэтому разлогин разрешён.
+   */
+  it('unreachable + 401 → разлогин (доказательство мёртвой сессии, а не догадка)', () => {
     useAuthStore.setState({ authPhase: 'unreachable', isAuthenticated: false, user: null })
 
+    expect(expireSession()).toBe(true)
+
+    expect(useAuthStore.getState().authPhase).toBe('guest')
+    expect(notifyMessage).toHaveBeenCalledTimes(1)
+    expect(disconnectSpy).toHaveBeenCalledWith('auth')
+  })
+
+  it('unreachable: повторный вызов идемпотентен (одно уведомление и один сброс)', () => {
+    useAuthStore.setState({ authPhase: 'unreachable', isAuthenticated: false, user: null })
+
+    expect(expireSession()).toBe(true)
     expect(expireSession()).toBe(false)
-    expect(disconnectSpy).not.toHaveBeenCalled()
+    expect(expireSession()).toBe(false)
+
+    expect(sessionExpiredSpy).toHaveBeenCalledTimes(1)
+    expect(notifyMessage).toHaveBeenCalledTimes(1)
+    expect(disconnectSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('checking — ещё не знаем, есть ли сессия: no-op', () => {
+    useAuthStore.setState({ authPhase: 'checking', isAuthenticated: false, user: null })
+
+    expect(expireSession()).toBe(false)
+    expect(notifyMessage).not.toHaveBeenCalled()
   })
 })
 
@@ -164,7 +193,8 @@ describe('sessionPulse: probeSession', () => {
   it('сетевой сбой → состояние не меняется (связью занимается ConnectionStatus)', async () => {
     getStatusMock.mockRejectedValue(new TypeError('Failed to fetch'))
 
-    await expect(probeSession()).resolves.toBeUndefined()
+    // `false` — ответа не было: пульс повторит проверку через 30 с.
+    await expect(probeSession()).resolves.toBe(false)
 
     expect(useAuthStore.getState().authPhase).toBe('authenticated')
     expect(useAuthStore.getState().isAuthenticated).toBe(true)
@@ -175,7 +205,7 @@ describe('sessionPulse: probeSession', () => {
   it('authenticated: true → ничего не меняется', async () => {
     getStatusMock.mockResolvedValue(STATUS_ALIVE)
 
-    await probeSession()
+    await expect(probeSession()).resolves.toBe(true)
 
     expect(useAuthStore.getState().authPhase).toBe('authenticated')
     expect(notifyMessage).not.toHaveBeenCalled()
@@ -192,7 +222,7 @@ describe('sessionPulse: probeSession', () => {
   it('не для гостя — запрос не выполняется', async () => {
     useAuthStore.setState({ authPhase: 'guest', isAuthenticated: false, user: null })
 
-    await probeSession()
+    await expect(probeSession()).resolves.toBe(false)
 
     expect(getStatusMock).not.toHaveBeenCalled()
   })
@@ -225,6 +255,35 @@ describe('sessionPulse: таймер и пробуждение (один на п
 
     expect(useAuthStore.getState().authPhase).toBe('guest')
     expect(notifyMessage).toHaveBeenCalledTimes(1)
+  })
+
+  /**
+   * C (ADR-123, аддендум 2026-12-07): интервал зависит от результата проверки.
+   * Ошибка — 30 с (сервер мог подняться, а человек всё ещё работает «в пустоту»),
+   * ответ — штатные 180 с (частый опрос живого сервера не нужен).
+   */
+  it('ошибка проба → следующий тик через 30 с, успех → 180 с', async () => {
+    vi.useFakeTimers()
+    getStatusMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    getStatusMock.mockResolvedValue(STATUS_ALIVE)
+
+    startSessionPulse()
+    await vi.advanceTimersByTimeAsync(SESSION_PULSE_INTERVAL_MS)
+    expect(getStatusMock).toHaveBeenCalledTimes(1)
+
+    // Первый тик — ошибка: повтор через 30 с, а не через 3 минуты.
+    await vi.advanceTimersByTimeAsync(SESSION_PULSE_RETRY_MS - 1)
+    expect(getStatusMock).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(getStatusMock).toHaveBeenCalledTimes(2)
+
+    // Второй тик — ответ получен: снова штатные 3 минуты.
+    await vi.advanceTimersByTimeAsync(SESSION_PULSE_INTERVAL_MS - 1)
+    expect(getStatusMock).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(getStatusMock).toHaveBeenCalledTimes(3)
+
+    stopSessionPulse()
   })
 
   it('повторный start не создаёт второй таймер', async () => {

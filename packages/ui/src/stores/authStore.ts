@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { api, type User, type Profile, type DeploymentKind } from '@/lib/api/client'
+import { isAuthFailure, statusFailureOf, type StatusFailure } from '@/lib/api/authFailure'
 import { profileService } from '@/lib/api/profileService'
 
 /**
@@ -141,11 +142,25 @@ interface AuthState {
   oidcEnabled: boolean
   /** Debug-режим сервера (GET /auth/status.debug_mode) — список тестовых пользователей. */
   debugMode: boolean
+  /**
+   * Причина последнего отказа `GET /auth/status` — факты для диагностики на
+   * экране «Сервер недоступен» (ADR-123, аддендум 2026-12-07). Поле аддитивное:
+   * потребители, которым оно не нужно, его не читают.
+   */
+  lastStatusFailure: StatusFailure | null
+  /** Время последнего **успешного** ответа `GET /auth/status` (ISO) — там же. */
+  lastStatusSuccessAt: string | null
 
   initialize: () => Promise<void>
   reauthenticate: () => Promise<void>
   /** Повтор проверки входа после `unreachable` (кнопка баннера/экрана). */
   retry: () => Promise<void>
+  /**
+   * Выход из тупика `unreachable`: человек сам решил войти заново (кнопка
+   * «Войти заново» на экране «Сервер недоступен»). Сервер мог отвечать, но
+   * сессия мертва — показать форму входа честнее, чем держать экран.
+   */
+  forceGuest: () => void
   login: (apiKey: string, username?: string) => Promise<void>
   loginWithPassword: (server: string, username: string, password: string) => Promise<void>
   setUser: (user: User) => Promise<void>
@@ -168,6 +183,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   deployment: null,
   oidcEnabled: false,
   debugMode: false,
+  lastStatusFailure: null,
+  lastStatusSuccessAt: null,
 
   initialize: async () => {
     if (get().isLoading || get().isInitialized) return
@@ -201,14 +218,32 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         deployment,
         oidcEnabled: status.oidc_enabled,
         debugMode: status.debug_mode,
+        lastStatusSuccessAt: new Date().toISOString(),
       })
       if (status.authenticated) {
         await profileService.initialize()
       }
       set({ isInitialized: true })
       resetRetry()
-    } catch {
-      // Сеть/таймаут — это НЕ «гость»: показываем экран «Сервер недоступен»,
+    } catch (err) {
+      const failure = statusFailureOf(err)
+      // `401`/`403` — сервер **ответил**, сессии нет: это штатный путь «покажи
+      // форму входа», а не «сервер недоступен» (ADR-123, аддендум 2026-12-07).
+      // Тост не нужен: человек и так увидит форму входа.
+      if (isAuthFailure(err)) {
+        resetRetry()
+        set({
+          user: null,
+          profile: null,
+          isAuthenticated: false,
+          isLoading: false,
+          isInitialized: true,
+          authPhase: 'guest',
+          lastStatusFailure: failure,
+        })
+        return
+      }
+      // Сеть/таймаут/5xx — это НЕ «гость»: показываем экран «Сервер недоступен»,
       // сохраняя известные возможности сервера (managed/OIDC) и личность, если
       // она уже была. Сетевой сбой не должен разлогинивать.
       const remembered = readRememberedCaps()
@@ -224,6 +259,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         deployment: current.deployment ?? remembered?.deployment ?? null,
         oidcEnabled: current.oidcEnabled || remembered?.oidcEnabled === true,
         debugMode: current.debugMode || remembered?.debugMode === true,
+        lastStatusFailure: failure,
       })
       scheduleAuthRetry()
     }
@@ -238,6 +274,21 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     // Снимаем запланированный таймер: попытка одна, параллельных запросов нет.
     clearRetryTimer()
     await get().reauthenticate()
+  },
+
+  forceGuest: () => {
+    // Возможности сервера (`deployment`/`oidcEnabled`/`debugMode`) описывают
+    // сервер, а не сессию: их не сбрасываем — форма входа сразу покажет верную
+    // ветку полей (как в `logout`/`sessionExpired`).
+    resetRetry()
+    set({
+      user: null,
+      profile: null,
+      isAuthenticated: false,
+      isLoading: false,
+      isInitialized: true,
+      authPhase: 'guest',
+    })
   },
 
   login: async (apiKey: string, username?: string) => {

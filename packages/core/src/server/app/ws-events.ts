@@ -34,6 +34,21 @@ import { LOCAL_USER_ID } from '../local-owner.js';
 import type { LocalOwnerResolver } from '../local-owner.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
 
+/**
+ * Такт **таймерной** переаутентификации WS-канала `/ws/events`, мс (B1).
+ *
+ * Переаутентификация «на входящем кадре» недостаточна: клиент шлёт `ping`
+ * только при простое ≥ 25 с (`ui/src/lib/api/transport.ts`,
+ * `HEARTBEAT_INTERVAL`), а при живом потоке событий (активный ход, фоновая
+ * работа) кадров нет вовсе — канал не проверялся бы никогда и `4401` не
+ * приходил бы (инцидент владельца 2026-12-07: cookie истекла, UI не разлогинило).
+ *
+ * 60 с — обнаружение истечения в пределах минуты без лишних запросов к auth:
+ * клиентский пульс `/auth/status` — 180 с (`SESSION_PULSE_INTERVAL_MS`), `ping`
+ * — 25 с, то есть таймер в 3 раза реже пульса и в 2.4 раза реже ping'а.
+ */
+const REAUTH_INTERVAL_MS = 60_000;
+
 export interface EventWebSocketDeps {
   /** HTTP-сервер, на `upgrade` которого вешается обработчик. */
   server: Server;
@@ -73,6 +88,12 @@ export interface EventWebSocketDeps {
    * поэтому активные соединения учитываются здесь.
    */
   metrics?: MetricsRegistry;
+  /**
+   * B1: такт таймерной переаутентификации cookie-сессии, мс (по умолчанию
+   * `REAUTH_INTERVAL_MS` = 60 000). Параметр существует для тестов — как
+   * `keepaliveMs` у SSE-хаба (`sse-events.ts`).
+   */
+  reauthIntervalMs?: number;
 }
 
 /** Активный WS-клиент standalone в реестре подписок (ADR-089). */
@@ -403,6 +424,20 @@ export function attachEventWebSocket(deps: EventWebSocketDeps): WebSocketServer 
             ws.close(SESSION_EXPIRED_CLOSE_CODE, SESSION_EXPIRED_CLOSE_REASON);
           } catch { /* уже закрыт */ }
         };
+
+        /**
+         * B1: переаутентификация **по таймеру**, независимо от входящих кадров.
+         * Клиент шлёт `ping` только при простое ≥ 25 с, поэтому при живом потоке
+         * событий (активный ход, фоновая работа) канал не проверялся вообще и
+         * `4401` не приходил никогда. Таймер снимается в `cleanup()` (в т.ч. из
+         * `closeExpiredSession`), `unref()` — чтобы не держать процесс при
+         * завершении (как у остальных таймеров проекта, `engine/turn-heartbeat.ts`).
+         */
+        const reauthTimer = setInterval(() => {
+          if (sessionExpired()) closeExpiredSession();
+        }, deps.reauthIntervalMs ?? REAUTH_INTERVAL_MS);
+        // `unref` есть у таймеров Node; в тестовых средах может отсутствовать.
+        if (typeof reauthTimer.unref === 'function') reauthTimer.unref();
 
         ws.on('message', (raw: Buffer) => {
           // B1: истёкшая сессия — кадр не обрабатывается вообще: `send_message`/
@@ -827,6 +862,9 @@ export function attachEventWebSocket(deps: EventWebSocketDeps): WebSocketServer 
         });
 
         const cleanup = (): void => {
+          // B1: таймер переаутентификации снимается здесь же, иначе после
+          // закрытия сокета он продолжал бы тикать (утечка на каждое соединение).
+          clearInterval(reauthTimer);
           releaseStream();
           unregister?.();
           unregister = null;
