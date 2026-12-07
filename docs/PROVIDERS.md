@@ -178,6 +178,7 @@ Anthropic/OpenAI — нет.
 | `cacheTokensInPrompt` | `true` (не задано — авто-детект по ответу) | Семантика `usage.prompt_tokens`: `true` — OpenAI (вход включает кэш), `false` — провайдер отдаёт только некэшированную часть (полный вход = `prompt_tokens + cached_tokens`; cloud.ru Foundation Models, замер 2026-11-27). Авто-детект: `cached_tokens > prompt_tokens` возможно только при «входе без кэша» | openai-chat, remote (через прокси) |
 | `supportsToolChoice` | `true` (у `type: ollama` — `false`) | Отправлять ли `tool_choice` | openai-chat, Ollama |
 | `cacheFormat` | не задан | Inline-маркеры prompt-cache `cache_control: {type:'ephemeral'}`: `anthropic` — последний tool + system + хвост последнего сообщения; `alibaba` — system + хвост, **без** tools. Бюджет ≤ 4 breakpoint'а; при заданном значении `prompt_cache_key` **не** отправляется | openai-chat |
+| `contentFormat` | `string` | Форма поля `content` в сообщениях: `string` — каноническая форма Chat Completions (system/assistant/user — строкой, массив частей только при media-вложениях); `parts` — legacy-поведение: текст **всегда** массивом частей (`[{type:'text', text}, ...media]`), пустой текст — без текстовой части. Строгие парсеры (magnitude на Rust/serde) отвергают массив текстовых частей (`400 invalid type: sequence, expected a string`), поэтому `parts` — escape hatch для шлюзов, которые массив ждут | openai-chat |
 | `requireFinishReason` | `true` | Стрим без `finish_reason` = недописанный ответ (incomplete-stream) → ошибка, не ретраится | openai-chat |
 | `supportsEffortUpdates` | `false` (только явное значение) | Effort-режим Anthropic 5.x: отправлять `output_config.effort` (тир усилия — из `effort` агента/сессии либо из `reasoningLevel`) и **не** отправлять `thinking`; thinking-блоки истории не реплеятся, `temperature` не форсируется. Без флага — прежнее поведение, явный effort игнорируется | anthropic |
 | `supportsNativeVideo` | `false` (эвристика: RouterAI-совместимый хост) | Транспорт принимает **видеофайл** нативно (блок `video_url`), без разбивки на кадры через aux-модель | openai-chat |
@@ -237,9 +238,9 @@ true` у модели/провайдера (§6.1); иначе поле игно
 | `nativeAudioFormats` | тип `openai`/`generic` — `wav`, `mp3` (`+ogg`, если хост RouterAI-совместимый); тип `anthropic` — `wav` (только на RouterAI-совместимом хосте), иначе пустой список; прочие типы — пустой список |
 | `supportsNativeVideo: true` | тип `openai`/`generic` **и** RouterAI-совместимый хост |
 
-`maxTokensField`, `streamUsage`, `cacheFormat`, `requireFinishReason`, `supportsEffortUpdates` **не**
+`maxTokensField`, `streamUsage`, `cacheFormat`, `contentFormat`, `requireFinishReason`, `supportsEffortUpdates` **не**
 эвристицируются: иначе существующие записи каталога начали бы вести себя иначе (локальные серверы не
-знают `max_completion_tokens`; inline-маркеры кэша и effort-режим — только явным значением). Для
+знают `max_completion_tokens`; inline-маркеры кэша, форма `content` и effort-режим — только явным значением). Для
 `supportsEffortUpdates` авто-эвристики нет принципиально: включение меняет тело запроса
 (`output_config` вместо `thinking`), и угадывание по имени модели отправило бы неизвестное поле
 шлюзам без поддержки (400).
@@ -289,7 +290,7 @@ host-предикат давал ложноотрицательный ответ
   «Авто» = поле **не уходит** в тело запроса (сервер выберет эвристику/дефолт);
 - `reasoningField` — селект известных имён (`reasoning_content`/`reasoning`/`reasoning_text`) с
   вариантом «своё значение»; неизвестное сохранённое имя разворачивается в «своё значение»;
-- `maxTokensField` и `cacheFormat` — селекты с «Авто»; `requireFinishReason` и `supportsEffortUpdates` —
+- `maxTokensField`, `cacheFormat` и `contentFormat` — селекты с «Авто»; `requireFinishReason` и `supportsEffortUpdates` —
   tri-state (у последнего «Авто» означает «Нет»: сервер включает effort-режим только явным `true`);
 - `supportsNativeVideo` — tri-state, как прочие boolean-поля; `nativeAudioFormats` — режим с
   мульти-селектом чипов `wav`/`mp3`/`ogg`: «Авто» (эвристика сервера), «задать список» или «не

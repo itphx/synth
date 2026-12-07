@@ -1657,6 +1657,8 @@ sha256, небезопасный путь в архиве, небезопасн�
 > вход; `false` — провайдер отдаёт только некэшированную часть, cloud.ru Foundation Models; не задано —
 > авто-детект по ответу `cached_tokens > prompt_tokens`), `supportsToolChoice`, `cacheFormat` (`anthropic` \| `alibaba` — inline-маркеры
 > `cache_control`, бюджет ≤4; при заданном значении `prompt_cache_key` не отправляется),
+> `contentFormat` (`string` — дефолт: `content` строкой, массив частей только при вложениях; `parts` — legacy:
+> текст всегда массивом частей),
 > `requireFinishReason` (дефолт `true`), `supportsEffortUpdates` (дефолт `false`),
 > `supportsNativeVideo` (дефолт `false`) и `nativeAudioFormats` (список контейнеров нативного пути:
 > `wav` \| `mp3` \| `ogg`). Здесь это **дефолты провайдера** для всех его моделей; модель
@@ -1701,7 +1703,7 @@ sha256, небезопасный путь в архиве, небезопасн�
 > 2026-11-03).** Модель может
 > перекрывать провайдерский слой совместимости (§5.9) полем `compatibility` — тот же объект
 > (`reasoningField`, `requireReasoning`, `maxTokensField`, `requireAssistantAfterTool`, `streamUsage`,
-> `supportsToolChoice`, `cacheTokensInPrompt`, `cacheFormat`, `requireFinishReason`, `supportsEffortUpdates`,
+> `supportsToolChoice`, `cacheTokensInPrompt`, `cacheFormat`, `contentFormat`, `requireFinishReason`, `supportsEffortUpdates`,
 > `supportsNativeVideo`, `nativeAudioFormats`), семантика **замены**: объект заменяет
 > значение целиком, `null`/`{}` — сброс,
 > поле не передано — без изменений, неизвестное поле/тип → `400 VALIDATION_ERROR`.

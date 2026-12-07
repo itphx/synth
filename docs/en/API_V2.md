@@ -1434,7 +1434,9 @@ project read or edit right). Sources — `packages/core/src/server/routes/projec
 > An optional `ModelCompatibility` object: `reasoningField` (the openai-chat reasoning field name, default
 > `reasoning_content`), `requireReasoning`, `maxTokensField` (`max_tokens` \| `max_completion_tokens`),
 > `requireAssistantAfterTool`, `streamUsage`, `supportsToolChoice`, `cacheFormat` (`anthropic` \| `alibaba` —
-> `cache_control` inline markers, budget ≤4; when set, `prompt_cache_key` is not sent), `requireFinishReason`
+> `cache_control` inline markers, budget ≤4; when set, `prompt_cache_key` is not sent), `contentFormat`
+> (`string` — default: `content` as a string, an array of parts only with attachments; `parts` — legacy:
+> text always as an array of parts), `requireFinishReason`
 > (default `true`), `supportsEffortUpdates` (default `false`), `supportsNativeVideo` (default `false`) and
 > `nativeAudioFormats` (the list of containers of the native path: `wav` \| `mp3` \| `ogg`). Here these are
 > the **provider defaults**
@@ -1471,7 +1473,7 @@ project read or edit right). Sources — `packages/core/src/server/routes/projec
 > 2026-11-03).** A model may
 > override the provider compatibility layer (§5.9) with the `compatibility` field — the same object
 > (`reasoningField`, `requireReasoning`, `maxTokensField`, `requireAssistantAfterTool`, `streamUsage`,
-> `supportsToolChoice`, `cacheFormat`, `requireFinishReason`, `supportsEffortUpdates`,
+> `supportsToolChoice`, `cacheFormat`, `contentFormat`, `requireFinishReason`, `supportsEffortUpdates`,
 > `supportsNativeVideo`, `nativeAudioFormats`), semantics are **replacement**: the object
 > replaces the value entirely, `null`/`{}` — reset, the field absent — unchanged, an unknown field/type →
 > `400 VALIDATION_ERROR`.

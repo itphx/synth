@@ -175,7 +175,7 @@ describe('OpenAIProvider — prompt_cache_key (ADR-070 §2.2)', () => {
     const body = JSON.parse(fetchMock.mock.calls[0]![1]!.body as string) as Record<string, unknown>;
     expect(body.prompt_cache_key).toBe('sess-1');
     expect(body.messages).toEqual([
-      { role: 'system', content: [{ type: 'text', text: 'sys' }] },
+      { role: 'system', content: 'sys' },
       { role: 'assistant', content: '' },
     ]);
   });
@@ -1177,10 +1177,10 @@ describe('OpenAIProvider — cacheFormat: inline-маркеры cache_control (A
     const body = await sendChat(undefined);
     expect(body.prompt_cache_key).toBe('sess-1');
     expect(countMarkers(body)).toBe(0);
-    // system-контент остаётся прежним (без cache_control).
-    expect((body.messages as Array<Record<string, unknown>>)[0]!.content).toEqual([
-      { type: 'text', text: 'sys' },
-    ]);
+    // system-контент — **строка** (каноническая форма OpenAI): массив частей
+    // отвергают строгие парсеры (magnitude: `400 invalid type: sequence,
+    // expected a string`). Массив появляется только под inline-маркеры.
+    expect((body.messages as Array<Record<string, unknown>>)[0]!.content).toBe('sys');
   });
 
   it('cachePolicy none + cacheFormat: ни маркеров, ни prompt_cache_key', async () => {
@@ -1259,6 +1259,96 @@ describe('OpenAIProvider — cacheFormat: inline-маркеры cache_control (A
     provider._applyInlineCacheMarkers(body, undefined, { cacheFormat: 'anthropic' });
     const parts = (body.messages as Array<Record<string, unknown>>)[0]!.content as Array<Record<string, unknown>>;
     expect(parts[0]!.cache_control).toEqual({ type: 'ephemeral' });
+  });
+});
+
+describe('OpenAIProvider — contentFormat: форма поля content (ADR-117)', () => {
+  type OpenAIPrivate = {
+    _formatMessages(
+      messages: LLMMessage[],
+      systemPrompt?: string,
+    ): Array<Record<string, unknown>>;
+  };
+
+  function providerWith(compatibility?: Record<string, unknown>): OpenAIPrivate {
+    return new OpenAIProvider({
+      ...plainParams,
+      ...(compatibility ? { compatibility: compatibility as never } : {}),
+    }) as unknown as OpenAIPrivate;
+  }
+
+  const history: LLMMessage[] = [
+    makeMessage({ role: 'user', content: 'привет' }),
+    makeMessage({ role: 'assistant', content: 'здравствуй' }),
+  ];
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('дефолт (string): system и сообщения — строкой', () => {
+    const formatted = providerWith()._formatMessages(history, 'sys');
+    expect(formatted[0]).toEqual({ role: 'system', content: 'sys' });
+    expect(formatted[1]).toEqual({ role: 'user', content: 'привет' });
+    expect(formatted[2]).toEqual({ role: 'assistant', content: 'здравствуй' });
+  });
+
+  it('parts: system и текстовые сообщения — массивом частей', () => {
+    const formatted = providerWith({ contentFormat: 'parts' })._formatMessages(history, 'sys');
+    expect(formatted[0]).toEqual({ role: 'system', content: [{ type: 'text', text: 'sys' }] });
+    expect(formatted[1]).toEqual({ role: 'user', content: [{ type: 'text', text: 'привет' }] });
+    expect(formatted[2]).toEqual({
+      role: 'assistant',
+      content: [{ type: 'text', text: 'здравствуй' }],
+    });
+  });
+
+  it('parts: пустой текст — без текстовой части', () => {
+    const formatted = providerWith({ contentFormat: 'parts' })._formatMessages(
+      [makeMessage({ role: 'assistant', content: '' })],
+      'sys',
+    );
+    expect(formatted[1]).toEqual({ role: 'assistant', content: [] });
+  });
+
+  it('parts + cacheFormat: маркеры не дублируются (system — одна часть с одним маркером)', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }], usage: {} }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const provider = new OpenAIProvider({
+      ...plainParams,
+      compatibility: { contentFormat: 'parts', cacheFormat: 'anthropic' } as never,
+    });
+    await provider.chat(
+      history,
+      { text: 'sys', cacheKey: 'sess-1', cachePolicy: 'auto' },
+      [{ type: 'function', function: { name: 'tool_0', description: '', parameters: {} } }],
+    );
+    const body = JSON.parse(fetchMock.mock.calls[0]![1]!.body as string) as Record<string, unknown>;
+    const messages = body.messages as Array<Record<string, unknown>>;
+
+    // Массив, собранный `_formatContent`, маркируется как есть: строка не
+    // разворачивается повторно, второй маркер на system не появляется.
+    expect(messages[0]!.content).toEqual([
+      { type: 'text', text: 'sys', cache_control: { type: 'ephemeral' } },
+    ]);
+
+    // Бюджет: tool + system + хвост = 3 маркера, дубликатов нет.
+    let markers = 0;
+    for (const tool of body.tools as Array<Record<string, unknown>>) {
+      if (tool.cache_control !== undefined) markers += 1;
+    }
+    for (const message of messages) {
+      if (!Array.isArray(message.content)) continue;
+      for (const part of message.content as Array<Record<string, unknown>>) {
+        if (part.cache_control !== undefined) markers += 1;
+      }
+    }
+    expect(markers).toBe(3);
   });
 });
 

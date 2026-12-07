@@ -39,8 +39,8 @@
 
 1. **Один контракт на двух уровнях.** `ModelCompatibility` (`shared/types/provider.ts`):
    `reasoningField`, `requireReasoning`, `maxTokensField`, `requireAssistantAfterTool`,
-   `streamUsage`, `supportsToolChoice`, `cacheFormat`, `requireFinishReason`, `supportsEffortUpdates`,
-   `supportsNativeVideo`, `nativeAudioFormats`.
+   `streamUsage`, `supportsToolChoice`, `cacheFormat`, `contentFormat`, `requireFinishReason`,
+   `supportsEffortUpdates`, `supportsNativeVideo`, `nativeAudioFormats`.
    `ProviderConfig.compatibility` — дефолты для всех моделей
    провайдера, `ModelConfig.compatibility` — перекрывает их по каждому полю. `ModelConfig.requiresReasoning`
    остаётся **shorthand** для `compatibility.requireReasoning` (обратная совместимость записей,
@@ -155,6 +155,24 @@
     оркестратор (seam `canDeliverNative` гидратации), сжатие (`engine/attachments/compress.ts`).
     Единственный носитель host-знания — `isRouterAiUrl` в **shared** (`detectCompatibilityHeuristics`);
     второй реализации нет, старые хост-предикаты core удалены.
+11. **Форма `content` — тоже данные (2026-12-07).** `contentFormat: 'string' | 'parts'`:
+    - `'string'` (**дефолт**) — каноническая форма Chat Completions: system и assistant — строка,
+      user — строка, массив частей только когда у сообщения есть media-вложения (ADR-115).
+      Причина: массив текстовых частей отвергают строгие парсеры — magnitude (Rust/serde)
+      отвечает `400 invalid type: sequence, expected a string`; канонический OpenAI-клиент
+      отправляет строку, и совместимый шлюз вправе ожидать её же;
+    - `'parts'` — legacy-поведение (как было до 2026-12-07): текстовый контент **всегда**
+      массивом частей (`[{type:'text', text}, ...media]`) для system/assistant/user, пустой
+      текст — без текстовой части. Escape hatch для шлюзов, которые массив частей ждут
+      (в т.ч. чтобы inline-маркеры кэша жили на части). Роли `tool` не касается: результат
+      инструмента — строка протокола.
+    Inline-кэш совместим с обоими режимами: `markSystemBoundaries`/`markLastMessageBoundary`
+    (`_applyInlineCacheMarkers`) умеют и строку (разворачивают её в часть с `cache_control`),
+    и готовый массив — маркеры не дублируются (бюджет ≤4 считается по фактическим маркерам).
+    Резолв — общий: явное значение модели → провайдера → эвристика → дефолт `'string'`;
+    эвристик нет (поведение существующих записей каталога не меняется). Потребитель —
+    `OpenAIProvider._formatContent` (`providers/openai.ts`); UI — селект «Формат content»
+    (`CompatibilityFields.tsx`, `data-testid="compatibility-content-format"`).
 
 **Справочная спецификация** — [PROVIDERS.md](../PROVIDERS.md): протоколы и нормализация URL, таблица
 полей `compatibility` с дефолтами и порядком резолва, особенности OpenAI-chat / Anthropic / Ollama,
@@ -186,7 +204,7 @@
 - **Хорошо:** кастомные и прокси-провайдеры настраиваются данными, без релиза ядра; шаг-лимит
   работает на DeepSeek; thinking-Anthropic проходит tool-loop; Ollama не получает неизвестное поле;
   дефекты вида «400 у конкретного шлюза» лечатся в админке.
-- **Цена:** контракт шире (11 полей × 2 уровня + shorthand), поверхность для расхождения UI/сервера.
+- **Цена:** контракт шире (12 полей × 2 уровня + shorthand), поверхность для расхождения UI/сервера.
   Риск закрыт replace-семантикой, строгой валидацией и unit-тестами payload/round-trip в UI.
 - **Осознанные отличия от opencode:** дефолт `max_tokens`; `reasoningField` из ответа модели
   авто-детектится по известным полям (`reasoning_content`/`reasoning`), произвольное имя задаётся
@@ -232,7 +250,12 @@
   `optimizer.ts` переведён на общий `toCoreProviderConfig`;
 - справка — [PROVIDERS.md](../PROVIDERS.md) (спецификация: протоколы, поля `compatibility`,
   особенности протоколов, лимит шагов, диагностика), [CONFIGURATION.md](../CONFIGURATION.md)
-  §«Каталог моделей», [API_V2.md](../API_V2.md) §5.9/§5.10, `packages/{core,ui}/AGENTS.md`.
+  §«Каталог моделей», [API_V2.md](../API_V2.md) §5.9/§5.10, `packages/{core,ui}/AGENTS.md`;
+- **форма `content`** (2026-12-07) — `ContentFormat`/`CONTENT_FORMATS`/`isContentFormat` и
+  `contentFormat` в `ModelCompatibility`/`ResolvedModelCompatibility`/`MODEL_COMPATIBILITY_KEYS`/
+  `parseModelCompatibilityInput`/`resolveModelCompatibility` (`shared/types/provider.ts`),
+  `OpenAIProvider._formatContent` (`core/providers/openai.ts`), UI-черновик
+  (`ui/lib/api/compatibility.ts`) и селект «Формат content» (`CompatibilityFields.tsx`), i18n ru/en.
 
 ## История
 
@@ -244,3 +267,7 @@
   `content` без reasoning-частей при наличии `parts`; фильтрация блоков учитывает роль агента **и** пару
   provider/model (`4fe6a36b`: блоки отбрасываются только когда обе половины пары известны и расходятся),
   остаток — `buildPromptHistoryInfo` пару не передаёт (косметика диагностики; см. «Последствия → Остатки»).
+- 2026-12-07 — **форма `content` вынесена в данные** (`contentFormat`): system/assistant уходят
+  строкой (каноническая форма Chat Completions; magnitude отвечал `400 invalid type: sequence,
+  expected a string`), массив частей — только под inline-маркеры кэша или явный `'parts'`
+  (escape hatch для шлюзов, которые массив ждут).

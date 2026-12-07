@@ -81,6 +81,29 @@ export function isCacheFormat(value: unknown): value is CacheFormat {
 }
 
 /**
+ * Форма поля `content` в сообщениях OpenAI-совместимого запроса (ADR-117).
+ *
+ *  - `string` (**дефолт**) — каноническая форма Chat Completions: `content`
+ *    строкой; массив частей появляется только когда у сообщения есть
+ *    media-вложения (ADR-115). Строгие парсеры (magnitude на Rust/serde)
+ *    отвергают массив текстовых частей: `400 invalid type: sequence, expected
+ *    a string`;
+ *  - `parts` — legacy-поведение: текстовый контент **всегда** массивом частей
+ *    (`[{type:'text', text}, ...media]`) для system/assistant/user; пустой
+ *    текст — без текстовой части. Escape hatch для шлюзов, которые ждут
+ *    массив частей (например, чтобы inline-маркеры кэша жили на части).
+ */
+export type ContentFormat = 'string' | 'parts';
+
+/** Канонические значения `contentFormat` (для валидации входных данных API). */
+export const CONTENT_FORMATS = ['string', 'parts'] as const;
+
+/** Проверка, что значение — допустимый формат контента сообщений. */
+export function isContentFormat(value: unknown): value is ContentFormat {
+  return typeof value === 'string' && (CONTENT_FORMATS as readonly string[]).includes(value);
+}
+
+/**
  * Аудио-контейнеры, которые транспорт провайдера принимает **нативно**
  * (блок `input_audio`/`audio` в теле запроса — без aux-модели и конвертации).
  *
@@ -156,6 +179,20 @@ export interface ModelCompatibility {
    * Бюджет — не больше 4 breakpoint'ов на запрос (как `BREAKPOINT_CAP`).
    */
   cacheFormat?: CacheFormat;
+  /**
+   * Форма поля `content` в сообщениях запроса (ADR-117).
+   *
+   *  - `string` (**дефолт**) — каноническая форма Chat Completions: system и
+   *    assistant — строка, user — строка (массив частей только при
+   *    media-вложениях, ADR-115). Строгие парсеры (magnitude на Rust/serde)
+   *    отвечают `400 invalid type: sequence, expected a string` на массив
+   *    текстовых частей;
+   *  - `parts` — legacy-поведение: текстовый контент **всегда** массивом
+   *    частей (`[{type:'text', text}, ...media]`) для system/assistant/user;
+   *    пустой текст — без текстовой части. Escape hatch для шлюзов, которые
+   *    массив частей ждут.
+   */
+  contentFormat?: ContentFormat;
   /**
    * Требовать `finish_reason` в стриме OpenAI-совместимого протокола.
    * Дефолт **`true`** (как в opencode, `packages/ai/src/protocols/openai-chat.ts`):
@@ -236,6 +273,13 @@ export interface ResolvedModelCompatibility {
    */
   cacheFormat?: CacheFormat;
   /**
+   * Форма поля `content` в сообщениях запроса (ADR-117). Дефолт `'string'` —
+   * каноническая форма Chat Completions (строгие парсеры вроде magnitude
+   * отвергают массив текстовых частей); `'parts'` — legacy-поведение
+   * (текст всегда массивом частей), включается только явным значением.
+   */
+  contentFormat: ContentFormat;
+  /**
    * ADR-115: транспорт принимает видеофайл нативно (`video_url`).
    * Дефолт — эвристика (RouterAI-совместимые шлюзы), иначе `false`.
    */
@@ -272,6 +316,7 @@ export const MODEL_COMPATIBILITY_KEYS = [
   'cacheTokensInPrompt',
   'supportsToolChoice',
   'cacheFormat',
+  'contentFormat',
   'requireFinishReason',
   'supportsEffortUpdates',
   'supportsNativeVideo',
@@ -471,6 +516,13 @@ export function resolveModelCompatibility(
     // Inline-маркеры кэша — только явным значением: эвристики по типу
     // провайдера не ставятся, иначе менялось бы поведение существующих записей.
     cacheFormat: modelCompat?.cacheFormat ?? providerCompat?.cacheFormat ?? heuristics.cacheFormat,
+    // Форма `content`: дефолт `'string'` — каноническая форма Chat Completions
+    // (строгие парсеры вроде magnitude отвергают массив текстовых частей).
+    // `'parts'` — legacy-поведение, включается только явным значением.
+    contentFormat: modelCompat?.contentFormat
+      ?? providerCompat?.contentFormat
+      ?? heuristics.contentFormat
+      ?? 'string',
     // ADR-115: нативные медиа — тот же порядок «модель → провайдер → эвристика».
     // Важно: `??` не схлопывает пустой массив (`[]` — не null/undefined), поэтому
     // явный пустой перечень форматов перекрывает эвристику («ни одного»).
@@ -540,6 +592,13 @@ export function parseModelCompatibilityInput(
       return { ok: false, reason: 'compatibility.cacheFormat должен быть anthropic или alibaba' };
     }
     replaced.cacheFormat = value;
+  }
+  if ('contentFormat' in input) {
+    const value = input.contentFormat;
+    if (!isContentFormat(value)) {
+      return { ok: false, reason: 'compatibility.contentFormat должен быть string или parts' };
+    }
+    replaced.contentFormat = value;
   }
   for (const key of [
     'requireReasoning',

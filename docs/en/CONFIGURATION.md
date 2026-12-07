@@ -2963,6 +2963,7 @@ rather than hardcoded per provider type. The same object exists on two levels:
 | `streamUsage` | Send `stream_options: {include_usage: true}` in the stream | `true` |
 | `supportsToolChoice` | The provider understands `tool_choice` | `true` (native Ollama — `false`) |
 | `cacheFormat` | Prompt-cache inline marker format (`cache_control: {type:'ephemeral'}`): `anthropic` — last tool + system + last message boundary; `alibaba` — system + last message boundary (no tools). Budget — ≤4 breakpoints; when set, `prompt_cache_key` is **not** sent | Unset (`prompt_cache_key` only) |
+| `contentFormat` | Shape of the `content` field in request messages: `string` — the canonical Chat Completions form (system/assistant/user as a string, an array of parts only with media attachments); `parts` — legacy behaviour: text is **always** an array of parts (`[{type:'text', text}, ...media]`), empty text — no text part. Strict parsers (magnitude on Rust/serde) reject an array of text parts (`400 invalid type: sequence, expected a string`), so `parts` is an escape hatch for gateways that expect the array | `string` |
 | `requireFinishReason` | Require `finish_reason` in the stream: a provider that closes the stream without it returned an incomplete answer (incomplete-stream, not retried) | `true` |
 | `supportsEffortUpdates` | Anthropic 5.x effort mode: send `output_config.effort` (tier from the agent/session `effort` or from `reasoningLevel`: `low\|medium\|high`) and **not** send `thinking` — thinking blocks in history are not replayed, `temperature` is not forced. Without the flag — the previous mode, an explicit effort is ignored | `false` (explicit `true` only) |
 | `supportsNativeVideo` | The transport accepts a **video file** natively (the `video_url` block), without splitting it into frames via an aux model | `false` (heuristic: a RouterAI-compatible host) |
@@ -2978,9 +2979,9 @@ rather than hardcoded per provider type. The same object exists on two levels:
   (`isRouterAiUrl` in shared — the only carrier of host knowledge and **a default heuristic only**:
   the non-RouterAI proxy `itphx` does take native video — live test 2026-11-03, ADR-117).
   `maxTokensField`,
-  `streamUsage`, `cacheFormat`, `requireFinishReason` and `supportsEffortUpdates` are not heuristically
+  `streamUsage`, `cacheFormat`, `contentFormat`, `requireFinishReason` and `supportsEffortUpdates` are not heuristically
   detected: local OpenAI-compatible servers often do not know `max_completion_tokens`, and cache inline
-  markers, the `finish_reason` requirement and effort mode are enabled explicitly only (existing catalog
+  markers, the `content` shape, the `finish_reason` requirement and effort mode are enabled explicitly only (existing catalog
   entries keep their behavior). For `supportsEffortUpdates` the absence of auto-heuristics is
   deliberate: the flag changes the request body (`output_config` instead of `thinking`), so guessing by
   model name would send an unknown field to gateways without support.
@@ -2998,7 +2999,7 @@ rather than hardcoded per provider type. The same object exists on two levels:
   records created before `compatibility` existed.
 - **Who uses it:** the OpenAI-compatible path (`providers/openai.ts`) — the reasoning field name, an
   empty string under `requireReasoning`, the output limit field, the assistant bridge after `tool`,
-  `stream_options`, the `video_url`/`input_audio` blocks (per `supportsNativeVideo`/
+  `stream_options`, the `content` shape (`contentFormat`), the `video_url`/`input_audio` blocks (per `supportsNativeVideo`/
   `nativeAudioFormats`); Ollama — `think` and skipping `tool_choice`; Anthropic — the `audio` block (per
   `nativeAudioFormats`) and see below. The value is part
   of the provider cache key (`ProviderPool`), so changing `compatibility` recreates the provider instance.

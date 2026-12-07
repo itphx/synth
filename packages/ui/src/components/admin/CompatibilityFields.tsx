@@ -6,6 +6,7 @@ import { useI18n } from '@/lib/i18n'
 import {
   CACHE_FORMAT_OPTIONS,
   COMPATIBILITY_CUSTOM,
+  CONTENT_FORMAT_OPTIONS,
   MAX_TOKENS_FIELD_OPTIONS,
   REASONING_FIELD_OPTIONS,
   hasCompatibilityDraftChanges,
@@ -67,6 +68,19 @@ export function CompatibilityFields({ draft, onChange, saved = false }: Compatib
     value: format,
     label: format,
   }))
+
+  // ADR-117: форма `content` — авто (сервер: строка), явная строка (перекрывает
+  // провайдерский `parts`) или массив частей (legacy-поведение, escape hatch).
+  const contentFormatItems = [
+    { value: '', label: t('admin.compatibility.contentFormatAuto') },
+    ...CONTENT_FORMAT_OPTIONS.map((value) => ({
+      value,
+      label:
+        value === 'parts'
+          ? t('admin.compatibility.contentFormatParts')
+          : t('admin.compatibility.contentFormatString'),
+    })),
+  ]
 
   return (
     <div className="min-w-0 border-t border-border pt-3">
@@ -188,6 +202,24 @@ export function CompatibilityFields({ draft, onChange, saved = false }: Compatib
               <SelectItem value="">{t('admin.compatibility.cacheFormatAuto')}</SelectItem>
               {CACHE_FORMAT_OPTIONS.map((value) => (
                 <SelectItem key={value} value={value}>{value}</SelectItem>
+              ))}
+            </SelectContent>
+          </SelectField>
+
+          <SelectField
+            label={t('admin.compatibility.contentFormat')}
+            tooltip={t('admin.compatibility.contentFormatHint')}
+            value={draft.contentFormat}
+            onValueChange={(value) =>
+              update({ contentFormat: value as CompatibilityDraft['contentFormat'] })
+            }
+            ariaLabel={t('admin.compatibility.contentFormat')}
+            triggerTestId="compatibility-content-format"
+            items={contentFormatItems}
+          >
+            <SelectContent>
+              {contentFormatItems.map((item) => (
+                <SelectItem key={item.value || 'string'} value={item.value}>{item.label}</SelectItem>
               ))}
             </SelectContent>
           </SelectField>

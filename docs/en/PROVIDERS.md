@@ -179,6 +179,7 @@ defaults for all models of the provider, `ModelConfig.compatibility` — overrid
 | `streamUsage` | `true` | `stream_options: {include_usage: true}` in streams (without it, stream usage is zero) | openai-chat |
 | `supportsToolChoice` | `true` (`false` for `type: ollama`) | Whether to send `tool_choice` | openai-chat, Ollama |
 | `cacheFormat` | not set | Inline prompt-cache markers `cache_control: {type:'ephemeral'}`: `anthropic` — last tool + system + tail of the last message; `alibaba` — system + tail, **no** tools. Budget ≤ 4 breakpoints; when set, `prompt_cache_key` is **not** sent | openai-chat |
+| `contentFormat` | `string` | Shape of the `content` field in messages: `string` — the canonical Chat Completions form (system/assistant/user as a string, an array of parts only with media attachments); `parts` — legacy behaviour: text is **always** an array of parts (`[{type:'text', text}, ...media]`), empty text — no text part. Strict parsers (magnitude on Rust/serde) reject an array of text parts (`400 invalid type: sequence, expected a string`), so `parts` is an escape hatch for gateways that expect the array | openai-chat |
 | `requireFinishReason` | `true` | A stream without `finish_reason` is an incomplete response → error, not retried | openai-chat |
 | `supportsEffortUpdates` | `false` (explicit value only) | Anthropic 5.x effort mode: send `output_config.effort` (effort tier — from the agent/session `effort` or from `reasoningLevel`) and **not** send `thinking`; thinking blocks in history are not replayed, `temperature` is not forced. Without the flag — previous behaviour, an explicit effort is ignored | anthropic |
 | `supportsNativeVideo` | `false` (heuristic: a RouterAI-compatible host) | The transport accepts a **video file** natively (the `video_url` block), without splitting it into frames via an aux model | openai-chat |
@@ -239,9 +240,9 @@ Applied **only to unset** fields:
 | `nativeAudioFormats` | type `openai`/`generic` — `wav`, `mp3` (`+ogg` if the host is RouterAI-compatible); type `anthropic` — `wav` (only on a RouterAI-compatible host), otherwise an empty list; the other types — an empty list |
 | `supportsNativeVideo: true` | type `openai`/`generic` **and** a RouterAI-compatible host |
 
-`maxTokensField`, `streamUsage`, `cacheFormat`, `requireFinishReason`, `supportsEffortUpdates` are
+`maxTokensField`, `streamUsage`, `cacheFormat`, `contentFormat`, `requireFinishReason`, `supportsEffortUpdates` are
 **not** heuristicized: otherwise existing catalog records would start behaving differently (local
-servers do not know `max_completion_tokens`; inline cache markers and effort mode — explicit value only).
+servers do not know `max_completion_tokens`; inline cache markers, the `content` shape and effort mode — explicit value only).
 For `supportsEffortUpdates` the absence of auto-heuristics is deliberate: enabling it changes the
 request body (`output_config` instead of `thinking`), so guessing by model name would send an unknown
 field to gateways without support (400).
@@ -293,7 +294,7 @@ draft — [lib/api/compatibility.ts](../../packages/ui/src/lib/api/compatibility
   heuristic/default);
 - `reasoningField` — a select of known names (`reasoning_content`/`reasoning`/`reasoning_text`) with
   a "custom value" option; an unknown stored name expands into "custom value";
-- `maxTokensField` and `cacheFormat` — selects with "Auto"; `requireFinishReason` and
+- `maxTokensField`, `cacheFormat` and `contentFormat` — selects with "Auto"; `requireFinishReason` and
   `supportsEffortUpdates` — tri-state (for the latter "Auto" means "No": the server enables effort mode
   only with an explicit `true`);
 - `supportsNativeVideo` — tri-state, like the other boolean fields; `nativeAudioFormats` — a mode with a

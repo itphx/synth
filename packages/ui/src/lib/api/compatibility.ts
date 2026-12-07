@@ -50,6 +50,19 @@ export type CompatibilityCacheFormat = '' | 'anthropic' | 'alibaba'
 /** Известные форматы inline-маркеров — предлагаются в селекте. */
 export const CACHE_FORMAT_OPTIONS = ['anthropic', 'alibaba'] as const
 
+/**
+ * Форма `content` в сообщениях запроса (ADR-117); `''` — авто (сервер: строка).
+ *
+ * Три состояния, а не два: явный `'string'` отличается от «авто» тем, что
+ * **перекрывает** провайдерский `'parts'` на уровне модели. Поэтому значение
+ * сохраняется в черновике как есть и уходит в payload — иначе сохранение формы
+ * молча теряло бы явный выбор (модель начинала бы наследовать `'parts'`).
+ */
+export type CompatibilityContentFormat = '' | 'string' | 'parts'
+
+/** Варианты селекта «Формат content»: строка (дефолт) и массив частей. */
+export const CONTENT_FORMAT_OPTIONS = ['string', 'parts'] as const
+
 /** Черновик формы: всё строковое, чтобы «авто» отличалось от явного значения. */
 export interface CompatibilityDraft {
   /** `''` — авто, известное имя, либо `COMPATIBILITY_CUSTOM`. */
@@ -70,6 +83,8 @@ export interface CompatibilityDraft {
   supportsToolChoice: CompatibilityTristate
   /** `''` — авто (только `prompt_cache_key`), иначе inline-маркеры `cache_control`. */
   cacheFormat: CompatibilityCacheFormat
+  /** ADR-117: `''` — авто (сервер: строка), `'parts'` — текст всегда массивом частей. */
+  contentFormat: CompatibilityContentFormat
   /** `''` — авто (сервер: да). */
   requireFinishReason: CompatibilityTristate
   /** ADR-117: `''` — авто (сервер: нет, только явное включение effort-режима). */
@@ -93,6 +108,7 @@ export function emptyCompatibilityDraft(): CompatibilityDraft {
     cacheTokensInPrompt: '',
     supportsToolChoice: '',
     cacheFormat: '',
+    contentFormat: '',
     requireFinishReason: '',
     supportsEffortUpdates: '',
     supportsNativeVideo: '',
@@ -143,6 +159,10 @@ export function draftFromCompatibility(value?: ModelCompatibility | null): Compa
   draft.supportsToolChoice = tristateToDraft(value.supportsToolChoice)
   draft.cacheFormat =
     value.cacheFormat === 'anthropic' || value.cacheFormat === 'alibaba' ? value.cacheFormat : ''
+  // ADR-117: явное значение сохраняется (в т.ч. `'string'` — оно перекрывает
+  // провайдерский `'parts'`); «авто» — только когда поле не задано.
+  draft.contentFormat =
+    value.contentFormat === 'parts' || value.contentFormat === 'string' ? value.contentFormat : ''
   draft.requireFinishReason = tristateToDraft(value.requireFinishReason)
   draft.supportsEffortUpdates = tristateToDraft(value.supportsEffortUpdates)
   draft.supportsNativeVideo = tristateToDraft(value.supportsNativeVideo)
@@ -186,6 +206,9 @@ export function compatibilityFromDraft(draft: CompatibilityDraft): ModelCompatib
   const supportsToolChoice = tristateToBool(draft.supportsToolChoice)
   if (supportsToolChoice !== undefined) out.supportsToolChoice = supportsToolChoice
   if (draft.cacheFormat) out.cacheFormat = draft.cacheFormat
+  // ADR-117: явное значение уходит как есть (`'string'` перекрывает
+  // провайдерский `'parts'`); «авто» — поле не отправляем.
+  if (draft.contentFormat) out.contentFormat = draft.contentFormat
   const requireFinishReason = tristateToBool(draft.requireFinishReason)
   if (requireFinishReason !== undefined) out.requireFinishReason = requireFinishReason
   const supportsEffortUpdates = tristateToBool(draft.supportsEffortUpdates)

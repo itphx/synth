@@ -248,3 +248,48 @@ describe('CompatibilityFields: семантика usage (cacheTokensInPrompt)', 
     expect(compatibilityFromDraft(changes.at(-1)!)).toEqual({ cacheTokensInPrompt: true })
   })
 })
+
+const contentFormatTrigger = (container: HTMLElement): HTMLElement =>
+  container.querySelector('[data-testid="compatibility-content-format"]') as HTMLElement
+
+describe('CompatibilityFields: формат content (contentFormat, ADR-117)', () => {
+  it('селект есть в развёрнутом блоке, по умолчанию — «Авто (строка)»', async () => {
+    const container = await renderFields(emptyCompatibilityDraft())
+    const trigger = contentFormatTrigger(container)
+    expect(trigger).toBeTruthy()
+    expect(trigger.textContent).toContain('Auto (string)')
+  })
+
+  it('сохранённый parts показывается в триггере', async () => {
+    const container = await renderFields(draftFromCompatibility({ contentFormat: 'parts' }))
+    expect(contentFormatTrigger(container).textContent).toContain('Array of parts')
+  })
+
+  it('сохранённый явный string не схлопывается в «авто»', async () => {
+    const container = await renderFields(draftFromCompatibility({ contentFormat: 'string' }))
+    expect(contentFormatTrigger(container).textContent).toContain('String')
+  })
+
+  it('выбор «Массив частей»/«Строка» сохраняется в черновике и уходит в payload', async () => {
+    const { container, changes } = await renderControlledFields(emptyCompatibilityDraft())
+
+    await selectOption(contentFormatTrigger(container), 'Array of parts')
+    const explicit = changes.at(-1)!
+    expect(explicit.contentFormat).toBe('parts')
+    // Явное значение уходит на сервер (legacy-поведение).
+    expect(compatibilityFromDraft(explicit)).toEqual({ contentFormat: 'parts' })
+    expect(contentFormatTrigger(container).textContent).toContain('Array of parts')
+
+    // Явная «Строка» — тоже значение: перекрывает провайдерский `parts`.
+    await selectOption(contentFormatTrigger(container), 'String')
+    const stringDraft = changes.at(-1)!
+    expect(stringDraft.contentFormat).toBe('string')
+    expect(compatibilityFromDraft(stringDraft)).toEqual({ contentFormat: 'string' })
+
+    // «Авто» — дефолт сервера, поле в payload не попадает.
+    await selectOption(contentFormatTrigger(container), 'Auto (string)')
+    const auto = changes.at(-1)!
+    expect(auto.contentFormat).toBe('')
+    expect(compatibilityFromDraft(auto)).toBeNull()
+  })
+})

@@ -1,4 +1,4 @@
-import type { LLMChunk, LLMResponse, LlmFinishReason, TokenUsage, ResolvedModelCompatibility, NativeAudioFormat } from '@itphx/synth-shared';
+import type { LLMChunk, LLMResponse, LlmFinishReason, TokenUsage, ResolvedModelCompatibility, NativeAudioFormat, ContentFormat } from '@itphx/synth-shared';
 import { nativeAudioFormatForMime } from '@itphx/synth-shared';
 import {
   BaseProvider,
@@ -662,11 +662,21 @@ export class OpenAIProvider extends BaseProvider {
     // явное модели → явное провайдера → эвристика (deepseek).
     const { reasoningField, requireReasoning, requireAssistantAfterTool } = compatibility;
 
+    // System — **строкой**, а не массивом частей: это каноническая форма
+    // OpenAI Chat Completions, и строгие парсеры (magnitude, Rust/serde)
+    // отвергают массив с `400 invalid type: sequence, expected a string`.
+    // Массив появляется только когда его действительно требует inline-кэш:
+    // `markSystemBoundaries` (`_applyInlineCacheMarkers`) сам разворачивает
+    // строку в `[{type:'text', text, cache_control}]` при заданном
+    // `compatibility.cacheFormat`.
+    //
+    // ADR-117: `compatibility.contentFormat: 'parts'` — escape hatch для шлюзов,
+    // которые массив частей ждут: тогда system уходит массивом сразу.
     const systemText = resolveSystemPromptText(systemPrompt);
     if (systemText) {
       formatted.push({
         role: 'system',
-        content: [{ type: 'text', text: systemText }],
+        content: this._formatContent('system', systemText, [], compatibility.contentFormat),
       });
     }
 
@@ -679,24 +689,22 @@ export class OpenAIProvider extends BaseProvider {
       // **после** tool-результата, поэтому пары `tool_calls`/`tool_call_id`
       // не рвутся.
       if (requireAssistantAfterTool && msg.role === 'user' && formatted.at(-1)?.role === 'tool') {
-        formatted.push({ role: 'assistant', content: 'Done.' });
+        formatted.push({
+          role: 'assistant',
+          content: this._formatContent('assistant', 'Done.', [], compatibility.contentFormat),
+        });
       }
-
-      const entry: Record<string, unknown> = {
-        role: msg.role,
-        content: msg.content,
-      };
 
       // ADR-115: вложения — content становится массивом частей. Если
       // кодируемых у OpenAI частей нет (модальности отфильтрованы выше или тип
       // не маппится), остаётся прежняя строка — текстовый путь не меняется.
+      // ADR-117: при `contentFormat: 'parts'` текст уходит массивом частей
+      // всегда (см. `_formatContent`).
       const mediaParts = this._mediaContentParts(msg.attachments, compatibility);
-      if (mediaParts.length > 0) {
-        entry.content = [
-          ...(msg.content ? [{ type: 'text', text: msg.content }] : []),
-          ...mediaParts,
-        ];
-      }
+      const entry: Record<string, unknown> = {
+        role: msg.role,
+        content: this._formatContent(msg.role, msg.content, mediaParts, compatibility.contentFormat),
+      };
 
       if (msg.toolUse) {
         // Нормализация function.arguments: объект → JSON-строка. OpenAI-совместимые
@@ -740,10 +748,40 @@ export class OpenAIProvider extends BaseProvider {
     // История закончилась tool-результатом — замыкаем assistant-турном
     // (Mistral-семейство не принимает ответ, начинающийся с tool).
     if (requireAssistantAfterTool && formatted.at(-1)?.role === 'tool') {
-      formatted.push({ role: 'assistant', content: 'Done.' });
+      formatted.push({
+        role: 'assistant',
+        content: this._formatContent('assistant', 'Done.', [], compatibility.contentFormat),
+      });
     }
 
     return formatted;
+  }
+
+  /**
+   * ADR-117: форма поля `content` сообщения — `compatibility.contentFormat`.
+   *
+   *  - `'string'` (**дефолт**) — каноническая форма Chat Completions: строка, а
+   *    массив частей только когда у сообщения есть media-вложения (ADR-115).
+   *    Строгие парсеры (magnitude на Rust/serde) отвергают массив текстовых
+   *    частей: `400 invalid type: sequence, expected a string`;
+   *  - `'parts'` — legacy-поведение: текст **всегда** массивом частей
+   *    (`[{type:'text', text}, ...media]`), пустой текст — без текстовой части.
+   *    Роли `tool` это не касается: результат инструмента — строка протокола.
+   *
+   * Массив, собранный здесь, `markSystemBoundaries`/`markLastMessageBoundary`
+   * (`_applyInlineCacheMarkers`) маркируют как есть — дубликатов маркеров нет.
+   */
+  private _formatContent(
+    role: string,
+    text: string,
+    mediaParts: Array<Record<string, unknown>>,
+    contentFormat: ContentFormat,
+  ): string | Array<Record<string, unknown>> {
+    if (contentFormat === 'parts' && role !== 'tool') {
+      return [...(text ? [{ type: 'text', text }] : []), ...mediaParts];
+    }
+    if (mediaParts.length === 0) return text;
+    return [...(text ? [{ type: 'text', text }] : []), ...mediaParts];
   }
 
   /**

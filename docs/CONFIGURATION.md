@@ -3046,6 +3046,7 @@ OpenAI-chat / Anthropic / Ollama, лимит шагов) — [PROVIDERS.md](./PR
 | `cacheTokensInPrompt` | Семантика `usage.prompt_tokens`: входит ли в него кэш. `true` — OpenAI (`prompt_tokens` — весь вход, кэш в `prompt_tokens_details.cached_tokens`); `false` — провайдер отдаёт **только некэшированную** часть, полный вход = `prompt_tokens + cached_tokens` (живой замер 2026-11-27, cloud.ru Foundation Models: `{prompt_tokens: 50, cached_tokens: 7168}`). Не задано — авто-детект по ответу (`cached_tokens > prompt_tokens` возможно только при «входе без кэша»), поэтому настроенные инстансы исправляются без правки конфига. Нормализация клампит `cache_read <= input` и `total >= input + output` | `true` (авто-детект, если не задано) |
 | `supportsToolChoice` | Провайдер понимает `tool_choice` | `true` (у нативного Ollama — `false`) |
 | `cacheFormat` | Формат inline-маркеров prompt-cache (`cache_control: {type:'ephemeral'}`): `anthropic` — последний tool + system + граница последнего сообщения; `alibaba` — system + граница последнего сообщения (без tools). Бюджет — ≤4 breakpoint'а; при заданном значении `prompt_cache_key` **не** отправляется | Не задан (только `prompt_cache_key`) |
+| `contentFormat` | Форма поля `content` в сообщениях запроса: `string` — каноническая форма Chat Completions (system/assistant/user — строкой, массив частей только при media-вложениях); `parts` — legacy-поведение: текст **всегда** массивом частей (`[{type:'text', text}, ...media]`), пустой текст — без текстовой части. Строгие парсеры (magnitude на Rust/serde) отвергают массив текстовых частей (`400 invalid type: sequence, expected a string`), поэтому `parts` — escape hatch для шлюзов, которые массив ждут | `string` |
 | `requireFinishReason` | Требовать `finish_reason` в стриме: провайдер, закрывший стрим без него, отдал недописанный ответ (incomplete-stream, не ретраится) | `true` |
 | `supportsEffortUpdates` | Effort-режим Anthropic 5.x: отправлять `output_config.effort` (тир из `effort` агента/сессии либо из `reasoningLevel`: `low\|medium\|high`) и **не** отправлять `thinking` — thinking-блоки истории не реплеятся, `temperature` не форсируется. Без флага — прежний режим, явный effort игнорируется | `false` (только явным `true`) |
 | `supportsNativeVideo` | Транспорт принимает **видеофайл** нативно (блок `video_url`), без разбивки на кадры через aux-модель | `false` (эвристика: RouterAI-совместимый хост) |
@@ -3061,7 +3062,7 @@ OpenAI-chat / Anthropic / Ollama, лимит шагов) — [PROVIDERS.md](./PR
   (`isRouterAiUrl` в shared — единственный носитель host-знания и **только эвристика умолчания**:
   не-routerai прокси `itphx` нативное видео умеет — живой тест 2026-11-03, ADR-117).
   `maxTokensField`, `streamUsage`, `cacheTokensInPrompt`,
-  `cacheFormat`, `requireFinishReason` и `supportsEffortUpdates` не эвристицируются: локальные
+  `cacheFormat`, `contentFormat`, `requireFinishReason` и `supportsEffortUpdates` не эвристицируются: локальные
   OpenAI-совместимые серверы часто не знают `max_completion_tokens`, а inline-маркеры кэша, требование
   `finish_reason` и effort-режим включаются только явным значением (поведение существующих записей
   каталога не меняется). У `supportsEffortUpdates` авто-эвристики нет принципиально: флаг меняет тело
@@ -3081,7 +3082,7 @@ OpenAI-chat / Anthropic / Ollama, лимит шагов) — [PROVIDERS.md](./PR
   каталога, созданных до появления `compatibility`.
 - **Кто использует:** OpenAI-совместимый путь (`providers/openai.ts`) — имя reasoning-поля, пустая
   строка при `requireReasoning`, поле лимита вывода, assistant-«мост» после `tool`, `stream_options`,
-  блоки `video_url`/`input_audio` (по `supportsNativeVideo`/`nativeAudioFormats`);
+  форма `content` (`contentFormat`), блоки `video_url`/`input_audio` (по `supportsNativeVideo`/`nativeAudioFormats`);
   Ollama — `think` и отказ от `tool_choice`; Anthropic — блок `audio` (по `nativeAudioFormats`) и см.
   ниже. Значение входит в ключ кэша
   провайдеров (`ProviderPool`), поэтому смена `compatibility` пересоздаёт экземпляр провайдера.

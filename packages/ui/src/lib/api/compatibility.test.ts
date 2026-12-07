@@ -73,6 +73,23 @@ describe('compatibility: черновик формы ↔ сохранённый 
     expect(compatibilityFromDraft(emptyCompatibilityDraft())).toBeNull()
   })
 
+  it('contentFormat: явные значения переживают round-trip, «авто» не попадает в payload', () => {
+    // ADR-117: `'parts'` — legacy-поведение (текст всегда массивом частей).
+    const parts = { contentFormat: 'parts' as const }
+    const partsDraft = draftFromCompatibility(parts)
+    expect(partsDraft.contentFormat).toBe('parts')
+    expect(compatibilityFromDraft(partsDraft)).toEqual(parts)
+    // Явный `'string'` — не «авто»: он перекрывает провайдерский `'parts'`,
+    // поэтому сохраняется в черновике и уходит в payload (иначе сохранение
+    // формы молча теряло бы выбор и модель наследовала бы `'parts'`).
+    const stringDraft = draftFromCompatibility({ contentFormat: 'string' })
+    expect(stringDraft.contentFormat).toBe('string')
+    expect(compatibilityFromDraft(stringDraft)).toEqual({ contentFormat: 'string' })
+    // Не задано — «авто» (сервер поставит строку).
+    expect(draftFromCompatibility({}).contentFormat).toBe('')
+    expect(compatibilityFromDraft(emptyCompatibilityDraft())).toBeNull()
+  })
+
   it('cacheFormat/requireFinishReason: «авто» не попадает в объект, явные значения — попадают', () => {
     const auto = draftFromCompatibility({})
     expect(auto.cacheFormat).toBe('')

@@ -20,6 +20,9 @@ describe('resolveModelCompatibility — порядок «модель → про
       supportsToolChoice: true,
       requireFinishReason: true,
       supportsEffortUpdates: false,
+      // ADR-117: форма `content` по умолчанию — строка (каноническая форма
+      // Chat Completions; массив частей отвергают строгие парсеры).
+      contentFormat: 'string',
       // ADR-115: без эвристики (её считает `detectCompatibilityHeuristics`)
       // нативных медиа нет.
       supportsNativeVideo: false,
@@ -124,6 +127,23 @@ describe('resolveModelCompatibility — порядок «модель → про
     expect(resolveModelCompatibility(undefined, undefined, heuristics).cacheFormat).toBeUndefined();
   });
 
+  it('contentFormat: дефолт string, модель перекрывает провайдера, эвристики не задают', () => {
+    // Дефолт — `'string'`: каноническая форма Chat Completions (строгие парсеры
+    // вроде magnitude отвечают `400 invalid type: sequence, expected a string`).
+    expect(resolveModelCompatibility().contentFormat).toBe('string');
+    expect(resolveModelCompatibility({ contentFormat: 'parts' }).contentFormat).toBe('parts');
+    // Модель перекрывает провайдера (в т.ч. обратно на дефолт).
+    expect(
+      resolveModelCompatibility({ contentFormat: 'parts' }, { contentFormat: 'string' }).contentFormat,
+    ).toBe('string');
+    expect(
+      resolveModelCompatibility({ contentFormat: 'string' }, { contentFormat: 'parts' }).contentFormat,
+    ).toBe('parts');
+    // Эвристики contentFormat не задают — поведение существующих записей не меняется.
+    const heuristics = detectCompatibilityHeuristics({ providerType: 'openai', modelId: 'gpt-4o' });
+    expect(resolveModelCompatibility(undefined, undefined, heuristics).contentFormat).toBe('string');
+  });
+
   it('supportsEffortUpdates: дефолт false, только явное значение, модель перекрывает провайдера', () => {
     expect(resolveModelCompatibility().supportsEffortUpdates).toBe(false);
     expect(resolveModelCompatibility({ supportsEffortUpdates: true }).supportsEffortUpdates).toBe(true);
@@ -191,6 +211,15 @@ describe('mergeModelCompatibility — наложение слоёв', () => {
   it('пустые слои дают пустой объект', () => {
     expect(mergeModelCompatibility(undefined, {}, undefined)).toEqual({});
   });
+
+  it('contentFormat: поздний слой перекрывает, undefined не перетирает', () => {
+    expect(mergeModelCompatibility({ contentFormat: 'parts' }, { contentFormat: undefined })).toEqual({
+      contentFormat: 'parts',
+    });
+    expect(mergeModelCompatibility({ contentFormat: 'parts' }, { contentFormat: 'string' })).toEqual({
+      contentFormat: 'string',
+    });
+  });
 });
 
 describe('parseModelCompatibilityInput — API-контракт', () => {
@@ -255,6 +284,22 @@ describe('parseModelCompatibilityInput — API-контракт', () => {
       const result = parseModelCompatibilityInput({ cacheFormat: bad });
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.reason).toContain('cacheFormat');
+    }
+  });
+
+  it('contentFormat: принимаются только string/parts', () => {
+    expect(parseModelCompatibilityInput({ contentFormat: 'string' })).toEqual({
+      ok: true,
+      value: { contentFormat: 'string' },
+    });
+    expect(parseModelCompatibilityInput({ contentFormat: 'parts' })).toEqual({
+      ok: true,
+      value: { contentFormat: 'parts' },
+    });
+    for (const bad of ['array', 'text', '', null, 1, true, ['parts']]) {
+      const result = parseModelCompatibilityInput({ contentFormat: bad });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.reason).toContain('contentFormat');
     }
   });
 

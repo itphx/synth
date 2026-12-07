@@ -3845,7 +3845,10 @@
   (`stream_options.include_usage`, дефолт включён), `supportsToolChoice` (у нативного Ollama — `false`),
   `cacheFormat` (`anthropic`/`alibaba` — inline-маркеры `cache_control` в openai-теле: последний tool +
   system + хвост / только system + хвост, бюджет ≤4, `prompt_cache_key` при заданном значении не
-  отправляется; без `cacheFormat` — прежний implicit prefix caching), `requireFinishReason` (дефолт
+  отправляется; без `cacheFormat` — прежний implicit prefix caching), `contentFormat` (`string` — дефолт:
+  `content` строкой, массив частей только при media-вложениях; `parts` — legacy: текст всегда массивом
+  частей; строгие парсеры вроде magnitude отвечают `400 invalid type: sequence, expected a string` на
+  массив текстовых частей — `_formatContent` в `providers/openai.ts`), `requireFinishReason` (дефолт
   `true` — стрим без `finish_reason` = incomplete-stream, ошибка невосстановимая: паттерн в
   `UNRECOVERABLE_PATTERNS`). `supportsEffortUpdates` (дефолт `false`, **без авто-эвристики** — только
   явное `true`: флаг меняет тело запроса, и угадывание отправило бы `output_config` шлюзам без
