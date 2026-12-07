@@ -26,6 +26,7 @@ import type { EventBus } from '../../events/bus.js';
 import type { EventType } from '@itphx/synth-shared';
 import type { HookBus } from '../hooks/hook-bus.js';
 import type { BackgroundRunRepository } from '../../storage/ports/background-run-repository.js';
+import { COLLECTION_LIMIT_MAX } from '../../storage/ports/collection-limit.js';
 import { renderTodosSection } from '../tools/todo.js';
 import {
   BackgroundLimitExceededError,
@@ -397,6 +398,22 @@ export class BackgroundRunService {
     return this._repository.get(id);
   }
 
+  /**
+   * Запись прогона по id процесса у порта исполнения (`proc_<uuid>`).
+   *
+   * Совместимость с уведомлениями старого формата: раньше конверт
+   * `<process processID="proc_…">` нёс id порта, а тулы `process_logs`/
+   * `process_stop` ищут запись по `bgr_…` — модель, передавшая `proc_…`,
+   * получала «не найден». По `proc_…` ищем среди свежих записей (список
+   * «свежие первыми»): адрес процесса — недавно созданный прогон, он в
+   * голове выборки, поэтому потолка `COLLECTION_LIMIT_MAX` достаточно.
+   */
+  async getByProcessId(processId: string): Promise<BackgroundRunRecord | null> {
+    if (!processId) return null;
+    const runs = await this._repository.list({ limit: COLLECTION_LIMIT_MAX });
+    return runs.find((r) => r.processId === processId) ?? null;
+  }
+
   /** Список прогонов (прокси к порту) — свежие первыми. */
   async list(filter?: Parameters<BackgroundRunRepository['list']>[0]): Promise<BackgroundRunRecord[]> {
     return this._repository.list(filter);
@@ -726,7 +743,12 @@ export function buildSubagentNotification(
  * (PROP-097).
  *
  * Формат — компактный XML-блок (его удобно прочитать и модели, и человеку):
- * `<process processID="…" state="exited|failed|killed" command="…">\n<хвост лога>\n</process>`.
+ * `<process processID="…" [execId="…"] state="exited|failed|killed" command="…">\n<хвост лога>\n</process>`.
+ *
+ * `processID` — **адрес записи реестра** (`bgr_…`): по нему модель обращается
+ * к `process_logs`/`process_stop`. `execId` — id процесса у порта исполнения
+ * (`proc_…`), отдельным атрибутом: раньше его подставляли в `processID`, из-за
+ * чего тулы искали запись по `proc_…` и отвечали «не найден».
  *
  * Тело — **хвост лога** (запись `summary`, ≤4000 символов). Лог — сырой вывод
  * процесса: обфускация (ADR-036) применяется к тому, что уходит в LLM-запрос
@@ -743,8 +765,9 @@ export function buildProcessNotification(
     : state === 'cancelled' ? 'killed'
       : 'exited';
   const tail = record.summary ?? '';
+  const execIdAttr = record.processId ? ` execId="${escapeXmlAttr(record.processId)}"` : '';
   const content = [
-    `<process processID="${escapeXmlAttr(record.processId ?? record.id)}" state="${stateLabel}" command="${escapeXmlAttr(record.command ?? '')}">`,
+    `<process processID="${escapeXmlAttr(record.id)}"${execIdAttr} state="${stateLabel}" command="${escapeXmlAttr(record.command ?? '')}">`,
     tail,
     '</process>',
   ].join('\n');
@@ -838,7 +861,8 @@ export function buildRelayedProcessNotification(
     : state === 'cancelled' ? 'killed'
       : 'exited';
   const attrs = [
-    `processID="${escapeXmlAttr(record.processId ?? record.id)}"`,
+    `processID="${escapeXmlAttr(record.id)}"`,
+    ...(record.processId ? [`execId="${escapeXmlAttr(record.processId)}"`] : []),
     `state="${stateLabel}"`,
     `command="${escapeXmlAttr(record.command ?? '')}"`,
     ...(record.exitCode !== undefined ? [`exit="${record.exitCode}"`] : []),

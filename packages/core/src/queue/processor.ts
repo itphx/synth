@@ -1723,6 +1723,13 @@ export interface EnqueueOptions {
    * нельзя.
    */
   onAccepted?: (message: Message) => void;
+  /**
+   * Приоритетная постановка в **начало** очереди (ADR-111/ADR-113): результат
+   * уже выполненной фоновой работы (уведомление о завершении прогона) не
+   * должен ждать, пока разберут очередь реплик человека. По умолчанию —
+   * пользовательский ввод в конец (FIFO).
+   */
+  atFront?: boolean;
 }
 
 /**
@@ -1757,7 +1764,9 @@ export async function enqueueUserMessage(
     message.principal = options.principal;
   }
 
-  const session = await sessionManager.addPendingMessage(sessionId, message, MAX_PENDING);
+  const session = await sessionManager.addPendingMessage(sessionId, message, MAX_PENDING, {
+    atFront: options?.atFront,
+  });
   if (!session) return null;
 
   // ADR-118 §3: принятое (обфусцированное) сообщение — роуту приёма для снимка
@@ -1795,10 +1804,12 @@ export async function enqueueUserMessage(
   // `message.accepted` (`messageId`, `mode`, `position`). Позиция — 1-based
   // в очереди (`pendingMessages`), `null` — если сообщение уже материализовано
   // в истории (у нас это не так: очередь приняла его только что).
+  // При `atFront` сообщение в начале очереди — позиция 1, а не `length`.
+  const position = session.pendingMessages.findIndex((m) => m.id === message.id) + 1;
   publishMessageAccepted(eventBus, sessionId, {
     messageId: options?.messageId ?? message.id,
     mode: 'queue',
-    position: session.pendingMessages.length,
+    position,
     role: message.role,
     ...(options?.recipient ? { recipient: options.recipient } : {}),
   });
@@ -1815,7 +1826,7 @@ export async function enqueueUserMessage(
     publishMessageEnqueued(eventBus, sessionId, {
       messageId: options?.messageId ?? message.id,
       delivery: 'queue',
-      position: session.pendingMessages.length,
+      position,
       message,
       recipient: options?.recipient ?? sessionOwnerId(session),
     });

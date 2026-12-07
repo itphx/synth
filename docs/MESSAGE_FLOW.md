@@ -1217,6 +1217,13 @@ sequenceDiagram
    user-пузырь; ход, разорванный таким уведомлением, даёт вторую группу с тем же `turn_id` без
    повторной шапки.
 4. «Стоп» такие сообщения не удаляет — они ждут следующего хода.
+5. Доставка — приоритетная и единая для **процессов и фоновых саб-агентов** (один шов
+   `createBackgroundParentNotifier`, `engine/background/notify-parent.ts`): при активном ходе — в
+   `steerInbox` (`enqueueSteerMessage`, применяется на границе шага); при отсутствии хода или
+   исчерпании лимита инъекций (`MAX_STEER_INJECTIONS_PER_TURN = 5`) — в **начало** `pendingMessages`
+   (`enqueueUserMessage(..., { atFront: true })`): это результат уже выполненной работы, он не ждёт
+   очередь реплик человека. Синхронный `task` не затронут (его результат — обычный
+   `tool`-результат в ходе).
 
 ### 8.10 Открытие сессии посреди хода
 
@@ -1881,7 +1888,8 @@ sequenceDiagram
 Контракт фоновой работы (таймаут, вывод, detach) — [ADR-145](./arch_decisions/adr-145-background-timeout-output-detach.md).
 
 1. Фоновая работа завершилась → user-сообщение с `metadata.type = 'background_run_result'` и
-   конвертом `<process …>`/`<subagent …>`; ставится в очередь, публикуется `queue.state`.
+   конвертом `<process …>`/`<subagent …>`; ставится в **начало** `pendingMessages`
+   (`enqueueUserMessage(..., { atFront: true })` — приоритетная доставка), публикуется `queue.state`.
 2. Ход уже закончился (в том числе его остановил пользователь) — сообщение **остаётся** в
    `pendingMessages`: «Стоп» сохраняет очередь целиком (решение владельца 2026-11-01). Автостарта нет.
 3. Следующий ход (отправка пользователя, resume очереди, старт процессора) забирает его обычным
@@ -2142,9 +2150,10 @@ overflow) или mid-turn на границе шага (§5.3, ADR-128). Его 
    (`GatewayProvider`) и в маппинге истории (`sessionMessagesToLlm`) — он чинит уже сохранённые
    повреждённые истории и не заменяет инвариант.
 5. Каналом ходят **все** внешние писатели: уведомление фонового прогона/процесса
-   (`createBackgroundParentNotifier`), результат выхода пайплайна `session` (`notify` в
-   `PipelineExitDeps`), служебная запись о переносе `session_moved` (`notify` в
-   `SessionMoveServiceDeps`). Канал не подключён — `warning` в лог и **никакой** записи в историю
+   (`createBackgroundParentNotifier` — ставится в **начало** `pendingMessages`, `atFront: true`),
+   результат выхода пайплайна `session` (`notify` в `PipelineExitDeps`), служебная запись о
+   переносе `session_moved` (`notify` в `SessionMoveServiceDeps`). Канал не подключён — `warning` в
+   лог и **никакой** записи в историю
    (потеря логируется, а не обходится). Диагностика накопленных дефектов — проверка `tool-pairs`
    в `synth doctor` (хвостовые разрывы — `warn`, разрывы посреди истории — `fail`).
 

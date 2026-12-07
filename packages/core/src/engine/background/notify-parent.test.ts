@@ -20,12 +20,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MessageRole, makeTextPart } from '@itphx/synth-shared';
-import type { Message, Session } from '@itphx/synth-shared';
+import { MessageRole, makeTextPart, MAX_STEER_INJECTIONS_PER_TURN, nowISO } from '@itphx/synth-shared';
+import type { BackgroundRunRecord, Message, Session } from '@itphx/synth-shared';
 import { EventBus } from '../../events/bus.js';
 import { SessionManager } from '../../sessions/manager.js';
 import { FileStore } from '../../storage/file-store.js';
+import { MemoryBackgroundRunRepository } from '../../storage/memory/background-runs.js';
 import { QueueProcessorManager, type ProcessMessageFn } from '../../queue/processor.js';
+import { BackgroundRunService } from './service.js';
 import { createBackgroundParentNotifier } from './notify-parent.js';
 
 /** Сообщение-конверт фонового процесса (как его строит `buildProcessNotification`). */
@@ -390,5 +392,202 @@ describe('createBackgroundParentNotifier — сквозной сценарий (
     // повод писать в обход канала (потеря зафиксирована `warning`-логом).
     expect(loaded?.messages ?? []).toHaveLength(0);
     expect(loaded?.pendingMessages ?? []).toHaveLength(5);
+  });
+});
+
+/** Реплика человека для бэклога очереди (id и текст — отличные от уведомления). */
+function makeHumanMessage(id: string): Message {
+  return {
+    id,
+    role: MessageRole.USER,
+    seq: 0,
+    origin: 'local',
+    parts: [makeTextPart(`human ${id}`)],
+    content: `human ${id}`,
+    createdAt: nowISO(),
+    disabled: false,
+    pinned: false,
+    hidden: false,
+    ephemeral: false,
+    author: 'user',
+    metadata: { stream_id: `stream-${id}` },
+  };
+}
+
+/**
+ * Приоритетная доставка уведомлений (репорт владельца): отчёт о завершении
+ * фонового прогона — результат уже выполненной работы — должен идти в **начало**
+ * `pendingMessages`, а не в конец за репликами человека.
+ *
+ * Здесь реальный `SessionManager` (порядок очереди фактически меняется), но
+ * процессор — мок (`createProcessor` no-op), чтобы очередь не разбиралась
+ * асинхронно и можно было проверять состав.
+ */
+describe('createBackgroundParentNotifier — приоритетная доставка (atFront)', () => {
+  let tmpDir: string;
+  let sessionManager: SessionManager;
+  let eventBus: EventBus;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-bg-notify-front-'));
+    sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+    eventBus = new EventBus();
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function createNotifier(isTurnActive: (sid: string) => Promise<boolean>) {
+    return createBackgroundParentNotifier({
+      sessionManager,
+      eventBus,
+      processorManager: { createProcessor: vi.fn() } as unknown as QueueProcessorManager,
+      processMessage: (async () => ({})) as unknown as ProcessMessageFn,
+      isTurnActive,
+    });
+  }
+
+  it('хода нет: уведомление первое в pendingMessages, даже если в очереди уже есть сообщения', async () => {
+    const session = await sessionManager.createSession({ title: 'parent' });
+    await sessionManager.addPendingMessage(session.id, makeHumanMessage('human-1'));
+    await sessionManager.addPendingMessage(session.id, makeHumanMessage('human-2'));
+
+    const notify = createNotifier(async () => false);
+    await notify(session.id, buildNotification());
+
+    const loaded = (await sessionManager.getSession(session.id))!;
+    expect(loaded.pendingMessages.map((m) => m.id)).toEqual(['msg_1', 'human-1', 'human-2']);
+  });
+
+  it('активный ход: уведомление уходит в steerInbox (как раньше), очередь не трогается', async () => {
+    const session = await sessionManager.createSession({ title: 'parent' });
+    await sessionManager.addPendingMessage(session.id, makeHumanMessage('human-1'));
+
+    const notify = createNotifier(async () => true);
+    await notify(session.id, buildNotification());
+
+    const loaded = (await sessionManager.getSession(session.id))!;
+    expect(loaded.pendingMessages.map((m) => m.id)).toEqual(['human-1']);
+    expect(loaded.steerInbox?.map((m) => m.id)).toEqual(['msg_1']);
+  });
+
+  it('лимит инъекций: уведомление не теряется — идёт в начало очереди, маркер steer снят', async () => {
+    const session = await sessionManager.createSession({ title: 'parent' });
+    // Заполняем `steerInbox` до лимита инъекций на ход.
+    for (let i = 0; i < MAX_STEER_INJECTIONS_PER_TURN; i += 1) {
+      await sessionManager.enqueueSteerMessage(session.id, buildNotification());
+    }
+    await sessionManager.addPendingMessage(session.id, makeHumanMessage('human-1'));
+
+    const notify = createNotifier(async () => true);
+    const message = buildNotification();
+    await notify(session.id, message);
+
+    const loaded = (await sessionManager.getSession(session.id))!;
+    // Steer отклонён по лимиту → обычная очередь, в начало (приоритет сохранён).
+    expect(loaded.pendingMessages.map((m) => m.id)).toEqual(['msg_1', 'human-1']);
+    // Признак инъекции не «протёк» в обычное сообщение очереди.
+    expect(loaded.pendingMessages[0]?.metadata?.steer).toBeUndefined();
+  });
+});
+
+/**
+ * Интеграция (репорт владельца): после нормального конца хода `isTurnActive` —
+ * `false`, и 4 отчёта о завершившихся процессах не должны висеть «В очереди»
+ * за репликами человека. Реальный `SessionManager` + `QueueProcessorManager` +
+ * `BackgroundRunService` + нотификатор: все 4 отчёта доставлены в историю,
+ * очередь разобрана и не остаётся в `queueStopped`.
+ */
+describe('BackgroundRunService + notifier — 4 уведомления после конца хода', () => {
+  let tmpDir: string;
+  let sessionManager: SessionManager;
+  let eventBus: EventBus;
+  let processorManager: QueueProcessorManager;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-bg-notify-int-'));
+    sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+    eventBus = new EventBus();
+    processorManager = new QueueProcessorManager();
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('4 отчёта после конца хода: все доставлены, обработаны, queueStopped снят', async () => {
+    const session = await sessionManager.createSession({ title: 'parent' });
+    const processed: string[] = [];
+    const processMessage: ProcessMessageFn = async (_s, message) => {
+      processed.push(message.id);
+      return {};
+    };
+
+    // Бэклог из реплики человека + осознанно остановленная очередь (символ
+    // инцидента: отчёты висели «В очереди» за репликой). Одна реплика + 4
+    // отчёта = ровно MAX_PENDING (5): все уведомления помещаются в очередь.
+    await sessionManager.addPendingMessage(session.id, makeHumanMessage('human-1'));
+    await sessionManager.mutateMeta(session.id, (meta) => {
+      meta.status.queueStopped = true;
+      meta.status.queueStoppedAt = nowISO();
+    });
+
+    const notify = createBackgroundParentNotifier({
+      sessionManager,
+      eventBus,
+      processorManager,
+      processMessage,
+      isTurnActive: async () => false,
+    });
+
+    let counter = 0;
+    const service = new BackgroundRunService({
+      repository: new MemoryBackgroundRunRepository(),
+      eventBus,
+      limits: { maxSubagentsPerSession: 0, maxProcessesPerSession: 0, maxRunsPerSession: 0 },
+      generateId: () => `p-${++counter}`,
+      onNotifyParent: notify,
+    });
+
+    const runs: BackgroundRunRecord[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      runs.push(await service.startProcess({
+        sessionId: session.id,
+        command: `ssh host-${i}`,
+        cwd: '/tmp',
+      }));
+    }
+    for (const run of runs) {
+      await service.finish(run.id, { status: 'failed', summary: 'ошибка', exitCode: 1 });
+    }
+
+    // Ждём, пока процессор очереди разберёт всё (4 уведомления + 1 реплика).
+    const deadline = Date.now() + 5000;
+    let loaded: Session | null = null;
+    while (Date.now() < deadline) {
+      loaded = await sessionManager.getSession(session.id);
+      if (loaded && loaded.pendingMessages.length === 0 && !loaded.currentStream) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    // Очередь разобрана целиком, ход снят.
+    expect(loaded!.pendingMessages).toHaveLength(0);
+    expect(loaded!.currentStream).toBeUndefined();
+    // Уведомление (роль USER) снимает queueStopped — очередь не остаётся в «Стопе».
+    expect(loaded!.status.queueStopped).toBeUndefined();
+    expect(loaded!.status.queueStoppedAt).toBeUndefined();
+
+    const notifications = loaded!.messages.filter(
+      (m) => m.metadata?.type === 'background_run_result',
+    );
+    // Все 4 отчёта материализованы в истории (обработаны процессором очереди).
+    expect(notifications).toHaveLength(4);
+    // 5 ходов: 4 уведомления + 1 реплика человека.
+    expect(processed).toHaveLength(5);
+    // Первым обработан отчёт о фоне, а не реплика из бэклога (приоритет).
+    const firstIsNotification = loaded!.messages.find((m) => m.id === processed[0])
+      ?.metadata?.type === 'background_run_result';
+    expect(firstIsNotification).toBe(true);
   });
 });

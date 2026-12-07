@@ -246,6 +246,24 @@ describe('Встроенные тулы реестра фоновых прого
       expect(slice.content).toContain('total_bytes=');
     });
 
+    it('находит прогон по id процесса (proc_…) — совместимость со старым форматом уведомления', async () => {
+      const record = await background.startProcess({
+        sessionId,
+        command: 'npm test',
+        cwd: tmpDir,
+        processId: 'proc_compat',
+      });
+      await blobs.write(record.logPath!, 'совместимость\n');
+      await background.finish(record.id, { status: 'completed', exitCode: 0 });
+
+      const result = await processLogsTool.execute({ process_id: 'proc_compat' }, makeCtx());
+
+      expect(result.isError).toBeUndefined();
+      expect(result.content).toContain('совместимость');
+      expect(result.metadata?.run_id).toBe(record.id);
+      expect(result.metadata?.kind).toBe('process');
+    });
+
     it('неизвестный id и чужой прогон — одинаковый отказ process.tool.not_found', async () => {
       const unknown = await processLogsTool.execute({ process_id: 'bgr_unknown' }, makeCtx());
       expect(unknown.isError).toBe(true);
@@ -421,6 +439,23 @@ describe('Встроенные тулы реестра фоновых прого
       const noHandle = await processStopTool.execute({ id: running.id }, makeCtx());
       expect(noHandle.isError).toBe(true);
       expect(noHandle.metadata?.i18n).toMatchObject({ key: 'process.tool.not_running' });
+    });
+
+    it('process_stop: по id процесса (proc_…) — резолвит запись и останавливает', async () => {
+      const run = await background.startProcess({
+        sessionId,
+        command: 'npm test',
+        cwd: tmpDir,
+        processId: 'proc_stop_compat',
+      });
+      const abort = vi.fn();
+      background.registerAbort(run.id, abort);
+
+      const result = await processStopTool.execute({ id: 'proc_stop_compat' }, makeCtx());
+
+      expect(result.isError).toBeUndefined();
+      expect(abort).toHaveBeenCalledTimes(1);
+      expect(result.metadata).toMatchObject({ id: 'proc_stop_compat', status: 'running' });
     });
 
     it('process_stop: чужой/несуществующий id → process.tool.not_found', async () => {

@@ -102,6 +102,23 @@ function runNotFound(runId: string): ToolResult {
   };
 }
 
+/**
+ * Найти прогон по id записи реестра (`bgr_…`) либо, для совместимости, по id
+ * процесса у порта исполнения (`proc_…`).
+ *
+ * Зачем: уведомление о завершении процесса раньше несло в конверте
+ * `processID="proc_…"`, а тулы ищут запись по `bgr_…` — модель, передавшая
+ * `proc_…`, получала «не найден». Новые уведомления отдают `bgr_…`, но уже
+ * записанные в историю уведомления могут нести `proc_…`, поэтому тулы
+ * принимают оба id.
+ */
+async function resolveRun(
+  registry: BackgroundRunService,
+  runId: string,
+): Promise<BackgroundRunRecord | null> {
+  return (await registry.get(runId)) ?? (await registry.getByProcessId(runId));
+}
+
 /** Привести `limit` к допустимому виду: дефолт 20, потолок 100. */
 function resolveLimit(limit: number | undefined): number {
   if (limit === undefined || !Number.isFinite(limit) || limit <= 0) return DEFAULT_LIMIT;
@@ -259,7 +276,7 @@ const processLogsSchema = z
     process_id: z
       .string()
       .min(1)
-      .describe('Id of the background run record (bgr_...) as returned by process_list'),
+      .describe('Id of the background run record (bgr_...) or the process id at the execution port (proc_...); both are accepted'),
     stream: z
       .enum(['stdout', 'stderr', 'combined'])
       .optional()
@@ -312,7 +329,7 @@ export const processLogsTool: ToolDefinition = {
     const registry = extra?.backgroundService;
     if (!registry) return depsUnavailable();
 
-    const record = await registry.get(params.process_id);
+    const record = await resolveRun(registry, params.process_id);
     if (!record) return runNotFound(params.process_id);
 
     // Скоуп: прогон другой сессии выглядит как отсутствующий (без утечки).
@@ -408,7 +425,7 @@ const processRefSchema = z
     id: z
       .string()
       .min(1)
-      .describe('Id of the background run record (bgr_...) as returned by process_list'),
+      .describe('Id of the background run record (bgr_...) or the process id at the execution port (proc_...); both are accepted'),
   })
   .strict();
 
@@ -442,7 +459,7 @@ async function findRunInScope(
   registry: BackgroundRunService,
   runId: string,
 ): Promise<BackgroundRunRecord | null> {
-  const record = await registry.get(runId);
+  const record = await resolveRun(registry, runId);
   if (!record) return null;
   const scope = await resolveScope(ctx, extra);
   return scope.has(record.sessionId) ? record : null;
@@ -473,11 +490,14 @@ export const processStopTool: ToolDefinition = {
     if (!record) return runNotFound(params.id);
     if (record.status !== 'running') return notRunning(params.id);
 
-    const stopped = await registry.stop(params.id);
+    // Останавливаем/читаем по `record.id` (адрес записи реестра): `params.id`
+    // мог быть `proc_…` (старый формат уведомления) — хэндлы и записи в порту
+    // адресуются только по `bgr_…`.
+    const stopped = await registry.stop(record.id);
     if (!stopped) return notRunning(params.id);
 
     // Статус мог обновиться асинхронно (терминальный переход публикует сервис).
-    const updated = (await registry.get(params.id)) ?? record;
+    const updated = (await registry.get(record.id)) ?? record;
     return {
       content: sm('process.tool.stopping', { id: params.id }),
       metadata: {
@@ -517,7 +537,8 @@ export const processDeleteTool: ToolDefinition = {
     if (record.status === 'running') return stillRunning(params.id);
 
     // Guard — в туле (сервисный `remove` намеренно тонкий делегат порта).
-    const removed = await registry.remove(params.id);
+    // Удаляем по `record.id`: `params.id` мог быть `proc_…` (старый формат).
+    const removed = await registry.remove(record.id);
     if (!removed) return runNotFound(params.id);
 
     return {

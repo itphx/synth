@@ -469,3 +469,83 @@ describe('SessionManager — семантика appendMessage и getSessionMeta 
     expect(await manager.getSessionMeta('нет-такой')).toBeNull();
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────
+// Приоритетная постановка в очередь (atFront): уведомления о завершении
+// фоновых прогонов идут в начало `pendingMessages`, а не в конец за репликами
+// человека (FIFO по умолчанию сохраняется для пользовательского ввода).
+// ─────────────────────────────────────────────────────────────────────
+
+describe('SessionManager — addPendingMessage atFront (приоритетная доставка)', () => {
+  let manager: SessionManager;
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-front-'));
+    manager = new SessionManager(new FileStore({ dataDir: tmpDir }), { instanceId: 'me' });
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('atFront вставляет в начало, порядок остальных не меняется', async () => {
+    const session = await manager.createSession({});
+    const a = makeMsg(MessageRole.USER, 'a');
+    const b = makeMsg(MessageRole.USER, 'b');
+    await manager.addPendingMessage(session.id, a);
+    await manager.addPendingMessage(session.id, b);
+
+    const front = makeMsg(MessageRole.USER, 'front');
+    const result = await manager.addPendingMessage(session.id, front, 5, { atFront: true });
+
+    expect(result).not.toBeNull();
+    const loaded = (await manager.getSession(session.id))!;
+    expect(loaded.pendingMessages.map((m) => m.id)).toEqual([front.id, a.id, b.id]);
+  });
+
+  it('без atFront — в конец (FIFO), как раньше', async () => {
+    const session = await manager.createSession({});
+    const a = makeMsg(MessageRole.USER, 'a');
+    await manager.addPendingMessage(session.id, a);
+    const back = makeMsg(MessageRole.USER, 'back');
+    await manager.addPendingMessage(session.id, back);
+
+    const loaded = (await manager.getSession(session.id))!;
+    expect(loaded.pendingMessages.map((m) => m.id)).toEqual([a.id, back.id]);
+  });
+
+  it('atFront снимает queueStopped (USER-роль) и не трогает cancelRequested', async () => {
+    const session = await manager.createSession({});
+    await manager.mutateMeta(session.id, (meta) => {
+      meta.status.queueStopped = true;
+      meta.status.queueStoppedAt = nowISO();
+      meta.status.cancelRequested = true;
+      meta.status.cancelRequestedAt = nowISO();
+    });
+
+    const front = makeMsg(MessageRole.USER, 'front');
+    await manager.addPendingMessage(session.id, front, 5, { atFront: true });
+
+    const loaded = (await manager.getSession(session.id))!;
+    expect(loaded.status.queueStopped).toBeUndefined();
+    expect(loaded.status.queueStoppedAt).toBeUndefined();
+    // «Стоп» сильнее приоритетной доставки: cancelRequested не снимается.
+    expect(loaded.status.cancelRequested).toBe(true);
+  });
+
+  it('atFront соблюдает лимит: при переполнении возвращает null и не пишет', async () => {
+    const session = await manager.createSession({});
+    await manager.addPendingMessage(session.id, makeMsg(MessageRole.USER, 'единственное'), 1);
+    const frozen = '2024-01-01T00:00:00.000Z';
+    await manager.mutateMeta(session.id, (meta) => {
+      meta.updatedAt = frozen;
+    }, { touchUpdatedAt: false });
+
+    const extra = makeMsg(MessageRole.USER, 'лишнее');
+    expect(await manager.addPendingMessage(session.id, extra, 1, { atFront: true })).toBeNull();
+    const loaded = (await manager.getSession(session.id))!;
+    expect(loaded.pendingMessages).toHaveLength(1);
+    expect(loaded.updatedAt).toBe(frozen);
+  });
+});

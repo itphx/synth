@@ -413,6 +413,7 @@ describe('BackgroundRunService — уведомление родителя', () 
       sessionId: 'parent-1',
       command: 'npm test',
       cwd: '/work',
+      processId: 'proc_test',
     });
     await service.finish(record.id, {
       status: 'completed',
@@ -430,9 +431,13 @@ describe('BackgroundRunService — уведомление родителя', () 
     expect(message.metadata?.signal).toBe('SIGTERM');
     expect(message.metadata?.command).toBe('npm test');
     expect(message.metadata?.cwd).toBe('/work');
-    // Конверт для модели не меняется.
-    expect(message.content).toContain('<process processID=');
+    // Конверт для модели: `processID` — адрес записи реестра (bgr_…), по нему
+    // работают process_logs/process_stop; `execId` — id порта исполнения (proc_…).
+    expect(message.content).toContain(`<process processID="${record.id}"`);
+    expect(message.content).toContain('execId="proc_test"');
     expect(message.content).toContain('state="exited"');
+    // `process_id` в метаданных остаётся id порта исполнения (как и раньше).
+    expect(message.metadata?.process_id).toBe('proc_test');
   });
 
   it('уведомление о саб-агентате несёт роль агента и метки прогона', async () => {
@@ -868,6 +873,20 @@ describe('BackgroundRunService — прочее', () => {
 
     expect((await service.get(record.id))?.childSessionId).toBe('child-1');
     expect(await service.get('bgr_missing')).toBeNull();
+  });
+
+  it('getByProcessId находит запись по proc_…, отсутствующий — null', async () => {
+    const { service } = createService();
+    const record = await service.startProcess({
+      sessionId: 'parent-1',
+      command: 'npm test',
+      cwd: '/work',
+      processId: 'proc_by_id',
+    });
+
+    expect((await service.getByProcessId('proc_by_id'))?.id).toBe(record.id);
+    expect(await service.getByProcessId('proc_missing')).toBeNull();
+    expect(await service.getByProcessId('')).toBeNull();
   });
 });
 

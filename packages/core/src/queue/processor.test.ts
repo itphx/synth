@@ -1430,6 +1430,66 @@ describe('enqueueUserMessage / enqueueSteerMessage — message.enqueued', () => 
 });
 
 /**
+ * Приоритетная постановка в очередь (`atFront`): уведомления о завершении
+ * фоновых прогонов идут в начало `pendingMessages` — их обрабатывает процессор
+ * первыми, не дожидаясь, пока разберут очередь реплик человека.
+ */
+describe('enqueueUserMessage — atFront (приоритетная доставка)', () => {
+  let sessionManager: SessionManager;
+  let eventBus: EventBus;
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-qatfront-'));
+    sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+    eventBus = new EventBus();
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('atFront ставит сообщение первым, публикует состав очереди и поднимает процессор', async () => {
+    const session = await sessionManager.createSession({ title: 'Q', userId: 'local' });
+    const events = collectEvents(eventBus, session.id);
+
+    const first = makeMessage();
+    await sessionManager.addPendingMessage(session.id, first);
+
+    const front = makeMessage();
+    const createProcessor = vi.fn();
+    const result = await enqueueUserMessage(
+      sessionManager,
+      eventBus,
+      session.id,
+      front,
+      { createProcessor } as never,
+      (async () => ({})) as never,
+      undefined,
+      { atFront: true },
+    );
+
+    expect(result).not.toBeNull();
+    const loaded = (await sessionManager.getSession(session.id))!;
+    // Уведомление — первым, порядок остальных не меняется.
+    expect(loaded.pendingMessages.map((m) => m.id)).toEqual([front.id, first.id]);
+
+    // `position` — фактическая позиция (1 в начало), а не `length`.
+    const accepted = events.find((e) => e.type === 'message.accepted');
+    expect(accepted!.data.position).toBe(1);
+
+    // Инвариант 27: `queue.state` отражает состав (`items`), а не только счётчики.
+    const state = events.find((e) => e.type === 'queue.state');
+    const items = state!.data.items as Array<{ id: string }>;
+    expect(items.map((item) => item.id)).toEqual([front.id, first.id]);
+
+    // Процессор очереди поднят для сессии.
+    expect(createProcessor).toHaveBeenCalledTimes(1);
+    expect(createProcessor.mock.calls[0]?.[0]).toBe(session.id);
+  });
+});
+
+/**
  * Автопродолжение после рестарта: resume-сообщение уже в истории, но не в
  * `pendingMessages` — процессор обрабатывает его первым, не дублирует историю и
  * не снимает следующее сообщение очереди.

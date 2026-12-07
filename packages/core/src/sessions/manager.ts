@@ -1683,6 +1683,16 @@ export class SessionManager {
        * (`requeueMessages`) флаг не снимает: остановка была осознанной.
        */
       clearQueueStopped?: boolean;
+      /**
+       * Вставить сообщение в **начало** очереди (приоритетная доставка).
+       *
+       * По умолчанию сообщение ставится в конец `pendingMessages` (FIFO) — так
+       * обрабатывается пользовательский ввод: реплики человека читаются в
+       * порядке отправки. `atFront` — для уведомлений о завершении фоновых
+       * прогонов (ADR-111/ADR-113): это результат уже выполненной работы, он
+       * не должен ждать, пока разберут очередь реплик человека.
+       */
+      atFront?: boolean;
     },
   ): Promise<Session | null> {
     if (!message.id) message.id = generateId();
@@ -1695,7 +1705,11 @@ export class SessionManager {
     // Очередь — часть метаданных: атомарная правка без чтения/перезаписи истории.
     const result = await this._storeMutateMeta(sessionId, (meta) => {
       if (meta.pendingMessages.length >= maxPending) return false;
-      meta.pendingMessages = [...meta.pendingMessages, message];
+      // Приоритетная доставка (уведомление о завершении фонового прогона) —
+      // в начало; пользовательский ввод — в конец (FIFO), как раньше.
+      meta.pendingMessages = options?.atFront
+        ? [message, ...meta.pendingMessages]
+        : [...meta.pendingMessages, message];
       // Новый пользовательский ввод возобновляет осознанно остановленную
       // обработку (Stop/stall): очередь снова живёт.
       if (options?.clearQueueStopped !== false && message.role === MessageRole.USER) {

@@ -2494,7 +2494,9 @@
   саб-агенты и фоновые шелл-процессы) и лога фонового процесса; `process_stop` —
   остановка running-прогона (процесс — `SIGTERM`→`SIGKILL`, фоновый саб-агент — abort
   дочернего прогона), `process_delete` — удаление только терминальной записи
-  (`BackgroundRunService.remove`). Скоуп — **«своя сессия +
+  (`BackgroundRunService.remove`). `process_logs`/`process_stop`/`process_delete` принимают **оба**
+  id прогона — `bgr_…` (адрес записи реестра) и `proc_…` (id у порта исполнения), совместимость со
+  старыми уведомлениями, где `processID` нёс `proc_…`. Скоуп — **«своя сессия +
   дочерние»**: видны прогоны текущей сессии и прогоны её дочерних сессий (`task`); чужой
   прогон выглядит как отсутствующий (`process.tool.not_found` — тот же текст, что и для
   несуществующего, существование чужого ресурса не раскрывается). Чтение + управление:
@@ -3286,6 +3288,12 @@
   прогоны не перезапускаются (LLM-циклы — отдельным путём, ADR-149).
   Мастер-выключатель `background.enabled` гейтит **оба** вида фоновой работы:
   `task` (`task.background_disabled`) и `execute_shell` (`process.background_disabled`).
+  Доставка уведомления родителю — приоритетная и единая для процессов и фоновых саб-агентов
+  (`engine/background/notify-parent.ts`, `createBackgroundParentNotifier`): при активном ходе — в
+  `steerInbox`, при отсутствии хода/исчерпании лимита инъекций — в **начало** `pendingMessages`
+  (`enqueueUserMessage(..., { atFront: true })`); конверт процесса — `processID="bgr_…"` (адрес
+  записи) + `execId="proc_…"` (id у порта), раньше `processID` нёс `proc_…` и тулы отвечали «не
+  найден».
 - `engine/processes/*` — ADR-113 (ADR-111): фоновые шелл-процессы. `service.ts`
   (`ProcessService`: `spawn` через `ExecutionPort.spawnBackground`, поток stdout/stderr в лог,
   `stop`, `logs`, **`openLiveLog({sessionId, processId})`**, **`adopt`**, **`readLogAtPath`**;
