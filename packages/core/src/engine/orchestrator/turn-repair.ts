@@ -45,7 +45,15 @@
  * получилась бы рекурсия. Общая часть с писателем стоп-записи — чистая
  * {@link applyTombstones} (одна реализация tombstone на два писателя).
  */
-import { MessageRole, generateId, makeTextPart, nowISO, type Message } from '@itphx/synth-shared';
+import {
+  MESSAGE_REPAIRED_METADATA_KEY,
+  MessageRole,
+  ORPHAN_TOOL_CALLS_REPAIRED,
+  generateId,
+  makeTextPart,
+  nowISO,
+  type Message,
+} from '@itphx/synth-shared';
 import type { EventBus } from '../../events/bus.js';
 import type { SessionManager } from '../../sessions/manager.js';
 import { publishSessionSummary } from '../../sessions/session-events.js';
@@ -361,19 +369,27 @@ interface RepairDeps {
 }
 
 /**
- * Опубликовать добавленные записи: `message.added` по каждой (инвариант 27) и
- * **одну** сводку сессии без истории (`publishSessionSummary`, ADR-148/155 —
- * `session.updated` руками не собираем). `index` = `seq - 1`: `seq` выдаёт порт
- * позиционно, `1..n`.
+ * Опубликовать изменения истории: `message.added` по каждой добавленной записи
+ * (инвариант 27), `message.updated` по каждому изменённому шагу (снят
+ * устаревший `disabled` — бейдж «Шаг не отправлен модели» должен исчезнуть у
+ * других клиентов) и **одну** сводку сессии без истории (`publishSessionSummary`,
+ * ADR-148/155 — `session.updated` руками не собираем). `index` = `seq - 1`:
+ * `seq` выдаёт порт позиционно, `1..n`.
+ *
+ * Сводка публикуется и тогда, когда добавленных сообщений нет, но шаг изменён:
+ * видимое состояние сессии изменилось, а сводка — то, что клиенты перечитывают
+ * после события.
  *
  * Сбой публикации не отменяет запись (она уже состоялась) — только `warning`.
  */
-async function publishAdded(
+async function publishRepairChanges(
   deps: RepairDeps,
   sessionId: string,
   added: readonly Message[],
+  updated: readonly Message[],
 ): Promise<void> {
-  if (!deps.eventBus || added.length === 0) return;
+  if (!deps.eventBus) return;
+  if (added.length === 0 && updated.length === 0) return;
   try {
     for (const message of added) {
       const index = Math.max(0, message.seq - 1);
@@ -382,10 +398,90 @@ async function publishAdded(
         index,
       });
     }
+    for (const message of updated) {
+      const index = Math.max(0, message.seq - 1);
+      deps.eventBus.publish(sessionId, 'message.updated', {
+        message_id: message.id,
+        message: serializeMessage(message, index),
+        index,
+        // Плоское `disabled` — то, что читает UI (`isExcludedFromContext`,
+        // `messageVisibility.ts`): без него шаг остался бы зачёркнутым
+        // («не уходит модели»), хотя сервер его уже не гасит. Полный DTO
+        // (`message`) несёт остальное (метаданные, роль, текст).
+        disabled: message.disabled === true,
+      });
+    }
     await publishSessionSummary(deps.eventBus, deps.sessionManager, sessionId);
   } catch (err) {
-    warning(LOG_GROUP, `не удалось опубликовать записи сессии ${sessionId}: ${errorText(err)}`);
+    warning(LOG_GROUP, `не удалось опубликовать изменения сессии ${sessionId}: ${errorText(err)}`);
   }
+}
+
+/**
+ * Снять маркер `metadata.repaired` (boot-метка «осиротевшие вызовы»), не трогая
+ * прочие поля метаданных. Если после удаления объект метаданных опустел —
+ * удалить его целиком (не оставлять пустой объект без нужды).
+ */
+function clearOrphanRepairMarker(message: Message): void {
+  const metadata = message.metadata;
+  if (!metadata) return;
+  delete metadata[MESSAGE_REPAIRED_METADATA_KEY];
+  if (Object.keys(metadata).length === 0) delete message.metadata;
+}
+
+/**
+ * Снять устаревший `disabled` с assistant-шагов, чьи «осиротевшие» вызовы
+ * доиграны этой мутацией.
+ *
+ * Маркер `disabled:true` + `metadata.repaired='orphan_tool_calls'` ставит boot
+ * (`recoverStreamingMessages`), когда результата вызова ещё нет: подавить шаг
+ * нужно, чтобы модель не получила `assistant(tool_calls)` без пары. Но после
+ * того как `writeClosePlans` дописал результат (резолвер `question`,
+ * доигрывание `task`), маркер устаревает: `suppressDisabledTurns` гасит вместе
+ * с шагом и сам `tool`-результат (его `toolCallId` совпадает с вызовом), и
+ * модель не видит ответа человека — инцидент с `question` после рестарта.
+ *
+ * Снимаем `disabled` только когда **все** вызовы шага закрыты и маркер именно
+ * `orphan_tool_calls` (ручное отключение шага и прочие причины остаются).
+ * Пары ищем только среди **последующих** tool-сообщений (OpenAI-совместимый
+ * порядок) — та же семантика, что у `laterToolMessageIds` в `manager.ts`.
+ *
+ * Возвращает изменённые шаги (порядок — как в истории): по ним вызывающий
+ * публикует `message.updated` (инвариант 27 — бейдж «Шаг не отправлен модели»
+ * читает `metadata.repaired` и должен исчезнуть у других клиентов).
+ */
+function clearStaleOrphanDisabled(
+  messages: Message[],
+  written: ReadonlySet<string>,
+): Message[] {
+  const cleared: Message[] = [];
+  for (let i = 0; i < messages.length; i += 1) {
+    const message = messages[i]!;
+    if (message.role !== MessageRole.ASSISTANT) continue;
+    if (message.disabled !== true) continue;
+    if (message.metadata?.[MESSAGE_REPAIRED_METADATA_KEY] !== ORPHAN_TOOL_CALLS_REPAIRED) continue;
+
+    const calls = toolCallsOf(message);
+    if (calls.length === 0) continue;
+    // Трогаем шаг только если в этой мутации закрыли хотя бы один его вызов:
+    // снятие без записи результата не делаем (иначе повторный проход мог бы
+    // «оживить» шаг, вызовы которого закрыл другой, неведомый путь).
+    if (!calls.some((call) => written.has(call.id))) continue;
+
+    const laterIds = new Set<string>();
+    for (let j = i + 1; j < messages.length; j += 1) {
+      const candidate = messages[j]!;
+      if (candidate.role === MessageRole.TOOL && candidate.toolCallId) {
+        laterIds.add(candidate.toolCallId);
+      }
+    }
+    if (!calls.every((call) => laterIds.has(call.id))) continue;
+
+    message.disabled = false;
+    clearOrphanRepairMarker(message);
+    cleared.push(message);
+  }
+  return cleared;
 }
 
 /**
@@ -398,8 +494,8 @@ async function publishAdded(
  * (инвариант 38). Такие вызовы пропускаются (`skipped`), а не переписываются.
  *
  * `touchUpdatedAt:false` — служебный проход не «оживляет» сессию в списках;
- * `shouldWrite` — запись только если что-то реально дописано (иначе ни история,
- * ни `updatedAt` не меняются).
+ * `shouldWrite` — запись только если что-то реально дописано или снят
+ * устаревший `disabled` (иначе ни история, ни `updatedAt` не меняются).
  *
  * Экспортирован как **единственная** реализация атомарной записи закрытий: её
  * переиспользует доигрывание в начале хода (`turn-repair-replay.ts`), а не
@@ -413,6 +509,7 @@ export async function writeClosePlans(
   if (plans.length === 0) return { applied: [], skipped: 0 };
 
   let added: Message[] = [];
+  let updated: Message[] = [];
   let applied: ClosePlan[] = [];
   try {
     const result = await deps.sessionManager.mutateHistory(
@@ -431,9 +528,28 @@ export async function writeClosePlans(
           appliedPlans.push(plan);
           written.add(plan.call.id);
         }
-        return { added: addedMessages, applied: appliedPlans };
+
+        // Маркер «осиротел» ставится на boot, когда результата ещё нет; после
+        // доигрывания он устаревает. Снимаем `disabled` в **той же** мутации —
+        // вторая перезапись истории нарушила бы точечную семантику (ADR-144).
+        const clearedMessages = written.size > 0
+          ? clearStaleOrphanDisabled(session.messages, written)
+          : [];
+
+        return { added: addedMessages, applied: appliedPlans, updated: clearedMessages };
       },
-      { touchUpdatedAt: false, shouldWrite: (value) => value.added.length > 0 },
+      {
+        touchUpdatedAt: false,
+        // Запись — если дописано сообщение ИЛИ снят `disabled`. При текущем
+        // гейте (снятие возможно только когда `written` непуст, а каждый
+        // `written` добавляет сообщение) второй член избыточен, но оставлен
+        // явно: решение о записи не должно молча потерять правку шагов, если
+        // гейт «только если что-то закрыто» в будущем ослабят. Повторный
+        // проход на уже закрытой истории не пишет: `added` пуст и снимать
+        // нечего (шаг с маркером либо уже разблокирован, либо его вызовы
+        // закрыл не этот шов).
+        shouldWrite: (value) => value.added.length > 0 || value.updated.length > 0,
+      },
     );
     if (!result.ok) {
       warning(
@@ -445,13 +561,14 @@ export async function writeClosePlans(
       return { applied: [], skipped: 0 };
     }
     added = result.value.added;
+    updated = result.value.updated;
     applied = result.value.applied;
   } catch (err) {
     warning(LOG_GROUP, `не удалось закрыть открытые вызовы сессии ${sessionId}: ${errorText(err)}`);
     return { applied: [], skipped: 0 };
   }
 
-  await publishAdded(deps, sessionId, added);
+  await publishRepairChanges(deps, sessionId, added, updated);
   return { applied, skipped: plans.length - applied.length };
 }
 

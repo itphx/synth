@@ -27,7 +27,16 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MessageRole, generateId, makeTextPart, nowISO, type BusEvent, type Message } from '@itphx/synth-shared';
+import {
+  MESSAGE_REPAIRED_METADATA_KEY,
+  MessageRole,
+  ORPHAN_TOOL_CALLS_REPAIRED,
+  generateId,
+  makeTextPart,
+  nowISO,
+  type BusEvent,
+  type Message,
+} from '@itphx/synth-shared';
 import { FileStore } from '../../storage/file-store.js';
 import { SessionManager } from '../../sessions/manager.js';
 import { EventBus } from '../../events/bus.js';
@@ -43,6 +52,8 @@ import {
   findOpenToolCalls,
   findOpenToolCallsInHistory,
   resumeOpenTaskCalls,
+  writeClosePlans,
+  type ClosePlan,
 } from './turn-repair.js';
 
 /** assistant-сообщение с набором вызовов (формат провайдера: `{id, function}`). */
@@ -614,6 +625,38 @@ describe('resumeOpenTaskCalls', () => {
     expect(second).toEqual({ resumed: 0, failed: 0, tombstoned: 0 });
   });
 
+  /**
+   * Класс дефекта «устаревший `disabled` после доигрывания вызова» для `task`:
+   * boot (`recoverStreamingMessages`) помечает шаг с открытым вызовом `disabled`
+   * + `repaired='orphan_tool_calls'`; после того как `resumeOpenTaskCalls`
+   * дописал итог ребёнка, маркер должен сняться — иначе `suppressDisabledTurns`
+   * погасит и шаг, и сам результат.
+   */
+  it('доигранный task-вызов снимает устаревший disabled (boot-маркер orphan_tool_calls)', async () => {
+    const parentId = await makeParent([{ id: 'call_task', name: 'task' }]);
+    await makeChild(parentId, 'call_task');
+    await sessionManager.mutateHistory(parentId, (session) => {
+      const step = session.messages.find((m) => m.role === MessageRole.ASSISTANT)!;
+      step.disabled = true;
+      step.metadata = { [MESSAGE_REPAIRED_METADATA_KEY]: ORPHAN_TOOL_CALLS_REPAIRED };
+    });
+
+    const result = await resumeOpenTaskCalls({
+      sessionManager,
+      eventBus,
+      sessionId: parentId,
+      resumeChild: async () => ({ content: '<task_result>итог</task_result>' }),
+    });
+
+    expect(result.resumed).toBe(1);
+    const parent = (await sessionManager.getSession(parentId))!;
+    const step = parent.messages.find((m) => m.role === MessageRole.ASSISTANT)!;
+    expect(step.disabled).toBe(false);
+    expect(step.metadata?.[MESSAGE_REPAIRED_METADATA_KEY]).toBeUndefined();
+    const tool = parent.messages.find((m) => m.role === MessageRole.TOOL)!;
+    expect(tool.toolCallId).toBe('call_task');
+  });
+
   // ── ADR-155 (аддендум B2): подтверждение прав как resume-исход ──
 
   /**
@@ -773,5 +816,188 @@ describe('resumeOpenTaskCalls', () => {
     expect(await findOpenToolCalls(sessionManager, parentId)).toEqual([
       { id: 'call_shell', name: 'execute_shell' },
     ]);
+  });
+});
+
+describe('writeClosePlans: снятие устаревшего disabled после доигрывания', () => {
+  let tmpDir: string;
+  let sessionManager: SessionManager;
+  let eventBus: EventBus;
+  let events: BusEvent[];
+  let unsubscribeAll: () => void;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-turn-repair-disabled-'));
+    sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+    eventBus = new EventBus();
+    events = [];
+    unsubscribeAll = eventBus.subscribeAll((e) => events.push(e));
+  });
+
+  afterEach(async () => {
+    unsubscribeAll();
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  /** Assistant-шаг с boot-маркером «осиротевшие вызовы» (как ставит recovery). */
+  function makeDisabledOrphanStep(calls: Array<{ id: string; name: string }>): Message {
+    const step = makeAssistant('батч', calls);
+    step.disabled = true;
+    step.metadata = { [MESSAGE_REPAIRED_METADATA_KEY]: ORPHAN_TOOL_CALLS_REPAIRED };
+    return step;
+  }
+
+  /** Сессия: user + disabled-шаг с вызовами; уже закрытые вызовы — в истории. */
+  async function makeSession(
+    calls: Array<{ id: string; name: string }>,
+    preClosed: Array<{ id: string; content: string }> = [],
+  ): Promise<string> {
+    const session = await sessionManager.createSession({ title: 'Disabled' });
+    await sessionManager.addMessage(session.id, makeUser('сделай'));
+    await sessionManager.addMessage(session.id, makeDisabledOrphanStep(calls));
+    for (const closed of preClosed) {
+      await sessionManager.addMessage(session.id, makeToolResult(closed.id, closed.content));
+    }
+    return session.id;
+  }
+
+  function plan(callId: string): ClosePlan {
+    return {
+      call: { id: callId, name: 'execute_shell' },
+      content: 'готово',
+      metadata: { repair: 'repaired' },
+      kind: 'resolved',
+    };
+  }
+
+  it('два вызова, закрыт один → disabled остаётся', async () => {
+    const sessionId = await makeSession([
+      { id: 'call_1', name: 'execute_shell' },
+      { id: 'call_2', name: 'execute_shell' },
+    ]);
+
+    await writeClosePlans({ sessionManager, eventBus }, sessionId, [plan('call_1')]);
+
+    const session = (await sessionManager.getSession(sessionId))!;
+    const step = session.messages.find((m) => m.role === MessageRole.ASSISTANT)!;
+    expect(step.disabled).toBe(true);
+    expect(step.metadata?.[MESSAGE_REPAIRED_METADATA_KEY]).toBe(ORPHAN_TOOL_CALLS_REPAIRED);
+  });
+
+  it('два вызова, закрыты оба → disabled снимается', async () => {
+    const sessionId = await makeSession(
+      [
+        { id: 'call_1', name: 'execute_shell' },
+        { id: 'call_2', name: 'execute_shell' },
+      ],
+      [{ id: 'call_1', content: 'первый готов' }],
+    );
+
+    await writeClosePlans({ sessionManager, eventBus }, sessionId, [plan('call_2')]);
+
+    const session = (await sessionManager.getSession(sessionId))!;
+    const step = session.messages.find((m) => m.role === MessageRole.ASSISTANT)!;
+    expect(step.disabled).toBe(false);
+    expect(step.metadata?.[MESSAGE_REPAIRED_METADATA_KEY]).toBeUndefined();
+  });
+
+  it('disabled без маркера orphan_tool_calls (ручное отключение) не снимается', async () => {
+    const sessionId = await makeSession([{ id: 'call_1', name: 'execute_shell' }]);
+    await sessionManager.mutateHistory(sessionId, (session) => {
+      const step = session.messages.find((m) => m.role === MessageRole.ASSISTANT)!;
+      step.disabled = true;
+      step.metadata = { user_disabled: true };
+    });
+
+    await writeClosePlans({ sessionManager, eventBus }, sessionId, [plan('call_1')]);
+
+    const session = (await sessionManager.getSession(sessionId))!;
+    const step = session.messages.find((m) => m.role === MessageRole.ASSISTANT)!;
+    expect(step.disabled).toBe(true);
+    expect(step.metadata?.[MESSAGE_REPAIRED_METADATA_KEY]).toBeUndefined();
+    expect(step.metadata?.user_disabled).toBe(true);
+  });
+
+  it('опустевший metadata удаляется целиком (без пустого объекта)', async () => {
+    const sessionId = await makeSession([{ id: 'call_1', name: 'execute_shell' }]);
+
+    await writeClosePlans({ sessionManager, eventBus }, sessionId, [plan('call_1')]);
+
+    const session = (await sessionManager.getSession(sessionId))!;
+    const step = session.messages.find((m) => m.role === MessageRole.ASSISTANT)!;
+    expect(step.disabled).toBe(false);
+    // Metadata содержал только маркер `repaired` — после удаления его нет вовсе.
+    expect(step.metadata).toBeUndefined();
+  });
+
+  it('прочие поля metadata сохраняются при снятии маркера', async () => {
+    const sessionId = await makeSession([{ id: 'call_1', name: 'execute_shell' }]);
+    await sessionManager.mutateHistory(sessionId, (session) => {
+      const step = session.messages.find((m) => m.role === MessageRole.ASSISTANT)!;
+      step.metadata = {
+        [MESSAGE_REPAIRED_METADATA_KEY]: ORPHAN_TOOL_CALLS_REPAIRED,
+        tool_chain: true,
+        stream_id: 's1',
+      };
+    });
+
+    await writeClosePlans({ sessionManager, eventBus }, sessionId, [plan('call_1')]);
+
+    const session = (await sessionManager.getSession(sessionId))!;
+    const step = session.messages.find((m) => m.role === MessageRole.ASSISTANT)!;
+    expect(step.disabled).toBe(false);
+    expect(step.metadata).toEqual({ tool_chain: true, stream_id: 's1' });
+  });
+
+  // ── Инвариант 27: снятие `disabled` — видимая мутация → событие ──
+
+  it('снятие disabled публикует message.updated с message_id и полным DTO шага', async () => {
+    const sessionId = await makeSession([{ id: 'call_1', name: 'execute_shell' }]);
+
+    await writeClosePlans({ sessionManager, eventBus }, sessionId, [plan('call_1')]);
+
+    const step = (await sessionManager.getSession(sessionId))!.messages
+      .find((m) => m.role === MessageRole.ASSISTANT)!;
+    const updatedEvents = events.filter((e) => e.type === 'message.updated');
+    expect(updatedEvents).toHaveLength(1);
+    const data = updatedEvents[0]!.data as {
+      message_id?: string;
+      disabled?: boolean;
+      message?: { disabled?: boolean; metadata?: Record<string, unknown> | null };
+    };
+    expect(data.message_id).toBe(step.id);
+    // Полный DTO: бейдж «Шаг не отправлен модели» читает `disabled`/`metadata.repaired`.
+    expect(data.message?.disabled).toBe(false);
+    expect(data.message?.metadata?.repaired).toBeUndefined();
+    // Плоское `disabled` — то, что читает UI (`isExcludedFromContext`): без него
+    // шаг остался бы зачёркнутым («не уходит модели»), хотя сервер его не гасит.
+    expect(data.disabled).toBe(false);
+  });
+
+  it('частичное закрытие (один из двух вызовов) не публикует message.updated', async () => {
+    const sessionId = await makeSession([
+      { id: 'call_1', name: 'execute_shell' },
+      { id: 'call_2', name: 'execute_shell' },
+    ]);
+
+    await writeClosePlans({ sessionManager, eventBus }, sessionId, [plan('call_1')]);
+
+    expect(events.filter((e) => e.type === 'message.updated')).toHaveLength(0);
+    // Закрытый вызов по-прежнему публикует своё `message.added`.
+    expect(events.filter((e) => e.type === 'message.added')).toHaveLength(1);
+  });
+
+  it('ручное отключение (маркер не orphan_tool_calls) не публикует message.updated', async () => {
+    const sessionId = await makeSession([{ id: 'call_1', name: 'execute_shell' }]);
+    await sessionManager.mutateHistory(sessionId, (session) => {
+      const step = session.messages.find((m) => m.role === MessageRole.ASSISTANT)!;
+      step.disabled = true;
+      step.metadata = { user_disabled: true };
+    });
+
+    await writeClosePlans({ sessionManager, eventBus }, sessionId, [plan('call_1')]);
+
+    expect(events.filter((e) => e.type === 'message.updated')).toHaveLength(0);
+    expect(events.filter((e) => e.type === 'message.added')).toHaveLength(1);
   });
 });
