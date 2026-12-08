@@ -99,7 +99,10 @@ jobs:
     name: Тесты @itphx/synth-core
     runs-on: synth-ci
     needs: test-shared
-    timeout-minutes: 10
+    # 855 файлов / ~15 000 тестов: на текущем раннере suite не влезает в 10 минут
+    # (18.11 — 93 с, 21.11 — 2 м 53 с, с 24.11 — стабильный таймаут). Бюджет с запасом;
+    # если снова упрётся — делить suite на две джобы, а не растить таймаут.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Установка
@@ -113,8 +116,13 @@ jobs:
       # dist должен быть собран до прогона тестов core.
       - name: Сборка @itphx/synth-storage-postgres
         run: pnpm --filter @itphx/synth-storage-postgres build
+      # `--silent=passed-only`: вывод тестов идёт в лог джобы (у core это ~2.5 МБ
+      # шума от EventBus), из-за чего хвост лога теряется. Печатаем только
+      # вывод упавших тестов — диагностика не страдает, лог читается.
+      # Флаг передаётся без `--`: pnpm 12 форвардит его в скрипт как есть
+      # (с `--` он уходил в vitest литеральным аргументом и не работал).
       - name: Тесты
-        run: pnpm --filter @itphx/synth-core test
+        run: pnpm --filter @itphx/synth-core test --silent=passed-only
 
   # Исполнитель (ADR-077). Тесты пакета импортируют `@itphx/synth-core` в
   # рантайме (ExecutionError/egressFetch/InlineExecutionPort), поэтому dist core

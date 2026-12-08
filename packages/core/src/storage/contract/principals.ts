@@ -12,6 +12,26 @@ import { makeProfile, makeProject, makeSession, makeMessage } from './helpers.js
 // ADR-148 этап 2: паритет страницы порта с доменной нарезкой истории.
 import { selectMessagePage } from '../../sessions/message-page.js';
 
+/**
+ * Канонический JSON: ключи объектов отсортированы.
+ *
+ * Нужен там, где сравнивается документ, переживший `jsonb`-колонку PostgreSQL:
+ * `jsonb` нормализует порядок ключей (сортировка по длине, затем побайтово),
+ * поэтому побайтовое сравнение `JSON.stringify` даёт ложное расхождение на
+ * живом PG при полностью совпадающем содержимом (ADR-097).
+ */
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, val: unknown) =>
+    val && typeof val === 'object' && !Array.isArray(val)
+      ? Object.fromEntries(
+          Object.entries(val as Record<string, unknown>).sort(([a], [b]) =>
+            a < b ? -1 : a > b ? 1 : 0,
+          ),
+        )
+      : val,
+  );
+}
+
 /** Паспорт порта `SessionRepository`: round-trip, список, видимость, поиск, сортировка. */
 export function describeSessionRepository(
   name: string,
@@ -196,7 +216,9 @@ export function describeSessionRepository(
       // Legacy-карта — отдельный носитель: ссылки её не создают.
       expect(loaded?.obfuscationMap).toBeUndefined();
       // В ссылках только адрес записи — значений там нет по построению.
-      expect(JSON.stringify(loaded?.obfuscationRefs)).toBe(JSON.stringify(refs));
+      // Сравнение — каноническое (порядок ключей не важен): `jsonb` в PostgreSQL
+      // переставляет ключи, и побайтовое сравнение падало на живом PG.
+      expect(canonicalJson(loaded?.obfuscationRefs)).toBe(canonicalJson(refs));
     });
 
     it('PROP-145: сессия без ссылок читается как undefined (legacy-документ с картой)', async () => {
