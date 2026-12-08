@@ -185,8 +185,30 @@ jobs:
       - name: ESLint
         run: pnpm lint
 
-      - name: Тесты
-        run: pnpm test
+      # Тесты по пакетам — как в ci.yaml (джобы test-*). Один «толстый» `pnpm test`
+      # в одной джобе (852 файла core + 582 ui в одном процессе) давал таймаут и
+      # потерю хвоста лога — падение не видно, раннер вдвое медленнее машины
+      # разработки. Разбиение повторяет джобы ci.yaml с теми же таймаутами и
+      # порядком сборок; `--silent=passed-only` у core (2.5 МБ шума EventBus в логе),
+      # флаг без `--`: pnpm 12 форвардит его в vitest как есть.
+      - name: Тесты @itphx/synth-shared
+        run: pnpm --filter @itphx/synth-shared test
+      - name: Тесты @itphx/synth-core
+        run: pnpm --filter @itphx/synth-core test --silent=passed-only
+      - name: Тесты @itphx/synth-executor
+        run: pnpm --filter @itphx/synth-executor test
+      - name: Тесты @itphx/synth-storage-postgres
+        run: pnpm --filter @itphx/synth-storage-postgres test
+      - name: Тесты @itphx/synth-backend
+        run: pnpm --filter @itphx/synth-backend test
+      - name: Тесты @itphx/synth-sdk
+        run: pnpm --filter @itphx/synth-sdk test
+      - name: Тесты @itphx/synth-ui
+        env:
+          NODE_ENV: test
+        run: pnpm --filter @itphx/synth-ui test
+      - name: Тесты @itphx/synth-plugin-memory
+        run: pnpm --filter @itphx/synth-plugin-memory test
 
   # --- Обязательный внутренний аудит безопасности (гейт релиза) ---
   #
