@@ -64,12 +64,25 @@ interface ServerSession {
   user: User;
   expiresAt: number;
   iat: number;
+  /**
+   * Refresh-токен IdP, полученный при входе (ROPC/code-flow). Живёт **только в
+   * памяти** записи сессии и нужен ровно для одного: best-effort отзыва на IdP
+   * при `POST /auth/logout` (`OidcClient.revokeRefreshToken`). Наружу не
+   * отдаётся ни одним DTO (инвариант 13).
+   */
+  refreshToken?: string;
 }
 
 // In-memory хранилище сессий (для debug mode)
 const sessions = new Map<string, ServerSession>();
 
-// Очистка истёкших сессий каждые 5 минут
+// Очистка истёкших сессий каждые 5 минут.
+//
+// Истечение TTL — **не** выход пользователя: сетевого revoke refresh-токена тут
+// намеренно нет (могло бы быть десятки запросов к IdP на каждом тике, а IdP
+// может быть недоступен). Отзыв делает только явный `POST /auth/logout`; по
+// истечении TTL токен умирает на стороне IdP сам (offline/regular session
+// timeouts Keycloak — `ssoSessionIdleTimeout`/`offlineSessionIdleTimeout`).
 setInterval(() => {
   const now = Date.now();
   for (const [id, session] of sessions) {
@@ -302,17 +315,29 @@ export function createAuthMiddleware(config: AuthMiddlewareConfig) {
     await next();
   });
 
-  // Создать cookie-сессию
-  const createSession = (user: User): string => {
+  // Создать cookie-сессию. `opts.refreshToken` — токен IdP для best-effort
+  // отзыва при выходе (см. `ServerSession.refreshToken`); не задан — отзывать
+  // нечего (api-key/спа-логин без IdP).
+  const createSession = (user: User, opts: { refreshToken?: string } = {}): string => {
     const sessionId = crypto.randomUUID();
     const issuedAt = now();
     sessions.set(sessionId, {
       user,
       expiresAt: issuedAt + sessionMaxAgeMinutes() * 60_000,
       iat: issuedAt,
+      ...(opts.refreshToken ? { refreshToken: opts.refreshToken } : {}),
     });
     return sessionId;
   };
+
+  /**
+   * Refresh-токен записи сессии — **только для отзыва при выходе**.
+   *
+   * Отдельный узкий аксессор, чтобы токен не уходил в DTO: значение читает
+   * только `POST /auth/logout`.
+   */
+  const getSessionRefreshToken = (sessionId: string): string | undefined =>
+    sessions.get(sessionId)?.refreshToken;
 
   // Удалить сессию
   const deleteSessionCookie = (c: Parameters<typeof deleteCookie>[0], sessionId: string): void => {
@@ -340,6 +365,7 @@ export function createAuthMiddleware(config: AuthMiddlewareConfig) {
     isAdmin,
     hasRole,
     createSession,
+    getSessionRefreshToken,
     setSessionCookie,
     deleteSessionCookie,
   };

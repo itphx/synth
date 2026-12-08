@@ -89,7 +89,11 @@ export function createStandaloneHttpServer(opts: StandaloneHttpServerOptions): S
         }
       }
 
-      const response = await app.fetch(webReq, {});
+      // `incoming` в env — единственный способ увидеть socket-адрес пира
+      // (в `Request` его нет). Нужен ограничителям частоты: ключ по адресу
+      // клиента должен браться из настоящего сокета, а не из подделываемого
+      // `X-Forwarded-For` (см. `server/rate-limit.ts`).
+      const response = await app.fetch(webReq, { incoming: req });
       if (!response) {
         res.writeHead(500);
         res.end();

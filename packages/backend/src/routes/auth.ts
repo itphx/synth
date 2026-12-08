@@ -124,31 +124,45 @@ export function createAuthRoutes(
     return c.redirect(authorizeUrl);
   });
 
-  // POST /auth/login — вход по логину/паролю (ROPC) без редиректа на Keycloak
-  app.post('/login', async (c) => {
-    const client = getOidcClient();
-    if (!client) {
-      return c.json({ error: { code: 'BAD_REQUEST', message: t('auth.oidcDisabled', undefined, c) } }, 400);
-    }
-    const body = await c.req.json().catch(() => ({}));
-    const username = body.username ?? body.login;
-    const password = body.password;
-    if (!username || !password) {
-      return c.json({ error: { code: 'VALIDATION_ERROR', message: t('auth.credentialsRequired', undefined, c) } }, 400);
-    }
-    try {
-      const { id_token: idToken, access_token: accessToken } = await client.exchangePassword(username, password);
-      const oidcUser = await client.verifyTokens(idToken, accessToken);
-      const user: User = oidcUserToUser(oidcUser);
-      const sessionId = kit.createSession(user);
-      kit.setSessionCookie(c, sessionId);
-      await linkPrincipalIdentity(user);
-      return c.json({ deployment: 'managed', user: { id: user.id, username: user.username, email: user.email, roles: user.roles } });
-    } catch (err) {
-      console.error('[auth/login] ROPC error:', err);
-      return c.json({ error: { code: 'UNAUTHORIZED', message: t('auth.oidcLoginFailed', undefined, c) } }, 401);
-    }
-  });
+  // POST /auth/login — вход по логину/паролю (ROPC) без редиректа на Keycloak.
+  //
+  // Ограничитель частоты — тот же, что у `POST /auth/spa-login` (5/мин): это тот же
+  // ROPC-класс (проверка пароля человека), и общий лимит на оба входа даёт
+  // одинаковый барьер против перебора, какой уже стоит на спа-входе. Ключ у
+  // `createRateLimiter` — `Authorization` либо `x-forwarded-for`: за прокси без
+  // доверенного проброса адреса все клиенты делят один бакет, поэтому лимит на
+  // reverse-proxy/Ingress и Brute Force Detection в realm остаются обязательными
+  // (см. docs/KEYCLOAK.md §6.5).
+  app.post(
+    '/login',
+    createRateLimiter(5, 60_000, (c) => t('errors.rateLimited.authLogin', undefined, c)),
+    async (c) => {
+      const client = getOidcClient();
+      if (!client) {
+        return c.json({ error: { code: 'BAD_REQUEST', message: t('auth.oidcDisabled', undefined, c) } }, 400);
+      }
+      const body = await c.req.json().catch(() => ({}));
+      const username = body.username ?? body.login;
+      const password = body.password;
+      if (!username || !password) {
+        return c.json({ error: { code: 'VALIDATION_ERROR', message: t('auth.credentialsRequired', undefined, c) } }, 400);
+      }
+      try {
+        const tokens = await client.exchangePassword(username, password);
+        const oidcUser = await client.verifyTokens(tokens.id_token, tokens.access_token);
+        const user: User = oidcUserToUser(oidcUser);
+        // Refresh-токен — только в запись сессии (для best-effort отзыва при
+        // выходе); в ответ он не попадает (инвариант 13).
+        const sessionId = kit.createSession(user, { refreshToken: tokens.refresh_token });
+        kit.setSessionCookie(c, sessionId);
+        await linkPrincipalIdentity(user);
+        return c.json({ deployment: 'managed', user: { id: user.id, username: user.username, email: user.email, roles: user.roles } });
+      } catch (err) {
+        console.error('[auth/login] ROPC error:', err);
+        return c.json({ error: { code: 'UNAUTHORIZED', message: t('auth.oidcLoginFailed', undefined, c) } }, 401);
+      }
+    },
+  );
 
   // GET /auth/callback — обмен кода на токены, верификация, создание сессии
   app.get('/callback', async (c) => {
@@ -166,10 +180,12 @@ export function createAuthRoutes(
     }
 
     try {
-      const { id_token: idToken, access_token: accessToken } = await client.exchangeCode(code);
-      const oidcUser = await client.verifyTokens(idToken, accessToken);
+      const tokens = await client.exchangeCode(code);
+      const oidcUser = await client.verifyTokens(tokens.id_token, tokens.access_token);
       const user: User = oidcUserToUser(oidcUser);
-      const sessionId = kit.createSession(user);
+      // Code-flow тоже сохраняет refresh-токен: иначе выход из такой сессии не
+      // отзывал бы токен на IdP (разное поведение в зависимости от способа входа).
+      const sessionId = kit.createSession(user, { refreshToken: tokens.refresh_token });
       kit.setSessionCookie(c, sessionId);
       await linkPrincipalIdentity(user);
       return c.redirect('/');
@@ -314,11 +330,24 @@ export function createAuthRoutes(
   });
 
   // POST /auth/logout
-  app.post('/logout', (c) => {
+  //
+  // Локальная запись сессии удаляется всегда; refresh-токен IdP — **best-effort**
+  // отзывается до удаления (`OidcClient.revokeRefreshToken`, RFC 7009): ошибка
+  // revoke не меняет ответ (всегда `204`) и не мешает выходу. Токен живёт только
+  // в памяти записи сессии и наружу не отдаётся.
+  app.post('/logout', async (c) => {
     const cookieHeader = c.req.header('Cookie') || '';
     const match = cookieHeader.match(/user_session=([^;]+)/);
-    if (match?.[1]) {
-      kit.deleteSessionCookie(c, match[1]);
+    const sessionId = match?.[1];
+    if (sessionId) {
+      const refreshToken = kit.getSessionRefreshToken?.(sessionId);
+      if (refreshToken) {
+        const client = getOidcClient();
+        // `revokeRefreshToken` сам глушит ошибки/таймаут — но выход не должен
+        // зависеть от IdP даже при неожиданном throw в клиенте.
+        await client?.revokeRefreshToken(refreshToken).catch(() => {});
+      }
+      kit.deleteSessionCookie(c, sessionId);
     }
     return c.body(null, 204);
   });

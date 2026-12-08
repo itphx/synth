@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve as resolvePath } from 'node:path';
-import { resolveDataDir, resolvePort, resolveDefaultWorkspace, resolveWorkspacesRoot, resolveWorkspaceOutsideRootPolicy, resolveSecretKey, resolveStorageBackend, resolvePostgresConfig, resolvePostgresPassword, resolveDegradedMode, resolveStorageRecovery, resolveStorageFallbackDir, resolveIgnoreRules, resolveHome, defaultConfigPath, findConfigPath, resolveProfilesPath, resolveCredentialsPath, resolveMaxUploadBytes, resolveMaxReadBytes, resolveMaxPreviewBytes, ensureFirstRun } from './resolve.js';
+import { resolveDataDir, resolvePort, resolveDefaultWorkspace, resolveWorkspacesRoot, resolveWorkspaceOutsideRootPolicy, resolveSecretKey, resolveStorageBackend, resolvePostgresConfig, resolvePostgresPassword, resolveDegradedMode, resolveStorageRecovery, resolveStorageFallbackDir, resolveIgnoreRules, resolveHome, defaultConfigPath, findConfigPath, resolveProfilesPath, resolveCredentialsPath, resolveMaxUploadBytes, resolveMaxReadBytes, resolveMaxPreviewBytes, resolveCookieSecure, ensureFirstRun } from './resolve.js';
 import { ENV_OVERRIDES, envOverrideName } from './env-overrides.js';
 import { defaultConfig } from './defaults.js';
 import type { SynthConfig } from './types.js';
@@ -334,10 +334,61 @@ describe('resolveMaxPreviewBytes (лимит предпросмотра файл
   });
 });
 
+describe('resolveCookieSecure (флаг Secure cookie-сессии core)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('ни env, ни config → undefined (автоопределение по схеме запроса)', () => {
+    const c: SynthConfig = { ...cfg, auth: { ...cfg.auth, cookieSecure: undefined } };
+    expect(resolveCookieSecure(c, {})).toBeUndefined();
+  });
+
+  it('config.yaml auth.cookieSecure применяется, если env не задан', () => {
+    const on: SynthConfig = { ...cfg, auth: { ...cfg.auth, cookieSecure: true } };
+    const off: SynthConfig = { ...cfg, auth: { ...cfg.auth, cookieSecure: false } };
+    expect(resolveCookieSecure(on, {})).toBe(true);
+    expect(resolveCookieSecure(off, {})).toBe(false);
+  });
+
+  it('env SYNTH_COOKIE_SECURE приоритетнее config (true и false)', () => {
+    const bare: SynthConfig = { ...cfg, auth: { ...cfg.auth, cookieSecure: undefined } };
+    const off: SynthConfig = { ...cfg, auth: { ...cfg.auth, cookieSecure: false } };
+    const on: SynthConfig = { ...cfg, auth: { ...cfg.auth, cookieSecure: true } };
+
+    expect(resolveCookieSecure(bare, { SYNTH_COOKIE_SECURE: 'true' })).toBe(true);
+    expect(resolveCookieSecure(off, { SYNTH_COOKIE_SECURE: 'true' })).toBe(true);
+    // Явный opt-out при конфиге true.
+    expect(resolveCookieSecure(on, { SYNTH_COOKIE_SECURE: 'false' })).toBe(false);
+    // Числовые формы (как у остальных boolean-env).
+    expect(resolveCookieSecure(bare, { SYNTH_COOKIE_SECURE: '1' })).toBe(true);
+    expect(resolveCookieSecure(bare, { SYNTH_COOKIE_SECURE: '0' })).toBe(false);
+  });
+
+  it('невалидное/пустое env → warn + ignore (остаётся config/авто)', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const on: SynthConfig = { ...cfg, auth: { ...cfg.auth, cookieSecure: true } };
+
+    expect(resolveCookieSecure(on, { SYNTH_COOKIE_SECURE: 'yes' })).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    // Пустое значение — тихий игнор, без warn.
+    warn.mockClear();
+    expect(resolveCookieSecure(on, { SYNTH_COOKIE_SECURE: '  ' })).toBe(true);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('не читает реальный process.env, если передан env без переменной', () => {
+    vi.stubEnv('SYNTH_COOKIE_SECURE', 'false');
+    const bare: SynthConfig = { ...cfg, auth: { ...cfg.auth, cookieSecure: undefined } };
+    expect(resolveCookieSecure(bare, {})).toBeUndefined();
+    vi.unstubAllEnvs();
+  });
+});
+
 // Функциональные тесты для ensureDataDir и createDefaultConfig
 // require доступа к реальной ФС, поэтому используют настоящие mkdir/writeFile
 // или оставлены интеграционными (ручной запуск с tmp).
-
 describe('ensureFirstRun (ADR-075: нормализация относительного --data-dir)', () => {
   let dir: string | null = null;
 

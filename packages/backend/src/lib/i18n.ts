@@ -185,6 +185,8 @@ const en: Dictionary = {
   'errors.generic': 'Error',
   'errors.rateLimited.eventKey': 'Event API key rate limit exceeded',
   'errors.rateLimited.identityClaim': 'Too many identity confirmation attempts, try again later',
+  // Слишком частые попытки входа по паролю (ROPC, `POST /auth/login`).
+  'errors.rateLimited.authLogin': 'Too many login attempts, try again later',
   'errors.unavailable.eventsDisabled': 'External event ingestion is disabled',
   // A2 «Живой обрыв связи с БД»: потеря связи у живого инстанса (503).
   'errors.unavailable.storageLost':
@@ -411,6 +413,8 @@ const ru: Dictionary = {
   'errors.generic': 'Ошибка',
   'errors.rateLimited.eventKey': 'Превышен лимит запросов по API-ключу события',
   'errors.rateLimited.identityClaim': 'Слишком много попыток подтверждения идентичности, повторите позже',
+  // Слишком частые попытки входа по паролю (ROPC, `POST /auth/login`).
+  'errors.rateLimited.authLogin': 'Слишком много попыток входа, повторите позже',
   'errors.unavailable.eventsDisabled': 'Приём внешних событий отключён',
   // A2 «Живой обрыв связи с БД»: потеря связи у живого инстанса (503).
   'errors.unavailable.storageLost':

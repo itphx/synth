@@ -181,6 +181,12 @@ from `access_token`.
 
 ```yaml
 auth:
+  # `Secure` flag of the core (standalone) session cookie: omitted — auto-detected
+  # per request (https or `X-Forwarded-Proto: https`); false — deliberate opt-out.
+  cookieSecure: true
+  # Rate limiter for ROPC sign-in in core (standalone / hybrid sign-in), per client
+  # address: `max: 0` disables it. The managed backend has its own limit (5/min).
+  loginRateLimit: { max: 10, windowSeconds: 60 }
   oidc:
     enabled: true
     issuer: "https://keycloak.example.com/realms/synth"
@@ -210,6 +216,7 @@ The `groups` section is **optional** (old configs without it are valid). Details
 | `SYNTH_OIDC_REDIRECT_URI` | Redirect URI: `https://<synth-host>/auth/callback` |
 | `SYNTH_OIDC_CLI_CLIENT_ID` | Public client_id for the local CLI/core (ROPC/device flow), default `synth-cli` (`packages/backend/src/lib/app-config.ts`) |
 | `SYNTH_OIDC_GROUPS_CLAIM` | The claim name with the groups (ADR-140), default `groups` |
+| `SYNTH_COOKIE_SECURE` | `Secure` flag of the core session cookie: `true` — always, `false` — never (opt-out for local http development, logs a single warning). Omitted — auto-detected from the request scheme; takes precedence over `auth.cookieSecure` |
 | `SYNTH_OIDC_GROUPS_ALLOW` | The group name allowlist (ADR-140) — csv (`synth-devs,synth-admins`), spaces are trimmed, empty items are dropped; takes precedence over `config.yaml`; **an empty value — no groups** (fail-closed) |
 
 Priority: env vars > config.yaml (see [CONFIGURATION.md](./CONFIGURATION.md)).
@@ -313,8 +320,8 @@ the Keycloak page — there are exactly two ways in: password
 
 | Contour | Entry point | Who exchanges the password for tokens | Session cookie |
 |---------|-------------|----------------------------------------|----------------|
-| managed (backend) | `POST /auth/login` (`packages/backend/src/routes/auth.ts:128`) | the backend itself: `grant_type=password` + `client_id`/`client_secret` (`packages/backend/src/auth/oidc.ts:134`, `:137`) | `user_session` (`packages/backend/src/routes/auth.ts:144`) |
-| hybrid (core → backend) | `POST /auth/login` on core (`packages/core/src/server/routes/auth.ts:293`) | the core itself: ROPC directly against the IdP token endpoint as the public client `cliClientId` (`packages/core/src/remote/device-flow.ts:375`, `packages/core/src/remote/session.ts:279`) | `synth_session` carrying the server identity (`kind:'server'`, `packages/core/src/server/routes/auth.ts:326`) |
+| managed (backend) | `POST /auth/login` (`packages/backend/src/routes/auth.ts:136`) | the backend itself: `grant_type=password` + `client_id`/`client_secret` (`packages/backend/src/auth/oidc.ts:172`, `:175`) | `user_session` (`packages/backend/src/routes/auth.ts:156`) |
+| hybrid (core → backend) | `POST /auth/login` on core (`packages/core/src/server/routes/auth.ts:337`) | the core itself: ROPC directly against the IdP token endpoint as the public client `cliClientId` (`packages/core/src/remote/device-flow.ts:375`, `packages/core/src/remote/session.ts:279`) | `synth_session` carrying the server identity (`kind:'server'`, `packages/core/src/server/routes/auth.ts:370`) |
 
 It is enabled in Synth by the `auth.oidc` section (see [3.1](#31-configyaml),
 [3.2](#32-environment-variables)) and, on the IdP side, by `Direct Access Grants = ON` on the client
@@ -327,14 +334,14 @@ It is enabled in Synth by the `auth.oidc` section (see [3.1](#31-configyaml),
 2. **The password passes through Synth.** It is never stored: the core keeps only tokens
    (`RemoteCredentials.accessToken`/`refreshToken`, `packages/core/src/remote/session.ts:284`), the
    backend does not retain the password after the exchange, and the log records only the failure fact
-   without the request body (`packages/backend/src/routes/auth.ts:148`). But during sign-in the
+   without the request body (`packages/backend/src/routes/auth.ts:161`). But during sign-in the
    password is in process memory and in the request body to the IdP — therefore TLS to Synth is
    mandatory (see 6.5).
 3. **IdP policies do not apply.** There is no handling of `acr`/`amr`, `prompt=login` or an OTP step
    (a search across `packages/backend/src` and `packages/core/src` finds neither `acr`, `amr`, `otp`
    nor `step-up`). The IdP failure cause is not distinguished: any ROPC failure → `401` with the
-   message "Invalid username or password" (`packages/backend/src/routes/auth.ts:149`, i18n string —
-   `packages/backend/src/lib/i18n.ts:202`).
+   message "Invalid username or password" (`packages/backend/src/routes/auth.ts:162`, i18n string —
+   `packages/backend/src/lib/i18n.ts:204`).
 
 ### 6.2 MFA / step-up / service accounts
 
@@ -353,9 +360,9 @@ If MFA is mandatory, the options are:
   `synth-cli`) — password sign-in in Synth then stops working, and sign-in must go through the
   authorization code flow on the Keycloak side. The `GET /auth/login` → Keycloak redirect exists
   **only in the managed backend** (`packages/backend/src/routes/auth.ts:111`,
-  `packages/backend/src/auth/oidc.ts:88`), and the UI form does not use it; the core
+  `packages/backend/src/auth/oidc.ts:122`), and the UI form does not use it; the core
   (standalone/hybrid) has no such route at all — only ROPC and device flow
-  (`packages/core/src/server/routes/auth.ts:293`, `:341`). **Debt:** UI sign-in through code flow
+  (`packages/core/src/server/routes/auth.ts:337`, `:385`). **Debt:** UI sign-in through code flow
   (and/or device flow) is not implemented in the current version.
 - **Restrict ROPC to the internal contour** (see 6.5) and require MFA at the corporate portal/gateway,
   preventing users from reaching Synth directly.
@@ -370,11 +377,11 @@ and the `state` check:
 
 | Mechanism | Where | What it gives |
 |-----------|-------|---------------|
-| `HttpOnly` | `packages/backend/src/auth/middleware.ts:327` | JS cannot read the cookie — XSS cannot steal the session |
-| `Secure` (default; disabled only by `SYNTH_COOKIE_INSECURE=true`) | `packages/backend/src/auth/middleware.ts:328`, `:17` | the cookie is never sent over http |
-| `SameSite=Lax` | `packages/backend/src/auth/middleware.ts:329` | cross-site `POST`/`PATCH`/`DELETE` **do not carry** the cookie → the mutation is unauthenticated |
+| `HttpOnly` | `packages/backend/src/auth/middleware.ts:352` | JS cannot read the cookie — XSS cannot steal the session |
+| `Secure` (default; disabled only by `SYNTH_COOKIE_INSECURE=true`) | `packages/backend/src/auth/middleware.ts:353`, `:17` | the cookie is never sent over http |
+| `SameSite=Lax` | `packages/backend/src/auth/middleware.ts:354` | cross-site `POST`/`PATCH`/`DELETE` **do not carry** the cookie → the mutation is unauthenticated |
 | CORS allowlist (fail-closed, `credentials: true`) | `packages/backend/src/lib/cors.ts:25`–`:33`, `packages/backend/src/app.ts:309`, `:314` | a foreign origin gets no CORS permission and cannot read the response |
-| `state` cookie in the code flow | `packages/backend/src/routes/auth.ts:18`, `:117`, `:157` | CSRF protection specifically for `GET /auth/callback` |
+| `state` cookie in the code flow | `packages/backend/src/routes/auth.ts:18`, `:117`, `:171` | CSRF protection specifically for `GET /auth/callback` |
 
 What is missing (do not assume otherwise):
 
@@ -384,7 +391,7 @@ What is missing (do not assume otherwise):
   server. What stops an attacker is `SameSite=Lax`
   (the cookie is not sent → the request is anonymous → `401`).
 - **There is no `Content-Type: application/json` requirement.** Bodies are read with `c.req.json()`
-  falling back to `{}` (`packages/backend/src/routes/auth.ts:133`), so a classic cross-site form POST
+  falling back to `{}` (`packages/backend/src/routes/auth.ts:144`), so a classic cross-site form POST
   does reach the handler — but without the cookie, hence unauthenticated.
 
 Residual risks with `SameSite=Lax`:
@@ -400,9 +407,9 @@ implemented in the current version.
 ### 6.4 Where sessions live: process memory (managed) and the cookie itself (standalone)
 
 **Managed backend: sessions live in process memory.** `const sessions = new Map<string, ServerSession>()`
-(`packages/backend/src/auth/middleware.ts:70`); a record is created on sign-in (`:306`), deleted on
-sign-out (`:318`), and expired ones are reaped by a timer every 5 minutes (`:73`). The `user_session`
-cookie carries only a random `crypto.randomUUID()` — a reference to the record (`:307`), no user data.
+(`packages/backend/src/auth/middleware.ts:77`); a record is created on sign-in (`:321`), deleted on
+sign-out (`:343`), and expired ones are reaped by a timer every 5 minutes (`:86`). The `user_session`
+cookie carries only a random `crypto.randomUUID()` — a reference to the record (`:322`), no user data.
 
 The consequences are contour limitations, not settings:
 
@@ -410,35 +417,58 @@ The consequences are contour limitations, not settings:
 |-----------|--------------|
 | Backend restart/redeploy | The records are gone; the user's cookie remains but gets `401` → **everyone is signed out** |
 | Several replicas without sticky sessions | The request hits a replica without the record → random `401`; sticky sessions (or a single replica) are required |
-| Reducing `auth.sessionMaxAgeMinutes` | Also applies to already issued sessions: the term is both the absolute `expiresAt` and `now - iat` against the **current** TTL (`packages/backend/src/auth/middleware.ts:149`–`:150`) |
+| Reducing `auth.sessionMaxAgeMinutes` | Also applies to already issued sessions: the term is both the absolute `expiresAt` and `now - iat` against the **current** TTL (`packages/backend/src/auth/middleware.ts:162`–`:163`) |
 
 **Debt:** there is no distributed session store (Redis/PG) — after a backend restart all sessions start
-from scratch. Sign-out (`POST /auth/logout`) deletes only the local record
-(`packages/backend/src/routes/auth.ts:317`); the IdP refresh token is **not** revoked (the hybrid mode
-does revoke it, best-effort: `packages/core/src/server/routes/auth.ts:445`).
+from scratch. Sign-out (`POST /auth/logout`) deletes the local record
+(`packages/backend/src/routes/auth.ts:338`) and **best-effort revokes the IdP refresh token**
+(`OidcClient.revokeRefreshToken`, RFC 7009 — `packages/backend/src/auth/oidc.ts`: the request goes to
+the `revocation_endpoint` from discovery, errors/ a ~3 s timeout are swallowed and never change the
+`204` response; if discovery has no `revocation_endpoint`, it is a silent no-op with a single debug
+warning). The refresh token itself lives only in the session record's memory
+(`ServerSession.refreshToken`) and is not exposed by any DTO. Session TTL expiry
+(`middleware.ts:86`) does **not** perform a network revoke — deliberate (an unreachable IdP would
+break sign-out); the token dies by the IdP session timeouts.
 
 **Standalone (core): the cookie is self-contained.** The `synth_session` cookie
 (`packages/core/src/auth/local.ts:8`) is an HMAC-SHA256 signed payload `{v:3, kind, [user], iat}`
-(`:18`, `:316`–`:322`); the TTL is verified server-side as `iat` against the current
-`auth.sessionMaxAgeMinutes` (`:301`–`:303`, default 24 h — `:37`). There is no server-side state, so a
+(`:18`, `:398`–`:404`); the TTL is verified server-side as `iat` against the current
+`auth.sessionMaxAgeMinutes` (`:383`–`:385`, default 24 h — `:37`). There is no server-side state, so a
 **core restart does not break the session**. Revocation means rotating the signing key (it is the
-instance's local API key, `:327`/`:333`) or reducing the TTL: either way everyone is signed out at
-once. Note separately: the standalone cookie has no `Secure` flag (`:96`–`:104`) — when publishing the
-instance externally, TLS must terminate in front of it, otherwise the cookie travels over http.
+instance's local API key, `:411`/`:420`) or reducing the TTL: either way everyone is signed out at
+once. The standalone cookie's `Secure` flag is **set automatically per request**: https directly
+(`c.req.url`) or behind a proxy (`X-Forwarded-Proto: https`) → `Secure`; over http — no flag,
+otherwise local sign-in (`http://127.0.0.1:4300`, `http://host:4300`) would lose the cookie
+(`packages/core/src/auth/local.ts:113`–`:144`). Explicit control — `auth.cookieSecure` (`config.yaml`)
+and the env `SYNTH_COOKIE_SECURE=true|false` (env wins), resolver `resolveCookieSecure`
+(`packages/shared/src/config/resolve.ts`); an explicit value overrides auto-detection, and `false` is
+a deliberate opt-out with a single log warning (no values). The proxy must forward the original scheme
+in `X-Forwarded-Proto`, otherwise the cookie goes out without `Secure`.
 
 ### 6.5 What to do in production (checklist)
 
 - **TLS is mandatory.** `Secure` on the managed cookie is on by default; `SYNTH_COOKIE_INSECURE=true`
   is allowed only for local http development and logs a warning
-  (`packages/backend/src/auth/middleware.ts:17`, `:113`). The standalone cookie has no `Secure` — keep
-  it behind a TLS proxy (see 6.4).
+  (`packages/backend/src/auth/middleware.ts:17`, `:126`). The standalone cookie gets `Secure`
+  automatically on https requests (including behind a proxy with `X-Forwarded-Proto: https`); you can
+  force it with `auth.cookieSecure: true` / `SYNTH_COOKIE_SECURE=true` (see 6.4).
 - **ROPC for the internal contour only** (VPN/office network). Public sign-in goes through the IdP
   portal or, once available, code flow (see 6.2).
 - **MFA requirement ⇒ `Direct Access Grants = off`** for the `synth` and `synth-cli` clients (see 6.2);
   remember that password sign-in in the UI then stops working until code flow lands in the UI.
-- **Brute force.** `POST /auth/login` (ROPC) has no rate limiter in Synth — the built-in limiter is
-  only on `POST /auth/spa-login` (5/min, `packages/backend/src/routes/auth.ts:255`). Add a reverse
-  proxy limit and enable Brute Force Detection in the Keycloak realm.
+- **Brute force.** Built-in rate limiters cover both ROPC entries: managed — `POST /auth/login` and
+  `POST /auth/spa-login`, 5/min per key (`createRateLimiter(5, 60_000)`,
+  `packages/backend/src/routes/auth.ts:136`, `:271`); core (standalone / hybrid sign-in) —
+  `POST /auth/login`, **10/min** per client address (`auth.loginRateLimit: {max, windowSeconds}`,
+  default 10/60 s, `max: 0` disables; `packages/core/src/server/rate-limit.ts`). Exceeding it yields
+  `429 RATE_LIMITED` + `Retry-After`. In core the key is the client socket address; behind a TLS proxy
+  without trusted address forwarding all clients share one bucket, so a reverse-proxy limit and
+  Brute Force Detection in the realm remain mandatory.
+  In managed the key is `Authorization`, otherwise `X-Forwarded-For`, otherwise one shared bucket
+  (`packages/backend/src/middleware/rate-limiter.ts`): behind an ingress that forwards the address the
+  limit is per client, while with direct access to the backend the header is client-controlled
+  (rotating it bypasses the limit) — direct public access to the backend is excluded by the default
+  bind (loopback outside a container), and a perimeter limit stays mandatory anyway.
 - **One replica or sticky sessions** for managed (see 6.4), otherwise sessions break on every load
   balancer.
 - **A planned restart signs everyone out** (managed). Warn users; standalone is unaffected.
@@ -446,7 +476,7 @@ instance externally, TLS must terminate in front of it, otherwise the cookie tra
   (the cookie signing key) in standalone. Rotating `client_secret` in the IdP does not revoke issued
   sessions.
 - **Session TTL** — `auth.sessionMaxAgeMinutes` (integer 1…525600 min, default 1440 = 24 h;
-  `packages/shared/src/config/types.ts:459`, `:500`): UI / `GET/PUT/DELETE /api/v2/settings/auth`;
+  `packages/shared/src/config/types.ts:459`, `:523`): UI / `GET/PUT/DELETE /api/v2/settings/auth`;
   a reduction also applies to already issued sessions — see [CONFIGURATION.md](./CONFIGURATION.md)
   §"Session lifetime" (in Russian).
 - **No secrets in config:** `clientSecret` comes only from the secret store/SealedSecret (see 3.1, 3.3).

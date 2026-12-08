@@ -127,6 +127,21 @@ export interface StandaloneConfig {
    */
   sessionMaxAgeMinutes?: number;
   /**
+   * Флаг `Secure` cookie-сессии standalone — **явное** значение (env
+   * `SYNTH_COOKIE_SECURE` > config.yaml `auth.cookieSecure`, резолвер
+   * `resolveCookieSecure`). Не задано — автоопределение по схеме запроса:
+   * https (напрямую либо через прокси с `X-Forwarded-Proto: https`) → `Secure`,
+   * http → без флага (локальный `http://127.0.0.1:4300` продолжает работать).
+   * `false` — осознанный opt-out с однократным warn в лог.
+   */
+  authCookieSecure?: boolean;
+  /**
+   * Ограничитель частоты `POST /auth/login` (ROPC) в core — `auth.loginRateLimit`
+   * (`{max, windowSeconds}`, дефолт 10/мин; `max: 0` — выключен). Ключ — адрес
+   * клиента, превышение → `429 RATE_LIMITED` + `Retry-After`.
+   */
+  loginRateLimit?: { max: number; windowSeconds: number };
+  /**
    * Инъекция часов (`epoch ms`) — **тестовый шов** B1 (срок cookie-сессии и
    * переаутентификация долгоживущих каналов WS/SSE): детерминированные
    * проверки `now - iat` без ожидания реального времени. В проде не задаётся
@@ -410,6 +425,9 @@ export async function createStandaloneApp(config: StandaloneConfig) {
     // TTL cookie-сессии — живой (`auth.sessionMaxAgeMinutes`): приоритет
     // env > runtime > config > 1440, читается на каждую выдачу cookie.
     sessionMaxAgeSeconds: () => sessionMaxAge.getSeconds(),
+    // Флаг `Secure` cookie-сессии: явное значение (env `SYNTH_COOKIE_SECURE` >
+    // config.yaml `auth.cookieSecure`) либо автоопределение по запросу.
+    cookieSecure: config.authCookieSecure,
     // B1: часы процесса (тестовый шов) — от них считаются `iat` и срок сессии.
     now: config.now,
     // ADR-052: service-key аутентифицирует машину в синтетического пользователя
@@ -560,6 +578,8 @@ export async function createStandaloneApp(config: StandaloneConfig) {
     // Профиль владельца инстанса: standalone GET/PUT/PATCH/DELETE /auth/profile
     // работают с локальным стором (в гибриде по-прежнему проксируются на backend).
     profilesStore: storage.profiles,
+    // Анти-брутфорс ROPC-входа: окно на адрес клиента (`auth.loginRateLimit`).
+    loginRateLimit: config.loginRateLimit,
   }));
 
 

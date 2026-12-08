@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Hono } from 'hono';
 import { createHmac } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -574,5 +574,148 @@ describe('createLocalAuth: cookie v3 (iat) — срок жизни и отказ
     const farAhead = createLocalAuth({ apiKey: API_KEY, now: () => BASE_MS + 120_000 });
     const farCookie = issue(farAhead);
     expect(verifier.getCurrentUser(makeContext(`${COOKIE_NAME}=${farCookie}`).c)).toBeNull();
+  });
+});
+
+/**
+ * Флаг `Secure` cookie-сессии standalone.
+ *
+ * До фикса cookie `synth_session` выдавалась БЕЗ `Secure` вообще — по http-схеме
+ * она могла уйти открытым текстом, если инстанс опубликован наружу без прокси.
+ * Теперь: автоопределение по запросу (https/`X-Forwarded-Proto`) плюс явное
+ * управление `auth.cookieSecure`/`SYNTH_COOKIE_SECURE` с приоритетом над авто.
+ */
+describe('createLocalAuth (флаг Secure cookie-сессии)', () => {
+  const SERVER_USER = { id: 'u-1', username: 'lucky', roles: ['ADMIN'] };
+
+  /** Контекст с URL/заголовками — для проверки автоопределения https. */
+  function makeRequestContext(opts: { url?: string; forwardedProto?: string } = {}): {
+    c: ContextLike;
+    headers: Map<string, string>;
+  } {
+    const headers = new Map<string, string>();
+    return {
+      headers,
+      c: {
+        req: {
+          header: (name: string) => {
+            if (name.toLowerCase() === 'x-forwarded-proto') return opts.forwardedProto;
+            return undefined;
+          },
+          ...(opts.url ? { url: opts.url } : {}),
+        },
+        header: (name: string, value: string) => {
+          headers.set(name, value);
+        },
+      },
+    };
+  }
+
+  it('https-запрос → Set-Cookie содержит Secure (local и server cookie)', () => {
+    const auth = createLocalAuth({ apiKey: API_KEY });
+
+    const local = makeRequestContext({ url: 'https://synth.example.test/auth/spa-login' });
+    auth.setSessionCookie(local.c);
+    expect(local.headers.get('Set-Cookie')).toContain('Secure');
+
+    const server = makeRequestContext({ url: 'https://synth.example.test/auth/login' });
+    auth.setServerUserCookie(server.c, SERVER_USER);
+    expect(server.headers.get('Set-Cookie')).toContain('Secure');
+  });
+
+  it('http-запрос → Secure нет (иначе локальный вход по http сломался бы)', () => {
+    const auth = createLocalAuth({ apiKey: API_KEY });
+    const http = makeRequestContext({ url: 'http://127.0.0.1:4300/auth/spa-login' });
+    auth.setSessionCookie(http.c);
+    const setCookie = http.headers.get('Set-Cookie')!;
+    expect(setCookie).not.toContain('Secure');
+    // Остальные атрибуты на месте — регресса по B1 нет.
+    expect(setCookie).toContain('HttpOnly');
+    expect(setCookie).toContain('SameSite=Lax');
+  });
+
+  it('за TLS-прокси (X-Forwarded-Proto: https) → Secure ставится', () => {
+    const auth = createLocalAuth({ apiKey: API_KEY });
+    // До Node схема уже http — решает заголовок прокси.
+    const proxied = makeRequestContext({
+      url: 'http://core:4300/auth/login',
+      forwardedProto: 'https',
+    });
+    auth.setServerUserCookie(proxied.c, SERVER_USER);
+    expect(proxied.headers.get('Set-Cookie')).toContain('Secure');
+
+    // Несколько значений (цепочка прокси) — берётся первое.
+    const chain = makeRequestContext({
+      url: 'http://core:4300/auth/login',
+      forwardedProto: 'https, http',
+    });
+    auth.setSessionCookie(chain.c);
+    expect(chain.headers.get('Set-Cookie')).toContain('Secure');
+
+    // `http` в заголовке — флага нет.
+    const plain = makeRequestContext({ url: 'http://core:4300/auth/login', forwardedProto: 'http' });
+    auth.setSessionCookie(plain.c);
+    expect(plain.headers.get('Set-Cookie')).not.toContain('Secure');
+  });
+
+  it('явный true (config/env) приоритетнее автоопределения: http → есть', () => {
+    const auth = createLocalAuth({ apiKey: API_KEY, cookieSecure: true });
+    const http = makeRequestContext({ url: 'http://127.0.0.1:4300/auth/login' });
+    auth.setSessionCookie(http.c);
+    expect(http.headers.get('Set-Cookie')).toContain('Secure');
+  });
+
+  it('явный false приоритетнее автоопределения: https → нет + однократный warn', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const auth = createLocalAuth({ apiKey: API_KEY, cookieSecure: false });
+      const https = makeRequestContext({ url: 'https://synth.example.test/auth/login' });
+      auth.setServerUserCookie(https.c, SERVER_USER);
+      expect(https.headers.get('Set-Cookie')).not.toContain('Secure');
+
+      const warnings = warn.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('без флага Secure'));
+      expect(warnings).toHaveLength(1);
+      // В предупреждении нет ни значения cookie, ни адреса (инвариант 13).
+      expect(warnings[0]).not.toContain('synth_session=');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('геттер cookieSecure читается на каждую выдачу (runtime-настройка)', () => {
+    let secure: boolean | undefined = undefined;
+    const auth = createLocalAuth({ apiKey: API_KEY, cookieSecure: () => secure });
+
+    const http = makeRequestContext({ url: 'http://127.0.0.1:4300/auth/login' });
+    auth.setSessionCookie(http.c);
+    expect(http.headers.get('Set-Cookie')).not.toContain('Secure');
+
+    secure = true;
+    const http2 = makeRequestContext({ url: 'http://127.0.0.1:4300/auth/login' });
+    auth.setSessionCookie(http2.c);
+    expect(http2.headers.get('Set-Cookie')).toContain('Secure');
+  });
+
+  it('clearSessionCookie повторяет флаг выдачи (иначе браузер не удалит запись)', () => {
+    const auth = createLocalAuth({ apiKey: API_KEY });
+    const ctx = makeRequestContext({ url: 'https://synth.example.test/auth/logout' });
+    auth.clearSessionCookie(ctx.c);
+    const setCookie = ctx.headers.get('Set-Cookie')!;
+    expect(setCookie).toContain('Secure');
+    expect(setCookie).toContain('Max-Age=0');
+  });
+
+  it('cookie с Secure читается на http-запросе: сервер флаг не проверяет', () => {
+    const auth = createLocalAuth({ apiKey: API_KEY });
+    const issued = makeRequestContext({ url: 'https://synth.example.test/auth/login' });
+    auth.setServerUserCookie(issued.c, SERVER_USER);
+    const cookieValue = extractCookieValue(issued.headers.get('Set-Cookie'))!;
+
+    // Отправляем ту же cookie «по http» — валидация сессии от флага не зависит
+    // (Secure — инструкция браузеру, а не серверное условие).
+    const user = auth.getCurrentUser(makeContext(`${COOKIE_NAME}=${cookieValue}`).c);
+    expect(user?.username).toBe('lucky');
   });
 });

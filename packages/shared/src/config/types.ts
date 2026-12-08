@@ -466,6 +466,29 @@ export const DEFAULT_SESSION_MAX_AGE_MINUTES = 1440;
  */
 export const SESSION_MAX_AGE_MINUTES_RANGE = { min: 1, max: 525600 } as const;
 
+/**
+ * Дефолт ограничителя частоты `POST /auth/login` в core (standalone/гибрид):
+ * 10 попыток в минуту на клиента.
+ *
+ * Почему 10, а не 5 (как у backend `POST /auth/spa-login`): standalone-инстанс
+ * обслуживает одного человека, и в UI/CLI бывают серии попыток (опечатка в
+ * пароле, переключение раскладки, повтор после авто-разрыва гибрида) — 5/мин
+ * раздражало бы разработчика и ломало бы паритет с backend-поведением на вид.
+ * При этом 10/мин всё равно превращает перебор из «неограниченно» в ~14 тыс.
+ * попыток в сутки на адрес, то есть медленный перебор обнаруживается и
+ * останавливается (второй слой — Brute Force Detection самого IdP).
+ */
+export const DEFAULT_AUTH_LOGIN_RATE_LIMIT_MAX = 10;
+
+/** Дефолт окна ограничителя частоты `POST /auth/login`, секунды (1 минута). */
+export const DEFAULT_AUTH_LOGIN_RATE_LIMIT_WINDOW_SECONDS = 60;
+
+/** Границы `auth.loginRateLimit.max` (`0` — лимит выключен). */
+export const AUTH_LOGIN_RATE_LIMIT_MAX_RANGE = { min: 0, max: 1000 } as const;
+
+/** Границы `auth.loginRateLimit.windowSeconds`. */
+export const AUTH_LOGIN_RATE_LIMIT_WINDOW_RANGE = { min: 1, max: 3600 } as const;
+
 export const authConfigSchema = z.object({
   debugMode: z.boolean().default(false),
   apiKey: z.string().optional(),
@@ -503,6 +526,49 @@ export const authConfigSchema = z.object({
     .min(SESSION_MAX_AGE_MINUTES_RANGE.min)
     .max(SESSION_MAX_AGE_MINUTES_RANGE.max)
     .default(DEFAULT_SESSION_MAX_AGE_MINUTES),
+  /**
+   * Флаг `Secure` cookie-сессии standalone/core (`synth_session`).
+   *
+   * Три состояния:
+   * - **не задано** (default) — автоопределение по запросу: пришёл по https
+   *   (напрямую либо через прокси с `X-Forwarded-Proto: https`) → `Secure`
+   *   ставится; по http — нет (иначе локальный `http://127.0.0.1:4300` потерял
+   *   бы вход);
+   * - `true` — `Secure` ставится всегда (принудительно; http-клиент тогда
+   *   cookie не сохранит);
+   * - `false` — **осознанный opt-out** (аналог `SYNTH_COOKIE_INSECURE` у
+   *   managed): `Secure` не ставится никогда, в лог пишется однократное
+   *   предупреждение. Допустимо только для локальной http-разработки.
+   *
+   * Приоритет: env `SYNTH_COOKIE_SECURE` > этот ключ > автоопределение
+   * (резолвер `resolveCookieSecure`).
+   */
+  cookieSecure: z.boolean().optional(),
+  /**
+   * Ограничитель частоты `POST /auth/login` (ROPC) в core — standalone и
+   * гибридный прокси входа: `{max, windowSeconds}` на адрес клиента.
+   *
+   * `max: 0` — лимит выключен. Применяется сразу (значение читается на каждый
+   * запрос), рестарт не нужен. Ответ при превышении — `429 RATE_LIMITED` +
+   * `Retry-After`. У managed backend свой лимитер (`POST /auth/login` — тот же
+   * `createRateLimiter(5, 60_000)`, что у `POST /auth/spa-login`).
+   */
+  loginRateLimit: z
+    .object({
+      max: z
+        .number()
+        .int()
+        .min(AUTH_LOGIN_RATE_LIMIT_MAX_RANGE.min)
+        .max(AUTH_LOGIN_RATE_LIMIT_MAX_RANGE.max)
+        .default(DEFAULT_AUTH_LOGIN_RATE_LIMIT_MAX),
+      windowSeconds: z
+        .number()
+        .int()
+        .min(AUTH_LOGIN_RATE_LIMIT_WINDOW_RANGE.min)
+        .max(AUTH_LOGIN_RATE_LIMIT_WINDOW_RANGE.max)
+        .default(DEFAULT_AUTH_LOGIN_RATE_LIMIT_WINDOW_SECONDS),
+    })
+    .prefault({}),
   oidc: z
     .object({
       enabled: z.boolean().default(false),

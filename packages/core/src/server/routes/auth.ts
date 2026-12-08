@@ -1,5 +1,10 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import type { ProfileData, ProfileStore, User } from '@itphx/synth-shared';
+import {
+  DEFAULT_AUTH_LOGIN_RATE_LIMIT_MAX,
+  DEFAULT_AUTH_LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+} from '@itphx/synth-shared/config';
 import { serverUserToUser, type LocalAuthKit, type ServerUserPayload } from '../../auth/local.js';
 import type { RemoteConnection } from '../../remote/connection.js';
 import type { RemoteCredentials, RemoteUser } from '../../remote/types.js';
@@ -8,6 +13,7 @@ import { startDeviceFlow, pollDeviceToken } from '../../remote/device-flow.js';
 import { saveCredentials } from '../../remote/credentials.js';
 import type { DefaultsRepository } from '../../storage/ports/index.js';
 import { resolveAppearanceDefaults } from '../appearance-defaults.js';
+import { createRateLimitMiddleware } from '../rate-limit.js';
 
 /**
  * Remote-зависимости standalone auth-роутов (гибридный режим).
@@ -65,6 +71,26 @@ export interface AuthRoutesRemoteDeps {
    * поведением), а PATCH/DELETE preferences не персистят данные.
    */
   profilesStore?: ProfileStore | null;
+  /**
+   * Ограничитель частоты ROPC-входа (`POST /auth/login`): `{max, windowSeconds}`
+   * на адрес клиента (`auth.loginRateLimit`; `max: 0` — выключен).
+   *
+   * Не задан — дефолт `DEFAULT_AUTH_LOGIN_RATE_LIMIT_MAX`
+   * (`DEFAULT_AUTH_LOGIN_RATE_LIMIT_WINDOW_SECONDS`, 10/мин): тот же порядок,
+   * что 5/мин у managed `POST /auth/spa-login`, но с запасом на серии попыток
+   * (`standalone` — один человек, опечатка в пароле не должна закрывать вход).
+   */
+  loginRateLimit?: { max: number; windowSeconds: number };
+  /**
+   * Текст ошибки `429 RATE_LIMITED` (i18n); по умолчанию — общий русский текст
+   * (как в остальных роутах core).
+   */
+  rateLimitMessage?: (c: Context) => string;
+  /**
+   * Инъекция часов (`epoch ms`) — тестовый шов окна ограничителя частоты
+   * (детерминированно, без ожидания реального времени). В проде не задаётся.
+   */
+  now?: () => number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -198,6 +224,20 @@ export function createAuthRoutes(auth: LocalAuthKit, deps: AuthRoutesRemoteDeps)
   // Активный device flow (один на сервер; новый start перезаписывает старый).
   let activeDeviceFlow: ActiveDeviceFlow | null = null;
 
+  // Анти-брутфорс ROPC-входа (`POST /auth/login`): фиксированное окно на адрес
+  // клиента, ключ — socket-адрес пира (см. `clientAddressKey`). `max: 0`
+  // выключает лимит. Превышение → `429 RATE_LIMITED` + заголовок `Retry-After`.
+  const loginRateLimit = deps.loginRateLimit ?? {
+    max: DEFAULT_AUTH_LOGIN_RATE_LIMIT_MAX,
+    windowSeconds: DEFAULT_AUTH_LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+  };
+  const loginRateLimitGuard = createRateLimitMiddleware({
+    max: loginRateLimit.max,
+    windowMs: loginRateLimit.windowSeconds * 1000,
+    now: deps.now,
+    message: deps.rateLimitMessage,
+  });
+
   // GET /locales — публичный список языков UI (паритет с backend).
   // UI запрашивает его на экране входа; без маршрута консоль браузера
   // показывала 404 (аудит F13).
@@ -289,8 +329,12 @@ export function createAuthRoutes(auth: LocalAuthKit, deps: AuthRoutesRemoteDeps)
    * - после успешного входа best-effort обновляется мета-профиль сервера в
    *   реестре (rememberServer → knownServers/lastServer для формы входа UI);
    * - локальные данные процесса НЕ затрагиваются (единый dataDir).
+   *
+   * Ограничитель частоты: `429 RATE_LIMITED` при превышении окна на адрес
+   * клиента (`auth.loginRateLimit`, дефолт 10/мин) — перебор пароля не должен
+   * быть неограниченным (managed держит тот же смысл на `/auth/spa-login`).
    */
-  app.post('/login', async (c) => {
+  app.post('/login', loginRateLimitGuard, async (c) => {
     const body = await c.req.json().catch(() => ({}));
     const rawServer = typeof body.server === 'string' ? body.server.trim() : '';
     const username = typeof body.username === 'string' ? body.username : '';

@@ -606,6 +606,27 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Security
 
+- **`Secure` flag on the standalone session cookie.** The `synth_session` cookie was issued without
+  `Secure` at all: publishing the instance without a TLS proxy could send it in cleartext. The flag is
+  now **auto-detected per request** (https directly or a proxy with `X-Forwarded-Proto: https`; over
+  http — no flag, otherwise local sign-in at `http://127.0.0.1:4300` would lose the cookie) and can be
+  set explicitly — `auth.cookieSecure` (`config.yaml`) and the env `SYNTH_COOKIE_SECURE=true|false`
+  (env wins, resolver `resolveCookieSecure`); `false` is a deliberate opt-out with a single log
+  warning.
+- **Rate limiter on `POST /auth/login` (ROPC).** Password guessing was unlimited: managed had a
+  limiter only on `/auth/spa-login`, and core had none at all. Managed now applies the same
+  `createRateLimiter(5, 60_000)` to `/auth/login`, and core got a reusable in-memory limiter
+  (`server/rate-limit.ts`, fixed window, injectable clock) configured by
+  `auth.loginRateLimit: {max, windowSeconds}` (default 10/min per client address, `max: 0` disables);
+  exceeding it yields `429 RATE_LIMITED` + `Retry-After`. In core the key is the client socket
+  address, not a spoofable `X-Forwarded-For`.
+- **`POST /auth/logout` in managed revokes the IdP refresh token.** Previously only the local session
+  record was deleted while the refresh token lived on the IdP until expiry — sign-out did not revoke
+  access. `OidcClient.revokeRefreshToken` (RFC 7009, `revocation_endpoint` from discovery, ~3 s
+  timeout) is now called best-effort before the record is deleted: an IdP error/outage is swallowed
+  and never changes the `204`, the log records only the fact and status (no body, no token); if
+  discovery has no `revocation_endpoint` it is a silent no-op. The refresh token itself lives only in
+  the session record's memory and is not exposed by any DTO.
 - **Dependency upgrade from the 0.13.11 audit.** `ws` `^8.20.1` → `^8.23.1` (core/backend/synth),
   `dompurify` `^3.4.17` → `^3.5.1` (ui), `cross-spawn` override `^7.1.1` (transitive through
   `@modelcontextprotocol/client` 2.4.0). Closed `GHSA-37g9-w4hg-h9qr` (ws, high — DoS via unbounded

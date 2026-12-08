@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,6 +6,7 @@ import { Hono } from 'hono';
 import { ensureDataDir } from '@itphx/synth-shared';
 import type { AuthConfig } from '@itphx/synth-shared';
 import { createAuthRoutes } from './auth.js';
+import { OidcClient } from '../auth/oidc.js';
 import { DefaultsStore } from '../lib/defaults-store.js';
 
 // /auth/oidc-meta не использует kit — достаточно заглушки.
@@ -347,5 +348,165 @@ describe('routes/auth: умолчания инстанса (GET/PUT /auth/defaul
     expect(put.status).toBe(200);
     const body = (await put.json()) as { defaults?: Record<string, unknown> };
     expect(body.defaults).not.toHaveProperty('evilField');
+  });
+});
+
+/**
+ * Brute-force: `POST /auth/login` (ROPC) получил тот же ограничитель частоты,
+ * что и `POST /auth/spa-login` (5/мин). До фикса лимита на ROPC-входе не было
+ * вовсе — пароль можно было перебирать без ограничений.
+ */
+describe('routes/auth: POST /auth/login — ограничитель частоты', () => {
+  const login = (app: Hono, ip = '10.0.0.1') =>
+    app.request('/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': ip },
+      body: JSON.stringify({ username: 'ivan', password: 'wrong' }),
+    });
+
+  it('6-й запрос за окно → 429 RATE_LIMITED + Retry-After', async () => {
+    // OIDC выключен → обработчик отвечает 400; лимитер стоит до обработчика,
+    // поэтому считаются все попытки (именно они и являются перебором).
+    const app = makeApp({ ...BASE_CONFIG });
+    for (let i = 0; i < 5; i += 1) {
+      expect((await login(app)).status).toBe(400);
+    }
+    const limited = await login(app);
+    expect(limited.status).toBe(429);
+    const body = (await limited.json()) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe('RATE_LIMITED');
+    expect(body.error.message).toContain('Слишком много попыток входа');
+    expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+  });
+
+  it('изоляция по адресу клиента: другой IP не заблокирован', async () => {
+    const app = makeApp({ ...BASE_CONFIG });
+    for (let i = 0; i < 6; i += 1) {
+      await login(app, '10.0.0.1');
+    }
+    expect((await login(app, '10.0.0.1')).status).toBe(429);
+    // Другой клиент — своё окно.
+    expect((await login(app, '10.0.0.2')).status).toBe(400);
+  });
+});
+
+/**
+ * `POST /auth/logout` отзывает refresh-токен IdP (best-effort, RFC 7009).
+ *
+ * До фикса удалялась только локальная запись сессии: refresh-токен жил на IdP до
+ * истечения, то есть «выход» не отзывал доступ.
+ */
+describe('routes/auth: POST /auth/logout — отзыв refresh-токена IdP', () => {
+  function makeLogoutApp(opts: { refreshToken?: string } = {}) {
+    const deleteSessionCookie = vi.fn();
+    const getSessionRefreshToken = vi.fn(() => opts.refreshToken);
+    const kit = {
+      getCurrentUser: async () => null,
+      deleteSessionCookie,
+      getSessionRefreshToken,
+    };
+    const app = new Hono();
+    app.route('/auth', createAuthRoutes(kit as never, { ...OIDC_ENABLED }));
+    return { app, deleteSessionCookie, getSessionRefreshToken };
+  }
+
+  const logout = (app: Hono, cookie = 'user_session=sess-1') =>
+    app.request('/auth/logout', { method: 'POST', headers: { Cookie: cookie } });
+
+  let revoke: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    revoke = vi.spyOn(OidcClient.prototype, 'revokeRefreshToken').mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('revoke вызывается с сохранённым refresh-токеном, ответ — 204', async () => {
+    const { app, deleteSessionCookie, getSessionRefreshToken } = makeLogoutApp({
+      refreshToken: 'rt-stored',
+    });
+
+    const res = await logout(app);
+    expect(res.status).toBe(204);
+    expect(getSessionRefreshToken).toHaveBeenCalledWith('sess-1');
+    expect(revoke).toHaveBeenCalledWith('rt-stored');
+    expect(deleteSessionCookie).toHaveBeenCalledWith(expect.anything(), 'sess-1');
+    // Токен не попадает в ответ (ни в тело, ни в заголовки).
+    expect(await res.text()).toBe('');
+    expect(JSON.stringify([...res.headers.entries()])).not.toContain('rt-stored');
+  });
+
+  it('logout без токена в записи → всё равно 204, revoke не вызывается', async () => {
+    const { app, deleteSessionCookie } = makeLogoutApp();
+
+    const res = await logout(app);
+    expect(res.status).toBe(204);
+    expect(revoke).not.toHaveBeenCalled();
+    expect(deleteSessionCookie).toHaveBeenCalledWith(expect.anything(), 'sess-1');
+  });
+
+  it('ошибка revoke не ломает logout (204, cookie удалена)', async () => {
+    revoke.mockRejectedValue(new Error('IdP недоступен'));
+    const { app, deleteSessionCookie } = makeLogoutApp({ refreshToken: 'rt-stored' });
+
+    const res = await logout(app);
+    expect(res.status).toBe(204);
+    expect(deleteSessionCookie).toHaveBeenCalled();
+  });
+
+  it('без cookie сессии → 204, ничего не отзывается', async () => {
+    const { app, deleteSessionCookie } = makeLogoutApp({ refreshToken: 'rt-stored' });
+
+    const res = await logout(app, 'other=1');
+    expect(res.status).toBe(204);
+    expect(revoke).not.toHaveBeenCalled();
+    expect(deleteSessionCookie).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Токены IdP (access/refresh) не должны попадать ни в один DTO `/auth/*`
+ * (инвариант 13). Проверяем на «протекающей» записи пользователя: даже если
+ * токены случайно окажутся в объекте, ответы их не содержат.
+ */
+describe('routes/auth: токены IdP не попадают в ответы', () => {
+  const LEAKY_USER = {
+    id: 'u1',
+    username: 'ivan',
+    email: 'ivan@test',
+    roles: ['USER'],
+    preferredLanguage: 'ru',
+    createdAt: '',
+    teamRole: 'USER',
+    notes: '',
+    interviewCompleted: false,
+    refreshToken: 'rt-must-not-leak',
+    access_token: 'at-must-not-leak',
+  };
+
+  function makeUserApp() {
+    const kit = { getCurrentUser: async () => LEAKY_USER };
+    const app = new Hono();
+    app.route('/auth', createAuthRoutes(kit as never, BASE_CONFIG));
+    return app;
+  }
+
+  it('GET /auth/status|session|me|profile не содержат refresh_token/access_token', async () => {
+    const app = makeUserApp();
+    for (const path of ['/auth/status', '/auth/session', '/auth/me', '/auth/profile']) {
+      const res = await app.request(path);
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      expect(text).not.toContain('refresh_token');
+      expect(text).not.toContain('access_token');
+      expect(text).not.toContain('rt-must-not-leak');
+      expect(text).not.toContain('at-must-not-leak');
+      const body = JSON.parse(text) as Record<string, unknown>;
+      const user = (body.user ?? body) as Record<string, unknown>;
+      expect(user).not.toHaveProperty('refreshToken');
+      expect(user).not.toHaveProperty('access_token');
+    }
   });
 });

@@ -43,16 +43,50 @@ export interface OidcDiscovery {
   authorization_endpoint: string;
   token_endpoint: string;
   jwks_uri: string;
+  /**
+   * RFC 7009 endpoint отзыва токенов. **Опционален** (в `OAuth 2.0` он не
+   * обязателен): без него `revokeRefreshToken` — тихий no-op.
+   */
+  revocation_endpoint?: string;
 }
 
 /** Результат обмена authorization code на токены. */
 export interface OidcTokenResult {
   id_token: string;
   access_token: string;
+  /**
+   * Refresh-токен (если IdP его выдал — offline/regular session). Хранится
+   * **только в памяти сессии** (`ServerSession.refreshToken`) для best-effort
+   * отзыва при выходе: никогда не попадает в ответы API, логи и историю.
+   */
+  refresh_token?: string;
 }
+
+/**
+ * Таймаут запроса отзыва refresh-токена, мс.
+ *
+ * Revoke — **best-effort побочное действие**: logout не должен ждать IdP
+ * дольше пары секунд (или вообще упасть, если IdP недоступен).
+ */
+const REVOKE_TIMEOUT_MS = 3000;
 
 /** Известные роли Synth (в realm роли записаны в нижнем регистре). */
 const KNOWN_ROLES = ['ADMIN', 'USER', 'LEAD', 'AUDITOR'] as const;
+
+/**
+ * Однократное `debug`-предупреждение об отсутствии `revocation_endpoint` в
+ * discovery: без него выход из Synth не отзывает refresh-токен на IdP (RFC 7009
+ * endpoint не обязателен). Повторных записей нет — иначе лог шумит на каждый logout.
+ */
+let revocationEndpointMissingWarned = false;
+
+function warnRevocationEndpointMissing(): void {
+  if (revocationEndpointMissingWarned) return;
+  revocationEndpointMissingWarned = true;
+  console.debug(
+    '[auth] в OIDC discovery нет revocation_endpoint — logout не отзывает refresh-токен на IdP',
+  );
+}
 
 /**
  * OIDC-клиент: discovery, authorize URL, обмен кода, верификация JWT.
@@ -124,7 +158,11 @@ export class OidcClient {
     if (!data.id_token || !data.access_token) {
       throw new Error('OIDC token exchange не вернул id_token/access_token');
     }
-    return { id_token: data.id_token, access_token: data.access_token };
+    return {
+      id_token: data.id_token,
+      access_token: data.access_token,
+      ...(data.refresh_token ? { refresh_token: data.refresh_token } : {}),
+    };
   }
 
   /**
@@ -155,7 +193,70 @@ export class OidcClient {
     if (!data.id_token || !data.access_token) {
       throw new Error('OIDC ROPC не вернул id_token/access_token');
     }
-    return { id_token: data.id_token, access_token: data.access_token };
+    return {
+      id_token: data.id_token,
+      access_token: data.access_token,
+      ...(data.refresh_token ? { refresh_token: data.refresh_token } : {}),
+    };
+  }
+
+  /**
+   * Отозвать refresh-токен на IdP (RFC 7009, `POST revocation_endpoint`).
+   *
+   * **Best-effort по контракту:** любые ошибки (сеть, таймаут, `4xx/5xx`)
+   * глушатся — выход из Synth не должен зависеть от доступности IdP. В лог идёт
+   * только факт и статус ответа — **без тела и без самого токена** (инвариант 13).
+   *
+   * Если `revocation_endpoint` в discovery нет — тихий no-op с однократным
+   * `debug`-предупреждением (RFC 7009 не обязывает IdP его публиковать).
+   */
+  async revokeRefreshToken(token: string): Promise<void> {
+    if (!token) return;
+    let endpoint: string | undefined;
+    try {
+      endpoint = (await this.getDiscovery()).revocation_endpoint;
+    } catch (err) {
+      // Дискавери недоступно — отзывать некуда; факт в лог, деталей нет.
+      console.warn(
+        '[auth] revoke refresh-токена пропущен: OIDC discovery недоступно',
+        err instanceof Error ? err.name : '',
+      );
+      return;
+    }
+    if (!endpoint) {
+      warnRevocationEndpointMissing();
+      return;
+    }
+
+    const body = new URLSearchParams({
+      token,
+      token_type_hint: 'refresh_token',
+      client_id: this.config.clientId,
+      client_secret: this.config.clientSecret,
+    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REVOKE_TIMEOUT_MS);
+    try {
+      // ADR-099: revoke — через единый транспорт доверия TLS/CA.
+      const res = await egressFetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+        signal: controller.signal,
+      });
+      // RFC 7009: `200` — отозван или был неизвестен; иное — не ошибка выхода.
+      if (!res.ok) {
+        console.warn(`[auth] revoke refresh-токена: IdP ответил ${res.status}`);
+      }
+    } catch (err) {
+      // Таймаут/сеть: в лог — только класс ошибки, без URL/токена.
+      console.warn(
+        '[auth] revoke refresh-токена не удался:',
+        err instanceof Error ? err.name : 'unknown',
+      );
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**

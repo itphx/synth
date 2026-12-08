@@ -590,6 +590,25 @@
 
 ### Безопасность
 
+- **Флаг `Secure` у cookie-сессии standalone.** Cookie `synth_session` выдавалась без `Secure`
+  вообще: при публикации инстанса наружу без TLS-прокси она могла уйти открытым текстом. Теперь флаг
+  **автоопределяется по запросу** (https напрямую либо прокси с `X-Forwarded-Proto: https`; по http —
+  без флага, иначе локальный вход `http://127.0.0.1:4300` потерял бы cookie) и управляется явно —
+  `auth.cookieSecure` (`config.yaml`) и env `SYNTH_COOKIE_SECURE=true|false` (env приоритетнее,
+  резолвер `resolveCookieSecure`); `false` — осознанный opt-out с однократным предупреждением в лог.
+- **Ограничитель частоты на `POST /auth/login` (ROPC).** Перебор пароля был неограничен: в managed
+  лимитер стоял только на `/auth/spa-login`, в core его не было вовсе. Теперь managed вешает тот же
+  `createRateLimiter(5, 60_000)` на `/auth/login`, а core получил переиспользуемый in-memory лимитер
+  (`server/rate-limit.ts`, фиксированное окно, инъекция часов) с настройкой
+  `auth.loginRateLimit: {max, windowSeconds}` (дефолт 10/мин на адрес клиента, `max: 0` — выключить);
+  превышение — `429 RATE_LIMITED` + `Retry-After`. Ключ в core — socket-адрес клиента, а не
+  подделываемый `X-Forwarded-For`.
+- **`POST /auth/logout` в managed отзывает refresh-токен IdP.** Раньше удалялась только локальная
+  запись сессии, а refresh-токен жил на IdP до истечения — «выход» не отзывал доступ. Теперь
+  `OidcClient.revokeRefreshToken` (RFC 7009, `revocation_endpoint` из discovery, таймаут ~3 с)
+  вызывается best-effort до удаления записи: ошибка/недоступность IdP глушится и не меняет `204`,
+  в лог идёт только факт и статус (без тела и без токена); если `revocation_endpoint` в discovery нет —
+  тихий no-op. Сам refresh-токен хранится только в памяти записи сессии и не отдаётся ни одним DTO.
 - **Апгрейд зависимостей по аудиту 0.13.11.** `ws` `^8.20.1` → `^8.23.1` (core/backend/synth),
   `dompurify` `^3.4.17` → `^3.5.1` (ui), override `cross-spawn` `^7.1.1` (транзитивно через
   `@modelcontextprotocol/client` 2.4.0). Закрыты `GHSA-37g9-w4hg-h9qr` (ws, high — DoS через

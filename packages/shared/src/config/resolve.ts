@@ -266,6 +266,47 @@ export function resolveWorkspaceOutsideRootPolicy(
 }
 
 /**
+ * Env-имя явного управления флагом `Secure` cookie-сессии standalone.
+ *
+ * Отдельный резолвер (а не запись в реестре `ENV_OVERRIDES`), как у
+ * `SYNTH_SSH_MODE`/`SYNTH_EXECUTION_MODE`: одно имя на переменную, читает его
+ * только этот резолвер. Имя без секционного префикса — осознанно: оператору
+ * привычнее парная к `SYNTH_COOKIE_INSECURE` managed-контура запись.
+ */
+export const COOKIE_SECURE_ENV = 'SYNTH_COOKIE_SECURE';
+
+/**
+ * Явное значение флага `Secure` cookie-сессии core — приоритет
+ * **env `SYNTH_COOKIE_SECURE` > config.yaml `auth.cookieSecure`**.
+ *
+ * `undefined` — не задано нигде, значит флаг определяется **по запросу**:
+ * https (напрямую или через прокси с `X-Forwarded-Proto: https`) → ставим,
+ * http → не ставим (иначе локальный вход по `http://127.0.0.1:4300` сломался
+ * бы). Явное `false` — осознанный opt-out для локальной http-разработки
+ * (аналог `SYNTH_COOKIE_INSECURE=true` у managed); `true` — принудительный
+ * `Secure` (жёсткий режим для инстанса за TLS-прокси).
+ *
+ * Невалидное env-значение (не `true/false/1/0`) — warn + игнор (fail-soft в
+ * сторону **безопасного** поведения: остаётся автоопределение по запросу).
+ */
+export function resolveCookieSecure(
+  config: SynthConfig,
+  env?: NodeJS.ProcessEnv,
+): boolean | undefined {
+  const raw = (env ?? process.env)[COOKIE_SECURE_ENV];
+  if (raw !== undefined && raw.trim() !== '') {
+    const value = raw.trim().toLowerCase();
+    if (value === 'true' || value === '1') return true;
+    if (value === 'false' || value === '0') return false;
+    console.warn(
+      `[config] невалидное значение ${COOKIE_SECURE_ENV}="${raw}" (ожидается true|false) — ` +
+        'игнорируется, флаг Secure cookie определяется по схеме запроса',
+    );
+  }
+  return config.auth.cookieSecure;
+}
+
+/**
  * Максимальный размер загружаемого файла (`POST /api/v2/fs/upload`), в байтах.
  * Приоритет: env `SYNTH_MAX_UPLOAD_BYTES` > `config.storage.maxUploadBytes` >
  * `DEFAULT_MAX_UPLOAD_BYTES` (100 МиБ). Некорректное env-значение (не число или

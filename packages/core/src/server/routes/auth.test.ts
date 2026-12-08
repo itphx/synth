@@ -362,6 +362,94 @@ describe('auth routes (гибридная runtime-личность, RemoteConnec
     });
   });
 
+  describe('POST /auth/login (анти-брутфорс: ограничитель частоты)', () => {
+    /** Сдвигаемые часы для окна лимитера (без ожидания реального времени). */
+    function makeClock(start = 1_700_000_000_000) {
+      let ts = start;
+      return { now: () => ts, advance: (ms: number) => { ts += ms; } };
+    }
+
+    const loginRequest = (app: Hono, ip: string) =>
+      app.request('/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-forwarded-for': ip },
+        body: JSON.stringify({ username: 'lucky', password: 'secret' }),
+      });
+
+    it('N запросов проходят, N+1 → 429 RATE_LIMITED с Retry-After', async () => {
+      vi.stubGlobal('fetch', ropcFetchMock());
+      const clock = makeClock();
+      const app = makeApp(makeDeps(
+        { defaultBackendUrl: BACKEND, loginRateLimit: { max: 2, windowSeconds: 60 }, now: clock.now },
+        { tmpDir },
+      ));
+
+      expect((await loginRequest(app, '10.0.0.1')).status).toBe(200);
+      expect((await loginRequest(app, '10.0.0.1')).status).toBe(200);
+
+      const limited = await loginRequest(app, '10.0.0.1');
+      expect(limited.status).toBe(429);
+      const body = (await limited.json()) as { error: { code: string; message: string } };
+      expect(body.error.code).toBe('RATE_LIMITED');
+      expect(limited.headers.get('Retry-After')).toBe('60');
+      // Cookie на заблокированном запросе не ставится (обработчик не вызывался).
+      expect(limited.headers.get('Set-Cookie')).toBeNull();
+    });
+
+    it('изоляция по ключу: другой адрес не блокируется', async () => {
+      vi.stubGlobal('fetch', ropcFetchMock());
+      const clock = makeClock();
+      const app = makeApp(makeDeps(
+        { defaultBackendUrl: BACKEND, loginRateLimit: { max: 1, windowSeconds: 60 }, now: clock.now },
+        { tmpDir },
+      ));
+
+      expect((await loginRequest(app, '10.0.0.1')).status).toBe(200);
+      expect((await loginRequest(app, '10.0.0.1')).status).toBe(429);
+      // Другой клиент входит нормально.
+      expect((await loginRequest(app, '10.0.0.2')).status).toBe(200);
+    });
+
+    it('окно истекает: успешный логин снова проходит', async () => {
+      vi.stubGlobal('fetch', ropcFetchMock());
+      const clock = makeClock();
+      const app = makeApp(makeDeps(
+        { defaultBackendUrl: BACKEND, loginRateLimit: { max: 1, windowSeconds: 30 }, now: clock.now },
+        { tmpDir },
+      ));
+
+      expect((await loginRequest(app, '10.0.0.5')).status).toBe(200);
+      expect((await loginRequest(app, '10.0.0.5')).status).toBe(429);
+
+      clock.advance(30_000);
+      expect((await loginRequest(app, '10.0.0.5')).status).toBe(200);
+    });
+
+    it('max: 0 — лимит выключен (серия входов не блокируется)', async () => {
+      vi.stubGlobal('fetch', ropcFetchMock());
+      const clock = makeClock();
+      const app = makeApp(makeDeps(
+        { defaultBackendUrl: BACKEND, loginRateLimit: { max: 0, windowSeconds: 60 }, now: clock.now },
+        { tmpDir },
+      ));
+
+      for (let i = 0; i < 5; i += 1) {
+        expect((await loginRequest(app, '10.0.0.9')).status).toBe(200);
+      }
+    });
+
+    it('дефолтный порог (без настройки) — ограничитель работает', async () => {
+      vi.stubGlobal('fetch', ropcFetchMock());
+      const app = makeApp(makeDeps({ defaultBackendUrl: BACKEND }, { tmpDir }));
+
+      // Дефолт — 10/мин (`DEFAULT_AUTH_LOGIN_RATE_LIMIT_MAX`).
+      for (let i = 0; i < 10; i += 1) {
+        expect((await loginRequest(app, '10.0.0.77')).status).toBe(200);
+      }
+      expect((await loginRequest(app, '10.0.0.77')).status).toBe(429);
+    });
+  });
+
   describe('POST /auth/logout (runtime-выход)', () => {
     it('вызывает logoutRemote и очищает cookie', async () => {
       const logoutRemote = vi.fn().mockResolvedValue(undefined);

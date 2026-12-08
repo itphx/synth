@@ -172,6 +172,12 @@ SYNTH_OIDC_GROUPS_ALLOW=synth-devs,synth-admins
 
 ```yaml
 auth:
+  # Флаг `Secure` cookie-сессии core (standalone): не задан — автоопределение по
+  # запросу (https либо `X-Forwarded-Proto: https`); false — осознанный opt-out.
+  cookieSecure: true
+  # Ограничитель частоты ROPC-входа в core (standalone/гибридный вход), на адрес
+  # клиента: `max: 0` выключает. У managed backend свой лимит (5/мин).
+  loginRateLimit: { max: 10, windowSeconds: 60 }
   oidc:
     enabled: true
     issuer: "https://keycloak.example.com/realms/synth"
@@ -219,6 +225,7 @@ Realm-настройки, задающие срок жизни:
 | `SYNTH_OIDC_REDIRECT_URI` | Redirect URI: `https://<synth-host>/auth/callback` |
 | `SYNTH_OIDC_CLI_CLIENT_ID` | Public client_id для локального CLI/core (ROPC/device flow), default `synth-cli` (`packages/backend/src/lib/app-config.ts`) |
 | `SYNTH_OIDC_GROUPS_CLAIM` | Имя claim'а с группами (ADR-140), default `groups` |
+| `SYNTH_COOKIE_SECURE` | Флаг `Secure` cookie-сессии core: `true` — всегда, `false` — никогда (opt-out для локальной http-разработки, пишет однократное предупреждение). Не задан — автоопределение по схеме запроса; приоритетнее `auth.cookieSecure` |
 | `SYNTH_OIDC_GROUPS_ALLOW` | Allowlist имён групп (ADR-140) — csv (`synth-devs,synth-admins`), пробелы обрезаются, пустые элементы отброшены; приоритетнее `config.yaml`; **пустое значение — групп нет** (fail-closed) |
 
 Приоритет: env vars > config.yaml (см. [CONFIGURATION.md](CONFIGURATION.md)).
@@ -320,8 +327,8 @@ curl -s -X POST "https://<keycloak-host>/realms/synth/protocol/openid-connect/to
 
 | Контур | Точка входа | Кто обменивает пароль на токены | Cookie сессии |
 |--------|-------------|--------------------------------|---------------|
-| managed (backend) | `POST /auth/login` (`packages/backend/src/routes/auth.ts:128`) | сам backend: `grant_type=password` + `client_id`/`client_secret` (`packages/backend/src/auth/oidc.ts:134`, `:137`) | `user_session` (`packages/backend/src/routes/auth.ts:144`) |
-| гибрид (core → backend) | `POST /auth/login` на core (`packages/core/src/server/routes/auth.ts:293`) | сам core: ROPC напрямую в token endpoint IdP как public-клиент `cliClientId` (`packages/core/src/remote/device-flow.ts:375`, `packages/core/src/remote/session.ts:279`) | `synth_session` с личностью сервера (`kind:'server'`, `packages/core/src/server/routes/auth.ts:326`) |
+| managed (backend) | `POST /auth/login` (`packages/backend/src/routes/auth.ts:136`) | сам backend: `grant_type=password` + `client_id`/`client_secret` (`packages/backend/src/auth/oidc.ts:172`, `:175`) | `user_session` (`packages/backend/src/routes/auth.ts:156`) |
+| гибрид (core → backend) | `POST /auth/login` на core (`packages/core/src/server/routes/auth.ts:337`) | сам core: ROPC напрямую в token endpoint IdP как public-клиент `cliClientId` (`packages/core/src/remote/device-flow.ts:375`, `packages/core/src/remote/session.ts:279`) | `synth_session` с личностью сервера (`kind:'server'`, `packages/core/src/server/routes/auth.ts:370`) |
 
 Включается в Synth секцией `auth.oidc` (см. [3.1](#31-configyaml), [3.2](#32-переменные-окружения)),
 а на стороне IdP — `Direct Access Grants = ON` у клиента (см. [2.2](#22-клиент)).
@@ -333,13 +340,13 @@ curl -s -X POST "https://<keycloak-host>/realms/synth/protocol/openid-connect/to
 2. **Пароль проходит через Synth.** Он нигде не сохраняется: core запоминает только токены
    (`RemoteCredentials.accessToken`/`refreshToken`, `packages/core/src/remote/session.ts:284`),
    backend после обмена пароль не хранит, в лог пишется лишь факт отказа без тела запроса
-   (`packages/backend/src/routes/auth.ts:148`). Но в момент входа пароль находится в памяти процесса
+   (`packages/backend/src/routes/auth.ts:161`). Но в момент входа пароль находится в памяти процесса
    и в теле запроса к IdP — поэтому TLS до Synth обязателен (см. 6.5).
 3. **Политики IdP не применяются.** Обработки `acr`/`amr`, `prompt=login` и OTP-шага в коде нет
    (поиск по `packages/backend/src` и `packages/core/src` не находит ни `acr`, ни `amr`, ни `otp`,
    ни `step-up`). Причина отказа IdP не различается: любой неуспех ROPC → `401` с сообщением
-   «Неверный логин или пароль» (`packages/backend/src/routes/auth.ts:149`, строка i18n —
-   `packages/backend/src/lib/i18n.ts:428`).
+   «Неверный логин или пароль» (`packages/backend/src/routes/auth.ts:162`, строка i18n —
+   `packages/backend/src/lib/i18n.ts:432`).
 
 ### 6.2 MFA / step-up / сервисные аккаунты
 
@@ -358,9 +365,9 @@ curl -s -X POST "https://<keycloak-host>/realms/synth/protocol/openid-connect/to
   `synth-cli`) — тогда парольный вход в Synth перестанет работать, а вход должен идти через
   authorization code на стороне Keycloak. Редирект `GET /auth/login` → Keycloak реализован **только
   в managed backend** (`packages/backend/src/routes/auth.ts:111`,
-  `packages/backend/src/auth/oidc.ts:88`), причём UI-форма на него не ходит, а в core
+  `packages/backend/src/auth/oidc.ts:122`), причём UI-форма на него не ходит, а в core
   (standalone/гибрид) такого роута нет вовсе — там только ROPC и device flow
-  (`packages/core/src/server/routes/auth.ts:293`, `:341`). **Долг:** UI-вход через code-flow
+  (`packages/core/src/server/routes/auth.ts:337`, `:385`). **Долг:** UI-вход через code-flow
   (и/или device flow) — в текущей версии не реализован.
 - **Ограничить ROPC внутренним контуром** (см. 6.5) и требовать MFA на входе в корпоративный
   портал/шлюз, не давая пользователям обращаться к Synth напрямую.
@@ -375,11 +382,11 @@ cookie и проверке `state`:
 
 | Механизм | Где | Что даёт |
 |----------|-----|----------|
-| `HttpOnly` | `packages/backend/src/auth/middleware.ts:327` | JS не прочитает cookie — XSS не уводит сессию |
-| `Secure` (по умолчанию; снимается только `SYNTH_COOKIE_INSECURE=true`) | `packages/backend/src/auth/middleware.ts:328`, `:17` | cookie не уходит по http |
-| `SameSite=Lax` | `packages/backend/src/auth/middleware.ts:329` | кросс-сайтовые `POST`/`PATCH`/`DELETE` **не несут** cookie → мутация не аутентифицируется |
+| `HttpOnly` | `packages/backend/src/auth/middleware.ts:352` | JS не прочитает cookie — XSS не уводит сессию |
+| `Secure` (по умолчанию; снимается только `SYNTH_COOKIE_INSECURE=true`) | `packages/backend/src/auth/middleware.ts:353`, `:17` | cookie не уходит по http |
+| `SameSite=Lax` | `packages/backend/src/auth/middleware.ts:354` | кросс-сайтовые `POST`/`PATCH`/`DELETE` **не несут** cookie → мутация не аутентифицируется |
 | CORS с белым списком (fail-closed, `credentials: true`) | `packages/backend/src/lib/cors.ts:25`–`:33`, `packages/backend/src/app.ts:309`, `:314` | чужой origin не получает CORS-разрешение и не прочитает ответ |
-| `state`-cookie в code-flow | `packages/backend/src/routes/auth.ts:18`, `:117`, `:157` | CSRF именно на `GET /auth/callback` |
+| `state`-cookie в code-flow | `packages/backend/src/routes/auth.ts:18`, `:117`, `:171` | CSRF именно на `GET /auth/callback` |
 
 Чего нет (не домысливать):
 
@@ -388,7 +395,7 @@ cookie и проверке `state`:
   заголовки ответа: решение принимает браузер, сам запрос всё равно исполняется на сервере.
   От атакующего его отсекает именно `SameSite=Lax` (cookie не отправлена → запрос анонимен → `401`).
 - **Требования `Content-Type: application/json` нет.** Тела читаются `c.req.json()` с фоллбеком на
-  `{}` (`packages/backend/src/routes/auth.ts:133`), то есть классический кросс-сайтовый form-POST до
+  `{}` (`packages/backend/src/routes/auth.ts:144`), то есть классический кросс-сайтовый form-POST до
   обработчика доходит — но без cookie и потому без аутентификации.
 
 Остаточные риски при `SameSite=Lax`:
@@ -404,9 +411,9 @@ cookie и проверке `state`:
 ### 6.4 Где живут сессии: память процесса (managed) и сама cookie (standalone)
 
 **Managed backend: сессии — в памяти процесса.** `const sessions = new Map<string, ServerSession>()`
-(`packages/backend/src/auth/middleware.ts:70`); запись создаётся при входе (`:306`), удаляется при
-выходе (`:318`), истёкшие подчищаются таймером раз в 5 минут (`:73`). Cookie `user_session` содержит
-только случайный `crypto.randomUUID()` — ссылку на запись (`:307`), без пользовательских данных.
+(`packages/backend/src/auth/middleware.ts:77`); запись создаётся при входе (`:321`), удаляется при
+выходе (`:343`), истёкшие подчищаются таймером раз в 5 минут (`:86`). Cookie `user_session` содержит
+только случайный `crypto.randomUUID()` — ссылку на запись (`:322`), без пользовательских данных.
 
 Следствия — ограничения контура, а не настройка:
 
@@ -414,43 +421,65 @@ cookie и проверке `state`:
 |----------|----------------|
 | Рестарт/редеплой backend | Записи исчезают; cookie у пользователя остаётся, но получает `401` → **разлогин всех** |
 | Несколько реплик без sticky-session | Запрос попадает на реплику без записи → случайные `401`; нужна sticky-session (или одна реплика) |
-| Сокращение `auth.sessionMaxAgeMinutes` | Действует и на уже выданные сессии: срок = и абсолютный `expiresAt`, и `now - iat` против **текущего** TTL (`packages/backend/src/auth/middleware.ts:149`–`:150`) |
+| Сокращение `auth.sessionMaxAgeMinutes` | Действует и на уже выданные сессии: срок = и абсолютный `expiresAt`, и `now - iat` против **текущего** TTL (`packages/backend/src/auth/middleware.ts:162`–`:163`) |
 
 **Долг:** распределённого хранилища сессий (Redis/PG) нет — после рестарта backend все сессии
-начинаются «с нуля». Выход (`POST /auth/logout`) удаляет только локальную запись
-(`packages/backend/src/routes/auth.ts:317`); refresh-токен на IdP при этом **не отзывается** (в
-гибриде revoke есть, best-effort: `packages/core/src/server/routes/auth.ts:445`).
+начинаются «с нуля». Выход (`POST /auth/logout`) удаляет локальную запись
+(`packages/backend/src/routes/auth.ts:338`) и **best-effort отзывает refresh-токен на IdP**
+(`OidcClient.revokeRefreshToken`, RFC 7009 — `packages/backend/src/auth/oidc.ts`; запрос идёт на
+`revocation_endpoint` из discovery, ошибка/таймаут ~3 с глушатся и не меняют ответ `204`; если
+`revocation_endpoint` в discovery нет — тихий no-op с однократным debug-предупреждением). Сам
+refresh-токен живёт только в памяти записи сессии (`ServerSession.refreshToken`) и не отдаётся ни
+одним DTO. Истечение TTL сессии (`middleware.ts:86`) сетевого revoke **не** делает — это осознанно
+(IdP недоступен → выход бы ломался); токен умирает по таймаутам сессии IdP.
 
 **Standalone (core): cookie самодостаточна.** Cookie `synth_session`
 (`packages/core/src/auth/local.ts:8`) — подписанный HMAC-SHA256 payload `{v:3, kind, [user], iat}`
-(`:18`, `:316`–`:322`); TTL проверяется на сервере по `iat` против текущего `auth.sessionMaxAgeMinutes`
-(`:301`–`:303`, дефолт 24 ч — `:37`). Серверного состояния нет, поэтому **рестарт core сессию не
-рвёт**. Отзыв — смена ключа подписи (им служит локальный API-ключ инстанса, `:327`/`:333`) либо
-сокращение TTL: и то, и другое разлогинивает всех разом. Отдельно учтите: флага `Secure` у cookie
-standalone нет (`:96`–`:104`) — при публикации инстанса наружу TLS должен терминироваться перед ним,
-иначе cookie пойдёт по http.
+(`:18`, `:398`–`:404`); TTL проверяется на сервере по `iat` против текущего `auth.sessionMaxAgeMinutes`
+(`:383`–`:385`, дефолт 24 ч — `:37`). Серверного состояния нет, поэтому **рестарт core сессию не
+рвёт**. Отзыв — смена ключа подписи (им служит локальный API-ключ инстанса, `:411`/`:420`) либо
+сокращение TTL: и то, и другое разлогинивает всех разом. Флаг `Secure` у cookie standalone
+**выставляется автоматически по запросу**: https напрямую (`c.req.url`) либо за прокси
+(`X-Forwarded-Proto: https`) → `Secure`; по http — без флага, иначе локальный вход
+(`http://127.0.0.1:4300`, `http://host:4300`) потерял бы cookie
+(`packages/core/src/auth/local.ts:113`–`:144`). Явное управление — `auth.cookieSecure`
+(`config.yaml`) и env `SYNTH_COOKIE_SECURE=true|false` (env приоритетнее), резолвер
+`resolveCookieSecure` (`packages/shared/src/config/resolve.ts`); явное значение перекрывает
+автоопределение, `false` — осознанный opt-out с однократным предупреждением в лог (без значений).
+Прокси обязан прокидывать исходную схему в `X-Forwarded-Proto`, иначе cookie уйдёт без `Secure`.
 
 ### 6.5 Что делать в проде (чеклист)
 
 - **TLS обязателен.** `Secure` у cookie managed включён по умолчанию; `SYNTH_COOKIE_INSECURE=true`
   допустим только для локальной http-разработки и пишет предупреждение в лог
-  (`packages/backend/src/auth/middleware.ts:17`, `:113`). Cookie standalone без `Secure` — только за
-  TLS-прокси (см. 6.4).
+  (`packages/backend/src/auth/middleware.ts:17`, `:126`). Cookie standalone получает `Secure`
+  автоматически на https-запросах (в т.ч. за прокси с `X-Forwarded-Proto: https`); форсировать его
+  можно `auth.cookieSecure: true` / `SYNTH_COOKIE_SECURE=true` (см. 6.4).
 - **ROPC — только для внутреннего контура** (VPN/офисная сеть). Публичный вход — через IdP-портал
   или, когда появится, code-flow (см. 6.2).
 - **MFA-требование ⇒ `Direct Access Grants = off`** у клиентов `synth` и `synth-cli` (см. 6.2);
   помните, что парольный вход в UI тогда перестаёт работать до появления code-flow в UI.
-- **Brute-force.** На `POST /auth/login` (ROPC) ограничителя частоты в Synth нет — встроенный
-  rate-limit стоит только на `POST /auth/spa-login` (5/мин,
-  `packages/backend/src/routes/auth.ts:255`). Ставьте лимит на reverse-proxy и включайте Brute Force
-  Detection в realm Keycloak.
+- **Brute-force.** Встроенные ограничители частоты есть на обоих ROPC-входах: managed —
+  `POST /auth/login` и `POST /auth/spa-login`, по 5/мин на ключ
+  (`createRateLimiter(5, 60_000)`, `packages/backend/src/routes/auth.ts:136`, `:271`); core
+  (standalone/гибридный вход) — `POST /auth/login`, **10/мин** на адрес клиента
+  (`auth.loginRateLimit: {max, windowSeconds}`, дефолт 10/60 с, `max: 0` — выключить;
+  `packages/core/src/server/rate-limit.ts`). Превышение — `429 RATE_LIMITED` + `Retry-After`.
+  Ключ в core — socket-адрес клиента; за TLS-прокси без доверенного проброса адреса все клиенты
+  делят один бакет, поэтому лимит на reverse-proxy и Brute Force Detection в realm остаются
+  обязательными.
+  Ключ в managed — `Authorization`, иначе `X-Forwarded-For`, иначе общий бакет
+  (`packages/backend/src/middleware/rate-limiter.ts`): за ingress с пробросом адреса лимит считается
+  на клиента, а при прямом доступе к backend заголовок клиент-контролируем (ротация значения обходит
+  лимит) — прямой доступ к backend наружу исключён дефолтным bind'ом (loopback вне контейнера),
+  а лимит на периметре обязателен в любом случае.
 - **Одна реплика или sticky-session** для managed (см. 6.4), иначе разлогины на каждом балансировщике.
 - **Плановый рестарт = разлогин всех** (managed). Предупреждайте пользователей; standalone это не
   затрагивает.
 - **«Выход всех»** — рестарт backend (память) в managed либо смена локального API-ключа (ключ подписи
   cookie) в standalone. Смена `client_secret` в IdP выданные сессии не отзывает.
 - **TTL сессии** — `auth.sessionMaxAgeMinutes` (целое 1…525600 мин, дефолт 1440 = 24 ч;
-  `packages/shared/src/config/types.ts:459`, `:500`): UI / `GET/PUT/DELETE /api/v2/settings/auth`,
+  `packages/shared/src/config/types.ts:459`, `:523`): UI / `GET/PUT/DELETE /api/v2/settings/auth`,
   сокращение действует и на уже выданные сессии — см. [CONFIGURATION.md](CONFIGURATION.md)
   §«Время жизни сессии».
 - **Секреты не в конфиге:** `clientSecret` — только секрет-стор/SealedSecret (см. 3.1, 3.3).

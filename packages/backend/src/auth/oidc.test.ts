@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { generateKeyPair, exportJWK, SignJWT } from 'jose';
@@ -322,5 +322,126 @@ describe('OidcClient: проверка issuer и audience', () => {
     const accessToken = await mint({ audience: 'account', claims: { groups: ['team-a'] } });
     const user = await groupsClient.verifyTokens(idToken, accessToken);
     expect(user.groups).toEqual(['team-a']);
+  });
+});
+
+/**
+ * RFC 7009: best-effort отзыв refresh-токена при выходе.
+ *
+ * Свойства, которые держим: запрос уходит на `revocation_endpoint` с
+ * `token_type_hint=refresh_token` и client auth; любая ошибка/таймаут/`5xx`
+ * глушатся (выход не зависит от IdP); при отсутствии endpoint в discovery —
+ * тихий no-op. Токен в лог не попадает.
+ */
+describe('OidcClient.revokeRefreshToken (RFC 7009, best-effort)', () => {
+  let server: Server;
+  let issuer: string;
+  /** Тело последнего запроса на revocation_endpoint (для проверки параметров). */
+  let lastRevokeBody = '';
+  /** Код ответа revocation_endpoint (управляется тестом). */
+  let revokeStatus = 200;
+  /** Публикуется ли `revocation_endpoint` в discovery. */
+  let exposeRevocation = true;
+
+  const CLIENT_ID = 'synth-web';
+  const CLIENT_SECRET = 'top-secret-client';
+
+  beforeAll(async () => {
+    server = createServer((req, res) => {
+      if (req.url?.startsWith('/.well-known/openid-configuration')) {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({
+          authorization_endpoint: `${issuer}/authorize`,
+          token_endpoint: `${issuer}/token`,
+          jwks_uri: `${issuer}/jwks`,
+          ...(exposeRevocation ? { revocation_endpoint: `${issuer}/revoke` } : {}),
+        }));
+        return;
+      }
+      if (req.url === '/revoke') {
+        let body = '';
+        req.on('data', (chunk) => { body += String(chunk); });
+        req.on('end', () => {
+          lastRevokeBody = body;
+          res.statusCode = revokeStatus;
+          res.end();
+        });
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    issuer = `http://127.0.0.1:${port}`;
+  });
+
+  afterAll(async () => {
+    await closeTestServer(server);
+  });
+
+  const makeClient = () =>
+    new OidcClient({
+      issuer,
+      clientId: CLIENT_ID,
+      clientSecret: CLIENT_SECRET,
+      redirectUri: 'http://localhost:5002/auth/callback',
+    });
+
+  it('отправляет token + token_type_hint=refresh_token + client auth', async () => {
+    exposeRevocation = true;
+    revokeStatus = 200;
+    lastRevokeBody = '';
+
+    await makeClient().revokeRefreshToken('rt-value');
+
+    const params = new URLSearchParams(lastRevokeBody);
+    expect(params.get('token')).toBe('rt-value');
+    expect(params.get('token_type_hint')).toBe('refresh_token');
+    expect(params.get('client_id')).toBe(CLIENT_ID);
+    expect(params.get('client_secret')).toBe(CLIENT_SECRET);
+  });
+
+  it('ошибка IdP (500) не выбрасывает исключение и не логирует токен', async () => {
+    exposeRevocation = true;
+    revokeStatus = 500;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(makeClient().revokeRefreshToken('rt-secret-value')).resolves.toBeUndefined();
+    const logged = warn.mock.calls.flat().map((v) => String(v)).join(' ');
+    expect(logged).toContain('revoke');
+    expect(logged).not.toContain('rt-secret-value');
+
+    warn.mockRestore();
+  });
+
+  it('нет revocation_endpoint в discovery → тихий no-op (без запроса)', async () => {
+    exposeRevocation = false;
+    lastRevokeBody = '';
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {});
+
+    await expect(makeClient().revokeRefreshToken('rt-value')).resolves.toBeUndefined();
+    expect(lastRevokeBody).toBe('');
+    debug.mockRestore();
+    exposeRevocation = true;
+  });
+
+  it('пустой токен → no-op (нечего отзывать)', async () => {
+    exposeRevocation = true;
+    lastRevokeBody = '';
+    await expect(makeClient().revokeRefreshToken('')).resolves.toBeUndefined();
+    expect(lastRevokeBody).toBe('');
+  });
+
+  it('недоступный IdP (discovery) глушится — выход не зависит от сети', async () => {
+    const offline = new OidcClient({
+      issuer: 'http://127.0.0.1:1',
+      clientId: CLIENT_ID,
+      clientSecret: CLIENT_SECRET,
+      redirectUri: 'http://localhost:5002/auth/callback',
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(offline.revokeRefreshToken('rt-value')).resolves.toBeUndefined();
+    warn.mockRestore();
   });
 });

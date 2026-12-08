@@ -44,6 +44,23 @@ const SESSION_MAX_AGE = 60 * 60 * 24;
  */
 let legacySessionCookieWarned = false;
 
+/**
+ * Однократное предупреждение об **осознанном** отказе от флага `Secure`
+ * cookie-сессии (`auth.cookieSecure: false` / `SYNTH_COOKIE_SECURE=false`).
+ * Без значений и адресов: только факт и напоминание, что допустимо лишь для
+ * локальной http-разработки (паритет с `SYNTH_COOKIE_INSECURE` у managed).
+ */
+let insecureCookieWarned = false;
+
+function warnInsecureCookieDisabled(): void {
+  if (insecureCookieWarned) return;
+  insecureCookieWarned = true;
+  console.warn(
+    '[auth] cookie-сессия выдаётся без флага Secure (auth.cookieSecure=false) — '
+      + 'допустимо только для локальной http-разработки',
+  );
+}
+
 function warnLegacySessionCookie(): void {
   if (legacySessionCookieWarned) return;
   legacySessionCookieWarned = true;
@@ -93,14 +110,37 @@ function readCookie(cookieHeader: string | undefined, name: string): string | nu
   return match?.[1] ?? null;
 }
 
-function buildCookie(value: string, maxAge: number): string {
-  return [
-    `${SESSION_COOKIE}=${value}`,
-    'Path=/',
-    'HttpOnly',
-    'SameSite=Lax',
-    `Max-Age=${maxAge}`,
-  ].join('; ');
+function buildCookie(value: string, maxAge: number, secure = false): string {
+  const parts = [`${SESSION_COOKIE}=${value}`, 'Path=/', 'HttpOnly'];
+  // Флаг `Secure` — только когда запрос пришёл по https либо оператор задал
+  // его явно (`auth.cookieSecure`/`SYNTH_COOKIE_SECURE`). На http без явного
+  // значения флага нет — иначе локальный вход по `http://127.0.0.1:4300`
+  // сломался бы: браузер не сохраняет `Secure`-cookie на http-схеме.
+  if (secure) parts.push('Secure');
+  parts.push('SameSite=Lax', `Max-Age=${maxAge}`);
+  return parts.join('; ');
+}
+
+/**
+ * Пришёл ли запрос по https — для автоопределения флага `Secure` cookie.
+ *
+ * Два источника, в порядке приоритета:
+ * 1. `X-Forwarded-Proto` (инстанс за TLS-терминирующим прокси — до Node схема
+ *    уже http, и без заголовка cookie потерял бы `Secure`);
+ * 2. собственно URL запроса (`https:` — прямое TLS-соединение).
+ *
+ * Заголовок клиент-контролируем, но подделка даёт только самоповреждение: клиент
+ * получит `Secure`-cookie, которую сам же и не отправит по http — никакого
+ * повышения прав это не даёт (сервер флаг не читает и не проверяет).
+ */
+function isHttpsRequest(c: ContextLike): boolean {
+  const forwarded = c.req.header('X-Forwarded-Proto');
+  if (forwarded) {
+    const first = forwarded.split(',')[0]?.trim().toLowerCase();
+    if (first) return first === 'https';
+  }
+  const url = c.req.url;
+  return typeof url === 'string' && url.toLowerCase().startsWith('https:');
 }
 
 export interface LocalAuthConfig {
@@ -114,6 +154,21 @@ export interface LocalAuthConfig {
    * бессрочной из-за ошибки настройки.
    */
   sessionMaxAgeSeconds?: number | (() => number);
+  /**
+   * Флаг `Secure` cookie-сессии — число ли нет, а **три состояния**:
+   *
+   * - `undefined` (не задано) — автоопределение по запросу: https (напрямую или
+   *   через прокси с `X-Forwarded-Proto: https`) → `Secure` ставится, http →
+   *   не ставится (иначе локальный `http://127.0.0.1:4300` потерял бы вход);
+   * - `true` — принудительно; `false` — осознанный opt-out (однократный warn).
+   *
+   * Приоритет источников: env `SYNTH_COOKIE_SECURE` > config.yaml
+   * `auth.cookieSecure` (резолвер `resolveCookieSecure`) складывается в это поле
+   * у вызывающего, и лишь затем — автоопределение по запросу.
+   * Допускается **геттер** — как у `sessionMaxAgeSeconds`: значение читается на
+   * каждую выдачу cookie, поэтому смена настройки не требует рестарта.
+   */
+  cookieSecure?: boolean | (() => boolean | undefined);
   /**
    * Инъекция часов, `epoch ms` (по умолчанию `Date.now`).
    *
@@ -240,7 +295,16 @@ export interface LocalAuthKit extends AuthKit {
 }
 
 export interface ContextLike {
-  req: { header(name: string): string | undefined };
+  req: {
+    header(name: string): string | undefined;
+    /**
+     * URL запроса (Hono `c.req.url`) — нужен для автоопределения https при
+     * выдаче cookie с флагом `Secure`. Синтетические контексты в коде и
+     * тестах могут его не давать (тогда решает `X-Forwarded-Proto` либо
+     * считается http).
+     */
+    url?: string;
+  };
   /** Опциональная запись заголовка ответа (Hono `c.header`); не требуется для чтения. */
   header?(name: string, value: string): void;
 }
@@ -263,6 +327,24 @@ export function createLocalAuth(config: LocalAuthConfig): LocalAuthKit {
     return typeof configured === 'number' && Number.isFinite(configured) && configured >= 1
       ? Math.floor(configured)
       : SESSION_MAX_AGE;
+  };
+
+  /**
+   * Флаг `Secure` для конкретной выдачи cookie.
+   *
+   * Явное значение настройки (`true`/`false`) приоритетнее автоопределения по
+   * запросу; `false` — осознанный opt-out, о котором предупреждаем **один раз**
+   * (без значений и адресов — в логе только факт).
+   */
+  const isCookieSecureFor = (c: ContextLike): boolean => {
+    const configured =
+      typeof config.cookieSecure === 'function' ? config.cookieSecure() : config.cookieSecure;
+    if (configured === true) return true;
+    if (configured === false) {
+      warnInsecureCookieDisabled();
+      return false;
+    }
+    return isHttpsRequest(c);
   };
 
   const localUser: User = {
@@ -324,18 +406,27 @@ export function createLocalAuth(config: LocalAuthConfig): LocalAuthKit {
   const setSessionCookie = (c: ContextLike): void => {
     if (!c.header) return;
     const payload = serializeSession({ kind: 'local' });
-    c.header('Set-Cookie', buildCookie(signPayload(payload, config.apiKey), sessionMaxAge()));
+    c.header(
+      'Set-Cookie',
+      buildCookie(signPayload(payload, config.apiKey), sessionMaxAge(), isCookieSecureFor(c)),
+    );
   };
 
   const setServerUserCookie = (c: ContextLike, user: ServerUserPayload): void => {
     if (!c.header) return;
     const payload = serializeSession({ kind: 'server', user });
-    c.header('Set-Cookie', buildCookie(signPayload(payload, config.apiKey), sessionMaxAge()));
+    c.header(
+      'Set-Cookie',
+      buildCookie(signPayload(payload, config.apiKey), sessionMaxAge(), isCookieSecureFor(c)),
+    );
   };
 
   const clearSessionCookie = (c: ContextLike): void => {
     if (!c.header) return;
-    c.header('Set-Cookie', buildCookie('', 0));
+    // Флаг тот же, что при выдаче: иначе браузер не считает cookie той же
+    // записью и удаление может не примениться (secure/non-secure — разные
+    // ключи cookie-jar'а).
+    c.header('Set-Cookie', buildCookie('', 0, isCookieSecureFor(c)));
   };
 
   const requireAuth = createMiddleware(async (c, next) => {

@@ -60,8 +60,15 @@ function filledConfig(): SynthConfig {
     },
     session: { ...defaultConfig.session, planMode: 'strict' },
     permission: { rules: { execute_shell: 'deny' }, askTimeoutMs: 12_345 },
-    // TTL cookie-сессии (`auth.sessionMaxAgeMinutes`) — база runtime-настройки.
-    auth: { ...defaultConfig.auth, sessionMaxAgeMinutes: 120 },
+    // TTL cookie-сессии (`auth.sessionMaxAgeMinutes`) — база runtime-настройки
+    // + флаг Secure cookie и ограничитель частоты входа (`auth.cookieSecure`,
+    // `auth.loginRateLimit`).
+    auth: {
+      ...defaultConfig.auth,
+      sessionMaxAgeMinutes: 120,
+      cookieSecure: true,
+      loginRateLimit: { max: 7, windowSeconds: 30 },
+    },
     tools: {
       ...defaultConfig.tools,
       policy: 'available',
@@ -172,6 +179,9 @@ describe('buildStandaloneOptions', () => {
     expect(options.permissionConfig?.rules).toEqual({ execute_shell: 'deny' });
     // --- TTL cookie-сессии (`auth.sessionMaxAgeMinutes`) ---
     expect(options.sessionMaxAgeMinutes).toBe(120);
+    // --- Флаг Secure cookie-сессии и лимит частоты входа ---
+    expect(options.authCookieSecure).toBe(true);
+    expect(options.loginRateLimit).toEqual({ max: 7, windowSeconds: 30 });
     expect(options.defaultPlanMode).toBe('strict');
     expect(options.sessionConfig?.planMode).toBe('strict');
 
@@ -240,6 +250,32 @@ describe('buildStandaloneOptions', () => {
     expect(options.instructionsConfig?.enabled).toBe(false);
     // Исходный конфиг не изменён.
     expect(synth.instructions.enabled).toBe(true);
+  });
+
+  it('auth.cookieSecure: env SYNTH_COOKIE_SECURE приоритетнее config.yaml', () => {
+    const synth = filledConfig();
+
+    // env=false при config=true — осознанный opt-out через env.
+    const off = buildStandaloneOptions({
+      synth,
+      dataDir: synth.storage.dataDir,
+      execution: EXECUTION,
+      env: { SYNTH_COOKIE_SECURE: 'false' },
+    });
+    expect(off.authCookieSecure).toBe(false);
+
+    // Не задано нигде — undefined (автоопределение по схеме запроса).
+    const bare: SynthConfig = {
+      ...synth,
+      auth: { ...synth.auth, cookieSecure: undefined },
+    };
+    const auto = buildStandaloneOptions({
+      synth: bare,
+      dataDir: bare.storage.dataDir,
+      execution: EXECUTION,
+      env: {},
+    });
+    expect(auto.authCookieSecure).toBeUndefined();
   });
 
   it('без политики workspace вне root подставляет confirm (standalone-дефолт)', () => {

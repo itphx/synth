@@ -10,6 +10,8 @@ import { DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_MAX_READ_BYTES, DEFAULT_MAX_PREVIEW_B
 import { DEFAULT_PROMPT_BLOCK_MAX_CHARS, DEFAULT_LLM_FILTER_TIMEOUT_MS } from '../types/index.js';
 import {
   DEFAULT_SESSION_MAX_AGE_MINUTES,
+  DEFAULT_AUTH_LOGIN_RATE_LIMIT_MAX,
+  DEFAULT_AUTH_LOGIN_RATE_LIMIT_WINDOW_SECONDS,
   DEFAULT_EXECUTION_BROWSER_MCP_SERVER,
   DEFAULT_EXECUTION_BROWSER_PROFILE,
   DEFAULT_EXECUTION_BROWSER_TIMEOUT_MS,
@@ -101,6 +103,13 @@ export const defaultConfig: SynthConfig = {
     // (`auth.apiKeyRoles` / `SYNTH_API_KEY_ROLES`).
     apiKeyRoles: [GlobalRole.USER],
     sessionMaxAgeMinutes: DEFAULT_SESSION_MAX_AGE_MINUTES,
+    // Ограничитель частоты ROPC-входа в core (`POST /auth/login`): 10 попыток
+    // в минуту на адрес клиента (`0` — выключен). Отдельно от managed backend:
+    // там свой лимитер (5/мин) в `createRateLimiter`.
+    loginRateLimit: {
+      max: DEFAULT_AUTH_LOGIN_RATE_LIMIT_MAX,
+      windowSeconds: DEFAULT_AUTH_LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+    },
   },
   llm: {
     defaultProvider: '',

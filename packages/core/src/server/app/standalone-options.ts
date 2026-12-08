@@ -17,6 +17,7 @@
 
 import {
   resolveDefaultWorkspace,
+  resolveCookieSecure,
   resolveDeprecatedDegradedMode,
   resolveMaxPreviewBytes,
   resolveMaxReadBytes,
@@ -102,6 +103,11 @@ export function buildStandaloneOptions(input: StandaloneOptionsInput): Partial<S
     // (env `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` уже применён в конфиге
     // `loadConfig`; runtime из `/api/v2/settings/auth` — поверх).
     sessionMaxAgeMinutes: synth.auth.sessionMaxAgeMinutes,
+    // Флаг `Secure` cookie-сессии standalone: env `SYNTH_COOKIE_SECURE` >
+    // config.yaml `auth.cookieSecure`; не задано — автоопределение по запросу.
+    authCookieSecure: resolveCookieSecure(synth, env),
+    // Ограничитель частоты ROPC-входа (`auth.loginRateLimit`, дефолт 10/мин).
+    loginRateLimit: synth.auth.loginRateLimit,
     defaultPlanMode: synth.session?.planMode,
     // Секция `session` целиком: planMode + autoTitle (авто-именование).
     sessionConfig: synth.session,

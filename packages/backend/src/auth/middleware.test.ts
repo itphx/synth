@@ -441,3 +441,66 @@ describe('B1: срок серверной сессии (iat) и сокращен
     expect(res.status).toBe(401);
   });
 });
+
+/**
+ * Refresh-токен IdP хранится в записи сессии и отдаётся узкому аксессору
+ * (`getSessionRefreshToken`) — только для best-effort отзыва при выходе.
+ *
+ * Через `getCurrentUser` (то есть во все API-ответы) он не попадает: сессия
+ * возвращает лишь `user`.
+ */
+describe('createAuthMiddleware: refresh-токен записи сессии', () => {
+  const user: User = {
+    id: 'u1',
+    username: 'ivan',
+    roles: ['USER'],
+    preferredLanguage: 'ru',
+    createdAt: '',
+    teamRole: 'USER',
+    notes: '',
+    interviewCompleted: false,
+  };
+
+  const makeAuth = () => createAuthMiddleware({ debugMode: false, sessionMaxAgeMinutes: 60 });
+
+  it('createSession с refreshToken → аксессор возвращает его', () => {
+    const auth = makeAuth();
+    const id = auth.createSession(user, { refreshToken: 'rt-1' });
+    expect(auth.getSessionRefreshToken(id)).toBe('rt-1');
+  });
+
+  it('без refreshToken (api-key/спа-логин) → undefined', () => {
+    const auth = makeAuth();
+    const id = auth.createSession(user);
+    expect(auth.getSessionRefreshToken(id)).toBeUndefined();
+  });
+
+  it('неизвестная сессия → undefined (после удаления токена тоже нет)', async () => {
+    const auth = makeAuth();
+    const id = auth.createSession(user, { refreshToken: 'rt-2' });
+    expect(auth.getSessionRefreshToken('unknown')).toBeUndefined();
+
+    // Удаление записи (logout) убирает и токен из памяти.
+    const app = new Hono();
+    app.post('/logout', (c) => {
+      auth.deleteSessionCookie(c, id);
+      return c.body(null, 204);
+    });
+    const res = await app.request('/logout', { method: 'POST' });
+    expect(res.status).toBe(204);
+    expect(auth.getSessionRefreshToken(id)).toBeUndefined();
+  });
+
+  it('getCurrentUser отдаёт пользователя без токенов', async () => {
+    const auth = makeAuth();
+    const id = auth.createSession(user, { refreshToken: 'rt-3' });
+    const app = new Hono();
+    app.get('/me', async (c) => c.json({ user: await auth.getCurrentUser(c) }));
+
+    const res = await app.request('/me', { headers: { Cookie: `user_session=${id}` } });
+    const body = (await res.json()) as { user: Record<string, unknown> };
+    expect(body.user.username).toBe('ivan');
+    expect(body.user).not.toHaveProperty('refreshToken');
+    expect(JSON.stringify(body)).not.toContain('rt-3');
+  });
+});
