@@ -334,6 +334,8 @@ created). An existing volume created by a root image must be converted once with
 (unprivileged nginx cannot bind a port < 1024); the published host port is `SYNTH_UI_PUBLISH`
 (`127.0.0.1:5002` by default), the chart Service uses `port/targetPort: 8080`.
 
+**Base images are pinned by digest** (`FROM <image>:<tag>@sha256:…` in `docker/Dockerfile*`, gate `scripts/image-pin-check.mjs`); to update — `docker manifest inspect <image>` + edit the `FROM` line.
+
 ## End-to-end test: control plane ↔ executor
 
 `scripts/e2e-executor.sh` is **not a mock**: real processes in containers, HTTP

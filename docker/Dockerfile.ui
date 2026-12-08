@@ -14,7 +14,8 @@
 # собирается на amd64-раннере без QEMU/binfmt.
 ARG BUILDPLATFORM
 
-FROM --platform=${BUILDPLATFORM:-linux/amd64} node:22-alpine AS build
+# digest-пины базовых образов (аудит 0.13.4, S5/F18): обновлять вместе с тегом
+FROM --platform=${BUILDPLATFORM:-linux/amd64} node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS build
 
 # pnpm ставим через npm, а не через corepack: `corepack prepare` нестабилен
 # (в CI может не создать кэш) и здесь тянул `pnpm@latest`, то есть версия не
@@ -44,7 +45,7 @@ RUN pnpm install --filter @itphx/synth-ui --filter @itphx/synth-shared \
     && pnpm --filter @itphx/synth-ui build \
     && chmod -R a+rX /repo/packages/ui/dist
 
-FROM nginxinc/nginx-unprivileged:alpine
+FROM nginxinc/nginx-unprivileged:alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
 
 # OCI-метки: org.opencontainers.image.source связывает пакет в GHCR с
 # репозиторием-источником (иначе GitHub Packages не показывает связь и

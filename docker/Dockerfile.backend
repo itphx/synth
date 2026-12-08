@@ -67,7 +67,8 @@
 # Для slim-стадии поведение не меняется: там по-прежнему нет ни одного `RUN`.
 ARG BUILDPLATFORM
 
-FROM --platform=${BUILDPLATFORM:-linux/amd64} node:22-alpine AS build
+# digest-пины базовых образов (аудит 0.13.4, S5/F18): обновлять вместе с тегом
+FROM --platform=${BUILDPLATFORM:-linux/amd64} node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS build
 
 # corepack скачивает бинарь pnpm при ПЕРВОМ вызове `pnpm` — то есть уже в
 # следующем слое, где сеть может отвалиться (сборка падает на таймауте
@@ -156,7 +157,7 @@ RUN set -eux; \
 # coreutils/findutils/grep/sed/gawk, less, tree, openssl). Состав зафиксирован
 # в PROP-082; списки пакетов — в docker/install-hard-deps.sh и
 # docker/install-tier-0.sh (distro-aware: один список на тир, выбор apk/apt).
-FROM node:22-alpine AS core
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS core
 
 # Идентификатор сборки (SYNTH_BUILD_ID): commit sha в CI; отдаётся в
 # GET /health (`build`), чтобы PWA замечала пересборку той же semver.
@@ -374,7 +375,7 @@ USER 1000
 # Отличие от alpine-ветки: в debian `yq` из apt — python-реализация с
 # несовместимым CLI, поэтому ставится Go-вариант из upstream (пин + sha256);
 # docker CLI — статический бандл docker (в apt нет клиента без демона).
-FROM node:22-bookworm-slim AS browser
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS browser
 
 # Идентификатор сборки — см. стадию `core` (flavor'ы browser/full).
 ARG SYNTH_BUILD_ID=""
@@ -551,7 +552,7 @@ USER 1000
 # `RUN`, только COPY/ENV/LABEL/USER/CMD. Поэтому образ `synth-backend:<v>` не
 # меняется ни байтом по составу и продолжает собираться под arm64 на
 # amd64-раннере без QEMU/binfmt.
-FROM node:22-alpine AS slim
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS slim
 
 # Идентификатор сборки — см. стадию `core` (slim — последняя стадия, тег без flavor).
 ARG SYNTH_BUILD_ID=""

@@ -24,7 +24,8 @@
 # дефолт для kaniko и legacy `docker build` (они не задают этот ARG).
 ARG BUILDPLATFORM
 
-FROM --platform=${BUILDPLATFORM:-linux/amd64} node:22-alpine AS builder
+# digest-пины базовых образов (аудит 0.13.4, S5/F18): обновлять вместе с тегом
+FROM --platform=${BUILDPLATFORM:-linux/amd64} node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS builder
 
 ARG SYNTH_VERSION=latest
 
@@ -105,7 +106,7 @@ RUN set -eux; \
     mv "$NM"/@[g-p]* /chunks/5/; \
     mv "$NM"/@[q-z]* /chunks/6/
 
-FROM node:22-alpine
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694
 
 # Идентификатор сборки (SYNTH_BUILD_ID): commit sha в CI, локально —
 # git short sha (+`-dirty`). Отдаётся в GET /health (`build`), чтобы PWA

@@ -23,7 +23,8 @@
 
 ARG BUILDPLATFORM
 
-FROM --platform=${BUILDPLATFORM:-linux/amd64} node:22-alpine AS build
+# digest-пины базовых образов (аудит 0.13.4, S5/F18): обновлять вместе с тегом
+FROM --platform=${BUILDPLATFORM:-linux/amd64} node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS build
 
 # corepack скачивает бинарь pnpm при первом вызове `pnpm` — materialize его в
 # кэшируемом слое (см. docker/Dockerfile.executor). Версия совпадает с
@@ -53,7 +54,7 @@ RUN mkdir -p /out \
 # ------------------------------------------------------------------------------
 # runtime
 # ------------------------------------------------------------------------------
-FROM node:22-alpine AS runtime
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS runtime
 
 LABEL org.opencontainers.image.source="https://github.com/itphx/synth"
 LABEL org.opencontainers.image.licenses="MIT"

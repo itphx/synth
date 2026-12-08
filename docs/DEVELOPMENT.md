@@ -371,6 +371,8 @@ volume сразу доступен на запись (Docker копирует ow
 порт < 1024); наружу публикуется `SYNTH_UI_PUBLISH` (по умолчанию `127.0.0.1:5002`), в чарте
 Service — `port/targetPort: 8080`.
 
+**Базовые образы запинены digest-ом** (`FROM <образ>:<тег>@sha256:…` в `docker/Dockerfile*`, гейт `scripts/image-pin-check.mjs`); обновление — `docker manifest inspect <image>` + правка `FROM`.
+
 ## Сквозной тест control plane ↔ исполнитель
 
 `scripts/e2e-executor.sh` — **не мок**: настоящие процессы в контейнерах, обмен по
