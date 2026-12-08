@@ -18,6 +18,7 @@
     "test": "pnpm --recursive run test",
     "adr:check": "node scripts/adr-check.mjs",
     "adr:write": "node scripts/adr-check.mjs --write",
+    "layers": "node scripts/layers-check.mjs",
     "offline:bundle": "node scripts/offline-bundle.mjs",
     "offline:images": "bash scripts/offline-images.sh",
     "offline:smoke": "bash scripts/offline/smoke-test.sh",

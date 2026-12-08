@@ -75,6 +75,12 @@ jobs:
       - name: Digest-пины базовых образов
         run: node scripts/image-pin-check.mjs
 
+      # Слои зависимостей между пакетами (AGENTS.md, §«Слои зависимостей»): обратный
+      # импорт (shared → core, ui → backend) собирается и проходит typecheck молча —
+      # ломается только архитектура. Гейт закрывает класс дефекта (находка F29).
+      - name: Слои зависимостей пакетов
+        run: node scripts/layers-check.mjs
+
   test-shared:
     name: Тесты @itphx/synth-shared
     runs-on: synth-ci

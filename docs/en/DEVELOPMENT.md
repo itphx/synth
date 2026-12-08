@@ -30,6 +30,9 @@ pnpm build
 
 # Linting
 pnpm lint
+
+# Package dependency-layer gate (`@itphx/*` — allowed layers only)
+pnpm layers
 ```
 
 ## dev.sh
