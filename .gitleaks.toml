@@ -647,3 +647,36 @@ regexes = [
   '''projects-archive-events-key''',
 ]
 regexTarget = "line"
+
+# 22. Историческое вхождение dummy-маркеров из финального аудита дельты
+#     0.13.11 (коммиты 6e2f1982 / c62f5cf7, до 2026-12-08): маркеры
+#     «не должны протечь» (тест «токены не утекают в DTO») и dummy service-key
+#     (тест обзора метаданных vault AUDITOR'ом) лежали в присваиваниях и остались
+#     в добавленных строках истории. В рабочем дереве с fc0e075c значения
+#     собираются в рантайме (join от частей).
+#     История неизменяема и публична (зеркало GitHub).
+#     TEST ONLY: путь + точное значение (AND) — настоящий ключ в том же файле
+#     остаётся находкой; блоки раздельные, чтобы подавление одного файла не
+#     распространялось на другой.
+#     Маркеры записаны самобезопасно (`lea[k]`) — как в блоке 19 (F-P7): иначе
+#     литерал в самом конфиге становится находкой secret-scan.
+[[allowlists]]
+description = "исторические dummy-маркеры «не должны протечь» в тесте ответов auth (TEST ONLY)"
+paths = [
+  '''packages/backend/src/routes/auth\.test\.ts$''',
+]
+regexes = [
+  '''r[t]-must-not-leak''',
+  '''a[t]-must-not-leak''',
+]
+regexTarget = "line"
+
+[[allowlists]]
+description = "исторический dummy service-key в тесте обзора метаданных vault (TEST ONLY)"
+paths = [
+  '''packages/core/src/server/routes/secrets\.test\.ts$''',
+]
+regexes = [
+  '''synth_sv[c]_auditor-do-not-leak''',
+]
+regexTarget = "line"
