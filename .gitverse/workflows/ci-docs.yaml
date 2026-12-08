@@ -18,6 +18,7 @@ on:
       - 'packages/*/AGENTS.md'
       - 'scripts/adr-check.mjs'
       - 'scripts/docs-link-check.mjs'
+      - 'scripts/readme-version-check.mjs'
       - 'scripts/security-gate.mjs'
       - 'docs/security/**'
   pull_request:
@@ -32,6 +33,7 @@ on:
       - 'packages/*/AGENTS.md'
       - 'scripts/adr-check.mjs'
       - 'scripts/docs-link-check.mjs'
+      - 'scripts/readme-version-check.mjs'
       - 'scripts/security-gate.mjs'
       - 'docs/security/**'
 
@@ -53,3 +55,10 @@ jobs:
       # релизного контракта: битая запись должна ловиться в PR, а не на теге.
       - name: Проверка записей внутреннего аудита
         run: node scripts/security-gate.mjs --lint-records
+
+      # Версия в шапке README — единственное место, где версия продукта написана руками.
+      # Здесь, а не только в ci.yaml: там `**/*.md` и `README.md` в `paths-ignore`, то есть
+      # правка только README тяжёлый workflow не запускает вовсе (именно так версия
+      # в README и отстала на релиз — находка F1).
+      - name: Версия в README совпадает с пакетом
+        run: node scripts/readme-version-check.mjs

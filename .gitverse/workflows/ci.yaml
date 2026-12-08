@@ -64,6 +64,17 @@ jobs:
       - name: Гейт предупреждений
         run: node scripts/warnings-gate.mjs
 
+      # Версия в шапке README (точка, где версия продукта написана руками) обязана
+      # совпадать с packages/synth/package.json. Находка F1: bump версии правил
+      # version.ts/package.json/Chart.yaml, но не README — и релиз обещал прошлую версию.
+      - name: Версия в README совпадает с пакетом
+        run: node scripts/readme-version-check.mjs
+
+      # Базовые образы в docker/Dockerfile* обязаны быть запинены digest'ом (@sha256:):
+      # тег — изменяемая ссылка, без пина сборка и закрытый контур невоспроизводимы (S5/F18).
+      - name: Digest-пины базовых образов
+        run: node scripts/image-pin-check.mjs
+
   test-shared:
     name: Тесты @itphx/synth-shared
     runs-on: synth-ci

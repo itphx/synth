@@ -91,13 +91,35 @@ jobs:
           "
           echo "charts/synth/Chart.yaml обновлён до $NEW"
 
+      # Корень находки F1: bump правил version.ts/package.json/Chart.yaml, но не шапку
+      # README — и релиз обещал прошлую версию. Паттерн тот же, что в гейте
+      # scripts/readme-version-check.mjs («*<версия> — текст» в начале строки), поэтому
+      # правка и проверка не разъедутся. Правка идемпотентна; если строки нет — падаем
+      # (иначе тихо выпустим релиз с чужой версией в README).
+      - name: Обновить версию в README
+        run: |
+          NEW="${{ steps.bump.outputs.new_version }}"
+          PATTERN='^\*[[:space:]]*[0-9]+\.[0-9]+\.[0-9]+'
+          for f in README.md README.en.md; do
+            if ! grep -Eq "$PATTERN" "$f"; then
+              echo "ОШИБКА: в $f не найдена строка-слоган с версией вида «*X.Y.Z — …»" >&2
+              exit 1
+            fi
+            sed -i -E "s/$PATTERN/*$NEW/" "$f"
+            if ! grep -qF "*$NEW " "$f"; then
+              echo "ОШИБКА: в $f версия не обновилась до $NEW" >&2
+              exit 1
+            fi
+            echo "$f: версия обновлена до $NEW"
+          done
+
       - name: Коммит + тег
         if: ${{ !inputs.dry_run }}
         run: |
           NEW="${{ steps.bump.outputs.new_version }}"
           git config user.name "synth-bot"
           git config user.email "bot@synth.dev"
-          git add packages/shared/src/version.ts packages/*/package.json charts/synth/Chart.yaml
+          git add packages/shared/src/version.ts packages/*/package.json charts/synth/Chart.yaml README.md README.en.md
           git commit -m "chore: bump version to v$NEW"
           git tag -a "v$NEW" -m "Release v$NEW"
           git push --follow-tags
@@ -132,6 +154,30 @@ jobs:
           pnpm --filter @itphx/synth-core build
           pnpm --filter @itphx/synth-executor build
           pnpm --filter @itphx/synth-storage-postgres build
+
+      # Версия в шапке README — часть релизного контракта: то, что обещает README, и то,
+      # что публикуется, не должны расходиться (находка F1: bump версии правил
+      # version.ts/package.json/Chart.yaml, но не README).
+      #
+      # Механизм версии — как в джобе «Заметки релиза», но без `--version` из bump:
+      #   * push тега (релизуемый коммит, который bump и создал вместе с правкой README) —
+      #     строгая проверка `--require-version --ref refs/tags/vX.Y.Z`;
+      #   * workflow_dispatch — bump идёт параллельно этой джобе и в dry_run вообще не
+      #     коммитит правки, поэтому версия берётся из дерева: `--ref refs/heads/*`
+      #     резолвер игнорирует и сверяет README с `packages/synth/package.json`
+      #     (согласованность дерева). Строгую сверку с публикуемой версией держит
+      #     прогон по тегу — там дерево ровно то, что выпускается.
+      - name: Версия в README совпадает с пакетом
+        run: |
+          REF="${{ gitverse.ref }}"
+          case "$REF" in
+            refs/tags/v*)
+              node scripts/readme-version-check.mjs --require-version --ref "$REF"
+              ;;
+            *)
+              node scripts/readme-version-check.mjs --ref "$REF"
+              ;;
+          esac
 
       - name: TypeScript (typecheck)
         run: pnpm typecheck

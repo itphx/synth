@@ -386,6 +386,38 @@ node scripts/release-notes-check.mjs --version 0.13.4
 
 Пример имён для версии `0.10.1`: `docs/releases/0.10.1.md` и `docs/releases/0.10.1.en.md`.
 
+## Версия в README
+
+Шапка `README.md` и `README.en.md` несёт строку-слоган с версией продукта — единственное место,
+где версия написана руками:
+
+```text
+*0.13.11 — стабильное ядро. 0.14 — внедрение в компанию; 1.0 — после эксплуатационного минимума.*
+```
+
+Расхождение этой строки с версией продукта — дефект (находка `F1` аудита 0.13.4: релиз `0.13.11`
+вышел, а README продолжал обещать `0.13.10`). Держат его две точки:
+
+- **bump** (`release.yaml`, джоба «Bump версии») правит строку вместе с `version.ts`,
+  `package.json` и `charts/synth/Chart.yaml` — и падает, если строки нет (иначе релиз уйдёт
+  с чужой версией в README);
+- **гейт** `scripts/readme-version-check.mjs` сверяет строку с версией продукта: в `ci.yaml`
+  (джоба «Линтинг + Typecheck», версия из `packages/synth/package.json`), в `ci-docs.yaml`
+  (правка только README тоже проверяется — в `ci.yaml` доки в `paths-ignore`) и в `release.yaml`
+  (джоба «CI проверки»; на push тега — `--require-version --ref refs/tags/vX.Y.Z`).
+
+Гейт привязан к **форме** строки (`*<версия> — …` в начале строки), а не к тексту слогана:
+формулировку менять можно, версию — только вместе с продуктом. Источники версии — те же, что
+у `release-notes`: `--version` → `--ref` (только `refs/tags/vX.Y.Z`) → `packages/synth/package.json`.
+
+```bash
+pnpm release:readme                                        # версия из packages/synth/package.json
+node scripts/readme-version-check.mjs --version 0.13.11
+node scripts/readme-version-check.mjs --require-version --ref refs/tags/v0.13.11
+```
+
+Коды: `0` — совпадает, `1` — расхождение или строка не найдена, `2` — версия не определена/не SemVer.
+
 ## CI/CD (GitVerse)
 
 **Принцип: сборка и публикация — только на тегах релизов; обычный push — тесты; мелкие (доковые) пуши — облегчённая проверка.**
@@ -393,8 +425,8 @@ node scripts/release-notes-check.mjs --version 0.13.4
 | Workflow | Триггер | Содержание |
 |---|---|---|
 | `.gitverse/workflows/release.yaml` | push тега `v*` + `workflow_dispatch` | **сборка и публикация** релиза (включая GitHub-зеркало и релиз); до сборки артефактов — обязательные гейты `security-gate` и `release-notes` (`build.needs`) |
-| `.gitverse/workflows/ci.yaml` | push в `main`/`master`/`feature/**`/`fix/**`/`refactor/**`/`chore/**`/`docs/**` и PR | тесты кода: typecheck, lint, тесты `shared`/`core`/`executor`/`storage-postgres`/`backend`/`ui`/`sdk`, задача `test-postgres` (контрактный suite на живой PostgreSQL), `helm lint` + `template`, `secret-scan` (дерево + история, **блокирующая**), `pnpm audit --audit-level=high` (report-only) + ратчет уязвимостей дельтой к baseline (report-only) |
-| `.gitverse/workflows/ci-docs.yaml` | push в `main`/`master`/`feature/**` и PR, изменения по `paths` (доки/AGENTS.md/скрипты проверок) | `node scripts/adr-check.mjs` + `node scripts/docs-link-check.mjs` + `node scripts/security-gate.mjs --lint-records` (записи аудита; pnpm не ставится) |
+| `.gitverse/workflows/ci.yaml` | push в `main`/`master`/`feature/**`/`fix/**`/`refactor/**`/`chore/**`/`docs/**` и PR | тесты кода: typecheck, lint, тесты `shared`/`core`/`executor`/`storage-postgres`/`backend`/`ui`/`sdk`, задача `test-postgres` (контрактный suite на живой PostgreSQL), `helm lint` + `template`, `secret-scan` (дерево + история, **блокирующая**), `pnpm audit --audit-level=high` (report-only) + ратчет уязвимостей дельтой к baseline (report-only); гейты без зависимостей — `readme-version` (версия в README) и `image-pin` (digest-пины базовых образов) |
+| `.gitverse/workflows/ci-docs.yaml` | push в `main`/`master`/`feature/**` и PR, изменения по `paths` (доки/AGENTS.md/скрипты проверок) | `node scripts/adr-check.mjs` + `node scripts/docs-link-check.mjs` + `node scripts/security-gate.mjs --lint-records` (записи аудита) + `node scripts/readme-version-check.mjs` (версия в README; pnpm не ставится) |
 
 Разделение сделано через `paths`/`paths-ignore`: у `ci.yaml` в `paths-ignore` есть `docs/**` и `**/*.md`, поэтому доковые пуши не гоняют тяжёлые джобы; у `ci-docs.yaml` наоборот — `paths` только по докам, и джоба не ставит pnpm (скрипты на голом node).
 
@@ -459,7 +491,7 @@ Helm-чарт перезаписывается тем же содержимым,
 
 Ручной `workflow_dispatch` сохранён в `release.yaml` (пункты 1–2) — это единственный способ запустить сборку/публикацию без тега.
 
-Релизный workflow: bump версии (version.ts + package.json + `charts/synth/Chart.yaml`) → проверка заметок (`release-notes`) → CI-проверки → сборка → CHANGELOG → публикация npm (npmjs + GitVerse + GitHub Packages + npm-реестр Gitea) → Docker (`build-docker` → `git.itphx.ru/itphx/{synth,synth-backend,synth-ui}`, плюс `publish-images-gitea` → flavor-образы и образы исполнителей) → публикация Helm-чарта в Gitea (`publish-helm`) → создание GitVerse Release → GitHub-зеркало (`publish-github`: push `main`+теги, GitHub Release).
+Релизный workflow: bump версии (version.ts + package.json + `charts/synth/Chart.yaml` + строка версии в `README.md`/`README.en.md`) → проверка заметок (`release-notes`) → CI-проверки (включая гейт `readme-version`) → сборка → CHANGELOG → публикация npm (npmjs + GitVerse + GitHub Packages + npm-реестр Gitea) → Docker (`build-docker` → `git.itphx.ru/itphx/{synth,synth-backend,synth-ui}`, плюс `publish-images-gitea` → flavor-образы и образы исполнителей) → публикация Helm-чарта в Gitea (`publish-helm`) → создание GitVerse Release → GitHub-зеркало (`publish-github`: push `main`+теги, GitHub Release).
 
 npm-пакеты публикуются из CI GitVerse четырьмя джобами — `publish-npmjs`, `publish-gitverse-npm`, `publish-github-npm` (GitHub Packages) и `publish-gitea-npm` (npm-реестр Gitea — **основной для инстанса**); бета-пакеты — в тот же npm-реестр Gitea (`beta.yaml`).
 
@@ -469,11 +501,13 @@ npm-пакеты публикуются из CI GitVerse четырьмя джо
 
 - `node scripts/adr-check.mjs` — индекс AD, целостность ссылок и канонических статусов;
 - `node scripts/docs-link-check.mjs` — относительные ссылки `[..](path)` в `docs/**` (кроме `docs/arch_decisions/**`), `README.md`, `AGENTS.md`, `packages/*/AGENTS.md`; внешние ссылки, якоря `#…`, fenced code-блоки и inline code пропускаются, при битой ссылке — exit 1 с локацией `файл:строка → ссылка`.
+- `node scripts/security-gate.mjs --lint-records` — записи аудита релизов;
+- `node scripts/readme-version-check.mjs` — версия в шапке `README.md`/`README.en.md` равна версии продукта (см. §«Версия в README»: правка только README не попадает в `ci.yaml` из‑за `paths-ignore`).
 
 Локально то же самое:
 
 ```bash
-node scripts/adr-check.mjs && node scripts/docs-link-check.mjs
+node scripts/adr-check.mjs && node scripts/docs-link-check.mjs && node scripts/readme-version-check.mjs
 ```
 
 ### Особенности GitVerse CI

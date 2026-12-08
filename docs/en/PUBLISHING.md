@@ -387,6 +387,39 @@ node scripts/release-notes-check.mjs --version 0.13.4
 
 Example names for version `0.10.1`: `docs/releases/0.10.1.md` and `docs/releases/0.10.1.en.md`.
 
+## Version in README
+
+The header of `README.md` and `README.en.md` carries a slogan line with the product version — the only
+place where the version is written by hand:
+
+```text
+*0.13.11 — stable core. 0.14 is about company-wide adoption; 1.0 follows the operational baseline.*
+```
+
+A mismatch between that line and the product version is a defect (finding `F1` of the 0.13.4 audit:
+release `0.13.11` shipped while the README still promised `0.13.10`). Two points hold it:
+
+- the **bump** (`release.yaml`, job “Bump версии”) rewrites the line together with `version.ts`,
+  `package.json` and `charts/synth/Chart.yaml` — and fails when the line is missing (otherwise the
+  release would go out with a foreign version in the README);
+- the **gate** `scripts/readme-version-check.mjs` compares the line with the product version: in
+  `ci.yaml` (job “Линтинг + Typecheck”, version from `packages/synth/package.json`), in `ci-docs.yaml`
+  (a README-only edit is checked there too — `ci.yaml` keeps docs in `paths-ignore`) and in
+  `release.yaml` (job “CI проверки”; on a tag push — `--require-version --ref refs/tags/vX.Y.Z`).
+
+The gate is bound to the **shape** of the line (`*<version> — …` at the start of a line), not to the
+slogan wording: the wording is free, the version only changes together with the product. Version
+sources are the same as in `release-notes`: `--version` → `--ref` (only `refs/tags/vX.Y.Z`) →
+`packages/synth/package.json`.
+
+```bash
+pnpm release:readme                                        # version from packages/synth/package.json
+node scripts/readme-version-check.mjs --version 0.13.11
+node scripts/readme-version-check.mjs --require-version --ref refs/tags/v0.13.11
+```
+
+Codes: `0` — match, `1` — mismatch or the line is missing, `2` — version not defined / not SemVer.
+
 ## CI/CD (GitVerse)
 
 **Principle: build and publish only on release tags; a regular push — tests; small (docs) pushes — a lightweight check.**
@@ -394,8 +427,8 @@ Example names for version `0.10.1`: `docs/releases/0.10.1.md` and `docs/releases
 | Workflow | Trigger | Content |
 |---|---|---|
 | `.gitverse/workflows/release.yaml` | push of a `v*` tag + `workflow_dispatch` | **build and publish** of the release (including the GitHub mirror and release); before artifacts are built — the mandatory `security-gate` and `release-notes` gates (`build.needs`) |
-| `.gitverse/workflows/ci.yaml` | push to `main`/`master`/`feature/**`/`fix/**`/`refactor/**`/`chore/**`/`docs/**` and PR | code tests: typecheck, lint, tests of `shared`/`core`/`executor`/`storage-postgres`/`backend`/`ui`/`sdk`, the `test-postgres` job (contract suite against a live PostgreSQL), `helm lint` + `template`, `secret-scan` (tree + history, **blocking**), `pnpm audit --audit-level=high` (report-only) + the vulnerability ratchet as a delta to the baseline (report-only) |
-| `.gitverse/workflows/ci-docs.yaml` | push to `main`/`master`/`feature/**` and PR, changes by `paths` (docs/AGENTS.md/check scripts) | `node scripts/adr-check.mjs` + `node scripts/docs-link-check.mjs` + `node scripts/security-gate.mjs --lint-records` (audit records; pnpm is not installed) |
+| `.gitverse/workflows/ci.yaml` | push to `main`/`master`/`feature/**`/`fix/**`/`refactor/**`/`chore/**`/`docs/**` and PR | code tests: typecheck, lint, tests of `shared`/`core`/`executor`/`storage-postgres`/`backend`/`ui`/`sdk`, the `test-postgres` job (contract suite against a live PostgreSQL), `helm lint` + `template`, `secret-scan` (tree + history, **blocking**), `pnpm audit --audit-level=high` (report-only) + the vulnerability ratchet as a delta to the baseline (report-only); dependency-free gates — `readme-version` (version in README) and `image-pin` (digest pins of base images) |
+| `.gitverse/workflows/ci-docs.yaml` | push to `main`/`master`/`feature/**` and PR, changes by `paths` (docs/AGENTS.md/check scripts) | `node scripts/adr-check.mjs` + `node scripts/docs-link-check.mjs` + `node scripts/security-gate.mjs --lint-records` (audit records) + `node scripts/readme-version-check.mjs` (version in README; pnpm is not installed) |
 
 The split is done via `paths`/`paths-ignore`: `ci.yaml` has `docs/**` and `**/*.md` in `paths-ignore`, so docs pushes do not run the heavy jobs; `ci-docs.yaml` is the opposite — `paths` only for docs, and the job does not install pnpm (the scripts run on bare node).
 
@@ -455,7 +488,7 @@ Manual alternative (no tag):
 Re-running on the same tag is idempotent: npm versions already in the registry are skipped, the Helm chart is
 overwritten with identical content, and CI artifacts and offline builds are best-effort.
 
-Release workflow: version bump (version.ts + package.json + `charts/synth/Chart.yaml`) → release notes check (`release-notes`) → CI checks → build → CHANGELOG → npm publish (npmjs + GitVerse + GitHub Packages + the Gitea npm registry) → Docker (`build-docker` → `git.itphx.ru/itphx/{synth,synth-backend,synth-ui}`, plus `publish-images-gitea` → flavor and executor images) → Helm chart publish to Gitea (`publish-helm`) → create the GitVerse Release → GitHub mirror (`publish-github`: push `main`+tags, GitHub Release).
+Release workflow: version bump (version.ts + package.json + `charts/synth/Chart.yaml` + the version line in `README.md`/`README.en.md`) → release notes check (`release-notes`) → CI checks (including the `readme-version` gate) → build → CHANGELOG → npm publish (npmjs + GitVerse + GitHub Packages + the Gitea npm registry) → Docker (`build-docker` → `git.itphx.ru/itphx/{synth,synth-backend,synth-ui}`, plus `publish-images-gitea` → flavor and executor images) → Helm chart publish to Gitea (`publish-helm`) → create the GitVerse Release → GitHub mirror (`publish-github`: push `main`+tags, GitHub Release).
 
 npm packages are published from GitVerse CI by four jobs — `publish-npmjs`, `publish-gitverse-npm`, `publish-github-npm` (GitHub Packages) and `publish-gitea-npm` (the Gitea npm registry — **the instance's primary one**); beta packages go to the same Gitea npm registry (`beta.yaml`).
 
@@ -465,11 +498,13 @@ npm packages are published from GitVerse CI by four jobs — `publish-npmjs`, `p
 
 - `node scripts/adr-check.mjs` — the AD index, link integrity and canonical statuses;
 - `node scripts/docs-link-check.mjs` — relative links `[..](path)` in `docs/**` (except `docs/arch_decisions/**`), `README.md`, `AGENTS.md`, `packages/*/AGENTS.md`; external links, `#…` anchors, fenced code blocks and inline code are skipped, and on a broken link — exit 1 with the location `file:line → link`.
+- `node scripts/security-gate.mjs --lint-records` — release audit records;
+- `node scripts/readme-version-check.mjs` — the version in the `README.md`/`README.en.md` header equals the product version (see §“Version in README”: a README-only edit does not reach `ci.yaml` because of `paths-ignore`).
 
 The same locally:
 
 ```bash
-node scripts/adr-check.mjs && node scripts/docs-link-check.mjs
+node scripts/adr-check.mjs && node scripts/docs-link-check.mjs && node scripts/readme-version-check.mjs
 ```
 
 ### GitVerse CI specifics
