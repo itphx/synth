@@ -1000,6 +1000,113 @@ provisioner:
     apiServerCidrs: []
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Сетевая изоляция backend и UI (NetworkPolicy; находка аудита S6/F19).
+#
+# До этого политики сети были только у пула исполнителей
+# (`executor.networkPolicy` / `executor.networkClasses`) и у provisioner'а
+# (`provisioner.networkPolicy`), а поды backend/UI оставались открыты всему
+# namespace. Включение — `networkPolicy.enabled` (по умолчанию `false`: для
+# применения нужен CNI, поддерживающий NetworkPolicy).
+#
+# Семантика существующих ключей НЕ меняется: пул исполнителей и provisioner
+# остаются на своих тумблерах (`executor.networkPolicy.enabled`,
+# `provisioner.networkPolicy.enabled`) — этот раздел управляет только
+# политиками backend и UI.
+#
+# Ingress закрывается (default-deny + точечные разрешения), egress backend'а —
+# нет: адреса LLM-провайдеров, MCP-серверов, IdP, SMTP/вебхуков и прокси
+# произвольны и селекторами NetworkPolicy не выражаются (см.
+# `networkPolicy.backend.egress`).
+# ─────────────────────────────────────────────────────────────────────────────
+networkPolicy:
+  enabled: false
+
+  # Правило «ingress-контроллер / внешний балансировщик» — общее для UI и
+  # backend.
+  # Чарт ingress-контроллером НЕ управляет (в values только `ingress.enabled`,
+  # `ingress.controller` и `ingress.className`), поэтому его namespace и лейблы
+  # не угадываются, а задаются здесь: подставить чужое имя по умолчанию —
+  # значит молча настроить политику под чужой кластер.
+  ingressController:
+    # Namespace ingress-контроллера (label `kubernetes.io/metadata.name`).
+    # Пусто → правило не рендерится: тогда входящий трафик разрешается только
+    # собственными правилами (`ui.ingress.extraRules`,
+    # `backend.ingress.extraRules`), а без них политика запрещает ingress
+    # полностью (default-deny).
+    namespace: ""
+    # Дополнительные labels подов контроллера (сужают правило), например:
+    #   podLabels:
+    #     app.kubernetes.io/name: ingress-nginx
+    # Пусто → разрешается весь namespace контроллера.
+    podLabels: {}
+
+  backend:
+    # false — политики backend'а нет (при `networkPolicy.enabled: true`).
+    enabled: true
+
+    ingress:
+      # Правила скрейпа `/metrics` (формат networking.k8s.io/v1) — добавляются
+      # в дополнение к штатным, а не вместо них. Нужны, когда метрики собирает
+      # Prometheus из другого namespace: `metrics.serviceMonitor` и
+      # `metrics.prometheus.annotations` в чарте есть, а namespace Prometheus'а
+      # чарту неизвестен. Пример:
+      #   metricsRules:
+      #     - from:
+      #         - namespaceSelector:
+      #             matchLabels:
+      #               kubernetes.io/metadata.name: monitoring
+      #       ports:
+      #         - protocol: TCP
+      #           port: 5000
+      metricsRules: []
+      # Прочие ingress-правила (тот же формат) — например прямой доступ к
+      # Service backend'а при `backend.service.type: LoadBalancer|NodePort`.
+      extraRules: []
+
+    egress:
+      # allow-all (дефолт) — egress НЕ ограничивается (`policyTypes` без
+      # `Egress`, как у сетевого класса пула `full`): адреса LLM-провайдеров,
+      # MCP-серверов, IdP (OIDC/JWKS), SMTP/вебхуков и прокси произвольны, и
+      # включение политики не должно ломать прод.
+      # restricted — только DNS + поды своего namespace + PostgreSQL +
+      # `externalPorts` наружу + `allowed`.
+      # Неизвестное значение — ошибка рендера (fail-closed).
+      mode: allow-all
+      # Поля ниже действуют только при `mode: restricted`.
+      #
+      # CIDR'ы PostgreSQL (БД внешняя — чарт её не ставит). Пусто →
+      # 0.0.0.0/0 на порт БД (`storage.postgres.port`): адрес БД на рендере
+      # неизвестен, а без правила backend при `storage.backend: postgres`
+      # не дотянется до БД.
+      postgresCidrs: []
+      # Порты «наружу» для внешних вызовов: HTTPS и HTTP (редиректы). Порт
+      # корпоративного прокси добавляйте сюда же.
+      externalPorts: [443, 80]
+      # Исключения из правила «наружу» (внутренние подсети, куда ходить
+      # наружу не нужно). ВНИМАНИЕ: исключение pod/service-CIDR кластера
+      # отрежет и внутренний трафик в другие namespace.
+      externalExceptCidrs: []
+      # Дополнительные egress-правила (формат networking.k8s.io/v1) —
+      # например MCP-сервер или git-хост на нестандартном порту.
+      allowed: []
+
+  ui:
+    # false — политики UI нет (при `networkPolicy.enabled: true`).
+    enabled: true
+
+    ingress:
+      # Прочие ingress-правила (формат networking.k8s.io/v1) — в дополнение к
+      # правилу от ingress-контроллера.
+      extraRules: []
+
+    egress:
+      # UI нужен только DNS и backend этого же namespace (nginx проксирует
+      # /api /ws /auth /admin /health по `SYNTH_BACKEND_URL`) — больше ничего.
+      # Дополнительные egress-правила (тот же формат) — если backend вынесен
+      # за пределы namespace (`ui.extraEnv.SYNTH_BACKEND_URL`).
+      allowed: []
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Доверие TLS/CA исходящих соединений Synth (ADR-099, конфиг `security.tls`).
 # Пусто (дефолт) → системное доверие Node; манифесты не меняются.
 #

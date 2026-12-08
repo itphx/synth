@@ -1,0 +1,93 @@
+{{- /* Находка аудита S6/F19 (0.13.4): NetworkPolicy UI (nginx c React-SPA).
+
+       ingress — default-deny с точечными разрешениями:
+         * ingress-контроллер / внешний балансировщик, если задан
+           `networkPolicy.ingressController.namespace` (чарт ingress-контроллером
+           не управляет — namespace/лейблы задаёт оператор);
+         * прочее — `networkPolicy.ui.ingress.extraRules` (например, старый
+           путь «браузер → Service UI напрямую», если `ui.service.type` —
+           `LoadBalancer`/`NodePort`).
+       Если не задано ни то, ни другое, входящий трафик на UI запрещён
+       полностью (явный `ingress: []`, а не «разрешить всё»).
+
+       egress — только DNS и backend этого же namespace (nginx проксирует
+       /api /ws /auth /admin /health по `SYNTH_BACKEND_URL`); больше UI ничего
+       не нужно. Если backend вынесен за пределы namespace
+       (`ui.extraEnv.SYNTH_BACKEND_URL`), добавьте правило в
+       `networkPolicy.ui.egress.allowed`.
+
+       Ограничения: политика живёт в namespace релиза, CNI кластера должен
+       поддерживать NetworkPolicy; kubelet-probe'ы приходят с IP узла (на части
+       CNI default-deny ingress их блокирует — Calico: failsafe-порты kubelet). */ -}}
+{{- $np := .Values.networkPolicy | default dict -}}
+{{- $ui := $np.ui | default dict -}}
+{{- if and $np.enabled $ui.enabled }}
+{{- $ingress := $ui.ingress | default dict -}}
+{{- $egress := $ui.egress | default dict -}}
+{{- $ic := $np.ingressController | default dict -}}
+{{- $uiPort := .Values.ui.service.targetPort | int64 -}}
+{{- $backendPort := .Values.backend.service.targetPort | int64 -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "synth.ui.fullname" . }}
+  labels:
+    {{- include "synth.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ui
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "synth.ui.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  {{- if or $ic.namespace $ingress.extraRules }}
+  ingress:
+    {{- with $ic.namespace }}
+    {{- /* ingress-контроллер / внешний балансировщик. Namespace задаёт
+           оператор (`networkPolicy.ingressController.namespace`); `podLabels`
+           сужает правило до подов самого контроллера. */}}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+          {{- with $ic.podLabels }}
+          podSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+          {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $uiPort }}
+    {{- end }}
+    {{- with $ingress.extraRules }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- else }}
+  {{- /* Ни контроллера, ни доп правил — ingress запрещён полностью (явный
+         пустой список: `[]` = deny all, а не «разрешить всё»). */}}
+  ingress: []
+  {{- end }}
+  egress:
+    {{- /* DNS — без него nginx не разрешит имя Service backend'а. */}}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- /* Backend текущего релиза (`synth.ui.backendUrl`). */}}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "synth.backend.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ $backendPort }}
+    {{- with $egress.allowed }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

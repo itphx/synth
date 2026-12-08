@@ -340,6 +340,29 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $sa.name | default (include "synth.provisioner.fullname" .) -}}
 {{- end }}
 
+{{- /* Находка аудита S6/F19: режим egress политики backend'а
+       (`allow-all` | `restricted`, `networkPolicy.backend.egress.mode`).
+
+       Проверяется **всегда** (даже при `networkPolicy.enabled: false`) —
+       опечатка в values не должна проходить молча и превращаться в
+       «default-allow» (fail-closed, как у `synth.executor.networkClass`).
+
+       allow-all  — egress НЕ ограничивается (`policyTypes` без `Egress`, как у
+                    сетевого класса пула `full`): адреса LLM-провайдеров,
+                    MCP-серверов, IdP, SMTP и прокси произвольны и селекторами
+                    NetworkPolicy не выражаются;
+       restricted — DNS (kube-system) + поды своего namespace + PostgreSQL +
+                    внешние `externalPorts` + `backend.egress.allowed`. */ -}}
+{{- define "synth.networkPolicy.backendEgressMode" -}}
+{{- $np := .Values.networkPolicy | default dict -}}
+{{- $eg := ($np.backend | default dict).egress | default dict -}}
+{{- $m := ($eg.mode | default "allow-all") | toString -}}
+{{- if not (has $m (list "allow-all" "restricted")) -}}
+{{- fail (printf "networkPolicy.backend.egress.mode: ожидается \"allow-all\" или \"restricted\", получено %q" $m) -}}
+{{- end -}}
+{{- $m -}}
+{{- end }}
+
 {{- define "synth.envName" -}}
 {{- .name | upper | replace "-" "_" }}
 {{- end }}

@@ -1,0 +1,162 @@
+{{- /* Находка аудита S6/F19 (0.13.4): NetworkPolicy backend'а (control plane).
+
+       До неё политики сети были только у пула исполнителей и у provisioner'а, а
+       поды backend/UI оставались открыты всему namespace.
+
+       ingress — default-deny с точечными разрешениями:
+         * поды UI этого же namespace (nginx UI проксирует /api /ws /auth
+           /admin /health на Service backend'а текущего релиза —
+           `synth.ui.backendUrl`);
+         * ingress-контроллер / внешний балансировщик — только если задан
+           `networkPolicy.ingressController.namespace`: чарт ingress-контроллером
+           НЕ управляет (в values только `ingress.enabled`/`controller`/
+           `className`), поэтому его namespace и лейблы не угадываются. Правило
+           нужно, когда backend публикуется напрямую: `metrics.ingress.enabled`
+           (его Ingress ведёт на Service backend'а) либо
+           `backend.service.type: LoadBalancer|NodePort`;
+         * скрейп `/metrics` — `networkPolicy.backend.ingress.metricsRules`
+           (Prometheus обычно живёт в другом namespace, его лейблы задаёт
+           оператор);
+         * прочее — `networkPolicy.backend.ingress.extraRules`.
+
+       egress — режим `networkPolicy.backend.egress.mode`:
+         * `allow-all` (дефолт) — egress НЕ ограничивается (`policyTypes` без
+           `Egress`, как у сетевого класса пула `full`): адреса LLM-провайдеров,
+           MCP-серверов, IdP (OIDC/JWKS), SMTP/вебхуков и прокси произвольны и
+           селекторами NetworkPolicy не выражаются, а включение политики не
+           должно ломать прод;
+         * `restricted` — DNS (kube-system) + поды своего namespace (пул
+           исполнителей, provisioner, MCP внутри namespace) + PostgreSQL (при
+           `storage.backend: postgres`) + внешние порты (443/80) +
+           `networkPolicy.backend.egress.allowed`.
+
+       Ограничения: политика живёт в namespace релиза (селекторы подов без
+       `namespaceSelector`), CNI кластера должен поддерживать NetworkPolicy.
+       kubelet-probe'ы приходят с IP узла — на части CNI default-deny ingress их
+       блокирует (Calico: failsafe-порты kubelet), проверяйте на своём CNI. */ -}}
+{{- $mode := include "synth.networkPolicy.backendEgressMode" . -}}
+{{- $np := .Values.networkPolicy | default dict -}}
+{{- $be := $np.backend | default dict -}}
+{{- if and $np.enabled $be.enabled }}
+{{- $ingress := $be.ingress | default dict -}}
+{{- $egress := $be.egress | default dict -}}
+{{- $ic := $np.ingressController | default dict -}}
+{{- $backendPort := .Values.backend.service.targetPort | int64 -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "synth.backend.fullname" . }}
+  labels:
+    {{- include "synth.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "synth.backend.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    {{- if eq $mode "restricted" }}
+    - Egress
+    {{- end }}
+  ingress:
+    {{- /* UI этого же namespace — единственный штатный путь клиентского
+           трафика (/api, /ws, /auth, /admin, /health). */}}
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "synth.ui.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ $backendPort }}
+    {{- with $ic.namespace }}
+    {{- /* ingress-контроллер / внешний балансировщик. Namespace задаёт
+           оператор (`networkPolicy.ingressController.namespace`); `podLabels`
+           сужает правило до подов самого контроллера. */}}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+          {{- with $ic.podLabels }}
+          podSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+          {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $backendPort }}
+    {{- end }}
+    {{- with $ingress.metricsRules }}
+    {{- /* Скрейп `/metrics` (Prometheus/ServiceMonitor) — правило оператора:
+           Prometheus живёт в другом namespace, чарт его не знает. */}}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- with $ingress.extraRules }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- if eq $mode "restricted" }}
+  egress:
+    {{- /* DNS — без него не разрешается ни одно имя, в том числе внутри
+           кластера (Service'ы, kube-dns). */}}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- /* Поды своего namespace на ЛЮБОМ порту: пул исполнителей
+           (`execution.mode: remote`, `executor.service.targetPort`),
+           provisioner (`provisioner.service.targetPort`), MCP-серверы внутри
+           namespace. Порты и адреса задаёт оператор — перечислить их чарту
+           нечем, поэтому правило без `ports`. */}}
+    - to:
+        - podSelector: {}
+    {{- if include "synth.storage.isPostgres" . }}
+    {{- /* PostgreSQL (только при `storage.backend: postgres`). Чарт БД не
+           ставит, адрес внешней БД на рендере неизвестен — правило «куда
+           угодно на порт БД»; сузить — `networkPolicy.backend.egress.
+           postgresCidrs`. */}}
+    - to:
+        {{- $pgCidrs := $egress.postgresCidrs | default list }}
+        {{- if $pgCidrs }}
+        {{- range $pgCidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+        {{- else }}
+        - ipBlock:
+            cidr: 0.0.0.0/0
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ (.Values.storage.postgres | default dict).port | default 5432 }}
+    {{- end }}
+    {{- /* Наружу — HTTPS (и HTTP для редиректов): LLM-провайдеры, MCP-серверы,
+           IdP (OIDC/JWKS), SMTP/вебхуки, прокси. Набор портов —
+           `networkPolicy.backend.egress.externalPorts` (например, порт
+           корпоративного прокси добавляется туда же). */}}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            {{- with $egress.externalExceptCidrs }}
+            {{- /* Сужение: подсети, куда наружу ходить не нужно. ВНИМАНИЕ:
+                   исключение pod/service-CIDR кластера отрежет и внутренний
+                   трафик (правило «поды своего namespace» выше его не
+                   покрывает для других namespace). */}}
+            except:
+              {{- range . }}
+              - {{ . | quote }}
+              {{- end }}
+            {{- end }}
+      ports:
+        {{- range ($egress.externalPorts | default (list 443 80)) }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    {{- with $egress.allowed }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+{{- end }}

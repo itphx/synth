@@ -1243,6 +1243,59 @@ The dynamic pools — the **provisioner**: the class comes from the profile
 
 Details and examples — chart README, §«Pool network classes».
 
+### Network isolation of the backend and UI (`networkPolicy.*` values, audit finding S6/F19)
+
+Before this the chart had a NetworkPolicy only for the executor pool and for the
+provisioner — backend/UI pods stayed reachable from the whole namespace. The
+`networkPolicy` section closes **ingress** of both components (default-deny plus
+point allowances) and keeps backend **egress** open by default: the addresses of
+LLM providers, MCP servers, IdP (OIDC/JWKS), SMTP/webhooks and proxies are
+arbitrary and cannot be expressed by NetworkPolicy selectors.
+
+These are **Helm chart values** (not `config.yaml`, not env): policies are cluster
+objects. The master switch is `networkPolicy.enabled`; the semantics of the
+existing `executor.networkPolicy.*` / `executor.networkClasses.*` and
+`provisioner.networkPolicy.*` keys is **unchanged** (they keep their own switches).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `networkPolicy.enabled` | `false` | Enable the backend and UI policies (requires a CNI that supports NetworkPolicy) |
+| `networkPolicy.ingressController.namespace` / `.podLabels` | `""` / `{}` | Namespace and pod labels of the ingress controller (or external load balancer): the chart does not manage the controller, so the operator sets them |
+| `networkPolicy.backend.enabled` / `networkPolicy.ui.enabled` | `true` / `true` | Per-component switches (take effect with `networkPolicy.enabled: true`) |
+| `networkPolicy.backend.egress.mode` | `allow-all` | `allow-all` — egress is not restricted (`policyTypes` without `Egress`); `restricted` — DNS + same-namespace pods + PostgreSQL + `externalPorts` + `allowed`. Any other value fails the render (fail-closed) |
+| `networkPolicy.backend.egress.postgresCidrs` | `[]` | PostgreSQL CIDRs for `restricted`; empty → `0.0.0.0/0` on the DB port (the DB is external, its address is unknown at render time) |
+| `networkPolicy.backend.egress.externalPorts` / `.externalExceptCidrs` | `[443, 80]` / `[]` | Outbound ports (HTTPS/HTTP) and optional exceptions from the `0.0.0.0/0` rule |
+| `networkPolicy.backend.ingress.metricsRules` / `.extraRules` | `[]` / `[]` | Extra ingress rules: `/metrics` scraping and anything else (e.g. direct access to the backend Service with `service.type: LoadBalancer|NodePort`) |
+| `networkPolicy.backend.egress.allowed` / `networkPolicy.ui.egress.allowed` | `[]` / `[]` | Extra egress rules (MCP/git host on a non-standard port, proxy port, backend outside the namespace) |
+| `networkPolicy.ui.ingress.extraRules` | `[]` | Extra UI ingress rules |
+
+| Direction | From | To | Port |
+|---|---|---|---|
+| ingress | UI pods (`app.kubernetes.io/component: ui`, release namespace) | backend | `backend.service.targetPort` |
+| ingress | ingress controller / LB (`ingressController.namespace` [+ `podLabels`]) | backend | `backend.service.targetPort` |
+| ingress | Prometheus (`backend.ingress.metricsRules`) | backend | `/metrics` (backend port) |
+| ingress | ingress controller / LB (`ingressController.namespace` [+ `podLabels`]) | UI | `ui.service.targetPort` |
+| egress (always) | UI | kube-system (DNS) | 53/udp+tcp |
+| egress (always) | UI | backend (release namespace) | `backend.service.targetPort` |
+| egress (backend, `restricted`) | backend | any pod of its own namespace (executor pool, provisioner, MCP) | any |
+| egress (backend, `restricted`) | backend | PostgreSQL (with `storage.backend: postgres`) | `storage.postgres.port` |
+| egress (backend, `restricted`) | backend | external addresses | `externalPorts` (443/80) |
+
+**Why egress is not default-deny.** Application egress is not reducible to a list of
+addresses: the LLM provider, MCP server, IdP, SMTP relay and proxy addresses are
+chosen by the deployment owner, while NetworkPolicy only speaks pod/namespace
+selectors and CIDRs — enabling the policy must not silently break production
+(hence `allow-all` by default). It can be narrowed with
+`networkPolicy.backend.egress.mode: restricted` (+ `postgresCidrs`, `externalPorts`,
+`allowed`); a CNI-independent alternative is the instance address policy
+(`egress.tools` / `egress.webhooks` / `mcp.networkPolicy`, ADR-099).
+
+**Limitations.** The policies live in the release namespace; the cluster CNI must
+support NetworkPolicy; kubelet probes come from the node IP (Calico has kubelet
+failsafe ports) and some CNIs block them under default-deny ingress. The chart does
+not manage the ingress controller: without `networkPolicy.ingressController.namespace`
+(and without custom rules) all inbound traffic to UI and backend is denied.
+
 ### Image builds: remote builder (`DOCKER_HOST`/`BUILDKIT_HOST`, ADR-137 F5)
 
 Building images (`docker build`) from a session happens **only on a remote builder**: the

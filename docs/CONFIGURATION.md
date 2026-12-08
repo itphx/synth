@@ -1227,6 +1227,59 @@ NetworkPolicy на каждый класс. Классы одинаковы дл
 
 Подробности и примеры — README чарта, §«Сетевые классы пулов».
 
+### Сетевая изоляция backend и UI (values `networkPolicy.*`, находка аудита S6/F19)
+
+До этого NetworkPolicy в чарте была только у пула исполнителей и у
+provisioner'а — поды backend/UI оставались открыты всему namespace. Раздел
+`networkPolicy` закрывает **ingress** обоих компонентов (default-deny +
+точечные разрешения) и оставляет **egress** backend'а открытым по умолчанию:
+адреса LLM-провайдеров, MCP-серверов, IdP (OIDC/JWKS), SMTP/вебхуков и прокси
+произвольны и селекторами NetworkPolicy не выражаются.
+
+Это **значения Helm-чарта** (не `config.yaml` и не env): политики — объекты
+кластера. Общий тумблер — `networkPolicy.enabled`; семантика действующих ключей
+`executor.networkPolicy.*` / `executor.networkClasses.*` и
+`provisioner.networkPolicy.*` **не меняется** (у них свои тумблеры).
+
+| Ключ | По умолчанию | Смысл |
+|---|---|---|
+| `networkPolicy.enabled` | `false` | Включить политики backend и UI (нужен CNI с поддержкой NetworkPolicy) |
+| `networkPolicy.ingressController.namespace` / `.podLabels` | `""` / `{}` | Namespace и лейблы подов ingress-контроллера (или внешнего балансировщика): чарт контроллером не управляет, поэтому они задаются оператором |
+| `networkPolicy.backend.enabled` / `networkPolicy.ui.enabled` | `true` / `true` | Тумблеры компонентов (действуют при `networkPolicy.enabled: true`) |
+| `networkPolicy.backend.egress.mode` | `allow-all` | `allow-all` — egress не ограничивается (`policyTypes` без `Egress`); `restricted` — DNS + поды своего namespace + PostgreSQL + `externalPorts` + `allowed`. Иное значение — ошибка рендера (fail-closed) |
+| `networkPolicy.backend.egress.postgresCidrs` | `[]` | CIDR'ы PostgreSQL для `restricted`; пусто → `0.0.0.0/0` на порт БД (БД внешняя, адрес на рендере неизвестен) |
+| `networkPolicy.backend.egress.externalPorts` / `.externalExceptCidrs` | `[443, 80]` / `[]` | Порты «наружу» (HTTPS/HTTP) и необязательные исключения из правила `0.0.0.0/0` |
+| `networkPolicy.backend.ingress.metricsRules` / `.extraRules` | `[]` / `[]` | Доп. ingress-правила: скрейп `/metrics` и прочее (например прямой доступ к Service backend'а при `service.type: LoadBalancer|NodePort`) |
+| `networkPolicy.backend.egress.allowed` / `networkPolicy.ui.egress.allowed` | `[]` / `[]` | Доп. egress-правила (MCP/git-хост на нестандартном порту, порт прокси, backend вне namespace) |
+| `networkPolicy.ui.ingress.extraRules` | `[]` | Доп. ingress-правила UI |
+
+| Направление | Откуда | Куда | Порт |
+|---|---|---|---|
+| ingress | поды UI (`app.kubernetes.io/component: ui`, namespace релиза) | backend | `backend.service.targetPort` |
+| ingress | ingress-контроллер / LB (`ingressController.namespace` [+ `podLabels`]) | backend | `backend.service.targetPort` |
+| ingress | Prometheus (`backend.ingress.metricsRules`) | backend | `/metrics` (порт backend'а) |
+| ingress | ingress-контроллер / LB (`ingressController.namespace` [+ `podLabels`]) | UI | `ui.service.targetPort` |
+| egress (всегда) | UI | kube-system (DNS) | 53/udp+tcp |
+| egress (всегда) | UI | backend (namespace релиза) | `backend.service.targetPort` |
+| egress (backend, `restricted`) | backend | kube-system (DNS) | 53/udp+tcp |
+| egress (backend, `restricted`) | backend | любые поды своего namespace (пул исполнителей, provisioner, MCP) | любой |
+| egress (backend, `restricted`) | backend | PostgreSQL (при `storage.backend: postgres`) | `storage.postgres.port` |
+| egress (backend, `restricted`) | backend | внешние адреса | `externalPorts` (443/80) |
+
+**Почему egress не default-deny.** Прикладной egress не сводится к списку адресов: адрес
+LLM-провайдера, MCP-сервера, IdP, SMTP-релея и прокси задаёт пользователь развёртывания,
+а NetworkPolicy умеет только селекторы подов/namespace и CIDR'ы — включение
+политики не должно тихо ломать прод (`allow-all` по умолчанию). Сузить можно
+`networkPolicy.backend.egress.mode: restricted` (+ `postgresCidrs`, `externalPorts`,
+`allowed`); CNI-независимая альтернатива — адресная политика инстанса
+(`egress.tools` / `egress.webhooks` / `mcp.networkPolicy`, ADR-099).
+
+**Ограничения.** Политики живут в namespace релиза; CNI кластера должен
+поддерживать NetworkPolicy; kubelet-probe'ы приходят с IP узла (Calico —
+failsafe-порты kubelet), на части CNI default-deny ingress их блокирует. Чарт
+не управляет ingress-контроллером: без `networkPolicy.ingressController.namespace`
+(и без своих правил) входящий трафик на UI и backend запрещён полностью.
+
 ### Сборка образов: remote builder (`DOCKER_HOST`/`BUILDKIT_HOST`, ADR-137 Ф5)
 
 Сборка образов (`docker build`) из сессии — **только на удалённом builder'е**: в образах
