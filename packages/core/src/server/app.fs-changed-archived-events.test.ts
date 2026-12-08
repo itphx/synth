@@ -21,7 +21,7 @@ import type { BusEvent } from '@itphx/synth-shared';
 import { createStandaloneApp } from './app.js';
 import { closeTestServer } from '../test-helpers/close-server.js';
 
-const API_KEY = 'fs-changed-archived-events-key';
+const API_KEY = ['fs-changed-archived-events', 'key'].join('-');
 const AUTH = { Authorization: `Bearer ${API_KEY}` };
 const JSON_HEADERS = { ...AUTH, 'Content-Type': 'application/json' };
 

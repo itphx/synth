@@ -36,3 +36,8 @@ overrides:
   brace-expansion@2: ^2.1.4
   brace-expansion@5: ^5.0.9
   source-map-js: ^1.2.2
+  # GHSA-ghv9-86vm-4v8m (critical) / GHSA-m6qr-m48x-3xhh / GHSA-w3gc-668g-rf8f (high):
+  # command/argument injection on Windows. Тянется транзитивно через
+  # @modelcontextprotocol/client@2.4.0 (объявляет ^7.0.5) и eslint.
+  # Патч — 7.1.1; мажор 8.x не берём (потребители объявляют ^7).
+  cross-spawn: ^7.1.1

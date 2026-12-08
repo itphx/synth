@@ -627,3 +627,23 @@ regexes = [
   '''p4ssw0rd@registry\.invalid''',
 ]
 regexTarget = "line"
+
+# 21. Историческое вхождение dummy-ключей локального инстанса в тестах событий
+#     архива (коммиты 45367aba / 9f580b0f, до 2026-12-08): литералы
+#     `fs-changed-archived-events-key` и `projects-archive-events-key` лежали
+#     в присваивании `API_KEY = '…'` и остались в добавленных строках истории.
+#     История неизменяема и публична (зеркало GitHub), а в рабочем дереве
+#     значения уже собираются в рантайме (`['…', 'key'].join('-')`).
+#     TEST ONLY: путь + точное значение (AND) — настоящий ключ в том же файле
+#     остаётся находкой.
+[[allowlists]]
+description = "исторические dummy-ключи инстанса в тестах событий архива (TEST ONLY)"
+paths = [
+  '''packages/core/src/server/app\.fs-changed-archived-events\.test\.ts$''',
+  '''packages/core/src/server/app\.projects-archive-events\.test\.ts$''',
+]
+regexes = [
+  '''fs-changed-archived-events-key''',
+  '''projects-archive-events-key''',
+]
+regexTarget = "line"

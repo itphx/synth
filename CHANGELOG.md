@@ -606,6 +606,14 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
 
 ### Security
 
+- **Dependency upgrade from the 0.13.11 audit.** `ws` `^8.20.1` → `^8.23.1` (core/backend/synth),
+  `dompurify` `^3.4.17` → `^3.5.1` (ui), `cross-spawn` override `^7.1.1` (transitive through
+  `@modelcontextprotocol/client` 2.4.0). Closed `GHSA-37g9-w4hg-h9qr` (ws, high — DoS via unbounded
+  pongs), `GHSA-hrxw-jjj6-2g2j` (dompurify, high — `SAFE_FOR_TEMPLATES` bypass),
+  `GHSA-ghv9-86vm-4v8m` (cross-spawn, **critical** — command injection on Windows) and two high
+  cross-spawn advisories; `pnpm audit --prod` — 0/0/0/0, the remainder is dev-only minimatch
+  (moderate) and esbuild (low). Literal dummy keys in the archive-events tests are built at runtime,
+  historical occurrences are suppressed by a narrow allowlist (path + exact value).
 - **Vault (ADR-151/ADR-153): secrets don't leave the layer.** Values are not returned by any
   `/api/v2/secrets` answer, masks are irreversible (FNV-1a over the ciphertext), the vault/mcp/models
   journals and the Authority journal carry no values, `canUseSecret` + the narrowing Authority, access at

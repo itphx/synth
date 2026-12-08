@@ -590,6 +590,14 @@
 
 ### Безопасность
 
+- **Апгрейд зависимостей по аудиту 0.13.11.** `ws` `^8.20.1` → `^8.23.1` (core/backend/synth),
+  `dompurify` `^3.4.17` → `^3.5.1` (ui), override `cross-spawn` `^7.1.1` (транзитивно через
+  `@modelcontextprotocol/client` 2.4.0). Закрыты `GHSA-37g9-w4hg-h9qr` (ws, high — DoS через
+  неограниченные pong), `GHSA-hrxw-jjj6-2g2j` (dompurify, high — обход `SAFE_FOR_TEMPLATES`),
+  `GHSA-ghv9-86vm-4v8m` (cross-spawn, **critical** — инъекция команды на Windows) и два high
+  cross-spawn; `pnpm audit --prod` — 0/0/0/0, остаток — dev-only minimatch (moderate) и esbuild
+  (low). Литеральные dummy-ключи в тестах событий архива переведены на рантайм-сборку,
+  исторические вхождения подавлены узким allowlist (путь + точное значение).
 - **Vault (ADR-151/ADR-153): секреты не покидают слой.** Значения не отдаются ни одним ответом
   `/api/v2/secrets`, маски необратимы (FNV-1a по шифротексту), журналы vault/mcp/models и Authority-журнал
   без значений, `canUseSecret` + сужающий Authority, доступ на границе (матрица IDOR по `/api/v2/secrets*`),
