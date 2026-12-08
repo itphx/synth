@@ -504,6 +504,154 @@ describe('Secrets API (PROP-145 шаг 2b)', () => {
   });
 
   // -------------------------------------------------------------------------
+  // Обзор метаданных — **именованное правило**, а не порядок проверок:
+  // «AUDITOR не участник проекта» (исключение аудита 0.13.11
+  // `auditor-metadata-read-bypasses-project-gate`). Матрица правила:
+  // `VAULT_METADATA_CROSS_PROJECT_ROLES` + `isMetadataCrossProjectReader`.
+  // -------------------------------------------------------------------------
+
+  it('AUDITOR/LEAD не участник проекта: метаданные читаются, запись — 403', async () => {
+    const app = makeApp();
+    // Предпосылка теста: в `p_foreign` состоит только `stranger` — ни `AUDITOR`,
+    // ни `LEAD` участниками не являются. Иначе кейс проверял бы `canReadProject`,
+    // а не сквозное правило (и «обход» остался бы непокрытым).
+    expect(Object.keys(PROJECT_ROLES['p_foreign'] ?? {})).toEqual(['stranger']);
+
+    const created = await postJson(app, '/api/v2/secrets', {
+      name: 'audit-review',
+      description: 'PAT внешнего проекта: чтение репозиториев',
+      scope: 'project',
+      project_id: 'p_foreign',
+      kind: 'token',
+      value: SECRET_VALUE,
+    });
+    expect(created.status).toBe(201);
+    const meta = await created.json() as { id: string };
+
+    const listPath = '/api/v2/secrets?scope=project&project_id=p_foreign';
+    const onePath = `/api/v2/secrets/${meta.id}?scope=project&project_id=p_foreign`;
+    const scoped = (suffix: string) => `/api/v2/secrets/${meta.id}/${suffix}?scope=project&project_id=p_foreign`;
+
+    // 1) Граница держится: посторонний проекту `USER` → 403 на всех путях
+    //    чтения (адрес скоупа — часть границы, до слоя хранения не доходит).
+    for (const path of [listPath, onePath, scoped('refs')]) {
+      const res = await req(app, path, { token: 'user-key' });
+      expect(res.status, path).toBe(403);
+      expect((await res.json() as { error: { code: string } }).error.code, path).toBe('FORBIDDEN');
+    }
+
+    // 2) Осознанный обход: сквозные роли видят **метаданные** чужого проекта...
+    for (const token of ['auditor-key', 'lead-key'] as const) {
+      for (const path of [listPath, onePath, scoped('refs')]) {
+        expect((await req(app, path, { token })).status, `${token}:${path}`).toBe(200);
+      }
+
+      const text = await (await req(app, onePath, { token })).text();
+      const body = JSON.parse(text) as Record<string, unknown>;
+      // Метаданные — есть (ради них правило и существует): обзор без значения.
+      expect(body.id, token).toBe(meta.id);
+      expect(body.name, token).toBe('audit-review');
+      expect(body.kind, token).toBe('token');
+      expect(body.scope, token).toBe('project');
+      expect(body.projectId, token).toBe('p_foreign');
+      expect(String(body.mask), token).toMatch(/^mask:[0-9a-f]{16}$/);
+      // ...значения и материала — нет ни в каком поле и ни в каком виде.
+      expect(text, token).not.toContain(SECRET_VALUE);
+      expect(text, token).not.toContain('enc:v1:');
+      expect(text, token).not.toContain('hash:');
+      for (const field of ['value', 'material', 'enc', 'plaintext', 'refreshEnc', 'materialEnc']) {
+        expect(field in body, `${token}:${field}`).toBe(false);
+      }
+
+      // 3) ...но прав на мутацию обзор не даёт: запись решает `canWrite`
+      //    (`ADMIN` инстанса либо право редактирования проекта).
+      const mutations: Array<[string, string, unknown?]> = [
+        ['POST', '/api/v2/secrets', {
+          name: `by-${token}`, scope: 'project', project_id: 'p_foreign', kind: 'token', value: SECRET_VALUE,
+        }],
+        ['PATCH', onePath, { name: `renamed-by-${token}` }],
+        ['POST', scoped('rotate'), { value: ROTATED_VALUE }],
+        ['POST', scoped('revoke'), undefined],
+        ['POST', scoped('restore'), undefined],
+        ['DELETE', onePath, undefined],
+      ];
+      for (const [method, path, requestBody] of mutations) {
+        const res = await req(app, path, {
+          method,
+          token,
+          ...(requestBody === undefined ? {} : { body: JSON.stringify(requestBody) }),
+        });
+        expect(res.status, `${token} ${method} ${path}`).toBe(403);
+        expect((await res.json() as { error: { code: string } }).error.code, `${token} ${method}`)
+          .toBe('FORBIDDEN');
+      }
+    }
+
+    // Ни одна отклонённая попытка не тронула запись: значение и имя исходные.
+    expect(await secrets.reveal({ scope: 'project', projectId: 'p_foreign' }, meta.id))
+      .toBe(SECRET_VALUE);
+    expect((await (await req(app, onePath)).json() as { name: string }).name).toBe('audit-review');
+
+    // 4) Участник проекта читает **по проектному праву** (`canReadProject`), а не
+    //    по обходу: `developer` — `viewer` в `p_view` (чтение есть, мутации нет).
+    const viewerSecret = await (await postJson(app, '/api/v2/secrets', {
+      name: 'view-only', scope: 'project', project_id: 'p_view', kind: 'token', value: SECRET_VALUE,
+    })).json() as { id: string };
+    const viewerPath = `/api/v2/secrets/${viewerSecret.id}?scope=project&project_id=p_view`;
+    expect((await req(app, viewerPath, { token: 'user-key' })).status).toBe(200);
+    expect((await patchJson(app, viewerPath, { name: 'viewer-try' }, 'user-key')).status).toBe(403);
+  });
+
+  it('AUDITOR не участник: в списке метаданных нет значений (ни enc:v1:, ни hash:)', async () => {
+    const app = makeApp();
+    // Записи разных видов в чужом проекте: у каждого вида свой материал, и ни
+    // один не должен попасть в выдачу обзора.
+    const planted = [
+      { name: 'audit-token', kind: 'token', value: 'ghp-auditor-list-do-not-leak' },
+      { name: 'audit-text', kind: 'text', value: 'private-note-auditor-do-not-leak' },
+      {
+        name: 'audit-kv',
+        kind: 'kv',
+        value: JSON.stringify({ API_URL: 'https://intranet.example', DB_PASSWORD: 'kv-pass-do-not-leak' }),
+      },
+      { name: 'audit-hash', kind: 'hash', value: 'synth_svc_auditor-do-not-leak' },
+    ];
+    for (const entry of planted) {
+      const res = await postJson(app, '/api/v2/secrets', {
+        ...entry, scope: 'project', project_id: 'p_foreign',
+      });
+      expect(res.status, entry.name).toBe(201);
+    }
+
+    const listPath = '/api/v2/secrets?scope=project&project_id=p_foreign';
+    for (const token of ['auditor-key', 'lead-key'] as const) {
+      const res = await req(app, listPath, { token });
+      expect(res.status, token).toBe(200);
+      const text = await res.text();
+      const body = JSON.parse(text) as {
+        secrets: Array<{ name: string; mask: string; initialized: boolean }>;
+        total: number;
+      };
+      // Обзор полный — все записи проекта видны (это и есть функция аудита)...
+      expect(body.total, token).toBe(planted.length);
+      expect(body.secrets.map((s) => s.name).sort(), token)
+        .toEqual(planted.map((entry) => entry.name).sort());
+      // ...но значений и материала в выдаче нет: ни подстрокой, ни полем.
+      for (const entry of planted) {
+        expect(text, `${token}:${entry.name}:value`).not.toContain(entry.value);
+      }
+      for (const fragment of ['enc:v1:', 'hash:', 'intranet.example', 'kv-pass', 'do-not-leak']) {
+        expect(text, `${token}:${fragment}`).not.toContain(fragment);
+      }
+      // Признак материала в обзоре — только необратимая маска `mask:<hex>`.
+      for (const item of body.secrets) {
+        expect(item.mask, `${token}:${item.name}`).toMatch(/^mask:[0-9a-f]{16}$/);
+        expect(item.initialized, `${token}:${item.name}`).toBe(true);
+      }
+    }
+  });
+
+  // -------------------------------------------------------------------------
   // Параметры использования по видам (PROP-145: UI «Секреты»)
   // -------------------------------------------------------------------------
 

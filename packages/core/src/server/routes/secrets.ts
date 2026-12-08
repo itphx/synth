@@ -30,6 +30,14 @@
  * | DELETE | `/:id`                  | удаление (204); со ссылками → 409         | как у создания           |
  * | POST   | `/rotate-master-key`    | ротация мастер-ключа (`{confirm:true}`)   | только ADMIN             |
  *
+ * **Обзор метаданных проектных записей — именованное правило, а не порядок
+ * проверок.** Сквозные роли `ADMIN`/`LEAD`/`AUDITOR` читают метаданные записей
+ * **любого** проекта, даже не будучи его участником (см. JSDoc
+ * `VAULT_METADATA_CROSS_PROJECT_ROLES`): это осознанная функция роли аудита,
+ * значения не раскрываются, а мутации остаются за `canWrite` — проектные роли
+ * обзор не расширяет. Исключение аудита 0.13.11
+ * `auditor-metadata-read-bypasses-project-gate`.
+ *
  * Состояние записи (ADR-151) — часть выдачи (`state`/`initialized`), а не
  * отдельный ресурс: `pending` (нет значения) → `rotate` заполняет, `revoked`
  * (`revoke`) → `restore` возвращает в строй. Значение в обоих направлениях не
@@ -273,8 +281,49 @@ export interface SecretsRoutesOptions {
   };
 }
 
-/** Роли сквозного чтения vault: `ADMIN`/`LEAD`/`AUDITOR`. */
-const VAULT_READER_ROLES: readonly string[] = [
+/**
+ * Роли сквозного **обзора метаданных** vault: `ADMIN`, `LEAD`, `AUDITOR`.
+ *
+ * Это именованное правило, а не «магический» набор рядом с проверкой: порядок
+ * выражений в `canRead` однажды уже читался как случайность, и аудит 0.13.11
+ * завёл на это исключение `auditor-metadata-read-bypasses-project-gate`
+ * (`docs/security/releases/0.13.11.json`). Правило остаётся **сознательным**.
+ *
+ * **Что разрешено.** Читать метаданные записей **любого скоупа** — `instance` и
+ * проектов, участником которых роль может не быть: `name`, `description` (это
+ * разведывательные сведения — см. ниже «Долг»), `scope`/`projectId`, `kind` и
+ * `kindSpec` (параметры использования, не значение), `mask` (необратимый
+ * отпечаток), `expiresAt`/`rotatedAt`/`lastUsedAt`/`revokedAt`, `createdBy`,
+ * времена, `state`/`initialized`/`hasRefresh`/`revealable`, а также обратный
+ * индекс потребителей (`GET /:id/refs`) и сводку `GET /status` (она считает
+ * записи всех проектов).
+ *
+ * **Что запрещено.** (1) Значение/материал записи — его не отдаёт **ни один**
+ * ответ роутера: ни список, ни карточка, ни `refs`, ни `status`; раскрытия в
+ * HTTP-контуре vault нет вообще (`VaultSecretMeta` — только маска). (2) Запись —
+ * её решает `canWrite` (`ADMIN` инстанса либо право редактирования проекта):
+ * сквозное чтение прав на мутацию **не даёт**, проектные роли этим правилом не
+ * обходятся.
+ *
+ * **Почему так.** Обзор метаданных — функция роли аудита: «что заведено, в
+ * каком проекте, кем и до какого срока» без доступа к проекту и без значения.
+ * `LEAD`/`ADMIN` имеют тот же обзор как административные роли. Роли `USER`
+ * правило не касается: посторонний проекту `USER` получает `403 FORBIDDEN`.
+ * В instance-скоупе это не обход проектной границы (проекта там нет) — те же
+ * роли и есть законные читатели.
+ *
+ * **Долг.** `description` — свободный текст автора записи, он попадает в обзор
+ * целиком: код не мешает записать туда разведывательные сведения (что это за
+ * доступ и куда). Закрывается дисциплиной заполнения и, при необходимости,
+ * отдельным правилом — не этим файлом.
+ *
+ * Модель записи и скоупов — ADR-151; ссылки и подстановка — ADR-153. Матрица
+ * правила — `server/routes/secrets.test.ts` («AUDITOR не участник проекта»):
+ * убрать обход или заменить его проверкой проектного права — **смена политики**
+ * (сначала решение владельца, потом код), иначе исключение аудита придётся
+ * заводить и обосновывать заново.
+ */
+const VAULT_METADATA_CROSS_PROJECT_ROLES: readonly string[] = [
   GlobalRole.ADMIN,
   GlobalRole.LEAD,
   GlobalRole.AUDITOR,
@@ -314,9 +363,17 @@ export function createSecretsRoutes(
   /** `ADMIN` запроса: опция фабрики (managed RBAC) либо роль из контекста (core). */
   const isAdmin = (c: Context): boolean =>
     auth.isAdmin ? auth.isAdmin(c) : userRoles(c).includes(GlobalRole.ADMIN);
-  /** Сквозное чтение vault (instance-скоуп и обзор проектных записей). */
-  const isVaultReader = (c: Context): boolean =>
-    isAdmin(c) || userRoles(c).some((role) => VAULT_READER_ROLES.includes(role));
+  /**
+   * Сквозной обзор метаданных vault — **осознанный обход проектной границы**
+   * (правило и его границы — JSDoc `VAULT_METADATA_CROSS_PROJECT_ROLES`):
+   * `ADMIN`/`LEAD`/`AUDITOR` читают метаданные записей любого скоупа, в том
+   * числе проекта, где они не участники.
+   *
+   * В instance-скоупе обхода нет по существу (проекта нет) — те же роли там
+   * просто законные читатели (`GET /status` и `?scope=instance`).
+   */
+  const isMetadataCrossProjectReader = (c: Context): boolean =>
+    isAdmin(c) || userRoles(c).some((role) => VAULT_METADATA_CROSS_PROJECT_ROLES.includes(role));
 
   const resolveActor = (c: Context): string => {
     if (options.resolveActor) return options.resolveActor(c);
@@ -360,11 +417,21 @@ export function createSecretsRoutes(
     c.json({ error: { code: parsed.code, message: parsed.message } }, parsed.status as 400);
 
   /**
-   * Право **читать** метаданные в скоупе: instance — только сквозное чтение
-   * (`ADMIN`/`LEAD`/`AUDITOR`); project — ещё и право чтения проекта.
+   * Право **читать** метаданные в скоупе: instance — сквозные роли
+   * (`ADMIN`/`LEAD`/`AUDITOR`); project — сквозной обзор метаданных **или** право
+   * чтения проекта (участник: любая роль, включая `VIEWER`).
+   *
+   * Ветки читаются как правило, а не как «удачный порядок выражений»:
+   * 1) сквозной обзор метаданных — осознанный обход проектной границы
+   *    (`VAULT_METADATA_CROSS_PROJECT_ROLES`); он идёт **до** проектного права и
+   *    им не заменяется — иначе `AUDITOR` перестал бы видеть метаданные
+   *    проектов, где он не участник (исключение аудита
+   *    `auditor-metadata-read-bypasses-project-gate`);
+   * 2) иначе — проектный скоуп решает право чтения проекта;
+   * 3) иначе читать нечего: посторонний `USER` получает `403`.
    */
   const canRead = async (c: Context, ref: VaultSecretScopeRef): Promise<boolean> => {
-    if (isVaultReader(c)) return true;
+    if (isMetadataCrossProjectReader(c)) return true;
     if (ref.scope === 'project' && ref.projectId && options.canReadProject) {
       return !!(await options.canReadProject(c, ref.projectId));
     }
@@ -504,7 +571,9 @@ export function createSecretsRoutes(
   // Объявлен ДО `/:id`: иначе литерал «status» перехватился бы как id записи.
   // ---------------------------------------------------------------------------
   app.get('/status', auth.requireAuth, async (c) => {
-    if (!isVaultReader(c)) return forbidden(c);
+    // Сводка считает записи **всех** проектов — это тот же сквозной обзор
+    // метаданных (`VAULT_METADATA_CROSS_PROJECT_ROLES`), значений в ней нет.
+    if (!isMetadataCrossProjectReader(c)) return forbidden(c);
     // Проверка `vault-secrets` — та же, что у `synth doctor` (doctor.ts):
     // правило «материал не зашифрован/не расшифровывается» живёт в одном месте.
     const inspection = await inspectVaultSecrets(secrets);

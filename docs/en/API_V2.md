@@ -3666,6 +3666,15 @@ reading/writing the storage layer and before any response with data.
   `LEAD`/`ADMIN`); mutations — the right to **change project content**
   (`EDITOR`/`OWNER`, `LEAD`/`ADMIN`); `VIEWER` reads but does not mutate
   (invariant 21) — the same resolver as the project resources (`PROP-133`);
+- project scope, **metadata review** (a deliberate rule, not the order of the
+  checks): `ADMIN`/`LEAD`/`AUDITOR` read the metadata of records of **any**
+  project even when they are not a member of it
+  (`VAULT_METADATA_CROSS_PROJECT_ROLES` in `server/routes/secrets.ts`) — this is
+  the audit role's function; the value is never disclosed, mutations stay with
+  the project edit right (a review grants no write), a `USER` foreign to the
+  project → `403 FORBIDDEN`. Audit exception 0.13.11
+  `auditor-metadata-read-bypasses-project-gate`, the matrix is
+  `server/routes/secrets.test.ts` (“AUDITOR is not a project member”);
 - core (standalone) — a single `requireAuth`: the instance user is the only one
   (ADR-079, invariant 19), project rights are not narrowed; the instance scope
   stays with `ADMIN` (the local key issues exactly that role).
