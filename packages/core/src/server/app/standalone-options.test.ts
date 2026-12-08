@@ -2,7 +2,7 @@
  * Единый маппинг `SynthConfig` → опции `createStandaloneApp`.
  *
  * Страховка от бага «публичный CLI передаёт лишь малую часть секций»
- * (`.opencode/tasks/log.3.md`: `skills.trustedProjectDirs` и др. не доезжали до
+ * (журнал задач прежнего инструмента, запись log.3: `skills.trustedProjectDirs` и др. не доезжали до
  * standalone-инстанса из npm-пакета): тест фиксирует, что заполненный конфиг
  * целиком попадает в результат, а не только storage/metrics.
  */

@@ -19,7 +19,8 @@
  *     этого каталога не сканируется;
  *   - содержимое fenced code-блоков (``` / ~~~) и inline code (`…`) — там ссылки часто
  *     приводятся как пример синтаксиса;
- *   - append-only журналы `.opencode/tasks/**` (исторические упоминания не переписываются).
+ *   - исторические ссылки на журналы работ прежнего инструмента (`.opencode/tasks/**`): журналы
+ *     вынесены из репозитория, исторические документы (release notes, ADR) не переписываются.
  *
  * Ошибка → строка `файл:строка → цель` и exit 1.
  */
@@ -32,6 +33,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** Каталоги, которые не сканируем: их проверяет adr-check, либо это append-only журналы. */
 const SKIP_DIRS = ['docs/arch_decisions', '.opencode/tasks'];
+/** Исторические ссылки на журналы работ прежнего инструмента — не проверяем (см. шапку). */
+const HISTORICAL_JOURNAL_RE = /(^|\/)\.opencode\/tasks\//;
 /** Каталоги, которые не спускаем при обходе файловой системы. */
 const PRUNE_DIRS = new Set(['node_modules', 'dist', 'build', 'coverage', '.git', 'tmp']);
 
@@ -125,7 +128,7 @@ function checkFile(rel) {
     let match;
     while ((match = MD_LINK_RE.exec(line)) !== null) {
       const target = normalizeTarget(match[1]);
-      if (target === null) continue;
+      if (target === null || HISTORICAL_JOURNAL_RE.test(target)) continue;
       checked.links += 1;
       const resolved = target.startsWith('/')
         ? resolve(ROOT, `.${target}`)
