@@ -600,7 +600,20 @@
   `close(SESSION_EXPIRED_CLOSE_CODE = 4401, 'session expired')` (`events/bus.ts`), SSE —
   `controller.close()`. Истёкший кадр **не** обрабатывается (`send_message`/`permission_reply`
   не исполняются), подписки снимаются. `1008` остаётся несовместимостью модели сообщений;
-  Bearer-креды (api-key/service-key) срока не имеют и по TTL не закрываются.
+  Bearer-креды (api-key/service-key) срока не имеют и по TTL не закрываются. Флаг `Secure` у
+  cookie ставится **по схеме запроса** (`c.req.url` https либо `X-Forwarded-Proto` как фоллбек —
+  заголовок может только ужесточить, но не снять защиту; `http-server.ts` берёт схему из
+  `socket.encrypted`); управление — `auth.cookieSecure` (env `SYNTH_COOKIE_SECURE` приоритетнее,
+  резолвер `resolveCookieSecure`), `false` — осознанный opt-out с однократным `warn`. Флаг
+  ставится и на выдачу, и на удаление cookie (разные ключи cookie-jar).
+- **Ограничитель частоты парольного входа (`server/rate-limit.ts`).** Свой in-memory лимитер
+  (фиксированное окно, инъекция часов, ленивый TTL + `unref`-таймер, fail-open на пустом ключе,
+  `max <= 0` — выключен) на `POST /auth/login`: настройка `auth.loginRateLimit {max, windowSeconds}`
+  (дефолт 10/мин), превышение → `429 RATE_LIMITED` + `Retry-After`. Ключ — **socket-адрес пира**
+  (`c.env.incoming.socket.remoteAddress` из `server/app/http-server.ts`), `X-Forwarded-For` — только
+  когда peer-адреса нет: клиент-контролируемый заголовок иначе обходил бы лимит ротацией. За
+  TLS-прокси без доверенного проброса адреса все клиенты делят бакет — лимит на периметре обязателен
+  (`docs/KEYCLOAK.md` §6.5).
 - **Миграция данных** — `storage/migrations.ts` (`migrateMessageStreamV2`, маркер
   `message-stream-v2`, запуск из `storage/instance-meta.ts`): построчно через `updateMessage`,
   идемпотентна, старые ответы разбиваются по итерациям; PostgreSQL — миграция `029`.
