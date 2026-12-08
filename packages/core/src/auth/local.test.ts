@@ -658,6 +658,24 @@ describe('createLocalAuth (флаг Secure cookie-сессии)', () => {
     expect(plain.headers.get('Set-Cookie')).not.toContain('Secure');
   });
 
+  it('X-Forwarded-Proto не МОЖЕТ снять Secure с https-запроса (заголовок клиент-контролируем)', () => {
+    const auth = createLocalAuth({ apiKey: API_KEY });
+    // Схема запроса авторитетнее заголовка: подделанный `http` не ослабляет cookie.
+    const httpsSpoofed = makeRequestContext({
+      url: 'https://synth.example.test/auth/login',
+      forwardedProto: 'http',
+    });
+    auth.setSessionCookie(httpsSpoofed.c);
+    expect(httpsSpoofed.headers.get('Set-Cookie')).toContain('Secure');
+
+    const serverSpoofed = makeRequestContext({
+      url: 'https://synth.example.test/auth/login',
+      forwardedProto: 'http, https',
+    });
+    auth.setServerUserCookie(serverSpoofed.c, SERVER_USER);
+    expect(serverSpoofed.headers.get('Set-Cookie')).toContain('Secure');
+  });
+
   it('явный true (config/env) приоритетнее автоопределения: http → есть', () => {
     const auth = createLocalAuth({ apiKey: API_KEY, cookieSecure: true });
     const http = makeRequestContext({ url: 'http://127.0.0.1:4300/auth/login' });

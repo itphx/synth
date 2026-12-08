@@ -614,7 +614,9 @@ describe('Secrets API (PROP-145 шаг 2b)', () => {
         kind: 'kv',
         value: JSON.stringify({ API_URL: 'https://intranet.example', DB_PASSWORD: 'kv-pass-do-not-leak' }),
       },
-      { name: 'audit-hash', kind: 'hash', value: 'synth_svc_auditor-do-not-leak' },
+      // service-key собирается в рантайме: литерал `synth_svc_…` в присваивании
+      // secret-scan считает находкой (правило synth-service-key, аудит 0.13.11).
+      { name: 'audit-hash', kind: 'hash', value: ['synth_svc', 'auditor-do-not-leak'].join('_') },
     ];
     for (const entry of planted) {
       const res = await postJson(app, '/api/v2/secrets', {

@@ -596,13 +596,17 @@
   без флага, иначе локальный вход `http://127.0.0.1:4300` потерял бы cookie) и управляется явно —
   `auth.cookieSecure` (`config.yaml`) и env `SYNTH_COOKIE_SECURE=true|false` (env приоритетнее,
   резолвер `resolveCookieSecure`); `false` — осознанный opt-out с однократным предупреждением в лог.
+  Схема самого запроса авторитетнее заголовка прокси: подделанный `X-Forwarded-Proto: http` не
+  снимает `Secure` с https-запроса (усилить защиту заголовок может, ослабить — нет).
 - **Ограничитель частоты на `POST /auth/login` (ROPC).** Перебор пароля был неограничен: в managed
   лимитер стоял только на `/auth/spa-login`, в core его не было вовсе. Теперь managed вешает тот же
   `createRateLimiter(5, 60_000)` на `/auth/login`, а core получил переиспользуемый in-memory лимитер
   (`server/rate-limit.ts`, фиксированное окно, инъекция часов) с настройкой
   `auth.loginRateLimit: {max, windowSeconds}` (дефолт 10/мин на адрес клиента, `max: 0` — выключить);
   превышение — `429 RATE_LIMITED` + `Retry-After`. Ключ в core — socket-адрес клиента, а не
-  подделываемый `X-Forwarded-For`.
+  подделываемый `X-Forwarded-For`; в managed на входах ключ — `authRateLimitKey` (адрес пира +
+  **последний** хоп `X-Forwarded-For`), `Authorization` в нём не участвует — иначе перебор
+  обходился ротацией заголовка (`Bearer <random>` на каждый запрос).
 - **`POST /auth/logout` в managed отзывает refresh-токен IdP.** Раньше удалялась только локальная
   запись сессии, а refresh-токен жил на IdP до истечения — «выход» не отзывал доступ. Теперь
   `OidcClient.revokeRefreshToken` (RFC 7009, `revocation_endpoint` из discovery, таймаут ~3 с)

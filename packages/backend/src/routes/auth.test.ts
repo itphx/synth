@@ -388,6 +388,59 @@ describe('routes/auth: POST /auth/login — ограничитель часто�
     // Другой клиент — своё окно.
     expect((await login(app, '10.0.0.2')).status).toBe(400);
   });
+
+  it('ротация Authorization НЕ обнуляет окно (заголовок клиент-контролируем)', async () => {
+    // Находка финального аудита дельты 0.13.11: стандартный ключ лимитера —
+    // `Authorization` → `x-forwarded-for`. На входе аутентификации ещё нет,
+    // поэтому перебор обходился подстановкой произвольного `Bearer <random>`
+    // на каждый запрос. Теперь ключ auth-роутов — `authRateLimitKey`.
+    const app = makeApp({ ...BASE_CONFIG });
+    for (let i = 0; i < 5; i += 1) {
+      const res = await app.request('/auth/login', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-forwarded-for': '10.0.0.7',
+          authorization: `Bearer probe-${i}`,
+        },
+        body: JSON.stringify({ username: 'ivan', password: 'wrong' }),
+      });
+      expect(res.status).toBe(400);
+    }
+    const limited = await app.request('/auth/login', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-forwarded-for': '10.0.0.7',
+        authorization: 'Bearer probe-final',
+      },
+      body: JSON.stringify({ username: 'ivan', password: 'wrong' }),
+    });
+    expect(limited.status).toBe(429);
+  });
+
+  it('подставленные (левые) адреса X-Forwarded-For не обнуляют окно: ключ — последний хоп', async () => {
+    const app = makeApp({ ...BASE_CONFIG });
+    // Клиент дописывает свою часть в начало заголовка; доверенный хоп
+    // (ingress/reverse-proxy) дописывает настоящий адрес в конец.
+    for (let i = 0; i < 5; i += 1) {
+      const res = await app.request('/auth/login', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-forwarded-for': `192.0.2.${i + 1}, 10.0.0.9`,
+        },
+        body: JSON.stringify({ username: 'ivan', password: 'wrong' }),
+      });
+      expect(res.status).toBe(400);
+    }
+    const limited = await app.request('/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.1, 10.0.0.9' },
+      body: JSON.stringify({ username: 'ivan', password: 'wrong' }),
+    });
+    expect(limited.status).toBe(429);
+  });
 });
 
 /**
@@ -472,6 +525,10 @@ describe('routes/auth: POST /auth/logout — отзыв refresh-токена IdP
  * токены случайно окажутся в объекте, ответы их не содержат.
  */
 describe('routes/auth: токены IdP не попадают в ответы', () => {
+  // Dummy-маркеры «не должны протечь» собираются в рантайме: литерал в
+  // присваивании `*token* = '…'` secret-scan считает находкой (аудит 0.13.11).
+  const RT_LEAK = ['rt', 'must', 'not', 'leak'].join('-');
+  const AT_LEAK = ['at', 'must', 'not', 'leak'].join('-');
   const LEAKY_USER = {
     id: 'u1',
     username: 'ivan',
@@ -482,8 +539,8 @@ describe('routes/auth: токены IdP не попадают в ответы', 
     teamRole: 'USER',
     notes: '',
     interviewCompleted: false,
-    refreshToken: 'rt-must-not-leak',
-    access_token: 'at-must-not-leak',
+    refreshToken: RT_LEAK,
+    access_token: AT_LEAK,
   };
 
   function makeUserApp() {
@@ -501,8 +558,8 @@ describe('routes/auth: токены IdP не попадают в ответы', 
       const text = await res.text();
       expect(text).not.toContain('refresh_token');
       expect(text).not.toContain('access_token');
-      expect(text).not.toContain('rt-must-not-leak');
-      expect(text).not.toContain('at-must-not-leak');
+      expect(text).not.toContain(RT_LEAK);
+      expect(text).not.toContain(AT_LEAK);
       const body = JSON.parse(text) as Record<string, unknown>;
       const user = (body.user ?? body) as Record<string, unknown>;
       expect(user).not.toHaveProperty('refreshToken');

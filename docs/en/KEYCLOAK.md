@@ -464,11 +464,14 @@ in `X-Forwarded-Proto`, otherwise the cookie goes out without `Secure`.
   `429 RATE_LIMITED` + `Retry-After`. In core the key is the client socket address; behind a TLS proxy
   without trusted address forwarding all clients share one bucket, so a reverse-proxy limit and
   Brute Force Detection in the realm remain mandatory.
-  In managed the key is `Authorization`, otherwise `X-Forwarded-For`, otherwise one shared bucket
-  (`packages/backend/src/middleware/rate-limiter.ts`): behind an ingress that forwards the address the
-  limit is per client, while with direct access to the backend the header is client-controlled
-  (rotating it bypasses the limit) — direct public access to the backend is excluded by the default
-  bind (loopback outside a container), and a perimeter limit stays mandatory anyway.
+  In managed the key is `authRateLimitKey`: the client socket address plus the **last**
+  `X-Forwarded-For` entry (appended by the trusted hop; values injected by the client stay to the left
+  and do not affect the key). `Authorization` is **not** part of the key on the sign-in routes: on
+  `POST /auth/login` and `POST /auth/spa-login` there is no authentication yet, and a client-controlled
+  header would let an attacker bypass the limit by rotating it (verified by probe: eight different
+  `Bearer` values in a row never produced `429` before the fix). Other rate-limited routes still key on
+  `Authorization`. Direct public access to the backend is excluded by the default bind (loopback
+  outside a container), and a perimeter limit stays mandatory anyway.
 - **One replica or sticky sessions** for managed (see 6.4), otherwise sessions break on every load
   balancer.
 - **A planned restart signs everyone out** (managed). Warn users; standalone is unaffected.

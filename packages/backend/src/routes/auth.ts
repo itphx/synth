@@ -3,7 +3,7 @@ import type { AuthKit } from '../auth/middleware.js';
 import type { AuthConfig, User } from '@itphx/synth-shared';
 import type { PluginPolicySignal } from '@itphx/synth-shared';
 import type { ProfileStore } from '@itphx/synth-shared';
-import { createRateLimiter } from '../middleware/rate-limiter.js';
+import { createRateLimiter, authRateLimitKey } from '../middleware/rate-limiter.js';
 import { createLazyOidcClient, oidcUserToUser } from '../auth/oidc.js';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { t } from '../lib/i18n.js';
@@ -128,14 +128,17 @@ export function createAuthRoutes(
   //
   // Ограничитель частоты — тот же, что у `POST /auth/spa-login` (5/мин): это тот же
   // ROPC-класс (проверка пароля человека), и общий лимит на оба входа даёт
-  // одинаковый барьер против перебора, какой уже стоит на спа-входе. Ключ у
-  // `createRateLimiter` — `Authorization` либо `x-forwarded-for`: за прокси без
-  // доверенного проброса адреса все клиенты делят один бакет, поэтому лимит на
-  // reverse-proxy/Ingress и Brute Force Detection в realm остаются обязательными
-  // (см. docs/KEYCLOAK.md §6.5).
+  // одинаковый барьер против перебора, какой уже стоит на спа-входе.
+  //
+  // Ключ — `authRateLimitKey`, а не стандартный (`Authorization` → `x-forwarded-for`):
+  // на входе аутентификации ещё нет, поэтому `Authorization` полностью контролируется
+  // клиентом и перебор обходится ротацией заголовка (находка финального аудита
+  // дельты 0.13.11 — проба: 8 разных `Bearer` подряд не давали `429`). Ключ строится
+  // из того, что клиент не может изменить незаметно: socket-адрес пира + **последний**
+  // адрес `X-Forwarded-For` (его дописывает доверенный хоп, а не клиент).
   app.post(
     '/login',
-    createRateLimiter(5, 60_000, (c) => t('errors.rateLimited.authLogin', undefined, c)),
+    createRateLimiter(5, 60_000, (c) => t('errors.rateLimited.authLogin', undefined, c), authRateLimitKey),
     async (c) => {
       const client = getOidcClient();
       if (!client) {
@@ -268,7 +271,9 @@ export function createAuthRoutes(
   });
 
   // POST /auth/spa-login — SPA-логин
-  app.post('/spa-login', createRateLimiter(5, 60_000), async (c) => {
+  app.post(
+    '/spa-login',
+    createRateLimiter(5, 60_000, undefined, authRateLimitKey), async (c) => {
     if (config.oidc?.enabled) {
       return c.json({ error: { code: 'FORBIDDEN', message: t('auth.spaLoginDisabled', undefined, c) } }, 403);
     }

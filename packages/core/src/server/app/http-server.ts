@@ -23,7 +23,10 @@ export interface StandaloneHttpServerOptions {
  * нему снимают подписки. Без сигнала `c.req.raw.signal` не абортится никогда.
  */
 export function toWebRequest(req: IncomingMessage, signal?: AbortSignal): Request {
-  const protocol = 'http';
+  // Схема берётся из сокета: за TLS-терминатором Node видит http, а прямой
+  // https — видит шифрование. Нужна выдаче cookie-сессии с флагом `Secure`
+  // (аудит: проверка «по url» без этого всегда давала http).
+  const protocol = (req.socket as { encrypted?: boolean }).encrypted ? 'https' : 'http';
   const host = req.headers.host || 'localhost';
   const url = `${protocol}://${host}${req.url || '/'}`;
   const headers = new Headers();

@@ -134,13 +134,19 @@ function buildCookie(value: string, maxAge: number, secure = false): string {
  * повышения прав это не даёт (сервер флаг не читает и не проверяет).
  */
 function isHttpsRequest(c: ContextLike): boolean {
+  // Порядок источников — от недоверенного к доверенному: **схема самого
+  // запроса** (её задаёт транспорт/сокет) решает первой, заголовок прокси —
+  // только фоллбек. Иначе `X-Forwarded-Proto: http` на https-запросе **снимал**
+  // бы `Secure` (аудит финальной дельты 0.13.11: заголовок клиент-контролируем,
+  // ослаблять защиту он не должен; усилить — может).
+  const url = c.req.url;
+  if (typeof url === 'string' && url.toLowerCase().startsWith('https:')) return true;
   const forwarded = c.req.header('X-Forwarded-Proto');
   if (forwarded) {
     const first = forwarded.split(',')[0]?.trim().toLowerCase();
     if (first) return first === 'https';
   }
-  const url = c.req.url;
-  return typeof url === 'string' && url.toLowerCase().startsWith('https:');
+  return false;
 }
 
 export interface LocalAuthConfig {

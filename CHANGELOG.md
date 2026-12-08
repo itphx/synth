@@ -612,14 +612,19 @@ capability and `keeper` tools, runtime confirmation rules, 32k output parity, th
   http — no flag, otherwise local sign-in at `http://127.0.0.1:4300` would lose the cookie) and can be
   set explicitly — `auth.cookieSecure` (`config.yaml`) and the env `SYNTH_COOKIE_SECURE=true|false`
   (env wins, resolver `resolveCookieSecure`); `false` is a deliberate opt-out with a single log
-  warning.
+  warning. The request scheme outranks the proxy header: a spoofed
+  `X-Forwarded-Proto: http` cannot drop `Secure` from an https request (the header may
+  strengthen protection, never weaken it).
 - **Rate limiter on `POST /auth/login` (ROPC).** Password guessing was unlimited: managed had a
   limiter only on `/auth/spa-login`, and core had none at all. Managed now applies the same
   `createRateLimiter(5, 60_000)` to `/auth/login`, and core got a reusable in-memory limiter
   (`server/rate-limit.ts`, fixed window, injectable clock) configured by
   `auth.loginRateLimit: {max, windowSeconds}` (default 10/min per client address, `max: 0` disables);
   exceeding it yields `429 RATE_LIMITED` + `Retry-After`. In core the key is the client socket
-  address, not a spoofable `X-Forwarded-For`.
+  address, not a spoofable `X-Forwarded-For`; in managed the sign-in routes key on
+  `authRateLimitKey` (peer address + the **last** `X-Forwarded-For` hop) and `Authorization`
+  is not part of it — otherwise guessing was bypassed by rotating the header
+  (`Bearer <random>` per request).
 - **`POST /auth/logout` in managed revokes the IdP refresh token.** Previously only the local session
   record was deleted while the refresh token lived on the IdP until expiry — sign-out did not revoke
   access. `OidcClient.revokeRefreshToken` (RFC 7009, `revocation_endpoint` from discovery, ~3 s
