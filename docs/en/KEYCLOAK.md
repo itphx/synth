@@ -5,7 +5,9 @@
 > ⚠️ RU-версия обновлена 2026-11-14 (**§2.5 «Группы → доступ к проектам (ADR-140)»** —
 > маппер членства в группах (claim `groups`), allowlist имён в Synth, типовые проблемы;
 > §3.1/§3.2 — `auth.oidc.groups` и env `SYNTH_OIDC_GROUPS_CLAIM`/`SYNTH_OIDC_GROUPS_ALLOW`;
-> §4 — проверка групп в `id_token` и симптомы — **переведено**).
+> §4 — проверка групп в `id_token` и симптомы — **переведено**). Также переведён
+> **§6 «Ограничения и модель безопасности»** (ROPC, MFA/step-up, CSRF, сессии в памяти,
+> чеклист прода) — **переведено**.
 
 Operator guide: how to configure Keycloak and which parameters to set in Synth to deploy a
 "Synth + Keycloak" combination with correct role issuance. The material is based on a real setup
@@ -294,3 +296,157 @@ them literally (see [2.5](#25-groups--project-access-adr-140)).
   roles and mappers.
 - The client secret of the `synth` client is in the SealedSecret `synth-secrets` (namespace `synth`, key
   `SYNTH_OIDC_CLIENT_SECRET`).
+
+## 6. Limitations and security model
+
+What the current Synth authentication **really** provides and what it does not. Every statement is tied
+to code (`file:line`); missing mechanisms are marked as **debt** — they are a property of the
+implementation to consider when choosing a deployment contour, not a misconfiguration.
+
+### 6.1 ROPC: why it exists and what it costs
+
+UI sign-in is login/password, i.e. ROPC (`grant_type=password`) "behind the scenes": the password is
+entered into the Synth form and the server performs the token exchange. The UI form has no redirect to
+the Keycloak page — there are exactly two ways in: password
+(`packages/ui/src/components/auth/LoginForm.tsx:132`) or API key
+(`packages/ui/src/components/auth/LoginForm.tsx:134`).
+
+| Contour | Entry point | Who exchanges the password for tokens | Session cookie |
+|---------|-------------|----------------------------------------|----------------|
+| managed (backend) | `POST /auth/login` (`packages/backend/src/routes/auth.ts:128`) | the backend itself: `grant_type=password` + `client_id`/`client_secret` (`packages/backend/src/auth/oidc.ts:134`, `:137`) | `user_session` (`packages/backend/src/routes/auth.ts:144`) |
+| hybrid (core → backend) | `POST /auth/login` on core (`packages/core/src/server/routes/auth.ts:293`) | the core itself: ROPC directly against the IdP token endpoint as the public client `cliClientId` (`packages/core/src/remote/device-flow.ts:375`, `packages/core/src/remote/session.ts:279`) | `synth_session` carrying the server identity (`kind:'server'`, `packages/core/src/server/routes/auth.ts:326`) |
+
+It is enabled in Synth by the `auth.oidc` section (see [3.1](#31-configyaml),
+[3.2](#32-environment-variables)) and, on the IdP side, by `Direct Access Grants = ON` on the client
+(see [2.2](#22-client)).
+
+**What it costs.**
+
+1. **The IdP never sees interactive steps.** MFA/OTP, step-up, consent, required actions and a forced
+   password change live on the Keycloak page — and ROPC has no such page (see 6.2).
+2. **The password passes through Synth.** It is never stored: the core keeps only tokens
+   (`RemoteCredentials.accessToken`/`refreshToken`, `packages/core/src/remote/session.ts:284`), the
+   backend does not retain the password after the exchange, and the log records only the failure fact
+   without the request body (`packages/backend/src/routes/auth.ts:148`). But during sign-in the
+   password is in process memory and in the request body to the IdP — therefore TLS to Synth is
+   mandatory (see 6.5).
+3. **IdP policies do not apply.** There is no handling of `acr`/`amr`, `prompt=login` or an OTP step
+   (a search across `packages/backend/src` and `packages/core/src` finds neither `acr`, `amr`, `otp`
+   nor `step-up`). The IdP failure cause is not distinguished: any ROPC failure → `401` with the
+   message "Invalid username or password" (`packages/backend/src/routes/auth.ts:149`, i18n string —
+   `packages/backend/src/lib/i18n.ts:202`).
+
+### 6.2 MFA / step-up / service accounts
+
+**MFA and step-up are not supported in the ROPC flow.** Synth has neither an OTP step, nor `acr`/`amr`
+verification, nor `prompt=login` (see 6.1, item 3). What a user with a mandatory second factor sees
+depends on the IdP policy:
+
+| IdP policy | Sign-in result through Synth |
+|------------|------------------------------|
+| The direct grant flow contains no OTP authenticator (this is how the default Keycloak flow is built) | Sign-in **succeeds without a second factor** — MFA does not apply to this channel |
+| Direct grant requires a second factor / the user has pending required actions | The IdP rejects the request → `401` "Invalid username or password" (the reason is not disclosed) |
+
+If MFA is mandatory, the options are:
+
+- **Turn direct grant off for the clients** (`Direct Access Grants Enabled = off` for `synth` and
+  `synth-cli`) — password sign-in in Synth then stops working, and sign-in must go through the
+  authorization code flow on the Keycloak side. The `GET /auth/login` → Keycloak redirect exists
+  **only in the managed backend** (`packages/backend/src/routes/auth.ts:111`,
+  `packages/backend/src/auth/oidc.ts:88`), and the UI form does not use it; the core
+  (standalone/hybrid) has no such route at all — only ROPC and device flow
+  (`packages/core/src/server/routes/auth.ts:293`, `:341`). **Debt:** UI sign-in through code flow
+  (and/or device flow) is not implemented in the current version.
+- **Restrict ROPC to the internal contour** (see 6.5) and require MFA at the corporate portal/gateway,
+  preventing users from reaching Synth directly.
+- **Service accounts do not need MFA:** use a service key (`synth_svc_…`, ADR-052) or an instance API
+  key for machine access — they do not go through the IdP.
+
+### 6.3 CSRF: there is no dedicated token
+
+Synth has no CSRF token (double-submit or synchronizer): neither issuance nor verification of such a
+value is found in `packages/backend/src` or `packages/core/src`. Protection rests on cookie attributes
+and the `state` check:
+
+| Mechanism | Where | What it gives |
+|-----------|-------|---------------|
+| `HttpOnly` | `packages/backend/src/auth/middleware.ts:327` | JS cannot read the cookie — XSS cannot steal the session |
+| `Secure` (default; disabled only by `SYNTH_COOKIE_INSECURE=true`) | `packages/backend/src/auth/middleware.ts:328`, `:17` | the cookie is never sent over http |
+| `SameSite=Lax` | `packages/backend/src/auth/middleware.ts:329` | cross-site `POST`/`PATCH`/`DELETE` **do not carry** the cookie → the mutation is unauthenticated |
+| CORS allowlist (fail-closed, `credentials: true`) | `packages/backend/src/lib/cors.ts:25`–`:33`, `packages/backend/src/app.ts:309`, `:314` | a foreign origin gets no CORS permission and cannot read the response |
+| `state` cookie in the code flow | `packages/backend/src/routes/auth.ts:18`, `:117`, `:157` | CSRF protection specifically for `GET /auth/callback` |
+
+What is missing (do not assume otherwise):
+
+- **There is no `Origin`/`Referer` check on mutating requests.** `Origin` is read only by the CORS
+  policy (`packages/backend/src/lib/cors.ts:25`–`:33`, called from `packages/backend/src/app.ts:309`),
+  and CORS is response headers: the browser decides, while the request itself still executes on the
+  server. What stops an attacker is `SameSite=Lax`
+  (the cookie is not sent → the request is anonymous → `401`).
+- **There is no `Content-Type: application/json` requirement.** Bodies are read with `c.req.json()`
+  falling back to `{}` (`packages/backend/src/routes/auth.ts:133`), so a classic cross-site form POST
+  does reach the handler — but without the cookie, hence unauthenticated.
+
+Residual risks with `SameSite=Lax`:
+
+- **same-site ≠ same-origin**: a subdomain of the same registrable domain counts as "the same site",
+  so the cookie is sent — a compromised sibling subdomain (or XSS on it) bypasses this barrier;
+- clients that do not support `SameSite` treat the attribute as an ordinary cookie — they have no
+  barrier at all.
+
+**Debt:** a dedicated CSRF token (plus an `Origin` check on mutations) for a strict contract is not
+implemented in the current version.
+
+### 6.4 Where sessions live: process memory (managed) and the cookie itself (standalone)
+
+**Managed backend: sessions live in process memory.** `const sessions = new Map<string, ServerSession>()`
+(`packages/backend/src/auth/middleware.ts:70`); a record is created on sign-in (`:306`), deleted on
+sign-out (`:318`), and expired ones are reaped by a timer every 5 minutes (`:73`). The `user_session`
+cookie carries only a random `crypto.randomUUID()` — a reference to the record (`:307`), no user data.
+
+The consequences are contour limitations, not settings:
+
+| Situation | What happens |
+|-----------|--------------|
+| Backend restart/redeploy | The records are gone; the user's cookie remains but gets `401` → **everyone is signed out** |
+| Several replicas without sticky sessions | The request hits a replica without the record → random `401`; sticky sessions (or a single replica) are required |
+| Reducing `auth.sessionMaxAgeMinutes` | Also applies to already issued sessions: the term is both the absolute `expiresAt` and `now - iat` against the **current** TTL (`packages/backend/src/auth/middleware.ts:149`–`:150`) |
+
+**Debt:** there is no distributed session store (Redis/PG) — after a backend restart all sessions start
+from scratch. Sign-out (`POST /auth/logout`) deletes only the local record
+(`packages/backend/src/routes/auth.ts:317`); the IdP refresh token is **not** revoked (the hybrid mode
+does revoke it, best-effort: `packages/core/src/server/routes/auth.ts:445`).
+
+**Standalone (core): the cookie is self-contained.** The `synth_session` cookie
+(`packages/core/src/auth/local.ts:8`) is an HMAC-SHA256 signed payload `{v:3, kind, [user], iat}`
+(`:18`, `:316`–`:322`); the TTL is verified server-side as `iat` against the current
+`auth.sessionMaxAgeMinutes` (`:301`–`:303`, default 24 h — `:37`). There is no server-side state, so a
+**core restart does not break the session**. Revocation means rotating the signing key (it is the
+instance's local API key, `:327`/`:333`) or reducing the TTL: either way everyone is signed out at
+once. Note separately: the standalone cookie has no `Secure` flag (`:96`–`:104`) — when publishing the
+instance externally, TLS must terminate in front of it, otherwise the cookie travels over http.
+
+### 6.5 What to do in production (checklist)
+
+- **TLS is mandatory.** `Secure` on the managed cookie is on by default; `SYNTH_COOKIE_INSECURE=true`
+  is allowed only for local http development and logs a warning
+  (`packages/backend/src/auth/middleware.ts:17`, `:113`). The standalone cookie has no `Secure` — keep
+  it behind a TLS proxy (see 6.4).
+- **ROPC for the internal contour only** (VPN/office network). Public sign-in goes through the IdP
+  portal or, once available, code flow (see 6.2).
+- **MFA requirement ⇒ `Direct Access Grants = off`** for the `synth` and `synth-cli` clients (see 6.2);
+  remember that password sign-in in the UI then stops working until code flow lands in the UI.
+- **Brute force.** `POST /auth/login` (ROPC) has no rate limiter in Synth — the built-in limiter is
+  only on `POST /auth/spa-login` (5/min, `packages/backend/src/routes/auth.ts:255`). Add a reverse
+  proxy limit and enable Brute Force Detection in the Keycloak realm.
+- **One replica or sticky sessions** for managed (see 6.4), otherwise sessions break on every load
+  balancer.
+- **A planned restart signs everyone out** (managed). Warn users; standalone is unaffected.
+- **"Sign everyone out"** means a backend restart (memory) in managed, or rotating the local API key
+  (the cookie signing key) in standalone. Rotating `client_secret` in the IdP does not revoke issued
+  sessions.
+- **Session TTL** — `auth.sessionMaxAgeMinutes` (integer 1…525600 min, default 1440 = 24 h;
+  `packages/shared/src/config/types.ts:459`, `:500`): UI / `GET/PUT/DELETE /api/v2/settings/auth`;
+  a reduction also applies to already issued sessions — see [CONFIGURATION.md](./CONFIGURATION.md)
+  §"Session lifetime" (in Russian).
+- **No secrets in config:** `clientSecret` comes only from the secret store/SealedSecret (see 3.1, 3.3).
