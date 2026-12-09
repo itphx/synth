@@ -1,6 +1,6 @@
 ---
 name: synth-build-publish
-description: Сборка и публикация Synth: build.sh, publish.sh, version-bump.sh, npm (3 реестра из CI + npmjs вручную), Docker и Helm в Gitea. Используй при сборке/публикации пакетов.
+description: "Сборка и публикация Synth: build.sh, publish.sh, version-bump.sh, npm (3 реестра из CI + npmjs вручную), Docker и Helm в Gitea. Используй при сборке/публикации пакетов."
 ---
 
 # Сборка и публикация

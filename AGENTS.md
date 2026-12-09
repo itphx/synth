@@ -1,6 +1,6 @@
 # Synth — архитектурные соглашения
 
-> Здесь только то, что нужно постоянно; подробности — в `docs/`, `docs/arch_decisions/`, `.opencode/skills/`; трогаешь подсистему — сначала таблица «Куда смотреть (триггеры)». Правила ведения решений и жизненный цикл документов — [docs/ARCH_DECISIONS.md](./docs/ARCH_DECISIONS.md); предложения и сроки — [docs/roadmap.md](./docs/roadmap.md).
+> Здесь только то, что нужно постоянно; подробности — в `docs/`, `docs/arch_decisions/`, `.synth/skills/`; трогаешь подсистему — сначала таблица «Куда смотреть (триггеры)». Правила ведения решений и жизненный цикл документов — [docs/ARCH_DECISIONS.md](./docs/ARCH_DECISIONS.md); предложения и сроки — [docs/roadmap.md](./docs/roadmap.md).
 
 ## Язык
 
@@ -74,7 +74,7 @@ synth/
 ├── pnpm-workspace.yaml   tsconfig.base.json   eslint.config.js   .prettierrc
 docs/                  # Документация (см. «Документация»)
 docs/arch_decisions/   # ADR/PROP (индекс — README.md каталога)
-.opencode/skills/      # Скиллы (synth-dev, synth-release, synth-hybrid, ...)
+.synth/skills/         # Скиллы (synth-dev, synth-release, synth-hybrid, ...)
 tmp/                   # Временные файлы. Использовать его, а не /tmp в корне ФС. Не коммитится
 ```
 
@@ -490,4 +490,4 @@ env SYNTH_DEFAULT_WORKSPACE > config storage.defaultWorkspace > {DATA}/workspace
 - [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md), [docs/ARCH_DECISIONS.md](./docs/ARCH_DECISIONS.md), [docs/roadmap.md](./docs/roadmap.md), [docs/arch_decisions/README.md](./docs/arch_decisions/README.md) — архитектура, правила ADR/PROP, индекс и сроки.
 - [docs/MESSAGE_FLOW.md](./docs/MESSAGE_FLOW.md), [docs/OBSERVABILITY.md](./docs/OBSERVABILITY.md), [docs/MEMORY.md](./docs/MEMORY.md), [docs/PIPELINES.md](./docs/PIPELINES.md), [docs/WORKTREES.md](./docs/WORKTREES.md), [docs/SECRETS.md](./docs/SECRETS.md) — подсистемы.
 - [docs/PUBLISHING.md](./docs/PUBLISHING.md), [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md), [docs/MAINTENANCE.md](./docs/MAINTENANCE.md), [docs/TROUBLESHOOTING.md](./docs/TROUBLESHOOTING.md) — сборка/релиз, dev-окружение, эксплуатация.
-- Скиллы и процедуры — `.opencode/skills/`; пакетные правила — `packages/<pkg>/AGENTS.md`; [docs/TOOLS.md](./docs/TOOLS.md) — каталог инструментов.
+- Скиллы и процедуры — `.synth/skills/`; пакетные правила — `packages/<pkg>/AGENTS.md`; [docs/TOOLS.md](./docs/TOOLS.md) — каталог инструментов.

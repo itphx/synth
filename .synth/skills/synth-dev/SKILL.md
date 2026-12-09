@@ -1,6 +1,6 @@
 ---
 name: synth-dev
-description: Запуск и настройка dev-окружения Synth: dev.sh, порты, data dir, runtime-настройки API. Используй при работе с dev-серверами Synth.
+description: "Запуск и настройка dev-окружения Synth: dev.sh, порты, data dir, runtime-настройки API. Используй при работе с dev-серверами Synth."
 ---
 
 # Dev-окружение Synth

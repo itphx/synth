@@ -1,6 +1,6 @@
 ---
 name: synth-gitverse-mcp
-description: GitVerse MCP: подключение к opencode, токен, инструменты. Используй при настройке MCP GitVerse или работе через него.
+description: "GitVerse MCP: подключение к opencode, токен, инструменты. Используй при настройке MCP GitVerse или работе через него."
 ---
 
 # GitVerse MCP

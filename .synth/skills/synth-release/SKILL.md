@@ -1,6 +1,6 @@
 ---
 name: synth-release
-description: CI/CD GitVerse для Synth: workflow-файлы, секреты, особенности, запуск релиза. Используй при работе с CI или релизами.
+description: "CI/CD GitVerse для Synth: workflow-файлы, секреты, особенности, запуск релиза. Используй при работе с CI или релизами."
 ---
 
 # CI/CD (GitVerse)

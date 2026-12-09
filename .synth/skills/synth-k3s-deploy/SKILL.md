@@ -1,6 +1,6 @@
 ---
 name: synth-k3s-deploy
-description: Managed-деплой Synth в K3s (Rancher Fleet): test-инстанс (бандлы из Helm-реестра Gitea), preprod, prod, адреса, Keycloak, kubectl-доступ. Используй при работе с инстансами Synth.
+description: "Managed-деплой Synth в K3s (Rancher Fleet): test-инстанс (бандлы из Helm-реестра Gitea), preprod, prod, адреса, Keycloak, kubectl-доступ. Используй при работе с инстансами Synth."
 ---
 
 # K3s-инстанс (managed-деплой)

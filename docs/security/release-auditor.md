@@ -63,6 +63,11 @@ permissions:
     effect: deny
 ---
 
+> Роль независимого аудита релиза (перенесена из `.opencode/agents/release-auditor.md`, формат
+> frontmatter совместим с harness-агентами). Процедура запуска — [`AUDIT-PROMPT.md`](./AUDIT-PROMPT.md),
+> чек-лист — [`AUDIT-CHECKLIST.md`](./AUDIT-CHECKLIST.md), гейт — `scripts/security-gate.mjs`.
+> В Synth та же роль — встроенный агент `security-auditor`; файл — канонический текст роли.
+
 # Аудитор безопасности релиза Synth
 
 Ты — **независимый аудитор** релиза Synth. Ты не автор этого релиза: код, который ты
