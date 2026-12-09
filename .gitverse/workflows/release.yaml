@@ -24,6 +24,12 @@ on:
       - 'v[0-9]+.[0-9]+.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+-*'
 
+# Публикующие джобы гейтятся `if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}`.
+# На push тега контекст `inputs` не заполняется, и голое `!inputs.dry_run` в GitVerse
+# даёт false — публикации молча пропускались (run 310: build и changelog зелёные, а
+# npm/образы/Helm/релизы — skipped). Явное `event_name == 'push'` открывает теговый
+# путь и сохраняет dry-run для workflow_dispatch.
+
 jobs:
   # --- Ручной bump версии (только для workflow_dispatch) ---
   version-bump:
@@ -114,7 +120,7 @@ jobs:
           done
 
       - name: Коммит + тег
-        if: ${{ !inputs.dry_run }}
+        if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
         run: |
           NEW="${{ steps.bump.outputs.new_version }}"
           git config user.name "synth-bot"
@@ -407,7 +413,7 @@ jobs:
   media-event:
     name: Событие релиза (synth-media)
     needs: [changelog]
-    if: ${{ !inputs.dry_run }}
+    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
     runs-on: synth-ci
     timeout-minutes: 5
     continue-on-error: true
@@ -444,7 +450,7 @@ jobs:
   publish-npmjs:
     name: npmjs.org
     needs: [build]
-    if: ${{ !inputs.dry_run }}
+    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
     runs-on: synth-ci
     timeout-minutes: 30
     steps:
@@ -483,7 +489,7 @@ jobs:
   publish-gitverse-npm:
     name: GitVerse Package Registry
     needs: [build]
-    if: ${{ !inputs.dry_run }}
+    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
     runs-on: synth-ci
     timeout-minutes: 10
     steps:
@@ -534,7 +540,7 @@ jobs:
   publish-github-npm:
     name: GitHub Packages (npm)
     needs: [build]
-    if: ${{ !inputs.dry_run }}
+    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
     runs-on: synth-ci
     timeout-minutes: 30
     steps:
@@ -601,7 +607,7 @@ jobs:
   publish-gitea-npm:
     name: Gitea npm (основной реестр)
     needs: [build]
-    if: ${{ !inputs.dry_run }}
+    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
     runs-on: synth-ci
     timeout-minutes: 30
     steps:
@@ -662,7 +668,7 @@ jobs:
     # «Ожидание доступности версии в npmjs» (scripts/wait-npm-version.sh):
     # если версии нет, сборка образа падает здесь же.
     needs: [build]
-    if: ${{ !inputs.dry_run }}
+    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
     runs-on: synth-ci
     timeout-minutes: 75
     steps:
@@ -842,7 +848,7 @@ jobs:
   publish-images-gitea:
     name: Flavor-образы (Gitea)
     needs: [build, publish-npmjs]
-    if: ${{ !inputs.dry_run }}
+    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
     runs-on: synth-ci
     timeout-minutes: 120
     steps:
@@ -904,7 +910,7 @@ jobs:
   offline-images:
     name: Offline-образы (amd64+arm64)
     needs: [build-docker]
-    if: ${{ !inputs.dry_run }}
+    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
     runs-on: synth-ci
     timeout-minutes: 90
     steps:
@@ -969,7 +975,7 @@ jobs:
   offline-bundles:
     name: Portable-бандлы (linux/darwin/win)
     needs: [build]
-    if: ${{ !inputs.dry_run }}
+    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
     runs-on: synth-ci
     timeout-minutes: 30
     # Бандлы качают Node и ripgrep из сети раннера (кэш /root/.cache живёт не
@@ -1028,7 +1034,7 @@ jobs:
   create-release:
     name: GitVerse Release
     needs: [build, changelog, publish-npmjs]
-    if: ${{ !inputs.dry_run }}
+    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
     runs-on: synth-ci
     timeout-minutes: 30
     steps:
@@ -1149,7 +1155,7 @@ jobs:
   publish-helm:
     name: Helm-чарт (публикация)
     needs: [build]
-    if: ${{ !inputs.dry_run }}
+    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
     runs-on: synth-ci
     timeout-minutes: 15
     steps:
@@ -1205,7 +1211,7 @@ jobs:
   publish-github:
     name: GitHub-зеркало (refs + Release)
     needs: [build, changelog]
-    if: ${{ !inputs.dry_run }}
+    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
     runs-on: synth-ci
     timeout-minutes: 30
     steps:
