@@ -481,9 +481,11 @@ peer-dep на core) — они разрешены `ignoreWorkspaceCycles: true` 
 (`workspaceConcurrency: 1`): иначе vitest пакетов конкурируют за CPU и тесты деградации `core`
 ловят `Test timed out in 20000ms`.
 
-Драйвер собирается и в релизном гейте `lint-and-test` (`release.yaml`): рекурсивный `pnpm test`
-включает тесты деградации core, которые не гейтятся `SYNTH_TEST_POSTGRES_DSN`, но динамически
-импортируют `@itphx/synth-storage-postgres` — без его `dist` прогон падает. Контрактный suite
+Драйвер собирается и в релизном гейте `lint-and-test` (`release.yaml`): тесты core включают
+тесты деградации, которые не гейтятся `SYNTH_TEST_POSTGRES_DSN`, но динамически импортируют
+`@itphx/synth-storage-postgres` — без его `dist` прогон падает. Тесты в релизной джобе идут
+**по пакетам** (шаги `Тесты @itphx/synth-*`, как джобы `ci.yaml`): один рекурсивный `pnpm test`
+в одной джобе давал таймаут и терял хвост лога (run 309/310). Контрактный suite
 драйвера против **живой** PostgreSQL — отдельная задача `test-postgres` (`SYNTH_TEST_POSTGRES_DSN`;
 БД поднимает `scripts/ci-postgres.sh`: секрет `GV_TEST_POSTGRES_DSN` → локальный `initdb` → docker
 `postgres:17-alpine`). `security-gate` и `release-notes` гейтят сборку артефактов
@@ -521,7 +523,7 @@ Helm-чарт перезаписывается тем же содержимым,
 
 Ручной `workflow_dispatch` сохранён в `release.yaml` (пункты 1–2) — это единственный способ запустить сборку/публикацию без тега.
 
-Релизный workflow: bump версии (version.ts + package.json + `charts/synth/Chart.yaml` + строка версии в `README.md`/`README.en.md`) → проверка заметок (`release-notes`) → CI-проверки (включая гейт `readme-version`) → сборка → CHANGELOG → публикация npm (npmjs + GitVerse + GitHub Packages + npm-реестр Gitea) → Docker (`build-docker` → `git.itphx.ru/itphx/{synth,synth-backend,synth-ui}`, плюс `publish-images-gitea` → flavor-образы и образы исполнителей) → публикация Helm-чарта в Gitea (`publish-helm`) → создание GitVerse Release → GitHub-зеркало (`publish-github`: push `main`+теги, GitHub Release).
+Релизный workflow: bump версии (version.ts + package.json + `charts/synth/Chart.yaml` + строка версии в `README.md`/`README.en.md`) → проверка заметок (`release-notes`) → CI-проверки (включая гейт `readme-version`) → сборка → CHANGELOG → публикация npm (GitVerse + GitHub Packages + npm-реестр Gitea; npmjs — вручную после прогона) → Docker (`build-docker` → `git.itphx.ru/itphx/{synth,synth-backend,synth-ui}`, плюс `publish-images-gitea` → flavor-образы и образы исполнителей) → публикация Helm-чарта в Gitea (`publish-helm`) → создание GitVerse Release → GitHub-зеркало (`publish-github`: push `main`+теги, GitHub Release).
 
 npm-пакеты публикуются из CI GitVerse тремя джобами — `publish-gitverse-npm`, `publish-github-npm` (GitHub Packages) и `publish-gitea-npm` (npm-реестр Gitea — **основной для инстанса**); бета-пакеты — в тот же npm-реестр Gitea (`beta.yaml`). Публичный npmjs из CI **не публикуется** — только вручную после зелёного прогона (см. §«Порядок выкатки релиза»).
 
@@ -547,10 +549,9 @@ node scripts/adr-check.mjs && node scripts/docs-link-check.mjs && node scripts/r
 3. **`${...}` в inline bash** — GitVerse парсит как Go-шаблон, скрипт падает. Сложный bash выносить в отдельный файл (см. `scripts/changelog.sh`).
 4. **`${GITHUB_REF_NAME}`** — синтаксис GitHub; в GitVerse: `echo "${{ gitverse.ref }}" | sed 's|refs/tags/v||'`
 5. Версия Node.js в раннере: 22 (предустановлена).
-6. **Версия в npmjs появляется с задержкой 4–6 мин** (автоматический review/репликация). Бюджет
-   верификации в `scripts/publish-packages.sh` — 15 мин (`VERIFY_TIMEOUT=900`), таймаут джобы
-   `publish-npmjs` — 30 мин; на 0.10.1 джоба была срезана таймаутом уже после публикации всех
-   6 пакетов.
+6. **Версия в npmjs появляется с задержкой 4–6 мин** (автоматический review/репликация). npmjs
+   публикуется вручную, поэтому бюджет ожидания держит `scripts/publish-packages.sh` — 15 мин
+   (`VERIFY_TIMEOUT=900`); в CI этого шага больше нет.
 7. **Перезапустить run с повторной загрузкой артефакта нельзя** — `actions/upload-artifact@v4` падает
    с `Failed to CreateArtifact (409) Conflict`, пока живы артефакты предыдущего прогона. Обход: снять
    артефакты рана через API (`GET /repos/{owner}/{repo}/actions/artifacts` → `DELETE
@@ -560,7 +561,7 @@ node scripts/adr-check.mjs && node scripts/docs-link-check.mjs && node scripts/r
 
 | Secret | Назначение |
 |--------|------------|
-| `NPM_TOKEN` | Публикация в npmjs.org |
+| `NPM_TOKEN` | **в CI не используется**: npmjs публикуется вручную (GAT + 2FA); локально — для `scripts/publish-packages.sh` |
 | `GV_TOKEN` | Токен GitVerse: API релизов, npm-реестр GitVerse, git push от бота (образы в GitVerse больше не публикуются) |
 | `GT_TOKEN` | Токен Gitea (`git.itphx.ru`, логин `itphx`): публикация **образов** (`build-docker`, `publish-images-gitea`), **Helm-чарта** (`publish-helm`) и **релизных npm-пакетов** (`publish-gitea-npm`) в `release.yaml`; права — container registry + `package:write` |
 | `GV_GITEA_TOKEN` | Токен Gitea (`git.itphx.ru`) для npm-реестра Gitea — публикация бета-пакетов в `beta.yaml` (нужно право `package:write`) |

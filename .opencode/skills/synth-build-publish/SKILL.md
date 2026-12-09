@@ -1,6 +1,6 @@
 ---
 name: synth-build-publish
-description: Сборка и публикация Synth: build.sh, publish.sh, version-bump.sh, npm (4 реестра), Docker и Helm в Gitea. Используй при сборке/публикации пакетов.
+description: Сборка и публикация Synth: build.sh, publish.sh, version-bump.sh, npm (3 реестра из CI + npmjs вручную), Docker и Helm в Gitea. Используй при сборке/публикации пакетов.
 ---
 
 # Сборка и публикация
@@ -19,7 +19,7 @@ description: Сборка и публикация Synth: build.sh, publish.sh, v
 
 | Секрет | Где используется |
 |--------|------------------|
-| `NPM_TOKEN` | публикация в npmjs.org |
+| `NPM_TOKEN` | **в CI не используется**: npmjs публикуется вручную (GAT + 2FA) |
 | `GV_TOKEN` | npm-реестр GitVerse, API релизов GitVerse, git push от бота |
 | `GH_TOKEN` | GitHub: зеркало refs, GitHub Release, npm в GitHub Packages (`write:packages`) |
 | `GT_TOKEN` | Gitea `git.itphx.ru`: **образы** (`docker push`), **Helm-чарт** и **релизные npm-пакеты** (`publish-gitea-npm`, основной реестр инстанса) |

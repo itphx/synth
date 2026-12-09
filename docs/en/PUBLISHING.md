@@ -520,7 +520,7 @@ Manual alternative (no tag):
 Re-running on the same tag is idempotent: npm versions already in the registry are skipped, the Helm chart is
 overwritten with identical content, and CI artifacts and offline builds are best-effort.
 
-Release workflow: version bump (version.ts + package.json + `charts/synth/Chart.yaml` + the version line in `README.md`/`README.en.md`) → release notes check (`release-notes`) → CI checks (including the `readme-version` gate) → build → CHANGELOG → npm publish (npmjs + GitVerse + GitHub Packages + the Gitea npm registry) → Docker (`build-docker` → `git.itphx.ru/itphx/{synth,synth-backend,synth-ui}`, plus `publish-images-gitea` → flavor and executor images) → Helm chart publish to Gitea (`publish-helm`) → create the GitVerse Release → GitHub mirror (`publish-github`: push `main`+tags, GitHub Release).
+Release workflow: version bump (version.ts + package.json + `charts/synth/Chart.yaml` + the version line in `README.md`/`README.en.md`) → release notes check (`release-notes`) → CI checks (including the `readme-version` gate) → build → CHANGELOG → npm publish (GitVerse + GitHub Packages + the Gitea npm registry; npmjs — manually after the run) → Docker (`build-docker` → `git.itphx.ru/itphx/{synth,synth-backend,synth-ui}`, plus `publish-images-gitea` → flavor and executor images) → Helm chart publish to Gitea (`publish-helm`) → create the GitVerse Release → GitHub mirror (`publish-github`: push `main`+tags, GitHub Release).
 
 npm packages are published from GitVerse CI by three jobs — `publish-gitverse-npm`, `publish-github-npm` (GitHub Packages) and `publish-gitea-npm` (the Gitea npm registry — **the instance's primary one**); beta packages go to the same Gitea npm registry (`beta.yaml`). The public npmjs is **not** published from CI — only manually after a green run (see §"Release rollout order").
 
@@ -551,7 +551,7 @@ node scripts/adr-check.mjs && node scripts/docs-link-check.mjs && node scripts/r
 
 | Secret | Purpose |
 |--------|------------|
-| `NPM_TOKEN` | Publishing to npmjs.org |
+| `NPM_TOKEN` | **not used in CI**: npmjs is published manually (GAT + 2FA); locally for `scripts/publish-packages.sh` |
 | `GV_TOKEN` | GitVerse token: release API, the GitVerse npm registry, git push from the bot (images are no longer published to GitVerse) |
 | `GT_TOKEN` | Gitea token (`git.itphx.ru`, login `itphx`): publishing **images** (`build-docker`, `publish-images-gitea`), the **Helm chart** (`publish-helm`) and the **release npm packages** (`publish-gitea-npm`) in `release.yaml`; rights — container registry + `package:write` |
 | `GV_GITEA_TOKEN` | Gitea token (`git.itphx.ru`) for the Gitea npm registry — publishing beta packages in `beta.yaml` (needs the `package:write` permission) |

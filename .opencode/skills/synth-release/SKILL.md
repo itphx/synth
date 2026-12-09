@@ -17,7 +17,7 @@ description: CI/CD GitVerse для Synth: workflow-файлы, секреты, �
 
 | Secret | Назначение |
 |--------|------------|
-| `NPM_TOKEN` | Публикация в npmjs.org |
+| `NPM_TOKEN` | **в CI не используется**: npmjs публикуется вручную (GAT + 2FA) |
 | `GV_TOKEN` | Токен GitVerse: API релизов, npm-реестр GitVerse, git push от бота (образы в GitVerse больше не публикуются) |
 | `GT_TOKEN` | Токен Gitea (`git.itphx.ru`, логин `itphx`): публикация **образов** (`build-docker`, `publish-images-gitea`), **Helm-чарта** (`publish-helm`) и **релизных npm-пакетов** (`publish-gitea-npm` — основной реестр инстанса) |
 | `GV_GITEA_TOKEN` | Токен Gitea для npm-реестра Gitea — бета-пакеты (`beta.yaml`) |
@@ -39,8 +39,7 @@ description: CI/CD GitVerse для Synth: workflow-файлы, секреты, �
 
 - **npmjs публикует версию медленно** — версия видна в реестре через 4–6 мин (автоматический
   review/репликация). Бюджет верификации в `scripts/publish-packages.sh` — 15 мин
-  (`VERIFY_TIMEOUT=900`), таймаут джобы `publish-npmjs` — 30 мин. Иначе получается расклад
-  «все 8 пакетов опубликованы, а джоба срезана таймаутом».
+  (`VERIFY_TIMEOUT=900`). npmjs публикуется вручную — в CI этого шага нет.
 - **Перезапуск run в GitVerse падает на `actions/upload-artifact@v4`** →
   `Failed to CreateArtifact (409) Conflict`: артефакты предыдущего прогона ещё существуют.
   Перед `POST /repos/{owner}/{repo}/actions/runs/{id}/rerun` нужно снять артефакты рана:
