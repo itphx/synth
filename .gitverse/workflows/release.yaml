@@ -417,31 +417,31 @@ jobs:
   # в job-level `if` даёт false — публикации молча пропускались (run 310 и run 311:
   # build и changelog зелёные, npm/образы/Helm/релизы — skipped). Здесь `inputs`
   # читается в `env` шага (нерезолвленное значение — не строка "true"), а публикующие
-  # джобы гейтятся по `needs.publish-gate.outputs.enabled` — это резолвится всегда.
+  # джобы просто зависят от гейта: на dry-run он падает, и они скипаются по needs.
+  # Outputs использовать нельзя — GitVerse отдаёт их искажёнными (`%!t(string=true)`).
   publish-gate:
     name: Публикация разрешена
     runs-on: synth-ci
     timeout-minutes: 2
-    outputs:
-      enabled: ${{ steps.gate.outputs.enabled }}
     steps:
       - name: Проверить dry-run
         id: gate
         env:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
+          # На dry-run джоба ПАДАЕТ намеренно: зависимые джобы скипаются по needs
+          # (пропагация «needs упал → зависимый skipped» работает всегда), а outputs
+          # в GitVerse приходят искажёнными (`%!t(string=true)`), поэтому сравнивать
+          # их со строкой нельзя.
           if [ "$DRY_RUN" = "true" ]; then
-            echo "enabled=false" >> "$GITVERSE_OUTPUT"
             echo "dry-run: публикация пропущена"
-          else
-            echo "enabled=true" >> "$GITVERSE_OUTPUT"
-            echo "публикация разрешена"
+            exit 1
           fi
+          echo "публикация разрешена"
 
   media-event:
     name: Событие релиза (synth-media)
     needs: [changelog, publish-gate]
-    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 5
     continue-on-error: true
@@ -478,7 +478,6 @@ jobs:
   publish-gitverse-npm:
     name: GitVerse Package Registry
     needs: [build, publish-gate]
-    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 10
     steps:
@@ -529,7 +528,6 @@ jobs:
   publish-github-npm:
     name: GitHub Packages (npm)
     needs: [build, publish-gate]
-    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 30
     steps:
@@ -596,7 +594,6 @@ jobs:
   publish-gitea-npm:
     name: Gitea npm (основной реестр)
     needs: [build, publish-gate]
-    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 30
     steps:
@@ -657,7 +654,6 @@ jobs:
     # «Ожидание доступности версии в npmjs» (scripts/wait-npm-version.sh):
     # если версии нет, сборка образа падает здесь же.
     needs: [build, publish-gate]
-    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 75
     steps:
@@ -840,7 +836,6 @@ jobs:
   publish-images-gitea:
     name: Flavor-образы (Gitea)
     needs: [build, publish-gate]
-    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 120
     steps:
@@ -902,7 +897,6 @@ jobs:
   offline-images:
     name: Offline-образы (amd64+arm64)
     needs: [build-docker, publish-gate]
-    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 90
     steps:
@@ -967,7 +961,6 @@ jobs:
   offline-bundles:
     name: Portable-бандлы (linux/darwin/win)
     needs: [build, publish-gate]
-    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 30
     # Бандлы качают Node и ripgrep из сети раннера (кэш /root/.cache живёт не
@@ -1026,7 +1019,6 @@ jobs:
   create-release:
     name: GitVerse Release
     needs: [build, changelog, publish-gate]
-    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 30
     steps:
@@ -1147,7 +1139,6 @@ jobs:
   publish-helm:
     name: Helm-чарт (публикация)
     needs: [build, publish-gate]
-    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 15
     steps:
@@ -1203,7 +1194,6 @@ jobs:
   publish-github:
     name: GitHub-зеркало (refs + Release)
     needs: [build, changelog, publish-gate]
-    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 30
     steps:
