@@ -669,16 +669,21 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITVERSE_OUTPUT"
 
-      - name: Ожидание доступности версии в npmjs
-        # Страж не должен сам валить сборку: на облачном пуле egress до
-        # registry.npmjs.org нестабилен (на 0.12.4 — `HTTP 000` у всех пакетов
-        # при том, что в том же прогоне джоба npm видела их опубликованными).
-        # Если сеть есть — ждём; если нет — идём собирать: образ `synth` сам
-        # делает `npm install -g @itphx/synth@<v>` и упадёт с понятной ошибкой,
-        # если пакета действительно нет.
+      - name: Ожидание доступности версии в npm-реестре Gitea
+        # npmjs публикуется вручную (2FA), поэтому ждём версию в основном реестре
+        # инстанса: образы собираются из него (скоуповый @itphx:registry в Dockerfile).
+        # Страж не валит сборку: если версии нет, `npm install` в образе упадёт
+        # с понятной ошибкой.
         run: |
-          bash scripts/wait-npm-version.sh "${{ steps.docker_tags.outputs.version }}" \
-            || echo "::warning::версия 0.12.4 не подтверждена в npmjs (сеть раннера) — идём собирать образ"
+          V="${{ steps.docker_tags.outputs.version }}"
+          for i in $(seq 1 20); do
+            if pnpm view "@itphx/synth@$V" version --registry https://git.itphx.ru/api/packages/itphx/npm/ >/dev/null 2>&1; then
+              echo "версия $V видна в npm-реестре Gitea"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::warning::версия $V не подтверждена в npm-реестре Gitea — идём собирать образ"
 
       # Авторизация в реестре Gitea для push (реестр публичный — анонимный pull
       # разрешён, креды нужны только на публикацию). config.json пишет

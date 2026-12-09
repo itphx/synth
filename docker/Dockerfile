@@ -28,9 +28,11 @@ ARG BUILDPLATFORM
 FROM --platform=${BUILDPLATFORM:-linux/amd64} node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS builder
 
 ARG SYNTH_VERSION=latest
-# Реестр, из которого ставится опубликованный пакет. По умолчанию — публичный npmjs;
+# Реестр, из которого ставится опубликованный пакет @itphx/*. По умолчанию — публичный npmjs;
 # релизная сборка передаёт реестр Gitea (основной для инстанса), чтобы образы
-# собирались из пакетов, опубликованных CI, а не с npmjs (см. docs/PUBLISHING.md
+# собирались из пакетов, опубликованных CI, а не с npmjs. Реестр — СКОУПОВЫЙ (@itphx):
+# сторонние зависимости (@hono/node-server и т.п.) в Gitea не публикуются и берутся с npmjs
+# (см. docs/PUBLISHING.md
 # §«Порядок выкатки релиза»).
 ARG NPM_REGISTRY=https://registry.npmjs.org
 
@@ -38,7 +40,8 @@ ARG NPM_REGISTRY=https://registry.npmjs.org
 # в .gitverse/workflows/*) и с `packageManager` в package.json репозитория.
 ARG PNPM_VERSION=12.14.0
 
-RUN npm install -g --registry "${NPM_REGISTRY}" @itphx/synth@${SYNTH_VERSION} \
+RUN npm config set "@itphx:registry" "${NPM_REGISTRY}" \
+    && npm install -g @itphx/synth@${SYNTH_VERSION} \
     && npm cache clean --force
 
 # pnpm нужен в runtime-образе (агент собирает чужие проекты). Ставим его через
