@@ -505,6 +505,8 @@ artifact builds (`build.needs`) — policy and checklist: [docs/security/README.
    `charts/synth/Chart.yaml` (`version` + `appVersion`). Confirm `ci.yaml` is green on that commit.
 4. Add the pair `docs/releases/<version>.md` + `.en.md` and verify it with `pnpm release:notes -- --version <version>`.
 5. Add the internal audit record `docs/security/releases/<version>.json` (`security-gate` requires it).
+   `artifacts.ci_run` must be an **actual run on the record commit** (`record.commit`): if several
+   commits went out in one push, CI ran only on the tip — bind the record to it.
 6. Create an **annotated** tag on the commit that contains the record and push it:
    `git tag -a v<version> -m "…" && git push origin v<version>`.
 7. Do not re-create the tag or cancel a run mid-flight: pushing the tag again starts a new run while the
