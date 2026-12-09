@@ -52,10 +52,12 @@ shared → core → executor → storage-postgres → ui → backend → sdk →
 
 Для публикации используется **`pnpm publish`** (а не `npm publish`), т.к. он автоматически переписывает `workspace:*` в зависимостях на фактические версии workspace-пакетов.
 
-Релиз публикует пакеты в **четыре** реестра (джобы `publish-npmjs`, `publish-gitverse-npm`,
-`publish-github-npm`, `publish-gitea-npm` в `release.yaml`):
+Релиз публикует пакеты в **три** реестра из CI (джобы `publish-gitverse-npm`,
+`publish-github-npm`, `publish-gitea-npm` в `release.yaml`), а в публичный npmjs — **вручную**
+после зелёного прогона (npm требует интерактивную 2FA, CI-токен не публикует):
 
-- `https://registry.npmjs.org` — токен `NPM_TOKEN`
+- `https://registry.npmjs.org` — **вручную**: `npm login` (2FA) + `scripts/publish-packages.sh
+  https://registry.npmjs.org`; токен в CI не хранится
 - `https://gitverse.ru/api/packages/itphx/npm/` — токен `GV_TOKEN` (единый для всего GitVerse)
 - `https://npm.pkg.github.com` (scope `@itphx`) — токен `GH_TOKEN` со scope `write:packages`
   (`scripts/publish-packages.sh` уже передаёт `--access public`; поле `repository` в `package.json`

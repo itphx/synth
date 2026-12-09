@@ -120,7 +120,7 @@ jobs:
           done
 
       - name: Коммит + тег
-        if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
+        if: ${{ !inputs.dry_run }}
         run: |
           NEW="${{ steps.bump.outputs.new_version }}"
           git config user.name "synth-bot"
@@ -410,10 +410,38 @@ jobs:
   #   GV_SYNTH_URL       — базовый URL API v2 инстанса Synth (…/api/v2);
   #   GV_SYNTH_MEDIA_KEY — service-key со scope events:ingest.
   # Ключ не попадает в лог: curl -sS без -v, заголовок Authorization не печатается.
+  # --- Гейт публикации (dry-run) ---
+  #
+  # Почему отдельная джоба, а не `if: ${{ !inputs.dry_run }}` на каждой публикующей:
+  # на push тега GitVerse не резолвит контекст `inputs`, и любое упоминание `inputs`
+  # в job-level `if` даёт false — публикации молча пропускались (run 310 и run 311:
+  # build и changelog зелёные, npm/образы/Helm/релизы — skipped). Здесь `inputs`
+  # читается в `env` шага (нерезолвленное значение — не строка "true"), а публикующие
+  # джобы гейтятся по `needs.publish-gate.outputs.enabled` — это резолвится всегда.
+  publish-gate:
+    name: Публикация разрешена
+    runs-on: synth-ci
+    timeout-minutes: 2
+    outputs:
+      enabled: ${{ steps.gate.outputs.enabled }}
+    steps:
+      - name: Проверить dry-run
+        id: gate
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "enabled=false" >> "$GITVERSE_OUTPUT"
+            echo "dry-run: публикация пропущена"
+          else
+            echo "enabled=true" >> "$GITVERSE_OUTPUT"
+            echo "публикация разрешена"
+          fi
+
   media-event:
     name: Событие релиза (synth-media)
-    needs: [changelog]
-    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
+    needs: [changelog, publish-gate]
+    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 5
     continue-on-error: true
@@ -447,49 +475,10 @@ jobs:
   # scripts/publish-packages.sh не укладываются в 10 мин. На 0.10.1 джоба была
   # срезана таймаутом уже после публикации всех 6 пакетов — при том что публикация
   # прошла успешно, джоба «упала».
-  publish-npmjs:
-    name: npmjs.org
-    needs: [build]
-    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
-    runs-on: synth-ci
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Установка + сборка
-        run: |
-          npm install -g pnpm@12.14.0
-          pnpm install --frozen-lockfile
-          export SYNTH_BUILD_ID="$(git rev-parse HEAD)"
-          pnpm --filter @itphx/synth-shared build
-          pnpm --filter @itphx/synth-core build
-          pnpm --filter @itphx/synth-executor build
-          pnpm --filter @itphx/synth-storage-postgres build
-          pnpm --filter @itphx/synth-provisioner build
-          pnpm --filter @itphx/synth-ui build
-          pnpm --filter @itphx/synth-backend build
-          pnpm --filter @itphx/synth-sdk build
-          pnpm --filter @itphx/synth build
-
-      - name: Публикация в npmjs.org
-        # Публикация — fail-closed: реальная ошибка `pnpm publish` валит джобу.
-        # Проверка видимости вынесена отдельным неблокирующим шагом ниже: сеть
-        # раннера до registry.npmjs.org бывает настолько медленной, что один
-        # запрос идёт минуты (0.12.4: 8 пакетов опубликованы, проверка не успела).
-        run: |
-          npm config set "//registry.npmjs.org/:_authToken" "${{ secrets.NPM_TOKEN }}"
-          bash scripts/publish-packages.sh https://registry.npmjs.org --no-verify
-
-      - name: Проверка видимости версии в npmjs (не блокирует релиз)
-        continue-on-error: true
-        run: |
-          npm config set "//registry.npmjs.org/:_authToken" "${{ secrets.NPM_TOKEN }}"
-          bash scripts/publish-packages.sh https://registry.npmjs.org --verify-only
-
   publish-gitverse-npm:
     name: GitVerse Package Registry
-    needs: [build]
-    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
+    needs: [build, publish-gate]
+    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 10
     steps:
@@ -539,8 +528,8 @@ jobs:
   # (как у `publish-npmjs`), а публикация остаётся fail-closed.
   publish-github-npm:
     name: GitHub Packages (npm)
-    needs: [build]
-    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
+    needs: [build, publish-gate]
+    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 30
     steps:
@@ -606,8 +595,8 @@ jobs:
   # путь по packument'у), и проверка не должна срезать джобу уже после публикации.
   publish-gitea-npm:
     name: Gitea npm (основной реестр)
-    needs: [build]
-    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
+    needs: [build, publish-gate]
+    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 30
     steps:
@@ -667,8 +656,8 @@ jobs:
     # джоба висела на проверке). Реальная гарантия осталась ниже — шаг
     # «Ожидание доступности версии в npmjs» (scripts/wait-npm-version.sh):
     # если версии нет, сборка образа падает здесь же.
-    needs: [build]
-    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
+    needs: [build, publish-gate]
+    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 75
     steps:
@@ -722,6 +711,7 @@ jobs:
           BID="$(git rev-parse HEAD)"
           docker build --file docker/Dockerfile \
             --build-arg "SYNTH_VERSION=$V" \
+            --build-arg "NPM_REGISTRY=https://git.itphx.ru/api/packages/itphx/npm/" \
             --build-arg "SYNTH_BUILD_ID=$BID" \
             --tag "git.itphx.ru/itphx/synth:$V" .
           push_retry() {
@@ -742,6 +732,7 @@ jobs:
           BID="$(git rev-parse HEAD)"
           docker build --file docker/Dockerfile.backend \
             --build-arg "SYNTH_BACKEND_VERSION=$V" \
+            --build-arg "NPM_REGISTRY=https://git.itphx.ru/api/packages/itphx/npm/" \
             --build-arg "SYNTH_BUILD_ID=$BID" \
             --tag "git.itphx.ru/itphx/synth-backend:$V" .
           push_retry() {
@@ -762,6 +753,7 @@ jobs:
           BID="$(git rev-parse HEAD)"
           docker build --file docker/Dockerfile.ui \
             --build-arg "SYNTH_UI_VERSION=$V" \
+            --build-arg "NPM_REGISTRY=https://git.itphx.ru/api/packages/itphx/npm/" \
             --build-arg "SYNTH_BUILD_ID=$BID" \
             --tag "git.itphx.ru/itphx/synth-ui:$V" .
           push_retry() {
@@ -847,8 +839,8 @@ jobs:
   # flavor'ами, поэтому тяжёлая стадия `build` не повторяется одиннадцать раз.
   publish-images-gitea:
     name: Flavor-образы (Gitea)
-    needs: [build, publish-npmjs]
-    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
+    needs: [build, publish-gate]
+    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 120
     steps:
@@ -909,8 +901,8 @@ jobs:
   # (образ synth ставит @itphx/synth из npmjs).
   offline-images:
     name: Offline-образы (amd64+arm64)
-    needs: [build-docker]
-    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
+    needs: [build-docker, publish-gate]
+    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 90
     steps:
@@ -974,8 +966,8 @@ jobs:
   # SOURCE_DATE_EPOCH фиксирует mtime файлов — бандлы воспроизводимы.
   offline-bundles:
     name: Portable-бандлы (linux/darwin/win)
-    needs: [build]
-    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
+    needs: [build, publish-gate]
+    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 30
     # Бандлы качают Node и ripgrep из сети раннера (кэш /root/.cache живёт не
@@ -1033,8 +1025,8 @@ jobs:
   # и при неудаче лишь предупреждает, не роняя джобу.
   create-release:
     name: GitVerse Release
-    needs: [build, changelog, publish-npmjs]
-    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
+    needs: [build, changelog, publish-gate]
+    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 30
     steps:
@@ -1154,8 +1146,8 @@ jobs:
   # index.yaml реестра (анонимно); недоступность индекса — предупреждение.
   publish-helm:
     name: Helm-чарт (публикация)
-    needs: [build]
-    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
+    needs: [build, publish-gate]
+    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 15
     steps:
@@ -1210,8 +1202,8 @@ jobs:
   # чтобы не сломать рабочий релизный CI. Порядок гарантирован через needs.
   publish-github:
     name: GitHub-зеркало (refs + Release)
-    needs: [build, changelog]
-    if: ${{ !inputs.dry_run || gitverse.event_name == 'push' }}
+    needs: [build, changelog, publish-gate]
+    if: ${{ needs.publish-gate.outputs.enabled == 'true' }}
     runs-on: synth-ci
     timeout-minutes: 30
     steps:

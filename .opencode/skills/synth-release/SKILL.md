@@ -54,10 +54,13 @@ description: CI/CD GitVerse для Synth: workflow-файлы, секреты, �
 - **Образы в GHCR больше не публикуются** — реестр образов один: публичный Gitea
   `git.itphx.ru/itphx` (анонимный `docker pull`; авторизация нужна только на push). GitHub берёт
   на себя зеркало репозитория, GitHub Release и npm в GitHub Packages.
-- **npm — четыре реестра** (`publish-npmjs`, `publish-gitverse-npm`, `publish-github-npm`,
-  `publish-gitea-npm`): npmjs, GitVerse, GitHub Packages и npm-реестр Gitea. Gitea-реестр —
+- **npm — три реестра из CI + npmjs вручную** (`publish-gitverse-npm`, `publish-github-npm`,
+  `publish-gitea-npm`): GitVerse, GitHub Packages и npm-реестр Gitea. Gitea-реестр —
   **основной для инстанса**: из него ставят `synth` (scoped `@itphx:registry` в `.npmrc`) и
   обновляются в закрытом контуре, поэтому релизная джоба — не «зеркало», а основной контур поставки.
+  Публичный **npmjs из CI не публикуется**: npm требует интерактивную 2FA, поэтому после зелёного
+  прогона пакеты выкладываются вручную (`npm login` + `scripts/publish-packages.sh
+  https://registry.npmjs.org`) — см. `docs/PUBLISHING.md` §«Порядок выкатки релиза».
   Публикация — fail-closed, проверка видимости — отдельным неблокирующим шагом (`--verify-only`).
 
 ## Порядок сборки в CI
@@ -89,6 +92,16 @@ pnpm test
    предыдущего прогона приводит к тому, что платформа снимает оба.
 
 Ручные варианты: `workflow_dispatch` с `dry_run: true` (проверка) и с `dry_run: false` (bump + коммит + тег сам).
+
+**После зелёного прогона — npmjs вручную** (2FA, CI-токен не публикует):
+
+```bash
+npm login --registry https://registry.npmjs.org   # интерактивно, 2FA
+./scripts/publish-packages.sh https://registry.npmjs.org
+```
+
+Остальное (Gitea npm, образы, Helm, GitVerse Release, GitHub-зеркало) делает CI. Порядок —
+`docs/PUBLISHING.md` §«Порядок выкатки релиза».
 
 ## Локальная проверка перед пушем
 

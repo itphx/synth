@@ -24,7 +24,7 @@ The publishing scripts use the `--no-git-checks` flag (publishing happens not fr
 
 | Registry | URL | Token |
 |--------|-----|-------|
-| npmjs.org | `https://registry.npmjs.org` | `NPM_TOKEN` |
+| npmjs.org (**published manually**, 2FA) | `https://registry.npmjs.org` | GAT with 2FA — local only, not in CI |
 | GitVerse Package Registry | `https://gitverse.ru/api/packages/itphx/npm/` | `GV_TOKEN` |
 | GitHub Packages | `https://npm.pkg.github.com` (`@itphx` scope) | `GH_TOKEN` (`write:packages` scope) |
 | Gitea Package Registry (**the instance's primary registry**) | `https://git.itphx.ru/api/packages/itphx/npm/` | `GT_TOKEN` (release publishing, `package:write` right); betas — `GV_GITEA_TOKEN` |
@@ -420,6 +420,38 @@ node scripts/readme-version-check.mjs --require-version --ref refs/tags/v0.13.11
 
 Codes: `0` — match, `1` — mismatch or the line is missing, `2` — version not defined / not SemVer.
 
+## Release rollout order
+
+The release goes **from Gitea to npmjs**, not the other way round: CI publishes the packages to the
+instance's main registry, images and the chart are built **from the published packages**, and npmjs
+is updated **manually** after a green run — npm requires interactive 2FA, and a CI token cannot
+publish.
+
+1. **Tag → CI.** `git push origin v<version>` starts `release.yaml`: gates (`release-notes`,
+   `lint-and-test`, `security-gate`), build, CHANGELOG.
+2. **npm to Gitea (automatic).** `publish-gitea-npm` publishes the 8 packages to
+   `https://git.itphx.ru/api/packages/itphx/npm/` (token `GT_TOKEN`). This is the instance's **main**
+   registry: `synth` is installed from it, and the images take their packages from it.
+3. **Images and chart (automatic).** `build-docker` builds `synth`, `synth-backend`, `synth-ui` from
+   the packages published to Gitea (`--build-arg NPM_REGISTRY=…`), `publish-images-gitea` — flavor
+   images and the provisioner, `publish-helm` — the `synth-<version>` chart.
+4. **Releases (automatic).** `create-release` — GitVerse Release (body from
+   `docs/releases/<version>.md`), `publish-github` — refs mirror + GitHub Release. The
+   `GV_TOKEN`/`GH_TOKEN` keys live in the CI secrets.
+5. **npmjs (manual).** After a green run, publish to the public npm with a GAT and 2FA:
+
+   ```bash
+   npm login --registry https://registry.npmjs.org   # interactive, 2FA
+   ./scripts/publish-packages.sh https://registry.npmjs.org
+   ```
+
+   The GitVerse Package Registry and GitHub Packages are published from CI (`publish-gitverse-npm`,
+   `publish-github-npm`) — they do not require 2FA.
+
+**Why npmjs is manual.** Since 2026 npm does not accept a publish from tokens that bypass 2FA
+(see §"npm 2026 requirements"): a CI token either cannot publish or moves the version into staged
+mode with manual confirmation. So npmjs is the only step that stays with a human.
+
 ## CI/CD (GitVerse)
 
 **Principle: build and publish only on release tags; a regular push — tests; small (docs) pushes — a lightweight check.**
@@ -490,7 +522,7 @@ overwritten with identical content, and CI artifacts and offline builds are best
 
 Release workflow: version bump (version.ts + package.json + `charts/synth/Chart.yaml` + the version line in `README.md`/`README.en.md`) → release notes check (`release-notes`) → CI checks (including the `readme-version` gate) → build → CHANGELOG → npm publish (npmjs + GitVerse + GitHub Packages + the Gitea npm registry) → Docker (`build-docker` → `git.itphx.ru/itphx/{synth,synth-backend,synth-ui}`, plus `publish-images-gitea` → flavor and executor images) → Helm chart publish to Gitea (`publish-helm`) → create the GitVerse Release → GitHub mirror (`publish-github`: push `main`+tags, GitHub Release).
 
-npm packages are published from GitVerse CI by four jobs — `publish-npmjs`, `publish-gitverse-npm`, `publish-github-npm` (GitHub Packages) and `publish-gitea-npm` (the Gitea npm registry — **the instance's primary one**); beta packages go to the same Gitea npm registry (`beta.yaml`).
+npm packages are published from GitVerse CI by three jobs — `publish-gitverse-npm`, `publish-github-npm` (GitHub Packages) and `publish-gitea-npm` (the Gitea npm registry — **the instance's primary one**); beta packages go to the same Gitea npm registry (`beta.yaml`). The public npmjs is **not** published from CI — only manually after a green run (see §"Release rollout order").
 
 ### Documentation check
 

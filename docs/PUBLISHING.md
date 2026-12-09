@@ -24,7 +24,7 @@ shared → core → executor → storage-postgres → ui → backend → sdk →
 
 | Реестр | URL | Токен |
 |--------|-----|-------|
-| npmjs.org | `https://registry.npmjs.org` | `NPM_TOKEN` |
+| npmjs.org (**публикуется вручную**, 2FA) | `https://registry.npmjs.org` | GAT с 2FA — локально, в CI не хранится |
 | GitVerse Package Registry | `https://gitverse.ru/api/packages/itphx/npm/` | `GV_TOKEN` |
 | GitHub Packages | `https://npm.pkg.github.com` (scope `@itphx`) | `GH_TOKEN` (scope `write:packages`) |
 | Gitea Package Registry (**основной для инстанса**) | `https://git.itphx.ru/api/packages/itphx/npm/` | `GT_TOKEN` (релизная публикация, право `package:write`); беты — `GV_GITEA_TOKEN` |
@@ -418,6 +418,36 @@ node scripts/readme-version-check.mjs --require-version --ref refs/tags/v0.13.11
 
 Коды: `0` — совпадает, `1` — расхождение или строка не найдена, `2` — версия не определена/не SemVer.
 
+## Порядок выкатки релиза
+
+Релиз идёт **от Gitea к npmjs**, а не наоборот: CI публикует пакеты в основной реестр инстанса,
+образы и чарт собираются **из опубликованных пакетов**, а npmjs обновляется **вручную** после
+зелёного прогона — npm требует интерактивную 2FA, и CI-токен публиковать не может.
+
+1. **Тег → CI.** `git push origin v<version>` запускает `release.yaml`: гейты (`release-notes`,
+   `lint-and-test`, `security-gate`), сборка, CHANGELOG.
+2. **npm в Gitea (авто).** `publish-gitea-npm` публикует 8 пакетов в
+   `https://git.itphx.ru/api/packages/itphx/npm/` (токен `GT_TOKEN`). Это **основной** реестр
+   инстанса: отсюда ставится `synth`, и отсюда же берут пакеты образы.
+3. **Образы и чарт (авто).** `build-docker` собирает `synth`, `synth-backend`, `synth-ui` из
+   пакетов, опубликованных в Gitea (`--build-arg NPM_REGISTRY=…`), `publish-images-gitea` —
+   flavor-образы и provisioner, `publish-helm` — чарт `synth-<version>`.
+4. **Релизы (авто).** `create-release` — GitVerse Release (тело из `docs/releases/<version>.md`),
+   `publish-github` — зеркало refs + GitHub Release. Ключи `GV_TOKEN`/`GH_TOKEN` лежат в секретах CI.
+5. **npmjs (вручную).** После зелёного прогона — публикация в публичный npm с GAT и 2FA:
+
+   ```bash
+   npm login --registry https://registry.npmjs.org   # интерактивно, 2FA
+   ./scripts/publish-packages.sh https://registry.npmjs.org
+   ```
+
+   GitVerse Package Registry и GitHub Packages публикуются из CI (`publish-gitverse-npm`,
+   `publish-github-npm`) — они 2FA не требуют.
+
+**Почему npmjs вручную.** С 2026 npm не принимает публикацию от токенов, обходящих 2FA
+(см. §«Требования npm 2026»): CI-токен либо не публикует, либо уводит версию в staged-режим с
+ручным подтверждением. Поэтому npmjs — единственный шаг, который остаётся за человеком.
+
 ## CI/CD (GitVerse)
 
 **Принцип: сборка и публикация — только на тегах релизов; обычный push — тесты; мелкие (доковые) пуши — облегчённая проверка.**
@@ -493,7 +523,7 @@ Helm-чарт перезаписывается тем же содержимым,
 
 Релизный workflow: bump версии (version.ts + package.json + `charts/synth/Chart.yaml` + строка версии в `README.md`/`README.en.md`) → проверка заметок (`release-notes`) → CI-проверки (включая гейт `readme-version`) → сборка → CHANGELOG → публикация npm (npmjs + GitVerse + GitHub Packages + npm-реестр Gitea) → Docker (`build-docker` → `git.itphx.ru/itphx/{synth,synth-backend,synth-ui}`, плюс `publish-images-gitea` → flavor-образы и образы исполнителей) → публикация Helm-чарта в Gitea (`publish-helm`) → создание GitVerse Release → GitHub-зеркало (`publish-github`: push `main`+теги, GitHub Release).
 
-npm-пакеты публикуются из CI GitVerse четырьмя джобами — `publish-npmjs`, `publish-gitverse-npm`, `publish-github-npm` (GitHub Packages) и `publish-gitea-npm` (npm-реестр Gitea — **основной для инстанса**); бета-пакеты — в тот же npm-реестр Gitea (`beta.yaml`).
+npm-пакеты публикуются из CI GitVerse тремя джобами — `publish-gitverse-npm`, `publish-github-npm` (GitHub Packages) и `publish-gitea-npm` (npm-реестр Gitea — **основной для инстанса**); бета-пакеты — в тот же npm-реестр Gitea (`beta.yaml`). Публичный npmjs из CI **не публикуется** — только вручную после зелёного прогона (см. §«Порядок выкатки релиза»).
 
 ### Проверка документации
 
