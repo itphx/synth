@@ -507,6 +507,8 @@ peer-dep на core) — они разрешены `ignoreWorkspaceCycles: true` 
    `charts/synth/Chart.yaml` (`version` + `appVersion`). Проверить, что `ci.yaml` на этом коммите зелёный.
 4. Положить пару `docs/releases/<version>.md` + `.en.md` и проверить `pnpm release:notes -- --version <version>`.
 5. Положить запись внутреннего аудита `docs/security/releases/<version>.json` (её проверяет `security-gate`).
+   `artifacts.ci_run` — **фактический прогон на коммите записи** (`record.commit`): если несколько
+   коммитов ушли одним пушем, CI гонялся только на вершине — привязывайте запись к ней.
 6. Поставить **аннотированный** тег на коммит с записью и запушить: `git tag -a v<version> -m "…" && git push origin v<version>`.
 7. Не пересоздавать тег и не отменять прогон «на лету»: повторный push тега запускает новый прогон, а
    у GitVerse незавершённые джобы предыдущего ещё занимают слоты — платформа может снять оба
