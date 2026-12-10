@@ -125,10 +125,23 @@
 - **Провайдер/модель/sampling агента применяются при создании провайдера хода.**
   `AgentDefinition.provider`/`model`/`topP`/`topK` (поля есть в UI-админке «Агенты»
   и в сторе) читает `process-setup`: они собираются в `ProviderOverrides`
-  (`engine/orchestrator/routing.ts`) и уходят в `routeProvider`. Приоритет
-  `provider`/`model`: **агент → `message.provider`/`model` → `session.settings`**
-  (агент задал только provider — модель берётся из сообщения/сессии, и наоборот;
-  обе заданы — этот выбор **перекрывает роутер**, он не вызывается вовсе).
+  (`engine/orchestrator/routing.ts`) и уходят в `routeProvider`.
+  **Пара агента авторитетна.** Задана любая половина — `provider`/`model` берутся
+  только от агента: недостающая половина резолвится `resolveAgentModelPair`
+  (`engine/orchestrator/routing.ts`) **по каталогу/реестру**, а не из
+  `message.provider`/`model` и не из `session.settings` — `provider` без модели →
+  `provider.defaultModel`; `model` без провайдера → единственное совпадение в
+  каталоге моделей (`resolveModelProviders`); обе заданы — как есть. Роутер при
+  объявленной паре не вызывается вовсе. Не разрешилась (`AgentModelPairFailureCode`:
+  `agent_model_unknown` — ноль совпадений/каталога нет, `agent_model_ambiguous` —
+  модель у нескольких провайдеров, `agent_provider_unknown` — провайдера нет/у него
+  нет `defaultModel`) — ход **не начинается**: `process-setup` отдаёт
+  `handleLlmFailure` с `errorType` = код причины, а `routeProvider` возвращает
+  `null` (провайдер не создаётся, чужой моделью не ходим). Пара не задана —
+  прежний путь (роутер → сообщение → сессия). С объявленной парой микро-слой
+  (ADR-035) ход **не** перехватывает (`agentModelPairDeclared` в
+  `phases/process-early.ts`); локальные ответы `/`-команд, `!`-скриптов и
+  `$`-скиллов остаются — это действие пользователя, а не ответ модели.
   `topP`/`topK`: только от агента (значение `> 0`; `0`/`undefined` — «не задано»,
   поле в запрос провайдера не попадает), в router-пути прокидываются в пул
   (`ModelRouter.getProvider` → `ProviderPool.getProvider`), а в пуле входят в
@@ -137,10 +150,23 @@
   (это состояние следующих ходов): переопределения живут только в вызове.
   Escalation-фоллбек в `process-finalize` берёт `topP`/`topK` действующего агента
   (модель меняется — sampling агента сохраняется). Саб-агент `task`/`task-resume`
-  применяет provider/model/topP/topK агента по тому же приоритету (пара — выше
+  резолвит пару агента тем же швом (недостающая половина — по каталогу/
+  `provider.defaultModel`, **не** из родителя; явные `params.provider`/`model`
+  сильнее пары агента — осознанный выбор вызывающего; пара выше
   `router.subagent`/роутинга, sampling — клоном `withSampling`; фактическая пара
-  фиксируется в настройках ребёнка), шаг пайплайна пока передаёт только
-  `temperature` (остаток).
+  фиксируется в настройках ребёнка). Неразрешимая пара агента — отказ
+  `router.agent_model_*` (`unavailable.agentPairFailure`), а не запуск на модели
+  родителя. При `task-resume` пара продолжения берётся из **durable-настроек
+  ребёнка** (фактическая пара при создании), а не из родителя; объявленная пара
+  агента авторитетна и здесь. Шаг пайплайна пока передаёт только `temperature`
+  (остаток; `pipelines/step-provider.ts` живёт своим резолвом).
+  Приём сообщения (`POST /sessions/:id/prompt`) проверяет и пару **эффективного
+  агента** (`llmAvailability.resolvePair` — тот же `resolveAgentModelPair`):
+  `400 MODEL_NOT_IN_CATALOG` / `PROVIDER_DISABLED` / `MODEL_DISABLED` до
+  постановки в очередь — иначе ход упал бы на выключенной модели агента, пока
+  пара сессии в порядке. Запись агента (`POST /agents`) хранит пару **обеими
+  половинами** (`providerDefaultModel`): `provider` без модели достраивается
+  `provider.defaultModel`, а без дефолтной модели — `400`.
 - **Наблюдаемость — контракт (ADR-094).** `metrics/*` — свой реестр без внешних
   зависимостей (рендер exposition 0.0.4 внутри core, новых пакетов не добавлять);
   имена `synth_*` и лейблы фиксированы, `route` — шаблон, `session_id`/`user_id`/

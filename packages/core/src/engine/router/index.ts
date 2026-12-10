@@ -21,6 +21,9 @@ export type { RoutingRequest, RoutingDecision } from './router.js';
 
 export { toCoreProviderConfig } from './utils.js';
 
+// Каталог моделей: поиск провайдеров по имени модели (резолв пары агента).
+export { modelProvidersOf } from './model-lookup.js';
+
 // Micro-first (ADR-035)
 export { MicroPipeline } from './micro/index.js';
 export type { MicroInput, MicroResult, MicroStatus, MicroTaskClass, PipelineResult } from './micro/types.js';

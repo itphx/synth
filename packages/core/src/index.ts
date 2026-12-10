@@ -432,6 +432,18 @@ export type { ExecutionEnvironmentKind } from './engine/context/index.js';
 
 export { ChatOrchestrator } from './engine/orchestrator.js';
 export type { OrchestratorOptions, ProcessMessageResult, ModelPricing, PermissionGrantTrigger } from './engine/orchestrator.js';
+// Правило «модель агента авторитетна»: пара `provider+model` агента резолвится
+// целиком (недостающая половина — по каталогу/дефолту провайдера, а НЕ из
+// сессии/родителя). Используется и движком, и саб-агентом, и точками приёма
+// сообщений (пред-проверка доступности).
+export { resolveAgentModelPair } from './engine/orchestrator/routing.js';
+export type {
+  AgentModelPairDeps,
+  AgentModelPairFailure,
+  AgentModelPairFailureCode,
+  AgentModelPairInput,
+  AgentModelPairResolution,
+} from './engine/orchestrator/routing.js';
 // ADR-150: причина остановки хода — нормализованный код, конверт и
 // durable-запись служебного сообщения в истории (точки записи подключают
 // модуль позже).
@@ -446,7 +458,7 @@ export type { SubagentResumeDeps, SubagentResumeOptions, SubagentResumeResult, S
 export { SUBAGENT_MAX_ATTEMPTS, SUBAGENT_RETRY_DELAYS_MS } from './engine/tools/task.js';
 export type { SubagentRetryConfig, SubagentRunConfig } from './engine/tools/task.js';
 
-export { ModelRouter, ContentClassifier, ProviderPool, QualityChecker, DictionaryStore, toCoreProviderConfig, DICTIONARY_LANGUAGES, DICTIONARY_MAX_KEYWORDS, DICTIONARY_MAX_TOOLS } from './engine/router/index.js';
+export { ModelRouter, ContentClassifier, ProviderPool, QualityChecker, DictionaryStore, toCoreProviderConfig, modelProvidersOf, DICTIONARY_LANGUAGES, DICTIONARY_MAX_KEYWORDS, DICTIONARY_MAX_TOOLS } from './engine/router/index.js';
 export type { StoredDictionary, DictionaryLanguage } from './engine/router/index.js';
 export type { RoutingRequest, RoutingDecision, ContentCategory, ClassifyRequest, ClassifyResult, QualityCheckInput, QualityCheckResult } from './engine/router/index.js';
 

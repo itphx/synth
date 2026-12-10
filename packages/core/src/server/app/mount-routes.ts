@@ -145,6 +145,8 @@ import { RateLimiter } from '../../engine/gateway/rate-limiter.js';
 import { DISABLED_GATEWAY_CONFIG } from '../../engine/gateway/gateway-provider.js';
 import type { DefaultModelPair, LiveSessionMaxAge } from '../../storage/runtime-settings.js';
 import { resolveProjectWorkspace } from '../fs-workspace.js';
+import { modelProvidersOf } from '../../engine/router/model-lookup.js';
+import { resolveAgentModelPair } from '../../engine/orchestrator/routing.js';
 import { LOCAL_USER_ID } from '../local-owner.js';
 import type { StandaloneConfig } from '../app.js';
 import type { StandaloneDeps } from './deps.js';
@@ -368,6 +370,12 @@ export function mountStandaloneRoutes(
           }
           return model ? model.enabled !== false : undefined;
         },
+        // Пара агента авторитетна: половина пары резолвится по каталогу/реестру
+        // (та же функция движка), а не из настроек сессии/тела запроса.
+        resolvePair: (pair) => resolveAgentModelPair(pair, {
+          providerLoader: (name) => providerCache.get(name) ?? null,
+          resolveModelProviders: (modelName) => modelProvidersOf(modelCache.values(), modelName),
+        }),
       },
     },
     {
@@ -664,6 +672,9 @@ export function mountStandaloneRoutes(
     // Пара `provider`/`model` агента проверяется по каталогу моделей: в запись
     // должен попадать **имя** модели, а не id каталога.
     modelCatalog: () => modelStore.list(),
+    // Пара агента хранится **обеими** половинами: «провайдер без модели»
+    // резолвится в `provider.defaultModel` (не в модель сессии).
+    providerDefaultModel: (name) => providerCache.get(name)?.defaultModel,
     // Мутация реестра агентов → `agents.updated` (инстансный канал): админ-панель
     // «Агенты» и селекты агента перечитывают состав без перезагрузки страницы.
     onAgentsChanged: agentsChangedPublisher(eventBus),

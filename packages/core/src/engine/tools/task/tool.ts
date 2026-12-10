@@ -17,6 +17,9 @@ import { redactAuditCommand, AUDIT_REDACTED } from '../../permission/audit-redac
 import { formatSkillsCatalogBlock } from '../../skills/catalog.js';
 import { t as sm, i18n as i18nMeta } from '../../system-messages.js';
 import { argErrorResult } from '../arg-error.js';
+// Пара агента авторитетна: половина пары резолвится по каталогу/реестру — та же
+// функция, что в основном ходе (`process-setup`/`routeProvider`).
+import { resolveAgentModelPair, type AgentModelPairFailure } from '../../orchestrator/routing.js';
 import { isProfileAllowed } from '../../../execution/profile-binding.js';
 import { BackgroundLimitExceededError } from '../../background/types.js';
 import { appendChildMessage, resolveSessionDepth } from './child-session.js';
@@ -213,7 +216,12 @@ export const taskTool: ToolDefinition = {
       topK: agentTopK,
     });
     if (resolution.unavailable) {
-      const { provider, model, available, reason, error } = resolution.unavailable;
+      const { provider, model, available, reason, error, agentPairFailure } = resolution.unavailable;
+      // Пара агента не разрешилась — причина называется прямо (модель агента
+      // авторитетна; идти чужой моделью нельзя).
+      if (agentPairFailure) {
+        return agentPairFailureResult(agentPairFailure, agentDef.id);
+      }
       // Каталог знает доступные пары — отказ объясняет, что запрошенной пары
       // нет (или модель отключена), и перечисляет альтернативы.
       if (available !== undefined) {
@@ -814,6 +822,43 @@ function pairUnavailableResult(
   };
 }
 
+/**
+ * Отказ тула по паре агента, которую нельзя разрешить (`resolveAgentModelPair`).
+ *
+ * Пара агента авторитетна: если модель агента не в каталоге / есть у нескольких
+ * провайдеров / у провайдера нет модели — саб-агент **не** стартует на модели
+ * родителя (тихий фоллбек — тот самый класс дефекта, который закрывается).
+ */
+function agentPairFailureResult(failure: AgentModelPairFailure, agentId: string): ToolResult {
+  const agent = agentId || '-';
+  if (failure.code === 'agent_model_ambiguous') {
+    const params = {
+      agent,
+      model: failure.model ?? '-',
+      providers: (failure.candidates ?? []).join(', ') || '-',
+    };
+    return {
+      content: sm('router.agent_model_ambiguous', params),
+      isError: true,
+      metadata: { i18n: i18nMeta('router.agent_model_ambiguous', params) },
+    };
+  }
+  if (failure.code === 'agent_provider_unknown') {
+    const params = { agent, provider: failure.provider ?? sm('router.provider_unspecified') };
+    return {
+      content: sm('router.agent_provider_unknown', params),
+      isError: true,
+      metadata: { i18n: i18nMeta('router.agent_provider_unknown', params) },
+    };
+  }
+  const params = { agent, model: failure.model ?? '-' };
+  return {
+    content: sm('router.agent_model_unknown', params),
+    isError: true,
+    metadata: { i18n: i18nMeta('router.agent_model_unknown', params) },
+  };
+}
+
 /** Результат резолвинга провайдера/модели саб-агента. */
 interface SubagentProviderResolution {
   /** Провайдер, которым реально пойдёт прогон саб-агента. */
@@ -847,6 +892,12 @@ interface SubagentProviderResolution {
     reason?: PairFailureReason;
     /** Текст ошибки создания провайдера (креды/URL с паролем замаскированы). */
     error?: string;
+    /**
+     * Пара агента задана, но не разрешилась по каталогу/реестру (этап «модель
+     * агента»): ход **не** идёт чужой моделью (не с настройками родителя) —
+     * отказ с текстом `router.agent_model_*`.
+     */
+    agentPairFailure?: AgentModelPairFailure;
   };
 }
 
@@ -1085,16 +1136,43 @@ async function resolveSubagentProvider(opts: {
   }
 
   // 2. Пара из определения агента (`AgentDefinition.provider`/`model`) — ниже
-  //    явных параметров, но выше `router.subagent` и роутинга. Недостающая
-  //    половина — из родителя; ровно родительская пара — базовый провайдер
-  //    (температура/sampling агента уже выставлены клоном выше).
+  //    явных параметров, но выше `router.subagent` и роутинга. Пара агента
+  //    **авторитетна**: недостающая половина резолвится по каталогу/реестру (не
+  //    из родителя) — иначе саб-агент молча пошёл бы половиной пары родителя.
+  //    Не разрешилась — отказ с причиной (чужой моделью не идём). Ровно
+  //    родительская пара — базовый провайдер (температура/sampling агента уже
+  //    выставлены клоном выше).
   if (agentProvider || agentModel) {
-    const pairProvider = agentProvider || parentProviderName;
-    const pairModel = agentModel || parentModelName;
-    if (pairProvider === parentProviderName && pairModel === parentModelName) {
+    const agentCatalog = agentModel && !agentProvider ? await loadModelCatalog() : null;
+    const pair = resolveAgentModelPair(
+      { provider: agentProvider, model: agentModel },
+      {
+        providerLoader: extra.providerLoader ?? (() => null),
+        ...(agentCatalog
+          ? {
+            resolveModelProviders: (model: string) => [...new Set(
+              agentCatalog.filter((m) => m.name === model).map((m) => m.provider),
+            )],
+          }
+          : {}),
+      },
+    );
+    if (pair.failure || !pair.provider || !pair.model) {
+      return {
+        ...base,
+        providerName: agentProvider ?? '',
+        modelName: agentModel ?? '',
+        unavailable: {
+          provider: agentProvider ?? '',
+          model: agentModel ?? '',
+          ...(pair.failure ? { agentPairFailure: pair.failure } : {}),
+        },
+      };
+    }
+    if (pair.provider === parentProviderName && pair.model === parentModelName) {
       return base;
     }
-    return await resolveRequestedPair(pairProvider, pairModel, 'agent');
+    return await resolveRequestedPair(pair.provider, pair.model, 'agent');
   }
 
   // 3. Дефолт инстанса для саб-агентов (router.subagent).
@@ -1327,15 +1405,43 @@ async function continueChildSession(opts: {
   // берём клон, иначе ребёнок шёл бы с температурой родительского хода.
   // Пара продолжения: явные `provider`/`model` → пара агента → настройки
   // ребёнка (при создании туда зафиксирована фактическая пара прогона) →
-  // провайдер родителя.
+  // провайдер родителя. Пара агента авторитетна и здесь: её половина резолвится
+  // по каталогу/реестру, а не из настроек ребёнка (иначе продолжение пошло бы
+  // смешанной парой).
   const agentProvider = agentDef.provider?.trim() || undefined;
   const agentModel = agentDef.model?.trim() || undefined;
   const agentTopP = agentDef.topP && agentDef.topP > 0 ? agentDef.topP : undefined;
   const agentTopK = agentDef.topK && agentDef.topK > 0 ? agentDef.topK : undefined;
 
+  let resolvedAgentProvider = agentProvider;
+  let resolvedAgentModel = agentModel;
+  if (agentProvider || agentModel) {
+    const resumeCatalog = agentModel && !agentProvider && extra.listModels
+      ? await extra.listModels().catch(() => null)
+      : null;
+    const pair = resolveAgentModelPair(
+      { provider: agentProvider, model: agentModel },
+      {
+        providerLoader: extra.providerLoader ?? (() => null),
+        ...(resumeCatalog
+          ? {
+            resolveModelProviders: (model: string) => [...new Set(
+              resumeCatalog.filter((m) => m.name === model).map((m) => m.provider),
+            )],
+          }
+          : {}),
+      },
+    );
+    if (pair.failure || !pair.provider || !pair.model) {
+      return agentPairFailureResult(pair.failure ?? { code: 'agent_model_unknown', model: agentModel }, agentDef.id);
+    }
+    resolvedAgentProvider = pair.provider;
+    resolvedAgentModel = pair.model;
+  }
+
   const childTemperature = agentDef.temperature ?? currentChild.settings.temperature;
-  const desiredProvider = explicitProvider || agentProvider || currentChild.settings.provider || extra.provider.name;
-  const desiredModel = explicitModelRaw || agentModel || currentChild.settings.model || extra.provider.model;
+  const desiredProvider = explicitProvider || resolvedAgentProvider || currentChild.settings.provider || extra.provider.name;
+  const desiredModel = explicitModelRaw || resolvedAgentModel || currentChild.settings.model || extra.provider.model;
 
   // Пара отличается от пары родителя — её надо собрать: сначала пул роутера
   // (с температурой и sampling агента), затем — реестр инстанса (резервный

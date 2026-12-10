@@ -124,6 +124,9 @@ import {
   createSecretRenameService,
   // ADR-155 п. 9: проверка `tool-pairs` в `doctor` читает историю через порт сессий.
   createSessionRepositoryHistorySource,
+  // Пара агента авторитетна — резолв половины пары по каталогу/реестру.
+  resolveAgentModelPair,
+  modelProvidersOf,
 } from '@itphx/synth-core';
 import type { AuthKit as CoreAuthKit, MetricsReadiness, MetricsRegistry, StorageContext, ExecutionProfileCatalog, LiveSessionMaxAge } from '@itphx/synth-core';
 import { createProjectRoutes, createProjectAccess } from '../routes/projects.js';
@@ -431,6 +434,12 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
         }
         return model ? model.enabled !== false : undefined;
       },
+      // Пара агента авторитетна: половина пары резолвится по каталогу/реестру
+      // (та же функция движка), а не из настроек сессии/тела запроса.
+      resolvePair: (pair: { provider?: string; model?: string }) => resolveAgentModelPair(pair, {
+        providerLoader: (name: string) => providerCache.get(name) ?? null,
+        resolveModelProviders: (modelName: string) => modelProvidersOf(modelCache.values(), modelName),
+      }),
     },
     // Лимит тяжёлых операций ресурса сессий (`limits.sessionOpsPerMinute`) —
     // live-геттер: резолвится на каждый запрос (0 — без лимита).
@@ -639,7 +648,7 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
   // PROP-135 Ф6a: каталог профилей — проверка `executor_profile`/`allowed_profiles`.
   // `onAgentsChanged`: мутация реестра → `agents.updated` (инстансный канал) —
   // админ-панель «Агенты» и селекты агента перечитывают состав без перезагрузки.
-  app.route('/api/v2/agents', createAgentRoutes(auth, agentStore, agentRegistry, getDefaultAgentId, contextConfig, executionProfiles, browserProfiles, agentsChangedPublisher(eventBus), () => modelStore.list()));
+  app.route('/api/v2/agents', createAgentRoutes(auth, agentStore, agentRegistry, getDefaultAgentId, contextConfig, executionProfiles, browserProfiles, agentsChangedPublisher(eventBus), () => modelStore.list(), (name) => providerCache.get(name)?.defaultModel));
 
   // Context routes (файлы контекста/промптов инстанца; админ-мутации) — core-фабрика.
   app.route('/api/v2/context', createContextFileRoutes(auth, contextConfig, {

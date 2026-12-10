@@ -978,10 +978,14 @@ describe('Agent API Routes — пара «провайдер/модель»', ()
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  function createTestApp(catalog: ModelConfig[] | null = CATALOG) {
+  function createTestApp(
+    catalog: ModelConfig[] | null = CATALOG,
+    providerDefaultModel?: (provider: string) => string | undefined,
+  ) {
     const app = new Hono();
     app.route('/api/v2/agents', createAgentRoutes(createMockAuth(), store, undefined, undefined, {
       ...(catalog ? { modelCatalog: async () => catalog } : {}),
+      ...(providerDefaultModel ? { providerDefaultModel } : {}),
     }));
     return app;
   }
@@ -1115,6 +1119,59 @@ describe('Agent API Routes — пара «провайдер/модель»', ()
     const body = (await res.json()) as AgentWriteBody;
     expect(body.provider).toBe('anthropic');
     expect(body.model).toBe('claude-sonnet');
+  });
+
+  // ── Пара агента хранится обеими половинами (этап «модель агента») ────────
+  // «Провайдер без модели» достраивается `provider.defaultModel` **при записи**,
+  // а не на каждом ходу и не из модели сессии: иначе агент молча шёл бы чужим
+  // провайдером с чужой моделью.
+
+  it('provider без модели + у провайдера есть defaultModel → сохраняются обе половины', async () => {
+    const app = createTestApp(CATALOG, (provider) => (provider === 'openai' ? 'gpt-4o-mini' : undefined));
+
+    const res = await postAgent(app, { id: 'pair-default-model', provider: 'openai' });
+
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as AgentWriteBody;
+    expect(body.provider).toBe('openai');
+    expect(body.model).toBe('gpt-4o-mini');
+    const stored = await store.load('pair-default-model');
+    expect(stored?.provider).toBe('openai');
+    expect(stored?.model).toBe('gpt-4o-mini');
+  });
+
+  it('provider без модели и без defaultModel → 400, запись не создаётся', async () => {
+    const app = createTestApp(CATALOG, () => undefined);
+
+    const res = await postAgent(app, { id: 'pair-no-default', provider: 'openai' });
+
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as ApiErrorBody;
+    expect(body.error.code).toBe('VALIDATION_ERROR');
+    expect(body.error.message).toContain('openai');
+    expect(await store.load('pair-no-default')).toBeNull();
+  });
+
+  it('без опции providerDefaultModel поведение прежнее (половина не достраивается)', async () => {
+    const app = createTestApp();
+
+    const res = await postAgent(app, { id: 'pair-legacy-provider', provider: 'openai' });
+
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as AgentWriteBody;
+    expect(body.provider).toBe('openai');
+    expect(body.model ?? null).toBeNull();
+  });
+
+  it('правка без полей пары: defaultModel в запись не подмешивается', async () => {
+    const app = createTestApp(CATALOG, () => 'gpt-4o-mini');
+
+    const res = await postAgent(app, { id: 'pair-untouched-default', display_name: 'Только имя' });
+
+    expect(res.status).toBe(201);
+    const stored = await store.load('pair-untouched-default');
+    expect(stored?.provider).toBeUndefined();
+    expect(stored?.model).toBeUndefined();
   });
 
   it('provider: null при сохранённой модели — не ошибка (провайдер выберет сессия)', async () => {

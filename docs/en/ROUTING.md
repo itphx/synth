@@ -143,6 +143,23 @@ After the model answers, the quality check runs (if enabled):
 
 This catches clearly unsuccessful answers before they are shown to the user.
 
+### Agent model pair (authoritative)
+
+If an agent (Settings → “Agents”) declares `provider` and/or `model`, the model choice belongs to the agent — routing does not take part:
+
+- both halves are set — exactly that pair is used;
+- only the provider is set — the model comes from the **provider's** `defaultModel`;
+- only the model is set — the provider is looked up in the model catalog and the match must be unique;
+- halves are **never** taken from the message, the session settings or the parent agent: otherwise the turn would silently run on someone else's model.
+
+If the pair cannot be resolved (the model is not in the catalog, it exists at several providers, the provider is missing or has no default model), the turn **does not start**: the user gets a refusal with the reason instead of an answer from another model The same rules apply to a subagent (`task`) and to message admission — the check runs before the message is queued.
+
+With a declared agent pair, Quick answers (the micro layer) do not intercept the turn — the chosen model answers Local answers of `/` commands, `!` scripts and `$` skills stay: they are a user action, not a model answer
+
+On `task-resume` (continuing subagent work) the pair comes from the child's stored settings — the actual pair of its run (if the agent declares a pair, it is authoritative here too and is resolved by the rule above), so a continuation does not change the model mid-work; explicit `provider`/`model` arguments of `task` are stronger than the agent pair (a deliberate caller choice).
+
+Code: `packages/core/src/engine/orchestrator/routing.ts` (`resolveAgentModelPair`, `routeProvider`), `packages/core/src/engine/orchestrator/phases/process-early.ts` (micro layer), `packages/core/src/engine/tools/task/tool.ts` (subagent and continuation), `packages/core/src/server/routes/agents.ts` (pair persistence), `packages/core/src/server/routes/sessions.ts` (pre-check on message admission).
+
 ---
 
 ## Request walk-through examples

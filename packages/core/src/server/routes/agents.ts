@@ -42,6 +42,8 @@ export interface AgentRouteMessages {
   unknownModel: (c: Context, model: string) => string;
   /** Модель задана без провайдера и есть у нескольких провайдеров. */
   ambiguousModel: (c: Context, model: string, providers: string) => string;
+  /** Провайдер задан без модели, а дефолтной модели у него нет (400). */
+  providerWithoutModel?: (c: Context, provider: string) => string;
   agentNotFound: (c: Context) => string;
   agentOverrideNotFound: (c: Context) => string;
 }
@@ -129,6 +131,16 @@ export interface AgentRoutesOptions {
    * Не задан (тесты, сторонние потребители) — проверка пропускается.
    */
   modelCatalog?: () => Promise<ModelConfig[]>;
+  /**
+   * Дефолтная модель провайдера (`ProviderConfig.defaultModel`) — резолв половины
+   * пары агента «провайдер без модели».
+   *
+   * Пара агента хранится **обеими** половинами: вторая резолвится при записи
+   * (а не на каждом ходу и не из настроек сессии — иначе агент молча пошёл бы
+   * моделью сессии). У провайдера нет модели по умолчанию — `400`.
+   * Не задан — половина не резолвится (поведение прежних потребителей).
+   */
+  providerDefaultModel?: (provider: string) => string | undefined;
 }
 
 const DEFAULT_MESSAGES: AgentRouteMessages = {
@@ -143,6 +155,8 @@ const DEFAULT_MESSAGES: AgentRouteMessages = {
     `Модель не найдена в каталоге: "${model}". Укажите провайдера или выберите модель из каталога`,
   ambiguousModel: (_c, model, providers) =>
     `Модель «${model}» есть у нескольких провайдеров (${providers}) — укажите провайдера`,
+  providerWithoutModel: (_c, provider) =>
+    `У провайдера «${provider}» не задана модель по умолчанию — выберите модель агенту`,
   agentNotFound: () => 'Агент не найден',
   agentOverrideNotFound: () => 'Override не найден',
 };
@@ -592,7 +606,31 @@ export function createAgentRoutes(
           : (typeof modelInput === 'string' && modelInput.trim() ? modelInput.trim() : undefined),
     });
     let providerName = normalizedPair.provider;
-    const modelName = normalizedPair.model;
+    let modelName = normalizedPair.model;
+
+    // Пара агента хранится **обеими** половинами: «провайдер без модели»
+    // достраивается `provider.defaultModel` при записи (а не на каждом ходу и не
+    // из модели сессии). У провайдера нет модели по умолчанию — `400`: иначе
+    // агент молча пошёл бы чужой моделью. Правится только при переданной паре
+    // (`pairTouched`): остальные правки старых записей не трогаются.
+    const pairTouched = providerInput !== undefined || modelInput !== undefined;
+    if (pairTouched && providerName && !modelName && opts?.providerDefaultModel) {
+      const defaultModel = opts.providerDefaultModel(providerName)?.trim() ?? '';
+      if (!defaultModel) {
+        return c.json(
+          {
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: messages.providerWithoutModel
+                ? messages.providerWithoutModel(c, providerName)
+                : `У провайдера «${providerName}» не задана модель по умолчанию`,
+            },
+          },
+          400,
+        );
+      }
+      modelName = defaultModel;
+    }
 
     // Проверка пары по каталогу моделей: провайдеру уходит **имя** модели
     // (`ModelConfig.name`), а не id каталога, поэтому пара проверяется по
@@ -600,7 +638,6 @@ export function createAgentRoutes(
     // правка, не касающаяся пары, не должна падать из-за того, что модель
     // успели убрать из каталога. Каталог недоступен/пуст — проверка
     // пропускается (fail-open, как в `list_models`).
-    const pairTouched = providerInput !== undefined || modelInput !== undefined;
     if (pairTouched && modelName && !(providerInput !== undefined && !providerName)) {
       // `provider: null` при заданной модели — не ошибка: провайдер очищен
       // осознанно, а модель без провайдера — штатное состояние (провайдер

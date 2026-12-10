@@ -284,7 +284,7 @@ import {
 } from './orchestrator/compression.js';
 import { buildOverflowRetryMessages } from './orchestrator/overflow.js';
 import { classifyLlmError } from './llm-error.js';
-import { resolveModelContextWindow, getEffectiveModel, wrapWithGateway, getProvider, routeProvider, type ProviderOverrides, type RouteProviderDeps } from './orchestrator/routing.js';
+import { resolveModelContextWindow, getEffectiveModel, wrapWithGateway, getProvider, routeProvider, resolveAgentModelPair, type ProviderOverrides, type RouteProviderDeps } from './orchestrator/routing.js';
 import { DEFAULT_MAX_OUTPUT_TOKENS, resolveMaxOutputTokens } from './orchestrator/max-output.js';
 import { ContextLengthExceededError } from '../providers/exceptions.js';
 import { sessionMessagesToLlm as sessionMessagesToLlmFn, buildPromptHistoryInfo as buildPromptHistoryInfoFn, lastPromptMeta as lastPromptMetaFn, instructionsMemoKey as instructionsMemoKeyFn, resolveTurnQuery as resolveTurnQueryFn, type CurrentModelPair, type LlmHistoryOptions } from './orchestrator/prompt-info.js';
@@ -980,6 +980,13 @@ export interface OrchestratorOptions {
    * записи нет/неизвестно, не блокируем.
    */
   resolveModelEnabled?: (providerName: string, modelId: string) => boolean | undefined;
+  /**
+   * Провайдеры каталога, у которых есть модель с таким именем (`ModelConfig.name`)
+   * — резолв половины пары агента «модель без провайдера». Пара агента
+   * авторитетна: недостающая половина берётся из каталога, а не из сессии.
+   * Не задан — пара не резолвится (отказ `agent_model_unknown`).
+   */
+  resolveModelProviders?: (modelName: string) => string[];
   /**
    * `llm.maxTokens` — лимит вывода по умолчанию для новых сессий и моделей
    * без `maxOutputTokens`. Не задан — `DEFAULT_MAX_OUTPUT_TOKENS`.
@@ -1861,6 +1868,8 @@ export class ChatOrchestrator {
   private readonly _providerAvailability: ((name: string) => 'ok' | 'missing' | 'disabled') | null;
   /** Включённость модели по каталогу (`false` — отключена). */
   private readonly _resolveModelEnabled: ((providerName: string, modelId: string) => boolean | undefined) | null;
+  /** Провайдеры каталога с моделью такого имени — резолв пары агента (этап «модель агента»). */
+  private readonly _resolveModelProviders: ((modelName: string) => string[]) | null;
   /** `llm.maxTokens` — дефолт лимита вывода (`0`/не задан — константа ядра). */
   private readonly _defaultMaxOutputTokens: number;
   /**
@@ -2595,6 +2604,8 @@ export class ChatOrchestrator {
     this._resolveContextWindow = options.resolveContextWindow ?? null;
     this._providerAvailability = options.providerAvailability ?? null;
     this._resolveModelEnabled = options.resolveModelEnabled ?? null;
+    // Резолв пары агента «модель без провайдера» — по каталогу, не из сессии.
+    this._resolveModelProviders = options.resolveModelProviders ?? null;
     this._defaultMaxOutputTokens = options.defaultMaxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
     // ADR-115: live-конфиг вложений — проверяется на каждый ход в
     // `_prepareRequestMedia` (шов доставки вложений) без рестарта.
@@ -5992,6 +6003,14 @@ export class ChatOrchestrator {
         this._handleLlmFailure(sessionId, streamId, error, attempt, ctx),
       ...(this._providerAvailability ? { providerAvailability: this._providerAvailability } : {}),
       ...(this._resolveModelEnabled ? { resolveModelEnabled: this._resolveModelEnabled } : {}),
+      // Пара агента авторитетна: половина пары резолвится по каталогу/реестру (та
+      // же функция, что в `routeProvider`/`task`), а не из сессии/сообщения.
+      resolveAgentPair: (pair) => resolveAgentModelPair(pair, {
+        providerLoader: this._providerLoader,
+        ...(this._resolveModelProviders
+          ? { resolveModelProviders: this._resolveModelProviders }
+          : {}),
+      }),
       contextConfig: this._contextConfig,
       permissionConfig: this._permissionConfig,
       cachePolicy: this._cachePolicy,
@@ -7295,6 +7314,8 @@ export class ChatOrchestrator {
       effectiveAgentRole, effectiveReasoningLevel, workingDir, attempt,
       ...(allowedRoots ? { allowedRoots } : {}),
       permissionEvaluator, sessionMode, planMode, planApproved, streamStartedAt,
+      // Пара агента авторитетна: с объявленной парой микро-слой не перехватывает ход.
+      agentModelPairDeclared: Boolean(agentDef?.provider?.trim() || agentDef?.model?.trim()),
       authorityTurn,
     }, this._processEarlyDeps());
     if (earlyResult) {
@@ -11040,6 +11061,10 @@ export class ChatOrchestrator {
       // Thinking-модели DeepSeek: явный override из каталога моделей.
       ...(this._resolveModelCompatibility
         ? { resolveModelCompatibility: this._resolveModelCompatibility }
+        : {}),
+      // Каталог для резолва половины пары агента («модель без провайдера»).
+      ...(this._resolveModelProviders
+        ? { resolveModelProviders: this._resolveModelProviders }
         : {}),
       ...(this._resolveModelMaxOutputTokens
         ? { resolveModelMaxOutputTokens: this._resolveModelMaxOutputTokens }

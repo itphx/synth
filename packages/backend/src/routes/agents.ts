@@ -41,6 +41,8 @@ export function createAgentRoutes(
   browserProfileCatalog?: ExecutionProfileCatalog,
   onAgentsChanged?: AgentsChangedHook,
   modelCatalog?: () => Promise<ModelConfig[]>,
+  /** Дефолтная модель провайдера — резолв половины пары агента «провайдер без модели». */
+  providerDefaultModel?: (provider: string) => string | undefined,
 ): Hono {
   const app = new Hono();
 
@@ -62,6 +64,8 @@ export function createAgentRoutes(
       ...(onAgentsChanged ? { onAgentsChanged } : {}),
       // Пара `provider`/`model` агента — проверка по каталогу моделей.
       ...(modelCatalog ? { modelCatalog } : {}),
+      // Вторая половина пары резолвится при записи (`provider.defaultModel`).
+      ...(providerDefaultModel ? { providerDefaultModel } : {}),
       messages: {
         idRequired: (c) => t('errors.validation.idRequired', undefined, c),
         invalidAgentId: (c) => t('errors.validation.invalidAgentId', undefined, c),
@@ -76,6 +80,8 @@ export function createAgentRoutes(
         unknownModel: (c, model) => t('errors.validation.unknownModel', { model }, c),
         ambiguousModel: (c, model, providers) =>
           t('errors.validation.ambiguousModel', { model, providers }, c),
+        providerWithoutModel: (c, provider) =>
+          t('errors.validation.providerWithoutModel', { provider }, c),
         agentNotFound: (c) => t('errors.notFound.agent', undefined, c),
         agentOverrideNotFound: (c) => t('errors.notFound.agentOverride', undefined, c),
       },

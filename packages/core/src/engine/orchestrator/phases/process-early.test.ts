@@ -479,4 +479,85 @@ describe('runProcessEarly', () => {
 
     expect((await sessionManager.getSession(session.id))!.title).toBe('E');
   });
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Пара агента авторитетна: выбрана модель — микро-слой (ADR-035) ход не
+  // перехватывает (иначе ответ шёл бы «без модели», хотя агент её объявил).
+  // Локальные ответы `/`-команд, `!`-скриптов и `$`-скиллов — действие
+  // пользователя, а не ответ модели — работают и с парой агента.
+  // ───────────────────────────────────────────────────────────────────────────
+
+  it('agentModelPairDeclared: микро-слой не отвечает — ход идёт в LLM', async () => {
+    const { session } = await sessionWithUserMessage({ microFirst: true });
+    const microHandle = vi.fn(async () => handledMicro());
+    const publishLocalCompletion = vi.fn();
+    const d = deps({
+      microPipeline: { handle: microHandle } as unknown as MicroPipeline,
+      publishLocalCompletion,
+    });
+
+    const result = await runProcessEarly(
+      args(session, makeMessage({ role: MessageRole.USER }), { agentModelPairDeclared: true }),
+      d,
+    );
+
+    // `null` — «продолжаем обычный путь»: ответ даст LLM выбранной модели.
+    expect(result).toBeNull();
+    expect(microHandle).not.toHaveBeenCalled();
+    expect(publishLocalCompletion).not.toHaveBeenCalled();
+  });
+
+  it('без agentModelPairDeclared микро-слой отвечает как раньше (флаг не ломает microFirst)', async () => {
+    const { session } = await sessionWithUserMessage({ microFirst: true });
+    const microHandle = vi.fn(async () => handledMicro());
+    const d = deps({ microPipeline: { handle: microHandle } as unknown as MicroPipeline });
+
+    const result = await runProcessEarly(
+      args(session, makeMessage({ role: MessageRole.USER }), { agentModelPairDeclared: false }),
+      d,
+    );
+
+    expect(result).toEqual({});
+    expect(microHandle).toHaveBeenCalledTimes(1);
+  });
+
+  it('пара агента: локальный ответ `/`-команды сохраняется (это действие пользователя)', async () => {
+    const { session } = await sessionWithUserMessage({ microFirst: true });
+    const microHandle = vi.fn(async () => handledMicro());
+    const d = deps({
+      handleCommand: vi.fn(async () => ({ error: undefined })) as never,
+      microPipeline: { handle: microHandle } as unknown as MicroPipeline,
+    });
+
+    const result = await runProcessEarly(
+      args(session, makeMessage({ role: MessageRole.USER, content: '/help' }), { agentModelPairDeclared: true }),
+      d,
+    );
+
+    expect(result).toEqual({ error: undefined });
+    expect(d.handleCommand).toHaveBeenCalled();
+    expect(microHandle).not.toHaveBeenCalled();
+  });
+
+  it('пара агента: локальный ответ `$`-скилла сохраняется', async () => {
+    const { session } = await sessionWithUserMessage({ microFirst: true });
+    const microHandle = vi.fn(async () => handledMicro());
+    const d = deps({
+      handleDollarSkills: vi.fn(async () => ({ error: 'skill-local' })) as never,
+      microPipeline: { handle: microHandle } as unknown as MicroPipeline,
+    });
+
+    const result = await runProcessEarly(
+      args(
+        session,
+        makeMessage({ role: MessageRole.USER, content: 'сделай $api-review' }),
+        { agentModelPairDeclared: true },
+      ),
+      d,
+    );
+
+    expect(result).toEqual({ error: 'skill-local' });
+    expect(d.handleDollarSkills).toHaveBeenCalled();
+    expect(microHandle).not.toHaveBeenCalled();
+  });
 });

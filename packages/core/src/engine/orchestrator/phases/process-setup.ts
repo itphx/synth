@@ -42,7 +42,12 @@ import type { UnavailableTool } from '../../context/state-messages.js';
 import type { ComposerSkillsCatalog } from '../../skills/catalog.js';
 import type { LazyInstructionsLoader } from '../../context/lazy-instructions.js';
 import type { RoutingDecision } from '../../router/router.js';
-import type { ProviderOverrides } from '../routing.js';
+import type {
+  AgentModelPairFailure,
+  AgentModelPairInput,
+  AgentModelPairResolution,
+  ProviderOverrides,
+} from '../routing.js';
 import type { LlmFailureContext } from '../errors.js';
 import { applyStateMessageSync, syncStateMessages } from '../../context/state-messages.js';
 import { suppressDisabledTurns } from '../../context/disabled-turns.js';
@@ -63,6 +68,31 @@ export interface ProcessSetupResult {
   error?: string;
   errorType?: string;
   canRetry?: boolean;
+}
+
+/**
+ * Текст отказа по нерезрешимой паре агента (`resolveAgentModelPair`): пары нет в
+ * каталоге/неоднозначна — значит ход не начинается, и причина называется прямо
+ * (а не «провайдер не найден»).
+ */
+function agentPairFailureText(failure: AgentModelPairFailure, agentRole: string | undefined): string {
+  const agent = agentRole || '-';
+  switch (failure.code) {
+    case 'agent_model_ambiguous':
+      return sm('router.agent_model_ambiguous', {
+        agent,
+        model: failure.model ?? '-',
+        providers: (failure.candidates ?? []).join(', ') || '-',
+      });
+    case 'agent_provider_unknown':
+      return sm('router.agent_provider_unknown', {
+        agent,
+        provider: failure.provider ?? sm('router.provider_unspecified'),
+      });
+    case 'agent_model_unknown':
+    default:
+      return sm('router.agent_model_unknown', { agent, model: failure.model ?? '-' });
+  }
 }
 
 /**
@@ -234,6 +264,15 @@ export interface ProcessSetupDeps {
    * выбора провайдера и до первого LLM-вызова.
    */
   resolveModelEnabled?: (provider: string, model: string) => boolean | undefined;
+  /**
+   * Резолв пары «провайдер+модель» по определению агента (`resolveAgentModelPair`):
+   * пара агента авторитетна, недостающая половина берётся из каталога/реестра, а
+   * не из сессии/сообщения. Не разрешилась — ход не начинается (`errorType` =
+   * код причины из `AgentModelPairFailure`).
+   * Не задан — половины пары уходят как есть (поведение потребителей без каталога;
+   * `routeProvider` всё равно не подмешает чужую половину — вернёт `null`).
+   */
+  resolveAgentPair?: (pair: AgentModelPairInput) => AgentModelPairResolution;
   contextConfig: ContextFileRepository | null;
   permissionConfig: PermissionConfig;
   cachePolicy: CachePolicy;
@@ -381,13 +420,47 @@ export async function runProcessSetup(
   // Переопределения агента: provider/model перекрывают сессию и роутер,
   // temperature — приоритетнее настройки сессии, topP/topK уходят в провайдер
   // (0 = не задано — не отправляем поле, остаётся дефолт провайдера/модели).
-  const overrides: ProviderOverrides = {
+  const agentOverrides: ProviderOverrides = {
     ...(agentDef?.provider ? { provider: agentDef.provider } : {}),
     ...(agentDef?.model ? { model: agentDef.model } : {}),
     ...(agentDef?.temperature !== undefined ? { temperature: agentDef.temperature } : {}),
     ...(agentDef?.topP && agentDef.topP > 0 ? { topP: agentDef.topP } : {}),
     ...(agentDef?.topK && agentDef.topK > 0 ? { topK: agentDef.topK } : {}),
   };
+  // Пара агента авторитетна: заданную половину достраиваем **по каталогу/
+  // реестру** (провайдер без модели → его `defaultModel`; модель без
+  // провайдера → однозначное совпадение по каталогу), а не из сессии/сообщения.
+  // Не разрешилась — ход не начинается с чужой моделью: явный отказ с причиной.
+  let overrides = agentOverrides;
+  if (agentOverrides.provider || agentOverrides.model) {
+    const pair = deps.resolveAgentPair
+      ? deps.resolveAgentPair(agentOverrides)
+      : { provider: agentOverrides.provider, model: agentOverrides.model };
+    if (pair.failure) {
+      const failureModel = pair.failure.model ?? agentOverrides.model;
+      return {
+        failed: true,
+        result: await deps.handleLlmFailure(
+          session.id,
+          streamId,
+          new Error(agentPairFailureText(pair.failure, effectiveAgentRole)),
+          attempt,
+          {
+            durationMs: Date.now() - streamStartedAt,
+            ...(failureModel ? { model: failureModel } : {}),
+            providerName: pair.failure.provider ?? agentOverrides.provider ?? '',
+            agentRole: effectiveAgentRole,
+            errorType: pair.failure.code,
+          },
+        ),
+      };
+    }
+    overrides = {
+      ...agentOverrides,
+      ...(pair.provider ? { provider: pair.provider } : {}),
+      ...(pair.model ? { model: pair.model } : {}),
+    };
+  }
   const routeResult = await deps.routeProvider(
     session, message, effectiveReasoningLevel, debugCollector, overrides,
   );

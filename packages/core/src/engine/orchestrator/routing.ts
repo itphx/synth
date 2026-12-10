@@ -141,9 +141,110 @@ export interface ProviderOverrides {
   topK?: number;
 }
 
+/**
+ * Код причины, по которой пару агента разрешить нельзя (этап «модель агента»).
+ *
+ * Пара агента авторитетна: если её нельзя разрешить (нет модели в каталоге,
+ * неоднозначный провайдер, у провайдера нет дефолтной модели), ход **не**
+ * начинается с чужой моделью — отказ с этой причиной (durable stop-запись /
+ * `400` на HTTP), а не тихий фоллбек на сессию/родителя.
+ */
+export type AgentModelPairFailureCode =
+  | 'agent_model_unknown'
+  | 'agent_model_ambiguous'
+  | 'agent_provider_unknown';
+
+/** Причина, по которой пару агента разрешить нельзя. */
+export interface AgentModelPairFailure {
+  code: AgentModelPairFailureCode;
+  /** Заданная половина пары (для текста/деталей отказа). */
+  provider?: string;
+  /** Заданная половина пары (для текста/деталей отказа). */
+  model?: string;
+  /** Провайдеры каталога, у которых есть такая модель (`agent_model_ambiguous`). */
+  candidates?: string[];
+}
+
+/** Результат резолва пары агента: полная пара либо причина отказа. */
+export interface AgentModelPairResolution {
+  provider?: string;
+  model?: string;
+  failure?: AgentModelPairFailure;
+}
+
+/** Половины пары агента, как они записаны в определении (`AgentDefinition`). */
+export interface AgentModelPairInput {
+  provider?: string;
+  model?: string;
+}
+
+/** Источники резолва половины пары агента (каталог моделей + реестр провайдеров). */
+export interface AgentModelPairDeps {
+  /** Конфиг провайдера из реестра инстанса (`provider.defaultModel`). */
+  providerLoader: (name: string) => SharedProviderConfig | null;
+  /**
+   * Провайдеры каталога, у которых есть модель с именем `model`
+   * (`ModelConfig.name`). Не задан — половина «модель без провайдера» не
+   * резолвится (отказ `agent_model_unknown`): угадывать провайдера нельзя.
+   */
+  resolveModelProviders?: (model: string) => string[];
+}
+
+/**
+ * Резолв пары «провайдер+модель» агента по каталогу/реестру.
+ *
+ * Правило (пара агента авторитетна):
+ *  - обе половины заданы — берутся как есть (их валидность проверяет каталог
+ *    при записи агента и `resolveModelEnabled` на ходе);
+ *  - задан только `provider` — модель берётся из `provider.defaultModel`
+ *    (не из `session.settings.model`);
+ *  - задана только `model` — провайдер ищется по каталогу, ровно одно
+ *    совпадение; ноль или несколько — явный отказ.
+ *
+ * Пустая половина («не задано») — как отсутствующая: агент мог не задавать пару
+ * вовсе (тогда резолв ничего не возвращает и работает прежний путь сессии).
+ */
+export function resolveAgentModelPair(
+  pair: AgentModelPairInput,
+  deps: AgentModelPairDeps,
+): AgentModelPairResolution {
+  const providerInput = pair.provider?.trim() ?? '';
+  const modelInput = pair.model?.trim() ?? '';
+  if (!providerInput && !modelInput) return {};
+
+  // Обе половины заданы — пара авторитетна, ничего не подмешиваем.
+  if (providerInput && modelInput) return { provider: providerInput, model: modelInput };
+
+  if (providerInput) {
+    // Провайдер без модели: дефолтная модель **провайдера**, а не сессии.
+    const config = deps.providerLoader(providerInput);
+    const defaultModel = (config?.defaultModel ?? '').trim();
+    if (!config || !defaultModel) {
+      return { failure: { code: 'agent_provider_unknown', provider: providerInput } };
+    }
+    return { provider: providerInput, model: defaultModel };
+  }
+
+  // Модель без провайдера: только однозначное совпадение по каталогу.
+  const candidates = [...new Set(deps.resolveModelProviders?.(modelInput) ?? [])].filter(Boolean);
+  if (candidates.length === 0) {
+    return { failure: { code: 'agent_model_unknown', model: modelInput } };
+  }
+  if (candidates.length > 1) {
+    return { failure: { code: 'agent_model_ambiguous', model: modelInput, candidates } };
+  }
+  return { provider: candidates[0], model: modelInput };
+}
+
 /** Зависимости создания провайдера сессии. */
 export interface GetProviderDeps {
   providerLoader: (name: string) => SharedProviderConfig | null;
+  /**
+   * Провайдеры каталога, у которых есть модель с таким именем — резолв половины
+   * пары агента «модель без провайдера» (`resolveAgentModelPair`). Не задан —
+   * половина не резолвится (отказ `agent_model_unknown`).
+   */
+  resolveModelProviders?: (model: string) => string[];
   optimizer: ContextOptimizer | null;
   gateway: GatewayWrapDeps;
   /**
@@ -265,9 +366,11 @@ export interface RouteProviderDeps extends GetProviderDeps {
  *
  * `overrides` — явный выбор агента (`AgentDefinition.provider`/`model`) и его
  * сэмплинг (`temperature`/`topP`/`topK`). Задан `provider` или `model` — роутер
- * не вызывается вовсе (агент перекрывает эвристики), недостающее поле берётся
- * из сообщения/сессии. Иначе — прежний путь через роутер; `topP`/`topK`
- * прокидываются в пул провайдеров (у роутера модель своя, сэмплинг — агента).
+ * не вызывается вовсе (агент перекрывает эвристики), а пара достраивается
+ * **по каталогу/реестру** (`resolveAgentModelPair`): половина пары не берётся
+ * из сообщения/сессии — иначе ход ушёл бы на чужую модель. Иначе — прежний путь
+ * через роутер; `topP`/`topK` прокидываются в пул провайдеров (у роутера модель
+ * своя, сэмплинг — агента).
  */
 export async function routeProvider(
   session: Session,
@@ -282,10 +385,22 @@ export async function routeProvider(
 
   // Агент задал провайдера и/или модель — явный выбор важнее эвристик роутера
   // (роутер подбирал бы категорию по тексту сообщения и перебил бы агента).
-  // Недостающее поле берётся из сообщения/сессии: агент мог задать только одно.
+  // Пара агента **авторитетна**: недостающая половина резолвится по каталогу/
+  // реестру (не из сообщения/сессии). Не разрешилась — провайдера не создаём
+  // (вызывающий сообщает причину: `process-setup` резолвит пару заранее и
+  // отдаёт понятный отказ, а не «провайдер не найден»).
   if (overrides.provider || overrides.model) {
-    const providerName = overrides.provider || (message.provider as string) || session.settings.provider || '';
-    const modelName = overrides.model || (message.model as string) || session.settings.model;
+    const pair = resolveAgentModelPair(overrides, deps);
+    if (pair.failure || !pair.provider) {
+      const reason = pair.failure?.code ?? 'agent_model_unknown';
+      warning(
+        'ORCHESTRATOR',
+        `пара агента не разрешена (${reason}): ${overrides.provider ?? '-'}/${overrides.model ?? '-'}`,
+      );
+      return null;
+    }
+    const providerName = pair.provider;
+    const modelName = pair.model;
     const provider = getProvider(providerName, session, reasoningLevel, deps, {
       ...overrides,
       provider: providerName,

@@ -8,8 +8,12 @@
  *  - `getEffectiveModel` — fallback-цепочка «настройка сессии → defaultModel»;
  *  - `getProvider` — `null` при неизвестном/недоступном провайдере (не бросает);
  *  - `wrapWithGateway` — выключенный gateway возвращает провайдер как есть;
+ *  - `resolveAgentModelPair` — пара агента авторитетна: недостающая половина
+ *    резолвится по каталогу/`provider.defaultModel`, не из сессии; не разрешилась —
+ *    отказ с кодом причины (`agent_model_unknown`/`agent_model_ambiguous`/
+ *    `agent_provider_unknown`);
  *  - `routeProvider` — порядок «роутер → fallback на провайдера сессии» и
- *    отсутствие двойной обёртки GatewayProvider.
+ *    отсутствие двойной обёртки GatewayProvider; пара агента перекрывает роутер.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -39,6 +43,8 @@ import {
   wrapWithGateway,
   getProvider,
   routeProvider,
+  resolveAgentModelPair,
+  type AgentModelPairDeps,
   type GatewayWrapDeps,
   type GetProviderDeps,
 } from './routing.js';
@@ -337,6 +343,94 @@ describe('getProvider', () => {
   });
 });
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Пара агента авторитетна: недостающая половина берётся из каталога моделей/
+// `provider.defaultModel`, а не из сессии/сообщения (этап «модель агента»).
+// Не разрешилась — явный отказ с кодом причины: тихий фоллбек на чужую модель
+// и есть тот класс дефекта, который закрывается этим правилом.
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('resolveAgentModelPair — пара агента авторитетна', () => {
+  /** Реестр провайдеров: `bare` есть, но без `defaultModel`. */
+  function pairDeps(overrides: Partial<AgentModelPairDeps> = {}): AgentModelPairDeps {
+    return {
+      providerLoader: providerLoader({
+        mock: { name: 'mock', type: 'orchmock', baseUrl: 'http://localhost:1', apiKey: '', defaultModel: 'mock-default' } as unknown as SharedProviderConfig,
+        bare: { name: 'bare', type: 'orchmock', baseUrl: 'http://localhost:2', apiKey: '', defaultModel: '' } as unknown as SharedProviderConfig,
+      }),
+      ...overrides,
+    };
+  }
+
+  it('обе половины заданы — берутся как есть, каталог не спрашивается', () => {
+    const resolveModelProviders = vi.fn(() => ['mock']);
+    expect(
+      resolveAgentModelPair({ provider: 'other', model: 'agent-model' }, pairDeps({ resolveModelProviders })),
+    ).toEqual({ provider: 'other', model: 'agent-model' });
+    expect(resolveModelProviders).not.toHaveBeenCalled();
+  });
+
+  it('половин нет (пустые строки) — пара не задана, работает прежний путь сессии', () => {
+    expect(resolveAgentModelPair({}, pairDeps())).toEqual({});
+    expect(resolveAgentModelPair({ provider: '  ', model: '' }, pairDeps())).toEqual({});
+  });
+
+  it('только provider → модель из «provider.defaultModel» (не из сессии)', () => {
+    expect(resolveAgentModelPair({ provider: 'mock' }, pairDeps()))
+      .toEqual({ provider: 'mock', model: 'mock-default' });
+  });
+
+  it('только provider, провайдера нет в реестре → agent_provider_unknown', () => {
+    const res = resolveAgentModelPair({ provider: 'ghost' }, pairDeps());
+    expect(res.provider).toBeUndefined();
+    expect(res.failure).toEqual({ code: 'agent_provider_unknown', provider: 'ghost' });
+  });
+
+  it('только provider без дефолтной модели → agent_provider_unknown (модель не угадывается)', () => {
+    const res = resolveAgentModelPair({ provider: 'bare' }, pairDeps());
+    expect(res.provider).toBeUndefined();
+    expect(res.failure).toMatchObject({ code: 'agent_provider_unknown', provider: 'bare' });
+  });
+
+  it('только model → единственное совпадение в каталоге (дубли не считаются неоднозначностью)', () => {
+    const res = resolveAgentModelPair(
+      { model: 'agent-model' },
+      pairDeps({ resolveModelProviders: () => ['other', 'other'] }),
+    );
+    expect(res).toEqual({ provider: 'other', model: 'agent-model' });
+  });
+
+  it('только model: ноль совпадений → agent_model_unknown', () => {
+    const res = resolveAgentModelPair({ model: 'ghost-model' }, pairDeps({ resolveModelProviders: () => [] }));
+    expect(res.provider).toBeUndefined();
+    expect(res.failure).toEqual({ code: 'agent_model_unknown', model: 'ghost-model' });
+  });
+
+  it('только model без каталога → agent_model_unknown (провайдер не угадывается)', () => {
+    const res = resolveAgentModelPair({ model: 'agent-model' }, pairDeps());
+    expect(res.failure).toMatchObject({ code: 'agent_model_unknown', model: 'agent-model' });
+  });
+
+  it('только model: несколько провайдеров → agent_model_ambiguous с кандидатами', () => {
+    const res = resolveAgentModelPair(
+      { model: 'shared-model' },
+      pairDeps({ resolveModelProviders: () => ['openai', 'anthropic'] }),
+    );
+    expect(res.provider).toBeUndefined();
+    expect(res.failure).toEqual({
+      code: 'agent_model_ambiguous',
+      model: 'shared-model',
+      candidates: ['openai', 'anthropic'],
+    });
+  });
+
+  it('половины тримятся', () => {
+    expect(resolveAgentModelPair({ provider: ' mock ' }, pairDeps()))
+      .toEqual({ provider: 'mock', model: 'mock-default' });
+    expect(resolveAgentModelPair({ model: '  ' }, pairDeps())).toEqual({});
+  });
+});
+
 describe('routeProvider (ADR-034)', () => {
   const decision = {
     providerName: 'mock',
@@ -501,35 +595,117 @@ describe('routeProvider (ADR-034)', () => {
     expect(result!.decision).toBeUndefined();
   });
 
-  it('агент задал только provider — модель берётся из сессии', async () => {
+  // Пара агента **авторитетна**: недостающая половина резолвится по каталогу/
+  // реестру (`resolveAgentModelPair`), а не из сообщения/сессии — иначе ход
+  // молча ушёл бы смешанной парой (класс дефекта «модель агента не авторитетна»).
+  it('агент задал только provider — модель берётся из defaultModel провайдера, а не из сессии', async () => {
     const result = await routeProvider(
       makeSession({ provider: 'mock', model: 's-model' }), makeMessage(), undefined, undefined,
       depsWithRouter(null, { providerLoader: twoProviders }), { provider: 'other' },
     );
 
-    expect(result).toMatchObject({ providerName: 'other', modelName: 's-model' });
+    expect(result).toMatchObject({ providerName: 'other', modelName: 'other-default' });
     expect(result!.provider.name).toBe('other');
-    expect(result!.provider.model).toBe('s-model');
+    expect(result!.provider.model).toBe('other-default');
   });
 
-  it('агент задал только model — провайдер берётся из сессии', async () => {
+  it('агент задал только model — провайдер ищется по каталогу, а не берётся из сессии', async () => {
     const result = await routeProvider(
       makeSession({ provider: 'mock', model: 's-model' }), makeMessage(), undefined, undefined,
-      depsWithRouter(null, { providerLoader: twoProviders }), { model: 'agent-model' },
+      depsWithRouter(
+        null,
+        { providerLoader: twoProviders, resolveModelProviders: () => ['other'] },
+      ),
+      { model: 'agent-model' },
     );
 
-    expect(result).toMatchObject({ providerName: 'mock', modelName: 'agent-model' });
+    expect(result).toMatchObject({ providerName: 'other', modelName: 'agent-model' });
     expect(result!.provider.model).toBe('agent-model');
   });
 
-  it('переопределение модели агента перекрывает модель сообщения', async () => {
+  it('переопределение модели агента перекрывает модель сообщения и модель сессии', async () => {
     const result = await routeProvider(
       makeSession({ provider: 'mock', model: 's-model' }),
       makeMessage({ provider: 'mock', model: 'msg-model' } as never),
       undefined, undefined,
-      depsWithRouter(null, { providerLoader: twoProviders }), { model: 'agent-model' },
+      depsWithRouter(null, { providerLoader: twoProviders, resolveModelProviders: () => ['other'] }),
+      { model: 'agent-model' },
     );
-    expect(result!.modelName).toBe('agent-model');
+    // Ни модель сообщения, ни модель сессии не подмешались; провайдер — из каталога.
+    expect(result).toMatchObject({ providerName: 'other', modelName: 'agent-model' });
+    expect(result!.provider.model).toBe('agent-model');
+  });
+
+  it('полная пара агента монопольна: половины сессии и сообщения игнорируются', async () => {
+    const result = await routeProvider(
+      makeSession({ provider: 'mock', model: 's-model' }),
+      makeMessage({ provider: 'mock', model: 'msg-model' } as never),
+      undefined, undefined,
+      depsWithRouter(null, { providerLoader: twoProviders }),
+      { provider: 'other', model: 'agent-model' },
+    );
+
+    expect(result).toMatchObject({ providerName: 'other', modelName: 'agent-model' });
+    expect(result!.provider.name).toBe('other');
+    expect(result!.provider.model).toBe('agent-model');
+  });
+
+  it('пара агента не разрешилась (agent_model_unknown) → провайдер не создаётся, роутер не зовётся', async () => {
+    const route = vi.fn(async () => decision);
+    const getProviderSpy = vi.fn();
+    const result = await routeProvider(
+      makeSession({ provider: 'mock', model: 's-model' }), makeMessage(), undefined, undefined,
+      depsWithRouter({ route, getProvider: getProviderSpy }, {
+        providerLoader: twoProviders,
+        resolveModelProviders: () => [],
+      }),
+      { model: 'ghost-model' },
+    );
+
+    // Тишины нет: ход не начинается с чужой моделью (причину сообщает вызывающий).
+    expect(result).toBeNull();
+    expect(getProviderSpy).not.toHaveBeenCalled();
+    expect(route).not.toHaveBeenCalled();
+  });
+
+  it('пара агента неоднозначна (agent_model_ambiguous) → провайдер не создаётся, роутер не зовётся', async () => {
+    const route = vi.fn(async () => decision);
+    const getProviderSpy = vi.fn();
+    const result = await routeProvider(
+      makeSession({ provider: 'mock', model: 's-model' }), makeMessage(), undefined, undefined,
+      depsWithRouter({ route, getProvider: getProviderSpy }, {
+        providerLoader: twoProviders,
+        resolveModelProviders: () => ['mock', 'other'],
+      }),
+      { model: 'shared-model' },
+    );
+
+    expect(result).toBeNull();
+    expect(getProviderSpy).not.toHaveBeenCalled();
+    expect(route).not.toHaveBeenCalled();
+  });
+
+  it('провайдер агента не разрешился (agent_provider_unknown) → провайдер не создаётся', async () => {
+    const result = await routeProvider(
+      makeSession({ provider: 'mock', model: 's-model' }), makeMessage(), undefined, undefined,
+      depsWithRouter(null, { providerLoader: twoProviders }),
+      { provider: 'ghost-provider' },
+    );
+
+    expect(result).toBeNull();
+  });
+
+  it('агент без пары → прежнее поведение (роутер выбирает модель)', async () => {
+    const route = vi.fn(async () => decision);
+    const routerProvider = new MockProvider({ url: '', apiKey: '', model: 'decision-model', type: 'orchmock' });
+    const result = await routeProvider(
+      makeSession({ provider: 'mock', model: 's-model' }), makeMessage(), undefined, undefined,
+      depsWithRouter({ route, getProvider: () => routerProvider }, { providerLoader: twoProviders }),
+      { temperature: 0.2, topP: 0.5 },
+    );
+
+    expect(route).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ providerName: 'mock', modelName: 'decision-model' });
   });
 
   it('настройки сессии не мутируются переопределениями агента', async () => {

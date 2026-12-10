@@ -13,6 +13,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSessionRoutes, type SessionRoutesDeps } from './sessions.js';
+import { resolveAgentModelPair } from '../../engine/orchestrator/routing.js';
 import { SessionManager, EventBus, FileStore } from '../../index.js';
 import type { QueueProcessorManager, ChatOrchestrator } from '../../index.js';
 import { ProjectStore } from '../../storage/project-store.js';
@@ -37,7 +38,7 @@ function createMockQueueManager() {
   };
 }
 
-function createMockOrchestrator() {
+function createMockOrchestrator(agentRegistry?: unknown) {
   const processMessage = vi.fn().mockResolvedValue({});
   return {
     createProcessMessage: () => processMessage,
@@ -45,6 +46,7 @@ function createMockOrchestrator() {
     interrupt: vi.fn().mockReturnValue(true),
     obfuscateUserMessageForHistory: vi.fn(async (_sid: string, message: unknown) => message),
     getModelPricing: vi.fn().mockReturnValue(null),
+    ...(agentRegistry ? { agentRegistry } : {}),
   };
 }
 
@@ -52,7 +54,7 @@ type Availability = NonNullable<SessionRoutesDeps['llmAvailability']>;
 
 function createTestApp(
   tmpDir: string,
-  opts?: { llmAvailability?: Availability; remoteClient?: unknown },
+  opts?: { llmAvailability?: Availability; remoteClient?: unknown; agentRegistry?: unknown },
 ) {
   const app = new Hono();
   const fileStore = new FileStore({ dataDir: tmpDir });
@@ -60,7 +62,7 @@ function createTestApp(
   const projectStore = new ProjectStore({ dataDir: tmpDir });
   const eventBus = new EventBus();
   const queueManager = createMockQueueManager();
-  const orchestrator = createMockOrchestrator();
+  const orchestrator = createMockOrchestrator(opts?.agentRegistry);
 
   const sessionRoutes = createSessionRoutes(
     createMockAuth(),
@@ -232,6 +234,184 @@ describe('POST /api/v2/sessions/:id/prompt — доступность прова
     const fresh = (await sessionManager.getSession(session.id))!;
     expect(fresh.pendingMessages).toHaveLength(0);
     expect(fresh.messages).toHaveLength(0);
+  });
+});
+
+describe('POST /api/v2/sessions/:id/prompt — пара эффективного агента', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-session-agent-pair-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  /** Реестр агентов: у агента `pinned` своя (неполная или полная) пара. */
+  function agentRegistryWith(agentProvider?: string, agentModel?: string) {
+    return {
+      get: (id: string) => (id === 'pinned'
+        ? {
+          id,
+          provider: agentProvider,
+          model: agentModel,
+          agentMode: ['primary'],
+          capabilities: [],
+          enabled: true,
+        }
+        : undefined),
+      list: () => [],
+      getSubagents: () => [],
+      getToolsForAgent: () => [],
+    };
+  }
+
+  /** Резолв пары — настоящий шов движка (`resolveAgentModelPair`). */
+  function resolvePair(pair: { provider?: string; model?: string }) {
+    return resolveAgentModelPair(pair, {
+      providerLoader: (name) => ({
+        name, type: 'mock', baseUrl: 'http://localhost:1', apiKey: '', defaultModel: '',
+      }) as never,
+    });
+  }
+
+  it('модель агента отключена → 400 MODEL_DISABLED, хотя у сессии другая включённая пара', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir, {
+      agentRegistry: agentRegistryWith('p-agent', 'm-agent'),
+      llmAvailability: {
+        isProviderEnabled: () => true,
+        isModelEnabled: (provider, model) => !(provider === 'p-agent' && model === 'm-agent'),
+        resolvePair,
+      },
+    });
+    const session = await sessionManager.createSession({
+      title: 'A',
+      userId: 'local',
+      settings: { provider: 'p-ok', model: 'm-ok', agentRole: 'pinned' } as never,
+    });
+
+    const res = await app.request(`/api/v2/sessions/${session.id}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: 'привет' }),
+    });
+
+    // Ход пойдёт моделью агента, а не парой сессии — отклоняем до очереди.
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as ErrorBody;
+    expect(body.error.code).toBe('MODEL_DISABLED');
+    expect(body.error.details).toEqual({ provider: 'p-agent', model: 'm-agent' });
+    const fresh = (await sessionManager.getSession(session.id))!;
+    expect(fresh.pendingMessages).toHaveLength(0);
+  });
+
+  it('провайдер агента отключён → 400 PROVIDER_DISABLED', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir, {
+      agentRegistry: agentRegistryWith('p-agent', 'm-agent'),
+      llmAvailability: {
+        isProviderEnabled: (name) => name !== 'p-agent',
+        isModelEnabled: () => true,
+        resolvePair,
+      },
+    });
+    const session = await sessionManager.createSession({
+      title: 'B',
+      userId: 'local',
+      settings: { provider: 'p-ok', model: 'm-ok', agentRole: 'pinned' } as never,
+    });
+
+    const res = await app.request(`/api/v2/sessions/${session.id}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: 'привет' }),
+    });
+
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as ErrorBody;
+    expect(body.error.code).toBe('PROVIDER_DISABLED');
+    expect(body.error.details).toEqual({ provider: 'p-agent' });
+  });
+
+  it('модель агента доступна → 202, даже если пара сессии указывает на другую (тоже доступную)', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir, {
+      agentRegistry: agentRegistryWith('p-agent', 'm-agent'),
+      llmAvailability: {
+        isProviderEnabled: () => true,
+        isModelEnabled: () => true,
+        resolvePair,
+      },
+    });
+    const session = await sessionManager.createSession({
+      title: 'C',
+      userId: 'local',
+      settings: { provider: 'p-alt', model: 'm-alt', agentRole: 'pinned' } as never,
+    });
+
+    const res = await app.request(`/api/v2/sessions/${session.id}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: 'привет' }),
+    });
+
+    expect(res.status).toBe(202);
+    const fresh = (await sessionManager.getSession(session.id))!;
+    expect(fresh.pendingMessages).toHaveLength(1);
+  });
+
+  it('пару агента нельзя разрешить → 400 MODEL_NOT_IN_CATALOG с деталями', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir, {
+      // Только модель и без каталога: провайдер не угадывается.
+      agentRegistry: agentRegistryWith(undefined, 'm-agent'),
+      llmAvailability: {
+        isProviderEnabled: () => true,
+        isModelEnabled: () => true,
+        resolvePair,
+      },
+    });
+    const session = await sessionManager.createSession({
+      title: 'D',
+      userId: 'local',
+      settings: { provider: 'p-ok', model: 'm-ok', agentRole: 'pinned' } as never,
+    });
+
+    const res = await app.request(`/api/v2/sessions/${session.id}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: 'привет' }),
+    });
+
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as ErrorBody;
+    expect(body.error.code).toBe('MODEL_NOT_IN_CATALOG');
+    expect(body.error.details).toEqual({ agent: 'pinned', model: 'm-agent' });
+    expect(body.error.message).toContain('pinned');
+    const fresh = (await sessionManager.getSession(session.id))!;
+    expect(fresh.pendingMessages).toHaveLength(0);
+  });
+
+  it('агент без пары: пред-проверка пары агента не включается (прежнее поведение)', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir, {
+      agentRegistry: agentRegistryWith(),
+      llmAvailability: {
+        isProviderEnabled: () => true,
+        isModelEnabled: (provider, model) => !(provider === 'p-agent' && model === 'm-agent'),
+        resolvePair,
+      },
+    });
+    const session = await sessionManager.createSession({
+      title: 'E',
+      userId: 'local',
+      settings: { provider: 'p-ok', model: 'm-ok', agentRole: 'pinned' } as never,
+    });
+
+    const res = await app.request(`/api/v2/sessions/${session.id}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: 'привет' }),
+    });
+
+    expect(res.status).toBe(202);
   });
 });
 

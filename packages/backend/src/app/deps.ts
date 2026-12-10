@@ -262,6 +262,8 @@ import {
   disableProjectBindings,
   // ADR-155 п. 9: проверка `tool-pairs` в doctor — история через порт сессий.
   createSessionRepositoryHistorySource,
+  // Резолв пары агента: поиск провайдеров по имени модели (каталог инстанса).
+  modelProvidersOf,
 } from '@itphx/synth-core';
 import type { ArchiveLookupDeps } from '@itphx/synth-core';
 import type { BootRecoveryPlan } from '@itphx/synth-core';
@@ -2113,6 +2115,9 @@ export async function createBackendDeps(
     // Понятные ошибки движка: провайдер/модель отключены — fail-closed.
     providerAvailability,
     resolveModelEnabled,
+    // Пара агента авторитетна: половина пары резолвится по каталогу, а не из
+    // сессии/родителя.
+    resolveModelProviders: (modelName: string) => modelProvidersOf(modelCache.values(), modelName),
     defaultMaxOutputTokens: config.synth.llm.maxTokens,
     // ADR-115: `attachments.workspaceFallback` — материализация отброшенных
     // вложений в workspace; live-конфиг (проверяется на каждый ход).

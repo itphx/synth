@@ -5,7 +5,7 @@ import type { SessionManager, EventBus, QueueProcessorManager, ChatOrchestrator,
 import type { CompressionMode } from '../../engine/context/optimizer.js';
 import type { SessionTree } from '../../sessions/manager.js';
 import { MessageRole, SESSION_MODES, generateStreamId, nowISO, sessionUpdateSchema, sessionMcpUpdateSchema, createResolveAuthorName, PROJECT_ICON_KEYS, PROJECT_COLOR_KEYS, isProjectIconKey, isProjectColorKey, isSteerMode, DEFAULT_STEER_MODE, MAX_STEER_INJECTIONS_PER_TURN, STEERING_ERROR_CODES, SUBAGENT_INPUT_BLOCKED_CODE, isSubagentChildSession } from '@itphx/synth-shared';
-import type { Message, Project, Session, SessionMeta, QuestionStatus, SessionWorktree, AttachmentsConfig, StickyNotesLimits } from '@itphx/synth-shared';
+import type { Message, Project, Session, SessionMeta, QuestionStatus, SessionWorktree, AttachmentsConfig, StickyNotesLimits, AgentDefinition } from '@itphx/synth-shared';
 import type { ProfileStore } from '@itphx/synth-shared';
 import { enqueueUserMessage, enqueueSteerMessage, DEFAULT_AGENT_ID, SubagentResumeError, computeSessionStats } from '../../index.js';
 import {
@@ -35,6 +35,8 @@ import { RemoteError } from '../../remote/types.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
 import { requireScope, checkServiceProjectProjection, getServiceCredential } from '../service-scope.js';
 import { resolveAgentRoleAlias } from '../../engine/agents/migrations.js';
+import type { AgentRegistry } from '../../engine/agents/registry.js';
+import type { AgentModelPairResolution } from '../../engine/orchestrator/routing.js';
 import { resolveUserPrincipal } from '../../engine/authority/principal.js';
 import type { ScopeGuardFactory, ServiceProjectProjectionGuard } from '../service-scope.js';
 import { createSessionAccessGuard, createSessionAccessPredicate } from '../session-access-guard.js';
@@ -417,6 +419,13 @@ export interface SessionRoutesDeps {
   llmAvailability?: {
     isProviderEnabled?: (name: string) => boolean | undefined;
     isModelEnabled?: (provider: string, model: string) => boolean | undefined;
+    /**
+     * Резолв пары «провайдер+модель» по каталогу/реестру — **та же** функция
+     * движка (`resolveAgentModelPair`). Нужна, чтобы приём проверял пару
+     * **эффективного агента**: она авторитетна и идёт ровно этой моделью (а не
+     * парой сессии/тела). Не задана — пара агента на приёме не проверяется.
+     */
+    resolvePair?: (pair: { provider?: string; model?: string }) => AgentModelPairResolution;
   };
   /**
    * ADR-126 §4: сервис сниппетов (`#`) — раскрытие `#токен` в **пользовательском**
@@ -531,6 +540,12 @@ export interface SessionRouteMessages {
   providerDisabled: (c: Context, provider: string) => string;
   /** Модель отключена администратором (400 `MODEL_DISABLED`). */
   modelDisabled: (c: Context, provider: string, model: string) => string;
+  /**
+   * Пара модели **агента** не разрешилась по каталогу (400 `MODEL_NOT_IN_CATALOG`):
+   * модель не найдена / есть у нескольких провайдеров / у провайдера нет модели.
+   * `agent` — роль агента, `pair` — заданная половина пары для текста.
+   */
+  agentModelNotInCatalog?: (c: Context, agent: string, pair: string) => string;
   /**
    * ADR-126 §2: `@user` недоступен/неизвестен (400 `VALIDATION_ERROR`).
    * Перечень проблемных id — в `details.user_ids`.
@@ -786,6 +801,8 @@ const DEFAULT_MESSAGES: SessionRouteMessages = {
     `Провайдер «${provider}» отключён — выберите другую модель`,
   modelDisabled: (_c: Context, provider: string, model: string) =>
     `Модель ${provider}/${model} отключена — выберите другую модель`,
+  agentModelNotInCatalog: (_c: Context, agent: string, pair: string) =>
+    `Модель агента «${agent}» не найдена в каталоге (${pair}) — выберите модель в настройках агента`,
   unknownMentionUsers: (_c: Context, userIds: string[]) =>
     `Упомянутые пользователи недоступны: ${userIds.join(', ')}`,
   invalidMentions: () => 'Поле mentions должно быть массивом упоминаний корректной формы',
@@ -957,6 +974,22 @@ async function resolveSessionProfileCeilings(
     execAllowed: intersectCeilings(agentAllowed, projectAllowed),
     browserAllowed: intersectCeilings(agentBrowserAllowed, projectBrowserAllowed),
   };
+}
+
+/**
+ * Определение **эффективного** агента сессии (`settings.agentRole` с алиасами
+ * прежнего набора ролей). Не задан/нет реестра — `undefined`.
+ *
+ * Нужно приёму сообщения: пара агента авторитетна, поэтому пред-проверка
+ * доступности модели смотрит **её**, а не пару сессии/тела.
+ */
+function resolveSessionAgentDefinition(
+  session: Pick<SessionMeta, 'settings'>,
+  registry: AgentRegistry | null,
+): AgentDefinition | undefined {
+  const role = session.settings.agentRole;
+  if (!registry || !role) return undefined;
+  return registry.get(role) ?? (resolveAgentRoleAlias(role) ? registry.get(resolveAgentRoleAlias(role)!) : undefined);
 }
 
 /**
@@ -3973,6 +4006,53 @@ export function createSessionRoutes(
           details: { provider: effectiveProviderName, model: effectiveModelName },
         },
       }, 400);
+    }
+    // Пара **агента** авторитетна: если у эффективного агента сессии задана
+    // половина пары, ход пойдёт именно этой парой — её и проверяем (резолв
+    // половины — по каталогу/реестру, не из сессии/тела). Проверка пары
+    // сессии/тела выше остаётся: она про другой случай (сессия без пары агента).
+    const sessionAgentDef = resolveSessionAgentDefinition(session, agentRegistry);
+    const agentPairInput = {
+      ...(sessionAgentDef?.provider?.trim() ? { provider: sessionAgentDef.provider.trim() } : {}),
+      ...(sessionAgentDef?.model?.trim() ? { model: sessionAgentDef.model.trim() } : {}),
+    };
+    if ((agentPairInput.provider || agentPairInput.model) && llmAvailability?.resolvePair) {
+      const agentPair = llmAvailability.resolvePair(agentPairInput);
+      const agentLabel = session.settings.agentRole || sessionAgentDef?.id || '';
+      const pairLabel = `${agentPairInput.provider ?? '—'}/${agentPairInput.model ?? '—'}`;
+      if (agentPair.failure) {
+        return c.json({
+          error: {
+            code: 'MODEL_NOT_IN_CATALOG',
+            message: messages.agentModelNotInCatalog
+              ? messages.agentModelNotInCatalog(c, agentLabel, pairLabel)
+              : `Модель агента «${agentLabel}» не найдена в каталоге (${pairLabel})`,
+            details: { agent: agentLabel, ...agentPairInput },
+          },
+        }, 400);
+      }
+      const agentProvider = agentPair.provider ?? '';
+      const agentModel = agentPair.model ?? '';
+      if (agentProvider && llmAvailability.isProviderEnabled
+        && llmAvailability.isProviderEnabled(agentProvider) === false) {
+        return c.json({
+          error: {
+            code: 'PROVIDER_DISABLED',
+            message: messages.providerDisabled(c, agentProvider),
+            details: { provider: agentProvider },
+          },
+        }, 400);
+      }
+      if (agentProvider && agentModel && llmAvailability.isModelEnabled
+        && llmAvailability.isModelEnabled(agentProvider, agentModel) === false) {
+        return c.json({
+          error: {
+            code: 'MODEL_DISABLED',
+            message: messages.modelDisabled(c, agentProvider, agentModel),
+            details: { provider: agentProvider, model: agentModel },
+          },
+        }, 400);
+      }
     }
     // Доступ — у prefix-guard (единая точка истины): он учитывает владельца,
     // участника проекта и сквозной обзор ADMIN/LEAD. Здесь остаётся только

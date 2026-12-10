@@ -141,6 +141,16 @@ export interface ProcessEarlyArgs {
   /** ADR-070 §2.6: старт прогона (для `duration_ms` локального ответа). */
   streamStartedAt: number;
   /**
+   * У эффективного агента задана своя пара `provider`/`model` — пара агента
+   * авторитетна: микро-слой (ADR-035) ход **не** перехватывает, иначе ответ шёл
+   * бы «без модели», хотя агент выбрал модель (флаг `microFirst` всё равно
+   * остаётся включённым для агентов без пары). Локальные ответы `/`-команд,
+   * `!`-скриптов и `$`-скиллов — действие пользователя, а не ответ модели —
+   * остаются как есть (выше по коду).
+   * Не задано — прежнее поведение (микро-слой работает по флагу сессии).
+   */
+  agentModelPairDeclared?: boolean;
+  /**
    * ADR-106 Ф4 (шаг B2): контекст хода (потолок + оси, посчитанные один раз
    * на ход) — передаётся в резолвинг `/`-команды (inline shell).
    */
@@ -161,7 +171,7 @@ export async function runProcessEarly(
     effectiveAgentRole, effectiveReasoningLevel, workingDir, attempt,
     allowedRoots,
     permissionEvaluator, sessionMode, planMode, planApproved, streamStartedAt,
-    authorityTurn,
+    authorityTurn, agentModelPairDeclared,
   } = args;
 
   // --- Обработка системных сообщений (суммаризация, шедулер, etc.) ---
@@ -219,7 +229,11 @@ export async function runProcessEarly(
   }
 
   // --- ADR-035: Micro-first — пробуем ответить без LLM ---
-  if (deps.microPipeline && session.settings.microFirst) {
+  // Пара агента авторитетна: выбрана модель — микро-слой не подменяет ответ
+  // (иначе ход отвечал бы «без модели», хотя модель объявлена). Локальные
+  // ответы команд/скриптов/скиллов выше — это действие пользователя, не ответ
+  // модели, и они работают независимо от пары агента.
+  if (deps.microPipeline && session.settings.microFirst && agentModelPairDeclared !== true) {
     const microResult = await deps.microPipeline.handle({
       userMessage: message.content,
       language: session.settings.language,

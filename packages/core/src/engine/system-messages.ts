@@ -567,6 +567,15 @@ export const SYSTEM_MESSAGES = {
   // вывода или меньший объём контекста.
   'router.output_limit':
     'The response was cut off by the output token limit (max_tokens exhausted) — repeating the same request will not help',
+  // Пара агента авторитетна: половина пары резолвится по каталогу/реестру, а не
+  // из настроек сессии/родителя Если её разрешить нельзя — отказ до LLM-вызова
+  // (а не тихий фоллбек на чужую модель).
+  'router.agent_model_unknown':
+    'Agent "{agent}": model "{model}" is not found in the model catalog — set the agent provider explicitly or pick a model from the catalog',
+  'router.agent_model_ambiguous':
+    'Agent "{agent}": model "{model}" exists at several providers ({providers}) — set the agent provider explicitly',
+  'router.agent_provider_unknown':
+    'Agent "{agent}": provider "{provider}" has no usable model (provider not found or has no default model) — set the agent model explicitly',
 
   // --- Остановка хода: тело durable-записи причины (ADR-150) ---
   // Локализованный текст используется, когда у провайдера нет своего текста

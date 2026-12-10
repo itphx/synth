@@ -35,6 +35,9 @@ import type { McpScopeDecision } from '../../mcp/scope.js';
 import { DEFAULT_CHARS_PER_TOKEN } from '../../context/token-ratio.js';
 import { t as sm } from '../../system-messages.js';
 import { runProcessSetup, type ProcessSetupArgs, type ProcessSetupDeps } from './process-setup.js';
+// Пара агента авторитетна: половина пары достраивается тем же швом, что и в
+// `routeProvider`/`task` — тест гоняет **настоящий** резолв, а не мок.
+import { resolveAgentModelPair } from '../routing.js';
 // ADR-155 (аддендум): шаг закрытия открытых вызовов в начале хода. Тесты гоняют
 // настоящий шов (`repairOpenCallsBeforeTurn`) и каталог стратегий восстановления
 // (`../tools/index.js`), иначе проверялся бы только факт вызова колбэка.
@@ -933,6 +936,163 @@ describe('runProcessSetup', () => {
     expect(outcome.state.messagesForLlm.some((m) => m.toolCallId === 'call_open')).toBe(true);
     // Разрыв закрыт и в хранилище.
     expect(findOpenToolCallsInHistory((await sessionManager.getSession(id))!.messages)).toEqual([]);
+  });
+
+  // ── Пара агента авторитетна (этап «модель агента») ─────────────────────
+  // Недостающая половина резолвится по каталогу/`provider.defaultModel`, а не из
+  // сессии/сообщения; не разрешилась — ход не начинается (отказ с кодом причины).
+
+  /** Реестр провайдеров для резолва пары агента. */
+  const pairProviderLoader = (name: string) => (name === 'agent-provider'
+    ? {
+      name: 'agent-provider',
+      type: 'setup-provider',
+      baseUrl: 'http://localhost:1',
+      apiKey: '',
+      defaultModel: 'agent-default-model',
+    } as never
+    : null);
+
+  /** Зависимость `resolveAgentPair` — настоящий резолв на тестовом реестре/каталоге. */
+  function resolveAgentPairDep(catalog: string[] = []): ProcessSetupDeps['resolveAgentPair'] {
+    return (pair) => resolveAgentModelPair(pair, {
+      providerLoader: pairProviderLoader,
+      resolveModelProviders: (model) => (catalog.includes(model) ? ['agent-provider'] : []),
+    });
+  }
+
+  it('пара агента достраивается по реестру и уходит в провайдера (provider → defaultModel)', async () => {
+    const { id, message } = await makeSession();
+    const routeProvider = vi.fn(async () => ({
+      provider: new SetupProvider({ url: '', apiKey: '', model: 'agent-default-model', name: 'agent-provider', type: 'setup-provider' }),
+      providerName: 'agent-provider',
+      modelName: 'agent-default-model',
+    }));
+    const deps = makeDeps({
+      routeProvider: routeProvider as never,
+      resolveAgentPair: resolveAgentPairDep(),
+    });
+    // Агент задал только провайдера: модель — дефолт **провайдера**, не сессии
+    // (сессия — `setup-provider`/`set-model`).
+    const agentDef = agentDefWith({ provider: 'agent-provider', temperature: 0.1 });
+
+    const outcome = await runProcessSetup(await makeArgs(id, message, { agentDef }), deps);
+
+    expect(outcome.failed).toBe(false);
+    expect(routeProvider).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(), undefined, expect.anything(),
+      { provider: 'agent-provider', model: 'agent-default-model', temperature: 0.1 },
+    );
+  });
+
+  it('пара агента достраивается по каталогу (model без provider)', async () => {
+    const { id, message } = await makeSession();
+    const routeProvider = vi.fn(async () => ({
+      provider: new SetupProvider({ url: '', apiKey: '', model: 'agent-model', name: 'agent-provider', type: 'setup-provider' }),
+      providerName: 'agent-provider',
+      modelName: 'agent-model',
+    }));
+    const deps = makeDeps({
+      routeProvider: routeProvider as never,
+      resolveAgentPair: resolveAgentPairDep(['agent-model']),
+    });
+    const agentDef = agentDefWith({ model: 'agent-model' });
+
+    const outcome = await runProcessSetup(await makeArgs(id, message, { agentDef }), deps);
+
+    expect(outcome.failed).toBe(false);
+    expect(routeProvider).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(), undefined, expect.anything(),
+      { provider: 'agent-provider', model: 'agent-model' },
+    );
+  });
+
+  it('неразрешимая пара (agent_model_unknown) → отказ с кодом причины, провайдер не создаётся', async () => {
+    const { id, message } = await makeSession();
+    const routeProvider = vi.fn();
+    const handleLlmFailure = vi.fn(async () => ({
+      error: 'agent model unknown', errorType: 'agent_model_unknown', canRetry: false,
+    }));
+    const deps = makeDeps({
+      routeProvider: routeProvider as never,
+      handleLlmFailure: handleLlmFailure as never,
+      resolveAgentPair: resolveAgentPairDep(),
+    });
+    const agentDef = agentDefWith({ model: 'ghost-model' });
+
+    const outcome = await runProcessSetup(await makeArgs(id, message, { agentDef }), deps);
+
+    expect(outcome.failed).toBe(true);
+    expect(routeProvider).not.toHaveBeenCalled();
+    const [sessionId, streamId, error, attempt, ctx] = (handleLlmFailure as unknown as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    expect(sessionId).toBe(id);
+    expect(streamId).toBe('stream1');
+    expect(attempt).toBeUndefined();
+    expect((error as Error).message).toBe(sm('router.agent_model_unknown', { agent: 'fixer', model: 'ghost-model' }));
+    expect(ctx).toMatchObject({
+      errorType: 'agent_model_unknown',
+      model: 'ghost-model',
+      providerName: '',
+      agentRole: 'fixer',
+    });
+    // Дальнейшие шаги подготовки не выполнялись.
+    expect(deps.resolveMcpDecisions).not.toHaveBeenCalled();
+    expect(deps.composer.compose).not.toHaveBeenCalled();
+  });
+
+  it('неразрешимый провайдер агента (agent_provider_unknown) → отказ, провайдер не создаётся', async () => {
+    const { id, message } = await makeSession();
+    const routeProvider = vi.fn();
+    const handleLlmFailure = vi.fn(async () => ({
+      error: 'agent provider unknown', errorType: 'agent_provider_unknown', canRetry: false,
+    }));
+    const deps = makeDeps({
+      routeProvider: routeProvider as never,
+      handleLlmFailure: handleLlmFailure as never,
+      resolveAgentPair: resolveAgentPairDep(),
+    });
+    const agentDef = agentDefWith({ provider: 'ghost-provider' });
+
+    const outcome = await runProcessSetup(await makeArgs(id, message, { agentDef }), deps);
+
+    expect(outcome.failed).toBe(true);
+    expect(routeProvider).not.toHaveBeenCalled();
+    const [, , error, , ctx] = (handleLlmFailure as unknown as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    expect((error as Error).message).toBe(sm('router.agent_provider_unknown', {
+      agent: 'fixer',
+      provider: 'ghost-provider',
+    }));
+    expect(ctx).toMatchObject({ errorType: 'agent_provider_unknown', providerName: 'ghost-provider' });
+  });
+
+  it('неоднозначная пара (agent_model_ambiguous) → отказ с перечнем провайдеров', async () => {
+    const { id, message } = await makeSession();
+    const routeProvider = vi.fn();
+    const handleLlmFailure = vi.fn(async () => ({
+      error: 'agent model ambiguous', errorType: 'agent_model_ambiguous', canRetry: false,
+    }));
+    const deps = makeDeps({
+      routeProvider: routeProvider as never,
+      handleLlmFailure: handleLlmFailure as never,
+      resolveAgentPair: (pair) => resolveAgentModelPair(pair, {
+        providerLoader: pairProviderLoader,
+        // Модель есть у двух провайдеров — половина пары не выводится.
+        resolveModelProviders: () => ['agent-provider', 'other-provider'],
+      }),
+    });
+    const agentDef = agentDefWith({ model: 'shared-model' });
+
+    const outcome = await runProcessSetup(await makeArgs(id, message, { agentDef }), deps);
+
+    expect(outcome.failed).toBe(true);
+    expect(routeProvider).not.toHaveBeenCalled();
+    const [, , error, , ctx] = (handleLlmFailure as unknown as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    expect((error as Error).message).toBe(sm('router.agent_model_ambiguous', {
+      agent: 'fixer',
+      model: 'shared-model',
+      providers: 'agent-provider, other-provider',
+    }));
+    expect(ctx).toMatchObject({ errorType: 'agent_model_ambiguous', model: 'shared-model' });
   });
 
   it('agentDef без переопределений → пустой overrides (прежнее поведение)', async () => {

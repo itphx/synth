@@ -2991,15 +2991,54 @@ describe('task/tool.ts — выбор модели/провайдера саб-�
     expect(child.settings.model).toBe('agent-model');
   });
 
-  it('только model агента: провайдер — родительский, модель — агента', async () => {
+  it('только model агента: провайдер берётся из каталога, а не от родителя', async () => {
     const parent = await sessionManager.createSession({ title: 'P' });
     const parentProv = makeNamedProvider('parent-prov', 'parent-model');
-    const agentProv = makeNamedProvider('parent-prov', 'agent-model');
+    const catalogProv = makeNamedProvider('catalog-prov', 'agent-model');
     const { getProvider, router } = makeModelRouterMock({
-      providerFor: (d) => (d.providerName === 'parent-prov' && d.modelName === 'agent-model'
-        ? agentProv.provider
+      providerFor: (d) => (d.providerName === 'catalog-prov' && d.modelName === 'agent-model'
+        ? catalogProv.provider
         : null),
     });
+
+    const result = await taskTool.execute(
+      { description: 'd', prompt: 'go', subagent_type: 'explore' },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(['explore'], undefined, { model: 'agent-model' }),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        modelRouter: router,
+        routerConfig: makeRouterConfig(),
+        // Пара агента авторитетна: половина пары — по каталогу, не из родителя.
+        listModels: async () => [
+          { id: 'c1', provider: 'catalog-prov', name: 'agent-model', enabled: true },
+          { id: 'c2', provider: 'parent-prov', name: 'parent-model', enabled: true },
+        ],
+      }, parent.id),
+    );
+
+    expect(result.isError).toBeFalsy();
+    expect(getProvider.mock.calls[0]![0]).toMatchObject({
+      providerName: 'catalog-prov',
+      modelName: 'agent-model',
+    });
+    expect(catalogProv.chatAsync).toHaveBeenCalledTimes(1);
+    // Родительская модель не подмешалась (её даже не спрашивали).
+    expect(parentProv.chatAsync).not.toHaveBeenCalled();
+    expect(result.metadata!.routing_strategy).toBe('agent');
+
+    const child = (await sessionManager.getSession(result.metadata!.child_session_id as string))!;
+    expect(child.settings.provider).toBe('catalog-prov');
+    expect(child.settings.model).toBe('agent-model');
+  });
+
+  it('только model агента без каталога → отказ router.agent_model_unknown (чужой моделью не идём)', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const parentProv = makeNamedProvider('parent-prov', 'parent-model');
+    const { getProvider, router } = makeModelRouterMock({ providerFor: () => null });
+    const sessionsBefore = await sessionManager.listSessions();
 
     const result = await taskTool.execute(
       { description: 'd', prompt: 'go', subagent_type: 'explore' },
@@ -3014,18 +3053,115 @@ describe('task/tool.ts — выбор модели/провайдера саб-�
       }, parent.id),
     );
 
+    // Каталога нет — провайдер не угадывается: явный отказ, а не запуск на модели родителя.
+    expect(result.isError).toBe(true);
+    expect(result.metadata!.i18n).toMatchObject({ key: 'router.agent_model_unknown' });
+    expect(result.content).toContain('agent-model');
+    expect(getProvider).not.toHaveBeenCalled();
+    expect(parentProv.chatAsync).not.toHaveBeenCalled();
+    const sessionsAfter = await sessionManager.listSessions();
+    expect(sessionsAfter).toHaveLength(sessionsBefore.length);
+  });
+
+  it('только provider агента → модель из provider.defaultModel (не из родителя)', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const parentProv = makeNamedProvider('parent-prov', 'parent-model');
+    const agentProv = makeNamedProvider('agent-config-prov', 'agent-default');
+    const { getProvider, router } = makeModelRouterMock({
+      providerFor: (d) => (d.providerName === 'agent-config-prov' ? agentProv.provider : null),
+    });
+    const providerLoader = vi.fn((name: string) => (name === 'agent-config-prov'
+      ? {
+        name: 'agent-config-prov',
+        type: 'mocktaskregistry',
+        baseUrl: 'https://registry.invalid/v1',
+        apiKey: '',
+        defaultModel: 'agent-default',
+      }
+      : null));
+
+    const result = await taskTool.execute(
+      { description: 'd', prompt: 'go', subagent_type: 'explore' },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(['explore'], undefined, { provider: 'agent-config-prov' }),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        modelRouter: router,
+        routerConfig: makeRouterConfig(),
+        providerLoader,
+      }, parent.id),
+    );
+
     expect(result.isError).toBeFalsy();
     expect(getProvider.mock.calls[0]![0]).toMatchObject({
-      providerName: 'parent-prov',
-      modelName: 'agent-model',
+      providerName: 'agent-config-prov',
+      modelName: 'agent-default',
     });
     expect(agentProv.chatAsync).toHaveBeenCalledTimes(1);
     expect(parentProv.chatAsync).not.toHaveBeenCalled();
-    expect(result.metadata!.routing_strategy).toBe('agent');
 
     const child = (await sessionManager.getSession(result.metadata!.child_session_id as string))!;
-    expect(child.settings.provider).toBe('parent-prov');
-    expect(child.settings.model).toBe('agent-model');
+    expect(child.settings.provider).toBe('agent-config-prov');
+    expect(child.settings.model).toBe('agent-default');
+  });
+
+  it('провайдер агента не найден → отказ router.agent_provider_unknown, родительская модель не подставляется', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const parentProv = makeNamedProvider('parent-prov', 'parent-model');
+    const { getProvider, router } = makeModelRouterMock({ providerFor: () => null });
+    const sessionsBefore = await sessionManager.listSessions();
+
+    const result = await taskTool.execute(
+      { description: 'd', prompt: 'go', subagent_type: 'explore' },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(['explore'], undefined, { provider: 'ghost-prov' }),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        modelRouter: router,
+        routerConfig: makeRouterConfig(),
+        providerLoader: () => null,
+      }, parent.id),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata!.i18n).toMatchObject({ key: 'router.agent_provider_unknown' });
+    expect(result.content).toContain('ghost-prov');
+    expect(getProvider).not.toHaveBeenCalled();
+    expect(parentProv.chatAsync).not.toHaveBeenCalled();
+    expect(await sessionManager.listSessions()).toHaveLength(sessionsBefore.length);
+  });
+
+  it('модель агента у нескольких провайдеров → отказ router.agent_model_ambiguous с кандидатами', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const parentProv = makeNamedProvider('parent-prov', 'parent-model');
+    const { getProvider, router } = makeModelRouterMock({ providerFor: () => null });
+
+    const result = await taskTool.execute(
+      { description: 'd', prompt: 'go', subagent_type: 'explore' },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(['explore'], undefined, { model: 'shared-model' }),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        modelRouter: router,
+        routerConfig: makeRouterConfig(),
+        listModels: async () => [
+          { id: 'c1', provider: 'openai', name: 'shared-model', enabled: true },
+          { id: 'c2', provider: 'anthropic', name: 'shared-model', enabled: true },
+        ],
+      }, parent.id),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata!.i18n).toMatchObject({ key: 'router.agent_model_ambiguous' });
+    expect(result.content).toContain('openai, anthropic');
+    expect(getProvider).not.toHaveBeenCalled();
+    expect(parentProv.chatAsync).not.toHaveBeenCalled();
   });
 
   it('явные params.model/provider приоритетнее пары агента', async () => {
@@ -3141,6 +3277,39 @@ describe('task/tool.ts — выбор модели/провайдера саб-�
     expect(agentProv.chatAsync).toHaveBeenCalledTimes(1);
     expect(parentProv.chatAsync).not.toHaveBeenCalled();
     // Stored-сессия ребёнка не переписана прогоном.
+    const storedBefore = (await sessionManager.getSession(child.id))!;
+    expect(storedBefore.settings.provider).toBe('agent-prov');
+    expect(storedBefore.settings.model).toBe('agent-model');
+  });
+
+  it('task_id: неразрешимая пара агента → отказ router.agent_model_unknown, настройки ребёнка целы', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const parentProv = makeNamedProvider('parent-prov', 'parent-model');
+    const child = await sessionManager.createSession({
+      title: 'C',
+      parentId: parent.id,
+      sessionOrigin: 'subagent',
+      settings: { agentRole: 'explore', provider: 'agent-prov', model: 'agent-model' },
+    });
+    const { getProvider, router } = makeModelRouterMock({ providerFor: () => null });
+
+    const result = await taskTool.execute(
+      { description: 'd', prompt: 'go', subagent_type: 'explore', task_id: child.id },
+      makeCtx({
+        provider: parentProv.provider,
+        // Пара агента — только модель, каталога нет: половина не резолвится.
+        agentRegistry: makeAgentRegistry(['explore'], undefined, { model: 'ghost-model' }),
+        sessionManager,
+        sessionId: parent.id,
+        modelRouter: router,
+      }, parent.id),
+    );
+
+    // Продолжение — не повод тихо сменить модель на сохранённую у ребёнка.
+    expect(result.isError).toBe(true);
+    expect(result.metadata!.i18n).toMatchObject({ key: 'router.agent_model_unknown' });
+    expect(getProvider).not.toHaveBeenCalled();
+    expect(parentProv.chatAsync).not.toHaveBeenCalled();
     const stored = (await sessionManager.getSession(child.id))!;
     expect(stored.settings.provider).toBe('agent-prov');
     expect(stored.settings.model).toBe('agent-model');

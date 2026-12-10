@@ -387,6 +387,11 @@ export const ENGINE_MESSAGE_KEYS = [
   // Ответ остался обрезанным лимитом вывода (`max_tokens` исчерпан): повтор
   // того же запроса бессмыслен — нужен бо́льший лимит/меньший объём.
   'router.output_limit',
+  // Пара агента авторитетна: её нельзя разрешить по каталогу — ход не начинается
+  // с чужой моделью (вместо тихого фоллбека на сессию/родителя).
+  'router.agent_model_unknown',
+  'router.agent_model_ambiguous',
+  'router.agent_provider_unknown',
   // --- Остановка хода: durable-запись причины (ADR-150) ---
   'stop.steps_limit',
   'stop.context_budget',
@@ -1186,6 +1191,9 @@ export const ENGINE_MESSAGE_PARAMS: Record<EngineMessageKey, readonly string[]> 
   'router.no_user_query': [],
   'router.remote_auth_expired': [],
   'router.output_limit': [],
+  'router.agent_model_unknown': ["agent","model"],
+  'router.agent_model_ambiguous': ["agent","model","providers"],
+  'router.agent_provider_unknown': ["agent","provider"],
   'stop.steps_limit': ["limit"],
   'stop.context_budget': ["tokens","steps"],
   'stop.stopped_by_user': [],

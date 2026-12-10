@@ -31,6 +31,8 @@ const en: Dictionary = {
   'errors.validation.invalidModelPair': 'No such model in the catalog: {provider}/{model}. Available: {available}',
   'errors.validation.unknownModel': 'Model not found in the catalog: "{model}". Specify a provider or pick a model from the catalog',
   'errors.validation.ambiguousModel': 'Model "{model}" exists for several providers ({providers}) — specify a provider',
+  'errors.validation.providerWithoutModel':
+    'Provider "{provider}" has no default model — choose a model for the agent',
   'errors.validation.urlRequired': 'url is required',
   'errors.validation.invalidUrl': 'Invalid URL',
   'errors.validation.timeoutInvalid': 'timeout must be an integer 1..3600 (seconds)',
@@ -259,6 +261,8 @@ const ru: Dictionary = {
   'errors.validation.invalidModelPair': 'Модели нет в каталоге: {provider}/{model}. Доступные: {available}',
   'errors.validation.unknownModel': 'Модель не найдена в каталоге: "{model}". Укажите провайдера или выберите модель из каталога',
   'errors.validation.ambiguousModel': 'Модель «{model}» есть у нескольких провайдеров ({providers}) — укажите провайдера',
+  'errors.validation.providerWithoutModel':
+    'У провайдера «{provider}» не задана модель по умолчанию — выберите модель агенту',
   'errors.validation.urlRequired': 'URL не указан',
   'errors.validation.invalidUrl': 'Некорректный URL',
   'errors.validation.timeoutInvalid': 'timeout должен быть целым числом 1..3600 (сек)',

@@ -7,6 +7,7 @@ import type { ChatOrchestrator } from '@itphx/synth-core';
 import type { ContextOptimizer } from '@itphx/synth-core';
 import type { RequestSessionService } from '@itphx/synth-core';
 import { isRemoteRef } from '@itphx/synth-core';
+import type { AgentModelPairResolution } from '@itphx/synth-core';
 // PROP-145 (закрытие долга): форма `GET /:id/secrets` — общая с core-фабрикой
 // (`buildSessionSecretsPayload`): плейсхолдеры с источником + значения только
 // по `?with_secrets=1` (второй копии сборки ответа нет).
@@ -187,6 +188,8 @@ export function createSessionRoutes(
   llmAvailability?: {
     isProviderEnabled?: (name: string) => boolean | undefined
     isModelEnabled?: (provider: string, model: string) => boolean | undefined
+    /** Резолв пары агента по каталогу/реестру (та же функция движка). */
+    resolvePair?: (pair: { provider?: string; model?: string }) => AgentModelPairResolution
   },
   /**
    * Лимит тяжёлых операций ресурса сессий (`limits.sessionOpsPerMinute`,
