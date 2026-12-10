@@ -1,4 +1,4 @@
-import { createTimeoutSignal } from './base'
+import { createTimeoutSignal, readRetryAfterSeconds } from './base'
 import { handleUnauthorized } from './unauthorized'
 
 export interface User {
@@ -135,9 +135,12 @@ async function fetchJSON<T>(url: string, options: AuthFetchOptions = {}): Promis
     // недоступен» и «неверный пароль») — прикрепляем как у `lib/api/base.ts`.
     const error = new Error(
       payload.error?.message || payload.detail || `HTTP ${response.status}`,
-    ) as Error & { status?: number; code?: string }
+    ) as Error & { status?: number; code?: string; retryAfterSeconds?: number | null }
     error.status = response.status
     if (payload.error?.code) error.code = payload.error.code
+    // `429 RATE_LIMITED` объясняет паузу только вместе с `Retry-After`; форма
+    // входа по нему показывает обратный отсчёт и блокирует повторную отправку.
+    error.retryAfterSeconds = readRetryAfterSeconds(response)
     throw error
   }
   return response.json()

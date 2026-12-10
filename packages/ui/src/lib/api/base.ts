@@ -50,6 +50,46 @@ export function createTimeoutSignal(
   }
 }
 
+/**
+ * Секунды из заголовка `Retry-After` (`429 RATE_LIMITED`): сервер отдаёт либо
+ * число секунд до конца окна (`packages/core/src/server/rate-limit.ts`,
+ * `packages/backend/src/middleware/rate-limiter.ts`), либо HTTP-дату
+ * (RFC 9110 §10.2.3). Неразборчивое/отсутствующее значение (или прошедшая дата)
+ * — `null`: выдумывать срок ожидания нельзя, форма покажет текст без отсчёта.
+ *
+ * Читается на **любом** не-2xx (лимит может стоять и перед другими роутами), а
+ * не только на `429`: вызывающий сам решает, важен ли ему этот заголовок.
+ */
+export function parseRetryAfterSeconds(
+  raw: string | null,
+  now: number = Date.now(),
+): number | null {
+  if (!raw) return null
+  const value = raw.trim()
+  if (!value) return null
+  const seconds = Number(value)
+  if (Number.isFinite(seconds)) {
+    const whole = Math.ceil(seconds)
+    return whole > 0 ? whole : null
+  }
+  const at = Date.parse(value)
+  if (Number.isNaN(at)) return null
+  const diff = Math.ceil((at - now) / 1000)
+  return diff > 0 ? diff : null
+}
+
+/** `Retry-After` ответа, если он есть и разбор успешен (иначе `null`). */
+export function readRetryAfterSeconds(
+  response: Response,
+  now: number = Date.now(),
+): number | null {
+  // `headers` может отсутствовать у синтетических ответов (тестовые заглушки) —
+  // отсутствие заголовка не должно превращаться в исключение о разборе ответа.
+  const raw =
+    typeof response.headers?.get === 'function' ? response.headers.get('Retry-After') : null
+  return parseRetryAfterSeconds(raw, now)
+}
+
 export async function fetchJSON<T>(url: string, options?: FetchJSONOptions): Promise<T> {
   const { timeoutMs, signal: externalSignal, ...init } = options ?? {}
   const method = (init.method ?? 'GET').toUpperCase()
@@ -101,13 +141,23 @@ export async function fetchJSON<T>(url: string, options?: FetchJSONOptions): Pro
     // `fields` — список полей, зафиксированных env (`409 ENV_LOCKED`, ADR-023):
     // без него UI не подсветит конкретные контролы.
     const fields = Array.isArray(error.error?.fields) ? error.error.fields : undefined
+    // `retryAfterSeconds` — сколько ждать до конца окна лимита (`429 RATE_LIMITED`):
+    // без него форма входа не может ни объяснить паузу, ни заблокировать повтор.
+    const retryAfterSeconds = readRetryAfterSeconds(response)
     // `503 STORAGE_*` — хранилище недоступно (guard деградированного хранилища,
     // ADR-098). Это самый ранний сигнал «прямо сейчас ничего не сохранится»:
     // стор состояния хранилища перепроверит `/health` немедленно, и человек
     // увидит причину с действиями, а не только «действие не удалось»
     // (A3; правила — `stores/storageHealthStore.ts`, канал — `./storageSignal`).
     if (response.status === 503 && typeof code === 'string') reportStorageFailure({ status: 503, code })
-    throw Object.assign(new Error(msg), { status: response.status, code, forceRequired, details, fields })
+    throw Object.assign(new Error(msg), {
+      status: response.status,
+      code,
+      forceRequired,
+      details,
+      fields,
+      retryAfterSeconds,
+    })
   }
   if (response.status === 204) return undefined as T
   return response.json()

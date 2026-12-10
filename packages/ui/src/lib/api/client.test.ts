@@ -267,3 +267,49 @@ describe('client.fetchJSON — 401 в /auth/* (B2)', () => {
     expect(useAuthStore.getState().authPhase).toBe('authenticated')
   })
 })
+
+/**
+ * `429 RATE_LIMITED` от `/auth/login`/`spa-login` — единственный случай, когда
+ * форма входа должна знать срок ожидания (`Retry-After`): без него она не может
+ * ни объяснить паузу, ни заблокировать повтор.
+ */
+describe('client.api — Retry-After у 429 (лимит входа)', () => {
+  function responseWithHeaders(
+    body: unknown,
+    status: number,
+    headers: Record<string, string>,
+  ): Response {
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      headers: { get: (name: string) => headers[name] ?? null },
+      json: async () => body,
+    } as unknown as Response
+  }
+
+  it('loginWithPassword: 429 + Retry-After → retryAfterSeconds и code', async () => {
+    fetchMock.mockResolvedValue(
+      responseWithHeaders(
+        { error: { code: 'RATE_LIMITED', message: 'Слишком много попыток входа' } },
+        429,
+        { 'Retry-After': '42' },
+      ),
+    )
+
+    await expect(api.loginWithPassword(undefined, 'u', 'p')).rejects.toMatchObject({
+      status: 429,
+      code: 'RATE_LIMITED',
+      retryAfterSeconds: 42,
+    })
+  })
+
+  it('spaLogin: 403 FORBIDDEN без Retry-After → retryAfterSeconds === null', async () => {
+    fetchMock.mockResolvedValue(responseWithHeaders({ error: { code: 'FORBIDDEN' } }, 403, {}))
+
+    await expect(api.spaLogin({ api_key: 'k' })).rejects.toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+      retryAfterSeconds: null,
+    })
+  })
+})

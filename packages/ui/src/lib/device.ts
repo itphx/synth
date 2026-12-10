@@ -14,6 +14,9 @@ const QUERIES = {
 
 const POINTER_QUERIES = ['(pointer: coarse)'] as const
 
+/** Запрос «точного» указателя: мышь/трекпад, а не палец. */
+const FINE_POINTER_QUERY = '(pointer: fine)'
+
 const HUAWEI_BROWSER_RE = /HuaweiBrowser/i
 
 /**
@@ -86,4 +89,24 @@ export function getDeviceType(): DeviceType {
 export function isCoarsePointer(): boolean {
   if (!hasMatchMedia()) return false
   return window.matchMedia(POINTER_QUERIES[0]).matches
+}
+
+/**
+ * Ставить ли автофокус в первое поле формы при монтировании — только при
+ * **точном** указателе (`pointer: fine`: мышь/трекпад).
+ *
+ * Зачем: на телефоне автофокус поднимает экранную клавиатуру ещё до первого
+ * действия человека, а форма входа вместе с фоллбеком «резерв 50vh + прокрутка»
+ * (`components/auth/LoginForm.tsx`) уезжает вверх под фокусом. Фокус — это
+ * следствие намерения, а не загрузки страницы.
+ *
+ * Отличие от `isCoarsePointer()`: там «неизвестно → ведём себя как на десктопе»
+ * (подсказки не ломаются), здесь наоборот — «неизвестно → не фокусируем»:
+ * неверный автофокус мешает сильнее, чем его отсутствие. `matchMedia` нет
+ * (jsdom/SSR) — тихий `false`, а не догадка. Подписка на `change` не нужна:
+ * возможность указателя за время жизни формы не меняется.
+ */
+export function shouldAutoFocus(): boolean {
+  if (!hasMatchMedia()) return false
+  return window.matchMedia(FINE_POINTER_QUERY).matches
 }

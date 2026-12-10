@@ -6,6 +6,7 @@ import { useI18n } from '@/lib/i18n'
 import { SynthLogo } from '@/components/ui'
 import { Icon } from '@/components/icon/Icon'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
+import { shouldAutoFocus } from '@/lib/device'
 import { cn } from '@/lib/utils'
 
 interface DebugUser {
@@ -23,6 +24,21 @@ const KEYBOARD_DETECT_TIMEOUT_MS = 600
 const KEYBOARD_SCROLL_DELAY_MS = 300
 /** Задержка снятия резерва на blur: переход фокуса между полями его не сбрасывает. */
 const KEYBOARD_BLUR_DELAY_MS = 200
+/** Период обратного отсчёта после `429 RATE_LIMITED` (обновляется раз в секунду). */
+const RETRY_COUNTDOWN_TICK_MS = 1000
+/**
+ * id блоков сообщений формы — на них ссылаются `aria-describedby` полей и
+ * `aria-controls` кнопки показа пароля. Значения стабильны: их видят
+ * пользователи скринридеров и тесты.
+ */
+const ERROR_ID = 'synth-login-error'
+const CAPS_LOCK_ID = 'synth-login-capslock'
+const OFFLINE_ID = 'synth-login-offline'
+/**
+ * Одиночный символ-буква (латиница/кириллица): по его регистру форма чинит
+ * подсказку Caps Lock, если отчёт движка оказался устаревшим.
+ */
+const CAPS_LOCK_LETTER = /^[A-Za-zА-Яа-яЁё]$/
 
 /**
  * Вердикт о клавиатуре, запомненный на время жизни формы (mount).
@@ -39,6 +55,8 @@ export const LoginForm = () => {
   const isLoading = useAuthStore(s => s.isLoading)
   const error = useAuthStore(s => s.error)
   const errorCode = useAuthStore(s => s.errorCode)
+  /** Секунды из `Retry-After` последней ошибки (`429 RATE_LIMITED`) — для отсчёта. */
+  const retryAfterSeconds = useAuthStore(s => s.retryAfterSeconds)
   const clearError = useAuthStore(s => s.clearError)
   // Возможности сервера берём из стора: их заполняет reauthenticate() из GET /auth/status.
   // AuthGate рендерит LoginForm только после isInitialized, поэтому первый кадр формы
@@ -48,10 +66,25 @@ export const LoginForm = () => {
   const debugMode = useAuthStore(s => s.debugMode)
   const deployment = useAuthStore(s => s.deployment)
   const [keyboardReserve, setKeyboardReserve] = useState(false)
+  /**
+   * Автофокус — только при точном указателе (`shouldAutoFocus`): на телефоне он
+   * поднял бы клавиатуру на загрузке. Считаем один раз на монтирование —
+   * возможность указателя при жизни формы не меняется.
+   */
+  const [autoFocusField] = useState(() => shouldAutoFocus())
   const [apiKey, setApiKey] = useState('')
   const [server, setServer] = useState('')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  /** Пароль показан текстом (кнопка-глаз в поле); значение при переключении цело. */
+  const [passwordVisible, setPasswordVisible] = useState(false)
+  /**
+   * Caps Lock нажат в поле пароля — тихая подсказка рядом с подписью поля,
+   * не ошибка (поэтому и не блок `role="alert"`).
+   */
+  const [capsLockOn, setCapsLockOn] = useState(false)
+  /** Остаток блокировки повторной отправки после `429 RATE_LIMITED`, секунды. */
+  const [retryInSeconds, setRetryInSeconds] = useState(0)
   const [debugUsers, setDebugUsers] = useState<DebugUser[]>([])
   /** Гибридный режим реально включён (эндпоинт /hybrid/status ответил И enabled=true). */
   const [hybridEnabled, setHybridEnabled] = useState(false)
@@ -69,6 +102,17 @@ export const LoginForm = () => {
   const scrollTimerRef = useRef<number | null>(null)
   /** Вердикт браузера о клавиатуре — на весь срок жизни формы, blur его не сбрасывает. */
   const keyboardModeRef = useRef<KeyboardMode>('unknown')
+  /**
+   * Отсчёт по `Retry-After` уже стартовал для текущей ошибки. Отдельный ref
+   * нужен, чтобы «истечение отсчёта» не путалось с первым кадром после ошибки
+   * (в нём `retryInSeconds` ещё 0, но ждать как раз нужно).
+   */
+  const rateLimitStartedRef = useRef(false)
+  /**
+   * Shift зажат в поле — регистр буквы тогда обратен состоянию Caps Lock,
+   * поэтому самолечение подсказки по вводу его не трогает.
+   */
+  const shiftPressedRef = useRef(false)
 
   // Список debug-пользователей грузим только в debug-режиме (debugMode из стора).
   useEffect(() => {
@@ -122,8 +166,41 @@ export const LoginForm = () => {
     }
   }, [deployment, oidcEnabled])
 
-  /** Отправка формы: общая точка для submit и кнопки «Повторить» (офлайн-блок). */
+  // Сервер недоступен (сеть/таймаут) — отдельный блок с подсказкой и повтором:
+  // это не «неверный пароль», и текст ошибки без причины не помогает.
+  const serverUnreachable = error != null && errorCode === 'OFFLINE'
+  // `429 RATE_LIMITED` — отдельная ветка: это не ошибка ввода, и «неверный
+  // пароль» здесь было бы ложью. Отсчёт по `Retry-After` блокирует повтор.
+  const rateLimited = error != null && errorCode === 'RATE_LIMITED'
+  /** Отсчёт идёт — отправку держим заблокированной (кнопка disabled). */
+  const retryBlocked = retryInSeconds > 0
+  /** `403` на входе — нет роли/доступа к инстансу (а не неверный пароль). */
+  const noInstanceAccess = error != null && errorCode === 'FORBIDDEN'
+  /**
+   * Единственный случай, когда поля помечаются невалидными
+   * (`aria-invalid`/`aria-describedby` → текст ошибки): сервер отверг **сами
+   * учётные данные** — `401 UNAUTHORIZED` (неверный логин/пароль или API-ключ).
+   *
+   * Права (`403 FORBIDDEN` — нет доступа к инстансу), лимит (`429`),
+   * недоступность сервера (`OFFLINE`) и сбой (`5xx`) к вводу отношения не имеют:
+   * скринридер не должен слышать «поле неверно», когда причина — права или отказ
+   * сервера, а правка поля ничего не исправит. Сообщение об ошибке при этом
+   * показывается всегда (`role="alert"`), просто без пометки полей.
+   */
+  const fieldError = error != null && errorCode === 'UNAUTHORIZED'
+  /** `aria-describedby` поля: текст ошибки и (если видна) подсказка Caps Lock. */
+  const describedBy =
+    [fieldError ? ERROR_ID : null, capsLockOn ? CAPS_LOCK_ID : null].filter(Boolean).join(' ') ||
+    undefined
+
+  /**
+   * Отправка формы: общая точка для submit и кнопки «Повторить» (офлайн-блок).
+   * Пока идёт отсчёт лимита входа, отправка запрещена: сервер всё равно ответит
+   * тем же `429`, а Enter в поле пароля зовёт `requestSubmit()` мимо кнопки с
+   * `disabled`, так что запрет держится именно здесь.
+   */
   const submit = async () => {
+    if (retryBlocked) return
     clearError()
     if (oidcEnabled) {
       // В гибриде поле «Сервер» всегда видно (предзаполнено lastServer/
@@ -140,9 +217,84 @@ export const LoginForm = () => {
     await submit()
   }
 
-  // Сервер недоступен (сеть/таймаут) — отдельный блок с подсказкой и повтором:
-  // это не «неверный пароль», и текст ошибки без причины не помогает.
-  const serverUnreachable = error != null && errorCode === 'OFFLINE'
+  // `429 RATE_LIMITED`: сервер сам сказал, сколько ждать (`Retry-After`). Без
+  // заголовка блокировать нечем — показываем только текст: выдуманный срок
+  // запер бы человека без причины.
+  useEffect(() => {
+    if (!rateLimited || retryAfterSeconds === null) {
+      rateLimitStartedRef.current = false
+      return
+    }
+    rateLimitStartedRef.current = true
+    setRetryInSeconds(retryAfterSeconds)
+  }, [rateLimited, retryAfterSeconds])
+
+  // Тик раз в секунду; при обнулении `retryBlocked` становится false, и эффект
+  // снимает интервал.
+  useEffect(() => {
+    if (!retryBlocked) return
+    const id = window.setInterval(() => {
+      setRetryInSeconds(prev => (prev > 0 ? prev - 1 : 0))
+    }, RETRY_COUNTDOWN_TICK_MS)
+    return () => window.clearInterval(id)
+  }, [retryBlocked])
+
+  // Отсчёт истёк — ждать больше нечего: снимаем 429-блок и разрешаем отправку.
+  useEffect(() => {
+    if (!rateLimitStartedRef.current || retryInSeconds > 0) return
+    rateLimitStartedRef.current = false
+    clearError()
+  }, [retryInSeconds, clearError])
+
+  /**
+   * Caps Lock по событиям клавиатуры: подсказка тихая, ошибкой не является.
+   *
+   * На событиях самой клавиши `CapsLock` `getModifierState` ненадёжен: часть
+   * движков (Chromium) отдаёт состояние **до** переключения, поэтому прямое
+   * `setCapsLockOn(reported)` оставляло подсказку висеть после выключения
+   * Caps Lock — до следующей буквы или ухода из поля. Схема, устойчивая к
+   * «устаревшему» отчёту:
+   * - обычная клавиша — отчёт про Caps Lock свежий, берём как есть;
+   * - `keydown` Caps Lock — состояние не меняем (переключение ещё не видно);
+   * - `keyup` Caps Lock — сверяем отчёт с показанным состоянием: совпал ⇒
+   *   отчёт устаревший (движок повторил то, что уже видно) ⇒ инвертируем;
+   *   не совпал ⇒ отчёт свежий ⇒ берём его.
+   *
+   * Схема верна для всех четырёх комбинаций (keydown свежий/устаревший ×
+   * keyup свежий/устаревший): решает только `keyup`, и решает по сравнению с
+   * показанным состоянием. Автоповтор клавиши даёт несколько `keydown` и один
+   * `keyup`, поэтому двойного переключения нет.
+   */
+  const updateCapsLock = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    // В части движков метода нет — тогда просто не показываем подсказку.
+    if (typeof e.getModifierState !== 'function') return
+    // Shift меняет регистр буквы сам по себе — самолечение по вводу это учитывает.
+    shiftPressedRef.current = e.shiftKey
+    if (e.key !== 'CapsLock') {
+      setCapsLockOn(e.getModifierState('CapsLock'))
+      return
+    }
+    // Переключение Caps Lock видно только к отпусканию клавиши.
+    if (e.type !== 'keyup') return
+    const reported = e.getModifierState('CapsLock')
+    setCapsLockOn(prev => (reported === prev ? !prev : reported))
+  }
+
+  /**
+   * Страховка по факту ввода: буква, набранная без Shift, сама говорит о
+   * состоянии Caps Lock (заглавная — включён, строчная — выключен). Если
+   * подсказка разошлась с тем, что видно в поле (устаревший отчёт движка), —
+   * правим по букве, чтобы подсказка не врала о содержимом поля.
+   */
+  const syncCapsLockFromInput = (e: React.ChangeEvent<HTMLInputElement>) => {
+    // Автозаполнение и вставка: `data` нет или символов несколько — судить не о чем.
+    const data = (e.nativeEvent as InputEvent | undefined)?.data
+    if (data == null || data.length !== 1 || !CAPS_LOCK_LETTER.test(data)) return
+    // При зажатом Shift регистр буквы обратный состоянию Caps Lock.
+    if (shiftPressedRef.current) return
+    const upper = data === data.toUpperCase()
+    setCapsLockOn(prev => (prev === upper ? prev : upper))
+  }
 
   // Фоллбек для браузеров без отчёта о клавиатуре: резерв нижней половины
   // экрана и прокрутка формы вниз. Режим запоминаем до размонтирования —
@@ -331,6 +483,9 @@ export const LoginForm = () => {
                   id="synth-login-username"
                   name="username"
                   type="text"
+                  // Фокус — в первое значащее поле: адрес сервера предзаполнен
+                  // (lastServer/backendUrl), вводить его заново не нужно.
+                  autoFocus={autoFocusField}
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   onKeyDown={(e) => {
@@ -344,6 +499,8 @@ export const LoginForm = () => {
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
+                  aria-invalid={fieldError ? true : undefined}
+                  aria-describedby={describedBy}
                   className={cn(
                     "w-full px-4 py-2.5 rounded-lg border bg-background text-foreground",
                     "placeholder:text-muted-foreground",
@@ -354,31 +511,87 @@ export const LoginForm = () => {
               </div>
 
               <div className="flex flex-col gap-2">
-                <label htmlFor="synth-login-password" className="text-sm font-medium text-foreground">
-                  {t('auth.password')}
-                </label>
-                <input
-                  id="synth-login-password"
-                  name="password"
-                  ref={passwordRef}
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && username && password) {
-                      e.preventDefault()
-                      e.currentTarget.form?.requestSubmit()
-                    }
-                  }}
-                  placeholder={t('auth.passwordPlaceholder')}
-                  autoComplete="current-password"
-                  className={cn(
-                    "w-full px-4 py-2.5 rounded-lg border bg-background text-foreground",
-                    "placeholder:text-muted-foreground",
-                    "focus:outline-none focus:ring-2 focus:ring-ring",
-                    "transition-colors"
+                {/* Подпись и подсказка Caps Lock — одна строка: высоту задаёт
+                    подпись (`text-sm`), поэтому появление подсказки не меняет
+                    высоту формы и карточка не «прыгает». */}
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="synth-login-password"
+                    className="text-sm font-medium text-foreground"
+                  >
+                    {t('auth.password')}
+                  </label>
+                  {capsLockOn && (
+                    <p
+                      id={CAPS_LOCK_ID}
+                      className="text-xs font-medium text-destructive shrink-0 whitespace-nowrap"
+                    >
+                      {t('login.capsLockOn')}
+                    </p>
                   )}
-                />
+                </div>
+                {/* Обёртка-позиционер: кнопка «показать пароль» живёт внутри поля
+                    (геометрия карточки от этого не меняется). */}
+                <div className="relative">
+                  <input
+                    id="synth-login-password"
+                    name="password"
+                    ref={passwordRef}
+                    type={passwordVisible ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => {
+                      setPassword(e.target.value)
+                      syncCapsLockFromInput(e)
+                    }}
+                    onKeyDown={(e) => {
+                      updateCapsLock(e)
+                      if (e.key === 'Enter' && username && password) {
+                        e.preventDefault()
+                        e.currentTarget.form?.requestSubmit()
+                      }
+                    }}
+                    onKeyUp={updateCapsLock}
+                    // Подсказка Caps Lock не должна висеть после ухода с поля.
+                    onBlur={() => setCapsLockOn(false)}
+                    placeholder={t('auth.passwordPlaceholder')}
+                    autoComplete="current-password"
+                    aria-invalid={fieldError ? true : undefined}
+                    aria-describedby={describedBy}
+                    className={cn(
+                      "w-full px-4 py-2.5 rounded-lg border bg-background text-foreground",
+                      "placeholder:text-muted-foreground",
+                      "focus:outline-none focus:ring-2 focus:ring-ring",
+                      "transition-colors",
+                      // Место под кнопку-глаз внутри поля.
+                      "pr-11"
+                    )}
+                  />
+                  <button
+                    // `type=button` — клик по глазу не отправляет форму.
+                    type="button"
+                    onClick={() => setPasswordVisible((visible) => !visible)}
+                    // Фокус остаётся в поле: переключение видимости не должно
+                    // уводить каретку и позицию ввода.
+                    onMouseDown={(e) => e.preventDefault()}
+                    aria-label={
+                      passwordVisible ? t('login.hidePassword') : t('login.showPassword')
+                    }
+                    aria-pressed={passwordVisible}
+                    aria-controls="synth-login-password"
+                    className={cn(
+                      "absolute inset-y-0 right-1 my-auto flex size-8 items-center justify-center",
+                      "rounded-md text-muted-foreground hover:text-foreground",
+                      "focus:outline-none focus:ring-2 focus:ring-ring",
+                      "transition-colors"
+                    )}
+                  >
+                    <Icon
+                      name={passwordVisible ? 'eye-off' : 'eye'}
+                      className="size-4"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
               </div>
             </>
           ) : (
@@ -428,36 +641,97 @@ export const LoginForm = () => {
               )}
 
               <div className="flex flex-col gap-2">
-                <label htmlFor="synth-login-apikey" className="text-sm font-medium text-foreground">
-                  {t('auth.apiKey')}
-                </label>
-                <input
-                  id="synth-login-apikey"
-                  name="apiKey"
-                  type="password"
-                  autoComplete="off"
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  placeholder={t('auth.apiKeyPlaceholder')}
-                  className={cn(
-                    "w-full px-4 py-2.5 rounded-lg border bg-background text-foreground",
-                    "placeholder:text-muted-foreground",
-                    "focus:outline-none focus:ring-2 focus:ring-ring",
-                    "transition-colors"
+                {/* Та же раскладка, что и в ветке с паролем: подпись слева,
+                    подсказка Caps Lock справа (строка не меняет высоту). */}
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="synth-login-apikey"
+                    className="text-sm font-medium text-foreground"
+                  >
+                    {t('auth.apiKey')}
+                  </label>
+                  {capsLockOn && (
+                    <p
+                      id={CAPS_LOCK_ID}
+                      className="text-xs font-medium text-destructive shrink-0 whitespace-nowrap"
+                    >
+                      {t('login.capsLockOn')}
+                    </p>
                   )}
-                  required
-                />
+                </div>
+                {/* Обёртка-позиционер: кнопка «показать ключ» живёт внутри поля. */}
+                <div className="relative">
+                  <input
+                    id="synth-login-apikey"
+                    name="apiKey"
+                    type={passwordVisible ? 'text' : 'password'}
+                    autoComplete="off"
+                    // В ветке без OIDC значащее поле одно — фокус сразу в него.
+                    autoFocus={autoFocusField}
+                    value={apiKey}
+                    onChange={(e) => {
+                      setApiKey(e.target.value)
+                      syncCapsLockFromInput(e)
+                    }}
+                    onKeyDown={updateCapsLock}
+                    onKeyUp={updateCapsLock}
+                    // Подсказка Caps Lock не должна висеть после ухода с поля.
+                    onBlur={() => setCapsLockOn(false)}
+                    placeholder={t('auth.apiKeyPlaceholder')}
+                    aria-invalid={fieldError ? true : undefined}
+                    aria-describedby={describedBy}
+                    className={cn(
+                      "w-full px-4 py-2.5 rounded-lg border bg-background text-foreground",
+                      "placeholder:text-muted-foreground",
+                      "focus:outline-none focus:ring-2 focus:ring-ring",
+                      "transition-colors",
+                      // Место под кнопку-глаз внутри поля.
+                      "pr-11"
+                    )}
+                    required
+                  />
+                  <button
+                    // `type=button` — клик по глазу не отправляет форму.
+                    type="button"
+                    onClick={() => setPasswordVisible((visible) => !visible)}
+                    // Фокус остаётся в поле: переключение видимости не должно
+                    // уводить каретку и позицию ввода.
+                    onMouseDown={(e) => e.preventDefault()}
+                    aria-label={
+                      passwordVisible ? t('login.hidePassword') : t('login.showPassword')
+                    }
+                    aria-pressed={passwordVisible}
+                    aria-controls="synth-login-apikey"
+                    className={cn(
+                      "absolute inset-y-0 right-1 my-auto flex size-8 items-center justify-center",
+                      "rounded-md text-muted-foreground hover:text-foreground",
+                      "focus:outline-none focus:ring-2 focus:ring-ring",
+                      "transition-colors"
+                    )}
+                  >
+                    <Icon
+                      name={passwordVisible ? 'eye-off' : 'eye'}
+                      className="size-4"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
               </div>
             </>
           )}
 
           {serverUnreachable ? (
             <div
+              id={OFFLINE_ID}
+              // Доступность: офлайн — это состояние, а не ошибка ввода,
+              // поэтому `status`/`polite`: скринридер не перебивает ввод.
+              role="status"
+              aria-live="polite"
               data-testid="login-server-unreachable"
               className="flex flex-col gap-2 p-3 rounded-lg bg-status-warning/10 text-status-warning text-sm"
             >
               <div className="flex items-center gap-2">
-                <Icon name="error-warning" className="size-4 shrink-0" />
+                <Icon name="error-warning" className="size-4 shrink-0" aria-hidden="true" />
                 <span className="font-medium">{t('login.serverUnreachable')}</span>
               </div>
               <div className="text-xs break-words opacity-90">{error}</div>
@@ -465,7 +739,7 @@ export const LoginForm = () => {
               <button
                 type="button"
                 onClick={() => void submit()}
-                disabled={isLoading}
+                disabled={isLoading || retryBlocked}
                 className={cn(
                   'self-start px-3 py-1.5 rounded-md text-xs font-medium',
                   'bg-status-warning/20 hover:bg-status-warning/30',
@@ -476,17 +750,46 @@ export const LoginForm = () => {
                 {t('login.retry')}
               </button>
             </div>
-          ) : error && (
-            <div className="flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
-              <Icon name="error-warning" className="size-4 shrink-0" />
-              {error}
+          ) : rateLimited ? (
+            <div
+              id={ERROR_ID}
+              role="alert"
+              aria-live="assertive"
+              data-testid="login-rate-limited"
+              className="flex flex-col gap-2 p-3 rounded-lg bg-status-warning/10 text-status-warning text-sm"
+            >
+              <div className="flex items-center gap-2">
+                <Icon name="error-warning" className="size-4 shrink-0" aria-hidden="true" />
+                <span className="font-medium">{t('login.rateLimited')}</span>
+              </div>
+              {retryInSeconds > 0 && (
+                <div className="text-xs opacity-90">
+                  {t('login.rateLimitedRetry', { seconds: retryInSeconds })}
+                </div>
+              )}
             </div>
-          )}
+          ) : error ? (
+            <div
+              id={ERROR_ID}
+              role="alert"
+              aria-live="assertive"
+              data-testid="login-error"
+              className="flex items-center gap-2 p-3 rounded-lg bg-destructive/10 text-destructive text-sm"
+            >
+              <Icon name="error-warning" className="size-4 shrink-0" aria-hidden="true" />
+              {/* 403 — про роль/доступ к инстансу, а не про неверный пароль:
+                  сырое «HTTP 403» человеку ничего не объясняет. */}
+              <span className="break-words">
+                {noInstanceAccess ? t('login.noInstanceAccess') : error}
+              </span>
+            </div>
+          ) : null}
 
           <button
             type="submit"
             disabled={
               isLoading ||
+              retryBlocked ||
               (oidcEnabled
                 ? !username || !password
                 : !apiKey || (debugMode && !username))

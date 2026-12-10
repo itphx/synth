@@ -133,6 +133,12 @@ interface AuthState {
   error: string | null
   /** Машинный код последней ошибки входа (`OFFLINE`, `UNAUTHORIZED`, …). */
   errorCode: string | null
+  /**
+   * Секунды из `Retry-After` последней ошибки входа (`429 RATE_LIMITED`):
+   * форма входа по ним показывает обратный отсчёт и блокирует повтор.
+   * `null` — заголовка не было (или ошибка не про лимит).
+   */
+  retryAfterSeconds: number | null
   /** Фаза гейта входа (источник истины для `AuthGate`). */
   authPhase: AuthPhase
   /** Тип развёртывания сервера ('standalone'|'managed') — runtime-детекция. */
@@ -179,6 +185,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   isInitialized: false,
   error: null,
   errorCode: null,
+  retryAfterSeconds: null,
   authPhase: 'checking',
   deployment: null,
   oidcEnabled: false,
@@ -292,7 +299,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   login: async (apiKey: string, username?: string) => {
-    set({ isLoading: true, error: null, errorCode: null })
+    set({ isLoading: true, error: null, errorCode: null, retryAfterSeconds: null })
     try {
       const response = await api.spaLogin({ api_key: apiKey, username })
       set({
@@ -309,6 +316,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       set({
         error: err instanceof Error ? err.message : 'Login failed',
         errorCode: (err as { code?: string }).code ?? null,
+        retryAfterSeconds: (err as { retryAfterSeconds?: number | null }).retryAfterSeconds ?? null,
         isLoading: false,
         isInitialized: true,
         authPhase: 'guest',
@@ -317,7 +325,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   loginWithPassword: async (server: string, username: string, password: string) => {
-    set({ isLoading: true, error: null, errorCode: null })
+    set({ isLoading: true, error: null, errorCode: null, retryAfterSeconds: null })
     try {
       const response = await api.loginWithPassword(server, username, password)
       // Обычный runtime-вход: личность приходит с сервера сразу (без перезапуска
@@ -336,6 +344,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       set({
         error: err instanceof Error ? err.message : 'Login failed',
         errorCode: (err as { code?: string }).code ?? null,
+        retryAfterSeconds: (err as { retryAfterSeconds?: number | null }).retryAfterSeconds ?? null,
         isLoading: false,
         isInitialized: true,
         authPhase: 'guest',
@@ -383,7 +392,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ user: null, profile: null, isAuthenticated: false, isLoading: false, authPhase: 'guest' })
   },
 
-  clearError: () => set({ error: null, errorCode: null }),
+  clearError: () => set({ error: null, errorCode: null, retryAfterSeconds: null }),
 }))
 
 /** Сброс модульных таймеров автоповтора (тесты). */

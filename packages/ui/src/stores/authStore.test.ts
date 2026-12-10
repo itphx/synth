@@ -34,6 +34,7 @@ const INITIAL_STATE = {
   isInitialized: false,
   error: null,
   errorCode: null,
+  retryAfterSeconds: null,
   authPhase: 'checking' as const,
   deployment: null,
   oidcEnabled: false,
@@ -135,6 +136,42 @@ describe('authStore: loginWithPassword (лёгкий runtime-вход)', () => {
 
     expect(useAuthStore.getState().error).toBeNull()
     expect(useAuthStore.getState().errorCode).toBeNull()
+  })
+
+  it('429 с Retry-After → errorCode и retryAfterSeconds рядом с ошибкой', async () => {
+    vi.mocked(api.loginWithPassword).mockRejectedValue(
+      Object.assign(new Error('Слишком много попыток входа'), {
+        code: 'RATE_LIMITED',
+        status: 429,
+        retryAfterSeconds: 30,
+      }),
+    )
+
+    await useAuthStore.getState().loginWithPassword('https://backend.example', 'dev', 'pass')
+
+    const s = useAuthStore.getState()
+    expect(s.errorCode).toBe('RATE_LIMITED')
+    expect(s.retryAfterSeconds).toBe(30)
+  })
+
+  it('ошибка без Retry-After не оставляет старый срок ожидания', async () => {
+    useAuthStore.setState({ errorCode: 'RATE_LIMITED', retryAfterSeconds: 30 })
+    vi.mocked(api.loginWithPassword).mockRejectedValue(
+      Object.assign(new Error('Неверный логин или пароль'), { code: 'UNAUTHORIZED', status: 401 }),
+    )
+
+    await useAuthStore.getState().loginWithPassword('https://backend.example', 'dev', 'wrong')
+
+    expect(useAuthStore.getState().errorCode).toBe('UNAUTHORIZED')
+    expect(useAuthStore.getState().retryAfterSeconds).toBeNull()
+  })
+
+  it('clearError сбрасывает отсчёт лимита', () => {
+    useAuthStore.setState({ error: 'лимит', errorCode: 'RATE_LIMITED', retryAfterSeconds: 30 })
+
+    useAuthStore.getState().clearError()
+
+    expect(useAuthStore.getState().retryAfterSeconds).toBeNull()
   })
 })
 

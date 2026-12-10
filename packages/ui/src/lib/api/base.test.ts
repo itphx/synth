@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { BASE_URL, fetchJSON, encodeFilePath } from './base'
+import { BASE_URL, fetchJSON, encodeFilePath, parseRetryAfterSeconds } from './base'
 
 vi.mock('@/hooks/useNotification', () => ({ notifyMessage: vi.fn() }))
 
@@ -18,6 +18,20 @@ function jsonResponse(body: unknown, status = 200): Response {
   return {
     ok: status >= 200 && status < 300,
     status,
+    json: async () => body,
+  } as unknown as Response
+}
+
+/** Ответ с заголовками (нужен для `Retry-After`). */
+function jsonResponseWithHeaders(
+  body: unknown,
+  status: number,
+  headers: Record<string, string>,
+): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (name: string) => headers[name] ?? null },
     json: async () => body,
   } as unknown as Response
 }
@@ -173,6 +187,44 @@ describe('base.fetchJSON — формат ошибок проекта', () => {
     fetchMock.mockResolvedValue(jsonResponse({ error: { message: 'boom' } }, 409))
 
     await expect(fetchJSON('/api/v2/x')).rejects.toMatchObject({ status: 409, details: undefined })
+  })
+})
+
+describe('base — Retry-After (429 RATE_LIMITED)', () => {
+  it('число секунд из заголовка уходит в error.retryAfterSeconds', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponseWithHeaders(
+        { error: { code: 'RATE_LIMITED', message: 'Слишком много попыток входа' } },
+        429,
+        { 'Retry-After': '30' },
+      ),
+    )
+
+    await expect(fetchJSON('/api/v2/auth/login')).rejects.toMatchObject({
+      status: 429,
+      code: 'RATE_LIMITED',
+      retryAfterSeconds: 30,
+    })
+  })
+
+  it('без заголовка → retryAfterSeconds === null', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ error: { code: 'RATE_LIMITED' } }, 429))
+
+    await expect(fetchJSON('/api/v2/x')).rejects.toMatchObject({ status: 429, retryAfterSeconds: null })
+  })
+
+  it('parseRetryAfterSeconds: секунды, HTTP-дата, мусор', () => {
+    const now = Date.parse('2026-01-01T00:00:00Z')
+
+    expect(parseRetryAfterSeconds('30')).toBe(30)
+    expect(parseRetryAfterSeconds(' 30 ')).toBe(30)
+    expect(parseRetryAfterSeconds(new Date(now + 45_000).toUTCString(), now)).toBe(45)
+    // Прошедшая дата/ноль/мусор не дают «отрицательного ожидания».
+    expect(parseRetryAfterSeconds(new Date(now - 5_000).toUTCString(), now)).toBeNull()
+    expect(parseRetryAfterSeconds('0')).toBeNull()
+    expect(parseRetryAfterSeconds('скоро')).toBeNull()
+    expect(parseRetryAfterSeconds(null)).toBeNull()
+    expect(parseRetryAfterSeconds('')).toBeNull()
   })
 })
 
