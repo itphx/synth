@@ -9,7 +9,7 @@
 # Synth
 
 **AI platform for teamwork.**  
-*0.13.11 — stable core. 0.14 is about company-wide adoption; 1.0 follows the operational baseline.*
+*0.13.12 — stable core. 0.14 is about company-wide adoption; 1.0 follows the operational baseline.*
 
 [Русский](./README.md) · [Documentation](https://docs.synth.itphx.ru/) · [GitHub mirror](https://github.com/itphx/synth)
 
