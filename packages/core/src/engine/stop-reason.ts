@@ -42,6 +42,8 @@ const MAX_BODY_LENGTH = 2000;
  * `empty` — модель завершила ответ без содержимого (пустой финал, не успех);
  * `output_limit` — ответ остался обрезанным лимитом вывода после всех
  * продолжений (серия `finish: 'length'` исчерпана);
+ * `budget_exhausted` — исчерпан бюджет пользователя/проекта по стоимости или
+ * токенам (ADR-157; ход доигран, следующий не стартует);
  * `internal` — внутренняя ошибка движка; `restart` — рестарт инстанса;
  * `orphaned` — прогон потерян.
  */
@@ -53,6 +55,7 @@ export type StopReason =
   | 'denied'
   | 'empty'
   | 'output_limit'
+  | 'budget_exhausted'
   | 'internal'
   | 'restart'
   | 'orphaned';
@@ -73,6 +76,14 @@ export interface StopRecordInput {
   error?: string;
   /** Лимит шага (для `steps_limit`). */
   limit?: number;
+  /** ADR-157: область исчерпанного бюджета (`user`/`project`). */
+  budgetScope?: string;
+  /** ADR-157: период бюджета (`day`/`month`, UTC). */
+  budgetPeriod?: string;
+  /** ADR-157: использовано по исчерпанному порогу (сумма или токены). */
+  budgetUsed?: number;
+  /** ADR-157: валюта исчерпанного денежного порога. */
+  budgetCurrency?: string;
   /** Оценка объёма промпта в токенах (для `context_budget`). */
   tokens?: number;
   /** Выполнено шагов (для `context_budget`). */
@@ -174,6 +185,14 @@ function localizedBody(input: StopRecordInput): string {
       return sm('stop.empty');
     case 'output_limit':
       return sm('stop.output_limit');
+    case 'budget_exhausted':
+      return sm('stop.budget_exhausted', {
+        scope: input.budgetScope ?? '-',
+        period: input.budgetPeriod ?? '-',
+        limit: String(input.limit ?? '-'),
+        used: String(input.budgetUsed ?? '-'),
+        currency: input.budgetCurrency ? ` ${input.budgetCurrency}` : '',
+      });
     case 'restart':
       return sm('stop.restarted');
     case 'orphaned':
@@ -254,6 +273,13 @@ export function buildStopRecord(input: StopRecordInput): Message {
   // размышления) — продолжений не было, причина та же (`output_limit`).
   if (input.reasoningOnly !== undefined) metadata.reasoning_only = input.reasoningOnly;
   if (input.reasoningTokens !== undefined) metadata.reasoning_tokens = input.reasoningTokens;
+  // ADR-157: область/период/факт исчерпанного бюджета — аддитивно в metadata:
+  // UI показывает плашку «бюджет исчерпан» без разбора конверта, а телу
+  // сообщения хватает локализованного текста по причине.
+  if (input.budgetScope !== undefined) metadata.budget_scope = input.budgetScope;
+  if (input.budgetPeriod !== undefined) metadata.budget_period = input.budgetPeriod;
+  if (input.budgetUsed !== undefined) metadata.budget_used = input.budgetUsed;
+  if (input.budgetCurrency !== undefined) metadata.budget_currency = input.budgetCurrency;
   // ADR-150 × doom-loop (hard): инструмент и счётчик повторов — только metadata
   // (диагностика); в конверт поле не идёт, для модели причина уже объявлена.
   if (input.doomLoop !== undefined) metadata.doom_loop = input.doomLoop;

@@ -12,6 +12,14 @@ export {
   createOllamaLoadedModelsRecorder,
   OLLAMA_LOADED_MODELS_METRIC,
 } from './ollama.js';
+// ADR-157: отказы приёма по бюджету (`synth_admission_rejected_total{reason}`).
+export {
+  createAdmissionMetrics,
+  normalizeAdmissionReason,
+  ADMISSION_REJECTED_METRIC,
+  ADMISSION_REJECT_REASONS,
+} from './admission.js';
+export type { AdmissionRejectReason, AdmissionRejectedRecorder } from './admission.js';
 export { startSessionMetrics, SESSIONS_METRICS_INTERVAL_MS } from './sessions.js';
 export {
   startStorageMetrics,

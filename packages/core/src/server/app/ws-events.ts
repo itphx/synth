@@ -35,6 +35,8 @@ import type { LocalOwnerResolver } from '../local-owner.js';
 // ACL модели: тот же резолвер доступа, что у HTTP-приёма промпта и движка.
 import { findForbiddenModelAccess, type ModelAccessGate } from '../../models/model-access.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
+// ADR-157: отказ приёма по hard-бюджету (кадр `error`).
+import { BudgetExhaustedError } from '../../budgets/types.js';
 
 /**
  * Такт **таймерной** переаутентификации WS-канала `/ws/events`, мс (B1).
@@ -107,6 +109,13 @@ export interface EventWebSocketDeps {
    * очередь; принципал — тот же (владелец сессии). Не задан — проверки нет.
    */
   modelAccess?: ModelAccessGate;
+  /**
+   * ADR-157: проверка hard-бюджета на кадре `send_message`. WS минует HTTP-приём
+   * промпта, поэтому без неё лимит обходился бы одним кадром. Отказ — кадр
+   * `{type:'error', data:{code:'BUDGET_EXHAUSTED', details}}` **до** постановки в
+   * очередь. Не задана — проверки нет (герметичные тесты, прежнее поведение).
+   */
+  budgetAdmission?: (sessionId: string, message?: Message) => Promise<Error | null>;
 }
 
 /** Активный WS-клиент standalone в реестре подписок (ADR-089). */
@@ -613,22 +622,9 @@ export function attachEventWebSocket(deps: EventWebSocketDeps): WebSocketServer 
                   }
                 }
 
-                // Ack `queued` — **после** проверки типа сессии: иначе клиент
-                // получил бы «принято» и следом «ошибка» (сообщение при этом
-                // не принималось).
-                if (!steerMode) {
-                  ws.send(JSON.stringify({
-                    type: 'queued',
-                    session_id: sid,
-                    stream_id: streamId,
-                    mode,
-                    // ADR-104 (этап 3): единый контракт режима — клиенту всегда
-                    // видно, какой режим применён и применился ли он.
-                    mode_applied: true,
-                    timestamp: nowISO(),
-                  }));
-                }
-
+                // Ack `queued` отправляется **после успешной постановки** в
+                // очередь (см. блок ниже): иначе клиент получил бы «принято» и
+                // следом «ошибка» (тип сессии, ACL модели, **hard-бюджет**).
                 // `seq` — позиционный номер; фактическое значение выдаёт порт при
                 // материализации записи (`storage/message-write.ts`,
                 // `prepareMessageForAppend`), здесь достаточно счётчика истории.
@@ -704,11 +700,49 @@ export function attachEventWebSocket(deps: EventWebSocketDeps): WebSocketServer 
                   return;
                 }
 
-                const result = await enqueueUserMessage(
-                  sessionManager, eventBus, sid, message, queueManager, processMessage,
-                  (msgSid, msg) => orchestrator.obfuscateUserMessageForHistory(msgSid, msg),
-                  turnPrincipal ? { principal: turnPrincipal } : undefined,
-                );
+                let result: Awaited<ReturnType<typeof enqueueUserMessage>>;
+                try {
+                  result = await enqueueUserMessage(
+                    sessionManager, eventBus, sid, message, queueManager, processMessage,
+                    (msgSid, msg) => orchestrator.obfuscateUserMessageForHistory(msgSid, msg),
+                    {
+                      ...(turnPrincipal ? { principal: turnPrincipal } : {}),
+                      ...(deps.budgetAdmission
+                        ? { admission: (sidInner: string, msg: Message) => deps.budgetAdmission!(sidInner, msg) }
+                        : {}),
+                    },
+                  );
+                } catch (err) {
+                  // ADR-157: hard-бюджет — кадр ошибки вместо постановки в очередь.
+                  if (err instanceof BudgetExhaustedError) {
+                    ws.send(JSON.stringify({
+                      type: 'error',
+                      session_id: sid,
+                      data: { error: err.message, code: err.code, details: err.details },
+                      timestamp: nowISO(),
+                    }));
+                    return;
+                  }
+                  throw err;
+                }
+
+                // Ack `queued` — только теперь, когда сообщение реально лежит в
+                // очереди: отказ шва бюджета (`BudgetExhaustedError`) или
+                // переполнение очереди уже отправили свой кадр, и «принято»
+                // рядом с ним было бы ложью (клиент нарисовал бы реплику,
+                // которой не существует).
+                if (!steerMode && result) {
+                  ws.send(JSON.stringify({
+                    type: 'queued',
+                    session_id: sid,
+                    stream_id: streamId,
+                    mode,
+                    // ADR-104 (этап 3): единый контракт режима — клиенту всегда
+                    // видно, какой режим применён и применился ли он.
+                    mode_applied: true,
+                    timestamp: nowISO(),
+                  }));
+                }
 
                 if (!result) {
                   ws.send(JSON.stringify({

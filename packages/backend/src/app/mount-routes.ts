@@ -44,6 +44,8 @@ import {
   createAgentsLimitsSettingsRoutes,
   // Лимит тяжёлых операций с сессиями (`limits.sessionOpsPerMinute`).
   createRequestLimitsSettingsRoutes,
+  // ADR-157: бюджеты (лимиты по стоимости/токенам).
+  createBudgetSettingsRoutes,
   // Время жизни cookie-сессии (`auth.sessionMaxAgeMinutes`) — runtime-настройка.
   createAuthSessionSettingsRoutes,
   createContextDefaultsSettingsRoutes,
@@ -524,6 +526,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     // ACL моделей: тот же шов, что у `GET /models`, WS-канала и движка (принципал —
     // владелец сессии). Проверку делает core-фабрика, а не обработчики backend.
     deps.modelAccessGate,
+    // ADR-157: бюджеты — тот же шов, что у WS-канала и очереди (hard → 429
+    // `BUDGET_EXHAUSTED` до постановки в очередь); проверку делает core-фабрика.
+    deps.budgetAdmission,
   ));
 
   // PROP-154 (Ф2): per-user настройки UI (`GET/PUT /api/v2/user-settings`; pin —
@@ -1244,6 +1249,22 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     },
     {
       readGuard: auth.requirePermission('ADMIN'),
+      writeGuard: auth.requirePermission('ADMIN'),
+    },
+  ));
+
+  // ADR-157: бюджеты на пользователя/проект по стоимости и токенам.
+  // Managed RBAC: чтение — ADMIN/LEAD (сквозной обзор), запись — ADMIN (меняет
+  // политику расхода инстанса). Правила применяются сразу.
+  app.route('/api/v2/settings', createBudgetSettingsRoutes(
+    { requireAuth: auth.requireAuth },
+    {
+      settingsStore,
+      budgets: deps.budgetService,
+      securityAudit,
+    },
+    {
+      readGuard: auth.requirePermission('ADMIN', 'LEAD'),
       writeGuard: auth.requirePermission('ADMIN'),
     },
   ));

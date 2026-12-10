@@ -28,6 +28,7 @@ export type StopReason =
   | 'denied'
   | 'empty'
   | 'output_limit'
+  | 'budget_exhausted'
   | 'internal'
   | 'restart'
   | 'orphaned'
@@ -90,6 +91,15 @@ export const STOP_REASON_TABLE: Readonly<Record<StopReason, StopReasonInfo>> = {
   },
   output_limit: {
     labelKey: 'chat.notice.stopReason.output_limit',
+    severity: 'warning',
+    resumable: false,
+    showProviderBody: false,
+  },
+  // ADR-157: исчерпан бюджет пользователя/проекта по стоимости или токенам —
+  // ограничитель (ход доигран), а не сбой прогона: тон предупреждения, без
+  // «Продолжить» (повтор упрётся в тот же лимит).
+  budget_exhausted: {
+    labelKey: 'chat.notice.stopReason.budget_exhausted',
     severity: 'warning',
     resumable: false,
     showProviderBody: false,

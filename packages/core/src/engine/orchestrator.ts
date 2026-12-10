@@ -238,6 +238,8 @@ import {
   isOutputLimitFinish,
 } from './output-limit-notice.js';
 import { appendStopRecord } from './stop-record.js';
+import type { BudgetGate, BudgetStepVerdict } from '../budgets/types.js';
+import { usageTokens } from '../budgets/evaluator.js';
 // ADR-041 × opencode `tool.input-incomplete`: аргументы tool-call'а, оборванные
 // лимитом вывода, не исполняются — модели возвращается причина с подсказкой.
 import { inputIncompleteResult, isIncompleteToolCall } from './tools/incomplete-call.js';
@@ -824,6 +826,17 @@ export interface OrchestratorOptions {
    * запись не выполняется, поведение оркестратора не меняется.
    */
   analytics?: AnalyticsRecorder;
+  /**
+   * ADR-157: шов бюджета — граница шага (`checkStep`) и дельта-учёт расхода
+   * (`recordStepUsage`). Не задан — лимитов нет, поведение не меняется.
+   *
+   * Проверка **не рвёт** ход: при превышении модель получает уведомление
+   * «бюджет исчерпан, заверши работу», а после финала пишутся durable-причина
+   * `budget_exhausted` и `status.queueStopped` (следующий ход не стартует без
+   * человека). Жёсткий отказ новым запросам — на общем шве доставки
+   * (`queue/processor.ts`), не здесь.
+   */
+  budgets?: Pick<BudgetGate, 'checkStep' | 'recordStepUsage'>;
   contextBuilder: ContextBuilder;
   providerLoader: (name: string) => SharedProviderConfig | null;
   contextOptimizer?: ContextOptimizer;
@@ -2193,6 +2206,8 @@ export class ChatOrchestrator {
   private _protectedPathsLoaded = false;
   /** ADR-102: сборщик роллапов аналитики (`null` — запись выключена). */
   private readonly _analytics: AnalyticsRecorder | null;
+  /** ADR-157: шов бюджета (граница шага + дельта-учёт); `null` — лимитов нет. */
+  private readonly _budgets: Pick<BudgetGate, 'checkStep' | 'recordStepUsage'> | null;
 
   /** Публичный доступ к реестру агентов (для сериализации modeApplicable). */
   get agentRegistry(): AgentRegistry | null {
@@ -2546,6 +2561,7 @@ export class ChatOrchestrator {
     this._optimizer = options.contextOptimizer ?? null;
     this._modelPriceLoader = options.modelPriceLoader ?? null;
     this._analytics = options.analytics ?? null;
+    this._budgets = options.budgets ?? null;
     this._toolRegistry = options.toolRegistry ?? null;
     this._agentRegistry = options.agentRegistry ?? null;
     this._agentStore = options.agentStore ?? null;
@@ -7874,6 +7890,13 @@ export class ChatOrchestrator {
        * ответ отдавался бы как «лимит итераций» без связи с реальным шагом.
        */
       let stepLimitExecuted = false;
+      /**
+       * ADR-157: исчерпанный на границе шага бюджет (soft/hard). Ход НЕ рвётся —
+       * модель получает уведомление «заверши работу», а после финала пишутся
+       * durable-причина `budget_exhausted` и `status.queueStopped`. Заполняется
+       * один раз за ход (повторные уведомления копились бы в контексте).
+       */
+      let budgetStop: BudgetStepVerdict | null = null;
       while (agentSteps < maxIterations || !stepLimitStepDone) {
         // Отмена до входа в итерацию (уже абортированный signal, «Стоп» на
         // стартовом stream.usage) — обрабатываем общей веткой отмены ниже.
@@ -7958,6 +7981,41 @@ export class ChatOrchestrator {
         await this._applySteerInjections(
           session, currentMessages, publishChunk, effectiveAgentRole, author, streamId, turnId,
         );
+        // ADR-157: бюджет проверяется на границе шага — рядом с `stepLimitStep` и
+        // ДО сборки запроса. Ход не прерывается: превышение (soft **и** hard —
+        // ход уже стартовал) превращается в уведомление модели «бюджет исчерпан,
+        // заверши работу», чтобы она не тратила остаток впустую. Терминальная
+        // запись (`budget_exhausted`) и `queueStopped` — после финала.
+        if (!budgetStop && this._budgets) {
+          try {
+            const verdict = await this._budgets.checkStep({ sessionId: session.id });
+            if (verdict) {
+              budgetStop = verdict;
+              currentMessages.push({
+                id: '',
+                role: 'user',
+                content: verdict.notice,
+                usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+                disabled: false,
+                pinned: false,
+                branchId: '',
+              });
+              warning(
+                'ORCHESTRATOR',
+                `Бюджет исчерпан (${verdict.scope}, ${verdict.period}): `
+                  + `${verdict.used} >= ${verdict.limit}${verdict.currency ? ` ${verdict.currency}` : ''} — `
+                  + `ход доигрывается, следующий не стартует (${session.id})`,
+              );
+            }
+          } catch (err) {
+            // Проверка бюджета не должна ронять ход: ошибка чтения правил —
+            // «лимита не знаем» на этом шаге (следующий шаг попробует снова).
+            warning(
+              'ORCHESTRATOR',
+              `Проверка бюджета не удалась: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
         // Мягкий гейт «утверждает действие без tool-вызовов»: в пачке
         // инструментов прошлого шага был результат с `isError` — добавляем
         // **одноразовую** engine-ремарку к этому запросу (после инъекций steer,
@@ -8563,6 +8621,21 @@ export class ChatOrchestrator {
             turnCostBreakdown.output += stepCost.breakdown.output;
             turnCostBreakdown.cacheRead += stepCost.breakdown.cacheRead;
             turnCostBreakdown.cacheWrite += stepCost.breakdown.cacheWrite;
+          }
+          // ADR-157: дельта-учёт бюджета — расход шага учитывается **сразу**, не
+          // дожидаясь записи роллапа аналитики (иначе лимит не видит расход
+          // текущего хода и один длинный ход перерасходует порог). Значения —
+          // инкремент шага, не кумулятив хода.
+          if (this._budgets) {
+            try {
+              this._budgets.recordStepUsage({
+                sessionId: session.id,
+                tokens: usageTokens(iterationUsage),
+                ...(stepCost ? { costByCurrency: { [stepCost.currency]: stepCost.costUsd } } : {}),
+              });
+            } catch {
+              // учёт — производная: ошибка не должна ломать шаг
+            }
           }
         }
 
@@ -10536,7 +10609,7 @@ export class ChatOrchestrator {
       // фоллбек-тексты, quality-check/escalation, персист tool-chain, финальное
       // сообщение, `stream.done`, авто-тайтл, триггеры оптимизации контекста)
       // вынесен в `orchestrator/phases/process-finalize.ts`.
-      return runProcessFinalize(
+      const finalizeOutcome = await runProcessFinalize(
         { session, streamId, publishChunk, debugCollector, streamStartedAt, streamTiming: lastStepTiming },
         {
           cancelledBeforeFinal, lastChunkModel, finalModel, finalUsage, finalContent, fallbackI18n,
@@ -10573,6 +10646,22 @@ export class ChatOrchestrator {
           workspaceReady,
         }),
       );
+      // ADR-157: мягкий/жёсткий лимит бюджета — durable-причина **после** финала
+      // (лента и контекст читаются сверху вниз: сначала «что успели», потом
+      // «почему остановилось») и `queueStopped`, чтобы следующий ход не
+      // стартовал без человека. Ошибки записи финализацию не отменяют.
+      if (budgetStop) {
+        await this._applyBudgetStop({
+          sessionId: session.id,
+          streamId,
+          turnId,
+          providerName,
+          model: finalModel ?? session.settings.model,
+          agentRole: effectiveAgentRole,
+          verdict: budgetStop,
+        });
+      }
+      return finalizeOutcome;
     } catch (e) {
       const errMsg = String(e);
       warning('ORCHESTRATOR', `Unexpected error: ${errMsg}`);
@@ -10613,6 +10702,71 @@ export class ChatOrchestrator {
    * `saveSession`, который его не бампил). Best-effort: сбой записи ход не
    * роняет (метка нужна UI и подавлению, а не самому ответу).
    */
+  /**
+   * ADR-157: зафиксировать исчерпание бюджета после финала хода.
+   *
+   * Два действия, оба best-effort:
+   * 1. **Durable-причина** `budget_exhausted` (`appendStopRecord`) — следующая
+   *    модель видит, почему ход оборвался, а UI рисует плашку по `metadata.reason`.
+   * 2. **`status.queueStopped`** — следующий ход не стартует сам: очередь ждёт
+   *    человека (`POST /queue/:id/resume`) или нового ввода. Без этого очередь
+   *    запускала бы ходы подряд, каждый из которых не мог бы пройти лимит.
+   *
+   * Дедупликация — `streamId` хода: повторный терминальный статус записи не
+   * добавляет. Ошибки не пробрасываются (финализация уже завершена).
+   */
+  private async _applyBudgetStop(args: {
+    sessionId: string;
+    streamId: string;
+    turnId: string;
+    providerName?: string;
+    model?: string;
+    agentRole?: string;
+    verdict: BudgetStepVerdict;
+  }): Promise<void> {
+    const { verdict } = args;
+    try {
+      await appendStopRecord({
+        sessionManager: this._sessionManager,
+        eventBus: this._eventBus,
+        sessionId: args.sessionId,
+        input: {
+          reason: 'budget_exhausted',
+          limit: verdict.limit,
+          budgetScope: verdict.scope,
+          budgetPeriod: verdict.period,
+          budgetUsed: verdict.used,
+          ...(verdict.currency ? { budgetCurrency: verdict.currency } : {}),
+          turnId: args.turnId,
+          streamId: args.streamId,
+          ...(args.providerName ? { provider: args.providerName } : {}),
+          ...(args.model ? { model: args.model } : {}),
+          ...(args.agentRole ? { agentRole: args.agentRole } : {}),
+        },
+        dedupeKey: args.streamId,
+        obfuscate: (m) => this.obfuscateUserMessageForHistory(args.sessionId, m),
+      });
+    } catch (err) {
+      warning(
+        'ORCHESTRATOR',
+        `Не удалось записать причину остановки (budget_exhausted): `
+          + `${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    try {
+      await this._sessionManager.mutateMeta(args.sessionId, (meta) => {
+        meta.status.queueStopped = true;
+        meta.status.queueStoppedAt = nowISO();
+      }, { touchUpdatedAt: false });
+    } catch (err) {
+      warning(
+        'ORCHESTRATOR',
+        `Не удалось остановить очередь после исчерпания бюджета: `
+          + `${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
   private async _markTurnUserMessage(
     sessionId: string,
     message: Message,

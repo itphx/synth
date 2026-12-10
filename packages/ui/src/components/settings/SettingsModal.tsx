@@ -21,6 +21,9 @@ import { NotificationSettings } from "./NotificationSettings"
 import { ChatSettings } from "./ChatSettings"
 import { RoutingSettings } from "./RoutingSettings"
 import { SecuritySettings } from "./SecuritySettings"
+// Лимиты и бюджеты расхода (по владельцу/проекту) — рядом с «Ограничениями
+// запросов» (та живёт секцией внутри «Безопасности»).
+import { BudgetSettings } from "./BudgetSettings"
 // PROP-145: раздел «Секреты» — вход в модалку vault (инстанс и проекты).
 import { SecretsSettings } from "./SecretsSettings"
 import { NetworkSettings } from "./NetworkSettings"
@@ -369,6 +372,7 @@ export const SettingsModal = () => {
             {activePage === "attachments" && <MultimodalSettings />}
             {activePage === "memory" && <MemorySettings />}
             {activePage === "security" && <SecuritySettings />}
+            {activePage === "budgets" && <BudgetSettings />}
             {activePage === "secrets" && <SecretsSettings />}
             {activePage === "network" && <NetworkSettings />}
             {activePage === "execution" && <ExecutionSettings />}

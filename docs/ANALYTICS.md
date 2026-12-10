@@ -7,8 +7,10 @@
 > API — [docs/API_V2.md](./API_V2.md) §5.32; конфигурация — [docs/CONFIGURATION.md](./CONFIGURATION.md)
 > §«Аналитика и отчётность».
 >
-> **Статус документа:** волны 1 (данные/API/CLI/PG/docs) и 2 (UI) — **реализованы**; вне объёма — лимиты,
-> квоты, алерты, часовые роллапы, service-key scope `analytics:read`, серверный PDF/XLSX.
+> **Статус документа:** волны 1 (данные/API/CLI/PG/docs) и 2 (UI) — **реализованы**; вне объёма — квоты
+> и алерты, часовые роллапы, service-key scope `analytics:read`, серверный PDF/XLSX (лимиты расхода
+> стоимости/токенов реализованы отдельным решением — [ADR-157](./arch_decisions/adr-157-cost-token-budgets.md),
+> их источник — эти же роллапы).
 
 ---
 
@@ -74,9 +76,19 @@
 
 ### 1.4. Вне scope / остатки
 
-Лимиты, квоты и алерты (отдельное решение); часовые роллапы; service-key scope `analytics:read`; серверная
+Квоты и алерты (отдельное решение); часовые роллапы; service-key scope `analytics:read`; серверная
 шаблонизация HTML→PDF; взаимодействие с soft-delete/retention сообщений (PROP-074); фильтр по `provider` в
 API; пересборка `decision` при появлении постоянного источника истории.
+
+**Лимиты расхода больше не «вне scope»:** бюджеты стоимости и токенов на пользователя/проект
+реализованы отдельным решением — [ADR-157](./arch_decisions/adr-157-cost-token-budgets.md). Роллапы
+(`family:'usage'`, `costByCurrency`) остаются **единственным агрегатом** расхода, а лимит читает их через
+свой слой (`packages/core/src/budgets/evaluator.ts`) с кешем 30 с и **дельтой текущих ходов** (in-memory,
+10 мин) — расхода шага, ещё не попавшего в роллап. Отсюда следствия для аналитики: расхождение цифр
+лимита и отчёта в окне TTL — нормальное поведение (ошибка выбрана в сторону fail-closed); ось `session`
+в роллапах по-прежнему отсутствует, поэтому лимит на **сессию** роллапами не выражается; при недоступных
+роллапах лимит действует fail-closed (см. [ADR-098](./arch_decisions/adr-098-storage-degraded-recovery.md)),
+а не «не ограничивает».
 
 ---
 
@@ -239,6 +251,8 @@ synth analytics rebuild [--from <date>] [--dry-run|--yes]
 ## Связи
 
 - [ADR-102](./arch_decisions/adr-102-analytics-reports.md) «Аналитика и отчётность инстанса» — решение.
+- [ADR-157](./arch_decisions/adr-157-cost-token-budgets.md) — бюджеты стоимости/токенов: потребитель
+  роллапов `usage` (единственный агрегат расхода) плюс дельта текущих ходов.
 - [ADR-005](./arch_decisions/adr-005-json-storage.md) — атомарная запись/JSON-хранилище.
 - [ADR-030](./arch_decisions/adr-030-hooks-agent-events.md) — хук-шина как шов записи `activity`.
 - [ADR-036](./arch_decisions/adr-036-llm-gateway.md) — журнал LLM Gateway: источник бэкфилла.

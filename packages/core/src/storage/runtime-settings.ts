@@ -1,7 +1,7 @@
 import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { atomicWrite, AsyncLock } from '@itphx/synth-shared';
-import type { EgressPolicy, EgressPolicyScope, WebhooksEgressPolicy, McpServerToolSettings, LLMGatewayConfig, McpNetworkPolicy, PermissionConfig, PermissionRule, SecurityConfig, ToolsPolicy, ToolsDisabledConfig, SkillsDisabledRequest, WorkspaceOutsideRootPolicy, SynthConfig, DecisionConfig, ProxyConfig, PluginsConfig, AttachmentsConfig, AttachmentFamily, ModalityModelAssignments, ModalityModelRef, ContextWindowPolicy, ContextDefaults, StickyNotesLimits, SshMode, ExecutionRuntimeSettings } from '@itphx/synth-shared';
+import type { EgressPolicy, EgressPolicyScope, WebhooksEgressPolicy, McpServerToolSettings, LLMGatewayConfig, McpNetworkPolicy, PermissionConfig, PermissionRule, SecurityConfig, ToolsPolicy, ToolsDisabledConfig, SkillsDisabledRequest, WorkspaceOutsideRootPolicy, SynthConfig, DecisionConfig, ProxyConfig, PluginsConfig, AttachmentsConfig, AttachmentFamily, ModalityModelAssignments, ModalityModelRef, ContextWindowPolicy, ContextDefaults, StickyNotesLimits, SshMode, ExecutionRuntimeSettings, BudgetsConfig } from '@itphx/synth-shared';
 import type { BackgroundConfig, RecoveryConfig } from '@itphx/synth-shared/config';
 import { ATTACHMENT_FAMILIES, CONTEXT_WINDOW_POLICIES, DEFAULT_LLM_GATEWAY_RATE_LIMIT, DEFAULT_LLM_FILTER_TIMEOUT_MS, SSH_MODES } from '@itphx/synth-shared';
 import { defaultConfig, parseAttachmentsModalities, parseExecutionRuntimeSettings, DEFAULT_SUBAGENT_MAX_INPUT_TOKENS, DEFAULT_SESSION_OPS_PER_MINUTE, DEFAULT_SESSION_MAX_AGE_MINUTES, SESSION_MAX_AGE_MINUTES_RANGE, DEFAULT_PROMPT_INJECTION_CONFIG, ENV_OVERRIDES, envOverrideName, parseEnvValue } from '@itphx/synth-shared/config';
@@ -2036,6 +2036,13 @@ export interface RuntimeSettings {
    */
   sessionOpsPerMinute?: number;
   /**
+   * ADR-157: лимиты на пользователя/проект по стоимости и токенам
+   * (`defaults`/`users`/`projects`). Применяются **сразу** — оценщик читает
+   * правила на каждое решение (`restartRequired: false`); кеш расхода (30 с)
+   * сбрасывается на мутации правил.
+   */
+  budgets?: BudgetsConfig;
+  /**
    * Runtime-секция `auth` (TTL cookie-сессии, минуты).
    *
    * Применяется **сразу** (`restartRequired: false`) — cookie новых логинов
@@ -3224,6 +3231,24 @@ export class RuntimeSettingsStore implements SettingsRepository {
     await this._update((current) => {
       const next = { ...current };
       delete next.subagentMaxInputTokens;
+      return next;
+    });
+  }
+
+  /** ADR-157: runtime-секция `budgets` (лимиты по стоимости/токенам), `undefined` — не задана. */
+  async getBudgets(): Promise<BudgetsConfig | undefined> {
+    const settings = await this.load();
+    return settings.budgets;
+  }
+
+  async setBudgets(config: BudgetsConfig): Promise<void> {
+    await this._update((current) => ({ ...current, budgets: config }));
+  }
+
+  async clearBudgets(): Promise<void> {
+    await this._update((current) => {
+      const next = { ...current };
+      delete next.budgets;
       return next;
     });
   }

@@ -377,6 +377,37 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
 
   // Эксплуатация.
   {
+    // Лимиты и бюджеты расхода — рядом с «Ограничениями запросов» (секция
+    // «Безопасность»): тот же класс настроек (лимиты инстанса), но правило
+    // задаётся по владельцу (пользователь/проект), в валюте и с режимом
+    // исчерпания (мягкий/жёсткий). Мутации — ADMIN (guard сервера).
+    //
+    // Стоит **перед** «Безопасностью»: порядок «безопасность → сеть» задан
+    // соседним разделом (сеть продолжает тему доверия TLS/прокси) и менять его
+    // ради нового раздела не нужно.
+    id: 'budgets',
+    group: 'adminOps',
+    labelKey: 'settings.category.budgets',
+    icon: 'bar-chart-2',
+    roles: ['ADMIN'],
+    keywords: [
+      'budgets',
+      'budget',
+      'limits',
+      'spend',
+      'cost',
+      'tokens',
+      'quotas',
+      'бюджеты',
+      'бюджет',
+      'лимиты',
+      'расход',
+      'стоимость',
+      'токены',
+      'квоты',
+    ],
+  },
+  {
     id: 'security',
     group: 'adminOps',
     labelKey: 'settings.category.security',
@@ -3094,6 +3125,77 @@ export const SETTINGS_CATALOG: SettingsCatalogEntry[] = [
     labelKey: 'settings.memory.indexes.title',
     keywords: ['indexes', 'corpus', 'embedding', 'индексы', 'корпус', 'эмбеддинги'],
     advanced: true,
+  },
+  // Лимиты и бюджеты (дефолты по владельцу, переопределения, текущий расход).
+  {
+    id: 'budgets.defaultUser',
+    categoryId: 'budgets',
+    sectionId: 'budgets-default-user',
+    labelKey: 'settings.budgets.defaults.user.title',
+    keywords: ['default', 'user', 'per user', 'по умолчанию', 'пользователь'],
+  },
+  {
+    id: 'budgets.defaultProject',
+    categoryId: 'budgets',
+    sectionId: 'budgets-default-project',
+    labelKey: 'settings.budgets.defaults.project.title',
+    keywords: ['default', 'project', 'per project', 'по умолчанию', 'проект'],
+  },
+  {
+    id: 'budgets.period',
+    categoryId: 'budgets',
+    sectionId: 'budgets-default-user',
+    labelKey: 'settings.budgets.rule.period',
+    keywords: ['period', 'day', 'month', 'период', 'день', 'месяц'],
+  },
+  {
+    id: 'budgets.cost',
+    categoryId: 'budgets',
+    sectionId: 'budgets-default-user',
+    labelKey: 'settings.budgets.rule.cost',
+    keywords: ['cost', 'amount', 'currency', 'стоимость', 'сумма', 'валюта'],
+  },
+  {
+    id: 'budgets.tokens',
+    categoryId: 'budgets',
+    sectionId: 'budgets-default-user',
+    labelKey: 'settings.budgets.rule.tokens',
+    keywords: ['tokens', 'limit', 'токены', 'лимит'],
+  },
+  {
+    id: 'budgets.mode',
+    categoryId: 'budgets',
+    sectionId: 'budgets-default-user',
+    labelKey: 'settings.budgets.rule.mode',
+    keywords: ['mode', 'soft', 'hard', 'режим', 'мягкий', 'жёсткий'],
+  },
+  {
+    id: 'budgets.bypassRoles',
+    categoryId: 'budgets',
+    sectionId: 'budgets-default-user',
+    labelKey: 'settings.budgets.rule.bypassRoles',
+    keywords: ['bypass', 'roles', 'исключения', 'роли'],
+  },
+  {
+    id: 'budgets.users',
+    categoryId: 'budgets',
+    sectionId: 'budgets-users',
+    labelKey: 'settings.budgets.overrides.users.title',
+    keywords: ['users', 'override', 'пользователи', 'переопределения'],
+  },
+  {
+    id: 'budgets.projects',
+    categoryId: 'budgets',
+    sectionId: 'budgets-projects',
+    labelKey: 'settings.budgets.overrides.projects.title',
+    keywords: ['projects', 'override', 'проекты', 'переопределения'],
+  },
+  {
+    id: 'budgets.usage',
+    categoryId: 'budgets',
+    sectionId: 'budgets-usage',
+    labelKey: 'settings.budgets.usage.title',
+    keywords: ['usage', 'spend', 'remaining', 'расход', 'остаток', 'израсходовано'],
   },
   {
     id: 'defaults.themeMode',

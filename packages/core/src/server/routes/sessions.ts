@@ -41,6 +41,8 @@ import { resolveUserPrincipal } from '../../engine/authority/principal.js';
 // ACL моделей: общий резолвер доступа (роли/пользователи/группы) — один на
 // приём промпта, установку пары в настройки, тул `task` и движок.
 import { findForbiddenModelAccess, type ModelAccessGate, type ModelAccessOwnerSubject, type ModelAccessPrincipalSnapshot, type ModelPairRef } from '../../models/model-access.js';
+// ADR-157: отказ приёма по hard-бюджету (`429 BUDGET_EXHAUSTED`).
+import { BudgetExhaustedError } from '../../budgets/types.js';
 // ADR-156: модель-группы (балансиры) — проверка «есть ли живой вариант» на
 // приёме сообщения и текст отказа `model_group_exhausted`.
 import { modelGroupExhaustedText, type ModelGroupResolution } from '../../models/model-groups.js';
@@ -468,6 +470,16 @@ export interface SessionRoutesDeps {
   resolveModelGroupVariant?: (
     args: { groupId: string; session: SessionMeta },
   ) => Promise<ModelGroupResolution> | ModelGroupResolution;
+  /**
+   * ADR-157: проверка **hard**-бюджета (стоимость/токены) на приёме сообщения.
+   *
+   * `null` — принято, ошибка (`BudgetExhaustedError`) — отказ `429
+   * BUDGET_EXHAUSTED` с `details{scope, period, limit, used, currency?}`, в
+   * очередь не попадает ничего. Тот же шов спрашивают WS-канал, cron/таймеры и
+   * фоновые уведомления — свой правило-обход не заводится. Не задана — проверки
+   * нет (поведение прежних версий и герметичные тесты).
+   */
+  budgetAdmission?: (sessionId: string, message?: Message) => Promise<Error | null>;
   /**
    * ADR-126 §4: сервис сниппетов (`#`) — раскрытие `#токен` в **пользовательском**
    * тексте на входе промпта (до очереди и до LLM).
@@ -4983,16 +4995,35 @@ export function createSessionRoutes(
       // Колбэк отдаёт объект **после** обфускации (ADR-036): реальных значений
       // секретов в нём нет, а раскрытые сниппеты и части-вложения — есть.
       let acceptedMessage: Message | undefined;
-      const result = await enqueueUserMessage(
-        sessionManager, eventBus, sessionId, message, queueManager, processMessage,
-        (sid, msg) => orchestrator.obfuscateUserMessageForHistory(sid, msg),
-        {
-          ...(turnPrincipal ? { principal: turnPrincipal } : {}),
-          messageId: acceptedMessageId,
-          ...(senderUserId ? { recipient: senderUserId } : {}),
-          onAccepted: (accepted) => { acceptedMessage = accepted; },
-        },
-      );
+      let result: Awaited<ReturnType<typeof enqueueUserMessage>>;
+      try {
+        result = await enqueueUserMessage(
+          sessionManager, eventBus, sessionId, message, queueManager, processMessage,
+          (sid, msg) => orchestrator.obfuscateUserMessageForHistory(sid, msg),
+          {
+            ...(turnPrincipal ? { principal: turnPrincipal } : {}),
+            messageId: acceptedMessageId,
+            ...(senderUserId ? { recipient: senderUserId } : {}),
+            ...(deps.budgetAdmission
+              ? { admission: (sid: string, msg: Message) => deps.budgetAdmission!(sid, msg) }
+              : {}),
+            onAccepted: (accepted) => { acceptedMessage = accepted; },
+          },
+        );
+      } catch (err) {
+        // ADR-157: hard-лимит бюджета — отказ **до** постановки в очередь
+        // (`details` плоские, без текста: текст собирает клиент).
+        if (err instanceof BudgetExhaustedError) {
+          return c.json({
+            error: {
+              code: err.code,
+              message: err.message,
+              details: err.details,
+            },
+          }, 429);
+        }
+        throw err;
+      }
 
       if (!result) {
         // Очередь полна — вопрос не принят: контекст терминала откатываем

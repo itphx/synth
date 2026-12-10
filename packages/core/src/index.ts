@@ -3626,6 +3626,23 @@ export type {
 } from './server/routes/settings-agents-limits.js';
 // Лимиты операций с сессиями — `/api/v2/settings/limits`.
 export { createRequestLimitsSettingsRoutes } from './server/routes/settings-limits.js';
+// ADR-157: бюджеты на пользователя/проект по стоимости и токенам — HTTP-фасад,
+// оценщик расхода и шов принуждения (queue/HTTP/WS/движок).
+export { createBudgetSettingsRoutes } from './server/routes/settings-budgets.js';
+export {
+  BudgetEvaluator,
+  BudgetService,
+  BudgetExhaustedError,
+  BUDGET_ERROR_CODES,
+  budgetWindow,
+  usageTokens,
+  type BudgetDecision,
+  type BudgetGate,
+  type BudgetRejectionDetails,
+  type BudgetScopeState,
+  type BudgetStepVerdict,
+  type BudgetSubject,
+} from './budgets/index.js';
 // Время жизни cookie-сессии (`auth.sessionMaxAgeMinutes`) — runtime-настройка из админки.
 export { createAuthSessionSettingsRoutes } from './server/routes/settings-auth.js';
 export type {
@@ -3925,6 +3942,10 @@ export {
   // PROP-141 (Часть B): метрики таймеров (`synth_timer_*`).
   createTimerMetrics,
   createPipelineMetrics,
+  // ADR-094/ADR-157: отказы приёма по бюджету (`synth_admission_rejected_total`).
+  createAdmissionMetrics,
+  normalizeAdmissionReason,
+  ADMISSION_REJECTED_METRIC,
   // ADR-094/ADR-115: метрики вложений сообщений (`synth_attachment_*`).
   createAttachmentMetrics,
   setAttachmentMetricsHook,

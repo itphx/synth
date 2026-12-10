@@ -28,6 +28,11 @@ import {
   VAULT_SECRET_VALUE_MAX,
   VAULT_KV_KEY_PATTERN,
   VAULT_KV_MAX_KEYS,
+  CURRENCIES,
+  BUDGET_PERIODS,
+  BUDGET_MODES,
+  MAX_BUDGET_RECORDS,
+  MAX_BUDGET_BYPASS_ROLES,
 } from '../types/index.js';
 import type { GitRepoConfig, ProjectIconKey, ProjectColorKey, SessionParticipantRole } from '../types/index.js';
 import { normalizeProjectAccessRole } from '../types/project-access.js';
@@ -1473,6 +1478,55 @@ export type AnalyticsReportRowInput = z.infer<typeof analyticsReportRowSchema>;
 export type AnalyticsReportInput = z.infer<typeof analyticsReportSchema>;
 export type AnalyticsExportFormatInput = z.infer<typeof analyticsExportFormatSchema>;
 export type AnalyticsSummaryInput = z.infer<typeof analyticsSummarySchema>;
+
+// --- ADR-157: лимиты на пользователя/проект по стоимости и токенам ---
+
+/**
+ * ADR-157: денежный лимит — сумма в **одной** валюте. Сравнение идёт только с
+ * расходом в этой валюте (курсов в инстансе нет), остальные валюты показываются
+ * отдельно в `GET /settings/budgets/usage`.
+ */
+/** Код валюты стоимости (RUB/USD/CNY — поддерживаемые провайдерами). */
+export const currencySchema = z.enum(CURRENCIES);
+
+export const budgetCostLimitSchema = z.object({
+  amount: z.number().min(0),
+  currency: currencySchema,
+});
+
+/** ADR-157: правило лимита (период/стоимость/токены/режим/bypass-роли). */
+export const budgetRuleSchema = z.object({
+  period: z.enum(BUDGET_PERIODS).optional(),
+  cost: budgetCostLimitSchema.optional(),
+  tokens: z.number().int().min(0).optional(),
+  mode: z.enum(BUDGET_MODES).optional(),
+  bypassRoles: z.array(z.string().min(1).max(64)).max(MAX_BUDGET_BYPASS_ROLES).optional(),
+});
+
+/**
+ * ADR-157: секция `budgets` runtime-настроек — дефолты по областям +
+ * индивидуальные карты `users`/`projects` (не более `MAX_BUDGET_RECORDS`).
+ */
+export const budgetsConfigSchema = z.object({
+  defaults: z
+    .object({
+      user: budgetRuleSchema.optional(),
+      project: budgetRuleSchema.optional(),
+    })
+    .optional(),
+  users: z.record(z.string().min(1), budgetRuleSchema).refine(
+    (value) => Object.keys(value).length <= MAX_BUDGET_RECORDS,
+    { message: `users: не более ${MAX_BUDGET_RECORDS} записей` },
+  ).optional(),
+  projects: z.record(z.string().min(1), budgetRuleSchema).refine(
+    (value) => Object.keys(value).length <= MAX_BUDGET_RECORDS,
+    { message: `projects: не более ${MAX_BUDGET_RECORDS} записей` },
+  ).optional(),
+});
+
+export type BudgetCostLimitInput = z.infer<typeof budgetCostLimitSchema>;
+export type BudgetRuleInput = z.infer<typeof budgetRuleSchema>;
+export type BudgetsConfigInput = z.infer<typeof budgetsConfigSchema>;
 
 // --- Медиа-часть сообщения (ADR-115) ---
 

@@ -182,6 +182,23 @@ Probes Helm: liveness — `/health` (или `/ready` с большим `failureT
 | `synth_turns_total` | counter | `outcome` (`ok`/`error`/`cancelled`) | Терминальные исходы хода (`stream.done`/`stream.error`/`stream.cancelled`), по одному на стрим |
 | `synth_active_streams` | gauge | — | Ходы, стримящие сейчас (по событиям шины) |
 
+### Приём по бюджету (ADR-157)
+
+Бюджет пользователя/проекта проверяется на общем шве доставки (жёсткий лимит — отказ до
+постановки в очередь) и на границе шага (мягкий — ход доигрывается). Метрика отвечает на
+вопрос «как часто упираемся в лимит» и **не** отвечает «кто именно»:
+
+| Метрика | Тип | Лейблы | Смысл / обновление |
+|---|---|---|---|
+| `synth_admission_rejected_total` | counter | `reason` (`budget_hard`/`budget_soft`) | `budget_hard` — жёсткий вердикт лимита: запрос не принят (`429 BUDGET_EXHAUSTED`) либо hard-вердикт на границе уже начатого хода (ход доигрывается, следующий не стартует); `budget_soft` — мягкий вердикт на границе шага (уведомление модели + durable `budget_exhausted`). Неизвестное значение `reason` сводится к `other` |
+
+- **Область — не лейбл.** `user_id`/`project_id`/`session_id` в метрике **запрещены**
+  (ADR-094): кардинальность взорвалась бы, а идентификаторы утекли бы в скрейп. Область
+  (`user`/`project`), период и цифры (`limit`/`used`/`currency`) видны в `details` отказа
+  `429 BUDGET_EXHAUSTED`, в уведомлении модели и в журнале — метрика только считает события.
+- Ошибка записи метрики не влияет на решение о бюджете (бюджет — ограничитель, а не точка
+  отказа инстанса).
+
 ### LLM
 
 Единственная точка — `GatewayProvider.onCall` (или `createLlmCallRecorder` из реестра); метрики
@@ -529,7 +546,8 @@ executor: это третий процесс со своими счётчика�
 Контракт, а не соглашение (ADR-094 п. 5):
 
 - Лейблы — только `method`, `route`, `status`, `provider`, `model`, `kind`, `outcome`, `source`, `op`,
-  `currency`, `backend`, `store`, `metric`, а также `action`/`effect` — только для метрик
+  `currency`, `backend`, `store`, `metric`, `reason` (только для `synth_admission_rejected_total`,
+  ADR-157: `budget_hard`/`budget_soft`, неизвестное → `other`), а также `action`/`effect` — только для метрик
   Authority-слоя (ADR-106 Ф1: `synth_authority_decisions_total`) и `phase`/`tool` — только для
   метрик журнала исполнений (ADR-136a: `synth_command_audit_*`).
 - **`route` — шаблон маршрута**, не сырой путь. Неизвестный/catch-all маршрут сводится к `other`.

@@ -295,6 +295,15 @@ export function createSessionRoutes(
    * Не задан — проверки нет (поведение прежних версий).
    */
   modelAccess?: ModelAccessGate,
+  /**
+   * ADR-157: бюджеты по стоимости/токенам — проверка **до** постановки в очередь
+   * (hard → `429 BUDGET_EXHAUSTED`, `details{scope, period, limit, used, currency?}`).
+   * Принципал — владелец сессии; bypass-роли из правила, восстановление хода
+   * (`metadata.resumed`) — мимо лимита (ADR-155).
+   *
+   * Не задан — проверки нет (поведение прежних версий).
+   */
+  budgetAdmission?: (sessionId: string, message?: Message) => Promise<Error | null>,
 ): Hono {
   const app = new Hono();
   const agentRegistry = orchestrator.agentRegistry;
@@ -1071,7 +1080,7 @@ export function createSessionRoutes(
   // ADMIN|AUDITOR соответственно) — порядок регистрации оставляет её в силе.
   app.route('/', createCoreSessionRoutes(
     { requireAuth: kit.requireAuth },
-    { sessionManager, eventBus, queueManager, processMessage, orchestrator, contextOptimizer, projectStore, profilesStore, requestSessionService, analytics, ...(memory ? { memory } : {}), ...(questionService ? { questionService } : {}), ...(resumeAfterQuestion ? { resumeAfterQuestion } : {}), ...(worktreeService ? { worktreeService } : {}), ...(attachments ? { attachments } : {}), ...(backgroundService ? { backgroundService } : {}), ...(approvalRegistry ? { approvalRegistry } : {}), ...(llmAvailability ? { llmAvailability } : {}), ...(executionProfileCatalog ? { executionProfileCatalog } : {}), ...(browserProfileCatalog ? { browserProfileCatalog } : {}), ...(snippetService ? { snippetService } : {}), ...(resolveProjectWorkspace ? { resolveProjectWorkspace } : {}), ...(scriptService ? { scriptService } : {}), ...(permissionConfig ? { permissionConfig } : {}), ...(commandAudit ? { commandAudit } : {}), ...(defaultWorkingDir ? { defaultWorkingDir } : {}), ...(moveService ? { moveService } : {}), ...(securityAudit ? { securityAudit } : {}), ...(recoveryBudget ? { recoveryBudget } : {}), ...(vaultSecrets ? { vaultSecrets } : {}), ...(secretAuthority ? { secretAuthority } : {}), ...(modelAccess ? { modelAccess } : {}) },
+    { sessionManager, eventBus, queueManager, processMessage, orchestrator, contextOptimizer, projectStore, profilesStore, requestSessionService, analytics, ...(memory ? { memory } : {}), ...(questionService ? { questionService } : {}), ...(resumeAfterQuestion ? { resumeAfterQuestion } : {}), ...(worktreeService ? { worktreeService } : {}), ...(attachments ? { attachments } : {}), ...(backgroundService ? { backgroundService } : {}), ...(approvalRegistry ? { approvalRegistry } : {}), ...(llmAvailability ? { llmAvailability } : {}), ...(executionProfileCatalog ? { executionProfileCatalog } : {}), ...(browserProfileCatalog ? { browserProfileCatalog } : {}), ...(snippetService ? { snippetService } : {}), ...(resolveProjectWorkspace ? { resolveProjectWorkspace } : {}), ...(scriptService ? { scriptService } : {}), ...(permissionConfig ? { permissionConfig } : {}), ...(commandAudit ? { commandAudit } : {}), ...(defaultWorkingDir ? { defaultWorkingDir } : {}), ...(moveService ? { moveService } : {}), ...(securityAudit ? { securityAudit } : {}), ...(recoveryBudget ? { recoveryBudget } : {}), ...(vaultSecrets ? { vaultSecrets } : {}), ...(secretAuthority ? { secretAuthority } : {}), ...(modelAccess ? { modelAccess } : {}), ...(budgetAdmission ? { budgetAdmission } : {}) },
     {
       resolveUserId: async (c) => (await kit.getCurrentUser(c))!.id,
       resolveOwner:  async (c) => (await kit.getCurrentUser(c))!.id,

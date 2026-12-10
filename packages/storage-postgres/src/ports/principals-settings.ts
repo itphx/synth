@@ -66,6 +66,8 @@ const SECTION_KEYS = [
   'permission',
   // Время жизни cookie-сессии (`auth.sessionMaxAgeMinutes`, минуты).
   'auth',
+  // ADR-157: лимиты на пользователя/проект по стоимости и токенам.
+  'budgets',
 ] as const satisfies readonly (keyof RuntimeSettings)[];
 
 const SECTION_KEY_SET: ReadonlySet<string> = new Set<string>(SECTION_KEYS);
@@ -444,6 +446,16 @@ export function createPrincipalSettingsPort(conn: PostgresConnection): SettingsP
     },
     async clearSessionOpsPerMinute(): Promise<void> {
       await deleteSetting(conn, 'sessionOpsPerMinute');
+    },
+
+    async getBudgets(): Promise<RuntimeSettingsValue<'budgets'> | undefined> {
+      return readSetting<RuntimeSettingsValue<'budgets'>>(conn, 'budgets');
+    },
+    async setBudgets(config: RuntimeSettingsValue<'budgets'>): Promise<void> {
+      await writeSetting(conn, 'budgets', config);
+    },
+    async clearBudgets(): Promise<void> {
+      await deleteSetting(conn, 'budgets');
     },
 
     async getAuth(): Promise<RuntimeSettingsValue<'auth'> | undefined> {

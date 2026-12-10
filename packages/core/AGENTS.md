@@ -1015,6 +1015,30 @@
   60 с, ключ — `Authorization`, 429 `RATE_LIMITED` + `Retry-After`) навешен в managed backend
   (`packages/backend/src/routes/sessions.ts`, import/import-batch/export/fork/merge); в
   standalone-core маршрутов импорта/экспорта нет, счётчиков не заводится.
+- **Бюджеты стоимости и токенов (ADR-157).** Лимит расхода на **пользователя** и **проект**
+  (обе оси проверяются, вердикт — максимум: `hard > soft > none`). Контракт —
+  `shared/src/types/budgets.ts` (`BudgetsConfig{defaults{user?,project?}, users?, projects?}`,
+  `BudgetRule{period:'day'|'month', cost{amount,currency}, tokens, mode:'soft'|'hard'|'both',
+  bypassRoles}`, дефолты `day`/`both`/`BYPASS_ROLES=['ADMIN','LEAD']`, `MAX_BUDGET_RECORDS=500`),
+  запись валидируется `budgetsConfigSchema`, чтение — толерантно (`normalizeBudgetsConfig`).
+  Реализация — `budgets/`: `evaluator.ts` (окно UTC; источник — роллапы аналитики
+  `family:'usage'`/`costByCurrency` (ADR-102) с кешем 30 с **плюс** in-memory дельта текущих
+  ходов 10 мин; лимит сравнивается **только в своей валюте**; недоступные роллапы → `degraded`,
+  лимит **fail-closed**), `service.ts` (субъект = владелец сессии + его роли; `admit`/`checkStep`/
+  `recordStepUsage`/`describeUsage`). Швы принуждения: **hard** — общий шов доставки
+  `EnqueueOptions.admission` в `queue/processor.ts` (`enqueueUserMessage`: HTTP-приём,
+  WS-кадр `send_message`, cron/таймеры, фоновые доставки) **и** `claimPending` (сообщение,
+  вернувшееся в очередь, лимит не обходит: остаётся в очереди + `queue.stalled`), отказ →
+  `429 BUDGET_EXHAUSTED` (`details{scope, period, limit, used, currency?}`) либо WS-кадр `error`;
+  **soft** — граница шага в `engine/orchestrator.ts` (уведомление модели, после финала
+  `appendStopRecord` с `reason:'budget_exhausted'` + `status.queueStopped`). Bypass —
+  `metadata.resumed` (recovery/retry, `resume-subagent`, boot, `turn-repair`: иначе остаются
+  незакрытые `tool_call_id`, ADR-155) и роли `bypassRoles` (локальный владелец → `ADMIN`).
+  Секция — **только runtime** (`SettingsRepository.getBudgets/setBudgets/clearBudgets`; в
+  `config.yaml`/env её нет), HTTP — `server/routes/settings-budgets.ts` (`/settings/budgets`,
+  `/settings/budgets/usage`; аудит `scope:'limits'`), метрика —
+  `synth_admission_rejected_total{reason}` (`metrics/collectors/admission.ts`). Своего учёта в
+  тулах/роутах не заводить — иначе лимит обходится сменой транспорта.
 - `server/routes/*` — `health`, `hybrid`, `auth`, `sessions` (`GET /:id/memory` — агрегаты памяти сессии для вкладки «Память», ADR-107; `GET/PATCH /:id/optimization*` (ADR-119) + `POST /:id/optimization/check|cancel-summarization` — вкладка «Контекст», настройки читает движок на core, поэтому маршруты обязаны жить в общей фабрике (в гибриде `remote:` форвардится клиентом); `GET/PUT /:id/mcp` — MCP-скоуп сессии (backend регистрирует свою, более строгую версию раньше); `GET /:id/secrets` — карта обфускации по праву раскрытия (`resolveCanRevealSecrets`); `GET /:id/permissions` — ожидающие ответа подтверждения сессии (ADR-029; восстановление полосы подтверждения после перезагрузки страницы; источник — seam `ChatOrchestrator.listPendingApprovals` → `PermissionApprovalManager.listPending`, состояние в памяти процесса; **плюс** восстановленные после рестарта инстанса ожидания из **хранилища ожиданий** (`storage/ports/pending-approval-repository.ts`; файл `{dataDir}/pending-approvals.json`, in-memory, PostgreSQL — таблица `pending_approvals`, миграции 034/053/054) — с признаком `restored: true` и `held: true` (таймера после рестарта нет); в гибриде `remote:` форвардится клиентом); **счётчик подтверждений в DTO сессии** — поле `pending_approvals` (ADR-029; `serializeSession` c опцией `pendingApprovals`; список сессий и `GET /:id` — источник seam `ChatOrchestrator.listPendingApprovalCounts` → `PermissionApprovalManager.listPendingCounts`; считается один раз на запрос; значение — из реестра ожиданий (живые + восстановленные)); `POST /:id/permissions/:approvalId` — ответ на подтверждение; для **восстановленного** ожидания (`resolvePendingApproval → restored`) ответ фиксирует durable-решение (`allow`/`deny`) и **не** выдаёт грант в сессии (ADR-155 аддендум B2 — исполняет резолвер начала хода; `deferred`/`already_decided` → `200`, `legacy` → прежний путь гранта, `not_replayable` → `409 APPROVAL_NOT_REPLAYABLE`, `not_recorded` → `500 APPROVAL_NOT_RECORDED`), а `hold` → `200` с durable-паузой `timeoutMs:0` (обход `ApprovalRegistry.claim` — привязки к восстановленному id нет); `POST /:id/background` — detach блокирующих прогонов, ADR-111; вложенные маршруты `attachments.ts` — `POST /:id/attachments` / `GET /:id/attachments/:partId`), `messages`, `projects` (`memory` — политика памяти проекта),
   `project-transfer` (publish/fork-local + `GET /:id/publish/progress` — прогресс публикации;
   реестр `remote/transfer-progress.ts`, in-memory, ключ `userId:projectId`, TTL 10 мин),
@@ -1040,6 +1064,13 @@
   ответ `{sessionOpsPerMinute, saved, defaults, source, envLocked, restartRequired:false}`,
   409 `CONFLICT` при env-фиксации, 400 `VALIDATION_ERROR` на `-1`/дробное, аудит
   `scope:'limits'`; core — `requireAuth`, managed — ADMIN),
+  `settings-budgets` (ADR-157: `/settings/budgets` — `createBudgetSettingsRoutes`, бюджеты
+  стоимости/токенов; `GET/PUT/DELETE` (полная замена секции, принимаются и `{…секция}`, и
+  `{value:{…}}`) + `GET /settings/budgets/usage?userId=&projectId=`; ответ
+  `{value, saved, defaults, source, envLocked:false, restartRequired:false}` — `envLocked`
+  всегда `false` (env/config-секции нет), 400 `VALIDATION_ERROR` по zod-схеме, 503 на `usage`
+  без сервиса бюджета, аудит `scope:'limits'`; core — `requireAuth`, managed — чтение ADMIN/LEAD,
+  запись ADMIN),
   `settings-auth` (`/settings/auth` — `createAuthSettingsRoutes`, время жизни сессии
   `auth.sessionMaxAgeMinutes`; резолвер `resolveSessionMaxAge` (env
   `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` > runtime `settings.json`/PG > `config.yaml` > `1440`,

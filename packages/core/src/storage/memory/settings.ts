@@ -35,6 +35,7 @@ import type {
   StickyNotesLimits,
   SshMode,
   ExecutionRuntimeSettings,
+  BudgetsConfig,
 } from '@itphx/synth-shared';
 import type {
   AuditRuntimeSettings,
@@ -481,6 +482,19 @@ export class MemorySettingsRepository implements SettingsRepository {
 
   async clearSessionOpsPerMinute(): Promise<void> {
     this._clear('sessionOpsPerMinute');
+  }
+
+  /** ADR-157: лимиты на пользователя/проект по стоимости и токенам. */
+  async getBudgets(): Promise<BudgetsConfig | undefined> {
+    return this._settings.budgets ? structuredClone(this._settings.budgets) : undefined;
+  }
+
+  async setBudgets(config: BudgetsConfig): Promise<void> {
+    this._patch({ budgets: structuredClone(config) });
+  }
+
+  async clearBudgets(): Promise<void> {
+    this._clear('budgets');
   }
 
   /** Runtime-секция `auth` (TTL cookie-сессии, минуты). */

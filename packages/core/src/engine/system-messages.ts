@@ -597,6 +597,8 @@ export const SYSTEM_MESSAGES = {
   // (про сабагента/отчёт модели) были бы неверны.
   'stop.steps_limit': 'Execution stopped at the step limit ({limit})',
   'stop.context_budget': 'Execution stopped by the context budget ({tokens} tokens, steps: {steps})',
+  'stop.budget_exhausted':
+    'Execution stopped: the {period} budget for {scope} is exhausted ({used} of {limit}{currency})',
   'stop.stopped_by_user': 'Execution stopped by the user',
   'stop.denied': 'Execution stopped: the tool execution request was denied',
   'stop.empty':
@@ -612,6 +614,15 @@ export const SYSTEM_MESSAGES = {
   // был результат с `isError` — модель часто отвечает текстом «я всё сделал»,
   // не исправив вызов. Ремарка идёт **отдельным** сообщением следующего
   // запроса (не в историю) и не повторяется больше одного раза за ход.
+  // --- ADR-157: мягкий лимит бюджета (`turn.budget_exhausted_notice`) ---
+  // Граница шага: лимит исчерпан (soft) — ход доигрывается, но модель получает
+  // уведомление «заверши работу», чтобы не тратить остаток бюджета впустую.
+  // Сообщение идёт **отдельным** сообщением запроса (не в историю), как ремарка
+  // после ошибки инструмента.
+  'turn.budget_exhausted_notice':
+    'Budget exhausted: the {period} {scope} budget is used up ({used} of {limit}{currency}). '
+    + 'Finish the current work now: report what is done and what is left — new requests will be rejected until the period resets.',
+
   'turn.tool_error_remark':
     '[TOOL ERROR] A tool call in this turn returned an error. Do not claim the action is done: '
     + 'either fix the call and retry it, or report the error to the user.',

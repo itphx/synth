@@ -220,7 +220,7 @@ export type ClaimPendingOutcome =
     /** Снимок метаданных после мутации (аналитика/оси). */
     session: SessionMeta;
   }
-  | { claimed: false; reason: 'queue_stopped' | 'not_found' | 'session_missing' };
+  | { claimed: false; reason: 'queue_stopped' | 'not_found' | 'session_missing' | 'budget_exhausted' };
 
 /**
  * **Атомарный** захват сообщения процессором — одна мутация метаданных.
@@ -267,8 +267,26 @@ export async function claimPending(
    * (прежнее поведение; значение доберётся из записи провайдера/глобального
    * дефолта в рантайме).
    */
-  opts?: { retryPolicy?: { maxAttempts: number } },
+  opts?: {
+    retryPolicy?: { maxAttempts: number };
+    /**
+     * ADR-157: hard-лимит бюджета на **захвате** — второй шов принуждения.
+     *
+     * Пути, которые кладут сообщение в очередь мимо `enqueueUserMessage`
+     * (`requeueMessages` после «Стопа», восстановление in-flight хода, прямая
+     * дозапись в `pendingMessages`), обязаны упереться в тот же лимит: иначе
+     * hard-бюджет обходится возвратом сообщения в очередь. Проверка идёт **до**
+     * мутации маркеров — при отказе ход не стартует и ничего не пишется.
+     */
+    admission?: (sessionId: string, message: Message) => Promise<Error | null>;
+  },
 ): Promise<ClaimPendingOutcome> {
+  // ADR-157: hard-бюджет проверяется до захвата (вне лока порта — проверка
+  // асинхронная, а мутация должна остаться одной операцией).
+  if (opts?.admission) {
+    const rejection = await opts.admission(sessionId, message);
+    if (rejection) return { claimed: false, reason: 'budget_exhausted' };
+  }
   type Outcome =
     | { claimed: false; reason: 'queue_stopped' | 'not_found' }
     | { claimed: true; counts: QueueStatePayload };
@@ -371,6 +389,13 @@ export class QueueProcessor {
     resolveMaxAttempts?: (providerName: string | undefined) => Promise<number | undefined>,
     /** Глобальный дефолт ретраев (`llm.maxRetries` из конфига инстанса). */
     globalMaxRetries?: number,
+    /**
+     * ADR-157: второй шов принуждения бюджета — на **захвате** сообщения.
+     * Покрывает пути, которые кладут сообщение в очередь мимо
+     * `enqueueUserMessage` (возврат остатка steer-очереди, восстановление
+     * in-flight хода после рестарта, прямая дозапись в `pendingMessages`).
+     */
+    private _admission?: (sessionId: string, message: Message) => Promise<Error | null>,
   ) {
     this._resolveMaxAttempts = resolveMaxAttempts;
     this._globalMaxRetries = globalMaxRetries;
@@ -750,7 +775,10 @@ export class QueueProcessor {
         // («призрачный ход», D2).
         const claim = await claimPending(
           this.sessionManager, this.sessionId, message, streamId,
-          { retryPolicy: { maxAttempts: turnMaxAttempts } },
+          {
+            retryPolicy: { maxAttempts: turnMaxAttempts },
+            ...(this._admission ? { admission: this._admission } : {}),
+          },
         );
         if (!claim.claimed) {
           // Ход НЕ стартует: элемент вернули в поле ввода/очистили очередь
@@ -762,6 +790,16 @@ export class QueueProcessor {
             'QUEUE',
             `захват сообщения ${message.id} не состоялся (${claim.reason}) — ход не стартует (${this.sessionId})`,
           );
+          // ADR-157: hard-лимит бюджета — сообщение остаётся в очереди (оно не
+          // отвергнуто, а отложено до сброса периода), процессор завершает цикл,
+          // чтобы не крутиться вхолостую. Клиент видит панель «Обработка
+          // остановлена» и подсказку бюджета.
+          if (claim.reason === 'budget_exhausted') {
+            this.eventBus.publish(this.sessionId, 'queue.stalled', {
+              pending_count: session.pendingMessages.length,
+            });
+            this._queueStalledPublished = true;
+          }
           break;
         }
 
@@ -1360,8 +1398,21 @@ export class QueueProcessorManager {
   /** Глобальный дефолт ретраев (`llm.maxRetries`) — реальный дефолт хода. */
   private _globalMaxRetries?: number;
 
+  /**
+   * ADR-157: шов принуждения бюджета на захвате сообщения (второй слой после
+   * приёма). Один экземпляр на процесс — `server/app/deps.ts`.
+   */
+  private _admission?: (sessionId: string, message: Message) => Promise<Error | null>;
+
   setContextOptimizer(optimizer: ContextOptimizer): void {
     this._contextOptimizer = optimizer;
+  }
+
+  /** ADR-157: задать проверку бюджета на захвате сообщения. */
+  setAdmission(
+    admission: ((sessionId: string, message: Message) => Promise<Error | null>) | undefined,
+  ): void {
+    this._admission = admission;
   }
 
   /** ADR-102: включить запись `activity` из точек персиста сообщений. */
@@ -1403,6 +1454,7 @@ export class QueueProcessorManager {
       opts?.resumeMessage,
       this._resolveMaxAttempts,
       this._globalMaxRetries,
+      this._admission,
     );
     this._processors.set(sessionId, processor);
 
@@ -1730,6 +1782,17 @@ export interface EnqueueOptions {
    * пользовательский ввод в конец (FIFO).
    */
   atFront?: boolean;
+  /**
+   * ADR-157: проверка бюджета перед постановкой — **общий шов доставки**.
+   *
+   * Вызывается **до** любой записи (обфускация, `pendingMessages`, события):
+   * отказ (`BudgetExhaustedError`) означает, что в очередь не попадает ничего.
+   * Один шов покрывает HTTP-приём промпта, WS-кадр `send_message`, cron/таймеры
+   * и фоновые уведомления — свой правило-обход в каждом пути не заводится.
+   *
+   * Не задан — проверки нет (совместимость: служебные пути и тесты).
+   */
+  admission?: (sessionId: string, message: Message) => Promise<Error | null>;
 }
 
 /**
@@ -1745,6 +1808,13 @@ export async function enqueueUserMessage(
   obfuscate?: (sessionId: string, message: Message) => Promise<Message>,
   options?: EnqueueOptions,
 ): Promise<Session | null> {
+  // ADR-157: hard-лимит бюджета — отказ **до** любой записи. Ошибка
+  // пробрасывается вызывающему: HTTP-приём отдаёт `429 BUDGET_EXHAUSTED`,
+  // WS — кадр `error`, cron/таймер — запись в лог без постановки в очередь.
+  if (options?.admission) {
+    const rejection = await options.admission(sessionId, message);
+    if (rejection) throw rejection;
+  }
   if (!message.metadata) message.metadata = {};
   if (!message.metadata.stream_id) message.metadata.stream_id = generateStreamId();
 

@@ -69,7 +69,8 @@ describe('ADR-150: таблица причин остановки — переп
       ['denied', 'empty', 'internal', 'orphaned', 'provider_error'].sort(),
     )
     expect(bySeverity('warning')).toEqual(
-      ['context_budget', 'output_limit', 'restart', 'steps_limit'].sort(),
+      // `budget_exhausted` (ADR-157): исчерпан лимит расхода — ограничитель, ход доведён до конца.
+      ['budget_exhausted', 'context_budget', 'output_limit', 'restart', 'steps_limit'].sort(),
     )
     expect(bySeverity('neutral')).toEqual(['stopped_by_user'])
   })

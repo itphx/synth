@@ -28,6 +28,10 @@ import {
   ContextBuilder, ContextOptimizer, ChatOrchestrator,
   enqueueUserMessage,
   requeueMessages,
+  // ADR-157: бюджеты — оценщик расхода (роллапы + дельта) и служба-шов.
+  BudgetEvaluator,
+  BudgetService,
+  createAdmissionMetrics,
   createToolRegistry, createAgentRegistry, McpManager,
   // Планировщик обращений к провайдерам (п.9): единый реестр загрузки на процесс.
   ProviderLoadRegistry,
@@ -723,6 +727,53 @@ export async function createBackendDeps(
   const queueManager = new QueueProcessorManager();
   // ADR-102: пользовательские сообщения персистит процессор — мера `messages_user`.
   queueManager.setAnalytics(analytics);
+
+  // ADR-157: бюджеты (лимиты по стоимости/токенам) — один оценщик и одна служба
+  // на процесс (кеш расхода 30 с + дельта текущих ходов общие для HTTP, WS,
+  // cron/таймеров и движка). В managed-режиме права разграничивает backend
+  // (ADMIN/LEAD на чтение, ADMIN на запись), а решение о лимите — общее ядро.
+  const admissionMetrics = metrics ? createAdmissionMetrics(metrics) : undefined;
+  const budgetEvaluator = new BudgetEvaluator({
+    repo: analyticsRollups,
+    log: (message) => console.warn(message),
+  });
+  const budgetService = new BudgetService({
+    evaluator: budgetEvaluator,
+    settings: settingsStore,
+    sessionMeta: async (sessionId) => {
+      try {
+        const meta = await sessionManager.getSessionMeta(sessionId);
+        if (!meta) return null;
+        return {
+          ...(meta.ownerId ? { ownerId: meta.ownerId } : {}),
+          ...(meta.userId ? { userId: meta.userId } : {}),
+          ...(meta.projectId ? { projectId: meta.projectId } : {}),
+        };
+      } catch {
+        return null;
+      }
+    },
+    ownerRoles: async (ownerId) => (await profilesStore.loadProfile(ownerId))?.roles,
+    ...(admissionMetrics ? { onRejected: admissionMetrics } : {}),
+  });
+  /**
+   * ADR-157: шов hard-бюджета — до постановки в очередь (HTTP, WS, cron,
+   * таймеры, фоновые уведомления). Bypass — восстановление/ремонт
+   * (`metadata.resumed`): это не новый запрос человека, а доигрывание
+   * принятого хода, иначе остались бы незакрытые `tool_call_id` (ADR-155).
+   */
+  const budgetAdmission = async (sessionId: string, message?: Message): Promise<Error | null> => {
+    try {
+      if (message?.metadata?.resumed === true) return null;
+      return await budgetService.admit({ sessionId });
+    } catch (err) {
+      console.warn(
+        `[budgets] проверка не удалась (${sessionId}): ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return null;
+    }
+  };
+  queueManager.setAdmission((sessionId, message) => budgetAdmission(sessionId, message));
 
   // Этап 1 roadmap 0.13 (блок 3): сервис «вопрос пользователю» (`ask_user`).
   //
@@ -2035,6 +2086,8 @@ export async function createBackendDeps(
     ...(executorMcpResolvePool ? { executorMcpResolvePool } : {}),
     // ADR-102: сборщик `usage`/`decision` роллапов (write-path).
     analytics,
+    // ADR-157: бюджет — граница шага + дельта-учёт расхода шага.
+    budgets: budgetService,
     // Журнал решений по подтверждениям прав (`scope:'permission'`): цикл хода
     // пишет автоматические решения по правилам (режим `all`), менеджер
     // ожиданий — все исходы подтверждения (`onDecision` внутри оркестратора).
@@ -3278,6 +3331,9 @@ export async function createBackendDeps(
     commandPolicyProvider,
     // ADR-102 (волна 1): порт пред-агрегированных роллапов аналитики — для роутов отчётов.
     analyticsRollups,
+    // ADR-157: бюджеты — служба (`/settings/budgets/usage`) и шов принуждения.
+    budgetService,
+    budgetAdmission,
     // ADR-102: write-path — сборщик роллапов (+ остановка hook-подписки и pruner'а).
     analytics,
     detachAnalyticsHooks,

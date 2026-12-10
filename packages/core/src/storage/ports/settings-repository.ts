@@ -15,6 +15,7 @@ import type {
   StickyNotesLimits,
   SshMode,
   ExecutionRuntimeSettings,
+  BudgetsConfig,
 } from '@itphx/synth-shared';
 import type {
   AuditRuntimeSettings,
@@ -242,6 +243,17 @@ export interface SettingsRepository {
   getSessionOpsPerMinute(): Promise<number | undefined>;
   setSessionOpsPerMinute(value: number): Promise<void>;
   clearSessionOpsPerMinute(): Promise<void>;
+
+  /**
+   * ADR-157: runtime-секция `budgets` — лимиты на пользователя/проект по
+   * стоимости и токенам. `undefined` — секция не задана (лимитов нет).
+   *
+   * Применяется **сразу** (`restartRequired: false`): оценщик читает правила на
+   * каждое решение, кеш расхода — только на цифры (30 с).
+   */
+  getBudgets(): Promise<BudgetsConfig | undefined>;
+  setBudgets(config: BudgetsConfig): Promise<void>;
+  clearBudgets(): Promise<void>;
 
   /**
    * Runtime-секция `auth` (`auth.sessionMaxAgeMinutes` — TTL cookie-сессии, минуты).

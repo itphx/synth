@@ -145,3 +145,5 @@ export * from './vault-secrets.js';
 // `⟦SYNTH_SECRET:<проект>/<имя>[:<ключ>]⟧`, разбор и сборка (browser-safe:
 // правило формата одно для ядра, UI и тестов).
 export * from './vault-secret-token.js';
+// ADR-157: лимиты на пользователя/проект по стоимости и токенам (контракт
+export * from './budgets.js';

@@ -1,11 +1,13 @@
-// Плашка над композером: отправка заблокирована провайдером/моделью или
-// исчерпанным балансиром (ADR-156).
+// Плашка над композером: отправка заблокирована провайдером/моделью,
+// исчерпанным балансиром (ADR-156) или исчерпанным лимитом расхода (бюджет).
 //
 // Ошибки приходят от `POST /sessions/:id/prompt`:
 // - `400 PROVIDER_DISABLED` / `MODEL_DISABLED` с `details {provider, model?}` —
 //   пара отключена администратором;
 // - `409 MODEL_GROUP_EXHAUSTED` с `details {group, reasons[]}` — у выбранной
-//   модель-группы не осталось живого варианта.
+//   модель-группы не осталось живого варианта;
+// - `429 BUDGET_EXHAUSTED` с `details {scope, period, limit, used, currency}` —
+//   израсходован лимит пользователя/проекта за период (мягкий/жёсткий).
 //
 // Текст — по коду, чтобы человек видел, что именно выбрать заново; общий тост
 // «ошибка отправки» для этих кодов не дублируется. Для исчерпанной группы
@@ -15,10 +17,15 @@
 // вариант или выбрать другую модель.
 
 import { useI18n } from '@/lib/i18n'
+import { formatMoney } from '@/lib/currency'
 import { ComposerBanner } from './ComposerBanner'
 
 /** Коды отказа отправки, для которых показывается понятная плашка. */
-export type SendBlockedCode = 'PROVIDER_DISABLED' | 'MODEL_DISABLED' | 'MODEL_GROUP_EXHAUSTED'
+export type SendBlockedCode =
+  | 'PROVIDER_DISABLED'
+  | 'MODEL_DISABLED'
+  | 'MODEL_GROUP_EXHAUSTED'
+  | 'BUDGET_EXHAUSTED'
 
 /** Причина отбраковки варианта группы (`details.reasons[]`). */
 export interface SendBlockedReason {
@@ -26,6 +33,20 @@ export interface SendBlockedReason {
   model?: string
   /** Машинный код причины (`provider_disabled`, `model_missing`, …). */
   code: string
+}
+
+/** Исчерпанный бюджет (`429 BUDGET_EXHAUSTED`): что именно и насколько превышено. */
+export interface SendBlockedBudget {
+  /** `user` | `project` — чей лимит исчерпан. */
+  scope?: string
+  /** `day` | `month` — период лимита (UTC). */
+  period?: string
+  /** Предел в валюте лимита. */
+  limit?: number
+  /** Израсходовано в валюте лимита. */
+  used?: number
+  /** ISO-код валюты лимита. */
+  currency?: string
 }
 
 export interface SendBlockedState {
@@ -36,6 +57,8 @@ export interface SendBlockedState {
   group?: string
   /** Причины отказа по вариантам (`MODEL_GROUP_EXHAUSTED`). */
   reasons?: SendBlockedReason[]
+  /** Детали исчерпанного бюджета (`BUDGET_EXHAUSTED`). */
+  budget?: SendBlockedBudget
 }
 
 /** Строка непустая — только тогда её показываем. */
@@ -64,6 +87,29 @@ function reasonsOf(details: unknown): SendBlockedReason[] {
   return reasons
 }
 
+/** `details` валютного/числового поля бюджета (мусор отбрасывается). */
+function num(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+/** Детали исчерпанного бюджета из `details` (пустые — `undefined`). */
+function budgetOf(details: unknown): SendBlockedBudget | undefined {
+  if (!details || typeof details !== 'object') return undefined
+  const body = details as Record<string, unknown>
+  const budget: SendBlockedBudget = {}
+  const scope = str(body.scope)
+  if (scope) budget.scope = scope
+  const period = str(body.period)
+  if (period) budget.period = period
+  const limit = num(body.limit)
+  if (limit !== undefined) budget.limit = limit
+  const used = num(body.used)
+  if (used !== undefined) budget.used = used
+  const currency = str(body.currency)
+  if (currency) budget.currency = currency
+  return Object.keys(budget).length > 0 ? budget : undefined
+}
+
 /** Код ошибки отправки → состояние плашки (прочие коды — `null`). */
 export function sendBlockedFromError(error: unknown): SendBlockedState | null {
   if (!error || typeof error !== 'object') return null
@@ -72,6 +118,7 @@ export function sendBlockedFromError(error: unknown): SendBlockedState | null {
     code !== 'PROVIDER_DISABLED'
     && code !== 'MODEL_DISABLED'
     && code !== 'MODEL_GROUP_EXHAUSTED'
+    && code !== 'BUDGET_EXHAUSTED'
   ) {
     return null
   }
@@ -83,6 +130,7 @@ export function sendBlockedFromError(error: unknown): SendBlockedState | null {
   const group =
     details && typeof details === 'object' ? str((details as { group?: unknown }).group) : undefined
   const reasons = code === 'MODEL_GROUP_EXHAUSTED' ? reasonsOf(details) : []
+  const budget = code === 'BUDGET_EXHAUSTED' ? budgetOf(details) : undefined
 
   return {
     code,
@@ -90,6 +138,7 @@ export function sendBlockedFromError(error: unknown): SendBlockedState | null {
     ...(model ? { model } : {}),
     ...(group ? { group } : {}),
     ...(reasons.length > 0 ? { reasons } : {}),
+    ...(budget ? { budget } : {}),
   }
 }
 
@@ -133,6 +182,40 @@ export function SendBlockedPanel({ state }: { state: SendBlockedState }) {
             })}
           </ul>
         )}
+      </ComposerBanner>
+    )
+  }
+
+  if (state.code === 'BUDGET_EXHAUSTED') {
+    // Лимит расхода — не сбой провайдера: тон «предупреждение», текст называет
+    // период и сколько уже израсходовано, подсказка объясняет разницу между
+    // мягким и жёстким лимитом (у мягкого текущий ход доигрывается).
+    const budget = state.budget
+    const detailComplete =
+      budget !== undefined
+      && budget.limit !== undefined
+      && budget.used !== undefined
+      && budget.period !== undefined
+    const money = (value: number): string =>
+      budget?.currency ? formatMoney(value, budget.currency) : String(value)
+    const title = detailComplete
+      ? t('chat.sendBlocked.budgetExhausted', {
+          period: t(`chat.sendBlocked.budgetPeriod.${budget.period}`),
+          used: money(budget.used!),
+          limit: money(budget.limit!),
+        })
+      : t('chat.sendBlocked.budgetExhaustedNoDetails')
+
+    return (
+      <ComposerBanner
+        variant="warning"
+        icon="alert"
+        testId="send-blocked-panel"
+        title={title}
+      >
+        <div className="text-[0.6875rem] text-muted-foreground" data-testid="send-blocked-budget-hint">
+          {t('chat.sendBlocked.budgetHint')}
+        </div>
       </ComposerBanner>
     )
   }

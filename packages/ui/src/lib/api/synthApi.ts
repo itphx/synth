@@ -48,6 +48,8 @@ import { observabilityApi } from './observability'
 import { attachmentsApi } from './settings-attachments'
 import { agentsLimitsApi } from './agentsLimits'
 import { requestLimitsApi } from './requestLimits'
+// Лимиты и бюджеты расхода (`/settings/budgets`, `/settings/budgets/usage`).
+import { budgetsApi } from './budgets'
 // Время жизни cookie-сессии (`auth.sessionMaxAgeMinutes`) — runtime-настройка.
 import { authSessionApi } from './authSession'
 import { sshSettingsApi } from './settings-ssh'
@@ -422,6 +424,19 @@ export type {
 } from './maintenance'
 export type { AgentsLimitsSettings, AgentsLimitsSource } from './agentsLimits'
 export type { RequestLimitsSettings, RequestLimitsSource } from './requestLimits'
+export type {
+  BudgetCostLimit,
+  BudgetExceeded,
+  BudgetMode,
+  BudgetPeriod,
+  BudgetRule,
+  Budgets,
+  BudgetsSettings,
+  BudgetsSource,
+  BudgetUsage,
+  BudgetUsageEntry,
+  BudgetUsageParams,
+} from './budgets'
 export type { AuthSessionSettings, AuthSessionSource } from './authSession'
 export type { SshSettings, SshMode, SshModeSource } from './settings-ssh'
 export type {
@@ -754,6 +769,9 @@ export const synthApi = {
   ...agentsLimitsApi,
   // Лимит тяжёлых операций с сессиями: имена домена уникальны (`getRequestLimits` и т.д.).
   ...requestLimitsApi,
+  // Лимиты и бюджеты: имена домена уникальны (`getBudgets`/`saveBudgets`/
+  // `resetBudgets`/`getBudgetUsage`) — префикс домена вместо коротких `get`.
+  ...budgetsApi,
   // Время жизни cookie-сессии: имена домена уникальны (`getAuthSession` и т.д.).
   ...authSessionApi,
   ...sshSettingsApi,

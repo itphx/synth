@@ -2777,6 +2777,77 @@ limits:
   there are no counters: the import/export routes do not exist in the core build, and
   `fork`/`merge` are not limited there (the limiter is passed in as backend middleware).
 
+### Cost and token budgets (`budgets.*`, runtime only)
+
+A **spend** limit — how much a user or a project may spend per calendar day or month: in cost
+(in one currency) and/or in tokens. Decision — [ADR-157](../arch_decisions/adr-157-cost-token-budgets.md);
+HTTP contract — [docs/API_V2.md](./API_V2.md) §5.21, the rejection metric —
+[docs/OBSERVABILITY.md](../OBSERVABILITY.md).
+
+The section lives **in the runtime only** (`settings.json`/PG) — there is no such section in
+`config.yaml` and no env override: the rules are numerous and structural, and a declarative form
+in the config was deliberately not introduced. It is configured in the UI (Settings →
+“Limits and budgets”) or via `GET/PUT/DELETE /api/v2/settings/budgets`; the current spend —
+`GET /api/v2/settings/budgets/usage?userId=&projectId=`.
+
+| Field | Purpose | Default |
+|-------|---------|---------|
+| `budgets.defaults.user`, `budgets.defaults.project` | Default rule for all users/projects without an individual record | not set (no limit) |
+| `budgets.users.<userId>`, `budgets.projects.<projectId>` | Individual rule of a scope; wins over `defaults`; at most 500 records per map | — |
+| `budgets.*.period` | Limit period: `day` (calendar day, UTC) or `month` (calendar month, UTC) | `day` |
+| `budgets.*.cost` | Money limit `{amount ≥ 0, currency}`; `currency` from `RUB`/`USD`/`CNY` (the provider catalog) | not set |
+| `budgets.*.tokens` | Total token limit (input + output + cache read/write + reasoning), integer ≥ 0 | not set |
+| `budgets.*.mode` | `soft` — let the running turn finish; `hard` — reject new requests; `both` — both | `both` |
+| `budgets.*.bypassRoles` | Roles the limit does not apply to (at most 16); an empty list means the default `["ADMIN","LEAD"]` | `["ADMIN","LEAD"]` |
+
+- **One currency per limit.** A rule compares the spend **only in `cost.currency`**: the instance
+  has no exchange rates, so spend in another currency does not bring the limit closer — it is shown
+  separately in the `usage` report (`costByCurrency`). A combined ceiling in two currencies means two
+  rules (one per scope).
+- **The period is a calendar period in UTC.** The `day` window starts at the beginning of the
+  current UTC day, `month` — at the 1st of the current UTC month, up to the current day inclusive.
+  These are the same days the analytics rollups are aggregated by
+  ([ADR-102](../arch_decisions/adr-102-analytics-reports.md)); the window is never computed in the
+  instance TZ — otherwise the limit and the report would diverge.
+- **The spend source is the analytics rollups plus a delta.** The base is the `usage` aggregate for
+  the window (a 30 s cache); on top of it sits an in-memory delta of the steps already made by the
+  running turns (lives 10 min): without it the limit would not see the spend of a turn until it is
+  finalised, and one long turn could overspend the threshold many times over. The error direction is
+  deliberate — towards refusal (the limit may trip one step early).
+- **Fail-closed when the rollups are unavailable.** If the rollup port is unavailable (degraded
+  storage, [ADR-098](../arch_decisions/adr-098-storage-degraded-recovery.md)), the spend is treated as
+  unknown and the limit as **exhausted** according to the rule mode: “no data” does not mean “no
+  restriction”. The marker is `degraded: true` in the `usage` report plus a log warning (at most once
+  a minute).
+- **Modes.** `soft` is checked at the step boundary: the running turn is played out to the end (the
+  model is told to finish the work), and after the final a durable stop reason `budget_exhausted` and
+  `status.queue_stopped` are written (the next turn does not start without a human or new input).
+  `hard` is checked before the message is queued — at the shared delivery seam: the HTTP prompt
+  intake → `429 BUDGET_EXHAUSTED` with `details{scope, period, limit, used, currency?}`, the WS
+  `send_message` frame → an `error` frame with the same code, a cron/timer and a background delivery
+  → a log entry with nothing queued (a message returned to the queue does not bypass the limit
+  either — the check is repeated at the claim).
+- **Bypass.** The limit does not apply to recovery and repair (`metadata.resumed`: recovery/retry,
+  `resume-subagent`, boot replay, `turn-repair` — replaying an already accepted turn, not new spend)
+  and to the `bypassRoles` roles — by default `ADMIN` (manages the limits and must not lock itself
+  out) and `LEAD` (instance-wide oversight). The standalone local owner has the `ADMIN` role and
+  therefore is out of the limit by default.
+- **Applied without a restart.** The rules are read on every accept/step decision, so
+  `PUT`/`DELETE /api/v2/settings/budgets` takes effect immediately (`restartRequired: false`), and the
+  usage cache and the subject cache are reset on a mutation — a new limit does not wait for the TTL.
+  The source of the effective value (`runtime`/`default`) is returned in the response; `envLocked` is
+  always `false` (there is no env override for the section).
+- **Permissions and audit.** Read — `ADMIN`/`LEAD` (managed), write — `ADMIN`; mutations are written
+  to the decision journal `scope:'limits'` (the same scope as `limits.sessionOpsPerMinute`).
+
+```json
+{
+  "defaults": { "user": { "period": "day", "cost": { "amount": 5, "currency": "USD" }, "mode": "both" } },
+  "users": { "u_42": { "period": "month", "tokens": 2000000, "mode": "soft" } },
+  "projects": { "prj_7": { "period": "month", "cost": { "amount": 100, "currency": "RUB" }, "bypassRoles": ["ADMIN", "LEAD", "OWNER"] } }
+}
+```
+
 ### Session lifetime (`auth.sessionMaxAgeMinutes`)
 
 How long a cookie session lives — both in **managed** (`user_session`) and in **standalone**

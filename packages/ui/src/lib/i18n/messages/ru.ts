@@ -308,6 +308,7 @@ export const dict = {
   'settings.category.routing': 'Маршрутизация',
 
   'settings.category.security': 'Безопасность',
+  'settings.category.budgets': 'Лимиты и бюджеты',
   // Лимит тяжёлых операций с сессиями (импорт/экспорт/форк/merge), на креденту.
   'settings.security.requestLimits.title': 'Лимиты запросов',
   'settings.security.requestLimits.description': 'Тяжёлые операции с сессиями — импорт, экспорт, форк и merge — ограничены числом запросов в минуту на креденту. Применяется без перезапуска.',
@@ -328,6 +329,87 @@ export const dict = {
   'settings.security.requestLimits.source.runtime': 'runtime',
   'settings.security.requestLimits.source.config': 'из конфига',
   'settings.security.requestLimits.source.default': 'по умолчанию',
+  // Лимиты и бюджеты (раздел «Лимиты и бюджеты», `/settings/budgets`):
+  // правило расхода на пользователя/проект за календарный период UTC.
+  'settings.budgets.description': 'Лимиты расхода по пользователю и проекту за календарный день или месяц (UTC). Укажите предел в стоимости и/или токенах; пустое поле — лимита нет. Применяется без перезапуска.',
+  'settings.budgets.source.env': 'из env',
+  'settings.budgets.source.runtime': 'runtime',
+  'settings.budgets.source.config': 'из конфига',
+  'settings.budgets.source.default': 'по умолчанию',
+  'settings.budgets.unsaved': 'не сохранено',
+  'settings.budgets.envBanner': 'Значения заданы через переменные окружения — изменение из UI недоступно.',
+  'settings.budgets.loadError': 'Не удалось загрузить лимиты и бюджеты',
+  'settings.budgets.retry': 'Повторить',
+  'settings.budgets.saved': 'Лимиты и бюджеты сохранены',
+  'settings.budgets.saveError': 'Не удалось сохранить: {error}',
+  'settings.budgets.reset': 'Сбросить',
+  'settings.budgets.resetDone': 'Лимиты и бюджеты сброшены к значению по умолчанию',
+  'settings.budgets.resetError': 'Не удалось сбросить: {error}',
+  'settings.budgets.conflict': 'Значения заданы через env — изменение из UI недоступно.',
+  'settings.budgets.defaults.user.title': 'Для пользователя',
+  'settings.budgets.defaults.user.description': 'Действует на всех пользователей, у которых нет собственного переопределения. ADMIN и LEAD по умолчанию вне лимита.',
+  'settings.budgets.defaults.project.title': 'Для проекта',
+  'settings.budgets.defaults.project.description': 'Действует на все проекты, у которых нет собственного переопределения.',
+  'settings.budgets.rule.period': 'Период',
+  'settings.budgets.rule.period.day': 'день',
+  'settings.budgets.rule.period.month': 'месяц',
+  'settings.budgets.rule.cost': 'Стоимость',
+  'settings.budgets.rule.costHint': 'Предел в одной валюте: расход в другой валюте с ним не смешивается и показывается отдельно.',
+  'settings.budgets.rule.tokens': 'Токены',
+  'settings.budgets.rule.tokensHint': 'Предел входных и выходных токенов за период (целое число).',
+  'settings.budgets.rule.tokensShort': 'ток.',
+  'settings.budgets.rule.mode': 'Режим',
+  'settings.budgets.rule.modeHint': 'Мягкий — текущий ход доигрывается, новые запросы после него отклоняются. Жёсткий — новые запросы отклоняются сразу (429 BUDGET_EXHAUSTED).',
+  'settings.budgets.rule.mode.soft': 'мягкий',
+  'settings.budgets.rule.mode.hard': 'жёсткий',
+  'settings.budgets.rule.mode.both': 'оба',
+  'settings.budgets.rule.bypassRoles': 'Роли вне лимита',
+  'settings.budgets.rule.bypassRolesHint': 'Роли, на которые лимит не действует (по умолчанию ADMIN и LEAD).',
+  'settings.budgets.rule.bypassRolesEmpty': 'Никого не исключаем — лимит действует на все роли',
+  'settings.budgets.rule.noLimit': 'без лимита',
+  'settings.budgets.rule.noLimits': 'без пределов',
+  'settings.budgets.rule.errors.amountInvalid': 'Сумма должна быть неотрицательным числом',
+  'settings.budgets.rule.errors.tokensInvalid': 'Токены — целое число ≥ 0',
+  'settings.budgets.rule.errors.currencyRequired': 'Для заданной суммы укажите валюту',
+  'settings.budgets.rule.errors.ruleEmpty': 'Задайте хотя бы один предел — сумму или токены',
+  'settings.budgets.overrides.empty': 'Переопределений нет — действуют значения по умолчанию',
+  'settings.budgets.overrides.add': 'Добавить',
+  'settings.budgets.overrides.addTitle': 'Добавить переопределение',
+  'settings.budgets.overrides.edit': 'Изменить',
+  'settings.budgets.overrides.remove': 'Удалить',
+  'settings.budgets.overrides.idRequired': 'Укажите ID',
+  'settings.budgets.overrides.idDuplicate': 'Такое переопределение уже есть',
+  'settings.budgets.overrides.userId': 'ID пользователя',
+  'settings.budgets.overrides.projectId': 'ID проекта',
+  'settings.budgets.overrides.users.title': 'Переопределения по пользователям',
+  'settings.budgets.overrides.users.description': 'Своё правило для конкретного пользователя (заменяет значение по умолчанию).',
+  'settings.budgets.overrides.projects.title': 'Переопределения по проектам',
+  'settings.budgets.overrides.projects.description': 'Своё правило для конкретного проекта (заменяет значение по умолчанию).',
+  'settings.budgets.id.placeholder': 'например, u_123',
+  'settings.budgets.id.fromCatalog': 'Из каталога',
+  'settings.budgets.usage.title': 'Сейчас израсходовано',
+  'settings.budgets.usage.description': 'Расход за текущий календарный период (день или месяц UTC). Валюты не суммируются: остаток считается только в валюте лимита.',
+  'settings.budgets.usage.user': 'Пользователь',
+  'settings.budgets.usage.project': 'Проект',
+  'settings.budgets.usage.refresh': 'Обновить',
+  'settings.budgets.usage.loadError': 'Не удалось получить расход',
+  'settings.budgets.usage.noData': 'Расход не найден (нет запросов за период)',
+  'settings.budgets.usage.noSpend': 'нет расхода',
+  'settings.budgets.usage.noLimit': 'без лимита',
+  'settings.budgets.usage.cost': 'Стоимость',
+  'settings.budgets.usage.tokens': 'Токены',
+  'settings.budgets.usage.limit': 'Лимит',
+  'settings.budgets.usage.remaining': 'Остаток',
+  'settings.budgets.usage.otherCurrencies': 'В других валютах',
+  'settings.budgets.usage.window': 'окно: {from} — {to} (UTC)',
+  'settings.budgets.usage.degraded': 'Учёт расхода недоступен (хранилище деградировано): лимит действует, цифры могут быть неполными.',
+  'settings.budgets.usage.period.day': 'за день',
+  'settings.budgets.usage.period.month': 'за месяц',
+  'settings.budgets.usage.exceeded.none': 'в пределах лимита',
+  'settings.budgets.usage.exceeded.soft': 'мягкий лимит исчерпан',
+  'settings.budgets.usage.exceeded.hard': 'жёсткий лимит исчерпан',
+  'settings.help.budgets.defaults': 'Правило бюджета: период (календарный день/месяц UTC), денежный предел в одной валюте и/или предел токенов, режим исчерпания и роли вне лимита. Пустое поле = лимита нет.',
+  'settings.help.budgets.usage': 'Снимок расхода за текущий период. Читается по кнопке «Обновить» (автоопроса нет). Расход в валюте, отличной от валюты лимита, показан отдельно и в остаток не входит.',
   // Время жизни cookie-сессии (`auth.sessionMaxAgeMinutes`) — runtime-настройка.
   'settings.security.authSession.title': 'Время жизни сессии',
   'settings.security.authSession.description': 'Сколько действует вход в интерфейс (cookie-сессия). Применяется к новым входам без перезапуска.',
@@ -2235,6 +2317,9 @@ export const dict = {
   'chat.notice.stopReason.stepsLimitDelivered': 'лимит шагов (отчёт получен)',
   'chat.notice.stopReason.stepsLimitNoReport': 'лимит шагов (отчёта нет)',
   'chat.notice.stopReason.context_budget': 'бюджет контекста',
+  // Лимит расхода исчерпан (параллельно ядру: пока не входит в union
+  // `StopReason`, UI показывает его через `lib/stopReason.ts` → extras).
+  'chat.notice.stopReason.budget_exhausted': 'бюджет исчерпан',
   'chat.notice.stopReason.stopped_by_user': 'остановлено пользователем',
   'chat.notice.stopReason.denied': 'отказ в правах',
   'chat.notice.stopReason.output_limit': 'лимит вывода',
@@ -2473,6 +2558,12 @@ export const dict = {
   'chat.streamError.compactDone': 'Контекст сжат: {tokens} токенов',
   'chat.sendBlocked.providerDisabled': 'Провайдер «{provider}» отключён — выберите другую модель',
   'chat.sendBlocked.modelDisabled': 'Модель {provider}/{model} отключена — выберите другую модель',
+  // `429 BUDGET_EXHAUSTED`: лимит расхода исчерпан (`details{scope, period, limit, used, currency}`).
+  'chat.sendBlocked.budgetExhausted': 'Достигнут лимит бюджета за {period}: израсходовано {used} из {limit}',
+  'chat.sendBlocked.budgetExhaustedNoDetails': 'Достигнут лимит бюджета — новые запросы отклонены',
+  'chat.sendBlocked.budgetHint': 'Мягкий лимит — допишите текущий ход. Жёсткий лимит — обратитесь к администратору.',
+  'chat.sendBlocked.budgetPeriod.day': 'день',
+  'chat.sendBlocked.budgetPeriod.month': 'месяц',
   // ADR-156: у выбранного балансира не осталось живого варианта
   'chat.sendBlocked.groupExhausted':
     'Балансир «{group}» исчерпан — ни один его вариант сейчас недоступен',
@@ -4771,6 +4862,9 @@ export const dict = {
   'router.quota_exceeded': 'Исчерпана квота провайдера (лимит плана или биллинга)',
   'stop.steps_limit': 'Исполнение остановлено лимитом шагов ({limit})',
   'stop.context_budget': 'Исполнение остановлено бюджетом контекста ({tokens} токенов, шагов: {steps})',
+  // ADR-157: исчерпан бюджет расхода области (`user`/`project`) за период.
+  'stop.budget_exhausted':
+    'Исполнение остановлено: исчерпан бюджет области «{scope}» за «{period}» — израсходовано {used} из {limit} {currency}',
   'stop.stopped_by_user': 'Исполнение остановлено пользователем',
   'stop.denied': 'Исполнение остановлено: запрос на вызов инструмента отклонён',
   'stop.empty':
@@ -4785,6 +4879,11 @@ export const dict = {
   'turn.tool_error_remark':
     '[ОШИБКА ИНСТРУМЕНТА] Вызов инструмента в этом ходе вернул ошибку. '
     + 'Не утверждай, что действие выполнено: либо исправь вызов и повтори его, либо сообщи об ошибке пользователю.',
+  // ADR-157: уведомление модели в текущем ходе, что бюджет области исчерпан
+  // (мягкий режим): ход доигрывается, новые запросы не принимаются.
+  'turn.budget_exhausted_notice':
+    '[budget_exhausted] Исчерпан бюджет области «{scope}» за «{period}»: израсходовано {used} из {limit} {currency}. '
+    + 'Заверши текущую работу без новых тяжёлых вызовов и отчитайся о результате.',
 
   // --- Фоновые саб-агенты и лимит шагов (этап 1 roadmap 0.13, блок 4) ---
   'task.steps_limit':

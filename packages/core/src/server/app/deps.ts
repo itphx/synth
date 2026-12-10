@@ -268,6 +268,11 @@ import { createLocalOwnerResolver, LOCAL_USER_ID } from '../local-owner.js';
 // ACL моделей: единый резолвер доступа (роли/пользователи/группы) и его шов для
 // точек входа — HTTP, WS и движок спрашивают один и тот же объект.
 import { resolveSessionModelAccessPrincipal, type ModelAccessGate, type ModelAccessPrincipal } from '../../models/model-access.js';
+// ADR-157: бюджеты — оценщик расхода (роллапы + дельта) и служба-шов.
+import { BudgetEvaluator } from '../../budgets/evaluator.js';
+import { BudgetService } from '../../budgets/service.js';
+import { BudgetExhaustedError } from '../../budgets/types.js';
+import { createAdmissionMetrics } from '../../metrics/collectors/admission.js';
 // ADR-156: модель-группы (балансиры) — сервис резолва варианта, проба загрузки
 // (реестр планировщика), окно здоровья вариантов и реестр опробованных в ходу
 // пар (failover на повторе шага).
@@ -852,6 +857,11 @@ export async function createStandaloneDeps(
   // ADR-102: процессор очереди персистит пользовательские сообщения — его
   // точка записи инкрементирует `activity.messages_user`.
   queueManager.setAnalytics(analytics);
+  // ADR-157: второй слой принуждения — на захвате сообщения (пути, которые
+  // кладут в очередь мимо `enqueueUserMessage`). Late-bound: служба бюджета
+  // создаётся ниже (ей нужны `sessionManager`/профили).
+  let budgetAdmissionRef: (sessionId: string, message?: Message) => Promise<Error | null> = async () => null;
+  queueManager.setAdmission((sessionId, message) => budgetAdmissionRef(sessionId, message));
   // Пакет «индивидуальные параметры провайдера»: эффективное число попыток
   // хода — запись провайдера сессии (`retry.maxAttempts`) → глобальный
   // `llm.maxRetries` → `LLM_MAX_ATTEMPTS` (0 — без ретраев). Каталог читается
@@ -1507,6 +1517,67 @@ export async function createStandaloneDeps(
     projectDataDir: `${dataDir}/projects`,
     defaultLanguage: 'ru',
   });
+
+  // ADR-157: бюджеты (лимиты по стоимости/токенам) — **один** оценщик и **одна**
+  // служба на процесс. Причина одна: кеш расхода (30 с) и дельта-учёт текущих
+  // ходов должны быть общими для HTTP-приёма, WS, cron/таймеров и движка —
+  // иначе каждый путь считал бы расход по-своему и лимит обходился бы сменой
+  // транспорта.
+  //
+  // Источник истины — роллапы аналитики (`analyticsRollups`, ADR-102); в
+  // деградированном хранилище порт недоступен → лимит действует **fail-closed**
+  // (ADR-157 §2): «нет данных» не означает «нет ограничения».
+  const admissionMetrics = metrics ? createAdmissionMetrics(metrics) : undefined;
+  const budgetEvaluator = new BudgetEvaluator({
+    repo: analyticsRollups,
+    log: (message) => warning('BUDGETS', message),
+  });
+  const budgetService = new BudgetService({
+    evaluator: budgetEvaluator,
+    settings: settingsStore,
+    sessionMeta: async (sessionId) => {
+      try {
+        const meta = await sessionManager.getSessionMeta(sessionId);
+        if (!meta) return null;
+        return {
+          ...(meta.ownerId ? { ownerId: meta.ownerId } : {}),
+          ...(meta.userId ? { userId: meta.userId } : {}),
+          ...(meta.projectId ? { projectId: meta.projectId } : {}),
+        };
+      } catch {
+        return null;
+      }
+    },
+    ownerRoles: async (ownerId) => (await profilesStore.loadProfile(ownerId))?.roles,
+    isLocalOwner: (ownerId) => localOwnerResolver.isLocalOwner(ownerId),
+    ...(admissionMetrics ? { onRejected: admissionMetrics } : {}),
+  });
+  /**
+   * Шов принуждения hard-бюджета (ADR-157 §3). Вызывается **до** постановки
+   * сообщения в очередь — HTTP, WS, cron/таймеры и фоновые уведомления идут
+   * сюда, поэтому свой правило-обход в каждом транспорте не заводится.
+   *
+   * Bypass — восстановление и ремонт (`metadata.resumed`, recovery/retry,
+   * `resume-subagent`, boot-доигрывание, turn-repair): это не новый запрос
+   * человека, а доигрывание уже принятого. Иначе hard-лимит оставил бы
+   * незакрытые `tool_call_id` и следующий ход получил бы 400 от провайдера
+   * (ADR-155).
+   */
+  const budgetAdmission = async (sessionId: string, message?: Message): Promise<Error | null> => {
+    try {
+      if (message?.metadata?.resumed === true) return null;
+      return await budgetService.admit({ sessionId });
+    } catch (err) {
+      // Ошибка самого шва (а не отказ) не должна запрещать ввод: лимит —
+      // ограничитель, а не точка отказа инстанса.
+      warning(
+        'BUDGETS',
+        `проверка бюджета не удалась (${sessionId}): ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return null;
+    }
+  };
+  budgetAdmissionRef = budgetAdmission;
 
   const providerCache = new Map<string, ProviderConfig>();
   (await providerStore.list()).forEach((p) => {
@@ -2283,6 +2354,10 @@ export async function createStandaloneDeps(
     ...(executorMcpResolvePool ? { executorMcpResolvePool } : {}),
     // ADR-102: сборщик `usage`/`decision` роллапов (write-path).
     analytics,
+    // ADR-157: бюджет — граница шага (уведомление модели) и дельта-учёт шага.
+    // Hard-отказ новым запросам живёт на общем шве доставки (не здесь): движок
+    // обязан доиграть уже принятый ход, иначе останутся незакрытые вызовы.
+    budgets: budgetService,
     // Журнал решений по подтверждениям прав (`scope:'permission'`): цикл хода
     // пишет автоматические решения по правилам (режим `all`), менеджер
     // ожиданий — все исходы подтверждения (`onDecision` внутри оркестратора).
@@ -2998,10 +3073,28 @@ export async function createStandaloneDeps(
         // Запускает процессор (постановка + старт) — как обычный user-промпт.
         // ADR-036: обфускация user-сообщения ДО сохранения в историю (паритет с
         // prompt-путём — routes/sessions.ts).
-        const queued = await enqueueUserMessage(
-          sessionManager, eventBus, sessionId, message, queueManager, processMessage,
-          (sid, msg) => orchestrator.obfuscateUserMessageForHistory(sid, msg),
-        );
+        let queued: Awaited<ReturnType<typeof enqueueUserMessage>> = null;
+        try {
+          queued = await enqueueUserMessage(
+            sessionManager, eventBus, sessionId, message, queueManager, processMessage,
+            (sid, msg) => orchestrator.obfuscateUserMessageForHistory(sid, msg),
+            // ADR-157: cron/таймер идут тем же швом доставки, что и человек:
+            // hard-бюджет не даёт ставить ход в очередь (иначе лимит обходился
+            // бы расписанием). Отказ — в лог, событие остаётся необработанным
+            // (не «молча потерянным»: `event.ingress` отметит ошибку).
+            { admission: (sid: string, msg: Message) => budgetAdmissionRef(sid, msg) },
+          );
+        } catch (err) {
+          if (err instanceof BudgetExhaustedError) {
+            warning(
+              'BUDGETS',
+              `доставка ${event.source} отклонена бюджетом (${sessionId}): `
+                + `${err.details.scope}/${err.details.period} ${err.details.used} >= ${err.details.limit}`,
+            );
+            return;
+          }
+          throw err;
+        }
         // ADR-115 × ADR-089: ссылки на вложения события — только после успешной
         // постановки (иначе GC удалит объект, на который сообщение не ссылается).
         if (queued) {
@@ -3591,6 +3684,10 @@ export async function createStandaloneDeps(
     gatewayPatternStore: patternStore,
     // ADR-102 (волна 1): порт пред-агрегированных роллапов аналитики — для роутов отчётов.
     analyticsRollups,
+    // ADR-157: бюджеты — служба (расход за период для `/settings/budgets/usage`)
+    // и шов принуждения (session routes / WS / cron).
+    budgetService,
+    budgetAdmission,
     // ADR-102: write-path — сборщик роллапов (+ остановка детачей hook-подписки и pruner'а).
     analytics,
     detachAnalyticsHooks,

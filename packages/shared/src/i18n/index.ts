@@ -407,6 +407,7 @@ export const ENGINE_MESSAGE_KEYS = [
   // --- Остановка хода: durable-запись причины (ADR-150) ---
   'stop.steps_limit',
   'stop.context_budget',
+  'stop.budget_exhausted',
   'stop.stopped_by_user',
   'stop.denied',
   'stop.empty',
@@ -418,6 +419,7 @@ export const ENGINE_MESSAGE_KEYS = [
   // Одноразовая engine-ремарка к следующему запросу, если в пачке инструментов
   // был результат с `isError`: модель не должна утверждать, что действие
   // выполнено, если инструмент вернул ошибку.
+  'turn.budget_exhausted_notice',
   'turn.tool_error_remark',
   'qc.min_length_ok',
   'qc.min_length_fail_detail',
@@ -1212,6 +1214,7 @@ export const ENGINE_MESSAGE_PARAMS: Record<EngineMessageKey, readonly string[]> 
   'router.agent_provider_unknown': ["agent","provider"],
   'stop.steps_limit': ["limit"],
   'stop.context_budget': ["tokens","steps"],
+  'stop.budget_exhausted': ["scope","period","limit","used","currency"],
   'stop.stopped_by_user': [],
   'stop.denied': [],
   'stop.empty': [],
@@ -1220,6 +1223,7 @@ export const ENGINE_MESSAGE_PARAMS: Record<EngineMessageKey, readonly string[]> 
   'stop.orphaned': [],
   'stop.internal': [],
   // Ремарка без параметров: текст самодостаточен (см. core/system-messages).
+  'turn.budget_exhausted_notice': ["scope","period","limit","used","currency"],
   'turn.tool_error_remark': [],
   'qc.min_length_ok': ["length","min"],
   'qc.min_length_fail_detail': ["min","length"],

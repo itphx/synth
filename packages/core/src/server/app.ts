@@ -805,6 +805,8 @@ export async function createStandaloneApp(config: StandaloneConfig) {
     // ACL моделей: `send_message` минует HTTP-приём промпта — проверка на кадре
     // тем же швом и по тому же принципалу (владелец сессии).
     modelAccess: deps.modelAccessGate,
+    // ADR-157: hard-бюджет — на кадре `send_message` (WS минует HTTP-приём).
+    ...(deps.budgetAdmission ? { budgetAdmission: deps.budgetAdmission } : {}),
     // ADR-094: активные WS-соединения — в streams_active (если метрики включены).
     metrics: metricsEnabled ? metrics : undefined,
   });

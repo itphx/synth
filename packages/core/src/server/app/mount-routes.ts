@@ -47,6 +47,8 @@ import {
   createContextWindowSettingsRoutes,
   createAgentsLimitsSettingsRoutes,
   createRequestLimitsSettingsRoutes,
+  // ADR-157: бюджеты (лимиты по стоимости/токенам) — `/settings/budgets*`.
+  createBudgetSettingsRoutes,
   // Время жизни cookie-сессии (`auth.sessionMaxAgeMinutes`) — runtime-настройка.
   createAuthSessionSettingsRoutes,
   createUpdatesSettingsRoutes,
@@ -283,6 +285,8 @@ export function mountStandaloneRoutes(
       // ADR-126 §5: реестр скриптов проекта (`!`-запуск) — контур
       // `/api/v2/sessions/:id/scripts*` (внутри сессий — под prefix-guard'ом).
       ...(deps.scriptService ? { scriptService: deps.scriptService } : {}),
+      // ADR-157: hard-бюджет на приёме сообщения (тот же шов, что у WS/cron).
+      ...(deps.budgetAdmission ? { budgetAdmission: deps.budgetAdmission } : {}),
       // Правила прав инстанса — fallback для `permission.rules.script`.
       permissionConfig: config.permissionConfig,
       // ADR-136: журнал исполнений — запись `script.run` (только метаданные).
@@ -1256,6 +1260,20 @@ export function mountStandaloneRoutes(
       live: deps.sessionOpsPerMinuteSettings,
       securityAudit,
       env: process.env,
+    },
+  ));
+
+  // ADR-157: бюджеты на пользователя/проект по стоимости и токенам.
+  // `GET/PUT/DELETE /settings/budgets` + `GET /settings/budgets/usage`.
+  // Core-контур: чтение и запись под `requireAuth` (ADMIN/LEAD-разграничение
+  // добавляет монтирующая сторона — managed backend передаёт `readGuard`/
+  // `writeGuard`); правила применяются сразу (`restartRequired: false`).
+  app.route('/api/v2/settings', createBudgetSettingsRoutes(
+    { requireAuth: auth.requireAuth },
+    {
+      settingsStore,
+      budgets: deps.budgetService,
+      securityAudit,
     },
   ));
 
