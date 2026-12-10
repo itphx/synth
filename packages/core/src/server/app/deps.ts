@@ -2295,6 +2295,10 @@ export async function createStandaloneDeps(
     resolveModelModalities,
     // Совместимость протокола (provider+model) из каталога.
     resolveModelCompatibility,
+    // Окно контекста модели из каталога — fallback для `provider.numCtx` в
+    // резервном резолве провайдера (`task`): без него локальный раннер получил
+    // бы дефолтный `num_ctx` и перезагружал модель на каждом вызове.
+    resolveContextWindow: modelWindowLoader,
     // Лимит вывода модели из каталога (кап `max_tokens`) + дефолт `llm.maxTokens`.
     resolveModelMaxOutputTokens,
     // Понятные ошибки движка: провайдер отключён (`provider_disabled`) и модель

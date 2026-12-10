@@ -134,6 +134,16 @@ export interface TaskExtra {
    */
   resolveModelCompatibility?: (providerName: string, modelName: string) => ModelCompatibility | undefined;
   /**
+   * Окно контекста модели из каталога (`ModelConfig.contextWindow`) — fallback
+   * для `provider.numCtx` в резервном пути (`toCoreProviderConfig`).
+   *
+   * Без него резервный провайдер ушёл бы без `num_ctx`, а локальный раннер
+   * (Ollama) подставил бы свой дефолт (4096) — модель перезагружалась бы на
+   * каждом вызове с другим окном. Не задан — окно не подставляется (поведение
+   * прежних версий).
+   */
+  resolveContextWindow?: (modelName: string) => number;
+  /**
    * Обёртка провайдера в `GatewayProvider` (ADR-036, инвариант 3): оркестратор
    * передаёт `wrapProviderWithGateway` (пул-вариант — без привязки к сессии).
    *

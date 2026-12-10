@@ -731,9 +731,17 @@ function resolveProviderFromRegistry(
   try {
     const effectiveModel = modelName || shared.defaultModel || '';
     const compatibility = extra.resolveModelCompatibility?.(providerName, effectiveModel);
-    const coreConfig = toCoreProviderConfig(shared, effectiveModel, opts.reasoningLevel, compatibility);
-    // `numCtx` уже выставлен из shared-конфига (`toCoreProviderConfig`) —
-    // приоритет тот же, что у пула; окно контекста здесь не вычисляется.
+    const coreConfig = toCoreProviderConfig(
+      shared,
+      effectiveModel,
+      opts.reasoningLevel,
+      compatibility,
+      // Окно модели — то же правило, что у пула/шага агента (`resolveNumCtx`):
+      // провайдер без `num_ctx` заставил бы локальный раннер перезагрузить
+      // модель с дефолтным контекстом.
+      extra.resolveContextWindow?.(effectiveModel),
+    );
+    // `numCtx` выставлен из shared-конфига или окна модели (`toCoreProviderConfig`).
     // Лимит вывода — только положительный: `0`/`undefined` означают «не задано»,
     // иначе Anthropic получил бы `max_tokens: 0` (пул передаёт `undefined`).
     if (opts.maxTokens !== undefined && opts.maxTokens > 0) {

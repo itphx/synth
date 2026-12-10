@@ -7,18 +7,42 @@ import { mergeModelCompatibility } from '@itphx/synth-shared';
 import type { ProviderConfig as CoreProviderConfig } from '../../providers/base.js';
 
 /**
+ * Размер контекстного окна для провайдера: явный `provider.numCtx` важнее,
+ * иначе — окно модели из каталога (`ModelConfig.contextWindow`).
+ *
+ * Правило **одно на все пути** создания провайдера (шаг агента, саб-агент,
+ * сжатие контекста, aux-модели вложений): локальный раннер (Ollama) выделяет
+ * контекст **на запрос**, и два вызова с разным `num_ctx` заставляют его
+ * перезагрузить модель — десятки секунд, полная перекладка весов и давление на
+ * память хоста. Пустое окно (раннер подставляет свой дефолт, у Ollama 4096)
+ * рядом с окном модели (например 65536) — это и есть та самая перезагрузка
+ * посреди хода (инцидент: сжатие контекста уходило без `num_ctx`).
+ */
+export function resolveNumCtx(
+  shared: SharedProviderConfig,
+  contextWindow?: number,
+): number | undefined {
+  if (shared.numCtx !== undefined && shared.numCtx > 0) return shared.numCtx;
+  return contextWindow !== undefined && contextWindow > 0 ? contextWindow : undefined;
+}
+
+/**
  * Конфиг инстанса → конфиг ядра.
  *
  * `compatibility` собирается из двух уровней: `provider.compatibility` (из
  * JSON провайдера) + переданный `compatibility` модели (резолвер по каталогу
  * моделей). Модель перекрывает провайдера по каждому полю; недостающее
  * добирает эвристика в провайдере (`resolveProviderCompatibility`).
+ *
+ * `numCtx` — по общему правилу `resolveNumCtx`.
  */
 export function toCoreProviderConfig(
   shared: SharedProviderConfig,
   model: string,
   reasoningLevel?: ReasoningLevel,
   compatibility?: ModelCompatibility,
+  /** Окно модели из каталога — fallback для `provider.numCtx` (см. `resolveNumCtx`). */
+  contextWindow?: number,
 ): CoreProviderConfig {
   const merged = mergeModelCompatibility(shared.compatibility, compatibility);
   return {
@@ -30,7 +54,7 @@ export function toCoreProviderConfig(
     timeout: shared.timeout,
     reasoningLevel,
     ...(Object.keys(merged).length > 0 ? { compatibility: merged } : {}),
-    numCtx: shared.numCtx,
+    numCtx: resolveNumCtx(shared, contextWindow),
     // Индивидуальная политика ретраев провайдера (пакет «индивидуальные
     // параметры провайдера»): запись каталога → провайдер → цикл хода.
     ...(shared.retry ? { retry: shared.retry } : {}),

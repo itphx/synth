@@ -1915,7 +1915,17 @@ export class ContextOptimizer {
     }
 
     try {
-      const coreConfig = toCoreProviderConfig(sharedConfig, modelName);
+      // Окно модели — обязательно: вызов сжатия идёт **тем же** провайдером, что и
+      // шаг агента, и без `num_ctx` локальный раннер (Ollama) получил бы свой
+      // дефолт (4096) вместо окна модели — каждый такой вызов перезагружал бы
+      // модель посреди хода (десятки секунд + давление на память хоста).
+      const coreConfig = toCoreProviderConfig(
+        sharedConfig,
+        modelName,
+        undefined,
+        undefined,
+        this.getContextWindow(modelName),
+      );
       // Лимит вывода — та же политика, что у шага агента (`routing.ts`):
       // каталог модели (он же кап) → `llm.maxTokens` → дефолт ядра, плюс пол
       // для моделей с обязательным reasoning. Без него запрос ушёл бы без

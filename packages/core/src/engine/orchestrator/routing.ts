@@ -6,9 +6,9 @@
  * `_resolveModelContextWindow`, `_wrapWithGateway`, `_routeProvider`.
  */
 import type { Message, ProviderConfig as SharedProviderConfig, Session, ReasoningLevel, LLMGatewayConfig, ModelCompatibility } from '@itphx/synth-shared';
-import { lookupContextWindow, mergeModelCompatibility } from '@itphx/synth-shared';
+import { lookupContextWindow } from '@itphx/synth-shared';
 import { ProviderFactory, resolveProviderCompatibility } from '../../providers/base.js';
-import type { ProviderConfig as CoreProviderConfig, BaseProvider } from '../../providers/base.js';
+import type { BaseProvider } from '../../providers/base.js';
 import { GatewayProvider, DISABLED_GATEWAY_CONFIG } from '../gateway/index.js';
 import type {
   ObfuscationMapStore,
@@ -24,33 +24,17 @@ import type { ContextOptimizer } from '../context/optimizer.js';
 import type { ModelRouter, RoutingDecision } from '../router/router.js';
 import { warning } from '../../logger.js';
 import { resolveMaxOutputTokens } from './max-output.js';
+import { toCoreProviderConfig } from '../router/utils.js';
 
 /**
- * Конфиг инстанса → конфиг ядра (ADR-084).
+ * Конфиг инстанса → конфиг ядра (ADR-084) — реэкспорт для прежних потребителей.
  *
- * `compatibility`: `provider.compatibility` (JSON провайдера) + модель
- * (резолвер по каталогу), модель перекрывает провайдера; недостающее —
- * эвристика в провайдере.
+ * Сама сборка живёт в `router/utils.ts`: это единственный источник правила
+ * «`provider.numCtx` → иначе окно модели из каталога». Иначе пути создания
+ * провайдера расходятся, и локальный раннер (Ollama) перезагружает модель на
+ * каждом вызове с другим `num_ctx`.
  */
-export function toCoreProviderConfig(
-  shared: SharedProviderConfig,
-  model: string,
-  reasoningLevel?: ReasoningLevel,
-  compatibility?: ModelCompatibility,
-): CoreProviderConfig {
-  const merged = mergeModelCompatibility(shared.compatibility, compatibility);
-  return {
-    name: shared.name,
-    type: shared.type,
-    url: shared.baseUrl || '',
-    apiKey: shared.apiKey || '',
-    model,
-    timeout: shared.timeout,
-    reasoningLevel,
-    ...(Object.keys(merged).length > 0 ? { compatibility: merged } : {}),
-    numCtx: shared.numCtx,
-  };
-}
+export { toCoreProviderConfig };
 
 /**
  * Размер контекстного окна модели: приоритет у сохранённого значения
@@ -251,10 +235,11 @@ export function getProvider(
           effectiveModel,
           reasoningLevel ?? session.settings.reasoningLevel,
           compatibility,
+          // Окно модели — внутрь общей сборки: `provider.numCtx` всё равно
+          // приоритетнее (правило одно на все пути, см. `resolveNumCtx`).
+          contextWindow,
         ),
         maxTokens: callMaxOutputTokens(session, providerName, effectiveModel, deps, sharedConfig, compatibility, contextWindow),
-        // Приоритет: явный provider.numCtx > ModelConfig.contextWindow.
-        numCtx: sharedConfig.numCtx ?? (contextWindow > 0 ? contextWindow : undefined),
       },
       // Температура: агент → настройка сессии → дефолт модели (undefined не отправляем).
       overrides.temperature ?? session.settings.temperature,

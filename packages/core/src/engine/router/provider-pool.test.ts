@@ -389,6 +389,33 @@ describe('ProviderPool — приоритет numCtx', () => {
     const provider = pool.getProvider('mockpool', 'mock-model', undefined, undefined, undefined, 4096);
     expect(provider?.numCtx).toBe(4096);
   });
+
+  it('смена provider.numCtx сбрасывает кэш (не отдаётся инстанс с прежним num_ctx)', () => {
+    // Раннер выделяет контекст на запрос: старый инстанс с другим `num_ctx`
+    // заставил бы локальный сервер перезагружать модель назад-вперёд.
+    let ctx: number | undefined = 65536;
+    const loader = (name: string): import('@itphx/synth-shared').ProviderConfig | null =>
+      name === 'mockpool'
+        ? {
+          name,
+          type: 'mockpool',
+          baseUrl: 'http://localhost:9999/v1',
+          apiKey: 'test-key',
+          defaultModel: 'mock-model',
+          timeout: 10,
+          numCtx: ctx,
+        }
+        : null;
+
+    const pool = new ProviderPool(loader);
+    const first = pool.getProvider('mockpool', 'mock-model');
+    expect(first?.numCtx).toBe(65536);
+
+    ctx = 8192;
+    const second = pool.getProvider('mockpool', 'mock-model');
+    expect(second).not.toBe(first);
+    expect(second?.numCtx).toBe(8192);
+  });
 });
 
 describe('ProviderPool — кеш по температуре (Auto = дефолт модели)', () => {

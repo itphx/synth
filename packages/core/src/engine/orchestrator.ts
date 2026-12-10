@@ -957,6 +957,14 @@ export interface OrchestratorOptions {
    */
   resolveModelCompatibility?: (providerName: string, modelId: string) => ModelCompatibility | undefined;
   /**
+   * Окно контекста модели из каталога (`ModelConfig.contextWindow`) — fallback
+   * для `provider.numCtx` в тех путях, что собирают провайдера мимо пула
+   * (`task`-резерв, aux-модели вложений). Нужен, чтобы `num_ctx` не расходился
+   * между вызовами: локальный раннер перезагружает модель при смене окна.
+   * `0`/`undefined` — неизвестно.
+   */
+  resolveContextWindow?: (modelId: string) => number;
+  /**
    * Лимит вывода модели из каталога (`ModelConfig.maxOutputTokens`).
    * `undefined`/`0` — неизвестен: резолв идёт по сессии/конфигу/дефолту.
    */
@@ -1847,6 +1855,8 @@ export class ChatOrchestrator {
   private readonly _resolveModelCompatibility: ((providerName: string, modelId: string) => ModelCompatibility | undefined) | null;
   /** Лимит вывода модели из каталога (`ModelConfig.maxOutputTokens`). */
   private readonly _resolveModelMaxOutputTokens: ((providerName: string, modelId: string) => number | undefined) | null;
+  /** Окно контекста модели из каталога — fallback для `num_ctx` (см. `resolveNumCtx`). */
+  private readonly _resolveContextWindow: ((modelId: string) => number) | null;
   /** Доступность провайдера по каталогу (`disabled` — отключён). */
   private readonly _providerAvailability: ((name: string) => 'ok' | 'missing' | 'disabled') | null;
   /** Включённость модели по каталогу (`false` — отключена). */
@@ -2582,6 +2592,7 @@ export class ChatOrchestrator {
     this._resolveModelCompatibility = options.resolveModelCompatibility ?? null;
     // Лимит вывода: каталог модели (он же кап) и конфиг `llm.maxTokens`.
     this._resolveModelMaxOutputTokens = options.resolveModelMaxOutputTokens ?? null;
+    this._resolveContextWindow = options.resolveContextWindow ?? null;
     this._providerAvailability = options.providerAvailability ?? null;
     this._resolveModelEnabled = options.resolveModelEnabled ?? null;
     this._defaultMaxOutputTokens = options.defaultMaxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
@@ -5026,6 +5037,10 @@ export class ChatOrchestrator {
         target.model,
         undefined,
         this._resolveModelCompatibility?.(target.provider, target.model),
+        // Окно модели — то же правило, что у шага агента (`resolveNumCtx`):
+        // aux-вызов без `num_ctx` заставляет локальный раннер перезагрузить
+        // модель с чужим (дефолтным) контекстом.
+        this._optimizer?.getContextWindow(target.model),
       ),
     );
     // Инвариант 3: LLM-вызов только через GatewayProvider. Обёртка с
@@ -5654,6 +5669,9 @@ export class ChatOrchestrator {
         // работающей моделью отвергалась как «провайдер не настроен».
         providerLoader: this._providerLoader,
         resolveModelCompatibility: this._resolveModelCompatibility ?? undefined,
+        // Окно модели — резервный путь `task` собирает провайдера мимо пула:
+        // без `num_ctx` локальный раннер подставил бы дефолтный контекст.
+        resolveContextWindow: this._resolveContextWindow ?? undefined,
         // Инвариант 3: провайдер, собранный в обход пула, всё равно
         // идёт через `GatewayProvider` (та же пул-обвязка, без сессии).
         wrapProviderWithGateway: (provider: BaseProvider) => this.wrapProviderWithGateway(provider),

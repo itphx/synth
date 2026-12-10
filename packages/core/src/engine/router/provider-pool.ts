@@ -110,7 +110,10 @@ export class ProviderPool {
     // в каталоге не должна отдавать старый экземпляр.
     const compatibility = this._modelCompatibility?.(providerName, effectiveModel);
 
-    const cacheKey = `${providerName}:${modelName}:${temperature ?? 'auto'}:${reasoningLevel ?? 'none'}:${maxTokens ?? ''}:${numCtx ?? ''}:${topP ?? 'auto'}:${topK ?? 'auto'}:${_compatibilityKey(compatibility)}`;
+    // Явный `provider.numCtx` входит в ключ: правка размера окна в каталоге
+    // провайдеров иначе продолжила бы отдавать закэшированный инстанс с прежним
+    // `num_ctx` (локальный раннер перезагружал бы модель туда-обратно).
+    const cacheKey = `${providerName}:${modelName}:${temperature ?? 'auto'}:${reasoningLevel ?? 'none'}:${maxTokens ?? ''}:${sharedConfig.numCtx ?? ''}:${numCtx ?? ''}:${topP ?? 'auto'}:${topK ?? 'auto'}:${_compatibilityKey(compatibility)}`;
     const cached = this._cache.get(cacheKey);
     if (cached) return cached;
 
@@ -120,11 +123,11 @@ export class ProviderPool {
         effectiveModel,
         reasoningLevel,
         compatibility,
+        // Приоритет: явный provider.numCtx > переданный numCtx
+        // (ModelConfig.contextWindow) — правило в `resolveNumCtx`.
+        numCtx,
       );
       coreConfig.maxTokens = maxTokens;
-      // Приоритет: явный provider.numCtx (из shared-конфига) > переданный
-      // numCtx (ModelConfig.contextWindow).
-      coreConfig.numCtx = coreConfig.numCtx ?? numCtx;
       const provider = ProviderFactory.create(
         providerName,
         coreConfig,
