@@ -19,7 +19,7 @@
  * `gateway timeout`) — все `server_error`: отказ на стороне апстрима, повтор
  * осмыслен (см. `classifyLlmError`).
  */
-import { ContextLengthExceededError, RemoteAuthExpiredError } from '../providers/exceptions.js';
+import { ContextLengthExceededError, ProviderBusyError, RemoteAuthExpiredError } from '../providers/exceptions.js';
 import { RemoteError } from '../remote/types.js';
 
 /**
@@ -28,6 +28,12 @@ import { RemoteError } from '../remote/types.js';
  */
 export function classifyLlmError(errMsg: string): string {
   const lower = errMsg.toLowerCase();
+  // Планировщик обращений к провайдерам (п9): ожидание слота в очереди не
+  // уложилось в `llm.queueWaitTimeoutMs`. Это перегрузка, а не отказ запроса —
+  // повтор осмыслен (проверка стоит ДО rate_limit: в тексте есть «limit»).
+  if (lower.includes('provider_busy') || (lower.includes('busy') && lower.includes('provider'))) {
+    return 'provider_busy';
+  }
   // ADR-041: провайдер корректно закрыл ответ, но прислал пустой completion
   // (ни текста, ни tool-call'ов, ни reasoning) — `empty_completion`, повтор
   // имеет смысл (модель могла «зациклиться» на одном прогоне). Проверка стоит
@@ -358,6 +364,11 @@ export class DoomLoopStopError extends Error {
  */
 export function isLlmErrorRecoverable(error: unknown, errMsg?: string, errorType?: string): boolean {
   if (error instanceof ContextLengthExceededError) return false;
+  // Планировщик обращений к провайдерам: `provider_busy` — перегрузка, повтор
+  // осмыслен (ADR-041). Явная проверка по классу и по типу — чтобы тело ошибки
+  // с посторонними словами не погасило ретрай.
+  if (error instanceof ProviderBusyError) return true;
+  if (errorType === 'provider_busy') return true;
   // Гибрид: код remote-ошибки решает раньше текста — сетевой сбой refresh
   // (OFFLINE) восстановим (retry), истёкшая сессия (AUTH/UNAUTHORIZED) — нет.
   if (error instanceof RemoteError) {

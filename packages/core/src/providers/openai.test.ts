@@ -1911,3 +1911,62 @@ describe('OpenAIProvider — Retry-After на 429', () => {
     expect((err as RateLimitError).retryAfter).toBe(12);
   });
 });
+
+/**
+ * `extraBody` у OpenAI-совместимого пути: дополнительные провайдерские поля
+ * тела запроса мержатся после базовых, зарезервированные ключи отбрасываются
+ * с `warn` — страховка на записях, сохранённых до появления валидации API.
+ */
+describe('OpenAIProvider — extraBody', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function stubJsonResponse(): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  it('chat: extraBody уходит в тело, протокол не перекрывается', async () => {
+    const fetchMock = stubJsonResponse();
+    const provider = new OpenAIProvider({
+      ...plainParams,
+      extraBody: { top_k: 40, seed: 42, model: 'подмена', messages: [], stream: true },
+    });
+    await provider.chat([makeMessage({ role: 'user', content: 'hi' })]);
+
+    const body = JSON.parse(fetchMock.mock.calls[0]![1]!.body as string) as Record<string, unknown>;
+    expect(body.top_k).toBe(40);
+    expect(body.seed).toBe(42);
+    // Зарезервированные ключи отброшены: модель и сообщения — из кода.
+    expect(body.model).toBe('gpt-4o');
+    expect(Array.isArray(body.messages)).toBe(true);
+    expect(body).not.toHaveProperty('stream');
+  });
+
+  it('chatAsync: extraBody уходит в тело стрима', async () => {
+    const lines = [
+      `data: ${JSON.stringify({ choices: [{ delta: { content: 'ok' } }] })}`,
+      `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}`,
+      'data: [DONE]',
+      '',
+    ].join('\n');
+    const fetchMock = vi.fn().mockResolvedValue(new Response(lines, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new OpenAIProvider({ ...plainParams, extraBody: { min_p: 0.05 } });
+    const chunks: LLMChunk[] = [];
+    for await (const chunk of provider.chatAsync([makeMessage({ role: 'user', content: 'hi' })])) chunks.push(chunk);
+    expect(chunks.length).toBeGreaterThan(0);
+
+    const body = JSON.parse(fetchMock.mock.calls[0]![1]!.body as string) as Record<string, unknown>;
+    expect(body.min_p).toBe(0.05);
+    expect(body.stream).toBe(true);
+  });
+});

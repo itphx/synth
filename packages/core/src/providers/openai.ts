@@ -2,6 +2,7 @@ import type { LLMChunk, LLMResponse, LlmFinishReason, TokenUsage, ResolvedModelC
 import { nativeAudioFormatForMime } from '@itphx/synth-shared';
 import {
   BaseProvider,
+  applyExtraBody,
   resolveProviderCompatibility,
   fetchModelsCatalog,
   fetchModelsCatalogChecked,
@@ -227,6 +228,9 @@ export class OpenAIProvider extends BaseProvider {
     if (this.maxTokens && this.maxTokens > 0) body[compatibility.maxTokensField] = this.maxTokens;
     this._applyPromptCacheKey(body, systemPrompt, compatibility);
     this._applyInlineCacheMarkers(body, systemPrompt, compatibility);
+    // Доп. провайдерские поля (`extraBody`) — после базовых: зарезервированные
+    // ключи (`model`/`messages`/`stream`/`tools`/`tool_choice`) не перекрываются.
+    applyExtraBody(body, this.extraBody, this.name);
 
     const headers = this._getHeaders();
     if (debugCollector?.enabled) {
@@ -301,6 +305,9 @@ export class OpenAIProvider extends BaseProvider {
     if (this.maxTokens && this.maxTokens > 0) body[compatibility.maxTokensField] = this.maxTokens;
     this._applyPromptCacheKey(body, systemPrompt, compatibility);
     this._applyInlineCacheMarkers(body, systemPrompt, compatibility);
+    // Доп. провайдерские поля (`extraBody`) — после базовых: зарезервированные
+    // ключи (`model`/`messages`/`stream`/`tools`/`tool_choice`) не перекрываются.
+    applyExtraBody(body, this.extraBody, this.name);
 
     const headers = this._getHeaders();
     if (debugCollector?.enabled) {

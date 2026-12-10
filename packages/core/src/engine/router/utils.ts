@@ -55,6 +55,14 @@ export function toCoreProviderConfig(
     reasoningLevel,
     ...(Object.keys(merged).length > 0 ? { compatibility: merged } : {}),
     numCtx: resolveNumCtx(shared, contextWindow),
+    // Расширенные параметры провайдера (пакет «расширенные параметры»):
+    // `keepAlive` — время жизни модели в нативном раннере Ollama; `extraBody` —
+    // провайдерские поля тела запроса. Оба меняют тело запроса, но не состав
+    // инстанса — в ключ кеша `ProviderPool` не входят (как `timeout`/`retry`).
+    ...(shared.keepAlive !== undefined ? { keepAlive: shared.keepAlive } : {}),
+    ...(shared.extraBody ? { extraBody: shared.extraBody } : {}),
+    // `concurrency` — будущий планировщик; пока только пробрасывается в инстанс.
+    ...(shared.concurrency !== undefined ? { concurrency: shared.concurrency } : {}),
     // Индивидуальная политика ретраев провайдера (пакет «индивидуальные
     // параметры провайдера»): запись каталога → провайдер → цикл хода.
     ...(shared.retry ? { retry: shared.retry } : {}),

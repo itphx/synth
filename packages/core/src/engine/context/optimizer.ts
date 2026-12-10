@@ -23,6 +23,7 @@ import { info, warning } from '../../logger.js';
 import { GatewayProvider, ObfuscationMapStore } from '../gateway/index.js';
 import type { AuditLogger, LlmFilterRegistry, RateLimiter, SecretAutoCapture, SecretValuesCache } from '../gateway/index.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
+import type { ProviderLoadRegistry } from '../llm/concurrency.js';
 import { toCoreProviderConfig } from '../router/utils.js';
 import { INPUT_ESTIMATE_MARGIN, resolveMaxOutputTokens } from '../orchestrator/max-output.js';
 // Расход всех вызовов попытки сжатия суммируется (ответ повтора не затирает
@@ -446,6 +447,12 @@ export interface ContextOptimizerGatewayHooks {
    * тоже LLM-вызов, её видит фаза `pre_request` (`GatewayProvider._prepare`).
    */
   filters?: LlmFilterRegistry;
+  /**
+   * Планировщик обращений к провайдерам (п.9): реестр загрузки. Суммаризация —
+   * тоже LLM-вызов, поэтому она участвует в очередях провайдера.
+   * Не задан — без ограничения одновременности.
+   */
+  loadRegistry?: ProviderLoadRegistry;
 }
 
 /**
@@ -1984,6 +1991,7 @@ export class ContextOptimizer {
       userId: session.userId ?? '',
       metrics: hooks.metrics,
       filters: hooks.filters,
+      ...(hooks.loadRegistry ? { loadRegistry: hooks.loadRegistry } : {}),
     });
   }
 

@@ -89,6 +89,24 @@
 - Любой LLM-вызов — через `GatewayProvider`
   (`engine/gateway/gateway-provider.ts`: guard, обфускация, rate limit, аудит);
   провайдера напрямую не дёргать (ADR-036).
+- **Планировщик обращений к провайдерам — один шов (п.9).** `ProviderLoadRegistry`
+  (`engine/llm/concurrency.ts`) — семафор на «физическую» модель
+  `provider:model:num_ctx` (смена `num_ctx` перезагружает веса локального раннера):
+  лимит `ProviderConfig.concurrency` (1..64) → `llm.defaultConcurrency` по типу
+  провайдера (дефолт `{ ollama: 1 }`) → без ограничения. Ожидание — две FIFO-очереди
+  с приоритетом: **интерактивный ход раньше фона** (саб-агент/`background`-прогон →
+  низкий; признак — `sessionOrigin === 'subagent'` либо явный `isBackground`
+  в `GatewayProviderOptions`, для кэшированных пулом экземпляров —
+  `withBackground`), отменяемо (`CancellationToken`/`AbortSignal` — «Стоп» снимает
+  ожидание) и с таймаутом `llm.queueWaitTimeoutMs` → `ProviderBusyError`
+  (`provider_busy`, восстановимая). Слот берётся в `chat`/`chatAsync` **вокруг
+  вызова inner-провайдера** и отдаётся в `finally`; вызывающие не меняются
+  (все идут через шлюз). Метрики — `synth_llm_in_flight`/
+  `synth_llm_wait_seconds`/`synth_llm_queue_depth`, лейбл только `provider`
+  (ADR-094). Экземпляр создаётся **один раз** в `deps` (standalone и backend) и
+  передаётся в оркестратор → шлюз. Автозапуск очередей при старте ограничен
+  `llm.bootMaxConcurrentStarts` (`createBootStartGate`, boot-throttle): стартуют
+  все, но порциями по тикам.
 - **Отключённые администратором провайдер/модель — fail-closed.** `providerLoader`
   (`server/app/deps.ts`, `backend/app/deps.ts`) возвращает `null` при
   `provider.enabled === false` — провайдер не создаётся ни в чате, ни в ретраях,

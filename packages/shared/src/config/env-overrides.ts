@@ -39,6 +39,11 @@ export const ENV_OVERRIDES: readonly EnvOverrideDefinition[] = [
   // `SYNTH_LLM_DOOM_LOOP_MODE`. Только config/env: runtime-настройки у ключа нет
   // (осознанное ограничение, см. `llmConfigSchema`).
   { section: 'llm', key: 'doomLoop.mode', type: 'string' },
+  // llm: планировщик обращений к провайдерам (п9). `defaultConcurrency` —
+  // запись «тип провайдера → лимит»: у неё нет плоского строкового
+  // представления, она остаётся в config.yaml.
+  { section: 'llm', key: 'queueWaitTimeoutMs', type: 'number' },
+  { section: 'llm', key: 'bootMaxConcurrentStarts', type: 'number' },
   // llmGateway (ADR-036): мастер-выключатель шлюза. ADR-147: дефолт единый для
   // всех профилей — включён; env перебивает и его, и config.yaml, но ниже
   // runtime-тумблера из UI (`settings.json`).

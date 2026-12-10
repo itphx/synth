@@ -13,7 +13,7 @@ Anthropic thinking round-trip), [ADR-036](./arch_decisions/adr-036-llm-gateway.m
 
 | Термин | Что это | Где объявлен |
 |---|---|---|
-| **Провайдер** | Точка доступа: тип протокола, базовый URL, ключ, таймаут, валюта цен, `num_ctx`, дефолты совместимости | `ProviderConfig` — [shared/types/provider.ts](../packages/shared/src/types/provider.ts) |
+| **Провайдер** | Точка доступа: тип протокола, базовый URL, ключ, таймаут, валюта цен, `num_ctx`, `keep_alive`/`concurrency`/`extra_body`, дефолты совместимости | `ProviderConfig` — [shared/types/provider.ts](../packages/shared/src/types/provider.ts) |
 | **Модель** | Запись каталога: пара «провайдер + имя модели», лимиты, цены, модальности, перекрытия совместимости | `ModelConfig` — там же |
 | **Пара `provider/model`** | Адресация модели в роутинге, агенте, саб-агенте и `list_models` (модель без провайдера неоднозначна) | `id` модели = `<provider>/<name>` |
 | **Протокол** | Формат запроса/ответа, который реализует адаптер (`openai`/`anthropic`/`ollama`/`decision`/`remote`) | `packages/core/src/providers/` |
@@ -46,7 +46,7 @@ Anthropic thinking round-trip), [ADR-036](./arch_decisions/adr-036-llm-gateway.m
 |---|---|---|---|---|
 | `openai`, `generic` | `OpenAIProvider` | `POST {base}/chat/completions`, если `base` уже содержит `/v1` или `/chat/completions`; иначе `POST {base}/v1/chat/completions` | да | Основной путь совместимых шлюзов и прокси; `compatibility` раскрывается здесь максимально широко (§5) |
 | `anthropic` | `AnthropicProvider` | `POST {base}/v1/messages` | да | Thinking-блоки и подписи (§6), собственный формат `tools`/`tool_choice`/`cache_control` |
-| `ollama` | `OllamaProvider` | `POST {base}/api/chat` — **всегда нативный** | да | URL с `/v1` или `/v1/chat/completions` нормализуется в `/api/chat` с предупреждением в лог; `options.num_ctx`, `think` и нативный формат `tools` |
+| `ollama` | `OllamaProvider` | `POST {base}/api/chat` — **всегда нативный** | да | URL с `/v1` или `/v1/chat/completions` нормализуется в `/api/chat` с предупреждением в лог; `options.num_ctx`, `keep_alive`, `think`, `extraBody` и нативный формат `tools`; статус раннера — `GET /api/ps` (§7.5) |
 | `decision`, `systemone` | `DecisionProvider` | `POST {base}/decisions` (RouterAI/SystemOne) либо `POST {base}/v1/systemone` (Ollama ≥ 0.35.1) | **нет** | Не чат: `state` + типизированные вопросы → вероятности за один forward-pass (ADR-084); `chat`/`chatAsync` бросают `ProviderError` |
 | `remote`, `synth-server` | `RemoteProvider` | `POST {backend}/api/v2/llm/chat/completions` (LLM Proxy backend'а) | да | Гибридный режим: локальный core ходит за LLM на сервер, gateway применяется на сервере; токен — из `RemoteSession`/реестра токенов |
 
@@ -91,8 +91,9 @@ JSON допустима как аварийный путь, но источни�
 
 | Метод/путь | Назначение |
 |---|---|
-| `GET /api/v2/providers` | Список: `name`, `type`, `url`, `model`, `enabled`, `is_default`, `currency`, `num_ctx`, `compatibility` (только если задан) |
-| `POST /api/v2/providers`, `PATCH /api/v2/providers/:name` | Создать/обновить: `compatibility`, `num_ctx`, валюта, таймаут, иконка; принимаются и snake_case, и camelCase имена полей |
+| `GET /api/v2/providers` | Список: `name`, `type`, `url`, `model`, `enabled`, `is_default`, `currency`, `num_ctx`, `keep_alive`, `concurrency`, `extra_body`, `compatibility` (только если задан) |
+| `POST /api/v2/providers`, `PATCH /api/v2/providers/:name` | Создать/обновить: `compatibility`, `num_ctx`, `keep_alive`, `concurrency`, `extra_body`, валюта, таймаут, иконка; принимаются и snake_case, и camelCase имена полей |
+| `GET /api/v2/providers/:name/status` | Статус локального раннера: `{loaded, running}` для `ollama`, `unknown`/`unsupported` — иначе (кеш 3 с, `Cache-Control: no-store`; §7.5) |
 | `POST /api/v2/models` | Создать/обновить модель: `context_window`, `max_output_tokens`, цены, `price_source`, `currency`, `modalities`, `compatibility`, `requires_reasoning` |
 | `POST /api/v2/models/fetch` (`?provider=<name>`) | Синхронизация с каталогом провайдера: `contextWindow`/`maxOutputTokens`/цены (`priceSource: 'api'`)/модальности; best-effort (недоступный каталог не роняет синхронизацию) |
 
@@ -127,7 +128,36 @@ JSON каталога (см. §12). CLI-эквивалент — `synth config p
 `SYNTH_PROVIDER_<NAME>_NUM_CTX`, флагом `--num-ctx`; OpenAI-совместимый путь Ollama
 (`type: openai`/`generic`) это значение не передаёт.
 
-### 3.5 Цены, валюты, источник цен
+### 3.5 Расширенные параметры: `keepAlive`, `concurrency`, `extraBody`
+
+Три необязательных поля `ProviderConfig` рядом с `numCtx`/`timeout`/`retry`
+([shared/types/provider.ts](../packages/shared/src/types/provider.ts)); валидируются в
+[server/routes/providers.ts](../packages/core/src/server/routes/providers.ts) на `POST`/`PATCH`/`PUT`
+(`400 VALIDATION_ERROR`), пробрасываются в конфиг ядра существующим путём
+`toCoreProviderConfig` ([engine/router/utils.ts](../packages/core/src/engine/router/utils.ts)) и в
+`ProviderFactory.create` ([providers/base.ts](../packages/core/src/providers/base.ts)).
+
+| Поле | Форма записи | Что делает |
+|---|---|---|
+| `keepAlive` | `keep_alive` / `keepAlive`: строка ≤ 32 символов (`'30m'`, `'1h'`, `'0'`) **или** целое −1…86400 (секунды, `-1` — держать бесконечно) | Ollama `keep_alive` в теле `/api/chat`: сколько держать модель загруженной после запроса. Отправляется **только нативным путём** (`type: ollama`); у OpenAI-совместимых путей игнорируется. `null`/`''` — снять (действует дефолт раннера `OLLAMA_KEEP_ALIVE`) |
+| `concurrency` | `concurrency`: целое 1…64 (`0`/`null` — снять) | Максимум одновременных LLM-запросов к провайдеру. **Пока только читается и валидируется** (попадает в инстанс провайдера): сам планировщик-семафор — отдельная задача |
+| `extraBody` | `extra_body` / `extraBody`: объект | Дополнительные поля тела запроса — провайдерские параметры (`top_k`, `min_p`, `repeat_penalty`, `seed`, `mirostat`, …) |
+
+`extraBody` — правила:
+
+- ключи **только** из провайдерского набора: зарезервированные `messages`, `model`, `stream`,
+  `tools`, `tool_choice`, `options` → `400` (протокол и `options.num_ctx` собирает код —
+  перекрытие сломало бы и запрос, и окно контекста);
+- значения — примитивы, массивы примитивов или вложенный объект глубиной ≤ 2 (внутри — только
+  примитивы и их массивы); сериализованный размер ≤ 4 КБ;
+- семантика — **замена** целиком (как `retry`), `null` — снять; поле не передано — без изменений;
+- применение: `openai`/`generic` — верхний уровень тела Chat Completions, `ollama` — верхний уровень
+  тела `/api/chat` (не внутрь `options`), мерж **после** базовых полей; зарезервированные ключи,
+  попавшие из уже сохранённой записи, отбрасываются с `warn` (`applyExtraBody`), а не ломают запрос.
+
+**Ключ кеша `ProviderPool`.** `keepAlive` и `extraBody` в ключ кеша инстансов **не входят** (так же, как `timeout` и `retry`): они меняют **тело** запроса, а тело собирается из полей инстанса перед каждым вызовом, поэтому правка конфига действует со следующего запроса и без второго экземпляра в кеше. В ключ входят только измерения, меняющие **сам экземпляр**: `numCtx`, `compatibility`, `temperature`/`topP`/`topK`, `maxTokens`, `reasoningLevel` ([provider-pool.ts](../packages/core/src/engine/router/provider-pool.ts)).
+
+### 3.6 Цены, валюты, источник цен
 
 - Цены — за **1 млн токенов**: `inputPrice`, `outputPrice`, `cacheReadPrice`, `cacheWritePrice`.
 - Валюта — `RUB` | `USD` | `CNY`; отсутствует у модели → валюта провайдера → `USD`.
@@ -137,7 +167,7 @@ JSON каталога (см. §12). CLI-эквивалент — `synth config p
   тарифы (`request`/`second`/`image`/`search_unit` игнорируются) и нормирует значения ×1 000 000
   ([providers/base.ts](../packages/core/src/providers/base.ts)).
 
-### 3.6 Модальности (ADR-115)
+### 3.7 Модальности (ADR-115)
 
 `ModelConfig.modalities` (`text`/`image`/`pdf`/`audio`/`video`) — какие вложения модель принимает.
 Источник — каталог провайдера (`architecture.input_modalities`/`architecture.modality`, маппинг
@@ -154,7 +184,7 @@ JSON каталога (см. §12). CLI-эквивалент — `synth config p
 протокола и хосту (§4.3): у RouterAI-совместимых шлюзов видео нативно, у официального
 Anthropic/OpenAI — нет.
 
-### 3.7 Где смотреть каталог
+### 3.8 Где смотреть каталог
 
 - UI: разделы администрирования «Провайдеры» и «Модели» (формы + блок «Расширенные параметры» §4.6).
 - API: `GET /api/v2/providers`, `GET /api/v2/models` (группы по провайдеру; `modalities`,
@@ -577,9 +607,30 @@ top-level `system` — он есть только у `/api/generate`).
 ### 7.3 `num_ctx`
 
 `options.num_ctx` уходит в тело, если задан `numCtx > 0`. Приоритет источника — §3.4: явный
-`provider.numCtx` **выше** `ModelConfig.contextWindow`.
+`provider.numCtx` **выше** `ModelConfig.contextWindow`. `options` собирает **только код**:
+`extraBody` не может перекрыть этот ключ (§3.5), иначе окно контекста «прыгало» бы между запросами
+и раннер перезагружал модель.
 
-### 7.4 Следствие для шага-лимита
+### 7.4 `keep_alive` (время жизни модели в памяти)
+
+`provider.keepAlive` → `body.keep_alive`: сколько держать модель загруженной после запроса
+(`'30m'`, `'1h'`, `'0'` — выгрузить сразу, `-1` — бесконечно). Поле не задано — **не отправляется**
+(действует дефолт раннера `OLLAMA_KEEP_ALIVE`, обычно 5m), поэтому настройка не подменяет серверную
+политику по умолчанию. Поле есть только у нативного пути: `type: openai`/`generic` его игнорирует.
+
+### 7.5 Статус локального раннера (`GET /api/v2/providers/:name/status`)
+
+`OllamaProvider.listRunningModels()` читает `GET /api/ps`
+([providers/ollama.ts](../packages/core/src/providers/ollama.ts)): `[{name, model, size, sizeVram,
+expiresAt}]`. Роут отдаёт `{loaded: [{model, size, sizeVram, expiresAt}], running: n}`; недоступный
+эндпоинт (старый Ollama/404, таймаут, не тот формат) — `{loaded: [], running: 0, unknown: true}`
+(«неизвестно», не ошибка), прочие типы провайдеров — `{loaded: [], running: 0, unsupported: true}`.
+Ответ кешируется в памяти процесса 3 с (`statusCacheTtlMs`, 0 — без кеша) и отдаётся с
+`Cache-Control: no-store`; метрика — `synth_ollama_loaded_models{provider}`
+([OBSERVABILITY.md](./OBSERVABILITY.md)). То же состояние проверка показывает в
+`POST /api/v2/providers/:name/test` полем `running_models` (только если раннер его сообщает).
+
+### 7.6 Следствие для шага-лимита
 
 Так как запретить вызов инструментов нечем, модель на шаге-лимите может вернуть `tool_calls`.
 Вызовы **не исполняются**, но и не выбрасываются молча: на каждый пишется парный `tool`-результат с
@@ -693,8 +744,9 @@ top-level `system` — он есть только у `/api/generate`).
   `stableToolCount`) проходит через Gateway без изменений, маркеры ставятся в провайдере уже после
   guard/обфускации; статистика попадания — `usage.ts` (`cacheReadTokens / inputTokens`).
 - **Метрики** — ADR-094: `synth_llm_requests_total`, `synth_llm_duration_seconds`,
-  `synth_llm_tokens_total` (лейблы `provider`/`model`/`outcome`, без id сессий); каталог —
-  [OBSERVABILITY.md](./OBSERVABILITY.md).
+  `synth_llm_tokens_total` (лейблы `provider`/`model`/`outcome`, без id сессий) и
+  `synth_ollama_loaded_models` (лейбл только `provider` — состояние локального раннера, §7.5);
+  каталог — [OBSERVABILITY.md](./OBSERVABILITY.md).
 - **Ошибки** — таксономия ADR-041 (`classifyLlmError`/`isLlmErrorRecoverable`,
   `engine/llm-error.ts`): транспортные ошибки ретраятся, invalid-output (в т.ч. incomplete-stream)
   — нет; тексты движка — через ключи `shared/i18n`. **Серверный сбой в 400-обёртке провайдера —
@@ -729,6 +781,9 @@ top-level `system` — он есть только у `/api/generate`).
 | `400` про `output_config` / `effort` (Anthropic) | включён `supportsEffortUpdates`, а шлюз поля не знает; либо модель не effort-тира | убрать `supportsEffortUpdates` (вернётся прежний режим `thinking`); тиры `xhigh`/`max` отправлять только после проверки на живом провайдере (задаются в настройках агента/сессии — селект «Усилие рассуждений») |
 | Видео уходит кадрами вместо нативного блока `video_url` | у провайдера/модели не задан `compatibility.supportsNativeVideo` (или задан `false`), хотя шлюз нативное видео принимает | `compatibility.supportsNativeVideo: true` на провайдере или модели; по умолчанию `true` — только у RouterAI-совместимых хостов |
 | Аудио уходит aux-моделью/транскодом, хотя провайдер его принимает | формат файла не входит в `compatibility.nativeAudioFormats` (по умолчанию — `wav`/`mp3`, `+ogg` у RouterAI-совместимых хостов) | перечислить свои форматы: `compatibility.nativeAudioFormats: ["wav","mp3","ogg"]`; пустой список означает «ни одного» (только aux-модель) |
+| Модель Ollama грузится заново на каждый ход (десятки секунд, полная перекладка весов) | `keep_alive` не задан/короткий — раннер выгружает модель между запросами (дефолт `OLLAMA_KEEP_ALIVE`), либо `num_ctx` скачет между вызовами | `keep_alive: '30m'` (или `-1` — держать бесконечно) на провайдере; проверить, что `num_ctx` один и тот же (§3.4, §7.3) |
+| `400`/`422` от провайдера на «неизвестный параметр» | ключ `extra_body` из провайдерского набора, которого этот протокол/шлюз не знает (уходит в тело как есть) | убрать ключ из `extra_body`; провайдерские поля не эмулируются — они отправляются буквально |
+| `GET /providers/:name/status` отдаёт `unknown: true` | `/api/ps` недоступен: старый Ollama, OpenAI-совместимый форк или таймаут | обновить Ollama; «неизвестно» — не ошибка, `loaded`/`running` остаются пустыми |
 
 ## 12. Известные ограничения
 

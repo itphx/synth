@@ -55,3 +55,46 @@ describe('syncProvidersFromEnv — NUM_CTX', () => {
     expect((await providerStore.load('bad2'))?.numCtx).toBeUndefined();
   });
 });
+
+/**
+ * Расширенные параметры провайдера переживают env-синк: запись пересобирается
+ * целиком, поэтому `keep_alive`/`concurrency`/`extra_body`, заданные из UI/API,
+ * без явного переноса исчезали бы при старте с `SYNTH_PROVIDER_*`.
+ */
+describe('syncProvidersFromEnv — расширенные параметры сохраняются', () => {
+  let tmpDir: string;
+  let providerStore: JsonStore<ProviderConfig>;
+  let modelStore: JsonStore<ModelConfig>;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-sync-env-ext-'));
+    providerStore = new JsonStore<ProviderConfig>({ dataDir: tmpDir, subdir: 'providers' });
+    modelStore = new JsonStore<ModelConfig>({ dataDir: tmpDir, subdir: 'models' });
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('keepAlive/concurrency/extraBody не теряются при env-синке', async () => {
+    await providerStore.save('omn', {
+      name: 'omn',
+      type: 'ollama',
+      baseUrl: 'http://old.local:11434',
+      enabled: true,
+      keepAlive: '30m',
+      concurrency: 4,
+      extraBody: { top_k: 40 },
+    } as ProviderConfig);
+
+    vi.stubEnv('SYNTH_PROVIDER_OMN_URL', 'http://new.local:11434');
+    await syncProvidersFromEnv(providerStore, modelStore);
+
+    const saved = await providerStore.load('omn');
+    expect(saved?.baseUrl).toBe('http://new.local:11434');
+    expect(saved?.keepAlive).toBe('30m');
+    expect(saved?.concurrency).toBe(4);
+    expect(saved?.extraBody).toEqual({ top_k: 40 });
+  });
+});

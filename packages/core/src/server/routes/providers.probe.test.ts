@@ -49,6 +49,7 @@ interface ProbeBody {
   error?: string;
   catalog_error?: ModelCatalogError;
   chat_error?: ModelCatalogError;
+  running_models?: Array<{ model: string; size: number; sizeVram: number; expiresAt: string }>;
 }
 
 async function makeApp(tmpDir: string, opts: ProviderRoutesOptions = {}) {
@@ -95,6 +96,11 @@ interface CreatedProviderConfig {
 function mockProviderFactory(
   catalog: ModelCatalogResult,
   chat?: () => Promise<unknown>,
+  /**
+   * Загруженные модели раннера (`OllamaProvider.listRunningModels`).
+   * Не задано — метод отсутствует: провайдер их не сообщает.
+   */
+  running?: () => Promise<Array<{ name: string; model: string; size: number; sizeVram: number; expiresAt: string }> | null>,
 ): { created: CreatedProviderConfig[]; catalogCalls: Array<{ timeoutMs?: number }>; chat: ReturnType<typeof vi.fn> } {
   const created: CreatedProviderConfig[] = [];
   const catalogCalls: Array<{ timeoutMs?: number }> = [];
@@ -116,6 +122,7 @@ function mockProviderFactory(
       }
       return {
         ...base,
+        ...(running ? { listRunningModels: running } : {}),
         listModelsChecked: async (opts?: { timeoutMs?: number }) => {
           catalogCalls.push(opts ?? {});
           return catalog;
@@ -357,5 +364,81 @@ describe('routes/providers (core): POST /:name/test — исходы прове�
     const res = await app.request('/missing/test', postChat());
 
     expect(res.status).toBe(404);
+  });
+});
+
+/**
+ * `running_models` в ответе проверки (п.7): локальный раннер сообщает, что уже
+ * загружено в память — проверка сразу показывает «модель поднята / будет
+ * загружаться». Поля нет, если провайдер такого не умеет или эндпоинт
+ * недоступен (неизвестность не выдаётся за пустой список).
+ */
+describe('routes/providers (core): POST /:name/test — running_models раннера', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-core-provider-probe-running-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it('ollama: running_models в ответе проверки', async () => {
+    const { app, providerStore } = await makeApp(tmpDir);
+    await seedProvider(providerStore, {
+      type: 'ollama',
+      baseUrl: 'http://omn.local:11434',
+    });
+    mockProviderFactory({ models: [{ id: 'qwen3.8:27b' }] }, undefined, async () => ([
+      {
+        name: 'qwen3.8:27b',
+        model: 'qwen3.8:27b',
+        size: 17_000_000_000,
+        sizeVram: 16_000_000_000,
+        expiresAt: '2026-12-01T12:00:00Z',
+      },
+    ]));
+
+    const res = await app.request('/p1/test', postChat({ chat: false }));
+
+    expect(res.status).toBe(200);
+    const body = await res.json() as ProbeBody;
+    expect(body.running_models).toEqual([
+      {
+        model: 'qwen3.8:27b',
+        size: 17_000_000_000,
+        sizeVram: 16_000_000_000,
+        expiresAt: '2026-12-01T12:00:00Z',
+      },
+    ]);
+  });
+
+  it('раннер не сообщает состав памяти (null) → поля нет', async () => {
+    const { app, providerStore } = await makeApp(tmpDir);
+    await seedProvider(providerStore, {
+      type: 'ollama',
+      baseUrl: 'http://omn.local:11434',
+    });
+    mockProviderFactory({ models: [{ id: 'qwen3.8:27b' }] }, undefined, async () => null);
+
+    const res = await app.request('/p1/test', postChat({ chat: false }));
+
+    expect(res.status).toBe(200);
+    const body = await res.json() as ProbeBody;
+    expect(body).not.toHaveProperty('running_models');
+  });
+
+  it('не-ollama провайдер → поля нет (раннер не опрашивается)', async () => {
+    const { app, providerStore } = await makeApp(tmpDir);
+    await seedProvider(providerStore, { type: 'openai', baseUrl: 'http://api.local/v1' });
+    mockProviderFactory({ models: [{ id: 'gpt-4o' }] });
+
+    const res = await app.request('/p1/test', postChat({ chat: false }));
+
+    expect(res.status).toBe(200);
+    const body = await res.json() as ProbeBody;
+    expect(body).not.toHaveProperty('running_models');
   });
 });

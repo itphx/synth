@@ -46,6 +46,11 @@ import {
   type LlmCallInfo,
   type LlmCallOutcome,
 } from '../../metrics/collectors/llm.js';
+import {
+  ProviderQueueCancelledError,
+  type ProviderLoadRegistry,
+  type ProviderSlotLease,
+} from '../llm/concurrency.js';
 
 /**
  * ADR-094: безопасный дефолт gateway-конфига, когда LLM Gateway выключен —
@@ -125,6 +130,31 @@ export interface GatewayProviderOptions {
    * выключен gateway — нет и его слоёв (ADR-090).
    */
   filters?: LlmFilterRegistry;
+  /**
+   * Планировщик обращений к провайдерам (п.9): реестр загрузки («физическая»
+   * модель `provider:model:numCtx`).
+   *
+   * Не задан — планировщик не применяется (прежнее поведение: вызов уходит в
+   * inner сразу). Задаётся точкой сборки (`deps`) и доезжает сюда через
+   * `wrapWithGateway`/фабрики пула.
+   */
+  loadRegistry?: ProviderLoadRegistry;
+  /**
+   * Фоновый вызов (саб-агент в фоне, background-прогон) → **низкий** приоритет
+   * в очереди планировщика: интерактивный ход человека идёт раньше.
+   */
+  isBackground?: boolean;
+  /**
+   * Роль агента вызова — только для диагностики (в метрики не попадает:
+   * контракт лейблов ADR-094 — `provider`).
+   */
+  agentRole?: string;
+  /**
+   * Размер контекстного окна для ключа загрузки. Не задан — берётся из
+   * inner-провайдера (`BaseProvider.numCtx`): именно он уезжает в тело запроса,
+   * и именно его смена перезагружает веса локального раннера.
+   */
+  numCtx?: number;
 }
 
 /**
@@ -261,6 +291,21 @@ export class GatewayProvider extends BaseProvider {
   }
 
   /**
+   * Клон обёртки с другим приоритетом планировщика (п.9).
+   *
+   * Нужен там, где один и тот же экземпляр провайдера кэшируется и
+   * разделяется между сессиями (`ProviderPool`): приоритет — свойство **вызова**
+   * (ход человека или фон), а не экземпляра. Кэшированный экземпляр не
+   * мутируется — возвращается новый.
+   */
+  withBackground(isBackground: boolean): this {
+    return new GatewayProvider(this._inner, this._config, {
+      ...this._opts,
+      ...(isBackground ? { isBackground: true } : { isBackground: false }),
+    }) as this;
+  }
+
+  /**
    * ADR-155: защитный слой непарных tool-пар — **на отправке в провайдера**.
    *
    * Стоит в самом начале `chat`/`chatAsync`, **до** ветвления по
@@ -293,6 +338,35 @@ export class GatewayProvider extends BaseProvider {
     }
   }
 
+  /**
+   * Планировщик обращений к провайдерам (п.9): занять слот «физической» модели.
+   *
+   * Ключ — `provider:model:numCtx` (смена `num_ctx` перезагружает веса
+   * локального раннера), лимит — `ProviderConfig.concurrency` → дефолт по типу
+   * провайдера (`llm.defaultConcurrency`) → без ограничения. Приоритет — из
+   * `isBackground` (фон/саб-агент — низкий).
+   *
+   * Реестр не задан — слот не нужен (`undefined`), вызов идёт как раньше.
+   */
+  private async _acquireLoadSlot(token?: CancellationToken): Promise<ProviderSlotLease | undefined> {
+    const registry = this._opts.loadRegistry;
+    if (!registry) return undefined;
+    const numCtx = this._opts.numCtx ?? this._inner.numCtx;
+    return await registry.acquire(
+      {
+        provider: this.getProviderName(),
+        providerType: this._inner.type,
+        model: this.model,
+        ...(typeof numCtx === 'number' && Number.isFinite(numCtx) && numCtx > 0 ? { numCtx } : {}),
+      },
+      {
+        ...(typeof this._inner.concurrency === 'number' ? { limit: this._inner.concurrency } : {}),
+        ...(this._opts.isBackground ? { isBackground: true } : {}),
+        ...(token ? { token } : {}),
+      },
+    );
+  }
+
   async chat(
     messages: LLMMessage[],
     systemPrompt?: SystemPromptInput,
@@ -310,9 +384,14 @@ export class GatewayProvider extends BaseProvider {
 
     try {
       if (!this._config.enabled) {
-        const response = await this._inner.chat(messages, systemPrompt, tools, stream, debugCollector, options);
-        usage = response.usage;
-        return response;
+        const lease = await this._acquireLoadSlot();
+        try {
+          const response = await this._inner.chat(messages, systemPrompt, tools, stream, debugCollector, options);
+          usage = response.usage;
+          return response;
+        } finally {
+          lease?.release();
+        }
       }
 
       let prepared: PreparedCall | null = null;
@@ -332,14 +411,22 @@ export class GatewayProvider extends BaseProvider {
       }
 
       const effective = prepared ?? { messages, systemPrompt, tools, secretsFound: [], placeholders: [] };
-      const response = await this._inner.chat(
-        effective.messages,
-        effective.systemPrompt,
-        effective.tools,
-        stream,
-        debugCollector,
-        options,
-      );
+      // Планировщик (п.9): слот берётся **только на время вызова провайдера** —
+      // обфускация/guard/фильтры слот не занимают.
+      const lease = await this._acquireLoadSlot();
+      let response: LLMResponse;
+      try {
+        response = await this._inner.chat(
+          effective.messages,
+          effective.systemPrompt,
+          effective.tools,
+          stream,
+          debugCollector,
+          options,
+        );
+      } finally {
+        lease?.release();
+      }
       usage = response.usage;
 
       await this._auditCompletion(
@@ -376,16 +463,21 @@ export class GatewayProvider extends BaseProvider {
 
     try {
       if (!this._config.enabled) {
-        for await (const chunk of this._inner.chatAsync(
-          messages,
-          systemPrompt,
-          tools,
-          debugCollector,
-          cancellationToken,
-          options,
-        )) {
-          if (chunk.usage) usage = chunk.usage;
-          yield chunk;
+        const lease = await this._acquireLoadSlot(cancellationToken);
+        try {
+          for await (const chunk of this._inner.chatAsync(
+            messages,
+            systemPrompt,
+            tools,
+            debugCollector,
+            cancellationToken,
+            options,
+          )) {
+            if (chunk.usage) usage = chunk.usage;
+            yield chunk;
+          }
+        } finally {
+          lease?.release();
         }
         return;
       }
@@ -412,19 +504,27 @@ export class GatewayProvider extends BaseProvider {
       let accumulated = '';
       let finalUsage: TokenUsage | undefined;
 
-      for await (const chunk of this._inner.chatAsync(
-        effective.messages,
-        effective.systemPrompt,
-        effective.tools,
-        debugCollector,
-        cancellationToken,
-        options,
-      )) {
-        // Финальный чанк несёт полный накопленный контент — заменяем, а не складываем
-        // (иначе контент удваивается: delta-чанки + финальный полный).
-        accumulated = chunk.isFinal && chunk.content ? chunk.content : accumulated + chunk.content;
-        if (chunk.usage) finalUsage = chunk.usage;
-        yield chunk;
+      // Планировщик (п.9): слот берётся перед вызовом провайдера и снимается
+      // в `finally` генератора (в т.ч. при `return()` потребителя — «Стоп»).
+      // Ожидание слота отменяется токеном: отмена не доходит до провайдера.
+      const lease = await this._acquireLoadSlot(cancellationToken);
+      try {
+        for await (const chunk of this._inner.chatAsync(
+          effective.messages,
+          effective.systemPrompt,
+          effective.tools,
+          debugCollector,
+          cancellationToken,
+          options,
+        )) {
+          // Финальный чанк несёт полный накопленный контент — заменяем, а не складываем
+          // (иначе контент удваивается: delta-чанки + финальный полный).
+          accumulated = chunk.isFinal && chunk.content ? chunk.content : accumulated + chunk.content;
+          if (chunk.usage) finalUsage = chunk.usage;
+          yield chunk;
+        }
+      } finally {
+        lease?.release();
       }
       usage = finalUsage;
 
@@ -437,6 +537,12 @@ export class GatewayProvider extends BaseProvider {
       );
       await this._logPayload(effective.messages, effective.systemPrompt, accumulated, finalUsage);
     } catch (e) {
+      // Отмена/прерывание во время ожидания слота — штатное завершение потока
+      // (провайдер закрывает стрим без ошибки): ход отменён, а не сломан.
+      if (e instanceof ProviderQueueCancelledError) {
+        outcome = 'cancelled';
+        return;
+      }
       outcome = 'error';
       throw e;
     } finally {

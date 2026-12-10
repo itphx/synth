@@ -22,6 +22,7 @@ import type { SecretPatternRepository } from '../../storage/ports/secret-pattern
 import type { MetricsRegistry } from '../../metrics/registry.js';
 import type { ContextOptimizer } from '../context/optimizer.js';
 import type { ModelRouter, RoutingDecision } from '../router/router.js';
+import type { ProviderLoadRegistry } from '../llm/concurrency.js';
 import { warning } from '../../logger.js';
 import { t } from '../system-messages.js';
 import { resolveMaxOutputTokens } from './max-output.js';
@@ -83,6 +84,22 @@ export interface GatewayWrapDeps {
    * прежнее поведение (фильтры не выполняются).
    */
   filters?: LlmFilterRegistry;
+  /**
+   * Планировщик обращений к провайдерам (п.9): реестр загрузки. Один экземпляр
+   * на процесс (создаётся в `deps`). Не задан — без ограничения одновременности
+   * (прежнее поведение).
+   */
+  loadRegistry?: ProviderLoadRegistry;
+  /**
+   * Приоритет вызовов этого шва. Не задан — выводится из сессии:
+   * `sessionOrigin === 'subagent'` → фоновый (низкий приоритет), иначе
+   * интерактивный (высокий).
+   *
+   * Почему саб-агент — фон: пока ребёнок работает, родитель **не держит** слот
+   * провайдера (слот снимается до вызова инструмента), поэтому ребёнок не может
+   * заблокировать сам себя, а живой ход человека важнее автоматики.
+   */
+  isBackground?: boolean;
 }
 
 /**
@@ -122,6 +139,10 @@ export function wrapWithGateway(provider: BaseProvider, session: Session, deps: 
     userId: session.userId ?? '',
     metrics: deps.metrics,
     filters: deps.filters,
+    ...(deps.loadRegistry ? { loadRegistry: deps.loadRegistry } : {}),
+    // Приоритет планировщика (п.9): явный флаг сильнее вывода из сессии.
+    ...((deps.isBackground ?? session.sessionOrigin === 'subagent') ? { isBackground: true } : {}),
+    ...(session.settings?.agentRole ? { agentRole: session.settings.agentRole } : {}),
   });
 }
 
@@ -492,6 +513,11 @@ export async function routeProvider(
       // Повторная обёртка дублировала бы guard/аудит/rate-limit — пропускаем.
       if (!(provider instanceof GatewayProvider)) {
         provider = wrapWithGateway(provider, session, deps.gateway);
+      } else {
+        // Планировщик (п.9): экземпляр пула разделяется между сессиями, поэтому
+        // приоритет ставится на клон вызова (фон/саб-агент — низкий).
+        const isBackground = deps.gateway.isBackground ?? session.sessionOrigin === 'subagent';
+        if (isBackground) provider = provider.withBackground(true);
       }
       return {
         provider,

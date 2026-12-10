@@ -3,6 +3,7 @@ import {
   synthApi,
   type ProviderDeleteResult,
   type ProviderInfo,
+  type ProviderStatus,
   type ProviderTestResult,
 } from '@/lib/api/synthApi'
 import { isNetworkError } from '@/lib/api/errors'
@@ -25,6 +26,16 @@ import {
 } from '../ui/settings'
 import { ProviderIcon, describeProviderIcon, PROVIDER_RI_ICONS, PROVIDER_BRAND_NAMES } from './ProviderIcon'
 import { CompatibilityFields } from './CompatibilityFields'
+import { ProviderAdvancedFields } from './ProviderAdvancedFields'
+import { ProviderRunnerStatus } from './ProviderRunnerStatus'
+import {
+  advancedDraftFromProvider,
+  advancedIssueMessage,
+  buildAdvancedPayload,
+  emptyAdvancedDraft,
+  hasAdvancedSettings,
+  type AdvancedDraft,
+} from '@/lib/providerAdvanced'
 import { downscaleIconDataUrl, isOversizedIcon } from '@/lib/imageIcon'
 import { CURRENCY_OPTIONS, currencySymbol } from '@/lib/currency'
 import { useProvidersStore } from '@/stores/providersStore'
@@ -83,6 +94,13 @@ const IconPickerSection = ({ title, children }: { title: string; children: React
   )
 }
 
+/**
+ * Тип провайдера — локальный раннер: только у нативного Ollama есть `keep_alive`,
+ * `num_ctx` в теле запроса и статус загруженных моделей (`systemone` идёт
+ * decision-протоколом через `/v1/systemone` и раннером не управляет).
+ */
+const isRunnerProvider = (type: string): boolean => type === 'ollama'
+
 export const ProvidersPanel = () => {
   const { t } = useI18n()
   const [providers, setProviders] = useState<ProviderInfo[]>([])
@@ -110,6 +128,11 @@ export const ProvidersPanel = () => {
   // параметры» (нужен, чтобы отличить «ничего не отправлять» от `compatibility: null`).
   const [compatibility, setCompatibility] = useState<CompatibilityDraft>(emptyCompatibilityDraft)
   const [hadCompatibility, setHadCompatibility] = useState(false)
+  // Расширенные параметры (keep_alive/concurrency/extra_body): черновик и его
+  // сохранённое значение — payload уходит только при изменении (см. helper).
+  const [advanced, setAdvanced] = useState<AdvancedDraft>(emptyAdvancedDraft)
+  const [advancedInitial, setAdvancedInitial] = useState<AdvancedDraft>(emptyAdvancedDraft)
+  const [hadAdvanced, setHadAdvanced] = useState(false)
   const [fetchingIcon, setFetchingIcon] = useState(false)
   const [fetchedIcon, setFetchedIcon] = useState<FetchIconResult | null>(null)
   const [iconUncompressed, setIconUncompressed] = useState(false)
@@ -123,6 +146,13 @@ export const ProvidersPanel = () => {
   const [deletingName, setDeletingName] = useState<string | null>(null)
   const [deleteResult, setDeleteResult] = useState<{ id: string; summary: ProviderDeleteResult } | null>(null)
   const [deleteError, setDeleteError] = useState('')
+  // Статус локального раннера (`GET /providers/:name/status`): по провайдеру.
+  // Опроса нет — запрос идёт при появлении провайдера в списке и по кнопке
+  // «Обновить» (а также после `POST /:name/test`); сервер сам кеширует на 3 с.
+  const [statuses, setStatuses] = useState<Record<string, ProviderStatus>>({})
+  const [statusLoading, setStatusLoading] = useState<string | null>(null)
+  const [statusErrors, setStatusErrors] = useState<Record<string, string>>({})
+  const statusRequested = useRef<Set<string>>(new Set())
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -167,6 +197,10 @@ export const ProvidersPanel = () => {
       setForm({ name: p.name, type: p.type, base_url: p.url, api_key: '', default_model: p.model, timeout: p.timeout ?? 120, retries: p.retry?.maxAttempts ?? 3, num_ctx: p.num_ctx === undefined ? '' : String(p.num_ctx), enabled: p.enabled !== false, icon: p.icon || '', currency: p.currency || 'USD' })
       setCompatibility(draftFromCompatibility(p.compatibility))
       setHadCompatibility(isCompatibilitySaved(p.compatibility))
+      const providerAdvanced = advancedDraftFromProvider(p)
+      setAdvanced(providerAdvanced)
+      setAdvancedInitial(providerAdvanced)
+      setHadAdvanced(hasAdvancedSettings(p))
       setIconUncompressed(false)
       if (heavy && p.icon) {
         // Сжимаем тяжёлую иконку сразу в форме — обычное «Сохранить» мигрирует запись.
@@ -178,6 +212,9 @@ export const ProvidersPanel = () => {
       setForm({ name: '', type: 'openai', base_url: '', api_key: '', default_model: '', timeout: 120, retries: 3, num_ctx: '', enabled: true, icon: '', currency: 'USD' })
       setCompatibility(emptyCompatibilityDraft())
       setHadCompatibility(false)
+      setAdvanced(emptyAdvancedDraft())
+      setAdvancedInitial(emptyAdvancedDraft())
+      setHadAdvanced(false)
       setIconUncompressed(false)
     }
     setShowForm(true)
@@ -190,6 +227,15 @@ export const ProvidersPanel = () => {
 
   const handleSave = async () => {
     if (!form.name.trim()) { setError(t('common.nameRequired')); return }
+    // Расширенные параметры: клиентская проверка — до запроса. Сервер ответил бы
+    // `400 VALIDATION_ERROR` без указания строки редактора, а человеку нужно
+    // понять, что именно не так.
+    const advancedResult = buildAdvancedPayload(advanced, advancedInitial)
+    if (advancedResult.issues.length > 0) {
+      const { key, params } = advancedIssueMessage(advancedResult.issues[0]!)
+      setError(t(key, params))
+      return
+    }
     try {
       const compatibilityPayload = buildCompatibilityPayload(compatibility, hadCompatibility)
       // Пакет «индивидуальные параметры провайдера»: timeout — целое 1..3600
@@ -215,6 +261,9 @@ export const ProvidersPanel = () => {
         // Поле отправляем только когда оно что-то значит: у новой сущности без
         // настроек — не отправляем вовсе, при полной очистке — явный `null`.
         ...(compatibilityPayload !== undefined ? { compatibility: compatibilityPayload } : {}),
+        // Расширенные параметры (`keep_alive`/`concurrency`/`extra_body`): в тело
+        // попадают только изменённые поля, пустое значение — явный `null`.
+        ...advancedResult.payload,
       }
       await (editName ? synthApi.updateProvider(editName, body) : synthApi.createProvider(body))
       setShowForm(false)
@@ -266,6 +315,47 @@ export const ProvidersPanel = () => {
   }
 
   /**
+   * Статус локального раннера: что сейчас загружено в память.
+   *
+   * Отказ запроса не рисуется «аварией»: локальный раннер может быть просто
+   * выключен, и сетевой текст браузера человеку ничего не говорит — показываем
+   * понятную фразу (`isNetworkError`).
+   */
+  const loadStatus = useCallback(async (name: string) => {
+    setStatusLoading(name)
+    setStatusErrors((prev) => {
+      if (!(name in prev)) return prev
+      const next = { ...prev }
+      delete next[name]
+      return next
+    })
+    try {
+      const status = await synthApi.getProviderStatus(name)
+      setStatuses((prev) => ({ ...prev, [name]: status }))
+    } catch (err) {
+      setStatusErrors((prev) => ({
+        ...prev,
+        [name]: isNetworkError(err)
+          ? t('admin.providers.runner.networkError')
+          : t('admin.providers.runner.error'),
+      }))
+    } finally {
+      setStatusLoading((prev) => (prev === name ? null : prev))
+    }
+  }, [t])
+
+  // Статус запрашивается один раз на провайдера (и по кнопке/после теста):
+  // без этого списка каждый рендер/перечитывание списка дёргал бы раннер.
+  useEffect(() => {
+    for (const provider of providers) {
+      if (!isRunnerProvider(provider.type)) continue
+      if (statusRequested.current.has(provider.name)) continue
+      statusRequested.current.add(provider.name)
+      void loadStatus(provider.name)
+    }
+  }, [providers, loadStatus])
+
+  /**
    * Проверка провайдера: каталог + (по тумблеру) один короткий вызов модели.
    *
    * `reason`/`message` приходят и при `502` (тело не теряется — `testProvider`
@@ -279,6 +369,10 @@ export const ProvidersPanel = () => {
     try {
       const result = await synthApi.testProvider(name, { chat: testChat })
       setTestResult({ id: name, result })
+      // Проверка знает про загруженные модели раннера — сразу подтягиваем и
+      // статус, иначе блок «Загружено сейчас» остался бы устаревшим.
+      const provider = providers.find((item) => item.name === name)
+      if (isRunnerProvider(provider?.type ?? '')) void loadStatus(name)
     } catch (err) {
       // Сеть/таймаут инстанса: тело ответа недоступно, тут своя подсказка.
       setTestResult({
@@ -443,7 +537,14 @@ export const ProvidersPanel = () => {
               label={t('admin.providers.type')}
               tooltip={t('settings.help.providers.type')}
               value={form.type}
-              onValueChange={(value) => setForm({ ...form, type: value })}
+              onValueChange={(value) => {
+                setForm({ ...form, type: value })
+                // Ушли с локального раннера — скрытое поле `keep_alive` не должно
+                // уехать в запрос: его значение принадлежит другому протоколу.
+                if (!isRunnerProvider(value)) {
+                  setAdvanced((prev) => ({ ...prev, keepAlive: advancedInitial.keepAlive }))
+                }
+              }}
               ariaLabel={t('admin.providers.type')}
             >
               <SelectContent>
@@ -552,6 +653,17 @@ export const ProvidersPanel = () => {
             saved={hadCompatibility}
           />
 
+          {/* Расширенные параметры: раннер (только у локального раннера),
+              concurrency и дополнительные поля тела запроса — у всех типов. */}
+          <ProviderAdvancedFields
+            key={`advanced-${editName || 'new'}`}
+            draft={advanced}
+            initial={advancedInitial}
+            onChange={setAdvanced}
+            providerType={form.type}
+            saved={hadAdvanced}
+          />
+
           {/* Иконка */}
           <SettingsField label={t('admin.providers.icon')} tooltip={t('settings.help.providers.icon')}>
             <div className="border-t border-border pt-3 space-y-2 min-w-0">
@@ -639,7 +751,15 @@ export const ProvidersPanel = () => {
             </div>
           </SettingsField>
 
-          {error && <p className="text-xs text-status-error min-w-0 break-words">{error}</p>}
+          {error && (
+            <p
+              role="alert"
+              data-testid="provider-form-error"
+              className="text-xs text-status-error min-w-0 break-words"
+            >
+              {error}
+            </p>
+          )}
           <SettingsActions
             onSave={handleSave}
             onCancel={() => setShowForm(false)}
@@ -823,6 +943,16 @@ export const ProvidersPanel = () => {
                   </Button>
                 </div>
               </div>
+              {/* Загруженные модели раннера — блок на всю ширину карточки:
+                  список моделей в узкой колонке рядом с кнопками не читается. */}
+              {isRunnerProvider(p.type) && (
+                <ProviderRunnerStatus
+                  status={statuses[p.name]}
+                  loading={statusLoading === p.name}
+                  error={statusErrors[p.name]}
+                  onRefresh={() => void loadStatus(p.name)}
+                />
+              )}
             </SettingsItem>
           ))}
         </SettingsSection>

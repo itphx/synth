@@ -1089,3 +1089,192 @@ describe('routes/providers (core): timeout/retry — индивидуальны�
     expect(b.num_ctx).toBeUndefined();
   });
 });
+
+/**
+ * Расширенные параметры провайдера (пакет «расширенные параметры»):
+ * `keep_alive` (Ollama), `concurrency` (предел одновременных запросов),
+ * `extra_body` (провайдерские поля тела запроса).
+ *
+ * Контракт: значение валидируется на записи (`400 VALIDATION_ERROR`), хранится
+ * в документе провайдера, отдаётся `GET /` в snake_case и `GET /:name` — как
+ * есть (camelCase); `PATCH` не затирает остальные поля.
+ */
+describe('routes/providers (core): keepAlive / concurrency / extraBody', () => {
+  let tmpDir: string;
+  let stores: Awaited<ReturnType<typeof makeApp>>;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-core-providers-extended-'));
+    stores = await makeApp(tmpDir);
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function patchJSON(body: unknown): RequestInit {
+    return {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    };
+  }
+
+  async function seed(name = 'ollama-1'): Promise<void> {
+    await stores.providerStore.save(name, {
+      name, type: 'ollama', baseUrl: 'http://omn.local:11434', enabled: true,
+    });
+  }
+
+  it('POST: keep_alive (строка и число), concurrency, extra_body сохраняются', async () => {
+    const res = await stores.app.request('/', postJSON({
+      name: 'ext',
+      type: 'ollama',
+      base_url: 'http://omn.local:11434',
+      keep_alive: '30m',
+      concurrency: 4,
+      extra_body: { top_k: 40, repeat_penalty: 1.05, sampler: { mode: 'greedy' }, stop_words: ['x', 'y'] },
+    }));
+    expect(res.status).toBe(201);
+
+    const saved = await stores.providerStore.load('ext');
+    expect(saved?.keepAlive).toBe('30m');
+    expect(saved?.concurrency).toBe(4);
+    expect(saved?.extraBody).toEqual({
+      top_k: 40,
+      repeat_penalty: 1.05,
+      sampler: { mode: 'greedy' },
+      stop_words: ['x', 'y'],
+    });
+
+    // GET / — snake_case (форма инициализируется из него).
+    const list = await (await stores.app.request('/')).json() as {
+      providers: Array<Record<string, unknown>>;
+    };
+    const item = list.providers.find((p) => p.name === 'ext')!;
+    expect(item.keep_alive).toBe('30m');
+    expect(item.concurrency).toBe(4);
+    expect(item.extra_body).toEqual({ top_k: 40, repeat_penalty: 1.05, sampler: { mode: 'greedy' }, stop_words: ['x', 'y'] });
+
+    // GET /:name — как хранится (camelCase).
+    const detail = await (await stores.app.request('/ext')).json() as Record<string, unknown>;
+    expect(detail.keepAlive).toBe('30m');
+    expect(detail.concurrency).toBe(4);
+    expect(detail.extraBody).toMatchObject({ top_k: 40 });
+
+    // Числовая форма keep_alive (-1 — держать бесконечно).
+    const numeric = await stores.app.request('/ext', patchJSON({ keep_alive: -1 }));
+    expect(numeric.status).toBe(200);
+    expect((await stores.providerStore.load('ext'))?.keepAlive).toBe(-1);
+  });
+
+  it('POST: невалидные значения → 400 VALIDATION_ERROR, запись не создаётся', async () => {
+    const cases: Array<Record<string, unknown>> = [
+      // keep_alive: строка длиннее 32 символов.
+      { keep_alive: 'x'.repeat(33) },
+      // keep_alive: число вне -1..86400.
+      { keep_alive: 86_401 },
+      { keep_alive: -2 },
+      // keep_alive: не строка и не число.
+      { keep_alive: { v: '30m' } },
+      // concurrency: 0 — «без лимита» (валидно), а 65 и 2.5 — нет.
+      { concurrency: 65 },
+      { concurrency: 2.5 },
+      // extra_body: зарезервированные ключи — их собирает код.
+      { extra_body: { messages: [] } },
+      { extra_body: { model: 'x' } },
+      { extra_body: { stream: true } },
+      { extra_body: { tools: [] } },
+      { extra_body: { tool_choice: 'auto' } },
+      // `options` у Ollama несёт `num_ctx` — перекрывать нельзя.
+      { extra_body: { options: { num_ctx: 4096 } } },
+      // extra_body: не объект.
+      { extra_body: [] },
+      { extra_body: 'top_k=40' },
+      // Значения: глубина больше 2.
+      { extra_body: { a: { b: { c: 1 } } } },
+      // Значения: объект внутри массива недопустим.
+      { extra_body: { a: [{ b: 1 }] } },
+    ];
+
+    for (const extra of cases) {
+      const res = await stores.app.request('/', postJSON({
+        name: 'bad-ext', type: 'ollama', base_url: 'http://omn.local:11434', ...extra,
+      }));
+      expect(res.status, `ожидался 400 для ${JSON.stringify(extra)}`).toBe(400);
+      const body = await res.json() as { error: { code: string } };
+      expect(body.error.code).toBe('VALIDATION_ERROR');
+      expect(await stores.providerStore.load('bad-ext')).toBeNull();
+    }
+  });
+
+  it('extra_body: сериализованный размер больше 4 КБ → 400', async () => {
+    const big = { blob: 'x'.repeat(4096) };
+    const res = await stores.app.request('/', postJSON({
+      name: 'big-ext', type: 'openai', base_url: 'http://api.local', extra_body: big,
+    }));
+    expect(res.status).toBe(400);
+    expect(await stores.providerStore.load('big-ext')).toBeNull();
+  });
+
+  it('PATCH: обновляет только переданное поле и не затирает остальные', async () => {
+    await seed();
+    const created = await stores.app.request('/ollama-1', patchJSON({
+      keep_alive: '5m',
+      concurrency: 2,
+      extra_body: { top_k: 10 },
+      num_ctx: 8192,
+      timeout: 300,
+    }));
+    expect(created.status).toBe(200);
+
+    // Меняем только concurrency: остальное на месте.
+    const res = await stores.app.request('/ollama-1', patchJSON({ concurrency: 8 }));
+    expect(res.status).toBe(200);
+
+    const saved = await stores.providerStore.load('ollama-1');
+    expect(saved?.concurrency).toBe(8);
+    expect(saved?.keepAlive).toBe('5m');
+    expect(saved?.extraBody).toEqual({ top_k: 10 });
+    expect(saved?.numCtx).toBe(8192);
+    expect(saved?.timeout).toBe(300);
+
+    // `null` снимает значение (поле не пишется).
+    const cleared = await stores.app.request('/ollama-1', patchJSON({ keep_alive: null, concurrency: null, extra_body: null }));
+    expect(cleared.status).toBe(200);
+    const after = await stores.providerStore.load('ollama-1');
+    expect(after?.keepAlive).toBeUndefined();
+    expect(after?.concurrency).toBeUndefined();
+    expect(after?.extraBody).toBeUndefined();
+    // Незатронутые поля по-прежнему на месте.
+    expect(after?.numCtx).toBe(8192);
+  });
+
+  it('PUT: та же валидация, что у PATCH (невалидный extra_body → 400)', async () => {
+    await seed();
+    const res = await stores.app.request('/ollama-1', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ extra_body: { options: { num_ctx: 1 } } }),
+    });
+    expect(res.status).toBe(400);
+    expect((await stores.providerStore.load('ollama-1'))?.extraBody).toBeUndefined();
+  });
+
+  it('POST upsert: отсутствующее поле переносит прежнее значение', async () => {
+    const first = await stores.app.request('/', postJSON({
+      name: 'upsert-ext', type: 'ollama', base_url: 'http://omn.local:11434',
+      keep_alive: '1h', concurrency: 3, extra_body: { seed: 1 },
+    }));
+    expect(first.status).toBe(201);
+
+    const second = await stores.app.request('/', postJSON({
+      name: 'upsert-ext', type: 'ollama', base_url: 'http://omn.local:11434',
+    }));
+    expect(second.status).toBe(200);
+    const saved = await stores.providerStore.load('upsert-ext');
+    expect(saved?.keepAlive).toBe('1h');
+    expect(saved?.concurrency).toBe(3);
+    expect(saved?.extraBody).toEqual({ seed: 1 });
+  });
+});

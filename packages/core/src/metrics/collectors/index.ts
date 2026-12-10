@@ -7,6 +7,11 @@
  */
 export { attachBusMetrics } from './bus.js';
 export type { TurnOutcome } from './bus.js';
+// Локальный раннер (Ollama): сколько моделей загружено в память.
+export {
+  createOllamaLoadedModelsRecorder,
+  OLLAMA_LOADED_MODELS_METRIC,
+} from './ollama.js';
 export { startSessionMetrics, SESSIONS_METRICS_INTERVAL_MS } from './sessions.js';
 export {
   startStorageMetrics,

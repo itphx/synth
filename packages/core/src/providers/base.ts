@@ -12,7 +12,11 @@ import type {
   ResolvedModelCompatibility,
   EffortLevel,
 } from '@itphx/synth-shared';
-import { detectCompatibilityHeuristics, resolveModelCompatibility } from '@itphx/synth-shared';
+import {
+  PROVIDER_EXTRA_BODY_FORBIDDEN_KEYS,
+  detectCompatibilityHeuristics,
+  resolveModelCompatibility,
+} from '@itphx/synth-shared';
 import type { DebugCollector } from '../debug.js';
 import { warning } from '../logger.js';
 import { ProviderError } from './exceptions.js';
@@ -613,6 +617,64 @@ export interface ProviderConfig {
   maxTokens?: number;
   /** Размер контекста модели (num_ctx у Ollama). */
   numCtx?: number;
+  /**
+   * Ollama `keep_alive` (только нативный путь `/api/chat`): строка-длительность
+   * (`'30m'`) или секунды (`-1` — держать бесконечно). `undefined` — поле не
+   * отправляется (действует дефолт раннера).
+   */
+  keepAlive?: string | number;
+  /**
+   * Максимум одновременных LLM-запросов к провайдеру. Пока только проброшен в
+   * инстанс провайдера (планировщик — отдельная задача): `undefined`/`0` — без
+   * лимита.
+   */
+  concurrency?: number;
+  /**
+   * Дополнительные (провайдерские) поля тела запроса, которых нет в нашем
+   * контракте (`top_k`, `min_p`, `repeat_penalty`, `seed`, …).
+   *
+   * Мержатся **после** базовых полей через `applyExtraBody`: зарезервированные
+   * ключи (`messages`/`model`/`stream`/`tools`/`tool_choice`/`options`) не
+   * перекрываются — они собираются кодом.
+   */
+  extraBody?: Record<string, unknown>;
+}
+
+/**
+ * Проверка «ключ зарезервирован для кода» (`extraBody` не может его перекрыть).
+ *
+ * Единый список — в `shared` (`PROVIDER_EXTRA_BODY_FORBIDDEN_KEYS`), чтобы
+ * валидация API и страховка на отправке не расходились.
+ */
+export function isForbiddenExtraBodyKey(key: string): boolean {
+  return (PROVIDER_EXTRA_BODY_FORBIDDEN_KEYS as readonly string[]).includes(key);
+}
+
+/**
+ * Мерж `extraBody` в тело запроса провайдера.
+ *
+ * Зарезервированные ключи (`extraBody.model`, `extraBody.options`, …) не
+ * перекрывают собранное кодом тело — иначе сохранённая ранее запись ломала бы
+ * протокол (`model`/`messages`) или `num_ctx` (у Ollama он живёт в `options`).
+ * Такие ключи отбрасываются с `warn`: API их уже не пропускает, а страховка
+ * нужна для записей, созданных до появления валидации (или правкой файла руками).
+ */
+export function applyExtraBody(
+  body: Record<string, unknown>,
+  extraBody: Record<string, unknown> | undefined,
+  providerName?: string,
+): void {
+  if (!extraBody) return;
+  for (const [key, value] of Object.entries(extraBody)) {
+    if (isForbiddenExtraBodyKey(key)) {
+      warning(
+        'PROVIDER',
+        `${providerName ?? 'unknown'}: extraBody.${key} — зарезервированный ключ, пропущен`,
+      );
+      continue;
+    }
+    body[key] = value;
+  }
 }
 
 /**
@@ -788,6 +850,19 @@ export abstract class BaseProvider {
   maxTokens?: number;
   numCtx?: number;
   /**
+   * Ollama `keep_alive`: сколько держать модель загруженной после запроса.
+   * Отправляется только нативным путём (`OllamaProvider.chat*`), у
+   * OpenAI-совместимых путей игнорируется.
+   */
+  keepAlive?: string | number;
+  /**
+   * Максимум одновременных LLM-запросов к провайдеру (валидируется в API).
+   * Проброшено в инстанс; сам планировщик — отдельная задача.
+   */
+  concurrency?: number;
+  /** Доп. поля тела запроса (`applyExtraBody`), см. `ProviderConfig`. */
+  extraBody?: Record<string, unknown>;
+  /**
    * Индивидуальная политика ретраев провайдера (запись каталога; пусто —
    * глобальный `llm.maxRetries`). Клампится 0..10 в рантайме
    * (`clampMaxAttempts`); 0 — без ретраев (терминальный отказ с первого сбоя).
@@ -809,6 +884,9 @@ export abstract class BaseProvider {
     requiresReasoning?: boolean;
     maxTokens?: number;
     numCtx?: number;
+    keepAlive?: string | number;
+    concurrency?: number;
+    extraBody?: Record<string, unknown>;
     retry?: { maxAttempts?: number; delaysMs?: number[] };
   }) {
     this.url = params.url;
@@ -825,6 +903,9 @@ export abstract class BaseProvider {
     this.requiresReasoning = params.requiresReasoning;
     this.maxTokens = params.maxTokens;
     this.numCtx = params.numCtx;
+    this.keepAlive = params.keepAlive;
+    this.concurrency = params.concurrency;
+    this.extraBody = params.extraBody;
     this.retry = params.retry;
   }
 
@@ -996,6 +1077,9 @@ export class ProviderFactory {
       requiresReasoning: config.requiresReasoning,
       maxTokens: config.maxTokens,
       numCtx: config.numCtx,
+      keepAlive: config.keepAlive,
+      concurrency: config.concurrency,
+      extraBody: config.extraBody,
       retry: config.retry,
     });
   }

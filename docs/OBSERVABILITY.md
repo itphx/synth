@@ -195,6 +195,29 @@ Probes Helm: liveness — `/health` (или `/ready` с большим `failureT
 | `synth_llm_retries_total` | counter | `provider`, `model` | Повторы (`stream.retry`), provider/model — из последнего события стрима |
 | `synth_llm_cost_total` | counter | `currency` | Стоимость по терминальным событиям (`cost_usd`/`cost`+`currency`); live `stream.usage` не суммируется |
 
+### Планировщик обращений к провайдерам
+
+Семафор на «физическую» модель `provider:model:num_ctx` (локальный раннер держит одну
+загруженную модель на такой ключ) — `ProviderLoadRegistry`, `engine/llm/concurrency.ts`;
+точка входа — `GatewayProvider.chat`/`chatAsync` (инвариант 3). Лимит: `ProviderConfig.concurrency`
+→ `llm.defaultConcurrency` по типу провайдера (`{ ollama: 1 }`) → без ограничения.
+
+| Метрика | Тип | Лейблы | Смысл / обновление |
+|---|---|---|---|
+| `synth_llm_in_flight` | gauge | `provider` | Сколько LLM-вызовов к провайдеру **сейчас** в полёте (занятые слоты); на acquire/release |
+| `synth_llm_queue_depth` | gauge | `provider` | Сколько вызовов ждут слот (обе очереди — интерактивная и фоновая); на постановку/выдачу |
+| `synth_llm_wait_seconds` | histogram | `provider` | Сколько ждали слот до получения; корзины 0.1…300 с |
+
+Кардинальность ограничена контрактом: **только** лейбл `provider` (имя провайдера каталога).
+`session_id`/`user_id`/`model`/`agentRole` сюда не идут — загрузка раннера не свойство
+пользователя, а по сессиям кардинальность росла бы неограниченно (ADR-094 п. 5).
+
+### Локальный раннер (Ollama)
+
+| Метрика | Тип | Лейблы | Смысл / обновление |
+|---|---|---|---|
+| `synth_ollama_loaded_models` | gauge | `provider` | Сколько моделей прямо сейчас загружено в память раннера (`GET /api/ps`); обновляется при чтении статуса провайдера (`GET /api/v2/providers/:name/status`) и проверке (`POST /:name/test`). Неизвестное состояние (эндпоинта нет/таймаут) метрику **не** трогает: неизвестно ≠ ноль. `session_id`/`user_id` не используются (ADR-094) |
+
 ### Хранилище
 
 | Метрика | Тип | Лейблы | Смысл / обновление |

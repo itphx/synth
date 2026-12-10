@@ -117,8 +117,101 @@ describe('providersApi.testProvider — результат проверки', ()
   })
 })
 
-describe('providersApi.deleteProvider — сводка каскада', () => {
-  it('200: removed_models и cleared_defaults возвращаются вызывающему', async () => {
+describe('providersApi.getProviderStatus — статус локального раннера', () => {
+  it('ollama: загруженные модели, счётчик и no-store', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        loaded: [{ model: 'qwen2.5:7b', size: 4_700_000_000, sizeVram: 4_200_000_000, expiresAt: '2026-12-05T10:00:00Z' }],
+        running: 1,
+      }),
+    )
+
+    const status = await providersApi.getProviderStatus('local')
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/v2/providers/local/status')
+    // Ответ сервер не кеширует — и клиент тоже не должен.
+    expect(init.cache).toBe('no-store')
+    expect(status.loaded).toHaveLength(1)
+    expect(status.loaded[0]).toEqual({
+      model: 'qwen2.5:7b',
+      size: 4_700_000_000,
+      sizeVram: 4_200_000_000,
+      expiresAt: '2026-12-05T10:00:00Z',
+    })
+    expect(status.running).toBe(1)
+    expect(status.unknown).toBeUndefined()
+    expect(status.unsupported).toBeUndefined()
+  })
+
+  it('unknown/unsupported — состояние, а не ошибка (200 разбирается как есть)', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ loaded: [], running: 0, unknown: true }))
+    const unknown = await providersApi.getProviderStatus('local')
+    expect(unknown).toEqual({ loaded: [], running: 0, unknown: true })
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({ loaded: [], running: 0, unsupported: true }))
+    const unsupported = await providersApi.getProviderStatus('cloud')
+    expect(unsupported).toEqual({ loaded: [], running: 0, unsupported: true })
+  })
+
+  it('битое/пустое тело — пустой список, а не исключение', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(null))
+    const status = await providersApi.getProviderStatus('local')
+    expect(status).toEqual({ loaded: [], running: 0 })
+  })
+
+  it('имя провайдера кодируется в пути', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ loaded: [], running: 0 }))
+    await providersApi.getProviderStatus('my runner')
+    const [url] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/v2/providers/my%20runner/status')
+  })
+})
+
+describe('providersApi — расширенные поля и running_models в ответах', () => {
+  it('GET /providers отдаёт keep_alive/concurrency/extra_body как типизированные поля', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        providers: [{
+          name: 'local',
+          type: 'ollama',
+          icon: '',
+          url: 'http://127.0.0.1:11434',
+          model: 'qwen2.5:7b',
+          enabled: true,
+          keep_alive: '30m',
+          concurrency: 4,
+          extra_body: { top_k: 40, seed: 7 },
+        }],
+        default_provider: 'local',
+      }),
+    )
+
+    const { providers } = await providersApi.getProviders()
+
+    // DTO без переупаковки: значения доходят до формы как есть (ключи — snake_case).
+    expect(providers[0]).toMatchObject({ keep_alive: '30m', concurrency: 4, extra_body: { top_k: 40, seed: 7 } })
+  })
+
+  it('POST /providers/:name/test пробрасывает running_models', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        status: 'ok',
+        reason: 'ok',
+        http_status: 200,
+        running_models: [{ model: 'qwen2.5:7b', size: 100, sizeVram: 90, expiresAt: '' }],
+      }),
+    )
+
+    const result = await providersApi.testProvider('local')
+
+    expect(result.running_models).toEqual([
+      { model: 'qwen2.5:7b', size: 100, sizeVram: 90, expiresAt: '' },
+    ])
+  })
+})
+
+describe('providersApi.deleteProvider — сводка каскада', () => {  it('200: removed_models и cleared_defaults возвращаются вызывающему', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({ removed_models: 4, cleared_defaults: ['provider-default', 'instance-default'] }),
     )

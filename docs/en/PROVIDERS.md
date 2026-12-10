@@ -14,7 +14,7 @@ decision and its rationale live in [ADR-117](../arch_decisions/adr-117-provider-
 
 | Term | Meaning | Declared in |
 |---|---|---|
-| **Provider** | Access point: protocol type, base URL, key, timeout, price currency, `num_ctx`, compatibility defaults | `ProviderConfig` — [shared/types/provider.ts](../../packages/shared/src/types/provider.ts) |
+| **Provider** | Access point: protocol type, base URL, key, timeout, price currency, `num_ctx`, `keep_alive`/`concurrency`/`extra_body`, compatibility defaults | `ProviderConfig` — [shared/types/provider.ts](../../packages/shared/src/types/provider.ts) |
 | **Model** | Catalog record: "provider + model name" pair, limits, prices, modalities, compatibility overrides | `ModelConfig` — same file |
 | **`provider/model` pair** | How a model is addressed in routing, agents, subagents and `list_models` (a model without a provider is ambiguous) | model `id` = `<provider>/<name>` |
 | **Protocol** | Request/response format implemented by an adapter (`openai`/`anthropic`/`ollama`/`decision`/`remote`) | `packages/core/src/providers/` |
@@ -47,7 +47,7 @@ from the provider name. If the type is not registered, it is detected from the U
 |---|---|---|---|---|
 | `openai`, `generic` | `OpenAIProvider` | `POST {base}/chat/completions` if `base` already contains `/v1` or `/chat/completions`; otherwise `POST {base}/v1/chat/completions` | yes | The main path for compatible gateways and proxies; `compatibility` is used most extensively here (§5) |
 | `anthropic` | `AnthropicProvider` | `POST {base}/v1/messages` | yes | Thinking blocks and signatures (§6), its own `tools`/`tool_choice`/`cache_control` format |
-| `ollama` | `OllamaProvider` | `POST {base}/api/chat` — **always native** | yes | A URL with `/v1` or `/v1/chat/completions` is normalized to `/api/chat` with a log warning; `options.num_ctx`, `think`, native `tools` format |
+| `ollama` | `OllamaProvider` | `POST {base}/api/chat` — **always native** | yes | A URL with `/v1` or `/v1/chat/completions` is normalized to `/api/chat` with a log warning; `options.num_ctx`, `keep_alive`, `think`, `extraBody` and native `tools` format; runner status — `GET /api/ps` (§7.5) |
 | `decision`, `systemone` | `DecisionProvider` | `POST {base}/decisions` (RouterAI/SystemOne) or `POST {base}/v1/systemone` (Ollama ≥ 0.35.1) | **no** | Not chat: `state` + typed questions → probabilities in one forward pass (ADR-084); `chat`/`chatAsync` throw `ProviderError` |
 | `remote`, `synth-server` | `RemoteProvider` | `POST {backend}/api/v2/llm/chat/completions` (the backend LLM Proxy) | yes | Hybrid mode: the local core calls the server for LLM, the gateway is applied server-side; the token comes from `RemoteSession`/the token registry |
 
@@ -92,8 +92,9 @@ and model caches (`providerCache`/`modelCache`) are updated by the route handler
 
 | Method/path | Purpose |
 |---|---|
-| `GET /api/v2/providers` | List: `name`, `type`, `url`, `model`, `enabled`, `is_default`, `currency`, `num_ctx`, `compatibility` (only when set) |
-| `POST /api/v2/providers`, `PATCH /api/v2/providers/:name` | Create/update: `compatibility`, `num_ctx`, currency, timeout, icon; both snake_case and camelCase field names are accepted |
+| `GET /api/v2/providers` | List: `name`, `type`, `url`, `model`, `enabled`, `is_default`, `currency`, `num_ctx`, `keep_alive`, `concurrency`, `extra_body`, `compatibility` (only when set) |
+| `POST /api/v2/providers`, `PATCH /api/v2/providers/:name` | Create/update: `compatibility`, `num_ctx`, `keep_alive`, `concurrency`, `extra_body`, currency, timeout, icon; both snake_case and camelCase field names are accepted |
+| `GET /api/v2/providers/:name/status` | Local runner status: `{loaded, running}` for `ollama`, otherwise `unknown`/`unsupported` (3 s cache, `Cache-Control: no-store`; §7.5) |
 | `POST /api/v2/models` | Create/update a model: `context_window`, `max_output_tokens`, prices, `price_source`, `currency`, `modalities`, `compatibility`, `requires_reasoning` |
 | `POST /api/v2/models/fetch` (`?provider=<name>`) | Sync with the provider catalog: `contextWindow`/`maxOutputTokens`/prices (`priceSource: 'api'`)/modalities; best-effort (an unreachable catalog does not fail the sync) |
 
@@ -128,7 +129,41 @@ Set it via `num_ctx`/`numCtx` in `POST`/`PATCH /api/v2/providers`, env
 `SYNTH_PROVIDER_<NAME>_NUM_CTX`, or the `--num-ctx` flag; Ollama's OpenAI-compatible path
 (`type: openai`/`generic`) does not pass this value.
 
-### 3.5 Prices, currencies, price source
+### 3.5 Extended parameters: `keepAlive`, `concurrency`, `extraBody`
+
+Three optional `ProviderConfig` fields next to `numCtx`/`timeout`/`retry`
+([shared/types/provider.ts](../../packages/shared/src/types/provider.ts)); they are validated in
+[server/routes/providers.ts](../../packages/core/src/server/routes/providers.ts) on
+`POST`/`PATCH`/`PUT` (`400 VALIDATION_ERROR`), propagated into the core config by the existing path
+`toCoreProviderConfig` ([engine/router/utils.ts](../../packages/core/src/engine/router/utils.ts)) and
+into `ProviderFactory.create` ([providers/base.ts](../../packages/core/src/providers/base.ts)).
+
+| Field | Write form | What it does |
+|---|---|---|
+| `keepAlive` | `keep_alive` / `keepAlive`: a string of at most 32 characters (`'30m'`, `'1h'`, `'0'`) **or** an integer −1…86400 (seconds; `-1` — keep forever) | Ollama `keep_alive` in the `/api/chat` body: how long to keep the model loaded after the request. Sent **only on the native path** (`type: ollama`); OpenAI-compatible paths ignore it. `null`/`''` clears it (the runner default `OLLAMA_KEEP_ALIVE` applies) |
+| `concurrency` | `concurrency`: integer 1…64 (`0`/`null` — clear) | Maximum number of concurrent LLM requests to the provider. **Currently only read and validated** (propagated to the provider instance): the semaphore scheduler itself is a separate task |
+| `extraBody` | `extra_body` / `extraBody`: object | Extra request-body fields — provider parameters (`top_k`, `min_p`, `repeat_penalty`, `seed`, `mirostat`, …) |
+
+`extraBody` rules:
+
+- keys **only** from the provider set: the reserved `messages`, `model`, `stream`, `tools`,
+  `tool_choice`, `options` → `400` (the protocol and `options.num_ctx` are built by code — overriding
+  them would break both the request and the context window);
+- values — primitives, arrays of primitives or a nested object of depth ≤ 2 (inside it, primitives and
+  their arrays only); serialized size ≤ 4 KB;
+- semantics — **replacement** as a whole (like `retry`), `null` clears it; field absent — unchanged;
+- application: `openai`/`generic` — top level of the Chat Completions body, `ollama` — top level of the
+  `/api/chat` body (not inside `options`), merged **after** the base fields; reserved keys coming from
+  an already saved record are dropped with a `warn` (`applyExtraBody`) instead of breaking the request.
+
+**`ProviderPool` cache key.** `keepAlive` and `extraBody` are **not** part of the instance cache key
+(just like `timeout` and `retry`): they change the **body** of the request, and the body is assembled
+from the instance fields before every call, so a config edit takes effect on the next request without
+a second cached instance. Only measurements that change the **instance itself** are in the key:
+`numCtx`, `compatibility`, `temperature`/`topP`/`topK`, `maxTokens`, `reasoningLevel`
+([provider-pool.ts](../../packages/core/src/engine/router/provider-pool.ts)).
+
+### 3.6 Prices, currencies, price source
 
 - Prices are per **1M tokens**: `inputPrice`, `outputPrice`, `cacheReadPrice`, `cacheWritePrice`.
 - Currency — `RUB` | `USD` | `CNY`; absent on the model → provider currency → `USD`.
@@ -138,7 +173,7 @@ Set it via `num_ctx`/`numCtx` in `POST`/`PATCH /api/v2/providers`, env
   only (`request`/`second`/`image`/`search_unit` are ignored) and normalizes values ×1,000,000
   ([providers/base.ts](../../packages/core/src/providers/base.ts)).
 
-### 3.6 Modalities (ADR-115)
+### 3.7 Modalities (ADR-115)
 
 `ModelConfig.modalities` (`text`/`image`/`pdf`/`audio`/`video`) — which attachments the model accepts.
 The source is the provider catalog (`architecture.input_modalities`/`architecture.modality`, mapping
@@ -156,7 +191,7 @@ data** (§4.1): `compatibility.supportsNativeVideo` (the `video_url` block) and
 The default is a heuristic by protocol type and host (§4.3): RouterAI-compatible gateways take video
 natively, official Anthropic/OpenAI do not.
 
-### 3.7 Where to look at the catalog
+### 3.8 Where to look at the catalog
 
 - UI: admin sections "Providers" and "Models" (forms plus the "Advanced parameters" block, §4.6).
 - API: `GET /api/v2/providers`, `GET /api/v2/models` (grouped by provider; `modalities`,
@@ -589,9 +624,31 @@ The heuristic sets `supportsToolChoice: false` for `type: ollama`; the field is 
 ### 7.3 `num_ctx`
 
 `options.num_ctx` goes into the body when `numCtx > 0` is set. Source priority — §3.4: an explicit
-`provider.numCtx` **wins over** `ModelConfig.contextWindow`.
+`provider.numCtx` **wins over** `ModelConfig.contextWindow`. `options` is built **by code only**:
+`extraBody` cannot override that key (§3.5), otherwise the context window would jump between requests
+and the runner would reload the model.
 
-### 7.4 Consequence for the step limit
+### 7.4 `keep_alive` (model lifetime in memory)
+
+`provider.keepAlive` → `body.keep_alive`: how long to keep the model loaded after the request
+(`'30m'`, `'1h'`, `'0'` — unload immediately, `-1` — forever). Field absent — **not sent** (the runner
+default `OLLAMA_KEEP_ALIVE`, usually 5m, applies), so the setting never shadows the server-side
+default policy. Only the native path has the field: `type: openai`/`generic` ignores it.
+
+### 7.5 Local runner status (`GET /api/v2/providers/:name/status`)
+
+`OllamaProvider.listRunningModels()` reads `GET /api/ps`
+([providers/ollama.ts](../../packages/core/src/providers/ollama.ts)): `[{name, model, size, sizeVram,
+expiresAt}]`. The route returns `{loaded: [{model, size, sizeVram, expiresAt}], running: n}`; an
+unavailable endpoint (old Ollama/404, timeout, unexpected shape) gives
+`{loaded: [], running: 0, unknown: true}` ("unknown", not an error), and other provider types give
+`{loaded: [], running: 0, unsupported: true}`. The response is cached in process memory for 3 s
+(`statusCacheTtlMs`, 0 — no cache) and served with `Cache-Control: no-store`; the metric is
+`synth_ollama_loaded_models{provider}` ([OBSERVABILITY.md](../OBSERVABILITY.md)). The same state is
+shown by `POST /api/v2/providers/:name/test` in the `running_models` field (only when the runner
+reports it).
+
+### 7.6 Consequence for the step limit
 
 Since there is no way to forbid tool calls, the model may return `tool_calls` on the step-limit step.
 The calls are **not executed**, but they are not silently discarded either: each one gets a paired
@@ -707,7 +764,8 @@ the main loop (it remains for pipeline steps).
   `stableToolCount`) passes through the Gateway unchanged; markers are placed in the provider after
   guard/obfuscation; hit statistics — `usage.ts` (`cacheReadTokens / inputTokens`).
 - **Metrics** — ADR-094: `synth_llm_requests_total`, `synth_llm_duration_seconds`,
-  `synth_llm_tokens_total` (labels `provider`/`model`/`outcome`, no session ids); catalog —
+  `synth_llm_tokens_total` (labels `provider`/`model`/`outcome`, no session ids) and
+  `synth_ollama_loaded_models` (label `provider` only — local runner state, §7.5); catalog —
   [OBSERVABILITY.md](../OBSERVABILITY.md) (RU).
 - **Errors** — the ADR-041 taxonomy (`classifyLlmError`/`isLlmErrorRecoverable`,
   `engine/llm-error.ts`): transport errors are retried, invalid output (including incomplete-stream)
@@ -743,6 +801,9 @@ the main loop (it remains for pipeline steps).
 | `400` about `output_config` / `effort` (Anthropic) | `supportsEffortUpdates` is on but the gateway does not know the field; or the model is not an effort-tier one | remove `supportsEffortUpdates` (the previous `thinking` mode returns); send `xhigh`/`max` only after verifying on the live provider (they are set in agent/session settings — the «Reasoning effort» select) |
 | Video goes as frames instead of the native `video_url` block | `compatibility.supportsNativeVideo` is not set on the provider/model (or is set to `false`) although the gateway takes native video | set `compatibility.supportsNativeVideo: true` on the provider or the model; by default it is `true` only for RouterAI-compatible hosts |
 | Audio goes through the aux model/transcoding although the provider accepts it | the file format is not in `compatibility.nativeAudioFormats` (by default — `wav`/`mp3`, `+ogg` on RouterAI-compatible hosts) | list your own formats: `compatibility.nativeAudioFormats: ["wav","mp3","ogg"]`; an empty list means "none at all" (aux model only) |
+| The Ollama model is reloaded on every turn (tens of seconds, full weight reload) | `keep_alive` is unset/too short — the runner unloads the model between requests (the `OLLAMA_KEEP_ALIVE` default), or `num_ctx` jumps between calls | set `keep_alive: '30m'` (or `-1` — keep forever) on the provider; make sure `num_ctx` stays the same (§3.4, §7.3) |
+| `400`/`422` from the provider about an "unknown parameter" | an `extra_body` key from the provider set that this protocol/gateway does not know (it is sent verbatim) | remove the key from `extra_body`; provider fields are not emulated — they are sent literally |
+| `GET /providers/:name/status` returns `unknown: true` | `/api/ps` is unavailable: old Ollama, an OpenAI-compatible fork or a timeout | upgrade Ollama; "unknown" is not an error, `loaded`/`running` stay empty |
 
 ## 12. Known limitations
 

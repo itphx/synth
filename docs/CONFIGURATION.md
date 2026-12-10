@@ -232,6 +232,8 @@ SNAKE_CASE: `autoBind` → `SYNTH_EVENTS_AUTO_BIND`, `ephemeralTtl` →
 | `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` | number | `auth.sessionMaxAgeMinutes` (время жизни cookie-сессии, минуты; 1…525600; legacy-имя `SYNTH_SESSION_MAX_AGE` — алиас с однократным warn) |
 | `SYNTH_LLM_MAX_TOKENS` | number | `llm.maxTokens` (лимит вывода по умолчанию; `0` — авто-дефолт ядра) |
 | `SYNTH_LLM_DOOM_LOOP_MODE` | string (`soft`/`hard`) | `llm.doomLoop.mode` (реакция на повтор одного и того же вызова инструмента: `soft` — дефолт, сообщение `tool.doom_loop` и прогон продолжается; `hard` — терминальная остановка с причиной `internal`, продолжить может человек — «Продолжить»/resume; применяется при старте) |
+| `SYNTH_LLM_QUEUE_WAIT_TIMEOUT_MS` | number | `llm.queueWaitTimeoutMs` (таймаут ожидания слота планировщика, мс; `0` — ждать до отмены; по истечении — `provider_busy`) |
+| `SYNTH_LLM_BOOT_MAX_CONCURRENT_STARTS` | number | `llm.bootMaxConcurrentStarts` (сколько стартов очередей выполняется одновременно при восстановлении после старта; boot-throttle) |
 | `SYNTH_CONTEXT_WINDOW_POLICY` | string (`off`/`warn`/`enforce`) | `context.windowPolicy` (политика ограничения контекстного окна; дефолт `warn`) |
 | `SYNTH_SESSION_AUTO_TITLE_ENABLED` | boolean | `session.autoTitle.enabled` (мастер-выключатель авто-именования сессии) |
 | `SYNTH_SESSION_AUTO_TITLE_DEFER_ON_CHATTER` | boolean | `session.autoTitle.deferOnChatter` (откладывать имя, если первая реплика — приветствие/смолток) |
@@ -545,6 +547,20 @@ llm:
                                   # инструмента подряд, N=3): soft — сообщение tool.doom_loop, прогон
                                   # продолжается (дефолт, прежнее поведение); hard — остановка хода
                                   # (stop_reason internal, retryable) с возможностью продолжить
+  defaultConcurrency:             # планировщик обращений к провайдерам: лимит ОДНОВРЕМЕННЫХ LLM-запросов
+    ollama: 1                     # по типу провайдера (ключ — `ProviderConfig.type`). Запись провайдера
+                                  # `ProviderConfig.concurrency` (1…64) приоритетнее. `0`/неизвестный тип —
+                                  # без ограничения; ключ «физической» модели — provider:model:num_ctx
+                                  # (смена num_ctx перезагружает веса локального раннера). Только config.yaml:
+                                  # у записи «тип → лимит» нет плоского env-представления
+  queueWaitTimeoutMs: 300000      # SYNTH_LLM_QUEUE_WAIT_TIMEOUT_MS: сколько ждать слот в очереди, мс
+                                  # (0 — ждать до отмены). По истечении — ошибка `provider_busy`
+                                  # (восстановимая: ретраи хода её подхватывают); «Стоп»/прерывание
+                                  # снимают ожидание раньше
+  bootMaxConcurrentStarts: 4      # SYNTH_LLM_BOOT_MAX_CONCURRENT_STARTS: сколько стартов очередей
+                                  # выполняется одновременно при восстановлении после старта
+                                  # (boot-throttle: остальные — следующими тиками; семантика
+                                  # восстановления не меняется)
 
 core:
   port: 4300

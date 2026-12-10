@@ -65,6 +65,13 @@ export async function syncProvidersFromEnv(
       enabled: true,
       icon: existing?.icon ?? '',
       numCtx: envConfig.numCtx ?? existing?.numCtx,
+      // Расширенные параметры провайдера (`keep_alive`/`concurrency`/
+      // `extra_body`) env-синк не задаёт, но и **не теряет**: запись
+      // пересобирается целиком, и без переноса правка из UI/API исчезала бы
+      // при следующем старте с `SYNTH_PROVIDER_*`.
+      ...(existing?.keepAlive !== undefined ? { keepAlive: existing.keepAlive } : {}),
+      ...(existing?.concurrency !== undefined ? { concurrency: existing.concurrency } : {}),
+      ...(existing?.extraBody !== undefined ? { extraBody: existing.extraBody } : {}),
     };
     await providerStore.save(name, provider);
 

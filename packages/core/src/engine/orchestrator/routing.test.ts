@@ -31,6 +31,7 @@ import type {
 } from '@itphx/synth-shared';
 import { BaseProvider, ProviderFactory } from '../../providers/base.js';
 import { GatewayProvider } from '../gateway/index.js';
+import { ProviderLoadRegistry } from '../llm/concurrency.js';
 import { AuditLogger } from '../gateway/audit-logger.js';
 import { RateLimiter } from '../gateway/rate-limiter.js';
 import type { ContextOptimizer } from '../context/optimizer.js';
@@ -182,6 +183,40 @@ describe('wrapWithGateway (ADR-036)', () => {
     await wrapped.chat([]);
     expect(getMap).toHaveBeenCalledWith('s1');
     expect(saveMap).toHaveBeenCalledWith('s1', expect.any(Object));
+  });
+
+  /**
+   * Планировщик (п.9): приоритет выводится из сессии — живой ход человека
+   * (`high`) важнее автоматики (`low`). Метка фонового вызова —
+   * `sessionOrigin === 'subagent'` (её ставит `task`).
+   */
+  it('саб-агент идёт низким приоритетом, ход человека — высоким', async () => {
+    const registry = new ProviderLoadRegistry({ defaultLimits: { orchmock: 1 }, pollIntervalMs: 2 });
+    const deps = makeGatewayDeps({
+      gatewayConfig: makeGatewayConfig(true),
+      obfMapStore: { get: async () => ({}), set: async () => {} } as never,
+      gatewayAudit: new AuditLogger(join(tmpDir, 'audit-prio.jsonl')),
+      gatewayRateLimiter: new RateLimiter(100, 100),
+      loadRegistry: registry,
+    });
+    const makeProvider = (): BaseProvider =>
+      new MockProvider({ url: '', apiKey: '', model: 'm', type: 'orchmock' });
+    const holder = await registry.acquire({ provider: 'orchmock', providerType: 'orchmock', model: 'm' });
+
+    const subagent = { id: 'child', userId: 'u1', sessionOrigin: 'subagent', settings: {} } as unknown as Session;
+    const backgroundCall = wrapWithGateway(makeProvider(), subagent, deps).chat([]);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const backgroundState = registry.snapshot()[0]!;
+    expect(backgroundState.low).toBe(1);
+    expect(backgroundState.high).toBe(0);
+
+    // Ход человека (сессия без `sessionOrigin: 'subagent'`) — высокий приоритет.
+    const interactiveCall = wrapWithGateway(makeProvider(), makeSession(), deps).chat([]);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(registry.snapshot()[0]?.high).toBe(1);
+
+    holder.release();
+    await Promise.all([backgroundCall, interactiveCall]);
   });
 });
 

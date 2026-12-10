@@ -29,6 +29,8 @@ import {
   enqueueUserMessage,
   requeueMessages,
   createToolRegistry, createAgentRegistry, McpManager,
+  // Планировщик обращений к провайдерам (п.9): единый реестр загрузки на процесс.
+  ProviderLoadRegistry,
   hiddenMcpServersForExecution,
   // ADR-077: fail-closed проверка режима исполнения при старте (единственное
   // место в backend — `app.ts` секцию не разрешает повторно).
@@ -1985,6 +1987,19 @@ export async function createBackendDeps(
     },
   };
 
+  /**
+   * Планировщик обращений к провайдерам (п.9): **один** реестр загрузки на
+   * процесс (ключ `provider:model:num_ctx`, лимит — `ProviderConfig.concurrency`
+   * → `llm.defaultConcurrency` по типу провайдера → без ограничения).
+   * Менеджер и standalone-контур собирают его так же — второй экземпляр дал бы
+   * два независимых лимита на одного провайдера.
+   */
+  const providerLoadRegistry = new ProviderLoadRegistry({
+    defaultLimits: config.synth.llm.defaultConcurrency ?? { ollama: 1 },
+    waitTimeoutMs: config.synth.llm.queueWaitTimeoutMs ?? 300_000,
+    ...(metrics ? { metrics } : {}),
+  });
+
   // Явная аннотация: замыкания `sessionControl` ниже читают сам оркестратор
   // (лениво, в момент вызова тула) — без неё вывод типа зацикливается.
   const orchestrator: ChatOrchestrator = new ChatOrchestrator({
@@ -2243,6 +2258,8 @@ export async function createBackendDeps(
     // ADR-094: реестр метрик (только при `metrics.enabled`) — LLM-вызовы
     // сессий учитываются и при выключенном LLM Gateway.
     metrics,
+    // Планировщик обращений к провайдерам (п.9): единый реестр загрузки.
+    loadRegistry: providerLoadRegistry,
     // ADR-107: телеметрия блоков памяти в промпте хода
     // (`synth_memory_context_*`).
     ...(memoryTelemetry ? { onMemoryContext: memoryTelemetry.recordContext } : {}),

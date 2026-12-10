@@ -4065,6 +4065,26 @@ export type {
   SecretAutoCaptureOptions,
 } from './engine/gateway/index.js';
 
+// Планировщик обращений к провайдерам (п.9): реестр загрузки «физических»
+// моделей (`provider:model:num_ctx`), приоритеты, boot-throttle.
+export {
+  ProviderLoadRegistry,
+  ProviderQueueCancelledError,
+  providerLoadKey,
+  createBootStartGate,
+} from './engine/llm/concurrency.js';
+export type {
+  ProviderLoadKeyInput,
+  ProviderLoadPriority,
+  ProviderLoadRegistryOptions,
+  ProviderLoadSnapshot,
+  ProviderSlotLease,
+  ProviderQueueToken,
+  AcquireProviderSlotOptions,
+  BootStartGate,
+  BootStartGateOptions,
+} from './engine/llm/concurrency.js';
+
 export {
   RemoteBackendClient,
   discover,

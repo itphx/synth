@@ -29,6 +29,54 @@ export interface ProviderInfo {
    * `undefined` — дефолт (глобальный `llm.maxRetries` → 3).
    */
   retry?: { maxAttempts?: number }
+  /**
+   * Ollama `keep_alive`: сколько держать модель загруженной после запроса.
+   * Строка — длительность (`'30m'`, `'1h'`), целое — секунды (`-1` — бесконечно).
+   * `undefined` — не задано (действует дефолт раннера).
+   */
+  keepAlive?: string | number
+  /**
+   * Максимум одновременных LLM-запросов к провайдеру (целое 1..64).
+   * `undefined` — без ограничения.
+   */
+  concurrency?: number
+  /**
+   * Дополнительные поля тела запроса провайдера (`top_k`, `min_p`, `seed`, …):
+   * мержатся в тело после базовых полей, зарезервированные ключи запрещены.
+   */
+  extraBody?: Record<string, unknown>
+}
+
+/**
+ * Модель, загруженная в локальный раннер (`GET /providers/:name/status`,
+ * `POST /providers/:name/test` → `running_models`).
+ */
+export interface RunningModel {
+  /** Имя модели в раннере. */
+  model: string
+  /** Полный размер весов, байт. */
+  size: number
+  /** Занятая видеопамять, байт (`0` — модель целиком в RAM). */
+  sizeVram: number
+  /** Когда раннер выгрузит модель (ISO-строка; пусто — не сообщено). */
+  expiresAt: string
+}
+
+/**
+ * Статус локального раннера (`GET /providers/:name/status`).
+ *
+ * Три осмысленных состояния, и **ни одно из них не ошибка**:
+ * - `loaded[]`/`running` — что сейчас в памяти (может быть пусто: модель
+ *   поднимется при первом запросе);
+ * - `unknown: true` — раннер не ответил (старый Ollama, 404, таймаут);
+ * - `unsupported: true` — тип провайдера статус не сообщает (не локальный
+ *   раннер): блок статуса к нему не применим.
+ */
+export interface ProviderStatus {
+  loaded: RunningModel[]
+  running: number
+  unknown?: boolean
+  unsupported?: boolean
 }
 
 /** Результат `POST /providers/fetch-icon` (admin). */
@@ -103,6 +151,11 @@ export interface ProviderTestResult {
   code?: string
   catalog_error?: ProviderProbeError
   chat_error?: ProviderProbeError
+  /**
+   * Загруженные модели локального раннера — только если провайдер их сообщает
+   * (Ollama с живым `/api/ps`); иначе поля нет вообще.
+   */
+  running_models?: RunningModel[]
 }
 
 /** Сводка каскада удаления провайдера (`DELETE /providers/:name`, `200`). */
@@ -177,6 +230,35 @@ export const providersApi = {
       }
     }
     return { ...data, http_status: data.http_status ?? res.status }
+  },
+
+  /**
+   * Статус локального раннера: что загружено в память прямо сейчас.
+   *
+   * `unknown`/`unsupported` приходят как состояние, а не ошибка (`200`):
+   * вызывающий не должен рисовать «аварийную» плашку там, где раннер просто
+   * ничего не сообщает. Ответ сервер не кеширует (`Cache-Control: no-store`),
+   * поэтому и клиент просит не кешировать.
+   */
+  async getProviderStatus(name: string): Promise<ProviderStatus> {
+    const data = await fetchJSON<Partial<ProviderStatus>>(
+      `${BASE_URL}/providers/${encodeURIComponent(name)}/status`,
+      { cache: 'no-store' },
+    )
+    const loaded = Array.isArray(data?.loaded)
+      ? data.loaded.map((item) => ({
+        model: typeof item?.model === 'string' ? item.model : '',
+        size: typeof item?.size === 'number' ? item.size : 0,
+        sizeVram: typeof item?.sizeVram === 'number' ? item.sizeVram : 0,
+        expiresAt: typeof item?.expiresAt === 'string' ? item.expiresAt : '',
+      }))
+      : []
+    return {
+      loaded,
+      running: typeof data?.running === 'number' ? data.running : loaded.length,
+      ...(data?.unknown === true ? { unknown: true } : {}),
+      ...(data?.unsupported === true ? { unsupported: true } : {}),
+    }
   },
 
   async fetchProviderIcon(url: string): Promise<ProviderFetchIconResult> {

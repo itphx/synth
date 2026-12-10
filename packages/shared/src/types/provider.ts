@@ -782,12 +782,84 @@ export interface ProviderConfig {
    */
   numCtx?: number;
   /**
+   * Ollama `keep_alive`: сколько держать модель загруженной после запроса.
+   *
+   * - строка — длительность (`'30m'`, `'1h'`, `'0'` — выгрузить сразу),
+   *   не длиннее {@link PROVIDER_KEEP_ALIVE_MAX_LENGTH} символов;
+   * - целое в диапазоне {@link PROVIDER_KEEP_ALIVE_MIN_SECONDS}..{@link
+   *   PROVIDER_KEEP_ALIVE_MAX_SECONDS} — секунды; `-1` — держать бесконечно.
+   *
+   * Отправляется **только нативным путём** Ollama (`POST /api/chat`,
+   * тело `keep_alive`); у OpenAI-совместимых путей поле игнорируется (там
+   * временем жизни модели управляет сам сервер/шлюз).
+   */
+  keepAlive?: string | number;
+  /**
+   * Максимум одновременных LLM-запросов к провайдеру (целое
+   * {@link PROVIDER_CONCURRENCY_MIN}..{@link PROVIDER_CONCURRENCY_MAX}).
+   *
+   * Пока поле **только читается и валидируется** API и попадает в конфиг
+   * ядра: планировщик (семафор на провайдера) — отдельная задача. `0`/не
+   * задано — без лимита.
+   */
+  concurrency?: number;
+  /**
+   * Дополнительные поля тела запроса провайдера — провайдерские параметры,
+   * которых нет в нашем контракте (`top_k`, `min_p`, `repeat_penalty`, `seed`,
+   * `mirostat`, …).
+   *
+   * Мержатся в тело **после** базовых полей, но не могут перекрыть
+   * зарезервированные ключи ({@link PROVIDER_EXTRA_BODY_FORBIDDEN_KEYS}):
+   * `messages`/`model`/`stream`/`tools`/`tool_choice` — протокол, а `options`
+   * (Ollama) собирается кодом, иначе поехало бы `num_ctx`. Запрещённый ключ
+   * или значение неверного вида → `400 VALIDATION_ERROR` при записи; уже
+   * сохранённые записи страхуются на отправке (ключ отбрасывается с `warn`).
+   *
+   * Путь применения: `openai`/`generic` — тело Chat Completions; `ollama` —
+   * верхний уровень тела `/api/chat` (не внутрь `options`).
+   */
+  extraBody?: Record<string, unknown>;
+  /**
    * Особенности протокола провайдера (дефолты для всех его моделей):
    * поле reasoning, лимит вывода, `stream_options`, поддержка `tool_choice`.
    * Модель перекрывает поля точечно (`ModelConfig.compatibility`).
    */
   compatibility?: ModelCompatibility;
 }
+
+/** Зарезервированные ключи `extraBody` — их задаёт код, а не конфиг. */
+export const PROVIDER_EXTRA_BODY_FORBIDDEN_KEYS = [
+  'messages',
+  'model',
+  'stream',
+  'tools',
+  'tool_choice',
+  'options',
+] as const;
+
+/** Зарезервированный ключ `extraBody` (см. {@link PROVIDER_EXTRA_BODY_FORBIDDEN_KEYS}). */
+export type ProviderExtraBodyForbiddenKey = (typeof PROVIDER_EXTRA_BODY_FORBIDDEN_KEYS)[number];
+
+/** Границы `keepAlive` в секундах (строка — длительность Ollama, ограничение по длине). */
+export const PROVIDER_KEEP_ALIVE_MIN_SECONDS = -1;
+export const PROVIDER_KEEP_ALIVE_MAX_SECONDS = 86_400;
+/** Максимальная длина строкового `keepAlive` (`'30m'`, `'1h30m'`, `'3600s'`). */
+export const PROVIDER_KEEP_ALIVE_MAX_LENGTH = 32;
+
+/** Границы `concurrency` (одновременных LLM-запросов к провайдеру). */
+export const PROVIDER_CONCURRENCY_MIN = 1;
+export const PROVIDER_CONCURRENCY_MAX = 64;
+
+/**
+ * Предел сериализованного размера `extraBody`, байт.
+ *
+ * Тело запроса не должно превращаться в свалку: 4 КБ хватает на любые
+ * провайдерские параметры сэмплинга, а всё большое — уже не «параметр».
+ */
+export const PROVIDER_EXTRA_BODY_MAX_BYTES = 4096;
+
+/** Максимальная глубина вложенности значений `extraBody`. */
+export const PROVIDER_EXTRA_BODY_MAX_DEPTH = 2;
 
 export type ContextSource = 'api' | 'reference' | 'manual' | 'unknown';
 

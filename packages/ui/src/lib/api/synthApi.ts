@@ -138,6 +138,9 @@ export type { GitRepoConfigData } from './git'
 export type { SSHKeyMetaData, SSHKeyCreateBody, SSHKeyUpdateBody, SSHKeyUsage } from './ssh-keys'
 export type { AgentMode, AgentInfo, AgentSavePayload, AgentsListResponse } from './agents'
 export type { ProviderInfo, ProviderFetchIconResult, ProviderGroupInfo } from './providers'
+// Статус локального раннера (`GET /providers/:name/status`): загруженные
+// модели, счётчик и два «не-ошибочных» состояния — `unknown`/`unsupported`.
+export type { RunningModel, ProviderStatus } from './providers'
 // Проверка провайдера (`POST /providers/:name/test`): причина отказа машинным
 // кодом (`reason`) и очищенное от секретов сообщение приходят и на `502`.
 // Удаление провайдера — сводка каскада (`removed_models`/`cleared_defaults`).

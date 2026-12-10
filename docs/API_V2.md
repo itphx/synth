@@ -1663,6 +1663,7 @@ sha256, небезопасный путь в архиве, небезопасн�
 | PUT | `/api/v2/providers/:name` | оба | ADMIN / auth | Алиас PATCH — тот же обработчик (частичное обновление/сохранение записи; отсутствующее поле = «не менять») |
 | DELETE | `/api/v2/providers/:name` | оба | ADMIN / auth | Удалить; **каскад** по моделям провайдера (tombstone + чистка дефолтов), ответ **200** со сводкой `{removed_models, cleared_defaults}` |
 | POST | `/api/v2/providers/:name/test` | оба | ADMIN / auth | Проверка: каталог моделей **и** пробный чат через LLM Gateway; `ok` → 200, ошибка → **502**, исходы — в `reason` |
+| GET | `/api/v2/providers/:name/status` | оба | ADMIN / auth | Статус локального раннера: `{loaded:[{model,size,sizeVram,expiresAt}], running}` для `ollama`; `unknown:true` — `/api/ps` недоступен; `unsupported:true` — тип провайдера не локальный. Кеш в памяти 2–5 с (`statusCacheTtlMs`, дефолт 3 с), `Cache-Control: no-store` |
 | POST | `/api/v2/providers/fetch-icon` | оба | ADMIN / auth | Favicon домена (сырой data-URL); UI сохраняет иконку уже сжатой (маленький PNG data-URL) |
 | POST | `/api/v2/providers/migrate-keys` | оба | ADMIN / auth | Перенос legacy plaintext-ключей в vault (`{migrated:[{name}], skipped:[{name,reason}]}`, идемпотентно) |
 
@@ -1697,6 +1698,26 @@ sha256, небезопасный путь в архиве, небезопасн�
 > URL туда, снимая суффикс `/v1`, — с предупреждением в лог; OpenAI-совместимый
 > путь — отдельный провайдер `type: openai`/`generic`). Альтернатива —
 > окно на стороне Ollama (`OLLAMA_CONTEXT_LENGTH`/Modelfile).
+
+> **Расширенные параметры провайдера: `keep_alive`, `concurrency`, `extra_body`.**
+> Три необязательных поля записи провайдера (`ProviderConfig`), валидируются на
+> `POST`/`PATCH`/`PUT /api/v2/providers` (`400 VALIDATION_ERROR`), отдаются
+> `GET /` как `keep_alive`/`concurrency`/`extra_body` (snake_case) и
+> `GET /:name` — как хранятся (`keepAlive`/`concurrency`/`extraBody`).
+> `keep_alive` — строка до 32 символов (`'30m'`, `'1h'`, `'0'`) или целое
+> −1…86400 (секунды, `-1` — держать бесконечно): уходит в тело нативного
+> `/api/chat` Ollama, OpenAI-совместимые пути его игнорируют. `concurrency` —
+> целое 1…64 (`0`/`null` — снять): поле **читается и валидируется**, планировщик
+> одновременных запросов — отдельная задача. `extra_body` — дополнительные
+> поля тела запроса (`top_k`, `min_p`, `repeat_penalty`, `seed`, …): объект,
+> значения — примитивы/массивы примитивов/вложенный объект глубиной ≤ 2,
+> сериализованный размер ≤ 4 КБ; зарезервированные ключи `messages`, `model`,
+> `stream`, `tools`, `tool_choice`, `options` → `400` (их собирает код, `options`
+> несёт `num_ctx`); семантика — **замена** целиком, `null` — снять. Уже
+> сохранённые записи страхуются на отправке: зарезервированный ключ
+> отбрасывается с `warn` (`applyExtraBody`). В ключ кеша `ProviderPool` поля **не**
+> входят — они меняют тело запроса, а не экземпляр (как `timeout`/`retry`).
+> Подробности — [PROVIDERS.md](./PROVIDERS.md) §3.5.
 
 > **Слой совместимости провайдера — `compatibility` (ADR-117, 2026-10-30; нативные медиа — 2026-11-03).**
 > Необязательный объект `ModelCompatibility`: `reasoningField` (имя reasoning-поля openai-chat,
@@ -1737,7 +1758,10 @@ sha256, небезопасный путь в архиве, небезопасн�
 > `{chat:false}` отключает пробный чат (проверка остаётся честной ровно настолько,
 > насколько позволяет каталог). Ответ: `{status: 'ok'|'error', reason, http_status,
 > provider, type, url, model, models_count, models: string[], chat: 'ok'|'failed'|'skipped',
-> message?, error?, catalog_error?, chat_error?}`. `reason` — машинная причина:
+> running_models?: [{model, size, sizeVram, expiresAt}], message?, error?, catalog_error?, chat_error?}`.
+> `running_models` — только для `ollama` и только когда раннер сообщает состав
+> памяти (`GET /api/ps`); неизвестность поле **не** даёт (пустой список не
+> выдаётся за «ничего не загружено»). `reason` — машинная причина:
 > `ok` | `degraded` (каталог получен, а пробный чат — нет) | `auth_failed` (401/403) |
 > `unreachable` (сеть: ECONNREFUSED/DNS/обрыв) | `timeout` |
 > `bad_response` (ответ не каталог: не-JSON или нет массива `data[]`) |

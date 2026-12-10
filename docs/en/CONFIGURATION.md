@@ -288,6 +288,8 @@ on top of `defaults` + `config.yaml` and **below** CLI overrides: `CLI > env > c
 | `SYNTH_LIMITS_SESSION_OPS_PER_MINUTE` | number | `limits.sessionOpsPerMinute` (limit of heavy session operations — import/export/fork/merge — per minute per credential; `0` — no limit) |
 | `SYNTH_AUTH_SESSION_MAX_AGE_MINUTES` | number | `auth.sessionMaxAgeMinutes` (cookie session lifetime, minutes; 1…525600; the legacy name `SYNTH_SESSION_MAX_AGE` is an alias with a one-time warn) |
 | `SYNTH_LLM_MAX_TOKENS` | number | `llm.maxTokens` (default output limit; `0` — core default) |
+| `SYNTH_LLM_QUEUE_WAIT_TIMEOUT_MS` | number | `llm.queueWaitTimeoutMs` (provider-scheduler slot wait timeout, ms; `0` — wait until cancelled; on expiry — `provider_busy`) |
+| `SYNTH_LLM_BOOT_MAX_CONCURRENT_STARTS` | number | `llm.bootMaxConcurrentStarts` (how many queue starts run concurrently during restart recovery; boot-throttle) |
 | `SYNTH_CONTEXT_WINDOW_POLICY` | string (`off`/`warn`/`enforce`) | `context.windowPolicy` (context window limit policy; default `warn`) |
 | `SYNTH_SESSION_AUTO_TITLE_ENABLED` | boolean | `session.autoTitle.enabled` (master switch of the session auto-naming) |
 | `SYNTH_SESSION_AUTO_TITLE_DEFER_ON_CHATTER` | boolean | `session.autoTitle.deferOnChatter` (defer the name when the first reply is a greeting/small talk) |
@@ -550,6 +552,19 @@ llm:
                                   # reasoning models (deepseek, minimax) get a floor of 8192
   cache: "auto"                   # ADR-070: prompt-cache policy — auto (markers/key) | none (disable);
                                   # applied in the providers (Anthropic cache_control, OpenAI prompt_cache_key)
+  defaultConcurrency:             # provider call scheduler: limit of CONCURRENT LLM requests per provider
+    ollama: 1                     # type (key — `ProviderConfig.type`). The provider record field
+                                  # `ProviderConfig.concurrency` (1..64) takes precedence. `0`/unknown type —
+                                  # no limit; the "physical" model key is provider:model:num_ctx
+                                  # (changing num_ctx reloads the local runner weights). `config.yaml` only:
+                                  # a "type → limit" record has no flat env representation
+  queueWaitTimeoutMs: 300000      # SYNTH_LLM_QUEUE_WAIT_TIMEOUT_MS: how long to wait for a slot, ms
+                                  # (0 — wait until cancelled). On expiry — `provider_busy`
+                                  # (recoverable: turn retries pick it up); «Stop»/interrupt cancel
+                                  # the wait earlier
+  bootMaxConcurrentStarts: 4      # SYNTH_LLM_BOOT_MAX_CONCURRENT_STARTS: how many queue starts run
+                                  # concurrently during restart recovery (boot-throttle: the rest go on
+                                  # later ticks; recovery semantics unchanged)
 
 core:
   port: 4300

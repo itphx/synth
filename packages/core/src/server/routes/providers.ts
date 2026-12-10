@@ -16,6 +16,14 @@ import type { DefaultModelPair } from '../../storage/runtime-settings.js';
 import type { DocumentRepository } from '../../storage/ports/document-repository.js';
 import { removedModelRecord, type RemovedModelRecord } from '../../storage/model-removals.js';
 import {
+  PROVIDER_CONCURRENCY_MAX,
+  PROVIDER_CONCURRENCY_MIN,
+  PROVIDER_EXTRA_BODY_FORBIDDEN_KEYS,
+  PROVIDER_EXTRA_BODY_MAX_BYTES,
+  PROVIDER_EXTRA_BODY_MAX_DEPTH,
+  PROVIDER_KEEP_ALIVE_MAX_LENGTH,
+  PROVIDER_KEEP_ALIVE_MAX_SECONDS,
+  PROVIDER_KEEP_ALIVE_MIN_SECONDS,
   generateId,
   nowISO,
   parseCurrencyInput,
@@ -41,6 +49,7 @@ import type { AuditLogger } from '../../engine/gateway/audit-logger.js';
 import { RateLimiter } from '../../engine/gateway/rate-limiter.js';
 import type { SecretPattern } from '../../engine/gateway/secret-pattern-store.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
+import { createOllamaLoadedModelsRecorder } from '../../metrics/collectors/ollama.js';
 import {
   classifyCatalogError,
   classifyCatalogStatus,
@@ -50,6 +59,10 @@ import {
   type ModelCatalogResult,
 } from '../../providers/base.js';
 import { RateLimitError } from '../../providers/exceptions.js';
+import {
+  ollamaRunningModelsDto,
+  type OllamaRunningModel,
+} from '../../providers/ollama.js';
 // PROP-145 (шаг 3b): ключ провайдера — ссылка на vault, а не plaintext в файле.
 import {
   ProviderApiKeyError,
@@ -90,6 +103,12 @@ export interface ProviderRouteMessages {
    * `delaysMs` (массив int 0..120000) — неизвестный ключ или неверный тип.
    */
   retryInvalid: (c: Context) => string;
+  /** `keepAlive` задан, но не строка ≤ 32 символов и не целое -1..86400. */
+  keepAliveInvalid: (c: Context) => string;
+  /** `concurrency` задан, но не целое 1..64 (0 — «без лимита»). */
+  concurrencyInvalid: (c: Context) => string;
+  /** `extraBody` задан, но не объект допустимой формы / с зарезервированным ключом. */
+  extraBodyInvalid: (c: Context) => string;
   /** Фавикон домена не найден (в т.ч. адрес заблокирован egress-политикой). */
   faviconNotFound: (c: Context) => string;
   /** Ошибка загрузки фавикона. */
@@ -199,6 +218,122 @@ function parseRetryInput(
   return { ok: true, defined: true, value: Object.keys(value).length > 0 ? value : undefined };
 }
 
+/**
+ * Разбор `keepAlive`/`keep_alive` (Ollama `keep_alive`) — расширенные
+ * параметры провайдера:
+ *
+ * - `undefined` — поле не передано (сохранить existing);
+ * - `null`/`''` — явно не задано (поле снимается — действует дефолт раннера);
+ * - строка — длительность (`'30m'`, `'1h'`, `'0'`), не длиннее
+ *   `PROVIDER_KEEP_ALIVE_MAX_LENGTH` символов;
+ * - целое в `PROVIDER_KEEP_ALIVE_MIN_SECONDS..MAX_SECONDS` — секунды
+ *   (`-1` — держать бесконечно);
+ * - иное — ошибка (`400 VALIDATION_ERROR`): значение уходит в тело запроса
+ *   раннера, и «примерно число» здесь недопустимо.
+ */
+function parseKeepAlive(
+  raw: unknown,
+): { ok: true; defined: boolean; value?: string | number } | { ok: false } {
+  if (raw === undefined) return { ok: true, defined: false };
+  if (raw === null) return { ok: true, defined: true, value: undefined };
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed === '') return { ok: true, defined: true, value: undefined };
+    if (trimmed.length > PROVIDER_KEEP_ALIVE_MAX_LENGTH) return { ok: false };
+    return { ok: true, defined: true, value: trimmed };
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw)) return { ok: false };
+    if (raw < PROVIDER_KEEP_ALIVE_MIN_SECONDS || raw > PROVIDER_KEEP_ALIVE_MAX_SECONDS) {
+      return { ok: false };
+    }
+    return { ok: true, defined: true, value: raw };
+  }
+  return { ok: false };
+}
+
+/**
+ * Разбор `concurrency` — максимум одновременных LLM-запросов к провайдеру.
+ *
+ * `undefined`/`null`/`''`/`0` — «без лимита» (поле снимается), целое
+ * `PROVIDER_CONCURRENCY_MIN..PROVIDER_CONCURRENCY_MAX` — значение, иное —
+ * ошибка. Само ограничение пока не применяется (планировщик — отдельная
+ * задача): поле читается, валидируется и попадает в конфиг.
+ */
+function parseConcurrency(
+  raw: unknown,
+): { ok: true; defined: boolean; value?: number } | { ok: false } {
+  if (raw === undefined) return { ok: true, defined: false };
+  if (raw === null || raw === '') return { ok: true, defined: true, value: undefined };
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isInteger(num)) return { ok: false };
+  if (num === 0) return { ok: true, defined: true, value: undefined };
+  if (num < PROVIDER_CONCURRENCY_MIN || num > PROVIDER_CONCURRENCY_MAX) return { ok: false };
+  return { ok: true, defined: true, value: num };
+}
+
+/** Примитив, допустимый как значение `extraBody` (включая `null`). */
+function isExtraBodyPrimitive(value: unknown): boolean {
+  if (value === null) return true;
+  if (typeof value === 'string' || typeof value === 'boolean') return true;
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+/**
+ * Значение `extraBody` допустимой формы: примитив, массив примитивов или
+ * вложенный объект (глубина ≤ `PROVIDER_EXTRA_BODY_MAX_DEPTH`), внутри
+ * которого — только примитивы и их массивы.
+ */
+function isExtraBodyValue(value: unknown, depth: number): boolean {
+  if (isExtraBodyPrimitive(value)) return true;
+  if (Array.isArray(value)) return value.every((item) => isExtraBodyPrimitive(item));
+  if (typeof value !== 'object' || value === null) return false;
+  if (depth + 1 > PROVIDER_EXTRA_BODY_MAX_DEPTH) return false;
+  return Object.values(value as Record<string, unknown>).every((item) => isExtraBodyValue(item, depth + 1));
+}
+
+/**
+ * Разбор `extraBody`/`extra_body` — дополнительные (провайдерские) поля тела
+ * запроса (`top_k`, `min_p`, `repeat_penalty`, `seed`, …):
+ *
+ * - `undefined` — поле не передано (сохранить existing);
+ * - `null` — снять значение; объект — **замена** целиком (как `retry`);
+ * - зарезервированные ключи (`PROVIDER_EXTRA_BODY_FORBIDDEN_KEYS`:
+ *   `messages`/`model`/`stream`/`tools`/`tool_choice`/`options`) — `400`:
+ *   их собирает код, `options` несёт `num_ctx`;
+ * - значения — примитивы/массивы примитивов/вложенный объект глубиной ≤
+ *   `PROVIDER_EXTRA_BODY_MAX_DEPTH`; сериализованный размер ≤
+ *   `PROVIDER_EXTRA_BODY_MAX_BYTES`;
+ * - иное — `400 VALIDATION_ERROR`.
+ */
+function parseExtraBody(
+  raw: unknown,
+): { ok: true; defined: boolean; value?: Record<string, unknown> } | { ok: false } {
+  if (raw === undefined) return { ok: true, defined: false };
+  if (raw === null) return { ok: true, defined: true, value: undefined };
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { ok: false };
+  const input = raw as Record<string, unknown>;
+  const entries = Object.entries(input);
+  if (entries.length === 0) return { ok: true, defined: true, value: undefined };
+
+  for (const [key, value] of entries) {
+    if ((PROVIDER_EXTRA_BODY_FORBIDDEN_KEYS as readonly string[]).includes(key)) return { ok: false };
+    if (key.trim() === '') return { ok: false };
+    if (!isExtraBodyValue(value, 1)) return { ok: false };
+  }
+
+  // Размер — по сериализованному виду (то, что реально уйдёт на провод).
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(input);
+  } catch {
+    return { ok: false };
+  }
+  if (Buffer.byteLength(serialized, 'utf8') > PROVIDER_EXTRA_BODY_MAX_BYTES) return { ok: false };
+
+  return { ok: true, defined: true, value: input };
+}
+
 /** Абсолютный http(s)-URL (обязательное требование к baseUrl провайдера). */
 function isAbsoluteHttpUrl(value: unknown): value is string {
   if (typeof value !== 'string' || !value.trim()) return false;
@@ -236,6 +371,9 @@ const PROBE_TIMEOUT_MIN_SECONDS = 5;
 const PROBE_TIMEOUT_MAX_SECONDS = 60;
 /** Таймаут проверки по умолчанию (сек), если у провайдера он не задан. */
 const PROBE_TIMEOUT_DEFAULT_SECONDS = 30;
+
+/** TTL кеша статуса локального раннера по умолчанию, мс (2–5 с — контракт роута). */
+const DEFAULT_STATUS_CACHE_TTL_MS = 3000;
 
 /** Таймаут проверки (сек и мс) из конфига провайдера с клампом 5..60. */
 function probeTimeout(provider: Pick<ProviderConfig, 'timeout'>): { seconds: number; ms: number } {
@@ -419,6 +557,20 @@ export interface ProviderRoutesOptions {
    * Не задан — удаляется только документ провайдера (прежнее поведение).
    */
   modelsCascade?: ProviderModelsCascadeOptions;
+  /**
+   * TTL кеша статуса локального раннера (`GET /:name/status`), мс.
+   *
+   * По умолчанию 3000 (2–5 с): статус — служебное чтение, и UI может
+   * поллинговать его чаще, чем Ollama способен отвечать на `/api/ps`.
+   * `0` — без кеша (тесты/диагностика).
+   */
+  statusCacheTtlMs?: number;
+  /**
+   * Реестр метрик (ADR-094) для `synth_ollama_loaded_models`. Не задан —
+   * берётся из `probeGateway.metrics` (в точке сборки это один и тот же
+   * реестр движка и пробы); нет обоих — метрика не пишется.
+   */
+  metrics?: MetricsRegistry | null;
 }
 
 const DEFAULT_MESSAGES: ProviderRouteMessages = {
@@ -431,6 +583,9 @@ const DEFAULT_MESSAGES: ProviderRouteMessages = {
   numCtxInvalid: () => 'num_ctx должен быть целым числом > 0',
   timeoutInvalid: () => 'timeout должен быть целым числом 1..3600 (сек)',
   retryInvalid: () => 'retry должен быть объектом с ключами maxAttempts (целое 0..10) и delaysMs (массив целых 0..120000)',
+  keepAliveInvalid: () => `keep_alive должен быть строкой до ${PROVIDER_KEEP_ALIVE_MAX_LENGTH} символов или целым ${PROVIDER_KEEP_ALIVE_MIN_SECONDS}..${PROVIDER_KEEP_ALIVE_MAX_SECONDS} (секунды; -1 — бесконечно)`,
+  concurrencyInvalid: () => `concurrency должен быть целым ${PROVIDER_CONCURRENCY_MIN}..${PROVIDER_CONCURRENCY_MAX}`,
+  extraBodyInvalid: () => `extra_body должен быть объектом: ключи не из зарезервированных (${PROVIDER_EXTRA_BODY_FORBIDDEN_KEYS.join(', ')}), значения — примитивы/массивы примитивов/вложенный объект глубиной ≤ ${PROVIDER_EXTRA_BODY_MAX_DEPTH}, сериализованный размер ≤ ${PROVIDER_EXTRA_BODY_MAX_BYTES} байт`,
   faviconNotFound: () => 'Favicon не найден',
   faviconFetchError: () => 'Ошибка получения favicon',
 };
@@ -454,6 +609,58 @@ export function createProviderRoutes(
   const testMiddleware = opts.testMiddleware ?? [];
   const messages: ProviderRouteMessages = { ...DEFAULT_MESSAGES, ...opts.messages };
   const onModelsChanged = opts.onModelsChanged;
+
+  // ADR-094: `synth_ollama_loaded_models` — реестр движка/пробы, если он
+  // передан точке сборки; без реестра метрика просто не пишется.
+  const metricsRegistry = opts.metrics ?? opts.probeGateway?.metrics ?? null;
+  const recordLoadedModels = metricsRegistry
+    ? createOllamaLoadedModelsRecorder(metricsRegistry)
+    : null;
+
+  /** Провайдер, который умеет сообщать загруженные модели (нативный Ollama). */
+  type RunningModelsProvider = {
+    listRunningModels?: (timeoutMs?: number) => Promise<OllamaRunningModel[] | null>;
+  };
+
+  /** Поддерживает ли инстанс чтение состава памяти раннера (`/api/ps`). */
+  const supportsRunningModels = (instance: BaseProvider): boolean =>
+    typeof (instance as RunningModelsProvider).listRunningModels === 'function';
+
+  /**
+   * Загруженные модели раннера: `null` — «неизвестно» (эндпоинта нет, он
+   * ответил ошибкой/не по формату) либо провайдер такого не умеет.
+   */
+  const readRunningModels = async (
+    instance: BaseProvider,
+    timeoutMs?: number,
+  ): Promise<OllamaRunningModel[] | null> => {
+    const fn = (instance as RunningModelsProvider).listRunningModels;
+    if (typeof fn !== 'function') return null;
+    try {
+      return await fn.call(instance, timeoutMs);
+    } catch {
+      return null;
+    }
+  };
+
+  /**
+   * Инстанс провайдера для служебных запросов статуса: ключ и модель не нужны
+   * (запрос идёт в служебный эндпоинт раннера), конфиг — тот же, что у движка.
+   */
+  const createStatusInstance = (provider: ProviderConfig): BaseProvider => ProviderFactory.create(
+    provider.name,
+    {
+      type: provider.type,
+      name: provider.name,
+      url: provider.baseUrl || '',
+      apiKey: '',
+      model: provider.defaultModel || '',
+      numCtx: provider.numCtx,
+      keepAlive: provider.keepAlive,
+      extraBody: provider.extraBody,
+      compatibility: provider.compatibility,
+    },
+  );
 
   // -------------------------------------------------------------------------
   // PROP-145 (шаг 3b): ключ провайдера — vault, а не plaintext в файле.
@@ -816,6 +1023,11 @@ export function createProviderRoutes(
         // значения (форма инициализируется из них; пусто — дефолт UI).
         timeout: p.timeout,
         retry: p.retry,
+        // Расширенные параметры провайдера (snake_case, как `num_ctx`):
+        // значения отдаются как есть, отсутствие — `undefined` (дефолт UI).
+        keep_alive: p.keepAlive,
+        concurrency: p.concurrency,
+        extra_body: p.extraBody,
         ...(p.compatibility ? { compatibility: p.compatibility } : {}),
         ...renderIcon(p.icon, p.baseUrl),
       })),
@@ -863,6 +1075,20 @@ export function createProviderRoutes(
     if (!parsedRetry.ok) {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.retryInvalid(c) } }, 400);
     }
+    // Расширенные параметры провайдера: `keep_alive` (Ollama), `concurrency`
+    // (предел одновременных запросов) и `extra_body` (провайдерские поля тела).
+    const parsedKeepAlive = parseKeepAlive(firstDefined(body.keep_alive, body.keepAlive));
+    if (!parsedKeepAlive.ok) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.keepAliveInvalid(c) } }, 400);
+    }
+    const parsedConcurrency = parseConcurrency(firstDefined(body.concurrency, body.concurrentRequests));
+    if (!parsedConcurrency.ok) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.concurrencyInvalid(c) } }, 400);
+    }
+    const parsedExtraBody = parseExtraBody(firstDefined(body.extra_body, body.extraBody));
+    if (!parsedExtraBody.ok) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.extraBodyInvalid(c) } }, 400);
+    }
     // Совместимость протокола: объект — **замена** целиком (UI присылает полный
     // объект из черновика), `null`/пустой объект — сброс, поле отсутствует —
     // без изменений (при upsert сохраняется прежнее значение); неизвестные
@@ -894,6 +1120,15 @@ export function createProviderRoutes(
         ? { retry: parsedRetry.value }
         : existing?.retry
           ? { retry: existing.retry }
+          : {}),
+      // Расширенные параметры: явное значение заменяет, `null`/отсутствие —
+      // без изменений (при upsert переносится прежнее значение).
+      keepAlive: parsedKeepAlive.defined ? parsedKeepAlive.value : existing?.keepAlive,
+      concurrency: parsedConcurrency.defined ? parsedConcurrency.value : existing?.concurrency,
+      ...(parsedExtraBody.defined
+        ? { extraBody: parsedExtraBody.value }
+        : existing?.extraBody
+          ? { extraBody: existing.extraBody }
           : {}),
       ...(parsedCompatibility.value ? { compatibility: parsedCompatibility.value } : {}),
     };
@@ -961,6 +1196,19 @@ export function createProviderRoutes(
     if (!parsedRetry.ok) {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.retryInvalid(c) } }, 400);
     }
+    // Расширенные параметры — как у POST: та же валидация и те же границы.
+    const parsedKeepAlive = parseKeepAlive(firstDefined(body.keep_alive, body.keepAlive));
+    if (!parsedKeepAlive.ok) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.keepAliveInvalid(c) } }, 400);
+    }
+    const parsedConcurrency = parseConcurrency(firstDefined(body.concurrency, body.concurrentRequests));
+    if (!parsedConcurrency.ok) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.concurrencyInvalid(c) } }, 400);
+    }
+    const parsedExtraBody = parseExtraBody(firstDefined(body.extra_body, body.extraBody));
+    if (!parsedExtraBody.ok) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.extraBodyInvalid(c) } }, 400);
+    }
     // Совместимость: объект — замена целиком, `null`/пустой объект — сброс,
     // поле не передано — без изменений.
     const parsedCompatibility = parseModelCompatibilityInput(body.compatibility, existing.compatibility);
@@ -987,6 +1235,15 @@ export function createProviderRoutes(
         ? { retry: parsedRetry.value }
         : existing.retry
           ? { retry: existing.retry }
+          : {}),
+      // Расширенные параметры: явное значение заменяет, `null`/отсутствие —
+      // без изменений (PATCH не трогает поле).
+      keepAlive: parsedKeepAlive.defined ? parsedKeepAlive.value : existing.keepAlive,
+      concurrency: parsedConcurrency.defined ? parsedConcurrency.value : existing.concurrency,
+      ...(parsedExtraBody.defined
+        ? { extraBody: parsedExtraBody.value }
+        : existing.extraBody
+          ? { extraBody: existing.extraBody }
           : {}),
       ...(parsedCompatibility.value ? { compatibility: parsedCompatibility.value } : { compatibility: undefined }),
     };
@@ -1127,6 +1384,64 @@ export function createProviderRoutes(
     return c.json(await serializeProvider(provider));
   });
 
+  // ---------------------------------------------------------------------------
+  // GET /api/v2/providers/:name/status — статус локального раннера (п.7).
+  //
+  // Для `ollama` — что сейчас загружено в память (`GET /api/ps`): `loaded[]`,
+  // `running`; эндпоинт недоступен (старый Ollama/404/таймаут) — `unknown:true`
+  // («неизвестно», не ошибка). Прочие типы провайдеров — `unsupported:true`
+  // (не 404: маршрут существует для всех, статус просто не применим).
+  //
+  // Кеш — в памяти процесса (2–5 с, `statusCacheTtlMs`, дефолт 3 с): статус
+  // читается UI регулярно, и каждый чих не должен превращаться в запрос к
+  // раннеру. Ответ клиенту/прокси кешировать нельзя — `Cache-Control: no-store`.
+  // ---------------------------------------------------------------------------
+  const statusCacheTtlMs = opts.statusCacheTtlMs ?? DEFAULT_STATUS_CACHE_TTL_MS;
+  const statusCache = new Map<string, { at: number; body: Record<string, unknown> }>();
+
+  app.get('/:name/status', detailGuard, async (c) => {
+    const name = c.req.param('name') ?? '';
+    const provider = await store.load(name);
+    if (!provider) {
+      return c.json({ error: { code: 'NOT_FOUND', message: messages.providerNotFound(c) } }, 404);
+    }
+    c.header('Cache-Control', 'no-store');
+
+    // Ключ включает адрес/тип: правка провайдера меняет ключ, старый ответ не
+    // «прилипает» к новому конфигу.
+    const cacheKey = `${name}\u0000${provider.type}\u0000${provider.baseUrl ?? ''}`;
+    const cached = statusCacheTtlMs > 0 ? statusCache.get(cacheKey) : undefined;
+    if (cached && Date.now() - cached.at < statusCacheTtlMs) {
+      return c.json(cached.body, 200);
+    }
+
+    let body: Record<string, unknown>;
+    let models: OllamaRunningModel[] | null = null;
+    let supported = false;
+    try {
+      const instance = createStatusInstance(provider);
+      supported = supportsRunningModels(instance);
+      models = supported ? await readRunningModels(instance) : null;
+    } catch {
+      // Неизвестный тип провайдера/битый URL — статус не применим.
+      supported = false;
+      models = null;
+    }
+
+    if (models === null) {
+      body = supported
+        ? { loaded: [], running: 0, unknown: true }
+        : { loaded: [], running: 0, unsupported: true };
+    } else {
+      // Метрика — по факту известного состояния (неизвестное не равно нулю).
+      recordLoadedModels?.(provider.name, models.length);
+      body = { loaded: ollamaRunningModelsDto(models), running: models.length };
+    }
+
+    if (statusCacheTtlMs > 0) statusCache.set(cacheKey, { at: Date.now(), body });
+    return c.json(body, 200);
+  });
+
   if (opts.testEnabled) {
     // Guard и middleware применяются по порядку. app.post принимает только
     // фиксированные наборы хендлеров, поэтому middleware вешаем через app.use
@@ -1219,6 +1534,12 @@ export function createProviderRoutes(
         // 1. Каталог моделей — с причиной неудачи (401/403, сеть, таймаут, 5xx).
         const catalog: ModelCatalogResult = await instance.listModelsChecked({ timeoutMs: ms });
 
+        // 1a. Локальный раннер (Ollama): что уже загружено в память. Проверка
+        // сразу показывает «модель поднята / будет загружаться». Неизвестность
+        // (`null`) поля не даёт: обещать пустой список нельзя.
+        const runningModels = await readRunningModels(instance, ms);
+        if (runningModels !== null) recordLoadedModels?.(provider.name, runningModels.length);
+
         // 2. Пробный чат: один короткий вызов (maxTokens: 1, промпт «ping»).
         const gatewayConfig = await resolveGatewayConfig(probeGateway?.config);
         const chatProbeAvailable = probeGateway !== undefined
@@ -1290,6 +1611,9 @@ export function createProviderRoutes(
           models_count: catalog.models.length,
           models: catalog.models.map((m) => m.id),
           chat: chatAttempted ? (chatError ? 'failed' : 'ok') : 'skipped',
+          // Загруженные модели раннера — только если провайдер их сообщает
+          // (Ollama с живым `/api/ps`): иначе поля нет вообще.
+          ...(runningModels !== null ? { running_models: ollamaRunningModelsDto(runningModels) } : {}),
           ...(message ? { message, error: message } : {}),
           ...(catalog.error ? { catalog_error: catalog.error } : {}),
           ...(chatError ? { chat_error: chatError } : {}),

@@ -1452,6 +1452,7 @@ project read or edit right). Sources — `packages/core/src/server/routes/projec
 | PUT | `/api/v2/providers/:name` | both | ADMIN / auth | PATCH alias — the same handler (partial update/save; a missing field means "leave unchanged") |
 | DELETE | `/api/v2/providers/:name` | both | ADMIN / auth | Delete; **cascade** over the provider's models (tombstone + default cleanup), response **200** with the summary `{removed_models, cleared_defaults}` |
 | POST | `/api/v2/providers/:name/test` | both | ADMIN / auth | Check: the model catalog **and** a probe chat through the LLM Gateway; `ok` → 200, an error → **502**, the outcomes are in `reason` |
+| GET | `/api/v2/providers/:name/status` | both | ADMIN / auth | Local runner status: `{loaded:[{model,size,sizeVram,expiresAt}], running}` for `ollama`; `unknown:true` — `/api/ps` unavailable; `unsupported:true` — the provider type is not local. In-memory cache 2–5 s (`statusCacheTtlMs`, default 3 s), `Cache-Control: no-store` |
 | POST | `/api/v2/providers/fetch-icon` | both | ADMIN / auth | Domain favicon (a raw data URL); the UI stores the icon already compressed (a small PNG data URL) |
 | POST | `/api/v2/providers/migrate-keys` | both | ADMIN / auth | Move legacy plaintext keys into the vault (`{migrated:[{name}], skipped:[{name,reason}]}`, idempotent) |
 
@@ -1485,6 +1486,25 @@ project read or edit right). Sources — `packages/core/src/server/routes/projec
 > the URL to it, stripping the `/v1` suffix, — with a warning in the log; the OpenAI-compatible
 > path is a separate provider `type: openai`/`generic`). An alternative —
 > a window on the Ollama side (`OLLAMA_CONTEXT_LENGTH`/Modelfile).
+
+> **Extended provider parameters: `keep_alive`, `concurrency`, `extra_body`.**
+> Three optional provider-record fields (`ProviderConfig`), validated on
+> `POST`/`PATCH`/`PUT /api/v2/providers` (`400 VALIDATION_ERROR`), returned by
+> `GET /` as `keep_alive`/`concurrency`/`extra_body` (snake_case) and by
+> `GET /:name` as stored (`keepAlive`/`concurrency`/`extraBody`).
+> `keep_alive` — a string of at most 32 characters (`'30m'`, `'1h'`, `'0'`) or an
+> integer −1…86400 (seconds; `-1` — keep forever): it goes into the native Ollama
+> `/api/chat` body, OpenAI-compatible paths ignore it. `concurrency` — an integer
+> 1…64 (`0`/`null` — clear): the field is **read and validated**, the scheduler of
+> concurrent requests is a separate task. `extra_body` — extra request-body
+> fields (`top_k`, `min_p`, `repeat_penalty`, `seed`, …): an object, values are
+> primitives/arrays of primitives/a nested object of depth ≤ 2, serialized size
+> ≤ 4 KB; reserved keys `messages`, `model`, `stream`, `tools`, `tool_choice`,
+> `options` → `400` (code builds them, `options` carries `num_ctx`); semantics —
+> **replacement** as a whole, `null` clears it. Already saved records are guarded
+> at send time: a reserved key is dropped with a `warn` (`applyExtraBody`). The
+> fields are **not** part of the `ProviderPool` cache key — they change the request
+> body, not the instance (like `timeout`/`retry`). Details — [PROVIDERS.md](./PROVIDERS.md) §3.5.
 
 > **Provider compatibility layer — `compatibility` (ADR-117, 2026-10-30; native media — 2026-11-03).**
 > An optional `ModelCompatibility` object: `reasoningField` (the openai-chat reasoning field name, default
@@ -1521,8 +1541,11 @@ project read or edit right). Sources — `packages/core/src/server/routes/projec
 > a model call goes through”, not just “the host is reachable”. The body is optional:
 > `{chat:false}` disables the probe chat (the check then stays as honest as the catalog
 > allows). Response: `{status: 'ok'|'error', reason, http_status, provider, type, url, model,
-> models_count, models: string[], chat: 'ok'|'failed'|'skipped', message?, error?,
-> catalog_error?, chat_error?}`. `reason` is the machine-readable cause:
+> models_count, models: string[], chat: 'ok'|'failed'|'skipped',
+> running_models?: [{model, size, sizeVram, expiresAt}], message?, error?,
+> catalog_error?, chat_error?}`. `running_models` appears only for `ollama` and only when the
+> runner reports its memory contents (`GET /api/ps`); unknown state gives no field at all (an
+> empty list is never passed off as “nothing is loaded”). `reason` is the machine-readable cause:
 > `ok` | `degraded` (the catalog was read, the probe chat failed) | `auth_failed` (401/403) |
 > `unreachable` (network: ECONNREFUSED/DNS/reset) | `timeout` |
 > `bad_response` (the answer is not a catalog: not JSON or no `data[]` array) |

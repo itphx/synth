@@ -163,6 +163,16 @@ awk/sed/find-программы, heredoc, обёртки `sh -c`/`sudo`/`env`/`n
 | `background.detached.process_message` | `{id}` (processId), `{log}` (путь лога) | авто-detach команды из-за нового сообщения пользователя (`steer`/`interrupt`) |
 | `background.detached.subagent_message` | `{id}` (id дочерней сессии) | авто-detach саб-агента из-за нового сообщения пользователя |
 
+**Приоритет в очереди провайдера.** Саб-агент (`task`, в том числе
+`background: true`) идёт **низким** приоритетом планировщика обращений к
+провайдерам (`ProviderLoadRegistry`, `engine/llm/concurrency.ts`), а ход человека —
+высоким: на локальном раннере (ключ `provider:model:num_ctx`, дефолтный лимит
+`ollama: 1`) ребёнок не вытесняет живую реплику, а просто ждёт слот. Признак
+фона — `sessionOrigin === 'subagent'` (его ставит `task`); «Стоп» снимает
+ожидание слота, поэтому очередь не «висит» на отменённом ходе. Лимит
+одновременности — `ProviderConfig.concurrency` → `llm.defaultConcurrency`, таймаут
+ожидания — `llm.queueWaitTimeoutMs` ([CONFIGURATION.md](./CONFIGURATION.md)).
+
 - **Причина перевода — в тексте.** `background.detached.*` — это не агентский
   запуск, а перевод, поэтому текст объясняет причину: ручной перевод — «по
   инициативе пользователя», авто-detach — «из-за нового сообщения

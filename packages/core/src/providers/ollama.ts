@@ -1,6 +1,7 @@
 import type { LLMChunk, LLMResponse, LlmFinishReason, TokenUsage, ResolvedModelCompatibility } from '@itphx/synth-shared';
 import {
   BaseProvider,
+  applyExtraBody,
   classifyCatalogError,
   classifyCatalogStatus,
   resolveProviderCompatibility,
@@ -47,6 +48,43 @@ export function normalizeOllamaFinishReason(raw: unknown): LlmFinishReason | und
   return OLLAMA_FINISH_REASONS[raw];
 }
 
+/**
+ * Модель, загруженная в локальный раннер (ответ Ollama `GET /api/ps`).
+ *
+ * Поля — только те, что осмысленны потребителю (статус провайдера в UI): имя
+ * модели, размер весов и занятая VRAM в байтах, момент выгрузки из памяти.
+ */
+export interface OllamaRunningModel {
+  /** Имя записи в раннере (`name`; у старого Ollama — `model`). */
+  name: string;
+  /** Имя модели (обычно совпадает с `name`). */
+  model: string;
+  /** Полный размер весов, байт. */
+  size: number;
+  /** Занятая видеопамять, байт (`0` — модель целиком в RAM). */
+  sizeVram: number;
+  /** Когда раннер выгрузит модель из памяти (ISO-строка; пусто — не сообщено). */
+  expiresAt: string;
+}
+
+/** Таймаут запроса статуса раннера по умолчанию, мс. */
+export const OLLAMA_PS_TIMEOUT_MS = 5000;
+
+/**
+ * DTO загруженных моделей для API (`GET /providers/:name/status`,
+ * `POST /providers/:name/test`): без различия `name`/`model`.
+ */
+export function ollamaRunningModelsDto(
+  models: OllamaRunningModel[],
+): Array<{ model: string; size: number; sizeVram: number; expiresAt: string }> {
+  return models.map((m) => ({
+    model: m.model || m.name,
+    size: m.size,
+    sizeVram: m.sizeVram,
+    expiresAt: m.expiresAt,
+  }));
+}
+
 export class OllamaProvider extends BaseProvider {
   getProviderName(): string {
     return this.name;
@@ -75,6 +113,26 @@ export class OllamaProvider extends BaseProvider {
   private _applyThink(body: Record<string, unknown>): void {
     if (this.reasoningLevel === 'none') body.think = false;
     else if (this.reasoningLevel !== 'default') body.think = true;
+  }
+
+  /**
+   * `keep_alive` нативного `/api/chat`: сколько держать модель загруженной
+   * после запроса (`'30m'`/`'1h'`, `-1` — бесконечно, `0` — выгрузить сразу).
+   *
+   * Поле уходит только если задано явно (`ProviderConfig.keepAlive`): без него
+   * действует дефолт раннера (`OLLAMA_KEEP_ALIVE`, обычно 5m), и наш `undefined`
+   * не должен его подменять.
+   */
+  private _applyKeepAlive(body: Record<string, unknown>): void {
+    if (this.keepAlive !== undefined && this.keepAlive !== '') body.keep_alive = this.keepAlive;
+  }
+
+  /**
+   * Базовый адрес Ollama без пути запроса (`/api/chat`, `/v1/chat/completions`).
+   * Нужен для служебных эндпоинтов раннера (`/api/tags`, `/api/ps`).
+   */
+  private _baseUrl(): string {
+    return this.url.replace('/api/chat', '').replace('/v1/chat/completions', '');
   }
 
   async chat(
@@ -108,6 +166,10 @@ export class OllamaProvider extends BaseProvider {
       }
     }
     if (this.numCtx && this.numCtx > 0) body.options = { num_ctx: this.numCtx };
+    this._applyKeepAlive(body);
+    // Доп. провайдерские поля (`extraBody`) — после базовых: зарезервированные
+    // ключи (`model`/`messages`/`options`/…) не перекрываются (`applyExtraBody`).
+    applyExtraBody(body, this.extraBody, this.name);
 
     const headers = { 'Content-Type': 'application/json' };
     debugCollector?.captureApiRequest(this.url, 'POST', headers, body);
@@ -174,6 +236,10 @@ export class OllamaProvider extends BaseProvider {
       }
     }
     if (this.numCtx && this.numCtx > 0) body.options = { num_ctx: this.numCtx };
+    this._applyKeepAlive(body);
+    // Доп. провайдерские поля (`extraBody`) — после базовых: зарезервированные
+    // ключи (`model`/`messages`/`options`/…) не перекрываются (`applyExtraBody`).
+    applyExtraBody(body, this.extraBody, this.name);
 
     const headers = { 'Content-Type': 'application/json' };
     debugCollector?.captureApiRequest(this.url, 'POST', headers, body);
@@ -443,7 +509,7 @@ export class OllamaProvider extends BaseProvider {
    * (`ProviderConfig.timeout`, кламп 5..60 с).
    */
   async listModelsChecked(opts?: ModelCatalogOptions): Promise<ModelCatalogResult> {
-    const baseUrl = this.url.replace('/api/chat', '').replace('/v1/chat/completions', '');
+    const baseUrl = this._baseUrl();
     const tagsUrl = `${baseUrl}/api/tags`;
 
     const controller = new AbortController();
@@ -497,6 +563,56 @@ export class OllamaProvider extends BaseProvider {
     await this._probeContextWindows(models, baseUrl);
 
     return error ? { models, error } : { models };
+  }
+
+  /**
+   * Модели, загруженные в локальный раннер: `GET /api/ps`.
+   *
+   * `null` — «неизвестно», а не ошибка: старый Ollama (или совместимый
+   * шлюз) может не знать эндпоинта (`404`), не ответить вовсе или отдать не
+   * тот формат. Статус провайдера в этом случае остаётся доступным, а поле
+   * `unknown` в ответе честно говорит, что загруженные модели неизвестны.
+   *
+   * Время ответа ограничено (`OLLAMA_PS_TIMEOUT_MS`, по умолчанию 5 с): это
+   * служебный запрос статуса, он не должен висеть как LLM-вызов.
+   */
+  async listRunningModels(timeoutMs: number = OLLAMA_PS_TIMEOUT_MS): Promise<OllamaRunningModel[] | null> {
+    const psUrl = `${this._baseUrl()}/api/ps`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const resp = await egressFetch(psUrl, { signal: controller.signal });
+      if (!resp.ok) return null;
+
+      const data = await resp.json() as {
+        models?: Array<{
+          name?: unknown;
+          model?: unknown;
+          size?: unknown;
+          size_vram?: unknown;
+          expires_at?: unknown;
+        }>;
+      };
+      if (!Array.isArray(data.models)) return null;
+
+      return data.models.map((m) => {
+        const name = typeof m.name === 'string' && m.name ? m.name
+          : typeof m.model === 'string' ? m.model : '';
+        return {
+          name,
+          model: typeof m.model === 'string' && m.model ? m.model : name,
+          size: toNonNegativeNumber(m.size) ?? 0,
+          sizeVram: toNonNegativeNumber(m.size_vram) ?? 0,
+          expiresAt: typeof m.expires_at === 'string' ? m.expires_at : '',
+        };
+      }).filter((m) => m.name !== '');
+    } catch {
+      // Таймаут/сеть/не-JSON — «неизвестно», не ошибка статуса.
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**

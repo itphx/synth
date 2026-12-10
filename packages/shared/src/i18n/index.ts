@@ -386,6 +386,10 @@ export const ENGINE_MESSAGE_KEYS = [
   'router.escalation',
   'router.context_length_exceeded',
   'router.rate_limit_exceeded',
+  // Планировщик обращений к провайдерам: ожидание слота в очереди не
+  // уложилось в `llm.queueWaitTimeoutMs` (ошибка восстановимая — ретраи хода
+  // её подхватывают).
+  'router.provider_busy',
   'router.access_denied',
   'router.quota_exceeded',
   'router.no_user_query',
@@ -1194,6 +1198,7 @@ export const ENGINE_MESSAGE_PARAMS: Record<EngineMessageKey, readonly string[]> 
   'router.escalation': ["provider","model","reason"],
   'router.context_length_exceeded': [],
   'router.rate_limit_exceeded': [],
+  'router.provider_busy': ["provider","model","waited"],
   'router.access_denied': [],
   'router.quota_exceeded': [],
   'router.no_user_query': [],

@@ -66,3 +66,70 @@ export function createLlmCallRecorder(registry: MetricsRegistry): (info: LlmCall
     }
   };
 }
+
+/** Корзины ожидания слота в очереди планировщика (секунды). */
+export const LLM_QUEUE_WAIT_BUCKETS: readonly number[] = [
+  0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300,
+];
+
+/**
+ * Планировщик обращений к провайдерам (п.9): метрики загрузки и очереди.
+ *
+ * Контракт лейблов ADR-094 — **только** `provider` (имя провайдера каталога).
+ * `session_id`/`user_id`/`model` сюда не идут: загрузка — свойство раннера, а не
+ * пользователя, и кардинальность по сессиям недопустима.
+ *
+ * - `synth_llm_in_flight{provider}` — сколько LLM-вызовов к провайдеру сейчас
+ *   в полёте (занятые слоты);
+ * - `synth_llm_queue_depth{provider}` — сколько ждут слот;
+ * - `synth_llm_wait_seconds{provider}` — сколько ждали слот до его получения.
+ */
+export interface LlmSchedulerRecorder {
+  inFlight(provider: string, value: number): void;
+  queueDepth(provider: string, value: number): void;
+  waitSeconds(provider: string, seconds: number): void;
+}
+
+/** Собрать рекордер метрик планировщика (ленивая идемпотентная регистрация). */
+export function createLlmSchedulerRecorder(registry: MetricsRegistry): LlmSchedulerRecorder {
+  const inFlight = registry.gauge(
+    'synth_llm_in_flight',
+    'Number of LLM requests currently in flight to the provider.',
+    ['provider'],
+  );
+  const queueDepth = registry.gauge(
+    'synth_llm_queue_depth',
+    'Number of LLM requests waiting for a provider slot.',
+    ['provider'],
+  );
+  const waitSeconds = registry.histogram(
+    'synth_llm_wait_seconds',
+    'Time spent waiting for a provider slot in seconds.',
+    ['provider'],
+    LLM_QUEUE_WAIT_BUCKETS,
+  );
+
+  return {
+    inFlight: (provider, value) => {
+      try {
+        inFlight.set({ provider: provider || 'unknown' }, Math.max(0, value));
+      } catch {
+        // Метрики не должны ломать LLM-поток.
+      }
+    },
+    queueDepth: (provider, value) => {
+      try {
+        queueDepth.set({ provider: provider || 'unknown' }, Math.max(0, value));
+      } catch {
+        // см. выше
+      }
+    },
+    waitSeconds: (provider, seconds) => {
+      try {
+        if (Number.isFinite(seconds)) waitSeconds.observe({ provider: provider || 'unknown' }, Math.max(0, seconds));
+      } catch {
+        // см. выше
+      }
+    },
+  };
+}

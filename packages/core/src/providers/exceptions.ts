@@ -42,3 +42,29 @@ export class RateLimitError extends Error {
     this.retryAfter = retryAfter;
   }
 }
+
+/**
+ * Планировщик обращений к провайдерам (п9): слот не получен за
+ * `llm.queueWaitTimeoutMs` — провайдер перегружен (локальный раннер держит одну
+ * загруженную модель, удалённый API исчерпал лимит одновременных запросов).
+ *
+ * Ошибка **восстановимая** (ADR-041): `isLlmErrorRecoverable` возвращает
+ * `true`, поэтому обычные ретраи хода (`LLM_MAX_ATTEMPTS`) её подхватывают —
+ * ждать «вечно» не нужно, следующий круг начнёт ожидание заново.
+ *
+ * Код (`code`) стабилен: `provider_busy`.
+ */
+export class ProviderBusyError extends ProviderError {
+  /** Стабильный код причины (для классификации/UI). */
+  readonly code = 'provider_busy';
+  /** Сколько ждали слот, мс (для текста/диагностики). */
+  retryAfter?: number;
+
+  constructor(
+    message = sm('router.provider_busy', { provider: '-', model: '-', waited: '-' }),
+    provider?: string,
+  ) {
+    super(message, provider);
+    this.name = 'ProviderBusyError';
+  }
+}

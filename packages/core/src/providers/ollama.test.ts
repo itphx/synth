@@ -848,3 +848,185 @@ describe('OllamaProvider — tool_calls истории на проводе', () 
     expect(calls[1]!.function).toEqual({ name: 'web_search', arguments: { query: 'x' } });
   });
 });
+
+/**
+ * Расширенные параметры провайдера (пакет «расширенные параметры»):
+ * `keepAlive` → `body.keep_alive`, `extraBody` → мерж в тело после базовых
+ * полей. Зарезервированные ключи `extraBody` (`options`, `model`, `messages`,
+ * `stream`, `tools`, `tool_choice`) не перекрываются никогда: `options` несёт
+ * `num_ctx`, остальные — протокол запроса.
+ */
+describe('OllamaProvider — keep_alive и extraBody', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function stubJsonResponse(): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ message: { content: 'ok' } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  function requestBody(fetchMock: ReturnType<typeof vi.fn>): Record<string, unknown> {
+    return JSON.parse(fetchMock.mock.calls[0]![1]!.body as string) as Record<string, unknown>;
+  }
+
+  it('keep_alive задан — уходит в тело запроса', async () => {
+    const fetchMock = stubJsonResponse();
+    const provider = new OllamaProvider({ ...baseParams, keepAlive: '30m' });
+    await provider.chat([makeMessage()]);
+    expect(requestBody(fetchMock).keep_alive).toBe('30m');
+  });
+
+  it('keep_alive не задан — поля в теле нет (действует дефолт раннера)', async () => {
+    const fetchMock = stubJsonResponse();
+    const provider = new OllamaProvider(baseParams);
+    await provider.chat([makeMessage()]);
+    expect(requestBody(fetchMock)).not.toHaveProperty('keep_alive');
+  });
+
+  it('keep_alive числом (-1, держать бесконечно) — тоже уходит', async () => {
+    const fetchMock = stubJsonResponse();
+    const provider = new OllamaProvider({ ...baseParams, keepAlive: -1 });
+    await provider.chat([makeMessage()]);
+    expect(requestBody(fetchMock).keep_alive).toBe(-1);
+  });
+
+  it('chatAsync: keep_alive и extraBody попадают в тело стрима', async () => {
+    const lines = [JSON.stringify({ message: { content: 'ok' }, done: true })].join('\n') + '\n';
+    const fetchMock = vi.fn().mockResolvedValue(new Response(lines, {
+      status: 200,
+      headers: { 'Content-Type': 'application/x-ndjson' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new OllamaProvider({
+      ...baseParams,
+      keepAlive: '10m',
+      extraBody: { repeat_penalty: 1.05 },
+    });
+    const chunks: LLMChunk[] = [];
+    for await (const chunk of provider.chatAsync([makeMessage()])) chunks.push(chunk);
+    expect(chunks.length).toBeGreaterThan(0);
+
+    const body = requestBody(fetchMock);
+    expect(body.keep_alive).toBe('10m');
+    expect(body.repeat_penalty).toBe(1.05);
+  });
+
+  it('extraBody мержится в тело и не затирает базовые поля', async () => {
+    const fetchMock = stubJsonResponse();
+    const provider = new OllamaProvider({
+      ...baseParams,
+      extraBody: { top_k: 40, min_p: 0.05, seed: 7, mirostat: 2 },
+    });
+    await provider.chat([makeMessage()]);
+
+    const body = requestBody(fetchMock);
+    expect(body.top_k).toBe(40);
+    expect(body.min_p).toBe(0.05);
+    expect(body.seed).toBe(7);
+    expect(body.mirostat).toBe(2);
+    // Базовые поля протокола на месте.
+    expect(body.model).toBe('qwen3.8:27b');
+    expect(body.stream).toBe(false);
+    expect(Array.isArray(body.messages)).toBe(true);
+  });
+
+  it('зарезервированные ключи extraBody отбрасываются (options не ломает num_ctx)', async () => {
+    const fetchMock = stubJsonResponse();
+    const provider = new OllamaProvider({
+      ...baseParams,
+      numCtx: 32768,
+      extraBody: {
+        options: { num_ctx: 4096 },
+        model: 'подменённая-модель',
+        stream: true,
+        messages: [],
+        tools: [],
+        tool_choice: 'none',
+        // Разрешённый ключ рядом — должен пройти.
+        top_k: 20,
+      },
+    });
+    await provider.chat([makeMessage()]);
+
+    const body = requestBody(fetchMock);
+    // `options` — единственный источник окна, и собирает его код.
+    expect(body.options).toEqual({ num_ctx: 32768 });
+    expect(body.model).toBe('qwen3.8:27b');
+    expect(body.stream).toBe(false);
+    expect(body).not.toHaveProperty('tool_choice');
+    expect(body).not.toHaveProperty('tools');
+    expect(body.messages).toHaveLength(1);
+    expect(body.top_k).toBe(20);
+  });
+});
+
+/**
+ * Статус локального раннера: `GET /api/ps` → список загруженных моделей.
+ * `null` — «неизвестно» (старый Ollama/404, таймаут, не тот формат), а не
+ * ошибка: роут статуса в этом случае отдаёт `unknown: true`.
+ */
+describe('OllamaProvider — listRunningModels (/api/ps)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('разбирает ответ /api/ps в список загруженных моделей', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      models: [
+        {
+          name: 'qwen3.8:27b',
+          model: 'qwen3.8:27b',
+          size: 17_000_000_000,
+          size_vram: 16_000_000_000,
+          expires_at: '2026-12-01T12:00:00Z',
+        },
+        { name: 'llama3:8b', size: 5_000_000_000 },
+      ],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new OllamaProvider(baseParams);
+    const models = await provider.listRunningModels();
+
+    // Запрос идёт в служебный эндпоинт раннера, не в /api/chat.
+    expect(fetchMock.mock.calls[0]![0]).toBe('http://omn.example.test/api/ps');
+    expect(models).toEqual([
+      {
+        name: 'qwen3.8:27b',
+        model: 'qwen3.8:27b',
+        size: 17_000_000_000,
+        sizeVram: 16_000_000_000,
+        expiresAt: '2026-12-01T12:00:00Z',
+      },
+      // Отсутствующие поля — нули/пустая строка (не undefined в DTO).
+      { name: 'llama3:8b', model: 'llama3:8b', size: 5_000_000_000, sizeVram: 0, expiresAt: '' },
+    ]);
+  });
+
+  it('404 (старый Ollama) — null, а не исключение', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('not found', { status: 404 })));
+    const provider = new OllamaProvider(baseParams);
+    expect(await provider.listRunningModels()).toBeNull();
+  });
+
+  it('сеть/таймаут — null', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('ECONNREFUSED')));
+    const provider = new OllamaProvider(baseParams);
+    expect(await provider.listRunningModels()).toBeNull();
+  });
+
+  it('ответ без массива models — null', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })));
+    const provider = new OllamaProvider(baseParams);
+    expect(await provider.listRunningModels()).toBeNull();
+  });
+});

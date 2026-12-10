@@ -27,6 +27,8 @@ vi.mock('@/lib/api/synthApi', () => ({
     updateProvider: vi.fn(async () => ({})),
     deleteProvider: vi.fn(async () => ({ removed_models: 0, cleared_defaults: [] })),
     testProvider: vi.fn(async () => ({ status: 'ok' })),
+    // Статус локального раннера (`GET /providers/:name/status`).
+    getProviderStatus: vi.fn(async () => ({ loaded: [], running: 0 })),
   },
 }))
 
@@ -1164,5 +1166,504 @@ describe('ProvidersPanel: удаление провайдера с каскад�
 
     expect(vi.mocked(synthApi.deleteProvider)).not.toHaveBeenCalled()
     expect(host.querySelector('[data-testid="providers-delete-summary"]')).toBeNull()
+  })
+})
+
+describe('ProvidersPanel: расширенные параметры провайдера (keep_alive/concurrency/extra_body)', () => {
+  const ollama: ProviderInfo = {
+    name: 'local',
+    type: 'ollama',
+    icon: '',
+    url: 'http://127.0.0.1:11434',
+    model: 'qwen2.5:7b',
+    enabled: true,
+  }
+
+  function mockProviders(providers: ProviderInfo[]) {
+    vi.mocked(synthApi.getProviders).mockResolvedValueOnce({
+      providers,
+      default_provider: providers[0]?.name ?? '',
+    })
+  }
+
+  async function openAdd(host: HTMLElement) {
+    await act(async () => {
+      findButton(host, 'admin.providers.add').click()
+    })
+  }
+
+  async function openEdit(host: HTMLElement) {
+    await act(async () => {
+      findButtonByLabel(host, 'admin.providers.edit').click()
+    })
+  }
+
+  /** Раскрыть блок «Расширенные» (у сохранённых параметров он раскрыт сразу). */
+  async function openAdvanced(host: HTMLElement) {
+    const toggle = host.querySelector('[data-testid="provider-advanced-toggle"]') as HTMLElement
+    expect(toggle).toBeTruthy()
+    if (toggle.getAttribute('aria-expanded') !== 'true') {
+      await act(async () => {
+        toggle.click()
+      })
+    }
+  }
+
+  async function pickType(host: HTMLElement, label: string) {
+    const trigger = host.querySelector('[aria-label="admin.providers.type"]') as HTMLElement
+    expect(trigger).toBeTruthy()
+    await act(async () => {
+      trigger.click()
+    })
+    const option = [...document.body.querySelectorAll('[role="option"]')].find(
+      (o) => (o.textContent ?? '').trim() === label,
+    ) as HTMLElement | undefined
+    expect(option).toBeTruthy()
+    await act(async () => {
+      option!.click()
+    })
+    await act(async () => {})
+  }
+
+  async function save(host: HTMLElement) {
+    const saveButton = host.querySelector('[data-testid="provider-save"]') as HTMLButtonElement
+    expect(saveButton).toBeTruthy()
+    await act(async () => {
+      saveButton.click()
+    })
+    await act(async () => {})
+  }
+
+  function updatedBody(): Record<string, unknown> {
+    const call = vi.mocked(synthApi.updateProvider).mock.calls.at(-1)
+    expect(call).toBeTruthy()
+    return call![1] as Record<string, unknown>
+  }
+
+  function input(host: HTMLElement, testId: string): HTMLInputElement {
+    const element = host.querySelector(`[data-testid="${testId}"]`) as HTMLInputElement | null
+    expect(element).toBeTruthy()
+    return element!
+  }
+
+  it('секция «Расширенные» рендерится: раннер только у ollama, concurrency/extra_body — у всех', async () => {
+    mockProviders([{ ...ollama, type: 'openai', name: 'cloud' }])
+    const host = await renderPanel()
+    await openAdd(host)
+    await openAdvanced(host)
+
+    // Новый провайдер по умолчанию — generic: секции раннера нет.
+    expect(host.querySelector('[data-testid="provider-advanced-panel"]')).toBeTruthy()
+    expect(host.querySelector('[data-testid="provider-advanced-runner"]')).toBeNull()
+    expect(host.querySelector('[data-testid="provider-advanced-performance"]')).toBeTruthy()
+    expect(host.querySelector('[data-testid="provider-extra-body"]')).toBeTruthy()
+
+    // Смена типа на ollama — появляется секция раннера (keep_alive + быстрый выбор).
+    await pickType(host, 'Ollama')
+    expect(host.querySelector('[data-testid="provider-advanced-runner"]')).toBeTruthy()
+    expect(host.querySelector('[data-testid="provider-keep-alive"]')).toBeTruthy()
+    expect(host.querySelector('[data-testid="provider-keep-alive-quick"]')).toBeTruthy()
+    // Поля раннера — с подсказкой (кит-контролы, единая высота).
+    expect(input(host, 'provider-keep-alive').className).toContain('h-[var(--control-height)]')
+    expect(input(host, 'provider-concurrency').className).toContain('h-[var(--control-height)]')
+
+    // Обратно на openai — секция раннера скрывается, прочие остаются.
+    await pickType(host, 'OpenAI')
+    expect(host.querySelector('[data-testid="provider-advanced-runner"]')).toBeNull()
+    expect(host.querySelector('[data-testid="provider-concurrency"]')).toBeTruthy()
+  })
+
+  it('незатронутые поля в payload не уходят: сохранение не затирает keep_alive/concurrency/extra_body', async () => {
+    mockProviders([{
+      ...ollama,
+      keepAlive: '30m',
+      concurrency: 4,
+      extraBody: { top_k: 40 },
+    }])
+    const host = await renderPanel()
+    await openEdit(host)
+    await save(host)
+
+    const body = updatedBody()
+    expect('keep_alive' in body).toBe(false)
+    expect('concurrency' in body).toBe(false)
+    expect('extra_body' in body).toBe(false)
+  })
+
+  it('изменённые keep_alive и concurrency уходят в payload (snake_case)', async () => {
+    mockProviders([ollama])
+    const host = await renderPanel()
+    await openEdit(host)
+    await openAdvanced(host)
+
+    await setInputValue(input(host, 'provider-keep-alive'), '30m')
+    await setInputValue(input(host, 'provider-concurrency'), '4')
+    await save(host)
+
+    const body = updatedBody()
+    expect(body.keep_alive).toBe('30m')
+    expect(body.concurrency).toBe(4)
+    expect('extra_body' in body).toBe(false)
+  })
+
+  it('пустое значение снимает поле — в payload уходит явный null', async () => {
+    mockProviders([{ ...ollama, keepAlive: '30m', concurrency: 4 }])
+    const host = await renderPanel()
+    await openEdit(host)
+    await openAdvanced(host)
+
+    await setInputValue(input(host, 'provider-keep-alive'), '')
+    await setInputValue(input(host, 'provider-concurrency'), '')
+    await save(host)
+
+    const body = updatedBody()
+    expect(body.keep_alive).toBeNull()
+    expect(body.concurrency).toBeNull()
+  })
+
+  it('extra_body: строки редактора собираются в объект, значение разбирается как JSON', async () => {
+    mockProviders([ollama])
+    const host = await renderPanel()
+    await openEdit(host)
+    await openAdvanced(host)
+
+    await act(async () => {
+      (host.querySelector('[data-testid="provider-extra-body-add"]') as HTMLElement).click()
+    })
+    await act(async () => {
+      (host.querySelector('[data-testid="provider-extra-body-add"]') as HTMLElement).click()
+    })
+    await setInputValue(input(host, 'provider-extra-body-key-0'), 'top_k')
+    await setInputValue(input(host, 'provider-extra-body-value-0'), '40')
+    await setInputValue(input(host, 'provider-extra-body-key-1'), 'stop')
+    await setInputValue(input(host, 'provider-extra-body-value-1'), '["END", "STOP"]')
+    await save(host)
+
+    // Число — числом, массив — массивом, строка — строкой.
+    expect(updatedBody().extra_body).toEqual({ top_k: 40, stop: ['END', 'STOP'] })
+  })
+
+  it('extra_body: удаление строки убирает поле; полная очистка → null', async () => {
+    mockProviders([{ ...ollama, extraBody: { top_k: 40 } }])
+    const host = await renderPanel()
+    await openEdit(host)
+    await openAdvanced(host)
+
+    expect(input(host, 'provider-extra-body-key-0').value).toBe('top_k')
+    await act(async () => {
+      (host.querySelector('[data-testid="provider-extra-body-remove-0"]') as HTMLElement).click()
+    })
+    await save(host)
+
+    expect(updatedBody().extra_body).toBeNull()
+  })
+
+  it('клиентская валидация: зарезервированный ключ не даёт сохранить и объясняет причину', async () => {
+    mockProviders([ollama])
+    const host = await renderPanel()
+    await openEdit(host)
+    await openAdvanced(host)
+
+    await act(async () => {
+      (host.querySelector('[data-testid="provider-extra-body-add"]') as HTMLElement).click()
+    })
+    await setInputValue(input(host, 'provider-extra-body-key-0'), 'messages')
+    await setInputValue(input(host, 'provider-extra-body-value-0'), 'x')
+
+    const rowError = host.querySelector('[data-testid="provider-extra-body-error-0"]') as HTMLElement
+    expect(rowError).toBeTruthy()
+    expect(rowError.getAttribute('role')).toBe('alert')
+    expect(rowError.textContent).toContain('admin.providers.advanced.extraBodyForbiddenKey')
+
+    await save(host)
+    // Запрос не ушёл вовсе, а причина видна в форме.
+    expect(vi.mocked(synthApi.updateProvider)).not.toHaveBeenCalled()
+    const formError = host.querySelector('[data-testid="provider-form-error"]') as HTMLElement
+    expect(formError).toBeTruthy()
+    expect(formError.getAttribute('role')).toBe('alert')
+    expect(formError.textContent).toContain('admin.providers.advanced.extraBodyForbiddenKey')
+  })
+
+  it('клиентская валидация: набор больше 4 КБ не отправляется', async () => {
+    mockProviders([ollama])
+    const host = await renderPanel()
+    await openEdit(host)
+    await openAdvanced(host)
+
+    await act(async () => {
+      (host.querySelector('[data-testid="provider-extra-body-add"]') as HTMLElement).click()
+    })
+    await setInputValue(input(host, 'provider-extra-body-key-0'), 'seed')
+    await setInputValue(input(host, 'provider-extra-body-value-0'), `"${'x'.repeat(5000)}"`)
+
+    const shared = host.querySelector('[data-testid="provider-extra-body-error"]') as HTMLElement
+    expect(shared).toBeTruthy()
+    expect(shared.getAttribute('role')).toBe('alert')
+    expect(shared.textContent).toContain('admin.providers.advanced.extraBodyTooLarge')
+
+    await save(host)
+    expect(vi.mocked(synthApi.updateProvider)).not.toHaveBeenCalled()
+  })
+
+  it('невалидный keep_alive (слишком длинная строка) блокирует сохранение', async () => {
+    mockProviders([ollama])
+    const host = await renderPanel()
+    await openEdit(host)
+    await openAdvanced(host)
+
+    await setInputValue(input(host, 'provider-keep-alive'), 'x'.repeat(40))
+    await save(host)
+
+    expect(vi.mocked(synthApi.updateProvider)).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('admin.providers.advanced.keepAliveInvalid')
+  })
+
+  it('concurrency вне 1..64 блокирует сохранение', async () => {
+    mockProviders([ollama])
+    const host = await renderPanel()
+    await openEdit(host)
+    await openAdvanced(host)
+
+    await setInputValue(input(host, 'provider-concurrency'), '100')
+    await save(host)
+
+    expect(vi.mocked(synthApi.updateProvider)).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('admin.providers.advanced.concurrencyInvalid')
+  })
+
+  it('у сохранённых расширенных параметров блок раскрыт сразу', async () => {
+    mockProviders([{ ...ollama, keepAlive: '30m' }])
+    const host = await renderPanel()
+    await openEdit(host)
+
+    expect(host.querySelector('[data-testid="provider-advanced-panel"]')).toBeTruthy()
+    expect(input(host, 'provider-keep-alive').value).toBe('30m')
+  })
+})
+
+describe('ProvidersPanel: статус локального раннера (Загружено сейчас)', () => {
+  const ollama: ProviderInfo = {
+    name: 'local',
+    type: 'ollama',
+    icon: '',
+    url: 'http://127.0.0.1:11434',
+    model: 'qwen2.5:7b',
+    enabled: true,
+  }
+
+  async function openPanel(providers: ProviderInfo[] = [ollama]) {
+    vi.mocked(synthApi.getProviders).mockResolvedValueOnce({
+      providers,
+      default_provider: providers[0]?.name ?? '',
+    })
+    const host = await renderPanel()
+    return host
+  }
+
+  function runner(host: HTMLElement): HTMLElement | null {
+    return host.querySelector('[data-testid="provider-runner-status"]') as HTMLElement | null
+  }
+
+  it('loaded: список моделей с VRAM и временем жизни, счётчик running', async () => {
+    vi.mocked(synthApi.getProviderStatus).mockResolvedValueOnce({
+      loaded: [
+        {
+          model: 'qwen2.5:7b',
+          size: 4_700_000_000,
+          sizeVram: 4_294_967_296,
+          expiresAt: '2026-12-05T10:00:00Z',
+        },
+      ],
+      running: 1,
+    })
+
+    const host = await openPanel()
+    await act(async () => {})
+
+    expect(vi.mocked(synthApi.getProviderStatus)).toHaveBeenCalledWith('local')
+    const block = runner(host)!
+    expect(block.getAttribute('data-state')).toBe('loaded')
+    expect(block.textContent).toContain('admin.providers.runner.title')
+    expect(block.textContent).toContain('qwen2.5:7b')
+    // VRAM в человекочитаемом виде (4 GiB).
+    expect(host.querySelector('[data-testid="provider-runner-model-vram"]')!.textContent).toContain('4 GB')
+    // Время жизни — человекочитаемо, а не сырой ISO.
+    const expires = host.querySelector('[data-testid="provider-runner-model-expires"]')!
+    expect(expires.textContent).toContain('admin.providers.runner.expiresAt')
+    expect(expires.textContent).not.toContain('2026-12-05T10:00:00Z')
+    expect(host.querySelector('[data-testid="provider-runner-count"]')!.textContent).toContain('"count":1')
+  })
+
+  it('пустой список — «модели не загружены», это не ошибка', async () => {
+    vi.mocked(synthApi.getProviderStatus).mockResolvedValueOnce({ loaded: [], running: 0 })
+
+    const host = await openPanel()
+    await act(async () => {})
+
+    const block = runner(host)!
+    expect(block.getAttribute('data-state')).toBe('empty')
+    expect(block.textContent).toContain('admin.providers.runner.empty')
+    expect(block.getAttribute('role')).toBeNull()
+  })
+
+  it('unknown — «раннер не отвечает», без аварийного тона', async () => {
+    vi.mocked(synthApi.getProviderStatus).mockResolvedValueOnce({
+      loaded: [],
+      running: 0,
+      unknown: true,
+    })
+
+    const host = await openPanel()
+    await act(async () => {})
+
+    const block = runner(host)!
+    expect(block.getAttribute('data-state')).toBe('unknown')
+    const text = host.querySelector('[data-testid="provider-runner-unknown"]') as HTMLElement
+    expect(text.textContent).toBe('admin.providers.runner.unknown')
+    expect(text.getAttribute('role')).toBeNull()
+    expect(block.className).not.toContain('status-error')
+  })
+
+  it('unsupported — отдельное нейтральное состояние', async () => {
+    vi.mocked(synthApi.getProviderStatus).mockResolvedValueOnce({
+      loaded: [],
+      running: 0,
+      unsupported: true,
+    })
+
+    const host = await openPanel()
+    await act(async () => {})
+
+    const block = runner(host)!
+    expect(block.getAttribute('data-state')).toBe('unsupported')
+    expect(
+      host.querySelector('[data-testid="provider-runner-unsupported"]')!.textContent,
+    ).toBe('admin.providers.runner.unsupported')
+    // Счётчик моделей у неприменимого статуса не показывается.
+    expect(host.querySelector('[data-testid="provider-runner-count"]')).toBeNull()
+  })
+
+  it('после проверки провайдера статус обновляется автоматически', async () => {
+    const host = await openPanel()
+    await act(async () => {})
+    expect(vi.mocked(synthApi.getProviderStatus)).toHaveBeenCalledTimes(1)
+
+    const testButton = host.querySelector('[data-testid="provider-test-local"]') as HTMLButtonElement
+    await act(async () => {
+      testButton.click()
+    })
+    await act(async () => {})
+
+    expect(vi.mocked(synthApi.testProvider)).toHaveBeenCalledWith('local', { chat: true })
+    expect(vi.mocked(synthApi.getProviderStatus)).toHaveBeenCalledTimes(2)
+  })
+
+  it('«Обновить» — ручной запрос, кнопка занята на время запроса (aria-busy)', async () => {
+    const host = await openPanel()
+    await act(async () => {})
+
+    let resolveStatus: ((value: unknown) => void) | undefined
+    vi.mocked(synthApi.getProviderStatus).mockImplementationOnce(
+      () => new Promise((resolve) => { resolveStatus = resolve }) as never,
+    )
+
+    const refresh = host.querySelector('[data-testid="provider-runner-refresh"]') as HTMLButtonElement
+    expect(refresh).toBeTruthy()
+    await act(async () => {
+      refresh.click()
+    })
+
+    expect(refresh.getAttribute('aria-busy')).toBe('true')
+    expect(refresh.disabled).toBe(true)
+
+    await act(async () => {
+      resolveStatus?.({ loaded: [], running: 0 })
+    })
+    await act(async () => {})
+
+    expect(refresh.getAttribute('aria-busy')).toBeNull()
+    expect(refresh.disabled).toBe(false)
+    // Опроса нет: без действий человека новых запросов не появляется.
+    expect(vi.mocked(synthApi.getProviderStatus)).toHaveBeenCalledTimes(2)
+  })
+
+  it('у провайдера не-раннера блока статуса нет и запрос не уходит', async () => {
+    const host = await openPanel([{ ...ollama, name: 'cloud', type: 'openai' }])
+    await act(async () => {})
+
+    expect(runner(host)).toBeNull()
+    expect(vi.mocked(synthApi.getProviderStatus)).not.toHaveBeenCalled()
+  })
+
+  it('отказ запроса статуса — понятный текст вместо адреса/сети браузера', async () => {
+    vi.mocked(synthApi.getProviderStatus).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    const host = await openPanel()
+    await act(async () => {})
+
+    const error = host.querySelector('[data-testid="provider-runner-error"]') as HTMLElement
+    expect(error.textContent).toBe('admin.providers.runner.networkError')
+    expect(host.textContent).not.toContain('Failed to fetch')
+  })
+})
+
+describe('ProvidersPanel: смена типа провайдера и keep_alive', () => {
+  const base: ProviderInfo = {
+    name: 'local',
+    type: 'ollama',
+    icon: '',
+    url: 'http://127.0.0.1:11434',
+    model: 'qwen2.5:7b',
+    enabled: true,
+  }
+
+  it('ушли с ollama — скрытое keep_alive не уходит в запрос', async () => {
+    vi.mocked(synthApi.getProviders).mockResolvedValueOnce({
+      providers: [base],
+      default_provider: base.name,
+    })
+    const host = await renderPanel()
+    await act(async () => {
+      (host.querySelector('button[aria-label="admin.providers.edit"]') as HTMLElement).click()
+    })
+    await act(async () => {})
+
+    // Блок «Расширенные» у провайдера без сохранённых параметров — свёрнут.
+    await act(async () => {
+      (host.querySelector('[data-testid="provider-advanced-toggle"]') as HTMLElement).click()
+    })
+
+    // Задали keep_alive у ollama…
+    const keepAlive = host.querySelector('[data-testid="provider-keep-alive"]') as HTMLInputElement
+    expect(keepAlive).toBeTruthy()
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(keepAlive, '30m')
+      keepAlive.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    // …и переключили тип на OpenAI: секция раннера скрыта, значение не отправляется.
+    const typeTrigger = host.querySelector('[aria-label="admin.providers.type"]') as HTMLElement
+    await act(async () => {
+      typeTrigger.click()
+    })
+    const openai = [...document.body.querySelectorAll('[role="option"]')].find(
+      (o) => (o.textContent ?? '').trim() === 'OpenAI',
+    ) as HTMLElement
+    await act(async () => {
+      openai.click()
+    })
+    await act(async () => {})
+    expect(host.querySelector('[data-testid="provider-keep-alive"]')).toBeNull()
+
+    const saveButton = host.querySelector('[data-testid="provider-save"]') as HTMLButtonElement
+    await act(async () => {
+      saveButton.click()
+    })
+    await act(async () => {})
+
+    const body = vi.mocked(synthApi.updateProvider).mock.calls.at(-1)![1] as Record<string, unknown>
+    expect('keep_alive' in body).toBe(false)
+    expect(body.type).toBe('openai')
   })
 })

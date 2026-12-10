@@ -549,6 +549,10 @@ export const SYSTEM_MESSAGES = {
   'router.escalation': 'Escalated to {provider}/{model}: {reason}',
   'router.context_length_exceeded': 'Context window exceeded',
   'router.rate_limit_exceeded': 'Request rate limit exceeded',
+  // Планировщик обращений к провайдерам: очередь ожидания слота не уложилась
+  // в `llm.queueWaitTimeoutMs` (восстановимая ошибка — ретраи хода её подхватят).
+  'router.provider_busy':
+    'The provider {provider}/{model} is busy: no free slot within {waited} ms of waiting. Retry later or raise the provider concurrency limit.',
   // 403 (аддендум ADR-041, 2026-12-02): провайдер закрыл доступ к **модели**
   // (тариф/регион/временный бан) — это не неверный ключ, повтор осмыслен.
   'router.access_denied':

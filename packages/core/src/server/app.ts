@@ -191,6 +191,24 @@ export interface StandaloneConfig {
    */
   llmMaxRetries?: number;
   /**
+   * `llm.defaultConcurrency` — дефолтные лимиты **одновременных** LLM-запросов
+   * по типу провайдера (планировщик, п.9): `{ ollama: 1 }`. Действует, когда у
+   * записи провайдера нет `ProviderConfig.concurrency`. Не задано — дефолт
+   * секции `llm` (локальный раннер — 1).
+   */
+  llmDefaultConcurrency?: Record<string, number>;
+  /**
+   * `llm.queueWaitTimeoutMs` — таймаут ожидания слота в очереди планировщика,
+   * мс (`0` — ждать до отмены). Не задано — 300 000.
+   */
+  llmQueueWaitTimeoutMs?: number;
+  /**
+   * `llm.bootMaxConcurrentStarts` — сколько стартов очередей выполняется
+   * одновременно при восстановлении после старта (boot-throttle).
+   * Не задано — 4.
+   */
+  llmBootMaxConcurrentStarts?: number;
+  /**
    * ADR-089: дефолтные `provider`/`model` инстанса (`llm.defaultProvider`/
    * `llm.defaultModel`) — применяются к сессиям, материализуемым funnel'ом
    * (`RequestSessionService`: `ephemeral`/`bind`), когда явная модель не задана.

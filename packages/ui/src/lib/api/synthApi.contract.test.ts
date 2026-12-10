@@ -45,7 +45,11 @@ const EXPECTED_API_METHODS = [
   'getPipelineRun', 'getPipelineTemplates', 'getPipelines', 'getPlugin', 'getPluginsSettings', 'getProcess',
   'getProcessLogs', 'getProject', 'getProjectInvariants', 'getProjectLogPage', 'getProjectMcp',
   'getProjectPipeline', 'getProjectPipelines', 'getProjectPipelinesPage', 'getProjectPlan', 'getProjectSkills',
-  'getProjectStats', 'getProjects', 'getProjectsPage', 'getProtectedPaths', 'getProviders', 'getProxy',
+  'getProjectStats', 'getProjects', 'getProjectsPage', 'getProtectedPaths',
+  // Статус локального раннера (Ollama): `GET /providers/:name/status`.
+  'getProviderStatus',
+  'getProviders',
+  'getProxy',
   'getPublishProgress', 'getRecoverySettings', 'getRequestLimits', 'getRestartStatus', 'getScheduleJobs', 'getSchedules', 'getSecret', 'getSecretRefs', 'getSecretsStatus', 'getSecurityAudit', 'getSecurityAuditSettings', 'getSecuritySettings', 'getSecuritySettingsInfo',
   'getServiceKey', 'getServiceKeyScopes', 'getServiceKeys', 'getSession', 'getSessionInstructions',
   'getSessionMcpEffective', 'getSessionMemory', 'getSessionMessage', 'getSessionMessages', 'getSessionPrompt',
@@ -95,7 +99,7 @@ const EXPECTED_API_METHODS = [
 ] as const
 
 describe('synthApi contract (ADR-095)', () => {
-  it('набор методов совпадает с зафиксированным (493)', () => {
+  it('набор методов совпадает с зафиксированным (494)', () => {
     expect(Object.keys(synthApi).sort()).toEqual([...EXPECTED_API_METHODS])
   })
 

@@ -337,6 +337,9 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
 
   // --- Провайдеры, модели, контекст ---
   r('GET', '/api/v2/providers/:name', G_ADMIN, [403]),
+  // Статус локального раннера (Ollama `/api/ps`) — та же граница чтения, что у
+  // деталей провайдера (`detailGuard` = requireAdmin в managed).
+  r('GET', '/api/v2/providers/:name/status', G_ADMIN, [403]),
   r('POST', '/api/v2/providers/:name/test', G_ADMIN, [403], { body: {} }),
   r('PATCH', '/api/v2/providers/:name', G_ADMIN, [403], { body: {} }),
   r('PUT', '/api/v2/providers/:name', G_ADMIN, [403], { body: {} }),

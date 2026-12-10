@@ -222,6 +222,7 @@ import { GatewayProvider, AuditLogger, RateLimiter, ObfuscationMapStore, SecretA
 import type { SessionSecretValues } from './gateway/index.js';
 import type { SecretPatternRepository } from '../storage/ports/secret-pattern-repository.js';
 import type { MetricsRegistry } from '../metrics/registry.js';
+import type { ProviderLoadRegistry } from './llm/concurrency.js';
 import type { AuthorityGateHook, AuthorityShadowHook } from './authority/hook.js';
 import { authorityActionForTool } from './authority/actions.js';
 import { deriveAuthorityTarget } from './authority/target.js';
@@ -1201,6 +1202,16 @@ export interface OrchestratorOptions {
    */
   metrics?: MetricsRegistry;
   /**
+   * Планировщик обращений к провайдерам (п.9): реестр загрузки «физических»
+   * моделей (`provider:model:numCtx`). Один экземпляр на процесс — создаётся в
+   * точке сборки (`server/app/deps.ts`, `backend/app/deps.ts`) и передаётся сюда;
+   * отсюда — во все швы создания `GatewayProvider` (шов вызова).
+   *
+   * Не задан — ограничения одновременности нет (прежнее поведение); в тестах
+   * стаб приходит именно так.
+   */
+  loadRegistry?: ProviderLoadRegistry;
+  /**
    * ADR-107: телеметрия блоков памяти, ушедших в промпт хода (метрики
    * `synth_memory_context_injected_total`/`synth_memory_context_chars`).
    *
@@ -1858,6 +1869,8 @@ export class ChatOrchestrator {
   private readonly _gatewayPatternStore: SecretPatternRepository | null;
   /** ADR-094: реестр метрик (LLM-вызовы; временные метрики подключаются приложением). */
   private readonly _metrics: MetricsRegistry | null;
+  /** Планировщик обращений к провайдерам (п.9): реестр загрузки (не задан — без ограничения). */
+  private readonly _loadRegistry: ProviderLoadRegistry | null;
   /** ADR-107: телеметрия блоков памяти в промпте хода (метрики `synth_memory_context_*`). */
   private readonly _onMemoryContext: ((entries: readonly MemoryContextEntry[]) => void) | undefined;
   /** ADR-106 Ф1: шов shadow-наблюдения Authority-слоя (не меняет решения прав). */
@@ -2738,6 +2751,7 @@ export class ChatOrchestrator {
     }
     this._gatewayPatternStore = options.gatewayPatternStore ?? null;
     this._metrics = options.metrics ?? null;
+    this._loadRegistry = options.loadRegistry ?? null;
     this._onMemoryContext = options.onMemoryContext;
     // ADR-106 Ф1: shadow-наблюдение Authority-слоя (решение прав не меняется).
     this._authorityShadow = options.authorityShadow;
@@ -2877,6 +2891,7 @@ export class ChatOrchestrator {
       // фазы `pre_request` видят и её (порядок — тот же gateway-контур).
       filters: this._llmFilters,
       ...(this._metrics ? { metrics: this._metrics } : {}),
+      ...(this._loadRegistry ? { loadRegistry: this._loadRegistry } : {}),
     };
   }
 
@@ -2900,6 +2915,7 @@ export class ChatOrchestrator {
       userId: '',
       metrics: this._metrics ?? undefined,
       filters: this._llmFilters,
+      ...(this._loadRegistry ? { loadRegistry: this._loadRegistry } : {}),
     });
   }
 
@@ -2927,6 +2943,7 @@ export class ChatOrchestrator {
       userId: '',
       metrics: this._metrics ?? undefined,
       filters: this._llmFilters,
+      ...(this._loadRegistry ? { loadRegistry: this._loadRegistry } : {}),
     });
   }
 
@@ -11204,6 +11221,8 @@ export class ChatOrchestrator {
         gatewayPayloadLogPath: this._gatewayPayloadLogPath,
         metrics: this._metrics ?? undefined,
         filters: this._llmFilters,
+        // Планировщик обращений к провайдерам (п.9): один реестр на процесс.
+        ...(this._loadRegistry ? { loadRegistry: this._loadRegistry } : {}),
       },
     };
   }

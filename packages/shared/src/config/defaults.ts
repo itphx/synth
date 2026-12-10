@@ -120,6 +120,11 @@ export const defaultConfig: SynthConfig = {
     cache: 'auto',
     // Защита от зацикливания одинаковых вызовов: мягкая (прежнее поведение).
     doomLoop: { mode: 'soft' },
+    // Планировщик обращений к провайдерам: локальный раннер — один запрос
+    // на ключ `provider:model:num_ctx` (смена `num_ctx` перезагружает веса).
+    defaultConcurrency: { ollama: 1 },
+    queueWaitTimeoutMs: 300_000,
+    bootMaxConcurrentStarts: 4,
   },
   core: {
     port: 4300,

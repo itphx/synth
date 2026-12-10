@@ -269,6 +269,7 @@ import { createLocalOwnerResolver, LOCAL_USER_ID } from '../local-owner.js';
 // точек входа — HTTP, WS и движок спрашивают один и тот же объект.
 import { resolveSessionModelAccessPrincipal, type ModelAccessGate, type ModelAccessPrincipal } from '../../models/model-access.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
+import { ProviderLoadRegistry, createBootStartGate } from '../../engine/llm/concurrency.js';
 import type { StandaloneConfig } from '../app.js';
 
 /**
@@ -1091,6 +1092,22 @@ export async function createStandaloneDeps(
     }
     console.warn(`[sessions] восстановление ${sessionId} запрещено бюджетом (${reason})`);
   };
+  /**
+   * Планировщик обращений к провайдерам (п.9): **один** реестр загрузки на
+   * процесс. Ключ — «физическая» модель `provider:model:num_ctx`; лимит —
+   * `ProviderConfig.concurrency` → дефолт по типу провайдера
+   * (`llm.defaultConcurrency`, дефолт `{ollama: 1}`) → без ограничения.
+   *
+   * Создаётся здесь и уезжает в оркестратор (и дальше — во все швы шлюза):
+   * второй экземпляр означал бы два независимых лимита на одного провайдера.
+   * Метрики — тот же реестр (`metrics.enabled`), иначе без счётчиков.
+   */
+  const providerLoadRegistry = new ProviderLoadRegistry({
+    defaultLimits: config.llmDefaultConcurrency ?? { ollama: 1 },
+    waitTimeoutMs: config.llmQueueWaitTimeoutMs ?? 300_000,
+    ...(metrics ? { metrics } : {}),
+  });
+
   if (!storageDegraded) {
     /**
      * ADR-149: восстановление прерванных ходов — **сразу** после старта, а не
@@ -1216,6 +1233,14 @@ export async function createStandaloneDeps(
         });
         let queueCandidates = 0;
         let inFlightResumed = 0;
+        // Планировщик (п.9): boot-throttle. Автозапуск очередей по всем сессиям
+        // сразу — thundering herd (сотни стартов в одном тике упираются в
+        // очередь провайдера). Гейт ограничивает число **одновременных**
+        // стартов; семантика восстановления не меняется — стартуют все,
+        // просто порциями (`llm.bootMaxConcurrentStarts`).
+        const bootStartGate = createBootStartGate({
+          maxConcurrent: config.llmBootMaxConcurrentStarts ?? 4,
+        });
         for (const s of sessions) {
           if (s.archivedAt || s.sessionOrigin === 'subagent') continue;
           if (s.currentStream || s.status.blocked) continue;
@@ -1262,7 +1287,7 @@ export async function createStandaloneDeps(
               // попытка бюджета, info-блок `restart_resumed`, метка
               // `superseded_by_resume` на прежней остановке, запуск прогона.
               // Копии этих действий в контуре больше нет (ADR-149 × ADR-150).
-              await resumeInterruptedTurn({
+              await bootStartGate.run(() => resumeInterruptedTurn({
                 sessionManager,
                 eventBus,
                 sessionId: s.id,
@@ -1273,11 +1298,13 @@ export async function createStandaloneDeps(
                   });
                 },
                 warn: (message) => console.warn(message),
-              });
+              }));
               continue;
             }
             await recordRecoveryAttempt(sessionManager, s.id);
-            queueManager.createProcessor(s.id, sessionManager, eventBus, processMessage);
+            await bootStartGate.run(async () => {
+              queueManager.createProcessor(s.id, sessionManager, eventBus, processMessage);
+            });
           } catch (err) {
             console.warn(
               `[sessions] автозапуск очереди не выполнен: ${err instanceof Error ? err.message : String(err)}`,
@@ -2415,6 +2442,8 @@ export async function createStandaloneDeps(
     // ADR-094: реестр метрик (только при `metrics.enabled`) — LLM-вызовы
     // сессий учитываются и при выключенном LLM Gateway.
     metrics,
+    // Планировщик обращений к провайдерам (п.9): единый реестр загрузки.
+    loadRegistry: providerLoadRegistry,
     // ADR-107: телеметрия блоков памяти в промпте хода
     // (`synth_memory_context_*`).
     ...(memoryTelemetry ? { onMemoryContext: memoryTelemetry.recordContext } : {}),
