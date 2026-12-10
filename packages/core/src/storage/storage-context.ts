@@ -26,6 +26,7 @@ import {
   resolveStorageRecovery,
 } from '@itphx/synth-shared';
 import { STORAGE_UNAVAILABLE_EXIT_CODE } from '../server/restart.js';
+import { MODEL_REMOVALS_SUBDIR, type RemovedModelRecord } from './model-removals.js';
 import type {
   AnalyticsRollupRepository,
   AuthorityDecisionJournal,
@@ -380,6 +381,11 @@ export interface StorageContext {
   providers: DocumentRepository<ProviderConfig>;
   models: DocumentRepository<ModelConfig>;
   agents: DocumentRepository<AgentDefinition>;
+  /**
+   * Tombstone удалённых моделей (`storage/model-removals.ts`): синхронизация
+   * каталога (`POST /models/fetch`) не воссоздаёт удалённое вручную.
+   */
+  modelRemovals: DocumentRepository<RemovedModelRecord>;
   mcpRegistry: McpRegistryRepository;
   serviceKeys: ServiceKeyRepository;
   eventApiKeys: EventApiKeyRepository;
@@ -798,6 +804,8 @@ export function createFileStorage(config: StorageContextConfig): StorageContext 
     providers: new JsonStore<ProviderConfig>({ dataDir, subdir: 'providers' }),
     models: new JsonStore<ModelConfig>({ dataDir, subdir: 'models' }),
     agents: new JsonStore<AgentDefinition>({ dataDir, subdir: 'agents' }),
+    // Tombstone удалённых моделей — тот же документный порт, отдельный подкаталог.
+    modelRemovals: new JsonStore<RemovedModelRecord>({ dataDir, subdir: MODEL_REMOVALS_SUBDIR }),
     mcpRegistry: new McpRegistryStore({ dataDir }),
     serviceKeys: new ServiceApiKeyStore({ dataDir }),
     eventApiKeys: new EventApiKeyStore({ dataDir }),
@@ -928,6 +936,7 @@ export function createMemoryStorage(config: Partial<StorageContextConfig> = {}):
     providers: new MemoryDocumentRepository<ProviderConfig>(),
     models: new MemoryDocumentRepository<ModelConfig>(),
     agents: new MemoryDocumentRepository<AgentDefinition>(),
+    modelRemovals: new MemoryDocumentRepository<RemovedModelRecord>(),
     mcpRegistry: new MemoryMcpRegistryRepository(),
     serviceKeys: new MemoryServiceKeyRepository(),
     eventApiKeys: new MemoryEventApiKeyRepository(),

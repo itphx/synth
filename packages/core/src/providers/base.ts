@@ -16,6 +16,7 @@ import { detectCompatibilityHeuristics, resolveModelCompatibility } from '@itphx
 import type { DebugCollector } from '../debug.js';
 import { warning } from '../logger.js';
 import { ProviderError } from './exceptions.js';
+import { sanitizeProviderErrorBody } from './error-body.js';
 // ADR-099: запросы провайдеров — через единый транспорт доверия TLS/CA.
 import { egressFetch } from '../security/tls.js';
 
@@ -189,6 +190,188 @@ export function parseTokenPricing(
 }
 
 /**
+ * Причина неудачи при чтении каталога моделей у провайдера.
+ *
+ * Зачем отдельный вид ошибки: `POST /providers/:name/test` должен честно
+ * сказать, **чем** провайдер плох (неверный ключ ≠ недоступный хост ≠ таймаут),
+ * а `POST /models/fetch` — положить причину в `errors[]`, а не отчитаться
+ * «`fetched: 0`» (это выглядело как «у провайдера нет моделей»).
+ */
+export type ModelCatalogErrorKind =
+  /** 401/403 — ключ не принят. */
+  | 'auth_failed'
+  /** Сеть недоступна: ECONNREFUSED/ENOTFOUND/EAI_AGAIN/DNS/обрыв. */
+  | 'unreachable'
+  /** Провайдер не ответил за отведённое время. */
+  | 'timeout'
+  /** Ответ получен, но это не каталог: невалидный JSON/неожиданная форма. */
+  | 'bad_response'
+  /** Провайдер ответил ошибкой (5xx/429/прочий не-OK статус). */
+  | 'provider_error'
+  /** Эндпоинта каталога нет (404/405/501) — провайдер моделей не перечисляет. */
+  | 'not_supported';
+
+/** Причина неудачи чтения каталога (машинный код + необязательный статус). */
+export interface ModelCatalogError {
+  kind: ModelCatalogErrorKind;
+  /** HTTP-статус, если ответ всё-таки был. */
+  status?: number;
+  /** Короткое безопасное пояснение (тело ошибки — через `sanitizeProviderErrorBody`). */
+  message: string;
+}
+
+/**
+ * Результат чтения каталога: модели **и** причина неудачи (если была).
+ *
+ * Модели могут быть непустыми при ошибке (частичный каталог) — вызывающий
+ * решает сам; в типовом случае ошибка ⇒ `models: []`.
+ */
+export interface ModelCatalogResult {
+  models: DetailedModelInfo[];
+  error?: ModelCatalogError;
+}
+
+/** Опции чтения каталога (таймаут проверки — из конфига провайдера). */
+export interface ModelCatalogOptions {
+  /** Таймаут запроса, мс (по умолчанию — `MODELS_CATALOG_TIMEOUT_MS`). */
+  timeoutMs?: number;
+}
+
+/** Сетевые коды «хост недоступен» (undici/Node прокидывают их в `cause`). */
+const UNREACHABLE_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EPIPE',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+/** Сетевые коды «истекло время» (в т.ч. таймауты undici). */
+const TIMEOUT_CODES = new Set([
+  'ETIMEDOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'ESOCKETTIMEDOUT',
+]);
+
+/** Код ошибки из `cause` (undici кладёт сетевую причину туда, а не в саму ошибку). */
+function errorCode(err: unknown): string | undefined {
+  const seen = new Set<unknown>();
+  let current: unknown = err;
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current);
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === 'string' && code !== '') return code.toUpperCase();
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
+/** Ошибка — прерывание по таймауту (`AbortError`/`TimeoutError`/сетевой код). */
+export function isTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as { name?: unknown }).name;
+  if (name === 'AbortError' || name === 'TimeoutError') return true;
+  const code = errorCode(err);
+  return code !== undefined && TIMEOUT_CODES.has(code);
+}
+
+/**
+ * Классифицировать ошибку загрузки каталога в машинный код причины.
+ *
+ * Таймаут проверяется первым: `AbortController` даёт `AbortError` без кода, а
+ * undici — `cause` с сетевым кодом, и порядок разбора влияет на то, увидит
+ * пользователь «таймаут» или «хост недоступен».
+ */
+export function classifyCatalogError(err: unknown): ModelCatalogError {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  const message = sanitizeProviderErrorBody(raw) || 'Ошибка запроса каталога моделей';
+  if (isTimeoutError(err)) {
+    return { kind: 'timeout', message };
+  }
+  const code = errorCode(err);
+  if (code !== undefined && UNREACHABLE_CODES.has(code)) {
+    return { kind: 'unreachable', message };
+  }
+  // undici: `TypeError: fetch failed` без кода в cause (DNS/сокет) — сеть.
+  if (code === undefined && /fetch failed|network|socket|getaddrinfo/i.test(raw)) {
+    return { kind: 'unreachable', message };
+  }
+  return { kind: 'provider_error', message };
+}
+
+/**
+ * Классифицировать не-OK HTTP-статус каталога.
+ *
+ * `401/403` — ключ/доступ; `404/405/501` — каталога нет вовсе (провайдер его не
+ * реализует — это не поломка, а отсутствие возможности); остальное — ошибка
+ * провайдера (5xx, 429 и прочее).
+ */
+export function classifyCatalogStatus(status: number, detail?: string): ModelCatalogError {
+  const message = (detail && sanitizeProviderErrorBody(detail)) || `HTTP ${status}`;
+  if (status === 401 || status === 403) return { kind: 'auth_failed', status, message };
+  if (status === 404 || status === 405 || status === 501) {
+    return { kind: 'not_supported', status, message };
+  }
+  return { kind: 'provider_error', status, message };
+}
+
+/**
+ * Загрузка каталога с **причиной неудачи** (в отличие от best-effort
+ * `fetchModelsCatalog`).
+ *
+ * Возвращает «сырые» записи каталога и `error`, если запрос не удался: сеть,
+ * таймаут, не-OK статус, невалидный JSON или неожиданная форма ответа. Тело
+ * ошибки провайдера отдаётся наружу только после `sanitizeProviderErrorBody`
+ * (HTML-страница шлюза не должна попадать ни в ответ, ни в историю).
+ * Таймер abort'а всегда очищается (try/finally).
+ */
+export async function fetchModelsCatalogChecked(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs: number = MODELS_CATALOG_TIMEOUT_MS,
+): Promise<{ records: Array<Record<string, unknown>>; error?: ModelCatalogError }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await egressFetch(url, { headers, signal: controller.signal });
+    if (!resp.ok) {
+      const detail = await resp.text().catch(() => '');
+      return { records: [], error: classifyCatalogStatus(resp.status, detail) };
+    }
+    // Разбор тела — отдельно от транспорта: 200 с не-JSON'ом (HTML-заглушка
+    // шлюза/прокси) — это **не** `provider_error` (провайдер не отвечал ошибкой),
+    // а `bad_response` — иначе причина врёт клиенту.
+    let data: unknown;
+    try {
+      data = await resp.json();
+    } catch {
+      return {
+        records: [],
+        error: { kind: 'bad_response', status: resp.status, message: 'Ответ провайдера — не JSON' },
+      };
+    }
+    const envelope = data as { data?: unknown } | null;
+    if (!envelope || !Array.isArray(envelope.data)) {
+      return {
+        records: [],
+        error: { kind: 'bad_response', status: resp.status, message: 'Ответ провайдера без массива data' },
+      };
+    }
+    return { records: envelope.data as Array<Record<string, unknown>> };
+  } catch (err) {
+    return { records: [], error: classifyCatalogError(err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * Загружает каталог моделей с таймаутом и разбирает общий конверт
  * `{ data: [...] }`, который отдают OpenAI- и Anthropic-совместимые
  * эндпоинты `/models`.
@@ -198,24 +381,17 @@ export function parseTokenPricing(
  * best-effort: сеть/таймаут/не-OK статус/невалидный JSON → пустой массив,
  * каталог не должен ронять синхронизацию. Таймер abort'а всегда очищается
  * (try/finally), в том числе при исключении fetch/`resp.json()`.
+ *
+ * Причину неудачи отдаёт `fetchModelsCatalogChecked` — им пользуются
+ * `POST /providers/:name/test` и `POST /models/fetch` (в `errors[]`).
  */
 export async function fetchModelsCatalog(
   url: string,
   headers: Record<string, string>,
   timeoutMs: number = MODELS_CATALOG_TIMEOUT_MS,
 ): Promise<Array<Record<string, unknown>>> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const resp = await egressFetch(url, { headers, signal: controller.signal });
-    if (!resp.ok) return [];
-    const data = await resp.json() as { data?: Array<Record<string, unknown>> };
-    return Array.isArray(data.data) ? data.data : [];
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timer);
-  }
+  const { records } = await fetchModelsCatalogChecked(url, headers, timeoutMs);
+  return records;
 }
 
 /**
@@ -739,6 +915,23 @@ export abstract class BaseProvider {
   async listModelsDetailed(): Promise<DetailedModelInfo[]> {
     const ids = await this.listModels();
     return ids.map((id) => ({ id }));
+  }
+
+  /**
+   * Каталог моделей **вместе с причиной неудачи** (честная проверка
+   * доступности провайдера: `POST /providers/:name/test`, `POST /models/fetch`).
+   *
+   * Базовая реализация ничего не знает про HTTP-статусы и отдаёт модели из
+   * `listModelsDetailed()` без причины: провайдеры, у которых есть свой
+   * эндпоинт каталога (`openai`/`anthropic`/`ollama`), переопределяют метод и
+   * различают `auth_failed`/`unreachable`/`timeout`/`bad_response`/
+   * `provider_error`/`not_supported`.
+   *
+   * `listModels()`/`listModelsDetailed()` остаются прежними (обратная
+   * совместимость для синхронизации каталога, пула провайдеров и тулов).
+   */
+  async listModelsChecked(_opts?: ModelCatalogOptions): Promise<ModelCatalogResult> {
+    return { models: await this.listModelsDetailed() };
   }
 
   /**

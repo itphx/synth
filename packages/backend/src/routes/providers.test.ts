@@ -129,7 +129,10 @@ describe('routes/providers: синхронизация in-memory кеша (LLM P
     });
 
     const res = await stores.app.request(`${BASE}/p1`, { method: 'DELETE' });
-    expect(res.status).toBe(204);
+    // 200 + сводка каскада (прежде 204 без тела): удаление провайдера уносит
+    // его модели в tombstone и чистит ссылающиеся дефолты.
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ removed_models: 0, cleared_defaults: [] });
 
     expect(stores.providerCache.has('p1')).toBe(false);
   });

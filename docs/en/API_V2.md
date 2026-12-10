@@ -1394,8 +1394,8 @@ project read or edit right). Sources — `packages/core/src/server/routes/projec
 | GET | `/api/v2/providers/:name` | both | ADMIN / auth | One (apiKey masked) |
 | PATCH | `/api/v2/providers/:name` | both | ADMIN / auth | Partial update (`num_ctx`, `compatibility`, …) |
 | PUT | `/api/v2/providers/:name` | both | ADMIN / auth | PATCH alias — the same handler (partial update/save; a missing field means "leave unchanged") |
-| DELETE | `/api/v2/providers/:name` | both | ADMIN / auth | Delete |
-| POST | `/api/v2/providers/:name/test` | both | ADMIN / auth | Connection test |
+| DELETE | `/api/v2/providers/:name` | both | ADMIN / auth | Delete; **cascade** over the provider's models (tombstone + default cleanup), response **200** with the summary `{removed_models, cleared_defaults}` |
+| POST | `/api/v2/providers/:name/test` | both | ADMIN / auth | Check: the model catalog **and** a probe chat through the LLM Gateway; `ok` → 200, an error → **502**, the outcomes are in `reason` |
 | POST | `/api/v2/providers/fetch-icon` | both | ADMIN / auth | Domain favicon (a raw data URL); the UI stores the icon already compressed (a small PNG data URL) |
 | POST | `/api/v2/providers/migrate-keys` | both | ADMIN / auth | Move legacy plaintext keys into the vault (`{migrated:[{name}], skipped:[{name,reason}]}`, idempotent) |
 
@@ -1455,19 +1455,97 @@ project read or edit right). Sources — `packages/core/src/server/routes/projec
 > Details and examples —
 > [CONFIGURATION.md](../CONFIGURATION.md) §“Model catalog”.
 
+> **Provider check (`POST /api/v2/providers/:name/test`) — the catalog and a probe call.**
+> The check reads the model catalog (`BaseProvider.listModelsChecked`) and makes one short
+> probe chat (`maxTokens: 1`, a “ping” prompt) **through `GatewayProvider`** (guard,
+> obfuscation, rate limit, audit — invariant 3), so `ok` means “the provider answers **and**
+> a model call goes through”, not just “the host is reachable”. The body is optional:
+> `{chat:false}` disables the probe chat (the check then stays as honest as the catalog
+> allows). Response: `{status: 'ok'|'error', reason, http_status, provider, type, url, model,
+> models_count, models: string[], chat: 'ok'|'failed'|'skipped', message?, error?,
+> catalog_error?, chat_error?}`. `reason` is the machine-readable cause:
+> `ok` | `degraded` (the catalog was read, the probe chat failed) | `auth_failed` (401/403) |
+> `unreachable` (network: ECONNREFUSED/DNS/reset) | `timeout` |
+> `bad_response` (the answer is not a catalog: not JSON or no `data[]` array) |
+> `provider_error` (5xx/429/any other non-OK status) | `not_supported` (404/405/501 — the
+> provider does not list models; with a live probe chat this is `ok`). `status` (`ok`|`error`)
+> is kept as a UI backward-compatibility field, next to the new `http_status`.
+> **HTTP: `ok` → 200, any check error → 502** (the check used to answer 200 even for a dead
+> provider — “alive” without calling a model); no `baseUrl` → `400`; an unresolvable key →
+> `500` with a machine code (`providerApiKeyError`). The probe timeout comes from
+> `ProviderConfig.timeout` clamped to **5…60 s** (30 s when unset). The provider response
+> body reaches `message` only after sanitization (`sanitizeProviderErrorBody`); the key value
+> is never returned in any field.
+
+> **Provider deletion — a cascade over the models (`DELETE /api/v2/providers/:name`).**
+> The provider's models are **removed** from the catalog and get a **tombstone**
+> (`StorageContext.modelRemovals`, kind `model-removal`), so `POST /models/fetch` does not
+> recreate them for a provider that no longer exists; the provider `defaultModel` and the
+> instance runtime default pointing at its models are **cleared** (a dangling default pair
+> broke the very first turn). The response is **200** with the summary
+> `{removed_models, cleared_defaults}` (`cleared_defaults` — a list of
+> `provider-default`/`instance-default`), not the previous `204` without a body (the change
+> is deliberate: the client has to show what happened). One event — `models.updated`
+> (`{action:'provider', provider}`).
+
 ### 5.10 Models — `/api/v2/models`
 
 | Method | Path | Build | RBAC (backend / core) | Purpose |
 |---|---|---|---|---|
-| GET | `/api/v2/models` | both | auth / auth | **Page** of the model catalog: `{models, total, offset, limit, next_offset}`; `?limit=` (default 100, maximum 500), `?offset=` (default 0). Filters: `?provider=` (the exact provider id), `?enabled=true\|false` (only the enabled/disabled ones; the legacy alias `?enabled_only=true` = `enabled=true`), `?search=` (a case-insensitive substring over the id/name/provider), `?modality=` (the input modality: `text`/`image`/`pdf`/`audio`/`video`). The model DTO is a flat object: `id`, `name`, `provider` (**a string**, not a provider object), `description`, `enabled`, `isDefault`, `contextWindow`, `contextSource`, `maxOutputTokens`, `inputPrice`, `outputPrice`, `cacheReadPrice`, `cacheWritePrice`, `priceSource`, `currency`, `modalities?`, `requiresReasoning?`, `compatibility?`. ⚠️ **Breaking change:** the response used to be `{groups:[{provider:{name,type,icon,defaultModel,currency}, models:[…]}]}` — now it is a flat paged list (the client rebuilds the grouping by provider itself) |
-| POST | `/api/v2/models` | both | ADMIN / auth | Create/update |
-| POST | `/api/v2/models/fetch` | both | ADMIN / auth | Sync with the providers |
-| DELETE | `/api/v2/models/:id` | both | ADMIN / auth | Delete |
+| GET | `/api/v2/models` | both | auth / auth | **Page** of the model catalog: `{models, total, offset, limit, next_offset}`; `?limit=` (default 100, maximum 500), `?offset=` (default 0). Filters: `?provider=` (the exact provider id), `?enabled=true\|false` (only the enabled/disabled ones; the legacy alias `?enabled_only=true` = `enabled=true`), `?search=` (a case-insensitive substring over the id/name/provider), `?modality=` (the input modality: `text`/`image`/`pdf`/`audio`/`video`). The model DTO is a flat object: `id`, `name`, `displayName?`, `provider` (**a string**, not a provider object), `description`, `enabled`, `isDefault`, `orphaned?` (the model's provider is not in the catalog), `contextWindow`, `contextSource`, `maxOutputTokens`, `inputPrice`, `outputPrice`, `cacheReadPrice`, `cacheWritePrice`, `priceSource`, `currency`, `modalities?`, `requiresReasoning?`, `compatibility?`. ⚠️ **Breaking change:** the response used to be `{groups:[{provider:{name,type,icon,defaultModel,currency}, models:[…]}]}` — now it is a flat paged list (the client rebuilds the grouping by provider itself) |
+| POST | `/api/v2/models` | both | ADMIN / auth | Create/update (upsert of the whole record; `display_name`/`displayName` — the human-readable label, clears the tombstone) |
+| PATCH | `/api/v2/models/:id` | both | ADMIN / auth | Partial update: **only the given fields** change (publishes `models.updated`) |
+| POST | `/api/v2/models/fetch` | both | ADMIN / auth | Sync with the providers (catalog errors — in `errors[]`/`error_details[]`, manually removed models — in `skipped_removed`) |
+| DELETE | `/api/v2/models/:id` | both | ADMIN / auth | Delete; with references — `409 MODEL_IN_USE` + `details.refs`, `?force=1` clears the references and deletes |
 
 > **The model catalog — paged and flat (owner decision, a breaking change).** `GET /api/v2/models` returns a **page** `{models, total, offset, limit, next_offset}` — **an array is no longer returned** (backward compatibility is not supported). Previously the response was an object `{groups:[{provider:{name,type,icon,defaultModel,currency}, models:[…]}]}`; now it is a flat list of models, each with `provider` — a **string** (the provider id), and the provider metadata block (`type`/`icon`/`defaultModel`/`currency`) is **not** in the response (the provider type/icon/currency — in `GET /api/v2/providers`). The filters and the sorting are applied **before** the pagination: `total` — the number of the selected models (after all the filters), the order — first by provider, then by name (`localeCompare`). The parameter boundaries are **hard** (unlike the soft boundary of the other lists): `limit` outside `1…500` (including `0`) or a non-integer, `offset` non-integer/negative → `400 VALIDATION_ERROR` — a value above 500 is **rejected**, not clamped.
 > **The `modality` filter and unknown modalities.** A model matches the filter only if its `modalities` are **known** and contain the given modality; a model with **unknown** modalities (the field is absent) does **not** match the filter — accepting an attachment cannot be confirmed (the same logic as in the `list_models` tool). Modalities that are **not known** — the filter is not applied to that particular modality, the model is never silently excluded from the catalog.
 > **The `enabled` filter — both directions.** `enabled=true` — only the enabled ones, `enabled=false` — only the disabled ones; `enabled_only=true` — the legacy alias of `enabled=true` (kept for old clients). The values `1`/`0` are accepted as `true`/`false`.
-> **Hybrid: the catalog is shared, the pagination is local.** In hybrid mode the local and the remote catalogs are merged **before** the filters and the pagination (a model without a known provider does not get into the output), so `total`/`next_offset` are counted over the merged set — but the remote part arrives **without** paged output (an old server returns the whole list), so with remote models present `next_offset` may become `null` before the list is actually exhausted.
+> **Hybrid: the catalog is shared, the pagination is local.** In hybrid mode the local and the remote catalogs are merged **before** the filters and the pagination (a model without a known provider is returned with `orphaned: true` instead of being dropped — see below), so `total`/`next_offset` are counted over the merged set — but the remote part arrives **without** paged output (an old server returns the whole list), so with remote models present `next_offset` may become `null` before the list is actually exhausted.
+
+> **Orphaned models (`orphaned`) and `displayName`.** A model whose provider is not in the catalog
+> (the provider was removed manually or from outside) **stays** in the output with
+> `orphaned: true`: otherwise the record lived in the files but was invisible in the UI — it could not
+> even be deleted. Such a model counts towards `total`, works with the filters (`?provider=<name>` too)
+> and is unusable in chat (there is no provider). `displayName` is the human-readable label: `name` is
+> the model identifier **at the provider** and goes over the wire in the LLM request body, so a model can
+> only be renamed “for humans” through this field (`displayName` never reaches the provider request, and
+> the DTO has no such field when it is not set — the label is `name` then).
+
+> **Partial model update (`PATCH /api/v2/models/:id`, the id format is the `DELETE` one, URL-encoded
+> `<provider>%2F<model>`).** **Only the given fields** change; the body shape is the `POST /models` one
+> (snake_case and camelCase are equivalent, `null` for prices/modalities/window — reset). This is the
+> preferred edit path: `POST /models` is an upsert of the **whole** record, and a form without every
+> field wiped the missing ones (`maxOutputTokens`, cache prices, `modalities`, `requiresReasoning`,
+> `contextWindow`). `id`/`name`/`provider` do not change (record and wire keys). `display_name`: trimmed,
+> an empty string and `null` — reset, longer than **120** characters → `400 VALIDATION_ERROR`. An
+> explicitly given window is marked `contextSource: 'manual'` (otherwise the next sync would overwrite it
+> from the catalog); a window carried over from the record keeps its source. A successful PATCH publishes
+> `models.updated` (`{action:'save', provider, modelId}`) — without it the model select in the chat and the
+> admin panel keep the stale row (invariant 27). The response is the same DTO as in the list; 404 for an
+> unknown id.
+
+> **Model deletion: references, `force` and the tombstone (`DELETE /api/v2/models/:id`).** Before deletion
+> the references are collected from three sources: `agent` (`AgentDefinition.model` plus its `provider`;
+> an agent without `provider` refers to a model by name and counts as a reference too),
+> `provider-default` (`ProviderConfig.defaultModel`) and `instance-default` (the runtime `provider+model`
+> pair). Without clearing them the answer is **`409 MODEL_IN_USE`** with `details.refs: [{kind, id}]`
+> (`id` — the agent id / the provider name / `<provider>/<model>`). `?force=1` (also `force=true`)
+> **clears the references first** (an agent loses `model`/`provider`, a provider loses `defaultModel`, the
+> runtime default is reset) and only then deletes the model — no dangling references are left. Deletion
+> writes a **tombstone** (`StorageContext.modelRemovals`), otherwise `POST /models/fetch` recreates the
+> model on the very next “Refresh” (see `skipped_removed` below); an explicit `POST /models` with the same
+> id **lifts** the tombstone (“the user changed their mind”). The event is `models.updated`
+> (`{action:'delete', provider, modelId}`).
+
+> **Catalog sync (`POST /models/fetch`): error causes and removed models.** A provider error no longer
+> dissolves into `fetched: 0` (“the provider has no models”): the cause goes into `errors[]` as a string
+> with a code (`p1: auth_failed: <message>`) **and** into `error_details[]` machine-readably —
+> `[{provider, kind, status?, message}]`, where `kind` is `auth_failed` | `unreachable` | `timeout` |
+> `bad_response` | `provider_error` | `not_supported` | `key_unavailable` (`errors[]` stays a string array
+> for UI backward compatibility). Manually removed models (tombstones) are **not recreated** by the sync:
+> they are skipped and their number is returned in `skipped_removed` (the field is present only when it is
+> > 0).
 
 > **Model compatibility — `compatibility` and `requires_reasoning` (ADR-117, 2026-10-30; native media —
 > 2026-11-03).** A model may

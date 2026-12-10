@@ -342,14 +342,21 @@ describe('SecuritySettings — миграция на Settings UI Kit (ADR-072)',
     expect(container.innerHTML).not.toContain('pr-2')
   })
 
-  it('числовые поля — NumberField (w-full sm:w-24), без legacy w-20', async () => {
+  it('числовые поля — NumberField (единый стандарт: полная ширина + высота контрола), без legacy w-20', async () => {
     const container = await renderSettings()
 
     const numbers = container.querySelectorAll('input[type="number"]')
     // rateLimit user/provider + askTimeoutSec
     expect(numbers.length).toBeGreaterThanOrEqual(3)
     numbers.forEach((input) => {
-      expect(input.classList.contains('sm:w-24')).toBe(true)
+      // ADR-072: `NumberField` больше не ужимается до `sm:w-24` — поле
+      // занимает ячейку формы (`w-full`), а в `inline`-раскладке — узкое (`w-24`).
+      // Высота всегда равна `--control-height` (как у select).
+      expect(input.classList.contains('h-[var(--control-height)]')).toBe(true)
+      expect(
+        input.classList.contains('w-full') || input.classList.contains('w-24'),
+      ).toBe(true)
+      expect(input.classList.contains('sm:w-24')).toBe(false)
       expect(input.classList.contains('w-20')).toBe(false)
     })
     expect(container.innerHTML).not.toContain('w-20')

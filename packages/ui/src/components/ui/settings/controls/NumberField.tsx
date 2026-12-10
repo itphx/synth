@@ -17,6 +17,11 @@ export interface NumberFieldProps extends Omit<React.InputHTMLAttributes<HTMLInp
   containerClassName?: string
   /** ADR-072: строка «подпись слева — поле справа» вместо вертикального лейбла. */
   inline?: boolean
+  /**
+   * Узкое поле во всю строку сетки не нужно (рядом стоит суффикс/подпись):
+   * `w-24` вместо `w-full`. В `inline`-раскладке узкое по умолчанию.
+   */
+  compact?: boolean
 }
 
 /** ADR-072: числовое поле с выравниванием вправо; на теле — на всю ширину. */
@@ -28,6 +33,7 @@ export function NumberField({
   tooltip,
   containerClassName,
   inline = false,
+  compact = false,
   className,
   ...props
 }: NumberFieldProps) {
@@ -37,8 +43,10 @@ export function NumberField({
         {...props}
         type="number"
         className={cn(
-          'min-w-0 rounded-lg border border-border bg-background px-3 py-1 text-sm text-right text-foreground',
-          inline ? 'w-24 sm:w-24' : 'w-full sm:w-24',
+          // ADR-072: тот же стандарт контрола, что у `TextField`/`SelectTrigger`
+          // (высота 30px = `--control-height`), ширина — на всю ячейку формы.
+          'min-w-0 h-[var(--control-height)] rounded-lg border border-border bg-background px-3 text-sm text-right text-foreground',
+          compact || inline ? 'w-24' : 'w-full',
           'placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
           'disabled:cursor-not-allowed disabled:opacity-50',
           error && 'border-destructive',

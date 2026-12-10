@@ -1,6 +1,6 @@
 import { useEffect, useState, useMemo, useRef } from 'react'
 import { TOOL_CAPABILITY_META, EFFORT_LEVELS } from '@itphx/synth-shared/types'
-import { synthApi, type AgentInfo, type AgentMode, type AgentSavePayload, type ExecutionProfilesDto, type ProviderInfo, type ModelGroup } from '@/lib/api/synthApi'
+import { synthApi, MODELS_PAGE_LIMIT, type AgentInfo, type AgentMode, type AgentSavePayload, type ExecutionProfilesDto, type ProviderInfo, type ModelInfo } from '@/lib/api/synthApi'
 import { Icon, isIconName } from '@/components/icon/Icon'
 import { IconPicker } from './IconPicker'
 import { ColorPicker } from './ColorPicker'
@@ -9,6 +9,7 @@ import { Button } from '../ui/button'
 import { SelectContent, SelectItem } from '@/components/ui/select'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
+import { isSelectableModel, isSelectableProvider, selectableProvidersByName } from '@/lib/modelOptions'
 import { useI18n } from '@/lib/i18n'
 import { confirm } from '@/lib/confirm'
 import { useAgentsStore } from '@/stores/agentsStore'
@@ -48,6 +49,22 @@ function normalizeAgentId(raw: string): string {
 const AGENT_MODES: AgentMode[] = ['primary', 'subagent', 'system']
 type FilterMode = 'all' | 'agents' | 'subagents' | 'system'
 const FILTER_MODES: FilterMode[] = ['all', 'agents', 'subagents', 'system']
+
+/**
+ * Пределы догрузки каталога моделей выбранного провайдера.
+ *
+ * `GET /models` постраничен (по умолчанию 100 записей): без догрузки модель
+ * со «второй страницы» не попала бы в селект. Лимиты — страховка от
+ * бесконечного обхода (у крупных провайдеров сотни моделей).
+ */
+const MODELS_MAX_PAGES = 10
+
+/** Вариант чипа формы — один стандарт для всех мультивыборов (классы агента, возможности). */
+const CHIP_CLASS = {
+  base: 'px-2 py-0.5 rounded text-[0.6875rem] transition-colors border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+  on: 'bg-primary text-primary-foreground border-primary font-medium',
+  off: 'border-border bg-surface-inset text-muted-foreground hover:bg-interactive-hover hover:text-foreground',
+} as const
 
 /** Нормализует agentMode из API (массив/null/строка для legacy) в массив классов */
 function toAgentModes(value: AgentMode[] | string | null | undefined): AgentMode[] {
@@ -157,7 +174,14 @@ export const AgentsPanel = () => {
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [providers, setProviders] = useState<ProviderInfo[]>([])
-  const [models, setModels] = useState<{ provider: string; models: { id: string; name: string }[] }[]>([])
+  /**
+   * Каталог моделей **по провайдеру**: грузится постранично при открытии
+   * формы (и при смене провайдера) — первая страница каталога модель не видит.
+   * Ключ — имя провайдера; значение — все страницы его моделей.
+   */
+  const [modelsByProvider, setModelsByProvider] = useState<Record<string, ModelInfo[]>>({})
+  /** Уже загруженные/загружаемые провайдеры — защита от повторного обхода страниц. */
+  const modelsRequestedRef = useRef<Set<string>>(new Set())
   /** Сохранённый в агенте тир усилия ('' — «Авто»): нужен, чтобы сброс ушёл `null`. */
   const [savedEffort, setSavedEffort] = useState('')
   /** Значения формы на момент открытия — «Сбросить» возвращает их (данные не чистит). */
@@ -236,16 +260,10 @@ export const AgentsPanel = () => {
   }
 
   const loadMeta = async () => {
-    const [provData, modelData] = await Promise.all([
-      synthApi.getProviders().catch(() => ({ providers: [] as ProviderInfo[], default_provider: '' })),
-      synthApi.getModels().catch(() => [] as ModelGroup[]),
-    ])
+    const provData = await synthApi
+      .getProviders()
+      .catch(() => ({ providers: [] as ProviderInfo[], default_provider: '' }))
     setProviders(provData.providers)
-    const flatModels: { provider: string; models: { id: string; name: string }[] }[] = modelData.map((g) => ({
-      provider: g.provider.name,
-      models: g.models.map((m) => ({ id: m.id, name: m.name })),
-    }))
-    setModels(flatModels)
 
     try {
       const [roleCtx, userCtx] = await Promise.all([
@@ -312,20 +330,64 @@ export const AgentsPanel = () => {
     setError('')
   }
 
+  /**
+   * Догрузка каталога моделей одного провайдера целиком (все страницы).
+   *
+   * Зачем не одна страница: `GET /api/v2/models` постраничен (100 записей по
+   * умолчанию), и первая страница легко не содержит нужную модель — селект
+   * показывал бы пустоту. Зачем по провайдеру: полный каталог инстанса —
+   * тысячи записей, а форме нужен только выбранный провайдер.
+   *
+   * Идемпотентна (guard `modelsRequestedRef`); ошибка каталога не ломает форму —
+   * селект покажет только сохранённую пару, а следующий заход попробует снова.
+   */
+  const loadProviderModels = async (providerName: string) => {
+    const name = providerName.trim()
+    if (!name || modelsRequestedRef.current.has(name)) return
+    modelsRequestedRef.current.add(name)
+    const collected: ModelInfo[] = []
+    try {
+      let offset = 0
+      for (let page = 0; page < MODELS_MAX_PAGES; page += 1) {
+        const chunk = await synthApi.getModelsPage({
+          provider: name,
+          limit: MODELS_PAGE_LIMIT,
+          offset,
+        })
+        collected.push(...chunk.models)
+        if (chunk.next_offset === null || chunk.models.length === 0) break
+        offset = chunk.next_offset
+      }
+    } catch {
+      // Каталог недоступен — снимаем guard, чтобы следующий заход повторил попытку.
+      modelsRequestedRef.current.delete(name)
+    }
+    setModelsByProvider((prev) => ({ ...prev, [name]: collected }))
+  }
+
   const handleEdit = async (a: AgentInfo) => {
     setError('')
     let next: AgentForm
     try {
       const detail = await synthApi.getAgentDetail(a.id)
       next = buildForm(a, detail, executionProfiles)
-    } catch {
-      next = buildForm(a, undefined, executionProfiles)
+    } catch (err) {
+      // Форма без детали теряет `temperature`/`topP`/`topK` и показала бы
+      // «Auto/0» — сохранение затёрло бы реальные параметры агента. Поэтому —
+      // явная ошибка, а форма не открывается (повторный Edit — новая попытка).
+      setExpanded(null)
+      setCreating(false)
+      setError(err instanceof Error ? err.message : t('admin.agents.detailLoadFailed'))
+      return
     }
     setForm(next)
     setSavedForm(next)
     setSavedEffort(next.effort)
     setExpanded(a.id)
     setCreating(false)
+    // Каталог моделей провайдера агента — постранично (сохранённая модель
+    // должна оказаться в опциях селекта).
+    void loadProviderModels(next.provider)
   }
 
   // Скролл к форме после монтирования (создание или редактирование).
@@ -437,8 +499,11 @@ export const AgentsPanel = () => {
         id: normalizeAgentId(form.id.trim()),
         display_name: form.display_name,
         description: form.description,
-        provider: form.provider || undefined,
-        model: form.model || undefined,
+        // `null` — явная очистка override (пункт «По умолчанию»), `undefined`
+        // сервер трактует как «не менять». Пустая строка означала бы ни то ни
+        // другое — поэтому шлём именно `null`.
+        provider: form.provider.trim() || null,
+        model: form.model.trim() || null,
         // `null` = сброс в Auto (сервер трактует как «поле не задано»)
         temperature: form.temperature ?? null,
         top_p: form.top_p || undefined,
@@ -514,10 +579,43 @@ export const AgentsPanel = () => {
     }))
   }
 
-  const availableModels = () => {
-    if (!form.provider) return []
-    const group = models.find((g) => g.provider === form.provider)
-    return group?.models || []
+  const availableModels = (): { name: string }[] => {
+    const providerName = form.provider.trim()
+    if (!providerName) return []
+    // Отключённый администратором провайдер моделей не предлагает, но
+    // сохранённое значение остаётся видимым (ниже).
+    const provider = providers.find((p) => p.name === providerName)
+    const providerSelectable = !provider || isSelectableProvider(provider)
+    const providersByName = selectableProvidersByName(providers)
+    const names: string[] = []
+    if (providerSelectable) {
+      for (const m of modelsByProvider[providerName] ?? []) {
+        if (names.includes(m.name)) continue
+        if (!isSelectableModel({ provider: m.provider || providerName, enabled: m.enabled }, providersByName)) {
+          continue
+        }
+        names.push(m.name)
+      }
+    }
+    // Сохранённая модель могла выпасть из каталога (удалена/отключена/на другой
+    // странице) — показываем её всегда, иначе селект выглядел бы пустым, а
+    // сохранение молча меняло бы модель. Сопоставление — по паре
+    // (provider, name): `id` у вручную созданных моделей произвольный.
+    const saved = form.model.trim()
+    if (saved && !names.includes(saved)) names.push(saved)
+    return names.map((name) => ({ name }))
+  }
+
+  /**
+   * Опции провайдеров: включённые + **всегда** тот, что сохранён в агенте
+   * (провайдер мог быть отключён/удалён): иначе селект показывал бы пустоту, а
+   * первое же сохранение молча меняло бы пару.
+   */
+  const providerOptions = (): string[] => {
+    const names = providers.filter((p) => isSelectableProvider(p)).map((p) => p.name)
+    const saved = form.provider.trim()
+    if (saved && !names.includes(saved)) names.push(saved)
+    return names
   }
 
   // Варианты уровня размышлений: провайдер не выбран → только «не задано»/«отключено»,
@@ -548,9 +646,9 @@ export const AgentsPanel = () => {
   const renderForm = () => (
     <div ref={formRef}>
       <SettingsSection title={expanded ? t('admin.agents.edit', { id: form.id }) : t('admin.agents.new')} id="agents-form" tooltip={t('settings.help.agents.section.agents-form')}>
-        {error && <p className="text-xs text-status-error min-w-0 break-words">{error}</p>}
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        {/* Пары полей — по смыслу; в ячейке контрол на всю ширину (один
+            стандарт высоты с select — ADR-072). */}
+        <div className="agents-grid grid grid-cols-1 sm:grid-cols-2 gap-3">
           <TextField
             label={t('admin.agents.id')}
             tooltip={t('settings.help.agents.id')}
@@ -573,48 +671,54 @@ export const AgentsPanel = () => {
             />
           </div>
 
-          {/* Agent modes (мультиклассы) */}
-          <SettingsField label={t('admin.agents.agentMode')} tooltip={t('settings.help.agents.agentMode')}>
-            <div className="flex flex-wrap items-center gap-2 min-w-0">
-              {AGENT_MODES.map((m) => {
-                const checked = form.agent_mode.includes(m)
-                return (
-                  <label key={m} className={cn(
-                    'flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs cursor-pointer select-none transition-colors',
-                    checked
-                      ? 'bg-secondary text-secondary-foreground border-border'
-                      : 'bg-muted text-muted-foreground border-transparent hover:bg-interactive-hover',
-                  )}>
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => {
+          {/* Agent modes (мультиклассы) — тот же вид чипов, что у возможностей */}
+          <div className="sm:col-span-2">
+            <SettingsField label={t('admin.agents.agentMode')} tooltip={t('settings.help.agents.agentMode')}>
+              <div className="flex flex-wrap items-center gap-1 min-w-0">
+                {AGENT_MODES.map((m) => {
+                  const checked = form.agent_mode.includes(m)
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      aria-pressed={checked}
+                      data-testid={`agent-mode-${m}`}
+                      onClick={() =>
                         setForm((f) => ({
                           ...f,
                           agent_mode: checked
                             ? f.agent_mode.filter((x) => x !== m)
                             : [...f.agent_mode, m],
                         }))
-                      }}
-                      className="accent-primary"
-                    />
-                    {t(`admin.agents.agentMode.${m}`)}
-                  </label>
-                )
-              })}
-            </div>
-          </SettingsField>
+                      }
+                      className={cn(CHIP_CLASS.base, checked ? CHIP_CLASS.on : CHIP_CLASS.off)}
+                    >
+                      {t(`admin.agents.agentMode.${m}`)}
+                    </button>
+                  )
+                })}
+              </div>
+            </SettingsField>
+          </div>
 
+          {/* Пара «провайдер — модель»: значение модели — имя (`ModelConfig.name`),
+              именно оно уходит провайдеру и хранится в сессии. */}
           <SelectField
             label={t('admin.agents.provider')}
             tooltip={t('settings.help.agents.provider')}
             value={form.provider}
-            onValueChange={(value) => setForm({ ...form, provider: value, model: form.provider !== value ? '' : form.model })}
+            onValueChange={(value) => {
+              // Смена провайдера сбрасывает модель и в форме, и в записи
+              // (в payload уйдёт `model: null`, см. handleSave).
+              setForm({ ...form, provider: value, model: '' })
+              void loadProviderModels(value)
+            }}
             ariaLabel={t('admin.agents.provider')}
+            triggerTestId="agent-provider"
           >
             <SelectContent>
               <SelectItem value="">{t('admin.agents.default_2')}</SelectItem>
-              {providers.map((p) => <SelectItem key={p.name} value={p.name}>{p.name}</SelectItem>)}
+              {providerOptions().map((name) => <SelectItem key={name} value={name}>{name}</SelectItem>)}
             </SelectContent>
           </SelectField>
 
@@ -624,81 +728,13 @@ export const AgentsPanel = () => {
             value={form.model}
             onValueChange={(value) => setForm({ ...form, model: value })}
             ariaLabel={t('admin.agents.model')}
+            triggerTestId="agent-model"
           >
             <SelectContent>
               <SelectItem value="">{t('admin.agents.default_2')}</SelectItem>
-              {availableModels().map((m) => <SelectItem key={m.id} value={m.id}>{m.name}</SelectItem>)}
+              {availableModels().map((m) => <SelectItem key={m.name} value={m.name}>{m.name}</SelectItem>)}
             </SelectContent>
           </SelectField>
-
-          <SelectField
-            label={t('admin.agents.contextFile')}
-            tooltip={t('settings.help.agents.contextFile')}
-            value={form.context_file}
-            onValueChange={(value) => setForm({ ...form, context_file: value })}
-            ariaLabel={t('admin.agents.contextFile')}
-          >
-            <SelectContent>
-              <SelectItem value="">{t('admin.agents.autoById')}</SelectItem>
-              {contextFiles.map((f) => <SelectItem key={f} value={f}>{f}</SelectItem>)}
-            </SelectContent>
-          </SelectField>
-
-          {/* Temperature: Auto (дефолт модели) ↔ явное значение */}
-          <div className="sm:col-span-2 space-y-2">
-            <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={form.temperature === undefined}
-                onChange={(e) =>
-                  setForm({
-                    ...form,
-                    // включили Auto — снимаем значение; выключили — стартуем с 0.3
-                    temperature: e.target.checked ? undefined : 0.3,
-                  })
-                }
-                aria-label={t('admin.agents.temperatureAuto')}
-                data-testid="agent-temperature-auto"
-                className="accent-primary"
-              />
-              {t('admin.agents.temperatureAuto')}
-            </label>
-            <SliderField
-              label={t('common.temperature')}
-              tooltip={t('settings.help.agents.temperature')}
-              min={0}
-              max={2}
-              step={0.05}
-              value={form.temperature ?? 0.3}
-              disabled={form.temperature === undefined}
-              onValueChange={(value) => setForm({ ...form, temperature: value })}
-              formatValue={(value) =>
-                form.temperature === undefined
-                  ? t('admin.agents.temperatureAutoShort')
-                  : value.toFixed(2)
-              }
-            />
-          </div>
-
-          <NumberField
-            label={t('admin.agents.topP')}
-            tooltip={t('settings.help.agents.topP')}
-            min={0}
-            max={1}
-            step={0.01}
-            value={form.top_p || ''}
-            onChange={(e) => setForm({ ...form, top_p: e.target.value ? parseFloat(e.target.value) : 0 })}
-          />
-
-          <NumberField
-            label={t('admin.agents.topK')}
-            tooltip={t('settings.help.agents.topK')}
-            min={0}
-            max={1000}
-            step={1}
-            value={form.top_k || ''}
-            onChange={(e) => setForm({ ...form, top_k: e.target.value ? parseInt(e.target.value) : 0 })}
-          />
 
           <SelectField
             label={t('admin.agents.reasoning')}
@@ -733,6 +769,99 @@ export const AgentsPanel = () => {
               ))}
             </SelectContent>
           </SelectField>
+
+          <NumberField
+            label={t('admin.agents.topP')}
+            tooltip={t('settings.help.agents.topP')}
+            min={0}
+            max={1}
+            step={0.01}
+            placeholder="0"
+            value={form.top_p || ''}
+            onChange={(e) => setForm({ ...form, top_p: e.target.value ? parseFloat(e.target.value) : 0 })}
+          />
+
+          <NumberField
+            label={t('admin.agents.topK')}
+            tooltip={t('settings.help.agents.topK')}
+            min={0}
+            max={1000}
+            step={1}
+            placeholder="0"
+            value={form.top_k || ''}
+            onChange={(e) => setForm({ ...form, top_k: e.target.value ? parseInt(e.target.value) : 0 })}
+          />
+
+          {/* Max steps — для всех режимов, 0 = без ограничений; в паре с
+              контекстным файлом, чтобы не было пустой половины грида. */}
+          <NumberField
+            label={t('admin.agents.maxSteps')}
+            tooltip={t('settings.help.agents.maxSteps')}
+            min={0}
+            step={1}
+            value={form.max_steps}
+            suffix={form.max_steps === 0 ? t('admin.agents.unlimited') : undefined}
+            onChange={(e) => {
+              const v = parseInt(e.target.value)
+              setForm({ ...form, max_steps: isNaN(v) ? 0 : v })
+            }}
+          />
+
+          <SelectField
+            label={t('admin.agents.contextFile')}
+            tooltip={t('settings.help.agents.contextFile')}
+            value={form.context_file}
+            onValueChange={(value) => setForm({ ...form, context_file: value })}
+            ariaLabel={t('admin.agents.contextFile')}
+          >
+            <SelectContent>
+              <SelectItem value="">{t('admin.agents.autoById')}</SelectItem>
+              {contextFiles.map((f) => <SelectItem key={f} value={f}>{f}</SelectItem>)}
+            </SelectContent>
+          </SelectField>
+
+          {/* Temperature: Auto (дефолт модели) ↔ явное значение.
+              Подпись — канонический `SettingsField` (вертикально, тот же размер,
+              что у остальных полей), а не строка `text-xs` внутри контрола. */}
+          <div className="sm:col-span-2">
+            <SettingsField
+              label={t('common.temperature')}
+              tooltip={t('settings.help.agents.temperature')}
+            >
+              <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={form.temperature === undefined}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      // включили Auto — снимаем значение; выключили — стартуем с 0.3
+                      temperature: e.target.checked ? undefined : 0.3,
+                    })
+                  }
+                  aria-label={t('admin.agents.temperatureAuto')}
+                  data-testid="agent-temperature-auto"
+                  className="accent-primary"
+                />
+                {t('admin.agents.temperatureAuto')}
+              </label>
+              <SliderField
+                ariaLabel={t('common.temperature')}
+                fluid
+                min={0}
+                max={2}
+                step={0.05}
+                value={form.temperature ?? 0.3}
+                disabled={form.temperature === undefined}
+                onValueChange={(value) => setForm({ ...form, temperature: value })}
+                formatValue={(value) =>
+                  form.temperature === undefined
+                    ? t('admin.agents.temperatureAutoShort')
+                    : value.toFixed(2)
+                }
+              />
+            </SettingsField>
+          </div>
 
           {/* PROP-135 Ф6a: секция «Исполнение» — профиль исполнения и потолок
               разрешённых (exec + браузерный контур). Каталог недоступен
@@ -813,22 +942,9 @@ export const AgentsPanel = () => {
             </div>
           )}
 
-          {/* Max steps — для всех режимов, 0 = без ограничений */}
-          <NumberField
-            label={t('admin.agents.maxSteps')}
-            tooltip={t('settings.help.agents.maxSteps')}
-            min={0}
-            step={1}
-            value={form.max_steps}
-            suffix={form.max_steps === 0 ? t('admin.agents.unlimited') : undefined}
-            onChange={(e) => {
-              const v = parseInt(e.target.value)
-              setForm({ ...form, max_steps: isNaN(v) ? 0 : v })
-            }}
-          />
         </div>
 
-        {/* Capabilities */}
+        {/* Capabilities — тот же вид чипов, что у классов агента */}
         <SettingsField label={t('admin.agents.capabilities')} tooltip={t('settings.help.agents.capabilities')}>
           <div className="flex flex-wrap gap-1 min-w-0">
             {CAP_KEYS.map((k) => {
@@ -839,12 +955,7 @@ export const AgentsPanel = () => {
                   type="button"
                   aria-pressed={active}
                   onClick={() => toggleCap(k)}
-                  className={cn(
-                    'px-2 py-0.5 rounded text-[0.6875rem] transition-colors border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                    active
-                      ? 'bg-primary text-primary-foreground border-primary font-medium'
-                      : 'border-border bg-surface-inset text-muted-foreground hover:bg-interactive-hover hover:text-foreground'
-                  )}
+                  className={cn(CHIP_CLASS.base, active ? CHIP_CLASS.on : CHIP_CLASS.off)}
                 >
                   {t(`admin.agents.cap.${k}`)}
                 </button>
@@ -875,6 +986,12 @@ export const AgentsPanel = () => {
         <SettingsField label={t('admin.agents.color')} tooltip={t('settings.help.agents.color')}>
           <ColorPicker value={form.color || null} onChange={(color) => setForm({ ...form, color })} />
         </SettingsField>
+
+        {/* Ошибка формы — рядом с действиями секции (не абзацем над гридом):
+            сюда попадают отказы сервера и клиентские проверки при сохранении. */}
+        {error && (
+          <p role="alert" className="text-xs text-status-error min-w-0 break-words">{error}</p>
+        )}
 
         <SettingsActions
           onSave={handleSave}
@@ -949,6 +1066,14 @@ export const AgentsPanel = () => {
             onChange={(v) => setFilterMode(v as FilterMode)}
             ariaLabel={t('admin.agents.title')}
           />
+        </SettingsSection>
+      )}
+
+      {/* Ошибка вне формы: например, не удалось прочитать настройки агента для
+          «Изменить» — форма тогда не открывается, а причина должна быть видна. */}
+      {!creating && !expanded && error && (
+        <SettingsSection id="agents-error">
+          <p role="alert" className="text-xs text-status-error min-w-0 break-words">{error}</p>
         </SettingsSection>
       )}
 

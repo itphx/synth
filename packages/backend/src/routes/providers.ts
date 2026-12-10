@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import type { AuthKit } from '../auth/middleware.js';
 import type { JsonStoreLike } from '@itphx/synth-core';
 import type { DefaultModelPair } from '@itphx/synth-core';
+import type { ProviderModelsCascadeOptions, ProviderProbeGatewayOptions } from '@itphx/synth-core';
 import type { EgressPolicy, ProviderConfig } from '@itphx/synth-shared';
 import { createProviderRoutes as createCoreProviderRoutes } from '@itphx/synth-core';
 import type { EgressLogSink, ModelsChangedHook, ProviderApiKeyVaultOptions } from '@itphx/synth-core';
@@ -14,6 +15,17 @@ export interface ProviderRoutesEgressOptions {
   resolvePolicy?: () => Promise<EgressPolicy>;
   /** Приёмник журнала внешних запросов (scope `providers`). */
   log?: EgressLogSink;
+}
+
+/**
+ * Обвязка проверки провайдера: пробный чат через LLM Gateway (инвариант 3) и
+ * каскад моделей при удалении провайдера.
+ */
+export interface ProviderRoutesProbeOptions {
+  /** Контур LLM Gateway для пробного чата (`{chat: true}` по умолчанию). */
+  probeGateway?: ProviderProbeGatewayOptions;
+  /** Каскад моделей при `DELETE /providers/:name`. */
+  modelsCascade?: ProviderModelsCascadeOptions;
 }
 
 /**
@@ -45,6 +57,7 @@ export function createProviderRoutes(
   getDefaultModel?: () => DefaultModelPair | null | Promise<DefaultModelPair | null>,
   onModelsChanged?: ModelsChangedHook,
   apiKeyVault?: ProviderApiKeyVaultOptions,
+  probe?: ProviderRoutesProbeOptions,
 ): Hono {
   const app = new Hono();
 
@@ -81,6 +94,10 @@ export function createProviderRoutes(
       // PROP-145 (шаг 3b): ключ провайдера — ссылка на vault, а не plaintext
       // в `providers/<name>.json` (значения наружу не отдаются).
       ...(apiKeyVault ? { apiKeyVault } : {}),
+      // Пробный чат проверки — через LLM Gateway; удаление провайдера —
+      // каскадное (tombstone моделей + чистка дефолтов).
+      ...(probe?.probeGateway ? { probeGateway: probe.probeGateway } : {}),
+      ...(probe?.modelsCascade ? { modelsCascade: probe.modelsCascade } : {}),
       messages: {
         nameRequired: (c) => t('errors.validation.nameRequired', undefined, c),
         providerNotFound: (c) => t('errors.notFound.provider', undefined, c),

@@ -3069,7 +3069,9 @@ context:
 
 Модели инстанса — записи каталога (файл `{dataDir}/models/<id>.json` или БД при
 `storage.backend=postgres`), читаются типом `ModelConfig` из `@itphx/synth-shared`. Правка — через API:
-`POST /api/v2/models` (создать/обновить; неизвестные поля игнорируются) и `POST /api/v2/models/fetch`
+`POST /api/v2/models` (создать/обновить; неизвестные поля игнорируются), `PATCH /api/v2/models/:id`
+(частичная правка — меняет только переданное; `display_name` — подпись для человека, `name` остаётся
+идентификатором модели у провайдера) и `POST /api/v2/models/fetch`
 (синхронизация с каталогом провайдера). Поля каталога (цены, `contextWindow`, `modalities`,
 `compatibility`) — **свойства модели**, отдельных ключей в `config.yaml` у них нет.
 

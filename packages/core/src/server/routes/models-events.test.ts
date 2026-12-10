@@ -173,7 +173,10 @@ describe('createProviderRoutes — событие models.updated на write-пу
 
     const res = await app.request('/p1', { method: 'DELETE' });
 
-    expect(res.status).toBe(204);
+    // 200 со сводкой каскада (прежде было 204 без тела): удаление провайдера
+    // уносит его модели и чистит ссылающиеся дефолты.
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ removed_models: 0, cleared_defaults: [] });
     expect(published).toEqual([
       { channel: 'instance', type: 'models.updated', data: { action: 'provider', provider: 'p1' } },
     ]);
@@ -192,7 +195,7 @@ describe('createProviderRoutes — событие models.updated на write-пу
 
     // Контроль: после ошибок исправная запись событие всё же публикует.
     await seedProvider(providerStore);
-    expect((await app.request('/p1', { method: 'DELETE' })).status).toBe(204);
+    expect((await app.request('/p1', { method: 'DELETE' })).status).toBe(200);
     expect(published).toHaveLength(1);
   });
 });
@@ -289,6 +292,38 @@ describe('createModelRoutes — событие models.updated на write-пут�
 
     expect((await app.request('/', postJSON({ provider: 'p1' }))).status).toBe(400);
     expect((await app.request('/p1/missing', { method: 'DELETE' })).status).toBe(404);
+    expect(published).toEqual([]);
+  });
+
+  it('PATCH /:id публикует { action: save, provider, modelId } (частичная правка тоже мутация)', async () => {
+    const { app, providerStore, modelStore } = makeModelsApp(published);
+    await seedProvider(providerStore);
+    await modelStore.save('p1/m1', { id: 'p1/m1', name: 'm1', provider: 'p1', enabled: true });
+
+    // id с «/» кодируется — как в `updateModel`/`deleteModel` UI-клиента.
+    const res = await app.request('/p1%2Fm1', postJSON({ display_name: 'Новое имя' }, 'PATCH'));
+
+    expect(res.status).toBe(200);
+    expect(published).toEqual([
+      {
+        channel: 'instance',
+        type: 'models.updated',
+        data: { action: 'save', provider: 'p1', modelId: 'm1' },
+      },
+    ]);
+    // В событие едет только вид мутации и ключи каталога — не содержимое модели.
+    expect(JSON.stringify(published)).not.toContain('Новое имя');
+  });
+
+  it('PATCH на несуществующей модели (404) и с невалидным телом (400) молчит', async () => {
+    const { app, providerStore, modelStore } = makeModelsApp(published);
+    await seedProvider(providerStore);
+    await modelStore.save('p1/m1', { id: 'p1/m1', name: 'm1', provider: 'p1', enabled: true });
+
+    expect((await app.request('/p1%2Fmissing', postJSON({ enabled: false }, 'PATCH'))).status).toBe(404);
+    expect((await app.request('/p1%2Fm1', postJSON({
+      display_name: 'x'.repeat(121),
+    }, 'PATCH'))).status).toBe(400);
     expect(published).toEqual([]);
   });
 

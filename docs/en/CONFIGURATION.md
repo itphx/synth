@@ -2994,7 +2994,9 @@ context:
 
 The instance models are catalog records (the file `{dataDir}/models/<id>.json`, or the DB when
 `storage.backend=postgres`) typed as `ModelConfig` from `@itphx/synth-shared`. They are edited through
-the API: `POST /api/v2/models` (create/update; unknown fields are ignored) and `POST /api/v2/models/fetch`
+the API: `POST /api/v2/models` (create/update; unknown fields are ignored), `PATCH /api/v2/models/:id`
+(partial edit — only the given fields change; `display_name` is the human-readable label while `name`
+stays the model identifier at the provider) and `POST /api/v2/models/fetch`
 (sync with the provider catalog). Catalog fields (prices, `contextWindow`, `modalities`,
 `compatibility`) are **model properties** — there are no separate `config.yaml` keys for them.
 

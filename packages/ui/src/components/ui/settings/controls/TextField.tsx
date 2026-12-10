@@ -37,7 +37,9 @@ export function TextField({
     <input
       {...props}
       className={cn(
-        'w-full min-w-0 rounded-lg border border-border bg-background px-3 py-1 text-sm text-foreground',
+        // ADR-072: единый стандарт контрола — та же высота, что у `SelectTrigger`
+        // (`h-[var(--control-height)]`), и полная ширина внутри ячейки формы.
+        'w-full min-w-0 h-[var(--control-height)] rounded-lg border border-border bg-background px-3 text-sm text-foreground',
         'placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
         'disabled:cursor-not-allowed disabled:opacity-50',
         mono && 'font-mono',

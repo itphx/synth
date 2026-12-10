@@ -6,8 +6,18 @@ import React from 'react'
 const apiMock = vi.hoisted(() => ({
   getAllAgents: vi.fn(),
   getAgents: vi.fn(),
-  getProviders: vi.fn(async () => ({ providers: [], default_provider: '' })),
+  getProviders: vi.fn(async (): Promise<{ providers: ProviderInfo[]; default_provider: string }> => ({ providers: [], default_provider: '' })),
   getModels: vi.fn(async () => []),
+  // Каталог постраничен: форма агента догружает все страницы выбранного провайдера.
+  getModelsPage: vi.fn(
+    async (): Promise<ModelsPage> => ({
+      models: [],
+      total: 0,
+      offset: 0,
+      limit: 100,
+      next_offset: null,
+    }),
+  ),
   getContextFiles: vi.fn(async () => ({ files: [] })),
   getAgentDetail: vi.fn(async () => ({})),
   saveAgent: vi.fn(async () => ({})),
@@ -45,13 +55,13 @@ const apiMock = vi.hoisted(() => ({
   })),
 }))
 
-vi.mock('@/lib/api/synthApi', () => ({ synthApi: apiMock }))
+vi.mock('@/lib/api/synthApi', () => ({ synthApi: apiMock, MODELS_PAGE_LIMIT: 100 }))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { useExecutionProfilesStore } from '@/stores/executionProfilesStore'
 import { AgentsPanel } from './AgentsPanel'
-import type { AgentInfo } from '@/lib/api/synthApi'
+import type { AgentInfo, ModelInfo, ModelsPage, ProviderInfo } from '@/lib/api/synthApi'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -872,5 +882,193 @@ describe('AgentsPanel — каталог профилей по событию ex
     // Форма на месте, выбранный профиль сохранён — перерисовался только каталог.
     expect(profileTrigger(container).textContent).toContain('default')
     expect(container.querySelector('[data-testid="agent-execution-section"]')).not.toBeNull()
+  })
+})
+
+/**
+ * Пара «провайдер/модель» (п.10): значение селекта — имя модели
+ * (`ModelConfig.name`), а не id каталога `<provider>/<modelId>`; сброс в
+ * «По умолчанию» уходит явным `null`; каталог догружается страницами.
+ */
+describe('AgentsPanel — пара «провайдер/модель» (п10)', () => {
+  const PROVIDERS: ProviderInfo[] = [
+    { name: 'openai', type: 'openai', icon: '', url: '', model: 'gpt-4o-mini', enabled: true },
+    { name: 'anthropic', type: 'anthropic', icon: '', url: '', model: 'claude-sonnet', enabled: true },
+  ]
+
+  const modelInfo = (name: string, provider = 'openai', enabled = true): ModelInfo => ({
+    id: `${provider}/${name}`,
+    name,
+    provider,
+    enabled,
+    isDefault: false,
+  })
+
+  const catalogPage = (models: ModelInfo[], offset = 0, nextOffset: number | null = null) => ({
+    models,
+    total: models.length,
+    offset,
+    limit: 100,
+    next_offset: nextOffset,
+  })
+
+  /** Агент с сохранённой парой провайдер/модель. */
+  const agentWithPair = (provider: string | null, model: string | null): AgentInfo => ({
+    ...agent('main', ['primary']),
+    provider,
+    model,
+  })
+
+  async function openEditor(container: HTMLElement): Promise<void> {
+    const editButton = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Edit',
+    ) as HTMLButtonElement | undefined
+    expect(editButton).toBeDefined()
+    await act(async () => {
+      editButton!.click()
+    })
+    await act(async () => {})
+  }
+
+  const providerTrigger = (container: HTMLElement) =>
+    container.querySelector('[data-testid="agent-provider"]') as HTMLElement
+  const modelTrigger = (container: HTMLElement) =>
+    container.querySelector('[data-testid="agent-model"]') as HTMLElement
+
+  async function openOptions(trigger: HTMLElement): Promise<string[]> {
+    await act(async () => {
+      trigger.click()
+    })
+    return [...document.body.querySelectorAll('[role="option"]')]
+      .map((o) => o.textContent?.trim() ?? '')
+  }
+
+  async function save(container: HTMLElement): Promise<Record<string, unknown>> {
+    const button = container.querySelector('[data-testid="agent-save"]') as HTMLButtonElement
+    await act(async () => {
+      button.click()
+    })
+    await act(async () => {})
+    expect(apiMock.saveAgent).toHaveBeenCalledTimes(1)
+    const call = apiMock.saveAgent.mock.calls[0] as unknown as [Record<string, unknown>]
+    return call[0]
+  }
+
+  beforeEach(() => {
+    apiMock.getProviders.mockResolvedValue({ providers: PROVIDERS, default_provider: 'openai' })
+    apiMock.getModelsPage.mockResolvedValue(
+      catalogPage([modelInfo('gpt-4o'), modelInfo('gpt-4o-mini'), modelInfo('legacy-model', 'openai', false)]),
+    )
+    apiMock.getAllAgents.mockResolvedValue({
+      agents: [agentWithPair('openai', 'gpt-4o')],
+      default_agent: null,
+    })
+    apiMock.getAgentDetail.mockResolvedValue({})
+  })
+
+  it('сохранённая модель видна в селекте; в payload уходит имя, а не id каталога', async () => {
+    const container = await renderPanel()
+    await openEditor(container)
+
+    expect(modelTrigger(container).textContent).toContain('gpt-4o')
+
+    await selectOption(modelTrigger(container), 'gpt-4o-mini')
+    const payload = await save(container)
+
+    expect(payload.provider).toBe('openai')
+    expect(payload.model).toBe('gpt-4o-mini')
+    // `openai/gpt-4o-mini` (id каталога) — именно то, что ломало провайдера.
+    expect(String(payload.model)).not.toContain('/')
+  })
+
+  it('отключённая модель не предлагается в опциях', async () => {
+    const container = await renderPanel()
+    await openEditor(container)
+
+    const opts = await openOptions(modelTrigger(container))
+    expect(opts.some((o) => o.startsWith('legacy-model'))).toBe(false)
+    expect(opts.some((o) => o.startsWith('gpt-4o-mini'))).toBe(true)
+  })
+
+  it('каталог догружается страницами: модель со второй страницы есть в опциях', async () => {
+    apiMock.getModelsPage
+      .mockResolvedValueOnce(catalogPage([modelInfo('gpt-4o')], 0, 1))
+      .mockResolvedValueOnce(catalogPage([modelInfo('second-page-model')], 1, null))
+
+    const container = await renderPanel()
+    await openEditor(container)
+
+    expect(apiMock.getModelsPage).toHaveBeenCalledTimes(2)
+    expect(apiMock.getModelsPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ provider: 'openai', offset: 1 }),
+    )
+
+    const opts = await openOptions(modelTrigger(container))
+    expect(opts.some((o) => o.startsWith('second-page-model'))).toBe(true)
+  })
+
+  it('сохранённая модель вне каталога остаётся в опциях и в триггере', async () => {
+    apiMock.getAllAgents.mockResolvedValue({
+      agents: [agentWithPair('openai', 'gone-model')],
+      default_agent: null,
+    })
+    apiMock.getModelsPage.mockResolvedValue(catalogPage([modelInfo('gpt-4o')]))
+
+    const container = await renderPanel()
+    await openEditor(container)
+
+    expect(modelTrigger(container).textContent).toContain('gone-model')
+    const opts = await openOptions(modelTrigger(container))
+    expect(opts.some((o) => o.startsWith('gone-model'))).toBe(true)
+  })
+
+  it('«По умолчанию» у модели отправляет явный null (очистка override)', async () => {
+    const container = await renderPanel()
+    await openEditor(container)
+
+    await selectOption(modelTrigger(container), 'Default')
+    const payload = await save(container)
+
+    expect(payload.model).toBeNull()
+    // Провайдер не менялся — остаётся строкой.
+    expect(payload.provider).toBe('openai')
+  })
+
+  it('смена провайдера сбрасывает модель — в payload уходит null', async () => {
+    const container = await renderPanel()
+    await openEditor(container)
+
+    await selectOption(providerTrigger(container), 'anthropic')
+    const payload = await save(container)
+
+    expect(payload.provider).toBe('anthropic')
+    expect(payload.model).toBeNull()
+    // Каталог нового провайдера догружается.
+    expect(apiMock.getModelsPage).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: 'anthropic' }),
+    )
+  })
+
+  it('«По умолчанию» у провайдера сбрасывает и провайдера, и модель', async () => {
+    const container = await renderPanel()
+    await openEditor(container)
+
+    await selectOption(providerTrigger(container), 'Default')
+    const payload = await save(container)
+
+    expect(payload.provider).toBeNull()
+    expect(payload.model).toBeNull()
+  })
+
+  it('ошибка загрузки детали агента не открывает форму (параметры не затираются)', async () => {
+    apiMock.getAgentDetail.mockRejectedValue(new Error('boom'))
+    const container = await renderPanel()
+
+    await openEditor(container)
+
+    // Форма не открыта: селектов модели/провайдера нет, ошибка видна.
+    expect(modelTrigger(container)).toBeNull()
+    expect(container.textContent).toContain('boom')
+    expect(apiMock.saveAgent).not.toHaveBeenCalled()
   })
 })

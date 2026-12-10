@@ -1,7 +1,8 @@
 import { Hono } from 'hono';
 import type { AuthKit } from '../auth/middleware.js';
-import type { DefaultModelPair, JsonStoreLike } from '@itphx/synth-core';
-import type { ModelConfig, ProviderConfig } from '@itphx/synth-shared';
+import type { DefaultModelPair, DocumentRepository, JsonStoreLike } from '@itphx/synth-core';
+import type { RemovedModelRecord } from '@itphx/synth-core';
+import type { AgentDefinition, ModelConfig, ProviderConfig } from '@itphx/synth-shared';
 import { createModelRoutes as createCoreModelRoutes } from '@itphx/synth-core';
 import type { ModelsChangedHook } from '@itphx/synth-core';
 import { t } from '../lib/i18n.js';
@@ -11,6 +12,12 @@ import { createRateLimiter } from '../middleware/rate-limiter.js';
 export interface ModelRoutesDefaultOptions {
   getDefaultModel?: () => DefaultModelPair | null | Promise<DefaultModelPair | null>;
   setDefaultModel?: (pair: DefaultModelPair) => void | Promise<void>;
+  /** Сброс runtime-дефолта инстанса (`DELETE /models/:id?force=1`). */
+  clearDefaultModel?: () => void | Promise<void>;
+  /** Реестр агентов — ссылки `AgentDefinition.model` при удалении модели. */
+  agentStore?: DocumentRepository<AgentDefinition>;
+  /** Tombstone удалённых моделей — синхронизация их не воссоздаёт. */
+  removals?: DocumentRepository<RemovedModelRecord>;
   /**
    * Каталог провайдеров/моделей изменился — точка сборки передаёт
    * `modelsChangedPublisher(eventBus)` (`models.updated` в инстансный канал
@@ -55,6 +62,9 @@ export function createModelRoutes(
       supportSetAsDefault: true,
       getDefaultModel: defaults.getDefaultModel,
       setDefaultModel: defaults.setDefaultModel,
+      ...(defaults.clearDefaultModel ? { clearDefaultModel: defaults.clearDefaultModel } : {}),
+      ...(defaults.agentStore ? { agentStore: defaults.agentStore } : {}),
+      ...(defaults.removals ? { removals: defaults.removals } : {}),
       ...(defaults.onModelsChanged ? { onModelsChanged: defaults.onModelsChanged } : {}),
       ...(defaults.resolveApiKey ? { resolveApiKey: defaults.resolveApiKey } : {}),
       messages: {

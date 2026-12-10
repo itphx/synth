@@ -1738,6 +1738,9 @@ export {
 } from './storage/memory/index.js';
 // ADR-096 (W2.4): generic-реализация конфигурационных словарей (провайдеры/модели/агенты).
 export { MemoryDocumentRepository } from './storage/memory/document-repository.js';
+// Tombstone удалённых моделей (`StorageContext.modelRemovals`): синхронизация
+// каталога не воссоздаёт модель, удалённую вручную (этап 1 переработки настроек).
+export type { RemovedModelRecord } from './storage/model-removals.js';
 // ADR-096 (W2.3): умолчания оформления (перенесено из backend) — файловая реализация.
 export { DefaultsStore, UI_SCALE_MIN, UI_SCALE_MAX, CHAT_SCALE_MIN, CHAT_SCALE_MAX } from './storage/defaults-store.js';
 // ADR-096 (W2.3, аудит F13): встроенные умолчания оформления — один источник
@@ -3141,6 +3144,11 @@ export type {
   // PROP-145 (шаг 3b): контур ключа провайдера (vault) — опции фабрики
   // (backend пробрасывает порт секретов/журнал/пересборку кэша ключей).
   ProviderApiKeyVaultOptions,
+  // Этап 1 (модели/провайдеры): обвязка пробного чата проверки через LLM Gateway
+  // и каскад моделей при удалении провайдера — backend принимает их параметром
+  // фабрики и пробрасывает в core.
+  ProviderProbeGatewayOptions,
+  ProviderModelsCascadeOptions,
 } from './server/routes/providers.js';
 export { createModelRoutes } from './server/routes/models.js';
 export type { ModelRoutesAuth, ModelRoutesOptions, ModelRouteMessages } from './server/routes/models.js';

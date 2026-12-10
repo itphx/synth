@@ -5,7 +5,10 @@ import {
   mergeModelGroups,
   type DefaultModelPair,
   type ModelGroup,
+  type ModelFetchErrorDetail,
+  type ModelInUseRef,
   type ModelInfo,
+  type ModelUpdatePatch,
   type ModelsQuery,
 } from '@/lib/api/synthApi'
 import { Icon } from '@/components/icon/Icon'
@@ -26,6 +29,7 @@ import {
   SettingsPanel,
   SettingsSection,
   SelectField,
+  TextArea,
   TextField,
   ToggleField,
 } from '../ui/settings'
@@ -63,6 +67,30 @@ const PHONE_GROUP_ROW_HEIGHT = 64
 const SPACER_ROW_HEIGHT = 8
 
 type ProviderGroup = ModelGroup['provider']
+
+/**
+ * Ссылки на модель из `409 MODEL_IN_USE` (`error.details.refs`) или `null`,
+ * если отказ другой: только по машинному коду `code`, а не по тексту сообщения.
+ */
+function modelInUseRefs(err: unknown): ModelInUseRef[] | null {
+  const e = err as { code?: unknown; details?: unknown } | null
+  if (e?.code !== 'MODEL_IN_USE') return null
+  const raw = (e.details as { refs?: unknown } | undefined)?.refs
+  if (!Array.isArray(raw)) return []
+  return raw.filter(
+    (r): r is ModelInUseRef =>
+      !!r &&
+      typeof r === 'object' &&
+      typeof (r as { kind?: unknown }).kind === 'string' &&
+      typeof (r as { id?: unknown }).id === 'string',
+  )
+}
+
+/** Подпись модели для человека: отображаемое имя, иначе идентификатор. */
+function modelTitle(model: ModelInfo): string {
+  const display = (model.displayName ?? '').trim()
+  return display === '' ? model.name : display
+}
 
 /** Плоский список для виртуализации: заголовок группы / строка модели / отступ. */
 type ModelListItem =
@@ -123,6 +151,8 @@ export const ModelsPanel = () => {
   const [showAddForm, setShowAddForm] = useState(false)
   const [addProvider, setAddProvider] = useState('')
   const [addName, setAddName] = useState('')
+  const [addDisplayName, setAddDisplayName] = useState('')
+  const [addDescription, setAddDescription] = useState('')
   const [addCtx, setAddCtx] = useState('')
   const [addInPrice, setAddInPrice] = useState('')
   const [addOutPrice, setAddOutPrice] = useState('')
@@ -135,6 +165,10 @@ export const ModelsPanel = () => {
   // (различает «не отправлять поле» и явный сброс `compatibility: null`).
   const [compatibility, setCompatibility] = useState<CompatibilityDraft>(emptyCompatibilityDraft)
   const [hadCompatibility, setHadCompatibility] = useState(false)
+  // Удаление: `deletingId` — на какой модели висит запрос (спиннер + блокировка
+  // повтора), `deleteError` — видимый в панели отказ (не тост-однодневка).
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [deleteError, setDeleteError] = useState('')
   const debounceTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
 
   const loadDefault = useCallback(async () => {
@@ -268,6 +302,18 @@ export const ModelsPanel = () => {
     }
   }, [])
 
+  /**
+   * Причина отказа синхронизации словами: машинный код `kind` (иначе — как есть),
+   * HTTP-статус и очищенное бэкендом сообщение провайдера.
+   */
+  const describeFetchError = (detail: ModelFetchErrorDetail): string => {
+    const kindKey = `admin.models.fetchErrorKind.${detail.kind}`
+    const kind = t(kindKey)
+    const label = kind === kindKey ? detail.kind : kind
+    const status = detail.status !== undefined ? ` (HTTP ${detail.status})` : ''
+    return `${detail.provider}: ${label}${status} — ${detail.message}`
+  }
+
   const handleFetch = async (providerName?: string) => {
     setFetching(providerName || 'all')
     setFetchMsg('')
@@ -279,8 +325,18 @@ export const ModelsPanel = () => {
       if (data.enriched > 0) parts.push(t('admin.models.enriched', { count: data.enriched }))
       if (data.priced) parts.push(t('admin.models.priced', { count: data.priced }))
       if (data.limited) parts.push(t('admin.models.limited', { count: data.limited }))
+      // Модели, удалённые вручную, синхронизация не воссоздаёт (tombstone):
+      // без этой строки «синхронизировано N» выглядело бы полным успехом.
+      if (data.skipped_removed) {
+        parts.push(t('admin.models.skippedRemoved', { count: data.skipped_removed }))
+      }
       setFetchMsg(parts.join(', '))
-      if (data.errors?.length) {
+      // Причины отказа по провайдерам — машинным кодом, если сервер его отдал
+      // (`error_details`); строковый `errors[]` — фоллбек старого ядра.
+      const details = data.error_details ?? []
+      if (details.length > 0) {
+        setFetchError(details.map((detail) => describeFetchError(detail)).join('; '))
+      } else if (data.errors?.length) {
         setFetchError(data.errors.join('; '))
       }
       await load(queryRef.current)
@@ -518,12 +574,58 @@ export const ModelsPanel = () => {
     } catch { /* ignore */ }
   }
 
-  const handleDelete = async (modelId: string) => {
-    if (!(await confirm({ title: t('admin.models.confirmDelete', { id: modelId }), variant: 'danger' }))) return
+  /**
+   * Ссылки на модель человекочитаемо: агент / дефолт провайдера / дефолт инстанса.
+   * Показываются в диалоге подтверждения (без технической нотации `kind:id`).
+   */
+  const describeModelRefs = (refs: readonly ModelInUseRef[]): string =>
+    refs
+      .map((ref) => {
+        if (ref.kind === 'agent') return t('admin.models.refAgent', { id: ref.id })
+        if (ref.kind === 'provider-default') return t('admin.models.refProviderDefault', { id: ref.id })
+        return t('admin.models.refInstanceDefault', { id: ref.id })
+      })
+      .join('; ')
+
+  /**
+   * Удаление модели: подтверждение → `DELETE` → при `409 MODEL_IN_USE` показ
+   * ссылок и повтор с `?force=1` (по явному согласию).
+   *
+   * Ошибки больше не глотаются: отказ виден блоком в панели, а «в процессе» всё
+   * это время блокирует повторное удаление и рисует спиннер на строке.
+   */
+  const handleDelete = async (model: ModelInfo) => {
+    if (deletingId !== null) return
+    if (!(await confirm({ title: t('admin.models.confirmDelete', { id: modelTitle(model) }), variant: 'danger' }))) return
+    setDeleteError('')
+    setDeletingId(model.id)
     try {
-      await synthApi.deleteModel(modelId)
+      try {
+        await synthApi.deleteModel(model.id)
+      } catch (err) {
+        const refs = modelInUseRefs(err)
+        if (refs === null) throw err
+        // Модель используется — показываем кто/что на неё ссылается и предлагаем
+        // явное «удалить всё равно» (сервер очистит ссылки и удалит запись).
+        const confirmed = await confirm({
+          title: t('admin.models.deleteConflictTitle'),
+          message: t('admin.models.deleteConflictMessage', {
+            refs: describeModelRefs(refs),
+            hint: t('admin.models.deleteConflictHint'),
+          }),
+          confirmLabel: t('admin.models.deleteAnyway'),
+          cancelLabel: t('common.cancel'),
+          variant: 'danger',
+        })
+        if (!confirmed) return
+        await synthApi.deleteModel(model.id, { force: true })
+      }
       await load(queryRef.current)
-    } catch { /* ignore */ }
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : t('admin.models.deleteError'))
+    } finally {
+      setDeletingId(null)
+    }
   }
 
   /** Открыть пустую форму создания модели (сбрасывает режим редактирования). */
@@ -531,6 +633,8 @@ export const ModelsPanel = () => {
     setEditingModel(null)
     setAddProvider('')
     setAddName('')
+    setAddDisplayName('')
+    setAddDescription('')
     setAddCtx('')
     setAddInPrice('')
     setAddOutPrice('')
@@ -548,6 +652,8 @@ export const ModelsPanel = () => {
     setEditingModel(model)
     setAddProvider(model.provider)
     setAddName(model.name)
+    setAddDisplayName(model.displayName ?? '')
+    setAddDescription(model.description ?? '')
     setAddCtx(model.context_window !== undefined ? String(model.context_window) : '')
     setAddInPrice(model.input_price !== undefined ? String(model.input_price) : '')
     setAddOutPrice(model.output_price !== undefined ? String(model.output_price) : '')
@@ -571,44 +677,50 @@ export const ModelsPanel = () => {
     ;(section as HTMLElement | null)?.scrollIntoView?.({ block: 'start' })
   }, [showAddForm, editingModel])
 
+  /**
+   * Создание (`POST /models`) и правка (`PATCH /models/:id`) — две разные
+   * операции.
+   *
+   * Правка отправляет **только изменённые** поля: `POST` — upsert всей записи,
+   * и форма, в которой нет `maxOutputTokens`/`cacheRead,WritePrice`/`modalities`/
+   * `requiresReasoning`/`enabled`, затирала бы их при каждом сохранении.
+   */
   const handleAddModel = async () => {
     setAddError('')
-    if (!addProvider || !addName.trim()) {
+    if (!editingModel && (!addProvider || !addName.trim())) {
       setAddError(t('admin.models.selectProviderAndName'))
       return
     }
     setAddSaving(true)
     try {
-      const fullId = editingModel?.id ?? `${addProvider}/${addName.trim()}`
-      const body: Record<string, unknown> = {
-        id: fullId,
-        name: addName.trim(),
-        provider: addProvider,
-        // Редактирование не должно включать выключенную модель: сохраняем статус.
-        enabled: editingModel ? editingModel.enabled : true,
-      }
-      // При редактировании отправляем контекст/цены только если их изменили:
-      // иначе неизменная форма переписала бы источник контекста (`reference` → `manual`).
-      const ctxChanged = !editingModel
-        || addCtx !== (editingModel.context_window !== undefined ? String(editingModel.context_window) : '')
-      if (addCtx !== '' && ctxChanged) {
-        const w = parseInt(addCtx, 10)
-        if (!isNaN(w)) { body.context_window = w; body.context_source = 'manual' }
-      }
-      const inChanged = !editingModel
-        || addInPrice !== (editingModel.input_price !== undefined ? String(editingModel.input_price) : '')
-      if (addInPrice !== '' && inChanged) { const v = parseFloat(addInPrice); if (!isNaN(v)) body.input_price = v }
-      const outChanged = !editingModel
-        || addOutPrice !== (editingModel.output_price !== undefined ? String(editingModel.output_price) : '')
-      if (addOutPrice !== '' && outChanged) { const v = parseFloat(addOutPrice); if (!isNaN(v)) body.output_price = v }
-
       const compatibilityPayload = buildCompatibilityPayload(compatibility, hadCompatibility)
-      if (compatibilityPayload !== undefined) body.compatibility = compatibilityPayload
-
-      await synthApi.saveModel(body)
+      if (editingModel) {
+        await patchModel(editingModel, { compatibilityPayload })
+      } else {
+        const body: Record<string, unknown> = {
+          id: `${addProvider}/${addName.trim()}`,
+          name: addName.trim(),
+          provider: addProvider,
+          enabled: true,
+        }
+        const displayName = addDisplayName.trim()
+        if (displayName !== '') body.display_name = displayName
+        const description = addDescription.trim()
+        if (description !== '') body.description = description
+        if (addCtx !== '') {
+          const w = parseInt(addCtx, 10)
+          if (!isNaN(w)) { body.context_window = w; body.context_source = 'manual' }
+        }
+        if (addInPrice !== '') { const v = parseFloat(addInPrice); if (!isNaN(v)) body.input_price = v }
+        if (addOutPrice !== '') { const v = parseFloat(addOutPrice); if (!isNaN(v)) body.output_price = v }
+        if (compatibilityPayload !== undefined) body.compatibility = compatibilityPayload
+        await synthApi.saveModel(body)
+      }
       setShowAddForm(false)
       setEditingModel(null)
       setAddName('')
+      setAddDisplayName('')
+      setAddDescription('')
       setAddCtx('')
       setAddInPrice('')
       setAddOutPrice('')
@@ -618,6 +730,55 @@ export const ModelsPanel = () => {
     } finally {
       setAddSaving(false)
     }
+  }
+
+  /**
+   * `PATCH`-патч по черновику формы: попадают только изменённые значения (пустое
+   * поле возвращает исходную подпись обратно — сравнение идёт с исходником).
+   * Ничего не менялось — запроса нет (иначе сохранялась бы «пустая» правка).
+   */
+  const patchModel = async (
+    model: ModelInfo,
+    extra: { compatibilityPayload?: ModelUpdatePatch['compatibility'] },
+  ) => {
+    const patch: ModelUpdatePatch = {}
+
+    const displayName = addDisplayName.trim()
+    if (displayName !== (model.displayName ?? '')) {
+      // Пустое поле — сброс подписи: в списке снова будет `name`.
+      patch.displayName = displayName === '' ? null : displayName
+    }
+    const description = addDescription.trim()
+    if (description !== (model.description ?? '')) patch.description = description
+
+    // Контекст/цены — только при реальном изменении: иначе неизменённая форма
+    // переписала бы источник контекста (`reference` → `manual`).
+    const ctxOriginal = model.context_window !== undefined ? String(model.context_window) : ''
+    if (addCtx !== ctxOriginal) {
+      if (addCtx === '') {
+        patch.context_window = null
+        patch.context_source = 'unknown'
+      } else {
+        const w = parseInt(addCtx, 10)
+        if (!isNaN(w)) { patch.context_window = w; patch.context_source = 'manual' }
+      }
+    }
+    const priceOriginal = (value?: number) => (value === undefined ? '' : String(value))
+    const pricePatch = (raw: string, original: string): number | null | undefined => {
+      if (raw === original) return undefined
+      if (raw === '') return null
+      const value = parseFloat(raw)
+      return isNaN(value) ? undefined : value
+    }
+    const inputPrice = pricePatch(addInPrice, priceOriginal(model.input_price))
+    if (inputPrice !== undefined) patch.input_price = inputPrice
+    const outputPrice = pricePatch(addOutPrice, priceOriginal(model.output_price))
+    if (outputPrice !== undefined) patch.output_price = outputPrice
+
+    if (extra.compatibilityPayload !== undefined) patch.compatibility = extra.compatibilityPayload
+
+    if (Object.keys(patch).length === 0) return
+    await synthApi.updateModel(model.id, patch)
   }
 
   /** Переключить пользовательский выбор группы; состояние приходит из рендера. */
@@ -661,12 +822,46 @@ export const ModelsPanel = () => {
   const totalModels = total
   const searchTerm = search.trim().toLowerCase()
   const searchActive = searchTerm.length > 0
-  // Поиск и фильтры — на сервере: группы приходят уже отфильтрованными,
-  // локальной фильтрации списка больше нет.
+  /**
+   * Поиск и фильтры — на сервере, но подпись модели (`displayName`) в серверный
+   * haystack не входит (там `id`/`name`/`provider`). Дополнительно сверяем
+   * видимые строки по `displayName`: иначе модель, найденная по имени для
+   * человека, отфильтровалась бы как «несовпадение» на самом деле не теряется —
+   * условие ниже расширяет, а не сужает: любая модель, пришедшая с сервера,
+   * совпадает по `name`/`id`/`provider` и остаётся видимой.
+   */
+  const matchesSearch = (model: ModelInfo): boolean => {
+    if (!searchActive) return true
+    const display = (model.displayName ?? '').toLowerCase()
+    return (
+      display.includes(searchTerm) ||
+      model.name.toLowerCase().includes(searchTerm) ||
+      model.id.toLowerCase().includes(searchTerm) ||
+      model.provider.toLowerCase().includes(searchTerm)
+    )
+  }
   const filteredGroups = groups
-    .map((g) => ({ provider: g.provider, models: g.models, total: g.models.length }))
+    .map((g) => ({
+      provider: g.provider,
+      models: g.models.filter(matchesSearch),
+      total: g.models.length,
+    }))
     .filter((g) => g.models.length > 0)
   const visibleCount = filteredGroups.reduce((sum, g) => sum + g.models.length, 0)
+
+  /**
+   * Провайдеры, которых нет в каталоге (`GET /providers`), но чьи модели есть в
+   * списке: они осиротели после удаления провайдера. Отдельный пункт фильтра
+   * (значение — имя провайдера: серверный фильтр работает по полю модели).
+   */
+  const orphanProviderNames = useMemo(() => {
+    const known = new Set(providersList.map((p) => p.name))
+    const extra = new Set<string>()
+    for (const group of groups) {
+      if (!known.has(group.provider.name)) extra.add(group.provider.name)
+    }
+    return [...extra].sort((a, b) => a.localeCompare(b, 'ru'))
+  }, [groups, providersList])
 
   const isGroupCollapsed = (group: (typeof filteredGroups)[number]) =>
     !filterProvider && !searchActive && (collapsedGroups.has(group.provider.name)
@@ -793,6 +988,16 @@ export const ModelsPanel = () => {
         className="shrink-0"
       />
       <span className="font-medium text-sm min-w-0 break-words">{item.provider.name}</span>
+      {/* Группа без провайдера в каталоге: модели остались после его удаления. */}
+      {orphanProviderNames.includes(item.provider.name) && (
+        <span
+          data-testid="models-orphaned-group"
+          className="px-1.5 py-0.5 rounded text-[0.625rem] font-medium bg-status-notice/15 text-status-notice shrink-0"
+          title={t('admin.models.orphanedHint')}
+        >
+          {t('admin.models.orphanedBadge')}
+        </span>
+      )}
       <span className="text-xs text-muted-foreground">
         {t('admin.models.modelsCount', { count: item.shown })}
       </span>
@@ -938,21 +1143,58 @@ export const ModelsPanel = () => {
     ) : null
   )
 
-  /** Удаление модели. */
-  const renderDeleteButton = (model: ModelInfo) => (
-    <Button
-      variant="ghost"
-      onClick={() => handleDelete(model.id)}
-      className={cn(
-        'text-muted-foreground/40 hover:bg-status-error/10 hover:text-status-error',
-        isPhone ? 'h-[var(--control-height-touch)] w-[var(--control-height-touch)] p-0 shrink-0' : 'p-0.5',
-      )}
-      aria-label={t('admin.models.deleteModel')}
-      title={t('admin.models.deleteModel')}
-    >
-      <Icon name="delete-bin" className="size-3.5" />
-    </Button>
-  )
+  /** Бейдж «Без провайдера»: провайдера модели нет в каталоге (`orphaned`). */
+  const renderOrphanedBadge = (model: ModelInfo) =>
+    model.orphaned ? (
+      <span
+        data-testid="model-orphaned-badge"
+        className="px-1 py-0.5 rounded text-[0.625rem] font-medium bg-status-notice/15 text-status-notice shrink-0"
+        title={t('admin.models.orphanedHint')}
+      >
+        {t('admin.models.orphanedBadge')}
+      </span>
+    ) : null
+
+  /**
+   * Комментарий к модели (`description`). Показывается иконкой с подсказкой:
+   * в табличной строке нет места для второй строки текста.
+   */
+  const renderDescriptionBadge = (model: ModelInfo) => {
+    const description = (model.description ?? '').trim()
+    if (description === '') return null
+    return (
+      <span
+        data-testid="model-description"
+        className="shrink-0 text-muted-foreground/70 hover:text-foreground cursor-help"
+        title={description}
+        aria-label={description}
+      >
+        <Icon name="information" className="size-3.5" />
+      </span>
+    )
+  }
+
+  /** Удаление модели: спиннер и блокировка, пока идёт запрос. */
+  const renderDeleteButton = (model: ModelInfo) => {
+    const busy = deletingId === model.id
+    return (
+      <Button
+        variant="ghost"
+        onClick={() => void handleDelete(model)}
+        disabled={busy || deletingId !== null}
+        data-testid={`model-delete-${model.id}`}
+        className={cn(
+          'text-muted-foreground/40 hover:bg-status-error/10 hover:text-status-error',
+          isPhone ? 'h-[var(--control-height-touch)] w-[var(--control-height-touch)] p-0 shrink-0' : 'p-0.5',
+        )}
+        aria-label={t('admin.models.deleteModel')}
+        aria-busy={busy || undefined}
+        title={t('admin.models.deleteModel')}
+      >
+        <Icon name={busy ? 'loader-2' : 'delete-bin'} className={cn('size-3.5', busy && 'animate-spin')} />
+      </Button>
+    )
+  }
 
   const renderModelRow = (item: Extract<ModelListItem, { kind: 'model' }>) => {
     const { model, provider } = item
@@ -975,10 +1217,30 @@ export const ModelsPanel = () => {
             className="shrink-0"
           />
           <div className="min-w-0">
-            <span className={cn('font-medium truncate block', !model.enabled && 'opacity-50')}>
-              {model.name}
+            {/* Подпись — отображаемое имя; `name` остаётся видимым второй
+                строкой, потому что это идентификатор у провайдера. */}
+            <span
+              data-testid="model-title"
+              className={cn('font-medium truncate block', !model.enabled && 'opacity-50')}
+              title={modelTitle(model)}
+            >
+              {modelTitle(model)}
             </span>
+            {model.displayName && (
+              <span
+                data-testid="model-technical-name"
+                className={cn(
+                  'block truncate text-[0.625rem] text-muted-foreground',
+                  !model.enabled && 'opacity-50',
+                )}
+                title={model.name}
+              >
+                {model.name}
+              </span>
+            )}
           </div>
+          {renderOrphanedBadge(model)}
+          {renderDescriptionBadge(model)}
           {renderCompatibilityBadge(model)}
           {renderEditButton(model)}
         </div>
@@ -1067,14 +1329,40 @@ export const ModelsPanel = () => {
             size={14}
             className="shrink-0"
           />
-          <span className={cn('font-medium truncate min-w-0 flex-1', !model.enabled && 'opacity-50')}>
-            {model.name}
+          <span
+            data-testid="model-title"
+            className={cn('font-medium truncate min-w-0 flex-1', !model.enabled && 'opacity-50')}
+            title={modelTitle(model)}
+          >
+            {modelTitle(model)}
           </span>
+          {renderOrphanedBadge(model)}
+          {renderDescriptionBadge(model)}
           {renderCompatibilityBadge(model)}
           {renderEditButton(model)}
           {renderDefaultButton(model, pinLabel)}
           {renderDeleteButton(model)}
         </div>
+
+        {/* Идентификатор у провайдера и комментарий — второй строкой карточки. */}
+        {(model.displayName || (model.description ?? '').trim() !== '') && (
+          <div className="-mt-1 min-w-0 space-y-0.5">
+            {model.displayName && (
+              <p
+                data-testid="model-technical-name"
+                className="truncate text-[0.625rem] text-muted-foreground"
+                title={model.name}
+              >
+                {model.name}
+              </p>
+            )}
+            {(model.description ?? '').trim() !== '' && (
+              <p className="text-[0.625rem] text-muted-foreground break-words">
+                {model.description}
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Контекстное окно + включение */}
         <div className="flex items-center gap-2 min-w-0">
@@ -1202,6 +1490,24 @@ export const ModelsPanel = () => {
           {fetchError}
         </div>
       )}
+      {/* Ошибка удаления модели — видимый блок в панели, а не тост-однодневка. */}
+      {deleteError && (
+        <div
+          data-testid="models-delete-error"
+          role="alert"
+          className="flex items-start gap-2 bg-status-error/10 border border-status-error/30 rounded-lg p-3 text-sm text-status-error min-w-0 break-words"
+        >
+          <Icon name="error-warning" className="mt-0.5 size-4 shrink-0" />
+          <span className="min-w-0 break-words">{deleteError}</span>
+          <button
+            onClick={() => setDeleteError('')}
+            className="ml-auto size-[var(--control-height)] inline-flex items-center justify-center shrink-0 opacity-70 hover:opacity-100"
+            aria-label={t('common.close')}
+          >
+            <Icon name="close" className="size-4" />
+          </button>
+        </div>
+      )}
 
       {/* Модель по умолчанию для новых сессий: пара provider+model уровня инстанса */}
       <SettingsSection
@@ -1272,6 +1578,11 @@ export const ModelsPanel = () => {
               {allProviders.map((p) => (
                 <SelectItem key={p} value={p}>{p}</SelectItem>
               ))}
+              {orphanProviderNames.map((p) => (
+                <SelectItem key={`orphan:${p}`} value={p} data-testid="models-filter-orphaned">
+                  {t('admin.models.orphanedFilterOption', { provider: p })}
+                </SelectItem>
+              ))}
             </SelectContent>
           </SelectField>
           <SelectField
@@ -1334,6 +1645,15 @@ export const ModelsPanel = () => {
               placeholder="gpt-4o"
               disabled={!!editingModel}
             />
+            <TextField
+              label={t('admin.models.displayName')}
+              tooltip={t('settings.help.models.displayName')}
+              value={addDisplayName}
+              onChange={(e) => setAddDisplayName(e.target.value)}
+              placeholder={addName || 'GPT-4o'}
+              maxLength={120}
+              data-testid="model-display-name-input"
+            />
             <NumberField
               label={t('admin.models.contextK')}
               tooltip={t('settings.help.models.contextK')}
@@ -1372,6 +1692,15 @@ export const ModelsPanel = () => {
             draft={compatibility}
             onChange={setCompatibility}
             saved={hadCompatibility}
+          />
+          <TextArea
+            label={t('admin.models.description')}
+            tooltip={t('settings.help.models.description')}
+            value={addDescription}
+            onChange={(e) => setAddDescription(e.target.value)}
+            rows={2}
+            placeholder={t('admin.models.descriptionPlaceholder')}
+            data-testid="model-description-input"
           />
           <SettingsActions
             onSave={handleAddModel}

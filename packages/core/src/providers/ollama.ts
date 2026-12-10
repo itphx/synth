@@ -1,11 +1,16 @@
 import type { LLMChunk, LLMResponse, LlmFinishReason, TokenUsage, ResolvedModelCompatibility } from '@itphx/synth-shared';
 import {
   BaseProvider,
+  classifyCatalogError,
+  classifyCatalogStatus,
   resolveProviderCompatibility,
   resolveSystemPromptText,
   toNonNegativeNumber,
   type DetailedModelInfo,
   type LLMMessage,
+  type ModelCatalogError,
+  type ModelCatalogOptions,
+  type ModelCatalogResult,
   type SystemPromptInput,
   type CancellationToken,
   type ChatOptions,
@@ -428,17 +433,31 @@ export class OllamaProvider extends BaseProvider {
    * имеют общий дедлайн и не роняют синк при ошибках.
    */
   async listModelsDetailed(): Promise<DetailedModelInfo[]> {
+    return (await this.listModelsChecked()).models;
+  }
+
+  /**
+   * Каталог `/api/tags` с причиной неудачи — для честной проверки доступности
+   * (`POST /providers/:name/test`) и ошибок в `errors[]` у `POST /models/fetch`.
+   * Таймаут по умолчанию — прежние 10 с; проверка провайдера передаёт свой
+   * (`ProviderConfig.timeout`, кламп 5..60 с).
+   */
+  async listModelsChecked(opts?: ModelCatalogOptions): Promise<ModelCatalogResult> {
     const baseUrl = this.url.replace('/api/chat', '').replace('/v1/chat/completions', '');
     const tagsUrl = `${baseUrl}/api/tags`;
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10_000);
+    const timer = setTimeout(() => controller.abort(), opts?.timeoutMs ?? 10_000);
 
     let models: DetailedModelInfo[] | undefined;
+    let error: ModelCatalogError | undefined;
     try {
       const resp = await egressFetch(tagsUrl, { signal: controller.signal });
 
-      if (resp.ok) {
+      if (!resp.ok) {
+        const detail = await resp.text().catch(() => '');
+        error = classifyCatalogStatus(resp.status, detail);
+      } else {
         const data = await resp.json() as {
           models?: Array<{
             name: string;
@@ -453,23 +472,31 @@ export class OllamaProvider extends BaseProvider {
           }>;
         };
 
-        models = (data.models || [])
-          .map((m) => this._parseTagModel(m))
-          .filter((m) => m.id);
+        if (!Array.isArray(data.models)) {
+          error = {
+            kind: 'bad_response',
+            status: resp.status,
+            message: 'Ответ Ollama без массива models',
+          };
+        } else {
+          models = data.models
+            .map((m) => this._parseTagModel(m))
+            .filter((m) => m.id);
+        }
       }
-    } catch {
-      // fall through
+    } catch (err) {
+      error = classifyCatalogError(err);
     } finally {
       clearTimeout(timer);
     }
 
-    if (!models) return [];
+    if (!models) return { models: [], ...(error ? { error } : {}) };
 
     // Fallback-пробы контекста: только пока окно неизвестно и в пределах
     // первых MAX_CONTEXT_PROBES моделей.
     await this._probeContextWindows(models, baseUrl);
 
-    return models;
+    return error ? { models, error } : { models };
   }
 
   /**

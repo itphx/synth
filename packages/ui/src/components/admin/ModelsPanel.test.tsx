@@ -25,6 +25,10 @@ vi.hoisted(() => {
 
 import React from 'react'
 
+const confirmMock = vi.hoisted(() => vi.fn(async (_opts?: Record<string, unknown>) => true))
+
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
+
 const apiMock = vi.hoisted(() => ({
   getModels: vi.fn(),
   /**
@@ -35,7 +39,13 @@ const apiMock = vi.hoisted(() => ({
   getModelGroups: vi.fn(async (query?: { search?: string; provider?: string; enabled?: boolean; offset?: number }) => {
     const groups = (await apiMock.getModels(query)) as Array<{
       provider: { name: string }
-      models: Array<{ id: string; name: string; provider: string; enabled: boolean }>
+      models: Array<{
+        id: string
+        name: string
+        provider: string
+        enabled: boolean
+        displayName?: string
+      }>
     }>
     const search = query?.search?.trim().toLowerCase()
     const filtered = groups
@@ -45,8 +55,11 @@ const apiMock = vi.hoisted(() => ({
           if (query?.provider && m.provider !== query.provider) return false
           if (query?.enabled === true && !m.enabled) return false
           if (!search) return true
+          // Сервер ищет подстрокой по id/имени/провайдеру **и** по отображаемому
+          // имени (иначе модель, подписанная для человека, не находится).
           return (
             m.name.toLowerCase().includes(search) ||
+            (m.displayName ?? '').toLowerCase().includes(search) ||
             m.id.toLowerCase().includes(search) ||
             m.provider.toLowerCase().includes(search)
           )
@@ -66,9 +79,20 @@ const apiMock = vi.hoisted(() => ({
   }> => ({ defaultModel: null, isOverridden: false, defaults: null })),
   setDefaultModel: vi.fn(async (pair: { provider: string; model: string }) => ({ defaultModel: pair })),
   resetDefaultModel: vi.fn(async () => ({ status: 'restored', defaultModel: null, isOverridden: false, defaults: null })),
-  fetchModels: vi.fn(async () => ({ fetched: 0, new: 0, enriched: 0 })),
+  fetchModels: vi.fn(async (): Promise<{
+    fetched: number
+    new: number
+    enriched: number
+    priced?: number
+    limited?: number
+    skipped_removed?: number
+    errors?: string[]
+    error_details?: Array<{ provider: string; kind: string; status?: number; message: string }>
+  }> => ({ fetched: 0, new: 0, enriched: 0 })),
   saveModel: vi.fn(async (_data: Record<string, unknown>) => ({})),
-  deleteModel: vi.fn(async () => undefined),
+  // Правка модели — `PATCH /models/:id` (только изменённые поля).
+  updateModel: vi.fn(async (_id: string, _patch: Record<string, unknown>) => ({})),
+  deleteModel: vi.fn(async (_id: string, _opts?: { force?: boolean }) => undefined),
 }))
 
 // Мок должен сохранять прочие экспорты модуля (`mergeModelGroups` нужен
@@ -83,6 +107,13 @@ import { useUIStore } from '@/stores/useUIStore'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { useProvidersStore } from '@/stores/providersStore'
 import { ModelsPanel } from './ModelsPanel'
+
+/**
+ * Базовая реализация мока "сервера" каталога (поиск/фильтры/страницы). Нужна,
+ * чтобы вернуть её там, где предыдущий блок тестов подменил её через
+ * `mockImplementation` (`vi.clearAllMocks()` реализацию не снимает).
+ */
+const defaultGetModelGroups = apiMock.getModelGroups.getMockImplementation()
 
 // Radix Popover внутри использует floating-ui/ResizeObserver — в jsdom его нет.
 if (typeof (globalThis as unknown as { ResizeObserver?: unknown }).ResizeObserver === 'undefined') {
@@ -136,6 +167,20 @@ function restoreLayout() {
   Element.prototype.getBoundingClientRect = originalGetBoundingClientRect
   if (originalOffsetHeight) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', originalOffsetHeight)
   if (originalOffsetWidth) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', originalOffsetWidth)
+}
+
+/** Установить значение управляемого контрола так, как это делает человек. */
+async function typeIntoField(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto =
+    el instanceof HTMLTextAreaElement
+      ? window.HTMLTextAreaElement.prototype
+      : window.HTMLInputElement.prototype
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')!.set!
+  await act(async () => {
+    setter.call(el, value)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => {})
 }
 
 async function renderPanel(opts: { showAdvanced?: boolean } = {}): Promise<HTMLElement> {
@@ -734,6 +779,63 @@ describe('ModelsPanel: расширенные параметры (совмест
     return call![0] as Record<string, unknown>
   }
 
+  /** Тело последнего `PATCH /models/:id` (правка формы идёт им, не `POST`). */
+  function lastPatchedBody(): Record<string, unknown> {
+    const call = apiMock.updateModel.mock.calls.at(-1)
+    expect(call).toBeTruthy()
+    return call![1] as Record<string, unknown>
+  }
+
+  it('создание модели уходит POST /models с displayName и комментарием', async () => {
+    // Провайдер в списке формы берётся из стора (каталог `GET /providers`).
+    useProvidersStore.setState({
+      providers: [
+        { name: 'itphx', type: 'openai', icon: '', url: '', model: '', enabled: true },
+      ],
+    })
+    const container = await renderPanel()
+    await openAddForm(container)
+
+    // Селект внутри формы модели: в панели есть ещё один «Provider» (модель по
+    // умолчанию), поэтому ищем в секции формы.
+    const providerTrigger = container.querySelector(
+      '[data-settings-section="models-add-manual"] [aria-label="Provider"]',
+    ) as HTMLElement
+    expect(providerTrigger).toBeTruthy()
+    await act(async () => {
+      providerTrigger.click()
+    })
+    const providerOption = [...document.body.querySelectorAll('[role="option"]')].find(
+      (o) => (o.textContent ?? '').trim() === 'itphx',
+    ) as HTMLElement | undefined
+    expect(providerOption).toBeTruthy()
+    await act(async () => {
+      providerOption!.click()
+    })
+    await act(async () => {})
+
+    await typeIntoField(
+      container.querySelector('input[placeholder="gpt-4o"]') as HTMLInputElement,
+      'm-new',
+    )
+    await typeIntoField(
+      container.querySelector('[data-testid="model-display-name-input"]') as HTMLInputElement,
+      'New model',
+    )
+    await typeIntoField(
+      container.querySelector('[data-testid="model-description-input"]') as HTMLTextAreaElement,
+      'a comment',
+    )
+    await save(container)
+
+    const body = lastSavedBody()
+    expect(body.id).toBe('itphx/m-new')
+    expect(body.display_name).toBe('New model')
+    expect(body.description).toBe('a comment')
+    // Создание — именно POST (upsert), PATCH — только правка.
+    expect(apiMock.updateModel).not.toHaveBeenCalled()
+  })
+
   it('в форме создания блок свёрнут, в форме редактирования сохранённой модели — раскрыт', async () => {
     apiMock.getModels.mockResolvedValue([
       {
@@ -777,15 +879,18 @@ describe('ModelsPanel: расширенные параметры (совмест
     await pickOption(container, 'compatibility-require-reasoning', 'No')
     await save(container)
 
-    expect(lastSavedBody().compatibility).toEqual({ requireReasoning: false })
+    expect(lastPatchedBody().compatibility).toEqual({ requireReasoning: false })
   })
 
-  it('всё «авто» в редактировании без сохранённых параметров → compatibility не отправляется', async () => {
+  it('всё «авто» в редактировании без сохранённых параметров → запроса нет', async () => {
     const container = await renderPanel()
     await openEditForm(container)
     await save(container)
 
-    expect('compatibility' in lastSavedBody()).toBe(false)
+    // Форма ничего не меняла — PATCH не отправляется (иначе писался бы пустой
+    // патч), а `POST` (upsert всей записи) для правки больше не используется.
+    expect('compatibility' in (apiMock.updateModel.mock.calls.at(-1)?.[1] ?? {})).toBe(false)
+    expect(apiMock.saveModel).not.toHaveBeenCalled()
   })
 
   it('очистка у модели с сохранёнными параметрами отправляет compatibility: null', async () => {
@@ -809,8 +914,8 @@ describe('ModelsPanel: расширенные параметры (совмест
     await pickOption(container, 'compatibility-require-reasoning', 'Auto')
     await save(container)
 
-    expect('compatibility' in lastSavedBody()).toBe(true)
-    expect(lastSavedBody().compatibility).toBeNull()
+    expect('compatibility' in lastPatchedBody()).toBe(true)
+    expect(lastPatchedBody().compatibility).toBeNull()
   })
 
   it('в списке модель с сохранёнными параметрами помечена бейджем', async () => {
@@ -852,7 +957,7 @@ describe('ModelsPanel: расширенные параметры (совмест
     await pickOption(container, 'compatibility-supports-native-video', 'No')
     await save(container)
 
-    expect(lastSavedBody().compatibility).toEqual({ supportsNativeVideo: false })
+    expect(lastPatchedBody().compatibility).toEqual({ supportsNativeVideo: false })
   })
 
   it('явный список нативных форматов аудио уходит массивом', async () => {
@@ -868,7 +973,7 @@ describe('ModelsPanel: расширенные параметры (совмест
     })
     await save(container)
 
-    expect(lastSavedBody().compatibility).toEqual({ nativeAudioFormats: ['wav'] })
+    expect(lastPatchedBody().compatibility).toEqual({ nativeAudioFormats: ['wav'] })
   })
 
   it('«Not accepted natively» уходит пустым списком, а не «Auto»', async () => {
@@ -879,7 +984,7 @@ describe('ModelsPanel: расширенные параметры (совмест
     await pickOption(container, 'compatibility-native-audio-formats', 'Not accepted natively')
     await save(container)
 
-    expect(lastSavedBody().compatibility).toEqual({ nativeAudioFormats: [] })
+    expect(lastPatchedBody().compatibility).toEqual({ nativeAudioFormats: [] })
   })
 
   it('сохранённые нативные параметры раскрываются в контролах', async () => {
@@ -909,7 +1014,7 @@ describe('ModelsPanel: расширенные параметры (совмест
     expect(chip.getAttribute('aria-pressed')).toBe('true')
 
     await save(container)
-    expect(lastSavedBody().compatibility).toEqual({
+    expect(lastPatchedBody().compatibility).toEqual({
       supportsNativeVideo: false,
       nativeAudioFormats: ['wav'],
     })
@@ -1014,5 +1119,322 @@ describe('ModelsPanel: автоподгрузка страниц при скро
     expect(names).toContain('page-two')
     // Последняя страница — sentinel больше не нужен.
     expect(container.querySelector('[data-testid="models-auto-load-sentinel"]')).toBeNull()
+  })
+})
+
+describe('ModelsPanel: отображаемое имя и комментарий', () => {
+  /**
+   * Стандартная реализация «сервера» каталога: `vi.clearAllMocks()` в общем
+   * `afterEach` не возвращает `mockImplementation`, а блок автоподгрузки его
+   * переопределяет — в своих блоках возвращаем базовую.
+   */
+  const restoreServerSearch = () => {
+    apiMock.getModelGroups.mockImplementation(defaultGetModelGroups!)
+  }
+
+  /** Установить значение управляемого контрола так, как это делает человек. */
+
+  const openEdit = async (container: HTMLElement) => {
+    const edit = container.querySelector('button[aria-label="Edit model"]') as HTMLButtonElement
+    expect(edit).toBeTruthy()
+    await act(async () => {
+      edit.click()
+    })
+    await act(async () => {})
+  }
+
+  const save = async (container: HTMLElement) => {
+    const button = container.querySelector('[data-testid="model-add-save"]') as HTMLButtonElement
+    expect(button).toBeTruthy()
+    await act(async () => {
+      button.click()
+    })
+    await act(async () => {})
+  }
+
+  beforeEach(() => {
+    restoreServerSearch()
+    apiMock.getModels.mockResolvedValue([
+      {
+        provider: { name: 'itphx', type: 'openai', icon: '', defaultModel: '', currency: 'USD' },
+        models: [
+          {
+            id: 'itphx/m1',
+            name: 'gpt-4o-2024-08-06',
+            provider: 'itphx',
+            displayName: 'Workhorse',
+            description: 'Main model for daily work',
+            enabled: true,
+            isDefault: false,
+          },
+        ],
+      },
+    ])
+  })
+
+  it('в строке — displayName, техническое имя остаётся видимым второй строкой', async () => {
+    const container = await renderPanel()
+    const title = container.querySelector('[data-testid="model-title"]')!
+    expect(title.textContent).toBe('Workhorse')
+    const technical = container.querySelector('[data-testid="model-technical-name"]')!
+    expect(technical.textContent).toBe('gpt-4o-2024-08-06')
+    // Комментарий виден иконкой с подсказкой.
+    const description = container.querySelector('[data-testid="model-description"]')!
+    expect(description.getAttribute('title')).toBe('Main model for daily work')
+  })
+
+  it('без displayName подпись — name, второй строки нет', async () => {
+    apiMock.getModels.mockResolvedValue([
+      {
+        provider: { name: 'itphx', type: 'openai', icon: '', defaultModel: '', currency: 'USD' },
+        models: [
+          { id: 'itphx/m1', name: 'plain-name', provider: 'itphx', enabled: true, isDefault: false },
+        ],
+      },
+    ])
+    const container = await renderPanel()
+    expect(container.querySelector('[data-testid="model-title"]')!.textContent).toBe('plain-name')
+    expect(container.querySelector('[data-testid="model-technical-name"]')).toBeNull()
+  })
+
+  it('поиск находит модель и по displayName, и по техническому имени', async () => {
+    const container = await renderPanel()
+    const search = container.querySelector('#models-search') as HTMLInputElement
+
+    const typeSearch = async (value: string) => {
+      await typeIntoField(search, value)
+      // Поиск уходит на сервер с задержкой (debounce 300 мс).
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 400))
+      })
+    }
+
+    // По отображаемому имени: строка не должна отфильтроваться локально
+    // (серверный haystack и локальная сверка знают displayName).
+    await typeSearch('Workhorse')
+    expect(container.querySelector('[data-testid="model-title"]')!.textContent).toBe('Workhorse')
+
+    // По техническому имени — тоже находится.
+    await typeSearch('gpt-4o')
+    expect(container.querySelector('[data-testid="model-title"]')!.textContent).toBe('Workhorse')
+
+    // Несовпадающий запрос — пусто.
+    await typeSearch('zzz')
+    expect(container.querySelector('[data-testid="model-title"]')).toBeNull()
+  })
+
+  it('правка уходит PATCH-ом и только с изменёнными полями', async () => {
+    const container = await renderPanel()
+    await openEdit(container)
+
+    await typeIntoField(
+      container.querySelector('[data-testid="model-display-name-input"]') as HTMLInputElement,
+      'Renamed for humans',
+    )
+    await typeIntoField(
+      container.querySelector('[data-testid="model-description-input"]') as HTMLTextAreaElement,
+      'Updated comment',
+    )
+    await save(container)
+
+    const call = apiMock.updateModel.mock.calls.at(-1)
+    expect(call).toBeTruthy()
+    expect(call![0]).toBe('itphx/m1')
+    expect(call![1]).toEqual({
+      displayName: 'Renamed for humans',
+      description: 'Updated comment',
+    })
+    // Поля, которых нет в форме, не затираются upsert-ом.
+    expect('name' in call![1]).toBe(false)
+    expect('provider' in call![1]).toBe(false)
+    expect('enabled' in call![1]).toBe(false)
+    expect(apiMock.saveModel).not.toHaveBeenCalled()
+  })
+
+  it('очистка отображаемого имени сбрасывает подпись (displayName: null)', async () => {
+    const container = await renderPanel()
+    await openEdit(container)
+
+    await typeIntoField(
+      container.querySelector('[data-testid="model-display-name-input"]') as HTMLInputElement,
+      '',
+    )
+    await save(container)
+
+    expect(apiMock.updateModel.mock.calls.at(-1)![1]).toEqual({ displayName: null })
+  })
+
+  it('неизменённая форма не отправляет ни PATCH, ни POST', async () => {
+    const container = await renderPanel()
+    await openEdit(container)
+    await save(container)
+
+    expect(apiMock.updateModel).not.toHaveBeenCalled()
+    expect(apiMock.saveModel).not.toHaveBeenCalled()
+  })
+})
+
+describe('ModelsPanel: удаление модели', () => {
+  beforeEach(() => {
+    apiMock.getModelGroups.mockImplementation(defaultGetModelGroups!)
+  })
+
+  const clickDelete = async (container: HTMLElement, id = 'itphx/m1') => {
+    const button = container.querySelector(`[data-testid="model-delete-${id}"]`) as HTMLButtonElement
+    expect(button).toBeTruthy()
+    await act(async () => {
+      button.click()
+    })
+    await act(async () => {})
+  }
+
+  it('409 MODEL_IN_USE показывает ссылки по-человечески и повторяет удаление с force', async () => {
+    apiMock.deleteModel.mockRejectedValueOnce(
+      Object.assign(new Error('Модель используется'), {
+        status: 409,
+        code: 'MODEL_IN_USE',
+        details: {
+          refs: [
+            { kind: 'agent', id: 'assistant' },
+            { kind: 'provider-default', id: 'itphx' },
+            { kind: 'instance-default', id: 'itphx/m1' },
+          ],
+        },
+      }),
+    )
+
+    const container = await renderPanel()
+    await clickDelete(container)
+
+    // Первое подтверждение (удаление) + второе (конфликт ссылок).
+    expect(confirmMock).toHaveBeenCalledTimes(2)
+    const conflict = confirmMock.mock.calls[1]![0] as {
+      title: string
+      message: string
+      confirmLabel?: string
+    }
+    expect(conflict.title).toBe('The model is in use')
+    expect(conflict.message).toContain('agent «assistant»')
+    expect(conflict.message).toContain('provider default «itphx»')
+    expect(conflict.message).toContain('instance default «itphx/m1»')
+    expect(conflict.confirmLabel).toBe('Delete anyway')
+
+    expect(apiMock.deleteModel).toHaveBeenLastCalledWith('itphx/m1', { force: true })
+    // Ошибки в панели нет — удаление прошло.
+    expect(container.querySelector('[data-testid="models-delete-error"]')).toBeNull()
+  })
+
+  it('отказ от «удалить всё равно» оставляет модель и не показывает ошибку', async () => {
+    apiMock.deleteModel.mockRejectedValueOnce(
+      Object.assign(new Error('Модель используется'), {
+        status: 409,
+        code: 'MODEL_IN_USE',
+        details: { refs: [{ kind: 'agent', id: 'assistant' }] },
+      }),
+    )
+    confirmMock.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+
+    const container = await renderPanel()
+    await clickDelete(container)
+
+    expect(apiMock.deleteModel).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('[data-testid="models-delete-error"]')).toBeNull()
+  })
+
+  it('прочие ошибки удаления видны блоком в панели (а не глотаются)', async () => {
+    apiMock.deleteModel.mockRejectedValueOnce(new Error('Storage is read-only'))
+
+    const container = await renderPanel()
+    await clickDelete(container)
+
+    const block = container.querySelector('[data-testid="models-delete-error"]')!
+    expect(block).toBeTruthy()
+    expect(block.textContent).toContain('Storage is read-only')
+    // Повтор с force не отправлялся: это не 409 MODEL_IN_USE.
+    expect(apiMock.deleteModel).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ModelsPanel: осиротевшие модели', () => {
+  beforeEach(() => {
+    apiMock.getModelGroups.mockImplementation(defaultGetModelGroups!)
+    apiMock.getModels.mockResolvedValue([
+      {
+        provider: { name: 'ghost', type: '', icon: '', defaultModel: '' },
+        models: [
+          {
+            id: 'ghost/leftover',
+            name: 'leftover',
+            provider: 'ghost',
+            enabled: true,
+            isDefault: false,
+            orphaned: true,
+          },
+        ],
+      },
+    ])
+  })
+
+  it('группа и строка помечены «Без провайдера», удаление и правка доступны', async () => {
+    const container = await renderPanel()
+    expect(container.querySelector('[data-testid="models-orphaned-group"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="model-orphaned-badge"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="model-delete-ghost/leftover"]')).toBeTruthy()
+    expect(container.querySelector('button[aria-label="Edit model"]')).toBeTruthy()
+  })
+
+  it('в фильтре по провайдеру есть отдельный пункт для провайдера без записи', async () => {
+    const container = await renderPanel({ showAdvanced: false })
+    const reveal = container.querySelector(
+      '[data-testid="settings-advanced-reveal"]',
+    ) as HTMLButtonElement
+    expect(reveal).toBeTruthy()
+    await act(async () => {
+      reveal.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+
+    const trigger = [...container.querySelectorAll('[aria-label="All providers"]')][0] as HTMLElement
+    expect(trigger).toBeTruthy()
+    await act(async () => {
+      trigger.click()
+    })
+    const option = document.body.querySelector('[data-testid="models-filter-orphaned"]') as HTMLElement
+    expect(option).toBeTruthy()
+    expect(option.textContent).toContain('ghost')
+    expect(option.textContent).toContain('no provider')
+  })
+})
+
+describe('ModelsPanel: результат синхронизации каталога', () => {
+  beforeEach(() => {
+    apiMock.getModelGroups.mockImplementation(defaultGetModelGroups!)
+  })
+
+  it('показывает пропущенные удалённые модели и причины отказа провайдеров', async () => {
+    apiMock.fetchModels.mockResolvedValueOnce({
+      fetched: 3,
+      new: 1,
+      enriched: 0,
+      skipped_removed: 2,
+      errors: ['itphx: auth_failed: 401'],
+      error_details: [
+        { provider: 'itphx', kind: 'auth_failed', status: 401, message: 'Unauthorized' },
+      ],
+    })
+
+    const container = await renderPanel()
+    const syncAll = [...container.querySelectorAll('button')].find((b) =>
+      (b.textContent ?? '').includes('Sync all'),
+    ) as HTMLButtonElement
+    expect(syncAll).toBeTruthy()
+    await act(async () => {
+      syncAll.click()
+    })
+    await act(async () => {})
+
+    expect(container.textContent).toContain('manually removed skipped: 2')
+    expect(container.textContent).toContain('key rejected')
+    expect(container.textContent).toContain('HTTP 401')
+    expect(container.textContent).toContain('Unauthorized')
   })
 })

@@ -592,13 +592,41 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     env: process.env,
     securityAudit,
     onApiKeysChanged: (names) => deps.providerApiKeys.refreshNames(names),
+  }, {
+    // Инвариант 3: пробный чат проверки — через LLM Gateway, с тем же журналом
+    // и паттернами, что у движка.
+    probeGateway: {
+      config: gatewayConfig ?? config.synth.llmGateway,
+      audit: gatewayAuditLogger,
+      rateLimiter: new RateLimiter(
+        (gatewayConfig ?? config.synth.llmGateway).rateLimit.userPerMinute,
+        (gatewayConfig ?? config.synth.llmGateway).rateLimit.providerPerMinute,
+      ),
+      getPatterns: () => patternStore.getPatterns(),
+      payloadLogPath: gatewayPayloadLogPath,
+      metrics: metrics ?? null,
+    },
+    // Удаление провайдера — каскадное: модели провайдера — в tombstone (иначе
+    // `POST /models/fetch` создал бы их заново), дефолты на них чистятся.
+    modelsCascade: {
+      modelStore,
+      modelCache,
+      removals: deps.storageContext.modelRemovals,
+      getDefaultModel: async () => (await settingsStore.getDefaultModel()) ?? backendConfigDefaultModel(),
+      clearDefaultModel: () => settingsStore.clearDefaultModel(),
+    },
   }));
 
   // Models routes
   app.route('/api/v2/models', createModelRoutes(auth, modelStore, providerStore, modelCache, providerCache, {
     getDefaultModel: async () => (await settingsStore.getDefaultModel()) ?? backendConfigDefaultModel(),
     setDefaultModel: (pair) => settingsStore.setDefaultModel(pair),
+    clearDefaultModel: () => settingsStore.clearDefaultModel(),
     onModelsChanged: modelsChangedPublisher(eventBus),
+    // Удаление модели проверяет ссылки (агенты/дефолты) и с `?force=1` очищает
+    // их; tombstone не даёт синхронизации воссоздать удалённую модель.
+    agentStore,
+    removals: deps.storageContext.modelRemovals,
     // PROP-145 (шаг 3b): `POST /models/fetch` ходит в API провайдера — ключ из
     // единого резолвера (env > vault > legacy).
     resolveApiKey: (provider) =>
@@ -611,7 +639,7 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
   // PROP-135 Ф6a: каталог профилей — проверка `executor_profile`/`allowed_profiles`.
   // `onAgentsChanged`: мутация реестра → `agents.updated` (инстансный канал) —
   // админ-панель «Агенты» и селекты агента перечитывают состав без перезагрузки.
-  app.route('/api/v2/agents', createAgentRoutes(auth, agentStore, agentRegistry, getDefaultAgentId, contextConfig, executionProfiles, browserProfiles, agentsChangedPublisher(eventBus)));
+  app.route('/api/v2/agents', createAgentRoutes(auth, agentStore, agentRegistry, getDefaultAgentId, contextConfig, executionProfiles, browserProfiles, agentsChangedPublisher(eventBus), () => modelStore.list()));
 
   // Context routes (файлы контекста/промптов инстанца; админ-мутации) — core-фабрика.
   app.route('/api/v2/context', createContextFileRoutes(auth, contextConfig, {

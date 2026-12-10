@@ -25,10 +25,22 @@ export type ModelDocument = ModelConfig;
 /** Документ-агент. */
 export type AgentDocument = AgentDefinition;
 
+/**
+ * Tombstone удалённой модели (`RemovedModelRecord` из core): та же таблица
+ * `documents`, kind `model-removal`. Отдельный kind — чтобы надгробия не
+ * попадали в `models.list()` (синхронизация каталога читает его целиком).
+ */
+export type ModelRemovalDocument = {
+  id: string;
+  provider: string;
+  name: string;
+  removedAt: string;
+};
+
 /** Собрать `DocumentRepository<T>` поверх таблицы `documents` для заданного `kind`. */
 export function createDocumentPort<T>(
   conn: PostgresConnection,
-  kind: 'provider' | 'model' | 'agent',
+  kind: 'provider' | 'model' | 'agent' | 'model-removal',
 ): DocumentRepository<T> {
   return {
     async load(key: string): Promise<T | null> {

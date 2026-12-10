@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { AuthKit } from '../auth/middleware.js';
 import type { JsonStoreLike } from '@itphx/synth-core';
-import type { AgentDefinition } from '@itphx/synth-shared';
+import type { AgentDefinition, ModelConfig } from '@itphx/synth-shared';
 import { createAgentRoutes as createCoreAgentRoutes } from '@itphx/synth-core';
 import type { AgentRegistry, AgentsChangedHook, ContextFileRepository, ExecutionProfileCatalog } from '@itphx/synth-core';
 import { requireAdminRoleOrScope } from '../auth/guards.js';
@@ -26,6 +26,10 @@ import { t } from '../lib/i18n.js';
  * событие `agents.updated` уходит в инстансный канал шины, и админ-панель
  * «Агенты» перечитывает состав без перезагрузки страницы. Не задан — поведение
  * прежнее (тесты, сторонние потребители).
+ *
+ * `modelCatalog` — каталог моделей (`modelStore.list()`): проверка пары
+ * `provider`/`model` агента при записи (в запись попадает **имя** модели, а не
+ * id каталога). Не задан — проверка пропускается.
  */
 export function createAgentRoutes(
   kit: AuthKit,
@@ -36,6 +40,7 @@ export function createAgentRoutes(
   executionProfileCatalog?: ExecutionProfileCatalog,
   browserProfileCatalog?: ExecutionProfileCatalog,
   onAgentsChanged?: AgentsChangedHook,
+  modelCatalog?: () => Promise<ModelConfig[]>,
 ): Hono {
   const app = new Hono();
 
@@ -55,11 +60,22 @@ export function createAgentRoutes(
       ...(browserProfileCatalog ? { browserProfileCatalog } : {}),
       // Событие `agents.updated` (инстансный канал шины) после мутации реестра.
       ...(onAgentsChanged ? { onAgentsChanged } : {}),
+      // Пара `provider`/`model` агента — проверка по каталогу моделей.
+      ...(modelCatalog ? { modelCatalog } : {}),
       messages: {
         idRequired: (c) => t('errors.validation.idRequired', undefined, c),
         invalidAgentId: (c) => t('errors.validation.invalidAgentId', undefined, c),
         invalidRoleFile: (c) => t('errors.validation.invalidRoleFile', undefined, c),
         invalidEffort: (c) => t('errors.validation.invalidEffort', undefined, c),
+        invalidModelPair: (c, params) =>
+          t(
+            'errors.validation.invalidModelPair',
+            { provider: params.provider, model: params.model, available: params.available },
+            c,
+          ),
+        unknownModel: (c, model) => t('errors.validation.unknownModel', { model }, c),
+        ambiguousModel: (c, model, providers) =>
+          t('errors.validation.ambiguousModel', { model, providers }, c),
         agentNotFound: (c) => t('errors.notFound.agent', undefined, c),
         agentOverrideNotFound: (c) => t('errors.notFound.agentOverride', undefined, c),
       },

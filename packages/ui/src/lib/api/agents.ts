@@ -53,13 +53,17 @@ export interface AgentInfo {
  * Поля профиля исполнения: `executor_profile` — строка или `null` (сброс),
  * `allowed_profiles` — массив имён или `null`/`[]` (снять ограничение);
  * отсутствие поля сохраняет прежнее значение записи.
+ *
+ * `provider`/`model`: строка или `null` — **явная очистка** override; отсутствие
+ * поля — «не менять» (сервер сохраняет прежнее значение). UI всегда шлёт
+ * значениe или `null`: пустая строка путает семантику двух разных намерений.
  */
 export interface AgentSavePayload {
   id: string
   display_name?: string
   description?: string
-  provider?: string
-  model?: string
+  provider?: string | null
+  model?: string | null
   temperature?: number | null
   top_p?: number
   top_k?: number

@@ -235,3 +235,81 @@ describe('mergeModelGroups — догрузка страницы', () => {
     expect(merged.find((g) => g.provider.name === 'b')!.models).toHaveLength(1)
   })
 })
+
+describe('modelsApi — правка и удаление модели (admin)', () => {
+  it('updateModel: PATCH /models/:id с телом изменённых полей', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ id: 'itphx/m1', name: 'm1', provider: 'itphx', displayName: 'Human', enabled: true }),
+    )
+
+    const model = await modelsApi.updateModel('itphx/m1', { displayName: 'Human', description: 'note' })
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/v2/models/itphx%2Fm1')
+    expect(init.method).toBe('PATCH')
+    expect(JSON.parse(init.body as string)).toEqual({ displayName: 'Human', description: 'note' })
+    expect(model.displayName).toBe('Human')
+  })
+
+  it('updateModel: id кодируется в пути (косая черта провайдера)', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ id: 'a/b', name: 'b', provider: 'a', enabled: true }))
+
+    await modelsApi.updateModel('a/b', { enabled: false })
+
+    const [url] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/v2/models/a%2Fb')
+  })
+
+  it('deleteModel: без force — DELETE без query', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(null, 204))
+
+    await modelsApi.deleteModel('itphx/m1')
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/v2/models/itphx%2Fm1')
+    expect(init.method).toBe('DELETE')
+  })
+
+  it('deleteModel: force добавляет ?force=1 и не прячет 409 MODEL_IN_USE', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(
+        {
+          error: {
+            code: 'MODEL_IN_USE',
+            message: 'used',
+            details: { refs: [{ kind: 'agent', id: 'assistant' }] },
+          },
+        },
+        409,
+      ),
+    )
+
+    await expect(modelsApi.deleteModel('itphx/m1', { force: true })).rejects.toMatchObject({
+      status: 409,
+      code: 'MODEL_IN_USE',
+      details: { refs: [{ kind: 'agent', id: 'assistant' }] },
+    })
+    const [url] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/v2/models/itphx%2Fm1?force=1')
+  })
+
+  it('fetchModels: skipped_removed и error_details сохраняются', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        fetched: 2,
+        new: 0,
+        enriched: 1,
+        skipped_removed: 3,
+        errors: ['itphx: auth_failed: 401'],
+        error_details: [{ provider: 'itphx', kind: 'auth_failed', status: 401, message: 'Unauthorized' }],
+      }),
+    )
+
+    const result = await modelsApi.fetchModels()
+
+    expect(result.skipped_removed).toBe(3)
+    expect(result.error_details).toEqual([
+      { provider: 'itphx', kind: 'auth_failed', status: 401, message: 'Unauthorized' },
+    ])
+  })
+})

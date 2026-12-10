@@ -27,8 +27,8 @@ import type { ToolRegistry } from '../tools/registry.js';
 
 const DEFINITIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'definitions');
 
-import { normalizeAgentModes } from './normalize.js';
-export { normalizeAgentModes };
+import { normalizeAgentModes, normalizeAgentModel } from './normalize.js';
+export { normalizeAgentModes, normalizeAgentModel };
 
 interface AgentDefFile {
   id: string;
@@ -93,7 +93,9 @@ export function createAgentRegistry(
     if (!existsSync(overridePath)) return sysAgent;
     try {
       const override = JSON.parse(readFileSync(overridePath, 'utf-8')) as AgentDefinition;
-      const merged = { ...sysAgent, ...override };
+      // Модель могла быть сохранена с префиксом провайдера
+      // (`<provider>/<model>`) старым UI — читаем нормализованное значение.
+      const merged = normalizeAgentModel({ ...sysAgent, ...override });
       merged.agentMode = normalizeAgentModes(merged.agentMode);
       return merged;
     } catch {
@@ -162,6 +164,6 @@ export function registerStoredAgents(
     const merged: AgentDefinition = current
       ? { ...current, ...stored, id, isOverridden: true }
       : { ...stored, id, isOverridden: true };
-    registry.register(merged);
+    registry.register(normalizeAgentModel(merged));
   }
 }

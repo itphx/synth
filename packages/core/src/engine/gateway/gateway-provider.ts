@@ -21,7 +21,7 @@ import {
   type LlmFilterVerdictKind,
 } from '@itphx/synth-shared';
 
-import { BaseProvider, resolveSystemPromptText, type DetailedModelInfo, type LLMMessage, type SystemPromptInput, type CancellationToken, type ChatOptions } from '../../providers/base.js';
+import { BaseProvider, resolveSystemPromptText, type DetailedModelInfo, type LLMMessage, type SystemPromptInput, type CancellationToken, type ChatOptions, type ModelCatalogOptions, type ModelCatalogResult } from '../../providers/base.js';
 import { repairToolPairing } from '../../providers/tool-pairing.js';
 import { ProviderError, RateLimitError } from '../../providers/exceptions.js';
 import type { DebugCollector } from '../../debug.js';
@@ -581,6 +581,16 @@ export class GatewayProvider extends BaseProvider {
 
   async listModelsDetailed(): Promise<DetailedModelInfo[]> {
     return this._inner.listModelsDetailed();
+  }
+
+  /**
+   * Каталог с причиной неудачи — прозрачно во внутренний провайдер: это
+   * диагностическое чтение (проверка провайдера/синхронизация каталога), а не
+   * LLM-вызов, поэтому guard/аудит сюда не применяются (инвариант 3 касается
+   * `.chat`/`.chatAsync`/`.embed`).
+   */
+  async listModelsChecked(opts?: ModelCatalogOptions): Promise<ModelCatalogResult> {
+    return this._inner.listModelsChecked(opts);
   }
 
   private async _prepare(

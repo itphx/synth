@@ -9,7 +9,7 @@ import type { AgentRoleResult } from './agents.js';
 import { JsonStore } from '../../storage/json-store.js';
 import { ContextConfig } from '../../engine/context/config.js';
 import { DEFAULT_AGENT_ID } from '../../engine/agents/index.js';
-import type { AgentDefinition } from '@itphx/synth-shared';
+import type { AgentDefinition, ModelConfig } from '@itphx/synth-shared';
 import type { AuthKit } from '../../auth/local.js';
 
 /**
@@ -23,6 +23,8 @@ interface AgentListItem {
   effort?: string | null;
   groups?: string[] | null;
   is_builtin?: boolean;
+  provider?: string | null;
+  model?: string | null;
   executor_profile?: string | null;
   allowed_profiles?: string[] | null;
   browser_profile?: string | null;
@@ -945,5 +947,199 @@ describe('Agent API Routes — браузерный профиль агента 
     expect(noDefault.status).toBe(400);
     expect((await noDefault.json() as { error: { message: string } }).error.message)
       .toContain('по умолчанию');
+  });
+});
+
+/**
+ * Пара `provider`/`model` агента (п.10): в запись попадает **имя** модели
+ * (`ModelConfig.name`), а не id каталога (`<provider>/<modelId>`); `null`
+ * очищает override, отсутствие поля — «не менять»; пара проверяется по каталогу.
+ */
+describe('Agent API Routes — пара «провайдер/модель»', () => {
+  let tmpDir: string;
+  let store: JsonStore<AgentDefinition>;
+
+  /** Минимальный каталог моделей (`modelStore.list()`). */
+  const CATALOG: ModelConfig[] = [
+    { id: 'openai/gpt-4o', name: 'gpt-4o', provider: 'openai', enabled: true },
+    { id: 'openai/gpt-4o-mini', name: 'gpt-4o-mini', provider: 'openai', enabled: true },
+    { id: 'anthropic/claude-sonnet', name: 'claude-sonnet', provider: 'anthropic', enabled: true },
+    // Одноимённая модель у двух провайдеров — провайдер не выводится однозначно.
+    { id: 'openai/shared-model', name: 'shared-model', provider: 'openai', enabled: true },
+    { id: 'anthropic/shared-model', name: 'shared-model', provider: 'anthropic', enabled: true },
+  ];
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-core-agents-model-'));
+    store = new JsonStore<AgentDefinition>({ dataDir: tmpDir, subdir: 'agents' });
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function createTestApp(catalog: ModelConfig[] | null = CATALOG) {
+    const app = new Hono();
+    app.route('/api/v2/agents', createAgentRoutes(createMockAuth(), store, undefined, undefined, {
+      ...(catalog ? { modelCatalog: async () => catalog } : {}),
+    }));
+    return app;
+  }
+
+  async function postAgent(app: Hono, body: Record<string, unknown>) {
+    return app.request('/api/v2/agents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  }
+
+  it('сохраняет имя модели, а не id каталога; пара из каталога принимается', async () => {
+    const app = createTestApp();
+    const res = await postAgent(app, { id: 'pair-ok', provider: 'openai', model: 'gpt-4o-mini' });
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as AgentWriteBody;
+    expect(body.model).toBe('gpt-4o-mini');
+    expect((await store.load('pair-ok'))?.model).toBe('gpt-4o-mini');
+  });
+
+  it('снимает префикс провайдера при записи (нормализация идемпотентна)', async () => {
+    const app = createTestApp();
+    const res = await postAgent(app, {
+      id: 'pair-prefixed',
+      provider: 'openai',
+      model: 'openai/gpt-4o',
+    });
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as AgentWriteBody;
+    expect(body.model).toBe('gpt-4o');
+    expect((await store.load('pair-prefixed'))?.model).toBe('gpt-4o');
+  });
+
+  it('уже сохранённый префикс срезается при чтении (GET /agents/all, GET /agents/:id)', async () => {
+    // Запись «как её оставил старый UI»: id каталога в поле model.
+    const legacy: AgentDefinition = {
+      id: 'legacy-prefixed',
+      displayName: 'Legacy',
+      capabilities: [],
+      enabled: true,
+      provider: 'openai',
+      model: 'openai/gpt-4o-mini',
+      isOverridden: true,
+    };
+    await store.save('legacy-prefixed', legacy);
+    const app = createTestApp();
+    const list = await app.request('/api/v2/agents/all');
+    const listBody = (await list.json()) as AgentListBody;
+    const item = listBody.agents.find((a) => a.id === 'legacy-prefixed');
+    expect(item?.model).toBe('gpt-4o-mini');
+
+    const detail = await app.request('/api/v2/agents/legacy-prefixed');
+    const detailBody = (await detail.json()) as AgentDefinition;
+    expect(detailBody.model).toBe('gpt-4o-mini');
+
+    // На диске запись не переписывается — нормализация только на чтении.
+    expect((await store.load('legacy-prefixed'))?.model).toBe('openai/gpt-4o-mini');
+  });
+
+  it('пара вне каталога → 400 VALIDATION_ERROR с понятным текстом', async () => {
+    const app = createTestApp();
+    const res = await postAgent(app, { id: 'pair-bad', provider: 'openai', model: 'нет-такой' });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as ApiErrorBody;
+    expect(body.error.code).toBe('VALIDATION_ERROR');
+    expect(body.error.message).toContain('openai/нет-такой');
+    expect(body.error.message).toContain('gpt-4o');
+    expect(await store.load('pair-bad')).toBeNull();
+  });
+
+  it('модель без провайдера: однозначное совпадение выводит провайдера', async () => {
+    const app = createTestApp();
+    const res = await postAgent(app, { id: 'pair-infer', model: 'claude-sonnet' });
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as AgentWriteBody;
+    expect(body.provider).toBe('anthropic');
+    expect(body.model).toBe('claude-sonnet');
+  });
+
+  it('модель без провайдера: неоднозначно/не найдено → 400', async () => {
+    const app = createTestApp();
+    const ambiguous = await postAgent(app, { id: 'pair-ambiguous', model: 'shared-model' });
+    expect(ambiguous.status).toBe(400);
+    expect((await ambiguous.json() as ApiErrorBody).error.message).toContain('openai, anthropic');
+
+    const unknown = await postAgent(app, { id: 'pair-unknown', model: 'нет-такой' });
+    expect(unknown.status).toBe(400);
+    expect((await unknown.json() as ApiErrorBody).error.message).toContain('нет-такой');
+  });
+
+  it('null очищает override провайдера и модели, отсутствие поля — не меняет', async () => {
+    const app = createTestApp();
+    await postAgent(app, { id: 'pair-reset', provider: 'openai', model: 'gpt-4o' });
+
+    // Поле не передано — прежнее значение остаётся.
+    const kept = await postAgent(app, { id: 'pair-reset', display_name: 'Kept' });
+    expect(kept.status).toBe(200);
+    const keptBody = (await kept.json()) as AgentWriteBody;
+    expect(keptBody.provider).toBe('openai');
+    expect(keptBody.model).toBe('gpt-4o');
+
+    // `null` — явная очистка (UI: пункт «По умолчанию»).
+    const cleared = await postAgent(app, { id: 'pair-reset', provider: null, model: null });
+    expect(cleared.status).toBe(200);
+    const clearedBody = (await cleared.json()) as AgentWriteBody;
+    expect(clearedBody.provider ?? null).toBeNull();
+    expect(clearedBody.model ?? null).toBeNull();
+    const stored = await store.load('pair-reset');
+    expect(stored?.provider).toBeUndefined();
+    expect(stored?.model).toBeUndefined();
+  });
+
+  it('правка без полей пары не валидируется (модель могли убрать из каталога)', async () => {
+    const app = createTestApp();
+    await postAgent(app, { id: 'pair-untouched', provider: 'openai', model: 'gpt-4o' });
+
+    // Модель исчезла из каталога, но правка её не касается — сохранение проходит.
+    const appWithoutModel = createTestApp(CATALOG.filter((m) => m.name !== 'gpt-4o'));
+    const res = await postAgent(appWithoutModel, { id: 'pair-untouched', display_name: 'Renamed' });
+    expect(res.status).toBe(200);
+    expect((await store.load('pair-untouched'))?.model).toBe('gpt-4o');
+  });
+
+  it('model без provider: провайдер записи устарел — выводится из каталога', async () => {
+    const app = createTestApp();
+    await postAgent(app, { id: 'pair-reinfer', provider: 'openai', model: 'gpt-4o' });
+
+    const res = await postAgent(app, { id: 'pair-reinfer', model: 'claude-sonnet' });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as AgentWriteBody;
+    expect(body.provider).toBe('anthropic');
+    expect(body.model).toBe('claude-sonnet');
+  });
+
+  it('provider: null при сохранённой модели — не ошибка (провайдер выберет сессия)', async () => {
+    const app = createTestApp();
+    await postAgent(app, { id: 'pair-cleared-provider', provider: 'openai', model: 'gpt-4o' });
+
+    const res = await postAgent(app, { id: 'pair-cleared-provider', provider: null });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as AgentWriteBody;
+    expect(body.provider ?? null).toBeNull();
+    expect(body.model).toBe('gpt-4o');
+  });
+
+  it('каталог пуст/недоступен — проверка пары не блокирует сохранение', async () => {
+    const empty = createTestApp([]);
+    const res = await postAgent(empty, { id: 'pair-nocatalog', provider: 'openai', model: 'whatever' });
+    expect(res.status).toBe(201);
+
+    const app = new Hono();
+    app.route('/api/v2/agents', createAgentRoutes(createMockAuth(), store, undefined, undefined, {
+      modelCatalog: async () => {
+        throw new Error('storage down');
+      },
+    }));
+    const failing = await postAgent(app, { id: 'pair-failing', provider: 'openai', model: 'whatever' });
+    expect(failing.status).toBe(201);
   });
 });

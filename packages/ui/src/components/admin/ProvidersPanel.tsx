@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { synthApi, type ProviderInfo } from '@/lib/api/synthApi'
+import {
+  synthApi,
+  type ProviderDeleteResult,
+  type ProviderInfo,
+  type ProviderTestResult,
+} from '@/lib/api/synthApi'
+import { isNetworkError } from '@/lib/api/errors'
 import { Icon } from '@/components/icon/Icon'
 import { cn } from '@/lib/utils'
 import { useI18n } from '@/lib/i18n'
@@ -34,6 +40,31 @@ interface FetchIconResult {
   icon?: string | null
   error?: string
   source?: string
+}
+
+/**
+ * Визуальное состояние блока результата проверки: тон + подпись + пояснение.
+ *
+ * `reason` сервера различает причины, которые человек исправляет по-разному:
+ * неверный ключ (`auth_failed`), недоступный хост (`unreachable`), каталог есть
+ * а вызов модели нет (`degraded`). Один общий «ошибка» тут бесполезен.
+ */
+type ProbeTone = 'success' | 'notice' | 'error' | 'muted'
+
+interface ProbeState {
+  tone: ProbeTone
+  title: string
+  /** Текст причины от бэкенда (уже очищен от секретов) или пояснение. */
+  detail?: string
+  /** Подсказка, что делать (для отказов с известной причиной). */
+  hint?: string
+}
+
+const PROBE_TONE_CLASS: Record<ProbeTone, string> = {
+  success: 'bg-status-success/10 border-status-success/30 text-status-success',
+  notice: 'bg-status-warning/10 border-status-warning/30 text-status-warning',
+  error: 'bg-status-error/10 border-status-error/30 text-status-error',
+  muted: 'bg-muted border-border text-muted-foreground',
 }
 
 const IconPickerSection = ({ title, children }: { title: string; children: React.ReactNode }) => {
@@ -82,7 +113,16 @@ export const ProvidersPanel = () => {
   const [fetchingIcon, setFetchingIcon] = useState(false)
   const [fetchedIcon, setFetchedIcon] = useState<FetchIconResult | null>(null)
   const [iconUncompressed, setIconUncompressed] = useState(false)
-  const [testResult, setTestResult] = useState<{ id?: string; status?: string; error?: string; models?: string[] } | null>(null)
+  // Проверка провайдера: `testingName` блокирует повторное нажатие (проверка
+  // ходит в сеть до минуты), `testChat` — пробный вызов модели (по умолчанию включён).
+  const [testingName, setTestingName] = useState<string | null>(null)
+  const [testChat, setTestChat] = useState(true)
+  const [testResult, setTestResult] = useState<{ id: string; result: ProviderTestResult } | null>(null)
+  // Удаление: спиннер на время запроса, сводка каскада после успеха и видимый
+  // блок ошибки вместо молчаливого `catch {}`.
+  const [deletingName, setDeletingName] = useState<string | null>(null)
+  const [deleteResult, setDeleteResult] = useState<{ id: string; summary: ProviderDeleteResult } | null>(null)
+  const [deleteError, setDeleteError] = useState('')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -184,23 +224,77 @@ export const ProvidersPanel = () => {
     }
   }
 
+  /**
+   * Удаление провайдера — с предупреждением о каскаде **до** запроса.
+   *
+   * Сколько моделей уйдёт вместе с ним, узнаём отдельным запросом (`total`
+   * страницы с фильтром по провайдеру): без числа предупреждение «будут удалены
+   * N моделей» превратилось бы в общую фразу. Не удалось узнать — подтверждение
+   * без числа, но всё равно с предупреждением.
+   */
   const handleDelete = async (name: string) => {
-    if (!(await confirm({ title: t('admin.providers.confirmDelete', { name }), variant: 'danger' }))) return
+    if (deletingName !== null) return
+    const modelCount = await synthApi
+      .getModelsPage({ provider: name, limit: 1 })
+      .then((page) => page.total)
+      .catch(() => null)
+    const cascade =
+      modelCount === null
+        ? t('admin.providers.deleteCascadeUnknown')
+        : t('admin.providers.deleteCascade', { count: modelCount })
+    const confirmed = await confirm({
+      title: t('admin.providers.confirmDelete', { name }),
+      message: cascade,
+      confirmLabel: t('common.delete'),
+      cancelLabel: t('common.cancel'),
+      variant: 'danger',
+    })
+    if (!confirmed) return
+
+    setDeleteError('')
+    setDeleteResult(null)
+    setDeletingName(name)
     try {
-      await synthApi.deleteProvider(name)
+      const summary = await synthApi.deleteProvider(name)
+      setDeleteResult({ id: name, summary })
       await load()
-    } catch {
-      // ignore
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : t('admin.providers.deleteError'))
+    } finally {
+      setDeletingName(null)
     }
   }
 
+  /**
+   * Проверка провайдера: каталог + (по тумблеру) один короткий вызов модели.
+   *
+   * `reason`/`message` приходят и при `502` (тело не теряется — `testProvider`
+   * разбирает ответ любого статуса), поэтому блок результата показывает
+   * причину, а не общий текст «HTTP 502».
+   */
   const handleTest = async (name: string) => {
-    setTestResult({ id: name, status: 'testing' })
+    if (testingName !== null) return
+    setTestingName(name)
+    setTestResult(null)
     try {
-      const data = await synthApi.testProvider(name)
-      setTestResult(data)
+      const result = await synthApi.testProvider(name, { chat: testChat })
+      setTestResult({ id: name, result })
     } catch (err) {
-      setTestResult({ status: 'error', error: err instanceof Error ? err.message : t('common.error') })
+      // Сеть/таймаут инстанса: тело ответа недоступно, тут своя подсказка.
+      setTestResult({
+        id: name,
+        result: {
+          status: 'error',
+          reason: 'provider_error',
+          message: isNetworkError(err)
+            ? t('admin.providers.testNetworkError')
+            : err instanceof Error
+              ? err.message
+              : t('common.error'),
+        },
+      })
+    } finally {
+      setTestingName(null)
     }
   }
 
@@ -255,6 +349,58 @@ export const ProvidersPanel = () => {
   // модель — предупреждаем администратора вверху панели.
   const defaultDisabledProvider =
     providers.find((p) => p.is_default === true && p.enabled === false) ?? null
+
+  /**
+   * Разбор результата проверки в вид и подсказку. Каждая причина отказа — свой
+   * цвет и свой текст: `auth_failed` чинится ключом, `unreachable` — адресом,
+   * `degraded` — моделью/квотой провайдера.
+   */
+  const probeState = (result: ProviderTestResult): ProbeState => {
+    const detail = result.message || result.error
+    switch (result.reason) {
+      case 'ok':
+        return { tone: 'success', title: t('admin.providers.testOk'), detail }
+      case 'degraded':
+        return {
+          tone: 'notice',
+          title: t('admin.providers.testDegraded'),
+          detail: result.chat_error?.message ?? detail,
+          hint: t('admin.providers.testChatFailed'),
+        }
+      case 'auth_failed':
+        return { tone: 'error', title: t('admin.providers.testAuthFailed'), detail }
+      case 'unreachable':
+        return { tone: 'error', title: t('admin.providers.testUnreachable'), detail }
+      case 'timeout':
+        return { tone: 'error', title: t('admin.providers.testTimeout'), detail }
+      case 'bad_response':
+        return { tone: 'error', title: t('admin.providers.testBadResponse'), detail }
+      case 'not_supported':
+        return { tone: 'notice', title: t('admin.providers.testNotSupported'), detail }
+      case 'provider_error':
+        return { tone: 'error', title: t('admin.providers.testProviderError'), detail }
+      default:
+        break
+    }
+    // legacy/неизвестный ответ: остаётся только текст сервера
+    if (result.status === 'disabled') {
+      return { tone: 'muted', title: t('admin.providers.providerDisabled'), detail }
+    }
+    if (result.status === 'ok') return { tone: 'success', title: t('admin.providers.connectedSuccess') }
+    return { tone: 'error', title: t('admin.providers.testProviderError'), detail }
+  }
+
+  /** Сводка каскада удаления по-человечески (роли дефолтов, не сырые коды). */
+  const describeClearedDefaults = (summary: ProviderDeleteResult): string => {
+    if (summary.cleared_defaults.length === 0) return t('admin.providers.deleteDefaultsNone')
+    return summary.cleared_defaults
+      .map((kind) =>
+        kind === 'provider-default'
+          ? t('admin.providers.deleteDefaultProviderDefault')
+          : t('admin.providers.deleteDefaultInstanceDefault'),
+      )
+      .join(', ')
+  }
 
   return (
     <TooltipProvider>
@@ -505,30 +651,119 @@ export const ProvidersPanel = () => {
         </SettingsSection>
       )}
 
-      {testResult && (
-        <div className={cn(
-          'rounded-lg border p-4 text-sm min-w-0 break-words',
-          testResult.status === 'testing' ? 'bg-status-info/10 border-status-info/30 text-status-info' :
-          testResult.status === 'ok' ? 'bg-status-success/10 border-status-success/30 text-status-success' :
-          testResult.status === 'disabled' ? 'bg-muted border-border text-muted-foreground' :
-          'bg-status-error/10 border-status-error/30 text-status-error'
-        )}>
-          <div className="flex items-center justify-between gap-2 min-w-0">
-            <span className="font-medium min-w-0 break-words">{testResult.id}</span>
-            <button onClick={() => setTestResult(null)} className="size-[var(--control-height)] inline-flex items-center justify-center shrink-0 text-current opacity-50 hover:opacity-100" aria-label={t('common.close')}><Icon name="close" className="size-4" /></button>
-          </div>
-          {testResult.status === 'testing' && <p className="mt-1">{t('admin.providers.testing')}</p>}
-          {testResult.status === 'ok' && (
-            <div className="mt-1">
-              <p>{t('admin.providers.connectedSuccess')}</p>
-              {testResult.models && (() => {
-                const modelsPart = testResult.models.slice(0, 10).join(', ') + (testResult.models.length > 10 ? t('admin.providers.moreModels', { count: testResult.models.length - 10 }) : '')
-                return <p className="text-xs mt-1 min-w-0 break-words">{t('admin.providers.modelsList', { list: modelsPart })}</p>
-              })()}
-            </div>
+      {/* Тип проверки: пробный вызов модели — по умолчанию включён (без него
+          проверка снова говорит «жив» при мёртвом вызове). */}
+      <SettingsSection id="providers-test">
+        <ToggleField
+          label={t('admin.providers.testChat')}
+          description={t('admin.providers.testChatHint')}
+          enabled={testChat}
+          onToggle={() => setTestChat((value) => !value)}
+        />
+      </SettingsSection>
+
+      {testingName && (
+        <div
+          data-testid="providers-test-progress"
+          className={cn(
+            'rounded-lg border p-4 text-sm min-w-0 break-words',
+            PROBE_TONE_CLASS.notice,
           )}
-          {testResult.status === 'disabled' && <p className="mt-1">{t('admin.providers.providerDisabled')}</p>}
-          {testResult.status === 'error' && <p className="mt-1 min-w-0 break-words">{testResult.error}</p>}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Icon name="loader-2" className="size-4 shrink-0 animate-spin" />
+            <span className="font-medium min-w-0 break-words">{testingName}</span>
+            <span className="min-w-0 break-words">{t('admin.providers.testing')}</span>
+          </div>
+        </div>
+      )}
+
+      {testResult && (() => {
+        const state = probeState(testResult.result)
+        const result = testResult.result
+        return (
+          <div
+            data-testid="providers-test-result"
+            data-tone={state.tone}
+            data-reason={result.reason ?? ''}
+            role={state.tone === 'error' ? 'alert' : 'status'}
+            className={cn('rounded-lg border p-4 text-sm min-w-0 break-words', PROBE_TONE_CLASS[state.tone])}
+          >
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <span className="font-medium min-w-0 break-words">{testResult.id}</span>
+              <button
+                onClick={() => setTestResult(null)}
+                className="size-[var(--control-height)] inline-flex items-center justify-center shrink-0 text-current opacity-50 hover:opacity-100"
+                aria-label={t('common.close')}
+              >
+                <Icon name="close" className="size-4" />
+              </button>
+            </div>
+            <p className="mt-1 min-w-0 break-words">{state.title}</p>
+            {state.hint && <p className="mt-1 text-xs min-w-0 break-words">{state.hint}</p>}
+            {state.detail && (
+              <p className="mt-1 text-xs min-w-0 break-words" data-testid="providers-test-message">
+                {state.detail}
+              </p>
+            )}
+            {result.http_status !== undefined && (
+              <p className="mt-1 text-xs opacity-80" data-testid="providers-test-http-status">
+                {t('admin.providers.testHttpStatus', { status: String(result.http_status) })}
+              </p>
+            )}
+            {result.chat === 'skipped' && (
+              <p className="mt-1 text-xs opacity-80">{t('admin.providers.testChatSkipped')}</p>
+            )}
+            {result.status === 'ok' && result.models && result.models.length > 0 && (
+              <p className="mt-1 text-xs min-w-0 break-words">
+                {t('admin.providers.modelsList', {
+                  list:
+                    result.models.slice(0, 10).join(', ') +
+                    (result.models.length > 10
+                      ? t('admin.providers.moreModels', { count: result.models.length - 10 })
+                      : ''),
+                })}
+              </p>
+            )}
+          </div>
+        )
+      })()}
+
+      {deleteResult && (
+        <div
+          data-testid="providers-delete-summary"
+          role="status"
+          className="rounded-lg border border-status-success/30 bg-status-success/10 p-3 text-sm text-status-success min-w-0 break-words"
+        >
+          <p className="font-medium min-w-0 break-words">
+            {t('admin.providers.deleteSummaryTitle')}: {deleteResult.id}
+          </p>
+          <p className="mt-1 text-xs">
+            {t('admin.providers.deleteSummaryModels', { count: deleteResult.summary.removed_models })}
+          </p>
+          <p className="mt-0.5 text-xs">
+            {t('admin.providers.deleteSummaryDefaults', {
+              list: describeClearedDefaults(deleteResult.summary),
+            })}
+          </p>
+        </div>
+      )}
+
+      {deleteError && (
+        <div
+          data-testid="providers-delete-error"
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-status-error/30 bg-status-error/10 p-3 text-sm text-status-error min-w-0 break-words"
+        >
+          <Icon name="error-warning" className="mt-0.5 size-4 shrink-0" />
+          <span className="min-w-0 break-words">{deleteError}</span>
+          <button
+            onClick={() => setDeleteError('')}
+            className="ml-auto size-[var(--control-height)] inline-flex items-center justify-center shrink-0 opacity-70 hover:opacity-100"
+            aria-label={t('common.close')}
+          >
+            <Icon name="close" className="size-4" />
+          </button>
         </div>
       )}
 
@@ -557,15 +792,34 @@ export const ProvidersPanel = () => {
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-1 shrink-0">
-                  <Button variant="ghost" onClick={() => handleTest(p.name)}>{t('admin.providers.test')}</Button>
+                  <Button
+                    variant="ghost"
+                    onClick={() => void handleTest(p.name)}
+                    // Проверка ходит в сеть до минуты: без блокировки кнопка
+                    // отправлялась повторно и плодила параллельные запросы.
+                    disabled={testingName !== null}
+                    aria-busy={testingName === p.name || undefined}
+                    data-testid={`provider-test-${p.name}`}
+                  >
+                    {testingName === p.name && (
+                      <Icon name="loader-2" className="size-3.5 animate-spin" />
+                    )}
+                    {t('admin.providers.test')}
+                  </Button>
                   <Button variant="ghost" onClick={() => handleEdit(p)} className="size-[var(--control-height)] p-0" aria-label={t('admin.providers.edit')}><Icon name="edit-2" className="size-3.5" /></Button>
                   <Button
                     variant="ghost"
-                    onClick={() => handleDelete(p.name)}
+                    onClick={() => void handleDelete(p.name)}
+                    disabled={deletingName !== null}
+                    aria-busy={deletingName === p.name || undefined}
+                    data-testid={`provider-delete-${p.name}`}
                     className="size-[var(--control-height)] p-0 hover:bg-status-error/10 hover:text-status-error"
                     aria-label={t('common.delete')}
                   >
-                    <Icon name="delete-bin" className="size-3.5" />
+                    <Icon
+                      name={deletingName === p.name ? 'loader-2' : 'delete-bin'}
+                      className={cn('size-3.5', deletingName === p.name && 'animate-spin')}
+                    />
                   </Button>
                 </div>
               </div>

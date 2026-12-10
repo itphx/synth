@@ -90,6 +90,60 @@ export function readRetryAfterSeconds(
   return parseRetryAfterSeconds(raw, now)
 }
 
+/** Ответ с телом **и** статусом (в т.ч. не-2xx) — см. `fetchJSONAnyStatus`. */
+export interface JSONStatusResponse<T> {
+  /** HTTP-статус ответа. */
+  status: number
+  /** Тело разобралось как JSON (иначе `null`). */
+  data: T | null
+}
+
+/**
+ * Разбор ответа с телом при **любом** статусе.
+ *
+ * Нужен там, где сервер отдаёт осмысленный результат и на ошибке тоже:
+ * `POST /providers/:name/test` отвечает `502` вместе с разбором проверки
+ * (`status`/`reason`/`message`/`catalog_error`/`chat_error`). Через `fetchJSON`
+ * это тело терялось: вызывающий видел только текст «HTTP 502» и не мог показать
+ * причину отказа (`auth_failed` ≠ `timeout` ≠ `degraded`).
+ *
+ * Исключения — ровно те же, что у обычного `fetch`: сеть/таймаут. `401`
+ * обрабатывается как в `fetchJSON` (сессия истекла → разлогин).
+ */
+export async function fetchJSONAnyStatus<T>(
+  url: string,
+  options?: FetchJSONOptions,
+): Promise<JSONStatusResponse<T>> {
+  const { timeoutMs, signal: externalSignal, ...init } = options ?? {}
+  const method = (init.method ?? 'GET').toUpperCase()
+  const isIdempotentRead = method === 'GET' || method === 'HEAD'
+  const useTimeout = timeoutMs !== undefined || (isIdempotentRead && !externalSignal)
+  const deadline = useTimeout
+    ? createTimeoutSignal(timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS, externalSignal)
+    : null
+  const requestSignal = deadline?.signal ?? externalSignal
+
+  let response: Response
+  try {
+    response = await fetch(url, {
+      ...init,
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...init.headers,
+      },
+      ...(requestSignal ? { signal: requestSignal } : {}),
+    })
+  } finally {
+    deadline?.cleanup()
+  }
+
+  if (response.status === 401) handleUnauthorized(url)
+  if (response.status === 204) return { status: response.status, data: null }
+  const data = (await response.json().catch(() => null)) as T | null
+  return { status: response.status, data }
+}
+
 export async function fetchJSON<T>(url: string, options?: FetchJSONOptions): Promise<T> {
   const { timeoutMs, signal: externalSignal, ...init } = options ?? {}
   const method = (init.method ?? 'GET').toUpperCase()

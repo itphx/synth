@@ -1,5 +1,12 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { fetchModelsCatalog, parseTokenPricing, toNonNegativeNumber, ProviderFactory } from './base.js';
+import {
+  fetchModelsCatalog,
+  fetchModelsCatalogChecked,
+  classifyCatalogStatus,
+  parseTokenPricing,
+  toNonNegativeNumber,
+  ProviderFactory,
+} from './base.js';
 import './index.js';
 
 describe('ProviderFactory._normalizeUrl — Ollama (нативный /api/chat)', () => {
@@ -151,7 +158,6 @@ describe('fetchModelsCatalog — конверт { data: [...] } и очистк�
       headers: { 'Content-Type': 'application/json' },
     });
   }
-
   it('разбирает data[] и передаёт заголовки', async () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ data: [{ id: 'a' }, { id: 'b' }] }));
     vi.stubGlobal('fetch', fetchMock);
@@ -187,6 +193,136 @@ describe('fetchModelsCatalog — конверт { data: [...] } и очистк�
 
     await expect(fetchModelsCatalog('http://example.test/models', {})).resolves.toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+/**
+ * `fetchModelsCatalogChecked` — каталог **вместе с причиной неудачи**.
+ *
+ * Best-effort `fetchModelsCatalog` отвечал пустым массивом на любую проблему, и
+ * проверка провайдера (`POST /providers/:name/test`) не могла отличить «нет
+ * моделей» от «ключ не принят», а `POST /models/fetch` — сообщить причину в
+ * `errors[]`. Классификация — единый шов, её и проверяем: машинный код
+ * (`auth_failed`/`unreachable`/`timeout`/`bad_response`/`provider_error`/
+ * `not_supported`) и безопасное сообщение (HTML шлюза не протекает).
+ */
+describe('fetchModelsCatalogChecked — причина неудачи каталога', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('401/403 → auth_failed со статусом (ключ не принят)', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{"error":"bad key"}', { status: 401 })));
+    const unauthorized = await fetchModelsCatalogChecked('http://example.test/models', {});
+    expect(unauthorized.records).toEqual([]);
+    expect(unauthorized.error).toMatchObject({ kind: 'auth_failed', status: 401 });
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('forbidden', { status: 403 })));
+    const forbidden = await fetchModelsCatalogChecked('http://example.test/models', {});
+    expect(forbidden.error).toMatchObject({ kind: 'auth_failed', status: 403 });
+  });
+
+  it('5xx → provider_error, тело ошибки очищено от разметки', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
+      '<html><body><h1>502 Bad Gateway</h1></body></html>',
+      { status: 502 },
+    )));
+
+    const result = await fetchModelsCatalogChecked('http://example.test/models', {});
+
+    expect(result.error?.kind).toBe('provider_error');
+    expect(result.error?.status).toBe(502);
+    expect(result.error?.message).not.toContain('<');
+    expect(result.error?.message).toContain('502 Bad Gateway');
+  });
+
+  it('404/405/501 → not_supported (провайдер не перечисляет модели — это не поломка)', async () => {
+    for (const status of [404, 405, 501]) {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('nope', { status })));
+      const result = await fetchModelsCatalogChecked('http://example.test/models', {});
+      expect(result.error).toMatchObject({ kind: 'not_supported', status });
+    }
+  });
+
+  it('ECONNREFUSED в cause → unreachable (undici кладёт код в cause)', async () => {
+    const err = new TypeError('fetch failed');
+    (err as unknown as { cause: unknown }).cause = Object.assign(new Error('connect ECONNREFUSED'), {
+      code: 'ECONNREFUSED',
+    });
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(err));
+
+    const result = await fetchModelsCatalogChecked('http://example.test/models', {});
+
+    expect(result.error?.kind).toBe('unreachable');
+    // Статуса не было — поле не подставляется (не путать с `status: 0`).
+    expect(result.error).not.toHaveProperty('status');
+  });
+
+  it('таймаут (AbortError) → timeout', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(
+      new DOMException('This operation was aborted', 'AbortError'),
+    ));
+
+    const result = await fetchModelsCatalogChecked('http://example.test/models', {});
+
+    expect(result.error?.kind).toBe('timeout');
+  });
+
+  it('невалидный JSON / ответ без массива data → bad_response', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('not-json', { status: 200 })));
+    const invalid = await fetchModelsCatalogChecked('http://example.test/models', {});
+    expect(invalid.error?.kind).toBe('bad_response');
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({ data: 'nope' }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )));
+    const wrongShape = await fetchModelsCatalogChecked('http://example.test/models', {});
+    expect(wrongShape.error?.kind).toBe('bad_response');
+    expect(wrongShape.error?.message).toContain('data');
+  });
+
+  it('успех: записи возвращаются без error, заголовки уходят, причины нет', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({ data: [{ id: 'a' }, { id: 'b' }] }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    ));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await fetchModelsCatalogChecked(
+      'http://example.test/models',
+      { Authorization: 'Bearer k' },
+      5000,
+    );
+
+    expect(result.records).toEqual([{ id: 'a' }, { id: 'b' }]);
+    expect(result.error).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://example.test/models',
+      expect.objectContaining({ headers: { Authorization: 'Bearer k' } }),
+    );
+  });
+
+  it('таймер снимается и на ошибке (finally)', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('boom')));
+
+    await fetchModelsCatalogChecked('http://example.test/models', {});
+
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('classifyCatalogStatus: 401/403 — auth, 404/405/501 — not_supported, прочее — provider_error', () => {
+    expect(classifyCatalogStatus(401).kind).toBe('auth_failed');
+    expect(classifyCatalogStatus(403).kind).toBe('auth_failed');
+    expect(classifyCatalogStatus(404).kind).toBe('not_supported');
+    expect(classifyCatalogStatus(405).kind).toBe('not_supported');
+    expect(classifyCatalogStatus(501).kind).toBe('not_supported');
+    expect(classifyCatalogStatus(429).kind).toBe('provider_error');
+    expect(classifyCatalogStatus(500).kind).toBe('provider_error');
+    // Пустой `detail` — сообщение по статусу, без «undefined».
+    expect(classifyCatalogStatus(500).message).toBe('HTTP 500');
   });
 });
 

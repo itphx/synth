@@ -139,6 +139,10 @@ import { syncMcpManagerFromRegistry } from '../../engine/mcp/manager-sync.js';
 import { createMcpSecretGuard } from '../mcp-secret-guard.js';
 import { mergeMcpSeedDefaults } from './remote-mcp-seed.js';
 import { mergeLlmGatewayConfig, mergeSecurityConfig, mergePluginsConfig } from '../../storage/runtime-settings.js';
+// Проверка провайдера (`POST /providers/:name/test`) делает пробный LLM-вызов
+// через LLM Gateway (инвариант 3) — лимитер тот же по смыслу, что у прокси.
+import { RateLimiter } from '../../engine/gateway/rate-limiter.js';
+import { DISABLED_GATEWAY_CONFIG } from '../../engine/gateway/gateway-provider.js';
 import type { DefaultModelPair, LiveSessionMaxAge } from '../../storage/runtime-settings.js';
 import { resolveProjectWorkspace } from '../fs-workspace.js';
 import { LOCAL_USER_ID } from '../local-owner.js';
@@ -585,6 +589,36 @@ export function mountStandaloneRoutes(
       resolvePolicy: () => egressResolver.resolveTools(),
       log: currentEgressLog(),
     },
+    // Инвариант 3: пробный чат проверки — только через LLM Gateway, теми же
+    // журналом/паттернами/метриками, что у движка (`POST /providers/:name/test`).
+    probeGateway: {
+      // Live-конфиг: runtime-тумблер из UI приоритетнее config.yaml — тем же
+      // резолвером, что у оркестратора.
+      config: async () => mergeLlmGatewayConfig(
+        config.gatewayConfig,
+        await settingsStore.getLlmGatewaySettings(),
+      ) ?? null,
+      audit: deps.gatewayAuditLogger,
+      // Отдельный лимитер пробы (как у LLM-прокси): пул оркестратора не
+      // экспортируется, а проверка — редкая админская операция под своим
+      // rate-limit'ом роута (`testMiddleware`).
+      rateLimiter: new RateLimiter(
+        (config.gatewayConfig ?? DISABLED_GATEWAY_CONFIG).rateLimit.userPerMinute,
+        (config.gatewayConfig ?? DISABLED_GATEWAY_CONFIG).rateLimit.providerPerMinute,
+      ),
+      getPatterns: () => deps.gatewayPatternStore.getPatterns(),
+      payloadLogPath: deps.gatewayPayloadLogPath,
+      metrics: deps.metrics ?? null,
+    },
+    // Удаление провайдера — каскадное: модели уходят в tombstone (иначе
+    // `POST /models/fetch` создал бы их заново), дефолты на них чистятся.
+    modelsCascade: {
+      modelStore,
+      modelCache,
+      removals: deps.storageContext.modelRemovals,
+      getDefaultModel: async () => (await settingsStore.getDefaultModel()) ?? configDefaultModel(),
+      clearDefaultModel: () => settingsStore.clearDefaultModel(),
+    },
   }));
 
   // Models: remote-модели/провайдер читаются на каждый запрос (runtime-подключение).
@@ -611,6 +645,11 @@ export function mountStandaloneRoutes(
     onModelsChanged: modelsChangedPublisher(eventBus),
     getDefaultModel: async () => (await settingsStore.getDefaultModel()) ?? configDefaultModel(),
     setDefaultModel: (pair) => settingsStore.setDefaultModel(pair),
+    clearDefaultModel: () => settingsStore.clearDefaultModel(),
+    // Удаление модели проверяет ссылки (`AgentDefinition.model`, дефолты) и с
+    // `?force=1` очищает их; tombstone не даёт синхронизации её воссоздать.
+    agentStore,
+    removals: deps.storageContext.modelRemovals,
   }));
 
   // Agents
@@ -622,6 +661,9 @@ export function mountStandaloneRoutes(
     ...(executionProfiles ? { executionProfileCatalog: executionProfiles } : {}),
     // PROP-135 (браузерный контур): каталог браузерных профилей агента.
     ...(browserProfiles ? { browserProfileCatalog: browserProfiles } : {}),
+    // Пара `provider`/`model` агента проверяется по каталогу моделей: в запись
+    // должен попадать **имя** модели, а не id каталога.
+    modelCatalog: () => modelStore.list(),
     // Мутация реестра агентов → `agents.updated` (инстансный канал): админ-панель
     // «Агенты» и селекты агента перечитывают состав без перезагрузки страницы.
     onAgentsChanged: agentsChangedPublisher(eventBus),

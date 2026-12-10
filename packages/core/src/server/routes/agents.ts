@@ -1,13 +1,14 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { createMiddleware } from 'hono/factory';
-import type { AgentDefinition } from '@itphx/synth-shared';
+import type { AgentDefinition, ModelConfig } from '@itphx/synth-shared';
 import { SERVICE_SCOPE_SETS, EFFORT_LEVELS, isEffortLevel } from '@itphx/synth-shared';
 import type { JsonStoreLike } from '../../storage/json-store.js';
 import type { ContextFileRepository } from '../../storage/ports/context-file-repository.js';
 import {
   loadSystemAgentDefinitions,
   normalizeAgentModes,
+  normalizeAgentModel,
   DEFAULT_AGENT_ID,
   isAgentDefinitionChanged,
 } from '../../engine/agents/index.js';
@@ -32,6 +33,15 @@ export interface AgentRouteMessages {
   invalidAgentId: (c: Context) => string;
   invalidRoleFile: (c: Context) => string;
   invalidEffort: (c: Context) => string;
+  /** Пара «провайдер/модель» отсутствует в каталоге моделей. */
+  invalidModelPair: (
+    c: Context,
+    params: { provider: string; model: string; available: string },
+  ) => string;
+  /** Модель задана без провайдера и в каталоге не найдена. */
+  unknownModel: (c: Context, model: string) => string;
+  /** Модель задана без провайдера и есть у нескольких провайдеров. */
+  ambiguousModel: (c: Context, model: string, providers: string) => string;
   agentNotFound: (c: Context) => string;
   agentOverrideNotFound: (c: Context) => string;
 }
@@ -107,6 +117,18 @@ export interface AgentRoutesOptions {
    * Не задан — фабрика работает как раньше (тесты, сторонние потребители).
    */
   onAgentsChanged?: AgentsChangedHook;
+  /**
+   * Каталог моделей (`modelStore.list()`): проверка пары `provider`/`model`
+   * агента при записи.
+   *
+   * Провайдеру уходит **имя** модели (`ModelConfig.name`), а не id каталога
+   * (`<provider>/<modelId>`), поэтому пара проверяется по каталогу:
+   * вне каталога — `400 VALIDATION_ERROR` (вместо «тихого» отказа провайдера
+   * и `task.model_not_in_catalog` в сабагенте). Если задана только модель —
+   * провайдер выводится из каталога, но лишь при однозначном совпадении.
+   * Не задан (тесты, сторонние потребители) — проверка пропускается.
+   */
+  modelCatalog?: () => Promise<ModelConfig[]>;
 }
 
 const DEFAULT_MESSAGES: AgentRouteMessages = {
@@ -115,11 +137,24 @@ const DEFAULT_MESSAGES: AgentRouteMessages = {
   invalidRoleFile: () => 'Имя файла роли должно быть именем файла без путей и «..»',
   invalidEffort:
     () => `Некорректный тир усилия (effort): допустимые значения — ${EFFORT_LEVELS.join(', ')}`,
+  invalidModelPair: (_c, { provider, model, available }) =>
+    `Модели нет в каталоге: ${provider}/${model}. Доступные: ${available}`,
+  unknownModel: (_c, model) =>
+    `Модель не найдена в каталоге: "${model}". Укажите провайдера или выберите модель из каталога`,
+  ambiguousModel: (_c, model, providers) =>
+    `Модель «${model}» есть у нескольких провайдеров (${providers}) — укажите провайдера`,
   agentNotFound: () => 'Агент не найден',
   agentOverrideNotFound: () => 'Override не найден',
 };
 
 const AGENT_ID_REGEX = /^[a-z0-9_-]+$/;
+
+/**
+ * Сколько моделей каталога перечислять в тексте отказа по паре
+ * «провайдер/модель»: у крупных каталогов сотни моделей — текст ошибки не должен
+ * быть больше самого запроса.
+ */
+const MODEL_HINTS_LIMIT = 12;
 
 const AGENT_FIELDS = (a: AgentDefinition, isBuiltin: boolean) => ({
   id: a.id,
@@ -283,7 +318,9 @@ export function createAgentRoutes(
         agents.push({ ...o, isOverridden: true });
       }
     }
-    return agents;
+    // Уже сохранённые записи могли получить id каталога вместо имени модели
+    // (`<provider>/<modelId>`) — читаем нормализованное значение.
+    return agents.map((a) => normalizeAgentModel(a));
   }
 
   // Все агенты (для админки) — регистрируем до /:id-подобных маршрутов
@@ -525,14 +562,126 @@ export function createAgentRoutes(
       }, 400);
     }
 
+    // ─── Пара «провайдер — модель» агента ─────────────────────────
+    // `null` — явная очистка override (UI: пункт «По умолчанию»), `undefined`
+    // (поле не передано) — прежнее значение записи (оно же может быть у builtin).
+    // Отсутствие поля и `null` различаются — иначе сброс не доходил бы до записи.
+    const providerInput: unknown = body.provider;
+    if (providerInput !== undefined && providerInput !== null && typeof providerInput !== 'string') {
+      return c.json(
+        { error: { code: 'VALIDATION_ERROR', message: 'provider должен быть строкой или null' } },
+        400,
+      );
+    }
+    const modelInput: unknown = body.model;
+    if (modelInput !== undefined && modelInput !== null && typeof modelInput !== 'string') {
+      return c.json(
+        { error: { code: 'VALIDATION_ERROR', message: 'model должен быть строкой или null' } },
+        400,
+      );
+    }
+
+    const normalizedPair = normalizeAgentModel({
+      provider:
+        providerInput === undefined
+          ? existing?.provider
+          : (typeof providerInput === 'string' && providerInput.trim() ? providerInput.trim() : undefined),
+      model:
+        modelInput === undefined
+          ? existing?.model
+          : (typeof modelInput === 'string' && modelInput.trim() ? modelInput.trim() : undefined),
+    });
+    let providerName = normalizedPair.provider;
+    const modelName = normalizedPair.model;
+
+    // Проверка пары по каталогу моделей: провайдеру уходит **имя** модели
+    // (`ModelConfig.name`), а не id каталога, поэтому пара проверяется по
+    // `(provider, name)`. Проверяются только **переданные** поля (`pairTouched`):
+    // правка, не касающаяся пары, не должна падать из-за того, что модель
+    // успели убрать из каталога. Каталог недоступен/пуст — проверка
+    // пропускается (fail-open, как в `list_models`).
+    const pairTouched = providerInput !== undefined || modelInput !== undefined;
+    if (pairTouched && modelName && !(providerInput !== undefined && !providerName)) {
+      // `provider: null` при заданной модели — не ошибка: провайдер очищен
+      // осознанно, а модель без провайдера — штатное состояние (провайдер
+      // выбирается на уровне сессии).
+      let catalog: ModelConfig[] | null = null;
+      if (opts?.modelCatalog) {
+        try {
+          const list = await opts.modelCatalog();
+          catalog = list.length > 0 ? list : null;
+        } catch {
+          catalog = null;
+        }
+      }
+      if (catalog) {
+        const pairExists = (provider?: string, model?: string): boolean =>
+          Boolean(provider && model && catalog!.some((m) => m.provider === provider && m.name === model));
+
+        if (pairExists(providerName, modelName)) {
+          // Пара есть в каталоге — ничего не меняем.
+        } else if (providerInput !== undefined) {
+          // Провайдер задан явно, а пары в каталоге нет — 400 с подсказкой
+          // (вместо «тихого» отказа провайдера на первом же ходу).
+          const available = catalog
+            .filter((m) => m.provider === providerName)
+            .map((m) => m.name);
+          const shown = available.slice(0, MODEL_HINTS_LIMIT);
+          const availableText = available.length === 0
+            ? '—'
+            : shown.length < available.length
+              ? `${shown.join(', ')}, …`
+              : shown.join(', ');
+          return c.json(
+            {
+              error: {
+                code: 'VALIDATION_ERROR',
+                message: messages.invalidModelPair(c, {
+                  provider: providerName ?? '—',
+                  model: modelName,
+                  available: availableText,
+                }),
+              },
+            },
+            400,
+          );
+        } else {
+          // Провайдер не передан — выводим из каталога, но только при
+          // однозначном совпадении (одноимённые модели бывают у разных
+          // провайдеров; угадывать — значит тихо отдать чужую модель).
+          const providerNames = [
+            ...new Set(catalog.filter((m) => m.name === modelName).map((m) => m.provider)),
+          ];
+          if (providerNames.length === 0) {
+            return c.json(
+              { error: { code: 'VALIDATION_ERROR', message: messages.unknownModel(c, modelName) } },
+              400,
+            );
+          }
+          if (providerNames.length > 1) {
+            return c.json(
+              {
+                error: {
+                  code: 'VALIDATION_ERROR',
+                  message: messages.ambiguousModel(c, modelName, providerNames.join(', ')),
+                },
+              },
+              400,
+            );
+          }
+          providerName = providerNames[0];
+        }
+      }
+    }
+
     const agent: AgentDefinition = {
       id,
       displayName: body.display_name ?? body.displayName ?? existing?.displayName ?? builtin?.displayName ?? id,
       contextFile: body.context_file ?? body.contextFile ?? existing?.contextFile,
       capabilities: body.capabilities ?? existing?.capabilities ?? builtin?.capabilities ?? [],
       enabled: body.enabled ?? existing?.enabled ?? builtin?.enabled ?? true,
-      provider: body.provider ?? existing?.provider,
-      model: body.model ?? existing?.model,
+      provider: providerName,
+      model: modelName,
       temperature:
         // `null` — явный сброс в Auto (дефолт модели): поле не задано, а не
         // унаследовано от прежней записи (UI: чекбокс «Auto (model default)»).
@@ -608,8 +757,8 @@ export function createAgentRoutes(
     if (!override && !builtin) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.agentNotFound(c) } }, 404);
     }
-    const agent = override ? { ...builtin, ...override } : builtin;
-    return c.json(agent);
+    const agent = override ? { ...builtin, ...override } : builtin!;
+    return c.json(normalizeAgentModel(agent));
   });
 
   // Удалить custom / сбросить built-in (override)

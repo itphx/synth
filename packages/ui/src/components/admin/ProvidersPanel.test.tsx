@@ -2,17 +2,30 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
+const mocks = vi.hoisted(() => ({
+  confirm: vi.fn(async (_opts?: Record<string, unknown>) => true),
+}))
+
+// Подтверждения возвращают «да» без монтирования диалога; аргументы проверяем сами.
+vi.mock('@/lib/confirm', () => ({ confirm: mocks.confirm }))
+
 vi.mock('@/lib/i18n', () => ({
-  useI18n: () => ({ t: (key: string) => key }),
+  // Параметры подмешиваем к ключу: тесты проверяют, что панель передала их
+  // (например число моделей в предупреждении о каскаде).
+  useI18n: () => ({
+    t: (key: string, params?: Record<string, unknown>) =>
+      params ? `${key} ${JSON.stringify(params)}` : key,
+  }),
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({
   synthApi: {
     getProviders: vi.fn(async () => ({ providers: [] })),
+    getModelsPage: vi.fn(async () => ({ models: [], total: 0, offset: 0, limit: 1, next_offset: null })),
     fetchProviderIcon: vi.fn(),
     createProvider: vi.fn(async () => ({})),
     updateProvider: vi.fn(async () => ({})),
-    deleteProvider: vi.fn(async () => undefined),
+    deleteProvider: vi.fn(async () => ({ removed_models: 0, cleared_defaults: [] })),
     testProvider: vi.fn(async () => ({ status: 'ok' })),
   },
 }))
@@ -906,3 +919,250 @@ describe('ProvidersPanel: timeout/retry/num_ctx — индивидуальные
     expect(numCtxInput!.type).toBe('number');
   });
 });
+
+describe('ProvidersPanel: результат проверки провайдера (status/reason)', () => {
+  const baseProvider: ProviderInfo = {
+    name: 'itphx',
+    type: 'openai',
+    icon: '',
+    url: 'https://api.example.com/v1',
+    model: 'model',
+    enabled: true,
+  }
+
+  async function openPanelWithProviders() {
+    vi.mocked(synthApi.getProviders).mockResolvedValueOnce({
+      providers: [baseProvider],
+      default_provider: baseProvider.name,
+    })
+    const host = await renderPanel()
+    const testButton = host.querySelector('[data-testid="provider-test-itphx"]') as HTMLButtonElement
+    expect(testButton).toBeTruthy()
+    return { host, testButton }
+  }
+
+  async function clickTest(host: HTMLElement) {
+    const button = host.querySelector('[data-testid="provider-test-itphx"]') as HTMLButtonElement
+    await act(async () => {
+      button.click()
+    })
+    await act(async () => {})
+  }
+
+  /** Каждой причине — своё состояние и подсказка (не общий «error»). */
+  it.each([
+    ['ok', 'success', 'admin.providers.testOk'],
+    ['degraded', 'notice', 'admin.providers.testDegraded'],
+    ['auth_failed', 'error', 'admin.providers.testAuthFailed'],
+    ['unreachable', 'error', 'admin.providers.testUnreachable'],
+    ['timeout', 'error', 'admin.providers.testTimeout'],
+    ['bad_response', 'error', 'admin.providers.testBadResponse'],
+    ['not_supported', 'notice', 'admin.providers.testNotSupported'],
+    ['provider_error', 'error', 'admin.providers.testProviderError'],
+  ])('reason=%s → состояние %s, подпись %s', async (reason, tone, titleKey) => {
+    vi.mocked(synthApi.testProvider).mockResolvedValueOnce({
+      status: reason === 'ok' ? 'ok' : 'error',
+      reason,
+      http_status: reason === 'ok' ? 200 : 502,
+      message: `provider said ${reason}`,
+    })
+
+    const { host } = await openPanelWithProviders()
+    await clickTest(host)
+
+    const block = host.querySelector('[data-testid="providers-test-result"]') as HTMLElement
+    expect(block).toBeTruthy()
+    expect(block.getAttribute('data-tone')).toBe(tone)
+    expect(block.getAttribute('data-reason')).toBe(reason)
+    expect(block.textContent).toContain(titleKey)
+    // Текст причины (уже очищенный бэкендом) и HTTP-статус видны.
+    expect(block.textContent).toContain(`provider said ${reason}`)
+    expect(block.textContent).toContain(reason === 'ok' ? '200' : '502')
+  })
+
+  it('degraded показывает текст chat_error и подсказку про пробный вызов', async () => {
+    vi.mocked(synthApi.testProvider).mockResolvedValueOnce({
+      status: 'error',
+      reason: 'degraded',
+      http_status: 502,
+      message: 'catalog fine',
+      chat: 'failed',
+      chat_error: { kind: 'provider_error', message: 'model call failed' },
+    })
+
+    const { host } = await openPanelWithProviders()
+    await clickTest(host)
+
+    const block = host.querySelector('[data-testid="providers-test-result"]') as HTMLElement
+    expect(block.textContent).toContain('model call failed')
+    expect(block.textContent).toContain('admin.providers.testChatFailed')
+  })
+
+  it('пробный вызов модели по умолчанию включён; отключение шлёт {chat:false}', async () => {
+    const { host } = await openPanelWithProviders()
+
+    await clickTest(host)
+    expect(vi.mocked(synthApi.testProvider)).toHaveBeenLastCalledWith('itphx', { chat: true })
+
+    // Тумблер «проверять вызовом модели» — по aria-label подписи.
+    const toggle = host.querySelector(
+      '[aria-label="admin.providers.testChat"]',
+    ) as HTMLButtonElement
+    expect(toggle).toBeTruthy()
+    await act(async () => {
+      toggle.click()
+    })
+    await act(async () => {})
+
+    await clickTest(host)
+    expect(vi.mocked(synthApi.testProvider)).toHaveBeenLastCalledWith('itphx', { chat: false })
+    // Подсказка про расход рядом с тумблером.
+    expect(host.textContent).toContain('admin.providers.testChatHint')
+  })
+
+  it('кнопка «Проверить» заблокирована на время запроса (повтор не уходит)', async () => {
+    let resolveTest: ((value: unknown) => void) | undefined
+    vi.mocked(synthApi.testProvider).mockImplementationOnce(
+      () => new Promise((resolve) => { resolveTest = resolve }) as never,
+    )
+
+    const { host, testButton } = await openPanelWithProviders()
+    await act(async () => {
+      testButton.click()
+    })
+
+    // Пока запрос висит — кнопка disabled и виден индикатор проверки.
+    expect(testButton.disabled).toBe(true)
+    expect(host.querySelector('[data-testid="providers-test-progress"]')).toBeTruthy()
+
+    await act(async () => {
+      testButton.click()
+    })
+    expect(vi.mocked(synthApi.testProvider)).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      resolveTest?.({ status: 'ok', reason: 'ok', http_status: 200 })
+    })
+    await act(async () => {})
+    expect(testButton.disabled).toBe(false)
+    expect(host.querySelector('[data-testid="providers-test-progress"]')).toBeNull()
+  })
+
+  it('сеть без ответа инстанса — своя подсказка, а не текст браузера', async () => {
+    vi.mocked(synthApi.testProvider).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    const { host } = await openPanelWithProviders()
+    await clickTest(host)
+
+    const block = host.querySelector('[data-testid="providers-test-result"]') as HTMLElement
+    expect(block.textContent).toContain('admin.providers.testNetworkError')
+    expect(block.textContent).not.toContain('Failed to fetch')
+  })
+})
+
+describe('ProvidersPanel: удаление провайдера с каскадом', () => {
+  const baseProvider: ProviderInfo = {
+    name: 'itphx',
+    type: 'openai',
+    icon: '',
+    url: 'https://api.example.com/v1',
+    model: 'model',
+    enabled: true,
+  }
+
+  async function openPanel() {
+    vi.mocked(synthApi.getProviders).mockResolvedValueOnce({
+      providers: [baseProvider],
+      default_provider: baseProvider.name,
+    })
+    const host = await renderPanel()
+    const button = host.querySelector('[data-testid="provider-delete-itphx"]') as HTMLButtonElement
+    expect(button).toBeTruthy()
+    return { host, button }
+  }
+
+  it('до удаления предупреждает числом моделей и сбросом дефолтов', async () => {
+    vi.mocked(synthApi.getModelsPage).mockResolvedValueOnce({
+      models: [],
+      total: 7,
+      offset: 0,
+      limit: 1,
+      next_offset: null,
+    })
+
+    const { host, button } = await openPanel()
+    await act(async () => {
+      button.click()
+    })
+    await act(async () => {})
+
+    expect(vi.mocked(synthApi.getModelsPage)).toHaveBeenCalledWith({ provider: 'itphx', limit: 1 })
+    const opts = mocks.confirm.mock.calls.at(-1)![0] as { title: string; message: string }
+    expect(opts.title).toContain('admin.providers.confirmDelete')
+    expect(opts.message).toContain('admin.providers.deleteCascade')
+    expect(opts.message).toContain('"count":7')
+    expect(host.querySelector('[data-testid="providers-delete-error"]')).toBeNull()
+  })
+
+  it('после успеха показывает сводку каскада (модели и очищенные дефолты)', async () => {
+    vi.mocked(synthApi.getModelsPage).mockResolvedValueOnce({
+      models: [],
+      total: 3,
+      offset: 0,
+      limit: 1,
+      next_offset: null,
+    })
+    vi.mocked(synthApi.deleteProvider).mockResolvedValueOnce({
+      removed_models: 3,
+      cleared_defaults: ['provider-default', 'instance-default'],
+    })
+
+    const { host, button } = await openPanel()
+    await act(async () => {
+      button.click()
+    })
+    await act(async () => {})
+
+    const summary = host.querySelector('[data-testid="providers-delete-summary"]') as HTMLElement
+    expect(summary).toBeTruthy()
+    expect(summary.textContent).toContain('admin.providers.deleteSummaryTitle')
+    expect(summary.textContent).toContain('"count":3')
+    expect(summary.textContent).toContain('admin.providers.deleteDefaultProviderDefault')
+    expect(summary.textContent).toContain('admin.providers.deleteDefaultInstanceDefault')
+  })
+
+  it('ошибку удаления показывает блоком в панели, а не глотает', async () => {
+    vi.mocked(synthApi.getModelsPage).mockResolvedValueOnce({
+      models: [],
+      total: 0,
+      offset: 0,
+      limit: 1,
+      next_offset: null,
+    })
+    vi.mocked(synthApi.deleteProvider).mockRejectedValueOnce(new Error('provider is busy'))
+
+    const { host, button } = await openPanel()
+    await act(async () => {
+      button.click()
+    })
+    await act(async () => {})
+
+    const block = host.querySelector('[data-testid="providers-delete-error"]') as HTMLElement
+    expect(block).toBeTruthy()
+    expect(block.textContent).toContain('provider is busy')
+    expect(host.querySelector('[data-testid="providers-delete-summary"]')).toBeNull()
+  })
+
+  it('отказ в подтверждении не удаляет провайдера', async () => {
+    mocks.confirm.mockResolvedValueOnce(false)
+
+    const { host, button } = await openPanel()
+    await act(async () => {
+      button.click()
+    })
+    await act(async () => {})
+
+    expect(vi.mocked(synthApi.deleteProvider)).not.toHaveBeenCalled()
+    expect(host.querySelector('[data-testid="providers-delete-summary"]')).toBeNull()
+  })
+})

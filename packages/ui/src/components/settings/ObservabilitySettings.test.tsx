@@ -301,9 +301,11 @@ describe('ObservabilitySettings — статус и настройки', () => {
     const field = byTestId(container, 'observability-token-input') as HTMLInputElement
     expect(field.value).toBe('')
     expect(field.type).toBe('password')
-    // Высота поля задаётся UI-kit'ом (ADR-072) — собственного override на 32px нет.
+    // Высота поля — канонический стандарт кита (`TextField` в ADR-072):
+    // 30px = `--control-height`, того же размера, что `SelectTrigger`.
+    // Собственного override (legacy `h-8`/`size-*`) у поля нет.
     expect(field.className).not.toContain('h-8')
-    expect(field.className).not.toContain('h-[var(--control-height)]')
+    expect(field.className).toContain('h-[var(--control-height)]')
     expect(field.className).not.toContain('size-[var(--control-height)]')
 
     const generate = byTestId(container, 'observability-token-generate') as HTMLButtonElement

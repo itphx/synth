@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeAgentModes } from './normalize.js';
+import { normalizeAgentModes, normalizeAgentModel } from './normalize.js';
 
 describe('normalizeAgentModes', () => {
   it('undefined → ["primary"]', () => {
@@ -41,5 +41,34 @@ describe('normalizeAgentModes', () => {
 
   it("'all' внутри массива раскрывается и дедуплицируется", () => {
     expect(normalizeAgentModes(['all', 'primary'])).toEqual(['primary', 'subagent']);
+  });
+});
+
+describe('normalizeAgentModel', () => {
+  it('срезает префикс провайдера: id каталога → имя модели', () => {
+    expect(normalizeAgentModel({ provider: 'openai', model: 'openai/gpt-4o-mini' }).model)
+      .toBe('gpt-4o-mini');
+  });
+
+  it('идемпотентна: повторная нормализация ничего не меняет', () => {
+    const once = normalizeAgentModel({ provider: 'openai', model: 'openai/gpt-4o' });
+    const twice = normalizeAgentModel(once);
+    expect(twice.model).toBe('gpt-4o');
+    expect(twice).toBe(once);
+  });
+
+  it('модель без префикса/без провайдера — определение не меняется (тот же объект)', () => {
+    const plain = { id: 'a', provider: 'openai', model: 'gpt-4o' };
+    expect(normalizeAgentModel(plain)).toBe(plain);
+
+    const noProvider = { id: 'a', model: 'openai/gpt-4o' };
+    expect(normalizeAgentModel(noProvider)).toBe(noProvider);
+  });
+
+  it('префикс другого провайдера и пустая половина пары не трогаются', () => {
+    expect(normalizeAgentModel({ provider: 'anthropic', model: 'openai/gpt-4o' }).model)
+      .toBe('openai/gpt-4o');
+    expect(normalizeAgentModel({ provider: 'openai', model: '' }).model).toBe('');
+    expect(normalizeAgentModel({ provider: 'openai', model: 'openai/' }).model).toBe('openai/');
   });
 });

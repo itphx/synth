@@ -80,7 +80,10 @@ describe('routes/providers (core): синхронизация in-memory кеша
     });
 
     const res = await stores.app.request('/p1', { method: 'DELETE' });
-    expect(res.status).toBe(204);
+    // Удаление провайдера — каскад по его моделям, поэтому ответ 200 со сводкой
+    // (`{removed_models, cleared_defaults}`), а не прежний 204 без тела.
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ removed_models: 0, cleared_defaults: [] });
 
     expect(stores.providerCache.has('p1')).toBe(false);
   });

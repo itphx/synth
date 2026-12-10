@@ -4,6 +4,8 @@ import type { createMiddleware } from 'hono/factory';
 import type { JsonStoreLike } from '../../storage/json-store.js';
 import type {
   EgressPolicy,
+  LLMGatewayConfig,
+  ModelConfig,
   ProviderApiKeyRef,
   ProviderConfig,
   SecurityAuditAction,
@@ -11,6 +13,8 @@ import type {
   SecurityAuditScope,
 } from '@itphx/synth-shared';
 import type { DefaultModelPair } from '../../storage/runtime-settings.js';
+import type { DocumentRepository } from '../../storage/ports/document-repository.js';
+import { removedModelRecord, type RemovedModelRecord } from '../../storage/model-removals.js';
 import {
   generateId,
   nowISO,
@@ -30,6 +34,22 @@ import { ProviderFactory } from '../../index.js';
 import type { ModelsChangedHook } from '../../events/models-events.js';
 import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
+// Инвариант 3: пробный чат проверки провайдера идёт через LLM Gateway (guard,
+// обфускация, rate limit, аудит), а не прямым `provider.chat`.
+import { DISABLED_GATEWAY_CONFIG, GatewayProvider } from '../../engine/gateway/gateway-provider.js';
+import type { AuditLogger } from '../../engine/gateway/audit-logger.js';
+import { RateLimiter } from '../../engine/gateway/rate-limiter.js';
+import type { SecretPattern } from '../../engine/gateway/secret-pattern-store.js';
+import type { MetricsRegistry } from '../../metrics/registry.js';
+import {
+  classifyCatalogError,
+  classifyCatalogStatus,
+  isTimeoutError,
+  type BaseProvider,
+  type ModelCatalogError,
+  type ModelCatalogResult,
+} from '../../providers/base.js';
+import { RateLimitError } from '../../providers/exceptions.js';
 // PROP-145 (шаг 3b): ключ провайдера — ссылка на vault, а не plaintext в файле.
 import {
   ProviderApiKeyError,
@@ -191,6 +211,74 @@ function isAbsoluteHttpUrl(value: unknown): value is string {
 }
 
 /**
+ * Конфиг LLM Gateway для пробы: значение или геттер (живой тумблер из UI),
+ * `null`/не задан — шлюз выключен (безопасный прозрачный дефолт).
+ */
+async function resolveGatewayConfig(
+  source: ProviderProbeGatewayOptions['config'],
+): Promise<LLMGatewayConfig | null> {
+  if (typeof source === 'function') return (await source()) ?? null;
+  return source ?? null;
+}
+
+/**
+ * Исход проверки провайдера.
+ *
+ * `ok` — каталог получен (или провайдер его не отдаёт) и пробный чат прошёл;
+ * `degraded` — каталог получен, но пробный чат не прошёл (провайдер жив, а
+ * вызов модели — нет); остальные — причина отказа чтения каталога
+ * (`ModelCatalogErrorKind`).
+ */
+export type ProviderProbeReason = 'ok' | 'degraded' | ModelCatalogError['kind'];
+
+/** Границы таймаута проверки (сек): из `ProviderConfig.timeout`, но не меньше 5 и не больше 60. */
+const PROBE_TIMEOUT_MIN_SECONDS = 5;
+const PROBE_TIMEOUT_MAX_SECONDS = 60;
+/** Таймаут проверки по умолчанию (сек), если у провайдера он не задан. */
+const PROBE_TIMEOUT_DEFAULT_SECONDS = 30;
+
+/** Таймаут проверки (сек и мс) из конфига провайдера с клампом 5..60. */
+function probeTimeout(provider: Pick<ProviderConfig, 'timeout'>): { seconds: number; ms: number } {
+  const raw = provider.timeout ?? PROBE_TIMEOUT_DEFAULT_SECONDS;
+  const seconds = Math.min(PROBE_TIMEOUT_MAX_SECONDS, Math.max(PROBE_TIMEOUT_MIN_SECONDS, raw));
+  return { seconds, ms: seconds * 1000 };
+}
+
+/**
+ * Классифицировать ошибку **пробного чата** в те же машинные коды, что у каталога.
+ *
+ * Провайдеры бросают либо `RateLimitError` (429), либо `Error` с текстом
+ * `...API error <status>: <тело>`, либо сетевую ошибку/`AbortError`. Статус
+ * берём из текста (провайдеры едины в формате `error <status>`), остальное —
+ * по имени ошибки и коду причины; тело уже очищено провайдером
+ * (`sanitizeProviderErrorBody`).
+ */
+export function classifyProbeChatError(err: unknown): ModelCatalogError {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  const message = raw.trim() !== '' ? raw : 'Пробный вызов модели не удался';
+  if (err instanceof RateLimitError) {
+    return { kind: 'provider_error', status: 429, message };
+  }
+  if (isTimeoutError(err) || /abort|timeout|timed out/i.test(raw)) {
+    return { kind: 'timeout', message };
+  }
+  const statusMatch = /(?:API\s+error|error)\s+(\d{3})\b/i.exec(raw);
+  if (statusMatch) {
+    // Статус известен — код причины берём по статусу, а пояснение оставляем
+    // исходное (в нём уже очищенное тело ответа провайдера).
+    const classified = classifyCatalogStatus(Number.parseInt(statusMatch[1]!, 10));
+    return { ...classified, message };
+  }
+  const classified = classifyCatalogError(err);
+  // Каталоговая классификация без статуса и без сети — это уже не «сеть»:
+  // провайдер ответил, но ответ не тот, что ждём (или он сам сломался).
+  if (classified.kind === 'provider_error' && /ECONN|ENOTFOUND|EAI_AGAIN|fetch failed/i.test(raw)) {
+    return { kind: 'unreachable', message };
+  }
+  return { ...classified, message };
+}
+
+/**
  * PROP-145 (шаг 3b): контур хранения API-ключа провайдера.
  *
  * Ключ живёт в vault (порт `VaultSecretRepository`), в `providers/<name>.json`
@@ -212,6 +300,64 @@ export interface ProviderApiKeyVaultOptions {
    * продолжил бы работать старым ключом до перезапуска.
    */
   onApiKeysChanged?: (names: string[]) => void | Promise<void>;
+}
+
+/**
+ * Обвязка LLM Gateway для **пробного чата** проверки провайдера
+ * (`POST /providers/:name/test`, инвариант 3).
+ *
+ * Не задана — пробный чат не выполняется, и проверка остаётся честной
+ * ровно настолько, насколько позволяет каталог моделей (`401/403` →
+ * `auth_failed`, сеть/таймаут, 5xx). Точка сборки (core standalone и managed
+ * backend) передаёт сюда те же экземпляры, что у движка, — журнал и лимитер
+ * провайдеров общие, поэтому проба видна в аудите LLM Gateway.
+ */
+export interface ProviderProbeGatewayOptions {
+  /**
+   * Live-конфиг LLM Gateway (runtime-тумблер приоритетнее config.yaml).
+   * Допускается геттер — тумблер шлюза в UI меняет поведение без перезапуска:
+   * значение читается в момент пробы, а не в момент сборки роута.
+   */
+  config?:
+    | LLMGatewayConfig
+    | null
+    | (() => LLMGatewayConfig | null | Promise<LLMGatewayConfig | null>);
+  /**
+   * Журнал LLM Gateway — тот же экземпляр, что у движка. Обязан быть задан,
+   * если шлюз включён: без журнала GatewayProvider не может записать вызов, а
+   * молча обходить аудит нельзя.
+   */
+  audit?: AuditLogger | null;
+  /** Rate limiter шлюза; не задан — безлимитный (как у decision-обвязки движка). */
+  rateLimiter?: RateLimiter | null;
+  /** Паттерны детекции секретов (live-набор из стора). */
+  getPatterns?: () => SecretPattern[];
+  /** Путь полного лога запросов/ответов LLM (ADR-036); не задан — лог не пишется. */
+  payloadLogPath?: string;
+  /** Реестр метрик (ADR-094); не задан — вызов не учитывается. */
+  metrics?: MetricsRegistry | null;
+}
+
+/**
+ * Каскад удаления провайдера (`DELETE /providers/:name`) по моделям.
+ *
+ * Без каскада модели провайдера остаются в каталоге «сиротами» и оживать в
+ * списке до следующей синхронизации; повторный `POST /models/fetch` создавал бы
+ * их заново с тем же провайдером, которого уже нет. Поэтому модели провайдера
+ * помечаются удалёнными (tombstone) и убираются из каталога, а ссылки на них в
+ * дефолтах очищаются.
+ */
+export interface ProviderModelsCascadeOptions {
+  /** Документы моделей — удаляются вместе с провайдером. */
+  modelStore: JsonStoreLike<ModelConfig>;
+  /** In-memory кеш моделей (селект модели в чате) — чистится там же. */
+  modelCache?: Map<string, ModelConfig>;
+  /** Tombstone удалённых моделей (порт `StorageContext.modelRemovals`). */
+  removals: DocumentRepository<RemovedModelRecord>;
+  /** Runtime-модель по умолчанию инстанса (читается для проверки ссылки). */
+  getDefaultModel?: () => DefaultModelPair | null | Promise<DefaultModelPair | null>;
+  /** Очистить runtime-модель по умолчанию (ссылка на провайдера). */
+  clearDefaultModel?: () => void | Promise<void>;
 }
 
 export interface ProviderRoutesOptions {
@@ -262,6 +408,17 @@ export interface ProviderRoutesOptions {
   onModelsChanged?: ModelsChangedHook;
   /** PROP-145 (шаг 3b): контур ключа провайдера — vault, не plaintext-файл. */
   apiKeyVault?: ProviderApiKeyVaultOptions;
+  /**
+   * Пробный чат проверки доступности (`POST /:name/test`). Задана — проверка
+   * делает один короткий LLM-вызов (`maxTokens: 1`, промпт «ping») через
+   * `GatewayProvider`; не задана — только чтение каталога моделей.
+   */
+  probeGateway?: ProviderProbeGatewayOptions;
+  /**
+   * Каскад удаления провайдера по моделям (tombstone + чистка дефолтов).
+   * Не задан — удаляется только документ провайдера (прежнее поведение).
+   */
+  modelsCascade?: ProviderModelsCascadeOptions;
 }
 
 const DEFAULT_MESSAGES: ProviderRouteMessages = {
@@ -855,13 +1012,43 @@ export function createProviderRoutes(
 
   app.delete('/:name', writeGuard, async (c) => {
     const name = c.req.param('name');
-    if (!(await store.exists(name))) {
+    const existing = await store.load(name);
+    if (!existing) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.providerNotFound(c) } }, 404);
     }
+
+    // Каскад: модели провайдера убираются из каталога и получают надгробие
+    // (иначе `POST /models/fetch` воссоздал бы их у несуществующего провайдера),
+    // ссылки на них в дефолтах очищаются.
+    const cascade = opts.modelsCascade;
+    let removedModels = 0;
+    const clearedDefaults: Array<'provider-default' | 'instance-default'> = [];
+    if (cascade) {
+      const models = await cascade.modelStore.list();
+      for (const model of models) {
+        if (model.provider !== name) continue;
+        await cascade.removals.save(model.id, removedModelRecord(model, nowISO()));
+        await cascade.modelStore.delete(model.id);
+        cascade.modelCache?.delete(model.id);
+        removedModels++;
+      }
+      // `defaultModel` самого провайдера уходит вместе с документом — фиксируем
+      // факт в сводке, чтобы UI мог показать «дефолт сброшен».
+      if (existing.defaultModel) clearedDefaults.push('provider-default');
+      const defaultPair = cascade.getDefaultModel ? await cascade.getDefaultModel() : null;
+      if (defaultPair && defaultPair.provider === name) {
+        await cascade.clearDefaultModel?.();
+        clearedDefaults.push('instance-default');
+      }
+      if (removedModels > 0) providerCache.delete(name);
+    }
+
     await store.delete(name);
     providerCache.delete(name);
     onModelsChanged?.({ provider: name, action: 'provider' });
-    return c.body(null, 204);
+    // Сводка каскада: сколько моделей удалено и какие дефолты очищены (без
+    // секретов и конфигов — только имена ролей).
+    return c.json({ removed_models: removedModels, cleared_defaults: clearedDefaults }, 200);
   });
 
   // ---------------------------------------------------------------------------
@@ -949,6 +1136,36 @@ export function createProviderRoutes(
       app.use('/:name/test', mw);
     }
 
+    // Обвязка пробного чата (инвариант 3). Три условия: точка сборки передала
+    // контур шлюза, шлюз не выключен либо есть журнал (без журнала включённый
+    // шлюз не может записать вызов — обходить аудит нельзя), и у провайдера
+    // есть модель для пробы. Конфиг читается **на каждый запрос** (тумблер из UI).
+    const probeGateway = opts.probeGateway;
+    const unlimitedRateLimiter = new RateLimiter(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+
+    /** Провайдер в обвязке LLM Gateway (при выключенном шлюзе — прозрачная). */
+    const wrapForProbe = (inner: BaseProvider, config: LLMGatewayConfig | null): BaseProvider => new GatewayProvider(
+      inner,
+      config ?? DISABLED_GATEWAY_CONFIG,
+      {
+        // Обфускационная карта у проверки не персистится: проба не является
+        // частью истории сессии (как у decision-обвязки движка).
+        getMap: async () => ({}),
+        saveMap: async () => {},
+        getAudit: () => {
+          const audit = probeGateway?.audit;
+          if (!audit) throw new Error('LLM Gateway: журнал аудита не подключён');
+          return audit;
+        },
+        getRateLimiter: () => probeGateway?.rateLimiter ?? unlimitedRateLimiter,
+        ...(probeGateway?.getPatterns ? { getPatterns: probeGateway.getPatterns } : {}),
+        ...(probeGateway?.payloadLogPath ? { payloadLogPath: probeGateway.payloadLogPath } : {}),
+        ...(probeGateway?.metrics ? { metrics: probeGateway.metrics } : {}),
+        sessionId: '',
+        userId: '',
+      },
+    );
+
     app.post('/:name/test', async (c) => {
       const provider = await store.load(c.req.param('name'));
       if (!provider) {
@@ -960,6 +1177,11 @@ export function createProviderRoutes(
       if (!provider.baseUrl) {
         return c.json({ status: 'error', error: messages.urlRequired(c) }, 400);
       }
+
+      // Тело опционально: `{chat: false}` отключает пробный чат (по умолчанию он
+      // включён — иначе проверка снова говорит «жив» при мёртвом вызове модели).
+      const body = await c.req.json().catch(() => ({})) as { chat?: unknown };
+      const chatRequested = body.chat !== false;
 
       try {
         // PROP-145 (шаг 3b): ключ проверки — из того же резолвера, что у движка
@@ -975,31 +1197,112 @@ export function createProviderRoutes(
             error: err instanceof Error ? err.message : messages.connectionError(c),
           }, 500);
         }
-        const instance = ProviderFactory.create(provider.name, {
+
+        // Таймаут проверки — из конфига провайдера (кламп 5..60 с), а не
+        // жёсткие 30: провайдер с `timeout: 120` не должен считаться мёртвым на
+        // 30-й секунде, а с `timeout: 10` — висеть минуту.
+        const { seconds, ms } = probeTimeout(provider);
+        const baseConfig = {
           type: provider.type,
           name: provider.name,
           url: provider.baseUrl,
           apiKey,
-          model: provider.defaultModel || '',
-          timeout: 30,
           numCtx: provider.numCtx,
           compatibility: provider.compatibility,
+        };
+        const instance = ProviderFactory.create(provider.name, {
+          ...baseConfig,
+          model: provider.defaultModel || '',
+          timeout: seconds,
         });
-        const models = await instance.listModels();
+
+        // 1. Каталог моделей — с причиной неудачи (401/403, сеть, таймаут, 5xx).
+        const catalog: ModelCatalogResult = await instance.listModelsChecked({ timeoutMs: ms });
+
+        // 2. Пробный чат: один короткий вызов (maxTokens: 1, промпт «ping»).
+        const gatewayConfig = await resolveGatewayConfig(probeGateway?.config);
+        const chatProbeAvailable = probeGateway !== undefined
+          && (probeGateway.audit != null || gatewayConfig?.enabled !== true);
+        const probeModel = provider.defaultModel || catalog.models[0]?.id || '';
+        const chatAttempted = chatRequested && chatProbeAvailable && probeModel !== '';
+        let chatError: ModelCatalogError | undefined;
+        if (chatAttempted) {
+          const chatProvider = ProviderFactory.create(provider.name, {
+            ...baseConfig,
+            model: probeModel,
+            timeout: seconds,
+            // Проба — «жив ли вызов»: одного токена ответа достаточно, и это
+            // дешёво (не тянет полный ответ модели).
+            maxTokens: 1,
+          });
+          try {
+            await wrapForProbe(chatProvider, gatewayConfig).chat(
+              [{
+                id: 'provider-probe',
+                role: 'user',
+                content: 'ping',
+                usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+                disabled: false,
+                pinned: false,
+                branchId: 'provider-probe',
+              }],
+              undefined,
+              undefined,
+              false,
+            );
+          } catch (err) {
+            chatError = classifyProbeChatError(err);
+          }
+        }
+
+        // 3. Итог: `ok` — каталог и вызов модели живы; `degraded` — каталог
+        // получен, а пробный чат нет; иначе — причина отказа каталога.
+        let reason: ProviderProbeReason;
+        let message: string | undefined;
+        if (catalog.error) {
+          // Провайдер может не отдавать каталог (404) и при этом работать —
+          // тогда решает пробный чат.
+          if (catalog.error.kind === 'not_supported' && (chatError === undefined && chatAttempted)) {
+            reason = 'ok';
+          } else {
+            reason = catalog.error.kind;
+            message = catalog.error.message;
+          }
+        } else if (chatAttempted && chatError) {
+          reason = 'degraded';
+          message = chatError.message;
+        } else {
+          reason = 'ok';
+        }
+
+        const httpStatus = reason === 'ok' ? 200 : 502;
         return c.json({
-          status: 'ok',
+          // `status` — поле обратной совместимости для UI (`ok`|`error`).
+          status: reason === 'ok' ? 'ok' : 'error',
+          // Машинная причина: `ok`|`degraded`|`auth_failed`|`unreachable`|
+          // `timeout`|`bad_response`|`provider_error`|`not_supported`.
+          reason,
+          http_status: httpStatus,
           provider: provider.name,
           type: instance.type,
           url: instance.url,
           model: instance.model,
-          models_count: models.length,
-          models,
-        });
+          models_count: catalog.models.length,
+          models: catalog.models.map((m) => m.id),
+          chat: chatAttempted ? (chatError ? 'failed' : 'ok') : 'skipped',
+          ...(message ? { message, error: message } : {}),
+          ...(catalog.error ? { catalog_error: catalog.error } : {}),
+          ...(chatError ? { chat_error: chatError } : {}),
+        }, httpStatus);
       } catch (err) {
+        // Ошибка вне каталога/чата (например, неизвестный тип провайдера):
+        // это тоже не 200 — проверка не прошла.
         return c.json({
           status: 'error',
+          reason: 'provider_error' satisfies ProviderProbeReason,
+          http_status: 502,
           error: err instanceof Error ? err.message : messages.connectionError(c),
-        });
+        }, 502);
       }
     });
   }

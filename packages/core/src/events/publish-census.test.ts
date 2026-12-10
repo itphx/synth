@@ -382,6 +382,9 @@ const WRITE_PATHS: readonly WritePath[] = [
   { file: 'server/routes/providers.ts', key: 'createProviderRoutes POST /migrate-keys', resource: 'models' },
   { file: 'server/routes/models.ts', key: 'createModelRoutes POST /fetch', resource: 'models' },
   { file: 'server/routes/models.ts', key: 'createModelRoutes POST /', resource: 'models' },
+  // Частичное обновление модели (`PATCH /:id`, в т.ч. `displayName`) — тот же
+  // селект модели в чате/админке держит старую строку без события.
+  { file: 'server/routes/models.ts', key: 'createModelRoutes PATCH /:id', resource: 'models' },
   { file: 'server/routes/models.ts', key: 'createModelRoutes DELETE /:id', resource: 'models' },
   // Дефолтная пара — тоже каталог (`settings/default-model` → `onDefaultModelChange`).
   { file: 'server/routes/settings.ts', key: 'createSettingsRoutes PUT /default-model', resource: 'models' },

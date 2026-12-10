@@ -18,6 +18,11 @@ export interface SliderFieldProps {
   disabled?: boolean
   /** Форматирование подписи текущего значения (например, `v => v.toFixed(2)`). */
   formatValue?: (v: number) => string
+  /**
+   * Доступное имя слайдера, если видимой подписи у него нет (подпись вынесена
+   * в родительский `SettingsField`). По умолчанию — `label`.
+   */
+  ariaLabel?: string
   /** Опциональная компактная кнопка сброса значения по умолчанию. */
   onReset?: () => void
   resetDisabled?: boolean
@@ -58,6 +63,7 @@ export function SliderField({
   onValueChange,
   disabled = false,
   formatValue,
+  ariaLabel,
   onReset,
   resetDisabled,
   resetTitle,
@@ -110,7 +116,7 @@ export function SliderField({
           step={step}
           value={value}
           disabled={disabled}
-          aria-label={label}
+          aria-label={ariaLabel ?? label}
           onChange={(e) => onValueChange(Number.parseFloat(e.target.value))}
           className={cn(
             'ui-range focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-0 rounded-full',

@@ -1612,8 +1612,8 @@ sha256, небезопасный путь в архиве, небезопасн�
 | GET | `/api/v2/providers/:name` | оба | ADMIN / auth | Один (apiKey маскирован) |
 | PATCH | `/api/v2/providers/:name` | оба | ADMIN / auth | Частичное обновление (в т.ч. `num_ctx`, `compatibility`) |
 | PUT | `/api/v2/providers/:name` | оба | ADMIN / auth | Алиас PATCH — тот же обработчик (частичное обновление/сохранение записи; отсутствующее поле = «не менять») |
-| DELETE | `/api/v2/providers/:name` | оба | ADMIN / auth | Удалить |
-| POST | `/api/v2/providers/:name/test` | оба | ADMIN / auth | Тест подключения |
+| DELETE | `/api/v2/providers/:name` | оба | ADMIN / auth | Удалить; **каскад** по моделям провайдера (tombstone + чистка дефолтов), ответ **200** со сводкой `{removed_models, cleared_defaults}` |
+| POST | `/api/v2/providers/:name/test` | оба | ADMIN / auth | Проверка: каталог моделей **и** пробный чат через LLM Gateway; `ok` → 200, ошибка → **502**, исходы — в `reason` |
 | POST | `/api/v2/providers/fetch-icon` | оба | ADMIN / auth | Favicon домена (сырой data-URL); UI сохраняет иконку уже сжатой (маленький PNG data-URL) |
 | POST | `/api/v2/providers/migrate-keys` | оба | ADMIN / auth | Перенос legacy plaintext-ключей в vault (`{migrated:[{name}], skipped:[{name,reason}]}`, идемпотентно) |
 
@@ -1677,19 +1677,96 @@ sha256, небезопасный путь в архиве, небезопасн�
 > Подробности и примеры — [CONFIGURATION.md](./CONFIGURATION.md)
 > §«Каталог моделей».
 
+> **Проверка провайдера (`POST /api/v2/providers/:name/test`) — каталог и пробный вызов.**
+> Проверка читает каталог моделей (`BaseProvider.listModelsChecked`) и делает один короткий
+> пробный чат (`maxTokens: 1`, промпт «ping») **через `GatewayProvider`** (guard,
+> обфускация, rate limit, аудит — инвариант 3), поэтому `ok` означает «провайдер отвечает
+> **и** вызов модели проходит», а не только «хост доступен». Тело опционально:
+> `{chat:false}` отключает пробный чат (проверка остаётся честной ровно настолько,
+> насколько позволяет каталог). Ответ: `{status: 'ok'|'error', reason, http_status,
+> provider, type, url, model, models_count, models: string[], chat: 'ok'|'failed'|'skipped',
+> message?, error?, catalog_error?, chat_error?}`. `reason` — машинная причина:
+> `ok` | `degraded` (каталог получен, а пробный чат — нет) | `auth_failed` (401/403) |
+> `unreachable` (сеть: ECONNREFUSED/DNS/обрыв) | `timeout` |
+> `bad_response` (ответ не каталог: не-JSON или нет массива `data[]`) |
+> `provider_error` (5xx/429/прочий не-OK статус) | `not_supported` (404/405/501 — провайдер
+> моделей не перечисляет; при живом пробном чате это `ok`). `status` (`ok`|`error`)
+> оставлен полем обратной совместимости UI, рядом с ним — `http_status`.
+> **HTTP: `ok` → 200, любая ошибка проверки → 502** (прежде проверка отвечала 200 и при
+> мёртвом провайдере — «жив» без вызова модели); нет `baseUrl` → `400`; ключ не разрешается →
+> `500` с машинным кодом (`providerApiKeyError`). Таймаут проверки — из
+> `ProviderConfig.timeout` с клампом **5…60 с** (не задан — 30 с). Тело ответа провайдера
+> попадает в `message` только после санитайза (`sanitizeProviderErrorBody`); значение
+> ключа не отдаётся ни в каком поле.
+
+> **Удаление провайдера — каскад по моделям (`DELETE /api/v2/providers/:name`).**
+> Модели провайдера **удаляются** из каталога и получают **tombstone**
+> (`StorageContext.modelRemovals`, kind `model-removal`), поэтому `POST /models/fetch`
+> не воссоздаёт их у несуществующего провайдера; `defaultModel` провайдера и
+> runtime-дефолт инстанса, указывающие на его модели, **очищаются** (висячая дефолтная
+> пара ломала первый же ход). Ответ — **200** со сводкой
+> `{removed_models, cleared_defaults}` (`cleared_defaults` — список из
+> `provider-default`/`instance-default`), а не прежний `204` без тела (изменение
+> осознанное: клиенту нужно показать, что случилось). Событие одно —
+> `models.updated` (`{action:'provider', provider}`).
+
 ### 5.10 Models — `/api/v2/models`
 
 | Метод | Путь | Сборка | RBAC (backend / core) | Назначение |
 |---|---|---|---|---|
-| GET | `/api/v2/models` | оба | auth / auth | **Страница** каталога моделей: `{models, total, offset, limit, next_offset}`; `?limit=` (дефолт 100, максимум 500), `?offset=` (дефолт 0). Фильтры: `?provider=` (точный id провайдера), `?enabled=true\|false` (только включённые/выключенные; legacy-алиас `?enabled_only=true` = `enabled=true`), `?search=` (подстрока без учёта регистра по id/имени/провайдеру), `?modality=` (модальность входа: `text`/`image`/`pdf`/`audio`/`video`). DTO модели — плоский объект: `id`, `name`, `provider` (**строка**, не объект провайдера), `description`, `enabled`, `isDefault`, `contextWindow`, `contextSource`, `maxOutputTokens`, `inputPrice`, `outputPrice`, `cacheReadPrice`, `cacheWritePrice`, `priceSource`, `currency`, `modalities?`, `requiresReasoning?`, `compatibility?`. ⚠️ **Ломающее изменение:** раньше отдавался `{groups:[{provider:{name,type,icon,defaultModel,currency}, models:[…]}]}` — теперь плоский список страницей (группировку по провайдеру клиент восстанавливает сам) |
-| POST | `/api/v2/models` | оба | ADMIN / auth | Создать/обновить |
-| POST | `/api/v2/models/fetch` | оба | ADMIN / auth | Синхронизировать с провайдерами |
-| DELETE | `/api/v2/models/:id` | оба | ADMIN / auth | Удалить |
+| GET | `/api/v2/models` | оба | auth / auth | **Страница** каталога моделей: `{models, total, offset, limit, next_offset}`; `?limit=` (дефолт 100, максимум 500), `?offset=` (дефолт 0). Фильтры: `?provider=` (точный id провайдера), `?enabled=true\|false` (только включённые/выключенные; legacy-алиас `?enabled_only=true` = `enabled=true`), `?search=` (подстрока без учёта регистра по id/имени/провайдеру), `?modality=` (модальность входа: `text`/`image`/`pdf`/`audio`/`video`). DTO модели — плоский объект: `id`, `name`, `displayName?`, `provider` (**строка**, не объект провайдера), `description`, `enabled`, `isDefault`, `orphaned?` (провайдера модели нет в каталоге), `contextWindow`, `contextSource`, `maxOutputTokens`, `inputPrice`, `outputPrice`, `cacheReadPrice`, `cacheWritePrice`, `priceSource`, `currency`, `modalities?`, `requiresReasoning?`, `compatibility?`. ⚠️ **Ломающее изменение:** раньше отдавался `{groups:[{provider:{name,type,icon,defaultModel,currency}, models:[…]}]}` — теперь плоский список страницей (группировку по провайдеру клиент восстанавливает сам) |
+| POST | `/api/v2/models` | оба | ADMIN / auth | Создать/обновить (upsert всей записи; `display_name`/`displayName` — подпись для человека, снимает tombstone) |
+| PATCH | `/api/v2/models/:id` | оба | ADMIN / auth | Частичное обновление: меняется **только переданное** (публикует `models.updated`) |
+| POST | `/api/v2/models/fetch` | оба | ADMIN / auth | Синхронизировать с провайдерами (ошибки каталога — в `errors[]`/`error_details[]`, удалённые вручную модели — в `skipped_removed`) |
+| DELETE | `/api/v2/models/:id` | оба | ADMIN / auth | Удалить; при ссылках — `409 MODEL_IN_USE` + `details.refs`, `?force=1` очищает ссылки и удаляет |
 
 > **Каталог моделей — постранично и плоско (решение владельца, ломающее изменение).** `GET /api/v2/models` отдаёт **страницу** `{models, total, offset, limit, next_offset}` — **массив больше не возвращается** (обратная совместимость не поддерживается). Раньше ответ был объектом `{groups:[{provider:{name,type,icon,defaultModel,currency}, models:[…]}]}`; теперь — плоский список моделей, у каждой `provider` — **строка** (id провайдера), а блок с метаданными провайдера (`type`/`icon`/`defaultModel`/`currency`) в ответе **нет** (тип/иконка/валюта провайдера — в `GET /api/v2/providers`). Фильтры и сортировка применяются **до** пагинации: `total` — число отобранных моделей (после всех фильтров), порядок — сначала провайдер, потом имя (`localeCompare`). Границы параметров **жёсткие** (в отличие от мягкой границы остальных списков): `limit` вне `1…500` (включая `0`) или нецелое число, `offset` нецелое/отрицательное → `400 VALIDATION_ERROR` — значение выше 500 **отвергается**, а не обрезается.
 > **Фильтр `modality` и неизвестные модальности.** Модель под фильтр подходит, только если её `modalities` **известны** и содержат указанную модальность; модель с **неизвестными** модальностями (поля нет) под фильтр **не попадает** — подтвердить приём вложения нельзя (та же логика, что в туле `list_models`). Модальности **неизвестны** — фильтр не применяется только к конкретной модальности, молчаливого исключения модели из каталога не происходит.
 > **Фильтр `enabled` — оба направления.** `enabled=true` — только включённые, `enabled=false` — только выключенные; `enabled_only=true` — legacy-алиас `enabled=true` (оставлен для старых клиентов). Значения `1`/`0` принимаются как `true`/`false`.
-> **Гибрид: каталог — общий, пагинация локальная.** В гибриде локальный и удалённый каталоги сливаются **до** фильтров и пагинации (модель без известного провайдера в выдачу не попадает), поэтому `total`/`next_offset` считаются по объединённому набору — но удалённая часть приходит **без** постраничной выдачи (старый сервер отдаёт весь список), так что при наличии удалённых моделей `next_offset` может быть `null` раньше, чем список реально кончился.
+> **Гибрид: каталог — общий, пагинация локальная.** В гибриде локальный и удалённый каталоги сливаются **до** фильтров и пагинации (модель без известного провайдера отдаётся с `orphaned: true`, а не выбрасывается — см. ниже), поэтому `total`/`next_offset` считаются по объединённому набору — но удалённая часть приходит **без** постраничной выдачи (старый сервер отдаёт весь список), так что при наличии удалённых моделей `next_offset` может быть `null` раньше, чем список реально кончился.
+
+> **Осиротевшие модели (`orphaned`) и `displayName`.** Модель, чьего провайдера нет в каталоге
+> (провайдер удалён вручную или извне), в выдаче **остаётся** с `orphaned: true`: иначе запись
+> жила в файлах, но была невидима в UI — её нельзя было даже удалить. Такая модель попадёт в счёт
+> `total`, работает с фильтрами (`?provider=<имя>` тоже) и в чате непригодна (провайдера нет).
+> `displayName` — подпись для человека: `name` — идентификатор модели **у провайдера** и уходит на
+> провод в теле LLM-запроса, поэтому переименовать модель «для человека» можно только этим полем
+> (в запрос к провайдеру `displayName` не попадает никогда, а в DTO поля нет, если оно не задано —
+> тогда подпись — `name`).
+
+> **Частичное обновление модели (`PATCH /api/v2/models/:id`, id — как у `DELETE`, URL-кодированный
+> `<provider>%2F<model>`).** Меняется **только переданное**; форма тела — как у `POST /models`
+> (snake_case и camelCase равноправны, `null` у цен/модальностей/окна — сброс). Это
+> предпочтительный путь правки: `POST /models` — upsert **всей** записи, и форма без всех полей
+> затирала отсутствующие (`maxOutputTokens`, цены кэша, `modalities`, `requiresReasoning`,
+> `contextWindow`). `id`/`name`/`provider` не меняются (ключи записи и провода). `display_name`:
+> trim, пустая строка и `null` — сброс, длиннее **120** символов → `400 VALIDATION_ERROR`.
+> Явно переданное окно помечается `contextSource: 'manual'` (иначе следующая синхронизация
+> перезапишет его каталогом); перенесённое из записи — источник сохраняет. Успешный PATCH
+> публикует `models.updated` (`{action:'save', provider, modelId}`) — без него селект модели в чате
+> и админ-панель держат старую строку (инвариант 27). Ответ — та же DTO, что у списка; 404 на
+> неизвестный id.
+
+> **Удаление модели: ссылки, `force` и tombstone (`DELETE /api/v2/models/:id`).** Перед удалением
+> собираются ссылки из трёх источников: `agent` (`AgentDefinition.model` + его `provider`; агент без
+> `provider` ссылается на модель по имени и тоже считается ссылкой), `provider-default`
+> (`ProviderConfig.defaultModel`) и `instance-default` (runtime-пара `provider+model`). Без очистки
+> ссылок ответ — **`409 MODEL_IN_USE`** с `details.refs: [{kind, id}]` (`id` — id агента / имя
+> провайдера / `<provider>/<model>`). `?force=1` (он же `force=true`) **сначала очищает** ссылки
+> (у агента снимаются `model`/`provider`, у провайдера — `defaultModel`, runtime-дефолт сбрасывается) и
+> только потом удаляет модель — висячих ссылок не остаётся. Удаление пишет **tombstone**
+> (`StorageContext.modelRemovals`), иначе `POST /models/fetch` воссоздаёт модель первым же
+> «Обновить» (см. `skipped_removed` ниже); явный `POST /models` с тем же id tombstone **снимает**
+> («пользователь передумал»). Событие — `models.updated` (`{action:'delete', provider, modelId}`).
+
+> **Синхронизация каталога (`POST /models/fetch`): причины ошибок и удалённые модели.** Ошибка
+> провайдера больше не растворяется в `fetched: 0` («у провайдера нет моделей»): причина идёт в
+> `errors[]` строкой с кодом (`p1: auth_failed: <сообщение>`) **и** в `error_details[]` машинно —
+> `[{provider, kind, status?, message}]`, где `kind` — `auth_failed` | `unreachable` | `timeout` |
+> `bad_response` | `provider_error` | `not_supported` | `key_unavailable` (`errors[]` остаётся
+> строковым ради обратной совместимости UI). Модели, удалённые вручную (tombstone), синхронизация
+> **не воссоздаёт**: они пропускаются, а их число отдаётся в `skipped_removed` (поле есть только когда
+> оно > 0).
 
 > **Модальности входа модели (ADR-115, решение 2026-10-27).** В модели ответа `GET /api/v2/models`
 > поле `modalities` (`AttachmentModality[]`: `text`/`image`/`pdf`/`audio`/`video`) **опционально**:

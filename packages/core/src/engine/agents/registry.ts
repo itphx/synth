@@ -1,5 +1,5 @@
 import type { AgentDefinition } from '@itphx/synth-shared';
-import { normalizeAgentModes } from './normalize.js';
+import { normalizeAgentModes, normalizeAgentModel } from './normalize.js';
 import type { ToolRegistry } from '../tools/registry.js';
 
 export type AgentListFilterMode = 'primary' | 'subagent' | 'system' | 'all';
@@ -13,8 +13,14 @@ export class AgentRegistry {
   }
 
   register(agent: AgentDefinition): void {
-    // Всегда храним agentMode как нормализованный массив
-    this._agents.set(agent.id, { ...agent, agentMode: normalizeAgentModes(agent.agentMode) });
+    // Всегда храним agentMode как нормализованный массив, а модель — без
+    // префикса провайдера: провайдеру уходит **имя** модели, а не id каталога
+    // (`normalizeAgentModel`, регресс селекта в настройках агента).
+    const normalized = normalizeAgentModel(agent);
+    this._agents.set(normalized.id, {
+      ...normalized,
+      agentMode: normalizeAgentModes(normalized.agentMode),
+    });
   }
 
   unregister(id: string): void {

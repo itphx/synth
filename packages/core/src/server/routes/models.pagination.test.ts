@@ -18,7 +18,14 @@ function createMockAuth(): AuthKit {
 }
 
 interface ModelPage {
-  models: Array<{ id: string; name: string; provider: string; enabled: boolean; modalities?: string[] }>;
+  models: Array<{
+    id: string;
+    name: string;
+    provider: string;
+    enabled: boolean;
+    modalities?: string[];
+    orphaned?: boolean;
+  }>;
   total: number;
   offset: number;
   limit: number;
@@ -106,6 +113,25 @@ describe('routes/models: поиск и пагинация каталога', () 
     expect(none.total).toBe(0);
   });
 
+  it('search находит модель по отображаемому имени и комментарию', async () => {
+    // Пользователь ищет «как модель называется в интерфейсе», а не `provider/name`:
+    // displayName и description обязаны попадать в haystack серверного поиска.
+    await modelStore.save('openai/vision-pro', {
+      id: 'openai/vision-pro',
+      name: 'vision-pro',
+      provider: 'openai',
+      enabled: true,
+      displayName: 'Зоркий глаз',
+      description: 'внутренняя модель для скриншотов',
+    });
+
+    const byDisplay = await page(`?search=${encodeURIComponent('зоркий')}`);
+    expect(byDisplay.models.map((m) => m.id)).toEqual(['openai/vision-pro']);
+
+    const byDescription = await page(`?search=${encodeURIComponent('скриншот')}`);
+    expect(byDescription.models.map((m) => m.id)).toEqual(['openai/vision-pro']);
+  });
+
   it('фильтры provider/enabled/modality сохраняются', async () => {
     const byProvider = await page('?provider=anthropic');
     expect(byProvider.models.map((m) => m.id)).toEqual(['anthropic/claude']);
@@ -147,5 +173,41 @@ describe('routes/models: поиск и пагинация каталога', () 
       'openai/m4',
       'openai/m5',
     ]);
+  });
+
+  /**
+   * Модель без провайдера больше не выбрасывается.
+   *
+   * Прежде фильтр `providerMap.has(m.provider)` молча выкидывал такие записи:
+   * после ручного/внешнего удаления провайдера модель оставалась в файлах, но
+   * в списке её не было — то есть её нельзя было даже удалить через UI.
+   * Теперь она отдаётся с `orphaned: true` (признак «провайдера нет»).
+   */
+  it('осиротевшая модель (провайдера нет) присутствует с orphaned: true, total её учитывает', async () => {
+    await modelStore.save('gone/m1', {
+      id: 'gone/m1', name: 'm1', provider: 'gone', enabled: true,
+    });
+
+    const body = await page();
+    expect(body.total).toBe(7);
+
+    const orphan = body.models.find((m) => m.id === 'gone/m1');
+    expect(orphan).toBeDefined();
+    expect(orphan?.orphaned).toBe(true);
+    // У моделей с живым провайдером признака нет (поле не появляется вовсе).
+    const healthy = body.models.find((m) => m.id === 'openai/m1');
+    expect(healthy).toBeDefined();
+    expect(healthy).not.toHaveProperty('orphaned');
+
+    // Фильтр по провайдеру работает и для сироты (строка провайдера сохранена).
+    const onlyOrphan = await page('?provider=gone');
+    expect(onlyOrphan.models.map((m) => m.id)).toEqual(['gone/m1']);
+    expect(onlyOrphan.total).toBe(1);
+
+    // Пагинация: сирота входит в страницу как обычная запись.
+    const firstPage = await page('?limit=3');
+    expect(firstPage.total).toBe(7);
+    expect(firstPage.models).toHaveLength(3);
+    expect(firstPage.next_offset).toBe(3);
   });
 });

@@ -3,6 +3,7 @@ import { effortForReasoningLevel, nativeAudioFormatForMime } from '@itphx/synth-
 import {
   BaseProvider,
   fetchModelsCatalog,
+  fetchModelsCatalogChecked,
   parseArchitectureModalities,
   redactAttachmentPayloadForDebug,
   resolveProviderCompatibility,
@@ -12,6 +13,8 @@ import {
   type DetailedModelInfo,
   type LLMAttachment,
   type LLMMessage,
+  type ModelCatalogOptions,
+  type ModelCatalogResult,
   type SystemPromptInput,
   type CachePolicy,
   type CancellationToken,
@@ -133,8 +136,21 @@ export class AnthropicProvider extends BaseProvider {
    *    токенов (только токенные тарифы), `architecture` → модальности входа.
    */
   async listModelsDetailed(): Promise<DetailedModelInfo[]> {
-    const models = await fetchModelsCatalog(this._modelsUrl(), this._getHeaders());
-    return models.map((m) => this._parseModel(m)).filter((m) => m.id);
+    return (await this.listModelsChecked()).models;
+  }
+
+  /**
+   * Каталог с причиной неудачи — для честной проверки доступности
+   * (`POST /providers/:name/test`) и ошибок в `errors[]` у `POST /models/fetch`.
+   */
+  async listModelsChecked(opts?: ModelCatalogOptions): Promise<ModelCatalogResult> {
+    const { records, error } = await fetchModelsCatalogChecked(
+      this._modelsUrl(),
+      this._getHeaders(),
+      opts?.timeoutMs,
+    );
+    const models = records.map((m) => this._parseModel(m)).filter((m) => m.id);
+    return error ? { models, error } : { models };
   }
 
   private _modelsUrl(): string {

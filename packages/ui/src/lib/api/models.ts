@@ -8,8 +8,18 @@ import type { ModelCompatibility } from './compatibility'
 
 export interface ModelInfo {
   id: string
+  /**
+   * Идентификатор модели **у провайдера** (уходит на провод). Неизменяем:
+   * «имя для человека» — `displayName`.
+   */
   name: string
+  /**
+   * Отображаемое имя (подпись в UI). Пусто — подпись берётся из `name`.
+   * Меняется через `PATCH /models/:id`, `name` при этом не трогается.
+   */
+  displayName?: string
   provider: string
+  /** Комментарий/описание модели (задаётся вручную в админке). */
   description?: string
   enabled: boolean
   isDefault: boolean
@@ -33,6 +43,59 @@ export interface ModelInfo {
    * модель не принимает; отсутствие поля — «неизвестно», ограничений не накладываем.
    */
   modalities?: string[]
+  /**
+   * Провайдера модели нет в каталоге (`GET /providers`): модель осталась после
+   * удаления провайдера. Такая запись видна и удаляема (иначе её не убрать), но
+   * в селекторе модели непригодна — UI помечает её «Без провайдера».
+   */
+  orphaned?: boolean
+}
+
+/**
+ * Ссылка на модель из другого ресурса (`409 MODEL_IN_USE`, `details.refs`).
+ *
+ * `agent` — модель агента, `provider-default` — `defaultModel` провайдера,
+ * `instance-default` — дефолтная пара инстанса (`provider/model`).
+ */
+export interface ModelInUseRef {
+  kind: 'agent' | 'provider-default' | 'instance-default'
+  id: string
+}
+
+/**
+ * Частичное обновление модели (`PATCH /models/:id`).
+ *
+ * Отправляются **только** изменённые поля: иначе форма затирала бы то, чего в
+ * ней нет (`maxOutputTokens`, `cache*Price`, `modalities`, `enabled`). `null` у
+ * цен/контекста/`displayName` — явный сброс значения.
+ */
+export interface ModelUpdatePatch {
+  displayName?: string | null
+  description?: string
+  enabled?: boolean
+  context_window?: number | null
+  context_source?: string
+  max_output_tokens?: number | null
+  input_price?: number | null
+  output_price?: number | null
+  cache_read_price?: number | null
+  cache_write_price?: number | null
+  currency?: string | null
+  modalities?: string[] | null
+  compatibility?: ModelCompatibility | null
+  requires_reasoning?: boolean | null
+}
+
+/**
+ * Элемент `error_details` синхронизации каталога (`POST /models/fetch`): причина
+ * отказа по провайдеру машинным кодом (`auth_failed`/`unreachable`/…).
+ * Строковый `errors[]` остаётся ради обратной совместимости.
+ */
+export interface ModelFetchErrorDetail {
+  provider: string
+  kind: string
+  status?: number
+  message: string
 }
 
 export interface ModelGroup {
@@ -213,7 +276,11 @@ export const modelsApi = {
     enriched: number
     priced?: number
     limited?: number
+    /** Модели, пропущенные как удалённые вручную (tombstone) — не воссоздаются. */
+    skipped_removed?: number
     errors?: string[]
+    /** Машинный вид ошибок (`kind`/`status`/`message`) — по провайдеру. */
+    error_details?: ModelFetchErrorDetail[]
   }> {
     const params = providerName ? `?provider=${encodeURIComponent(providerName)}` : ''
     return fetchJSON(`${BASE_URL}/models/fetch${params}`, { method: 'POST' })
@@ -226,8 +293,29 @@ export const modelsApi = {
     })
   },
 
-  async deleteModel(modelId: string): Promise<void> {
-    return fetchJSON<void>(`${BASE_URL}/models/${encodeURIComponent(modelId)}`, {
+  /**
+   * Частичное обновление модели (id — в URL, как у `DELETE`).
+   *
+   * Предпочтительный путь правки: `POST /models` — upsert всей записи, и форма,
+   * не содержащая всех полей, затирала бы отсутствующие (`maxOutputTokens`,
+   * цены кэша, `modalities`, `requiresReasoning`, `enabled`).
+   */
+  async updateModel(modelId: string, patch: ModelUpdatePatch): Promise<ModelInfo> {
+    const data = await fetchJSON<Record<string, unknown>>(
+      `${BASE_URL}/models/${encodeURIComponent(modelId)}`,
+      { method: 'PATCH', body: JSON.stringify(patch) },
+    )
+    return normalizeModelInfo(data) as unknown as ModelInfo
+  },
+
+  /**
+   * Удаление модели. Сервер отвечает `409 MODEL_IN_USE` с `details.refs`, если
+   * на модель ссылаются агент/дефолт провайдера/дефолт инстанса; `force`
+   * очищает эти ссылки и удаляет модель.
+   */
+  async deleteModel(modelId: string, opts?: { force?: boolean }): Promise<void> {
+    const params = opts?.force ? '?force=1' : ''
+    return fetchJSON<void>(`${BASE_URL}/models/${encodeURIComponent(modelId)}${params}`, {
       method: 'DELETE',
     })
   },
