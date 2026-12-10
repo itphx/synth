@@ -217,7 +217,8 @@ backend и standalone монтируют одну и ту же фабрику.
 | `NO_ACTIVE_TURN` | `POST /api/v2/queue/:sessionId/steer` без активного хода (ADR-104) |
 | `MESSAGE_RUNNING` | `POST /api/v2/queue/:sessionId/return?id=` по сообщению, **взятому в работу** (`starting`: его `stream_id` совпадает с живым `current_stream`); тот же смысл, что `409 CONFLICT` у `/steer` — на реплику уже отвечают (ADR-118 §4, аддендум 2026-12-02) |
 | `SUBAGENT_INPUT_BLOCKED` | пользовательский ввод в дочернюю сессию саб-агента (403; ADR-149) |
-| `MODEL_FORBIDDEN` | модель включена, но недоступна пользователю по ACL модели (`ModelConfig.access`, §5.10): 403 на приёме промпта/создании/`PATCH` сессии, кадр `error` в WS `send_message`, отказ хода `model_forbidden` в движке |
+| `MODEL_FORBIDDEN` | модель включена, но недоступна пользователю по ACL модели (`ModelConfig.access`, §5.10) **или** вне проектного allowlist (`project.llm.allowedModels`, §5.8): 403 на приёме промпта/создании/`PATCH` сессии, кадр `error` в WS `send_message`, отказ хода `model_forbidden` в движке |
+| `AGENT_FORBIDDEN` | агент вне проектного allowlist (`project.llm.allowedAgents`, §5.8): 403 на `POST /sessions`/`PATCH /sessions/:id` при фактической смене агента, отказ хода `agent_forbidden` в движке |
 | `INVALID_ACTION`, `INVALID_MESSAGE_IDS` | batch-операции сообщений (пустой/невалидный `messageIds`, ADR-118 §7) |
 | `MODEL_NOT_FOUND`, `MODEL_DISABLED`, `MODEL_MISMATCH`, `PROVIDER_NOT_FOUND`, `PROVIDER_DISABLED`, `PROVIDER_ERROR`, `PROVIDER_CONFIG_ERROR`, `CONTEXT_LENGTH_EXCEEDED` | LLM Proxy |
 | `MCP_CONNECT_ERROR` | probe MCP |
@@ -1518,6 +1519,48 @@ sidecar-метаданными). Метрики — `synth_attachment_*`
 > абсолютный вне root — `deny` → `403`, `confirm` без `confirmOutsideRoot` → `409 WORKSPACE_OUTSIDE_ROOT_CONFIRM_REQUIRED`.
 > Ошибка создания каталога → `422 WORKSPACE_CREATE_FAILED`.
 
+> **Проектные дефолты и allowlist LLM — `project.llm` (п.13).** Помимо `mcp`/
+> `skills`/`executor` проект несёт секцию LLM-политики: дефолтную пару и потолок
+> разрешённых агентов/моделей для **всех** своих сессий.
+>
+> | Поле | Тип | Значение |
+> |---|---|---|
+> | `defaultAgent` | `string \| null` | id агента реестра — дефолт новых сессий проекта |
+> | `defaultModel` | `{provider, model} \| null` | дефолтная пара новых сессий; задаётся **целиком** (половина → `400`) |
+> | `allowedAgents` | `string[] \| null` | **непустой** список — только эти агенты разрешены в сессиях проекта |
+> | `allowedModels` | `{provider, model}[] \| null` | **непустой** список — только эти пары разрешены (элемент — пара целиком) |
+>
+> Семантика: `null`/`''` у дефолта — снять дефолт; **пустой список = «ограничения
+> нет»** (как у `ModelConfig.access.allow*`), а не «запрещено всё»; отсутствующее
+> поле (`undefined`) значение не меняет (merge поверх текущей секции); секция без
+> единого значения снимается целиком (`llm: null` в DTO). Запись секции — право
+> управления проектом (`canManage`: owner/LEAD/ADMIN), как у `executor`.
+>
+> Валидация записи (`400 VALIDATION_ERROR`, ничего не пишется): агент и пара
+> существуют в каталоге; `defaultModel` проходит **ACL модели** для
+> запрашивающего (нельзя выбрать в дефолт недоступную модель — дефолт был бы
+> нерабочим для всех, кому она запрещена); дефолт входит в **собственный**
+> allowlist проекта (проект не противоречит себе). `model` здесь — **имя**
+> модели (`ModelConfig.name`), не id каталога.
+>
+> Приоритет при создании сессии: **явный запрос** > **дефолт проекта** >
+> **дефолт инстанса** (по агенту и по паре отдельно). `PATCH /sessions/:id`
+> значения из проекта **не** подставляет — только явная смена.
+>
+> Нарушение allowlist: `403 AGENT_FORBIDDEN` / `403 MODEL_FORBIDDEN` с
+> `details` (`{projectId, agent}` / `{projectId, provider, model}`) на
+> `POST /sessions` и `PATCH /sessions/:id` (проверяется **фактическая** смена
+> значения: «эхо» неизменной пары/агента не даёт 403). Уже существующая сессия
+> при сужении списка не умирает: движок **мягко** уводит ход на дефолт проекта
+> (агент — до сборки хода, модель — на шаге подготовки запроса) с событием
+> `session.policy.model_substituted` в канал сессии; дефолта нет или он сам вне
+> списка — ход не начинается (`model_forbidden`/`agent_forbidden`, fail-closed).
+> Payload события: `{session_id, project_id, kind:'model'|'agent', requested,
+> applied, source:'project'}`, где `requested`/`applied` — `{agent, provider,
+> model}` с `null` в полях чужого вида. Списки каталога учитывают allowlist при
+> явном `project_id` (`GET /models?project_id=`, `GET /agents?project_id=` —
+> §5.10/§5.11), чтобы селект не предлагал запрещённое.
+
 ### 5.8.1 Портативный экспорт/импорт проекта — `/api/v2/projects` (оба, ADR-091 §6)
 
 Перенос проекта между инстансами Synth: скачать самодостаточный архив
@@ -1723,7 +1766,7 @@ sha256, небезопасный путь в архиве, небезопасн�
 
 | Метод | Путь | Сборка | RBAC (backend / core) | Назначение |
 |---|---|---|---|---|
-| GET | `/api/v2/models` | оба | auth / auth | **Страница** каталога моделей: `{models, total, offset, limit, next_offset}`; `?limit=` (дефолт 100, максимум 500), `?offset=` (дефолт 0). Фильтры: `?provider=` (точный id провайдера), `?enabled=true\|false` (только включённые/выключенные; legacy-алиас `?enabled_only=true` = `enabled=true`), `?search=` (подстрока без учёта регистра по id/имени/провайдеру), `?modality=` (модальность входа: `text`/`image`/`pdf`/`audio`/`video`). DTO модели — плоский объект: `id`, `name`, `displayName?`, `provider` (**строка**, не объект провайдера), `description`, `enabled`, `isDefault`, `orphaned?` (провайдера модели нет в каталоге), `contextWindow`, `contextSource`, `maxOutputTokens`, `inputPrice`, `outputPrice`, `cacheReadPrice`, `cacheWritePrice`, `priceSource`, `currency`, `modalities?`, `requiresReasoning?`, `compatibility?`, `access?` (ACL модели — кому она доступна; поля нет — доступна всем). Список отдаётся **только доступными принципалу** моделями: `total`/`next_offset` считаются **после** фильтра ACL. ⚠️ **Ломающее изменение:** раньше отдавался `{groups:[{provider:{name,type,icon,defaultModel,currency}, models:[…]}]}` — теперь плоский список страницей (группировку по провайдеру клиент восстанавливает сам) |
+| GET | `/api/v2/models` | оба | auth / auth | **Страница** каталога моделей: `{models, total, offset, limit, next_offset}`; `?limit=` (дефолт 100, максимум 500), `?offset=` (дефолт 0). Фильтры: `?provider=` (точный id провайдера), `?enabled=true\|false` (только включённые/выключенные; legacy-алиас `?enabled_only=true` = `enabled=true`), `?search=` (подстрока без учёта регистра по id/имени/провайдеру), `?modality=` (модальность входа: `text`/`image`/`pdf`/`audio`/`video`), `?project_id=` (пересечение с проектным allowlist моделей `project.llm.allowedModels`, см. §5.8). DTO модели — плоский объект: `id`, `name`, `displayName?`, `provider` (**строка**, не объект провайдера), `description`, `enabled`, `isDefault`, `orphaned?` (провайдера модели нет в каталоге), `contextWindow`, `contextSource`, `maxOutputTokens`, `inputPrice`, `outputPrice`, `cacheReadPrice`, `cacheWritePrice`, `priceSource`, `currency`, `modalities?`, `requiresReasoning?`, `compatibility?`, `access?` (ACL модели — кому она доступна; поля нет — доступна всем). Список отдаётся **только доступными принципалу** моделями: `total`/`next_offset` считаются **после** фильтра ACL и проектного фильтра. ⚠️ **Ломающее изменение:** раньше отдавался `{groups:[{provider:{name,type,icon,defaultModel,currency}, models:[…]}]}` — теперь плоский список страницей (группировку по провайдеру клиент восстанавливает сам) |
 | POST | `/api/v2/models` | оба | ADMIN / auth | Создать/обновить (upsert всей записи; `display_name`/`displayName` — подпись для человека, снимает tombstone) |
 | PATCH | `/api/v2/models/:id` | оба | ADMIN / auth | Частичное обновление: меняется **только переданное** (публикует `models.updated`) |
 | POST | `/api/v2/models/bulk` | оба | ADMIN / auth | Массовое частичное обновление до **200** моделей одним запросом (атомарно; одно событие `models.updated` `{action:'bulk'}`) |
@@ -1875,8 +1918,8 @@ sha256, небезопасный путь в архиве, небезопасн�
 
 | Метод | Путь | Сборка | RBAC (backend / core) | Назначение |
 |---|---|---|---|---|
-| GET | `/api/v2/agents/all` | оба | ADMIN / auth | Все агенты (админка) |
-| GET | `/api/v2/agents` | оба | auth / auth | Только primary-агенты |
+| GET | `/api/v2/agents/all` | оба | ADMIN / auth | Все агенты (админка). Параметр `?project_id=` **не** применяется: по этой витрине настраивают проектный allowlist агентов — скрывать в ней агентов значило бы «нельзя внести в список то, чего не видно» |
+| GET | `/api/v2/agents` | оба | auth / auth | Только primary-агенты. С `?project_id=<id>` список — **пересечение** с проектным allowlist агентов (`project.llm.allowedAgents`, см. §5.8); `default_agent` в ответе — агент, которого проект разрешит (дефолт проекта, если инстансный в список не входит). Без `project_id` — прежнее поведение |
 | POST | `/api/v2/agents` | оба | ADMIN или scope `automation:install` / auth | Создать/обновить |
 | GET | `/api/v2/agents/:id` | backend | ADMIN | Агент + builtin/override |
 | DELETE | `/api/v2/agents/:id` | оба | ADMIN или scope `automation:install` / auth | Удалить custom / сбросить built-in |

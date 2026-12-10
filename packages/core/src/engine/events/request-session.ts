@@ -5,6 +5,7 @@ import type {
   EventType,
   Message,
   Part,
+  ProjectLlmSettings,
   RouteDecision,
   Session,
   SessionRequest,
@@ -29,6 +30,13 @@ import type { EventRouter } from './event-router.js';
 import type { PipelineTracker } from './pipeline-tracker.js';
 import type { EventDelivery, EventDeliveryContext } from './types.js';
 import { resolveEffectiveRoles } from './identity-roles.js';
+// п.13: проектные дефолты/allowlist — тот же резолвер, что у роутов и движка.
+import {
+  projectDefaultAgentIfAllowed,
+  projectDefaultModelIfAllowed,
+  normalizeProjectLlm,
+  type ProjectLlmConstraints,
+} from '../../models/project-llm.js';
 
 /** ADR-089: runtime-контекст явного создания сессии (не поля события). */
 export interface RequestSessionOptions {
@@ -113,6 +121,19 @@ export interface RequestSessionServiceDeps {
    * маскирует). Не задан — прежнее поведение (`agentRole` не проставляется).
    */
   resolveDefaultAgent?: () => string | Promise<string>;
+  /**
+   * п.13: дефолтный агент/модель проекта и allowlist (`project.llm`).
+   *
+   * Приоритет при создании сессии: **явный запрос** > **дефолт проекта** >
+   * **дефолт инстанса** (`resolveDefaultAgent`/`resolveLlmDefaults`). Здесь же
+   * — единственное место, где проектные дефолты подставляются: роуты (`POST
+   * /sessions`) своих копий не содержат.
+   *
+   * Не задан (тесты/встраивания без проектного стора) — поведение прежнее.
+   */
+  resolveProjectLlm?: (
+    projectId: string,
+  ) => ProjectLlmSettings | null | undefined | Promise<ProjectLlmSettings | null | undefined>;
   /**
    * ADR-089: резолвинг внешнего отправителя (`identity.principalId`) в пользователя
    * инстанса (id + отображаемое имя). Источник: профиль (`identities`) →
@@ -504,6 +525,10 @@ export class RequestSessionService {
   private _resolveOwnerId?: () => string | Promise<string | undefined>;
   private _resolveLlmDefaults?: () => LlmDefaults | Promise<LlmDefaults>;
   private _resolveDefaultAgent?: () => string | Promise<string>;
+  /** п.13: дефолты/allowlist проекта (`project.llm`). */
+  private _resolveProjectLlm?: (
+    projectId: string,
+  ) => ProjectLlmSettings | null | undefined | Promise<ProjectLlmSettings | null | undefined>;
   private _resolveExternalIdentity?: (
     identity: EventIdentity,
   ) => { userId: string; displayName?: string; roles?: string[] } | null | Promise<{ userId: string; displayName?: string; roles?: string[] } | null>;
@@ -527,6 +552,7 @@ export class RequestSessionService {
     this._resolveOwnerId = deps.resolveOwnerId;
     this._resolveLlmDefaults = deps.resolveLlmDefaults;
     this._resolveDefaultAgent = deps.resolveDefaultAgent;
+    this._resolveProjectLlm = deps.resolveProjectLlm;
     this._resolveExternalIdentity = deps.resolveExternalIdentity;
     this._identityMap = deps.identityMap;
     this._onSessionMaterialized = deps.onSessionMaterialized;
@@ -564,7 +590,15 @@ export class RequestSessionService {
   async request(req: SessionRequest, opts?: RequestSessionOptions): Promise<Session | null> {
     // ADR-089: резолвинг шаблона ДО хука/создания — неизвестный шаблон при `drop`
     // не создаёт сессию и не эмитит `session_requested`.
-    const agentRole = this._resolveAgent(req.agentTemplate);
+    const projectLlm = await this._projectLlm(req.projectId);
+    // п.13: приоритет дефолтов — явный запрос (`settings.agentRole`) > шаблон
+    // события > дефолт проекта > дефолт инстанса. Одно место на все пути
+    // материализации: роут `POST /sessions` своих копий не содержит.
+    const agentRole = await this._resolveAgentWithProject(
+      req.settings?.agentRole,
+      req.agentTemplate,
+      projectLlm,
+    );
 
     this._hooks?.emitAsync('session_requested', {
       reason: 'explicit',
@@ -589,7 +623,7 @@ export class RequestSessionService {
       // и после рестарта открытый вызов нечем было бы доиграть.
       ...(req.parentCallId ? { parentCallId: req.parentCallId } : {}),
       sessionOrigin: req.sessionOrigin,
-      settings: await this._sessionSettings(agentRole, req.settings),
+      settings: await this._sessionSettings(agentRole, req.settings, projectLlm),
       userId: opts?.userId,
       ownerId: opts?.ownerId,
       expiresAt,
@@ -730,12 +764,13 @@ export class RequestSessionService {
     }
 
     if (decision.kind === 'ephemeral') {
-      const agentRole = await this._resolveSessionAgent(decision.agentTemplate);
+      const projectLlm = await this._projectLlm(decision.project);
+      const agentRole = await this._resolveAgentWithProject(undefined, decision.agentTemplate, projectLlm);
       const owner = await this._resolveSessionOwner(ownerId, event);
       const session = await this._sessionManager.createSession({
         title: eventTitle(event),
         projectId: decision.project,
-        settings: await this._sessionSettings(agentRole, undefined),
+        settings: await this._sessionSettings(agentRole, undefined, projectLlm),
         expiresAt: parseTtl(decision.ttl),
         ...(owner ? { userId: owner, ownerId: owner } : {}),
       });
@@ -770,12 +805,13 @@ export class RequestSessionService {
         }
       }
 
-      const agentRole = await this._resolveSessionAgent(decision.agentTemplate);
+      const projectLlm = await this._projectLlm(decision.project);
+      const agentRole = await this._resolveAgentWithProject(undefined, decision.agentTemplate, projectLlm);
       const owner = await this._resolveSessionOwner(ownerId, event);
       const session = await this._sessionManager.createSession({
         title: eventTitle(event),
         projectId: decision.project,
-        settings: await this._sessionSettings(agentRole, undefined),
+        settings: await this._sessionSettings(agentRole, undefined, projectLlm),
         ...(owner ? { userId: owner, ownerId: owner } : {}),
       });
       await this._bindingStore.upsert({
@@ -881,23 +917,6 @@ export class RequestSessionService {
     if (resolved) return resolved;
     if (this._config.unknownAgentTemplate === 'default-agent') return undefined;
     throw new Error(`agent_not_found: ${normalized}`);
-  }
-
-  /**
-   * ADR-089: агент материализуемой сессии — резолвленный шаблон события либо,
-   * если шаблон пуст/не резолвится (`default-agent`), агент по умолчанию
-   * инстанса (`deps.resolveDefaultAgent`).
-   *
-   * Порядок: `_resolveAgent` (неизвестный шаблон при `drop` → исключение —
-   * дефолт его не маскирует) → `resolveDefaultAgent`. Без резолвера дефолта —
-   * прежнее поведение (`undefined`: `settings.agentRole` не проставляется).
-   */
-  private async _resolveSessionAgent(agentTemplate: string | undefined): Promise<string | undefined> {
-    const resolved = this._resolveAgent(agentTemplate);
-    if (resolved) return resolved;
-    if (!this._resolveDefaultAgent) return resolved;
-    const fallback = (await this._resolveDefaultAgent())?.trim();
-    return fallback || undefined;
   }
 
   /**
@@ -1024,22 +1043,67 @@ export class RequestSessionService {
   }
 
   /**
+   * п.13: проектные дефолты/allowlist (`project.llm`) — снимок на создание
+   * сессии. Ошибка резолвера не должна ронять создание: проект читается
+   * best-effort (нет секции/проекта удалён — работаем по инстансу).
+   */
+  private async _projectLlm(projectId: string | undefined): Promise<ProjectLlmConstraints | undefined> {
+    if (!projectId || !this._resolveProjectLlm) return undefined;
+    try {
+      return normalizeProjectLlm(await this._resolveProjectLlm(projectId));
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * п.13: эффективный агент материализуемой сессии.
+   *
+   * Порядок: `settings.agentRole` (явный запрос — выбор человека) → шаблон
+   * события (явная маршрутизация/`agentTemplate`) → дефолт проекта
+   * (`project.llm.defaultAgent`, если он допустим по allowlist) → дефолт
+   * инстанса (`resolveDefaultAgent`).
+   *
+   * Неизвестный шаблон при `unknownAgentTemplate: drop` по-прежнему исключение:
+   * дефолты его не маскируют.
+   */
+  private async _resolveAgentWithProject(
+    explicitAgent: string | undefined,
+    agentTemplate: string | undefined,
+    projectLlm: ProjectLlmConstraints | undefined,
+  ): Promise<string | undefined> {
+    const explicit = explicitAgent?.trim();
+    if (explicit) return explicit;
+    const templateAgent = this._resolveAgent(agentTemplate);
+    if (templateAgent) return templateAgent;
+    const projectDefault = projectDefaultAgentIfAllowed(projectLlm);
+    if (projectDefault) return projectDefault;
+    if (!this._resolveDefaultAgent) return undefined;
+    const fallback = (await this._resolveDefaultAgent())?.trim();
+    return fallback || undefined;
+  }
+
+  /**
    * ADR-089: `settings` материализуемой сессии с добором дефолтных `provider`/
-   * `model` инстанса (`deps.resolveLlmDefaults`). Явно заданные (непустые)
-   * значения `settings` приоритетнее; поля добираются по отдельности (задан
-   * только `provider` — `model` берётся из дефолта и наоборот). Дефолты не
-   * заданы/пусты — прежнее поведение (поля остаются как есть).
+   * `model`.
+   *
+   * п.13 — приоритет: явно заданные (непустые) значения `settings` →
+   * **дефолт проекта** (`project.llm.defaultModel`, пара целиком) → дефолт
+   * инстанса (`deps.resolveLlmDefaults`). Поля добираются по отдельности
+   * (задан только `provider` — `model` берётся из того же источника, что и он).
+   * Дефолтов нет/пусты — прежнее поведение (поля остаются как есть).
    */
   private async _sessionSettings(
     agentRole: string | undefined,
     settings: Partial<SessionSettings> | undefined,
+    projectLlm?: ProjectLlmConstraints,
   ): Promise<Partial<SessionSettings> | undefined> {
     const base = this._agentSettings(agentRole, settings);
     const defaults = this._resolveLlmDefaults ? await this._resolveLlmDefaults() : undefined;
-    if (!defaults) return base;
+    const projectPair = projectDefaultModelIfAllowed(projectLlm);
 
-    const provider = base?.provider || defaults.provider;
-    const model = base?.model || defaults.model;
+    const provider = base?.provider || projectPair?.provider || defaults?.provider;
+    const model = base?.model || projectPair?.model || defaults?.model;
     if (!provider && !model) return base;
 
     return {

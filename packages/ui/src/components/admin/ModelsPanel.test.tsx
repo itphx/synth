@@ -93,6 +93,35 @@ const apiMock = vi.hoisted(() => ({
   // Правка модели — `PATCH /models/:id` (только изменённые поля).
   updateModel: vi.fn(async (_id: string, _patch: Record<string, unknown>) => ({})),
   deleteModel: vi.fn(async (_id: string, _opts?: { force?: boolean }) => undefined),
+  // Массовое обновление каталога (`POST /models/bulk`) — один вызов на действие.
+  bulkUpdateModels: vi.fn(async (_ids: string[], _patch: Record<string, unknown>) => ({
+    updated: 0,
+    ids: [] as string[],
+    skipped: [] as Array<{ id: string; reason: string }>,
+  })),
+  // Признаки инстанса (`GET /api/v2/meta`): без `features.users` каталогов
+  // пользователей/групп нет — ACL вводит id вручную (fail-closed).
+  getInstanceCapabilities: vi.fn(async () => ({
+    messageModel: 2,
+    eventSeq: true,
+    replay: true,
+    version: '0.13.9',
+    features: { users: false } as Record<string, boolean>,
+  })),
+  getDirectory: vi.fn(async () => ({
+    users: [] as Array<{ id: string; username: string; display_name: string | null }>,
+    total: 0,
+    offset: 0,
+    limit: 100,
+    next_offset: null as number | null,
+  })),
+  getGroupsDirectory: vi.fn(async () => ({
+    groups: [] as Array<{ name: string }>,
+    total: 0,
+    offset: 0,
+    limit: 100,
+    next_offset: null as number | null,
+  })),
 }))
 
 // Мок должен сохранять прочие экспорты модуля (`mergeModelGroups` нужен
@@ -106,6 +135,7 @@ import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { useUIStore } from '@/stores/useUIStore'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { useProvidersStore } from '@/stores/providersStore'
+import { useInstanceCapabilitiesStore } from '@/stores/instanceCapabilitiesStore'
 import { ModelsPanel } from './ModelsPanel'
 
 /**
@@ -215,6 +245,8 @@ beforeEach(() => {
     selectedProviderName: null,
     selectedModelName: null,
   })
+  // Кэш `/meta` (60 с) живёт на уровне модуля: между тестами его сбрасываем.
+  useInstanceCapabilitiesStore.getState().resetForTests()
   apiMock.getModels.mockResolvedValue([
     {
       provider: { name: 'itphx', type: 'openai', icon: '', defaultModel: '', currency: 'USD' },
@@ -648,10 +680,12 @@ describe('ModelsPanel: телефон — карточка вместо табл
     expect(row).toBeTruthy()
     expect(row.className).toContain('flex')
     expect(row.className).not.toContain('flex-col')
-    // Шапка — прежние шесть колонок.
+    // Шапка — прежние шесть колонок; чекбокс «выбрать все» живёт **внутри**
+    // колонки «Модель» (счётчик проверяем по прямым ячейкам шапки).
     const header = table.querySelector('div.sticky') as HTMLElement
     expect(header.className).toContain('px-4')
-    expect(header.querySelectorAll('span').length).toBe(6)
+    expect(header.querySelectorAll(':scope > span').length).toBe(6)
+    expect(header.querySelector('[data-testid="models-select-all"]')).toBeTruthy()
   })
 })
 
@@ -1436,5 +1470,366 @@ describe('ModelsPanel: результат синхронизации катал�
     expect(container.textContent).toContain('key rejected')
     expect(container.textContent).toContain('HTTP 401')
     expect(container.textContent).toContain('Unauthorized')
+  })
+})
+
+describe('ModelsPanel: ACL модели (секция «Доступ»)', () => {
+  /** Открыть форму модели кнопкой строки. */
+  const openEdit = async (container: HTMLElement) => {
+    const edit = container.querySelector('button[aria-label="Edit model"]') as HTMLButtonElement
+    expect(edit).toBeTruthy()
+    await act(async () => {
+      edit.click()
+    })
+    await act(async () => {})
+  }
+
+  const save = async (container: HTMLElement) => {
+    const button = container.querySelector('[data-testid="model-add-save"]') as HTMLButtonElement
+    expect(button).toBeTruthy()
+    await act(async () => {
+      button.click()
+    })
+    await act(async () => {})
+  }
+
+  const click = async (el: Element | null | undefined) => {
+    expect(el, 'элемент для клика не найден').toBeTruthy()
+    await act(async () => {
+      ;(el as HTMLElement).click()
+    })
+    await act(async () => {})
+  }
+
+  /** Enter в поле id — добавление в ACL (оба каталога в тестах выключены). */
+  const pressEnter = async (input: HTMLInputElement) => {
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    await act(async () => {})
+  }
+
+  const singleModel = (access?: Record<string, unknown>) => {
+    apiMock.getModels.mockResolvedValue([
+      {
+        provider: { name: 'itphx', type: 'openai', icon: '', defaultModel: '', currency: 'USD' },
+        models: [
+          {
+            id: 'itphx/m1',
+            name: 'm1',
+            provider: 'itphx',
+            enabled: true,
+            isDefault: false,
+            ...(access ? { access } : {}),
+          },
+        ],
+      },
+    ])
+  }
+
+  it('секция рендерится с пояснением семантики и сохраняет роли/пользователей через PATCH', async () => {
+    singleModel()
+    const container = await renderPanel()
+    await openEdit(container)
+
+    const section = container.querySelector('[data-testid="model-access"]')
+    expect(section).toBeTruthy()
+    // Подсказка-пояснение: «пусто — доступна всем … запрет сильнее …».
+    expect(section!.textContent).toContain('Empty means the model is available to everyone')
+    expect(section!.textContent).toContain('Administrators and leads always see the model')
+
+    // Роль — чип из фиксированного набора; пользователь — id по Enter
+    // (каталог недоступен: `features.users` в тесте выключен).
+    await click(container.querySelector('[data-testid="model-access-allow-role-USER"]'))
+    const userId = container.querySelector('[data-testid="model-access-user-input"]') as HTMLInputElement
+    expect(userId).toBeTruthy()
+    await typeIntoField(userId, 'u1')
+    await pressEnter(userId)
+    expect(container.querySelector('[data-testid="model-access-user-u1"]')).toBeTruthy()
+
+    await save(container)
+
+    const call = apiMock.updateModel.mock.calls.at(-1)
+    expect(call).toBeTruthy()
+    expect(call![0]).toBe('itphx/m1')
+    expect(call![1]).toEqual({ access: { allowRoles: ['USER'], allowUsers: ['u1'] } })
+  })
+
+  it('полная очистка отправляет access: null (снять ограничение)', async () => {
+    singleModel({ allowRoles: ['USER'], allowUsers: ['u1'] })
+    const container = await renderPanel()
+    await openEdit(container)
+
+    // Сохранённые значения предзаполнены: чип роли нажат, пользователь в списке.
+    const roleChip = container.querySelector('[data-testid="model-access-allow-role-USER"]')
+    expect(roleChip!.getAttribute('aria-pressed')).toBe('true')
+    await click(roleChip)
+    await click(container.querySelector('[data-testid="model-access-user-u1"]'))
+
+    await save(container)
+
+    const call = apiMock.updateModel.mock.calls.at(-1)
+    expect(call![0]).toBe('itphx/m1')
+    expect(call![1]).toEqual({ access: null })
+  })
+
+  it('неизменённый ACL не попадает в патч', async () => {
+    singleModel({ allowRoles: ['USER'] })
+    const container = await renderPanel()
+    await openEdit(container)
+    await save(container)
+    // Ни одной правки — запроса нет вовсе (форма сравнивает черновик с записью).
+    expect(apiMock.updateModel).not.toHaveBeenCalled()
+  })
+
+  it('бейдж «ограничена» в строке с тултипом, перечисляющим ограничение', async () => {
+    singleModel({ allowRoles: ['USER'], allowUsers: ['u1', 'u2'], allowGroups: ['admins'] })
+    const container = await renderPanel()
+
+    const badge = container.querySelector('[data-testid="model-access-badge"]')
+    expect(badge).toBeTruthy()
+    const label = badge!.getAttribute('aria-label') ?? ''
+    expect(label).toBe('restricted: roles only: USER; users: 2; groups: 1')
+    expect(badge!.getAttribute('title')).toBe(label)
+  })
+
+  it('у модели без ACL бейджа нет', async () => {
+    singleModel()
+    const container = await renderPanel()
+    expect(container.querySelector('[data-testid="model-access-badge"]')).toBeNull()
+  })
+})
+
+describe('ModelsPanel: массовое редактирование (POST /models/bulk)', () => {
+  const click = async (el: Element | null | undefined) => {
+    expect(el, 'элемент для клика не найден').toBeTruthy()
+    await act(async () => {
+      ;(el as HTMLElement).click()
+    })
+    await act(async () => {})
+  }
+
+  const byTestId = (container: HTMLElement, id: string): HTMLElement | null =>
+    container.querySelector(`[data-testid="${id}"]`)
+
+  const threeModels = () => {
+    apiMock.getModels.mockResolvedValue([
+      {
+        provider: { name: 'itphx', type: 'openai', icon: '', defaultModel: '', currency: 'USD' },
+        models: ['m1', 'm2', 'm3'].map((name) => ({
+          id: `itphx/${name}`,
+          name,
+          provider: 'itphx',
+          enabled: true,
+          isDefault: false,
+        })),
+      },
+    ])
+  }
+
+  beforeEach(() => {
+    threeModels()
+  })
+
+  it('выбор двух строк → панель со счётчиком → «Отключить» → один вызов bulkUpdateModels', async () => {
+    const container = await renderPanel()
+
+    await click(byTestId(container, 'model-select-itphx/m1'))
+    await click(byTestId(container, 'model-select-itphx/m2'))
+    expect(byTestId(container, 'models-bulk-count')!.textContent).toBe('Selected: 2')
+
+    await click(byTestId(container, 'models-bulk-disable'))
+
+    expect(apiMock.bulkUpdateModels).toHaveBeenCalledTimes(1)
+    expect(apiMock.bulkUpdateModels.mock.calls[0]).toEqual([
+      ['itphx/m1', 'itphx/m2'],
+      { enabled: false },
+    ])
+  })
+
+  it('«выбрать все на странице» отмечает все видимые строки, повтор снимает выбор', async () => {
+    const container = await renderPanel()
+
+    await click(byTestId(container, 'models-select-all'))
+    expect(byTestId(container, 'models-bulk-count')!.textContent).toBe('Selected: 3')
+    expect(byTestId(container, 'models-select-all')!.getAttribute('aria-checked')).toBe('true')
+
+    await click(byTestId(container, 'models-select-all'))
+    expect(byTestId(container, 'models-bulk-count')).toBeNull()
+    expect(byTestId(container, 'models-select-all')!.getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('результат показывает «обновлено N, пропущено M» с причиной и сбрасывает выбор', async () => {
+    apiMock.bulkUpdateModels.mockResolvedValueOnce({
+      updated: 1,
+      ids: ['itphx/m1', 'itphx/m2'],
+      skipped: [{ id: 'itphx/m2', reason: 'not_found' }],
+    })
+    const container = await renderPanel()
+
+    await click(byTestId(container, 'model-select-itphx/m1'))
+    await click(byTestId(container, 'model-select-itphx/m2'))
+    await click(byTestId(container, 'models-bulk-enable'))
+
+    const result = byTestId(container, 'models-bulk-result')
+    expect(result).toBeTruthy()
+    expect(result!.getAttribute('role')).toBe('status')
+    expect(result!.textContent).toContain('Updated: 1, skipped: 1')
+    expect(byTestId(container, 'models-bulk-skipped-itphx/m2')!.textContent).toContain(
+      'no such model in the catalog',
+    )
+    // Успех — выбор сброшен, панель действий скрылась.
+    expect(byTestId(container, 'models-bulk-count')).toBeNull()
+  })
+
+  it('400 (атомарность: ничего не записано) сохраняет выбор и показывает id с причиной', async () => {
+    apiMock.bulkUpdateModels.mockRejectedValueOnce(
+      Object.assign(new Error('Bad Request'), {
+        status: 400,
+        code: 'VALIDATION_ERROR',
+        details: { id: 'itphx/m2', reason: 'currency должен быть одним из: RUB, USD, CNY' },
+      }),
+    )
+    const container = await renderPanel()
+
+    await click(byTestId(container, 'model-select-itphx/m1'))
+    await click(byTestId(container, 'model-select-itphx/m2'))
+    await click(byTestId(container, 'models-bulk-enable'))
+
+    const error = byTestId(container, 'models-bulk-error')
+    expect(error).toBeTruthy()
+    expect(error!.getAttribute('role')).toBe('alert')
+    expect(error!.textContent).toContain('«itphx/m2»')
+    expect(error!.textContent).toContain('currency должен быть одним из')
+    // Выбор на месте: человек правит и повторяет.
+    expect(byTestId(container, 'models-bulk-count')!.textContent).toBe('Selected: 2')
+  })
+
+  it('событие models.updated перечитывает список и сохраняет выбор по id', async () => {
+    const container = await renderPanel()
+
+    await click(byTestId(container, 'model-select-itphx/m2'))
+    expect(byTestId(container, 'models-bulk-count')!.textContent).toBe('Selected: 1')
+
+    // Каталог изменился на сервере (другой клиент/тул из чата): панель
+    // перечитывает страницу своим эффектом по `revision`.
+    await act(async () => {
+      useProvidersStore.getState().applyEvent()
+    })
+    await act(async () => {})
+
+    expect(byTestId(container, 'models-bulk-count')!.textContent).toBe('Selected: 1')
+    expect(byTestId(container, 'model-select-itphx/m2')!.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('исчезнувшая из каталога модель выпадает из выбора', async () => {
+    const container = await renderPanel()
+    await click(byTestId(container, 'model-select-itphx/m2'))
+    expect(byTestId(container, 'models-bulk-count')!.textContent).toBe('Selected: 1')
+
+    // Модель удалили: следующее перечитывание её уже не отдаёт.
+    apiMock.getModels.mockResolvedValue([
+      {
+        provider: { name: 'itphx', type: 'openai', icon: '', defaultModel: '', currency: 'USD' },
+        models: [{ id: 'itphx/m1', name: 'm1', provider: 'itphx', enabled: true, isDefault: false }],
+      },
+    ])
+    await act(async () => {
+      useProvidersStore.getState().applyEvent()
+    })
+    await act(async () => {})
+
+    expect(byTestId(container, 'models-bulk-count')).toBeNull()
+  })
+
+  it('Shift-клик выбирает диапазон по видимому порядку строк', async () => {
+    const container = await renderPanel()
+
+    await click(byTestId(container, 'model-select-itphx/m1'))
+    const third = byTestId(container, 'model-select-itphx/m3')
+    await act(async () => {
+      third!.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }))
+    })
+    await act(async () => {})
+
+    expect(byTestId(container, 'models-bulk-count')!.textContent).toBe('Selected: 3')
+  })
+
+  it('режим «Выбранные поля»: пустая форма не отправляет запрос, выбор сохраняется', async () => {
+    const container = await renderPanel()
+
+    await click(byTestId(container, 'model-select-itphx/m1'))
+    await click(byTestId(container, 'models-bulk-currency'))
+
+    // Пустые поля не отправляются — «нечего применять» показываем до запроса.
+    await click(document.body.querySelector('[data-testid="models-bulk-apply"]'))
+    expect(apiMock.bulkUpdateModels).not.toHaveBeenCalled()
+    expect(document.body.querySelector('[data-testid="models-bulk-error"]')!.textContent).toContain(
+      'Choose at least one field',
+    )
+    expect(byTestId(container, 'models-bulk-count')!.textContent).toBe('Selected: 1')
+  })
+
+  it('режим «Выбранные поля»: включение и валюта уходят одним патчем', async () => {
+    const container = await renderPanel()
+
+    await click(byTestId(container, 'model-select-itphx/m1'))
+    // «Валюта…» открывает тот же диалог сразу в режиме «Выбранные поля».
+    await click(byTestId(container, 'models-bulk-currency'))
+
+    await click(document.body.querySelector('[data-testid="models-bulk-enabled"]'))
+    const onOption = [...document.body.querySelectorAll('[role="option"]')].find(
+      (option) => option.textContent === 'Enable',
+    )
+    await click(onOption)
+
+    await click(document.body.querySelector('[data-testid="models-bulk-currency-select"]'))
+    const rubOption = [...document.body.querySelectorAll('[role="option"]')].find((option) =>
+      (option.textContent ?? '').includes('Ruble'),
+    )
+    expect(rubOption).toBeTruthy()
+    await click(rubOption)
+
+    await click(document.body.querySelector('[data-testid="models-bulk-apply"]'))
+
+    expect(apiMock.bulkUpdateModels).toHaveBeenCalledTimes(1)
+    expect(apiMock.bulkUpdateModels.mock.calls[0]).toEqual([
+      ['itphx/m1'],
+      { enabled: true, currency: 'RUB' },
+    ])
+  })
+
+  it('диалог «Доступ…» отправляет access из черновика (роль + пользователь по id)', async () => {
+    const container = await renderPanel()
+
+    await click(byTestId(container, 'model-select-itphx/m1'))
+    await click(byTestId(container, 'models-bulk-access'))
+
+    // Диалог рендерится порталом в `document.body`, а не в контейнер панели.
+    const dialog = document.body.querySelector('[data-testid="models-bulk-dialog"]') as HTMLElement | null
+    expect(dialog).toBeTruthy()
+
+    await click(document.body.querySelector('[data-testid="models-bulk-access-field-allow-role-AUDITOR"]'))
+    const userId = document.body.querySelector(
+      '[data-testid="models-bulk-access-field-user-input"]',
+    ) as HTMLInputElement
+    expect(userId).toBeTruthy()
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(userId, 'u7')
+      userId.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      userId.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    await act(async () => {})
+
+    await click(document.body.querySelector('[data-testid="models-bulk-apply"]'))
+
+    expect(apiMock.bulkUpdateModels).toHaveBeenCalledTimes(1)
+    expect(apiMock.bulkUpdateModels.mock.calls[0]).toEqual([
+      ['itphx/m1'],
+      { access: { allowRoles: ['AUDITOR'], allowUsers: ['u7'] } },
+    ])
   })
 })

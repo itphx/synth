@@ -49,6 +49,12 @@ export interface ModelInfo {
    * в селекторе модели непригодна — UI помечает её «Без провайдера».
    */
   orphaned?: boolean
+  /**
+   * ACL модели (кому она доступна). Поля нет — ограничения нет: модель видят
+   * все. Список `GET /models` сервер уже фильтрует по принципалу запроса, но в
+   * админке ACL виден как есть — по нему рисуется бейдж «ограничена».
+   */
+  access?: ModelAccess
 }
 
 /**
@@ -60,6 +66,131 @@ export interface ModelInfo {
 export interface ModelInUseRef {
   kind: 'agent' | 'provider-default' | 'instance-default'
   id: string
+}
+
+/**
+ * Роли инстанса, по которым можно ограничить доступ к модели (`GlobalRole`,
+ * ADR модели-ACL). Проектных ролей здесь нет: модели — инстансные сущности.
+ */
+export const MODEL_ACCESS_ROLES = ['ADMIN', 'LEAD', 'USER', 'AUDITOR'] as const
+export type ModelAccessRole = (typeof MODEL_ACCESS_ROLES)[number]
+
+/**
+ * ACL модели: кому она доступна (контракт `ModelConfig.access` в shared).
+ *
+ * Семантика (единый резолвер на сервере):
+ * - ACL активен, если задан хотя бы один непустой `allow*` либо `denyRoles`;
+ * - не активен → модель доступна всем;
+ * - активен → (`allowRoles` пуст или роль в списке) **и** (`allowUsers` пуст или
+ *   `userId` в списке) **и** (`allowGroups` пуст или пересечение групп непусто)
+ *   **и** роль **не** в `denyRoles`;
+ * - `ADMIN` и сквозной `LEAD` — bypass: видят модель всегда.
+ */
+export interface ModelAccess {
+  allowRoles?: string[]
+  allowUsers?: string[]
+  allowGroups?: string[]
+  denyRoles?: string[]
+}
+
+/**
+ * Черновик ACL в форме: те же четыре списка, но всегда массивы (пустой список —
+ * «ограничения по этой оси нет»). Так форма не различает «поля нет» и «пусто».
+ */
+export interface ModelAccessDraft {
+  allowRoles: string[]
+  allowUsers: string[]
+  allowGroups: string[]
+  denyRoles: string[]
+}
+
+/** Оси ACL в стабильном порядке (payload и ключ сравнения детерминированы). */
+const ACCESS_LISTS = ['allowRoles', 'allowUsers', 'allowGroups', 'denyRoles'] as const
+
+/** Пустой черновик ACL — «модель доступна всем». */
+export function emptyModelAccessDraft(): ModelAccessDraft {
+  return { allowRoles: [], allowUsers: [], allowGroups: [], denyRoles: [] }
+}
+
+/**
+ * Нормализация любого источника (DTO/черновик) в черновик: не-строки и пустые
+ * значения отбрасываются, дубли убираются, порядок сохраняется. Терпимость
+ * нужна ради старых записей и ручного ввода id (пробелы по краям).
+ */
+function normalizeAccessLists(source?: ModelAccess | ModelAccessDraft | null): ModelAccessDraft {
+  const draft = emptyModelAccessDraft()
+  if (!source || typeof source !== 'object') return draft
+  for (const list of ACCESS_LISTS) {
+    const raw = (source as Record<string, unknown>)[list]
+    if (!Array.isArray(raw)) continue
+    const items: string[] = []
+    for (const value of raw) {
+      if (typeof value !== 'string') continue
+      const entry = value.trim()
+      if (entry === '' || items.includes(entry)) continue
+      items.push(entry)
+    }
+    draft[list] = items
+  }
+  return draft
+}
+
+/** Черновик из DTO модели (`model.access`) — форма предзаполняется им. */
+export function modelAccessDraftOf(access?: ModelAccess | null): ModelAccessDraft {
+  return normalizeAccessLists(access)
+}
+
+/**
+ * ACL активен (ограничение действует) — признак бейджа «ограничена».
+ * Пустой объект `{}` ограничением не считается: так же считает сервер.
+ */
+export function isModelAccessActive(access?: ModelAccess | null): boolean {
+  const draft = normalizeAccessLists(access)
+  return ACCESS_LISTS.some((list) => draft[list].length > 0)
+}
+
+/**
+ * Тело `access` из черновика: `null` — **снять** ограничение целиком (так
+ * трактует `null` сервер). Пустые списки в тело не попадают.
+ */
+export function modelAccessBody(draft: ModelAccessDraft): ModelAccess | null {
+  const normalized = normalizeAccessLists(draft)
+  const body: ModelAccess = {}
+  for (const list of ACCESS_LISTS) {
+    if (normalized[list].length > 0) body[list] = normalized[list]
+  }
+  return Object.keys(body).length > 0 ? body : null
+}
+
+/**
+ * Стабильный ключ ACL — для сравнения черновика с сохранённым значением
+ * (порядок ввода не должен давать ложную «грязность» формы).
+ */
+export function modelAccessKey(access?: ModelAccess | ModelAccessDraft | null): string {
+  const normalized = normalizeAccessLists(access)
+  return ACCESS_LISTS.map((list) => `${list}=${[...normalized[list]].sort().join(',')}`).join('|')
+}
+
+/** Сводка ограничения словами: по ней строится тултип бейджа. */
+export interface ModelAccessSummary {
+  allowRoles: string[]
+  denyRoles: string[]
+  /** Сколько пользователей перечислено явно. */
+  users: number
+  /** Сколько групп перечислено явно. */
+  groups: number
+}
+
+/** Сводка ACL; `null` — ограничения нет (модель доступна всем). */
+export function modelAccessSummaryOf(access?: ModelAccess | null): ModelAccessSummary | null {
+  if (!isModelAccessActive(access)) return null
+  const draft = normalizeAccessLists(access)
+  return {
+    allowRoles: draft.allowRoles,
+    denyRoles: draft.denyRoles,
+    users: draft.allowUsers.length,
+    groups: draft.allowGroups.length,
+  }
 }
 
 /**
@@ -84,6 +215,11 @@ export interface ModelUpdatePatch {
   modalities?: string[] | null
   compatibility?: ModelCompatibility | null
   requires_reasoning?: boolean | null
+  /**
+   * ACL модели: объект — замена целиком, `null` — снять ограничение,
+   * не передано — не трогать. Пустой черновик формы отправляется как `null`.
+   */
+  access?: ModelAccess | null
 }
 
 /**
@@ -222,6 +358,32 @@ export function mergeModelGroups(prev: ModelGroup[], next: ModelGroup[]): ModelG
   return [...byName.values()]
 }
 
+/**
+ * Элемент `skipped` ответа `POST /models/bulk`: модель не обновлена, потому что
+ * её нет в каталоге (`reason:'not_found'`) — это не ошибка всего батча.
+ */
+export interface BulkModelUpdateSkip {
+  id: string
+  reason: string
+}
+
+/**
+ * Ответ `POST /models/bulk`: сколько записей реально изменилось, какие id были
+ * приняты и кто пропущен с причиной. `updated` меньше `ids.length` — часть
+ * записей уже имела такие значения (сервер не пишет «пустые» правки).
+ */
+export interface BulkModelUpdateResult {
+  updated: number
+  ids: string[]
+  skipped: BulkModelUpdateSkip[]
+}
+
+/**
+ * Максимум записей в одном `POST /models/bulk` (серверный предел атомарности).
+ * UI режет выбор по нему, чтобы батч не отваливался `400`.
+ */
+export const MAX_BULK_MODELS = 200
+
 export const modelsApi = {
   /** Страница каталога моделей (`GET /api/v2/models`). */
   async getModelsPage(query?: ModelsQuery): Promise<ModelsPage> {
@@ -306,6 +468,37 @@ export const modelsApi = {
       { method: 'PATCH', body: JSON.stringify(patch) },
     )
     return normalizeModelInfo(data) as unknown as ModelInfo
+  },
+
+  /**
+   * Массовое частичное обновление каталога (`POST /models/bulk`).
+   *
+   * Набор полей — **тот же**, что у `PATCH /models/:id` (общий серверный
+   * помощник), `access` в том числе. Сервер атомарен: ошибка валидации в любой
+   * записи → `400` с `details{id, reason}` и **ни одна** запись не меняется
+   * (выбор в форме поэтому сохраняется — человек правит и повторяет).
+   * Неизвестный id — не ошибка: он приходит в `skipped[{id, reason}]`.
+   */
+  async bulkUpdateModels(ids: string[], patch: ModelUpdatePatch): Promise<BulkModelUpdateResult> {
+    const data = await fetchJSON<Record<string, unknown>>(`${BASE_URL}/models/bulk`, {
+      method: 'POST',
+      body: JSON.stringify({ ids, patch }),
+    })
+    const rawSkipped = Array.isArray(data.skipped) ? data.skipped : []
+    const skipped: BulkModelUpdateSkip[] = []
+    for (const entry of rawSkipped) {
+      if (!entry || typeof entry !== 'object') continue
+      const id = (entry as { id?: unknown }).id
+      if (typeof id !== 'string') continue
+      const reason = (entry as { reason?: unknown }).reason
+      skipped.push({ id, reason: typeof reason === 'string' ? reason : '' })
+    }
+    const rawIds = Array.isArray(data.ids) ? data.ids : []
+    return {
+      updated: typeof data.updated === 'number' ? data.updated : 0,
+      ids: rawIds.filter((value): value is string => typeof value === 'string'),
+      skipped,
+    }
   },
 
   /**

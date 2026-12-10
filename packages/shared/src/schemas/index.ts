@@ -323,6 +323,31 @@ export const projectCreateSchema = z.object({
   everyone_role: z.union([projectEveryoneRoleSchema, z.null()]).optional(),
 });
 
+/**
+ * Пара «провайдер/модель» в настройках проекта (`llm.defaultModel`/
+ * `llm.allowedModels`): обе половины обязательны — половина пары не имеет
+ * смысла (резолв шёл бы по каталогу вопреки выбору пользователя).
+ */
+export const projectLlmPairSchema = z.object({
+  provider: z.string().min(1),
+  model: z.string().min(1),
+});
+
+/**
+ * Дефолтный агент/модель проекта и allowlist агентов/моделей (п.13).
+ *
+ * Семантика сброса — как у `executor`: `null` у `defaultAgent`/`defaultModel`
+ * снимает дефолт, `[]`/`null` у списков означает «ограничения нет»; отсутствие
+ * поля (`undefined`) — значение не меняется. Существование агента/пары в
+ * каталоге и доступность модели по ACL проверяет роут (`400 VALIDATION_ERROR`).
+ */
+export const projectLlmUpdateSchema = z.object({
+  defaultAgent: z.string().nullable().optional(),
+  defaultModel: projectLlmPairSchema.nullable().optional(),
+  allowedAgents: z.array(z.string()).nullable().optional(),
+  allowedModels: z.array(projectLlmPairSchema).nullable().optional(),
+});
+
 /** ADR-107: проектная политика памяти (undefined — не менять). */
 export const projectMemoryUpdateSchema = z.object({ enabled: z.boolean().optional() });
 
@@ -354,6 +379,8 @@ export const projectUpdateSchema = z.object({
   repos: z.array(z.union([z.string(), gitRepoConfigSchema])).optional(),
   memory: projectMemoryUpdateSchema.optional(),
   executor: projectExecutorUpdateSchema.optional(),
+  /** п.13: дефолтный агент/модель проекта и allowlist (см. `projectLlmUpdateSchema`). */
+  llm: projectLlmUpdateSchema.optional(),
   // PROP-133 §3.1: состояние списка доступа (см. `projectCreateSchema`).
   members: projectMembersSchema.optional(),
   group_members: projectMembersSchema.optional(),

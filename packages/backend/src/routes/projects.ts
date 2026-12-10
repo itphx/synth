@@ -6,7 +6,7 @@ import type {
   ProjectChangeKind,
 } from '@itphx/synth-core';
 import { createProjectRoutes as createCoreProjectRoutes, resolveProjectSkillSeed } from '@itphx/synth-core';
-import type { ExecutionProfileCatalog } from '@itphx/synth-core';
+import type { ExecutionProfileCatalog, ProjectRoutesOptions } from '@itphx/synth-core';
 // ADR-071 §2.4: хук «MCP-скоуп проекта изменился» — тот же шов, что у роутов реестра.
 import type { ArchiveBlocker, McpChangedHook, UserSettingsRepository } from '@itphx/synth-core';
 // PROP-145 (шаг 2a): граница «секрет vault включаемой MCP-записи».
@@ -170,6 +170,16 @@ export function createProjectRoutes(
    * Не задан — проверки нет (встраивание без слоя секретов).
    */
   mcpSecretGuard?: McpSecretGuard,
+  /**
+   * п.13: каталог агентов/пар моделей и ACL для валидации `project.llm`
+   * (`defaultAgent`/`defaultModel`/`allowedAgents`/`allowedModels`).
+   *
+   * Собирается в точке сборки (`app/mount-routes.ts`) общим
+   * `createProjectLlmCatalog` — тот же каталог, что у фильтров
+   * `GET /models|/agents?project_id=…`. Не задан — проверки существования и
+   * доступа пропускаются (структура тела валидируется всегда).
+   */
+  llmCatalog?: ProjectRoutesOptions['llmCatalog'],
 ): Hono {
   const { canManageProject, canEditProjectContent, canReadProject } = createProjectAccess(kit);
 
@@ -320,6 +330,8 @@ export function createProjectRoutes(
       // PROP-145 (шаг 2a): включение MCP-записи в проект проверяет право на её
       // секрет — та же граница, что у реестра MCP.
       ...(mcpSecretGuard ? { mcpSecretGuard } : {}),
+      // п.13: каталог для валидации `project.llm` (агенты/пары/ACL) — из точки сборки.
+      ...(llmCatalog ? { llmCatalog } : {}),
     },
   );
 }

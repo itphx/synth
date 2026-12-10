@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { createMiddleware } from 'hono/factory';
-import type { AgentDefinition, ModelConfig } from '@itphx/synth-shared';
+import type { AgentDefinition, ModelConfig, ProjectLlmSettings } from '@itphx/synth-shared';
 import { SERVICE_SCOPE_SETS, EFFORT_LEVELS, isEffortLevel } from '@itphx/synth-shared';
 import type { JsonStoreLike } from '../../storage/json-store.js';
 import type { ContextFileRepository } from '../../storage/ports/context-file-repository.js';
@@ -17,6 +17,9 @@ import type { AgentsChangedHook } from '../../events/agents-events.js';
 import { requireScopeOrAdminRole } from '../service-scope.js';
 import type { ScopeGuardFactory } from '../service-scope.js';
 import type { ExecutionProfileCatalog } from '../../execution/profile-binding.js';
+// п.13: проектный allowlist агентов — тот же резолвер, что у HTTP-границы сессий
+// и движка (`isAgentAllowedInProject`).
+import { isAgentAllowedInProject, loadProjectConstraints, projectDefaultAgentIfAllowed, type ProjectLlmConstraints } from '../../models/project-llm.js';
 import { info, warning } from '../../logger.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
@@ -141,6 +144,23 @@ export interface AgentRoutesOptions {
    * Не задан — половина не резолвится (поведение прежних потребителей).
    */
   providerDefaultModel?: (provider: string) => string | undefined;
+  /**
+   * п.13: проектные ограничения агентов (`project.llm.allowedAgents`).
+   *
+   * Задана — `GET /?project_id=<id>` отдаёт только агентов из allowlist проекта
+   * (пересечение с составом реестра): иначе селект агента показал бы роль,
+   * которую `POST /sessions` отклонит `403 AGENT_FORBIDDEN`.
+   *
+   * `GET /all` (админ-витрина реестра) фильтр **не** применяет: по ней
+   * настраивают сам allowlist проекта — скрывать в ней агентов значило бы
+   * «нельзя внести в список то, чего не видно».
+   *
+   * Без `project_id` (или без этой опции) поведение прежнее. Не задана —
+   * фильтра нет (тесты, сторонние потребители фабрики).
+   */
+  getProjectLlm?: (
+    projectId: string,
+  ) => ProjectLlmSettings | null | undefined | Promise<ProjectLlmSettings | null | undefined>;
 }
 
 const DEFAULT_MESSAGES: AgentRouteMessages = {
@@ -345,14 +365,33 @@ export function createAgentRoutes(
     });
   });
 
-  // Только основные агенты (класс primary) — для чата
+  // Только основные агенты (класс primary) — для чата.
+  // п.13: с `?project_id=` список сужается проектным allowlist (`allowedAgents`):
+  // селект агента не должен предлагать роль, которую `POST /sessions` отклонит.
   app.get('/', auth.requireAuth, async (c) => {
+    const projectId = (c.req.query('project_id') ?? '').trim();
+    const projectConstraints: ProjectLlmConstraints | undefined = await loadProjectConstraints(
+      projectId,
+      opts?.getProjectLlm,
+    );
+
     const agents = (await resolveAgents())
-      .filter((a) => normalizeAgentModes(a.agentMode).includes('primary'));
+      .filter((a) => normalizeAgentModes(a.agentMode).includes('primary'))
+      .filter((a) => isAgentAllowedInProject(projectConstraints, a.id));
+
+    // п.13: `default_agent` — подсказка UI, кого предвыбрать в новом чате.
+    // Если инстансный дефолт в проект не входит, отдаём дефолт проекта (он сам
+    // входит в allowlist — проверено при записи), иначе первого из видимых:
+    // иначе форма создания отправила бы `agentRole` по умолчанию и получила
+    // `403 AGENT_FORBIDDEN` на действии, которого человек не совершал.
+    const instanceDefault = (await getDefaultAgentId?.()) ?? DEFAULT_AGENT_ID;
+    const defaultAgent = isAgentAllowedInProject(projectConstraints, instanceDefault)
+      ? instanceDefault
+      : (projectDefaultAgentIfAllowed(projectConstraints) ?? agents[0]?.id ?? instanceDefault);
 
     return c.json({
       agents: agents.map(fields),
-      default_agent: (await getDefaultAgentId?.()) ?? DEFAULT_AGENT_ID,
+      default_agent: defaultAgent,
     });
   });
 

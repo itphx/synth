@@ -2630,6 +2630,11 @@ export async function createBackendDeps(
     // бейдж агента (паритет с `POST /api/v2/sessions`). Источник — админка
     // «Агенты» (`getDefaultAgentId`) поверх `DEFAULT_AGENT_ID`.
     resolveDefaultAgent: getDefaultAgentId,
+    // п.13: дефолтный агент/модель проекта (`project.llm`) — приоритет выше
+    // инстансных дефолтов и ниже явного запроса. Читается best-effort (проекта
+    // нет/секции нет — инстансный дефолт).
+    resolveProjectLlm: async (projectId: string) =>
+      (await projectStore.load(projectId).catch(() => null))?.llm,
     // ADR-089/ADR-051: учёт экземпляров пайплайна (ADR-100) — решение с
     // `pipeline: {id, step}` продвигает автомат пайплайна; учёт best-effort.
     pipelineTracker,

@@ -380,6 +380,9 @@ export const ENGINE_MESSAGE_KEYS = [
   // ACL модели: пара доступна в каталоге, но не этому пользователю (403
   // `MODEL_FORBIDDEN` на приёме, отказ хода в движке).
   'router.model_forbidden',
+  // п.13: агент сессии не входит в проектный allowlist (`project.llm.allowedAgents`)
+  // — ход не начинается (fail-closed); на HTTP — `403 AGENT_FORBIDDEN`.
+  'router.agent_forbidden',
   'router.escalation',
   'router.context_length_exceeded',
   'router.rate_limit_exceeded',
@@ -1187,6 +1190,7 @@ export const ENGINE_MESSAGE_PARAMS: Record<EngineMessageKey, readonly string[]> 
   'router.provider_unspecified': [],
   'router.model_disabled': ["provider","model"],
   'router.model_forbidden': ["provider","model"],
+  'router.agent_forbidden': ["agent"],
   'router.escalation': ["provider","model","reason"],
   'router.context_length_exceeded': [],
   'router.rate_limit_exceeded': [],

@@ -11,7 +11,10 @@ import { synthApi } from './synthApi'
 const EXPECTED_API_METHODS = [
   'addMcpRegistryEntry', 'addSessionReference', 'addStickyNote', 'answer', 'applyMigrations', 'applyUpdate', 'approvePack',
   'approvePlugin', 'archiveProject', 'archiveSession', 'auditRevealed', 'backgroundSession', 'backupDownloadUrl', 'batchMessages',
-  'bindOAuthCredential', 'bindWorktree', 'browseWorkspaceRoot', 'cancel', 'cancelApply', 'cancelPipelineRun', 'cancelQueueRetry',
+  'bindOAuthCredential', 'bindWorktree', 'browseWorkspaceRoot',
+  // Массовое обновление каталога моделей (`POST /models/bulk`).
+  'bulkUpdateModels',
+  'cancel', 'cancelApply', 'cancelPipelineRun', 'cancelQueueRetry',
   'cancelRestore', 'cancelSummarization', 'checkEgress', 'checkProxy', 'checkUpdate', 'checkUpdates', 'claimIdentity',
   'clearAudit', 'clearProfilePassword', 'clearProxyPassword', 'clearQueue', 'clearSession', 'clearSessionTodos',
   'clearWorkspacePolicy', 'cloneGitRepo', 'closeTerminal', 'compactContext', 'completeSession', 'consolidateMemory', 'createAgentSshKey', 'createBackup',

@@ -41,6 +41,14 @@ import { resolveUserPrincipal } from '../../engine/authority/principal.js';
 // ACL моделей: общий резолвер доступа (роли/пользователи/группы) — один на
 // приём промпта, установку пары в настройки, тул `task` и движок.
 import { findForbiddenModelAccess, type ModelAccessGate, type ModelAccessOwnerSubject, type ModelAccessPrincipalSnapshot, type ModelPairRef } from '../../models/model-access.js';
+// п.13: ограничения проекта (allowlist агента/модели) — тот же резолвер, что у
+// движка и фильтров каталога (`resolveProjectConstraints`).
+import {
+  isAgentAllowedInProject,
+  isModelAllowedInProject,
+  resolveProjectConstraints,
+  type ProjectLlmConstraints,
+} from '../../models/project-llm.js';
 import type { ScopeGuardFactory, ServiceProjectProjectionGuard } from '../service-scope.js';
 import { createSessionAccessGuard, createSessionAccessPredicate } from '../session-access-guard.js';
 import type { ArchiveBlocker } from '../../sessions/archive-preflight.js';
@@ -1550,6 +1558,61 @@ export function createSessionRoutes(
   };
 
   /**
+   * п.13: ограничения проекта (`project.llm.allowedAgents`/`allowedModels`).
+   *
+   * `null` — значение допустимо (или проект ограничений не задал), иначе
+   * готовый ответ `403 AGENT_FORBIDDEN`/`MODEL_FORBIDDEN` с `details`.
+   *
+   * Проверяются только **явно заданные** значения запроса: дефолты проекта
+   * валидируются при записи проекта (и входят в собственные списки), а
+   * недостающая половина пары резолвится каталогом — отказ здесь подменил бы
+   * диагностику `MODEL_NOT_IN_CATALOG`.
+   *
+   * Шов **один** на создание и `PATCH` (инвариант 16: проверка на границе, а не
+   * россыпью в обработчиках); движок спрашивает тот же резолвер
+   * (`resolveProjectConstraints`) — правило не расходится.
+   */
+  const ensureProjectLlmConstraints = async (
+    c: Context,
+    args: {
+      projectId: string | undefined;
+      agentRole?: string | undefined;
+      provider?: string | undefined;
+      model?: string | undefined;
+    },
+  ): Promise<Response | null> => {
+    if (!args.projectId || !deps.projectStore) return null;
+    const project = await deps.projectStore.load(args.projectId).catch(() => null);
+    const constraints: ProjectLlmConstraints | undefined = resolveProjectConstraints(project);
+    if (!constraints) return null;
+
+    const agent = args.agentRole?.trim();
+    if (agent && !isAgentAllowedInProject(constraints, agent)) {
+      return c.json({
+        error: {
+          code: 'AGENT_FORBIDDEN',
+          message: `Агент "${agent}" не разрешён в проекте — выберите другого`,
+          details: { projectId: args.projectId, agent },
+        },
+      }, 403);
+    }
+
+    if (!isModelAllowedInProject(constraints, args.provider, args.model)) {
+      const provider = args.provider?.trim() ?? '';
+      const model = args.model?.trim() ?? '';
+      return c.json({
+        error: {
+          code: 'MODEL_FORBIDDEN',
+          message: `Модель ${provider}/${model} не разрешена в проекте — выберите другую`,
+          details: { projectId: args.projectId, provider, model },
+        },
+      }, 403);
+    }
+
+    return null;
+  };
+
+  /**
    * ADR-114 §5.2: резолв записи worktree для привязки сессии.
    *
    * Запись чужого проекта выглядит как отсутствующая (существование не
@@ -2396,6 +2459,20 @@ export function createSessionRoutes(
     }]);
     if (createModelDenied) return createModelDenied;
 
+    // п.13: ограничения проекта (allowlist агента/модели) — до создания: иначе
+    // сессия появилась бы с парой/агентом, которых в проекте быть не может.
+    // Проверяются **явные** значения тела (дефолты проекта валидируются при
+    // записи проекта и входят в собственные списки).
+    const createProjectLlmDenied = await ensureProjectLlmConstraints(c, {
+      projectId: typeof createProjectIdRaw === 'string' && createProjectIdRaw !== ''
+        ? createProjectIdRaw
+        : undefined,
+      agentRole: body.settings?.agentRole,
+      provider: body.settings?.provider,
+      model: body.settings?.model,
+    });
+    if (createProjectLlmDenied) return createProjectLlmDenied;
+
     // Метаданные (icon/color): только канонические ключи; null/undefined — сброс.
     if (body.icon !== undefined && body.icon !== null && !isProjectIconKey(body.icon)) {
       return c.json({
@@ -2411,21 +2488,42 @@ export function createSessionRoutes(
     // ADR-089: создание сессии — тоже событие. При заданном funnel идём через
     // `RequestSessionService.request` (эмит `session_requested`, единые правила);
     // иначе — прямой materialization-примитив `SessionManager.createSession`.
-    const sessionInput = {
-      title: body.name || body.title || undefined,
-      icon: body.icon ?? undefined,
-      color: body.color ?? undefined,
-      projectId: body.project_id || body.projectId || undefined,
-      parentId,
-      sessionOrigin: body.session_origin || body.sessionOrigin || undefined,
-      settings: { ...body.settings, agentRole: body.settings?.agentRole ?? await resolveDefaultAgent() },
-    };
+    // п.13: приоритет дефолтов (явный запрос > дефолт проекта > дефолт
+    // инстанса) применяет **funnel** (`RequestSessionService`): здесь только
+    // явные значения тела — иначе дефолт инстанса, проставленный в роуте,
+    // выглядел бы «явным» и перебивал дефолт проекта.
+    //
+    // Прямой путь (`createSession` без funnel — деградированный инстанс/тесты)
+    // сохраняет прежнее поведение: агент инстанса проставляется здесь.
+    const explicitSettings = { ...body.settings };
     const created = deps.requestSessionService
       ? await deps.requestSessionService.request(
-          { initiator: 'user', intent: 'explicit', ...sessionInput },
+          {
+            initiator: 'user',
+            intent: 'explicit',
+            title: body.name || body.title || undefined,
+            icon: body.icon ?? undefined,
+            color: body.color ?? undefined,
+            projectId: body.project_id || body.projectId || undefined,
+            parentId,
+            sessionOrigin: body.session_origin || body.sessionOrigin || undefined,
+            settings: explicitSettings,
+          },
           { userId: owner },
         )
-      : await sessionManager.createSession({ ...sessionInput, userId: owner });
+      : await sessionManager.createSession({
+          title: body.name || body.title || undefined,
+          icon: body.icon ?? undefined,
+          color: body.color ?? undefined,
+          projectId: body.project_id || body.projectId || undefined,
+          parentId,
+          sessionOrigin: body.session_origin || body.sessionOrigin || undefined,
+          settings: {
+            ...explicitSettings,
+            agentRole: explicitSettings.agentRole ?? await resolveDefaultAgent(),
+          },
+          userId: owner,
+        });
     if (!created) {
       return c.json({ error: { code: 'INTERNAL_ERROR', message: 'Не удалось создать сессию' } }, 500);
     }
@@ -2590,18 +2688,39 @@ export function createSessionRoutes(
     // (сам ход упал бы в движке). Проверяется **только** фактическая смена
     // половины пары: «эхо» текущего значения (UI присылает `settings`
     // снимком) — не повод для 403.
+    //
+    // п.13: здесь же — ограничения проекта (allowlist агента/модели). Пару из
+    // проекта PATCH **не** подставляет: только явная смена значения.
+    let nextAgentRole: string | undefined;
+    let nextProvider: string | undefined;
+    let nextModel: string | undefined;
     if (parsed.data.settings !== undefined) {
-      const nextProvider = parsed.data.settings.provider;
-      const nextModel = parsed.data.settings.model;
-      const pairChanged = (nextProvider !== undefined && nextProvider !== session.settings.provider)
-        || (nextModel !== undefined && nextModel !== session.settings.model);
+      const changedProvider = parsed.data.settings.provider;
+      const changedModel = parsed.data.settings.model;
+      const pairChanged = (changedProvider !== undefined && changedProvider !== session.settings.provider)
+        || (changedModel !== undefined && changedModel !== session.settings.model);
       if (pairChanged) {
+        nextProvider = changedProvider ?? session.settings.provider;
+        nextModel = changedModel ?? session.settings.model;
         const pairDenied = await ensureModelAccess(c, session, [{
-          provider: nextProvider ?? session.settings.provider,
-          model: nextModel ?? session.settings.model,
+          provider: nextProvider,
+          model: nextModel,
         }]);
         if (pairDenied) return pairDenied;
       }
+      // Агент: проверяем фактическую смену (UI присылает `settings` снимком).
+      const changedAgent = parsed.data.settings.agentRole;
+      if (changedAgent !== undefined && changedAgent !== session.settings.agentRole) {
+        nextAgentRole = changedAgent;
+      }
+    }
+    if ((nextProvider !== undefined || nextAgentRole !== undefined) && session.projectId) {
+      const constraintDenied = await ensureProjectLlmConstraints(c, {
+        projectId: session.projectId,
+        ...(nextAgentRole !== undefined ? { agentRole: nextAgentRole } : {}),
+        ...(nextProvider !== undefined ? { provider: nextProvider, model: nextModel } : {}),
+      });
+      if (constraintDenied) return constraintDenied;
     }
 
     // PROP-135 Ф6a: профиль исполнения сессии должен существовать в каталоге

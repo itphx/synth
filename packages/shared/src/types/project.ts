@@ -119,6 +119,37 @@ export interface ProjectExecutorSettings {
   allowedBrowserProfiles?: string[];
 }
 
+/** Пара «провайдер/модель» — каталожная ссылка (без id записи). */
+export interface LlmPairRef {
+  provider: string;
+  model: string;
+}
+
+/**
+ * Дефолтный агент/модель проекта и потолок разрешённых агентов/моделей
+ * (продолжение проектного скоупа: `mcp`/`skills`/`executor`).
+ *
+ * Приоритет при создании сессии: **явный запрос** > **дефолт проекта** >
+ * **дефолт инстанса**. `PATCH /sessions/:id` пару/агента из проекта **не**
+ * подставляет — только явная смена.
+ *
+ * Ограничение (allowlist): непустой список — только эти значения разрешены в
+ * сессиях проекта (`403 AGENT_FORBIDDEN`/`MODEL_FORBIDDEN` на создании и
+ * `PATCH` сессии); пустой массив или отсутствие поля — «ограничения нет»
+ * (как у `ModelConfig.access.allow*`). Уже существующая сессия при сужении
+ * списка получает мягкий фоллбек на дефолт проекта в движке (`fail-closed`).
+ */
+export interface ProjectLlmSettings {
+  /** Агент по умолчанию для новых сессий проекта (id из реестра агентов). */
+  defaultAgent?: string;
+  /** Модель по умолчанию: пара обязательна целиком. */
+  defaultModel?: LlmPairRef;
+  /** Непустой список — только эти агенты разрешены в проекте. */
+  allowedAgents?: string[];
+  /** Непустой список — только эти пары разрешены в проекте. */
+  allowedModels?: LlmPairRef[];
+}
+
 /**
  * ADR-107: память проекта (undefined — наследует политику инстанса/включена).
  */
@@ -183,6 +214,11 @@ export interface Project {
   memory?: ProjectMemorySettings;
   /** PROP-135 Ф6a: профиль исполнения проекта и потолок разрешённых профилей. */
   executor?: ProjectExecutorSettings;
+  /**
+   * Дефолтный агент/модель проекта и allowlist агентов/моделей (п.13).
+   * Отсутствует — поведение прежнее (дефолт инстанса, ограничений нет).
+   */
+  llm?: ProjectLlmSettings;
   statusMessages: StatusMessage[];
   /**
    * PROP-154 (Ф1): момент архивации проекта (server-managed, как

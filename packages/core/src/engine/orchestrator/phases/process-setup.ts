@@ -51,6 +51,13 @@ import type {
 import type { LlmFailureContext } from '../errors.js';
 // ACL модели: тот же резолвер доступа, что у приёма промпта и WS-канала.
 import { canUseModel, type ModelAccessHolder, type ModelAccessPrincipal } from '../../../models/model-access.js';
+// п.13: проектные ограничения LLM (allowlist модели/агента) — тот же резолвер,
+// что у HTTP-границы сессий и фильтров каталога.
+import {
+  isModelAllowedInProject,
+  projectDefaultModelIfAllowed,
+  resolveProjectConstraints,
+} from '../../../models/project-llm.js';
 import { applyStateMessageSync, syncStateMessages } from '../../context/state-messages.js';
 import { suppressDisabledTurns } from '../../context/disabled-turns.js';
 import { agentKeyOf, buildPromptState, computeExpected, isBlockChanged, isPrefixUnchanged, type PromptStateReason } from '../../context/prompt-state.js';
@@ -496,7 +503,74 @@ export async function runProcessSetup(
       ),
     };
   }
-  const { provider, providerName, modelName, decision: routingDecision } = routeResult;
+  const { decision: routingDecision } = routeResult;
+  let provider = routeResult.provider;
+  let providerName = routeResult.providerName;
+  let modelName = routeResult.modelName;
+
+  // п.13: проектный allowlist моделей (`project.llm.allowedModels`).
+  //
+  // Стоит там же, где ACL, и по той же причине: через подготовку хода проходят
+  // **все** пути (обычный ход, cron/таймеры, фон, steering, `task`) — сессия,
+  // созданная до сужения списка, иначе продолжала бы ходить запрещённой парой.
+  // Правило — `resolveProjectConstraints` (тот же резолвер, что у HTTP-границы и
+  // фильтров каталога).
+  //
+  // Поведение: пара вне списка → **мягкий фоллбек** на дефолт проекта, если он
+  // задан и сам входит в список (с событием `session.policy.model_substituted` и
+  // предупреждением в лог); дефолта нет/он тоже запрещён → отказ
+  // `model_forbidden` штатным `handleLlmFailure` (fail-closed).
+  const projectLlm = resolveProjectConstraints(projectForState);
+  if (projectLlm && !isModelAllowedInProject(projectLlm, providerName, modelName)) {
+    const fallbackPair = projectDefaultModelIfAllowed(projectLlm);
+    const fallbackRoute = fallbackPair
+      && (fallbackPair.provider !== providerName || fallbackPair.model !== modelName)
+      ? await deps.routeProvider(session, message, effectiveReasoningLevel, debugCollector, {
+        ...overrides,
+        provider: fallbackPair.provider,
+        model: fallbackPair.model,
+      })
+      : null;
+    if (fallbackRoute && fallbackPair) {
+      const requested = { provider: providerName, model: modelName };
+      provider = fallbackRoute.provider;
+      providerName = fallbackRoute.providerName;
+      modelName = fallbackRoute.modelName;
+      warning(
+        'ORCHESTRATOR',
+        `модель ${requested.provider}/${requested.model} не разрешена в проекте — применён дефолт проекта ${providerName}/${modelName}`,
+      );
+      // Событие в ленту сессии (аддитивное): клиент показывает, что модель
+      // подменена политикой проекта, а не выбрана человеком. Payload —
+      // `SessionPolicySubstitutedEventData`: `kind:'model'` несёт пару, а
+      // `agent` — `null` (поля чужого вида всегда явные null).
+      deps.eventBus.publish(session.id, 'session.policy.model_substituted', {
+        session_id: session.id,
+        project_id: session.projectId,
+        kind: 'model',
+        requested: { agent: null, provider: requested.provider, model: requested.model },
+        applied: { agent: null, provider: providerName, model: modelName },
+        source: 'project',
+      });
+    } else {
+      return {
+        failed: true,
+        result: await deps.handleLlmFailure(
+          session.id,
+          streamId,
+          new Error(sm('router.model_forbidden', { provider: providerName, model: modelName })),
+          attempt,
+          {
+            durationMs: Date.now() - streamStartedAt,
+            model: modelName,
+            providerName,
+            agentRole: effectiveAgentRole,
+            errorType: 'model_forbidden',
+          },
+        ),
+      };
+    }
+  }
 
   // Модель отключена администратором — fail-closed: провайдер уже выбран, но
   // LLM-вызов не делаем (иначе отключение модели ничего не ограничивало бы).

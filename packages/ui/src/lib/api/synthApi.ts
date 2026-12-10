@@ -159,8 +159,28 @@ export type {
   ModelUpdatePatch,
   // Машинный вид ошибок синхронизации каталога (`POST /models/fetch`).
   ModelFetchErrorDetail,
+  // ACL модели (кому доступна): DTO, черновик формы и сводка.
+  ModelAccess,
+  ModelAccessRole,
+  ModelAccessDraft,
+  ModelAccessSummary,
+  // Массовое обновление каталога (`POST /models/bulk`).
+  BulkModelUpdateResult,
+  BulkModelUpdateSkip,
 } from './models'
-export { MODELS_PAGE_LIMIT, mergeModelGroups, groupModelsByProvider } from './models'
+export {
+  MODELS_PAGE_LIMIT,
+  MAX_BULK_MODELS,
+  MODEL_ACCESS_ROLES,
+  mergeModelGroups,
+  groupModelsByProvider,
+  emptyModelAccessDraft,
+  isModelAccessActive,
+  modelAccessBody,
+  modelAccessDraftOf,
+  modelAccessKey,
+  modelAccessSummaryOf,
+} from './models'
 export type { ContextFileEntry } from './context'
 export type { DebugConfigData } from './debug'
 export type { UserInfo, UsersListResponse } from './users'

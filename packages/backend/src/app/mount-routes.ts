@@ -25,6 +25,9 @@ import {
   createAnalyticsRoutes, AnalyticsService,
   createProjectPortableRoutes,
   createStorageContextAsync,
+  // п.13: каталог для валидации `project.llm` (агенты/пары моделей/ACL) — общая
+  // сборка с core-точкой (паритет standalone и managed).
+  createProjectLlmCatalog,
   ProjectInstructionsResolver, createInstructionsInfoResolver,
   createSettingsRoutes, createDictionaryRoutes, createAuditRoutes, currentEgressLog,
   // ADR-036/ADR-095: логи, аудит LLM Gateway, regex-паттерны, файлы контекста
@@ -250,6 +253,31 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     browserProfileCatalog(deps.executionRouter);
 
   // Projects routes
+  // п.13: каталог для валидации проектных ограничений LLM (`project.llm`) —
+  // агенты реестра (встроенные + стор), пары каталога моделей и ACL модели для
+  // **запрашивающего** (тот же принципал, что у `GET /models`). Одна сборка на
+  // роуты проектов и фильтры `GET /models|/agents?project_id=…`: правило
+  // «что разрешено в проекте» не должно расходиться между валидацией и выдачей.
+  const projectLlmCatalog = createProjectLlmCatalog({
+    agentStore,
+    modelStore,
+    modelAccess: deps.modelAccessGate,
+    principalOf: async (c) => {
+      const user = await auth.getCurrentUser(c);
+      return {
+        userId: user?.id ?? '',
+        roles: user?.roles ?? [],
+        groups: groupsOf(user) ?? [],
+      };
+    },
+  });
+  /**
+   * п.13: секция `project.llm` по id — источник фильтров
+   * `GET /models|/agents?project_id=…`. Best-effort: проекта нет — ограничений нет.
+   */
+  const projectLlmOf = async (projectId: string) =>
+    (await projectStore.load(projectId).catch(() => null))?.llm;
+
   // ADR-140 Ф2: хаб подписок — при смене состояния доступа к проекту
   // пересчитываются подписки уже подключённых клиентов (WS/SSE).
   app.route('/api/v2/projects', createProjectRoutes(auth, projectStore, sessionManager, config.workspacesRoot, mcpManager, skillService, settingsStore, mcpRegistryStore, deps.worktreeService, eventBus, executionProfiles, browserProfiles, securityAudit, eventHub, profilesStore, mcpChangedPublisher(eventBus),
@@ -281,7 +309,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       // PROP-145 (фаза 5d): сужающий слой Authority (ADR-106) — тот же гейт, что
       // у реестра MCP и тулов; слой выключен — поведение прежнее.
       ...(deps.secretAuthority ? { authority: deps.secretAuthority } : {}),
-    })));
+    }),
+    // п.13: каталог агентов/пар/ACL для валидации `project.llm`.
+    projectLlmCatalog));
 
   // PROP-054: точечные операции плана проекта (`/projects/:id/plan*`) —
   // core-фабрика, RBAC — те же правила проекта (чтение — право чтения,
@@ -659,6 +689,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
         groups: groupsOf(user) ?? [],
       };
     },
+    // п.13: `GET /models?project_id=…` — пересечение с allowlist проекта
+    // (`project.llm.allowedModels`), до пагинации.
+    getProjectLlm: projectLlmOf,
   }));
 
   // Agents routes
@@ -667,7 +700,21 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
   // PROP-135 Ф6a: каталог профилей — проверка `executor_profile`/`allowed_profiles`.
   // `onAgentsChanged`: мутация реестра → `agents.updated` (инстансный канал) —
   // админ-панель «Агенты» и селекты агента перечитывают состав без перезагрузки.
-  app.route('/api/v2/agents', createAgentRoutes(auth, agentStore, agentRegistry, getDefaultAgentId, contextConfig, executionProfiles, browserProfiles, agentsChangedPublisher(eventBus), () => modelStore.list(), (name) => providerCache.get(name)?.defaultModel));
+  app.route('/api/v2/agents', createAgentRoutes(
+    auth,
+    agentStore,
+    agentRegistry,
+    getDefaultAgentId,
+    contextConfig,
+    executionProfiles,
+    browserProfiles,
+    agentsChangedPublisher(eventBus),
+    () => modelStore.list(),
+    (name) => providerCache.get(name)?.defaultModel,
+    // п.13: `GET /agents?project_id=…` — проектный allowlist агентов
+    // (`GET /all` не фильтруется: по нему настраивают сам allowlist).
+    projectLlmOf,
+  ));
 
   // Context routes (файлы контекста/промптов инстанца; админ-мутации) — core-фабрика.
   app.route('/api/v2/context', createContextFileRoutes(auth, contextConfig, {

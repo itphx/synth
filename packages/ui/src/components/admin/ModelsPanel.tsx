@@ -1,9 +1,19 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   synthApi,
+  MAX_BULK_MODELS,
+  MODEL_ACCESS_ROLES,
+  emptyModelAccessDraft,
   mergeModelGroups,
+  modelAccessBody,
+  modelAccessDraftOf,
+  modelAccessKey,
+  modelAccessSummaryOf,
+  type BulkModelUpdateSkip,
   type DefaultModelPair,
+  type ModelAccessDraft,
   type ModelGroup,
   type ModelFetchErrorDetail,
   type ModelInUseRef,
@@ -11,6 +21,11 @@ import {
   type ModelUpdatePatch,
   type ModelsQuery,
 } from '@/lib/api/synthApi'
+import { CURRENCY_OPTIONS, currencySymbol, formatMoney, type Currency } from '@/lib/currency'
+import { selectHasFeature, useInstanceCapabilitiesStore } from '@/stores/instanceCapabilitiesStore'
+import { useGroupsCatalog } from '@/hooks/useGroupsCatalog'
+import { useUsersDirectory } from '@/hooks/useUsersDirectory'
+import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { Icon } from '@/components/icon/Icon'
 import { cn } from '@/lib/utils'
 import { useI18n } from '@/lib/i18n'
@@ -21,10 +36,12 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { Button } from '../ui/button'
 import { ProviderIcon } from './ProviderIcon'
 import { CurrencyPicker } from './CurrencyPicker'
-import { formatMoney, type Currency } from '@/lib/currency'
 import { useProvidersStore } from '@/stores/providersStore'
 import {
+  FieldTooltip,
+  MultiSelectField,
   NumberField,
+  SegmentedControl,
   SettingsActions,
   SettingsPanel,
   SettingsSection,
@@ -98,6 +115,182 @@ type ModelListItem =
   | { kind: 'model'; key: string; model: ModelInfo; provider: ProviderGroup }
   | { kind: 'spacer'; key: string }
 
+/** Вариант мульти-выбора (пользователь/группа) для секции «Доступ». */
+interface AccessOption {
+  value: string
+  label: string
+}
+
+interface ModelAccessFieldsProps {
+  draft: ModelAccessDraft
+  onChange: (next: ModelAccessDraft) => void
+  /** Префикс `data-testid`: `<prefix>-allow-role-USER`, `<prefix>-user-input`. */
+  testIdPrefix: string
+  /** Каталог пользователей + уже выбранные id вне загруженной страницы. */
+  userOptions: AccessOption[]
+  /** Каталог групп + уже выбранные имена вне загруженной страницы. */
+  groupOptions: AccessOption[]
+  /** Каталог недоступен/пуст — id добавляется вводом с Enter. */
+  usersFallback: boolean
+  groupsFallback: boolean
+  usersLoadFailed: boolean
+  groupsLoadFailed: boolean
+}
+
+/**
+ * Секция ACL модели (кому она доступна) — одна на форму модели и на диалог
+ * массового редактирования, чтобы правила читались одинаково.
+ *
+ * «Пусто» = ограничения по этой оси нет. Роли — чипы из фиксированного набора
+ * (`MODEL_ACCESS_ROLES`, кит `MultiSelectField`); пользователи и группы —
+ * чипы из каталога инстанса, а когда каталога нет (standalone, ошибка, пустая
+ * страница) — поле ввода id с добавлением по Enter: выбирать иначе нечего.
+ */
+function ModelAccessFields({
+  draft,
+  onChange,
+  testIdPrefix,
+  userOptions,
+  groupOptions,
+  usersFallback,
+  groupsFallback,
+  usersLoadFailed,
+  groupsLoadFailed,
+}: ModelAccessFieldsProps) {
+  const { t } = useI18n()
+  const [userInput, setUserInput] = useState('')
+  const [groupInput, setGroupInput] = useState('')
+
+  const roleOptions = MODEL_ACCESS_ROLES.map((role) => ({
+    value: role as string,
+    label: t(`admin.models.access.role.${role}`),
+  }))
+
+  const addEntry = (field: 'allowUsers' | 'allowGroups', raw: string) => {
+    const value = raw.trim()
+    if (value === '' || draft[field].includes(value)) return
+    onChange({ ...draft, [field]: [...draft[field], value] })
+  }
+
+  /** Enter в поле id — добавление в список (форма не отправляется). */
+  const handleEnter = (
+    field: 'allowUsers' | 'allowGroups',
+    raw: string,
+    clear: (value: string) => void,
+  ) => (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter') return
+    event.preventDefault()
+    addEntry(field, raw)
+    clear('')
+  }
+
+  return (
+    <div className="flex flex-col gap-3 min-w-0" data-testid={testIdPrefix}>
+      {/* Семантика ACL словами — иначе «пусто» читается как «никому». */}
+      <p className="text-xs text-muted-foreground min-w-0 break-words">
+        {t('admin.models.access.hint')}
+      </p>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <MultiSelectField
+          label={t('admin.models.access.allowRoles')}
+          values={draft.allowRoles}
+          options={roleOptions}
+          onChange={(next) => onChange({ ...draft, allowRoles: next })}
+          testIdPrefix={`${testIdPrefix}-allow-role`}
+          emptyText={t('admin.models.access.anyRole')}
+        />
+        <MultiSelectField
+          label={t('admin.models.access.denyRoles')}
+          values={draft.denyRoles}
+          options={roleOptions}
+          onChange={(next) => onChange({ ...draft, denyRoles: next })}
+          testIdPrefix={`${testIdPrefix}-deny-role`}
+          emptyText={t('admin.models.access.nothingDenied')}
+        />
+      </div>
+
+      <MultiSelectField
+        label={t('admin.models.access.users')}
+        tooltip={t('settings.help.models.accessUsers')}
+        values={draft.allowUsers}
+        options={userOptions}
+        onChange={(next) => onChange({ ...draft, allowUsers: next })}
+        testIdPrefix={`${testIdPrefix}-user`}
+        emptyText={t('admin.models.access.usersEmpty')}
+      />
+      {usersLoadFailed && (
+        <p
+          className="text-[0.625rem] text-muted-foreground"
+          data-testid={`${testIdPrefix}-users-error`}
+        >
+          {t('admin.models.access.usersLoadError')}
+        </p>
+      )}
+      {usersFallback && (
+        <TextField
+          label={t('admin.models.access.addUser')}
+          tooltip={t('settings.help.models.accessUsers')}
+          value={userInput}
+          onChange={(e) => setUserInput(e.target.value)}
+          onKeyDown={handleEnter('allowUsers', userInput, setUserInput)}
+          placeholder={t('admin.models.access.userIdPlaceholder')}
+          mono
+          data-testid={`${testIdPrefix}-user-input`}
+        />
+      )}
+
+      <MultiSelectField
+        label={t('admin.models.access.groups')}
+        tooltip={t('settings.help.models.accessGroups')}
+        values={draft.allowGroups}
+        options={groupOptions}
+        onChange={(next) => onChange({ ...draft, allowGroups: next })}
+        testIdPrefix={`${testIdPrefix}-group`}
+        emptyText={t('admin.models.access.groupsEmpty')}
+      />
+      {groupsLoadFailed && (
+        <p
+          className="text-[0.625rem] text-muted-foreground"
+          data-testid={`${testIdPrefix}-groups-error`}
+        >
+          {t('admin.models.access.groupsLoadError')}
+        </p>
+      )}
+      {groupsFallback && (
+        <TextField
+          label={t('admin.models.access.addGroup')}
+          tooltip={t('settings.help.models.accessGroups')}
+          value={groupInput}
+          onChange={(e) => setGroupInput(e.target.value)}
+          onKeyDown={handleEnter('allowGroups', groupInput, setGroupInput)}
+          placeholder={t('admin.models.access.groupIdPlaceholder')}
+          mono
+          data-testid={`${testIdPrefix}-group-input`}
+        />
+      )}
+    </div>
+  )
+}
+
+/**
+ * Опции мульти-выбора из каталога: выбранные значения, которых нет на
+ * загруженной странице, **добавляются** своими id — иначе чип не отрисовался
+ * бы, а `MultiSelectField` при переключении выбросил бы значение из набора.
+ */
+function accessOptions(
+  catalog: Array<{ value: string; label: string }>,
+  selected: string[],
+): AccessOption[] {
+  const options = [...catalog]
+  const known = new Set(options.map((option) => option.value))
+  for (const value of selected) {
+    if (known.has(value)) continue
+    known.add(value)
+    options.push({ value, label: value })
+  }
+  return options
+}
+
 export const ModelsPanel = () => {
   const { t, locale } = useI18n()
   // Телефон (≤768px): таблица моделей не помещается в ширину панели, поэтому
@@ -165,11 +358,38 @@ export const ModelsPanel = () => {
   // (различает «не отправлять поле» и явный сброс `compatibility: null`).
   const [compatibility, setCompatibility] = useState<CompatibilityDraft>(emptyCompatibilityDraft)
   const [hadCompatibility, setHadCompatibility] = useState(false)
+  // ACL модели: черновик секции «Доступ» (четыре списка; пустой = доступна всем).
+  const [accessDraft, setAccessDraft] = useState<ModelAccessDraft>(() => emptyModelAccessDraft())
+  // Выбор строк для массового редактирования (id, порядок выбора сохраняется).
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  // Массовое редактирование: диалог, режим («только доступ» / «выбранные поля»),
+  // черновик ACL диалога, выбранные `enabled`/`currency` и состояние запроса.
+  const [bulkOpen, setBulkOpen] = useState(false)
+  const [bulkMode, setBulkMode] = useState<'access' | 'fields'>('access')
+  const [bulkAccess, setBulkAccess] = useState<ModelAccessDraft>(() => emptyModelAccessDraft())
+  const [bulkEnabled, setBulkEnabled] = useState<'' | 'on' | 'off'>('')
+  const [bulkCurrency, setBulkCurrency] = useState('')
+  const [bulkBusy, setBulkBusy] = useState(false)
+  const [bulkResult, setBulkResult] = useState<{ updated: number; skipped: BulkModelUpdateSkip[] } | null>(null)
+  const [bulkError, setBulkError] = useState('')
+  // Якорь Shift-клика: диапазон выделяется по видимому порядку строк.
+  const selectAnchorRef = useRef<number | null>(null)
   // Удаление: `deletingId` — на какой модели висит запрос (спиннер + блокировка
   // повтора), `deleteError` — видимый в панели отказ (не тост-однодневка).
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState('')
   const debounceTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+
+  // Каталоги для ACL (пользователи/группы) — по признаку `features.users`
+  // от сервера: в standalone этих эндпоинтов нет, тогда id вводится вручную.
+  const hasUsersFeature = useInstanceCapabilitiesStore(selectHasFeature('users'))
+  const accessCatalogsNeeded = showAddForm || bulkOpen
+  useEffect(() => {
+    if (!accessCatalogsNeeded) return
+    void useInstanceCapabilitiesStore.getState().load()
+  }, [accessCatalogsNeeded])
+  const usersDirectory = useUsersDirectory(accessCatalogsNeeded && hasUsersFeature)
+  const groupsCatalog = useGroupsCatalog(accessCatalogsNeeded && hasUsersFeature)
 
   const loadDefault = useCallback(async () => {
     try {
@@ -193,6 +413,14 @@ export const ModelsPanel = () => {
       setGroups(nextGroups)
       setTotal(page.total)
       setNextOffset(page.next_offset)
+      // Выбор переживает перечитывание по id: снимаем только те модели, которых
+      // в каталоге больше нет (удалили в другом клиенте/тулом из чата).
+      const known = new Set(nextGroups.flatMap((g) => g.models.map((m) => m.id)))
+      setSelectedIds((prev) => {
+        if (prev.length === 0) return prev
+        const next = prev.filter((id) => known.has(id))
+        return next.length === prev.length ? prev : next
+      })
       // Список — страница каталога: выбор модели по нему не проверяем.
       useProvidersStore.getState().applyModelGroups(nextGroups, { authoritative: false })
     } finally {
@@ -640,6 +868,7 @@ export const ModelsPanel = () => {
     setAddOutPrice('')
     setCompatibility(emptyCompatibilityDraft())
     setHadCompatibility(false)
+    setAccessDraft(emptyModelAccessDraft())
     setAddError('')
     setShowAddForm(true)
   }
@@ -659,6 +888,7 @@ export const ModelsPanel = () => {
     setAddOutPrice(model.output_price !== undefined ? String(model.output_price) : '')
     setCompatibility(draftFromCompatibility(model.compatibility))
     setHadCompatibility(isCompatibilitySaved(model.compatibility))
+    setAccessDraft(modelAccessDraftOf(model.access))
     setAddError('')
     setShowAddForm(true)
   }
@@ -714,6 +944,10 @@ export const ModelsPanel = () => {
         if (addInPrice !== '') { const v = parseFloat(addInPrice); if (!isNaN(v)) body.input_price = v }
         if (addOutPrice !== '') { const v = parseFloat(addOutPrice); if (!isNaN(v)) body.output_price = v }
         if (compatibilityPayload !== undefined) body.compatibility = compatibilityPayload
+        // ACL новой модели: у создания снимать нечего, поэтому пустой черновик
+        // просто не отправляется (в форме `POST` — upsert всей записи).
+        const accessBody = modelAccessBody(accessDraft)
+        if (accessBody) body.access = accessBody
         await synthApi.saveModel(body)
       }
       setShowAddForm(false)
@@ -776,6 +1010,12 @@ export const ModelsPanel = () => {
     if (outputPrice !== undefined) patch.output_price = outputPrice
 
     if (extra.compatibilityPayload !== undefined) patch.compatibility = extra.compatibilityPayload
+
+    // ACL: отправляется только при реальном изменении черновика. Полная очистка
+    // уходит как `access: null` — это и есть «снять ограничение» по контракту.
+    if (modelAccessKey(accessDraft) !== modelAccessKey(model.access)) {
+      patch.access = modelAccessBody(accessDraft)
+    }
 
     if (Object.keys(patch).length === 0) return
     await synthApi.updateModel(model.id, patch)
@@ -866,6 +1106,168 @@ export const ModelsPanel = () => {
   const isGroupCollapsed = (group: (typeof filteredGroups)[number]) =>
     !filterProvider && !searchActive && (collapsedGroups.has(group.provider.name)
       || (group.models.length > LARGE_GROUP_THRESHOLD && !expandedGroups.has(group.provider.name)))
+
+  // ===== Массовое редактирование (п.14): выбор строк и `POST /models/bulk` =====
+
+  /** Модели текущей страницы (после фильтра/поиска) — «страница» для выбора. */
+  const pageModels = filteredGroups.flatMap((group) => group.models)
+  const pageIds = pageModels.map((model) => model.id)
+  const allSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.includes(id))
+
+  /**
+   * Переключение выбора строки. Shift-клик расширяет диапазон от прошлого клика
+   * по видимому порядку — как в файловом менеджере (клавиатура: Enter/Space на
+   * чекбоксе, `role="checkbox"`).
+   */
+  const toggleSelect = (modelId: string, shiftKey: boolean) => {
+    const index = pageIds.indexOf(modelId)
+    const anchor = selectAnchorRef.current
+    if (shiftKey && anchor !== null && anchor >= 0 && index >= 0 && anchor !== index) {
+      const [from, to] = anchor < index ? [anchor, index] : [index, anchor]
+      const range = pageIds.slice(from, to + 1)
+      setSelectedIds((prev) => {
+        const next = new Set(prev)
+        for (const id of range) next.add(id)
+        return [...next]
+      })
+      return
+    }
+    selectAnchorRef.current = index
+    setSelectedIds((prev) =>
+      prev.includes(modelId) ? prev.filter((id) => id !== modelId) : [...prev, modelId],
+    )
+  }
+
+  /** Чекбокс в шапке: выбрать все модели страницы / снять их выбор. */
+  const toggleSelectAll = () => {
+    selectAnchorRef.current = null
+    if (allSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !pageIds.includes(id)))
+      return
+    }
+    setSelectedIds((prev) => [...new Set([...prev, ...pageIds])])
+  }
+
+  /** Причина пропуска модели в ответе батча — машинный код словами. */
+  const describeSkipReason = (reason: string): string => {
+    if (reason === '') return t('admin.models.bulk.errorUnknownReason')
+    const key = `admin.models.bulk.skipReason.${reason}`
+    const text = t(key)
+    return text === key ? reason : text
+  }
+
+  /**
+   * Текст отказа батча. `400` несёт `details{id, reason}` — показываем **какая**
+   * модель и почему (атомарность: не записано ничего), иначе — сообщение сервера.
+   */
+  const describeBulkError = (err: unknown): string => {
+    const details = (err as { details?: unknown } | null)?.details
+    if (details && typeof details === 'object') {
+      const id = (details as { id?: unknown }).id
+      const reason = (details as { reason?: unknown }).reason
+      if (typeof id === 'string' || typeof reason === 'string') {
+        return t('admin.models.bulk.errorDetailed', {
+          id: typeof id === 'string' ? id : '—',
+          reason: typeof reason === 'string' ? reason : t('admin.models.bulk.errorUnknownReason'),
+        })
+      }
+    }
+    const message = err instanceof Error ? err.message : ''
+    return message !== ''
+      ? t('admin.models.bulk.error', { message })
+      : t('admin.models.bulk.errorGeneric')
+  }
+
+  /**
+   * Один `POST /models/bulk` на действие (сервер атомарен).
+   *
+   * Успех: показываем «обновлено N, пропущено M» с причинами и сбрасываем выбор
+   * (событие `models.updated` перечитает список своим эффектом). Ошибка: выбор
+   * **сохраняется** — человек правит и повторяет, ничего не потеряно.
+   */
+  const runBulk = async (patch: ModelUpdatePatch) => {
+    if (bulkBusy || selectedIds.length === 0) return
+    // Предел батча — серверный (атомарность): за один запрос не больше 200.
+    if (selectedIds.length > MAX_BULK_MODELS) {
+      setBulkError(t('admin.models.bulk.tooMany', { max: MAX_BULK_MODELS }))
+      return
+    }
+    setBulkBusy(true)
+    setBulkError('')
+    setBulkResult(null)
+    try {
+      const result = await synthApi.bulkUpdateModels(selectedIds, patch)
+      setBulkResult({ updated: result.updated, skipped: result.skipped })
+      setSelectedIds([])
+      setBulkOpen(false)
+      await load(queryRef.current)
+    } catch (err) {
+      setBulkError(describeBulkError(err))
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
+  /** Открыть диалог «Изменить выбранные» в нужном режиме. */
+  const openBulkDialog = (mode: 'access' | 'fields') => {
+    setBulkMode(mode)
+    setBulkAccess(emptyModelAccessDraft())
+    setBulkEnabled('')
+    setBulkCurrency('')
+    setBulkError('')
+    setBulkResult(null)
+    setBulkOpen(true)
+  }
+
+  /**
+   * Применить диалог. «Только доступ» — уходит `access` (пустой черновик =
+   * `null`, снятие ограничения). «Выбранные поля» — только заполненные поля:
+   * `enabled`, `currency` и ACL, если он задан (пустой ACL поле не трогает).
+   */
+  const applyBulkDialog = () => {
+    const accessBody = modelAccessBody(bulkAccess)
+    const patch: ModelUpdatePatch = {}
+    if (bulkMode === 'access') {
+      patch.access = accessBody
+    } else {
+      if (bulkEnabled === 'on') patch.enabled = true
+      if (bulkEnabled === 'off') patch.enabled = false
+      if (bulkCurrency !== '') patch.currency = bulkCurrency
+      if (accessBody) patch.access = accessBody
+    }
+    if (Object.keys(patch).length === 0) {
+      setBulkError(t('admin.models.bulk.nothingSelected'))
+      return
+    }
+    void runBulk(patch)
+  }
+
+  // Варианты ACL диалога — тот же каталог, что у формы модели.
+  const bulkUserOptions = accessOptions(
+    usersDirectory.users.map((user) => ({
+      value: user.id,
+      label: user.display_name || user.username,
+    })),
+    [...accessDraft.allowUsers, ...bulkAccess.allowUsers],
+  )
+  const bulkGroupOptions = accessOptions(
+    groupsCatalog.groups.map((group) => ({ value: group.name, label: group.name })),
+    [...accessDraft.allowGroups, ...bulkAccess.allowGroups],
+  )
+  const accessUserOptions = accessOptions(
+    usersDirectory.users.map((user) => ({
+      value: user.id,
+      label: user.display_name || user.username,
+    })),
+    accessDraft.allowUsers,
+  )
+  const accessGroupOptions = accessOptions(
+    groupsCatalog.groups.map((group) => ({ value: group.name, label: group.name })),
+    accessDraft.allowGroups,
+  )
+  /** Каталога нет/пуст — id и имя группы добавляются вводом с Enter. */
+  const usersFallback = !hasUsersFeature || usersDirectory.failed || usersDirectory.users.length === 0
+  const groupsFallback = !hasUsersFeature || groupsCatalog.failed || groupsCatalog.groups.length === 0
 
   // Плоский список: шапка колонок статична и в items не входит.
   const items: ModelListItem[] = []
@@ -1143,6 +1545,89 @@ export const ModelsPanel = () => {
     ) : null
   )
 
+  /**
+   * Бейдж «ограничена»: ACL модели активен. Тултип перечисляет ограничение
+   * словами («только роли: USER; пользователи: 2; группы: 1») — по значку иначе
+   * не понять, кому модель доступна.
+   */
+  const renderAccessBadge = (model: ModelInfo) => {
+    const summary = modelAccessSummaryOf(model.access)
+    if (!summary) return null
+    const parts: string[] = []
+    if (summary.allowRoles.length > 0) {
+      parts.push(t('admin.models.access.badgeRoles', { roles: summary.allowRoles.join(', ') }))
+    }
+    if (summary.denyRoles.length > 0) {
+      parts.push(t('admin.models.access.badgeDenied', { roles: summary.denyRoles.join(', ') }))
+    }
+    if (summary.users > 0) parts.push(t('admin.models.access.badgeUsers', { count: summary.users }))
+    if (summary.groups > 0) parts.push(t('admin.models.access.badgeGroups', { count: summary.groups }))
+    const label = `${t('admin.models.access.badge')}: ${parts.join('; ')}`
+    return (
+      <span
+        data-testid="model-access-badge"
+        className="shrink-0 cursor-help text-primary/80 hover:text-primary"
+        title={label}
+        aria-label={label}
+      >
+        <Icon name="shield-keyhole" className="size-3.5" />
+      </span>
+    )
+  }
+
+  /** Чекбокс выбора строки для массового редактирования (`role="checkbox"`). */
+  const renderSelectCheckbox = (model: ModelInfo) => {
+    const checked = selectedIds.includes(model.id)
+    return (
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={checked}
+        aria-label={t('admin.models.bulk.selectModel', { id: modelTitle(model) })}
+        data-testid={`model-select-${model.id}`}
+        onClick={(event) => toggleSelect(model.id, event.shiftKey)}
+        className={cn(
+          'inline-flex shrink-0 items-center justify-center rounded transition-colors',
+          checked ? 'text-primary' : 'text-muted-foreground/60 hover:text-foreground',
+          isPhone ? 'h-[var(--control-height-touch)] w-[var(--control-height-touch)]' : 'p-0.5',
+        )}
+      >
+        <Icon name={checked ? 'checkbox' : 'checkbox-blank'} className="size-3.5" />
+      </button>
+    )
+  }
+
+  /**
+   * «Выбрать все на странице» + счётчик выбранных — в шапке таблицы.
+   *
+   * Фрагмент без обёртки: шапка остаётся набором колонок (первая — «Модель»,
+   * внутри неё чекбокс), иначе счётчик колонок разъезжается с ширинами строк.
+   */
+  const renderSelectAll = () => (
+    <>
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={allSelected}
+        aria-label={t('admin.models.bulk.selectAll')}
+        data-testid="models-select-all"
+        onClick={toggleSelectAll}
+        disabled={pageIds.length === 0}
+        className={cn(
+          'inline-flex shrink-0 items-center justify-center rounded p-0.5 transition-colors disabled:opacity-40',
+          allSelected ? 'text-primary' : 'text-muted-foreground/60 hover:text-foreground',
+        )}
+      >
+        <Icon name={allSelected ? 'checkbox' : 'checkbox-blank'} className="size-3.5" />
+      </button>
+      {selectedIds.length > 0 && (
+        <span className="shrink-0 text-[0.625rem] tabular-nums text-primary" data-testid="models-selectall-count">
+          {selectedIds.length}
+        </span>
+      )}
+    </>
+  )
+
   /** Бейдж «Без провайдера»: провайдера модели нет в каталоге (`orphaned`). */
   const renderOrphanedBadge = (model: ModelInfo) =>
     model.orphaned ? (
@@ -1209,6 +1694,8 @@ export const ModelsPanel = () => {
         : t('admin.models.makeDefault')
     return (
       <div className="flex gap-2 px-4 py-2 items-center border-b border-dashed bg-surface-inset hover:bg-interactive-hover text-sm">
+        {/* Выбор строки для массового редактирования */}
+        {renderSelectCheckbox(model)}
         {/* Название модели + иконка */}
         <div className="flex flex-1 min-w-0 items-center gap-2">
           <ProviderIcon
@@ -1241,6 +1728,7 @@ export const ModelsPanel = () => {
           </div>
           {renderOrphanedBadge(model)}
           {renderDescriptionBadge(model)}
+          {renderAccessBadge(model)}
           {renderCompatibilityBadge(model)}
           {renderEditButton(model)}
         </div>
@@ -1324,6 +1812,7 @@ export const ModelsPanel = () => {
       <div className="flex flex-col gap-2 px-3 py-2 border-b border-dashed bg-surface-inset hover:bg-interactive-hover text-sm">
         {/* Название модели + действия */}
         <div className="flex items-center gap-1 min-w-0">
+          {renderSelectCheckbox(model)}
           <ProviderIcon
             icon={provider.icon}
             size={14}
@@ -1338,6 +1827,7 @@ export const ModelsPanel = () => {
           </span>
           {renderOrphanedBadge(model)}
           {renderDescriptionBadge(model)}
+          {renderAccessBadge(model)}
           {renderCompatibilityBadge(model)}
           {renderEditButton(model)}
           {renderDefaultButton(model, pinLabel)}
@@ -1702,6 +2192,26 @@ export const ModelsPanel = () => {
             placeholder={t('admin.models.descriptionPlaceholder')}
             data-testid="model-description-input"
           />
+          {/* ACL модели: пусто — доступна всем (семантика словами внутри секции).
+              Заголовок — `span`, а не `SettingsField`: внутри свои поля кита,
+              и вложенный `<label>` дал бы невалидную разметку. */}
+          <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-border p-3">
+            <span className="inline-flex w-fit max-w-full items-center gap-1.5 text-sm font-medium text-foreground">
+              {t('admin.models.access.title')}
+              <FieldTooltip text={t('settings.help.models.access')} />
+            </span>
+            <ModelAccessFields
+              draft={accessDraft}
+              onChange={setAccessDraft}
+              testIdPrefix="model-access"
+              userOptions={accessUserOptions}
+              groupOptions={accessGroupOptions}
+              usersFallback={usersFallback}
+              groupsFallback={groupsFallback}
+              usersLoadFailed={hasUsersFeature && usersDirectory.failed}
+              groupsLoadFailed={hasUsersFeature && groupsCatalog.failed}
+            />
+          </div>
           <SettingsActions
             onSave={handleAddModel}
             onCancel={closeAddForm}
@@ -1713,6 +2223,210 @@ export const ModelsPanel = () => {
           />
         </SettingsSection>
       )}
+
+      {/* Массовое редактирование: панель действий по выбранным строкам.
+          Имя модели и провайдер не правятся — это ключ записи. */}
+      {selectedIds.length > 0 && (
+        <div
+          data-testid="models-bulk-bar"
+          className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-surface-card px-3 py-2 min-w-0"
+        >
+          <span className="text-xs font-medium text-foreground" data-testid="models-bulk-count">
+            {t('admin.models.bulk.selected', { count: selectedIds.length })}
+          </span>
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              onClick={() => void runBulk({ enabled: true })}
+              disabled={bulkBusy}
+              data-testid="models-bulk-enable"
+            >
+              {t('admin.models.bulk.enable')}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => void runBulk({ enabled: false })}
+              disabled={bulkBusy}
+              data-testid="models-bulk-disable"
+            >
+              {t('admin.models.bulk.disable')}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => openBulkDialog('access')}
+              disabled={bulkBusy}
+              data-testid="models-bulk-access"
+            >
+              {t('admin.models.bulk.access')}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => openBulkDialog('fields')}
+              disabled={bulkBusy}
+              data-testid="models-bulk-currency"
+            >
+              {t('admin.models.bulk.currency')}
+            </Button>
+            <Button
+              variant="ghost"
+              onClick={() => { setSelectedIds([]); selectAnchorRef.current = null }}
+              disabled={bulkBusy}
+              data-testid="models-bulk-clear"
+            >
+              {t('admin.models.bulk.clear')}
+            </Button>
+          </div>
+          <p className="w-full text-[0.625rem] text-muted-foreground min-w-0 break-words">
+            {t('admin.models.bulk.keyHint')}
+          </p>
+        </div>
+      )}
+
+      {/* Результат батча: «обновлено N, пропущено M» + причины по каждой модели. */}
+      {bulkResult && (
+        <div
+          data-testid="models-bulk-result"
+          role="status"
+          aria-live="polite"
+          className="flex flex-col gap-1 bg-status-success/10 border border-status-success/30 rounded-lg p-3 text-sm text-status-success min-w-0 break-words"
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <span className="min-w-0 break-words">
+              {t('admin.models.bulk.result', {
+                updated: bulkResult.updated,
+                skipped: bulkResult.skipped.length,
+              })}
+            </span>
+            <button
+              onClick={() => setBulkResult(null)}
+              className="ml-auto size-[var(--control-height)] inline-flex items-center justify-center shrink-0 opacity-70 hover:opacity-100"
+              aria-label={t('common.close')}
+            >
+              <Icon name="close" className="size-4" />
+            </button>
+          </div>
+          {bulkResult.skipped.length > 0 && (
+            <ul className="flex flex-col gap-0.5 text-[0.6875rem] min-w-0">
+              {bulkResult.skipped.map((entry) => (
+                <li key={entry.id} data-testid={`models-bulk-skipped-${entry.id}`} className="min-w-0 break-words">
+                  {t('admin.models.bulk.skippedEntry', {
+                    id: entry.id,
+                    reason: describeSkipReason(entry.reason),
+                  })}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {/* Отказ батча: при `400` сервер не записал ничего, выбор сохранён. */}
+      {bulkError && (
+        <div
+          data-testid="models-bulk-error"
+          role="alert"
+          className="flex items-start gap-2 bg-status-error/10 border border-status-error/30 rounded-lg p-3 text-sm text-status-error min-w-0 break-words"
+        >
+          <Icon name="error-warning" className="mt-0.5 size-4 shrink-0" />
+          <span className="min-w-0 break-words">{bulkError}</span>
+          <button
+            onClick={() => setBulkError('')}
+            className="ml-auto size-[var(--control-height)] inline-flex items-center justify-center shrink-0 opacity-70 hover:opacity-100"
+            aria-label={t('common.close')}
+          >
+            <Icon name="close" className="size-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Диалог «Изменить выбранные»: те же поля ACL + `enabled`/`currency`,
+          режим — «только доступ» или «выбранные поля». */}
+      <Dialog
+        open={bulkOpen}
+        onOpenChange={(open) => {
+          if (!open) setBulkOpen(false)
+        }}
+      >
+        <DialogContent data-testid="models-bulk-dialog" className="sm:max-w-2xl">
+          <div className="flex flex-col gap-1 min-w-0">
+            <h2 className="text-sm font-medium text-foreground min-w-0 break-words">
+              {t('admin.models.bulk.dialogTitle', { count: selectedIds.length })}
+            </h2>
+            <p className="text-xs text-muted-foreground min-w-0 break-words">
+              {t('admin.models.bulk.keyHint')}
+            </p>
+          </div>
+          {/* Режим — как в остальных местах кита: подпись `span`, а не `<label>`
+              (иначе клик по сегменту уходил бы в первый контрол группы). */}
+          <div className="flex flex-col gap-1 min-w-0">
+            <span className="text-xs font-medium text-foreground">
+              {t('admin.models.bulk.modeLabel')}
+            </span>
+            <SegmentedControl
+              value={bulkMode}
+              options={[
+                { value: 'access', label: t('admin.models.bulk.mode.access') },
+                { value: 'fields', label: t('admin.models.bulk.mode.fields') },
+              ]}
+              onChange={(mode) => setBulkMode(mode)}
+              ariaLabel={t('admin.models.bulk.modeLabel')}
+              className="w-full"
+            />
+          </div>
+          {bulkMode === 'fields' && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <SelectField
+                label={t('admin.models.bulk.enabledLabel')}
+                value={bulkEnabled}
+                onValueChange={(value) => setBulkEnabled(value as '' | 'on' | 'off')}
+                ariaLabel={t('admin.models.bulk.enabledLabel')}
+                triggerTestId="models-bulk-enabled"
+              >
+                <SelectContent>
+                  <SelectItem value="">{t('admin.models.bulk.enabledKeep')}</SelectItem>
+                  <SelectItem value="on">{t('admin.models.bulk.enable')}</SelectItem>
+                  <SelectItem value="off">{t('admin.models.bulk.disable')}</SelectItem>
+                </SelectContent>
+              </SelectField>
+              <SelectField
+                label={t('admin.models.bulk.currencyLabel')}
+                value={bulkCurrency}
+                onValueChange={setBulkCurrency}
+                ariaLabel={t('admin.models.bulk.currencyLabel')}
+                triggerTestId="models-bulk-currency-select"
+              >
+                <SelectContent>
+                  <SelectItem value="">{t('admin.models.bulk.currencyKeep')}</SelectItem>
+                  {CURRENCY_OPTIONS.map((currency) => (
+                    <SelectItem key={currency} value={currency}>
+                      {currencySymbol(currency)} {t(`admin.models.currency.${currency}`)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </SelectField>
+            </div>
+          )}
+          <ModelAccessFields
+            draft={bulkAccess}
+            onChange={setBulkAccess}
+            testIdPrefix="models-bulk-access-field"
+            userOptions={bulkUserOptions}
+            groupOptions={bulkGroupOptions}
+            usersFallback={usersFallback}
+            groupsFallback={groupsFallback}
+            usersLoadFailed={hasUsersFeature && usersDirectory.failed}
+            groupsLoadFailed={hasUsersFeature && groupsCatalog.failed}
+          />
+          <SettingsActions
+            onSave={applyBulkDialog}
+            onCancel={() => setBulkOpen(false)}
+            saving={bulkBusy}
+            saveLabel={t('admin.models.bulk.apply')}
+            cancelLabel={t('common.cancel')}
+            saveTestId="models-bulk-apply"
+            cancelTestId="models-bulk-cancel"
+          />
+        </DialogContent>
+      </Dialog>
 
       {/* Содержимое */}
       {loading ? (
@@ -1749,6 +2463,7 @@ export const ModelsPanel = () => {
                 перестроены в карточку, поэтому шапка — компактная легенда. */}
             {isPhone ? (
               <div className="sticky top-0 z-10 flex items-center gap-2 rounded-t-lg px-3 py-2 text-[0.6875rem] font-medium text-muted-foreground border-b bg-muted">
+                {renderSelectAll()}
                 <span className="flex-1 min-w-0 truncate">{t('admin.models.model')}</span>
                 <span className="min-w-0 shrink truncate text-right">
                   {t('admin.models.context')} · {t('admin.models.prices')} · {t('admin.models.enabledCol')}
@@ -1756,7 +2471,10 @@ export const ModelsPanel = () => {
               </div>
             ) : (
               <div className="sticky top-0 z-10 flex gap-2 rounded-t-lg px-4 py-2 text-[0.6875rem] font-medium text-muted-foreground border-b bg-muted">
-                <span className="flex-1 min-w-0 pl-1">{t('admin.models.model')}</span>
+                <span className="flex flex-1 min-w-0 items-center gap-2 pl-1">
+                  {renderSelectAll()}
+                  <span className="min-w-0 truncate">{t('admin.models.model')}</span>
+                </span>
                 <span className="w-20 shrink-0 text-center">{t('admin.models.context')}</span>
                 <span className="w-[8.75rem] shrink-0 text-center">{t('admin.models.prices')}</span>
                 <span className="w-[4.375rem] shrink-0 text-center">{t('admin.models.enabledCol')}</span>

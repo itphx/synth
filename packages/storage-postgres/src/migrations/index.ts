@@ -83,6 +83,7 @@ import {
   MIGRATION_056_PENDING_APPROVAL_CALL_SESSION,
   MIGRATION_056_NAME,
 } from './056-pending-approval-call-session.js';
+import { MIGRATION_057_PROJECT_LLM, MIGRATION_057_NAME } from './057-project-llm.js';
 
 /** Одна версионированная SQL-миграция. */
 export interface PostgresMigration {
@@ -183,6 +184,9 @@ export const MIGRATIONS: readonly PostgresMigration[] = [
   // (`pending_approvals.call_session_id`) — без него ответ на восстановленное
   // подтверждение ребёнка обходил дерево сессий и терялся на недоступной ветке.
   { version: 56, id: MIGRATION_056_NAME, sql: MIGRATION_056_PENDING_APPROVAL_CALL_SESSION },
+  // п.13: дефолтный агент/модель проекта и allowlist агентов/моделей
+  // (`projects.llm`) — паритет с файловым backend (секция проекта).
+  { version: 57, id: MIGRATION_057_NAME, sql: MIGRATION_057_PROJECT_LLM },
 ];
 
 /** Последняя (ожидаемая) версия схемы. */

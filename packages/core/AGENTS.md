@@ -127,6 +127,25 @@
   `server/routes/models.access.test.ts`, `server/routes/sessions-prompt-availability.test.ts`,
   `server/app/ws-events.test.ts`, `engine/orchestrator/phases/process-setup.test.ts`,
   `engine/tools/task/tool.test.ts`).
+- **Проектная LLM-политика (`Project.llm`) — дефолты и allowlist, один резолвер.**
+  `models/project-llm.ts`: `resolveProjectConstraints`, `isAgentAllowedInProject`,
+  `isModelAllowedInProject`, `projectDefaultAgentIfAllowed`,
+  `projectDefaultModelIfAllowed`, `loadProjectConstraints` (best-effort загрузка
+  проекта). Семантика: **пустой список = «ограничения нет»** (как `access.allow*`),
+  пара `defaultModel` задаётся целиком. Приоритет дефолтов — в одном месте, funnel
+  `engine/events/request-session.ts`: **явный запрос > дефолт проекта > дефолт
+  инстанса** (поэтому `POST /sessions` больше не подставляет инстансный дефолт до
+  funnel). Нарушение allowlist: `403 AGENT_FORBIDDEN`/`MODEL_FORBIDDEN` на создании и
+  `PATCH` сессии при **фактической** смене значения. Уже существующая сессия при
+  сужении списка не умирает: движок **мягко** уводит ход на дефолт проекта (`kind:'agent'`
+  — до сборки хода в `orchestrator.ts`, `kind:'model'` — в `process-setup` после выбора
+  провайдера) с событием `session.policy.model_substituted`; дефолта нет или он сам вне
+  списка → `agent_forbidden`/`model_forbidden` (fail-closed). Списки каталога учитывают
+  allowlist при явном `project_id` (`GET /models`, `GET /agents` — фильтр **до**
+  пагинации; `GET /agents/all` намеренно не фильтруется — по нему настраивают сам
+  allowlist). Гейты: `server/routes/projects.llm.test.ts`,
+  `server/routes/sessions.project-llm.test.ts`, `server/routes/agents.project-llm.test.ts`,
+  `server/routes/models.project-llm.test.ts`, `process-setup.test.ts`.
 - **Температура LLM-вызова — одна величина на прогон.** Приоритет:
   `AgentDefinition.temperature` → `session.settings.temperature` → дефолт модели
   (`undefined` — поле `temperature` в запросе **не отправляется**,

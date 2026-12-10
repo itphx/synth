@@ -1,6 +1,7 @@
 import type {
   Project,
   GitRepoConfig,
+  ProjectLlmSettings,
   ProjectMcpSettings,
   ProjectRole,
   ProjectSkillSettings,
@@ -16,6 +17,11 @@ export interface CreateProjectData {
   repos?: GitRepoConfig[];
   mcp?: ProjectMcpSettings;
   skills?: ProjectSkillSettings;
+  /**
+   * п.13: дефолтный агент/модель проекта и allowlist агентов/моделей.
+   * Не задан — поведение прежнее (дефолт инстанса, ограничений нет).
+   */
+  llm?: ProjectLlmSettings;
   /**
    * PROP-133: пользовательские гранты (userId → роль). Роль владельца всегда
    * `owner` — понизить её нельзя (понижение автора — только передача владения).

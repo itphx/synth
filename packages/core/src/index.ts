@@ -3190,6 +3190,22 @@ export type {
   ModelPairRef,
   SessionModelAccessPrincipalArgs,
 } from './models/model-access.js';
+// п.13: проектные ограничения LLM (`project.llm`) — дефолтный агент/модель
+// проекта и allowlist: один резолвер для HTTP-границы сессий, движка и фильтров
+// каталога (`GET /models|/agents?project_id=…`), плюс общая сборка каталога для
+// валидации `project.llm` — ею пользуются обе точки сборки (standalone/managed).
+export {
+  isAgentAllowedInProject,
+  isModelAllowedInProject,
+  normalizeProjectLlm,
+  projectDefaultAgentIfAllowed,
+  projectDefaultModelIfAllowed,
+  projectPairKey,
+  resolveProjectConstraints,
+} from './models/project-llm.js';
+export type { ProjectLlmConstraints, ProjectLlmPair } from './models/project-llm.js';
+export { createProjectLlmCatalog } from './models/project-llm-catalog.js';
+export type { ProjectLlmCatalogOptions } from './models/project-llm-catalog.js';
 export { createAgentRoutes } from './server/routes/agents.js';
 export type {
   AgentRoutesAuth,

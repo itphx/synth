@@ -150,6 +150,9 @@ import { resolveAgentModelPair } from '../../engine/orchestrator/routing.js';
 import { LOCAL_USER_ID } from '../local-owner.js';
 // ACL моделей: тот же резолвер принципала и шов, что у сессий/WS/движка.
 import { resolveSessionModelAccessPrincipal } from '../../models/model-access.js';
+// п.13: каталог для валидации `project.llm` (агенты, пары моделей, ACL) — одна
+// сборка для роутов проектов и фильтров списков (паритет с backend).
+import { createProjectLlmCatalog } from '../../models/project-llm-catalog.js';
 import type { StandaloneConfig } from '../app.js';
 import type { StandaloneDeps } from './deps.js';
 import type { LocalAuthKit } from '../../auth/local.js';
@@ -405,6 +408,31 @@ export function mountStandaloneRoutes(
   ));
 
   // Projects
+  // п.13: каталог для валидации проектных ограничений LLM (`project.llm`) —
+  // одна сборка на три потребителя (роуты проектов, `GET /models`,
+  // `GET /agents`), чтобы принятая в проект пара/агент совпадала с тем, что
+  // показывают списки. Агенты — встроенные + записи стора; модели — каталог +
+  // витрина remote-зеркал (тот же набор, что у `GET /models`); ACL модели — по
+  // принципалу **запрашивающего** (в standalone это `local` = `ADMIN`,
+  // инвариант 19).
+  const projectLlmCatalog = createProjectLlmCatalog({
+    agentStore,
+    modelStore,
+    extraModels: () => getActiveRemoteModels(),
+    modelAccess: deps.modelAccessGate,
+    principalOf: () => resolveSessionModelAccessPrincipal({
+      session: { ownerId: LOCAL_USER_ID },
+      gate: deps.modelAccessGate,
+    }),
+  });
+  /**
+   * п.13: секция `project.llm` по id — источник фильтров
+   * `GET /models|/agents?project_id=…`. Best-effort: проекта нет/хранилище
+   * недоступно — ограничений нет (список отдаётся как прежде).
+   */
+  const projectLlmOf = async (projectId: string) =>
+    (await projectStore.load(projectId).catch(() => null))?.llm;
+
   // ADR-118 §4/инвариант 27: изменение проекта видно другому клиенту —
   // `project.updated` в канал каждой сессии проекта (контейнер — ресурс проекта,
   // ADR-014). Удаление — до delete, пока сессии ещё перечисляются.
@@ -431,6 +459,10 @@ export function mountStandaloneRoutes(
     }
   };
   app.route('/api/v2/projects', createProjectRoutes(auth, projectStore, () => getClient(), {
+    // п.13: каталог агентов/пар моделей и ACL для валидации `project.llm`
+    // (`defaultAgent`/`defaultModel`/`allowed*`): 400 на неизвестного агента или
+    // пару вне каталога и на модель, недоступную запрашивающему по ACL.
+    llmCatalog: projectLlmCatalog,
     // PROP-135 Ф6a: каталог профилей — валидация `project.executor.profile`/
     // `allowedProfiles` (PUT /:id).
     ...(executionProfiles ? { executionProfileCatalog: executionProfiles } : {}),
@@ -674,6 +706,9 @@ export function mountStandaloneRoutes(
       session: { ownerId: LOCAL_USER_ID },
       gate: deps.modelAccessGate,
     }),
+    // п.13: `GET /models?project_id=…` — пересечение с проектным allowlist
+    // моделей (`project.llm.allowedModels`). Фильтр до пагинации.
+    getProjectLlm: projectLlmOf,
   }));
 
   // Agents
@@ -694,6 +729,9 @@ export function mountStandaloneRoutes(
     // Мутация реестра агентов → `agents.updated` (инстансный канал): админ-панель
     // «Агенты» и селекты агента перечитывают состав без перезагрузки страницы.
     onAgentsChanged: agentsChangedPublisher(eventBus),
+    // п.13: `GET /agents?project_id=…` — пересечение с проектным allowlist
+    // агентов (`project.llm.allowedAgents`); `GET /all` не фильтруется.
+    getProjectLlm: projectLlmOf,
   }));
 
   // FS (ADR-075: гарантированный корень workspace + мягкая политика путей вне root)

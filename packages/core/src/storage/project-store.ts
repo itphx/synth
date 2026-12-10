@@ -179,6 +179,8 @@ export class ProjectStore implements ProjectRepository {
       // ADR-071 §2.4 / ADR-126 §11: сид скоупа новых проектов (снимок системных дефолтов).
       ...(data?.mcp ? { mcp: data.mcp } : {}),
       ...(data?.skills ? { skills: data.skills } : {}),
+      // п.13: дефолтный агент/модель проекта и allowlist агентов/моделей.
+      ...(data?.llm ? { llm: data.llm } : {}),
       statusMessages: [],
       plan: {
         version: 1,

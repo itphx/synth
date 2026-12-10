@@ -382,7 +382,8 @@ Actual codes (from the code):
 | `NO_ACTIVE_TURN` | `POST /api/v2/queue/:sessionId/steer` with no running turn (ADR-104) |
 | `MESSAGE_RUNNING` | `POST /api/v2/queue/:sessionId/return?id=` for a message that is **already being processed** (`starting`: its `stream_id` matches the live `current_stream`); same meaning as `409 CONFLICT` on `/steer` — the reply is already being answered (ADR-118 §4, addendum 2026-12-02) |
 | `SUBAGENT_INPUT_BLOCKED` | user input into a subagent child session (403; ADR-149) |
-| `MODEL_FORBIDDEN` | the model is enabled but not available to the user under the model ACL (`ModelConfig.access`, §5.10): 403 on prompt intake/session create/`PATCH`, an `error` frame in WS `send_message`, the engine turn refusal `model_forbidden` |
+| `MODEL_FORBIDDEN` | the model is enabled but not available to the user under the model ACL (`ModelConfig.access`, §5.10) **or** outside the project allowlist (`project.llm.allowedModels`, §5.8): 403 on prompt intake/session create/`PATCH`, an `error` frame in WS `send_message`, the engine turn refusal `model_forbidden` |
+| `AGENT_FORBIDDEN` | the agent is outside the project allowlist (`project.llm.allowedAgents`, §5.8): 403 on `POST /sessions`/`PATCH /sessions/:id` on an actual agent change, the engine turn refusal `agent_forbidden` |
 | `INVALID_ACTION`, `INVALID_MESSAGE_IDS` | message batch operations (ADR-118 §7) |
 | `MODEL_NOT_FOUND`, `MODEL_DISABLED`, `MODEL_MISMATCH`, `PROVIDER_NOT_FOUND`, `PROVIDER_DISABLED`, `PROVIDER_ERROR`, `PROVIDER_CONFIG_ERROR`, `CONTEXT_LENGTH_EXCEEDED` | LLM Proxy |
 | `MCP_CONNECT_ERROR` | MCP probe |
@@ -1247,6 +1248,50 @@ replica can continue an upload — the `blobs` volume must be shared.
 > In core there are no role checks (any authenticated user). Core/standalone:
 > an absolute path outside root — `deny` → `403`, `confirm` without `confirmOutsideRoot` → `409 WORKSPACE_OUTSIDE_ROOT_CONFIRM_REQUIRED`.
 > Directory creation error → `422 WORKSPACE_CREATE_FAILED`.
+
+> **Project LLM defaults and allowlist — `project.llm` (item 13).** Besides `mcp`/
+> `skills`/`executor`, a project carries an LLM policy section: the default pair and the
+> ceiling of agents/models allowed for **all** of its sessions.
+>
+> | Field | Type | Meaning |
+> |---|---|---|
+> | `defaultAgent` | `string \| null` | registry agent id — default for new sessions of the project |
+> | `defaultModel` | `{provider, model} \| null` | default pair for new sessions; must be given **as a whole** (half → `400`) |
+> | `allowedAgents` | `string[] \| null` | a **non-empty** list — only these agents are allowed in project sessions |
+> | `allowedModels` | `{provider, model}[] \| null` | a **non-empty** list — only these pairs are allowed (an element is a whole pair) |
+>
+> Semantics: `null`/`''` for a default — clear the default; **an empty list means
+> "no restriction"** (like `ModelConfig.access.allow*`), not "everything is forbidden";
+> an absent field (`undefined`) leaves the value unchanged (merge over the current
+> section); a section without any value is dropped entirely (`llm: null` in the DTO).
+> Writing the section requires project management rights (`canManage`: owner/LEAD/ADMIN),
+> same as `executor`.
+>
+> Write validation (`400 VALIDATION_ERROR`, nothing is written): the agent and the pair
+> exist in the catalog; `defaultModel` passes the **model ACL** for the caller (an
+> unavailable model cannot become a default — it would make the default unusable for
+> everyone it is denied to); the default is part of the project's **own** allowlist (a
+> project does not contradict itself). `model` here is the model **name**
+> (`ModelConfig.name`), not the catalog id.
+>
+> Priority when creating a session: **explicit request** > **project default** >
+> **instance default** (for the agent and for the pair separately). `PATCH /sessions/:id`
+> does **not** fill values from the project — only an explicit change.
+>
+> Allowlist violation: `403 AGENT_FORBIDDEN` / `403 MODEL_FORBIDDEN` with `details`
+> (`{projectId, agent}` / `{projectId, provider, model}`) on `POST /sessions` and
+> `PATCH /sessions/:id` (only the **actual** change is checked: an "echo" of an unchanged
+> pair/agent does not yield 403). An existing session does not die when the list is
+> narrowed: the engine **softly** moves the turn to the project default (the agent —
+> before the turn is assembled, the model — at request preparation) with the
+> `session.policy.model_substituted` event in the session channel; if there is no default
+> or it is itself outside the list, the turn does not start
+> (`model_forbidden`/`agent_forbidden`, fail-closed). Event payload:
+> `{session_id, project_id, kind:'model'|'agent', requested, applied, source:'project'}`,
+> where `requested`/`applied` are `{agent, provider, model}` with `null` in the fields of
+> the other kind. Catalog lists honour the allowlist with an explicit `project_id`
+> (`GET /models?project_id=`, `GET /agents?project_id=` — §5.10/§5.11) so that a selector
+> does not offer forbidden values.
 
 ### 5.8.2 Project plan, journal and invariants (both, PROP-054)
 

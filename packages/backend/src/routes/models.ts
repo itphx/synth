@@ -4,7 +4,7 @@ import type { DefaultModelPair, DocumentRepository, JsonStoreLike } from '@itphx
 import type { RemovedModelRecord } from '@itphx/synth-core';
 // ACL моделей: принципал запроса приходит из точки сборки (правило — в core).
 import type { ModelAccessPrincipal } from '@itphx/synth-core';
-import type { AgentDefinition, ModelConfig, ProviderConfig } from '@itphx/synth-shared';
+import type { AgentDefinition, ModelConfig, ProviderConfig, ProjectLlmSettings } from '@itphx/synth-shared';
 import { createModelRoutes as createCoreModelRoutes } from '@itphx/synth-core';
 import type { ModelsChangedHook } from '@itphx/synth-core';
 import { t } from '../lib/i18n.js';
@@ -41,6 +41,14 @@ export interface ModelRoutesDefaultOptions {
   getPrincipal?: (
     c: Context,
   ) => ModelAccessPrincipal | null | undefined | Promise<ModelAccessPrincipal | null | undefined>;
+  /**
+   * п.13: проектные ограничения моделей (`project.llm.allowedModels`).
+   * `GET /models?project_id=…` отдаёт пересечение каталога с allowlist проекта
+   * (до пагинации). Не задан — параметр игнорируется (поведение прежних версий).
+   */
+  getProjectLlm?: (
+    projectId: string,
+  ) => ProjectLlmSettings | null | undefined | Promise<ProjectLlmSettings | null | undefined>;
 }
 
 /**
@@ -80,6 +88,9 @@ export function createModelRoutes(
       // ACL моделей: `GET /` фильтрует каталог по принципалу запроса (недоступная
       // модель не попадает ни в список, ни в `total`, ни в `next_offset`).
       ...(defaults.getPrincipal ? { getPrincipal: defaults.getPrincipal } : {}),
+      // п.13: `GET /?project_id=…` — проектный allowlist моделей (тот же фильтр
+      // «до пагинации», что и ACL).
+      ...(defaults.getProjectLlm ? { getProjectLlm: defaults.getProjectLlm } : {}),
       messages: {
         idRequired: (c) => t('errors.validation.idRequired', undefined, c),
         modelNotFound: (c) => t('errors.notFound.model', undefined, c),

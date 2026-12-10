@@ -73,7 +73,12 @@ const apiMock = vi.hoisted(() => ({
   })),
 }))
 
-vi.mock('@/lib/api/synthApi', () => ({ synthApi: apiMock }))
+// Мок подменяет только `synthApi`, прочие экспорты домена (`mergeModelGroups`,
+// хелперы ACL моделей) берём настоящие: панель зовёт их в рендере.
+vi.mock('@/lib/api/synthApi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api/synthApi')>()
+  return { ...actual, synthApi: apiMock }
+})
 
 vi.mock('@/lib/api/profileService', () => ({
   profileService: {

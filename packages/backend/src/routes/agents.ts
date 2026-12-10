@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { AuthKit } from '../auth/middleware.js';
 import type { JsonStoreLike } from '@itphx/synth-core';
-import type { AgentDefinition, ModelConfig } from '@itphx/synth-shared';
+import type { AgentDefinition, ModelConfig, ProjectLlmSettings } from '@itphx/synth-shared';
 import { createAgentRoutes as createCoreAgentRoutes } from '@itphx/synth-core';
 import type { AgentRegistry, AgentsChangedHook, ContextFileRepository, ExecutionProfileCatalog } from '@itphx/synth-core';
 import { requireAdminRoleOrScope } from '../auth/guards.js';
@@ -43,6 +43,15 @@ export function createAgentRoutes(
   modelCatalog?: () => Promise<ModelConfig[]>,
   /** Дефолтная модель провайдера — резолв половины пары агента «провайдер без модели». */
   providerDefaultModel?: (provider: string) => string | undefined,
+  /**
+   * п.13: проектные ограничения агентов (`project.llm.allowedAgents`) —
+   * `GET /agents?project_id=…` отдаёт пересечение с allowlist проекта
+   * (`GET /all` не фильтруется: по нему настраивают сам allowlist).
+   * Не задан — параметр игнорируется (поведение прежних версий).
+   */
+  getProjectLlm?: (
+    projectId: string,
+  ) => ProjectLlmSettings | null | undefined | Promise<ProjectLlmSettings | null | undefined>,
 ): Hono {
   const app = new Hono();
 
@@ -66,6 +75,8 @@ export function createAgentRoutes(
       ...(modelCatalog ? { modelCatalog } : {}),
       // Вторая половина пары резолвится при записи (`provider.defaultModel`).
       ...(providerDefaultModel ? { providerDefaultModel } : {}),
+      // п.13: `GET /?project_id=…` — проектный allowlist агентов.
+      ...(getProjectLlm ? { getProjectLlm } : {}),
       messages: {
         idRequired: (c) => t('errors.validation.idRequired', undefined, c),
         invalidAgentId: (c) => t('errors.validation.invalidAgentId', undefined, c),

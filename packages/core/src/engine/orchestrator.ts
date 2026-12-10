@@ -287,6 +287,11 @@ import { classifyLlmError } from './llm-error.js';
 import { resolveModelContextWindow, getEffectiveModel, wrapWithGateway, getProvider, routeProvider, resolveAgentModelPair, type ProviderOverrides, type RouteProviderDeps } from './orchestrator/routing.js';
 // ACL модели: тот же резолвер доступа, что у HTTP-приёма, WS-канала и тула `task`.
 import { findForbiddenModelPair, type ModelAccessHolder, type ModelAccessPrincipal, type ModelPairRef } from '../models/model-access.js';
+import {
+  isAgentAllowedInProject,
+  projectDefaultAgentIfAllowed,
+  resolveProjectConstraints,
+} from '../models/project-llm.js';
 import { DEFAULT_MAX_OUTPUT_TOKENS, resolveMaxOutputTokens } from './orchestrator/max-output.js';
 import { ContextLengthExceededError } from '../providers/exceptions.js';
 import { sessionMessagesToLlm as sessionMessagesToLlmFn, buildPromptHistoryInfo as buildPromptHistoryInfoFn, lastPromptMeta as lastPromptMetaFn, instructionsMemoKey as instructionsMemoKeyFn, resolveTurnQuery as resolveTurnQueryFn, type CurrentModelPair, type LlmHistoryOptions } from './orchestrator/prompt-info.js';
@@ -7191,7 +7196,7 @@ export class ChatOrchestrator {
     attempt?: number,
   ): Promise<ProcessMessageResult> {
     const streamId = (message.metadata?.stream_id as string) || 'unknown';
-    const effectiveAgentRole = this._resolveEffectiveAgentRole(
+    let effectiveAgentRole = this._resolveEffectiveAgentRole(
       message.agentRole || session.settings.agentRole,
     );
     const author = message.author || 'unknown';
@@ -7213,6 +7218,56 @@ export class ChatOrchestrator {
         projectForState = await this._projectStore.load(session.projectId);
       } catch {
         projectForState = null;
+      }
+    }
+    // п.13: агент вне проектного allowlist (`project.llm.allowedAgents`).
+    //
+    // Список могли сузить уже после создания сессии — тогда следующей ход
+    // должен либо тихо уйти на дефолт проекта (если он задан и сам разрешён),
+    // либо **не начаться** (`agent_forbidden`, fail-closed): иначе ограничение
+    // проекта обходилось бы любой старой сессией.
+    //
+    // Место — здесь, а не в `process-setup`: агент определяет промпт, набор
+    // тулов и лимиты шагов, поэтому подмена/отказ возможны только до сборки
+    // хода. Правило — тот же резолвер, что у HTTP-границы (`resolveProjectConstraints`).
+    const projectLlmConstraints = resolveProjectConstraints(projectForState);
+    if (
+      projectLlmConstraints
+      && !isAgentAllowedInProject(projectLlmConstraints, effectiveAgentRole)
+    ) {
+      const requestedAgent = effectiveAgentRole;
+      const fallbackAgent = projectDefaultAgentIfAllowed(projectLlmConstraints);
+      if (fallbackAgent) {
+        effectiveAgentRole = this._resolveEffectiveAgentRole(fallbackAgent);
+        warning(
+          'ORCHESTRATOR',
+          `агент ${requestedAgent ?? '(default)'} не разрешён в проекте — применён дефолт проекта ${effectiveAgentRole}`,
+        );
+        this._eventBus.publish(session.id, 'session.policy.model_substituted', {
+          session_id: session.id,
+          project_id: session.projectId,
+          // Вид подмены — `agent`: пара в `requested`/`applied` пустая (`null`),
+          // чтобы payload читался одинаково для обоих видов
+          // (`SessionPolicySubstitutedEventData`).
+          kind: 'agent',
+          requested: { agent: requestedAgent ?? null, provider: null, model: null },
+          applied: { agent: effectiveAgentRole ?? null, provider: null, model: null },
+          source: 'project',
+        });
+      } else {
+        return this._handleLlmFailure(
+          session.id,
+          streamId,
+          new Error(sm('router.agent_forbidden', { agent: requestedAgent ?? DEFAULT_AGENT_ID })),
+          attempt,
+          {
+            durationMs: 0,
+            model: session.settings.model,
+            providerName: session.settings.provider ?? '',
+            agentRole: requestedAgent,
+            errorType: 'agent_forbidden',
+          },
+        );
       }
     }
     // ADR-106 Ф4 (шаг B2): контекст хода — **один раз на ход**. Вместе с

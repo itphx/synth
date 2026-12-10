@@ -12,6 +12,7 @@ import {
   projectMcpUpdateSchema,
   projectMemoryUpdateSchema,
   projectExecutorUpdateSchema,
+  projectLlmUpdateSchema,
   projectPlanSchema,
   projectAccessRoleSchema,
   projectTransferSchema,
@@ -24,7 +25,11 @@ import {
   ProjectRole,
 } from '@itphx/synth-shared';
 import type { SecurityAuditEntry } from '@itphx/synth-shared';
-import type { ProjectExecutorSettings } from '@itphx/synth-shared';
+import type { ProjectExecutorSettings, ProjectLlmSettings } from '@itphx/synth-shared';
+import type { LlmPairRef } from '@itphx/synth-shared';
+// п.13: те же правила «что разрешено в проекте», что у сессий и движка
+// (один резолвер — `resolveProjectConstraints`).
+import { normalizeProjectLlm, projectPairKey } from '../../models/project-llm.js';
 import type { ExecutionProfileCatalog } from '../../execution/profile-binding.js';
 import type { ProjectRepository } from '../../storage/ports/project-repository.js';
 import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
@@ -234,6 +239,22 @@ export interface ProjectRoutesOptions {
    * проверка существования пропускается.
    */
   browserProfileCatalog?: ExecutionProfileCatalog;
+  /**
+   * п.13: каталог агентов/моделей для валидации `project.llm`.
+   *
+   * `agents` — id агентов реестра, `models` — пары каталога; существование
+   * `defaultAgent`/`allowedAgents` и пар проверяется по ним (`400
+   * VALIDATION_ERROR`). `canUseModel` — ACL модели для **запрашивающего**:
+   * недоступную модель нельзя выбрать в дефолт проекта (иначе «дефолт» был бы
+   * нерабочим для всех, кому модель запрещена). Не задано — проверки
+   * существования/доступа пропускаются (структура тела валидируется всегда:
+   * тесты и встраивания без каталога).
+   */
+  llmCatalog?: {
+    agents?: () => Promise<readonly string[]> | readonly string[];
+    models?: () => Promise<readonly LlmPairRef[]> | readonly LlmPairRef[];
+    canUseModel?: (c: Context, pair: LlmPairRef) => Promise<boolean> | boolean;
+  };
   /** Менеджер сессий. Задан — регистрируется `GET /:id/stats`. */
   sessionManager?: ProjectStatsSource;
   /**
@@ -470,9 +491,148 @@ function parseProjectAccessBody(
   return { ok: true, value: access };
 }
 
+// --- п.13: дефолтный агент/модель проекта и allowlist агентов/моделей --------
+
+/** Каталог для валидации `project.llm` (агенты, пары моделей, ACL). */
+type ProjectLlmCatalog = NonNullable<ProjectRoutesOptions['llmCatalog']>;
+
+/**
+ * Разбор и валидация секции `project.llm` (`POST /projects`,
+ * `PUT /projects/:id`).
+ *
+ * Семантика сброса — как у `executor`: `null` у `defaultAgent`/`defaultModel`
+ * снимает дефолт, `[]`/`null` у списков — «ограничения нет»; отсутствующее
+ * поле значение не меняет (merge поверх `current`).
+ *
+ * Проверки (все — `400 VALIDATION_ERROR`):
+ * - `defaultModel` — пара **целиком** (схема не принимает половину);
+ * - агент и пара существуют в каталоге (`llmCatalog`; не задан — проверка
+ *   пропускается, как у `executor`);
+ * - `defaultModel` проходит ACL для запрашивающего (нельзя выбрать в дефолт
+ *   недоступную модель);
+ * - дефолт входит в собственный allowlist (иначе проект сам себе противоречит).
+ */
+async function parseProjectLlmBody(
+  c: Context,
+  raw: unknown,
+  current: ProjectLlmSettings | undefined,
+  catalog: ProjectLlmCatalog | undefined,
+): Promise<Parsed<ProjectLlmSettings | undefined>> {
+  const parsed = projectLlmUpdateSchema.safeParse(raw);
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.message };
+  }
+
+  // Каталог — один раз на запрос (реестр агентов/каталог моделей читаются лениво).
+  const knownAgents = catalog?.agents ? new Set(await catalog.agents()) : undefined;
+  const knownModels = catalog?.models
+    ? new Set((await catalog.models()).map((pair) => projectPairKey({
+      provider: pair.provider.trim(),
+      model: pair.model.trim(),
+    })))
+    : undefined;
+
+  const next: ProjectLlmSettings = { ...(current ?? {}) };
+
+  if (parsed.data.defaultAgent !== undefined) {
+    const agent = (parsed.data.defaultAgent ?? '').trim();
+    if (agent === '') {
+      delete next.defaultAgent;
+    } else if (knownAgents && !knownAgents.has(agent)) {
+      return {
+        ok: false,
+        message: `Неизвестный агент: "${agent}". Доступные: ${[...knownAgents].join(', ')}`,
+      };
+    } else {
+      next.defaultAgent = agent;
+    }
+  }
+
+  if (parsed.data.defaultModel !== undefined) {
+    if (parsed.data.defaultModel === null) {
+      delete next.defaultModel;
+    } else {
+      const pair: LlmPairRef = {
+        provider: parsed.data.defaultModel.provider.trim(),
+        model: parsed.data.defaultModel.model.trim(),
+      };
+      if (!pair.provider || !pair.model) {
+        return { ok: false, message: 'Модель по умолчанию задаётся парой provider+model' };
+      }
+      if (knownModels && !knownModels.has(projectPairKey(pair))) {
+        return {
+          ok: false,
+          message: `Модель по умолчанию не найдена в каталоге: ${projectPairKey(pair)}`,
+        };
+      }
+      if (catalog?.canUseModel && !(await catalog.canUseModel(c, pair))) {
+        return {
+          ok: false,
+          message: `Модель ${projectPairKey(pair)} недоступна этому пользователю — выберите другую`,
+        };
+      }
+      next.defaultModel = pair;
+    }
+  }
+
+  if (parsed.data.allowedAgents !== undefined) {
+    const list = [...new Set((parsed.data.allowedAgents ?? []).map((a) => a.trim()).filter(Boolean))];
+    const unknown = knownAgents ? list.filter((a) => !knownAgents.has(a)) : [];
+    if (unknown.length > 0) {
+      return {
+        ok: false,
+        message: `Неизвестные агенты в allowedAgents: ${unknown.join(', ')}. Доступные: ${[...knownAgents!].join(', ')}`,
+      };
+    }
+    // Пустой список = «ограничения нет» (как у `ModelConfig.access.allow*`).
+    if (list.length === 0) delete next.allowedAgents;
+    else next.allowedAgents = list;
+  }
+
+  if (parsed.data.allowedModels !== undefined) {
+    const list: LlmPairRef[] = [];
+    for (const item of parsed.data.allowedModels ?? []) {
+      const pair: LlmPairRef = { provider: item.provider.trim(), model: item.model.trim() };
+      if (!pair.provider || !pair.model) {
+        return { ok: false, message: 'Пары в allowedModels задаются целиком (provider+model)' };
+      }
+      if (list.some((p) => projectPairKey(p) === projectPairKey(pair))) continue;
+      list.push(pair);
+    }
+    const unknown = knownModels ? list.filter((p) => !knownModels.has(projectPairKey(p))) : [];
+    if (unknown.length > 0) {
+      return {
+        ok: false,
+        message: `Модели не найдены в каталоге (allowedModels): ${unknown.map(projectPairKey).join(', ')}`,
+      };
+    }
+    if (list.length === 0) delete next.allowedModels;
+    else next.allowedModels = list;
+  }
+
+  // Проект не должен сам себе противоречить: дефолт обязан входить в allowlist.
+  if (next.defaultAgent && next.allowedAgents && !next.allowedAgents.includes(next.defaultAgent)) {
+    return {
+      ok: false,
+      message: `Агент по умолчанию должен входить в список разрешённых: ${next.defaultAgent}`,
+    };
+  }
+  if (
+    next.defaultModel
+    && next.allowedModels
+    && !next.allowedModels.some((p) => projectPairKey(p) === projectPairKey(next.defaultModel!))
+  ) {
+    return {
+      ok: false,
+      message: `Модель по умолчанию должна входить в список разрешённых: ${projectPairKey(next.defaultModel)}`,
+    };
+  }
+
+  return { ok: true, value: normalizeProjectLlm(next) as ProjectLlmSettings | undefined };
+}
+
 /**
  * PROP-133: снимок состояния доступа проекта (аудит «было/стало»).
- *
  * `owner_id` — владелец: смена владения (ADR-140 Ф3) — тоже изменение
  * доступа, поэтому она видна в том же снимке.
  */
@@ -892,6 +1052,17 @@ export function createProjectRoutes(
     // ADR-071 §2.4 / ADR-126 §11: сид скоупа проекта из системных дефолтов.
     const seeds = await Promise.resolve(opts.getProjectSeeds?.()).catch(() => undefined);
 
+    // п.13: дефолтный агент/модель проекта и allowlist агентов/моделей —
+    // валидация до создания (`400` ничего не пишет).
+    let createdLlm: ProjectLlmSettings | undefined;
+    if (body.llm !== undefined) {
+      const parsedLlm = await parseProjectLlmBody(c, body.llm, undefined, opts.llmCatalog);
+      if (!parsedLlm.ok) {
+        return c.json({ error: { code: 'VALIDATION_ERROR', message: parsedLlm.message } }, 400);
+      }
+      createdLlm = parsedLlm.value;
+    }
+
     const project = store.create(name, ownerId, {
       description: body.description,
       icon: body.icon ?? undefined,
@@ -905,6 +1076,7 @@ export function createProjectRoutes(
         : {}),
       ...(access.hasEveryoneRole ? { everyoneRole: access.everyoneRole } : {}),
       ...(seeds ? { mcp: seeds.mcp, skills: seeds.skills } : {}),
+      ...(createdLlm ? { llm: createdLlm } : {}),
     });
     const planResult = planFieldSchema.safeParse(body.plan);
     if (planResult.success && planResult.data !== undefined) {
@@ -1118,6 +1290,12 @@ export function createProjectRoutes(
     if (body.executor !== undefined && !canManage(c, project, userId)) {
       return jsonForbidden(c);
     }
+    // п.13: дефолтный агент/модель и allowlist агентов/моделей — тоже
+    // операционная настройка проекта (влияет на сессии всех участников):
+    // owner / LEAD / ADMIN, EDITOR — нет.
+    if (body.llm !== undefined && !canManage(c, project, userId)) {
+      return jsonForbidden(c);
+    }
     if (
       projectContentFields.some((field) => body[field] !== undefined)
       && !canEditContent(c, project, userId)
@@ -1316,6 +1494,16 @@ export function createProjectRoutes(
         && next.browserProfile === undefined && next.allowedBrowserProfiles === undefined
         ? undefined
         : next;
+    }
+    // п.13: дефолтный агент/модель проекта и allowlist агентов/моделей.
+    // Merge поверх текущей секции: `null`/`''`/`[]` сбрасывают значение,
+    // `undefined` — «не менять». Секция без единого поля снимается целиком.
+    if (body.llm !== undefined) {
+      const parsedLlm = await parseProjectLlmBody(c, body.llm, project.llm, opts.llmCatalog);
+      if (!parsedLlm.ok) {
+        return c.json({ error: { code: 'VALIDATION_ERROR', message: parsedLlm.message } }, 400);
+      }
+      project.llm = parsedLlm.value;
     }
     const planResult = planFieldSchema.safeParse(body.plan);
     if (planResult.success && planResult.data !== undefined) {

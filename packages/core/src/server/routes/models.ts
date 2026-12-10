@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { createMiddleware } from 'hono/factory';
 import type { JsonStoreLike } from '../../storage/json-store.js';
-import type { AgentDefinition, ModelConfig, ProviderConfig, ContextSource, AttachmentModality, ModelAccess } from '@itphx/synth-shared';
+import type { AgentDefinition, ModelConfig, ProviderConfig, ContextSource, AttachmentModality, ModelAccess, ProjectLlmSettings } from '@itphx/synth-shared';
 import type { DefaultModelPair } from '../../storage/runtime-settings.js';
 import type { DocumentRepository } from '../../storage/ports/document-repository.js';
 import { removedModelRecord, type RemovedModelRecord } from '../../storage/model-removals.js';
@@ -10,6 +10,9 @@ import { hasPriceInput, lookupContextWindow, nowISO, parseCurrencyInput, parseMo
 // ACL моделей: единый резолвер доступа (роли/пользователи/группы) — тот же, что
 // у приёма промпта, WS-канала, тула `task` и движка.
 import { filterModelsByAccess, type ModelAccessPrincipal } from '../../models/model-access.js';
+// п.13: проектный allowlist моделей — тот же резолвер, что у HTTP-границы сессий
+// и шага подготовки хода (`isModelAllowedInProject`).
+import { loadProjectConstraints } from '../../models/project-llm.js';
 import { ProviderFactory } from '../../providers/index.js';
 import type { ModelCatalogErrorKind, ModelCatalogResult, BaseProvider } from '../../providers/base.js';
 import type { ModelsChangedHook } from '../../events/models-events.js';
@@ -457,6 +460,22 @@ export interface ModelRoutesOptions {
   getPrincipal?: (
     c: Context,
   ) => ModelAccessPrincipal | null | undefined | Promise<ModelAccessPrincipal | null | undefined>;
+  /**
+   * п.13: проектные ограничения моделей (`project.llm.allowedModels`).
+   *
+   * Задана — `GET /?project_id=<id>` отдаёт **пересечение** каталога (с учётом
+   * ACL) с allowlist проекта: пользователь не должен видеть в селекте модели,
+   * которую проект всё равно запретит (`403 MODEL_FORBIDDEN` на создании
+   * сессии). Фильтр стоит до остальных фильтров и пагинации — `total` и
+   * `next_offset` считаются после него.
+   *
+   * Без `project_id` (или без этой опции) поведение прежнее. Чтения записи
+   * проекта отдельно не требуют: проекция — подмножество уже видимого каталога.
+   * Не задана — фильтра нет (тесты, сторонние потребители фабрики).
+   */
+  getProjectLlm?: (
+    projectId: string,
+  ) => ProjectLlmSettings | null | undefined | Promise<ProjectLlmSettings | null | undefined>;
 }
 
 const DEFAULT_MESSAGES: ModelRouteMessages = {
@@ -677,6 +696,8 @@ export function createModelRoutes(
   const messages: ModelRouteMessages = { ...DEFAULT_MESSAGES, ...opts?.messages };
   const onModelsChanged = opts?.onModelsChanged;
   const getPrincipal = opts?.getPrincipal;
+  /** п.13: проектные ограничения моделей — источник для `?project_id=` в `GET /`. */
+  const getProjectLlm = opts?.getProjectLlm;
 
   // POST /fetch — синхронизировать модели с провайдеров (id конфигурируются
   // провайдером). Статический сегмент объявляем до параметрических (/:id).
@@ -1074,11 +1095,27 @@ export function createModelRoutes(
     const principal = getPrincipal ? await getPrincipal(c) : undefined;
     const visibleModels = getPrincipal ? filterModelsByAccess(models, principal) : models;
 
+    // п.13: проектный allowlist моделей (`project.llm.allowedModels`) — тот же
+    // класс фильтра, что и ACL: недоступная в проекте модель не попадает ни в
+    // список, ни в `total`, ни в `next_offset` (иначе селект показал бы модель,
+    // которую `POST /sessions` отклонит `403 MODEL_FORBIDDEN`). Фильтр — только
+    // при явном `project_id`; без параметра поведение прежнее.
+    const projectId = (c.req.query('project_id') ?? '').trim();
+    const projectConstraints = await loadProjectConstraints(projectId, getProjectLlm);
+    const projectAllowed = projectConstraints?.allowedModels;
+    // Пересечение с allowlist проекта; пустой список — «ограничения нет»
+    // (та же семантика, что у `ModelConfig.access`).
+    const allowedModels = projectAllowed && projectAllowed.length > 0
+      ? visibleModels.filter((m) => projectAllowed.some(
+        (pair) => pair.provider === m.provider && pair.model === m.name,
+      ))
+      : visibleModels;
+
     // Фильтры и сортировка — до пагинации (`total` — число отобранных моделей).
     // Модели без провайдера больше не выбрасываются: после удаления провайдера
     // они оставались в файлах и были невидимы в UI («модель есть — в списке нет»);
     // теперь они отдаются с `orphaned: true` (фильтрация по провайдеру — как раньше).
-    const filtered = visibleModels.filter((m) => {
+    const filtered = allowedModels.filter((m) => {
       if (filterProvider && m.provider !== filterProvider) return false;
       if (onlyEnabled && !m.enabled) return false;
       if (enabledFilter !== null && m.enabled !== enabledFilter) return false;

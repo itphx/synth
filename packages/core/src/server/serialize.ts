@@ -694,6 +694,11 @@ export function serializeProjectSummary(project: Project) {
      * (`null` — наследует профиль инстанса, ограничений нет).
      */
     executor: project.executor ?? null,
+    /**
+     * п.13: дефолтный агент/модель проекта и allowlist агентов/моделей
+     * (`null` — секции нет: дефолт инстанса, ограничений нет).
+     */
+    llm: project.llm ?? null,
     status_messages: (project.statusMessages || []).map((sm: StatusMessage) => ({
       id: sm.id,
       text: sm.text,

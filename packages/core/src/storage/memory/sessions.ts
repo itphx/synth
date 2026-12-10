@@ -490,6 +490,8 @@ export class MemoryProjectRepository implements ProjectRepository {
       repos: data?.repos,
       ...(data?.mcp ? { mcp: data.mcp } : {}),
       ...(data?.skills ? { skills: data.skills } : {}),
+      // п.13: дефолтный агент/модель проекта и allowlist агентов/моделей.
+      ...(data?.llm ? { llm: data.llm } : {}),
       statusMessages: [],
       plan: {
         version: 1,

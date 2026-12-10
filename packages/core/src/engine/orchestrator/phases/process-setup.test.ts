@@ -1202,4 +1202,107 @@ describe('runProcessSetup', () => {
       expect.anything(), expect.anything(), undefined, expect.anything(), {},
     );
   });
+
+  /**
+   * п.13: проектный allowlist моделей (`project.llm.allowedModels`) на шаге
+   * подготовки хода.
+   *
+   * Шов стоит здесь, а не только в HTTP-приёме, по той же причине, что ACL:
+   * через `runProcessSetup` проходят все пути (обычный ход, cron/таймеры, фон,
+   * steering, `task`), и сессия, созданная до сужения списка, иначе продолжала
+   * бы ходить запрещённой парой.
+   *
+   * Поведение: пара вне списка → **мягкий** фоллбек на дефолт проекта (событие
+   * `session.policy.model_substituted`, `kind:'model'`); дефолта нет → отказ
+   * `model_forbidden` (fail-closed).
+   */
+  it('проект: пара вне allowlist + дефолт проекта → подмена и событие session.policy', async () => {
+    const { id, message } = await makeSession();
+    const routeProvider = vi.fn(async (
+      _s: unknown,
+      _m: unknown,
+      _l: unknown,
+      _d: unknown,
+      overrides?: { provider?: string; model?: string },
+    ) => ({
+      provider: new SetupProvider({
+        url: '',
+        apiKey: '',
+        model: overrides?.model ?? 'set-model',
+        name: 'x',
+        type: overrides?.provider ?? 'setup-provider',
+      }),
+      providerName: overrides?.provider ?? 'setup-provider',
+      modelName: overrides?.model ?? 'set-model',
+    }));
+    const deps = makeDeps({ routeProvider: routeProvider as never });
+
+    const outcome = await runProcessSetup(await makeArgs(id, message, {
+      projectForState: {
+        llm: {
+          defaultModel: { provider: 'p1', model: 'allowed' },
+          allowedModels: [{ provider: 'p1', model: 'allowed' }],
+        },
+      } as Project,
+    }), deps);
+
+    expect(outcome.failed).toBe(false);
+    // Пара сессии (`setup-provider/set-model`) вне списка — ход переспросил
+    // маршрут у дефолта проекта (второй вызов `routeProvider` с overrides).
+    expect(routeProvider).toHaveBeenCalledTimes(2);
+    expect(routeProvider.mock.calls[1]![4]).toMatchObject({ provider: 'p1', model: 'allowed' });
+
+    const policy = events.filter((e) => e.type === 'session.policy.model_substituted');
+    expect(policy).toHaveLength(1);
+    expect(policy[0]!.data).toEqual({
+      session_id: id,
+      kind: 'model',
+      requested: { agent: null, provider: 'setup-provider', model: 'set-model' },
+      applied: { agent: null, provider: 'p1', model: 'allowed' },
+      source: 'project',
+    });
+  });
+
+  it('проект: пара вне allowlist без дефолта → fail-closed model_forbidden', async () => {
+    const { id, message } = await makeSession();
+    const deps = makeDeps();
+
+    const outcome = await runProcessSetup(await makeArgs(id, message, {
+      projectForState: {
+        llm: { allowedModels: [{ provider: 'p1', model: 'allowed' }] },
+      } as Project,
+    }), deps);
+
+    expect(outcome.failed).toBe(true);
+    const call = (deps.handleLlmFailure as unknown as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    expect((call[2] as Error).message)
+      .toBe(sm('router.model_forbidden', { provider: 'setup-provider', model: 'set-model' }));
+    expect(call[4]).toMatchObject({ errorType: 'model_forbidden' });
+    // До промпта/инструментов/LLM дело не дошло.
+    expect(deps.resolveMcpDecisions).not.toHaveBeenCalled();
+    expect(events.filter((e) => e.type === 'session.policy.model_substituted')).toHaveLength(0);
+  });
+
+  it('проект: пара в allowlist → подмены нет (прежний маршрут)', async () => {
+    const { id, message } = await makeSession();
+    const routeProvider = vi.fn(async () => ({
+      provider: new SetupProvider({ url: '', apiKey: '', model: 'set-model', name: 'x', type: 'setup-provider' }),
+      providerName: 'setup-provider',
+      modelName: 'set-model',
+    }));
+    const deps = makeDeps({ routeProvider: routeProvider as never });
+
+    const outcome = await runProcessSetup(await makeArgs(id, message, {
+      projectForState: {
+        llm: {
+          defaultModel: { provider: 'p1', model: 'allowed' },
+          allowedModels: [{ provider: 'setup-provider', model: 'set-model' }],
+        },
+      } as Project,
+    }), deps);
+
+    expect(outcome.failed).toBe(false);
+    expect(routeProvider).toHaveBeenCalledTimes(1);
+    expect(events.filter((e) => e.type === 'session.policy.model_substituted')).toHaveLength(0);
+  });
 });

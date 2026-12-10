@@ -1,5 +1,15 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { modelsApi, groupModelsByProvider, mergeModelGroups } from './models'
+import {
+  modelsApi,
+  groupModelsByProvider,
+  mergeModelGroups,
+  emptyModelAccessDraft,
+  isModelAccessActive,
+  modelAccessBody,
+  modelAccessDraftOf,
+  modelAccessKey,
+  modelAccessSummaryOf,
+} from './models'
 import type { ProviderInfo } from './providers'
 
 /**
@@ -311,5 +321,145 @@ describe('modelsApi — правка и удаление модели (admin)', 
     expect(result.error_details).toEqual([
       { provider: 'itphx', kind: 'auth_failed', status: 401, message: 'Unauthorized' },
     ])
+  })
+})
+
+describe('modelsApi — ACL модели (access)', () => {
+  it('updateModel: access уходит в теле PATCH как есть', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        id: 'itphx/m1',
+        name: 'm1',
+        provider: 'itphx',
+        enabled: true,
+        access: { allowRoles: ['USER'], allowUsers: ['u1'] },
+      }),
+    )
+
+    const model = await modelsApi.updateModel('itphx/m1', {
+      access: { allowRoles: ['USER'], allowUsers: ['u1'] },
+    })
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(JSON.parse(init.body as string)).toEqual({
+      access: { allowRoles: ['USER'], allowUsers: ['u1'] },
+    })
+    // Ответ отдаёт ACL обратно — админка рисует по нему бейдж.
+    expect(model.access).toEqual({ allowRoles: ['USER'], allowUsers: ['u1'] })
+  })
+
+  it('updateModel: access: null — явное снятие ограничения', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ id: 'a/m', name: 'm', provider: 'a', enabled: true }))
+
+    await modelsApi.updateModel('a/m', { access: null })
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(JSON.parse(init.body as string)).toEqual({ access: null })
+  })
+
+  it('bulkUpdateModels: один POST /models/bulk с ids и patch', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        updated: 2,
+        ids: ['itphx/m1', 'itphx/m2', 'itphx/gone'],
+        skipped: [{ id: 'itphx/gone', reason: 'not_found' }],
+      }),
+    )
+
+    const result = await modelsApi.bulkUpdateModels(['itphx/m1', 'itphx/m2', 'itphx/gone'], {
+      enabled: false,
+      access: { allowRoles: ['USER'] },
+    })
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/v2/models/bulk')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body as string)).toEqual({
+      ids: ['itphx/m1', 'itphx/m2', 'itphx/gone'],
+      patch: { enabled: false, access: { allowRoles: ['USER'] } },
+    })
+    expect(result).toEqual({
+      updated: 2,
+      ids: ['itphx/m1', 'itphx/m2', 'itphx/gone'],
+      skipped: [{ id: 'itphx/gone', reason: 'not_found' }],
+    })
+  })
+
+  it('bulkUpdateModels: 400 пробрасывается с details{id, reason} (атомарность)', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(
+        {
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'currency должен быть одним из: RUB, USD, CNY',
+            details: { id: 'itphx/m2', reason: 'currency должен быть одним из: RUB, USD, CNY' },
+          },
+        },
+        400,
+      ),
+    )
+
+    await expect(
+      modelsApi.bulkUpdateModels(['itphx/m2'], { currency: 'EUR' }),
+    ).rejects.toMatchObject({
+      status: 400,
+      details: { id: 'itphx/m2' },
+    })
+  })
+
+  it('bulkUpdateModels: терпим к отсутствию skipped/ids в ответе', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ updated: 1 }))
+
+    const result = await modelsApi.bulkUpdateModels(['a/m'], { enabled: true })
+
+    expect(result.updated).toBe(1)
+    expect(result.ids).toEqual([])
+    expect(result.skipped).toEqual([])
+  })
+})
+
+describe('ACL модели — черновик и семантика', () => {
+  it('пустой ACL ограничением не считается (модель доступна всем)', () => {
+    expect(isModelAccessActive(undefined)).toBe(false)
+    expect(isModelAccessActive(null)).toBe(false)
+    expect(isModelAccessActive({})).toBe(false)
+    expect(isModelAccessActive({ allowRoles: [] })).toBe(false)
+    expect(modelAccessSummaryOf({})).toBeNull()
+  })
+
+  it('denyRoles делает ACL активным даже без allow*', () => {
+    expect(isModelAccessActive({ denyRoles: ['USER'] })).toBe(true)
+    expect(modelAccessSummaryOf({ denyRoles: ['USER'] })).toEqual({
+      allowRoles: [],
+      denyRoles: ['USER'],
+      users: 0,
+      groups: 0,
+    })
+  })
+
+  it('черновик: строки тримятся, пустые и дубли отбрасываются', () => {
+    const draft = modelAccessDraftOf({
+      allowRoles: [' USER ', 'USER', ''],
+      allowUsers: [' u1 ', 'u1'],
+      denyRoles: null as unknown as string[],
+    })
+    expect(draft.allowRoles).toEqual(['USER'])
+    expect(draft.allowUsers).toEqual(['u1'])
+    expect(draft.denyRoles).toEqual([])
+    expect(draft.allowGroups).toEqual([])
+  })
+
+  it('modelAccessBody: пустой черновик — null (снять ограничение), иначе объект', () => {
+    expect(modelAccessBody(emptyModelAccessDraft())).toBeNull()
+    expect(modelAccessBody({ ...emptyModelAccessDraft(), allowRoles: ['ADMIN'] })).toEqual({
+      allowRoles: ['ADMIN'],
+    })
+  })
+
+  it('modelAccessKey: порядок значений не делает форму «грязной»', () => {
+    expect(modelAccessKey({ allowUsers: ['a', 'b'] })).toBe(
+      modelAccessKey(modelAccessDraftOf({ allowUsers: ['b', 'a'] })),
+    )
+    expect(modelAccessKey({ allowUsers: ['a'] })).not.toBe(modelAccessKey({ allowUsers: ['a', 'b'] }))
   })
 })
