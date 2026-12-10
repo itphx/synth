@@ -160,6 +160,76 @@ On `task-resume` (continuing subagent work) the pair comes from the child's stor
 
 Code: `packages/core/src/engine/orchestrator/routing.ts` (`resolveAgentModelPair`, `routeProvider`), `packages/core/src/engine/orchestrator/phases/process-early.ts` (micro layer), `packages/core/src/engine/tools/task/tool.ts` (subagent and continuation), `packages/core/src/server/routes/agents.ts` (pair persistence), `packages/core/src/server/routes/sessions.ts` (pre-check on message admission).
 
+### Balancers: variant selection at the turn boundary (ADR-156)
+
+A model group is a named balancer made of several `provider+model` pairs
+(`shared/src/types/model-group.ts`; CRUD — §5.48 of the API). The session stores
+only the group id (`settings.modelGroup`); the concrete pair is decided per turn.
+
+**Selection order (for a session):**
+
+1. an explicit **agent** pair (`AgentDefinition.provider`/`model`) — authoritative,
+   the group does not take part;
+2. `settings.modelGroup` — the balancer resolves a variant (below);
+3. the session/message pair or the category router (sections above).
+
+**Where the boundary is.** Resolution happens **once per turn** — before the first
+LLM call, not before every step: changing `num_ctx` mid-turn reloads a local model,
+and steps would diverge across models (cost/context would be counted against
+different windows). The chosen pair is **fixed** in `settings.provider`/`settings.model` —
+so history, counters and events speak about the **actual** pair, while
+`settings.modelGroup` stays “as chosen”.
+
+**Strategies** (group `strategy`):
+
+| Strategy | What it picks |
+|---|---|
+| `priority` (default) | the first live variant by ascending `priority` (0..1000), ties — by position in `variants` |
+| `least_busy` | minimum `inFlight / limit` (limit — `ProviderConfig.concurrency`, else `llm.defaultConcurrency`), ties — by `priority` |
+| `round_robin` | cyclically over the variants (per-group cursor in process memory; starts over after a restart) |
+
+**Filters (before the strategy).** A variant is dropped when the provider/model is
+missing from the catalog, disabled by an administrator, or the pair is outside the
+**model ACL** (`canUseModel`) or the **project allowlist** (`project.llm.allowedModels`) —
+the balancer never bypasses restrictions. Zero live variants — `model_group_exhausted`
+**with a reason per variant** (not “no model”): on message admission that is
+`409 MODEL_GROUP_EXHAUSTED`, in the engine — a terminal turn failure.
+
+**Degradation.** A variant with the last 3 consecutive retryable outcomes
+(`rate_limit`, `provider_busy`, 5xx) is pushed to the end of the list (but not
+excluded): when no “healthy” variant is left the turn still runs — `degraded: true`
+in the `GET /model-groups/:id/resolution` diagnostics. A successful call resets the
+streak.
+
+**Failover on a step retry (the main point).** When the first LLM call of a step
+fails with a retryable error before the first token, the step retry (the existing
+retry loop in `queue/processor.ts` plus the `engine/llm-error.ts` taxonomy) goes to
+the **next live variant** of the group:
+
+- pairs tried in this turn are remembered in a process-wide in-memory registry
+  (`ModelGroupAttempts`; key — session + turn/`stream_id`, so the list lives exactly
+  one turn and resets with a new message/a successful finish);
+- the retry resolves with `exclude` — tried pairs are dropped with the reason
+  `attempted`; at most **3** variants per turn;
+- after the limit failover stops: the retry goes to the same variant and the
+  terminal reason becomes the **original provider error** (the retry policy is unchanged);
+- no variants left (all tried/filtered out) — `model_group_exhausted` with reasons;
+  the outcome is terminal: the variant set does not change inside a turn.
+
+**Message admission.** `POST /api/v2/sessions/:id/prompt` resolves the group before
+attachments and before queueing: a dead group → `409 MODEL_GROUP_EXHAUSTED`
+(the message is not queued). The catalog event after any group mutation is
+`models.updated {action:'group'}`.
+
+Code: `packages/core/src/models/model-groups.ts` (`resolveGroupVariant`,
+`createModelGroupHealth`, `createModelGroupAttempts`, `createModelGroupService`),
+`packages/core/src/engine/orchestrator/routing.ts` (`routeProvider`),
+`packages/core/src/engine/orchestrator/phases/process-setup.ts` (terminal
+`model_group_exhausted`), `packages/core/src/server/routes/model-groups.ts`,
+`packages/core/src/server/routes/sessions.ts` (pre-check), health hook —
+`packages/core/src/engine/gateway/gateway-provider.ts` (`onCallOutcome`).
+Decision — [ADR-156](../arch_decisions/adr-156-model-groups.md) (in Russian).
+
 ---
 
 ## Request walk-through examples

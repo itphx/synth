@@ -26,6 +26,7 @@ import {
   createDocumentPort,
   type AgentDocument,
   type ModelDocument,
+  type ModelGroupDocument,
   type ModelRemovalDocument,
   type ProviderDocument,
 } from './principals-documents.js';
@@ -37,7 +38,15 @@ import { createPrincipalSettingsPort } from './principals-settings.js';
 /** Часть `StorageContext`, которой владеет группа `principals`. */
 export type PrincipalPorts = Pick<
   StorageContext,
-  'projects' | 'profiles' | 'settings' | 'defaults' | 'providers' | 'models' | 'agents' | 'modelRemovals'
+  | 'projects'
+  | 'profiles'
+  | 'settings'
+  | 'defaults'
+  | 'providers'
+  | 'models'
+  | 'agents'
+  | 'modelRemovals'
+  | 'modelGroups'
 >;
 
 /** Собрать порты группы `principals`. */
@@ -55,5 +64,7 @@ export function buildPrincipalPorts(deps: PortDeps): PrincipalPorts {
     // Tombstone удалённых моделей — отдельный kind, чтобы синхронизация каталога
     // (`models.list()`) не видела надгробий.
     modelRemovals: createDocumentPort<ModelRemovalDocument>(connection, 'model-removal'),
+    // ADR-156: модель-группы (балансиры) — тот же документный порт.
+    modelGroups: createDocumentPort<ModelGroupDocument>(connection, 'model-group'),
   };
 }

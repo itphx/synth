@@ -3206,6 +3206,42 @@ export {
 export type { ProjectLlmConstraints, ProjectLlmPair } from './models/project-llm.js';
 export { createProjectLlmCatalog } from './models/project-llm-catalog.js';
 export type { ProjectLlmCatalogOptions } from './models/project-llm-catalog.js';
+// ADR-156: модель-группы (балансиры) — резолв варианта, здоровье, сервис.
+export {
+  createModelGroupHealth,
+  createModelGroupLoadProbe,
+  createModelGroupService,
+  createModelGroupAttempts,
+  modelGroupExhaustedText,
+  MODEL_GROUP_ATTEMPTS_MAX_TURNS,
+  MODEL_GROUP_HEALTH_FAILURE_THRESHOLD,
+  MODEL_GROUP_HEALTH_MAX_SAMPLES,
+  MODEL_GROUP_HEALTH_WINDOW_MS,
+  MODEL_GROUP_MAX_VARIANTS_PER_TURN,
+  resetModelGroupRoundRobin,
+  resolveGroupVariant,
+} from './models/model-groups.js';
+export type {
+  ModelGroupAttemptsTracker,
+  ModelGroupHealthTracker,
+  ModelGroupLoadProbe,
+  ModelGroupPairKey,
+  ModelGroupRejectionCode,
+  ModelGroupResolution,
+  ModelGroupResolutionExhausted,
+  ModelGroupResolutionOk,
+  ModelGroupService,
+  ModelGroupServiceDeps,
+  ModelGroupVariantRejection,
+  ResolveForSessionArgs,
+  ResolveModelGroupContext,
+} from './models/model-groups.js';
+export { createModelGroupRoutes } from './server/routes/model-groups.js';
+export type {
+  ModelGroupRoutesAuth,
+  ModelGroupRoutesOptions,
+  ModelGroupRouteMessages,
+} from './server/routes/model-groups.js';
 export { createAgentRoutes } from './server/routes/agents.js';
 export type {
   AgentRoutesAuth,

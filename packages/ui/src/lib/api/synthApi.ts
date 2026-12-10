@@ -16,6 +16,7 @@ import { sshKeysApi } from './ssh-keys'
 import { agentsApi } from './agents'
 import { providersApi } from './providers'
 import { modelsApi } from './models'
+import { modelGroupsApi } from './modelGroups'
 import { contextApi } from './context'
 import { debugApi } from './debug'
 import { usersApi, getGroupsDirectory } from './users'
@@ -184,6 +185,33 @@ export {
   modelAccessKey,
   modelAccessSummaryOf,
 } from './models'
+// ADR-156: балансиры моделей (`/model-groups`) — реестр, резолв и CRUD.
+// `ModelGroupDoc` — группа-балансир; имя отличается от `ModelGroup` каталога
+// (`./models`), которая группирует модели по провайдеру.
+export type {
+  ModelGroupDoc,
+  ModelGroupStrategy,
+  ModelGroupVariant,
+  ModelGroupsListPage,
+  ModelGroupsQuery,
+  ModelGroupInput,
+  ModelGroupResolution,
+  ModelGroupResolutionOutcome,
+  ModelGroupRejection,
+  ModelGroupRejectionCode,
+  ModelGroupDraft,
+  ModelGroupVariantDraft,
+  ModelGroupDraftErrors,
+} from './modelGroups'
+export {
+  emptyModelGroupDraft,
+  emptyVariantDraft,
+  modelGroupDraftOf,
+  modelGroupInputOf,
+  modelGroupTitle,
+  normalizeModelGroupResolution,
+  validateModelGroupDraft,
+} from './modelGroups'
 export type { ContextFileEntry } from './context'
 export type { DebugConfigData } from './debug'
 export type { UserInfo, UsersListResponse } from './users'
@@ -693,6 +721,9 @@ export const synthApi = {
   ...agentsApi,
   ...providersApi,
   ...modelsApi,
+  // ADR-156: балансиры — имена с префиксом домена (`getModelGroups`/`getModels`
+  // в барреле заняты каталогом моделей).
+  ...modelGroupsApi,
   ...contextApi,
   ...debugApi,
   ...usersApi,

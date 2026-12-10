@@ -821,7 +821,7 @@ RBAC-колонка: `—` — без auth, `auth` — любой аутенти
 | POST | `/api/v2/sessions/import` | backend | auth | Импорт сессии из экспорта (тело — объект экспорта + `import.project_id` — целевой проект, `import.source_session_id` (`sourceSessionId`) — маркер источника, ≤ 200 символов). **Дедупликация по маркеру:** повторный импорт с тем же `source_session_id` в тот же проект **обновляет** существующую сессию и отвечает **200** с аддитивным `updated: true`; без маркера (или при первом импорте) — **201** и `updated: false`. При обновлении сохраняется идентичность записи (`id`/`projectId`/`ownerId`/`createdAt`/`archivedAt`/`parentId` без поля в теле), контент и метаданные (title, settings, messages, план-поля, счётчики) перезаписываются; область поиска — сессии целевого проекта, без проекта — только сессии текущего пользователя. LLM не запускается (materialization, ADR-089); rate limit `limits.sessionOpsPerMinute` (дефолт 10/60 c) → 429 `RATE_LIMITED` с `Retry-After`. **`parent_id` из тела** проверяется как на создании (инвариант 32): локально существующий родитель должен быть доступен **на запись** (`403 FORBIDDEN`), отсутствующий — разрешён (перенос из другого мира; наследовать нечего) |
 | POST | `/api/v2/sessions/import-batch` | backend | auth | Пакетный импорт: `{sessions: [...]}` — 1..200 элементов, каждый — тело экспорта + `import`; обрабатываются **последовательно** тем же кодом, что `/import` (дедуп и дефолты не разъезжаются) → **200** `{sessions:[{source_session_id, id, updated}], imported, updated}`. Ошибка элемента прерывает пакет: `{error:{code, message}, details:{imported, updated, source_session_id}}` (уже записанные элементы остаются; повтор идемпотентен благодаря дедупу по маркеру). Невалидное тело (не массив, пустой массив, больше 200) или элемент не объект → 400 `VALIDATION_ERROR`. Один запрос = **один** хит лимита `limits.sessionOpsPerMinute`; 429 `RATE_LIMITED` + `Retry-After` |
 | GET | `/api/v2/sessions/:id/status` | оба | auth | `{blocked, pending_count, processor_running}` |
-| POST | `/api/v2/sessions/:id/prompt` | оба | auth | Принять сообщение → **всегда** `202 {messageId, mode, position}` (ADR-118 §3; исключение — **дочерняя** сессия саб-агента: пользовательский ввод запрещён → `403 SUBAGENT_INPUT_BLOCKED`, см. блок ниже); аддитивное `message` — снимок принятого сообщения в окончательном виде (раскрытые `#`-сниппеты, части-вложения, метаданные; см. блок ниже); `text/event-stream` в ответе больше не возвращается; поле `mode` (`queue`\|`steer`\|`interrupt`, по умолчанию `queue`) — вмешательство в ход (ADR-104, см. ниже); аддитивное `attachments: string[]` (`blobPath`) — вложения сообщения (§5.6.1); аддитивное `context?: {terminal_id, content, cwd?, shell?, status?, lines?, truncated?}` — контекст терминала, доставляется **перед** вопросом (ADR-132, см. ниже); `#name`-сниппеты раскрываются в `content` до очереди (ADR-126 §4; `/`-команды не раскрываются); `mentions?: [{kind,id,label,span}]` — `@user`-упоминания, первое делит сообщение: до — агенту, от — user-directed сообщение (`metadata.userDirected`) без хода + событие `message.mentioned` (ADR-126 §2); `@file` в агентской части читается внутри workspace (≤5 МиБ, текст) и добавляется блоком `<file path>` (бинарь/вне периметра → 400) |
+| POST | `/api/v2/sessions/:id/prompt` | оба | auth | Принять сообщение → **всегда** `202 {messageId, mode, position}` (ADR-118 §3; исключение — **дочерняя** сессия саб-агента: пользовательский ввод запрещён → `403 SUBAGENT_INPUT_BLOCKED`, см. блок ниже); аддитивное `message` — снимок принятого сообщения в окончательном виде (раскрытые `#`-сниппеты, части-вложения, метаданные; см. блок ниже); `text/event-stream` в ответе больше не возвращается; поле `mode` (`queue`\|`steer`\|`interrupt`, по умолчанию `queue`) — вмешательство в ход (ADR-104, см. ниже); аддитивное `attachments: string[]` (`blobPath`) — вложения сообщения (§5.6.1); аддитивное `context?: {terminal_id, content, cwd?, shell?, status?, lines?, truncated?}` — контекст терминала, доставляется **перед** вопросом (ADR-132, см. ниже); `#name`-сниппеты раскрываются в `content` до очереди (ADR-126 §4; `/`-команды не раскрываются); `mentions?: [{kind,id,label,span}]` — `@user`-упоминания, первое делит сообщение: до — агенту, от — user-directed сообщение (`metadata.userDirected`) без хода + событие `message.mentioned` (ADR-126 §2); `@file` в агентской части читается внутри workspace (≤5 МиБ, текст) и добавляется блоком `<file path>` (бинарь/вне периметра → 400). Если в сессии выбрана модель-группа (`settings.modelGroup`) и у неё **нет** ни одного живого варианта — `409 MODEL_GROUP_EXHAUSTED` с `details {group, reasons}` до вложений и постановки в очередь (§5.48) |
 | GET | `/api/v2/sessions/:id/prompt` | оба | auth | Состав системного промпта (ADR-070): `manifest` + `history` + `promptState` + `lastPromptMeta` + `toolsDetail` (тулы с `chars`/`estTokens` и флагом оценки, ADR-071 §2.8). `manifest.toolsPolicy`/`manifest.mcpPolicy` — применённые политики встроенных/MCP (ADR-071 §2.3); записи: `tools` (stable/context) → `mcp.servers`/`mcp.tools`/`mcp.status` (volatile, не в `staticPrefixChars`). `history.excluded.disabled` включает сообщения, подавленные вместе с отключённым ходом |
 | GET | `/api/v2/sessions/:id/memory` | оба | auth | Память сессии для вкладки «Память» (ADR-107): `provider.active`, `scope.projectId`, `lastContext` — блоки `facts`/`recall` из **последнего** хода (`chars`/`estTokens`/`status`, `null` — ходов не было), `facts.active` (активные факты в скоупе), `projectMemory` (`{enabled}` — эффективная политика проекта; `null` — сессия без проекта), `indexes` (всего/project/instance/ready/building/failed + `items`: id/name/scope/state/enabled/projectId; `stale` вычисляется плагином и здесь не отдаётся; у `instance` `enabled` всегда true), `readiness` (`ready`/`degraded`/`unavailable`). Текстов фактов/чанков нет; доступ — чтение сессии (prefix-guard), без дублирующих проверок |
 | GET | `/api/v2/sessions/:id/stats` | оба | auth | Статистика usage (ADR-070): сообщения + рекурсивный usage саб-агентов (tool `task`), агрегаты по агентам/пользователям (`computeSessionStats`). Суммируется `usage` **каждого сообщения** (сообщение = вызов провайдера, ADR-118): сумма по сообщениям хода = расход хода; aux-вызовы (title/QA/fork/derive/micro) — только в счётчиках сессии и роллапе `usage` (`requests=1`, без `messages`) |
@@ -4758,6 +4758,70 @@ Per-user документ UI-настроек: закреплённые сесс
 собственный канал клиента; standalone: та же подписка в `/ws/events`), чужим
 клиентам событие не уходит. Тоггл-руты `POST /sessions/:id/pin` (§5.5) и
 `POST /projects/:id/favorite` (§5.8) меняют тот же документ и возвращают его.
+
+### 5.48 Модель-группы — `/api/v2/model-groups` (оба, ADR-156)
+
+Модель-группа (балансир) — одна логическая модель из нескольких пар `provider+model`
++ стратегия выбора варианта. Группа выбирается в чате **вместо** пары
+`settings.provider`/`settings.model` (поле сессии `settings.modelGroup` — id группы), а
+резолв варианта делается **на границе хода**: `settings.provider`/`settings.model`
+хранят **фактическую** пару, поэтому в историю, счётчики стоимости и события
+попадает именно она. Семантика стратегий, фильтров и failover — [ROUTING.md](./ROUTING.md)
+§«Балансиры: выбор варианта на границе хода».
+
+| Метод | Путь | Сборка | RBAC | Назначение / req-resp |
+|---|---|---|---|---|
+| GET | `/api/v2/model-groups` | оба | auth | Постранично: `{groups: ModelGroup[], total, offset, limit, next_offset}` (`limit` дефолт 100, потолок 200, выше — обрезается; нецелое/отрицательное → `400 VALIDATION_ERROR`). Список — только группы, доступные принципалу запроса (ACL группы — та же семантика, что у модели, `canUseModel`); `?project_id=` — только группы, у которых есть хотя бы один разрешённый проектом вариант (`project.llm.allowedModels`) |
+| GET | `/api/v2/model-groups/:id` | оба | auth | `{group}`; `404 group_not_found` (нет записи **или** группа недоступна по ACL — посторонний не отличает «нет» от «нельзя») |
+| GET | `/api/v2/model-groups/:id/resolution` | оба | auth | Диагностика резолва: `{resolution}`. Успех — `{ok:true, group, variant:{provider, model, …}, degraded:boolean, rejected:[{provider?, model?, code, reason}]}`; нет живых — `{ok:false, code:'model_group_exhausted', groupId, total, reasons:[…]}` (`200`: состояние, а не ошибка запроса). Коды причин: `group_disabled`/`group_empty`/`group_missing`/`provider_missing`/`provider_disabled`/`model_missing`/`model_disabled`/`access_denied`/`project_forbidden`/`attempted` |
+| POST | `/api/v2/model-groups` | оба | write-guard каталога (managed — ADMIN, core — auth) | Upsert по `id` (создание или **полная** замена). Тело: `{id, displayName?, description?, enabled?, strategy, variants:[{provider, model, priority?, weight?}], access?}` (принимаются и snake_case-формы необязательных текстов: `display_name`). `201` — создание, `200` — замена; ответ `{group}` |
+| PATCH | `/api/v2/model-groups/:id` | оба | write-guard каталога | Частичное обновление: меняется **только переданное** (`id` из пути неизменяем — тело с другим `id` → `400`), `null` у необязательного текста — очистка. Ответ `{group}` |
+| DELETE | `/api/v2/model-groups/:id` | оба | write-guard каталога | `204` (сессии, где группа была выбрана, продолжают ходить фактической парой из `settings.provider`/`model`) |
+
+**Валидация (на границе, до записи).** Форма (`parseModelGroupInput`): `id` — slug
+(латиница в нижнем регистре, цифры, `-`/`_`, до 64), `variants` — **1..16**
+уникальных пар `provider:model`, `strategy` — `priority` | `least_busy` |
+`round_robin`, `priority` — 0..1000, `weight` — 0.01..1000, `access` — та же форма,
+что у модели. Каждый вариант обязан **существовать в каталоге** (провайдер есть и у
+него есть такая модель) — иначе в селекте чата появилась бы группа, которая
+гарантированно не работает. Нарушение — `400 VALIDATION_ERROR` с `details.field`
+(для несуществующей пары — `details:{field:'variants', provider, model}`).
+Неизвестная стратегия **отвергается**, а не «падает на priority»: молчаливая
+подмена меняет поведение балансира.
+
+**Коды ошибок.** `400 VALIDATION_ERROR` — форма тела; `404 group_not_found` — нет
+записи (или ACL); `401 UNAUTHORIZED`/`403 FORBIDDEN` — auth/write-guard;
+`409 MODEL_GROUP_EXHAUSTED` — только на приёме сообщения (см. ниже).
+
+**Поле сессии `settings.modelGroup`** (camelCase, как весь `settings` в DTO): id
+группы. Задано — группа резолвится на границе хода (если агент не объявил свою
+пару: **пара агента сильнее группы**), и `settings.provider`/`settings.model`
+перезаписываются фактической парой выбранного варианта. Группы нет/выключена/
+все варианты мертвы — ход не начинается.
+
+**Отказ на приёме сообщения.** `POST /api/v2/sessions/:id/prompt` проверяет группу
+до вложений и постановки в очередь (тот же резолвер, что в движке):
+`409 MODEL_GROUP_EXHAUSTED` с `details:{group, reasons:[{provider?, model?, code, reason}]}` —
+сообщение не встаёт в очередь, а пользователь видит, что именно мёртво
+(`provider_disabled`, `model_missing`, `access_denied`, `project_forbidden`, `attempted`, …).
+В движке тот же отказ приходит как `errorType:'model_group_exhausted'` и
+**терминален** для хода (повтор не меняет состав вариантов).
+
+**Failover на повторе шага.** Если первый LLM-вызов шага упал retryable-ошибкой
+(`rate_limit`, `provider_busy`, сеть/5xx), повтор идёт **следующим живым
+вариантом** группы (реестр опробованных пар на процесс, ключ — сессия + ход); не
+больше **3** вариантов за ход, дальше — прежнее поведение (та же пара, исходная
+ошибка провайдера). Все варианты опробованы — `model_group_exhausted` с причиной
+`attempted` у каждого.
+
+**Событие.** Любая мутация публикует `models.updated` с `{action:'group'}` в
+инстансный канал (тот же шов, что у моделей/провайдеров): группа — часть
+каталога выбора модели, и без события селект чата показывал бы старый состав до
+перезагрузки. Клиент перечитывает `GET /api/v2/model-groups`.
+
+**Хранение.** Порт `StorageContext.modelGroups` (`DocumentRepository<ModelGroup>`, ADR-096):
+файл `{dataDir}/model-groups/<id>.json` (атомарная запись tmp→rename, ADR-005),
+in-memory и PostgreSQL (`documents(kind='model-group')`).
 
 ## 6. Источники
 

@@ -246,6 +246,50 @@ describe('runProcessSetup', () => {
     expect(deps.composer.compose).not.toHaveBeenCalled();
   });
 
+  // ADR-156: исчерпание модель-группы — терминальный исход хода (повтор не
+  // меняет состав вариантов), а не «провайдер не найден».
+  it('модель-группа исчерпана → ранний исход model_group_exhausted без ретраев', async () => {
+    const { id, message } = await makeSession({ modelGroup: 'g1' });
+    const deps = makeDeps({
+      routeProvider: vi.fn(async (
+        _session: unknown,
+        _message: unknown,
+        _level: unknown,
+        _debug: unknown,
+        _overrides: unknown,
+        routeOptions?: { onModelGroupExhausted?: (failure: unknown) => void },
+      ) => {
+        routeOptions?.onModelGroupExhausted?.({
+          code: 'model_group_exhausted',
+          groupId: 'g1',
+          reasons: [
+            { provider: 'p1', model: 'm1', code: 'attempted', reason: 'вариант уже опробован' },
+            { provider: 'p2', model: 'm2', code: 'provider_disabled', reason: 'провайдер выключен' },
+          ],
+        });
+        return null;
+      }) as never,
+      handleLlmFailure: vi.fn(async () => ({ error: 'group exhausted', errorType: 'model_group_exhausted', canRetry: true })) as never,
+    });
+
+    const outcome = await runProcessSetup(await makeArgs(id, message), deps);
+
+    expect(outcome.failed).toBe(true);
+    if (!outcome.failed) return;
+    // Код причины сохранён, но повторять ход бессмысленно (`canRetry: false`).
+    expect(outcome.result).toEqual({
+      error: 'group exhausted',
+      errorType: 'model_group_exhausted',
+      canRetry: false,
+    });
+    const call = (deps.handleLlmFailure as unknown as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    expect((call[2] as Error).message).toContain('g1');
+    expect((call[4] as Record<string, unknown>).errorType).toBe('model_group_exhausted');
+    // Дальнейшие шаги подготовки не выполнялись.
+    expect(deps.resolveMcpDecisions).not.toHaveBeenCalled();
+    expect(deps.composer.compose).not.toHaveBeenCalled();
+  });
+
   it('модель отключена → fail-closed model_disabled без LLM-вызова', async () => {
     const { id, message } = await makeSession();
     const deps = makeDeps({
@@ -916,6 +960,8 @@ describe('runProcessSetup', () => {
     expect(routeProvider).toHaveBeenCalledWith(
       expect.anything(), expect.anything(), undefined, expect.anything(),
       { provider: 'agent-provider', model: 'agent-model', temperature: 0.1, topP: 0.9, topK: 40 },
+      // ADR-156: колбэк отказа по модель-группе уходит в вызов всегда.
+      expect.objectContaining({ onModelGroupExhausted: expect.any(Function) }),
     );
 
     // Настройки сессии — источник для следующих ходов, агент их не перетирает.
@@ -942,6 +988,8 @@ describe('runProcessSetup', () => {
     expect(routeProvider).toHaveBeenCalledWith(
       expect.anything(), expect.anything(), undefined, expect.anything(),
       { temperature: 0 },
+      // ADR-156: колбэк отказа по модель-группе уходит в вызов всегда.
+      expect.objectContaining({ onModelGroupExhausted: expect.any(Function) }),
     );
   });
 
@@ -1074,6 +1122,8 @@ describe('runProcessSetup', () => {
     expect(routeProvider).toHaveBeenCalledWith(
       expect.anything(), expect.anything(), undefined, expect.anything(),
       { provider: 'agent-provider', model: 'agent-default-model', temperature: 0.1 },
+      // ADR-156: колбэк отказа по модель-группе уходит в вызов всегда.
+      expect.objectContaining({ onModelGroupExhausted: expect.any(Function) }),
     );
   });
 
@@ -1096,6 +1146,8 @@ describe('runProcessSetup', () => {
     expect(routeProvider).toHaveBeenCalledWith(
       expect.anything(), expect.anything(), undefined, expect.anything(),
       { provider: 'agent-provider', model: 'agent-model' },
+      // ADR-156: колбэк отказа по модель-группе уходит в вызов всегда.
+      expect.objectContaining({ onModelGroupExhausted: expect.any(Function) }),
     );
   });
 
@@ -1200,6 +1252,8 @@ describe('runProcessSetup', () => {
 
     expect(routeProvider).toHaveBeenCalledWith(
       expect.anything(), expect.anything(), undefined, expect.anything(), {},
+      // ADR-156: колбэк отказа по модель-группе уходит в вызов всегда.
+      expect.objectContaining({ onModelGroupExhausted: expect.any(Function) }),
     );
   });
 

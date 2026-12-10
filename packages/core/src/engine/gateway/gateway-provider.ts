@@ -122,6 +122,15 @@ export interface GatewayProviderOptions {
    */
   metrics?: MetricsRegistry;
   /**
+   * ADR-156: исход вызова для **здоровья вариантов** модель-групп
+   * (`ok` — вызов прошёл, `fail` — retryable-сбой/rate-limit).
+   *
+   * Отдельный хук, а не второй потребитель `onCall`: `onCall` — контракт метрик
+   * (ADR-094, свои лейблы и бюджеты), а окно здоровья — решение балансира
+   * (деградация варианта). Сбой хука вызов не ломает.
+   */
+  onCallOutcome?: (info: { provider: string; model: string; outcome: 'ok' | 'fail' }) => void;
+  /**
    * ADR-090: мутабельный реестр фильтров LLM-вызовов.
    * Не задан или пуст — поведение прежнее (никаких дополнительных задержек:
    * реестр обходится только если в нём есть фильтры нужной фазы).
@@ -243,6 +252,21 @@ export class GatewayProvider extends BaseProvider {
     startedAt: number,
     usage?: TokenUsage,
   ): void {
+    // ADR-156: здоровье вариантов модель-групп — только исходы, влияющие на
+    // выбор варианта (отмена/блокировка — не признак плохого провайдера).
+    const onCallOutcome = this._opts.onCallOutcome;
+    if (onCallOutcome) {
+      try {
+        const health: 'ok' | 'fail' | null = outcome === 'ok'
+          ? 'ok'
+          : (outcome === 'error' || outcome === 'rate_limited' ? 'fail' : null);
+        if (health) {
+          onCallOutcome({ provider: this.getProviderName(), model: this.model, outcome: health });
+        }
+      } catch {
+        // ignore
+      }
+    }
     if (!this._onCall) return;
     try {
       this._onCall({

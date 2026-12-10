@@ -164,6 +164,24 @@
   allowlist). Гейты: `server/routes/projects.llm.test.ts`,
   `server/routes/sessions.project-llm.test.ts`, `server/routes/agents.project-llm.test.ts`,
   `server/routes/models.project-llm.test.ts`, `process-setup.test.ts`.
+- **Модель-группы (балансиры) — вариант выбирается на границе хода, пара агента сильнее группы (ADR-156).**
+  `settings.modelGroup` выбирает **не** пару, а id группы (`ModelGroup` из `shared/types/model-group.ts`:
+  1..16 уникальных пар `provider+model`, стратегия `priority`/`least_busy`/`round_robin`, ACL группы).
+  Резолв — **один раз на ход** (`routeProvider` в `engine/orchestrator/routing.ts` перед первым LLM-вызовом,
+  а не перед каждым шагом: смена `num_ctx` посреди хода перезагружает локальную модель, ADR-143), и
+  выбранная пара **фиксируется** в `settings.provider`/`settings.model` (`_applySessionModelPair`, `mutateMeta`
+  без `touchUpdatedAt`) — поэтому в историю/счётчики/события идёт **фактическая** пара. Приоритет: явная пара
+  **агента** > `settings.modelGroup` > пара сессии/роутер; микро-слой с группой ход не перехватывает.
+  Резолвер один на все точки (`models/model-groups.ts: resolveGroupVariant`): фильтры (каталог, ACL модели
+  `canUseModel`, allowlist проекта) → деградация (окно `createModelGroupHealth`, хук `GatewayProvider.onCallOutcome`) →
+  стратегия; нет живых — `model_group_exhausted` с причиной по каждому варианту (`409 MODEL_GROUP_EXHAUSTED`
+  на приёме сообщения, терминальный `errorType` в движке). **Failover на повторе шага**: первый вызов упал
+  retryable-ошибкой — повтор идёт следующим живым вариантом (реестр `createModelGroupAttempts`, ключ — сессия +
+  `stream_id` хода; `exclude` в резолве, причина `attempted`), не больше `MODEL_GROUP_MAX_VARIANTS_PER_TURN`=3
+  вариантов на ход — дальше прежнее поведение (та же пара, исходная ошибка провайдера). Реестр — состояние
+  **процесса** (не сессии): после рестарта failover начинается с первого варианта. Новая точка выбора модели
+  обязана идти этим же швом — свой резолв = обход ACL/проектного allowlist. Гейты: `models/model-groups.test.ts`,
+  `server/routes/model-groups.test.ts`, `engine/orchestrator/routing-groups.test.ts`, `process-setup.test.ts`.
 - **Температура LLM-вызова — одна величина на прогон.** Приоритет:
   `AgentDefinition.temperature` → `session.settings.temperature` → дефолт модели
   (`undefined` — поле `temperature` в запросе **не отправляется**,

@@ -47,7 +47,10 @@ import type {
   AgentModelPairInput,
   AgentModelPairResolution,
   ProviderOverrides,
+  RouteProviderOptions,
+  RouteProviderResult,
 } from '../routing.js';
+import type { RouteProviderGroupFailure } from '../routing.js';
 import type { LlmFailureContext } from '../errors.js';
 // ACL модели: тот же резолвер доступа, что у приёма промпта и WS-канала.
 import { canUseModel, type ModelAccessHolder, type ModelAccessPrincipal } from '../../../models/model-access.js';
@@ -228,7 +231,9 @@ export interface ProcessSetupDeps {
     debugCollector: DebugCollector,
     /** Переопределения агента (provider/model/temperature/topP/topK); нет — настройки сессии. */
     overrides?: ProviderOverrides,
-  ) => Promise<{ provider: BaseProvider; providerName: string; modelName: string; decision?: RoutingDecision } | null>;
+    /** ADR-156: колбэк отказа по модель-группе (`model_group_exhausted`). */
+    routeOptions?: RouteProviderOptions,
+  ) => Promise<RouteProviderResult | null>;
   handleLlmFailure: (
     sessionId: string,
     streamId: string,
@@ -470,9 +475,47 @@ export async function runProcessSetup(
       ...(pair.model ? { model: pair.model } : {}),
     };
   }
+  // ADR-156: причина отказа по модель-группе — заполняется колбэком ниже.
+  let groupFailure: RouteProviderGroupFailure | undefined;
   const routeResult = await deps.routeProvider(
     session, message, effectiveReasoningLevel, debugCollector, overrides,
+    // ADR-156: отказ по модель-группе приходит колбэком — ниже он становится
+    // понятным отказом хода (`model_group_exhausted`), а не «провайдер не найден».
+    { onModelGroupExhausted: (failure) => { groupFailure = failure; } },
   );
+  if (groupFailure) {
+    const failure = groupFailure;
+    const reasons = failure.reasons
+      .map((rejection) => {
+        const pair = rejection.provider && rejection.model
+          ? `${rejection.provider}/${rejection.model}: `
+          : '';
+        return `${pair}${rejection.code}`;
+      })
+      .join(', ');
+    // ADR-156: исчерпание группы — **терминальный** исход хода, а не повод для
+    // ретраев: состав вариантов внутри хода не меняется (фильтры/ACL — состояние
+    // конфигурации, а `attempted` — уже сделанные попытки), поэтому повтор
+    // вернул бы тот же отказ и только удлинил бы паузу. `canRetry: false` ставится
+    // здесь, а не в таксономии `llm-error.ts`: это решение конкретного шва, а не
+    // изменение общей политики ретраев провайдера.
+    const failureResult = await deps.handleLlmFailure(
+      session.id,
+      streamId,
+      new Error(sm('router.model_group_exhausted', {
+        group: failure.groupId,
+        reasons: reasons || '-',
+      })),
+      attempt,
+      {
+        durationMs: Date.now() - streamStartedAt,
+        providerName: '',
+        agentRole: effectiveAgentRole,
+        errorType: 'model_group_exhausted',
+      },
+    );
+    return { failed: true, result: { ...failureResult, canRetry: false } };
+  }
   if (!routeResult) {
     // Тот же приоритет, что у выбора провайдера: агент → сообщение → сессия.
     const providerName = overrides.provider || (message.provider as string) || session.settings.provider || '';

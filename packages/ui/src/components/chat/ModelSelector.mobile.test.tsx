@@ -34,6 +34,8 @@ const api = vi.hoisted(() => ({
   getModelGroups: vi.fn(async () => ({ groups: [], page: { models: [], total: 0, offset: 0, limit: 500, next_offset: null } })),
   updateSession: vi.fn(async () => ({})),
   updatePreferences: vi.fn(async () => ({})),
+  // ADR-156: реестр балансиров — отдельный запрос; здесь он пуст.
+  listModelGroups: vi.fn(async () => ({ groups: [], total: 0, offset: 0, limit: 200, next_offset: null })),
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: api }))

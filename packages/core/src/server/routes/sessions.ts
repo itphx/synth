@@ -41,6 +41,9 @@ import { resolveUserPrincipal } from '../../engine/authority/principal.js';
 // ACL моделей: общий резолвер доступа (роли/пользователи/группы) — один на
 // приём промпта, установку пары в настройки, тул `task` и движок.
 import { findForbiddenModelAccess, type ModelAccessGate, type ModelAccessOwnerSubject, type ModelAccessPrincipalSnapshot, type ModelPairRef } from '../../models/model-access.js';
+// ADR-156: модель-группы (балансиры) — проверка «есть ли живой вариант» на
+// приёме сообщения и текст отказа `model_group_exhausted`.
+import { modelGroupExhaustedText, type ModelGroupResolution } from '../../models/model-groups.js';
 // п.13: ограничения проекта (allowlist агента/модели) — тот же резолвер, что у
 // движка и фильтров каталога (`resolveProjectConstraints`).
 import {
@@ -453,6 +456,18 @@ export interface SessionRoutesDeps {
    * чужой сессии получил бы «202, а потом отказ» на ходе.
    */
   modelAccess?: ModelAccessGate;
+  /**
+   * ADR-156: резолв варианта **модель-группы** (балансира) — проверка на приёме
+   * сообщения (`POST /:id/prompt`), что у группы есть хоть один живой вариант.
+   *
+   * Зачем до очереди: иначе сообщение встало бы в очередь, а ход упал бы в
+   * движке готовым `model_group_exhausted` (то же правило, что у проверок
+   * `PROVIDER_DISABLED`/`MODEL_DISABLED`/ACL выше). Не задан — проверки нет
+   * (поведение прежних версий и герметичные тесты).
+   */
+  resolveModelGroupVariant?: (
+    args: { groupId: string; session: SessionMeta },
+  ) => Promise<ModelGroupResolution> | ModelGroupResolution;
   /**
    * ADR-126 §4: сервис сниппетов (`#`) — раскрытие `#токен` в **пользовательском**
    * тексте на входе промпта (до очереди и до LLM).
@@ -4307,6 +4322,24 @@ export function createSessionRoutes(
       ...(resolvedAgentPair ? [resolvedAgentPair] : []),
     ]);
     if (modelAccessDenied) return modelAccessDenied;
+
+    // ADR-156: модель-группа (балансир) — на приёме проверяем, что жив хоть
+    // один вариант: иначе сообщение встало бы в очередь, а ход упал бы в
+    // движке (тот же порядок, что у disabled/ACL-проверок выше). Явная пара
+    // агента сильнее группы — при ней группа не проверяется и не применяется.
+    const modelGroupId = resolvedAgentPair ? '' : (session.settings.modelGroup?.trim() ?? '');
+    if (modelGroupId && deps.resolveModelGroupVariant) {
+      const resolution = await deps.resolveModelGroupVariant({ groupId: modelGroupId, session });
+      if (!resolution.ok) {
+        return c.json({
+          error: {
+            code: 'MODEL_GROUP_EXHAUSTED',
+            message: modelGroupExhaustedText(resolution),
+            details: { group: resolution.groupId, reasons: resolution.reasons },
+          },
+        }, 409);
+      }
+    }
     // Доступ — у prefix-guard (единая точка истины): он учитывает владельца,
     // участника проекта и сквозной обзор ADMIN/LEAD. Здесь остаётся только
     // специфика тела запроса (проверка контента выше).

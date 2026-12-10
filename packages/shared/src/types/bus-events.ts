@@ -663,7 +663,16 @@ export type SkillsUpdatedEventData = {
  *   изменённые модели могут относиться к разным провайдерам, поэтому `provider`
  *   в payload не задаётся и клиент перечитывает каталог целиком.
  */
-export type ModelChangeAction = 'save' | 'delete' | 'default' | 'fetch' | 'provider' | 'bulk';
+export type ModelChangeAction =
+  | 'save'
+  | 'delete'
+  | 'default'
+  | 'fetch'
+  | 'provider'
+  | 'bulk'
+  // ADR-156: мутация модель-группы (балансира) — каталог для селекта чата
+  // изменился так же, как при правке модели.
+  | 'group';
 
 /**
  * Payload события `models.updated` — каталог провайдеров/моделей инстанса

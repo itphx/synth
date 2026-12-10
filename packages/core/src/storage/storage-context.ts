@@ -12,7 +12,7 @@
  */
 
 import { join } from 'node:path';
-import type { AgentDefinition, ModelConfig, PostgresSslMode, PostgresStorageConfig, ProviderConfig, SecurityTlsConfig, SynthConfig, TlsRuntimeSettings } from '@itphx/synth-shared';
+import type { AgentDefinition, ModelConfig, ModelGroup, PostgresSslMode, PostgresStorageConfig, ProviderConfig, SecurityTlsConfig, SynthConfig, TlsRuntimeSettings } from '@itphx/synth-shared';
 import {
   DEFAULT_POSTGRES_STARTUP_WAIT_MS,
   normalizePostgresSslMode,
@@ -381,6 +381,14 @@ export interface StorageContext {
   providers: DocumentRepository<ProviderConfig>;
   models: DocumentRepository<ModelConfig>;
   agents: DocumentRepository<AgentDefinition>;
+  /**
+   * ADR-156: модель-группы (балансиры «одна логическая модель — несколько
+   * пар `provider+model`») — документы под ключом-id: файловый backend
+   * `{dataDir}/model-groups/<id>.json`, PostgreSQL — `documents(kind='model-group')`
+   * (новая DDL не нужна: `kind` — свободный текст, `documents` уже принимает
+   * любые виды документов).
+   */
+  modelGroups: DocumentRepository<ModelGroup>;
   /**
    * Tombstone удалённых моделей (`storage/model-removals.ts`): синхронизация
    * каталога (`POST /models/fetch`) не воссоздаёт удалённое вручную.
@@ -804,6 +812,8 @@ export function createFileStorage(config: StorageContextConfig): StorageContext 
     providers: new JsonStore<ProviderConfig>({ dataDir, subdir: 'providers' }),
     models: new JsonStore<ModelConfig>({ dataDir, subdir: 'models' }),
     agents: new JsonStore<AgentDefinition>({ dataDir, subdir: 'agents' }),
+    // ADR-156: модель-группы — тот же документный порт, свой подкаталог.
+    modelGroups: new JsonStore<ModelGroup>({ dataDir, subdir: 'model-groups' }),
     // Tombstone удалённых моделей — тот же документный порт, отдельный подкаталог.
     modelRemovals: new JsonStore<RemovedModelRecord>({ dataDir, subdir: MODEL_REMOVALS_SUBDIR }),
     mcpRegistry: new McpRegistryStore({ dataDir }),
@@ -936,6 +946,8 @@ export function createMemoryStorage(config: Partial<StorageContextConfig> = {}):
     providers: new MemoryDocumentRepository<ProviderConfig>(),
     models: new MemoryDocumentRepository<ModelConfig>(),
     agents: new MemoryDocumentRepository<AgentDefinition>(),
+    // ADR-156: паритет с файловым/SQL backend'ами.
+    modelGroups: new MemoryDocumentRepository<ModelGroup>(),
     modelRemovals: new MemoryDocumentRepository<RemovedModelRecord>(),
     mcpRegistry: new MemoryMcpRegistryRepository(),
     serviceKeys: new MemoryServiceKeyRepository(),

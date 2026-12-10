@@ -12,6 +12,8 @@ import { createRoot, type Root } from 'react-dom/client'
 const api = vi.hoisted(() => ({
   getProviders: vi.fn(async () => ({ providers: [], default_provider: '' })),
   getModelGroups: vi.fn(async () => ({ groups: [], page: { models: [], total: 0, offset: 0, limit: 500, next_offset: null } })),
+  // ADR-156: реестр балансиров — отдельный запрос; здесь он пуст.
+  listModelGroups: vi.fn(async () => ({ groups: [], total: 0, offset: 0, limit: 200, next_offset: null })),
   updateSession: vi.fn(async () => ({})),
 }))
 
@@ -118,7 +120,9 @@ describe('ModelSelector: сброс на модель по умолчанию', 
     expect(state.selectedModelName).toBe(DEFAULT_MODEL.name)
     expect(state.selectedProviderName).toBe(DEFAULT_MODEL.provider)
     expect(api.updateSession).toHaveBeenCalledWith('s1', {
-      settings: { provider: DEFAULT_MODEL.provider, model: DEFAULT_MODEL.name },
+      // ADR-156: сброс на дефолтную модель — это явная пара, поэтому выбранный
+      // балансир снимается тем же запросом.
+      settings: { modelGroup: '', provider: DEFAULT_MODEL.provider, model: DEFAULT_MODEL.name },
     })
     // Сброс закрывает список (на мобильном панель иначе остаётся открытой).
     expect(document.querySelector('[data-radix-menu-content], [role="menu"]')).toBeNull()

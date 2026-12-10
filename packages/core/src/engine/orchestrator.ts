@@ -90,7 +90,6 @@ import { MicroPipeline } from './router/micro/index.js';
 import { TaskClassifier } from './router/micro/task-classifier.js';
 import { RulesModel, EmbeddingModel, MicroLlmModel, DecisionModel } from './router/micro/models/index.js';
 import type { MicroModel } from './router/micro/models/base.js';
-import type { RoutingDecision } from './router/router.js';
 import { PermissionEvaluator, extractPaths, isPlanRestricted, resolveScriptRule, type PermissionCheckInput } from './permission/evaluator.js';
 import { computeToolAvailability } from './permission/availability.js';
 import {
@@ -285,9 +284,11 @@ import {
 } from './orchestrator/compression.js';
 import { buildOverflowRetryMessages } from './orchestrator/overflow.js';
 import { classifyLlmError } from './llm-error.js';
-import { resolveModelContextWindow, getEffectiveModel, wrapWithGateway, getProvider, routeProvider, resolveAgentModelPair, type ProviderOverrides, type RouteProviderDeps } from './orchestrator/routing.js';
+import { resolveModelContextWindow, getEffectiveModel, wrapWithGateway, getProvider, routeProvider, modelGroupTurnKey, resolveAgentModelPair, type ProviderOverrides, type RouteProviderDeps, type RouteProviderOptions, type RouteProviderResult } from './orchestrator/routing.js';
 // ACL модели: тот же резолвер доступа, что у HTTP-приёма, WS-канала и тула `task`.
 import { findForbiddenModelPair, type ModelAccessHolder, type ModelAccessPrincipal, type ModelPairRef } from '../models/model-access.js';
+// ADR-156: модель-группы (балансиры) — резолв варианта на границе хода.
+import type { ModelGroupAttemptsTracker, ModelGroupPairKey, ModelGroupResolution } from '../models/model-groups.js';
 import {
   isAgentAllowedInProject,
   projectDefaultAgentIfAllowed,
@@ -1019,6 +1020,20 @@ export interface OrchestratorOptions {
    */
   resolveModelProviders?: (modelName: string) => string[];
   /**
+   * ADR-156: резолв варианта модель-группы (балансира) — `settings.modelGroup`
+   * выбран в сессии. Вызывается на границе хода (до первого LLM-вызова) один
+   * раз: выбранная пара фиксируется в `settings.provider`/`model`, поэтому в
+   * историю, счётчики и события идёт фактическая пара.
+   *
+   * Не задан — группы не разрешаются (поведение потребителей без реестра групп).
+   *
+   * `exclude` — пары, уже опробованные в текущем ходу: повтор шага идёт
+   * следующим живым вариантом (failover), а не в тот же лимит.
+   */
+  resolveModelGroupVariant?: (
+    args: { groupId: string; session: Session; exclude?: readonly ModelGroupPairKey[] },
+  ) => Promise<ModelGroupResolution> | ModelGroupResolution;
+  /**
    * `llm.maxTokens` — лимит вывода по умолчанию для новых сессий и моделей
    * без `maxOutputTokens`. Не задан — `DEFAULT_MAX_OUTPUT_TOKENS`.
    */
@@ -1211,6 +1226,20 @@ export interface OrchestratorOptions {
    * стаб приходит именно так.
    */
   loadRegistry?: ProviderLoadRegistry;
+  /**
+   * ADR-156: окно здоровья вариантов модель-групп (in-memory, на процесс).
+   * Оркестратор только пишет исходы через шов создания `GatewayProvider`
+   * (`onCallOutcome`); решение о деградации принимает резолвер группы.
+   * Не задано — деградация не отслеживается (поведение прежних версий).
+   */
+  modelGroupHealth?: { record(provider: string, model: string, outcome: 'ok' | 'fail'): void };
+  /**
+   * ADR-156: реестр опробованных в ходу вариантов модель-группы — топливо для
+   * failover на повторе шага (in-memory, на процесс; один экземпляр создаётся
+   * в `deps` рядом с окном здоровья). Не задан — failover не работает (каждый
+   * повтор резолвит вариант заново, поведение прежних версий).
+   */
+  modelGroupAttempts?: ModelGroupAttemptsTracker;
   /**
    * ADR-107: телеметрия блоков памяти, ушедших в промпт хода (метрики
    * `synth_memory_context_injected_total`/`synth_memory_context_chars`).
@@ -1871,6 +1900,10 @@ export class ChatOrchestrator {
   private readonly _metrics: MetricsRegistry | null;
   /** Планировщик обращений к провайдерам (п.9): реестр загрузки (не задан — без ограничения). */
   private readonly _loadRegistry: ProviderLoadRegistry | null;
+  /** ADR-156: окно здоровья вариантов модель-групп (записывается швом gateway). */
+  private readonly _modelGroupHealth:
+    | { record(provider: string, model: string, outcome: 'ok' | 'fail'): void }
+    | null;
   /** ADR-107: телеметрия блоков памяти в промпте хода (метрики `synth_memory_context_*`). */
   private readonly _onMemoryContext: ((entries: readonly MemoryContextEntry[]) => void) | undefined;
   /** ADR-106 Ф1: шов shadow-наблюдения Authority-слоя (не меняет решения прав). */
@@ -1917,6 +1950,22 @@ export class ChatOrchestrator {
   private readonly _resolveModelAccessPrincipal: ((session: Session, message?: Message) => Promise<ModelAccessPrincipal | null | undefined> | ModelAccessPrincipal | null | undefined) | null;
   /** Провайдеры каталога с моделью такого имени — резолв пары агента (этап «модель агента»). */
   private readonly _resolveModelProviders: ((modelName: string) => string[]) | null;
+  /**
+   * ADR-156: резолв варианта модель-группы (балансира). `null` — группы не
+   * разрешаются (сессии с `settings.modelGroup` идут прежним путём).
+   */
+  private readonly _resolveModelGroupVariant:
+    | ((args: {
+      groupId: string;
+      session: Session;
+      exclude?: readonly ModelGroupPairKey[];
+    }) => Promise<ModelGroupResolution> | ModelGroupResolution)
+    | null;
+  /**
+   * ADR-156: реестр опробованных в ходу вариантов (failover на повторе шага).
+   * `null` — failover не работает (поведение прежних версий).
+   */
+  private readonly _modelGroupAttempts: ModelGroupAttemptsTracker | null;
   /** `llm.maxTokens` — дефолт лимита вывода (`0`/не задан — константа ядра). */
   private readonly _defaultMaxOutputTokens: number;
   /**
@@ -2657,6 +2706,8 @@ export class ChatOrchestrator {
     this._resolveModelAccessPrincipal = options.resolveModelAccessPrincipal ?? null;
     // Резолв пары агента «модель без провайдера» — по каталогу, не из сессии.
     this._resolveModelProviders = options.resolveModelProviders ?? null;
+    // ADR-156: резолв варианта модель-группы (балансира) на границе хода.
+    this._resolveModelGroupVariant = options.resolveModelGroupVariant ?? null;
     this._defaultMaxOutputTokens = options.defaultMaxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
     // ADR-115: live-конфиг вложений — проверяется на каждый ход в
     // `_prepareRequestMedia` (шов доставки вложений) без рестарта.
@@ -2752,6 +2803,10 @@ export class ChatOrchestrator {
     this._gatewayPatternStore = options.gatewayPatternStore ?? null;
     this._metrics = options.metrics ?? null;
     this._loadRegistry = options.loadRegistry ?? null;
+    // ADR-156: здоровье вариантов модель-групп — пишется хуком GatewayProvider.
+    this._modelGroupHealth = options.modelGroupHealth ?? null;
+    // ADR-156: опробованные в ходу варианты — основа failover на повторе шага.
+    this._modelGroupAttempts = options.modelGroupAttempts ?? null;
     this._onMemoryContext = options.onMemoryContext;
     // ADR-106 Ф1: shadow-наблюдение Authority-слоя (решение прав не меняется).
     this._authorityShadow = options.authorityShadow;
@@ -7201,7 +7256,15 @@ export class ChatOrchestrator {
     attempt?: number,
   ) => Promise<ProcessMessageResult> {
     return async (session, message, signal, publishChunk, attempt) => {
-      return this._processMessage(session, message, signal, publishChunk, attempt);
+      const result = await this._processMessage(session, message, signal, publishChunk, attempt);
+      // ADR-156: успешный конец хода освобождает список опробованных вариантов
+      // модель-группы — failover живёт ровно один ход. Неуспешный (в т.ч.
+      // recoverable-повтор) запись не снимает: она и есть основа следующего
+      // выбора варианта; от следующего хода её отделяет ключ (`stream_id`).
+      if (!result.error && this._modelGroupAttempts) {
+        this._modelGroupAttempts.clear(session.id, modelGroupTurnKey(message, session));
+      }
+      return result;
     };
   }
 
@@ -11196,6 +11259,14 @@ export class ChatOrchestrator {
       providerLoader: this._providerLoader,
       optimizer: this._optimizer,
       router: this._router,
+      // ADR-156: модель-группа (балансир) — резолв варианта на границе хода и
+      // фиксация фактической пары в настройках сессии.
+      ...(this._resolveModelGroupVariant
+        ? { resolveModelGroupVariant: this._resolveModelGroupVariant }
+        : {}),
+      // ADR-156: реестр опробованных вариантов — повтор шага уходит на следующий живой.
+      ...(this._modelGroupAttempts ? { modelGroupAttempts: this._modelGroupAttempts } : {}),
+      applyModelPair: (args) => this._applySessionModelPair(args),
       // Thinking-модели DeepSeek: явный override из каталога моделей.
       ...(this._resolveModelCompatibility
         ? { resolveModelCompatibility: this._resolveModelCompatibility }
@@ -11223,6 +11294,8 @@ export class ChatOrchestrator {
         filters: this._llmFilters,
         // Планировщик обращений к провайдерам (п.9): один реестр на процесс.
         ...(this._loadRegistry ? { loadRegistry: this._loadRegistry } : {}),
+        // ADR-156: исход вызова — в окно здоровья вариантов модель-групп.
+        ...(this._modelGroupHealth ? { modelGroupHealth: this._modelGroupHealth } : {}),
       },
     };
   }
@@ -11479,8 +11552,49 @@ export class ChatOrchestrator {
     reasoningLevel?: ReasoningLevel,
     debugCollector?: DebugCollector,
     overrides: ProviderOverrides = {},
-  ): Promise<{ provider: BaseProvider; providerName: string; modelName: string; decision?: RoutingDecision } | null> {
-    return routeProvider(session, message, reasoningLevel, debugCollector, this._routingDeps(), overrides);
+    routeOptions: RouteProviderOptions = {},
+  ): Promise<RouteProviderResult | null> {
+    return routeProvider(
+      session, message, reasoningLevel, debugCollector, this._routingDeps(), overrides, routeOptions,
+    );
+  }
+
+  /**
+   * ADR-156: зафиксировать **фактическую** пару хода в настройках сессии.
+   *
+   * Группа (балансир) выбирает вариант на границе хода; в историю, счётчики и
+   * события обязана попасть именно эта пара, а `settings.modelGroup` остаётся
+   * id группы. Запись — точечная (`mutateMeta`, ADR-144; `touchUpdatedAt:false` —
+   * служебная смена, время сессии не двигается) и только при реальном
+   * изменении. Кэш занятости контекста сбрасывается: он посчитан для окна
+   * прежней модели (ADR-148).
+   */
+  private async _applySessionModelPair(args: {
+    session: Session;
+    groupId: string;
+    provider: string;
+    model: string;
+  }): Promise<void> {
+    const { session, provider, model } = args;
+    const changed = session.settings.provider !== provider || session.settings.model !== model;
+    // Живой объект сессии обновляется всегда: остаток хода читает настройки
+    // отсюда (иначе собрали бы запрос «старой» парой).
+    session.settings.provider = provider;
+    session.settings.model = model;
+    if (!changed) return;
+    try {
+      await this._sessionManager.mutateMeta(session.id, (meta) => {
+        meta.settings.provider = provider;
+        meta.settings.model = model;
+        delete meta.contextTokens;
+        delete meta.contextWindow;
+        return true;
+      }, { touchUpdatedAt: false, shouldWrite: () => true });
+    } catch (e) {
+      // Правка не удалась — ход продолжается фактической парой (она уже в
+      // живом объекте сессии); отказ здесь был бы хуже ответа.
+      warning('ORCHESTRATOR', `не удалось сохранить пару группы ${args.groupId}: ${e}`);
+    }
   }
 
   static _sessionMessagesToLlm(

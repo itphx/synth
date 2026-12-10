@@ -27,6 +27,16 @@ import { warning } from '../../logger.js';
 import { t } from '../system-messages.js';
 import { resolveMaxOutputTokens } from './max-output.js';
 import { toCoreProviderConfig } from '../router/utils.js';
+// ADR-156: резолв варианта модель-группы (балансира) — тот же резолвер, что у
+// сервиса на границе HTTP/движка.
+import {
+  MODEL_GROUP_MAX_VARIANTS_PER_TURN,
+  modelGroupExhaustedText,
+  type ModelGroupAttemptsTracker,
+  type ModelGroupPairKey,
+  type ModelGroupResolution,
+  type ModelGroupVariantRejection,
+} from '../../models/model-groups.js';
 
 /**
  * Конфиг инстанса → конфиг ядра (ADR-084) — реэкспорт для прежних потребителей.
@@ -91,6 +101,12 @@ export interface GatewayWrapDeps {
    */
   loadRegistry?: ProviderLoadRegistry;
   /**
+   * ADR-156: окно здоровья вариантов модель-групп — пишется хуком
+   * `GatewayProvider.onCallOutcome` (resolved/degraded), читается резолвером
+   * группы. Не задано — деградация не отслеживается (поведение прежних версий).
+   */
+  modelGroupHealth?: { record(provider: string, model: string, outcome: 'ok' | 'fail'): void };
+  /**
    * Приоритет вызовов этого шва. Не задан — выводится из сессии:
    * `sessionOrigin === 'subagent'` → фоновый (низкий приоритет), иначе
    * интерактивный (высокий).
@@ -140,6 +156,14 @@ export function wrapWithGateway(provider: BaseProvider, session: Session, deps: 
     metrics: deps.metrics,
     filters: deps.filters,
     ...(deps.loadRegistry ? { loadRegistry: deps.loadRegistry } : {}),
+    // ADR-156: исход вызова — в окно здоровья вариантов модель-групп.
+    ...(deps.modelGroupHealth
+      ? {
+        onCallOutcome: (info: { provider: string; model: string; outcome: 'ok' | 'fail' }) => {
+          deps.modelGroupHealth!.record(info.provider, info.model, info.outcome);
+        },
+      }
+      : {}),
     // Приоритет планировщика (п.9): явный флаг сильнее вывода из сессии.
     ...((deps.isBackground ?? session.sessionOrigin === 'subagent') ? { isBackground: true } : {}),
     ...(session.settings?.agentRole ? { agentRole: session.settings.agentRole } : {}),
@@ -419,6 +443,96 @@ export function getProvider(
 /** Зависимости выбора провайдера/модели через роутер (ADR-034). */
 export interface RouteProviderDeps extends GetProviderDeps {
   router: ModelRouter | null;
+  /**
+   * ADR-156: разрешить вариант модель-группы (балансира) — на **границе хода**,
+   * до первого LLM-вызова. Собирается точкой сборки (`deps`) поверх сервиса
+   * `createModelGroupService`: у него есть порт хранения групп, каталог, ACL
+   * (принципал владельца сессии) и проектные ограничения.
+   *
+   * `exclude` — пары, уже опробованные в текущем ходу: повтор шага должен уйти
+   * на следующий живой вариант (failover), а не в тот же лимит.
+   *
+   * Не задан — группы не разрешаются (поведение потребителей без реестра).
+   */
+  resolveModelGroupVariant?: (args: {
+    groupId: string;
+    session: Session;
+    exclude?: readonly ModelGroupPairKey[];
+  }) => Promise<ModelGroupResolution> | ModelGroupResolution;
+  /**
+   * ADR-156: реестр опробованных в ходу вариантов (in-memory, на процесс) —
+   * основа failover на повторе шага. Не задан — failover не работает (каждый
+   * повтор резолвит вариант заново, поведение прежних версий).
+   */
+  modelGroupAttempts?: ModelGroupAttemptsTracker;
+  /**
+   * ADR-156: зафиксировать **фактическую** пару хода в настройках сессии
+   * (`session.settings.provider`/`model`), чтобы в истории/счётчиках/событиях
+   * была именно она, а `settings.modelGroup` хранил id группы.
+   *
+   * Не задан — пара не фиксируется (вызывающий запишет сам или это тест).
+   */
+  applyModelPair?: (args: {
+    session: Session;
+    groupId: string;
+    provider: string;
+    model: string;
+  }) => void | Promise<void>;
+}
+
+/** Причина отказа по модель-группе (`model_group_exhausted`). */
+export interface RouteProviderGroupFailure {
+  code: 'model_group_exhausted';
+  groupId: string;
+  reasons: ModelGroupVariantRejection[];
+}
+
+/** Успешный выбор пары (плюс — как он сделан, если через группу). */
+export interface RouteProviderSuccess {
+  provider: BaseProvider;
+  providerName: string;
+  modelName: string;
+  decision?: RoutingDecision;
+  /** ADR-156: резолв прошёл через модель-группу (id группы). */
+  modelGroup?: string;
+}
+
+/**
+ * Результат `routeProvider`: выбранная пара либо `null` (провайдер не создан).
+ *
+ * Отказ по модель-группе (`model_group_exhausted`) передаётся колбэком
+ * `RouteProviderOptions.onModelGroupExhausted`, а не второй веткой возврата:
+ * форма успеха остаётся прежней (её читают все вызывающие и тесты), а причину
+ * отказа получает только тот, кому она нужна (`process-setup` — текст ошибки хода).
+ */
+export type RouteProviderResult = RouteProviderSuccess;
+
+/** Опции вызова `routeProvider` (не путать с `ProviderOverrides` агента). */
+export interface RouteProviderOptions {
+  /**
+   * ADR-156: группа исчерпана — ни одного живого варианта. Вызывается **до**
+   * возврата `null`, чтобы вызывающий мог отдать понятный отказ
+   * (`model_group_exhausted`), а не «провайдер не найден».
+   */
+  onModelGroupExhausted?: (failure: RouteProviderGroupFailure) => void;
+}
+
+/**
+ * Ключ хода для реестра опробованных вариантов (ADR-156).
+ *
+ * `stream_id` реплики стабилен между повторами шага (процессор берёт то же
+ * сообщение из очереди) и свеж для новой реплики — поэтому один ключ покрывает
+ * ровно «этот ход и его ретраи». Фоллбеки — `id` реплики, затем `sessionId`:
+ * ход без `stream_id` (тесты/нестандартный путь) получает хотя бы партицию
+ * по реплике, а не общий на сессию список.
+ *
+ * Экспортируется, чтобы завершение хода (`createProcessMessage`) снимало ту же
+ * запись, которую создал резолв.
+ */
+export function modelGroupTurnKey(message: Message, session: Session): string {
+  const streamId = message.metadata?.stream_id;
+  if (typeof streamId === 'string' && streamId.trim() !== '') return streamId;
+  return message.id || session.id;
 }
 
 /**
@@ -440,9 +554,95 @@ export async function routeProvider(
   debugCollector: import('../../debug.js').DebugCollector | undefined,
   deps: RouteProviderDeps,
   overrides: ProviderOverrides = {},
-): Promise<{ provider: BaseProvider; providerName: string; modelName: string; decision?: RoutingDecision } | null> {
+  routeOptions: RouteProviderOptions = {},
+): Promise<RouteProviderResult | null> {
   // Приоритет: агент → сессия → дефолт модели (undefined — не отправляем поле).
   const effectiveTemperature = overrides.temperature ?? session.settings.temperature;
+
+  // ADR-156: модель-группа (балансир) — резолв **здесь**, на границе хода, до
+  // первого LLM-вызова: смена `num_ctx` посреди хода перезагружает локальную
+  // модель (ADR-143), а «модель на шаге» разъехалась бы с историей/счётчиками.
+  //
+  // Приоритет неизменен: явная пара агента сильнее группы (агент объявил
+  // модель — балансир не участвует); группа работает только когда ход идёт
+  // «моделью сессии».
+  const groupId = session.settings.modelGroup?.trim() ?? '';
+  if (groupId && !overrides.provider && !overrides.model && deps.resolveModelGroupVariant) {
+    // ADR-156: failover на повторе шага. Ключ хода — `stream_id` реплики, поэтому
+    // список опробованных живёт ровно один ход (с его повторами), а не сессию.
+    const turnKey = modelGroupTurnKey(message, session);
+    const attempted = deps.modelGroupAttempts?.list(session.id, turnKey) ?? [];
+    // Предел перебора: не больше MODEL_GROUP_MAX_VARIANTS_PER_TURN вариантов на
+    // ход. Дальше — прежний путь (та же пара, терминальная причина — исходная
+    // ошибка провайдера), чтобы системный сбой всех вариантов не превращался в
+    // долгий обход группы.
+    const failover = attempted.length > 0 && attempted.length < MODEL_GROUP_MAX_VARIANTS_PER_TURN;
+    if (attempted.length >= MODEL_GROUP_MAX_VARIANTS_PER_TURN) {
+      warning(
+        'ORCHESTRATOR',
+        `группа «${groupId}»: перебор вариантов за ход ограничен (${attempted.length}) — повтор идёт на выбранной паре`,
+      );
+    } else if (attempted.length > 0) {
+      warning(
+        'ORCHESTRATOR',
+        `группа «${groupId}»: повтор шага — исключаю опробованные варианты (${attempted.map((pair) => `${pair.provider}/${pair.model}`).join(', ')})`,
+      );
+    }
+    const resolution = await deps.resolveModelGroupVariant({
+      groupId,
+      session,
+      ...(failover ? { exclude: attempted } : {}),
+    });
+    if (!resolution.ok) {
+      warning('ORCHESTRATOR', modelGroupExhaustedText(resolution));
+      routeOptions.onModelGroupExhausted?.({
+        code: 'model_group_exhausted',
+        groupId: resolution.groupId,
+        reasons: resolution.reasons,
+      });
+      return null;
+    }
+    const variant = resolution.variant;
+    if (resolution.degraded) {
+      warning(
+        'ORCHESTRATOR',
+        `все варианты группы «${groupId}» деградировали — выбран ${variant.provider}/${variant.model}`,
+      );
+    }
+    // Опробованный вариант — в реестр хода: повтор шага уйдёт на следующий живой
+    // (запись до вызова провайдера: несостоявшийся вызов — тоже «опробовано»,
+    // иначе повтор выбрал бы ту же пару).
+    deps.modelGroupAttempts?.record(session.id, turnKey, {
+      provider: variant.provider,
+      model: variant.model,
+    });
+    // Фактическая пара — в настройки сессии: в историю, счётчики и события
+    // идёт именно она (группа — «как выбрано», пара — «чем отвечали»).
+    try {
+      await deps.applyModelPair?.({
+        session,
+        groupId,
+        provider: variant.provider,
+        model: variant.model,
+      });
+    } catch (e) {
+      // Запись настроек не удалась — ход продолжается фактической парой:
+      // отказ здесь был бы хуже ответа.
+      warning('ORCHESTRATOR', `не удалось зафиксировать пару группы ${groupId}: ${e}`);
+    }
+    const provider = getProvider(variant.provider, session, reasoningLevel, deps, {
+      ...overrides,
+      provider: variant.provider,
+      model: variant.model,
+    });
+    if (!provider) return null;
+    return {
+      provider,
+      providerName: variant.provider,
+      modelName: provider.model,
+      modelGroup: groupId,
+    };
+  }
 
   // Агент задал провайдера и/или модель — явный выбор важнее эвристик роутера
   // (роутер подбирал бы категорию по тексту сообщения и перебил бы агента).

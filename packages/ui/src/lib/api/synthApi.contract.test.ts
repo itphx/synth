@@ -24,7 +24,9 @@ const EXPECTED_API_METHODS = [
   'createSessionTodo', 'createSkill', 'createSkillBundle', 'createSnippet', 'createSshKey', 'createTerminal', 'createTimer', 'createTlsMapping', 'createUser',
   'createWebhookSubscription', 'createWorktree', 'deleteAgent', 'deleteBackup', 'deleteContextFile',
   'deleteEntry', 'deleteEventBinding', 'deleteEventBindingKey', 'deleteEventRoute', 'deleteMcpRegistryEntry',
-  'deleteMemoryIndex', 'deleteMessage', 'deleteModel', 'deleteMyIdentity', 'deleteOAuthCredential',
+  'deleteMemoryIndex', 'deleteMessage', 'deleteModel',
+  'deleteModelGroup',
+  'deleteMyIdentity', 'deleteOAuthCredential',
   'deleteProject', 'deleteProjectLogEntry', 'deleteProjectPipeline', 'deleteProjectPlanColumn',
   'deleteProjectPlanItem', 'deleteProvider', 'deleteSchedule', 'deleteSecret', 'deleteServiceKey', 'deleteSession',
   'deleteSessionTodo', 'deleteSkill', 'deleteSkillBundle', 'deleteSkillFile', 'deleteSnippet', 'deleteSshKey', 'deleteStickyNote',
@@ -40,7 +42,7 @@ const EXPECTED_API_METHODS = [
   'getEventsSettings', 'getExecutionPools', 'getExecutionProfiles', 'getExecutionSettings', 'getGatewayPatterns', 'getGitDiff', 'getGitStatus', 'getGroupsDirectory', 'getHealth', 'getHybridStatus', 'getInstanceCapabilities',
   'getLlmGatewaySettingsInfo', 'getLlmPayloads', 'getLogs', 'getMcpNetworkPolicyInfo', 'getMcpPolicyInfo',
   'getMcpRegistry', 'getMcpToolSettings', 'getMemoryFact', 'getMemoryGraph', 'getMemoryStatus', 'getMessageDebug',
-  'getMigrations', 'getModelGroups', 'getModels', 'getModelsPage', 'getMyIdentities', 'getOAuthCredential',
+  'getMigrations', 'getModelGroup', 'getModelGroups', 'getModels', 'getModelsPage', 'getMyIdentities', 'getOAuthCredential',
   'getOAuthCredentials', 'getOptimization', 'getPack', 'getPacks', 'getPendingRestore', 'getPermissionSettings', 'getPipelineInstances',
   'getPipelineRun', 'getPipelineTemplates', 'getPipelines', 'getPlugin', 'getPluginsSettings', 'getProcess',
   'getProcessLogs', 'getProject', 'getProjectInvariants', 'getProjectLogPage', 'getProjectMcp',
@@ -64,7 +66,9 @@ const EXPECTED_API_METHODS = [
   'getWebhookDeliveries', 'getWebhookSubscription', 'getWebhookSubscriptions', 'getWorkspacePolicy',
   'getWorkspaceRoot', 'getWorkspaceSetting', 'initGitRepo', 'installPlugin', 'instantiatePipelineTemplate',
   'list', 'listAgentSshKeys', 'listAudit', 'listBackups', 'listDirectory', 'listEventBindings', 'listMemoryFacts',
-  'listMemoryIndexes', 'listPendingPermissions', 'listPipelineRuns', 'listPipelineRunsPage', 'listPluginAudit', 'listPlugins',
+  // ADR-156: балансиры моделей (`/model-groups`) — реестр, диагностика резолва и
+  // CRUD; список отсортирован по имени метода.
+  'listMemoryIndexes', 'listModelGroups', 'listPendingPermissions', 'listPipelineRuns', 'listPipelineRunsPage', 'listPluginAudit', 'listPlugins',
   'listProcesses', 'listProcessesWithBlocking', 'listSecrets', 'listSessionScripts', 'listSnippets', 'listSshKeys', 'listTerminals', 'listTimers', 'listWorktrees', 'markSessionViewed', 'mergeMessages', 'mkdirWorkspaceRoot', 'moveEntry',
   'moveProjectPlanItem', 'patchSecret', 'patchSessionMode', 'patchTimer', 'pauseTimer', 'permissionReply', 'pinMessage', 'pinSession', 'probeMcpServer', 'probeRawFile',
   'pruneCommandAudit', 'pruneWorktrees', 'publishProject', 'publishProjectPipeline', 'putProjectInvariants', 'putSkillFile', 'putUpdatesSettings', 'putUserSettings',
@@ -76,18 +80,18 @@ const EXPECTED_API_METHODS = [
   'resetExecutionSettings',
   'resetGatewayPatterns', 'resetLlmGatewaySettings', 'resetMcpNetworkPolicy', 'resetMcpPolicy',
   'resetMcpSettings', 'resetPermissionSettings', 'resetPluginsSettings', 'resetProtectedPaths', 'resetProxy', 'resetRecoverySettings', 'resetRequestLimits', 'resetSecurityAuditSettings', 'resetSecuritySettings', 'resetSkillsSettings',
-  'resetSshMode', 'resetTerminalSettings', 'resetToolsDisabled', 'resetToolsPolicy', 'resetUpdatesSettings', 'resizeTerminal', 'restartInstance', 'restartTerminal', 'restoreSecret', 'resumePipelineRun', 'resumeQueue',
+  'resetSshMode', 'resetTerminalSettings', 'resetToolsDisabled', 'resetToolsPolicy', 'resetUpdatesSettings', 'resizeTerminal', 'resolveModelGroup', 'restartInstance', 'restartTerminal', 'restoreSecret', 'resumePipelineRun', 'resumeQueue',
   'resumeSubagent', 'resumeTimer', 'retryMessage', 'retryQueueNow', 'returnQueue', 'revokeEventBindingKey', 'revokeSecret', 'revokeServiceKey',
   'rollbackPlugin', 'rotateMasterKey', 'rotateSecret', 'runSchedule', 'runSessionScript', 'saveAgent', 'saveContextFile', 'saveDebugConfig', 'saveDictionary',
   'saveEgressPolicy', 'saveExecutionSettings', 'saveGatewayPatterns', 'saveLlmGatewaySettings', 'saveMcpNetworkPolicy', 'saveMcpPolicy',
-  'saveMcpToolSettings', 'saveModel', 'savePermissionSettings', 'saveProtectedPaths', 'saveProxy', 'saveSecurityAuditSettings', 'saveSecuritySettings',
+  'saveMcpToolSettings', 'saveModel', 'saveModelGroup', 'savePermissionSettings', 'saveProtectedPaths', 'saveProxy', 'saveSecurityAuditSettings', 'saveSecuritySettings',
   'saveToolsDisabled', 'saveToolsPolicy', 'scanGitRepos', 'scheduleRestore', 'sendTerminalInput', 'setAgentsLimits', 'setAuthSession', 'setDefaultAgent',
   'setDefaultClient', 'setDefaultModel', 'setEnabled', 'setMemoryIndexEnabled', 'setProfilePassword',
   'setProxyPassword', 'setRequestLimits', 'setSshMode', 'setToken', 'setWorkspacePolicy', 'setWorkspaceSetting', 'startPipelineRun',
   'status', 'steerQueue', 'stopBlockingRun', 'stopGeneration', 'stopProcess', 'stopTimer', 'subscribeApply', 'summarizeSession', 'testProvider', 'testProxyRoute',
   'testWebhookSubscription', 'toggleAgent', 'toggleContextFile', 'toggleMessage', 'transferProject', 'unarchiveProject', 'unarchiveSession', 'uninstallPack',
   'unlinkAgentSshKey', 'updateAttachmentsSettings', 'updateBackgroundSettings', 'updateDecisionSettings', 'updateEventBindingKey',
-  'updateEventsSettings', 'updateMcpRegistryEntry', 'updateModel', 'updateOptimization', 'updatePlugin', 'updatePluginsSettings',
+  'updateEventsSettings', 'updateMcpRegistryEntry', 'updateModel', 'updateModelGroup', 'updateOptimization', 'updatePlugin', 'updatePluginsSettings',
   'updateProject', 'updateProjectLogEntry', 'updateProjectMcp', 'updateProjectPipeline',
   'updateProjectPlanColumn', 'updateProjectPlanItem', 'updateProjectSkills', 'updateProvider', 'updateRecoverySettings', 'updateSchedule',
   'updateServiceKey', 'updateSession', 'updateSessionMcp', 'updateSessionSkills', 'updateSessionTodo',
@@ -99,7 +103,7 @@ const EXPECTED_API_METHODS = [
 ] as const
 
 describe('synthApi contract (ADR-095)', () => {
-  it('набор методов совпадает с зафиксированным (494)', () => {
+  it('набор методов совпадает с зафиксированным (500)', () => {
     expect(Object.keys(synthApi).sort()).toEqual([...EXPECTED_API_METHODS])
   })
 

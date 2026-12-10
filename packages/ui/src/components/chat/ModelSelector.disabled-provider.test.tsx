@@ -30,6 +30,8 @@ vi.mock('@/lib/api/synthApi', async (importOriginal) => {
         page: { models: [], total: 0, offset: 0, limit: 100, next_offset: null } satisfies ModelsPage,
       })),
       updateSession: vi.fn(async () => ({})),
+      // ADR-156: реестр балансиров — отдельный запрос; здесь он пуст.
+      listModelGroups: vi.fn(async () => ({ groups: [], total: 0, offset: 0, limit: 200, next_offset: null })),
     },
   }
 })

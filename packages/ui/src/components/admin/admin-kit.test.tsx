@@ -7,6 +7,7 @@ import defaultsSource from './DefaultsPanel.tsx?raw'
 import projectsSource from './ProjectsPanel.tsx?raw'
 import providersSource from './ProvidersPanel.tsx?raw'
 import modelsSource from './ModelsPanel.tsx?raw'
+import modelGroupsSource from './ModelGroupsPanel.tsx?raw'
 import agentsSource from './AgentsPanel.tsx?raw'
 import contextSource from './ContextPanel.tsx?raw'
 import usersSource from './UsersPanel.tsx?raw'
@@ -19,6 +20,7 @@ const PANELS: Record<string, string> = {
   ProjectsPanel: projectsSource,
   ProvidersPanel: providersSource,
   ModelsPanel: modelsSource,
+  ModelGroupsPanel: modelGroupsSource,
   AgentsPanel: agentsSource,
   ContextPanel: contextSource,
   UsersPanel: usersSource,

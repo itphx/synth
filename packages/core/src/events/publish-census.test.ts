@@ -127,9 +127,10 @@ const RESOURCES: Readonly<Record<Resource, ResourceSpec>> = {
       'onDefaultModelChange?.',
     ],
     infrastructure: ['events/models-events.ts', 'index.ts'],
-    // 3 точки: `providers` + `models` + смена дефолтной пары
+    // 4 точки в каждой точке сборки (core standalone + managed backend):
+    // `providers` + `models` + модель-группы (ADR-156) + смена дефолтной пары
     // (`settings/default-model` → `onDefaultModelChange`, `action: 'default'`).
-    wiring: { snippet: 'modelsChangedPublisher(eventBus)', count: 3 },
+    wiring: { snippet: 'modelsChangedPublisher(eventBus)', count: 4 },
   },
   execution: {
     event: 'execution.updated',
@@ -391,6 +392,11 @@ const WRITE_PATHS: readonly WritePath[] = [
   // N раз, а клиенты и так перечитывают каталог целиком (инвариант 27).
   { file: 'server/routes/models.ts', key: 'createModelRoutes POST /bulk', resource: 'models' },
   { file: 'server/routes/models.ts', key: 'createModelRoutes DELETE /:id', resource: 'models' },
+  // ADR-156: модель-группы (балансиры) — тот же каталог выбора модели, поэтому
+  // событие то же (`action:'group'`): иначе селект чата показывал бы старый состав.
+  { file: 'server/routes/model-groups.ts', key: 'createModelGroupRoutes POST /', resource: 'models', via: ['publish'] },
+  { file: 'server/routes/model-groups.ts', key: 'createModelGroupRoutes PATCH /:id', resource: 'models', via: ['publish'] },
+  { file: 'server/routes/model-groups.ts', key: 'createModelGroupRoutes DELETE /:id', resource: 'models', via: ['publish'] },
   // Дефолтная пара — тоже каталог (`settings/default-model` → `onDefaultModelChange`).
   { file: 'server/routes/settings.ts', key: 'createSettingsRoutes PUT /default-model', resource: 'models' },
   { file: 'server/routes/settings.ts', key: 'createSettingsRoutes DELETE /default-model', resource: 'models' },

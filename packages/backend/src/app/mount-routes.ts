@@ -130,6 +130,8 @@ import {
   // Пара агента авторитетна — резолв половины пары по каталогу/реестру.
   resolveAgentModelPair,
   modelProvidersOf,
+  // ADR-156: модель-группы (балансиры) — та же core-фабрика, что в standalone.
+  createModelGroupRoutes,
 } from '@itphx/synth-core';
 import type { AuthKit as CoreAuthKit, MetricsReadiness, MetricsRegistry, StorageContext, ExecutionProfileCatalog, LiveSessionMaxAge } from '@itphx/synth-core';
 import { createProjectRoutes, createProjectAccess } from '../routes/projects.js';
@@ -693,6 +695,32 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     // (`project.llm.allowedModels`), до пагинации.
     getProjectLlm: projectLlmOf,
   }));
+
+  // ADR-156: модель-группы (балансиры) — тот же каталог выбора модели, что у
+  // `models`/`providers`: чтение — по `requireAuth`, мутации — только ADMIN
+  // (core-фабрика, публикация — `models.updated` с `action:'group'`).
+  app.route('/api/v2/model-groups', createModelGroupRoutes(
+    auth,
+    deps.storageContext.modelGroups,
+    {
+      // Каталог: вариант группы обязан существовать в каталоге инстанса.
+      providerStore,
+      modelStore,
+      // ACL группы — тот же принципал запроса, что у списка моделей.
+      getPrincipal: async (c) => {
+        const user = await auth.getCurrentUser(c);
+        return {
+          userId: user?.id ?? '',
+          roles: user?.roles ?? [],
+          groups: groupsOf(user) ?? [],
+        };
+      },
+      // `?project_id=` — та же проектная проекция, что у `GET /models`.
+      getProjectLlm: projectLlmOf,
+      onModelsChanged: modelsChangedPublisher(eventBus),
+      writeGuard: auth.requireAdmin,
+    },
+  ));
 
   // Agents routes
   // ADR-126/ADR-089: ролевой промпт агента (`role_prompt` в теле POST)

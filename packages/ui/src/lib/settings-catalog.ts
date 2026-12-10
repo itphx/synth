@@ -223,6 +223,31 @@ export const SETTINGS_CATEGORIES: SettingsCategoryMeta[] = [
     keywords: ['models', 'model', 'модели', 'модель'],
   },
   {
+    // ADR-156: «Балансиры» — модель-группы (одна логическая модель из
+    // нескольких пар провайдер+модель). Отдельный раздел, а не секция «Моделей»:
+    // у списка моделей своё состояние (поиск, фильтры, страница, массовый
+    // выбор), и вторая сущность в нём делила бы это состояние.
+    id: 'modelGroups',
+    group: 'adminAi',
+    labelKey: 'settings.category.modelGroups',
+    icon: 'git-branch',
+    roles: ['ADMIN'],
+    keywords: [
+      'balancer',
+      'balancers',
+      'model groups',
+      'modelgroup',
+      'priority',
+      'least busy',
+      'round robin',
+      'балансир',
+      'балансиры',
+      'группа моделей',
+      'группы моделей',
+      'резервная модель',
+    ],
+  },
+  {
     id: 'agents',
     group: 'adminAi',
     labelKey: 'settings.category.agents',
@@ -603,6 +628,42 @@ export function isCategoryAvailable(
 }
 
 export const SETTINGS_CATALOG: SettingsCatalogEntry[] = [
+  // modelGroups (ADR-156): якоря панели «Балансиры» — поиск ведёт к секциям.
+  {
+    id: 'modelGroups.list',
+    categoryId: 'modelGroups',
+    sectionId: 'model-groups-list',
+    labelKey: 'admin.modelGroups.listTitle',
+    keywords: ['list', 'groups', 'список', 'группы'],
+  },
+  {
+    id: 'modelGroups.form',
+    categoryId: 'modelGroups',
+    sectionId: 'model-groups-form',
+    labelKey: 'admin.modelGroups.createTitle',
+    keywords: ['create', 'add group', 'создать', 'добавить группу'],
+  },
+  {
+    id: 'modelGroups.strategy',
+    categoryId: 'modelGroups',
+    sectionId: 'model-groups-form',
+    labelKey: 'admin.modelGroups.strategyLabel',
+    keywords: ['strategy', 'priority', 'least busy', 'round robin', 'стратегия', 'приоритет'],
+  },
+  {
+    id: 'modelGroups.variants',
+    categoryId: 'modelGroups',
+    sectionId: 'model-groups-form',
+    labelKey: 'admin.modelGroups.variants',
+    keywords: ['variants', 'provider', 'model', 'варианты', 'провайдер', 'модель'],
+  },
+  {
+    id: 'modelGroups.access',
+    categoryId: 'modelGroups',
+    sectionId: 'model-groups-form',
+    labelKey: 'admin.modelGroups.accessTitle',
+    keywords: ['access', 'acl', 'доступ', 'права'],
+  },
   // profile
   {
     id: 'profile.main',

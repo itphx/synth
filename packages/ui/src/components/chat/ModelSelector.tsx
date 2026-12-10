@@ -7,9 +7,11 @@ import { useI18n } from '@/lib/i18n'
 import { useDevice } from '@/hooks/useDevice'
 import { useUIStore } from '@/stores/useUIStore'
 import { useComposerSelection } from '@/lib/composerSelection'
+import { useSessionsStore } from '@/stores/sessionsStore'
 import { synthApi } from '@/lib/api/synthApi'
 import { ProviderIcon } from '@/components/admin/ProviderIcon'
 import { Icon } from '../icon/Icon'
+import type { IconName } from '../icon/Icon'
 import { isSelectableModel, selectableProvidersByName } from '@/lib/modelOptions'
 import { OverlayScrollbar } from '../ui/OverlayScrollbar'
 import { Divider } from '../ui/Divider'
@@ -21,13 +23,46 @@ import {
   sheetTriggerOpenProps,
   useTriggerGap,
 } from '../ui/MobileMenuSheet'
-import type { ModelInfo, ProviderInfo } from '@/lib/api/synthApi'
+import type { ModelGroupDoc, ModelInfo, ProviderInfo } from '@/lib/api/synthApi'
+import { modelGroupTitle } from '@/lib/api/synthApi'
 
 type DropdownItem =
   | { type: 'empty'; text: string; id: string }
+  // ADR-156: балансир — **одна** строка вместо перечисления его вариантов.
+  | { type: 'balancer'; group: ModelGroupDoc; isSelected: boolean; id: string }
   | { type: 'label'; text: string; icon: string; id: string; isProvider?: boolean; collapsed?: boolean; providerUrl?: string }
   | { type: 'separator'; id: string }
   | { type: 'model'; model: ModelInfo; provider: ProviderInfo; isFavorite: boolean; id: string }
+
+/**
+ * Состав балансира для подсказки: `provider/model, provider/model, …`.
+ *
+ * Показывается в `title` строки и в подсказке триггера: одна строка «Балансир»
+ * без состава не отвечает на главный вопрос — какие пары за ней стоят.
+ */
+export function modelGroupComposition(group: Pick<ModelGroupDoc, 'variants'>): string {
+  return (group.variants ?? [])
+    .map((variant) => `${variant.provider}/${variant.model}`)
+    .join(', ')
+}
+
+/**
+ * Значение настройки сессии **без глобального фоллбека**.
+ *
+ * `useComposerSelection` подставляет глобальную пару, когда в настройках сессии
+ * пусто — для показа выбранной модели это верно, но для «фактической пары
+ * балансира» нет: после выбора группы пара очищена, и глобальный выбор выдал бы
+ * пару, которую движок ещё не резолвил.
+ */
+function sessionSettingOf(
+  sessions: ReadonlyArray<{ id: string; settings: Record<string, unknown> }>,
+  sessionId: string | undefined,
+  key: 'provider' | 'model',
+): string {
+  if (!sessionId) return ''
+  const value = sessions.find((session) => session.id === sessionId)?.settings?.[key]
+  return typeof value === 'string' ? value.trim() : ''
+}
 
 export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = false }: { compact?: boolean; sessionId?: string; alwaysShowLabel?: boolean }) {
   const providers = useProvidersStore(s => s.providers)
@@ -52,11 +87,43 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
    */
   const revision = useProvidersStore(s => s.revision)
   const modelsError = useProvidersStore(s => s.modelsError)
+  /**
+   * ADR-156: реестр балансиров — отдельный запрос (`GET /model-groups`), лениво
+   * при первом открытии списка, как и каталог моделей. Пагинация не нужна:
+   * групп десятки (потолок сервера — 200 за страницу), но событие
+   * `models.updated` (`action:'group'`) их сбрасывает так же, как каталог.
+   */
+  const [balancers, setBalancers] = useState<ModelGroupDoc[]>([])
+  const [balancersLoaded, setBalancersLoaded] = useState(false)
+  const [balancersLoading, setBalancersLoading] = useState(false)
   // Пара — по единому правилу (`lib/composerSelection`): настройки сессии →
   // глобальный выбор (фоллбек для новой/незагруженной сессии).
   const composerSelection = useComposerSelection(sessionId)
   const selectedProviderName = composerSelection.provider ?? ''
   const selectedModelName = composerSelection.model ?? ''
+  /**
+   * ADR-156: выбранный балансир (`session.settings.modelGroup`). Задан — в
+   * триггере показывается **имя группы**, а пара `provider/model` из настроек
+   * сессии — фактический результат последнего резолва (её пишет движок на
+   * границе хода), поэтому показываем её вторичной подписью/подсказкой.
+   */
+  const selectedGroupId = composerSelection.modelGroup ?? ''
+  const selectedGroup = balancers.find((group) => group.id === selectedGroupId) ?? null
+  /**
+   * Фактическая пара резолва (`session.settings.provider/model`) — **без**
+   * глобального фоллбека (см. `sessionSettingOf`). Две подписки на примитивы, а
+   * не на объект настроек: `session.updated` не перерисовывает композер целиком.
+   */
+  const sessionProviderSetting = useSessionsStore((s) => sessionSettingOf(s.sessions, sessionId, 'provider'))
+  const sessionModelSetting = useSessionsStore((s) => sessionSettingOf(s.sessions, sessionId, 'model'))
+  /**
+   * Основная подпись балансира: `displayName`, иначе `id`. Пока реестр групп не
+   * загружен (или группа удалена), честно показываем сам id — пустая подпись
+   * выглядела бы как «модель не выбрана».
+   */
+  const groupLabel = selectedGroupId
+    ? (selectedGroup ? modelGroupTitle(selectedGroup) : selectedGroupId)
+    : ''
   const setSelectedProvider = useProvidersStore(s => s.setSelectedProvider)
   const setSelectedModel = useProvidersStore(s => s.setSelectedModel)
   const favorites = useProvidersStore(s => s.favorites)
@@ -107,12 +174,38 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
     if (!catalogLoaded && !catalogLoading) void loadCatalogModels()
   }, [catalogLoaded, catalogLoading, loadCatalogModels])
 
+  /**
+   * Запросить реестр балансиров. Идемпотентно (`balancersLoaded`) и **не**
+   * блокирует список моделей: группы — дополнительная секция, а не замена.
+   * Ошибка не показывается плашкой: список моделей остался рабочим (в чате
+   * остаётся явная пара), поэтому молча не показываем секцию.
+   */
+  const requestBalancers = useCallback(() => {
+    if (balancersLoaded || balancersLoading) return
+    setBalancersLoading(true)
+    synthApi.listModelGroups({ limit: 200 })
+      .then((page) => {
+        setBalancers(page.groups.filter((group) => group.enabled !== false))
+        setBalancersLoaded(true)
+      })
+      .catch(() => {
+        // Каталог групп недоступен — секция просто не показывается (fail-soft):
+        // выбор явной модели от этого не страдает.
+      })
+      .finally(() => {
+        setBalancersLoading(false)
+      })
+  }, [balancersLoaded, balancersLoading])
+
   const handleOpenChange = useCallback(
     (next: boolean) => {
       setOpen(next)
-      if (next) requestCatalog()
+      if (next) {
+        requestCatalog()
+        requestBalancers()
+      }
     },
-    [requestCatalog],
+    [requestCatalog, requestBalancers],
   )
 
   /** Закрытие мобильной панели (Escape/тап вне/выбор пункта идут одним путём). */
@@ -126,6 +219,16 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
     if (open) requestCatalog()
     // `revision` — сам сигнал; `requestCatalog` меняется вместе с флагами стора.
   }, [revision, open, requestCatalog])
+
+  // Группы — часть каталога выбора модели (ADR-156): событие `models.updated`
+  // (`action:'group'`) снимает снимок реестра, открытый список перечитывает.
+  useEffect(() => {
+    setBalancersLoaded(false)
+  }, [revision])
+
+  useEffect(() => {
+    if (open) requestBalancers()
+  }, [revision, open, requestBalancers])
 
   const handleRefresh = async () => {
     await refreshCatalog()
@@ -156,7 +259,8 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
           <button className="model-selector-trigger flex shrink-0 items-center gap-1.5 cursor-pointer hover:opacity-70 min-w-0">
             <ProviderIcon icon={currentProvider?.icon ?? ''} baseUrl={currentProvider?.url} size={14} className="text-muted-foreground shrink-0" />
             <span className="font-medium text-foreground text-xs truncate">
-              {selectedModelName || currentProvider?.model || '—'}
+              {/* ADR-156: выбран балансир — в компактном триггере его имя. */}
+              {groupLabel || selectedModelName || currentProvider?.model || '—'}
             </span>
           </button>
         </DropdownMenu.Trigger>
@@ -261,6 +365,20 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
     [favorites],
   )
 
+  /**
+   * Балансиры под поиском: фильтр по **видимому** имени (`displayName`) и `id`.
+   * Состав (`provider/model`) в поиск не входит — искать варианты по имени
+   * модели человек будет в списке моделей, а строка группы отвечает за выбор
+   * группы. Регистр — как у поиска моделей (local lowercase).
+   */
+  const searchedBalancers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return balancers
+    return balancers.filter(
+      (group) => modelGroupTitle(group).toLowerCase().includes(q) || group.id.toLowerCase().includes(q),
+    )
+  }, [balancers, searchQuery])
+
   const listItems = useMemo((): DropdownItem[] => {
     const items: DropdownItem[] = []
     const hasSearch = searchQuery.trim().length > 0
@@ -314,6 +432,32 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
       }
     }
 
+    /**
+     * ADR-156: секция «Балансиры» — **одна** строка на группу (не перечисляем
+     * варианты: их выбор — дело движка). Место — после избранного/недавних и
+     * перед группировкой по провайдерам: сверху то, что человек выбирал сам,
+     * внизу — весь каталог. В поиске секция фильтруется по имени группы.
+     */
+    if (searchedBalancers.length > 0) {
+      if (items.length > 0) {
+        items.push({ type: 'separator', id: uniqueId('sep-balancers') })
+      }
+      items.push({
+        type: 'label',
+        text: t('chat.modelControls.balancers'),
+        icon: 'git-branch',
+        id: uniqueId('label-balancers'),
+      })
+      for (const group of searchedBalancers) {
+        items.push({
+          type: 'balancer',
+          group,
+          isSelected: selectedGroupId === group.id,
+          id: uniqueId(`group-${group.id}`),
+        })
+      }
+    }
+
     if (groupedByProvider.length > 0) {
       if (items.length > 0) {
         items.push({ type: 'separator', id: uniqueId('sep-groups') })
@@ -357,31 +501,49 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
     }
 
     return items
-  }, [favoriteModels, recentModels, groupedByProvider, searchQuery, isFavorite, collapsedProviders, catalogLoading, catalogModels.length, modelsError, error, providers.length, t])
+  }, [favoriteModels, recentModels, searchedBalancers, selectedGroupId, groupedByProvider, searchQuery, isFavorite, collapsedProviders, catalogLoading, catalogModels.length, modelsError, error, providers.length, t])
 
   /**
-   * Смена модели/провайдера сессии (PATCH `settings`) + свежая занятость
-   * контекста из ответа.
+   * Записать выбор модели в сессию (PATCH `settings`) и применить ответ.
+   *
+   * Выбор модели и выбор балансира — **взаимоисключающие**: уходит ровно одно
+   * из двух, второе очищается пустой строкой (иначе группа и явная пара
+   * остались бы в настройках одновременно, и что из них сильнее — вопрос
+   * движка, а не человека). Фактическую пару балансира пишет движок на границе
+   * хода, композер её только показывает.
    *
    * ADR-119: после смены модели кэш занятости в записи сессии сбрасывается
    * (окно другое) и ответ несёт `context_usage`, посчитанный **по новой**
    * модели. Без применения этого значения индикатор ещё долго показывал бы
    * замер прежней модели против прежнего окна.
+   *
+   * `upsertSession` — чтобы триггер показал выбор сразу по ответу сервера:
+   * у балансира нет глобального фоллбека (в отличие от пары), и до прихода
+   * события `session.updated` показывать было бы нечего.
    */
-  const patchSessionModel = useCallback(
-    (providerName: string, modelName: string) => {
+  const patchSessionSelection = useCallback(
+    (settings: Record<string, unknown>) => {
       if (!sessionId) return
-      synthApi.updateSession(sessionId, {
-        settings: { provider: providerName, model: modelName },
-      })
+      synthApi.updateSession(sessionId, { settings })
         .then((updated) => {
-          if (updated.context_usage) {
+          if (updated && typeof updated.id === 'string') {
+            useSessionsStore.getState().upsertSession(updated)
+          }
+          if (updated?.context_usage) {
             useChatStore.getState().setContextUsage(sessionId, updated.context_usage)
           }
         })
         .catch(() => {})
     },
     [sessionId],
+  )
+
+  /** Выбор явной пары: группа снимается (`modelGroup: ''`). */
+  const patchSessionModel = useCallback(
+    (providerName: string, modelName: string) => {
+      patchSessionSelection({ modelGroup: '', provider: providerName, model: modelName })
+    },
+    [patchSessionSelection],
   )
 
   const handleSelectModel = useCallback(
@@ -395,6 +557,20 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
     [setSelectedProvider, setSelectedModel, patchSessionModel],
   )
 
+  /**
+   * Выбор балансира: в настройках остаётся **только** `modelGroup`, пара
+   * очищается (`provider: '', model: ''`) — иначе прежняя явная пара
+   * конкурировала бы с группой.
+   */
+  const handleSelectGroup = useCallback(
+    (group: ModelGroupDoc) => {
+      patchSessionSelection({ modelGroup: group.id, provider: '', model: '' })
+      setOpen(false)
+      setSearchQuery('')
+    },
+    [patchSessionSelection],
+  )
+
   const getItemSize = useCallback(
     (index: number) => {
       const item = listItems[index]
@@ -404,6 +580,8 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
         case 'label': return item.isProvider ? 32 : 26
         case 'separator': return 9
         case 'model': return 28
+        // Балансир (ADR-156) — строка модели с меткой; высота как у модели.
+        case 'balancer': return 28
       }
     },
     [listItems],
@@ -568,7 +746,6 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
         }
 
         if (item.type === 'label') {
-          const iconName = item.icon as string
           if (item.isProvider) {
             return (
               <div key={item.id} style={style} className="flex flex-col">
@@ -590,7 +767,7 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
           return (
             <div key={item.id} style={style} className="flex flex-col">
               <div className="flex flex-1 items-center gap-2 px-3 py-1.5">
-                <Icon name={iconName as 'star-fill' | 'time'} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <Icon name={item.icon as IconName} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                 <span className="text-[0.625rem] font-semibold text-muted-foreground uppercase tracking-wider">{item.text}</span>
               </div>
               <Divider inset tone="raised" />
@@ -604,7 +781,7 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
 
         if (item.type === 'model') {
           return (
-            <div key={item.id} style={style}>
+            <div key={item.id} style={style} data-testid={`model-row-${item.model.id}`}>
               <VirtualModelRow
                 model={item.model}
                 provider={item.provider}
@@ -612,6 +789,18 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
                 isFavorite={item.isFavorite}
                 onToggleFavorite={() => toggleFavorite(item.model)}
                 onSelect={() => handleSelectModel(item.model, item.provider)}
+              />
+            </div>
+          )
+        }
+
+        if (item.type === 'balancer') {
+          return (
+            <div key={item.id} style={style}>
+              <VirtualBalancerRow
+                group={item.group}
+                isSelected={item.isSelected}
+                onSelect={() => handleSelectGroup(item.group)}
               />
             </div>
           )
@@ -633,40 +822,88 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
   )
   const modelLabel = selectedModelName || currentProvider?.model || ''
   /**
+   * ADR-156: показ выбранного балансира в триггере.
+   *
+   * Основная подпись — имя группы (`groupLabel`). Вторичная — фактическая пара
+   * резолва, если движок её уже записал, иначе «пара определится после первого
+   * хода»: до первого хода пары физически нет, и показывать глобальную было бы
+   * враньём.
+   */
+  const groupResolvedPair =
+    sessionProviderSetting && sessionModelSetting
+      ? `${sessionProviderSetting}/${sessionModelSetting}`
+      : ''
+  const groupCaption = selectedGroupId
+    ? (groupResolvedPair || t('chat.modelControls.groupPairPending'))
+    : ''
+  const groupComposition = selectedGroup ? modelGroupComposition(selectedGroup) : ''
+  /** Основная подпись триггера: имя группы либо модель. */
+  const triggerLabel = selectedGroupId ? groupLabel : (selectedModelName || currentProvider?.model || '—')
+  /**
    * Подсказка кнопки — через `title`: её показывает общий `TitleTooltipBridge`
    * (тот же вид, что у соседних кнопок тулбара). Многострочно: провайдер,
-   * модель, размер контекстного окна (если задан).
+   * модель, размер контекстного окна (если задан); у балансира — метка, статус
+   * пары и состав группы.
    */
-  const tooltipText = modelTooltipText({
-    providerName: currentProvider?.name ?? selectedProviderName,
-    modelName: modelLabel,
-    contextWindow: selectedModelInfo?.context_window ?? null,
-    contextLabel: t('rightPanel.stats.contextWindow'),
-  })
+  const tooltipText = selectedGroupId
+    ? [
+        groupLabel,
+        t('chat.modelControls.balancerBadge'),
+        groupCaption,
+        groupComposition ? `${t('chat.modelControls.balancerComposition')}: ${groupComposition}` : '',
+      ].filter(Boolean).join('\n')
+    : modelTooltipText({
+        providerName: currentProvider?.name ?? selectedProviderName,
+        modelName: modelLabel,
+        contextWindow: selectedModelInfo?.context_window ?? null,
+        contextLabel: t('rightPanel.stats.contextWindow'),
+      })
   /** Строки для общего тултипа: модель — обычная, провайдер и окно — приглушённые. */
   const tooltipLines = JSON.stringify(
-    modelTooltipLines({
-      providerName: currentProvider?.name ?? selectedProviderName,
-      modelName: modelLabel,
-      contextWindow: selectedModelInfo?.context_window ?? null,
-      contextLabel: t('rightPanel.stats.contextWindow'),
-    }),
+    selectedGroupId
+      ? [
+          { text: groupLabel },
+          { text: t('chat.modelControls.balancerBadge'), muted: true },
+          { text: groupCaption, muted: true },
+          ...(groupComposition
+            ? [{ text: `${t('chat.modelControls.balancerComposition')}: ${groupComposition}`, muted: true }]
+            : []),
+        ]
+      : modelTooltipLines({
+          providerName: currentProvider?.name ?? selectedProviderName,
+          modelName: modelLabel,
+          contextWindow: selectedModelInfo?.context_window ?? null,
+          contextLabel: t('rightPanel.stats.contextWindow'),
+        }),
   )
 
   /** Содержимое триггера: одинаковое для дропдауна и мобильной панели. */
   const triggerInner = (
     <>
-      <ProviderIcon icon={currentProvider?.icon ?? ''} baseUrl={currentProvider?.url} size={14} className="text-muted-foreground shrink-0" />
+      {selectedGroupId ? (
+        // Балансир — не один провайдер: иконка группы, а не логотип провайдера.
+        <Icon name="git-branch" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+      ) : (
+        <ProviderIcon icon={currentProvider?.icon ?? ''} baseUrl={currentProvider?.url} size={14} className="text-muted-foreground shrink-0" />
+      )}
       {(!isMobile || alwaysShowLabel) && (
         <>
-          {alwaysShowLabel && currentProvider?.name && (
+          {!selectedGroupId && alwaysShowLabel && currentProvider?.name && (
             <span className="min-w-0 max-w-[7.5rem] truncate text-xs text-muted-foreground">
               {currentProvider.name}
             </span>
           )}
           <span className="min-w-0 font-medium text-xs text-foreground whitespace-nowrap max-w-[12.5rem] truncate">
-            {selectedModelName || currentProvider?.model || '—'}
+            {triggerLabel}
           </span>
+          {groupCaption && (
+            <span
+              data-testid="model-selector-group-caption"
+              className="min-w-0 max-w-[9rem] truncate text-[0.6875rem] text-muted-foreground whitespace-nowrap"
+            >
+              {groupCaption}
+            </span>
+          )}
         </>
       )}
     </>
@@ -683,7 +920,7 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
       <button
         ref={triggerRef}
         className="model-selector-trigger flex shrink-0 items-center gap-1.5 cursor-pointer hover:opacity-70 min-w-0"
-        aria-label={selectedModelName || currentProvider?.model || t('chat.modelControls.searchModels')}
+        aria-label={triggerLabel === '—' ? t('chat.modelControls.searchModels') : triggerLabel}
         title={tooltipText || undefined}
         data-title-tip-lines={tooltipLines}
       >
@@ -717,7 +954,7 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
           ref={triggerRef}
           type="button"
           className={`model-selector-trigger flex shrink-0 items-center gap-1.5 cursor-pointer hover:opacity-70 min-w-0${triggerOpen.className ? ` ${triggerOpen.className}` : ''}`}
-          aria-label={selectedModelName || currentProvider?.model || t('chat.modelControls.searchModels')}
+          aria-label={triggerLabel === '—' ? t('chat.modelControls.searchModels') : triggerLabel}
           aria-haspopup="menu"
           aria-expanded={open}
           title={tooltipText || undefined}
@@ -834,6 +1071,49 @@ const VirtualModelRow = memo(function VirtualModelRow({
           className={`h-3 w-3 ${isFavorite ? 'text-primary' : 'text-muted-foreground'}`}
         />
       </button>
+    </div>
+  )
+})
+
+interface BalancerRowProps {
+  group: ModelGroupDoc
+  isSelected: boolean
+  onSelect: () => void
+}
+
+/**
+ * Строка балансира в селекте модели (ADR-156).
+ *
+ * Одна строка на группу — варианты не перечисляются: их выбирает движок на
+ * границе хода, а человеку важно только «какая это модель». Иконка — `git-branch`
+ * (ветвление вариантов), метка «балансир» отличает группу от обычной модели,
+ * `title` показывает **состав** (`provider/model, …`): без него непонятно, что
+ * за парой стоит, пока админка закрыта.
+ */
+const VirtualBalancerRow = memo(function VirtualBalancerRow({
+  group,
+  isSelected,
+  onSelect,
+}: BalancerRowProps) {
+  const { t } = useI18n()
+  const title = modelGroupTitle(group)
+  const composition = modelGroupComposition(group)
+  return (
+    <div
+      onClick={onSelect}
+      data-testid={`balancer-row-${group.id}`}
+      title={composition || undefined}
+      className="text-xs group flex items-center gap-2 pl-4 pr-2 py-1.5 rounded-lg cursor-pointer hover:bg-interactive-hover outline-none"
+    >
+      <Icon name="git-branch" className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+      <span className="font-medium truncate flex-1">{title}</span>
+      <span
+        data-testid="balancer-badge"
+        className="shrink-0 text-[0.625rem] uppercase tracking-wider text-muted-foreground"
+      >
+        {t('chat.modelControls.balancerBadge')}
+      </span>
+      {isSelected && <Icon name="check" className="h-3.5 w-3.5 text-primary shrink-0" />}
     </div>
   )
 })

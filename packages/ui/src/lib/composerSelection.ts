@@ -34,6 +34,15 @@ export interface ComposerSelection {
   provider?: string
   /** Модель пары. */
   model?: string
+  /**
+   * ADR-156: id выбранной модель-группы (балансира). Задана — в чате показывается
+   * имя группы, а `provider`/`model` остаются **фактическим результатом** резолва
+   * (их пишет движок на границе хода).
+   *
+   * Глобального фоллбека нет: «глобальный выбор» — это пара, а группа существует
+   * только как настройка сессии (в композере новой сессии её ещё нет).
+   */
+  modelGroup?: string
   /** Уровень размышлений (`default`/`none`/…). */
   reasoningLevel: string
   /** Режим сессии (plan/act/yolo). */
@@ -47,6 +56,7 @@ export interface ComposerSessionSettings {
   agentRole?: unknown
   provider?: unknown
   model?: unknown
+  modelGroup?: unknown
   reasoningLevel?: unknown
   mode?: unknown
   modeApplicable?: unknown
@@ -81,6 +91,8 @@ export function resolveComposerSelection(
     agentRole: str(s.agentRole) ?? str(global.agentRole) ?? str(global.defaultAgentId),
     provider: str(s.provider) ?? str(global.provider),
     model: str(s.model) ?? str(global.model),
+    // Группа — только из сессии (см. `ComposerSelection.modelGroup`).
+    ...(str(s.modelGroup) ? { modelGroup: str(s.modelGroup) } : {}),
     // У глобального аналога нет: уровень размышлений — свойство сессии.
     reasoningLevel: str(s.reasoningLevel) ?? 'default',
     // Режим — тоже только сессия; `act` — серверный дефолт (`session.mode`).
@@ -103,6 +115,7 @@ export function composerSessionSettings(sessionId: string): ComposerSessionSetti
     agentRole: settings.agentRole,
     provider: settings.provider,
     model: settings.model,
+    modelGroup: settings.modelGroup,
     reasoningLevel: settings.reasoningLevel,
     mode: session.mode,
     modeApplicable: session.mode_applicable,
@@ -137,6 +150,11 @@ export function useComposerSelection(sessionId?: string): ComposerSelection {
   const sessionModel = useSessionsStore(
     (s) => (sessionId ? (s.sessions.find((x) => x.id === sessionId)?.settings as Record<string, unknown> | undefined)?.model : undefined),
   )
+  // ADR-156: выбранный балансир (name-в-строке селектора). Отдельная подписка —
+  // чтобы смена группы не перерисовывала композер через объект настроек.
+  const sessionModelGroup = useSessionsStore(
+    (s) => (sessionId ? (s.sessions.find((x) => x.id === sessionId)?.settings as Record<string, unknown> | undefined)?.modelGroup : undefined),
+  )
   const sessionLevel = useSessionsStore(
     (s) => (sessionId ? (s.sessions.find((x) => x.id === sessionId)?.settings as Record<string, unknown> | undefined)?.reasoningLevel : undefined),
   )
@@ -157,6 +175,7 @@ export function useComposerSelection(sessionId?: string): ComposerSelection {
         agentRole: sessionAgentRole,
         provider: sessionProvider,
         model: sessionModel,
+        modelGroup: sessionModelGroup,
         reasoningLevel: sessionLevel,
         mode: sessionMode,
         modeApplicable,
@@ -173,6 +192,7 @@ export function useComposerSelection(sessionId?: string): ComposerSelection {
       sessionAgentRole,
       sessionProvider,
       sessionModel,
+      sessionModelGroup,
       sessionLevel,
       sessionMode,
       modeApplicable,

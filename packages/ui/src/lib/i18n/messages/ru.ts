@@ -112,6 +112,7 @@ export const dict = {
   'settings.category.chat': 'Чат',
   'settings.category.providers': 'Провайдеры',
   'settings.category.models': 'Модели',
+  'settings.category.modelGroups': 'Балансиры',
   'settings.category.agents': 'Агенты',
   'settings.category.mcpAdmin': 'MCP-серверы',
   'settings.category.builtinTools': 'Встроенные инструменты',
@@ -2472,6 +2473,18 @@ export const dict = {
   'chat.streamError.compactDone': 'Контекст сжат: {tokens} токенов',
   'chat.sendBlocked.providerDisabled': 'Провайдер «{provider}» отключён — выберите другую модель',
   'chat.sendBlocked.modelDisabled': 'Модель {provider}/{model} отключена — выберите другую модель',
+  // ADR-156: у выбранного балансира не осталось живого варианта
+  'chat.sendBlocked.groupExhausted':
+    'Балансир «{group}» исчерпан — ни один его вариант сейчас недоступен',
+  'chat.sendBlocked.groupReason.provider_disabled': 'провайдер выключен',
+  'chat.sendBlocked.groupReason.model_missing': 'модели нет в каталоге',
+  'chat.sendBlocked.groupReason.access_denied': 'модель недоступна по ACL',
+  'chat.sendBlocked.groupReason.project_forbidden': 'пара вне allowlist проекта',
+  'chat.sendBlocked.groupReason.group_disabled': 'группа выключена',
+  'chat.sendBlocked.groupReason.group_empty': 'в группе нет вариантов',
+  'chat.sendBlocked.groupReason.group_missing': 'группы нет в реестре',
+  'chat.sendBlocked.groupReason.attempted': 'вариант уже опробован в этом ходу',
+  'chat.sendBlocked.groupReason.unknown': 'вариант недоступен',
 
   'chat.context.warning80': 'Контекст заполнен на {percent}% — модель может терять качество',
   'chat.context.blockTitle': 'Контекст заполнен на {percent}% — {used} из {max} токенов',
@@ -3210,6 +3223,11 @@ export const dict = {
   'chat.modelControls.removeFromFavorites': 'Убрать из избранного',
   'chat.modelControls.noAgentsFound': 'Агенты не найдены',
   'chat.modelControls.agentProjectOnly': 'Доступен только в проекте',
+  // ADR-156: балансиры в селекте модели
+  'chat.modelControls.balancers': 'Балансиры',
+  'chat.modelControls.balancerBadge': 'балансир',
+  'chat.modelControls.balancerComposition': 'Состав',
+  'chat.modelControls.groupPairPending': 'пара определится после первого хода',
 
   // Уровень размышлений
   'chat.reasoning.title': 'Уровень размышлений',
@@ -3703,6 +3721,106 @@ export const dict = {
   'admin.models.bulk.apply': 'Применить',
   'admin.models.bulk.tooMany': 'За один раз — не больше {max} моделей: разделите выбор на части',
   'admin.models.bulk.nothingSelected': 'Выберите хотя бы одно поле',
+
+  // ADR-156: балансиры моделей (модель-группы).
+  'admin.modelGroups.title': 'Балансиры',
+  'admin.modelGroups.description':
+    'Одна модель из нескольких пар «провайдер + модель»: живой вариант выбирается сам, поэтому в чате балансир выглядит одной строкой.',
+  'admin.modelGroups.count': '{visible} из {total}',
+  'admin.modelGroups.refresh': 'Обновить',
+  'admin.modelGroups.add': 'Добавить балансир',
+  'admin.modelGroups.loading': 'Загрузка балансиров…',
+  'admin.modelGroups.loadError': 'Не удалось загрузить балансиры',
+  'admin.modelGroups.empty':
+    'Балансиров пока нет — добавьте первый, чтобы предложить одну модель из нескольких провайдеров',
+  'admin.modelGroups.loadMore': 'Показать ещё',
+  'admin.modelGroups.listTitle': 'Список балансиров',
+  'admin.modelGroups.listHint':
+    'В селекте модели группа показывается одной строкой. «Проверить» спрашивает сервер, какие варианты сейчас живы и почему остальные нет.',
+  'admin.modelGroups.createTitle': 'Новый балансир',
+  'admin.modelGroups.editTitle': 'Изменить балансир',
+  'admin.modelGroups.formHint':
+    'Идентификатор после создания не меняется: он попадает в настройки сессии и в путь API.',
+  'admin.modelGroups.idLabel': 'Идентификатор',
+  'admin.modelGroups.idHint': 'Slug: латиница в нижнем регистре, цифры, «-» и «_». Пример: fast-chat',
+  'admin.modelGroups.displayName': 'Отображаемое имя',
+  'admin.modelGroups.displayNameHint':
+    'Показывается в селекте чата. Пусто — показывается идентификатор.',
+  'admin.modelGroups.displayNamePlaceholder': 'Быстрый чат',
+  'admin.modelGroups.groupDescription': 'Описание',
+  'admin.modelGroups.groupDescriptionPlaceholder':
+    'Зачем нужна группа и какие провайдеры в неё входят',
+  'admin.modelGroups.strategyLabel': 'Стратегия выбора',
+  'admin.modelGroups.strategyHint':
+    'Как выбирается вариант из живых: по номеру приоритета, по текущей загрузке провайдера или по очереди.',
+  'admin.modelGroups.strategy.priority': 'По приоритету',
+  'admin.modelGroups.strategy.least_busy': 'Наименее занятый',
+  'admin.modelGroups.strategy.round_robin': 'По кругу',
+  'admin.modelGroups.strategyHelp.priority':
+    'Берётся первый живой вариант с наименьшим приоритетом (0 — раньше остальных). Равные приоритеты разрешает порядок строк.',
+  'admin.modelGroups.strategyHelp.least_busy':
+    'Берётся живой вариант с наименьшей загрузкой (занятые слоты к лимиту провайдера). При равенстве — по приоритету: резерв не перехватывает работу у основного.',
+  'admin.modelGroups.strategyHelp.round_robin':
+    'Живые варианты используются по очереди — нагрузка распределяется между провайдерами равномерно.',
+  'admin.modelGroups.enabled': 'Включён',
+  'admin.modelGroups.enabledHint': 'Выключенная группа не выбирается в чате и не резолвится.',
+  'admin.modelGroups.variants': 'Варианты',
+  'admin.modelGroups.variantsHint':
+    'Пары «провайдер + модель»: от одной до 16, пары не повторяются.',
+  'admin.modelGroups.variantsCount': '{count} из {max}',
+  'admin.modelGroups.variantLabel': 'Вариант {index}',
+  'admin.modelGroups.variantCount':
+    '{count, plural, one {# вариант} few {# варианта} many {# вариантов}}',
+  'admin.modelGroups.provider': 'Провайдер',
+  'admin.modelGroups.model': 'Модель',
+  'admin.modelGroups.priority': 'Приоритет',
+  'admin.modelGroups.priorityHint': 'Меньше — раньше. Пусто — 0.',
+  'admin.modelGroups.weight': 'Вес',
+  'admin.modelGroups.weightHint':
+    'Зарезервирован под взвешенное распределение. Пусто — 1.',
+  'admin.modelGroups.addVariant': 'Добавить вариант',
+  'admin.modelGroups.removeVariant': 'Удалить',
+  'admin.modelGroups.accessTitle': 'Доступ к балансиру',
+  'admin.modelGroups.accessHint':
+    'Пусто — балансир доступен всем. Ограничение работает так же, как у модели, а варианты дополнительно фильтруются по ACL самой модели и allowlist проекта.',
+  'admin.modelGroups.save': 'Сохранить',
+  'admin.modelGroups.create': 'Создать',
+  'admin.modelGroups.saveError': 'Не удалось сохранить балансир',
+  'admin.modelGroups.deleteTitle': 'Удалить балансир?',
+  'admin.modelGroups.deleteMessage':
+    'Балансир «{title}» будет удалён. Сессии, выбравшие его, останутся без модели — выберите другую.',
+  'admin.modelGroups.deleteError': 'Не удалось удалить балансир',
+  'admin.modelGroups.probe': 'Проверить',
+  'admin.modelGroups.resolving': 'Проверяем варианты…',
+  'admin.modelGroups.resolveError': 'Не удалось проверить балансир',
+  'admin.modelGroups.resolutionOk': 'Сейчас выберется {provider}/{model}',
+  'admin.modelGroups.resolutionExhausted':
+    'Живых вариантов нет — приём сообщения вернёт отказ',
+  'admin.modelGroups.resolutionDegraded':
+    'Все живые варианты деградировали (серия повторяемых ошибок): ход пойдёт, но медленнее.',
+  'admin.modelGroups.rejection.provider_missing': 'провайдера нет в каталоге',
+  'admin.modelGroups.rejection.provider_disabled': 'провайдер выключен',
+  'admin.modelGroups.rejection.model_missing': 'модели нет в каталоге',
+  'admin.modelGroups.rejection.model_disabled': 'модель выключена',
+  'admin.modelGroups.rejection.access_denied': 'модель недоступна по ACL',
+  'admin.modelGroups.rejection.project_forbidden': 'пара вне allowlist проекта',
+  'admin.modelGroups.rejection.group_disabled': 'группа выключена',
+  'admin.modelGroups.rejection.group_empty': 'в группе нет вариантов',
+  'admin.modelGroups.rejection.group_missing': 'группы нет в реестре',
+  'admin.modelGroups.disabledBadge': 'выключен',
+  'admin.modelGroups.restricted': 'ограничена',
+  'admin.modelGroups.restrictedHint': 'Доступ ограничен ACL: группа видна не всем.',
+  'admin.modelGroups.edit': 'Изменить',
+  'admin.modelGroups.error.idRequired': 'Укажите идентификатор',
+  'admin.modelGroups.error.idFormat':
+    'Только латиница в нижнем регистре, цифры, «-» и «_» (до 64 символов)',
+  'admin.modelGroups.error.variantsRequired': 'Нужен хотя бы один вариант',
+  'admin.modelGroups.error.variantsLimit': 'Не больше 16 вариантов',
+  'admin.modelGroups.error.providerRequired': 'Выберите провайдера',
+  'admin.modelGroups.error.modelRequired': 'Выберите модель',
+  'admin.modelGroups.error.priorityRange': 'Приоритет — целое от 0 до 1000',
+  'admin.modelGroups.error.weightRange': 'Вес — от 0.01 до 1000',
+  'admin.modelGroups.error.duplicatePair': 'Такая пара уже есть в группе',
 
   // Users
   'admin.users.title': 'Пользователи',
@@ -5006,6 +5124,9 @@ export const dict = {
   'router.provider_unspecified': 'не указан',
   'router.model_disabled': 'Модель {provider}/{model} отключена администратором',
   'router.model_forbidden': 'Модель {provider}/{model} недоступна этому пользователю',
+  // ADR-156: модель-группа (балансир) исчерпана — ни одного живого варианта.
+  'router.model_group_exhausted':
+    'У группы моделей «{group}» нет живого варианта: {reasons}',
   'router.agent_forbidden': 'Агент {agent} недоступен в этом проекте',
   'router.escalation': 'Эскалация на {provider}/{model}: {reason}',
   'router.context_length_exceeded': 'Превышено окно контекста',

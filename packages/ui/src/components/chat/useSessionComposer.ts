@@ -139,11 +139,18 @@ export function useSessionComposer(sessionId: string): SessionComposerController
   // Пара, показанная в композере, — по тому же правилу, что показ и отправка
   // (`lib/composerSelection`): плашка «отправка заблокирована» должна сниматься
   // при смене **эффективной** пары, а не глобального выбора.
-  const { provider: effectiveProvider, model: effectiveModel } = useComposerSelection(sessionId)
+  // ADR-156: смена балансира — тоже смена выбора, поэтому плашка снимается и
+  // при переходе «группа ↔ явная пара» (иначе отказ по исчерпанной группе
+  // висел бы после того, как человек выбрал живую модель).
+  const {
+    provider: effectiveProvider,
+    model: effectiveModel,
+    modelGroup: effectiveModelGroup,
+  } = useComposerSelection(sessionId)
   const [sendBlocked, setSendBlocked] = useState<SendBlockedState | null>(null)
   useEffect(() => {
     setSendBlocked(null)
-  }, [sessionId, effectiveProvider, effectiveModel])
+  }, [sessionId, effectiveProvider, effectiveModel, effectiveModelGroup])
 
   // Лимиты заметок нужны для понятного текста отказа (409/400) вместо общего.
   const stickyNotesLimits = useStickyNotesLimits()

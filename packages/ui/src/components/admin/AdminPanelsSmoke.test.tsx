@@ -17,6 +17,10 @@ const apiMock = vi.hoisted(() => ({
     groups: [],
     page: { models: [], total: 0, offset: 0, limit: 100, next_offset: null },
   })),
+  // ADR-156: реестр балансиров (`GET /model-groups`).
+  listModelGroups: vi.fn(async () => ({
+    groups: [], total: 0, offset: 0, limit: 100, next_offset: null,
+  })),
   getDefaultModel: vi.fn(async () => ({ defaultModel: null, isOverridden: false, defaults: null })),
   setDefaultModel: vi.fn(async (pair: { provider: string; model: string }) => ({ defaultModel: pair })),
   resetDefaultModel: vi.fn(async () => ({ status: 'restored', defaultModel: null, isOverridden: false, defaults: null })),
@@ -108,6 +112,7 @@ import { DefaultsPanel } from './DefaultsPanel'
 import { ProjectsPanel } from './ProjectsPanel'
 import { ProvidersPanel } from './ProvidersPanel'
 import { ModelsPanel } from './ModelsPanel'
+import { ModelGroupsPanel } from './ModelGroupsPanel'
 import { AgentsPanel } from './AgentsPanel'
 import { ContextPanel } from './ContextPanel'
 import { UsersPanel } from './UsersPanel'
@@ -122,6 +127,7 @@ const PANELS: Array<[string, React.ComponentType]> = [
   ['ProjectsPanel', ProjectsPanel],
   ['ProvidersPanel', ProvidersPanel],
   ['ModelsPanel', ModelsPanel],
+  ['ModelGroupsPanel', ModelGroupsPanel],
   ['AgentsPanel', AgentsPanel],
   ['ContextPanel', ContextPanel],
   ['UsersPanel', UsersPanel],

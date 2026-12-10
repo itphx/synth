@@ -122,6 +122,7 @@ export const dict = {
   'settings.category.chat': 'Chat',
   'settings.category.providers': 'Providers',
   'settings.category.models': 'Models',
+  'settings.category.modelGroups': 'Balancers',
   'settings.category.agents': 'Agents',
   'settings.category.mcpAdmin': 'MCP Servers',
   'settings.category.builtinTools': 'Built-in tools',
@@ -2481,6 +2482,18 @@ export const dict = {
   'chat.streamError.compactDone': 'Context compacted: {tokens} tokens',
   'chat.sendBlocked.providerDisabled': 'Provider "{provider}" is disabled — choose another model',
   'chat.sendBlocked.modelDisabled': 'Model {provider}/{model} is disabled — choose another model',
+  // ADR-156: the selected balancer has no live variant left
+  'chat.sendBlocked.groupExhausted':
+    'Balancer "{group}" is exhausted — none of its variants is available right now',
+  'chat.sendBlocked.groupReason.provider_disabled': 'the provider is disabled',
+  'chat.sendBlocked.groupReason.model_missing': 'the model is not in the catalog',
+  'chat.sendBlocked.groupReason.access_denied': 'the model is not available by ACL',
+  'chat.sendBlocked.groupReason.project_forbidden': 'the pair is outside the project allowlist',
+  'chat.sendBlocked.groupReason.group_disabled': 'the group is disabled',
+  'chat.sendBlocked.groupReason.group_empty': 'the group has no variants',
+  'chat.sendBlocked.groupReason.group_missing': 'the group is not in the registry',
+  'chat.sendBlocked.groupReason.attempted': 'the variant was already tried in this turn',
+  'chat.sendBlocked.groupReason.unknown': 'the variant is unavailable',
 
   'chat.context.warning80': 'Context is {percent}% full — the model may lose quality',
   'chat.context.blockTitle': 'Context is {percent}% full — {used} of {max} tokens',
@@ -3190,6 +3203,11 @@ export const dict = {
   'chat.modelControls.removeFromFavorites': 'Remove from favorites',
   'chat.modelControls.noAgentsFound': 'No agents found',
   'chat.modelControls.agentProjectOnly': 'Available in project only',
+  // ADR-156: balancers in the model selector
+  'chat.modelControls.balancers': 'Balancers',
+  'chat.modelControls.balancerBadge': 'balancer',
+  'chat.modelControls.balancerComposition': 'Composition',
+  'chat.modelControls.groupPairPending': 'the pair is decided on the first turn',
 
   // Reasoning level
   'chat.reasoning.title': 'Reasoning level',
@@ -3682,6 +3700,105 @@ export const dict = {
   'admin.models.bulk.apply': 'Apply',
   'admin.models.bulk.tooMany': 'At most {max} models per request: split the selection',
   'admin.models.bulk.nothingSelected': 'Choose at least one field',
+
+  // ADR-156: model balancers (model groups).
+  'admin.modelGroups.title': 'Balancers',
+  'admin.modelGroups.description':
+    'One model made of several provider + model pairs: a live variant is picked automatically, so in chat a balancer looks like a single row.',
+  'admin.modelGroups.count': '{visible} of {total}',
+  'admin.modelGroups.refresh': 'Refresh',
+  'admin.modelGroups.add': 'Add balancer',
+  'admin.modelGroups.loading': 'Loading balancers…',
+  'admin.modelGroups.loadError': 'Could not load balancers',
+  'admin.modelGroups.empty':
+    'No balancers yet — add the first one to offer one model backed by several providers',
+  'admin.modelGroups.loadMore': 'Show more',
+  'admin.modelGroups.listTitle': 'Balancers',
+  'admin.modelGroups.listHint':
+    'In the model selector a group is shown as a single row. "Check" asks the server which variants are alive right now and why the rest are not.',
+  'admin.modelGroups.createTitle': 'New balancer',
+  'admin.modelGroups.editTitle': 'Edit balancer',
+  'admin.modelGroups.formHint':
+    'The identifier cannot be changed after creation: it is stored in session settings and used in the API path.',
+  'admin.modelGroups.idLabel': 'Identifier',
+  'admin.modelGroups.idHint': 'Slug: lowercase latin, digits, "-" and "_". Example: fast-chat',
+  'admin.modelGroups.displayName': 'Display name',
+  'admin.modelGroups.displayNameHint':
+    'Shown in the chat selector. Empty — the identifier is shown.',
+  'admin.modelGroups.displayNamePlaceholder': 'Fast chat',
+  'admin.modelGroups.groupDescription': 'Description',
+  'admin.modelGroups.groupDescriptionPlaceholder':
+    'Why the group exists and which providers it includes',
+  'admin.modelGroups.strategyLabel': 'Selection strategy',
+  'admin.modelGroups.strategyHint':
+    'How a variant is picked among live ones: by priority number, by current provider load or in turn.',
+  'admin.modelGroups.strategy.priority': 'By priority',
+  'admin.modelGroups.strategy.least_busy': 'Least busy',
+  'admin.modelGroups.strategy.round_robin': 'Round robin',
+  'admin.modelGroups.strategyHelp.priority':
+    'The first live variant with the lowest priority wins (0 goes first). Equal priorities are resolved by row order.',
+  'admin.modelGroups.strategyHelp.least_busy':
+    'The live variant with the lowest load wins (in-flight calls against the provider limit). Ties go by priority, so a spare does not steal work from the primary.',
+  'admin.modelGroups.strategyHelp.round_robin':
+    'Live variants are used in turn — the load is spread evenly between providers.',
+  'admin.modelGroups.enabled': 'Enabled',
+  'admin.modelGroups.enabledHint': 'A disabled group cannot be selected in chat and is not resolved.',
+  'admin.modelGroups.variants': 'Variants',
+  'admin.modelGroups.variantsHint':
+    'Provider + model pairs: one to 16, pairs must be unique.',
+  'admin.modelGroups.variantsCount': '{count} of {max}',
+  'admin.modelGroups.variantLabel': 'Variant {index}',
+  'admin.modelGroups.variantCount':
+    '{count, plural, one {# variant} other {# variants}}',
+  'admin.modelGroups.provider': 'Provider',
+  'admin.modelGroups.model': 'Model',
+  'admin.modelGroups.priority': 'Priority',
+  'admin.modelGroups.priorityHint': 'Lower goes first. Empty means 0.',
+  'admin.modelGroups.weight': 'Weight',
+  'admin.modelGroups.weightHint': 'Reserved for weighted distribution. Empty means 1.',
+  'admin.modelGroups.addVariant': 'Add variant',
+  'admin.modelGroups.removeVariant': 'Remove',
+  'admin.modelGroups.accessTitle': 'Balancer access',
+  'admin.modelGroups.accessHint':
+    'Empty means the balancer is available to everyone. It works exactly like model access, and variants are additionally filtered by the model ACL and the project allowlist.',
+  'admin.modelGroups.save': 'Save',
+  'admin.modelGroups.create': 'Create',
+  'admin.modelGroups.saveError': 'Could not save the balancer',
+  'admin.modelGroups.deleteTitle': 'Delete balancer?',
+  'admin.modelGroups.deleteMessage':
+    'Balancer "{title}" will be deleted. Sessions that selected it lose their model — pick another one.',
+  'admin.modelGroups.deleteError': 'Could not delete the balancer',
+  'admin.modelGroups.probe': 'Check',
+  'admin.modelGroups.resolving': 'Checking variants…',
+  'admin.modelGroups.resolveError': 'Could not check the balancer',
+  'admin.modelGroups.resolutionOk': 'Right now {provider}/{model} would be picked',
+  'admin.modelGroups.resolutionExhausted':
+    'No live variants — sending a message will be rejected',
+  'admin.modelGroups.resolutionDegraded':
+    'All live variants are degraded (a run of retryable errors): the turn still runs, but slower.',
+  'admin.modelGroups.rejection.provider_missing': 'provider is not in the catalog',
+  'admin.modelGroups.rejection.provider_disabled': 'provider is disabled',
+  'admin.modelGroups.rejection.model_missing': 'model is not in the catalog',
+  'admin.modelGroups.rejection.model_disabled': 'model is disabled',
+  'admin.modelGroups.rejection.access_denied': 'model is not available by ACL',
+  'admin.modelGroups.rejection.project_forbidden': 'pair is outside the project allowlist',
+  'admin.modelGroups.rejection.group_disabled': 'group is disabled',
+  'admin.modelGroups.rejection.group_empty': 'the group has no variants',
+  'admin.modelGroups.rejection.group_missing': 'the group is not in the registry',
+  'admin.modelGroups.disabledBadge': 'disabled',
+  'admin.modelGroups.restricted': 'restricted',
+  'admin.modelGroups.restrictedHint': 'Access is limited by ACL: not everyone sees this group.',
+  'admin.modelGroups.edit': 'Edit',
+  'admin.modelGroups.error.idRequired': 'Enter an identifier',
+  'admin.modelGroups.error.idFormat':
+    'Lowercase latin, digits, "-" and "_" only (up to 64 characters)',
+  'admin.modelGroups.error.variantsRequired': 'At least one variant is required',
+  'admin.modelGroups.error.variantsLimit': 'At most 16 variants',
+  'admin.modelGroups.error.providerRequired': 'Choose a provider',
+  'admin.modelGroups.error.modelRequired': 'Choose a model',
+  'admin.modelGroups.error.priorityRange': 'Priority is an integer from 0 to 1000',
+  'admin.modelGroups.error.weightRange': 'Weight is from 0.01 to 1000',
+  'admin.modelGroups.error.duplicatePair': 'This pair is already in the group',
 
   // Users
   'admin.users.title': 'Users',

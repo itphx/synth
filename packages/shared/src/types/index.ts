@@ -40,6 +40,8 @@ export * from './user.js';
 export * from './agent.js';
 // Провайдеры, модели, контекст-файлы, валюты (ADR-034)
 export * from './provider.js';
+// ADR-156: модель-группы (балансиры «одна логическая модель — несколько пар»)
+export * from './model-group.js';
 // LLM-чанки/ответы и дефолты Gateway (ADR-036)
 export * from './llm.js';
 // EventType/BusEvent — шина событий сессии (ADR-009/024)

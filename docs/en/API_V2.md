@@ -786,7 +786,7 @@ configuration (`metrics.enabled`, token) — [CONFIGURATION.md](./CONFIGURATION.
 | POST | `/api/v2/sessions/import` | backend | auth | Import a session from an export (the body is an export object + `import.project_id` — the target project, `import.source_session_id` (`sourceSessionId`) — the source marker, ≤ 200 characters). **Deduplication by the marker:** a repeated import with the same `source_session_id` into the same project **updates** the existing session and answers **200** with the additive `updated: true`; without a marker (or on the first import) — **201** and `updated: false`. On update the identity of the record is kept (`id`/`projectId`/`ownerId`/`createdAt`/`archivedAt`/`parentId` when the field is absent from the body), while the content and the metadata (title, settings, messages, plan fields, counters) are overwritten; the search scope is the sessions of the target project, and without a project — only the sessions of the current user. No LLM is started (materialization, ADR-089); the heavy-operation rate limit `limits.sessionOpsPerMinute` (default 10/60 s) → 429 `RATE_LIMITED` with `Retry-After` |
 | POST | `/api/v2/sessions/import-batch` | backend | auth | Batch import: `{sessions: [...]}` — 1..200 items, each an export body + `import`; they are processed **sequentially** by the same code as `/import` (dedup and defaults do not diverge) → **200** `{sessions:[{source_session_id, id, updated}], imported, updated}`. An item error aborts the batch: `{error:{code, message}, details:{imported, updated, source_session_id}}` (the already written items stay; a retry is idempotent thanks to the marker dedup). An invalid body (not an array, an empty array, over 200) or a non-object item → 400 `VALIDATION_ERROR`. One request = **one** hit of `limits.sessionOpsPerMinute`; 429 `RATE_LIMITED` + `Retry-After` |
 | GET | `/api/v2/sessions/:id/status` | both | auth | `{blocked, pending_count, processor_running}` |
-| POST | `/api/v2/sessions/:id/prompt` | both | auth | Enqueue a message, return an **SSE stream**; the `mode` field (`queue`\|`steer`\|`interrupt`, `queue` by default) — steering into the running turn (ADR-104, see below); **exception — a child subagent session: user input is blocked → `403 SUBAGENT_INPUT_BLOCKED`** (ADR-149, see below); `#name` snippets expand into `content` before the queue (ADR-126 §4; `/` commands are not expanded); `mentions?: [{kind,id,label,span}]` — `@user` mentions, the first one splits the message: before it goes to the agent, from it becomes a user-directed message (`metadata.userDirected`) without a turn + `message.mentioned` event (ADR-126 §2); `@file` in the agent part is read inside the workspace (≤5 MiB, text) and appended as a `<file path>` block (binary/outside → 400) |
+| POST | `/api/v2/sessions/:id/prompt` | both | auth | Enqueue a message, return an **SSE stream**; the `mode` field (`queue`\|`steer`\|`interrupt`, `queue` by default) — steering into the running turn (ADR-104, see below); **exception — a child subagent session: user input is blocked → `403 SUBAGENT_INPUT_BLOCKED`** (ADR-149, see below); `#name` snippets expand into `content` before the queue (ADR-126 §4; `/` commands are not expanded); `mentions?: [{kind,id,label,span}]` — `@user` mentions, the first one splits the message: before it goes to the agent, from it becomes a user-directed message (`metadata.userDirected`) without a turn + `message.mentioned` event (ADR-126 §2); `@file` in the agent part is read inside the workspace (≤5 MiB, text) and appended as a `<file path>` block (binary/outside → 400). When a model group is selected in the session (`settings.modelGroup`) and it has **no** live variant — `409 MODEL_GROUP_EXHAUSTED` with `details {group, reasons}` before attachments and queueing (§5.48) |
 | GET | `/api/v2/sessions/:id/prompt` | both | auth | System prompt composition (ADR-070): `manifest` + `history` + `promptState` + `lastPromptMeta` + `toolsDetail` (tools with `chars`/`estTokens` and the estimation flag, ADR-071 §2.8). `manifest.toolsPolicy`/`manifest.mcpPolicy` — the applied built-in/MCP policies (ADR-071 §2.3); entries: `tools` (stable/context) → `mcp.servers`/`mcp.tools`/`mcp.status` (volatile, not in `staticPrefixChars`). `history.excluded.disabled` includes messages suppressed together with a disabled turn |
 | GET | `/api/v2/sessions/:id/memory` | both | auth | Session memory for the “Memory” tab (ADR-107): `provider.active`, `scope.projectId`, `lastContext` — `facts`/`recall` blocks from the **last** turn (`chars`/`estTokens`/`status`, `null` when there were no turns), `facts.active` (active facts in scope), `projectMemory` (`{enabled}` — effective project policy; `null` for a session without a project), `indexes` (total/project/instance/ready/building/failed + `items`: id/name/scope/state/enabled/projectId; `stale` is computed by the plugin and is not returned here; for `instance` `enabled` is always true), `readiness` (`ready`/`degraded`/`unavailable`). No fact/chunk texts; access — session read (prefix guard), no duplicate checks |
 | GET | `/api/v2/sessions/:id/stats` | both | auth | Usage statistics (ADR-070): messages + recursive subagent usage (the `task` tool), aggregates per agent/user (`computeSessionStats`). Sums the `usage` of **each message** (a message = a provider call, ADR-118): the sum over a turn's messages = the turn cost; aux calls (title/QA/fork/derive/micro) appear only in the session counters and the `usage` rollup (`requests=1`, no `messages`) |
@@ -3986,6 +3986,72 @@ restored (their snapshot is deleted); the old snapshots without the
 execution point is unavailable, the directory is gone), the terminal stays
 `exited` with the saved output — it can be restarted manually
 (`POST /api/v2/terminals/:id/restart`).
+
+### 5.48 Model groups — `/api/v2/model-groups` (both, ADR-156)
+
+A model group (balancer) is one logical model made of several `provider+model`
+pairs plus a variant-selection strategy. In chat the group is chosen **instead**
+of the `settings.provider`/`settings.model` pair (the session field
+`settings.modelGroup` holds the group id), and the variant is resolved **at the
+turn boundary**: `settings.provider`/`settings.model` store the **actual** pair,
+so history, cost counters and events speak about the pair that really answered.
+Strategy/filter/failover semantics — [ROUTING.md](./ROUTING.md) §«Balancers:
+variant selection at the turn boundary».
+
+| Method | Path | Build | RBAC | Purpose / req-resp |
+|---|---|---|---|---|
+| GET | `/api/v2/model-groups` | both | auth | Paged: `{groups: ModelGroup[], total, offset, limit, next_offset}` (`limit` defaults to 100, cap 200, above — clamped; non-integer/negative → `400 VALIDATION_ERROR`). Only groups the requesting principal may use (group ACL — same semantics as a model, `canUseModel`); `?project_id=` — only groups with at least one variant allowed by the project (`project.llm.allowedModels`) |
+| GET | `/api/v2/model-groups/:id` | both | auth | `{group}`; `404 group_not_found` (no record **or** group outside the ACL — an outsider cannot tell “absent” from “forbidden”) |
+| GET | `/api/v2/model-groups/:id/resolution` | both | auth | Resolution diagnostics: `{resolution}`. Success — `{ok:true, group, variant:{provider, model, …}, degraded:boolean, rejected:[{provider?, model?, code, reason}]}`; no live variant — `{ok:false, code:'model_group_exhausted', groupId, total, reasons:[…]}` (`200`: a state, not a request error). Reason codes: `group_disabled`/`group_empty`/`group_missing`/`provider_missing`/`provider_disabled`/`model_missing`/`model_disabled`/`access_denied`/`project_forbidden`/`attempted` |
+| POST | `/api/v2/model-groups` | both | catalog write guard (managed — ADMIN, core — auth) | Upsert by `id` (create or **full** replace). Body: `{id, displayName?, description?, enabled?, strategy, variants:[{provider, model, priority?, weight?}], access?}` (snake_case forms of optional texts accepted too: `display_name`). `201` — created, `200` — replaced; response `{group}` |
+| PATCH | `/api/v2/model-groups/:id` | both | catalog write guard | Partial update: only the provided fields change (`id` from the path is immutable — a body with another `id` → `400`), `null` for an optional text clears it. Response `{group}` |
+| DELETE | `/api/v2/model-groups/:id` | both | catalog write guard | `204` (sessions that had the group selected keep going with the actual pair from `settings.provider`/`settings.model`) |
+
+**Validation (at the boundary, before writing).** Shape
+(`parseModelGroupInput`): `id` — a slug (lowercase latin, digits, `-`/`_`, up to
+64), `variants` — **1..16** unique `provider:model` pairs, `strategy` —
+`priority` | `least_busy` | `round_robin`, `priority` — 0..1000, `weight` —
+0.01..1000, `access` — same shape as for a model. Every variant must **exist in
+the catalog** (the provider exists and has such a model) — otherwise the chat
+selector would offer a group that cannot work. Violations — `400 VALIDATION_ERROR`
+with `details.field` (for an unknown pair — `details:{field:'variants', provider, model}`).
+An unknown strategy is **rejected**, not “falls back to priority”: a silent
+substitution changes the behaviour of the balancer.
+
+**Error codes.** `400 VALIDATION_ERROR` — body shape; `404 group_not_found` — no
+record (or ACL); `401 UNAUTHORIZED`/`403 FORBIDDEN` — auth/write guard;
+`409 MODEL_GROUP_EXHAUSTED` — message intake only (see below).
+
+**Session field `settings.modelGroup`** (camelCase, like the whole `settings` in
+the DTO): the group id. When set, the group is resolved at the turn boundary
+(unless the agent declared its own pair: **the agent pair wins over the group**),
+and `settings.provider`/`settings.model` are overwritten with the actual pair of
+the selected variant. Group missing/disabled/all variants dead — the turn does
+not start.
+
+**Rejection on message intake.** `POST /api/v2/sessions/:id/prompt` checks the
+group before attachments and before queueing (same resolver as the engine):
+`409 MODEL_GROUP_EXHAUSTED` with `details:{group, reasons:[{provider?, model?, code, reason}]}` —
+the message is not queued and the user sees what exactly is dead
+(`provider_disabled`, `model_missing`, `access_denied`, `project_forbidden`, `attempted`, …).
+Inside the engine the same rejection arrives as `errorType:'model_group_exhausted'`
+and is **terminal** for the turn (a retry cannot change the variant set).
+
+**Failover on a step retry.** When the first LLM call of a step fails with a
+retryable error (`rate_limit`, `provider_busy`, network/5xx), the retry goes to
+the **next live variant** of the group (a process-wide registry of tried pairs,
+keyed by session + turn); at most **3** variants per turn, after that the old
+behaviour applies (the same pair, the original provider error). All variants
+tried — `model_group_exhausted` with an `attempted` reason per variant.
+
+**Event.** Every mutation publishes `models.updated` with `{action:'group'}` into
+the instance channel (the same seam as models/providers): a group is part of the
+model-selection catalog, and without the event the chat selector would show the
+old composition until a page reload. The client re-reads `GET /api/v2/model-groups`.
+
+**Storage.** Port `StorageContext.modelGroups` (`DocumentRepository<ModelGroup>`, ADR-096):
+file `{dataDir}/model-groups/<id>.json` (atomic tmp→rename write, ADR-005),
+in-memory and PostgreSQL (`documents(kind='model-group')`).
 
 ## 6. Sources
 

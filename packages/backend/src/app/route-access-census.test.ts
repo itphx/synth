@@ -348,6 +348,12 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   // Частичное обновление модели (`displayName`/цены/окно/enabled) — мутация
   // каталога инстанса: тот же write-guard, что у DELETE модели.
   r('PATCH', '/api/v2/models/:id', G_ADMIN, [403], { body: {} }),
+  // ADR-156: модель-группы (балансиры) — чтение в пределах `requireAuth`,
+  // мутации под тем же write-guard'ом каталога (в managed — ADMIN).
+  r('GET', '/api/v2/model-groups/:id', G_AUTH, [404]),
+  r('GET', '/api/v2/model-groups/:id/resolution', G_AUTH, [404]),
+  r('PATCH', '/api/v2/model-groups/:id', G_ADMIN, [403], { body: {} }),
+  r('DELETE', '/api/v2/model-groups/:id', G_ADMIN, [403]),
   r('GET', '/api/v2/context/files/:name', G_ADMIN_CONTEXT_FILES, [403]),
   r('POST', '/api/v2/context/files/:name', G_ADMIN_CONTEXT_FILES, [403], { body: {} }),
   r('POST', '/api/v2/context/files/:name/restore_to_default', G_ADMIN_CONTEXT_FILES, [403], { body: {} }),

@@ -268,6 +268,18 @@ import { createLocalOwnerResolver, LOCAL_USER_ID } from '../local-owner.js';
 // ACL моделей: единый резолвер доступа (роли/пользователи/группы) и его шов для
 // точек входа — HTTP, WS и движок спрашивают один и тот же объект.
 import { resolveSessionModelAccessPrincipal, type ModelAccessGate, type ModelAccessPrincipal } from '../../models/model-access.js';
+// ADR-156: модель-группы (балансиры) — сервис резолва варианта, проба загрузки
+// (реестр планировщика), окно здоровья вариантов и реестр опробованных в ходу
+// пар (failover на повторе шага).
+import {
+  createModelGroupAttempts,
+  createModelGroupHealth,
+  createModelGroupLoadProbe,
+  createModelGroupService,
+  type ModelGroupPairKey,
+  type ModelGroupResolution,
+} from '../../models/model-groups.js';
+import { resolveProjectConstraints } from '../../models/project-llm.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
 import { ProviderLoadRegistry, createBootStartGate } from '../../engine/llm/concurrency.js';
 import type { StandaloneConfig } from '../app.js';
@@ -2160,6 +2172,52 @@ export async function createStandaloneDeps(
     isLocalOwner: (ownerId) => localOwnerResolver.isLocalOwner(ownerId),
   };
 
+  // ADR-156: модель-группы (балансиры «одна логическая модель — несколько пар»).
+  //
+  // Резолв варианта — один шов на все пути (граница хода в движке и приём
+  // сообщения в HTTP): тот же сервис, тот же каталог (`providerCache`/
+  // `modelCache`), тот же ACL (принципал владельца) и те же проектные
+  // ограничения — иначе UI показал бы одну модель, а ход пошёл бы другой.
+  const modelGroupHealth = createModelGroupHealth();
+  // ADR-156: реестр опробованных в ходу вариантов — топливо failover на повторе
+  // шага (первый вызов упал retryable-ошибкой → повтор идёт следующим живым
+  // вариантом, а не в тот же лимит). Состояние процесса, ключ — сессия + ход,
+  // поэтому рестарт/новая реплика начинают список заново.
+  const modelGroupAttempts = createModelGroupAttempts();
+  const modelGroupService = createModelGroupService({
+    groups: storageContext.modelGroups,
+    // `undefined` — провайдера нет в кэше каталога (не отбраковываем: каталог
+    // может быть не догружен); `null` — его нет вовсе.
+    provider: (name) => {
+      const provider = providerCache.get(name);
+      return provider ? { enabled: provider.enabled !== false, concurrency: provider.concurrency } : undefined;
+    },
+    model: (providerName, modelId) => findCatalogModel(providerName, modelId),
+    load: createModelGroupLoadProbe(
+      () => providerLoadRegistry.snapshot(),
+      { concurrencyOf: (name) => providerCache.get(name)?.concurrency },
+    ),
+    health: modelGroupHealth,
+  });
+  /**
+   * ADR-156: разрешить вариант группы для сессии — принципал владельца и
+   * проектные ограничения считаются здесь, а не у каждого вызывающего.
+   */
+  const resolveModelGroupForSession = async (args: {
+    groupId: string;
+    session: { ownerId?: string; userId?: string; projectId?: string };
+    exclude?: readonly ModelGroupPairKey[];
+  }): Promise<ModelGroupResolution> => {
+    const project = args.session.projectId
+      ? await projectStore.load(args.session.projectId).catch(() => null)
+      : null;
+    return await modelGroupService.resolve(args.groupId, {
+      principal: await resolveModelAccessPrincipal(args.session),
+      projectConstraints: resolveProjectConstraints(project),
+      ...(args.exclude && args.exclude.length > 0 ? { exclude: args.exclude } : {}),
+    });
+  };
+
   // Workstream A1: снимок метаданных инстанса для read-only тула `synth_info`.
   // Секретов нет: `localKeyPresent` — только факт существования файла (не
   // читаем), `apiKeyConfigured` — только флаг наличия значения.
@@ -2397,6 +2455,11 @@ export async function createStandaloneDeps(
     // на шаге подготовки хода: cron/таймеры/фон/steering/`task` идут им же).
     resolveModelAccess,
     resolveModelAccessPrincipal,
+    // ADR-156: модель-группа (балансир) — резолв варианта на границе хода;
+    // выбранная пара фиксируется в настройках сессии (`_applySessionModelPair`),
+    // а реестр опробованных делает повтор шага failover'ом на следующий вариант.
+    resolveModelGroupVariant: resolveModelGroupForSession,
+    modelGroupAttempts,
     ...(config.llmMaxTokens !== undefined ? { defaultMaxOutputTokens: config.llmMaxTokens } : {}),
     // ADR-115: `attachments.workspaceFallback` — материализация отброшенных
     // вложений в workspace; live-конфиг (проверяется на каждый ход).
@@ -2444,6 +2507,9 @@ export async function createStandaloneDeps(
     metrics,
     // Планировщик обращений к провайдерам (п.9): единый реестр загрузки.
     loadRegistry: providerLoadRegistry,
+    // ADR-156: здоровье вариантов модель-групп — окно последних исходов
+    // LLM-вызовов (хук `GatewayProvider.onCallOutcome`); метрики не дублируются.
+    modelGroupHealth,
     // ADR-107: телеметрия блоков памяти в промпте хода
     // (`synth_memory_context_*`).
     ...(memoryTelemetry ? { onMemoryContext: memoryTelemetry.recordContext } : {}),
@@ -3545,6 +3611,11 @@ export async function createStandaloneDeps(
     modelCache,
     // ACL моделей: один шов для HTTP-фабрик, WS-канала и движка (`ModelAccessGate`).
     modelAccessGate,
+    // ADR-156: резолв варианта модель-группы — проверка «есть ли живой
+    // вариант» на приёме сообщения (тот же резолвер, что у движка).
+    resolveModelGroupVariant: resolveModelGroupForSession,
+    /** ADR-156: реестр групп — HTTP-фабрика `/api/v2/model-groups` и админка. */
+    modelGroupService,
     modelWindowLoader,
     contextOptimizer,
     toolRegistry,

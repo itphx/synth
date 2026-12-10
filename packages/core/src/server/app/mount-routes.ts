@@ -17,7 +17,7 @@ import {
   browserProfileCatalog,
   type ExecutionProfileCatalog,
   createProjectPlanRoutes, createProjectLogRoutes,
-  createProviderRoutes, createModelRoutes, createAgentRoutes, createFsRoutes,
+  createProviderRoutes, createModelRoutes, createModelGroupRoutes, createAgentRoutes, createFsRoutes,
   createGitRoutes, createSshKeyRoutes, createAgentSshKeyRoutes,
   createQueueRoutes, createMessageRoutes, createSettingsRoutes,
   createDictionaryRoutes, createMcpRoutes, createMcpRegistryRoutes, createEventRoutes, createSchedulerRoutes,
@@ -359,8 +359,9 @@ export function mountStandaloneRoutes(
       // ACL моделей: 403 `MODEL_FORBIDDEN` на приёме промпта и установке пары в
       // настройки — тот же шов, что у WS-канала и движка (принципал — владелец сессии).
       modelAccess: deps.modelAccessGate,
-      // Снимок ролей запросившего: в standalone он же — владелец (`local`) и внутри
-      // резолвера получает `ADMIN` (инвариант 19); групп в standalone нет.
+      // ADR-156: модель-группа (балансир) — на приёме сообщения проверяем, что
+      // жив хоть один вариант (`409 MODEL_GROUP_EXHAUSTED` до очереди).
+      resolveModelGroupVariant: deps.resolveModelGroupVariant,
       // Отключённые провайдер/модель отклоняются до постановки в очередь
       // (каталог — `providerCache`/`modelCache`; нет записи — не блокируем).
       llmAvailability: {
@@ -710,6 +711,32 @@ export function mountStandaloneRoutes(
     // моделей (`project.llm.allowedModels`). Фильтр до пагинации.
     getProjectLlm: projectLlmOf,
   }));
+
+  // ADR-156: модель-группы (балансиры «одна логическая модель — несколько
+  // пар»). Ресурс — часть каталога выбора модели: мутации публикуют тот же
+  // `models.updated` (`action:'group'`), что и правки моделей.
+  app.route('/api/v2/model-groups', createModelGroupRoutes(
+    auth,
+    deps.storageContext.modelGroups,
+    {
+      // Каталог: вариант группы обязан существовать (иначе в селекте
+      // появилась бы группа, которая гарантированно не работает).
+      providerStore,
+      modelStore,
+      // ACL группы — тот же принципал, что у списка моделей.
+      getPrincipal: () => resolveSessionModelAccessPrincipal({
+        session: { ownerId: LOCAL_USER_ID },
+        gate: deps.modelAccessGate,
+      }),
+      // `?project_id=` — группа показывается, если проектом разрешён хоть
+      // один её вариант (`project.llm.allowedModels`).
+      getProjectLlm: projectLlmOf,
+      onModelsChanged: modelsChangedPublisher(eventBus),
+      // Тот же сервис, что у движка: `GET /:id/resolution` показывает, какие
+      // варианты сейчас живы (диагностика настройки балансира).
+      service: deps.modelGroupService,
+    },
+  ));
 
   // Agents
   // ADR-126/ADR-089: ролевой промпт агента (`role_prompt` в теле POST)

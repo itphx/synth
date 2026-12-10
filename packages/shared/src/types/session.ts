@@ -267,6 +267,16 @@ export type ReasoningLevel = 'default' | 'none' | 'low' | 'medium' | 'high';
 export interface SessionSettings {
   provider?: string;
   model?: string;
+  /**
+   * ADR-156: id модель-группы (балансира), выбранной в чате.
+   *
+   * Группа задана — пара `provider`/`model` хранит **фактический результат**
+   * резолва варианта (выбор делается на границе хода и фиксируется в этих же
+   * полях): в историю, счётчики и события идёт фактическая пара, а группа —
+   * только «как выбрано». Правило приоритета: явная пара агента сильнее
+   * группы (агент объявил модель — балансир не участвует).
+   */
+  modelGroup?: string;
   /** Уровень размышлений модели. Для openai/generic — reasoning_effort, anthropic — thinking, ollama — think. */
   reasoningLevel?: ReasoningLevel;
   /**

@@ -160,6 +160,75 @@ LLM
 
 Код: `packages/core/src/engine/orchestrator/routing.ts` (`resolveAgentModelPair`, `routeProvider`), `packages/core/src/engine/orchestrator/phases/process-early.ts` (микро-слой), `packages/core/src/engine/tools/task/tool.ts` (саб-агент и продолжение), `packages/core/src/server/routes/agents.ts` (запись пары), `packages/core/src/server/routes/sessions.ts` (пред-проверка на приёме сообщения).
 
+### Балансиры: выбор варианта на границе хода (ADR-156)
+
+Модель-группа — именованный балансир из нескольких пар `provider+model`
+(`shared/src/types/model-group.ts`, CRUD — §5.48 API). В сессии хранится только id
+группы (`settings.modelGroup`); конкретная пара определяется при ходе.
+
+**Порядок выбора (для сессии):**
+
+1. явная пара **агента** (`AgentDefinition.provider`/`model`) — она авторитетна,
+   группа не участвует;
+2. `settings.modelGroup` — балансир резолвит вариант (ниже);
+3. пара сессии/сообщения или роутер по категории (разделы выше).
+
+**Где проходит граница.** Резолв делается **один раз на ход** — до первого
+LLM-вызова, а не перед каждым шагом: смена `num_ctx` посреди хода перезагружает
+локальную модель, а шаги разъехались бы по моделям (стоимость/контекст считались бы
+по разным окнам). Выбранная пара **фиксируется** в `settings.provider`/`settings.model`
+— поэтому в историю, счётчики и события попадает **фактическая** пара, а
+`settings.modelGroup` остаётся «как выбрано».
+
+**Стратегии** (`strategy` группы):
+
+| Стратегия | Что выбирает |
+|---|---|
+| `priority` (дефолт) | первый живой вариант по возрастанию `priority` (0..1000), при равенстве — по порядку в массиве `variants` |
+| `least_busy` | минимум `inFlight / limit` (лимит — `ProviderConfig.concurrency`, иначе `llm.defaultConcurrency`), при равенстве — по `priority` |
+| `round_robin` | циклически по вариантам (курсор на группу в памяти процесса; после рестарта — с начала) |
+
+**Фильтры (до стратегии).** Вариант отбрасывается, если провайдера/модели нет в
+каталоге, они выключены администратором, пара вне **ACL модели** (`canUseModel`) или
+вне **allowlist проекта** (`project.llm.allowedModels`) — балансир не обходит
+ограничения. Осталось ноль живых — `model_group_exhausted` **с причиной по каждому
+варианту** (а не «нет модели»): на приёме сообщения это `409 MODEL_GROUP_EXHAUSTED`,
+в движке — терминальный отказ хода.
+
+**Деградация.** Вариант с последними 3 retryable-исходами подряд (`rate_limit`,
+`provider_busy`, 5xx) опускается в конец списка (но не исключается): если живых
+«здоровых» не осталось, ход всё равно идёт — `degraded: true` в диагностике
+`GET /model-groups/:id/resolution`. Успешный вызов сбрасывает серию.
+
+**Failover на повторе шага (главное).** Если первый LLM-вызов шага
+упал retryable-ошибкой до первого токена, повтор шага (существующий цикл ретраев
+`queue/processor.ts` + таксономия `engine/llm-error.ts`) идёт **следующим живым
+вариантом** группы:
+
+- опробованные в этом ходу пары помнятся в in-memory реестре на процесс
+  (`ModelGroupAttempts`; ключ — сессия + ход/`stream_id`, так что список живёт ровно
+  один ход и сбрасывается с новой репликой/успешным завершением);
+- повтор вызывает резолв с `exclude` — опробованные пары отбрасываются с причиной
+  `attempted`; не больше **3** вариантов на ход;
+- после лимита failover прекращается: повтор идёт на том же варианте, а терминальной
+  причиной становится **исходная ошибка провайдера** (политика ретраев не меняется);
+- вариантов не осталось (все опробованы/отбракованы) — `model_group_exhausted` с
+  причинами; исход терминален: внутри хода состав вариантов не меняется.
+
+**Приём сообщения.** `POST /api/v2/sessions/:id/prompt` резолвит группу до
+вложений и постановки в очередь: мёртвая группа → `409 MODEL_GROUP_EXHAUSTED`
+(сообщение не встаёт в очередь). Событие каталога после любой мутации группы —
+`models.updated {action:'group'}`.
+
+Код: `packages/core/src/models/model-groups.ts` (`resolveGroupVariant`,
+`createModelGroupHealth`, `createModelGroupAttempts`, `createModelGroupService`),
+`packages/core/src/engine/orchestrator/routing.ts` (`routeProvider`),
+`packages/core/src/engine/orchestrator/phases/process-setup.ts` (терминальный
+`model_group_exhausted`), `packages/core/src/server/routes/model-groups.ts`,
+`packages/core/src/server/routes/sessions.ts` (пред-проверка), хук здоровья —
+`packages/core/src/engine/gateway/gateway-provider.ts` (`onCallOutcome`).
+Решение — [arch_decisions/adr-156-model-groups.md](./arch_decisions/adr-156-model-groups.md).
+
 ---
 
 ## Примеры прохождения запросов

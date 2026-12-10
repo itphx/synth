@@ -11,7 +11,7 @@
  * `NOT NULL`, пустых/битых документов в БД не бывает), `delete` идемпотентен.
  */
 
-import type { AgentDefinition, ModelConfig, ProviderConfig } from '@itphx/synth-shared';
+import type { AgentDefinition, ModelConfig, ModelGroup, ProviderConfig } from '@itphx/synth-shared';
 import type { DocumentRepository } from '@itphx/synth-core';
 import type { PostgresConnection } from '../pool.js';
 import { jsonbParam } from '../json-param.js';
@@ -24,6 +24,13 @@ export type ModelDocument = ModelConfig;
 
 /** Документ-агент. */
 export type AgentDocument = AgentDefinition;
+
+/**
+ * ADR-156: документ модель-группы (балансира) — тот же generic-порт, отдельный
+ * `kind`. DDL не нужен: `documents.kind` — свободный текст (`NOT NULL` без
+ * CHECK), новая запись не задевает существующие виды документов.
+ */
+export type ModelGroupDocument = ModelGroup;
 
 /**
  * Tombstone удалённой модели (`RemovedModelRecord` из core): та же таблица
@@ -40,7 +47,7 @@ export type ModelRemovalDocument = {
 /** Собрать `DocumentRepository<T>` поверх таблицы `documents` для заданного `kind`. */
 export function createDocumentPort<T>(
   conn: PostgresConnection,
-  kind: 'provider' | 'model' | 'agent' | 'model-removal',
+  kind: 'provider' | 'model' | 'agent' | 'model-removal' | 'model-group',
 ): DocumentRepository<T> {
   return {
     async load(key: string): Promise<T | null> {

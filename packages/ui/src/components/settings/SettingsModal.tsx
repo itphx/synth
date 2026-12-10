@@ -54,6 +54,7 @@ import { SessionsPanel } from "../admin/SessionsPanel"
 import { ProjectsPanel } from "../admin/ProjectsPanel"
 import { ProvidersPanel } from "../admin/ProvidersPanel"
 import { ModelsPanel } from "../admin/ModelsPanel"
+import { ModelGroupsPanel } from "../admin/ModelGroupsPanel"
 import { AgentsPanel } from "../admin/AgentsPanel"
 import { ContextPanel } from "../admin/ContextPanel"
 import { UsersPanel } from "../admin/UsersPanel"
@@ -376,6 +377,7 @@ export const SettingsModal = () => {
             {activePage === "projects" && <ProjectsPanel />}
             {activePage === "providers" && <ProvidersPanel />}
             {activePage === "models" && <ModelsPanel />}
+            {activePage === "modelGroups" && <ModelGroupsPanel />}
             {activePage === "agents" && <AgentsPanel />}
             {activePage === "context" && <ContextPanel />}
             {activePage === "users" && <UsersPanel />}

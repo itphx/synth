@@ -65,6 +65,8 @@ vi.mock('@/lib/api/synthApi', async (importOriginal) => {
       ...actual.synthApi,
       getProviders: vi.fn(async () => ({ providers: [], default_provider: '' })),
       getModelGroups,
+      // ADR-156: реестр балансиров — отдельный запрос; здесь он пуст.
+      listModelGroups: vi.fn(async () => ({ groups: [], total: 0, offset: 0, limit: 200, next_offset: null })),
       updateSession: vi.fn(async () => ({})),
     },
   }
