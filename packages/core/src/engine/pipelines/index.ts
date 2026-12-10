@@ -86,6 +86,7 @@ export type {
 } from './step-context.js';
 export {
   PipelineEngineError,
+  PipelineStepProviderError,
   isStepGateOutcome,
   NoopPipelineExitHandler,
   PIPELINE_ERROR_CODES,

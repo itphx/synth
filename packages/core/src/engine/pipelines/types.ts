@@ -116,6 +116,28 @@ export class PipelineEngineError extends Error {
 }
 
 /**
+ * Отказ резолвера провайдера шага, у которого есть **свой код причины**.
+ *
+ * Резолвер шага возвращает `null` там, где «провайдер не собран» (шаг падает с
+ * `pipeline.provider_not_found`), но нерезрешимая пара агента шага — это другой
+ * случай: она называет причину (`agent_model_unknown`/`agent_model_ambiguous`/
+ * `agent_provider_unknown`, этап «модель агента авторитетна»). Резолвер бросает
+ * эту ошибку, исполнитель вида `agent` превращает её в результат шага
+ * `{status:'failed', error:{code, message}}` — код и текст причины доходят до
+ * шага/прогона как есть, без подмены модели дефолтной.
+ */
+export class PipelineStepProviderError extends Error {
+  /** Код ошибки шага (причина отказа резолва пары). */
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'PipelineStepProviderError';
+    this.code = code;
+  }
+}
+
+/**
  * Дефолтные `provider`/`model` инстанса для шага пайплайна (ADR-089).
  *
  * Тот же seam, что у funnel'а сессий (`deps.resolveLlmDefaults`): источник
@@ -151,7 +173,9 @@ export interface PipelineStepLlmRuntime {
    *
    * Резолвер получает контекст шага: режим, агент и вход могут влиять на
    * выбор модели. `null`/`undefined` — провайдер не настроен (шаг падает с
-   * `pipeline.provider_not_found`).
+   * `pipeline.provider_not_found`). `PipelineStepProviderError` — резолвер
+   * называет **свою** причину отказа (нерезрешимая пара агента шага): шаг
+   * падает с её кодом, а не с общим «провайдер не найден».
    */
   resolveProvider: (
     ctx: StepExecutionContext,

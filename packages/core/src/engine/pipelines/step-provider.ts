@@ -8,14 +8,23 @@
  * не на модель. Здесь — единая точка резолвинга (её используют обе точки
  * сборки: `server/app/deps.ts` ядра и `backend/app/deps.ts`).
  *
- * Приоритет:
- *  1. `agent.provider`/`agent.model` (пустая строка — «не задано»);
- *  2. дефолты инстанса (`resolveLlmDefaults`: runtime-пара → config);
- *  3. `defaultModel` конфига провайдера — только для модели.
+ * Пара агента **авторитетна** — тем же швом, что у хода и саб-агента
+ * (`resolveAgentModelPair`): объявил агент шага `provider` и/или `model` —
+ * пара достраивается по каталогу моделей / `provider.defaultModel`, а половины
+ * из настроек инстанса не подмешиваются:
+ *  1. обе половины заданы — берутся как есть;
+ *  2. задан только `provider` — модель из `provider.defaultModel`;
+ *  3. задана только `model` — провайдер по каталогу, совпадение единственное.
  *
- * Модель чужого провайдера не наследуется: если агент переключил провайдера,
- * `defaults.model` (пара инстанса) относится к другому провайдеру и не
- * подставляется — берётся `defaultModel` самого провайдера.
+ * Дефолты инстанса (`resolveLlmDefaults`: runtime-пара → config) участвуют
+ * **только** когда агент не объявил пару вовсе; `defaultModel` конфига
+ * провайдера там — фоллбек модели (прежнее поведение шага).
+ *
+ * Отказ резолва пары — не тихий уход на дефолтную модель, а ошибка шага с
+ * кодом причины (`agent_model_unknown`/`agent_model_ambiguous`/
+ * `agent_provider_unknown` — `PipelineStepProviderError`): шаг не исполняется
+ * чужой моделью. Ненастроенный провайдер/сбой сборки по-прежнему дают `null`
+ * (шаг падает с `pipeline.provider_not_found`) — поведение прежнее.
  *
  * Sampling (`topP`/`topK`) и температура агента уходят **в создание**
  * провайдера (`ProviderFactory.create`), поэтому `applyStepTemperature` в
@@ -28,7 +37,12 @@
 import type { AgentDefinition } from '@itphx/synth-shared';
 
 import type { BaseProvider, ProviderConfig } from '../../providers/base.js';
-import type { PipelineLlmDefaults, StepExecutionContext } from './types.js';
+import {
+  agentModelPairFailureText,
+  resolveAgentModelPair,
+  type AgentModelPairFailure,
+} from '../orchestrator/routing.js';
+import { PipelineStepProviderError, type PipelineLlmDefaults, type StepExecutionContext } from './types.js';
 
 /** Конфиг провайдера инстанса — минимум, который нужен резолверу шага. */
 export interface PipelineStepProviderConfigLike {
@@ -45,6 +59,13 @@ export interface PipelineStepProviderDeps<TSharedConfig extends PipelineStepProv
     | Promise<PipelineLlmDefaults | undefined>;
   /** Конфиг провайдера по имени (`null` — не настроен/не разрешён политикой). */
   loadProviderConfig: (name: string) => TSharedConfig | undefined | null;
+  /**
+   * Провайдеры каталога, у которых есть модель с таким именем — резолв пары
+   * агента шага «модель без провайдера» (`resolveAgentModelPair`). Не задан —
+   * такая половина не резолвится (отказ `agent_model_unknown`): угадывать
+   * провайдера нельзя.
+   */
+  resolveModelProviders?: (model: string) => string[];
   /** Конфиг инстанса → конфиг ядра (`toCoreProviderConfig`). */
   toProviderConfig: (shared: TSharedConfig, model: string) => ProviderConfig;
   /**
@@ -69,11 +90,17 @@ export type PipelineStepAgentProviderFields = Pick<
 >;
 
 /**
- * Резолвинг провайдера агентского шага: агент → дефолты инстанса.
+ * Резолвинг провайдера агентского шага: пара агента (`resolveAgentModelPair`)
+ * → дефолты инстанса, если пара не объявлена.
  *
  * Возвращает `null`, если провайдер не задан или не настроен — шаг падает с
  * `pipeline.provider_not_found` (поведение прежнее). Ошибка сборки провайдера
  * наружу не выходит: она тоже означает «провайдер не собран».
+ *
+ * Бросает `PipelineStepProviderError` с кодом причины, если агент шага объявил
+ * пару, а разрешить её нельзя (нет модели в каталоге, неоднозначный провайдер,
+ * провайдер без дефолтной модели): молча ходить дефолтной моделью нельзя —
+ * пара агента авторитетна, как и у хода.
  */
 export async function resolvePipelineStepProvider<TSharedConfig extends PipelineStepProviderConfigLike>(
   ctx: Pick<StepExecutionContext, 'step'>,
@@ -81,25 +108,48 @@ export async function resolvePipelineStepProvider<TSharedConfig extends Pipeline
 ): Promise<BaseProvider | null> {
   try {
     const agent = ctx.step?.agent as PipelineStepAgentProviderFields | undefined;
-    const defaults = await deps.resolveLlmDefaults();
 
     // Пустая строка в конфиге агента — «не задано» (паритет с `task`).
     const agentProvider = agent?.provider?.trim() || undefined;
-    const providerName = agentProvider ?? defaults?.provider?.trim();
-    if (!providerName) return null;
+    const agentModel = agent?.model?.trim() || undefined;
+
+    let providerName: string;
+    let model: string;
+    if (agentProvider || agentModel) {
+      // Пара объявлена агентом шага — она авторитетна: недостающая половина
+      // резолвится по каталогу/реестру, а не из дефолтов инстанса.
+      const pair = resolveAgentModelPair(
+        { provider: agentProvider, model: agentModel },
+        {
+          providerLoader: (name) => deps.loadProviderConfig(name) ?? null,
+          ...(deps.resolveModelProviders
+            ? { resolveModelProviders: deps.resolveModelProviders }
+            : {}),
+        },
+      );
+      if (pair.failure || !pair.provider) {
+        const failure: AgentModelPairFailure = pair.failure
+          ?? { code: 'agent_model_unknown', ...(agentModel ? { model: agentModel } : {}) };
+        throw new PipelineStepProviderError(
+          failure.code,
+          agentModelPairFailureText(failure, ctx.step?.agent?.id),
+        );
+      }
+      providerName = pair.provider;
+      model = pair.model ?? '';
+    } else {
+      // Агент пару не объявлял — работает пара инстанса (прежний путь шага).
+      const defaults = await deps.resolveLlmDefaults();
+      const defaultsProvider = defaults?.provider?.trim();
+      if (!defaultsProvider) return null;
+      const defaultsConfig = deps.loadProviderConfig(defaultsProvider);
+      if (!defaultsConfig) return null;
+      providerName = defaultsProvider;
+      model = defaults?.model?.trim() || defaultsConfig.defaultModel?.trim() || '';
+    }
 
     const sharedConfig = deps.loadProviderConfig(providerName);
     if (!sharedConfig) return null;
-
-    // Модель: агент → дефолт инстанса (только для его же провайдера) → дефолт
-    // провайдера.
-    const defaultsProvider = defaults?.provider?.trim();
-    const inheritDefaultsModel = !agentProvider || agentProvider === defaultsProvider;
-    const model =
-      agent?.model?.trim() ||
-      (inheritDefaultsModel ? defaults?.model?.trim() : undefined) ||
-      sharedConfig.defaultModel?.trim() ||
-      '';
 
     // Sampling агента: `0`/отрицательное — «не задано» (как у `task`).
     const topP = agent?.topP && agent.topP > 0 ? agent.topP : undefined;
@@ -113,8 +163,10 @@ export async function resolvePipelineStepProvider<TSharedConfig extends Pipeline
       topK,
     );
     return deps.wrapProvider ? deps.wrapProvider(created) : created;
-  } catch {
-    // Провайдер не собран — шаг упадёт с `pipeline.provider_not_found`.
+  } catch (err) {
+    // Отказ пары агента — причина называется кодом шага, а не «провайдер не найден».
+    if (err instanceof PipelineStepProviderError) throw err;
+    // Прочее (провайдер не собран) — шаг упадёт с `pipeline.provider_not_found`.
     return null;
   }
 }

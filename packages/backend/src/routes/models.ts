@@ -1,7 +1,9 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import type { AuthKit } from '../auth/middleware.js';
 import type { DefaultModelPair, DocumentRepository, JsonStoreLike } from '@itphx/synth-core';
 import type { RemovedModelRecord } from '@itphx/synth-core';
+// ACL моделей: принципал запроса приходит из точки сборки (правило — в core).
+import type { ModelAccessPrincipal } from '@itphx/synth-core';
 import type { AgentDefinition, ModelConfig, ProviderConfig } from '@itphx/synth-shared';
 import { createModelRoutes as createCoreModelRoutes } from '@itphx/synth-core';
 import type { ModelsChangedHook } from '@itphx/synth-core';
@@ -31,6 +33,14 @@ export interface ModelRoutesDefaultOptions {
    * ключа больше нет, он живёт в vault/окружении.
    */
   resolveApiKey?: (provider: ProviderConfig) => Promise<{ value: string; source: string }>;
+  /**
+   * Принципал запроса для ACL моделей (`ModelConfig.access`): `GET /` отдаёт
+   * только доступные ему модели. Собирается в точке сборки
+   * (`app/mount-routes.ts`) — вариантов «кто запрашивает» здесь не разводят.
+   */
+  getPrincipal?: (
+    c: Context,
+  ) => ModelAccessPrincipal | null | undefined | Promise<ModelAccessPrincipal | null | undefined>;
 }
 
 /**
@@ -67,6 +77,9 @@ export function createModelRoutes(
       ...(defaults.removals ? { removals: defaults.removals } : {}),
       ...(defaults.onModelsChanged ? { onModelsChanged: defaults.onModelsChanged } : {}),
       ...(defaults.resolveApiKey ? { resolveApiKey: defaults.resolveApiKey } : {}),
+      // ACL моделей: `GET /` фильтрует каталог по принципалу запроса (недоступная
+      // модель не попадает ни в список, ни в `total`, ни в `next_offset`).
+      ...(defaults.getPrincipal ? { getPrincipal: defaults.getPrincipal } : {}),
       messages: {
         idRequired: (c) => t('errors.validation.idRequired', undefined, c),
         modelNotFound: (c) => t('errors.notFound.model', undefined, c),

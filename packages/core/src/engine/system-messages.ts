@@ -542,6 +542,9 @@ export const SYSTEM_MESSAGES = {
   'router.provider_disabled': 'Provider {provider} is disabled by the administrator',
   'router.provider_unspecified': 'unspecified',
   'router.model_disabled': 'Model {provider}/{model} is disabled by the administrator',
+  // ACL модели (доступ по ролям/пользователям/группам): пара доступна в каталоге,
+  // но не этому пользователю — ход не начинается (fail-closed).
+  'router.model_forbidden': 'Model {provider}/{model} is not available for this user',
   'router.escalation': 'Escalated to {provider}/{model}: {reason}',
   'router.context_length_exceeded': 'Context window exceeded',
   'router.rate_limit_exceeded': 'Request rate limit exceeded',

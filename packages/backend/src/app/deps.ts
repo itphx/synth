@@ -264,6 +264,9 @@ import {
   createSessionRepositoryHistorySource,
   // Резолв пары агента: поиск провайдеров по имени модели (каталог инстанса).
   modelProvidersOf,
+  // ACL моделей: принципал владельца сессии выводится единым резолвером ядра —
+  // иначе HTTP/WS/движок разошлись бы в «кому доступна модель».
+  resolveSessionModelAccessPrincipal,
 } from '@itphx/synth-core';
 import type { ArchiveLookupDeps } from '@itphx/synth-core';
 import type { BootRecoveryPlan } from '@itphx/synth-core';
@@ -274,6 +277,9 @@ import type {
   StorageContext,
   AutomationRuntime,
   BaseProvider,
+  ModelAccessGate,
+  ModelAccessHolder,
+  ModelAccessPrincipal,
   PipelinePermissionDeps,
   PipelineRunRecord,
   PluginEmbedFn,
@@ -1892,6 +1898,66 @@ export async function createBackendDeps(
     return model ? model.enabled !== false : undefined;
   };
 
+  /**
+   * Запись каталога по паре — тот же поиск, что у `resolveModelEnabled`
+   * (`<provider>/<model>`, id модели, затем по `ModelConfig.name`): один разбор
+   * пары на все проверки каталога.
+   */
+  const findCatalogModel = (providerName: string, modelId: string): ModelConfig | undefined => {
+    const direct = modelCache.get(`${providerName}/${modelId}`) ?? modelCache.get(modelId);
+    if (direct) return direct;
+    for (const candidate of modelCache.values()) {
+      if (candidate.provider !== providerName) continue;
+      if (candidate.name === modelId) return candidate;
+    }
+    return undefined;
+  };
+
+  /**
+   * ACL модели по каталогу (`ModelConfig.access`): `undefined` — записи нет,
+   * не блокируем (как и у `resolveModelEnabled`). Тот же резолвер получают
+   * HTTP-приём промпта, WS-канал, список каталога и движок.
+   */
+  const resolveModelAccess = (
+    providerName: string,
+    modelId: string,
+  ): ModelAccessHolder | undefined => findCatalogModel(providerName, modelId);
+
+  /**
+   * Шов ACL моделей для точек входа (HTTP-фабрики, WS-канал, движок): каталог
+   * по паре + роли владельца из профиля — один объект, чтобы правила доступа не
+   * разъехались между путями (инвариант 16: принципал выводится в core, а не в
+   * каждом обработчике).
+   *
+   * `ownerRoles` — роли из профиля владельца (`ProfileStore.loadProfile`): нужны
+   * путям без снимка запроса — cron/таймеры/фон и «чужой» ADMIN в сессии
+   * пользователя. Групп у владельца вне снимка нет (их взять неоткуда —
+   * fail-closed, осознанно).
+   */
+  const modelAccessGate: ModelAccessGate = {
+    lookup: resolveModelAccess,
+    ownerRoles: async (ownerId) => (await profilesStore.loadProfile(ownerId))?.roles,
+    // Локального владельца standalone в managed нет: иначе `local`-сессии из
+    // импортированных данных получали бы `ADMIN`-bypass ACL в многопользовательском
+    // инстансе (`MODEL_ACCESS_BYPASS_ROLES`).
+    isLocalOwner: () => false,
+  };
+
+  /**
+   * Принципал владельца сессии для ACL моделей
+   * (`resolveSessionModelAccessPrincipal`) — **единственное** правило «кого
+   * проверяем»: снимок ролей/групп сообщения (ADR-140 Ф2, зафиксирован при
+   * приёме ввода), иначе роли профиля владельца через тот же гейт.
+   */
+  const resolveModelAccessPrincipal = async (
+    session: { ownerId?: string; userId?: string },
+    message?: Message,
+  ): Promise<ModelAccessPrincipal | null> => resolveSessionModelAccessPrincipal({
+    session,
+    ...(message?.principal ? { snapshot: message.principal } : {}),
+    gate: modelAccessGate,
+  });
+
   // Workstream A1: снимок метаданных инстанса для read-only тула `synth_info`
   // (managed). Секретов нет: только флаги наличия ключей/настроек.
   const authDebug = config.auth.debugMode === true;
@@ -1989,6 +2055,9 @@ export async function createBackendDeps(
         : {}),
       // ADR-155 п. 9: проверка `tool-pairs` — история через порт сессий.
       ...(storageDegraded ? {} : { sessionHistory: createSessionRepositoryHistorySource(storageContext.sessions) }),
+      // Этап «модель агента авторитетна»: `agent-model-prefix` — записи агентов
+      // и имена провайдеров через порты документов (не файлы напрямую).
+      ...(storageDegraded ? {} : { agents: storageContext.agents, providers: storageContext.providers }),
     },
     // ADR-092: сессии инстанса из чата (`synth_sessions_active`,
     // `synth_session_stop`, `synth_session_resume`). «Стоп» — тот же шов, что у
@@ -2115,6 +2184,11 @@ export async function createBackendDeps(
     // Понятные ошибки движка: провайдер/модель отключены — fail-closed.
     providerAvailability,
     resolveModelEnabled,
+    // ACL модели: запись каталога по паре + принципал владельца сессии
+    // (fail-closed на шаге подготовки хода: cron/таймеры/фон/steering/`task`
+    // идут им же — правило одно на HTTP, WS и движок).
+    resolveModelAccess,
+    resolveModelAccessPrincipal,
     // Пара агента авторитетна: половина пары резолвится по каталогу, а не из
     // сессии/родителя.
     resolveModelProviders: (modelName: string) => modelProvidersOf(modelCache.values(), modelName),
@@ -2678,6 +2752,9 @@ export async function createBackendDeps(
     resolvePipelineStepProvider(ctx, {
       resolveLlmDefaults,
       loadProviderConfig: providerLoader,
+      // Пара агента шага авторитетна (тот же шов, что у хода/саб-агента):
+      // «модель без провайдера» резолвится по каталогу моделей инстанса.
+      resolveModelProviders: (modelName: string) => modelProvidersOf(modelCache.values(), modelName),
       toProviderConfig: (shared, model) =>
         toCoreProviderConfig(shared, model, undefined, resolveModelCompatibility(shared.name, model)),
       createProvider: (name, config, temperature, topP, topK) =>
@@ -3268,6 +3345,10 @@ export async function createBackendDeps(
     modelCache,
     modelLoader,
     modelWindowLoader,
+    // ACL моделей (п.2 «ограничение доступа к моделям»): тот же шов, что у
+    // оркестратора — HTTP-фабрики (`GET /models`, приём промпта, PATCH пары) и
+    // WS-канал получают его из `mount-routes`/`app.ts`, правил у себя не держат.
+    modelAccessGate,
     contextOptimizer,
     gatewayAuditLogger,
     gatewayPayloadLogPath,

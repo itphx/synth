@@ -38,6 +38,9 @@ import { resolveAgentRoleAlias } from '../../engine/agents/migrations.js';
 import type { AgentRegistry } from '../../engine/agents/registry.js';
 import type { AgentModelPairResolution } from '../../engine/orchestrator/routing.js';
 import { resolveUserPrincipal } from '../../engine/authority/principal.js';
+// ACL моделей: общий резолвер доступа (роли/пользователи/группы) — один на
+// приём промпта, установку пары в настройки, тул `task` и движок.
+import { findForbiddenModelAccess, type ModelAccessGate, type ModelAccessOwnerSubject, type ModelAccessPrincipalSnapshot, type ModelPairRef } from '../../models/model-access.js';
 import type { ScopeGuardFactory, ServiceProjectProjectionGuard } from '../service-scope.js';
 import { createSessionAccessGuard, createSessionAccessPredicate } from '../session-access-guard.js';
 import type { ArchiveBlocker } from '../../sessions/archive-preflight.js';
@@ -428,6 +431,21 @@ export interface SessionRoutesDeps {
     resolvePair?: (pair: { provider?: string; model?: string }) => AgentModelPairResolution;
   };
   /**
+   * Шов **ACL моделей** (`ModelConfig.access`) — тот же объект, что у
+   * WS-канала, списка каталога и движка (`ModelAccessGate`).
+   *
+   * Зачем отдельная опция, а не `llmAvailability`: там вопрос «включена ли
+   * модель администратором» (инстансная настройка), здесь — «доступна ли она
+   * этому пользователю» (ACL). Не задана — проверка выключена (поведение
+   * прежних версий и герметичные тесты); `undefined`/`null` из `lookup` —
+   * записи в каталоге нет, не блокируем.
+   *
+   * Принципал выводится **здесь** (`resolveSessionModelAccessPrincipal`), а не
+   * вызывающим: проверяется владелец сессии, а не запросивший, — иначе ADMIN в
+   * чужой сессии получил бы «202, а потом отказ» на ходе.
+   */
+  modelAccess?: ModelAccessGate;
+  /**
    * ADR-126 §4: сервис сниппетов (`#`) — раскрытие `#токен` в **пользовательском**
    * тексте на входе промпта (до очереди и до LLM).
    *
@@ -541,6 +559,11 @@ export interface SessionRouteMessages {
   /** Модель отключена администратором (400 `MODEL_DISABLED`). */
   modelDisabled: (c: Context, provider: string, model: string) => string;
   /**
+   * Пара доступна в каталоге, но недоступна пользователю (403 `MODEL_FORBIDDEN`):
+   * ACL модели (`ModelConfig.access`). Не задано — дефолтный русский текст.
+   */
+  modelForbidden?: (c: Context, provider: string, model: string) => string;
+  /**
    * Пара модели **агента** не разрешилась по каталогу (400 `MODEL_NOT_IN_CATALOG`):
    * модель не найдена / есть у нескольких провайдеров / у провайдера нет модели.
    * `agent` — роль агента, `pair` — заданная половина пары для текста.
@@ -620,6 +643,18 @@ export interface SessionRoutesOptions {
    * Core standalone — опция не задана (групп нет). Backend — `groupsOf(user)`.
    */
   resolveUserGroups?: (c: Context) => readonly string[] | undefined;
+  /**
+   * Роли пользователя запроса (роли инстанса, `GlobalRole`) — нужны проверке
+   * **ACL моделей** (`ModelConfig.access`): `403 MODEL_FORBIDDEN`, если пара
+   * `provider/model` недоступна этому пользователю (плюс `ADMIN`/`LEAD` —
+   * bypass).
+   *
+   * Не задана — дефолт: локальный пользователь standalone — `ADMIN` (инвариант
+   * 19: в single-user инстансе человек — администратор, иначе ACL мог бы
+   * запереть единственного пользователя), остальные — без ролей (fail-closed).
+   * Backend передаёт роли из IdP (`user.roles`).
+   */
+  resolveUserRoles?: (c: Context) => readonly string[] | undefined;
   /**
    * ADR-126 §6 / ADR-153 §2: **роли** пользователя запроса для шва
    * `canUseSecret` при резолве ссылок `&имя` (backend передаёт роли из IdP).
@@ -801,6 +836,8 @@ const DEFAULT_MESSAGES: SessionRouteMessages = {
     `Провайдер «${provider}» отключён — выберите другую модель`,
   modelDisabled: (_c: Context, provider: string, model: string) =>
     `Модель ${provider}/${model} отключена — выберите другую модель`,
+  modelForbidden: (_c: Context, provider: string, model: string) =>
+    `Модель ${provider}/${model} недоступна этому пользователю — выберите другую модель`,
   agentModelNotInCatalog: (_c: Context, agent: string, pair: string) =>
     `Модель агента «${agent}» не найдена в каталоге (${pair}) — выберите модель в настройках агента`,
   unknownMentionUsers: (_c: Context, userIds: string[]) =>
@@ -1430,6 +1467,13 @@ export function createSessionRoutes(
    * пересчитываются (снимок, ADR-106 Ф4). Не задана — групп нет (fail-closed).
    */
   const resolveUserGroups = opts.resolveUserGroups ?? (() => [] as readonly string[]);
+  /**
+   * Роли пользователя запроса для ACL моделей. Не заданы — ролей нет; локальный
+   * владелец standalone получает `ADMIN` внутри резолвера принципала
+   * (`resolveSessionModelAccessPrincipal`, инвариант 19), поэтому единственного
+   * пользователя ACL запереть не может даже без этой опции.
+   */
+  const resolveUserRoles = opts.resolveUserRoles ?? (() => undefined);
   const resolveOwner = opts.resolveOwner ?? resolveUserId;
   const forkWithOwner = opts.forkWithOwner ?? false;
   const resolveAuthor = opts.resolveAuthor ?? (() => LOCAL_USER_ID);
@@ -1457,6 +1501,53 @@ export function createSessionRoutes(
   // ADR-052 (этап I): scope-гейты service-key и проектная проекция сессии.
   const scoped = opts.scopeGuard ?? requireScope;
   const serviceProjectProjection = opts.serviceProjectProjection ?? checkServiceProjectProjection;
+
+  /**
+   * Снимок «кто обращается» для ACL моделей.
+   *
+   * Применяется только если это **владелец** сессии (проверка внутри
+   * `resolveSessionModelAccessPrincipal`): ACL моделей — про владельца, а не
+   * про запросившего.
+   */
+  const modelAccessSnapshot = async (c: Context): Promise<ModelAccessPrincipalSnapshot> => ({
+    userId: (await resolveUserId(c)) || LOCAL_USER_ID,
+    roles: resolveUserRoles(c),
+    groups: resolveUserGroups(c),
+  });
+
+  /**
+   * Единый шов принуждения ACL моделей на HTTP: `null` — доступ есть, иначе готовый
+   * ответ `403 MODEL_FORBIDDEN` с `details{provider, model}`.
+   *
+   * Почему ответ, а не исключение: три точки входа (приём промпта, создание
+   * сессии, установка пары в настройки) отвечают одинаково — текст, код, `details`.
+   * Опция `modelAccess` не задана — проверки нет (поведение прежних версий).
+   */
+  const ensureModelAccess = async (
+    c: Context,
+    subject: ModelAccessOwnerSubject,
+    pairs: readonly ModelPairRef[],
+  ): Promise<Response | null> => {
+    const gate = deps.modelAccess;
+    if (!gate || pairs.length === 0) return null;
+    const forbidden = await findForbiddenModelAccess({
+      gate,
+      session: subject,
+      snapshot: await modelAccessSnapshot(c),
+      pairs,
+    });
+    if (!forbidden) return null;
+    const provider = forbidden.provider ?? '';
+    const model = forbidden.model ?? '';
+    return c.json({
+      error: {
+        code: 'MODEL_FORBIDDEN',
+        message: messages.modelForbidden?.(c, provider, model)
+          ?? `Модель ${provider}/${model} недоступна этому пользователю — выберите другую модель`,
+        details: { provider, model },
+      },
+    }, 403);
+  };
 
   /**
    * ADR-114 §5.2: резолв записи worktree для привязки сессии.
@@ -2295,6 +2386,16 @@ export function createSessionRoutes(
     );
     if (createProjectDenied) return createProjectDenied;
 
+    // ACL модели: создаваемая сессия сразу адресует пару `provider/model` из
+    // тела (владелец известен — сама сессия ещё нет). Проверка — до создания:
+    // иначе сессия была бы создана с парой, которой владелец не вправе
+    // пользоваться, и первый же ход упал бы в движке.
+    const createModelDenied = await ensureModelAccess(c, { ownerId: owner }, [{
+      provider: body.settings?.provider,
+      model: body.settings?.model,
+    }]);
+    if (createModelDenied) return createModelDenied;
+
     // Метаданные (icon/color): только канонические ключи; null/undefined — сброс.
     if (body.icon !== undefined && body.icon !== null && !isProjectIconKey(body.icon)) {
       return c.json({
@@ -2482,6 +2583,25 @@ export function createSessionRoutes(
           message: 'Некорректные данные: ' + parsed.error.issues.map(i => i.path.join('.') + ' ' + i.message).join('; '),
         },
       }, 400);
+    }
+
+    // ACL модели: смена пары в настройках сессии проверяется **до** записи —
+    // иначе сессия сохранила бы пару, которой владелец не вправе пользоваться
+    // (сам ход упал бы в движке). Проверяется **только** фактическая смена
+    // половины пары: «эхо» текущего значения (UI присылает `settings`
+    // снимком) — не повод для 403.
+    if (parsed.data.settings !== undefined) {
+      const nextProvider = parsed.data.settings.provider;
+      const nextModel = parsed.data.settings.model;
+      const pairChanged = (nextProvider !== undefined && nextProvider !== session.settings.provider)
+        || (nextModel !== undefined && nextModel !== session.settings.model);
+      if (pairChanged) {
+        const pairDenied = await ensureModelAccess(c, session, [{
+          provider: nextProvider ?? session.settings.provider,
+          model: nextModel ?? session.settings.model,
+        }]);
+        if (pairDenied) return pairDenied;
+      }
     }
 
     // PROP-135 Ф6a: профиль исполнения сессии должен существовать в каталоге
@@ -4012,6 +4132,8 @@ export function createSessionRoutes(
     // половины — по каталогу/реестру, не из сессии/тела). Проверка пары
     // сессии/тела выше остаётся: она про другой случай (сессия без пары агента).
     const sessionAgentDef = resolveSessionAgentDefinition(session, agentRegistry);
+    /** Разрешённая пара агента (её же проверяет ACL модели ниже). */
+    let resolvedAgentPair: ModelPairRef | undefined;
     const agentPairInput = {
       ...(sessionAgentDef?.provider?.trim() ? { provider: sessionAgentDef.provider.trim() } : {}),
       ...(sessionAgentDef?.model?.trim() ? { model: sessionAgentDef.model.trim() } : {}),
@@ -4053,7 +4175,19 @@ export function createSessionRoutes(
           },
         }, 400);
       }
+      // Пара агента разрешилась — она участвует и в проверке ACL (ниже).
+      if (agentProvider && agentModel) {
+        resolvedAgentPair = { provider: agentProvider, model: agentModel };
+      }
     }
+    // ACL модели: проверяются **обе** пары — сессии/тела и авторитетная пара
+    // агента: та же проверка стоит в движке (шаг подготовки хода), поэтому
+    // сообщение, которое ход всё равно отверг бы, не попадает в очередь.
+    const modelAccessDenied = await ensureModelAccess(c, session, [
+      { provider: effectiveProviderName, model: effectiveModelName },
+      ...(resolvedAgentPair ? [resolvedAgentPair] : []),
+    ]);
+    if (modelAccessDenied) return modelAccessDenied;
     // Доступ — у prefix-guard (единая точка истины): он учитывает владельца,
     // участника проекта и сквозной обзор ADMIN/LEAD. Здесь остаётся только
     // специфика тела запроса (проверка контента выше).

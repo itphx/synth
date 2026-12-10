@@ -183,6 +183,7 @@ import {
   ensureBuiltinPipelines,
   // ADR-101 §4 × `AgentDefinition`: провайдер агентского шага.
   resolvePipelineStepProvider,
+  modelProvidersOf,
   toCoreProviderConfig,
   ProviderFactory,
   // ADR-090 (Ф3а) / §5, §10 (Ф5б-1): общий реестр блоков
@@ -264,6 +265,9 @@ import { SnippetService } from '../../engine/snippets/service.js';
 import { resolveProjectSkillSeed } from '../../engine/skills/seed.js';
 import { CommandService } from '../../engine/commands/service.js';
 import { createLocalOwnerResolver, LOCAL_USER_ID } from '../local-owner.js';
+// ACL моделей: единый резолвер доступа (роли/пользователи/группы) и его шов для
+// точек входа — HTTP, WS и движок спрашивают один и тот же объект.
+import { resolveSessionModelAccessPrincipal, type ModelAccessGate, type ModelAccessPrincipal } from '../../models/model-access.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
 import type { StandaloneConfig } from '../app.js';
 
@@ -2076,6 +2080,59 @@ export async function createStandaloneDeps(
     return model ? model.enabled !== false : undefined;
   };
 
+  /**
+   * Запись каталога по паре — тот же поиск, что у `resolveModelEnabled` (один
+   * разбор пары на все проверки).
+   */
+  const findCatalogModel = (providerName: string, modelId: string): ModelConfig | undefined => {
+    const direct = modelCache.get(`${providerName}/${modelId}`) ?? modelCache.get(modelId);
+    if (direct) return direct;
+    for (const candidate of modelCache.values()) {
+      if (candidate.provider !== providerName) continue;
+      if (candidate.name === modelId) return candidate;
+    }
+    return undefined;
+  };
+
+  /**
+   * ACL модели по каталогу (`ModelConfig.access`): `undefined` — записи нет,
+   * не блокируем (как и у `resolveModelEnabled`).
+   */
+  const resolveModelAccess: (
+    providerName: string,
+    modelId: string,
+  ) => Pick<ModelConfig, 'access'> | undefined = (providerName, modelId) => findCatalogModel(providerName, modelId);
+
+  /**
+   * Принципал владельца сессии для ACL моделей (`resolveSessionModelAccessPrincipal`).
+   *
+   * Источники: снимок ролей/групп сообщения (ADR-140 Ф2 — зафиксирован при приёме
+   * ввода), иначе роли профиля владельца, а для локального владельца standalone —
+   * `ADMIN` (инвариант 19). Групп вне снимка нет — для автоматизаций
+   * (cron/таймеры/фон) ограничение «только по группам» fail-closed (осознанно).
+   */
+  const resolveModelAccessPrincipal = async (
+    session: { ownerId?: string; userId?: string },
+    message?: Message,
+  ): Promise<ModelAccessPrincipal | null> => resolveSessionModelAccessPrincipal({
+    session,
+    ...(message?.principal ? { snapshot: message.principal } : {}),
+    gate: {
+      ownerRoles: async (ownerId) => (await profilesStore.loadProfile(ownerId))?.roles,
+      isLocalOwner: (ownerId) => localOwnerResolver.isLocalOwner(ownerId),
+    },
+  });
+
+  /**
+   * Шов ACL моделей для точек входа (HTTP-фабрики, WS, движок): каталог по паре
+   * + принципал владельца — один объект, чтобы правила не разъехались.
+   */
+  const modelAccessGate: ModelAccessGate = {
+    lookup: resolveModelAccess,
+    ownerRoles: async (ownerId) => (await profilesStore.loadProfile(ownerId))?.roles,
+    isLocalOwner: (ownerId) => localOwnerResolver.isLocalOwner(ownerId),
+  };
+
   // Workstream A1: снимок метаданных инстанса для read-only тула `synth_info`.
   // Секретов нет: `localKeyPresent` — только факт существования файла (не
   // читаем), `apiKeyConfigured` — только флаг наличия значения.
@@ -2182,6 +2239,10 @@ export async function createStandaloneDeps(
             sshKeys: storageContext.sshKeys,
             // ADR-155 п. 9: проверка `tool-pairs` — история через порт сессий.
             sessionHistory: createSessionRepositoryHistorySource(storageContext.sessions),
+            // Этап «модель агента авторитетна»: `agent-model-prefix` — агенты и
+            // имена провайдеров через порты документов (не файлы напрямую).
+            agents: storageContext.agents,
+            providers: storageContext.providers,
           }),
       ...(storageContext.health
         ? { dbHealth: () => storageContext.health!() }
@@ -2305,6 +2366,10 @@ export async function createStandaloneDeps(
     // отключена (`model_disabled`) — fail-closed без LLM-вызова.
     providerAvailability,
     resolveModelEnabled,
+    // ACL модели: запись каталога по паре + принципал владельца сессии (fail-closed
+    // на шаге подготовки хода: cron/таймеры/фон/steering/`task` идут им же).
+    resolveModelAccess,
+    resolveModelAccessPrincipal,
     ...(config.llmMaxTokens !== undefined ? { defaultMaxOutputTokens: config.llmMaxTokens } : {}),
     // ADR-115: `attachments.workspaceFallback` — материализация отброшенных
     // вложений в workspace; live-конфиг (проверяется на каждый ход).
@@ -2920,6 +2985,9 @@ export async function createStandaloneDeps(
     resolvePipelineStepProvider(ctx, {
       resolveLlmDefaults,
       loadProviderConfig: providerLoader,
+      // Пара агента шага авторитетна (тот же шов, что у хода/саб-агента):
+      // «модель без провайдера» резолвится по каталогу моделей инстанса.
+      resolveModelProviders: (modelName: string) => modelProvidersOf(modelCache.values(), modelName),
       toProviderConfig: (shared, model) =>
         toCoreProviderConfig(shared, model, undefined, resolveModelCompatibility(shared.name, model)),
       createProvider: (name, config, temperature, topP, topK) =>
@@ -3441,6 +3509,8 @@ export async function createStandaloneDeps(
     // legacy) — пересобирается роутами каталога после мутации ключа/ссылки.
     providerApiKeys,
     modelCache,
+    // ACL моделей: один шов для HTTP-фабрик, WS-канала и движка (`ModelAccessGate`).
+    modelAccessGate,
     modelWindowLoader,
     contextOptimizer,
     toolRegistry,

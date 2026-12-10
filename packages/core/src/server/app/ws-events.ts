@@ -32,6 +32,8 @@ import {
 } from '../../events/bus.js';
 import { LOCAL_USER_ID } from '../local-owner.js';
 import type { LocalOwnerResolver } from '../local-owner.js';
+// ACL модели: тот же резолвер доступа, что у HTTP-приёма промпта и движка.
+import { findForbiddenModelAccess, type ModelAccessGate } from '../../models/model-access.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
 
 /**
@@ -94,6 +96,17 @@ export interface EventWebSocketDeps {
    * `keepaliveMs` у SSE-хаба (`sse-events.ts`).
    */
   reauthIntervalMs?: number;
+  /**
+   * Шов **ACL моделей** (`ModelConfig.access`) — тот же объект, что у HTTP-фабрик
+   * и движка (`ModelAccessGate`).
+   *
+   * Зачем WS проверяет сам: `send_message` минует HTTP-приём промпта, и без
+   * проверки ограничение обходилось бы одним кадром (сообщение ставилось бы в
+   * очередь, а отказ приходил бы только с хода). Отказ —
+   * `{type:'error', data:{code:'MODEL_FORBIDDEN', details}}` **до** постановки в
+   * очередь; принципал — тот же (владелец сессии). Не задан — проверки нет.
+   */
+  modelAccess?: ModelAccessGate;
 }
 
 /** Активный WS-клиент standalone в реестре подписок (ADR-089). */
@@ -565,6 +578,39 @@ export function attachEventWebSocket(deps: EventWebSocketDeps): WebSocketServer 
                     timestamp: nowISO(),
                   }));
                   return;
+                }
+
+                // ACL модели: кадр `send_message` минует HTTP-приём промпта,
+                // поэтому проверка — здесь, **до** постановки в очередь. Принципал
+                // тот же, что у HTTP и движка (владелец сессии; снимок запроса —
+                // только если это он самый), код отказа тот же.
+                if (deps.modelAccess) {
+                  const forbidden = await findForbiddenModelAccess({
+                    gate: deps.modelAccess,
+                    session,
+                    snapshot: {
+                      userId: user.id,
+                      roles: user.roles ?? [],
+                      groups: user.groups ?? [],
+                    },
+                    pairs: [{
+                      provider: msg.provider || session.settings.provider,
+                      model: msg.model || session.settings.model,
+                    }],
+                  });
+                  if (forbidden) {
+                    ws.send(JSON.stringify({
+                      type: 'error',
+                      session_id: sid,
+                      data: {
+                        error: 'Модель недоступна этому пользователю — выберите другую',
+                        code: 'MODEL_FORBIDDEN',
+                        details: forbidden,
+                      },
+                      timestamp: nowISO(),
+                    }));
+                    return;
+                  }
                 }
 
                 // Ack `queued` — **после** проверки типа сессии: иначе клиент

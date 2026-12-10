@@ -129,6 +129,12 @@
 > `storage.maxReadBytes` → `413 FILE_TOO_LARGE` + `details`, `maxDepth` ≤ 3, бюджет 10 000 записей +
 > `truncated`; **§5.15** — обрезка diff коммита > 1 МиБ → `diff_truncated`; **§5.34/§5.35** — пагинация
 > пайплайнов/прогонов и постраничный журнал прогона (`events_limit`/`events_before`) — **переведено**).
+> ⚠️ RU-версия обновлена 2026-12-10 (**§5.10** — ACL модели (`ModelConfig.access`): семантика
+> `allow*`/`denyRoles`, bypass `ADMIN`/`LEAD`, принципал владельца сессии, `403 MODEL_FORBIDDEN`
+> на приёме промпта/создании/`PATCH` сессии и кадром `error` в WS `send_message`; `POST
+> /api/v2/models/bulk` (лимит 200, атомарность, `{updated, ids, skipped}`, событие
+> `models.updated` `{action:'bulk'}`); **§5.9** — ACL задаётся только на модели; **§2** — код
+> `MODEL_FORBIDDEN`; **§3** — кадр отказа на `send_message` — **переведено**).
 > ⚠️ RU-версия обновлена 2026-12-02 (**§3.3** — события `queue.returned`/`queue.cleared`/
 > `queue.steered` (канал сессии, без текста) и правило «`queue.state` — счётчик, события — факт
 > мутации»; **§5.7** — семантика `POST /queue/:sessionId/return` (только `queued`, `409
@@ -376,6 +382,7 @@ Actual codes (from the code):
 | `NO_ACTIVE_TURN` | `POST /api/v2/queue/:sessionId/steer` with no running turn (ADR-104) |
 | `MESSAGE_RUNNING` | `POST /api/v2/queue/:sessionId/return?id=` for a message that is **already being processed** (`starting`: its `stream_id` matches the live `current_stream`); same meaning as `409 CONFLICT` on `/steer` — the reply is already being answered (ADR-118 §4, addendum 2026-12-02) |
 | `SUBAGENT_INPUT_BLOCKED` | user input into a subagent child session (403; ADR-149) |
+| `MODEL_FORBIDDEN` | the model is enabled but not available to the user under the model ACL (`ModelConfig.access`, §5.10): 403 on prompt intake/session create/`PATCH`, an `error` frame in WS `send_message`, the engine turn refusal `model_forbidden` |
 | `INVALID_ACTION`, `INVALID_MESSAGE_IDS` | message batch operations (ADR-118 §7) |
 | `MODEL_NOT_FOUND`, `MODEL_DISABLED`, `MODEL_MISMATCH`, `PROVIDER_NOT_FOUND`, `PROVIDER_DISABLED`, `PROVIDER_ERROR`, `PROVIDER_CONFIG_ERROR`, `CONTEXT_LENGTH_EXCEEDED` | LLM Proxy |
 | `MCP_CONNECT_ERROR` | MCP probe |
@@ -401,7 +408,11 @@ interface BusEvent { type: EventType; sessionId: string; data: Record<string, un
   on connect it sends `{type:'connected', client_id}`.
   It supports the client messages `ping`→`pong`, `cancel`,
   `permission_reply`, `permission_hold`. EventHub automatically subscribes
-  the client to all of the user's sessions.
+  the client to all of the user's sessions. A `send_message` frame addressed to a pair that is
+  not available to the user under the model ACL (`ModelConfig.access`, §5.10) is rejected with an
+  `error` frame carrying **`MODEL_FORBIDDEN`** and `details: {provider, model}` — **before**
+  enqueueing (no `queued` ack), so the restriction cannot be bypassed by a frame that skips the
+  HTTP prompt intake.
 - Core standalone: the same WS `/ws/events` and SSE `/api/v2/events`.
 - Both send the keepalive comment `:keepalive` every 30 s.
 
@@ -835,7 +846,7 @@ grant **after** execution (for `execute_shell` without `trigger` no grant is iss
 > **Restoring the confirmation bar — `GET /api/v2/sessions/:id/permissions` (ADR-029).** A permission request used to live only as a live event: after a page reload (including after an expired authentication — the user entered the key again) the client knew nothing about the pending request — the confirmation card disappeared and the tool hung until the ask timeout. The endpoint returns the expectations of the session (`{permissions: [...]}`) in the same format as the `permission.asked` event payload — the client reuses the card parsing. `asked_at` (ISO-8601) + `ask_timeout_ms` give the deadline: the client computes the remaining timer itself, and an expired request has already been denied by the server (the record is gone from the list). `held: true` — the user pressed “stop the timer”: auto-deny is disabled, the request lives until it is answered, and the restored card sets no timer. An answer/timeout/"Stop"/cascaded denial remove the record. **Persistence (ADR-029):** the live registry of expectations is in the process memory, but its copy lives in a separate expectations store (`{dataDir}/pending-approvals.json`; PostgreSQL — the `pending_approvals` table), so an instance restart does not lose them: they arrive with the `restored: true` mark (no timer after a restart — `held` is always `true`), and the answer to them is applied as a **session grant** (`allow` → an allow rule in `session.settings.permission.rules`), because the previous call cannot be woken up any more. Hybrid: for a `remote:` session the request is forwarded to its backend (that is where the expectation lives).
 > ⚠️ **Outdated (ADR-118): the acceptance contract and the turn events below are pre-v2** (kept as history; canonical text — RU §5.5). Currently: `POST /:id/prompt` always returns **`202 {messageId, mode, position}`**; the turn cut in the `interrupt` mode is reported by `step.finished` with status `cancelled`, not by `stream.interrupted`; the WS `send_message` frame and the `queued` ack no longer exist.
 >
-> **Disabled provider/model (current contract, RU §5.5 is canonical).** The effective pair (`body.provider`/`model` → session settings) is checked against the catalog **before attachments and before enqueueing**; a disabled provider → `400 PROVIDER_DISABLED` with `details: {provider}`, a disabled model → `400 MODEL_DISABLED` with `details: {provider, model}`; nothing is enqueued. No catalog record (`undefined`) does not block. In hybrid mode a remote **4xx** response is forwarded as is (status + JSON body, including `code` and `details`) — the client `RemoteBackendClient` is called with `allowHttpError: true`, so a 4xx is not turned into `RemoteError('HTTP_400')` (401 still throws `UNAUTHORIZED`); the soft `202 {messageId, mode:'queue', position:null}` degradation remains only for an old server (non-4xx, non-202).
+> **Disabled provider/model (current contract, RU §5.5 is canonical).** The effective pair (`body.provider`/`model` → session settings) is checked against the catalog **before attachments and before enqueueing**; a disabled provider → `400 PROVIDER_DISABLED` with `details: {provider}`, a disabled model → `400 MODEL_DISABLED` with `details: {provider, model}`; nothing is enqueued. No catalog record (`undefined`) does not block. **Model ACL:** `403 MODEL_FORBIDDEN` (`details: {provider, model}`) — the model is enabled but not available to the user (§5.10); **both** pairs are checked — the session/body one and the authoritative agent one — also before enqueueing. The same refusal is returned by `POST /api/v2/sessions` (a session created with a pair in `settings`) and by `PATCH /api/v2/sessions/:id` on an **actual** change of a pair half (the UI sends `settings` as a snapshot — an “echo” of an unchanged field is not refused). In hybrid mode a remote **4xx** response is forwarded as is (status + JSON body, including `code` and `details`) — the client `RemoteBackendClient` is called with `allowHttpError: true`, so a 4xx is not turned into `RemoteError('HTTP_400')` (401 still throws `UNAUTHORIZED`); the soft `202 {messageId, mode:'queue', position:null}` degradation remains only for an old server (non-4xx, non-202).
 >
 > **Context-window guard on message acceptance — `409 CONTEXT_WINDOW_EXCEEDED` and `allowOverContext` (ADR-148 stage 5).** Before a message is put into the queue a **pre-flight** check runs: the prompt-size estimate (the `contextTokens` usage cache plus the characters of the new message, converted with the same chars-per-token ratio as the prompt) is compared against `model window − output reserve` (`resolveMaxOutputTokens`, the reserve is computed with `requireReasoning`). The check is a **single seam** `engine/context/context-fit.ts` (`assertContextFits`), the same one used by the turn-start safety check; handlers carry no checks of their own (invariant 16). Blocking happens only when the policy is `context.windowPolicy: enforce` **and** the window comes **from the catalog** (`ModelConfig.contextWindow > 0`, `windowSource: 'catalog'`) **and** the estimate really exceeds it (`estimatedTokens > windowTokens − reserveTokens`, strictly `>`). An estimated window (`windowSource: 'fallback'` — the known-model reference/`DEFAULT_CONTEXT_WINDOW`) **never** blocks: at most a warning; with `warn`/`off` there is no blocking either. On overflow without the flag — **409** with the body `{error: {code: 'CONTEXT_WINDOW_EXCEEDED', message, details: {model?, windowTokens, estimatedTokens, allowLimit, overBy, windowSource}}}`: the message is **not created**, the turn does not start (neither history nor queue changes). The additive body field `allowOverContext: true` means the human accepted the risk: the message is accepted with the usual `202` and `metadata.context_override: true`, but **automatic retries are disabled for that turn** — the first provider failure is terminal, and the durable stop record (ADR-150) gets the additive `metadata.retry_suppressed: true` (the UI does not offer “Retry” by that flag). The same check guards the **turn start** (queue, `steer`): on a block the LLM is not called, a durable `execution_stopped reason='context_budget'` (`tokens`, `steps`) is written to the history, the session summary is published and the turn's reply gets `metadata.last_error`; with `metadata.context_override` the block is lifted at the turn start too.
 > **`context_usage` (session DTO, ADR-119) — the usage cache.** Additive field `{tokens: number, limit: number, estimated: boolean}`; `limit` is the model window, `estimated: true` — the window is unknown and a fallback estimate (200 000 tokens) is used. The value comes from the **session record cache** (`contextTokens`/`contextWindow`, ADR-148 stage 5): the turn finalization and a successful compaction (`POST /:id/context/compact`) write it, otherwise the serializer counts from the history. **On an actual `settings.model`/`settings.provider` change (`PATCH /:id`) the cache is recomputed** — `estimatePromptTokens` over the new settings plus the new model window — so `context_usage` in the `PATCH /:id` response already refers to the **new** model (deleting the cache would make the pre-flight blind right after a model change); an “echo” of the same value does not trigger a recompute (the history is not read at all). The same happens on an automatic model switch to a fallback (queue/subagent).
@@ -1440,7 +1451,10 @@ project read or edit right). Sources — `packages/core/src/server/routes/projec
 > (default `true`), `supportsEffortUpdates` (default `false`), `supportsNativeVideo` (default `false`) and
 > `nativeAudioFormats` (the list of containers of the native path: `wav` \| `mp3` \| `ogg`). Here these are
 > the **provider defaults**
-> for all its models; a model overrides fields pointwise (`ModelConfig.compatibility`, §5.10). Semantics —
+> for all its models; a model overrides fields pointwise (`ModelConfig.compatibility`, §5.10), and the
+> model access ACL (`ModelConfig.access` — who the model is available to by roles/users/groups) is set
+> **on the model only** and is not inherited from the provider: see §5.10 “Model ACL” and
+> `403 MODEL_FORBIDDEN`. Semantics —
 > **replacement**: the object replaces the value entirely (a field missing from the object means “auto”,
 > not “keep the previous value”), `null`/`{}` — reset, the field absent — unchanged; an unknown field or a
 > wrong type → `400 VALIDATION_ERROR` (a typo is never silently lost). `GET /api/v2/providers` and
@@ -1492,9 +1506,10 @@ project read or edit right). Sources — `packages/core/src/server/routes/projec
 
 | Method | Path | Build | RBAC (backend / core) | Purpose |
 |---|---|---|---|---|
-| GET | `/api/v2/models` | both | auth / auth | **Page** of the model catalog: `{models, total, offset, limit, next_offset}`; `?limit=` (default 100, maximum 500), `?offset=` (default 0). Filters: `?provider=` (the exact provider id), `?enabled=true\|false` (only the enabled/disabled ones; the legacy alias `?enabled_only=true` = `enabled=true`), `?search=` (a case-insensitive substring over the id/name/provider), `?modality=` (the input modality: `text`/`image`/`pdf`/`audio`/`video`). The model DTO is a flat object: `id`, `name`, `displayName?`, `provider` (**a string**, not a provider object), `description`, `enabled`, `isDefault`, `orphaned?` (the model's provider is not in the catalog), `contextWindow`, `contextSource`, `maxOutputTokens`, `inputPrice`, `outputPrice`, `cacheReadPrice`, `cacheWritePrice`, `priceSource`, `currency`, `modalities?`, `requiresReasoning?`, `compatibility?`. ⚠️ **Breaking change:** the response used to be `{groups:[{provider:{name,type,icon,defaultModel,currency}, models:[…]}]}` — now it is a flat paged list (the client rebuilds the grouping by provider itself) |
+| GET | `/api/v2/models` | both | auth / auth | **Page** of the model catalog: `{models, total, offset, limit, next_offset}`; `?limit=` (default 100, maximum 500), `?offset=` (default 0). Filters: `?provider=` (the exact provider id), `?enabled=true\|false` (only the enabled/disabled ones; the legacy alias `?enabled_only=true` = `enabled=true`), `?search=` (a case-insensitive substring over the id/name/provider), `?modality=` (the input modality: `text`/`image`/`pdf`/`audio`/`video`). The model DTO is a flat object: `id`, `name`, `displayName?`, `provider` (**a string**, not a provider object), `description`, `enabled`, `isDefault`, `orphaned?` (the model's provider is not in the catalog), `contextWindow`, `contextSource`, `maxOutputTokens`, `inputPrice`, `outputPrice`, `cacheReadPrice`, `cacheWritePrice`, `priceSource`, `currency`, `modalities?`, `requiresReasoning?`, `compatibility?`, `access?` (the model ACL — who the model is available to; the field is absent — available to everyone). The list contains **only the models available to the principal**: `total`/`next_offset` are counted **after** the ACL filter. ⚠️ **Breaking change:** the response used to be `{groups:[{provider:{name,type,icon,defaultModel,currency}, models:[…]}]}` — now it is a flat paged list (the client rebuilds the grouping by provider itself) |
 | POST | `/api/v2/models` | both | ADMIN / auth | Create/update (upsert of the whole record; `display_name`/`displayName` — the human-readable label, clears the tombstone) |
 | PATCH | `/api/v2/models/:id` | both | ADMIN / auth | Partial update: **only the given fields** change (publishes `models.updated`) |
+| POST | `/api/v2/models/bulk` | both | ADMIN / auth | Bulk partial update of up to **200** models in one request (atomic; a single `models.updated` event `{action:'bulk'}`) |
 | POST | `/api/v2/models/fetch` | both | ADMIN / auth | Sync with the providers (catalog errors — in `errors[]`/`error_details[]`, manually removed models — in `skipped_removed`) |
 | DELETE | `/api/v2/models/:id` | both | ADMIN / auth | Delete; with references — `409 MODEL_IN_USE` + `details.refs`, `?force=1` clears the references and deletes |
 
@@ -1568,6 +1583,68 @@ project read or edit right). Sources — `packages/core/src/server/routes/projec
 > `deepseek.com`, a model id with `deepseek`), not `false`. Needed for DeepSeek-compatible gateways with a
 > non-default provider/model name and for proxies with a different reasoning field name (`reasoning`) or
 > output limit. Field/priority reference — [CONFIGURATION.md](../CONFIGURATION.md) §“Model catalog”.
+
+> **Model ACL — the `access` field (who the model is available to).** Models are **instance**
+> entities: the ACL has no project roles, only the instance users, their roles
+> (`ADMIN`/`USER`/`LEAD`/`AUDITOR`) and the IdP-claim groups. Shape:
+> `{allowRoles?: string[], allowUsers?: string[], allowGroups?: string[], denyRoles?: string[]}`.
+> Semantics (the single resolver `canUseModel`, `packages/core/src/models/model-access.ts`):
+> - **default** — the model is available to everyone; the ACL is “active” only when at least one
+>   **non-empty** `allow*` **or** `denyRoles` is set. A non-empty `access` without active lists
+>   (`{}`, `{allowUsers: []}`) is **not** a restriction — it means “no restriction”, not “nobody”;
+> - an active ACL: access = (`allowRoles` empty **or** the role is listed) **AND**
+>   (`allowUsers` empty **or** `userId` is listed) **AND** (`allowGroups` empty **or** the group
+>   intersection is non-empty) **AND** the role is **not** in `denyRoles` — **`denyRoles` wins over
+>   any `allow*`**;
+> - **`ADMIN` and the cross-cutting `LEAD` bypass**: they always see and use the model (otherwise an
+>   administrator locks themselves out, and the cross-cutting overview stops being cross-cutting);
+> - no catalog record (`undefined`) and a session without an owner — **not blocked** (as with
+>   `MODEL_DISABLED`: the absence of a record is no reason to refuse).
+>
+> **Who is checked — the session owner** (`resolveSessionModelAccessPrincipal`), not the requester:
+> the turn runs on behalf of the owner, so the behaviour of HTTP/WS/engine must not diverge (“202 and
+> then a refusal”). The request role/group snapshot is applied only when it is the same person; an
+> `ADMIN` who opens someone else's session does **not** lend its roles to it. The standalone local
+> owner (`local`) is `ADMIN` (invariant 19: in a single-user instance the person is one, so the ACL
+> cannot lock them out of their own model). Automations (cron/timers/background runs/steering and
+> `task`) come with the profile roles and **no groups** — a groups-only restriction is **fail-closed**
+> for them (deliberate: an automation does not get group access “for a human”).
+>
+> **Where it is enforced (one rule, five points).** The catalog list (`GET /api/v2/models` — an
+> unavailable model appears neither in `models`, nor in `total`, nor in `next_offset`); prompt
+> intake (`POST /api/v2/sessions/:id/prompt` — both pairs: the session/body one and the agent one),
+> session creation and a pair change in `PATCH /api/v2/sessions/:id` — **`403 MODEL_FORBIDDEN`** with
+> `details: {provider, model}`; the WS frame `send_message` — an `error` frame with the same code
+> **before** enqueueing (§3, transport); the engine turn-setup step (fail-closed:
+> `errorType: 'model_forbidden'` before the first LLM call — every path goes through it: ordinary
+> turns, cron/timers, background runs, steering); the `task` tool (a refusal before the child session
+> is created, otherwise an “empty” child would be left behind). The `MODEL_FORBIDDEN` code is separate
+> from `MODEL_DISABLED` on purpose: the client has to tell “the model is disabled by the administrator”
+> from “this model is not allowed for you”.
+>
+> **Parsing `access` in a body (`POST /models`, `PATCH /models/:id`, `POST /models/bulk`).** Like
+> `compatibility`: the field absent — keep the existing value; `null` — **clear the restriction**; an
+> object — **full replacement** (an empty object is equivalent to clearing); an unknown field, a
+> non-array, a non-string/empty list entry, an unknown role → `400 VALIDATION_ERROR` (a typo in the ACL
+> must not silently become either “no restriction” or “nobody”). In the responses of `GET /models`,
+> `POST /models`, `PATCH /models/:id` the `access` field is returned **as is** (the admin panel needs
+> the ACL itself), but a model without a restriction has **no** such field. The rule is gated by
+> `packages/core/src/models/model-access.test.ts`, `server/routes/models.access.test.ts`,
+> `sessions-prompt-availability.test.ts`, `server/app/ws-events.test.ts`,
+> `engine/orchestrator/phases/process-setup.test.ts`, `engine/tools/task/tool.test.ts`.
+
+> **Bulk catalog update (`POST /api/v2/models/bulk`).** Body: `{ids: string[], patch: object}` —
+> `ids` from **1** to **200** non-empty model ids (more — `400 VALIDATION_ERROR`; duplicates are
+> collapsed), `patch` — the field set of **`PATCH /models/:id`** (only the given fields change,
+> `access: null` clears the restriction). **Atomicity:** first every record is validated “dry”, then
+> they are written — an error in any record → `400 VALIDATION_ERROR` with `details: {id, reason}` and
+> **not a single** record written (a partially updated catalog never happens). An unknown id is **not**
+> a batch error: it goes to `skipped: [{id, reason: 'not_found'}]`. Response: `{updated, ids, skipped}`,
+> where `updated` is the number of **actually changed** records (the patch may match the current value —
+> then `updated: 0`) and `ids` are the found records. The event is **one** `models.updated` with
+> `action: 'bulk'` (and only when something changed): otherwise the model select in the chat and the
+> admin panel would be triggered N times (invariant 27); the payload carries no concrete ids — the
+> clients re-read the whole catalog.
 
 ### 5.11 Agents — `/api/v2/agents`
 

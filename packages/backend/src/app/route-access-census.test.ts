@@ -618,6 +618,35 @@ const SECRETS_STATIC_ROUTES: ReadonlyArray<{
   { method: 'POST', path: '/api/v2/secrets/rotate-master-key', guard: G_ADMIN, allow: [403], body: { confirm: true } },
 ];
 
+/**
+ * Каталог моделей: **статические** write-маршруты (без `:param`).
+ *
+ * В реестр динамических маршрутов они не попадают, а правило у них непустое:
+ * мутации инстансного каталога закрыты `writeGuard` фабрики (`requireAdmin` —
+ * тот же, что у `PATCH/DELETE /:id`). `POST /models/bulk` — массовое частичное
+ * обновление тем же набором полей, что `PATCH /:id`, включая `access` (ACL
+ * моделей), поэтому чужой `USER` не должен ни прочитать каталог на запись, ни
+ * поменять ограничения доступа.
+ */
+const CATALOG_STATIC_ROUTES: ReadonlyArray<{
+  method: string;
+  path: string;
+  guard: string;
+  /** Допустимые коды для USER (не ADMIN). */
+  allow: readonly number[];
+  body?: unknown;
+}> = [
+  {
+    method: 'POST',
+    path: '/api/v2/models/bulk',
+    guard: G_ADMIN,
+    allow: [403],
+    // Валидное тело: до guard'а оно не доходит, а ADMIN-проверка должна пройти
+    // валидацию и вернуть 200 (`skipped: not_found` на неизвестном id).
+    body: { ids: [UNKNOWN_ID], patch: { displayName: 'census' } },
+  },
+];
+
 // ---------------------------------------------------------------------------
 // Прогон
 // ---------------------------------------------------------------------------
@@ -827,6 +856,34 @@ describe('API v2: перепись доступа (route access census)', () => 
       ).toContain(res.status);
       // Значение секрета не попадает в ответ даже при отказе.
       expect(await res.clone().text()).not.toContain('census-value');
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 7b. Каталог моделей: статический write-маршрут (`POST /models/bulk`)
+  // -------------------------------------------------------------------------
+
+  it('каталог моделей: чужой USER на массовом обновлении — 403, ADMIN — батч применяется', async () => {
+    for (const route of CATALOG_STATIC_ROUTES) {
+      const init = {
+        method: route.method,
+        headers: { 'Content-Type': 'application/json' },
+        ...(BODY_METHODS.has(route.method) ? { body: JSON.stringify(route.body ?? {}) } : {}),
+      };
+      const stranger = await req(route.path, init, USER);
+      expect(stranger.status, `чужой USER ${route.method} ${route.path} (${route.guard})`)
+        .not.toBe(500);
+      expect(
+        route.allow,
+        `чужой USER ${route.method} ${route.path} → ${stranger.status}`,
+      ).toContain(stranger.status);
+      expect(((await stranger.json()) as { error?: { code?: string } }).error?.code)
+        .toBe('FORBIDDEN');
+
+      // Положительная проверка: тот же запрос от ADMIN доходит до обработчика
+      // (неизвестный id — `skipped`, а не ошибка батча).
+      const admin = await req(route.path, init, ADMIN);
+      expect(admin.status, `ADMIN ${route.method} ${route.path}`).toBe(200);
     }
   });
 

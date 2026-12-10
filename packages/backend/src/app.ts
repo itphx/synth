@@ -522,6 +522,9 @@ export async function createBackendApp(opts: CreateBackendAppOptions = {}): Prom
       approvalRegistry: deps.approvalRegistry,
       // ADR-094: активные WS-соединения — в streams_active (если метрики включены).
       metrics: metricsEnabled ? metrics : undefined,
+      // ACL моделей: кадр `send_message` минует HTTP-приём промпта — проверка
+      // стоит в самом WS-канале (тот же шов, что у HTTP и движка).
+      modelAccess: deps.modelAccessGate,
     });
 
     // Композиция завершена — readiness переключается в ready (ADR-094).

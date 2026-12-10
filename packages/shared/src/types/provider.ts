@@ -542,6 +542,80 @@ export type CompatibilityInputResult =
   | { ok: true; value: ModelCompatibility | undefined }
   | { ok: false; reason: string };
 
+/** Роли инстанса, допустимые в `ModelAccess.allowRoles`/`denyRoles`. */
+export const MODEL_ACCESS_ROLES: readonly string[] = ['ADMIN', 'USER', 'LEAD', 'AUDITOR'];
+
+/** Результат строгого разбора поля `access` из тела запроса. */
+export type ModelAccessInputResult =
+  | { ok: true; value: ModelAccess | undefined }
+  | { ok: false; reason: string };
+
+/**
+ * Строгий разбор `access` из тела API (форма — как у `compatibility`):
+ *
+ * - `undefined` — поле не передано (сохранить существующее);
+ * - `null` — **снять ограничение** (модель снова доступна всем);
+ * - объект — **замена** целиком; пустой объект равнозначен снятию
+ *   (`isModelAccessRestricted` = false, ограничения нет);
+ * - неизвестное поле, не-массив или нестроковое/пустое значение в списке,
+ *   неизвестная роль — ошибка `{ok:false, reason}`: опечатка в ACL не должна
+ *   молча превращаться в «ограничения нет» или «никому».
+ */
+export function parseModelAccessInput(
+  raw: unknown,
+  existing?: ModelAccess,
+): ModelAccessInputResult {
+  if (raw === undefined) return { ok: true, value: existing };
+  if (raw === null) return { ok: true, value: undefined };
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, reason: 'access должен быть объектом или null' };
+  }
+
+  const source = raw as Record<string, unknown>;
+  const roles: Record<'allowRoles' | 'denyRoles', string[]> = { allowRoles: [], denyRoles: [] };
+  const ids: Record<'allowUsers' | 'allowGroups', string[]> = { allowUsers: [], allowGroups: [] };
+  const isRoleField = (key: string): key is 'allowRoles' | 'denyRoles' => key === 'allowRoles' || key === 'denyRoles';
+  const isIdField = (key: string): key is 'allowUsers' | 'allowGroups' => key === 'allowUsers' || key === 'allowGroups';
+  for (const key of Object.keys(source)) {
+    if (!isRoleField(key) && !isIdField(key)) {
+      return { ok: false, reason: `access.${key}: неизвестное поле` };
+    }
+    const value = source[key];
+    if (value === null || value === undefined) continue;
+    if (!Array.isArray(value)) {
+      return { ok: false, reason: `access.${key} должен быть массивом строк` };
+    }
+    const items: string[] = [];
+    for (const item of value) {
+      if (typeof item !== 'string') {
+        return { ok: false, reason: `access.${key}: ожидается строка, получено ${typeof item}` };
+      }
+      const entry = item.trim();
+      if (entry === '') {
+        return { ok: false, reason: `access.${key}: пустая строка в списке` };
+      }
+      if (isRoleField(key) && !MODEL_ACCESS_ROLES.includes(entry)) {
+        return {
+          ok: false,
+          reason: `access.${key}: неизвестная роль «${entry}» (допустимы ${MODEL_ACCESS_ROLES.join(', ')})`,
+        };
+      }
+      if (!items.includes(entry)) items.push(entry);
+    }
+    if (isRoleField(key)) roles[key] = items;
+    else ids[key] = items;
+  }
+
+  const parsed: ModelAccess = {
+    ...(roles.allowRoles.length > 0 ? { allowRoles: roles.allowRoles } : {}),
+    ...(ids.allowUsers.length > 0 ? { allowUsers: ids.allowUsers } : {}),
+    ...(ids.allowGroups.length > 0 ? { allowGroups: ids.allowGroups } : {}),
+    ...(roles.denyRoles.length > 0 ? { denyRoles: roles.denyRoles } : {}),
+  };
+
+  return { ok: true, value: Object.keys(parsed).length > 0 ? parsed : undefined };
+}
+
 /**
  * Строгий разбор `compatibility` из тела API. Семантика — **замена**:
  * - `undefined` — поле не передано (сохранить existing);
@@ -743,6 +817,45 @@ export interface ContextFileContent {
   category: ContextCategory;
 }
 
+/**
+ * ACL модели: кому она доступна (решение владельца — «по умолчанию модель
+ * доступна всем, ограничение включается явным списком»).
+ *
+ * Модели — **инстансные** сущности: проектных ролей здесь нет, только
+ * пользователи инстанса, их роли (`GlobalRole`: `ADMIN`/`USER`/`LEAD`/`AUDITOR`)
+ * и группы из claim'а IdP (`User.groups`).
+ *
+ * **Семантика (единый резолвер — `canUseModel` в
+ * `packages/core/src/models/model-access.ts`):**
+ * - ACL «активен», если задан хотя бы один **непустой** список `allow*`
+ *   либо `denyRoles`. Непустой `access` без активных списков (например `{}`)
+ *   ограничением не считается;
+ * - ACL не активен → модель доступна всем;
+ * - ACL активен → доступ = (`allowRoles` пуст **или** роль в списке)
+ *   **И** (`allowUsers` пуст **или** `userId` в списке)
+ *   **И** (`allowGroups` пуст **или** пересечение групп непусто)
+ *   **И** роль **не** в `denyRoles` (запрет приоритетнее любого `allow*`);
+ * - `ADMIN` и сквозной `LEAD` — bypass: видят и используют модель всегда
+ *   (иначе администратор запирает сам себя);
+ * - сессия без владельца (standalone `local`) — доступна.
+ */
+export interface ModelAccess {
+  /**
+   * Роли, которым модель доступна (`GlobalRole`). Пусто/не задано —
+   * ограничения по ролям нет.
+   */
+  allowRoles?: string[];
+  /** Явный список пользователей (id профиля). */
+  allowUsers?: string[];
+  /**
+   * Явный список групп пользователей (id из claim'а IdP — `User.groups`,
+   * тот же снимок, что у `resolveUserGroups`).
+   */
+  allowGroups?: string[];
+  /** Роли, у которых модель отобрана (приоритетнее `allow*`). */
+  denyRoles?: string[];
+}
+
 export interface ModelConfig {
   id: string;
   /**
@@ -797,4 +910,12 @@ export interface ModelConfig {
    * `compatibility.requireReasoning ?? requiresReasoning`.
    */
   requiresReasoning?: boolean;
+  /**
+   * ACL модели: кому она доступна (роли/пользователи/группы). Не задано —
+   * модель доступна **всем** (дефолт: ограничение включается явным списком).
+   * Семантика и правило — `ModelAccess` (выше); единый резолвер —
+   * `canUseModel` (`packages/core/src/models/model-access.ts`), он же
+   * используется сервером (списки/приём промпта) и движком (fail-closed).
+   */
+  access?: ModelAccess;
 }

@@ -8,7 +8,7 @@
 import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { SYNTH_VERSION, hasVaultMaterial, isVaultHashMaterial } from '@itphx/synth-shared';
-import type { ObfuscationConfig, SSHKey, VaultSecret } from '@itphx/synth-shared';
+import type { AgentDefinition, ObfuscationConfig, ProviderConfig, SSHKey, VaultSecret } from '@itphx/synth-shared';
 import { resolveObfuscationConfig } from '@itphx/synth-shared';
 import { checkInstanceCompatibility, readInstanceMeta } from '../storage/instance-meta.js';
 import { isEncrypted, masterKeyFilePath, readMasterKeyFile } from '../security/crypto.js';
@@ -50,6 +50,9 @@ import {
 import { INSTANCE_SECRET_SCOPE_REF } from '../security/instance-secrets.js';
 import type { WebhookRepository, WebhookSecretPlacement } from '../storage/ports/webhook-repository.js';
 import type { McpRegistryRepository } from '../storage/ports/mcp-registry-repository.js';
+// Этап «модель агента авторитетна»: проверка `agent-model-prefix` — записи
+// агентов и имена провайдеров читаются через порты документов (ADR-096).
+import type { DocumentRepository } from '../storage/ports/document-repository.js';
 // ADR-155 п. 9: непарные tool-пары в истории сессий (история как протокол).
 import { inspectToolPairs, type SessionHistorySource } from './tool-pairs.js';
 // ADR-155 п. 9: лечение разрывов — `synth doctor --fix` (понижение роли и
@@ -171,6 +174,19 @@ export interface DoctorOptions {
    * Не задан — проверка `skipped` (диагностировать историю нечем).
    */
   sessionHistory?: SessionHistorySource;
+  /**
+   * Этап «модель агента авторитетна»: порт сторов агентов
+   * (`StorageContext.agents`) — записи для проверки `agent-model-prefix`.
+   * Не задан — проверка `skipped`.
+   */
+  agents?: DocumentRepository<AgentDefinition>;
+  /**
+   * Этап «модель агента авторитетна»: порт сторов провайдеров
+   * (`StorageContext.providers`) — **только имена** (префикс модели агента
+   * опознаётся как имя провайдера каталога). Не задан — `agent-model-prefix`
+   * показывается как `skipped`.
+   */
+  providers?: DocumentRepository<ProviderConfig>;
 }
 
 /** Опции CLI-команды `synth doctor` (ADR-091). */
@@ -1210,6 +1226,83 @@ async function _checkProviderPlaintextKeys(
   };
 }
 
+/**
+ * Этап «модель агента авторитетна»: проверка `agent-model-prefix` — в
+ * `AgentDefinition.model` остался **id каталога** (`<provider>/<model>`) вместо
+ * имени модели.
+ *
+ * Селект моделей в старом UI подставлял `ModelConfig.id`, и запись агента
+ * получила `openai/gpt-4o-mini`. Нормализация на чтении
+ * (`engine/agents/normalize.ts`) снимает префикс только когда он совпадает с
+ * записанным `provider`; при **пустом** `provider` префикс остаётся и пара
+ * агента теперь не резолвится (`agent_model_unknown` — раньше ход молча
+ * уходил моделью сессии).
+ *
+ * Doctor только **диагностирует** (без автофикса): выбор провайдера — решение
+ * человека, а не миграция (угадать его по префиксу значило бы переписать
+ * политику агента молча).
+ */
+async function _checkAgentModelPrefix(
+  agentsPort: DocumentRepository<AgentDefinition> | undefined,
+  providersPort: DocumentRepository<ProviderConfig> | undefined,
+): Promise<DoctorCheck> {
+  const base: Pick<DoctorCheck, 'id' | 'title'> = {
+    id: 'agent-model-prefix',
+    title: 'Агенты: id каталога в модели',
+  };
+  if (!agentsPort || !providersPort) {
+    return {
+      ...base,
+      status: 'skipped',
+      detail: 'нет портов агентов/провайдеров',
+    };
+  }
+
+  let agents: AgentDefinition[];
+  let providers: ProviderConfig[];
+  try {
+    [agents, providers] = await Promise.all([agentsPort.list(), providersPort.list()]);
+  } catch (err) {
+    return {
+      ...base,
+      status: 'fail',
+      detail: `стор агентов/провайдеров не читается: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  const providerNames = new Set(
+    providers.map((provider) => (provider?.name ?? '').trim().toLowerCase()).filter(Boolean),
+  );
+  if (providerNames.size === 0) {
+    // Провайдеров ещё нет — префикс нечем опознать: проверять нечего.
+    return { ...base, status: 'ok', detail: 'провайдеров нет' };
+  }
+
+  const suspects: string[] = [];
+  for (const agent of agents) {
+    const model = (agent?.model ?? '').trim();
+    const slash = model.indexOf('/');
+    // Префикс — только ведущий сегмент (`<provider>/<модель…>`).
+    if (slash <= 0) continue;
+    const prefix = model.slice(0, slash).trim().toLowerCase();
+    if (!providerNames.has(prefix)) continue;
+    // Провайдер записан и совпадает с префиксом — `normalizeAgentModel`
+    // снимает его при чтении: запись рабочая, дефекта нет.
+    if ((agent?.provider ?? '').trim().toLowerCase() === prefix) continue;
+    suspects.push((agent?.id ?? '').trim() || '?');
+  }
+
+  if (suspects.length === 0) {
+    return { ...base, status: 'ok', detail: `агентов: ${agents.length}, id каталога в модели нет` };
+  }
+  return {
+    ...base,
+    status: 'warn',
+    detail: `id каталога в поле модели агента (${suspects.length}): ${_limitList(suspects)}`,
+    hint: 'уточните провайдера или пересохраните агента',
+  };
+}
+
 /** Проверка 5: целостность JSON-записей и сводка по каталогам данных. */
 async function _checkDataIntegrity(dataDir: string): Promise<DoctorCheck> {
   const base: Pick<DoctorCheck, 'id' | 'title'> = {
@@ -1489,6 +1582,13 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
         title: 'Пары tool-вызовов в истории',
         run: () => inspectToolPairs(opts.sessionHistory),
       },
+      // Этап «модель агента авторитетна»: `model = <provider>/<model>` в записи
+      // агента — пара не резолвится; проверка идёт через порты документов.
+      {
+        id: 'agent-model-prefix',
+        title: 'Агенты: id каталога в модели',
+        run: () => _checkAgentModelPrefix(opts.agents, opts.providers),
+      },
       {
         id: 'providers',
         title: 'Провайдеры и модели',
@@ -1558,6 +1658,12 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
         id: 'tool-pairs',
         title: 'Пары tool-вызовов в истории',
         run: () => inspectToolPairs(opts.sessionHistory),
+      },
+      // Этап «модель агента авторитетна»: id каталога в поле модели агента.
+      {
+        id: 'agent-model-prefix',
+        title: 'Агенты: id каталога в модели',
+        run: () => _checkAgentModelPrefix(opts.agents, opts.providers),
       },
       { id: 'providers', title: 'Провайдеры и модели', run: () => _checkProviders(opts.dataDir) },
       { id: 'locks', title: 'Файловые локи', run: () => _checkLocks(opts.dataDir) },

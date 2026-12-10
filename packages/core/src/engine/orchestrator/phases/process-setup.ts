@@ -42,13 +42,15 @@ import type { UnavailableTool } from '../../context/state-messages.js';
 import type { ComposerSkillsCatalog } from '../../skills/catalog.js';
 import type { LazyInstructionsLoader } from '../../context/lazy-instructions.js';
 import type { RoutingDecision } from '../../router/router.js';
+import { agentModelPairFailureText } from '../routing.js';
 import type {
-  AgentModelPairFailure,
   AgentModelPairInput,
   AgentModelPairResolution,
   ProviderOverrides,
 } from '../routing.js';
 import type { LlmFailureContext } from '../errors.js';
+// ACL модели: тот же резолвер доступа, что у приёма промпта и WS-канала.
+import { canUseModel, type ModelAccessHolder, type ModelAccessPrincipal } from '../../../models/model-access.js';
 import { applyStateMessageSync, syncStateMessages } from '../../context/state-messages.js';
 import { suppressDisabledTurns } from '../../context/disabled-turns.js';
 import { agentKeyOf, buildPromptState, computeExpected, isBlockChanged, isPrefixUnchanged, type PromptStateReason } from '../../context/prompt-state.js';
@@ -68,31 +70,6 @@ export interface ProcessSetupResult {
   error?: string;
   errorType?: string;
   canRetry?: boolean;
-}
-
-/**
- * Текст отказа по нерезрешимой паре агента (`resolveAgentModelPair`): пары нет в
- * каталоге/неоднозначна — значит ход не начинается, и причина называется прямо
- * (а не «провайдер не найден»).
- */
-function agentPairFailureText(failure: AgentModelPairFailure, agentRole: string | undefined): string {
-  const agent = agentRole || '-';
-  switch (failure.code) {
-    case 'agent_model_ambiguous':
-      return sm('router.agent_model_ambiguous', {
-        agent,
-        model: failure.model ?? '-',
-        providers: (failure.candidates ?? []).join(', ') || '-',
-      });
-    case 'agent_provider_unknown':
-      return sm('router.agent_provider_unknown', {
-        agent,
-        provider: failure.provider ?? sm('router.provider_unspecified'),
-      });
-    case 'agent_model_unknown':
-    default:
-      return sm('router.agent_model_unknown', { agent, model: failure.model ?? '-' });
-  }
 }
 
 /**
@@ -264,6 +241,31 @@ export interface ProcessSetupDeps {
    * выбора провайдера и до первого LLM-вызова.
    */
   resolveModelEnabled?: (provider: string, model: string) => boolean | undefined;
+  /**
+   * ACL модели: запись каталога по паре (`ModelConfig.access`). Не задан —
+   * проверки доступа нет (поведение прежних версий, герметичные тесты);
+   * `undefined`/`null` из резолвера — записи в каталоге нет, не блокируем.
+   *
+   * Проверяется **после** финального выбора пары (агент → роутер → сессия) и до
+   * первого LLM-вызова: это единственный шов, через который проходят все
+   * пути — обычный ход, cron/таймеры, фоновые прогоны, steering и `task`.
+   */
+  resolveModelAccess?: (provider: string, model: string) => ModelAccessHolder | null | undefined;
+  /**
+   * Принципал владельца сессии для ACL (`resolveSessionModelAccessPrincipal`):
+   * тот же резолвер, что у приёма промпта и WS-канала, — правило проверки одно.
+   * `null` (нет владельца) — не блокируем. Не задан — принципал не выводится,
+   * пара считается доступной.
+   *
+   * `message` — сообщение хода: его принципал (ADR-140 Ф2) несёт снимок
+   * ролей/групп человека на момент приёма ввода. Без снимка движок взял бы
+   * только роли профиля и потерял бы группы (ограничение «только по группам»
+   * отказывало бы обычному ходу владельца).
+   */
+  resolveModelAccessPrincipal?: (
+    session: Session,
+    message?: Message,
+  ) => Promise<ModelAccessPrincipal | null | undefined> | ModelAccessPrincipal | null | undefined;
   /**
    * Резолв пары «провайдер+модель» по определению агента (`resolveAgentModelPair`):
    * пара агента авторитетна, недостающая половина берётся из каталога/реестра, а
@@ -443,7 +445,7 @@ export async function runProcessSetup(
         result: await deps.handleLlmFailure(
           session.id,
           streamId,
-          new Error(agentPairFailureText(pair.failure, effectiveAgentRole)),
+          new Error(agentModelPairFailureText(pair.failure, effectiveAgentRole)),
           attempt,
           {
             durationMs: Date.now() - streamStartedAt,
@@ -515,6 +517,35 @@ export async function runProcessSetup(
         },
       ),
     };
+  }
+
+  // ACL модели (кому она доступна) — fail-closed по принципалу **владельца**
+  // сессии: провайдер уже выбран, но LLM-вызов не делаем. Шов стоит здесь, а не
+  // в HTTP-приёме: через подготовку хода проходят **все** пути — обычный ход,
+  // cron/таймеры, фоновые прогоны, steering и `task`, — поэтому ограничение
+  // нельзя обойти путём, который не проверяет приём сообщения.
+  if (deps.resolveModelAccess) {
+    const principal = deps.resolveModelAccessPrincipal
+      ? await deps.resolveModelAccessPrincipal(session, message)
+      : null;
+    if (!canUseModel(deps.resolveModelAccess(providerName, modelName), principal)) {
+      return {
+        failed: true,
+        result: await deps.handleLlmFailure(
+          session.id,
+          streamId,
+          new Error(sm('router.model_forbidden', { provider: providerName, model: modelName })),
+          attempt,
+          {
+            durationMs: Date.now() - streamStartedAt,
+            model: modelName,
+            providerName,
+            agentRole: effectiveAgentRole,
+            errorType: 'model_forbidden',
+          },
+        ),
+      };
+    }
   }
 
   debugCollector.captureSessionInfo(session.id, provider.model, provider.name, {

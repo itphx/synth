@@ -3164,6 +3164,32 @@ export type {
 } from './server/routes/providers.js';
 export { createModelRoutes } from './server/routes/models.js';
 export type { ModelRoutesAuth, ModelRoutesOptions, ModelRouteMessages } from './server/routes/models.js';
+// ACL моделей (п.2 «ограничение доступа к моделям»): единый резолвер доступа
+// по ролям/пользователям/группам — им пользуются сервер, WS-канал, тул `task`
+// и движок (fail-closed), чтобы правила не расходились.
+export {
+  canUseModel,
+  filterModelsByAccess,
+  findForbiddenModelAccess,
+  findForbiddenModelPair,
+  isModelAccessRestricted,
+  LOCAL_OWNER_ROLES,
+  normalizeModelAccess,
+  resolveSessionModelAccessPrincipal,
+  MODEL_ACCESS_BYPASS_ROLES,
+} from './models/model-access.js';
+export type {
+  CanUseModelOptions,
+  FindForbiddenModelAccessArgs,
+  ModelAccessGate,
+  ModelAccessHolder,
+  ModelAccessLookup,
+  ModelAccessOwnerSubject,
+  ModelAccessPrincipal,
+  ModelAccessPrincipalSnapshot,
+  ModelPairRef,
+  SessionModelAccessPrincipalArgs,
+} from './models/model-access.js';
 export { createAgentRoutes } from './server/routes/agents.js';
 export type {
   AgentRoutesAuth,
@@ -3293,6 +3319,7 @@ export {
   validatePipelineAttachments,
   // ADR-101 §4 × `AgentDefinition`: провайдер агентского шага — общий
   // резолвер точек сборки (core/backend).
+  PipelineStepProviderError,
   resolvePipelineStepProvider,
 } from './engine/pipelines/index.js';
 export type {

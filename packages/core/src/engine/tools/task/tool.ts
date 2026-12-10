@@ -20,6 +20,8 @@ import { argErrorResult } from '../arg-error.js';
 // Пара агента авторитетна: половина пары резолвится по каталогу/реестру — та же
 // функция, что в основном ходе (`process-setup`/`routeProvider`).
 import { resolveAgentModelPair, type AgentModelPairFailure } from '../../orchestrator/routing.js';
+// ACL модели: тип пары — общий с движком/HTTP (проверка идёт швом `TaskExtra`).
+import type { ModelPairRef } from '../../../models/model-access.js';
 import { isProfileAllowed } from '../../../execution/profile-binding.js';
 import { BackgroundLimitExceededError } from '../../background/types.js';
 import { appendChildMessage, resolveSessionDepth } from './child-session.js';
@@ -233,6 +235,19 @@ export const taskTool: ToolDefinition = {
         };
       }
       return pairUnavailableResult(provider, model, reason !== undefined ? { reason, error } : undefined);
+    }
+
+    // ─── ACL модели: пара ребёнка доступна владельцу? ──────────────
+    // Проверка — до создания дочерней сессии: иначе остался бы «пустой» ребёнок
+    // (`session.created`, история, строка в дереве), а ход упал бы уже в движке.
+    // Принципал тот же, что у движка/HTTP (владелец сессии), поэтому отказ здесь
+    // и отказ на ходе совпадают.
+    if (extra.canUseModel && (resolution.providerName || resolution.modelName)) {
+      const forbidden = await extra.canUseModel({
+        provider: resolution.providerName,
+        model: resolution.modelName,
+      });
+      if (forbidden) return modelForbiddenResult(forbidden);
     }
 
     // ─── Настройки роутинга для дочерней сессии (ADR-034 Фаза 4) ──
@@ -856,6 +871,23 @@ function agentPairFailureResult(failure: AgentModelPairFailure, agentId: string)
     content: sm('router.agent_model_unknown', params),
     isError: true,
     metadata: { i18n: i18nMeta('router.agent_model_unknown', params) },
+  };
+}
+
+/**
+ * Отказ тула по ACL модели: пара существует и включена, но недоступна
+ * пользователю (`ModelConfig.access`) — тот же код (`MODEL_FORBIDDEN`), что у
+ * HTTP-приёма промпта и WS-канала, и та же строка движка (`router.model_forbidden`).
+ *
+ * Почему отказ, а не «взять модель родителя»: тихая подмена пары — класс
+ * дефекта, который закрывает этап «модель агента авторитетна».
+ */
+function modelForbiddenResult(pair: ModelPairRef): ToolResult {
+  const params = { provider: pair.provider ?? '-', model: pair.model ?? '-' };
+  return {
+    content: sm('router.model_forbidden', params),
+    isError: true,
+    metadata: { code: 'MODEL_FORBIDDEN', ...params, i18n: i18nMeta('router.model_forbidden', params) },
   };
 }
 

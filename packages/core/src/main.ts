@@ -1,6 +1,6 @@
 import { Command } from 'commander';
 import { loadConfig, resolveDataDir, resolvePort, resolveDefaultWorkspace, resolveWorkspacesRoot, resolveSecretKey, resolveStorageBackend, resolveHome, resolveProfilesPath, resolveCredentialsPath, resolveIgnoreRules, redactConfigSecrets, ensureDataDir, defaultConfig, SYNTH_VERSION } from '@itphx/synth-shared';
-import type { SynthConfig, ResolvedExecutionConfig } from '@itphx/synth-shared';
+import type { AgentDefinition, ProviderConfig, SynthConfig, ResolvedExecutionConfig } from '@itphx/synth-shared';
 import { join, resolve } from 'node:path';
 import { startUpdateScheduler } from './update-scheduler.js';
 import { t as sm } from './engine/system-messages.js';
@@ -1820,10 +1820,23 @@ program
       });
     }
 
+    // Этап «модель агента авторитетна»: проверка `agent-model-prefix` — записи
+    // агентов и **имена** провайдеров читаются через порты документов (`postgres` —
+    // порт контекста, `file` — стор напрямую; нет — проверка `skipped`).
+    let agents: import('./storage/ports/document-repository.js').DocumentRepository<AgentDefinition> | undefined;
+    let providers: import('./storage/ports/document-repository.js').DocumentRepository<ProviderConfig> | undefined;
+    if (storage) {
+      agents = storage.agents;
+      providers = storage.providers;
+    } else if (backend === 'file') {
+      const { JsonStore } = await import('./storage/json-store.js');
+      agents = new JsonStore<AgentDefinition>({ dataDir, subdir: 'agents' });
+      providers = new JsonStore<ProviderConfig>({ dataDir, subdir: 'providers' });
+    }
+
     let code = 1;
     try {
-      code = await runDoctorCommand({
-        dataDir,
+      code = await runDoctorCommand({        dataDir,
         secretKey: resolveSecretKey(synth, process.env),
         configSecretKey: synth.security.secretKey,
         env: process.env,
@@ -1840,6 +1853,10 @@ program
         ...(mcpRegistry ? { mcpRegistry } : {}),
         ...(sessions ? { sessions } : {}),
         ...(sessionHistory ? { sessionHistory } : {}),
+        // Этап «модель агента авторитетна»: `agent-model-prefix` — агенты и
+        // имена провайдеров из портов документов.
+        ...(agents ? { agents } : {}),
+        ...(providers ? { providers } : {}),
         // ADR-155 п. 9: `--fix` — чистка «серединных» разрывов tool-пар.
         ...(sessionManager ? { sessionManager } : {}),
         ...(securityAudit ? { securityAudit } : {}),

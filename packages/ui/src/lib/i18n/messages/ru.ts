@@ -4900,6 +4900,7 @@ export const dict = {
   'router.provider_disabled': 'Провайдер {provider} отключён администратором',
   'router.provider_unspecified': 'не указан',
   'router.model_disabled': 'Модель {provider}/{model} отключена администратором',
+  'router.model_forbidden': 'Модель {provider}/{model} недоступна этому пользователю',
   'router.escalation': 'Эскалация на {provider}/{model}: {reason}',
   'router.context_length_exceeded': 'Превышено окно контекста',
   'router.rate_limit_exceeded': 'Превышен лимит частоты запросов',

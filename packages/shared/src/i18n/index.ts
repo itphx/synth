@@ -377,6 +377,9 @@ export const ENGINE_MESSAGE_KEYS = [
   'router.provider_disabled',
   'router.provider_unspecified',
   'router.model_disabled',
+  // ACL модели: пара доступна в каталоге, но не этому пользователю (403
+  // `MODEL_FORBIDDEN` на приёме, отказ хода в движке).
+  'router.model_forbidden',
   'router.escalation',
   'router.context_length_exceeded',
   'router.rate_limit_exceeded',
@@ -1183,6 +1186,7 @@ export const ENGINE_MESSAGE_PARAMS: Record<EngineMessageKey, readonly string[]> 
   'router.provider_disabled': ["provider"],
   'router.provider_unspecified': [],
   'router.model_disabled': ["provider","model"],
+  'router.model_forbidden': ["provider","model"],
   'router.escalation': ["provider","model","reason"],
   'router.context_length_exceeded': [],
   'router.rate_limit_exceeded': [],

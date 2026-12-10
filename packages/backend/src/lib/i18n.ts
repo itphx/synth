@@ -217,6 +217,9 @@ const en: Dictionary = {
   // Отключённые провайдер/модель — отказ до постановки в очередь.
   'errors.chat.providerDisabled': 'Provider "{provider}" is disabled — choose another model',
   'errors.chat.modelDisabled': 'Model {provider}/{model} is disabled — choose another model',
+  // ACL моделей (п.2 «ограничение доступа к моделям»): модель есть в каталоге,
+  // но недоступна этому пользователю (тот же код `MODEL_FORBIDDEN`, что у HTTP).
+  'errors.chat.modelForbidden': 'Model {provider}/{model} is not available to this user — choose another model',
   'errors.chat.steerLimitExceeded':
     'Steering limit reached (max {max} injected messages per turn)',
   // ADR-106 Ф3: подтверждение не принято (нет гранта / повторный ответ / чужой ход).
@@ -450,6 +453,10 @@ const ru: Dictionary = {
   // Отключённые провайдер/модель — отказ до постановки в очередь.
   'errors.chat.providerDisabled': 'Провайдер «{provider}» отключён — выберите другую модель',
   'errors.chat.modelDisabled': 'Модель {provider}/{model} отключена — выберите другую модель',
+  // ACL моделей (п.2 «ограничение доступа к моделям»): модель есть в каталоге,
+  // но недоступна этому пользователю (тот же код `MODEL_FORBIDDEN`, что у HTTP).
+  'errors.chat.modelForbidden':
+    'Модель {provider}/{model} недоступна этому пользователю — выберите другую модель',
   'errors.chat.steerLimitExceeded':
     'Достигнут лимит вмешательств в ход (максимум {max} сообщений на ход)',
   // ADR-106 Ф3: подтверждение не принято (нет гранта / повторный ответ / чужой ход).

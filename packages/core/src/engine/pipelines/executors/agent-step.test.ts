@@ -34,7 +34,11 @@ import { SystemPromptComposer as RealSystemPromptComposer } from '../../context/
 import type { PipelineStepContext } from '../step-context.js';
 import type { PipelineArtifactStore } from '../artifacts.js';
 import type { AttachmentService } from '../../attachments/service.js';
-import { isStepGateOutcome, type StepExecutionContext } from '../types.js';
+import {
+  isStepGateOutcome,
+  PipelineStepProviderError,
+  type StepExecutionContext,
+} from '../types.js';
 import { createAgentStepExecutor } from './agent-step.js';
 
 /** Вызов провайдера, зафиксированный тестом. */
@@ -312,6 +316,55 @@ describe('исполнитель agent-шага (ADR-101 §4, Э4.3a)', () => {
     const outcome = await executor.execute(
       makeCtx(makeNode(), {
         llm: { composer, resolveProvider: () => null },
+      }),
+    );
+
+    expect(isStepGateOutcome(outcome)).toBe(false);
+    if (isStepGateOutcome(outcome)) return;
+    expect(outcome.status).toBe('failed');
+    expect(outcome.error?.code).toBe('pipeline.provider_not_found');
+  });
+
+  it('резолвер назвал причину отказа (PipelineStepProviderError) → код шага = её код', async () => {
+    const { composer } = makeComposer();
+    const executor = createAgentStepExecutor();
+
+    const outcome = await executor.execute(
+      makeCtx(makeNode(), {
+        step: makeStepContext({ agent: { id: 'assistant' } as never }),
+        llm: {
+          composer,
+          resolveProvider: () => {
+            // Пара агента шага не разрешилась — резолвер называет код причины.
+            throw new PipelineStepProviderError(
+              'agent_model_unknown',
+              'Agent "assistant": model "ghost-model" is not found in the model catalog',
+            );
+          },
+        },
+      }),
+    );
+
+    expect(isStepGateOutcome(outcome)).toBe(false);
+    if (isStepGateOutcome(outcome)) return;
+    expect(outcome.status).toBe('failed');
+    // Код и текст причины доходят до шага как есть (не «провайдер не найден»).
+    expect(outcome.error?.code).toBe('agent_model_unknown');
+    expect(outcome.error?.message).toContain('ghost-model');
+  });
+
+  it('резолвер упал не своей ошибкой → по-прежнему pipeline.provider_not_found', async () => {
+    const { composer } = makeComposer();
+    const executor = createAgentStepExecutor();
+
+    const outcome = await executor.execute(
+      makeCtx(makeNode(), {
+        llm: {
+          composer,
+          resolveProvider: () => {
+            throw new Error('boom');
+          },
+        },
       }),
     );
 

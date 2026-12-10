@@ -44,11 +44,14 @@ import { basename, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { SYNTH_VERSION, ToolCapability } from '@itphx/synth-shared';
 import type {
+  AgentDefinition,
   MaintenanceAuditOp,
+  ProviderConfig,
   ToolContext,
   ToolDefinition,
   ToolResult,
 } from '@itphx/synth-shared';
+import type { DocumentRepository } from '../../storage/ports/document-repository.js';
 import type { MaintenanceAuditRepository } from '../../storage/ports/maintenance-audit-repository.js';
 import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 import type { SSHKeyRepository } from '../../storage/ports/ssh-key-repository.js';
@@ -122,6 +125,16 @@ export interface MaintenanceToolsDeps {
    * `synth_maintenance_doctor` (только через порт сессий). Не задан — `skipped`.
    */
   sessionHistory?: SessionHistorySource;
+  /**
+   * Этап «модель агента авторитетна»: записи агентов (`StorageContext.agents`) —
+   * проверка `agent-model-prefix`. Не задан — проверка `skipped`.
+   */
+  agents?: DocumentRepository<AgentDefinition>;
+  /**
+   * Этап «модель агента авторитетна»: имена провайдеров каталога
+   * (`StorageContext.providers`) для той же проверки. Не задан — `skipped`.
+   */
+  providers?: DocumentRepository<ProviderConfig>;
 }
 
 /** Поля `extra`, которые читают тулы обслуживания. */
@@ -344,6 +357,10 @@ export const synthMaintenanceDoctorTool: ToolDefinition = {
         ...(deps.sshKeys !== undefined ? { sshKeys: deps.sshKeys } : {}),
         // ADR-155 п. 9: непарные tool-пары — история через порт сессий.
         ...(deps.sessionHistory !== undefined ? { sessionHistory: deps.sessionHistory } : {}),
+        // Этап «модель агента авторитетна»: `agent-model-prefix` — агенты и
+        // имена провайдеров через порты документов.
+        ...(deps.agents !== undefined ? { agents: deps.agents } : {}),
+        ...(deps.providers !== undefined ? { providers: deps.providers } : {}),
       });
     } catch (err) {
       return fail('maintenance.read_failed', { op: this.name, error: errorText(err) });

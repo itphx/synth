@@ -152,7 +152,7 @@ If an agent (Settings → “Agents”) declares `provider` and/or `model`, the 
 - only the model is set — the provider is looked up in the model catalog and the match must be unique;
 - halves are **never** taken from the message, the session settings or the parent agent: otherwise the turn would silently run on someone else's model.
 
-If the pair cannot be resolved (the model is not in the catalog, it exists at several providers, the provider is missing or has no default model), the turn **does not start**: the user gets a refusal with the reason instead of an answer from another model The same rules apply to a subagent (`task`) and to message admission — the check runs before the message is queued.
+If the pair cannot be resolved (the model is not in the catalog, it exists at several providers, the provider is missing or has no default model), the turn **does not start**: the user gets a refusal with the reason instead of an answer from another model The same rules apply to a subagent (`task`) and to message admission — the check runs before the message is queued. **A pipeline step** (`node.agent`, ADR-101) follows the same rule (`packages/core/src/engine/pipelines/step-provider.ts`): the instance defaults take part only when the step agent declares no pair at all, and an unresolvable pair is a step failure with the reason code (`agent_model_unknown`/`agent_model_ambiguous`/`agent_provider_unknown`) rather than a silent fallback to the default model.
 
 With a declared agent pair, Quick answers (the micro layer) do not intercept the turn — the chosen model answers Local answers of `/` commands, `!` scripts and `$` skills stay: they are a user action, not a model answer
 

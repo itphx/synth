@@ -285,6 +285,8 @@ import {
 import { buildOverflowRetryMessages } from './orchestrator/overflow.js';
 import { classifyLlmError } from './llm-error.js';
 import { resolveModelContextWindow, getEffectiveModel, wrapWithGateway, getProvider, routeProvider, resolveAgentModelPair, type ProviderOverrides, type RouteProviderDeps } from './orchestrator/routing.js';
+// ACL модели: тот же резолвер доступа, что у HTTP-приёма, WS-канала и тула `task`.
+import { findForbiddenModelPair, type ModelAccessHolder, type ModelAccessPrincipal, type ModelPairRef } from '../models/model-access.js';
 import { DEFAULT_MAX_OUTPUT_TOKENS, resolveMaxOutputTokens } from './orchestrator/max-output.js';
 import { ContextLengthExceededError } from '../providers/exceptions.js';
 import { sessionMessagesToLlm as sessionMessagesToLlmFn, buildPromptHistoryInfo as buildPromptHistoryInfoFn, lastPromptMeta as lastPromptMetaFn, instructionsMemoKey as instructionsMemoKeyFn, resolveTurnQuery as resolveTurnQueryFn, type CurrentModelPair, type LlmHistoryOptions } from './orchestrator/prompt-info.js';
@@ -980,6 +982,29 @@ export interface OrchestratorOptions {
    * записи нет/неизвестно, не блокируем.
    */
   resolveModelEnabled?: (providerName: string, modelId: string) => boolean | undefined;
+  /**
+   * ACL модели: запись каталога по паре (`ModelConfig.access`) — тот же
+   * резолвер, что у HTTP-приёма, WS-канала и списка каталога. Не задан —
+   * проверки доступа нет (поведение прежних версий, герметичные тесты).
+   *
+   * Проверка стоит в подготовке хода **после** финального выбора пары и до
+   * первого LLM-вызова — поэтому покрывает все пути исполнения (ход,
+   * cron/таймеры, фон, steering, `task`).
+   */
+  resolveModelAccess?: (providerName: string, modelId: string) => ModelAccessHolder | null | undefined;
+  /**
+   * Принципал владельца сессии для ACL (`resolveSessionModelAccessPrincipal`).
+   * `null` — владельца нет, не блокируем. Не задан — принципал не выводится
+   * (ACL считается выполненным: `canUseModel` без принципала разрешает).
+   *
+   * `message` — сообщение хода: его принципал (ADR-140 Ф2) несёт снимок
+   * ролей/групп человека на момент приёма ввода — без него движок потерял бы
+   * группы и отказывал бы обычному ходу владельца ограничения «только по группам».
+   */
+  resolveModelAccessPrincipal?: (
+    session: Session,
+    message?: Message,
+  ) => Promise<ModelAccessPrincipal | null | undefined> | ModelAccessPrincipal | null | undefined;
   /**
    * Провайдеры каталога, у которых есть модель с таким именем (`ModelConfig.name`)
    * — резолв половины пары агента «модель без провайдера». Пара агента
@@ -1868,6 +1893,10 @@ export class ChatOrchestrator {
   private readonly _providerAvailability: ((name: string) => 'ok' | 'missing' | 'disabled') | null;
   /** Включённость модели по каталогу (`false` — отключена). */
   private readonly _resolveModelEnabled: ((providerName: string, modelId: string) => boolean | undefined) | null;
+  /** ACL модели по каталогу (`ModelConfig.access`); `null` — проверки нет. */
+  private readonly _resolveModelAccess: ((providerName: string, modelId: string) => ModelAccessHolder | null | undefined) | null;
+  /** Принципал владельца сессии для ACL модели (`null` — владельца нет). */
+  private readonly _resolveModelAccessPrincipal: ((session: Session, message?: Message) => Promise<ModelAccessPrincipal | null | undefined> | ModelAccessPrincipal | null | undefined) | null;
   /** Провайдеры каталога с моделью такого имени — резолв пары агента (этап «модель агента»). */
   private readonly _resolveModelProviders: ((modelName: string) => string[]) | null;
   /** `llm.maxTokens` — дефолт лимита вывода (`0`/не задан — константа ядра). */
@@ -2604,6 +2633,10 @@ export class ChatOrchestrator {
     this._resolveContextWindow = options.resolveContextWindow ?? null;
     this._providerAvailability = options.providerAvailability ?? null;
     this._resolveModelEnabled = options.resolveModelEnabled ?? null;
+    // ACL модели: проверяется в подготовке хода (после выбора пары) —
+    // принципал — владелец сессии.
+    this._resolveModelAccess = options.resolveModelAccess ?? null;
+    this._resolveModelAccessPrincipal = options.resolveModelAccessPrincipal ?? null;
     // Резолв пары агента «модель без провайдера» — по каталогу, не из сессии.
     this._resolveModelProviders = options.resolveModelProviders ?? null;
     this._defaultMaxOutputTokens = options.defaultMaxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
@@ -5629,6 +5662,16 @@ export class ChatOrchestrator {
         // (модальности, текущая пара, назначения aux-моделей) и
         // валидация явной пары `task({provider, model})` (TaskExtra).
         listModels: this._listModels ?? undefined,
+        // ACL модели: `task` проверяет пару саб-агента (после
+        // `resolveSubagentProvider` и явных `params.provider/model`) **до**
+        // создания ребёнка — принципал тот же (владелец сессии), иначе остался
+        // бы «пустой» ребёнок и ход, который упадёт уже в движке.
+        ...(this._resolveModelAccess
+          ? {
+              canUseModel: (pair: ModelPairRef) =>
+                this._findForbiddenModelAccess(session, message, [pair]),
+            }
+          : {}),
         blobRefs: this._blobRefs ?? undefined,
         // ADR-114: сервис worktree — тулы `git_worktree_*`.
         worktreeService: this._worktreeService ?? undefined,
@@ -5991,6 +6034,23 @@ export class ChatOrchestrator {
   }
 
   /**
+   * Первая **запрещённая** пара по ACL модели для владельца сессии
+   * (`undefined` — доступ есть). Один шов на все точки принуждения внутри движка:
+   * подготовка хода и тул `task` спрашивают его, а не каждый своё правило.
+   */
+  private async _findForbiddenModelAccess(
+    session: Session,
+    message: Message | undefined,
+    pairs: readonly ModelPairRef[],
+  ): Promise<ModelPairRef | undefined> {
+    if (!this._resolveModelAccess) return undefined;
+    const principal = this._resolveModelAccessPrincipal
+      ? await this._resolveModelAccessPrincipal(session, message)
+      : null;
+    return findForbiddenModelPair(pairs, this._resolveModelAccess, principal);
+  }
+
+  /**
    * ADR-095 (шаг 6b-1): зависимости вынесенной подготовки запроса
    * `_processMessage`. Аргумент оставлен для совместимости вызова (подготовка
    * больше не гидратирует вложения — это делает шов `_prepareRequestMedia`).
@@ -6003,6 +6063,12 @@ export class ChatOrchestrator {
         this._handleLlmFailure(sessionId, streamId, error, attempt, ctx),
       ...(this._providerAvailability ? { providerAvailability: this._providerAvailability } : {}),
       ...(this._resolveModelEnabled ? { resolveModelEnabled: this._resolveModelEnabled } : {}),
+      // ACL модели: fail-closed по принципалу владельца сессии — тот же резолвер,
+      // что у HTTP-приёма/WS/тула `task` (пути не должны расходиться).
+      ...(this._resolveModelAccess ? { resolveModelAccess: this._resolveModelAccess } : {}),
+      ...(this._resolveModelAccessPrincipal
+        ? { resolveModelAccessPrincipal: this._resolveModelAccessPrincipal }
+        : {}),
       // Пара агента авторитетна: половина пары резолвится по каталогу/реестру (та
       // же функция, что в `routeProvider`/`task`), а не из сессии/сообщения.
       resolveAgentPair: (pair) => resolveAgentModelPair(pair, {

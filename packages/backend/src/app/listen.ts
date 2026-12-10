@@ -10,6 +10,9 @@ import type { Hono } from 'hono';
 // отмена стримов/подписок снова разойдётся (утечка `attached_clients`).
 import { pumpBody, toWebRequest } from '@itphx/synth-core';
 import { enqueueUserMessage, enqueueSteerMessage, isSessionVisible, parsePermissionPrincipal, resolveUserPrincipal } from '@itphx/synth-core';
+// ACL моделей: тот же резолвер, что у HTTP-приёма и движка (кадр `send_message`
+// минует HTTP-роут промпта — без проверки ограничение обходилось бы одним кадром).
+import { findForbiddenModelAccess } from '@itphx/synth-core';
 import {
   MESSAGE_MODEL_QUERY_PARAM,
   MESSAGE_MODEL_UNSUPPORTED_CLOSE_CODE,
@@ -19,7 +22,7 @@ import {
   isSupportedMessageModelParam,
   parseSinceParam,
 } from '@itphx/synth-core';
-import type { EventBus, SessionManager, QueueProcessorManager, ChatOrchestrator, ProjectRepository, MetricsRegistry, ApprovalRegistry } from '@itphx/synth-core';
+import type { EventBus, SessionManager, QueueProcessorManager, ChatOrchestrator, ProjectRepository, MetricsRegistry, ApprovalRegistry, ModelAccessGate } from '@itphx/synth-core';
 import { nowISO, MessageRole, generateStreamId, isSteerMode, DEFAULT_STEER_MODE, MAX_STEER_INJECTIONS_PER_TURN, STEERING_ERROR_CODES, SUBAGENT_INPUT_BLOCKED_CODE, isSubagentChildSession } from '@itphx/synth-shared';
 import type { AuthorityPrincipal, BusEvent } from '@itphx/synth-shared';
 import type { AuthKit } from '../auth/middleware.js';
@@ -93,6 +96,17 @@ export interface BackendListenDeps {
    * проходит через Hono-middleware — активные соединения учитываются здесь.
    */
   metrics?: MetricsRegistry;
+  /**
+   * Шов **ACL моделей** (`ModelConfig.access`) — тот же объект, что у
+   * HTTP-фабрик и движка (`ModelAccessGate` из `deps.ts`).
+   *
+   * Зачем WS проверяет сам: кадр `send_message` минует HTTP-приём промпта, и
+   * без проверки ограничение обходилось бы одним кадром (сообщение ставилось бы
+   * в очередь, а отказ приходил бы только с хода). Отказ — `MODEL_FORBIDDEN`
+   * **до** постановки в очередь; принципал тот же (владелец сессии). Не задан —
+   * проверки нет.
+   */
+  modelAccess?: ModelAccessGate;
 }
 
 /**
@@ -342,6 +356,43 @@ export function createBackendListen(deps: BackendListenDeps) {
                       timestamp: nowISO(),
                     }));
                     return;
+                  }
+
+                  // ACL модели (`ModelConfig.access`): кадр `send_message` минует
+                  // HTTP-приём промпта, поэтому проверка — здесь, **до** постановки в
+                  // очередь. Принципал тот же, что у HTTP и движка (владелец сессии;
+                  // снимок запроса применяется, только если это он самый), код отказа
+                  // тот же — иначе ограничение обходилось бы одним WS-кадром.
+                  if (deps.modelAccess) {
+                    const forbidden = await findForbiddenModelAccess({
+                      gate: deps.modelAccess,
+                      session,
+                      snapshot: {
+                        userId: user.id,
+                        roles: user.roles ?? [],
+                        groups: user.groups ?? [],
+                      },
+                      pairs: [{
+                        provider: msg.provider || session.settings.provider,
+                        model: msg.model || session.settings.model,
+                      }],
+                    });
+                    if (forbidden) {
+                      ws.send(JSON.stringify({
+                        type: 'error',
+                        session_id: sid,
+                        data: {
+                          error: t('errors.chat.modelForbidden', {
+                            provider: forbidden.provider ?? '',
+                            model: forbidden.model ?? '',
+                          }),
+                          code: 'MODEL_FORBIDDEN',
+                          details: forbidden,
+                        },
+                        timestamp: nowISO(),
+                      }));
+                      return;
+                    }
                   }
 
                   if (!steerMode) {

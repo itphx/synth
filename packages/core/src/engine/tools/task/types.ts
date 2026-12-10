@@ -38,6 +38,8 @@ import type { RecoveryBudgetConfig } from '../../../sessions/recovery.js';
 import type { DoomLoopMode } from '../../llm-error.js';
 // ADR-111 §detach: реестр активных (блокирующих) прогонов сессии.
 import type { ActiveRunRegistry } from '../../background/active-runs.js';
+// ACL модели: проверка пары саб-агента тем же резолвером, что у движка/HTTP.
+import type { ModelPairRef } from '../../../models/model-access.js';
 import type { CancellationToken } from '../../../providers/base.js';
 import type { PrepareRequestMedia } from '../../attachments/prepare.js';
 import type { PermissionAuditSink } from '../../permission/permission-audit.js';
@@ -116,6 +118,17 @@ export interface TaskExtra {
    * поведение прежнее (валидация только через пул провайдеров роутера).
    */
   listModels?: () => Promise<ModelConfig[]>;
+  /**
+   * ACL модели: вернуть **запрещённую** пару (`undefined` — доступна) — проверка
+   * идёт после `resolveSubagentProvider` (и явных `params.provider/model`) и
+   * **до** создания дочерней сессии, чтобы не осталось «пустого» ребёнка.
+   *
+   * Принципал — **владелец** родительской сессии (тот же резолвер, что у приёма
+   * промпта, WS-канала и шага подготовки хода): иначе `task` был бы обходом
+   * ограничения — ребёнок создался бы, а ход упал уже в движке.
+   * Не задан — проверки нет (поведение прежних версий, герметичные тесты).
+   */
+  canUseModel?: (pair: ModelPairRef) => Promise<ModelPairRef | undefined> | ModelPairRef | undefined;
   /**
    * Резервный резолв явной пары `task({provider, model})`: загрузчик конфига
    * провайдера из реестра инстанса (тот же, что у пула/оркестратора).

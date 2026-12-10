@@ -283,6 +283,98 @@ describe('runProcessSetup', () => {
     expect(deps.resolveMcpDecisions).toHaveBeenCalled();
   });
 
+  /**
+   * ACL модели (`ModelConfig.access`) на шаге подготовки хода.
+   *
+   * Шов стоит именно здесь, а не только в HTTP-приёме, потому что через
+   * `runProcessSetup` проходят **все** пути: обычный ход, cron/таймеры, фоновые
+   * прогоны, steering и `task`. Иначе ограничение обходилось бы путём, который не
+   * проверяет приём сообщения.
+   */
+  it('ACL модели: пара недоступна владельцу → fail-closed model_forbidden без LLM-вызова', async () => {
+    const { id, message } = await makeSession();
+    const principalSpy = vi.fn(async () => ({ userId: 'u1', roles: ['USER'], groups: [] as string[] }));
+    const deps = makeDeps({
+      resolveModelAccess: vi.fn(() => ({ access: { allowRoles: ['ADMIN'] } })) as never,
+      resolveModelAccessPrincipal: principalSpy as never,
+    });
+
+    const outcome = await runProcessSetup(await makeArgs(id, message), deps);
+
+    expect(outcome.failed).toBe(true);
+    const call = (deps.handleLlmFailure as unknown as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    const error = call[2] as Error;
+    const ctx = call[4] as Record<string, unknown>;
+    expect(error.message).toBe(sm('router.model_forbidden', { provider: 'setup-provider', model: 'set-model' }));
+    expect(ctx).toMatchObject({
+      errorType: 'model_forbidden',
+      providerName: 'setup-provider',
+      model: 'set-model',
+      agentRole: 'fixer',
+    });
+    // До промпта/инструментов/LLM дело не дошло.
+    expect(deps.resolveMcpDecisions).not.toHaveBeenCalled();
+    expect(deps.composer.compose).not.toHaveBeenCalled();
+    expect(deps.registerCancelToken).not.toHaveBeenCalled();
+    // Принципал выводится из владельца **сессии** и получает сообщение хода:
+    // снимок ролей/групп едет с ним (ADR-140 Ф2), иначе ACL по группам отказал бы
+    // обычному ходу владельца.
+    expect(principalSpy).toHaveBeenCalledWith(expect.objectContaining({ id }), message);
+  });
+
+  it('ACL модели: принципал не выведен (нет владельца) → ход идёт', async () => {
+    const { id, message } = await makeSession();
+    const deps = makeDeps({
+      resolveModelAccess: vi.fn(() => ({ access: { allowRoles: ['ADMIN'] } })) as never,
+      resolveModelAccessPrincipal: vi.fn(async () => null) as never,
+    });
+
+    const outcome = await runProcessSetup(await makeArgs(id, message), deps);
+
+    expect(outcome.failed).toBe(false);
+    expect(deps.handleLlmFailure).not.toHaveBeenCalled();
+    expect(deps.resolveMcpDecisions).toHaveBeenCalled();
+  });
+
+  it('ACL модели: записи каталога нет или резолвер не задан → не блокируем', async () => {
+    const { id, message } = await makeSession();
+    const restrictedPrincipal = vi.fn(async () => ({ userId: 'u1', roles: ['USER'], groups: [] as string[] }));
+
+    // Записи нет (`undefined`) — отсутствие каталога не повод отказывать.
+    const noRecord = makeDeps({
+      resolveModelAccess: vi.fn(() => undefined) as never,
+      resolveModelAccessPrincipal: restrictedPrincipal as never,
+    });
+    expect((await runProcessSetup(await makeArgs(id, message), noRecord)).failed).toBe(false);
+
+    // Опция не задана вовсе — поведение прежних версий (герметичные тесты).
+    const noHook = makeDeps();
+    expect((await runProcessSetup(await makeArgs(id, message), noHook)).failed).toBe(false);
+    expect(noHook.handleLlmFailure).not.toHaveBeenCalled();
+  });
+
+  it('ACL модели по группам: снимок владельца даёт группу → ход идёт, без группы — отказ', async () => {
+    const { id, message } = await makeSession();
+    const gate = {
+      resolveModelAccess: vi.fn(() => ({ access: { allowGroups: ['g1'] } })) as never,
+    };
+
+    const withGroup = makeDeps({
+      ...gate,
+      resolveModelAccessPrincipal: vi.fn(async () => ({ userId: 'u1', roles: ['USER'], groups: ['g1'] })) as never,
+    });
+    expect((await runProcessSetup(await makeArgs(id, message), withGroup)).failed).toBe(false);
+
+    const withoutGroup = makeDeps({
+      resolveModelAccess: vi.fn(() => ({ access: { allowGroups: ['g1'] } })) as never,
+      // Автоматизация/чужой запросивший: групп нет — fail-closed (осознанно).
+      resolveModelAccessPrincipal: vi.fn(async () => ({ userId: 'u1', roles: ['USER'], groups: [] as string[] })) as never,
+    });
+    expect((await runProcessSetup(await makeArgs(id, message), withoutGroup)).failed).toBe(true);
+    const call = (withoutGroup.handleLlmFailure as unknown as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    expect((call[4] as Record<string, unknown>).errorType).toBe('model_forbidden');
+  });
+
   it('успешный путь: state-сообщения видны в запросе этого же хода и идемпотентны', async () => {
     const { id, message } = await makeSession();
     const deps = makeDeps();

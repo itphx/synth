@@ -103,6 +103,30 @@
   `allowHttpError: true` — 4xx удалённой стороны возвращается `Response` (статус +
   `code`/`details` тела) и пробрасывается клиенту; 401 по-прежнему `UNAUTHORIZED`,
   legacy WS-кадр `send_message` (`server/app/ws-events.ts`) опцию **не** передаёт.
+- **ACL модели (`ModelConfig.access`) — один резолвер и пять точек принуждения.**
+  `models/model-access.ts` — единственная правда о «кому доступна модель»:
+  `canUseModel` (ACL активен при непустом `allow*` **или** `denyRoles`; условия
+  `allowRoles`/`allowUsers`/`allowGroups` складываются по **И**; `denyRoles`
+  приоритетнее любого `allow*`; `ADMIN`/`LEAD` — bypass; записи каталога нет или
+  владельца нет — не блокируем), `filterModelsByAccess`,
+  `findForbiddenModelPair`/`findForbiddenModelAccess`,
+  `resolveSessionModelAccessPrincipal` (принципал — **владелец** сессии, а не
+  запросивший: снимок ролей/групп применяется, только если это тот же человек;
+  локальный владелец standalone → `ADMIN`, инвариант 19; у автоматизаций групп нет —
+  ограничение «только по группам» для них fail-closed). Точки принуждения:
+  `GET /models` (опция `getPrincipal` — фильтр **до** пагинации, `total`/`next_offset`
+  после ACL), приём промпта/создание/`PATCH` сессии (`SessionRoutesDeps.modelAccess`
+  → `403 MODEL_FORBIDDEN` с `details {provider, model}`; на приёме проверяются **обе**
+  пары — сессии/тела и агента), WS `send_message`
+  (`EventWebSocketDeps.modelAccess` — кадр `error` **до** постановки в очередь),
+  `process-setup` (`resolveModelAccess` + `resolveModelAccessPrincipal` →
+  `errorType:'model_forbidden'` до первого LLM-вызова: покрывает обычный ход,
+  cron/таймеры, фон и steering) и `task` (`TaskExtra.canUseModel` — отказ до создания
+  ребёнка). Новый путь, подменяющий пару или ставящий сообщение в очередь, обязан
+  спрашивать этот же шов — своё правило = обход (гейты: `models/model-access.test.ts`,
+  `server/routes/models.access.test.ts`, `server/routes/sessions-prompt-availability.test.ts`,
+  `server/app/ws-events.test.ts`, `engine/orchestrator/phases/process-setup.test.ts`,
+  `engine/tools/task/tool.test.ts`).
 - **Температура LLM-вызова — одна величина на прогон.** Приоритет:
   `AgentDefinition.temperature` → `session.settings.temperature` → дефолт модели
   (`undefined` — поле `temperature` в запросе **не отправляется**,
@@ -158,8 +182,11 @@
   `router.agent_model_*` (`unavailable.agentPairFailure`), а не запуск на модели
   родителя. При `task-resume` пара продолжения берётся из **durable-настроек
   ребёнка** (фактическая пара при создании), а не из родителя; объявленная пара
-  агента авторитетна и здесь. Шаг пайплайна пока передаёт только `temperature`
-  (остаток; `pipelines/step-provider.ts` живёт своим резолвом).
+  агента авторитетна и здесь. Шаг пайплайна (`pipelines/step-provider.ts`) идёт
+  тем же швом (`resolveAgentModelPair`): дефолты инстанса — только когда агент
+  шага не объявил пару вовсе; неразрешимая пара — ошибка шага с кодом причины
+  (`agent_model_unknown`/`agent_model_ambiguous`/`agent_provider_unknown`,
+  `PipelineStepProviderError`), а не тихий уход на дефолтную модель.
   Приём сообщения (`POST /sessions/:id/prompt`) проверяет и пару **эффективного
   агента** (`llmAvailability.resolvePair` — тот же `resolveAgentModelPair`):
   `400 MODEL_NOT_IN_CATALOG` / `PROVIDER_DISABLED` / `MODEL_DISABLED` до
@@ -1100,7 +1127,11 @@
   пар `assistant(tool_calls)` ↔ `tool` (хвостовые разрывы → `warn`, разрывы посреди истории → `fail`),
   `inspectToolPairs` — проверка с бюджетом 500 сессий / 2000 сообщений на сессию,
   `createSessionRepositoryHistorySource` — адаптер «порт сессий → источник истории»; файлы в обход
-  порта не читаются),
+  порта не читаются), проверка `agent-model-prefix` в `doctor.ts` — в `AgentDefinition.model`
+  остался **id каталога** (`<provider>/<model>`): префикс опознан как имя провайдера каталога и не
+  совпадает с `provider` агента (иначе `normalizeAgentModel` снимает его при чтении) → `warn` с id
+  агентов и подсказкой «уточните провайдера или пересохраните агента»; автофикса нет — выбор
+  провайдера за человеком, записи читаются через порты `agents`/`providers` (нет портов — `skipped`),
   `update.ts` (`synth update` — проверка/обновление/**откат** по каналам ADR-133: `--check`,
   `--channel auto|stable|beta`, `--registry <url>`, `--to <точная версия из реестра канала>`; аудит
   `update.checked`/`update.applied`/`rollback.applied`/`update.failed`), `self-update.ts`

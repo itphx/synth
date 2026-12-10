@@ -18,6 +18,10 @@ import { SessionManager, EventBus, FileStore } from '../../index.js';
 import type { QueueProcessorManager, ChatOrchestrator } from '../../index.js';
 import { ProjectStore } from '../../storage/project-store.js';
 import type { AuthKit } from '../../auth/local.js';
+import type { ModelAccess } from '@itphx/synth-shared';
+// ACL моделей: приём промпта спрашивает тот же резолвер, что список каталога,
+// WS-кадр и движок (`findForbiddenModelAccess`).
+import type { ModelAccessGate } from '../../models/model-access.js';
 
 function createMockAuth(): AuthKit {
   return {
@@ -473,5 +477,235 @@ describe('POST /api/v2/sessions/:id/prompt — гибрид (remote-сессия
     const body = (await res.json()) as { mode: string; position: number | null };
     expect(body.mode).toBe('queue');
     expect(body.position).toBeNull();
+  });
+});
+
+/**
+ * ACL модели (`ModelConfig.access`) на приёме промпта: `403 MODEL_FORBIDDEN`.
+ *
+ * Отличие от `*_DISABLED`: там модель **отключена администратором** (инстансная
+ * настройка, видна всем одинаково), здесь — модель включена, но **не этому
+ * пользователю**. Код отказа другой намеренно: клиенту нужно различать «позовите
+ * администратора» и «выберите модель, которая вам доступна».
+ *
+ * Проверяются **обе** пары — сессии/тела и авторитетная пара агента: ход пойдёт
+ * парой агента, но тело/настройки сессии тоже адресуют модель, и «202, а потом
+ * отказ движка» недопустим ни в одну сторону.
+ */
+describe('POST /api/v2/sessions/:id/prompt — ACL модели (403 MODEL_FORBIDDEN)', () => {
+  /** Владелец сессии = запросивший (managed-сценарий: ACL — про пользователей). */
+  const OWNER = 'u1';
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-session-model-acl-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  /**
+   * Шов ACL: `entries` — каталог «`provider/model` → ACL». Пары, которых в
+   * каталоге нет, не блокируются (как `undefined` из резолвера каталога).
+   */
+  function catalogGate(entries: Record<string, ModelAccess>): ModelAccessGate {
+    return {
+      lookup: (provider, name) => {
+        const key = `${provider}/${name}`;
+        if (!(key in entries)) return undefined;
+        return { access: entries[key] };
+      },
+      ownerRoles: () => ['USER'],
+      isLocalOwner: () => false,
+    };
+  }
+
+  function createAclApp(opts: {
+    gate?: ModelAccessGate;
+    roles?: readonly string[];
+    agentRegistry?: unknown;
+    availability?: Availability;
+  }) {
+    const app = new Hono();
+    const sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+    const projectStore = new ProjectStore({ dataDir: tmpDir });
+    const eventBus = new EventBus();
+    const queueManager = createMockQueueManager();
+    const orchestrator = createMockOrchestrator(opts.agentRegistry);
+
+    const routes = createSessionRoutes(
+      createMockAuth(),
+      {
+        sessionManager,
+        eventBus,
+        queueManager: queueManager as unknown as QueueProcessorManager,
+        processMessage: orchestrator.createProcessMessage(),
+        orchestrator: orchestrator as unknown as ChatOrchestrator,
+        projectStore,
+        ...(opts.gate ? { modelAccess: opts.gate } : {}),
+        ...(opts.availability ? { llmAvailability: opts.availability } : {}),
+      },
+      {
+        // Запросивший — владелец сессии; правило доступа к сессии (не ACL)
+        // проверяет владельца, чтобы тест мерил именно ACL модели.
+        resolveUserId: () => OWNER,
+        resolveUserRoles: () => opts.roles ?? ['USER'],
+        canAccess: (session, _c, userId) => (session.ownerId ?? session.userId) === userId,
+      },
+    );
+
+    app.route('/api/v2/sessions', routes);
+    return { app, sessionManager };
+  }
+
+  /** Реестр агентов: у агента `pinned` своя пара (`provider`/`model`). */
+  function agentRegistryWith(provider: string, model: string) {
+    return {
+      get: (id: string) => (id === 'pinned'
+        ? { id, provider, model, agentMode: ['primary'], capabilities: [], enabled: true }
+        : undefined),
+      list: () => [],
+      getSubagents: () => [],
+      getToolsForAgent: () => [],
+    };
+  }
+
+  /** Резолв пары агента — настоящий шов движка (`resolveAgentModelPair`). */
+  function resolvePair(pair: { provider?: string; model?: string }) {
+    return resolveAgentModelPair(pair, {
+      providerLoader: (name) => ({
+        name, type: 'mock', baseUrl: 'http://localhost:1', apiKey: '', defaultModel: '',
+      }) as never,
+    });
+  }
+
+  async function prompt(app: Hono, sessionId: string): Promise<Response> {
+    return app.request(`/api/v2/sessions/${sessionId}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: 'привет' }),
+    });
+  }
+
+  it('пара агента запрещена при разрешённой паре сессии → 403 с details пары агента', async () => {
+    const { app, sessionManager } = createAclApp({
+      // Ход пойдёт парой агента (`p-agent/m-agent`) — она только для ADMIN.
+      gate: catalogGate({ 'p-agent/m-agent': { allowRoles: ['ADMIN'] } }),
+      agentRegistry: agentRegistryWith('p-agent', 'm-agent'),
+      availability: {
+        isProviderEnabled: () => true,
+        isModelEnabled: () => true,
+        resolvePair,
+      },
+    });
+    const session = await sessionManager.createSession({
+      title: 'A',
+      userId: OWNER,
+      settings: { provider: 'p-open', model: 'm-open', agentRole: 'pinned' } as never,
+    });
+
+    const res = await prompt(app, session.id);
+
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as ErrorBody;
+    expect(body.error.code).toBe('MODEL_FORBIDDEN');
+    expect(body.error.details).toEqual({ provider: 'p-agent', model: 'm-agent' });
+    expect(body.error.message).toContain('p-agent/m-agent');
+
+    // Сообщение не принято: ни очереди, ни истории.
+    const fresh = (await sessionManager.getSession(session.id))!;
+    expect(fresh.pendingMessages).toHaveLength(0);
+    expect(fresh.messages).toHaveLength(0);
+  });
+
+  it('пара сессии запрещена при разрешённой паре агента → 403 с details пары сессии', async () => {
+    const { app, sessionManager } = createAclApp({
+      // Пара агента доступна (в каталоге её нет), пара сессии — отобрана у USER.
+      gate: catalogGate({ 'p-locked/m-locked': { denyRoles: ['USER'] } }),
+      agentRegistry: agentRegistryWith('p-agent', 'm-agent'),
+      availability: {
+        isProviderEnabled: () => true,
+        isModelEnabled: () => true,
+        resolvePair,
+      },
+    });
+    const session = await sessionManager.createSession({
+      title: 'B',
+      userId: OWNER,
+      settings: { provider: 'p-locked', model: 'm-locked', agentRole: 'pinned' } as never,
+    });
+
+    const res = await prompt(app, session.id);
+
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as ErrorBody;
+    expect(body.error.code).toBe('MODEL_FORBIDDEN');
+    expect(body.error.details).toEqual({ provider: 'p-locked', model: 'm-locked' });
+    const fresh = (await sessionManager.getSession(session.id))!;
+    expect(fresh.pendingMessages).toHaveLength(0);
+  });
+
+  it('ADMIN владельца — bypass: та же запрещённая пара проходит (202)', async () => {
+    const { app, sessionManager } = createAclApp({
+      gate: catalogGate({ 'p-locked/m-locked': { allowRoles: ['USER'] } }),
+      roles: ['ADMIN'],
+    });
+    const session = await sessionManager.createSession({
+      title: 'C',
+      userId: OWNER,
+      settings: { provider: 'p-locked', model: 'm-locked' } as never,
+    });
+
+    const res = await prompt(app, session.id);
+
+    expect(res.status).toBe(202);
+    const fresh = (await sessionManager.getSession(session.id))!;
+    expect(fresh.pendingMessages).toHaveLength(1);
+  });
+
+  it('пары нет в каталоге → не блокируем (202): отсутствие записи не повод отказывать', async () => {
+    const { app, sessionManager } = createAclApp({ gate: catalogGate({}) });
+    const session = await sessionManager.createSession({
+      title: 'D',
+      userId: OWNER,
+      settings: { provider: 'unknown-provider', model: 'unknown-model' } as never,
+    });
+
+    const res = await prompt(app, session.id);
+
+    expect(res.status).toBe(202);
+    const fresh = (await sessionManager.getSession(session.id))!;
+    expect(fresh.pendingMessages).toHaveLength(1);
+  });
+
+  it('PATCH /:id: смена пары на запрещённую → 403, «эхо» текущей пары — 200', async () => {
+    const { app, sessionManager } = createAclApp({
+      gate: catalogGate({
+        'p-locked/m-locked': { denyRoles: ['USER'] },
+        'p-open/m-open': {},
+      }),
+    });
+    const session = await sessionManager.createSession({
+      title: 'E',
+      userId: OWNER,
+      settings: { provider: 'p-open', model: 'm-open' } as never,
+    });
+
+    const patch = (settings: Record<string, unknown>) => app.request(`/api/v2/sessions/${session.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings }),
+    });
+
+    const denied = await patch({ provider: 'p-locked', model: 'm-locked' });
+    expect(denied.status).toBe(403);
+    expect(((await denied.json()) as ErrorBody).error.code).toBe('MODEL_FORBIDDEN');
+    // Пара в настройках не сохранена: иначе ход упал бы уже в движке.
+    expect((await sessionManager.getSession(session.id))!.settings.provider).toBe('p-open');
+
+    // UI присылает `settings` снимком: неизменённая пара — не повод для 403.
+    const echo = await patch({ provider: 'p-open', model: 'm-open' });
+    expect(echo.status).toBe(200);
   });
 });

@@ -2063,6 +2063,78 @@ describe('task/tool.ts — выбор модели/провайдера саб-�
     expect(off.content).toContain('routerai/off-model');
   });
 
+  /**
+   * ACL модели (`ModelConfig.access`) для пары саб-агента.
+   *
+   * `task` — обход ограничения, если не проверить пару до создания ребёнка:
+   * ребёнок уже создан (`session.created`, строка в дереве, история), а ход
+   * падает в движке. Поэтому отказ — тем же кодом (`MODEL_FORBIDDEN`) и той же
+   * строкой (`router.model_forbidden`), что у HTTP-приёма и `process-setup`.
+   */
+  it('ACL модели: пара ребёнка недоступна → отказ MODEL_FORBIDDEN до создания ребёнка', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const parentProv = makeNamedProvider('parent-prov', 'parent-model');
+    const { router } = makeModelRouterMock({
+      providerFor: (d) => (d.providerName === 'routerai' ? makeNamedProvider('routerai', 'locked').provider : null),
+    });
+    const sessionsBefore = await sessionManager.listSessions();
+    const canUseModel = vi.fn(() => ({ provider: 'routerai', model: 'locked' }));
+
+    const result = await taskTool.execute(
+      { description: 'd', prompt: 'go', subagent_type: 'explore', model: 'routerai/locked' },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        modelRouter: router,
+        routerConfig: makeRouterConfig(),
+        canUseModel,
+      }, parent.id),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata!.code).toBe('MODEL_FORBIDDEN');
+    expect(result.metadata!.i18n).toMatchObject({ key: 'router.model_forbidden' });
+    expect(result.content).toContain('routerai/locked');
+    // Проверяется фактическая пара прогона (после резолва), а не сырые параметры.
+    expect(canUseModel).toHaveBeenCalledWith({ provider: 'routerai', model: 'locked' });
+    // До прогона и до создания ребёнка дело не дошло (провайдер пары уже
+    // резолвнут — проверка стоит после резолва пары и до создания сессии).
+    expect(parentProv.chatAsync).not.toHaveBeenCalled();
+    expect(await sessionManager.listSessions()).toHaveLength(sessionsBefore.length);
+  });
+
+  it('ACL модели: пара доступна (undefined) → прогон идёт как раньше', async () => {
+    const parent = await sessionManager.createSession({ title: 'P' });
+    const parentProv = makeNamedProvider('parent-prov', 'parent-model');
+    const routeraiProv = makeNamedProvider('routerai', 'allowed');
+    const { router } = makeModelRouterMock({
+      providerFor: (d) => (d.providerName === 'routerai' ? routeraiProv.provider : null),
+    });
+    const canUseModel = vi.fn(() => undefined);
+
+    const result = await taskTool.execute(
+      { description: 'd', prompt: 'go', subagent_type: 'explore', model: 'routerai/allowed' },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        modelRouter: router,
+        routerConfig: makeRouterConfig(),
+        canUseModel,
+      }, parent.id),
+    );
+
+    expect(result.isError).toBeFalsy();
+    expect(canUseModel).toHaveBeenCalledWith({ provider: 'routerai', model: 'allowed' });
+    expect(routeraiProv.chatAsync).toHaveBeenCalledTimes(1);
+    expect(result.metadata!.child_session_id).toBeTruthy();
+  });
+
   it('только model (без provider): пара = провайдер родителя + заданная модель', async () => {
     const parent = await sessionManager.createSession({ title: 'P' });
     const parentProv = makeNamedProvider('parent-prov', 'parent-model');

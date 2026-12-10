@@ -164,6 +164,7 @@ import type {
   StepExecutor,
   StepOutcome,
 } from '../types.js';
+import { PipelineStepProviderError } from '../types.js';
 import {
   checkStepToolPermission,
   executeStepTool,
@@ -272,13 +273,17 @@ export async function executeAgentStep(
 
   // 3. Провайдер шага (ADR-036) и дефолты модели инстанса (ADR-089).
   const defaults = await resolveLlmDefaults(llm);
-  const baseProvider = await resolveProvider(ctx, llm, logger);
-  if (!baseProvider) {
+  const resolution = await resolveProvider(ctx, llm, logger);
+  if (!resolution.provider) {
+    // Отказ резолвера со своим кодом (нерезрешимая пара агента шага) — шаг
+    // падает с причиной, а не с общим «провайдер не найден».
+    if (resolution.failure) return failed(ctx, resolution.failure.code, resolution.failure.message);
     return failed(ctx, 'pipeline.provider_not_found', t('pipeline.provider_not_found', {
       node: ctx.node.id,
       provider: defaults?.provider ?? '',
     }));
   }
+  const baseProvider = resolution.provider;
   // Температура шага: агент шага → температура провайдера (конфиг) → дефолт
   // модели. Клон, а не мутация: провайдер может быть разделяемым.
   const provider = applyStepTemperature(baseProvider, ctx.step?.agent?.temperature);
@@ -1116,20 +1121,34 @@ function composerMcpServers(step: PipelineStepContext | undefined): ComposerMcpS
   }));
 }
 
-/** Резолвер провайдера шага: ошибка резолвера — «провайдер не найден». */
+/** Исход резолва провайдера шага: провайдер либо причина отказа с кодом. */
+interface ProviderResolution {
+  provider: BaseProvider | null;
+  /** Код и текст причины от резолвера (нерезрешимая пара агента шага). */
+  failure?: { code: string; message: string };
+}
+
+/**
+ * Резолвер провайдера шага: ошибка резолвера — «провайдер не найден», кроме
+ * `PipelineStepProviderError` — там резолвер называет свою причину, и она
+ * становится кодом ошибки шага.
+ */
 async function resolveProvider(
   ctx: StepExecutionContext,
   llm: NonNullable<StepExecutionContext['llm']>,
   logger: PipelineEngineLogger,
-): Promise<BaseProvider | null> {
+): Promise<ProviderResolution> {
   try {
-    return await llm.resolveProvider(ctx);
+    return { provider: await llm.resolveProvider(ctx) };
   } catch (err) {
     logger.warning(
       LOG_GROUP,
       `шаг «${ctx.node.id}»: не удалось получить провайдера: ${errorMessage(err)}`,
     );
-    return null;
+    if (err instanceof PipelineStepProviderError) {
+      return { provider: null, failure: { code: err.code, message: err.message } };
+    }
+    return { provider: null };
   }
 }
 

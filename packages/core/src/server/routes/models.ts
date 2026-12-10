@@ -2,11 +2,14 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { createMiddleware } from 'hono/factory';
 import type { JsonStoreLike } from '../../storage/json-store.js';
-import type { AgentDefinition, ModelConfig, ProviderConfig, ContextSource, AttachmentModality } from '@itphx/synth-shared';
+import type { AgentDefinition, ModelConfig, ProviderConfig, ContextSource, AttachmentModality, ModelAccess } from '@itphx/synth-shared';
 import type { DefaultModelPair } from '../../storage/runtime-settings.js';
 import type { DocumentRepository } from '../../storage/ports/document-repository.js';
 import { removedModelRecord, type RemovedModelRecord } from '../../storage/model-removals.js';
-import { hasPriceInput, lookupContextWindow, nowISO, parseCurrencyInput, parseModelCompatibilityInput } from '@itphx/synth-shared';
+import { hasPriceInput, lookupContextWindow, nowISO, parseCurrencyInput, parseModelAccessInput, parseModelCompatibilityInput } from '@itphx/synth-shared';
+// ACL моделей: единый резолвер доступа (роли/пользователи/группы) — тот же, что
+// у приёма промпта, WS-канала, тула `task` и движка.
+import { filterModelsByAccess, type ModelAccessPrincipal } from '../../models/model-access.js';
 import { ProviderFactory } from '../../providers/index.js';
 import type { ModelCatalogErrorKind, ModelCatalogResult, BaseProvider } from '../../providers/base.js';
 import type { ModelsChangedHook } from '../../events/models-events.js';
@@ -331,6 +334,12 @@ function serializeModelDto(
     ...(m.requiresReasoning !== undefined ? { requiresReasoning: m.requiresReasoning } : {}),
     /** Особенности протокола модели (перекрывают провайдерские). */
     ...(m.compatibility ? { compatibility: m.compatibility } : {}),
+    /**
+     * ACL модели (кому доступна). Поля нет — ограничения нет (модель доступна
+     * всем). Список (`GET /models`) уже отфильтрован по принципалу запроса:
+     * недоступная модель в выдачу не попадает, но в админке ACL виден как есть.
+     */
+    ...(m.access ? { access: m.access } : {}),
   };
 }
 
@@ -436,6 +445,18 @@ export interface ModelRoutesOptions {
    * сторонние потребители).
    */
   onModelsChanged?: ModelsChangedHook;
+  /**
+   * Принципал запроса для ACL моделей (`ModelConfig.access`): `GET /` отдаёт
+   * только доступные ему модели (`total`/`next_offset` — **после** фильтра).
+   *
+   * Принципал берётся **здесь**, а не в обработчике: правило доступа к ресурсу
+   * живёт на границе (инвариант 16), обработчик лишь спрашивает готовый
+   * принципал. Не задано — фильтра нет (поведение прежних версий: тесты,
+   * сторонние потребители фабрики).
+   */
+  getPrincipal?: (
+    c: Context,
+  ) => ModelAccessPrincipal | null | undefined | Promise<ModelAccessPrincipal | null | undefined>;
 }
 
 const DEFAULT_MESSAGES: ModelRouteMessages = {
@@ -456,6 +477,9 @@ const DEFAULT_MODELS_LIMIT = 100;
 /** Верхняя граница размера страницы (`GET /models?limit=`). */
 const MAX_MODELS_LIMIT = 500;
 
+/** Максимум записей в одном `POST /models/bulk` (инвариант атомарности). */
+const MAX_BULK_MODELS = 200;
+
 /**
  * Разбор целочисленного query-параметра страницы.
  * Нечисло/дробное/вне границ → `null` (роут отвечает `400 VALIDATION_ERROR`).
@@ -466,6 +490,166 @@ function parsePageInt(raw: string | undefined, fallback: number, min: number, ma
   const n = Number.parseInt(raw, 10);
   if (!Number.isFinite(n) || n < min || n > max) return null;
   return n;
+}
+
+/** Результат применения патча к записи модели. */
+type ModelPatchResult =
+  | { ok: true; model: ModelConfig }
+  | { ok: false; message: string };
+
+/**
+ * Стабильная сериализация записи модели для сравнения «было → стало»
+ * (`POST /models/bulk`): порядок ключей не важен, `undefined` не сериализуется.
+ * Сравнивать полные записи нужно, потому что патч применяется к разным
+ * `existing` — «изменилось ли что-то» зависит от конкретной записи.
+ */
+function stableModelJson(model: ModelConfig): string {
+  const entries = Object.entries(model)
+    .filter(([, value]) => value !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return JSON.stringify(entries);
+}
+
+/**
+ * Применение тела частичного обновления модели (общий код `PATCH /models/:id` и
+ * `POST /models/bulk`: у батча набор полей тот же — иначе «массовое
+ * редактирование» и точечная правка расходились бы).
+ *
+ * Мутации не делает: возвращает готовую запись либо причину отказа — поэтому
+ * батч может сначала провалидировать **все** записи и только потом писать.
+ */
+function applyModelPatch(existing: ModelConfig, body: Record<string, unknown>): ModelPatchResult {
+  // Отображаемое имя: `null`/пустая строка — сброс, строка — trim,
+  // длина ≤ 120 (иначе 400).
+  const parsedDisplayName = resolveDisplayNameInput(displayNameField(body), existing.displayName);
+  if (!parsedDisplayName.ok) {
+    return {
+      ok: false,
+      message: `display_name должен быть строкой не длиннее ${MAX_MODEL_DISPLAY_NAME} символов`,
+    };
+  }
+
+  // `currency`: не передано — оставить; `null`/пусто — сброс на дефолт провайдера.
+  const currencyRaw = 'currency' in body ? body.currency : undefined;
+  const resolvedCurrency = parseCurrencyInput(currencyRaw, existing.currency);
+  if (!resolvedCurrency.ok) {
+    return { ok: false, message: 'currency должен быть одним из: RUB, USD, CNY' };
+  }
+
+  const inputPrice = resolvePriceField(body, 'input_price', 'inputPrice', existing.inputPrice);
+  const outputPrice = resolvePriceField(body, 'output_price', 'outputPrice', existing.outputPrice);
+  const cacheReadPrice = resolvePriceField(body, 'cache_read_price', 'cacheReadPrice', existing.cacheReadPrice);
+  const cacheWritePrice = resolvePriceField(body, 'cache_write_price', 'cacheWritePrice', existing.cacheWritePrice);
+  const hasAnyPriceValue = inputPrice !== undefined
+    || outputPrice !== undefined
+    || cacheReadPrice !== undefined
+    || cacheWritePrice !== undefined;
+  // Тот же контракт источника цены, что у `POST`: ручной ввод — `manual`,
+  // очистка всех цен — сброс источника.
+  const explicitSource = 'price_source' in body ? body.price_source : ('priceSource' in body ? body.priceSource : undefined);
+  const priceSource: ModelConfig['priceSource'] = explicitSource !== undefined
+    ? (explicitSource === null ? undefined : explicitSource as ModelConfig['priceSource'])
+    : (hasPriceInput(body) && !hasAnyPriceValue)
+      ? undefined
+      : (hasConcretePriceInput(body) ? 'manual' : existing.priceSource);
+
+  // Модальности: `null` — сброс, массив — замена (фильтр известных значений).
+  const modalities = resolveModalitiesInput(body.modalities, existing.modalities);
+
+  // Совместимость: объект — замена целиком, `null` — сброс, не передано — без изменений.
+  const parsedCompatibility = parseModelCompatibilityInput(body.compatibility, existing.compatibility);
+  if (!parsedCompatibility.ok) {
+    return { ok: false, message: parsedCompatibility.reason };
+  }
+  let compatibility = parsedCompatibility.value;
+
+  // ACL модели (кому доступна): `null` — снять ограничение, объект — замена
+  // целиком, не передано — без изменений. Опечатка в списке ролей/полей — 400.
+  const parsedAccess = parseModelAccessInput(body.access, existing.access);
+  if (!parsedAccess.ok) {
+    return { ok: false, message: parsedAccess.reason };
+  }
+  const access: ModelAccess | undefined = parsedAccess.value;
+
+  // `requires_reasoning`: `null` — сброс обоих (shorthand и
+  // `compatibility.requireReasoning`), boolean — значение, иное — 400.
+  const reasoningField = 'requires_reasoning' in body ? 'requires_reasoning' : ('requiresReasoning' in body ? 'requiresReasoning' : null);
+  let requiresReasoning = existing.requiresReasoning;
+  if (reasoningField) {
+    const raw = body[reasoningField];
+    if (raw === null) {
+      requiresReasoning = undefined;
+      if (compatibility?.requireReasoning !== undefined) {
+        const rest: typeof compatibility = { ...compatibility };
+        delete rest.requireReasoning;
+        compatibility = Object.keys(rest).length > 0 ? rest : undefined;
+      }
+    } else if (typeof raw === 'boolean') {
+      requiresReasoning = raw;
+    } else {
+      return { ok: false, message: 'requires_reasoning должен быть boolean или null' };
+    }
+  }
+
+  // contextWindow/maxOutputTokens: `null` — сброс, целое > 0 — значение.
+  // `windowProvided` — окно пришло **в этом** запросе: только тогда PATCH имеет
+  // право трогать `contextSource` (см. сборку `model` ниже).
+  const windowProvided = 'context_window' in body || 'contextWindow' in body;
+  const contextWindow = 'context_window' in body
+    ? (body.context_window ?? undefined)
+    : ('contextWindow' in body ? (body.contextWindow ?? undefined) : existing.contextWindow);
+  if (contextWindow !== undefined && (typeof contextWindow !== 'number' || !Number.isFinite(contextWindow) || contextWindow <= 0)) {
+    return { ok: false, message: 'context_window должен быть целым > 0 или null' };
+  }
+  const maxOutputTokens = 'max_output_tokens' in body
+    ? (body.max_output_tokens ?? undefined)
+    : ('maxOutputTokens' in body ? (body.maxOutputTokens ?? undefined) : existing.maxOutputTokens);
+  if (maxOutputTokens !== undefined && (typeof maxOutputTokens !== 'number' || !Number.isFinite(maxOutputTokens) || maxOutputTokens <= 0)) {
+    return { ok: false, message: 'max_output_tokens должен быть целым > 0 или null' };
+  }
+
+  const model: ModelConfig = {
+    id: existing.id,
+    name: existing.name,
+    provider: existing.provider,
+    ...(parsedDisplayName.value !== undefined ? { displayName: parsedDisplayName.value } : {}),
+    ...(typeof body.description === 'string'
+      ? { description: body.description }
+      : (body.description === null
+        ? {}
+        : (existing.description !== undefined ? { description: existing.description } : {}))),
+    enabled: typeof body.enabled === 'boolean' ? body.enabled : existing.enabled,
+    // Legacy-флаг дефолта сохраняется: PATCH его не меняет (дефолтную пару
+    // правит `POST /models` с `set_as_default` или `/settings/default-model`).
+    ...(existing.isDefault !== undefined ? { isDefault: existing.isDefault } : {}),
+    inputPrice,
+    outputPrice,
+    cacheReadPrice,
+    cacheWritePrice,
+    priceSource,
+    currency: resolvedCurrency.currency,
+    ...(contextWindow !== undefined
+      ? {
+          contextWindow,
+          // Ручное значение окна помечается `manual` — иначе следующая
+          // синхронизация перезапишет его данными каталога.
+          // Перенесённое из записи окно источник **не** меняет: PATCH про него
+          // не спрашивали, а `manual` заморозил бы окно против каталога
+          // (`POST /models/fetch` не перезаписывает `manual` — регрессия
+          // «PATCH enabled выключил обновление окна»).
+          contextSource: (windowProvided
+            ? (body.context_source ?? body.contextSource ?? 'manual')
+            : existing.contextSource) as ContextSource,
+        }
+      : {}),
+    ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+    ...(modalities ? { modalities } : {}),
+    ...(requiresReasoning !== undefined ? { requiresReasoning } : {}),
+    ...(compatibility ? { compatibility } : {}),
+    ...(access ? { access } : {}),
+  };
+
+  return { ok: true, model };
 }
 
 export function createModelRoutes(
@@ -492,6 +676,7 @@ export function createModelRoutes(
   const removals = opts?.removals;
   const messages: ModelRouteMessages = { ...DEFAULT_MESSAGES, ...opts?.messages };
   const onModelsChanged = opts?.onModelsChanged;
+  const getPrincipal = opts?.getPrincipal;
 
   // POST /fetch — синхронизировать модели с провайдеров (id конфигурируются
   // провайдером). Статический сегмент объявляем до параметрических (/:id).
@@ -724,6 +909,102 @@ export function createModelRoutes(
     });
   });
 
+  /**
+   * `POST /models/bulk` — массовое частичное обновление каталога (задел под
+   * «массовое редактирование»): набор полей — **тот же**, что у `PATCH /:id`
+   * (общий помощник `applyModelPatch`), и `access` в том числе (`access: null`
+   * — снять ограничение целиком).
+   *
+   * Атомарность: сначала провалидировать **все** записи, потом писать. Тело
+   * валидируется целиком (`ids` 1…200, `patch` — объект), затем патч
+   * применяется к каждой записи «всухую»; ошибка в любой → `400
+   * VALIDATION_ERROR` с `details{id, reason}` и **ни одной** записи. Неизвестный
+   * id — не ошибка батча (обновлять нечего): он идёт в `skipped[{id, reason}]`.
+   *
+   * Событие — **одно** `models.updated` (`action:'bulk'`) на весь батч: иначе
+   * селект модели в чате и админ-панель дёргались бы N раз (инвариант 27).
+   */
+  app.post('/bulk', writeGuard, async (c) => {
+    const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+    const rawIds = body.ids;
+    if (!Array.isArray(rawIds) || rawIds.length === 0) {
+      return c.json({
+        error: { code: 'VALIDATION_ERROR', message: 'ids должен быть непустым массивом id моделей' },
+      }, 400);
+    }
+    if (rawIds.length > MAX_BULK_MODELS) {
+      return c.json({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: `ids: не больше ${MAX_BULK_MODELS} записей за один запрос (получено ${rawIds.length})`,
+        },
+      }, 400);
+    }
+    const ids: string[] = [];
+    for (const raw of rawIds) {
+      if (typeof raw !== 'string' || raw.trim() === '') {
+        return c.json({
+          error: { code: 'VALIDATION_ERROR', message: 'ids должен содержать непустые строки' },
+        }, 400);
+      }
+      const id = raw.trim();
+      if (!ids.includes(id)) ids.push(id);
+    }
+    const rawPatch = body.patch;
+    if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {
+      return c.json({
+        error: { code: 'VALIDATION_ERROR', message: 'patch должен быть объектом (набор полей как у PATCH /models/:id)' },
+      }, 400);
+    }
+    const patch = rawPatch as Record<string, unknown>;
+
+    // Первый проход — валидация без записи: патч тот же для всех, но применяется
+    // к конкретной записи (окно/цены/источник цены читают existing).
+    const prepared: Array<{ id: string; model: ModelConfig; before: ModelConfig }> = [];
+    const skipped: Array<{ id: string; reason: string }> = [];
+    for (const id of ids) {
+      const existing = await modelStore.load(id);
+      if (!existing) {
+        skipped.push({ id, reason: 'not_found' });
+        continue;
+      }
+      const patched = applyModelPatch(existing, patch);
+      if (!patched.ok) {
+        return c.json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: patched.message,
+            details: { id, reason: patched.message },
+          },
+        }, 400);
+      }
+      prepared.push({ id, model: patched.model, before: existing });
+    }
+
+    // Второй проход — запись. Патч мог совпасть с текущим значением: такую
+    // запись не пишем и в `updated` не считаем (иначе счётчик врал бы).
+    let changed = 0;
+    for (const entry of prepared) {
+      if (stableModelJson(entry.before) === stableModelJson(entry.model)) continue;
+      await modelStore.save(entry.id, entry.model);
+      modelCache.set(entry.id, entry.model);
+      changed += 1;
+    }
+
+    // Одно событие на батч: каталог изменился, клиенты перечитывают список
+    // (`GET /models`) целиком — конкретных id в payload нет по контракту
+    // `ModelsUpdatedEventData` (инвариант 27: событие, а не данные).
+    if (changed > 0) {
+      onModelsChanged?.({ action: 'bulk' });
+    }
+
+    return c.json({
+      updated: changed,
+      ids: prepared.map((entry) => entry.id),
+      skipped,
+    });
+  });
+
   app.get('/', auth.requireAuth, async (c) => {
     const filterProvider = c.req.query('provider');
     const onlyEnabled = c.req.query('enabled_only') === 'true' || c.req.query('enabled_only') === '1';
@@ -784,11 +1065,20 @@ export function createModelRoutes(
       providerMap.set(p.name, p);
     }
 
+    // ACL моделей (роли/пользователи/группы): недоступная модель не попадает в
+    // выдачу вообще — ни в список, ни в `total`, ни в `next_offset`. Фильтр
+    // стоит **до** остальных фильтров и пагинации: иначе `total` считал бы
+    // модели, которых пользователь не видит (и `next_offset` показывал бы на
+    // «пустые» страницы). Принципал — из опции фабрики (граница, инвариант 16);
+    // не задана опция — фильтра нет (поведение прежних версий).
+    const principal = getPrincipal ? await getPrincipal(c) : undefined;
+    const visibleModels = getPrincipal ? filterModelsByAccess(models, principal) : models;
+
     // Фильтры и сортировка — до пагинации (`total` — число отобранных моделей).
     // Модели без провайдера больше не выбрасываются: после удаления провайдера
     // они оставались в файлах и были невидимы в UI («модель есть — в списке нет»);
     // теперь они отдаются с `orphaned: true` (фильтрация по провайдеру — как раньше).
-    const filtered = models.filter((m) => {
+    const filtered = visibleModels.filter((m) => {
       if (filterProvider && m.provider !== filterProvider) return false;
       if (onlyEnabled && !m.enabled) return false;
       if (enabledFilter !== null && m.enabled !== enabledFilter) return false;
@@ -874,6 +1164,13 @@ export function createModelRoutes(
     // ADR-115: модальности модели — ручной override (аддитивно к каталогу API).
     const modalities = resolveModalitiesInput(body.modalities, existing?.modalities);
 
+    // ACL модели (кому доступна): не передано — сохранить, `null` — снять
+    // ограничение, объект — замена целиком; опечатка в списке → 400.
+    const parsedAccessInput = parseModelAccessInput(body.access, existing?.access);
+    if (!parsedAccessInput.ok) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: parsedAccessInput.reason } }, 400);
+    }
+
     // Совместимость протокола: объект — **замена** целиком (UI присылает полный
     // объект из черновика; отсутствующее поле = «авто»), `null`/пустой объект —
     // сброс, поле не передано — без изменений; неизвестные поля/неверные
@@ -942,6 +1239,7 @@ export function createModelRoutes(
       ...(modalities ? { modalities } : {}),
       ...(requiresReasoning !== undefined ? { requiresReasoning } : {}),
       ...(compatibility ? { compatibility } : {}),
+      ...(parsedAccessInput.value ? { access: parsedAccessInput.value } : {}),
     };
 
     await modelStore.save(modelId, model);
@@ -1007,136 +1305,13 @@ export function createModelRoutes(
       return c.json({ error: { code: 'NOT_FOUND', message: messages.modelNotFound(c) } }, 404);
     }
 
-    // Отображаемое имя: `null`/пустая строка — сброс, строка — trim,
-    // длина ≤ 120 (иначе 400).
-    const parsedDisplayName = resolveDisplayNameInput(displayNameField(body), existing.displayName);
-    if (!parsedDisplayName.ok) {
-      return c.json({
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: `display_name должен быть строкой не длиннее ${MAX_MODEL_DISPLAY_NAME} символов`,
-        },
-      }, 400);
+    // Вся логика полей — в общем помощнике (он же у `POST /models/bulk`):
+    // батч обязан принимать ровно тот же набор полей, что точечная правка.
+    const patched = applyModelPatch(existing, body);
+    if (!patched.ok) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: patched.message } }, 400);
     }
-
-    // `currency`: не передано — оставить; `null`/пусто — сброс на дефолт провайдера.
-    const currencyRaw = 'currency' in body ? body.currency : undefined;
-    const resolvedCurrency = parseCurrencyInput(currencyRaw, existing.currency);
-    if (!resolvedCurrency.ok) {
-      return c.json({
-        error: { code: 'VALIDATION_ERROR', message: 'currency должен быть одним из: RUB, USD, CNY' },
-      }, 400);
-    }
-
-    const inputPrice = resolvePriceField(body, 'input_price', 'inputPrice', existing.inputPrice);
-    const outputPrice = resolvePriceField(body, 'output_price', 'outputPrice', existing.outputPrice);
-    const cacheReadPrice = resolvePriceField(body, 'cache_read_price', 'cacheReadPrice', existing.cacheReadPrice);
-    const cacheWritePrice = resolvePriceField(body, 'cache_write_price', 'cacheWritePrice', existing.cacheWritePrice);
-    const hasAnyPriceValue = inputPrice !== undefined
-      || outputPrice !== undefined
-      || cacheReadPrice !== undefined
-      || cacheWritePrice !== undefined;
-    // Тот же контракт источника цены, что у `POST`: ручной ввод — `manual`,
-    // очистка всех цен — сброс источника.
-    const explicitSource = 'price_source' in body ? body.price_source : ('priceSource' in body ? body.priceSource : undefined);
-    const priceSource: ModelConfig['priceSource'] = explicitSource !== undefined
-      ? (explicitSource === null ? undefined : explicitSource as ModelConfig['priceSource'])
-      : (hasPriceInput(body) && !hasAnyPriceValue)
-        ? undefined
-        : (hasConcretePriceInput(body) ? 'manual' : existing.priceSource);
-
-    // Модальности: `null` — сброс, массив — замена (фильтр известных значений).
-    const modalities = resolveModalitiesInput(body.modalities, existing.modalities);
-
-    // Совместимость: объект — замена целиком, `null` — сброс, не передано — без изменений.
-    const parsedCompatibility = parseModelCompatibilityInput(body.compatibility, existing.compatibility);
-    if (!parsedCompatibility.ok) {
-      return c.json({ error: { code: 'VALIDATION_ERROR', message: parsedCompatibility.reason } }, 400);
-    }
-    let compatibility = parsedCompatibility.value;
-
-    // `requires_reasoning`: `null` — сброс обоих (shorthand и
-    // `compatibility.requireReasoning`), boolean — значение, иное — 400.
-    const reasoningField = 'requires_reasoning' in body ? 'requires_reasoning' : ('requiresReasoning' in body ? 'requiresReasoning' : null);
-    let requiresReasoning = existing.requiresReasoning;
-    if (reasoningField) {
-      const raw = body[reasoningField];
-      if (raw === null) {
-        requiresReasoning = undefined;
-        if (compatibility?.requireReasoning !== undefined) {
-          const rest: typeof compatibility = { ...compatibility };
-          delete rest.requireReasoning;
-          compatibility = Object.keys(rest).length > 0 ? rest : undefined;
-        }
-      } else if (typeof raw === 'boolean') {
-        requiresReasoning = raw;
-      } else {
-        return c.json({
-          error: { code: 'VALIDATION_ERROR', message: 'requires_reasoning должен быть boolean или null' },
-        }, 400);
-      }
-    }
-
-    // contextWindow/maxOutputTokens: `null` — сброс, целое > 0 — значение.
-    // `windowProvided` — окно пришло **в этом** запросе: только тогда PATCH имеет
-    // право трогать `contextSource` (см. сборку `model` ниже).
-    const windowProvided = 'context_window' in body || 'contextWindow' in body;
-    const contextWindow = 'context_window' in body
-      ? (body.context_window ?? undefined)
-      : ('contextWindow' in body ? (body.contextWindow ?? undefined) : existing.contextWindow);
-    if (contextWindow !== undefined && (typeof contextWindow !== 'number' || !Number.isFinite(contextWindow) || contextWindow <= 0)) {
-      return c.json({
-        error: { code: 'VALIDATION_ERROR', message: 'context_window должен быть целым > 0 или null' },
-      }, 400);
-    }
-    const maxOutputTokens = 'max_output_tokens' in body
-      ? (body.max_output_tokens ?? undefined)
-      : ('maxOutputTokens' in body ? (body.maxOutputTokens ?? undefined) : existing.maxOutputTokens);
-    if (maxOutputTokens !== undefined && (typeof maxOutputTokens !== 'number' || !Number.isFinite(maxOutputTokens) || maxOutputTokens <= 0)) {
-      return c.json({
-        error: { code: 'VALIDATION_ERROR', message: 'max_output_tokens должен быть целым > 0 или null' },
-      }, 400);
-    }
-
-    const model: ModelConfig = {
-      id: existing.id,
-      name: existing.name,
-      provider: existing.provider,
-      ...(parsedDisplayName.value !== undefined ? { displayName: parsedDisplayName.value } : {}),
-      ...(typeof body.description === 'string'
-        ? { description: body.description }
-        : (body.description === null
-          ? {}
-          : (existing.description !== undefined ? { description: existing.description } : {}))),
-      enabled: typeof body.enabled === 'boolean' ? body.enabled : existing.enabled,
-      // Legacy-флаг дефолта сохраняется: PATCH его не меняет (дефолтную пару
-      // правит `POST /models` с `set_as_default` или `/settings/default-model`).
-      ...(existing.isDefault !== undefined ? { isDefault: existing.isDefault } : {}),
-      inputPrice,
-      outputPrice,
-      cacheReadPrice,
-      cacheWritePrice,
-      priceSource,
-      currency: resolvedCurrency.currency,
-      ...(contextWindow !== undefined
-        ? {
-            contextWindow,
-            // Ручное значение окна помечается `manual` — иначе следующая
-            // синхронизация перезапишет его данными каталога.
-            // Перенесённое из записи окно источник **не** меняет: PATCH про него
-            // не спрашивали, а `manual` заморозил бы окно против каталога
-            // (`POST /models/fetch` не перезаписывает `manual` — регрессия
-            // «PATCH enabled выключил обновление окна»).
-            contextSource: (windowProvided
-              ? (body.context_source ?? body.contextSource ?? 'manual')
-              : existing.contextSource) as ContextSource,
-          }
-        : {}),
-      ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
-      ...(modalities ? { modalities } : {}),
-      ...(requiresReasoning !== undefined ? { requiresReasoning } : {}),
-      ...(compatibility ? { compatibility } : {}),
-    };
+    const model = patched.model;
 
     await modelStore.save(id, model);
     modelCache.set(id, model);

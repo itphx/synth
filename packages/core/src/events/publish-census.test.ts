@@ -385,6 +385,11 @@ const WRITE_PATHS: readonly WritePath[] = [
   // Частичное обновление модели (`PATCH /:id`, в т.ч. `displayName`) — тот же
   // селект модели в чате/админке держит старую строку без события.
   { file: 'server/routes/models.ts', key: 'createModelRoutes PATCH /:id', resource: 'models' },
+  // Массовое частичное обновление каталога (`POST /models/bulk`, те же поля, что
+  // у `PATCH /:id`, включая `access`): событие **одно** на батч
+  // (`action:'bulk'`) — иначе селект модели в чате и админ-панель дёргались бы
+  // N раз, а клиенты и так перечитывают каталог целиком (инвариант 27).
+  { file: 'server/routes/models.ts', key: 'createModelRoutes POST /bulk', resource: 'models' },
   { file: 'server/routes/models.ts', key: 'createModelRoutes DELETE /:id', resource: 'models' },
   // Дефолтная пара — тоже каталог (`settings/default-model` → `onDefaultModelChange`).
   { file: 'server/routes/settings.ts', key: 'createSettingsRoutes PUT /default-model', resource: 'models' },

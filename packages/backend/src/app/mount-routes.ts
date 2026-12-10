@@ -150,6 +150,9 @@ import { createRateLimiter } from '../middleware/rate-limiter.js';
 import { scopeGuard, serviceProjectProjection } from '../auth/service-scope.js';
 import { requireAdminOrScope, requireAdminRoleOrScope } from '../auth/guards.js';
 import { t, getTranslations } from '../lib/i18n.js';
+// ADR-140 Ф2: группы пользователя запроса — снимок claim'а IdP (один хелпер на
+// backend: проектный принципал, сессии и ACL моделей).
+import { groupsOf } from '../lib/project-principal.js';
 import type { AuthKit } from '../auth/middleware.js';
 import type { BackendConfig } from '../lib/app-config.js';
 import type { BackendDeps } from './deps.js';
@@ -486,6 +489,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     deps.secretAuthority,
     // ADR-155 (аддендум B1): ответ на вопрос поднимает ход, если его никто не ждёт.
     deps.resumeAfterQuestion,
+    // ACL моделей: тот же шов, что у `GET /models`, WS-канала и движка (принципал —
+    // владелец сессии). Проверку делает core-фабрика, а не обработчики backend.
+    deps.modelAccessGate,
   ));
 
   // PROP-154 (Ф2): per-user настройки UI (`GET/PUT /api/v2/user-settings`; pin —
@@ -640,6 +646,19 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     // единого резолвера (env > vault > legacy).
     resolveApiKey: (provider) =>
       resolveProviderApiKey(provider, { secrets: deps.storageContext.secrets, env: process.env }),
+    // ACL моделей (`ModelConfig.access`): `GET /` отдаёт только доступные
+    // запросу модели. Принципал — **сам запросивший** (id/роли IdP/группы),
+    // правило — в core (`filterModelsByAccess`); здесь только поставка данных
+    // (инвариант 16: собственных решений «доступно/нет» в обработчиках нет).
+    // Групп нет — fail-closed (`groupsOf` → пусто).
+    getPrincipal: async (c) => {
+      const user = await auth.getCurrentUser(c);
+      return {
+        userId: user?.id ?? '',
+        roles: user?.roles ?? [],
+        groups: groupsOf(user) ?? [],
+      };
+    },
   }));
 
   // Agents routes

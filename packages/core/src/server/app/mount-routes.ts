@@ -148,6 +148,8 @@ import { resolveProjectWorkspace } from '../fs-workspace.js';
 import { modelProvidersOf } from '../../engine/router/model-lookup.js';
 import { resolveAgentModelPair } from '../../engine/orchestrator/routing.js';
 import { LOCAL_USER_ID } from '../local-owner.js';
+// ACL моделей: тот же резолвер принципала и шов, что у сессий/WS/движка.
+import { resolveSessionModelAccessPrincipal } from '../../models/model-access.js';
 import type { StandaloneConfig } from '../app.js';
 import type { StandaloneDeps } from './deps.js';
 import type { LocalAuthKit } from '../../auth/local.js';
@@ -350,7 +352,13 @@ export function mountStandaloneRoutes(
       ...(deps.approvalRegistry ? { approvalRegistry: deps.approvalRegistry } : {}),
       // ADR-149: бюджет автовосстановления — производное поле DTO
       // `status.recovery_exhausted` (тот же `evaluateRecovery`, что в boot-плане).
-      recoveryBudget: deps.recoveryBudget,      // Отключённые провайдер/модель отклоняются до постановки в очередь
+      recoveryBudget: deps.recoveryBudget,
+      // ACL моделей: 403 `MODEL_FORBIDDEN` на приёме промпта и установке пары в
+      // настройки — тот же шов, что у WS-канала и движка (принципал — владелец сессии).
+      modelAccess: deps.modelAccessGate,
+      // Снимок ролей запросившего: в standalone он же — владелец (`local`) и внутри
+      // резолвера получает `ADMIN` (инвариант 19); групп в standalone нет.
+      // Отключённые провайдер/модель отклоняются до постановки в очередь
       // (каталог — `providerCache`/`modelCache`; нет записи — не блокируем).
       llmAvailability: {
         isProviderEnabled: (name: string) => {
@@ -658,6 +666,14 @@ export function mountStandaloneRoutes(
     // `?force=1` очищает их; tombstone не даёт синхронизации её воссоздать.
     agentStore,
     removals: deps.storageContext.modelRemovals,
+    // ACL моделей: список отдаётся только доступными принципалу моделями
+    // (`total`/`next_offset` — после фильтра). В standalone человек один и он
+    // `ADMIN` (инвариант 19), поэтому фильтр там фактически не срабатывает —
+    // ACL моделей — про многопользовательский инстанс.
+    getPrincipal: () => resolveSessionModelAccessPrincipal({
+      session: { ownerId: LOCAL_USER_ID },
+      gate: deps.modelAccessGate,
+    }),
   }));
 
   // Agents

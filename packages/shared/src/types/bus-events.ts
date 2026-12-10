@@ -642,9 +642,12 @@ export type SkillsUpdatedEventData = {
  * - `fetch` — каталог моделей синхронизирован с провайдером
  *   (`POST /models/fetch`): состав/метаданные моделей могли измениться целиком;
  * - `provider` — провайдер создан/изменён/удалён (`POST /providers`,
- *   `PATCH /providers/:name`, `DELETE /providers/:name`).
+ *   `PATCH /providers/:name`, `DELETE /providers/:name`);
+ * - `bulk` — массовое частичное обновление каталога (`POST /models/bulk`):
+ *   изменённые модели могут относиться к разным провайдерам, поэтому `provider`
+ *   в payload не задаётся и клиент перечитывает каталог целиком.
  */
-export type ModelChangeAction = 'save' | 'delete' | 'default' | 'fetch' | 'provider';
+export type ModelChangeAction = 'save' | 'delete' | 'default' | 'fetch' | 'provider' | 'bulk';
 
 /**
  * Payload события `models.updated` — каталог провайдеров/моделей инстанса

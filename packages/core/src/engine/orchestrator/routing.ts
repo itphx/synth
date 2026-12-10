@@ -23,6 +23,7 @@ import type { MetricsRegistry } from '../../metrics/registry.js';
 import type { ContextOptimizer } from '../context/optimizer.js';
 import type { ModelRouter, RoutingDecision } from '../router/router.js';
 import { warning } from '../../logger.js';
+import { t } from '../system-messages.js';
 import { resolveMaxOutputTokens } from './max-output.js';
 import { toCoreProviderConfig } from '../router/utils.js';
 
@@ -178,10 +179,22 @@ export interface AgentModelPairInput {
   model?: string;
 }
 
+/**
+ * Минимум конфига провайдера для резолва пары агента — `defaultModel`.
+ *
+ * Резолв пары читает **только** дефолтную модель провайдера, поэтому порт
+ * объявлен этим минимумом: резолвер шага пайплайна (`pipelines/step-provider.ts`)
+ * работает со своим, более узким типом конфига и не обязан приводить его к
+ * полному `ProviderConfig`.
+ */
+export interface AgentModelPairProviderLike {
+  defaultModel?: string;
+}
+
 /** Источники резолва половины пары агента (каталог моделей + реестр провайдеров). */
 export interface AgentModelPairDeps {
   /** Конфиг провайдера из реестра инстанса (`provider.defaultModel`). */
-  providerLoader: (name: string) => SharedProviderConfig | null;
+  providerLoader: (name: string) => AgentModelPairProviderLike | null;
   /**
    * Провайдеры каталога, у которых есть модель с именем `model`
    * (`ModelConfig.name`). Не задан — половина «модель без провайдера» не
@@ -234,6 +247,33 @@ export function resolveAgentModelPair(
     return { failure: { code: 'agent_model_ambiguous', model: modelInput, candidates } };
   }
   return { provider: candidates[0], model: modelInput };
+}
+
+/**
+ * Текст отказа по нерезрешимой паре агента (`resolveAgentModelPair`).
+ *
+ * Один источник формулировки для всех путей: ход (`phases/process-setup.ts`),
+ * саб-агент и шаг пайплайна (`pipelines/step-provider.ts`) называют причину
+ * одинаково — «пара агента не разрешена», а не «провайдер не найден».
+ */
+export function agentModelPairFailureText(failure: AgentModelPairFailure, agentRole?: string): string {
+  const agent = agentRole || '-';
+  switch (failure.code) {
+    case 'agent_model_ambiguous':
+      return t('router.agent_model_ambiguous', {
+        agent,
+        model: failure.model ?? '-',
+        providers: (failure.candidates ?? []).join(', ') || '-',
+      });
+    case 'agent_provider_unknown':
+      return t('router.agent_provider_unknown', {
+        agent,
+        provider: failure.provider ?? t('router.provider_unspecified'),
+      });
+    case 'agent_model_unknown':
+    default:
+      return t('router.agent_model_unknown', { agent, model: failure.model ?? '-' });
+  }
 }
 
 /** Зависимости создания провайдера сессии. */

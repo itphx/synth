@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VAULT_AUTO_CAPTURE_CREATED_BY, generateId, makeTextPart, MessageRole, nowISO } from '@itphx/synth-shared';
-import type { Message } from '@itphx/synth-shared';
+import type { AgentDefinition, Message, ProviderConfig } from '@itphx/synth-shared';
 import { SCHEMA_VERSION } from '../storage/instance-meta.js';
 import { MemorySecurityAuditRepository } from '../storage/memory/security-audit.js';
 import { MemorySSHKeyRepository } from '../storage/memory/content.js';
@@ -12,6 +12,7 @@ import { MemoryWebhookRepository } from '../storage/memory/webhooks.js';
 import { SSHKeyStore } from '../storage/ssh-key-store.js';
 import { clearMasterKeyCache } from '../security/crypto.js';
 import { MemoryVaultSecretRepository } from '../storage/memory/vault-secrets.js';
+import { MemoryDocumentRepository } from '../storage/memory/document-repository.js';
 import type { McpRegistryRepository } from '../storage/ports/mcp-registry-repository.js';
 import type { VaultSecretRepository } from '../storage/ports/vault-secret-repository.js';
 import type { StorageHealth } from '../storage/storage-context.js';
@@ -376,8 +377,10 @@ describe('runDoctor — backend=postgres (ADR-097)', () => {
     // + `vault-auto-capture` (нет портов vault/реестра MCP — PROP-145 фаза 4b)
     // + `mcp-plaintext-env` (реестр в БД — PROP-145 шаг 3a)
     // + `provider-plaintext-key` (документы в БД — PROP-145 шаг 3b)
-    // + `tool-pairs` (нет источника истории сессий — ADR-155 п. 9).
-    expect(text).toContain('skipped: 13');
+    // + `tool-pairs` (нет источника истории сессий — ADR-155 п. 9)
+    // + `agent-model-prefix` (нет портов агентов/провайдеров — этап
+    //   «модель агента авторитетна»).
+    expect(text).toContain('skipped: 14');
   });
 });
 
@@ -1646,5 +1649,128 @@ describe('runDoctor — пары tool-вызовов (ADR-155 п. 9)', () => {
     // После лечения проверка зелёная.
     const after = await runDoctor({ dataDir: tmpDir, sessionHistory: history });
     expect(byId(after.checks, 'tool-pairs')?.status).toBe('ok');
+  });
+});
+
+/**
+ * Этап «модель агента авторитетна»: проверка `agent-model-prefix`.
+ *
+ * Записи агентов и имена провайдеров читаются через порты документов
+ * (`DocumentRepository`, ADR-096) — файлы в обход порта не читаются. Doctor
+ * только диагностирует: значения не мигрируются (выбор провайдера — за
+ * человеком).
+ */
+describe('runDoctor — agent-model-prefix (модель агента авторитетна)', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-doctor-agent-model-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function byId(checks: DoctorCheck[], id: string): DoctorCheck | undefined {
+    return checks.find((c) => c.id === id);
+  }
+
+  /** Агент-запись (поля, которые читает проверка, + id). */
+  function agent(id: string, extra: Partial<AgentDefinition> = {}): AgentDefinition {
+    return {
+      id,
+      displayName: id,
+      description: '',
+      capabilities: [],
+      enabled: true,
+      isOverridden: true,
+      ...extra,
+    };
+  }
+
+  /** Провайдер каталога (проверке нужно только имя). */
+  function provider(name: string): ProviderConfig {
+    return { name, type: 'generic', enabled: true };
+  }
+
+  /** Стор агентов/провайдеров в памяти — паритет с портами хранилища. */
+  async function ports(agents: AgentDefinition[], providers: ProviderConfig[]) {
+    const agentStore = new MemoryDocumentRepository<AgentDefinition>();
+    for (const record of agents) await agentStore.save(record.id, record);
+    const providerStore = new MemoryDocumentRepository<ProviderConfig>();
+    for (const record of providers) await providerStore.save(record.name, record);
+    return { agents: agentStore, providers: providerStore };
+  }
+
+  it('агент с id каталога в модели и пустым провайдером → warn с id агента', async () => {
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      ...(await ports(
+        [agent('legacy-fixer', { model: 'openai/gpt-4o-mini' }), agent('ok-agent', { model: 'gpt-4o' })],
+        [provider('openai')],
+      )),
+    });
+
+    const check = byId(result.checks, 'agent-model-prefix');
+    expect(check?.status).toBe('warn');
+    expect(check?.detail).toContain('legacy-fixer');
+    expect(check?.detail).not.toContain('ok-agent');
+    expect(check?.hint).toContain('уточните провайдера или пересохраните агента');
+    // warn не делает ok=false (диагностика, не поломка инстанса).
+    expect(result.ok).toBe(true);
+  });
+
+  it('префикс совпадает с провайдером агента → ok (normalize снимет его при чтении)', async () => {
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      ...(await ports(
+        [agent('saved', { provider: 'openai', model: 'openai/gpt-4o-mini' })],
+        [provider('openai')],
+      )),
+    });
+
+    const check = byId(result.checks, 'agent-model-prefix');
+    expect(check?.status).toBe('ok');
+    expect(check?.detail).toContain('id каталога в модели нет');
+  });
+
+  it('префикс не имя провайдера каталога → ok (это часть имени модели)', async () => {
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      ...(await ports(
+        [agent('org-model', { model: 'meta-llama/Llama-3-70b' })],
+        [provider('openai')],
+      )),
+    });
+
+    expect(byId(result.checks, 'agent-model-prefix')?.status).toBe('ok');
+  });
+
+  it('провайдер записан, префикс — другой провайдер каталога → warn', async () => {
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      ...(await ports(
+        [agent('mixed', { provider: 'p-a', model: 'openai/gpt-4o-mini' })],
+        [provider('p-a'), provider('openai')],
+      )),
+    });
+
+    const check = byId(result.checks, 'agent-model-prefix');
+    expect(check?.status).toBe('warn');
+    expect(check?.detail).toContain('mixed');
+  });
+
+  it('без портов агентов/провайдеров → skipped (диагностировать нечем)', async () => {
+    const check = byId((await runDoctor({ dataDir: tmpDir })).checks, 'agent-model-prefix');
+    expect(check?.status).toBe('skipped');
+  });
+
+  it('провайдеров нет → ok (префикс нечем опознать)', async () => {
+    const result = await runDoctor({
+      dataDir: tmpDir,
+      ...(await ports([agent('a', { model: 'openai/gpt-4o-mini' })], [])),
+    });
+
+    expect(byId(result.checks, 'agent-model-prefix')?.status).toBe('ok');
   });
 });

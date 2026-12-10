@@ -8,6 +8,9 @@ import type { ContextOptimizer } from '@itphx/synth-core';
 import type { RequestSessionService } from '@itphx/synth-core';
 import { isRemoteRef } from '@itphx/synth-core';
 import type { AgentModelPairResolution } from '@itphx/synth-core';
+// ACL моделей (п.2 «ограничение доступа к моделям»): шов передаётся из точки
+// сборки как есть — проверку делает core-фабрика по принципалу владельца.
+import type { ModelAccessGate } from '@itphx/synth-core';
 // PROP-145 (закрытие долга): форма `GET /:id/secrets` — общая с core-фабрикой
 // (`buildSessionSecretsPayload`): плейсхолдеры с источником + значения только
 // по `?with_secrets=1` (второй копии сборки ответа нет).
@@ -281,6 +284,17 @@ export function createSessionRoutes(
    * штатным funnel'ом очереди. Не задан — поведение прежнее.
    */
   resumeAfterQuestion?: (sessionId: string) => Promise<boolean>,
+  /**
+   * Шов **ACL моделей** (`ModelConfig.access`) — тот же объект, что у WS-канала,
+   * списка каталога и движка (`ModelAccessGate` из `deps.ts`).
+   *
+   * Пробрасывается в core-фабрику как есть: проверку выполняет она
+   * (`ensureModelAccess`, 403 `MODEL_FORBIDDEN`), принципал — **владелец
+   * сессии** (не запросивший), поэтому backend своих решений «доступно/нет» не
+   * принимает и лишь поставляет данные (`lookup` + роли владельца из профиля).
+   * Не задан — проверки нет (поведение прежних версий).
+   */
+  modelAccess?: ModelAccessGate,
 ): Hono {
   const app = new Hono();
   const agentRegistry = orchestrator.agentRegistry;
@@ -1057,13 +1071,18 @@ export function createSessionRoutes(
   // ADMIN|AUDITOR соответственно) — порядок регистрации оставляет её в силе.
   app.route('/', createCoreSessionRoutes(
     { requireAuth: kit.requireAuth },
-    { sessionManager, eventBus, queueManager, processMessage, orchestrator, contextOptimizer, projectStore, profilesStore, requestSessionService, analytics, ...(memory ? { memory } : {}), ...(questionService ? { questionService } : {}), ...(resumeAfterQuestion ? { resumeAfterQuestion } : {}), ...(worktreeService ? { worktreeService } : {}), ...(attachments ? { attachments } : {}), ...(backgroundService ? { backgroundService } : {}), ...(approvalRegistry ? { approvalRegistry } : {}), ...(llmAvailability ? { llmAvailability } : {}), ...(executionProfileCatalog ? { executionProfileCatalog } : {}), ...(browserProfileCatalog ? { browserProfileCatalog } : {}), ...(snippetService ? { snippetService } : {}), ...(resolveProjectWorkspace ? { resolveProjectWorkspace } : {}), ...(scriptService ? { scriptService } : {}), ...(permissionConfig ? { permissionConfig } : {}), ...(commandAudit ? { commandAudit } : {}), ...(defaultWorkingDir ? { defaultWorkingDir } : {}), ...(moveService ? { moveService } : {}), ...(securityAudit ? { securityAudit } : {}), ...(recoveryBudget ? { recoveryBudget } : {}), ...(vaultSecrets ? { vaultSecrets } : {}), ...(secretAuthority ? { secretAuthority } : {}) },
+    { sessionManager, eventBus, queueManager, processMessage, orchestrator, contextOptimizer, projectStore, profilesStore, requestSessionService, analytics, ...(memory ? { memory } : {}), ...(questionService ? { questionService } : {}), ...(resumeAfterQuestion ? { resumeAfterQuestion } : {}), ...(worktreeService ? { worktreeService } : {}), ...(attachments ? { attachments } : {}), ...(backgroundService ? { backgroundService } : {}), ...(approvalRegistry ? { approvalRegistry } : {}), ...(llmAvailability ? { llmAvailability } : {}), ...(executionProfileCatalog ? { executionProfileCatalog } : {}), ...(browserProfileCatalog ? { browserProfileCatalog } : {}), ...(snippetService ? { snippetService } : {}), ...(resolveProjectWorkspace ? { resolveProjectWorkspace } : {}), ...(scriptService ? { scriptService } : {}), ...(permissionConfig ? { permissionConfig } : {}), ...(commandAudit ? { commandAudit } : {}), ...(defaultWorkingDir ? { defaultWorkingDir } : {}), ...(moveService ? { moveService } : {}), ...(securityAudit ? { securityAudit } : {}), ...(recoveryBudget ? { recoveryBudget } : {}), ...(vaultSecrets ? { vaultSecrets } : {}), ...(secretAuthority ? { secretAuthority } : {}), ...(modelAccess ? { modelAccess } : {}) },
     {
       resolveUserId: async (c) => (await kit.getCurrentUser(c))!.id,
       resolveOwner:  async (c) => (await kit.getCurrentUser(c))!.id,
       // ADR-140 Ф2: группы пользователя запроса (снимок claim'а IdP) — кладутся
       // в принципал хода при приёме ввода; нет — групп нет (fail-closed).
       resolveUserGroups: (c) => groupsOf(c.get('user') as User | undefined),
+      // ACL моделей: роли **запросившего** из IdP — снимок для принципала
+      // владельца сессии (применяется резолвером ядра только если это он самый;
+      // в остальных случаях роли берутся из профиля владельца). Своих решений
+      // «доступно/нет» здесь нет — server/model-access.ts в core.
+      resolveUserRoles: (c) => (c.get('user') as User | undefined)?.roles,
       forkWithOwner: true,
       // Доступ к сессии обеспечивает единый prefix-guard ресурса (см. выше):
       // `registerAccessGuard: false` отключает собственный guard core-фабрики,

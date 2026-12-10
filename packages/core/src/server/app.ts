@@ -784,6 +784,9 @@ export async function createStandaloneApp(config: StandaloneConfig) {
     // ADR-106 Ф3: реестр подтверждений — ответ принимает только носитель
     // покрывающего гранта (не «кто видит сессию»).
     ...(deps.approvalRegistry ? { approvalRegistry: deps.approvalRegistry } : {}),
+    // ACL моделей: `send_message` минует HTTP-приём промпта — проверка на кадре
+    // тем же швом и по тому же принципалу (владелец сессии).
+    modelAccess: deps.modelAccessGate,
     // ADR-094: активные WS-соединения — в streams_active (если метрики включены).
     metrics: metricsEnabled ? metrics : undefined,
   });
