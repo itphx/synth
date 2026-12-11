@@ -2434,6 +2434,8 @@ export type {
 } from './server/storage-runtime-wiring.js';
 // ADR-091 (этап 2): HTTP-перенос проекта — скачать экспорт / импортировать архив.
 export { createProjectPortableRoutes } from './server/routes/project-portable.js';
+// ADR-042/ADR-052: перенос проекта между мирами (publish/fork-local; проекция service-key).
+export { createProjectTransferRoutes, type ProjectTransferRoutesOptions } from './server/routes/project-transfer.js';
 export type {
   ProjectPortableRoutesAuth,
   ProjectPortableRoutesDeps,

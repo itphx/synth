@@ -416,6 +416,11 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
         payloadTooLarge: (c) => t('errors.payloadTooLarge', undefined, c),
       },
     },
+    // ADR-052: проекция `allowedProjects` — до RBAC (`canRead`/`canEdit`) и до
+    // чтения/записи архива: роли `ADMIN` дают сквозной проектный доступ, а
+    // ключ — не участник проекта (инвариант 21), поэтому без проекции ключ с
+    // `allowedProjects:['p1']` выгружал архив любого проекта.
+    { serviceProjectProjection },
   ));
 
   // Sessions routes
@@ -1724,6 +1729,11 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       const project = await projectStore.load(projectId);
       return project ? projectAccess.canReadProject(c as never, project, user.id) : false;
     },
+    // ADR-052: проекция `allowedProjects` — до RBAC (`canEditProject`/
+    // `canReadProject`) и до порта реестра: запись адресует либо проект (тогда
+    // сверяется `projectId`), либо инстанс (тогда для ограниченного ключа
+    // fail-closed — как у instance-операций vault).
+    serviceProjectProjection,
   }));
 
   // PROP-145 (шаг 2b): HTTP-контур единого слоя секретов («Секреты»).

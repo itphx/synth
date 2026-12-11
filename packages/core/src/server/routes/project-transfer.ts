@@ -6,6 +6,14 @@
 // роуты лишь резолвят зависимости (store/sessionManager/workspace) и проверяют доступность
 // runtime-подключения к backend (getRemoteClient). Монтируется на тот же префикс, что и
 // projects-роуты: пути :id/publish и :id/fork-local не конфликтуют с :id (другой сегментный состав).
+//
+// ADR-052: перенос проекта — это выгрузка/затягивание **всего** проекта на другой
+// инстанс, поэтому граница здесь — проектная проекция service-key
+// (`allowedProjects`), а не роли: роли `ADMIN` дают сквозной доступ ко всем
+// проектам, а сервисный ключ не участник проекта (инвариант 21). Без шва ключ с
+// `allowedProjects:['p1']` выгружал чужой проект; теперь проекция применяется к
+// `:id` каждой точки (`publish`, `publish/progress`, `fork-local`) до обращения к
+// хранилищу и к удалённому backend.
 
 import { stat } from 'node:fs/promises';
 import { Hono } from 'hono';
@@ -22,6 +30,8 @@ import {
   transferProgressKey,
 } from '../../remote/transfer-progress.js';
 import { serializeProject } from '../serialize.js';
+import { checkServiceProjectProjection } from '../service-scope.js';
+import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 /**
  * Реестр прогресса публикации — один на процесс.
@@ -52,6 +62,22 @@ function mapTransferError(c: Context, err: unknown): Response {
   );
 }
 
+/** Опции фабрики переноса проекта (ADR-052 — проектная проекция service-key). */
+export interface ProjectTransferRoutesOptions {
+  /**
+   * ADR-052 (**проектная проекция service-key**, `allowedProjects`). Дефолт —
+   * core-`checkServiceProjectProjection` (managed подставляет backend-обёртку с
+   * i18n). Применяется к `:id` каждой точки (`publish`, `publish/progress`,
+   * `fork-local`) **до** обращения к хранилищу, к прогрессу и к удалённому
+   * backend: ключ, ограниченный проектами, получает `403 PROJECT_FORBIDDEN` вне
+   * `allowedProjects`. Без шва роль `ADMIN` давала сквозной доступ, и ключ
+   * с `allowedProjects:['p1']` выгружал чужой проект на другой инстанс
+   * (инвариант 21). Для интерактивных кред и ключей без `allowedProjects` —
+   * no-op (это не RBAC).
+   */
+  serviceProjectProjection?: ServiceProjectProjectionGuard;
+}
+
 export function createProjectTransferRoutes(
   auth: AuthKit,
   store: ProjectRepository,
@@ -78,9 +104,21 @@ export function createProjectTransferRoutes(
    * экземплярах фабрики.
    */
   progressRegistry: TransferProgressRegistry = projectPublishProgress,
+  /** ADR-052: проекция `allowedProjects` (см. `ProjectTransferRoutesOptions`). */
+  options: ProjectTransferRoutesOptions = {},
 ): Hono {
   const app = new Hono();
   const resolveClient = (): RemoteBackendClient | undefined => getRemoteClient?.() ?? undefined;
+
+  // ADR-052: граница service-key — до хранилища и до удалённого backend.
+  const projectProjection = options.serviceProjectProjection ?? checkServiceProjectProjection;
+
+  /**
+   * `undefined` — проект входит в проекцию ключа (или это не service-key),
+   * иначе готовый `403 PROJECT_FORBIDDEN`.
+   */
+  const projectionDenied = (c: Context, projectId?: string): Response | undefined =>
+    projectProjection(c, projectId);
 
   /** id пользователя запроса — часть ключа прогресса (чужой прогресс не виден). */
   const resolveUserId = async (c: Context): Promise<string> => {
@@ -93,6 +131,10 @@ export function createProjectTransferRoutes(
   // 'remote:<uuid>' или сырой серверный id): задан → обновление, иначе создание нового.
   app.post('/:id/publish', auth.requireAuth, async (c) => {
     const id = c.req.param('id');
+    // ADR-052: проекция `allowedProjects` — до проверок формы, до хранилища и до
+    // удалённого backend (проекция — граница доступа, а не RBAC).
+    const deniedProject = projectionDenied(c, id);
+    if (deniedProject) return deniedProject;
     if (isRemoteRef(id)) {
       return c.json({
         error: { code: 'VALIDATION_ERROR', message: 'Нельзя опубликовать удалённый проект' },
@@ -162,6 +204,10 @@ export function createProjectTransferRoutes(
   // проект/никогда не публиковали/чужой пользователь → `{active:false, phase:"idle"}`.
   app.get('/:id/publish/progress', auth.requireAuth, async (c) => {
     const id = c.req.param('id');
+    // ADR-052: прогресс адресует проект — чужой не открывается ключу с
+    // непустым `allowedProjects`.
+    const deniedProject = projectionDenied(c, id);
+    if (deniedProject) return deniedProject;
     if (isRemoteRef(id)) {
       return c.json({
         error: { code: 'VALIDATION_ERROR', message: 'Нельзя опубликовать удалённый проект' },
@@ -175,6 +221,11 @@ export function createProjectTransferRoutes(
   // Тело: { local_name?: string } — имя локальной копии (по умолчанию — имя удалённого).
   app.post('/:id/fork-local', auth.requireAuth, async (c) => {
     const id = c.req.param('id');
+    // ADR-052: проекция `allowedProjects` — до удалённого backend и до создания
+    // локальной копии: удалённый проект ключу с непустым `allowedProjects` не
+    // принадлежит, поэтому это fail-closed (403), а не «нет гибрида» (502).
+    const deniedProject = projectionDenied(c, id);
+    if (deniedProject) return deniedProject;
     if (!isRemoteRef(id)) {
       return c.json({
         error: { code: 'VALIDATION_ERROR', message: 'Склонировать локально можно только удалённый проект' },

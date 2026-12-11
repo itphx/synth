@@ -36,8 +36,9 @@
  * границе, поэтому и перепись живёт на уровне файлов роутов, а не обработчиков.
  *
  * Матрица поведения (кто что видит) — `src/server/routes/secrets.test.ts`
- * (core) и `packages/backend/src/routes/secrets-service-scope.test.ts` (managed,
- * реальный `createBackendApp`).
+ * (core), `packages/backend/src/routes/secrets-service-scope.test.ts`,
+ * `fs-git-terminals-service-scope.test.ts` и `transfer-mcp-service-scope.test.ts`
+ * (managed, реальный `createBackendApp`).
  */
 import { describe, expect, it } from 'vitest';
 import { readFile, readdir } from 'node:fs/promises';
@@ -84,6 +85,8 @@ interface DeclaredRoute {
  * сессии), `schedules`, `timers`, `pipeline-project-routes`,
  * **`secrets`** (находка раунда 4 §7 — исправлена), **`fs`/`git`/`terminals`**
  * (та же находка: файлы, репозитории и PTY чужого проекта — волна 1).
+ * Волна 2 (`PROJECT_PATH`): **`project-portable`/`project-transfer`/
+ * `mcp-registry`** — выгрузка/перенос проекта и MCP-скоуп чужого проекта.
  */
 const DECLARED: Record<string, DeclaredRoute> = {
   // --- проекция применена (шов `serviceProjectProjection`) ---------------
@@ -198,20 +201,27 @@ const DECLARED: Record<string, DeclaredRoute> = {
  */
 const PROJECT_PATH: Record<string, DeclaredRoute> = {
   'project-portable.ts': {
-    projection: 'debt',
+    projection: 'applied',
     reason:
-      'Экспорт/импорт проекта (`/:id/export`, `/import`): `readGuard` + `canRead`/`canEdit`, '
-      + '`allowedProjects` не читается.',
+      'ADR-052 / ADR-091: экспорт/импорт проекта (`/:id/export`, `/import` с `merge-into`) — '
+      + 'проекция на `:id` и на целевой проект до `canRead`/`canEdit` и до чтения/записи '
+      + 'архива (находка аудита раунда 4 §7: ключ с ролью ADMIN и `allowedProjects` '
+      + 'выгружал архив любого проекта).',
   },
   'mcp-registry.ts': {
-    projection: 'debt',
+    projection: 'applied',
     reason:
-      'Реестр MCP с проектным скоупом (`projectId` в теле, PROP-146): `canReadProject`/'
-      + '`canEditProject`, `allowedProjects` не читается.',
+      'ADR-052 / PROP-146: реестр MCP с проектным скоупом (`projectId` в теле, адрес записи '
+      + '`origin`+`scopeId`) — проекция до `canReadProject`/`canEditProject` и до порта; '
+      + 'instance-записи и `migrate-env` — fail-closed для ограниченного ключа (как '
+      + 'instance-операции vault).',
   },
   'project-transfer.ts': {
-    projection: 'debt',
-    reason: 'Публикация/форк проекта (`/:id/publish*`, `/:id/fork-local`): `requireAuth`, `allowedProjects` не читается.',
+    projection: 'applied',
+    reason:
+      'ADR-052 / ADR-042: публикация/форк проекта (`/:id/publish*`, `/:id/fork-local`) — '
+      + 'проекция на `:id` до хранилища и до удалённого backend (без неё ключ выгружал '
+      + 'чужой проект на другой инстанс).',
   },
 };
 
@@ -227,14 +237,11 @@ const KNOWN_DEBT: readonly string[] = [
   'commands.ts',
   'context.ts',
   'memory.ts',
-  'mcp-registry.ts',
   'model-groups.ts',
   'models.ts',
   'processes.ts',
   'project-log.ts',
   'project-plan.ts',
-  'project-portable.ts',
-  'project-transfer.ts',
   'projects.ts',
   'settings-budgets.ts',
   'skills.ts',
@@ -343,5 +350,33 @@ describe('перепись проектной проекции service-key (ADR-
     const terminalCalls = terminalSource.match(/projectionDenied\(c(?:, ?[^)]+)?\)/g) ?? [];
     expect(terminalCalls.length, 'terminals.ts: ожидается ≥ 4 вызовов проекции')
       .toBeGreaterThanOrEqual(4);
+  });
+
+  it('project-portable/project-transfer/mcp-registry: проекция во всех точках адреса (волна 2)', async () => {
+    // Экспорт/импорт (`PROJECT_PATH`): `:id` экспорта и цель `merge-into` импорта —
+    // две точки, обе до чтения/записи архива.
+    const portableSource = await readRouteSource('project-portable.ts');
+    expect(PROJECT_PATH['project-portable.ts']?.projection).toBe('applied');
+    const portableCalls = portableSource.match(/projectionDenied\(c(?:, ?[^)]+)?\)/g) ?? [];
+    expect(portableCalls.length, 'project-portable.ts: ожидается ≥ 2 вызовов проекции')
+      .toBeGreaterThanOrEqual(2);
+
+    // Перенос между мирами: `publish`, `publish/progress`, `fork-local` — три точки.
+    const transferSource = await readRouteSource('project-transfer.ts');
+    expect(PROJECT_PATH['project-transfer.ts']?.projection).toBe('applied');
+    const transferCalls = transferSource.match(/projectionDenied\(c(?:, ?[^)]+)?\)/g) ?? [];
+    expect(transferCalls.length, 'project-transfer.ts: ожидается ≥ 3 вызовов проекции')
+      .toBeGreaterThanOrEqual(3);
+
+    // Реестр MCP: `POST /servers`, `PUT/DELETE /servers/:name`, `reconnect`, `test`,
+    // `POST /registry`, `PUT/DELETE /registry/:id`, `migrate-env` и фильтр
+    // видимости (`canSeeEntry`) — 9 точек.
+    const mcpSource = await readRouteSource('mcp-registry.ts');
+    expect(PROJECT_PATH['mcp-registry.ts']?.projection).toBe('applied');
+    const mcpCalls = mcpSource.match(/projectionDenied\(c(?:, ?[^)]+)?\)/g) ?? [];
+    expect(mcpCalls.length, 'mcp-registry.ts: ожидается ≥ 9 вызовов проекции')
+      .toBeGreaterThanOrEqual(9);
+    // Instance-скоуп адреса записи: проекция без `projectId` — fail-closed.
+    expect(mcpSource).toMatch(/projectionDenied\(c\)/);
   });
 });

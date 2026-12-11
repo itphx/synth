@@ -21,6 +21,14 @@
 // Загрузка архива защищена тройной проверкой лимита (паритет с `routes/fs.ts`):
 // заявленный `content-length` → размер `File` → фактический размер прочитанных
 // байт (chunked/лживый заголовок). Превышение → `413 PAYLOAD_TOO_LARGE`.
+//
+// ADR-052 (**проектная проекция service-key**, `allowedProjects`): архив проекта —
+// выгрузка **всего** проекта (файлы, сессии, история), поэтому её граница — проекция,
+// а не ролевой `canRead`/`canEdit`: роли `ADMIN` дают сквозной доступ ко всем
+// проектам, а сервисный ключ не участник проекта (инвариант 21). Проекция
+// (`opts.serviceProjectProjection`, дефолт `checkServiceProjectProjection`)
+// применяется до чтения/записи данных — к `:id` экспорта и к целевому проекту
+// импорта (`merge-into`); отказ — `403 PROJECT_FORBIDDEN`.
 import { randomUUID } from 'node:crypto';
 import { open, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -33,6 +41,8 @@ import type { Project } from '@itphx/synth-shared';
 import type { MaintenanceAuditRepository } from '../../storage/ports/index.js';
 import type { StorageContext } from '../../storage/storage-context.js';
 import { LOCAL_USER_ID } from '../local-owner.js';
+import { checkServiceProjectProjection } from '../service-scope.js';
+import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 import { exportProject, importProject, ProjectPortableError } from '../../projects/portable.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на `createMiddleware`). */
@@ -117,6 +127,17 @@ export interface ProjectPortableRoutesOptions {
   readGuard?: Middleware;
   /** Guard на импорт (`POST /import`); по умолчанию — `requireAuth` (core). */
   writeGuard?: Middleware;
+  /**
+   * ADR-052 (**проектная проекция service-key**, `allowedProjects`). Дефолт —
+   * core-`checkServiceProjectProjection` (managed подставляет backend-обёртку с
+   * i18n). Применяется **до** `canRead`/`canEdit` (RBAC) и до чтения/записи
+   * архива: `:id` экспорта и целевой проект импорта (`merge-into`) сверяются с
+   * `allowedProjects`, иначе `403 PROJECT_FORBIDDEN`. Без шва ключ с ролями
+   * `['ADMIN']` и `allowedProjects:['p1']` выгружал архив **любого** проекта
+   * (инвариант 21). Для интерактивных кред и ключей без `allowedProjects` —
+   * no-op (это не RBAC).
+   */
+  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 const DEFAULT_MESSAGES: ProjectPortableRouteMessages = {
@@ -181,6 +202,16 @@ export function createProjectPortableRoutes(
   const maxUploadBytes = deps.maxUploadBytes ?? DEFAULT_MAX_UPLOAD_BYTES;
   const dataDir = resolve(deps.dataDir);
 
+  // ADR-052: граница service-key — до RBAC и до чтения/записи архива.
+  const projectProjection = opts.serviceProjectProjection ?? checkServiceProjectProjection;
+
+  /**
+   * `undefined` — проект входит в проекцию ключа (или это не service-key),
+   * иначе готовый `403 PROJECT_FORBIDDEN`.
+   */
+  const projectionDenied = (c: Context, projectId?: string): Response | undefined =>
+    projectProjection(c, projectId);
+
   const forbidden = (c: Context) =>
     c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
   const notFound = (c: Context) =>
@@ -234,6 +265,10 @@ export function createProjectPortableRoutes(
   // (`withAttachments: false`), т.к. архив с медиа заметно крупнее.
   app.get('/:id/export', readGuard, async (c) => {
     const id = c.req.param('id');
+    // ADR-052: проекция `allowedProjects` — до RBAC и до чтения проекта/архива
+    // (выгрузка всего проекта — это данные, а не метаданные).
+    const deniedProject = projectionDenied(c, id);
+    if (deniedProject) return deniedProject;
     const project = await deps.getProject(id);
     if (!project) return notFound(c);
     if (deps.canRead && !(await deps.canRead(c, id))) return forbidden(c);
@@ -290,6 +325,15 @@ export function createProjectPortableRoutes(
     const formData = await c.req.formData().catch(() => null);
     if (!formData) return invalidBody(c);
 
+    // Целевой проект (`merge-into`) известен сразу после разбора формы — проекцию
+    // проверяем **до** чтения байт архива и до записи (`deps.canEdit` ниже — RBAC).
+    const mergeInto = _stringField(formData, 'mergeInto') ?? _stringField(formData, 'merge_into');
+    if (mergeInto) {
+      // ADR-052: проекция `allowedProjects` — до RBAC и до записи в чужой проект.
+      const deniedProject = projectionDenied(c, mergeInto);
+      if (deniedProject) return deniedProject;
+    }
+
     const rawField = formData.get('file');
     const uploadField = Array.isArray(rawField) ? rawField[0] : rawField;
     if (!uploadField || typeof uploadField === 'string') return invalidBody(c);
@@ -307,7 +351,6 @@ export function createProjectPortableRoutes(
     }
     if (data.byteLength > maxUploadBytes) return payloadTooLarge(c);
 
-    const mergeInto = _stringField(formData, 'mergeInto') ?? _stringField(formData, 'merge_into');
     if (mergeInto && deps.canEdit) {
       const target = await deps.getProject(mergeInto);
       if (!target) return notFound(c);

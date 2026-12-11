@@ -46,6 +46,8 @@ import type { SecretUseAuthorityGate } from '../../security/can-use-secret.js';
 // повторная проверка права того же секрета не требуется (общий шов с тулами).
 import { collectStoredSecretRefs } from '../../engine/mcp/secret-auth.js';
 import { getServiceCredential, requireScope, requireScopeOrAdminRole } from '../service-scope.js';
+import { checkServiceProjectProjection } from '../service-scope.js';
+import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 import type { McpChangedHook, SessionEventPublisherLike } from '../../events/mcp-events.js';
 import { findPlaintextMcpEnvKeys } from '../../maintenance/mcp-plaintext-env.js';
 
@@ -217,6 +219,19 @@ export interface McpRegistryRoutesOptions {
   requireScopeForServiceKey?: Middleware;
   /** Сообщения об отказах (backend — i18n, core — русские литералы). */
   messages?: Partial<McpRegistryRouteMessages>;
+  /**
+   * ADR-052 (**проектная проекция service-key**, `allowedProjects`; дефолт —
+   * `checkServiceProjectProjection`, managed — i18n-обёртка). Запись реестра
+   * адресует либо проект (`origin:'project'` + `projectId`), либо инстанс:
+   * - проектный адрес → сверка с `allowedProjects` **до** RBAC
+   *   (`projectEditAllowed`/`projectReadAllowed`) и до порта → `403 PROJECT_FORBIDDEN`;
+   * - instance-запись и `migrate-env` → fail-closed для ключа с непустым
+   *   `allowedProjects` (инвариант 21 — как instance-операции vault).
+   *
+   * Без шва роль `ADMIN` давала ключу сквозной доступ к MCP-скоупу чужого
+   * проекта. Для интерактивных кред и ключей без `allowedProjects` — no-op.
+   */
+  serviceProjectProjection?: ServiceProjectProjectionGuard;
   /**
    * Реестр инструментов (для `POST /servers/:name/reconnect`): с ним
    * переподключение идёт через `McpManager.refreshServer` (снять/перерегистрировать
@@ -401,6 +416,22 @@ export function createMcpRegistryRoutes(
   const adminOrScopeGuard = options.requireAdminOrScope ?? requireScopeOrAdminRole('addons:install');
   const scopeForServiceKeyGuard = options.requireScopeForServiceKey ?? requireScope('addons:install');
 
+  // ADR-052: граница service-key — проекция `allowedProjects` до RBAC и до порта.
+  const projectProjection = options.serviceProjectProjection ?? checkServiceProjectProjection;
+
+  /**
+   * `undefined` — адрес записи входит в проекцию ключа (или это не service-key);
+   * без `projectId` — fail-closed для ключа с непустым `allowedProjects`.
+   */
+  const projectionDenied = (c: Context, projectId?: string | null): Response | undefined =>
+    projectProjection(c, projectId ?? undefined);
+
+  /** Адрес записи реестра: проект проектной записи либо `undefined` (инстанс). */
+  const entryProjectId = (
+    entryLike: Pick<McpRegistryEntry, 'origin' | 'scopeId'>,
+  ): string | undefined =>
+    (entryLike.origin === 'project' && entryLike.scopeId ? entryLike.scopeId : undefined);
+
   const resolveNetworkPolicy = async (): Promise<McpNetworkPolicy | undefined> =>
     (options.getNetworkPolicy ? await options.getNetworkPolicy() : undefined) ?? options.networkPolicy;
 
@@ -490,6 +521,8 @@ export function createMcpRegistryRoutes(
    * видит только административный сквозной доступ.
    */
   const canSeeEntry = async (c: Context, entry: McpRegistryEntry): Promise<boolean> => {
+    // ADR-052: проекция — адрес записи (её проект; у instance-записи — fail-closed).
+    if (projectionDenied(c, entryProjectId(entry))) return false;
     if (entry.origin !== 'project') return true;
     if (!entry.scopeId) return isAdmin(c);
     return projectReadAllowed(c, entry.scopeId);
@@ -563,6 +596,10 @@ export function createMcpRegistryRoutes(
 
   // --- Добавить сервер (instance-запись; ADMIN) ---
   app.post('/servers', adminGuard, async (c) => {
+    // ADR-052: instance-запись (проекта у адреса нет) — fail-closed для
+    // ограниченного ключа (инвариант 21).
+    const deniedProject = projectionDenied(c);
+    if (deniedProject) return deniedProject;
     const body = await c.req.json();
     const parsed = addServerSchema.safeParse(body);
     if (!parsed.success) {
@@ -645,6 +682,10 @@ export function createMcpRegistryRoutes(
     if (!entry) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.serverNotFound(c, name) } }, 404);
     }
+    // ADR-052: проекция — адрес записи до её правки (instance — fail-closed для
+    // ограниченного ключа).
+    const deniedProject = projectionDenied(c, entryProjectId(entry));
+    if (deniedProject) return deniedProject;
 
     const body = await c.req.json();
     const parsed = updateServerSchema.safeParse(body);
@@ -723,6 +764,10 @@ export function createMcpRegistryRoutes(
       return c.json({ error: { code: 'NOT_FOUND', message: messages.serverNotFound(c, name) } }, 404);
     }
 
+    // ADR-052: проекция — адрес записи (instance — fail-closed).
+    const deniedProject = projectionDenied(c, entryProjectId(entry));
+    if (deniedProject) return deniedProject;
+
     if (mcpManager) {
       await mcpManager.disconnectServer(name);
     }
@@ -741,6 +786,10 @@ export function createMcpRegistryRoutes(
     if (!entry) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.serverNotFound(c, name) } }, 404);
     }
+
+    // ADR-052: переподключение меняет состояние MCP проекта записи — проекция.
+    const deniedProject = projectionDenied(c, entryProjectId(entry));
+    if (deniedProject) return deniedProject;
 
     if (!mcpManager) {
       return c.json({ error: { code: 'INTERNAL_ERROR', message: messages.managerNotConfigured(c) } }, 500);
@@ -768,6 +817,12 @@ export function createMcpRegistryRoutes(
   app.post('/servers/:name/test', adminOrScopeGuard, async (c) => {
     const name = c.req.param('name');
 
+    // ADR-052: проба берёт конфиг записи (в т.ч. секреты коннектора) — проекция
+    // по адресу записи до подстановки конфига.
+    const storedEntry = await registry.getByName(name);
+    const deniedProject = projectionDenied(c, storedEntry ? entryProjectId(storedEntry) : undefined);
+    if (deniedProject) return deniedProject;
+
     // Принимаем опциональный конфиг в теле — для теста до сохранения.
     let config: McpServerConfig | undefined;
     try {
@@ -777,7 +832,7 @@ export function createMcpRegistryRoutes(
     } catch {
       // тело не JSON — используем конфиг из реестра
     }
-    config ??= (await registry.getByName(name))?.config;
+    config ??= storedEntry?.config;
 
     if (!config) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.serverNotFound(c, name) } }, 404);
@@ -1057,6 +1112,10 @@ export function createMcpRegistryRoutes(
           error: { code: MCP_PROJECT_STDIO_FORBIDDEN, message: messages.projectStdioForbidden(c) },
         }, 403);
       }
+      // ADR-052: проекция — до RBAC (`projectEditAllowed`) и до записи в реестр
+      // (адрес — `projectId` из тела).
+      const deniedProject = projectionDenied(c, projectId);
+      if (deniedProject) return deniedProject;
       // Инвариант 16: право на проект проверяется на границе записи.
       if (!(await projectEditAllowed(c, projectId))) {
         return c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
@@ -1066,6 +1125,12 @@ export function createMcpRegistryRoutes(
       return c.json({
         error: { code: 'FORBIDDEN', message: messages.instanceAdminOnly(c) },
       }, 403);
+    }
+    if (!projectRequested) {
+      // ADR-052: instance-запись действует на весь инстанс — fail-closed для
+      // ограниченного ключа (как у instance-операций vault, инвариант 21).
+      const deniedProject = projectionDenied(c);
+      if (deniedProject) return deniedProject;
     }
     const entryOrigin: McpRegistryOrigin = projectRequested ? 'project' : 'instance';
     const entryScopeId = projectRequested ? projectId! : null;
@@ -1135,6 +1200,10 @@ export function createMcpRegistryRoutes(
     if (!existing) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.entryNotFound(c, id) } }, 404);
     }
+
+    // ADR-052: проекция — адрес записи (instance — fail-closed).
+    const deniedProject = projectionDenied(c, entryProjectId(existing));
+    if (deniedProject) return deniedProject;
 
     const admin = isAdmin(c);
     // PROP-146: автор записи права больше **не** даёт — instance-запись меняет
@@ -1255,6 +1324,10 @@ export function createMcpRegistryRoutes(
       return c.json({ error: { code: 'NOT_FOUND', message: messages.entryNotFound(c, id) } }, 404);
     }
 
+    // ADR-052: проекция — адрес записи (instance — fail-closed).
+    const deniedProject = projectionDenied(c, entryProjectId(existing));
+    if (deniedProject) return deniedProject;
+
     if (!(await canManageEntry(c, existing))) {
       return c.json({ error: { code: 'FORBIDDEN', message: messages.deleteForbidden(c) } }, 403);
     }
@@ -1287,6 +1360,10 @@ export function createMcpRegistryRoutes(
    * значения), `scope:'mcp'` — на правку записи реестра.
    */
   app.post('/registry/migrate-env', adminGuard, async (c) => {
+    // ADR-052: миграция идёт по всему реестру (все проекты и инстанс) — адреса
+    // одного проекта нет, поэтому fail-closed для ограниченного ключа.
+    const deniedProject = projectionDenied(c);
+    if (deniedProject) return deniedProject;
     const secrets = options.secrets;
     if (!secrets) {
       return c.json(
