@@ -3,7 +3,8 @@
 > **Класс документа:** Runbook ([ARCH_DECISIONS.md](./ARCH_DECISIONS.md) §1) — пошаговые процедуры с
 > ожидаемым результатом. Это не справка команд: назначение и описание флагов — в `--help` и
 > [ADR-091](./arch_decisions/adr-091-backup-restore-transfer.md)/[ADR-092](./arch_decisions/adr-092-instance-lifecycle-maintenance.md).
-> Разработка/окружение — [DEVELOPMENT.md](./DEVELOPMENT.md); конфиг — [CONFIGURATION.md](./CONFIGURATION.md).
+> Разработка/окружение — [DEVELOPMENT.md](./DEVELOPMENT.md); конфиг — [CONFIGURATION.md](./CONFIGURATION.md);
+> изменения по версиям (что требует действия при апгрейде) — [UPGRADE.md](./UPGRADE.md).
 
 Решения-основания: [ADR-079](./arch_decisions/adr-079-local-home-independent-instances.md) (локальный
 home), [ADR-076](./arch_decisions/adr-076-git-repo-registry-ssh.md) (мастер-ключ, `secrets rotate`),
@@ -1264,6 +1265,10 @@ kubectl -n synth exec deploy/synth-backend -- sh -lc '
 Команда работает с **глобально установленным** пакетом (`npm install -g @itphx/synth`); в
 dev-репозитории то же доступно как `node packages/core/dist/main.js update …`. Каналы, реестры и
 кэш проверки — [CONFIGURATION.md](./CONFIGURATION.md) §«Обновления (ADR-133)».
+
+**Что именно сломается в целевой версии** — [UPGRADE.md](./UPGRADE.md): по каждой версии разделы
+«Требуется действие», «Автоматически/миграции», «Ломающие изменения API/поведения» (append-only).
+Сюда это не дублируется: runbook отвечает «как обновить», UPGRADE — «что изменится».
 
 **Канал.** `auto` (дефолт) — по установленной версии: `-beta.` в версии ⇒ `beta`, иначе `stable`.
 `--channel stable|beta` переключает явно; флаг приоритетнее `updates.channel` в конфиге.
