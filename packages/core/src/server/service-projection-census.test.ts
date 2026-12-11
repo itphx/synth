@@ -310,6 +310,56 @@ const PROJECT_PATH: Record<string, DeclaredRoute> = {
  */
 const KNOWN_DEBT: readonly string[] = [];
 
+/**
+ * Допустимые разрывы «сигналов адресации проекта > вызовов шва» с причиной.
+ *
+ * Зачем реестр. Число вызовов шва — прокси покрытия: обработчик, читающий
+ * `?project_id=`, обязан пройти проекцию. Но две формы чтения шва не требуют:
+ *
+ * 1. **Проброс** (`project_id: c.req.query('project_id')` — копирование id в
+ *    объект/ответ) — адрес уже проверен выше, в том же обработчике;
+ * 2. **Единый резолвер** — проверка живёт в одном хелпере, который вызывают
+ *    все обработчики (тогда вызовов шва меньше, чем чтений, по построению).
+ *
+ * Такие файлы объявляются здесь **осознанно** (ревью), вместе с `extra` —
+ * допустимым числом непокрытых сигналов. Появился новый адрес проекта без
+ * шва → сигналов станет больше, чем `вызовы + extra`, и тест упадёт. Запись,
+ * которой допуск больше не нужен, тоже роняет тест (устаревший реестр = ложь).
+ *
+ * Это ратчет того же класса дефекта, что нашли в раунде 4 §7 (`/secrets*` без
+ * проекции): маркер «в файле есть шов» такую дыру не ловил.
+ */
+const ADDRESSING_ALLOWANCE: Record<string, { extra: number; reason: string }> = {
+  'git.ts': {
+    extra: 4,
+    reason:
+      'Единый резолвер проекта (`projectGuard`) проверяет проекцию один раз; '
+      + 'остальные чтения `project_id` — проброс id дальше в объект/ответ.',
+  },
+  'commands.ts': {
+    extra: 1,
+    reason:
+      'Один эндпоинт: шов первой строкой обработчика, а `resolveWorkspace` '
+      + 'читает `project_id` уже после проверки.',
+  },
+};
+
+/** Вызовы шва проекции в файле (прямые и через локальные хелперы фабрики). */
+function countSeamCalls(source: string): number {
+  return (
+    source.match(
+      /checkServiceProjectProjection\(|projectProjection\(|projectionDenied\(|denyProjectAccess\(|projectionGuard\(/g,
+    ) ?? []
+  ).length;
+}
+
+/** Сигналы адресации проекта: чтения `project_id`/`projectId` из query. */
+function countAddressingSignals(source: string): number {
+  return (
+    source.match(/c\.req\.query\(\s*['"](?:project_id|projectId)['"]\s*\)/g) ?? []
+  ).length;
+}
+
 /** Исходник роут-файла (без тестов). */
 async function readRouteSource(file: string): Promise<string> {
   return readFile(fileURLToPath(new URL(file, ROUTES_DIR)), 'utf-8');
@@ -378,6 +428,55 @@ describe('перепись проектной проекции service-key (ADR-
       .map(([file]) => file)
       .sort();
     expect(debt).toEqual([...KNOWN_DEBT].sort());
+  });
+
+  it('покрытие по адресам: новый `?project_id=` без шва роняет тест (ратчет)', async () => {
+    // Маркер `applied` говорит лишь «в файле шов есть». Здесь — построчная
+    // проверка отношения: каждый сигнал адресации проекта обязан быть покрыт
+    // вызовом шва (или записью в замороженном `ADDRESSING_ALLOWANCE`).
+    const declared = { ...DECLARED, ...PROJECT_PATH };
+    for (const [file, entry] of Object.entries(declared)) {
+      if (entry.projection !== 'applied') continue;
+      const source = await readRouteSource(file);
+      const addressing = countAddressingSignals(source);
+      const seams = countSeamCalls(source);
+      const extra = ADDRESSING_ALLOWANCE[file]?.extra ?? 0;
+      expect(
+        seams,
+        `${file}: адресов проекта ${addressing}, вызовов шва ${seams} (допуск ${extra}) — новый обработчик с project_id без проекции?`,
+      ).toBeGreaterThanOrEqual(addressing - extra);
+    }
+  });
+
+  it('реестр допусков не устарел: каждой записи нужен реальный разрыв', async () => {
+    const declared = { ...DECLARED, ...PROJECT_PATH };
+    for (const [file, entry] of Object.entries(ADDRESSING_ALLOWANCE)) {
+      expect(declared[file]?.projection, `${file}: допуск только для applied-файла`).toBe('applied');
+      expect(entry.reason.trim().length, `${file}: причина допуска обязательна`)
+        .toBeGreaterThan(20);
+      const source = await readRouteSource(file);
+      expect(
+        countSeamCalls(source),
+        `${file}: допуск ${entry.extra} устарел — сигналов ${countAddressingSignals(source)}, шов покрывает всё; уберите запись`,
+      ).toBeLessThan(countAddressingSignals(source));
+    }
+  });
+
+  it('детектор адресации ловит забытый шов (негативный контроль)', () => {
+    // Проверка самой проверки: если регулярки сломались, тест выше зеленел бы
+    // всегда. Фикстура — обработчик, читающий `project_id` без шва.
+    const missed =
+      "app.get('/', async (c) => { const p = c.req.query('project_id'); return c.json({ p }); });";
+    expect(countAddressingSignals(missed)).toBe(1);
+    expect(countSeamCalls(missed)).toBe(0);
+    expect(0 >= countAddressingSignals(missed) - 0, 'забытый адрес обязан нарушать правило').toBe(
+      false,
+    );
+
+    const covered =
+      "app.get('/', async (c) => { const d = checkServiceProjectProjection(c, c.req.query('project_id')); if (d) return d; return c.json({}); });";
+    expect(countAddressingSignals(covered)).toBe(1);
+    expect(countSeamCalls(covered)).toBe(1);
   });
 
   it('secrets.ts: проекция применена во всех точках адреса (регресс раунда 4 §7)', async () => {
