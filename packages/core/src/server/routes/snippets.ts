@@ -34,6 +34,8 @@ import { SNIPPET_NAME_REGEX, SNIPPET_SCOPES } from '../../engine/snippets/types.
 import type { Snippet, SnippetScope } from '../../engine/snippets/types.js';
 import { LOCAL_USER_ID } from '../local-owner.js';
 import type { SnippetsChangedHook } from '../../events/snippets-events.js';
+import { checkServiceProjectProjection } from '../service-scope.js';
+import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 /** Структурный контракт хранилища проектов (core/backend реализации совместимы). */
 export interface SnippetProjectStore {
@@ -95,6 +97,18 @@ export interface SnippetRoutesOptions {
    * потребители).
    */
   onSnippetsChanged?: SnippetsChangedHook;
+  /**
+   * ADR-052 (**проектная проекция service-key**, `allowedProjects`; дефолт —
+   * `checkServiceProjectProjection`, managed — i18n-обёртка). Сниппет проекта
+   * раскрывается `#name` в текст хода, т.е. это тоже контент, исполняемый в
+   * следующем ходе. Проекция применяется **до** RBAC (`canReadProject`/
+   * `canEditProject`) и до порта проектов → `403 PROJECT_FORBIDDEN`; instance-
+   * уровень (запись инстансных сниппетов) для ключа с непустым `allowedProjects`
+   * — fail-closed (инвариант 21). Список **без** `projectId` (instance + свой
+   * user-уровень) проект не адресует и остаётся доступным — проектного контента
+   * в нём нет. Для интерактивных кред и ключей без `allowedProjects` — no-op.
+   */
+  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 /** Доменный код ошибки → HTTP-код и код API (ADR-126 §4, общий формат `{error:{code,message}}`). */
@@ -177,6 +191,10 @@ export function createSnippetRoutes(
   // Инвариант 27: успешная мутация реестра сниппетов видна второму клиенту.
   const onSnippetsChanged = opts?.onSnippetsChanged;
 
+  // ADR-052: граница service-key — проекция `allowedProjects` до RBAC и до
+  // порта проектов (сниппет — текст, который агент подставит в ход).
+  const projectProjection = opts?.serviceProjectProjection ?? checkServiceProjectProjection;
+
   const jsonError = (
     c: Context,
     status: 400 | 403 | 404 | 409 | 500,
@@ -224,8 +242,12 @@ export function createSnippetRoutes(
     return undefined;
   };
 
-  /** Право записи инстанс-уровня: guard (managed — ADMIN) + предикат. */
+  /** Право записи инстанс-уровня: проекция (fail-closed) + guard (managed — ADMIN) + предикат. */
   const authorizeInstanceWrite = async (c: Context): Promise<Response | undefined> => {
+    // ADR-052: instance-сниппет раскрывается в любом проекте — для ключа,
+    // ограниченного проектами, запись инстанс-уровня запрещена (инвариант 21).
+    const deniedProject = projectProjection(c);
+    if (deniedProject) return deniedProject;
     if (opts?.canWriteInstance && !(await opts.canWriteInstance(c))) {
       return jsonError(c, 403, 'FORBIDDEN', messages(c).instanceForbidden);
     }
@@ -260,6 +282,10 @@ export function createSnippetRoutes(
     projectId: string,
     access: 'read' | 'write',
   ): Promise<{ project: Project; workspace: string } | Response> => {
+    // ADR-052: проекция `allowedProjects` — первой строкой, до порта проектов
+    // и до RBAC: чужой проект (и его сниппеты) не читается и не правится.
+    const denied = projectProjection(c, projectId);
+    if (denied) return denied;
     if (!deps.projectStore) {
       return jsonError(c, 500, 'INTERNAL_ERROR', 'projectStore не настроен');
     }

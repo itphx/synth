@@ -3,7 +3,7 @@
   "threshold": 800,
   "code": {
     "packages/backend/src/app/deps.ts": 3516,
-    "packages/backend/src/app/mount-routes.ts": 2406,
+    "packages/backend/src/app/mount-routes.ts": 2433,
     "packages/backend/src/routes/sessions.ts": 1213,
     "packages/core/src/cli/plugin-commands.ts": 875,
     "packages/core/src/cli/service-commands.ts": 1346,
@@ -71,7 +71,7 @@
     "packages/core/src/server/app/mount-routes.ts": 2071,
     "packages/core/src/server/app/ws-events.ts": 966,
     "packages/core/src/server/openapi/public-openapi.ts": 1324,
-    "packages/core/src/server/routes/agents.ts": 894,
+    "packages/core/src/server/routes/agents.ts": 931,
     "packages/core/src/server/routes/attachments.ts": 1025,
     "packages/core/src/server/routes/fs.ts": 1450,
     "packages/core/src/server/routes/mcp-registry.ts": 1491,

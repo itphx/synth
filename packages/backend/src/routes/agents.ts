@@ -5,6 +5,7 @@ import type { AgentDefinition, ModelConfig, ProjectLlmSettings } from '@itphx/sy
 import { createAgentRoutes as createCoreAgentRoutes } from '@itphx/synth-core';
 import type { AgentRegistry, AgentsChangedHook, ContextFileRepository, ExecutionProfileCatalog } from '@itphx/synth-core';
 import { requireAdminRoleOrScope } from '../auth/guards.js';
+import { serviceProjectProjection } from '../auth/service-scope.js';
 import { t } from '../lib/i18n.js';
 
 /**
@@ -30,6 +31,13 @@ import { t } from '../lib/i18n.js';
  * `modelCatalog` — каталог моделей (`modelStore.list()`): проверка пары
  * `provider`/`model` агента при записи (в запись попадает **имя** модели, а не
  * id каталога). Не задан — проверка пропускается.
+ *
+ * ADR-052: обёртка подставляет `serviceProjectProjection` (managed-i18n гейт
+ * `allowedProjects`). Реестр агентов **инстансный** (агент и его ролевой промпт
+ * исполняются в любом проекте), поэтому для service-key с непустым
+ * `allowedProjects` адреса реестра закрыты (`403 PROJECT_FORBIDDEN`), а
+ * `GET /?project_id=` сверяется с проекцией. Внутри фабрики гейт применяется до
+ * RBAC и до порта — см. `AgentRoutesOptions.serviceProjectProjection`.
  */
 export function createAgentRoutes(
   kit: AuthKit,
@@ -65,6 +73,8 @@ export function createAgentRoutes(
       allGuard: kit.requireAdmin,
       detailGuard: kit.requireAdmin,
       roleFiles: contextFiles,
+      // ADR-052: проекция `allowedProjects` — до RBAC и до порта реестра.
+      serviceProjectProjection,
       // PROP-135 Ф6a: каталог профилей — проверка профиля агента при записи.
       ...(executionProfileCatalog ? { executionProfileCatalog } : {}),
       // PROP-135 (браузерный контур): каталог браузерных профилей агента.

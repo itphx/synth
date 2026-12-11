@@ -84,9 +84,15 @@ interface DeclaredRoute {
  * `applied` — шов проекции в файле: `sessions` (создание/перенос/чтение по
  * сессии), `schedules`, `timers`, `pipeline-project-routes`,
  * **`secrets`** (находка раунда 4 §7 — исправлена), **`fs`/`git`/`terminals`**
- * (та же находка: файлы, репозитории и PTY чужого проекта — волна 1).
+ * (та же находка: файлы, репозитории и PTY чужого проекта — волна 1),
+ * **`context`/`agents`/`skills`/`commands`/`snippets`** (волна 3: контент,
+ * исполняемый в будущих ходах агента — инструкции, роли агентов, скиллы,
+ * команды, сниппеты).
  * Волна 2 (`PROJECT_PATH`): **`project-portable`/`project-transfer`/
- * `mcp-registry`** — выгрузка/перенос проекта и MCP-скоуп чужого проекта.
+ * `mcp-registry`** — выгрузка/перенос проекта и MCP-скоуп чужого проекта;
+ * волна 3 (`PROJECT_PATH`): **`skill-scope`** — проектный/сессионный hard-gate
+ * скиллов и instance-настройки (адресует проект через `:id`, а не `project_id`
+ * в query, поэтому объявлен отдельно).
  */
 const DECLARED: Record<string, DeclaredRoute> = {
   // --- проекция применена (шов `serviceProjectProjection`) ---------------
@@ -136,22 +142,48 @@ const DECLARED: Record<string, DeclaredRoute> = {
       + 'проекция до RBAC-колбэков и до порта проектов; PTY живёт в workspace проекта '
       + '(находка аудита раунда 4 §7).',
   },
-
-  // --- известный долг: проект адресуется, проекция НЕ применяется --------
-  'agents.ts': {
-    projection: 'debt',
+  'context.ts': {
+    projection: 'applied',
     reason:
-      'Реестр агентов с проектным контекстом (`?project_id=`): guard — `writeGuard`/'
-      + '`allGuard`/`detailGuard` (RBAC/scope), `allowedProjects` не читается.',
+      'ADR-052 / ADR-069: инструкции/контекст проекта (`?project_id=`, сессия через '
+      + 'привязку) — проекция до RBAC, до загрузки проекта и до чтения файлов; '
+      + 'инструкции — текст, исполняемый в следующем ходе агента (волна 3: отложенная '
+      + 'инъекция в чужой проект).',
+  },
+  'agents.ts': {
+    projection: 'applied',
+    reason:
+      'ADR-052 / ADR-126: реестр агентов с проектным контекстом (`?project_id=`) — '
+      + 'проекция до чтения ограничений проекта; сам реестр инстансный (агент и его '
+      + 'ролевой промпт исполняются в любом проекте) — для ограниченного ключа '
+      + 'fail-closed (волна 3).',
+  },
+  'skills.ts': {
+    projection: 'applied',
+    reason:
+      'ADR-052 / ADR-126: скиллы проекта (`?project_id=`) — проекция до резолва '
+      + 'workspace и чтения скиллов; instance-реестр (создание/правка/удаление/'
+      + '`reload`, список без проекта) — fail-closed для ограниченного ключа '
+      + '(скилл — инструкция в контексте хода, волна 3).',
   },
   'commands.ts': {
-    projection: 'debt',
-    reason: 'Команды проекта (`?project_id=`): только `requireAuth` + проектный контекст.',
+    projection: 'applied',
+    reason:
+      'ADR-052 / ADR-126: команды проекта (`?project_id=`) — проекция до резолва '
+      + 'workspace и чтения каталога; список без проекта (builtin + шаблоны '
+      + 'инстанса) — fail-closed для ограниченного ключа (команда исполняется по '
+      + '`$name`, волна 3).',
   },
-  'context.ts': {
-    projection: 'debt',
-    reason: 'Инструкции/контекст проекта (`?project_id=`): только `requireAuth`.',
+  'snippets.ts': {
+    projection: 'applied',
+    reason:
+      'ADR-052 / ADR-126: сниппеты проекта (`?projectId=`, `projectId` в теле) — '
+      + 'проекция до `canReadProject`/`canEditProject` и до порта проектов; '
+      + 'instance-запись — fail-closed для ограниченного ключа (сниппет '
+      + 'раскрывается `#name` в текст хода, волна 3).',
   },
+
+  // --- известный долг: проект адресуется, проекция НЕ применяется --------
   'memory.ts': {
     projection: 'debt',
     reason: 'Память проекта (`?projectId=`): `authorizeProject`-колбэк, `allowedProjects` не читается.',
@@ -184,14 +216,6 @@ const DECLARED: Record<string, DeclaredRoute> = {
     projection: 'debt',
     reason: 'Бюджеты проекта (`?projectId=`): `readGuard`/`writeGuard`, `allowedProjects` не читается.',
   },
-  'skills.ts': {
-    projection: 'debt',
-    reason: 'Скиллы проекта (`?project_id=`): `writeGuard`, `allowedProjects` не читается.',
-  },
-  'snippets.ts': {
-    projection: 'debt',
-    reason: 'Сниппеты проекта (`?projectId=`): `writeGuard`/`canEditProject`, `allowedProjects` не читается.',
-  },
 };
 
 /**
@@ -223,6 +247,15 @@ const PROJECT_PATH: Record<string, DeclaredRoute> = {
       + 'проекция на `:id` до хранилища и до удалённого backend (без неё ключ выгружал '
       + 'чужой проект на другой инстанс).',
   },
+  'skill-scope.ts': {
+    projection: 'applied',
+    reason:
+      'ADR-052 / ADR-126 §11: скоуп скиллов проекта/сессии (`/projects/:id/skills`, '
+      + '`/sessions/:id/skills`) и instance-настройки (`/settings/skills`) — проекция '
+      + 'на `:id`/проект сессии до загрузки проекта и до RBAC; instance-адрес — '
+      + 'fail-closed для ограниченного ключа (hard-gate скиллов — исполняемый контент, '
+      + 'волна 3).',
+  },
 };
 
 /**
@@ -233,9 +266,6 @@ const PROJECT_PATH: Record<string, DeclaredRoute> = {
  * сюда осознанно (и в отчёт/ADR), тест сам этого не разрешит.
  */
 const KNOWN_DEBT: readonly string[] = [
-  'agents.ts',
-  'commands.ts',
-  'context.ts',
   'memory.ts',
   'model-groups.ts',
   'models.ts',
@@ -244,8 +274,6 @@ const KNOWN_DEBT: readonly string[] = [
   'project-plan.ts',
   'projects.ts',
   'settings-budgets.ts',
-  'skills.ts',
-  'snippets.ts',
 ];
 
 /** Исходник роут-файла (без тестов). */
@@ -350,6 +378,60 @@ describe('перепись проектной проекции service-key (ADR-
     const terminalCalls = terminalSource.match(/projectionDenied\(c(?:, ?[^)]+)?\)/g) ?? [];
     expect(terminalCalls.length, 'terminals.ts: ожидается ≥ 4 вызовов проекции')
       .toBeGreaterThanOrEqual(4);
+  });
+
+  it('context/agents/commands: проекция в каждой точке адреса (волна 3)', async () => {
+    // Инструкции проекта: прямой адрес `?project_id=` и сессия (по её проекту) —
+    // две точки; обе до RBAC и до чтения файлов.
+    const contextSource = await readRouteSource('context.ts');
+    expect(DECLARED['context.ts']?.projection).toBe('applied');
+    expect(contextSource.match(/projectProjection\(c(?:, [^)]+)?\)/g)?.length ?? 0)
+      .toBeGreaterThanOrEqual(2);
+
+    // Реестр агентов: `GET /?project_id=` (проектный адрес) + 5 инстансных
+    // адресов (`/all`, `POST /`, `GET /:id`, `DELETE /:id`, `PATCH /:id/enabled`).
+    const agentsSource = await readRouteSource('agents.ts');
+    expect(DECLARED['agents.ts']?.projection).toBe('applied');
+    expect(agentsSource.match(/projectProjection\(c(?:, [^)]+)?\)/g)?.length ?? 0)
+      .toBeGreaterThanOrEqual(6);
+    // Инстансный адрес (без `projectId`) — fail-closed для ограниченного ключа.
+    expect(agentsSource).toMatch(/projectProjection\(c\)/);
+
+    // Команды: единственный эндпоинт — проекция первой строкой обработчика.
+    const commandsSource = await readRouteSource('commands.ts');
+    expect(DECLARED['commands.ts']?.projection).toBe('applied');
+    expect(commandsSource).toMatch(/projectProjection\(c, c\.req\.query\('project_id'\)/);
+  });
+
+  it('skills/snippets: проекция на всех write-путях (волна 3)', async () => {
+    // Реестр скиллов: `GET /`, `POST /`, `POST /reload`, три чтения по имени и
+    // четыре мутации (`PATCH`/`DELETE /:name`, `PUT`/`DELETE /:name/files/*`) — 10 точек.
+    const skillsSource = await readRouteSource('skills.ts');
+    expect(DECLARED['skills.ts']?.projection).toBe('applied');
+    expect(skillsSource.match(/projectionDenied\(c\)/g)?.length ?? 0)
+      .toBeGreaterThanOrEqual(10);
+    // Instance-адрес — fail-closed: проекция вызывается без `projectId`
+    // (общий хелпер берёт `project_id` из query и сам отдаёт `undefined` без него).
+    expect(skillsSource).toMatch(/projectProjection\(c, c\.req\.query\('project_id'\)/);
+
+    // Сниппеты: все проектные пути идут через `authorizeProject` (одна точка на
+    // чтение/запись/поиск/раскрытие), instance-запись — отдельная fail-closed точка.
+    const snippetsSource = await readRouteSource('snippets.ts');
+    expect(DECLARED['snippets.ts']?.projection).toBe('applied');
+    expect(snippetsSource.match(/projectProjection\(c(?:, ?[^)]+)?\)/g)?.length ?? 0)
+      .toBeGreaterThanOrEqual(2);
+    expect(snippetsSource).toMatch(/projectProjection\(c\)/);
+  });
+
+  it('skill-scope: проекция во всех точках адреса (волна 3, PROJECT_PATH)', async () => {
+    // Проектный и сессионный скоуп скиллов + три instance-настройки — пять вызовов.
+    const source = await readRouteSource('skill-scope.ts');
+    expect(PROJECT_PATH['skill-scope.ts']?.projection).toBe('applied');
+    expect(source.match(/projectProjection\(c(?:, [^)]+)?\)/g)?.length ?? 0)
+      .toBeGreaterThanOrEqual(5);
+    // Проект адресуется `:id` (не `project_id` в query) — поэтому запись в
+    // `PROJECT_PATH`, а не в автопереписи.
+    expect(source).toMatch(/projectProjection\(c, id\)/);
   });
 
   it('project-portable/project-transfer/mcp-registry: проекция во всех точках адреса (волна 2)', async () => {

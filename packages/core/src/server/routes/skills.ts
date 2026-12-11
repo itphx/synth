@@ -5,6 +5,8 @@ import type { SkillDetail } from '@itphx/synth-shared';
 import type { AuthKit } from '../../auth/local.js';
 import type { SkillService } from '../../engine/skills/service.js';
 import type { SkillsChangedHook } from '../../events/skills-events.js';
+import { checkServiceProjectProjection } from '../service-scope.js';
+import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 export interface SkillRoutesDeps {
   skillService: SkillService;
@@ -47,6 +49,17 @@ export interface SkillRoutesOptions {
    * сторонние потребители).
    */
   onSkillsChanged?: SkillsChangedHook;
+  /**
+   * ADR-052 (**проектная проекция service-key**, `allowedProjects`; дефолт —
+   * `checkServiceProjectProjection`, managed — i18n-обёртка). Скилл — инструкция,
+   * которую агент загружает в контекст, поэтому адрес запроса проверяется
+   * проекцией **до** чтения проекта/скиллов: `?project_id=` сверяется с
+   * `allowedProjects` (`403 PROJECT_FORBIDDEN` вне проекции), а instance-адрес
+   * (реестр инстанса: создание/правка/удаление/`reload`, список без проекта) —
+   * fail-closed для ключа с непустым `allowedProjects` (инвариант 21). Для
+   * интерактивных кред и ключей без `allowedProjects` — no-op.
+   */
+  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 /**
@@ -64,6 +77,17 @@ export function createSkillRoutes(
   const app = new Hono();
   const writeGuard: MiddlewareHandler = opts?.writeGuard ?? (async (_c, next) => { await next(); });
   const messages = (c: Context): SkillRoutesMessages => opts?.messages?.(c) ?? DEFAULT_MESSAGES;
+
+  // ADR-052: граница service-key — проекция `allowedProjects` до чтения
+  // проекта и скиллов (скилл — текст, который агент подставит в контекст).
+  const projectProjection = opts?.serviceProjectProjection ?? checkServiceProjectProjection;
+
+  /**
+   * Проекция по адресу запроса: `project_id` из query — проектный адрес,
+   * отсутствие — инстансный (реестр инстанса → fail-closed для ограниченного ключа).
+   */
+  const projectionDenied = (c: Context): Response | undefined =>
+    projectProjection(c, c.req.query('project_id') || undefined);
 
   const resolveWorkspace = async (c: Context): Promise<string | undefined> => {
     const projectId = c.req.query('project_id');
@@ -99,6 +123,10 @@ export function createSkillRoutes(
 
   // Force reload (до параметрических маршрутов).
   app.post('/reload', auth.requireAuth, writeGuard, async (c) => {
+    // ADR-052: `reload` пересканирует весь реестр (все проекты и инстанс) —
+    // адреса одного проекта нет, для ограниченного ключа fail-closed.
+    const denied = projectionDenied(c);
+    if (denied) return denied;
     deps.skillService.reload();
     // Реестр пересканирован — состав мог измениться целиком (правка файлов на
     // диске): панели скиллов и долларовый пикер перечитывают его без
@@ -109,6 +137,10 @@ export function createSkillRoutes(
 
   // Реестр скиллов. `?diagnostics=1` — диагностика discovery/валидации.
   app.get('/', auth.requireAuth, async (c) => {
+    // ADR-052: проекция `allowedProjects` — до резолва workspace и чтения
+    // скиллов; без `project_id` адрес инстансный (fail-closed для ограниченного ключа).
+    const denied = projectionDenied(c);
+    if (denied) return denied;
     const projectWorkspace = await resolveWorkspace(c);
     const withDiagnostics = c.req.query('diagnostics') === '1';
     // Реестр/админ-просмотр: «доступен» = инстанс в принципе поддерживает
@@ -127,6 +159,10 @@ export function createSkillRoutes(
 
   // Создание instance-скилла.
   app.post('/', auth.requireAuth, writeGuard, async (c) => {
+    // ADR-052: создание instance-скилла — инстансный адрес (скилл доступен всем
+    // проектам) → fail-closed для ограниченного ключа, до чтения тела.
+    const denied = projectionDenied(c);
+    if (denied) return denied;
     const body = await c.req.json().catch(() => ({}));
     const parsed = skillCreateSchema.safeParse(body);
     if (!parsed.success) {
@@ -155,6 +191,9 @@ export function createSkillRoutes(
 
   // Supporting-файлы: список + чтение/запись/удаление.
   app.get('/:name/files', auth.requireAuth, async (c) => {
+    // ADR-052: проекция по адресу запроса — до чтения скиллов.
+    const denied = projectionDenied(c);
+    if (denied) return denied;
     const name = c.req.param('name');
     if (!isValidSkillName(name)) return notFound(c);
     const detail = await deps.skillService.detail(name, { projectWorkspace: await resolveWorkspace(c) });
@@ -163,6 +202,9 @@ export function createSkillRoutes(
   });
 
   app.get('/:name/files/*', auth.requireAuth, async (c) => {
+    // ADR-052: проекция по адресу запроса — до чтения поддерживающих файлов.
+    const denied = projectionDenied(c);
+    if (denied) return denied;
     const name = c.req.param('name');
     if (!isValidSkillName(name)) return notFound(c);
     const relPath = readFileRelPath(c, name);
@@ -174,6 +216,9 @@ export function createSkillRoutes(
   });
 
   app.put('/:name/files/*', auth.requireAuth, writeGuard, async (c) => {
+    // ADR-052: запись файла instance-скилла — инстансный адрес (fail-closed).
+    const denied = projectionDenied(c);
+    if (denied) return denied;
     const name = c.req.param('name');
     if (!isValidSkillName(name)) return notFound(c);
     const relPath = readFileRelPath(c, name);
@@ -191,6 +236,9 @@ export function createSkillRoutes(
   });
 
   app.delete('/:name/files/*', auth.requireAuth, writeGuard, async (c) => {
+    // ADR-052: удаление файла instance-скилла — инстансный адрес (fail-closed).
+    const denied = projectionDenied(c);
+    if (denied) return denied;
     const name = c.req.param('name');
     if (!isValidSkillName(name)) return notFound(c);
     const relPath = readFileRelPath(c, name);
@@ -205,6 +253,9 @@ export function createSkillRoutes(
 
   // Деталь скилла (тело + supporting-файлы).
   app.get('/:name', auth.requireAuth, async (c) => {
+    // ADR-052: проекция по адресу запроса — до чтения детали скилла.
+    const denied = projectionDenied(c);
+    if (denied) return denied;
     const name = c.req.param('name');
     if (!isValidSkillName(name)) return notFound(c);
     const detail: SkillDetail | undefined = await deps.skillService.detail(name, {
@@ -219,6 +270,9 @@ export function createSkillRoutes(
 
   // Обновление instance-скилла (description/body/metadata).
   app.patch('/:name', auth.requireAuth, writeGuard, async (c) => {
+    // ADR-052: правка instance-скилла — инстансный адрес (fail-closed).
+    const denied = projectionDenied(c);
+    if (denied) return denied;
     const name = c.req.param('name');
     if (!isValidSkillName(name)) return notFound(c);
     if (!(await deps.skillService.isInstanceSkill(name))) {
@@ -242,6 +296,9 @@ export function createSkillRoutes(
 
   // Удаление instance-скилла.
   app.delete('/:name', auth.requireAuth, writeGuard, async (c) => {
+    // ADR-052: удаление instance-скилла — инстансный адрес (fail-closed).
+    const denied = projectionDenied(c);
+    if (denied) return denied;
     const name = c.req.param('name');
     if (!isValidSkillName(name)) return notFound(c);
     const removed = await deps.skillService.removeInstance(name);

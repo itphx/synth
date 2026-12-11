@@ -15,7 +15,8 @@ import {
 import type { AgentRegistry } from '../../engine/agents/index.js';
 import type { AgentsChangedHook } from '../../events/agents-events.js';
 import { requireScopeOrAdminRole } from '../service-scope.js';
-import type { ScopeGuardFactory } from '../service-scope.js';
+import { checkServiceProjectProjection } from '../service-scope.js';
+import type { ScopeGuardFactory, ServiceProjectProjectionGuard } from '../service-scope.js';
 import type { ExecutionProfileCatalog } from '../../execution/profile-binding.js';
 // п.13: проектный allowlist агентов — тот же резолвер, что у HTTP-границы сессий
 // и движка (`isAgentAllowedInProject`).
@@ -161,6 +162,16 @@ export interface AgentRoutesOptions {
   getProjectLlm?: (
     projectId: string,
   ) => ProjectLlmSettings | null | undefined | Promise<ProjectLlmSettings | null | undefined>;
+  /**
+   * ADR-052 (**проектная проекция service-key**, `allowedProjects`; дефолт —
+   * `checkServiceProjectProjection`, managed — i18n-обёртка). Реестр агентов —
+   * **инстансный**: агент (и его ролевой промпт) исполняется в любом проекте,
+   * поэтому для ключа с непустым `allowedProjects` все адреса реестра —
+   * fail-closed (`403 PROJECT_FORBIDDEN`, инвариант 21), а проектный адрес
+   * (`GET /?project_id=`) сверяется с проекцией до чтения ограничений проекта.
+   * Для интерактивных кред и ключей без `allowedProjects` — no-op.
+   */
+  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 const DEFAULT_MESSAGES: AgentRouteMessages = {
@@ -338,6 +349,11 @@ export function createAgentRoutes(
   const scoped = opts?.scopeGuard ?? requireScopeOrAdminRole;
   const messages: AgentRouteMessages = { ...DEFAULT_MESSAGES, ...opts?.messages };
 
+  // ADR-052: граница service-key — проекция `allowedProjects` до RBAC и до порта
+  // (реестр инстансный: роль агента исполняется в любом проекте). Вызов без
+  // `projectId` — instance-адрес, т.е. fail-closed для ограниченного ключа.
+  const projectProjection = opts?.serviceProjectProjection ?? checkServiceProjectProjection;
+
   const fields = (a: AgentDefinition) => AGENT_FIELDS(a, BUILTIN_IDS.has(a.id));
 
   async function resolveAgents(): Promise<AgentDefinition[]> {
@@ -359,6 +375,9 @@ export function createAgentRoutes(
 
   // Все агенты (для админки) — регистрируем до /:id-подобных маршрутов
   app.get('/all', allGuard, async (c) => {
+    // ADR-052: инстансный реестр — fail-closed для ограниченного ключа.
+    const denied = projectProjection(c);
+    if (denied) return denied;
     return c.json({
       agents: (await resolveAgents()).map(fields),
       default_agent: (await getDefaultAgentId?.()) ?? DEFAULT_AGENT_ID,
@@ -370,6 +389,11 @@ export function createAgentRoutes(
   // селект агента не должен предлагать роль, которую `POST /sessions` отклонит.
   app.get('/', auth.requireAuth, async (c) => {
     const projectId = (c.req.query('project_id') ?? '').trim();
+    // ADR-052: проекция `allowedProjects` — до чтения ограничений проекта и до
+    // реестра; без `project_id` адрес инстансный → fail-closed для ограниченного
+    // ключа (реестр агентов — инстансный ресурс, инвариант 21).
+    const denied = projectProjection(c, projectId || undefined);
+    if (denied) return denied;
     const projectConstraints: ProjectLlmConstraints | undefined = await loadProjectConstraints(
       projectId,
       opts?.getProjectLlm,
@@ -399,6 +423,10 @@ export function createAgentRoutes(
   // ADR-052: для service-key — scope `automation:install` (установщик пакета)
   // или роль ADMIN; интерактивные креды — no-op.
   app.post('/', writeGuard, scoped(...SERVICE_SCOPE_SETS.agentsWrite), async (c) => {
+    // ADR-052: запись реестра — инстансная (агент и его роль исполняются в любом
+    // проекте): для ограниченного ключа fail-closed, до чтения тела.
+    const denied = projectProjection(c);
+    if (denied) return denied;
     const body = await c.req.json().catch(() => ({}));
     const id = body.id?.trim();
     if (!id) {
@@ -827,6 +855,9 @@ export function createAgentRoutes(
 
   // Получить агента (override/builtin)
   app.get('/:id', detailGuard, async (c) => {
+    // ADR-052: адрес — инстансный реестр агентов (fail-closed для ключа с проекцией).
+    const denied = projectProjection(c);
+    if (denied) return denied;
     const id = c.req.param('id');
     const override = await agentStore.load(id);
     const builtin = BUILTIN_AGENTS.find((a) => a.id === id);
@@ -839,6 +870,9 @@ export function createAgentRoutes(
 
   // Удалить custom / сбросить built-in (override)
   app.delete('/:id', writeGuard, scoped(...SERVICE_SCOPE_SETS.agentsWrite), async (c) => {
+    // ADR-052: адрес — инстансный реестр агентов (fail-closed для ключа с проекцией).
+    const denied = projectProjection(c);
+    if (denied) return denied;
     const id = c.req.param('id');
     const isBuiltin = BUILTIN_IDS.has(id);
     const exists = await agentStore.exists(id);
@@ -866,6 +900,9 @@ export function createAgentRoutes(
 
   // Переключить enabled (override builtin или custom)
   app.patch('/:id/enabled', writeGuard, scoped(...SERVICE_SCOPE_SETS.agentsWrite), async (c) => {
+    // ADR-052: адрес — инстансный реестр агентов (fail-closed для ключа с проекцией).
+    const denied = projectProjection(c);
+    if (denied) return denied;
     const id = c.req.param('id');
     const body = await c.req.json().catch(() => ({}));
     const enabled = body.enabled ?? true;

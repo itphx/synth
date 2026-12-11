@@ -4,6 +4,8 @@ import { skillBundleSchema, SKILL_NAME_MAX, SKILL_NAME_REGEX } from '@itphx/synt
 import type { AuthKit } from '../../auth/local.js';
 import type { SkillBundleRepository } from '../../storage/ports/skill-bundle-repository.js';
 import type { SkillsChangedHook } from '../../events/skills-events.js';
+import { checkServiceProjectProjection } from '../service-scope.js';
+import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 export interface SkillBundleRoutesDeps {
   bundleStore: SkillBundleRepository;
@@ -38,6 +40,15 @@ export interface SkillBundleRoutesOptions {
    * порождают. Не задан — фабрика работает как раньше (тесты).
    */
   onSkillsChanged?: SkillsChangedHook;
+  /**
+   * ADR-052 (**проектная проекция service-key**, `allowedProjects`; дефолт —
+   * `checkServiceProjectProjection`, managed — i18n-обёртка). Бандл — instance-
+   * запись реестра скиллов (включает группы/имена сразу во всех проектах),
+   * поэтому адрес инстансный: для ключа с непустым `allowedProjects` все пути
+   * закрыты — `403 PROJECT_FORBIDDEN` (инвариант 21, как у instance-операций
+   * vault/MCP). Для интерактивных кред и ключей без `allowedProjects` — no-op.
+   */
+  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 /**
@@ -51,6 +62,12 @@ export function createSkillBundleRoutes(
   const app = new Hono();
   const writeGuard: MiddlewareHandler = opts?.writeGuard ?? (async (_c, next) => { await next(); });
   const messages = (c: Context): SkillBundleRoutesMessages => opts?.messages?.(c) ?? DEFAULT_MESSAGES;
+  // ADR-052: бандлы живут в instance-хранилище (адрес инстансный) — проекция без
+  // `projectId`, т.е. fail-closed для ограниченного ключа.
+  const projectProjection = opts?.serviceProjectProjection ?? checkServiceProjectProjection;
+
+  /** Проекция адреса: у бандла он всегда инстансный. */
+  const denyProjection = (c: Context): Response | undefined => projectProjection(c);
 
   const notFound = (c: Context) => c.json(
     { error: { code: 'NOT_FOUND', message: messages(c).notFound } },
@@ -61,11 +78,15 @@ export function createSkillBundleRoutes(
     name.length > 0 && name.length <= SKILL_NAME_MAX && SKILL_NAME_REGEX.test(name);
 
   app.get('/', auth.requireAuth, async (c) => {
+    const denied = denyProjection(c);
+    if (denied) return denied;
     const bundles = await deps.bundleStore.list();
     return c.json({ bundles });
   });
 
   app.post('/', auth.requireAuth, writeGuard, async (c) => {
+    const denied = denyProjection(c);
+    if (denied) return denied;
     const body = await c.req.json().catch(() => ({}));
     const parsed = skillBundleSchema.safeParse(body);
     if (!parsed.success) {
@@ -93,6 +114,8 @@ export function createSkillBundleRoutes(
   });
 
   app.get('/:name', auth.requireAuth, async (c) => {
+    const denied = denyProjection(c);
+    if (denied) return denied;
     const name = c.req.param('name');
     if (!isValidName(name)) return notFound(c);
     const bundle = await deps.bundleStore.get(name);
@@ -101,6 +124,8 @@ export function createSkillBundleRoutes(
   });
 
   app.patch('/:name', auth.requireAuth, writeGuard, async (c) => {
+    const denied = denyProjection(c);
+    if (denied) return denied;
     const name = c.req.param('name');
     if (!isValidName(name)) return notFound(c);
     if (!(await deps.bundleStore.exists(name))) return notFound(c);
@@ -128,6 +153,8 @@ export function createSkillBundleRoutes(
   });
 
   app.delete('/:name', auth.requireAuth, writeGuard, async (c) => {
+    const denied = denyProjection(c);
+    if (denied) return denied;
     const name = c.req.param('name');
     if (!isValidName(name)) return notFound(c);
     const removed = await deps.bundleStore.remove(name);

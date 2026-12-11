@@ -1827,6 +1827,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
   ));
 
   // Скиллы (ADR-126 §9): core-фабрика + RBAC ADMIN на запись.
+  // ADR-052: проекция `allowedProjects` — до RBAC и до чтения скиллов/проекта:
+  // скилл — инструкция, которую агент загружает в контекст следующего хода
+  // (instance-реестр для ограниченного ключа — fail-closed).
   app.route('/api/v2/skills', createSkillRoutes(auth as unknown as CoreAuthKit, {
     skillService,
     resolveProjectWorkspace: async (projectId) => {
@@ -1838,6 +1841,8 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     },
   }, {
     writeGuard: requireAdminOrScope('addons:install'),
+    // ADR-052: проекция `allowedProjects` — до RBAC и до чтения скиллов.
+    serviceProjectProjection,
     // Мутация реестра скиллов → `skills.updated` (инстансный канал).
     onSkillsChanged: skillsChangedPublisher(eventBus),
   }));
@@ -1860,6 +1865,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     resolveUserId: async (c) => (await auth.getCurrentUser(c as never))?.id ?? '',
     canReadProject: (c, project, userId) => projectAccess.canReadProject(c as never, project, userId),
     canEditProject: (c, project, userId) => projectAccess.canEditProjectContent(c as never, project, userId),
+    // ADR-052: проекция `allowedProjects` — до `canReadProject`/`canEditProject` и
+    // до порта проектов (сниппет раскрывается `#name` в текст хода).
+    serviceProjectProjection,
     onSnippetsChanged: snippetsChangedPublisher(eventBus),
   }));
 
@@ -1873,6 +1881,10 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
         ? normalize(project.workspace)
         : resolve(config.workspacesRoot, project.workspace);
     },
+  }, {
+    // ADR-052: проекция `allowedProjects` — до резолва workspace и чтения каталога
+    // команд (команда исполняется по `$name`; instance-адрес — fail-closed).
+    serviceProjectProjection,
   }));
   app.route('/api/v2/skill-bundles', createSkillBundleRoutes(auth as unknown as CoreAuthKit, {
     bundleStore,
@@ -1885,6 +1897,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     },
   }, {
     writeGuard: auth.requireAdmin,
+    // ADR-052: бандл — instance-запись (включает скиллы сразу во всех проектах) —
+    // проекция без `projectId`, т.е. fail-closed для ограниченного ключа.
+    serviceProjectProjection,
     // Бандлы — часть реестра скиллов для клиента: тот же `skills.updated`.
     onSkillsChanged: skillsChangedPublisher(eventBus),
   }));
@@ -1918,6 +1933,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       || auth.isAdmin(c as never),
     resolveElevated: (c) =>
       auth.isAdmin(c as never) || auth.hasRole(c as never, 'LEAD'),
+    // ADR-052: проекция `allowedProjects` по проекту сессии — до RBAC и до сборки
+    // эффективного списка скиллов (сессия без проекта — fail-closed для ключа).
+    serviceProjectProjection,
     // read/write по роли в проекте (та же модель `createProjectAccess`, что и в
     // session/message/queue-фабриках): GET — owner/любой участник, PUT — owner/EDITOR.
     resolveCanAccessExtra: (() => {
@@ -1952,6 +1970,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       || auth.hasRole(c as never, 'LEAD')
       || project.ownerId === userId
       || project.members?.[userId] === ProjectRole.OWNER,
+    // ADR-052: проекция `allowedProjects` на `:id` — до загрузки проекта и до RBAC
+    // (проектный hard-gate скиллов — исполняемый контент).
+    serviceProjectProjection,
     // Проектный скоуп изменился → `project.updated` в канал каждой сессии
     // проекта (тот же путь, что у `PUT /projects/:id`) + инстансное
     // `skills.updated` со `scope: 'project'`.
@@ -1972,6 +1993,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     trustedProjectDirsDefaults: config.synth.skills.trustedProjectDirs ?? [],
   }, {
     writeGuard: auth.requireAdmin,
+    // ADR-052: instance-настройки скиллов действуют на все проекты сразу —
+    // для ограниченного ключа адрес инстансный, т.е. fail-closed.
+    serviceProjectProjection,
     onSkillsDisabledChange: (disabled) => orchestrator.setSkillsDisabled(disabled),
     // Instance-wide гейты/политика скиллов изменились → `skills.updated`.
     onSkillsChanged: skillsChangedPublisher(eventBus),
@@ -2373,6 +2397,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       || auth.hasRole(c as never, 'LEAD')
       || project.ownerId === userId
       || project.members?.[userId] === ProjectRole.OWNER,
+    // ADR-052: проекция `allowedProjects` — до RBAC, до загрузки проекта и до
+    // чтения файлов инструкций (инструкции — текст следующего хода агента).
+    serviceProjectProjection,
   }));
 
   // ADR-118 §8: возможности инстанса (`GET /api/v2/meta`) — **без
