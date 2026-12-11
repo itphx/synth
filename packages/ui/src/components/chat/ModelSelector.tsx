@@ -30,7 +30,7 @@ type DropdownItem =
   | { type: 'empty'; text: string; id: string }
   // ADR-156: балансир — **одна** строка вместо перечисления его вариантов.
   | { type: 'balancer'; group: ModelGroupDoc; isSelected: boolean; id: string }
-  | { type: 'label'; text: string; icon: string; id: string; isProvider?: boolean; collapsed?: boolean; providerUrl?: string }
+  | { type: 'label'; text: string; icon: string; id: string; isProvider?: boolean; collapsed?: boolean; providerUrl?: string; providerIconUrl?: string; providerEnabled?: boolean }
   | { type: 'separator'; id: string }
   | { type: 'model'; model: ModelInfo; provider: ProviderInfo; isFavorite: boolean; id: string }
 
@@ -300,7 +300,7 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
       >
         <DropdownMenu.Trigger asChild>
           <button className="model-selector-trigger flex shrink-0 items-center gap-1.5 cursor-pointer hover:opacity-70 min-w-0">
-            <ProviderIcon icon={currentProvider?.icon ?? ''} baseUrl={currentProvider?.url} size={14} className="text-muted-foreground shrink-0" />
+            <ProviderIcon icon={currentProvider?.icon ?? ''} iconUrl={currentProvider?.icon_url} enabled={currentProvider?.enabled !== false} baseUrl={currentProvider?.url} size={14} className="text-muted-foreground shrink-0" />
             <span className="font-medium text-foreground text-xs truncate">
               {/* ADR-156: выбран балансир — в компактном триггере его имя. */}
               {groupLabel || selectedModelName || currentProvider?.model || '—'}
@@ -334,7 +334,7 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
                 }}
                 className="text-xs flex items-center gap-2 px-2 py-1.5 rounded-lg cursor-pointer hover:bg-interactive-hover data-[highlighted]:bg-interactive-selection outline-none"
               >
-                <ProviderIcon icon={p?.icon ?? ''} baseUrl={p?.url} size={14} className="text-muted-foreground shrink-0" />
+                <ProviderIcon icon={p?.icon ?? ''} iconUrl={p?.icon_url} enabled={p?.enabled !== false} baseUrl={p?.url} size={14} className="text-muted-foreground shrink-0" />
                 <span className="font-medium truncate flex-1">{m.name}</span>
                 {selectedModelName === m.name && (
                   <Icon name="check" className="size-3.5 text-primary shrink-0" />
@@ -515,6 +515,8 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
           isProvider: true,
           collapsed,
           providerUrl: provider.url,
+          providerIconUrl: provider.icon_url,
+          providerEnabled: provider.enabled !== false,
         })
         if (!collapsed) {
           for (const model of pModels) {
@@ -796,7 +798,13 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
                   onClick={() => toggleCollapse(item.text)}
                   className="flex flex-1 items-center gap-2 px-2 py-1.5 cursor-pointer hover:bg-interactive-hover rounded-none"
                 >
-                  <ProviderIcon icon={item.icon} baseUrl={item.providerUrl} size={16} />
+                  <ProviderIcon
+                    icon={item.icon}
+                    iconUrl={item.providerIconUrl}
+                    enabled={item.providerEnabled}
+                    baseUrl={item.providerUrl}
+                    size={16}
+                  />
                   <span className="font-semibold text-xs text-foreground flex-1">{item.text}</span>
                   <Icon
                     name={item.collapsed ? 'arrow-right-s' : 'arrow-down-s'}
@@ -957,7 +965,7 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
         // Балансир — не один провайдер: иконка группы, а не логотип провайдера.
         <Icon name="git-branch" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
       ) : (
-        <ProviderIcon icon={currentProvider?.icon ?? ''} baseUrl={currentProvider?.url} size={14} className="text-muted-foreground shrink-0" />
+        <ProviderIcon icon={currentProvider?.icon ?? ''} iconUrl={currentProvider?.icon_url} enabled={currentProvider?.enabled !== false} baseUrl={currentProvider?.url} size={14} className="text-muted-foreground shrink-0" />
       )}
       {(!isMobile || alwaysShowLabel) && (
         <>
@@ -1125,7 +1133,7 @@ const VirtualModelRow = memo(function VirtualModelRow({
       onClick={onSelect}
       className="text-xs group flex items-center gap-2 pl-4 pr-2 py-1.5 rounded-lg cursor-pointer hover:bg-interactive-hover outline-none"
     >
-      <ProviderIcon icon={provider.icon || ''} baseUrl={provider.url} size={14} className="text-muted-foreground shrink-0" />
+      <ProviderIcon icon={provider.icon || ''} iconUrl={provider.icon_url} enabled={provider.enabled !== false} baseUrl={provider.url} size={14} className="text-muted-foreground shrink-0" />
       <span className="font-medium truncate flex-1">{model.name}</span>
       {isSelected && <Icon name="check" className="h-3.5 w-3.5 text-primary shrink-0" />}
       {model.context_window != null && model.context_window > 0 && (

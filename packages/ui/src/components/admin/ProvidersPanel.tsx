@@ -899,7 +899,14 @@ export const ProvidersPanel = () => {
             <SettingsItem key={p.name} className={cn(p.enabled === false && 'opacity-50')}>
               <div className="flex flex-wrap items-center justify-between gap-3 min-w-0">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <ProviderIcon icon={p.icon} baseUrl={p.url} size={22} title={p.name} />
+                  <ProviderIcon
+                    icon={p.icon}
+                    iconUrl={p.icon_url}
+                    enabled={p.enabled !== false}
+                    baseUrl={p.url}
+                    size={22}
+                    title={p.name}
+                  />
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2 min-w-0">
                       <span className="font-medium text-sm min-w-0 break-words">{p.name}</span>

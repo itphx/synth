@@ -312,6 +312,8 @@ function toProviderGroup(p: ProviderInfo): ProviderGroupInfo {
     name: p.name,
     type: p.type,
     icon: p.icon,
+    // Адрес favicon решает сервер (выключенным не предлагает) — UI его не строит.
+    ...(p.icon_url ? { icon_url: p.icon_url } : {}),
     defaultModel: p.model ?? '',
     currency: p.currency,
     // Провайдер отключён администратором — модели этой группы не предлагаются

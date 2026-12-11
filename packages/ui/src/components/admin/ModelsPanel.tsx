@@ -1209,6 +1209,8 @@ export const ModelsPanel = () => {
       </button>
       <ProviderIcon
         icon={item.provider.icon}
+        iconUrl={item.provider.icon_url}
+        enabled={item.provider.enabled !== false}
         size={18}
         className="shrink-0"
       />
@@ -1523,6 +1525,8 @@ export const ModelsPanel = () => {
         <div className="flex flex-1 min-w-0 items-center gap-2">
           <ProviderIcon
             icon={provider.icon}
+            iconUrl={provider.icon_url}
+            enabled={provider.enabled !== false}
             size={14}
             className="shrink-0"
           />
@@ -1638,6 +1642,8 @@ export const ModelsPanel = () => {
           {renderSelectCheckbox(model)}
           <ProviderIcon
             icon={provider.icon}
+            iconUrl={provider.icon_url}
+            enabled={provider.enabled !== false}
             size={14}
             className="shrink-0"
           />

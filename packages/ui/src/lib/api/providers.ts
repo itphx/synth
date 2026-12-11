@@ -7,6 +7,12 @@ export interface ProviderInfo {
   name: string
   type: string
   icon: string
+  /**
+   * Адрес favicon, который предложил сервер (`renderIcon`): есть только когда
+   * иконка не задана **и** провайдер включён. UI не строит этот адрес сам —
+   * иначе выключенные провайдеры-заглушки давали ошибки в консоли.
+   */
+  icon_url?: string
   url: string
   model: string
   enabled: boolean
@@ -90,6 +96,8 @@ export interface ProviderGroupInfo {
   name: string
   type: string
   icon: string
+  /** Адрес favicon от сервера (только для включённых провайдеров без своей иконки). */
+  icon_url?: string
   defaultModel: string
   currency?: string
   /**

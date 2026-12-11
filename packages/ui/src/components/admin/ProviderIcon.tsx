@@ -1,22 +1,33 @@
 import { useEffect, useState } from 'react'
 import { Icon, type IconName } from '@/components/icon/Icon'
 import { cn } from '@/lib/utils'
+// Единый источник «есть ли смысл в favicon»: subpath `/utils` (корень shared тянет config → node:fs).
+// Отсекает не-http(s) и локальные раннеры (favicon у сервиса инференса нет — 403/404 в консоль).
+import { getFaviconUrl } from '@itphx/synth-shared/utils'
 
 export interface ProviderIconProps {
   icon: string
   baseUrl?: string
+  /**
+   * Готовый адрес favicon от сервера (`icon_url` из `GET /providers`).
+   *
+   * Приоритетнее `baseUrl`: сервер уже решил, стоит ли предлагать favicon
+   * (выключенному провайдеру — нет), и UI не гадает по адресу.
+   */
+  iconUrl?: string
+  /** `false` — провайдер выключен: favicon не запрашиваем вовсе. */
+  enabled?: boolean
   size?: number
   className?: string
   title?: string
 }
 
-function getFaviconUrl(baseUrl?: string): string | undefined {
-  if (!baseUrl) return undefined
-  try {
-    return `${new URL(baseUrl).origin}/favicon.ico`
-  } catch {
-    return undefined
-  }
+/** Адрес favicon для провайдера: серверный `icon_url` либо производный от `baseUrl`. */
+function resolveFaviconUrl(props: Pick<ProviderIconProps, 'iconUrl' | 'baseUrl' | 'enabled'>): string | undefined {
+  if (props.iconUrl) return props.iconUrl
+  // Выключенный провайдер не используется — не дёргаем его хост ради иконки.
+  if (props.enabled === false) return undefined
+  return getFaviconUrl(props.baseUrl)
 }
 
 export type ProviderIconKind = 'none' | 'remixicon' | 'brand' | 'image' | 'url' | 'unknown'
@@ -44,14 +55,14 @@ export function describeProviderIcon(icon: string): { kind: ProviderIconKind; va
   return { kind: 'unknown', value: icon }
 }
 
-export function ProviderIcon({ icon, baseUrl, size = 20, className, title }: ProviderIconProps) {
+export function ProviderIcon({ icon, baseUrl, iconUrl, enabled, size = 20, className, title }: ProviderIconProps) {
   // Классификация формата — в `describeProviderIcon` (единая точка знания).
   const { kind, value } = describeProviderIcon(icon)
 
   switch (kind) {
     // Авто-определение (пустая строка) — favicon с домена
     case 'none': {
-      const faviconUrl = getFaviconUrl(baseUrl)
+      const faviconUrl = resolveFaviconUrl({ iconUrl, baseUrl, enabled })
       if (faviconUrl) {
         return <ProviderImage src={faviconUrl} size={size} className={className} />
       }

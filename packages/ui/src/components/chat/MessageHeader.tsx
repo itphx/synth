@@ -112,12 +112,11 @@ function MessageHeaderInner({ message, isSubagent, onOriginClick, processing, ba
     : undefined
   const agentColor = resolveColor(agentInfo?.color ?? null)
 
-  const providerIcon = message.provider
-    ? providers.find((p) => p.name === message.provider)?.icon || ''
-    : ''
-  const providerUrl = message.provider
-    ? providers.find((p) => p.name === message.provider)?.url
+  const providerInfo = message.provider
+    ? providers.find((p) => p.name === message.provider)
     : undefined
+  const providerIcon = providerInfo?.icon || ''
+  const providerUrl = providerInfo?.url
 
   const isInherited = message.origin === 'inherited'
 
@@ -161,7 +160,14 @@ function MessageHeaderInner({ message, isSubagent, onOriginClick, processing, ba
 
   const modelBadge = !isUser && model && (
     <span className="inline-flex items-center gap-0.5 rounded-sm px-1.5 py-0.5">
-      <ProviderIcon icon={providerIcon} baseUrl={providerUrl} size={12} className="shrink-0" />
+      <ProviderIcon
+        icon={providerIcon}
+        iconUrl={providerInfo?.icon_url}
+        enabled={providerInfo?.enabled !== false}
+        baseUrl={providerUrl}
+        size={12}
+        className="shrink-0"
+      />
       <span>{model}</span>
     </span>
   )

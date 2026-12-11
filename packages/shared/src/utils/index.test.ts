@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { generateId, generateStreamId, formatISODate, nowISO, safeJsonParse, atomicWrite, AsyncLock, pickLocalized, stripNullBytes, stripNullBytesDeep, makeMediaPart, makeTextPart, buildContentFromParts, mediaTypeOfMime, appendMediaPlaceholders } from './index.js';
+import { generateId, generateStreamId, formatISODate, nowISO, safeJsonParse, atomicWrite, AsyncLock, pickLocalized, stripNullBytes, stripNullBytesDeep, makeMediaPart, makeTextPart, buildContentFromParts, mediaTypeOfMime, appendMediaPlaceholders, getFaviconUrl, renderIcon } from './index.js';
 
 describe('generateId', () => {
   it('возвращает строку в формате timestamp-counter-random', () => {
@@ -352,5 +352,54 @@ describe('appendMediaPlaceholders (ADR-115)', () => {
     const text = 'просто текст';
     expect(appendMediaPlaceholders(text, [makeTextPart('просто текст')])).toBe(text);
     expect(appendMediaPlaceholders('', [])).toBe('');
+  });
+});
+
+describe('иконка провайдера: favicon только когда это имеет смысл', () => {
+  it('getFaviconUrl — origin http(s)-адреса', () => {
+    expect(getFaviconUrl('https://api.example.com/v1')).toBe('https://api.example.com/favicon.ico');
+  });
+
+  it('getFaviconUrl — локальным раннерам favicon не нужен', () => {
+    // Локальный сервис инференса отвечает на /favicon.ico 403/404 (в инциденте —
+    // magnitude на 10.0.0.235:10100), а браузер пишет ошибку в консоль.
+    expect(getFaviconUrl('http://127.0.0.1:11434/api/chat')).toBeUndefined();
+    expect(getFaviconUrl('http://localhost:1234/v1')).toBeUndefined();
+    expect(getFaviconUrl('http://10.0.0.235:10100/inference/v1/chat/completions')).toBeUndefined();
+    expect(getFaviconUrl('http://192.168.1.5:8080/v1')).toBeUndefined();
+    expect(getFaviconUrl('http://172.20.0.3:8000/v1')).toBeUndefined();
+    expect(getFaviconUrl('http://ollama.local/v1')).toBeUndefined();
+    // Публичный адрес — по-прежнему favicon.
+    expect(getFaviconUrl('http://172.32.0.1/v1')).toBe('http://172.32.0.1/favicon.ico');
+  });
+
+  it('getFaviconUrl — не-http(s), пустое и битое значение дают undefined', () => {
+    expect(getFaviconUrl('file:///tmp/x.json')).toBeUndefined();
+    expect(getFaviconUrl('ftp://host/pub')).toBeUndefined();
+    expect(getFaviconUrl('')).toBeUndefined();
+    expect(getFaviconUrl(undefined)).toBeUndefined();
+    expect(getFaviconUrl('не-url')).toBeUndefined();
+  });
+
+  it('renderIcon: заданная иконка приоритетнее favicon', () => {
+    expect(renderIcon('brand:deepseek', 'https://api.deepseek.com')).toEqual({ icon: 'brand:deepseek' });
+  });
+
+  it('renderIcon: включённый провайдер без иконки получает icon_url', () => {
+    expect(renderIcon('', 'https://api.example.com/v1')).toEqual({
+      icon: '',
+      icon_url: 'https://api.example.com/favicon.ico',
+    });
+  });
+
+  it('renderIcon: выключенному провайдеру favicon не предлагается', () => {
+    // Иначе браузер дёргает хост-заглушку (в живом инциденте — порт 9) и пишет
+    // `ERR_UNSAFE_PORT` в консоль без пользы для интерфейса.
+    expect(renderIcon('', 'http://127.0.0.1:9/v1', { enabled: false })).toEqual({ icon: '' });
+  });
+
+  it('renderIcon: без favicon поле icon_url не появляется вовсе', () => {
+    expect(renderIcon('', 'file:///tmp/x', { enabled: true })).toEqual({ icon: '' });
+    expect(renderIcon(undefined, undefined)).toEqual({ icon: '' });
   });
 });

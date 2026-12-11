@@ -1088,6 +1088,50 @@ describe('routes/providers (core): timeout/retry — индивидуальны�
     expect(b.retry).toBeUndefined();
     expect(b.num_ctx).toBeUndefined();
   });
+
+  /**
+   * Иконка провайдера в списке: favicon предлагается только когда он имеет смысл.
+   *
+   * Выключенный провайдер не используется, а его адрес может быть заглушкой
+   * (`http://127.0.0.1:9`) — браузерный запрос `favicon.ico` давал
+   * `ERR_UNSAFE_PORT` в консоли при каждом открытии панели.
+   */
+  it('GET-список: icon_url только для включённого провайдера без своей иконки', async () => {
+    await seedProvider(stores, 'off-stub', {
+      enabled: false,
+      icon: '',
+      baseUrl: 'http://127.0.0.1:9/v1',
+    });
+    await seedProvider(stores, 'on-nofav', {
+      enabled: true,
+      icon: '',
+      baseUrl: 'https://api.example.com/v1',
+    });
+    await seedProvider(stores, 'on-brand', {
+      enabled: true,
+      icon: 'brand:deepseek',
+      baseUrl: 'https://api.deepseek.com/',
+    });
+    await seedProvider(stores, 'off-file', {
+      enabled: false,
+      icon: '',
+      baseUrl: 'file:///tmp/providers/x.json',
+    });
+
+    const list = await (await stores.app.request('/')).json() as {
+      providers: Array<{ name: string; icon: string; icon_url?: string }>;
+    };
+    const byName = (name: string) => list.providers.find((p) => p.name === name)!;
+
+    // Выключенный — favicon не предлагается вовсе.
+    expect(byName('off-stub').icon_url).toBeUndefined();
+    // Включённый без иконки — favicon как и раньше.
+    expect(byName('on-nofav').icon_url).toBe('https://api.example.com/favicon.ico');
+    // Своя иконка — favicon не нужен.
+    expect(byName('on-brand').icon_url).toBeUndefined();
+    // Не-http(s) адрес favicon не даёт даже у выключенного.
+    expect(byName('off-file').icon_url).toBeUndefined();
+  });
 });
 
 /**

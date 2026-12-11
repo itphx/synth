@@ -303,22 +303,58 @@ export function buildContentFromParts(parts: Part[]): string {
 
 // --- Provider icon helpers (общие для core/backend роутеров провайдеров) ---
 
-/** Favicon по origin базового URL провайдера; undefined — URL некорректен/пуст. */
+/**
+ * Локальный/приватный хост — favicon у него обычно нет.
+ *
+ * Локальный раннер (`localhost`, `127.0.0.1`, `10.x`, `192.168.x`, `172.16-31.x`)
+ * — сервис инференса, а не сайт: запрос `/favicon.ico` даёт 403/404 и лишнюю
+ * ошибку в консоли при каждом открытии панели (живой случай — magnitude).
+ */
+function isLocalHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (host === '[::1]' || host === '::1') return true;
+  if (/^127\./.test(host)) return true;
+  if (/^10\./.test(host)) return true;
+  if (/^192\.168\./.test(host)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
+  if (/^\.local$/.test(host) || host.endsWith('.local')) return true;
+  return false;
+}
+
+/**
+ * Favicon по origin базового URL провайдера; `undefined` — URL пуст/некорректен,
+ * это не http(s) или хост локальный (см. `isLocalHost`).
+ */
 export function getFaviconUrl(baseUrl?: string): string | undefined {
   if (!baseUrl) return undefined;
   try {
-    const origin = new URL(baseUrl).origin;
-    return `${origin}/favicon.ico`;
+    const parsed = new URL(baseUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+    if (isLocalHost(parsed.hostname)) return undefined;
+    return `${parsed.origin}/favicon.ico`;
   } catch {
     return undefined;
   }
 }
 
-/** Представление иконки провайдера: заданная `icon` либо fallback на favicon. */
-export function renderIcon(icon?: string, baseUrl?: string): { icon: string; icon_url?: string } {
+/**
+ * Представление иконки провайдера: заданная `icon` либо fallback на favicon.
+ *
+ * `opts.enabled === false` — favicon не предлагается вовсе: выключенный
+ * провайдер всё равно не используется, а его адрес может быть заглушкой
+ * (`http://127.0.0.1:9`, мёртвый хост) — браузерный запрос даёт ошибку в консоли
+ * (`ERR_UNSAFE_PORT`/`ETIMEDOUT`) без пользы для интерфейса.
+ */
+export function renderIcon(
+  icon?: string,
+  baseUrl?: string,
+  opts?: { enabled?: boolean },
+): { icon: string; icon_url?: string } {
   if (icon) return { icon };
+  if (opts?.enabled === false) return { icon: '' };
   const fav = getFaviconUrl(baseUrl);
-  return { icon: '', icon_url: fav };
+  return fav ? { icon: '', icon_url: fav } : { icon: '' };
 }
 
 // --- Author display name (статистика сессии) ---

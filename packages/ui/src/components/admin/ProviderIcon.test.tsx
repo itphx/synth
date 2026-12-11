@@ -88,3 +88,27 @@ describe('ProviderIcon: фоллбек при ошибке загрузки ка
     expect(nextImg.getAttribute('src')).toBe('https://other.example.com/favicon.ico')
   })
 })
+
+describe('ProviderIcon: favicon только когда есть смысл его запрашивать', () => {
+  it('серверный icon_url приоритетнее производного от baseUrl', async () => {
+    const { host } = await render(
+      <ProviderIcon icon="" iconUrl="https://cdn.example.com/i.ico" baseUrl="https://api.example.com/v1" />,
+    )
+    const img = host.querySelector('img') as HTMLImageElement
+    expect(img.getAttribute('src')).toBe('https://cdn.example.com/i.ico')
+  })
+
+  it('выключенный провайдер не тянет favicon — сразу заглушка', async () => {
+    const { host } = await render(
+      <ProviderIcon icon="" enabled={false} baseUrl="http://127.0.0.1:9/v1" />,
+    )
+    expect(host.querySelector('img')).toBeNull()
+    // Без favicon рисуется нейтральная иконка провайдера-заглушки (svg).
+    expect(host.querySelector('svg')).toBeTruthy()
+  })
+
+  it('не-http(s) адрес не превращается в favicon', async () => {
+    const { host } = await render(<ProviderIcon icon="" baseUrl="file:///tmp/providers/x.json" />)
+    expect(host.querySelector('img')).toBeNull()
+  })
+})

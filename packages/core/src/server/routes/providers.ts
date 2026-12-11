@@ -1029,7 +1029,10 @@ export function createProviderRoutes(
         concurrency: p.concurrency,
         extra_body: p.extraBody,
         ...(p.compatibility ? { compatibility: p.compatibility } : {}),
-        ...renderIcon(p.icon, p.baseUrl),
+        // Выключенному провайдеру favicon не предлагаем: адрес может быть
+        // заглушкой (порт 9, мёртвый хост) — браузерный запрос даст ошибку в
+        // консоли без пользы (симметрично UI-фоллбеку в `ProviderIcon`).
+        ...renderIcon(p.icon, p.baseUrl, { enabled: p.enabled !== false }),
       })),
       default_provider: defaultProviderName,
     });
