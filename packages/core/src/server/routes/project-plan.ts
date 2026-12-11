@@ -55,6 +55,8 @@ import {
   type ProjectWorkRoutesAuth,
   type ProjectWorkRoutesOptions,
 } from './project-work.js';
+// ADR-052: проектная проекция service-key — тот же шов, что у сессий и ФС.
+import { checkServiceProjectProjection, projectProjectionMiddleware } from '../service-scope.js';
 
 /** Опции фабрики плана (события + sessionManager — для `plan.updated`). */
 export interface ProjectPlanRoutesOptions extends ProjectWorkRoutesOptions {
@@ -76,6 +78,16 @@ export function createProjectPlanRoutes(
   const app = new Hono();
   const access = createProjectWorkAccess(store, opts);
   const plan = new PlanService(store);
+
+  // ADR-052: проекция `allowedProjects` — prefix-guard на `/:id/plan*` **до**
+  // загрузки проекта, до RBAC (`canRead`/`canEditContent`) и до порта; план —
+  // контент, который видит модель, поэтому проекция нужна и на чтение, и на
+  // запись (иначе ограниченный ключ читал/подменял план чужого проекта).
+  const projectionGuard = projectProjectionMiddleware(
+    opts.serviceProjectProjection ?? checkServiceProjectProjection,
+  );
+  app.use('/:id/plan', projectionGuard);
+  app.use('/:id/plan/*', projectionGuard);
 
   /** Тело ответа с актуальным планом. */
   const withPlan = (c: Context, value: ProjectPlan) => c.json({ plan: value });

@@ -60,6 +60,9 @@ import {
 import type { ProjectSessionsArchiveDeps } from '../../sessions/project-archive.js';
 import { accessKindOf } from '../session-access-guard.js';
 import { worktreeCreateSchema, worktreePruneSchema } from '@itphx/synth-shared';
+// ADR-052: проектная проекция service-key — тот же шов, что у сессий/ФС/git.
+import { checkServiceProjectProjection, projectProjectionMiddleware } from '../service-scope.js';
+import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
 type Middleware = ReturnType<typeof createMiddleware>;
@@ -327,6 +330,18 @@ export interface ProjectRoutesOptions {
    * мутацию (best-effort, как в `settings-tls`).
    */
   securityAudit?: SecurityAuditRepository;
+  /**
+   * ADR-052 (**проектная проекция service-key**, `allowedProjects`; дефолт —
+   * `checkServiceProjectProjection`, managed — i18n-обёртка). Проект адресуется
+   * **путём** (`/:id`, `/:id/*`): карточка, участники, worktrees, stats,
+   * архив/перенос — проекция prefix-guard'ом **до** загрузки проекта, до RBAC и
+   * до порта (`403 PROJECT_FORBIDDEN`). Список `GET /` не отдаёт 403 —
+   * фильтруется по `allowedProjects` (иначе панель проектов ломается), а
+   * создание (`POST /`) ключом **разрешено**: новый проект чужого адреса не
+   * несёт (смысл операции — не доступ к чужому). Для интерактивных кред и
+   * ключей без `allowedProjects` — no-op.
+   */
+  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 /**
@@ -769,6 +784,32 @@ export function createProjectRoutes(
   };
 
   /**
+   * ADR-052: проектная проекция service-key (`allowedProjects`) — prefix-guard
+   * на `/:id` и `/:id/*` **до** загрузки проекта, до RBAC (`canManage`/
+   * `canEditContent`/`canRead`) и до порта, как у сессийного prefix-guard'а
+   * (инвариант 16: граница, а не обработчик — иначе новая точка адреса снова
+   * останется без проверки).
+   *
+   * `POST /` (создание) проекцию **не** применяет осознанно: ключ создаёт свой
+   * проект и чужого адреса операция не несёт; запрет сломал бы сценарий
+   * «машинный ключ заводит проект» (fail-closed включается там, где запрос
+   * называет конкретный проект).
+   */
+  const projectProjection = opts.serviceProjectProjection ?? checkServiceProjectProjection;
+  // `POST /import` — статический сегмент **другой** фабрики (`project-portable`):
+  // путь совпадает с `:id`, но это instance-операция «создать проект из
+  // архива», чужого адреса в ней нет (внутри неё проекцией закрыт только
+  // `merge_into`). Без исключения ограниченный ключ получал бы 403 на импорт.
+  const projectionGuard = projectProjectionMiddleware(projectProjection, {
+    skipSegments: ['import'],
+  });
+  /** Тот же шов в форме предиката — для фильтрации списков (не 403). */
+  const projectionDenied = (c: Context, projectId?: string): Response | undefined =>
+    projectProjection(c, projectId);
+  app.use('/:id', projectionGuard);
+  app.use('/:id/*', projectionGuard);
+
+  /**
    * PROP-154 (Ф1): архив проекта — read-only. Prefix-guard на `/:id` и `/:id/*`
    * (регистрируется ДО маршрутов — покрывает и будущие). Whitelist: перенос
    * проекта (`/:id/transfer`) остаётся доступным из архива. Чтение архивных —
@@ -869,7 +910,11 @@ export function createProjectRoutes(
     const listed = elevated
       ? await store.list()
       : await store.list({ userId, ...(groups ? { groups } : {}) });
-    const projects = visible(listed);
+    // ADR-052: ключ с непустым `allowedProjects` видит в списке **только** свои
+    // проекты (фильтрация, а не 403 — панель проектов обязана остаться рабочей).
+    // Фильтр — до пагинации: иначе `total`/`next_offset` считались бы по
+    // невидимым записям.
+    const projects = visible(listed).filter((p) => !projectionDenied(c, p.id));
     /**
      * Счётчики сессий проекта — двумя числами из **одного** прохода:
      * `main_session_count` — число **основных** (не саб-агентских) активных
@@ -951,7 +996,11 @@ export function createProjectRoutes(
       // проекта, архивный признак в ней `archived_at` (ADR-042: id не смешиваем,
       // но правило видимости архива одинаково для обоих миров).
       const remoteItems = mergeItems([], remoteAll.items).filter(
-        (item) => includeArchived || !item.archived_at,
+        // ADR-052: проекция действует и на удалённый мир — ограниченный ключ не
+        // видит в списке проектов вне `allowedProjects` (fail-closed: id
+        // удалённого проекта в его списке не значится).
+        (item) => (includeArchived || !item.archived_at)
+          && !projectionDenied(c, typeof item.id === 'string' ? item.id : undefined),
       );
       const entries: HybridListEntry<unknown>[] = [
         ...localEntries(projects),

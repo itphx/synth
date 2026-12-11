@@ -24,6 +24,7 @@ import {
   forwardRemoteRequest,
   type RemoteForwardMethod,
 } from './remote-forward.js';
+import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
 export type Middleware = ReturnType<typeof createMiddleware>;
@@ -66,6 +67,15 @@ export interface ProjectWorkRoutesOptions {
    * `502 REMOTE_UNAVAILABLE` (managed не обслуживает удалённые проекты).
    */
   getRemoteClient?: () => RemoteBackendClient | null;
+  /**
+   * ADR-052 (**проектная проекция service-key**, `allowedProjects`; дефолт —
+   * `checkServiceProjectProjection`, managed — i18n-обёртка). План, журнал и
+   * инварианты — контент проекта, который читает модель (запись в чужой
+   * проект = канал инъекции), поэтому проекция применяется prefix-guard'ом
+   * **до** загрузки проекта, до RBAC и до порта (`403 PROJECT_FORBIDDEN`). Для
+   * интерактивных кред и ключей без `allowedProjects` — no-op.
+   */
+  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 /** Результат проверки доступа к проекту. */

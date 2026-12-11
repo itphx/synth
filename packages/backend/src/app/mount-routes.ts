@@ -315,7 +315,11 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       ...(deps.secretAuthority ? { authority: deps.secretAuthority } : {}),
     }),
     // п.13: каталог агентов/пар/ACL для валидации `project.llm`.
-    projectLlmCatalog));
+    projectLlmCatalog,
+    // ADR-052: проекция `allowedProjects` на `/:id`/`/:id/*` (карточка,
+    // участники, worktrees, stats, архив/перенос/удаление) — до RBAC и до порта:
+    // `service-key` не участник проекта, роли ключа проектных прав не дают.
+    serviceProjectProjection));
 
   // PROP-054: точечные операции плана проекта (`/projects/:id/plan*`) —
   // core-фабрика, RBAC — те же правила проекта (чтение — право чтения,
@@ -337,6 +341,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       },
       sessionManager,
       eventBus,
+      // ADR-052: проекция `allowedProjects` на `/:id/plan*` — до RBAC и до
+      // порта (план читает модель).
+      serviceProjectProjection,
     },
   ));
 
@@ -359,6 +366,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       },
       sessionManager,
       eventBus,
+      // ADR-052: проекция `allowedProjects` на `/:id/log*` и `/:id/invariants` —
+      // до RBAC и до порта (журнал и инварианты читает модель).
+      serviceProjectProjection,
     },
   ));
 

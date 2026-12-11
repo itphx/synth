@@ -3,7 +3,7 @@
   "threshold": 800,
   "code": {
     "packages/backend/src/app/deps.ts": 3516,
-    "packages/backend/src/app/mount-routes.ts": 2433,
+    "packages/backend/src/app/mount-routes.ts": 2443,
     "packages/backend/src/routes/sessions.ts": 1213,
     "packages/core/src/cli/plugin-commands.ts": 875,
     "packages/core/src/cli/service-commands.ts": 1346,
@@ -80,7 +80,7 @@
     "packages/core/src/server/routes/packs.ts": 1306,
     "packages/core/src/server/routes/pipeline-project-routes.ts": 1678,
     "packages/core/src/server/routes/plugins.ts": 1150,
-    "packages/core/src/server/routes/projects.ts": 2019,
+    "packages/core/src/server/routes/projects.ts": 2068,
     "packages/core/src/server/routes/providers.ts": 1638,
     "packages/core/src/server/routes/queue.ts": 894,
     "packages/core/src/server/routes/secrets.ts": 1121,

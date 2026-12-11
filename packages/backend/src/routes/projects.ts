@@ -7,6 +7,8 @@ import type {
 } from '@itphx/synth-core';
 import { createProjectRoutes as createCoreProjectRoutes, resolveProjectSkillSeed } from '@itphx/synth-core';
 import type { ExecutionProfileCatalog, ProjectRoutesOptions } from '@itphx/synth-core';
+// ADR-052: шов проектной проекции service-key (`allowedProjects`).
+import type { ServiceProjectProjectionGuard } from '@itphx/synth-core';
 // ADR-071 §2.4: хук «MCP-скоуп проекта изменился» — тот же шов, что у роутов реестра.
 import type { ArchiveBlocker, McpChangedHook, UserSettingsRepository } from '@itphx/synth-core';
 // PROP-145 (шаг 2a): граница «секрет vault включаемой MCP-записи».
@@ -180,6 +182,14 @@ export function createProjectRoutes(
    * доступа пропускаются (структура тела валидируется всегда).
    */
   llmCatalog?: ProjectRoutesOptions['llmCatalog'],
+  /**
+   * ADR-052: проектная проекция service-key (`allowedProjects`) — prefix-guard
+   * core-фабрики на `/:id`/`/:id/*` (карточка, участники, worktrees, stats,
+   * архив/перенос/удаление) до RBAC и до порта. `service-key` — не участник
+   * проекта, поэтому роли ключа (`ADMIN` в том числе) проектных прав ему не
+   * дают: единственная граница — проекция (инвариант 21).
+   */
+  serviceProjectProjection?: ServiceProjectProjectionGuard,
 ): Hono {
   const { canManageProject, canEditProjectContent, canReadProject } = createProjectAccess(kit);
 
@@ -332,6 +342,9 @@ export function createProjectRoutes(
       ...(mcpSecretGuard ? { mcpSecretGuard } : {}),
       // п.13: каталог для валидации `project.llm` (агенты/пары/ACL) — из точки сборки.
       ...(llmCatalog ? { llmCatalog } : {}),
+      // ADR-052: проекция `allowedProjects` — до RBAC и до порта (файл адресует
+      // проект путём `/:id`/`/:id/*` — шов на префиксе, а не в обработчиках).
+      ...(serviceProjectProjection ? { serviceProjectProjection } : {}),
     },
   );
 }

@@ -52,6 +52,8 @@ import {
   type ProjectWorkRoutesAuth,
   type ProjectWorkRoutesOptions,
 } from './project-work.js';
+// ADR-052: проектная проекция service-key — тот же шов, что у сессий и ФС.
+import { checkServiceProjectProjection, projectProjectionMiddleware } from '../service-scope.js';
 
 /** Размер страницы журнала по умолчанию и максимум. */
 export const DEFAULT_PROJECT_LOG_LIMIT = 50;
@@ -91,6 +93,17 @@ export function createProjectLogRoutes(
   const access = createProjectWorkAccess(store, opts);
   const log = new ProjectLogService(store);
   const invariants = new ProjectInvariantsService(store);
+
+  // ADR-052: проекция `allowedProjects` — prefix-guard на журнал и инварианты
+  // **до** загрузки проекта, до RBAC и до порта. И то и другое читает модель
+  // (журнал — как контекст, инварианты — как правила проекта), поэтому запись
+  // в чужой проект была бы каналом инъекции; чтение — утечкой содержимого.
+  const projectionGuard = projectProjectionMiddleware(
+    opts.serviceProjectProjection ?? checkServiceProjectProjection,
+  );
+  app.use('/:id/log', projectionGuard);
+  app.use('/:id/log/*', projectionGuard);
+  app.use('/:id/invariants', projectionGuard);
 
   const serviceError = (c: Context, err: unknown): Response | null => {
     if (err instanceof ProjectLogEntryNotFoundError) {

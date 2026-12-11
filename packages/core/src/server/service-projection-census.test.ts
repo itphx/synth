@@ -37,8 +37,8 @@
  *
  * Матрица поведения (кто что видит) — `src/server/routes/secrets.test.ts`
  * (core), `packages/backend/src/routes/secrets-service-scope.test.ts`,
- * `fs-git-terminals-service-scope.test.ts` и `transfer-mcp-service-scope.test.ts`
- * (managed, реальный `createBackendApp`).
+ * `fs-git-terminals-service-scope.test.ts`, `transfer-mcp-service-scope.test.ts`
+ * и `project-state-service-scope.test.ts` (managed, реальный `createBackendApp`).
  */
 import { describe, expect, it } from 'vitest';
 import { readFile, readdir } from 'node:fs/promises';
@@ -87,7 +87,8 @@ interface DeclaredRoute {
  * (та же находка: файлы, репозитории и PTY чужого проекта — волна 1),
  * **`context`/`agents`/`skills`/`commands`/`snippets`** (волна 3: контент,
  * исполняемый в будущих ходах агента — инструкции, роли агентов, скиллы,
- * команды, сниппеты).
+ * команды, сниппеты), **`projects`/`project-plan`/`project-log`** (волна 4:
+ * состояние проекта — карточка, участники, worktrees, план, журнал и инварианты).
  * Волна 2 (`PROJECT_PATH`): **`project-portable`/`project-transfer`/
  * `mcp-registry`** — выгрузка/перенос проекта и MCP-скоуп чужого проекта;
  * волна 3 (`PROJECT_PATH`): **`skill-scope`** — проектный/сессионный hard-gate
@@ -182,6 +183,29 @@ const DECLARED: Record<string, DeclaredRoute> = {
       + 'instance-запись — fail-closed для ограниченного ключа (сниппет '
       + 'раскрывается `#name` в текст хода, волна 3).',
   },
+  'projects.ts': {
+    projection: 'applied',
+    reason:
+      'ADR-052: проекты (`/:id`, `/:id/*`: карточка, участники, worktrees, stats, '
+      + 'архив/перенос/удаление) — prefix-guard проекции на `/:id` до `canManage`/'
+      + '`canEditContent`/`canRead` и до порта; список `GET /` фильтруется по '
+      + '`allowedProjects` (не 403), создание `POST /` — разрешено (волна 4).',
+  },
+  'project-plan.ts': {
+    projection: 'applied',
+    reason:
+      'ADR-052 / ADR-039: план проекта (`/:id/plan*`) — prefix-guard проекции до '
+      + '`canRead`/`canEditContent` и до порта, и на чтение, и на запись (план — '
+      + 'контент, который видит модель; волна 4).',
+  },
+  'project-log.ts': {
+    projection: 'applied',
+    reason:
+      'ADR-052 / ADR-130: журнал и инварианты проекта (`/:id/log*`, '
+      + '`/:id/invariants`) — prefix-guard проекции до `canRead`/`canEditContent` и '
+      + 'до порта: инварианты — правила, которые читает модель, запись в чужой '
+      + 'проект = канал инъекции (волна 4).',
+  },
 
   // --- известный долг: проект адресуется, проекция НЕ применяется --------
   'memory.ts': {
@@ -199,18 +223,6 @@ const DECLARED: Record<string, DeclaredRoute> = {
   'processes.ts': {
     projection: 'debt',
     reason: 'Фоновые прогоны проекта (`?projectId=`): `processGuard`, `allowedProjects` не читается.',
-  },
-  'project-log.ts': {
-    projection: 'debt',
-    reason: 'Журнал/инварианты проекта (`/:id`): только `requireAuth` на фабрике (RBAC — у монтажа).',
-  },
-  'project-plan.ts': {
-    projection: 'debt',
-    reason: 'План проекта (`/:id/plan`): только `requireAuth` на фабрике (RBAC — у монтажа).',
-  },
-  'projects.ts': {
-    projection: 'debt',
-    reason: 'Проекты (`/:id`, worktrees, stats): `canManage`/`canEditContent`/`canRead`, `allowedProjects` не читается.',
   },
   'settings-budgets.ts': {
     projection: 'debt',
@@ -270,9 +282,6 @@ const KNOWN_DEBT: readonly string[] = [
   'model-groups.ts',
   'models.ts',
   'processes.ts',
-  'project-log.ts',
-  'project-plan.ts',
-  'projects.ts',
   'settings-budgets.ts',
 ];
 
@@ -432,6 +441,45 @@ describe('перепись проектной проекции service-key (ADR-
     // Проект адресуется `:id` (не `project_id` в query) — поэтому запись в
     // `PROJECT_PATH`, а не в автопереписи.
     expect(source).toMatch(/projectProjection\(c, id\)/);
+  });
+
+  it('project-state: проекция на префиксе `/:id` до нагрузки проекта (волна 4)', async () => {
+    // Проекты: шов объявлен и навешен prefix-guard'ом на `/:id` и `/:id/*`
+    // ДО guard'а архива (тот читает порт) и до первой роут-регистрации:
+    // граница, а не обработчик — новой точке адреса не нужно помнить о проверке.
+    const projectsSource = await readRouteSource('projects.ts');
+    expect(DECLARED['projects.ts']?.projection).toBe('applied');
+    expect(projectsSource)
+      .toMatch(/const projectProjection = opts\.serviceProjectProjection \?\? checkServiceProjectProjection/);
+    const projectionAt = projectsSource.indexOf("app.use('/:id', projectionGuard)");
+    expect(projectionAt, 'projects.ts: prefix-guard проекции не навешен').toBeGreaterThan(-1);
+    expect(projectsSource, 'projects.ts: `/:id/*` без проекции')
+      .toContain("app.use('/:id/*', projectionGuard)");
+    expect(projectionAt).toBeLessThan(projectsSource.indexOf("app.use('/:id', projectArchivedGuard)"));
+    expect(projectionAt).toBeLessThan(projectsSource.indexOf("app.get('/'"));
+    // Список — фильтрация по `allowedProjects` (403 сломал бы панель проектов).
+    expect(projectsSource).toMatch(/visible\(listed\)\.filter\(\(p\) => !projectionDenied\(c, p\.id\)\)/);
+    // `POST /import` — статический сегмент **чужой** фабрики (`project-portable`):
+    // путь совпадает с `:id`, но это instance-операция «создать проект из
+    // архива» — из проекции исключена осознанно (иначе ключ теряет импорт).
+    expect(projectsSource).toMatch(/skipSegments: \['import'\]/);
+
+    // План: и чтение, и запись (`/:id/plan` + `/:id/plan/*`).
+    const planSource = await readRouteSource('project-plan.ts');
+    expect(DECLARED['project-plan.ts']?.projection).toBe('applied');
+    expect(planSource).toContain("app.use('/:id/plan', projectionGuard)");
+    expect(planSource).toContain("app.use('/:id/plan/*', projectionGuard)");
+    expect(planSource.indexOf("app.use('/:id/plan', projectionGuard)"))
+      .toBeLessThan(planSource.indexOf("app.get('/:id/plan'"));
+
+    // Журнал и инварианты: три точки адреса (включая `/:id/log/:entryId`).
+    const logSource = await readRouteSource('project-log.ts');
+    expect(DECLARED['project-log.ts']?.projection).toBe('applied');
+    expect(logSource).toContain("app.use('/:id/log', projectionGuard)");
+    expect(logSource).toContain("app.use('/:id/log/*', projectionGuard)");
+    expect(logSource).toContain("app.use('/:id/invariants', projectionGuard)");
+    expect(logSource.indexOf("app.use('/:id/invariants', projectionGuard)"))
+      .toBeLessThan(logSource.indexOf("app.get('/:id/log'"));
   });
 
   it('project-portable/project-transfer/mcp-registry: проекция во всех точках адреса (волна 2)', async () => {

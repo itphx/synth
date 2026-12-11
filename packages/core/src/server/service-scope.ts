@@ -126,6 +126,37 @@ export function checkServiceProjectProjection(c: Context, projectId?: string): R
 /** @deprecated Переименовано в `checkServiceProjectProjection` (честное имя). */
 export const checkProjectAccess = checkServiceProjectProjection;
 
+/**
+ * Шов проектной проекции для фабрик, адресующих проект **путём** (`/:id`,
+ * `/:id/*`): id берётся из path-параметра `id`, проверка выполняется до
+ * загрузки проекта, до RBAC и до порта (инвариант 16 — граница, а не
+ * обработчик), отказ — `403 PROJECT_FORBIDDEN`.
+ *
+ * Одна реализация на все такие фабрики (`projects`, `project-plan`,
+ * `project-log`): копия «возьми `id`, потом проверь» в каждой разъехалась бы
+ * ровно так же, как до этого расходились правила доступа. Для интерактивных
+ * кред и ключей без `allowedProjects` guard — no-op.
+ */
+export function projectProjectionMiddleware(
+  guard: ServiceProjectProjectionGuard,
+  opts: { skipSegments?: readonly string[] } = {},
+): Middleware {
+  const skip = new Set(opts.skipSegments ?? []);
+  return createMiddleware(async (c, next) => {
+    const ctx = c as unknown as Context;
+    const id = ctx.req.param('id');
+    // Статические сегменты, чей путь совпадает с `:id`, но проектом не являются
+    // (их объявляет фабрика-хозяин) — там проекции нечего проверять.
+    if (typeof id === 'string' && skip.has(id)) {
+      await next();
+      return;
+    }
+    const denied = guard(ctx, id);
+    if (denied) return denied;
+    await next();
+  });
+}
+
 // ── Ф7 (ADR-090): server-scoped токен плагина (Уровень 2) ─────────────────
 
 /**
