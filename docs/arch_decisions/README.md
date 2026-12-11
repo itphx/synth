@@ -85,9 +85,11 @@
 | ADR-152 | MCP-серверы — проектный скоуп и изоляция записей реестра | ✅ Реализовано | [adr-152-mcp-project-scope-isolation.md](./adr-152-mcp-project-scope-isolation.md) |
 | ADR-153 | Ссылки на секреты — самодостаточные плейсхолдеры в диалоге и вызовах инструментов | ✅ Реализовано | [adr-153-secret-references.md](./adr-153-secret-references.md) |
 | ADR-154 | Архив сессий и проектов (read-only), «Избранное» per-user, отметка «сессия завершена» | ✅ Реализовано | [adr-154-archive-favorites-completed.md](./adr-154-archive-favorites-completed.md) |
+| ADR-155 | Целостность истории как протокол — пары tool-вызовов, единственный канал доставки, восстановление как доигрывание | ✅ Реализовано | [adr-155-history-protocol-integrity.md](./adr-155-history-protocol-integrity.md) |
 | ADR-156 | Модель-группы (балансиры) — одна логическая модель из нескольких пар, выбор варианта на границе хода и failover на повторе шага | ✅ Реализовано | [adr-156-model-groups.md](./adr-156-model-groups.md) |
 | ADR-157 | Бюджеты стоимости и токенов — лимиты на пользователя и проект, мягкий на границе шага и жёсткий на общем шве доставки | ✅ Реализовано | [adr-157-cost-token-budgets.md](./adr-157-cost-token-budgets.md) |
 | ADR-158 | Пиннинг проверенного адреса исходящих (TOCTOU/DNS-rebinding): `undici` `connect.lookup`, единая точка `fetchWithEgressGuard`, MCP через `fetch`-опцию; прокси без пиннинга | ✅ Реализовано | [adr-158-egress-pinned-address.md](./adr-158-egress-pinned-address.md) |
+| ADR-159 | Документация проверяется гейтами, а не отдельным docs-lint | ✅ Реализовано | [adr-159-docs-gates.md](./adr-159-docs-gates.md) |
 
 ## Частично
 
@@ -121,18 +123,15 @@
 | ADR-137 | Изоляция исполнителя — non-root, сеть и файловая система | ⚠️ Частично | [adr-137-executor-isolation.md](./adr-137-executor-isolation.md) |
 | ADR-138 | Контур исполнения плагинных инструментов — capability → пул, `ctx.runtime` | ⚠️ Частично | [adr-138-plugin-execution-contour.md](./adr-138-plugin-execution-contour.md) |
 | ADR-148 | Хранение истории сессии — постранично вместо единого документа | ⚠️ Частично | [adr-148-history-storage-page.md](./adr-148-history-storage-page.md) |
-| ADR-155 | Целостность истории как протокол — пары tool-вызовов, единственный канал доставки, восстановление как доигрывание | ⚠️ Частично | [adr-155-history-protocol-integrity.md](./adr-155-history-protocol-integrity.md) |
 
 ## Предложения
 
 | ID | Тема | Статус | Файл |
 |----|------|--------|------|
 | PROP-037 | Security step перед коммитом | 🧩 Предложение | [prop-037-commit-security-step.md](./prop-037-commit-security-step.md) |
-| PROP-053 | CLI и TUI: паритет публикуемого и dev-CLI, CLI как клиент API v2, TUI | 🧩 Предложение | [prop-053-cli-tui.md](./prop-053-cli-tui.md) |
 | PROP-056 | MCP-сервер Synth и скиллы для внешних агентов: MCP над API v2, auth, права, форматы конфигов клиентов | 🧩 Предложение | [prop-056-synth-mcp-server.md](./prop-056-synth-mcp-server.md) |
 | PROP-062 | Умная оптимизация контекста: `archive_context`, авто-суммаризация, приоритизация, стратегии | 🧩 Предложение | [prop-062-context-optimization.md](./prop-062-context-optimization.md) |
 | PROP-064 | Браузер под управлением агента — серверный headless и пользовательский headed | 🧩 Предложение | [prop-064-agent-browser.md](./prop-064-agent-browser.md) |
-| PROP-066 | Скиллы и гайдлайны оформления документации: doc-стандарты, шаблоны, авто-проверка (docs-lint) | 🧩 Предложение | [prop-066-doc-style-skills.md](./prop-066-doc-style-skills.md) |
 | PROP-068 | Реестр и каталог скиллов и агентов: свой репозиторий, индекс, trust/guard, install-policy, agent-packs | 🧩 Предложение | [prop-068-skills-agents-registry.md](./prop-068-skills-agents-registry.md) |
 | PROP-073 | Целостность клиента в гибриде: клиент недоверенный, enforcement на сервере; сигналы (подписи, DPoP/mTLS) опционально | 🧩 Предложение | [prop-073-client-integrity-hybrid.md](./prop-073-client-integrity-hybrid.md) |
 | PROP-074 | Скрытие вместо удаления: soft-delete проектов/сессий/сообщений, исключение из LLM-контекста, read-only режим ADMIN/AUDITOR, restore/purge — ADMIN | 🧩 Предложение | [prop-074-soft-delete-retention.md](./prop-074-soft-delete-retention.md) |
@@ -149,6 +148,7 @@
 | PROP-144 | MCP Events (SEP-3415) — события апстрима как источник автоматизаций; курс на protocol 2026-07-28 и SDK v2 | 🧩 Предложение | [prop-144-mcp-events-extension.md](./prop-144-mcp-events-extension.md) |
 | PROP-147 | Внешние хранилища секретов (HashiCorp Vault и др.) — шов backend, вид `external`, замена порта | 🧩 Предложение | [prop-147-external-secret-backends.md](./prop-147-external-secret-backends.md) |
 | PROP-050 | Внешние движки (opencode/cline) — Runner: EngineManager, адаптеры, WS-канал backend↔runner, LLM Proxy :9090 | 🧊 Icebox | [prop-050-external-engines-runner.md](./prop-050-external-engines-runner.md) |
+| PROP-053 | CLI и TUI: паритет публикуемого и dev-CLI, CLI как клиент API v2, TUI | 🧊 Icebox | [prop-053-cli-tui.md](./prop-053-cli-tui.md) |
 
 ## Vision
 
@@ -171,6 +171,7 @@
 | PROP-048 | [ADR-131](./adr-131-self-management-tools.md) | срез 2026-11-10; остаток — deploy-тулы и read-only status-MCP |
 | PROP-049 | [ADR-114](./adr-114-git-worktrees.md) | принято |
 | PROP-054 | [ADR-130](./adr-130-plan-journal-work-panel.md) | принят 2026-11-08 |
+| PROP-066 | [ADR-159](./adr-159-docs-gates.md) | поглощено гейтами |
 | PROP-082 | [ADR-077](./legacy/adr-077-runtime-toolchain.md) | принято |
 | PROP-085 | [ADR-115](./adr-115-multimodal-input.md) | принято |
 | PROP-090 | [ADR-090](./adr-090-extension-api.md) | принято |
@@ -178,7 +179,6 @@
 | PROP-092 | [ADR-092](./adr-092-instance-lifecycle-maintenance.md) | принято |
 | PROP-094 | [ADR-094](./adr-094-observability-metrics.md) | принято |
 | PROP-096 | [ADR-111](./adr-111-background-subagent-sessions.md) | принято |
-| PROP-100 | [ADR-158](./adr-158-egress-pinned-address.md) | принято 2026-12-11: пиннинг проверенного адреса (вариант B), дефекты 1–3 были закрыты 2026-10-17 |
 | PROP-097 | [ADR-113](./adr-113-background-processes.md) | принято |
 | PROP-098 | [ADR-104](./adr-104-mid-turn-steering.md) | принято |
 | PROP-099 | [ADR-120](./adr-120-memory-budget.md) | принято |
@@ -212,5 +212,5 @@
 
 ---
 
-Всего документов: 137 (Решения: 74, Частично: 28, Предложения: 22, Vision: 7, Icebox: 1, Legacy: 4).
-Удалено: 33 (принятые и поглощённые предложения; связь — в таблице «Принятые и поглощённые (файлы удалены)»).
+Всего документов: 138 (Решения: 78, Частично: 28, Предложения: 19, Vision: 7, Icebox: 2, Legacy: 4).
+Удалено: 34 (принятые и поглощённые предложения; связь — в таблице «Принятые и поглощённые (файлы удалены)»).

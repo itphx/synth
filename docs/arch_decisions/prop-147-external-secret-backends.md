@@ -1,7 +1,7 @@
 # PROP-147: Внешние хранилища секретов (HashiCorp Vault и др.) — шов backend, вид `external`, замена порта
 
 > **Статус:** 🧩 Предложение
-> **Решение до:** 2027-01-31
+> **Решение до:** 2027-01-31 (перенесён 2026-12-11 — триаж roadmap, причина в docs/roadmap.md)
 > **Связано:** [ADR-151](./adr-151-vault-secrets-layer.md) (vault: модель записи, `kindSpec`, `canUseSecret`), [ADR-153](./adr-153-secret-references.md) (ссылки и подстановка — резолвер как точка расширения), [ADR-096](./adr-096-storage-layer.md) (порты хранения), [ADR-098](./adr-098-storage-degraded-recovery.md) (деградация хранилища), [ADR-099](./adr-099-egress-tls-trust.md) (egress-транспорт и TLS-доверие), [ADR-091](./adr-091-backup-restore-transfer.md) (бэкап/перенос), [ADR-106](./adr-106-authority-layer.md) (Authority), [PROP-100](./adr-158-egress-pinned-address.md) (SSRF/закрепление адреса). Спецификация секретов — [docs/SECRETS.md](../SECRETS.md).
 
 ## Контекст

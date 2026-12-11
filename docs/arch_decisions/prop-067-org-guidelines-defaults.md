@@ -8,7 +8,7 @@
 > [PROP-068](./prop-068-skills-agents-registry.md),
 > [ADR-069](./adr-069-project-instructions-agents-md.md),
 > [ADR-023](./adr-023-configuration.md), [ADR-029](./adr-029-granular-permissions.md),
-> [PROP-066](./prop-066-doc-style-skills.md), [ADR-122](./adr-122-memory-product.md).
+> [ADR-159](./adr-159-docs-gates.md) (закрыл PROP-066), [ADR-122](./adr-122-memory-product.md).
 
 **Решение:** механизм **импорта существующих в организации гайдлайнов** (документы, репозитории
 правил, code style, security policy) и применения их как **дефолтных на уровне инстанса** — так,
@@ -128,7 +128,7 @@ scope (см. п. 2).
   уровень; instance-дефолты наследуются и переопределяются.
 - [ADR-023](./adr-023-configuration.md) «Конфигурация» — хранение дефолтов.
 - [ADR-029](./adr-029-granular-permissions.md) «Гранулярные permissions» — гейтинг правки/применения.
-- [PROP-066](./prop-066-doc-style-skills.md) «Скиллы и гайдлайны оформления документации» — частный случай
+- [ADR-159](./adr-159-docs-gates.md) «Документация проверяется гейтами» (закрыл PROP-066) — частный случай
   орг-гайдлайнов (стандарт доков).
 - [ADR-122](./adr-122-memory-product.md) «Память Synth» — ingestion/индексация источников.
 - [ADR-070](./adr-070-system-prompt-composer.md) «SystemPromptComposer» — точка вставки правил в промпт.
