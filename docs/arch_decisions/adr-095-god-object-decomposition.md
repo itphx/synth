@@ -69,7 +69,7 @@
 | `core/src/engine/orchestrator.ts` | 3 777 | 12 522 | +8 745 — тот же файл; `_processMessage` снова 1 404 строки (было ~980) |
 | `core/src/server/app/deps.ts` | 380 (`core/server/app.ts` после выноса) | 3 802 | «центр тяжести» переехал в контейнер зависимостей |
 | `backend/src/app/deps.ts` | 286 (`backend/src/app.ts` после выноса) | 3 516 | то же в backend |
-| `core/src/server/routes/sessions.ts` | — (в таблицу решения не входил) | 6 790 | роут-фабрика сессий: новый объект |
+| `core/src/server/routes/sessions.ts` | — (в таблицу решения не входил) | 6 783 | роут-фабрика сессий: новый объект |
 | `ui/src/stores/transportStore.ts` | — (в таблицу решения не входил) | 5 564 | стор транспорта: новый объект |
 | `core/src/engine/tools/task/run-cycle.ts` | 29 (`engine/tools/task.ts` после выноса) | 4 186 | вынесенный цикл саб-агента вырос сам |
 
@@ -79,7 +79,7 @@
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
 <!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12522 -->
-<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 6790 -->
+<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 6783 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
 <!-- code-metrics: packages/core/src/server/app/deps.ts = 3802 -->
@@ -113,7 +113,7 @@
 
 1. `core/src/server/app/deps.ts` (3 802) и `backend/src/app/deps.ts` (3 516) — по доменам (провайдеры,
    MCP, терминал, работы, планировщик); риск средний, тесты покрывают сборку приложения (~1–2 д).
-2. `core/src/server/routes/sessions.ts` (6 790) — по группам роутов (CRUD, сообщения/очередь, архив,
+2. `core/src/server/routes/sessions.ts` (6 783) — по группам роутов (CRUD, сообщения/очередь, архив,
    перенос, экспорт); риск ниже среднего (есть матрица доступа `session-idor-matrix.test.ts`) (~2 д).
 3. `ui/src/stores/transportStore.ts` (5 564) — по осям состояния (сообщения/сокет/очередь/индикаторы);
    риск средний (UI-состояние, e2e тонкое) (~1.5–2 д).
