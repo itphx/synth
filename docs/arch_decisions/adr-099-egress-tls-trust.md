@@ -28,7 +28,7 @@
 > промежуточному egress-прокси/шлюзу (Squid/px, п. 25); SOCKS5 — **best-effort** (п. 26). **Остаток:**
 > runtime-reload прокси/TLS без рестарта, CA к цели через SOCKS5, per-host CA и несколько
 > default-клиентских сертов, пиннинг проверенного
-> адреса ([PROP-100](./prop-100-ssrf-dns-rebinding.md)), метрики/наблюдаемость
+> адреса ([PROP-100](./adr-158-egress-pinned-address.md)), метрики/наблюдаемость
 > ([ADR-094](./adr-094-observability-metrics.md)), перепроверка покрытия встроенного `fetch` на Node 22.
 > Политика — **не граница безопасности**, когда доступны shell, `stdio`-MCP или внешние движки (см.
 > «Последствия»).
@@ -58,7 +58,7 @@
 > Node — фоллбек на Linux-бандлы), базовый набор ставится дефолтом Node
 > (`tls.setDefaultCACertificates`); `security.tls.caFile`/`caPem` **дополняют** его, а не заменяют
 > (см. п. 2). PostgreSQL `verify-full` по-прежнему требует явный CA из `security.tls` (fail-closed).
-> **Связано:** [PROP-100](./prop-100-ssrf-dns-rebinding.md),
+> **Связано:** [PROP-100](./adr-158-egress-pinned-address.md),
 > [ADR-071](./adr-071-mcp-servers-prompt.md) §2.3.1 (сетевой доступ MCP), [ADR-052](./adr-052-public-api-platform.md)
 > (webhooks), [ADR-041](./adr-041-llm-error-taxonomy.md) (ключи ошибок), [ADR-036](./adr-036-llm-gateway.md),
 > [ADR-094](./adr-094-observability-metrics.md), [ADR-023](./adr-023-configuration.md),
@@ -347,7 +347,7 @@ webhooks — зашитый `allowPrivateTargets` плюс отдельный `e
     **Паттерны `hosts`/`noProxy`.** `exact`, `.suffix` (apex **и** поддомены), `*.suffix` (только
     поддомены), `host:port`, IP-литерал, CIDR, `*`. **CIDR матчится только по IP-литералу цели** (DNS
     для исключений/правил не резолвится — иначе маршрут зависел бы от DNS и становился вектором
-    rebinding, ср. [PROP-100](./prop-100-ssrf-dns-rebinding.md)); `*.suffix` **не** матчит apex.
+    rebinding, ср. [PROP-100](./adr-158-egress-pinned-address.md)); `*.suffix` **не** матчит apex.
 
     **Профиль.** Имя — `^[a-z][a-z0-9_-]{0,31}$`, **неизменяемое** (переименование = создать новый и
     перенести правила; иначе «поехали» бы пути секретов и ссылки в правилах). URL-схемы —
@@ -452,7 +452,7 @@ webhooks — зашитый `allowPrivateTargets` плюс отдельный `e
 - (−) Появилась прямая зависимость `undici@^7`; git-CA ограничен файлом (`caFile`).
 - (−) Политика — **не граница безопасности**: при доступном `execute_shell`, `stdio`-MCP или внешних
   движках ([PROP-050](./prop-050-external-engines-runner.md)) исходящий трафик идёт мимо guard;
-  пиннинга проверенного адреса нет (TOCTOU/DNS-rebinding — [PROP-100](./prop-100-ssrf-dns-rebinding.md));
+  пиннинга проверенного адреса нет (TOCTOU/DNS-rebinding — [PROP-100](./adr-158-egress-pinned-address.md));
   при прокси адресную проверку выполняет прокси (п. 15).
 - (+) Доменная аутентификация прокси изолирована в egress-шлюзе: keytab не попадает в pod приложения,
   ротация/HA/аудит — на шлюзе, приложение остаётся с простым HTTP CONNECT и Basic/mTLS до шлюза (п. 25).
@@ -601,7 +601,7 @@ webhooks — зашитый `allowPrivateTargets` плюс отдельный `e
   `security.tls` к **цели** через SOCKS5 (best-effort, п. 26); per-host CA и несколько default-клиентских
   сертов (одна CA-бандл-модель на цель; per-profile TLS — только **к прокси**, п. 27); пиннинг адреса
   (TOCTOU), в т.ч. для direct/`noProxy`-хостов —
-  [PROP-100](./prop-100-ssrf-dns-rebinding.md); метрики — [ADR-094](./adr-094-observability-metrics.md);
+  [PROP-100](./adr-158-egress-pinned-address.md); метрики — [ADR-094](./adr-094-observability-metrics.md);
   перепроверка покрытия встроенного `fetch` на Node 22 в CI.
 
 ## История

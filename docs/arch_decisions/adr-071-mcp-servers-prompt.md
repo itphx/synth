@@ -112,7 +112,7 @@ Runtime: `GET/PUT/DELETE /api/v2/settings/mcp-network-policy` (путь сохр
 `origin: 'instance'` и `stdio`-серверы **не проверяются** (последние ходят в сеть сами, дочерним
 процессом). Per-project политики **нет** — ключ инстанс-уровневый. Пиннинга проверенного адреса нет:
 между проверкой и соединением возможен TOCTOU/DNS-rebinding — остаток
-[PROP-100](./prop-100-ssrf-dns-rebinding.md).
+[PROP-100](./adr-158-egress-pinned-address.md).
 
 **При включённом прокси (ADR-099 п. 18).** Для пользовательских HTTP/SSE-серверов применяется
 **proxied-семантика**: проверяются схема и hostname-правила/`exceptions` (`deny`/`allow` по имени), а

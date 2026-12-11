@@ -87,6 +87,7 @@
 | ADR-154 | Архив сессий и проектов (read-only), «Избранное» per-user, отметка «сессия завершена» | ✅ Реализовано | [adr-154-archive-favorites-completed.md](./adr-154-archive-favorites-completed.md) |
 | ADR-156 | Модель-группы (балансиры) — одна логическая модель из нескольких пар, выбор варианта на границе хода и failover на повторе шага | ✅ Реализовано | [adr-156-model-groups.md](./adr-156-model-groups.md) |
 | ADR-157 | Бюджеты стоимости и токенов — лимиты на пользователя и проект, мягкий на границе шага и жёсткий на общем шве доставки | ✅ Реализовано | [adr-157-cost-token-budgets.md](./adr-157-cost-token-budgets.md) |
+| ADR-158 | Пиннинг проверенного адреса исходящих (TOCTOU/DNS-rebinding): `undici` `connect.lookup`, единая точка `fetchWithEgressGuard`, MCP через `fetch`-опцию; прокси без пиннинга | ✅ Реализовано | [adr-158-egress-pinned-address.md](./adr-158-egress-pinned-address.md) |
 
 ## Частично
 
@@ -139,7 +140,6 @@
 | PROP-081 | Политики гибрида и защита от утечек: серверные политики (forbidden/remote-only/full, publish/fork allow | 🧩 Предложение | [prop-081-hybrid-policy-leak-protection.md](./prop-081-hybrid-policy-leak-protection.md) |
 | PROP-083 | Кастомизация инстанса и брендинг: приветственное окно (+повторный вызов), конфиг брендинга (название/лого-подпись/ватермарка), серверная выдача; на потом — locked settings | 🧩 Предложение | [prop-083-instance-customization-branding.md](./prop-083-instance-customization-branding.md) |
 | PROP-093 | Версионирование документации: версионные подкаталоги портала + селектор (вариант A под текущий nginx-деплой) или `mike` (вариант B при GitHub Pages), тегирование `synth-docs`, политика хранения | 🧩 Предложение | [prop-093-docs-versioning.md](./prop-093-docs-versioning.md) |
-| PROP-100 | SSRF и TOCTOU/DNS-rebinding — привязка проверенного адреса к соединению: дефекты 1–3 закрыты (2026-10-17), пиннинг direct/`noProxy` (вариант B, `connect.lookup`) и MCP-транспорт — реализовано 2026-11-06; формализация решения в ADR — за лидером (индекс генерируется `--write`) | ✅ Реализовано | [prop-100-ssrf-dns-rebinding.md](./prop-100-ssrf-dns-rebinding.md) |
 | PROP-104 | Внешний транспорт событий: публикация между репликами control plane | 🧩 Предложение | [prop-104-external-event-transport.md](./prop-104-external-event-transport.md) |
 | PROP-105 | Координация в нескольких репликах: сессии, очередь, общее состояние | 🧩 Предложение | [prop-105-multi-replica-coordination.md](./prop-105-multi-replica-coordination.md) |
 | PROP-109 | Централизация внешних агентных систем (федерация) | 🧩 Предложение | [prop-109-agent-system-federation.md](./prop-109-agent-system-federation.md) |
@@ -178,6 +178,7 @@
 | PROP-092 | [ADR-092](./adr-092-instance-lifecycle-maintenance.md) | принято |
 | PROP-094 | [ADR-094](./adr-094-observability-metrics.md) | принято |
 | PROP-096 | [ADR-111](./adr-111-background-subagent-sessions.md) | принято |
+| PROP-100 | [ADR-158](./adr-158-egress-pinned-address.md) | принято 2026-12-11: пиннинг проверенного адреса (вариант B), дефекты 1–3 были закрыты 2026-10-17 |
 | PROP-097 | [ADR-113](./adr-113-background-processes.md) | принято |
 | PROP-098 | [ADR-104](./adr-104-mid-turn-steering.md) | принято |
 | PROP-099 | [ADR-120](./adr-120-memory-budget.md) | принято |
