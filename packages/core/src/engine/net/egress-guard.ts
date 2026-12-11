@@ -41,6 +41,8 @@ import {
 import type { HostResolver } from '../mcp/network-policy.js';
 import { egressFetch } from '../../security/tls.js';
 import { shouldProxyUrl } from '../../security/proxy-state.js';
+import { createPinnedDispatcher, findPinnedDenial } from './pinned-fetch.js';
+import type { EgressPinnedDeniedError } from './pinned-fetch.js';
 
 /** Подменяемая реализация `fetch` (тесты/инъекция транспорта). */
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -185,6 +187,14 @@ export interface EgressCheckOptions {
    * только прокси).
    */
   proxied?: boolean;
+  /**
+   * PROP-100: адресную сверку (DNS + CIDR) выполняет **пиннинг на коннекте**
+   * (`connect.lookup` в `pinned-fetch.ts`) — здесь только DNS-независимая часть
+   * (схема, hostname-исключения, локальные имена). Так резолв на хоп ровно
+   * один, и он же — источник адреса соединения. Для IP-литералов игнорируется
+   * (DNS нет — сверка остаётся здесь).
+   */
+  deferAddressCheck?: boolean;
 }
 
 export type EgressCheckResult =
@@ -269,6 +279,23 @@ export async function checkEgressUrl(
     return { allowed: true, url: parsed, matchedRule: rule, proxied: true };
   }
 
+  // PROP-100: адресную часть проверит пиннинг на коннекте — здесь только то,
+  // что не требует DNS (иначе на хоп было бы два резолва, и адрес соединения
+  // мог бы отличаться от проверенного). Семантика deny/allow по адресам и
+  // multi-A (один запрещённый адрес рушит соединение) остаётся за пиннингом.
+  if (options.deferAddressCheck && isIP(host) === 0) {
+    const exception = findHostException(host, policy.exceptions);
+    if (exception) return { allowed: true, url: parsed, matchedRule: exception };
+    if (isLocalHostname(host)) {
+      return {
+        allowed: false,
+        reason: `Хост "${host}" запрещён (loopback/private/link-local/local)`,
+        matchedRule: 'local-hostname',
+      };
+    }
+    return { allowed: true, url: parsed };
+  }
+
   const result = await evaluateMcpNetworkAccess(parsed.toString(), policy, {
     resolveHost: options.resolveHost,
   });
@@ -348,6 +375,18 @@ export interface EgressFetchOptions {
   log?: EgressLogSink;
   /** Источник времени (тесты). */
   now?: () => number;
+  /**
+   * PROP-100: транспорт гарантированно применяет пиннинг (передаёт
+   * `init.dispatcher` в `egressFetch`). Нужно обёрткам над `egressFetch`
+   * (`fetchText` добавляет таймаут), у которых ссылка не совпадает с
+   * `egressFetch`; без флага для таких транспортов работает обычная DNS-сверка.
+   */
+  pinTransport?: boolean;
+  /**
+   * PROP-100: наблюдаемость пиннинга — вызывается при отказе резолва на коннекте
+   * (тот же случай, что пишется в журнал как `pinned_denied`).
+   */
+  onPinDenied?: (error: EgressPinnedDeniedError) => void;
   /**
    * Host-binding секретных заголовков (ADR-105 §7): при редиректе на хост с
    * **другим origin** заголовки `authorization`/`proxy-authorization`/
@@ -435,6 +474,17 @@ export async function fetchWithEgressGuard(
     ((input, requestInit) =>
       egressFetch(input, requestInit, { onVia: (via) => { currentVia = via; } }));
   const now = options.now ?? Date.now;
+  /**
+   * PROP-100: пиннинг включается только там, где его точно применит транспорт:
+   * дефолтный транспорт (он сам `egressFetch`) либо `egressFetch`/обёртка над
+   * ним с явным `pinTransport`. Иначе (тестовая подмена транспорта, чужой
+   * `fetch`) адресную сверку выполняет сам guard — DNS-сверка не пропускается.
+   */
+  const transportsPin =
+    options.fetchImpl === undefined ||
+    options.fetchImpl === egressFetch ||
+    options.pinTransport === true;
+  const pinActive = !options.skipPolicy && options.policy !== undefined && transportsPin;
   const method = init.method ?? 'GET';
   let current = rawUrl;
   // ADR-105 §7: host-binding секретных заголовков. Origin исходного URL —
@@ -464,11 +514,16 @@ export async function fetchWithEgressGuard(
       return response;
     }
     let check: EgressCheckResult | undefined;
+    // PROP-100: DIRECT-хоп не через прокси и без IP-литерала — адресную часть
+    // проверяет пиннинг на коннекте, здесь резолва нет (ровно один на хоп).
+    const hopHost = hostFromUrl(current) ?? target.host;
+    const pinning = pinActive && !proxied && isIP(hopHost) === 0;
     if (!options.skipPolicy) {
       check = await checkEgressUrl(current, options.policy, {
         resolveHost: options.resolveHost,
         requireHttps: options.requireHttps,
         proxied,
+        deferAddressCheck: pinning,
       });
       if (!check.allowed) {
         await recordEgress(options, {
@@ -485,10 +540,43 @@ export async function fetchWithEgressGuard(
       }
     }
 
+    let hopDispatchInit = buildHopInit(init, current, originalOrigin, bindSecretHeaders);
+    if (pinning) {
+      // Проверка и коннект сближаются: адрес соединения = проверенный адрес
+      // (`connect.lookup`), второй резолв вне policy-хука не выполняется.
+      hopDispatchInit = {
+        ...hopDispatchInit,
+        dispatcher: await createPinnedDispatcher({
+          policy: options.policy!,
+          host: hopHost,
+          ...(options.resolveHost !== undefined ? { resolveHost: options.resolveHost } : {}),
+          ...(options.onPinDenied !== undefined ? { onDenied: options.onPinDenied } : {}),
+          now,
+        }),
+      } as unknown as RequestInit;
+    }
+
     let response: Response;
     try {
-      response = await fetchImpl(current, buildHopInit(init, current, originalOrigin, bindSecretHeaders));
+      response = await fetchImpl(current, hopDispatchInit);
     } catch (err) {
+      // PROP-100: резолв при коннекте вернул адрес вне политики — это **отказ
+      // политики**, а не сетевая ошибка: журнал `blocked`/`pinned_denied`,
+      // наружу — `EgressBlockedError` (потребители различают их по типу).
+      const denial = findPinnedDenial(err);
+      if (denial) {
+        await recordEgress(options, {
+          host: target.host,
+          url: target.url,
+          method,
+          status: 'blocked',
+          via: currentVia,
+          reason: 'pinned_denied',
+          ...(denial.matchedRule !== undefined ? { matchedRule: denial.matchedRule } : {}),
+          durationMs: Math.max(0, now() - started),
+        });
+        throw new EgressBlockedError(denial.message, denial.matchedRule);
+      }
       const reason = err instanceof Error ? err.message : String(err);
       await recordEgress(options, {
         host: target.host,

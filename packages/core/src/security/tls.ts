@@ -150,6 +150,15 @@ export class TlsDependencyUnavailableError extends Error {
   }
 }
 
+/**
+ * Активное TLS-доверие процесса (PROP-100): нужно точкам, которые строят **свой**
+ * dispatcher и обязаны сохранить то же доверие (пиннинг адреса — `engine/net/pinned-fetch.ts`).
+ * До инициализации — базовое доверие процесса (системные корни).
+ */
+export function getActiveTlsTrust(): TlsTrust {
+  return _trust ?? { rejectUnauthorized: true };
+}
+
 /** `true`, если доверие явно сконфигурировано (есть CA/клиентский серт либо проверка серта выключена). */
 export function isTlsTrustConfigured(trust?: TlsTrust): boolean {
   const t = trust ?? _trust;
@@ -342,7 +351,11 @@ export function egressFetch(
   init?: RequestInit,
   deps: EgressFetchDeps = {},
 ): Promise<Response> {
-  const dispatcher = deps.dispatcher !== undefined ? deps.dispatcher : _dispatcher;
+  // PROP-100: явный диспетчер можно передать и через `init` — так пиннинг-транспорт
+  // доезжает до call-site'ов, передающих `egressFetch` как `FetchLike`.
+  const fromInit = (init as { dispatcher?: unknown } | undefined)?.dispatcher;
+  const dispatcher =
+    deps.dispatcher !== undefined ? deps.dispatcher : fromInit !== undefined ? fromInit : _dispatcher;
   if (dispatcher === null || dispatcher === undefined) {
     // Диспетчер не задан — прежнее поведение: системный `fetch` без dispatcher.
     const impl = deps.fetchImpl ?? (globalThis.fetch as FetchLike);

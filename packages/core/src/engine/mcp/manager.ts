@@ -595,12 +595,19 @@ export class McpManager {
       return this._executorSource.createClient(name);
     }
     if (this._createClientFactory) return this._createClientFactory(name, config);
+    // PROP-100: запись под сетевой политикой (пользовательская/community) получает
+    // живой резолвер политики — транспорт пиннит проверенный адрес в `connect.lookup`.
+    // Instance-серверы/серверы исполнителя доверенные (`_assertNetworkAllowed` их
+    // не проверяет) — пиннинг к ним не применяется.
+    const origin = this._serverOrigins.get(name);
+    const policyScoped = origin !== undefined && origin !== 'instance';
     return new McpClient(name, config, {
       credentialSource: this._credentialSource,
       // PROP-145: секрет vault + скоуп записи реестра (проверка «instance-запись
       // не использует проектный секрет» — правило в `secret-auth.ts`).
       secretSource: this._secretSource,
       recordScope: this._recordScopeOf(name),
+      ...(policyScoped ? { networkPolicy: () => this._resolveNetworkPolicy() } : {}),
     });
   }
 

@@ -6,6 +6,7 @@ import {
   webFetchTool,
   _setWebFetchHostResolver,
   _setWebFetchBodyCap,
+  _setWebEgressTransport,
 } from './web.js';
 import { t } from '../system-messages.js';
 import { configureEgressRuntime, resetEgressRuntime } from '../net/egress-runtime.js';
@@ -13,6 +14,18 @@ import { attachmentsConfigSchema } from '@itphx/synth-shared';
 import type { AttachmentsConfig, ToolContext } from '@itphx/synth-shared';
 import { AttachmentService } from '../attachments/service.js';
 import { MemoryBlobStore } from '../../storage/memory/content.js';
+import type { FetchLike } from '../net/egress-guard.js';
+
+/**
+ * Подмена **транспорта** web-инструментов (PROP-100): шов egress-guard.
+ *
+ * Раньше тесты подменяли глобальный `fetch`, потому что транспорт по умолчанию
+ * брал его. Теперь транспорт по умолчанию — `egressFetch` с пиннингом адреса
+ * (`connect.lookup`), и подмена глобального `fetch` до него не доезжает. Шов
+ * задаёт транспорт явно; пиннинг к чужому транспорту не применяется (адресную
+ * сверку выполняет сам guard), поэтому тесты остаются герметичными.
+ */
+const stubEgressFetch = (impl: FetchLike): void => _setWebEgressTransport(impl);
 
 // Тестовый DNS-резолвер SSRF-проверки web_fetch: все хосты, кроме localhost,
 // считаются публичными (иначе проверка уйдёт в реальный DNS и заблокирует
@@ -103,6 +116,7 @@ const BING_HTML_FIXTURE = `<!DOCTYPE html>
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  _setWebEgressTransport(undefined);
   _setWebFetchHostResolver(undefined);
   _setWebFetchBodyCap(undefined);
   resetEgressRuntime();
@@ -164,7 +178,7 @@ describe('webSearchTool', () => {
       status: 200,
       headers: { 'content-type': 'text/html' },
     }));
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const result = await webSearchTool.execute({ query: 'example domain' }, {
       sessionId: 's1',
@@ -182,7 +196,7 @@ describe('webSearchTool', () => {
   });
 
   it('возвращает ошибку при сетевом сбое', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network down'); }));
+    stubEgressFetch(vi.fn(async () => { throw new Error('network down'); }));
 
     const result = await webSearchTool.execute({ query: 'test' }, {
       sessionId: 's1',
@@ -201,7 +215,7 @@ describe('webSearchTool', () => {
       }
       return new Response(BING_HTML_FIXTURE, { status: 200, headers: { 'content-type': 'text/html' } });
     });
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const result = await webSearchTool.execute({ query: 'example domain' }, {
       sessionId: 's1',
@@ -221,7 +235,7 @@ describe('webSearchTool', () => {
       }
       return new Response('Server Error', { status: 500, headers: { 'content-type': 'text/plain' } });
     });
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const result = await webSearchTool.execute({ query: 'test' }, {
       sessionId: 's1',
@@ -250,7 +264,7 @@ describe('webFetchTool', () => {
       status: 200,
       headers: { 'content-type': 'text/plain' },
     }));
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const result = await webFetchTool.execute({ url: 'https://internal.example/x' }, makeCtx());
 
@@ -267,7 +281,7 @@ describe('webFetchTool', () => {
       },
     });
     const fetchMock = vi.fn(async () => new Response('ok', { status: 200 }));
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const result = await webFetchTool.execute({ url: 'https://internal.example/x' }, makeCtx());
 
@@ -285,7 +299,7 @@ describe('webFetchTool', () => {
       }
       return Promise.resolve(new Response('Not Found', { status: 404, headers: { 'content-type': 'text/plain' } }));
     });
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const result = await webFetchTool.execute(
       { url: 'https://ok.example', urls: ['https://ok.example', 'https://broken.example'] },
@@ -300,7 +314,7 @@ describe('webFetchTool', () => {
   });
 
   it('очищает HTML: убирает script/style и схлопывает пустые строки', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+    stubEgressFetch(vi.fn(async () => new Response(
       '<html><head><style>body{color:red}</style></head><body><script>alert(1)</script><p>Text</p><p>More</p></body></html>',
       { status: 200, headers: { 'content-type': 'text/html' } },
     )));
@@ -321,7 +335,7 @@ describe('webFetchTool', () => {
       status: 200,
       headers: { 'content-type': 'text/plain' },
     }));
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const result = await webFetchTool.execute(
       { urls: ['https://one.example', 'https://two.example'] },
@@ -335,7 +349,7 @@ describe('webFetchTool', () => {
 
   it('возвращает ошибку, если не указаны ни url, ни urls', async () => {
     const fetchMock = vi.fn(async () => new Response('ok'));
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const result = await webFetchTool.execute(
       {},
@@ -352,7 +366,7 @@ describe('webFetchTool', () => {
       status: 200,
       headers: { 'content-type': 'text/plain' },
     }));
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const result = await webFetchTool.execute(
       { url: 'example.com' },
@@ -366,7 +380,7 @@ describe('webFetchTool', () => {
 
   it('SSRF: приватный/loopback адрес блокируется без сетевого вызова', async () => {
     const fetchMock = vi.fn(async () => new Response('secret', { status: 200 }));
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const result = await webFetchTool.execute(
       { urls: ['http://127.0.0.1/admin', 'http://169.254.169.254/latest/meta-data', 'http://localhost/x'] },
@@ -379,7 +393,7 @@ describe('webFetchTool', () => {
 
   it('SSRF: не-http(s) схема блокируется', async () => {
     const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const result = await webFetchTool.execute(
       { url: 'ftp://example.com/x' },
@@ -400,7 +414,7 @@ describe('webFetchTool', () => {
       }
       return new Response('should-not-be-fetched', { status: 200 });
     });
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const result = await webFetchTool.execute(
       { url: 'https://public.example/start' },
@@ -428,7 +442,7 @@ describe('webFetchTool', () => {
       }
       throw new Error(`unexpected fetch: ${String(url)}`);
     });
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const result = await webFetchTool.execute(
       { url: 'https://public.example/start' },
@@ -445,11 +459,12 @@ describe('webFetchTool', () => {
 describe('web tools — прерывание по «Стоп» (abortSignal)', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    _setWebEgressTransport(undefined);
   });
 
   it('web_fetch: abort во время fetch — tool_result содержит маркер прерывания', async () => {
     const fetchMock = hangingFetchMock();
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const ac = new AbortController();
     const promise = webFetchTool.execute({ url: 'https://slow.example' }, makeCtx({ abortSignal: ac.signal }));
@@ -469,7 +484,7 @@ describe('web tools — прерывание по «Стоп» (abortSignal)', (
 
   it('web_fetch: pre-aborted — fetch не вызывается, мгновенный маркер прерывания', async () => {
     const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const ac = new AbortController();
     ac.abort();
@@ -496,7 +511,7 @@ describe('web tools — прерывание по «Стоп» (abortSignal)', (
       }
       return hanging(url, init);
     });
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const ac = new AbortController();
     const promise = webFetchTool.execute(
@@ -517,7 +532,7 @@ describe('web tools — прерывание по «Стоп» (abortSignal)', (
 
   it('web_search: abort во время DuckDuckGo — фолбэк на Bing не выполняется, маркер прерывания', async () => {
     const fetchMock = hangingFetchMock();
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const ac = new AbortController();
     const promise = webSearchTool.execute({ query: 'test' }, makeCtx({ abortSignal: ac.signal }));
@@ -536,7 +551,7 @@ describe('web tools — прерывание по «Стоп» (abortSignal)', (
 
   it('web_search: pre-aborted — fetch не вызывается', async () => {
     const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const ac = new AbortController();
     ac.abort();
@@ -622,7 +637,7 @@ function streamResponse(
 describe('webFetchTool — include_media (ADR-115)', () => {
   it('image/png с include_media: вложение в результате + текст с плейсхолдером', async () => {
     const env = makeAttachmentsEnv();
-    vi.stubGlobal('fetch', vi.fn(async () => binaryResponse(PNG_BYTES, 'image/png')));
+    stubEgressFetch(vi.fn(async () => binaryResponse(PNG_BYTES, 'image/png')));
 
     const result = await webFetchTool.execute(
       { url: 'https://cdn.example/picture.png', include_media: true },
@@ -645,7 +660,7 @@ describe('webFetchTool — include_media (ADR-115)', () => {
 
   it('application/pdf с include_media: вложение типа file', async () => {
     const env = makeAttachmentsEnv();
-    vi.stubGlobal('fetch', vi.fn(async () => binaryResponse(PDF_BYTES, 'application/pdf')));
+    stubEgressFetch(vi.fn(async () => binaryResponse(PDF_BYTES, 'application/pdf')));
 
     const result = await webFetchTool.execute(
       { url: 'https://cdn.example/doc.pdf', include_media: true },
@@ -659,7 +674,7 @@ describe('webFetchTool — include_media (ADR-115)', () => {
 
   it('имя из Content-Disposition приоритетнее пути URL', async () => {
     const env = makeAttachmentsEnv();
-    vi.stubGlobal('fetch', vi.fn(async () => binaryResponse(PNG_BYTES, 'image/png', {
+    stubEgressFetch(vi.fn(async () => binaryResponse(PNG_BYTES, 'image/png', {
       'content-disposition': 'attachment; filename="shot-01.png"',
     })));
 
@@ -676,7 +691,7 @@ describe('webFetchTool — include_media (ADR-115)', () => {
     const { response, getReader } = streamResponse(PNG_BYTES, 'image/png', {
       'content-length': '1000000',
     });
-    vi.stubGlobal('fetch', vi.fn(async () => response));
+    stubEgressFetch(vi.fn(async () => response));
 
     const result = await webFetchTool.execute(
       { url: 'https://cdn.example/huge.png', include_media: true },
@@ -692,7 +707,7 @@ describe('webFetchTool — include_media (ADR-115)', () => {
 
   it('превышение лимита без content-length — чтение обрывается по капу', async () => {
     const env = makeAttachmentsEnv({ maxBytesPerFile: 8 });
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+    stubEgressFetch(vi.fn(async () => new Response(
       new ReadableStream<Uint8Array>({
         start(controller) {
           controller.enqueue(new Uint8Array(PNG_BYTES.subarray(0, 6)));
@@ -716,7 +731,7 @@ describe('webFetchTool — include_media (ADR-115)', () => {
   it('attachments.enabled=false — отказ с причиной, тело не читается', async () => {
     const env = makeAttachmentsEnv({ enabled: false });
     const { response, getReader } = streamResponse(PNG_BYTES, 'image/png');
-    vi.stubGlobal('fetch', vi.fn(async () => response));
+    stubEgressFetch(vi.fn(async () => response));
 
     const result = await webFetchTool.execute(
       { url: 'https://cdn.example/picture.png', include_media: true },
@@ -732,7 +747,7 @@ describe('webFetchTool — include_media (ADR-115)', () => {
   it('MIME вне allowlist (SVG) — отказ сервиса, вызов не падает', async () => {
     const env = makeAttachmentsEnv();
     const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
-    vi.stubGlobal('fetch', vi.fn(async () => binaryResponse(svg, 'image/svg+xml')));
+    stubEgressFetch(vi.fn(async () => binaryResponse(svg, 'image/svg+xml')));
 
     const result = await webFetchTool.execute(
       { url: 'https://cdn.example/logo.svg', include_media: true },
@@ -747,7 +762,7 @@ describe('webFetchTool — include_media (ADR-115)', () => {
 
   it('нет attachmentService — причина в тексте, без падения', async () => {
     const fetchMock = vi.fn(async () => binaryResponse(PNG_BYTES, 'image/png'));
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const result = await webFetchTool.execute(
       { url: 'https://cdn.example/picture.png', include_media: true },
@@ -762,7 +777,7 @@ describe('webFetchTool — include_media (ADR-115)', () => {
   it('include_media=false: бинарь не читается и не декодируется как текст', async () => {
     const env = makeAttachmentsEnv();
     const { response, getReader } = streamResponse(PNG_BYTES, 'image/png');
-    vi.stubGlobal('fetch', vi.fn(async () => response));
+    stubEgressFetch(vi.fn(async () => response));
 
     const result = await webFetchTool.execute(
       { url: 'https://cdn.example/picture.png' },
@@ -792,7 +807,7 @@ describe('webFetchTool — include_media (ADR-115)', () => {
         headers: { 'content-type': 'text/html' },
       });
     });
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const result = await webFetchTool.execute(
       {
@@ -821,7 +836,7 @@ describe('webFetchTool — include_media (ADR-115)', () => {
       status: 302,
       headers: { location: 'https://internal.example/secret.png' },
     }));
-    vi.stubGlobal('fetch', fetchMock);
+    stubEgressFetch(fetchMock);
 
     const result = await webFetchTool.execute(
       { url: 'https://cdn.example/picture.png', include_media: true },
@@ -850,7 +865,7 @@ const FORMAT_PAGE_HTML = `<!DOCTYPE html>
 describe('webFetchTool — тело ответа (кап и таймаут)', () => {
   it('кап по content-length: тело читается целиком, но в тексте — маркер усечения', async () => {
     _setWebFetchBodyCap(64);
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('short body', {
+    stubEgressFetch(vi.fn(async () => new Response('short body', {
       status: 200,
       headers: { 'content-type': 'text/plain', 'content-length': '1000000' },
     })));
@@ -873,7 +888,7 @@ describe('webFetchTool — тело ответа (кап и таймаут)', ()
         controller.close();
       },
     });
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(body, {
+    stubEgressFetch(vi.fn(async () => new Response(body, {
       status: 200,
       headers: { 'content-type': 'text/plain' },
     })));
@@ -890,7 +905,7 @@ describe('webFetchTool — тело ответа (кап и таймаут)', ()
   it('таймаут покрывает чтение тела: медленный ответ даёт блок таймаута', async () => {
     // Тело ответа так и не приходит — заголовки уже получены.
     const body = new ReadableStream<Uint8Array>({ start() { /* без данных */ } });
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(body, {
+    stubEgressFetch(vi.fn(async () => new Response(body, {
       status: 200,
       headers: { 'content-type': 'text/plain' },
     })));
@@ -908,7 +923,7 @@ describe('webFetchTool — тело ответа (кап и таймаут)', ()
     _setWebFetchBodyCap(4);
     // 'a' + 'é' (2 байта) + 'bc' — на границе капа символ режется пополам.
     const bytes = new Uint8Array([0x61, 0xc3, 0xa9, 0x62, 0x63]);
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(bytes, {
+    stubEgressFetch(vi.fn(async () => new Response(bytes, {
       status: 200,
       headers: { 'content-type': 'text/plain' },
     })));
@@ -922,7 +937,7 @@ describe('webFetchTool — тело ответа (кап и таймаут)', ()
 
 describe('webFetchTool — формат вывода', () => {
   it('markdown отличается от text: заголовок, список, ссылка, жирный', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(FORMAT_PAGE_HTML, {
+    stubEgressFetch(vi.fn(async () => new Response(FORMAT_PAGE_HTML, {
       status: 200,
       headers: { 'content-type': 'text/html' },
     })));
@@ -951,7 +966,7 @@ describe('webFetchTool — формат вывода', () => {
   });
 
   it('html — сырой ответ с тегами', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(FORMAT_PAGE_HTML, {
+    stubEgressFetch(vi.fn(async () => new Response(FORMAT_PAGE_HTML, {
       status: 200,
       headers: { 'content-type': 'text/html' },
     })));
@@ -969,7 +984,7 @@ describe('webFetchTool — формат вывода', () => {
 
 describe('webSearchTool — причины отказа провайдера', () => {
   it('HTTP 429 → ключ web.search_rate_limited', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('Too Many Requests', { status: 429 })));
+    stubEgressFetch(vi.fn(async () => new Response('Too Many Requests', { status: 429 })));
 
     const result = await webSearchTool.execute({ query: 'test' }, makeCtx());
 
@@ -978,7 +993,7 @@ describe('webSearchTool — причины отказа провайдера', (
   });
 
   it('HTTP 401 → ключ web.search_auth_failed', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('Unauthorized', { status: 401 })));
+    stubEgressFetch(vi.fn(async () => new Response('Unauthorized', { status: 401 })));
 
     const result = await webSearchTool.execute({ query: 'test' }, makeCtx());
 
@@ -987,7 +1002,7 @@ describe('webSearchTool — причины отказа провайдера', (
   });
 
   it('прочие HTTP-ошибки — код ответа в тексте', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('Boom', { status: 503 })));
+    stubEgressFetch(vi.fn(async () => new Response('Boom', { status: 503 })));
 
     const result = await webSearchTool.execute({ query: 'test' }, makeCtx());
 
@@ -996,7 +1011,7 @@ describe('webSearchTool — причины отказа провайдера', (
   });
 
   it('пустой результат — подсказка переформулировать запрос', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('<html><body><p>no results</p></body></html>', {
+    stubEgressFetch(vi.fn(async () => new Response('<html><body><p>no results</p></body></html>', {
       status: 200,
       headers: { 'content-type': 'text/html' },
     })));

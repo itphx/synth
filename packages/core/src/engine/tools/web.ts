@@ -7,6 +7,7 @@ import { isAborted, isAbortError, signalAborted, abortedResult } from './abort.j
 import { AttachmentError, type AttachmentService } from '../attachments/service.js';
 import { EgressBlockedError, fetchWithEgressGuard } from '../net/egress-guard.js';
 import type { EgressLogSink } from '../net/egress-guard.js';
+import type { FetchLike } from '../net/egress-guard.js';
 import { egressFetch } from '../../security/tls.js';
 import { resolveToolsEgressPolicy, currentEgressLog } from '../net/egress-runtime.js';
 import type { EgressPolicy } from '@itphx/synth-shared';
@@ -218,7 +219,7 @@ async function duckDuckGoSearch(
         {
           policy: egress?.policy ?? await resolveToolsEgressPolicy(),
           resolveHost: _hostResolver,
-          fetchImpl: egressFetch,
+          fetchImpl: egressTransport(),
           scope: 'web_search',
           ...(egress?.log ? { log: egress.log } : {}),
           ...(egress?.sessionId ? { sessionId: egress.sessionId } : {}),
@@ -321,7 +322,7 @@ async function bingSearch(
       {
         policy: egress?.policy ?? await resolveToolsEgressPolicy(),
         resolveHost: _hostResolver,
-        fetchImpl: egressFetch,
+        fetchImpl: egressTransport(),
         scope: 'web_search',
         ...(egress?.log ? { log: egress.log } : {}),
         ...(egress?.sessionId ? { sessionId: egress.sessionId } : {}),
@@ -552,9 +553,29 @@ export function htmlToMarkdown(html: string): string {
  */
 let _hostResolver: HostResolver | undefined;
 
+/** Тестовый транспорт web-инструментов (`undefined` — `egressFetch`). */
+let _egressTransport: FetchLike | undefined;
+
 /** Тестовый seam: подмена DNS-резолвера SSRF-проверки web_fetch. */
 export function _setWebFetchHostResolver(resolver: HostResolver | undefined): void {
   _hostResolver = resolver;
+}
+
+/**
+ * Тестовый seam: подмена **транспорта** исходящих запросов web-инструментов.
+ *
+ * По умолчанию (не задан) — `egressFetch`: единое доверие TLS/CA и пиннинг адреса
+ * (PROP-100: guard подменяет диспетчер на проверенный `connect.lookup`). Если
+ * задан другой транспорт, пиннинг к нему не применяется — адресную сверку
+ * выполняет сам guard (полная DNS-проверка).
+ */
+export function _setWebEgressTransport(transport: FetchLike | undefined): void {
+  _egressTransport = transport;
+}
+
+/** Действующий транспорт web-инструментов (по умолчанию `egressFetch`). */
+function egressTransport(): FetchLike {
+  return _egressTransport ?? egressFetch;
 }
 
 /**
@@ -575,7 +596,7 @@ function fetchWithSsrfGuard(
       policy,
       resolveHost: _hostResolver,
       maxHops: MAX_REDIRECTS,
-      fetchImpl: egressFetch,
+      fetchImpl: egressTransport(),
       scope: 'web_fetch',
       ...(extra.log ? { log: extra.log } : {}),
       ...(extra.sessionId ? { sessionId: extra.sessionId } : {}),

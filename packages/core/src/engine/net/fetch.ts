@@ -19,6 +19,7 @@ import type { FetchLike } from './egress-guard.js';
 import type { HostResolver } from '../mcp/network-policy.js';
 import type { EgressPolicy, EgressRequestScope } from '@itphx/synth-shared';
 import { resolveToolsEgressPolicy, currentEgressLog } from './egress-runtime.js';
+import { egressFetch } from '../../security/tls.js';
 
 // Обратная совместимость: SSRF-примитивы и тип транспорта жили здесь.
 export { isBlockedHost, isBlockedIp } from './egress-guard.js';
@@ -128,6 +129,12 @@ export async function fetchText(
         resolveHost: opts.resolveHost,
         maxHops: opts.maxHops,
         fetchImpl: (input, init) => fetchWithTimeout(input, init ?? {}, opts.fetchImpl, opts.timeoutMs),
+        // PROP-100: таймаут-обёртка вокруг `egressFetch` применяет пиннинг
+        // (`init.dispatcher` доезжает до транспорта), поэтому адресная сверка
+        // уходит в `connect.lookup` — ровно один резолв на хоп. Для чужого
+        // `fetchImpl` (тесты/другой транспорт) флаг не ставится: DNS-сверку
+        // выполняет сам guard.
+        ...(opts.fetchImpl === egressFetch ? { pinTransport: true } : {}),
         ...(opts.scope ? { scope: opts.scope } : {}),
         ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
         ...(opts.projectId ? { projectId: opts.projectId } : {}),

@@ -1,7 +1,7 @@
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import type { Transport } from '@modelcontextprotocol/client';
-import type { McpServerConfig } from '@itphx/synth-shared';
+import type { McpNetworkPolicy, McpServerConfig } from '@itphx/synth-shared';
 import {
   SYNTH_VERSION,
   mcpSecretEnvConflictMessage,
@@ -12,6 +12,7 @@ import { info, warning, error } from '../../logger.js';
 import { egressFetch, getTlsCaPath } from '../../security/tls.js';
 import { mcpProxyEnv } from '../../security/proxy-state.js';
 import { createCredentialFetch, type McpCredentialSource } from './credential-auth.js';
+import { createPinnedFetch } from '../net/pinned-fetch.js';
 import type { McpSecretSource } from './secret-auth.js';
 import type { SecretConsumer } from '../../security/can-use-secret.js';
 
@@ -108,6 +109,16 @@ export interface McpClientOptions {
    * динамический Bearer гибрида (PROP-125 §2).
    */
   fetch?: typeof fetch | undefined;
+  /**
+   * PROP-100: живой резолвер сетевой политики MCP (`mcp.networkPolicy`).
+   *
+   * Задан — HTTP-транспорт получает пиннинг адреса (`createPinnedFetch`):
+   * резолв и сверка адреса выполняются в `connect.lookup`, соединение идёт только
+   * по проверенному адресу (`McpManager` передаёт резолвер только для
+   * пользовательских/community-записей — instance-серверы доверенные).
+   * Не задан — прежнее поведение (`egressFetch`, адресная проверка до коннекта).
+   */
+  networkPolicy?: (() => Promise<McpNetworkPolicy | undefined>) | undefined;
 }
 
 /**
@@ -333,6 +344,8 @@ export class McpClient {
   private readonly _attachmentLimits: McpAttachmentLimits;
   /** PROP-125: транспорт HTTP-запросов (релей гибрида); по умолчанию — `egressFetch`. */
   private readonly _fetch: typeof fetch | undefined;
+  /** PROP-100: живой резолвер сетевой политики для пиннинга адреса (MCP-HTTP). */
+  private readonly _networkPolicy: (() => Promise<McpNetworkPolicy | undefined>) | undefined;
   /**
    * Workstream C: общий in-flight reconnect после истечения MCP-сессии.
    * Параллельные вызовы ждут один и тот же цикл disconnect→connect.
@@ -350,6 +363,7 @@ export class McpClient {
     this._recordScope = opts.recordScope ?? { scope: 'instance', projectId: null };
     this._attachmentLimits = opts.attachmentLimits ?? {};
     this._fetch = opts.fetch;
+    this._networkPolicy = opts.networkPolicy;
   }
 
   get name(): string {
@@ -644,7 +658,14 @@ export class McpClient {
     // задаётся явно (динамический Bearer) — иначе он тоже идёт через egress.
     const headers = this._config.headers;
     const auth = this._config.auth;
-    const baseFetch: typeof fetch = this._fetch ?? egressFetch;
+    // PROP-100: для записей под сетевой политикой транспорт пиннит адрес
+    // (`connect.lookup`): SDK зовёт `fetch` на каждый запрос, и сколько бы раз DNS
+    // ни ответил по-другому, соединение идёт только на проверенный адрес. При
+    // прокси адрес резолвит прокси (ADR-099 п. 15/18) — решает `createPinnedFetch`.
+    const pinnedFetch: typeof fetch | undefined = this._networkPolicy
+      ? (createPinnedFetch({ resolvePolicy: this._networkPolicy }) as unknown as typeof fetch)
+      : undefined;
+    const baseFetch: typeof fetch = this._fetch ?? pinnedFetch ?? egressFetch;
 
     // ADR-105 (Ф3): коннектор с `auth.kind='credential'` авторизуется токеном
     // из слоя доступов — он подставляется в **каждый** запрос транспорта

@@ -23,7 +23,13 @@ export interface McpNetworkCheckResult {
 
 export type HostResolver = (host: string) => Promise<string[]>;
 
-const defaultResolve: HostResolver = async (host) => {
+/**
+ * Системный резолвер по умолчанию (`dns.lookup` со всеми A/AAAA).
+ *
+ * Экспортируется, чтобы другие точки адресной проверки (пиннинг коннекта,
+ * PROP-100) резолвили **тем же** способом и не заводили вторую копию резолвера.
+ */
+export const defaultHostResolver: HostResolver = async (host) => {
   const records = await lookup(host, { all: true });
   return records.map((r) => r.address);
 };
@@ -309,7 +315,7 @@ export async function evaluateMcpNetworkAccess(
     addresses = [host];
   } else {
     try {
-      addresses = await (options?.resolveHost ?? defaultResolve)(host);
+      addresses = await (options?.resolveHost ?? defaultHostResolver)(host);
     } catch {
       return { allowed: false, reason: `Не удалось определить IP хоста "${host}"` };
     }
