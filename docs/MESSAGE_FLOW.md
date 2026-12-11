@@ -1484,7 +1484,7 @@ sequenceDiagram
    (`activity.type`). Иначе после нажатия «Повторить» плашка висела бы всё продолжение хода:
    `status.last_turn` переписывает финализатор только по финалу, а до него в нём остаётся
    прежний `outcome: 'error'`. У причин-ограничителей (`steps_limit`, `context_budget`,
-   `output_limit`, `denied`, `stopped_by_user`, `restart`, `orphaned`) плашки нет: повтор упрётся
+   `output_limit`, `denied`, `stopped_by_user`, `restart`, `orphaned`, `budget_exhausted`) плашки нет: повтор упрётся
    в тот же предел, а сам факт остановки уже виден durable-записью `execution_stopped` в ленте.
 
    В **архивной** сессии (`archived_at`, PROP-154 — архив read-only) плашка ведёт себя иначе:

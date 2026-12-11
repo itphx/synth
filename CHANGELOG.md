@@ -20,6 +20,76 @@ What follows is a compressed, human-readable journal of the released versions wi
 notes. Every entry below is traceable either to a prepared release note or to the commits of the
 corresponding tag range.
 
+## [0.14.0] — 2026-12-11
+
+Manageable models and providers: a catalog with display names and access control, project LLM policies
+(defaults and allowlist), model balancers (ADR-156), extended provider settings with local-runner
+status, a provider load scheduler, and cost/token budgets (ADR-157). Full notes —
+[docs/releases/0.14.0.en.md](./docs/releases/0.14.0.en.md).
+
+### Added
+
+- **Model display name and comment** (`displayName`, live `description`) and a partial
+  `PATCH /api/v2/models/:id` that updates only the fields passed.
+- **Model ACL**: access by role, group and user, `denyRoles` beating any allow; five enforcement points
+  against the session owner as the single principal (list, prompt intake, WS, engine, `task`).
+- **Bulk model editing** (multi-select + atomic `POST /models/bulk`).
+- **Project LLM defaults and allowlist** (`Project.llm`): “explicit > project > instance” priority,
+  `403 AGENT_FORBIDDEN`/`MODEL_FORBIDDEN`, a soft move to the project default when the list narrows.
+- **Model balancers (ADR-156)**: `provider+model` variants, `priority`/`least_busy`/`round_robin`
+  strategies, selection at turn boundary, failover over attempted variants.
+- **Extended provider settings**: `keep_alive`, `concurrency`, `extra_body`.
+- **Local runner status**: `GET /providers/:name/status` (`/api/ps`), `running_models` in the check,
+  metric `synth_ollama_loaded_models`.
+- **Provider load scheduler**: concurrency limit per `provider:model:num_ctx`, interactive above
+  background, cancellable waiting, `provider_busy`, boot throttling, in-flight/wait metrics.
+- **Cost and token budgets (ADR-157)**: per-user/per-project defaults and overrides, UTC period, a
+  single-currency limit, soft (`budget_exhausted`) and hard (`429 BUDGET_EXHAUSTED`).
+- UI for the wave: reworked agent form, project “Models and agents” section, “Balancers” page,
+  “Limits and budgets” section, model access editor with bulk actions, extended provider settings with
+  runner status.
+
+### Changed
+
+- **The agent's model is authoritative**: a missing half is no longer mixed in from the session/parent,
+  an unresolvable pair refuses with a reason; the micro layer does not intercept a turn with an
+  explicit pair; the rule was extended to pipeline agent steps.
+- **Honest provider check**: outcomes `ok`/`degraded`/`auth_failed`/`unreachable`/`timeout`/
+  `bad_response`/`provider_error`/`not_supported`, `502` on failure, the probe chat goes through the LLM
+  Gateway, timeout from the provider config (5..60 s).
+- **Model deletion**: `409 MODEL_IN_USE` + `?force=1`, a tombstone (sync does not resurrect),
+  orphaned models listed (`orphaned`), provider deletion cascades with `200` and a summary.
+- **Provider favicon** is not requested for disabled, non-http(s) or local hosts.
+
+### Fixed
+
+- Blank login page (a value import from the `@itphx/synth-shared` root pulled `node:os`); static gate
+  `lib/shared-root-imports.test.ts`.
+- Endless catalog auto-loading on failure (back-off `catalogRetryAt`, 30 s).
+- Model selection in agent settings: the catalog `id` was written instead of the model name.
+- “Provider check always succeeds” and “a model cannot be deleted”.
+- WS `queued` frame before enqueueing; `describeUsage` under degradation; the project LLM section
+  crashing on a catalog failure; agent form layout.
+- In 0.13.12: the login form — refusals by reason, password reveal, Caps Lock, pointer-aware autofocus.
+
+### Breaking changes
+
+- PG migration **057** (`projects.llm`) — `synth migrate` before start-up.
+- `DELETE /providers/:name` — `200` + summary (was `204`); `POST /providers/:name/test` — `502`.
+- Catalog DTO: `displayName`, `access`, `orphaned`, `icon_url` (enabled public providers only).
+- Agent pairs: the missing half is not inherited; legacy `model = 'provider/name'` is normalized on read
+  (diagnostics — `synth doctor` → `agent-model-prefix`).
+- Budgets: `429 BUDGET_EXHAUSTED` with a hard limit exhausted, stop reason `budget_exhausted`, the
+  session queue stops.
+
+## [0.13.12] — 2026-12-08
+
+The login form became explainable: refusals by reason (`429 RATE_LIMITED` with a `Retry-After`
+countdown, `403 FORBIDDEN` with its own text instead of a raw HTTP code), password/API-key reveal, a
+Caps Lock hint on the label line, and autofocus only on a precise pointer (no keyboard popping up on a
+phone). Plus dev skills moved to `.synth/skills` (`.opencode` removed from the repository) and
+clarifications in the release instructions. This version has no separate notes file.
+
 ## [0.13.11] — 2026-12-08
 
 Cumulative notes for the 0.13.11 wave: 141 commits after v0.13.10. Secrets became addressable and no

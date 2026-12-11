@@ -134,7 +134,16 @@ function semverCompare(a, b) {
 }
 
 function sh(cmd, args, opts = {}) {
-  const res = spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...opts });
+  const base = { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 };
+  // Сначала прямой spawn (аргументы не переинтерпретируются оболочкой).
+  let res = spawnSync(cmd, args, { ...base, ...opts });
+  // Фоллбек: в части окружений `pnpm`/`npm` в PATH — обёртка без shebang (или `.cmd`),
+  // и прямой spawn даёт ENOEXEC («реестр недоступен?») при рабочем вызове из оболочки.
+  // Меняем только способ запуска; если шаблон аргументов содержит пробелы/кавычки —
+  // фоллбек не применяем (оболочка их переинтерпретирует и результат станет мусорным).
+  if (res.error && /ENOEXEC|EACCES/i.test(res.error.message) && args.every((a) => /^[\w@./:=+-]+$/.test(a))) {
+    res = spawnSync(`${cmd} ${args.join(' ')}`, [], { ...base, ...opts, shell: true });
+  }
   return { code: res.status ?? 1, stdout: res.stdout ?? '', stderr: res.stderr ?? '', error: res.error?.message };
 }
 

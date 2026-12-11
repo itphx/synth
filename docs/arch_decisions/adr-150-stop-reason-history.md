@@ -20,7 +20,9 @@
 `<execution_stopped reason="…" error_type="…" retryable="…" attempts="…" limit="…">` + тело (текст
 провайдера после `sanitizeProviderErrorBody`, иначе локализованный текст по причине). Причины:
 `provider_error`, `steps_limit`, `context_budget`, `stopped_by_user`, `denied`, `empty`, `output_limit`,
-`internal`, `restart`, `orphaned`.
+`internal`, `restart`, `orphaned`, **`budget_exhausted`** (ADR-157: исчерпан бюджет стоимости/токенов —
+ход доигран, но новые не стартуют; метаданные `budgetScope`/`budgetPeriod`/`budgetUsed`/`budgetCurrency`/
+`limit`).
 
 Правила: **идемпотентность** по `turn_id`/`dedupeKey` (повторный терминальный статус того же хода
 второй записи не добавляет); запись только после исчерпания ретраев или при unrecoverable —
@@ -44,7 +46,7 @@ boot-контур `server/app/deps.ts` + `backend/app/deps.ts` (отказ ав�
 showProviderBody}` — единственный источник для ленты и плашек. Отличие от исходной формулировки
 предложения (одна красная плашка на все причины) — решение владельца 2026-11-20: **«светофор»
 severity**: `error` — `provider_error`/`internal`/`empty`/`denied`/`orphaned`; `warning` —
-`steps_limit`/`context_budget`/`output_limit`/`restart`; `neutral` — `stopped_by_user`; `resumable`
+`steps_limit`/`context_budget`/`output_limit`/`restart`/`budget_exhausted`; `neutral` — `stopped_by_user`; `resumable`
 (кнопка «Продолжить») — только `provider_error`/`internal`/`empty`. Тело блока — только текст
 провайдера (`provider_error`), модель в подписи не дублируется, `attempts`/`retryable` — в тултипе.
 `steps_limit` с доставленным отчётом показывается как «завершено с ограничением»
@@ -52,7 +54,7 @@ severity**: `error` — `provider_error`/`internal`/`empty`/`denied`/`orphaned`;
 
 ## Статус в коде
 
-- нормализатор и писатель: `engine/stop-reason.ts` (10 причин, конверт, `report_delivered`),
+- нормализатор и писатель: `engine/stop-reason.ts` (11 причин, конверт, `report_delivered`),
   `engine/stop-record.ts` (`appendStopRecord`/`hasStopRecord`, дедуп, обфускация);
 - писатели — перечислены выше (8 точек в `run-cycle.ts`, 2 в `process-finalize.ts`,
   `errors.ts`, `orchestrator.ts`, `lost-records.ts`, `deps.ts` ×2);
