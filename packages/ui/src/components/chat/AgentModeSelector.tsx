@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { useAgentsStore } from '@/stores/agentsStore'
+import { useSessionsStore } from '@/stores/sessionsStore'
 import { useI18n } from '@/lib/i18n'
 import { useDevice } from '@/hooks/useDevice'
 import { useUIStore } from '@/stores/useUIStore'
@@ -23,12 +24,28 @@ interface AgentModeSelectorProps {
   sessionId: string
 }
 
+/**
+ * Проект сессии — контекст реестра агентов (п.13).
+ *
+ * `GET /agents?project_id=` отдаёт пересечение с `project.llm.allowedAgents`:
+ * селект не должен предлагать роль, которую приём промпта отклонит
+ * `403 AGENT_FORBIDDEN`. Сессия без проекта — инстансный реестр.
+ */
+function projectIdOfSession(
+  sessions: ReadonlyArray<{ id: string; project_id?: string | null }>,
+  sessionId: string,
+): string {
+  return sessions.find((session) => session.id === sessionId)?.project_id ?? ''
+}
+
 export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
   const agents = useAgentsStore(s => s.agents)
   const defaultAgentId = useAgentsStore(s => s.defaultAgentId)
   const setActiveAgentId = useAgentsStore(s => s.setActiveAgentId)
   const loadAgents = useAgentsStore(s => s.loadAgents)
   const agentsLoading = useAgentsStore(s => s.loading)
+  /** п.13: проект сессии — реестр запрашивается с `?project_id=`. */
+  const projectId = useSessionsStore((s) => projectIdOfSession(s.sessions, sessionId))
   const { t } = useI18n()
   const { deviceType } = useDevice()
   const centralNarrow = useUIStore((s) => s.centralNarrow)
@@ -44,8 +61,9 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
   const triggerGap = useTriggerGap(open && !isMobile, triggerRef)
 
   useEffect(() => {
-    loadAgents(sessionId)
-  }, [sessionId])
+    // п.13: в сессии проекта реестр сужается проектным allowlist.
+    void loadAgents(sessionId, projectId || undefined)
+  }, [sessionId, projectId])
 
   // Показ — по единому правилу (`lib/composerSelection`): настройки сессии →
   // глобальный выбор. Глобальный `activeAgentId` один на клиент и
@@ -126,7 +144,7 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
             spinning: agentsLoading,
             onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
               event.stopPropagation()
-              void loadAgents(sessionId)
+              void loadAgents(sessionId, projectId || undefined)
             },
           },
           ...(showResetToDefault && defaultAgent

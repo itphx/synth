@@ -15,9 +15,15 @@
 // `model_missing`, `access_denied`, `project_forbidden`, …): без них отказ
 // выглядел бы как «сервер недоступен», хотя ломать нечего — надо починить
 // вариант или выбрать другую модель.
+//
+// п.13: `403 AGENT_FORBIDDEN`/`MODEL_FORBIDDEN` — выбранное значение вне
+// allowlist проекта. Это не сбой и не поломка пары: у проекта есть список
+// разрешённого (его задаёт владелец/администратор), и человек должен понять,
+// что именно ограничено и в каком проекте (строка «Проект: …»).
 
 import { useI18n } from '@/lib/i18n'
 import { formatMoney } from '@/lib/currency'
+import { useProjectsStore } from '@/stores/projectsStore'
 import { ComposerBanner } from './ComposerBanner'
 
 /** Коды отказа отправки, для которых показывается понятная плашка. */
@@ -26,6 +32,8 @@ export type SendBlockedCode =
   | 'MODEL_DISABLED'
   | 'MODEL_GROUP_EXHAUSTED'
   | 'BUDGET_EXHAUSTED'
+  | 'AGENT_FORBIDDEN'
+  | 'MODEL_FORBIDDEN'
 
 /** Причина отбраковки варианта группы (`details.reasons[]`). */
 export interface SendBlockedReason {
@@ -59,6 +67,10 @@ export interface SendBlockedState {
   reasons?: SendBlockedReason[]
   /** Детали исчерпанного бюджета (`BUDGET_EXHAUSTED`). */
   budget?: SendBlockedBudget
+  /** Проект, чей allowlist нарушен (`AGENT_FORBIDDEN`/`MODEL_FORBIDDEN`). */
+  projectId?: string
+  /** Агент вне allowlist проекта (`AGENT_FORBIDDEN`). */
+  agent?: string
 }
 
 /** Строка непустая — только тогда её показываем. */
@@ -119,16 +131,23 @@ export function sendBlockedFromError(error: unknown): SendBlockedState | null {
     && code !== 'MODEL_DISABLED'
     && code !== 'MODEL_GROUP_EXHAUSTED'
     && code !== 'BUDGET_EXHAUSTED'
+    && code !== 'AGENT_FORBIDDEN'
+    && code !== 'MODEL_FORBIDDEN'
   ) {
     return null
   }
   const details = (error as { details?: unknown }).details
-  const provider =
-    details && typeof details === 'object' ? str((details as { provider?: unknown }).provider) : undefined
-  const model =
-    details && typeof details === 'object' ? str((details as { model?: unknown }).model) : undefined
-  const group =
-    details && typeof details === 'object' ? str((details as { group?: unknown }).group) : undefined
+  const detailOf = (key: string): string | undefined =>
+    details && typeof details === 'object'
+      ? str((details as Record<string, unknown>)[key])
+      : undefined
+  const provider = detailOf('provider')
+  const model = detailOf('model')
+  const group = detailOf('group')
+  const agent = detailOf('agent')
+  // Сервер называет проект в camelCase (`details.projectId`) — как в роутах
+  // сессий; snake_case принимается тем же разбором (терпимость к гибриду).
+  const projectId = detailOf('projectId') ?? detailOf('project_id')
   const reasons = code === 'MODEL_GROUP_EXHAUSTED' ? reasonsOf(details) : []
   const budget = code === 'BUDGET_EXHAUSTED' ? budgetOf(details) : undefined
 
@@ -137,6 +156,8 @@ export function sendBlockedFromError(error: unknown): SendBlockedState | null {
     ...(provider ? { provider } : {}),
     ...(model ? { model } : {}),
     ...(group ? { group } : {}),
+    ...(agent ? { agent } : {}),
+    ...(projectId ? { projectId } : {}),
     ...(reasons.length > 0 ? { reasons } : {}),
     ...(budget ? { budget } : {}),
   }
@@ -145,6 +166,31 @@ export function sendBlockedFromError(error: unknown): SendBlockedState | null {
 /** ADR-117/ADR-118/ADR-156: плашка отказа отправки над полем ввода. */
 export function SendBlockedPanel({ state }: { state: SendBlockedState }) {
   const { t } = useI18n()
+  /** п.13: имя проекта, чей allowlist нарушен (строкой ниже текста). */
+  const projectName = useProjectsStore((s) =>
+    state.projectId ? s.projects.find((p) => p.id === state.projectId)?.name ?? '' : '',
+  )
+
+  if (state.code === 'AGENT_FORBIDDEN' || state.code === 'MODEL_FORBIDDEN') {
+    // п.13: не сбой и не поломка пары — выбранное значение вне allowlist
+    // проекта. Тон «предупреждение»: действие — выбрать другого агента/модель.
+    const title =
+      state.code === 'AGENT_FORBIDDEN'
+        ? t('chat.sendBlocked.agentForbidden', { agent: state.agent || '—' })
+        : t('chat.sendBlocked.modelForbidden', {
+            pair: `${state.provider || '—'}/${state.model || '—'}`,
+          })
+
+    return (
+      <ComposerBanner variant="warning" icon="shield-keyhole" testId="send-blocked-panel" title={title}>
+        <div className="text-[0.6875rem] text-muted-foreground" data-testid="send-blocked-project-hint">
+          {projectName
+            ? `${t('chat.sendBlocked.projectScope', { project: projectName })} · ${t('chat.sendBlocked.projectForbiddenHint')}`
+            : t('chat.sendBlocked.projectForbiddenHint')}
+        </div>
+      </ComposerBanner>
+    )
+  }
 
   if (state.code === 'MODEL_GROUP_EXHAUSTED') {
     const group = state.group || '—'

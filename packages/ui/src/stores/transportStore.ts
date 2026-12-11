@@ -4576,6 +4576,14 @@ export function createDispatcher(): EventDispatcher {
         const kind = payload.kind as string | undefined
         if (!projectId) break
         void useFilesStore.getState().refreshProject(projectId)
+        // п.13: LLM-скоуп проекта (`llm`: дефолтный агент/модель и allowlist)
+        // меняется этим же событием (`kind: 'updated'`). Кеши каталога модели и
+        // реестра агентов в контексте проекта устарели — иначе селекты в чате
+        // предлагали бы роль/пару, которую приём промпта отклонит `403`.
+        // `invalidateProjectCatalog` без аргумента сбрасывает все проектные
+        // каталоги (событие каталога); здесь адресно — только этот проект.
+        useProvidersStore.getState().invalidateProjectCatalog(projectId)
+        useAgentsStore.getState().invalidateProject(projectId)
         if (kind === 'log') {
           useProjectLogStore.getState().applyEvent('project.updated', { project_id: projectId, kind })
         }

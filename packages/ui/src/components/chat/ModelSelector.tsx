@@ -64,18 +64,54 @@ function sessionSettingOf(
   return typeof value === 'string' ? value.trim() : ''
 }
 
+/** Пустой каталог проекта — стабильная ссылка (селектор стора без лишних рендеров). */
+const EMPTY_MODELS: ModelInfo[] = []
+
+/**
+ * Проект сессии — контекст каталога (п.13).
+ *
+ * `?project_id=` сужает каталог до пересечения с `project.llm.allowedModels`:
+ * селект не должен предлагать пару, которую приём промпта отклонит
+ * `403 MODEL_FORBIDDEN`. Сессия без проекта — базовый каталог инстанса.
+ */
+function projectIdOfSession(
+  sessions: ReadonlyArray<{ id: string; project_id?: string | null }>,
+  sessionId: string | undefined,
+): string {
+  if (!sessionId) return ''
+  return sessions.find((session) => session.id === sessionId)?.project_id ?? ''
+}
+
 export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = false }: { compact?: boolean; sessionId?: string; alwaysShowLabel?: boolean }) {
   const providers = useProvidersStore(s => s.providers)
+  /** п.13: проект сессии — каталог модели запрашивается с `?project_id=`. */
+  const projectId = useSessionsStore((s) => projectIdOfSession(s.sessions, sessionId))
   /**
    * Селектор чата работает по **полному каталогу** (`catalogModels`):
    * пагинация и серверный поиск не нужны — фильтрация локальная, поэтому
    * модель со «второй страницы» находится сразу. Каталог грузится лениво
    * при первом открытии дропдауна (`loadCatalogModels`), а не на монтировании.
+   *
+   * В сессии проекта берётся каталог **этого проекта** (кеш по `project_id`,
+   * п.13): общий каталог показал бы модели вне проектного allowlist.
    */
-  const catalogModels = useProvidersStore(s => s.catalogModels)
-  const catalogLoading = useProvidersStore(s => s.catalogLoading)
-  const catalogLoaded = useProvidersStore(s => s.catalogLoaded)
+  const instanceCatalogModels = useProvidersStore(s => s.catalogModels)
+  const projectCatalogModels = useProvidersStore((s) =>
+    projectId ? s.catalogModelsByProject[projectId] ?? EMPTY_MODELS : EMPTY_MODELS,
+  )
+  const catalogModels = projectId ? projectCatalogModels : instanceCatalogModels
+  const catalogLoading = useProvidersStore((s) =>
+    projectId ? s.catalogLoadingByProject[projectId] ?? false : s.catalogLoading,
+  )
+  const catalogLoaded = useProvidersStore((s) =>
+    projectId ? s.catalogLoadedByProject[projectId] ?? false : s.catalogLoaded,
+  )
   const loadCatalogModels = useProvidersStore(s => s.loadCatalogModels)
+  // Пауза после неудачной загрузки каталога (иначе «ошибка → рендер → запрос» крутится).
+  const catalogRetryAt = useProvidersStore((s) =>
+    projectId ? s.catalogRetryAtByProject[projectId] ?? 0 : s.catalogRetryAt,
+  )
+  const invalidateProjectCatalog = useProvidersStore(s => s.invalidateProjectCatalog)
   const refreshCatalog = useProvidersStore(s => s.refreshCatalog)
   /**
    * Счётчик изменений каталога (событие шины `models.updated`).
@@ -171,8 +207,13 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
 
   /** Запросить полный каталог (идемпотентно; повторный вызов — no-op). */
   const requestCatalog = useCallback(() => {
-    if (!catalogLoaded && !catalogLoading) void loadCatalogModels()
-  }, [catalogLoaded, catalogLoading, loadCatalogModels])
+    if (catalogLoaded || catalogLoading) return
+    // Ошибка недавней загрузки — пауза: без неё открытый дропдаун зацикливает запросы.
+    if (Date.now() < catalogRetryAt) return
+    // п.13: в сессии проекта каталог запрашивается сразу с `?project_id=` —
+    // сервер отдаёт пересечение с allowlist проекта.
+    void loadCatalogModels(projectId || undefined)
+  }, [catalogLoaded, catalogLoading, catalogRetryAt, loadCatalogModels, projectId])
 
   /**
    * Запросить реестр балансиров. Идемпотентно (`balancersLoaded`) и **не**
@@ -232,7 +273,9 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
 
   const handleRefresh = async () => {
     await refreshCatalog()
-    await loadCatalogModels()
+    // Каталог проекта — отдельный кеш: снимаем guard и перечитываем его тоже.
+    if (projectId) invalidateProjectCatalog(projectId)
+    await loadCatalogModels(projectId || undefined)
   }
 
   const toggleCollapse = (providerName: string) => {
@@ -822,6 +865,36 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
   )
   const modelLabel = selectedModelName || currentProvider?.model || ''
   /**
+   * п.13: выбранная пара **вне allowlist проекта** (проект ограничили позже).
+   *
+   * Сервер уже мягко подменяет пару дефолтом проекта при ходе; UI объясняет
+   * происходящее, а не молчит: иначе триггер показывал бы модель, которая не
+   * применится. Признак считается только когда каталог проекта реально
+   * загружен (иначе «не найдено» было бы враньём), и не применяется к
+   * балансиру (там пара — результат резолва движка).
+   */
+  const projectModelUnavailable =
+    !!projectId
+    && catalogLoaded
+    && !selectedGroupId
+    && !!selectedModelName
+    && !catalogModels.some(
+      (m) =>
+        m.name === selectedModelName
+        && (!selectedProviderName || m.provider === selectedProviderName),
+    )
+  const projectNotice = projectModelUnavailable ? (
+    <div
+      role="status"
+      data-testid="model-selector-project-notice"
+      className="min-w-0 break-words border-b border-border/60 bg-status-warning/10 px-2 py-1.5 text-[0.6875rem] text-status-warning"
+    >
+      {t('chat.modelControls.projectModelForbidden', {
+        pair: `${selectedProviderName || '—'}/${selectedModelName}`,
+      })}
+    </div>
+  ) : null
+  /**
    * ADR-156: показ выбранного балансира в триггере.
    *
    * Основная подпись — имя группы (`groupLabel`). Вторичная — фактическая пара
@@ -978,6 +1051,7 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
             </>
           }
         >
+          {projectNotice}
           {listBody}
         </MobileMenuSheet>
       </>
@@ -1000,6 +1074,8 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
           {searchHeader}
 
           <Divider inset tone="raised" />
+
+          {projectNotice}
 
           <div className="relative flex flex-col flex-1 min-h-0 w-full max-h-[min(400px,calc(100dvh-12rem))]">
             <div

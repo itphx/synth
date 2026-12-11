@@ -88,6 +88,24 @@ describe('modelsApi — страница каталога', () => {
     expect(params.get('enabled')).toBe('false')
   })
 
+  it('getModelsPage: `project_id` уходит в query (п.13 — allowlist проекта)', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ models: [], total: 0, offset: 0, limit: 100, next_offset: null }))
+
+    await modelsApi.getModelsPage({ project_id: 'p1' })
+
+    const url = fetchMock.mock.calls[0]![0] as string
+    expect(new URLSearchParams(url.split('?')[1]).get('project_id')).toBe('p1')
+  })
+
+  it('getModelsPage: без `project_id` параметра нет (прежнее поведение)', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ models: [], total: 0, offset: 0, limit: 100, next_offset: null }))
+
+    await modelsApi.getModelsPage({ limit: 500 })
+
+    const url = fetchMock.mock.calls[0]![0] as string
+    expect(new URLSearchParams(url.split('?')[1]).has('project_id')).toBe(false)
+  })
+
   it('getModelsPage: camelCase-поля нормализуются в snake_case', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({

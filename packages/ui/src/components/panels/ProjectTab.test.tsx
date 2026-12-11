@@ -40,6 +40,13 @@ const mocks = vi.hoisted(() => ({
   // PROP-145: подписи ссылок на секреты читаются стором из `GET /secrets`.
   listSecrets: vi.fn(),
   notify: vi.fn(),
+  // ProjectLlmBlock («Модели и агенты») грузит при монтировании каталог агентов
+  // (`GET /agents/all`), провайдеров и полный каталог моделей
+  // (`useCatalogModels` → `getModelGroups`): без этих моков эффект падает
+  // (TypeError) и/или повторяет загрузку на каждом ререндере.
+  getAllAgents: vi.fn(),
+  getProviders: vi.fn(),
+  getModelGroups: vi.fn(),
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
@@ -138,6 +145,18 @@ async function renderTab(): Promise<HTMLElement> {
   await act(async () => {})
   return container
 }
+
+// Каталоги секции «Модели и агенты» — пустые ответы правильной формы
+// («каталога нет», следующей страницы нет): иначе `useCatalogModels` крутит
+// загрузку на каждом ререндере и тест не доходит до ассертов.
+beforeEach(() => {
+  mocks.getAllAgents.mockResolvedValue({ agents: [], default_agent: null })
+  mocks.getProviders.mockResolvedValue({ providers: [], default_provider: '' })
+  mocks.getModelGroups.mockResolvedValue({
+    groups: [],
+    page: { models: [], total: 0, offset: 0, limit: 500, next_offset: null },
+  })
+})
 
 beforeEach(() => {
   mocks.getProject.mockResolvedValue(PROJECT)

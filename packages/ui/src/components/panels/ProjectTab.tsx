@@ -50,6 +50,7 @@ import { useMcpSecretLabels } from '@/components/settings/useMcpSecretLabels'
 import { useMcpRegistryEditor } from '@/components/settings/useMcpRegistryEditor'
 import { skillsRevisionForProject, useSkillsStore } from '@/stores/skillsStore'
 import { useExecutionProfilesStore } from '@/stores/executionProfilesStore'
+import { ProjectLlmBlock } from './ProjectLlmSection'
 import { confirm } from '@/lib/confirm'
 import type { ProjectPlan, McpRegistryEntry } from '@itphx/synth-shared'
 
@@ -675,6 +676,23 @@ export function ProjectTab() {
       {project && (
         <Section title={t('projectTab.executor.title')}>
           <ProjectExecutorBlock
+            project={project}
+            canManage={canManageMcp}
+            sessionId={sessionId ?? undefined}
+            onUpdated={(updated) => {
+              setProject(updated)
+              useProjectsStore.getState().updateProjectInList(updated)
+            }}
+          />
+        </Section>
+      )}
+
+      {/* п.13: дефолтный агент/модель проекта и allowlist агентов/моделей.
+          Право — управление проектом (owner/LEAD/ADMIN), как у workspace/MCP:
+          секция влияет на сессии всех участников. Остальные видят read-only. */}
+      {project && (
+        <Section title={t('projectTab.llm.title')}>
+          <ProjectLlmBlock
             project={project}
             canManage={canManageMcp}
             sessionId={sessionId ?? undefined}

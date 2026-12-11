@@ -36,6 +36,10 @@ const mocks = vi.hoisted(() => ({
   getProjectsPage: vi.fn(),
   getAgents: vi.fn(),
   getModels: vi.fn(),
+  // AnalyticsModal зовёт `useCatalogModels` (полный каталог моделей для
+  // селектора): без мока `getModelGroups` загрузка повторяется на каждом
+  // ререндере (`catalogLoaded` не встаёт) и тест повисает до таймаута.
+  getModelGroups: vi.fn(),
   notify: vi.fn(),
 }))
 
@@ -152,6 +156,11 @@ beforeEach(() => {
     next_offset: null,
   }))
   mocks.getAgents.mockResolvedValue({ agents: [], default_agent: null })
+  // Пустая последняя страница каталога — «каталога нет», догрузки не будет.
+  mocks.getModelGroups.mockResolvedValue({
+    groups: [],
+    page: { models: [], total: 0, offset: 0, limit: 500, next_offset: null },
+  })
   mocks.getModels.mockResolvedValue([])
   mocks.getAnalyticsUsage.mockResolvedValue(usageReport())
   mocks.getAnalyticsActivity.mockResolvedValue(activityReport())

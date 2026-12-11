@@ -90,11 +90,27 @@ export interface AgentsListResponse {
   default_agent: string | null
 }
 
+/**
+ * Контекст выборки реестра агентов (`GET /api/v2/agents`).
+ *
+ * `projectId` (п.13) — проектный allowlist: сервер отдаёт **пересечение**
+ * реестра с `project.llm.allowedAgents`, чтобы селект агента в чате не
+ * предлагал роль, которую `POST /sessions` отклонит `403 AGENT_FORBIDDEN`.
+ */
+export interface AgentsQuery {
+  projectId?: string
+}
+
 export const agentsApi = {
   // Агенты
-  async getAgents(sessionId?: string): Promise<AgentsListResponse> {
-    const params = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''
-    return fetchJSON<AgentsListResponse>(`${BASE_URL}/agents${params}`)
+  async getAgents(sessionId?: string, query?: AgentsQuery): Promise<AgentsListResponse> {
+    // Сборка вручную (не `URLSearchParams`): пробел кодируется `%20`, как у
+    // остальных вызовов API (`encodeURIComponent`), — контракт тестов и логов.
+    const params: string[] = []
+    if (sessionId) params.push(`session_id=${encodeURIComponent(sessionId)}`)
+    if (query?.projectId) params.push(`project_id=${encodeURIComponent(query.projectId)}`)
+    const qs = params.length > 0 ? `?${params.join('&')}` : ''
+    return fetchJSON<AgentsListResponse>(`${BASE_URL}/agents${qs}`)
   },
 
   // Все агенты (для админки, GET /agents/all)

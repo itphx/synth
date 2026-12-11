@@ -68,6 +68,8 @@ export interface UpdateProjectBody extends ProjectAccessBody {
   memory?: { enabled: boolean } | null
   /** PROP-135 Ф6a: профиль исполнения проекта (owner/LEAD/ADMIN). */
   executor?: ProjectExecutorUpdate
+  /** п.13: дефолтный агент/модель и allowlist агентов/моделей проекта. */
+  llm?: ProjectLlmUpdate
 }
 
 /**
@@ -102,6 +104,51 @@ export interface ProjectExecutorUpdate {
   browserProfile?: string | null
   /** PROP-135 (браузерный контур): потолок браузерных профилей проекта. */
   allowedBrowserProfiles?: string[] | null
+}
+
+/**
+ * п.13: пара «провайдер/модель» каталога — ссылка без id записи.
+ *
+ * Совпадает по форме с `LlmPairRef` из `@itphx/synth-shared` (проектная секция
+ * `llm` ходит по проводу в camelCase, как `executor`).
+ */
+export interface ProjectLlmPair {
+  provider: string
+  model: string
+}
+
+/**
+ * п.13: эффективные настройки LLM проекта (`ProjectData.llm`).
+ *
+ * Приоритет при создании сессии: **явный запрос** > **дефолт проекта** >
+ * **дефолт инстанса**. Непустой список — allowlist проекта (`403
+ * AGENT_FORBIDDEN`/`MODEL_FORBIDDEN` при нарушении), пустой/отсутствующий —
+ * «ограничения нет».
+ */
+export interface ProjectLlmState {
+  /** Агент по умолчанию для новых сессий проекта (id реестра агентов). */
+  defaultAgent?: string
+  /** Модель по умолчанию: пара обязательна целиком. */
+  defaultModel?: ProjectLlmPair
+  /** Непустой список — только эти агенты разрешены в проекте. */
+  allowedAgents?: string[]
+  /** Непустой список — только эти пары разрешены в проекте. */
+  allowedModels?: ProjectLlmPair[]
+}
+
+/**
+ * Тело изменения `llm` (`PATCH/PUT /projects/:id`).
+ *
+ * Семантика сброса — как у `executor`: `null` у `defaultAgent`/`defaultModel`
+ * снимает дефолт, `[]`/`null` у списков — «ограничения нет», отсутствующее
+ * поле значение **не меняет** (сервер мержит поверх текущей секции). Дефолт
+ * обязан входить в собственный allowlist — иначе `400 VALIDATION_ERROR`.
+ */
+export interface ProjectLlmUpdate {
+  defaultAgent?: string | null
+  defaultModel?: ProjectLlmPair | null
+  allowedAgents?: string[] | null
+  allowedModels?: ProjectLlmPair[] | null
 }
 
 export interface ProjectData {
@@ -154,6 +201,11 @@ export interface ProjectData {
   mcp?: ProjectMcpSettings | null
   /** PROP-135 Ф6a: профиль исполнения проекта (`null` — наследует инстанс). */
   executor?: ProjectExecutorState | null
+  /**
+   * п.13: дефолтный агент/модель проекта и allowlist агентов/моделей
+   * (`null`/отсутствие — секции нет: дефолт инстанса, ограничений нет).
+   */
+  llm?: ProjectLlmState | null
   created_at: string
   updated_at: string
   /** PROP-154 (Ф1): момент архивации (ISO), `null`/отсутствие — проект активен. */

@@ -34,6 +34,14 @@ const mocks = vi.hoisted(() => ({
   getWorkspaceRoot: vi.fn(),
   getProjectLogPage: vi.fn(),
   notify: vi.fn(),
+  // ProjectLlmBlock («Модели и агенты») грузит при монтировании каталог агентов
+  // (`GET /agents/all`), провайдеров и полный каталог моделей
+  // (`useCatalogModels` → `getModelGroups`): без этих моков эффект падает
+  // (TypeError) и/или повторяет загрузку на каждом ререндере.
+  getAllAgents: vi.fn(),
+  getProviders: vi.fn(),
+  getModelGroups: vi.fn(),
+
   confirm: vi.fn(),
   workModalProps: [] as Array<Record<string, unknown>>,
 }))
@@ -64,6 +72,7 @@ vi.mock('./work/WorkModal', () => ({
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { ProjectTab } from './ProjectTab'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useProjectsStore } from '@/stores/projectsStore'
@@ -113,7 +122,11 @@ async function renderTab(): Promise<HTMLElement> {
   await act(async () => {
     root.render(
       <I18nProvider>
-        <ProjectTab />
+        {/* Секция «Модели и агенты» рендерит подсказки поля (Radix Tooltip):
+            в приложении провайдер стоит на корне, в тестовой обвязке — здесь. */}
+        <TooltipProvider>
+          <ProjectTab />
+        </TooltipProvider>
       </I18nProvider>,
     )
   })
@@ -128,6 +141,18 @@ const clickEl = async (el: Element | null | undefined) => {
     ;(el as HTMLElement).click()
   })
 }
+
+// Каталоги секции «Модели и агенты» — пустые ответы правильной формы
+// («каталога нет», следующей страницы нет): иначе `useCatalogModels` крутит
+// загрузку на каждом ререндере и тест не доходит до ассертов.
+beforeEach(() => {
+  mocks.getAllAgents.mockResolvedValue({ agents: [], default_agent: null })
+  mocks.getProviders.mockResolvedValue({ providers: [], default_provider: '' })
+  mocks.getModelGroups.mockResolvedValue({
+    groups: [],
+    page: { models: [], total: 0, offset: 0, limit: 500, next_offset: null },
+  })
+})
 
 beforeEach(() => {
   mocks.getProject.mockResolvedValue(PROJECT)

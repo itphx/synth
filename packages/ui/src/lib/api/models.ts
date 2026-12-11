@@ -271,6 +271,15 @@ export interface ModelsQuery {
   modality?: string
   /** `true` — только включённые, `false` — только выключенные. */
   enabled?: boolean
+  /**
+   * п.13: проектный контекст (`?project_id=<id>`).
+   *
+   * Задан — сервер отдаёт **пересечение** каталога с allowlist проекта
+   * (`project.llm.allowedModels`): селект модели не должен предлагать пару,
+   * которую `POST /sessions` отклонит `403 MODEL_FORBIDDEN`. Без параметра
+   * поведение прежнее (весь доступный каталог).
+   */
+  project_id?: string
   /** Размер страницы (1..500; по умолчанию 100). */
   limit?: number
   /** Смещение страницы (с 0). */
@@ -392,6 +401,7 @@ export const modelsApi = {
     if (query?.provider) params.set('provider', query.provider)
     if (query?.modality) params.set('modality', query.modality)
     if (query?.enabled !== undefined) params.set('enabled', String(query.enabled))
+    if (query?.project_id) params.set('project_id', query.project_id)
     if (query?.limit) params.set('limit', String(query.limit))
     if (query?.offset) params.set('offset', String(query.offset))
     const qs = params.toString()

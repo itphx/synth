@@ -28,6 +28,11 @@ const mocks = vi.hoisted(() => ({
   getAttachmentsSettings: vi.fn(),
   updateAttachmentsSettings: vi.fn(),
   resetAttachmentsSettings: vi.fn(),
+  // п.13: `useCatalogModels` при незагруженном каталоге зовёт `loadCatalogModels`
+  // (полный обход страниц). Без мока вызов падает в промисе и повторяется на
+  // каждом рендере — тест повисает. Пустая страница = «каталога нет».
+  getModelGroups: vi.fn(),
+  getProviders: vi.fn(),
   notify: vi.fn(),
 }))
 
@@ -258,6 +263,13 @@ async function renderSettings(): Promise<HTMLElement> {
 beforeEach(() => {
   vi.clearAllMocks()
   useProvidersStore.setState({ models: CATALOG, error: null })
+  // Каталог для селекторов: пустая последняя страница — догрузки нет.
+  // Форма — как у реального API (`{groups, page}`), иначе разбор падает.
+  mocks.getModelGroups.mockResolvedValue({
+    groups: [],
+    page: { models: [], total: 0, offset: 0, limit: 500, next_offset: null },
+  })
+  mocks.getProviders.mockResolvedValue({ providers: [], default_provider: '' })
   mocks.getAttachmentsSettings.mockResolvedValue(INFO)
   mocks.updateAttachmentsSettings.mockResolvedValue({ ...INFO, source: 'runtime' })
   mocks.resetAttachmentsSettings.mockResolvedValue({

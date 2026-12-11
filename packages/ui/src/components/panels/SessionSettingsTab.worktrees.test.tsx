@@ -40,6 +40,10 @@ const mocks = vi.hoisted(() => ({
   listWorktrees: vi.fn(),
   bindWorktree: vi.fn(),
   notify: vi.fn(),
+  // SessionSettingsTab зовёт `useCatalogModels` (полный каталог моделей для
+  // селектора) — без мока `getModelGroups` загрузка повторяется на каждом
+  // ререндере (`catalogLoaded` не встаёт) и тест повисает до таймаута.
+  getModelGroups: vi.fn(),
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
@@ -156,6 +160,12 @@ beforeEach(() => {
   }))
   mocks.getProviders.mockResolvedValue({ providers: [], default_provider: null })
   mocks.getModels.mockResolvedValue([])
+  // Полный каталог моделей для селектора: пустая последняя страница —
+  // «каталога нет», повторных загрузок и догрузки страниц не будет.
+  mocks.getModelGroups.mockResolvedValue({
+    groups: [],
+    page: { models: [], total: 0, offset: 0, limit: 500, next_offset: null },
+  })
   mocks.getToolsPolicyInfo.mockResolvedValue({ policy: 'auto', isOverridden: false, defaults: 'auto' })
   mocks.getMcpPolicyInfo.mockResolvedValue({ policy: 'consistency', isOverridden: false, defaults: 'consistency' })
   mocks.getProject.mockResolvedValue(PROJECT)

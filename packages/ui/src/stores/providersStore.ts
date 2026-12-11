@@ -31,6 +31,31 @@ interface ProvidersStore {
   catalogModels: ModelInfo[]
   catalogLoading: boolean
   catalogLoaded: boolean
+  /**
+   * Момент, до которого повторная авто-загрузка каталога не нужна (мс, `Date.now()`).
+   *
+   * `loadCatalogModels` при ошибке оставляет `catalogLoaded: false` (каталога нет),
+   * а потребители (`useCatalogModels`) грузят его из эффекта — без паузы ошибка
+   * превращается в бесконечный цикл «рендер → запрос → ошибка → рендер»
+   * (запросы молотили сервер и вешали тесты). После неудачи — пауза
+   * `CATALOG_RETRY_DELAY_MS`; любая инвалидация (`models.updated`,
+   * `refreshCatalog`) паузу сбрасывает.
+   */
+  catalogRetryAt: number
+  /** То же для каталогов в контексте проекта (ключ — id проекта). */
+  catalogRetryAtByProject: Record<string, number>
+  /**
+   * п.13: каталог **в контексте проекта** (`?project_id=`) — пересечение с
+   * allowlist проекта. Кеш по проекту: у проекта свой allowlist, общий
+   * каталог показал бы пару, которую `POST /sessions` отклонит
+   * `403 MODEL_FORBIDDEN`. Ключ — id проекта; проекта нет — базовый
+   * `catalogModels`.
+   */
+  catalogModelsByProject: Record<string, ModelInfo[]>
+  /** Загрузка каталога проекта идёт (ключ — id проекта). */
+  catalogLoadingByProject: Record<string, boolean>
+  /** Каталог проекта уже загружен (guard идемпотентности). */
+  catalogLoadedByProject: Record<string, boolean>
   loading: boolean
   error: string | null
   selectedProviderName: string | null
@@ -55,8 +80,16 @@ interface ProvidersStore {
   /**
    * Загрузить **полный** каталог для селекторов (все страницы, 500 за раз,
    * не более 10 страниц). Идемпотентно: повторный вызов — no-op.
+   *
+   * `projectId` (п.13) — каталог в контексте проекта (пересечение с
+   * `project.llm.allowedModels`), кеш — отдельный по каждому проекту.
    */
-  loadCatalogModels: () => Promise<void>
+  loadCatalogModels: (projectId?: string) => Promise<void>
+  /**
+   * п.13: сбросить кеш каталога проекта (изменился его allowlist).
+   * `undefined` — сбросить кеши всех проектов (событие `models.updated`).
+   */
+  invalidateProjectCatalog: (projectId?: string) => void
   /** Перечитать провайдеров и модели одним заходом (после мутаций каталога). */
   refreshCatalog: () => Promise<void>
   /** Применить свежий список провайдеров; выбор провайдера — только если он стал невалиден. */
@@ -139,6 +172,50 @@ function pickProvider(providers: ProviderInfo[]): string | null {
  */
 let catalogReloadPending = false
 
+/**
+ * п.13: отложенные перечитывания каталогов проектов (аналог
+ * `catalogReloadPending` для базового каталога). Ключ — id проекта.
+ *
+ * Событие `models.updated`/`project.updated` могло прийти во время загрузки
+ * каталога проекта: снимок идущей выборки прочитан **до** события, поэтому
+ * после неё нужен ещё один заход — иначе guard проглотил бы сигнал.
+ */
+const projectCatalogReloadPending = new Set<string>()
+
+/**
+ * Пауза после неудачной загрузки каталога, прежде чем потребители попробуют
+ * снова (мс). Без неё `useCatalogModels` зацикливается: ошибка снимает
+ * `catalogLoading`, эффект видит «не загружено и не грузится» и сразу зовёт
+ * загрузку снова — рендер → запрос → ошибка → рендер.
+ */
+export const CATALOG_RETRY_DELAY_MS = 30_000
+
+/**
+ * Загрузить все страницы каталога (500 за раз, не более 10 страниц).
+ *
+ * `projectId` передаётся как `?project_id=` — сервер сам отдаёт пересечение с
+ * allowlist проекта; клиент ничего не дофильтровывает (правило одно — на
+ * сервере, иначе селект и приём промпта разойдутся).
+ */
+async function fetchFullCatalog(projectId?: string): Promise<ModelInfo[]> {
+  const byId = new Map<string, ModelInfo>()
+  let offset = 0
+  for (let page = 0; page < 10; page += 1) {
+    const { page: chunk } = await synthApi.getModelGroups({
+      limit: 500,
+      offset,
+      ...(projectId ? { project_id: projectId } : {}),
+    })
+    for (const model of chunk.models) {
+      if (!model.enabled || byId.has(model.id)) continue
+      byId.set(model.id, model)
+    }
+    if (chunk.next_offset === null || chunk.models.length === 0) break
+    offset = chunk.next_offset
+  }
+  return [...byId.values()]
+}
+
 export const useProvidersStore = create<ProvidersStore>((set, get) => ({
   providers: [],
   modelGroups: [],
@@ -151,6 +228,11 @@ export const useProvidersStore = create<ProvidersStore>((set, get) => ({
   catalogModels: [],
   catalogLoading: false,
   catalogLoaded: false,
+  catalogModelsByProject: {},
+  catalogLoadingByProject: {},
+  catalogLoadedByProject: {},
+  catalogRetryAt: 0,
+  catalogRetryAtByProject: {},
   loading: false,
   error: null,
   selectedProviderName: null,
@@ -354,7 +436,48 @@ export const useProvidersStore = create<ProvidersStore>((set, get) => ({
     }
   },
 
-  loadCatalogModels: async () => {
+  loadCatalogModels: async (projectId) => {
+    /** Каталог проекта (п.13) — отдельный кеш и отдельные guard-флаги. */
+    if (projectId) {
+      const loaded = get().catalogLoadedByProject[projectId] ?? false
+      const loading = get().catalogLoadingByProject[projectId] ?? false
+      if (loaded) return
+      if (loading) {
+        projectCatalogReloadPending.add(projectId)
+        return
+      }
+      set((s) => ({
+        catalogLoadingByProject: { ...s.catalogLoadingByProject, [projectId]: true },
+      }))
+      try {
+        const models = await fetchFullCatalog(projectId)
+        set((s) => ({
+          catalogModelsByProject: { ...s.catalogModelsByProject, [projectId]: models },
+          catalogLoadedByProject: { ...s.catalogLoadedByProject, [projectId]: true },
+          catalogLoadingByProject: { ...s.catalogLoadingByProject, [projectId]: false },
+          catalogRetryAtByProject: { ...s.catalogRetryAtByProject, [projectId]: 0 },
+        }))
+      } catch (e) {
+        set((s) => ({
+          catalogLoadingByProject: { ...s.catalogLoadingByProject, [projectId]: false },
+          catalogRetryAtByProject: {
+            ...s.catalogRetryAtByProject,
+            [projectId]: Date.now() + CATALOG_RETRY_DELAY_MS,
+          },
+          modelsError: e instanceof Error ? e.message : 'Ошибка загрузки каталога моделей',
+        }))
+      } finally {
+        if (projectCatalogReloadPending.delete(projectId)) {
+          // Снимок только что завершённой загрузки мог быть до события.
+          set((s) => ({
+            catalogLoadedByProject: { ...s.catalogLoadedByProject, [projectId]: false },
+          }))
+          void get().loadCatalogModels(projectId)
+        }
+      }
+      return
+    }
+
     const { catalogLoaded, catalogLoading } = get()
     // Уже загружен — повторный вызов no-op (идемпотентность).
     if (catalogLoaded) return
@@ -369,25 +492,18 @@ export const useProvidersStore = create<ProvidersStore>((set, get) => ({
     try {
       // Каталог постраничный; селекторам нужен весь набор. 500 — потолок
       // страницы, 10 страниц — предохранитель (5000 моделей).
-      const byId = new Map<string, ModelInfo>()
-      let offset = 0
-      for (let page = 0; page < 10; page += 1) {
-        const { page: chunk } = await synthApi.getModelGroups({ limit: 500, offset })
-        for (const model of chunk.models) {
-          if (!model.enabled || byId.has(model.id)) continue
-          byId.set(model.id, model)
-        }
-        if (chunk.next_offset === null || chunk.models.length === 0) break
-        offset = chunk.next_offset
-      }
       set({
-        catalogModels: [...byId.values()],
+        catalogModels: await fetchFullCatalog(),
         catalogLoaded: true,
         catalogLoading: false,
+        catalogRetryAt: 0,
       })
     } catch (e) {
       set({
         catalogLoading: false,
+        // Пауза перед автоповтором: иначе `useCatalogModels` крутит цикл
+        // «ошибка → рендер → загрузка» с частотой рендеров.
+        catalogRetryAt: Date.now() + CATALOG_RETRY_DELAY_MS,
         modelsError: e instanceof Error ? e.message : 'Ошибка загрузки каталога моделей',
       })
     } finally {
@@ -400,8 +516,39 @@ export const useProvidersStore = create<ProvidersStore>((set, get) => ({
     }
   },
 
+  invalidateProjectCatalog: (projectId) => {
+    // `revision` растёт в обоих случаях: это сигнал «перечитай» для открытых
+    // списков (селект модели перезапрашивает каталог при изменении счётчика).
+    if (!projectId) {
+      // Сигнал `models.updated` — изменился сам каталог: снимаем guard у всех
+      // проектных каталогов, данные оставляем (пока перечитываются — показываем
+      // прежний состав, а не пустоту). Паузы повтора тоже снимаются: сигнал
+      // важнее прошлой ошибки.
+      set((s) => {
+        const next: Record<string, boolean> = {}
+        for (const key of Object.keys(s.catalogLoadedByProject)) next[key] = false
+        const retry: Record<string, number> = {}
+        for (const key of Object.keys(s.catalogRetryAtByProject)) retry[key] = 0
+        return {
+          revision: s.revision + 1,
+          catalogLoadedByProject: next,
+          catalogRetryAt: 0,
+          catalogRetryAtByProject: retry,
+        }
+      })
+      return
+    }
+    set((s) => ({
+      revision: s.revision + 1,
+      catalogLoadedByProject: { ...s.catalogLoadedByProject, [projectId]: false },
+      catalogRetryAtByProject: { ...s.catalogRetryAtByProject, [projectId]: 0 },
+    }))
+  },
+
   refreshCatalog: async () => {
-    set({ catalogModels: [], catalogLoaded: false })
+    // Ручной refresh — явное намерение: пауза после прошлой ошибки снимается,
+    // иначе пользователь не дождётся повтора (30 с) после нажатия.
+    set({ catalogModels: [], catalogLoaded: false, catalogRetryAt: 0, catalogRetryAtByProject: {} })
     await Promise.all([get().loadProviders(), get().loadModels()])
   },
 
@@ -420,6 +567,26 @@ export const useProvidersStore = create<ProvidersStore>((set, get) => ({
     // грузится прямо сейчас): иначе он загрузится лениво при первом открытии
     // дропдауна — холостой обход всех страниц не нужен.
     if (catalogLoaded || catalogLoading) void get().loadCatalogModels()
+    // п.13: то же для каталогов **в контексте проектов** — событие каталога
+    // касается и пересечений с allowlist'ами (модель могли добавить/удалить).
+    // Счётчик `revision` здесь уже поднят выше: `invalidateProjectCatalog` без
+    // аргумента поднимет его ещё раз, поэтому зовём его только когда есть что
+    // сбрасывать.
+    const projectKeys = Object.keys(get().catalogModelsByProject)
+    if (projectKeys.length > 0) {
+      const loadedByProject = get().catalogLoadedByProject
+      const loadingByProject = get().catalogLoadingByProject
+      set((s) => {
+        const next: Record<string, boolean> = {}
+        for (const key of Object.keys(s.catalogLoadedByProject)) next[key] = false
+        return { catalogLoadedByProject: next }
+      })
+      for (const projectId of projectKeys) {
+        if (loadedByProject[projectId] || loadingByProject[projectId]) {
+          void get().loadCatalogModels(projectId)
+        }
+      }
+    }
     // Провайдеры нужны любому селекту (иконки/группировка) — обновляем только
     // уже загруженный список, не тянем его тому, кто ещё не обращался.
     if (providers.length > 0) void get().loadProviders()

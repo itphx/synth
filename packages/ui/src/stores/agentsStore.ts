@@ -14,13 +14,32 @@ interface AgentsStore {
    * Сам стор тоже перечитывает `GET /agents` (селекты агента в чате/настройках).
    */
   revision: number
-  loadAgents: (sessionId?: string) => Promise<void>
+  /**
+   * п.13: контекст последней загрузки реестра — сессия и проект.
+   *
+   * Нужен для перечитывания: событие `agents.updated` (или `project.updated`
+   * по этому проекту) перезапрашивает тот же контекст, иначе список
+   * вернулся бы к инстансному (без `?project_id=`) и селект агента показал бы
+   * роли вне allowlist'а проекта.
+   */
+  lastQuery: { sessionId?: string; projectId?: string }
+  /**
+   * Загрузить реестр агентов (`GET /agents`). `projectId` (п.13) — проектный
+   * allowlist: сервер отдаёт пересечение с `project.llm.allowedAgents`.
+   */
+  loadAgents: (sessionId?: string, projectId?: string) => Promise<void>
   setActiveAgentId: (id: string | null) => void
   /**
    * Реестр агентов изменился на сервере (агент создан/обновлён/удалён/
    * включён-выключен): поднять `revision` и перечитать состав.
    */
   applyEvent: () => void
+  /**
+   * п.13: у проекта изменился LLM-скоуп (`allowedAgents`) — если список был
+   * загружен в контексте этого проекта, он устарел: перечитываем.
+   * Чужой проект список не трогает.
+   */
+  invalidateProject: (projectId: string) => void
 }
 
 export const useAgentsStore = create<AgentsStore>((set, get) => ({
@@ -29,11 +48,15 @@ export const useAgentsStore = create<AgentsStore>((set, get) => ({
   defaultAgentId: null,
   loading: false,
   revision: 0,
+  lastQuery: {},
 
-  loadAgents: async (sessionId?: string) => {
-    set({ loading: true })
+  loadAgents: async (sessionId?: string, projectId?: string) => {
+    set({ loading: true, lastQuery: { ...(sessionId ? { sessionId } : {}), ...(projectId ? { projectId } : {}) } })
     try {
-      const { agents, default_agent } = await synthApi.getAgents(sessionId)
+      const { agents, default_agent } = await synthApi.getAgents(
+        sessionId,
+        projectId ? { projectId } : undefined,
+      )
       // Не затираем уже выбранного агента: при перезагрузке списка (в т.ч. при
       // перемонтировании ChatInput) сохраняем выбор; ChatTab выставляет агента
       // из session.settings.agentRole при переключении сессии.
@@ -47,8 +70,9 @@ export const useAgentsStore = create<AgentsStore>((set, get) => ({
 
   applyEvent: () => {
     set((s) => ({ revision: s.revision + 1 }))
+    const { sessionId, projectId } = get().lastQuery
     void get()
-      .loadAgents()
+      .loadAgents(sessionId, projectId)
       .then(() => {
         // Выбранный агент мог исчезнуть из нового списка (удалён/выключен):
         // оставлять его активным нельзя — селект показывал бы несуществующую
@@ -60,5 +84,16 @@ export const useAgentsStore = create<AgentsStore>((set, get) => ({
           set({ activeAgentId: s.defaultAgentId })
         }
       })
+  },
+
+  invalidateProject: (projectId) => {
+    if (!projectId) return
+    const { projectId: current } = get().lastQuery
+    // Список загружен в контексте другого проекта (или без проекта) — его
+    // allowlist к этому изменению отношения не имеет.
+    if (current !== projectId) return
+    set((s) => ({ revision: s.revision + 1 }))
+    const { sessionId } = get().lastQuery
+    void get().loadAgents(sessionId, projectId)
   },
 }))

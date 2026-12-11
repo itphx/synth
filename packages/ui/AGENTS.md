@@ -554,6 +554,26 @@
   списка (`ProjectTab`, `SessionSettingsTab`) перечитывают его по `updated_at` своей сущности и по
   scoped-счётчикам `mcpStore`/`skillsStore` — чужие события перечитывания не вызывают.
 - `persist` — для пользовательских настроек (образец `stores/useUIStore.ts:327`): `partialize` + `merge` только для сериализуемых полей. `Set`/`Map` в JSON не переживут — конвертировать (см. `collapsedProjects`).
+- **Каталог моделей/реестр агентов в контексте проекта (`?project_id=`).** У проекта свой
+  LLM-скоуп (`project.llm.allowedModels`/`allowedAgents`), поэтому селекты в чате спрашивают
+  каталог **с проектом** и держат его в отдельном кеше: `providersStore.catalogModelsByProject`
+  (+ `catalogLoadingByProject`/`catalogLoadedByProject`, ключ — id проекта) через
+  `loadCatalogModels(projectId)`, а реестр агентов — `agentsStore.lastQuery.{sessionId,projectId}`.
+  Без `project_id` сервер отдаёт общий каталог, и селект предложил бы пару, которую приём
+  промпта отклонит `403 MODEL_FORBIDDEN`/`AGENT_FORBIDDEN`. Инвалидация — `project.updated`
+  (`invalidateProjectCatalog(projectId)` + `agentsStore.invalidateProject(projectId)`),
+  событие каталога `models.updated` сбрасывает все проектные кеши. Секция настроек —
+  `components/panels/ProjectLlmSection.tsx` в `ProjectTab`.
+- **Авто-загрузка каталога не зацикливается.** `loadCatalogModels` при ошибке оставляет
+  `catalogLoaded: false`, а потребители (`hooks/useCatalogModels.ts`, `ModelSelector`) грузят его из
+  эффекта — без паузы это цикл «ошибка → рендер → запрос» (молотит сервер и вешает тесты). Пауза —
+  `catalogRetryAt` / `catalogRetryAtByProject` (`CATALOG_RETRY_DELAY_MS`, 30 с), сбрасывается
+  инвалидацией и `refreshCatalog`. Новый потребитель каталога обязан уважать паузу.
+- **Фикстура с частичным моком `synthApi` обязана покрыть методы пути рендера.** `vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))` не отдаёт остальные методы (они `undefined`):
+  в пути рендера панелей это `getProviders` (`{providers, default_provider}`),
+  `getModelGroups` (`{groups, page}`), `getAllAgents`/`getAgents` (`{agents, default_agent}`).
+  Пропуск даёт `TypeError: … is not a function` (синхронно из эффекта — валит дерево) или
+  зависание через цикл выше. Формы ответов — из `lib/api/*.ts`, не выдумывать.
 - Не замыкаться в экшенах на хуки — `useStore.getState()`.
 
 ### API и i18n
