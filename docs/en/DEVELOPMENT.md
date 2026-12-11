@@ -33,6 +33,10 @@ pnpm lint
 
 # Package dependency-layer gate (`@itphx/*` — allowed layers only)
 pnpm layers
+
+# File-size ratchet (god objects, ADR-095): growth above the ceiling fails the gate
+# Ceilings live in `scripts/size-budget.json`; a reduction is recorded by editing that file (visible in the diff)
+pnpm size
 ```
 
 ## dev.sh

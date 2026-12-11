@@ -21,12 +21,24 @@
  *   3. предупреждает, если `✅ Реализовано` без раздела «Статус в коде»/«Реализация» и если
  *      actionable-предложение (`🧩 Предложение`) без строки `> **Решение до:**`; ошибка — если
  *      `✅ Принято` встретилось в файле (принятое предложение должно быть удалено).
+ *   4. сверяет **машинно-читаемые метрики кода** (опциональный блок, обратная совместимость):
+ *      строка-комментарий
+ *        `<!-- code-metrics: <путь от корня> = <строк> -->`
+ *      (по одной метрике на строку, в разделе «Статус в коде»/«Реализация» — там же, где
+ *      человек читает цифры). Скрипт читает файл и сравнивает число строк (`wc -l`, та же
+ *      семантика, что у `scripts/size-budget.mjs`) с заявленной цифрой; расхождение —
+ *      **ошибка** (exit 1) с указанием файла ADR и строки, ожидаемого и фактического значения.
+ *      Файла нет — тоже ошибка. ADR без таких строк проверяются ровно как раньше (никаких
+ *      массовых правок: блок ставится там, где решение ссылается на цифры кода).
+ *      Причина: ADR-095 был «✅ Реализовано» с 3 777 строками у `orchestrator.ts», а на HEAD
+ *      файл снова 12 522 строки — заявленное в решении и фактическое в коде расходились
+ *      молча (независимая оценка, раунд 4, §6).
  *
  * Классы документов, правила ведения и жизненный цикл — docs/ARCH_DECISIONS.md.
  */
 
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -91,6 +103,10 @@ const SOURCE_RE = /^\s*>\s*\*\*(?:Источник|Принято из):\*\*\s*(
 const ABSORBED_RE = /^\s*>\s*\*\*Поглощено:\*\*\s*(.*)$/m;
 /** Идентификатор предложения в тексте шапки. */
 const PROP_ID_RE = /\bPROP-(\d{3})\b/;
+/** Маркер машинно-читаемой метрики кода (любое вхождение — повод разобрать строку). */
+const CODE_METRIC_MARKER = 'code-metrics:';
+/** Каноническая форма: `<!-- code-metrics: <путь> = <строк> -->`. */
+const CODE_METRIC_RE = /<!--\s*code-metrics:\s*([^\s=]+)\s*=\s*(\d+)\s*-->/;
 
 // ── Утилиты ────────────────────────────────────────────────────────────────
 
@@ -132,6 +148,45 @@ function walk(dir, out = []) {
     }
   }
   return out;
+}
+
+/**
+ * Строки-метрики кода документа: `{ metrics: [{ path, lines, lineNo }], broken: [{ lineNo, text }] }`.
+ * Разбор построчный (без AST). Кандидат — строка, где есть И начало HTML-комментария, И маркер:
+ * так проза о формате («строки с маркером code-metrics в комментарии») не превращается в ошибку,
+ * а битая строка метрики ловится (маркер в комментарии есть, канонической формы — нет).
+ * Внутри ограждённых блоков (```) ничего не проверяется: там формат показывают примером.
+ */
+function collectCodeMetrics(text) {
+  const metrics = [];
+  const broken = [];
+  let inFence = false;
+  text.split('\n').forEach((line, index) => {
+    if (line.trimStart().startsWith('```')) {
+      inFence = !inFence;
+      return;
+    }
+    if (inFence) return;
+    if (!line.includes('<!--') || !line.includes(CODE_METRIC_MARKER)) return;
+    const match = line.match(CODE_METRIC_RE);
+    if (!match) {
+      broken.push({ lineNo: index + 1, text: line.trim() });
+      return;
+    }
+    metrics.push({ path: match[1], lines: Number(match[2]), lineNo: index + 1 });
+  });
+  return { metrics, broken };
+}
+
+/**
+ * Число строк файла в семантике `wc -l` — ровно как в `scripts/size-budget.mjs`
+ * (счётчик бюджета и цифра в ADR должны считаться одинаково, иначе они «расходятся» навсегда).
+ */
+function countLines(path) {
+  const text = readText(path);
+  let lines = 0;
+  for (let i = 0; i < text.length; i += 1) if (text.charCodeAt(i) === 10) lines += 1;
+  return lines;
 }
 
 /** Канонический токен статуса по строке `> **Статус:** …`. */
@@ -186,6 +241,7 @@ function parseDocFile(path, legacy) {
     deadline: deadline.trim(),
     legacy: Boolean(legacy),
     hasImplSection: IMPL_SECTION_RE.test(text),
+    codeMetrics: collectCodeMetrics(text),
     lines: text.split('\n').length,
   };
 }
@@ -474,6 +530,44 @@ function checkStatusIntegrity(docs) {
   }
 }
 
+/**
+ * Сверка машинно-читаемых метрик кода: цифра в ADR против факта в файле.
+ *
+ * Ошибки (exit 1): битая строка метрики; файл-цель отсутствует; цифра расходится.
+ * ADR без блока метрик не проверяются и не получают предупреждений — обратная совместимость
+ * (иначе массовая правка 138 документов ради гейта).
+ */
+function checkCodeMetrics(docs) {
+  for (const doc of docs) {
+    const { metrics, broken } = doc.codeMetrics;
+    for (const item of broken) {
+      error(
+        `${doc.rel}:${item.lineNo}: битая строка метрики кода — «${item.text}» ` +
+          '(канон: `<!-- code-metrics: <путь от корня> = <строк> -->`)',
+      );
+    }
+    for (const metric of metrics) {
+      const target = resolve(ROOT, metric.path);
+      const insideRoot = target === ROOT || target.startsWith(`${ROOT}${sep}`);
+      if (!insideRoot) {
+        error(`${doc.rel}:${metric.lineNo}: метрика кода вне корня репозитория — ${metric.path}`);
+        continue;
+      }
+      if (!existsSync(target)) {
+        error(`${doc.rel}:${metric.lineNo}: метрика кода для несуществующего файла — ${metric.path}`);
+        continue;
+      }
+      const fact = countLines(target);
+      if (fact !== metric.lines) {
+        error(
+          `${doc.rel}:${metric.lineNo}: метрика кода расходится — ${metric.path}: ` +
+            `в ADR ${metric.lines}, факт ${fact} (обновите цифру в ADR; потолок бюджета — scripts/size-budget.json)`,
+        );
+      }
+    }
+  }
+}
+
 // ── Main ───────────────────────────────────────────────────────────────────
 
 function main() {
@@ -499,6 +593,7 @@ function main() {
   checkLinks(docs, collectRemoved(docs));
   checkIndexCompleteness(docs);
   checkStatusIntegrity(docs);
+  checkCodeMetrics(docs);
 
   for (const w of warnings) console.warn(`⚠ ${w}`);
   for (const e of errors) console.error(`✖ ${e}`);

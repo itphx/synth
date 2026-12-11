@@ -13,6 +13,8 @@
     "lint": "pnpm --recursive run lint",
     "warnings": "node scripts/warnings-gate.mjs",
     "warnings:build": "node scripts/warnings-gate.mjs --build",
+    "size": "node scripts/size-budget.mjs",
+    "size:test": "node --test scripts/size-budget.test.mjs",
     "images:pin": "node scripts/image-pin-check.mjs",
     "typecheck": "pnpm --recursive run typecheck",
     "test": "pnpm --recursive run test",

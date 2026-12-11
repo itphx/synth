@@ -81,6 +81,25 @@ jobs:
       - name: Слои зависимостей пакетов
         run: node scripts/layers-check.mjs
 
+      # Размер файлов: ратчет на god-объекты (scripts/size-budget.json, ADR-095).
+      # ADR-095 помечен «✅ Реализовано» с цифрами 3 777 строк у orchestrator.ts, а на
+      # деле файл снова 12 522 строки — раньше это расхождение не ловил ни один гейт.
+      # Файл длиннее своего потолка валит сборку; потолок поднимается только правкой
+      # бюджета в том же PR (виден в диффе).
+      - name: Бюджет размера файлов
+        run: node scripts/size-budget.mjs
+
+      # Тесты самих гейтов (node:test, фикстуры в os.tmpdir()) — рядом со своими гейтами,
+      # чтобы правка гейта не могла молча ослабить проверку.
+      - name: Тесты гейтов скриптов
+        run: node --test scripts/size-budget.test.mjs
+
+      # Метрики кода в ADR (adr-check): заявленные в решении цифры сверяются с фактом
+      # (`<!-- code-metrics: <путь> = <строк> -->`). В ci-docs шаг есть, но там триггер —
+      # только доки (`paths`/`paths-ignore`): рост кода до проверки решения не доходил.
+      - name: Индекс и метрики AD
+        run: node scripts/adr-check.mjs
+
   test-shared:
     name: Тесты @itphx/synth-shared
     runs-on: synth-ci
