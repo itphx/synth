@@ -57,6 +57,18 @@ export interface AuthConfig {
     /** Public client_id для локального CLI/core (ROPC/device flow). Не секрет. */
     cliClientId?: string;
     /**
+     * Аудит раунда 4 §7: allowlist клиентов IdP (`azp`).
+     *
+     * В Keycloak `access_token.aud` = `account`, поэтому `aud` не различает
+     * клиентов realm'а — токен, выданный другому клиенту, проходил проверку.
+     *
+     * Пусто/не задано (дефолт) — проверки `azp` нет (поведение прежнее: `aud`
+     * проверяется всегда, `azp` — нет). Непустой список — `azp` обязан входить в
+     * него (id_token и access_token одинаково); отсутствие `azp` — отказ
+     * (fail-closed). Env — `SYNTH_OIDC_ALLOWED_AZP` (csv).
+     */
+    allowedAzp?: string[];
+    /**
      * ADR-140: источник групп пользователя — claim IdP и allowlist имён.
      * Пустой allowlist — групп нет (fail-closed): «принять все» невозможно.
      */

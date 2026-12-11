@@ -175,6 +175,89 @@ describe('buildAuthConfig — auth.oidc.groups (ADR-140)', () => {
 });
 
 /**
+ * Аудит раунда 4 §7: allowlist клиентов IdP (`auth.oidc.allowedAzp`,
+ * `SYNTH_OIDC_ALLOWED_AZP` — csv). Пустой allowlist — проверки `azp` нет
+ * (поведение прежнее, существующие инсталляции не ломаются).
+ */
+describe('buildAuthConfig — auth.oidc.allowedAzp (аудит раунда 4 §7)', () => {
+  let dir: string | null = null;
+
+  afterEach(async () => {
+    if (dir) {
+      await rm(dir, { recursive: true, force: true });
+      dir = null;
+    }
+  });
+
+  async function writeConfig(yaml: string): Promise<string> {
+    dir = await mkdtemp(join(tmpdir(), 'synth-backend-oidc-azp-'));
+    const path = join(dir, 'config.yaml');
+    await writeFile(path, yaml, 'utf-8');
+    return path;
+  }
+
+  it('без настройки — пустой allowlist (проверки azp нет)', async () => {
+    vi.stubEnv('SYNTH_OIDC_ENABLED', 'true');
+    const cfg = await loadBackendConfig({ configPath: CONFIG_PATH });
+    expect(cfg.auth.oidc?.allowedAzp).toEqual([]);
+  });
+
+  it('SYNTH_OIDC_ALLOWED_AZP (csv) → allowlist клиентов', async () => {
+    vi.stubEnv('SYNTH_OIDC_ENABLED', 'true');
+    vi.stubEnv('SYNTH_OIDC_ALLOWED_AZP', 'synth-ui,synth-cli');
+    const cfg = await loadBackendConfig({ configPath: CONFIG_PATH });
+    expect(cfg.auth.oidc?.allowedAzp).toEqual(['synth-ui', 'synth-cli']);
+  });
+
+  it('SYNTH_OIDC_ALLOWED_AZP: пробелы обрезаются, пустые элементы отброшены', async () => {
+    vi.stubEnv('SYNTH_OIDC_ENABLED', 'true');
+    vi.stubEnv('SYNTH_OIDC_ALLOWED_AZP', ' synth-ui , , synth-cli ,');
+    const cfg = await loadBackendConfig({ configPath: CONFIG_PATH });
+    expect(cfg.auth.oidc?.allowedAzp).toEqual(['synth-ui', 'synth-cli']);
+  });
+
+  it('config.yaml: auth.oidc.allowedAzp используется, когда env не задан', async () => {
+    const cfg = await loadBackendConfig({
+      configPath: await writeConfig(
+        'auth:\n  oidc:\n    enabled: true\n    allowedAzp:\n      - synth-ui\n',
+      ),
+    });
+    expect(cfg.auth.oidc?.allowedAzp).toEqual(['synth-ui']);
+  });
+
+  it('env перебивает config.yaml', async () => {
+    vi.stubEnv('SYNTH_OIDC_ALLOWED_AZP', 'synth-cli');
+    const cfg = await loadBackendConfig({
+      configPath: await writeConfig(
+        'auth:\n  oidc:\n    enabled: true\n    allowedAzp:\n      - synth-ui\n',
+      ),
+    });
+    expect(cfg.auth.oidc?.allowedAzp).toEqual(['synth-cli']);
+  });
+
+  it('явно пустой env → пустой allowlist (проверка выключена, поведение прежнее)', async () => {
+    vi.stubEnv('SYNTH_OIDC_ALLOWED_AZP', '');
+    const cfg = await loadBackendConfig({
+      configPath: await writeConfig(
+        'auth:\n  oidc:\n    enabled: true\n    allowedAzp:\n      - synth-ui\n',
+      ),
+    });
+    expect(cfg.auth.oidc?.allowedAzp).toEqual([]);
+  });
+
+  it('env из одних разделителей → список пуст, но в лог уходит предупреждение', async () => {
+    vi.stubEnv('SYNTH_OIDC_ENABLED', 'true');
+    vi.stubEnv('SYNTH_OIDC_ALLOWED_AZP', ' , ');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cfg = await loadBackendConfig({ configPath: CONFIG_PATH });
+    expect(cfg.auth.oidc?.allowedAzp).toEqual([]);
+    const logged = warn.mock.calls.flat().map((v) => String(v)).join(' ');
+    expect(logged).toContain('SYNTH_OIDC_ALLOWED_AZP');
+    warn.mockRestore();
+  });
+});
+
+/**
  * PROP-136 (слайс 136a): managed-профиль включает аудит исполнений команд по
  * умолчанию (`security.commandAudit.enabled`); standalone остаётся выключенным
  * (дефолт схемы). Env `SYNTH_COMMAND_AUDIT_ENABLED` применяется позже —

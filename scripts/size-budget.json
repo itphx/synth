@@ -106,7 +106,7 @@
     "packages/shared/src/config/execution.ts": 944,
     "packages/shared/src/config/proxy.ts": 1938,
     "packages/shared/src/config/resolve.ts": 805,
-    "packages/shared/src/config/types.ts": 2635,
+    "packages/shared/src/config/types.ts": 2643,
     "packages/shared/src/i18n/index.ts": 1669,
     "packages/shared/src/schemas/index.ts": 1952,
     "packages/shared/src/types/bus-events.ts": 1345,

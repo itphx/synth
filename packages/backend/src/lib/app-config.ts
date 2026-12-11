@@ -136,6 +136,23 @@ function buildAuthConfig(defaults: SynthConfig['auth']): AuthConfig {
     ? parseCsvList(groupsAllowEnv)
     : (defaults.oidc?.groups?.allow ?? []);
 
+  // Аудит раунда 4 §7: allowlist клиентов IdP (`azp`) для токенов аутентификации.
+  // Пусто (дефолт) — проверки нет (прежнее поведение: `aud` проверяется всегда,
+  // `azp` — нет). Явно заданная (в т.ч. пустая) env перекрывает `config.yaml` — как
+  // у `SYNTH_OIDC_GROUPS_ALLOW`: иначе «выключить» проверку оператор не смог бы.
+  const allowedAzpEnv = process.env.SYNTH_OIDC_ALLOWED_AZP;
+  const allowedAzp = allowedAzpEnv !== undefined
+    ? parseCsvList(allowedAzpEnv)
+    : (defaults.oidc?.allowedAzp ?? []);
+  // Опечатка в env (`SYNTH_OIDC_ALLOWED_AZP=", "`) не должна молча выключать
+  // проверку: значение задано, но ни одного client_id не дало — говорим в лог.
+  // Само значение не печатаем (в нём могут оказаться чужие id/креды кусками).
+  if (allowedAzpEnv !== undefined && allowedAzpEnv.trim() !== '' && allowedAzp.length === 0) {
+    console.warn(
+      '[config] SYNTH_OIDC_ALLOWED_AZP не содержит ни одного client_id — проверка azp в токенах не включена',
+    );
+  }
+
   return {
     debugMode,
     apiKey: envStr('SYNTH_API_KEY', defaults.apiKey ?? ''),
@@ -152,6 +169,7 @@ function buildAuthConfig(defaults: SynthConfig['auth']): AuthConfig {
           clientSecret: envStr('SYNTH_OIDC_CLIENT_SECRET', defaults.oidc?.clientSecret ?? ''),
           redirectUri: envStr('SYNTH_OIDC_REDIRECT_URI', defaults.oidc?.redirectUri ?? 'http://localhost:5002/auth/callback'),
           cliClientId: envStr('SYNTH_OIDC_CLI_CLIENT_ID', defaults.oidc?.cliClientId ?? 'synth-cli'),
+          allowedAzp,
           groups: {
             claim: groupsClaim,
             allow: groupsAllow,

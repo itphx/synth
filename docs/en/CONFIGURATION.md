@@ -2,6 +2,11 @@
 
 > 🌐 **English** · [Russian](../CONFIGURATION.md)
 
+> ⚠️ RU-версия обновлена 2026-12-12 (**секция «Клиенты OIDC» (`auth.oidc.allowedAzp`,
+> `SYNTH_OIDC_ALLOWED_AZP`)** — allowlist клиентов IdP (`azp`): пусто — проверки нет
+> (прежнее поведение), непусто — `azp` обязан входить в список, отсутствие `azp` — отказ
+> (fail-closed), отказ — `401`; аудит раунда 4 §7 — **переведено**).
+
 > ⚠️ RU-версия обновлена 2026-11-25 (**ADR-151 фаза 4b**, `security.obfuscation`) — **переведено**:
 > новая секция «Auto-capture of obfuscation secrets (`security.obfuscation`, ADR-151 phase 4b)» —
 > `autoCapture` (`off`/`project`/`instance`), `autoCaptureTtlDays`, `autoCaptureLimitPerScope`,
@@ -210,6 +215,38 @@ allowlist is **exact and case-sensitive** (`Synth-Devs` ≠ `synth-devs`).
 
 Parsing and application — in [KEYCLOAK.md](./KEYCLOAK.md) §2.5 (the Keycloak setup) and
 [API_V2.md](./API_V2.md) §5.14 (the group catalog).
+
+### OIDC clients (`auth.oidc.allowedAzp`, `SYNTH_OIDC_ALLOWED_AZP`)
+
+In Keycloak `access_token.aud` is usually `account`, so `aud` **does not distinguish the clients of
+a realm**: without an `azp` check a token of the same realm issued to another client authenticated
+against the API (audit round 4 §7). The `auth.oidc.allowedAzp` key enables the check — and only
+when the list is not empty.
+
+| Field / env | Purpose | Default |
+|-----------|------------|--------------|
+| `auth.oidc.allowedAzp` | Allowlist of IdP clients (`azp`): an array of `client_id` | `[]` (no `azp` check) |
+| `SYNTH_OIDC_ALLOWED_AZP` | The same via env — csv (`synth,synth-cli`): spaces are trimmed, empty items are dropped; an explicitly set env (including an empty one) overrides `config.yaml` | `[]` (no `azp` check) |
+
+```yaml
+auth:
+  oidc:
+    allowedAzp:            # SYNTH_OIDC_ALLOWED_AZP (csv)
+      - "synth"
+      - "synth-cli"
+```
+
+- **Empty (default) — no check**: `iss`, signature and `aud` are verified, `azp` is not. The
+  behaviour for existing installations does not change by a single rejection.
+- **Non-empty — `azp` must be in the list**, otherwise authentication is rejected; the check applies
+  identically to `id_token` and `access_token`. **A missing `azp` is a rejection too** (fail-closed):
+  falling back to `aud` would not close the finding — the attack uses exactly a token with
+  `aud=account`.
+- The rejection is the regular `401` (not `500`): UI/API — "not authenticated", `POST /auth/login`
+  and `GET /auth/callback` — `UNAUTHORIZED`.
+
+The check runs in `OidcClient.verifyToken`/`verifyTokens`
+(`packages/backend/src/auth/oidc.ts`); setup and recommendations — [KEYCLOAK.md](./KEYCLOAK.md) §2.6.
 
 ### Env overrides of nested sections (ADR-023)
 
@@ -540,6 +577,8 @@ auth:
                                   # SYNTH_SESSION_MAX_AGE stays as an alias with a one-time warn;
                                   # priority env > runtime > config > 1440; applies to new logins
   # oidc: { enabled: false, issuer: "", clientId: "", clientSecret: "", redirectUri: "http://localhost:5002/auth/callback", cliClientId: "synth-cli" }
+  # oidc.allowedAzp: []           # allowlist of IdP clients (azp) — SYNTH_OIDC_ALLOWED_AZP (csv);
+                                  # empty — no azp check (previous behaviour, audit round 4 §7)
   # oidc.groups: { claim: "groups", allow: [] }   # ADR-140: groups (claim + allowlist); an empty allowlist — no groups
 
 llm:

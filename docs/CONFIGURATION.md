@@ -149,6 +149,37 @@ auth:
 Разбор и применение — в [KEYCLOAK.md](KEYCLOAK.md) §2.5 (настройка Keycloak) и
 [API_V2.md](API_V2.md) §5.14 (каталог групп).
 
+### Клиенты OIDC (`auth.oidc.allowedAzp`, `SYNTH_OIDC_ALLOWED_AZP`)
+
+В Keycloak `access_token.aud` обычно равно `account`, поэтому `aud` **не различает клиентов
+realm'а**: без проверки `azp` токен того же realm, выданный другому клиенту, проходил
+аутентификацию в API (находка аудита раунда 4 §7). Ключ `auth.oidc.allowedAzp` включает
+проверку — и только когда список непуст.
+
+| Поле / env | Назначение | По умолчанию |
+|-----------|------------|--------------|
+| `auth.oidc.allowedAzp` | Allowlist клиентов IdP (`azp`): массив `client_id` | `[]` (проверки `azp` нет) |
+| `SYNTH_OIDC_ALLOWED_AZP` | То же через env — csv (`synth,synth-cli`): пробелы обрезаются, пустые элементы отброшены; явно заданная (в т.ч. пустая) env перекрывает `config.yaml` | `[]` (проверки `azp` нет) |
+
+```yaml
+auth:
+  oidc:
+    allowedAzp:            # SYNTH_OIDC_ALLOWED_AZP (csv)
+      - "synth"
+      - "synth-cli"
+```
+
+- **Пусто (дефолт) — проверки нет**: `iss`, подпись и `aud` проверяются, `azp` — нет. Поведение
+  для существующих инсталляций не меняется ни на один отказ.
+- **Непусто — `azp` обязан входить в список**, иначе аутентификация отклоняется; проверка
+  применяется одинаково к `id_token` и `access_token`. **`azp` отсутствует — тоже отказ**
+  (fail-closed): сверка с `aud` не закрыла бы находку — атака идёт именно токеном с `aud=account`.
+- Отказ — штатный `401` (не `500`): UI/API — «не аутентифицирован», `POST /auth/login` и
+  `GET /auth/callback` — `UNAUTHORIZED`.
+
+Проверка выполняется в `OidcClient.verifyToken`/`verifyTokens`
+(`packages/backend/src/auth/oidc.ts`); настройка и рекомендация — [KEYCLOAK.md](KEYCLOAK.md) §2.6.
+
 ### Env-оверрайды вложенных секций (ADR-023)
 
 Скалярные ключи секций `events`, `scheduler`, `webhooks`, `decision`, `analytics`, `git`, `metrics`,
@@ -528,6 +559,8 @@ auth:
                                   # SYNTH_SESSION_MAX_AGE остаётся алиасом с однократным warn;
                                   # приоритет env > runtime > config > 1440; применяется к новым логинам
   # oidc: { enabled: false, issuer: "", clientId: "", clientSecret: "", redirectUri: "http://localhost:5002/auth/callback", cliClientId: "synth-cli" }
+  # oidc.allowedAzp: []           # allowlist клиентов IdP (azp) — SYNTH_OIDC_ALLOWED_AZP (csv);
+                                  # пусто — проверки azp нет (прежнее поведение, аудит раунда 4 §7)
   # oidc.groups: { claim: "groups", allow: [] }   # ADR-140: группы (claim + allowlist); пустой allowlist — групп нет
 
 llm:

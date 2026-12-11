@@ -166,6 +166,47 @@ SYNTH_OIDC_GROUPS_ALLOW=synth-devs,synth-admins
 | Группа в allowlist есть, но не сматчилась | Сверка **точная и регистрозависимая**: `Synth-Devs` ≠ `synth-devs`; путь `/synth-devs` ≠ `synth-devs` | Привести allowlist к тому, что реально в claim'е (посмотреть `id_token`) |
 | Изменил состав групп в IdP — изменения не видны | Группы — **снимок на момент логина** (cookie-сессия), обновляются только при повторном входе | Выйти и войти заново; либо дождаться истечения cookie-сессии (`auth.sessionMaxAgeMinutes`, по умолчанию 1440 мин = 24 ч) |
 
+### 2.6 Клиенты инстанса: allowlist `azp` (аудит раунда 4 §7)
+
+В realm'е обычно несколько клиентов: `synth` (UI/backend), `synth-cli` (локальный CLI/core) и,
+возможно, приложения других команд. `access_token` Keycloak по умолчанию несёт `aud: "account"`,
+то есть **не говорит, какому клиенту он выдан**: без проверки `azp` токен того же realm,
+полученный **другим** клиентом, проходил аутентификацию в API Synth
+(`packages/backend/src/auth/oidc.ts`, `verifyToken`/`verifyTokens`).
+
+Проверка включается только явной настройкой — `auth.oidc.allowedAzp`
+(env `SYNTH_OIDC_ALLOWED_AZP`, csv):
+
+| Значение | Поведение |
+|----------|-----------|
+| пусто (дефолт) | проверки `azp` **нет** — прежнее поведение: `iss`/подпись/`aud` проверяются, `azp` — нет |
+| список клиентов | `azp` токена обязан входить в список, иначе аутентификация отклоняется (`401`) |
+
+Правила:
+
+- проверка применяется **одинаково** к `id_token` и `access_token` (и к bearer-токену
+  неизвестного типа в `Authorization`);
+- **`azp` отсутствует при непустом allowlist → отказ** (fail-closed): токен без сведений о клиенте
+  доверия не заслуживает, а сверка с `aud` не закрыла бы находку — атака идёт именно токеном с
+  `aud=account`. Keycloak кладёт `azp` и в id_token, и в access_token, поэтому на нём это
+  ограничение практически не срабатывает; для IdP, который `azp` не отдаёт вовсе, проверку просто
+  не включают;
+- отказ приходит **штатным путём — `401`** (UI/API — «не аутентифицирован»,
+  `POST /auth/login` и `GET /auth/callback` — `UNAUTHORIZED`), а не `500`;
+- `azp` — **public** `client_id`, поэтому в тексте ошибки он допустим (ни токена, ни секретов).
+
+```yaml
+auth:
+  oidc:
+    allowedAzp: ["synth", "synth-cli"]   # SYNTH_OIDC_ALLOWED_AZP (csv)
+```
+
+**Рекомендация:** задавайте списком **все клиенты инстанса** — `clientId` (UI/backend) и
+`cliClientId` (локальный CLI/core; дефолт `synth-cli`), а также клиентов ваших интеграций
+(скрипты, вебхуки). Тогда токен чужого клиента того же realm в API не пройдёт, а вход из UI и
+CLI продолжит работать. Проверка `azp` ничего не отнимает у `aud`-проверки: `iss`, подпись и
+`aud` проверяются всегда.
+
 ## 3. Параметры Synth
 
 ### 3.1 config.yaml
@@ -185,6 +226,7 @@ auth:
     clientSecret: "<client-secret>"
     redirectUri: "https://synth.example.com/auth/callback"
     cliClientId: "synth-cli"      # public client для локального CLI/core (ROPC/device flow), не секрет
+    allowedAzp: ["synth", "synth-cli"]  # allowlist клиентов IdP (azp); пусто — проверки нет (см. 2.6)
     groups:                        # ADR-140: источник групп для доступа к проектам
       claim: "groups"              # имя claim'а с группами (по умолчанию groups)
       allow:                       # allowlist имён групп; пусто — групп нет (fail-closed)
@@ -224,6 +266,7 @@ Realm-настройки, задающие срок жизни:
 | `SYNTH_OIDC_CLIENT_SECRET` | Секрет клиента (хранить в секретах, не в конфиге) |
 | `SYNTH_OIDC_REDIRECT_URI` | Redirect URI: `https://<synth-host>/auth/callback` |
 | `SYNTH_OIDC_CLI_CLIENT_ID` | Public client_id для локального CLI/core (ROPC/device flow), default `synth-cli` (`packages/backend/src/lib/app-config.ts`) |
+| `SYNTH_OIDC_ALLOWED_AZP` | Allowlist клиентов IdP (`azp`) — csv (`synth,synth-cli`); пусто — проверки `azp` нет (прежнее поведение), непусто — `azp` обязан входить в список (см. [2.6](#26-клиенты-инстанса-allowlist-azp-аудит-раунда-4-7)) |
 | `SYNTH_OIDC_GROUPS_CLAIM` | Имя claim'а с группами (ADR-140), default `groups` |
 | `SYNTH_COOKIE_SECURE` | Флаг `Secure` cookie-сессии core: `true` — всегда, `false` — никогда (opt-out для локальной http-разработки, пишет однократное предупреждение). Не задан — автоопределение по схеме запроса; приоритетнее `auth.cookieSecure` |
 | `SYNTH_OIDC_GROUPS_ALLOW` | Allowlist имён групп (ADR-140) — csv (`synth-devs,synth-admins`), пробелы обрезаются, пустые элементы отброшены; приоритетнее `config.yaml`; **пустое значение — групп нет** (fail-closed) |
@@ -292,6 +335,25 @@ curl -s -X POST "https://<keycloak-host>/realms/synth/protocol/openid-connect/to
 Значения сверяются с allowlist'ом **точно и регистрозависимо** — сверьте их буквально
 (см. [2.5](#25-группы--доступ-к-проектам-adr-140)).
 
+### Проверить `azp` в токене
+
+Та же команда обмена, смотрим поле `azp` в payload `access_token`:
+
+```bash
+curl -s -X POST "https://<keycloak-host>/realms/synth/protocol/openid-connect/token" \
+  --data-urlencode "grant_type=password" \
+  --data-urlencode "client_id=synth" \
+  --data-urlencode "client_secret=<client-secret>" \
+  --data-urlencode "username=<user>" \
+  --data-urlencode "password=<password>" \
+  --data-urlencode "scope=openid" \
+  | jq -r .access_token | cut -d. -f2 | base64 -d 2>/dev/null | jq '{azp, aud}'
+```
+
+Ожидаемо: `{"azp": "synth", "aud": "account"}` — именно `azp` и есть клиент, которому выдан
+токен. Если `azp` в токене `null`, проверку `allowedAzp` включать **нельзя** (она отвергнет все
+токены, fail-closed) — см. [2.6](#26-клиенты-инстанса-allowlist-azp-аудит-раунда-4-7).
+
 ### Симптомы и причины
 
 | Симптом | Причина | Решение |
@@ -302,6 +364,7 @@ curl -s -X POST "https://<keycloak-host>/realms/synth/protocol/openid-connect/to
 | Групп нет, грант по группе не даёт доступа | Не задан allowlist (`auth.oidc.groups.allow` / `SYNTH_OIDC_GROUPS_ALLOW`) либо выключен маппер членства в группах | Задать allowlist, включить маппер и перезайти (см. 2.5) |
 | Группа в allowlist есть, но не совпала | Сверка точная и регистрозависимая; путь `/synth-devs` ≠ `synth-devs` | Привести allowlist к значениям из `id_token` |
 | Backend не может проверить JWT / 401 при входе | Backend не доверяет CA Keycloak | Настроить `security.tls.caFile`/`caPem` (env `SYNTH_TLS_CA_FILE`, см. 3.3) |
+| Вдруг стали отказывать все токены (`401`) после включения `allowedAzp` | `azp` токена не входит в allowlist, либо IdP не кладёт `azp` вовсе (fail-closed) | Сверить `azp` из токена с `auth.oidc.allowedAzp` / `SYNTH_OIDC_ALLOWED_AZP`; если `azp` в токене нет — очистить список (проверка выключится) — см. 2.6 |
 
 ## 5. Учётные записи тестового окружения
 
@@ -459,6 +522,10 @@ refresh-токен живёт только в памяти записи сесс
   или, когда появится, code-flow (см. 6.2).
 - **MFA-требование ⇒ `Direct Access Grants = off`** у клиентов `synth` и `synth-cli` (см. 6.2);
   помните, что парольный вход в UI тогда перестаёт работать до появления code-flow в UI.
+- **Ограничьте клиентов IdP.** Задайте `auth.oidc.allowedAzp` (`SYNTH_OIDC_ALLOWED_AZP`) списком
+  клиентов инстанса (`synth`, `synth-cli`, клиенты интеграций) — иначе токен того же realm,
+  выданный **другому** клиенту, аутентифицирует в API (`aud` в Keycloak — `account`, см. 2.6).
+  Пустой список — прежнее поведение (проверки `azp` нет).
 - **Brute-force.** Встроенные ограничители частоты есть на обоих ROPC-входах: managed —
   `POST /auth/login` и `POST /auth/spa-login`, по 5/мин на ключ
   (`createRateLimiter(5, 60_000)`, `packages/backend/src/routes/auth.ts:136`, `:271`); core

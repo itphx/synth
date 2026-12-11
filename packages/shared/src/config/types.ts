@@ -579,6 +579,14 @@ export const authConfigSchema = z.object({
       /** Public client_id для локального CLI/core (ROPC/device flow). Не секрет. */
       cliClientId: z.string().default('synth-cli'),
       /**
+       * Аудит раунда 4 §7: allowlist клиентов IdP (`azp`) для входа в API       * В Keycloak `access_token.aud` = `account` и клиентов не различает, поэтому
+       * без проверки `azp` токен того же realm, выданный другому клиенту, проходил       * Пусто (дефолт) — проверки нет (поведение прежнее); непусто — `azp` обязан
+       * входить в список (id_token и access_token одинаково), нет `azp` — отказ
+       * (fail-closed). Env — `SYNTH_OIDC_ALLOWED_AZP` (csv); подробности —
+       * `docs/CONFIGURATION.md` §«Клиенты OIDC».
+       */
+      allowedAzp: z.array(z.string().min(1)).default([]),
+      /**
        * ADR-140: источник групп пользователя — claim IdP + allowlist имён.
        * Секция опциональна (старые конфиги без неё валидны); пустой allowlist —
        * групп нет (fail-closed).

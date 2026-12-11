@@ -21,6 +21,21 @@ export interface OidcConfig {
    */
   audience?: string[];
   /**
+   * Аудит раунда 4 §7: allowlist клиентов IdP (`azp`), которым разрешено
+   * аутентифицировать в API.
+   *
+   * `aud` access_token в Keycloak — `account`, поэтому сам по себе он не говорит,
+   * какой клиент получил токен: без проверки `azp` токен того же realm, выданный
+   * **другому** клиенту, аутентифицировал в API.
+   *
+   * Пусто/не задано (дефолт) — проверки нет: поведение прежнее (`aud` и `iss`
+   * проверяются всегда, `azp` — нет), существующие инсталляции не ломаются.
+   * Непустой список — `payload.azp` обязан входить в него (id_token и
+   * access_token одинаково), иначе отказ аутентификации; отсутствие `azp` при
+   * непустом списке — тоже отказ (fail-closed, см. `_assertAzp`).
+   */
+  allowedAzp?: string[];
+  /**
    * ADR-140: источник групп пользователя — claim IdP и allowlist имён.
    * Пустой allowlist — групп нет (fail-closed): «принять все» невозможно.
    */
@@ -37,6 +52,19 @@ const DEFAULT_ACCESS_TOKEN_AUDIENCE = 'account';
 
 /** Имя claim'а с группами по умолчанию (Keycloak кладёт плоский массив `groups`). */
 const DEFAULT_GROUPS_CLAIM = 'groups';
+
+/**
+ * Нормализовать allowlist `azp` (аудит раунда 4 §7): trim, дедуп, отбросить пустые
+ * и не-строки. Пустой результат — проверки `azp` нет (прежнее поведение).
+ */
+export function normalizeAzpAllowlist(raw?: readonly unknown[] | null): string[] {
+  if (!Array.isArray(raw)) return [];
+  const list = raw
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  return [...new Set(list)];
+}
 
 /** Подмножество документа discovery OpenID Connect. */
 export interface OidcDiscovery {
@@ -94,7 +122,12 @@ function warnRevocationEndpointMissing(): void {
 export class OidcClient {
   private _discovery: OidcDiscovery | null = null;
 
-  constructor(private readonly config: OidcConfig) {}
+  /** Нормализованный allowlist `azp` (аудит раунда 4 §7); пусто — проверки нет. */
+  private readonly _azpAllow: string[];
+
+  constructor(private readonly config: OidcConfig) {
+    this._azpAllow = normalizeAzpAllowlist(config.allowedAzp);
+  }
 
   /**
    * GET ${issuer}/.well-known/openid-configuration.
@@ -261,7 +294,7 @@ export class OidcClient {
 
   /**
    * Проверка JWT (id_token или access_token) через JWKS провайдера.
-   * Проверяются подпись, `iss` (issuer) и `aud`.
+   * Проверяются подпись, `iss` (issuer), `aud` и — если задан allowlist — `azp`.
    * Возвращает User-подобный объект: id, username, email, roles.
    */
   async verifyToken(token: string): Promise<OidcUser> {
@@ -274,6 +307,7 @@ export class OidcClient {
       issuer: this.config.issuer,
       audience: this._anyTokenAudience(),
     });
+    this._assertAzp(payload);
     return extractUser(payload, this.config.clientId, this.config.groups);
   }
 
@@ -290,15 +324,48 @@ export class OidcClient {
       // id_token.aud = clientId (+ доп. из конфига).
       audience: this._idTokenAudience(),
     });
+    // Аудит раунда 4 §7: `azp` проверяется одинаково для обоих токенов.
+    this._assertAzp(idPayload);
     const { payload: accessPayload } = await jwtVerify(accessToken, jwks, {
       issuer: this.config.issuer,
       // Keycloak кладёт в access_token.aud `account`, а клиента — в `azp`;
       // принимаем clientId ИЛИ `account` (+ доп. из конфига), чтобы не ломать
-      // валидные токены. `azp` намеренно не форсим (иначе токены realm-клиентов,
-      // напр. `synth-cli`, отвергались бы) — issuer и подпись проверяются всегда.
+      // валидные токены. Сам `azp` — только при заданном allowlist
+      // (`auth.oidc.allowedAzp`): пустой список = прежнее поведение, иначе токены
+      // realm-клиентов (напр. `synth-cli`) отвергались бы. Issuer и подпись — всегда.
       audience: this._accessTokenAudience(),
     });
+    this._assertAzp(accessPayload);
     return extractUserFromTokens(idPayload, accessPayload, this.config.clientId, this.config.groups);
+  }
+
+  /**
+   * Аудит раунда 4 §7: проверка `azp` — клиента, которому выдан токен.
+   *
+   * Пустой allowlist — проверки нет (прежнее поведение, ни одного нового отказа).
+   * Непустой — `azp` обязан входить в список, иначе `Error`: вызывающие пути уже
+   * отдают `401` (middleware — «не аутентифицирован», `/auth/login` и
+   * `/auth/callback` — `UNAUTHORIZED`), отдельного 500 нет.
+   *
+   * **`azp` отсутствует → отказ (fail-closed), а не сверка с `aud`.** Причины:
+   * (1) проверка включается только явной настройкой администратора, и её смысл —
+   * «в API входят только клиенты инстанса»; токен без сведений о клиенте этому
+   * доверию не удовлетворяет; (2) fallback на `aud` не закрывает находку: атака
+   * идёт именно токеном с `aud=account`, и подстановка `aud` вернула бы его в
+   * оборот; (3) на целевом IdP (Keycloak) `azp` есть и в id_token, и в
+   * access_token, т.е. отказ по отсутствию `azp` практически не срабатывает, а
+   * для IdP без `azp` опция просто не включается.
+   */
+  private _assertAzp(payload: Record<string, unknown>): void {
+    if (this._azpAllow.length === 0) return;
+    const azp = typeof payload.azp === 'string' ? payload.azp.trim() : '';
+    if (azp && this._azpAllow.includes(azp)) return;
+    // В тексте ошибки — только `azp` (public client_id), ни токена, ни секретов.
+    throw new Error(
+      azp
+        ? `OIDC: клиент azp="${azp}" не входит в auth.oidc.allowedAzp`
+        : 'OIDC: в токене нет claim\'а azp, а auth.oidc.allowedAzp задан (fail-closed)',
+    );
   }
 
   /**

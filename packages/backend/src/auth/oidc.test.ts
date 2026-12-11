@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { generateKeyPair, exportJWK, SignJWT } from 'jose';
-import { extractGroups, extractUser, extractUserFromTokens, oidcUserToUser, OidcClient } from './oidc.js';
+import { extractGroups, extractUser, extractUserFromTokens, normalizeAzpAllowlist, oidcUserToUser, OidcClient } from './oidc.js';
 import { closeTestServer } from '../test-helpers/close-server.js';
 
 describe('oidc extractUser', () => {
@@ -322,6 +322,84 @@ describe('OidcClient: проверка issuer и audience', () => {
     const accessToken = await mint({ audience: 'account', claims: { groups: ['team-a'] } });
     const user = await groupsClient.verifyTokens(idToken, accessToken);
     expect(user.groups).toEqual(['team-a']);
+  });
+
+  /**
+   * Аудит раунда 4 §7: `azp` — клиент, которому выдан токен.
+   * Проверка включается только непустым `allowedAzp`: пусто — прежнее поведение
+   * (ни одного нового отказа), непусто — `azp` обязан входить в список.
+   */
+  describe('azp-allowlist (аудит раунда 4 §7)', () => {
+    const ALLOW = ['synth-ui', 'synth-cli'];
+
+    /** Клиент с заданным allowlist `azp` (issuer и ключи — те же из beforeAll). */
+    const azpClient = (allowedAzp?: string[]): OidcClient =>
+      new OidcClient({
+        issuer,
+        clientId: CLIENT_ID,
+        clientSecret: 'secret',
+        redirectUri: 'http://localhost:5002/auth/callback',
+        ...(allowedAzp ? { allowedAzp } : {}),
+      });
+
+    it('allowlist пуст → токен с любым azp проходит (поведение прежнее)', async () => {
+      // Токен чужого клиента с aud=account — до фикса проходил; без allowlist — так же.
+      const foreign = await mint({ audience: 'account', claims: { azp: 'other-client' } });
+      await expect(client.verifyToken(foreign)).resolves.toMatchObject({ username: 'ivan' });
+      await expect(azpClient([]).verifyToken(foreign)).resolves.toMatchObject({ username: 'ivan' });
+      // Токен вообще без azp — тоже проходит.
+      const noAzp = await mint({ audience: 'account' });
+      await expect(client.verifyToken(noAzp)).resolves.toMatchObject({ username: 'ivan' });
+    });
+
+    it('allowlist непуст → azp=synth-ui и azp=synth-cli проходят', async () => {
+      for (const azp of ALLOW) {
+        const token = await mint({ audience: 'account', claims: { azp } });
+        const user = await azpClient(ALLOW).verifyToken(token);
+        expect(user.username).toBe('ivan');
+        expect(user.roles).toEqual(['ADMIN']);
+      }
+    });
+
+    it('находка: aud=account + чужой azp → отказ аутентификации', async () => {
+      const token = await mint({ audience: 'account', claims: { azp: 'other-client' } });
+      await expect(azpClient(ALLOW).verifyToken(token)).rejects.toThrow(/azp/);
+    });
+
+    it('azp отсутствует при непустом allowlist → отказ (fail-closed)', async () => {
+      const token = await mint({ audience: 'account' });
+      await expect(azpClient(ALLOW).verifyToken(token)).rejects.toThrow(/azp/);
+    });
+
+    it('verifyTokens: чужие azp и в id_token, и в access_token → отказ', async () => {
+      // access_token чужого клиента (сценарий находки) — id_token валиден.
+      const idOk = await mint({ audience: CLIENT_ID, claims: { azp: 'synth-ui' } });
+      const accessForeign = await mint({ audience: 'account', claims: { azp: 'other-client' } });
+      await expect(azpClient(ALLOW).verifyTokens(idOk, accessForeign)).rejects.toThrow(/azp/);
+
+      // Чужой azp в id_token — отказ, даже если access_token валиден
+      // (id_token и access_token проверяются одинаково).
+      const idForeign = await mint({ audience: CLIENT_ID, claims: { azp: 'other-client' } });
+      const accessOk = await mint({ audience: 'account', claims: { azp: 'synth-cli' } });
+      await expect(azpClient(ALLOW).verifyTokens(idForeign, accessOk)).rejects.toThrow(/azp/);
+    });
+
+    it('verifyTokens: оба токена из allowlist → ok (интеграция не ломается)', async () => {
+      const idToken = await mint({ audience: CLIENT_ID, claims: { azp: 'synth-ui' } });
+      const accessToken = await mint({ audience: 'account', claims: { azp: 'synth-cli' } });
+      const user = await azpClient(ALLOW).verifyTokens(idToken, accessToken);
+      expect(user.username).toBe('ivan');
+      expect(user.roles).toEqual(['ADMIN']);
+    });
+
+    it('нормализация allowlist: trim, дедуп, пустые значения и не-строки отброшены', () => {
+      expect(normalizeAzpAllowlist([' synth-ui ', 'synth-ui', '', '  ', 'synth-cli']))
+        .toEqual(['synth-ui', 'synth-cli']);
+      expect(normalizeAzpAllowlist(undefined)).toEqual([]);
+      expect(normalizeAzpAllowlist([])).toEqual([]);
+      // Источник — конфиг/env, но недоверенный вход не должен давать проверке «пробел».
+      expect(normalizeAzpAllowlist([42, null, ' '] as unknown[])).toEqual([]);
+    });
   });
 });
 

@@ -241,7 +241,7 @@ describe('OIDC bearer — группы пользователя (ADR-140)', () =
       .setExpirationTime('5m')
       .sign(privateKey);
 
-  const makeApp = (allow: string[]): Hono => {
+  const makeApp = (allow: string[], allowedAzp?: string[]): Hono => {
     const auth = createAuthMiddleware({
       debugMode: false,
       sessionMaxAgeMinutes: 60,
@@ -252,6 +252,7 @@ describe('OIDC bearer — группы пользователя (ADR-140)', () =
         clientSecret: 'secret',
         redirectUri: 'http://localhost:5002/auth/callback',
         groups: { claim: 'groups', allow },
+        ...(allowedAzp ? { allowedAzp } : {}),
       },
     });
     const app = new Hono();
@@ -286,6 +287,48 @@ describe('OIDC bearer — группы пользователя (ADR-140)', () =
     });
     const user = (await res.json()) as User;
     expect(user.groups).toBeUndefined();
+  });
+
+  /**
+   * Аудит раунда 4 §7: отказ по `azp` приходит штатным путём middleware —
+   * неаутентифицированный пользователь → `401` (не `500`).
+   */
+  describe('azp-allowlist (аудит раунда 4 §7)', () => {
+    /** Подписать токен с произвольным `aud` (сценарий access_token: `aud=account`). */
+    const mintAud = (aud: string, claims: Record<string, unknown>): Promise<string> =>
+      new SignJWT({ preferred_username: 'ivan', realm_access: { roles: ['user'] }, ...claims })
+        .setProtectedHeader({ alg: 'RS256', kid: 'test-key' })
+        .setIssuer(issuer)
+        .setAudience(aud)
+        .setSubject('user-1')
+        .setIssuedAt()
+        .setExpirationTime('5m')
+        .sign(privateKey);
+
+    it('чужой azp при aud=account → 401, а не 500', async () => {
+      const token = await mintAud('account', { azp: 'other-client' });
+      const res = await makeApp([], ['synth-ui', 'synth-cli']).request('/me', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(res.status).toBe(401);
+    });
+
+    it('azp из allowlist → пользователь аутентифицирован (200)', async () => {
+      const token = await mintAud('account', { azp: 'synth-ui' });
+      const res = await makeApp([], ['synth-ui', 'synth-cli']).request('/me', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as User).username).toBe('ivan');
+    });
+
+    it('allowlist не задан → чужой azp проходит (поведение прежнее)', async () => {
+      const token = await mintAud('account', { azp: 'other-client' });
+      const res = await makeApp([]).request('/me', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(res.status).toBe(200);
+    });
   });
 });
 
