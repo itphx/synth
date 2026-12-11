@@ -13,7 +13,8 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { Readable } from 'node:stream';
-import type { AttachmentsConfig, Message, Part, Session } from '@itphx/synth-shared';
+import { INLINE_PREVIEW_KINDS } from '@itphx/synth-shared';
+import type { AttachmentsConfig, FileKind, Message, Part, Session } from '@itphx/synth-shared';
 import type { SessionManager } from '../../index.js';
 import { getAttachmentMetricsHook } from '../../metrics/collectors/attachments.js';
 import { AttachmentError, partTypeOf } from '../../engine/attachments/service.js';
@@ -211,10 +212,13 @@ export function createAttachmentRoutes(
       if (!thumb) return notFound();
       const thumbEtag = `"thumb-${resolved.sha256}-${thumb.width}"`;
       const thumbHeaders: Record<string, string> = {
+        // Миниатюра генерируется сервером (JPEG) — тип доверенный, но правило
+        // раздачи общее: `nosniff` обязателен и здесь.
         'Content-Type': thumb.mime,
         ETag: thumbEtag,
         'Cache-Control': 'private, max-age=86400',
         'Content-Length': String(thumb.size),
+        'X-Content-Type-Options': 'nosniff',
       };
       metrics?.onDownload({ outcome: 'ok' });
       if (matchesEtag(c.req.header('if-none-match'), thumbEtag)) {
@@ -227,11 +231,15 @@ export function createAttachmentRoutes(
 
     const etag = `"${resolved.sha256}"`;
     const headers: Record<string, string> = {
-      'Content-Type': resolved.mime,
+      // Inline — только по allowlist (`INLINE_PREVIEW_KINDS`); `text/html` из
+      // клиентского `Content-Type` до `Content-Type` ответа не доходит никогда.
+      ...attachmentPresentationHeaders(
+        resolved.mime,
+        resolved.name ?? basenameOf(blobPath),
+      ),
       'Accept-Ranges': 'bytes',
       ETag: etag,
       'Cache-Control': 'private, max-age=86400',
-      'Content-Disposition': contentDisposition(resolved.name ?? basenameOf(blobPath)),
     };
 
     // `If-None-Match` — условный запрос: объект неизменяем (content-addressed).
@@ -925,7 +933,73 @@ function matchesEtag(header: string | undefined, etag: string): boolean {
 }
 
 /**
- * `Content-Disposition: inline` с UTF-8-именем (RFC 6266/5987).
+ * Семейство файла для правила inline-раздачи — **по MIME объекта**, а не по
+ * заявленному клиентом имени/расширению.
+ *
+ * `null` — inline запрещён: `text/*` (`text/html`, `text/css`, `text/javascript`),
+ * `application/*` (кроме `application/pdf`), неизвестное и любое SVG.
+ *
+ * Почему не «доверяем MIME из sidecar слепо»: даже если клиент объявил
+ * `Content-Type: text/html` и этот тип сохранился в sidecar (сигнатуры у HTML
+ * нет — `_resolveMime` берёт заявленный тип как фоллбек), раздача обязана
+ * отдать байты как `application/octet-stream` + `attachment` (правило `/fs/raw`).
+ * Для медиа-семейств `nosniff` закрывает вторую половину атаки: содержимое,
+ * выданное как `image/*`/`video/*`/`audio/*`/`application/pdf`, не может быть
+ * исполнено как документ.
+ */
+export function attachmentKindOfMime(mime: string): FileKind | null {
+  const normalized = (mime ?? '').trim().toLowerCase();
+  // SVG — активное содержимое (скрипт выполнится при прямой навигации). Загрузка
+  // его запрещает всегда (`_assertAllowed`), но у уже сохранённых объектов MIME
+  // мог прийти из сигнатуры (`resolve` → `sniffMime`) — fail-closed и здесь.
+  if (normalized.includes('svg')) return null;
+  if (normalized.startsWith('image/')) return 'image';
+  if (normalized.startsWith('video/')) return 'video';
+  if (normalized.startsWith('audio/')) return 'audio';
+  if (normalized === 'application/pdf') return 'pdf';
+  return null;
+}
+
+/**
+ * Разрешена ли inline-выдача байтов вложения.
+ *
+ * Allowlist — тот же, что у `GET /api/v2/fs/raw` (`INLINE_PREVIEW_KINDS`:
+ * image/video/audio/pdf, `packages/shared/src/types/file-kind.ts`): второго
+ * списка «что можно inline» в проекте быть не должно.
+ */
+export function isAttachmentInlineMime(mime: string): boolean {
+  const kind = attachmentKindOfMime(mime);
+  return kind !== null && INLINE_PREVIEW_KINDS.includes(kind);
+}
+
+/**
+ * Заголовки выдачи байтов вложения (оригинал, staging, миниатюра — все контуры).
+ *
+ * Правило (зеркало `GET /api/v2/fs/raw`, `server/routes/fs.ts`):
+ * - семейство из `INLINE_PREVIEW_KINDS` → точный MIME + `inline`;
+ * - всё остальное (`text/*`, `application/*` кроме pdf, неизвестное, SVG) →
+ *   `application/octet-stream` + `attachment` — браузер скачает файл, а не
+ *   исполнит его в origin приложения (stored XSS);
+ * - `X-Content-Type-Options: nosniff` — всегда: без него браузер вправе
+ *   «досниффить» содержимое до HTML/CSS/JS и обойти объявленный MIME.
+ *
+ * `Cache-Control`/`ETag`/`Range` собирает вызывающий: они различаются по
+ * контурам (сессия кэшируется, staging — нет).
+ */
+export function attachmentPresentationHeaders(
+  mime: string,
+  name: string | undefined,
+): Record<string, string> {
+  const inline = isAttachmentInlineMime(mime);
+  return {
+    'Content-Type': inline ? mime : 'application/octet-stream',
+    'Content-Disposition': contentDisposition(name, inline ? 'inline' : 'attachment'),
+    'X-Content-Type-Options': 'nosniff',
+  };
+}
+
+/**
+ * `Content-Disposition` (`inline`/`attachment`) с UTF-8-именем (RFC 6266/5987).
  *
  * Значение HTTP-заголовка — Latin-1 (`ByteString`): не-ASCII символ в
  * `filename="…"` роняет сборку `Response` (`TypeError: Cannot convert argument
@@ -933,12 +1007,15 @@ function matchesEtag(header: string | undefined, etag: string): boolean {
  * `filename=` уходит ASCII-fallback (не-ASCII, кавычки, `\`, CR/LF → `_`),
  * а настоящее имя передаётся рядом в `filename*` (UTF-8, RFC 5987).
  */
-function contentDisposition(name: string | undefined): string {
+function contentDisposition(
+  name: string | undefined,
+  disposition: 'inline' | 'attachment' = 'inline',
+): string {
   const raw = name ?? 'attachment';
   const ascii = raw.replace(/[^\x20-\x7E]|["\\]/g, '_');
   const safe = ascii === '' ? 'attachment' : ascii;
   const encoded = encodeURIComponent(raw);
-  return `inline; filename="${safe}"; filename*=UTF-8''${encoded}`;
+  return `${disposition}; filename="${safe}"; filename*=UTF-8''${encoded}`;
 }
 
 /** Имя для `Content-Disposition`, если метаданных нет: сам хеш. */

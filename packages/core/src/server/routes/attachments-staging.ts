@@ -43,6 +43,7 @@ import type { AttachmentService, UploadedAttachmentMeta } from '../../engine/att
 import { UploadSessionStore } from '../../engine/attachments/uploads.js';
 import {
   attachmentErrorResponse,
+  attachmentPresentationHeaders,
   DEFAULT_MESSAGES,
   isMultipartUpload,
   openAttachmentRawUpload,
@@ -199,10 +200,12 @@ export function createStagingAttachmentRoutes(
       if (!thumb) return notFound();
       const etag = `"thumb-${resolved.sha256}-${thumb.width}"`;
       const thumbHeaders: Record<string, string> = {
+        // Миниатюра серверная (JPEG), но правило раздачи общее: `nosniff`.
         'Content-Type': thumb.mime,
         'Content-Length': String(thumb.size),
         ETag: etag,
         'Cache-Control': 'private, max-age=86400',
+        'X-Content-Type-Options': 'nosniff',
       };
       if (c.req.method === 'HEAD') {
         metrics?.onDownload({ outcome: 'ok' });
@@ -217,8 +220,12 @@ export function createStagingAttachmentRoutes(
 
     // `Cache-Control: private, no-store` — staging-объект не кэшируется
     // посредниками; `Range` не поддерживаем (шлюзу нужен весь файл).
+    // Тип/способ отдачи — то же правило, что у раздачи вложения сессии и
+    // `/fs/raw`: inline только для медиа, иначе `application/octet-stream` +
+    // `attachment` + `nosniff` (иначе `text/html` из клиентского MIME исполнился
+    // бы в origin приложения).
     const headers: Record<string, string> = {
-      'Content-Type': resolved.mime,
+      ...attachmentPresentationHeaders(resolved.mime, resolved.name ?? sha256),
       'Content-Length': String(resolved.stat.size),
       'Cache-Control': 'private, no-store',
     };

@@ -14,6 +14,11 @@ import { join } from 'node:path';
 import type { AttachmentsConfig, Message, Part, Session } from '@itphx/synth-shared';
 import { defaultConfig } from '@itphx/synth-shared';
 import { createSessionRoutes } from './sessions.js';
+import {
+  attachmentKindOfMime,
+  attachmentPresentationHeaders,
+  isAttachmentInlineMime,
+} from './attachments.js';
 import { SessionManager } from '../../sessions/manager.js';
 import { EventBus } from '../../events/bus.js';
 import { FileStore } from '../../storage/file-store.js';
@@ -586,9 +591,68 @@ describe('HTTP: вложения сообщений (ADR-115)', () => {
       expect(res.headers.get('cache-control')).toContain('private');
       expect(res.headers.get('content-disposition')).toContain('inline');
       expect(res.headers.get('content-disposition')).toContain('photo.png');
+      // Inline — только по allowlist медиа-типов, но `nosniff` обязателен всегда.
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
 
       const body = Buffer.from(await res.arrayBuffer());
       expect(body.equals(bytes)).toBe(true);
+    });
+
+    // Находка аудита (stored XSS): клиентский `Content-Type: text/html` раньше
+    // сохранялся в sidecar и уходил в ответ как есть с `inline` — HTML исполнялся
+    // в origin приложения. Теперь раздача не доверяет заявленному типу: inline
+    // только для `INLINE_PREVIEW_KINDS`, всё остальное — `application/octet-stream`
+    // + `attachment` + `nosniff` (правило `/fs/raw`).
+    it('XSS: HTML-вложение — attachment + octet-stream + nosniff (GET/HEAD/206/304)', async () => {
+      const { app, sessionManager } = createHarness();
+      const html = Buffer.from('<!doctype html><html><body><script>alert(1)</script></body></html>');
+      // Загрузка не менялась: `text/html` проходит белый список префиксов и
+      // сохраняется как `file`-часть (сигнатуры у HTML нет).
+      const { session, partId, sha256 } = await seedMessagePart(
+        app,
+        sessionManager,
+        html,
+        'evil.html',
+        'text/html',
+        'file',
+      );
+
+      const url = `/api/v2/sessions/${session.id}/attachments/${partId}`;
+      const responses = [
+        await app.request(url),
+        await app.request(url, { method: 'HEAD' }),
+        await app.request(url, { headers: { Range: 'bytes=0-3' } }),
+        await app.request(url, { headers: { 'If-None-Match': `"${sha256}"` } }),
+      ];
+      expect(responses.map((res) => res.status)).toEqual([200, 200, 206, 304]);
+
+      for (const res of responses) {
+        expect(res.headers.get('content-type')).toBe('application/octet-stream');
+        expect(res.headers.get('content-disposition')?.startsWith('attachment;')).toBe(true);
+        expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+      }
+      // Оригинал не подменяется: скачивание отдаёт те же байты.
+      expect(Buffer.from(await responses[0]!.arrayBuffer()).equals(html)).toBe(true);
+    });
+
+    it('XSS: text/plain тоже уходит как attachment (не inline)', async () => {
+      const { app, sessionManager } = createHarness();
+      const text = Buffer.from('просто текст');
+      const { session, partId } = await seedMessagePart(
+        app,
+        sessionManager,
+        text,
+        'note.txt',
+        'text/plain',
+        'file',
+      );
+
+      const res = await app.request(`/api/v2/sessions/${session.id}/attachments/${partId}`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toBe('application/octet-stream');
+      expect(res.headers.get('content-disposition')?.startsWith('attachment;')).toBe(true);
+      expect(res.headers.get('content-disposition')).toContain('note.txt');
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
     });
 
     it('200: кириллическое имя — ASCII в filename, UTF-8 в filename* (GET и HEAD)', async () => {
@@ -638,6 +702,8 @@ describe('HTTP: вложения сообщений (ADR-115)', () => {
       });
       expect(res.status).toBe(206);
       expect(res.headers.get('content-range')).toBe(`bytes 2-5/${bytes.length}`);
+      expect(res.headers.get('content-type')).toBe('image/png');
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
       expect(Buffer.from(await res.arrayBuffer()).equals(bytes.subarray(2, 6))).toBe(true);
     });
 
@@ -674,6 +740,10 @@ describe('HTTP: вложения сообщений (ADR-115)', () => {
         headers: { 'If-None-Match': `"${sha256}"` },
       });
       expect(res.status).toBe(304);
+      // Заголовки безопасности есть и на 304 (переиспользование кэша не снимает
+      // `nosniff` и не меняет тип).
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(res.headers.get('content-type')).toBe('image/png');
     });
 
     it('404: неизвестная часть и неизвестный объект', async () => {
@@ -958,5 +1028,53 @@ describe('HTTP: вложения сообщений (ADR-115)', () => {
       expect(text).toContain('synth_attachment_downloads_total{outcome="ok"} 1');
       expect(text).toContain('synth_attachment_downloads_total{outcome="not_found"} 1');
     });
+  });
+});
+
+// Правило раздачи вложений — зеркало inline-allowlist `GET /api/v2/fs/raw`
+// (`INLINE_PREVIEW_KINDS`). Проверяется отдельно от HTTP: список типов,
+// которые нельзя отдавать inline, должен быть виден целиком.
+describe('attachmentPresentationHeaders: inline только для медиа', () => {
+  it('media-семейства разрешены inline (точный MIME)', () => {
+    for (const mime of ['image/png', 'image/jpeg', 'image/webp', 'video/mp4', 'audio/mpeg', 'application/pdf']) {
+      expect(isAttachmentInlineMime(mime), mime).toBe(true);
+      expect(attachmentKindOfMime(mime), mime).not.toBeNull();
+      const headers = attachmentPresentationHeaders(mime, 'file');
+      expect(headers['Content-Type'], mime).toBe(mime);
+      expect(headers['Content-Disposition']?.startsWith('inline;'), mime).toBe(true);
+      expect(headers['X-Content-Type-Options'], mime).toBe('nosniff');
+    }
+  });
+
+  it('активное содержимое и прочее — octet-stream + attachment', () => {
+    const blocked = [
+      'text/html',
+      'text/plain',
+      'text/css',
+      'text/javascript',
+      'text/xml',
+      'application/json',
+      'application/xhtml+xml',
+      'application/javascript',
+      'application/octet-stream',
+      // SVG запрещён на загрузке, но fail-closed и на раздаче.
+      'image/svg+xml',
+      'image/svg',
+    ];
+    for (const mime of blocked) {
+      expect(isAttachmentInlineMime(mime), mime).toBe(false);
+      const headers = attachmentPresentationHeaders(mime, 'evil.html');
+      expect(headers['Content-Type'], mime).toBe('application/octet-stream');
+      expect(headers['Content-Disposition']?.startsWith('attachment;'), mime).toBe(true);
+      expect(headers['X-Content-Type-Options'], mime).toBe('nosniff');
+    }
+  });
+
+  it('пустой/битый MIME не даёт inline', () => {
+    expect(isAttachmentInlineMime('')).toBe(false);
+    expect(isAttachmentInlineMime('garbage')).toBe(false);
+    expect(attachmentPresentationHeaders('', undefined)['Content-Type']).toBe(
+      'application/octet-stream',
+    );
   });
 });

@@ -394,7 +394,37 @@ describe('HTTP: staging-загрузка вложений (ADR-115)', () => {
       expect(res.headers.get('content-type')).toBe('image/png');
       expect(res.headers.get('content-length')).toBe(String(pngBytes().length));
       expect(res.headers.get('cache-control')).toBe('private, no-store');
+      // Медиа-тип — inline, но с обязательным `nosniff`.
+      expect(res.headers.get('content-disposition')?.startsWith('inline;')).toBe(true);
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
       expect(Buffer.from(await res.arrayBuffer())).toEqual(pngBytes());
+    });
+
+    // Находка аудита (stored XSS): staging отдавал байты с MIME из sidecar как
+    // есть и без `Content-Disposition`/`nosniff` — `text/html` исполнялся в
+    // origin приложения. Теперь правило то же, что у `/fs/raw` и раздачи вложения
+    // сессии: inline только для `INLINE_PREVIEW_KINDS`, иначе
+    // `application/octet-stream` + `attachment` + `nosniff`.
+    it('XSS: HTML по sha — attachment + octet-stream + nosniff (GET/HEAD)', async () => {
+      const { app } = createHarness();
+      const html = Buffer.from('<!doctype html><html><body><script>alert(1)</script></body></html>');
+      const uploaded = (await (await upload(app, html, 'evil.html', 'text/html')).json()) as {
+        sha256: string; mime: string;
+      };
+      // Загрузка не менялась: заявленный `text/html` проходит белый список.
+      expect(uploaded.mime).toBe('text/html');
+
+      for (const method of ['GET', 'HEAD'] as const) {
+        const res = await app.request(`/api/v2/attachments/${uploaded.sha256}`, { method });
+        expect(res.status, method).toBe(200);
+        expect(res.headers.get('content-type'), method).toBe('application/octet-stream');
+        expect(res.headers.get('content-disposition')?.startsWith('attachment;'), method).toBe(true);
+        expect(res.headers.get('x-content-type-options'), method).toBe('nosniff');
+      }
+
+      // Байты не подменяются — отдаётся оригинал.
+      const res = await app.request(`/api/v2/attachments/${uploaded.sha256}`);
+      expect(Buffer.from(await res.arrayBuffer()).equals(html)).toBe(true);
     });
 
     it('sha в верхнем регистре нормализуется (адресация content-addressed)', async () => {
@@ -416,6 +446,7 @@ describe('HTTP: staging-загрузка вложений (ADR-115)', () => {
       expect(res.status).toBe(200);
       expect(res.headers.get('content-type')).toBe('image/png');
       expect(res.headers.get('content-length')).toBe(String(pngBytes().length));
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
       expect(await res.text()).toBe('');
     });
 

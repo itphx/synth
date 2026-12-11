@@ -93,6 +93,8 @@ describe('GET /:id/attachments/:partId?variant=thumb', () => {
     expect(res.headers.get('content-type')).toBe('image/jpeg');
     expect(res.headers.get('cache-control')).toBe('private, max-age=86400');
     expect(res.headers.get('etag')).toBe(`"thumb-${SHA}-512"`);
+    // Правило раздачи общее для всех отдач вложений: `nosniff` есть и у миниатюры.
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
     expect(Buffer.from(await res.arrayBuffer())).toEqual(THUMB);
   });
 
@@ -184,6 +186,7 @@ describe('GET /api/v2/attachments/:sha256?variant=thumb (staging)', () => {
     const res = await app.request(`/api/v2/attachments/${SHA}?variant=thumb`);
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('image/jpeg');
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
     expect(Buffer.from(await res.arrayBuffer())).toEqual(THUMB);
   });
 
