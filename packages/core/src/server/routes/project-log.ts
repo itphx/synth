@@ -98,9 +98,7 @@ export function createProjectLogRoutes(
   // **до** загрузки проекта, до RBAC и до порта. И то и другое читает модель
   // (журнал — как контекст, инварианты — как правила проекта), поэтому запись
   // в чужой проект была бы каналом инъекции; чтение — утечкой содержимого.
-  const projectionGuard = projectProjectionMiddleware(
-    opts.serviceProjectProjection ?? checkServiceProjectProjection,
-  );
+  const projectionGuard = projectProjectionMiddleware(checkServiceProjectProjection);
   app.use('/:id/log', projectionGuard);
   app.use('/:id/log/*', projectionGuard);
   app.use('/:id/invariants', projectionGuard);

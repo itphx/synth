@@ -42,7 +42,6 @@ import type { ModelsChangedHook } from '../../events/models-events.js';
 import { paginate, parseBoundedInt } from '../pagination.js';
 // ADR-052: проектная проекция service-key — тот же шов, что у `models`/`providers`.
 import { checkServiceProjectProjection } from '../service-scope.js';
-import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
 type Middleware = ReturnType<typeof createMiddlewareType>;
@@ -94,23 +93,6 @@ export interface ModelGroupRoutesOptions {
   /** Сервис резолва — используется для `GET /:id`-диагностики (необязательно). */
   service?: ModelGroupService;
   messages?: Partial<ModelGroupRouteMessages>;
-  /**
-   * ADR-052 (**проектная проекция service-key**, `allowedProjects`; дефолт —
-   * `checkServiceProjectProjection`, managed — i18n-обёртка).
-   *
-   * - `GET /?project_id=<id>` — **проектный** адрес (пересечение с allowlist
-   *   проекта выдаёт проектную политику моделей): проекция до чтения проекта и
-   *   до порта групп, отказ `403 PROJECT_FORBIDDEN`;
-   * - `GET /` без проекта и `GET /:id` — каталог инстанса (тот же, что видит
-   *   любой участник в селекте модели): оставлены доступными — проектных данных
-   *   в них нет;
-   * - мутации (`POST /`, `PATCH /:id`, `DELETE /:id`) — **instance-политика**
-   *   (группа — часть каталога выбора модели и действует во всех проектах):
-   *   для ключа с непустым `allowedProjects` — fail-closed.
-   *
-   * Для интерактивных кред и ключей без `allowedProjects` — no-op.
-   */
-  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 /** Размер страницы по умолчанию и потолок (`GET /model-groups`). */
@@ -165,8 +147,6 @@ export function createModelGroupRoutes(
   const getPrincipal = opts.getPrincipal;
   const getProjectLlm = opts.getProjectLlm;
   const service = opts.service;
-  // ADR-052: граница service-key — проекция `allowedProjects` до RBAC и до порта.
-  const projectProjection = opts.serviceProjectProjection ?? checkServiceProjectProjection;
 
   const publish = (): void => {
     // Группа — часть каталога выбора модели: клиент перечитывает каталог
@@ -201,7 +181,7 @@ export function createModelGroupRoutes(
     // вызывается (иначе ограниченный ключ потерял бы селект модели).
     const projectIdAddress = (c.req.query('project_id') ?? '').trim() || undefined;
     if (projectIdAddress) {
-      const projectProjectionDenied = projectProjection(c, projectIdAddress);
+      const projectProjectionDenied = checkServiceProjectProjection(c, projectIdAddress);
       if (projectProjectionDenied) return projectProjectionDenied;
     }
     const limit = parseBoundedInt(c.req.query('limit'), DEFAULT_GROUPS_LIMIT, MAX_GROUPS_LIMIT);
@@ -273,7 +253,7 @@ export function createModelGroupRoutes(
   app.post('/', async (c) => {
     // ADR-052: мутация каталога групп — instance-политика (группа действует во
     // всех проектах): для ограниченного ключа fail-closed до разбора тела.
-    const deniedWrite = projectProjection(c);
+    const deniedWrite = checkServiceProjectProjection(c);
     if (deniedWrite) return deniedWrite;
     const body: unknown = await c.req.json().catch(() => null);
     const existingId = (body && typeof body === 'object')
@@ -319,7 +299,7 @@ export function createModelGroupRoutes(
   // `PATCH /:id` — частичное обновление (id из пути неизменяем).
   app.patch('/:id', async (c) => {
     // ADR-052: мутация каталога групп — instance-политика: fail-closed.
-    const deniedPatch = projectProjection(c);
+    const deniedPatch = checkServiceProjectProjection(c);
     if (deniedPatch) return deniedPatch;
     const id = c.req.param('id')?.trim();
     if (!id) {
@@ -357,7 +337,7 @@ export function createModelGroupRoutes(
 
   app.delete('/:id', async (c) => {
     // ADR-052: удаление группы — instance-политика: fail-closed.
-    const deniedDelete = projectProjection(c);
+    const deniedDelete = checkServiceProjectProjection(c);
     if (deniedDelete) return deniedDelete;
     const id = c.req.param('id')?.trim();
     if (!id) {

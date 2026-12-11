@@ -55,7 +55,7 @@ import {
   resolveProjectConstraints,
   type ProjectLlmConstraints,
 } from '../../models/project-llm.js';
-import type { ScopeGuardFactory, ServiceProjectProjectionGuard } from '../service-scope.js';
+import type { ScopeGuardFactory } from '../service-scope.js';
 import { createSessionAccessGuard, createSessionAccessPredicate } from '../session-access-guard.js';
 import type { ArchiveBlocker } from '../../sessions/archive-preflight.js';
 import { UserSettingsService } from '../../sessions/user-settings-service.js';
@@ -773,12 +773,6 @@ export interface SessionRoutesOptions {
    * `requireScope` из core (нет service-key в контексте → пропускает).
    */
   scopeGuard?: ScopeGuardFactory;
-  /**
-   * ADR-052 (этап I): гейт **проектной проекции service-key** (`allowedProjects`).
-   * По умолчанию — `checkServiceProjectProjection` из core (нет
-   * service-key/`allowedProjects` → пропускает). Это не RBAC.
-   */
-  serviceProjectProjection?: ServiceProjectProjectionGuard;
   /**
    * ADR-089 (standalone): нормализация legacy-владельца (UUID профиля `local`,
    * созданный до фикса резолвера внешней идентичности) при чтении — список
@@ -1534,9 +1528,8 @@ export function createSessionRoutes(
     roles: ['ADMIN'],
     groups: [...(resolveUserGroups(c) ?? [])],
   });
-  // ADR-052 (этап I): scope-гейты service-key и проектная проекция сессии.
+  // ADR-052 (этап I): scope-гейты service-key.
   const scoped = opts.scopeGuard ?? requireScope;
-  const serviceProjectProjection = opts.serviceProjectProjection ?? checkServiceProjectProjection;
 
   /**
    * Снимок «кто обращается» для ACL моделей.
@@ -2461,7 +2454,7 @@ export function createSessionRoutes(
 
     // ADR-052 (этап I): проектная проекция — сессия адресует проект
     // (`project_id`/`projectId`); при заданном `allowedProjects` чужой проект → 403.
-    const createDenied = serviceProjectProjection(c, body.project_id || body.projectId || undefined);
+    const createDenied = checkServiceProjectProjection(c, body.project_id || body.projectId || undefined);
     if (createDenied) return createDenied;
 
     // F-P1b (security-аудит): `projectId` — идентификатор чужого ресурса в теле
@@ -2618,7 +2611,7 @@ export function createSessionRoutes(
       references: extras.references,
       stickyNotes: extras.stickyNotes,
     };
-    const readonlyDenied = serviceProjectProjection(c, session.projectId);
+    const readonlyDenied = checkServiceProjectProjection(c, session.projectId);
     if (readonlyDenied) return readonlyDenied;
     // ADR-036: реальные значения секретов — только читателю с правом раскрытия.
     // Сводка без истории: полная история — в `GET /:id/messages`.
@@ -2675,7 +2668,7 @@ export function createSessionRoutes(
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
-    const patchDenied = serviceProjectProjection(c, session.projectId);
+    const patchDenied = checkServiceProjectProjection(c, session.projectId);
     if (patchDenied) return patchDenied;
     const body = await c.req.json().catch(() => ({}));
 
@@ -2869,7 +2862,7 @@ export function createSessionRoutes(
         }
       }
       // ADR-052 (этап I): проектная проекция — и старая, и новая цель сессии.
-      const moveDenied = serviceProjectProjection(c, projectParam || undefined);
+      const moveDenied = checkServiceProjectProjection(c, projectParam || undefined);
       if (moveDenied) return moveDenied;
     }
 
@@ -3364,7 +3357,7 @@ export function createSessionRoutes(
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
-    const deleteDenied = serviceProjectProjection(c, session.projectId);
+    const deleteDenied = checkServiceProjectProjection(c, session.projectId);
     if (deleteDenied) return deleteDenied;
     const userId = await resolveUserId(c);
     if (publishDeletedBefore) {
@@ -3398,7 +3391,7 @@ export function createSessionRoutes(
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
-    const statusDenied = serviceProjectProjection(c, session.projectId);
+    const statusDenied = checkServiceProjectProjection(c, session.projectId);
     if (statusDenied) return statusDenied;
     // Доступ к сессии — единственная точка истины: prefix-guard выше. Повторная
     // проверка здесь недопустима (давала разные правила: guard учитывает elevated
@@ -3421,7 +3414,7 @@ export function createSessionRoutes(
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
-    const accessDenied = serviceProjectProjection(c, session.projectId);
+    const accessDenied = checkServiceProjectProjection(c, session.projectId);
     if (accessDenied) return accessDenied;
     // Доступ — у prefix-guard (единая точка истины); здесь не дублируем.
     const info = await orchestrator.getPromptInfo(session);
@@ -3460,7 +3453,7 @@ export function createSessionRoutes(
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
-    const accessDenied = serviceProjectProjection(c, session.projectId);
+    const accessDenied = checkServiceProjectProjection(c, session.projectId);
     if (accessDenied) return accessDenied;
 
     const memory = deps.memory;
@@ -4096,7 +4089,7 @@ export function createSessionRoutes(
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
-    const accessDenied = serviceProjectProjection(c, session.projectId);
+    const accessDenied = checkServiceProjectProjection(c, session.projectId);
     if (accessDenied) return accessDenied;
     // Доступ — у prefix-guard (единая точка истины); здесь не дублируем.
     const stats = await computeSessionStats(session, {
@@ -4229,7 +4222,7 @@ export function createSessionRoutes(
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
-    const promptDenied = serviceProjectProjection(c, session.projectId);
+    const promptDenied = checkServiceProjectProjection(c, session.projectId);
     if (promptDenied) return promptDenied;
 
     // Идемпотентность приёма (ADR-118 §3): клиентский `messageId` — id попытки
@@ -5142,7 +5135,7 @@ export function createSessionRoutes(
     if (!meta) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
-    const messagesDenied = serviceProjectProjection(c, meta.projectId);
+    const messagesDenied = checkServiceProjectProjection(c, meta.projectId);
     if (messagesDenied) return messagesDenied;
     const pageResult = await sessionManager.getMessagesPage(id, { limit, ...(before !== undefined ? { before } : {}) });
     if (!pageResult) {
@@ -5194,7 +5187,7 @@ export function createSessionRoutes(
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
-    const messagesDenied = serviceProjectProjection(c, session.projectId);
+    const messagesDenied = checkServiceProjectProjection(c, session.projectId);
     if (messagesDenied) return messagesDenied;
     const index = session.messages.findIndex((m) => m.id === messageId);
     if (index < 0) {

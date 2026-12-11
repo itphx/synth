@@ -24,7 +24,6 @@ import type { ProtectedPathsPolicy } from '../../engine/security/protected-paths
 import { isInsideReal } from '../../engine/tools/path-utils.js';
 import { isTextFile } from '../fs-workspace.js';
 import { checkServiceProjectProjection } from '../service-scope.js';
-import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 import { isRemoteRef, toLocalId, remoteErrorToHttp } from '../../remote/aggregate.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
 
@@ -73,20 +72,6 @@ export interface FsRoutesOptions {
    * Не задана (standalone) — поведение прежнее.
    */
   authorizeProject?: (c: Context, projectId: string) => Promise<boolean>;
-  /**
-   * ADR-052 (**проектная проекция service-key**, `allowedProjects`). Дефолт —
-   * core-`checkServiceProjectProjection` (managed подставляет backend-обёртку с
-   * i18n). Применяется **до** `authorizeProject` (RBAC) и **до** порта/ФС: на
-   * каждой точке, где запрос адресует проект (`?project_id=`, `project_id` в
-   * теле/multipart, `targetProjectId` переноса, `/workspace-root*` без проекта)
-   * ключ, ограниченный проектами, получает `403 PROJECT_FORBIDDEN` вне
-   * `allowedProjects`. Без шва ключ с ролями `['ADMIN']` и
-   * `allowedProjects:['p1']` читал и правил файлы **любого** проекта: проектный
-   * RBAC для `ADMIN` сквозной, а сервисный ключ — не участник проекта
-   * (инвариант 21, находка аудита раунда 4 §7). Для интерактивных кред и для
-   * ключей без `allowedProjects` — no-op (это не RBAC).
-   */
-  serviceProjectProjection?: ServiceProjectProjectionGuard;
   /**
    * Максимальный размер загружаемого файла (`POST /upload`), в байтах.
    * Не задан — `DEFAULT_MAX_UPLOAD_BYTES` (100 МиБ); точки монтирования
@@ -523,8 +508,6 @@ export function createFsRoutes(
   const getProjectWorkspace = opts.getProjectWorkspace;
   const requireProjectId = opts.requireProjectId === true;
   const authorizeProject = opts.authorizeProject;
-  // ADR-052: граница service-key — до RBAC и до любого обращения к ФС/порту.
-  const projectProjection = opts.serviceProjectProjection ?? checkServiceProjectProjection;
   const maxUploadBytes =
     opts.maxUploadBytes && opts.maxUploadBytes > 0
       ? Math.floor(opts.maxUploadBytes)
@@ -582,7 +565,7 @@ export function createFsRoutes(
    * до `getProjectWorkspace` и до гибридной пересылки.
    */
   const projectionDenied = (c: Context, projectId?: string): Response | undefined =>
-    projectProjection(c, projectId);
+    checkServiceProjectProjection(c, projectId);
 
   /** ADR-089 (P0): нет доступа к проекту → 403 `FORBIDDEN` (fail-closed). */
   const ensureProjectAccess = async (c: Context, projectId: string): Promise<void> => {

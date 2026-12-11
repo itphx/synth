@@ -9,7 +9,7 @@ import type { SchedulerService } from '../../engine/scheduler/scheduler.js';
 import { isValidCron } from '../../engine/scheduler/cron.js';
 import { parseDurationMs } from '../../engine/scheduler/duration.js';
 import { requireScope, checkServiceProjectProjection } from '../service-scope.js';
-import type { ScopeGuardFactory, ServiceProjectProjectionGuard } from '../service-scope.js';
+import type { ScopeGuardFactory } from '../service-scope.js';
 
 /**
  * ADR-051 (минимальный срез) / ADR-089: маршруты управления расписаниями
@@ -59,12 +59,6 @@ export interface SchedulerRoutesOptions {
    * `requireScope` из core (нет service-key в контексте → пропускает).
    */
   scopeGuard?: ScopeGuardFactory;
-  /**
-   * ADR-052 (этап I): гейт **проектной проекции service-key**. По умолчанию —
-   * `checkServiceProjectProjection` (нет service-key/`allowedProjects` → пропускает).
-   * Это не RBAC.
-   */
-  serviceProjectProjection?: ServiceProjectProjectionGuard;
   /**
    * ADR-052: резолвер `sessionId` → `projectId` цели расписания (`bound`/`queue`).
    * Проект `ephemeral`-цели берётся из `target.project`, проект `pipeline`-цели
@@ -159,9 +153,8 @@ export function createSchedulerRoutes(
   const messages: SchedulerRouteMessages = { ...DEFAULT_MESSAGES, ...opts.messages };
   const writeGuard: Middleware = opts.writeGuard ?? auth.requireAuth;
   const runGuard: Middleware = opts.runGuard ?? writeGuard;
-  // ADR-052 (этап I): scope-гейты service-key и проектная проекция цели.
+  // ADR-052 (этап I): scope-гейты service-key.
   const scoped = opts.scopeGuard ?? requireScope;
-  const serviceProjectProjection = opts.serviceProjectProjection ?? checkServiceProjectProjection;
 
   /**
    * projectId цели расписания (проектная проекция service-key, ADR-052).
@@ -356,7 +349,7 @@ export function createSchedulerRoutes(
     if (deniedProject) return deniedProject;
 
     // ADR-052: проектная проекция — цель расписания адресует проект/сессию.
-    const denied = serviceProjectProjection(c, project.projectId);
+    const denied = checkServiceProjectProjection(c, project.projectId);
     if (denied) return denied;
 
     const created = await deps.scheduleStore.create({
@@ -404,7 +397,7 @@ export function createSchedulerRoutes(
     }
 
     // ADR-052: проектная проекция — цель расписания адресует проект/сессию.
-    const denied = serviceProjectProjection(c, project.projectId);
+    const denied = checkServiceProjectProjection(c, project.projectId);
     if (denied) return denied;
 
     const updated = await deps.scheduleStore.update(id, {
@@ -463,7 +456,7 @@ export function createSchedulerRoutes(
 
     // ADR-052: проектная проекция — проект существующего расписания
     // (денормализованное поле, PROP-141: проект у расписания обязателен).
-    const denied = serviceProjectProjection(c, existing.projectId);
+    const denied = checkServiceProjectProjection(c, existing.projectId);
     if (denied) return denied;
 
     const schedule = await deps.scheduler.runNow(id);

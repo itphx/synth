@@ -41,6 +41,7 @@ import {
   resolveMetricsEnabled,
   resolveMetricsTokenAsync,
   resolvePluginServerPolicy,
+  setProjectForbiddenMessage,
   setSynthReady,
 } from '@itphx/synth-core';
 import type {
@@ -410,6 +411,19 @@ export async function createBackendApp(opts: CreateBackendAppOptions = {}): Prom
         mode: deps.pluginRuntime.config.hybrid.mode,
       },
     ));
+
+    // ADR-052: локализованный текст отказа проектной проекции service-key
+    // (`403 PROJECT_FORBIDDEN`). Правило одно — core-шов
+    // `checkServiceProjectProjection`, и локаль ему неизвестна; строка кладётся
+    // в контекст запроса здесь, на границе, — поэтому роут-фабрики её не
+    // получают опцией (раньше это была i18n-обёртка в каждой из 26 фабрик).
+    // Core/standalone ничего не кладёт и получает русский дефолт.
+    //
+    // Стоит до fail-closed гейта: строка нужна всем роутам дерева API.
+    app.use('/api/v2/*', createMiddleware(async (c, next) => {
+      setProjectForbiddenMessage(c, t('errors.forbidden.projectForbidden', undefined, c));
+      await next();
+    }));
 
     // F6 (аудит §6.1) — единый fail-closed гейт на границе `/api/v2/*`.
     //

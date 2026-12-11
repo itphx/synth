@@ -18,8 +18,9 @@
  *
  * **service-key (ADR-052)** — не пользователь проекта (`service:<keyId>` не
  * участник), поэтому ролевая проверка по проекту к нему не применяется:
- * scope проверяет `requireScope`, проекцию `allowedProjects` —
- * `serviceProjectProjection`. Здесь service-key ограничен своей проекцией:
+ * scope проверяет `requireScope`, проекцию `allowedProjects` — core-шов
+ * `checkServiceProjectProjection` (текст 403 локализует middleware приложения).
+ * Здесь service-key ограничен своей проекцией:
  * список — по `allowedProjects` (не задана — все проекты, пустой список —
  * ничего), а проект вне проекции — 403.
  *
@@ -98,8 +99,8 @@ export function createBackendProjectAccess(
   ): Promise<Response | null> => {
     // ADR-052: service-key — не пользователь проекта (`service:<keyId>` не
     // участник), поэтому ролевую проверку по проекту для него не применяем:
-    // scope проверяет `requireScope`, а проекцию `allowedProjects` —
-    // `serviceProjectProjection`. Здесь — только граница проекции:
+    // scope проверяет `requireScope`, а проекцию `allowedProjects` — core-шов
+    // `checkServiceProjectProjection`. Здесь — только граница проекции:
     // проекта вне `allowedProjects` ключ не адресует (403).
     const credential = getServiceCredential(c);
     if (credential) {

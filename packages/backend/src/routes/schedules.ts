@@ -18,8 +18,9 @@
  *
  * **service-key (ADR-052)** — не пользователь проекта (`service:<keyId>` не
  * участник), поэтому ролевая проверка по проекту к нему не применяется:
- * scope проверяет `requireScope`, проекцию `allowedProjects` —
- * `serviceProjectProjection`. Здесь service-key ограничен своей проекцией:
+ * scope проверяет `requireScope`, проекцию `allowedProjects` — core-шов
+ * `checkServiceProjectProjection` (текст 403 локализует middleware приложения).
+ * Здесь service-key ограничен своей проекцией:
  * список — по `allowedProjects` (не задана — все проекты, пустой список —
  * ничего), а проект вне проекции — 403.
  */

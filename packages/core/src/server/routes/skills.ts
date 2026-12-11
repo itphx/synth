@@ -6,7 +6,6 @@ import type { AuthKit } from '../../auth/local.js';
 import type { SkillService } from '../../engine/skills/service.js';
 import type { SkillsChangedHook } from '../../events/skills-events.js';
 import { checkServiceProjectProjection } from '../service-scope.js';
-import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 export interface SkillRoutesDeps {
   skillService: SkillService;
@@ -49,17 +48,6 @@ export interface SkillRoutesOptions {
    * сторонние потребители).
    */
   onSkillsChanged?: SkillsChangedHook;
-  /**
-   * ADR-052 (**проектная проекция service-key**, `allowedProjects`; дефолт —
-   * `checkServiceProjectProjection`, managed — i18n-обёртка). Скилл — инструкция,
-   * которую агент загружает в контекст, поэтому адрес запроса проверяется
-   * проекцией **до** чтения проекта/скиллов: `?project_id=` сверяется с
-   * `allowedProjects` (`403 PROJECT_FORBIDDEN` вне проекции), а instance-адрес
-   * (реестр инстанса: создание/правка/удаление/`reload`, список без проекта) —
-   * fail-closed для ключа с непустым `allowedProjects` (инвариант 21). Для
-   * интерактивных кред и ключей без `allowedProjects` — no-op.
-   */
-  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 /**
@@ -78,16 +66,13 @@ export function createSkillRoutes(
   const writeGuard: MiddlewareHandler = opts?.writeGuard ?? (async (_c, next) => { await next(); });
   const messages = (c: Context): SkillRoutesMessages => opts?.messages?.(c) ?? DEFAULT_MESSAGES;
 
-  // ADR-052: граница service-key — проекция `allowedProjects` до чтения
-  // проекта и скиллов (скилл — текст, который агент подставит в контекст).
-  const projectProjection = opts?.serviceProjectProjection ?? checkServiceProjectProjection;
 
   /**
    * Проекция по адресу запроса: `project_id` из query — проектный адрес,
    * отсутствие — инстансный (реестр инстанса → fail-closed для ограниченного ключа).
    */
   const projectionDenied = (c: Context): Response | undefined =>
-    projectProjection(c, c.req.query('project_id') || undefined);
+    checkServiceProjectProjection(c, c.req.query('project_id') || undefined);
 
   const resolveWorkspace = async (c: Context): Promise<string | undefined> => {
     const projectId = c.req.query('project_id');

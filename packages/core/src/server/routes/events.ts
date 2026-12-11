@@ -22,7 +22,7 @@ import type { EventJournalRepository } from '../../storage/ports/event-journal-r
 import type { EventRouteRepository } from '../../storage/ports/event-route-repository.js';
 import type { EventsChangedHook } from '../../events/events-events.js';
 import { requireScope, checkServiceProjectProjection } from '../service-scope.js';
-import type { ScopeGuardFactory, ServiceProjectProjectionGuard } from '../service-scope.js';
+import type { ScopeGuardFactory } from '../service-scope.js';
 
 /**
  * ADR-089: маршруты приёма внешних событий и управления биндингами.
@@ -132,12 +132,6 @@ export interface EventRoutesOptions {
    */
   scopeGuard?: ScopeGuardFactory;
   /**
-   * ADR-052 (этап I): гейт **проектной проекции service-key**. По умолчанию —
-   * `checkServiceProjectProjection` из core (нет service-key/`allowedProjects` →
-   * пропускает). Это не RBAC.
-   */
-  serviceProjectProjection?: ServiceProjectProjectionGuard;
-  /**
    * Инвариант 27: реестр приёма событий изменился (`events.updated`, инстансный
    * канал шины) — привязка, её API-ключ или правило маршрутизации созданы,
    * изменены или удалены. Хук зовётся **только после успешной записи**
@@ -195,9 +189,8 @@ export function createEventRoutes(
   const writeGuard: Middleware = opts.writeGuard ?? auth.requireAuth;
   const keyReadGuard: Middleware = opts.keyReadGuard ?? auth.requireAuth;
   const ingestGuard: Middleware = opts.ingestGuard ?? auth.requireAuth;
-  // ADR-052 (этап I): scope-гейты service-key и проектная проекция.
+  // ADR-052 (этап I): scope-гейты service-key.
   const scoped = opts.scopeGuard ?? requireScope;
-  const serviceProjectProjection = opts.serviceProjectProjection ?? checkServiceProjectProjection;
   // ADR-089/ADR-052: per-key rate limit (fixed window 60 c), один на приложение.
   const keyRateLimiter = new KeyRateLimiter(60_000);
   // Инвариант 27: единый шов публикации мутаций реестра (`events.updated`).
@@ -364,7 +357,7 @@ export function createEventRoutes(
 
     const input = parsed.data;
     // ADR-052: проектная проекция — биндинг адресует проект (`input.project`).
-    const denied = serviceProjectProjection(c, input.project);
+    const denied = checkServiceProjectProjection(c, input.project);
     if (denied) return denied;
     // Существующую привязку по ключу заменяем (id сохраняется) — это upsert.
     const existing = input.threadKey || input.chatKey

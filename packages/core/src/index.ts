@@ -2245,7 +2245,7 @@ export {
   checkServiceProjectProjection,
   checkProjectAccess,
   getServiceCredential,
-  isProjectAllowed,
+  isProjectAllowed, PROJECT_FORBIDDEN_MESSAGE_KEY, setProjectForbiddenMessage,
   // Ф7 (ADR-090): server-scoped токен плагина (Уровень 2) — проверка привязки.
   checkPluginTokenBinding,
   requirePluginTokenBinding,
@@ -2436,7 +2436,7 @@ export type {
 // ADR-091 (этап 2): HTTP-перенос проекта — скачать экспорт / импортировать архив.
 export { createProjectPortableRoutes } from './server/routes/project-portable.js';
 // ADR-042/ADR-052: перенос проекта между мирами (publish/fork-local; проекция service-key).
-export { createProjectTransferRoutes, type ProjectTransferRoutesOptions } from './server/routes/project-transfer.js';
+export { createProjectTransferRoutes } from './server/routes/project-transfer.js';
 export type {
   ProjectPortableRoutesAuth,
   ProjectPortableRoutesDeps,
@@ -3011,7 +3011,7 @@ export type {
 export { SkillBundleStore } from './storage/skill-bundle-store.js';
 export type { SkillBundleStoreConfig } from './storage/skill-bundle-store.js';
 export { createCommandRoutes } from './server/routes/commands.js';
-export type { CommandRoutesDeps, CommandRoutesOptions, CommandRoutesMessages } from './server/routes/commands.js';
+export type { CommandRoutesDeps } from './server/routes/commands.js';
 // ADR-126 §5: скрипты проекта (`!`-запуск) — реестр, запуск, HTTP-контур.
 export { ScriptService } from './engine/scripts/service.js';
 export type {

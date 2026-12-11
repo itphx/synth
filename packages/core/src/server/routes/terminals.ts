@@ -39,8 +39,8 @@
  * **service-key (ADR-052): проектная проекция `allowedProjects`.** Ключ — не
  * участник проекта, поэтому созданные им PTY живут в workspace проекта, а
  * единственная граница для него — проекция (роль `ADMIN` даёт сквозной
- * проектный доступ). Проекция (`opts.serviceProjectProjection`, дефолт
- * `checkServiceProjectProjection`) применяется в guard'ах **до** RBAC-колбэков и
+ * проектный доступ). Проекция (шов `checkServiceProjectProjection`) применяется в
+ * guard'ах **до** RBAC-колбэков и
  * до порта проектов: снимок терминала, создание, список и фильтр по проекту
  * проверяют `allowedProjects` раньше всего остального → `403 PROJECT_FORBIDDEN`;
  * список не показывает терминалы вне проекции. Без шва ключ с ролью `ADMIN` и
@@ -91,7 +91,6 @@ import { parseSinceParam } from '../../events/bus.js';
 import { EXECUTION_PTY_UNSUPPORTED_CODE, isExecutionError } from '../../execution/ports/index.js';
 import { paginate, parseBoundedInt } from '../pagination.js';
 import { checkServiceProjectProjection } from '../service-scope.js';
-import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на `createMiddleware`). */
 type Middleware = ReturnType<typeof createMiddleware>;
@@ -184,17 +183,6 @@ export interface TerminalRoutesOptions {
    * (терминал не создаётся: `400`).
    */
   workspacesRoot?: string;
-  /**
-   * ADR-052 (**проектная проекция service-key**, `allowedProjects`). Дефолт —
-   * core-`checkServiceProjectProjection` (managed подставляет backend-обёртку с
-   * i18n). Применяется **до** RBAC-колбэков (`canReadProject`/
-   * `canEditProjectContent`) и до загрузки проекта: PTY живёт в workspace
-   * проекта, поэтому ключ, ограниченный проектами, получает `403
-   * PROJECT_FORBIDDEN` вне `allowedProjects`, а список не показывает чужие
-   * терминалы (инвариант 21). Для интерактивных кред и для ключей без
-   * `allowedProjects` — no-op (это не RBAC).
-   */
-  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 /** Потолок выборки списка терминалов. */
@@ -257,15 +245,13 @@ export function createTerminalRoutes(
 ): Hono {
   const app = new Hono();
   const messages: TerminalRouteMessages = { ...DEFAULT_MESSAGES, ...opts.messages };
-  // ADR-052: граница service-key — до RBAC-колбэков и до порта проектов.
-  const projectProjection = opts.serviceProjectProjection ?? checkServiceProjectProjection;
 
   /**
    * `undefined` — проект входит в проекцию ключа (или это не service-key);
    * иначе — готовый `403 PROJECT_FORBIDDEN`.
    */
   const projectionDenied = (c: Context, projectId?: string): Response | undefined =>
-    projectProjection(c, projectId);
+    checkServiceProjectProjection(c, projectId);
 
   const currentUserId = async (c: Context): Promise<string> =>
     opts.getCurrentUserId ? await opts.getCurrentUserId(c) : 'local';

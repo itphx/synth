@@ -56,7 +56,7 @@ import {
   checkServiceProjectProjection,
   requireScopeOrAdminRole,
 } from '../service-scope.js';
-import type { ScopeGuardFactory, ServiceProjectProjectionGuard } from '../service-scope.js';
+import type { ScopeGuardFactory } from '../service-scope.js';
 import { paginate, parseBoundedInt } from '../pagination.js';
 import {
   isRemoteRef,
@@ -259,11 +259,6 @@ export interface PipelineProjectRoutesOptions {
    * установщик пакета (`automation:install`) или роль ADMIN ключа.
    */
   scopeGuard?: ScopeGuardFactory;
-  /**
-   * ADR-052: проектная проекция service-key (`allowedProjects`). По умолчанию —
-   * `checkServiceProjectProjection`.
-   */
-  serviceProjectProjection?: ServiceProjectProjectionGuard;
   /** Переопределение сообщений (backend — i18n). */
   messages?: Partial<PipelineProjectRouteMessages>;
 }
@@ -593,8 +588,6 @@ export function createPipelineProjectRoutes(
   // ADR-052: зонтичный `automation:install` — установщик пакета расширений
   // (пайплайны — его зона); роль ADMIN ключа — тоже (паритет с legacy-роутом).
   const scoped = opts.scopeGuard ?? requireScopeOrAdminRole;
-  const serviceProjectProjection =
-    opts.serviceProjectProjection ?? checkServiceProjectProjection;
 
   /** userId запроса (core — `local`, backend — id пользователя). */
   const currentUserId = async (c: Context): Promise<string> =>
@@ -873,7 +866,7 @@ export function createPipelineProjectRoutes(
     projectGuard('write'),
     async (c) => {
       const { projectId } = guardedProject(c);
-      const denied = serviceProjectProjection(c, projectId);
+      const denied = checkServiceProjectProjection(c, projectId);
       if (denied) return denied;
 
       const body = await c.req.json().catch(() => ({}));
@@ -974,7 +967,7 @@ export function createPipelineProjectRoutes(
     projectGuard('write'),
     async (c) => {
       const { projectId } = guardedProject(c);
-      const denied = serviceProjectProjection(c, projectId);
+      const denied = checkServiceProjectProjection(c, projectId);
       if (denied) return denied;
 
       const remoteClient = guardedProject(c).remote ? resolveRemoteClient() : null;
@@ -1048,7 +1041,7 @@ export function createPipelineProjectRoutes(
     projectGuard('write'),
     async (c) => {
       const { projectId } = guardedProject(c);
-      const denied = serviceProjectProjection(c, projectId);
+      const denied = checkServiceProjectProjection(c, projectId);
       if (denied) return denied;
 
       if (guardedProject(c).remote) {
@@ -1084,7 +1077,7 @@ export function createPipelineProjectRoutes(
     projectGuard('write'),
     async (c) => {
       const { projectId } = guardedProject(c);
-      const denied = serviceProjectProjection(c, projectId);
+      const denied = checkServiceProjectProjection(c, projectId);
       if (denied) return denied;
 
       if (guardedProject(c).remote) {
@@ -1217,7 +1210,7 @@ export function createPipelineProjectRoutes(
     projectGuard('write'),
     async (c) => {
       const { projectId } = guardedProject(c);
-      const denied = serviceProjectProjection(c, projectId);
+      const denied = checkServiceProjectProjection(c, projectId);
       if (denied) return denied;
 
       const body = await c.req.json().catch(() => ({}));
@@ -1631,7 +1624,7 @@ export function createPipelineProjectRoutes(
     if (!project) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.projectNotFound(c) } }, 404);
     }
-    const denied = serviceProjectProjection(c, projectId);
+    const denied = checkServiceProjectProjection(c, projectId);
     if (denied) return denied;
     const userId = await currentUserId(c);
     if (!(await canEdit(c, project, userId))) return forbidden(c);

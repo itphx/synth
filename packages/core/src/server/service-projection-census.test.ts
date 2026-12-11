@@ -15,7 +15,7 @@
  *    либо `…ProjectId = … c.req.…`), должен **точно** совпадать с объявленным
  *    реестром `DECLARED`. Новый роут без записи → тест падает с diff'ом; удалённый
  *    файл/лишняя запись → падает тоже.
- * 2. **`applied`** — файл обязан вызывать шов (`serviceProjectProjection(`).
+ * 2. **`applied`** — файл обязан вызывать шов (`checkServiceProjectProjection(`).
  *    Пометка «применена» без вызова — ложь, тест падает.
  * 3. **`debt`** — известный долг: проект адресуется, но проекция в файле не
  *    применяется (граничный guard — ролевой проектный резолвер, который для
@@ -62,16 +62,16 @@ const PROJECT_ID_READ =
   /c\.req\.query\(\s*['"](?:project_id|projectId)['"]\s*\)|(?:const|let)\s+\w*[Pp]rojectId\w*\s*=\s*[^;\n]*c\.req\.(?:param|query|json)/;
 
 /**
- * Признак «в файле есть шов проектной проекции»: упоминание
- * `serviceProjectProjection` (для фабрик — резолв `opts.serviceProjectProjection
- * ?? checkServiceProjectProjection`, для файлов с хелпером — вызов
- * `projectionDenied(...)`, который определён через тот же шов).
+ * Признак «в файле есть шов проектной проекции»: вызов core-хелпера
+ * `checkServiceProjectProjection` (правило одно, facade-опции
+ * `serviceProjectProjection` в фабриках больше нет) — в том числе внутри
+ * локального хелпера (`projectionDenied(...)`/`denyProjectAccess(...)`).
  */
-const SEAM_MARKER = /serviceProjectProjection/;
+const SEAM_MARKER = /checkServiceProjectProjection/;
 
 /** Статус проекции в конкретном роут-файле. */
 type ProjectionStatus =
-  /** Файл вызывает шов проекции (`serviceProjectProjection`) — машинно проверяется. */
+  /** Файл вызывает шов проекции (`checkServiceProjectProjection`) — машинно проверяется. */
   | 'applied'
   /** Известный долг: проект адресуется, проекция не применяется (см. `KNOWN_DEBT`). */
   | 'debt'
@@ -104,12 +104,12 @@ interface DeclaredRoute {
  * в query, поэтому объявлен отдельно).
  */
 const DECLARED: Record<string, DeclaredRoute> = {
-  // --- проекция применена (шов `serviceProjectProjection`) ---------------
+  // --- проекция применена (шов `checkServiceProjectProjection`) -----------
   'sessions.ts': {
     projection: 'applied',
     reason:
       'ADR-052: сессия адресует проект (создание, перенос, чтение) — проекция '
-      + 'применяется до RBAC (`serviceProjectProjection`).',
+      + 'применяется до RBAC (`checkServiceProjectProjection`).',
   },
   'schedules.ts': {
     projection: 'applied',
@@ -404,7 +404,7 @@ describe('перепись проектной проекции service-key (ADR-
     // Git: единственный шов — граничный `projectGuard` (все эндпоинты идут через него).
     const gitSource = await readRouteSource('git.ts');
     expect(DECLARED['git.ts']?.projection).toBe('applied');
-    expect(gitSource).toMatch(/projectProjection\(c, id\)/);
+    expect(gitSource).toMatch(/checkServiceProjectProjection\(c, id\)/);
 
     // Терминалы: создание, фильтр списка, видимость списка, снимок/ввод/размер/restart.
     const terminalSource = await readRouteSource('terminals.ts');
@@ -419,22 +419,22 @@ describe('перепись проектной проекции service-key (ADR-
     // две точки; обе до RBAC и до чтения файлов.
     const contextSource = await readRouteSource('context.ts');
     expect(DECLARED['context.ts']?.projection).toBe('applied');
-    expect(contextSource.match(/projectProjection\(c(?:, [^)]+)?\)/g)?.length ?? 0)
+    expect(contextSource.match(/checkServiceProjectProjection\(c(?:, [^)]+)?\)/g)?.length ?? 0)
       .toBeGreaterThanOrEqual(2);
 
     // Реестр агентов: `GET /?project_id=` (проектный адрес) + 5 инстансных
     // адресов (`/all`, `POST /`, `GET /:id`, `DELETE /:id`, `PATCH /:id/enabled`).
     const agentsSource = await readRouteSource('agents.ts');
     expect(DECLARED['agents.ts']?.projection).toBe('applied');
-    expect(agentsSource.match(/projectProjection\(c(?:, [^)]+)?\)/g)?.length ?? 0)
+    expect(agentsSource.match(/checkServiceProjectProjection\(c(?:, [^)]+)?\)/g)?.length ?? 0)
       .toBeGreaterThanOrEqual(6);
     // Инстансный адрес (без `projectId`) — fail-closed для ограниченного ключа.
-    expect(agentsSource).toMatch(/projectProjection\(c\)/);
+    expect(agentsSource).toMatch(/checkServiceProjectProjection\(c\)/);
 
     // Команды: единственный эндпоинт — проекция первой строкой обработчика.
     const commandsSource = await readRouteSource('commands.ts');
     expect(DECLARED['commands.ts']?.projection).toBe('applied');
-    expect(commandsSource).toMatch(/projectProjection\(c, c\.req\.query\('project_id'\)/);
+    expect(commandsSource).toMatch(/checkServiceProjectProjection\(c, c\.req\.query\('project_id'\)/);
   });
 
   it('skills/snippets: проекция на всех write-путях (волна 3)', async () => {
@@ -446,26 +446,26 @@ describe('перепись проектной проекции service-key (ADR-
       .toBeGreaterThanOrEqual(10);
     // Instance-адрес — fail-closed: проекция вызывается без `projectId`
     // (общий хелпер берёт `project_id` из query и сам отдаёт `undefined` без него).
-    expect(skillsSource).toMatch(/projectProjection\(c, c\.req\.query\('project_id'\)/);
+    expect(skillsSource).toMatch(/checkServiceProjectProjection\(c, c\.req\.query\('project_id'\)/);
 
     // Сниппеты: все проектные пути идут через `authorizeProject` (одна точка на
     // чтение/запись/поиск/раскрытие), instance-запись — отдельная fail-closed точка.
     const snippetsSource = await readRouteSource('snippets.ts');
     expect(DECLARED['snippets.ts']?.projection).toBe('applied');
-    expect(snippetsSource.match(/projectProjection\(c(?:, ?[^)]+)?\)/g)?.length ?? 0)
+    expect(snippetsSource.match(/checkServiceProjectProjection\(c(?:, ?[^)]+)?\)/g)?.length ?? 0)
       .toBeGreaterThanOrEqual(2);
-    expect(snippetsSource).toMatch(/projectProjection\(c\)/);
+    expect(snippetsSource).toMatch(/checkServiceProjectProjection\(c\)/);
   });
 
   it('skill-scope: проекция во всех точках адреса (волна 3, PROJECT_PATH)', async () => {
     // Проектный и сессионный скоуп скиллов + три instance-настройки — пять вызовов.
     const source = await readRouteSource('skill-scope.ts');
     expect(PROJECT_PATH['skill-scope.ts']?.projection).toBe('applied');
-    expect(source.match(/projectProjection\(c(?:, [^)]+)?\)/g)?.length ?? 0)
+    expect(source.match(/checkServiceProjectProjection\(c(?:, [^)]+)?\)/g)?.length ?? 0)
       .toBeGreaterThanOrEqual(5);
     // Проект адресуется `:id` (не `project_id` в query) — поэтому запись в
     // `PROJECT_PATH`, а не в автопереписи.
-    expect(source).toMatch(/projectProjection\(c, id\)/);
+    expect(source).toMatch(/checkServiceProjectProjection\(c, id\)/);
   });
 
   it('project-state: проекция на префиксе `/:id` до нагрузки проекта (волна 4)', async () => {
@@ -475,7 +475,7 @@ describe('перепись проектной проекции service-key (ADR-
     const projectsSource = await readRouteSource('projects.ts');
     expect(DECLARED['projects.ts']?.projection).toBe('applied');
     expect(projectsSource)
-      .toMatch(/const projectProjection = opts\.serviceProjectProjection \?\? checkServiceProjectProjection/);
+      .toMatch(/projectProjectionMiddleware\(checkServiceProjectProjection, \{/);
     const projectionAt = projectsSource.indexOf("app.use('/:id', projectionGuard)");
     expect(projectionAt, 'projects.ts: prefix-guard проекции не навешен').toBeGreaterThan(-1);
     expect(projectsSource, 'projects.ts: `/:id/*` без проекции')
@@ -508,9 +508,9 @@ describe('перепись проектной проекции service-key (ADR-
   });
 
   it('models/model-groups/settings-budgets/memory/processes: волна 5 — проекция на каждом адресе', async () => {
-    /** Сколько раз файл вообще вызывает шов (`projectProjection(...)`). */
+    /** Сколько раз файл вообще вызывает шов (`checkServiceProjectProjection(...)`). */
     const calls = async (file: string): Promise<number> =>
-      ((await readRouteSource(file)).match(/projectProjection\(/g) ?? []).length;
+      ((await readRouteSource(file)).match(/checkServiceProjectProjection\(/g) ?? []).length;
 
     // Каталог моделей: `GET /?project_id=` (проектный адрес) + пять instance-
     // мутаций (`/fetch`, `/bulk`, `POST /`, `PATCH /:id`, `DELETE /:id`) —

@@ -26,8 +26,8 @@
 // выгрузка **всего** проекта (файлы, сессии, история), поэтому её граница — проекция,
 // а не ролевой `canRead`/`canEdit`: роли `ADMIN` дают сквозной доступ ко всем
 // проектам, а сервисный ключ не участник проекта (инвариант 21). Проекция
-// (`opts.serviceProjectProjection`, дефолт `checkServiceProjectProjection`)
-// применяется до чтения/записи данных — к `:id` экспорта и к целевому проекту
+// (шов `checkServiceProjectProjection`) применяется до чтения/записи данных —
+// к `:id` экспорта и к целевому проекту
 // импорта (`merge-into`); отказ — `403 PROJECT_FORBIDDEN`.
 import { randomUUID } from 'node:crypto';
 import { open, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -42,7 +42,6 @@ import type { MaintenanceAuditRepository } from '../../storage/ports/index.js';
 import type { StorageContext } from '../../storage/storage-context.js';
 import { LOCAL_USER_ID } from '../local-owner.js';
 import { checkServiceProjectProjection } from '../service-scope.js';
-import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 import { exportProject, importProject, ProjectPortableError } from '../../projects/portable.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на `createMiddleware`). */
@@ -127,17 +126,6 @@ export interface ProjectPortableRoutesOptions {
   readGuard?: Middleware;
   /** Guard на импорт (`POST /import`); по умолчанию — `requireAuth` (core). */
   writeGuard?: Middleware;
-  /**
-   * ADR-052 (**проектная проекция service-key**, `allowedProjects`). Дефолт —
-   * core-`checkServiceProjectProjection` (managed подставляет backend-обёртку с
-   * i18n). Применяется **до** `canRead`/`canEdit` (RBAC) и до чтения/записи
-   * архива: `:id` экспорта и целевой проект импорта (`merge-into`) сверяются с
-   * `allowedProjects`, иначе `403 PROJECT_FORBIDDEN`. Без шва ключ с ролями
-   * `['ADMIN']` и `allowedProjects:['p1']` выгружал архив **любого** проекта
-   * (инвариант 21). Для интерактивных кред и ключей без `allowedProjects` —
-   * no-op (это не RBAC).
-   */
-  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 const DEFAULT_MESSAGES: ProjectPortableRouteMessages = {
@@ -202,15 +190,13 @@ export function createProjectPortableRoutes(
   const maxUploadBytes = deps.maxUploadBytes ?? DEFAULT_MAX_UPLOAD_BYTES;
   const dataDir = resolve(deps.dataDir);
 
-  // ADR-052: граница service-key — до RBAC и до чтения/записи архива.
-  const projectProjection = opts.serviceProjectProjection ?? checkServiceProjectProjection;
 
   /**
    * `undefined` — проект входит в проекцию ключа (или это не service-key),
    * иначе готовый `403 PROJECT_FORBIDDEN`.
    */
   const projectionDenied = (c: Context, projectId?: string): Response | undefined =>
-    projectProjection(c, projectId);
+    checkServiceProjectProjection(c, projectId);
 
   const forbidden = (c: Context) =>
     c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);

@@ -43,7 +43,7 @@ import {
   TimerValidationError,
 } from '../../engine/timers/types.js';
 import { requireScope, checkServiceProjectProjection } from '../service-scope.js';
-import type { ScopeGuardFactory, ServiceProjectProjectionGuard } from '../service-scope.js';
+import type { ScopeGuardFactory } from '../service-scope.js';
 import { paginate, parseBoundedInt } from '../pagination.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на `createMiddleware`). */
@@ -91,12 +91,6 @@ export interface TimerRoutesOptions {
    * `requireScope` из core (нет service-key в контексте → пропускает).
    */
   scopeGuard?: ScopeGuardFactory;
-  /**
-   * ADR-052 (этап I): гейт **проектной проекции service-key**. По умолчанию —
-   * `checkServiceProjectProjection` (нет service-key/`allowedProjects` → пропускает).
-   * Это не RBAC.
-   */
-  serviceProjectProjection?: ServiceProjectProjectionGuard;
   /**
    * PROP-141: резолвер `sessionId` → `projectId` (проект таймера). Не задан —
    * проект берётся из тела (`projectId`); вывести нельзя — `400`.
@@ -185,9 +179,8 @@ export function createTimerRoutes(
   const messages: TimerRouteMessages = { ...DEFAULT_MESSAGES, ...opts.messages };
   const writeGuard: Middleware = opts.writeGuard ?? auth.requireAuth;
   const writeMiddleware: Middleware[] = opts.writeMiddleware ?? [];
-  // ADR-052 (этап I): scope-гейты service-key и проектная проекция.
+  // ADR-052 (этап I): scope-гейты service-key.
   const scoped = opts.scopeGuard ?? requireScope;
-  const serviceProjectProjection = opts.serviceProjectProjection ?? checkServiceProjectProjection;
 
   const invalid = (c: Context, message?: string) =>
     c.json(
@@ -401,7 +394,7 @@ export function createTimerRoutes(
       if (deniedProject) return deniedProject;
 
       // ADR-052: проектная проекция — таймер адресует проект.
-      const denied = serviceProjectProjection(c, projectId);
+      const denied = checkServiceProjectProjection(c, projectId);
       if (denied) return denied;
 
       try {
@@ -460,7 +453,7 @@ export function createTimerRoutes(
         return invalid(c, 'Не указаны поля для изменения');
       }
 
-      const denied = serviceProjectProjection(c, existing.projectId);
+      const denied = checkServiceProjectProjection(c, existing.projectId);
       if (denied) return denied;
 
       try {
@@ -493,7 +486,7 @@ export function createTimerRoutes(
 
       // `stop` идемпотентен: для `fired`/`cancelled` возвращаем текущую
       // запись (цель «больше не сработает» уже достигнута).
-      const denied = serviceProjectProjection(c, existing.projectId);
+      const denied = checkServiceProjectProjection(c, existing.projectId);
       if (denied) return denied;
 
       const stopped = await deps.timerService.stopTimer(id);
@@ -522,7 +515,7 @@ export function createTimerRoutes(
         return conflict(c, messages.timerNotMutable(c));
       }
 
-      const denied = serviceProjectProjection(c, existing.projectId);
+      const denied = checkServiceProjectProjection(c, existing.projectId);
       if (denied) return denied;
 
       const paused = await deps.timerService.pauseTimer(id);
@@ -550,7 +543,7 @@ export function createTimerRoutes(
         return conflict(c, messages.timerNotMutable(c));
       }
 
-      const denied = serviceProjectProjection(c, existing.projectId);
+      const denied = checkServiceProjectProjection(c, existing.projectId);
       if (denied) return denied;
 
       const resumed = await deps.timerService.resumeTimer(id);
@@ -573,7 +566,7 @@ export function createTimerRoutes(
       const deniedProject = await authorize(c, existing.projectId, 'write');
       if (deniedProject) return deniedProject;
 
-      const denied = serviceProjectProjection(c, existing.projectId);
+      const denied = checkServiceProjectProjection(c, existing.projectId);
       if (denied) return denied;
 
       const removed = await deps.timerService.removeTimer(id);

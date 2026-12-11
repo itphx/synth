@@ -83,9 +83,7 @@ export function createProjectPlanRoutes(
   // загрузки проекта, до RBAC (`canRead`/`canEditContent`) и до порта; план —
   // контент, который видит модель, поэтому проекция нужна и на чтение, и на
   // запись (иначе ограниченный ключ читал/подменял план чужого проекта).
-  const projectionGuard = projectProjectionMiddleware(
-    opts.serviceProjectProjection ?? checkServiceProjectProjection,
-  );
+  const projectionGuard = projectProjectionMiddleware(checkServiceProjectProjection);
   app.use('/:id/plan', projectionGuard);
   app.use('/:id/plan/*', projectionGuard);
 

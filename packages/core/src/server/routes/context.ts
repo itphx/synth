@@ -8,7 +8,6 @@ import type { LocalOwnerResolver } from '../local-owner.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
 import { isRemoteRef, toLocalId, toRemoteRef, remoteErrorToHttp } from '../../remote/aggregate.js';
 import { checkServiceProjectProjection } from '../service-scope.js';
-import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 const LOCAL_USER_ID = 'local';
 
@@ -68,16 +67,6 @@ export interface ContextRoutesOptions {
    * форвардятся на сервер; не передан (managed backend) — remote-ветки выключены.
    */
   getRemoteClient?: () => RemoteBackendClient | null;
-  /**
-   * ADR-052 (**проектная проекция service-key**, `allowedProjects`; дефолт —
-   * `checkServiceProjectProjection`, managed — i18n-обёртка). Снимок инструкций —
-   * это **текст**, который движок подставит в контекст следующего хода, поэтому
-   * адрес проекта проверяется проекцией **до** RBAC (`canAccess`/
-   * `canAccessProject`), до загрузки проекта и до чтения файлов: ключ,
-   * ограниченный проектами, получает `403 PROJECT_FORBIDDEN` вне
-   * `allowedProjects`, а сессия без проекта — fail-closed (инвариант 21).
-   */
-  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 /**
@@ -94,15 +83,12 @@ export interface ContextRoutesOptions {
  * **service-key (ADR-052): проектная проекция `allowedProjects`.** Ключ — не
  * участник проекта, а роль `ADMIN` даёт ему сквозной проектный доступ, поэтому
  * единственная граница машинного ключа — проекция; применяется до RBAC и до
- * чтения файлов (см. `serviceProjectProjection`).
+ * чтения файлов (шов `checkServiceProjectProjection`).
  */
 export function createContextRoutes(auth: AuthKit, opts: ContextRoutesOptions): Hono {
   const app = new Hono();
   const messages = (c: Context): ContextRoutesMessages => opts.messages?.(c) ?? DEFAULT_MESSAGES;
   const resolveUserId = opts.resolveUserId ?? (() => LOCAL_USER_ID);
-  // ADR-052: граница service-key — проекция `allowedProjects` (no-op для
-  // интерактивных кред и ключей без проекции).
-  const projectProjection = opts.serviceProjectProjection ?? checkServiceProjectProjection;
 
   // Standalone: владелец `local`/без владельца — доступен; backend переопределяет
   // `opts.canAccess` (владелец|ADMIN), как в session-роутах.
@@ -134,7 +120,7 @@ export function createContextRoutes(auth: AuthKit, opts: ContextRoutesOptions): 
     // проверка ниже, сразу после загрузки меты. Запрос без адреса (ни проекта, ни
     // сессии) для ограниченного ключа — fail-closed (инвариант 21).
     if (!sessionId) {
-      const denied = projectProjection(c, projectId);
+      const denied = checkServiceProjectProjection(c, projectId);
       if (denied) return denied;
     }
 
@@ -153,7 +139,7 @@ export function createContextRoutes(auth: AuthKit, opts: ContextRoutesOptions): 
       // не выходит за проекцию и здесь (прямой `remote:`-адрес проекта проверен
       // выше, fail-closed: в `allowedProjects` попадает и `remote:`-id).
       if (remoteScope === 'session') {
-        const deniedRemote = projectProjection(c, sessionId);
+        const deniedRemote = checkServiceProjectProjection(c, sessionId);
         if (deniedRemote) return deniedRemote;
       }
       let client: RemoteBackendClient | null;
@@ -199,7 +185,7 @@ export function createContextRoutes(auth: AuthKit, opts: ContextRoutesOptions): 
       // ADR-052: проекция — по проекту сессии, ДО RBAC (`canAccess`) и до чтения
       // файлов: инструкции чужого проекта — тоже исполняемый в следующем ходе
       // текст. Сессия без проекта для ограниченного ключа — fail-closed.
-      const denied = projectProjection(c, session.projectId);
+      const denied = checkServiceProjectProjection(c, session.projectId);
       if (denied) return denied;
       if (!(await canAccess(session, c, userId))) {
         return fail(c, 403, 'FORBIDDEN', messages(c).forbiddenSession);

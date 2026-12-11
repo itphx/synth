@@ -109,16 +109,43 @@ export function isProjectAllowed(
 }
 
 /**
+ * Ключ контекста Hono: **локализованный** текст отказа `403 PROJECT_FORBIDDEN`.
+ *
+ * Правило проекции одно (`checkServiceProjectProjection`) и живёт здесь, а
+ * локализация — снаружи: managed backend кладёт строку
+ * `errors.forbidden.projectForbidden` middleware'ом на входе (`app.ts`), core/
+ * standalone не кладёт ничего и получает русский дефолт. Опция-обёртка в каждой
+ * роут-фабрике для этого не нужна (и расходилась бы по 26 фабрикам).
+ */
+export const PROJECT_FORBIDDEN_MESSAGE_KEY = 'projectForbiddenMessage';
+
+/** Кладёт локализованный текст отказа проекции в контекст запроса (до роутов). */
+export function setProjectForbiddenMessage(c: Context, text: string): void {
+  c.set(PROJECT_FORBIDDEN_MESSAGE_KEY as never, text as never);
+}
+
+/** Текст отказа проекции: из контекста (managed — i18n), иначе русский дефолт. */
+function projectForbiddenMessage(c: Context): string {
+  const text = c.get(PROJECT_FORBIDDEN_MESSAGE_KEY as never) as unknown;
+  return typeof text === 'string' && text.length > 0
+    ? text
+    : 'Проект недоступен для этого service-key';
+}
+
+/**
  * Гейт **проектной проекции service-key** для роутов, адресующих проект/сессию.
  * Возвращает готовый 403-ответ, если service-key ограничен проектами и target не
  * входит в `allowedProjects`; иначе `undefined` (запрос можно продолжать).
  * Интерактивные креды (нет service-key) не ограничиваются — это не RBAC.
+ *
+ * Текст отказа — из контекста (`PROJECT_FORBIDDEN_MESSAGE_KEY`, ставит managed
+ * backend), иначе русский дефолт: сама проверка о локализации не знает.
  */
 export function checkServiceProjectProjection(c: Context, projectId?: string): Response | undefined {
   const cred = getServiceCredential(c);
   if (isProjectAllowed(cred, projectId)) return undefined;
   return c.json(
-    { error: { code: 'PROJECT_FORBIDDEN', message: 'Проект недоступен для этого service-key' } },
+    { error: { code: 'PROJECT_FORBIDDEN', message: projectForbiddenMessage(c) } },
     403,
   );
 }

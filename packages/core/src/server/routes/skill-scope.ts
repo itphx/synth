@@ -22,7 +22,6 @@ import { isRemoteRef, remoteErrorToHttp, toLocalId, toRemote } from '../../remot
 import type { RemoteBackendClient } from '../../remote/client.js';
 import type { SkillsChangedHook, SessionEventPublisherLike } from '../../events/skills-events.js';
 import { checkServiceProjectProjection } from '../service-scope.js';
-import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 const LOCAL_USER_ID = 'local';
 
@@ -120,21 +119,6 @@ export interface SkillScopeRoutesOptions {
    * remote-ветки выключены, `remote:`-id отвечают 502 `REMOTE_UNAVAILABLE`.
    */
   getRemoteClient?: () => RemoteBackendClient | null;
-  /**
-   * ADR-052 (**проектная проекция service-key**, `allowedProjects`; дефолт —
-   * `checkServiceProjectProjection`, managed — i18n-обёртка). Проектный hard-gate
-   * скиллов — тоже исполняемый контент: включённый в чужом проекте скилл
-   * загружается агентом в его следующем ходе.
-   *
-   * - `/projects/:id/skills` — проекция на `:id` **до** загрузки проекта и до
-   *   RBAC-колбэка (`canAccessProject`) → `403 PROJECT_FORBIDDEN`;
-   * - `/sessions/:id/skills` — проекция по проекту сессии (сессия без проекта и
-   *   instance-настройки `/settings/skills` для ограниченного ключа — fail-closed,
-   *   инвариант 21).
-   *
-   * Для интерактивных кред и ключей без `allowedProjects` — no-op.
-   */
-  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 interface EffectiveSkill {
@@ -221,9 +205,6 @@ export function createSessionSkillScopeRoutes(
   const app = new Hono();
   const writeGuard = opts?.writeGuard ?? (async (_c, next) => { await next(); });
   const resolveUserId = opts?.resolveUserId ?? (() => LOCAL_USER_ID);
-  // ADR-052: граница service-key — проекция `allowedProjects` до RBAC и до сборки
-  // эффективного списка скиллов сессии.
-  const projectProjection = opts?.serviceProjectProjection ?? checkServiceProjectProjection;
   // Единая с `createSessionRoutes` семантика доступа к сессии: elevated
   // (ADMIN/LEAD) → всё; иначе владелец|ADMIN (`canAccess`) либо участник проекта
   // (`resolveCanAccessExtra`); standalone-дефолт — владелец `local`/без владельца.
@@ -254,7 +235,7 @@ export function createSessionSkillScopeRoutes(
     // ADR-052: проекция `allowedProjects` — по проекту сессии, ДО RBAC (`canAccess`)
     // и до сборки эффективного списка скиллов. Сессия без проекта для
     // ограниченного ключа — fail-closed (инвариант 21).
-    const denied = projectProjection(c, session.projectId);
+    const denied = checkServiceProjectProjection(c, session.projectId);
     if (denied) return denied;
     const userId = await resolveUserId(c);
     if (!(await canAccess(session, c, userId))) return forbidden(c);
@@ -359,7 +340,6 @@ export function createProjectSkillScopeRoutes(
   const resolveRemoteClient = (): RemoteBackendClient | null => opts?.getRemoteClient?.() ?? null;
   // ADR-052: граница service-key — проекция `allowedProjects` до загрузки проекта
   // и до RBAC-колбэка (`canAccessProject`).
-  const projectProjection = opts?.serviceProjectProjection ?? checkServiceProjectProjection;
   /** RemoteError → HTTP-ответ (тот же формат, что у project-роутов). */
   const mapRemoteError = (c: Context, err: unknown): Response | undefined => {
     const http = remoteErrorToHttp(err);
@@ -385,7 +365,7 @@ export function createProjectSkillScopeRoutes(
     const id = c.req.param('id') ?? '';
     // ADR-052: проекция `allowedProjects` — до порта проектов и до RBAC: чужой
     // проектный hard-gate скиллов не читается и не меняется.
-    const denied = projectProjection(c, id);
+    const denied = checkServiceProjectProjection(c, id);
     if (denied) return denied;
     if (!deps.projectStore) return c.json({ error: { code: 'INTERNAL_ERROR', message: 'projectStore не настроен' } }, 500);
     const project = await deps.projectStore.load(id);
@@ -496,7 +476,6 @@ export function createSkillSettingsRoutes(
   // ADR-052: instance-настройки скиллов действуют на все проекты сразу (hard-gate,
   // политика, trust-каталоги) — для ключа с непустым `allowedProjects` адрес
   // инстансный и fail-closed (инвариант 21).
-  const projectProjection = opts?.serviceProjectProjection ?? checkServiceProjectProjection;
 
   /** Максимум элементов и длина одного пути в runtime-trust (валидация входа). */
   const MAX_TRUSTED_DIRS = 100;
@@ -554,13 +533,13 @@ export function createSkillSettingsRoutes(
   };
 
   app.get('/skills', auth.requireAuth, async (c) => {
-    const denied = projectProjection(c);
+    const denied = checkServiceProjectProjection(c);
     if (denied) return denied;
     return c.json(await buildSettingsResponse());
   });
 
   app.put('/skills', auth.requireAuth, writeGuard, async (c) => {
-    const denied = projectProjection(c);
+    const denied = checkServiceProjectProjection(c);
     if (denied) return denied;
     if (!deps.settingsStore) return c.json({ error: { code: 'INTERNAL_ERROR', message: 'settingsStore не настроен' } }, 500);
     const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
@@ -613,7 +592,7 @@ export function createSkillSettingsRoutes(
   });
 
   app.delete('/skills', auth.requireAuth, writeGuard, async (c) => {
-    const denied = projectProjection(c);
+    const denied = checkServiceProjectProjection(c);
     if (denied) return denied;
     await deps.settingsStore?.clearSkillsDisabled();
     await deps.settingsStore?.clearSkillsDisabledForNewProjects();

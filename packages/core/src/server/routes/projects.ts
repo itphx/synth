@@ -62,7 +62,6 @@ import { accessKindOf } from '../session-access-guard.js';
 import { worktreeCreateSchema, worktreePruneSchema } from '@itphx/synth-shared';
 // ADR-052: проектная проекция service-key — тот же шов, что у сессий/ФС/git.
 import { checkServiceProjectProjection, projectProjectionMiddleware } from '../service-scope.js';
-import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
 type Middleware = ReturnType<typeof createMiddleware>;
@@ -330,18 +329,6 @@ export interface ProjectRoutesOptions {
    * мутацию (best-effort, как в `settings-tls`).
    */
   securityAudit?: SecurityAuditRepository;
-  /**
-   * ADR-052 (**проектная проекция service-key**, `allowedProjects`; дефолт —
-   * `checkServiceProjectProjection`, managed — i18n-обёртка). Проект адресуется
-   * **путём** (`/:id`, `/:id/*`): карточка, участники, worktrees, stats,
-   * архив/перенос — проекция prefix-guard'ом **до** загрузки проекта, до RBAC и
-   * до порта (`403 PROJECT_FORBIDDEN`). Список `GET /` не отдаёт 403 —
-   * фильтруется по `allowedProjects` (иначе панель проектов ломается), а
-   * создание (`POST /`) ключом **разрешено**: новый проект чужого адреса не
-   * несёт (смысл операции — не доступ к чужому). Для интерактивных кред и
-   * ключей без `allowedProjects` — no-op.
-   */
-  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 /**
@@ -795,17 +782,16 @@ export function createProjectRoutes(
    * «машинный ключ заводит проект» (fail-closed включается там, где запрос
    * называет конкретный проект).
    */
-  const projectProjection = opts.serviceProjectProjection ?? checkServiceProjectProjection;
   // `POST /import` — статический сегмент **другой** фабрики (`project-portable`):
   // путь совпадает с `:id`, но это instance-операция «создать проект из
   // архива», чужого адреса в ней нет (внутри неё проекцией закрыт только
   // `merge_into`). Без исключения ограниченный ключ получал бы 403 на импорт.
-  const projectionGuard = projectProjectionMiddleware(projectProjection, {
+  const projectionGuard = projectProjectionMiddleware(checkServiceProjectProjection, {
     skipSegments: ['import'],
   });
   /** Тот же шов в форме предиката — для фильтрации списков (не 403). */
   const projectionDenied = (c: Context, projectId?: string): Response | undefined =>
-    projectProjection(c, projectId);
+    checkServiceProjectProjection(c, projectId);
   app.use('/:id', projectionGuard);
   app.use('/:id/*', projectionGuard);
 

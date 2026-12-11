@@ -46,7 +46,7 @@
  * **service-key (ADR-052): проектная проекция `allowedProjects`.** Ключ — не
  * участник проекта: роли, выданные ему (`ADMIN` в том числе), проектных прав не
  * дают, поэтому проектная граница на этом контуре держится на проекции
- * (`opts.serviceProjectProjection`, дефолт `checkServiceProjectProjection`).
+ * (шов `checkServiceProjectProjection`).
  * Она применяется **до** RBAC и до обращения к порту: сначала адрес записи
  * (`scope`+`project_id` из query/тела, либо instance-операция) сверяется с
  * `allowedProjects`, потом уже решается `canRead`/`canWrite`. Instance-скоуп и
@@ -119,7 +119,6 @@ import type {
 } from '../../security/secret-rename.js';
 import { paginate, parseBoundedInt } from '../pagination.js';
 import { checkServiceProjectProjection } from '../service-scope.js';
-import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
 type Middleware = ReturnType<typeof createMiddleware>;
@@ -295,19 +294,6 @@ export interface SecretsRoutesOptions {
     preview(request: SecretRenameRequest): Promise<SecretRenamePreview>;
     propagate(request: SecretRenameRequest): Promise<SecretRenameResult>;
   };
-  /**
-   * ADR-052 (этап I): гейт **проектной проекции service-key** (`allowedProjects`).
-   * По умолчанию — `checkServiceProjectProjection` из core (нет service-key либо
-   * пустого `allowedProjects` → пропускает). Это не RBAC: интерактивные креды не
-   * ограничиваются, роль пользователя проверяют `canRead`/`canWrite`.
-   *
-   * Зачем здесь: `service-key` — синтетический пользователь `service:<keyId>` с
-   * выданными ролями (может быть `ADMIN`), поэтому **ролевые** проверки vault его
-   * не сужают, а проектная граница целиком держится на `allowedProjects`. Без
-   * этого шва ключ с `roles:['ADMIN']` и `allowedProjects:['p1']` управлял бы
-   * секретами **любого** проекта (находка аудита раунда 4 §7).
-   */
-  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 /**
@@ -417,9 +403,8 @@ export function createSecretsRoutes(
    *
    * Для интерактивных кред и для ключа без `allowedProjects` — no-op.
    */
-  const projectProjection = options.serviceProjectProjection ?? checkServiceProjectProjection;
   const projectionDenied = (c: Context, projectId?: string | null): Response | undefined =>
-    projectProjection(c, projectId ?? undefined);
+    checkServiceProjectProjection(c, projectId ?? undefined);
 
   const resolveActor = (c: Context): string => {
     if (options.resolveActor) return options.resolveActor(c);

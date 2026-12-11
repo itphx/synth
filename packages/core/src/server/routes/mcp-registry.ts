@@ -47,7 +47,6 @@ import type { SecretUseAuthorityGate } from '../../security/can-use-secret.js';
 import { collectStoredSecretRefs } from '../../engine/mcp/secret-auth.js';
 import { getServiceCredential, requireScope, requireScopeOrAdminRole } from '../service-scope.js';
 import { checkServiceProjectProjection } from '../service-scope.js';
-import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 import type { McpChangedHook, SessionEventPublisherLike } from '../../events/mcp-events.js';
 import { findPlaintextMcpEnvKeys } from '../../maintenance/mcp-plaintext-env.js';
 
@@ -219,19 +218,6 @@ export interface McpRegistryRoutesOptions {
   requireScopeForServiceKey?: Middleware;
   /** Сообщения об отказах (backend — i18n, core — русские литералы). */
   messages?: Partial<McpRegistryRouteMessages>;
-  /**
-   * ADR-052 (**проектная проекция service-key**, `allowedProjects`; дефолт —
-   * `checkServiceProjectProjection`, managed — i18n-обёртка). Запись реестра
-   * адресует либо проект (`origin:'project'` + `projectId`), либо инстанс:
-   * - проектный адрес → сверка с `allowedProjects` **до** RBAC
-   *   (`projectEditAllowed`/`projectReadAllowed`) и до порта → `403 PROJECT_FORBIDDEN`;
-   * - instance-запись и `migrate-env` → fail-closed для ключа с непустым
-   *   `allowedProjects` (инвариант 21 — как instance-операции vault).
-   *
-   * Без шва роль `ADMIN` давала ключу сквозной доступ к MCP-скоупу чужого
-   * проекта. Для интерактивных кред и ключей без `allowedProjects` — no-op.
-   */
-  serviceProjectProjection?: ServiceProjectProjectionGuard;
   /**
    * Реестр инструментов (для `POST /servers/:name/reconnect`): с ним
    * переподключение идёт через `McpManager.refreshServer` (снять/перерегистрировать
@@ -416,15 +402,13 @@ export function createMcpRegistryRoutes(
   const adminOrScopeGuard = options.requireAdminOrScope ?? requireScopeOrAdminRole('addons:install');
   const scopeForServiceKeyGuard = options.requireScopeForServiceKey ?? requireScope('addons:install');
 
-  // ADR-052: граница service-key — проекция `allowedProjects` до RBAC и до порта.
-  const projectProjection = options.serviceProjectProjection ?? checkServiceProjectProjection;
 
   /**
    * `undefined` — адрес записи входит в проекцию ключа (или это не service-key);
    * без `projectId` — fail-closed для ключа с непустым `allowedProjects`.
    */
   const projectionDenied = (c: Context, projectId?: string | null): Response | undefined =>
-    projectProjection(c, projectId ?? undefined);
+    checkServiceProjectProjection(c, projectId ?? undefined);
 
   /** Адрес записи реестра: проект проектной записи либо `undefined` (инстанс). */
   const entryProjectId = (

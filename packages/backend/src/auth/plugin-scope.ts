@@ -11,7 +11,8 @@ import { t } from '../lib/i18n.js';
  *
  * Enforcement (сверка заголовка `X-Synth-Plugin-Id`, scope `plugins:invoke` и
  * серверного allow-list) остаётся в **core** — здесь только локализация
- * отказов (как у `scopeGuard`/`serviceProjectProjection`). Для интерактивных
+ * отказов (как у `scopeGuard`; отказ проектной проекции локализует middleware
+ * приложения). Для интерактивных
  * кред (нет `serviceKey` в контексте) и для обычных service-key (без привязки
  * к плагину) guard — no-op.
  *

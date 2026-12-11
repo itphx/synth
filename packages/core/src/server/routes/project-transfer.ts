@@ -31,7 +31,6 @@ import {
 } from '../../remote/transfer-progress.js';
 import { serializeProject } from '../serialize.js';
 import { checkServiceProjectProjection } from '../service-scope.js';
-import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 /**
  * Реестр прогресса публикации — один на процесс.
@@ -62,22 +61,6 @@ function mapTransferError(c: Context, err: unknown): Response {
   );
 }
 
-/** Опции фабрики переноса проекта (ADR-052 — проектная проекция service-key). */
-export interface ProjectTransferRoutesOptions {
-  /**
-   * ADR-052 (**проектная проекция service-key**, `allowedProjects`). Дефолт —
-   * core-`checkServiceProjectProjection` (managed подставляет backend-обёртку с
-   * i18n). Применяется к `:id` каждой точки (`publish`, `publish/progress`,
-   * `fork-local`) **до** обращения к хранилищу, к прогрессу и к удалённому
-   * backend: ключ, ограниченный проектами, получает `403 PROJECT_FORBIDDEN` вне
-   * `allowedProjects`. Без шва роль `ADMIN` давала сквозной доступ, и ключ
-   * с `allowedProjects:['p1']` выгружал чужой проект на другой инстанс
-   * (инвариант 21). Для интерактивных кред и ключей без `allowedProjects` —
-   * no-op (это не RBAC).
-   */
-  serviceProjectProjection?: ServiceProjectProjectionGuard;
-}
-
 export function createProjectTransferRoutes(
   auth: AuthKit,
   store: ProjectRepository,
@@ -104,21 +87,17 @@ export function createProjectTransferRoutes(
    * экземплярах фабрики.
    */
   progressRegistry: TransferProgressRegistry = projectPublishProgress,
-  /** ADR-052: проекция `allowedProjects` (см. `ProjectTransferRoutesOptions`). */
-  options: ProjectTransferRoutesOptions = {},
 ): Hono {
   const app = new Hono();
   const resolveClient = (): RemoteBackendClient | undefined => getRemoteClient?.() ?? undefined;
 
-  // ADR-052: граница service-key — до хранилища и до удалённого backend.
-  const projectProjection = options.serviceProjectProjection ?? checkServiceProjectProjection;
 
   /**
    * `undefined` — проект входит в проекцию ключа (или это не service-key),
    * иначе готовый `403 PROJECT_FORBIDDEN`.
    */
   const projectionDenied = (c: Context, projectId?: string): Response | undefined =>
-    projectProjection(c, projectId);
+    checkServiceProjectProjection(c, projectId);
 
   /** id пользователя запроса — часть ключа прогресса (чужой прогресс не виден). */
   const resolveUserId = async (c: Context): Promise<string> => {
