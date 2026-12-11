@@ -366,6 +366,12 @@
   есть, `stripMetadata` применяется **только на границе отправки провайдеру** (шов
   `prepareRequestMessages` → `hydrateMediaRefs`, aux-вызов).
   Второй политики лимитов/MIME не заводить: тулы, события и пайплайны ходят сюда же.
+  **Раздача байтов** (`sessions/:id/attachments/:partId` (+ `?variant=thumb`), `/api/v2/attachments/:sha256`,
+  staging) — через `attachmentPresentationHeaders` (`src/server/routes/attachments.ts`, зеркало
+  `GET /api/v2/fs/raw`): inline только `INLINE_PREVIEW_KINDS` (image/video/audio/pdf; SVG — никогда),
+  иначе `application/octet-stream` + `attachment`, `X-Content-Type-Options: nosniff` всегда (включая
+  `HEAD`/`206`/`304`). Заявленный клиентом `Content-Type` на раздачу не влияет (инвариант 40 корневого
+  `AGENTS.md`; stored XSS — находка аудита раунда 4).
   Учёт ссылок — порт `BlobRefRepository` (`blob_refs`; `ownerKind`
   `message`|`pipeline-run`|`skill`|`process`), GC — `startAttachmentPruner`: сироты (нет ссылок
   **и** старше `attachments.gcDays`) + кэши `.thumbs`/`.derived` (по `gcDays`, без ссылок) +
